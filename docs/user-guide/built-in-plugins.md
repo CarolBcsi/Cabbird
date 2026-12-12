@@ -117,6 +117,7 @@
 | 角色模型放大（Character Scale） | `config-character-scale-settings.json` |
 | 必定暴击（Always Crit） | `config-always-crit-settings.json` |
 | 简化输出循环（Easy Rotation） | `config-easy-rotation-settings.json` |
+| 特殊宿舍服装（Special Dorm Outfit） | `config-special-dorm-outfit-settings.json` |
 | No Skill Cooldown | `config-no-skill-cd-settings.json` |
 | 反虚化（No Camera Fade） | `config-camera-fade-settings.json` |
 | Story Tools | `config-settings.json` |
@@ -585,6 +586,8 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一�
 [上游 PR #144](https://github.com/CabbirdAP/Cabbird/pull/144) 由 Lazarites 维护，提供涂山小玉和米砂的专属宿舍造型。普通睡衣仍由「宿舍外观外穿」处理。使用专属造型前，先取消其他插件对同一角色的替换。
 
 展开角色，勾选「是否应用」，再点顶部「应用／重建已选造型」。插件重载后会保留选择，需要再次点击应用。全局设置中的角色界面、PV 模型和衣物惯性也在点击应用后生效。已应用角色的分组不透明度和本地肤色覆盖可实时调节。取消勾选后重新应用或停用插件可还原原模型。
+
+小玉可分别调整蕾丝袖、外衣与装饰、内裤和丝袜。米砂可调整后三组，眼罩独立跟随头部。各组不透明度范围均为 0–100%。
 
 如果模型没有变化，请展开「疑难排解」。BetterPose 和 CharacterScale 的相机跟随可能占用同一动画更新入口，此时插件保留原模型。更多限制见[作者说明](../../plugins/SpecialDormOutfit/README.md)。
 
