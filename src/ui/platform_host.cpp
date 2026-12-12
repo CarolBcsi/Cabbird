@@ -256,8 +256,7 @@ HWND FindProcessWindow() {
 // down, and a captured window keeps receiving input regardless of its region.
 void UpdateHostWindowRegion(HostWindow& host) {
     if (!host.attached && !cabbird::HostUiAllHidden()) {
-        if (host.region_applied) {
-            SetWindowRgn(host.window, nullptr, TRUE);
+        if (host.region_applied && SetWindowRgn(host.window, nullptr, TRUE) != 0) {
             host.region_applied = false;
             host.region_panels.clear();
         }
@@ -267,22 +266,20 @@ void UpdateHostWindowRegion(HostWindow& host) {
     if (context == nullptr) return;
     auto panels = BuildPlatformWindowRegions(*context);
     if (host.region_applied && panels == host.region_panels) return;
-    host.region_applied = true;
-    host.region_panels = panels;
-    if (panels.empty()) {
-        // Nothing is being drawn. An empty region would make the window vanish
-        // in a way that also drops the swap chain's output, so keep a single
-        // pixel and leave the rest of the client area to the game.
-        SetWindowRgn(host.window, CreateRectRgn(0, 0, 1, 1), TRUE);
+    // A single pixel keeps the swap chain visible when the panel list is empty.
+    HRGN region = panels.empty() ? CreateRectRgn(0, 0, 1, 1) : CreatePlatformWindowRegion(panels);
+    if (region == nullptr) return;
+    if (SetWindowRgn(host.window, region, TRUE) == 0) {
+        DeleteObject(region);
         return;
     }
-    HRGN region = CreatePlatformWindowRegion(panels);
-    if (region == nullptr) return;
-    // The window manager owns the region from here, so it must not be deleted.
-    if (SetWindowRgn(host.window, region, TRUE) == 0) DeleteObject(region);
+    // Windows owns the region only on success. Keep the previous layout on
+    // failure so the next frame can retry applying the changed hit region.
+    host.region_panels = std::move(panels);
+    host.region_applied = true;
 }
 
-bool PlaceAttachedWindow(HostWindow& host) {
+bool PlaceAttachedWindow(HostWindow& host, bool frame_update = false) {
     if (!host.attached) return true;
     if (!IsWindow(host.target)) return false;
     RECT client{};
@@ -302,6 +299,18 @@ bool PlaceAttachedWindow(HostWindow& host) {
         ? client_height : std::max(240, std::min(720, client_height - 32));
     const int left = full_client ? origin.x : origin.x + (client_width - width) / 2;
     const int top = full_client ? origin.y : origin.y + (client_height - height) / 2;
+    if (frame_update && IsWindowVisible(host.window) && !IsIconic(host.window) &&
+        GetWindow(host.window, GW_OWNER) == host.target) {
+        RECT actual{};
+        const RECT desired{left, top, left + width, top + height};
+        if (GetWindowRect(host.window, &actual) && EqualRect(&actual, &desired)) {
+            // HWND_TOP raises a normal window only within the non-topmost band.
+            const HWND above = GetWindow(host.window, GW_HWNDPREV);
+            if (!above || ((GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST) &&
+                           !(GetWindowLongPtrW(host.window, GWL_EXSTYLE) & WS_EX_TOPMOST)))
+                return true;
+        }
+    }
     return SetWindowPos(
                host.window, HWND_TOP, left, top, width, height,
                SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW) != FALSE;
@@ -346,7 +355,8 @@ LRESULT WINAPI WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         ImGui_ImplWin32_WndProcHandler(window, message, wparam, lparam)) return TRUE;
     switch (message) {
     case WM_SIZE:
-        if (g_window != nullptr && g_window->device != nullptr && wparam != SIZE_MINIMIZED) {
+        if (g_window != nullptr && g_window->context != nullptr && g_window->swap_chain != nullptr &&
+            g_window->device != nullptr && wparam != SIZE_MINIMIZED) {
             // ResizeBuffers requires every backbuffer reference to be unbound.
             // Leaving the RTV on the output-merger can expose the default white
             // client background while Windows resizes the standalone preview.
@@ -1377,6 +1387,24 @@ public:
         // Mutations are flushed by FlushPlatformUiActions after the render
         // lock is released. Draw itself only consumes a snapshot and queues
         // typed intents.
+    }
+
+    bool DiscardStandaloneImages() {
+        std::scoped_lock submission_lock(submission_mutex_);
+        std::scoped_lock operation_lock(operation_mutex_);
+        {
+            std::scoped_lock lifetime_lock(lifetime_mutex_);
+            if (closing_) return false;
+        }
+        // Wallpaper and stickers are direct D3D views in the standalone host.
+        // Let the existing worker reload them without touching the saved layout.
+        ReleaseThemeResources();
+        {
+            std::scoped_lock lock(theme_mutex_);
+            theme_reload_ = true;
+        }
+        theme_changed_.notify_all();
+        return true;
     }
 
     void PrepareResources() noexcept {
@@ -3791,12 +3819,13 @@ private:
         DrawTooltip(Text(cabbird::MessageId::PluginsSortName));
     }
 
-    void DrawPluginRows(const std::vector<cabbird::InstalledPluginView>& visible) {
+    void DrawPluginRows(const std::vector<std::size_t>& visible) {
+        const auto& plugins = model_.Snapshot().installed_plugins;
         ImGuiListClipper clipper;
         clipper.Begin(static_cast<int>(visible.size()), Scaled(IsCompact() ? 60.0f : 64.0f));
         if (!keyboard_plugin_focus_id_.empty()) {
-            const auto focus = std::find_if(visible.begin(), visible.end(), [&](const auto& plugin) {
-                return plugin.id == keyboard_plugin_focus_id_;
+            const auto focus = std::find_if(visible.begin(), visible.end(), [&](auto index) {
+                return plugins[index].id == keyboard_plugin_focus_id_;
             });
             if (focus != visible.end()) {
                 clipper.IncludeItemByIndex(static_cast<int>(focus - visible.begin()));
@@ -3805,10 +3834,10 @@ private:
         while (clipper.Step()) {
             for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
                 const auto index = static_cast<std::size_t>(row);
-                DrawShellPluginRow(visible[index],
-                    index == 0 ? std::string_view{} : std::string_view{visible[index - 1].id},
+                DrawShellPluginRow(plugins[visible[index]],
+                    index == 0 ? std::string_view{} : std::string_view{plugins[visible[index - 1]].id},
                     index + 1 == visible.size() ? std::string_view{}
-                                               : std::string_view{visible[index + 1].id});
+                                               : std::string_view{plugins[visible[index + 1]].id});
             }
         }
         if (layout_mode_ != LayoutMode::Wide) {
@@ -3817,11 +3846,12 @@ private:
     }
 
     void DrawInstalledPluginWorkspace() {
-        const auto visible = model_.VisiblePlugins(developer_mode_);
-        if (!visible.empty() && std::ranges::none_of(visible, [&](const auto& plugin) {
-                return plugin.id == model_.State().selected_plugin_id;
+        const auto& visible = model_.VisiblePluginIndices(developer_mode_);
+        const auto& plugins = model_.Snapshot().installed_plugins;
+        if (!visible.empty() && std::ranges::none_of(visible, [&](auto index) {
+                return plugins[index].id == model_.State().selected_plugin_id;
             })) {
-            model_.State().selected_plugin_id = visible.front().id;
+            model_.State().selected_plugin_id = plugins[visible.front()].id;
         }
         keyboard_plugin_navigation_consumed_ = false;
         if (visible.empty()) {
@@ -8292,6 +8322,59 @@ void ReapPlatformUiQuarantineLocked() {
     });
 }
 
+bool InitializeStandaloneRenderer(HostWindow& host, bool& initialized) {
+    initialized = ImGui_ImplDX11_Init(host.device, host.context);
+    if (!initialized || !ImGui_ImplDX11_CreateDeviceObjects()) return false;
+    auto* fonts = ImGui::GetIO().Fonts;
+    if (!fonts || !fonts->TexID) return false;
+    fonts->ClearTexData();
+    static_cast<void>(cabbird::glass::InitializeRenderer(host.device, host.context));
+    static_cast<void>(CreateStandaloneHeaderLogo(host));
+    return true;
+}
+
+// Rebuild only the standalone graphics objects between frames. The window,
+// ImGui context, platform owner and all plugin generations remain in place.
+bool RebuildStandaloneDevice(HostWindow& host, bool& initialized, std::mutex& plugin_mutex,
+                             std::shared_ptr<UiResourceRenderBackend>& backend, std::stop_token stop) {
+    if (stop.stop_requested() || !initialized || !IsWindow(host.window)) return false;
+    auto& plugins = *host.plugin_owner;
+    std::shared_ptr<PlatformUi> ui;
+    {
+        std::scoped_lock lock(g_platform_ui_lifecycle_mutex);
+        if (g_platform_ui_shutdown_in_progress || g_platform_ui_shutdown_pending) return false;
+        ui = g_platform_ui;
+    }
+    if (!ui || !ui->BelongsTo(plugins)) return false;
+    {
+        std::scoped_lock lock(plugin_mutex);
+        if (!ui->DiscardStandaloneImages()) return false;
+        plugins.OnUiDeviceLost();
+        plugins.SetUiResourceRenderBackend({});
+        backend.reset();
+    }
+    cabbird::glass::ShutdownRenderer();
+    ImGui_ImplDX11_Shutdown();
+    initialized = false;
+    host.context->ClearState();
+    host.context->Flush();
+    DestroyDevice(host);
+    if (stop.stop_requested() || !CreateDevice(host) || !InitializeStandaloneRenderer(host, initialized) ||
+        FAILED(host.device->GetDeviceRemovedReason()))
+        return false;
+    auto replacement = CreateStandaloneUiResourceRenderBackend(host.device, ImGui::GetCurrentContext());
+    if (!replacement || stop.stop_requested()) return false;
+    std::scoped_lock lock(plugin_mutex);
+    if (ui->Closing()) return false;
+    plugins.SetUiResourceRenderBackend(replacement);
+    if (!plugins.OnUiDeviceRebuilt()) {
+        plugins.SetUiResourceRenderBackend({});
+        return false;
+    }
+    backend = std::move(replacement);
+    return true;
+}
+
 }  // namespace
 
 bool StandaloneHostQuarantined(const PluginManager* owner) noexcept {
@@ -8788,13 +8871,8 @@ void RunPlatform(
     LoadStandaloneImGuiSettings(root);
     imgui_win32_initialized = ImGui_ImplWin32_Init(host.window);
     if (!imgui_win32_initialized) return;
-    imgui_dx11_initialized = ImGui_ImplDX11_Init(host.device, host.context);
-    if (!imgui_dx11_initialized) return;
-    if (!ImGui_ImplDX11_CreateDeviceObjects()) return;
-    if (io.Fonts != nullptr) io.Fonts->ClearTexData();
-    static_cast<void>(cabbird::glass::InitializeRenderer(host.device, host.context));
+    if (!InitializeStandaloneRenderer(host, imgui_dx11_initialized)) return;
     ApplyCabbirdUiStyle();
-    static_cast<void>(CreateStandaloneHeaderLogo(host));
 
     plugin_mutex = std::make_shared<std::mutex>();
     const auto lifecycle_invoke = diagnostics.lifecycle_invoke;
@@ -8871,6 +8949,32 @@ void RunPlatform(
 
     auto previous = std::chrono::steady_clock::now();
     HRESULT present_error = S_OK;
+    HRESULT device_removed_reason = S_OK;
+    bool recovery_attempted{};
+    const auto recover = [&](HRESULT error) {
+        present_error = error;
+        device_removed_reason = host.device->GetDeviceRemovedReason();
+        // A fresh device immediately failing must not start another rebuild.
+        if (recovery_attempted || stop_token.stop_requested() ||
+            (error != DXGI_ERROR_DEVICE_REMOVED && error != DXGI_ERROR_DEVICE_RESET)) return false;
+        recovery_attempted = true;
+        bool restored{};
+        try {
+            restored = RebuildStandaloneDevice(host, imgui_dx11_initialized, *plugin_mutex,
+                                                plugin_texture_backend, stop_token);
+        } catch (...) {
+            // The normal shutdown guard owns any partially rebuilt device.
+        }
+        std::ofstream(root / CABBIRD_TEXT(L"cabbird-platform.log"), std::ios::app)
+            << "standalone device recovery=" << (restored ? "rebuilt" : "failed")
+            << " result=0x" << std::hex << static_cast<unsigned long>(error)
+            << " device_removed_reason=0x" << static_cast<unsigned long>(device_removed_reason) << '\n';
+        if (restored) {
+            present_error = device_removed_reason = S_OK;
+            previous = std::chrono::steady_clock::now();
+        }
+        return restored;
+    };
     bool running = true;
     while (running && !stop_token.stop_requested()) {
         MSG message{};
@@ -8957,13 +9061,15 @@ void RunPlatform(
         plugins.PersistUiWindowState();
         if (io.WantSaveIniSettings) SaveStandaloneImGuiSettings(root);
         if (host.attached && !IsWindow(host.target)) running = false;
-        if (host.visible && host.attached && !IsIconic(host.target)) PlaceAttachedWindow(host);
+        if (host.visible && host.attached && !IsIconic(host.target)) PlaceAttachedWindow(host, true);
         if (!host.visible || IsIconic(host.window) || (host.attached && IsIconic(host.target))) {
             Sleep(50);
             continue;
         }
         if (host.render_target == nullptr && !CreateRenderTarget(host)) {
-            Sleep(10);
+            const HRESULT reason = host.device->GetDeviceRemovedReason();
+            if (FAILED(reason)) running = recover(DXGI_ERROR_DEVICE_REMOVED);
+            else Sleep(10);
             continue;
         }
 
@@ -8992,10 +9098,7 @@ void RunPlatform(
         host.context->ClearRenderTargetView(host.render_target, kHostClearColor);
         cabbird::glass::RenderDrawData(host.context, ImGui::GetDrawData());
         const HRESULT presented = host.swap_chain->Present(1, 0);
-        if (FAILED(presented)) {
-            present_error = presented;
-            running = false;
-        }
+        if (FAILED(presented)) running = recover(presented);
         FlushPlatformUiActions();
     }
 
@@ -9003,7 +9106,8 @@ void RunPlatform(
     if (FAILED(present_error)) {
         std::ofstream(root / CABBIRD_TEXT(L"cabbird-platform.log"), std::ios::app)
             << "standalone presentation failed; stopping UI: "
-            << static_cast<unsigned long>(present_error) << '\n';
+            << static_cast<unsigned long>(present_error)
+            << " device_removed_reason=0x" << std::hex << static_cast<unsigned long>(device_removed_reason) << '\n';
     }
 
     // Stop the external tick source before draining lifecycle UI callbacks so

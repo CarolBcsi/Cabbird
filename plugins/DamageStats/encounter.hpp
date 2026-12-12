@@ -29,6 +29,7 @@ struct Player : Total {
     bool attributed{};
     std::optional<std::uint64_t> official_damage;
     std::optional<std::uint64_t> official_boss_damage;
+    std::uint64_t hero{}, pet{};
 };
 
 struct Detail : Total {
@@ -39,6 +40,8 @@ struct Detail : Total {
     std::string skill;
     std::string target;
     std::string skill_id;
+    std::string actor_kind;
+    std::string source_id, target_id;
     static std::string SkillKey(const std::string& id, const std::string& label) {
         return id.empty() || id == "0" ? "=" + label : "#" + id;
     }
@@ -180,6 +183,10 @@ struct BuffRange {
     std::uint64_t stacks{};
     bool open_boundary{};
     std::size_t group{};
+    bool start_unknown{}, end_unknown{}, active_at_end{};
+    bool Contains(double time) const {
+        return from <= time && (time < to || (active_at_end && time == to));
+    }
 };
 
 struct Buff {
@@ -193,6 +200,8 @@ struct Buff {
     bool open_boundary{};
     std::uint64_t dealt{}, taken{};
     std::string player_id, other_player, target_id, source_id;
+    std::string name;
+    bool start_unknown{}, end_unknown{};
 };
 
 struct Encounter : Total {
@@ -209,16 +218,18 @@ struct Encounter : Total {
     std::vector<Timeline> timeline;
     std::vector<Official> official;
     std::vector<Settlement> settlements;
-    // These records belong in the log only. Replaying them as hits would
-    // double-count confirmed damage and extend the action tracks.
+    // Confirmations, superseded estimates, zero hits, cast echoes and
+    // settlements belong in the log only. They never add damage or casts.
     std::vector<Timeline> notices;
     std::vector<Build> builds;
     std::vector<Buff> buffs;
+    std::map<std::string, std::string> buff_names;
     std::vector<BuffRange> buff_ranges;
     std::vector<Formation> formations;
     UnitTrack unassigned;
     std::vector<std::uint64_t> damage_curve;
     std::map<std::string, std::string> targets, participant_names;
+    bool interrupted{};
 };
 
 struct ComparisonRow {
@@ -257,6 +268,7 @@ using Cancelled = bool (*)(const void*) noexcept;
 struct HistoryLabel {
     std::string date, map, players;
     bool partial{};
+    bool local_observation{}, interrupted{};
 };
 HistoryLabel DescribeHistory(const std::filesystem::path& path);
 std::size_t PruneRecordings(const std::filesystem::path& folder, std::chrono::system_clock::time_point now,

@@ -57,6 +57,7 @@ struct LiveRow {
     std::string name;
     double hero{}, pet{};
     int latestSkill{};
+    bool local{};
     void Credit(SourceKind kind, int skill, double amount) {
         if (kind == SourceKind::Hero) hero += amount;
         if (kind == SourceKind::Pet) pet += amount;
@@ -91,11 +92,33 @@ struct LiveHit {
     std::string playerName;
     std::uint64_t targetId{};
 };
+struct Participant {
+    int player{};
+    std::string name;
+    SourceKind kind{};
+    auto operator<=>(const Participant&) const = default;
+};
+struct StatusEffect {
+    int id{}, stacks{};
+    std::string name;
+    Participant from;
+};
+using ActiveEffects = std::map<std::uint64_t, StatusEffect>;
+struct Observation {
+    enum Type { Baseline, Add, Change, Remove, Action, Stop } type;
+    std::int64_t time{};
+    Participant actor;
+    std::uint64_t instance{};
+    StatusEffect effect;
+    int skill{};
+};
 struct Recording {
     std::vector<LiveHit> hits;
     std::string reason;
     int map{};
     std::map<std::uint64_t, std::string> targetLabels;
+    std::vector<Observation> observations;
+    std::map<int, std::string> names;
 };
 
 class Meter {
@@ -109,7 +132,7 @@ public:
     }
     void Record(Clock::time_point now, int player, const std::string& actor, int skill, double damage,
                 const std::string& target = {}, SourceKind kind = SourceKind::Unknown,
-                const std::string& playerName = {}, std::uint64_t targetId = 0) {
+                const std::string& playerName = {}, std::uint64_t targetId = 0, bool local = false) {
         // The archive stores whole points per hit. Use the same unit for
         // rankings, source totals and the live graph before aggregating.
         damage = std::round(damage);
@@ -137,11 +160,54 @@ public:
         last = now;
         auto& row = players[player];
         row.player = player;
+        row.local |= local;
         if (!playerName.empty()) row.name = playerName;
         row.Credit(kind, skill, damage);
         auto& detail = row.sources[{actor, skill, fallback, kind, targetId}];
         detail.damage += damage;
         ++detail.hits;
+    }
+    bool Active() const { return !hits.empty(); }
+    unsigned Number() const { return number; }
+    void Observe(Clock::time_point now, const Participant& actor, const ActiveEffects* effects, int skill, int frame) {
+        if (!Active() || !players.contains(actor.player)) return;
+        const auto time = started + std::chrono::duration_cast<std::chrono::nanoseconds>(now - first).count();
+        auto& previous = states[actor];
+        if (skill >= 0) {
+            if (previous.skill != skill || (skill && frame < previous.frame)) {
+                if (previous.skill > 0)
+                    observations.push_back({Observation::Stop, time, actor, previous.execution, {}, previous.skill});
+                if (skill > 0) {
+                    previous.execution = ++execution;
+                    observations.push_back({Observation::Action, time, actor, previous.execution, {}, skill});
+                }
+            }
+            previous.skill = skill;
+            previous.frame = frame;
+        }
+        // Missing metadata is not an empty buff list. Leave the interval open.
+        if (!effects) return;
+        for (const auto& [instance, old] : previous.effects) {
+            const auto next = effects->find(instance);
+            if (next == effects->end() || next->second.id != old.id)
+                observations.push_back({Observation::Remove, time, actor, instance, old});
+        }
+        for (const auto& [instance, effect] : *effects) {
+            const auto prior = previous.effects.find(instance);
+            if (prior == previous.effects.end() || prior->second.id != effect.id)
+                observations.push_back({previous.observed ? Observation::Add : Observation::Baseline,
+                                        time, actor, instance, effect});
+            else if (prior->second.stacks != effect.stacks)
+                observations.push_back({Observation::Change, time, actor, instance, effect});
+        }
+        previous.effects = *effects;
+        previous.observed = true;
+    }
+    void ResolveName(int id, const std::string& name, bool local) {
+        if (auto it = players.find(id); it != players.end()) {
+            if (!name.empty()) it->second.name = name;
+            it->second.local |= local;
+        }
     }
     std::vector<LiveRow> Snapshot() const {
         std::vector<LiveRow> rows;
@@ -199,6 +265,13 @@ public:
         auto& recording = completed.emplace_back(Recording{std::exchange(hits, {}), reason, world, {}});
         for (const auto& entry : targets)
             recording.targetLabels.emplace(entry.first, TargetLabel(entry.first));
+        for (const auto& [id,row] : players)
+            if (!row.name.empty()) recording.names.emplace(id,row.name);
+        for (auto& event : observations)
+            if (event.time <= recording.hits.back().time) recording.observations.push_back(std::move(event));
+        observations.clear();
+        states.clear();
+        execution = 0;
         players.clear();
         targets.clear();
         targetCounts.clear();
@@ -206,6 +279,15 @@ public:
 private:
     std::int64_t started{};
     std::vector<LiveHit> hits;
+    struct UnitState {
+        int skill{}, frame{};
+        std::uint64_t execution{};
+        ActiveEffects effects;
+        bool observed{};
+    };
+    std::map<Participant, UnitState> states;
+    std::vector<Observation> observations;
+    std::uint64_t execution{};
     std::vector<Recording> completed;
     unsigned number{};
     Clock::time_point first{};

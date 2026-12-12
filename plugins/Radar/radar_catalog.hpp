@@ -20,7 +20,6 @@ class MapCatalog {
     static constexpr auto nodeType = "Lens.Gameplay.UI.MapNodeBase";
     static constexpr auto listType = "System.Collections.Generic.List<Lens.Gameplay.UI.MapNodeBase>";
     static constexpr auto kindType = "Azur.Gameplay.MapManager.mapSievingType";
-    static constexpr auto resourceTable = "Azur.Gameplay.Table.TDWorldCollectingTable";
     struct Layer { CategoryId category; const char* key; const char* getter{}; };
     static constexpr std::array layers{
         Layer{CategoryId::transfer, "transfer", "GetAllTransferNode"},
@@ -46,24 +45,16 @@ class MapCatalog {
         Layer{CategoryId::entrust, "entrustTaskNpc"},
         Layer{CategoryId::journey, "journey"},
         Layer{CategoryId::fishing, "fish"},
-        Layer{CategoryId::wood, "wood"},
-        Layer{CategoryId::ore, "ore"},
-        Layer{CategoryId::stone, "stone"},
-        Layer{CategoryId::gem, "gem"},
-        Layer{CategoryId::gather, "mapCollectionItem"},
         Layer{CategoryId::ownPin, "selfNode"},
     };
-    struct Resource { CategoryId kind; std::int32_t id; std::string name; };
-    std::map<int, std::vector<Resource>> resources_;
-    std::vector<int> keys_, objects_;
-    std::size_t keyIndex_{}, objectIndex_{}, layer_{}, cursor_{}, habitat_{};
+    std::size_t layer_{}, cursor_{}, habitat_{};
     std::vector<std::uint32_t> species_;
     std::uint64_t mask_{};
     unsigned visited_{}, invalid_{}, otherScene_{};
     std::size_t nodeCount_{}, skipped_{}, crossScene_{};
-    Clock::time_point next_{}, nextResources_{};
+    Clock::time_point next_{};
     std::set<std::tuple<CategoryId, std::uint32_t, float, float>> positions_;
-    std::vector<WorldTarget> pending_, materials_;
+    std::vector<WorldTarget> pending_;
     bool Enabled(CategoryId k) const { return (mask_ >> static_cast<unsigned>(k)) & 1; }
 
     void ReadNode(Runtime& r, Object* o, int scene, CategoryId category, std::uint32_t species) {
@@ -89,8 +80,6 @@ class MapCatalog {
 
     bool Nodes(Runtime& r, int scene, Clock::time_point until, const std::set<std::uint32_t>& ids) {
         using namespace managed;
-        auto* mgr = Static(r, kWorld, "get_MapMgr", "Azur.Gameplay.MapManager.MapManager");
-        if (!mgr) return false;
         const bool habitats = Enabled(CategoryId::habitat);
         if (habitats && (species_.size() != ids.size() || !std::equal(ids.begin(), ids.end(), species_.begin()))) {
             species_.assign(ids.begin(), ids.end());
@@ -102,7 +91,9 @@ class MapCatalog {
             next_ = {};
         }
         if (Clock::now() < next_) return false;
-        Object* dictionary{};
+        auto* mgr = Static(r, kWorld, "get_MapMgr", "Azur.Gameplay.MapManager.MapManager");
+        if (!mgr) return false;
+        bool fetched{};
         int budget = 20;
         while (budget && Clock::now() < until) {
             Object* list{};
@@ -112,20 +103,24 @@ class MapCatalog {
                 const auto& entry = layers[layer_];
                 category = entry.category;
                 if (!Enabled(category)) { ++layer_; continue; }
+                // Asking for the entire map dictionary costs a frame on JP
+                // even when the selected layers are empty. Request one layer.
+                if (fetched) return false;
+                fetched = true;
+                lastLayer = entry.key;
                 if (entry.getter) {
                     bool big = true;
                     list = Ref(r, mgr, entry.getter, listType, {kInt,kBool}, {&scene,&big});
                 } else {
-                    if (!dictionary) {
-                        bool big = false;
-                        dictionary = Ref(r, mgr, "GetMapNodeDic", "@ref", {kInt,kBool}, {&scene,&big});
-                    }
                     auto k = r.Enum(kindType, entry.key);
-                    if (dictionary && Get<bool>(r,dictionary,"ContainsKey",kBool,{kindType},{&k}))
-                        list = Ref(r,dictionary,"get_Item",listType,{kindType},{&k});
+                    bool big = false;
+                    list = Ref(r,mgr,"GetMapNodeListByType",listType,{kInt,kindType,kBool},{&scene,&k,&big});
                 }
             } else if (habitats && habitat_ < species_.size() * 2) {
+                if (fetched) return false;
+                fetched = true;
                 category = CategoryId::habitat;
+                lastLayer = "habitat";
                 species = species_[habitat_ / 2];
                 auto pet = static_cast<int>(species);
                 bool night = (habitat_ % 2) != 0, big = true, fixed = false;
@@ -158,88 +153,26 @@ class MapCatalog {
         return false;
     }
 
-    static CategoryId Material(int type, int item) {
-        switch (type) {
-        case 1: return CategoryId::berry;
-        case 2: return CategoryId::herb;
-        case 3: return CategoryId::flower;
-        case 4: return CategoryId::food;
-        case 5:
-            // Item families from the JP WorldCollecting table.
-            switch (item / 1000) {
-            case 300: return CategoryId::wood;
-            case 301: return CategoryId::stone;
-            case 303: case 312: return CategoryId::ore;
-            case 305: case 317: return CategoryId::fibre;
-            }
-        }
-        return CategoryId::otherMaterial;
-    }
-
-    bool Resources(Runtime& r, const Scene& scene, Clock::time_point until) {
-        using namespace managed;
-        if (Clock::now() < nextResources_) return false;
-        if (keys_.empty()) keys_ = TableIds(r, resourceTable);
-        while (keyIndex_ < keys_.size()) {
-            if (Clock::now() >= until) return false;
-            const auto id = keys_[keyIndex_++];
-            auto* row = TableRow(r, resourceTable, "Azur.Gameplay.Table.TDWorldCollecting", id);
-            if (!row) continue;
-            const auto item = Get<int>(r, row, "get_itemId");
-            Resource material{Material(Get<int>(r, row, "get_type"), item),item,Name(r,row)};
-            for (const auto spawner : CopyIds(r, Ref(r, row, "get_spawnerId", kIds)))
-                resources_[spawner].push_back(material);
-        }
-        if (objects_.empty())
-            objects_ = CopyIds(r, MapIds(r, scene, r.Enum(kObjectKind, "BreakableItem"), false));
-        int budget = 32;
-        while (objectIndex_ < objects_.size()) {
-            if (!budget-- || Clock::now() >= until) return false;
-            auto id = objects_[objectIndex_++];
-            auto* row = MapRow(r, scene, id);
-            if (!row || Get<int>(r,row,"get_isstory")) continue;
-            auto it = resources_.find(Get<int>(r,row,"get_spawnerId"));
-            if (it == resources_.end() || std::none_of(it->second.begin(), it->second.end(),
-                    [&](const Resource& material){ return Enabled(material.kind); })) continue;
-            auto* server = Ref(r, scene.map, "GetServerData", kObjectData, {kInt}, {&id});
-            if (server ? (!r.Read<bool>(server,"active",kBool) || r.Read<bool>(server,"complete",kBool)) :
-                (!Get<bool>(r, scene.map, "IsObjectActive", kBool, {kInt}, {&id}) ||
-                  Get<bool>(r, scene.map, "IsObjectComplete", kBool, {kInt}, {&id}))) continue;
-            const auto pos = Get<managed::Point>(r,row,"get_Position", kVector);
-            if (!Valid(pos)) continue;
-            for (const auto& resource : it->second)
-                if (Enabled(resource.kind))
-                    materials_.push_back({resource.kind, static_cast<std::uint64_t>(id), static_cast<std::uint32_t>(resource.id),
-                        pos.x,pos.y,pos.z,resource.name,!server});
-        }
-        materials.swap(materials_);
-        materials_.clear();
-        objectIndex_ = 0;
-        nextResources_ = Clock::now() + std::chrono::seconds(30);
-        return true;
-    }
 public:
-    std::vector<WorldTarget> points, materials;
+    std::string_view lastLayer{"catalog"};
+    std::vector<WorldTarget> points;
     std::string error, status;
     std::string Progress() const {
         return " layer=" + std::to_string(layer_) + " index=" + std::to_string(cursor_) +
-            " visited=" + std::to_string(visited_) + " resources=" + std::to_string(objectIndex_) +
-            "/" + std::to_string(objects_.size());
+            " visited=" + std::to_string(visited_);
     }
-    void Step(Runtime& r, const Scene& scene, std::uint64_t mask, const Watchlist* watch) {
+    void Step(Runtime& r, const Scene& scene, std::uint64_t mask, const Watchlist* watch, Clock::time_point until) {
+        lastLayer = "catalog";
         if (mask != mask_) {
             mask_ = mask;
             pending_.clear();
-            materials_.clear();
             positions_.clear();
-            cursor_ = layer_ = habitat_ = objectIndex_ = 0;
+            cursor_ = layer_ = habitat_ = 0;
             visited_ = invalid_ = otherScene_ = 0;
-            next_ = nextResources_ = {};
+            next_ = {};
             std::erase_if(points,[&](const auto& x) { return !Enabled(x.category); });
-            std::erase_if(materials,[&](const auto& x) { return !Enabled(x.category); });
         }
         if (!mask || !watch) return;
-        const auto until = Clock::now() + std::chrono::microseconds(850);
         bool changed{};
         try {
             if (Clock::now() >= next_ || (Enabled(CategoryId::habitat) &&
@@ -249,22 +182,12 @@ public:
             error = std::string("Radar map locations: ") + e.what();
             next_ = Clock::now() + std::chrono::seconds(15);
         }
-        if (Clock::now() < until && (Enabled(CategoryId::wood) || Enabled(CategoryId::ore) || Enabled(CategoryId::stone) ||
-            Enabled(CategoryId::fibre) || Enabled(CategoryId::berry) || Enabled(CategoryId::herb) || Enabled(CategoryId::flower) ||
-            Enabled(CategoryId::food) || Enabled(CategoryId::otherMaterial))) {
-            try { changed |= Resources(r, scene, until); }
-            catch (const std::exception& e) {
-                error = std::string("Radar resources: ") + e.what();
-                nextResources_ = Clock::now() + std::chrono::seconds(30);
-            }
-        }
         if (changed)
             status = "Radar: locations=" + std::to_string(points.size()) + " habitats=" +
                 std::to_string(std::count_if(points.begin(), points.end(), [](const auto& m) { return m.species != 0; })) +
-                " resources=" + std::to_string(materials.size()) + " selected_species=" + std::to_string(species_.size()) +
+                " selected_species=" + std::to_string(species_.size()) +
                 " nodes=" + std::to_string(nodeCount_) + " missing_pos=" + std::to_string(skipped_) +
-                " elsewhere=" + std::to_string(crossScene_) + " resource_ids=" + std::to_string(objects_.size()) +
-                " spawners=" + std::to_string(resources_.size());
+                " elsewhere=" + std::to_string(crossScene_);
     }
 };
 } // namespace radar

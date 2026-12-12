@@ -4,11 +4,13 @@
   "messages": {
     "font.label": "标记字号（%）",
     "window.title": "野外奇波蛋",
-    "plugin.description": "显示当前地图中可拾取的野外奇波蛋、距离及已知品质",
+    "plugin.description": "标出已加载区域内可见的野外奇波蛋、距离和已知品质",
     "range.label": "范围（米）",
     "icons.label": "显示头像和蛋图标",
     "debug.label": "记录扫描结果",
-    "scan.visible": "范围内 {0} 枚 / 本图可用 {1} 枚 / 已完成 {2} 处",
-    "mark.live": "{0}m"
+    "scan.visible": "现场确认 {0} 枚 / 范围内 {1} 枚 / 已标记 {2} 枚",
+    "mark.live": "{0}m",
+    "scan.empty": "已加载区域未发现可见的奇波蛋",
+    "scan.unavailable": "本次未能完整核实附近的奇波蛋"
   }
 }

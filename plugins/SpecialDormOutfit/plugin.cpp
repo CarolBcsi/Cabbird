@@ -21,7 +21,7 @@ struct Settings{bool enabled{true},interfaceModels{true},inertiaEnabled{true};st
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings,enabled,interfaceModels,inertiaEnabled,looks)
 struct Outfit{std::string key,characterKey,character,outfitKey,outfit;int hero{},unit{};std::vector<int> groups;};
 struct ProfileJob {int unit{};std::filesystem::path garment,partition,skin;std::atomic<int> phase{};special_dorm::GarmentProfile garmentData;special_dorm::PartitionProfile partitionData;special_dorm::SkinProfile skinData;std::string error;};
-struct InterfaceSource {special_dorm::ManagedRef object;special_dorm::RetargetSpec spec;};
+struct InterfaceSource {special_dorm::ManagedRef object;special_dorm::RetargetSpec spec;special_dorm::ManagedRef owner,visibility;};
 struct HeroRow{int hero{},worldUnit{},dormUnit{};};
 struct UiLabels {
  std::array<std::string,2> section;
@@ -40,7 +40,7 @@ struct Context{
  explicit Context(const CabbirdHostApiV1* host):text(host){}Localizer text;ConfigStore config;
  std::vector<Outfit> outfits;special_dorm::DisplayRetarget retarget;special_dorm::MeshPartitions partitions;special_dorm::OpacitySupport opacity;
  std::map<int,std::unique_ptr<special_dorm::SkinToneSupport>> skins;std::map<int,std::unique_ptr<ProfileJob>> profiles;native::Cache metadata;
- std::vector<InterfaceSource> interfaces;Clock::time_point nextInterfaceScan{};const CabbirdSchedulerServiceV1* scheduler{};
+ special_dorm::ManagedRef localPlayer;std::vector<InterfaceSource> interfaces;Clock::time_point nextInterfaceScan{};const CabbirdSchedulerServiceV1* scheduler{};
  const CabbirdCoreServiceV1* core{};const CabbirdIl2CppServiceV2* il2cpp{};const CabbirdUnityPlayerServiceV1* player{};const CabbirdWindowServiceV1* windows{};const CabbirdGameLifecycleServiceV1* lifecycle{};
  CabbirdGenerationHandleV1 window{},cleanup{};std::atomic_bool running{},armed{},dirty{},rebuild{},appearanceDirty{};bool worldReady{};
  // settings / labels / expansion belong to Render; requested / applied belong to Game.
@@ -112,6 +112,9 @@ std::vector<special_dorm::RetargetSpec> FindSources(special_dorm::Runtime& r,Con
     if(selected.empty())return result;
     auto* players=r.Invoke(r.Method(kWorld,"get_playerMgr","Azur.Gameplay.PlayerModule.PlayerManager",{},true));
     auto* mine=Call(r,players,"get_myPlayerData","Azur.Gameplay.PlayerModule.MyPlayerData");
+    if(c.localPlayer.Get(r)!=mine)c.localPlayer=special_dorm::ManagedRef(r,mine);
+    auto* mount=r.Ref(mine,"mountData");auto* riderHandle=mount?Call(r,mount,"GetRiderEntity","Lens.Gameplay.Modules.BigWorld.EntityHandle"):nullptr;
+    auto* riderEntity=riderHandle?Call(r,riderHandle,"get_entity","Lens.Gameplay.Modules.BigWorld.Entity"):nullptr;
     for(auto* formation:r.Items(r.Ref(mine,"formationHeroes"),16)) {
         auto* create=r.Ref(formation,"createData");
         if(!create)continue;
@@ -119,7 +122,9 @@ std::vector<special_dorm::RetargetSpec> FindSources(special_dorm::Runtime& r,Con
         const auto found=selected.find(hero);if(found==selected.end())continue;
         auto* handle=Call(r,formation,"GetHeroEntity","Lens.Gameplay.Modules.BigWorld.EntityHandle");
         auto* entity=handle?Call(r,handle,"get_entity","Lens.Gameplay.Modules.BigWorld.Entity"):nullptr;
-        if(!entity)continue;
+        // A mount can display a separate rider entity instead of the parked formation avatar.
+        for(auto* sourceEntity:std::array<Object*,2>{riderEntity,entity}){
+        entity=sourceEntity;if(!entity)continue;
         auto* entityData=r.Ref(entity,"data");
         auto* transform=Call(r,entityData,"get_transform","Lens.Gameplay.Modules.BigWorld.RelativeTransform");
         auto* go=transform?Call(r,transform,"get_gameObject","UnityEngine.GameObject"):nullptr;
@@ -136,19 +141,63 @@ std::vector<special_dorm::RetargetSpec> FindSources(special_dorm::Runtime& r,Con
             result.push_back({Int(r,formation,"get_index"),hero,found->second->dormUnit,avatar,source,target,
                 static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(entityData))});break;
         }
+        if(!result.empty()&&result.back().slot==Int(r,formation,"get_index"))break;
+        }
     }
     if(settings.interfaceModels) {
         const auto now=Clock::now();
         if(now<c.nextInterfaceScan){
             for(auto& cached:c.interfaces){auto spec=cached.spec;spec.source=cached.object.Get(r);
                 if(!special_dorm::Alive(r,spec.source)||owned.contains(spec.source)||!selected.contains(spec.hero))continue;
+                if(cached.visibility&&!r.Value<bool>(Call(r,cached.visibility.Get(r),"get_bShow","System.Boolean")))continue;
+                if(cached.owner){auto* owner=cached.owner.Get(r);if(!special_dorm::Alive(r,owner)||!r.Value<bool>(Call(r,owner,"get_activeInHierarchy","System.Boolean")))continue;}
                 auto* go=Call(r,spec.source,"get_gameObject","UnityEngine.GameObject");
-                if(r.Value<bool>(Call(r,go,"get_activeInHierarchy","System.Boolean")))result.push_back(std::move(spec));
+                if(r.Value<bool>(Call(r,go,"get_activeInHierarchy","System.Boolean"))){std::erase_if(result,[&](const auto& v){return v.source==spec.source;});result.push_back(std::move(spec));}
             }
             return result;
         }
         c.nextInterfaceScan=now+std::chrono::milliseconds(1500);c.interfaces.clear();
         bool inactive=false;
+        // UI scenes are managed UIEntity objects, not Unity components. Read the
+        // game's existing registry rather than asking Unity to scan for this type.
+        auto* uiEntities=r.Static<Object*>(r.Field("Azur.Gameplay.UI.UIEntityRegistry","m_entityMap","System.Collections.Generic.HashSet<Azur.Gameplay.UI.IUIEntity>",true));
+        auto* sceneType=r.Class("Azur.Gameplay.UI.UISceneModule");auto* multiType=r.Class("Lens.Gameplay.UI.ModuleMultiUIScene");
+        auto* pageType=r.Class("Azur.Gameplay.UI.Page");auto* teamPageType=r.Class("Lens.Gameplay.UI.PageMultiTeamFormation");
+        std::vector<std::pair<Object*,Object*>> scenes;
+        auto addScene=[&](Object* scene,Object* visibility){if(!scene||!r.Value<bool>(Call(r,visibility,"get_bShow","System.Boolean")))return;
+            auto existing=std::find_if(scenes.begin(),scenes.end(),[&](const auto& row){return row.first==scene;});if(existing==scenes.end())scenes.emplace_back(scene,visibility);else if(r.Is(visibility,pageType))existing->second=visibility;
+        };
+        for(auto* entity:r.Items(uiEntities,2048)){
+            if(r.Is(entity,sceneType)){
+                auto* visibility=entity;auto* parent=Call(r,entity,"get_parent","Azur.Gameplay.UI.IUIEntity");
+                for(int depth=0;parent&&depth<16;++depth){if(r.Is(parent,pageType)){visibility=parent;break;}parent=Call(r,parent,"get_parent","Azur.Gameplay.UI.IUIEntity");}
+                addScene(entity,visibility);
+            }
+            // Static preview modules are owned by their visible page and may not
+            // use the standalone UISceneModule.bShow flag or registry entry.
+            if(r.Is(entity,teamPageType))addScene(r.Ref(entity,"m_ModuleHeroShow","Lens.Gameplay.UI.ModuleMultiUIScene"),entity);
+        }
+        for(const auto& [scene,visibility]:scenes){
+            auto* sceneRoot=Call(r,scene,"get_modelRoot","UnityEngine.Transform");if(!special_dorm::Alive(r,sceneRoot))sceneRoot=Call(r,scene,"get_sceneRoot","UnityEngine.Transform");
+            Object* owner=r.Is(visibility,pageType)?Call(r,visibility,"get_gameObject","UnityEngine.GameObject"):nullptr;
+            if(!special_dorm::Alive(r,owner)&&special_dorm::Alive(r,sceneRoot))owner=Call(r,sceneRoot,"get_gameObject","UnityEngine.GameObject");
+            if(!special_dorm::Alive(r,owner))continue;
+            auto add=[&](Object* avatar,int hero,const HeroRow& row){
+                if(owned.contains(avatar)||std::any_of(result.begin(),result.end(),[&](const auto& v){return v.slot<0&&v.source==avatar;}))return;
+                special_dorm::RetargetSpec spec{-std::abs(Int(r,avatar,"GetInstanceID"))-32,hero,row.dormUnit,avatar,UnitPath(r,row.worldUnit,true),UnitPath(r,row.dormUnit,true)};
+                std::erase_if(result,[&](const auto& v){return v.source==avatar;});c.interfaces.push_back({special_dorm::ManagedRef(r,avatar),spec,special_dorm::ManagedRef(r,owner),special_dorm::ManagedRef(r,visibility)});result.push_back(std::move(spec));
+            };
+            if(r.Is(scene,multiType))for(const auto& [hero,row]:selected){int id=hero;Object* model{};
+                if(!r.Value<bool>(Call(r,scene,"TryGetHeroGameObject","System.Boolean",{"System.Int32","UnityEngine.GameObject&"},{&id,&model}))||!special_dorm::Alive(r,model))continue;
+                auto* list=Call(r,model,"GetComponentsInChildren","UnityEngine.Component[]",{"System.Type","System.Boolean"},{r.SystemType("Lens.Gameplay.Managers.CostumeChangeManager.BiologyAvatar"),&inactive});
+                for(auto* avatar:r.Items(list,16))if(!owned.contains(avatar)){add(avatar,hero,*row);break;}
+            }
+            auto* scanRoot=special_dorm::Alive(r,sceneRoot)?Call(r,sceneRoot,"get_gameObject","UnityEngine.GameObject"):owner;
+            auto* list=Call(r,scanRoot,"GetComponentsInChildren","UnityEngine.Component[]",{"System.Type","System.Boolean"},{r.SystemType("Lens.Gameplay.Managers.CostumeChangeManager.BiologyAvatar"),&inactive});
+            for(auto* avatar:r.Items(list,128)){if(owned.contains(avatar))continue;auto name=r.View().ReadString(Call(r,avatar,"get_name","System.String")).value_or("");
+                for(const auto& [hero,row]:selected){auto expected=PrefabName(UnitPath(r,row->worldUnit,true));if(name==expected||name==expected+"(Clone)"){add(avatar,hero,*row);break;}}
+            }
+        }
         auto* avatars=r.Invoke(r.Method("UnityEngine.Object","FindObjectsOfType","UnityEngine.Object[]",{"System.Type","System.Boolean"},true),nullptr,
             {r.SystemType("Lens.Gameplay.Managers.CostumeChangeManager.BiologyAvatar"),&inactive});
         for(auto* avatar:r.Items(avatars,512)) {
@@ -160,7 +209,7 @@ std::vector<special_dorm::RetargetSpec> FindSources(special_dorm::Runtime& r,Con
                 const auto source=UnitPath(r,row->worldUnit,true),name=PrefabName(source);
                 if(actual!=name && actual!=name+"(Clone)")continue;
                 special_dorm::RetargetSpec spec{-std::abs(Int(r,avatar,"GetInstanceID"))-32,hero,row->dormUnit,avatar,source,UnitPath(r,row->dormUnit,true)};
-                c.interfaces.push_back({special_dorm::ManagedRef(r,avatar),spec});result.push_back(std::move(spec));break;
+                c.interfaces.push_back({special_dorm::ManagedRef(r,avatar),spec,{}, {}});result.push_back(std::move(spec));break;
             }
         }
     }
@@ -242,10 +291,10 @@ void CABBIRD_CALL Update(void* raw,double)noexcept{auto& c=*static_cast<Context*
  if(!c.running.load())return;ConsumeEdits(c);if(!c.armed.load())return;
  const bool selected=c.applied.enabled&&std::any_of(c.applied.looks.begin(),c.applied.looks.end(),[](const auto& look){return look.second.enabled;});
  if(!selected&&!c.rebuild.load()&&!c.retarget.Count()){c.appearanceDirty.store(false);DropInactiveProfiles(c);return;}
- if(!c.worldReady){if(!PlayerValid(ReadPlayer(c.player)))return;c.worldReady=true;}
+ if(!c.worldReady){if(PlayerValid(ReadPlayer(c.player)))c.worldReady=true;else if(!c.applied.interfaceModels)return;}
  if(!EnsureProfiles(c))return;
  if(c.appearanceDirty.exchange(false)&&!(c.rebuild.load()&&c.dirty.load())&&c.retarget.Count())static_cast<void>(c.il2cpp->with_runtime_v2(c.il2cpp->user,AppearanceWork,&c));
- auto now=Clock::now();if(!c.dirty.exchange(false)&&now<c.next)return;c.next=now+std::chrono::milliseconds(c.retarget.Pending()?100:1500);
+ auto now=Clock::now();if(!c.dirty.exchange(false)&&!c.retarget.BindingDirty()&&now<c.next)return;c.next=now+std::chrono::milliseconds(c.retarget.Pending()?100:1500);
  static_cast<void>(c.il2cpp->with_runtime_v2(c.il2cpp->user,Work,&c));
  }catch(const std::exception& e){Fail(c,e.what());}catch(...){}}
 bool Section(const CabbirdUiServiceV1* ui,const std::array<std::string,2>& titles,bool open){
@@ -319,7 +368,11 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host,void** output)noe
  auto c=std::make_unique<Context>(host);c->core=Query<CabbirdCoreServiceV1>(host,CABBIRD_CORE_SERVICE_V1_ID);auto invocation=cabbird::sdk::Host(host).Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID,2);c->il2cpp=invocation&&invocation.get()->struct_size>=sizeof(CabbirdIl2CppServiceV2)?invocation.get():nullptr;c->player=Query<CabbirdUnityPlayerServiceV1>(host,CABBIRD_UNITY_PLAYER_SERVICE_V1_ID);c->windows=Query<CabbirdWindowServiceV1>(host,CABBIRD_WINDOW_SERVICE_V1_ID);c->lifecycle=Query<CabbirdGameLifecycleServiceV1>(host,CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID);auto* hooks=Query<CabbirdUnityMethodHookServiceV1>(host,CABBIRD_UNITY_METHOD_HOOK_SERVICE_V1_ID);
  if(!c->core||!c->core->log||!c->core->plugin_directory||!c->il2cpp||!c->il2cpp->with_runtime_v2||!c->il2cpp->release_handles||!c->player||!c->player->snapshot||!c->windows||!c->windows->register_window||!c->windows->release_window||!c->windows->begin||!c->windows->end||!c->lifecycle||!c->lifecycle->register_stop_cleanup||!c->lifecycle->unregister_stop_cleanup||!hooks||!hooks->create||!hooks->refresh||!hooks->release||!hooks->begin_callback||!hooks->end_callback||!hooks->with_runtime)return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
  c->scheduler=Query<CabbirdSchedulerServiceV1>(host,CABBIRD_SCHEDULER_SERVICE_V1_ID);if(!c->scheduler||!c->scheduler->schedule)return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
- c->retarget.Bind(hooks,c->il2cpp);auto* context=c.get();auto logger=[context](const std::string& line){Log(*context,CABBIRD_CORE_LOG_LEVEL_V1_INFO,"SpecialDormOutfit: "+line);};c->retarget.activeEntity=[context](){const auto player=ReadPlayer(context->player);return PlayerValid(player)?player.entity_id:std::uint64_t{0};};c->retarget.log=logger;c->partitions.log=logger;c->retarget.afterPose=[context](special_dorm::Runtime& r){for(auto& [id,skin]:context->skins)skin->Refresh(r);context->partitions.AfterPose(r);Snapshot(*context);};
+ c->retarget.Bind(hooks,c->il2cpp);auto* context=c.get();auto logger=[context](const std::string& line){Log(*context,CABBIRD_CORE_LOG_LEVEL_V1_INFO,"SpecialDormOutfit: "+line);};c->retarget.activeEntity=[context](special_dorm::Runtime& r){
+  auto* mine=context->localPlayer.Get(r);if(mine){auto* mount=r.Ref(mine,"mountData");auto* rider=mount?Call(r,mount,"GetRiderEntity","Lens.Gameplay.Modules.BigWorld.EntityHandle"):nullptr;
+   for(auto* handle:std::array<Object*,2>{rider,Call(r,mine,"GetHeroEntity","Lens.Gameplay.Modules.BigWorld.EntityHandle")}){auto* entity=handle?Call(r,handle,"get_entity","Lens.Gameplay.Modules.BigWorld.Entity"):nullptr;auto* data=entity?r.Ref(entity,"data"):nullptr;if(data)return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(data));}
+  }const auto player=ReadPlayer(context->player);return PlayerValid(player)?player.entity_id:std::uint64_t{0};
+ };c->retarget.beforeRelease=[context](special_dorm::Runtime& r){ClearAppearance(*context,r);};c->retarget.log=logger;c->partitions.log=logger;c->retarget.afterPose=[context](special_dorm::Runtime& r){for(auto& [id,skin]:context->skins)skin->Refresh(r);context->partitions.AfterPose(r);Snapshot(*context);};
  std::size_t size{};auto status=c->core->plugin_directory(c->core->user,nullptr,&size);if(!Succeeded(status)&&status.code!=CABBIRD_STATUS_V1_BUFFER_TOO_SMALL)return status;std::string directory(size,'\0');status=c->core->plugin_directory(c->core->user,directory.data(),&size);if(!Succeeded(status))return status;while(!directory.empty()&&directory.back()=='\0')directory.pop_back();auto assets=std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(directory.data()),directory.size()))/"assets";
  auto read=[&](const std::string& file){std::ifstream input(assets/file);native::Require(bool(input),"Outfit data unavailable: "+file);return Json::parse(input);};auto roster=read("outfits.json");std::set<int> heroes,units;
  for(const auto& row:roster.at("outfits")){Outfit outfit{row.at("key"),row.at("characterKey"),row.at("character"),row.at("outfitKey"),row.at("outfit"),row.at("hero"),row.at("unit"),row.at("groups").get<std::vector<int>>()};native::Require(heroes.insert(outfit.hero).second&&units.insert(outfit.unit).second,"Duplicate special outfit entry");for(int group:outfit.groups)native::Require(group>=0&&group<4,"Invalid outfit opacity group");

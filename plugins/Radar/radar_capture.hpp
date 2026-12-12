@@ -3,6 +3,7 @@
 
 #include "radar_data.hpp"
 #include "replay_catalog.hpp"
+#include "replay_locations.hpp"
 
 #include <istream>
 #include <optional>
@@ -91,6 +92,17 @@ private:
 
 using Point = std::array<double, 3>;
 
+inline std::optional<Point> EncounterPoint(std::int32_t scene, std::uint64_t object) {
+    if (!object || object > UINT32_MAX) return {};
+    const auto key = std::pair{scene, static_cast<std::uint32_t>(object)};
+    const auto& rows = catalog::encounterLocations;
+    const auto it = std::lower_bound(std::begin(rows), std::end(rows), key, [](const auto& row, auto k) {
+        return std::pair{row.scene, row.object} < k;
+    });
+    if (it == std::end(rows) || it->scene != scene || it->object != object) return {};
+    return Point{it->x_mm / 1000., it->y_mm / 1000., it->z_mm / 1000.};
+}
+
 inline std::optional<Point> Position(std::optional<Message> message) {
     if (!message) return {};
     Point point{};
@@ -169,7 +181,8 @@ public:
 
     void Lose() {
         scene_ = 0;
-        owner_ = line_ = local_ = pending_ = 0;
+        local_ = pending_ = 0;
+        identities_.clear();
         ClearScene();
         marks_.clear();
     }
@@ -249,18 +262,24 @@ private:
     static constexpr std::size_t kWorldLimit = 16384;
     std::int32_t scene_{};
     std::uint32_t epoch_{};
-    std::uint64_t owner_{}, line_{}, local_{}, pending_{}, control_{};
+    std::uint64_t local_{}, pending_{}, control_{};
+    std::map<std::int32_t, WorldIdentity> identities_;
     bool search_{}, entered_{};
     Motion outbound_;
     std::map<std::uint64_t, Unit> players_;
     std::map<Slot, Unit> units_;
     std::map<std::uint64_t, Slot> entities_;
-    std::set<Slot> retired_;
+    std::map<Slot, std::uint64_t> retired_;
+    std::map<std::uint64_t, std::uint64_t> groupTimes_;
     std::map<std::pair<std::int32_t, Slot>, Unit> marks_;
 
     static std::uint32_t Trait(std::uint64_t kind) { return kind <= 5 ? static_cast<std::uint32_t>(kind) : 0; }
 
     void ClearScene() {
+        for (const auto& [slot, unit] : units_) {
+            if (unit.category == CategoryId::special && unit.motion.point && EncounterPoint(scene_, slot.object))
+                PutMark(scene_, slot, unit.species, unit.motion.point, unit.trait);
+        }
         ++epoch_;
         control_ = 0;
         outbound_ = {};
@@ -270,6 +289,7 @@ private:
         units_.clear();
         entities_.clear();
         retired_.clear();
+        groupTimes_.clear();
     }
 
     bool Map(Message map, Message notify) {
@@ -280,17 +300,29 @@ private:
         const auto entrant = notify.Get(5), command = notify.Get(1);
         const bool entered = command == 256 && entrant && (!local_ || local_ == entrant);
         if (scene_ && id != static_cast<std::uint64_t>(scene_) && !entered && id != pending_) return false;
-        const auto owner = map.Number(1).value_or(notify.Get(2));
-        const auto line = map.Number(13).value_or(notify.Get(14));
-        const bool new_world = (owner_ && owner && owner_ != owner) || (line_ && line && line_ != line);
-        const bool reentered = entered && entered_ && scene_ == static_cast<std::int32_t>(id);
-        if (new_world) marks_.clear();
-        else if (reentered)
-            std::erase_if(marks_, [id](const auto& row) { return row.first.first == static_cast<std::int32_t>(id); });
-        if (id != static_cast<std::uint64_t>(scene_) || new_world || reentered) ClearScene();
-        scene_ = static_cast<std::int32_t>(id);
-        if (owner) owner_ = owner;
-        if (line) line_ = line;
+        const auto next = static_cast<std::int32_t>(id);
+        const bool reentered = entered && entered_ && scene_ == next;
+        if (scene_ != next || reentered) ClearScene();
+        scene_ = next;
+        if (entered) {
+            // Each map has its own line. Only our entry establishes identity:
+            // a partial refresh or another player's entrance must not evict it.
+            const auto creator = notify.Get(2);
+            const WorldIdentity identity{creator ? creator : map.Get(1), notify.Number(14).value_or(map.Get(13))};
+            const auto prior = identities_.find(scene_);
+            const bool changed = prior != identities_.end() && prior->second != identity;
+            if (changed || reentered) {
+                auto it = marks_.lower_bound({scene_, {}});
+                while (it != marks_.end() && it->first.first == scene_) {
+                    if (changed || !identity.owner || !EncounterPoint(scene_, it->first.second.object))
+                        it = marks_.erase(it);
+                    else ++it;
+                }
+            }
+            if (identity.owner && (prior != identities_.end() || identities_.size() < kWorldLimit))
+                identities_.insert_or_assign(scene_, identity);
+            else if (!identity.owner) identities_.erase(scene_);
+        }
         if (id == pending_) pending_ = 0;
         if (entered || (!local_ && entrant && command != 6)) local_ = entrant;
         entered_ |= entered;
@@ -299,10 +331,31 @@ private:
         map.Each(9, [&](Message object) {
             const auto object_id = object.Get(1);
             if (!object_id) return;
-            if (object.Number(2) == 0 || object.Get(3)) { RemoveObject(object_id); return; }
             const auto expansion = object.GetChild(6);
-            Group(object_id, expansion.GetChild(1), 1, object.Child(9));
-            Group(object_id, expansion.GetChild(3), 3, object.Child(9));
+            const auto stamp = object.Get(4);
+            const bool inactive = object.Number(2) == 0 || object.Get(3);
+            // An older replay delta cannot revive a cleared slot. Only a new
+            // active group refresh explicitly listing that member can do so.
+            if (stamp && (expansion.Child(1) || expansion.Child(3)) &&
+                (groupTimes_.size() < kWorldLimit || groupTimes_.contains(object_id))) {
+                auto& latest = groupTimes_[object_id];
+                if (stamp < latest) return;
+                latest = stamp;
+                if (command == 38 && !inactive && object.Get(2)) {
+                    const auto refresh = [&](std::uint64_t index) {
+                        if (index > UINT32_MAX) return;
+                        const auto it = retired_.find({object_id, static_cast<std::uint32_t>(index)});
+                        if (it != retired_.end() && stamp > it->second) retired_.erase(it);
+                    };
+                    expansion.GetChild(1).Numbers(2, refresh);
+                    expansion.GetChild(3).Numbers(4, refresh);
+                }
+            }
+            if (inactive) { RemoveObject(object_id); return; }
+            GroupRoster roster;
+            Group(object_id, expansion.GetChild(1), 1, object.Child(9), roster);
+            Group(object_id, expansion.GetChild(3), 3, object.Child(9), roster);
+            if (roster.classified) RefreshGroup(object_id, roster);
         });
         map.Numbers(11, [&](auto id_to_remove) { RemoveObject(id_to_remove); });
         return true;
@@ -393,11 +446,32 @@ private:
         return &unit;
     }
 
-    void Group(std::uint64_t object, Message group, unsigned base, std::optional<Message> anchor) {
+    struct GroupRoster {
+        bool classified{};
+        std::set<std::uint32_t> special;
+    };
+
+    void RefreshGroup(std::uint64_t object, const GroupRoster& roster) {
+        auto mark = marks_.lower_bound({scene_, {object, 0}});
+        while (mark != marks_.end() && mark->first.first == scene_ && mark->first.second.object == object) {
+            if (!roster.special.contains(mark->first.second.index)) mark = marks_.erase(mark);
+            else ++mark;
+        }
+        for (auto it = units_.lower_bound({object, 0}); it != units_.end() && it->first.object == object; ++it) {
+            auto& unit = it->second;
+            if (unit.category == CategoryId::special && !roster.special.contains(it->first.index)) {
+                unit.category = CategoryId::monster;
+                unit.trait = 0;
+            }
+        }
+    }
+
+    void Group(std::uint64_t object, Message group, unsigned base, std::optional<Message> anchor, GroupRoster& roster) {
         std::vector<std::uint64_t> indices;
         group.Numbers(base + 1, [&](auto index) { if (indices.size() < kWorldLimit) indices.push_back(index); });
         const auto special_index = group.Get(base + 2);
-        const auto special_kind = Trait(group.Get(base + 3));
+        const auto classification = group.Number(base + 3);
+        const auto special_kind = Trait(classification.value_or(0));
         unsigned selections{};
         std::uint64_t chosen{};
         if (base == 3) group.Each(1, [&](Message row) {
@@ -411,6 +485,9 @@ private:
         std::size_t count{};
         group.Each(base, [&](Message) { ++count; });
         const bool matched_roster = indices.size() == count;
+        // A complete ordinary roster may omit its zero trait. A partial
+        // movement/position update carries no such evidence.
+        roster.classified |= classification.has_value() || (matched_roster && count != 0);
         std::size_t order = 0;
         group.Each(base, [&](Message monster) {
             const auto key = monster.Child(6);
@@ -424,10 +501,13 @@ private:
             const Slot slot{object_id, static_cast<std::uint32_t>(index)};
             auto* unit = Put(slot, id);
             if (!unit) return;
-            if (monster.Number(9) == 0) { Retire(id); return; }
+            if (monster.Number(9) == 0) { RetireSlot(slot); return; }
             Identify(*unit, monster.Get(4), monster.Get(7));
             const auto marked = marks_.find({scene_, slot});
-            if (const auto trait = Trait(monster.Get(14))) unit->trait = trait;
+            if (const auto trait = Trait(monster.Get(14))) {
+                unit->trait = trait;
+                if (object_id == object) roster.special.insert(slot.index);
+            }
             else if (special_kind && object_id == object && index == special_index) unit->trait = special_kind;
             else if (marked != marks_.end()) unit->trait = marked->second.trait;
             if (unit->trait || marked != marks_.end()) unit->category = CategoryId::special;
@@ -440,6 +520,7 @@ private:
             (!indices.empty() && std::ranges::find(indices, special_index) == indices.end())) return;
         const Slot slot{object, static_cast<std::uint32_t>(special_index)};
         if (retired_.contains(slot)) return;
+        roster.special.insert(slot.index);
         if (const auto unit = units_.find(slot); unit != units_.end()) {
             unit->second.category = CategoryId::special;
             if (!unit->second.trait) unit->second.trait = special_kind;
@@ -484,13 +565,13 @@ private:
     void RemoveObject(std::uint64_t id) {
         auto it = units_.lower_bound({id, 0});
         while (it != units_.end() && it->first.object == id) {
-            retired_.insert(it->first);
+            RememberRetired(it->first);
             entities_.erase(it->second.id);
             it = units_.erase(it);
         }
         auto mark = marks_.lower_bound({scene_, {id, 0}});
         while (mark != marks_.end() && mark->first.first == scene_ && mark->first.second.object == id) {
-            retired_.insert(mark->first.second);
+            RememberRetired(mark->first.second);
             mark = marks_.erase(mark);
         }
     }
@@ -505,12 +586,22 @@ private:
             entity = entities_.find(unit->second.id);
             if (entity == entities_.end()) return;
         }
-        const auto slot = entity->second;
-        retired_.insert(slot);
-        units_.erase(slot);
+        RetireSlot(entity->second);
+    }
+
+    void RememberRetired(Slot slot) {
+        const auto time = groupTimes_.find(slot.object);
+        retired_.try_emplace(slot, time == groupTimes_.end() ? 0 : time->second);
+    }
+
+    void RetireSlot(Slot slot) {
+        RememberRetired(slot);
+        if (const auto unit = units_.find(slot); unit != units_.end()) {
+            entities_.erase(unit->second.id);
+            units_.erase(unit);
+        }
         marks_.erase({scene_, slot});
         marks_.erase({scene_, {slot.object, UINT32_MAX}});
-        entities_.erase(entity);
     }
 
     void Disappear(std::uint64_t agent) {
@@ -533,6 +624,7 @@ private:
         mark.category = CategoryId::special;
         if (species) mark.species = species;
         if (trait) mark.trait = trait;
+        if (!point && !mark.motion.point) point = EncounterPoint(scene, slot.object);
         mark.motion.Update(point);
     }
 
@@ -558,7 +650,7 @@ private:
         const auto trait = Trait(result.Get(4));
         if (!object || (kind && kind != 2) || !trait) return;
         const auto retired = retired_.lower_bound({object, 0});
-        if (retired != retired_.end() && retired->object == object) return;
+        if (retired != retired_.end() && retired->first.object == object) return;
         std::set<Slot> known;
         for (auto it = units_.lower_bound({object, 0}); it != units_.end() && it->first.object == object; ++it)
             if (it->second.category == CategoryId::special) known.insert(it->first);

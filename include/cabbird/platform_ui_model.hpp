@@ -477,6 +477,9 @@ public:
     [[nodiscard]] PlatformUiState& State() noexcept { return state_; }
     [[nodiscard]] std::vector<InstalledPluginView> VisiblePlugins(
         bool include_developer = true) const;
+    // Indices refer to Snapshot().installed_plugins until the next Publish or list change.
+    [[nodiscard]] const std::vector<std::size_t>& VisiblePluginIndices(
+        bool include_developer = true);
     [[nodiscard]] PlatformUiPluginFilterCounts FilterCounts(
         bool include_developer = true) const;
     [[nodiscard]] PlatformUiIntent NewIntent(
@@ -490,6 +493,16 @@ public:
     }
 
 private:
+    struct PluginListOrder final {
+        std::string search;
+        PlatformUiPluginFilter filter;
+        PlatformUiPluginSort sort;
+        bool include_developer;
+        std::unordered_set<std::string> favorites;
+        std::unordered_set<std::string> running_at_open;
+        std::vector<std::size_t> indices;
+    };
+    std::optional<PluginListOrder> plugin_order_;
     PlatformUiSnapshot snapshot_;
     PlatformUiState state_;
     std::uint64_t next_intent_id_{1};

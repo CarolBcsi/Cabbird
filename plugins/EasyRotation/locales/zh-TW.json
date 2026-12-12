@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "locale": "zh-TW",
+  "messages": {
+    "window.title": "簡化輸出循環",
+    "plugin.description": "法蘭塔普攻後，繼續點擊攻擊可依序接上三段追擊",
+    "toggle.faranta": "法蘭塔 - 普攻必定追擊",
+    "toggle.logging": "記錄技能狀態",
+    "error.native": "無法取得技能資料，請查看執行日誌"
+  }
+}

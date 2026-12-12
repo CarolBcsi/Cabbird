@@ -7,7 +7,7 @@ inline Vec3 ProfileVector(const Json& v){Require(v.is_array()&&v.size()==3,"Inva
 struct SurfaceReference {Vec3 position,normal;std::map<std::string,float> weights;};
 struct GarmentHelper {
  std::string bone,kind;Vec3 scale,proxy;std::map<std::string,float> weights;
- std::vector<std::array<SurfaceReference,3>> surfaces;
+ std::vector<std::array<SurfaceReference,3>> surfaces;std::vector<Vec3> contactProxies;
  std::optional<bool> free;bool frontPanel{},preserveRestGap{};
  struct Dynamics{float stiffness{},damping{},maxOffset{},waistFollow{};};std::optional<Dynamics> dynamics;
 };
@@ -27,6 +27,7 @@ struct GarmentProfile {
    if(h.contains("free"))g.free=h.at("free").get<bool>();g.frontPanel=h.value("frontPanel",false);g.preserveRestGap=h.value("preserveRestGap",false);
    if(h.contains("dynamics")){const auto& d=h.at("dynamics");g.dynamics=GarmentHelper::Dynamics{d.at("stiffness"),d.at("damping"),d.at("maxOffset"),d.at("waistFollow")};}
    if(h.contains("surfaces")){g.proxy=ProfileVector(h.at("proxyLocal"));for(const auto& s:h.at("surfaces")){std::array<SurfaceReference,3> surface;Require(s.at("vertices").size()==3,"Invalid garment surface reference");for(int i=0;i<3;++i){const auto& v=s.at("vertices").at(i);surface[i]={ProfileVector(v.at("position")),ProfileVector(v.at("normal")),v.at("weights").get<std::map<std::string,float>>()};}g.surfaces.push_back(std::move(surface));}}
+   if(h.contains("contactProxies"))for(const auto& point:h.at("contactProxies"))g.contactProxies.push_back(ProfileVector(point));
    p.helpers.push_back(std::move(g));
   }
   if(j.contains("armCapsules"))for(const auto& c:j.at("armCapsules"))p.capsules.push_back({c.at("start"),c.at("end"),c.at("radius")});return p;

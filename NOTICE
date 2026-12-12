@@ -57,6 +57,11 @@ authors are retained in their manifests. RouteCapture and automatic collection
 originate from Azur's AzurPlugins in LA-Sakuya/Cabbird; TrialKibo retains W//Z's
 original manifest.
 
+Easy Rotation is a native C++ adaptation of the plugin by Cabbird / Compeador
+in CabbirdAP/Cabbird pull request #155, licensed under AGPL-3.0-only.
+Native adaptation by CarolBicsi.
+https://github.com/CabbirdAP/Cabbird/pull/155
+
 The optional release/crafting helper sources derive from Kibo and remain under
 tools/. Python helpers and their dependencies are excluded from the default
 build and runtime distribution. Their standalone dependencies are pinned in
@@ -76,8 +81,10 @@ https://github.com/AhKiu69/azurpromilia-kibo-egg-hud
 Radar uses the design of AzurPromiliaPlugins/AzurPromilia_Radar_Plugin as a
 reference. Its native chart adapts MinimapWindow and the marker strokes in
 PuzzleMarkerIcons.cs under AGPL-3.0-only. Species names, elements, enemy and pack mappings, and fixed and
-random rosters use that project's kibo-catalog.json under AGPL-3.0-only. Game data remains the
-property of its developer and publisher. Original source tables:
+random rosters use that project's kibo-catalog.json under AGPL-3.0-only.
+Offline replay locations use its encounter-locations.json (resource 3292500).
+Game data remains the property of its developer and publisher.
+Original source tables:
 https://github.com/X-Zero-L/AzurPromiliaData/tree/33c71b4ba89bba5be3de0723489f2b0fc0ae3e29
 Source: https://github.com/AzurPromiliaPlugins/AzurPromilia_Radar_Plugin
 The offline capture reader uses the public file and protocol formats from:

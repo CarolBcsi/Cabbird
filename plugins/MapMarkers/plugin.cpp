@@ -19,6 +19,7 @@
 #include "cabbird/sdk/il2cpp.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/plugin_support/native_reply.hpp"
+#include "cabbird/plugin_support/world_hud.hpp"
 #include "cabbird/plugin_support/xlua_values.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/config_save_queue.hpp"
@@ -717,12 +718,20 @@ struct TracedTarget {
     const char* source{};
 };
 
+enum class EggState { Unknown, Taken, Inactive, Offscreen, Visible };
+
+struct EggObservation {
+    EggState state{};
+    Vector3 position{};
+};
+
 struct Model {
     Phase phase{Phase::Stopped};
     std::string failure;
     std::vector<Marker> markers;
     // The kibo eggs of the world.
     std::vector<Egg> eggs;
+    std::uint32_t eggsTaken{}, eggsInactive{}, eggsUnconfirmed{}, eggsFiltered{}, eggsOffscreen{};
     std::map<std::int32_t, KindState> kinds;
     // The targets the player traces in the game.
     std::vector<TracedTarget> traced;
@@ -850,6 +859,9 @@ struct Context {
     std::vector<TracedTarget> traced_;
     // The kibo eggs of the world.
     std::vector<Egg> eggs_;
+    // Display observations never change the pickup queue or its source.
+    std::map<std::int32_t, EggObservation> eggObservations_;
+    std::int32_t eggObjectType_{};
     // The places where the eggs can appear.
     std::vector<Egg> places_;
     // The places that were already added, by their number.
@@ -933,6 +945,7 @@ struct Context {
     // How long until the game is asked again which map the player is in.
     double worldPoll_{0.0};
     std::size_t progressCursor_{};
+    std::size_t eggCursor_{};
     std::uint32_t mapId_{};
     // The lists whose system was not ready.
     bool mapNodeReadFailed_{};
@@ -3058,6 +3071,9 @@ std::int32_t CurrentWorldId(const Runtime& runtime) {
 }
 
 void ReadEggs(const Runtime& runtime, Context& c) {
+    c.eggCursor_ = 0;
+    c.eggObservations_.clear();
+    c.eggObjectType_ = 0;
     std::vector<Egg> eggs;
     Object* map = MapService(runtime);
     if (!map) {
@@ -3070,6 +3086,7 @@ void ReadEggs(const Runtime& runtime, Context& c) {
         Note(c, "the Kibo egg object type is unavailable");
         return;
     }
+    c.eggObjectType_ = eggType;
     std::set<std::int32_t> seen;
     // The name of every map, asked of the game once.
     std::map<std::int32_t, std::string> names;
@@ -5398,6 +5415,7 @@ void Publish(Context& c) {
     kept.reserve(c.markers_.size());
     // Only the goals the player has not finished yet.
     for (const auto& marker : c.markers_) {
+        if (marker.kind == kEggKind) continue; // A map icon is not a visible egg.
         bool wanted = false;
         for (const auto& kind : kKinds) if (kind.type == marker.kind) { wanted = true; break; }
         if (!wanted) continue;
@@ -5425,25 +5443,27 @@ void Publish(Context& c) {
         model.kinds[kind.type] = state;
     }
     {
-        std::vector<Egg> eggs;
-        eggs.reserve(c.eggs_.size());
+        const bool enabled = model.kinds[kEggKind].enabled;
+        model.eggs.reserve(c.eggs_.size());
         for (const auto& egg : c.eggs_) {
-            // Only the eggs that can really be picked up now are listed: an
-            // egg whose object is not in the world right now, and an egg that
-            // is taken already, are left out, so the list is the list of eggs
-            // the player can pick up, the same list the run of the pickups
-            // walks. An egg leaves the list the moment it is taken.
-            if (!egg.pickable) continue;
-            // Only the map the player is in.
-            if (settings.currentMapOnly && worldId && egg.mapId != worldId) continue;
-            // Only the eggs that are not taken yet.
-            if (settings.hideDone && egg.complete) continue;
-            // Only the eggs that are not taken yet.
-            const auto found = settings.enabled.find(kEggKind);
-            if (found != settings.enabled.end() && found->second == 0) continue;
-            eggs.push_back(egg);
+            // Candidate places aren't eggs. Keep filter and state counts separate.
+            if (!egg.pickable || egg.objectId <= 0) continue;
+            if (!enabled || egg.mapId != worldId) {
+                ++model.eggsFiltered;
+                continue;
+            }
+            const auto found = c.eggObservations_.find(egg.objectId);
+            const auto state = found == c.eggObservations_.end() ? EggState::Unknown : found->second.state;
+            switch (state) {
+            case EggState::Unknown: ++model.eggsUnconfirmed; continue;
+            case EggState::Taken: ++model.eggsTaken; continue;
+            case EggState::Inactive: ++model.eggsInactive; continue;
+            case EggState::Offscreen: ++model.eggsOffscreen; continue;
+            case EggState::Visible: break;
+            }
+            model.eggs.push_back(egg);
+            model.eggs.back().position = found->second.position;
         }
-        model.eggs = std::move(eggs);
     }
     // The eggs are a kind of their own. The number beside the kind is the
     // number of the eggs that are really listed, the same number the row of
@@ -6378,7 +6398,24 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 // their own switch.
                 const auto kindName = c.text.Text(std::string("kind.") + kind.name,
                     std::string(kind.label));
-                const auto countText = std::to_string(count);
+                auto countText = std::to_string(count);
+                if (kind.type == kEggKind) {
+                    if (!enabled) countText = c.text.Text("state.egg_disabled", "Filtered out");
+                    else if (model->phase != Phase::Ready) countText = c.text.Text("state.egg_pending", "Not synced");
+                    else if (!count && !model->eggsTaken && !model->eggsInactive && !model->eggsUnconfirmed &&
+                             !model->eggsFiltered && !model->eggsOffscreen)
+                        countText = c.text.Text("state.egg_missing", "No records, refresh");
+                    else if (!count) {
+                        const auto taken = std::to_string(model->eggsTaken);
+                        const auto inactive = std::to_string(model->eggsInactive);
+                        const auto unknown = std::to_string(model->eggsUnconfirmed);
+                        const auto filtered = std::to_string(model->eggsFiltered);
+                        const auto offscreen = std::to_string(model->eggsOffscreen);
+                        const std::array<std::string_view, 5> totals{taken, inactive, unknown, filtered, offscreen};
+                        countText = c.text.Format("state.egg_empty",
+                            "0 visible, {0} taken, {1} inactive, {2} not synced, {3} filtered, {4} unverified", totals);
+                    }
+                }
                 const std::array<std::string_view, 2> arguments{kindName, countText};
                 const auto label = c.text.Format("kind.label", "{0} ({1})", arguments) +
                     "##kind" + std::to_string(kind.type);
@@ -6648,7 +6685,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 for (const auto& egg : model->eggs) {
                     c.ui->table_next_row(c.ui->user);
                     cell(std::to_string(egg.id));
-                    cell(c.text.Text("state.egg_live", "spawned now"));
+                    cell(c.text.Text("state.egg_live", "Visible nearby"));
                     cell(egg.mapName.empty() ? std::to_string(egg.mapId) : egg.mapName);
                     cell(std::to_string(egg.position.x) + ", " + std::to_string(egg.position.y) +
                         ", " + std::to_string(egg.position.z));
@@ -6677,17 +6714,66 @@ struct ProgressPoll {
     bool changed{};
 };
 
-// A normal scan populates the full list. Between scans only recheck outstanding
-// goals in the current map. Keep the original rows for the optional history view.
+// Eggs can respawn at an already completed point. Revisit cached objects in
+// small batches without rebuilding the map or enumerating candidate groups.
+template<class Refresh>
+bool PollEggs(Context& c, std::int32_t world, Refresh refresh) {
+    bool changed{};
+    std::size_t budget = 8;
+    for (auto left = c.eggs_.size(); left && budget; --left) {
+        if (c.eggCursor_ >= c.eggs_.size()) c.eggCursor_ = 0;
+        const auto& egg = c.eggs_[c.eggCursor_++];
+        if (!egg.pickable || egg.mapId != world || egg.objectId <= 0) continue;
+        --budget;
+        const auto next = refresh(egg.objectId);
+        auto& old = c.eggObservations_[egg.objectId];
+        if (old.state != next.state || old.position.x != next.position.x ||
+            old.position.y != next.position.y || old.position.z != next.position.z) {
+            old = next;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+// Between scans recheck eggs and outstanding goals in the current map.
 CabbirdStatusV1 CABBIRD_CALL WorldWork(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
     try {
         auto& poll = *static_cast<ProgressPoll*>(raw);
         auto& c = poll.context;
         const Runtime runtime(api->v1);
         poll.world = CurrentWorldId(runtime);
-        if (poll.world <= 0 || c.phase_ != Phase::Ready || c.pickupRunActive.load() || c.markers_.empty()) return Ok();
+        if (poll.world != c.worldId_.load() && !c.eggObservations_.empty()) {
+            c.eggObservations_.clear();
+            poll.changed = true;
+        }
+        if (poll.world <= 0 || c.phase_ != Phase::Ready || c.pickupRunActive.load()) return Ok();
         auto* map = MapService(runtime);
-        if (!map) return Ok();
+        if (!map) {
+            if (!c.eggObservations_.empty()) {
+                c.eggObservations_.clear();
+                poll.changed = true;
+            }
+            return Ok();
+        }
+        if (c.eggObjectType_ && !c.eggs_.empty()) {
+            namespace hud = cabbird::plugins::world_hud;
+            cabbird::plugins::native::Runtime native(*api);
+            auto* manager = hud::Static(native, hud::kWorld, "get_WorldMapMgr", "Azur.Gameplay.World.WorldMapMgr");
+            const hud::Scene scene{poll.world, map, manager};
+            if (PollEggs(c, poll.world, [&](std::int32_t id) -> EggObservation {
+                bool complete{}, active{};
+                const bool known = ServerState(runtime, map, id, complete, active);
+                if (known && complete) return {EggState::Taken};
+                if (known && !active) return {EggState::Inactive};
+                if (!manager) return {};
+                if (auto visible = hud::ReadVisibleEgg(native, scene, id, c.eggObjectType_)) {
+                    const auto& p = visible->position;
+                    return {EggState::Visible, {p.x, p.y, p.z}};
+                }
+                return {known ? EggState::Offscreen : EggState::Unknown};
+            })) poll.changed = true;
+        }
         auto budget = static_cast<std::size_t>(kMarkerBudget);
         for (auto left = c.markers_.size(); left && budget; --left) {
             if (c.progressCursor_ >= c.markers_.size()) c.progressCursor_ = 0;
@@ -6717,9 +6803,17 @@ CabbirdStatusV1 CABBIRD_CALL WorldWork(void* raw, const CabbirdIl2CppApiV2* api)
 
 std::int32_t RefreshWorld(Context& c) {
     ProgressPoll poll{c};
-    if (!Succeeded(c.il2cppV2->with_runtime_v2(c.il2cppV2->user, WorldWork, &poll))) return 0;
-    if (poll.world > 0 && (c.worldId_.exchange(poll.world) != poll.world || poll.changed) &&
-        c.phase_ == Phase::Ready) Publish(c);
+    if (!Succeeded(c.il2cppV2->with_runtime_v2(c.il2cppV2->user, WorldWork, &poll))) {
+        // A failed poll cannot confirm the last visible eggs, even if the
+        // callback already cleared its observations before it failed.
+        if (poll.changed || !c.eggObservations_.empty()) {
+            c.eggObservations_.clear();
+            if (c.phase_ == Phase::Ready) Publish(c);
+        }
+        return 0;
+    }
+    const bool changedWorld = poll.world > 0 && c.worldId_.exchange(poll.world) != poll.world;
+    if ((changedWorld || poll.changed) && c.phase_ == Phase::Ready) Publish(c);
     return poll.world;
 }
 

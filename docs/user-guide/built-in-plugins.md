@@ -1,6 +1,6 @@
 # 内建插件
 
-当前源码构建包含 50 个内建插件，其中 48 个为普通功能，2 个仅在开发者模式下显示。内建功能分别打包为独立插件，历史 Release 以实际包为准。先在插件管理器中加载插件；窗口内另有“启用”开关的功能，还需打开该开关。
+当前源码构建包含 50 个内建插件，其中 48 个为普通功能，2 个仅在开发者模式下显示。内建功能分别打包为独立插件，历史 Release 以实际包为准。先在插件管理器中加载插件，窗口内另有“启用”开关的功能，还需打开该开关。
 关闭窗口不会停用插件，停止或卸载请使用插件管理器。
 
 | 插件 | 插件 ID | 作者 | 功能 |
@@ -10,25 +10,25 @@
 | 首领巡回（BossKibo） | `sakuya.boss-kibo` | Sakuya / CarolBicsi | 两张大地图的首领点轮流传送，捕捉勾选的特殊个体首领，击杀其余首领，按轮数重复 |
 | 奇波家园（Home Inventory） | `carolbicsi.home-inventory` | CarolBicsi | 导出家园资料，按规则筛选并分批放生，保留保护对象与指定个体 |
 | 家园奇波排班（Home Kibo Planner） | `cabbird.home-kibo-planner` | 帕鲁 / CarolBicsi | 扫描家园岗位、推荐并执行派驻、一键撤回在岗奇波 |
-| 家园自动化（Home Automation） | `cabbird.home-automation` | Cabbird / Sakuya / CarolBicsi | 浇水、收获、补种、牧场与家园奖励，石磨加工作物，孵蛋、烹饪与制作商品 |
+| 家园自动化（Home Automation） | `cabbird.home-automation` | Cabbird / Sakuya / Compeador / CarolBicsi | 浇水、收获、补种、牧场与家园奖励，石磨加工作物，孵蛋、烹饪与制作商品 |
 | 自动购买（Auto Shop） | `cabbird.auto-shop` | Cabbird / Compeador / CarolBicsi | 家园与尤尼 NPC 商店按勾选、库存与保留余额自动购买 |
 | 宿舍外观外穿（Dorm Outfit） | `cabbird.dorm-outfit` | Sakuya, CarolBicsi | 在大世界显示宿舍外观；部分衣物僵硬、穿模和脚部变形问题仍未解决 |
 | 特殊宿舍服装（Special Dorm Outfit） | `cabbird.special-dorm-outfit` | Lazarites | 小玉、米砂的专用外观和服饰动作，日服效果待验证 |
 | 世界工具（World Tools） | `cabbird.world-tools` | Cabbird | 钓鱼、时间天气、画面控制、星脉恢复、迷雾与常用界面 |
+| 简化输出循环（Easy Rotation） | `cabbird.easy-rotation` | Cabbird / Compeador / CarolBicsi | 法兰塔普攻后，继续点击攻击可依次接上三段追击 |
 | 战斗工具（Combat Tools） | `cabbird.combat-tools` | Cabbird / Sakuya | 能量、隐身、捕捉冷却、脱战、怪物行为、光环（可保留一滴血、保护稀有种）、无限冲刺和奇波擂台（对战 NPC） |
-| 外观工具（Appearance Tools） | `cabbird.appearance-tools` | Cabbird / CarolBicsi | 衣柜、角色和奇波皮肤、宿舍外观、本地角色试用与属性 |
+| 外观工具（Appearance Tools） | `cabbird.appearance-tools` | Cabbird / CarolBicsi / DayDreamerDD | 衣柜、角色和奇波皮肤、宿舍外观、本地角色试用与属性 |
 | 探索工具（Exploration Tools） | `cabbird.exploration-tools` | Cabbird / sunxiaoshou / Sakuya / CarolBicsi | 分类探索与目标指引，原生副本领奖按本次限制和体力选择不超过优先值的倍率 |
 | Lua 脚本（Lua Console） | `cabbird.lua-console` | Cabbird | 在游戏 Lua VM 中运行本地脚本，仅开发者模式显示 |
-| 试用奇波（Trial Kibo） | `wz.trial-kibo` | W//Z | 本地试用奇波、属性、因子、皮肤、预设、编队与骑乘 |
-| 奇波捕捉图鉴（Capture Book） | `cabbird.capture-book` | CarolBicsi | 显示附近还未抓满的物种及已捕捉次数 |
-| 野生奇波蛋提示（Wild Egg HUD） | `cabbird.egg-hud` | CarolBicsi | 显示野生蛋方向、距离及已知品质 |
+| 试用奇波（Trial Kibo） | `wz.trial-kibo` | W//Z / CarolBicsi | 本地试用奇波、属性、因子、皮肤、预设、编队与骑乘 |
+| 捕捉图鉴（Capture Book） | `cabbird.capture-book` | CarolBicsi | 显示附近还未抓满的物种及已捕捉次数 |
+| 野外奇波蛋（Wild Egg HUD） | `cabbird.egg-hud` | CarolBicsi | 标出已加载区域内可见的奇波蛋，显示方向、距离及已知品质 |
 | 实体透视（Entity Overlay） | `cabbird.entity-overlay` | Cabbird / CarolBicsi | 实体框、分类筛选、闪光和地图标记 |
-| 野生奇波属性（Wild Kibo） | `carolbicsi.wild-kibo` | CarolBicsi | 在野生奇波旁显示个体六维资质、数值和天赋等级 |
 | 探索雷达（Radar） | `carolbicsi.radar` | CarolBicsi | 小地图、探索目标、观察名单、本地快照与 `.capture` 录像回放 |
 | IL2CPP 导出（IL2CPP Dump） | `cabbird.unity-dump` | Cabbird | IL2CPP 类型、方法、元数据与资源清单导出，仅开发者模式显示 |
 | 状态条（Status Bar） | `b1ank.status-bar` | b1ank | 玻璃状态条、帧率与 1% Low、时间及 CPU/GPU/内存指标 |
 | 自定义 UID（FakeUID） | `cabbird.fake-uid` | Cabbird | 替换本地 UID 水印文本 |
-| 玩家传送（Player Teleport） | `cabbird.player-teleport` | Cabbird | 坐标、地图光标、任务追踪、标记点与自定义点位传送 |
+| 玩家传送（Player Teleport） | `cabbird.player-teleport` | Cabbird / CarolBicsi | 坐标、地图光标、任务追踪、标记点与自定义点位传送 |
 | 倍攻（Damage Multiplier） | `cabbird.damage-replay` | Cabbird, CarolBicsi | 分别设置自己与两名联机队友的伤害倍率或零伤害，调整怪物伤害并选择作用对象 |
 | 伤害回放（Damage Replay Viewer） | `carolbcsi.damage-stats` | CarolBicsi | 实时观测伤害，导入、恢复和对比战斗档案，查看增益覆盖和官方结算 |
 | 移动速度（Move Speed） | `cabbird.move-speed` | Cabbird | 角色及坐骑移动倍率、飞行坐骑升降倍率 |
@@ -61,7 +61,7 @@
 署名按 Cabbird、Kibo 的 fork 中的原始 manifest、源码署名与提交历史核对。独立移植插件使用原作者命名空间；
 自有插件中的第三方扩展保留原插件 ID，具体贡献同时记录在源码注释与 `NOTICE`。
 
-| 插件或功能 | 作者 | fork 内的来源 |
+| 插件或功能 | 作者 | 来源 |
 | --- | --- | --- |
 | FPS Unlock、Global Speed、Always Crit | Uiharu（GitHub：uiharuayako） | [CarolBcsi/Cabbird `205ff48`](https://github.com/CarolBcsi/Cabbird/commit/205ff48) |
 | No Camera Fade | initcool（GitHub：limitcool） | [CarolBcsi/Cabbird `9352402`](https://github.com/CarolBcsi/Cabbird/commit/9352402) |
@@ -71,6 +71,7 @@
 | BuffTools | CarolBicsi | [CarolBcsi/Cabbird `8f31e29`](https://github.com/CarolBcsi/Cabbird/commit/8f31e29) |
 | HomeInventory 的 Cabbird 插件实现 | CarolBicsi | [CarolBcsi/Cabbird `3c8a79d`](https://github.com/CarolBcsi/Cabbird/commit/3c8a79d) |
 | TrialKibo | W//Z；CarolBicsi 集成到 fork | [CarolBcsi/Cabbird `8664560`](https://github.com/CarolBcsi/Cabbird/tree/8664560/plugins/TrialKibo) 中的原始署名 |
+| EasyRotation | Cabbird / Compeador，CarolBicsi 原生移植 | [CabbirdAP/Cabbird PR #155](https://github.com/CabbirdAP/Cabbird/pull/155) |
 | RouteCapture、探索工具中的 AutoCollect 移植 | Sakuya | [LA-Sakuya/Cabbird `5b90939` 的 AzurPlugins](https://github.com/LA-Sakuya/Cabbird/tree/5b90939/AzurPlugins) |
 | 探索页改版、官方探索进度与资源分类 | sunxiaoshou | [CarolBcsi/Kibo `db74441`](https://github.com/CarolBcsi/Kibo/commit/db74441) |
 | Kibo 捕捉流程、规则与批量击杀扩展 | 1136665827 | [CarolBcsi/Kibo `4c3eb0a`](https://github.com/CarolBcsi/Kibo/commit/4c3eb0a)、[`c54d089`](https://github.com/CarolBcsi/Kibo/commit/c54d089) |
@@ -115,6 +116,7 @@
 | 全局速度（Global Speed） | `config-global-speed-settings.json` |
 | 角色模型放大（Character Scale） | `config-character-scale-settings.json` |
 | 必定暴击（Always Crit） | `config-always-crit-settings.json` |
+| 简化输出循环（Easy Rotation） | `config-easy-rotation-settings.json` |
 | No Skill Cooldown | `config-no-skill-cd-settings.json` |
 | 反虚化（No Camera Fade） | `config-camera-fade-settings.json` |
 | Story Tools | `config-settings.json` |
@@ -170,13 +172,19 @@ Story Tools、FakeUID、IL2CPP Dump、Move Speed、Free Flight、Collectibles、
 
 「标记字号」可以从 75% 调到 220%，默认 125%。调大后名称和距离一起放大，行间距会随字号变化。此设置只影响野外蛋，捕捉图鉴字号保持不变。
 
-设置窗口显示范围内和本图可用的蛋数，以及已完成的点位数。默认范围为 5000 米，可调整至 50–50000 米。箭头指向屏幕外的蛋。已加载的蛋使用现场位置，其他蛋优先使用当前出生位置，再使用地图配置的位置。
+设置窗口分别显示「现场确认」「范围内」「已标记」的数量。只标记游戏当前已加载且可见的奇波蛋。候选刷新点、未出现实物的鸟窝和解谜奖励不会计入。箭头指向视野外已确认的蛋。
+
+默认范围为 5000 米，可调整至 50–50000 米。调大范围只能放宽距离筛选，无法让游戏提前加载远处的蛋。「已加载区域未发现可见的奇波蛋」只说明附近没有确认到实物，全图其他区域仍可能有蛋。
+
+「地图标记」的奇波蛋表和「探索雷达」的蛋图标也只展示现场确认的实物。不同插件的距离、筛选和刷新时间各自独立，数量可能短暂不同。
 
 距离数字从品质 1 到 6 依次为白、绿、浅蓝、淡紫、金橙和珊瑚红。灰色表示无法确认品质。紫色描边表示名称带有特殊前缀，拾取前无法据此确认个体资质。图标优先显示能唯一匹配的头像，其次为属性蛋图标和通用蛋图标。
 
-需要排查漏标时，在对应窗口勾选「记录扫描结果」。日志中的 `records` 是已知候选数量，`displayed` 是本轮范围内成功投影的数量，`previous_frame_icons` 是上一帧实际绘制成功的图标数。
+需要排查漏标时，在「野外奇波蛋」勾选「记录扫描结果」。日志中的 `records` 是现场确认数，`in_range` 是距离筛选后的数量，`displayed` 是本轮成功投影的数量，`previous_frame_icons` 是上一帧实际绘制成功的图标数。
 
 ## Entity Overlay
+
+按 `Delete` 隐藏设置窗口时，已启用的实体标记会保留。要关闭标记，请在「实体透视」中关闭绘制或停用插件。
 
 显示实体框、名称、距离、血量、韧性、闪光标识与方向线，可分别筛选未分类、玩家、怪物、NPC 和世界实体。
 地图目标可按宝箱、采集物与传送点等分类。名称搜索和目标列表请打开「探索雷达」。
@@ -185,17 +193,15 @@ Story Tools、FakeUID、IL2CPP Dump、Move Speed、Free Flight、Collectibles、
 保存项：绘制开关、框与标签开关、隐藏无名实体、显示本地玩家、五类实体筛选、距离上下限、
 线宽、标签字号、各类框颜色、文字颜色及窗口尺寸。
 
-## 野生奇波属性（Wild Kibo）
-
-在插件管理器中单独开启「野生奇波属性」，用游戏自带的扫描对准目标。卡片只展示能和当前个体对应的扫描数据。未获取的资质和天赋留空。默认只看最近一只，取消此选项可在不重叠的范围内显示多只。可分别开启六维、天赋，调整距离和卡片缩放。无需开启「实体透视」。
-
 ## 探索雷达（Radar）
 
 启用「探索雷达」后，标记直接叠加在游戏左上角的小地图，方向和比例跟随游戏设置。按 Delete 隐藏插件窗口后仍会保留标记。地图以内按实际位置显示，超出小地图的目标按方向显示在圆周。关闭「远处目标贴边」可隐藏这些箭头。小地图最多显示 96 个标记。点位密集时，每个已选类别优先显示一个最近的目标，手动选中的目标也会保留。大地图不受此数量限制。
 
 打开游戏大地图就能查看同一套标记。图标随地图缩放平滑变大或变小。「大地图图标大小」在自动缩放的基础上调整比例，可选 70% 到 200%，默认 100%。鼠标移到图标上可查看类别、名称和距离，同一位置有多项时一起显示。关闭「全图不限距离」可沿用小地图的距离设置。
 
-「探索」「地图地点」「奇波与首领」「采集」四组设置对两张地图同时生效。采集资源按需勾选，首次启用时分批读取当前地图的点位。带有近似距离的栖息地或采集点只表示可能出现的位置。
+「探索」「地图地点」「奇波与首领」的设置对两张地图同时生效。雷达不展示矿石、浆果等普通采集点。带有近似距离的栖息地只表示可能出现的位置。
+
+一次性目标确认完成后，会从小地图、大地图和目标列表中移除。解谜只显示能确认尚未完成的目标。每日宝箱按当天状态显示，重新出现的实物蛋按现场状态显示。
 
 「默认距离」按水平距离筛选，初始为 500 米。每类目标可以单独开关或指定距离，填 0 时沿用默认距离。例如将宝箱设为 100 米、野生奇波蛋设为 800 米，其余类别仍使用默认值。「探索目标」是宝箱、星律与各类解谜挑战的总开关，关闭后仍保留子类选择。
 
@@ -374,6 +380,12 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一�
 
 窗口宽度小于 760 像素时，实时战报和历史总览改为纵向排列，向下滚动可查看队伍贡献和技能明细。导出 PNG 保留宽版布局。
 
+在历史总览向下滚动，可以直接查看本场有数据的排行、技能明细、事件时间线、动作、增益覆盖与区间、日志、结算和养成快照。再打开一场记录即可对比。点总览中的数据行进入对应分栏，返回总览时保留原页码。在排行中点玩家查看伤害明细，再点技能卡片可核对该来源对该目标的每次命中。点动作或增益可追溯相关事件。需要核对原始数字时可展开「数据表」。
+
+旧战报里的批次估算、未扣血命中和重复动作回报可在事件日志中查看。它们不重复计入总伤害、命中次数或施放次数。
+
+「本机观测」表示这份记录来自本机看到的战斗。增益图的空心端点表示没有观察到对应的开始或结束。两端都空心时，只能确认战斗中记录到的持续时段。「记录不完整」用于提示档案缺损或观测中断。
+
 在「战报总览」移动鼠标查看时间段伤害和累计伤害。指向技能环、图例或明细行可联动高亮同一技能的多个目标，点击固定，再点一次取消。同名技能按技能编号区分。技能超过五种时，前四种单独显示，其余合并到「其他」。
 
 本机观测按每次命中的整数伤害汇总，保留小数的数值先四舍五入再写入战报。命中时间缺失或超出战斗起止时间时，保留伤害和命中次数，隐藏无法可靠计算的伤害趋势和 DPS。
@@ -392,7 +404,9 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一�
 
 自动记录从最后一次命中起保留 24 小时。插件启动时和运行期间每分钟清理当前历史目录中到期的本插件自动档案。游戏关闭期间到期的档案会在下次启用时清理。手动导出的档案、图片、其他工具的记录和未完成的文件不参与清理。
 
-选中战斗后点“保存战报图片”，即可在历史目录的 `Images` 子目录生成 PNG。图中包含战斗时间、伤害趋势、最多 16 名玩家的排行和前 12 项伤害明细。档案有单位记录时，图片附带前三组阵容的技能时间线和每组前 24 行增益区间。图片可能包含队友昵称。要保留完整记录，请在到期前用“导入 / 导出”另存档案。
+选中战斗后点「保存战报图片」，即可在历史目录的 `Images` 子目录生成 PNG。图中包含战斗时间、伤害趋势、最多 16 名玩家的排行和前 12 项伤害明细。档案有单位记录时，图片附带前三组阵容的技能时间线和每组前 24 行增益区间。
+
+图片末尾附上当前页面的图表。在总览保存会带上各栏的当前页，在单独分栏保存则带上该栏的筛选结果和当前页。分享前请检查图片中的队友昵称。要保留所有分页数据，请在到期前用「导入 / 导出」另存档案。
 
 旧版本机档案可能缺少出手者类型。回放会按名录识别角色和奇波，遇到同名时逐次核对技能。若有伤害无法归类，战报图片仍会保留该玩家的总伤害和总 DPS，分项显示为横杠。读取旧档案不会改写原文件。
 
@@ -591,6 +605,12 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一�
 镜头覆盖在游戏主相机提交最终状态后应用，不占用更好的动作和角色模型放大的 LateUpdate 后入口，可与姿态编辑同时使用。相机工具的视距、FOV、自由相机与更好的动作的环绕相机仍应与第一人称视角分开启用。入口暂时被占用时插件会自动重新尝试；启动后从未收到主相机更新时会报告错误。正常工作后的相机暂停会在连续两帧未更新后恢复插件持有的状态，继续更新时自动重新应用。
 
 保存项：视角开关、自动定位开关、手动眼高、前后偏移、FOV、隐藏自身模型与快捷键。升级到双眼定位时，旧配置的前后偏移重置为默认值一次；之后调整的偏移正常持久化。其余设置保留，旧配置默认开启自动定位。
+
+## 简化输出循环（Easy Rotation）
+
+控制法兰塔时，打开「法兰塔 - 普攻必定追击」。普攻后继续点击攻击，每次点击衔接一段追击，三段结束后再点击会开始下一轮普攻。其他角色的操作和游戏自动衔接的追击保持不变。
+
+插件由原生 C++ 实现，仅使用游戏公开的技能操作。无法获取技能数据时，窗口会提示查看运行日志。开发者模式下可打开「记录技能状态」，在运行日志中查看技能状态变化和追击衔接记录。两个开关都会保存。
 
 ## No Skill Cooldown
 

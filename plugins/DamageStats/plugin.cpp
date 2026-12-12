@@ -74,8 +74,16 @@ struct LiveBoard {
 struct EventSelection {
     std::string source, id, label;
     std::optional<std::string> buff_target;
+    const damage_stats::Detail* detail{};
 
     bool Matches(const damage_stats::Timeline& row) const {
+        if (detail) {
+            if (row.kind != "hit" || !row.amount.value_or(0) || row.source_id != detail->source_id ||
+                row.target_id != detail->target_id) return false;
+            if (detail->attributed ? row.player != detail->player : row.unowned_source != detail->player) return false;
+            return detail->skill_id.empty() ? (row.skill_id.empty() || row.skill_id == "0") && row.label == detail->skill
+                                            : row.skill_id == detail->skill_id;
+        }
         if (source != row.source_id || id != row.skill_id) return false;
         const bool buff = row.kind == "buff" || row.kind == "buff_baseline";
         return buff_target ? buff && *buff_target == row.target_id : !buff;
@@ -115,7 +123,26 @@ struct BuildWindow {
     }
 };
 
+struct SheetWork {
+    damage_stats::Sheet sheet;
+    std::vector<std::uint8_t> png;
+    std::atomic_bool ready{};
+};
+
+struct SheetView {
+    std::atomic<std::shared_ptr<SheetWork>> pending;
+    std::shared_ptr<SheetWork> work;
+    CabbirdGenerationHandleV1 texture{};
+    std::chrono::steady_clock::time_point started{};
+    std::size_t page{}, overviewPage{};
+    std::optional<std::size_t> jumpRow;
+    bool raw{}, failed{}, overview{}, presented{};
+};
+
 struct Context {
+    std::array<SheetView, 10> sheets;
+    std::vector<const damage_stats::Timeline*> orderedLog;
+    std::string activeTab;
     std::optional<EventSelection> event_selection;
     bool open_events{};
     PlayerFilter log_filter, action_filter, buff_filter;
@@ -161,10 +188,13 @@ struct Context {
     std::string pending_path;
     std::filesystem::path export_path;
     std::shared_ptr<const Document> pngReport;
+    std::vector<damage_stats::Sheet> pngSections;
     damage_stats::ReportLabels labels;
     CabbirdGenerationHandleV1 overviewTexture{};
     bool overviewRequested{}, overviewCompact{};
     bool showOverview{};
+    std::array<std::size_t, 6> overviewPages{};
+    std::string selectedSection;
     std::chrono::steady_clock::time_point overviewStart{}, liveStart{}, nextBoard{};
     std::optional<std::string> historySkill, liveSkill;
     std::shared_ptr<LiveBoard> liveBoard, nextLive;
@@ -215,13 +245,15 @@ struct Context {
     int bandPage{};
     const damage_stats::Timeline* marked_event{};
     const damage_stats::Timeline* jumpEvent{};
+    const damage_stats::Timeline* seekEvent{};
     std::optional<double> dragStart;
     bool chartDown{};
     float timeline_seek{};
+    bool seekFromOverview{};
     std::optional<std::size_t> player;
     std::vector<const damage_stats::Detail*> filtered_details;
     bool select_details{};
-    int compare{};
+    int compare{1};
     damage_stats::TimeAnchor compare_anchor{};
     std::array<CabbirdGenerationHandleV1, 2> compare_graphs{};
     const damage_stats::Encounter* compare_current{};
@@ -258,7 +290,7 @@ std::string Time(const std::optional<double>& value) {
 }
 
 std::string Dps(const damage_stats::Total& row, const damage_stats::Encounter& encounter) {
-    return encounter.seconds ? Number(static_cast<double>(row.damage) / *encounter.seconds) : std::string("-");
+    return encounter.seconds && *encounter.seconds > 0 ? Number(static_cast<double>(row.damage) / *encounter.seconds) : std::string("-");
 }
 
 bool Button(Context& c, std::string_view key, std::string_view english, bool enabled = true) {
@@ -301,13 +333,31 @@ void ReleaseComparison(Context& c) {
     c.compare_current = c.compare_other = nullptr;
 }
 
+void DiscardSheet(Context& c, SheetView& view) {
+    view.pending.store({});
+    view.work.reset();
+    if (view.texture.id) c.textures->release(c.textures->user, std::exchange(view.texture, {}));
+    view.started = {};
+    view.failed = false;
+    view.presented = false;
+}
+
 void ResetSelection(Context& c) {
+    for (auto& view : c.sheets) {
+        DiscardSheet(c, view);
+        view.page = view.overviewPage = 0;
+        view.jumpRow.reset();
+        view.raw = false;
+    }
     if (c.overviewTexture.id)
         c.textures->release(c.textures->user, std::exchange(c.overviewTexture, {}));
     c.overviewRequested = false;
     c.overviewStart = {};
     c.historySkill.reset();
     c.showOverview = true;
+    c.overviewPages = {};
+    c.orderedLog.clear();
+    c.selectedSection.clear();
     c.log_filter = {};
     c.action_filter = {};
     c.scope = {};
@@ -319,6 +369,7 @@ void ResetSelection(Context& c) {
     c.event_page = 0;
     c.event_query.fill(0);
     c.player.reset();
+    c.select_details = false;
     c.settlement = c.units_page = 0;
     c.filtered_details.clear();
     c.players_page = c.details_page = c.timeline_page = c.official_page = c.compare_page = 0;
@@ -345,6 +396,8 @@ void ResetSelection(Context& c) {
     c.event_selection.reset();
     c.open_events = false;
     c.timeline_seek = 0;
+    c.seekEvent = nullptr;
+    c.seekFromOverview = false;
     ReleaseTimelineGraph(c);
     ReleaseComparison(c);
 }
@@ -494,18 +547,20 @@ void CABBIRD_CALL Export(void* raw, CabbirdGenerationHandleV1) noexcept {
         std::filesystem::path source;
         std::string output;
         std::shared_ptr<const Document> report;
+        std::vector<damage_stats::Sheet> sections;
         {
             std::scoped_lock lock(c.mutex);
             source = std::move(c.export_path);
             output = std::move(c.pending_path);
             report = std::move(c.pngReport);
+            sections = std::move(c.pngSections);
         }
         if (report) {
             auto folder = output.empty() ? source.parent_path() : Utf8Path(output);
             const auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             const auto path = folder / L"Images" / (L"Cabbird-" + std::to_wstring(stamp) + L".png");
-            error = damage_stats::SavePng(report->encounter, report->meta, c.labels, path, c.names, c.icons);
+            error = damage_stats::SavePng(report->encounter, report->meta, c.labels, path, c.names, c.icons, sections);
             if (error == damage_stats::Error::None) pngSaved = PathUtf8(path);
         } else error = damage_stats::ExportEncounter(source, Utf8Path(output), Cancelled, &c);
     } catch (...) { Log(c, "DamageStats archive export failed"); }
@@ -532,11 +587,20 @@ damage_stats::ReportLabels ReportText(Context& c) {
 void RequestExport(Context& c, const Document& document, bool png = false) {
     const auto path = PathText(png ? c.history_folder.data() : c.destination.data());
     if (!png && path.empty()) return;
+    // Freeze the displayed pages, including filters and pagination. A subsequent
+    // tab change or an expired recording may release their UI textures immediately.
+    std::vector<damage_stats::Sheet> sections;
+    if (png) for (const auto& view : c.sheets) {
+        if (!view.presented || !view.work) continue;
+        sections.push_back(view.work->sheet);
+        sections.back().compact = false;
+    }
     {
         std::scoped_lock lock(c.mutex);
         if (c.importing || c.exporting) return;
         c.export_path = document.path;
         c.pngReport = png ? c.history[c.selected] : nullptr;
+        c.pngSections = std::move(sections);
         c.pending_path = path;
         c.exporting = true;
         c.exported = false;
@@ -549,6 +613,7 @@ void RequestExport(Context& c, const Document& document, bool png = false) {
         c.pending_path.clear();
         c.export_path.clear();
         c.pngReport.reset();
+        c.pngSections.clear();
         c.exporting = false;
         c.export_error = damage_stats::Error::File;
     }
@@ -569,8 +634,7 @@ void Failures(Context& c, damage_stats::Error error) {
 }
 
 std::pair<std::size_t, std::size_t> Page(Context& c, std::size_t& page, std::size_t count,
-                                         std::string_view id = {}) {
-    constexpr auto per_page = kRowsPerPage;
+                                         std::string_view id = {}, std::size_t per_page = kRowsPerPage) {
     const auto last = count ? (count - 1) / per_page : 0;
     page = (std::min)(page, last);
     if (last) {
@@ -726,6 +790,21 @@ bool DisplayBoard(Context& c, const damage_stats::Encounter& e, CabbirdGeneratio
     ChartSurface surface(*c.ui,scale);
     const float progress=std::min(1.f,elapsed/1.05f);
     const auto phase = ChartSurface::Phase(1.8);
+    if (layout.buffRows && surface.Available()) {
+        const float left=static_cast<float>(layout.BuffLeft()), right=static_cast<float>(layout.BuffRight());
+        const float top=static_cast<float>(layout.BuffTop()+52), bottom=static_cast<float>(layout.Height()-34);
+        const bool inspect = surface.hover && surface.x>=left && surface.x<=right && surface.y>=top && surface.y<=bottom;
+        if (inspect || progress < 1) {
+            const float x=inspect ? surface.x : left+(right-left)*progress;
+            surface.Line(x,top,x,bottom,0x9adc7100,1.5f);
+            surface.Dot(x,top,3,0xffdc7100);
+        }
+        if (inspect && surface.pressed) {
+            c.timeline_seek=static_cast<float>(e.duration*(surface.x-left)/(right-left));
+            c.seekFromOverview=true;
+            c.selectedSection="tab.timeline";
+        }
+    }
     const auto* skill = FocusSkill(surface,e,data,pinned,phase,layout);
     const auto point=ReportMotion(surface,e,progress*(2-progress),phase,layout);
     if (e.damage_curve.empty()) surface.Paint();
@@ -778,8 +857,17 @@ void Summary(Context& c, const damage_stats::Encounter& e) {
     }
 }
 
+template<class Row>
+std::string BuffBoundary(Context& c, const Row& row) {
+    if (row.start_unknown && row.end_unknown) return T(c,"buff.both","Both ends outside the sample");
+    if (row.start_unknown) return T(c,"buff.start","Start not observed");
+    if (row.end_unknown) return T(c,"buff.end","End not observed");
+    return row.open_boundary ? T(c,"buff.open","Open boundary") : T(c,"buff.observed","Observed");
+}
+
 void CoverageWarnings(Context& c, const damage_stats::Encounter& e) {
-    if (e.partial) Text(c, T(c, "warning.partial", "Incomplete encounter"));
+    if (e.interrupted || (e.partial && !e.local_observation)) Text(c, T(c, "warning.partial", "Incomplete encounter"));
+    else if (e.local_observation) Text(c, T(c, "record.local", "Local observation"));
     if (e.legacy_mixed_damage) Text(c, T(c, "warning.mixed", "Legacy archive mixes damage sources"));
     if (e.gaps) {
         const auto count = std::to_string(e.gaps);
@@ -791,15 +879,44 @@ void CoverageWarnings(Context& c, const damage_stats::Encounter& e) {
     }
 }
 
+// A tight progress strip stays anchored to its number, including while the
+// table scrolls. Only the visible page produces primitives, never an image.
+void ShareCell(Context& c, std::string_view label, double fraction, unsigned color) {
+    if (!(fraction > 0) || c.ui->struct_size < offsetof(CabbirdUiServiceV1, item_pointer) ||
+        !c.ui->draw_item_primitives) { Cell(c, label); return; }
+    // The host clips accents to the text item. Reserve a common track width
+    // even for a one-digit number to keep ratios comparable across rows.
+    Cell(c, std::string(label) + "              ");
+    ChartSurface plot(*c.ui,1.f);
+    if (!plot.Available()) return;
+    const float width = 54.f * static_cast<float>(std::min(1.,fraction));
+    plot.Line(0,15,54,15,0x407d8897,2.5f);
+    plot.Line(0,15,width,15,color,2.5f);
+    if (plot.hover) plot.Dot(width * ChartSurface::Phase(1.2),15,2,0xf0ffffff);
+    plot.Paint();
+}
+
+void PlayerSources(Context& c, const damage_stats::Player& p) {
+    const bool known = p.attributed && p.hero+p.pet == p.damage && p.damage;
+    if (!known) { Cell(c,"-"); Cell(c,"-"); return; }
+    ShareCell(c,std::to_string(p.hero),double(p.hero)/p.damage,0xffff9a32);
+    ShareCell(c,std::to_string(p.pet),double(p.pet)/p.damage,0xff9cb827);
+}
+
+bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index, bool overview = false);
+
 void Players(Context& c, const damage_stats::Encounter& e) {
     if (Button(c, "filter.all", "All players")) {
-        c.player.reset(); c.filtered_details.clear(); c.details_page = 0;
+        c.player.reset(); c.filtered_details.clear(); c.details_page = c.sheets[1].page = 0;
+        DiscardSheet(c,c.sheets[1]);
     }
+    if (ReportSection(c,e,0)) return;
     const auto [first, last] = Page(c, c.players_page, e.players.size());
     const bool official = std::any_of(e.players.begin(), e.players.end(),
         [](const auto& player) { return player.official_damage || player.official_boss_damage; });
-    if (!Table(c, "damage-players", official ? 7 : 5)) return;
-    Header(c, {{"column.player", "Player"}, {"column.damage", "Damage"}, {"column.hits", "Hits"},
+    if (!Table(c, "damage-players", official ? 9 : 7)) return;
+    Header(c, {{"column.player", "Player"}, {"report.hero_damage", "Hero damage"}, {"report.pet_damage", "Kibo damage"},
+               {"column.damage", "Damage"}, {"column.hits", "Hits"},
                {"column.share", "Share %"}, {"column.dps", "DPS"}});
     if (official) {
         Cell(c, T(c, "column.official", "Official damage"));
@@ -813,11 +930,13 @@ void Players(Context& c, const damage_stats::Encounter& e) {
         if (c.ui->button(c.ui->user, StringView(name), 0, 0) && c.player != i) {
             c.player = i;
             c.select_details = true;
-            c.details_page = 0;
+            c.details_page = c.sheets[1].page = 0;
+            DiscardSheet(c,c.sheets[1]);
             c.filtered_details.clear();
             for (const auto& row : e.details)
                 if (row.player == p.id && row.attributed == p.attributed) c.filtered_details.push_back(&row);
         }
+        PlayerSources(c, p);
         Cell(c, std::to_string(p.damage)); Cell(c, std::to_string(p.hits));
         Cell(c, e.damage ? Number(100.0 * static_cast<double>(p.damage) / static_cast<double>(e.damage)) : "-");
         Cell(c, Dps(p, e));
@@ -836,9 +955,11 @@ void Details(Context& c, const damage_stats::Encounter& e) {
         Text(c, c.text.Format("filter.player", "Showing: {0}", std::array<std::string_view, 1>{name}));
         c.ui->same_line(c.ui->user, 0, -1);
         if (Button(c, "filter.all", "All players")) {
-            c.player.reset(); c.filtered_details.clear(); c.details_page = 0;
+            c.player.reset(); c.filtered_details.clear(); c.details_page = c.sheets[1].page = 0;
+        DiscardSheet(c,c.sheets[1]);
         }
     }
+    if (ReportSection(c,e,1)) return;
     const auto [first, last] = Page(c, c.details_page, c.player ? c.filtered_details.size() : e.details.size());
     if (!Table(c, "damage-details", 7)) return;
     Header(c, {{"column.player", "Player"}, {"column.source", "Source"}, {"column.action", "Action"},
@@ -847,12 +968,17 @@ void Details(Context& c, const damage_stats::Encounter& e) {
         const auto& row = c.player ? *c.filtered_details[i] : e.details[i];
         c.ui->table_next_row(c.ui->user);
         Cell(c, row.player_name); Cell(c, row.source); Cell(c, row.skill); Cell(c, row.target);
-        Cell(c, std::to_string(row.damage)); Cell(c, std::to_string(row.hits)); Cell(c, Dps(row, e));
+        ShareCell(c, std::to_string(row.damage), e.damage ? double(row.damage)/e.damage : 0, 0xffdc60ba);
+        Cell(c, std::to_string(row.hits)); Cell(c, Dps(row, e));
     }
     c.ui->end_table(c.ui->user);
 }
 
 std::string Kind(Context& c, std::string_view kind) {
+    if (kind == "batch_estimate") return T(c, "kind.batch_estimate", "Superseded estimate");
+    if (kind == "zero_hit") return T(c, "kind.zero_hit", "Zero damage");
+    if (kind == "action_echo") return T(c, "kind.action_echo", "Repeated action start");
+    if (kind == "stop_echo") return T(c, "kind.stop_echo", "Repeated action end");
     if (kind == "official") return T(c, "kind.official", "Official totals");
     if (kind == "confirmation") return T(c, "kind.confirmation", "Confirmation");
     if (kind == "action") return T(c, "kind.action", "Action");
@@ -866,7 +992,8 @@ std::string Kind(Context& c, std::string_view kind) {
     if (kind == "clear") return T(c, "kind.clear", "Clear");
     if (kind == "gap") return T(c, "kind.gap", "Data gap");
     if (kind == "buff_baseline") return T(c, "kind.baseline", "Initial buff");
-    return T(c, "kind.buff", "Buff");
+    if (kind == "buff") return T(c, "kind.buff", "Buff");
+    return T(c, "value.unknown", "Unknown");
 }
 
 std::string UnitSlot(Context& c, std::size_t slot, bool companion) {
@@ -1001,7 +1128,30 @@ std::string CatalogLabel(const Context& c, const char* category, const std::stri
 }
 
 std::string BuffName(const Context& c, const std::string& id) {
-    return CatalogLabel(c, "buffs", id);
+    if (c.selected < c.history.size()) {
+        const auto& names = c.history[c.selected]->encounter.buff_names;
+        if (const auto it = names.find(id); it != names.end() && !it->second.empty()) return it->second;
+    }
+    return CatalogLabel(c, "buffs", id, false);
+}
+
+std::string EventTitle(Context& c, const damage_stats::Timeline& row) {
+    if (row.kind == "buff" || row.kind == "buff_baseline") {
+        auto text = row.label.empty() || row.label == row.skill_id ? BuffName(c, row.skill_id) : row.label;
+        using damage_stats::BuffOp;
+        switch (row.operation) {
+        case BuffOp::Add: text += " / " + T(c, "buff.apply", "Applied"); break;
+        case BuffOp::Change: text += " / " + T(c, "buff.change", "Changed"); break;
+        case BuffOp::Remove: text += " / " + T(c, "buff.remove", "Removed"); break;
+        default: break;
+        }
+        if (row.stacks) {
+            const auto count = std::to_string(*row.stacks);
+            text += " / " + c.text.Format("buff.stack_count", "Stacks ×{0}", std::array<std::string_view,1>{count});
+        }
+        return text;
+    }
+    return row.label;
 }
 
 void EventTable(Context& c, const std::vector<const damage_stats::Timeline*>& events, std::size_t& page) {
@@ -1018,21 +1168,7 @@ void EventTable(Context& c, const std::vector<const damage_stats::Timeline*>& ev
         Cell(c, (&row == c.marked_event ? "> " : "") + std::string(timestamp));
         Cell(c, Kind(c, row.kind)); Cell(c, row.player_name);
         Cell(c, row.source);
-        if (row.kind == "buff" || row.kind == "buff_baseline") {
-            auto text = row.skill_id.empty() ? row.label : BuffName(c, row.skill_id);
-            using damage_stats::BuffOp;
-            switch (row.operation) {
-            case BuffOp::Add: text += " / " + T(c, "buff.apply", "Applied"); break;
-            case BuffOp::Change: text += " / " + T(c, "buff.change", "Changed"); break;
-            case BuffOp::Remove: text += " / " + T(c, "buff.remove", "Removed"); break;
-            default: break;
-            }
-            if (row.stacks) {
-                const auto count = std::to_string(*row.stacks);
-                text += " / " + c.text.Format("buff.stack_count", "Stacks ×{0}", std::array<std::string_view,1>{count});
-            }
-            Cell(c, text);
-        } else Cell(c, row.label);
+        Cell(c, EventTitle(c,row));
         Cell(c, row.target);
         Cell(c, row.amount ? std::to_string(*row.amount) : "-");
         Cell(c, !row.on_field ? "-" : *row.on_field ? T(c, "event.on_field", "On field") : T(c, "event.off_field", "Off field"));
@@ -1125,7 +1261,7 @@ bool ChoosePlayer(Context& c, const damage_stats::Encounter& e, PlayerFilter& fi
     c.ui->same_line(c.ui->user, 0, -1);
     if (!filter.selected) Text(c, T(c, "filter.all", "All players"));
     else if (filter.selected->empty()) Text(c, T(c, "timeline.unassigned", "Unassigned"));
-    else Text(c, filter.names.at(*filter.selected) + " [" + *filter.selected + "]");
+    else Text(c, filter.names.at(*filter.selected));
     return first || changed;
 }
 
@@ -1138,8 +1274,14 @@ void OpenEvents(Context& c, EventSelection selection) {
 }
 
 void EventLog(Context& c, const damage_stats::Encounter& e) {
+    if (c.sheets[6].overview) {
+        c.sheets[6].page = 0;
+        c.sheets[6].overview = false;
+        DiscardSheet(c,c.sheets[6]);
+    }
     c.open_events = false;
     if (c.jumpEvent) {
+        c.event_dirty = true;
         c.event_selection.reset();
         c.log_filter = {};
         c.event_query.fill(0);
@@ -1164,7 +1306,8 @@ void EventLog(Context& c, const damage_stats::Encounter& e) {
     }
     if (changed) {
         c.events.clear();
-        c.event_page = 0;
+        DiscardSheet(c,c.sheets[6]);
+        c.event_page = c.sheets[6].page = 0;
         const auto match = [&](const std::string& value) {
             return c.ui->filter_match(c.ui->user, StringView(std::string_view(c.event_query.data())), StringView(value));
         };
@@ -1187,14 +1330,26 @@ void EventLog(Context& c, const damage_stats::Encounter& e) {
         const auto at = std::find(c.events.begin(), c.events.end(), c.jumpEvent);
         if (at != c.events.end()) {
             c.event_page = static_cast<std::size_t>(at - c.events.begin()) / kRowsPerPage;
+            c.sheets[6].page = static_cast<std::size_t>(at - c.events.begin()) / 8;
             c.marked_event = *at;
         }
         c.jumpEvent = nullptr;
     }
-    EventTable(c, c.events, c.event_page);
+    if (!ReportSection(c,e,6)) EventTable(c, c.events, c.event_page);
 }
 
 void Timeline(Context& c, const damage_stats::Encounter& e) {
+    if (c.sheets[2].overview) {
+        c.sheets[2].page = 0;
+        c.sheets[2].overview = false;
+        DiscardSheet(c,c.sheets[2]);
+    }
+    if (c.seekEvent) {
+        c.formation = 0;
+        c.unit = kAllUnits;
+        c.timeline_query.fill(0);
+        c.timeline_cache = nullptr;
+    }
     if (!c.textures && !e.damage_curve.empty()) {
         const auto peak = *std::max_element(e.damage_curve.begin(), e.damage_curve.end());
         if (peak) {
@@ -1229,7 +1384,7 @@ void Timeline(Context& c, const damage_stats::Encounter& e) {
         } else {
             const auto& formation = e.formations[c.formation - 1];
             selected_formation = &formation;
-            Text(c, formation.name + "  [" + formation.player_id + "]");
+            Text(c, formation.name);
             if (Button(c, "timeline.next_unit", "Change unit")) {
                 for (std::size_t n = 0; n <= formation.units.size(); ++n) {
                     c.unit = (c.unit + 1) % (formation.units.size() + 1);
@@ -1289,6 +1444,9 @@ void Timeline(Context& c, const damage_stats::Encounter& e) {
     if (changed) c.bandPage = 0;
     if (changed || c.timeline_cache != &e) {
         c.timeline_cache = &e;
+        DiscardSheet(c,c.sheets[2]);
+        DiscardSheet(c,c.sheets[5]);
+        c.sheets[2].page = c.sheets[5].page = 0;
         c.timeline_events.clear();
         c.timeline_ranges.clear();
         c.marked_event = nullptr;
@@ -1376,7 +1534,7 @@ void Timeline(Context& c, const damage_stats::Encounter& e) {
                 if (event->amount) caption += "  " + std::to_string(*event->amount);
                 for (const auto& buff : e.buff_ranges) {
                     if (buff.from > *event->seconds) break;
-                    if (buff.target_id == event->source_id && *event->seconds < buff.to)
+                    if (buff.target_id == event->source_id && buff.Contains(*event->seconds))
                         caption += "  /  " + BuffName(c, buff.buff_id);
                 }
                 c.ui->text_wrapped(c.ui->user, StringView(caption));
@@ -1393,11 +1551,23 @@ void Timeline(Context& c, const damage_stats::Encounter& e) {
         }
         if (!down) c.dragStart.reset();
     }
+    // Several effects and hits can share an identical timestamp. A card click
+    // carries the selected event itself. Only a time slider uses nearest time.
+    if (const auto* exact = std::exchange(c.seekEvent,nullptr)) {
+        const auto at = std::find(c.timeline_events.begin(),c.timeline_events.end(),exact);
+        if (at != c.timeline_events.end()) {
+            c.marked_event = exact;
+            const auto i = static_cast<std::size_t>(at - c.timeline_events.begin());
+            c.timeline_page = i / kRowsPerPage;
+            c.sheets[2].page = i / 8;
+            c.seekFromOverview = false;
+        }
+    }
     if (end > c.timeline_from && c.ui->slider_float && !c.timeline_events.empty()) {
         const auto left = static_cast<float>(c.timeline_from), right = static_cast<float>(end);
         c.timeline_seek = std::clamp(c.timeline_seek, left, right);
-        if (left < right && c.ui->slider_float(c.ui->user, StringView(T(c, "timeline.seek", "Jump to event (s)")),
-                &c.timeline_seek, left, right)) {
+        if (left < right && (c.ui->slider_float(c.ui->user, StringView(T(c, "timeline.seek", "Jump to event (s)")),
+                &c.timeline_seek, left, right) || std::exchange(c.seekFromOverview,false))) {
             const auto first = c.timeline_events.begin();
             const auto timed_end = std::find_if(first, c.timeline_events.end(), [](const auto* row) { return !row->seconds; });
             auto nearest = std::lower_bound(first, timed_end, c.timeline_seek,
@@ -1407,6 +1577,7 @@ void Timeline(Context& c, const damage_stats::Encounter& e) {
             if (nearest != timed_end) {
                 c.marked_event = *nearest;
                 c.timeline_page = static_cast<std::size_t>(nearest - first) / kRowsPerPage;
+                c.sheets[2].page = static_cast<std::size_t>(nearest - first) / 8;
             }
         }
         if (c.marked_event) {
@@ -1414,8 +1585,8 @@ void Timeline(Context& c, const damage_stats::Encounter& e) {
             Text(c, Time(row.seconds) + "  ·  " + Kind(c, row.kind) + "  ·  " + row.source + "  " + row.label + "  " + row.target);
         }
     }
-    EventTable(c, c.timeline_events, c.timeline_page);
-    if (c.timeline_ranges.empty()) return;
+    if (!ReportSection(c,e,2)) EventTable(c, c.timeline_events, c.timeline_page);
+    if (c.timeline_ranges.empty() || ReportSection(c,e,5)) return;
     Text(c, T(c, "timeline.ranges", "Buff intervals"));
     const auto [left, right] = Page(c, c.timeline_ranges_page, c.timeline_ranges.size(), "buff-ranges");
     if (!Table(c, "damage-timeline-buffs", 7)) return;
@@ -1427,7 +1598,7 @@ void Timeline(Context& c, const damage_stats::Encounter& e) {
         c.ui->table_next_row(c.ui->user);
         Cell(c, BuffName(c, row.buff_id)); Cell(c, row.target); Cell(c, row.source);
         Cell(c, Number(row.from)); Cell(c, Number(row.to)); Cell(c, std::to_string(row.stacks));
-        Cell(c, row.open_boundary ? T(c, "buff.open", "Open boundary") : T(c, "buff.observed", "Observed"));
+        Cell(c, BuffBoundary(c,row));
     }
     c.ui->end_table(c.ui->user);
 }
@@ -1439,7 +1610,8 @@ void Actions(Context& c, const damage_stats::Encounter& e) {
     const auto picked = ChoosePlayer(c, e, c.action_filter, e.actions, &damage_stats::Action::player,
                                      &damage_stats::Action::player_name);
     if (picked || changed || c.actions_cache != &e) {
-        c.actions_page = 0;
+        c.actions_page = c.sheets[3].page = 0;
+        DiscardSheet(c,c.sheets[3]);
         c.filtered_actions.clear();
         if (c.actions_cache != &e) {
             if (c.scope.Whole()) c.ranged_actions.clear();
@@ -1457,6 +1629,7 @@ void Actions(Context& c, const damage_stats::Encounter& e) {
                 c.filtered_actions.push_back(&row);
         }
     }
+    if (ReportSection(c,e,3)) return;
     const auto [first, last] = Page(c, c.actions_page, c.filtered_actions.size());
     if (!Table(c, "damage-actions", 11)) return;
     Header(c, {{"column.player", "Player"}, {"column.source", "Source"}, {"column.action", "Action"},
@@ -1475,7 +1648,8 @@ void Actions(Context& c, const damage_stats::Encounter& e) {
         if (c.ui->button(c.ui->user, StringView(label), 0, 0))
             OpenEvents(c, {row.source_id, row.skill_id, row.source + " / " + name, std::nullopt});
         Cell(c, row.executions ? std::to_string(row.executions) : "-");
-        Cell(c, std::to_string(row.hits)); Cell(c, std::to_string(row.damage));
+        Cell(c, std::to_string(row.hits));
+        ShareCell(c, std::to_string(row.damage), e.damage ? double(row.damage)/e.damage : 0, 0xffdc60ba);
         Cell(c, Time(row.damage_per_execution)); Cell(c, Time(row.mean_interval));
         Cell(c, std::to_string(row.on_field)); Cell(c, std::to_string(row.off_field));
         Cell(c, std::to_string(row.unknown_field));
@@ -1491,7 +1665,8 @@ void Buffs(Context& c, const damage_stats::Encounter& e) {
     if (picked || c.buff_from != c.timeline_from || c.buff_to != end) {
         c.buff_from = c.timeline_from;
         c.buff_to = end;
-        c.buffs_page = 0;
+        c.buffs_page = c.sheets[4].page = 0;
+        DiscardSheet(c,c.sheets[4]);
         if (bounded || c.buff_filter.selected) {
             c.selected_buffs = bounded ? damage_stats::BuffCoverage(e, c.buff_from, end, c.scope.target) : e.buffs;
             std::erase_if(c.selected_buffs, [&](const auto& row) {
@@ -1501,6 +1676,7 @@ void Buffs(Context& c, const damage_stats::Encounter& e) {
         }
     }
     const auto& rows = (bounded || c.buff_filter.selected) ? c.selected_buffs : e.buffs;
+    if (ReportSection(c,e,4)) return;
     const auto [first, last] = Page(c, c.buffs_page, rows.size());
     if (!Table(c, "damage-buffs", 10)) return;
     Header(c, {{"column.buff", "Buff"}, {"column.player", "Player"}, {"column.target", "Target"},
@@ -1511,19 +1687,21 @@ void Buffs(Context& c, const damage_stats::Encounter& e) {
         const auto& row = rows[i];
         c.ui->table_next_row(c.ui->user);
         c.ui->table_next_column(c.ui->user);
-        const auto name = BuffName(c, row.id);
+        const auto name = row.name.empty() ? BuffName(c, row.id) : row.name;
         const auto label = name + "###buff-events-" + std::to_string(i);
         if (c.ui->button(c.ui->user, StringView(label), 0, 0))
             OpenEvents(c, {row.source_id, row.id, row.source + " / " + name + " / " + row.target, row.target_id});
         Cell(c, row.player); Cell(c, row.target); Cell(c, row.source);
-        Cell(c, Number(row.seconds)); Cell(c, Number(row.percent)); Cell(c, std::to_string(row.stacks));
+        Cell(c, Number(row.seconds)); ShareCell(c, Number(row.percent), row.percent/100, 0xff9cb827);
+        Cell(c, std::to_string(row.stacks));
         Cell(c, std::to_string(row.dealt)); Cell(c, std::to_string(row.taken));
-        Cell(c, row.open_boundary ? T(c, "buff.open", "Open boundary") : T(c, "buff.observed", "Observed"));
+        Cell(c, BuffBoundary(c,row));
     }
     c.ui->end_table(c.ui->user);
 }
 
 void Official(Context& c, const damage_stats::Encounter& e) {
+    ReportSection(c,e,7);
     const auto [first, last] = Page(c, c.official_page, e.settlements.size(), "settlements");
     if (!Table(c, "damage-settlements", 6)) return;
     Header(c, {{"column.player", "Player"}, {"official.observed", "Observed damage"},
@@ -1857,6 +2035,7 @@ void EquipmentStrip(Context& c, const std::string& table, const damage_stats::Bu
 
 void Builds(Context& c, const damage_stats::Encounter& e) {
     if (e.builds.empty()) return;
+    ReportSection(c,e,8);
     auto& view = c.buildWindow;
     if (view.from != c.timeline_from || view.to != c.timeline_to) {
         view.Select(e.builds, c.timeline_from, c.timeline_to);
@@ -1871,7 +2050,7 @@ void Builds(Context& c, const damage_stats::Encounter& e) {
             if (i % 3 == 0) c.ui->table_next_row(c.ui->user);
             c.ui->table_next_column(c.ui->user);
             const auto& latest = e.builds[view.players[i].changes.back()];
-            const auto label = latest.player + "  [" + latest.player_id + "]###build-player-" + std::to_string(i);
+            const auto label = latest.player + "###build-player-" + std::to_string(i);
             if (c.ui->button_enabled(c.ui->user, StringView(label), 0, 0, i != view.selected)) {
                 view.selected = i;
                 c.selectedGear.reset();
@@ -1891,7 +2070,7 @@ void Builds(Context& c, const damage_stats::Encounter& e) {
         if (previous != player.cursor) c.selectedGear.reset();
     }
     const auto& row = e.builds[player.changes[player.cursor]];
-    Text(c, row.player + "  [" + row.player_id + "]  " + Time(row.seconds));
+    Text(c, row.player + "    " + Time(row.seconds));
     if (Button(c, "build.pair", "Team overview / unit details")) c.paired = !c.paired;
     if (c.paired) {
         for (std::size_t slot = 0; slot < 3; ++slot) {
@@ -2006,7 +2185,8 @@ void CompareTimeline(Context& c, const damage_stats::Encounter& current, const D
         ReleaseComparison(c);
         c.compare_current = &current;
         c.compare_other = &other;
-        c.compare_page = 0;
+        c.compare_page = c.sheets[9].page = 0;
+        DiscardSheet(c,c.sheets[9]);
         c.compare_start = begin;
         c.compare_end = end;
         std::optional<std::pair<double,double>> range;
@@ -2059,7 +2239,8 @@ void Comparison(Context& c, const damage_stats::Encounter& current) {
     if (Button(c, "compare.next", "Later encounter", c.comparison + next < c.history.size())) c.comparison += next;
     CompareTimeline(c, current, *c.history[c.comparison]);
     const auto& result = c.compare_results;
-    const auto [first, last] = Page(c, c.compare_page, result.rows.size());
+    if (ReportSection(c,current,9)) return;
+    const auto [first, last] = Page(c, c.compare_page, result.rows.size(), "comparison");
     if (!Table(c, "damage-comparison", 5)) return;
     Header(c, {{"column.player", "Player"}, {"compare.current", "Current damage"},
                {"compare.other", "Compared damage"}, {"compare.change", "Damage change"}, {"compare.dps", "DPS change"}});
@@ -2076,6 +2257,442 @@ void Comparison(Context& c, const damage_stats::Encounter& current) {
                    static_cast<double>(*row.other) / result.other_seconds) : "-");
     }
     c.ui->end_table(c.ui->user);
+}
+
+// Workers rasterize immutable pages. The render callback only submits changed
+// textures and a clipped accent layer to the window.
+void CABBIRD_CALL PaintSheet(void* raw, CabbirdGenerationHandleV1) noexcept {
+    auto job = static_cast<SheetView*>(raw)->pending.exchange({});
+    if (!job) return;
+    try { job->png = damage_stats::SheetPng(job->sheet); }
+    catch (...) { job->png.clear(); }
+    job->ready.store(true);
+}
+
+std::string Grouped(std::uint64_t n) {
+    auto value = std::to_string(n);
+    for (auto i = value.size(); i > 3; i -= 3) value.insert(i - 3, ",");
+    return value;
+}
+
+std::string ActorLine(const std::string& player, const std::string& source, const std::string& target) {
+    auto text = player;
+    if (!source.empty() && source != player) text += (text.empty() ? "" : "  /  ") + source;
+    if (!target.empty()) text += (text.empty() ? "" : "  →  ") + target;
+    return text;
+}
+
+std::optional<std::size_t> AnimateSheet(Context& c, SheetView& view, float scale) {
+    const auto& model = view.work->sheet;
+    const auto now = std::chrono::steady_clock::now();
+    if (view.started == std::chrono::steady_clock::time_point{}) view.started = now;
+    const auto elapsed = std::chrono::duration<float>(now - view.started).count();
+    ChartSurface layer(*c.ui,scale);
+    if (!layer.Available()) return {};
+    const float left = float(model.TrackLeft()), right = float(model.TrackRight());
+    std::optional<std::size_t> clicked;
+    using damage_stats::SheetChart;
+    for (std::size_t i = 0; i < model.rows.size(); ++i) {
+        const auto& row = model.rows[i];
+        const float top = float(model.Top() + int(i) * model.RowHeight());
+        const float y = top + float(model.TrackY());
+        const bool hover = layer.hover && layer.y >= top && layer.y < top + model.RowHeight() &&
+                           layer.x >= 22 && layer.x < model.Width() - 22;
+        if (hover) {
+            layer.Line(26,top+12,26,top+model.RowHeight()-12,0xffe37100,4);
+            if (layer.pressed) clicked = model.offset + i;
+        }
+        const float pace = std::clamp((elapsed - .043f*float(i)) / .68f, 0.f, 1.f);
+        const float t = 1 - (1-pace)*(1-pace)*(1-pace);
+        if (t == 1 && !hover) continue;
+        const auto at = [&](double u) { return left + (right-left)*float(std::clamp(u,0.,1.)); };
+        const auto highlight = [&](float begin, float end, float cy, unsigned ink) {
+            const auto x = begin + (end-begin)*t;
+            if (x < end) layer.Line(x,cy,end,cy,0xf5f7f4f1,10.f);
+            layer.Dot(x,cy,5.5f,0xeeffffff);
+            layer.Dot(x,cy,3.7f,ink);
+            if (hover) layer.Ring(x,cy,7.f+ChartSurface::Phase(1.3)*4.f,0x65c78727,1.6f);
+        };
+        if (row.chart == SheetChart::Moment) {
+            if (row.first >= 0) layer.Ring(at(row.first),y,6.f+9.f*(hover?ChartSurface::Phase(1.5):t),0x96d65168,1.6f);
+        } else if (row.chart == SheetChart::Compare) {
+            if (row.first>0) highlight(left,at(row.first),y-7,0xffe37100);
+            if (row.second>0) highlight(left,at(row.second),y+7,0xffd65168);
+        } else if (row.chart == SheetChart::Interval) {
+            if (row.second > row.first) highlight(at(row.first),at(row.second),y,0xff6b8600);
+        } else {
+            const auto end = row.chart == SheetChart::Split ? row.second : row.first;
+            if (end>0) highlight(left,at(end),y,0xffe37100);
+        }
+    }
+    layer.Paint();
+    return clicked;
+}
+
+bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index, bool overview) {
+    if (!c.textures || !c.scheduler || !c.scheduler->schedule) return false;
+    using damage_stats::SheetChart;
+    static constexpr std::array tabs{"tab.players","tab.details","tab.timeline","tab.actions","tab.buffs",
+        "timeline.ranges","tab.log","tab.official","tab.builds","tab.compare"};
+    auto& view = c.sheets[index];
+    const auto& buffs = !overview && (c.timeline_from>0 || (c.timeline_to && c.timeline_to<e.duration) ||
+        !c.scope.target.empty() || c.buff_filter.selected) ? c.selected_buffs : e.buffs;
+    const bool playerOnly = !overview && c.player.has_value();
+    const std::array counts{e.players.size(),playerOnly ? c.filtered_details.size() : e.details.size(),
+        overview ? e.timeline.size() : c.timeline_events.size(),
+        overview ? e.actions.size() : c.filtered_actions.size(),buffs.size(),
+        overview ? e.buff_ranges.size() : c.timeline_ranges.size(),
+        overview ? e.timeline.size()+e.notices.size() : c.events.size(),
+        e.settlements.size(),e.builds.size(),c.compare_results.rows.size()};
+    const auto count = counts[index];
+    if (!count) return false;
+    const auto eventAt = [&](std::size_t i) -> const damage_stats::Timeline& {
+        if (overview) return index==6 && !e.notices.empty() ? *c.orderedLog[i] : e.timeline[i];
+        return *(index == 6 ? c.events : c.timeline_events)[i];
+    };
+    const auto& key = tabs[index];
+    const auto actionAt = [&](std::size_t i) -> const damage_stats::Action& { return overview ? e.actions[i] : *c.filtered_actions[i]; };
+    const auto intervalAt = [&](std::size_t i) -> const damage_stats::BuffRange& {
+        return overview ? e.buff_ranges[i] : *c.timeline_ranges[i];
+    };
+    const auto perPage = overview ? 5u : 8u;
+    if (view.overview != overview) {
+        DiscardSheet(c,view);
+        view.overview = overview;
+        view.page = overview ? view.overviewPage : 0;
+    }
+    if (!overview && view.jumpRow) {
+        view.page = *view.jumpRow / perPage;
+        view.jumpRow.reset();
+    }
+    view.page = (std::min)(view.page, (count-1)/perPage);
+    const auto first = view.page*perPage, last = (std::min)(count, first+perPage);
+    float width = 1140, height{};
+    if (c.ui->get_window_size) c.ui->get_window_size(c.ui->user,&width,&height);
+    // A selected document is immutable. Filter changes invalidate just the
+    // affected section, so a static overview formats no rows on the next frame.
+    if (!view.work || view.work->sheet.offset != first || view.work->sheet.total != count ||
+        view.work->sheet.compact != (width < 800)) {
+        damage_stats::Sheet model;
+        model.compact = width < 800;
+        model.offset = first;
+        model.total = count;
+        model.section = index;
+        const auto metric = [&](std::string_view title, const std::string& context,
+                                const std::string& label, const std::string& value) {
+            model.title=T(c,key,title); model.context=context; model.metricLabel=label; model.metric=value;
+        };
+        const auto seconds = [&](double t){return Number(t)+" s";};
+        const auto share = [&](std::uint64_t n){return e.damage ? double(n)/e.damage : 0.;};
+        const auto ratio = [&](double time){return e.duration > 0 ? std::clamp(time/e.duration,0.,1.) : 0.;};
+        const auto pct = [&](std::uint64_t n){return e.damage ? Number(100*share(n))+"%" : std::string("–");};
+        const auto opt = [](std::optional<std::uint64_t> n){return n ? Grouped(*n) : std::string("–");};
+        const auto amount = Grouped(e.damage);
+        const auto hits = [&](std::uint64_t n){return c.labels.hits+"  "+Grouped(n);};
+        const auto period = seconds(e.duration);
+        switch (index) {
+        case 0: metric("Players",c.labels.team,c.labels.damage,amount); break;
+        case 1: metric("Damage details",c.labels.breakdown,c.labels.damage,amount); break;
+        case 2: metric("Timeline",T(c,"timeline.legend","Damage / events / buff coverage"),c.labels.time,Number(e.duration)); break;
+        case 3: metric("Actions",c.labels.breakdown,c.labels.skill,Grouped(count)); break;
+        case 4: metric("Buff coverage",T(c,"column.uptime","Uptime %"),T(c,"column.buff","Buff"),Grouped(count)); break;
+        case 5: metric("Buff intervals",period,c.labels.buffs,Grouped(count)); break;
+        case 6: metric("Event log",period,T(c,"column.event","Event"),Grouped(count)); break;
+        case 7: metric("Official totals",T(c,"official.observed","Observed damage"),c.labels.damage,amount); break;
+        case 8: metric("Build snapshots",period,T(c,"tab.builds","Build snapshots"),Grouped(count)); break;
+        case 9: metric("Comparison",T(c,"compare.current","Current damage")+"  /  "+T(c,"compare.other","Compared damage"),
+            T(c,"sheet.other","Reference encounter"),c.comparison < c.history.size()?c.history[c.comparison]->meta.date:""); break;
+        }
+        model.rows.reserve(last-first);
+        for (auto i=first;i<last;++i) {
+            auto& out = model.rows.emplace_back();
+            switch (index) {
+            case 0: {
+                const auto& p = e.players[i];
+                const bool known = p.attributed && p.hero+p.pet==p.damage && p.damage;
+                out={p.name.empty()?T(c,"value.unknown","Unknown"):p.name,hits(p.hits)+"   ·   "+Dps(p,e)+" DPS",
+                     Grouped(p.damage),pct(p.damage),known ? T(c,"report.hero_damage","Hero damage")+" "+Grouped(p.hero)+
+                     "  ·  "+T(c,"report.pet_damage","Kibo damage")+" "+Grouped(p.pet) : c.labels.damage,
+                     known?SheetChart::Split:SheetChart::Share,share(known?p.hero:p.damage),share(p.damage)};
+                break;
+            }
+            case 1: {
+                const auto& r = playerOnly ? *c.filtered_details[i] : e.details[i];
+                out={r.skill.empty()?r.skill_id:r.skill,ActorLine(r.player_name,r.source,r.target),Grouped(r.damage),
+                    pct(r.damage),hits(r.hits)+"  ·  "+Dps(r,e)+" DPS",SheetChart::Share,share(r.damage)};
+                break;
+            }
+            case 2: case 6: {
+                const auto& r=eventAt(i);
+                auto label = EventTitle(c,r);
+                out={label.empty()?Kind(c,r.kind):label,ActorLine(r.player_name,r.source,r.target),opt(r.amount),
+                    r.seconds?seconds(*r.seconds):"–",Kind(c,r.kind),SheetChart::Moment,r.seconds?ratio(*r.seconds):-1.};
+                break;
+            }
+            case 3: {
+                const auto& a=actionAt(i);
+                out={a.skill.empty()?a.skill_id:a.skill,ActorLine(a.player_name,a.source,{}),Grouped(a.damage),pct(a.damage),
+                    T(c,"actions.executions","Executions")+" "+(a.executions?Grouped(a.executions):"–")+"  ·  "+hits(a.hits),
+                    SheetChart::Share,share(a.damage)};
+                break;
+            }
+            case 4: {
+                const auto& b=buffs[i];
+                out={b.name.empty()?BuffName(c,b.id):b.name,ActorLine(b.player,b.source,b.target),Number(b.percent)+"%",
+                    seconds(b.seconds),T(c,"column.stacks","Peak stacks")+" "+Grouped(b.stacks)+"  ·  "+BuffBoundary(c,b),
+                    SheetChart::Share,std::clamp(b.percent/100,0.,1.)};
+                break;
+            }
+            case 5: {
+                const auto& b=intervalAt(i);
+                out={BuffName(c,b.buff_id),ActorLine({},b.source,b.target),seconds(b.to-b.from),
+                    Number(b.from)+" – "+seconds(b.to),BuffBoundary(c,b),SheetChart::Interval,ratio(b.from),ratio(b.to),
+                    b.start_unknown,b.end_unknown};
+                break;
+            }
+            case 7: {
+                const auto& r=e.settlements[i];
+                const double max=double(std::max({r.damage.value_or(0),r.observed.value_or(0),std::uint64_t{1}}));
+                out={r.player,T(c,"column.boss","Boss damage")+" "+opt(r.boss),opt(r.damage),opt(r.observed),
+                    T(c,"column.official","Official damage")+"  /  "+T(c,"official.observed","Observed damage"),
+                    SheetChart::Compare,r.damage.value_or(0)/max,r.observed.value_or(0)/max};
+                break;
+            }
+            case 8: {
+                const auto& b=e.builds[i];
+                std::string names;
+                for (const auto& unit:b.units) if(!unit.name.empty()) names+=(names.empty()?"":"  /  ")+unit.name;
+                out={b.player,names,b.seconds?seconds(*b.seconds):"–",Grouped(b.units.size()),period,SheetChart::Moment,
+                    b.seconds?ratio(*b.seconds):-1.};
+                break;
+            }
+            case 9: {
+                const auto& r=c.compare_results.rows[i];
+                auto a=r.current.value_or(0), b=r.other.value_or(0);
+                const double max=double(std::max({a,b,std::uint64_t{1}}));
+                const auto delta = !r.current || !r.other ? std::string("–") :
+                    a==b ? "0" : a>b ? "+"+Grouped(a-b) : "−"+Grouped(b-a);
+                out={r.name,T(c,"sheet.other","Reference encounter")+" "+opt(r.other),opt(r.current),delta,
+                    opt(r.current)+"   /   "+opt(r.other),SheetChart::Compare,a/max,b/max};
+                break;
+            }
+            }
+            if (out.title.empty()) out.title=T(c,"value.unknown","Unknown");
+        }
+        DiscardSheet(c,view);
+        view.work = std::make_shared<SheetWork>();
+        view.work->sheet = std::move(model);
+        view.pending.store(view.work);
+        CabbirdGenerationHandleV1 task{};
+        if (!Succeeded(c.scheduler->schedule(c.scheduler->user,0,PaintSheet,&view,&task)) || !task.id) {
+            view.pending.store({});
+            view.failed = true;
+            Log(c,"DamageStats: report page worker unavailable");
+        }
+    }
+    auto& work = *view.work;
+    view.presented = true;
+    if (!view.texture.id && !view.failed && work.ready.load()) {
+        CabbirdTextureRequestV1 request{sizeof(request)};
+        request.format=CABBIRD_TEXTURE_FORMAT_V1_AUTO;
+        request.encoded_bytes={work.png.data(),work.png.size()};
+        if (work.png.empty() || !Succeeded(c.textures->request(c.textures->user,&request,&view.texture))) {
+            Log(c,"DamageStats: report page upload failed");
+            view.failed = true;
+        }
+    }
+    if (view.failed) return false;
+    const auto scale = std::min(1.f,std::max(0.f,width-42.f)/work.sheet.Width());
+    if (view.texture.id && c.textures->state) {
+        CabbirdTextureStateV1 state{sizeof(state)};
+        if (!Succeeded(c.textures->state(c.textures->user,view.texture,&state)) ||
+            (state.flags & CABBIRD_TEXTURE_STATE_V1_FAILED)) {
+            view.failed = true;
+            Log(c,"DamageStats: report page texture unavailable");
+            return false;
+        }
+    }
+    const bool shown = view.texture.id && scale>0 && Succeeded(c.textures->draw(c.textures->user,
+        view.texture,work.sheet.Width()*scale,work.sheet.Height()*scale,0xffffffff));
+    if (shown) {
+        if (const auto selected = AnimateSheet(c,view,scale)) {
+            const auto i=*selected;
+            if (overview) {
+                c.selectedSection = index==5 ? "tab.timeline" : key;
+                if (index==2 || index==3 || index==4 || index==5 || index==6) {
+                    c.focus_target.clear();
+                    c.timeline_from=c.timeline_to=0;
+                }
+                if (index==1) {
+                    c.player.reset();
+                    c.filtered_details.clear();
+                    c.details_page=i/kRowsPerPage;
+                } else if (index==2 || index==5) {
+                    c.formation=0;
+                    c.unit=kAllUnits;
+                    c.timeline_query.fill(0);
+                    c.timeline_cache=nullptr;
+                    c.seekEvent=index==2 ? &eventAt(i) : nullptr;
+                } else if (index==3) {
+                    c.action_filter={};
+                    c.actions_query.fill(0);
+                    c.actions_cache=nullptr;
+                } else if (index==4) {
+                    c.buff_filter={};
+                    c.buff_from=-1;
+                } else if (index==6) {
+                    c.jumpEvent=&eventAt(i);
+                } else if (index==7) {
+                    c.settlement=i;
+                    c.official_page=i/kRowsPerPage;
+                    c.units_page=0;
+                }
+                if (index!=2 && index!=6) view.jumpRow=i;
+                if (index==5 || (index==2 && eventAt(i).seconds)) {
+                    c.timeline_seek=float(index==5 ? intervalAt(i).from : *eventAt(i).seconds);
+                    c.seekFromOverview=true;
+                }
+            } else if (index==0) {
+                c.player=i;
+                c.select_details=true;
+                c.details_page=c.sheets[1].page=0;
+                DiscardSheet(c,c.sheets[1]);
+                c.filtered_details.clear();
+                const auto& player=e.players[i];
+                for (const auto& detail : e.details)
+                    if (detail.player==player.id && detail.attributed==player.attributed)
+                        c.filtered_details.push_back(&detail);
+            } else if (index==1) {
+                const auto& d = playerOnly ? *c.filtered_details[i] : e.details[i];
+                c.focus_target.clear();
+                c.timeline_from=c.timeline_to=0;
+                OpenEvents(c,{{},{},ActorLine(d.player_name,d.skill,d.target),std::nullopt,&d});
+            } else if (index==3) {
+                const auto& a=actionAt(i);
+                OpenEvents(c,{a.source_id,a.skill_id,a.source+" / "+a.skill,std::nullopt});
+            } else if (index==4) {
+                const auto& b=buffs[i];
+                OpenEvents(c,{b.source_id,b.id,ActorLine(b.source,b.name,b.target),b.target_id});
+            } else if (index==2) {
+                c.jumpEvent=&eventAt(i);
+                c.selectedSection="tab.log";
+            } else if (index==5 || index==6) {
+                const auto when = index==5 ? std::optional<double>(intervalAt(i).from) : eventAt(i).seconds;
+                if (when) {
+                    if (index==6) c.seekEvent=&eventAt(i);
+                    c.timeline_seek=static_cast<float>(*when);
+                    c.seekFromOverview=true;
+                    c.selectedSection="tab.timeline";
+                }
+            } else if (index==7) {
+                c.settlement=i;
+                c.units_page=0;
+            }
+        }
+    } else {
+        Text(c,work.sheet.title);
+    }
+    if (count>perPage) Page(c,view.page,count,std::string("sheet-")+key,perPage);
+    if (overview) view.overviewPage=view.page;
+    if (!overview && index!=7 && index!=8) {
+        if (count>perPage) c.ui->same_line(c.ui->user,0,-1);
+        const auto label=(view.raw ? T(c,"sheet.graph","Chart") : T(c,"sheet.rows","Data table"))+
+            "###sheet-toggle-"+key;
+        if (c.ui->button(c.ui->user,StringView(label),0,0)) view.raw=!view.raw;
+        return !view.raw;
+    }
+    return true;
+}
+
+// Keep the complete encounter accessible below the board. These pages are
+// independent of each drill-down's player, time-range and target filters.
+void OverviewSections(Context& c, const damage_stats::Encounter& e) {
+    if (c.textures && c.scheduler) {
+        if (!e.notices.empty() && c.orderedLog.empty()) {
+            c.orderedLog.reserve(e.timeline.size()+e.notices.size());
+            auto notice=e.notices.begin();
+            for (const auto& event:e.timeline) {
+                while (notice!=e.notices.end() && damage_stats::Timeline::Earlier(*notice,event))
+                    c.orderedLog.push_back(&*notice++);
+                c.orderedLog.push_back(&event);
+            }
+            while (notice!=e.notices.end()) c.orderedLog.push_back(&*notice++);
+        }
+        for (unsigned i = 0; i < 9; ++i) ReportSection(c,e,i,true);
+        if (std::none_of(c.sheets.begin(),c.sheets.begin()+9,[](const auto& view){return view.failed;})) {
+            if (c.history.size() >= 2) Comparison(c,e);
+            return;
+        }
+    }
+    const auto section = [&](std::size_t slot, std::string_view key, std::string_view title,
+                             std::size_t count, auto headings, auto render) {
+        if (!count) return;
+        const auto label = T(c,key,title) + "   " + std::to_string(count) + "    >###report-" + std::string(key);
+        if (c.ui->button(c.ui->user,StringView(label),0,30)) c.selectedSection = key;
+        const auto [first,last] = Page(c,c.overviewPages[slot],count,key,6);
+        const auto id = "overview-" + std::string(key);
+        if (!Table(c,id,static_cast<int>(headings.size()))) return;
+        Header(c,headings);
+        for (auto i=first;i<last;++i) {
+            c.ui->table_next_row(c.ui->user);
+            render(i);
+        }
+        c.ui->end_table(c.ui->user);
+    };
+    using Columns = std::initializer_list<std::pair<std::string_view,std::string_view>>;
+    section(0,"tab.players","Players",e.players.size(),Columns{
+        {"column.player","Player"},{"report.hero_damage","Hero damage"},{"report.pet_damage","Kibo damage"},
+        {"column.damage","Damage"},{"column.hits","Hits"},{"column.dps","DPS"}},[&](std::size_t i) {
+        const auto& p=e.players[i];
+        Cell(c,p.name.empty()?T(c,"value.unknown","Unknown"):p.name);
+        PlayerSources(c,p);
+        Cell(c,std::to_string(p.damage)); Cell(c,std::to_string(p.hits)); Cell(c,Dps(p,e));
+    });
+    section(1,"tab.details","Damage details",e.details.size(),Columns{
+        {"column.player","Player"},{"column.source","Source"},{"column.action","Action"},{"column.target","Target"},
+        {"column.damage","Damage"},{"column.hits","Hits"}},[&](std::size_t i) {
+        const auto& row=e.details[i];
+        Cell(c,row.player_name); Cell(c,row.source); Cell(c,row.skill); Cell(c,row.target);
+        ShareCell(c,std::to_string(row.damage),e.damage?double(row.damage)/e.damage:0,0xffff9a32);
+        Cell(c,std::to_string(row.hits));
+    });
+    section(2,"tab.timeline","Timeline",e.timeline.size(),Columns{
+        {"column.seconds","Seconds"},{"column.event","Event"},{"column.player","Player"},{"column.source","Source"},
+        {"column.action","Action"},{"column.target","Target"},{"event.amount","Amount"}},[&](std::size_t i) {
+        const auto& event=e.timeline[i];
+        ShareCell(c,Time(event.seconds),e.duration?event.seconds.value_or(0)/e.duration:0,0xffdc60ba);
+        Cell(c,Kind(c,event.kind)); Cell(c,event.player_name); Cell(c,event.source);
+        Cell(c,EventTitle(c,event)); Cell(c,event.target);
+        Cell(c,event.amount?std::to_string(*event.amount):"-");
+    });
+    section(3,"tab.actions","Actions",e.actions.size(),Columns{
+        {"column.player","Player"},{"column.source","Source"},{"column.action","Action"},
+        {"actions.executions","Executions"},{"column.hits","Hits"},{"column.damage","Damage"}},[&](std::size_t i) {
+        const auto& row=e.actions[i];
+        Cell(c,row.player_name); Cell(c,row.source); Cell(c,row.skill.empty()?row.skill_id:row.skill);
+        Cell(c,row.executions?std::to_string(row.executions):"-"); Cell(c,std::to_string(row.hits));
+        ShareCell(c,std::to_string(row.damage),e.damage?double(row.damage)/e.damage:0,0xffdc60ba);
+    });
+    section(4,"tab.buffs","Buff coverage",e.buffs.size(),Columns{
+        {"column.buff","Buff"},{"column.player","Player"},{"column.source","Source"},{"column.target","Target"},
+        {"column.seconds","Seconds"},{"column.uptime","Uptime %"},{"column.stacks","Peak stacks"}},[&](std::size_t i) {
+        const auto& row=e.buffs[i];
+        Cell(c,row.name.empty()?BuffName(c,row.id):row.name); Cell(c,row.player);
+        Cell(c,row.source); Cell(c,row.target); Cell(c,Number(row.seconds));
+        ShareCell(c,Number(row.percent),row.percent/100,0xff9cb827); Cell(c,std::to_string(row.stacks));
+    });
+    section(5,"timeline.ranges","Buff intervals",e.buff_ranges.size(),Columns{
+        {"column.buff","Buff"},{"column.source","Source"},{"column.target","Target"},{"column.start","Start (s)"},
+        {"column.end","End (s)"},{"column.stacks","Peak stacks"},{"column.coverage","Coverage"}},[&](std::size_t i) {
+        const auto& row=e.buff_ranges[i];
+        Cell(c,BuffName(c,row.buff_id)); Cell(c,row.source); Cell(c,row.target);
+        Cell(c,Number(row.from)); Cell(c,Number(row.to)); Cell(c,std::to_string(row.stacks));
+        Cell(c,BuffBoundary(c,row));
+    });
+    if (c.selectedSection == "timeline.ranges") c.selectedSection = "tab.timeline";
+    if (!e.settlements.empty()) Official(c,e);
+    if (!e.builds.empty()) Builds(c,e);
+    if (c.history.size() >= 2) Comparison(c,e);
 }
 
 void SavePaths(Context& c) {
@@ -2154,8 +2771,10 @@ CabbirdStatusV1 CABBIRD_CALL Sample(void* raw, const CabbirdIl2CppApiV1* api) no
             c.live.report = now + std::chrono::seconds(60);
             const auto& s = c.live.stats;
             char msg[256]{};
-            std::snprintf(msg, sizeof(msg), "DamageStats sample world=%d entities=%u monsters=%u properties=%u slotsRead=%u fresh=%u attributed=%u",
-                          s.world, s.entities, s.monsters, s.props, s.readSlots, s.hits, s.attributed);
+            std::snprintf(msg, sizeof(msg), "DamageStats sample world=%d entities=%u monsters=%u properties=%u "
+                          "slotsRead=%u fresh=%u attributed=%u names=%u effects=%u errors=%u",
+                          s.world, s.entities, s.monsters, s.props, s.readSlots, s.hits, s.attributed,
+                          c.live.Names(), c.live.Effects(), c.live.ReadErrors());
             c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(msg));
         }
         if (c.live.dirty) {
@@ -2262,6 +2881,11 @@ std::string Duration(double seconds) {
     return value;
 }
 
+std::string PlayerLabel(Context& c, const damage_stats::LiveRow& row) {
+    if (!row.name.empty()) return row.name;
+    return row.local ? c.live.selfLabel : T(c, "value.unknown", "Unknown");
+}
+
 void LiveOverlay(Context& c) {
     if (!c.enabled || !c.overlay) return;
     const auto history = c.ranking.load();
@@ -2273,7 +2897,7 @@ void LiveOverlay(Context& c) {
     if (width <= 0 || height <= 0) return;
     const auto count = fight ? std::min<std::size_t>(fight->rows.size(), 6) : 0;
     const auto recent = fight ? std::find_if(fight->rows.begin(), fight->rows.end(), [&](const auto& row) {
-        return row.name == c.live.selfLabel && row.latestSkill > 0;
+        return (row.local || (!row.name.empty() && row.name == c.live.selfLabel)) && row.latestSkill > 0;
     }) : std::vector<damage_stats::LiveRow>::const_iterator{};
     const bool hasRecent = fight && recent != fight->rows.end();
     const float h = 126 + 28 * static_cast<float>(count) + (hasRecent ? 21 : 0);
@@ -2371,14 +2995,7 @@ void LiveOverlay(Context& c) {
             const float sheen = std::min(18.f, 354 * share);
             rect(13 + (354 * share - sheen) * phase, top + 22, sheen, 2, 0x78ffffff, 1);
         }
-        auto player = row.name.empty() ? std::to_string(row.player) : row.name;
-        float tw{}, th{};
-        ui.overlay_measure_text(ui.user, StringView(player), 14 * scale, &tw, &th);
-        if (tw > 62 * scale) {
-            auto id = std::to_string(row.player);
-            player = id.size() > 6 ? "#" + id.substr(id.size() - 6) : id;
-        }
-        label(20, top + 4, player, 14, ink);
+        label(20, top + 4, PlayerLabel(c, row), 14, ink, false, 62);
         const bool split = row.hero + row.pet == row.total;
         label(151, top + 4, split ? MeterRate(row.hero, fight->seconds) : "-", 14, ink, true, 64);
         label(226, top + 4, split ? MeterRate(row.pet, fight->seconds) : "-", 14, ink, true, 69);
@@ -2410,7 +3027,9 @@ void CABBIRD_CALL PaintLiveBoard(void* raw,CabbirdGenerationHandleV1) noexcept {
         for(const auto& row:f.rows){
             auto& player=e.players.emplace_back();
             player.id=std::to_string(row.player);
-            player.name=row.name;
+            player.name=PlayerLabel(c,row);
+            player.hero=static_cast<std::uint64_t>(std::round(row.hero));
+            player.pet=static_cast<std::uint64_t>(std::round(row.pet));
             player.attributed=true;
             player.damage=static_cast<std::uint64_t>(std::round(row.total));
             player.hits=row.hits;
@@ -2419,7 +3038,9 @@ void CABBIRD_CALL PaintLiveBoard(void* raw,CabbirdGenerationHandleV1) noexcept {
                 const auto skill=key.skill;
                 auto& detail=e.details.emplace_back();
                 detail.player=player.id;
-                detail.player_name=row.name;
+                detail.player_name=player.name;
+                if (key.kind == damage_stats::SourceKind::Hero) detail.actor_kind="hero";
+                if (key.kind == damage_stats::SourceKind::Pet) detail.actor_kind="pet";
                 detail.attributed=true;
                 detail.source=key.actor;
                 detail.target=d.target;
@@ -2538,16 +3159,17 @@ void DrawMeter(Context& c) {
         if (fight) for (const auto& row : fight->rows) {
             c.ui->table_next_row(c.ui->user);
             c.ui->table_next_column(c.ui->user);
-            if (c.ui->button(c.ui->user, StringView(row.name + " [" + std::to_string(row.player) + "]"), 0, 0)) c.livePlayer = row.player;
+            const auto label = PlayerLabel(c, row) + "###live-person-" + std::to_string(row.player);
+            if (c.ui->button(c.ui->user, StringView(label), 0, 0)) c.livePlayer = row.player;
             Cell(c, MeterRate(row.total, fight->seconds));
             Cell(c, Whole(row.total)); Cell(c, Number(100 * row.total / fight->total)); Cell(c, std::to_string(row.hits));
         }
         c.ui->end_table(c.ui->user);
     }
-    if (!fight) return;
+    if (!fight || fight->rows.empty()) return;
     auto selected = std::find_if(fight->rows.begin(), fight->rows.end(), [&](const auto& row) { return row.player == c.livePlayer; });
     const auto& player = selected == fight->rows.end() ? fight->rows.front() : *selected;
-    Text(c, T(c, "tab.details", "Damage details") + "  ·  " + std::to_string(player.player));
+    Text(c, T(c, "tab.details", "Damage details") + "  ·  " + PlayerLabel(c, player));
     if (player.latestSkill) {
         c.ui->same_line(c.ui->user, 0, -1);
         Text(c, T(c, "live.recent", "Last skill") + "  " + CatalogLabel(c, "skill", std::to_string(player.latestSkill)));
@@ -2620,7 +3242,8 @@ void DrawHistory(Context& c, bool busy) {
         c.ui->table_next_row(c.ui->user);
         Cell(c, info.date.empty() ? PathUtf8(file.filename()) : info.date);
         Cell(c, info.map.empty() ? "-" : info.map);
-        Cell(c, info.partial ? info.players + "  " + T(c, "warning.partial", "Incomplete encounter") : info.players);
+        Cell(c, info.interrupted || (info.partial && !info.local_observation)
+            ? info.players + "  " + T(c, "warning.partial", "Incomplete encounter") : info.players);
         c.ui->table_next_column(c.ui->user);
         const auto button = open + "###history-open-" + std::to_string(i);
         if (c.ui->button_enabled(c.ui->user, StringView(button), 0, 0, !busy))
@@ -2757,15 +3380,25 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         const auto& e = document.encounter;
         CoverageWarnings(c, e);
         if (!c.ui->begin_tab_bar(c.ui->user, StringView("damage-tabs"), 0)) return;
+        for (auto& sheet : c.sheets) sheet.presented = false;
         const auto tab = [&](std::string_view key, std::string_view english, auto draw, std::uint32_t flags = 0) {
+            if (c.selectedSection == key) {
+                flags = CABBIRD_UI_TAB_ITEM_V1_SET_SELECTED;
+                c.selectedSection.clear();
+            }
             if (c.ui->begin_tab_item(c.ui->user, StringView(T(c, key, english)), nullptr, flags, 1)) {
+                if (c.activeTab != key) {
+                    c.activeTab = key;
+                    for (auto& sheet : c.sheets) sheet.started = {};
+                }
                 draw(); c.ui->end_tab_item(c.ui->user);
             }
         };
-        if (!document.overview.empty()) tab("tab.overview", "Overview", [&] {
-            if (!DrawOverview(c, document)) { Summary(c, e); Players(c, e); }
+        tab("tab.overview", "Overview", [&] {
+            if (!DrawOverview(c, document)) Summary(c, e);
+            OverviewSections(c,e);
         }, std::exchange(c.showOverview,false) ? CABBIRD_UI_TAB_ITEM_V1_SET_SELECTED : 0);
-        tab("tab.players", "Players", [&] { Summary(c,e); Players(c,e); });
+        tab("tab.players", "Players", [&] { Players(c,e); });
         tab("tab.details", "Damage details", [&] { Details(c, e); },
             std::exchange(c.select_details, false) ? CABBIRD_UI_TAB_ITEM_V1_SET_SELECTED : 0);
         tab("tab.timeline", "Timeline", [&] { Timeline(c, e); });

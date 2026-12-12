@@ -435,7 +435,7 @@ bool MatchesPluginFilter(
     return false;
 }
 
-std::vector<InstalledPluginView> FilterAndSortPlugins(
+static std::vector<std::size_t> SortedPluginIndices(
     const std::vector<InstalledPluginView>& plugins,
     std::string_view search,
     PlatformUiPluginFilter filter,
@@ -445,17 +445,18 @@ std::vector<InstalledPluginView> FilterAndSortPlugins(
     const std::unordered_set<std::string>& running_at_open) {
     struct SortEntry final {
         bool priority;
-        const InstalledPluginView* plugin;
+        std::size_t index;
         std::string key;
         std::string id;
     };
     std::vector<SortEntry> sorted;
     sorted.reserve(plugins.size());
-    for (const auto& plugin : plugins) {
+    for (std::size_t i = 0; i < plugins.size(); ++i) {
+        const auto& plugin = plugins[i];
         if (!include_developer && plugin.audience == PluginAudience::Developer) continue;
         if (MatchesPluginSearch(plugin, search) && MatchesPluginFilter(plugin, filter, favorites)) {
             const bool priority = filter == PlatformUiPluginFilter::All && running_at_open.contains(plugin.id);
-            sorted.push_back({priority, &plugin, SortKey(plugin, sort), Lower(plugin.id)});
+            sorted.push_back({priority, i, SortKey(plugin, sort), Lower(plugin.id)});
         }
     }
     std::stable_sort(sorted.begin(), sorted.end(), [](const auto& left, const auto& right) {
@@ -463,9 +464,25 @@ std::vector<InstalledPluginView> FilterAndSortPlugins(
         if (left.key != right.key) return left.key < right.key;
         return left.id < right.id;
     });
-    std::vector<InstalledPluginView> result;
+    std::vector<std::size_t> result;
     result.reserve(sorted.size());
-    for (const auto& entry : sorted) result.push_back(*entry.plugin);
+    for (const auto& entry : sorted) result.push_back(entry.index);
+    return result;
+}
+
+std::vector<InstalledPluginView> FilterAndSortPlugins(
+    const std::vector<InstalledPluginView>& plugins,
+    std::string_view search,
+    PlatformUiPluginFilter filter,
+    PlatformUiPluginSort sort,
+    bool include_developer,
+    const std::unordered_set<std::string>& favorites,
+    const std::unordered_set<std::string>& running_at_open) {
+    const auto order = SortedPluginIndices(
+        plugins, search, filter, sort, include_developer, favorites, running_at_open);
+    std::vector<InstalledPluginView> result;
+    result.reserve(order.size());
+    for (auto index : order) result.push_back(plugins[index]);
     return result;
 }
 
@@ -476,11 +493,11 @@ std::vector<std::string> FilteredPluginIds(
     PlatformUiPluginSort sort,
     bool include_developer,
     const std::unordered_set<std::string>& favorites) {
-    const auto filtered = FilterAndSortPlugins(
-        plugins, search, filter, sort, include_developer, favorites);
+    const auto filtered = SortedPluginIndices(
+        plugins, search, filter, sort, include_developer, favorites, {});
     std::vector<std::string> result;
     result.reserve(filtered.size());
-    for (const auto& plugin : filtered) result.push_back(plugin.id);
+    for (auto index : filtered) result.push_back(plugins[index].id);
     return result;
 }
 
@@ -525,10 +542,15 @@ std::string ReconcilePluginSelection(
 void ReconcileUiStateSelection(
     const PlatformUiSnapshot& snapshot, PlatformUiState& state,
     bool include_developer) {
-    const auto sorted = FilterAndSortPlugins(
+    const auto sorted = SortedPluginIndices(
         snapshot.installed_plugins, state.search, state.plugin_filter, state.plugin_sort,
         include_developer, state.favorite_plugin_ids, state.running_at_open);
-    state.selected_plugin_id = ReconcilePluginSelection(sorted, state.selected_plugin_id);
+    if (sorted.empty()) {
+        state.selected_plugin_id.clear();
+    } else if (state.selected_plugin_id.empty() || std::none_of(sorted.begin(), sorted.end(),
+                   [&](auto index) { return snapshot.installed_plugins[index].id == state.selected_plugin_id; })) {
+        state.selected_plugin_id = snapshot.installed_plugins[sorted.front()].id;
+    }
 }
 
 PlatformUiSnapshot BuildPlatformUiSnapshot(
@@ -686,6 +708,7 @@ void PlatformUiModel::Publish(PlatformUiSnapshot snapshot) {
     snapshot.revision = snapshot_.revision +
         (snapshot_.revision == 0 || !SameInstalledControlState(snapshot_, snapshot) ? 1U : 0U);
     snapshot_ = std::move(snapshot);
+    plugin_order_.reset();
     ReconcileUiStateSelection(snapshot_, state_);
     pending_operations_.erase(
         std::remove_if(pending_operations_.begin(), pending_operations_.end(), [&](const auto& pending) {
@@ -705,6 +728,20 @@ std::vector<InstalledPluginView> PlatformUiModel::VisiblePlugins(
     bool include_developer) const {
     return FilterAndSortPlugins(snapshot_.installed_plugins, state_.search,
         state_.plugin_filter, state_.plugin_sort, include_developer, state_.favorite_plugin_ids, state_.running_at_open);
+}
+
+const std::vector<std::size_t>& PlatformUiModel::VisiblePluginIndices(bool include_developer) {
+    if (!plugin_order_ || plugin_order_->include_developer != include_developer ||
+        plugin_order_->filter != state_.plugin_filter || plugin_order_->sort != state_.plugin_sort ||
+        plugin_order_->search != state_.search || plugin_order_->favorites != state_.favorite_plugin_ids ||
+        plugin_order_->running_at_open != state_.running_at_open) {
+        plugin_order_ = PluginListOrder{
+            state_.search, state_.plugin_filter, state_.plugin_sort, include_developer,
+            state_.favorite_plugin_ids, state_.running_at_open,
+            SortedPluginIndices(snapshot_.installed_plugins, state_.search, state_.plugin_filter,
+                state_.plugin_sort, include_developer, state_.favorite_plugin_ids, state_.running_at_open)};
+    }
+    return plugin_order_->indices;
 }
 
 PlatformUiPluginFilterCounts PlatformUiModel::FilterCounts(

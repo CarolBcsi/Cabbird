@@ -4,6 +4,33 @@
 #include <algorithm>
 
 namespace damage_stats {
+enum class SheetChart { Share, Split, Moment, Interval, Compare };
+struct SheetRow {
+    std::string title, subtitle, value, secondary, note;
+    // Share: [0, first], Split: [0, first] + [first, second],
+    // Moment: first, Interval: [first, second], Compare: [0, first] vs [0, second].
+    SheetChart chart{SheetChart::Share};
+    double first{}, second{};
+    bool start_unknown{}, end_unknown{};
+    bool operator==(const SheetRow&) const = default;
+};
+struct Sheet {
+    std::string title, metric, metricLabel, context;
+    std::vector<SheetRow> rows;
+    unsigned section{};
+    std::size_t offset{}, total{};
+    bool compact{};
+    bool operator==(const Sheet&) const = default;
+    int Width() const { return compact ? 740 : 1120; }
+    int Top() const { return 114; }
+    int RowHeight() const { return compact ? 112 : 90; }
+    int Height() const { return Top() + static_cast<int>(rows.size()) * RowHeight() + 22; }
+    int TrackLeft() const { return compact ? 74 : 448; }
+    int TrackRight() const { return compact ? 662 : 846; }
+    int TrackY() const { return compact ? 85 : 57; }
+};
+std::vector<std::uint8_t> SheetPng(const Sheet&);
+
 struct TimelineArt {
     static constexpr int width = 960, laneHeight = 34, buffHeight = 22, pageRows = 24;
     std::array<std::vector<std::uint32_t>, 6> lanes;
@@ -36,11 +63,13 @@ struct ReportComposition {
 };
 struct ReportLayout {
     int players{},skills{},top{},teamSize{},detailSize{},detailTop{};
-    int trendY{}, ringX{}, ringY{}, detailX{};
+    int trendY{}, ringX{}, ringY{}, detailX{}, buffRows{};
     bool compact{}, charts{};
     explicit ReportLayout(const Encounter& e,bool exportAll=false,bool narrow=false) : compact(narrow) {
         players = static_cast<int>(std::min<std::size_t>(e.players.size(),exportAll?16:3));
         skills = static_cast<int>(std::min<std::size_t>(e.details.size(),exportAll?12:4));
+        if (e.duration > 0 && (players || skills))
+            buffRows = static_cast<int>(std::min<std::size_t>(e.buff_ranges.size(),exportAll ? 16 : 6));
         charts = e.damage && (!e.damage_curve.empty() || skills);
         top = charts ? 504 : 224;
         if (players) teamSize=68+(players==1?176:players*92);
@@ -58,10 +87,13 @@ struct ReportLayout {
         detailTop=top+(compact && players ? teamSize+18 : 0);
     }
     int Width() const {return compact ? 786 : 1280;}
-    int Height() const {return skills ? detailTop+detailSize+18 : players ? top+teamSize+18 : top;}
+    int BuffTop() const {return skills ? detailTop+detailSize+18 : players ? top+teamSize+18 : top;}
+    int Height() const {return BuffTop() + (buffRows ? 94 + buffRows * 44 : 0);}
+    int BuffLeft() const {return compact ? 306 : 458;}
+    int BuffRight() const {return Width()-145;}
 };
 inline int OverviewHeight(const Encounter& e) { return ReportLayout(e).Height(); }
 std::vector<std::uint8_t> OverviewPng(const Encounter&, const HistoryLabel&, const ReportLabels&, const ReportIcons&, const Fight* live=nullptr, ReportComposition* composition=nullptr, bool compact=false);
 Error SavePng(const Encounter&, const HistoryLabel&, const ReportLabels&, const std::filesystem::path&,
-              const nlohmann::json&, const ReportIcons&);
+              const nlohmann::json&, const ReportIcons&, std::span<const Sheet> sections = {});
 }

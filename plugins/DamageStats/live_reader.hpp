@@ -25,16 +25,37 @@ class LiveReader {
     struct PlayerLabel {
         std::string name;
         Clock::time_point nextLookup{};
+        bool local{};
     };
     std::map<int, PlayerLabel> names;
-    std::string PlayerName(const Runtime& r, int player) {
+    std::string PlayerName(const Runtime& r, int player, bool& local) {
         constexpr auto world = "Lens.Gameplay.Modules.Azur.AzurWorld";
         Root manager(r, m.Invoke(r, m.Resolve(r, m.Find(r, world), "get_playerMgr",
             "Azur.Gameplay.PlayerModule.PlayerManager", {}, true)));
         if (!manager.get()) return {};
         auto id = static_cast<std::uint32_t>(player);
-        if (id == m.Value<std::uint32_t>(r, manager.get(), "get_myPlayerId", "System.UInt32"))
-            return selfLabel;
+        local = id == m.Value<std::uint32_t>(r, manager.get(), "get_myPlayerId", "System.UInt32");
+        if (!local) try {
+            // Combat player IDs can be scene-local. Match the controlled hero,
+            // never the first row of a damage ranking or the current team leader.
+            constexpr auto entityManager = "Lens.Gameplay.Modules.BigWorld.EntityManager";
+            Root handle(r, m.Invoke(r, m.Resolve(r, m.Find(r, entityManager), "get_ControllingHeroEntity",
+                "Lens.Gameplay.Modules.BigWorld.EntityHandle", {}, true)));
+            if (handle.get()) {
+                auto hero = Get(r, handle.get(), "get_entity", "Lens.Gameplay.Modules.BigWorld.Entity");
+                if (hero.get() && m.Name(r, hero.get()) == "Lens.Gameplay.Modules.BigWorld.HeroEntity")
+                    local = player == m.Value<int>(r, hero.get(),
+                        "Lens.Framework.Utility.ICombatNumericalUnit.get_playerId", "System.Int32");
+            }
+        } catch (const std::exception&) { /* Peer data remains independent. */ }
+        if (local) {
+            auto mine = Get(r, manager.get(), "get_myPlayerData", "Azur.Gameplay.PlayerModule.MyPlayerData");
+            if (!mine.get()) return {};
+            Root info(r,m.Field<Object*>(r,mine.get(),"baseInfoData","Azur.Gameplay.PlayerModule.PlayerInfoData"));
+            if (!info.get()) return {};
+            Root name(r,m.Field<Object*>(r,info.get(),"playerName","System.String"));
+            return name.get() ? r.ReadString(name.get(),256).value_or("") : "";
+        }
         void* args[]{&id};
         Root peer(r, m.Invoke(r, m.Member(r, manager.get(), "GetOtherPlayerData",
             "Azur.Gameplay.PlayerModule.OtherPlayerData", {"System.UInt32"}), manager.get(), args));
@@ -46,6 +67,71 @@ class LiveReader {
 
     Root Get(const Runtime& r, Object* obj, const char* method, const char* type) {
         return Root(r, m.Invoke(r, m.Member(r, obj, method, type), obj));
+    }
+    struct ObservedUnit {
+        Participant participant;
+        Clock::time_point next{};
+        unsigned encounter{};
+    };
+    // Keys are opaque snapshot identities. Re-read a current, valid row
+    // before each observation. No managed references leave the Game domain.
+    std::map<std::uint64_t, ObservedUnit> observed;
+    std::map<int, std::string> effectNames;
+    unsigned sampledEffects{}, sampleErrors{};
+    void ObserveUnit(const Runtime& r, Object* data, ObservedUnit& unit, Clock::time_point now) {
+        if (now < unit.next || !meter.Active() || unit.encounter != meter.Number()) return;
+        unit.next = now + std::chrono::milliseconds(150);
+        const auto& who = unit.participant;
+        if (m.Value<int>(r,data,"get_playerId","System.Int32") != who.player) return;
+        int skill = -1, frame{};
+        try {
+            auto current = Get(r, data, "get_skillProperty", "Lens.Gameplay.Modules.BigWorld.SkillProperty");
+            if (current.get()) {
+                frame = m.Value<int>(r, current.get(), "get_frameCount", "System.Int32");
+                skill = m.Value<int>(r, current.get(), "get_curSkillId", "System.Int32");
+            }
+        } catch (const std::exception&) { ++sampleErrors; }
+        ActiveEffects effects;
+        bool valid{};
+        try {
+            auto prop = Get(r,data,"get_elementProperty","Lens.Gameplay.Modules.BigWorld.ElementProperty");
+            if (prop.get()) {
+                auto list = Get(r,prop.get(),"get_existElements",
+                    "System.Collections.Generic.List<Lens.Gameplay.Modules.BigWorld.BaseElement>");
+                for (auto& item : m.List(r,list.get(),"Lens.Gameplay.Modules.BigWorld.BaseElement")) {
+                    auto* buff = item.get();
+                    if (!buff || m.Name(r,buff) != "Lens.Gameplay.Modules.BigWorld.BuffElement" ||
+                        m.Value<bool>(r,buff,"get_free","System.Boolean")) continue;
+                    const auto uid = m.Value<std::uint64_t>(r,buff,"get_uniqueId","System.UInt64");
+                    const auto id = m.Value<int>(r,buff,"get_elementConfigId","System.Int32");
+                    if (!uid || id <= 0) continue;
+                    auto& effect = effects[uid];
+                    effect.id = id;
+                    effect.stacks = (std::max)(1,m.Value<int>(r,buff,"get_numberLayers","System.Int32"));
+                    if (!effectNames.contains(id)) {
+                        auto name = Get(r,buff,"get_elementName","System.String");
+                        effectNames[id] = name.get() ? r.ReadString(name.get(),256).value_or("") : "";
+                    }
+                    effect.name = effectNames.at(id);
+                    try {
+                        auto src = Get(r,buff,"get_p_attackerData","Lens.Gameplay.Modules.BigWorld.AliveData");
+                        if (src.get()==data) effect.from=who;
+                        else if (src.get()) {
+                            const auto type=m.Name(r,src.get());
+                            const auto kind=type=="Lens.Gameplay.Modules.BigWorld.HeroData" ? SourceKind::Hero :
+                                type=="Lens.Gameplay.Modules.BigWorld.PetData" ? SourceKind::Pet : SourceKind::Unknown;
+                            const auto pid=m.Value<int>(r,src.get(),"get_playerId","System.Int32");
+                            auto name=Get(r,src.get(),"get_configName","System.String");
+                            if (pid>0 && name.get() && kind!=SourceKind::Unknown)
+                                effect.from={pid,r.ReadString(name.get(),256).value_or(""),kind};
+                        }
+                    } catch (const std::exception&) { /* The caster may have left the scene. */ }
+                }
+                valid = list.get()!=nullptr;
+                sampledEffects += static_cast<unsigned>(effects.size());
+            }
+        } catch (const std::exception&) { ++sampleErrors; }
+        meter.Observe(now,who,valid ? &effects : nullptr,skill,frame);
     }
     void Add(const Runtime& r, Object* rec, Clock::time_point now, const std::string& target,
              std::uint64_t targetId) {
@@ -73,11 +159,22 @@ class LiveReader {
             // Peer information can arrive after the first hit. Do not query
             // the same unavailable name on every hit in a burst.
             label.nextLookup = now + std::chrono::seconds(1);
-            try { label.name = PlayerName(r, player); }
-            catch (...) { /* A missing peer label must not drop the hit. */ }
+            try { label.name = PlayerName(r, player, label.local); }
+            catch (const std::exception&) { ++sampleErrors; }
         }
-        meter.Record(now, player, name.get() ? r.ReadString(name.get()).value_or("") : "",
-                     m.Field<int>(r, rec, "dmgSkillId", "System.Int32"), damage, target, kind, label.name, targetId);
+        const auto actorName = name.get() ? r.ReadString(name.get()).value_or("") : "";
+        meter.Record(now, player, actorName, m.Field<int>(r, rec, "dmgSkillId", "System.Int32"),
+                     damage, target, kind, label.name, targetId, label.local);
+        if (!meter.Active() || (kind != SourceKind::Hero && type != "Lens.Gameplay.Modules.BigWorld.PetEntity")) return;
+        try {
+            Root data(r,m.Field<Object*>(r,actor.get(),"data",kind == SourceKind::Hero ?
+                "Lens.Gameplay.Modules.BigWorld.HeroData" : "Lens.Gameplay.Modules.BigWorld.PetData"));
+            if (!data.get()) return;
+            auto& entry = observed[reinterpret_cast<std::uintptr_t>(data.get())];
+            if (entry.encounter != meter.Number() || entry.participant.player != player || entry.participant.name != actorName)
+                entry = {{player,actorName,kind},{},meter.Number()};
+            ObserveUnit(r,data.get(),entry,now);
+        } catch (const std::exception&) { ++sampleErrors; }
     }
     void Inspect(const Runtime& r, const CabbirdUnityEntityV1& row, Clock::time_point now) {
         ++passTargets;
@@ -128,6 +225,11 @@ public:
     } stats;
     Clock::time_point report{};
     bool dirty{};
+    unsigned Effects() const { return sampledEffects; }
+    unsigned ReadErrors() const { return sampleErrors; }
+    unsigned Names() const {
+        return static_cast<unsigned>(std::count_if(names.begin(), names.end(), [](const auto& row){return !row.second.name.empty();}));
+    }
     auto Snapshot() const { return meter.History(); }
     bool DiscardExpired() { return meter.DiscardExpired(std::chrono::system_clock::now()); }
     auto Take() { return meter.Take(); }
@@ -138,6 +240,8 @@ public:
         report = {};
         targets.clear();
         names.clear();
+        observed.clear();
+        sampledEffects = sampleErrors = 0;
         if (clearHistory) {
             meter = {};
             scene = 0;
@@ -150,6 +254,7 @@ public:
         const auto now = Clock::now();
         if (now < next) return;
         meter.Expire(now);
+        if (!meter.Active()) observed.clear();
         constexpr auto type = "Lens.Gameplay.Modules.Azur.AzurWorld";
         Root world(r, m.Invoke(r, m.Resolve(r, m.Find(r, type), "get_Instance", type, {}, true)));
         const auto id = world.get() && m.Value<bool>(r, world.get(), "get_inGame", "System.Boolean")
@@ -166,12 +271,27 @@ public:
         while (cursor < count) {
             CabbirdUnityEntityV1 row{sizeof(row)};
             if (cabbird::sdk::Succeeded(entities.entity_at(entities.user, static_cast<std::uint32_t>(cursor++), &row))
-                && row.kind == CABBIRD_UNITY_ENTITY_V1_KIND_MONSTER && row.entity_data
-                && (row.flags & CABBIRD_UNITY_ENTITY_V1_VALID) && !(row.flags & CABBIRD_UNITY_ENTITY_V1_STALE))
-                Inspect(r, row, now);
+                && row.struct_size >= sizeof(row) && row.entity_data
+                && (row.flags & CABBIRD_UNITY_ENTITY_V1_VALID) && !(row.flags & CABBIRD_UNITY_ENTITY_V1_STALE)) {
+                if (row.kind == CABBIRD_UNITY_ENTITY_V1_KIND_MONSTER) Inspect(r, row, now);
+                if (const auto it = observed.find(row.entity_id); it != observed.end() && now >= it->second.next) {
+                    try {
+                        Root data(r,reinterpret_cast<Object*>(static_cast<std::uintptr_t>(row.entity_data)));
+                        ObserveUnit(r,data.get(),it->second,now);
+                    } catch (const std::exception&) { ++sampleErrors; }
+                }
+            }
             if (Clock::now() >= deadline) break;
         }
         if (cursor >= count) {
+            if (meter.Active()) for (auto& [pid,label] : names) {
+                if (!label.name.empty() || now < label.nextLookup) continue;
+                label.nextLookup = now + std::chrono::seconds(1);
+                try {
+                    label.name = PlayerName(r,pid,label.local);
+                    if (!label.name.empty()) { meter.ResolveName(pid,label.name,label.local); dirty = true; }
+                } catch (const std::exception&) { ++sampleErrors; }
+            }
             stats = {scene, count, passTargets, passProps, passSlots, newHits, owned};
             passTargets = passProps = passSlots = 0;
             cursor = 0;

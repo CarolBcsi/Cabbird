@@ -4,6 +4,7 @@
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/sdk/services/ui_resources.h"
 #include <miniz.h>
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -21,6 +22,8 @@ class ReportIcons {
         std::uint64_t seen{};
     };
     std::map<std::string, Image> images_;
+    // The catalog stays fixed after Load. Only requested textures need aging.
+    std::vector<Image*> resident_;
     std::uint64_t frame_{};
     unsigned requested_{};
 
@@ -70,6 +73,7 @@ public:
             remaining -= bytes.size();
             images_[key].png = std::move(bytes);
         }
+        resident_.reserve(images_.size());
     }
 
     // Immutable after Load. The timeline worker only reads the encoded bytes.
@@ -85,9 +89,11 @@ public:
     }
     void Release(const CabbirdTextureServiceV1* textures, bool all = true) {
         if (!textures) return;
-        for (auto& [key, image] : images_)
-            if (image.texture.id && (all || frame_ - image.seen > 60))
-                textures->release(textures->user, std::exchange(image.texture, {}));
+        std::erase_if(resident_, [&](Image* image) {
+            if (!all && frame_ - image->seen <= 60) return false;
+            textures->release(textures->user, std::exchange(image->texture, {}));
+            return true;
+        });
     }
     bool Draw(const CabbirdTextureServiceV1* textures, std::string_view kind, const std::string& id, float size) {
         if (!textures || id.empty()) return false;
@@ -101,7 +107,9 @@ public:
             CabbirdTextureRequestV1 desc{sizeof(desc)};
             desc.format = CABBIRD_TEXTURE_FORMAT_V1_AUTO;
             desc.encoded_bytes = {icon.png.data(), icon.png.size()};
-            if (!cabbird::sdk::Succeeded(textures->request(textures->user, &desc, &icon.texture))) return false;
+            if (!cabbird::sdk::Succeeded(textures->request(textures->user, &desc, &icon.texture)) ||
+                !icon.texture.id) return false;
+            resident_.push_back(&icon);
         }
         return cabbird::sdk::Succeeded(textures->draw(textures->user, icon.texture, size, size, 0xffffffff));
     }

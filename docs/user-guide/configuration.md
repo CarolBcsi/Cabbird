@@ -69,7 +69,7 @@ Game=ap
 | `[Platform] Embedded` | 使用嵌入渲染（游戏内覆盖层）；日服客户端会忽略该键并改用独立覆盖窗口 |
 | `[Platform] AttachToProcessWindow` | 把界面挂到目标进程窗口 |
 | `[Platform] ToggleKey` | 主窗口快捷键，**Win32 虚拟键码**；`45` = `VK_INSERT` |
-| `[Platform] HideAllKey` | 隐藏或恢复全部 UI，**Win32 虚拟键码**；`46` = `VK_DELETE` |
+| `[Platform] HideAllKey` | 隐藏或恢复菜单和设置窗口，保留常驻叠加层，**Win32 虚拟键码**，`46` = `VK_DELETE` |
 | `[Platform] Language` | `auto` / `en-US` / `zh-CN` / `zh-TW`；改完需要重启 Cabbird 才生效；自动模式识别简中与台湾、香港、澳门的繁中系统语言 |
 | `[Platform] PluginDirectory` | 相对宿主根目录的插件扫描目录，默认 `plugins` |
 | `[Performance] UpdateSlowMilliseconds` / `DrawSlowMilliseconds` | 回调慢调用阈值（界面里显示为 Update 2 ms / Draw 4 ms 预算） |
@@ -82,7 +82,7 @@ Game=ap
 启动器的 `设置 → 主窗口快捷键` 改的就是 `[Platform] ToggleKey`，写回启动器旁
 `Cabbird\cabbird.ini`，与实际加载的 Core 使用同一份配置。切换启动器语言时，也会将
 `[Platform] Language` 写入这份配置，在下次加载 Core 时生效；切换客户端或游戏目录不改变配置位置。
-`Delete` 隐藏或恢复菜单和设置窗口。已开启的伤害悬浮榜、图鉴标记、野外蛋标记、野外奇波属性卡和雷达小地图会保留。主窗口快捷键只控制主面板。
+`Delete` 隐藏或恢复菜单和设置窗口。已开启的状态条、伤害悬浮榜、实体透视、图鉴标记、野外蛋标记和雷达小地图会保留。主窗口快捷键只控制主面板。
 每次启动的使用须知必须重新同意，确认前这两个快捷键都不能隐藏它；配置文件不能跳过须知。
 
 ## 2. `cabbird_overlay.ini`
