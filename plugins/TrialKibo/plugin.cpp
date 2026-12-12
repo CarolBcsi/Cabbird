@@ -4314,6 +4314,12 @@ void DrawPicker(Plugin& plugin) {
         struct EndItem { const CabbirdUiServiceV1* ui; ~EndItem() { ui->end_tab_item(ui->user); } } item{ui};
         body();
     };
+    const auto draw_list = [&](const char* id, float height, auto&& body) {
+        if (!child) return;
+        const bool visible = ui->begin_child(ui->user, StringView(id), 0.0f, height, 0) != 0;
+        struct EndChild { const CabbirdUiServiceV1* ui; ~EndChild() { ui->end_child(ui->user); } } end{ui};
+        if (visible) body();
+    };
     tab("picker.species", "Kibo", [&] {
         if (text) ui->input_text(ui->user, StringView(Tr("trial.text-197", "Search kibo")), form.species_filter, sizeof(form.species_filter), 0);
         if (PickButton(ui, Tr("trial.text-198", "All##mflt"), 0.0f, form.species_mount_filter == 0)) form.species_mount_filter = 0;
@@ -4343,8 +4349,7 @@ void DrawPicker(Plugin& plugin) {
                     form.species_role_filter = kRoles[i];
             }
         }
-        if (child) {
-            ui->begin_child(ui->user, StringView("trial-kibo.pet-list"), 0.0f, 260.0f, 0);
+        draw_list("trial-kibo.pet-list", 260.0f, [&] {
             int shown = 0;
             for (const auto& entry : plugin.pet_catalog) {
                 if (form.species_mount_filter == 2 && entry.mount_tag != 2) continue;
@@ -4372,8 +4377,7 @@ void DrawPicker(Plugin& plugin) {
                 }
             }
             if (shown == 0) ui->text(ui->user, StringView(Tr("trial.text-206", "No matching kibo")));
-            ui->end_child(ui->user);
-        }
+        });
     });
     tab("picker.attributes", "Attributes", [&] {
         if (numbers) {
@@ -4472,8 +4476,7 @@ void DrawPicker(Plugin& plugin) {
         if (PickButton(ui, Tr("trial.text-215", "Blue 3##rflt"), 0.0f, form.dna_rarity_filter == 3)) form.dna_rarity_filter = 3;
         SameLine(ui);
         if (PickButton(ui, Tr("trial.text-216", "Negative##rflt"), 0.0f, form.dna_rarity_filter == -1)) form.dna_rarity_filter = -1;
-        if (child) {
-            ui->begin_child(ui->user, StringView("trial-kibo.dna-list"), 0.0f, 220.0f, 0);
+        draw_list("trial-kibo.dna-list", 220.0f, [&] {
             int shown = 0;
             for (const auto& entry : plugin.dna_catalog) {
                 if (form.dna_rarity_filter > 0 && entry.rarity != form.dna_rarity_filter) continue;
@@ -4495,8 +4498,7 @@ void DrawPicker(Plugin& plugin) {
                 }
             }
             if (shown == 0) ui->text(ui->user, StringView(Tr("trial.text-217", "No matching genes")));
-            ui->end_child(ui->user);
-        }
+        });
         if (!form.selected_genes.empty()) {
             int remove_index = -1;
             for (size_t i = 0; i < form.selected_genes.size(); ++i) {

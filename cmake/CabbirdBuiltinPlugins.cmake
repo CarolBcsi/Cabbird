@@ -75,7 +75,8 @@ cabbird_add_plugin(HomeInventory
     SOURCES plugins/HomeInventory/plugin.cpp plugins/HomeInventory/release_assist.cpp
         plugins/HomeInventory/release_scan.cpp
     MANIFEST plugins/HomeInventory/manifest.json
-    PACKAGE_NAME HomeInventory)
+    PACKAGE_NAME HomeInventory
+    SHARED_ASSET plugins/TrialKibo/assets/pet_dna.json)
 target_link_libraries(HomeInventory PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(HomeInventory PRIVATE /utf-8)
 cabbird_add_plugin(HomeKiboPlanner
@@ -129,6 +130,13 @@ cabbird_add_plugin(WorldTools
     PACKAGE_NAME WorldTools)
 target_link_libraries(WorldTools PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(WorldTools PRIVATE /utf-8)
+
+cabbird_add_plugin(EasyRotation
+    SOURCES plugins/EasyRotation/plugin.cpp plugins/EasyRotation/rotation.hpp
+    MANIFEST plugins/EasyRotation/manifest.json
+    PACKAGE_NAME EasyRotation)
+target_link_libraries(EasyRotation PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(EasyRotation PRIVATE /utf-8)
 
 cabbird_add_plugin(CombatTools
     SOURCES plugins/CombatTools/plugin.cpp
@@ -190,12 +198,6 @@ target_link_libraries(EntityOverlay PRIVATE nlohmann_json::nlohmann_json)
 if(WIN32)
     target_link_libraries(EntityOverlay PRIVATE bcrypt)
 endif()
-
-cabbird_add_plugin(WildKibo
-    SOURCES plugins/WildKibo/plugin.cpp
-    MANIFEST plugins/WildKibo/manifest.json
-    PACKAGE_NAME WildKibo)
-target_link_libraries(WildKibo PRIVATE nlohmann_json::nlohmann_json)
 
 cabbird_add_plugin(Radar
     SOURCES plugins/Radar/plugin.cpp

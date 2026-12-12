@@ -1,4 +1,5 @@
 #include "cabbird/plugin_support/world_hud.hpp"
+#include <map>
 
 namespace {
 using namespace cabbird::plugins;
@@ -7,32 +8,10 @@ using namespace cabbird::plugins::world_hud;
 constexpr auto kEggRow = "Azur.Gameplay.Table.TDPetEgg";
 constexpr auto kEggTable = "Azur.Gameplay.Table.TDPetEggTable";
 constexpr auto kSpawnerRow = "Azur.Gameplay.Table.TDWorldSpawner";
-constexpr auto kDynamicRow = "Azur.Gameplay.Table.WorldMapObjCfgData";
 constexpr auto kPetRow = "Azur.Gameplay.Table.TDPet";
 
 struct Style { std::string name; int quality{}; bool special{}; std::string icon; };
 struct EggTemplate { int quality{}, element{}, pet{}; std::string icon; };
-
-void MergeLoadedEgg(std::vector<Mark>& marks, std::int32_t id, Point point, const Style& style) {
-    const auto match = std::find_if(marks.begin(), marks.end(), [id](const auto& mark) { return mark.id == id; });
-    if (match == marks.end()) {
-        marks.push_back({id, point, style.name, 0, 0, style.quality, false, style.special, style.icon});
-        return;
-    }
-    match->position = point;
-    match->estimated = false;
-    if (!style.name.empty()) match->name = style.name;
-    if (style.quality) match->quality = style.quality;
-    if (!style.icon.empty()) match->icon = style.icon;
-    match->special |= style.special;
-}
-
-std::optional<Point> EggPosition(std::optional<Point> loaded, std::optional<Point> born,
-                                 std::optional<Point> configured) {
-    if (loaded && Valid(*loaded)) return loaded;
-    if (born && Valid(*born)) return born;
-    return configured && Valid(*configured) ? configured : std::nullopt;
-}
 
 // Localized spawn labels in world_spawner, including the JP separator and notes.
 std::string_view TrimEgg(std::string_view value) {
@@ -99,8 +78,11 @@ public:
     static std::string IconLabel(const cabbird::sdk::Localizer& text) { return text.Text("icons.label", "Show portraits and egg icons"); }
     static std::string DebugLabel(const cabbird::sdk::Localizer& text) { return text.Text("debug.label", "Log scan results"); }
     static std::string Summary(const cabbird::sdk::Localizer& text, const Display& display) {
-        return Format(text, "scan.visible", "In range: {0} / Available: {1} / Completed points: {2}",
-            {std::to_string(display.rows.size()), std::to_string(display.records), std::to_string(display.completedPoints)});
+        if (!display.records)
+            return display.partial ? text.Text("scan.unavailable", "Could not verify all nearby eggs")
+                                   : text.Text("scan.empty", "No visible eggs in the loaded area");
+        return Format(text, "scan.visible", "Visible eggs: {0} / In range: {1} / Marked: {2}",
+            {std::to_string(display.records), std::to_string(display.inRange), std::to_string(display.rows.size())});
     }
     static std::uint32_t Color(const Mark& mark) {
         constexpr std::array<std::uint32_t, 7> color{0xffc2b5abu, 0xfff5f2f0u, 0xff94ed7au, 0xffffc46bu,
@@ -113,14 +95,8 @@ public:
 
     void OnSceneChange() { nextUnits_ = {}; loaded_.clear(); current_ = last_ = {}; }
     void OnScanComplete() { last_ = std::exchange(current_, {}); }
-    std::size_t CompletedPoints() const { return static_cast<std::size_t>(last_.complete + last_.mapComplete); }
     std::string Statistics() const {
-        return " inactive=" + std::to_string(last_.inactive) + " complete=" + std::to_string(last_.complete) +
-            " map_complete=" + std::to_string(last_.mapComplete) +
-            " missing=" + std::to_string(last_.missing) + " other_scene=" + std::to_string(last_.otherScene) +
-            " no_position=" + std::to_string(last_.noPosition) +
-            " resolved=" + std::to_string(last_.resolved) + " loaded_eggs=" + std::to_string(last_.eggs) +
-            " dormant=" + std::to_string(last_.dormant) + " invalid_live_position=" + std::to_string(last_.invalidPosition);
+        return " loaded_eggs=" + std::to_string(last_);
     }
 
     // Loaded units may reach the scene before their map record is published.
@@ -136,17 +112,12 @@ public:
         return CopyIds(r, Ref(r, scene.units, "get_Keys", "@ref"));
     }
     bool ReadLoaded(Runtime& r, const Scene& scene, std::vector<Mark>& pending, std::int32_t id, std::int32_t kind) {
-        auto* unit = Unit(r, scene, id);
-        if (!unit) return false;
-        ++current_.resolved;
-        if (r.Read<std::int32_t>(unit, "ObjectType", kObjectKind) != kind) return false;
-        ++current_.eggs;
+        const auto egg = ReadVisibleEgg(r, scene, id, kind);
+        if (!egg) return false;
         loaded_.push_back(id);
-        if (!Get<bool>(r, unit, "get_LogicActive")) { ++current_.dormant; return false; }
-        const auto point = Get<Point>(r, unit, "get_logicPosition", kVector);
-        if (!Valid(point)) { ++current_.invalidPosition; return false; }
-        const auto spawner = Get<std::int32_t>(r, unit, "get_SpawnerId");
-        MergeLoadedEgg(pending, id, point, SpawnStyle(r, spawner));
+        ++current_;
+        const auto& style = SpawnStyle(r, egg->spawner);
+        pending.push_back({id, egg->position, style.name, 0, 0, style.quality, false, style.special, style.icon});
         return true;
     }
 
@@ -208,53 +179,8 @@ public:
         return qualityReady_;
     }
 
-    void Read(Runtime& r, const Scene& scene, std::vector<Mark>& pending, std::int32_t id, std::int32_t) {
-        std::optional<Point> born, configured;
-        std::int32_t spawner{};
-        auto* server = Ref(r, scene.map, "GetServerData", kObjectData, {kInt}, {&id});
-        if (server && r.Read<bool>(server, "complete", kBool)) {
-            ++current_.complete;
-            return;
-        }
-        if (!server && Get<bool>(r, scene.map, "IsObjectComplete", kBool, {kInt}, {&id})) {
-            ++current_.mapComplete;
-            return;
-        }
-        if ((!server || !r.Read<bool>(server, "active", kBool)) &&
-            !Get<bool>(r, scene.map, "IsObjectActive", kBool, {kInt}, {&id})) {
-            if (server) ++current_.inactive;
-            else ++current_.missing;
-            return;
-        }
-        if (server && r.Read<bool>(server, "hasBornPositionSet", kBool))
-            born = r.Read<Point>(server, "bornPosition", kVector);
-        auto* dynamic = Ref(r, scene.map, "GetDynamicData", kDynamicRow, {kInt}, {&id});
-        if (dynamic && r.Read<std::int32_t>(dynamic, "worldMapId", kInt) == id) {
-            const auto map = r.Read<std::int32_t>(dynamic, "mapId", kInt);
-            if (map > 0 && map != scene.id) { ++current_.otherScene; return; }
-            spawner = r.Read<std::int32_t>(dynamic, "spawnerId", kInt);
-            configured = r.Read<Point>(dynamic, "pos", kVector);
-        } else if (auto* row = MapRow(r, scene, id)) {
-            spawner = Get<std::int32_t>(r, row, "get_spawnerId");
-            configured = Get<Point>(r, row, "get_Position", kVector);
-        }
-        if (!born && scene.manager) {
-            Point spawn{};
-            if (Get<bool>(r, scene.manager, "GetWorldMapCreatePos", kBool,
-                {kInt, "UnityEngine.Vector3&"}, {&id, &spawn}) &&
-                (spawn.x != 0 || spawn.y != 0 || spawn.z != 0)) born = spawn;
-        }
-        if (const auto position = EggPosition({}, born, configured)) {
-            const auto& style = SpawnStyle(r, spawner);
-            pending.push_back({id, *position, style.name, 0, 0, style.quality, true, style.special, style.icon});
-        } else ++current_.noPosition;
-    }
-
 private:
-    struct ScanCounts {
-        int inactive{}, complete{}, mapComplete{}, missing{}, otherScene{}, noPosition{};
-        int resolved{}, eggs{}, dormant{}, invalidPosition{};
-    } current_, last_;
+    int current_{}, last_{};
     const Style& SpawnStyle(Runtime& r, std::int32_t spawnerId) {
         auto style = styles_.find(spawnerId);
         if (style == styles_.end()) {

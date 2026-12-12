@@ -6,9 +6,50 @@
 
 #include <set>
 #include <tuple>
+#include <unordered_set>
 
 namespace radar {
 namespace managed = cabbird::plugins::world_hud;
+
+// A permanent goal must have positive unfinished evidence. A placement in
+// the map table, on its own, does not say anything about the player's progress.
+constexpr bool PermanentGoal(CategoryId category) {
+    return (category >= CategoryId::chest && category <= CategoryId::challenge) || category == CategoryId::photo;
+}
+
+// A puzzle prop can remain in the scene after solving it. Only an explicit
+// unfinished state can make it a target. Collectibles can be live objects.
+constexpr bool RequiresOpenState(CategoryId category) {
+    return (category >= CategoryId::puzzle && category <= CategoryId::challenge) || category == CategoryId::photo;
+}
+
+constexpr std::uint64_t LayerBit(CategoryId category) {
+    return std::uint64_t{1} << static_cast<unsigned>(category);
+}
+constexpr auto kWorldLayers = (LayerBit(CategoryId::tracked) - LayerBit(CategoryId::special)) |
+    LayerBit(CategoryId::photo);
+
+// The same scene object can be in a published view and an older, unfinished
+// scan. Keep positive completion evidence for this world only, never absence.
+class CompletedGoals {
+    std::unordered_set<std::uint64_t> ids_;
+public:
+    void Clear() { ids_.clear(); }
+    void Complete(CategoryId kind, std::uint64_t id) {
+        if (PermanentGoal(kind) && id) ids_.insert(id);
+    }
+    bool Contains(CategoryId kind, std::uint64_t id) const {
+        return PermanentGoal(kind) && ids_.contains(id);
+    }
+    void Prune(std::vector<WorldTarget>& targets) const {
+        if (!ids_.empty()) std::erase_if(targets, [&](const auto& row) { return Contains(row.category, row.id); });
+    }
+};
+
+constexpr bool ScanLayer(std::uint64_t mask, CategoryId category) {
+    if (category == CategoryId::challenge) return mask & (LayerBit(category) | LayerBit(CategoryId::photo));
+    return mask & LayerBit(category);
+}
 
 class WorldReader {
     using Runtime = managed::Runtime;
@@ -37,10 +78,21 @@ class WorldReader {
 public:
     std::int32_t scene{};
     std::vector<WorldTarget> ready;
-    std::string ecology_error;
+    std::string completionStatus;
+    std::string_view lastSlice{"scene"};
     MapCatalog catalog;
 
+    std::vector<WorldTarget> VisibleTargets() const {
+        // Completion can arrive mid-scan, before the next swap or active
+        // review. Apply it to the new snapshot without moving the review cursor.
+        auto targets = ready;
+        completed_.Prune(targets);
+        return targets;
+    }
+
     void Step(const CabbirdIl2CppApiV2& api, Clock::time_point now, std::uint64_t mask, const Watchlist* watch) {
+        lastSlice = "scene";
+        const auto deadline = now + std::chrono::microseconds(950);
         Runtime r(api, &metadata_);
         auto* world = managed::Static(r, managed::kWorld, "get_Instance", managed::kWorld);
         if (!world || !managed::Get<bool>(r, world, "get_inGame")) {
@@ -79,14 +131,27 @@ public:
             Reset(0);
         }
         if (current != scene) Reset(current);
+        if (now >= nextCheck_ && !ready.empty()) {
+            lastSlice = "active";
+            RefreshActive(r, map);
+            nextCheck_ = now + std::chrono::milliseconds(55);
+        }
+        if (Clock::now() >= deadline) return;
         if (now < next_) {
-            catalog.Step(r, Scene{scene, map, nullptr}, mask, watch);
+            lastSlice = "catalog";
+            catalog.Step(r, Scene{scene, map, nullptr}, mask & ~kWorldLayers, watch, deadline);
+            lastSlice = catalog.lastLayer;
             return;
         }
 
-        const auto deadline = Clock::now() + std::chrono::microseconds(950);
         int budget = 20;
+        if (phase_ == 0 && !ScanLayer(mask, CategoryId::special)) {
+            pending_.clear();
+            phase_ = 1;
+            cursor_ = 0;
+        }
         if (phase_ == 0) {
+            lastSlice = "special";
             auto* maps = managed::Static(r, managed::kWorld, "get_MapMgr", kMapManager);
             auto mutableScene = scene;
             bool bigMap = true;
@@ -104,12 +169,24 @@ public:
             cursor_ = 0;
             if (!budget || Clock::now() >= deadline) return;
         }
-        const Scene currentScene{scene, map, nullptr};
+        const Scene currentScene{scene, map, managed::Static(r, managed::kWorld, "get_WorldMapMgr",
+                                                         "Azur.Gameplay.World.WorldMapMgr")};
+        Object* mapManager{};
+        Object* serverMap{};
         while (phase_ <= kinds.size() && budget && Clock::now() < deadline) {
             const auto& kind = kinds[phase_ - 1];
+            const auto group = dynamic_ && kind.group == CategoryId::chest && kind.name != "PuzzleChestItem"
+                ? CategoryId::daily : kind.group;
+            if (!ScanLayer(mask, group)) {
+                AdvanceLayer(kind);
+                continue;
+            }
+            lastSlice = kind.name;
             if (ids_.empty() && !cursor_) {
                 const auto value = r.Enum(managed::kObjectKind, kind.name);
                 ids_ = managed::CopyIds(r, managed::MapIds(r, currentScene, value, dynamic_));
+                --budget;
+                if (!ids_.empty() && (!budget || Clock::now() >= deadline)) return;
             }
             Object* plays{};
             if (!dynamic_ && kind.group == CategoryId::challenge && !ids_.empty())
@@ -120,30 +197,29 @@ public:
                 --budget;
                 const auto id = ids_[cursor_++];
                 if (id > 0) {
-                    const auto group = dynamic_ && kind.group == CategoryId::chest && kind.name != "PuzzleChestItem"
-                        ? CategoryId::daily : kind.group;
-                    ReadObject(r, currentScene, group, id, dynamic_, plays);
+                    if (completed_.Contains(group, id)) { ++progress_.excluded; continue; }
+                    if (PermanentGoal(group)) {
+                        if (!mapManager) mapManager = managed::Static(r, managed::kWorld, "get_MapMgr", kMapManager);
+                        if (!serverMap) serverMap = r.Ref(map, "m_Server", "Azur.Gameplay.World.Service.Map.ServerMap");
+                    }
+                    ReadObject(r, currentScene, group, id, dynamic_, plays, mapManager, serverMap);
                 }
             }
             if (cursor_ < ids_.size()) return;
-            ids_.clear();
-            cursor_ = 0;
-            if (dynamic_ || kind.group == CategoryId::book) { ++phase_; dynamic_ = false; }
-            else dynamic_ = true;
+            AdvanceLayer(kind);
         }
         if (phase_ <= kinds.size()) return;
-        if (!budget || Clock::now() >= deadline) return;
-        try {
-            if (!ReadEcology(r, budget, deadline)) return;
-            ecology_error.clear();
-        } catch (const std::exception& error) {
-            ecology_error = error.what();
-        }
+        completed_.Prune(pending_);
         ready.swap(pending_);
+        completionStatus = "Radar: permanent unfinished=" + std::to_string(progress_.shown) +
+            " loaded=" + std::to_string(progress_.loaded) + " map_open=" + std::to_string(progress_.mapOpen) +
+            " no_data=" + std::to_string(progress_.noData) + " unknown=" + std::to_string(progress_.unknown) + " account_done=" + std::to_string(progress_.account) +
+            " node_done=" + std::to_string(progress_.node) + " inactive_or_done=" + std::to_string(progress_.excluded);
+        progress_ = {};
         pending_.clear();
         seen_.clear();
         phase_ = cursor_ = 0;
-        next_ = now + std::chrono::seconds(3);
+        next_ = now + std::chrono::milliseconds(1100);
     }
 
     std::string Progress() const {
@@ -154,88 +230,33 @@ public:
     void Reset(std::int32_t current) {
         if (scene != current) catalog = {};
         scene = current;
+        completionStatus.clear();
+        completed_.Clear();
+        progress_ = {};
         ready = memory_.Restore(scene);
         pending_.clear();
         seen_.clear();
         ids_.clear();
         phase_ = cursor_ = 0;
         dynamic_ = false;
-        next_ = {};
+        next_ = nextCheck_ = {};
+        review_ = 0;
     }
 
 private:
-    struct EggReward {
-        std::int32_t id{};
-        std::string name;
-    };
-
-    EggReward ReadEggReward(Runtime& r, std::int32_t templateId) {
-        using namespace managed;
-        constexpr auto eventTemplate = "Azur.Gameplay.Table.TDWorldEepTemplate";
-        constexpr auto eventTable = "Azur.Gameplay.Table.TDWorldEepTemplateTable";
-        constexpr auto dropTable = "Azur.Gameplay.Table.TDDropTable";
-        constexpr auto dropRow = "Azur.Gameplay.Table.TDDrop";
-        constexpr auto eggTable = "Azur.Gameplay.Table.TDPetEggTable";
-        constexpr auto eggRow = "Azur.Gameplay.Table.TDPetEgg";
-        auto* data = TableRow(r, eventTable, eventTemplate, templateId);
-        if (!data || Get<std::int32_t>(r, data, "get_id") != templateId) return {};
-        auto* groups = Ref(r, data, "get_dropID", kIds);
-        if (!groups || Get<std::int32_t>(r, groups, "get_Count") != 1) return {};
-        auto zero = std::int32_t{};
-        auto group = Get<std::int32_t>(r, groups, "get_Item", kInt, {kInt}, {&zero});
-        if (group <= 0) return {};
-        const auto* listDropRows = r.Method(dropTable, "TryGetDropList", "System.Void", {kInt, kIds}, true);
-        auto* listClass = r.Api().il2cpp_class_from_type(r.Api().v1.il2cpp_method_get_param(listDropRows, 1));
-        auto* drops = r.New(listClass);
-        r.Invoke(listDropRows, nullptr, {&group, drops});
-        std::int32_t eggId{};
-        for (auto id : CopyIds(r, drops)) {
-            auto* row = TableRow(r, dropTable, dropRow, id);
-            if (!row || Get<std::int32_t>(r, row, "get_id") != id ||
-                Get<std::int32_t>(r, row, "get_dropId") != group) return {};
-            const auto item = Get<std::int32_t>(r, row, "get_itemId");
-            if (item <= 0 || (eggId && eggId != item)) return {};
-            eggId = item;
-        }
-        if (!eggId) return {};
-        auto* egg = TableRow(r, eggTable, eggRow, eggId);
-        return egg && Get<std::int32_t>(r, egg, "get_id") == eggId ? EggReward{eggId, Name(r, egg)} : EggReward{};
-    }
-
-    bool ReadEcology(Runtime& r, int& budget, Clock::time_point deadline) {
-        using namespace managed;
-        constexpr auto manager = "Azur.Gameplay.EEP.EEPManager";
-        constexpr auto unit = "Azur.Gameplay.EEP.EEPUnit";
-        constexpr auto units = "System.Collections.Generic.List<Azur.Gameplay.EEP.EEPUnit>";
-        constexpr auto dataType = "Azur.Gameplay.EEP.EEPCreateData";
-        constexpr auto points = "System.Collections.Generic.List<UnityEngine.Vector3>";
-        auto* eep = Static(r, kWorld, "get_EEPMgr", manager);
-        if (!eep) return true;
-        auto* running = Ref(r, eep, "GetRunningEEPUnits", units);
-        return !running || Visit(r, running, unit, budget, deadline, [&](Object* event) {
-            if (!Get<bool>(r, event, "get_isLoaded") || Get<bool>(r, event, "get_isEnded")) return;
-            auto* data = Ref(r, event, "get_createData", dataType);
-            if (!data) return;
-            const auto id = Get<std::int32_t>(r, data, "get_eepID");
-            const auto templateId = Get<std::int32_t>(r, data, "get_templateID");
-            if (id <= 0 || templateId <= 0) return;
-            auto* positions = Ref(r, data, "get_pointList", points);
-            if (!positions || Get<std::int32_t>(r, positions, "get_Count") != 3) return;
-            auto reward = egg_rewards_.find(templateId);
-            if (reward == egg_rewards_.end())
-                reward = egg_rewards_.emplace(templateId, ReadEggReward(r, templateId)).first;
-            if (!reward->second.id) return;
-            // Ecology egg templates place two parents before the egg.
-            auto eggIndex = std::int32_t{2};
-            const auto point = Get<Point>(r, positions, "get_Item", kVector, {kInt}, {&eggIndex});
-            Push(CategoryId::egg, id, point, reward->second.name, false, static_cast<std::uint32_t>(reward->second.id));
-        });
+    void AdvanceLayer(const Kind& kind) {
+        ids_.clear();
+        cursor_ = 0;
+        if (dynamic_ || kind.group == CategoryId::book) { ++phase_; dynamic_ = false; }
+        else dynamic_ = true;
     }
 
     template<class VisitRow>
     bool Visit(Runtime& r, Object* list, std::string_view element, int& budget, Clock::time_point deadline, VisitRow visit) {
         const auto count = managed::Get<std::int32_t>(r, list, "get_Count");
-        while (count > 0 && cursor_ < static_cast<std::size_t>(count) && budget > 0 && Clock::now() < deadline) {
+        const auto first = cursor_;
+        while (count > 0 && cursor_ < static_cast<std::size_t>(count) && budget > 0 &&
+               (first == cursor_ || Clock::now() < deadline)) {
             --budget;
             auto index = static_cast<std::int32_t>(cursor_++);
             if (auto* row = managed::Ref(r, list, "get_Item", element, {managed::kInt}, {&index})) visit(row);
@@ -254,20 +275,37 @@ private:
     }
 
     void ReadSpecial(Runtime& r, Object* node) {
+        const auto nodeScene = r.Read<std::int32_t>(node, "sceneId", managed::kInt);
+        if (nodeScene > 0 && nodeScene != scene) return;
         const auto id = r.Read<std::int32_t>(node, "id", managed::kInt);
+        if (id <= 0) return;
         const auto pet = r.Read<std::int32_t>(node, "param", managed::kInt);
-        const auto point = r.Read<Point>(node, "configPos", managed::kVector);
-        auto name = String(r, r.Ref(node, "name", managed::kString));
         const auto species = pet > 0 ? static_cast<std::uint32_t>(pet) : 0;
-        if (point.x == 0 && point.y == 0 && point.z == 0 && id > 0) {
-            if (seen_.emplace(CategoryId::special, id, species).second)
-                pending_.push_back({CategoryId::special, static_cast<std::uint64_t>(id), species, 0, 0, 0,
-                    std::move(name), false, true});
-        } else {
-            const auto before = pending_.size();
-            Push(CategoryId::special, id, point, std::move(name), false, species);
-            if (pending_.size() != before) pending_.back().species = species;
+        if (!seen_.emplace(CategoryId::special, id, species).second) return;
+        auto point = r.Read<Point>(node, "configPos", managed::kVector);
+        const auto placed = [](const Point& p) {
+            return managed::Valid(p) && (p.x != 0 || p.y != 0 || p.z != 0);
+        };
+        const bool missing = !placed(point);
+        if (missing) {
+            // Only an observed special node can use the current client's
+            // matching enemy spawner. A catalog entry is not a sighting.
+            const auto object = r.Read<std::int32_t>(node, "worldMapId", managed::kInt);
+            auto* row = object > 0 ? managed::MapRow(r, Scene{scene, nullptr, nullptr}, object) : nullptr;
+            const auto spawner = row ? managed::Get<int>(r, row, "get_spawnerId") : 0;
+            auto* type = spawner > 0 ? managed::TableRow(r, kSpawnerTable, kSpawner, spawner) : nullptr;
+            if (type) {
+                const auto kind = managed::Get<int>(r, type, "get_objectType");
+                if (kind == r.Enum(managed::kObjectKind, "FixedEnemies") ||
+                    kind == r.Enum(managed::kObjectKind, "RandomEnemies"))
+                    point = managed::Get<Point>(r, row, "get_Position", managed::kVector);
+            }
         }
+        const bool unplaced = !placed(point);
+        if (unplaced) point = {};
+        auto name = String(r, r.Ref(node, "name", managed::kString));
+        pending_.push_back({CategoryId::special, static_cast<std::uint64_t>(id), species, point.x, point.y, point.z,
+            std::move(name), missing && !unplaced, unplaced, 0, species});
     }
 
     static Object* FinishedPlays(Runtime& r) {
@@ -284,16 +322,103 @@ private:
         return value && r.TypeName(value) == store ? value : nullptr;
     }
 
-    void ReadObject(Runtime& r, const Scene& current, CategoryId category, std::int32_t id, bool dynamic, Object* plays) {
+    // Revisit already visible objects in small batches even during a catalog
+    // scan. Do not let an older in-progress snapshot resurrect a collected mark.
+    void RefreshActive(Runtime& r, Object* map) {
         using namespace managed;
+        const auto until = Clock::now() + std::chrono::microseconds(340);
+        Scene current{scene, map, nullptr};
+        const auto count = std::min<std::size_t>(ready.size(), 12);
+        for (std::size_t n = 0; n < count && !ready.empty(); ++n) {
+            if (n && Clock::now() >= until) break;
+            if (review_ >= ready.size()) review_ = 0;
+            const auto& mark = ready[review_];
+            const auto kind = mark.category;
+            if (!(PermanentGoal(kind) || kind == CategoryId::daily ||
+                  kind == CategoryId::egg)) { ++review_; continue; }
+            auto id = static_cast<std::int32_t>(mark.id);
+            bool gone{};
+            if (kind == CategoryId::egg) {
+                if (!current.manager)
+                    current.manager = Static(r, kWorld, "get_WorldMapMgr", "Azur.Gameplay.World.WorldMapMgr");
+                gone = !ReadVisibleEgg(r, current, id, r.Enum(kObjectKind, "KiboEgg"));
+            } else {
+                auto* record = Ref(r, map, "GetServerData", kObjectData, {kInt}, {&id});
+                const bool complete = completed_.Contains(kind, id) ||
+                    (record && r.Read<bool>(record,"complete",kBool)) ||
+                    (PermanentGoal(kind) && Get<bool>(r,map,"IsObjectComplete",kBool,{kInt},{&id}));
+                if (complete) completed_.Complete(kind, id);
+                gone = complete || (record ? !r.Read<bool>(record,"active",kBool) :
+                    kind == CategoryId::daily || !Get<bool>(r,map,"IsObjectActive",kBool,{kInt},{&id}));
+            }
+            if (!gone) { ++review_; continue; }
+            std::erase_if(pending_, [&](const auto& row) {
+                return row.category == kind && row.id == mark.id && row.member == mark.member;
+            });
+            ready.erase(ready.begin() + review_);
+        }
+    }
+
+    void ReadObject(Runtime& r, const Scene& current, CategoryId category, std::int32_t id, bool dynamic, Object* plays,
+                    Object* mapManager, Object* serverMap) {
+        using namespace managed;
+        if (category == CategoryId::egg) {
+            if (auto egg = ReadVisibleEgg(r, current, id, r.Enum(kObjectKind, "KiboEgg")))
+                Push(category, id, egg->position, SpawnerName(r, egg->spawner), false);
+            return;
+        }
         auto* server = Ref(r, current.map, "GetServerData", kObjectData, {kInt}, {&id});
+        const bool permanent = PermanentGoal(category);
         if (category != CategoryId::book) {
-            if (server) {
-                if (!r.Read<bool>(server,"active",kBool) || r.Read<bool>(server,"complete",kBool)) return;
-            } else if (dynamic || !Get<bool>(r,current.map,"IsObjectActive",kBool,{kInt},{&id})) return;
-            // A daily respawn has its own current server record. A completed
-            // static placement must not hide a newly created daily chest.
-            if (!dynamic && Get<bool>(r,current.map,"IsObjectComplete",kBool,{kInt},{&id})) return;
+            // A daily chest can become active again. Never remember it as a permanent goal.
+            if (server && r.Read<bool>(server,"complete",kBool)) {
+                completed_.Complete(category, id);
+                if (permanent) ++progress_.excluded;
+                return;
+            }
+            if (server ? !r.Read<bool>(server,"active",kBool)
+                       : (dynamic || !Get<bool>(r,current.map,"IsObjectActive",kBool,{kInt},{&id}))) {
+                if (permanent) ++progress_.excluded;
+                return;
+            }
+            // Only the actual respawn record can retire a daily chest.
+            if ((!dynamic || permanent) && Get<bool>(r,current.map,"IsObjectComplete",kBool,{kInt},{&id})) {
+                completed_.Complete(category, id);
+                if (permanent) ++progress_.excluded;
+                return;
+            }
+        }
+        if (permanent) {
+            constexpr auto stateType = "Azur.Gameplay.World.Service.Map.EObjectServerCompleteState";
+            if (!serverMap || !mapManager) { ++progress_.unknown; return; }
+            const auto state = Get<std::int32_t>(r,serverMap,"GetObjectServerCompleteState",stateType,{kInt},{&id});
+            if (state == r.Enum(stateType, "Complete") ||
+                Get<bool>(r,mapManager,"CheckMapObjectComplete",kBool,{kInt},{&id})) {
+                completed_.Complete(category, id);
+                ++progress_.account;
+                return;
+            }
+            if (state != r.Enum(stateType, "UnComplete") && (!server || RequiresOpenState(category))) {
+                constexpr auto mapState = "Azur.Gameplay.World.Service.Map.EObjectCompleteState";
+                const bool noData = state == r.Enum(stateType, "NoData");
+                if (noData) ++progress_.noData;
+                const auto resolved = Get<int>(r,current.map,"GetObjectCompleteState",mapState,{kInt},{&id});
+                if (resolved == r.Enum(mapState, "Complete")) {
+                    completed_.Complete(category, id);
+                    ++progress_.excluded;
+                    return;
+                }
+                if (resolved == r.Enum(mapState, "UnComplete")) ++progress_.mapOpen;
+                else if (RequiresOpenState(category)) { ++progress_.unknown; return; }
+                auto* unit = Unit(r, current, id);
+                if (unit && Get<int>(r,unit,"get_WorldMapId") == id && !Get<bool>(r,unit,"IsDispose") &&
+                    Get<bool>(r,unit,"get_LogicActive") && Get<bool>(r,unit,"get_ViewActive")) {
+                    ++progress_.loaded;
+                } else {
+                    ++progress_.unknown;
+                    return;
+                }
+            }
         }
 
         Point point{};
@@ -308,7 +433,6 @@ private:
         } else {
             auto* row = MapRow(r, current, id);
             if (!row) return;
-            if (category == CategoryId::egg && Get<std::int32_t>(r, row, "get_isstory") != 0) return;
             if (category == CategoryId::book) {
                 auto book = BookId(String(r, Ref(r, row, "get_interactOverrideParams", kString)));
                 if (!book) return;
@@ -323,20 +447,30 @@ private:
                     static_cast<std::uint32_t>(book));
                 return;
             }
-            if (category == CategoryId::chest || category == CategoryId::challenge || category == CategoryId::puzzle || category == CategoryId::repair ||
-                category == CategoryId::wumi || category == CategoryId::astraxiom) {
+            if (permanent) {
                 bool currentMap = true;
                 constexpr auto owner = "Lens.Gameplay.UI.MiniMapTraceNodeOverlayFeature";
                 auto* complete = r.TryMethod(owner, "IsTraceWorldMapNodeComplete", kBool, {kMapRow, kInt, kBool}, true);
                 if (!complete) complete = r.TryMethod("Lens.Gameplay.UI.ModuleMainMiniMap",
                     "IsTraceWorldMapNodeComplete", kBool, {kMapRow, kInt, kBool}, true);
-                if (complete && r.Value<bool>(r.Invoke(complete, nullptr, {r.Payload(row), &id, &currentMap}))) return;
+                if (Get<bool>(r,mapManager,"IsWorldMapNodeComplete",kBool,{kMapRow,kInt,kBool},
+                              {r.Payload(row), &id, &currentMap}) ||
+                    (complete && r.Value<bool>(r.Invoke(complete, nullptr, {r.Payload(row), &id, &currentMap})))) {
+                    completed_.Complete(category, id);
+                    ++progress_.node;
+                    return;
+                }
             }
             if (category == CategoryId::challenge) {
                 const auto expand = Get<int>(r, row, "get_expandId");
                 if (expand > 0) {
                     auto playId = static_cast<std::uint32_t>(expand);
-                    if (plays && Get<bool>(r, plays, "CheckIsCompleted", kBool, {"System.UInt32"}, {&playId})) return;
+                    if (Get<bool>(r, mapManager, "CheckMapPlayableIdFinish", kBool, {"System.UInt32"}, {&playId}) ||
+                        (plays && Get<bool>(r, plays, "CheckIsCompleted", kBool, {"System.UInt32"}, {&playId}))) {
+                        completed_.Complete(category, id);
+                        ++progress_.node;
+                        return;
+                    }
                     auto* playable = TableRow(r, "Azur.Gameplay.Table.TDPlayableTable", "Azur.Gameplay.Table.TDPlayable", expand);
                     if (playable && Get<int>(r, playable, "get_type") == 22) category = CategoryId::photo;
                 }
@@ -344,6 +478,7 @@ private:
             point = Get<Point>(r, row, "get_Position", kVector);
             spawnerId = Get<std::int32_t>(r, row, "get_spawnerId");
         }
+        if (permanent) ++progress_.shown;
         Push(category, id, point, SpawnerName(r, spawnerId), !server);
     }
 
@@ -358,14 +493,16 @@ private:
     cabbird::plugins::native::Cache metadata_;
     WorldIdentity identity_{};
     SceneMemory memory_;
+    CompletedGoals completed_;
     std::map<std::int32_t, std::string> names_;
-    std::map<std::int32_t, EggReward> egg_rewards_;
+    struct { unsigned shown{}, unknown{}, account{}, node{}, excluded{}, loaded{}, noData{}, mapOpen{}; } progress_;
     std::set<std::tuple<CategoryId, std::int32_t, std::uint32_t>> seen_;
     std::vector<WorldTarget> pending_;
     std::vector<std::int32_t> ids_;
     std::size_t phase_{}, cursor_{};
     bool dynamic_{};
-    Clock::time_point next_{};
+    Clock::time_point next_{}, nextCheck_{};
+    std::size_t review_{};
 };
 
 class SpeciesReader {
@@ -373,7 +510,7 @@ class SpeciesReader {
     static constexpr auto kPetTable = "Azur.Gameplay.Table.TDPetTable";
     static constexpr auto kEnemy = "Azur.Gameplay.Table.TDEnemy";
 public:
-    struct Live { std::uint32_t species{}, trait{}; };
+    struct Live { std::uint32_t species{}, trait{}; bool dead{}; };
 
     Live Inspect(const CabbirdIl2CppApiV2& api, std::uint64_t address) {
         using namespace managed;
@@ -384,6 +521,7 @@ public:
         const auto type = r.TypeName(object);
         const bool monster = type == "Lens.Gameplay.Modules.BigWorld.MonsterData";
         if (!monster && type != "Lens.Gameplay.Modules.BigWorld.KiBoMonsterData") return {};
+        if (!Get<bool>(r, object, "get_isAlive")) return {0, 0, true};
         auto* enemy = Ref(r, object, "get_config", kEnemy);
         if (!enemy || !Get<bool>(r, enemy, "CanCatchPet")) return {};
         const auto id = Get<std::int32_t>(r, enemy, "GetBasePetId");

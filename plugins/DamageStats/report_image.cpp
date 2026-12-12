@@ -9,6 +9,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <random>
@@ -205,25 +206,25 @@ constexpr ARGB kPaper = 0xfff2f3f8, kAccent = 0xff0071e3, kViolet = 0xff6851d6, 
 constexpr ARGB kAmber = 0xffbf5e00, kInk = 0xff16171d, kMuted = 0xff626572;
 constexpr ARGB kPalette[]{kAccent,kViolet,kRose,kAmber,0xff00866b};
 
+void RoundRectPath(GraphicsPath& path, int x, int y, int w, int h, int r) {
+    const int d = r*2;
+    path.AddArc(x,y,d,d,180,90);
+    path.AddArc(x+w-d,y,d,d,270,90);
+    path.AddArc(x+w-d,y+h-d,d,d,0,90);
+    path.AddArc(x,y+h-d,d,d,90,90);
+    path.CloseFigure();
+}
 void Panel(Graphics& g, int x, int y, int w, int h, int radius, ARGB surface=0xffffffff) {
-    const auto shape = [](GraphicsPath& path, int x, int y, int w, int h, int r) {
-        const int d = r*2;
-        path.AddArc(x,y,d,d,180,90);
-        path.AddArc(x+w-d,y,d,d,270,90);
-        path.AddArc(x+w-d,y+h-d,d,d,0,90);
-        path.AddArc(x,y+h-d,d,d,90,90);
-        path.CloseFigure();
-    };
     if (surface == 0xffffffff) {
         for (int pad : {4, 2, 1}) {
             GraphicsPath shadow;
-            shape(shadow, x-pad, y+2-pad, w+2*pad, h+2*pad, radius+pad);
+            RoundRectPath(shadow, x-pad, y+2-pad, w+2*pad, h+2*pad, radius+pad);
             SolidBrush shade(pad == 1 ? 0x071d2d50 : 0x031d2d50);
             g.FillPath(&shade, &shadow);
         }
     }
     GraphicsPath path;
-    shape(path,x,y,w,h,radius);
+    RoundRectPath(path,x,y,w,h,radius);
     if (surface == kAccent && w > 200) {
         LinearGradientBrush fill(Rect(x,y,w,h), Color(0xff0755be), Color(0xff4872f5), 22.f);
         g.FillPath(&fill, &path);
@@ -543,7 +544,7 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
         const int row=(layout.teamSize-68)/layout.players;
         const int y=top+59+i*row;
         const auto& player=e.players[i];
-        const auto name=player.name==player.id || player.name.empty()?labels.player+" "+std::to_string(i+1):player.name;
+        const auto name=player.name==player.id || player.name.empty()?labels.player:player.name;
         const double share=e.damage?double(player.damage)/double(e.damage):0;
         const auto c=kPalette[i%5];
         Panel(g,63,y+5,27,27,9,(c&0xffffffu)|0x1b000000u);
@@ -569,6 +570,57 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
             } else {
                 Panel(g,x,y+54,cell-7,28,9,(kPalette[k]&0xffffffu)|0x10000000u);
                 text(x,y+52,cell-7,31,15,fields[k]+" "+value,kPalette[k],false,StringAlignmentCenter);
+            }
+        }
+        // A long skill list leaves more room in the paired team panel. Show
+        // who contributed the damage across all skills and targets.
+        if (row>=304 && player.damage) {
+            std::map<std::string,ReportSlice> byUnit;
+            for (const auto& d : e.details) {
+                if (d.player!=player.id || d.attributed!=player.attributed) continue;
+                auto& unit=byUnit[d.source_id.empty()?d.actor_kind+"/"+d.source:d.source_id];
+                unit.name=d.source.empty()?labels.other:d.source;
+                unit.key=d.actor_kind;
+                unit.damage+=d.damage;
+                unit.hits+=d.hits;
+            }
+            std::vector<ReportSlice> units;
+            for (auto& [id,unit] : byUnit) units.push_back(std::move(unit));
+            std::stable_sort(units.begin(),units.end(),[](const auto& a,const auto& b){return a.damage>b.damage;});
+            const auto limit=static_cast<std::size_t>((row-218)/72);
+            if (units.size()>limit) {
+                auto& tail=units[limit-1];
+                tail.name=labels.other;
+                tail.key.clear();
+                for (auto n=limit;n<units.size();++n) {
+                    tail.damage+=units[n].damage;
+                    tail.hits+=units[n].hits;
+                }
+                units.resize(limit);
+            }
+            if (!units.empty()) {
+                line(62,y+177,split+16,y+177,0xffe7e8ed);
+                text(64,y+180,200,32,16,labels.source,kMuted,true);
+                text(split-130,y+180,146,32,16,labels.damage,kMuted,true,StringAlignmentFar);
+                const int stride=std::min(132,(row-218)/static_cast<int>(units.size()));
+                for (std::size_t n=0;n<units.size();++n) {
+                    const auto& unit=units[n];
+                    const auto ink=unit.key=="pet"?kViolet:unit.key=="hero"?kAccent:kPalette[4];
+                    const int yy=y+212+stride*int(n), right=split+16;
+                    const auto fraction=double(unit.damage)/player.damage;
+                    if (stride>85) Panel(g,59,yy+1,split-38,stride-8,16,(ink&0xffffffu)|0x09000000u);
+                    const int cy=yy+std::max(0,(stride-76)/2);
+                    Panel(g,73,cy+1,24,24,8,ink);
+                    text(73,cy,24,25,15,std::to_string(n+1),0xffffffff,true,StringAlignmentCenter,true);
+                    text(105,cy,split-295,27,18,unit.name,kInk,true);
+                    text(right-190,cy,178,27,19,Group(unit.damage),ink,true,StringAlignmentFar,true);
+                    const std::string& rate=unit.key=="pet"?labels.pet:unit.key=="hero"?labels.hero:labels.dps;
+                    text(74,cy+26,split-151,23,15,rate+"  "+amount(unit.damage)+"   ·   "+Group(unit.hits)+" "+labels.hits,kMuted);
+                    text(right-90,cy+26,78,23,15,Decimal(fraction*100)+"%",kMuted,false,StringAlignmentFar,true);
+                    const int width=right-88;
+                    line(76,cy+57,76+width,cy+57,0xffe6eaf1,5);
+                    line(76,cy+57,76+int(width*fraction),cy+57,ink,5);
+                }
             }
         }
         if(i+1<layout.players)line(62,y+row-3,split+16,y+row-3,0xffe7e8ed);
@@ -606,19 +658,234 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
             if(i+1<layout.skills)line(x+22,y+32+row/2,1217,y+32+row/2,0xffe7e8ed);
         }
     }
+    if (layout.buffRows) {
+        g.ResetTransform();
+        const int y=layout.BuffTop(), w=layout.Width()-80;
+        const int x0=layout.BuffLeft(), x1=layout.BuffRight();
+        Panel(g,40,y,w,layout.Height()-y-18,24);
+        section(62,y+13,4,labels.buffs);
+        text(62,y+45,x0-70,20,14,shown(layout.buffRows,e.buff_ranges.size()),kMuted);
+        for (int j=0;j<=4;++j) {
+            const int x=x0+(x1-x0)*j/4;
+            text(x-40,y+20,80,28,14,Decimal(e.duration*j/4)+" s",kMuted,false,StringAlignmentCenter,true);
+            line(x,y+52,x,layout.Height()-34,0xffe7e8ed);
+        }
+        for (int i=0;i<layout.buffRows;++i) {
+            const auto& band=e.buff_ranges[i];
+            const auto named=e.buff_names.find(band.buff_id);
+            const auto& name=named!=e.buff_names.end()?named->second:band.buff_id;
+            const auto color=kPalette[i%5];
+            const int row=y+60+44*i;
+            dot(68,row+20,5,color);
+            text(82,row-2,x0-92,24,17,name,kInk,true);
+            auto actor=band.target;
+            if (!band.source.empty() && band.source!=band.target)
+                actor=band.source+"  \u2192  "+actor;
+            text(82,row+18,x0-92,22,14,actor,kMuted);
+            const auto pos=[&](double t) { return x0+int((x1-x0)*std::clamp(t/e.duration,0.,1.)); };
+            const int start=pos(band.from), end=pos(band.to);
+            line(x0,row+20,x1,row+20,0xffedf0f5,7);
+            if (end>start) line(start,row+20,end,row+20,color,8);
+            dot(start,row+20,5,color);
+            dot(end,row+20,5,color);
+            if (band.start_unknown) dot(start,row+20,3,0xffffffff);
+            if (band.end_unknown) dot(end,row+20,3,0xffffffff);
+            text(x1+10,row,70,39,17,"\u00d7"+std::to_string(band.stacks),color,true,StringAlignmentFar,true);
+        }
+    }
     if (output) *output = std::move(composition);
 }
-} // namespace
 
-std::vector<std::uint8_t> OverviewPng(const Encounter& e, const HistoryLabel& meta, const ReportLabels& labels, const ReportIcons& icons, const Fight* live, ReportComposition* composition, bool compact) {
-    using namespace Gdiplus;
-    GdiplusStartupInput startup;
-    ULONG_PTR token{};
-    if(GdiplusStartup(&token,&startup,nullptr)!=Ok) return {};
-    struct Shutdown { ULONG_PTR token; ~Shutdown(){GdiplusShutdown(token);} } shutdown{token};
-    const ReportLayout layout(e,false,compact);
-    Bitmap bitmap(layout.Width(),layout.Height(),PixelFormat32bppARGB);
-    {Graphics g(&bitmap); Dashboard(g,e,meta,labels,icons,false,live,composition,compact);}
+struct SheetInk { ARGB ink, tint; };
+constexpr SheetInk kSections[]{
+    {0xff006adc,0xff39a7ff}, {0xff6152d4,0xffa080ff}, {0xff116dc2,0xff19bde6},
+    {0xffc24316,0xffff964b}, {0xff008570,0xff38c99c}, {0xff08799d,0xff36bfca},
+    {0xffad3369,0xffff7994}, {0xff924907,0xffe99728}, {0xff545acf,0xff8499ff},
+    {0xff6642c4,0xff9e84ff}
+};
+
+void SheetHeaderIcon(Graphics& g, int x, int y, unsigned section, SheetInk palette) {
+    GraphicsPath path;
+    RoundRectPath(path,x,y,58,58,17);
+    LinearGradientBrush fill(Rect(x,y,58,58),Color(palette.tint),Color(palette.ink),60.f);
+    g.FillPath(&fill,&path);
+    Pen pen(Color(0xffffffff),3.6f);
+    pen.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+    const auto stroke = [&](int a,int b,int c,int d) {g.DrawLine(&pen,x+a,y+b,x+c,y+d);};
+    const auto point = [&](int a,int b) {
+        SolidBrush brush(0xffffffff);
+        g.FillEllipse(&brush,x+a-4,y+b-4,8,8);
+    };
+    switch (section) {
+    case 0:
+        pen.SetWidth(6);
+        stroke(18,39,18,28); stroke(29,39,29,16); stroke(40,39,40,24);
+        break;
+    case 1:
+        g.DrawArc(&pen,x+14,y+14,30,30,-90,267);
+        stroke(14,25,27,25); stroke(27,25,27,14);
+        break;
+    case 2:
+        g.DrawEllipse(&pen,x+14,y+14,30,30);
+        stroke(29,20,29,29); stroke(29,29,36,33);
+        break;
+    case 3:
+        stroke(12,31,21,31); stroke(21,31,26,17); stroke(26,17,32,41);
+        stroke(32,41,37,27); stroke(37,27,46,27);
+        break;
+    case 4:
+        g.DrawArc(&pen,x+14,y+14,30,30,0,287);
+        stroke(21,29,29,21); stroke(29,21,37,29); stroke(29,22,29,37);
+        break;
+    case 5:
+        stroke(16,21,33,21); point(16,21); point(33,21);
+        stroke(25,37,42,37); point(25,37); point(42,37);
+        break;
+    case 6:
+        for (int b : {18,29,40}) {point(17,b); stroke(27,b,42,b);}
+        break;
+    case 7:
+        g.DrawEllipse(&pen,x+14,y+14,30,30);
+        stroke(21,29,27,35); stroke(27,35,37,23);
+        break;
+    case 8:
+        g.DrawEllipse(&pen,x+22,y+13,14,14);
+        g.DrawArc(&pen,x+14,y+32,30,20,180,180);
+        break;
+    default:
+        stroke(15,22,42,22); stroke(35,15,42,22);
+        stroke(43,36,16,36); stroke(16,36,23,43);
+    }
+}
+
+void SheetTrack(Graphics& g, const Sheet& sheet, const SheetRow& row, int y, SheetInk ink) {
+    const int left=sheet.TrackLeft(), right=sheet.TrackRight();
+    const auto x = [&](double fraction) {
+        return left+int(std::lround((right-left)*std::clamp(fraction,0.,1.)));
+    };
+    const auto bar = [&](int begin,int end,int center,int h,SheetInk paint) {
+        if (end<=begin) return;
+        const int w=end-begin;
+        LinearGradientBrush brush(Rect(begin,center-h/2,w,h),Color(paint.ink),Color(paint.tint),0.f);
+        if (w<2) { g.FillRectangle(&brush,begin,center-h/2,w,h); return; }
+        GraphicsPath path;
+        RoundRectPath(path,begin,center-h/2,w,h,std::min(w,h)/2);
+        g.FillPath(&brush,&path);
+    };
+    const auto dot = [&](int px,int radius,ARGB color) {
+        SolidBrush brush(color);
+        g.FillEllipse(&brush,px-radius,y-radius,2*radius,2*radius);
+    };
+    const auto rail = [&](int center,int h) {Panel(g,left,center-h/2,right-left,h,h/2,0xffedf0f5);};
+    const auto ticks = [&] {
+        for (int i=1;i<4;++i) dot(left+(right-left)*i/4,2,0xffc9d0dd);
+    };
+    constexpr SheetInk blue{0xff076ce4,0xff45aafe}, violet{0xff6b4ed6,0xffa48aff};
+    if (!std::isfinite(row.first) || !std::isfinite(row.second)) return;
+    const int first=x(row.first), second=x(row.second);
+    switch(row.chart) {
+    case SheetChart::Share:
+        rail(y,10);
+        bar(left,first,y,10,ink);
+        break;
+    case SheetChart::Split:
+        rail(y,12);
+        bar(left,first,y,12,blue);
+        bar(first,second,y,12,violet);
+        break;
+    case SheetChart::Moment:
+        rail(y,4);
+        ticks();
+        if (row.first < 0) break;
+        bar(left,first,y,4,ink);
+        dot(first,12,(ink.ink&0xffffffu)|0x20000000u);
+        dot(first,7,ink.ink);
+        dot(first,3,0xffffffff);
+        break;
+    case SheetChart::Interval:
+        rail(y,6);
+        ticks();
+        bar(first,second,y,8,ink);
+        dot(first,6,ink.ink);
+        dot(second,6,ink.ink);
+        if (row.start_unknown) dot(first,3,0xffffffff);
+        if (row.end_unknown) dot(second,3,0xffffffff);
+        break;
+    case SheetChart::Compare:
+        rail(y-7,8);
+        rail(y+7,8);
+        bar(left,first,y-7,8,blue);
+        bar(left,second,y+7,8,violet);
+        break;
+    }
+}
+
+void DrawSheet(Graphics& g, const Sheet& sheet) {
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    const int width=sheet.Width();
+    const auto palette=kSections[sheet.section%std::size(kSections)];
+    const bool compact=sheet.compact;
+    FontFamily body(L"Microsoft YaHei UI"), numbers(L"Segoe UI");
+    const auto text = [&](int x,int y,int w,int h,int size,const std::string& s,ARGB color,
+                          bool bold=false,StringAlignment align=StringAlignmentNear,bool numeric=false) {
+        if (s.empty()) return;
+        const auto* family=numeric && numbers.IsAvailable() ? &numbers :
+            body.IsAvailable() ? &body : FontFamily::GenericSansSerif();
+        StringFormat format;
+        format.SetAlignment(align);
+        format.SetLineAlignment(StringAlignmentCenter);
+        format.SetFormatFlags(StringFormatFlagsNoWrap);
+        format.SetTrimming(StringTrimmingEllipsisCharacter);
+        const auto str=Wide(s);
+        const auto style=bold ? FontStyleBold : FontStyleRegular;
+        const auto pixels=[&] {
+            if (!numeric || s.size()<8) return float(size);
+            Font sample(family,float(size),style,UnitPixel);
+            RectF box;
+            g.MeasureString(str.c_str(),-1,&sample,PointF{},&format,&box);
+            return box.Width>w ? std::max(14.f,float(size)*w/box.Width) : float(size);
+        };
+        Font font(family,pixels(),style,UnitPixel);
+        SolidBrush brush(color);
+        g.DrawString(str.c_str(),-1,&font,RectF(float(x),float(y),float(w),float(h)),&format,&brush);
+    };
+    const int metricX=width-(compact?238:310);
+    SheetHeaderIcon(g,24,27,sheet.section,palette);
+    const auto page=Group(sheet.offset+1)+"\u2013"+Group(sheet.offset+sheet.rows.size())+" / "+Group(sheet.total);
+    const int chipWidth=std::clamp(18+int(page.size())*9,102,compact?160:225);
+    const int chipX=metricX-chipWidth-18;
+    Panel(g,chipX,27,chipWidth,30,15,0xffe5e8f0);
+    text(chipX,26,chipWidth,31,16,page,kMuted,true,StringAlignmentCenter,true);
+    text(96,16,chipX-102,46,30,sheet.title,kInk,true);
+    text(97,59,metricX-112,30,17,sheet.context,kMuted);
+    Panel(g,metricX,14,width-metricX-16,84,21,kAccent);
+    text(metricX+17,21,width-metricX-50,28,16,sheet.metricLabel,0xffe4efff,true);
+    text(metricX+16,42,width-metricX-48,46,31,sheet.metric,0xffffffff,true,StringAlignmentNear,true);
+
+    for (std::size_t i=0;i<sheet.rows.size();++i) {
+        const auto& row=sheet.rows[i];
+        const auto ordinal=sheet.offset+i+1;
+        const int y=sheet.Top()+static_cast<int>(i)*sheet.RowHeight();
+        const int left=compact?74:87, valueX=compact?508:870;
+        Panel(g,16,y+2,width-32,sheet.RowHeight()-8,20);
+        const auto code=Group(ordinal);
+        const int badge=compact?39:44, by=y+(compact?15:21), bx=compact?27:31;
+        Panel(g,bx,by,badge,badge,13,(palette.ink&0xffffffu)|0x13000000u);
+        text(bx,by,badge,badge,code.size()>3?13:18,code,palette.ink,true,StringAlignmentCenter,true);
+        const int nameWidth=(compact?valueX:sheet.TrackLeft())-left-18;
+        text(left,y+(compact?6:10),nameWidth,34,compact?20:21,row.title,kInk,true);
+        text(left,y+(compact?33:44),nameWidth,27,16,row.subtitle,kMuted);
+        text(sheet.TrackLeft(),y+(compact?54:12),sheet.TrackRight()-sheet.TrackLeft(),compact?23:30,
+             compact?15:16,row.note,palette.ink,true);
+        SheetTrack(g,sheet,row,y+sheet.TrackY(),palette);
+        const int valueWidth=width-valueX-35;
+        text(valueX,y+(compact?4:8),valueWidth,38,25,row.value,kInk,true,StringAlignmentFar,true);
+        text(valueX,y+(compact?35:44),valueWidth,28,16,row.secondary,kMuted,false,StringAlignmentFar);
+    }
+}
+
+std::vector<std::uint8_t> EncodePng(Bitmap& bitmap) {
     IStream* stream{};
     if(FAILED(CreateStreamOnHGlobal(nullptr,TRUE,&stream))) return {};
     const std::unique_ptr<IStream,void(*)(IStream*)> owner(stream,[](IStream* s){s->Release();});
@@ -630,9 +897,35 @@ std::vector<std::uint8_t> OverviewPng(const Encounter& e, const HistoryLabel& me
     if(FAILED(stream->Read(bytes.data(),info.cbSize.LowPart,&read)) || read!=bytes.size())return {};
     return bytes;
 }
+} // namespace
+
+std::vector<std::uint8_t> SheetPng(const Sheet& sheet) {
+    using namespace Gdiplus;
+    if (sheet.rows.empty()) return {};
+    GdiplusStartupInput startup;
+    ULONG_PTR token{};
+    if (GdiplusStartup(&token,&startup,nullptr)!=Ok) return {};
+    struct Shutdown { ULONG_PTR token; ~Shutdown(){GdiplusShutdown(token);} } shutdown{token};
+    Bitmap bitmap(sheet.Width(),sheet.Height(),PixelFormat32bppARGB);
+    {Graphics g(&bitmap); g.Clear(Color(kPaper)); DrawSheet(g,sheet);}
+    return EncodePng(bitmap);
+}
+
+std::vector<std::uint8_t> OverviewPng(const Encounter& e, const HistoryLabel& meta, const ReportLabels& labels, const ReportIcons& icons, const Fight* live, ReportComposition* composition, bool compact) {
+    using namespace Gdiplus;
+    GdiplusStartupInput startup;
+    ULONG_PTR token{};
+    if(GdiplusStartup(&token,&startup,nullptr)!=Ok) return {};
+    struct Shutdown { ULONG_PTR token; ~Shutdown(){GdiplusShutdown(token);} } shutdown{token};
+    const ReportLayout layout(e,false,compact);
+    Bitmap bitmap(layout.Width(),layout.Height(),PixelFormat32bppARGB);
+    {Graphics g(&bitmap); Dashboard(g,e,meta,labels,icons,false,live,composition,compact);}
+    return EncodePng(bitmap);
+}
 
 Error SavePng(const Encounter& e, const HistoryLabel& meta, const ReportLabels& labels,
-              const std::filesystem::path& output, const nlohmann::json& names, const ReportIcons& icons) {
+              const std::filesystem::path& output, const nlohmann::json& names, const ReportIcons& icons,
+              std::span<const Sheet> sections) {
     using namespace Gdiplus;
     if (output.extension() != L".png") return Error::Invalid;
     GdiplusStartupInput startup;
@@ -641,6 +934,11 @@ Error SavePng(const Encounter& e, const HistoryLabel& meta, const ReportLabels& 
     struct Shutdown { ULONG_PTR token; ~Shutdown() { GdiplusShutdown(token); } } shutdown{token};
     const ReportLayout layout(e,true);
     int height=layout.Height()+64;
+    // At most one displayed page per chart. Keep the full archive independent
+    // of the image size even for fights with thousands of recorded events.
+    constexpr float pageScale = 1.1f;
+    const auto pageHeight = [=](const Sheet& sheet) { return static_cast<int>(std::ceil(sheet.Height()*pageScale)); };
+    for (const auto& sheet : sections) height += pageHeight(sheet);
     std::vector<TimelineArt> charts;
     if (e.duration > 0 && !e.formations.empty()) {
         std::vector<const Timeline*> events;
@@ -688,7 +986,7 @@ Error SavePng(const Encounter& e, const HistoryLabel& meta, const ReportLabels& 
         if (player.empty() || player == team.player_id) {
             const auto found = std::find_if(e.players.begin(), e.players.end(),
                 [&](const Player& p) { return p.id == team.player_id; });
-            player = found == e.players.end() ? "" : "#" + std::to_string(1 + (found - e.players.begin()));
+            player = found == e.players.end() || found->name == found->id ? "" : found->name;
         }
         text(60, y, 210, 18, player.empty() ? labels.timeline : labels.timeline + "  /  " + player, blue);
         for (int n = 0; n <= 4; ++n) {
@@ -709,8 +1007,17 @@ Error SavePng(const Encounter& e, const HistoryLabel& meta, const ReportLabels& 
         strip(chart.bands, chart.rows * chart.buffHeight, labels.buffs);
         y += 22;
     }
+    for (const auto& sheet : sections) {
+        const auto state = g.Save();
+        g.TranslateTransform((layout.Width()-sheet.Width()*pageScale)/2.f, float(y));
+        g.ScaleTransform(pageScale,pageScale);
+        DrawSheet(g,sheet);
+        g.Restore(state);
+        y += pageHeight(sheet);
+    }
     text(42,height-49,590,16,"Cabbird   /   DamageStats",gray);
-    if(e.partial) text(661,height-49,577,18,labels.partial,gray,true);
+    if (e.interrupted || (e.partial && !e.local_observation))
+        text(661,height-49,577,18,labels.partial,gray,true);
     g.Flush(FlushIntentionSync);
     std::filesystem::create_directories(output.parent_path());
     auto tmp=output;

@@ -146,6 +146,20 @@ inline Object* Unit(Runtime& r, const Scene& scene, std::int32_t id) {
     }
     return scene.manager ? Ref(r, scene.manager, "GetWorldMapUnit", kUnit, {kInt}, {&id}) : nullptr;
 }
+
+// A possible spawn or a quest reward does not prove that an egg is on screen.
+// Only return value data from a currently visible world unit.
+struct VisibleEgg { Point position; std::int32_t spawner{}; };
+inline std::optional<VisibleEgg> ReadVisibleEgg(Runtime& r, const Scene& scene, std::int32_t id,
+                                               std::int32_t eggKind) {
+    auto* unit = Unit(r, scene, id);
+    if (!unit || r.Read<std::int32_t>(unit, "ObjectType", kObjectKind) != eggKind ||
+        Get<bool>(r, unit, "IsDispose") || !Get<bool>(r, unit, "get_LogicActive") ||
+        !Get<bool>(r, unit, "get_ViewActive")) return std::nullopt;
+    const auto position = Get<Point>(r, unit, "get_logicPosition", kVector);
+    if (!Valid(position)) return std::nullopt;
+    return VisibleEgg{position, Get<std::int32_t>(r, unit, "get_SpawnerId")};
+}
 inline Object* ActiveServerRecord(Runtime& r, const Scene& scene, std::int32_t id) {
     auto* server = Ref(r, scene.map, "GetServerData", kObjectData, {kInt}, {&id});
     return server && r.Read<bool>(server, "active", kBool) && !r.Read<bool>(server, "complete", kBool) ? server : nullptr;
@@ -236,8 +250,8 @@ using Overlay = std::vector<Projected>;
 struct Display {
     Overlay rows;
     std::size_t records{};
-    std::size_t completedPoints{};
     std::size_t inRange{};
+    bool partial{};
 };
 
 struct Scan {
@@ -274,7 +288,7 @@ bool Step(Runtime& r, Scene scene, Scan& scan, Scanner& scanner, Clock::time_poi
             if constexpr (hasLoaded) {
                 if (loaded) {
                     auto units = scanner.LoadedIds(r, scene, now);
-                    // Revisit map IDs even between full unit scans. Live positions override estimates.
+                    // Map IDs are lookup keys only. A marker requires a visible unit.
                     scan.ids.assign(scan.seen.begin(), scan.seen.end());
                     for (auto id : units)
                         if (!scan.seen.contains(id)) scan.ids.push_back(id);
@@ -309,9 +323,7 @@ bool Step(Runtime& r, Scene scene, Scan& scan, Scanner& scanner, Clock::time_poi
                     } catch (const std::runtime_error& error) { scan.mapError = error.what(); }
                     continue;
                 }
-                if (!scan.seen.insert(id).second) continue;
-                try { scanner.Read(r, scene, scan.pending, id, kind); }
-                catch (const std::runtime_error& error) { scan.mapError = error.what(); }
+                scan.seen.insert(id);
             } else if (scan.seen.insert(id).second) scanner.Read(r, scene, scan.pending, id, kind);
         }
         if (scan.index < scan.ids.size()) return false;
@@ -349,6 +361,11 @@ struct MarkerLayout {
         std::string caption;
         float font{}, width{}, height{};
     };
+    struct Portrait {
+        std::size_t index;
+        float x, y;
+    };
+    std::vector<Portrait> portraits;
     std::vector<Size> sizes;
     std::vector<Rect> occupied;
 };
@@ -364,6 +381,8 @@ inline std::size_t DrawMarkers(const CabbirdUiServiceV1& ui, const CabbirdTextur
     occupied.clear();
     occupied.reserve(rows.size());
     layout.sizes.resize(rows.size());
+    layout.portraits.clear();
+    layout.portraits.reserve(rows.size());
     for (const auto& row : rows) {
         auto dx = (row.viewport.x - 0.5f) * width;
         auto dy = (0.5f - row.viewport.y) * height;
@@ -388,53 +407,92 @@ inline std::size_t DrawMarkers(const CabbirdUiServiceV1& ui, const CabbirdTextur
             ui.overlay_measure_text(ui.user, StringView(row.caption), font, &size.width, &size.height);
         }
         const float tw = size.width, th = size.height;
-        const float gap = row.egg ? std::max(21.f * scale, th + 4.f * scale) : 24.f * scale;
         const float icon = (row.egg ? 20 : 21) * scale;
+        // Use whole pixels for both the occupied row and its rendered panel.
+        // A fractional gap can round two adjacent panels onto the same pixel.
+        const float panelHalf = std::ceil(std::max(icon, th) / 2 + 1);
+        const float panelPad = row.egg ? 0.f : 4.f;
+        const float gap = std::ceil(row.egg ? std::max(21.f * scale, th + 4.f * scale)
+                                            : std::max(24.f * scale, 2 * panelHalf));
         const float padding = (arrow ? 39 : 25) * scale;
-        const float left = std::clamp(width / 2 + dx - padding, 2.f, std::max(2.f, width - tw - padding - 2));
+        const float rightLimit = std::max(2.f, width - tw - padding - panelPad - 2);
+        const float anchor = std::clamp(width / 2 + dx - padding, 2.f, rightLimit);
         const float limit = height / 2 - (row.egg ? 48 : 58) * scale;
-        Rect bounds{left, 0, std::max(tw + padding, (row.egg ? 86 : 180) * scale), gap - 0.1f};
-        const float top = height / 2 - limit - gap / 2, bottom = height / 2 + limit - gap / 2;
-        bounds.y = std::clamp(height / 2 + dy - gap / 2, top, bottom);
+        Rect bounds{anchor, 0, std::max(tw + padding + 2 * panelPad, (row.egg ? 86 : 180) * scale), gap};
+        const float top = std::ceil(height / 2 - limit - gap / 2);
+        const float bottom = std::floor(height / 2 + limit - gap / 2);
+        bounds.y = std::clamp(std::round(height / 2 + dy - gap / 2), top, bottom);
         // Work outwards from the target in both directions. Labels gathered
         // on a screen edge can easily fill more than five rows.
-        auto above = bounds, below = bounds;
-        for (const auto& rect : occupied)
-            if (Overlap(below, rect)) below.y = rect.y + rect.h + 0.1f;
-        if (below.y != bounds.y) {
+        const auto place = [&](float left) {
+            auto above = bounds;
+            above.x = left;
+            auto below = above;
+            for (const auto& rect : occupied)
+                if (Overlap(below, rect)) below.y = rect.y + rect.h;
+            if (below.y == bounds.y) { bounds = below; return true; }
             for (auto it = occupied.rbegin(); it != occupied.rend(); ++it)
                 if (Overlap(above, *it)) above.y = it->y - gap;
             if (below.y <= bottom && (above.y < top || below.y - bounds.y <= bounds.y - above.y))
                 bounds = below;
             else if (above.y >= top)
                 bounds = above;
+            else return false;
+            return true;
+        };
+        if (!place(anchor)) {
+            // A full column must not cover a previous portrait and distance.
+            for (float shift = bounds.w; shift < width; shift += bounds.w) {
+                if (anchor - shift >= 2 && place(anchor - shift)) break;
+                if (anchor + shift <= rightLimit && place(anchor + shift)) break;
+            }
         }
+        const auto left = bounds.x;
         occupied.insert(std::lower_bound(occupied.begin(), occupied.end(), bounds.y,
             [](const Rect& r, float y) { return r.y < y; }), bounds);
-        const float x = left + icon / 2, y = bounds.y + gap / 2;
-        const float iw = icon * std::min(1.0f, row.icon.aspect), ih = icon / std::max(1.0f, row.icon.aspect);
-        const auto drawn = textures && row.icon.handle.id && Succeeded(textures->draw_overlay(textures->user,
-            row.icon.handle, x - iw / 2, y - ih / 2, iw, ih, 0xffffffffu));
-        if (drawn) ++iconsDrawn;
-        if (!drawn && row.egg) DrawEgg(ui, x, y, row.ink);
-        if (!drawn && !row.egg) ui.overlay_circle(ui.user, x, y, 4 * scale, row.ink, 2);
+        const float x = std::round(left + icon / 2), y = std::round(bounds.y + gap / 2);
+        const float tx = std::round(left + padding), ty = std::round(y - th / 2);
+        // One continuous surface per capture label. The attached host builds its
+        // window region from the union of the portrait, arrow and glyph bounds.
+        // A rounded, text-only panel leaves hundreds of small, moving holes.
+        if (!row.egg && ui.overlay_rect_filled) {
+            const float l = std::floor(x - icon / 2 - 1);
+            ui.overlay_rect_filled(ui.user, l, y - panelHalf, std::ceil(tx + tw + panelPad) - l, 2 * panelHalf, 0xb52b2118, 0);
+        }
+        // Keep all font-atlas primitives together instead of alternating
+        // with one portrait texture for every marker.
+        if (textures && row.icon.handle.id)
+            layout.portraits.push_back({occupied.size() - 1, x, y});
+        else if (row.egg)
+            DrawEgg(ui, x, y, row.ink);
+        else
+            ui.overlay_circle(ui.user, x, y, 4 * scale, row.ink, 2);
         if (arrow) {
             const float angle = std::atan2(dy, dx);
             const float hx = left + (30 + 5 * std::cos(angle)) * scale, hy = y + 5 * scale * std::sin(angle);
             for (float branch : {angle + 2.45f, angle - 2.45f})
                 ui.overlay_line(ui.user, hx, hy, hx + 8 * scale * std::cos(branch), hy + 8 * scale * std::sin(branch), row.ink, 2);
         }
-        const float tx = std::round(left + padding), ty = std::round(y - th / 2);
         const auto outline = row.special ? 0xfaf5579cu : row.egg ? 0xf2050d14u : 0xfa12140au;
         const float stroke = row.special ? 1.15f : 1.0f;
-        if (!row.egg && ui.overlay_rect_filled) {
-            ui.overlay_rect_filled(ui.user, tx - 3, ty - 2, tw + 6, th + 4, 0xb52b2118, 3);
-        } else {
+        if (row.egg || !ui.overlay_rect_filled) {
             for (float ox : {-stroke, stroke})
                 for (float oy : {-stroke, stroke})
                     ui.overlay_text(ui.user, tx + ox, ty + oy, StringView(row.caption), outline, font);
         }
         ui.overlay_text(ui.user, tx, ty, StringView(row.caption), row.ink, font);
+    }
+    for (const auto& [index, x, y] : layout.portraits) {
+        const auto& row = rows[index];
+        const float icon = (row.egg ? 20 : 21) * scale;
+        const float iw = icon * std::min(1.0f, row.icon.aspect), ih = icon / std::max(1.0f, row.icon.aspect);
+        if (Succeeded(textures->draw_overlay(textures->user, row.icon.handle,
+                x - iw / 2, y - ih / 2, iw, ih, 0xffffffffu)))
+            ++iconsDrawn;
+        else if (row.egg)
+            DrawEgg(ui, x, y, row.ink);
+        else
+            ui.overlay_circle(ui.user, x, y, 4 * scale, row.ink, 2);
     }
     return iconsDrawn;
 }
@@ -496,6 +554,18 @@ struct Plugin {
         return value + c.scanner.Statistics();
     }
 
+    // A player can return with the same scene and generation. Discard the
+    // in-progress scan too, so it cannot republish pre-interruption markers.
+    static void ForgetScene(Context& c) noexcept {
+        c.overlay.store({});
+        if (!c.scene) return;
+        c.scan = {};
+        c.scanner.OnSceneChange();
+        c.icons.OnSceneChange();
+        c.scene = 0;
+        c.nextDraw = {};
+    }
+
     static CabbirdStatusV1 CABBIRD_CALL Read(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
         auto& c = *static_cast<Context*>(raw);
         try {
@@ -521,23 +591,24 @@ struct Plugin {
             // snapshot is already maintained by the host, so check it first.
             if (!valid) {
                 if (c.scene && now - c.lastPlayer < std::chrono::milliseconds(150)) return sdk::Ok();
-                c.overlay.store({});
+                ForgetScene(c);
                 c.retry = now + std::chrono::milliseconds(100);
                 if (c.debug.load()) Report(c, "hidden reason=player_unavailable");
                 return sdk::Ok();
             }
             const auto scene = CurrentScene(r);
             c.lastPlayer = now;
-            if (!scene.id || scene.id != c.scene || p.generation != c.generation) {
-                if (c.scene) { c.scan = {}; c.scanner.OnSceneChange(); c.icons.OnSceneChange(); }
-                c.overlay.store({});
+            if (scene.id != c.scene || p.generation != c.generation) {
+                ForgetScene(c);
                 c.scene = scene.id;
                 c.generation = p.generation;
             }
             const bool debug = c.debug.load();
             if (!debug) c.lastReport.clear();
             if (!scene.id) {
-                c.overlay.store({});
+                // Full-screen pages and instances have no world markers. The
+                // transition above already discarded the old frame.
+                c.retry = now + std::chrono::milliseconds(100);
                 if (debug) Report(c, "hidden reason=" + std::string(scene.hidden));
                 return sdk::Ok();
             }
@@ -556,7 +627,8 @@ struct Plugin {
             if (c.scan.ready.empty()) {
                 if (completed) {
                     auto display = std::make_shared<Display>();
-                    if constexpr (!Scanner::uniqueSpecies) display->completedPoints = c.scanner.CompletedPoints();
+                    if constexpr (!Scanner::uniqueSpecies)
+                        display->partial = !scene.manager || !c.mapWarning.empty();
                     c.overlay.store(std::move(display));
                 }
                 if (debug && completed) Report(c, Counts(c) + " displayed=0");
@@ -567,7 +639,6 @@ struct Plugin {
             const auto range = static_cast<double>(c.range.load());
             auto display = std::make_shared<Display>();
             display->records = c.scan.ready.size();
-            if constexpr (!Scanner::uniqueSpecies) display->completedPoints = c.scanner.CompletedPoints();
             auto& next = display->rows;
             const auto& candidates = c.scan.selection.Get<Scanner::uniqueSpecies>(c.scan.ready, p.position, range);
             display->inRange = candidates.size();
@@ -623,9 +694,7 @@ struct Plugin {
             c.error.clear();
             return sdk::Ok();
         } catch (const std::exception& e) {
-            c.overlay.store({});
-            c.scan = {};
-            c.scanner.OnSceneChange();
+            ForgetScene(c);
             c.retry = Clock::now() + std::chrono::seconds(2);
             try {
                 if (c.error != e.what()) {
@@ -634,7 +703,7 @@ struct Plugin {
                 }
             } catch (...) {}
         } catch (...) {
-            c.overlay.store({});
+            ForgetScene(c);
         }
         return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
     }
@@ -645,7 +714,7 @@ struct Plugin {
         if (start < c.retry) return;
         if (start < c.scan.next && (c.scan.ready.empty() || start < c.nextDraw) && !c.icons.HasWork()) return;
         const auto status = c.runtime->with_runtime_v2(c.runtime->user, Read, &c);
-        if (!Succeeded(status)) c.overlay.store({});
+        if (!Succeeded(status)) ForgetScene(c);
         if (!c.debug.load()) { c.sampleStart = {}; return; }
         const auto end = Clock::now();
         if (c.sampleStart == Clock::time_point{}) c.sampleStart = start;

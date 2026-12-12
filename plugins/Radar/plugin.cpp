@@ -23,8 +23,11 @@ using namespace cabbird::plugins;
 namespace sdk = cabbird::sdk;
 using radar::CategoryId;
 using Clock = std::chrono::steady_clock;
+constexpr auto kWorldTick = std::chrono::milliseconds(20);
+constexpr auto kSampleBudget = std::chrono::milliseconds(1);
 constexpr auto kRefresh = std::chrono::milliseconds(125);
 constexpr auto kExpiry = std::chrono::milliseconds(400);
+constexpr auto kMapExpiry = std::chrono::milliseconds(900);
 constexpr std::size_t kPageSize = 24;
 constexpr std::size_t kMarkers = 96;
 constexpr float kMinRange = 150, kMaxRange = 500, kMaxDistance = 5000;
@@ -41,7 +44,7 @@ constexpr std::array<Category, static_cast<std::size_t>(CategoryId::count)> kCat
     {"category.npc", "NPCs", 0xff66e6ff},
     {"category.world", "World objects", 0xfffdcf68},
     {"category.special", "Special Kibos", 0xff70c0ff},
-    {"category.egg", "Wild eggs", 0xff7ce0a1},
+    {"category.egg", "Visible wild eggs", 0xff7ce0a1},
     {"category.daily", "Daily chests", 0xffff99c6},
     {"category.chest", "Treasure chests", 0xff72e5ff},
     {"category.astraxiom", "Astraxioms", 0xffffe970},
@@ -119,14 +122,25 @@ Settings ReadSettings(Json value) {
             else it->push_back(0.f);
         }
     }
-    return value.get<Settings>();
+    auto settings = value.get<Settings>();
+    // Preserve the slot numbers in saved preferences and capture files, including ownPin.
+    for (auto i = static_cast<std::size_t>(CategoryId::wood); i <= static_cast<std::size_t>(CategoryId::gather); ++i)
+        settings.categories[i] = 0;
+    return settings;
+}
+
+constexpr bool Interest(std::size_t kind) {
+    return radar::PermanentGoal(static_cast<CategoryId>(kind));
 }
 
 std::uint64_t CatalogMask(const Settings& settings) {
     static_assert(kCategories.size() <= 64);
     std::uint64_t mask{};
-    for (auto i = kOriginalCount; i < kCategories.size(); ++i)
-        if (settings.categories[i]) mask |= std::uint64_t{1} << i;
+    for (auto i = kBaseCategories; i < kCategories.size(); ++i)
+        if (i != static_cast<std::size_t>(CategoryId::tracked) &&
+            settings.categories[i] && (settings.interests || !Interest(i)) &&
+            (i < static_cast<std::size_t>(CategoryId::wood) ||
+                                       i > static_cast<std::size_t>(CategoryId::gather))) mask |= std::uint64_t{1} << i;
     return mask;
 }
 
@@ -156,11 +170,6 @@ Json Schema() {
     schema["properties"]["self"] = ToggleSchema();
     schema["properties"]["interests"] = ToggleSchema();
     return schema;
-}
-
-constexpr bool Interest(std::size_t kind) {
-    return (kind >= static_cast<std::size_t>(CategoryId::chest) && kind <= static_cast<std::size_t>(CategoryId::challenge)) ||
-        kind == static_cast<std::size_t>(CategoryId::photo);
 }
 
 struct Selection {
@@ -215,8 +224,13 @@ struct Context {
     bool show_list{};
     std::array<std::uint64_t, 2> reported_marks{};
     std::array<const Target*, kCategories.size()> closest{}; // Owned by filtered_source
+    std::vector<CabbirdUiScreenPrimitiveV1> map_symbols; // Render thread, reused across frames
+    std::unordered_map<std::string_view, std::array<float, 2>> label_sizes;
+    float label_font{};
     float icon_scale{};
-    Clock::time_point last_scale{};
+    Clock::time_point last_scale{}, next_map_report{};
+    unsigned map_frames{}, map_peak_us{}, map_peak_visible{};
+    std::atomic<unsigned> game_peak_us{};
     std::string watch_summary;
     bool show_filters{}, show_replay{}, select_self{};
     std::optional<Selection> selected;
@@ -231,6 +245,7 @@ struct Context {
     std::set<std::uint32_t> matching_species;
     std::size_t category_page{};
     std::atomic<std::uint64_t> catalog_mask{};
+    std::string progress_status;
     std::size_t species_page{};
     std::shared_ptr<const std::vector<radar::Species>> bundled_species;
     std::atomic<bool> load_species{};
@@ -247,8 +262,10 @@ struct Context {
     std::atomic<std::shared_ptr<const radar::GameMap>> map;
     std::string map_status;
     std::string world_error;
-    std::string ecology_error, catalog_error, catalog_status;
+    std::string catalog_error, catalog_status;
     Clock::time_point next_progress{};
+    Clock::time_point next_slow_report{};
+    unsigned world_us{}, projection_us{};
     Clock::time_point next_world{}, world_retry{}, next_frame{}, record_origin{};
     radar::Recording recording;
     std::atomic<std::shared_ptr<const radar::Recording>> pending_recording, replay;
@@ -281,19 +298,36 @@ void Log(const Context& c, std::string_view message) noexcept {
 std::shared_ptr<const Snapshot> MakeSnapshot(const radar::Frame& frame, Clock::time_point now,
                                              std::map<std::uint32_t, std::size_t> species_counts = {},
                                              const radar::Watchlist* replayWatch = nullptr,
-                                             std::span<const std::uint64_t> liveIds = {}) {
+                                             std::span<const std::uint64_t> liveIds = {},
+                                             const radar::MapCatalog* catalog = nullptr) {
     auto snapshot = std::make_shared<Snapshot>();
     snapshot->sampled = now;
     snapshot->origin_known = frame.origin_known;
     snapshot->scene = frame.scene;
     snapshot->origin = frame.origin;
     snapshot->species_counts = std::move(species_counts);
-    snapshot->targets.reserve(frame.targets.size());
-    for (const auto& mark : frame.targets) {
+    // Sort compact references before constructing labels and selection keys. The
+    // source index also keeps live identities aligned across filtered replay rows.
+    struct RankedMark { const radar::WorldTarget* mark; double distance; std::size_t index; };
+    std::vector<RankedMark> ranked;
+    ranked.reserve(frame.targets.size() + (catalog ? catalog->points.size() : 0));
+    const auto rank = [&](const radar::WorldTarget& mark, std::size_t index) {
+        if (mark.category >= CategoryId::wood && mark.category <= CategoryId::gather) return;
         const auto x = mark.x - frame.origin[0];
         const auto z = mark.z - frame.origin[2];
         const double distance = mark.unplaced || !frame.origin_known ?
             std::numeric_limits<double>::infinity() : std::hypot(x, mark.y - frame.origin[1], z);
+        ranked.push_back({&mark, distance, index});
+    };
+    for (std::size_t i = 0; i < frame.targets.size(); ++i) rank(frame.targets[i], i);
+    if (catalog) for (const auto& mark : catalog->points) rank(mark, liveIds.size());
+    std::stable_sort(ranked.begin(), ranked.end(),
+        [](const RankedMark& a, const RankedMark& b) { return a.distance < b.distance; });
+    snapshot->targets.reserve(ranked.size());
+    for (const auto& [source, distance, index] : ranked) {
+        const auto& mark = *source;
+        const auto x = mark.x - frame.origin[0];
+        const auto z = mark.z - frame.origin[2];
         auto category = mark.category;
         const bool creature = category == CategoryId::monster || category == CategoryId::tracked ||
             category == CategoryId::special;
@@ -309,14 +343,11 @@ std::shared_ptr<const Snapshot> MakeSnapshot(const radar::Frame& frame, Clock::t
         }
         ++snapshot->totals[static_cast<std::size_t>(category)];
         Selection key{frame.scene, frame.world_epoch, category, mark.id, 0, mark.member};
-        const auto index = snapshot->targets.size();
         if (index < liveIds.size()) key.live = liveIds[index];
         if (!key.live && !key.id) key.fixed_position = {mark.x, mark.y, mark.z};
         snapshot->targets.push_back({static_cast<std::size_t>(category), x, z, distance,
             mark.x, mark.y, mark.z, std::move(name), mark.estimated, mark.unplaced, mark.trait, species, key});
     }
-    std::stable_sort(snapshot->targets.begin(), snapshot->targets.end(),
-        [](const Target& a, const Target& b) { return a.distance < b.distance; });
     return snapshot;
 }
 
@@ -327,14 +358,28 @@ void ReadGameMap(Context& c, const CabbirdIl2CppApiV2& api) {
     }
     const auto now = Clock::now();
     if (now < c.next_map) return;
+    const auto last = c.map.load();
+    // Don't stack projection on an over-budget world slice. Keep the original
+    // deadline so even consecutive slow slices can defer only one world tick.
+    if (std::chrono::microseconds(c.world_us) >= kSampleBudget && now - c.next_map < kWorldTick &&
+        last && last->scene == c.world.scene && now - last->sampled < kRefresh) return;
     c.next_map = now + std::chrono::milliseconds(32);
     const auto player = ReadPlayer(c.player);
-    if (!PlayerValid(player)) return;
+    const bool hold = last && last->large && last->scene == c.world.scene && now - last->sampled < kMapExpiry;
+    const double anchor[3]{hold ? last->playerX : 0, 0, hold ? last->playerZ : 0};
+    const bool validPlayer = PlayerValid(player);
+    if (!validPlayer && !hold) return;
     radar::GameMap frame;
     bool available = false;
     try {
-        available = c.map_reader.Read(api, c.world.scene, player.position, frame);
-        if (!available) c.next_map = now + std::chrono::milliseconds(300);
+        // A full map can be projected from any world point. During a missed
+        // player sample, keep reading the actual page so closing it still hides the layer.
+        available = c.map_reader.Read(api, c.world.scene, validPlayer ? player.position : anchor, frame);
+        if (!validPlayer && !frame.large) available = false;
+        if (!available && frame.large && frame.scene == c.world.scene) {
+            // Retry on the normal map cadence. Never extend the old sample's age.
+            if (hold && now - last->sampled < kRefresh) return;
+        } else if (!available) c.next_map = now + std::chrono::milliseconds(300);
     } catch (const std::exception& e) {
         c.map_reader.state = e.what();
         c.next_map = now + std::chrono::seconds(2);
@@ -353,7 +398,17 @@ CabbirdStatusV1 CABBIRD_CALL ReadWorld(void* raw, const CabbirdIl2CppApiV2* api)
     auto& c = *static_cast<Context*>(raw);
     if (!api) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
     try {
-        c.world.Step(*api, Clock::now(), c.catalog_mask.load(), c.watchlist.load().get());
+        auto mask = c.catalog_mask.load();
+        if (c.record_state.load() == RecordState::recording) mask |= radar::kWorldLayers;
+        const auto begin = Clock::now();
+        c.world.Step(*api, begin, mask, c.watchlist.load().get());
+        c.world_us = static_cast<unsigned>(std::chrono::duration_cast<std::chrono::microseconds>(
+            Clock::now() - begin).count());
+        if (c.progress_status != c.world.completionStatus) {
+            c.progress_status = c.world.completionStatus;
+            if (!c.progress_status.empty() && c.core && c.core->log)
+                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(c.progress_status));
+        }
         const auto& catalog = c.world.catalog;
         if (c.catalog_error != catalog.error) {
             c.catalog_error = catalog.error;
@@ -368,11 +423,10 @@ CabbirdStatusV1 CABBIRD_CALL ReadWorld(void* raw, const CabbirdIl2CppApiV2* api)
             c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(c.world.Progress()));
             c.next_progress = Clock::now() + std::chrono::seconds(8);
         }
+        const auto projection = Clock::now();
         ReadGameMap(c, *api);
-        if (c.ecology_error != c.world.ecology_error) {
-            c.ecology_error = c.world.ecology_error;
-            if (!c.ecology_error.empty()) Log(c, c.ecology_error);
-        }
+        c.projection_us = static_cast<unsigned>(std::chrono::duration_cast<std::chrono::microseconds>(
+            Clock::now() - projection).count());
         c.world_error.clear();
         return sdk::Ok();
     } catch (const std::exception& e) {
@@ -513,17 +567,42 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         if (c.load_species.load() && c.runtime && !c.replay.load() && !c.species_catalog.load() && now >= c.species_retry)
             c.runtime->with_runtime_v2(c.runtime->user, ReadSpeciesCatalog, &c);
         if (!c.player) return;
-        if (!recording && (c.replay.load() || now - c.last_draw.load(std::memory_order_relaxed) > kExpiry)) return;
+        if (!recording && (c.replay.load() || now - c.last_draw.load(std::memory_order_relaxed) > kMapExpiry)) return;
+        // Measure the whole game-side sample, including map polling and snapshot publication.
+        c.world_us = c.projection_us = 0;
+        struct SampleTime {
+            Context& c;
+            Clock::time_point started;
+            ~SampleTime() {
+                const auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count();
+                if (us > c.game_peak_us.load(std::memory_order_relaxed))
+                    c.game_peak_us.store(static_cast<unsigned>(us), std::memory_order_relaxed);
+                if (us >= 5000 && started >= c.next_slow_report && c.core && c.core->log) {
+                    c.next_slow_report = started + std::chrono::seconds(5);
+                    const auto stage = c.world_us ? c.world.lastSlice : std::string_view{"sample"};
+                    char line[192];
+                    std::snprintf(line, sizeof(line),
+                        "Radar: sample_us=%lld world_us=%u projection_us=%u slice=%.*s",
+                        static_cast<long long>(us), c.world_us, c.projection_us, static_cast<int>(stage.size()), stage.data());
+                    c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(line));
+                }
+            }
+        } timer{c, now};
         if (c.runtime && now >= c.world_retry && now >= c.next_world) {
-            c.next_world = now + std::chrono::milliseconds(20);
+            c.next_world = now + kWorldTick;
             if (!Succeeded(c.runtime->with_runtime_v2(c.runtime->user, ReadWorld, &c))) c.world.Reset(0);
         }
         if (now < c.next_sample) return;
+        // Do not stack a full entity pass on a slow map callback. Once overdue
+        // by one map tick, always sample to prevent starvation at low frame rates.
+        if (now - c.next_sample < kWorldTick && Clock::now() - now >= kSampleBudget) return;
         c.next_sample = now + kRefresh;
         if (c.entities && (recording || c.want_labels.load(std::memory_order_relaxed)) && c.entities->set_want_labels)
             c.entities->set_want_labels(c.entities->user, 1);
         const auto player = ReadPlayer(c.player);
         if (!PlayerValid(player)) {
+            const auto map = c.map.load();
+            if (map && map->large && map->scene == c.world.scene && now - map->sampled < kMapExpiry) return;
             c.snapshot.store(nullptr);
             c.live_species.clear();
             return;
@@ -531,7 +610,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         radar::Frame frame;
         frame.scene = c.world.scene;
         std::copy_n(player.position, 3, frame.origin.begin());
-        frame.targets = c.world.ready;
+        frame.targets = c.world.VisibleTargets();
         const auto count = c.entities ? c.entities->entity_count(c.entities->user) : 0;
         const auto watchlist = c.watchlist.load();
         if (c.live_scene != frame.scene) {
@@ -573,6 +652,10 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             c.runtime->with_runtime_v2(c.runtime->user, ReadLiveSpecies, &work);
             for (const auto& query : live_queries) {
                 const auto live = c.live_species.at(query.id).details;
+                if (live.dead) {
+                    frame.targets[query.index].category = CategoryId::count;
+                    continue;
+                }
                 if (!live.species) continue;
                 auto& target = frame.targets[query.index];
                 target.member = live.species;
@@ -583,13 +666,24 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                 else if (watchlist && watchlist->Matches(live.species, target.name)) target.category = CategoryId::tracked;
             }
         }
-        // Keep live observations first when a dense resource layer exceeds the recording limit.
+        if (std::any_of(frame.targets.begin(),frame.targets.end(),[](const auto& t){ return t.category == CategoryId::count; })) {
+            std::size_t kept{};
+            for (std::size_t i{}; i < frame.targets.size(); ++i) {
+                if (frame.targets[i].category == CategoryId::count) continue;
+                if (kept != i) {
+                    frame.targets[kept] = std::move(frame.targets[i]);
+                    liveIds[kept] = liveIds[i];
+                }
+                ++kept;
+            }
+            frame.targets.resize(kept);
+            liveIds.resize(kept);
+        }
         const auto& catalog = c.world.catalog;
-        frame.targets.reserve(frame.targets.size() + catalog.points.size() + catalog.materials.size());
-        frame.targets.insert(frame.targets.end(), catalog.points.begin(), catalog.points.end());
-        frame.targets.insert(frame.targets.end(), catalog.materials.begin(), catalog.materials.end());
-        c.snapshot.store(MakeSnapshot(frame, now, std::move(species_counts), nullptr, liveIds));
+        c.snapshot.store(MakeSnapshot(frame, now, std::move(species_counts), nullptr, liveIds, &catalog));
         if (recording && now >= c.next_frame) {
+            frame.targets.reserve(frame.targets.size() + catalog.points.size());
+            frame.targets.insert(frame.targets.end(), catalog.points.begin(), catalog.points.end());
             if (c.record_origin == Clock::time_point{}) c.record_origin = now;
             frame.ms = static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now - c.record_origin).count());
             c.recording.Add(std::move(frame));
@@ -652,6 +746,7 @@ void RefreshFilter(Context& c, const CabbirdUiServiceV1& ui, std::shared_ptr<con
     c.full_targets.clear();
     c.closest.fill(nullptr);
     c.highlighted = nullptr;
+    c.label_sizes.clear(); // Keys borrow the previous snapshot's target names.
     c.filtered_source = std::move(snapshot);
     if (!c.filtered_source) return;
     UpdateMapQuery(c);
@@ -666,7 +761,7 @@ void RefreshFilter(Context& c, const CabbirdUiServiceV1& ui, std::shared_ptr<con
         if (c.selected == target.key && !target.unplaced) c.highlighted = &target;
     }
     if (!c.highlighted) c.selected.reset();
-    // A crowded resource layer must not consume every minimap slot. Keep
+    // A crowded layer must not consume every minimap slot. Keep
     // the list in distance order and pick one representative per category
     // in the horizontal plane, only when the snapshot or filters change.
     if (!replay && c.filtered_targets.size() >= kMarkers) {
@@ -694,9 +789,14 @@ float BigMapScale(Context& c, const radar::GameMap& map, Clock::time_point now) 
 // background entirely to the game. A rim arrow uses the target bearing at the current zoom.
 void DrawMapMarks(Context& c, const CabbirdUiServiceV1& ui, const radar::GameMap& map, float width, float height) {
     const float sx = width / map.width, sy = height / map.height;
-    const float scale = map.large ? BigMapScale(c, map, Clock::now()) : std::clamp(map.radius / 100.f, .8f, 2.f);
+    const auto started = Clock::now();
+    const float scale = map.large ? BigMapScale(c, map, started) : std::clamp(map.radius / 100.f, .8f, 2.f);
     const float unit = std::min(sx, sy) * scale;
     const float textSize = map.large ? 15.f * std::clamp(height / 1080.f, .8f, 2.f) : 12.f * unit;
+    if (textSize != c.label_font) {
+        c.label_sizes.clear();
+        c.label_font = textSize;
+    }
     const float inset = (map.large ? 8 : 9) * scale;
     std::size_t rimCount{};
     std::uint64_t drawnKinds{};
@@ -707,17 +807,39 @@ void DrawMapMarks(Context& c, const CabbirdUiServiceV1& ui, const radar::GameMap
     const Target* hovered{};
     float hitDistance = 49*unit*unit, hoverX{}, hoverY{};
     using cabbird::plugins::world_hud::Rect;
-    std::array<Rect, 48> captions{};
+    struct Caption { Rect bounds; CabbirdStringViewV1 name; std::uint32_t color; };
+    // Leave one extra slot for the selected point, drawn last.
+    std::array<Caption, 49> captions{};
     std::size_t captionCount{};
+    // One host call per layer instead of acquiring a UI lease for each
+    // stroke. Keep text and hover details on top of the map symbols.
+    auto& symbols = c.map_symbols;
+    symbols.clear();
+    const bool batch = ui.struct_size >= offsetof(CabbirdUiServiceV1, draw_screen_primitives)
+                                        + sizeof(ui.draw_screen_primitives) && ui.draw_screen_primitives;
+    const auto symbolLine = [&](float x, float y, float x2, float y2, std::uint32_t color, float pen) {
+        if (!batch) return ui.overlay_line(ui.user, x, y, x2, y2, color, pen);
+        symbols.push_back({sizeof(CabbirdUiScreenPrimitiveV1), CABBIRD_UI_SCREEN_PRIMITIVE_V1_LINE,
+                           color, x, y, x2, y2, pen});
+    };
+    const auto ring = [&](float x, float y, float r, std::uint32_t color, float pen) {
+        if (!batch) return ui.overlay_circle(ui.user, x, y, r, color, pen);
+        symbols.push_back({sizeof(CabbirdUiScreenPrimitiveV1), CABBIRD_UI_SCREEN_PRIMITIVE_V1_OUTLINE_CIRCLE,
+                           color, x, y, r, 0, pen});
+    };
+    const auto& points = map.large && c.settings.all_distances ? c.full_targets : c.filtered_targets;
     const auto paint = [&](const Target& target, bool pinned) {
         const auto p = map.Project(target.world_x, target.world_z, inset);
         if (p.edge && (map.large || (!pinned && !c.settings.rim))) return false;
         float x = (map.center.x + p.x) * sx, y = (map.center.y + p.y) * sy;
         if (map.large && !(x >= inset && x < width-inset && y >= inset && y < height-inset)) return false;
         const auto color = kCategories[target.category].color;
+        const bool backed = batch && map.large;
         const auto stroke = [&](float a, float b, float d, float e) {
-            ui.overlay_line(ui.user, x+a*unit, y+b*unit, x+d*unit, y+e*unit, 0xe61b110b, 3.1f*unit);
-            ui.overlay_line(ui.user, x+a*unit, y+b*unit, x+d*unit, y+e*unit, color, 1.6f*unit);
+            // The aligned map tile already provides contrast. Only transparent
+            // symbols (minimap and older hosts) need a separate outline per line.
+            if (!backed) symbolLine(x+a*unit, y+b*unit, x+d*unit, y+e*unit, 0xe61b110b, 3.1f*unit);
+            symbolLine(x+a*unit, y+b*unit, x+d*unit, y+e*unit, color, 1.6f*unit);
         };
         if (p.edge) {
             ++rimCount;
@@ -737,6 +859,15 @@ void DrawMapMarks(Context& c, const CabbirdUiServiceV1& ui, const radar::GameMap
                 hoverX = x;
                 hoverY = y;
             }
+        }
+        // Keep an entire large-map glyph on a single, aligned backing tile.
+        // Individual strokes otherwise fragment the attached window's native region.
+        if (backed) {
+            const float r = std::ceil(7.f * unit);
+            x = std::round(x);
+            y = std::round(y);
+            symbols.push_back({sizeof(CabbirdUiScreenPrimitiveV1), CABBIRD_UI_SCREEN_PRIMITIVE_V1_FILLED_RECT,
+                               0xb81b110b, x-r, y-r, 2*r, 2*r, 0});
         }
         switch (static_cast<CategoryId>(target.category)) {
         case CategoryId::special:
@@ -761,18 +892,7 @@ void DrawMapMarks(Context& c, const CabbirdUiServiceV1& ui, const radar::GameMap
             break;
         case CategoryId::photo:
             stroke(-5,-2,5,-2); stroke(-5,4,5,4); stroke(-5,-2,-5,4); stroke(5,-2,5,4); stroke(-2,-4,1,-4);
-            ui.overlay_circle(ui.user,x,y+unit,1.55f*unit,color,1.1f*unit);
-            break;
-        case CategoryId::wood:
-            stroke(0,-5,-4,2); stroke(0,-5,4,2); stroke(-4,2,4,2); stroke(0,2,0,5);
-            break;
-        case CategoryId::food: case CategoryId::fibre: case CategoryId::herb: case CategoryId::berry:
-        case CategoryId::flower: case CategoryId::otherMaterial: case CategoryId::gather:
-            stroke(-4,5,2,-1); stroke(-2,3,-3,-2); stroke(-3,-2,4,-5); stroke(4,-5,3,2); stroke(3,2,-2,3);
-            break;
-        case CategoryId::ore: case CategoryId::stone: case CategoryId::gem:
-            stroke(-4,-1,-2,-4); stroke(-2,-4,2,-4); stroke(2,-4,4,-1);
-            stroke(-4,-1,4,-1); stroke(-4,-1,0,5); stroke(4,-1,0,5);
+            ring(x,y+unit,1.55f*unit,color,1.1f*unit);
             break;
         case CategoryId::transfer: case CategoryId::subTransfer: case CategoryId::crossing: case CategoryId::rebornDoor:
             stroke(0,-5,4,0); stroke(4,0,0,4); stroke(0,4,-4,0); stroke(-4,0,0,-5); stroke(-4,5,4,5);
@@ -782,8 +902,8 @@ void DrawMapMarks(Context& c, const CabbirdUiServiceV1& ui, const radar::GameMap
             stroke(-2,0,0,-4); stroke(0,-4,2,0); stroke(2,0,5,-4);
             break;
         case CategoryId::habitat: case CategoryId::mythical: case CategoryId::swarm:
-            ui.overlay_circle(ui.user,x,y+2*unit,2.8f*unit,0xe61b110b,3*unit);
-            ui.overlay_circle(ui.user,x,y+2*unit,2.8f*unit,color,1.35f*unit);
+            ring(x,y+2*unit,2.8f*unit,0xe61b110b,3*unit);
+            ring(x,y+2*unit,2.8f*unit,color,1.35f*unit);
             stroke(-4,-2,-4,-1); stroke(0,-5,0,-4); stroke(4,-2,4,-1);
             break;
         case CategoryId::task: case CategoryId::taskNpc: case CategoryId::entrust:
@@ -803,19 +923,20 @@ void DrawMapMarks(Context& c, const CabbirdUiServiceV1& ui, const radar::GameMap
             stroke(0,-5,4,0); stroke(4,0,0,5); stroke(0,5,-4,0); stroke(-4,0,0,-5);
             break;
         default:
-            ui.overlay_circle(ui.user,x,y,3.4f*unit,0xe61b110b,3.6f*unit);
-            ui.overlay_circle(ui.user,x,y,3.4f*unit,color,target.estimated?1.2f*unit:2.6f*unit);
+            ring(x,y,3.4f*unit,0xe61b110b,3.6f*unit);
+            ring(x,y,3.4f*unit,color,target.estimated?1.2f*unit:2.6f*unit);
             break;
         }
         if (pinned) {
             const float pulse = ChartSurface::Phase(1.6);
-            ui.overlay_circle(ui.user,x,y,(6.f + 2*pulse)*unit,0xffffffffu,1.5f*unit);
+            ring(x,y,(6.f + 2*pulse)*unit,0xffffffffu,1.5f*unit);
         }
         if ((!p.edge || pinned) && (c.settings.labels || (pinned && map.large)) &&
-            !target.name.empty() && (pinned || captionCount < (map.large ? captions.size() : 8))) {
+            !target.name.empty() && (pinned || captionCount < (map.large ? captions.size() - 1 : 8))) {
             const auto name = StringView(target.name);
-            float w{}, h{};
-            ui.overlay_measure_text(ui.user, name, textSize, &w, &h);
+            auto [entry, inserted] = c.label_sizes.try_emplace(target.name);
+            auto& [w, h] = entry->second;
+            if (inserted) ui.overlay_measure_text(ui.user, name, textSize, &w, &h);
             const float dx = p.x > 0 ? -w-6*unit : 6*unit;
             const float cx = map.center.x*sx, cy = map.center.y*sy;
             const float maxX = std::max(std::abs(x+dx-cx),std::abs(x+dx+w-cx));
@@ -825,16 +946,13 @@ void DrawMapMarks(Context& c, const CabbirdUiServiceV1& ui, const radar::GameMap
                 (std::abs(y-cy) > h || x+dx > cx+8*unit || x+dx+w < cx-8*unit);
             const Rect label{x+dx-2,y-h*.5f-1,w+4,h+2};
             if (fits && (pinned || std::none_of(captions.begin(), captions.begin()+captionCount,
-                        [&](const Rect& box) { return Overlap(box, label); }))) {
-                if (!pinned) captions[captionCount++] = label;
-                ui.overlay_text(ui.user,x+dx+1,y-h*.5f+1,name,0xff140f09u,textSize);
-                ui.overlay_text(ui.user,x+dx,y-h*.5f,name,color,textSize);
-            }
+                        [&](const Caption& box) { return Overlap(box.bounds, label); })))
+                captions[captionCount++] = {label, name, color};
         }
         return true;
     };
     std::size_t drawn{};
-    const auto& targets = map.large && c.settings.all_distances ? c.full_targets : c.filtered_targets;
+    const auto& targets = points;
     // A pin is transient. On reload, map change or collection, keep normal filters
     // visible until the next pin instead of leaving the map entirely empty.
     const bool onlyPinned = map.large && c.settings.only_pin && c.highlighted;
@@ -859,6 +977,12 @@ void DrawMapMarks(Context& c, const CabbirdUiServiceV1& ui, const radar::GameMap
         }
     }
     if (c.highlighted) draw(c.highlighted, true);
+    if (!symbols.empty()) ui.draw_screen_primitives(ui.user, symbols.data(), symbols.size());
+    for (std::size_t i = 0; i < captionCount; ++i) {
+        const auto& [box, name, color] = captions[i];
+        ui.overlay_text(ui.user, box.x+3, box.y+2, name, 0xff140f09u, textSize);
+        ui.overlay_text(ui.user, box.x+2, box.y+1, name, color, textSize);
+    }
     if (hovered) {
         const auto& cat = kCategories[hovered->category];
         const auto heading = [&](const Target& mark) {
@@ -894,6 +1018,27 @@ void DrawMapMarks(Context& c, const CabbirdUiServiceV1& ui, const radar::GameMap
         ui.overlay_rect_filled(ui.user,left-9,top-5,w+18,h+10,0xf2291b10u,5);
         ui.overlay_text(ui.user,left,top,StringView(details),cat.color,textSize);
     }
+    // Report bounded diagnostics for expensive map sessions. No positions or names.
+    if (map.large && c.core && c.core->log) {
+        if (!c.map_frames) {
+            c.next_map_report = started + std::chrono::seconds(5);
+            c.game_peak_us.exchange(0);
+        }
+        ++c.map_frames;
+        c.map_peak_visible = std::max(c.map_peak_visible, static_cast<unsigned>(drawn));
+        c.map_peak_us = std::max(c.map_peak_us, static_cast<unsigned>(
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count()));
+        if (started >= c.next_map_report) {
+            const auto game = c.game_peak_us.exchange(0);
+            if (c.map_peak_visible >= kMarkers || game > 5000 || c.map_peak_us > 5000) {
+                char msg[180];
+                std::snprintf(msg, sizeof(msg), "Radar: map frames=%u peak_visible=%u draw_max_us=%u sample_max_us=%u batch=%d",
+                              c.map_frames, c.map_peak_visible, c.map_peak_us, game, int(batch));
+                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(msg));
+            }
+            c.map_frames = c.map_peak_visible = c.map_peak_us = 0;
+        }
+    } else c.map_frames = c.map_peak_visible = c.map_peak_us = 0;
     // Layers arrive asynchronously. Log each newly drawn category once,
     // without logging coordinates or writing a line for every pan/zoom.
     auto& reported = c.reported_marks[map.large];
@@ -918,7 +1063,7 @@ void DrawMinimap(Context& c, const CabbirdUiServiceV1& ui) {
     if (!c.replay.load()) {
         const auto map = c.map.load();
         if (map && (map->large ? c.settings.big_map : c.settings.follow_map) &&
-            map->scene == c.filtered_source->scene && Clock::now() - map->sampled < kExpiry)
+            map->scene == c.filtered_source->scene && Clock::now() - map->sampled < (map->large ? kMapExpiry : kExpiry))
             DrawMapMarks(c, ui, *map, width, height);
         return;
     }
@@ -1296,9 +1441,9 @@ bool DrawSettingsAndList(Context& c, const CabbirdUiServiceV1& ui, std::shared_p
             changed = true;
         }
     }
-    constexpr std::array<std::pair<const char*, const char*>,4> categoryPages{{
+    constexpr std::array<std::pair<const char*, const char*>,3> categoryPages{{
         {"group.basic", "Exploration"}, {"group.map", "Places"},
-        {"group.creatures", "Kibos & bosses"}, {"group.items", "Resources"},
+        {"group.creatures", "Kibos & bosses"},
     }};
     for (std::size_t i = 0; i < categoryPages.size(); ++i) {
         if (i) ui.same_line(ui.user, 0, -1);
@@ -1323,15 +1468,12 @@ bool DrawSettingsAndList(Context& c, const CabbirdUiServiceV1& ui, std::shared_p
             CategoryId::habitat, CategoryId::duelGroup, CategoryId::duel, CategoryId::arena,
             CategoryId::dungeon, CategoryId::dynamicDungeon, CategoryId::dungeonBoss, CategoryId::task,
             CategoryId::taskNpc, CategoryId::entrust, CategoryId::journey, CategoryId::photo,
-            CategoryId::fishing, CategoryId::wood, CategoryId::ore, CategoryId::stone,
-            CategoryId::gem, CategoryId::fibre, CategoryId::berry, CategoryId::herb,
-            CategoryId::flower, CategoryId::food, CategoryId::otherMaterial, CategoryId::gather,
-            CategoryId::ownPin};
-        static_assert(order.size() == kCategories.size());
+            CategoryId::fishing, CategoryId::ownPin};
+        static_assert(order.size() + static_cast<unsigned>(CategoryId::gather) -
+                      static_cast<unsigned>(CategoryId::wood) + 1 == kCategories.size());
         for (auto kind : order) {
             const unsigned page = kind < CategoryId::transfer ? 0 :
-                kind >= CategoryId::elite && kind <= CategoryId::arena ? 2 :
-                kind >= CategoryId::fishing && kind <= CategoryId::gather ? 3 : 1;
+                kind >= CategoryId::elite && kind <= CategoryId::arena ? 2 : 1;
             if (page != c.category_page) continue;
             const auto slot = static_cast<std::size_t>(kind);
             const auto& cat = kCategories[slot];
@@ -1450,7 +1592,11 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         if (!UiSupported(ui)) return;
         const auto now = Clock::now();
         auto sample = c.snapshot.load();
-        if (sample && now - sample->sampled >= kExpiry) sample.reset();
+        if (sample && now - sample->sampled >= kExpiry) {
+            const auto map = c.map.load();
+            if (!map || !map->large || map->scene != sample->scene || now - sample->sampled >= kMapExpiry)
+                sample.reset();
+        }
         if (const auto archive = c.replay.load()) {
             AdvanceReplay(c, archive, now);
             sample = c.replay_snapshot;

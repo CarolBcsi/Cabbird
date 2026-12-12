@@ -11,7 +11,10 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <ranges>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -97,6 +100,50 @@ struct MapMark {
     std::array<double, 3> position{};
     std::string notes;
 };
+
+// Render-only view of one immutable marker snapshot. Retain indices rather
+// than copying every marker and its notes into a sorted list on every frame.
+struct MarkRows {
+    using List = std::vector<MapMark>;
+    using Row = std::pair<double, std::size_t>;
+    std::weak_ptr<const List> source;
+    std::array<double, 3> origin{};
+    std::uint32_t scene{};
+    std::array<Row, 12> rows{};
+
+    std::span<const Row> Select(const std::shared_ptr<const List>& marks, std::uint32_t currentScene,
+                                const std::array<double, 3>& position) {
+        const auto shown = std::min(rows.size(), marks->size());
+        if (scene == currentScene && origin == position && source.lock() == marks)
+            return {rows.data(), shown};
+
+        // Scene 101 can also be stored as map 101000. Keep the old fallback
+        // when no marker matches the current scene in either format.
+        const auto here = [currentScene](const MapMark& m) {
+            return m.map_id == currentScene || m.map_id / 1000u == currentScene;
+        };
+        const bool separate = currentScene != 0 && std::any_of(marks->begin(), marks->end(), here);
+        auto candidates = std::views::iota(std::size_t{}, marks->size()) |
+            std::views::transform([&](std::size_t i) -> Row {
+                const auto& m = (*marks)[i];
+                if (separate && !here(m)) return {-1.0, i};
+                const auto dx = m.position[0] - position[0];
+                const auto dy = m.position[1] - position[1];
+                const auto dz = m.position[2] - position[2];
+                return {dx * dx + dy * dy + dz * dz, i};
+            });
+        std::ranges::partial_sort_copy(candidates, rows, [](const Row& a, const Row& b) {
+            if ((a.first < 0) != (b.first < 0)) return a.first >= 0;
+            return a < b;
+        });
+        for (std::size_t i{}; i < shown; ++i)
+            if (rows[i].first >= 0) rows[i].first = std::sqrt(rows[i].first);
+        source = marks;
+        scene = currentScene;
+        origin = position;
+        return {rows.data(), shown};
+    }
+};
 enum class PointFileOperation { Import, Export, OpenDirectory };
 struct PointFileRequest {
     PointFileOperation operation{};
@@ -152,6 +199,7 @@ struct Context {
     std::atomic_bool markTeleport{};
     std::atomic<float> markX{}, markY{}, markZ{};
     std::atomic<std::shared_ptr<const std::vector<MapMark>>> marks;
+    MarkRows markRows;
     // Map the player is in right now (MapService.m_Local.m_CacheMapId); markers of other maps are
     // listed but their distance is meaningless.
     std::atomic<std::uint32_t> currentMapId{};
@@ -2289,44 +2337,13 @@ void DrawTrackedTab(Context& c, const Model* model, bool live, bool available) {
                                              {std::to_string(marks->size())})));
         CabbirdUnityPlayerSnapshotV1 here = model != nullptr ? model->player : ReadPlayer(c.player);
         if (!PlayerValid(here)) here = ReadPlayer(c.player);
-        // A marker's map id is the scene's id times 1000 (observed: scene 101 -> 101000), which the
-        // scene id alone does not equal. Use that relationship only when at least one marker agrees,
-        // so a wrong guess degrades to "every marker is usable" instead of hiding all of them.
-        const auto currentScene = c.currentMapId.load();
-        const auto on_this_map = [&](const MapMark& mark) {
-            return currentScene == 0 || mark.map_id == currentScene || mark.map_id / 1000u == currentScene;
-        };
-        bool any_here{};
-        for (const auto& mark : *marks) {
-            if (on_this_map(mark)) {
-                any_here = true;
-                break;
-            }
-        }
-        const bool separate_maps = currentScene != 0 && any_here;
         const bool has_player = PlayerValid(here);
-        std::vector<std::pair<double, MapMark>> ordered;
-        ordered.reserve(marks->size());
-        for (const auto& mark : *marks) {
-            if (separate_maps && !on_this_map(mark)) {
-                ordered.emplace_back(-1.0, mark);
-                continue;
-            }
-            const auto dx = mark.position[0] - (has_player ? here.position[0] : 0.0);
-            const auto dy = mark.position[1] - (has_player ? here.position[1] : 0.0);
-            const auto dz = mark.position[2] - (has_player ? here.position[2] : 0.0);
-            ordered.emplace_back(std::sqrt(dx * dx + dy * dy + dz * dz), mark);
-        }
-        std::sort(ordered.begin(), ordered.end(), [](const auto& left, const auto& right) {
-            const bool usable_left = left.first >= 0.0;
-            const bool usable_right = right.first >= 0.0;
-            if (usable_left != usable_right)
-                return usable_left;
-            return usable_left && left.first < right.first;
-        });
-        const auto shown = std::min<std::size_t>(ordered.size(), 12);
-        for (std::size_t index{}; index < shown; ++index) {
-            const auto& entry = ordered[index];
+        std::array<double, 3> origin{};
+        if (has_player) std::copy_n(here.position, 3, origin.begin());
+        const auto ordered = c.markRows.Select(marks, c.currentMapId.load(), origin);
+        for (std::size_t index{}; index < ordered.size(); ++index) {
+            const auto [distance, row] = ordered[index];
+            const std::pair<double, const MapMark&> entry{distance, (*marks)[row]};
             auto label = Format(c.text, "tracked.mark_entry", "{0}. [map {1}] {2} ({3}, {4}, {5})",
                                 {std::to_string(index + 1), std::to_string(entry.second.map_id),
                                  entry.second.notes.empty() ? empty : entry.second.notes,

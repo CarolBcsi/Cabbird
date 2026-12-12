@@ -116,6 +116,9 @@ public:
         }
         auto* maskObject = Ref(r, mask, "get_gameObject", "UnityEngine.GameObject");
         if (!maskObject || !Get<bool>(r, maskObject, "get_activeInHierarchy")) return false;
+        // A verified visible page can briefly lack a projection during zoom.
+        // Keep this distinct from a closed page or a different scene.
+        map.scene = scene;
 
         auto* canvas = Ref(r, page, "get_canvas", kCanvas);
         auto* root = canvas ? Ref(r, canvas, "get_rootCanvas", kCanvas) : nullptr;
@@ -173,7 +176,6 @@ public:
             reported_[map.large] = true;
         }
         if (!(sx > 0 && sz > 0 && std::isfinite(sx + sz) && std::isfinite(alignment))) return false;
-        map.scene = scene;
         map.playerX = position[0];
         map.playerZ = position[2];
         map.sampled = std::chrono::steady_clock::now();

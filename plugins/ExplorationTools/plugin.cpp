@@ -569,6 +569,26 @@ std::string CountText(const Json& value, const char* key) {
     const auto found = value.find(key);
     return found != value.end() && found->is_number() ? found->dump() : "-";
 }
+struct EggProgress {
+    std::string label;
+    int total{};
+};
+EggProgress EggProgressLabel(const Context& c, const Model* model, const Json& metrics) {
+    if (model && c.settings.scene && c.settings.scene != model->report.value("current_overview_scene", 0))
+        return {c.text.Text("egg.current-map", "Kibo eggs: current map only")};
+    const auto counts = metrics.find(exploration::MetricKey(ProgressMetric::KiboEggs));
+    if (counts != metrics.end() && counts->contains("count") && counts->at("count").is_number_integer() &&
+        counts->contains("total") && counts->at("total").is_number_integer()) {
+        const auto done = counts->at("count").get<int>(), total = counts->at("total").get<int>();
+        if (done == 0 && total == 0) return {c.text.Text("egg.empty", "Kibo eggs: no points identified")};
+        if (done >= 0 && done <= total) {
+            const auto completed = std::to_string(done), identified = std::to_string(total);
+            const std::string_view args[]{completed, identified};
+            return {c.text.Format("egg.progress", "Kibo eggs: {0} completed out of {1} known points", args), total};
+        }
+    }
+    return {c.text.Text("egg.unsynced", "Kibo eggs: progress not synced")};
+}
 void DrawDetailFilters(Context& c, const CabbirdUiServiceV1* ui, const Model* model) {
     const auto metrics = c.settings.metrics;
     constexpr auto gatherables = MetricBit(ProgressMetric::Gatherables);
@@ -726,8 +746,10 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             selectScene(101, c.text.Text("map.flis", "Flis City"));
             selectScene(200, c.text.Text("map.halo", "Halo Village"));
             Json metrics = Json::object();
-            if (model && model->report.contains("area_overview") && model->report["area_overview"].is_object())
-                metrics = model->report["area_overview"].value("metrics", Json::object());
+            const auto* overview = model && !model->reportFailed && model->selection.scene == c.settings.scene ? model.get() : nullptr;
+            if (overview && overview->report.contains("area_overview") && overview->report["area_overview"].is_object())
+                metrics = overview->report["area_overview"].value("metrics", Json::object());
+            const auto eggs = EggProgressLabel(c, overview, metrics);
             std::array<std::string, std::size(kMetricLabels)> metricNames;
             for (std::size_t index{}; index < std::size(kMetricLabels); ++index) {
                 const auto metric = static_cast<ProgressMetric>(index + 1);
@@ -737,7 +759,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                 auto& name = metricNames[index];
                 name = c.text.Text(key, fallback);
                 std::string label;
-                if (const auto counts = metrics.find(id); counts != metrics.end()) {
+                if (metric == ProgressMetric::KiboEggs) label = eggs.label;
+                else if (const auto counts = metrics.find(id); counts != metrics.end()) {
                     const auto count = CountText(*counts, "count"), total = CountText(*counts, "total");
                     const std::string_view args[]{name, count, total}; label = c.text.Format("metric.count", "{0}: {1}/{2}", args);
                 } else label = name;
@@ -791,9 +814,19 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                     const bool showCategory = std::popcount(selection.metrics) > 1;
                     std::vector<const Json*> rows;
                     const auto filter = Fold(c.settings.filter);
+                    const bool showEggMatches = eggs.total > 0 &&
+                        (selection.collectionGroup == 4 || (selection.metrics & MetricBit(ProgressMetric::KiboEggs)));
+                    std::size_t eggMatches{};
                     for (const auto& row : detail["items"]) {
                         if (!MatchesTarget(c, row, c.settings, filter)) continue;
                         rows.push_back(&row);
+                        if (showEggMatches && (selection.collectionGroup == 4 || RowMetric(row) == ProgressMetric::KiboEggs))
+                            ++eggMatches;
+                    }
+                    if (showEggMatches) {
+                        const auto matched = std::to_string(eggMatches);
+                        const std::string_view args[]{matched};
+                        ui->text(ui->user, StringView(c.text.Format("egg.filtered", "Kibo egg details: {0} matching filters", args)));
                     }
                     constexpr std::uint32_t pageSize = 40;
                     const auto pages = std::max<std::uint32_t>(1, static_cast<std::uint32_t>((rows.size() + pageSize - 1) / pageSize));

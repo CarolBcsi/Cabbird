@@ -65,6 +65,7 @@
     "ui",
     "ui-window",
     "ui-overlay",
+    "ui-overlay-persistent",
     "configuration",
     "unity-entities",
     "unity-il2cpp",

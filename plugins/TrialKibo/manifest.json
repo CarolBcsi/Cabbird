@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "wz.trial-kibo",
   "name": "Trial Kibo",
-  "author": "W//Z",
+  "author": "W//Z / CarolBicsi",
   "license": "unspecified",
   "version": "1.0.1",
   "description": "Reads live pet, feature and gene tables, then inserts one local trial kibo.",

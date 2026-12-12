@@ -337,8 +337,7 @@ BuildUnit ReadBuildUnit(const Json& slot, std::size_t index, bool companion, con
     unit.slot = index;
     unit.companion = companion;
     unit.id = Text(slot, companion ? "kibo_id" : "character_id");
-    unit.name = Text(slot, companion ? "kibo_name" : "character_name");
-    if (unit.name.empty()) unit.name = Text(row, "name");
+    if (companion) unit.name = Text(row, "name");
     unit.config_id = companion ? First(row, {"config_id", "pet_id"}) : First(row, {"conf_id", "hero_conf_id", "hero_id"});
     unit.level = companion ? First(row, {"lv", "level"}) : First(row, {"hero_lv", "hero_level", "lv"});
     unit.rank = companion ? Text(row, "rank") : First(row, {"hero_rank", "rank"});
@@ -499,11 +498,13 @@ std::string Owner(const Json& actors, std::string id) {
     return {};
 }
 
-std::string Actor(const Json& actors, const std::string& id) {
+std::string Actor(const Json& actors, const std::string& id, std::string_view alias = {}) {
     if (id.empty() || id == "0") return {};
     const auto& actor = Field(actors, id);
     auto name = Text(actor, "custom_name");
+    if (name.empty() && !alias.empty() && alias != id) name = Text(Field(actors, alias), "custom_name");
     if (name.empty()) name = Text(actor, "name");
+    if (name.empty() && !alias.empty() && alias != id) name = Text(Field(actors, alias), "name");
     return name.empty() ? id : name;
 }
 
@@ -611,18 +612,23 @@ void ReadBuffEvent(std::vector<BuffEvent>& events, const Json& row, std::string_
 }
 
 using BuffKey = std::tuple<std::string, std::string, std::string>;
-struct BuffInterval { std::uint64_t start{}, end{}, stacks{}; bool open_boundary{}; };
+struct BuffInterval {
+    std::uint64_t start{}, end{}, stacks{};
+    bool start_unknown{}, end_unknown{}, active_at_end{};
+};
 
 std::map<BuffKey, std::vector<BuffInterval>> BuffIntervals(
     const Reader& reader, std::vector<BuffEvent>& events, std::uint64_t start, std::uint64_t end) {
     std::map<std::pair<std::string, std::string>, BuffEvent> active;
     std::map<BuffKey, std::vector<BuffInterval>> ranges;
     std::stable_sort(events.begin(), events.end(), [](const auto& a, const auto& b) { return a.time < b.time; });
-    const auto close = [&](const BuffEvent& event, std::uint64_t timestamp, bool open) {
+    const auto close = [&](const BuffEvent& event, std::uint64_t timestamp, bool open, bool active_at_end = false) {
         const auto left = (std::max)(event.time, start), right = (std::min)(timestamp, end);
-        if (right <= left) return;
+        // A stack update at the recording cutoff still applies to hits at
+        // that timestamp. Keep the point without inventing any duration.
+        if (right < left || (right == left && !active_at_end)) return;
         ranges[{event.target, event.source, event.id}].push_back(
-            {left, right, event.stacks, open || event.op == BuffOp::Baseline || event.op == BuffOp::Change});
+            {left, right, event.stacks, event.op == BuffOp::Baseline || event.op == BuffOp::Change, open, active_at_end});
     };
     for (auto& event : events) {
         reader.Check();
@@ -643,8 +649,25 @@ std::map<BuffKey, std::vector<BuffInterval>> BuffIntervals(
         }
         if (event.op != BuffOp::Remove && !event.id.empty() && event.id != "0") active.emplace(key, std::move(event));
     }
-    for (const auto& [key, effect] : active) close(effect, end, true);
+    for (const auto& [key, effect] : active) close(effect, end, true, true);
     return ranges;
+}
+
+// Local recordings have always marked summary.incomplete because their scope
+// is observational. Keep that archive flag distinct from actual interruption.
+bool Interrupted(const Json& manifest, bool local) {
+    const auto reason = Text(manifest, "reason");
+    const auto& summary = Field(manifest, "summary");
+    if (reason.empty() || Field(manifest, "partial") == true ||
+        Number(summary, "dropped_frames").value_or(0) || Number(summary, "malformed_damage_records").value_or(0) ||
+        !Text(summary, "capture_error").empty()) return true;
+    if (!local) return Field(summary, "incomplete") == true;
+    return reason != "timeout" && reason != "map_change";
+}
+
+bool LogOnly(std::string_view kind) {
+    return kind == "confirmation" || kind == "official" || kind == "batch_estimate" ||
+           kind == "zero_hit" || kind == "action_echo" || kind == "stop_echo";
 }
 
 Encounter Analyze(const Reader& reader, const Json& manifest, const std::string& events,
@@ -656,6 +679,7 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
     result.partial = unfinished || (incomplete.is_boolean() && incomplete.get<bool>());
     const bool target_policy = Text(manifest, "damage_policy") == "server_per_target";
     result.local_observation = Text(manifest, "damage_policy") == "local_observation";
+    result.interrupted = Interrupted(manifest, result.local_observation);
     const auto start = Number(manifest, "start_ns").value_or(0);
     const auto archived_end = Number(manifest, "end_ns").value_or(0);
     std::uint64_t latest = start;
@@ -678,7 +702,9 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
         auto kind = Text(actor, "kind");
         // Early local recordings kept the owner's ID and unit name but no type.
         // Never infer the type of a target, a colliding name or an external actor.
-        if (result.local_observation && kind.empty() && !Text(actor, "player").empty()) {
+        if (result.local_observation && kind.empty()) {
+            const auto player = Text(actor, "player");
+            if (player.empty() || player == "0") continue;
             kind = Text(Field(names, "local_actor_kind"), Text(actor, "name"));
             if (!kind.empty()) actor["kind"] = kind;
         }
@@ -698,6 +724,8 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
     std::map<std::string, std::string> player_names;
     using FormationRank = std::tuple<std::size_t, std::size_t, std::uint64_t>;
     std::map<std::string, std::pair<FormationRank, Formation>> formations;
+    struct SlotIdentity { std::string player, kind, name; };
+    std::map<std::string, SlotIdentity> slot_identities;
     const auto& summary_actor_rows = Field(Field(manifest, "summary"), "actors");
     if (summary_actor_rows.is_array()) {
         for (const auto& row : summary_actor_rows) {
@@ -728,9 +756,17 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
             const auto count = (std::min)(slots.size(), formation.units.size() / 2);
             for (std::size_t i = 0; i < count * 2; ++i) {
                 const auto& rules = Field(names, "build_rules");
-                auto prepared = ReadBuildUnit(slots[i / 2], i / 2, i % 2 != 0, rules);
-                if (prepared.name.empty())
-                    prepared.name = Text(Field(names, prepared.companion ? "pet" : "hero"), prepared.config_id);
+                const auto& slot = slots[i / 2];
+                auto prepared = ReadBuildUnit(slot, i / 2, i % 2 != 0, rules);
+                const auto& record = Field(slot, prepared.companion ? "kibo" : "character");
+                if (prepared.id == "0" && record.empty()) continue;
+                const auto kind = prepared.companion ? "pet" : "hero";
+                auto id = CanonicalUnit(actors, prepared.id);
+                if (prepared.name.empty()) prepared.name = Text(Field(actors, id), "custom_name");
+                if (prepared.name.empty()) prepared.name = Text(Field(names, kind), prepared.config_id);
+                const auto resolved_name = prepared.name;
+                if (prepared.name.empty()) prepared.name = Text(slot, prepared.companion ? "kibo_name" : "character_name");
+                if (!prepared.companion && prepared.name.empty()) prepared.name = Text(record, "name");
                 for (auto& gene : prepared.genes) {
                     if (gene.name.empty()) gene.name = Text(Field(names, "genes"), gene.id);
                     if (gene.name.empty()) gene.name = Text(Field(names, "skill"), gene.id);
@@ -744,15 +780,18 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
                     if (!item.slot && item.name.empty()) item.name = Text(Field(names, "essence"), item.id);
                     for (auto& skill : item.skills) skill.name = Text(Field(names, "skill"), skill.id);
                 }
-                if (Field(slots[i / 2], prepared.companion ? "kibo" : "character").is_object() ||
-                    (!prepared.id.empty() && prepared.id != "0") || !prepared.name.empty())
-                    snapshot.units.push_back(std::move(prepared));
                 auto& unit = formation.units[i];
-                const auto& slot = slots[i / 2];
-                unit.name = Text(slot, i % 2 ? "kibo_name" : "character_name");
-                auto id = CanonicalUnit(actors, Text(slot, i % 2 ? "kibo_id" : "character_id"));
+                unit.name = prepared.name;
+                if (record.is_object() || (!prepared.id.empty() && prepared.id != "0") || !prepared.name.empty())
+                    snapshot.units.push_back(std::move(prepared));
                 const auto owner = Owner(actors, id);
-                if (id.empty() || (!owner.empty() && owner != player) || !ids.insert(id).second) continue;
+                if (id.empty() || (!owner.empty() && owner != player)) continue;
+                const auto [identity, inserted] = slot_identities.try_emplace(id, SlotIdentity{player, kind, resolved_name});
+                if (!inserted) {
+                    if (identity->second.player != player || identity->second.kind != kind) identity->second = {};
+                    else if (!resolved_name.empty()) identity->second.name = resolved_name;
+                }
+                if (!ids.insert(id).second) continue;
                 unit.id = std::move(id);
                 if (unit.name.empty()) unit.name = Actor(actors, unit.id);
             }
@@ -761,6 +800,21 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
             if (rank > best.first) best = {rank, std::move(formation)};
         }
     });
+    // Original archives can carry only an alias and a generic unit label.
+    // A slot can refine its name and type only for one matching owner.
+    if (!slot_identities.empty()) for (auto& [source, actor] : actors.items()) {
+        if (!actor.is_object()) continue;
+        const auto unit = CanonicalUnit(actors, source);
+        const auto slot = slot_identities.find(unit);
+        if (slot == slot_identities.end() || slot->second.kind.empty() ||
+            slot->second.player != Owner(actors, source)) continue;
+        const auto kind = Text(actor, "kind");
+        const auto explicit_kind = Text(Field(actors, unit), "kind");
+        if ((!kind.empty() && kind != slot->second.kind) ||
+            (!explicit_kind.empty() && explicit_kind != slot->second.kind)) continue;
+        if (kind.empty()) actor["kind"] = slot->second.kind;
+        if (!slot->second.name.empty()) actor["name"] = slot->second.name;
+    }
     const auto player_name = [&](const std::string& id) -> const std::string& {
         const auto found = player_names.find(id);
         return found == player_names.end() ? id : found->second;
@@ -792,20 +846,14 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
         result.formations.push_back(std::move(best.second));
     }
 
-    const auto skill_key = [&](const Json& row) {
+    const auto skill_key = [&](const Json& row, std::string_view kind) {
         auto key = Text(row, "execution_skill");
         if (!key.empty() && key != "0") return key;
         key = Text(row, "skill");
-        if (Number(row, "route") == 11115 &&
-            Text(Field(actors, CanonicalUnit(actors, Text(row, "source"))), "kind") == "pet") {
+        if (kind == "pet" && Number(row, "route") == 11115) {
             if (auto mapped = Text(Field(names, "effects"), key); !mapped.empty()) return mapped;
         }
         return key;
-    };
-    const auto label = [&](const Json& row) {
-        auto name = Text(Field(names, "skill"), skill_key(row));
-        if (name.empty()) name = Text(Field(names, "buffs"), Text(row, "buff_id"));
-        return name.empty() ? Skill(row) : name;
     };
     result.participant_names = player_names;
     const auto record_event = [&](const Json& row, std::string kind, const std::string& source,
@@ -816,11 +864,23 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
         event.kind = std::move(kind);
         event.source_id = CanonicalUnit(actors, source);
         event.target_id = CanonicalUnit(actors, target);
-        event.source = Actor(actors, event.source_id);
-        if (event.source == event.source_id && source != event.source_id) event.source = Actor(actors, source);
-        event.target = Actor(actors, event.target_id);
-        event.label = event.kind == "gap" ? Text(row, "issue") : label(row);
-        event.skill_id = event.kind == "buff" || event.kind == "buff_baseline" ? Text(row, "buff_id") : skill_key(row);
+        const auto sender = Owner(actors, source), recipient = Owner(actors, target);
+        if (event.actor_kind.empty() && source != event.source_id && !sender.empty() &&
+            sender == Owner(actors, event.source_id))
+            event.actor_kind = Text(Field(actors, event.source_id), "kind");
+        event.source = Actor(actors, event.source_id, source);
+        event.target = Actor(actors, event.target_id, target);
+        if (event.kind == "buff" || event.kind == "buff_baseline") {
+            // execution_skill identifies the cast that applied the effect, not the effect itself.
+            event.skill_id = Text(row, "buff_id");
+            event.label = Text(Field(names, "buffs"), event.skill_id);
+            if (event.label.empty()) event.label = Text(row, "buff_name");
+            if (event.label.empty()) event.label = event.skill_id;
+        } else {
+            event.skill_id = skill_key(row, event.actor_kind);
+            event.label = event.kind == "gap" ? Text(row, "issue") : Text(Field(names, "skill"), event.skill_id);
+            if (event.label.empty()) event.label = Skill(row);
+        }
         event.execution = Text(row, "execution");
         event.timestamp = Number(row, "time_ns").value_or(0);
         event.preparation = event.kind == "action" && Field(names, "preparation").contains(event.skill_id);
@@ -828,8 +888,7 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
             result.targets.try_emplace(event.target_id, event.target);
         // The old recorder could combine a hero and a same-named pet under
         // one source ID. Resolve only this hit, never the entire source.
-        if (result.local_observation && event.kind == "hit" && event.actor_kind.empty() &&
-            !Text(Field(actors, source), "player").empty()) {
+        if (result.local_observation && event.kind == "hit" && event.actor_kind.empty() && !sender.empty()) {
             const auto& choices = Field(Field(names, "shared_name_skills"), event.source);
             if (choices.is_object()) {
                 const auto matches = [&](const char* kind) {
@@ -841,7 +900,6 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
             }
         }
         if (event.skill_id.empty() || event.skill_id == "0") event.skill_id = Text(row, "buff_id");
-        const auto sender = Owner(actors, source), recipient = Owner(actors, target);
         event.player = sender.empty() && event.kind != "hit" ? recipient : sender;
         if (event.kind == "hit" && sender.empty()) event.unowned_source = source;
         event.player_name = player_name(event.player);
@@ -859,10 +917,12 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
             event.player = Text(row, "player_id");
             event.player_name = player_name(event.player);
         } else if (event.kind == "buff" || event.kind == "buff_baseline") {
+            if (!event.skill_id.empty() && !event.label.empty() && event.label != event.skill_id)
+                result.buff_names.try_emplace(event.skill_id, event.label);
             event.operation = Operation(row, event.kind);
             event.stacks = Number(row, "stacks");
         }
-        auto& list = event.kind == "confirmation" || event.kind == "official" ? result.notices : result.timeline;
+        auto& list = LogOnly(event.kind) ? result.notices : result.timeline;
         list.push_back(std::move(event));
     };
     Rows(reader, events, [&](const Json& row, std::string_view) {
@@ -870,12 +930,18 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
         const auto timestamp = Number(row, "time_ns").value_or(0);
         const auto source = Text(row, "source");
         const auto target = Text(row, "target");
-        if (kind == "gap") ++result.gaps;
+        if (kind == "gap") {
+            ++result.gaps;
+            result.interrupted = true;
+        }
         if (kind == "hit") {
             const auto route = Number(row, "route").value_or(0);
             const bool estimate = route == 10705 || route == 10706;
             const bool confirmed_target = estimate && server_targets.contains(target);
-            if (confirmed_target && target_policy) return;
+            if (confirmed_target && target_policy) {
+                record_event(row, "batch_estimate", source, target, Number(row, "damage"));
+                return;
+            }
             const auto& interrupted = Field(row, "break");
             if (interrupted.is_boolean() && interrupted.get<bool>()) record_event(row, "break", source, target);
             record_event(row, kind, source, target, Number(row, "damage"));
@@ -883,33 +949,35 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
             if (!value) return;
             if (confirmed_target) result.legacy_mixed_damage = true;
             if (estimate) ++result.estimated_hits;
-            auto player = Owner(actors, source);
+            const auto& hit = result.timeline.back();
+            auto player = hit.player;
             const bool attributed = !player.empty();
             if (!attributed) player = source;
-            const auto name = Actor(actors, source);
             auto& totals = players[{attributed, player}];
             totals.id = player;
-            totals.name = attributed ? player_name(player) : name;
+            totals.name = attributed ? player_name(player) : hit.source;
             totals.attributed = attributed;
-            const auto& hit = result.timeline.back();
-            auto& detail = details[{attributed, player, source,
-                                    Detail::SkillKey(hit.skill_id, hit.label), target}];
-            detail.player = player;
-            detail.player_name = totals.name;
-            detail.attributed = attributed;
-            detail.source = name;
+            if (hit.actor_kind == "hero") totals.hero += value;
+            if (hit.actor_kind == "pet") totals.pet += value;
+            auto& detail = details[{attributed, player, hit.source_id,
+                                    Detail::SkillKey(hit.skill_id, hit.label), hit.target_id}];
             if (!detail.hits) {
+                detail.player = player;
+                detail.player_name = totals.name;
+                detail.actor_kind = hit.actor_kind;
+                detail.attributed = attributed;
+                detail.source = hit.source;
+                detail.target = hit.target;
+                detail.source_id = hit.source_id;
+                detail.target_id = hit.target_id;
                 detail.skill = hit.label;
                 if (hit.skill_id != "0") detail.skill_id = hit.skill_id;
             }
-            detail.target = Actor(actors, target);
             Add(totals, value);
             Add(detail, value);
             Add(result, value);
             if (!timestamp || timestamp < start || timestamp > end) invalid_hit_time = true;
             else if (elapsed) result.damage_curve[DamageBin(timestamp - start, elapsed)] += value;
-        } else if (kind == "confirmation") {
-            record_event(row, kind, source, target, Number(row, "damage"));
         } else if (kind == "official") {
             const auto player = Text(row, "player_id");
             if (player.empty()) return;
@@ -943,6 +1011,8 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
                         Number(unit, "boss_dmg"), Number(unit, "heal"), Number(unit, "take_dmg")};
                 }
             }
+        } else if (LogOnly(kind)) {
+            record_event(row, kind, source, target, Number(row, "damage"));
         } else if (kind == "heal") {
             record_event(row, kind, source, target, Number(row, "healing"));
         } else if (kind == "action" || kind == "action_stop" || kind == "release" ||
@@ -965,8 +1035,9 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
             const auto sender = Owner(actors, source), recipient = Owner(actors, target);
             const auto unit = CanonicalUnit(actors, target);
             const auto caster = CanonicalUnit(actors, source);
-            Buff summary{id, {}, Actor(actors, unit), Actor(actors, caster)};
+            Buff summary{id, {}, Actor(actors, unit, target), Actor(actors, caster, source)};
             summary.source_id = caster;
+            if (const auto name = result.buff_names.find(id); name != result.buff_names.end()) summary.name = name->second;
             summary.target_id = unit;
             summary.player_id = sender.empty() ? recipient : sender;
             summary.player = player_name(summary.player_id);
@@ -977,7 +1048,8 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
             for (const auto& item : items) {
                 result.buff_ranges.push_back({unit, id, summary.target, summary.source,
                     static_cast<double>(item.start - start) / 1e9, static_cast<double>(item.end - start) / 1e9,
-                    item.stacks, item.open_boundary, result.buffs.size()});
+                    item.stacks, item.start_unknown || item.end_unknown, result.buffs.size(),
+                    item.start_unknown, item.end_unknown, item.active_at_end});
             }
             result.buffs.push_back(std::move(summary));
         }
@@ -1133,11 +1205,12 @@ void EventScope::Select(const Encounter& encounter, double begin, double end, st
 bool EventScope::Includes(const Timeline& row) const {
     if (row.seconds ? *row.seconds < from : from > 0) return false;
     if (row.seconds && to > 0 && *row.seconds > to &&
-        (to < duration || (row.kind != "official" && row.kind != "confirmation"))) return false;
+        (to < duration || !LogOnly(row.kind))) return false;
     if (target.empty() || row.target_id == target || row.kind == "gap") return true;
     // An area hit may share a cast with other targets. Include the cast
     // itself, never the other targets' damage.
-    return (row.kind == "action" || row.kind == "action_stop" || row.kind == "release") &&
+    return (row.kind == "action" || row.kind == "action_stop" || row.kind == "release" ||
+            row.kind == "action_echo" || row.kind == "stop_echo") &&
            !row.execution.empty() && executions.contains({row.source_id, row.execution});
 }
 
@@ -1168,34 +1241,45 @@ std::vector<Action> SummarizeActions(const Encounter& e, const EventScope& scope
 }
 
 std::vector<Buff> BuffCoverage(const Encounter& e, double from, double to, std::string_view target) {
+    if (to <= from) return {};
     auto rows = e.buffs;
     std::vector<double> cursor(rows.size(), from);
+    std::vector<bool> final_counted(rows.size());
     for (auto& row : rows) {
         row.seconds = row.percent = 0;
         row.stacks = row.dealt = row.taken = 0;
-        row.open_boundary = false;
+        row.open_boundary = row.start_unknown = row.end_unknown = false;
     }
     for (const auto& range : e.buff_ranges) {
-        if (range.from >= to) break;
-        if (range.to <= from || (!target.empty() && range.target_id != target)) continue;
+        if (range.from > to) break;
+        if (range.to <= from || (range.from == to && range.to > to) ||
+            (!target.empty() && range.target_id != target)) continue;
         auto& row = rows.at(range.group);
         row.stacks = (std::max)(row.stacks, range.stacks);
         row.open_boundary |= range.open_boundary;
+        row.start_unknown |= range.start_unknown;
+        row.end_unknown |= range.end_unknown;
         auto& next = cursor[range.group];
         const double begin = (std::max)(next, range.from), end = (std::min)(range.to, to);
-        if (begin >= end) continue;
+        // Only the recording cutoff includes its final hit. Explicit removals,
+        // gaps and filter boundaries remain exclusive, even at the same time.
+        const bool include_end = range.active_at_end && range.to == end && !final_counted[range.group];
+        if (begin > end || (begin == end && !include_end)) continue;
+        if (include_end) final_counted[range.group] = true;
         next = end;
         row.seconds += end - begin;
         row.percent = 100 * (row.seconds / (to - from));
         const auto first = std::lower_bound(e.timeline.begin(), e.timeline.end(), begin,
             [](const Timeline& event, double time) { return event.seconds && *event.seconds < time; });
-        for (auto it = first; it != e.timeline.end() && it->seconds && *it->seconds < end; ++it) {
+        for (auto it = first; it != e.timeline.end() && it->seconds &&
+             (*it->seconds < end || (include_end && *it->seconds == end)); ++it) {
             if (it->kind != "hit" || !it->amount || (!target.empty() && it->target_id != target)) continue;
             if (it->source_id == range.target_id) row.dealt += *it->amount;
             if (it->target_id == range.target_id) row.taken += *it->amount;
         }
     }
-    if (!target.empty() || from > 0 || to < e.duration) std::erase_if(rows, [](const Buff& row) { return !row.seconds; });
+    if (!target.empty() || from > 0 || to < e.duration)
+        std::erase_if(rows, [](const Buff& row) { return !row.seconds && !row.dealt && !row.taken; });
     return rows;
 }
 
@@ -1224,6 +1308,8 @@ HistoryLabel DescribeHistory(const std::filesystem::path& path) {
         result.map = Text(meta, "map_id");
         const auto& summary = Field(meta, "summary");
         result.partial = Field(meta, "partial") == true || Field(summary, "incomplete") == true;
+        result.local_observation = Text(meta, "damage_policy") == "local_observation";
+        result.interrupted = Interrupted(meta, result.local_observation);
         const auto append = [&](const std::string& name) {
             if (name.empty()) return;
             if (!result.players.empty()) result.players += ", ";
@@ -1302,12 +1388,26 @@ Json LoadNames(const std::filesystem::path& assets, std::string_view locale) {
         }
     }
     auto& kinds = names["local_actor_kind"] = Json::object();
-    for (const auto kind : {"hero", "pet"}) {
-        for (const auto& item : Field(names, kind)) {
-            const auto name = Text(item);
-            if (name.empty()) continue;
-            if (kinds.contains(name)) kinds[name] = nullptr;
-            else kinds[name] = kind;
+    const auto index_kinds = [&](const Json& catalog) {
+        for (const auto kind : {"hero", "pet"}) {
+            for (const auto& item : Field(catalog, kind)) {
+                const auto name = Text(item);
+                if (name.empty()) continue;
+                if (kinds.contains(name) && kinds.at(name) != kind) kinds[name] = nullptr;
+                else kinds[name] = kind;
+            }
+        }
+    };
+    index_kinds(names);
+    // Early local archives saved display names without type or configuration
+    // IDs. Reading one in another UI language must not change damage ownership.
+    std::ifstream alternate(assets / (locale == "ja-JP" ? "zh-CN.json" : "ja-JP.json"), std::ios::binary);
+    if (alternate) {
+        const auto other = Json::parse(alternate, nullptr, false);
+        if (other.is_object() && names.contains("revision") && Field(other, "revision") == Field(names, "revision")) {
+            index_kinds(other);
+            for (const auto& [name, skills] : Field(other, "shared_name_skills").items())
+                if (!Field(names, "shared_name_skills").contains(name)) names["shared_name_skills"][name] = skills;
         }
     }
     return names;
@@ -1449,8 +1549,33 @@ Error SaveRecording(const Recording& recording, const std::filesystem::path& fol
             }
             return key;
         };
+        auto observed = recording.observations.begin();
+        const auto writeObservation = [&](const Observation& value) {
+            const auto& actor = value.actor;
+            const auto key = unit(actor.player, actor.name, actor.kind);
+            Json row{{"time_ns", std::to_string(value.time)}};
+            if (value.type == Observation::Action || value.type == Observation::Stop) {
+                row["kind"] = value.type == Observation::Action ? "action" : "action_stop";
+                row["source"] = key;
+                row["skill"] = std::to_string(value.skill);
+                row["execution"] = std::to_string(value.instance);
+            } else {
+                row["kind"] = value.type == Observation::Baseline ? "buff_baseline" : "buff";
+                row["target"] = key;
+                const auto& from = value.effect.from;
+                if (!from.name.empty()) row["source"] = unit(from.player, from.name, from.kind);
+                row["op"] = value.type == Observation::Remove ? 2 : value.type == Observation::Change ? 3 : 1;
+                row["buff_id"] = std::to_string(value.effect.id);
+                row["instance"] = std::to_string(value.instance);
+                row["stacks"] = value.effect.stacks;
+                if (!value.effect.name.empty()) row["buff_name"] = value.effect.name;
+            }
+            archive.events += row.dump() + '\n';
+        };
         std::uint64_t total{};
         for (const auto& hit : recording.hits) {
+            while (observed != recording.observations.end() && observed->time <= hit.time)
+                writeObservation(*observed++);
             const auto damage = static_cast<std::uint64_t>(std::round(hit.amount));
             const auto source = unit(hit.player, hit.actor, hit.kind);
             if (!hit.playerName.empty()) names[hit.player] = hit.playerName;
@@ -1468,6 +1593,8 @@ Error SaveRecording(const Recording& recording, const std::filesystem::path& fol
             {"actors", std::move(actors)}, {"damage_policy", "local_observation"},
             {"summary", {{"incomplete", true}, {"total_damage", total}}}};
         if (recording.map > 0) archive.manifest["map_id"] = std::to_string(recording.map);
+        if (!recording.observations.empty()) archive.manifest["buff_ids_decoded"] = true;
+        for (const auto& [player, name] : recording.names) names.insert_or_assign(player, name);
         for (const auto& [player, name] : names)
             archive.manifest["summary"]["actors"].push_back({{"source_id", std::to_string(player)}, {"name", name}});
         auto path = folder / (start + "-" + id + ".azurfight");

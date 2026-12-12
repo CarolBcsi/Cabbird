@@ -13,6 +13,7 @@
 
 #include "release_assist.hpp"
 #include "release_scan.hpp"
+#include "owned_details.hpp"
 
 #include <Windows.h>
 
@@ -161,7 +162,13 @@ struct Context final {
     std::atomic_bool running{false};
     std::atomic_bool requested{false};
     std::mutex exportMutex;
-    std::vector<std::tuple<std::string, std::string, std::string, bool>> pendingExports;
+    std::vector<std::tuple<std::string, std::string, nlohmann::json, bool>> pendingExports;
+    ::homeinventory::owned::Names factorNames;
+    std::shared_ptr<const ::homeinventory::owned::Summary> warehouse;
+    // Render-only, scoped to the current report.
+    std::size_t inspected{};
+    std::uint32_t viewedExport{};
+    bool viewing{};
     bool exportWriteScheduled{}; // protected by exportMutex
 
     // The release assistant.
@@ -281,9 +288,21 @@ void CABBIRD_CALL WriteExports(void* raw, CabbirdGenerationHandleV1) noexcept {
                 if (c.pendingExports.empty()) { c.exportWriteScheduled = false; return; }
                 pending.swap(c.pendingExports);
             }
-            for (const auto& [uid, name, data, final] : pending) {
+            for (auto& [uid, name, data, final] : pending) {
+                std::shared_ptr<const ::homeinventory::owned::Summary> current;
+                if (final) {
+                    std::shared_ptr<const ::homeinventory::owned::Summary> previous;
+                    { std::scoped_lock lock(c.stateMutex); previous = c.warehouse; }
+                    try {
+                        current = std::make_shared<::homeinventory::owned::Summary>(
+                            ::homeinventory::owned::Summarize(data, c.factorNames, previous.get()));
+                    } catch (const std::exception&) {
+                        c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
+                                    StringView("HomeInventory: owned pet preview unavailable, preserving export"));
+                    }
+                }
                 bool written{};
-                try { written = WriteExport(c, uid, name.c_str(), data); } catch (...) {}
+                try { written = WriteExport(c, uid, name.c_str(), data.dump(2) + "\n"); } catch (...) {}
                 if (!written) {
                     c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
                         StringView("HomeInventory: export file write failed"));
@@ -292,6 +311,7 @@ void CABBIRD_CALL WriteExports(void* raw, CabbirdGenerationHandleV1) noexcept {
                 if (!written) { c.report.writeFailed = true; c.report.stage = "failed"; }
                 if (final) {
                     if (!c.report.writeFailed && c.report.stage != "failed") {
+                        c.warehouse.swap(current);
                         c.report.stage = "done";
                         ++c.report.exports;
                     }
@@ -305,7 +325,7 @@ void CABBIRD_CALL WriteExports(void* raw, CabbirdGenerationHandleV1) noexcept {
     }
 }
 
-bool QueueExport(Context& c, const std::string& uid, const char* name, std::string data, bool final = false) {
+bool QueueExport(Context& c, const std::string& uid, const char* name, nlohmann::json data, bool final = false) {
     std::scoped_lock lock(c.exportMutex);
     c.pendingExports.emplace_back(uid, name, std::move(data), final);
     if (!c.exportWriteScheduled) {
@@ -803,20 +823,26 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
     if (!status.empty()) ui->text(ui->user, StringView(status));
 
     ::homeinventory::release::Config rules;
-    std::vector<ProtectSpeciesOption> speciesOptions;
-    std::vector<ProtectTalentOption> talentOptions;
-    { std::scoped_lock lock(c.stateMutex);
-      rules = c.releaseConfig;
-      speciesOptions = c.releaseSpeciesOptions;
-      talentOptions = c.releaseTalentOptions; }
-    const auto beforeRules = rules.to_json();
+    bool hasSpeciesOptions, hasTalentOptions;
+    {
+        std::scoped_lock lock(c.stateMutex);
+        rules = c.releaseConfig;
+        hasSpeciesOptions = !c.releaseSpeciesOptions.empty();
+        hasTalentOptions = !c.releaseTalentOptions.empty();
+    }
+    bool rulesChanged = false;
+    const auto setRule = [&](auto& field, auto value) {
+        if (field == value) return;
+        field = value;
+        rulesChanged = true;
+    };
     // The rules the player may change.
     if (ui->input_uint32 && ui->checkbox) {
         auto grade = static_cast<std::uint32_t>(rules.minGradeRank);
         if (ui->input_uint32(ui->user, StringView(c.text.Text("release.min_grade",
                                 "The grade that is kept")), &grade, 1, 1)) {
             if (grade >= 1 && grade <= 9) {
-                rules.minGradeRank = static_cast<int>(grade);
+                setRule(rules.minGradeRank, static_cast<int>(grade));
             }
         }
         auto labor = static_cast<std::uint32_t>(rules.laborTopN);
@@ -824,7 +850,7 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
                                 "The best of the warehouse that are kept for their work")),
             &labor, 1, 1)) {
             if (labor >= 1 && labor <= 50) {
-                rules.laborTopN = static_cast<int>(labor);
+                setRule(rules.laborTopN, static_cast<int>(labor));
             }
         }
         auto talent = static_cast<std::uint32_t>(rules.matchedTalentLaborTopN);
@@ -832,114 +858,128 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
                                 "The best of the warehouse that are kept for their talent")),
             &talent, 1, 5)) {
             if (talent >= 1 && talent <= 50) {
-                rules.matchedTalentLaborTopN = static_cast<int>(talent);
+                setRule(rules.matchedTalentLaborTopN, static_cast<int>(talent));
             }
         }
         auto speed = static_cast<std::uint32_t>(rules.minMountSpeedCoeff);
         if (ui->input_uint32(ui->user, StringView(c.text.Text("release.mount_speed",
                                 "The smallest speed of a mount that is kept")), &speed, 1, 100)) {
             if (speed >= 100 && speed <= 20000) {
-                rules.minMountSpeedCoeff = static_cast<int>(speed);
+                setRule(rules.minMountSpeedCoeff, static_cast<int>(speed));
             }
         }
         auto starters = rules.protectStarters ? 1 : 0;
         if (ui->checkbox(ui->user, StringView(c.text.Text("release.protect_starters",
                             "Keep the first pets of the game and their lines")), &starters)) {
-            rules.protectStarters = starters != 0;
+            setRule(rules.protectStarters, starters != 0);
         }
         auto ss = rules.protectSSDim ? 1 : 0;
         if (ui->checkbox(ui->user, StringView(c.text.Text("release.protect_ss_dim",
                             "Keep SS or SSS aptitude")), &ss)) {
-            rules.protectSSDim = ss != 0;
+            setRule(rules.protectSSDim, ss != 0);
         }
         auto doubleS = rules.protectDoubleS ? 1 : 0;
         if (ui->checkbox(ui->user, StringView(c.text.Text("release.protect_double_s",
                             "Keep two S or higher aptitudes")), &doubleS)) {
-            rules.protectDoubleS = doubleS != 0;
+            setRule(rules.protectDoubleS, doubleS != 0);
         }
         auto aptitude = rules.protectAptitudeThreshold ? 1 : 0;
         if (ui->checkbox(ui->user, StringView(c.text.Text("release.protect_aptitude_threshold",
                             "Protect pets with an aptitude at or above the selected rank")), &aptitude)) {
-            rules.protectAptitudeThreshold = aptitude != 0;
+            setRule(rules.protectAptitudeThreshold, aptitude != 0);
         }
         if (rules.protectAptitudeThreshold) {
             auto rank = static_cast<std::uint32_t>(rules.minAptitudeRank);
             if (ui->input_uint32(ui->user, StringView(c.text.Text("release.min_aptitude_rank",
                                     "Minimum aptitude rank (1 F, 7 S, 8 SS, 9 SSS)")), &rank, 1, 1) &&
-                rank >= 1 && rank <= 9) rules.minAptitudeRank = static_cast<int>(rank);
+                rank >= 1 && rank <= 9) setRule(rules.minAptitudeRank, static_cast<int>(rank));
         }
         auto matched = rules.protectMatchedLv3Talent ? 1 : 0;
         if (ui->checkbox(ui->user, StringView(c.text.Text("release.protect_matched_talent",
                             "Keep matching level 3 work talents")), &matched)) {
-            rules.protectMatchedLv3Talent = matched != 0;
+            setRule(rules.protectMatchedLv3Talent, matched != 0);
         }
         auto selectedTalents = rules.protectSelectedTalents ? 1 : 0;
         if (ui->checkbox(ui->user, StringView(c.text.Text("release.protect_selected_talents",
                             "Protect selected talents")), &selectedTalents)) {
-            rules.protectSelectedTalents = selectedTalents != 0;
+            setRule(rules.protectSelectedTalents, selectedTalents != 0);
         }
         if (rules.protectSelectedTalents) {
             auto level = static_cast<std::uint32_t>(rules.minSelectedTalentLevel);
             if (ui->input_uint32(ui->user, StringView(c.text.Text("release.min_selected_talent_level",
                                     "Minimum talent level to protect")), &level, 1, 1) &&
-                level >= 1 && level <= 3) rules.minSelectedTalentLevel = static_cast<int>(level);
+                level >= 1 && level <= 3) setRule(rules.minSelectedTalentLevel, static_cast<int>(level));
         }
         auto one = rules.keepOnePerSpecies ? 1 : 0;
         if (ui->checkbox(ui->user, StringView(c.text.Text("release.keep_one",
                             "Keep one pet of every species")), &one)) {
-            rules.keepOnePerSpecies = one != 0;
+            setRule(rules.keepOnePerSpecies, one != 0);
         }
         auto fastest = rules.protectFastestPerMount ? 1 : 0;
         if (ui->checkbox(ui->user, StringView(c.text.Text("release.keep_fastest",
                             "Keep the fastest mount of every species")), &fastest)) {
-            rules.protectFastestPerMount = fastest != 0;
+            setRule(rules.protectFastestPerMount, fastest != 0);
         }
     }
 
-    if (ui->checkbox && !speciesOptions.empty()) {
+    const auto drawList = [&](const char* id, float height, auto&& body) {
+        if (!ui->begin_child || !ui->end_child) {
+            body();
+            return;
+        }
+        const bool visible = ui->begin_child(ui->user, StringView(id), 0.0f, height, 0) != 0;
+        struct EndChild { const CabbirdUiServiceV1* ui; ~EndChild() { ui->end_child(ui->user); } } end{ui};
+        if (visible) body();
+    };
+    if (ui->checkbox && hasSpeciesOptions) {
         ui->text(ui->user, StringView(c.text.Text("release.protected_species_title", "Kibo types to protect")));
-        const bool child = ui->begin_child && ui->end_child;
-        if (child) ui->begin_child(ui->user, StringView("home-inventory-protected-species"), 0.0f, 100.0f, 0);
-        for (const auto& option : speciesOptions) {
-            int selected = std::find(rules.whitelistSpeciesIds.begin(), rules.whitelistSpeciesIds.end(), option.id) !=
-                rules.whitelistSpeciesIds.end();
-            const auto name = option.name.empty() ? std::to_string(option.id) : option.name;
-            const auto label = c.text.Format("release.protected_species_option", "{0} #{1} ({2})",
-                std::array<std::string_view, 3>{name, std::to_string(option.id), std::to_string(option.count)}) +
-                "##protect-species-" + std::to_string(option.id);
-            if (ui->checkbox(ui->user, StringView(label), &selected)) {
-                if (selected) rules.whitelistSpeciesIds.push_back(option.id);
-                else std::erase(rules.whitelistSpeciesIds, option.id);
+        drawList("home-inventory-protected-species", 100.0f, [&] {
+            std::vector<ProtectSpeciesOption> speciesOptions;
+            { std::scoped_lock lock(c.stateMutex); speciesOptions = c.releaseSpeciesOptions; }
+            for (const auto& option : speciesOptions) {
+                int selected = std::find(rules.whitelistSpeciesIds.begin(), rules.whitelistSpeciesIds.end(), option.id) !=
+                    rules.whitelistSpeciesIds.end();
+                const auto name = option.name.empty() ? std::to_string(option.id) : option.name;
+                const auto label = c.text.Format("release.protected_species_option", "{0} #{1} ({2})",
+                    std::array<std::string_view, 3>{name, std::to_string(option.id), std::to_string(option.count)}) +
+                    "##protect-species-" + std::to_string(option.id);
+                if (ui->checkbox(ui->user, StringView(label), &selected)) {
+                    if (selected) rules.whitelistSpeciesIds.push_back(option.id);
+                    else std::erase(rules.whitelistSpeciesIds, option.id);
+                    rulesChanged = true;
+                }
             }
-        }
-        if (child) ui->end_child(ui->user);
+        });
     }
 
-    if (ui->checkbox && rules.protectSelectedTalents && !talentOptions.empty()) {
+    if (ui->checkbox && rules.protectSelectedTalents && hasTalentOptions) {
         ui->text(ui->user, StringView(c.text.Text("release.protected_talents_title", "Talents to protect")));
-        const bool child = ui->begin_child && ui->end_child;
-        if (child) ui->begin_child(ui->user, StringView("home-inventory-protected-talents"), 0.0f, 100.0f, 0);
-        for (const auto& option : talentOptions) {
-            const auto matchesGroup = [&](int id) {
-                return ::homeinventory::release::TalentGroup(id) == ::homeinventory::release::TalentGroup(option.id);
-            };
-            int selected = std::ranges::any_of(rules.protectedTalentIds, matchesGroup);
-            const auto name = option.name.empty() ? std::to_string(option.id) : option.name;
-            const auto label = c.text.Format("release.protected_talent_option", "{0} Lv.{1} #{2}",
-                std::array<std::string_view, 3>{name, std::to_string(option.level), std::to_string(option.id)}) +
-                "##protect-talent-" + std::to_string(option.id);
-            if (ui->checkbox(ui->user, StringView(label), &selected)) {
-                if (selected) rules.protectedTalentIds.push_back(option.id);
-                else std::erase_if(rules.protectedTalentIds, matchesGroup);
+        drawList("home-inventory-protected-talents", 100.0f, [&] {
+            std::vector<ProtectTalentOption> talentOptions;
+            { std::scoped_lock lock(c.stateMutex); talentOptions = c.releaseTalentOptions; }
+            for (const auto& option : talentOptions) {
+                const auto matchesGroup = [&](int id) {
+                    return ::homeinventory::release::TalentGroup(id) == ::homeinventory::release::TalentGroup(option.id);
+                };
+                int selected = std::ranges::any_of(rules.protectedTalentIds, matchesGroup);
+                const auto name = option.name.empty() ? std::to_string(option.id) : option.name;
+                const auto label = c.text.Format("release.protected_talent_option", "{0} Lv.{1} #{2}",
+                    std::array<std::string_view, 3>{name, std::to_string(option.level), std::to_string(option.id)}) +
+                    "##protect-talent-" + std::to_string(option.id);
+                if (ui->checkbox(ui->user, StringView(label), &selected)) {
+                    if (selected) rules.protectedTalentIds.push_back(option.id);
+                    else std::erase_if(rules.protectedTalentIds, matchesGroup);
+                    rulesChanged = true;
+                }
             }
-        }
-        if (child) ui->end_child(ui->user);
+        });
     }
 
-    if (const auto document = rules.to_json(); document != beforeRules) {
+    if (rulesChanged) {
+        auto document = rules.to_json();
         std::scoped_lock lock(c.stateMutex);
         c.releaseConfig = std::move(rules);
-        c.settings.release = document;
+        c.settings.release = std::move(document);
         c.saves.Queue(c.settings.to_json());
         c.releaseArmed = false;
         c.releaseRejudgeRequested.store(true);
@@ -1117,28 +1157,19 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
         }
     }
 
-    // The list of the pets.
-    std::vector<ReleaseRow> rows;
-    std::vector<int> chosen;
+    if (!ui->begin_table || !ui->table_next_row || !ui->table_next_column || !ui->end_table) return;
     {
         std::scoped_lock lock(c.stateMutex);
-        rows = c.releaseRows;
-        chosen = c.releaseChosen;
+        if (c.releaseRows.empty()) return;
     }
-    if (rows.empty()) return;
-
-    // How many of the pets are chosen, for the button that gives them away.
-    std::size_t marked = 0;
-    for (const auto& row : rows)
-        if (row.index < chosen.size() && chosen[row.index]) ++marked;
-
-    // The list is in a child of its own, for it is long and it must be able
-    // to be read without moving the rest of the window.  The height is a
-    // number of its own, for a child that fills the rest of a window that is
-    // already full is a child of nothing.
-    const auto child = ui->begin_child && ui->end_child;
-    if (child) ui->begin_child(ui->user, StringView("home-inventory-release-list"), 0.0f, 240.0f, 0);
-    if (ui->begin_table && ui->table_next_row && ui->table_next_column && ui->end_table) {
+    drawList("home-inventory-release-list", 240.0f, [&] {
+        std::vector<ReleaseRow> rows;
+        std::vector<int> chosen;
+        {
+            std::scoped_lock lock(c.stateMutex);
+            rows = c.releaseRows;
+            chosen = c.releaseChosen;
+        }
         if (ui->begin_table(ui->user, StringView("home-inventory-release-grid"), 4,
                 CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) {
             for (const auto& row : rows) {
@@ -1165,8 +1196,7 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
             }
             ui->end_table(ui->user);
         }
-    }
-    if (child) ui->end_child(ui->user);
+    });
 }
 
 // Each pet batch copies at most sixty pets into the native export document
@@ -1183,13 +1213,13 @@ CabbirdStatusV1 ExportStep(void* user, const CabbirdIl2CppApiV2* api) noexcept {
             c.report.stage = "exporting"; c.report.step = stepName;
         }
         if (c.step == 0) {
-            const auto document = cabbird::plugins::inventory::Inventory(runtime, data);
+            auto document = cabbird::plugins::inventory::Inventory(runtime, data);
             const auto uid = FieldOf(document, "player_uid");
             {
                 std::scoped_lock lock(c.stateMutex);
                 c.report.uid = uid; c.report.goods = FieldOf(document, "item_count");
             }
-            if (!QueueExport(c, uid, "inventory.json", document.dump(2) + "\n")) {
+            if (!QueueExport(c, uid, "inventory.json", std::move(document))) {
                 std::scoped_lock lock(c.stateMutex); c.report.stage = "failed"; c.step = 4;
             } else c.step = 1;
             return Success();
@@ -1199,7 +1229,7 @@ CabbirdStatusV1 ExportStep(void* user, const CabbirdIl2CppApiV2* api) noexcept {
             if (c.exportData.Batch(runtime, data)) c.step = 3;
             return Success();
         }
-        const auto document = c.exportData.Finish(runtime, data);
+        auto document = c.exportData.Finish(runtime, data);
         const auto uid = FieldOf(document, "player_uid");
         {
             std::scoped_lock lock(c.stateMutex);
@@ -1207,7 +1237,7 @@ CabbirdStatusV1 ExportStep(void* user, const CabbirdIl2CppApiV2* api) noexcept {
             c.report.species = FieldOf(document, "unique_species");
             c.report.stage = c.report.writeFailed ? "failed" : "writing";
         }
-        if (!QueueExport(c, uid, "pets.json", document.dump(2) + "\n", true)) {
+        if (!QueueExport(c, uid, "pets.json", std::move(document), true)) {
             std::scoped_lock lock(c.stateMutex); c.report.stage = "failed";
         }
         c.exportData.Clear(); c.step = 4;
@@ -1271,6 +1301,18 @@ CabbirdStatusV1 Load(const CabbirdHostApiV1* host, void** output) noexcept {
             !c->windows->release_window || !c->windows->begin || !c->windows->end || !c->config ||
             !c->config->register_schema || !c->config->read || !c->config->write_atomic) {
             return {CABBIRD_STATUS_V1_UNAVAILABLE, 0, {nullptr, 0}};
+        }
+        if (c->core->plugin_directory) {
+            std::size_t size{};
+            auto status = c->core->plugin_directory(c->core->user, nullptr, &size);
+            if (size && (Succeeded(status) || status.code == CABBIRD_STATUS_V1_BUFFER_TOO_SMALL)) {
+                std::string path(size, '\0');
+                if (Succeeded(c->core->plugin_directory(c->core->user, path.data(), &size))) {
+                    const std::filesystem::path root(std::u8string_view(
+                        reinterpret_cast<const char8_t*>(path.c_str())));
+                    c->factorNames = ::homeinventory::owned::LoadNames(root / "assets" / "pet_dna.json");
+                }
+            }
         }
         c->saves.Bind(host, c->config, kConfig, 1);
         // The schema of the settings of the plugin.
@@ -1481,18 +1523,63 @@ void UpdateRelease(void* raw) noexcept {
     } catch (...) {}
 }
 
+void DrawOwned(Context& c, const CabbirdUiServiceV1* ui, const ::homeinventory::owned::Summary& report,
+               std::uint32_t serial) {
+    if (report.rows.empty() || !ui->text_wrapped) return;
+    if (c.viewedExport != serial) {
+        c.viewedExport = serial;
+        if (report.added) c.inspected = 0;
+        c.inspected = std::min(c.inspected, report.rows.size() - 1);
+    }
+    const auto control = c.viewing ? c.text.Text("owned.close", "Close owned stats") :
+        c.text.Text("owned.open", "View owned stats");
+    if (ui->button(ui->user, StringView(control), 0, 0)) c.viewing = !c.viewing;
+    const auto inlineNext = [&] { if (ui->same_line) ui->same_line(ui->user, 0, 6); };
+    if (report.added) {
+        inlineNext();
+        const auto count = std::to_string(report.added);
+        const auto jump = c.text.Format("owned.added", "{0} added", std::array<std::string_view, 1>{count});
+        if (ui->button(ui->user, StringView(jump), 0, 0)) { c.viewing = true; c.inspected = 0; }
+    }
+    if (!c.viewing) return;
+    const auto total = report.rows.size();
+    if (ui->button(ui->user, StringView(c.text.Text("owned.prev", "Previous pet")), 0, 0))
+        c.inspected = c.inspected ? c.inspected - 1 : total - 1;
+    inlineNext();
+    if (ui->button(ui->user, StringView(c.text.Text("owned.next", "Next pet")), 0, 0))
+        c.inspected = (c.inspected + 1) % total;
+    inlineNext();
+    ui->text(ui->user, StringView(std::to_string(c.inspected + 1) + " / " + std::to_string(total)));
+    const auto& row = report.rows[c.inspected];
+    const auto line = [&](const std::string& text) { ui->text_wrapped(ui->user, StringView(text)); };
+    line(c.text.Format("owned.pet", "{0} Lv.{1}    Box {2} / Slot {3}",
+        std::array<std::string_view, 4>{row.name, std::to_string(row.level),
+                                       std::to_string(row.box), std::to_string(row.slot)}));
+    line(row.ranks);
+    if (!row.factors.empty())
+        line(c.text.Format("owned.factors", "Factors  {0}", std::array<std::string_view, 1>{row.factors}));
+    for (const auto& [name, level] : row.jobs) {
+        if (level > 0)
+            line(c.text.Format("owned.talent", "Work talent  {0} Lv.{1}",
+                               std::array<std::string_view, 2>{name, std::to_string(level)}));
+        else line(name);
+    }
+}
+
 void Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
         if (!ui || ui->struct_size < sizeof(*ui) || !ui->button || !ui->text || !c.window.id) return;
         const WindowFrame window(c.windows, c.window);
         if (!window) return;
+        std::shared_ptr<const ::homeinventory::owned::Summary> warehouse;
         Report report;
         Settings settings;
         std::string releaseStage;
         {
             std::scoped_lock lock(c.stateMutex);
             report = c.report;
+            warehouse = c.warehouse;
             settings = c.settings;
             releaseStage = c.releaseStage;
         }
@@ -1501,6 +1588,7 @@ void Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         }
         if (const auto summary = report.summary(c.text); !summary.empty())
             ui->text(ui->user, StringView(summary));
+        if (warehouse && report.uid == warehouse->owner) DrawOwned(c, ui, *warehouse, report.exports);
         if (ui->checkbox) {
             auto autoRefresh = settings.autoRefresh ? 1 : 0;
             if (ui->checkbox(ui->user, StringView(c.text.Text("settings.auto_refresh",
