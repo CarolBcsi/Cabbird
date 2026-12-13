@@ -93,6 +93,13 @@ class Panel final {
     static constexpr std::size_t kMaximumEntries = 256;
     // Element stone furnace conversions are not treated as material supply for other products.
     static constexpr int kElementRegion = 2;
+    // The furnace turns element condensate and ores into other ores, so those item ids/types are
+    // raw materials for every other product even when the building was not classified into region 2.
+    static bool FurnaceProduct(const Product& product) {
+        const int group = product.item / 1000;
+        return product.region == kElementRegion || product.type == 302 || product.type == 303 ||
+               group == 302 || group == 303;
+    }
     static constexpr std::int64_t kMaximumId = 99999999, kMaximumUnits = 100000;
     static constexpr int kQualities = 5;
     struct Range2 { float low, high; };
@@ -546,11 +553,11 @@ private:
             }
         }
         const auto products = produce::Index(local_.produce);
-        const auto productsWithoutElement = produce::Index(local_.produce,
-            [](const Product& product) { return product.region != kElementRegion; });
+        const auto productsWithoutFurnace = produce::Index(local_.produce,
+            [](const Product& product) { return !FurnaceProduct(product); });
         for (const auto& product : local_.produce) {
             if (local_.producePossible.size() >= kMaximumEntries) break;
-            const auto& recipes = product.region == kElementRegion ? products : productsWithoutElement;
+            const auto& recipes = FurnaceProduct(product) ? products : productsWithoutFurnace;
             local_.producePossible[product.item] =
                 produce::MaxCraft(recipes, product, stock, static_cast<int>(kMaximumUnits));
         }
@@ -562,7 +569,7 @@ private:
         int units = 1;
         for (const auto& job : targets.produce)
             if (job.recipe == product->recipe) units = std::max(1, job.units);
-        const auto& detailRecipes = product->region == kElementRegion ? products : productsWithoutElement;
+        const auto& detailRecipes = FurnaceProduct(*product) ? products : productsWithoutFurnace;
         produce::Breakdown(detailRecipes, names, product->item, units, 0, stock, local_.produceSteps, 96);
     }
 
@@ -676,7 +683,7 @@ private:
             if (units <= 0) continue;
             const auto product = std::find_if(local_.produce.begin(), local_.produce.end(),
                 [&](const Product& entry) { return entry.recipe == recipe; });
-            if (product != local_.produce.end() && product->region == kElementRegion) {
+            if (product != local_.produce.end() && FurnaceProduct(*product)) {
                 elementTarget = true;
                 break;
             }
@@ -684,7 +691,7 @@ private:
         std::set<int> excluded;
         if (!elementTarget)
             for (const auto& product : local_.produce)
-                if (product.region == kElementRegion) excluded.insert(product.item);
+                if (FurnaceProduct(product)) excluded.insert(product.item);
         produce::Planner planner(products, std::move(planned), std::move(excluded));
         for (const auto& [recipe, units] : local_.produceLeft) {
             if (units <= 0) continue;
