@@ -19,6 +19,18 @@ struct Pet {
     std::string icon;
 };
 
+// Failed lookups are shared by the members of one group, but can become
+// available once the game finishes loading a table or a portrait.
+struct Catalog {
+    std::unordered_map<std::int32_t, std::int32_t> species;
+    std::unordered_map<std::int32_t, Pet> pets;
+
+    void EndScan() {
+        std::erase_if(species, [](const auto& item) { return item.second < 0; });
+        std::erase_if(pets, [](const auto& item) { return item.second.icon.empty(); });
+    }
+};
+
 struct Progress {
     std::int32_t have{}, limit{};
     bool Incomplete() const { return limit == 5 && have >= 0 && have < limit; }
@@ -28,6 +40,7 @@ class CaptureBook final {
 public:
     static constexpr auto pluginId = "cabbird.capture-book";
     static constexpr auto title = "Capture Book";
+    static constexpr auto version = "1.0.3";
     static constexpr std::array kinds{"FixedEnemies", "RandomEnemies", "AffixBoss", "ChestEnemies"};
     static constexpr auto interval = std::chrono::milliseconds(1200);
     static constexpr float defaultRange = 1500, maxRange = 6000;
@@ -56,8 +69,8 @@ public:
         return Format(text, "mark.live", "{0} {1}/{2} · {3}m", {mark.name, have, limit, metres});
     }
 
-    void OnSceneChange() { progress_.clear(); current_ = last_ = {}; }
-    void OnScanComplete() { progress_.clear(); last_ = std::exchange(current_, {}); }
+    void OnSceneChange() { progress_.clear(); catalog_.EndScan(); current_ = last_ = {}; }
+    void OnScanComplete() { progress_.clear(); catalog_.EndScan(); last_ = std::exchange(current_, {}); }
     std::string Statistics() const {
         return " resolved=" + std::to_string(last_.resolved) + " live_groups=" + std::to_string(last_.live);
     }
@@ -149,12 +162,15 @@ private:
 
     void Append(Runtime& r, std::vector<Mark>& pending, std::int32_t enemyId, Point p, bool estimated) {
         if (enemyId <= 0 || !Valid(p) || (p.x == 0 && p.y == 0 && p.z == 0)) return;
-        auto enemy = species_.find(enemyId);
-        if (enemy == species_.end()) {
+        auto enemy = catalog_.species.find(enemyId);
+        if (enemy == catalog_.species.end()) {
             auto* row = TableRow(r, "Azur.Gameplay.Table.TDEnemyTable", kEnemyRow, enemyId);
-            const auto petId = row && Get<std::int32_t>(r, row, "get_id") == enemyId && Get<bool>(r, row, "CanCatchPet")
-                ? Get<std::int32_t>(r, row, "GetBasePetId") : 0;
-            enemy = species_.emplace(enemyId, petId).first;
+            std::int32_t petId = -1;
+            if (row && Get<std::int32_t>(r, row, "get_id") == enemyId) {
+                if (!Get<bool>(r, row, "CanCatchPet")) petId = 0;
+                else if (const auto id = Get<std::int32_t>(r, row, "GetBasePetId"); id > 0) petId = id;
+            }
+            enemy = catalog_.species.emplace(enemyId, petId).first;
         }
         auto petId = enemy->second;
         if (petId <= 0) return;
@@ -168,21 +184,20 @@ private:
                 r.Read<std::int32_t>(info, "Item2", kInt)}).first;
         }
         if (!have->second.Incomplete()) return;
-        auto pet = pets_.find(petId);
-        if (pet == pets_.end()) {
+        auto pet = catalog_.pets.find(petId);
+        if (pet == catalog_.pets.end()) {
             auto* row = TableRow(r, "Azur.Gameplay.Table.TDPetTable", kPetRow, petId);
             if (!row || Get<std::int32_t>(r, row, "get_id") != petId) return;
             auto name = Name(r, row);
             if (name.empty()) return;
-            pet = pets_.emplace(petId, Pet{std::move(name), IconPath(r, row, "get_petIcon", "UI/Icon/Pet/")}).first;
+            pet = catalog_.pets.emplace(petId, Pet{std::move(name), IconPath(r, row, "get_petIcon", "UI/Icon/Pet/")}).first;
         }
         pending.push_back({petId, p, pet->second.name, have->second.have, have->second.limit, 0, estimated, false,
             pet->second.icon});
     }
 
-    std::unordered_map<std::int32_t, std::int32_t> species_;
+    Catalog catalog_;
     std::unordered_map<std::int32_t, Progress> progress_;
-    std::unordered_map<std::int32_t, Pet> pets_;
 };
 } // namespace
 

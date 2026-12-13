@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "id": "cabbird.egg-hud",
   "name": "Wild Egg HUD",
-  "description": "Displays visible wild Kibo eggs in the loaded area, distance, and known quality.",
+  "description": "Shows active wild Kibo eggs on the current map, distance and known quality.",
   "author": "CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.0",
+  "version": "1.0.3",
   "entry": "plugin.dll",
   "api": {
     "major": 1,

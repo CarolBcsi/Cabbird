@@ -67,6 +67,7 @@ class EggHud final {
 public:
     static constexpr auto pluginId = "cabbird.egg-hud";
     static constexpr auto title = "Wild Egg HUD";
+    static constexpr auto version = "1.0.3";
     static constexpr std::array kinds{"KiboEgg"};
     static constexpr auto interval = std::chrono::milliseconds(900);
     static constexpr float defaultRange = 5000, maxRange = 50000;
@@ -79,22 +80,26 @@ public:
     static std::string DebugLabel(const cabbird::sdk::Localizer& text) { return text.Text("debug.label", "Log scan results"); }
     static std::string Summary(const cabbird::sdk::Localizer& text, const Display& display) {
         if (!display.records)
-            return display.partial ? text.Text("scan.unavailable", "Could not verify all nearby eggs")
-                                   : text.Text("scan.empty", "No visible eggs in the loaded area");
-        return Format(text, "scan.visible", "Visible eggs: {0} / In range: {1} / Marked: {2}",
-            {std::to_string(display.records), std::to_string(display.inRange), std::to_string(display.rows.size())});
+            return display.partial ? text.Text("scan.unavailable", "Could not verify all eggs on this map")
+                                   : text.Text("scan.empty", "No confirmed eggs on this map");
+        return Format(text, "scan.visible", "Active: {0} / Nearby: {1} / In range: {2} / Marked: {3}",
+            {std::to_string(display.records), std::to_string(display.visibleEggs),
+             std::to_string(display.inRange), std::to_string(display.rows.size())});
     }
     static std::uint32_t Color(const Mark& mark) {
         constexpr std::array<std::uint32_t, 7> color{0xffc2b5abu, 0xfff5f2f0u, 0xff94ed7au, 0xffffc46bu,
             0xffff94c7u, 0xff4dc4ffu, 0xff6b78ffu};
         return color[static_cast<std::size_t>(std::clamp(mark.quality, 0, 6))];
     }
-    static std::string Caption(const cabbird::sdk::Localizer& text, const Mark&, double distance) {
-        return Format(text, "mark.live", "{0}m", {Number(std::floor(distance + 0.5), 0)});
+    static std::string Caption(const cabbird::sdk::Localizer& text, const Mark& mark, double distance) {
+        const auto metres = Number(std::floor(distance + 0.5), 0);
+        return mark.estimated ? Format(text, "mark.map", "~{0}m", {metres})
+                              : Format(text, "mark.live", "{0}m", {metres});
     }
 
     void OnSceneChange() { nextUnits_ = {}; loaded_.clear(); current_ = last_ = {}; }
     void OnScanComplete() { last_ = std::exchange(current_, {}); }
+    std::size_t VisibleCount() const { return last_; }
     std::string Statistics() const {
         return " loaded_eggs=" + std::to_string(last_);
     }
@@ -111,14 +116,17 @@ public:
         // copies native integer IDs; engine objects never survive the callback.
         return CopyIds(r, Ref(r, scene.units, "get_Keys", "@ref"));
     }
-    bool ReadLoaded(Runtime& r, const Scene& scene, std::vector<Mark>& pending, std::int32_t id, std::int32_t kind) {
-        const auto egg = ReadVisibleEgg(r, scene, id, kind);
+    bool ReadLoaded(Runtime& r, const Scene& scene, std::vector<Mark>& pending, std::int32_t id,
+                    std::int32_t kind, bool mapListed) {
+        const auto egg = ReadWorldEgg(r, scene, id, kind, mapListed);
         if (!egg) return false;
-        loaded_.push_back(id);
-        ++current_;
+        if (egg->visible) {
+            loaded_.push_back(id);
+            ++current_;
+        }
         const auto& style = SpawnStyle(r, egg->spawner);
-        pending.push_back({id, egg->position, style.name, 0, 0, style.quality, false, style.special, style.icon});
-        return true;
+        pending.push_back({id, egg->position, style.name, 0, 0, style.quality, !egg->visible, style.special, style.icon});
+        return egg->visible;
     }
 
     bool Prepare(Runtime& r) {

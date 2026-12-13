@@ -3,6 +3,8 @@
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/sdk/services/ui_resources.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <map>
@@ -41,7 +43,11 @@ class HudIcons {
     static constexpr auto kInt = "System.Int32";
     static constexpr auto kCallback = "System.Action<UnityEngine.Rendering.AsyncGPUReadbackRequest>";
 
-    struct Entry { HudIcon icon; Time last_used; };
+    struct Entry {
+        HudIcon icon;
+        Time last_used{}, retry_after{};
+        std::size_t failures{};
+    };
     struct Pending {
         std::string path;
         Time deadline;
@@ -69,7 +75,7 @@ public:
         if (path.empty()) return {};
         if (const auto it = entries_.find(path); it != entries_.end()) {
             it->second.last_used = now;
-            return it->second.icon;
+            if (it->second.icon.handle.id || now < it->second.retry_after) return it->second.icon;
         }
         if (next_.empty() && (!pending_ || pending_->path != path)) next_ = path;
         return {};
@@ -226,12 +232,23 @@ private:
     void Finish(Runtime& r, const CabbirdTextureServiceV1& textures, HudIcon icon, Time now) {
         auto path = std::move(pending_->path);
         ReleaseAsset(r);
-        if (entries_.size() == 64) {
+        if (entries_.size() == 64 && !entries_.contains(path)) {
             const auto oldest = std::ranges::min_element(entries_, {}, [](const auto& entry) { return entry.second.last_used; });
             if (oldest->second.icon.handle.id) textures.release(textures.user, oldest->second.icon.handle);
             entries_.erase(oldest);
         }
-        entries_.emplace(std::move(path), Entry{icon, now});
+        auto& entry = entries_[std::move(path)];
+        if (icon.handle.id) {
+            entry = Entry{icon, now};
+            return;
+        }
+        // A missed GPU result is temporary. Repeated draws update the LRU
+        // timestamp but never postpone the next visible-only retry. Keep the
+        // existing single pending request and one queued path.
+        constexpr std::array delays{1, 4, 15, 30};
+        entry.last_used = now;
+        entry.retry_after = now + std::chrono::seconds(delays[entry.failures]);
+        if (entry.failures + 1 < delays.size()) ++entry.failures;
     }
 
     std::map<std::string, Entry, std::less<>> entries_;

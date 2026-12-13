@@ -5,7 +5,7 @@
   "description": "Displays nearby uncaptured Kibo species and their catalog progress.",
   "author": "CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.0",
+  "version": "1.0.3",
   "entry": "plugin.dll",
   "api": {
     "major": 1,

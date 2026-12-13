@@ -139,6 +139,17 @@ inline std::vector<std::int32_t> CopyIds(Runtime& r, Object* collection) {
     return result;
 }
 
+inline std::vector<std::int32_t> EggMapIds(Runtime& r, const Scene& scene, std::int32_t kind, bool reborn) {
+    auto ids = CopyIds(r, MapIds(r, scene, kind, reborn));
+    if (!reborn && ids.empty()) {
+        auto world = scene.id;
+        const auto* byWorld = r.TryMethod(r.Api().v1.il2cpp_object_get_class(scene.map),
+                                          "GetObjectsIdByType", kIds, {kInt, kObjectKind});
+        if (byWorld) ids = CopyIds(r, r.Invoke(byWorld, scene.map, {&world, &kind}));
+    }
+    return ids;
+}
+
 inline Object* Unit(Runtime& r, const Scene& scene, std::int32_t id) {
     if (scene.units) {
         if (!Get<bool>(r, scene.units, "ContainsKey", kBool, {kInt}, {&id})) return nullptr;
@@ -150,15 +161,18 @@ inline Object* Unit(Runtime& r, const Scene& scene, std::int32_t id) {
 // A possible spawn or a quest reward does not prove that an egg is on screen.
 // Only return value data from a currently visible world unit.
 struct VisibleEgg { Point position; std::int32_t spawner{}; };
-inline std::optional<VisibleEgg> ReadVisibleEgg(Runtime& r, const Scene& scene, std::int32_t id,
-                                               std::int32_t eggKind) {
-    auto* unit = Unit(r, scene, id);
-    if (!unit || r.Read<std::int32_t>(unit, "ObjectType", kObjectKind) != eggKind ||
-        Get<bool>(r, unit, "IsDispose") || !Get<bool>(r, unit, "get_LogicActive") ||
+inline std::optional<VisibleEgg> VisibleEggData(Runtime& r, Object* unit) {
+    if (Get<bool>(r, unit, "IsDispose") || !Get<bool>(r, unit, "get_LogicActive") ||
         !Get<bool>(r, unit, "get_ViewActive")) return std::nullopt;
     const auto position = Get<Point>(r, unit, "get_logicPosition", kVector);
     if (!Valid(position)) return std::nullopt;
     return VisibleEgg{position, Get<std::int32_t>(r, unit, "get_SpawnerId")};
+}
+inline std::optional<VisibleEgg> ReadVisibleEgg(Runtime& r, const Scene& scene, std::int32_t id,
+                                               std::int32_t eggKind) {
+    auto* unit = Unit(r, scene, id);
+    if (!unit || r.Read<std::int32_t>(unit, "ObjectType", kObjectKind) != eggKind) return std::nullopt;
+    return VisibleEggData(r, unit);
 }
 inline Object* ActiveServerRecord(Runtime& r, const Scene& scene, std::int32_t id) {
     auto* server = Ref(r, scene.map, "GetServerData", kObjectData, {kInt}, {&id});
@@ -168,6 +182,51 @@ inline Object* MapRow(Runtime& r, const Scene& scene, std::int32_t id) {
     auto world = scene.id;
     auto* row = Static(r, "Azur.Gameplay.Table.TDWorldmapTable", "GetData", kMapRow, {kInt, kInt}, {&id, &world});
     return row && Get<std::int32_t>(r, row, "get_id") == id ? row : nullptr;
+}
+
+// mapListed is membership in the current map's KiboEgg lists. Spawn tables,
+// event rewards and the untyped list of loaded units do not prove membership.
+struct WorldEgg { Point position; std::int32_t spawner{}; bool visible{}; };
+inline std::optional<WorldEgg> ReadWorldEgg(Runtime& r, const Scene& scene, std::int32_t id,
+                                            std::int32_t eggKind, bool mapListed) {
+    auto* unit = Unit(r, scene, id);
+    if (unit && r.Read<std::int32_t>(unit, "ObjectType", kObjectKind) != eggKind) return std::nullopt;
+    if (!mapListed && !unit) return std::nullopt;
+    auto* record = Ref(r, scene.map, "GetServerData", kObjectData, {kInt}, {&id});
+    if (record && (r.Read<bool>(record, "complete", kBool) || !r.Read<bool>(record, "active", kBool)))
+        return std::nullopt;
+    if (unit) {
+        if (const auto visible = VisibleEggData(r, unit)) {
+            if (!record && Get<bool>(r, scene.map, "IsObjectComplete", kBool, {kInt}, {&id})) return std::nullopt;
+            return WorldEgg{visible->position, visible->spawner, true};
+        }
+    }
+    if (!mapListed || !record) return std::nullopt;
+
+    WorldEgg egg{};
+    constexpr auto dynamicType = "Azur.Gameplay.Table.WorldMapObjCfgData";
+    if (auto* dynamic = Ref(r, scene.map, "GetDynamicData", dynamicType, {kInt}, {&id})) {
+        if (r.Read<std::int32_t>(dynamic, "worldMapId", kInt) != id) return std::nullopt;
+        const auto map = r.Read<std::int32_t>(dynamic, "mapId", kInt);
+        if (map > 0 && map != scene.id) return std::nullopt;
+        egg.spawner = r.Read<std::int32_t>(dynamic, "spawnerId", kInt);
+        egg.position = r.Read<Point>(dynamic, "pos", kVector);
+    } else if (auto* row = MapRow(r, scene, id)) {
+        egg.spawner = Get<std::int32_t>(r, row, "get_spawnerId");
+        egg.position = Get<Point>(r, row, "get_Position", kVector);
+    }
+    const auto placed = [](Point p) { return Valid(p) && (p.x != 0 || p.y != 0 || p.z != 0); };
+    if (r.Read<bool>(record, "hasBornPositionSet", kBool)) {
+        const auto born = r.Read<Point>(record, "bornPosition", kVector);
+        if (placed(born)) egg.position = born;
+    }
+    if (!placed(egg.position) && scene.manager) {
+        Point created{};
+        if (Get<bool>(r, scene.manager, "GetWorldMapCreatePos", kBool,
+                      {kInt, "UnityEngine.Vector3&"}, {&id, &created})) egg.position = created;
+    }
+    if (!placed(egg.position)) return std::nullopt;
+    return egg;
 }
 
 struct Mark {
@@ -245,13 +304,21 @@ public:
     bool Batched() const { return batched_; }
 };
 
-struct Projected { Point viewport; std::string caption; std::uint32_t ink{}; bool special{}, egg{}; HudIcon icon; };
+struct Projected {
+    Point viewport;
+    std::string caption;
+    std::uint32_t ink{};
+    bool special{}, egg{};
+    HudIcon icon;
+    std::int32_t labelId{};
+};
 using Overlay = std::vector<Projected>;
 struct Display {
     Overlay rows;
     std::size_t records{};
     std::size_t inRange{};
     bool partial{};
+    std::size_t visibleEggs{};
 };
 
 struct Scan {
@@ -288,7 +355,7 @@ bool Step(Runtime& r, Scene scene, Scan& scan, Scanner& scanner, Clock::time_poi
             if constexpr (hasLoaded) {
                 if (loaded) {
                     auto units = scanner.LoadedIds(r, scene, now);
-                    // Map IDs are lookup keys only. A marker requires a visible unit.
+                    // Keep the typed map IDs distinct from other loaded units.
                     scan.ids.assign(scan.seen.begin(), scan.seen.end());
                     for (auto id : units)
                         if (!scan.seen.contains(id)) scan.ids.push_back(id);
@@ -301,12 +368,7 @@ bool Step(Runtime& r, Scene scene, Scan& scan, Scanner& scanner, Clock::time_poi
                 if constexpr (hasLoaded) {
                     // A failure in the optional map list must not hide loaded eggs.
                     try {
-                        scan.ids = CopyIds(r, MapIds(r, scene, kind, reborn));
-                        if (!reborn && scan.ids.empty()) {
-                            auto world = scene.id;
-                            scan.ids = CopyIds(r, Ref(r, scene.map, "GetObjectsIdByType", kIds,
-                                {kInt, kObjectKind}, {&world, &kind}));
-                        }
+                        scan.ids = EggMapIds(r, scene, kind, reborn);
                     } catch (const std::runtime_error& error) { scan.mapError = error.what(); }
                     (reborn ? scan.rebornIds : scan.mapIds) = scan.ids.size();
                 } else scan.ids = CopyIds(r, MapIds(r, scene, kind, reborn));
@@ -319,7 +381,7 @@ bool Step(Runtime& r, Scene scene, Scan& scan, Scanner& scanner, Clock::time_poi
             if constexpr (hasLoaded) {
                 if (loaded) {
                     try {
-                        if (scanner.ReadLoaded(r, scene, scan.pending, id, kind)) ++scan.loadedMatches;
+                        if (scanner.ReadLoaded(r, scene, scan.pending, id, kind, scan.seen.contains(id))) ++scan.loadedMatches;
                     } catch (const std::runtime_error& error) { scan.mapError = error.what(); }
                     continue;
                 }
@@ -360,6 +422,7 @@ struct MarkerLayout {
     struct Size {
         std::string caption;
         float font{}, width{}, height{};
+        std::int32_t aboveId{};
     };
     struct Portrait {
         std::size_t index;
@@ -393,14 +456,21 @@ inline std::size_t DrawMarkers(const CabbirdUiServiceV1& ui, const CabbirdTextur
         const float my = std::max(1.0f, height / 2 - (row.egg ? 48 : 65) * scale);
         const float edge = std::max(std::abs(dx) / mx, std::abs(dy) / my);
         const bool arrow = behind || edge > 1;
+        // Fade the label's offset into the edge anchor spatially. A time-based
+        // interpolation would leave the label trailing a fast camera turn.
+        const float inside = arrow ? 0.f : std::min(1.f, (1.f - edge) * std::min(mx, my) / (48.f * scale));
         if (arrow) {
             if (edge > 0) { dx /= edge; dy /= edge; }
             else { dx = 0; dy = my; }
         } else {
-            dy = std::clamp(dy + (row.egg ? -22 : 24) * scale, -my, my);
+            dy += (row.egg ? -22.f : 24.f) * scale * inside;
         }
         const float font = std::round(15 * scale * (row.egg ? fontPercent / 100.f : 1.f));
         auto& size = layout.sizes[occupied.size()];
+        // Different eggs can share a distance label. A reused row must not
+        // inherit its predecessor's side when the order or font changes.
+        const bool wasAbove = row.labelId && size.aboveId == row.labelId && size.font == font;
+        size.aboveId = 0;
         if (size.font != font || size.caption != row.caption) {
             size.font = font;
             size.caption = row.caption;
@@ -411,10 +481,9 @@ inline std::size_t DrawMarkers(const CabbirdUiServiceV1& ui, const CabbirdTextur
         // Use whole pixels for both the occupied row and its rendered panel.
         // A fractional gap can round two adjacent panels onto the same pixel.
         const float panelHalf = std::ceil(std::max(icon, th) / 2 + 1);
-        const float panelPad = row.egg ? 0.f : 4.f;
-        const float gap = std::ceil(row.egg ? std::max(21.f * scale, th + 4.f * scale)
-                                            : std::max(24.f * scale, 2 * panelHalf));
-        const float padding = (arrow ? 39 : 25) * scale;
+        constexpr float panelPad = 4.f;
+        const float gap = std::ceil(std::max(2 * panelHalf, row.egg ? th + 4.f * scale : 24.f * scale));
+        const float padding = (39.f - 14.f * inside) * scale;
         const float rightLimit = std::max(2.f, width - tw - padding - panelPad - 2);
         const float anchor = std::clamp(width / 2 + dx - padding, 2.f, rightLimit);
         const float limit = height / 2 - (row.egg ? 48 : 58) * scale;
@@ -433,11 +502,16 @@ inline std::size_t DrawMarkers(const CabbirdUiServiceV1& ui, const CabbirdTextur
             if (below.y == bounds.y) { bounds = below; return true; }
             for (auto it = occupied.rbegin(); it != occupied.rend(); ++it)
                 if (Overlap(above, *it)) above.y = it->y - gap;
-            if (below.y <= bottom && (above.y < top || below.y - bounds.y <= bounds.y - above.y))
+            // Keep the previous side within one rounded pixel of a tie.
+            // Outside that band the closest free slot wins immediately.
+            const float midpoint = (below.y + above.y) * 0.5f;
+            const bool preferBelow = std::abs(bounds.y - midpoint) <= 1.f ? !wasAbove : bounds.y > midpoint;
+            if (below.y <= bottom && (above.y < top || preferBelow))
                 bounds = below;
-            else if (above.y >= top)
+            else if (above.y >= top) {
                 bounds = above;
-            else return false;
+                size.aboveId = row.labelId;
+            } else return false;
             return true;
         };
         if (!place(anchor)) {
@@ -452,12 +526,12 @@ inline std::size_t DrawMarkers(const CabbirdUiServiceV1& ui, const CabbirdTextur
             [](const Rect& r, float y) { return r.y < y; }), bounds);
         const float x = std::round(left + icon / 2), y = std::round(bounds.y + gap / 2);
         const float tx = std::round(left + padding), ty = std::round(y - th / 2);
-        // One continuous surface per capture label. The attached host builds its
-        // window region from the union of the portrait, arrow and glyph bounds.
-        // A rounded, text-only panel leaves hundreds of small, moving holes.
-        if (!row.egg && ui.overlay_rect_filled) {
+        // A single dark surface also covers the glyph and icon bounds used by
+        // the attached window's clipping region as the camera turns.
+        if (ui.overlay_rect_filled) {
             const float l = std::floor(x - icon / 2 - 1);
-            ui.overlay_rect_filled(ui.user, l, y - panelHalf, std::ceil(tx + tw + panelPad) - l, 2 * panelHalf, 0xb52b2118, 0);
+            const auto background = row.egg && row.special ? 0xd0533828u : 0xb52b2118u;
+            ui.overlay_rect_filled(ui.user, l, y - panelHalf, std::ceil(tx + tw + panelPad) - l, 2 * panelHalf, background, 0);
         }
         // Keep all font-atlas primitives together instead of alternating
         // with one portrait texture for every marker.
@@ -475,7 +549,7 @@ inline std::size_t DrawMarkers(const CabbirdUiServiceV1& ui, const CabbirdTextur
         }
         const auto outline = row.special ? 0xfaf5579cu : row.egg ? 0xf2050d14u : 0xfa12140au;
         const float stroke = row.special ? 1.15f : 1.0f;
-        if (row.egg || !ui.overlay_rect_filled) {
+        if (!ui.overlay_rect_filled) {
             for (float ox : {-stroke, stroke})
                 for (float oy : {-stroke, stroke})
                     ui.overlay_text(ui.user, tx + ox, ty + oy, StringView(row.caption), outline, font);
@@ -639,6 +713,7 @@ struct Plugin {
             const auto range = static_cast<double>(c.range.load());
             auto display = std::make_shared<Display>();
             display->records = c.scan.ready.size();
+            if constexpr (!Scanner::uniqueSpecies) display->visibleEggs = c.scanner.VisibleCount();
             auto& next = display->rows;
             const auto& candidates = c.scan.selection.Get<Scanner::uniqueSpecies>(c.scan.ready, p.position, range);
             display->inRange = candidates.size();
@@ -663,7 +738,7 @@ struct Plugin {
                     mark->captionMetres = metres;
                 }
                 next.push_back({view, mark->caption, Scanner::Color(*mark),
-                    mark->special, !Scanner::uniqueSpecies, icon});
+                    mark->special, !Scanner::uniqueSpecies, icon, mark->id});
                 if (debug && completed) {
                     paths += !mark->icon.empty();
                     uploaded += icon.handle.id != 0;
@@ -740,6 +815,7 @@ struct Plugin {
         try {
             const auto overlay = c.overlay.load();
             const bool drawing = overlay && !overlay->rows.empty();
+            if (!drawing) c.layout.sizes.clear();
             const bool measure = c.debug.load() && drawing;
             const auto start = measure ? Clock::now() : Clock::time_point{};
             c.iconsDrawn.store(drawing ? DrawMarkers(*c.ui, c.portraits.load() ? c.textures : nullptr, overlay->rows, c.layout, c.fontPercent) : 0);
@@ -896,7 +972,7 @@ struct Plugin {
     static CabbirdStatusV1 Entry(CabbirdPluginDescriptorV1* d) noexcept {
         if (!d || d->struct_size < sizeof(*d)) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
         *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR, StringView(Scanner::pluginId),
-            StringView(Scanner::title), StringView("CarolBicsi"), StringView("1.0.0"), Load, Start, Stop, Unload, Update, Draw};
+            StringView(Scanner::title), StringView("CarolBicsi"), StringView(Scanner::version), Load, Start, Stop, Unload, Update, Draw};
         return sdk::Ok();
     }
 };
