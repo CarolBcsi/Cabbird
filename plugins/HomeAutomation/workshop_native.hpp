@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 // Workshop automation through the game's own home requests (each request was tried in game):
 // - Hatching: PetManager.ReqHatchPetEgg(stake, egg) queues an egg on a hatch stake (WmbtHatch). A stake
@@ -76,6 +76,7 @@ struct Product {
     bool locked{};
     std::string name;
     std::vector<Material> materials;
+    std::vector<Material> options;  // alternative inputs of the recipe's material group, if any
 };
 struct Site {
     std::uint32_t guid{};
@@ -85,6 +86,7 @@ struct Site {
 struct Order {
     int key{}, recipe{}, product{};
     std::vector<int> items, per;
+    std::vector<int> choice;  // selected material-group items handed to the game, empty = automatic
 };
 enum class Outcome { Sent, Wait, Full, Idle, NoSite };
 struct OrderResult {
@@ -491,7 +493,7 @@ private:
         } else {
             r.Invoke(r.Method(mill::ProductModule, "ReqNormalProductStart", "System.Void",
                 {"System.UInt32", "System.UInt32", "System.UInt32", "System.UInt32[]", "System.Action<System.Int32>"}),
-                module, {&guid, &recipe, &count, UIntArray(r, {}), nullptr});
+                module, {&guid, &recipe, &count, UIntArray(r, order.choice), nullptr});
         }
     }
     // A building is collected once its whole queue is done, never halfway. A request is not repeated for the
@@ -600,6 +602,7 @@ inline std::vector<Material> CookMaterials(Runtime& r, const CookRecipe& recipe,
 // which returns every page of it. sites: recipe -> building ids that list it.
 inline std::vector<Product> Catalog(Runtime& r, const Layout& layout, const std::set<std::int32_t>& groups,
                                     const std::map<std::int32_t, int>& regionByGroup,
+                                    const std::map<int, std::vector<Material>>& optionGroups,
                                     std::map<int, std::set<int>>& sites) {
     std::vector<Product> result;
     sites.clear();
@@ -636,6 +639,12 @@ inline std::vector<Product> Catalog(Runtime& r, const Layout& layout, const std:
             product.stock = Have(r, bag, product.item);
             for (const auto& [item, count] : Entries(r, id, "get_material"))
                 product.materials.push_back({item, count, ItemName(r, item), Have(r, bag, item)});
+            if (const auto optionGroup = optionGroups.find(product.item); optionGroup != optionGroups.end()) {
+                product.options = optionGroup->second;
+                for (auto& option : product.options) option.have = Have(r, bag, option.item);
+                // These recipes read their input from a group; the first option is the default.
+                if (!product.options.empty()) product.materials = {product.options.front()};
+            }
             result.push_back(std::move(product));
         }
     }

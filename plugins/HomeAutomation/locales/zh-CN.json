@@ -175,6 +175,7 @@
     "produce.target_line": "目标 {0}",
     "produce.detail.price_label": "今日价格",
     "mill.card.ratio": "{0} {1}/{2}",
-    "mill.card.legend": "作物 · 库存/可做"
+    "mill.card.legend": "作物 · 库存/可做",
+    "produce.option.source": "使用 {0} ×{1}"
   }
 }
