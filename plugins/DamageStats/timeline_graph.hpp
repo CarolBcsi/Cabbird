@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <ranges>
 #include <span>
 
 namespace damage_stats {
@@ -26,17 +27,20 @@ struct HitBins {
     }
 };
 
-inline std::vector<std::uint32_t> MakeTimelineGraph(std::span<const std::uint64_t> damage,
-    std::span<const Timeline* const> events, std::span<const BuffRange* const> buffs,
-    double duration, double from, double to, std::optional<double> anchor = {},
-    std::uint64_t comparisonPeak = 0, double damageStart = 0) {
+template<bool UnitLane, class Events, class Buffs>
+inline std::vector<std::uint32_t> TimelinePixels(std::span<const std::uint64_t> damage,
+    Events&& events, Buffs&& buffs, double duration, double from, double to,
+    std::optional<double> anchor = {}, std::uint64_t comparisonPeak = 0, double damageStart = 0) {
     constexpr std::uint32_t base = 0xfffbf6f4, grid = 0xffece3df, hit = 0xffe37100;
     constexpr std::uint32_t action = 0xffd65168, gap = 0xff6527d9, observed = 0xff6b8600, partial = 0xff005ebf;
-    std::vector<std::uint32_t> pixels(kTimelineWidth * kTimelineHeight, base);
+    // A unit lane only needs the event and buff rows of the overview.
+    constexpr std::size_t first = UnitLane ? 38 : 0;
+    constexpr std::size_t pixelHeight = UnitLane ? kUnitLaneHeight : kTimelineHeight;
+    std::vector<std::uint32_t> pixels(kTimelineWidth * pixelHeight, base);
     const auto plot = [&](std::size_t left, std::size_t right, std::size_t top, std::size_t bottom, std::uint32_t color) {
-        for (auto y = top; y < bottom; ++y)
-            std::fill(pixels.begin() + static_cast<std::ptrdiff_t>(y * kTimelineWidth + left),
-                      pixels.begin() + static_cast<std::ptrdiff_t>(y * kTimelineWidth + right), color);
+        for (auto y = std::max(top, first); y < std::min(bottom, first + pixelHeight); ++y)
+            std::fill(pixels.begin() + static_cast<std::ptrdiff_t>((y - first) * kTimelineWidth + left),
+                      pixels.begin() + static_cast<std::ptrdiff_t>((y - first) * kTimelineWidth + right), color);
     };
     if (to <= from) return pixels;
     const auto x = [&](double time) {
@@ -86,18 +90,31 @@ inline std::vector<std::uint32_t> MakeTimelineGraph(std::span<const std::uint64_
     return pixels;
 }
 
-inline std::vector<std::uint32_t> MakeUnitLane(const Encounter& encounter, const UnitTrack& unit,
-    double from, double to) {
-    std::vector<const Timeline*> events;
-    std::vector<const BuffRange*> buffs;
-    events.reserve(unit.events.size());
-    buffs.reserve(unit.buff_ranges.size());
-    for (const auto index : unit.events) events.push_back(&encounter.timeline.at(index));
-    for (const auto index : unit.buff_ranges) buffs.push_back(&encounter.buff_ranges.at(index));
+inline std::vector<std::uint32_t> MakeTimelineGraph(std::span<const std::uint64_t> damage,
+    std::span<const Timeline* const> events, std::span<const BuffRange* const> buffs,
+    double duration, double from, double to, std::optional<double> anchor = {},
+    std::uint64_t comparisonPeak = 0, double damageStart = 0) {
+    return TimelinePixels<false>(damage, events, buffs, duration, from, to, anchor, comparisonPeak, damageStart);
+}
 
-    // Use the same event and buff bands as the overview, omitting total damage.
-    auto graph = MakeTimelineGraph({}, events, buffs, 0, from, to);
-    const auto first = graph.begin() + 38 * kTimelineWidth;
-    return {first, first + kUnitLaneHeight * kTimelineWidth};
+struct LaneFilter {
+    std::span<const Timeline* const> events;
+    std::span<const BuffRange* const> ranges;
+};
+
+inline std::vector<std::uint32_t> MakeUnitLane(const Encounter& encounter, const UnitTrack& unit,
+    double from, double to, std::optional<LaneFilter> filter = {}) {
+    // The worker and fallback both receive selections in encounter order.
+    auto events = unit.events
+        | std::views::transform([&](auto i) { return &encounter.timeline.at(i); })
+        | std::views::filter([&](auto* event) {
+            return !filter || std::binary_search(filter->events.begin(), filter->events.end(), event);
+        });
+    auto buffs = unit.buff_ranges
+        | std::views::transform([&](auto i) { return &encounter.buff_ranges.at(i); })
+        | std::views::filter([&](auto* buff) {
+            return !filter || std::binary_search(filter->ranges.begin(), filter->ranges.end(), buff);
+        });
+    return TimelinePixels<true>({}, events, buffs, 0, from, to);
 }
 } // namespace damage_stats

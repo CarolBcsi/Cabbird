@@ -161,6 +161,9 @@ struct Context {
     std::mutex recordingsMutex;
     std::vector<damage_stats::Recording> recordings;
     std::string recordFolder;
+    std::string recorder;
+    bool newRecorder{};
+    std::atomic<std::int64_t> forgottenStart{};
     bool writing{};
     std::atomic_bool refreshHistory{}, saveFailed{}, pauseMeter{};
     std::chrono::steady_clock::time_point nextCleanup{}, nextSampleAttempt{};
@@ -213,6 +216,8 @@ struct Context {
     std::array<char, 4096> destination{};
     std::array<char, 4096> history_folder{};
     std::string scan_folder;
+    std::filesystem::path pendingRemoval, removeOnScan;
+    std::atomic_bool removalFailed{};
     std::optional<damage_stats::HistoryResult> scanned_history;
     bool scanning_history{};
     std::optional<damage_stats::HistoryResult> disk_history;
@@ -496,19 +501,47 @@ void RequestImport(Context& c, std::string_view path) {
     }
 }
 
+void ForgetFiles(Context& c, const std::vector<std::filesystem::path>& removed) {
+    {
+        std::scoped_lock lock(c.recordingsMutex);
+        if (std::find(removed.begin(), removed.end(), Utf8Path(c.savedPath)) != removed.end()) {
+            c.savedPath.clear();
+            auto rows = c.ranking.load();
+            if (rows && !rows->empty() && !rows->back()->started) c.ranking.compare_exchange_strong(rows, nullptr);
+        }
+    }
+    std::scoped_lock lock(c.mutex);
+    c.expired.insert(c.expired.end(), removed.begin(), removed.end());
+    c.hasExpired = true;
+}
+
 void CABBIRD_CALL ScanHistory(void* raw, CabbirdGenerationHandleV1) noexcept {
     auto& c = *static_cast<Context*>(raw);
     damage_stats::HistoryResult result;
     try {
         std::string folder;
+        std::filesystem::path removal;
         {
             std::scoped_lock lock(c.mutex);
             folder = c.scan_folder;
+            removal.swap(c.removeOnScan);
         }
-        result = damage_stats::ListHistory(Utf8Path(folder), Cancelled, &c);
+        const auto root = Utf8Path(folder);
+        if (!removal.empty() && !Cancelled(&c)) {
+            std::error_code ec;
+            if (damage_stats::CanRemoveRecording(root,removal,c.recorder) &&
+                std::filesystem::remove(removal,ec)) {
+                c.forgottenStart = std::stoll(removal.stem().wstring());
+                ForgetFiles(c,{removal});
+            } else {
+                c.removalFailed = true;
+                Log(c, "DamageStats: history item missing, changed or not a local recording");
+            }
+        }
+        result = damage_stats::ListHistory(root, Cancelled, &c);
         for (const auto& path : result.entries) {
-            if (Cancelled(&c)) return;
-            result.labels.push_back(damage_stats::DescribeHistory(path));
+            if (Cancelled(&c)) { result.error = damage_stats::Error::Cancelled; break; }
+            result.labels.push_back(damage_stats::DescribeHistory(path,c.recorder));
         }
     } catch (...) {
         result.error = damage_stats::Error::File;
@@ -519,12 +552,15 @@ void CABBIRD_CALL ScanHistory(void* raw, CabbirdGenerationHandleV1) noexcept {
     c.scanned_history = std::move(result);
 }
 
-void RequestHistory(Context& c, std::string_view folder) {
+void RequestHistory(Context& c, std::string_view folder, std::filesystem::path removal = {}) {
     if (folder.empty()) return;
     {
         std::scoped_lock lock(c.mutex);
         if (c.scanning_history) return;
         c.scan_folder = folder;
+        c.removeOnScan = std::move(removal);
+        c.removalFailed = false;
+        c.pendingRemoval.clear();
         c.scanning_history = true;
         c.scanned_history.reset();
     }
@@ -535,6 +571,7 @@ void RequestHistory(Context& c, std::string_view folder) {
     if (!Succeeded(status) || !task.id) {
         std::scoped_lock lock(c.mutex);
         c.scanning_history = false;
+        c.removeOnScan.clear();
         c.scanned_history.emplace(damage_stats::Error::File);
     }
 }
@@ -1046,7 +1083,8 @@ void PresentLanes(Context& c) {
         auto& lane = art.lanes[i];
         if (!lane.empty()) RequestTimelineTexture(c, lane, art.laneHeight, c.timeline_lanes[i]);
         else if (!job.formation->units[i].id.empty()) {
-            const auto fallback = damage_stats::MakeUnitLane(job.document->encounter, job.formation->units[i], job.from, job.to);
+            const auto fallback = damage_stats::MakeUnitLane(job.document->encounter, job.formation->units[i],
+                job.from, job.to, damage_stats::LaneFilter{job.events, job.ranges});
             RequestTimelineTexture(c, fallback, damage_stats::kUnitLaneHeight, c.timeline_lanes[i]);
         }
         std::vector<std::uint32_t>().swap(lane);
@@ -1603,6 +1641,13 @@ void Timeline(Context& c, const damage_stats::Encounter& e) {
     c.ui->end_table(c.ui->user);
 }
 
+std::string ExecutionCount(Context& c, const damage_stats::Action& action) {
+    if (!action.executions) return "-";
+    const auto count = std::to_string(action.executions);
+    return action.sampled ? c.text.Format("actions.sampled","{0} observed",
+        std::array<std::string_view,1>{count}) : count;
+}
+
 void Actions(Context& c, const damage_stats::Encounter& e) {
     ScopeControls(c, e);
     const auto changed = c.ui->input_text(c.ui->user, StringView(T(c, "actions.search", "Search players, sources or skills")),
@@ -1647,10 +1692,13 @@ void Actions(Context& c, const damage_stats::Encounter& e) {
         const auto label = (name.empty() ? "-" : name) + "###action-events-" + std::to_string(i);
         if (c.ui->button(c.ui->user, StringView(label), 0, 0))
             OpenEvents(c, {row.source_id, row.skill_id, row.source + " / " + name, std::nullopt});
-        Cell(c, row.executions ? std::to_string(row.executions) : "-");
+        Cell(c, ExecutionCount(c,row));
         Cell(c, std::to_string(row.hits));
         ShareCell(c, std::to_string(row.damage), e.damage ? double(row.damage)/e.damage : 0, 0xffdc60ba);
-        Cell(c, Time(row.damage_per_execution)); Cell(c, Time(row.mean_interval));
+        Cell(c, row.sampled && row.damage_per_execution ? c.text.Format("actions.sampled_average",
+            "{0} (same sample)",std::array<std::string_view,1>{Time(row.damage_per_execution)}) :
+            Time(row.damage_per_execution));
+        Cell(c, Time(row.mean_interval));
         Cell(c, std::to_string(row.on_field)); Cell(c, std::to_string(row.off_field));
         Cell(c, std::to_string(row.unknown_field));
     }
@@ -2071,6 +2119,22 @@ void Builds(Context& c, const damage_stats::Encounter& e) {
     }
     const auto& row = e.builds[player.changes[player.cursor]];
     Text(c, row.player + "    " + Time(row.seconds));
+    if (row.observed_units) {
+        if (Table(c,"observed-build-units",3)) {
+            Header(c, {{"build.seen","Observed units"},{"column.source","Source"},{"build.level","Level"}});
+            for (const auto& unit : row.units) {
+                c.ui->table_next_row(c.ui->user);
+                Cell(c,unit.companion ? T(c,"build.companion","Kibo") : T(c,"build.hero","Hero"));
+                c.ui->table_next_column(c.ui->user);
+                if (c.icons.Draw(c.textures,unit.companion ? "kibo" : "hero",unit.config_id,24))
+                    c.ui->same_line(c.ui->user,0,6);
+                Text(c,unit.name.empty() ? "#" + unit.config_id : unit.name);
+                Cell(c,unit.level);
+            }
+            c.ui->end_table(c.ui->user);
+        }
+        return;
+    }
     if (Button(c, "build.pair", "Team overview / unit details")) c.paired = !c.paired;
     if (c.paired) {
         for (std::size_t slot = 0; slot < 3; ++slot) {
@@ -2431,8 +2495,15 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
             }
             case 3: {
                 const auto& a=actionAt(i);
+                auto stats = T(c,"actions.executions","Executions")+" "+ExecutionCount(c,a)+"  ·  "+hits(a.hits);
+                if (a.damage_per_execution) {
+                    const auto value = Time(a.damage_per_execution);
+                    stats += "  ·  " + (a.sampled ? c.text.Format("actions.sampled_average",
+                        "{0} (same sample)",std::array<std::string_view,1>{value}) :
+                        T(c,"actions.per_execution","Damage per linked execution")+" "+value);
+                }
                 out={a.skill.empty()?a.skill_id:a.skill,ActorLine(a.player_name,a.source,{}),Grouped(a.damage),pct(a.damage),
-                    T(c,"actions.executions","Executions")+" "+(a.executions?Grouped(a.executions):"–")+"  ·  "+hits(a.hits),
+                    std::move(stats),
                     SheetChart::Share,share(a.damage)};
                 break;
             }
@@ -2461,8 +2532,12 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
             case 8: {
                 const auto& b=e.builds[i];
                 std::string names;
-                for (const auto& unit:b.units) if(!unit.name.empty()) names+=(names.empty()?"":"  /  ")+unit.name;
-                out={b.player,names,b.seconds?seconds(*b.seconds):"–",Grouped(b.units.size()),period,SheetChart::Moment,
+                for (const auto& unit:b.units) if(!unit.name.empty()) {
+                    names+=(names.empty()?"":"  /  ")+unit.name;
+                    if (!unit.level.empty()) names+="  "+T(c,"build.level","Level")+" "+unit.level;
+                }
+                out={b.player,names,b.seconds?seconds(*b.seconds):"–",Grouped(b.units.size()),
+                    b.observed_units ? T(c,"build.seen","Observed units") : period,SheetChart::Moment,
                     b.seconds?ratio(*b.seconds):-1.};
                 break;
             }
@@ -2670,7 +2745,7 @@ void OverviewSections(Context& c, const damage_stats::Encounter& e) {
         {"actions.executions","Executions"},{"column.hits","Hits"},{"column.damage","Damage"}},[&](std::size_t i) {
         const auto& row=e.actions[i];
         Cell(c,row.player_name); Cell(c,row.source); Cell(c,row.skill.empty()?row.skill_id:row.skill);
-        Cell(c,row.executions?std::to_string(row.executions):"-"); Cell(c,std::to_string(row.hits));
+        Cell(c,ExecutionCount(c,row)); Cell(c,std::to_string(row.hits));
         ShareCell(c,std::to_string(row.damage),e.damage?double(row.damage)/e.damage:0,0xffdc60ba);
     });
     section(4,"tab.buffs","Buff coverage",e.buffs.size(),Columns{
@@ -2700,7 +2775,7 @@ void SavePaths(Context& c) {
         std::scoped_lock lock(c.recordingsMutex);
         c.recordFolder = PathText(c.history_folder.data());
     }
-    c.save.Queue(Json{{"path", c.path.data()}, {"destination", c.destination.data()},
+    c.save.Queue(Json{{"path", c.path.data()}, {"destination", c.destination.data()}, {"recorder", c.recorder},
                       {"history_folder", c.history_folder.data()}, {"live", c.enabled.load()},
                       {"overlay", c.overlay != 0}, {"x", c.x}, {"y", c.y}, {"zoom", c.zoom}}.dump());
 }
@@ -2719,7 +2794,7 @@ void CABBIRD_CALL WriteFights(void* raw, CabbirdGenerationHandleV1) noexcept {
             }
             for (const auto& recording : pending) {
                 std::filesystem::path saved;
-                const auto status = damage_stats::SaveRecording(recording, Utf8Path(folder), &saved);
+                const auto status = damage_stats::SaveRecording(recording, Utf8Path(folder), &saved, c.recorder);
                 if (status != damage_stats::Error::None) {
                     c.saveFailed = true;
                     Log(c, "DamageStats: cannot write live encounter");
@@ -2797,18 +2872,8 @@ void CABBIRD_CALL Cleanup(void* raw, CabbirdGenerationHandleV1) noexcept {
             folder = c.recordFolder;
         }
         std::vector<std::filesystem::path> removed;
-        if (damage_stats::PruneRecordings(Utf8Path(folder), std::chrono::system_clock::now(), &removed)) {
-            {
-                std::scoped_lock lock(c.recordingsMutex);
-                if (std::find(removed.begin(), removed.end(), Utf8Path(c.savedPath)) != removed.end()) {
-                    c.savedPath.clear();
-                    auto rows = c.ranking.load();
-                    if (rows && !rows->empty() && !rows->back()->started) c.ranking.compare_exchange_strong(rows, nullptr);
-                }
-            }
-            std::scoped_lock lock(c.mutex);
-            c.expired.insert(c.expired.end(), removed.begin(), removed.end());
-            c.hasExpired = true;
+        if (damage_stats::PruneRecordings(Utf8Path(folder), std::chrono::system_clock::now(), &removed, c.recorder)) {
+            ForgetFiles(c,removed);
             c.refreshHistory = true;
         }
     } catch (...) { Log(c, "DamageStats: could not prune expired recordings"); }
@@ -2819,6 +2884,8 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
     if (c.stopping.load()) return;
     try {
         const auto now = std::chrono::steady_clock::now();
+        if (const auto start = c.forgottenStart.exchange(0); start && c.live.Forget(start))
+            c.ranking.store(std::make_shared<const damage_stats::Fights>(c.live.Snapshot()));
         if (now >= c.nextCleanup) {
             c.nextCleanup = now + std::chrono::minutes(1);
             if (c.live.DiscardExpired())
@@ -3187,7 +3254,10 @@ void DrawMeter(Context& c) {
 void DrawHistory(Context& c, bool busy) {
     const bool opened = c.ui->checkbox(c.ui->user, StringView(T(c, "history.show", "Saved encounters")),
                                       &c.show_history) && c.show_history;
-    if (!c.show_history) return;
+    if (!c.show_history) {
+        c.pendingRemoval.clear();
+        return;
+    }
     if (c.fileTools && c.ui->input_text(c.ui->user, StringView(T(c, "history.folder", "History folder")),
                          c.history_folder.data(), c.history_folder.size(), 0)) {
         c.disk_history.reset();
@@ -3210,6 +3280,7 @@ void DrawHistory(Context& c, bool busy) {
         (!scanning && !folder.empty() && (c.refreshHistory.exchange(false) || !c.disk_history || opened)))
         RequestHistory(c, folder);
     if (!c.disk_history) return;
+    if (c.removalFailed) Text(c, T(c,"history.remove_error","The file changed or could not be removed"));
     if (c.disk_history->error != damage_stats::Error::None) {
         Text(c, T(c, "history.error", "Could not read history folder"));
         return;
@@ -3222,6 +3293,7 @@ void DrawHistory(Context& c, bool busy) {
     if (c.ui->input_text(c.ui->user, StringView(T(c, "history.search", "Date, map or player")),
                           c.historyQuery.data(), c.historyQuery.size(), 0) || c.refreshMatches) {
         c.refreshMatches = false;
+        c.pendingRemoval.clear();
         c.matches.clear();
         c.history_page = 0;
         for (std::size_t i = 0; i < entries.size(); ++i) {
@@ -3231,10 +3303,28 @@ void DrawHistory(Context& c, bool busy) {
                 c.matches.push_back(i);
         }
     }
+    if (!c.pendingRemoval.empty()) {
+        const auto item = std::find(entries.begin(),entries.end(),c.pendingRemoval);
+        if (item == entries.end()) c.pendingRemoval.clear();
+        else {
+            const auto& info = c.disk_history->labels.at(item - entries.begin());
+            Text(c, c.text.Format("history.remove_question","Delete the recording from {0} ({1})?",
+                std::array<std::string_view,2>{info.date,info.players}));
+            if (Button(c,"history.cancel","Cancel")) c.pendingRemoval.clear();
+            c.ui->same_line(c.ui->user,0,8);
+            if (Button(c,"history.confirm_remove","Delete permanently",info.can_remove && !busy && !scanning &&
+                       !c.pendingRemoval.empty())) {
+                RequestHistory(c,folder,c.pendingRemoval);
+                return;
+            }
+        }
+    }
     const auto [first, last] = Page(c, c.history_page, c.matches.size(), "saved-encounters");
-    if (!Table(c, "saved-encounters", 4)) return;
-    Header(c, {{"history.date", "Start time"}, {"history.map", "Map"}, {"column.player", "Player"}, {"history.open", "Open"}});
+    if (!Table(c, "saved-encounters", 5)) return;
+    Header(c, {{"history.date", "Start time"}, {"history.map", "Map"}, {"column.player", "Player"},
+               {"history.open", "Open"},{"history.remove","Delete"}});
     const auto open = T(c, "history.open", "Open");
+    const auto remove = T(c, "history.remove", "Delete");
     for (auto index = first; index < last; ++index) {
         const auto i = c.matches[index];
         const auto& file = entries[i];
@@ -3246,10 +3336,41 @@ void DrawHistory(Context& c, bool busy) {
             ? info.players + "  " + T(c, "warning.partial", "Incomplete encounter") : info.players);
         c.ui->table_next_column(c.ui->user);
         const auto button = open + "###history-open-" + std::to_string(i);
-        if (c.ui->button_enabled(c.ui->user, StringView(button), 0, 0, !busy))
+        if (c.ui->button_enabled(c.ui->user, StringView(button), 0, 0, !busy)) {
+            c.pendingRemoval.clear();
             RequestImport(c, PathUtf8(file));
+        }
+        c.ui->table_next_column(c.ui->user);
+        if (!info.can_remove) continue;
+        const auto erase = remove + "###history-remove-" + std::to_string(i);
+        if (c.ui->button_enabled(c.ui->user, StringView(erase), 0, 0, !busy && !scanning))
+            c.pendingRemoval = file;
     }
     c.ui->end_table(c.ui->user);
+}
+
+void RemoveExpiredDocuments(Context& c, const std::vector<std::filesystem::path>& expired) {
+    if (c.history.empty()) return;
+    const auto current = c.history[c.selected];
+    const auto reference = c.history[c.comparison];
+    if (!std::erase_if(c.history, [&](const auto& doc) {
+            return std::find(expired.begin(), expired.end(), doc->path) != expired.end();
+        })) return;
+
+    const auto selected = std::find(c.history.begin(), c.history.end(), current);
+    const auto comparison = std::find(c.history.begin(), c.history.end(), reference);
+    if (selected == c.history.end()) {
+        ResetSelection(c);
+        c.selected = 0;
+    } else {
+        c.selected = static_cast<std::size_t>(selected - c.history.begin());
+        if (comparison == c.history.end()) {
+            ReleaseComparison(c);
+            DiscardSheet(c, c.sheets[9]);
+        }
+    }
+    c.comparison = comparison == c.history.end() ? c.selected :
+        static_cast<std::size_t>(comparison - c.history.begin());
 }
 
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
@@ -3263,15 +3384,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 std::scoped_lock lock(c.mutex);
                 expired.swap(c.expired);
             }
-            if (!expired.empty()) {
-                const auto removed = std::erase_if(c.history, [&](const auto& doc) {
-                    return std::find(expired.begin(), expired.end(), doc->path) != expired.end();
-                });
-                if (removed) {
-                    ResetSelection(c);
-                    c.selected = c.comparison = 0;
-                }
-            }
+            RemoveExpiredDocuments(c, expired);
         }
         CabbirdWindowStateV1 state{sizeof(state)};
         if (!c.window.id || !Succeeded(c.windows->state(c.windows->user, c.window, &state)) || !state.open) return;
@@ -3419,6 +3532,7 @@ CabbirdStatusV1 BindConfig(Context& c, const CabbirdHostApiV1* host) {
         return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
     const auto path_schema = Json{{"type", "string"}, {"maxLength", c.path.size() - 1}};
     const auto schema = Json{{"type", "object"}, {"properties", {{"path", path_schema}, {"destination", path_schema},
+                                                                  {"recorder", {{"type", "string"}, {"maxLength", 32}}},
                                                                   {"history_folder", path_schema}, {"live", {{"type", "boolean"}}},
                              {"overlay", {{"type", "boolean"}}}, {"x", {{"type", "number"}}},
                              {"y", {{"type", "number"}}}, {"zoom", {{"type", "number"}}}}},
@@ -3448,6 +3562,8 @@ CabbirdStatusV1 BindConfig(Context& c, const CabbirdHostApiV1* host) {
                 };
                 loadPath(c.path, "path"); loadPath(c.destination, "destination");
                 loadPath(c.history_folder, "history_folder");
+                if (json.contains("recorder") && json["recorder"].is_string())
+                    c.recorder = json["recorder"].get<std::string>();
                 if (json.contains("overlay") && json["overlay"].is_boolean()) c.overlay = json["overlay"].get<bool>();
                 const auto slider = [&](const char* key, float& field, float low, float high) {
                     if (json.contains(key) && json[key].is_number()) field = std::clamp(json[key].get<float>(), low, high);
@@ -3502,11 +3618,53 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             !c->scheduler || !c->scheduler->schedule) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         const auto status = BindConfig(*c, host);
         if (!Succeeded(status)) return status;
+        if (!damage_stats::IsRecordingId(c->recorder)) {
+            c->recorder = damage_stats::NewRecordingId();
+            c->newRecorder = true;
+        }
         c->recordFolder = PathText(c->history_folder.data());
         c->show_history = 1;
         *output = c.release();
         return Ok();
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
+}
+
+std::shared_ptr<const damage_stats::Fight> RestoredFight(const damage_stats::Encounter& encounter) {
+    auto fight = std::make_shared<damage_stats::Fight>();
+    fight->seconds = encounter.seconds.value_or(0);
+    if (encounter.damage_curve.size()==fight->curve.size())
+        std::copy(encounter.damage_curve.begin(),encounter.damage_curve.end(),fight->curve.begin());
+    const auto integer = [](const std::string& value) {
+        int id{};
+        const auto end = value.data() + value.size();
+        const auto result = std::from_chars(value.data(), end, id);
+        return result.ec == std::errc{} && result.ptr == end ? id : 0;
+    };
+    std::map<int, damage_stats::LiveRow> rows;
+    for (const auto& event : encounter.timeline) {
+        if (event.kind != "hit" || !event.amount || !*event.amount) continue;
+        const int id = integer(event.player);
+        if (id <= 0) continue;
+        auto& row = rows[id];
+        row.player = id;
+        const auto kind = event.actor_kind == "hero" ? damage_stats::SourceKind::Hero :
+                          event.actor_kind == "pet" ? damage_stats::SourceKind::Pet : damage_stats::SourceKind::Unknown;
+        const auto skill = integer(event.skill_id);
+        auto& detail = row.sources[{event.source, skill, event.target_id, kind}];
+        detail.target = event.target;
+        const auto amount = static_cast<double>(*event.amount);
+        detail.damage += amount;
+        ++detail.hits;
+        if (event.player_name != event.player) row.name = event.player_name;
+        row.Credit(kind, skill, amount);
+        fight->total += amount;
+    }
+    if (rows.empty()) return {};
+    for (auto& pair : rows) fight->rows.push_back(std::move(pair.second));
+    std::stable_sort(fight->rows.begin(), fight->rows.end(), [](const auto& a, const auto& b) {
+        return a.total > b.total;
+    });
+    return fight;
 }
 
 void CABBIRD_CALL RestoreLatest(void* raw, CabbirdGenerationHandleV1) noexcept {
@@ -3517,50 +3675,21 @@ void CABBIRD_CALL RestoreLatest(void* raw, CabbirdGenerationHandleV1) noexcept {
             std::scoped_lock lock(c.recordingsMutex);
             folder = c.recordFolder;
         }
-        damage_stats::PruneRecordings(Utf8Path(folder), std::chrono::system_clock::now());
+        damage_stats::PruneRecordings(Utf8Path(folder), std::chrono::system_clock::now(), nullptr, c.recorder);
         const auto list = damage_stats::ListHistory(Utf8Path(folder), Cancelled, &c);
-        if (list.entries.empty()) return;
-        const auto archive = damage_stats::ReadEncounter(list.entries.front(), Cancelled, &c, &c.names);
-        if (!archive.encounter.local_observation) return;
-        auto fight = std::make_shared<damage_stats::Fight>();
-        fight->seconds = archive.encounter.seconds.value_or(0);
-        if (archive.encounter.damage_curve.size()==fight->curve.size())
-            std::copy(archive.encounter.damage_curve.begin(),archive.encounter.damage_curve.end(),fight->curve.begin());
-        const auto integer = [](const std::string& value) {
-            int id{};
-            const auto end = value.data() + value.size();
-            const auto result = std::from_chars(value.data(), end, id);
-            return result.ec == std::errc{} && result.ptr == end ? id : 0;
-        };
-        std::map<int, damage_stats::LiveRow> rows;
-        for (const auto& event : archive.encounter.timeline) {
-            if (event.kind != "hit" || !event.amount || !*event.amount) continue;
-            const int id = integer(event.player);
-            if (id <= 0) continue;
-            auto& row = rows[id];
-            row.player = id;
-            const auto kind = event.actor_kind == "hero" ? damage_stats::SourceKind::Hero :
-                              event.actor_kind == "pet" ? damage_stats::SourceKind::Pet : damage_stats::SourceKind::Unknown;
-            const auto skill = integer(event.skill_id);
-            auto& detail = row.sources[{event.source, skill, event.target_id, kind}];
-            detail.target = event.target;
-            const auto amount = static_cast<double>(*event.amount);
-            detail.damage += amount;
-            ++detail.hits;
-            if (event.player_name != event.player) row.name = event.player_name;
-            row.Credit(kind, skill, amount);
-            fight->total += amount;
-        }
-        if (rows.empty()) return;
-        for (auto& pair : rows) fight->rows.push_back(std::move(pair.second));
-        std::stable_sort(fight->rows.begin(), fight->rows.end(), [](const auto& a, const auto& b) {
-            return a.total > b.total;
-        });
-        std::shared_ptr<const damage_stats::Fights> empty;
-        std::scoped_lock lock(c.recordingsMutex);
-        if (c.ranking.compare_exchange_strong(empty, std::make_shared<const damage_stats::Fights>(damage_stats::Fights{fight}))) {
-            c.savedStart = 0;
-            c.savedPath = PathUtf8(list.entries.front());
+        for (const auto& path : list.entries) {
+            if (Cancelled(&c) || c.ranking.load()) return;
+            const auto archive = damage_stats::ReadEncounter(path, Cancelled, &c, &c.names);
+            if (archive.error != damage_stats::Error::None || !archive.encounter.local_observation) continue;
+            const auto fight = RestoredFight(archive.encounter);
+            if (!fight) continue;
+            std::shared_ptr<const damage_stats::Fights> empty;
+            std::scoped_lock lock(c.recordingsMutex);
+            if (c.ranking.compare_exchange_strong(empty, std::make_shared<const damage_stats::Fights>(damage_stats::Fights{fight}))) {
+                c.savedStart = 0;
+                c.savedPath = PathUtf8(path);
+            }
+            return;
         }
     } catch (...) { Log(c, "DamageStats: cannot restore latest encounter"); }
 }
@@ -3580,6 +3709,10 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
         spec.minimum_width = 420; spec.minimum_height = 240;
         spec.maximum_width = 8192; spec.maximum_height = 8192; spec.default_open = 0;
         const auto status = c.windows->register_window(c.windows->user, &spec, &c.window);
+        if (Succeeded(status) && c.newRecorder) {
+            SavePaths(c);
+            c.newRecorder = false;
+        }
         if (Succeeded(status) && c.enabled) {
             CabbirdGenerationHandleV1 task{};
             if (!Succeeded(c.scheduler->schedule(c.scheduler->user, 0, RestoreLatest, &c, &task)))
@@ -3625,7 +3758,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.1.0"),
+          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.2.2"),
           Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

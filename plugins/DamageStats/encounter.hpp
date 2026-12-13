@@ -55,6 +55,7 @@ struct Action : Total {
     std::optional<double> damage_per_execution;
     std::optional<double> mean_interval;
     std::uint64_t on_field{}, off_field{}, unknown_field{};
+    bool sampled{};
 };
 
 enum class BuffOp { Unknown, Gap, Baseline, Add, Change, Remove };
@@ -83,6 +84,7 @@ struct Timeline {
     }
     BuffOp operation{};
     std::optional<std::uint64_t> stacks;
+    bool sampled{};
 };
 
 enum class TimeAnchor { Start, FirstBreak, Clear };
@@ -157,6 +159,7 @@ struct Build {
     std::string player_id;
     std::vector<BuildUnit> units;
     bool same_as_previous{};
+    bool observed_units{};
 };
 
 struct UnitTrack {
@@ -269,10 +272,15 @@ struct HistoryLabel {
     std::string date, map, players;
     bool partial{};
     bool local_observation{}, interrupted{};
+    bool can_remove{};
 };
-HistoryLabel DescribeHistory(const std::filesystem::path& path);
+std::string NewRecordingId();
+bool IsRecordingId(std::string_view id);
+HistoryLabel DescribeHistory(const std::filesystem::path& path, std::string_view recorder = {});
+bool CanRemoveRecording(const std::filesystem::path& folder, const std::filesystem::path& path,
+                        std::string_view recorder);
 std::size_t PruneRecordings(const std::filesystem::path& folder, std::chrono::system_clock::time_point now,
-                            std::vector<std::filesystem::path>* removedPaths = nullptr);
+                            std::vector<std::filesystem::path>* removedPaths = nullptr, std::string_view recorder = {});
 struct HistoryResult {
     Error error{Error::None};
     std::vector<std::filesystem::path> entries;
@@ -286,7 +294,7 @@ Result ReadEncounter(const std::filesystem::path& path, Cancelled cancelled = nu
                      const void* user = nullptr, const nlohmann::json* names = nullptr);
 struct Recording;
 Error SaveRecording(const Recording& recording, const std::filesystem::path& folder,
-                    std::filesystem::path* saved = nullptr);
+                    std::filesystem::path* saved = nullptr, std::string_view recorder = {});
 Error ExportEncounter(const std::filesystem::path& source, const std::filesystem::path& output,
                       Cancelled cancelled = nullptr, const void* user = nullptr);
 

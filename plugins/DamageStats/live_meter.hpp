@@ -91,6 +91,7 @@ struct LiveHit {
     SourceKind kind{};
     std::string playerName;
     std::uint64_t targetId{};
+    std::uint64_t observedExecution{};
 };
 struct Participant {
     int player{};
@@ -112,6 +113,11 @@ struct Observation {
     StatusEffect effect;
     int skill{};
 };
+struct UnitDescription {
+    std::int64_t time{};
+    Participant actor;
+    int level{}, config{};
+};
 struct Recording {
     std::vector<LiveHit> hits;
     std::string reason;
@@ -119,6 +125,7 @@ struct Recording {
     std::map<std::uint64_t, std::string> targetLabels;
     std::vector<Observation> observations;
     std::map<int, std::string> names;
+    std::vector<UnitDescription> units;
 };
 
 class Meter {
@@ -135,10 +142,11 @@ public:
                 const std::string& playerName = {}, std::uint64_t targetId = 0, bool local = false) {
         // The archive stores whole points per hit. Use the same unit for
         // rankings, source totals and the live graph before aggregating.
+        if (player <= 0 || !std::isfinite(damage) || damage < 0) return;
         damage = std::round(damage);
-        if (player <= 0 || !std::isfinite(damage) || damage <= 0) return;
         Expire(now);
         if (players.empty()) {
+            if (!damage) return;
             first = now;
             ++number;
             started = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -157,6 +165,14 @@ public:
         const auto fallback = targetId ? std::string{} : target;
         hits.push_back({started + std::chrono::duration_cast<std::chrono::nanoseconds>(now - first).count(),
                         player, skill, actor, fallback, damage, kind, playerName, targetId});
+        // A fully absorbed hit belongs in the event log, but cannot open or
+        // prolong an encounter, contribute damage or count as a scoring hit.
+        if (!damage) return;
+        if (skill > 0) {
+            const auto it = states.find({player,actor,kind});
+            if (it != states.end() && it->second.sampleTime == hits.back().time && it->second.skill == skill)
+                hits.back().observedExecution = it->second.execution;
+        }
         last = now;
         auto& row = players[player];
         row.player = player;
@@ -169,6 +185,23 @@ public:
     }
     bool Active() const { return !hits.empty(); }
     unsigned Number() const { return number; }
+    void Battle(bool active, Clock::time_point now = Clock::now()) {
+        if (!Active()) return;
+        if (active) {
+            wasInBattle = true;
+            last = now;
+        }
+        else if (wasInBattle) Finish("battle_end");
+    }
+    void Describe(Clock::time_point now, const Participant& actor, int level, int config) {
+        if (!Active() || !players.contains(actor.player) || actor.kind == SourceKind::Unknown || level <= 0 || config <= 0) return;
+        auto& previous = states[actor];
+        if (previous.level == level && previous.config == config) return;
+        previous.level = level;
+        previous.config = config;
+        units.push_back({started + std::chrono::duration_cast<std::chrono::nanoseconds>(now - first).count(),
+                         actor, level, config});
+    }
     void Observe(Clock::time_point now, const Participant& actor, const ActiveEffects* effects, int skill, int frame) {
         if (!Active() || !players.contains(actor.player)) return;
         const auto time = started + std::chrono::duration_cast<std::chrono::nanoseconds>(now - first).count();
@@ -184,6 +217,16 @@ public:
             }
             previous.skill = skill;
             previous.frame = frame;
+            previous.sampleTime = time;
+            // A matching live skill sample is weaker than an explicit cast
+            // reference. Never attach delayed hits to the last cached cast.
+            if (skill > 0) {
+                for (auto hit = hits.rbegin(); hit != hits.rend() && hit->time == time; ++hit) {
+                    if (hit->amount > 0 && hit->skill == skill && hit->player == actor.player &&
+                        hit->kind == actor.kind && hit->actor == actor.name)
+                        hit->observedExecution = previous.execution;
+                }
+            }
         }
         // Missing metadata is not an empty buff list. Leave the interval open.
         if (!effects) return;
@@ -234,12 +277,25 @@ private:
         return label.name + " #" + std::to_string(label.ordinal);
     }
     std::shared_ptr<const Fight> Current() const {
-        Fight fight{number, std::chrono::duration<double>(last - first).count(), 0, Snapshot()};
+        // Keep DPS and the curve aligned with the log's last hit. Battle
+        // state updates govern the inactivity timeout, not the damage clock.
+        const auto duration=hits.empty() ? 0 : hits.back().time-started;
+        Fight fight{number, static_cast<double>(duration) / 1e9, 0, Snapshot()};
         fight.started = started;
-        if (!hits.empty() && hits.back().time > started) {
-            const auto duration=hits.back().time-started;
-            for(const auto& hit:hits) {
-                fight.curve[DamageBin(hit.time-started,duration)]+=static_cast<std::uint64_t>(hit.amount);
+        if (duration > 0) {
+            // Hits arrive in clock order. As duration grows each bin's right edge
+            // can only move forward. Start at the later of its cached prefix and
+            // the preceding bin's new prefix, so a cold snapshot needs just one pass.
+            CurvePrefix previous{};
+            for (std::size_t bin = 0; bin < kDamageBins; ++bin) {
+                auto& edge = curvePrefixes[bin];
+                if (edge.count < previous.count) edge = previous;
+                while (edge.count < hits.size() && DamageBin(hits[edge.count].time - started, duration) <= bin) {
+                    edge.damage += static_cast<std::uint64_t>(hits[edge.count].amount);
+                    ++edge.count;
+                }
+                fight.curve[bin] = edge.damage - previous.damage;
+                previous = edge;
             }
         }
         for (const auto& row : fight.rows) fight.total += row.total;
@@ -250,6 +306,9 @@ public:
         if (!players.empty() && now - last >= std::chrono::seconds(12)) Finish("timeout");
     }
     std::vector<Recording> Take() { return std::exchange(completed, {}); }
+    bool Forget(std::int64_t start) {
+        return std::erase_if(history, [start](const auto& fight) { return fight->started == start; }) != 0;
+    }
     bool DiscardExpired(std::chrono::system_clock::time_point now) {
         const auto cutoff = std::chrono::duration_cast<std::chrono::nanoseconds>(
             (now - std::chrono::hours(24)).time_since_epoch()).count();
@@ -263,15 +322,20 @@ public:
         history.push_back(Current());
         // Resolve each name once. The archive worker joins it to the hits.
         auto& recording = completed.emplace_back(Recording{std::exchange(hits, {}), reason, world, {}});
+        curvePrefixes = {};
         for (const auto& entry : targets)
             recording.targetLabels.emplace(entry.first, TargetLabel(entry.first));
         for (const auto& [id,row] : players)
             if (!row.name.empty()) recording.names.emplace(id,row.name);
         for (auto& event : observations)
             if (event.time <= recording.hits.back().time) recording.observations.push_back(std::move(event));
+        for (auto& unit : units)
+            if (unit.time <= recording.hits.back().time) recording.units.push_back(std::move(unit));
+        units.clear();
         observations.clear();
         states.clear();
         execution = 0;
+        wasInBattle = false;
         players.clear();
         targets.clear();
         targetCounts.clear();
@@ -279,14 +343,20 @@ public:
 private:
     std::int64_t started{};
     std::vector<LiveHit> hits;
+    struct CurvePrefix { std::size_t count{}; std::uint64_t damage{}; };
+    mutable std::array<CurvePrefix, kDamageBins> curvePrefixes{};
     struct UnitState {
         int skill{}, frame{};
+        int level{}, config{};
+        std::int64_t sampleTime{};
         std::uint64_t execution{};
         ActiveEffects effects;
         bool observed{};
     };
     std::map<Participant, UnitState> states;
     std::vector<Observation> observations;
+    std::vector<UnitDescription> units;
+    bool wasInBattle{};
     std::uint64_t execution{};
     std::vector<Recording> completed;
     unsigned number{};

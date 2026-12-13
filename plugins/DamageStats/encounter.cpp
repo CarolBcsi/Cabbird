@@ -411,22 +411,30 @@ struct Archive {
     std::string builds;
 };
 
+enum class RowMode { Archive, Journal, JournalMetadata };
+
 template<typename Consume>
-void Rows(const Reader& reader, std::string_view bytes, Consume consume, bool journal = false) {
+void Rows(const Reader& reader, std::string_view bytes, Consume consume, RowMode mode = RowMode::Archive) {
     if (bytes.starts_with("\xef\xbb\xbf")) bytes.remove_prefix(3);
     std::size_t rows{};
+    bool haveHeader = false;
     while (!bytes.empty()) {
         reader.Check();
         const auto split = bytes.find('\n');
         const auto line = bytes.substr(0, split);
         if (line.size() > kMaximumRecord || ++rows > kMaximumRows) throw Error::TooLarge;
-        if (line.find_first_not_of(" \t\r") != std::string_view::npos) {
+        // A journal can update its header in later summaries. Skip unrelated
+        // rows for the history list, but allow JSON escapes in "summary".
+        const bool needed = mode != RowMode::JournalMetadata || !haveHeader ||
+            line.find("\"summary\"") != std::string_view::npos || line.find("\\u") != std::string_view::npos;
+        if (needed && line.find_first_not_of(" \t\r") != std::string_view::npos) {
             auto row = Json::parse(line, nullptr, false);
             if (!row.is_object()) {
-                if (journal && split == std::string_view::npos) break;
+                if (mode != RowMode::Archive && split == std::string_view::npos) break;
                 throw Error::Invalid;
             }
             consume(row, line);
+            haveHeader = true;
         }
         if (split == std::string_view::npos) break;
         bytes.remove_prefix(split + 1);
@@ -461,12 +469,12 @@ Archive ReadArchive(const Reader& reader, const std::filesystem::path& path, boo
             } else if (kind == "summary") {
                 if (Text(row, "id") != Text(result.manifest, "id")) throw Error::Invalid;
                 result.manifest.update(row);
-            } else {
+            } else if (!metadataOnly) {
                 auto& destination = kind == "build" ? result.builds : result.events;
                 destination.append(line);
                 destination.push_back('\n');
             }
-        }, true);
+        }, metadataOnly ? RowMode::JournalMetadata : RowMode::Journal);
         if (!result.manifest.is_object()) throw Error::Invalid;
         result.manifest.erase("kind");
         result.manifest["partial"] = true;
@@ -549,6 +557,7 @@ struct ActionGroup {
     void Record(const Timeline& row) {
         const auto& execution = row.execution;
         const auto timestamp = row.timestamp;
+        summary.sampled |= row.sampled;
         if (row.kind == "hit") {
             const auto damage = row.amount.value_or(0);
             Add(summary, damage);
@@ -662,7 +671,7 @@ bool Interrupted(const Json& manifest, bool local) {
         Number(summary, "dropped_frames").value_or(0) || Number(summary, "malformed_damage_records").value_or(0) ||
         !Text(summary, "capture_error").empty()) return true;
     if (!local) return Field(summary, "incomplete") == true;
-    return reason != "timeout" && reason != "map_change";
+    return reason != "timeout" && reason != "map_change" && reason != "battle_end";
 }
 
 bool LogOnly(std::string_view kind) {
@@ -749,6 +758,21 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
             if (!name.empty()) player_names.insert_or_assign(player, std::move(name));
             auto& snapshot = result.builds.emplace_back(Build{seconds, player, build.dump(2), player, {}});
             const auto& slots = Field(build, "slots");
+            const auto& observed = Field(build, "observed_units");
+            if (result.local_observation && observed.is_array() && !slots.is_array()) {
+                snapshot.observed_units = true;
+                for (const auto& item : observed) {
+                    const auto kind = Text(item, "kind");
+                    if (kind != "hero" && kind != "pet") continue;
+                    auto& unit = snapshot.units.emplace_back();
+                    unit.companion = kind == "pet";
+                    unit.name = Text(item, "name");
+                    unit.config_id = Text(item, "config_id");
+                    unit.level = Text(item, "level");
+                    if (unit.name.empty()) unit.name = Text(Field(names, kind), unit.config_id);
+                }
+                continue;
+            }
             if (player.empty() || player == "0" || !slots.is_array() || slots.empty()) continue;
             Formation formation;
             formation.player_id = player;
@@ -836,6 +860,7 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
                 row.same_as_previous = Text(a, "name") == Text(b, "name") &&
                     Field(a, "formation_observed") == Field(b, "formation_observed") &&
                     Field(a, "party_confirmed") == Field(b, "party_confirmed") &&
+                    Field(a, "observed_units") == Field(b, "observed_units") &&
                     Field(a, "slots") == Field(b, "slots");
             }
         }
@@ -882,6 +907,12 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
             if (event.label.empty()) event.label = Skill(row);
         }
         event.execution = Text(row, "execution");
+        if (result.local_observation && event.execution.empty()) {
+            if (const auto sample = Number(row, "observed_execution"); sample && *sample) {
+                event.execution = "sample:" + std::to_string(*sample);
+                event.sampled = true;
+            }
+        }
         event.timestamp = Number(row, "time_ns").value_or(0);
         event.preparation = event.kind == "action" && Field(names, "preparation").contains(event.skill_id);
         if (event.kind == "hit" && !event.target_id.empty())
@@ -1294,7 +1325,27 @@ double AnchorOffset(std::span<const Timeline> events, TimeAnchor anchor) noexcep
     return 0;
 }
 
-HistoryLabel DescribeHistory(const std::filesystem::path& path) {
+std::string NewRecordingId() {
+    std::random_device random;
+    char id[33]{};
+    for (int i = 0; i < 4; ++i) std::snprintf(id + i * 8, 9, "%08x", random());
+    return id;
+}
+bool IsRecordingId(std::string_view id) {
+    return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+}
+static bool OwnRecording(const std::filesystem::path& path, const Json& meta, std::string_view recorder) {
+    if (path.extension() != L".azurfight" || Text(meta, "damage_policy") != "local_observation" ||
+        meta.contains("manual_export") || meta.contains("partial") || Text(meta, "recorder") != recorder)
+        return false;
+    const auto start = Number(meta, "start_ns"), finish = Number(meta, "end_ns");
+    const auto id = Text(meta, "id");
+    if (!start || !finish || *finish < *start || !IsRecordingId(id) ||
+        path.stem() != std::filesystem::path(std::to_string(*start) + "-" + id)) return false;
+    std::error_code ec;
+    return std::filesystem::is_regular_file(std::filesystem::symlink_status(path, ec)) && !ec;
+}
+HistoryLabel DescribeHistory(const std::filesystem::path& path, std::string_view recorder) {
     HistoryLabel result;
     try {
         const auto meta = ReadArchive({}, path, true).manifest;
@@ -1309,6 +1360,7 @@ HistoryLabel DescribeHistory(const std::filesystem::path& path) {
         const auto& summary = Field(meta, "summary");
         result.partial = Field(meta, "partial") == true || Field(summary, "incomplete") == true;
         result.local_observation = Text(meta, "damage_policy") == "local_observation";
+        result.can_remove = IsRecordingId(recorder) && OwnRecording(path, meta, recorder);
         result.interrupted = Interrupted(meta, result.local_observation);
         const auto append = [&](const std::string& name) {
             if (name.empty()) return;
@@ -1321,6 +1373,12 @@ HistoryLabel DescribeHistory(const std::filesystem::path& path) {
                 if (!Text(actor, "player").empty()) append(Text(actor, "name"));
     } catch (Error) {} catch (const Json::exception&) {}
     return result;
+}
+
+bool CanRemoveRecording(const std::filesystem::path& folder, const std::filesystem::path& path,
+                        std::string_view recorder) {
+    if (!IsRecordingId(recorder) || folder.empty() || path != folder / path.filename()) return false;
+    return DescribeHistory(path, recorder).can_remove;
 }
 
 HistoryResult ListHistory(const std::filesystem::path& root, Cancelled cancelled, const void* user) {
@@ -1337,7 +1395,7 @@ HistoryResult ListHistory(const std::filesystem::path& root, Cancelled cancelled
         const auto stem_less = [](const std::wstring& a, const std::wstring& b) {
             return _wcsicmp(a.c_str(), b.c_str()) < 0;
         };
-        std::set<std::wstring, decltype(stem_less)> archived(stem_less);
+        std::map<std::wstring, std::size_t, decltype(stem_less)> archived(stem_less);
         for (; !error && file != end; file.increment(error)) {
             reader.Check();
             auto path = file->path();
@@ -1352,18 +1410,37 @@ HistoryResult ListHistory(const std::filesystem::path& root, Cancelled cancelled
             const auto time = file->last_write_time(error);
             if (error == std::errc::no_such_file_or_directory) { error.clear(); continue; }
             if (error) break;
-            if (archive) archived.insert(path.stem().native());
+            if (archive) archived.emplace(path.stem().native(), rows.size());
             rows.emplace_back(time, std::move(path));
         }
         if (error) return {Error::File};
+        // A crash while finalizing can leave both files. Prefer a valid archive,
+        // but don't hide its recoverable journal behind a truncated ZIP.
+        const auto readable = [&](const fs::path& path) {
+            try {
+                ReadArchive(reader, path, true);
+                return true;
+            } catch (Error reason) {
+                if (reason == Error::Cancelled) throw;
+                return false;
+            } catch (const Json::exception&) {
+                return false;
+            }
+        };
+        for (auto& [_, path] : rows) {
+            if (_wcsicmp(path.extension().c_str(), L".partial") != 0) continue;
+            const auto found = archived.find(path.stem().native());
+            if (found == archived.end()) continue;
+            auto& archive = rows[found->second].second;
+            if (readable(archive) || !readable(path)) path.clear();
+            else archive.clear();
+        }
         std::sort(rows.begin(), rows.end(), [](const TimedPath& a, const TimedPath& b) {
             return a.first != b.first ? a.first > b.first : a.second < b.second;
         });
         HistoryResult result;
         for (auto& [_, path] : rows) {
-            if (_wcsicmp(path.extension().c_str(), L".partial") == 0 && archived.contains(path.stem().native()))
-                continue;
-            result.entries.push_back(std::move(path));
+            if (!path.empty()) result.entries.push_back(std::move(path));
         }
         return result;
     } catch (Error error) {
@@ -1484,8 +1561,10 @@ Error ExportEncounter(const std::filesystem::path& source, const std::filesystem
         if (_wcsicmp(output.extension().c_str(), L".azurfight") != 0) return Error::Invalid;
         const Reader reader{cancelled, user};
         auto archive = ReadArchive(reader, source);
-        if (Text(archive.manifest, "damage_policy") == "local_observation")
+        if (Text(archive.manifest, "damage_policy") == "local_observation") {
             archive.manifest["manual_export"] = true;
+            archive.manifest.erase("recorder");
+        }
         return WriteArchive(std::move(archive), output, reader);
     } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::TooLarge; }
@@ -1494,7 +1573,7 @@ Error ExportEncounter(const std::filesystem::path& source, const std::filesystem
 }
 
 std::size_t PruneRecordings(const std::filesystem::path& folder, std::chrono::system_clock::time_point now,
-                            std::vector<std::filesystem::path>* removedPaths) {
+                            std::vector<std::filesystem::path>* removedPaths, std::string_view recorder) {
     namespace fs = std::filesystem;
     using namespace std::chrono;
     const auto cutoff = duration_cast<nanoseconds>((now - hours(24)).time_since_epoch()).count();
@@ -1508,16 +1587,11 @@ std::size_t PruneRecordings(const std::filesystem::path& folder, std::chrono::sy
         if (path.extension() != L".azurfight") continue;
         const auto stem = path.stem().wstring();
         if (stem.size() != 52 || stem[19] != L'-' || stem.compare(0, 19, threshold) > 0) continue;
-        std::error_code status;
-        if (!fs::is_regular_file(it->symlink_status(status))) continue;
         try {
+            std::error_code status;
+            if (!fs::is_regular_file(it->symlink_status(status))) continue;
             const auto meta = ReadArchive({}, path, true).manifest;
-            if (Text(meta, "damage_policy") != "local_observation" || meta.contains("manual_export")) continue;
-            const auto start = Number(meta, "start_ns"), finish = Number(meta, "end_ns");
-            const auto id = Text(meta, "id");
-            if (!start || !finish || *finish < *start || *finish > limit || id.size() != 32 ||
-                id.find_first_not_of("0123456789abcdef") != std::string::npos ||
-                path.stem() != fs::path(std::to_string(*start) + "-" + id)) continue;
+            if (!OwnRecording(path, meta, recorder) || *Number(meta, "end_ns") > limit) continue;
             if (fs::remove(path)) {
                 ++removed;
                 if (removedPaths) removedPaths->push_back(path);
@@ -1527,13 +1601,12 @@ std::size_t PruneRecordings(const std::filesystem::path& folder, std::chrono::sy
     return removed;
 }
 
-Error SaveRecording(const Recording& recording, const std::filesystem::path& folder, std::filesystem::path* saved) {
+Error SaveRecording(const Recording& recording, const std::filesystem::path& folder, std::filesystem::path* saved,
+                    std::string_view recorder) {
     if (folder.empty() || recording.hits.empty()) return Error::Invalid;
     try {
         std::filesystem::create_directories(folder);
-        std::random_device random;
-        char id[33]{};
-        for (int i = 0; i < 4; ++i) std::snprintf(id + i * 8, 9, "%08x", random());
+        const auto id = NewRecordingId();
         const auto start = std::to_string(recording.hits.front().time);
         Archive archive;
         auto actors = Json::object();
@@ -1558,7 +1631,7 @@ Error SaveRecording(const Recording& recording, const std::filesystem::path& fol
                 row["kind"] = value.type == Observation::Action ? "action" : "action_stop";
                 row["source"] = key;
                 row["skill"] = std::to_string(value.skill);
-                row["execution"] = std::to_string(value.instance);
+                row["observed_execution"] = value.instance;
             } else {
                 row["kind"] = value.type == Observation::Baseline ? "buff_baseline" : "buff";
                 row["target"] = key;
@@ -1579,8 +1652,9 @@ Error SaveRecording(const Recording& recording, const std::filesystem::path& fol
             const auto damage = static_cast<std::uint64_t>(std::round(hit.amount));
             const auto source = unit(hit.player, hit.actor, hit.kind);
             if (!hit.playerName.empty()) names[hit.player] = hit.playerName;
-            Json row{{"kind", "hit"}, {"time_ns", std::to_string(hit.time)}, {"source", source},
+            Json row{{"kind", damage ? "hit" : "zero_hit"}, {"time_ns", std::to_string(hit.time)}, {"source", source},
                      {"skill", std::to_string(hit.skill)}, {"damage", damage}};
+            if (damage && hit.observedExecution) row["observed_execution"] = hit.observedExecution;
             if (hit.targetId || !hit.target.empty()) {
                 const auto& label = hit.targetId ? recording.targetLabels.at(hit.targetId) : hit.target;
                 row["target"] = unit(0, label, SourceKind::Unknown, hit.targetId);
@@ -1592,11 +1666,27 @@ Error SaveRecording(const Recording& recording, const std::filesystem::path& fol
             {"end_ns", std::to_string(recording.hits.back().time)}, {"reason", recording.reason},
             {"actors", std::move(actors)}, {"damage_policy", "local_observation"},
             {"summary", {{"incomplete", true}, {"total_damage", total}}}};
+        if (IsRecordingId(recorder)) archive.manifest["recorder"] = recorder;
         if (recording.map > 0) archive.manifest["map_id"] = std::to_string(recording.map);
         if (!recording.observations.empty()) archive.manifest["buff_ids_decoded"] = true;
         for (const auto& [player, name] : recording.names) names.insert_or_assign(player, name);
         for (const auto& [player, name] : names)
             archive.manifest["summary"]["actors"].push_back({{"source_id", std::to_string(player)}, {"name", name}});
+        // Local observations do not identify party slots or equipment. Keep
+        // only the actors seen by this instant, without manufacturing a team.
+        std::map<int, std::map<Participant, Json>> seen;
+        for (const auto& item : recording.units) {
+            const auto& actor = item.actor;
+            auto& roster = seen[actor.player];
+            roster[actor] = {{"kind", actor.kind == SourceKind::Pet ? "pet" : "hero"},
+                             {"name", actor.name}, {"config_id", item.config}, {"level", item.level}};
+            auto build = Json::object();
+            if (names.contains(actor.player)) build["name"] = names.at(actor.player);
+            for (const auto& [_, observedUnit] : roster) build["observed_units"].push_back(observedUnit);
+            Json row{{"kind", "build"}, {"time_ns", std::to_string(item.time)},
+                     {"players", {{std::to_string(actor.player), std::move(build)}}}};
+            archive.builds += row.dump() + '\n';
+        }
         auto path = folder / (start + "-" + id + ".azurfight");
         const auto status = WriteArchive(std::move(archive), path, {});
         if (saved && status == Error::None) *saved = std::move(path);

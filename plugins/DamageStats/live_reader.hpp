@@ -72,25 +72,49 @@ class LiveReader {
         Participant participant;
         Clock::time_point next{};
         unsigned encounter{};
+        Clock::time_point lastSkill{};
+        bool described{};
     };
     // Keys are opaque snapshot identities. Re-read a current, valid row
     // before each observation. No managed references leave the Game domain.
     std::map<std::uint64_t, ObservedUnit> observed;
     std::map<int, std::string> effectNames;
     unsigned sampledEffects{}, sampleErrors{};
-    void ObserveUnit(const Runtime& r, Object* data, ObservedUnit& unit, Clock::time_point now) {
-        if (now < unit.next || !meter.Active() || unit.encounter != meter.Number()) return;
-        unit.next = now + std::chrono::milliseconds(150);
+    void ObserveUnit(const Runtime& r, Object* data, ObservedUnit& unit, Clock::time_point now,
+                     bool ownerConfirmed = false) {
+        if (unit.lastSkill == now || !meter.Active() || unit.encounter != meter.Number()) return;
         const auto& who = unit.participant;
-        if (m.Value<int>(r,data,"get_playerId","System.Int32") != who.player) return;
-        int skill = -1, frame{};
-        try {
-            auto current = Get(r, data, "get_skillProperty", "Lens.Gameplay.Modules.BigWorld.SkillProperty");
-            if (current.get()) {
-                frame = m.Value<int>(r, current.get(), "get_frameCount", "System.Int32");
-                skill = m.Value<int>(r, current.get(), "get_curSkillId", "System.Int32");
+        const auto player = m.Value<int>(r,data,"get_playerId","System.Int32");
+        if (player != who.player && !(player <= 0 && ownerConfirmed)) return;
+        unit.lastSkill = now;
+        if (!unit.described) try {
+            const auto config = m.Value<int>(r,data,"get_configId","System.Int32");
+            const auto level = m.Value<int>(r,data,"get_level","System.Int32");
+            if (config > 0 && level > 0) {
+                meter.Describe(now,who,level,config);
+                unit.described = true;
             }
         } catch (const std::exception&) { ++sampleErrors; }
+        int skill = -1, frame{};
+        try {
+            auto current = Get(r, data, "get_skillSyncInfo", "Lens.Gameplay.Modules.BigWorld.SkillSyncInfo");
+            if (current.get()) {
+                const auto state = m.Value<int>(r,current.get(),"get_skillState",
+                    "Lens.Gameplay.Modules.BigWorld.ESkillStateType");
+                if (!state) skill = 0;
+                else {
+                    frame = m.Value<int>(r,current.get(),"get_curFrame","System.Int32");
+                    skill = m.Value<int>(r,current.get(),"get_curSkillId","System.Int32");
+                }
+            }
+        } catch (const std::exception&) { ++sampleErrors; }
+        // Hit attribution needs this sample's skill. The heavier status list
+        // keeps its independent cadence even during multi-target bursts.
+        if (now < unit.next) {
+            meter.Observe(now,who,nullptr,skill,frame);
+            return;
+        }
+        unit.next = now + std::chrono::milliseconds(150);
         ActiveEffects effects;
         bool valid{};
         try {
@@ -119,7 +143,8 @@ class LiveReader {
                         else if (src.get()) {
                             const auto type=m.Name(r,src.get());
                             const auto kind=type=="Lens.Gameplay.Modules.BigWorld.HeroData" ? SourceKind::Hero :
-                                type=="Lens.Gameplay.Modules.BigWorld.PetData" ? SourceKind::Pet : SourceKind::Unknown;
+                                type=="Lens.Gameplay.Modules.BigWorld.PetData" || type=="Lens.Gameplay.Modules.BigWorld.KiBoData"
+                                ? SourceKind::Pet : SourceKind::Unknown;
                             const auto pid=m.Value<int>(r,src.get(),"get_playerId","System.Int32");
                             auto name=Get(r,src.get(),"get_configName","System.String");
                             if (pid>0 && name.get() && kind!=SourceKind::Unknown)
@@ -144,16 +169,18 @@ class LiveReader {
             type == "Lens.Gameplay.Modules.BigWorld.PetEntity" || type == "Lens.Gameplay.Modules.BigWorld.KiBoEntity"
             ? SourceKind::Pet : SourceKind::Unknown;
         auto player = m.Value<int>(r, actor.get(), playerId, "System.Int32");
-        if (player <= 0) {
+        const bool viaOwner = player <= 0;
+        if (viaOwner) {
             auto owner = Get(r, actor.get(), "Lens.Framework.Utility.ICombatNumericalUnit.get_owner", unit);
             if (!owner.get()) return;
             player = m.Value<int>(r, owner.get(), playerId, "System.Int32");
             if (player <= 0) return;
         }
         auto name = Get(r, actor.get(), "Lens.Framework.Utility.ICombatNumericalUnit.get_configName", "System.String");
-        auto damage = m.Field<float>(r, rec, "RealDamage", "System.Single");
-        if (damage <= 0) damage = m.Field<float>(r, rec, "damage", "System.Single");
-        if (std::isfinite(damage) && damage > 0) ++owned;
+        // The raw skill value can be positive while the applied amount is zero.
+        const auto damage = m.Field<float>(r, rec, "RealDamage", "System.Single");
+        if (!std::isfinite(damage) || damage < 0 || (!damage && !meter.Active())) return;
+        if (damage > 0) ++owned;
         auto& label = names[player];
         if (label.name.empty() && now >= label.nextLookup) {
             // Peer information can arrive after the first hit. Do not query
@@ -165,16 +192,30 @@ class LiveReader {
         const auto actorName = name.get() ? r.ReadString(name.get()).value_or("") : "";
         meter.Record(now, player, actorName, m.Field<int>(r, rec, "dmgSkillId", "System.Int32"),
                      damage, target, kind, label.name, targetId, label.local);
-        if (!meter.Active() || (kind != SourceKind::Hero && type != "Lens.Gameplay.Modules.BigWorld.PetEntity")) return;
+        if (!meter.Active() || kind == SourceKind::Unknown) return;
         try {
-            Root data(r,m.Field<Object*>(r,actor.get(),"data",kind == SourceKind::Hero ?
-                "Lens.Gameplay.Modules.BigWorld.HeroData" : "Lens.Gameplay.Modules.BigWorld.PetData"));
+            const auto dataType = kind == SourceKind::Hero ? "Lens.Gameplay.Modules.BigWorld.HeroData" :
+                type == "Lens.Gameplay.Modules.BigWorld.KiBoEntity" ? "Lens.Gameplay.Modules.BigWorld.KiBoData" :
+                "Lens.Gameplay.Modules.BigWorld.PetData";
+            Root data(r,m.Field<Object*>(r,actor.get(),"data",dataType));
             if (!data.get()) return;
             auto& entry = observed[reinterpret_cast<std::uintptr_t>(data.get())];
-            if (entry.encounter != meter.Number() || entry.participant.player != player || entry.participant.name != actorName)
+            if (entry.encounter != meter.Number() || entry.participant.player != player ||
+                entry.participant.name != actorName || entry.participant.kind != kind)
                 entry = {{player,actorName,kind},{},meter.Number()};
-            ObserveUnit(r,data.get(),entry,now);
+            ObserveUnit(r,data.get(),entry,now,viaOwner);
         } catch (const std::exception&) { ++sampleErrors; }
+    }
+    void ObserveBattle(const Runtime& r, Clock::time_point now) {
+        constexpr auto handle = "Lens.Gameplay.Modules.BigWorld.EntityHandle";
+        Root controlled(r,m.Invoke(r,m.Resolve(r,m.Find(r,"Lens.Gameplay.Modules.BigWorld.EntityManager"),
+            "get_ControllingEntity",handle,{},true)));
+        if (!controlled.get() || m.Name(r,controlled.get()) != handle ||
+            !m.Value<bool>(r,controlled.get(),"IsValid","System.Boolean")) return;
+        const auto* battle = m.Resolve(r,m.Find(r,"Lens.Gameplay.Modules.BigWorld.BattleManager"),
+            "IsInBattle","System.Boolean",{handle},true);
+        void* args[]{controlled.get()};
+        meter.Battle(m.Unbox<bool>(r,m.Invoke(r,battle,nullptr,args),"System.Boolean"),now);
     }
     void Inspect(const Runtime& r, const CabbirdUnityEntityV1& row, Clock::time_point now) {
         ++passTargets;
@@ -232,6 +273,7 @@ public:
     }
     auto Snapshot() const { return meter.History(); }
     bool DiscardExpired() { return meter.DiscardExpired(std::chrono::system_clock::now()); }
+    bool Forget(std::int64_t start) { return meter.Forget(start); }
     auto Take() { return meter.Take(); }
     void Close(const char* reason) { meter.Finish(reason); }
     void Reset(bool clearHistory = true) {
@@ -274,7 +316,7 @@ public:
                 && row.struct_size >= sizeof(row) && row.entity_data
                 && (row.flags & CABBIRD_UNITY_ENTITY_V1_VALID) && !(row.flags & CABBIRD_UNITY_ENTITY_V1_STALE)) {
                 if (row.kind == CABBIRD_UNITY_ENTITY_V1_KIND_MONSTER) Inspect(r, row, now);
-                if (const auto it = observed.find(row.entity_id); it != observed.end() && now >= it->second.next) {
+                if (const auto it = observed.find(row.entity_data); it != observed.end() && now >= it->second.next) {
                     try {
                         Root data(r,reinterpret_cast<Object*>(static_cast<std::uintptr_t>(row.entity_data)));
                         ObserveUnit(r,data.get(),it->second,now);
@@ -284,6 +326,10 @@ public:
             if (Clock::now() >= deadline) break;
         }
         if (cursor >= count) {
+            if (meter.Active()) {
+                try { ObserveBattle(r,now); }
+                catch (const std::exception&) { ++sampleErrors; } // Keep the inactivity / map-change fallback.
+            }
             if (meter.Active()) for (auto& [pid,label] : names) {
                 if (!label.name.empty() || now < label.nextLookup) continue;
                 label.nextLookup = now + std::chrono::seconds(1);
