@@ -2,6 +2,7 @@
 
 #include "cabbird/plugin_support/automation.hpp"
 #include "guides.hpp"
+#include "playback_timing.hpp"
 #include "tasks.hpp"
 #include "rewards.hpp"
 #include "cabbird/sdk/localization.hpp"
@@ -88,12 +89,13 @@ public:
     CabbirdStatusV1 Cleanup() noexcept { return il2cpp_->with_runtime_v2(il2cpp_->user, StopOnGame, this); }
     bool ReleaseHandles() noexcept {
         if (!guides_.Release(il2cpp_) || !tasks_.Release(il2cpp_)) return false;
-        const CabbirdIl2CppGCHandleV1 handles[]{last_branch_, last_fragment_};
+        const CabbirdIl2CppGCHandleV1 handles[]{last_branch_, last_fragment_, last_section_};
         std::array<CabbirdIl2CppGCHandleV1, 2> owned{};
         std::size_t count{};
         for (auto handle : handles) if (handle) owned[count++] = handle;
         if (count && !Succeeded(il2cpp_->release_handles(il2cpp_->user, owned.data(), count))) return false;
-        last_branch_ = last_fragment_ = nullptr;
+        last_branch_ = last_fragment_ = last_section_ = nullptr;
+        timing_ = {};
         return true;
     }
 
@@ -161,7 +163,8 @@ private:
     ULONGLONG next_native_{}, next_guide_{}, next_guard_{}, bulk_started_{}, bulk_idle_{}, skip_once_until_{}, fragment_since_{}, branch_since_{}, last_recovery_{}, next_dialog_{};
     unsigned bulk_count_{};
     int guard_task_id_{}, guard_node_id_{}, last_guard_task_{}, last_guard_node_{};
-    CabbirdIl2CppGCHandleV1 last_branch_{}, last_fragment_{};
+    CabbirdIl2CppGCHandleV1 last_branch_{}, last_fragment_{}, last_section_{};
+    PlaybackTiming timing_;
     std::mutex view_mutex_;
     std::string error_key_, guard_key_, last_log_;
     std::array<double, 3> position_{}, teleport_target_{};
@@ -478,6 +481,10 @@ private:
             try {
                 Root manager(r, Manager(r));
                 const bool playing = manager.get() && methods_.Value<bool>(r, manager.get(), "get_IsPlaying", "System.Boolean");
+                if (!playing) {
+                    if (last_section_) ReplaceRoot(r, last_section_, nullptr);
+                    block_auto = !timing_.Outside(now);
+                }
                 const bool check_guide_outside_story = (options.load() & SkipGuide) != 0;
                 if (!playing && !check_guide_outside_story) {
                     guard_task_sensitive_ = false;
@@ -487,6 +494,7 @@ private:
                 } else {
                     bool story_protected{};
                     if (playing) {
+                        timing_.Playing();
                         Root page(r, Page(r));
                         if (page.get() && Flag(r, page.get(), "m_ExternalForbidSkip")) story_protected = true;
                         Root section(r, Call(r, manager.get(), "get_Section", "Lens.Gameplay.Story.StorySection"));
@@ -496,6 +504,18 @@ private:
                             Root fragment(r, methods_.Field<Object*>(r, section.get(), "m_CurrentFragment", "Lens.Gameplay.Story.StoryFragment"));
                             if (fragment.get() && (Flag(r, fragment.get(), "config_IsSkipBreak") ||
                                                   Flag(r, fragment.get(), "m_IsReadyToEndInterrupted"))) story_protected = true;
+                        }
+                        // A section change, pause or interrupted load invalidates
+                        // the previous automatic action's readiness window.
+                        if (!section.get() || story_protected || !Flag(r, section.get(), "m_IsInitFinished") ||
+                            Flag(r, section.get(), "m_IsDestroy")) {
+                            timing_.Interrupt();
+                            block_auto = true;
+                        } else {
+                            auto* previous = last_section_ ? r.Functions().il2cpp_gchandle_get_target(last_section_) : nullptr;
+                            const bool changed = previous != section.get();
+                            if (changed) ReplaceRoot(r, last_section_, section.get());
+                            block_auto = !timing_.SectionReady(now, changed);
                         }
                     }
                     if (now >= next_guard_) {
@@ -527,11 +547,14 @@ private:
                     }
                 }
             } catch (const std::exception& error) {
+                timing_.Interrupt();
                 block_auto = block_unlock = skip_once_until_ == 0;
                 next_key = "guard.unavailable";
                 Report("error.runtime", error.what(), false);
             }
         } else {
+            timing_.Interrupt();
+            if (last_section_) ReplaceRoot(r, last_section_, nullptr);
             guard_task_sensitive_ = false;
             last_guard_logged_ = false;
             next_guard_ = 0;
@@ -658,6 +681,8 @@ private:
             self.guides_.Stop(native); self.tasks_.Stop(native);
             self.ReplaceRoot(r, self.last_branch_, nullptr);
             self.ReplaceRoot(r, self.last_fragment_, nullptr);
+            self.ReplaceRoot(r, self.last_section_, nullptr);
+            self.timing_ = {};
             return Ok();
         } catch (const std::exception& error) {
             static_cast<Extension*>(raw)->Report("error.runtime", error.what(), false);
