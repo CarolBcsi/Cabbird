@@ -91,6 +91,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, eggKinds, hatchCollect
 class Panel final {
     static constexpr std::size_t kLogLines = 80;
     static constexpr std::size_t kMaximumEntries = 256;
+    // Element stone furnace conversions are not treated as material supply for other products.
+    static constexpr int kElementRegion = 2;
     static constexpr std::int64_t kMaximumId = 99999999, kMaximumUnits = 100000;
     static constexpr int kQualities = 5;
     struct Range2 { float low, high; };
@@ -544,10 +546,13 @@ private:
             }
         }
         const auto products = produce::Index(local_.produce);
+        const auto productsWithoutElement = produce::Index(local_.produce,
+            [](const Product& product) { return product.region != kElementRegion; });
         for (const auto& product : local_.produce) {
             if (local_.producePossible.size() >= kMaximumEntries) break;
+            const auto& recipes = product.region == kElementRegion ? products : productsWithoutElement;
             local_.producePossible[product.item] =
-                produce::MaxCraft(products, product, stock, static_cast<int>(kMaximumUnits));
+                produce::MaxCraft(recipes, product, stock, static_cast<int>(kMaximumUnits));
         }
         const auto& targets = producing_ ? produceRun_ : settings;
         if (produceDetail <= 0) return;
@@ -557,7 +562,8 @@ private:
         int units = 1;
         for (const auto& job : targets.produce)
             if (job.recipe == product->recipe) units = std::max(1, job.units);
-        produce::Breakdown(products, names, product->item, units, 0, stock, local_.produceSteps, 96);
+        const auto& detailRecipes = product->region == kElementRegion ? products : productsWithoutElement;
+        produce::Breakdown(detailRecipes, names, product->item, units, 0, stock, local_.produceSteps, 96);
     }
 
     struct Messages {
@@ -665,7 +671,21 @@ private:
             if (product == local_.produce.end() || product->locked || units <= 0) continue;
             planned[product->item] = inflight[recipe] * std::max(1, product->count);
         }
-        produce::Planner planner(products, std::move(planned));
+        bool elementTarget{};
+        for (const auto& [recipe, units] : local_.produceLeft) {
+            if (units <= 0) continue;
+            const auto product = std::find_if(local_.produce.begin(), local_.produce.end(),
+                [&](const Product& entry) { return entry.recipe == recipe; });
+            if (product != local_.produce.end() && product->region == kElementRegion) {
+                elementTarget = true;
+                break;
+            }
+        }
+        std::set<int> excluded;
+        if (!elementTarget)
+            for (const auto& product : local_.produce)
+                if (product.region == kElementRegion) excluded.insert(product.item);
+        produce::Planner planner(products, std::move(planned), std::move(excluded));
         for (const auto& [recipe, units] : local_.produceLeft) {
             if (units <= 0) continue;
             const auto product = std::find_if(local_.produce.begin(), local_.produce.end(),

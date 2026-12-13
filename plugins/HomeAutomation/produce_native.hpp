@@ -29,10 +29,15 @@ struct Line {
     std::string name;
 };
 
-inline std::map<int, const Product*> Index(const std::vector<Product>& products) {
+template<class Predicate>
+inline std::map<int, const Product*> Index(const std::vector<Product>& products, Predicate&& keep) {
     std::map<int, const Product*> result;
-    for (const auto& product : products) result.emplace(product.item, &product);
+    for (const auto& product : products)
+        if (keep(product)) result.emplace(product.item, &product);
     return result;
+}
+inline std::map<int, const Product*> Index(const std::vector<Product>& products) {
+    return Index(products, [](const Product&) { return true; });
 }
 
 // Expands a demand into the recipes that still have to run. stock is consumed while walking, so
@@ -40,10 +45,11 @@ inline std::map<int, const Product*> Index(const std::vector<Product>& products)
 // already ordered into a queue into stock: what is being made does not have to be ordered again.
 class Planner {
 public:
-    Planner(const std::map<int, const Product*>& products, std::map<int, int> stock)
-        : products_(products), stock_(std::move(stock)) {}
+    Planner(const std::map<int, const Product*>& products, std::map<int, int> stock,
+            std::set<int> excluded = {})
+        : products_(products), stock_(std::move(stock)), excluded_(std::move(excluded)) {}
 
-    void Add(int item, int units) { Expand(item, units, 0); }
+    void Add(int item, int units) { Expand(item, units, 0, true); }
 
     [[nodiscard]] const std::map<int, int>& Crafts() const noexcept { return crafts_; }
     [[nodiscard]] const std::map<int, int>& Missing() const noexcept { return missing_; }
@@ -60,7 +66,7 @@ public:
 
 private:
     static constexpr int kMaximumDepth = 16;
-    void Expand(int item, int units, int depth) {
+    void Expand(int item, int units, int depth, bool root) {
         if (units <= 0) return;
         if (depth > kMaximumDepth) {
             missing_[item] += units;
@@ -72,6 +78,10 @@ private:
             units -= used;
         }
         if (units <= 0) return;
+        if (!root && excluded_.contains(item)) {
+            missing_[item] += units;
+            return;
+        }
         const auto found = products_.find(item);
         if (found == products_.end() || found->second->materials.empty()) {
             missing_[item] += units;
@@ -84,10 +94,11 @@ private:
         crafts_[item] += crafts;
         for (const auto& material : product.materials) {
             if (material.per <= 0) continue;
-            Expand(material.item, crafts * material.per, depth + 1);
+            Expand(material.item, crafts * material.per, depth + 1, false);
         }
     }
     [[nodiscard]] int Depth(int item) const {
+        if (excluded_.contains(item)) return 0;
         if (const auto found = depths_.find(item); found != depths_.end()) return found->second;
         if (!visiting_.insert(item).second) return 0;
         int depth{};
@@ -103,6 +114,7 @@ private:
 
     const std::map<int, const Product*>& products_;
     std::map<int, int> stock_, crafts_, missing_;
+    std::set<int> excluded_;
     mutable std::map<int, int> depths_;
     mutable std::set<int> visiting_;
 };
