@@ -17,6 +17,7 @@
     "scan.cleanup-failed": "上次扫描清理失败",
     "scan.unavailable": "地图标记不可用，请检查插件日志",
     "plugin.description": "切图自动定位特殊奇波，可自定义标记距离、显示时长和快捷键",
+    "settings.disable-scan": "停用地图扫描并停止当前扫描",
     "settings.custom": "自定义标记显示",
     "settings.range": "标记距离（米）",
     "settings.scan-seconds": "单次显示时长（秒）",

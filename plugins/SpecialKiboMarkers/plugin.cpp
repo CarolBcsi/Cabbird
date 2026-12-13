@@ -156,20 +156,22 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* user, const CabbirdIl2CppApiV1* api)
         if (!api || api->struct_size < sizeof(*api) || api->api_version != 1)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         const Runtime runtime(*api);
-        if (!c.running.load() && c.scan) {
-            const auto status = c.scan->Cleanup(runtime);
-            if (!Succeeded(status)) return status;
-        }
+        const bool disabled = c.controls.ScanDisabled();
+        if (disabled) c.refreshRequested.store(false);
+        auto cleanup = Ok();
+        if (c.scan && (!c.running.load() || (disabled && (c.scan->InProgress() || !c.scan->Stopped()))))
+            cleanup = c.scan->Cleanup(runtime);
         if (!Bind(c, runtime)) { LogBinding(c); return Status(CABBIRD_STATUS_V1_UNAVAILABLE); }
         Object* manager{};
         if (!runtime.Invoke(c.getManager, nullptr, nullptr, &manager)) return Status(CABBIRD_STATUS_V1_FAILED);
         c.hudReady = manager != nullptr;
-        const auto refresh = c.running.load() && manager && c.refreshRequested.exchange(false);
+        const auto refresh = !disabled && c.running.load() && manager && c.refreshRequested.exchange(false);
         const auto range = c.running.load() ? c.controls.DesiredRange(manager != nullptr, refresh) : 0.f;
         const bool ok = range > 0.f ? Apply(c, runtime, manager, range) : Restore(c, runtime, manager);
         if (!ok) LogApply(c);
+        if (!Succeeded(cleanup)) return cleanup;
         if (!ok && refresh) c.refreshRequested.store(true);
-        if (ok && c.running.load() && c.scan) {
+        if (!disabled && ok && c.running.load() && c.scan) {
             if (refresh) {
                 const auto status = c.scan->Cleanup(runtime);
                 if (!Succeeded(status)) { c.refreshRequested.store(true); return status; }
@@ -272,6 +274,11 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* user, std::uint32_t) noexcept {
 void CABBIRD_CALL Unload(void* user) noexcept { try { delete static_cast<Context*>(user); } catch (...) {} }
 void DrawStatus(Context& c) {
     const auto snapshot = c.display.load();
+    if (c.controls.ScanDisabled()) {
+        if (snapshot.phase == special_kibo::ScanPhase::CleanupFailed)
+            c.ui->text_wrapped(c.ui->user, StringView(snapshot.Message(c.text)));
+        return;
+    }
     const bool pending = c.refreshRequested.load();
     const bool loading = snapshot.phase == special_kibo::ScanPhase::Loading;
     if (c.ui->button_enabled(c.ui->user, StringView(c.text.Text("action.refresh", "Force refresh")), 0, 0, !pending && !loading))
@@ -308,7 +315,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     descriptor->id = StringView("cabbird.special-kibo-markers");
     descriptor->name = StringView("Special Kibo Markers");
-    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.1.1");
+    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.1.2");
     descriptor->on_load = Load; descriptor->on_start = Start; descriptor->on_stop = Stop;
     descriptor->on_unload = Unload; descriptor->on_update = Update; descriptor->on_draw = Draw;
     return Ok();

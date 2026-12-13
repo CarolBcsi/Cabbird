@@ -97,6 +97,7 @@
     "table.collection_id": "采集 ID",
     "table.spawner_id": "Spawner ID",
     "table.identity": "识别信息",
+    "queue.filtered_all": "全部目标已被隐藏，请勾选更多分类或取消隐藏选项",
     "table.no_name_matches": "没有名称匹配此筛选条件的采集物",
     "table.no_unknown_names": "当前结果中没有名称未识别的采集物",
     "table.no_distance_matches": "当前分类和距离范围内没有目标",

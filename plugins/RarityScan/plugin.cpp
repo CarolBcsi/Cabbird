@@ -1036,7 +1036,7 @@ struct Target {
             colorfulId == other.colorfulId && typeId == other.typeId &&
             position[0] == other.position[0] && position[1] == other.position[1] &&
             position[2] == other.position[2] && category == other.category &&
-            name == other.name && kind == other.kind && completion == other.completion &&
+            name == other.name && kind == other.kind && rarity == other.rarity && completion == other.completion &&
             matchedByType == other.matchedByType;
     }
 };
@@ -1537,6 +1537,7 @@ private:
 // ---------------------------------------------------------------------------
 
 enum class Phase { Stopped, Binding, Catalogue, Scanning, Ready, Unavailable };
+enum class ExportPhase { Idle, Writing, Saved, Failed };
 enum class Completion { Unknown, Incomplete, Complete };
 enum class Command { None, Scan };
 
@@ -1626,6 +1627,26 @@ struct Model {
     std::vector<std::string> states;
     std::vector<std::string> sources;
     bool operator==(const Model&) const = default;
+};
+
+// Render owns the indices. Do not retain old catalogues when the window closes.
+class CatalogueView {
+public:
+    std::span<const std::size_t> Rows(const std::shared_ptr<const Model>& model, const Settings& settings) {
+        if (source_.lock() != model || categories_ != settings.categories) {
+            rows_.clear();
+            rows_.reserve(model->targets.size());
+            for (std::size_t i = 0; i < model->targets.size(); ++i)
+                if (RarityEnabled(settings, model->targets[i].specialType)) rows_.push_back(i);
+            categories_ = settings.categories;
+            source_ = model;
+        }
+        return rows_;
+    }
+private:
+    std::weak_ptr<const Model> source_;
+    std::vector<std::int32_t> categories_;
+    std::vector<std::size_t> rows_;
 };
 
 // The map's node list, indexed by the object id it marks. A node carries the
@@ -1999,6 +2020,9 @@ struct Context {
     std::array<char, 128> nameBuffer{};
     std::atomic<std::shared_ptr<const Settings>> options;
     std::atomic<std::shared_ptr<const Model>> model;
+    CatalogueView catalogueView;
+    std::atomic<ExportPhase> exportPhase{};
+    std::shared_ptr<const Model> exportSnapshot;
     // The words of the window.  They do not change while the plugin runs, so
     // they are made once and kept, for the window must not make a word of
     // its own every frame.  The window is the only thread that reads them.
@@ -7769,6 +7793,64 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* user, const CabbirdIl2CppApiV2* a
 // Catalogue export
 // ---------------------------------------------------------------------------
 
+// Export only the published catalogue. Live object handles and probe data stay out of the file.
+std::string CatalogueDocument(const Model& model) {
+    Json document{{"currentWorldId", model.worldId}, {"worldName", model.worldName}, {"day", model.cacheDay}};
+    auto& targets = document["targets"] = Json::array();
+    targets.get_ref<Json::array_t&>().reserve(model.targets.size());
+    struct Bounds {
+        std::size_t count{};
+        std::array<double, 3> low{}, high{};
+    };
+    std::map<std::int32_t, Bounds> bounds;
+    for (const auto& row : model.targets) {
+        targets.push_back({{"mapId", row.mapId}, {"objectId", row.objectId}, {"petId", row.petId},
+            {"groupId", row.groupId}, {"specialType", row.specialType}, {"rarity", row.rarity},
+            {"kind", row.kind}, {"category", row.category}, {"name", row.name},
+            {"completion", row.completion}, {"colorfulId", row.colorfulId},
+            {"worldId", row.worldId}, {"pointId", row.pointId},
+            {"position", {row.position[0], row.position[1], row.position[2]}}});
+        auto& map = bounds[row.worldId];
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            const auto value = row.position[axis];
+            if (!map.count || value < map.low[axis]) map.low[axis] = value;
+            if (!map.count || value > map.high[axis]) map.high[axis] = value;
+        }
+        ++map.count;
+    }
+    auto& maps = document["maps"] = Json::object();
+    for (const auto& [id, map] : bounds)
+        maps[std::to_string(id)] = {{"count", map.count}, {"min", map.low}, {"max", map.high}};
+    document["diagnostics"] = {{"catalogTypes", model.types}, {"catalogEntries", model.entries},
+        {"typeRows", model.typeRows}, {"collectionRows", model.collectionRows}, {"missingNames", model.missingNames}};
+    return document.dump();
+}
+
+void CABBIRD_CALL WriteCatalogue(void* raw, CabbirdGenerationHandleV1) noexcept {
+    auto& c = *static_cast<Context*>(raw);
+    bool saved{};
+    try {
+        const auto snapshot = std::move(c.exportSnapshot);
+        const auto document = CatalogueDocument(*snapshot);
+        saved = Succeeded(c.storage->write_atomic(c.storage->user, StringView("rarity-scan-dump.json"),
+            {reinterpret_cast<const std::uint8_t*>(document.data()), document.size()}));
+    } catch (...) {}
+    c.exportPhase.store(saved ? ExportPhase::Saved : ExportPhase::Failed);
+}
+
+void QueueCatalogueExport(Context& c, const std::shared_ptr<const Model>& snapshot) {
+    // Render transfers a single immutable snapshot to Worker, without copying rows on the UI thread.
+    if (c.exportPhase.load() == ExportPhase::Writing) return;
+    c.exportPhase.store(ExportPhase::Writing);
+    c.exportSnapshot = snapshot;
+    CabbirdGenerationHandleV1 task{};
+    if (!c.storage || !c.storage->write_atomic || !c.scheduler || !c.scheduler->schedule ||
+        !Succeeded(c.scheduler->schedule(c.scheduler->user, 0, WriteCatalogue, &c, &task))) {
+        c.exportSnapshot.reset();
+        c.exportPhase.store(ExportPhase::Failed);
+    }
+}
+
 // The directory the host keeps for this plugin.
 //
 // The host hands it over while the plugin loads, and it is the only place the
@@ -8622,6 +8704,20 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             c.ui->text(c.ui->user, StringView(c.words.Text("hotkey.hint", "Backspace clears; Esc cancels.")));
         }
 
+        const auto exportPhase = c.exportPhase.load();
+        const bool canExport = !busy && model && model->phase == Phase::Ready && !model->targets.empty()
+            && exportPhase != ExportPhase::Writing;
+        if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("action.export", "Export catalogue (all categories)")),
+                0, 0, canExport)) {
+            QueueCatalogueExport(c, model);
+        } else if (exportPhase == ExportPhase::Saved) {
+            c.ui->text(c.ui->user, StringView(c.words.Text("status.exported",
+                "Saved rarity-scan-dump.json in the plugin state directory")));
+        } else if (exportPhase == ExportPhase::Failed) {
+            c.ui->text(c.ui->user, StringView(c.words.Text("status.export_failed",
+                "Export failed. Check the plugin state directory and retry.")));
+        }
+
         // A scan that is running says so through the scan button, which is
         // switched off until it is over. The numbers of the scan are written
         // to the log when the scan is done; the window only says what the
@@ -8834,17 +8930,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         // hides every row must still say so, and the categories above it are
         // the way back to the whole list.
         if (model && (!model->targets.empty() || !model->categories.empty())) {
-            // The list shows the targets of the selected categories only.
-            std::vector<const Target*> view;
-            // The room for every row is taken at once, for the list is made
-            // every frame and the window must not grow it again and again.
-            view.reserve(model->targets.size());
-            for (const auto& target : model->targets) {
-                // The rarity of the individual is the server's own word, and it
-                // knows only the ones near the player.
-                const bool rareOk = RarityEnabled(c.uiSettings, target.specialType);
-                if (rareOk) view.push_back(&target);
-            }
+            const auto view = c.catalogueView.Rows(model, c.uiSettings);
             constexpr std::size_t kRowsPerPage = 10;
             if (view.empty()) {
                 c.ui->text(c.ui->user, StringView(c.words.Text("table.filtered_empty", "No target in the selected categories")));
@@ -8887,7 +8973,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 cell(c.words.Text("action.catch", "Catch"));
                 const auto first = page * kRowsPerPage;
                 for (std::size_t index = first; index < std::min(view.size(), first + kRowsPerPage); ++index) {
-                    const auto& target = *view[index];
+                    const auto& target = model->targets[view[index]];
                     c.ui->table_next_row(c.ui->user);
                     cell(target.category);
                     // The name of the pet, with the number of the codex in
@@ -10069,6 +10155,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView("carolbicsi.rarity-scan"), cabbird::sdk::StringView("Rarity Scan"),
-        cabbird::sdk::StringView("CarolBicsi"), cabbird::sdk::StringView("1.3.5"), Load, Start, Stop, Unload, Update, Draw};
+        cabbird::sdk::StringView("CarolBicsi"), cabbird::sdk::StringView("1.3.6"), Load, Start, Stop, Unload, Update, Draw};
     return {CABBIRD_STATUS_V1_OK, 0, {nullptr, 0}};
 }

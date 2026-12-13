@@ -4,7 +4,7 @@
   "name": "Special Kibo Markers",
   "author": "Cabbird / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Shows special Kibo across the map, with optional marker range, display duration and shortcuts.",
   "entry": "plugin.dll",
   "api": {"major": 1, "minMinor": 0, "maxMinor": 0},

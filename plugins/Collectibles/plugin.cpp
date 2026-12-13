@@ -399,10 +399,12 @@ struct Model {
 };
 constexpr std::size_t kRowsPerPage = 20;
 using ResultPage = std::vector<Target>;
+enum class EmptyReason { None, Category, Name, Distance, Unknown };
 struct Results {
     std::vector<std::shared_ptr<const ResultPage>> pages;
     std::size_t total{};
     std::shared_ptr<const std::array<double, 3>> distanceOrigin;
+    EmptyReason emptyReason{};
 };
 struct Context {
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
@@ -790,10 +792,13 @@ void RebuildView(Context& c) {
     // Keep the reference point with the rows it filtered or sorted until the next publication.
     c.resultOrigin = settings && (settings->distanceFilter || settings->sortColumn == kDistanceSortColumn)
         ? distanceOrigin : nullptr;
+    bool categoryMatched{}, nameMatched{};
     for (std::size_t index = 0; index < c.queue.size(); ++index) {
         const auto& target = c.queue[index];
         if (settings && !TargetEnabled(*settings, target)) continue;
+        categoryMatched = true;
         if (settings && !NameMatchesFilter(target, settings->nameFilter)) continue;
+        nameMatched = true;
         if (settings && settings->distanceFilter &&
             (!distanceOrigin || !WithinDistance(*distanceOrigin, target, settings->distanceMeters))) continue;
         c.view.push_back(&target);
@@ -802,6 +807,17 @@ void RebuildView(Context& c) {
         // The cached flag uses the old HasSpecificName rule, not translated display wording.
         if (settings && settings->onlyUnknownNames && target.displayText->hasSpecificName) continue;
         c.resultView.push_back(&target);
+    }
+    // No page will be dirty for an empty view. Publish its reason with the same filter snapshot.
+    if (c.resultView.empty()) {
+        auto empty = std::make_shared<Results>();
+        if (!c.queue.empty() && settings) {
+            if (!categoryMatched) empty->emptyReason = EmptyReason::Category;
+            else if (!nameMatched) empty->emptyReason = EmptyReason::Name;
+            else if (c.view.empty() && distanceOrigin) empty->emptyReason = EmptyReason::Distance;
+            else if (!c.view.empty() && settings->onlyUnknownNames) empty->emptyReason = EmptyReason::Unknown;
+        }
+        c.results.store(std::move(empty));
     }
     if (settings && settings->sortColumn == kDistanceSortColumn && distanceOrigin) {
         const bool ascending = settings->sortAscending != 0;
@@ -830,7 +846,6 @@ bool ConsumeViewDirty(Context& c) {
 }
 void Publish(Context& c) {
     if (ConsumeViewDirty(c)) RebuildView(c);
-    if (const auto settings = c.options.load()) c.dirtyPages.insert(settings->page);
     if (c.categoriesDirty && c.game.phase != Phase::Scanning) {
         RebuildCategories(c);
         c.categoriesDirty = false;
@@ -851,7 +866,7 @@ void Publish(Context& c) {
     c.game.total = static_cast<std::uint32_t>(c.view.size());
     c.dirtyPages.clear(); c.resultPublished = Clock::now();
 }
-void CommitUiSettings(Context& c, const Settings& before, const Settings& edited) {
+void CommitUiSettings(Context& c, Settings before, const Settings& edited) {
     auto expected = c.options.load();
     for (;;) {
         Settings updated = expected ? *expected : edited;
@@ -884,8 +899,10 @@ void CommitUiSettings(Context& c, const Settings& before, const Settings& edited
             updated.categories = edited.categories;
         const auto replacement = std::make_shared<const Settings>(updated);
         if (!c.options.compare_exchange_weak(expected, replacement)) continue;
+        // Every page is already in the published result. Navigation only changes the page to draw.
+        before.page = edited.page;
+        if (before != edited) c.viewDirty.store(true, std::memory_order_release);
         c.settings = updated;
-        c.viewDirty.store(true, std::memory_order_release);
         static_cast<void>(c.saves.Queue(Json(updated).dump()));
         return;
     }
@@ -1735,7 +1752,9 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             } else if (c.playerPositionValid) {
                 c.lastPlayerSnapshotFailure.clear();
             }
-            if (!busy) {
+            const auto previous = c.distanceOrigin.load(std::memory_order_acquire);
+            const bool changed = c.playerPositionValid ? !previous || *previous != c.playerPosition : previous != nullptr;
+            if (!busy && changed) {
                 std::shared_ptr<const std::array<double, 3>> origin;
                 if (c.playerPositionValid)
                     origin = std::make_shared<const std::array<double, 3>>(c.playerPosition);
@@ -1939,15 +1958,26 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 c.ui->end_table(c.ui->user);
             }
             pagination("bottom");
-        } else if (model && model->scanValid && results && c.settings.distanceFilter) {
-            c.ui->text(c.ui->user, StringView(c.text.Text(
-                "table.no_distance_matches", "No targets match the selected categories and distance range.")));
-        } else if (model && model->scanValid && results && !c.settings.nameFilter.empty()) {
-            c.ui->text(c.ui->user, StringView(c.text.Text(
-                "table.no_name_matches", "No collectibles match this name filter.")));
-        } else if (model && model->scanValid && results && c.settings.onlyUnknownNames) {
-            c.ui->text(c.ui->user, StringView(c.text.Text(
-                "table.no_unknown_names", "No unidentified names in this result set.")));
+        } else if (model && model->scanValid && results) {
+            switch (results->emptyReason) {
+            case EmptyReason::Category:
+                c.ui->text(c.ui->user, StringView(c.text.Text("queue.filtered_all",
+                    "All targets are hidden. Select more categories or turn off hide filters.")));
+                break;
+            case EmptyReason::Name:
+                c.ui->text(c.ui->user, StringView(c.text.Text(
+                    "table.no_name_matches", "No collectibles match this name filter.")));
+                break;
+            case EmptyReason::Distance:
+                c.ui->text(c.ui->user, StringView(c.text.Text(
+                    "table.no_distance_matches", "No targets match the selected categories and distance range.")));
+                break;
+            case EmptyReason::Unknown:
+                c.ui->text(c.ui->user, StringView(c.text.Text(
+                    "table.no_unknown_names", "No unidentified names in this result set.")));
+                break;
+            case EmptyReason::None: break;
+            }
         }
         if (c.settings != before) CommitUiSettings(c, before, c.settings);
         c.hotkeys.Draw(c.ui);

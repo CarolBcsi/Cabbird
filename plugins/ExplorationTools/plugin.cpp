@@ -100,7 +100,13 @@ constexpr std::pair<const char*, const char*> kMetricLabels[]{
 static_assert(std::size(kMetricLabels) == static_cast<unsigned>(ProgressMetric::KiboEggs));
 using VisitedTargets = std::set<std::pair<ProgressMetric, std::int64_t>>;
 enum class Command { None, Start, Waypoints, Stop, Claim, Refresh, Teleport, NextTarget, ResetVisited, Radar };
-enum class ViewIssue { None, Scene, Service };
+enum class ViewIssue { None, Scene, Player, Service };
+
+ViewIssue UnavailableIssue(bool stop, bool requested, bool playerReady, ViewIssue previous) {
+    if (stop || (!requested && previous != ViewIssue::Scene && previous != ViewIssue::Player))
+        return ViewIssue::None;
+    return playerReady ? ViewIssue::Scene : ViewIssue::Player;
+}
 struct Intent { Command command{}; double position[3]{}; std::uint64_t generation{}; int scene{}; };
 struct Model {
     Json report = Json::object();
@@ -394,8 +400,16 @@ CabbirdStatusV1 CABBIRD_CALL TickV2(void* raw, const CabbirdIl2CppApiV2* api) no
             // Either stop control counts here: the explorer intent, or the collection panel's Stop, which
             // Farm::Tick never sees while the scene is unavailable.
             const bool stop = (intent && intent->command == Command::Stop) || c.farm.StopRequested();
-            const bool showScene = !stop && (intent || c.farm.StartRequested() || automaticWork || c.viewIssue.load() == ViewIssue::Scene);
-            if (intent && (intent->command == Command::Start || intent->command == Command::Waypoints)) c.automaticFailed.store(true);
+            const auto previous = c.viewIssue.load();
+            const auto issue = UnavailableIssue(stop, intent || c.farm.StartRequested() || automaticWork ||
+                c.farm.Running(), playerReady, previous);
+            if (!stop && intent && (intent->command == Command::Start || intent->command == Command::Waypoints)) {
+                c.automaticFailed.store(false);
+                Failure(c, playerReady ? "Cannot start exploration: scene is not prepared"
+                                       : "Cannot start exploration: controlled player is unavailable");
+            } else if (issue == ViewIssue::Player && previous != issue && (automaticWork || c.farm.Running())) {
+                Failure(c, "Exploration paused until control of the player is restored");
+            }
             // A kibo transformation or a short load leaves the player or map unreadable for a moment: the run
             // pauses itself and goes on once the scene is back, and still stops if the world changed meanwhile.
             const bool holdRun = c.explorer.Running() && !stop;
@@ -411,7 +425,7 @@ CabbirdStatusV1 CABBIRD_CALL TickV2(void* raw, const CabbirdIl2CppApiV2* api) no
             c.automatic = holdRun;
             if (stop) c.automaticFailed.store(false);
             c.busy.Set(c.explorer.Busy() || c.farm.Busy());
-            update.issue = showScene ? ViewIssue::Scene : ViewIssue::None;
+            update.issue = issue;
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         }
         using Clock = std::chrono::steady_clock;
@@ -773,6 +787,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         const WindowFrame window(c.windows, c.window);
         if (!window) { c.visible.store(false); c.hotkeys.CancelCapture(); return; }
         c.visible.store(true);
+        if (issue == ViewIssue::Player) ui->text(ui->user, StringView(c.text.Text("error.player",
+            "Regain control of your character. If transformed, finish or leave the challenge")));
         if (issue == ViewIssue::Scene) ui->text(ui->user, StringView(c.text.Text("error.scene", "Enter a scene before using this action")));
         if (issue == ViewIssue::Service) ui->text(ui->user, StringView(c.text.Text("error.service", "Exploration data is unavailable. Try again later")));
         bool hotkeys_drawn{}, progress_drawn{};
@@ -983,6 +999,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         sdk::StringView(kId), sdk::StringView("Exploration Tools"), sdk::StringView("Cabbird / sunxiaoshou / Sakuya / CarolBicsi"),
-        sdk::StringView("1.1.9"), Load, Start, Stop, Unload, Update, Draw};
+        sdk::StringView("1.1.10"), Load, Start, Stop, Unload, Update, Draw};
     return sdk::Ok();
 }

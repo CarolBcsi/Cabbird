@@ -97,6 +97,7 @@
     "table.collection_id": "採集 ID",
     "table.spawner_id": "Spawner ID",
     "table.identity": "識別資訊",
+    "queue.filtered_all": "全部目標已被隱藏，請勾選更多分類或取消隱藏選項",
     "table.no_name_matches": "沒有名稱符合此篩選條件的收集物",
     "table.no_unknown_names": "目前結果中沒有名稱未識別的收集物",
     "table.no_distance_matches": "目前分類和距離範圍內沒有目標",
