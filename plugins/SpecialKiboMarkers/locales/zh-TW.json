@@ -15,7 +15,7 @@
     "scan.map-changed": "地圖已切換",
     "scan.failed": "掃描失敗，請查看記錄",
     "scan.cleanup-failed": "上次掃描清理失敗",
-    "scan.unavailable": "地圖標記無法使用，請檢查外掛記錄",
+    "scan.unavailable": "地圖標記無法使用，請檢查插件記錄",
     "plugin.description": "切換地圖時自動定位特殊奇波，可自訂標記距離、顯示時間和快捷鍵",
     "settings.disable-scan": "停用地圖掃描並停止目前掃描",
     "settings.custom": "自訂標記顯示",

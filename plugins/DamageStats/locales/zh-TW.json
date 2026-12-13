@@ -83,7 +83,7 @@
     "live.archive": "歷史與回放",
     "live.enabled": "即時觀測傷害",
     "live.reset": "重設即時統計",
-    "live.failed": "暫時無法讀取受擊紀錄，可查看外掛日誌",
+    "live.failed": "暫時無法讀取受擊紀錄，可查看插件日誌",
     "column.official": "官方傷害",
     "window.title": "傷害回放",
     "plugin.description": "顯示即時傷害排名，自動記錄戰鬥，回看技能、事件、增益和養成快照",

@@ -2526,12 +2526,13 @@ void DrawTrackedTab(Context& c, const Model* model, bool live, bool available) {
         const auto label = name && !name->empty() ? *name : std::string();
         if (!label.empty()) ui->text(ui->user, StringView(label));
         if (valid) {
-            ui->text(ui->user, StringView(Format(c.text, "tracked.target_line", "X {0}   Y {1}   Z {2}",
-                {Number(side ? c.sideTargetX.load() : c.tracedTargetX.load()),
+            ui->text(ui->user, StringView(Format(c.text, "tracked.target_line", "Task #{0}   X {1}   Y {2}   Z {3}",
+                {std::to_string(task), Number(side ? c.sideTargetX.load() : c.tracedTargetX.load()),
                  Number(side ? c.sideTargetY.load() : c.tracedTargetY.load()),
                  Number(side ? c.sideTargetZ.load() : c.tracedTargetZ.load())})));
         } else if (task > 0) {
-            ui->text(ui->user, StringView(c.text.Text("tracked.target_line_only", "No position for this task")));
+            ui->text(ui->user, StringView(Format(c.text, "tracked.target_line_only",
+                "Task #{0} has no available position", {std::to_string(task)})));
         } else {
             ui->text(ui->user, StringView(c.text.Text("tracked.target_none", "No target read yet")));
         }
@@ -2919,7 +2920,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           cabbird::sdk::StringView("cabbird.player-teleport"),
           cabbird::sdk::StringView("Player Teleport"),
           cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-          cabbird::sdk::StringView("1.4.10"),
+          cabbird::sdk::StringView("1.4.11"),
           Load,
           Start,
           Stop,
