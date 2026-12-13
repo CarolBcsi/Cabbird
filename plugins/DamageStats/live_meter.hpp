@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <compare>
 #include <string>
 #include <vector>
@@ -71,6 +72,7 @@ struct LiveRow {
 };
 
 inline constexpr std::size_t kDamageBins = 40;
+inline constexpr auto kIdleTimeout = std::chrono::seconds(15);
 // Include the last hit in the last bin. Use the same boundaries for live data and replays.
 inline std::size_t DamageBin(std::uint64_t offset, std::uint64_t duration) {
     return (std::min)(static_cast<std::size_t>(double(offset) * kDamageBins / double(duration)), kDamageBins - 1);
@@ -82,6 +84,11 @@ struct Fight {
     std::int64_t started{};
     std::array<std::uint64_t,kDamageBins> curve{};
     bool from_archive{};
+    int map{};
+    std::chrono::steady_clock::time_point lastDamage{};
+    bool VisibleOnMeter(std::chrono::steady_clock::time_point now) const {
+        return !from_archive && now - lastDamage < kIdleTimeout;
+    }
 };
 using Fights = std::vector<std::shared_ptr<const Fight>>;
 struct LiveHit {
@@ -114,11 +121,22 @@ struct Observation {
     StatusEffect effect;
     int skill{};
 };
+struct PetBuild {
+    struct Aptitude { std::uint32_t attribute, level, initial; std::int32_t value; };
+    struct Skill { std::uint32_t id, level, slot; };
+    std::vector<Aptitude> aptitudes;
+    std::vector<std::uint32_t> talents;
+    std::vector<Skill> genes, skills;
+    std::optional<std::uint32_t> rank, grade;
+    std::optional<int> special;
+    bool identified{};
+};
 struct UnitDescription {
     std::int64_t time{};
     Participant actor;
     int level{}, config{};
     std::vector<std::pair<std::string, std::int64_t>> attributes;
+    PetBuild pet;
 };
 struct Recording {
     std::vector<LiveHit> hits;
@@ -188,23 +206,30 @@ public:
     }
     bool Active() const { return !hits.empty(); }
     unsigned Number() const { return number; }
-    void Battle(bool active, Clock::time_point now = Clock::now()) {
+    void Battle(bool active, Clock::time_point = Clock::now()) {
         if (!Active()) return;
         if (active) {
             wasInBattle = true;
-            last = now;
+            // A persistent battle flag is not damage and must not keep the HUD alive.
         }
         else if (wasInBattle) Finish("battle_end");
     }
     void Describe(Clock::time_point now, const Participant& actor, int level, int config,
-                  std::vector<std::pair<std::string, std::int64_t>> attributes = {}) {
+                  std::vector<std::pair<std::string, std::int64_t>> attributes = {}, PetBuild pet = {}) {
         if (!Active() || !players.contains(actor.player) || actor.kind == SourceKind::Unknown || level <= 0 || config <= 0) return;
         auto& previous = states[actor];
-        if (previous.level == level && previous.config == config) return;
+        if (previous.level == level && previous.config == config) {
+            if (pet.identified) for (auto it=units.rbegin(); it!=units.rend(); ++it) {
+                if (it->actor != actor || it->config != config) continue;
+                if (!it->pet.identified) it->pet=std::move(pet);
+                break;
+            }
+            return;
+        }
         previous.level = level;
         previous.config = config;
         units.push_back({started + std::chrono::duration_cast<std::chrono::nanoseconds>(now - first).count(),
-                         actor, level, config, std::move(attributes)});
+                         actor, level, config, std::move(attributes), std::move(pet)});
     }
     void Observe(Clock::time_point now, const Participant& actor, const ActiveEffects* effects, int skill, int frame) {
         if (!Active() || !players.contains(actor.player)) return;
@@ -291,11 +316,12 @@ private:
         if (local > 0) recording.local_player_id = local;
     }
     std::shared_ptr<const Fight> Current() const {
-        // Keep DPS and the curve aligned with the log's last hit. Battle
-        // state updates govern the inactivity timeout, not the damage clock.
+        // Keep DPS and the curve aligned with the log, independently of the HUD timeout.
         const auto duration=hits.empty() ? 0 : hits.back().time-started;
         Fight fight{number, static_cast<double>(duration) / 1e9, 0, Snapshot()};
         fight.started = started;
+        fight.map = world;
+        fight.lastDamage = last;
         if (duration > 0) {
             // Hits arrive in clock order. As duration grows each bin's right edge
             // can only move forward. Start at the later of its cached prefix and
@@ -317,7 +343,7 @@ private:
     }
 public:
     void Expire(Clock::time_point now) {
-        if (!players.empty() && now - last >= std::chrono::seconds(12)) Finish("timeout");
+        if (!players.empty() && now - last >= kIdleTimeout) Finish("timeout");
     }
     std::vector<Recording> Take() { return std::exchange(completed, {}); }
     // Only requested by an open report. The HUD keeps using the lightweight Fight.

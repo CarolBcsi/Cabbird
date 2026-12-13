@@ -42,6 +42,9 @@ struct Document {
     std::filesystem::path path;
     damage_stats::Encounter encounter;
     std::int64_t previewStart{};
+    std::shared_ptr<const damage_stats::Recording> preview;
+    bool japanese{};
+    std::optional<damage_stats::AccountHero> portraitAccount;
 };
 
 struct PlayerFilter {
@@ -94,9 +97,9 @@ struct EventSelection {
                 row.target_id != detail->target_id) return false;
             if (detail->attributed ? row.player != detail->player : row.unowned_source != detail->player) return false;
             return detail->skill_id.empty() ? (row.skill_id.empty() || row.skill_id == "0") && row.label == detail->skill
-                                            : row.skill_id == detail->skill_id;
+                                            : row.DisplaySkill() == detail->skill_id;
         }
-        if (source != row.source_id || id != row.skill_id) return false;
+        if (source != row.source_id || id != row.DisplaySkill()) return false;
         const bool buff = row.kind == "buff" || row.kind == "buff_baseline";
         return buff_target ? buff && *buff_target == row.target_id : !buff;
     }
@@ -142,6 +145,7 @@ struct BuildWindow {
 
 struct SheetWork {
     damage_stats::Sheet sheet;
+    const damage_stats::ReportIcons* icons{};
     std::vector<std::uint8_t> png;
     std::atomic_bool ready{};
 };
@@ -204,7 +208,28 @@ struct Context {
     int overlay{1}, livePlayer{};
     unsigned fightNumber{};
     float x{3}, y{45}, zoom{1};
-    Json names;
+    Json names, japaneseNames;
+    std::string hostLocale;
+    std::atomic_bool gameJapanese{}, japanese{};
+    std::atomic<damage_stats::AccountHero> accountHero{};
+    std::chrono::steady_clock::time_point nextGameInfo{};
+    const Json& Names() const { return japanese ? japaneseNames : names; }
+    std::string Format(std::string_view key, std::string_view english,
+                       std::span<const std::string_view> args={}) const {
+        // The host locale is fixed for this process. For a different in-game
+        // locale use the matching package template and the same SDK formatter.
+        const std::string_view locale=japanese ? "ja-JP" : "zh-CN";
+        if (!hostLocale.empty() && hostLocale!=locale) {
+            const auto& active=Names();
+            if (const auto messages=active.find("messages"); messages!=active.end()) {
+                const auto it=messages->find(key);
+                if (it!=messages->end() && it->is_string())
+                    return text.Format("game."+std::string(locale)+"."+std::string(key),
+                        it->get_ref<const std::string&>(),args);
+            }
+        }
+        return text.Format(key,english,args);
+    }
     cabbird::sdk::ConfigSaveQueue save;
     const CabbirdCoreServiceV1* core{};
     const CabbirdUiServiceV1* ui{};
@@ -303,7 +328,7 @@ const T* Query(const CabbirdHostApiV1* host, std::string_view id) {
 }
 
 std::string T(Context& c, std::string_view key, std::string_view english) {
-    return c.text.Text(key, english);
+    return c.Format(key, english);
 }
 
 void Text(Context& c, std::string_view value) { c.ui->text(c.ui->user, StringView(value)); }
@@ -481,28 +506,43 @@ std::string PartyName(Context& c, const std::string& name, bool identified, bool
     else {
         const auto number=std::to_string(index);
         const std::array<std::string_view,1> args{number};
-        role=identified ? c.text.Format("party.teammate","Teammate {0}",args) :
-            c.text.Format("party.participant","P{0}",args);
+        role=identified ? c.Format("party.teammate","Teammate {0}",args) :
+            c.Format("party.participant","P{0}",args);
     }
     return name.empty() ? role : role+" · "+name;
 }
 
-// Only the presentation copy gets participant labels. Never key damage or
-// compare two fights by an ordinal, localized role or display name.
-void LabelParty(Context& c, damage_stats::Encounter& e) {
+// Only reports with unresolved hero names need redrawing on account changes.
+std::optional<damage_stats::AccountHero> ResolvePortraits(Context& c, damage_stats::Encounter& e) {
+    std::optional<damage_stats::AccountHero> account;
     // Pre-snapshot local histories have names, sometimes with no config IDs.
     // Resolve only the picture. A nickname is never a unit or damage key.
-    if (const auto index=c.names.find("portrait_candidates");index!=c.names.end()) {
+    if (const auto index=c.Names().find("portrait_candidates");index!=c.Names().end()) {
         for (auto& build:e.builds) if (build.observed_units) for (auto& unit:build.units) {
-            if (!unit.PortraitId().empty() || unit.name.empty()) continue;
+            if (!c.icons.Portrait(unit.companion,unit.PortraitId()).empty() || unit.name.empty()) continue;
+            if (!unit.config_id.empty() && unit.config_id!="0") continue;
             const auto& byName=index->at(unit.companion ? "pet" : "hero");
             const auto group=byName.find(unit.name);
             if (group==byName.end()) continue;
-            // Resolve a shared hero name only with an exclusive skill recorded
-            // for this exact player and actor. Buff and target IDs are not casts.
-            const auto rules=c.names.find("build_rules");
+            // Name-only buff sources can cover several forms of the same
+            // Kibo catalog entry. Use its base portrait without assigning a form,
+            // an owner, or the base form's stats to the observed unit.
+            if (unit.companion && group->size()>1 && c.Names().contains("species_portraits")) {
+                const auto& forms=c.Names().at("species_portraits");
+                const auto base=[&](const Json& candidate) {
+                    const auto& id=candidate.get_ref<const std::string&>();
+                    return forms.value(id,id);
+                };
+                const auto id=base(group->front());
+                if (!c.icons.Portrait(true,id).empty() && std::ranges::all_of(*group,[&](const auto& item){
+                    return base(item)==id;
+                })) {unit.portrait_fallback=id; continue;}
+            }
+            // A cast from this exact player and actor is better evidence of
+            // their appearance at the time than a later account selection.
+            const auto rules=c.Names().find("build_rules");
             if (!unit.companion && group->size()>1 && !unit.id.empty() &&
-                rules!=c.names.end() && rules->contains("portrait_skills")) {
+                rules!=c.Names().end() && rules->contains("portrait_skills")) {
                 const auto& keys=rules->at("portrait_skills");
                 std::string matched;
                 for (const auto& event:e.timeline) {
@@ -515,6 +555,21 @@ void LabelParty(Context& c, damage_stats::Encounter& e) {
                 }
                 if (!matched.empty()) { unit.portrait_fallback=std::move(matched); continue; }
             }
+            // Old local archives predate local_player_id but still record the
+            // owner's ID. Neither a nickname nor a single-player roster proves
+            // ownership. Do not apply the current account to a shared export.
+            if (!unit.companion && group->size()>1 && e.local_observation && !e.manual_export &&
+                (e.local_player_id.empty() || e.local_player_id==build.player_id)) {
+                if (!account) account=c.accountHero.load();
+                if (account->player && build.player_id==std::to_string(account->player)) {
+                    auto id=std::to_string(account->config);
+                    if (std::find(group->begin(),group->end(),id)!=group->end() &&
+                        !c.icons.Portrait(false,id).empty()) {
+                        unit.portrait_fallback=std::move(id);
+                        continue;
+                    }
+                }
+            }
             const auto& id=group->front().get_ref<const std::string&>();
             const auto png=c.icons.Portrait(unit.companion,id);
             if (!png.empty() && std::all_of(group->begin()+1,group->end(),[&](const auto& candidate) {
@@ -522,6 +577,12 @@ void LabelParty(Context& c, damage_stats::Encounter& e) {
             })) unit.portrait_fallback=id;
         }
     }
+    return account;
+}
+
+// Only the presentation copy gets participant labels. Never key damage or
+// compare two fights by an ordinal, localized role or display name.
+void LabelParty(Context& c, damage_stats::Encounter& e) {
     auto& names=e.participant_names;
     for (const auto& p:e.players) if (p.attributed && !p.id.empty()) names.try_emplace(p.id,p.name);
     for (const auto& b:e.builds) if (!b.player_id.empty()) names.try_emplace(b.player_id,b.player);
@@ -599,12 +660,14 @@ void CABBIRD_CALL Import(void* raw, CabbirdGenerationHandleV1) noexcept {
             preview = std::move(c.pendingPreview);
         }
         const auto path = Utf8Path(pending);
-        auto result = preview ? damage_stats::AnalyzeRecording(*preview, &c.names)
-                              : damage_stats::ReadEncounter(path, Cancelled, &c, &c.names);
+        auto result = preview ? damage_stats::AnalyzeRecording(*preview, &c.Names())
+                              : damage_stats::ReadEncounter(path, Cancelled, &c, &c.Names());
         std::shared_ptr<Document> document;
         if (result.error == damage_stats::Error::None) {
             document = std::make_shared<Document>();
             document->path = path;
+            document->japanese = c.japanese;
+            document->preview = preview;
             if (preview) {
                 document->previewStart = preview->hits.front().time;
                 document->name = T(c, "report.preview", "Battle snapshot");
@@ -614,6 +677,8 @@ void CABBIRD_CALL Import(void* raw, CabbirdGenerationHandleV1) noexcept {
                 document->meta = damage_stats::DescribeHistory(path);
             }
             document->encounter = std::move(result.encounter);
+            document->meta.map=damage_stats::MapLabel(c.Names(),document->encounter.map_id);
+            document->portraitAccount=ResolvePortraits(c,document->encounter);
             LabelParty(c,document->encounter);
             if (c.textures) {
                 try {
@@ -768,7 +833,7 @@ void CABBIRD_CALL Export(void* raw, CabbirdGenerationHandleV1) noexcept {
             const auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             const auto path = folder / L"Images" / (L"Cabbird-" + std::to_wstring(stamp) + L".png");
-            error = damage_stats::SavePng(report->encounter, report->meta, c.labels, path, c.names, c.icons, sections);
+            error = damage_stats::SavePng(report->encounter, report->meta, c.labels, path, c.Names(), c.icons, sections);
             if (error == damage_stats::Error::None) pngSaved = PathUtf8(path);
         } else error = damage_stats::ExportEncounter(source, Utf8Path(output), Cancelled, &c);
     } catch (...) { Log(c, "DamageStats archive export failed"); }
@@ -864,7 +929,7 @@ std::pair<std::size_t, std::size_t> Page(Context& c, std::size_t& page, std::siz
         if (scoped_button("page.next", "Next page", page < last)) ++page;
         c.ui->same_line(c.ui->user, 0, -1);
         const auto current = std::to_string(page + 1), total = std::to_string(last + 1);
-        Text(c, c.text.Format("page.count", "{0} / {1}", std::array<std::string_view, 2>{current, total}));
+        Text(c, c.Format("page.count", "{0} / {1}", std::array<std::string_view, 2>{current, total}));
     }
     return {page * per_page, (std::min)(count, (page + 1) * per_page)};
 }
@@ -1051,12 +1116,12 @@ bool DisplayBoard(Context& c, const damage_stats::Encounter& e, CabbirdGeneratio
         const auto scaleTime=e.duration/double(e.damage_curve.size());
         const auto begin=Number(scaleTime*point->bin), end=Number(scaleTime*(point->bin+1));
         const auto total=std::to_string(point->cumulative), dmg=std::to_string(e.damage_curve[point->bin]);
-        Text(c,c.text.Format("report.probe","{0} - {1} s     Damage {2}     Cumulative {3}",
+        Text(c,c.Format("report.probe","{0} - {1} s     Damage {2}     Cumulative {3}",
             std::array<std::string_view,4>{begin,end,dmg,total}));
     } else if (skill) {
         const auto damage = std::to_string(skill->damage), hits = std::to_string(skill->hits);
         const auto percent = Number(100.0 * skill->damage / e.damage);
-        Text(c,c.text.Format("report.skill_focus", "{0}     Damage {1}     {2}%     Hits {3}",
+        Text(c,c.Format("report.skill_focus", "{0}     Damage {1}     {2}%     Hits {3}",
              std::array<std::string_view,4>{skill->name,damage,percent,hits}));
     }
     return true;
@@ -1110,11 +1175,11 @@ void CoverageWarnings(Context& c, const damage_stats::Encounter& e) {
     if (e.legacy_mixed_damage) Text(c, T(c, "warning.mixed", "Legacy archive mixes damage sources"));
     if (e.gaps) {
         const auto count = std::to_string(e.gaps);
-        Text(c, c.text.Format("warning.gaps", "Data gaps: {0}", std::array<std::string_view, 1>{count}));
+        Text(c, c.Format("warning.gaps", "Data gaps: {0}", std::array<std::string_view, 1>{count}));
     }
     if (e.estimated_hits) {
         const auto count = std::to_string(e.estimated_hits);
-        Text(c, c.text.Format("warning.estimates", "Estimated hits: {0}", std::array<std::string_view, 1>{count}));
+        Text(c, c.Format("warning.estimates", "Estimated hits: {0}", std::array<std::string_view, 1>{count}));
     }
 }
 
@@ -1191,7 +1256,7 @@ void Details(Context& c, const damage_stats::Encounter& e) {
     if (c.player) {
         const auto& p = e.players[*c.player];
         const auto name = p.name.empty() ? T(c, "value.unknown", "Unknown") : p.name;
-        Text(c, c.text.Format("filter.player", "Showing: {0}", std::array<std::string_view, 1>{name}));
+        Text(c, c.Format("filter.player", "Showing: {0}", std::array<std::string_view, 1>{name}));
         c.ui->same_line(c.ui->user, 0, -1);
         if (Button(c, "filter.all", "All players")) {
             c.player.reset(); c.filtered_details.clear(); c.details_page = c.sheets[1].page = 0;
@@ -1238,8 +1303,8 @@ std::string Kind(Context& c, std::string_view kind) {
 std::string UnitSlot(Context& c, std::size_t slot, bool companion) {
     const auto number = std::to_string(slot + 1);
     const std::array<std::string_view, 1> args{number};
-    return companion ? c.text.Format("timeline.kibo_slot", "Kibo {0}", args) :
-        c.text.Format("timeline.character_slot", "Character {0}", args);
+    return companion ? c.Format("timeline.kibo_slot", "Kibo {0}", args) :
+        c.Format("timeline.character_slot", "Character {0}", args);
 }
 
 void RequestTimelineTexture(Context& c, const std::vector<std::uint32_t>& pixels, std::uint32_t height,
@@ -1259,7 +1324,7 @@ void CABBIRD_CALL PaintLanes(void* raw, CabbirdGenerationHandleV1) noexcept {
     if (job && !c.stopping) {
         try {
             const auto& data = *job->selection;
-            job->art = damage_stats::PaintTimeline(data.document->encounter, job->Formation(), c.names, c.icons,
+            job->art = damage_stats::PaintTimeline(data.document->encounter, job->Formation(), c.Names(), c.icons,
                 data.events, data.ranges, data.from, data.to, job->page);
         } catch (...) { Log(c, "DamageStats: could not paint timeline lanes"); }
         job->ready.store(true);
@@ -1408,20 +1473,21 @@ void DrawUnitLanes(Context& c, const std::shared_ptr<LaneJob>& current, float wi
         const auto& encounter=job.selection->document->encounter;
         auto label = BuffName(c, buff->buff_id) + "  ·  " + encounter.BuffActor(*buff,false)
             + "  ·  " + Number(buff->from) + " – " + Number(buff->to) + " s  ·  "
-            + c.text.Format("buff.stack_count", "Stacks ×{0}", std::array<std::string_view, 1>{count});
+            + c.Format("buff.stack_count", "Stacks ×{0}", std::array<std::string_view, 1>{count});
         if (!buff->source.empty()) label += "  ·  " + T(c, "column.source", "Source") + "  " + encounter.BuffActor(*buff,true);
         if (buff->open_boundary || buff->start_unknown || buff->end_unknown) label += "  ·  " + BuffBoundary(c, *buff);
         c.ui->text_wrapped(c.ui->user, StringView(label));
     }
 }
 
-std::string CatalogLabel(const Context& c, const char* category, const std::string& id, bool showId = true) {
-    const auto group = c.names.find(category);
-    if (group == c.names.end()) return id;
-    const auto name = group->find(id);
-    if (name == group->end() || !name->is_string()) return id;
-    const auto& label = name->get_ref<const std::string&>();
-    return showId ? label + " [" + id + "]" : label;
+std::string CatalogLabel(const Context& c, const char* category, const std::string& id) {
+    const auto& names=c.Names();
+    if (const auto group=names.find(category); group!=names.end()) {
+        const auto it=group->find(id);
+        if (it!=group->end() && it->is_string() && !it->get_ref<const std::string&>().empty())
+            return it->get<std::string>();
+    }
+    return c.Format("value.unknown","Unknown");
 }
 
 std::string BuffName(const Context& c, const std::string& id) {
@@ -1429,7 +1495,7 @@ std::string BuffName(const Context& c, const std::string& id) {
         const auto& names = c.history[c.selected]->encounter.buff_names;
         if (const auto it = names.find(id); it != names.end() && !it->second.empty()) return it->second;
     }
-    return CatalogLabel(c, "buffs", id, false);
+    return CatalogLabel(c, "buffs", id);
 }
 
 std::string EventTitle(Context& c, const damage_stats::Timeline& row) {
@@ -1444,7 +1510,7 @@ std::string EventTitle(Context& c, const damage_stats::Timeline& row) {
         }
         if (row.stacks) {
             const auto count = std::to_string(*row.stacks);
-            text += " / " + c.text.Format("buff.stack_count", "Stacks ×{0}", std::array<std::string_view,1>{count});
+            text += " / " + c.Format("buff.stack_count", "Stacks ×{0}", std::array<std::string_view,1>{count});
         }
         return text;
     }
@@ -1679,7 +1745,7 @@ void Timeline(Context& c, const damage_stats::Encounter& e) {
                 curve += bars[level];
             }
             const auto seconds = Time(e.seconds);
-            Text(c, c.text.Format("timeline.span", "Damage · 0–{0} s", std::array<std::string_view, 1>{seconds}));
+            Text(c, c.Format("timeline.span", "Damage · 0–{0} s", std::array<std::string_view, 1>{seconds}));
             Text(c, curve);
         }
     }
@@ -1889,7 +1955,7 @@ void Timeline(Context& c, const damage_stats::Encounter& e) {
 std::string ExecutionCount(Context& c, const damage_stats::Action& action) {
     if (!action.executions) return "-";
     const auto count = std::to_string(action.executions);
-    return action.sampled ? c.text.Format("actions.sampled","{0} observed",
+    return action.sampled ? c.Format("actions.sampled","{0} observed",
         std::array<std::string_view,1>{count}) : count;
 }
 
@@ -1933,14 +1999,14 @@ void Actions(Context& c, const damage_stats::Encounter& e) {
         Cell(c, row.player_name); Cell(c, row.source);
         c.ui->table_next_column(c.ui->user);
         if (c.icons.Draw(c.textures, "skill", row.skill_id, 22)) c.ui->same_line(c.ui->user, 0, 4);
-        const auto& name = row.skill.empty() ? row.skill_id : row.skill;
+        const auto& name = row.skill.empty() ? T(c,"value.unknown","Unknown") : row.skill;
         const auto label = (name.empty() ? "-" : name) + "###action-events-" + std::to_string(i);
         if (c.ui->button(c.ui->user, StringView(label), 0, 0))
             OpenEvents(c, {row.source_id, row.skill_id, row.source + " / " + name, std::nullopt});
         Cell(c, ExecutionCount(c,row));
         Cell(c, std::to_string(row.hits));
         ShareCell(c, std::to_string(row.damage), e.damage ? double(row.damage)/e.damage : 0, 0xffdc60ba);
-        Cell(c, row.sampled && row.damage_per_execution ? c.text.Format("actions.sampled_average",
+        Cell(c, row.sampled && row.damage_per_execution ? c.Format("actions.sampled_average",
             "{0} (same sample)",std::array<std::string_view,1>{Time(row.damage_per_execution)}) :
             Time(row.damage_per_execution));
         Cell(c, Time(row.mean_interval));
@@ -2067,6 +2133,11 @@ std::string BuildElements(Context& c, const damage_stats::BuildUnit& unit) {
 }
 
 std::string AttributeName(Context& c, std::uint32_t id) {
+    const auto& names=c.Names();
+    if (const auto stats=names.find("attribute"); stats!=names.end()) {
+        const auto it=stats->find(std::to_string(id));
+        if (it!=stats->end() && it->is_string()) return it->get<std::string>();
+    }
     switch (id) {
         case 1: case 1001: case 2001: return T(c, "build.attack", "Attack");
         case 3: case 1003: case 2003: return T(c, "build.defense", "Defense");
@@ -2092,10 +2163,10 @@ std::string AttributeName(Context& c, std::uint32_t id) {
     }
     if (id >= 51 && id <= 60) {
         const auto element = BuildElement(c, id - 51);
-        return c.text.Format("build.element_bonus", "{0} damage bonus", std::array<std::string_view, 1>{element});
+        return c.Format("build.element_bonus", "{0} damage bonus", std::array<std::string_view, 1>{element});
     }
     const auto value = std::to_string(id);
-    return c.text.Format("build.attribute_id", "Attribute #{0}", std::array<std::string_view, 1>{value});
+    return c.Format("build.attribute_id", "Attribute #{0}", std::array<std::string_view, 1>{value});
 }
 
 std::string GearSlot(Context& c, std::uint32_t slot) {
@@ -2121,7 +2192,7 @@ std::string GearSource(Context& c, const damage_stats::BuildGear& item) {
 }
 
 std::string GearValue(Context& c, const std::string& value, bool inferred) {
-    return inferred ? c.text.Format("build.matched", "{0} (matched)", std::array<std::string_view, 1>{value}) : value;
+    return inferred ? c.Format("build.matched", "{0} (matched)", std::array<std::string_view, 1>{value}) : value;
 }
 
 std::string GearGrade(Context& c, std::uint32_t slot) {
@@ -2140,7 +2211,7 @@ void RarityMark(Context& c, std::uint64_t rarity, bool portrait = false) {
 }
 
 std::string SkillName(const damage_stats::BuildSkill& skill) {
-    return !skill.name.empty() ? skill.name : skill.id.empty() ? "-" : "#" + skill.id;
+    return skill.name.empty() ? "–" : skill.name;
 }
 
 void BuildAttributes(Context& c, const std::vector<damage_stats::BuildAttribute>& rows) {
@@ -2149,7 +2220,7 @@ void BuildAttributes(Context& c, const std::vector<damage_stats::BuildAttribute>
         if (row.percent) value += '%';
         c.ui->table_next_row(c.ui->user);
         Cell(c, AttributeName(c, row.id));
-        Cell(c, row.raw ? c.text.Format("build.raw_value", "{0} (raw)", std::array<std::string_view, 1>{value}) : value);
+        Cell(c, row.raw ? c.Format("build.raw_value", "{0} (raw)", std::array<std::string_view, 1>{value}) : value);
     }
 }
 
@@ -2166,7 +2237,9 @@ void BuildSkills(Context& c, std::string_view heading, const std::vector<damage_
     Cell(c, heading); Cell(c, T(c, "build.level", "Level")); Cell(c, T(c, "build.position", "Slot"));
     for (const auto& skill : skills) {
         c.ui->table_next_row(c.ui->user);
-        Cell(c, skill.rarity ? "   " + SkillName(skill) : SkillName(skill));
+        c.ui->table_next_column(c.ui->user);
+        if (c.icons.Draw(c.textures,"skill",skill.id,24)) c.ui->same_line(c.ui->user,0,5);
+        Text(c,skill.rarity ? "   " + SkillName(skill) : SkillName(skill));
         RarityMark(c, skill.rarity);
         Cell(c, skill.level.empty() ? "-" : skill.level);
         Cell(c, skill.position ? std::to_string(skill.position) : "-");
@@ -2177,6 +2250,10 @@ void BuildSkills(Context& c, std::string_view heading, const std::vector<damage_
 std::string UnfilledGear(Context& c, bool empty) {
     return empty ? T(c, "build.empty_slot", "Empty slot") : T(c, "build.not_captured", "Not recorded");
 }
+
+std::string FormName(Context& c,const damage_stats::BuildUnit& unit);
+std::vector<damage_stats::Readout> UnitReadouts(Context& c, const damage_stats::BuildUnit& unit,
+        std::vector<std::pair<std::size_t,std::string>>* groups);
 
 void BuildCard(Context& c, const damage_stats::BuildUnit& unit) {
     const auto field = [&](std::string label, std::string_view value) {
@@ -2189,7 +2266,6 @@ void BuildCard(Context& c, const damage_stats::BuildUnit& unit) {
         for (const auto& id : ids) {
             if (id == "0") continue;
             if (!value.empty()) value += ", ";
-            if (id.find_first_not_of("0123456789") == std::string::npos) value += "#";
             value += id;
         }
         return value;
@@ -2199,6 +2275,17 @@ void BuildCard(Context& c, const damage_stats::BuildUnit& unit) {
         if (unit.rarity) field(T(c, "build.rarity", "Rarity"), std::to_string(unit.rarity));
         field(T(c, "build.level", "Level"), unit.level);
         field(T(c, "build.rank", "Ascension rank"), unit.rank);
+        if (unit.companion) {
+            field(T(c,"build.pet_grade","Kibo grade"),unit.grade);
+            field(T(c,"build.form","Form"),FormName(c,unit));
+            field(T(c,"form.species","Species"),unit.species);
+            if (!unit.aptitudes.empty()) {
+                field(T(c,"build.aptitudes","Six aptitudes")," ");
+                const auto entries=UnitReadouts(c,unit,nullptr);
+                for (auto i=entries.size()-unit.aptitudes.size(); i<entries.size(); ++i)
+                    field(entries[i].label,entries[i].value);
+            }
+        }
         field(T(c, "build.attunement", "Attunement"), unit.attunement);
         field(T(c, "build.gifts", "Star Gifts"), joined(unit.gifts));
         field(T(c, "build.talents", "Innate talents"), joined(unit.talents));
@@ -2215,7 +2302,7 @@ void BuildCard(Context& c, const damage_stats::BuildUnit& unit) {
         Header(c, {{"build.contributions", "Attribute contributions"}, {"build.value", "Value"}});
         for (const auto& group : unit.contributions) {
             const auto number = std::to_string(group.module);
-            const auto label = c.text.Format("build.module", "Attribute source #{0}", std::array<std::string_view, 1>{number});
+            const auto label = c.Format("build.module", "Attribute source #{0}", std::array<std::string_view, 1>{number});
             field(label, " ");
             BuildAttributes(c, group.attributes);
         }
@@ -2313,7 +2400,7 @@ void EquipmentStrip(Context& c, const std::string& table, const damage_stats::Bu
     if (!c.selectedGear || c.selectedGear->first != hero.slot) return;
     // A later column can close or change the selection during the same frame.
     if (!selected || selected->slot != c.selectedGear->second) return;
-    Text(c, GearSlot(c, selected->slot) + "  " + selected->name + "  " + selected->id);
+    Text(c, GearSlot(c, selected->slot) + "  " + selected->name);
     if (!selected->rank.empty()) Text(c, T(c, "build.rank", "Ascension rank") + " " + selected->rank);
     if (!selected->grade.empty())
         Text(c, GearGrade(c, selected->slot) + " " + GearValue(c, selected->grade, selected->inferred_grade));
@@ -2344,7 +2431,7 @@ std::vector<damage_stats::Readout> UnitReadouts(Context& c, const damage_stats::
             auto text=n ? std::to_string(*n) : std::string("–");
             if (limit) text+=" / "+std::to_string(*limit);
             fields.push_back({std::move(label),std::move(text),n && limit && *limit>0 ?
-                              std::clamp(double(*n)/double(*limit),0.,1.) : -1.});
+                              std::clamp(double(*n)/double(*limit),0.,1.) : -1.,std::string_view(current)=="hp"?5u:6u});
         };
         gauge(AttributeName(c,5),"hp","max_hp");
         gauge(T(c,"report.sp","Energy"),"sp","max_sp");
@@ -2366,7 +2453,7 @@ std::vector<damage_stats::Readout> UnitReadouts(Context& c, const damage_stats::
             // Version 0.3.0 stored CRI with an extra factor of 10,000.
             auto formatted=old ? Number(double(*old)/1000000.)+"%" :
                 stat.ratio ? Number(double(*n)/100.)+"%" : std::to_string(*n);
-            fields.push_back({AttributeName(c,stat.labelId),std::move(formatted)});
+            fields.push_back({AttributeName(c,stat.labelId),std::move(formatted),-1.,stat.labelId});
         }
         if (groups && fields.empty()) groups->clear();
     } else {
@@ -2374,7 +2461,16 @@ std::vector<damage_stats::Readout> UnitReadouts(Context& c, const damage_stats::
             if (a.raw) continue;
             if (groups && fields.empty()) groups->emplace_back(0,unit.combined_attributes ?
                 T(c,"build.combined","Combined attributes") : T(c,"build.total_attributes","Total attributes"));
-            fields.push_back({AttributeName(c,a.id),Number(a.percent ? a.value*100 : a.value)+(a.percent?"%":"")});
+            fields.push_back({AttributeName(c,a.id),Number(a.percent ? a.value*100 : a.value)+(a.percent?"%":""),-1.,a.id});
+        }
+    }
+    if (!unit.aptitudes.empty()) {
+        if (groups) groups->emplace_back(fields.size(),T(c,"build.aptitudes","Six aptitudes"));
+        for (const auto& axis:unit.aptitudes) {
+            auto grade=axis.level;
+            if (!axis.initial.empty() && axis.initial!=axis.level) grade=axis.initial+" → "+grade;
+            if (!axis.value.empty()) grade+=(grade.empty() ? "" : "  ·  ")+axis.value;
+            fields.push_back({AttributeName(c,axis.attribute),grade.empty()?"–":grade,-1.,axis.attribute});
         }
     }
     return fields;
@@ -2392,12 +2488,33 @@ std::string CardOwner(const damage_stats::Encounter& e, const damage_stats::Buil
     return matches>1 && ordinal ? b.player+"  ·  "+std::to_string(ordinal) : b.player;
 }
 
-void PopulateUnitCard(Context& c, const damage_stats::Encounter& e, const damage_stats::Build& b,
-                      const damage_stats::BuildUnit& unit, damage_stats::SheetRow& out) {
+std::string FormName(Context& c,const damage_stats::BuildUnit& unit) {
+    if (!unit.companion) return {};
+    std::string color;
+    if (unit.special) switch (*unit.special) {
+    case 0: color=T(c,"form.normal","Normal"); break;
+    case 1: color=T(c,"form.color","Alternate color"); break;
+    case 2: color=T(c,"form.flash","Shiny"); break;
+    case 3: color=T(c,"form.flash_color","Shiny alternate color"); break;
+    case 4: color=T(c,"form.star","Starlit"); break;
+    case 5: color=T(c,"form.star_flash","Shiny starlit"); break;
+    }
+    if (!unit.unique_form) return color;
+    auto variant=T(c,"form.unique","Special variant");
+    return color.empty() ? variant : variant+" · "+color;
+}
+
+void SetPortrait(Context& c,const damage_stats::BuildUnit& unit,damage_stats::SheetRow& out) {
     out.companion=unit.companion;
     out.badge=unit.companion ? T(c,"build.companion","Kibo") : T(c,"build.hero","Hero");
     const auto portrait=c.icons.Portrait(unit.companion,unit.PortraitId());
     out.portrait.assign(portrait.begin(),portrait.end());
+    if (!unit.companion) out.viewport=c.icons.HeroViewport(unit.PortraitId());
+}
+
+void PopulateUnitCard(Context& c, const damage_stats::Encounter& e, const damage_stats::Build& b,
+                      const damage_stats::BuildUnit& unit, damage_stats::SheetRow& out) {
+    SetPortrait(c,unit,out);
     out.subtitle=CardOwner(e,b);
     if (!unit.elements.empty()) out.subtitle+="  ·  "+BuildElements(c,unit);
     if (unit.rarity) out.subtitle+="  ·  "+std::to_string(unit.rarity)+"★";
@@ -2411,25 +2528,30 @@ void PopulateUnitCard(Context& c, const damage_stats::Encounter& e, const damage
         fill();
         if (cells.size()!=start) out.groups.emplace_back(start,std::move(name));
     };
-    const auto field=[&](std::string name,std::string value) {
-        if (!value.empty()) cells.push_back({std::move(name),std::move(value)});
+    const auto field=[&](std::string name,std::string value,std::string skill={}) {
+        if (!value.empty()) cells.push_back({std::move(name),std::move(value),-1.,0,std::move(skill)});
     };
     const auto attributes=[&](const auto& stats) {
         for (const auto& a:stats) {
             if (a.raw) continue;
-            field(AttributeName(c,a.id),Number(a.percent ? a.value*100 : a.value)+(a.percent?"%":""));
+            cells.push_back({AttributeName(c,a.id),Number(a.percent ? a.value*100 : a.value)+(a.percent?"%":""),-1.,a.id});
         }
     };
     const auto skills=[&](const auto& entries) {
         for (const auto& item:entries) {
             auto value=item.level.empty() ? std::string{} : T(c,"build.level","Level")+" "+item.level;
             if (item.rarity) value+="  "+std::to_string(item.rarity)+"★";
-            if (value.empty()) field(T(c,"column.skill","Skill"),SkillName(item));
-            else field(SkillName(item),std::move(value));
+            if (value.empty()) field(T(c,"column.skill","Skill"),SkillName(item),item.id);
+            else field(SkillName(item),std::move(value),item.id);
         }
     };
     section(T(c,"snapshot.progress","Progression"),[&] {
         field(T(c,"build.rank","Ascension rank"),unit.rank);
+        if (unit.companion) {
+            field(T(c,"build.pet_grade","Kibo grade"),unit.grade);
+            field(T(c,"build.form","Form"),FormName(c,unit));
+            field(T(c,"form.species","Species"),unit.species);
+        }
         field(T(c,"build.attunement","Attunement"),unit.attunement);
         for (const auto& gift:unit.gifts) if (gift!="0") field(T(c,"build.gifts","Star Gifts"),gift);
         for (const auto& talent:unit.talents) if (talent!="0") field(T(c,"build.talents","Innate talents"),talent);
@@ -2464,16 +2586,10 @@ void PopulateUnitCard(Context& c, const damage_stats::Encounter& e, const damage
             if (e.seconds && *e.seconds>0) field(c.labels.dps,Number(combat.damage / *e.seconds));
         });
         section(T(c,"snapshot.skills","Combat skills and damage"),[&] {
-            std::map<std::string_view,std::size_t> byName;
-            for (auto i:combat.action_indices) ++byName[e.actions[i].skill];
             for (auto i:combat.action_indices) {
                 const auto& a=e.actions[i];
-                auto label=a.skill.empty()?a.skill_id:a.skill;
-                if (!a.skill.empty() && byName[a.skill]>1) {
-                    if (a.first_cast) label+="  ·  "+Number(*a.first_cast)+" s";
-                    else label+="  ·  #"+a.skill_id;
-                }
-                field(std::move(label),Grouped(a.damage)+"   ·   "+c.labels.hits+" "+Grouped(a.hits));
+                auto label=a.skill.empty()?T(c,"value.unknown","Unknown"):a.skill;
+                field(std::move(label),Grouped(a.damage)+"   ·   "+c.labels.hits+" "+Grouped(a.hits),a.skill_id);
             }
         });
         section(T(c,"snapshot.effects","Effects received and uptime"),[&] {
@@ -2564,13 +2680,15 @@ void Builds(Context& c, const damage_stats::Encounter& e, bool overview = false)
                 c.ui->table_next_column(c.ui->user);
                 if (c.icons.Draw(c.textures,unit.companion ? "kibo" : "hero",unit.PortraitId(),24))
                     c.ui->same_line(c.ui->user,0,6);
-                Text(c,unit.name.empty() ? "#" + unit.config_id : unit.name);
+                Text(c,unit.name.empty() ? T(c,"value.unknown","Unknown") : unit.name);
                 Cell(c,unit.level.empty() ? T(c,"build.not_captured","Not recorded") : unit.level);
             }
             c.ui->end_table(c.ui->user);
         }
         for (const auto& unit:row.units) {
-            const auto fields=UnitReadouts(c,unit);
+            damage_stats::SheetRow card;
+            PopulateUnitCard(c,e,row,unit,card);
+            const auto& fields=card.readouts;
             if (fields.empty()) continue;
             Text(c,unit.name);
             if (!Table(c,"observed-attributes-"+std::to_string(&unit-row.units.data()),2)) continue;
@@ -2727,7 +2845,7 @@ void CompareTimeline(Context& c, const damage_stats::Encounter& current, const D
     width = std::clamp(width - 40, 150.0f, 960.0f);
     if (timed) {
         const auto a = Number(begin), b = Number(end);
-        Text(c, c.text.Format("compare.time_range", "{0} to {1} s", std::array<std::string_view, 2>{a, b}));
+        Text(c, c.Format("compare.time_range", "{0} to {1} s", std::array<std::string_view, 2>{a, b}));
     }
     Text(c, c.history[c.selected]->name);
     if (c.compare_graphs[0].id)
@@ -2779,7 +2897,7 @@ void Comparison(Context& c, const damage_stats::Encounter& current) {
 void CABBIRD_CALL PaintSheet(void* raw, CabbirdGenerationHandleV1) noexcept {
     auto job = static_cast<SheetView*>(raw)->pending.exchange({});
     if (!job) return;
-    try { job->png = damage_stats::SheetPng(job->sheet); }
+    try { job->png = damage_stats::SheetPng(job->sheet,job->icons); }
     catch (...) { job->png.clear(); }
     job->ready.store(true);
 }
@@ -2938,7 +3056,7 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
         const bool scoped = !overview && ((index>=2 && index<=6) || index==8);
         const auto begin=Number(scoped ? c.timeline_from : 0.);
         const auto end=Number(scoped && c.timeline_to ? std::min(c.timeline_to,e.duration) : e.duration);
-        const auto period = c.text.Format("report.range", "{0} – {1} s",std::array<std::string_view,2>{begin,end});
+        const auto period = c.Format("report.range", "{0} – {1} s",std::array<std::string_view,2>{begin,end});
         switch (index) {
         case 0: metric("Players",c.labels.team,c.labels.damage,amount); break;
         case 1: metric("Damage details",c.labels.breakdown,c.labels.damage,amount); break;
@@ -2953,11 +3071,11 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
                 return e.builds[pos.first].units[pos.second].companion;
             });
             model.title=T(c,"snapshot.roster","Full roster");
-            model.context=c.text.Format("snapshot.counts","{0} heroes  ·  {1} Kibo",
+            model.context=c.Format("snapshot.counts","{0} heroes  ·  {1} Kibo",
                 std::array<std::string_view,2>{std::to_string(count-pets),std::to_string(pets)});
             if (e.participant_names.size()>1) {
                 const auto players=std::to_string(e.participant_names.size());
-                model.context=c.text.Format("party.count","{0} players",std::array<std::string_view,1>{players})+"  ·  "+model.context;
+                model.context=c.Format("party.count","{0} players",std::array<std::string_view,1>{players})+"  ·  "+model.context;
             }
             model.metricLabel=c.labels.damage;
             model.metric=amount;
@@ -2970,6 +3088,13 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
         model.rows.reserve(last-first);
         for (auto i=first;i<last;++i) {
             auto& out = model.rows.emplace_back();
+            const auto artwork=[&](const auto& event,bool useSkill) {
+                if (useSkill) out.skill=event.skill_id;
+                if (!out.skill.empty() && !c.icons.Skill(out.skill).empty()) return;
+                if (auto* unit=e.Unit(event.player,event.source_id)) {
+                    SetPortrait(c,*unit,out);
+                }
+            };
             switch (index) {
             case 0: {
                 const auto& p = e.players[i];
@@ -2982,8 +3107,9 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
             }
             case 1: {
                 const auto& r = playerOnly ? *c.filtered_details[i] : e.details[i];
-                out={r.skill.empty()?r.skill_id:r.skill,ActorLine(r.player_name,r.source,r.target),Grouped(r.damage),
+                out={r.skill.empty()?T(c,"value.unknown","Unknown"):r.skill,ActorLine(r.player_name,r.source,r.target),Grouped(r.damage),
                     pct(r.damage),hits(r.hits)+"  ·  "+Dps(r,e)+" DPS",SheetChart::Share,share(r.damage)};
+                artwork(r,true);
                 break;
             }
             case 2: case 6: {
@@ -2991,6 +3117,7 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
                 auto label = EventTitle(c,r);
                 out={label.empty()?Kind(c,r.kind):label,ActorLine(r.player_name,r.source,r.target),opt(r.amount),
                     r.seconds?seconds(*r.seconds):"–",Kind(c,r.kind),SheetChart::Moment,r.seconds?ratio(*r.seconds):-1.};
+                artwork(r,r.kind=="action" || r.kind=="hit" || r.kind=="action_stop" || r.kind=="release" || r.kind=="zero_hit");
                 if (r.cast_end && r.seconds) {
                     out.chart=SheetChart::Interval;
                     out.second=ratio(*r.cast_end);
@@ -3003,9 +3130,10 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
             case 3: {
                 const auto& a=actionAt(i);
                 auto stats = T(c,"actions.executions","Executions")+" "+ExecutionCount(c,a);
-                out={a.skill.empty()?a.skill_id:a.skill,ActorLine(a.player_name,a.source,{}),Grouped(a.damage),pct(a.damage),
+                out={a.skill.empty()?T(c,"value.unknown","Unknown"):a.skill,ActorLine(a.player_name,a.source,{}),Grouped(a.damage),pct(a.damage),
                     std::move(stats),
                     SheetChart::Share,share(a.damage)};
+                artwork(a,true);
                 out.readouts={{T(c,"actions.first_cast","First cast"),a.first_cast?seconds(*a.first_cast):"–"},
                     {T(c,"actions.last_cast","Last cast"),a.last_cast?seconds(*a.last_cast):"–"},
                     {T(c,"actions.mean_interval","Mean interval (s)"),Time(a.mean_interval)},
@@ -3022,6 +3150,9 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
                 out={b.name.empty()?BuffName(c,b.id):b.name,ActorLine(b.player,b.source,b.target),Number(b.percent)+"%",
                     seconds(b.seconds),T(c,"column.stacks","Peak stacks")+" "+Grouped(b.stacks)+"  ·  "+BuffBoundary(c,b),
                     SheetChart::Share,std::clamp(b.percent/100,0.,1.)};
+                if (auto* caster=e.Unit(b.source_player_id,b.source_id)) {
+                    SetPortrait(c,*caster,out);
+                }
                 out.readouts={{T(c,"column.damage","Damage"),Grouped(b.dealt)},
                     {T(c,"column.damage_taken","Damage taken"),Grouped(b.taken)},
                     {T(c,"column.target","Target"),b.target},
@@ -3033,6 +3164,9 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
                 out={BuffName(c,b.buff_id),ActorLine({},e.BuffActor(b,true),e.BuffActor(b,false)),seconds(b.to-b.from),
                     Number(b.from)+" – "+seconds(b.to),BuffBoundary(c,b),SheetChart::Interval,ratio(b.from),ratio(b.to),
                     b.start_unknown,b.end_unknown};
+                if (b.group<e.buffs.size()) if (auto* caster=e.Unit(e.buffs[b.group].source_player_id,e.buffs[b.group].source_id)) {
+                    SetPortrait(c,*caster,out);
+                }
                 break;
             }
             case 7: {
@@ -3058,10 +3192,7 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
                     b.observed_units ? T(c,"report.snapshot","First observation") : T(c,"tab.builds","Build snapshots"),
                     SheetChart::Moment,when?ratio(*when):-1.};
                 if (index==10) {
-                    out.companion=unit.companion;
-                    out.badge=unit.companion ? T(c,"build.companion","Kibo") : T(c,"build.hero","Hero");
-                    const auto portrait=c.icons.Portrait(unit.companion,unit.PortraitId());
-                    out.portrait.assign(portrait.begin(),portrait.end());
+                    SetPortrait(c,unit,out);
                     out.subtitle=CardOwner(e,b);
                     if (e.participant_names.size()>1 && (i==first ||
                             e.builds[e.roster_cards[i-1].first].player_id!=b.player_id)) {
@@ -3072,7 +3203,7 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
                             const auto& owner=e.builds[bi];
                             if (owner.player_id==b.player_id) (owner.units[ui].companion ? pets : heroes)++;
                         }
-                        out.partyCounts=c.text.Format("snapshot.counts","{0} heroes  ·  {1} Kibo",
+                        out.partyCounts=c.Format("snapshot.counts","{0} heroes  ·  {1} Kibo",
                             std::array<std::string_view,2>{std::to_string(heroes),std::to_string(pets)});
                         const auto actor=std::find_if(e.players.begin(),e.players.end(),[&](const auto& p) {
                             return p.attributed && p.id==b.player_id;
@@ -3080,6 +3211,7 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
                         if (actor!=e.players.end())
                             out.partyScore=Grouped(actor->damage)+"   ·   "+pct(actor->damage);
                     }
+                    if (const auto form=FormName(c,unit);!form.empty()) out.subtitle+="  ·  "+form;
                     out.note=when ? out.note+"  "+out.value : "";
                     if (unit.combat) out.note+=(out.note.empty() ? "" : "   ·   ")+hits(unit.combat->hits);
                     out.chart=SheetChart::Share;
@@ -3104,6 +3236,7 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
         }
         DiscardSheet(c,view);
         view.work = std::make_shared<SheetWork>();
+        view.work->icons=&c.icons;
         view.work->sheet = std::move(model);
         view.pending.store(view.work);
         CabbirdGenerationHandleV1 task{};
@@ -3300,7 +3433,7 @@ void OverviewSections(Context& c, const damage_stats::Encounter& e) {
         {"column.player","Player"},{"column.source","Source"},{"column.action","Action"},
         {"actions.executions","Executions"},{"column.hits","Hits"},{"column.damage","Damage"}},[&](std::size_t i) {
         const auto& row=e.actions[i];
-        Cell(c,row.player_name); Cell(c,row.source); Cell(c,row.skill.empty()?row.skill_id:row.skill);
+        Cell(c,row.player_name); Cell(c,row.source); Cell(c,row.skill.empty()?T(c,"value.unknown","Unknown"):row.skill);
         Cell(c,ExecutionCount(c,row)); Cell(c,std::to_string(row.hits));
         ShareCell(c,std::to_string(row.damage),e.damage?double(row.damage)/e.damage:0,0xffdc60ba);
     });
@@ -3438,6 +3571,28 @@ void CABBIRD_CALL Cleanup(void* raw, CabbirdGenerationHandleV1) noexcept {
     } catch (...) { Log(c, "DamageStats: could not prune expired recordings"); }
 }
 
+void SetGameLanguage(Context& c,std::string tag) {
+    for (auto& ch:tag) {
+        if (ch=='_') ch='-';
+        if (ch>='A' && ch<='Z') ch=static_cast<char>(ch+'a'-'A');
+    }
+    if (tag=="ja" || tag=="jajp" || tag.starts_with("ja-") || tag=="jp" || tag=="japanese") c.gameJapanese=true;
+    else if (tag=="zh" || tag=="zhcn" || tag=="zhhans" || tag.starts_with("zh-") || tag=="cn" || tag=="chinese") c.gameJapanese=false;
+}
+
+CabbirdStatusV1 CABBIRD_CALL ReadGameInfo(void* raw,const CabbirdIl2CppApiV1* api) noexcept {
+    auto& c=*static_cast<Context*>(raw);
+    try {
+        using namespace cabbird::plugins::automation;
+        if (!ApiAvailable(api)) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        const Runtime runtime(*api);
+        try { SetGameLanguage(c,c.live.Language(runtime)); }
+        catch (const std::exception&) { /* Account lookup is independent of localization. */ }
+        c.accountHero.store(c.live.Protagonist(runtime));
+        return Ok();
+    } catch (...) { return Status(CABBIRD_STATUS_V1_UNAVAILABLE); }
+}
+
 void CABBIRD_CALL Update(void* raw, double) noexcept {
     auto& c = *static_cast<Context*>(raw);
     if (c.stopping.load()) return;
@@ -3461,6 +3616,11 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             if (clear) c.ranking.store(nullptr);
             c.unavailable = false;
             c.nextSampleAttempt = {};
+        }
+        if (now>=c.nextGameInfo && c.il2cpp && c.il2cpp->with_runtime) {
+            c.nextGameInfo=now+std::chrono::seconds(1);
+            if (!Succeeded(c.il2cpp->with_runtime(c.il2cpp->user,ReadGameInfo,&c)))
+                c.accountHero.store({});
         }
         if (!c.enabled || now < c.nextSampleAttempt) return;
         if (!c.entities || !c.il2cpp || !c.il2cpp->with_runtime) {
@@ -3582,7 +3742,8 @@ void ResolveFightReport(Context& c) {
 void LiveOverlay(Context& c) {
     if (!c.enabled || !c.overlay) return;
     const auto history = c.ranking.load();
-    const auto* fight = history && !history->empty() ? history->back().get() : nullptr;
+    const auto* latest = history && !history->empty() ? history->back().get() : nullptr;
+    const auto* fight = latest && latest->VisibleOnMeter(std::chrono::steady_clock::now()) ? latest : nullptr;
     const auto& ui = *c.ui;
     if (!ui.overlay_viewport_size || !ui.overlay_rect_filled || !ui.overlay_text || !ui.overlay_measure_text) return;
     float width{}, height{};
@@ -3649,7 +3810,7 @@ void LiveOverlay(Context& c) {
         if (c.core && c.core->log) c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO,
             StringView("DamageStats: report requested from meter"));
         c.fightNumber = 0;
-        OpenFightReport(c, fight);
+        OpenFightReport(c, latest);
     }
     c.mouseDown = down;
     rect(295, 4, 75, 26, hover ? 0xffe17002 : 0xffffeedd, 13);
@@ -3664,7 +3825,7 @@ void LiveOverlay(Context& c) {
     label(134, 38, T(c, "live.dps", "Total DPS"), 12, muted);
     label(250, 38, T(c, "live.total", "Total damage"), 12, muted);
     label(18, 55, Duration(fight ? fight->seconds : 0), 18, colors[3]);
-    label(134, 55, fight ? MeterRate(fight->total, fight->seconds) : "-", 18, colors[1], false, 98);
+    label(134, 55, fight ? MeterRate(fight->total, fight->seconds) : "0", 18, colors[1], false, 98);
     label(250, 55, fight ? Whole(fight->total) : "0", 18, accent, false, 114);
     label(16, 92, T(c, "column.player", "Player"), 13, muted);
     label(151, 92, T(c, "live.hero", "Hero DPS"), 13, muted, true);
@@ -3693,12 +3854,33 @@ void LiveOverlay(Context& c) {
     }
     if (hasRecent) {
         auto skill = CatalogLabel(c, "skill", std::to_string(recent->latestSkill));
-        float w{}, heightPx{};
-        ui.overlay_measure_text(ui.user, StringView(skill), 13 * scale, &w, &heightPx);
-        if (w > 257 * scale) skill = std::to_string(recent->latestSkill);
         label(16, h - 24, T(c, "live.recent", "Last skill"), 13, muted);
-        label(364, h - 24, skill, 13, colors[1], true);
+        label(364, h - 24, skill, 13, colors[1], true, 257);
     }
+}
+
+// Keep the raw hit keys in the meter; combine only the display rows, by
+// player, actor, skill family and target (including same-named targets).
+std::map<damage_stats::LiveSource,damage_stats::LiveDetail> LiveDetails(
+        const Context& c,const damage_stats::LiveRow& player) {
+    std::map<damage_stats::LiveSource,damage_stats::LiveDetail> rows;
+    const auto& names=c.Names();
+    const auto groups=names.find("skill_groups");
+    for (const auto& [raw,hit]:player.sources) {
+        auto key=raw;
+        if (groups!=names.end()) {
+            const auto it=groups->find(std::to_string(key.skill));
+            if (it!=groups->end()) {
+                const auto& id=it->get_ref<const std::string&>();
+                std::from_chars(id.data(),id.data()+id.size(),key.skill);
+            }
+        }
+        auto& total=rows[key];
+        total.damage+=hit.damage;
+        total.hits+=hit.hits;
+        total.target=damage_stats::GameName(names,"enemy",hit.target);
+    }
+    return rows;
 }
 
 void CABBIRD_CALL PaintLiveBoard(void* raw,CabbirdGenerationHandleV1) noexcept {
@@ -3723,7 +3905,7 @@ void CABBIRD_CALL PaintLiveBoard(void* raw,CabbirdGenerationHandleV1) noexcept {
             player.damage=static_cast<std::uint64_t>(std::round(row.total));
             player.hits=row.hits;
             e.hits+=row.hits;
-            for(const auto& [key,d]:row.sources){
+            for(const auto& [key,d]:LiveDetails(c,row)){
                 const auto skill=key.skill;
                 auto& detail=e.details.emplace_back();
                 detail.player=player.id;
@@ -3731,13 +3913,13 @@ void CABBIRD_CALL PaintLiveBoard(void* raw,CabbirdGenerationHandleV1) noexcept {
                 if (key.kind == damage_stats::SourceKind::Hero) detail.actor_kind="hero";
                 if (key.kind == damage_stats::SourceKind::Pet) detail.actor_kind="pet";
                 detail.attributed=true;
-                detail.source=key.actor;
+                detail.source=damage_stats::GameName(c.Names(),detail.actor_kind,key.actor);
                 detail.target=d.target;
                 detail.damage=static_cast<std::uint64_t>(std::round(d.damage));
                 detail.hits=d.hits;
                 if (skill > 0) {
                     detail.skill_id=std::to_string(skill);
-                    detail.skill=CatalogLabel(c,"skill",detail.skill_id,false);
+                    detail.skill=CatalogLabel(c,"skill",detail.skill_id);
                 }
             }
         }
@@ -3745,6 +3927,7 @@ void CABBIRD_CALL PaintLiveBoard(void* raw,CabbirdGenerationHandleV1) noexcept {
         if (const auto* self=LocalRow(f)) e.local_player_id=std::to_string(self->player);
         LabelParty(c,e);
         damage_stats::HistoryLabel meta;
+        if (f.map>0) meta.map=damage_stats::MapLabel(c.Names(),std::to_string(f.map));
         if(f.number)meta.date="#"+std::to_string(f.number);
         job->png=damage_stats::OverviewPng(e,meta,c.labels,c.icons,&f,&job->composition,job->compact);
     } catch (...) {Log(c,"DamageStats: live overview failed");}
@@ -3871,10 +4054,16 @@ void DrawMeter(Context& c) {
     if (!Table(c, "live-damage", 5)) return;
     Header(c, {{"column.source", "Source"}, {"column.action", "Action"}, {"column.target", "Target"},
                {"column.damage", "Damage"}, {"column.hits", "Hits"}});
-    for (const auto& [key, detail] : player.sources) {
+    for (const auto& [key, detail] : LiveDetails(c,player)) {
         c.ui->table_next_row(c.ui->user);
-        Cell(c, key.actor); Cell(c, CatalogLabel(c, "skill", std::to_string(key.skill)));
-        Cell(c, detail.target.empty() ? "-" : detail.target); Cell(c, Whole(detail.damage)); Cell(c, std::to_string(detail.hits));
+        const auto kind=key.kind==damage_stats::SourceKind::Pet ? "pet" :
+            key.kind==damage_stats::SourceKind::Hero ? "hero" : "";
+        Cell(c,damage_stats::GameName(c.Names(),kind,key.actor));
+        c.ui->table_next_column(c.ui->user);
+        const auto skill=std::to_string(key.skill);
+        if (c.icons.Draw(c.textures,"skill",skill,22)) c.ui->same_line(c.ui->user,0,4);
+        Text(c,CatalogLabel(c,"skill",skill));
+        Cell(c,detail.target.empty() ? "-" : detail.target); Cell(c, Whole(detail.damage)); Cell(c, std::to_string(detail.hits));
     }
     c.ui->end_table(c.ui->user);
 }
@@ -3925,7 +4114,8 @@ void DrawHistory(Context& c, bool busy) {
         c.history_page = 0;
         for (std::size_t i = 0; i < entries.size(); ++i) {
             const auto& item = c.disk_history->labels.at(i);
-            const auto key = item.date + " " + item.map + " " + item.players + " " + PathUtf8(entries[i].filename());
+            const auto key = item.date + " " + item.map + " " + damage_stats::MapLabel(c.Names(),item.map) +
+                " " + item.players + " " + PathUtf8(entries[i].filename());
             if (!c.historyQuery[0] || c.ui->filter_match(c.ui->user, StringView(c.historyQuery.data()), StringView(key)))
                 c.matches.push_back(i);
         }
@@ -3935,7 +4125,7 @@ void DrawHistory(Context& c, bool busy) {
         if (item == entries.end()) c.pendingRemoval.clear();
         else {
             const auto& info = c.disk_history->labels.at(item - entries.begin());
-            Text(c, c.text.Format("history.remove_question","Delete the recording from {0} ({1})?",
+            Text(c, c.Format("history.remove_question","Delete the recording from {0} ({1})?",
                 std::array<std::string_view,2>{info.date,info.players}));
             if (Button(c,"history.cancel","Cancel")) c.pendingRemoval.clear();
             c.ui->same_line(c.ui->user,0,8);
@@ -3958,7 +4148,7 @@ void DrawHistory(Context& c, bool busy) {
         const auto& info = c.disk_history->labels.at(i);
         c.ui->table_next_row(c.ui->user);
         Cell(c, info.date.empty() ? PathUtf8(file.filename()) : info.date);
-        Cell(c, info.map.empty() ? "-" : info.map);
+        Cell(c, info.map.empty() ? "-" : damage_stats::MapLabel(c.Names(),info.map));
         Cell(c, info.damage ? Grouped(*info.damage) : "-");
         Cell(c, info.interrupted || (info.partial && !info.local_observation)
             ? info.players + "  " + T(c, "warning.partial", "Incomplete encounter") : info.players);
@@ -4001,9 +4191,29 @@ void RemoveExpiredDocuments(Context& c, const std::vector<std::filesystem::path>
         static_cast<std::size_t>(comparison - c.history.begin());
 }
 
+void ApplyGameLanguage(Context& c) {
+    const bool requested=c.gameJapanese;
+    if (requested==c.japanese || (requested ? c.japaneseNames : c.names).empty()) return;
+    // Render is the sole writer of the active labels. Worker jobs that
+    // consume them must finish before old textures and sections are retired.
+    if (c.painting || (c.nextLive && !c.nextLive->ready)) return;
+    {
+        std::scoped_lock lock(c.mutex);
+        if (c.importing || c.exporting) return;
+    }
+    ReleaseBoard(c,c.nextLive);
+    ReleaseBoard(c,c.liveBoard);
+    ResetSelection(c);
+    c.japanese=requested;
+    c.labels=ReportText(c);
+    c.live.selfLabel=T(c,"live.self","You");
+    c.refreshMatches=true;
+}
+
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
+        ApplyGameLanguage(c);
         c.icons.Frame(c.textures);
         LiveOverlay(c);
         if (c.hasExpired.exchange(false)) {
@@ -4108,6 +4318,11 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         c.ui->same_line(c.ui->user, 0, -1);
         if (Button(c, "history.next", "Next encounter", !busy && c.selected + 1 < c.history.size())) { CancelReportFollow(c); ++c.selected; ResetSelection(c); }
         const auto& document = *c.history[c.selected];
+        const bool accountChanged=document.portraitAccount && *document.portraitAccount!=c.accountHero.load();
+        if ((document.japanese!=c.japanese || accountChanged) && error==damage_stats::Error::None) {
+            if (!busy) RequestImport(c,PathUtf8(document.path),document.preview);
+            return;
+        }
         c.ui->same_line(c.ui->user, 0, -1);
         if (Button(c, "report.save", "Save PNG", !busy)) RequestExport(c, document, true);
         if (document.previewStart) {
@@ -4237,8 +4452,11 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
                 std::string directory(size, '\0');
                 if (Succeeded(c->core->plugin_directory(c->core->user, directory.data(), &size))) {
                     const auto package = Utf8Path(directory.c_str());
-                    c->names = damage_stats::LoadNames(package / "assets", c->text.Locale());
-                    try { c->icons.Load(package); }
+                    c->hostLocale=c->text.Locale();
+                    c->names=damage_stats::LoadNames(package / "assets","zh-CN");
+                    c->japaneseNames=damage_stats::LoadNames(package / "assets","ja-JP");
+                    c->gameJapanese=c->japanese=c->hostLocale=="ja-JP";
+                    try { c->icons.Load(package,c->names); }
                     catch (const std::exception&) { Log(*c, "DamageStats: optional report icons unavailable"); }
                 }
             }
@@ -4273,6 +4491,7 @@ std::shared_ptr<const damage_stats::Fight> RestoredFight(const damage_stats::Enc
     auto fight = std::make_shared<damage_stats::Fight>();
     fight->from_archive=true;
     fight->seconds = encounter.seconds.value_or(0);
+    std::from_chars(encounter.map_id.data(),encounter.map_id.data()+encounter.map_id.size(),fight->map);
     if (encounter.damage_curve.size()==fight->curve.size())
         std::copy(encounter.damage_curve.begin(),encounter.damage_curve.end(),fight->curve.begin());
     const auto integer = [](const std::string& value) {
@@ -4321,7 +4540,7 @@ void CABBIRD_CALL RestoreLatest(void* raw, CabbirdGenerationHandleV1) noexcept {
         const auto list = damage_stats::ListHistory(Utf8Path(folder), Cancelled, &c);
         for (const auto& path : list.entries) {
             if (Cancelled(&c) || c.ranking.load()) return;
-            const auto archive = damage_stats::ReadEncounter(path, Cancelled, &c, &c.names);
+            const auto archive = damage_stats::ReadEncounter(path, Cancelled, &c, &c.Names());
             if (archive.error != damage_stats::Error::None || !archive.encounter.local_observation) continue;
             const auto fight = RestoredFight(archive.encounter);
             if (!fight) continue;
@@ -4400,7 +4619,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.5"),
+          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.6"),
           Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

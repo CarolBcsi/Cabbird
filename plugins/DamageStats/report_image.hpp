@@ -8,6 +8,8 @@ enum class SheetChart { Share, Split, Moment, Interval, Compare };
 struct Readout {
     std::string label, value;
     double fraction{-1};
+    std::uint32_t attribute{};
+    std::string skill;
     bool operator==(const Readout&) const = default;
 };
 struct SheetRow {
@@ -24,6 +26,8 @@ struct SheetRow {
     std::vector<std::pair<std::size_t, std::string>> groups;
     std::string partyTitle, partyCounts, partyScore;
     bool partySelf{};
+    std::string skill;
+    std::array<int,3> viewport{};
     bool operator==(const SheetRow&) const = default;
 };
 struct Sheet {
@@ -85,7 +89,8 @@ struct Sheet {
     int TrackRight() const { return UnitSheet() ? (compact ? 696 : 860) : compact ? 662 : 846; }
     int TrackY() const { return UnitSheet() ? (compact ? 111 : 69) : compact ? 85 : 57; }
 };
-std::vector<std::uint8_t> SheetPng(const Sheet&);
+class ReportIcons;
+std::vector<std::uint8_t> SheetPng(const Sheet&, const ReportIcons* icons=nullptr);
 
 struct TimelineArt {
     static constexpr int width = 960, laneHeight = 34, buffHeight = 22, pageRows = 24;
@@ -110,7 +115,6 @@ struct TimelineArt {
         return x < band.right ? band.data : nullptr;
     }
 };
-class ReportIcons;
 struct Fight;
 TimelineArt PaintTimeline(const Encounter&, const Formation&, const nlohmann::json&, const ReportIcons&,
     std::span<const Timeline* const>, std::span<const BuffRange* const>, double from, double to, int page);
@@ -124,7 +128,7 @@ struct ReportLabels {
 struct ReportSlice {
     std::string name;
     std::uint64_t damage{}, hits{};
-    std::string key;
+    std::string key, source_id;
 };
 
 struct ReportComposition {

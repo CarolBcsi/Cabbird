@@ -4,7 +4,9 @@
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/sdk/services/ui_resources.h"
 #include <miniz.h>
+#include <nlohmann/json.hpp>
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -18,8 +20,16 @@ class ReportIcons {
         std::vector<std::uint8_t> png;
         CabbirdGenerationHandleV1 texture{};
         std::uint64_t seen{};
+        std::array<int,3> viewport{};
     };
     std::map<std::string, Image> images_;
+    std::map<std::string, std::string> aliases_;
+    std::string SkillFile(const std::string& id) const {
+        auto name="skill-"+id+".png";
+        if (images_.contains(name)) return name;
+        const auto alias=aliases_.find(id);
+        return alias==aliases_.end() ? name : alias->second;
+    }
     // The catalog stays fixed after Load. Only requested textures need aging.
     std::vector<Image*> resident_;
     std::uint64_t frame_{};
@@ -28,6 +38,7 @@ class ReportIcons {
     void LoadOverrides(const std::filesystem::path& directory, std::size_t remaining);
 
     static bool Named(std::string_view name) {
+        if (name.starts_with("hero-element-") || name.starts_with("kibo-element-")) name.remove_prefix(5);
         const auto dash = name.find('-');
         if (dash == name.npos || !name.ends_with(".png") || name.size() <= dash + 5) return false;
         const auto kind = name.substr(0, dash);
@@ -37,7 +48,7 @@ class ReportIcons {
 
 public:
     // Lifecycle only. Keep PNG bytes, never perform filesystem or archive I/O in a render callback.
-    void Load(const std::filesystem::path& package) {
+    void Load(const std::filesystem::path& package, const nlohmann::json& catalog = {}) {
         struct Reader {
             mz_zip_archive zip{};
             ~Reader() { if (zip.m_pState) mz_zip_reader_end(&zip); }
@@ -59,7 +70,20 @@ public:
                 images_[info.m_filename].png = std::move(bytes);
             }
         }
+        // Small full-body illustrations need a tighter viewport in a 76 px
+        // roster slot. Overrides always keep their own original framing.
+        if (auto views=catalog.find("hero_viewports");views!=catalog.end() && views->is_object())
+            for (const auto& [id,view]:views->items()) {
+                const auto it=images_.find("hero-"+id+".png");
+                if (it!=images_.end() && view.is_array() && view.size()==3)
+                    it->second.viewport=view.get<std::array<int,3>>();
+            }
         LoadOverrides(package / "icons", remaining);
+        // One PNG per image, not per hit/projectile ID. A user override for
+        // the exact skill still wins over the shared image.
+        if (auto it=catalog.find("skill_aliases"); it!=catalog.end() && it->is_object())
+            for (const auto& [id,target]:it->items()) if (target.is_string())
+                aliases_.emplace(id,"skill-"+target.get<std::string>()+".png");
         resident_.reserve(images_.size());
     }
 
@@ -70,9 +94,18 @@ public:
         if (it == images_.end()) return {};
         return it->second.png;
     }
+    std::array<int,3> HeroViewport(const std::string& id) const {
+        const auto it=images_.find("hero-"+id+".png");
+        return it==images_.end() ? std::array<int,3>{} : it->second.viewport;
+    }
     std::span<const std::uint8_t> Skill(const std::string& id) const {
-        const auto it = images_.find("skill-" + id + ".png");
+        const auto it = images_.find(SkillFile(id));
         if (it == images_.end()) return {};
+        return it->second.png;
+    }
+    std::span<const std::uint8_t> Element(bool companion, unsigned id) const {
+        const auto it=images_.find((companion ? "kibo-element-" : "hero-element-")+std::to_string(id)+".png");
+        if (it==images_.end()) return {};
         return it->second.png;
     }
 
@@ -90,7 +123,7 @@ public:
     }
     bool Draw(const CabbirdTextureServiceV1* textures, std::string_view kind, const std::string& id, float size) {
         if (!textures || id.empty()) return false;
-        const auto found = images_.find(std::string(kind) + "-" + id + ".png");
+        const auto found = images_.find(kind=="skill" ? SkillFile(id) : std::string(kind) + "-" + id + ".png");
         if (found == images_.end()) return false;
         auto& icon = found->second;
         icon.seen = frame_;
