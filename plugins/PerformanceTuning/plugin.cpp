@@ -11,9 +11,8 @@
 //                       = false. The shipped client keeps full stacks on every line; muting also
 //                       removes most of the cost of a repeated-error storm (the throw itself
 //                       still happens, and the game's crash reporter still receives it).
-//   4. Memory           periodic Resources.UnloadUnusedAssets + GC.Collect, a manual trigger, and
-//                       a restart reminder. This releases unreferenced assets; it cannot shrink
-//                       the Boehm heap, so the real fix remains restarting the client.
+//   4. Memory           periodic Resources.UnloadUnusedAssets with optional forced GC, a manual
+//                       full cleanup, and a restart reminder.
 //
 // Everything is opt-in except the catch-up limit, which keeps its previous behaviour. Originals
 // are captured before the first write and restored on disable, on plugin stop, and on unload.
@@ -67,7 +66,7 @@ using Method = CabbirdMethodInfoV1;
 using Runtime = cabbird::sdk::il2cpp::Context;
 using Clock = std::chrono::steady_clock;
 
-constexpr const char* kPluginVersion = "1.0.0";
+constexpr const char* kPluginVersion = "1.0.2";
 
 constexpr float kMinimumDelta = 0.0340f;
 constexpr float kMaximumDelta = 0.3333f;
@@ -78,7 +77,7 @@ constexpr float kMaximumShadowDistance = 150.0f;
 constexpr float kMinimumLodBias = 0.3f;
 constexpr float kMaximumLodBias = 2.0f;
 
-constexpr std::uint32_t kSchemaVersion = 3;
+constexpr std::uint32_t kSchemaVersion = 4;
 
 constexpr double kStallThreshold = 0.050;
 constexpr double kClampMarginMs = 20.0;
@@ -99,6 +98,7 @@ constexpr const char* kSchemaJson =
     "\"mute_logs\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1},"
     "\"strip_stack\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1},"
     "\"clean_heap\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1},"
+    "\"periodic_gc\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1},"
     "\"heap_interval_minutes\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":120},"
     "\"reminder_minutes\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":600}},"
     "\"required\":[\"enabled\",\"maximum_delta_time\"],\"additionalProperties\":false}";
@@ -127,11 +127,17 @@ struct Settings {
     int strip_stack{1};
 
     int clean_heap{0};
+    int periodic_gc{0};
     int heap_interval_minutes{30};
     int reminder_minutes{0};
 
     bool operator==(const Settings&) const = default;
 };
+
+Clock::time_point NextHeapClean(const Settings& settings, Clock::time_point from) noexcept {
+    if (!settings.clean_heap) return {};
+    return from + std::chrono::minutes(std::max(1, settings.heap_interval_minutes));
+}
 
 bool InRange(double value, double low, double high) noexcept {
     return std::isfinite(value) && value >= low && value <= high;
@@ -144,7 +150,8 @@ bool Valid(const Settings& s) noexcept {
         InRange(s.lod_bias, kMinimumLodBias, kMaximumLodBias) &&
         (s.disable_shadows == 0 || s.disable_shadows == 1) && (s.tune_logs == 0 || s.tune_logs == 1) &&
         (s.mute_logs == 0 || s.mute_logs == 1) && (s.strip_stack == 0 || s.strip_stack == 1) &&
-        (s.clean_heap == 0 || s.clean_heap == 1) && s.heap_interval_minutes >= 0 && s.heap_interval_minutes <= 120 &&
+        (s.clean_heap == 0 || s.clean_heap == 1) && (s.periodic_gc == 0 || s.periodic_gc == 1) &&
+        s.heap_interval_minutes >= 0 && s.heap_interval_minutes <= 120 &&
         s.reminder_minutes >= 0 && s.reminder_minutes <= 600;
 }
 
@@ -154,12 +161,12 @@ std::string Serialize(const Settings& s) {
         "{\"enabled\":%d,\"maximum_delta_time\":%.4f,\"tune_shadows\":%d,\"shadow_distance\":%.1f,"
         "\"shadow_cascades\":%.0f,\"shadow_resolution\":%.0f,\"lod_bias\":%.3f,\"disable_shadows\":%d,"
         "\"tune_logs\":%d,\"mute_logs\":%d,\"strip_stack\":%d,\"clean_heap\":%d,"
-        "\"heap_interval_minutes\":%d,\"reminder_minutes\":%d}",
+        "\"periodic_gc\":%d,\"heap_interval_minutes\":%d,\"reminder_minutes\":%d}",
         s.enabled != 0 ? 1 : 0, static_cast<double>(s.maximum_delta_time), s.tune_shadows != 0 ? 1 : 0,
         static_cast<double>(s.shadow_distance), static_cast<double>(s.shadow_cascades),
         static_cast<double>(s.shadow_resolution), static_cast<double>(s.lod_bias),
         s.disable_shadows != 0 ? 1 : 0, s.tune_logs != 0 ? 1 : 0, s.mute_logs != 0 ? 1 : 0,
-        s.strip_stack != 0 ? 1 : 0, s.clean_heap != 0 ? 1 : 0, s.heap_interval_minutes, s.reminder_minutes);
+        s.strip_stack != 0 ? 1 : 0, s.clean_heap != 0 ? 1 : 0, s.periodic_gc, s.heap_interval_minutes, s.reminder_minutes);
     return buffer;
 }
 
@@ -174,8 +181,7 @@ const char* NumberAt(const std::string& text, const char* key) noexcept {
     return start;
 }
 
-// Missing keys keep the caller's default, which is what makes a v2 document (only two keys)
-// readable as a v3 one without a migration step.
+// Older documents retain their existing settings. Periodic GC requires explicit opt-in.
 double ReadNumber(const std::string& text, const char* key, double fallback) noexcept {
     const char* at = NumberAt(text, key);
     if (!at) return fallback;
@@ -204,6 +210,7 @@ bool Parse(const std::string& text, Settings& out) noexcept {
     parsed.mute_logs = ReadInt(text, "mute_logs", parsed.mute_logs) != 0 ? 1 : 0;
     parsed.strip_stack = ReadInt(text, "strip_stack", parsed.strip_stack) != 0 ? 1 : 0;
     parsed.clean_heap = ReadInt(text, "clean_heap", parsed.clean_heap) != 0 ? 1 : 0;
+    parsed.periodic_gc = ReadNumber(text, "periodic_gc", parsed.periodic_gc) == 1.0 ? 1 : 0;
     parsed.heap_interval_minutes = ReadInt(text, "heap_interval_minutes", parsed.heap_interval_minutes);
     parsed.reminder_minutes = ReadInt(text, "reminder_minutes", parsed.reminder_minutes);
     if (!Valid(parsed)) return false;
@@ -320,18 +327,19 @@ bool ResolveLogs(Runtime& runtime, Methods& m) noexcept {
     return true;
 }
 
-bool ResolveHeap(Runtime& runtime, Methods& m) noexcept {
-    if (m.heap_ready) return true;
-    auto* resources = runtime.FindClassAnyImage("UnityEngine", "Resources");
+bool ResolveHeap(Runtime& runtime, Methods& m, bool collect) noexcept {
+    if (!m.heap_ready) {
+        auto* resources = runtime.FindClassAnyImage("UnityEngine", "Resources");
+        if (!resources) return false;
+        m.unload_unused = MethodWithShape(runtime, resources, "UnloadUnusedAssets", "UnityEngine.AsyncOperation", {});
+        if (!m.unload_unused) return false;
+        m.heap_ready = true;
+    }
+    if (!collect || m.gc_collect) return true;
     auto* gc = runtime.FindClassAnyImage("System", "GC");
-    if (!resources || !gc) return false;
-    const Method* unload = MethodWithShape(runtime, resources, "UnloadUnusedAssets", "UnityEngine.AsyncOperation", {});
-    const Method* collect = MethodWithShape(runtime, gc, "Collect", "System.Void", {});
-    if (!unload || !collect) return false;
-    m.unload_unused = unload;
-    m.gc_collect = collect;
-    m.heap_ready = true;
-    return true;
+    if (!gc) return false;
+    m.gc_collect = MethodWithShape(runtime, gc, "Collect", "System.Void", {});
+    return m.gc_collect != nullptr;
 }
 
 bool ReadFloat(Runtime& runtime, const CabbirdIl2CppApiV1* api, const Method* method, float& out) noexcept {
@@ -515,6 +523,26 @@ void LogOnce(Context& c, std::atomic_bool& reported, std::string_view key, std::
     try {
         c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_ERROR, StringView(c.text.Text(key, english)));
     } catch (...) {}
+}
+
+void ScheduleLogFlush(Context& c) noexcept;
+
+void QueueSessionLine(Context& c, std::string_view fields) {
+    std::string line = FormatLocalTime(std::time(nullptr), "%Y-%m-%d %H:%M:%S");
+    line += ' ';
+    line += fields;
+    line += '\n';
+    if (c.log_file.empty()) {
+        if (c.core && c.core->log) {
+            try { c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(line)); } catch (...) {}
+        }
+        return;
+    }
+    {
+        std::scoped_lock lock(c.log_mutex);
+        c.log_pending += line;
+    }
+    ScheduleLogFlush(c);
 }
 
 CabbirdStatusV1 CABBIRD_CALL Apply(void* raw, const CabbirdIl2CppApiV1* api) noexcept {
@@ -707,13 +735,28 @@ CabbirdStatusV1 CABBIRD_CALL Sync(void* raw, const CabbirdIl2CppApiV1* api) noex
         const bool due = c.sync_settings.clean_heap && c.sync_now >= c.next_heap_clean;
         const bool forced = c.force_heap_clean.exchange(false);
         if (due || forced) {
-            const bool resolved = ResolveHeap(runtime, c.methods);
+            const bool collect = forced || c.sync_settings.periodic_gc;
+            const auto begin = Clock::now();
+            const bool resolved = ResolveHeap(runtime, c.methods, collect);
+            const auto resolved_at = Clock::now();
             const bool unloaded = resolved && CallVoid(runtime, c.methods.unload_unused);
-            const bool collected = resolved && CallVoid(runtime, c.methods.gc_collect);
-            ok = unloaded && collected && ok;
-            const int minutes = std::max(1, c.sync_settings.heap_interval_minutes);
-            c.next_heap_clean = c.sync_now + std::chrono::minutes(minutes);
+            // Only the request is synchronous. Do not wait on the returned operation.
+            const auto requested_at = Clock::now();
+            const bool collected = collect && resolved && CallVoid(runtime, c.methods.gc_collect);
+            const auto end = Clock::now();
+            ok = unloaded && (!collect || collected) && ok;
+            c.next_heap_clean = NextHeapClean(c.sync_settings, c.sync_now);
             any = true;
+            const auto us = [](Clock::duration d) {
+                return static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(d).count());
+            };
+            char fields[224];
+            std::snprintf(fields, sizeof(fields),
+                "cleanup source=%s resolve_us=%lld unload_request_us=%lld collect_us=%lld resolved=%d requested=%d collected=%d collect_status=%s",
+                forced ? "manual" : "periodic", us(resolved_at - begin), us(requested_at - resolved_at),
+                collect && resolved ? us(end - requested_at) : 0LL, resolved, unloaded, collected,
+                !collect ? "skipped" : !resolved ? "unavailable" : collected ? "ok" : "failed");
+            QueueSessionLine(c, fields);
         }
         return !ok ? Status(CABBIRD_STATUS_V1_UNAVAILABLE) : any ? Ok() : Status(CABBIRD_STATUS_V1_NOT_FOUND);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
@@ -782,8 +825,6 @@ void WritePendingLog(Context& c) noexcept {
     } catch (...) {}
 }
 
-void ScheduleLogFlush(Context& c) noexcept;
-
 void CABBIRD_CALL FlushLogTask(void* user, CabbirdGenerationHandleV1) noexcept {
     auto& c = *static_cast<Context*>(user);
     c.log_flush_scheduled.store(false, std::memory_order_release);
@@ -826,21 +867,7 @@ void LogStats(Context& c, const char* phase) noexcept {
         static_cast<double>(c.fixed.load()), c.sync_settings.tune_shadows, static_cast<double>(c.shown_shadow_distance.load()),
         static_cast<double>(c.shown_lod_bias.load()), c.sync_settings.tune_logs, c.sync_settings.mute_logs,
         c.sync_settings.clean_heap);
-    std::string line = FormatLocalTime(std::time(nullptr), "%Y-%m-%d %H:%M:%S");
-    line += ' ';
-    line += fields;
-    line += '\n';
-    if (c.log_file.empty()) {
-        if (c.core && c.core->log) {
-            try { c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(line)); } catch (...) {}
-        }
-        return;
-    }
-    {
-        std::scoped_lock lock(c.log_mutex);
-        c.log_pending += line;
-    }
-    ScheduleLogFlush(c);
+    QueueSessionLine(c, fields);
 }
 
 bool OpenSessionLog(Context& c) noexcept {
@@ -934,6 +961,11 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             std::scoped_lock lock(c.settings_mutex);
             c.enabled.store(c.settings.enabled != 0);
             c.target.store(c.settings.maximum_delta_time);
+            // A disabled timer cannot accrue missed cleanups. Changing the
+            // interval starts a full cycle, even if the old deadline has passed.
+            if (c.sync_settings.clean_heap != c.settings.clean_heap ||
+                c.sync_settings.heap_interval_minutes != c.settings.heap_interval_minutes)
+                c.next_heap_clean = NextHeapClean(c.settings, now);
             c.sync_settings = c.settings;
         }
         const bool effective = c.enabled.load();
@@ -1084,8 +1116,9 @@ void DrawMemory(Context& c) {
     const auto* ui = c.ui;
     auto& s = c.settings;
     ui->checkbox(ui->user, StringView(c.text.Text("settings.clean_heap", "Enable periodic cleanup")), &s.clean_heap);
+    ui->checkbox(ui->user, StringView(c.text.Text("settings.periodic_gc", "Force GC during periodic cleanup")), &s.periodic_gc);
     ui->text_wrapped(ui->user, StringView(c.text.Text("note.clean_heap",
-        "Cleanup can cause a visible hitch. It releases unreferenced assets, but does not guarantee lower process memory.")));
+        "Periodic cleanup unloads unused assets. Manual cleanup always forces GC, which may cause a brief hitch.")));
     float interval = static_cast<float>(s.heap_interval_minutes);
     if (ui->slider_float(ui->user, StringView(c.text.Text("settings.heap_interval", "Cleanup interval (minutes)")),
             &interval, 1.0f, 120.0f)) {
@@ -1264,7 +1297,7 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
         c.last_tick = c.session_start;
         c.tick_initialized = true;
         c.next_stats_log = c.session_start + std::chrono::seconds(60);
-        c.next_heap_clean = c.session_start + std::chrono::minutes(std::max(1, c.settings.heap_interval_minutes));
+        c.next_heap_clean = NextHeapClean(c.settings, c.session_start);
         return c.windows->register_window(c.windows->user, &spec, &c.window);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
