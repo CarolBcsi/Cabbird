@@ -490,6 +490,38 @@ std::string PartyName(Context& c, const std::string& name, bool identified, bool
 // Only the presentation copy gets participant labels. Never key damage or
 // compare two fights by an ordinal, localized role or display name.
 void LabelParty(Context& c, damage_stats::Encounter& e) {
+    // Pre-snapshot local histories have names, sometimes with no config IDs.
+    // Resolve only the picture. A nickname is never a unit or damage key.
+    if (const auto index=c.names.find("portrait_candidates");index!=c.names.end()) {
+        for (auto& build:e.builds) if (build.observed_units) for (auto& unit:build.units) {
+            if (!unit.PortraitId().empty() || unit.name.empty()) continue;
+            const auto& byName=index->at(unit.companion ? "pet" : "hero");
+            const auto group=byName.find(unit.name);
+            if (group==byName.end()) continue;
+            // Resolve a shared hero name only with an exclusive skill recorded
+            // for this exact player and actor. Buff and target IDs are not casts.
+            const auto rules=c.names.find("build_rules");
+            if (!unit.companion && group->size()>1 && !unit.id.empty() &&
+                rules!=c.names.end() && rules->contains("portrait_skills")) {
+                const auto& keys=rules->at("portrait_skills");
+                std::string matched;
+                for (const auto& event:e.timeline) {
+                    if (event.player!=build.player_id || event.source_id!=unit.id ||
+                        (event.kind!="hit" && event.kind!="action")) continue;
+                    const auto it=keys.find(event.skill_id);
+                    if (it==keys.end() || std::find(group->begin(),group->end(),*it)==group->end()) continue;
+                    if (!matched.empty() && matched!=it->get_ref<const std::string&>()) { matched.clear(); break; }
+                    matched=it->get<std::string>();
+                }
+                if (!matched.empty()) { unit.portrait_fallback=std::move(matched); continue; }
+            }
+            const auto& id=group->front().get_ref<const std::string&>();
+            const auto png=c.icons.Portrait(unit.companion,id);
+            if (!png.empty() && std::all_of(group->begin()+1,group->end(),[&](const auto& candidate) {
+                return std::ranges::equal(png,c.icons.Portrait(unit.companion,candidate.template get_ref<const std::string&>()));
+            })) unit.portrait_fallback=id;
+        }
+    }
     auto& names=e.participant_names;
     for (const auto& p:e.players) if (p.attributed && !p.id.empty()) names.try_emplace(p.id,p.name);
     for (const auto& b:e.builds) if (!b.player_id.empty()) names.try_emplace(b.player_id,b.player);
@@ -2364,7 +2396,7 @@ void PopulateUnitCard(Context& c, const damage_stats::Encounter& e, const damage
                       const damage_stats::BuildUnit& unit, damage_stats::SheetRow& out) {
     out.companion=unit.companion;
     out.badge=unit.companion ? T(c,"build.companion","Kibo") : T(c,"build.hero","Hero");
-    const auto portrait=c.icons.Portrait(unit.companion,unit.config_id);
+    const auto portrait=c.icons.Portrait(unit.companion,unit.PortraitId());
     out.portrait.assign(portrait.begin(),portrait.end());
     out.subtitle=CardOwner(e,b);
     if (!unit.elements.empty()) out.subtitle+="  ·  "+BuildElements(c,unit);
@@ -2530,7 +2562,7 @@ void Builds(Context& c, const damage_stats::Encounter& e, bool overview = false)
                 c.ui->table_next_row(c.ui->user);
                 Cell(c,unit.companion ? T(c,"build.companion","Kibo") : T(c,"build.hero","Hero"));
                 c.ui->table_next_column(c.ui->user);
-                if (c.icons.Draw(c.textures,unit.companion ? "kibo" : "hero",unit.config_id,24))
+                if (c.icons.Draw(c.textures,unit.companion ? "kibo" : "hero",unit.PortraitId(),24))
                     c.ui->same_line(c.ui->user,0,6);
                 Text(c,unit.name.empty() ? "#" + unit.config_id : unit.name);
                 Cell(c,unit.level.empty() ? T(c,"build.not_captured","Not recorded") : unit.level);
@@ -2569,7 +2601,7 @@ void Builds(Context& c, const damage_stats::Encounter& e, bool overview = false)
                 });
                 if (it == row.units.end()) continue;
                 if (!pet) hero = &*it;
-                if (c.icons.Draw(c.textures, pet ? "kibo" : "hero", it->config_id, 68)) {
+                if (c.icons.Draw(c.textures, pet ? "kibo" : "hero", it->PortraitId(), 68)) {
                     RarityMark(c, it->rarity, true);
                     c.ui->same_line(c.ui->user, 0, 8);
                 }
@@ -3028,7 +3060,7 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
                 if (index==10) {
                     out.companion=unit.companion;
                     out.badge=unit.companion ? T(c,"build.companion","Kibo") : T(c,"build.hero","Hero");
-                    const auto portrait=c.icons.Portrait(unit.companion,unit.config_id);
+                    const auto portrait=c.icons.Portrait(unit.companion,unit.PortraitId());
                     out.portrait.assign(portrait.begin(),portrait.end());
                     out.subtitle=CardOwner(e,b);
                     if (e.participant_names.size()>1 && (i==first ||
@@ -4368,7 +4400,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.3"),
+          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.4"),
           Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

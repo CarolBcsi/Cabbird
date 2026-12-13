@@ -163,6 +163,10 @@ struct BuildUnit {
     std::vector<std::pair<std::string, std::int64_t>> observed_attributes;
     std::optional<double> observed_at;
     std::optional<BuildCombat> combat;
+    std::string portrait_fallback;
+    const std::string& PortraitId() const {
+        return config_id.empty() || config_id=="0" ? portrait_fallback : config_id;
+    }
 };
 
 struct Build {

@@ -1310,6 +1310,11 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
         auto& build=result.builds[i];
         for (std::size_t j=0;j<build.units.size();++j) {
             auto& unit=build.units[j];
+            if (build.observed_units && unit.PortraitId().empty() && !unit.id.empty()) {
+                const auto& actor=Field(actors,unit.id);
+                if (Text(actor,"kind")== (unit.companion ? "pet" : "hero") &&
+                    Owner(actors,unit.id)==build.player_id) unit.portrait_fallback=Text(actor,"config_id");
+            }
             const UnitKey key{build.player_id,unit.companion,unit.id,unit.config_id,unit.name};
             const auto [it, first] = latestUnit.try_emplace(key, result.roster_cards.size());
             if (first) result.roster_cards.emplace_back(i,j);
@@ -1672,11 +1677,14 @@ Json LoadNames(const std::filesystem::path& assets, std::string_view locale) {
         }
     }
     auto& kinds = names["local_actor_kind"] = Json::object();
+    auto& portraits = names["portrait_candidates"] = {{"hero", Json::object()}, {"pet", Json::object()}};
     const auto index_kinds = [&](const Json& catalog) {
         for (const auto kind : {"hero", "pet"}) {
-            for (const auto& item : Field(catalog, kind)) {
+            for (const auto& [config,item] : Field(catalog, kind).items()) {
                 const auto name = Text(item);
                 if (name.empty()) continue;
+                auto& ids=portraits[kind][name];
+                if (std::find(ids.begin(),ids.end(),config)==ids.end()) ids.push_back(config);
                 if (kinds.contains(name) && kinds.at(name) != kind) kinds[name] = nullptr;
                 else kinds[name] = kind;
             }
