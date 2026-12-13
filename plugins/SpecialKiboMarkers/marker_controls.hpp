@@ -73,7 +73,15 @@ public:
                     !integer("scanHotkey", 255) || !integer("alwaysHotkey", 255) ||
                     !integer("scanHotkeyModifiers", 15) || !integer("alwaysHotkeyModifiers", 15))
                     throw std::invalid_argument("Invalid marker options");
-                const auto value = saved->get<MarkerSettings>();
+                if (const auto automatic = saved->find("autoScan"); automatic != saved->end() && !automatic->is_boolean())
+                    throw std::invalid_argument("autoScan must be boolean");
+                auto value = saved->get<MarkerSettings>();
+                // Upstream's old scan-only document used scanOnEnter for automatic scans.
+                // Local documents also contain HUD settings, where it controls a short display.
+                if (!saved->contains("autoScan") && saved->contains("scanOnEnter") &&
+                    !saved->contains("custom") && !saved->contains("rangeMeters") && !saved->contains("scanSeconds") &&
+                    !saved->contains("alwaysOn") && !saved->contains("scanHotkey") && !saved->contains("alwaysHotkey"))
+                    value.autoScan = value.scanOnEnter != 0;
                 if (!Range(value.rangeMeters, 50, 10000) || !Range(value.scanSeconds, 2, 60))
                     throw std::invalid_argument("Invalid marker display range");
                 settings_ = value;
@@ -103,9 +111,9 @@ public:
         // Run one last pass after disabling the mode to release registered keys.
         if (keysActive_.load() || releaseKeys_.exchange(false)) keys_.Update();
     }
-    bool ScanDisabled() {
+    bool AutomaticScan() {
         std::scoped_lock lock(mutex_);
-        return !settings_.autoScan;
+        return settings_.autoScan;
     }
     float DesiredRange(bool ready, bool refresh) {
         std::scoped_lock lock(mutex_);
@@ -122,10 +130,10 @@ public:
         using cabbird::sdk::StringView;
         std::scoped_lock lock(mutex_);
         const auto previous = settings_;
-        int disabled = !settings_.autoScan;
-        if (ui->checkbox(ui->user, StringView(text_->Text("settings.disable-scan",
-                "Disable map scans and stop the current scan")), &disabled))
-            settings_.autoScan = !disabled;
+        int automatic = settings_.autoScan;
+        if (ui->checkbox(ui->user, StringView(text_->Text("option.auto",
+                "Scan automatically on map entry")), &automatic))
+            settings_.autoScan = automatic != 0;
         if (ui->checkbox(ui->user, StringView(text_->Text("settings.custom", "Custom marker display")), &settings_.custom)) {
             requested_ = false;
             ApplyBindings();

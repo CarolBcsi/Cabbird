@@ -216,6 +216,7 @@ struct Context {
     // Resolved targets: the main-line task is always traced, a side task only when chosen, so they
     // are read and teleported independently.
     std::atomic_bool tracedTargetValid{};
+    std::array<player_teleport::TaskPositionCache, 2> taskPositionCache; // Game domain only.
     std::atomic<std::int32_t> tracedTargetTask{};
     std::atomic<double> tracedTargetX{}, tracedTargetY{}, tracedTargetZ{};
     std::atomic_bool teleportTracedTarget{}, hotkeyTracedTarget{};
@@ -1437,7 +1438,9 @@ class TrackedReader final {
         return result;
     }
 
-    void ReadTracedTarget(std::uint64_t, bool side) {
+    void ReadTracedTarget(std::uint64_t generation, bool side) {
+        auto& cache = context_.taskPositionCache[side ? 1 : 0];
+        const auto now = GetTickCount64();
         auto* image = FindImage("Assembly-CSharp.dll");
         auto* entryClass = image ? api_->il2cpp_class_from_name(image, "Azur.Gameplay", "AzurEntry") : nullptr;
         auto* storeClass = image ? api_->il2cpp_class_from_name(image, "Lens.Gameplay.UI", "StoreManager") : nullptr;
@@ -1593,26 +1596,36 @@ class TrackedReader final {
                 auto scene = triggerScene > 0 ? triggerScene : (hudScene > 0 ? hudScene : here);
                 if (!player_teleport::AcceptTaskPlace(task, owner, here, scene, side)) return;
                 if (selected && scene != here) return;
+                if (haveTrigger) {
+                    selected = Place{triggerPos, scene, 0, "task trigger"};
+                    return;
+                }
                 if (traceInfo) {
                     auto* cls = api_->il2cpp_object_get_class(traceInfo);
                     const auto* position = access_.MethodNamed(cls, "GetPosition", 3);
                     if (position) {
-                        bool valid{}, addHeight{};
-                        void* arguments[]{&valid, &addHeight, &scene};
-                        CabbirdIl2CppObjectV1* error{};
-                        auto* boxed = access_.Invoke(position, traceInfo, arguments, &error);
-                        if (valid && boxed && !error) {
-                            const auto point = access_.Value<Vector3>(boxed);
-                            if (usable(point)) {
-                                selected = Place{point, scene, worldMapId, "task trace"};
-                                return;
+                        for (int attempt{}; attempt < 2; ++attempt) {
+                            bool valid{}, addHeight{};
+                            auto positionScene = scene;
+                            void* arguments[]{&valid, &addHeight, &positionScene};
+                            CabbirdIl2CppObjectV1* error{};
+                            auto* boxed = access_.Invoke(position, traceInfo, arguments, &error);
+                            if (valid && boxed && !error && access_.Name(boxed) == "UnityEngine.Vector3") {
+                                const auto point = access_.Value<Vector3>(boxed);
+                                if (usable(point) && player_teleport::AcceptTaskPlace(task, owner, here, positionScene, side)) {
+                                    selected = Place{point, positionScene, worldMapId, "task trace"};
+                                    return;
+                                }
                             }
                         }
                     }
                 }
-                if (haveTrigger) {
-                    selected = Place{triggerPos, scene, 0, "task trigger"};
-                    return;
+                if (scene == here) {
+                    if (const auto previous = cache.Read(task, here, generation, now)) {
+                        const auto& p = previous->position;
+                        selected = Place{{p[0], p[1], p[2]}, here, previous->worldMap, "recent task trace"};
+                        return;
+                    }
                 }
                 Vector3 found{};
                 const auto byTable = [&]() {
@@ -1692,8 +1705,16 @@ class TrackedReader final {
                     if (selected && selected->scene == here) break;
                 }
             }
+            if (!selected) {
+                if (const auto previous = cache.Read(task, here, generation, now)) {
+                    const auto& p = previous->position;
+                    selected = Place{{p[0], p[1], p[2]}, here, previous->worldMap, "recent task trace"};
+                }
+            }
             if (!selected) continue;
             const auto& [found, chosenScene, worldMapId, source] = *selected;
+            if (chosenScene == here && std::string_view(source) != "recent task trace")
+                cache.Store(task, here, generation, now, {{found.x, found.y, found.z}, worldMapId});
             const auto name = std::make_shared<const std::string>(task_name(task));
             (side ? context_.sideTargetName : context_.tracedTargetName).store(name);
             if (!side) context_.tracedTargetCrossMap.store(chosenScene != here);
@@ -2920,7 +2941,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           cabbird::sdk::StringView("cabbird.player-teleport"),
           cabbird::sdk::StringView("Player Teleport"),
           cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-          cabbird::sdk::StringView("1.4.11"),
+          cabbird::sdk::StringView("1.4.12"),
           Load,
           Start,
           Stop,

@@ -28,7 +28,7 @@ namespace {
 using namespace cabbird::sdk;
 
 constexpr auto kId = "cabbird.story-tools";
-constexpr auto kVersion = "1.1.3";
+constexpr auto kVersion = "1.1.4";
 constexpr auto kConfigId = "settings";
 // Keep optional legacy "safeGuard" accepted so v1.5.0 configs still validate on load.
 constexpr std::string_view kSchema = R"({"type":"object","required":["enabled","unlockSkip","autoPlay","speedEnabled","playbackSpeed"],"additionalProperties":false,"properties":{"enabled":{"type":"boolean"},"unlockSkip":{"type":"boolean"},"autoPlay":{"type":"boolean"},"autoSkip":{"type":"boolean"},"autoPick":{"type":"boolean"},"skipAnimation":{"type":"boolean"},"closeTutorial":{"type":"boolean"},"skipGuide":{"type":"boolean"},"safeGuard":{"type":"boolean"},"speedEnabled":{"type":"boolean"},"playbackSpeed":{"type":"number","minimum":1,"maximum":9}}})";
@@ -312,7 +312,7 @@ CabbirdStatusV1 BindHotkeys(Context& ctx, const CabbirdHostApiV1* host) {
     action("story.skip-guide", "action.skip-guide", "Skip current guide", story_extension::SkipGuideOnce);
     action("tasks.begin", "task.advance", "Advance tracked target", story_extension::AdvanceTask);
     action("tasks.stop", "task.stop", "Stop task request", story_extension::StopTask);
-    action("tasks.rescue", "task.rescue", "Recover task objects (refresh only)", story_extension::RescueTask);
+    action("tasks.rescue", "task.rescue", "Recover task objects", story_extension::RescueTask);
     action("tasks.find-position", "task.find", "Find tracked target", story_extension::FindTask);
     action("tasks.teleport", "task.teleport", "Teleport to tracked target", story_extension::TeleportTask);
     entries.push_back({"rewards.claim", "reward.all", "Claim all eligible rewards", {}, {},

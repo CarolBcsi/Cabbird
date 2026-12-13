@@ -192,13 +192,15 @@ bool PropertyDelta(ManagedObject* properties, int sign, Deltas& delta, std::stri
         return true;
     }, error);
 }
-bool LevelDelta(std::uint32_t config, std::uint32_t from, std::uint32_t to, std::uint32_t rank, Deltas& delta, std::string& error, std::uint32_t source_config = 0) {
+bool LevelDelta(std::uint32_t config, std::uint32_t from, std::uint32_t to, std::uint32_t rank, Deltas& delta, std::string& error,
+                std::uint32_t source_config, std::uint32_t source_rank) {
     if (!source_config) source_config = config;
-    if (from == to && source_config == config) return true;
+    if (from == to && source_rank == rank && source_config == config) return true;
     for (int sign : {-1, 1}) {
         auto level = sign < 0 ? from : to;
         auto current_config = sign < 0 ? source_config : config;
-        void* args[]{&current_config, &level, &rank}; auto* properties = Call(t.properties, nullptr, args, error);
+        auto current_rank = sign < 0 ? source_rank : rank;
+        void* args[]{&current_config, &level, &current_rank}; auto* properties = Call(t.properties, nullptr, args, error);
         if (!properties || !error.empty()) return false;
         if (!PropertyDelta(properties, sign, delta, error)) return false;
     }
@@ -355,7 +357,7 @@ bool Update(Record& r, std::string& error) {
                 source_level = Read32(source, sb.hero_stats[0]); source_rank = Read32(source, sb.hero_stats[1]); source_runes = Read(source, t.runes);
             }
         }
-        if (hero_max_level && !LevelDelta(config, source_level, level, rank, delta, error, source_config)) return false;
+        if ((hero_max_level || hero_max_rank) && !LevelDelta(config, source_level, level, rank, delta, error, source_config, source_rank)) return false;
         Root runes = Keep(Value(r.original_runes)), systems = Keep(Value(r.original_systems)), skills = Keep(Value(r.original_skills));
         if (hero_max_rank) {
             if (!FullRankRunes(config, rank, runes, error)) return false;

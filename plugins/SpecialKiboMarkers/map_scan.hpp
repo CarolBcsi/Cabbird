@@ -8,7 +8,8 @@
 
 namespace special_kibo {
 enum class ScanPhase { Idle, Loading, Preparing, Scanning, Suspended, Complete, NoPoints, MapChanged,
-                       Failed, CleanupFailed, Unavailable };
+                       Failed, CleanupPending, Unavailable, Partial, Cancelled, ControlTimeout,
+                       Queued, RequestFailed };
 
 // Only value data crosses from the Game callback to the window.
 struct ScanSnapshot {
@@ -16,12 +17,17 @@ struct ScanSnapshot {
     std::int32_t map{};
     std::size_t completed{}, total{}, missing{};
 
+    bool Busy() const noexcept {
+        return phase == ScanPhase::Preparing || phase == ScanPhase::Scanning || phase == ScanPhase::Suspended ||
+               phase == ScanPhase::Queued || phase == ScanPhase::CleanupPending;
+    }
+
     // A missing HUD says nothing about the progress of the underlying operation.
     ScanSnapshot ForDisplay(bool updated, bool hudReady, bool requested) const noexcept {
-        if (phase == ScanPhase::CleanupFailed || phase == ScanPhase::Failed) return *this;
-        const bool active = phase == ScanPhase::Preparing || phase == ScanPhase::Scanning || phase == ScanPhase::Suspended;
-        if (!updated || phase == ScanPhase::Unavailable)
-            return {requested || active ? ScanPhase::Unavailable : ScanPhase::Idle};
+        if (Busy() || phase == ScanPhase::Failed || phase == ScanPhase::RequestFailed ||
+            phase == ScanPhase::ControlTimeout || phase == ScanPhase::Cancelled ||
+            phase == ScanPhase::MapChanged || phase == ScanPhase::Unavailable) return *this;
+        if (!updated) return requested ? ScanSnapshot{ScanPhase::Unavailable} : *this;
         if (!hudReady) return {ScanPhase::Loading};
         return *this;
     }
@@ -29,21 +35,30 @@ struct ScanSnapshot {
     std::string Message(const cabbird::sdk::Localizer& text) const {
         switch (phase) {
         case ScanPhase::Idle: return {};
-        case ScanPhase::Loading: return text.Text("scan.loading", "Refresh unavailable until the map and markers load");
+        case ScanPhase::Loading: return text.Text("scan.loading", "Scan unavailable until the map and markers load");
+        case ScanPhase::Queued: return text.Text("scan.queued", "Scan queued");
+        case ScanPhase::RequestFailed: return text.Text("error.markers", "Wait for the map to load and scan again");
+        case ScanPhase::ControlTimeout: return text.Text("error.control", "Character control unavailable for 8s");
         case ScanPhase::Preparing: return text.Text("scan.preparing", "Preparing map areas");
         case ScanPhase::Suspended: return text.Text("scan.suspended", "Scan paused while loading");
         case ScanPhase::NoPoints: return text.Text("scan.no-points", "No map coordinates available");
         case ScanPhase::MapChanged: return text.Text("scan.map-changed", "Map changed");
         case ScanPhase::Failed: return text.Text("scan.failed", "Scan failed, check the log");
-        case ScanPhase::CleanupFailed: return text.Text("scan.cleanup-failed", "Could not clear the previous scan");
+        case ScanPhase::CleanupPending: return text.Text("error.cleanup", "Cleanup incomplete, retry cleanup before scanning");
         case ScanPhase::Unavailable: return text.Text("scan.unavailable", "Map markers unavailable");
         case ScanPhase::Scanning:
+        case ScanPhase::Cancelled:
+        case ScanPhase::Partial:
         case ScanPhase::Complete: break;
         }
         const auto scene = std::to_string(map);
         const auto done = std::to_string(completed);
         const auto count = std::to_string(total);
         const std::array<std::string_view, 3> progress{scene, done, count};
+        if (phase == ScanPhase::Cancelled) {
+            const auto stopped = text.Text("scan.cancelled", "Scan stopped");
+            return total ? stopped + "  " + text.Format("scan.progress", "Map {0} - {1}/{2} areas scanned", progress) : stopped;
+        }
         if (phase == ScanPhase::Scanning)
             return text.Format("scan.progress", "Map {0} - {1}/{2} areas scanned", progress);
         if (!missing) return text.Format("scan.complete", "Map {0} - completed {1}/{2} areas", progress);
@@ -57,10 +72,14 @@ class MapScan final {
 public:
     MapScan(const cabbird::sdk::Host&, const cabbird::sdk::Localizer&);
     ~MapScan();
-    void Tick(const cabbird::sdk::il2cpp::Context&) noexcept;
+    // Automatic gates map-entry triggers only; manual bypasses the completed-map latch.
+    void Tick(const cabbird::sdk::il2cpp::Context&, bool automatic, bool manual = false,
+              bool markersReady = true) noexcept;
+    void Cancel(const cabbird::sdk::il2cpp::Context&) noexcept;
     CabbirdStatusV1 Cleanup(const cabbird::sdk::il2cpp::Context&) noexcept;
     [[nodiscard]] bool Stopped() const noexcept;
     [[nodiscard]] bool InProgress() const noexcept;
+    [[nodiscard]] bool MapReady() const noexcept; // Game only, for display readiness
     [[nodiscard]] ScanSnapshot Snapshot() const noexcept; // Game only
 private:
     struct Impl;

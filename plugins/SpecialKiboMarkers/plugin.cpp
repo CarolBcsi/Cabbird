@@ -2,18 +2,24 @@
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "cabbird/sdk/services/unity_metadata.h"
-#include "cabbird/sdk/services/ui.h"
 #include "cabbird/sdk/services/ui_resources.h"
+#include "cabbird/plugin_support/spatial.hpp"
 #include "map_scan.hpp"
 #include "marker_controls.hpp"
 
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <limits>
 #include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <utility>
 
 namespace {
 using namespace cabbird::sdk;
+using special_kibo::ScanPhase;
+using special_kibo::ScanSnapshot;
 using Runtime = il2cpp::Context;
 using Object = CabbirdIl2CppObjectV1;
 using Method = CabbirdMethodInfoV1;
@@ -27,10 +33,40 @@ template<class T> const T* Query(const CabbirdHostApiV1* host, std::string_view 
     const auto result = Host(host).Query<T>(id);
     return result && result->struct_size >= sizeof(T) ? result.get() : nullptr;
 }
+// Window, hotkey and Game callbacks share only commands and value snapshots.
+class ScanPanel {
+    mutable std::mutex mutex_;
+    ScanSnapshot state_{};
+    bool stop_{};
+public:
+    void RequestScan() {
+        std::scoped_lock lock(mutex_);
+        if (!state_.Busy()) state_ = {ScanPhase::Queued};
+    }
+    void Stop() {
+        std::scoped_lock lock(mutex_);
+        if (state_.Busy()) stop_ = true;
+    }
+    ScanSnapshot Read() const {
+        std::scoped_lock lock(mutex_);
+        return state_;
+    }
+    bool TakeStop() {
+        std::scoped_lock lock(mutex_);
+        return std::exchange(stop_, false);
+    }
+    void Publish(ScanSnapshot next) {
+        std::scoped_lock lock(mutex_);
+        state_ = next;
+        if (!state_.Busy()) stop_ = false;
+    }
+};
+
 struct Context {
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
     Localizer text;
     special_kibo::MarkerControls controls;
+    ScanPanel panel;
     std::unique_ptr<special_kibo::MapScan> scan;
     const CabbirdCoreServiceV1* core{};
     const CabbirdIl2CppServiceV1* il2cpp{};
@@ -38,26 +74,34 @@ struct Context {
     const CabbirdGameLifecycleServiceV1* lifecycle{};
     const CabbirdUiServiceV1* ui{};
     const CabbirdWindowServiceV1* windows{};
-    CabbirdGenerationHandleV1 cleanup{}, window{};
-    std::atomic_bool running{}, refreshRequested{};
-    std::atomic<special_kibo::ScanSnapshot> display{};
-    bool hudReady{}; // Game only, for the published display state
+    const CabbirdInputServiceV1* input{};
+    CabbirdGenerationHandleV1 cleanup{}, window{}, hotkey{};
+    std::atomic_bool running{}, hotkeyBound{};
     std::uint32_t reported{}; // Game only, including the stop cleanup.
-    const Method *getManager{}, *refresh{};
+    const Method *getManager{}, *refresh{}, *tipsCount{};
+    CabbirdFieldInfoV1* tipsTargets{};
+    std::atomic<std::int32_t> targets{-1};
     CabbirdIl2CppClassV1* managerClass{};
     std::array<std::uint32_t, kFields.size()> offsets{};
     bool bound{};
+    std::string bindingError, reportedBindingError, reportedCleanupError;
     CabbirdIl2CppGCHandleV1 owner{};
     float appliedRange{};
     std::array<float, kFields.size()> original{};
-    std::chrono::steady_clock::time_point nextUpdate{};
+    std::chrono::steady_clock::time_point nextUpdate{}, nextCount{}, nextBindAttempt{};
 };
 
 void LogBinding(Context& c) {
-    if (c.reported & 1U) return;
-    c.reported |= 1U;
-    c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(c.text.Text(
-        "log.binding", "Special Kibo Markers: the game's marker metadata is unavailable or incompatible.")));
+    if (c.bindingError == c.reportedBindingError && c.panel.Read().phase != ScanPhase::Queued) return;
+    c.reportedBindingError = c.bindingError;
+    const std::array<std::string_view, 1> args{c.bindingError};
+    c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(c.text.Format(
+        "log.binding", "Special Kibo marker metadata unavailable: {0}", args)));
+}
+std::string BindingFailure(std::string_view identity, CabbirdStatusV1 status) {
+    auto detail = std::string(identity) + " code=" + std::to_string(status.code);
+    if (status.message.data && status.message.size) detail += " " + std::string(status.message.data, status.message.size);
+    return detail;
 }
 void LogApply(Context& c) {
     if (c.reported & 2U) return;
@@ -75,9 +119,13 @@ const Method* ResolveMethod(Context& c, const Runtime& runtime, const char* type
     request.method_name = StringView(name);
     request.return_type = StringView(result);
     CabbirdUnityMethodResultV1 resolved{sizeof(resolved)};
-    if (!Succeeded(c.metadata->resolve_method(c.metadata->user, &request, &resolved))) return nullptr;
+    const auto status = c.metadata->resolve_method(c.metadata->user, &request, &resolved);
+    const auto identity = std::string(type) + "." + name;
+    if (!Succeeded(status)) { c.bindingError = BindingFailure(identity, status); return nullptr; }
     // The service admits a unique complete shape before the opaque runtime lookup.
-    return runtime.FindMethodBySignature(runtime.FindClassAnyImage(ns, cls), name, {});
+    const auto* method = runtime.FindMethodBySignature(runtime.FindClassAnyImage(ns, cls), name, {});
+    if (!method) c.bindingError = identity + ": runtime method lookup failed";
+    return method;
 }
 bool Bind(Context& c, const Runtime& runtime) {
     if (c.bound) return true;
@@ -85,16 +133,49 @@ bool Bind(Context& c, const Runtime& runtime) {
         const CabbirdUnityFieldRequestV1 request{sizeof(request), sizeof(float),
             StringView(kManager), StringView(kFields[i]), StringView("System.Single")};
         CabbirdUnityFieldResultV1 result{sizeof(result)};
-        if (!Succeeded(c.metadata->resolve_instance_field(c.metadata->user, &request, &result))) return false;
+        const auto status = c.metadata->resolve_instance_field(c.metadata->user, &request, &result);
+        if (!Succeeded(status)) { c.bindingError = BindingFailure(std::string(kManager) + "." + kFields[i], status); return false; }
         c.offsets[i] = result.offset;
     }
     c.getManager = ResolveMethod(c, runtime, kWorld, "Lens.Gameplay.Modules.Azur", "AzurWorld",
         "get_SpecialMonsterHudManager", kManager, true);
+    if (!c.getManager) return false;
     c.refresh = ResolveMethod(c, runtime, kManager, "Lens.Gameplay.Modules.Azur.WorldHud", "SpecialMonsterHudManager",
         "UpdateMainScreenTips", "System.Void", false);
+    if (!c.refresh) return false;
     c.managerClass = runtime.FindClassAnyImage("Lens.Gameplay.Modules.Azur.WorldHud", "SpecialMonsterHudManager");
     c.bound = c.getManager && c.refresh && c.managerClass;
+    if (!c.managerClass) c.bindingError = std::string(kManager) + ": runtime class lookup failed";
+    if (c.bound) { c.bindingError.clear(); c.reportedBindingError.clear(); }
     return c.bound;
+}
+// HUD count and window adapted from wuyaomin248-stack/SpecialKiboMarkers (c8906b3, AGPL-3.0-only).
+std::int32_t TargetCount(Context& c, const Runtime& runtime, Object* manager) noexcept {
+    try {
+        if (!manager) return -1;
+        const auto& api = runtime.Functions();
+        if (!c.tipsTargets) {
+            auto* field = runtime.FindField(c.managerClass, "m_MainScreenTipsTargets");
+            if (!field || (api.il2cpp_field_get_flags(field) & 0x10U) ||
+                runtime.TypeName(api.il2cpp_field_get_type(field)) !=
+                    "System.Collections.Generic.Dictionary<System.Int32,Lens.Gameplay.Modules.Azur.WorldHud.SpecialMonsterHudManager.MainScreenTipsTarget>") return -1;
+            c.tipsTargets = field;
+        }
+        Object* dictionary{};
+        api.il2cpp_field_get_value(manager, c.tipsTargets, &dictionary);
+        if (!dictionary) return -1;
+        if (!c.tipsCount) {
+            const auto* method = runtime.FindMethodBySignature(api.il2cpp_object_get_class(dictionary), "get_Count", {});
+            std::uint32_t flags{};
+            if (!method || runtime.TypeName(api.il2cpp_method_get_return_type(method)) != "System.Int32" ||
+                (api.il2cpp_method_get_flags(method, &flags) & 0x10U)) return -1;
+            c.tipsCount = method;
+        }
+        Object* result{};
+        if (!runtime.Invoke(c.tipsCount, dictionary, nullptr, &result) || !result) return -1;
+        const auto* value = static_cast<const std::int32_t*>(api.il2cpp_object_unbox(result));
+        return value && *value >= 0 && *value <= 30000 ? *value : -1;
+    } catch (...) { return -1; }
 }
 bool Read(Context& c, Object* object, std::uint32_t offset, float& value) {
     return Succeeded(c.core->read_memory(c.core->user, reinterpret_cast<std::uintptr_t>(object) + offset,
@@ -150,34 +231,68 @@ bool Apply(Context& c, const Runtime& runtime, Object* manager, float range) {
     static_cast<void>(Restore(c, runtime, manager));
     return false;
 }
+void UpdateScan(Context& c, const Runtime& runtime, Object* manager) {
+    if (!manager) c.targets.store(-1);
+    const bool automatic = c.controls.AutomaticScan();
+    const auto before = c.scan->Snapshot();
+    const bool cancel = c.panel.TakeStop();
+    if (cancel) {
+        if (before.Busy()) {
+            c.scan->Cancel(runtime);
+            c.panel.Publish(c.scan->Snapshot());
+        } else {
+            c.panel.Publish({ScanPhase::Cancelled});
+        }
+        return;
+    }
+    if (before.phase == ScanPhase::CleanupPending) return;
+
+    const bool manual = c.panel.Read().phase == ScanPhase::Queued;
+    const auto now = std::chrono::steady_clock::now();
+    if (manual && !manager) {
+        c.panel.Publish({ScanPhase::RequestFailed});
+        return;
+    }
+    if (manager && now >= c.nextCount) {
+        c.targets.store(TargetCount(c, runtime, manager));
+        c.nextCount = now + std::chrono::milliseconds(250);
+    }
+    c.scan->Tick(runtime, automatic, manual, manager != nullptr);
+    const auto after = c.scan->Snapshot();
+    if (manual || before.Busy() || after.Busy() || after.phase != before.phase || after.map != before.map ||
+        c.panel.Read().phase == ScanPhase::Loading || !manager || !c.scan->MapReady())
+        c.panel.Publish(after.ForDisplay(true, manager && c.scan->MapReady(), manual));
+}
 CabbirdStatusV1 CABBIRD_CALL GameWork(void* user, const CabbirdIl2CppApiV1* api) noexcept {
+    auto& c = *static_cast<Context*>(user);
     try {
-        auto& c = *static_cast<Context*>(user);
         if (!api || api->struct_size < sizeof(*api) || api->api_version != 1)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         const Runtime runtime(*api);
-        const bool disabled = c.controls.ScanDisabled();
-        if (disabled) c.refreshRequested.store(false);
-        auto cleanup = Ok();
-        if (c.scan && (!c.running.load() || (disabled && (c.scan->InProgress() || !c.scan->Stopped()))))
-            cleanup = c.scan->Cleanup(runtime);
-        if (!Bind(c, runtime)) { LogBinding(c); return Status(CABBIRD_STATUS_V1_UNAVAILABLE); }
-        Object* manager{};
-        if (!runtime.Invoke(c.getManager, nullptr, nullptr, &manager)) return Status(CABBIRD_STATUS_V1_FAILED);
-        c.hudReady = manager != nullptr;
-        const auto refresh = !disabled && c.running.load() && manager && c.refreshRequested.exchange(false);
-        const auto range = c.running.load() ? c.controls.DesiredRange(manager != nullptr, refresh) : 0.f;
-        const bool ok = range > 0.f ? Apply(c, runtime, manager, range) : Restore(c, runtime, manager);
-        if (!ok) LogApply(c);
-        if (!Succeeded(cleanup)) return cleanup;
-        if (!ok && refresh) c.refreshRequested.store(true);
-        if (!disabled && ok && c.running.load() && c.scan) {
-            if (refresh) {
-                const auto status = c.scan->Cleanup(runtime);
-                if (!Succeeded(status)) { c.refreshRequested.store(true); return status; }
-            }
-            c.scan->Tick(runtime);
+        const bool running = c.running.load();
+        if (!running) {
+            const auto scanStatus = c.scan->Cleanup(runtime);
+            Object* current{};
+            // The captured owner can be restored even when the world getter is unavailable.
+            if (c.owner && c.getManager && !runtime.Invoke(c.getManager, nullptr, nullptr, &current)) current = nullptr;
+            const bool restored = Restore(c, runtime, current);
+            if (!restored) return {CABBIRD_STATUS_V1_FAILED, 0, StringView("native marker range restore failed")};
+            return scanStatus;
         }
+        const auto now = std::chrono::steady_clock::now();
+        if (!c.bound && (c.panel.Read().phase == ScanPhase::Queued || now >= c.nextBindAttempt)) {
+            c.nextBindAttempt = now + std::chrono::seconds(2);
+            if (!Bind(c, runtime)) LogBinding(c);
+        }
+        Object* manager{};
+        const bool resolved = c.bound && runtime.Invoke(c.getManager, nullptr, nullptr, &manager);
+        const bool manual = c.panel.Read().phase == ScanPhase::Queued;
+        const auto range = c.controls.DesiredRange(resolved && manager, manual);
+        const bool ok = resolved && (range > 0.f ? Apply(c, runtime, manager, range) : Restore(c, runtime, manager));
+        if (c.bound && !ok) LogApply(c);
+        // Idle HUD binding failures must not erase an existing result. Active scans still pause and time out.
+        if (resolved || manual || c.scan->InProgress() || c.panel.Read().Busy())
+            UpdateScan(c, runtime, ok ? manager : nullptr);
         return ok ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
@@ -187,11 +302,15 @@ CabbirdStatusV1 CABBIRD_CALL Cleanup(void* user) noexcept {
         c.running.store(false);
         if (!c.owner && (!c.scan || c.scan->Stopped())) return Ok();
         const auto status = c.il2cpp->with_runtime(c.il2cpp->user, GameWork, &c);
-        if (!Succeeded(status) && !(c.reported & 4U)) {
-            c.reported |= 4U;
-            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(c.text.Text(
-                "log.restore", "Special Kibo Markers: the original native marker range could not be restored.")));
-        }
+        if (!Succeeded(status)) {
+            const auto detail = BindingFailure("cleanup", status);
+            if (detail != c.reportedCleanupError) {
+                c.reportedCleanupError = detail;
+                const std::array<std::string_view, 1> args{detail};
+                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(c.text.Format(
+                    "log.restore", "Special Kibo cleanup failed: {0}", args)));
+            }
+        } else c.reportedCleanupError.clear();
         return status;
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
@@ -203,97 +322,24 @@ void CABBIRD_CALL Update(void* user, double) noexcept {
         c.controls.Update();
         if (now < c.nextUpdate) return;
         c.nextUpdate = now + std::chrono::milliseconds(c.scan && c.scan->InProgress() ? 0 : 100);
-        const bool requested = c.refreshRequested.load() || c.display.load().phase == special_kibo::ScanPhase::Unavailable;
-        const auto status = c.il2cpp->with_runtime(c.il2cpp->user, GameWork, &c);
-        c.display.store(c.scan->Snapshot().ForDisplay(Succeeded(status), c.hudReady, requested));
+        if (!Succeeded(c.il2cpp->with_runtime(c.il2cpp->user, GameWork, &c))) {
+            c.targets.store(-1);
+            if (c.panel.Read().phase == ScanPhase::Queued) c.panel.Publish({ScanPhase::RequestFailed});
+        }
     } catch (...) {}
 }
-CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
-    if (!host || !output) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
-    *output = nullptr;
-    try {
-        auto c = std::make_unique<Context>(host);
-        c->core = Query<CabbirdCoreServiceV1>(host, CABBIRD_CORE_SERVICE_V1_ID);
-        c->il2cpp = Query<CabbirdIl2CppServiceV1>(host, CABBIRD_IL2CPP_SERVICE_V1_ID);
-        c->metadata = Query<CabbirdUnityMetadataServiceV1>(host, CABBIRD_UNITY_METADATA_SERVICE_V1_ID);
-        c->lifecycle = Query<CabbirdGameLifecycleServiceV1>(host, CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID);
-        c->ui = Query<CabbirdUiServiceV1>(host, CABBIRD_UI_SERVICE_V1_ID);
-        c->windows = Query<CabbirdWindowServiceV1>(host, CABBIRD_WINDOW_SERVICE_V1_ID);
-        if (!c->core || !c->core->log || !c->core->read_memory || !c->core->write_memory ||
-            !c->il2cpp || !c->il2cpp->with_runtime ||
-            !c->metadata || !c->metadata->resolve_method || !c->metadata->resolve_instance_field ||
-            !c->lifecycle || !c->lifecycle->register_stop_cleanup || !c->lifecycle->unregister_stop_cleanup ||
-            !c->ui || !c->ui->button || !c->ui->checkbox || !c->ui->slider_float || !c->ui->separator || !c->ui->text ||
-            !c->ui->button_enabled || !c->ui->text_wrapped || !c->windows || !c->windows->register_window ||
-            !c->windows->release_window || !c->windows->state || !c->windows->begin || !c->windows->end)
-            return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
-        const auto configured = c->controls.Bind(host, c->text);
-        if (!Succeeded(configured)) return configured;
-        c->scan = std::make_unique<special_kibo::MapScan>(Host(host), c->text);
-        const auto status = c->lifecycle->register_stop_cleanup(c->lifecycle->user, Cleanup, c.get(), &c->cleanup);
-        if (!Succeeded(status)) return status;
-        *output = c.release();
-        return Ok();
-    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
-}
-CabbirdStatusV1 CABBIRD_CALL Start(void* user) noexcept {
+void CABBIRD_CALL OnScan(void* user, CabbirdGenerationHandleV1, const CabbirdInputSnapshotV1*) noexcept {
     try {
         auto& c = *static_cast<Context*>(user);
-        const auto title = c.text.Text("window.title", "Special Kibo Markers");
-        CabbirdWindowSpecV1 spec{};
-        spec.struct_size = sizeof(spec); spec.id = StringView("special-kibo-markers");
-        spec.title = StringView(title);
-        spec.initial_width = 400; spec.initial_height = 390;
-        spec.minimum_width = 260; spec.minimum_height = 135;
-        spec.maximum_width = 8192; spec.maximum_height = 8192; spec.default_open = 1;
-        const auto status = c.windows->register_window(c.windows->user, &spec, &c.window);
-        if (!Succeeded(status)) return status;
-        c.running.store(true);
-        return Ok();
-    }
-    catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
-}
-CabbirdStatusV1 CABBIRD_CALL Stop(void* user, std::uint32_t) noexcept {
-    try {
-        auto& c = *static_cast<Context*>(user);
-        c.running.store(false);
-        const bool saved = c.controls.Stop();
-        // The host invokes Cleanup in Game before this Lifecycle callback.
-        if (c.owner || (c.scan && !c.scan->Stopped())) return Status(CABBIRD_STATUS_V1_FAILED);
-        if (c.window.id) {
-            const auto status = c.windows->release_window(c.windows->user, c.window);
-            if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return status;
-            c.window = {};
-        }
-        const auto status = c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.cleanup);
-        if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return status;
-        c.cleanup = {};
-        return saved ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
-    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
-}
-void CABBIRD_CALL Unload(void* user) noexcept { try { delete static_cast<Context*>(user); } catch (...) {} }
-void DrawStatus(Context& c) {
-    const auto snapshot = c.display.load();
-    if (c.controls.ScanDisabled()) {
-        if (snapshot.phase == special_kibo::ScanPhase::CleanupFailed)
-            c.ui->text_wrapped(c.ui->user, StringView(snapshot.Message(c.text)));
-        return;
-    }
-    const bool pending = c.refreshRequested.load();
-    const bool loading = snapshot.phase == special_kibo::ScanPhase::Loading;
-    if (c.ui->button_enabled(c.ui->user, StringView(c.text.Text("action.refresh", "Force refresh")), 0, 0, !pending && !loading))
-        c.refreshRequested.store(true);
-    const bool failed = snapshot.phase == special_kibo::ScanPhase::Failed ||
-                        snapshot.phase == special_kibo::ScanPhase::CleanupFailed ||
-                        snapshot.phase == special_kibo::ScanPhase::Unavailable;
-    const auto message = pending && !failed && !loading ? c.text.Text("scan.queued", "Refresh queued") : snapshot.Message(c.text);
-    if (!message.empty()) c.ui->text_wrapped(c.ui->user, StringView(message));
+        if (c.running.load()) c.panel.RequestScan();
+    } catch (...) {}
 }
 void CABBIRD_CALL Draw(void* user, const CabbirdUiServiceV1*) noexcept {
     try {
         auto& c = *static_cast<Context*>(user);
         CabbirdWindowStateV1 state{sizeof(state)};
-        if (!c.running.load() || !c.window.id || !Succeeded(c.windows->state(c.windows->user, c.window, &state)) || !state.open) {
+        if (!c.running.load() || !c.window.id ||
+            !Succeeded(c.windows->state(c.windows->user, c.window, &state)) || !state.open) {
             c.controls.CancelCapture();
             return;
         }
@@ -304,10 +350,132 @@ void CABBIRD_CALL Draw(void* user, const CabbirdUiServiceV1*) noexcept {
         }
         struct End { Context& c; ~End() { static_cast<void>(c.windows->end(c.windows->user, c.window)); } } end{c};
         if (!visible) { c.controls.CancelCapture(); return; }
-        DrawStatus(c);
-        c.controls.Draw(c.ui);
+        const auto* ui = c.ui;
+        const auto snapshot = c.panel.Read();
+        const bool busy = snapshot.Busy();
+        const bool loading = snapshot.phase == ScanPhase::Loading;
+        if (ui->button_enabled(ui->user, StringView(c.text.Text("action.scan-map", "Scan once (F9)")), 0, 0, !busy && !loading))
+            c.panel.RequestScan();
+        ui->same_line(ui->user, 0, -1);
+        const auto stop = snapshot.phase == ScanPhase::CleanupPending
+            ? c.text.Text("action.retry-cleanup", "Retry cleanup") : c.text.Text("action.stop", "Stop");
+        if (ui->button_enabled(ui->user, StringView(stop), 0, 0, busy)) c.panel.Stop();
+        if (!c.hotkeyBound.load()) ui->text(ui->user, StringView(c.text.Text(
+            "error.hotkey", "F9 unavailable, use Scan once")));
+        const auto message = snapshot.Message(c.text);
+        if (!message.empty()) ui->text_wrapped(ui->user, StringView(message));
+        const auto targets = c.targets.load();
+        if (targets >= 0) {
+            const auto count = std::to_string(targets);
+            const std::array<std::string_view, 1> result{count};
+            ui->text(ui->user, StringView(c.text.Format("scan.result", "Current native special targets: {0}", result)));
+        }
+        c.controls.Draw(ui);
     } catch (...) {}
 }
+void LogLoadFailure(Context& c, std::string_view stage, std::string_view detail) noexcept {
+    try {
+        if (!c.core || !c.core->log) return;
+        const std::array args{stage, detail};
+        c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_ERROR, StringView(c.text.Format(
+            "log.load-failed", "Special Kibo Markers load failed at {0}: {1}", args)));
+    } catch (...) {}
+}
+CabbirdStatusV1 LoadFailure(Context& c, std::string_view stage, CabbirdStatusV1 status) {
+    auto detail = "code=" + std::to_string(status.code);
+    if (status.message.data && status.message.size) {
+        detail += " ";
+        detail.append(status.message.data, status.message.size);
+    }
+    LogLoadFailure(c, stage, detail);
+    return status;
+}
+CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
+    if (!host || !output) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
+    *output = nullptr;
+    std::unique_ptr<Context> c;
+    std::string_view stage = "context";
+    try {
+        c = std::make_unique<Context>(host);
+        stage = "services";
+        c->core = Query<CabbirdCoreServiceV1>(host, CABBIRD_CORE_SERVICE_V1_ID);
+        c->il2cpp = Query<CabbirdIl2CppServiceV1>(host, CABBIRD_IL2CPP_SERVICE_V1_ID);
+        c->metadata = Query<CabbirdUnityMetadataServiceV1>(host, CABBIRD_UNITY_METADATA_SERVICE_V1_ID);
+        c->lifecycle = Query<CabbirdGameLifecycleServiceV1>(host, CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID);
+        c->ui = Query<CabbirdUiServiceV1>(host, CABBIRD_UI_SERVICE_V1_ID);
+        c->windows = Query<CabbirdWindowServiceV1>(host, CABBIRD_WINDOW_SERVICE_V1_ID);
+        c->input = Query<CabbirdInputServiceV1>(host, CABBIRD_INPUT_SERVICE_V1_ID);
+        if (!c->core || !c->core->log || !c->core->read_memory || !c->core->write_memory ||
+            !c->il2cpp || !c->il2cpp->with_runtime ||
+            !c->metadata || !c->metadata->resolve_method || !c->metadata->resolve_instance_field ||
+            !c->lifecycle || !c->lifecycle->register_stop_cleanup || !c->lifecycle->unregister_stop_cleanup ||
+            !c->ui || !c->ui->button || !c->ui->slider_float || !c->ui->separator || !c->ui->text || !c->ui->text_wrapped || !c->ui->checkbox || !c->ui->button_enabled || !c->ui->same_line ||
+            !c->windows || !c->windows->register_window || !c->windows->release_window ||
+            !c->windows->state || !c->windows->begin || !c->windows->end ||
+            !c->input || !c->input->register_hotkey || !c->input->release_hotkey)
+            return LoadFailure(*c, stage, Status(CABBIRD_STATUS_V1_UNAVAILABLE));
+        stage = "configuration";
+        const auto settings = c->controls.Bind(host, c->text);
+        if (!Succeeded(settings)) return LoadFailure(*c, stage, settings);
+        stage = "map scanner";
+        c->scan = std::make_unique<special_kibo::MapScan>(Host(host), c->text);
+        stage = "stop cleanup registration";
+        const auto status = c->lifecycle->register_stop_cleanup(c->lifecycle->user, Cleanup, c.get(), &c->cleanup);
+        if (!Succeeded(status)) return LoadFailure(*c, stage, status);
+        *output = c.release();
+        return Ok();
+    } catch (const std::exception& error) {
+        if (c) LogLoadFailure(*c, stage, error.what());
+        return Status(CABBIRD_STATUS_V1_FAILED);
+    } catch (...) {
+        if (c) LogLoadFailure(*c, stage, "unknown exception");
+        return Status(CABBIRD_STATUS_V1_FAILED);
+    }
+}
+CabbirdStatusV1 CABBIRD_CALL Start(void* user) noexcept {
+    try {
+        auto& c = *static_cast<Context*>(user);
+        const auto title = c.text.Text("window.title", "Special Kibo Markers");
+        CabbirdWindowSpecV1 window{sizeof(window)};
+        window.id = StringView("special-kibo-markers"); window.title = StringView(title);
+        window.initial_width = 400; window.initial_height = 390;
+        window.minimum_width = 260; window.minimum_height = 135;
+        window.maximum_width = 8192; window.maximum_height = 8192; window.default_open = 1;
+        const auto status = c.windows->register_window(c.windows->user, &window, &c.window);
+        if (!Succeeded(status)) return status;
+        CabbirdHotkeySpecV1 hotkey{sizeof(hotkey)};
+        hotkey.id = StringView("special-kibo-markers.scan"); hotkey.virtual_key = VK_F9;
+        c.hotkeyBound.store(Succeeded(c.input->register_hotkey(c.input->user, &hotkey, OnScan, &c, &c.hotkey)));
+        if (!c.hotkeyBound.load()) c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(c.text.Text(
+            "error.hotkey", "F9 unavailable, use Scan once")));
+        c.running.store(true);
+        return Ok();
+    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
+}
+CabbirdStatusV1 CABBIRD_CALL Stop(void* user, std::uint32_t) noexcept {
+    try {
+        auto& c = *static_cast<Context*>(user);
+        c.running.store(false);
+        const bool saved = c.controls.Stop();
+        // The host invokes Cleanup in Game before this Lifecycle callback.
+        if (c.owner || (c.scan && !c.scan->Stopped())) return Status(CABBIRD_STATUS_V1_FAILED);
+        const auto status = c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.cleanup);
+        if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return status;
+        c.cleanup = {};
+        if (c.hotkey.id) {
+            const auto released = c.input->release_hotkey(c.input->user, c.hotkey);
+            if (!Succeeded(released) && released.code != CABBIRD_STATUS_V1_NOT_FOUND) return released;
+            c.hotkey = {}; c.hotkeyBound.store(false);
+        }
+        if (c.window.id) {
+            const auto released = c.windows->release_window(c.windows->user, c.window);
+            if (!Succeeded(released) && released.code != CABBIRD_STATUS_V1_NOT_FOUND) return released;
+            c.window = {};
+        }
+        return saved ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
+    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
+}
+void CABBIRD_CALL Unload(void* user) noexcept { try { delete static_cast<Context*>(user); } catch (...) {} }
 } // namespace
 
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor) {
@@ -315,7 +483,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     descriptor->id = StringView("cabbird.special-kibo-markers");
     descriptor->name = StringView("Special Kibo Markers");
-    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.1.2");
+    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.1.8");
     descriptor->on_load = Load; descriptor->on_start = Start; descriptor->on_stop = Stop;
     descriptor->on_unload = Unload; descriptor->on_update = Update; descriptor->on_draw = Draw;
     return Ok();

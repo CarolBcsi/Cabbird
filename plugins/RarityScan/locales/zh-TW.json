@@ -90,6 +90,8 @@
     "filter.progress_none": "還沒抓過（0/M）",
     "settings.categories_normal": "普通奇波",
     "settings.categories_rare": "稀有奇波",
-    "settings.filters_all": "重置篩選"
+    "settings.filters_all": "重置篩選",
+    "action.export_probe": "匯出診斷",
+    "status.probe_export_failed": "診斷匯出失敗，請查看日誌後重試"
   }
 }

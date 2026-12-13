@@ -149,14 +149,16 @@ State Session::Poll(Runtime& r) {
     state.uuid = std::to_string(result.target.uuid);
     state.error = result.error;
     state.terminal = result.Terminal();
-    // Retry only after a definitive unsuccessful capture has settled. A timeout
-    // still owns its inbox until the reply, refund or settlement is reconciled.
-    state.retryable = state.terminal && !result.cancelled &&
-        result.error == "capture_unsuccessful";
-    if (state.retryable) { state.stage = "done"; state.error.clear(); }
+    // Forget releases only a reconciled transaction. In particular, an expired
+    // request keeps its inbox until settlement/refund, so it cannot be repeated.
     if (state.terminal) {
-        native::Require(capture_.Forget(r, token_), "Capture transaction is still owned");
+        state.terminal = capture_.Forget(r, token_);
+        if (!state.terminal) state.stage = "over";
     }
+    state.retryable = state.terminal && !result.success &&
+        (result.error == "capture_unsuccessful" || result.error == "target_not_found" ||
+         result.error == "capture_timeout") && (!result.cancelled || result.timedOut);
+    if (state.retryable) { state.stage = "done"; state.error.clear(); }
     last_ = state;
     return state;
 }

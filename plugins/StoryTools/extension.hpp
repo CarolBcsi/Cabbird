@@ -114,13 +114,13 @@ public:
             Button(ui, text, "task.stop", "Stop task request", StopTask);
         }
         if (GetTickCount64() < recovery_until_.load(std::memory_order_relaxed)) {
-            const auto label = text.Text("task.refreshed", "Refresh requested, check the target");
+            const auto label = text.Text("task.refreshed", "Recovery requested, check the target");
             if (ui->button_enabled)
                 ui->button_enabled(ui->user, StringView(label), 0, 0, 0);
             else
                 ui->text(ui->user, StringView(label));
         } else {
-            Button(ui, text, "task.rescue", "Recover task objects (refresh only)", RescueTask);
+            Button(ui, text, "task.rescue", "Recover task objects", RescueTask);
         }
         Button(ui, text, "task.find", "Find tracked target", FindTask);
         ui->same_line(ui->user, 0, 6);
@@ -506,21 +506,19 @@ private:
         const auto now = GetTickCount64();
         const auto commands = pending_.exchange(0);
         if (commands & RescueTask) {
-            // A second hotkey or an unfinished request must not turn a
-            // display refresh into progress, travel or an automatic skip.
+            // Stop any outstanding action before beginning one explicit recovery.
             tasks_.Stop(native);
             task_pending_ = false;
             dialog_fallback_ = false;
             if (now < recovery_until_.load(std::memory_order_relaxed)) return;
             ClearError();
             try {
-                if (tasks_.Rescue(values)) {
-                    recovery_until_.store(GetTickCount64() + 3000, std::memory_order_relaxed);
-                    core_->log(core_->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO,
-                        StringView("Story Tools: task object refresh requested; no task steps submitted"));
-                } else {
-                    Report("error.recovery", "Task object refresh deferred: map or task manager not ready", true);
-                }
+                std::vector<std::string> warnings;
+                tasks_.Rescue(values, &warnings);
+                recovery_until_.store(GetTickCount64() + 3000, std::memory_order_relaxed);
+                for (const auto& warning : warnings) Report("error.action", warning, false);
+                core_->log(core_->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO,
+                    StringView("Story Tools: task object recovery requested"));
             } catch (const std::exception& error) {
                 Report("error.recovery", error.what(), true);
             }

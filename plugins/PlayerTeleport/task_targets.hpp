@@ -1,10 +1,36 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace player_teleport {
+
+// A trace can be absent while the game's task node refreshes. Cache only a
+// position belonging to the same task, scene and player generation.
+struct TaskPosition {
+    std::array<float, 3> position{};
+    std::int32_t worldMap{};
+};
+class TaskPositionCache final {
+public:
+    void Store(std::int32_t task, std::int32_t scene, std::uint64_t generation,
+               std::uint64_t now, TaskPosition value) {
+        task_ = task; scene_ = scene; generation_ = generation; sampled_ = now; value_ = value;
+    }
+    std::optional<TaskPosition> Read(std::int32_t task, std::int32_t scene,
+                                    std::uint64_t generation, std::uint64_t now) const {
+        if (task <= 0 || scene <= 0 || task != task_ || scene != scene_ || generation != generation_ ||
+            now < sampled_ || now - sampled_ >= 3000) return {};
+        return value_;
+    }
+private:
+    std::int32_t task_{}, scene_{};
+    std::uint64_t generation_{}, sampled_{};
+    TaskPosition value_{};
+};
 
 // ETaskTabType is the journal tab. TDTask.type is not unique to a tab.
 template <class Lookup>
