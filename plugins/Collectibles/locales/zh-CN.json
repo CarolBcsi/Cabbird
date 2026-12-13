@@ -102,6 +102,7 @@
     "log.scan_failed": "收集物扫描失败：{0}",
     "log.scan_requested": "已请求扫描收集物",
     "log.scan_waiting_player": "收集物扫描正在等待玩家状态：{0}",
+    "log.player_position_unavailable": "无法获取玩家坐标：{0}",
     "log.scan_started": "已开始扫描当前地图的收集物",
     "log.interaction_skipped": "收集物交互已跳过：{0}",
     "completion.complete": "物体完成态，奖励未确认",
@@ -172,6 +173,10 @@
     "hotkeys.hold": "按住",
     "hotkeys.unbound": "未绑定",
     "hotkeys.key-code": "按键 {0}",
-    "hotkeys.mouse": "鼠标 {0}"
+    "hotkeys.mouse": "鼠标 {0}",
+    "settings.hide_eagle_bite_bean": "默认隐藏普通鹰咬豆（Spawner ID 11602）",
+    "settings.hide_dust_stone": "默认隐藏尘石（Spawner ID 10561）",
+    "settings.hide_shrubs": "默认隐藏灌木",
+    "category.shrub": "灌木"
   }
 }
