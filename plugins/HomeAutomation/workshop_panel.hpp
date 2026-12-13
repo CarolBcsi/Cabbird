@@ -356,7 +356,8 @@ private:
     }
     void Refresh(Runtime& r, int detail, const Settings& settings) {
         local_.stakes = hatchery_.Stakes(r);
-        local_.kinds = hatchery_.Kinds(r, hatching_);
+        // While the home loads, a missing stake is not evidence of a withdrawal.
+        local_.kinds = hatchery_.Kinds(r, hatching_ && !local_.stakes.empty() && !hatchRun_.eggKinds.empty());
         local_.recipes = CookRecipes(r, layout_, cookSites_);
         local_.pots = cook_.Sites(r, CookBuildings(r, layout_));
         local_.goods = Goods(r, layout_, goodsSites_);
