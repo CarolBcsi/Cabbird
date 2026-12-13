@@ -155,7 +155,12 @@ bool Ready() { return started && evaluate; }
 bool Apply(bool enabled, std::string& error) {
     if (!enabled && !installed) return true;
     if (!Ready()) { error = "Grade UI Lua metadata is unavailable"; return false; }
-    if (!True(started, nullptr, error)) { if (error.empty()) error = "Grade UI Lua VM has not started"; return false; }
+    if (!True(started, nullptr, error)) {
+        if (!error.empty()) return false;
+        installed = false;
+        if (!enabled) return true; // A stopped VM owns no live presenter patches.
+        error = "Grade UI Lua VM has not started"; return false;
+    }
     const std::string script = std::string("local enabled = ") + (enabled ? "true\n" : "false\n") + std::string(kPresenterScript);
     auto* managed = api->string_new_len(script.data(), static_cast<unsigned>(script.size()));
     if (!managed) { error = "Grade UI script allocation failed"; return false; }

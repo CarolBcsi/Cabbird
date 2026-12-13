@@ -2085,9 +2085,19 @@ bool Set(std::string_view key, double value, std::string& error) {
     if (key == "heroMaxTuning") return visual_tuning::Set(value != 0, error);
     if (key == "heroMaxLevel" || key == "heroMaxRank") {
         if (value != 0 && !local_tuning::Install(error)) return false;
-        (key == "heroMaxLevel" ? hero_max_level : hero_max_rank) = value != 0;
+        auto& flag = key == "heroMaxLevel" ? hero_max_level : hero_max_rank;
+        const bool previous = flag;
+        flag = value != 0;
         next_tuning_tick = 0;
-        if (!ApplyTuning(error)) { tuning_error = error; return false; }
+        if (!ApplyTuning(error)) {
+            flag = previous;
+            const auto failure = error;
+            std::string restore_error;
+            ApplyTuning(restore_error); // Undo any records committed before another record failed.
+            error = failure;
+            if (!restore_error.empty()) error += "; restore: " + restore_error;
+            tuning_error = error; return false;
+        }
         tuning_error.clear(); return true;
     }
     if (key == "unlockHeroSkins" || key == "unlockPetSkins") {
