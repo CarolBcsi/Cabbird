@@ -5556,7 +5556,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     descriptor->id = StringView("cabbird.better-pose");
     descriptor->name = StringView("Better Pose");
     descriptor->author = StringView("Cabbird / CarolBicsi");
-    descriptor->version = StringView("1.0.0");
+    descriptor->version = StringView("1.0.1");
     descriptor->on_load = Load;
     descriptor->on_start = Start;
     descriptor->on_stop = Stop;

@@ -2202,8 +2202,10 @@ bool Stop(std::string& error) {
     if (!api) return true;
     if (!Game(error)) return false;
     hero_max_level = hero_max_rank = hero_max_tuning = false;
-    if (!visual_tuning::Stop(error)) return false;
-    if (!local_tuning::Stop(error)) return false;
+    // Independent cleanup must still run if one subsystem cannot restore its state.
+    std::string visual_error, local_error;
+    const bool visual_stopped = visual_tuning::Stop(visual_error);
+    const bool local_stopped = local_tuning::Stop(local_error);
     virtual_heroes::options.enabled = false;
     if ((virtual_heroes::store_root || !virtual_heroes::created.empty()) && (!virtual_heroes::RestoreFormations(error) || !virtual_heroes::Restore(error))) return false;
     hero_enabled.store(false, std::memory_order_release);
@@ -2224,6 +2226,13 @@ bool Stop(std::string& error) {
         !pet_normal_hook.Remove(error) || !pet_trial_hook.Remove(error)) return false;
     for (auto& hook : skill_hooks) if (!hook.Remove(error)) return false;
     if (!virtual_heroes::formation_hook.Remove(error)) return false;
+    if (!visual_stopped || !local_stopped) {
+        error = visual_stopped ? local_error : visual_error;
+        if (!visual_stopped && !local_stopped && !local_error.empty())
+            error += (error.empty() ? "" : " / ") + local_error;
+        if (error.empty()) error = "Appearance cleanup is incomplete";
+        return false;
+    }
     // All owned records are restored and callbacks drained above. A busy or
     // mounted formation may retain its game-owned model until its next normal
     // rebuild; that cosmetic redraw intent must not retain a plugin generation.
