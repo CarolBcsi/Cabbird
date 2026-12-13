@@ -2,6 +2,10 @@
   "schemaVersion": 1,
   "locale": "zh-TW",
   "messages": {
+    "language.title": "語言",
+    "language.auto": "自動",
+    "language.chinese": "中文",
+    "language.japanese": "日本語",
     "report.preview": "戰鬥快照",
     "report.open": "完整戰報",
     "report.refresh": "重新整理本場快照",

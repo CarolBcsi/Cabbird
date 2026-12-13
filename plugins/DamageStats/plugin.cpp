@@ -210,7 +210,9 @@ struct Context {
     float x{3}, y{45}, zoom{1};
     Json names, japaneseNames;
     std::string hostLocale;
+    std::string language{"auto"};
     std::atomic_bool gameJapanese{}, japanese{};
+    bool UseJapanese() const { return language=="auto" ? gameJapanese.load() : language=="ja-JP"; }
     std::atomic<damage_stats::AccountHero> accountHero{};
     std::chrono::steady_clock::time_point nextGameInfo{};
     const Json& Names() const { return japanese ? japaneseNames : names; }
@@ -3465,7 +3467,7 @@ void SavePaths(Context& c) {
         c.recordFolder = PathText(c.history_folder.data());
     }
     c.save.Queue(Json{{"path", c.path.data()}, {"destination", c.destination.data()}, {"recorder", c.recorder},
-                      {"history_folder", c.history_folder.data()}, {"live", c.enabled.load()},
+                      {"history_folder", c.history_folder.data()}, {"live", c.enabled.load()}, {"language", c.language},
                       {"overlay", c.overlay != 0}, {"x", c.x}, {"y", c.y}, {"zoom", c.zoom}}.dump());
 }
 
@@ -4192,7 +4194,7 @@ void RemoveExpiredDocuments(Context& c, const std::vector<std::filesystem::path>
 }
 
 void ApplyGameLanguage(Context& c) {
-    const bool requested=c.gameJapanese;
+    const bool requested=c.UseJapanese();
     if (requested==c.japanese || (requested ? c.japaneseNames : c.names).empty()) return;
     // Render is the sole writer of the active labels. Worker jobs that
     // consume them must finish before old textures and sections are retired.
@@ -4208,6 +4210,24 @@ void ApplyGameLanguage(Context& c) {
     c.labels=ReportText(c);
     c.live.selfLabel=T(c,"live.self","You");
     c.refreshMatches=true;
+}
+
+void LanguageSwitch(Context& c) {
+    Text(c,T(c,"language.title","Language"));
+    const auto option=[&](const char* mode,const std::string& label) {
+        c.ui->same_line(c.ui->user,0,-1);
+        const bool selected=c.language==mode;
+        const bool pressed=c.ui->button_selected
+            ? c.ui->button_selected(c.ui->user,StringView(label),0,0,selected,1)!=0
+            : c.ui->button_enabled(c.ui->user,StringView(label),0,0,!selected)!=0;
+        if (pressed && !selected) {
+            c.language=mode;
+            SavePaths(c);
+        }
+    };
+    option("auto",T(c,"language.auto","Auto"));
+    option("zh-CN",T(c,"language.chinese","Chinese"));
+    option("ja-JP",T(c,"language.japanese","Japanese"));
 }
 
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
@@ -4235,6 +4255,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         if (!visible) return;
         if (std::exchange(c.reportRequested, false) && c.core && c.core->log)
             c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView("DamageStats: report visible"));
+        LanguageSwitch(c);
         if (!c.ui->begin_tab_bar(c.ui->user, StringView("stats-view"), 0)) return;
         struct Tabs {
             Context& c;
@@ -4249,20 +4270,20 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             if (rows && !rows->empty()) OpenFightReport(c, rows->back().get());
         }
         ResolveFightReport(c);
-        if (c.ui->begin_tab_item(c.ui->user, StringView(T(c, "live.title", "Damage meter")), nullptr,
+        if (c.ui->begin_tab_item(c.ui->user, StringView(T(c, "live.title", "Damage meter")+"###stats-meter"), nullptr,
                 c.openLive ? CABBIRD_UI_TAB_ITEM_V1_SET_SELECTED : 0, 1)) {
             c.openLive = false;
             DrawMeter(c);
             c.ui->end_tab_item(c.ui->user);
         }
-        if (c.ui->slider_float && c.ui->begin_tab_item(c.ui->user, StringView(T(c, "live.layout", "HUD layout")), nullptr, 0, 1)) {
+        if (c.ui->slider_float && c.ui->begin_tab_item(c.ui->user, StringView(T(c, "live.layout", "HUD layout")+"###stats-layout"), nullptr, 0, 1)) {
             bool changed = c.ui->slider_float(c.ui->user, StringView(T(c, "live.x", "Horizontal position %")), &c.x, 0, 100) != 0;
             changed |= c.ui->slider_float(c.ui->user, StringView(T(c, "live.y", "Vertical position %")), &c.y, 0, 100) != 0;
             changed |= c.ui->slider_float(c.ui->user, StringView(T(c, "live.zoom", "Scale")), &c.zoom, 0.6f, 2) != 0;
             if (changed) SavePaths(c);
             c.ui->end_tab_item(c.ui->user);
         }
-        tabs.archive = c.ui->begin_tab_item(c.ui->user, StringView(T(c, "live.archive", "History and replay")), nullptr, c.openReport ? CABBIRD_UI_TAB_ITEM_V1_SET_SELECTED : 0, 1) != 0;
+        tabs.archive = c.ui->begin_tab_item(c.ui->user, StringView(T(c, "live.archive", "History and replay")+"###stats-archive"), nullptr, c.openReport ? CABBIRD_UI_TAB_ITEM_V1_SET_SELECTED : 0, 1) != 0;
         if (!tabs.archive) return;
         c.openReport = false;
         std::shared_ptr<const Document> imported;
@@ -4387,6 +4408,7 @@ CabbirdStatusV1 BindConfig(Context& c, const CabbirdHostApiV1* host) {
         return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
     const auto path_schema = Json{{"type", "string"}, {"maxLength", c.path.size() - 1}};
     const auto schema = Json{{"type", "object"}, {"properties", {{"path", path_schema}, {"destination", path_schema},
+                                                                  {"language", {{"type", "string"}, {"enum", {"auto","zh-CN","ja-JP"}}}},
                                                                   {"recorder", {{"type", "string"}, {"maxLength", 32}}},
                                                                   {"history_folder", path_schema}, {"live", {{"type", "boolean"}}},
                              {"overlay", {{"type", "boolean"}}}, {"x", {{"type", "number"}}},
@@ -4417,6 +4439,8 @@ CabbirdStatusV1 BindConfig(Context& c, const CabbirdHostApiV1* host) {
                 };
                 loadPath(c.path, "path"); loadPath(c.destination, "destination");
                 loadPath(c.history_folder, "history_folder");
+                if (const auto mode=json.find("language"); mode!=json.end() && (*mode=="zh-CN" || *mode=="ja-JP"))
+                    c.language=mode->get<std::string>();
                 if (json.contains("recorder") && json["recorder"].is_string())
                     c.recorder = json["recorder"].get<std::string>();
                 if (json.contains("overlay") && json["overlay"].is_boolean()) c.overlay = json["overlay"].get<bool>();
@@ -4455,15 +4479,13 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
                     c->hostLocale=c->text.Locale();
                     c->names=damage_stats::LoadNames(package / "assets","zh-CN");
                     c->japaneseNames=damage_stats::LoadNames(package / "assets","ja-JP");
-                    c->gameJapanese=c->japanese=c->hostLocale=="ja-JP";
+                    c->gameJapanese=c->hostLocale=="ja-JP";
                     try { c->icons.Load(package,c->names); }
                     catch (const std::exception&) { Log(*c, "DamageStats: optional report icons unavailable"); }
                 }
             }
         }
         if (c->names.empty()) Log(*c, "DamageStats: name catalog unavailable, using recorded labels");
-        c->live.selfLabel = T(*c, "live.self", "You");
-        c->labels = ReportText(*c);
         const auto* textures = Query<CabbirdTextureServiceV1>(host, CABBIRD_TEXTURE_SERVICE_V1_ID);
         if (textures && textures->request && textures->draw && textures->release) c->textures = textures;
         if (!c->ui || !c->ui->text || !c->ui->input_text || !c->ui->button || !c->ui->button_enabled ||
@@ -4476,6 +4498,9 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             !c->scheduler || !c->scheduler->schedule) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         const auto status = BindConfig(*c, host);
         if (!Succeeded(status)) return status;
+        c->japanese=c->UseJapanese();
+        c->live.selfLabel = T(*c, "live.self", "You");
+        c->labels = ReportText(*c);
         if (!damage_stats::IsRecordingId(c->recorder)) {
             c->recorder = damage_stats::NewRecordingId();
             c->newRecorder = true;
@@ -4619,7 +4644,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.6"),
+          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.7"),
           Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }
