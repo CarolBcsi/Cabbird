@@ -2,8 +2,11 @@
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/plugin_support/xlua_values.hpp"
 #include "cabbird/plugin_support/automation.hpp"
+#include <algorithm>
 #include <charconv>
 #include <optional>
+#include <span>
+#include <unordered_map>
 
 namespace exploration {
 namespace native = cabbird::plugins::native;
@@ -13,6 +16,42 @@ using Method = native::MethodInfo;
 using cabbird::plugins::Json;
 using cabbird::plugins::automation::Vec3;
 using cabbird::plugins::automation::Require;
+
+// EWorldObjectType.Item includes trial entrances, warps and conversations.
+// A row with its own action menu must stay under the player's control.
+inline bool IsLooseMapItem(std::span<const std::int32_t> options) {
+    return std::none_of(options.begin(), options.end(), [](int option) { return option > 0; });
+}
+inline bool IsLooseMapItem(native::Runtime& runtime, Object* row) {
+    const auto* getter = runtime.Method(runtime.Api().v1.il2cpp_object_get_class(row),
+        "get_interactOptions", "System.Collections.Generic.List<System.Int32>");
+    return IsLooseMapItem(runtime.Ints(runtime.Invoke(getter, row)));
+}
+
+// Only immutable table data can outlive a player sample. Active, completed and
+// reborn positions belong to the live scene and must never enter this cache.
+class MapGeometry {
+public:
+    struct Entry { Vec3 position{}; int spawner{}; bool manual{}; };
+    bool IsManual(int scene, int id) const {
+        const auto entry = entries_.find(id);
+        return scene == scene_ && entry != entries_.end() && entry->second.manual;
+    }
+    template<class Reader>
+    std::optional<Entry> Lookup(int scene, int id, Reader read) {
+        if (scene_ != scene) {
+            entries_.clear();
+            scene_ = scene;
+        }
+        if (const auto it = entries_.find(id); it != entries_.end()) return it->second;
+        auto entry = read();
+        if (entry) entries_.emplace(id, *entry);
+        return entry;
+    }
+private:
+    int scene_{};
+    std::unordered_map<int, Entry> entries_;
+};
 
 // The C++ owner reads existing game values. No source text is loaded, generated
 // or executed; tables/functions here are supplied by the running game itself

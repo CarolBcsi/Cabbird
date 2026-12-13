@@ -13,6 +13,7 @@ struct Settings {
     int enabled{1}, boxes{1}, labels{1}, hideUnnamed{1}, showLocal{};
     int distance{1}, lines{}, health{}, toughness{}, shiny{}, mapMarkers{};
     std::array<int, 3> worldKinds{1, 1, 1};
+    int puzzles{1}, eggs{1}, oculi{1};
     std::array<int, 5> categories{1, 1, 1, 1, 1};
     float minimumDistance{}, maximumDistance{}, thickness{1.5f}, labelScale{1.6f};
     std::array<std::array<float, 4>, 5> colors{{{0.3f, 0.85f, 1, 1},
@@ -23,11 +24,24 @@ struct Settings {
     std::array<float, 4> labelColor{1, 1, 1, 1};
     float width{520}, height{640};
     bool operator==(const Settings&) const = default;
+    entity_overlay::MapFilter Filter() const {
+        return {categories[4] != 0, categories[2] != 0, worldKinds[0] != 0, worldKinds[1] != 0,
+                worldKinds[2] != 0, puzzles != 0, eggs != 0, oculi != 0};
+    }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, enabled, boxes, labels, hideUnnamed, showLocal, categories,
                                    minimumDistance, maximumDistance, thickness, labelScale, colors,
                                    labelColor, width, height, distance, lines, health, toughness, shiny,
-                                   mapMarkers, worldKinds)
+                                   mapMarkers, worldKinds, puzzles, eggs, oculi)
+Settings ReadSettings(const Json& document) {
+    auto settings = document.get<Settings>();
+    // The previous three switches grouped puzzles and oculi with chests, and
+    // eggs with loose items. Respect the old selection until adjusted individually.
+    if (!document.contains("puzzles")) settings.puzzles = settings.worldKinds[0];
+    if (!document.contains("oculi")) settings.oculi = settings.worldKinds[0];
+    if (!document.contains("eggs")) settings.eggs = settings.worldKinds[1];
+    return settings;
+}
 Json Schema() {
     auto schema = ObjectSchema({{"enabled", ToggleSchema()},
                          {"boxes", ToggleSchema()},
@@ -47,6 +61,7 @@ Json Schema() {
                          // Accepted only on input so old files still load after the two plugins split.
                          {"toughness", ToggleSchema()}, {"shiny", ToggleSchema()}, {"scannedKibo", ToggleSchema()}, {"mapMarkers", ToggleSchema()},
                          {"radar", ToggleSchema()}, {"worldKinds", ArraySchema(3, ToggleSchema())},
+                          {"puzzles", ToggleSchema()}, {"eggs", ToggleSchema()}, {"oculi", ToggleSchema()},
                          {"radarSearch", {{"type", "string"}, {"maxLength", 127}}},
                          {"radarWidth", NumberSchema(100, 8192)}, {"radarHeight", NumberSchema(100, 8192)}});
     // Older documents keep their existing settings and use defaults for added fields
@@ -60,7 +75,7 @@ bool Valid(const Settings& s) {
         !Range(s.thickness, 1, 6) || !Range(s.labelScale, 0.6, 2) || !Range(s.width, 100, 8192) ||
         !Range(s.height, 100, 8192) || !InRange(s.labelColor, 0, 1) ||
         !Toggle(s.distance) || !Toggle(s.lines) || !Toggle(s.health) || !Toggle(s.toughness) ||
-        !Toggle(s.shiny) || !Toggle(s.mapMarkers) ||
+        !Toggle(s.shiny) || !Toggle(s.mapMarkers) || !Toggle(s.puzzles) || !Toggle(s.eggs) || !Toggle(s.oculi) ||
         !std::all_of(s.worldKinds.begin(), s.worldKinds.end(), Toggle))
         return false;
     return std::all_of(s.colors.begin(), s.colors.end(),
@@ -171,8 +186,7 @@ bool Allowed(const Settings& s, const Snapshot& snapshot, const Row& row) {
     if (!(e.flags & CABBIRD_UNITY_ENTITY_V1_VALID) || (e.flags & CABBIRD_UNITY_ENTITY_V1_STALE) ||
         (!s.showLocal && (e.flags & CABBIRD_UNITY_ENTITY_V1_LOCAL_PLAYER)) ||
         (s.hideUnnamed && e.label_size == 0) || !s.categories[e.kind < 5 ? e.kind : 0]) return false;
-    const auto detail = static_cast<unsigned>(row.detail.kind);
-    if (detail && !s.worldKinds[detail - 1]) return false;
+    if (!s.Filter().Allows(row.detail.kind)) return false;
     if (s.minimumDistance > 0 || s.maximumDistance > 0) {
         if (!snapshot.cameraValid || !std::isfinite(e.distance_meters) || e.distance_meters < s.minimumDistance ||
             (s.maximumDistance > 0 && e.distance_meters > s.maximumDistance)) return false;
@@ -249,9 +263,8 @@ CabbirdStatusV1 CABBIRD_CALL ReadDetails(void* raw, const CabbirdIl2CppApiV1* ap
             else { it->second.visible = false; ++it; }
         }
         if (s.mapMarkers && work.snapshot.cameraValid) {
-            c.details.ScanMap(runtime);
-            const auto& marks = c.details.ProjectMap(runtime, work.camera, s.maximumDistance,
-                s.worldKinds[0] != 0, s.worldKinds[1] != 0, s.categories[2] != 0, s.worldKinds[2] != 0);
+            c.details.ScanMap(runtime, s.Filter());
+            const auto& marks = c.details.ProjectMap(runtime, work.camera, s.maximumDistance);
             for (const auto& projected : marks) {
                 if (!projected.mark) continue;
                 const auto& mark = *projected.mark;
@@ -260,11 +273,12 @@ CabbirdStatusV1 CABBIRD_CALL ReadDetails(void* raw, const CabbirdIl2CppApiV1* ap
                 e.flags = CABBIRD_UNITY_ENTITY_V1_VALID;
                 e.entity_id = static_cast<std::uint64_t>(mark.id);
                 e.kind = mark.group == 5 ? CABBIRD_UNITY_ENTITY_V1_KIND_MONSTER : CABBIRD_UNITY_ENTITY_V1_KIND_WORLD;
-                row.detail.kind = mark.group <= 2 ? entity_overlay::DetailKind::Chest :
-                    mark.group == 6 ? entity_overlay::DetailKind::Teleport : entity_overlay::DetailKind::Collectible;
-                if (mark.group == 5) row.detail.kind = entity_overlay::DetailKind::Other;
+                row.detail.kind = entity_overlay::MapKind(mark.group);
                 const auto name = !mark.label.empty() ? mark.label :
-                    mark.group <= 2 ? c.text.Text("kind.chest", "Chests and puzzles") :
+                    mark.group == 1 ? c.text.Text("kind.chest", "Chests") :
+                    mark.group == 2 ? c.text.Text("kind.puzzle", "Puzzles") :
+                    mark.group == 4 ? c.text.Text("kind.egg", "Kibo eggs") :
+                    mark.group == 8 ? c.text.Text("kind.oculus", "Star laws") :
                     mark.group == 6 ? c.text.Text("kind.teleport", "Teleport points") :
                     mark.group == 5 ? c.text.Text("kind.monster", "Monsters") : c.text.Text("kind.collectible", "Collectibles");
                 const auto label = Format(c.text, "label.map_id", "{0} #{1}", {name, std::to_string(mark.id)});
@@ -394,6 +408,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         }
         if (!settings->enabled) {
             c.detailCache.clear();
+            c.details.ResetMap();
             c.snapshot.store({});
             return;
         }
@@ -431,10 +446,14 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             next->rows.push_back(std::move(row));
         }
         if (c.il2cpp && (settings->health || settings->toughness || settings->shiny || settings->mapMarkers ||
+                        !settings->puzzles || !settings->eggs || !settings->oculi ||
                         !std::all_of(settings->worldKinds.begin(), settings->worldKinds.end(), [](int v) { return v != 0; }))) {
             DetailWork work{c, *next, *settings, camera};
             static_cast<void>(c.il2cpp->with_runtime(c.il2cpp->user, ReadDetails, &work));
-        } else c.detailCache.clear();
+        } else {
+            c.detailCache.clear();
+            c.details.ResetMap();
+        }
         for (auto& row : next->rows) {
             // The Render snapshot owns plain text and numbers only
             row.entity.entity_data = 0;
@@ -479,7 +498,10 @@ void DrawContent(Context& c) {
     check("kind.monster", "Monsters", s.categories[2]);
     check("kind.npc", "NPCs", s.categories[3]);
     check("kind.world", "World objects", s.categories[4]);
-    check("kind.chest", "Chests and puzzles", s.worldKinds[0]);
+    check("kind.chest", "Chests", s.worldKinds[0]);
+    check("kind.puzzle", "Puzzles", s.puzzles);
+    check("kind.oculus", "Star laws", s.oculi);
+    check("kind.egg", "Kibo eggs", s.eggs);
     check("kind.collectible", "Collectibles", s.worldKinds[1]);
     check("kind.teleport", "Teleport points", s.worldKinds[2]);
     ui->slider_float(ui->user,
@@ -543,7 +565,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             return bound;
         try {
             if (const auto json = c->config.Read()) {
-                const auto loaded = json->get<Settings>();
+                const auto loaded = ReadSettings(*json);
                 if (Valid(loaded))
                     c->settings = loaded;
             }
@@ -632,7 +654,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
                    cabbird::sdk::StringView("cabbird.entity-overlay"),
                    cabbird::sdk::StringView("Entity Overlay"),
                    cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-                   cabbird::sdk::StringView("1.0.0"),
+                   cabbird::sdk::StringView("1.1.0"),
                    Load,
                    Start,
                    Stop,

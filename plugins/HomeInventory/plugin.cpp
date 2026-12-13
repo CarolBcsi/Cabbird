@@ -23,12 +23,14 @@
 #include <cstring>
 #include <fstream>
 #include <filesystem>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <tuple>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -80,10 +82,8 @@ struct Settings final {
 
 // What the export is doing and what it has done.
 struct Report final {
-    // idle, exporting, done or failed.
+    enum class Error { None, Loading, ReadGoods, ReadPets, Directory, WriteGoods, WritePets, Unexpected };
     std::string stage{"idle"};
-    // The name of the step that runs now.
-    std::string step{};
     // The number of the kinds of goods and of the pets of the last export.
     std::string goods{};
     std::string pets{};
@@ -91,17 +91,40 @@ struct Report final {
     // The identity of the player, for the files of two accounts do not mix.
     std::string uid{};
     // Why the export failed, if it did.
-    std::string error{};
+    Error error{};
     // How many times the data was written down.
     std::uint32_t exports{};
-    bool writeFailed{};
+
+    void Fail(Error reason) {
+        // The item file can fail on Worker while Game is still reading pets.
+        if (error == Error::None) error = reason;
+        stage = "failed";
+    }
 
     std::string summary(const sdk::Localizer& text) const {
-        if (stage == "failed") return text.Text("export.failed", "Export failed; see the log and retry");
+        switch (error) {
+        case Error::Loading:
+            return text.Text("export.loading", "Wait for game data to load, then retry");
+        case Error::ReadGoods:
+            return text.Text("export.read_goods", "Could not read item data. Retry the export");
+        case Error::ReadPets:
+            return text.Text("export.read_pets", "Could not read pet data. Retry the export");
+        case Error::Directory:
+            return text.Text("export.directory", "Export directory unavailable. Check the path and permissions");
+        case Error::WriteGoods:
+            return text.Text("export.write_goods", "Could not save items to inventory.json. Check write access and free space");
+        case Error::WritePets:
+            return text.Text("export.write_pets", "Could not save pets to pets.json. Check write access and free space");
+        case Error::Unexpected:
+            return text.Text("export.failed", "Export failed. Check the log and retry");
+        case Error::None: break;
+        }
         if (stage == "done") {
             const std::array<std::string_view, 4> args{uid, goods, pets, species};
             return text.Format("export.done", "UID {0}: {1} item kinds, {2} pets ({3} species)", args);
         }
+        if (stage == "waiting")
+            return text.Text("export.waiting", "Export will resume when game data is ready");
         if (stage == "exporting" || stage == "writing")
             return text.Text("export.busy", "Exporting");
         return {};
@@ -200,6 +223,7 @@ struct Context final {
     // The pets that are given away now, and the answer of the server.
     std::vector<std::uint64_t> releasePending;
     std::vector<std::uint64_t> releaseConfirmed;
+    std::size_t releaseKept{};
     ULONGLONG releaseDeadline{};
     ULONGLONG releaseScanRetry{};
     ULONGLONG releaseScanDeadline{};
@@ -260,12 +284,16 @@ std::string FieldOf(const nlohmann::json& document, const char* key) {
     return value->is_string() ? value->get<std::string>() : value->dump();
 }
 
-bool WriteExport(const Context& c, const std::string& uid, const char* name, const std::string& data) {
+enum class WriteResult { Saved, DirectoryError, FileError };
+
+WriteResult WriteExport(const Context& c, const std::string& uid, const char* name, const std::string& data) {
     // The game UID is an account directory component, never an arbitrary path.
     if (c.stateDirectory.empty() || uid.empty() || uid.find_first_not_of("0123456789") != std::string::npos)
-        return false;
+        return WriteResult::DirectoryError;
     const auto directory = std::filesystem::path(c.stateDirectory) / uid;
-    std::filesystem::create_directories(directory);
+    std::error_code error;
+    std::filesystem::create_directories(directory, error);
+    if (error) return WriteResult::DirectoryError;
     const auto file = directory / name;
     auto temporary = file;
     temporary += L".tmp";
@@ -273,9 +301,10 @@ bool WriteExport(const Context& c, const std::string& uid, const char* name, con
         std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
         stream.write(data.data(), static_cast<std::streamsize>(data.size()));
         stream.close();
-        if (stream.fail()) return false;
+        if (stream.fail()) return WriteResult::FileError;
     }
-    return MoveFileExW(temporary.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    return MoveFileExW(temporary.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+        ? WriteResult::Saved : WriteResult::FileError;
 }
 
 void CABBIRD_CALL WriteExports(void* raw, CabbirdGenerationHandleV1) noexcept {
@@ -301,27 +330,28 @@ void CABBIRD_CALL WriteExports(void* raw, CabbirdGenerationHandleV1) noexcept {
                                     StringView("HomeInventory: owned pet preview unavailable, preserving export"));
                     }
                 }
-                bool written{};
-                try { written = WriteExport(c, uid, name.c_str(), data.dump(2) + "\n"); } catch (...) {}
-                if (!written) {
+                auto result = WriteResult::FileError;
+                try { result = WriteExport(c, uid, name.c_str(), data.dump(2) + "\n"); } catch (...) {}
+                if (result != WriteResult::Saved) {
                     c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
-                        StringView("HomeInventory: export file write failed"));
+                        StringView(result == WriteResult::DirectoryError ? "HomeInventory: export directory unavailable" :
+                            final ? "HomeInventory: pets.json write failed" : "HomeInventory: inventory.json write failed"));
                 }
                 std::scoped_lock lock(c.stateMutex);
-                if (!written) { c.report.writeFailed = true; c.report.stage = "failed"; }
-                if (final) {
-                    if (!c.report.writeFailed && c.report.stage != "failed") {
-                        c.warehouse.swap(current);
-                        c.report.stage = "done";
-                        ++c.report.exports;
-                    }
+                if (result != WriteResult::Saved) {
+                    c.report.Fail(result == WriteResult::DirectoryError ? Report::Error::Directory :
+                        final ? Report::Error::WritePets : Report::Error::WriteGoods);
+                } else if (final && c.report.error == Report::Error::None) {
+                    c.warehouse.swap(current);
+                    c.report.stage = "done";
+                    ++c.report.exports;
                 }
             }
         }
     } catch (...) {
         { std::scoped_lock lock(c.exportMutex); c.exportWriteScheduled = false; }
         std::scoped_lock lock(c.stateMutex);
-        c.report.stage = "failed";
+        c.report.Fail(Report::Error::Unexpected);
     }
 }
 
@@ -442,22 +472,78 @@ void RunReleaseScan(Context& c) {
 
 using ReleaseGuard = cabbird::plugins::inventory::Release::Guard;
 
-ReleaseGuard RecheckCustomProtection(Context& c) {
-    return [&c](cabbird::plugins::native::Runtime& r, CabbirdIl2CppObjectV1* object) {
+::homeinventory::release::SelectionPlan ReviewWarehouse(Context& c, cabbird::plugins::native::Runtime& r,
+                                                       bool remaining = false) {
+    namespace inventory = cabbird::plugins::inventory;
+    std::vector<std::pair<std::uint64_t, int>> warehouse;
+    for (auto* pet : r.Items(inventory::OwnPets(r, inventory::Store(r)))) {
+        if (!pet) return {};
+        warehouse.emplace_back(r.Read<std::uint64_t>(pet, "guid", "System.UInt64"),
+                               r.Read<std::int32_t>(pet, "configId", "System.Int32"));
+    }
+    std::scoped_lock lock(c.stateMutex);
+    if (c.releaseRejudgeRequested.load()) return {};
+    auto selected = c.releasePending;
+    if (remaining) {
+        const auto& confirmed = c.nativeRelease.Confirmed();
+        const std::unordered_set<std::uint64_t> removed(confirmed.begin(), confirmed.end());
+        std::erase_if(selected, [&](auto guid) { return removed.contains(guid); });
+    }
+    return ::homeinventory::release::ReviewSelection(c.releasePets, c.releaseVerdicts, warehouse,
+                                                    selected, c.releaseConfig.keepOnePerSpecies);
+}
+
+ReleaseGuard RecheckCustomProtection(Context& c, bool nextBatch = false) {
+    return [&c, nextBatch, boxes = std::map<std::uint32_t, std::string>{}]
+        (cabbird::plugins::native::Runtime& r, CabbirdIl2CppObjectV1* object) mutable {
         namespace rules = ::homeinventory::release;
         using cabbird::plugins::inventory::Call;
         rules::Config config;
         {
             std::scoped_lock lock(c.stateMutex);
+            if (c.releaseRejudgeRequested.load()) return false;
             config = c.releaseConfig;
         }
-        if (config.whitelistSpeciesIds.empty() && !config.protectAptitudeThreshold &&
+        // Tick calls the guard only when dispatching another batch, not while
+        // waiting for a reply. Stop if an unselected survivor has disappeared.
+        if (std::exchange(nextBatch, false) && config.keepOnePerSpecies) {
+            const auto plan = ReviewWarehouse(c, r, true);
+            if (!plan.valid || plan.kept) return false;
+        }
+        const bool protectedBoxes = !config.exemptBoxes.empty() || (config.exemptByKeyword && !config.exemptKeywords.empty());
+        if (!protectedBoxes && config.whitelistSpeciesIds.empty() && !config.protectAptitudeThreshold &&
             (!config.protectSelectedTalents || config.protectedTalentIds.empty()))
             return true;
 
         rules::Pet pet;
         pet.petId = r.Read<std::int32_t>(object, "configId", "System.Int32");
         if (pet.petId <= 0) return false;
+        if (protectedBoxes) {
+            const auto box = r.Read<std::uint32_t>(object, "boxId", "System.UInt32") / 100;
+            if (box) {
+                // Cache only for this batch: the player can move pets or rename
+                // a protected box between the scan and the confirmation.
+                if (boxes.empty()) {
+                    auto* names = r.Ref(inventory::Store(r), "petBoxNameDict",
+                        "System.Collections.Generic.Dictionary<System.UInt32,System.String>");
+                    for (auto* key : r.Keys(names)) {
+                        auto id = r.Value<std::uint32_t>(key);
+                        auto* value = Call(r, names, "get_Item", "System.String", {"System.UInt32"}, {&id});
+                        boxes[id] = inventory::ReadText(r, value);
+                    }
+                }
+                auto& name = boxes[box];
+                if (name.empty()) {
+                    inventory::Data data(r);
+                    for (const auto* method : {"getPetBoxCustomName", "getPetBoxDisplayName", "getPetBoxName"}) {
+                        name = data.Text(data.Optional(data.petStore, method, {data.x.Box(box)}));
+                        if (!name.empty()) break;
+                    }
+                }
+                if (name.empty()) return false;
+                pet.boxName = name;
+            }
+        }
         if (config.protectAptitudeThreshold) {
             auto* attributes = r.Ref(object, "comprehension",
                 "System.Collections.Generic.List<Protocal.Cs.Comprehension>");
@@ -490,16 +576,28 @@ CabbirdStatusV1 ReleaseDoStep(void* user, const CabbirdIl2CppApiV2* api) noexcep
     auto& c = *static_cast<Context*>(user);
     try {
         cabbird::plugins::native::Runtime runtime(*api, &c.runtimeMetadata);
-        std::vector<std::uint64_t> pending;
+        auto plan = ReviewWarehouse(c, runtime);
         {
             std::scoped_lock lock(c.stateMutex);
-            pending = c.releasePending;
-            c.releaseConfirmed.clear(); c.releaseStage = "sending";
+            const bool current = plan.valid && !c.releaseRejudgeRequested.load() && c.releaseStage == "queued";
+            c.releaseConfirmed.clear();
+            if (!current || plan.allowed.empty()) {
+                c.releaseStage = current ? "ready" : "failed";
+                c.releaseStatus = current
+                    ? c.text.Text("release.status.kept_one", "Nothing released, keeping one pet of each species")
+                    : c.text.Text("release.status.selection_changed", "Warehouse or rules changed, scan and select again");
+                c.releasePending.clear();
+                c.releaseChosen.assign(c.releasePets.size(), 0);
+                return Success();
+            }
+            c.releaseKept = plan.kept;
+            c.releasePending = plan.allowed;
+            c.releaseStage = "sending";
             c.releaseStatus = c.text.Format("release.sending", "Releasing {0} pets",
-                std::array<std::string_view, 1>{std::to_string(pending.size())});
+                std::array<std::string_view, 1>{std::to_string(plan.allowed.size())});
         }
-        c.nativeRelease.Begin(runtime, c.scanData.owner, pending, GetTickCount64(), RecheckCustomProtection(c));
-        c.releaseDeadline = GetTickCount64() + 15000 + pending.size() * 12000;
+        c.nativeRelease.Begin(runtime, c.scanData.owner, plan.allowed, GetTickCount64(), RecheckCustomProtection(c));
+        c.releaseDeadline = GetTickCount64() + 15000 + plan.allowed.size() * 12000;
         return Success();
     } catch (const std::exception& e) { ReleaseFailure(c, e.what()); }
     catch (...) { ReleaseFailure(c, "Native release request failed"); }
@@ -557,8 +655,11 @@ void ApplyReleaseReceipt(Context& c, std::string_view result) {
     const auto given = c.releaseConfirmed.size();
     c.releaseStage = code == 0 || (code > 0 && given != 0) ? "ready" : "failed";
     if (code == 0) {
-        c.releaseStatus = c.text.Format("release.done", "Released {0} pets",
-            std::array<std::string_view, 1>{std::to_string(given)});
+        c.releaseStatus = c.releaseKept
+            ? c.text.Format("release.done_with_keepers", "Released {0} pets, kept {1} to preserve each species",
+                            std::array<std::string_view, 2>{std::to_string(given), std::to_string(c.releaseKept)})
+            : c.text.Format("release.done", "Released {0} pets",
+                            std::array<std::string_view, 1>{std::to_string(given)});
     } else {
         const auto reason = ReleaseErrorText(c.text, code);
         c.releaseStatus = given == 0 ? reason : c.text.Format("release.partial",
@@ -571,6 +672,7 @@ void ApplyReleaseReceipt(Context& c, std::string_view result) {
     });
     c.releasePending.clear();
     c.releaseConfirmed.clear();
+    c.releaseKept = 0;
     c.releaseDeadline = 0;
     c.releaseArmed = false;
     c.releaseVerdicts = ::homeinventory::release::JudgeAll(c.releaseConfig, c.releaseTables, c.releasePets);
@@ -588,7 +690,7 @@ CabbirdStatusV1 ReleaseCheckStep(void* user, const CabbirdIl2CppApiV2* api) noex
     auto& c = *static_cast<Context*>(user);
     try {
         cabbird::plugins::native::Runtime runtime(*api, &c.runtimeMetadata);
-        c.nativeRelease.Tick(runtime, GetTickCount64(), RecheckCustomProtection(c));
+        c.nativeRelease.Tick(runtime, GetTickCount64(), RecheckCustomProtection(c, true));
         ApplyReleaseReceipt(c, c.nativeRelease.Receipt());
     } catch (...) {
         // Earlier groups remain confirmed when a later request or read fails
@@ -987,10 +1089,11 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
 
     {
         std::scoped_lock lock(c.stateMutex);
-        std::size_t marked = 0;
-        {
-            for (const auto& row : c.releaseRows)
-                if (row.tier != 0 && row.index < c.releaseChosen.size() && c.releaseChosen[row.index]) ++marked;
+        std::size_t marked{}, valuable{};
+        for (const auto& row : c.releaseRows) {
+            if (row.tier == 0 || row.index >= c.releaseChosen.size() || !c.releaseChosen[row.index]) continue;
+            ++marked;
+            if (row.tier == 1) ++valuable;
         }
         const auto count = std::to_string(marked);
         const std::array<std::string_view, 1> arguments{count};
@@ -1045,6 +1148,9 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
         if (c.releaseArmed) {
             ui->text(ui->user, StringView(c.text.Text("release.warning",
                 "Releasing a pet cannot be undone, please be careful")));
+            if (valuable) ui->text(ui->user, StringView(c.text.Format("release.warning.valuable",
+                "Includes {0} pets recommended for keeping",
+                std::array<std::string_view, 1>{std::to_string(valuable)})));
             std::string list;
             for (const auto& name : c.releasePendingNames) {
                 if (!list.empty()) list += ", ";
@@ -1109,15 +1215,18 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
             const auto safeLabel = c.text.Format("release.filter.safe_release", "safe to give away {0}", safeView);
             press(safeLabel, filter == 3, 3);
         }
-        // The button that chooses every pet of the list that is shown, and
-        // the one that takes the choice away again.
-        if (ui->button) {
+        // The mixed list only offers safe pets in bulk. Other tiers require
+        // an explicit filter or a deliberate, individual selection.
+        if (ui->button && !changed) {
+            const auto offered = [filter](const ReleaseRow& row) {
+                return row.tier != 0 && row.tier == (filter < 0 ? 3 : filter);
+            };
             std::size_t shown = 0;
             std::size_t picked = 0;
             {
                 std::scoped_lock lock(c.stateMutex);
                 for (const auto& row : c.releaseRows) {
-                    if (row.tier == 0) continue;
+                    if (!offered(row)) continue;
                     ++shown;
                     if (row.index < c.releaseChosen.size() && c.releaseChosen[row.index]) ++picked;
                 }
@@ -1127,12 +1236,13 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
             const std::array<std::string_view, 1> countView{count};
             const auto label = every
                 ? c.text.Format("release.clear_all", "Clear the choice ({0})", countView)
-                : c.text.Format("release.select_all", "Choose every one ({0})", countView);
-            if (ui->same_line) ui->same_line(ui->user, 0.0f, 6.0f);
-            if (ui->button(ui->user, StringView(label), 0.0f, 0.0f)) {
+                : filter < 0 ? c.text.Format("release.select_safe", "Select safe pets ({0})", countView)
+                             : c.text.Format("release.select_all", "Choose every one ({0})", countView);
+            if (shown && ui->same_line) ui->same_line(ui->user, 0.0f, 6.0f);
+            if (shown && ui->button(ui->user, StringView(label), 0.0f, 0.0f)) {
                 std::scoped_lock lock(c.stateMutex);
                 for (const auto& row : c.releaseRows)
-                    if (row.tier != 0 && row.index < c.releaseChosen.size())
+                    if (offered(row) && row.index < c.releaseChosen.size())
                         c.releaseChosen[row.index] = every ? 0 : 1;
                 c.releaseArmed = false;
             }
@@ -1204,14 +1314,12 @@ CabbirdStatusV1 ExportStep(void* user, const CabbirdIl2CppApiV2* api) noexcept {
     auto& c = *static_cast<Context*>(user);
     try {
         c.lastAttempt = GetTickCount64();
-        cabbird::plugins::native::Runtime runtime(*api, &c.runtimeMetadata);
-        cabbird::plugins::inventory::Data data(runtime);
-        const auto stepName = c.step == 0 ? "goods" : "pets";
         {
             std::scoped_lock lock(c.stateMutex);
-            if (c.step == 0) c.report.writeFailed = false;
-            c.report.stage = "exporting"; c.report.step = stepName;
+            if (c.report.error == Report::Error::None) c.report.stage = "exporting";
         }
+        cabbird::plugins::native::Runtime runtime(*api, &c.runtimeMetadata);
+        cabbird::plugins::inventory::Data data(runtime);
         if (c.step == 0) {
             auto document = cabbird::plugins::inventory::Inventory(runtime, data);
             const auto uid = FieldOf(document, "player_uid");
@@ -1220,7 +1328,7 @@ CabbirdStatusV1 ExportStep(void* user, const CabbirdIl2CppApiV2* api) noexcept {
                 c.report.uid = uid; c.report.goods = FieldOf(document, "item_count");
             }
             if (!QueueExport(c, uid, "inventory.json", std::move(document))) {
-                std::scoped_lock lock(c.stateMutex); c.report.stage = "failed"; c.step = 4;
+                std::scoped_lock lock(c.stateMutex); c.report.Fail(Report::Error::WriteGoods); c.step = 4;
             } else c.step = 1;
             return Success();
         }
@@ -1235,21 +1343,29 @@ CabbirdStatusV1 ExportStep(void* user, const CabbirdIl2CppApiV2* api) noexcept {
             std::scoped_lock lock(c.stateMutex);
             c.report.uid = uid; c.report.pets = FieldOf(document, "total_pets");
             c.report.species = FieldOf(document, "unique_species");
-            c.report.stage = c.report.writeFailed ? "failed" : "writing";
+            if (c.report.error == Report::Error::None) c.report.stage = "writing";
         }
         if (!QueueExport(c, uid, "pets.json", std::move(document), true)) {
-            std::scoped_lock lock(c.stateMutex); c.report.stage = "failed";
+            std::scoped_lock lock(c.stateMutex); c.report.Fail(Report::Error::WritePets);
         }
         c.exportData.Clear(); c.step = 4;
     } catch (const std::exception& e) {
         try {
-            { std::scoped_lock lock(c.stateMutex); c.report.stage = "failed"; c.report.error = e.what(); c.step = 4; }
+            const std::string_view reason = e.what();
+            const bool loading = reason == "Player is not active" || reason == "Inventory is not active" ||
+                reason == "Game scripting values are not ready" || reason == "Game scripting environment is unavailable";
+            {
+                std::scoped_lock lock(c.stateMutex);
+                c.report.Fail(loading ? Report::Error::Loading :
+                    c.step == 0 ? Report::Error::ReadGoods : Report::Error::ReadPets);
+                c.step = 4;
+            }
             c.exportData.Clear();
             c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
                 StringView(std::string("HomeInventory: native export failed: ") + e.what()));
         } catch (...) {}
     } catch (...) {
-        try { std::scoped_lock lock(c.stateMutex); c.report.stage = "failed"; c.step = 4; c.exportData.Clear(); } catch (...) {}
+        try { std::scoped_lock lock(c.stateMutex); c.report.Fail(Report::Error::Unexpected); c.step = 4; c.exportData.Clear(); } catch (...) {}
     }
     return Success();
 }
@@ -1466,10 +1582,23 @@ void Update(void* raw, double) noexcept {
             } else {
                 return;
             }
+            std::scoped_lock lock(c.stateMutex);
+            c.report.error = Report::Error::None;
         } else {
             c.requested.store(false, std::memory_order_release);
         }
-        c.il2cpp->with_runtime_v2(c.il2cpp->user, ExportStep, &c);
+        const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, ExportStep, &c);
+        if (!Succeeded(status)) {
+            std::scoped_lock lock(c.stateMutex);
+            if (status.code == CABBIRD_STATUS_V1_UNAVAILABLE) {
+                if (c.report.error == Report::Error::None) c.report.stage = "waiting";
+            } else {
+                c.report.Fail(Report::Error::Unexpected);
+                c.lastAttempt = GetTickCount64();
+                c.exportData.Clear();
+                c.step = 4;
+            }
+        }
     } catch (...) {}
 }
 
@@ -1586,8 +1715,10 @@ void Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         if (ui->button(ui->user, StringView(c.text.Text("action.export", "Export the data")), 0.0f, 0.0f)) {
             c.requested.store(true, std::memory_order_release);
         }
-        if (const auto summary = report.summary(c.text); !summary.empty())
-            ui->text(ui->user, StringView(summary));
+        if (const auto summary = report.summary(c.text); !summary.empty()) {
+            if (ui->text_wrapped) ui->text_wrapped(ui->user, StringView(summary));
+            else ui->text(ui->user, StringView(summary));
+        }
         if (warehouse && report.uid == warehouse->owner) DrawOwned(c, ui, *warehouse, report.exports);
         if (ui->checkbox) {
             auto autoRefresh = settings.autoRefresh ? 1 : 0;
@@ -1619,7 +1750,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor))
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {nullptr, 0}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-                   StringView(kId), StringView(kName), StringView("CarolBicsi"), StringView("1.1.1"),
+                   StringView(kId), StringView(kName), StringView("CarolBicsi"), StringView("1.1.3"),
                    Load, Start, Stop, Unload, Update, Draw};
     return Success();
 }

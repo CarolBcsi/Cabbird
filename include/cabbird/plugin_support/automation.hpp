@@ -300,8 +300,8 @@ public:
                 bool hit{};
                 for (const auto candidate : ids) {
                     if (hit) break;
-                    for (const char* getter : {"GetBreakableItem", "GetBreakableItemByGuid"}) {
-                        const auto* getUnit = m.Member(r, action.get(), getter,
+                    for (const char* unitGetter : {"GetBreakableItem", "GetBreakableItemByGuid"}) {
+                        const auto* getUnit = m.Member(r, action.get(), unitGetter,
                                                        "Azur.Gameplay.Units.World.BreakableItem",
                                                        {"System.Int32"});
                         if (getUnit == nullptr) continue;

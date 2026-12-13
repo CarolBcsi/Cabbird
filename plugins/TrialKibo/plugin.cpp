@@ -4892,7 +4892,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Fail(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {
         sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("wz.trial-kibo"), StringView("Trial Kibo"), StringView("W//Z"), StringView("1.0.1"),
+        StringView("wz.trial-kibo"), StringView("Trial Kibo"), StringView("W//Z / CarolBicsi"), StringView("1.0.2"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

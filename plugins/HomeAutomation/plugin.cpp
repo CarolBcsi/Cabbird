@@ -12,6 +12,7 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <cstdio>
 #include <mutex>
 
 namespace cabbird::plugins::home {
@@ -48,7 +49,8 @@ struct Context {
     std::mutex mutex;
     Settings settings, effective;
     Reading reading;
-    std::chrono::steady_clock::time_point next;
+    std::chrono::steady_clock::time_point next, startupRetry, nextTimingLog;
+    std::chrono::steady_clock::duration muteTime{};
     bool initialized{};
     std::string lastError, muteError;
     std::chrono::steady_clock::time_point muteCheck{};  // when the hooks are looked at again
@@ -142,17 +144,19 @@ void PrepareMute(Context& c, cabbird::plugins::native::Runtime& runtime, bool mu
 CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
-        Require(api != nullptr, "The IL2CPP invocation API is unavailable");
-        cabbird::plugins::native::Runtime runtime(*api, &c.metadata);
+        Require(api && api->struct_size >= sizeof(*api) && api->api_version == 2, "The IL2CPP invocation API is unavailable");
+        const auto view = home::LookupApi(*api, c.metadata);
+        cabbird::plugins::native::Runtime runtime(view, &c.metadata);
         Settings settings;
         { std::scoped_lock lock(c.mutex); settings = c.effective; }
         const bool collect = c.collectRequested.exchange(false);
         const bool farm = c.farmRequested.exchange(false);
         const bool inventory = c.inventoryRequested.exchange(false);
-        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
+        const auto beforeMute = std::chrono::steady_clock::now();
+        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(beforeMute.time_since_epoch()).count();
         const bool mute = c.muteRewards.load();
         PrepareMute(c, runtime, mute);
+        c.muteTime = std::chrono::steady_clock::now() - beforeMute;
         const auto reading = cabbird::plugins::home::Tick(runtime, c.native, settings,
             static_cast<std::uint64_t>(now), farm, collect, inventory, c.visible.load(), mute);
         if (!reading.notice.empty()) {
@@ -176,8 +180,11 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
         if (!c.running.load()) return;
+        const auto started = std::chrono::steady_clock::now();
         c.mill.Update(c.il2cpp);
+        const auto afterMill = std::chrono::steady_clock::now();
         c.workshop.Update(c.il2cpp);
+        const auto afterWorkshop = std::chrono::steady_clock::now();
         CabbirdWindowStateV1 state{sizeof(state)};
         if (c.windows->state && Succeeded(c.windows->state(c.windows->user, c.window, &state)) && !state.open) {
             c.visible.store(false);
@@ -188,12 +195,28 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         c.hotkeys.Update();
         bool active;
         { std::scoped_lock lock(c.mutex); active = c.effective.Active(); }
-        if (!active && !c.visible.load() && !c.collectRequested.load() && !c.farmRequested.load() &&
-            !c.inventoryRequested.load() && !(c.mute.Live() && !c.muteRewards.load())) return;
+        const bool requested = c.collectRequested.load() || c.farmRequested.load() || c.inventoryRequested.load() ||
+                               (c.mute.Live() && !c.muteRewards.load());
         const auto now = std::chrono::steady_clock::now();
-        if (now < c.next) return;
-        c.next = now + std::chrono::milliseconds(400);
-        static_cast<void>(c.il2cpp->with_runtime_v2(c.il2cpp->user, GameWork, &c));
+        c.muteTime = {};
+        if ((active || c.visible.load() || requested) && now >= c.next && (requested || now >= c.startupRetry)) {
+            c.next = now + std::chrono::milliseconds(400);
+            const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, GameWork, &c);
+            if (status.code == CABBIRD_STATUS_V1_UNAVAILABLE && !c.metadata.classes.contains(home::HomeStore))
+                c.startupRetry = now + std::chrono::seconds(3);
+            else c.startupRetry = {};
+        }
+        const auto end = std::chrono::steady_clock::now();
+        if (end - started >= std::chrono::milliseconds(16) && end >= c.nextTimingLog) {
+            c.nextTimingLog = end + std::chrono::seconds(3);
+            const auto us = [](auto d) { return std::chrono::duration_cast<std::chrono::microseconds>(d).count(); };
+            char message[240]{};
+            std::snprintf(message, sizeof(message),
+                "HomeAutomation: update_us=%lld mill_us=%lld workshop_us=%lld controls_us=%lld mute_us=%lld home_us=%lld",
+                us(end - started), us(afterMill - started), us(afterWorkshop - afterMill), us(now - afterWorkshop),
+                us(c.muteTime), us(end - now - c.muteTime));
+            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(message));
+        }
     } catch (...) { Failure(c, "Home update failed"); }
 }
 
@@ -392,6 +415,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.home-automation"), StringView("Home Automation"),
-        StringView("Cabbird / Sakuya / Compeador / CarolBicsi"), StringView("1.3.0"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("Cabbird / Sakuya / Compeador / doughnutbean / CarolBicsi"), StringView("1.3.1"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

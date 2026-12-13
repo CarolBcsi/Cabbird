@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cmath>
 #include <cstdlib>
+#include <utility>
 
 namespace {
 using namespace cabbird::sdk;
@@ -254,8 +255,8 @@ bool RecordSizes(Context& c, const Runtime& runtime, const CabbirdIl2CppApiV2& a
     std::uint32_t alignment{};
     if (!api.il2cpp_class_value_size || !api.il2cpp_class_is_valuetype || !addClass || !verifyClass ||
         !api.il2cpp_class_is_valuetype(addClass) || !api.il2cpp_class_is_valuetype(verifyClass) ||
-        api.il2cpp_class_value_size(addClass, &alignment) != c.addSize ||
-        api.il2cpp_class_value_size(verifyClass, &alignment) != c.verifySize) {
+        !std::cmp_equal(api.il2cpp_class_value_size(addClass, &alignment), c.addSize) ||
+        !std::cmp_equal(api.il2cpp_class_value_size(verifyClass, &alignment), c.verifySize)) {
         c.bindStatus = CABBIRD_STATUS_V1_CONFLICT;
         return false;
     }
@@ -1367,7 +1368,8 @@ void DrawContent(Context& c, const CabbirdUiServiceV1* ui) {
         ui->text_wrapped(ui->user, StringView(BuffName(c, catalog.get(), id)));
         if (entry && !entry->description.empty()) ui->text_wrapped(ui->user, StringView(entry->description));
         else ui->text(ui->user, StringView(c.text.Text("buff.no_description", "No description in the game configuration")));
-        ui->text_wrapped(ui->user, StringView(c.text.Text("details.recipient", "Applied to: current controlled hero")));
+        if (entry && entry->heroAllowed)
+            ui->text_wrapped(ui->user, StringView(c.text.Text("details.recipient", "Applied to: current controlled hero")));
         const auto details = c.details.load();
         if ((!details || details->id != id) && c.detailRequested.load() != id) c.detailRequested.store(id);
         if (details && details->id == id) {
@@ -1525,7 +1527,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("carolbicsi.buff-tools"), StringView("Buff Tools"), StringView("CarolBicsi"), StringView("1.0.0"),
+        StringView("carolbicsi.buff-tools"), StringView("Buff Tools"), StringView("CarolBicsi"), StringView("1.0.1"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

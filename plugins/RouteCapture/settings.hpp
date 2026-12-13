@@ -99,6 +99,7 @@ struct Settings {
     int skipMonthCard{1};       // close the month card's daily reward page while capturing
     float spotLandSeconds{2.f}; // stops: kill and capture only kibo seen by a scan begun this long after landing
     float scanGapSeconds{2.f};  // pause between two full scans
+    float scanBudgetMs{2.f};    // shared time slice for entities, ordering and dex reads
     int scanBatch{4};           // creatures read per frame while scanning
     int captureLimit{0};        // stop after this many captures in one run, 0 = no limit
     int releaseCaught{0};       // release this run's ordinary captures with the game's own request
@@ -241,6 +242,7 @@ void VisitSettings(Self& settings, Visitor&& field) {
     field("skipMonthCard", settings.skipMonthCard);
     field("spotLandSeconds", settings.spotLandSeconds);
     field("scanGapSeconds", settings.scanGapSeconds);
+    field("scanBudgetMs", settings.scanBudgetMs);
     field("scanBatch", settings.scanBatch);
     field("captureLimit", settings.captureLimit);
     field("releaseCaught", settings.releaseCaught);
@@ -290,6 +292,12 @@ void from_json(const Json& document, Settings& settings) {
     // The backup branch used these names before upstream added native upkeep.
     if (!document.contains("releaseCaught"))
         if (const auto old = document.find("releaseWeak"); old != document.end()) old->get_to(settings.releaseCaught);
+    if (!document.contains("autoCraft"))
+        if (const auto old = document.find("craftAuto"); old != document.end()) old->get_to(settings.autoCraft);
+    if (!document.contains("craftThreshold"))
+        if (const auto old = document.find("craftBelow"); old != document.end()) old->get_to(settings.craftThreshold);
+    // Older profiles permitted a zero gap. Keep the newer minimum between full scans.
+    if (settings.scanGapSeconds >= 0.f && settings.scanGapSeconds < .2f) settings.scanGapSeconds = .2f;
     if (!document.contains("craftItem")) {
         if (const auto old = document.find("craftCard"); old != document.end()) {
             const auto index = old->get<int>();

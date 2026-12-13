@@ -1,9 +1,11 @@
 #pragma once
 #include "exploration_access.hpp"
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <set>
+#include <unordered_map>
 
 namespace exploration {
 struct Handle {
@@ -21,22 +23,72 @@ struct Target {
     Vec3 position{};
     std::string kind, name, source;
     bool complete{}, active{}, known{true}, spot{}, rare{};
+    int liveMapId{};
 };
 inline double Distance(Vec3 a, Vec3 b) {
     const double x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
     return x * x + y * y + z * z;
 }
 inline bool Finite(Vec3 point) { return std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z); }
+inline bool EggPosition(Vec3 point) { return Finite(point) && (point.x != 0 || point.y != 0 || point.z != 0); }
+
+// A spawn location alone is not evidence of an egg. Only merge data for the
+// displayed world. Keep the route's original IDs and visit semantics untouched.
+struct EggRecord { bool complete{}, active{}; Vec3 born{}; };
+template<class ReadRecord>
+std::vector<Target> MergeReportRows(int world, const std::vector<Target>& route,
+                                    const std::vector<Target>& remote, const std::vector<Target>& live,
+                                    ReadRecord readRecord) {
+    std::vector<Target> rows;
+    rows.reserve(route.size() + remote.size() + live.size());
+    std::unordered_map<int, std::size_t> indices;
+    indices.reserve(rows.capacity());
+    for (const auto* batch : {&route, &remote, &live}) {
+        for (const auto& input : *batch) {
+            if (input.world != world || input.source == "candidate") continue;
+            const int id = input.liveMapId > 0 ? input.liveMapId : input.id;
+            const auto [index, inserted] = indices.emplace(id, rows.size());
+            if (inserted) { rows.push_back(input); rows.back().id = id; continue; }
+            auto& row = rows[index->second];
+            if (row.group != input.group) continue;
+            // An on-screen model can outlive its pickup record.
+            if (row.group == 4 && row.source == "remote" && (row.complete || !row.active)) continue;
+            auto replacement = input;
+            replacement.id = id;
+            if (replacement.name.empty()) replacement.name = std::move(row.name);
+            if (!replacement.spawner) {
+                replacement.spawner = row.spawner;
+                replacement.eggTier = row.eggTier;
+                replacement.eggElement = row.eggElement;
+            }
+            row = std::move(replacement);
+        }
+    }
+    for (auto& row : rows) {
+        if (row.group != 4) continue;
+        const auto state = row.id > 0 ? readRecord(row.id) : std::optional<EggRecord>{};
+        if (state) {
+            row.complete = state->complete;
+            row.active = state->active;
+            if (row.source != "live" && EggPosition(state->born)) row.position = state->born;
+        } else if (row.source != "live" && row.source != "remote") row.known = false;
+    }
+    std::erase_if(rows, [](const Target& row) {
+        return row.group == 4 && (!row.known || (!row.complete && !row.active) || !EggPosition(row.position));
+    });
+    return rows;
+}
 inline Json TargetJson(const Target& t) {
     return {{"id", t.id}, {"teleport_id", t.id > 0 ? Json(t.id) : Json(nullptr)}, {"name", t.name}, {"kind", t.kind},
         {"group", t.group}, {"known", t.known}, {"completed", t.complete}, {"active", t.active}, {"source", t.source},
         {"area_id", t.area}, {"egg_tier", t.eggTier}, {"egg_element", t.eggElement}, {"rare", t.rare},
         {"x", t.position.x}, {"y", t.position.y}, {"z", t.position.z}};
 }
-inline bool Position(Access& a, int scene, int id, Vec3& position, int* spawner = nullptr) {
+inline bool Position(Access& a, int scene, int id, Vec3& position, int* spawner = nullptr, Object** mapRow = nullptr) {
     auto* row = a.StaticCall("Azur.Gameplay.Table.TDWorldmapTable", "GetData", {a.Box<std::int32_t>(id), a.Box<std::int32_t>(scene)});
     Object* point{}; int spawn{};
     if (row && a.Int(a.Get(row, "id")) == id && a.Int(a.Get(row, "cityId")) == scene) {
+        if (mapRow) *mapRow = row;
         point = a.Get(row, "Position"); spawn = a.Int(a.Get(row, "spawnerId"));
     } else {
         auto* dynamic = a.Call(a.Map(), "GetDynamicData", {a.Box<std::int32_t>(id)});
@@ -146,8 +198,12 @@ public:
             }
         }
         if (eggIterator_.value) { Eggs(a); return; }
+        const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(900);
         unsigned work{};
-        while (category_ < std::size(kTypes) && work++ < 64) {
+        const auto room = [&] {
+            return work++ < 64 && (work == 1 || std::chrono::steady_clock::now() < end);
+        };
+        while (category_ < std::size(kTypes) && room()) {
             const auto& spec = kTypes[category_];
             if (!list_.value) {
                 const auto type = ObjectType(a, spec.name);
@@ -162,7 +218,21 @@ public:
             const int id = a.Int(a.Get(list, index_++));
             if (id <= 0 || !seen_.insert(id).second) continue;
             Target target; target.id = id; target.world = scene; target.group = spec.group; target.kind = spec.name; target.source = "map";
-            if (!Position(a, scene, id, target.position, &target.spawner)) { buildingReady_ = false; continue; }
+            bool dynamicPlacement{};
+            const auto entry = geometry_.Lookup(scene, id, [&]() -> std::optional<MapGeometry::Entry> {
+                Object* row{};
+                if (!Position(a, scene, id, target.position, &target.spawner, &row)) {
+                    buildingReady_ = false;
+                    return {};
+                }
+                if (!row) { dynamicPlacement = true; return {}; }
+                return MapGeometry::Entry{target.position, target.spawner, target.kind == "Item" && !IsLooseMapItem(a.r, row)};
+            });
+            if (entry) {
+                if (entry->manual) continue;
+                target.position = entry->position;
+                target.spawner = entry->spawner;
+            } else if (!dynamicPlacement || target.kind == "Item") continue;
             target.name = target.spawner > 0 ? a.Name(a.Table("TDWorldSpawnerTable", target.spawner)) : std::string{};
             if (spec.group == 6) {
                 const auto found = unlocks_.find(id); target.known = found != unlocks_.end();
@@ -172,7 +242,7 @@ public:
             EggInfo(a, target); building_.push_back(std::move(target));
         }
         if (category_ < std::size(kTypes)) return;
-        while (category_ < std::size(kTypes) + std::size(kDynamic) && work++ < 64) {
+        while (category_ < std::size(kTypes) + std::size(kDynamic) && room()) {
             const char* name = kDynamic[category_ - std::size(kTypes)]; const auto type = ObjectType(a, name);
             if (!type) { ++category_; continue; }
             if (!list_.value) {
@@ -199,6 +269,7 @@ public:
     }
     std::vector<Target> Live(Access& a, bool monsters) {
         std::vector<Target> out;
+        const auto scene = a.Scene();
         auto* list = a.StaticCall("Lens.Gameplay.Modules.BigWorld.EntityManager", monsters ? "GetAllMonsters" : "GetAllEntities");
         const auto eggType = ObjectType(a, "KiboEgg");
         std::set<int> chests; for (const char* name : {"Chest", "ChestWooden", "ChestSilver", "ChestIron", "ChestGold", "PuzzleChestItem", "ChestEnemies"})
@@ -206,9 +277,9 @@ public:
         for (auto* handle : a.Items(list)) {
             if (!a.Boolean(a.Call(handle, "IsValid"))) continue;
             auto* entity = a.Get(handle, "entity"); auto* data = a.Get(entity, "data"); if (!data) continue;
-            if (a.Int(a.Get(data, "worldId")) != a.Scene()) continue;
+            if (a.Int(a.Get(data, "worldId")) != scene) continue;
             const int entityId = a.Int(a.Get(data, "entityId")); if (entityId <= 0) continue;
-            Target target; target.id = -entityId; target.world = a.Scene(); target.active = target.known = true; target.source = "live";
+            Target target; target.id = -entityId; target.world = scene; target.active = target.known = true; target.source = "live";
             if (monsters) {
                 if (a.Boolean(a.StaticCall("Lens.Gameplay.Modules.BigWorld.EntityManager", "IsEntityDead", {a.Box<std::int32_t>(entityId)}))) continue;
                 target.group = 5; target.kind = "Monster";
@@ -217,7 +288,9 @@ public:
             } else {
                 const int type = a.Int(a.Get(data, "worldType"));
                 const int id = a.Int(a.Get(data, "worldMapId"));
-                if (eggType && type == *eggType) { target.group = 4; target.kind = "KiboEgg"; }
+                if (eggType && type == *eggType) {
+                    target.group = 4; target.kind = "KiboEgg"; target.liveMapId = id;
+                }
                 else if (chests.contains(type) && id > 0) { target.group = 1; target.kind = "Chest"; target.id = id; }
                 else continue;
                 if (id > 0 && Complete(a, id)) continue;
@@ -228,6 +301,20 @@ public:
             target.position = a.Position(a.Call(data, "GetPosition")); out.push_back(std::move(target));
         }
         return out;
+    }
+    std::vector<Target> ReportRows(Access& a) {
+        std::vector<Target> remote;
+        ReadRemote(a, &remote);
+        auto* map = a.Map();
+        return MergeReportRows(a.Scene(), travelRows_, remote, Live(a, false),
+            [&](int id) -> std::optional<EggRecord> {
+                auto* record = a.Call(map, "GetServerData", {a.Box<std::int32_t>(id)});
+                if (!record) return {};
+                EggRecord state{a.Boolean(a.Get(record, "complete")), a.Boolean(a.Get(record, "active"))};
+                if (a.Boolean(a.Get(record, "hasBornPositionSet")))
+                    if (auto* point = a.Get(record, "bornPosition")) state.born = a.Position(point);
+                return state;
+            });
     }
     std::vector<Target> FarmRows(Access& a) {
         ReadRemote(a);
@@ -320,7 +407,7 @@ private:
         if (egg != eggs_.end()) { target.eggTier = egg->second.tier; target.eggElement = egg->second.element; if (!egg->second.name.empty()) target.name = egg->second.name; }
         else target.eggTier = Tier(target.name);
     }
-    void ReadRemote(Access& a) {
+    void ReadRemote(Access& a, std::vector<Target>* report = nullptr) {
         auto* map = a.Map(); const auto type = ObjectType(a, "KiboEgg"); if (!type) return;
         auto* ids = a.Call(map, "GetCachedRemoteDynamicObjectsIdByType", {a.Box<std::int32_t>(scene_), a.Box<std::int32_t>(*type)});
         const auto now = GetTickCount64();
@@ -342,7 +429,13 @@ private:
                 for (const auto& candidate : candidates_[scene_]) if (candidate.id == 900000000 + position) { target.position = candidate.position; if (!target.spawner) target.spawner = candidate.spawner; located = true; break; }
             }
             if (!located) continue;
-            if (target.spawner > 0) target.name = a.Name(a.Table("TDWorldSpawnerTable", target.spawner)); EggInfo(a, target); result.push_back(std::move(target));
+            if (target.spawner > 0) target.name = a.Name(a.Table("TDWorldSpawnerTable", target.spawner));
+            EggInfo(a, target);
+            if (report && server) {
+                report->push_back(target);
+                report->back().active = a.Boolean(a.Get(server, "active"));
+            }
+            result.push_back(std::move(target));
         }
         remoteKnown_ = true; remoteRows_ = std::move(result);
         if (remoteSent_) { remoteSent_ = 0; remoteFresh_ = now; }
@@ -359,6 +452,7 @@ private:
     std::uint32_t revision_{};
     std::set<int> seen_;
     std::map<int, bool> unlocks_;
+    MapGeometry geometry_;
     std::map<int, Egg> eggs_;
     std::map<int, std::vector<Target>> candidates_;
 };

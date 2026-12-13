@@ -6,7 +6,7 @@
 // material group and the amount per unit; TDFoodMaterialGroup.includeItems maps each crop of the group
 // to its quality, and a crop makes the product of the same quality. An order is
 // ReqCook(building, recipe, units, {crop}, {per unit}); finished output is ReqProductFinish.
-#include "cabbird/plugin_support/native_runtime.hpp"
+#include "home_runtime.hpp"
 #include "cabbird/plugin_support/home_names.hpp"
 #include "production_order.hpp"
 
@@ -60,7 +60,7 @@ struct TickResult {
 };
 
 constexpr auto World = "Lens.Gameplay.Modules.Azur.AzurWorld";
-constexpr auto HomeStore = "Lens.Gameplay.UI.Home.HomeStore";
+using home::HomeStore;
 constexpr auto ProductModule = "Lens.Gameplay.UI.Home.HomeStoreModule_Product";
 constexpr auto BuildData = "Lens.Gameplay.UI.Home.HomeBuildData";
 constexpr auto Table = "Azur.Gameplay.Table.";

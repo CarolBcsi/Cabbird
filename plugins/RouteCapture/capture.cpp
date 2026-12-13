@@ -68,7 +68,7 @@ constexpr bool kRoute = false;
 constexpr std::string_view kContract = "sakuya.capture.v1", kId = "sakuya.capture", kName = "Capture",
                            kConfigId = "capture-settings", kWindowId = "azur-capture";
 #endif
-constexpr std::string_view kVersion = route_capture::kWorkKibo || route_capture::kBossKibo ? "0.1.1" : "0.4.5";
+constexpr std::string_view kVersion = route_capture::kWorkKibo || route_capture::kBossKibo ? "0.1.2" : "0.4.6";
 // The builds whose stops come from a fixed choice instead of the route planner and the name lists.
 constexpr bool kFixedRoute = route_capture::kWorkKibo || route_capture::kBossKibo;
 constexpr std::string_view kAuthor = route_capture::kWorkKibo ? "Sakuya, Lienchu / CarolBicsi" : "Sakuya / CarolBicsi";
@@ -168,7 +168,7 @@ Json Schema() {
         {"routeElement", IntegerSchema(0, 9)}, {"routeKinds", IntegerSchema(1, 15)}, {"routeLine", ToggleSchema()},
         {"routeTargets", ToggleSchema()}, {"routeAction", IntegerSchema(0, 1)},
         {"hideDamageText", ToggleSchema()}, {"skipMonthCard", ToggleSchema()}, {"spotLandSeconds", NumberSchema(0, 15)},
-        {"scanGapSeconds", NumberSchema(0.2, 10)}, {"scanBatch", IntegerSchema(1, 32)},
+        {"scanGapSeconds", NumberSchema(0, 10)}, {"scanBudgetMs", NumberSchema(0.5, 10)}, {"scanBatch", IntegerSchema(1, 32)},
         {"captureLimit", IntegerSchema(0, 9999)}, {"releaseCaught", ToggleSchema()}, {"upkeepPreview", ToggleSchema()},
         {"craftQuick", ToggleSchema()}, {"craftItem", IntegerSchema(0, 99999999)},
         {"dualMap", ToggleSchema()}, {"mineMap", {{"type", "integer"}, {"enum", {0, kRotation[0], kRotation[1]}}}},
@@ -202,7 +202,7 @@ Json Schema() {
         "verifyCapture", "spotAttempts", "spotBatch", "groupKill", "spotStagger", "waitPoints", "targetFilter",
         "routeFilter", "addToKill", "skipSpecialTypes", "specialMask", "mapRadius", "dexRadius", "mapWait",
         "dexWait", "spotKillRadius", "spotKillHits", "ballList", "catalogPetId", "hideDamageText", "skipMonthCard", "spotLandSeconds",
-        "scanGapSeconds", "scanBatch", "captureLimit", "releaseCaught", "upkeepPreview", "craftQuick", "craftItem", "tpLoadSeconds", "shinyPrismatic",
+        "scanGapSeconds", "scanBudgetMs", "scanBatch", "captureLimit", "releaseCaught", "upkeepPreview", "craftQuick", "craftItem", "tpLoadSeconds", "shinyPrismatic",
         "tpRetries", "tpRetryGap", "smallWindow", "dualMap", "mineMap", "mineOres",
         "minePause", "mapTrip", "mapSettle", "mapTimeout", "mapArrive",
         "mineSettle", "mineTimeout", "mineArrive"};
@@ -211,6 +211,8 @@ Json Schema() {
         return std::find(std::begin(added), std::end(added), key.get<std::string>()) != std::end(added);
     });
     schema["properties"]["releaseWeak"] = ToggleSchema();
+    schema["properties"]["craftAuto"] = ToggleSchema();
+    schema["properties"]["craftBelow"] = IntegerSchema(1, 9999);
     schema["properties"]["craftCard"] = IntegerSchema(-1, static_cast<int>(kCardIds.size()) - 1);
     return schema;
 }
@@ -244,7 +246,8 @@ bool Valid(const Settings& s) {
         s.specialMask > 31 || !Range(s.mapRadius, 5, 120) || !Range(s.dexRadius, 5, 120) ||
         !Range(s.spotKillRadius, 5, 120) || s.mapWait < 1 || s.mapWait > 30 || s.dexWait < 1 || s.dexWait > 30 ||
         s.spotKillHits < 1 || s.spotKillHits > 64 || s.ballList.size() > 512 || s.catalogPetId > 2147483647u ||
-        !Range(s.spotLandSeconds, 0, 15) || !Range(s.scanGapSeconds, 0.2, 10) || s.scanBatch < 1 || s.scanBatch > 32 ||
+        !Range(s.spotLandSeconds, 0, 15) || !Range(s.scanGapSeconds, 0.2, 10) || !Range(s.scanBudgetMs, 0.5, 10) ||
+        s.scanBatch < 1 || s.scanBatch > 32 ||
         s.captureLimit < 0 || s.captureLimit > 9999 || s.craftItem > 99999999 ||
         (s.mineMap != 0 && s.mineMap != kRotation[0] && s.mineMap != kRotation[1]) || s.mineOres > route_capture::kAllOres ||
         s.minePause < 0 || s.minePause > 10 || s.mapTrip < 10 || s.mapTrip > 120 || s.mapSettle < 1 || s.mapSettle > 30 || s.mapTimeout < 30 || s.mapTimeout > 300 ||
@@ -2232,6 +2235,14 @@ void DrawHeader(Context& c, const Json& snap) {
         }
         c.ui->end_table(c.ui->user);
     }
+    if (const auto upkeep = snap.find("upkeep"); upkeep != snap.end() && upkeep->is_object()) {
+        const auto released = upkeep->value("released", std::uint64_t{});
+        const auto requested = upkeep->value("craftRequested", std::uint64_t{});
+        const auto observed = upkeep->value("bagIncrease", std::uint64_t{});
+        if (released || requested)
+            Wrapped(c, c.w.Format("stat.upkeep", "Released {0} | Cards requested {1} | Observed bag increase {2}",
+                                  {std::to_string(released), std::to_string(requested), std::to_string(observed)}));
+    }
     if (!v.error.empty()) Wrapped(c, "! " + v.error);
     if (!c.route_message.empty()) Wrapped(c, c.route_message);
     c.ui->separator(c.ui->user);
@@ -2793,6 +2804,7 @@ void DrawSettings(Context& c) {
     Check(c, c.w.Text("set.live_points", "Also use loaded kibo as points"), s.livePoints);
     Slider(c, c.w.Text("set.scan_gap", "Pause between scans (s)"), s.scanGapSeconds, 0.2f, 10);
     SliderInt(c, c.w.Text("set.scan_batch", "Kibo read per frame while scanning"), s.scanBatch, 1, 32);
+    Slider(c, c.w.Text("set.scan_budget_ms", "Scan time per frame (ms)"), s.scanBudgetMs, 0.5f, 10);
     std::uint32_t limit = static_cast<std::uint32_t>(s.captureLimit);
     c.ui->set_next_item_width(c.ui->user, 160);
     c.ui->input_uint32(c.ui->user, StringView(c.w.Text("set.capture_limit", "Captures per run (0 is no limit)")), &limit, 1, 10);

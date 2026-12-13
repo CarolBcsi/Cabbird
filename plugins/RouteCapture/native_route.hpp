@@ -1,5 +1,6 @@
 #pragma once
 #include "settings.hpp"
+#include "scan_metrics.hpp"
 #include "upkeep.hpp"
 #include "cabbird/plugin_support/native_capture.hpp"
 #include "cabbird/plugin_support/native_aura.hpp"
@@ -125,7 +126,7 @@ public:
     bool Reset(Runtime& r, const Settings& settings) {
         if (!Stop(r, settings)) return false;
         Resume(); history_ = Json::array(); logs_ = Json::array(); mine_logs_ = Json::array(); teleport_log_ = Json::array();
-        attempts_total_ = caught_total_ = failed_total_ = kill_total_ = teleport_total_ = 0; upkeep_.ClearWork(); last_error_.clear(); kill_names_.clear();
+        attempts_total_ = caught_total_ = failed_total_ = kill_total_ = teleport_total_ = 0; upkeep_.ClearTotals(); last_error_.clear(); kill_names_.clear();
         dex_.clear(); empty_stops_.clear(); rows_.clear(); rows_started_ = {}; fresh_ = false; fresh_until_ = {}; return true;
     }
     [[nodiscard]] bool RewardMuting(Clock::time_point now) const noexcept { return upkeep_.Muting(now); }
@@ -346,6 +347,7 @@ public:
         Json target=nullptr;if(target_)target=RowJson(*target_);else if(point_target_)target={{"name",point_target_->name},{"kind","point"}};
         return {{"ready",true},{"target",std::move(target)},{"near",std::move(nearby)},{"pointList",std::move(points)},
             {"balls",std::move(balls)},{"ball",ball},{"ballCount",CardCount(r,ball)},
+            {"upkeep",upkeep_.Totals()},
             {"history",history_},{"log",logs_},{"mineLog",mine_logs_},{"tpLog",teleport_log_},{"specialRecords",special_records_},{"work",upkeep_.Work()},{"worldLevel",world_level},
             {"killCount",kill_total_},{"killNames",kill_names_},{"tpCount",teleport_total_},{"stats",{{"attempt",attempts_total_},{"ok",caught_total_},{"fail",failed_total_},{"last",last_error_}}}};
     }
@@ -554,9 +556,10 @@ private:
         if(best)return best;
         return registry_>0&&allowed(registry_)&&CardCount(r,registry_)>0?static_cast<std::uint32_t>(registry_):0;
     }
-    void ResetScan(Runtime& r)noexcept{if(scan_)r.Api().v1.il2cpp_gchandle_free(std::exchange(scan_,nullptr));scan_index_=dex_index_=0;scan_rows_.clear();scan_points_.clear();}
+    void ResetScan(Runtime& r)noexcept{if(scan_)r.Api().v1.il2cpp_gchandle_free(std::exchange(scan_,nullptr));scan_index_=dex_index_=0;scan_ordered_=false;scan_rows_.clear();scan_points_.clear();}
     void Scan(Runtime& r,const Settings& s){
         const auto now=Clock::now();if(!scan_&&now<next_scan_)return;
+        ScanBudget slice(now, s.scanBudgetMs);
         if(!scan_){
             auto* list=r.Invoke(r.Method(kEntities,"GetAllMonsters","System.Collections.Generic.List<Lens.Gameplay.Modules.BigWorld.EntityHandle>",{},true));
             cabbird::plugins::native::Require(list!=nullptr,"Live capture entities are unavailable");
@@ -568,7 +571,8 @@ private:
         const auto count=r.Value<int>(r.Invoke(r.Method(cls,"get_Count","System.Int32"),list));
         cabbird::plugins::native::Require(count>=0&&count<=100000,"Live capture entity count is invalid");
         unsigned heavy{};const auto batch=static_cast<unsigned>(std::clamp(s.scanBatch,1,32));
-        for(unsigned budget{};scan_index_<static_cast<std::size_t>(count)&&budget<batch*4&&heavy<batch;++budget){
+        for(unsigned budget{};!scan_ordered_&&scan_index_<static_cast<std::size_t>(count)&&budget<batch*4&&heavy<batch;++budget){
+            if (!slice.StartNext(Clock::now())) return;
             auto index=static_cast<int>(scan_index_++);auto* handle=r.Invoke(r.Method(cls,"get_Item",kHandle,{"System.Int32"}),list,{&index});
             auto* data=cabbird::plugins::native::CaptureData(r,handle);if(!data)continue;
             const auto p=r.Value<Vec3>(r.Invoke(r.Method(r.Api().v1.il2cpp_object_get_class(data),"GetPosition","UnityEngine.Vector3"),data),"UnityEngine.Vector3");
@@ -585,9 +589,14 @@ private:
             Row row;static_cast<Creature&>(row)=std::move(*creature);row.distance=std::sqrt(Squared(row.position,origin_));row.rare=Rare(r,row.petId);
             if(RecordOnly(row,s)){Record(row);visited_.insert(row.uuid);}scan_rows_.push_back(std::move(row));
         }
-        if(scan_index_<static_cast<std::size_t>(count))return;
-        if(!dex_index_){std::stable_sort(scan_rows_.begin(),scan_rows_.end(),[](const Row& a,const Row& b){return a.distance<b.distance;});if(scan_rows_.size()>kRowLimit)scan_rows_.resize(kRowLimit);}
-        for(unsigned budget{};dex_index_<scan_rows_.size()&&budget<batch;++budget,++dex_index_){
+        if (!scan_ordered_) {
+            if (scan_index_ < static_cast<std::size_t>(count) || !slice.StartNext(Clock::now())) return;
+            std::stable_sort(scan_rows_.begin(), scan_rows_.end(), [](const Row& a, const Row& b) { return a.distance < b.distance; });
+            if (scan_rows_.size() > kRowLimit) scan_rows_.resize(kRowLimit);
+            scan_ordered_ = true;
+        }
+        for(;dex_index_<scan_rows_.size()&&heavy<batch;++heavy,++dex_index_){
+            if (!slice.StartNext(Clock::now())) return;
             auto& row=scan_rows_[dex_index_];row.dex=LookupDex(r,row.petId,false);
         }
         if(dex_index_<scan_rows_.size())return;
@@ -920,6 +929,7 @@ private:
     Clock::time_point scan_started_{},rows_started_{};Vec3 rows_origin_{};std::vector<std::string> notes_;
     int world_{},mode_{},registry_{},points_skip_boss_{-1};Vec3 origin_{},scan_origin_{};
     CabbirdIl2CppGCHandleV1 scan_{};std::size_t scan_index_{},dex_index_{};
+    bool scan_ordered_{};
     std::vector<Row> scan_rows_,rows_;std::vector<Point> points_,scan_points_,live_points_;
     std::optional<Row> target_;std::optional<Point> point_target_;std::optional<Kill> kill_;std::deque<Row> kill_queue_;
     std::optional<Round> round_;

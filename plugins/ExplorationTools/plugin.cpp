@@ -10,6 +10,8 @@
 #include "cabbird/sdk/services/player_motion.h"
 #include "farm.hpp"
 #include <bit>
+#include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <locale>
@@ -98,6 +100,7 @@ constexpr std::pair<const char*, const char*> kMetricLabels[]{
 static_assert(std::size(kMetricLabels) == static_cast<unsigned>(ProgressMetric::KiboEggs));
 using VisitedTargets = std::set<std::pair<ProgressMetric, std::int64_t>>;
 enum class Command { None, Start, Waypoints, Stop, Claim, Refresh, Teleport, NextTarget, ResetVisited, Radar };
+enum class ViewIssue { None, Scene, Service };
 struct Intent { Command command{}; double position[3]{}; std::uint64_t generation{}; int scene{}; };
 struct Model {
     Json report = Json::object();
@@ -138,13 +141,15 @@ struct Context {
     bool automatic{};
     std::uint32_t revision{1};
     ULONGLONG nextSnapshot{};
+    std::chrono::steady_clock::time_point nextSlowLog{};
     TargetSelection snapshotSelection;
+    bool publishedReport{};
     int phase{}, done{}, skipped{}, total{};
     std::map<int, VisitedTargets> visited;
-    std::atomic_bool running{}, visible{};
+    std::atomic_bool running{}, visible{}, progressVisible{};
     std::atomic_bool noNextTarget{};
     std::atomic_bool automaticFailed{};
-    std::atomic_bool sceneUnavailable{};
+    std::atomic<ViewIssue> viewIssue{};
     std::atomic<std::shared_ptr<const Intent>> intent;
     std::atomic<std::shared_ptr<const Model>> model;
     std::array<char, 128> filter{};
@@ -171,7 +176,14 @@ void RestoreSettings(Context& c) {
     } catch (const Json::exception&) {}
     Failure(c, "Stored exploration settings failed validation");
 }
-void Queue(Context& c, Command command) { c.intent.store(std::make_shared<Intent>(Intent{command})); }
+void Queue(Context& c, std::shared_ptr<const Intent> intent) {
+    // The UI and hotkeys share one slot. Only the consumer may remove a pending stop.
+    auto pending = c.intent.load();
+    while (!pending || pending->command != Command::Stop) {
+        if (c.intent.compare_exchange_weak(pending, intent)) return;
+    }
+}
+void Queue(Context& c, Command command) { Queue(c, std::make_shared<Intent>(Intent{command})); }
 CabbirdStatusV1 BindHotkeys(Context& c, const CabbirdHostApiV1* host) {
     std::vector<FeatureHotkeys::Entry> entries;
     const auto toggle = [&](const char* id, const char* key, const char* english, int Settings::*field) {
@@ -235,7 +247,7 @@ bool MatchesTarget(const Context& c, const Json& row, const Settings& settings, 
         const auto group = row.value("group", 0);
         if (settings.collectionGroup && group != settings.collectionGroup) return false;
         if (group == 6 && !row.value("known", false)) return false;
-        if (settings.availableOnly && (Completed(row) || !row.value("active", false))) return false;
+        if (settings.hideDone && !Available(row)) return false;
     } else {
         const auto metric = RowMetric(row);
         if (metric == ProgressMetric::Gatherables) {
@@ -267,7 +279,7 @@ bool HasPosition(const Json& row) {
 const Json* NearestTarget(const Context& c, const Json& items, const Settings& settings,
                           const CabbirdUnityPlayerSnapshotV1& player, const VisitedTargets* visited = nullptr) {
     const auto filter = Fold(settings.filter);
-    const bool onlyAvailable = !visited || (settings.collectionGroup < 0 && settings.availableOnly);
+    const bool onlyAvailable = !visited || settings.availableOnly;
     const Json* selected{};
     double best = std::numeric_limits<double>::infinity();
     constexpr const char* fields[]{"x", "y", "z"};
@@ -311,8 +323,58 @@ void Minimap(exploration::Access& a, Model& model) {
     model.mapRadius = static_cast<float>(std::abs(x2-x1)*.5);
     model.minimapValid = std::isfinite(model.mapX) && std::isfinite(model.mapY) && std::isfinite(model.mapRadius) && model.mapRadius>0;
 }
+struct DisplayWork { bool targets, report, publish; };
+DisplayWork ViewDemand(const Context& c, Command command) {
+    const auto selection = c.effective.Selection();
+    const bool visible = c.visible.load();
+    const bool report = (visible && c.progressVisible.load()) ||
+        (c.effective.guide && (selection.metrics || selection.collectionGroup >= 0)) ||
+        command == Command::Refresh || command == Command::NextTarget;
+    const bool targets = report || c.explorer.Running() || c.farm.Running() || c.farm.StartRequested() ||
+        command == Command::Start || command == Command::Waypoints;
+    return {targets, report, visible || report};
+}
+
+std::shared_ptr<const Model> BuildModel(Context& c, exploration::Access& access,
+                                       const CabbirdUnityPlayerSnapshotV1& player, bool report) {
+    const auto selection = c.effective.Selection();
+    auto model = std::make_shared<Model>();
+    model->selection = selection;
+    model->player = player;
+    model->automatic = c.automatic;
+    model->phase = c.phase;
+    model->done = c.done;
+    model->skipped = c.skipped;
+    model->total = c.total;
+    if (!report) return model;
+    try {
+        model->report = c.report.Snapshot(access, c.targets, selection.scene, selection.metrics, selection.collectionGroup, c.revision);
+        const bool starlinks = (selection.metrics & MetricBit(ProgressMetric::Starlinks)) != 0;
+        const bool creatures = selection.collectionGroup == 0 || selection.collectionGroup == 5;
+        const auto scene = model->report.at("region").value("scene_id", 0);
+        if ((starlinks || creatures) && (!selection.scene || selection.scene == scene) && model->report.contains("details")) {
+            auto rows = c.radar.Items(access, c.targets);
+            for (auto& row : rows) {
+                if (starlinks) row["progress_metric"] = static_cast<unsigned>(ProgressMetric::Starlinks);
+                model->report["details"]["items"].push_back(std::move(row));
+            }
+            model->radarFailed = !c.radar.Error().empty();
+            if (model->radarFailed) Failure(c, c.radar.Error());
+        }
+        PickGuide(c, *model, c.effective);
+        if (model->guideValid) Minimap(access, *model);
+    } catch (const std::exception& error) {
+        Failure(c, error.what());
+        model->reportFailed = true;
+    }
+    return model;
+}
+
+// A refused synchronous callback and a missing scene can both return UNAVAILABLE.
+struct ViewUpdate { Context& context; ViewIssue issue{ViewIssue::Service}; };
 CabbirdStatusV1 CABBIRD_CALL TickV2(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
-    auto& c = *static_cast<Context*>(raw);
+    auto& update = *static_cast<ViewUpdate*>(raw);
+    auto& c = update.context;
     bool automaticWork = c.explorer.Running();
     try {
         Require(api && api->api_version==2 && api->struct_size>=sizeof(*api),"Native IL2CPP API is unavailable");
@@ -332,8 +394,7 @@ CabbirdStatusV1 CABBIRD_CALL TickV2(void* raw, const CabbirdIl2CppApiV2* api) no
             // Either stop control counts here: the explorer intent, or the collection panel's Stop, which
             // Farm::Tick never sees while the scene is unavailable.
             const bool stop = (intent && intent->command == Command::Stop) || c.farm.StopRequested();
-            if (stop) c.sceneUnavailable.store(false);
-            else if (intent != nullptr || c.farm.StartRequested() || automaticWork) c.sceneUnavailable.store(true);
+            const bool showScene = !stop && (intent || c.farm.StartRequested() || automaticWork || c.viewIssue.load() == ViewIssue::Scene);
             if (intent && (intent->command == Command::Start || intent->command == Command::Waypoints)) c.automaticFailed.store(true);
             // A kibo transformation or a short load leaves the player or map unreadable for a moment: the run
             // pauses itself and goes on once the scene is back, and still stops if the world changed meanwhile.
@@ -347,23 +408,34 @@ CabbirdStatusV1 CABBIRD_CALL TickV2(void* raw, const CabbirdIl2CppApiV2* api) no
             else c.farm.Halt(access);
             if (c.radar.Owned()) c.radar.Stop(runtime);
             if (c.targets.Owned() && !holdRun) c.targets.Reset(runtime);
-            c.automatic = holdRun; c.model.store(nullptr);
+            c.automatic = holdRun;
             if (stop) c.automaticFailed.store(false);
             c.busy.Set(c.explorer.Busy() || c.farm.Busy());
+            update.issue = showScene ? ViewIssue::Scene : ViewIssue::None;
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         }
-        c.sceneUnavailable.store(false);
+        using Clock = std::chrono::steady_clock;
+        const auto scanBegin = Clock::now();
         std::string targetFailure;
-        try { c.targets.Step(access); }
+        const auto demand = ViewDemand(c, intent ? intent->command : Command::None);
+        try {
+            if (demand.targets) c.targets.Step(access);
+            else if (c.targets.Owned()) c.targets.Reset(runtime);
+        }
         catch(const std::exception& error) {
             targetFailure = error.what(); Failure(c, targetFailure);
             if (c.explorer.Running()) { c.automaticFailed.store(true); StopRun(c, access); }
         }
+        const auto workBegin = Clock::now();
+        std::shared_ptr<const Model> onDemand;
         if(c.farm.StartRequested()) StopRun(c,access);
         if(intent) {
             if(intent->command==Command::ResetVisited) { c.visited.clear(); c.noNextTarget.store(false); }
             else if(intent->command==Command::NextTarget && (selection.metrics || selection.collectionGroup >= 0)) {
-                const auto model=c.model.load();
+                // A shortcut also works with the progress tab closed. Never act
+                // on a report left over from an earlier visit to the window.
+                onDemand = BuildModel(c, access, player, true);
+                const auto& model = onDemand;
                 Require(model && PlayerValid(player) && model->player.generation==player.generation,"Collection target snapshot belongs to a previous scene");
                 Require(model->selection == selection && !model->reportFailed && model->report.contains("details"),
                     "Refresh the selected target list before requesting a target");
@@ -419,28 +491,27 @@ CabbirdStatusV1 CABBIRD_CALL TickV2(void* raw, const CabbirdIl2CppApiV2* api) no
         if(!c.explorer.Error().empty()) {
             Failure(c,c.explorer.Error());
         }
-        if(intent||selection!=c.snapshotSelection||GetTickCount64()>=c.nextSnapshot) {
-            c.nextSnapshot=GetTickCount64()+(settings->guide?500:1000);
+        const auto reportBegin = Clock::now();
+        if (!demand.publish) {
+            if (c.nextSnapshot) c.model.store(nullptr);
+            c.nextSnapshot = 0;
+        } else if (intent || selection != c.snapshotSelection || demand.report != c.publishedReport ||
+                   GetTickCount64() >= c.nextSnapshot) {
+            c.nextSnapshot = GetTickCount64() + (settings->guide ? 500 : 1000);
             c.snapshotSelection = selection;
-            auto model=std::make_shared<Model>();
-            model->selection = selection;
-            model->player=player;model->automatic=c.automatic;model->phase=c.phase;model->done=c.done;model->skipped=c.skipped;model->total=c.total;
-            try {
-                model->report=c.report.Snapshot(access,c.targets,selection.scene,selection.metrics,selection.collectionGroup,c.revision);
-                const bool starlinks = (selection.metrics & MetricBit(ProgressMetric::Starlinks)) != 0;
-                const bool creatures = selection.collectionGroup == 0 || selection.collectionGroup == 5;
-                const auto scene = model->report.at("region").value("scene_id", 0);
-                if ((starlinks || creatures) && (!selection.scene || selection.scene == scene) && model->report.contains("details")) {
-                    auto rows=c.radar.Items(access,c.targets);
-                    for (auto& row : rows) {
-                        if (starlinks) row["progress_metric"] = static_cast<unsigned>(ProgressMetric::Starlinks);
-                        model->report["details"]["items"].push_back(std::move(row));
-                    }
-                    model->radarFailed=!c.radar.Error().empty();if(model->radarFailed)Failure(c,c.radar.Error());
-                }
-                PickGuide(c,*model,*settings);if(model->guideValid)Minimap(access,*model);
-            } catch(const std::exception& error){Failure(c,error.what());model->reportFailed=true;}
-            c.model.store(std::move(model));
+            c.publishedReport = demand.report;
+            c.model.store(onDemand ? std::move(onDemand) : BuildModel(c, access, player, demand.report));
+        }
+        const auto end = Clock::now();
+        if (end - scanBegin >= std::chrono::milliseconds(5) && end >= c.nextSlowLog && c.core && c.core->log) {
+            c.nextSlowLog = end + std::chrono::seconds(3);
+            const auto us = [](Clock::duration d) {
+                return static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(d).count());
+            };
+            char line[160];
+            std::snprintf(line, sizeof(line), "ExplorationTools: targets_us=%lld actions_us=%lld report_us=%lld visible=%d guide=%d",
+                us(workBegin-scanBegin), us(reportBegin-workBegin), us(end-reportBegin), int(c.visible.load()), settings->guide);
+            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(line));
         }
         return Ok();
     } catch(const std::exception& error){Failure(c,error.what());if(automaticWork)c.automaticFailed.store(true);}
@@ -501,7 +572,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         status = c->core->plugin_directory(c->core->user, directory.data(), &size);
         if (!Succeeded(status)) return status;
         while (!directory.empty() && directory.back() == '\0') directory.pop_back();
-        const auto assets = std::filesystem::u8path(directory) / "assets";
+        const auto assets = std::filesystem::path(std::u8string(directory.begin(), directory.end())) / "assets";
         c->farm.Load(host,assets,c->text);
         c->targets.Load(assets/"farm-egg-points.json");c->report.Bind(c->text);
         if(c->farm.Configured())c->explorer.Bind(host,c->text,c->farm.AuraCompatibility(),c->farm.TipCodes(),c->farm.StateMessage());
@@ -561,8 +632,15 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         if (const auto desired = c.options.load()) c.effective = *desired;
         c.farm.BeginFrame();
         if (!c.hotkeys.Update()) Failure(c, "Exploration feature hotkeys could not be applied");
-        const auto status = c.il2cpp2->with_runtime_v2(c.il2cpp2->user, TickV2, &c);
-        if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_UNAVAILABLE) Failure(c, "Exploration Game callback was refused");
+        ViewUpdate update{c};
+        const auto status = c.il2cpp2->with_runtime_v2(c.il2cpp2->user, TickV2, &update);
+        if (Succeeded(status)) c.viewIssue.store(ViewIssue::None);
+        else {
+            c.model.store(nullptr);
+            c.nextSnapshot = 0;
+            c.viewIssue.store(update.issue);
+            if (status.code != CABBIRD_STATUS_V1_UNAVAILABLE) Failure(c, "Exploration Game callback was refused");
+        }
     } catch (...) {}
 }
 std::string CountText(const Json& value, const char* key) {
@@ -580,11 +658,11 @@ EggProgress EggProgressLabel(const Context& c, const Model* model, const Json& m
     if (counts != metrics.end() && counts->contains("count") && counts->at("count").is_number_integer() &&
         counts->contains("total") && counts->at("total").is_number_integer()) {
         const auto done = counts->at("count").get<int>(), total = counts->at("total").get<int>();
-        if (done == 0 && total == 0) return {c.text.Text("egg.empty", "Kibo eggs: no points identified")};
+        if (done == 0 && total == 0) return {c.text.Text("egg.empty", "Kibo eggs: none confirmed on this map")};
         if (done >= 0 && done <= total) {
-            const auto completed = std::to_string(done), identified = std::to_string(total);
-            const std::string_view args[]{completed, identified};
-            return {c.text.Format("egg.progress", "Kibo eggs: {0} completed out of {1} known points", args), total};
+            const auto available = std::to_string(total - done), completed = std::to_string(done), identified = std::to_string(total);
+            const std::string_view args[]{available, completed, identified};
+            return {c.text.Format("egg.progress", "Kibo eggs: {0} available / {1} collected / {2} total", args), total};
         }
     }
     return {c.text.Text("egg.unsynced", "Kibo eggs: progress not synced")};
@@ -688,18 +766,23 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         auto& c = *static_cast<Context*>(raw);
         if (!ui || ui->struct_size < sizeof(*ui)) return;
         std::unique_lock settingsLock(c.settingsMutex);
-        const auto model = c.model.load();
+        const auto issue = c.viewIssue.load();
+        const auto model = issue == ViewIssue::None ? c.model.load() : nullptr;
         const auto before = c.settings;
         if (model && c.settings.guide) DrawGuide(c, ui, *model);
         const WindowFrame window(c.windows, c.window);
         if (!window) { c.visible.store(false); c.hotkeys.CancelCapture(); return; }
         c.visible.store(true);
-        if (c.sceneUnavailable.load()) ui->text(ui->user, StringView(c.text.Text("error.scene", "Enter a scene before using this action")));
-        bool hotkeys_drawn{};
+        if (issue == ViewIssue::Scene) ui->text(ui->user, StringView(c.text.Text("error.scene", "Enter a scene before using this action")));
+        if (issue == ViewIssue::Service) ui->text(ui->user, StringView(c.text.Text("error.service", "Exploration data is unavailable. Try again later")));
+        bool hotkeys_drawn{}, progress_drawn{};
         struct Capture {
-            Context& c; bool& drawn;
-            ~Capture() { if (!drawn) c.hotkeys.CancelCapture(); }
-        } capture{c, hotkeys_drawn};
+            Context& c; bool& drawn; bool& progress;
+            ~Capture() {
+                c.progressVisible.store(progress);
+                if (!drawn) c.hotkeys.CancelCapture();
+            }
+        } capture{c, hotkeys_drawn, progress_drawn};
         if (!ui->begin_tab_bar || !ui->end_tab_bar || !ui->begin_tab_item || !ui->end_tab_item ||
             !ui->begin_tab_bar(ui->user, StringView("exploration.tabs"), 0)) return;
         struct EndBar { const CabbirdUiServiceV1* ui; ~EndBar() { ui->end_tab_bar(ui->user); } } bar{ui};
@@ -733,6 +816,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             }
         });
         tab(c.text.Text("tab.progress", "Exploration progress"), "exploration.progress", [&] {
+            progress_drawn = true;
             if (ui->button(ui->user, StringView(c.text.Text("action.refresh", "Refresh overview")), 0, 0)) Queue(c, Command::Refresh);
             if (model && model->reportFailed) ui->text(ui->user, StringView(c.text.Text("error.overview", "Cannot read exploration progress; refresh to retry")));
             const auto selectScene = [&](int scene, std::string label) {
@@ -746,7 +830,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             selectScene(101, c.text.Text("map.flis", "Flis City"));
             selectScene(200, c.text.Text("map.halo", "Halo Village"));
             Json metrics = Json::object();
-            const auto* overview = model && !model->reportFailed && model->selection.scene == c.settings.scene ? model.get() : nullptr;
+            const auto* overview = model && !model->reportFailed && model->report.contains("region") &&
+                model->selection.scene == c.settings.scene ? model.get() : nullptr;
             if (overview && overview->report.contains("area_overview") && overview->report["area_overview"].is_object())
                 metrics = overview->report["area_overview"].value("metrics", Json::object());
             const auto eggs = EggProgressLabel(c, overview, metrics);
@@ -794,7 +879,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                     if (ui->button(ui->user, StringView(c.text.Text("action.radar", "Refresh whole-map kibo radar")), 0, 0)) Queue(c, Command::Radar);
                 }
             } else DrawDetailFilters(c, ui, model && model->selection == c.settings.Selection() ? model.get() : nullptr);
-            ui->checkbox(ui->user, StringView(c.text.Text("settings.hide-done", "Hide completed targets")), &c.settings.hideDone);
+            ui->checkbox(ui->user, StringView(c.text.Text("settings.hide-done", "Hide completed and inactive targets")), &c.settings.hideDone);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.available-only", "Next target: active and incomplete only")), &c.settings.availableOnly);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.guide", "Minimap guide to nearest target")), &c.settings.guide);
             if (ui->input_text && ui->input_text(ui->user, StringView(c.text.Text("settings.filter", "Name filter")), c.filter.data(), c.filter.size(), 0)) {
@@ -861,7 +946,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                                     auto intent = std::make_shared<Intent>(); intent->command = Command::Teleport;
                                     intent->position[0] = row["x"].get<double>(); intent->position[1] = row["y"].get<double>(); intent->position[2] = row["z"].get<double>();
                                     intent->generation = model->player.generation;
-                                    intent->scene = model->report.at("region").value("scene_id", 0); c.intent.store(std::move(intent));
+                                    intent->scene = model->report.at("region").value("scene_id", 0); Queue(c, std::move(intent));
                                 }
                             }
                         }
@@ -898,6 +983,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         sdk::StringView(kId), sdk::StringView("Exploration Tools"), sdk::StringView("Cabbird / sunxiaoshou / Sakuya / CarolBicsi"),
-        sdk::StringView("1.1.4"), Load, Start, Stop, Unload, Update, Draw};
+        sdk::StringView("1.1.9"), Load, Start, Stop, Unload, Update, Draw};
     return sdk::Ok();
 }

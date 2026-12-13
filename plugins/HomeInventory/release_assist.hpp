@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace homeinventory::release {
@@ -193,5 +194,17 @@ std::vector<Reason> CustomProtection(const Config& config, const Tables& tables,
 // the species is.
 std::vector<Verdict> JudgeAll(const Config& config, const Tables& tables,
                               const std::vector<Pet>& pets);
+
+struct SelectionPlan {
+    bool valid{};
+    std::vector<std::uint64_t> allowed;
+    std::size_t kept{};
+};
+
+// Validate the complete selection against the current warehouse. The verdict
+// alone cannot ensure a survivor if a valuable pet was selected manually.
+SelectionPlan ReviewSelection(const std::vector<Pet>& scanned, const std::vector<Verdict>& verdicts,
+    const std::vector<std::pair<std::uint64_t, int>>& warehouse,
+    const std::vector<std::uint64_t>& selected, bool keepOne);
 
 }  // namespace homeinventory::release

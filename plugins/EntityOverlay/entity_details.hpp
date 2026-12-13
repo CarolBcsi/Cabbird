@@ -11,7 +11,34 @@
 namespace entity_overlay {
 using namespace cabbird::plugins::automation;
 
-enum class DetailKind : std::uint32_t { Other, Chest, Collectible, Teleport };
+enum class DetailKind : std::uint32_t { Other, Chest, Collectible, Teleport, Puzzle, Egg, Oculus };
+constexpr DetailKind MapKind(int group) {
+    switch (group) {
+        case 1: return DetailKind::Chest;
+        case 2: return DetailKind::Puzzle;
+        case 3: case 7: return DetailKind::Collectible;
+        case 4: return DetailKind::Egg;
+        case 6: return DetailKind::Teleport;
+        case 8: return DetailKind::Oculus;
+        default: return DetailKind::Other;
+    }
+}
+struct MapFilter {
+    bool world{}, monsters{}, chests{}, items{}, teleport{}, puzzles{}, eggs{}, oculi{};
+    bool operator==(const MapFilter&) const = default;
+    bool Allows(DetailKind kind) const {
+        switch (kind) {
+            case DetailKind::Chest: return chests;
+            case DetailKind::Collectible: return items;
+            case DetailKind::Teleport: return teleport;
+            case DetailKind::Puzzle: return puzzles;
+            case DetailKind::Egg: return eggs;
+            case DetailKind::Oculus: return oculi;
+            default: return true;
+        }
+    }
+    bool Includes(int group) const { return group == 5 ? monsters : world && Allows(MapKind(group)); }
+};
 struct Detail {
     float hp{}, weakness{};
     bool hasHp{}, hasWeakness{}, shiny{};
@@ -20,9 +47,26 @@ struct Detail {
 struct MapMark {
     Vec3 position;
     std::int32_t id{}, group{};
+    std::uint32_t playable{};
     std::string label;
     bool active{}, complete{};
 };
+inline bool HasMapPosition(const Vec3& p) {
+    return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z) &&
+           (p.x != 0 || p.y != 0 || p.z != 0);
+}
+struct EggRecord {
+    std::int32_t id{}, world{};
+    bool active{}, complete{};
+    Vec3 born{};
+};
+inline bool ApplyEggRecord(MapMark& mark, std::int32_t world, const EggRecord& record) {
+    mark.complete = record.complete;
+    mark.active = record.active && !record.complete && (!record.id || record.id == mark.id) &&
+                  (!record.world || record.world == world);
+    if (mark.active && HasMapPosition(record.born)) mark.position = record.born;
+    return mark.active;
+}
 struct ProjectedMark {
     const MapMark* mark{};
     Vec3 screen;
@@ -45,6 +89,10 @@ public:
         Detail result;
         const auto name = metadata_.Name(runtime, data);
         if (name.find("Chest") != std::string::npos) result.kind = DetailKind::Chest;
+        else if (name.find("KiboEgg") != std::string::npos) result.kind = DetailKind::Egg;
+        else if (name.find("Oculus") != std::string::npos) result.kind = DetailKind::Oculus;
+        else if (name.find("Puzzle") != std::string::npos || name.find("RepairItem") != std::string::npos)
+            result.kind = DetailKind::Puzzle;
         else if (name.find("Transfer") != std::string::npos) result.kind = DetailKind::Teleport;
         else if (name.find("ItemData") != std::string::npos) result.kind = DetailKind::Collectible;
         if (flash) {
@@ -69,7 +117,7 @@ public:
 
     // Keep the recovered per-frame budget. Reacquire the live collections each
     // frame instead of retaining managed objects or a borrowed runtime API table
-    void ScanMap(const Runtime& runtime) {
+    void ScanMap(const Runtime& runtime, const MapFilter& filter) {
         Root world(runtime, metadata_.Invoke(runtime, metadata_.Resolve(runtime,
             metadata_.Find(runtime, "Lens.Gameplay.Modules.Azur.AzurWorld"), "get_Instance",
             "Lens.Gameplay.Modules.Azur.AzurWorld", {}, true)));
@@ -83,34 +131,53 @@ public:
             "Azur.Gameplay.World.Service.Map.MapService"));
         if (!map.get()) { ResetMap(); return; }
         const auto identity = reinterpret_cast<std::uintptr_t>(map.get());
-        if (city != world_ || identity != mapIdentity_) {
-            ResetMap(); world_ = city; mapIdentity_ = identity;
+        if (city != world_ || identity != mapIdentity_ || filter != filter_) {
+            ResetMap(); world_ = city; mapIdentity_ = identity; filter_ = filter;
         }
         const auto now = std::chrono::steady_clock::now();
+        const bool review = now >= nextReview_ && !candidates_.empty();
+        if (now < nextScan_ && !review) return;
+        const auto deadline = now + std::chrono::microseconds(750);
+        Root manager(runtime, filter.world && (filter.chests || filter.puzzles || filter.oculi)
+            ? metadata_.Invoke(runtime, metadata_.Resolve(runtime,
+                metadata_.Find(runtime, "Lens.Gameplay.Modules.Azur.AzurWorld"), "get_MapMgr",
+                "Azur.Gameplay.MapManager.MapManager", {}, true)) : nullptr);
+        if (review) {
+            const auto end = now + std::chrono::microseconds(250);
+            const auto count = std::min<std::size_t>(candidates_.size(), 256);
+            for (std::size_t i{}; i < std::min<std::size_t>(count, 8); ++i) {
+                if (i && std::chrono::steady_clock::now() >= end) break;
+                auto& mark = marks_[candidates_[review_++ % count].order];
+                if (mark.group == 5 || mark.group == 6 || mark.group == 7) continue;
+                if (!RefreshMark(runtime, map.get(), manager.get(), mark))
+                    std::erase_if(pending_, [&](const auto& row) { return row.id == mark.id; });
+            }
+            nextReview_ = now + std::chrono::milliseconds(25);
+        }
         if (now < nextScan_) return;
-        static constexpr std::pair<const char*, int> kinds[]{
+        struct ObjectGroup { const char* name; int group; bool reborn{}; };
+        static constexpr ObjectGroup kinds[]{
             {"ChestGold",1},{"ChestSilver",1},{"ChestIron",1},{"ChestWooden",1},{"Chest",1},
-            {"PuzzleChestItem",1},{"ChestEnemies",1},{"Oculus",2},{"Wumi",2},{"GuideNavigator",2},
+            {"PuzzleChestItem",1},{"ChestEnemies",1},{"Oculus",8},{"Wumi",2},{"GuideNavigator",2},
             {"PuzzleItem",2},{"RepairItem",2},{"PetPuzzleAttrItem",2},{"PetPuzzleTalkItem",2},{"Playable",2},
-            {"Item",3},{"BreakableItem",3},{"PlayableBreakableItem",3},{"KiboEgg",4},
+            {"KiboEgg",4},{"KiboEgg",4,true},{"Item",3},{"BreakableItem",3},{"PlayableBreakableItem",3},
             {"AffixBoss",5},{"KiboArea",5},{"FixedEnemies",5},{"RandomEnemies",5},
             {"TransferPointSmall",6},{"TransferPointSecondary",6},{"STP",6},
             {"FishingPoint",7},{"WildBuffPoint",7},{"NestCoopPoint",7}};
         std::size_t work = 24;
-        const auto deadline = now + std::chrono::microseconds(750);
         while (category_ < std::size(kinds) && work && std::chrono::steady_clock::now() < deadline) {
-            const auto [name, group] = kinds[category_];
+            const auto [name, group, reborn] = kinds[category_];
+            if (!filter.Includes(group)) { ++category_; index_ = 0; continue; }
             const auto type = metadata_.StaticField<std::int32_t>(runtime,
                 "Lens.Gameplay.Modules.Azur.EWorldObjectType", name,
                 "Lens.Gameplay.Modules.Azur.EWorldObjectType");
             void* args[]{const_cast<std::int32_t*>(&city), const_cast<std::int32_t*>(&type)};
-            auto* mapClass = runtime.Functions().il2cpp_object_get_class(map.get());
-            const auto* candidate = runtime.FindMethodBySignature(mapClass, "GetObjectsIdByType",
-                {"System.Int32", "Lens.Gameplay.Modules.Azur.EWorldObjectType"});
-            Require(candidate != nullptr, "Map ID collection method is unavailable");
-            const auto listType = runtime.TypeName(runtime.Functions().il2cpp_method_get_return_type(candidate));
-            Root ids(runtime, metadata_.Invoke(runtime, metadata_.Member(runtime, map.get(), "GetObjectsIdByType",
-                listType.c_str(), {"System.Int32", "Lens.Gameplay.Modules.Azur.EWorldObjectType"}), map.get(), args));
+            constexpr auto listType = "System.Collections.Generic.List<System.Int32>";
+            const auto* method = reborn ? metadata_.Member(runtime, map.get(), "GetObjectsIdByTypeFromRebornPos",
+                listType, {"Lens.Gameplay.Modules.Azur.EWorldObjectType"}) :
+                metadata_.Member(runtime, map.get(), "GetObjectsIdByType", listType,
+                    {"System.Int32", "Lens.Gameplay.Modules.Azur.EWorldObjectType"});
+            Root ids(runtime, metadata_.Invoke(runtime, method, map.get(), args + (reborn ? 1 : 0)));
             if (!ids.get()) { ++category_; index_ = 0; --work; continue; }
             const auto count = metadata_.Value<std::int32_t>(runtime, ids.get(), "get_Count", "System.Int32");
             Require(count >= 0 && count <= 100000, "Map ID collection size is invalid");
@@ -122,22 +189,22 @@ public:
                 const auto id = metadata_.Value<std::int32_t>(runtime, ids.get(), "get_Item", "System.Int32",
                     {"System.Int32"}, itemArgs);
                 if (id <= 0 || !seen_.insert(id).second) continue;
-                const auto mark = ReadMapMark(runtime, map.get(), city, id, group);
-                if (mark) pending_.push_back(*mark);
+                auto mark = ReadMapMark(runtime, map.get(), manager.get(), city, id, group, std::string_view(name) == "Playable");
+                if (mark) pending_.push_back(std::move(*mark));
             }
         }
         if (category_ == std::size(kinds)) {
             Require(metadata_.Value<std::int32_t>(runtime, world.get(), "get_CurWorldId", "System.Int32") == city,
                 "World changed during map scanning");
-            marks_ = std::move(pending_);
+            candidates_.clear();
+            marks_.swap(pending_);
             pending_.clear(); seen_.clear(); category_ = 0; index_ = 0;
             nextScan_ = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         }
     }
 
     // Returned pointers remain valid until the next ScanMap or ResetMap call.
-    const std::vector<ProjectedMark>& ProjectMap(const Runtime& runtime, const double origin[3], float maximumDistance,
-                                                  bool chests, bool items, bool monsters, bool teleport) {
+    const std::vector<ProjectedMark>& ProjectMap(const Runtime& runtime, const double origin[3], float maximumDistance) {
         projected_.clear();
         if (marks_.empty()) return projected_;
         Root camera(runtime, metadata_.Invoke(runtime, metadata_.Resolve(runtime,
@@ -158,8 +225,6 @@ public:
         for (std::size_t index{}; index < marks_.size(); ++index) {
             const auto& mark = marks_[index];
             if (mark.group != 6 && (!mark.active || mark.complete)) continue;
-            if ((mark.group <= 2 && !chests) || ((mark.group == 3 || mark.group == 4 || mark.group == 7) && !items) ||
-                (mark.group == 5 && !monsters) || (mark.group == 6 && !teleport)) continue;
             const auto distanceSquared = squared(mark);
             if (!std::isfinite(distanceSquared) || (maximumDistance > 0 && distanceSquared > maximumSquared)) continue;
             candidates_.push_back({&mark, distanceSquared, index});
@@ -204,7 +269,8 @@ public:
     }
     void ResetMap() {
         marks_.clear(); pending_.clear(); seen_.clear(); category_ = 0; index_ = 0;
-        world_ = 0; mapIdentity_ = 0; nextScan_ = {};
+        world_ = 0; mapIdentity_ = 0; nextScan_ = {}; nextReview_ = {};
+        review_ = 0; candidates_.clear(); projected_.clear();
     }
 
 private:
@@ -231,13 +297,53 @@ private:
         }
         return std::isfinite(value);
     }
-    std::optional<MapMark> ReadMapMark(const Runtime& runtime, Object* map, std::int32_t city,
-                                     std::int32_t id, int group) {
-        MapMark mark; mark.id = id; mark.group = group;
-        void* idArgs[]{&id};
+    bool PlayableDone(const Runtime& runtime, Object* manager, std::uint32_t id) {
+        void* args[]{&id};
+        return manager && id && metadata_.Value<bool>(runtime, manager, "CheckMapPlayableIdFinish",
+            "System.Boolean", {"System.UInt32"}, args);
+    }
+    bool RefreshMark(const Runtime& runtime, Object* map, Object* manager, MapMark& mark) {
+        if (mark.group == 6) return true;
+        void* idArgs[]{&mark.id};
+        const auto kind = MapKind(mark.group);
+        if (kind == DetailKind::Egg) {
+            // The ID came from a typed egg list. A placement alone does not
+            // prove the existence of a still-available egg.
+            Root data(runtime, metadata_.Invoke(runtime, metadata_.Member(runtime, map, "GetServerData",
+                "Azur.Gameplay.World.Service.Map.ObjectServerData", {"System.Int32"}), map, idArgs));
+            EggRecord record;
+            if (data.get()) {
+                record.id = metadata_.Field<std::int32_t>(runtime, data.get(), "objectId", "System.Int32");
+                record.world = metadata_.Field<std::int32_t>(runtime, data.get(), "mapId", "System.Int32");
+                record.active = metadata_.Field<bool>(runtime, data.get(), "active", "System.Boolean");
+                record.complete = metadata_.Field<bool>(runtime, data.get(), "complete", "System.Boolean");
+                if (metadata_.Field<bool>(runtime, data.get(), "hasBornPositionSet", "System.Boolean"))
+                    record.born = metadata_.Field<Vec3>(runtime, data.get(), "bornPosition", "UnityEngine.Vector3");
+            }
+            return ApplyEggRecord(mark, world_, record);
+        }
         mark.active = metadata_.Value<bool>(runtime, map, "IsObjectActive", "System.Boolean", {"System.Int32"}, idArgs);
-        mark.complete = group != 6 && metadata_.Value<bool>(runtime, map, "IsObjectComplete", "System.Boolean",
+        if (!mark.active) return false;
+        mark.complete = metadata_.Value<bool>(runtime, map, "IsObjectComplete", "System.Boolean",
             {"System.Int32"}, idArgs);
+        if (!mark.complete && manager && (kind == DetailKind::Puzzle || kind == DetailKind::Oculus || kind == DetailKind::Chest))
+            mark.complete = metadata_.Value<bool>(runtime, manager, "CheckMapObjectComplete",
+                "System.Boolean", {"System.Int32"}, idArgs);
+        if (!mark.complete && kind == DetailKind::Puzzle) {
+            // A puzzle model can remain active after solving it. Do not infer
+            // unfinished from an unknown state or an active prop.
+            constexpr auto state = "Azur.Gameplay.World.Service.Map.EObjectCompleteState";
+            mark.active = metadata_.Value<std::int32_t>(runtime, map, "GetObjectCompleteState", state,
+                {"System.Int32"}, idArgs) == metadata_.StaticField<std::int32_t>(runtime, state, "UnComplete", state);
+            if (mark.playable) mark.complete = PlayableDone(runtime, manager, mark.playable);
+        }
+        return mark.active && !mark.complete;
+    }
+    std::optional<MapMark> ReadMapMark(const Runtime& runtime, Object* map, Object* manager, std::int32_t city,
+                                     std::int32_t id, int group, bool playable) {
+        MapMark mark; mark.id = id; mark.group = group;
+        if (!RefreshMark(runtime, map, manager, mark)) return {};
+        void* idArgs[]{&id};
         void* rowArgs[]{&id, &city};
         Root row(runtime, metadata_.Invoke(runtime, metadata_.Resolve(runtime,
             metadata_.Find(runtime, "Azur.Gameplay.Table.TDWorldmapTable"), "GetData", "Azur.Gameplay.Table.TDWorldmap",
@@ -245,17 +351,27 @@ private:
         std::int32_t spawner{};
         if (row.get() && metadata_.Value<std::int32_t>(runtime, row.get(), "get_id", "System.Int32") == id &&
             metadata_.Value<std::int32_t>(runtime, row.get(), "get_cityId", "System.Int32") == city) {
-            mark.position = metadata_.Value<Vec3>(runtime, row.get(), "get_Position", "UnityEngine.Vector3");
+            if (playable) {
+                const auto expand = metadata_.Value<std::int32_t>(runtime, row.get(), "get_expandId", "System.Int32");
+                if (expand > 0) mark.playable = static_cast<std::uint32_t>(expand);
+                if (PlayableDone(runtime, manager, mark.playable)) return {};
+            }
+            if (!HasMapPosition(mark.position))
+                mark.position = metadata_.Value<Vec3>(runtime, row.get(), "get_Position", "UnityEngine.Vector3");
             spawner = metadata_.Value<std::int32_t>(runtime, row.get(), "get_spawnerId", "System.Int32");
         } else {
             Root dynamic(runtime, metadata_.Invoke(runtime, metadata_.Member(runtime, map, "GetDynamicData",
                 "Azur.Gameplay.Table.WorldMapObjCfgData", {"System.Int32"}), map, idArgs));
-            if (!dynamic.get() || metadata_.Field<std::int32_t>(runtime, dynamic.get(), "worldMapId", "System.Int32") != id ||
-                metadata_.Field<std::int32_t>(runtime, dynamic.get(), "mapId", "System.Int32") != city) return {};
-            mark.position = metadata_.Field<Vec3>(runtime, dynamic.get(), "pos", "UnityEngine.Vector3");
-            spawner = metadata_.Field<std::int32_t>(runtime, dynamic.get(), "spawnerId", "System.Int32");
+            if (dynamic.get()) {
+                const auto world = metadata_.Field<std::int32_t>(runtime, dynamic.get(), "mapId", "System.Int32");
+                if (metadata_.Field<std::int32_t>(runtime, dynamic.get(), "worldMapId", "System.Int32") != id ||
+                    (world != city && (group != 4 || world != 0))) return {};
+                if (!HasMapPosition(mark.position))
+                    mark.position = metadata_.Field<Vec3>(runtime, dynamic.get(), "pos", "UnityEngine.Vector3");
+                spawner = metadata_.Field<std::int32_t>(runtime, dynamic.get(), "spawnerId", "System.Int32");
+            }
         }
-        if (!std::isfinite(mark.position.x) || !std::isfinite(mark.position.y) || !std::isfinite(mark.position.z)) return {};
+        if (!HasMapPosition(mark.position)) return {};
         if (spawner > 0) {
             bool printError{};
             void* spawnerArgs[]{&spawner, &printError};
@@ -279,8 +395,9 @@ private:
     std::set<std::int32_t> seen_;
     std::int32_t world_{}, index_{};
     std::uintptr_t mapIdentity_{}; // Compared for scene identity; never dereferenced
-    std::size_t category_{};
-    std::chrono::steady_clock::time_point nextScan_;
+    std::size_t category_{}, review_{};
+    MapFilter filter_;
+    std::chrono::steady_clock::time_point nextScan_, nextReview_;
     std::vector<MapCandidate> candidates_;
     std::vector<ProjectedMark> projected_;
 };

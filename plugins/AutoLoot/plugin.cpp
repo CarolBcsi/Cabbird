@@ -82,7 +82,7 @@ constexpr auto kDefaultAction = "Azur.Gameplay.World.WorldInteract.DefaultWorldI
 bool EndsWith(std::string_view text, std::string_view suffix) {
     return text.size() >= suffix.size() && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
-bool Accept(const Settings& s, std::string_view action) {
+bool Accept(const Settings& s, std::string_view action, bool manual = false) {
     // Loose item entities are filtered by ItemPickup; interactive collections have their own switch.
     if (action == kCollectionAction) return s.categories[1] != 0;
     // A gathering node answers a hit rather than a button, but it is collected all the same.
@@ -90,7 +90,7 @@ bool Accept(const Settings& s, std::string_view action) {
     if (action == kAstraxiomAction) return s.categories[2] != 0;
     // The default class carries the world chests as well as the plain interactions, so both the
     // chest switch and the "all default interactions" switch reach it.
-    if (action == kDefaultAction) return s.categories[0] != 0 || s.categories[3] != 0;
+    if (action == kDefaultAction) return !manual && (s.categories[0] != 0 || s.categories[3] != 0);
     // A chest that answers by opening a reward page asks the player to choose, so it is left to the
     // player: clicking it only makes its window appear again and again.
     for (const char* ui : {"RandomChestAction", "DungeonChestAction", "WorldBossChestAction",
@@ -127,6 +127,10 @@ public:
         guid_ = m.Resolve(r, entity, "GetWorldGuid", "System.Int32", {}, false);
         service_ = m.Resolve(r, scene, "get_service", "Azur.Gameplay.World.Service.SceneService", {}, true);
         if (!byType_ || !host_ || !entity_ || !guid_ || !service_) return false;
+        constexpr auto worldType = "Lens.Gameplay.Modules.Azur.EWorldObjectType";
+        itemType_ = m.StaticField<std::int32_t>(r, worldType, "Item", worldType);
+        transfer_ = m.StaticField<std::int32_t>(r, kInteractType, "TransferToDungeon", kInteractType);
+        plain_ = m.StaticField<std::int32_t>(r, kInteractType, "Default", kInteractType);
         for (const char* name : {"Chest", "ChestWooden", "ChestSilver", "ChestIron", "ChestGold",
                                  "PuzzleChestItem", "ChestEnemies"}) {
             auto* field = api.il2cpp_class_get_field_from_name(kinds, name);
@@ -141,6 +145,7 @@ public:
     bool Ready() const { return ready_; }
     void Refresh(Metadata& m, const Runtime& r) {
         ids_.clear();
+        itemIds_.clear();
         auto* sceneService = m.Invoke(r, service_, nullptr, nullptr);
         if (sceneService == nullptr) return;
         auto* map = m.Field<CabbirdIl2CppObjectV1*>(r, sceneService, "map",
@@ -150,22 +155,24 @@ public:
                                                      "Azur.Gameplay.World.Service.Map.LocalMap");
         if (local == nullptr) return;
         const auto& api = r.Functions();
-        for (const auto type : types_) {
+        const auto readIds = [&](std::int32_t type, auto& destination) {
             auto argument = type;
             void* args[]{&argument};
             auto* list = m.Invoke(r, byType_, local, args);
-            if (list == nullptr) continue;
+            if (list == nullptr) return;
             const auto size = m.Field<std::int32_t>(r, list, "_size", "System.Int32");
             auto* items = m.Field<CabbirdIl2CppObjectV1*>(r, list, "_items", "System.Int32[]");
-            if (items == nullptr) continue;
+            if (items == nullptr) return;
             const auto* base =
                 reinterpret_cast<const std::uint8_t*>(items) + api.il2cpp_array_object_header_size();
             for (std::int32_t index{}; index < size && index < 4096; ++index) {
                 std::int32_t id{};
                 std::memcpy(&id, base + static_cast<std::size_t>(index) * sizeof(std::int32_t), sizeof(id));
-                if (id > 0) ids_.insert(id);
+                if (id > 0) destination.insert(id);
             }
-        }
+        };
+        for (const auto type : types_) readIds(type, ids_);
+        readIds(itemType_, itemIds_);
         if (placesLocal_ == reinterpret_cast<std::uintptr_t>(local)) return;
         // The place of an object does not change while the scene stays, so one walk per scene is
         // enough. Both calls are taken by name only: the return type of `get_MapMgr` does not match
@@ -206,6 +213,12 @@ public:
         return m.Value<std::int32_t>(r, entity, "GetWorldGuid", "System.Int32");
     }
     bool Contains(std::int32_t id) const { return id > 0 && ids_.count(id) != 0; }
+    bool Manual(Metadata& m, const Runtime& r, CabbirdIl2CppObjectV1* interaction) const {
+        if (!ready_) return true;
+        // Transfers also occur on hosts without an entity. Never infer them from a nearby chest.
+        const auto kind = m.Value<std::int32_t>(r, interaction, "GetInteractType", kInteractType);
+        return kind == transfer_ || (kind != plain_ && itemIds_.contains(IdOf(m, r, interaction)));
+    }
     // Some interactions carry a unit id instead of a map object id. The unit registry can answer for
     // them: a unit is a chest when its object type is one of the chest kinds.
     bool MatchesUnit(Metadata& m, const Runtime& r, std::int32_t id) const {
@@ -291,6 +304,7 @@ public:
     }
 private:
     static constexpr auto kIntList = "System.Collections.Generic.List<System.Int32>";
+    static constexpr auto kInteractType = "Azur.Gameplay.World.WorldInteract.InteractType";
     static std::string ObjectName(const Runtime& r, CabbirdIl2CppObjectV1* object) {
         const auto& api = r.Functions();
         const auto* getName = api.il2cpp_class_get_method_from_name(
@@ -343,7 +357,8 @@ private:
     const CabbirdMethodInfoV1* guid_{};
     const CabbirdMethodInfoV1* service_{};
     std::vector<std::int32_t> types_;
-    std::unordered_set<std::int32_t> ids_;
+    std::int32_t itemType_{}, transfer_{}, plain_{};
+    std::unordered_set<std::int32_t> ids_, itemIds_;
     std::vector<std::array<double, 3>> places_;
     std::unordered_map<std::int32_t, std::pair<bool, std::uint64_t>> cache_;
     std::uintptr_t placesLocal_{};
@@ -467,7 +482,9 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
         }
 
         c.interactions.Run(c.methods, runtime, player, std::clamp(options->distance, 1.f, kMaximumDistance),
-            [&](std::string_view action) { return Accept(*options, action); }, true, nullptr,
+            [&](CabbirdIl2CppObjectV1* object, std::string_view action) {
+                return Accept(*options, action, action == kDefaultAction && c.chests.Manual(c.methods, runtime, object));
+            }, true, nullptr,
             options->categories[3] != 0 ? 2 : 1,
             [&](CabbirdIl2CppObjectV1* object, std::string_view) {
                 return c.chests.MatchesAny(c.methods, runtime, object);
@@ -620,7 +637,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* d) {
     if (!d || d->struct_size < sizeof(*d)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        cabbird::sdk::StringView(kId), cabbird::sdk::StringView("Auto Loot"), cabbird::sdk::StringView("Cabbird"),
-        cabbird::sdk::StringView("1.0.0"), Load, Start, Stop, Unload, Update, Draw};
+        cabbird::sdk::StringView(kId), cabbird::sdk::StringView("Auto Loot"), cabbird::sdk::StringView("Cabbird / CarolBicsi"),
+        cabbird::sdk::StringView("1.0.1"), Load, Start, Stop, Unload, Update, Draw};
     return cabbird::sdk::Ok();
 }

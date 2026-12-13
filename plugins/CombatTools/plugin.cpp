@@ -96,6 +96,7 @@ struct Context {
     Clock::time_point nextApply{}, nextAura{}, nextRing{};
     native_aura::Aura nativeAura;
     Ring ring;
+    std::atomic_bool ringUnavailable{};
     std::string auraProfileError;
     bool auraActive{};
     std::map<std::string, std::string, std::less<>> errors;
@@ -113,12 +114,16 @@ void SaveSettingsLocked(Context& c) {
     if (!c.config.Queue(Json(c.settings))) c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_ERROR,
         StringView(c.text.Text("log.save", "Combat Tools settings could not be saved")));
 }
+bool UnavailableRingSetting(const Context& c, int Settings::* member) {
+    return (member == &Settings::ringKill || member == &Settings::ringGuard) && c.ringUnavailable.load();
+}
 CabbirdStatusV1 BindHotkeys(Context& c, const CabbirdHostApiV1* host) {
     const auto toggle = [&c](const char* id, const char* key, const char* english, int Settings::* member) {
         return FeatureHotkeys::Entry{id,key,english,
-            [&c,member]{ std::scoped_lock guard(c.lock); return c.settings.*member != 0; },
+            [&c,member]{ std::scoped_lock guard(c.lock); return !UnavailableRingSetting(c, member) && c.settings.*member != 0; },
             [&c,member](bool value,bool transient){
                 std::scoped_lock guard(c.lock);
+                if (UnavailableRingSetting(c, member)) return;
                 c.effective.*member = value ? 1 : 0;
                 if (!transient && c.settings.*member != (value ? 1 : 0)) {
                     c.settings.*member = value ? 1 : 0;
@@ -168,9 +173,17 @@ void Report(Context& c, std::string_view key, std::string_view error) noexcept {
         }
     } catch (...) {}
 }
-template<class F> bool Run(Context& c, const char* key, F&& fn) {
+constexpr std::string_view kRingOperation = "kibo ring";
+// Match only the exact missing-type diagnostic reported in #160. Other failures can be transient.
+constexpr std::string_view kMissingRingType = "Managed type unavailable: Lens.Gameplay.Modules.BigWorld.KiboDuelAPI";
+template<class F> bool Run(Context& c, std::string_view key, F&& fn) {
+    if (key == kRingOperation && c.ringUnavailable.load()) return false;
     try { fn(); Report(c, key, {}); return true; }
-    catch (const std::exception& e) { Report(c, key, e.what()); return false; }
+    catch (const std::exception& e) {
+        if (key == kRingOperation && e.what() == kMissingRingType) c.ringUnavailable.store(true);
+        Report(c, key, e.what());
+        return false;
+    }
     catch (...) { Report(c, key, "Unexpected game operation failure"); return false; }
 }
 Object* Property(Runtime& r, Object* data, const char* name, const char* type) {
@@ -410,7 +423,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
         }
         if ((settings.ringKill || settings.ringGuard) && now >= c.nextRing) {
             c.nextRing = now + std::chrono::milliseconds(static_cast<int>(settings.ringInterval * 1000));
-            Run(c, "kibo ring", [&]{
+            Run(c, kRingOperation, [&]{
                 // A package profile error stops the knockdown only; guarding needs no aura data.
                 c.ring.Pass(*api, settings.ringKill != 0 && c.auraProfileError.empty(), settings.ringGuard != 0, settings.ringHits, c.nativeAura);
                 Require(!settings.ringKill || c.auraProfileError.empty(), c.auraProfileError);
@@ -495,11 +508,16 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             checkbox("settings.colorful", "Include variants", settings.auraColorful);
             checkbox("settings.keep_hp", "Keep 1 HP", settings.auraKeepHp);
             c.ui->separator(c.ui->user);
-            checkbox("settings.ring_kill", "Kibo ring (NPC): knock out the opponents", settings.ringKill);
-            checkbox("settings.ring_guard", "Kibo ring (NPC): our fighters take no damage", settings.ringGuard);
-            c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.ring_interval", "Ring interval (s)")), &settings.ringInterval, 0.2f, 2);
-            c.ui->input_uint32(c.ui->user, StringView(c.text.Text("settings.ring_hits", "Ring hits per opponent")), &settings.ringHits, 1, 4);
-            settings.ringHits = std::clamp(settings.ringHits, 1U, 64U);
+            if (c.ringUnavailable.load()) {
+                c.ui->text(c.ui->user, StringView(c.text.Text("error.ring_unavailable",
+                    "Kibo ring disabled this session (missing dependency)")));
+            } else {
+                checkbox("settings.ring_kill", "Kibo ring (NPC): knock out the opponents", settings.ringKill);
+                checkbox("settings.ring_guard", "Kibo ring (NPC): our fighters take no damage", settings.ringGuard);
+                c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.ring_interval", "Ring interval (s)")), &settings.ringInterval, 0.2f, 2);
+                c.ui->input_uint32(c.ui->user, StringView(c.text.Text("settings.ring_hits", "Ring hits per opponent")), &settings.ringHits, 1, 4);
+                settings.ringHits = std::clamp(settings.ringHits, 1U, 64U);
+            }
             EditSettings(c,before,settings);
         });
     } catch (...) {}
@@ -587,6 +605,6 @@ void CABBIRD_CALL Unload(void* raw) noexcept { try { delete static_cast<Context*
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* d) {
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR, StringView("cabbird.combat-tools"),
-        StringView("Combat Tools"), StringView("Cabbird / Sakuya"), StringView("1.1.0"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("Combat Tools"), StringView("Cabbird / Sakuya, CarolBicsi"), StringView("1.1.1"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

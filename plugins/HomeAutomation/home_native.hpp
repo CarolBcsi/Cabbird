@@ -2,7 +2,7 @@
 
 // Native home requests and snapshots from CarolBcsi/Kibo world.cpp
 // BindHomeMetadata, Farm, Ranch, Collect and Snapshot, AGPL-3.0-only
-#include "cabbird/plugin_support/native_runtime.hpp"
+#include "home_runtime.hpp"
 #include "reward_mute.hpp"
 
 #include <algorithm>
@@ -35,7 +35,6 @@ struct Reading {
 };
 
 constexpr auto World = "Lens.Gameplay.Modules.Azur.AzurWorld";
-constexpr auto HomeStore = "Lens.Gameplay.UI.Home.HomeStore";
 constexpr auto Build = "Lens.Gameplay.UI.Home.HomeBuildData";
 constexpr auto Crop = "Lens.Gameplay.UI.Home.HomeBuildCropData";
 constexpr auto Ranch = "Lens.Gameplay.UI.Home.HomeRanchData";

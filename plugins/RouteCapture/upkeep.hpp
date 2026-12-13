@@ -12,6 +12,7 @@
 #include "cabbird/plugin_support/xlua_values.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "settings.hpp"
+#include "scan_metrics.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -56,7 +57,11 @@ public:
     }
     [[nodiscard]] bool Muting(Clock::time_point now) const noexcept { return inbox_.Active() || now < mute_until_; }
     [[nodiscard]] std::uint64_t Released() const noexcept { return released_; }
+    [[nodiscard]] Json Totals() const {
+        return {{"released", Released()}, {"craftRequested", cards_.requested}, {"bagIncrease", cards_.observed}};
+    }
     void ClearWork() { entries_.clear(); passed_ = missed_ = work_released_ = 0; }
+    void ClearTotals() { ClearWork(); released_ = 0; cards_ = {}; }
     // The judged captures, newest first.
     [[nodiscard]] Json Work() const {
         auto list = Json::array();
@@ -64,7 +69,7 @@ public:
             list.push_back({{"name", entry.name}, {"job", entry.job}, {"score", entry.score}, {"state", entry.state}, {"reason", entry.reason}});
         return {{"passed", passed_}, {"missed", missed_}, {"released", work_released_}, {"list", std::move(list)}};
     }
-    void Stop(Runtime& r) noexcept { inbox_.Reset(r); flight_.clear(); pending_ = false; }
+    void Stop(Runtime& r) noexcept { inbox_.Reset(r); flight_.clear(); pending_ = false; cards_.CancelObservation(); }
 
     // `caught`: captures confirmed in this run. `problem`: a note that goes to the error log too.
     void Release(Runtime& r, Clock::time_point now, std::uint64_t caught, const Rules& rules,
@@ -170,6 +175,7 @@ public:
 
     // Quick production of `card` up to `goal` in the bag (`have` now).
     void Craft(Runtime& r, std::uint32_t card, int have, int goal, Clock::time_point now, const Note& note, const Note& problem, bool preview = false) {
+        cards_.Observe(card, have, now);
         if (now < next_craft_ || !card || card > INT32_MAX || goal <= 0) return;
         next_craft_ = now + kCraftGap;
         if (have >= goal) { warned_ = false; return; }
@@ -209,6 +215,7 @@ public:
             return;
         }
         v.CallMethod(store, "req_CSProtoSimpleProductStart", {v.Box(product_->id), v.Box(static_cast<std::int32_t>(amount)), nullptr, nullptr});
+        cards_.Record(card, have, amount, next_craft_);
         note(F("craft.started", "{0} cards left, below {1}; making {2}",
                {std::to_string(have), std::to_string(goal), std::to_string(amount)}));
     }
@@ -259,13 +266,19 @@ private:
     }
     // nullopt: release; empty: aptitude not read yet; otherwise the reason to keep.
     std::optional<std::string> KeepReason(Runtime& r, Object* store, Object* pet, const std::function<bool(int)>& rare) const {
-        if (r.Read<bool>(pet, "canNotRelease", "System.Boolean") || r.Read<bool>(pet, "isLock", "System.Boolean") ||
-            r.Read<std::uint64_t>(pet, "heroId", "System.UInt64") != 0 ||
-            r.Read<std::uint32_t>(pet, "roulettePos", "System.UInt32") != 0 ||
-            r.Read<std::uint32_t>(pet, "showBuildGuid", "System.UInt32") != 0 ||
-            r.Read<std::uint32_t>(pet, "workBuild", "System.UInt32") != 0 ||
+        if (r.Read<bool>(pet, "canNotRelease", "System.Boolean"))
+            return T("release.reason.protected", "marked as non-releasable by the game");
+        if (r.Read<bool>(pet, "isLock", "System.Boolean"))
+            return T("release.reason.locked", "locked");
+        if (r.Read<std::uint64_t>(pet, "heroId", "System.UInt64") != 0)
+            return T("release.reason.hero", "bound to a character");
+        if (r.Read<std::uint32_t>(pet, "roulettePos", "System.UInt32") != 0)
+            return T("release.reason.roulette", "on the mount wheel");
+        if (r.Read<std::uint32_t>(pet, "showBuildGuid", "System.UInt32") != 0)
+            return T("release.reason.show", "on a display stand");
+        if (r.Read<std::uint32_t>(pet, "workBuild", "System.UInt32") != 0 ||
             r.Read<std::int32_t>(pet, "workStatus", "Protocal.Cs.PetStationedWorkStatusType") != 0)
-            return T("release.reason.protected", "protected by the game");
+            return T("release.reason.work", "at work");
         auto guid = Guid(r, pet);
         const auto flag = [&](const char* method) { return r.Value<bool>(Call(r, store, method, "System.Boolean", {"System.UInt64"}, {&guid})); };
         if (r.Read<std::int32_t>(pet, "special", "Protocal.Cs.PetSpecialType") > 0 || r.Read<std::uint32_t>(pet, "color", "System.UInt32") > 0 ||
@@ -323,6 +336,7 @@ private:
     std::vector<std::uint64_t> preview_;
     std::size_t group_{kGroup};
     std::uint64_t released_{}, counted_{}, caught_{};  // counted_: captures before the base or the last resync
+    CraftTotals cards_;
     bool pending_{}, warned_{};
     Clock::time_point sent_{}, next_release_{}, mute_until_{}, next_craft_{}, caught_at_{};
     std::uint32_t product_card_{};

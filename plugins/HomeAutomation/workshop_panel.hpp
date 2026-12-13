@@ -356,7 +356,7 @@ private:
     }
     void Refresh(Runtime& r, int detail, const Settings& settings) {
         local_.stakes = hatchery_.Stakes(r);
-        local_.kinds = hatchery_.Kinds(r);
+        local_.kinds = hatchery_.Kinds(r, hatching_);
         local_.recipes = CookRecipes(r, layout_, cookSites_);
         local_.pots = cook_.Sites(r, CookBuildings(r, layout_));
         local_.goods = Goods(r, layout_, goodsSites_);
@@ -407,7 +407,7 @@ private:
     }
 
     void TickHatch(Runtime& r) {
-        const auto [sent, collected, skipped, missingCard, cardError] =
+        const auto [sent, collected, cancelled, skipped, missingCard, cardError] =
             hatchery_.Tick(r, hatchRun_.eggKinds, settingsSeen_.hatchCollect != 0, settingsSeen_.confirmWait);
         if (!cardError.empty() && !hatchCardWarned_) {
             hatchCardWarned_ = true;
@@ -417,11 +417,15 @@ private:
         local_.collected += static_cast<std::uint64_t>(collected);
         if (sent > 0) Note(F("workshop.log.hatch_sent", "Queued {0} eggs", {std::to_string(sent)}));
         if (collected > 0) Note(F("workshop.log.hatch_collected", "Collected {0} hatches", {std::to_string(collected)}));
+        if (cancelled > 0)
+            Note(F("workshop.log.hatch_cancelled", "{0} eggs removed from the queue will be skipped this run",
+                   {std::to_string(cancelled)}));
         // Eggs without cards are skipped and the run goes on collecting; they go out once cards are added.
         // Counted only with the home loaded, and logged once each time skipping starts, not every check.
         if (!local_.stakes.empty()) {
             if (skipped > 0 && local_.cardSkipped == 0) {
-                Note(F("workshop.hatch.card_skipped", "{0} eggs skipped for lack of catch cards", {std::to_string(skipped)}));
+                Note(F("workshop.hatch.card_skipped", "{0} eggs skipped for lack of catch cards. Change the default capture card",
+                       {std::to_string(skipped)}));
                 Log("skipping " + std::to_string(skipped) + " eggs: no catch card " + std::to_string(missingCard) + " left",
                     CABBIRD_CORE_LOG_LEVEL_V1_INFO);
             }
@@ -594,7 +598,8 @@ private:
         auto& p = *static_cast<Panel*>(raw);
         try {
             if (!api || api->struct_size < sizeof(*api) || api->api_version != 2) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
-            Runtime runtime(*api, &p.metadata_);
+            const auto view = home::LookupApi(*api, p.metadata_);
+            Runtime runtime(view, &p.metadata_);
             const auto now = Clock::now();
             // Ahead of the layout check: unticking resume is saved even while the layout data is broken.
             if (!p.resumed_.empty() && !p.resumeEnabled_.load()) {
@@ -709,7 +714,8 @@ private:
             Text(F("workshop.hatch.running", "Running, {0} eggs queued", {std::to_string(shown_.hatched)}));
             if (shown_.cardSkipped > 0) {
                 SameLine();
-                Text(F("workshop.hatch.card_skipped", "{0} eggs skipped for lack of catch cards", {std::to_string(shown_.cardSkipped)}));
+                Text(F("workshop.hatch.card_skipped", "{0} eggs skipped for lack of catch cards. Change the default capture card",
+                       {std::to_string(shown_.cardSkipped)}));
             }
         }
         if (shown_.stakes.empty()) Text(T("workshop.hatch.no_stake", "No hatch stake in the home"));

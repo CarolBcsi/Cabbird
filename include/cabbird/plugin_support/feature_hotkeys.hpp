@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cabbird/plugin_support/spatial.hpp"
+#include <chrono>
 #include <functional>
 #include <limits>
 #include <utility>
@@ -77,14 +78,21 @@ public:
                 for (std::size_t i{}; i < rows_.size(); ++i) rows_[i].binding = bindings[i];
             }
         } catch (...) { Log("Invalid saved feature hotkeys; using defaults"); }
+        frame_.resize(rows_.size());
         for (std::size_t i{}; i < rows_.size(); ++i) { rows_[i].owner = this; rows_[i].index = i; }
         bound_ = true;
         return sdk::Ok();
     }
 
-    std::optional<Binding> GetBinding(std::string_view id) const {
+    // Migration reads the saved chord even on conflict. UI hints need to know
+    // whether this generation actually owns it.
+    std::optional<Binding> GetBinding(std::string_view id, bool* active = nullptr) const {
         std::scoped_lock lock(mutex_);
-        for (const auto& row : rows_) if (row.entry.id == id) return row.binding;
+        if (active) *active = false;
+        for (const auto& row : rows_) if (row.entry.id == id) {
+            if (active) *active = !stopped_ && row.Active();
+            return row.binding;
+        }
         return {};
     }
     bool SetBinding(std::string_view id, Binding value) {
@@ -92,7 +100,7 @@ public:
         if (!bound_ || stopped_) return false;
         for (auto& row : rows_) if (row.entry.id == id) {
             if (!Valid(value, bool(row.entry.get))) return false;
-            if (row.binding != value) { row.binding = value; dirty_ = true; PersistLocked(); }
+            if (row.binding != value) { row.binding = value; bindings_dirty_ = dirty_ = true; PersistLocked(); }
             return true;
         }
         return false;
@@ -105,20 +113,19 @@ public:
     // only intents. Snapshots release and reassert temporary Game holds.
     bool Update() noexcept {
         try {
-            std::vector<Binding> bindings;
-            std::vector<CabbirdGenerationHandleV1> handles;
             std::vector<Pending> pending;
             bool recording{};
             std::optional<std::uint64_t> suppressed;
             { std::scoped_lock lock(mutex_);
               if (!bound_ || stopped_) return true;
-              RefreshBindingsLocked(); bindings = Bindings();
-              for (const auto& row : rows_) handles.push_back(row.registered && !row.registration_failed && row.registered_binding == row.binding
-                  ? row.hotkey : CabbirdGenerationHandleV1{});
+              RefreshBindingsLocked();
+              for (const auto& row : rows_) {
+                    frame_[row.index] = row.Active() ? FrameBinding{row.binding, row.hotkey} : FrameBinding{};
+              }
               pending = std::exchange(pending_, {}); recording = recording_ != kNone; suppressed = suppress_sequence_; }
             bool need_snapshot = recording || suppressed.has_value();
             for (std::size_t i{}; !need_snapshot && i < rows_.size(); ++i) {
-                const auto& binding = bindings[i];
+                const auto& binding = frame_[i].binding;
                 if (rows_[i].held || (binding.virtual_key != 0 &&
                                       (binding.mode == Mode::Hold || binding.modifiers != 0))) {
                     need_snapshot = true;
@@ -133,8 +140,8 @@ public:
                 fresh = sampled_ && sample.sequence != last_sequence_;
                 std::array<bool, 256> needed{};
                 if (fresh && !recording) {
-                    for (std::size_t i{}; i < bindings.size(); ++i) if (handles[i].id && bindings[i].virtual_key) {
-                        needed[bindings[i].virtual_key] = true;
+                    for (const auto& [binding, handle] : frame_) if (handle.id && binding.virtual_key) {
+                        needed[binding.virtual_key] = true;
                         for (const auto key : {0x10u, 0x11u, 0x12u, 0x5bu, 0x5cu}) needed[key] = true;
                     }
                     for (std::uint32_t key = 1; key <= 254; ++key) if (needed[key]) pressed[key] = Pressed(key);
@@ -159,7 +166,7 @@ public:
             bool success = true;
             for (std::size_t i{}; i < rows_.size(); ++i) {
                 auto& row = rows_[i];
-                const auto binding = bindings[i];
+                const auto [binding, handle] = frame_[i];
                 const auto capture_mask = binding.virtual_key >= 4 && binding.virtual_key <= 6
                     ? CABBIRD_INPUT_CAPTURE_V1_MOUSE : (CABBIRD_INPUT_CAPTURE_V1_KEYBOARD | CABBIRD_INPUT_CAPTURE_V1_TEXT);
                 const bool captured = blocked || (need_snapshot && (sample.capture_flags & capture_mask));
@@ -169,7 +176,7 @@ public:
                 // Ordinary presses have exactly one source: the registered
                 // callback. Poll only a modifier pressed after the main key;
                 // that chord transition has no registered main-key callback.
-                const bool edge = need_snapshot && fresh && !rebound && !captured && handles[i].id && !row.down && down &&
+                const bool edge = need_snapshot && fresh && !rebound && !captured && handle.id && !row.down && down &&
                     !pressed[binding.virtual_key] && ModifierPressed(pressed, binding.modifiers);
                 row.applied_binding = binding; row.initialized = true; row.down = down;
                 try {
@@ -184,8 +191,8 @@ public:
                         else if (binding.mode == Mode::Hold) { if (down) { row.held = true; row.entry.set(true, true); } }
                         else row.entry.set(!row.entry.get(), false);
                     };
-                    for (const auto& event : pending) if (event.index == i && event.handle.id == handles[i].id &&
-                        event.handle.generation == handles[i].generation) {
+                    for (const auto& event : pending) if (event.index == i && event.handle.id == handle.id &&
+                        event.handle.generation == handle.generation) {
                         if (suppressed && *suppressed == event.sequence) continue;
                         invoke(event.sequence, true);
                     }
@@ -306,8 +313,9 @@ public:
                 if (checkbox(ui->user, StringView(text_->Label("hotkeys.hold", "Hold", "hotkey-mode-" + row.entry.id)), &hold))
                     binding.mode = hold ? Mode::Hold : Mode::Press;
             }
-            if (row.binding != binding) { row.binding = binding; dirty_ = true; }
-            if (row.registration_failed) ui->text(ui->user, StringView(text_->Text("hotkeys.unavailable", "Choose another hotkey binding")));
+            if (row.binding != binding) { row.binding = binding; bindings_dirty_ = dirty_ = true; }
+            if (row.registration_error && row.binding == row.registered_binding)
+                ui->text(ui->user, StringView(text_->Text("hotkeys.unavailable", "Choose another hotkey binding")));
         }
         DrawCaptureLocked(ui);
         PersistLocked();
@@ -322,10 +330,15 @@ private:
         std::size_t index{};
         CabbirdGenerationHandleV1 hotkey{};
         Binding registered_binding;
-        bool registered{}, registration_failed{};
+        bool registered{};
+        std::uint32_t registration_error{};
         std::optional<std::uint64_t> last_press;
+        bool Active() const {
+            return registered && !registration_error && hotkey.id && registered_binding == binding;
+        }
     };
     struct Pending { std::size_t index; CabbirdGenerationHandleV1 handle; std::uint64_t sequence; };
+    struct FrameBinding { Binding binding; CabbirdGenerationHandleV1 handle; };
     static constexpr std::size_t kNone = std::numeric_limits<std::size_t>::max();
     static bool ValidId(std::string_view value) {
         return !value.empty() && value.size() <= 96 && std::all_of(value.begin(), value.end(), [](char c) {
@@ -371,15 +384,40 @@ private:
         row.hotkey = {}; return true;
     }
     void RefreshBindingsLocked() {
+        using Clock = std::chrono::steady_clock;
+        if (!bindings_dirty_ && (!retry_conflicts_ || Clock::now() < *retry_conflicts_)) return;
+        bindings_dirty_ = false;
+        retry_conflicts_.reset();
+        // Release all changed owners first. Swapping keys must not depend on row order.
         for (auto& row : rows_) {
-            if (row.registered && row.registered_binding == row.binding) continue;
-            if (!ReleaseBindingLocked(row)) { row.registration_failed = true; continue; }
-            row.registered = true; row.registered_binding = row.binding; row.registration_failed = false;
+            if (!row.registered || row.registered_binding == row.binding) continue;
+            if (!ReleaseBindingLocked(row)) {
+                row.registration_error = CABBIRD_STATUS_V1_FAILED;
+                bindings_dirty_ = true;
+                continue;
+            }
+            row.registered = false;
+            row.registration_error = 0;
+        }
+        for (auto& row : rows_) {
+            if (row.registered && row.registration_error != CABBIRD_STATUS_V1_CONFLICT) continue;
+            const bool first = !row.registered;
+            row.registered = true;
+            row.registered_binding = row.binding;
+            row.registration_error = 0;
             if (!row.binding.virtual_key) continue;
             const auto id = std::string("feature-hotkeys.") + row.entry.id;
             CabbirdHotkeySpecV1 spec{sizeof(spec), row.binding.modifiers, row.binding.virtual_key, 0, StringView(id)};
             const auto status = input_->register_hotkey(input_->user, &spec, OnPressed, &row, &row.hotkey);
-            if (!Succeeded(status)) { row.registration_failed = true; row.hotkey = {}; Log("Feature hotkey registration is unavailable or conflicts with another binding"); }
+            if (!Succeeded(status)) {
+                row.registration_error = status.code;
+                row.hotkey = {};
+                // Another plugin or a named point can release this key without
+                // changing our settings. Only conflicts are eligible for retry.
+                if (status.code == CABBIRD_STATUS_V1_CONFLICT)
+                    retry_conflicts_ = Clock::now() + std::chrono::seconds(1);
+                if (first) Log("Feature hotkey registration is unavailable or conflicts with another binding");
+            }
         }
     }
     static void Restore(Row& row) { row.entry.set(row.entry.get(), true); row.held = false; }
@@ -430,7 +468,9 @@ private:
             auto& value = rows_[recording_].binding;
             const auto vk = key == 8 || key == 0x2e ? 0u : key;
             const Binding captured{vk, vk ? sample.modifiers : 0u, value.mode};
-            if (Valid(captured, bool(rows_[recording_].entry.get))) { value = captured; dirty_ = true; CancelCaptureLocked(); }
+            if (Valid(captured, bool(rows_[recording_].entry.get))) {
+                value = captured; bindings_dirty_ = dirty_ = true; CancelCaptureLocked();
+            }
             return;
         }
         recording_sequence_ = sample.sequence;
@@ -467,10 +507,14 @@ private:
     ConfigStore config_;
     mutable std::mutex mutex_;
     std::vector<Row> rows_;
+    // Game owns the frame snapshot. Bind fixes the row count for this generation.
+    std::vector<FrameBinding> frame_;
     std::vector<Pending> pending_;
     std::size_t recording_{kNone};
     std::uint64_t last_sequence_{}, recording_sequence_{};
     std::optional<std::uint64_t> suppress_sequence_;
+    bool bindings_dirty_{true};
+    std::optional<std::chrono::steady_clock::time_point> retry_conflicts_;
     bool sampled_{}, bound_{}, stopped_{}, dirty_{}, popup_open_{}, popup_close_{}, recording_capture_seen_{};
 };
 } // namespace cabbird::plugins

@@ -47,8 +47,8 @@ inline bool IsChestTargetId(std::int32_t id, const std::set<std::int32_t>& chest
 
 inline bool IsChestInteractionTarget(std::int32_t id, const std::set<std::int32_t>& chestIds,
                                      std::string_view action, bool knownChestPlace,
-                                     bool namedChest) noexcept {
-    if (!IsChestInteractionAction(action)) return false;
+                                     bool namedChest, bool manual = false) noexcept {
+    if (manual || !IsChestInteractionAction(action)) return false;
     return IsChestTargetId(id, chestIds) || knownChestPlace || namedChest ||
         IsSpecificChestInteractionAction(action);
 }

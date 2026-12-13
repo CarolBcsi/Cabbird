@@ -194,7 +194,6 @@ Verdict JudgeOne(const Config& config, const Tables& tables, const Pet& pet,
 
     // The first level: the pet is in use, or the player has put something
     // into it.
-    if (ExemptHouse(pet.boxName, config)) reasons.push_back({"release.reason.exempt_box", {}});
     if (pet.ranchBlockId > 0) reasons.push_back({"release.reason.ranch", {}});
     if (pet.inHomeHub || pet.workBuildId > 0) reasons.push_back({"release.reason.home", {}});
     if (pet.showBuildGuid > 0) reasons.push_back({"release.reason.show", {}});
@@ -311,6 +310,7 @@ Verdict JudgeOne(const Config& config, const Tables& tables, const Pet& pet,
 
 std::vector<Reason> CustomProtection(const Config& config, const Tables& tables, const Pet& pet) {
     std::vector<Reason> reasons;
+    if (ExemptHouse(pet.boxName, config)) reasons.push_back({"release.reason.exempt_box", {}});
     if (std::ranges::find(config.whitelistSpeciesIds, pet.petId) != config.whitelistSpeciesIds.end()) reasons.push_back({"release.reason.whitelist", {}});
     if (config.protectAptitudeThreshold) {
         if (pet.comprehensionLevels.size() != 6) {
@@ -342,6 +342,12 @@ std::vector<Reason> CustomProtection(const Config& config, const Tables& tables,
     return reasons;
 }
 
+static bool BetterKeeper(const Pet& left, const Pet& right) {
+    if (left.petTalentId != right.petTalentId) return left.petTalentId > right.petTalentId;
+    if (left.grade != right.grade) return left.grade > right.grade;
+    return left.lv > right.lv;
+}
+
 std::vector<Verdict> JudgeAll(const Config& config, const Tables& tables,
                               const std::vector<Pet>& pets) {
     const auto topLabor = LaborThresholds(pets, config.laborTopN);
@@ -362,20 +368,49 @@ std::vector<Verdict> JudgeAll(const Config& config, const Tables& tables,
                 if (verdicts[index].tier == Tier::HardProtect ||
                     verdicts[index].tier == Tier::ValueProtect) { kept = true; break; }
             if (kept) continue;
-            const auto better = [](const Pet& left, const Pet& right) {
-                if (left.petTalentId != right.petTalentId)
-                    return left.petTalentId > right.petTalentId;
-                if (left.grade != right.grade) return left.grade > right.grade;
-                return left.lv > right.lv;
-            };
             std::size_t best = group.second.front();
             for (const auto index : group.second)
-                if (better(pets[index], pets[best])) best = index;
+                if (BetterKeeper(pets[index], pets[best])) best = index;
             verdicts[best].tier = Tier::HardProtect;
             verdicts[best].reasons.push_back({"release.reason.last_of_species", {}});
         }
     }
     return verdicts;
+}
+
+SelectionPlan ReviewSelection(const std::vector<Pet>& scanned, const std::vector<Verdict>& verdicts,
+    const std::vector<std::pair<std::uint64_t, int>>& warehouse,
+    const std::vector<std::uint64_t>& selected, bool keepOne) {
+    if (selected.empty() || scanned.size() != verdicts.size()) return {};
+    std::unordered_set<std::uint64_t> leaving(selected.begin(), selected.end());
+    if (leaving.size() != selected.size() || leaving.contains(0)) return {};
+    std::unordered_map<std::uint64_t, std::size_t> indices;
+    for (std::size_t i{}; i < scanned.size(); ++i) {
+        if (!leaving.contains(scanned[i].guid)) continue;
+        if (verdicts[i].tier == Tier::HardProtect || !indices.emplace(scanned[i].guid, i).second) return {};
+    }
+    if (indices.size() != selected.size()) return {};
+    std::unordered_set<int> survivors;
+    std::unordered_set<std::uint64_t> present;
+    for (const auto& [guid, species] : warehouse) {
+        if (!guid || species <= 0 || !present.insert(guid).second) return {};
+        const auto found = indices.find(guid);
+        if (found == indices.end()) survivors.insert(species);
+        else if (scanned[found->second].petId != species) return {};
+    }
+    std::unordered_map<int, std::size_t> keep;
+    for (const auto guid : selected) {
+        if (!present.contains(guid)) return {};
+        const auto i = indices.at(guid);
+        if (!keepOne || survivors.contains(scanned[i].petId)) continue;
+        const auto [best, first] = keep.try_emplace(scanned[i].petId, i);
+        if (!first && BetterKeeper(scanned[i], scanned[best->second])) best->second = i;
+    }
+    for (const auto& [species, index] : keep) leaving.erase(scanned[index].guid);
+    SelectionPlan plan{true, {}, keep.size()};
+    for (const auto guid : selected)
+        if (leaving.contains(guid)) plan.allowed.push_back(guid);
+    return plan;
 }
 
 }  // namespace homeinventory::release

@@ -4,7 +4,7 @@
   "name": "Buff Tools",
   "author": "CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Select native Buffs by name, keep them across hero switches, and save favorites.",
   "entry": "plugin.dll",
   "api": {

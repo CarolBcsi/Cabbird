@@ -325,7 +325,7 @@ private:
         if (resume_.Queue(Json(state))) resumeSaved_ = std::move(state);
         else Log("mill run could not be queued for saving");
     }
-    void Tick(Runtime& r) {
+    void Tick(Runtime& r, bool refreshed) {
         const auto result = native_.Tick(r, layout_, Jobs(), run_.reserve, run_.autoCollect != 0, run_.confirmWait);
         local_.collects += static_cast<std::uint64_t>(std::max(0, result.collected));
         if (const int crop = result.confirmedCrop; crop > 0) {
@@ -339,8 +339,12 @@ private:
         }
         if (const int crop = result.refusedCrop; crop > 0)
             Note(F("mill.log.refused", "The mill did not take the order for {0}, skipped this run", {CropLabel(crop)}));
-        ReadRecipes(r);
-        ReadMills(r);
+        // A start, resume or display refresh may already have read the same
+        // panel in this callback. Never reuse it after sending or collecting.
+        const bool changed = result.outcome == Outcome::Sent || result.collected > 0;
+        if (!refreshed || changed) ReadRecipes(r);
+        // The idle decision below needs the latest queue, even on a refresh.
+        if (!refreshed || changed || result.outcome == Outcome::Idle) ReadMills(r);
         if (result.outcome == Outcome::NoMill) {
             // A mill this run already worked with is gone only while the home loads again (a new login).
             if (seenMill_ && resumeEnabled_.load()) {
@@ -398,7 +402,8 @@ private:
         auto& p = *static_cast<Panel*>(raw);
         try {
             if (!api || api->struct_size < sizeof(*api) || api->api_version != 2) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
-            Runtime runtime(*api, &p.metadata_);
+            const auto view = home::LookupApi(*api, p.metadata_);
+            Runtime runtime(view, &p.metadata_);
             const auto now = Clock::now();
             // Ahead of the commands: a refresh that fails while the game logs in must not keep a run the player let go.
             if (p.resumeRun_ && !p.resumeEnabled_.load()) p.resumeRun_.reset();
@@ -406,8 +411,12 @@ private:
                 native::Require(p.layoutError_.empty(), p.layoutError_);
                 // One by one: a failed refresh must not drop a stop queued behind it.
                 std::exception_ptr failed;
+                bool refreshed = false;
                 for (const auto& command : p.work_)
-                    try { p.Execute(runtime, command); } catch (...) { if (!failed) failed = std::current_exception(); }
+                    try {
+                        p.Execute(runtime, command);
+                        if (command.kind == Kind::Refresh || command.kind == Kind::Start) refreshed = true;
+                    } catch (...) { if (!failed) failed = std::current_exception(); }
                 if (failed) std::rethrow_exception(failed);
                 if (p.resumeRun_ && !p.running_ && now >= p.resumeNext_) {
                     // Throws until the game can be read after the login; tried again a little later.
@@ -415,10 +424,11 @@ private:
                     p.Begin(runtime, *p.resumeRun_, true);
                     p.resumeRun_.reset();
                     p.ReadMills(runtime);
+                    refreshed = true;
                 }
                 if (p.running_ && now >= p.nextTick_) {
                     p.nextTick_ = now + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(p.run_.interval));
-                    p.Tick(runtime);
+                    p.Tick(runtime, refreshed);
                 }
                 p.local_.error.clear();
             } catch (const std::exception& error) {

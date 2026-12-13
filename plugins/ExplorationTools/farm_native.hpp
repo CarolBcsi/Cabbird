@@ -6,6 +6,7 @@
 #include "cabbird/plugin_support/xlua_values.hpp"
 #include "cabbird/sdk/profile.hpp"
 #include "chest_action.hpp"
+#include "exploration_access.hpp"
 #include <algorithm>
 #include <cmath>
 #include <exception>
@@ -282,6 +283,7 @@ private:
         for(const char* name:{"dungeonChest","suYaDungeonChest","worldBossChest"})
             if(r.TryField(interact,name,interact,true))nativeChestTypes_.insert(r.Enum(interact,name));
         if(r.TryField(interact,"PickupAstraxiom",interact,true))astraType_=r.Enum(interact,"PickupAstraxiom");
+        if(r.TryField(interact,"TransferToDungeon",interact,true))transferType_=r.Enum(interact,"TransferToDungeon");
         enumsReady_=true;
     }
     void Build(Runtime& r,Object* map,std::int32_t city,double now) {
@@ -295,12 +297,19 @@ private:
             auto* ids=r.Invoke(r.Method(kMap,"GetObjectsIdByType","System.Collections.Generic.List<System.Int32>",{"System.Int32",kObjectType}),map,{&city,&type});
             for(const auto id:r.Ints(ids)){
                 if(id<=0)continue;
-                auto current=id;
-                auto* row=r.Invoke(r.Method("Azur.Gameplay.Table.TDWorldmapTable","GetData","Azur.Gameplay.Table.TDWorldmap",{"System.Int32","System.Int32"},true),nullptr,{&current,&city});
-                if(!row||Property<std::int32_t>(r,row,"id","System.Int32")!=id||Property<std::int32_t>(r,row,"cityId","System.Int32")!=city)continue;
-                Node node{id,Position(r,Get(r,row,"Position","UnityEngine.Vector3")),0,1,needActive};
+                const auto entry = geometry_.Lookup(city, id, [&]() -> std::optional<exploration::MapGeometry::Entry> {
+                    auto current = id;
+                    auto* row = r.Invoke(r.Method("Azur.Gameplay.Table.TDWorldmapTable","GetData","Azur.Gameplay.Table.TDWorldmap",{"System.Int32","System.Int32"},true),nullptr,{&current,&city});
+                    if (!row || Property<std::int32_t>(r,row,"id","System.Int32") != id ||
+                        Property<std::int32_t>(r,row,"cityId","System.Int32") != city) return {};
+                    return exploration::MapGeometry::Entry{Position(r,Get(r,row,"Position","UnityEngine.Vector3")),
+                        Property<std::int32_t>(r,row,"spawnerId","System.Int32"),
+                        std::string_view(name) == "Item" && !exploration::IsLooseMapItem(r,row)};
+                });
+                if (!entry || entry->manual) continue;
+                Node node{id,entry->position,0,1,needActive};
                 if(resource){
-                    const auto meta=Metadata(r,Property<std::int32_t>(r,row,"spawnerId","System.Int32"));
+                    const auto meta=Metadata(r,entry->spawner);
                     if(!meta){notes_[id]="unsupported resource (no breakable template or tool type out of range)";continue;}node.tool=meta->tool;node.steps=meta->steps;
                 }
                 if(&output==&chests&&!chestSeen.insert(id).second)continue;
@@ -738,10 +747,12 @@ private:
             if(sid<=0)continue;
             const auto id=NativeObjectId(r,host);
             if(chest){
+                // A transfer can have no world ID. A nearby chest or its model must not claim the entrance.
+                const bool manual=(transferType_&&action==*transferType_)||geometry_.IsManual(city_,id);
                 const bool knownId=IsChestTargetId(id,chestIds);
                 const bool knownPlace=!knownId&&NearKnownChestPlace(point);
                 const bool namedChest=!knownId&&!knownPlace&&IsGenericChestInteractionAction(actionName)&&NamedAsChest(r,host);
-                if(!IsChestInteractionTarget(id,chestIds,actionName,knownPlace,namedChest)){
+                if(!IsChestInteractionTarget(id,chestIds,actionName,knownPlace,namedChest,manual)){
                     nativeTried_[sid]=now+0.75;
                     continue;
                 }
@@ -819,8 +830,9 @@ private:
     std::vector<int> rewardMultipliers_;
     std::map<std::string,std::int32_t,std::less<>> objectTypes_;
     std::set<std::int32_t> chestTypes_,excluded_,ownedErrors_,nativeChestTypes_;
-    std::optional<std::int32_t> astraType_;
+    std::optional<std::int32_t> astraType_,transferType_;
     std::map<std::int32_t,std::optional<BreakMeta>> metadata_;
+    exploration::MapGeometry geometry_;
     std::map<std::int32_t,double> tried_,nativeTried_;
     std::map<std::int32_t,std::string> notes_;
     std::map<std::int32_t,Pending> pending_;

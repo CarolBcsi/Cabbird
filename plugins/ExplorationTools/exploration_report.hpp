@@ -77,20 +77,7 @@ public:
         Json result{{"region", std::move(region)}, {"current_overview_scene", current == 201 ? 200 : current},
             {"area_overview", std::move(overview)}, {"areas", config.areas}, {"groups", config.groups}};
         if (selectedScene == current || (current == 201 && selectedScene == 200)) {
-            // The collection UI joins real static, dynamic, remote and loaded
-            // records. Farm's candidate/dwell flag is not a display filter
-            auto merged = targets.RouteRows();
-            std::map<int,std::size_t> indices;
-            for (std::size_t i{};i<merged.size();++i) indices.emplace(merged[i].id,i);
-            for (auto row : targets.FarmRows(a)) {
-                if (row.source == "candidate" || row.world != current) continue;
-                const auto existing = indices.find(row.id);
-                if (existing == indices.end()) { indices.emplace(row.id,merged.size()); merged.push_back(std::move(row)); }
-                else {
-                    if (row.name.empty()) row.name = merged[existing->second].name;
-                    merged[existing->second] = std::move(row);
-                }
-            }
+            const auto merged = targets.ReportRows(a);
             const bool collection = collectionGroup >= 0;
             Json rows = collection || !selectedMetrics ? Json::array() : Details(a, config, missions, current, selectedMetrics);
             const bool ready = targets.Ready();
