@@ -106,7 +106,8 @@ class Panel final {
     static bool FurnaceProduct(const Product& product) {
         const int group = product.item / 1000;
         const bool raw = (product.type >= 301 && product.type <= 303) || (group >= 301 && group <= 303);
-        const bool particle = product.item >= 700 && product.item <= 708;
+        const bool particle = (product.item >= 700 && product.item <= 708) ||
+                              (product.item >= 160002 && product.item <= 160010);
         return product.region == kElementRegion || raw || particle;
     }
     int Choice(const Settings& settings, int recipe) const {

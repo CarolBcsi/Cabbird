@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 // Workshop automation through the game's own home requests (each request was tried in game):
 // - Hatching: PetManager.ReqHatchPetEgg(stake, egg) queues an egg on a hatch stake (WmbtHatch). A stake
@@ -10,6 +10,7 @@
 //   ingots and flours on that page are raw materials and are left out. ReqNormalProductStart orders them.
 // Cooking and goods orders go out one at a time and count as taken once a material drops or a queue grows.
 #include "mill_native.hpp"
+#include "cabbird/plugin_support/xlua_values.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -122,6 +123,56 @@ inline std::vector<std::pair<int, int>> Entries(Runtime& r, int product, const c
 inline int RewardItem(Runtime& r, int product) {
     const auto reward = Entries(r, product, "get_rewardId");
     return reward.empty() ? 0 : reward.front().first;
+}
+// Element particles are currencies, so the bag does not hold them. Read the wallet instead; the
+// home resource product ids 160002..160010 map to currency ids 700..708.
+inline int CurrencyNum(Runtime& r, int currency) {
+    // The game's own Lua player store has the wallet the home page shows: L_PlayerStore:getCurrencyNum(id).
+    try {
+        xlua::Values values(r);
+        if (auto* store = values.GetGlobal("L_PlayerStore")) {
+            const auto result = values.CallMethod(store, "getCurrencyNum", {values.Box<std::int32_t>(currency)});
+            if (!result.empty() && result.front()) return static_cast<int>(values.Number(result.front()));
+        }
+    } catch (...) {}
+    const auto read = [&](Object* object, const char* type, bool resources) -> int {
+        if (object == nullptr) return -1;
+        for (const auto* name : {"getCurrencyNum", "GetCurrencyNum"}) {
+            if (auto* method = r.TryMethod(type, name, "System.Int32", {"System.Int32"}))
+                return r.Value<std::int32_t>(r.Invoke(method, object, {&currency}));
+            if (auto* method = r.TryMethod(type, name, "System.Int64", {"System.Int32"}))
+                return static_cast<int>(r.Value<std::int64_t>(r.Invoke(method, object, {&currency})));
+        }
+        if (resources) {
+            for (const auto* name : {"GetResourceNum", "getResourceNum", "GetResourceCount", "getResourceCount"}) {
+                if (auto* method = r.TryMethod(type, name, "System.Int32", {"System.Int32"}))
+                    return r.Value<std::int32_t>(r.Invoke(method, object, {&currency}));
+            }
+        }
+        return -1;
+    };
+    try {
+        auto* players = r.Invoke(r.Method("Lens.Gameplay.Modules.Azur.AzurWorld", "get_playerMgr",
+            "Azur.Gameplay.PlayerModule.PlayerManager", {}, true));
+        if (const int count = read(players, "Azur.Gameplay.PlayerModule.PlayerManager", false); count >= 0) return count;
+        auto* data = Call(r, players, "get_myPlayerData", "Azur.Gameplay.PlayerModule.MyPlayerData");
+        if (const int count = read(data, "Azur.Gameplay.PlayerModule.MyPlayerData", false); count >= 0) return count;
+    } catch (...) {}
+    try {
+        auto* store = r.Invoke(r.Method("Lens.Gameplay.UI.Home.HomeStore", "GetStore",
+            "Lens.Gameplay.UI.Home.HomeStore", {}, true));
+        if (const int count = read(store, "Lens.Gameplay.UI.Home.HomeStore", true); count >= 0) return count;
+    } catch (...) {}
+    return -1;
+}
+// Item counts for the production page: bag first, then the currency wallet for element particles.
+inline int Count(Runtime& r, int item) {
+    auto* bag = Bag(r);
+    const int held = Have(r, bag, item);
+    if (held > 0 || !((item >= 700 && item <= 708) || (item >= 160002 && item <= 160010))) return held;
+    const int currency = item >= 160002 && item <= 160010 ? item - 159302 : item;
+    const int wallet = CurrencyNum(r, currency);
+    return wallet > 0 ? wallet : held;
 }
 // The name the home build config shows for a placed building; empty when it cannot be read.
 inline std::string BuildName(Runtime& r, Object* build) {
@@ -419,7 +470,6 @@ public:
         OrderResult result;
         if (buildings.empty()) { result.outcome = Outcome::NoSite; return result; }
         auto* module = Products(r, Store(r));
-        auto* bag = Bag(r);
         const auto now = ServerNow(r);
         if (collect) result.collected = Collect(r, module, buildings, now, confirmWait);
         // A confirmed or refused order returns first: the caller takes it off the targets before the next order.
@@ -427,7 +477,7 @@ public:
             int queued = -1;
             for (const auto& building : buildings)
                 if (building.guid == pending_->building) queued = static_cast<int>(QueueItems(r, building.data).size());
-            if (Have(r, bag, pending_->item) < pending_->before || queued > pending_->queued) {
+            if (Count(r, pending_->item) < pending_->before || queued > pending_->queued) {
                 result.confirmedKey = pending_->key;
                 result.confirmedUnits = pending_->units;
                 pending_.reset();
@@ -456,7 +506,7 @@ public:
             if (wanted <= 0 || refused_.contains(order.key) || order.items.empty()) continue;
             int units = wanted;
             for (std::size_t i{}; i < order.items.size(); ++i)
-                units = std::min(units, order.per[i] > 0 ? Have(r, bag, order.items[i]) / order.per[i] : 0);
+                units = std::min(units, order.per[i] > 0 ? Count(r, order.items[i]) / order.per[i] : 0);
             std::int32_t product = order.product;
             const auto limit = r.Value<std::int32_t>(Call(r, module, "GetMaxCanProductNum", "System.Int32", {"System.Int32"}, {&product}));
             units = std::min(units, limit > 0 ? limit : Int(r, Row(r, "TDProducts", product), "get_numberLimit"));
@@ -464,7 +514,7 @@ public:
             for (std::size_t i{}; i < buildings.size(); ++i) {
                 const auto& building = buildings[i];
                 if (queued[i] >= MaxQueue(r, module, building.id) || !allowed(building.id, order.recipe)) continue;
-                const auto before = Have(r, bag, order.items.front());
+                const auto before = Count(r, order.items.front());
                 Send(r, module, cook, building.guid, order, units);
                 pending_ = Pending{order.key, units, order.items.front(), before, building.guid, queued[i], Clock::now()};
                 result.outcome = Outcome::Sent;
@@ -607,7 +657,6 @@ inline std::vector<Product> Catalog(Runtime& r, const Layout& layout, const std:
     std::vector<Product> result;
     sites.clear();
     auto* module = Products(r, Store(r));
-    auto* bag = Bag(r);
     std::set<int> seen;
     for (const auto& building : Buildings(r, groups)) {
         const auto group = ProductionGroup(r, building.id);
@@ -636,12 +685,15 @@ inline std::vector<Product> Catalog(Runtime& r, const Layout& layout, const std:
                 product.region = region->second;
             const auto* name = home_names::Shared().Find(home_names::Item, product.item);
             product.name = name ? *name : Text(r, r.Read<Object*>(config, "ItemName", "System.String"));
-            product.stock = Have(r, bag, product.item);
+            product.stock = Count(r, product.item);
             for (const auto& [item, count] : Entries(r, id, "get_material"))
-                product.materials.push_back({item, count, ItemName(r, item), Have(r, bag, item)});
-            if (const auto optionGroup = optionGroups.find(product.item); optionGroup != optionGroups.end()) {
+                product.materials.push_back({item, count, ItemName(r, item), Count(r, item)});
+            auto optionGroup = optionGroups.find(product.item);
+            if (optionGroup == optionGroups.end() && product.item >= 160002 && product.item <= 160010)
+                optionGroup = optionGroups.find(product.item - 159302);
+            if (optionGroup != optionGroups.end()) {
                 product.options = optionGroup->second;
-                for (auto& option : product.options) option.have = Have(r, bag, option.item);
+                for (auto& option : product.options) option.have = Count(r, option.item);
                 // These recipes read their input from a group; the first option is the default.
                 if (!product.options.empty()) product.materials = {product.options.front()};
             }
