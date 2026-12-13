@@ -560,7 +560,7 @@ private:
             if (local_.producePossible.size() >= kMaximumEntries) break;
             const auto& recipes = FurnaceProduct(product) ? products : productsWithoutFurnace;
             local_.producePossible[product.item] =
-                produce::MaxCraft(recipes, product, stock, static_cast<int>(kMaximumUnits));
+                produce::MaxCraft(recipes, product, stock, static_cast<int>(kMaximumUnits), product.item);
         }
         const auto& targets = producing_ ? produceRun_ : settings;
         if (produceDetail <= 0) return;
@@ -571,7 +571,9 @@ private:
         for (const auto& job : targets.produce)
             if (job.recipe == product->recipe) units = std::max(1, job.units);
         const auto& detailRecipes = FurnaceProduct(*product) ? products : productsWithoutFurnace;
-        produce::Breakdown(detailRecipes, names, product->item, units, 0, stock, local_.produceSteps, 96);
+        auto detailStock = stock;
+        detailStock.erase(product->item);
+        produce::Breakdown(detailRecipes, names, product->item, units, 0, detailStock, local_.produceSteps, 96);
     }
 
     struct Messages {

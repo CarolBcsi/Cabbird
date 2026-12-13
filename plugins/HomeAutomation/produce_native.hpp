@@ -160,12 +160,14 @@ inline void Reachable(const std::map<int, const Product*>& products, int item, s
 
 // Units of a product the current stock can make through every step. Each candidate is checked by
 // a full plan over the product's own items only, so branches sharing a raw material stay exact.
+// excludeItem keeps the target's own bag count out of "possible": that is shown as stock, not craft.
 inline int MaxCraft(const std::map<int, const Product*>& products, const Product& product,
-                    const std::map<int, int>& stock, int cap) {
+                    const std::map<int, int>& stock, int cap, int excludeItem = 0) {
     std::set<int> reachable;
     Reachable(products, product.item, reachable, 0);
     std::map<int, int> local;
     for (const auto item : reachable) {
+        if (item == excludeItem) continue;
         const auto found = stock.find(item);
         if (found != stock.end()) local[item] = found->second;
     }
