@@ -93,12 +93,13 @@ class Panel final {
     static constexpr std::size_t kMaximumEntries = 256;
     // Element stone furnace conversions are not treated as material supply for other products.
     static constexpr int kElementRegion = 2;
-    // The furnace turns element condensate and ores into other ores, so those item ids/types are
-    // raw materials for every other product even when the building was not classified into region 2.
+    // The furnace turns stone, element condensate and ores into other stones/ores, so those item
+    // ids/types are raw materials for every other product even when the building was not
+    // classified into region 2: 尘石 -> 坚岩 and 闪锡矿 -> 镜铁矿 are furnace conversions.
     static bool FurnaceProduct(const Product& product) {
         const int group = product.item / 1000;
-        return product.region == kElementRegion || product.type == 302 || product.type == 303 ||
-               group == 302 || group == 303;
+        const bool raw = (product.type >= 301 && product.type <= 303) || (group >= 301 && group <= 303);
+        return product.region == kElementRegion || raw;
     }
     static constexpr std::int64_t kMaximumId = 99999999, kMaximumUnits = 100000;
     static constexpr int kQualities = 5;
