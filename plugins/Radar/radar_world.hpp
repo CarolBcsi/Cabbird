@@ -82,11 +82,17 @@ public:
     std::string_view lastSlice{"scene"};
     MapCatalog catalog;
 
+    bool HasSoloOwner() const { return scene > 0 && identity_.owner != 0; }
+    WorldIdentity Identity() const { return identity_; }
+
     std::vector<WorldTarget> VisibleTargets() const {
         // Completion can arrive mid-scan, before the next swap or active
         // review. Apply it to the new snapshot without moving the review cursor.
-        auto targets = ready;
+        std::vector<WorldTarget> targets;
+        targets.reserve(ready.size() + localEggs_.marks.size());
+        targets.insert(targets.end(), ready.begin(), ready.end());
         completed_.Prune(targets);
+        targets.insert(targets.end(), localEggs_.marks.begin(), localEggs_.marks.end());
         return targets;
     }
 
@@ -96,6 +102,7 @@ public:
         Runtime r(api, &metadata_);
         auto* world = managed::Static(r, managed::kWorld, "get_Instance", managed::kWorld);
         if (!world || !managed::Get<bool>(r, world, "get_inGame")) {
+            lastSlice = "out-of-game";
             identity_ = {};
             memory_.UpdateWorld(identity_);
             Reset(0);
@@ -105,6 +112,7 @@ public:
         constexpr auto worldType = "Azur.Gameplay.World.Proxy.EWorldType";
         if (!proxy || !managed::Get<bool>(r, proxy, "get_worldStarted") ||
             managed::Get<std::int32_t>(r, proxy, "get_curWorldType", worldType) != r.Enum(worldType, "World")) {
+            lastSlice = "world-not-started";
             Reset(0);
             return;
         }
@@ -112,7 +120,11 @@ public:
         auto* map = service ? r.Ref(service, "map", "Azur.Gameplay.World.Service.Map.MapService") : nullptr;
         const auto current = managed::Get<std::int32_t>(r, world, "get_CurWorldId");
         if (!current || !service || !managed::Get<bool>(r, service, "get_inScene") ||
-            !map || !managed::Get<bool>(r, map, "get_IsScenePrepared")) { Reset(0); return; }
+            !map || !managed::Get<bool>(r, map, "get_IsScenePrepared")) {
+            lastSlice = "scene-not-ready";
+            Reset(0);
+            return;
+        }
 
         constexpr auto sceneMode = "Protocal.Cs.SceneMode";
         const auto mode = managed::Get<std::int32_t>(r, world, "get_OnlineMode", sceneMode);
@@ -131,7 +143,16 @@ public:
             Reset(0);
         }
         if (current != scene) Reset(current);
-        if (now >= nextCheck_ && !ready.empty()) {
+        const bool showEggs = ScanLayer(mask, CategoryId::egg);
+        if (!showEggs && eggsEnabled_) {
+            localEggs_ = {};
+            const auto isEgg = [](const auto& row) { return row.category == CategoryId::egg; };
+            std::erase_if(ready, isEgg);
+            std::erase_if(pending_, isEgg);
+            std::erase_if(seen_, [](const auto& key) { return std::get<0>(key) == CategoryId::egg; });
+        }
+        eggsEnabled_ = showEggs;
+        if (now >= nextCheck_ && (!ready.empty() || !localEggs_.marks.empty())) {
             lastSlice = "active";
             RefreshActive(r, map);
             nextCheck_ = now + std::chrono::milliseconds(55);
@@ -141,6 +162,18 @@ public:
             lastSlice = "catalog";
             catalog.Step(r, Scene{scene, map, nullptr}, mask & ~kWorldLayers, watch, deadline);
             lastSlice = catalog.lastLayer;
+            // The map and the existing catalog get first use of the slice.
+            if (showEggs && now >= localEggs_.next && Clock::now() < deadline) {
+                lastSlice = "visible-eggs";
+                try {
+                    ScanVisibleEggs(r, map, now, deadline);
+                } catch (const std::runtime_error& error) {
+                    // Optional unit enumeration must not reset every map layer.
+                    localEggs_ = {};
+                    localEggs_.next = now + kUnitInterval;
+                    completionStatus += std::string(" loaded_egg_error=") + error.what();
+                }
+            }
             return;
         }
 
@@ -184,7 +217,8 @@ public:
             lastSlice = kind.name;
             if (ids_.empty() && !cursor_) {
                 const auto value = r.Enum(managed::kObjectKind, kind.name);
-                ids_ = managed::CopyIds(r, managed::MapIds(r, currentScene, value, dynamic_));
+                ids_ = group == CategoryId::egg ? managed::EggMapIds(r, currentScene, value, dynamic_)
+                                                : managed::CopyIds(r, managed::MapIds(r, currentScene, value, dynamic_));
                 --budget;
                 if (!ids_.empty() && (!budget || Clock::now() >= deadline)) return;
             }
@@ -210,6 +244,10 @@ public:
         }
         if (phase_ <= kinds.size()) return;
         completed_.Prune(pending_);
+        // Promote a sighting only once its map record is actually published.
+        std::erase_if(localEggs_.marks, [&](const auto& row) {
+            return seen_.contains({CategoryId::egg, static_cast<std::int32_t>(row.id), 0});
+        });
         ready.swap(pending_);
         completionStatus = "Radar: permanent unfinished=" + std::to_string(progress_.shown) +
             " loaded=" + std::to_string(progress_.loaded) + " map_open=" + std::to_string(progress_.mapOpen) +
@@ -234,6 +272,8 @@ public:
         completed_.Clear();
         progress_ = {};
         ready = memory_.Restore(scene);
+        localEggs_ = {};
+        eggsEnabled_ = false;
         pending_.clear();
         seen_.clear();
         ids_.clear();
@@ -322,26 +362,86 @@ private:
         return value && r.TypeName(value) == store ? value : nullptr;
     }
 
+    static Object* LoadedUnits(Runtime& r, Object* manager) {
+        if (!manager) return nullptr;
+        auto* field = r.TryField(r.Api().v1.il2cpp_object_get_class(manager), "m_AllWorldMapUnits",
+            "System.Collections.Generic.Dictionary<System.Int32,Azur.Gameplay.Units.World.WorldUnit>");
+        return field ? r.Read<Object*>(manager, field) : nullptr;
+    }
+
+    // A loaded egg may precede both typed map lists. Only copy integer keys
+    // between slices; always verify the current unit before publishing a mark.
+    void ScanVisibleEggs(Runtime& r, Object* map, Clock::time_point now, Clock::time_point deadline) {
+        using namespace managed;
+        deadline = std::min(deadline, Clock::now() + std::chrono::microseconds(350));
+        Scene current{scene, map, Static(r, kWorld, "get_WorldMapMgr", "Azur.Gameplay.World.WorldMapMgr")};
+        current.units = LoadedUnits(r, current.manager);
+        auto& scan = localEggs_;
+        if (!current.units) {
+            scan = {};
+            scan.next = now + kUnitInterval;
+            return;
+        }
+        if (scan.ids.empty()) scan.ids = CopyIds(r, Ref(r, current.units, "get_Keys", "@ref"));
+        const auto kind = r.Enum(kObjectKind, "KiboEgg");
+        auto previousCost = Clock::time_point::duration::zero();
+        for (int work{}; work < 8 && scan.cursor < scan.ids.size(); ++work) {
+            const auto started = Clock::now();
+            if (started + previousCost >= deadline) break;
+            const auto id = scan.ids[scan.cursor++];
+            if (id <= 0) continue;
+            const auto egg = ReadWorldEgg(r, current, id, kind, false);
+            previousCost = Clock::now() - started;
+            if (!egg || !egg->visible) continue;
+            const auto same = [id](const WorldTarget& row) {
+                return row.category == CategoryId::egg && row.id == static_cast<std::uint64_t>(id);
+            };
+            if (std::any_of(ready.begin(), ready.end(), same) ||
+                std::any_of(scan.marks.begin(), scan.marks.end(), same)) continue;
+            const auto p = egg->position;
+            if (p.x == 0 && p.y == 0 && p.z == 0) continue;
+            scan.marks.push_back({CategoryId::egg, static_cast<std::uint64_t>(id), 0,
+                                  p.x, p.y, p.z, SpawnerName(r, egg->spawner)});
+        }
+        if (scan.cursor == scan.ids.size()) {
+            scan.ids.clear();
+            scan.cursor = 0;
+            scan.next = now + kUnitInterval;
+        }
+    }
+
     // Revisit already visible objects in small batches even during a catalog
     // scan. Do not let an older in-progress snapshot resurrect a collected mark.
     void RefreshActive(Runtime& r, Object* map) {
         using namespace managed;
         const auto until = Clock::now() + std::chrono::microseconds(340);
         Scene current{scene, map, nullptr};
-        const auto count = std::min<std::size_t>(ready.size(), 12);
-        for (std::size_t n = 0; n < count && !ready.empty(); ++n) {
+        const auto localChecks = std::min<std::size_t>(localEggs_.marks.size(), ready.empty() ? 12 : 2);
+        const auto count = std::min<std::size_t>(ready.size() + localChecks, 12);
+        for (std::size_t n = 0; n < count; ++n) {
             if (n && Clock::now() >= until) break;
-            if (review_ >= ready.size()) review_ = 0;
-            const auto& mark = ready[review_];
+            const bool local = n < localChecks;
+            auto& rows = local ? localEggs_.marks : ready;
+            auto& cursor = local ? localEggs_.review : review_;
+            if (cursor >= rows.size()) cursor = 0;
+            auto& mark = rows[cursor];
             const auto kind = mark.category;
             if (!(PermanentGoal(kind) || kind == CategoryId::daily ||
-                  kind == CategoryId::egg)) { ++review_; continue; }
+                  kind == CategoryId::egg)) { ++cursor; continue; }
             auto id = static_cast<std::int32_t>(mark.id);
             bool gone{};
             if (kind == CategoryId::egg) {
                 if (!current.manager)
                     current.manager = Static(r, kWorld, "get_WorldMapMgr", "Azur.Gameplay.World.WorldMapMgr");
-                gone = !ReadVisibleEgg(r, current, id, r.Enum(kObjectKind, "KiboEgg"));
+                if (local && !current.units) current.units = LoadedUnits(r, current.manager);
+                // A typed record may arrive while another layer is still being
+                // scanned. If the model then unloads, keep that confirmed position.
+                const bool listed = !local || seen_.contains({CategoryId::egg, id, 0});
+                const auto egg = ReadWorldEgg(r, current, id, r.Enum(kObjectKind, "KiboEgg"), listed);
+                if (egg && (egg->position.x != 0 || egg->position.y != 0 || egg->position.z != 0)) {
+                    mark.x = egg->position.x; mark.y = egg->position.y; mark.z = egg->position.z;
+                    mark.estimated = !egg->visible;
+                } else gone = true;
             } else {
                 auto* record = Ref(r, map, "GetServerData", kObjectData, {kInt}, {&id});
                 const bool complete = completed_.Contains(kind, id) ||
@@ -351,11 +451,11 @@ private:
                 gone = complete || (record ? !r.Read<bool>(record,"active",kBool) :
                     kind == CategoryId::daily || !Get<bool>(r,map,"IsObjectActive",kBool,{kInt},{&id}));
             }
-            if (!gone) { ++review_; continue; }
+            if (!gone) { ++cursor; continue; }
             std::erase_if(pending_, [&](const auto& row) {
                 return row.category == kind && row.id == mark.id && row.member == mark.member;
             });
-            ready.erase(ready.begin() + review_);
+            rows.erase(rows.begin() + cursor);
         }
     }
 
@@ -363,8 +463,8 @@ private:
                     Object* mapManager, Object* serverMap) {
         using namespace managed;
         if (category == CategoryId::egg) {
-            if (auto egg = ReadVisibleEgg(r, current, id, r.Enum(kObjectKind, "KiboEgg")))
-                Push(category, id, egg->position, SpawnerName(r, egg->spawner), false);
+            if (auto egg = ReadWorldEgg(r, current, id, r.Enum(kObjectKind, "KiboEgg"), true))
+                Push(category, id, egg->position, SpawnerName(r, egg->spawner), !egg->visible);
             return;
         }
         auto* server = Ref(r, current.map, "GetServerData", kObjectData, {kInt}, {&id});
@@ -498,9 +598,16 @@ private:
     struct { unsigned shown{}, unknown{}, account{}, node{}, excluded{}, loaded{}, noData{}, mapOpen{}; } progress_;
     std::set<std::tuple<CategoryId, std::int32_t, std::uint32_t>> seen_;
     std::vector<WorldTarget> pending_;
+    static constexpr auto kUnitInterval = std::chrono::milliseconds(2700);
+    struct {
+        std::vector<std::int32_t> ids;
+        std::vector<WorldTarget> marks;
+        std::size_t cursor{}, review{};
+        Clock::time_point next{};
+    } localEggs_;
     std::vector<std::int32_t> ids_;
     std::size_t phase_{}, cursor_{};
-    bool dynamic_{};
+    bool dynamic_{}, eggsEnabled_{};
     Clock::time_point next_{}, nextCheck_{};
     std::size_t review_{};
 };

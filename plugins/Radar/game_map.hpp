@@ -10,7 +10,10 @@ namespace radar {
 // Pixel coordinates are in Unity's screen space converted to a top-left origin.
 // Only this numeric frame crosses from Game to Render.
 struct GameMap {
-    struct XY { float x, y; };
+    struct XY {
+        float x, y;
+        bool operator==(const XY&) const = default;
+    };
     int scene{}, width{}, height{};
     XY center{}, east{}, north{};
     float radius{};
@@ -18,6 +21,12 @@ struct GameMap {
     XY half{}, shift{};
     double playerX{}, playerZ{};
     std::chrono::steady_clock::time_point sampled{};
+
+    bool SameProjection(const GameMap& other) const {
+        return scene == other.scene && large == other.large && width == other.width && height == other.height &&
+            center == other.center && east == other.east && north == other.north && radius == other.radius &&
+            half == other.half && shift == other.shift && playerX == other.playerX && playerZ == other.playerZ;
+    }
 
     Point Project(double x, double z, float inset) const {
         const double dx = x - playerX, dz = z - playerZ;
