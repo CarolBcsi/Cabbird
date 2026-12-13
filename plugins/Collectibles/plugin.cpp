@@ -32,7 +32,6 @@ using Json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
 constexpr auto kConfig = "settings";
 constexpr std::string_view kPluginVersion = CABBIRD_COLLECTIBLES_VERSION;
-constexpr std::string_view kCompileTimestamp = __DATE__ " " __TIME__;
 constexpr std::int32_t kKiboEggCategoryId = std::numeric_limits<std::int32_t>::max();
 constexpr std::int32_t kBerryCategoryId = kKiboEggCategoryId - 1;
 constexpr std::int32_t kBerryFruitTreeCategoryId = kKiboEggCategoryId - 8;
@@ -278,9 +277,10 @@ constexpr bool EqualsAsciiInsensitive(std::string_view value, std::string_view e
     }
     return true;
 }
+// Match the external catalog name verbatim, independent of the UI locale.
+constexpr std::string_view kShrubCatalogName = "\u704c\u6728";
 constexpr bool IsShrubName(std::string_view name) {
-    // Match the external catalog name verbatim, independent of the UI locale.
-    return name == "\u704c\u6728" || EqualsAsciiInsensitive(name, "shrub") ||
+    return name == kShrubCatalogName || EqualsAsciiInsensitive(name, "shrub") ||
         EqualsAsciiInsensitive(name, "bush");
 }
 bool IsShrubTarget(const Target& target) {
@@ -298,7 +298,7 @@ bool HiddenBySettings(int hideEagleBiteBean, int hideDustStone, int hideShrubs,
     return HiddenBySettings(hideEagleBiteBean, hideDustStone, hideShrubs, target.spawnerId) ||
         (hideShrubs && IsShrubTarget(target));
 }
-static_assert(IsShrubName("\u704c\u6728"));
+static_assert(IsShrubName(kShrubCatalogName));
 static_assert(IsShrubName("Shrub"));
 static_assert(IsShrubName("BUSH"));
 static_assert(!IsShrubName("Shrub Tree"));
@@ -399,7 +399,11 @@ struct Model {
 };
 constexpr std::size_t kRowsPerPage = 20;
 using ResultPage = std::vector<Target>;
-struct Results { std::vector<std::shared_ptr<const ResultPage>> pages; std::size_t total{}; };
+struct Results {
+    std::vector<std::shared_ptr<const ResultPage>> pages;
+    std::size_t total{};
+    std::shared_ptr<const std::array<double, 3>> distanceOrigin;
+};
 struct Context {
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
     Localizer text;
@@ -436,8 +440,6 @@ struct Context {
     bool runDistanceSort{};
     int runDistanceSortAscending{1};
     std::array<char, 128> nameFilterInput{};
-    std::string buildInfo;
-    std::string buildInfoLocale;
     std::array<double, 3> playerPosition{};
     bool playerPositionValid{};
     Clock::time_point playerPositionUpdated{};
@@ -458,6 +460,7 @@ struct Context {
     std::uint32_t queueRevision{}, viewRevision{};
     std::vector<const Target*> resultView;
     std::vector<std::shared_ptr<const ResultPage>> gamePages;
+    std::shared_ptr<const std::array<double, 3>> resultOrigin;
     std::set<std::size_t> dirtyPages;
     bool categoriesDirty{true};
     Clock::time_point resultPublished{};
@@ -784,6 +787,9 @@ void RebuildView(Context& c) {
     c.dirtyPages.clear();
     const auto settings = c.options.load();
     const auto distanceOrigin = c.distanceOrigin.load(std::memory_order_acquire);
+    // Keep the reference point with the rows it filtered or sorted until the next publication.
+    c.resultOrigin = settings && (settings->distanceFilter || settings->sortColumn == kDistanceSortColumn)
+        ? distanceOrigin : nullptr;
     for (std::size_t index = 0; index < c.queue.size(); ++index) {
         const auto& target = c.queue[index];
         if (settings && !TargetEnabled(*settings, target)) continue;
@@ -791,6 +797,8 @@ void RebuildView(Context& c) {
         if (settings && settings->distanceFilter &&
             (!distanceOrigin || !WithinDistance(*distanceOrigin, target, settings->distanceMeters))) continue;
         c.view.push_back(&target);
+        // An interrupted display build can leave an unpublished row without text.
+        if (!target.displayText) continue;
         // The cached flag uses the old HasSpecificName rule, not translated display wording.
         if (settings && settings->onlyUnknownNames && target.displayText->hasSpecificName) continue;
         c.resultView.push_back(&target);
@@ -839,7 +847,7 @@ void Publish(Context& c) {
             rows->push_back(*c.resultView[index]);
         c.gamePages[page] = std::move(rows);
     }
-    c.results.store(std::make_shared<Results>(Results{c.gamePages, c.resultView.size()}));
+    c.results.store(std::make_shared<Results>(Results{c.gamePages, c.resultView.size(), c.resultOrigin}));
     c.game.total = static_cast<std::uint32_t>(c.view.size());
     c.dirtyPages.clear(); c.resultPublished = Clock::now();
 }
@@ -1587,6 +1595,7 @@ std::shared_ptr<const TargetDisplayText> BuildTargetDisplayText(Context& c, cons
 }
 bool NameMatchesFilter(const Target& target, std::string_view filter) {
     if (filter.empty()) return true;
+    if (!target.displayText) return false;
     // Search the exact cached name shown in the table; do not resolve or allocate it again.
     const auto& name = target.displayText->name;
     const auto equalInsensitive = [](unsigned char left, unsigned char right) {
@@ -1690,15 +1699,6 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         const bool busy = model && Executing(model->phase);
         if (const auto settings = c.options.load(); settings && c.settings != *settings)
             c.settings = *settings;
-        const auto locale = c.text.Locale();
-        if (c.buildInfo.empty() || c.buildInfoLocale != locale) {
-            const std::string_view buildArgs[]{kPluginVersion, kCompileTimestamp};
-            c.buildInfo = c.text.Format("plugin.build_info",
-                "Plugin version {0} | compiled {1}", buildArgs);
-            c.buildInfoLocale = locale;
-        }
-        if (c.ui->developer_mode_enabled && c.ui->developer_mode_enabled(c.ui->user))
-            c.ui->text(c.ui->user, StringView(c.buildInfo));
         const auto now = Clock::now();
         if (c.playerPositionUpdated == Clock::time_point{} ||
             now - c.playerPositionUpdated >= std::chrono::seconds(1)) {
@@ -1812,8 +1812,6 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             if (!busy)
                 c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.distance_radius",
                     "Horizontal radius (meters)")), &c.settings.distanceMeters, 10.f, 5000.f);
-            c.ui->text(c.ui->user, StringView(c.text.Text("settings.distance_filter_note",
-                "This narrows results and the route after category filtering; the full map scan is unchanged.")));
         }
         if (c.settings.sortColumn == kDistanceSortColumn)
             c.ui->text(c.ui->user, StringView(c.text.Text("settings.distance_route_order",
@@ -1855,7 +1853,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 "skipped: {0} already complete, {1} never appeared, {2} unsupported, {3} timed out", skipArgs)));
         }
         const auto results = c.results.load();
-        if (results && results->total) {
+        if (results && results->total && !results->pages.empty()) {
             const auto page = std::min<std::size_t>(c.settings.page, results->pages.size() - 1);
             c.settings.page = static_cast<std::uint32_t>(page);
             const std::string pageNumber = std::to_string(page + 1), pageCount = std::to_string(results->pages.size());
@@ -1924,7 +1922,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                     cell(target.collectionId > 0 ? std::to_string(target.collectionId) : std::string{});
                     cell(target.spawnerId > 0 ? std::to_string(target.spawnerId) : std::string{});
                     cell(IdentityText(target)); cell(PositionText(target));
-                    cell(c.playerPositionValid ? DistanceText(c.playerPosition, target) : "--");
+                    cell(results->distanceOrigin ? DistanceText(*results->distanceOrigin, target) :
+                        c.playerPositionValid ? DistanceText(c.playerPosition, target) : "--");
                     cell(CompletionText(c, target.completion)); cell(RouteText(c, target.route));
                     cell(SourceText(c, target));
                     c.ui->table_next_column(c.ui->user);
@@ -2007,6 +2006,21 @@ bool LoadItemNames(Context& c) {
     c.itemNames.SetLocale(c.text.Locale());
     return true;
 }
+void ReadSettings(const CabbirdConfigServiceV1& config, Settings& settings, bool& migrate) {
+    // The existing 4 KiB document limit lets the host read the file in a single call.
+    std::array<std::uint8_t, 4096> bytes;
+    std::size_t size = bytes.size();
+    std::uint32_t version{};
+    const auto status = config.read(config.user, StringView(kConfig), &version, {bytes.data(), bytes.size()}, &size);
+    if (!Succeeded(status) || version != 1 || !size || size > bytes.size()) return;
+    try {
+        const auto stored = Json::parse(bytes.begin(), bytes.begin() + size);
+        auto restored = stored.get<Settings>();
+        if (!Valid(restored)) return;
+        settings = std::move(restored);
+        migrate = stored.contains("landingHeight");
+    } catch (const Json::exception&) {}
+}
 void LogLoadFailure(const CabbirdHostApiV1* host, const char* stage, const char* reason) noexcept {
     try {
         const auto core = Query<CabbirdCoreServiceV1>(host, CABBIRD_CORE_SERVICE_V1_ID);
@@ -2048,18 +2062,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** out) noex
         if (!Succeeded(status)) return status;
         stage = "config-read";
         bool migrateSettings{};
-        std::size_t size{}; std::uint32_t version{};
-        const auto reading = c->config->read(c->config->user, StringView(kConfig), &version, {}, &size);
-        if ((Succeeded(reading) || reading.code == CABBIRD_STATUS_V1_BUFFER_TOO_SMALL) && size && size <= 4096 && version == 1) {
-            std::vector<std::uint8_t> bytes(size);
-            if (Succeeded(c->config->read(c->config->user, StringView(kConfig), &version, {bytes.data(), bytes.size()}, &size)) && version == 1 && size <= bytes.size()) {
-                try {
-                    const auto stored = Json::parse(bytes.begin(), bytes.begin() + size);
-                    const auto settings = stored.get<Settings>();
-                    if (Valid(settings)) { c->settings = settings; migrateSettings = stored.contains("landingHeight"); }
-                } catch (...) {}
-            }
-        }
+        ReadSettings(*c->config, c->settings, migrateSettings);
         std::copy_n(c->settings.nameFilter.begin(),
             std::min(c->settings.nameFilter.size(), c->nameFilterInput.size() - 1),
             c->nameFilterInput.begin());
