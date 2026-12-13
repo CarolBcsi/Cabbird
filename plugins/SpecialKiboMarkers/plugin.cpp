@@ -42,6 +42,7 @@ struct Context {
     const CabbirdWindowServiceV1* windows{};
     CabbirdGenerationHandleV1 cleanup{}, window{};
     std::atomic_bool running{}, refreshRequested{};
+    std::atomic<special_kibo::ScanSnapshot> display{};
     std::uint32_t reported{}; // Game only, including the stop cleanup.
     const Method *getManager{}, *refresh{};
     CabbirdIl2CppClassV1* managerClass{};
@@ -179,8 +180,11 @@ CabbirdStatusV1 CABBIRD_CALL Cleanup(void* user) noexcept {
         c.running.store(false);
         if (!c.owner && (!c.scan || c.scan->Stopped())) return Ok();
         const auto status = c.il2cpp->with_runtime(c.il2cpp->user, GameWork, &c);
-        if (!Succeeded(status)) c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(c.text.Text(
-            "log.restore", "Special Kibo Markers: the original native marker range could not be restored.")));
+        if (!Succeeded(status) && !(c.reported & 4U)) {
+            c.reported |= 4U;
+            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(c.text.Text(
+                "log.restore", "Special Kibo Markers: the original native marker range could not be restored.")));
+        }
         return status;
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
@@ -190,7 +194,11 @@ void CABBIRD_CALL Update(void* user, double) noexcept {
         const auto now = std::chrono::steady_clock::now();
         if (!c.running.load() || now < c.nextUpdate) return;
         c.nextUpdate = now + std::chrono::milliseconds(c.scan && c.scan->InProgress() ? 0 : 100);
-        static_cast<void>(c.il2cpp->with_runtime(c.il2cpp->user, GameWork, &c));
+        const auto status = c.il2cpp->with_runtime(c.il2cpp->user, GameWork, &c);
+        auto snapshot = c.scan->Snapshot();
+        if (!Succeeded(status) && snapshot.phase != special_kibo::ScanPhase::CleanupFailed)
+            snapshot = {special_kibo::ScanPhase::Unavailable};
+        c.display.store(snapshot);
     } catch (...) {}
 }
 CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
@@ -208,7 +216,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             !c->il2cpp || !c->il2cpp->with_runtime ||
             !c->metadata || !c->metadata->resolve_method || !c->metadata->resolve_instance_field ||
             !c->lifecycle || !c->lifecycle->register_stop_cleanup || !c->lifecycle->unregister_stop_cleanup ||
-            !c->ui || !c->ui->button || !c->windows || !c->windows->register_window ||
+            !c->ui || !c->ui->button_enabled || !c->ui->text_wrapped || !c->windows || !c->windows->register_window ||
             !c->windows->release_window || !c->windows->state || !c->windows->begin || !c->windows->end)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         c->scan = std::make_unique<special_kibo::MapScan>(Host(host), c->text);
@@ -225,8 +233,8 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* user) noexcept {
         CabbirdWindowSpecV1 spec{};
         spec.struct_size = sizeof(spec); spec.id = StringView("special-kibo-markers");
         spec.title = StringView(title);
-        spec.initial_width = 280; spec.initial_height = 100;
-        spec.minimum_width = 100; spec.minimum_height = 100;
+        spec.initial_width = 390; spec.initial_height = 130;
+        spec.minimum_width = 220; spec.minimum_height = 100;
         spec.maximum_width = 8192; spec.maximum_height = 8192; spec.default_open = 1;
         const auto status = c.windows->register_window(c.windows->user, &spec, &c.window);
         if (!Succeeded(status)) return status;
@@ -253,16 +261,25 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* user, std::uint32_t) noexcept {
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 void CABBIRD_CALL Unload(void* user) noexcept { try { delete static_cast<Context*>(user); } catch (...) {} }
+void DrawStatus(Context& c) {
+    const auto snapshot = c.display.load();
+    const bool pending = c.refreshRequested.load();
+    if (c.ui->button_enabled(c.ui->user, StringView(c.text.Text("action.refresh", "Force refresh")), 0, 0, !pending))
+        c.refreshRequested.store(true);
+    const bool failed = snapshot.phase == special_kibo::ScanPhase::CleanupFailed ||
+                        snapshot.phase == special_kibo::ScanPhase::Unavailable;
+    const auto message = pending && !failed ? c.text.Text("scan.queued", "Refresh queued") : snapshot.Message(c.text);
+    if (!message.empty()) c.ui->text_wrapped(c.ui->user, StringView(message));
+}
 void CABBIRD_CALL Draw(void* user, const CabbirdUiServiceV1*) noexcept {
     try {
         auto& c = *static_cast<Context*>(user);
         CabbirdWindowStateV1 state{sizeof(state)};
-        if (!c.window.id || !Succeeded(c.windows->state(c.windows->user, c.window, &state)) || !state.open) return;
+        if (!c.running.load() || !c.window.id || !Succeeded(c.windows->state(c.windows->user, c.window, &state)) || !state.open) return;
         std::int32_t visible{};
         if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) return;
         struct End { Context& c; ~End() { static_cast<void>(c.windows->end(c.windows->user, c.window)); } } end{c};
-        if (visible && c.ui->button(c.ui->user, StringView(c.text.Text("action.refresh", "Force refresh")), 0, 0))
-            c.refreshRequested.store(true);
+        if (visible) DrawStatus(c);
     } catch (...) {}
 }
 } // namespace
@@ -272,7 +289,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     descriptor->id = StringView("cabbird.special-kibo-markers");
     descriptor->name = StringView("Special Kibo Markers");
-    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.0.1");
+    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.0.2");
     descriptor->on_load = Load; descriptor->on_start = Start; descriptor->on_stop = Stop;
     descriptor->on_unload = Unload; descriptor->on_update = Update; descriptor->on_draw = Draw;
     return Ok();

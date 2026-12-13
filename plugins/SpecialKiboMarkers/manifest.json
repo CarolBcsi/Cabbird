@@ -4,7 +4,7 @@
   "name": "Special Kibo Markers",
   "author": "Cabbird / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Automatically locates special Kibo across each map and shows native guide icons at any distance.",
   "entry": "plugin.dll",
   "api": {"major": 1, "minMinor": 0, "maxMinor": 0},

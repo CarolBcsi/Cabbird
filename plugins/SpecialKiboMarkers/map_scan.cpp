@@ -45,6 +45,8 @@ struct MapScan::Impl {
     std::vector<Position> points, centers;
     Position origin;
     std::size_t cursor{}, index{};
+    ScanSnapshot outcome{};
+    std::string lastFailure;
     std::array<std::int32_t, 3> encoded{};
     Clock::time_point armedAt{}, reportedAt{};
 
@@ -78,13 +80,20 @@ struct MapScan::Impl {
         } catch (const std::exception& error) { LogFailure(error.what()); }
         catch (...) { LogFailure("CABBIRD_STATUS_V1_FAILED"); }
     }
-    void LogFailure(std::string_view detail) const {
-        if (!core || !core->log) return;
+    void LogFailure(std::string_view detail) {
+        outcome = {ScanPhase::Failed, mapId};
+        if (!core || !core->log || detail == lastFailure) return;
+        lastFailure = detail;
         const std::array args{detail};
         core->log(core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(text.Format(
             "log.scan-failed", "Special Kibo map scan failed: {0}", args)));
     }
-    void LogSummary(bool finished) const {
+    void LogSummary(bool finished) {
+        if (finished) {
+            outcome.phase = ScanPhase::Complete;
+            outcome.completed = index;
+            lastFailure.clear();
+        }
         const auto scene = std::to_string(mapId);
         const auto count = std::to_string(centers.size());
         const std::array<std::string_view, 2> args{scene, count};
@@ -345,6 +354,9 @@ struct MapScan::Impl {
         }
         if (cursor < ids.size()) return;
         centers = detail::SelectCoverageCenters(points, static_cast<float>(radius));
+        // Every processed ID adds either one point or none. Preserve the totals before cleanup.
+        outcome = {centers.empty() ? ScanPhase::NoPoints : ScanPhase::Scanning, mapId,
+                   0, centers.size(), ids.size() - points.size()};
         points.clear();
         detail::OrderCenters(centers, origin);
         LogSummary(false);
@@ -412,6 +424,8 @@ struct MapScan::Impl {
         if (!available) return;
         Bind(r);
         const auto scene = Ready(r);
+        if (mapId && scene.id != mapId && (scanning || outcome.map == mapId))
+            outcome = {ScanPhase::MapChanged};
         if (!scene.id) {
             if (scanning) Finish(r, true);
             lastMap = 0;
@@ -466,8 +480,17 @@ void MapScan::Tick(const Runtime& r) noexcept {
     }
 }
 CabbirdStatusV1 MapScan::Cleanup(const Runtime& r) noexcept {
-    try { impl_->Finish(r, true); impl_->lastMap = 0; return Ok(); }
-    catch (...) { return {CABBIRD_STATUS_V1_FAILED, 0, {}}; }
+    try { impl_->Finish(r, true); impl_->lastMap = 0; impl_->outcome = {}; return Ok(); }
+    catch (...) {
+        impl_->outcome = {ScanPhase::CleanupFailed};
+        return {CABBIRD_STATUS_V1_FAILED, 0, {}};
+    }
+}
+ScanSnapshot MapScan::Snapshot() const noexcept {
+    if (!impl_->scanning || impl_->outcome.phase == ScanPhase::CleanupFailed) return impl_->outcome;
+    if (impl_->suspended) return {ScanPhase::Suspended, impl_->mapId};
+    if (impl_->collecting) return {ScanPhase::Preparing, impl_->mapId};
+    return {ScanPhase::Scanning, impl_->mapId, impl_->index, impl_->centers.size(), impl_->outcome.missing};
 }
 bool MapScan::Stopped() const noexcept { return !impl_->hook.id && !impl_->network && !impl_->worldMap && !impl_->stateService; }
 bool MapScan::InProgress() const noexcept { return impl_->scanning; }
