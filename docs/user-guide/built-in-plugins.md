@@ -1,4 +1,4 @@
-# 内建插件
+﻿# 内建插件
 
 内建功能分别打包为独立插件，版本以各插件的 `manifest.json` 为准，默认全部停用。先在插件管理器中加载插件；窗口内另有“启用”开关的功能，还需打开该开关。
 关闭窗口不会停用插件，停止或卸载请使用插件管理器。
@@ -39,7 +39,7 @@
 | 特殊宿舍服装（SpecialDormOutfit） | `cabbird.special-dorm-outfit` | Lazarites | 小玉与米砂专属宿舍造型、衣物贴合、原生骨骼动态及分部位不透明度 |
 | 奇波家园（Home Inventory） | `carolbicsi.home-inventory` | CarolBicsi | 背包、种子、建筑与奇波资料导出，筛选并确认分批放生 |
 | 奇波放生（Kibo Release） | `cabbird.kibo-release` | Cabbird | 按规则放生仓库奇波，并导出包裹、家园与奇波数据 |
-| 家园自动化（Home Automation） | `cabbird.home-automation` | Cabbird / Sakuya | 浇水、收获、补种、牧场与家园奖励，石磨加工作物，孵蛋、烹饪与制作商品 |
+| 家园自动化（Home Automation） | `cabbird.home-automation` | Cabbird / Sakuya / laoyb | 浇水、收获、补种、牧场与家园奖励，石磨加工作物，孵蛋、烹饪与制作商品 |
 | 自动购买（Auto Shop） | `cabbird.auto-shop` | Cabbird / Compeador | 家园与尤尼 NPC 商店按勾选、库存与保留余额自动购买 |
 | 简化输出循环（Easy Rotation） | `cabbird.easy-rotation` | Cabbird / Compeador | 法兰塔的普通攻击必定接上追击 |
 | 家园奇波排班（Home Kibo Planner） | `cabbird.home-kibo-planner` | 帕鲁 | 扫描家园岗位、推荐并执行派驻、一键撤回在岗奇波 |
