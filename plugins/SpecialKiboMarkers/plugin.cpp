@@ -43,6 +43,7 @@ struct Context {
     CabbirdGenerationHandleV1 cleanup{}, window{};
     std::atomic_bool running{}, refreshRequested{};
     std::atomic<special_kibo::ScanSnapshot> display{};
+    bool hudReady{}; // Game only, for the published display state
     std::uint32_t reported{}; // Game only, including the stop cleanup.
     const Method *getManager{}, *refresh{};
     CabbirdIl2CppClassV1* managerClass{};
@@ -162,6 +163,7 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* user, const CabbirdIl2CppApiV1* api)
         if (!Bind(c, runtime)) { LogBinding(c); return Status(CABBIRD_STATUS_V1_UNAVAILABLE); }
         Object* manager{};
         if (!runtime.Invoke(c.getManager, nullptr, nullptr, &manager)) return Status(CABBIRD_STATUS_V1_FAILED);
+        c.hudReady = manager != nullptr;
         const bool ok = c.running.load() ? Apply(c, runtime, manager) : Restore(c, runtime, manager);
         if (!ok) LogApply(c);
         if (ok && c.running.load() && c.scan) {
@@ -194,11 +196,9 @@ void CABBIRD_CALL Update(void* user, double) noexcept {
         const auto now = std::chrono::steady_clock::now();
         if (!c.running.load() || now < c.nextUpdate) return;
         c.nextUpdate = now + std::chrono::milliseconds(c.scan && c.scan->InProgress() ? 0 : 100);
+        const bool requested = c.refreshRequested.load() || c.display.load().phase == special_kibo::ScanPhase::Unavailable;
         const auto status = c.il2cpp->with_runtime(c.il2cpp->user, GameWork, &c);
-        auto snapshot = c.scan->Snapshot();
-        if (!Succeeded(status) && snapshot.phase != special_kibo::ScanPhase::CleanupFailed)
-            snapshot = {special_kibo::ScanPhase::Unavailable};
-        c.display.store(snapshot);
+        c.display.store(c.scan->Snapshot().ForDisplay(Succeeded(status), c.hudReady, requested));
     } catch (...) {}
 }
 CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
@@ -264,11 +264,13 @@ void CABBIRD_CALL Unload(void* user) noexcept { try { delete static_cast<Context
 void DrawStatus(Context& c) {
     const auto snapshot = c.display.load();
     const bool pending = c.refreshRequested.load();
-    if (c.ui->button_enabled(c.ui->user, StringView(c.text.Text("action.refresh", "Force refresh")), 0, 0, !pending))
+    const bool loading = snapshot.phase == special_kibo::ScanPhase::Loading;
+    if (c.ui->button_enabled(c.ui->user, StringView(c.text.Text("action.refresh", "Force refresh")), 0, 0, !pending && !loading))
         c.refreshRequested.store(true);
-    const bool failed = snapshot.phase == special_kibo::ScanPhase::CleanupFailed ||
+    const bool failed = snapshot.phase == special_kibo::ScanPhase::Failed ||
+                        snapshot.phase == special_kibo::ScanPhase::CleanupFailed ||
                         snapshot.phase == special_kibo::ScanPhase::Unavailable;
-    const auto message = pending && !failed ? c.text.Text("scan.queued", "Refresh queued") : snapshot.Message(c.text);
+    const auto message = pending && !failed && !loading ? c.text.Text("scan.queued", "Refresh queued") : snapshot.Message(c.text);
     if (!message.empty()) c.ui->text_wrapped(c.ui->user, StringView(message));
 }
 void CABBIRD_CALL Draw(void* user, const CabbirdUiServiceV1*) noexcept {
@@ -289,7 +291,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     descriptor->id = StringView("cabbird.special-kibo-markers");
     descriptor->name = StringView("Special Kibo Markers");
-    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.0.2");
+    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.0.3");
     descriptor->on_load = Load; descriptor->on_start = Start; descriptor->on_stop = Stop;
     descriptor->on_unload = Unload; descriptor->on_update = Update; descriptor->on_draw = Draw;
     return Ok();

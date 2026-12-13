@@ -7,7 +7,7 @@
 #include <string>
 
 namespace special_kibo {
-enum class ScanPhase { Idle, Preparing, Scanning, Suspended, Complete, NoPoints, MapChanged,
+enum class ScanPhase { Idle, Loading, Preparing, Scanning, Suspended, Complete, NoPoints, MapChanged,
                        Failed, CleanupFailed, Unavailable };
 
 // Only value data crosses from the Game callback to the window.
@@ -16,9 +16,20 @@ struct ScanSnapshot {
     std::int32_t map{};
     std::size_t completed{}, total{}, missing{};
 
+    // A missing HUD says nothing about the progress of the underlying operation.
+    ScanSnapshot ForDisplay(bool updated, bool hudReady, bool requested) const noexcept {
+        if (phase == ScanPhase::CleanupFailed || phase == ScanPhase::Failed) return *this;
+        const bool active = phase == ScanPhase::Preparing || phase == ScanPhase::Scanning || phase == ScanPhase::Suspended;
+        if (!updated || phase == ScanPhase::Unavailable)
+            return {requested || active ? ScanPhase::Unavailable : ScanPhase::Idle};
+        if (!hudReady) return {ScanPhase::Loading};
+        return *this;
+    }
+
     std::string Message(const cabbird::sdk::Localizer& text) const {
         switch (phase) {
         case ScanPhase::Idle: return {};
+        case ScanPhase::Loading: return text.Text("scan.loading", "Refresh unavailable until the map and markers load");
         case ScanPhase::Preparing: return text.Text("scan.preparing", "Preparing map areas");
         case ScanPhase::Suspended: return text.Text("scan.suspended", "Scan paused while loading");
         case ScanPhase::NoPoints: return text.Text("scan.no-points", "No map coordinates available");

@@ -46,6 +46,7 @@ struct MapScan::Impl {
     Position origin;
     std::size_t cursor{}, index{};
     ScanSnapshot outcome{};
+    bool mapReady{}; // Display only
     std::string lastFailure;
     std::array<std::int32_t, 3> encoded{};
     Clock::time_point armedAt{}, reportedAt{};
@@ -81,7 +82,7 @@ struct MapScan::Impl {
         catch (...) { LogFailure("CABBIRD_STATUS_V1_FAILED"); }
     }
     void LogFailure(std::string_view detail) {
-        outcome = {ScanPhase::Failed, mapId};
+        outcome = {scanning ? ScanPhase::Failed : ScanPhase::Unavailable, mapId};
         if (!core || !core->log || detail == lastFailure) return;
         lastFailure = detail;
         const std::array args{detail};
@@ -424,6 +425,8 @@ struct MapScan::Impl {
         if (!available) return;
         Bind(r);
         const auto scene = Ready(r);
+        mapReady = scene.id && scene.prepared && scene.control;
+        if (outcome.phase == ScanPhase::Unavailable) outcome = {};
         if (mapId && scene.id != mapId && (scanning || outcome.map == mapId))
             outcome = {ScanPhase::MapChanged};
         if (!scene.id) {
@@ -487,7 +490,10 @@ CabbirdStatusV1 MapScan::Cleanup(const Runtime& r) noexcept {
     }
 }
 ScanSnapshot MapScan::Snapshot() const noexcept {
-    if (!impl_->scanning || impl_->outcome.phase == ScanPhase::CleanupFailed) return impl_->outcome;
+    if (impl_->outcome.phase == ScanPhase::CleanupFailed || impl_->outcome.phase == ScanPhase::Failed)
+        return impl_->outcome;
+    if (!impl_->available || impl_->outcome.phase == ScanPhase::Unavailable) return {ScanPhase::Unavailable};
+    if (!impl_->scanning) return impl_->mapReady ? impl_->outcome : ScanSnapshot{ScanPhase::Loading};
     if (impl_->suspended) return {ScanPhase::Suspended, impl_->mapId};
     if (impl_->collecting) return {ScanPhase::Preparing, impl_->mapId};
     return {ScanPhase::Scanning, impl_->mapId, impl_->index, impl_->centers.size(), impl_->outcome.missing};
