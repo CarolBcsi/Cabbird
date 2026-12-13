@@ -10,6 +10,7 @@
 #include "cabbird/platform_ui_model.hpp"
 #include "cabbird/platform_ui_layout.hpp"
 #include "cabbird/platform_ui_input_policy.hpp"
+#include "platform_tick_timing.hpp"
 #include "platform_window_region.hpp"
 #include "standalone_ui_resource_render_backend.hpp"
 #include "cabbird/cabbird_ui_theme.hpp"
@@ -19,6 +20,7 @@
 #include "cabbird/ui_resource_registry.hpp"
 #include "cabbird/ui_resource_render_backend.hpp"
 #include "cabbird/reliable_storage.hpp"
+#include "cabbird/structured_logger.hpp"
 #include "cabbird/unity_adapter.hpp"
 #include "cabbird/plugin_manager.hpp"
 
@@ -8789,13 +8791,18 @@ void RunPlatform(
     host.toggle_key = config.platform_toggle_key;
     host.hide_all_key = config.platform_hide_all_key;
     const auto settings_snapshot = diagnostics.settings_snapshot;
-    if (settings_snapshot) {
+    const auto sync_settings = [&] {
+        if (!settings_snapshot) return;
         const auto settings = settings_snapshot();
+        const bool measure = settings.ready && settings.values.advanced_detailed_performance_diagnostics;
+        if (measure != plugins.PerformanceDiagnosticsEnabled())
+            plugins.SetPerformanceDiagnosticsEnabled(measure);
         if (settings.ready) {
             host.toggle_key = settings.values.input_menu_toggle;
             host.hide_all_key = settings.values.input_hide_all_toggle;
         }
-    }
+    };
+    sync_settings();
     if (config.platform_attach_to_process_window) {
         for (int attempt = 0;
              attempt < 100 && host.target == nullptr && !stop_token.stop_requested();
@@ -8908,10 +8915,37 @@ void RunPlatform(
     };
     if (adapter != nullptr) {
         tick_callback_installed = true;
-        adapter->SetTickCallback([plugin_mutex, &plugins](double delta_seconds) {
+        adapter->SetTickCallback([plugin_mutex, &plugins, logger = diagnostics.logger,
+                                  timing = PlatformTickTiming{}](double delta_seconds) mutable {
+            using Clock = std::chrono::steady_clock;
+            const bool measure = logger && plugins.PerformanceDiagnosticsEnabled();
+            const auto arrival = measure ? Clock::now() : Clock::time_point{};
             std::unique_lock lock(*plugin_mutex, std::try_to_lock);
-            if (!lock.owns_lock()) return;
-            plugins.GameUpdate(delta_seconds);
+            if (!lock.owns_lock()) {
+                if (measure) timing.Skipped(arrival);
+                return;
+            }
+            if (!measure) {
+                timing = {};
+                plugins.GameUpdate(delta_seconds);
+                return;
+            }
+            PluginUpdateTiming update;
+            plugins.GameUpdate(delta_seconds, &update);
+            if (const auto stall = timing.Finished(arrival, Clock::now())) {
+                LogDetails details;
+                details.thread_domain = LogThreadDomain::Game;
+                details.event_id = "platform.game_tick_stall";
+                std::string message =
+                    "Game tick: idle_ms=" + std::to_string(stall->idle_ms) +
+                    " max_arrival_gap_ms=" + std::to_string(stall->arrival_gap_ms) +
+                    " skipped_manager_locks=" + std::to_string(stall->skipped) +
+                    " update_ms=" + std::to_string(stall->update_ms) +
+                    " slowest_update=" + std::string(update.slowest_plugin) +
+                    " slowest_us=" + std::to_string(static_cast<std::uint64_t>(update.slowest_ms * 1000.0));
+                lock.unlock();
+                static_cast<void>(logger->Log(LogLevel::Info, "platform", std::move(message), std::move(details)));
+            }
         });
     }
     diagnostics.standalone_window = !host.attached;
@@ -8983,13 +9017,7 @@ void RunPlatform(
             DispatchMessageW(&message);
             if (message.message == WM_QUIT) running = false;
         }
-        if (settings_snapshot) {
-            const auto settings = settings_snapshot();
-            if (settings.ready) {
-                host.toggle_key = settings.values.input_menu_toggle;
-                host.hide_all_key = settings.values.input_hide_all_toggle;
-            }
-        }
+        sync_settings();
         // The menu hotkey must only react while the game (or, in attached mode,
         // the overlay host itself) owns focus, not while the user is typing in
         // an unrelated application.

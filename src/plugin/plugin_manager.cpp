@@ -6159,7 +6159,8 @@ void PluginManager::SetPersistentPluginWindowVisibility(
     }
 }
 
-void PluginManager::GameUpdate(double delta_seconds) {
+void PluginManager::GameUpdate(double delta_seconds, PluginUpdateTiming* timing) {
+    if (timing != nullptr) *timing = {};
     // Counted before every gate below, so this is the pump's own liveness and not any one
     // plugin's.  See the comment on `g_game_update_calls`.
     g_game_update_calls.fetch_add(1, std::memory_order_relaxed);
@@ -6191,6 +6192,8 @@ void PluginManager::GameUpdate(double delta_seconds) {
                 std::chrono::steady_clock::now() - started).count();
             plugin->update_metrics.Record(
                 elapsed, fault, callback_budgets_.update_slow_milliseconds);
+            if (timing != nullptr && elapsed > timing->slowest_ms)
+                *timing = {plugin->view.id, elapsed};
             if (callback_evidence_observer_) {
                 try {
                     callback_evidence_observer_({

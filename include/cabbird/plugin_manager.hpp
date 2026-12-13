@@ -123,6 +123,12 @@ struct PluginMaintenanceTiming {
     std::chrono::steady_clock::duration poll_for_changes{};
 };
 
+struct PluginUpdateTiming {
+    // Borrowed from the current catalog. Consume before releasing the manager lock.
+    std::string_view slowest_plugin;
+    double slowest_ms{};
+};
+
 enum class PluginCallbackEvidenceKind : std::uint8_t {
     Update,
     Draw,
@@ -220,7 +226,7 @@ public:
     void SetPluginFavorite(std::string_view plugin_id, bool favorite) noexcept;
     [[nodiscard]] std::unordered_set<std::string> FavoritePlugins() const;
     // Must be called only from the validated game-thread anchor.
-    void GameUpdate(double delta_seconds);
+    void GameUpdate(double delta_seconds, PluginUpdateTiming* timing = nullptr);
     void Draw(void* imgui_context, bool persistent_overlays_only = false);
     [[nodiscard]] bool HasHiddenRenderWork() const noexcept;
     void SetImGuiContext(void* imgui_context) noexcept;
