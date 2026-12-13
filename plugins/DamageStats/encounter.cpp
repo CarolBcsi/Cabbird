@@ -1138,6 +1138,8 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
             summary.source_id = caster;
             if (const auto name = result.buff_names.find(id); name != result.buff_names.end()) summary.name = name->second;
             summary.target_id = unit;
+            summary.source_player_id = sender;
+            summary.target_player_id = recipient;
             summary.player_id = sender.empty() ? recipient : sender;
             summary.player = player_name(summary.player_id);
             if (!sender.empty() && !recipient.empty() && sender != recipient) {
@@ -1154,6 +1156,10 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
         }
     }
 
+    if (result.local_observation && !manifest.contains("manual_export")) {
+        const auto local = Text(manifest, "local_player_id");
+        if (players.contains({true, local})) result.local_player_id = local;
+    }
     for (auto& [id, row] : players) {
         if (row.attributed) {
             auto& summary = settlements[row.id];
@@ -1174,6 +1180,7 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
     if (!result.official.empty()) {
         for (auto& [id, summary] : settlements) {
             summary.player = player_name(id);
+            summary.owner_id = id;
             result.settlements.push_back(std::move(summary));
         }
     }
@@ -1764,6 +1771,7 @@ Error ExportEncounter(const std::filesystem::path& source, const std::filesystem
         if (Text(archive.manifest, "damage_policy") == "local_observation") {
             archive.manifest["manual_export"] = true;
             archive.manifest.erase("recorder");
+            archive.manifest.erase("local_player_id");
         }
         return WriteArchive(std::move(archive), output, reader);
     } catch (Error error) { return error; }
@@ -1862,6 +1870,8 @@ static Archive RecordingArchive(const Recording& recording) {
         {"actors", std::move(actors)}, {"damage_policy", "local_observation"},
         {"summary", {{"incomplete", true}, {"total_damage", total}}}};
     if (recording.map > 0) archive.manifest["map_id"] = std::to_string(recording.map);
+    if (recording.local_player_id > 0)
+        archive.manifest["local_player_id"] = std::to_string(recording.local_player_id);
     if (!recording.observations.empty()) archive.manifest["buff_ids_decoded"] = true;
     for (const auto& [player, name] : recording.names) names.insert_or_assign(player, name);
     for (const auto& [player, name] : names)

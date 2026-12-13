@@ -96,9 +96,16 @@ archive from AzurPromiliaPlugins/AzurPromilia_Damage_Plugin by azurpromiliafan.
 Source format and behavior reference: https://github.com/AzurPromiliaPlugins/AzurPromilia_Damage_Plugin/tree/bdf250b4f818a2b91c5bd791425180ed3b917337aa8c082994105db989b75597
 License: AGPL-3.0-only. The viewer uses Chinese and Japanese game names,
 build labels, skill mappings and gear reference data derived from the upstream
-damage-names, build-labels and equipment-catalog files. The bundled DamageStats/assets/icons.zip is from the
-same upstream Damage Plugin. Game data remains the property of its developer and
-publisher. Source tables at the same AzurPromiliaData revision as Radar above.
+damage-names, build-labels and equipment-catalog files. The base icon archive in
+DamageStats/assets/icons.zip comes from the same upstream Damage Plugin.
+Additional Kibo portraits are mapped by the Japanese catalog's petIcon entries.
+Artwork sources include the following public game catalogs.
+https://ap-cbt2.csxylic.com/pet/
+https://ap-cbt3.csxylic.com/pet/
+https://ap-cbt3.csxylic.com/enemy/
+https://nod.wiki/zh-cn/azur-promilia/wiki?group=azur-kibo
+Game data and artwork remain the property of their respective rights holders.
+The source code license does not confer rights to this artwork. Source tables at the same AzurPromiliaData revision as Radar above.
 
 SpecialDormOutfit, Copyright (C) 2026 Lazarites. License: AGPL-3.0-only.
 Source: https://github.com/CabbirdAP/Cabbird/pull/144
