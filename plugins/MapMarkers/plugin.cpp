@@ -46,6 +46,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -424,6 +425,8 @@ struct Egg {
     bool complete{};
     // Whether the egg is in the world at the moment.
     bool active{};
+    // Set only on a published row backed by a visible world unit.
+    bool visible{};
     // Whether the egg is an object the game can be asked to pick up.  A place
     // where an egg can be is not an object yet.
     bool pickable{};
@@ -719,6 +722,7 @@ struct TracedTarget {
 };
 
 enum class EggState { Unknown, Taken, Inactive, Offscreen, Visible };
+enum class PickupSource { Eggs, Chests, Daily };
 
 struct EggObservation {
     EggState state{};
@@ -727,11 +731,15 @@ struct EggObservation {
 
 struct Model {
     Phase phase{Phase::Stopped};
+    std::int32_t worldId{};
     std::string failure;
-    std::vector<Marker> markers;
+    // Egg updates share the sorted rows with any frame still using the previous model.
+    std::shared_ptr<const std::vector<Marker>> markerRows;
+    std::span<const Marker> markers;
     // The kibo eggs of the world.
     std::vector<Egg> eggs;
     std::uint32_t eggsTaken{}, eggsInactive{}, eggsUnconfirmed{}, eggsFiltered{}, eggsOffscreen{};
+    std::uint32_t localEggs{}, visibleEggs{}, recordedEggs{}, ordinaryChests{}, dailyCandidates{}, dailyLive{};
     std::map<std::int32_t, KindState> kinds;
     // The targets the player traces in the game.
     std::vector<TracedTarget> traced;
@@ -791,6 +799,7 @@ struct Context {
         // the player is in is asked of the game when the place is asked for.
         std::int32_t map{};
         std::array<double, 3> position{};
+        bool egg{};
     };
     std::mutex manualMutex_;
     std::optional<ManualMove> manualMove_;
@@ -859,9 +868,12 @@ struct Context {
     std::vector<TracedTarget> traced_;
     // The kibo eggs of the world.
     std::vector<Egg> eggs_;
-    // Display observations never change the pickup queue or its source.
+    // Observations are scoped to the current map. Runs keep a value snapshot.
     std::map<std::int32_t, EggObservation> eggObservations_;
     std::int32_t eggObjectType_{};
+    std::vector<std::int32_t> worldEggIds_;
+    std::int32_t eggMap_{};
+    std::uint32_t eggListPoll_{};
     // The places where the eggs can appear.
     std::vector<Egg> places_;
     // The places that were already added, by their number.
@@ -884,13 +896,8 @@ struct Context {
     std::atomic_bool pickupRunActive{false};
     // Whether the run walks every egg, or only the one that was named.
     std::atomic_bool pickupRunAll{false};
-    // Whether the run walks the chests instead of the eggs.
-
-    // Whether the run walks the daily chests.
-    // Whether the run walks the chests of the day.  A chest of the day is
-    // asked for by the number of the world, and the answer is read from the
-    // server alone.
-    std::atomic_bool pickupRunDaily{false};
+    std::atomic<PickupSource> pickupSource{PickupSource::Eggs};
+    std::atomic<std::int32_t> pickupMap{0};
     // The number of the object the run walks when it walks only one.
     std::atomic<std::int32_t> pickupRunSingle{0};
     std::atomic<std::int32_t> pickupRunIndex{0};
@@ -964,6 +971,8 @@ struct Context {
     std::uint32_t scanStage_{};
     std::size_t scanMapIndex_{};
     std::vector<std::int32_t> scanMapIds_;
+    std::size_t chestTypeIndex_{};
+    std::vector<std::int32_t> chestIds_;
     std::set<std::tuple<std::int32_t, std::int32_t, std::int32_t>> scanSeenNodes_;
     // Where the walk of the nodes of the current map stands.
     std::int32_t nodeCursorKind_{};
@@ -991,6 +1000,7 @@ enum class ScanStage : std::uint32_t {
     EggGroups,
     // The chests of the map are read.
     Chests,
+    StaticChests,
     // The markers are cleaned up and their progress is read.
     Progress,
     // The world is asked which goals are done, a bounded number per frame.
@@ -1008,6 +1018,8 @@ void ResetScanCursors(Context& c) {
     c.scanStage_ = static_cast<std::uint32_t>(ScanStage::Idle);
     c.scanMapIndex_ = 0;
     c.scanMapIds_.clear();
+    c.chestTypeIndex_ = 0;
+    c.chestIds_.clear();
     c.scanSeenNodes_.clear();
     c.nodeCursorKind_ = kSievingFirst;
     c.nodeCursorIndex_ = 0;
@@ -1259,18 +1271,15 @@ bool ForEachIntSequence(const Runtime& runtime, Object* sequence, Fn&& visit) {
     return true;
 }
 
-// The eggs of one map.
-//
-// The map service knows the objects of the world by their kind, and the eggs
-// are one kind of them.  The list holds the numbers the game knows them by.
-bool EggIdsOfCity(const Runtime& runtime, Object* map, std::int32_t cityId, std::int32_t eggType,
+// IDs from one map's object list, keyed by the game's object kind.
+bool MapObjectIds(const Runtime& runtime, Object* map, std::int32_t cityId, std::int32_t objectType,
     std::vector<std::int32_t>& out) {
     const auto& api = runtime.Functions();
     auto* mapClass = api.il2cpp_object_get_class(map);
     const auto* method = runtime.FindMethod(mapClass, "GetObjectsIdByType", 2);
     if (!method) return false;
     std::int32_t city = cityId;
-    std::int32_t type = eggType;
+    std::int32_t type = objectType;
     void* arguments[]{&city, &type};
     Object* list{};
     if (!Invoke(runtime, method, map, arguments, list) || !list) return false;
@@ -2793,9 +2802,13 @@ std::int32_t ButtonReason(const Runtime& runtime, const Method* click) {
     return reason;
 }
 
+bool HostIsObject(const Runtime& runtime, Object* host, std::int32_t objectId, std::int32_t& found);
+
 ChestPress PressChestButton(const Runtime& runtime, Context& c, const Vector3& player,
-    std::int32_t& sid) {
+    const Pickup& target, std::int32_t& sid) {
     sid = 0;
+    if (target.objectId <= 0 || target.mapId <= 0 || CurrentWorldId(runtime) != target.mapId)
+        return ChestPress::Refused;
     auto* world = runtime.FindClassAnyImage("Lens.Gameplay.Modules.Azur", "AzurWorld");
     const auto* getter = Static(runtime, world, "get_InteractMgr", {},
         "Azur.Gameplay.World.WorldInteract.WorldInteractManager");
@@ -2808,7 +2821,7 @@ ChestPress PressChestButton(const Runtime& runtime, Context& c, const Vector3& p
     if (!field) return ChestPress::Unavailable;
     runtime.Functions().il2cpp_field_get_value(manager, field, &dictionary);
     if (!dictionary) return ChestPress::Unavailable;
-    bool found = false;
+    bool sawCandidate = false;
     Object* candidate = nullptr;
     std::map<const Class*, const Method*> positionMethods;
     std::map<const Class*, const Method*> sidMethods;
@@ -2836,9 +2849,7 @@ ChestPress PressChestButton(const Runtime& runtime, Context& c, const Vector3& p
                                  "SuYaDungeonChestAction"}) {
             if (EndsWith(name, page)) return true;
         }
-        // The model of the thing says what it is.  The game names the models
-        // of the chests, and the name of the model is the truth about the
-        // thing, whatever the class of its action says.
+        // A matching model only identifies a candidate, not the queued object.
         const auto model = ModelName(runtime, object);
         // The game gives the chest of the world the action of a chest
         // interaction, and that is the one the chest is opened with.
@@ -2872,14 +2883,22 @@ ChestPress PressChestButton(const Runtime& runtime, Context& c, const Vector3& p
             if (sidMethod) sidMethods.emplace(objectClass, sidMethod);
         }
         if (!sidMethod || !Value(runtime, sidMethod, object, nullptr, number)) return true;
+        // Several eligible chests can share a position. Only the queued object may be selected.
+        sawCandidate = true;
+        Object* hostObject{};
+        const auto* host = Member(runtime, object, "get_Host", {},
+            "Azur.Gameplay.World.WorldInteract.WorldInteractHost");
+        std::int32_t hostId{};
+        if (!host || !Invoke(runtime, host, object, nullptr, hostObject) ||
+            !HostIsObject(runtime, hostObject, target.objectId, hostId)) return true;
         sid = number;
         candidate = object;
         chosen = name;
         chosenModel = model;
-        found = true;
         return false;
     });
-    if (!found || !candidate) {
+    if (!candidate) {
+        if (sawCandidate) return ChestPress::Refused;
         // What the game has is written down, so that the reason there is no
         // chest is known: how many things the game can talk to there are,
         // and which of them are the nearest.
@@ -2927,14 +2946,6 @@ ChestPress PressChestButton(const Runtime& runtime, Context& c, const Vector3& p
     }
     // What the game thinks of the thing, and what it asks before it opens it.
     {
-        Object* hostObject{};
-        const auto* host = Member(runtime, candidate, "get_Host", {},
-            "Azur.Gameplay.World.WorldInteract.WorldInteractHost");
-        bool hostValid = false;
-        if (host && Invoke(runtime, host, candidate, nullptr, hostObject) && hostObject) {
-            const auto* isValid = Member(runtime, hostObject, "IsHostValid", {}, "System.Boolean");
-            if (isValid) Value(runtime, isValid, hostObject, nullptr, hostValid);
-        }
         Object* data{};
         const auto* getData = Member(runtime, candidate, "get_Data", {},
             "Azur.Gameplay.World.WorldInteract.WorldInteractData");
@@ -2970,7 +2981,7 @@ ChestPress PressChestButton(const Runtime& runtime, Context& c, const Vector3& p
             const std::string detail = "MapMarkers: the chest near the player is a " + chosen +
                 ", the model is " + (chosenModel.empty() ? std::string("(none)") : chosenModel) +
                 ", the sid is " + std::to_string(sid) +
-                ", the host is " + (hostValid ? "good" : "not good") +
+                ", the host object is " + std::to_string(target.objectId) +
                 ", the action can be triggered: " + (canTrigger ? "yes" : "no") +
                 ", the game is not in a battle: " + (battleValid ? "yes" : "no") +
                 ", the game can be invoked: " + (invokable ? "yes" : "no") +
@@ -3070,10 +3081,44 @@ std::int32_t CurrentWorldId(const Runtime& runtime) {
     return worldId;
 }
 
-void ReadEggs(const Runtime& runtime, Context& c) {
+void MergeEggObjects(Context& c, std::vector<Egg>& live, std::vector<Egg>& cityObjects) {
+    // Only typed objects belong in the roster. A place number is not a world
+    // object key, and the same object ID can occur in two different maps.
+    std::map<std::pair<std::int32_t, std::int32_t>, std::size_t> seen;
+    c.eggs_.clear();
+    const auto append = [&](Egg& egg) {
+        if (!egg.pickable || egg.mapId <= 0 || egg.objectId <= 0) return;
+        const auto p = egg.position;
+        egg.hasPosition = egg.hasPosition && (p.x != 0 || p.y != 0 || p.z != 0) &&
+            cabbird::plugins::world_hud::Valid({p.x, p.y, p.z});
+        const auto [slot, first] = seen.try_emplace(std::pair{egg.mapId, egg.objectId}, c.eggs_.size());
+        if (first) {
+            c.eggs_.push_back(std::move(egg));
+        } else if (egg.hasPosition) {
+            // A dynamic record may arrive before its position. Fill only that
+            // gap from the same map object, never its live availability flags.
+            auto& existing = c.eggs_[slot->second];
+            if (!existing.hasPosition) {
+                existing.position = p;
+                existing.hasPosition = true;
+            }
+        }
+    };
+    for (auto& egg : live) append(egg);
+    for (auto& egg : cityObjects) append(egg);
+    std::sort(c.eggs_.begin(), c.eggs_.end(), [](const Egg& left, const Egg& right) {
+        if (left.mapId != right.mapId) return left.mapId < right.mapId;
+        return left.id < right.id;
+    });
+}
+
+void ReadEggs(const Runtime& runtime, Context& c, const std::vector<std::int32_t>* knownIds = nullptr) {
     c.eggCursor_ = 0;
     c.eggObservations_.clear();
     c.eggObjectType_ = 0;
+    c.eggMap_ = c.worldId_.load();
+    c.eggListPoll_ = 0;
+    c.worldEggIds_.clear();
     std::vector<Egg> eggs;
     Object* map = MapService(runtime);
     if (!map) {
@@ -3087,7 +3132,6 @@ void ReadEggs(const Runtime& runtime, Context& c) {
         return;
     }
     c.eggObjectType_ = eggType;
-    std::set<std::int32_t> seen;
     // The name of every map, asked of the game once.
     std::map<std::int32_t, std::string> names;
     const auto nameOf = [&](std::int32_t cityId) -> const std::string& {
@@ -3098,21 +3142,24 @@ void ReadEggs(const Runtime& runtime, Context& c) {
     // The eggs that are in the world at the moment, of every map.
     for (const auto cityId : MapIds(runtime, c, nullptr)) {
         std::vector<std::int32_t> ids;
-        if (!EggIdsOfCity(runtime, map, cityId, eggType, ids)) continue;
+        if (!MapObjectIds(runtime, map, cityId, eggType, ids)) continue;
         for (const auto id : ids) {
-            if (!seen.insert(id).second) continue;
+            if (id <= 0) continue;
             Egg egg;
             egg.id = id;
             egg.objectId = id;
             egg.mapId = cityId;
+            egg.objectType = eggType;
             egg.mapName = nameOf(cityId);
             // The place of an egg is in the table of the map.  When the egg is
             // not in that table, the server is the one that knows where it is.
             egg.hasPosition = WorldMapPosition(runtime, id, cityId, egg.position);
-            if (!egg.hasPosition)
+            if (!egg.hasPosition && cityId == c.worldId_.load())
                 egg.hasPosition = EggServerPosition(runtime, c, map, id, egg.position);
-            egg.complete = ObjectComplete(runtime, map, id);
-            egg.active = ObjectActive(runtime, map, id);
+            if (cityId == c.worldId_.load()) {
+                egg.complete = ObjectComplete(runtime, map, id);
+                egg.active = ObjectActive(runtime, map, id);
+            }
             // The eggs of the map are objects the game can pick up.
             egg.pickable = true;
             eggs.push_back(egg);
@@ -3123,19 +3170,20 @@ void ReadEggs(const Runtime& runtime, Context& c) {
     std::vector<Egg> live;
     std::map<std::int32_t, std::size_t> at;
     std::vector<std::int32_t> refreshes;
-    // The eggs of the world that a place stands for.
-    std::set<std::int32_t> merged;
-// The places where an egg of the game can appear.  The game keeps them
+    // The places where an egg of the game can appear.  The game keeps them
     // beside the objects of the world, because the eggs are put back at them.
     {
-        std::vector<std::int32_t> ids;
-        if (EggPlaces(runtime, map, eggType, ids)) {
+        auto& ids = c.worldEggIds_;
+        if (knownIds) ids = *knownIds;
+        if (knownIds || EggPlaces(runtime, map, eggType, ids)) {
+            std::sort(ids.begin(), ids.end());
             std::size_t with_place = 0;
             // The groups of the places the eggs stand at.
             for (const auto id : ids) {
                 Egg egg;
                 egg.id = id;
                 egg.objectId = id;
+                egg.objectType = eggType;
                 egg.mapId = c.worldId_.load();
                 egg.mapName = nameOf(c.worldId_.load());
                 Vector3 place{};
@@ -3144,7 +3192,10 @@ void ReadEggs(const Runtime& runtime, Context& c) {
                 if (EggDynamicData(runtime, map, id, place, refresh, world)) {
                     egg.position = place;
                     egg.hasPosition = true;
-                    if (world) egg.mapId = world;
+                    if (world) {
+                        egg.mapId = world;
+                        egg.mapName = nameOf(world);
+                    }
                     // The place of the group this egg stands at.
                     if (refresh > 0) {
                         refreshes.push_back(refresh);
@@ -3168,10 +3219,16 @@ void ReadEggs(const Runtime& runtime, Context& c) {
                 std::size_t known = 0;
                 std::size_t complete = 0;
                 std::size_t active = 0;
-                for (const auto& egg : live) {
+                for (auto& egg : live) {
                     bool isComplete{};
                     bool isActive{};
                     if (!ServerState(runtime, map, egg.objectId, isComplete, isActive)) continue;
+                    egg.complete = isComplete;
+                    egg.active = isActive;
+                    if (egg.mapId == c.worldId_.load()) {
+                        c.eggObservations_[egg.objectId] = {isComplete ? EggState::Taken :
+                            (isActive ? EggState::Offscreen : EggState::Inactive)};
+                    }
                     ++known;
                     if (isComplete) ++complete;
                     if (isActive) ++active;
@@ -3217,14 +3274,16 @@ void ReadEggs(const Runtime& runtime, Context& c) {
                     if (found != at.end() && found->second < live.size()) {
                         const auto& egg = live[found->second];
                         point.objectId = egg.objectId;
+                        point.objectType = eggType;
                         point.pickable = true;
                         point.complete = egg.complete;
                         point.active = egg.active;
-                        point.position = egg.position;
-                        point.hasPosition = egg.hasPosition;
+                        if (egg.hasPosition) {
+                            point.position = egg.position;
+                            point.hasPosition = true;
+                        }
                         if (egg.mapId) point.mapId = egg.mapId;
                         point.mapName = egg.mapName;
-                        merged.insert(egg.objectId);
                     }
                     if (!c.seen_places_.insert(spot.id).second) continue;
                     if (point.mapId && point.mapName.empty())
@@ -3232,13 +3291,6 @@ void ReadEggs(const Runtime& runtime, Context& c) {
                     c.places_.push_back(point);
                 }
             }
-        // The eggs of the world that do not stand at a place that was read.
-        // The others are the places above, and they are the same eggs.
-        for (const auto& egg : live) {
-            if (merged.count(egg.objectId)) continue;
-            if (!seen.insert(egg.id).second) continue;
-            eggs.push_back(egg);
-        }
         // The groups that were found before and that the game did not tell
         // this time: there is no egg in them, but the places are still places
         // where an egg can be.
@@ -3257,24 +3309,10 @@ void ReadEggs(const Runtime& runtime, Context& c) {
         if (!c.seen_places_.insert(place.id).second) continue;
         c.places_.push_back(std::move(point));
     }
-    for (const auto& place : c.places_) {
-        if (!seen.insert(place.id).second) continue;
-        eggs.push_back(place);
-    }
-    // The areas in which the eggs appear.
+    // Keep candidate places and area diagnostics separate from the object list.
     c.areas_.clear();
     ReadKiboAreas(runtime, c);
-    for (const auto& area : c.areas_) {
-        Egg egg = area;
-        egg.active = false;
-        if (!seen.insert(area.id).second) continue;
-        eggs.push_back(egg);
-    }
-    std::sort(eggs.begin(), eggs.end(), [](const Egg& left, const Egg& right) {
-        if (left.mapId != right.mapId) return left.mapId < right.mapId;
-        return left.id < right.id;
-    });
-    c.eggs_ = std::move(eggs);
+    MergeEggObjects(c, live, eggs);
     // The name of every map is said out loud, so that a map the game does not
     // name is seen at once.
     {
@@ -3287,7 +3325,7 @@ void ReadEggs(const Runtime& runtime, Context& c) {
     }
     if (c.core && c.core->log) {
         const std::string detail = "MapMarkers: read " + std::to_string(c.eggs_.size()) +
-            " kibo eggs";
+            " typed egg objects, " + std::to_string(c.places_.size()) + " possible places";
         c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_TRACE, StringView(detail));
     }
 }
@@ -3953,6 +3991,34 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
                 say(detail + ", made after " + waited + " s");
             }
             if (c.pickupPickedAsked_) return;
+            if (pickup.isEgg) {
+                // A map record may be far outside the loaded scene. Verify the
+                // matching egg after arrival, before the existing interaction.
+                if (now - c.pickupHoldTimer_ < kDailySpawnPoll) return;
+                c.pickupHoldTimer_ = now;
+                namespace hud = cabbird::plugins::world_hud;
+                const auto world = CurrentWorldId(runtime);
+                bool done{}, active{};
+                if (world != pickup.mapId ||
+                    (ServerState(runtime, map, pickup.objectId, done, active) && (done || !active))) {
+                    c.pickupRunSkipped.fetch_add(1);
+                    say("the egg is no longer active on this map");
+                    NextPickup(c);
+                    return;
+                }
+                auto* manager = hud::Static(native, hud::kWorld, "get_WorldMapMgr", "Azur.Gameplay.World.WorldMapMgr");
+                const auto visible = hud::ReadVisibleEgg(native, {world, map, manager},
+                    pickup.objectId, c.eggObjectType_);
+                if (visible) pickup.position = {visible->position.x, visible->position.y, visible->position.z};
+                if (!visible || !PlayerAt(c, pickup.position)) {
+                    if (now - c.pickupTimer_ < kPickupArriveWait) return;
+                    c.pickupRunSkipped.fetch_add(1);
+                    say("no matching visible egg at this map record");
+                    NextPickup(c);
+                    return;
+                }
+                pickup.spawnerId = visible->spawner;
+            }
             c.pickupPickedAsked_ = true;
             c.pickupTimer_ = now;
             // Whether the object is still there is said out loud before the
@@ -4016,10 +4082,13 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
                     say("the chest before it was opened: " +
                         ServerStateText(runtime, map, pickup.objectId) + ", " +
                         InteractOptionsText(runtime, pickup.objectId, pickup.mapId));
-                    // The chest is opened the way the game opens it when the
-                    // player presses the key: the button of the game is
-                    // pressed for the chest that stands near the player.
-                    press = PressChestButton(runtime, c, player, sid);
+                    press = PressChestButton(runtime, c, player, pickup, sid);
+                    if (press == ChestPress::Refused) {
+                        c.pickupRunSkipped.fetch_add(1);
+                        say("the nearby interaction could not be verified against the queued chest");
+                        NextPickup(c);
+                        return;
+                    }
                     if (press == ChestPress::Pressed) {
                         c.pickupButtonOpened_ = true;
                         say("the button of the game was pressed, the sid is " + std::to_string(sid));
@@ -4600,7 +4669,9 @@ bool EggDynamicData(const Runtime& runtime, Object* map, std::int32_t id, Vector
     // The data is a value type of the table of the map, boxed by the game.
     // Its fields are read through the checked readers, so a field that is
     // not the kind of value the plugin expects is not read at all.
-    return ReadVector(runtime, data, "pos", place) &&
+    std::int32_t objectId{};
+    return ReadInt(runtime, data, "worldMapId", objectId) && objectId == id &&
+        ReadVector(runtime, data, "pos", place) &&
         ReadInt(runtime, data, "dynamicRefreshPosId", refresh) &&
         ReadInt(runtime, data, "mapId", city);
 }
@@ -5391,24 +5462,23 @@ std::string TracedSourceText(const Localizer& text, const char* source) {
 // Model publishing
 // ---------------------------------------------------------------------------
 
-void Publish(Context& c) {
-    // The settings are taken as they are at this moment. The scan and the
-    // window run on two threads, and the settings are walked from here on.
-    const auto settings = Snapshot(c);
-    const auto worldId = c.worldId_.load();
-    Model model;
-    model.phase = c.phase_;
-    model.failure = c.detail_;
-    if (c.phase_ != Phase::Ready) {
-        c.model.store(std::make_shared<const Model>(std::move(model)));
-        return;
-    }
-    model.mapIds = c.scanMapIds_;
+bool CollectableEgg(const Egg& egg, std::int32_t world) {
+    return world > 0 && egg.mapId == world && egg.objectId > 0 &&
+        egg.pickable && egg.hasPosition && !egg.complete;
+}
+
+bool CollectableChest(const Marker& marker) {
+    return marker.kind == kChestKind && !marker.daily && marker.id > 0 &&
+        marker.mapId > 0 && IsDailyChestObject(marker.objectType) &&
+        marker.hasPosition && !marker.complete;
+}
+
+void BuildMarkerRows(Context& c, const Settings& settings, Model& model) {
+    const auto worldId = model.worldId;
     // Every marker is given a number of its own, so that the player can ask
     // for one of them and get that one.
     for (std::size_t index = 0; index < c.markers_.size(); ++index)
         c.markers_[index].uid = static_cast<std::int32_t>(index);
-    model.traced = c.traced_;
     // The kinds the player has switched off are left out, and so are the
     // kinds that were not asked for.
     std::vector<Marker> kept;
@@ -5426,15 +5496,16 @@ void Publish(Context& c) {
         // Only the goals that are not finished yet.
         const auto found = settings.enabled.find(marker.kind);
         if (found != settings.enabled.end() && found->second == 0) continue;
+        if (CollectableChest(marker)) ++model.ordinaryChests;
+        if (marker.daily && marker.kind == kChestKind && marker.hasPosition &&
+            !marker.complete && IsDailyChestObject(marker.objectType)) ++model.dailyLive;
         kept.push_back(marker);
     }
-    model.total = static_cast<std::uint32_t>(kept.size());
-    model.markers = std::move(kept);
     // The kinds and their counts.  The count is the number of the markers that
     // are really listed, so that the number beside the kind is the number of
     // the rows the player sees.
     std::map<std::int32_t, std::uint32_t> counts;
-    for (const auto& marker : model.markers) ++counts[marker.kind];
+    for (const auto& marker : kept) ++counts[marker.kind];
     for (const auto& kind : kKinds) {
         KindState state;
         state.count = counts.count(kind.type) ? counts[kind.type] : 0;
@@ -5442,36 +5513,21 @@ void Publish(Context& c) {
         state.enabled = found == settings.enabled.end() ? true : found->second != 0;
         model.kinds[kind.type] = state;
     }
-    {
-        const bool enabled = model.kinds[kEggKind].enabled;
-        model.eggs.reserve(c.eggs_.size());
-        for (const auto& egg : c.eggs_) {
-            // Candidate places aren't eggs. Keep filter and state counts separate.
-            if (!egg.pickable || egg.objectId <= 0) continue;
-            if (!enabled || egg.mapId != worldId) {
-                ++model.eggsFiltered;
-                continue;
+    if (model.kinds[kChestKind].enabled) {
+        const bool listed = std::any_of(c.dailyChests_.begin(), c.dailyChests_.end(),
+            [](const Egg& chest) { return chest.objectId != 0; });
+        model.dailyCandidates = model.dailyLive;
+        if (!listed) {
+            for (const auto& chest : c.dailyChests_) {
+                if ((settings.currentMapOnly && chest.mapId != worldId) || !chest.hasPosition ||
+                    chest.complete || chest.objectType == kMimicObjectType) continue;
+                ++model.dailyCandidates;
             }
-            const auto found = c.eggObservations_.find(egg.objectId);
-            const auto state = found == c.eggObservations_.end() ? EggState::Unknown : found->second.state;
-            switch (state) {
-            case EggState::Unknown: ++model.eggsUnconfirmed; continue;
-            case EggState::Taken: ++model.eggsTaken; continue;
-            case EggState::Inactive: ++model.eggsInactive; continue;
-            case EggState::Offscreen: ++model.eggsOffscreen; continue;
-            case EggState::Visible: break;
-            }
-            model.eggs.push_back(egg);
-            model.eggs.back().position = found->second.position;
         }
     }
-    // The eggs are a kind of their own. The number beside the kind is the
-    // number of the eggs that are really listed, the same number the row of
-    // the kind shows, so it falls as the eggs are taken.
-    model.kinds[kEggKind].count = static_cast<std::uint32_t>(model.eggs.size());
     // The markers are listed by the kind they belong to, in the order the
     // player asked for.
-    std::stable_sort(model.markers.begin(), model.markers.end(),
+    std::stable_sort(kept.begin(), kept.end(),
         [&](const Marker& left, const Marker& right) {
             // The map the player is in comes first.
             const auto place = [&](std::int32_t mapId) {
@@ -5492,6 +5548,86 @@ void Publish(Context& c) {
             if (ka != kb) return ka < kb;
             return left.id < right.id;
         });
+    model.markerRows = std::make_shared<const std::vector<Marker>>(std::move(kept));
+}
+
+void Publish(Context& c, bool eggsOnly = false) {
+    const auto settings = Snapshot(c);
+    const auto worldId = c.worldId_.load();
+    Model model;
+    model.phase = c.phase_;
+    model.worldId = worldId;
+    model.failure = c.detail_;
+    if (c.phase_ != Phase::Ready) {
+        c.model.store(std::make_shared<const Model>(std::move(model)));
+        return;
+    }
+    model.mapIds = c.scanMapIds_;
+    model.traced = c.traced_;
+    const auto previous = eggsOnly ? c.model.load() : nullptr;
+    if (previous && previous->phase == Phase::Ready && previous->worldId == worldId && !c.publishRequested.load()) {
+        model.markerRows = previous->markerRows;
+        model.kinds = previous->kinds;
+        model.ordinaryChests = previous->ordinaryChests;
+        model.dailyCandidates = previous->dailyCandidates;
+        model.dailyLive = previous->dailyLive;
+    } else {
+        BuildMarkerRows(c, settings, model);
+    }
+    model.markers = *model.markerRows;
+    model.total = static_cast<std::uint32_t>(model.markers.size());
+    {
+        const bool enabled = model.kinds[kEggKind].enabled;
+        std::set<std::pair<std::int32_t, std::int32_t>> listed;
+        for (const auto& egg : c.eggs_) {
+            // Candidate places aren't eggs. Keep filter and state counts separate.
+            if (!egg.pickable || egg.objectId <= 0 || egg.mapId <= 0) continue;
+            const bool here = egg.mapId == worldId;
+            if (!enabled || (settings.currentMapOnly && !here)) {
+                ++model.eggsFiltered;
+                continue;
+            }
+            // Observations are for the current map only. A map can reuse another map's ID.
+            const auto found = here ? c.eggObservations_.find(egg.objectId) : c.eggObservations_.end();
+            const auto state = found != c.eggObservations_.end() ? found->second.state :
+                (egg.complete ? EggState::Taken : EggState::Unknown);
+            if (state == EggState::Inactive) { ++model.eggsInactive; continue; }
+            if (state == EggState::Taken) {
+                ++model.eggsTaken;
+                if (settings.hideDone) continue;
+            }
+            if (state != EggState::Visible && !egg.hasPosition) {
+                if (state == EggState::Offscreen) ++model.eggsOffscreen;
+                else ++model.eggsUnconfirmed;
+                continue;
+            }
+            if (state == EggState::Unknown && !egg.active) {
+                ++model.eggsUnconfirmed;
+                continue;
+            }
+            if (!listed.emplace(egg.mapId, egg.objectId).second) continue;
+            auto& row = model.eggs.emplace_back(egg);
+            row.complete = state == EggState::Taken;
+            row.visible = state == EggState::Visible;
+            if (row.visible) {
+                row.position = found->second.position;
+                row.hasPosition = true;
+                ++model.visibleEggs;
+            } else if (!row.complete) {
+                ++model.eggsOffscreen;
+                ++model.recordedEggs;
+            }
+            if (CollectableEgg(row, worldId)) ++model.localEggs;
+        }
+        std::stable_sort(model.eggs.begin(), model.eggs.end(), [worldId](const Egg& a, const Egg& b) {
+            return std::tuple{a.complete, a.mapId != worldId, !a.visible} <
+                std::tuple{b.complete, b.mapId != worldId, !b.visible};
+        });
+    }
+    // The eggs are a kind of their own. The number beside the kind is the
+    // number of the eggs that are really listed, the same number the row of
+    // the kind shows, so it falls as the eggs are taken.
+    model.kinds[kEggKind].count = static_cast<std::uint32_t>(model.eggs.size());
     c.model.store(std::make_shared<const Model>(std::move(model)));
 }
 // ---------------------------------------------------------------------------
@@ -5745,6 +5881,7 @@ void CancelCrossMap(Context& c) {
 
 void BeginCrossMap(const Runtime& runtime, Context& c) {
     c.crossMove_.started = Clock();
+    if (c.crossMove_.to.egg) return; // A world object has no big-map marker UID.
     for (const auto& entry : c.markers_) {
         if (entry.uid != c.crossMove_.to.uid || entry.mapId != c.crossMove_.to.map) continue;
         c.crossMove_.asked = AskTheBigMap(runtime, c, entry);
@@ -5810,6 +5947,40 @@ void TickCrossMap(const Runtime& runtime, Context& c) {
     ++move.moves;
     move.movedAt = now;
     c.crossMapMove_ = true;
+}
+
+// The permanent chests are in the per-city object list. Daily chests are
+// identified by their respawn records and already precede these in markers_.
+// Read at most one kind and kMarkerBudget positions per game update.
+bool ReadOrdinaryChests(const Runtime& runtime, Context& c) {
+    if (c.scanMapIndex_ >= c.scanMapIds_.size()) return true;
+    const auto city = c.scanMapIds_[c.scanMapIndex_];
+    const auto type = kDailyChestObjectTypes[c.chestTypeIndex_];
+    if (c.chestIds_.empty()) {
+        auto* map = MapService(runtime);
+        if (!map) return true;
+        MapObjectIds(runtime, map, city, type, c.chestIds_);
+    }
+    for (auto budget = kMarkerBudget; budget && !c.chestIds_.empty(); --budget) {
+        const auto id = c.chestIds_.back();
+        c.chestIds_.pop_back();
+        Marker marker;
+        if (id <= 0 || !ObjectSpawner(runtime, id, city, marker.spawnerId) || marker.spawnerId <= 0) continue;
+        if (!(city == c.worldId_.load() && WorldCreatePosition(runtime, id, marker.position)) &&
+            !WorldMapPosition(runtime, id, city, marker.position)) continue;
+        marker.kind = kChestKind;
+        marker.mapId = marker.sceneId = city;
+        marker.id = id;
+        marker.objectType = type;
+        marker.hasPosition = true;
+        marker.name = c.text.Text(ChestKindKey(type), ChestKindFallback(type));
+        c.markers_.push_back(std::move(marker));
+    }
+    if (c.chestIds_.empty() && ++c.chestTypeIndex_ == std::size(kDailyChestObjectTypes)) {
+        c.chestTypeIndex_ = 0;
+        ++c.scanMapIndex_;
+    }
+    return c.scanMapIndex_ >= c.scanMapIds_.size();
 }
 
 // ---------------------------------------------------------------------------
@@ -5886,6 +6057,12 @@ Walk Scan(const Runtime& runtime, Context& c) {
     }
     if (c.scanStage_ == static_cast<std::uint32_t>(ScanStage::Chests)) {
         ReadChests(runtime, c);
+        c.scanMapIndex_ = 0;
+        c.scanStage_ = static_cast<std::uint32_t>(ScanStage::StaticChests);
+        return Walk::Progress;
+    }
+    if (c.scanStage_ == static_cast<std::uint32_t>(ScanStage::StaticChests)) {
+        if (!ReadOrdinaryChests(runtime, c)) return Walk::Progress;
         c.scanStage_ = static_cast<std::uint32_t>(ScanStage::Progress);
         c.detail_ = "reading progress";
         return Walk::Progress;
@@ -6175,6 +6352,42 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
     }
 }
 
+// Only walk rows the window can offer. In particular, a place ID from the
+// respawn table is never used in place of an egg's world object ID.
+void QueueListedPickups(Context& c, std::int32_t world) {
+    const auto model = c.model.load();
+    if (!model || model->phase != Phase::Ready || world <= 0 || model->worldId != world) return;
+    const auto all = c.pickupRunAll.load();
+    const auto wanted = c.pickupRunSingle.load();
+    const auto map = c.pickupMap.load();
+    if (c.pickupSource.load() == PickupSource::Chests) {
+        for (const auto& chest : model->markers) {
+            if (!CollectableChest(chest) || (!all && (chest.id != wanted || chest.mapId != map))) continue;
+            Pickup item;
+            item.objectId = chest.id;
+            item.objectType = chest.objectType;
+            item.spawnerId = chest.spawnerId;
+            item.mapId = chest.mapId;
+            item.position = chest.position;
+            c.pickupQueue_.push_back(item);
+            if (!all) break;
+        }
+        return;
+    }
+    if (world != map) return;
+    for (const auto& egg : model->eggs) {
+        if (!CollectableEgg(egg, world) || (!all && egg.objectId != wanted)) continue;
+        Pickup item;
+        item.objectId = egg.objectId;
+        item.mapId = egg.mapId;
+        item.objectType = egg.objectType;
+        item.position = egg.position;
+        item.isEgg = true;
+        c.pickupQueue_.push_back(item);
+        if (!all) break;
+    }
+}
+
 CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
@@ -6225,7 +6438,7 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* raw, const CabbirdIl2CppApiV2* ap
         // the chests are read in the game domain.
         if (c.pickupRunRequested.exchange(false)) {
             c.pickupQueue_.clear();
-            if (c.pickupRunDaily.load()) {
+            if (c.pickupSource.load() == PickupSource::Daily) {
                 // The chests the map service lists are walked by where they
                 // stand.  A map the map service said nothing of is walked
                 // place by place instead, because the player has to be in a
@@ -6243,8 +6456,11 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* raw, const CabbirdIl2CppApiV2* ap
                 for (const auto& chest : c.dailyChests_)
                     if (chest.objectId != 0) listed = true;
                 c.pickupDailyListKnown_ = listed;
+                const auto settings = Snapshot(c);
                 std::size_t chests = 0, places = 0, done = 0, unnamed = 0;
                 for (const auto& chest : c.dailyChests_) {
+                    if (!chest.hasPosition || chest.objectType == kMimicObjectType ||
+                        (settings.currentMapOnly && chest.mapId != c.worldId_.load())) continue;
                     if (chest.complete) {
                         ++done;
                         continue;
@@ -6252,7 +6468,8 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* raw, const CabbirdIl2CppApiV2* ap
                     // One chest of the marker was asked for, by the number of
                     // its object. The number of a place is another number, and
                     // it can be the same as the number of an object.
-                    if (!c.pickupRunAll.load() && chest.objectId != c.pickupRunSingle.load()) continue;
+                    if (!c.pickupRunAll.load() && (chest.objectId != c.pickupRunSingle.load() ||
+                        chest.mapId != c.pickupMap.load())) continue;
                     if (!maps.empty() &&
                         std::find(maps.begin(), maps.end(), chest.mapId) == maps.end()) {
                         ++unnamed;
@@ -6283,40 +6500,8 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* raw, const CabbirdIl2CppApiV2* ap
                         " are in a map the game does not name";
                     c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(detail));
                 }
-            } else if (c.pickupRunAll.load()) {
-                // Only the eggs that stand in the map the player is in are
-                // walked. An egg of another map is at a place the player is not
-                // at, and the coordinates of a map mean nothing in another map,
-                // so walking an egg of another map takes the player to the wrong
-                // place. The eggs of the other maps are picked up when the
-                // player walks them from their own map.
-                const auto world = CurrentWorldId(runtime);
-                std::set<std::int32_t> objects;
-                for (const auto& egg : c.eggs_) {
-                    if (!egg.pickable) continue;
-                    if (egg.complete) continue;
-                    if (!world || !egg.mapId || egg.mapId != world) continue;
-                    if (!objects.insert(egg.objectId).second) continue;
-                    Pickup item;
-                    item.objectId = egg.objectId;
-                    item.mapId = egg.mapId;
-                    item.position = egg.position;
-                    item.isEgg = true;
-                    c.pickupQueue_.push_back(item);
-                }
             } else {
-                const auto wanted = c.pickupRunSingle.load();
-                for (const auto& egg : c.eggs_) {
-                    if (egg.id != wanted) continue;
-                    if (!egg.pickable || !egg.mapId || egg.mapId != CurrentWorldId(runtime)) continue;
-                    Pickup item;
-                    item.objectId = egg.objectId;
-                    item.mapId = egg.mapId;
-                    item.position = egg.position;
-                    item.isEgg = true;
-                    c.pickupQueue_.push_back(item);
-                    break;
-                }
+                QueueListedPickups(c, CurrentWorldId(runtime));
             }
             c.pickupRunIndex.store(0);
             c.pickupRunTotal.store(static_cast<std::int32_t>(c.pickupQueue_.size()));
@@ -6334,7 +6519,7 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* raw, const CabbirdIl2CppApiV2* ap
             if (c.core && c.core->log) {
                 std::string detail = "MapMarkers: the run of the pickups walks " +
                     std::to_string(c.pickupQueue_.size()) + " objects";
-                if (c.pickupRunDaily.load() && c.pickupQueue_.empty())
+                if (c.pickupSource.load() == PickupSource::Daily && c.pickupQueue_.empty())
                     detail = std::string("MapMarkers: the run of the daily chests has nothing to walk: ") +
                         "every place is opened already or in a map the game does not name, or the map was not scanned";
                 c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(detail));
@@ -6349,6 +6534,109 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* raw, const CabbirdIl2CppApiV2* ap
         return Ok();
     } catch (...) {
         return Status(CABBIRD_STATUS_V1_FAILED);
+    }
+}
+
+void RequestPickup(Context& c, PickupSource source, std::int32_t map, std::int32_t id = 0) {
+    c.pickupRunPicked.store(0);
+    c.pickupRunSkipped.store(0);
+    c.pickupRunAll.store(id == 0);
+    c.pickupSource.store(source);
+    c.pickupMap.store(map);
+    c.pickupRunSingle.store(id);
+    c.pickupRunRequested.store(true);
+}
+
+void DrawPickupActions(Context& c, const Model& model) {
+    // Always keep the controls above the paged marker table, including during a
+    // refresh and while the last item of an in-progress run is disappearing.
+    const bool active = c.pickupRunActive.load();
+    const bool idle = !active && !c.pickupRunRequested.load() && model.phase == Phase::Ready;
+    const auto action = [&](std::string label, PickupSource source, std::uint32_t count) {
+        if (c.ui->button_enabled(c.ui->user, StringView(label), 0, 0, idle && count != 0))
+            RequestPickup(c, source, model.worldId);
+    };
+    action(c.text.Text("action.pick_eggs", "Pick up every egg") + "##pick_eggs",
+        PickupSource::Eggs, model.localEggs);
+    if (!model.eggs.empty()) {
+        c.ui->same_line(c.ui->user, 0, 6);
+        const auto visible = std::to_string(model.visibleEggs);
+        const auto recorded = std::to_string(model.recordedEggs);
+        const auto local = std::to_string(model.localEggs);
+        const std::array<std::string_view, 3> counts{visible, recorded, local};
+        c.ui->text(c.ui->user, StringView(c.text.Format("state.egg_counts",
+            "{0} nearby, {1} map records, {2} on this map", counts)));
+    }
+    action(c.text.Text("action.pick_chests", "Open ordinary chests") + "##pick_chests",
+        PickupSource::Chests, model.ordinaryChests);
+    c.ui->same_line(c.ui->user, 0, 6);
+    action(c.text.Text("action.pick_daily_chests", "Open daily chests") + "##pick_daily",
+        PickupSource::Daily, model.dailyCandidates);
+    if (model.dailyCandidates) {
+        c.ui->same_line(c.ui->user, 0, 6);
+        const auto places = std::to_string(model.dailyCandidates);
+        const auto live = std::to_string(model.dailyLive);
+        const std::array<std::string_view, 2> counts{places, live};
+        c.ui->text(c.ui->user, StringView(c.text.Format("state.daily_chests",
+            "{0} targets, {1} active", counts)));
+    }
+    if (!active) return;
+    const bool eggs = c.pickupSource.load() == PickupSource::Eggs;
+    const auto stop = eggs ? c.text.Text("action.stop_eggs", "Stop") + "##stop_eggs"
+        : c.text.Text("action.stop_chests", "Stop") + "##stop_chests";
+    if (c.ui->button_enabled(c.ui->user, StringView(stop), 0, 0, true)) {
+        c.pickupRunActive.store(false);
+        c.pickupRunRequested.store(false);
+    }
+    c.ui->same_line(c.ui->user, 0, 6);
+    const auto count = c.pickupRunTotal.load();
+    const auto index = std::to_string(std::min(count, c.pickupRunIndex.load() + 1));
+    const auto total = std::to_string(count);
+    const auto picked = std::to_string(c.pickupRunPicked.load());
+    const std::array<std::string_view, 3> args{index, total, picked};
+    c.ui->text(c.ui->user, StringView(eggs ?
+        c.text.Format("state.picking", "Picking up the eggs {0}/{1}, {2} taken", args) :
+        c.text.Format("state.picking_chests", "Opening the chests {0}/{1}, {2} opened", args)));
+}
+
+void DrawEggTable(Context& c, const Model& model) {
+    if (model.eggs.empty() || !c.ui->begin_table(c.ui->user, StringView("map-markers-eggs"), 5,
+            CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) return;
+    struct End { Context& c; ~End() { c.ui->end_table(c.ui->user); } } end{c};
+    const auto cell = [&](std::string_view value) {
+        c.ui->table_next_column(c.ui->user);
+        if (c.ui->text_wrapped) c.ui->text_wrapped(c.ui->user, StringView(value));
+        else c.ui->text(c.ui->user, StringView(value));
+    };
+    c.ui->table_next_row(c.ui->user);
+    cell(c.text.Text("table.egg", "Egg"));
+    cell(c.text.Text("table.egg_state", "State"));
+    cell(c.text.Text("table.egg_map", "Map"));
+    cell(c.text.Text("table.position", "World coordinates"));
+    cell(c.text.Text("table.action", "Action"));
+    const bool idle = !c.pickupRunActive.load() && !c.pickupRunRequested.load();
+    for (const auto& egg : model.eggs) {
+        c.ui->table_next_row(c.ui->user);
+        cell(std::to_string(egg.id));
+        if (egg.complete) cell(c.text.Text("state.egg_done", "Taken"));
+        else if (egg.visible) cell(c.text.Text("state.egg_live", "Visible nearby"));
+        else cell(c.text.Text("state.egg_recorded", "Map record"));
+        cell(egg.mapName.empty() ? std::to_string(egg.mapId) : egg.mapName);
+        cell(std::to_string(egg.position.x) + ", " + std::to_string(egg.position.y) +
+            ", " + std::to_string(egg.position.z));
+        c.ui->table_next_column(c.ui->user);
+        const auto identity = std::to_string(egg.mapId) + "_" + std::to_string(egg.objectId);
+        const auto pick = c.text.Text("action.pick_egg", "Pick up") + "##egg_pick" + identity;
+        if (c.ui->button_enabled(c.ui->user, StringView(pick), 0, 0,
+                idle && CollectableEgg(egg, model.worldId)))
+            RequestPickup(c, PickupSource::Eggs, egg.mapId, egg.objectId);
+        c.ui->same_line(c.ui->user, 0, 6);
+        const auto teleport = c.text.Text("action.teleport_egg", "Teleport") + "##egg_teleport" + identity;
+        if (c.ui->button_enabled(c.ui->user, StringView(teleport), 0, 0,
+                idle && egg.hasPosition && !egg.complete)) {
+            std::scoped_lock lock(c.manualMutex_);
+            c.manualMove_ = {-1, egg.mapId, {egg.position.x, egg.position.y, egg.position.z}, true};
+        }
     }
 }
 
@@ -6380,6 +6668,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 c.tracedRequested.store(true);
             }
         }
+
+        if (model) DrawPickupActions(c, *model);
 
         // The kinds, each with a switch.
         if (model) {
@@ -6452,6 +6742,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 c.publishRequested.store(true);
             }
         }
+
+        if (model) DrawEggTable(c, *model);
 
         // The targets the player traces in the game.
         //
@@ -6594,12 +6886,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                             const std::string open = std::string(c.text.Text("action.open_chest", "Open")) +
                                 "##open" + std::to_string(marker.uid) + "_" + std::to_string(marker.kind);
                             if (c.ui->button_enabled(c.ui->user, StringView(open), 0, 0, marker.hasPosition)) {
-                                c.pickupRunPicked.store(0);
-                                c.pickupRunSkipped.store(0);
-                                c.pickupRunAll.store(false);
-                                c.pickupRunDaily.store(marker.daily);
-                                c.pickupRunSingle.store(marker.id);
-                                c.pickupRunRequested.store(true);
+                                RequestPickup(c, marker.daily ? PickupSource::Daily :
+                                    PickupSource::Chests, marker.mapId, marker.id);
                             }
                         }
                     }
@@ -6608,103 +6896,6 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             }
         }
 
-        // The chests of the world.
-        if (model && !model->markers.empty()) {
-            // The run that opens the chests, and the way to stop it.
-            {
-                const auto pick = c.text.Text("action.pick_chests", "Open every chest");
-                if (c.ui->button_enabled(c.ui->user, StringView(pick), 0, 0,
-                        !c.pickupRunActive.load())) {
-                    c.pickupRunPicked.store(0);
-                    c.pickupRunSkipped.store(0);
-                    c.pickupRunAll.store(true);
-                    c.pickupRunDaily.store(true);
-                    c.pickupRunSingle.store(0);
-                    c.pickupRunRequested.store(true);
-                }
-                if (c.pickupRunActive.load() && c.pickupRunDaily.load()) {
-                    const auto stop = c.text.Text("action.stop_chests", "Stop");
-                    if (c.ui->button_enabled(c.ui->user, StringView(stop), 0, 0, true)) {
-                        c.pickupRunActive.store(false);
-                        c.pickupRunRequested.store(false);
-                    }
-                    const std::string index = std::to_string(c.pickupRunIndex.load() + 1);
-                    const std::string total = std::to_string(c.pickupRunTotal.load());
-                    const std::string picked = std::to_string(c.pickupRunPicked.load());
-                    const std::array<std::string_view, 3> arguments{index, total, picked};
-                    const auto label = c.text.Format("state.picking_chests",
-                        "Opening the chests {0}/{1}, {2} opened", arguments);
-                    c.ui->text(c.ui->user, StringView(label));
-                }
-            }
-        }
-
-        // The kibo eggs of the world.
-        if (model && !model->eggs.empty()) {
-            // The run that picks the eggs up, and the way to stop it.
-            {
-                const auto pick = c.text.Text("action.pick_eggs", "Pick up every egg");
-                if (c.ui->button_enabled(c.ui->user, StringView(pick), 0, 0,
-                        !c.pickupRunActive.load())) {
-                    c.pickupRunPicked.store(0);
-                    c.pickupRunSkipped.store(0);
-                    c.pickupRunAll.store(true);
-                    c.pickupRunDaily.store(false);
-                    c.pickupRunSingle.store(0);
-                    c.pickupRunRequested.store(true);
-                }
-                if (c.pickupRunActive.load() && !c.pickupRunDaily.load()) {
-                    const auto stop = c.text.Text("action.stop_eggs", "Stop");
-                    if (c.ui->button_enabled(c.ui->user, StringView(stop), 0, 0, true)) {
-                        c.pickupRunActive.store(false);
-                        c.pickupRunRequested.store(false);
-                    }
-                    const std::string index = std::to_string(c.pickupRunIndex.load() + 1);
-                    const std::string total = std::to_string(c.pickupRunTotal.load());
-                    const std::string picked = std::to_string(c.pickupRunPicked.load());
-                    const std::array<std::string_view, 3> arguments{index, total, picked};
-                    const auto label = c.text.Format("state.picking",
-                        "Picking up the eggs {0}/{1}, {2} taken", arguments);
-                    c.ui->text(c.ui->user, StringView(label));
-                }
-            }
-            // The eggs themselves.
-            const auto cell = [&](std::string_view text) {
-                c.ui->table_next_column(c.ui->user);
-                if (c.ui->text_wrapped) c.ui->text_wrapped(c.ui->user, StringView(text));
-                else c.ui->text(c.ui->user, StringView(text));
-            };
-            if (c.ui->begin_table(c.ui->user, StringView("map-markers-eggs"), 5,
-                    CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) {
-                c.ui->table_next_row(c.ui->user);
-                cell(c.text.Text("table.egg", "Egg"));
-                cell(c.text.Text("table.egg_state", "State"));
-                cell(c.text.Text("table.egg_map", "Map"));
-                cell(c.text.Text("table.position", "World coordinates"));
-                cell(c.text.Text("table.action", "Action"));
-                for (const auto& egg : model->eggs) {
-                    c.ui->table_next_row(c.ui->user);
-                    cell(std::to_string(egg.id));
-                    cell(c.text.Text("state.egg_live", "Visible nearby"));
-                    cell(egg.mapName.empty() ? std::to_string(egg.mapId) : egg.mapName);
-                    cell(std::to_string(egg.position.x) + ", " + std::to_string(egg.position.y) +
-                        ", " + std::to_string(egg.position.z));
-                    c.ui->table_next_column(c.ui->user);
-                    const std::string button = std::string(c.text.Text("action.pick_egg",
-                        "Pick up")) + "##egg" + std::to_string(egg.id);
-                    if (c.ui->button_enabled(c.ui->user, StringView(button), 0, 0,
-                            egg.hasPosition && !c.pickupRunActive.load())) {
-                        c.pickupRunPicked.store(0);
-                        c.pickupRunSkipped.store(0);
-                        c.pickupRunAll.store(false);
-                        c.pickupRunDaily.store(false);
-                        c.pickupRunSingle.store(egg.id);
-                        c.pickupRunRequested.store(true);
-                    }
-                }
-                c.ui->end_table(c.ui->user);
-            }
-        }
     } catch (...) {}
 }
 
@@ -6712,6 +6903,7 @@ struct ProgressPoll {
     Context& context;
     std::int32_t world{};
     bool changed{};
+    bool markersChanged{};
 };
 
 // Eggs can respawn at an already completed point. Revisit cached objects in
@@ -6736,6 +6928,21 @@ bool PollEggs(Context& c, std::int32_t world, Refresh refresh) {
     return changed;
 }
 
+// The daily reset can replace the IDs themselves. Checking the old IDs alone
+// then leaves a completed roster until the user manually refreshes the map.
+template<class ReadIds, class Rebuild>
+bool RefreshEggRoster(Context& c, std::int32_t world, ReadIds readIds, Rebuild rebuild) {
+    const bool changedMap = c.eggMap_ != world;
+    if (!changedMap && ++c.eggListPoll_ < 10) return false;
+    c.eggListPoll_ = 0;
+    std::vector<std::int32_t> ids;
+    if (!readIds(ids)) return false;
+    std::sort(ids.begin(), ids.end());
+    if (!changedMap && ids == c.worldEggIds_) return false;
+    rebuild(ids);
+    return true;
+}
+
 // Between scans recheck eggs and outstanding goals in the current map.
 CabbirdStatusV1 CABBIRD_CALL WorldWork(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
     try {
@@ -6756,6 +6963,9 @@ CabbirdStatusV1 CABBIRD_CALL WorldWork(void* raw, const CabbirdIl2CppApiV2* api)
             }
             return Ok();
         }
+        if (c.eggObjectType_ && poll.world == c.worldId_.load() && RefreshEggRoster(c, poll.world,
+                [&](auto& ids) { return EggPlaces(runtime, map, c.eggObjectType_, ids); },
+                [&](const auto& ids) { ReadEggs(runtime, c, &ids); })) poll.changed = true;
         if (c.eggObjectType_ && !c.eggs_.empty()) {
             namespace hud = cabbird::plugins::world_hud;
             cabbird::plugins::native::Runtime native(*api);
@@ -6766,10 +6976,14 @@ CabbirdStatusV1 CABBIRD_CALL WorldWork(void* raw, const CabbirdIl2CppApiV2* api)
                 const bool known = ServerState(runtime, map, id, complete, active);
                 if (known && complete) return {EggState::Taken};
                 if (known && !active) return {EggState::Inactive};
-                if (!manager) return {};
-                if (auto visible = hud::ReadVisibleEgg(native, scene, id, c.eggObjectType_)) {
-                    const auto& p = visible->position;
-                    return {EggState::Visible, {p.x, p.y, p.z}};
+                if (!manager) return {known ? EggState::Offscreen : EggState::Unknown};
+                if (auto* unit = hud::Unit(native, scene, id)) {
+                    if (native.Read<std::int32_t>(unit, "ObjectType", hud::kObjectKind) != c.eggObjectType_)
+                        return {EggState::Inactive};
+                    if (auto visible = hud::VisibleEggData(native, unit)) {
+                        const auto& p = visible->position;
+                        return {EggState::Visible, {p.x, p.y, p.z}};
+                    }
                 }
                 return {known ? EggState::Offscreen : EggState::Unknown};
             })) poll.changed = true;
@@ -6793,6 +7007,7 @@ CabbirdStatusV1 CABBIRD_CALL WorldWork(void* raw, const CabbirdIl2CppApiV2* api)
             } else if (!done && !ObjectComplete(runtime, map, id)) continue;
             marker.complete = true;
             marker.hasProgress = true;
+            poll.markersChanged = true;
             poll.changed = true;
         }
         return Ok();
@@ -6808,12 +7023,13 @@ std::int32_t RefreshWorld(Context& c) {
         // callback already cleared its observations before it failed.
         if (poll.changed || !c.eggObservations_.empty()) {
             c.eggObservations_.clear();
-            if (c.phase_ == Phase::Ready) Publish(c);
+            if (c.phase_ == Phase::Ready) Publish(c, !poll.markersChanged);
         }
         return 0;
     }
     const bool changedWorld = poll.world > 0 && c.worldId_.exchange(poll.world) != poll.world;
-    if ((changedWorld || poll.changed) && c.phase_ == Phase::Ready) Publish(c);
+    if ((changedWorld || poll.changed) && c.phase_ == Phase::Ready)
+        Publish(c, !changedWorld && !poll.markersChanged);
     return poll.world;
 }
 
@@ -6879,7 +7095,7 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
             const bool other = map > 0 && map != world;
             // What is asked for now takes the place of what was asked before.
             CancelCrossMap(c);
-            if (other && (world <= 0 || manual->uid < 0)) {
+            if (other && (world <= 0 || (manual->uid < 0 && !manual->egg))) {
                 if (c.core && c.core->log) {
                     const std::string detail = "MapMarkers: the player is not moved, the place is in the map " +
                         std::to_string(map) + " and the player is in the map " + std::to_string(world);
@@ -6951,7 +7167,7 @@ const CabbirdPluginDescriptorV1 kDescriptor = {
     cabbird::sdk::StringView("carolbicsi.map-markers"),
     cabbird::sdk::StringView("Map Markers"),
     cabbird::sdk::StringView("Cabbird, CarolBicsi"),
-    cabbird::sdk::StringView("1.4.1"),
+    cabbird::sdk::StringView("1.4.4"),
     Load,
     Start,
     Stop,

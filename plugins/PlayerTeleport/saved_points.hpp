@@ -1,6 +1,6 @@
 #pragma once
 
-#include "cabbird/plugin_support/spatial.hpp"
+#include "cabbird/plugin_support/feature_hotkeys.hpp"
 
 #include <charconv>
 #include <sstream>
@@ -9,13 +9,19 @@
 
 namespace player_teleport {
 using cabbird::plugins::Json;
+using PointKey = cabbird::plugins::FeatureHotkeys::Binding;
 
 struct SavedPoint {
     std::string name;
     std::array<double, 3> position{};
     std::int32_t scene{}; // Game world ID; never the host generation counter.
+    PointKey hotkey{}; // Local preference, deliberately absent from the exchange format.
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SavedPoint, name, position, scene)
+
+inline bool SamePoint(const SavedPoint& left, const SavedPoint& right) {
+    return left.scene == right.scene && left.name == right.name;
+}
 
 inline void ValidatePoint(const SavedPoint& point) {
     if (point.name.empty() || point.name.find_first_not_of(" \t\r\n") == std::string::npos ||
@@ -118,6 +124,10 @@ public:
         Json point = ObjectSchema({{"name", {{"type", "string"}, {"minLength", 1}, {"maxLength", 160}}},
             {"position", ArraySchema(3, NumberSchema(-1e6, 1e6))},
             {"scene", {{"type", "integer"}, {"minimum", INT32_MIN}, {"maximum", INT32_MAX}}}});
+        // Add after ObjectSchema builds the required fields, so version 1 stays readable.
+        point["properties"]["hotkey"] = ObjectSchema({
+            {"key", {{"type", "integer"}, {"minimum", 1}, {"maximum", 254}}},
+            {"modifiers", {{"type", "integer"}, {"minimum", 0}, {"maximum", 15}}}});
         const auto schema = ObjectSchema({{"points", {{"type", "array"}, {"maxItems", 10000}, {"items", point}}}}).dump();
         CabbirdGenerationHandleV1 handle{};
         const auto status = config_->register_schema(config_->user, StringView(kId), 1,
@@ -134,36 +144,73 @@ public:
                 throw std::runtime_error("Could not read saved points");
             const auto document = Json::parse(text);
             auto points = document.at("points").get<List>();
-            for (const auto& point_value : points) ValidatePoint(point_value);
+            for (std::size_t i{}; i < points.size(); ++i) {
+                ValidatePoint(points[i]);
+                const auto& item = document.at("points")[i];
+                if (item.contains("hotkey")) {
+                    const auto& key = item.at("hotkey");
+                    const PointKey binding{key.at("key").get<std::uint32_t>(), key.at("modifiers").get<std::uint32_t>()};
+                    if (FeatureHotkeys::ValidBinding(binding, false)) points[i].hotkey = binding;
+                }
+            }
             snapshot_.store(std::make_shared<const List>(std::move(points)));
         }
         return cabbird::sdk::Ok();
     }
     std::shared_ptr<const List> Snapshot() const { return snapshot_.load(); }
+    // Render only. Keep row indices tied to the exact immutable list being drawn.
+    const std::vector<std::size_t>& Matches(const std::shared_ptr<const List>& points, std::string_view filter) {
+        if (visibleSnapshot_.lock() == points && visibleFilter_ == filter) return visible_;
+        visible_.clear();
+        visible_.reserve(points->size());
+        for (std::size_t i{}; i < points->size(); ++i)
+            if (filter.empty() || (*points)[i].name.find(filter) != std::string::npos)
+                visible_.push_back(i);
+        visibleSnapshot_ = points;
+        visibleFilter_ = filter;
+        return visible_;
+    }
     void Merge(const List& additions) {
         std::scoped_lock lock(mutex_);
         auto next = *snapshot_.load();
         for (const auto& point : additions) {
             ValidatePoint(point);
             const auto found = std::find_if(next.begin(), next.end(), [&](const auto& old) {
-                return old.name == point.name && old.scene == point.scene;
+                return SamePoint(old, point);
             });
-            if (found == next.end()) next.push_back(point);
-            else *found = point;
+            if (found == next.end()) next.push_back({point.name, point.position, point.scene});
+            else found->position = point.position;
         }
         Commit(std::move(next));
     }
     void Remove(const SavedPoint& point) {
         std::scoped_lock lock(mutex_);
         auto next = *snapshot_.load();
-        std::erase_if(next, [&](const auto& old) { return old.name == point.name && old.scene == point.scene; });
+        std::erase_if(next, [&](const auto& old) { return SamePoint(old, point); });
         Commit(std::move(next));
+    }
+    bool SetHotkey(const SavedPoint& point, PointKey binding) {
+        if (!cabbird::plugins::FeatureHotkeys::ValidBinding(binding, false)) return false;
+        std::scoped_lock lock(mutex_);
+        auto next = *snapshot_.load();
+        const auto found = std::find_if(next.begin(), next.end(), [&](const auto& old) { return SamePoint(old, point); });
+        if (found == next.end()) return false;
+        if (found->hotkey == binding) return true;
+        found->hotkey = binding;
+        Commit(std::move(next));
+        return true;
     }
     bool Stop() noexcept { return queue_.Flush(); }
 
 private:
     void Commit(List next) {
-        const auto document = Json{{"points", next}}.dump();
+        Json local = next;
+        for (std::size_t i{}; i < next.size(); ++i) {
+            const auto key = next[i].hotkey;
+            if (key.virtual_key)
+                local[i]["hotkey"] = {{"key", key.virtual_key}, {"modifiers", key.modifiers}};
+        }
+        const auto document = Json{{"points", std::move(local)}}.dump();
         if (next.size() > 10000 || document.size() > 1024 * 1024)
             throw std::runtime_error("Saved points exceed the host 1 MiB document limit");
         if (!queue_.Queue(document)) throw std::runtime_error("Could not queue saved points");
@@ -174,5 +221,8 @@ private:
     cabbird::sdk::ConfigSaveQueue queue_;
     std::mutex mutex_;
     std::atomic<std::shared_ptr<const List>> snapshot_{std::make_shared<const List>()};
+    std::weak_ptr<const List> visibleSnapshot_;
+    std::string visibleFilter_;
+    std::vector<std::size_t> visible_;
 };
 } // namespace player_teleport

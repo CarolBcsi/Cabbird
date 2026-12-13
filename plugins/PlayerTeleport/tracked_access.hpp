@@ -57,9 +57,7 @@ public:
         if (key == "get_CurWorldId") return Shape(cls,name,{},"System.Int32",false);
         if (key == "get_MapMgr") return Shape(cls,name,{},"Azur.Gameplay.MapManager.MapManager",true);
         if (key == "get_WorldMapMgr") return Shape(cls,name,{},"Azur.Gameplay.World.WorldMapMgr",true);
-        if (key == "GetMapNodeDic") return Shape(cls,name,{"System.Int32","System.Boolean"},
-            "System.Collections.Generic.Dictionary<Azur.Gameplay.MapManager.mapSievingType,System.Collections.Generic.List<Lens.Gameplay.UI.MapNodeBase>>",false);
-        if (key == "RefreshNodeTraceState" || key == "TeleportAndTraceNodeLogic" || key == "OnClick_Confirm")
+        if (key == "TeleportAndTraceNodeLogic" || key == "OnClick_Confirm")
             return Shape(cls,name,{},"System.Void",false);
         if (key == "IsTaskTargetInCurrentScene") return Shape(cls,name,{"System.Int32"},"System.Boolean",true);
         if (key == "OpenTaskJumpTarget") return Shape(cls,name,{"System.Int32","System.Action<System.Boolean>","System.Boolean"},"System.Void",true);
@@ -73,6 +71,12 @@ public:
             return method;
         }
         if (key == "GetTraceTaskList") return Shape(cls,name,{},"System.Collections.Generic.List<System.Int32>",false);
+        if (key == "GetTaskTraceInfos") return Shape(cls,name,{"System.Int32"},
+            "System.Collections.Generic.List<Azur.Gameplay.Task.TraceInfoBase>",false);
+        if (key == "GetPosition" && count == 3) {
+            ValidateVector();
+            return Shape(cls,name,{"System.Boolean&","System.Boolean","System.Int32"},"UnityEngine.Vector3",false);
+        }
         if (key == "TryGetLoadedTaskMetadata") return Shape(cls,name,{"System.Int32"},"Azur.Gameplay.Task.TaskActiveMetadata",false);
         if (key == "GetData" && count == 2) return Shape(cls,name,{"System.Int32","System.Int32"},"Azur.Gameplay.Table.TDWorldmap",true);
         if (key == "get_Position") return Shape(cls,name,{},"UnityEngine.Vector3",false);

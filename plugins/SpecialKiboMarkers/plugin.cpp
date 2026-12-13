@@ -5,11 +5,11 @@
 #include "cabbird/sdk/services/ui.h"
 #include "cabbird/sdk/services/ui_resources.h"
 #include "map_scan.hpp"
+#include "marker_controls.hpp"
 
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <limits>
 #include <memory>
 
 namespace {
@@ -21,9 +21,6 @@ constexpr auto kManager = "Lens.Gameplay.Modules.Azur.WorldHud.SpecialMonsterHud
 constexpr auto kWorld = "Lens.Gameplay.Modules.Azur.AzurWorld";
 // Metadata identities: no game addresses or field offsets are embedded here.
 constexpr std::array kFields{"m_MainScreenOuterDistanceSqr", "m_MainScreenHudDistanceSqr"};
-// Native ScreenUI is selected between the inner and outer squared thresholds.
-// A negative inner threshold keeps even nearby targets in the screen-guide list.
-constexpr std::array kDistances{std::numeric_limits<float>::max(), -1.0f};
 
 CabbirdStatusV1 Status(std::uint32_t code) noexcept { return {code, 0, {}}; }
 template<class T> const T* Query(const CabbirdHostApiV1* host, std::string_view id) {
@@ -33,6 +30,7 @@ template<class T> const T* Query(const CabbirdHostApiV1* host, std::string_view 
 struct Context {
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
     Localizer text;
+    special_kibo::MarkerControls controls;
     std::unique_ptr<special_kibo::MapScan> scan;
     const CabbirdCoreServiceV1* core{};
     const CabbirdIl2CppServiceV1* il2cpp{};
@@ -50,7 +48,7 @@ struct Context {
     std::array<std::uint32_t, kFields.size()> offsets{};
     bool bound{};
     CabbirdIl2CppGCHandleV1 owner{};
-    bool applied{};
+    float appliedRange{};
     std::array<float, kFields.size()> original{};
     std::chrono::steady_clock::time_point nextUpdate{};
 };
@@ -114,7 +112,7 @@ bool Refresh(Context& c, const Runtime& runtime, Object* manager) {
 }
 bool Restore(Context& c, const Runtime& runtime, Object* current) {
     if (!c.owner) return true;
-    c.applied = false;
+    c.appliedRange = 0.f;
     const auto& api = runtime.Functions();
     auto* owner = api.il2cpp_gchandle_get_target(c.owner);
     if (owner) {
@@ -129,9 +127,9 @@ bool Restore(Context& c, const Runtime& runtime, Object* current) {
     c.owner = {};
     return true;
 }
-bool Apply(Context& c, const Runtime& runtime, Object* manager) {
+bool Apply(Context& c, const Runtime& runtime, Object* manager, float range) {
     const auto& api = runtime.Functions();
-    if (c.applied && c.owner && api.il2cpp_gchandle_get_target(c.owner) == manager) return true;
+    if (c.appliedRange == range && c.owner && api.il2cpp_gchandle_get_target(c.owner) == manager) return true;
     if (!Restore(c, runtime, manager)) return false;
     if (!manager) return true; // The world is entering or leaving.
     if (!api.il2cpp_class_is_assignable_from(c.managerClass, api.il2cpp_object_get_class(manager))) return false;
@@ -139,14 +137,16 @@ bool Apply(Context& c, const Runtime& runtime, Object* manager) {
         if (!Read(c, manager, c.offsets[i], c.original[i])) return false;
     c.owner = api.il2cpp_gchandle_new(manager, false);
     if (!c.owner) return false;
+    // A negative inner threshold keeps nearby targets in the native guide list.
+    const std::array distances{range, -1.f};
     // Capture ownership before the first write so a partial failure is restorable.
     for (std::size_t i{}; i < kFields.size(); ++i) {
-        if (!Write(c, manager, c.offsets[i], kDistances[i])) {
+        if (!Write(c, manager, c.offsets[i], distances[i])) {
             static_cast<void>(Restore(c, runtime, manager));
             return false;
         }
     }
-    if (Refresh(c, runtime, manager)) { c.applied = true; return true; }
+    if (Refresh(c, runtime, manager)) { c.appliedRange = range; return true; }
     static_cast<void>(Restore(c, runtime, manager));
     return false;
 }
@@ -164,12 +164,15 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* user, const CabbirdIl2CppApiV1* api)
         Object* manager{};
         if (!runtime.Invoke(c.getManager, nullptr, nullptr, &manager)) return Status(CABBIRD_STATUS_V1_FAILED);
         c.hudReady = manager != nullptr;
-        const bool ok = c.running.load() ? Apply(c, runtime, manager) : Restore(c, runtime, manager);
+        const auto refresh = c.running.load() && manager && c.refreshRequested.exchange(false);
+        const auto range = c.running.load() ? c.controls.DesiredRange(manager != nullptr, refresh) : 0.f;
+        const bool ok = range > 0.f ? Apply(c, runtime, manager, range) : Restore(c, runtime, manager);
         if (!ok) LogApply(c);
+        if (!ok && refresh) c.refreshRequested.store(true);
         if (ok && c.running.load() && c.scan) {
-            if (c.refreshRequested.exchange(false)) {
+            if (refresh) {
                 const auto status = c.scan->Cleanup(runtime);
-                if (!Succeeded(status)) return status;
+                if (!Succeeded(status)) { c.refreshRequested.store(true); return status; }
             }
             c.scan->Tick(runtime);
         }
@@ -194,7 +197,9 @@ void CABBIRD_CALL Update(void* user, double) noexcept {
     try {
         auto& c = *static_cast<Context*>(user);
         const auto now = std::chrono::steady_clock::now();
-        if (!c.running.load() || now < c.nextUpdate) return;
+        if (!c.running.load()) return;
+        c.controls.Update();
+        if (now < c.nextUpdate) return;
         c.nextUpdate = now + std::chrono::milliseconds(c.scan && c.scan->InProgress() ? 0 : 100);
         const bool requested = c.refreshRequested.load() || c.display.load().phase == special_kibo::ScanPhase::Unavailable;
         const auto status = c.il2cpp->with_runtime(c.il2cpp->user, GameWork, &c);
@@ -216,9 +221,12 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             !c->il2cpp || !c->il2cpp->with_runtime ||
             !c->metadata || !c->metadata->resolve_method || !c->metadata->resolve_instance_field ||
             !c->lifecycle || !c->lifecycle->register_stop_cleanup || !c->lifecycle->unregister_stop_cleanup ||
-            !c->ui || !c->ui->button_enabled || !c->ui->text_wrapped || !c->windows || !c->windows->register_window ||
+            !c->ui || !c->ui->button || !c->ui->checkbox || !c->ui->slider_float || !c->ui->separator || !c->ui->text ||
+            !c->ui->button_enabled || !c->ui->text_wrapped || !c->windows || !c->windows->register_window ||
             !c->windows->release_window || !c->windows->state || !c->windows->begin || !c->windows->end)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        const auto configured = c->controls.Bind(host, c->text);
+        if (!Succeeded(configured)) return configured;
         c->scan = std::make_unique<special_kibo::MapScan>(Host(host), c->text);
         const auto status = c->lifecycle->register_stop_cleanup(c->lifecycle->user, Cleanup, c.get(), &c->cleanup);
         if (!Succeeded(status)) return status;
@@ -233,8 +241,8 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* user) noexcept {
         CabbirdWindowSpecV1 spec{};
         spec.struct_size = sizeof(spec); spec.id = StringView("special-kibo-markers");
         spec.title = StringView(title);
-        spec.initial_width = 390; spec.initial_height = 130;
-        spec.minimum_width = 220; spec.minimum_height = 100;
+        spec.initial_width = 400; spec.initial_height = 390;
+        spec.minimum_width = 260; spec.minimum_height = 135;
         spec.maximum_width = 8192; spec.maximum_height = 8192; spec.default_open = 1;
         const auto status = c.windows->register_window(c.windows->user, &spec, &c.window);
         if (!Succeeded(status)) return status;
@@ -247,6 +255,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* user, std::uint32_t) noexcept {
     try {
         auto& c = *static_cast<Context*>(user);
         c.running.store(false);
+        const bool saved = c.controls.Stop();
         // The host invokes Cleanup in Game before this Lifecycle callback.
         if (c.owner || (c.scan && !c.scan->Stopped())) return Status(CABBIRD_STATUS_V1_FAILED);
         if (c.window.id) {
@@ -257,7 +266,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* user, std::uint32_t) noexcept {
         const auto status = c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.cleanup);
         if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return status;
         c.cleanup = {};
-        return Ok();
+        return saved ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 void CABBIRD_CALL Unload(void* user) noexcept { try { delete static_cast<Context*>(user); } catch (...) {} }
@@ -277,11 +286,19 @@ void CABBIRD_CALL Draw(void* user, const CabbirdUiServiceV1*) noexcept {
     try {
         auto& c = *static_cast<Context*>(user);
         CabbirdWindowStateV1 state{sizeof(state)};
-        if (!c.running.load() || !c.window.id || !Succeeded(c.windows->state(c.windows->user, c.window, &state)) || !state.open) return;
+        if (!c.running.load() || !c.window.id || !Succeeded(c.windows->state(c.windows->user, c.window, &state)) || !state.open) {
+            c.controls.CancelCapture();
+            return;
+        }
         std::int32_t visible{};
-        if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) return;
+        if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) {
+            c.controls.CancelCapture();
+            return;
+        }
         struct End { Context& c; ~End() { static_cast<void>(c.windows->end(c.windows->user, c.window)); } } end{c};
-        if (visible) DrawStatus(c);
+        if (!visible) { c.controls.CancelCapture(); return; }
+        DrawStatus(c);
+        c.controls.Draw(c.ui);
     } catch (...) {}
 }
 } // namespace
@@ -291,7 +308,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     descriptor->id = StringView("cabbird.special-kibo-markers");
     descriptor->name = StringView("Special Kibo Markers");
-    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.0.3");
+    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.1.1");
     descriptor->on_load = Load; descriptor->on_start = Start; descriptor->on_stop = Stop;
     descriptor->on_unload = Unload; descriptor->on_update = Update; descriptor->on_draw = Draw;
     return Ok();

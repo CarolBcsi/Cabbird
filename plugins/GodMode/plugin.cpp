@@ -3,10 +3,12 @@
 #include "cabbird/sdk/profile.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "cabbird/sdk/services/unity_metadata.h"
+#include "cabbird/plugin_support/feature_hotkeys.hpp"
 
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
 
 namespace {
 using namespace cabbird::sdk;
@@ -14,6 +16,7 @@ using Object = CabbirdIl2CppObjectV1;
 using Method = CabbirdMethodInfoV1;
 using Class = CabbirdIl2CppClassV1;
 using Runtime = cabbird::sdk::il2cpp::Context;
+namespace controls = cabbird::plugins;
 constexpr auto kNamespace = "Lens.Gameplay.Modules.BigWorld";
 constexpr auto kData = "Lens.Gameplay.Modules.BigWorld.BaseData";
 constexpr auto kAlive = "Lens.Gameplay.Modules.BigWorld.AliveData";
@@ -36,6 +39,15 @@ struct OwnedElement { Identity owner; std::uint64_t unique{}; };
 struct Context {
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
     Localizer text;
+    controls::ConfigStore config;
+    controls::FeatureHotkeys hotkeys;
+    const CabbirdUiServiceV1* ui{};
+    std::mutex settingsMutex;
+    int desired{1};
+    std::atomic_bool enabled{true};
+    float width{360}, height{240};
+    const CabbirdWindowServiceV1* windows{};
+    CabbirdGenerationHandleV1 window{};
     const CabbirdCoreServiceV1* core{};
     const CabbirdUnityPlayerServiceV1* player{};
     const CabbirdIl2CppServiceV1* il2cpp{};
@@ -59,6 +71,68 @@ struct Context {
     CabbirdUnityPlayerSnapshotV1 playerFrame{sizeof(playerFrame)};
     std::chrono::steady_clock::time_point nextBind{}, nextApply{};
 };
+
+controls::Json SettingsDocument(const Context& c) {
+    return {{"enabled",c.desired},{"width",c.width},{"height",c.height}};
+}
+void SaveSettingsLocked(Context& c) {
+    if (!c.config.Queue(SettingsDocument(c)))
+        c.core->log(c.core->user,CABBIRD_CORE_LOG_LEVEL_V1_ERROR,
+            StringView(c.text.Text("log.save","God Mode settings could not be saved")));
+}
+bool ControlsAvailable(const CabbirdUiServiceV1* ui) {
+    return ui &&
+        ui->text && ui->checkbox && ui->button && ui->same_line && ui->open_popup &&
+        ui->begin_popup_modal && ui->end_popup && ui->close_current_popup;
+}
+CabbirdStatusV1 BindControls(Context& c,const CabbirdHostApiV1* host) {
+    const auto status = c.config.Bind(host,"god-mode-settings",controls::ObjectSchema({
+        {"enabled",controls::ToggleSchema()},{"width",controls::NumberSchema(100,8192)},
+        {"height",controls::NumberSchema(100,8192)}}));
+    if (!Succeeded(status)) return status;
+    try {
+        if (const auto document = c.config.Read()) {
+            const auto enabled = document->at("enabled").get<int>();
+            const auto width = document->at("width").get<float>(), height = document->at("height").get<float>();
+            if (controls::Toggle(enabled) && controls::Range(width,100,8192) && controls::Range(height,100,8192)) {
+                c.desired = enabled; c.width = width; c.height = height;
+            }
+        }
+    } catch (...) {}
+    c.enabled.store(c.desired != 0);
+    return c.hotkeys.Bind(host,c.text,{{"enabled","settings.enabled","Enable God Mode",
+        [&c]{ std::scoped_lock lock(c.settingsMutex); return c.desired != 0; },
+        [&c](bool value,bool transient){
+            std::scoped_lock lock(c.settingsMutex); c.enabled.store(value);
+            if (!transient && c.desired != (value ? 1 : 0)) { c.desired = value ? 1 : 0; SaveSettingsLocked(c); }
+        },{}}});
+}
+void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
+    try {
+        auto& c = *static_cast<Context*>(raw);
+        std::int32_t visible{};
+        if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) {
+            c.hotkeys.CancelCapture();
+            return;
+        }
+        struct End {
+            Context& context;
+            ~End() { context.windows->end(context.windows->user, context.window); }
+        } end{c};
+        if (!visible) { c.hotkeys.CancelCapture(); return; }
+        if (!ui) ui = c.ui;
+        {
+            std::scoped_lock lock(c.settingsMutex);
+            auto enabled = c.desired;
+            if (ui->checkbox(ui->user, StringView(c.text.Text("settings.enabled", "Enable God Mode")), &enabled)) {
+                c.desired = enabled;
+                c.enabled.store(enabled != 0);
+                SaveSettingsLocked(c);
+            }
+        }
+        c.hotkeys.Draw(ui);
+    } catch (...) {}
+}
 
 void LogOnce(Context& c, std::uint32_t bit, std::string_view key, std::string_view fallback) noexcept {
     try {
@@ -338,7 +412,7 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw, const CabbirdIl2CppApiV1* api) 
         }
         const auto& player = c.playerFrame;
         Identity identity;
-        const bool active = c.running.load() &&
+        const bool active = c.running.load() && c.enabled.load() &&
             (player.flags & CABBIRD_UNITY_PLAYER_V1_VALID) &&
             !(player.flags & CABBIRD_UNITY_PLAYER_V1_IDENTITY_PROXIMITY) &&
             ReadIdentity(c, static_cast<std::uintptr_t>(player.entity_id), identity);
@@ -360,19 +434,23 @@ CabbirdStatusV1 CABBIRD_CALL RestoreWork(void* raw, const CabbirdIl2CppApiV1* ap
 CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        c.running.store(false);
-        if (!c.owned.unique) return Ok();
+        const bool released = c.hotkeys.ReleaseHolds();
+        c.running.store(false); c.enabled.store(false);
+        if (!c.owned.unique) return released ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
         const auto status = c.il2cpp->with_runtime(c.il2cpp->user, RestoreWork, &c);
         if (!Succeeded(status)) LogOnce(c, 4, "log.restore", "God Mode: the owned invincibility element could not be removed.");
-        return status;
+        return released ? status : Status(CABBIRD_STATUS_V1_FAILED);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 void CABBIRD_CALL Update(void* raw, double) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
         if (!c.running.load()) return;
+        { std::scoped_lock lock(c.settingsMutex); c.enabled.store(c.desired != 0); }
+        c.hotkeys.Update();
+        if (!c.enabled.load() && !c.owned.unique) return;
         c.playerFrame = {sizeof(c.playerFrame)};
-        // The host plugin switch owns activation. Renew player demand on each active Game tick.
+        // Player demand follows the effective feature state, including temporary holds.
         static_cast<void>(c.player->snapshot(c.player->user, &c.playerFrame));
         const auto now = std::chrono::steady_clock::now();
         if (!c.bound && now < c.nextBind) return;
@@ -397,11 +475,17 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** result) n
         c->il2cpp = Query<CabbirdIl2CppServiceV1>(host, CABBIRD_IL2CPP_SERVICE_V1_ID);
         c->metadata = Query<CabbirdUnityMetadataServiceV1>(host, CABBIRD_UNITY_METADATA_SERVICE_V1_ID);
         c->lifecycle = Query<CabbirdGameLifecycleServiceV1>(host, CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID);
+        c->ui = Query<CabbirdUiServiceV1>(host, CABBIRD_UI_SERVICE_V1_ID);
+        c->windows = Query<CabbirdWindowServiceV1>(host, CABBIRD_WINDOW_SERVICE_V1_ID);
         if (!c->core || !c->core->read_memory || !c->core->module_base || !c->core->log ||
             !c->player || !c->player->snapshot || !c->il2cpp || !c->il2cpp->with_runtime ||
             !c->metadata || !c->metadata->resolve_method || !c->metadata->resolve_instance_field ||
-            !c->lifecycle || !c->lifecycle->register_stop_cleanup || !c->lifecycle->unregister_stop_cleanup)
+            !c->lifecycle || !c->lifecycle->register_stop_cleanup || !c->lifecycle->unregister_stop_cleanup ||
+            !ControlsAvailable(c->ui) || !c->windows || !c->windows->register_window ||
+            !c->windows->release_window || !c->windows->begin || !c->windows->end)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        const auto controlsStatus = BindControls(*c,host);
+        if (!Succeeded(controlsStatus)) return controlsStatus;
         auto profile = LoadProfile(Host(host), "compatibility.profile.json",
             {"ap", "GameAssembly.dll", "il2cpp", "cabbird.god-mode.v1"});
         if (!profile) {
@@ -426,6 +510,19 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** result) n
 CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
+        // The manager switch still works on its own. Key configuration is opt-in.
+        CabbirdWindowSpecV1 spec{sizeof(spec)};
+        const auto title = c.text.Text("window.title", "God Mode");
+        spec.id = StringView("god-mode-controls");
+        spec.title = StringView(title);
+        spec.initial_width = c.width;
+        spec.initial_height = c.height;
+        spec.minimum_width = 220;
+        spec.minimum_height = 120;
+        spec.maximum_width = spec.maximum_height = 8192;
+        spec.default_open = 0;
+        const auto registered = c.windows->register_window(c.windows->user, &spec, &c.window);
+        if (!Succeeded(registered)) return registered;
         c.running.store(true);
         return Ok();
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
@@ -434,13 +531,21 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
         c.running.store(false);
+        c.enabled.store(false);
+        const bool hotkeysSaved = c.hotkeys.Stop();
+        const bool settingsSaved = c.config.Stop();
         if (c.owned.unique) return Status(CABBIRD_STATUS_V1_FAILED);
         if (c.cleanup.id) {
             const auto status = c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.cleanup);
             if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return status;
             c.cleanup = {};
         }
-        return Ok();
+        if (c.window.id) {
+            const auto released = c.windows->release_window(c.windows->user, c.window);
+            if (!Succeeded(released) && released.code != CABBIRD_STATUS_V1_NOT_FOUND) return released;
+            c.window = {};
+        }
+        return hotkeysSaved && settingsSaved ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 void CABBIRD_CALL Unload(void* raw) noexcept { try { delete static_cast<Context*>(raw); } catch (...) {} }
@@ -450,8 +555,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     descriptor->id = StringView("cabbird.god-mode"); descriptor->name = StringView("God Mode");
-    descriptor->author = StringView("Cabbird"); descriptor->version = StringView("1.0.0");
+    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.1.0");
     descriptor->on_load = Load; descriptor->on_start = Start; descriptor->on_stop = Stop;
-    descriptor->on_unload = Unload; descriptor->on_update = Update; descriptor->on_draw = nullptr;
+    descriptor->on_unload = Unload; descriptor->on_update = Update; descriptor->on_draw = Draw;
     return Ok();
 }

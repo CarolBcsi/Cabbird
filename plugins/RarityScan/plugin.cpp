@@ -178,6 +178,9 @@ constexpr auto kEntityType = "Lens.Gameplay.Modules.BigWorld.Entity";
 // needs a moment to travel and to load the area the pet stands in.
 constexpr ULONGLONG kCatchTravelMs = 800;
 
+// An unloaded target should not hold the UI for a full response window.
+constexpr ULONGLONG kCatchSearchMs = 3000;
+
 // How long the answer of the server is waited for, in milliseconds.
 constexpr ULONGLONG kCatchAnswerMs = 20000;
 
@@ -1664,7 +1667,7 @@ bool ReadGroupAppearance(const Runtime& runtime, const Method* method, std::int3
 // The automatic sweep: the plugin walks the map on its own, because the
 // server only sends an area's objects once and the map is too big to cover by
 // hand.
-enum class Sweep : std::uint8_t { Idle, Teleport, Wait, Scan };
+enum class Sweep : std::uint8_t { Idle, Teleport, Arrival, Wait, Scan, Return, ReturnArrival };
 
 struct SweepPoint {
     // How often this place has been walked to.
@@ -2390,6 +2393,11 @@ struct Context {
     // put back when it is over.
     std::array<double, 3> sweepOrigin_{};
     bool sweepHasOrigin_{};
+    std::int32_t sweepWorldId_{};
+    std::uint64_t sweepOriginEntityId_{}, sweepOriginGeneration_{};
+    std::uint32_t sweepTravelSequence_{};
+    Clock::time_point sweepDeadline_{};
+    std::atomic<std::shared_ptr<const std::string>> sweepFailure_{};
     std::atomic_bool sweepStartRequested_{};
     // The walk is after the groups the map has not been read at yet.
     std::atomic_bool sweepNightRequested_{};
@@ -7440,7 +7448,7 @@ void TryCatchAgain(Context& c) {
     c.catchPollUntil_.store(0);
     c.catchAsked_.store(false);
     c.catchEarliest_.store(GetTickCount64() + kCatchRetryMs);
-    c.catchDeadline_.store(GetTickCount64() + kCatchAnswerMs);
+    c.catchDeadline_.store(GetTickCount64() + kCatchSearchMs);
 }
 
 // Counts a try of the catch.
@@ -8618,9 +8626,10 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         // switched off until it is over. The numbers of the scan are written
         // to the log when the scan is done; the window only says what the
         // player has to act on.
+        const auto sweepFailure = c.sweepFailure_.load();
         if (model || c.sweepRunning_.load() || c.sweepStartRequested_.load() ||
             c.sweepStopRequested_.load()) {
-            if (model && model->phase == Phase::Unavailable) {
+            if (model && model->phase == Phase::Unavailable && !sweepFailure) {
                 // The scan cannot run. The reason is said here, for the
                 // player is the one who has to deal with it (a profile that
                 // does not fit the game, a game build that is not supported).
@@ -8776,13 +8785,16 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             }
         }
 
-        if (model && !model->areas.empty()) {
+        if (sweepFailure) c.ui->text(c.ui->user, StringView(*sweepFailure));
+        if ((model && !model->areas.empty()) || c.sweepRunning_.load()) {
             // The automatic sweep walks the map on its own.
             const bool sweeping = c.sweepRunning_.load();
+            const bool canStart = !busy && model && model->phase == Phase::Ready;
+            const bool returning = c.sweepGoBack_.load();
             // The walk can be after the groups the map has not been read at
             // yet. It is shorter than the whole map, for the groups that
             // are read are known already.
-            if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("action.sweep_night", "Sweep the night pets of the whole map")), 0, 0, !sweeping)) {
+            if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("action.sweep_night", "Sweep the night pets of the whole map")), 0, 0, canStart)) {
                 c.sweepNightRequested_.store(true);
                 c.sweepStartRequested_.store(true);
             }
@@ -8790,26 +8802,26 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             // again from the beginning. The places of the pets do not change
             // from one day to the next, so the record is emptied only when it
             // is wrong.
-            if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("action.clear_map", "Empty the record of the map")), 0, 0, !sweeping)) {
+            if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("action.clear_map", "Empty the record of the map")), 0, 0, !busy)) {
                 c.clearMap_.store(true);
             }
             const auto& sweepLabel = sweeping
                 ? c.words.Text("action.sweep_stop", "Stop the sweep")
                 : c.words.Text("action.sweep_start", "Sweep the whole map of pets");
-            if (c.ui->button_enabled(c.ui->user, StringView(sweepLabel), 0, 0, true)) {
+            if (c.ui->button_enabled(c.ui->user, StringView(sweepLabel), 0, 0, canStart || (sweeping && !returning))) {
                 if (sweeping) {
                     // The places of the walk belong to the game thread, so the
                     // window only asks for the end of the sweep.
                     c.sweepStopRequested_.store(true);
-                    // The player is put back where the sweep found it.
-                    c.sweepGoBack_ = true;
                 } else {
                     // The reading of the game happens in the game's own
                     // thread, so the window only asks for it.
                     c.sweepStartRequested_ = true;
                 }
             }
-            if (sweeping) {
+            if (returning) {
+                c.ui->text(c.ui->user, StringView(c.words.Text("state.returning", "Returning to the starting point")));
+            } else if (sweeping) {
                 const std::string done = std::to_string(c.sweepIndex_.load(std::memory_order_acquire)),
                     count = std::to_string(c.sweepTotal_.load());
                 const std::string_view sweepArgs[]{done, count};
@@ -9263,6 +9275,10 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         c.sweepStep_ = false;
         c.sweep_ = Sweep::Idle;
         c.sweepRunning_.store(false);
+        c.sweepStartRequested_.store(false);
+        c.sweepStopRequested_.store(false);
+        c.sweepNightRequested_.store(false);
+        c.sweepFailure_.store(nullptr);
         c.sweepPoints_.clear();
         c.sweepIndex_.store(0, std::memory_order_release);
         c.sweepHasOrigin_ = false;
@@ -9407,6 +9423,134 @@ bool RefreshCacheDay(Context& c) {
     return true;
 }
 
+void EndSweep(Context& c, std::string failure = {}) {
+    c.sweep_ = Sweep::Idle;
+    c.sweepGoBack_ = false;
+    c.sweepHasOrigin_ = false;
+    c.sweepPoints_.clear();
+    c.sweepVisits_.clear();
+    c.sweepPending_ = 0;
+    c.sweepTotal_.store(0);
+    c.sweepRunning_.store(false);
+    if (!failure.empty())
+        c.sweepFailure_.store(std::make_shared<const std::string>(std::move(failure)));
+}
+
+void BeginSweep(Context& c, bool night, bool captureBusy) {
+    c.sweepFailure_.store(nullptr);
+    c.sweepIndex_.store(0);
+    if (captureBusy) {
+        EndSweep(c, c.text.Text("sweep.error.busy", "Finish the current catch before starting a sweep"));
+        return;
+    }
+    CabbirdUnityPlayerSnapshotV1 player{sizeof(player)};
+    if (c.phase_ != Phase::Ready || !c.player || !c.player->snapshot ||
+        !Succeeded(c.player->snapshot(c.player->user, &player)) ||
+        !(player.flags & CABBIRD_UNITY_PLAYER_V1_VALID) || !player.entity_id || !UsablePlace(player.position)) {
+        EndSweep(c, c.text.Text("sweep.error.not_ready", "Return to the world and scan the map again"));
+        return;
+    }
+    c.sweepNight_ = night;
+    BuildSweepPlaces(c);
+    if (c.sweepPoints_.empty()) {
+        EndSweep(c, c.text.Text("sweep.error.no_blocks", "No scan points found. Scan the map again"));
+        return;
+    }
+    std::copy_n(player.position, 3, c.sweepOrigin_.begin());
+    c.sweepWorldId_ = c.worldId_;
+    c.sweepOriginEntityId_ = player.entity_id;
+    c.sweepOriginGeneration_ = player.generation;
+    c.sweepHasOrigin_ = true;
+    c.sweepGoBack_ = false;
+    c.sweepVisits_.clear();
+    c.sweepRolled_.clear();
+    c.sweepPets_.clear();
+    c.sweepRareIds_.clear();
+    c.sweepRolledCount_ = c.sweepUnanswered_ = c.sweepSilent_ = 0;
+    c.sweepLastKnown_ = c.petKnown_;
+    c.sweepIdle_ = 0;
+    c.recheckPending_ = false;
+    c.recheckUsed_ = true;
+    c.sweep_ = Sweep::Teleport;
+    if (c.core && c.core->log) {
+        const std::string detail = "RarityScan: the sweep begins with " +
+            std::to_string(c.sweepPoints_.size()) + " places to walk to" +
+            (night ? ", and it is after the night pets" : "");
+        c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(detail));
+    }
+}
+
+// The service acknowledges a queued move before it can report the outcome.
+// Only a new result for this player and destination may advance the sweep.
+void UpdateSweepTravel(Context& c) {
+    const bool returning = c.sweep_ == Sweep::Return || c.sweep_ == Sweep::ReturnArrival;
+    const bool waiting = c.sweep_ == Sweep::Arrival || c.sweep_ == Sweep::ReturnArrival;
+    const auto index = c.sweepIndex_.load();
+    const auto fail = [&](bool refused) {
+        if (returning) EndSweep(c, c.text.Text("sweep.error.return", "Could not return to the starting point"));
+        else if (refused) EndSweep(c, c.text.Text("sweep.error.teleport", "Move refused. Sweep stopped"));
+        else EndSweep(c, c.text.Text("sweep.error.arrival", "Could not reach the area. Sweep stopped"));
+    };
+    if (!c.sweepHasOrigin_ || !c.teleport || !c.teleport->state || !c.teleport->teleport ||
+        (!returning && index >= c.sweepPoints_.size())) {
+        fail(true);
+        return;
+    }
+    CabbirdUnityPlayerSnapshotV1 player{sizeof(player)};
+    if (!Succeeded(c.player->snapshot(c.player->user, &player)) ||
+        !(player.flags & CABBIRD_UNITY_PLAYER_V1_VALID)) {
+        if (!waiting || Clock::now() >= c.sweepDeadline_) fail(false);
+        return;
+    }
+    if (player.entity_id != c.sweepOriginEntityId_ || player.generation != c.sweepOriginGeneration_) {
+        EndSweep(c, c.text.Text("sweep.error.changed", "The map or player changed. Scan the map again"));
+        return;
+    }
+    const auto* destination = returning ? c.sweepOrigin_.data() : c.sweepPoints_[index].position;
+    CabbirdUnityPlayerWriteResultV1 result{sizeof(result)};
+    const auto state = c.teleport->state(c.teleport->user, &result);
+    if (!waiting) {
+        if (!UsablePlace(destination) || (!Succeeded(state) && state.code != CABBIRD_STATUS_V1_NOT_FOUND)) {
+            fail(true);
+            return;
+        }
+        c.sweepTravelSequence_ = result.request_sequence;
+        CabbirdUnityPlayerWriteRequestV1 request{sizeof(request)};
+        request.entity_id = player.entity_id;
+        std::copy_n(destination, 3, request.position);
+        if (!Succeeded(c.teleport->teleport(c.teleport->user, &request))) {
+            fail(true);
+            return;
+        }
+        c.sweepDeadline_ = Clock::now() + std::chrono::seconds(15);
+        c.sweep_ = returning ? Sweep::ReturnArrival : Sweep::Arrival;
+        return;
+    }
+    const bool match = Succeeded(state) && result.request_sequence != c.sweepTravelSequence_ &&
+        result.entity_id == c.sweepOriginEntityId_ &&
+        std::equal(destination, destination + 3, result.applied_position,
+            [](double a, double b) { return std::abs(a - b) < 0.01; });
+    if (match && result.result_code == CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_OK) {
+        if (returning) { EndSweep(c); return; }
+        if (c.sweepGoBack_.load()) { c.sweep_ = Sweep::Return; return; }
+        auto& point = c.sweepPoints_[index];
+        ++point.visits;
+        c.sweepWait_ = 30;
+        c.sweepWaited_ = c.sweepLastPollFrame_ = 0;
+        c.sweepPending_ = c.sweepAliveStable_ = c.sweepSilentWait_ = 0;
+        for (const auto group : point.groups) {
+            if (c.wholeMapRolled_[group]) c.sweepRolled_[group] = true;
+            else ++c.sweepPending_;
+        }
+        c.sweepDeadline_ = Clock::now() + std::chrono::seconds(15);
+        c.sweep_ = Sweep::Wait;
+    } else if ((match && (result.result_code == CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_REVERTED ||
+                          result.result_code == CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_REFUSED)) ||
+               Clock::now() >= c.sweepDeadline_) {
+        fail(false);
+    }
+}
+
 void CABBIRD_CALL Update(void* raw, double) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
@@ -9456,10 +9600,15 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         if (c.publishRequested.exchange(false)) Publish(c);
         const auto command = c.command.exchange(Command::None);
         if (command == Command::Scan) {
+            if (!c.internalScan_) c.sweepFailure_.store(nullptr);
             // The layout of the create monster record is compatibility data.
             // Without it the record must not be read, for the bytes read with
             // a guessed layout are not the bytes of the record.
             if (!c.record.valid) {
+                if (c.sweepStep_) {
+                    c.sweepStep_ = c.internalScan_ = false;
+                    EndSweep(c, c.text.Text("sweep.error.scan", "Area scan failed. Scan the map again"));
+                }
                 Fail(c, "the create monster data layout is unavailable: " + c.recordError_);
                 return;
             }
@@ -9632,7 +9781,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                 c.catchEntityId_.store(catchRow.kind == "entity" ? catchRow.objectId : 0);
                 c.catchConfigId_.store(catchRow.enemyId);
                 c.catchRarity_.store(catchRow.specialType);
-                c.catchDeadline_.store(GetTickCount64() + kCatchAnswerMs);
+                c.catchDeadline_.store(GetTickCount64() + kCatchSearchMs);
                 c.catchEarliest_.store(GetTickCount64() + kCatchTravelMs);
                 c.catchAsked_.store(false);
                 c.catchTries_.store(0);
@@ -9697,151 +9846,39 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         // The sweep is asked for by the window, but it walks the map, so the
         // reading of the game happens in the game's own thread.
         const bool captureBusy = c.catchSession_.Owned() || c.catchDeadline_.load() != 0;
-        const bool startSweep = c.sweepStartRequested_.exchange(false);
-        const bool nightSweep = c.sweepNightRequested_.exchange(false);
-        if (!captureBusy && startSweep) {
-            c.sweepPoints_.clear();
-            // The flag of the walk is of this walk only.
-            const auto night = nightSweep;
-            c.sweepNight_ = night;
-            c.sweepVisits_.clear();
-            // The place the player stands is kept, so the player can be put
-            // back when the sweep is over.
-            if (c.player) {
-                CabbirdUnityPlayerSnapshotV1 snapshot{sizeof(snapshot)};
-                if (Succeeded(c.player->snapshot(c.player->user, &snapshot)) &&
-                    (snapshot.flags & CABBIRD_UNITY_PLAYER_V1_VALID)) {
-                    c.sweepOrigin_[0] = snapshot.position[0];
-                    c.sweepOrigin_[1] = snapshot.position[1];
-                    c.sweepOrigin_[2] = snapshot.position[2];
-                    c.sweepHasOrigin_ = true;
-                }
-            }
-            // The places to walk to are the groups of the record of the map:
-            // one step for every group, at the place its members stand.
-            BuildSweepPlaces(c);
-            c.sweepIndex_.store(0, std::memory_order_release);
-            c.sweepLastKnown_ = c.petKnown_;
-            c.sweepIdle_ = 0;
-            // The marks of the last walk are of no use now: the server may
-            // have rolled a group since then.
-            c.sweepRolled_.clear();
-            c.sweep_ = c.sweepPoints_.empty() ? Sweep::Idle : Sweep::Teleport;
-            if (c.core && c.core->log) {
-                const std::string detail = std::string("RarityScan: the sweep begins with ") +
-                    std::to_string(c.sweepPoints_.size()) + " places to walk to" +
-                    (night ? ", and it is after the night pets" : "");
-                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(detail));
-            }
-        }
-        // The player is put back where the sweep found it.
-        const bool goBack = c.sweepGoBack_.exchange(false);
-        if (!captureBusy && goBack && c.sweepHasOrigin_ && c.teleport && c.player &&
-            UsablePlace(c.sweepOrigin_.data())) {
-            CabbirdUnityPlayerSnapshotV1 player{sizeof(player)};
-            if (Succeeded(c.player->snapshot(c.player->user, &player)) &&
-                (player.flags & CABBIRD_UNITY_PLAYER_V1_VALID)) {
-                CabbirdUnityPlayerWriteRequestV1 request{sizeof(request)};
-                request.entity_id = player.entity_id;
-                request.position[0] = c.sweepOrigin_[0];
-                request.position[1] = c.sweepOrigin_[1];
-                request.position[2] = c.sweepOrigin_[2];
-                c.teleport->teleport(c.teleport->user, &request);
-            }
-            c.sweepHasOrigin_ = false;
-            if (c.core && c.core->log) {
-                const std::string detail = "RarityScan: the player is put back where the sweep began";
-                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(detail));
-            }
-        }
         if (c.sweepStopRequested_.exchange(false)) {
-            c.sweep_ = Sweep::Idle;
-            c.sweepPoints_.clear();
-            c.sweepVisits_.clear();
-            c.sweepIndex_.store(0, std::memory_order_release);
-            c.sweepLastKnown_ = c.petKnown_;
-            c.sweepIdle_ = 0;
+            c.sweepStartRequested_.store(false);
+            c.sweepNightRequested_.store(false);
+            if (c.sweepHasOrigin_) {
+                c.sweepGoBack_ = true;
+                if (c.sweep_ != Sweep::Arrival && c.sweep_ != Sweep::ReturnArrival) c.sweep_ = Sweep::Return;
+            }
+        }
+        if (c.sweepStartRequested_.exchange(false) && c.sweep_ == Sweep::Idle)
+            BeginSweep(c, c.sweepNightRequested_.exchange(false), captureBusy);
+        if (c.sweep_ != Sweep::Idle && c.worldId_ != c.sweepWorldId_)
+            EndSweep(c, c.text.Text("sweep.error.changed", "The map or player changed. Scan the map again"));
+        if ((c.sweep_ == Sweep::Wait || c.sweep_ == Sweep::Scan) && c.phase_ != Phase::Ready &&
+            (c.phase_ == Phase::Unavailable || Clock::now() >= c.sweepDeadline_)) {
+            EndSweep(c, c.text.Text("sweep.error.scan", "Area scan failed. Scan the map again"));
+            // A timed-out scan must also release the scan button and hotkey.
+            if (c.phase_ != Phase::Unavailable) Fail(c, "area scan timed out");
         }
         if (!captureBusy && c.sweep_ != Sweep::Idle) {
             switch (c.sweep_) {
-                case Sweep::Teleport: {
-                    const auto index = c.sweepIndex_.load(std::memory_order_acquire);
-                    if (index >= c.sweepPoints_.size()) { c.sweep_ = Sweep::Idle; break; }
-                    const auto& point = c.sweepPoints_[index];
-                    if (!UsablePlace(point.position)) {
-                        // The place of this point is not one the player can be
-                        // put on.  The walk goes on to the next point, for one
-                        // place that is not usable must not stop the walk of
-                        // all the others.  It is written down, for it is a
-                        // thing that is worth knowing.
-                        if (c.core && c.core->log) {
-                            const std::string detail =
-                                "RarityScan: the place of the sweep is not usable, the walk goes on";
-                            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(detail));
-                        }
-                        ++c.sweepIndex_;
-                        break;
-                    }
-                    bool moved = false;
-                    if (c.teleport && c.player) {
-                        CabbirdUnityPlayerSnapshotV1 player{sizeof(player)};
-                        if (Succeeded(c.player->snapshot(c.player->user, &player))) {
-                            CabbirdUnityPlayerWriteRequestV1 request{sizeof(request)};
-                            request.entity_id = player.entity_id;
-                            request.position[0] = point.position[0];
-                            request.position[1] = point.position[1];
-                            request.position[2] = point.position[2];
-                            moved = Succeeded(c.teleport->teleport(c.teleport->user, &request));
-                        }
-                    }
-                    if (moved) {
-                        ++c.sweepPoints_[c.sweepIndex_.load(std::memory_order_acquire)].visits;
-                        // Wait thirty game frames after teleporting, then poll
-                        // at most once every ten frames while the area settles.
-                        c.sweepWait_ = 30;
-                        c.sweepWaited_ = 0;
-                        c.sweepLastPollFrame_ = 0;
-                        c.sweepPending_ = 0;
-                        c.sweepAliveStable_ = 0;
-                        c.sweepSilentWait_ = 0;
-                        for (const auto group : point.groups) {
-                            // A group the server has already rolled needs no
-                            // waiting: its rarity is known.
-                            if (c.wholeMapRolled_[group]) continue;
-                            ++c.sweepPending_;
-                        }
-                        c.sweep_ = Sweep::Wait;
-                        // One line for the place of the step, at the lowest
-                        // level: the step that found something is said at
-                        // the usual level, and two lines for every step of
-                        // a walk over hundreds of places filled the log.
-                        if (c.core && c.core->log) {
-                            char buffer[160]{};
-                            std::snprintf(buffer, sizeof(buffer),
-                                "RarityScan: sweep to %.0f, %.0f, %.0f (%zu/%zu) coverage %u/%u",
-                                point.position[0], point.position[1], point.position[2],
-                                c.sweepIndex_.load(std::memory_order_acquire) + 1, c.sweepPoints_.size(), c.petKnown_, c.petTotal_);
-                            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_TRACE, StringView(buffer));
-                        }
-                    } else {
-                        // This area cannot be reached; do not come back to it.
-                        ++c.sweepPoints_[c.sweepIndex_.load(std::memory_order_acquire)].visits;
-                        ++c.sweepIndex_;
-                        if (c.core && c.core->log) {
-                            const std::string detail = "RarityScan: sweep teleport failed at " +
-                                std::to_string(point.cellId);
-                            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(detail));
-                        }
-                    }
+                case Sweep::Teleport:
+                case Sweep::Arrival:
+                case Sweep::Return:
+                case Sweep::ReturnArrival:
+                    UpdateSweepTravel(c);
                     break;
-                }
                 case Sweep::Wait: {
                     // Keep the timeout in real game frames, while running the
                     // state checks and internal scans at a lower cadence.
                     ++c.sweepWaited_;
                     const bool loading = c.loading_ || c.aliveTotal_ == 0;
                     const auto waitLimit = loading ? 900u : 360u;
-                    const bool outOfTime = c.sweepWaited_ >= waitLimit;
+                    const bool outOfTime = c.sweepWaited_ >= waitLimit || Clock::now() >= c.sweepDeadline_;
                     if (c.sweepWait_ > 0 && outOfTime && c.phase_ == Phase::Ready) {
                         c.sweepWait_ = 0;
                     } else if (c.sweepWait_ > 0 && --c.sweepWait_ > 0) {
@@ -9864,7 +9901,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                                 // holding the result of the roll.
                                 if (!c.wholeMapRolled_[group]) continue;
                                 c.sweepRolled_[group] = true;
-                                --c.sweepPending_;
+                                if (c.sweepPending_) --c.sweepPending_;
                                 ++c.sweepRolledCount_;
                             }
                         }
@@ -9932,6 +9969,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                         c.internalScan_ = true;
                         c.sweepStep_ = true;
                         c.command.store(Command::Scan);
+                        c.sweepDeadline_ = Clock::now() + std::chrono::seconds(15);
                         c.sweep_ = Sweep::Scan;
                         break;
                     }
@@ -9985,11 +10023,8 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                                 c.sweepIndex_.load(std::memory_order_acquire), c.sweepPets_.size(), petObjects,
                                 static_cast<std::uint32_t>(c.sweepRareIds_.size()));
                             c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(buffer));
-                            c.sweepPets_.clear();
-                            c.sweepRareIds_.clear();
                         }
-                        c.sweep_ = Sweep::Idle;
-                        c.sweepPoints_.clear();
+                        c.sweep_ = Sweep::Return;
                         break;
                     }
                     // Each fixed map point is visited once in this sweep.
@@ -10002,8 +10037,8 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                                 c.sweepIndex_.load(std::memory_order_acquire), c.petKnown_, c.petTotal_);
                             c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(buffer));
                         }
-                        c.sweep_ = Sweep::Idle;
-                        c.sweepPoints_.clear();
+                        c.sweepGoBack_ = true;
+                        c.sweep_ = Sweep::Return;
                         break;
                     }
                     if (c.sweepIndex_ >= c.sweepPoints_.size()) c.sweepIndex_.store(0, std::memory_order_release);
@@ -10013,8 +10048,8 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                 default: break;
             }
         }
-        c.sweepRunning_.store(c.sweep_ != Sweep::Idle);
         c.sweepTotal_.store(c.sweepPoints_.size());
+        c.sweepRunning_.store(c.sweep_ != Sweep::Idle);
         // The game is asked about the codex now and then, so the count of the
         // catches follows the game while it runs. A second is enough: the
         // game itself is not quicker than that.
@@ -10034,6 +10069,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView("carolbicsi.rarity-scan"), cabbird::sdk::StringView("Rarity Scan"),
-        cabbird::sdk::StringView("CarolBicsi"), cabbird::sdk::StringView("1.3.4"), Load, Start, Stop, Unload, Update, Draw};
+        cabbird::sdk::StringView("CarolBicsi"), cabbird::sdk::StringView("1.3.5"), Load, Start, Stop, Unload, Update, Draw};
     return {CABBIRD_STATUS_V1_OK, 0, {nullptr, 0}};
 }

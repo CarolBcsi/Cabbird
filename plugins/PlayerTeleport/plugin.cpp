@@ -5,7 +5,11 @@
 #include "cabbird/sdk/profile.hpp"
 #include "map_runtime.hpp"
 #include "saved_points.hpp"
+#include "point_hotkeys.hpp"
+#include "map_click.hpp"
 #include "tracked_access.hpp"
+#include "task_targets.hpp"
+#include "trial_entrance.hpp"
 
 #include <Windows.h>
 #include <shellapi.h>
@@ -25,7 +29,7 @@ struct Settings {
     // Whether the game is asked to take the player to another map when the
     // traced task stands in one.
     int crossMap{1};
-    int snapGround{}, closeMap{1};
+    int snapGround{}, closeMap{1}, mapGround{1};
     std::uint32_t mapKey{}, pointPage{};
     std::string pointFile{"teleport-points.json"};
     std::string pointFilter;
@@ -35,7 +39,7 @@ struct Settings {
     bool operator==(const Settings&) const = default;
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, relative, setRotation, trackRoles, crossMap,
-                                                snapGround, closeMap, mapKey, pointFile, pointFilter, pointPage,
+                                                snapGround, closeMap, mapGround, mapKey, pointFile, pointFilter, pointPage,
                                                 position, rotation, page, pageSize, trackedKey, tracedKey, sideKey,
                                                 width, height)
 Json Schema() {
@@ -43,7 +47,7 @@ Json Schema() {
                          {"setRotation", ToggleSchema()},
                          {"trackRoles", ToggleSchema()},
                          {"crossMap", ToggleSchema()},
-                         {"snapGround", ToggleSchema()}, {"closeMap", ToggleSchema()},
+                         {"snapGround", ToggleSchema()}, {"closeMap", ToggleSchema()}, {"mapGround", ToggleSchema()},
                          {"mapKey", {{"type", "integer"}, {"minimum", 0}, {"maximum", 255}}},
                          {"pointFile", {{"type", "string"}, {"minLength", 1}, {"maxLength", 240}}},
                          {"pointFilter", {{"type", "string"}, {"maxLength", 160}}},
@@ -59,13 +63,13 @@ Json Schema() {
                          {"height", NumberSchema(100, 8192)}});
     // Existing version-2 documents predate the new optional settings.
     auto& required = schema["required"];
-    for (const auto* key : {"snapGround", "closeMap", "mapKey", "pointFile", "pointFilter", "pointPage"})
+    for (const auto* key : {"snapGround", "closeMap", "mapGround", "mapKey", "pointFile", "pointFilter", "pointPage"})
         std::erase_if(required.get_ref<Json::array_t&>(), [&](const auto& value) { return value == key; });
     return schema;
 }
 bool Valid(const Settings& s) {
     return Toggle(s.relative) && Toggle(s.setRotation) && Toggle(s.trackRoles) &&
-           Toggle(s.crossMap) && Toggle(s.snapGround) && Toggle(s.closeMap) && s.mapKey <= 255 &&
+           Toggle(s.crossMap) && Toggle(s.snapGround) && Toggle(s.closeMap) && Toggle(s.mapGround) && s.mapKey <= 255 &&
            !s.pointFile.empty() && s.pointFile.size() <= 240 && s.pointFilter.size() <= 160 && s.pointPage <= 10000 &&
            InRange(s.position, -1e6, 1e6) && InRange(s.rotation, -1e6, 1e6) && s.page <= 1000000 &&
            s.pageSize >= 1 && s.pageSize <= 64 && Range(s.width, 100, 8192) && Range(s.height, 100, 8192) &&
@@ -168,6 +172,12 @@ struct Context {
     const CabbirdStorageServiceV1* storage{};
     const CabbirdSchedulerServiceV1* scheduler{};
     player_teleport::SavedPoints savedPoints;
+    player_teleport::PointHotkeys pointKeys;
+    const CabbirdInputServiceV1* input{};
+    player_teleport::MapClick mapClick; // Game domain only
+    std::atomic<std::shared_ptr<const player_teleport::SelectedDestination>> selectedMapPoint;
+    std::atomic_bool selectedTeleport{}, mapGround{true};
+    double checkMapAfter{};
     player_teleport::MapRuntime mapRuntime; // Game domain only.
     std::string stateDirectory;
     std::array<char, 161> pointName{};
@@ -208,17 +218,7 @@ struct Context {
     std::atomic_bool tracedTargetValid{};
     std::atomic<std::int32_t> tracedTargetTask{};
     std::atomic<double> tracedTargetX{}, tracedTargetY{}, tracedTargetZ{};
-    // The node of a task flickers: for a frame it can miss `hasTaskTracePos`, and a read would then
-    // fall back to the node of another scene and name a place far away. The last place that belonged
-    // to the player's own scene is kept briefly so such a frame does not move the target.
-    struct LastPlace {
-        std::int32_t task{};
-        std::int32_t scene{};
-        double x{}, y{}, z{};
-        std::chrono::steady_clock::time_point at{};
-    };
-    LastPlace lastMainPlace{}, lastSidePlace{};
-    std::atomic_bool teleportTracedTarget{}, hotkeyTracedTarget{}, pendingTracedTarget{};
+    std::atomic_bool teleportTracedTarget{}, hotkeyTracedTarget{};
     // The traced task stands in another map, so the game has to take the
     // player there instead of the player being moved inside the map.
     std::atomic_bool tracedTargetCrossMap{};
@@ -266,9 +266,12 @@ struct Context {
     std::atomic<std::shared_ptr<const std::string>> tracedTargetName;
     std::atomic<std::shared_ptr<const std::string>> sideTargetName;
     std::atomic_bool sideTargetValid{};
+    std::atomic<std::shared_ptr<const player_teleport::TrialEntrance>> trial;
+    bool firstUpdate{}; // Start, then Game only.
+    bool inspectTrialOnArrival{}; // Game only, one check per distant read.
     std::atomic<std::int32_t> sideTargetTask{};
     std::atomic<double> sideTargetX{}, sideTargetY{}, sideTargetZ{};
-    std::atomic_bool teleportSideTarget{}, hotkeySideTarget{}, pendingSideTarget{};
+    std::atomic_bool teleportSideTarget{}, hotkeySideTarget{};
     CabbirdGenerationHandleV1 motionHold{};
     double holdRemaining{};
     std::atomic<std::shared_ptr<const Intent>> intent;
@@ -297,6 +300,7 @@ void PublishEffectiveLocked(Context& c) noexcept {
     c.tracking.store(c.effective.trackRoles != 0);
     c.groundEnabled.store(c.effective.snapGround != 0);
     c.mapClose.store(c.effective.closeMap != 0);
+    c.mapGround.store(c.effective.mapGround != 0);
     c.crossMapEnabled.store(c.effective.crossMap != 0);
 }
 void SaveSettingsLocked(Context& c) {
@@ -438,7 +442,7 @@ void StartTrackedTeleport(Context& c, const CabbirdUnityPlayerSnapshotV1& player
     if (!c.busy.load(std::memory_order_relaxed))
         ReleaseMotionHold(c);
 }
-enum class MapOperation { Cursor, Ground, CurrentWorld, Close };
+enum class MapOperation { Cursor, Select, OpenWorld, Ground, CurrentWorld, Close };
 struct MapCall {
     Context& owner;
     MapOperation operation{};
@@ -449,6 +453,7 @@ struct MapCall {
     bool knownHeight{true}, requireCollision{true}, immediate{true}, prepareHold{};
     float searchHeight{200};
     std::array<double, 3> hold{};
+    player_teleport::Vec2 click{};
 };
 CabbirdStatusV1 CABBIRD_CALL MapCallback(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
     auto& call = *static_cast<MapCall*>(raw);
@@ -460,10 +465,20 @@ CabbirdStatusV1 CABBIRD_CALL MapCallback(void* raw, const CabbirdIl2CppApiV2* ap
         const cabbird::sdk::il2cpp::Context runtime(api->v1);
         const player_teleport::Managed managed(runtime, *api);
         auto& map = call.owner.mapRuntime;
-        if (call.operation == MapOperation::Cursor) {
-            const auto p = map.Cursor(managed, call.searchHeight);
+        if (call.operation == MapOperation::Cursor || call.operation == MapOperation::Select ||
+            call.operation == MapOperation::OpenWorld) {
+            auto* page = map.OpenMap(managed);
+            call.world = map.OpenWorld(managed, page);
+            if (call.operation == MapOperation::OpenWorld) return cabbird::sdk::Ok();
+            if (!call.world) {
+                if (call.operation == MapOperation::Select) return cabbird::sdk::Ok();
+                call.error = call.owner.text.Text("error.map-open", "Open the map of your current world");
+                return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+            }
+            const auto p = map.Cursor(managed, page, call.searchHeight,
+                call.operation == MapOperation::Select ? &call.click : nullptr);
             call.position = {p.x, p.y, p.z};
-            call.world = map.CurrentWorld(managed);
+            call.found = true;
         } else if (call.operation == MapOperation::Ground) {
             if (!call.owner.collisionMask) {
                 call.error = call.owner.groundProfileError;
@@ -639,6 +654,59 @@ void StartExtraMove(Context& c, EntityMove move, const CabbirdUnityPlayerSnapsho
     }
 }
 
+void MoveOnMap(Context& c, const CabbirdUnityPlayerSnapshotV1& player,
+               std::array<double, 3> position, float searchHeight) {
+    c.busy.store(true);
+    EntityMove move;
+    move.entity = move.player = player.entity_id;
+    move.scene = player.generation;
+    move.kind = MoveKind::Absolute;
+    // A 2D map has no authoritative altitude. Preserve the player's height unless snapping.
+    position[1] = player.position[1];
+    move.position = position;
+    StartExtraMove(c, move, player, c.mapGround.load(), c.mapClose.load(), false, searchHeight);
+}
+
+void UpdateMapSelection(Context& c, const CabbirdUnityPlayerSnapshotV1& player, double delta) {
+    const bool requested = c.selectedTeleport.exchange(false);
+    CabbirdInputSnapshotV1 input{sizeof(input)};
+    if (!PlayerValid(player) || !c.teleport || c.busy.load() ||
+        !Succeeded(c.input->snapshot(c.input->user, &input))) {
+        c.mapClick = {};
+        c.selectedMapPoint.store({});
+        return;
+    }
+    const bool captured = (input.capture_flags & (CABBIRD_INPUT_CAPTURE_V1_MOUSE | CABBIRD_INPUT_CAPTURE_V1_TEXT)) != 0;
+    const bool held = (input.mouse_buttons & 1u) != 0;
+    const auto clicked = c.mapClick.Sample(held, input.mouse_x, input.mouse_y, captured);
+    if (clicked) {
+        MapCall pick{c, MapOperation::Select};
+        pick.click = {clicked->x, clicked->y};
+        if (!CallMap(pick) || !pick.found) {
+            c.selectedMapPoint.store({});
+            if (pick.world && !pick.error.empty()) LogFailure(c, pick.error);
+            return;
+        }
+        c.selectedMapPoint.store(std::make_shared<const player_teleport::SelectedDestination>(
+            player_teleport::SelectedDestination{pick.position, pick.world, pick.searchHeight,
+                player.generation, player.entity_id}));
+        c.checkMapAfter = .1;
+    }
+    const auto selected = c.selectedMapPoint.load();
+    if (!selected) return;
+    c.checkMapAfter -= std::max(0., delta);
+    if (!requested && c.checkMapAfter > 0) return;
+    c.checkMapAfter = .1;
+    MapCall page{c, MapOperation::OpenWorld};
+    if (!CallMap(page) || !selected->Matches(page.world, player.generation, player.entity_id)) {
+        c.selectedMapPoint.store({});
+        return;
+    }
+    if (!requested || held) return;
+    c.selectedMapPoint.store({});
+    MoveOnMap(c, player, selected->position, selected->searchHeight);
+}
+
 void UpdateExtras(Context& c, const CabbirdUnityPlayerSnapshotV1& player, double delta) {
     const bool live = PlayerValid(player);
     if (const auto name = c.savePointName.exchange({})) {
@@ -701,19 +769,11 @@ void UpdateExtras(Context& c, const CabbirdUnityPlayerSnapshotV1& player, double
             }
         }
     }
+    UpdateMapSelection(c, player, delta);
     if (c.mapTeleport.exchange(false) && live && !c.busy.load() && c.teleport) {
         MapCall cursor{c, MapOperation::Cursor};
-        if (CallMap(cursor)) {
-            c.busy.store(true);
-            EntityMove move;
-            move.entity = player.entity_id;
-            move.player = player.entity_id;
-            move.scene = player.generation;
-            move.kind = MoveKind::Absolute;
-            move.position = cursor.position;
-            move.position[1] = player.position[1];
-            StartExtraMove(c, move, player, true, c.mapClose.load(), false, cursor.searchHeight);
-        } else ExtraFailure(c, cursor.error);
+        if (CallMap(cursor)) MoveOnMap(c, player, cursor.position, cursor.searchHeight);
+        else ExtraFailure(c, cursor.error);
     }
 }
 
@@ -803,6 +863,7 @@ CabbirdStatusV1 BindFeatureHotkeys(Context& c, const CabbirdHostApiV1* host) {
         action("side-task","hotkeys.action-side","Read and teleport to side task",[&c]{c.hotkeySideTarget.store(true);},c.settings.sideKey),
         action("read-marks","tracked.read_marks","Read map markers",[&c]{c.readMarks.store(true);}),
         action("map-cursor","action.map-cursor","Teleport to map cursor",[&c]{c.mapTeleport.store(true);},c.settings.mapKey),
+        action("map-selected","action.map-selected","Teleport to selected map point",[&c]{c.selectedTeleport.store(true);},'T'),
         action("save-point","points.save","Save current position",[&c]{
             std::scoped_lock lock(c.settingsMutex);
             c.savePointName.store(std::make_shared<const std::string>(c.pointName.data()));
@@ -827,13 +888,22 @@ CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 
+double TrialDistance(const Context& c, const CabbirdUnityPlayerSnapshotV1& player) noexcept {
+    return std::hypot(player.position[0] - c.sideTargetX.load(),
+                      player.position[1] - c.sideTargetY.load(),
+                      player.position[2] - c.sideTargetZ.load());
+}
+
 void ClearTaskTarget(Context& c, bool side, bool clearTask = true) noexcept {
     if (side) {
+        c.inspectTrialOnArrival = false;
         c.sideTargetValid.store(false);
         c.sideTargetName.store({});
+        c.trial.store({});
         if (clearTask) c.sideTargetTask.store(0);
     } else {
         c.tracedTargetValid.store(false);
+        c.tracedTargetCrossMap.store(false);
         c.tracedTargetName.store({});
         if (clearTask) c.tracedTargetTask.store(0);
     }
@@ -986,64 +1056,6 @@ class TrackedReader final {
         return mapId;
     }
 
-    // The place of the traced task, from the node of the map that stands for it.
-    //
-    // The map keeps a node for every task, and the node of the task that is
-    // followed knows where the task wants the player to go to. The node asks
-    // the game to refresh that place first, so the place the plugin reads is
-    // the place the player sees on the map.
-    bool ReadTracedNode(Vector3& position, std::int32_t& sceneId, std::string& name,
-                        std::int32_t scene = 0) {
-        auto* image = FindImage("Assembly-CSharp.dll");
-        if (image == nullptr) return false;
-        // The manager of the map.
-        auto* worldClass = api_->il2cpp_class_from_name(image, "Lens.Gameplay.Modules.Azur", "AzurWorld");
-        if (worldClass == nullptr) return false;
-        const auto* getMapMgr = access_.MethodNamed(worldClass, "get_MapMgr", 0);
-        if (getMapMgr == nullptr) return false;
-        CabbirdIl2CppObjectV1* exception = nullptr;
-        CabbirdIl2CppObjectV1* manager =
-            access_.Invoke(getMapMgr, nullptr, nullptr, &exception);
-        if (manager == nullptr || exception != nullptr) return false;
-        auto* managerClass = api_->il2cpp_object_get_class(manager);
-        const auto* getDic = access_.MethodNamed(managerClass, "GetMapNodeDic", 2);
-        if (getDic == nullptr) return false;
-        // The scene the player stands in first: inside a task scene the world maps only hold the
-        // place of the open world, while the scene itself holds the node of the followed task.
-        for (const std::int32_t mapId : {scene, 100, 101, 200}) {
-            if (mapId <= 0) continue;
-            auto id = mapId;
-            std::uint8_t all = 1;
-            void* arguments[]{&id, &all};
-            CabbirdIl2CppObjectV1* dictionary = nullptr;
-            exception = nullptr;
-            dictionary = access_.Invoke(getDic, manager, arguments, &exception);
-            if (dictionary == nullptr) continue;
-            // The dictionary and every node list are snapshotted by their public methods.
-            for (const auto& entry : access_.Entries(dictionary)) {
-                for (auto* node : access_.Items(entry.value)) {
-                    if (!node) continue;
-                    auto* nodeClass = api_->il2cpp_object_get_class(node);
-                    std::uint8_t has{};
-                    if (!GetScalar(node,nodeClass,"hasTaskTracePos",&has) || !has) continue;
-                    if (const auto* refresh = access_.MethodNamed(nodeClass,"RefreshNodeTraceState",0)) {
-                        exception = nullptr;
-                        access_.Invoke(refresh,node,nullptr,&exception);
-                        if (exception) continue;
-                    }
-                    Vector3 found{};
-                    if (!GetScalar(node,nodeClass,"taskTracePos",&found) ||
-                        !std::isfinite(found.x) || !std::isfinite(found.y) || !std::isfinite(found.z) ||
-                        (found.x == 0 && found.y == 0 && found.z == 0)) continue;
-                    position = found;
-                    GetScalar(node,nodeClass,"taskTraceSceneId",&sceneId);
-                    name = ReadString(node,nodeClass,"name");
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
 
     // The class with the given name, in any of the images of the game.
     //
@@ -1235,6 +1247,196 @@ class TrackedReader final {
         return true;
     }
 
+    player_teleport::TrialEntrance InspectTrial(CabbirdIl2CppObjectV1* tasks, CabbirdIl2CppClassV1* world,
+                                                CabbirdIl2CppObjectV1* markers, CabbirdIl2CppObjectV1* taskStore) {
+        using Object = CabbirdIl2CppObjectV1;
+        using Trial = player_teleport::TrialEntrance;
+        Trial result;
+        const auto member = [&](Object* object, const char* getter, const char* type, void** args = nullptr) -> Object* {
+            if (!object) return nullptr;
+            const auto* method = access_.Shape(api_->il2cpp_object_get_class(object), getter,
+                args ? std::vector<std::string>{"System.Int32"} : std::vector<std::string>{}, type, false);
+            Object* exception{};
+            return access_.Invoke(method, object, args, &exception);
+        };
+        const auto fromWorld = [&](const char* name, const char* type) {
+            Object* exception{};
+            return access_.Invoke(access_.Shape(world, name, {}, type, true), nullptr, nullptr, &exception);
+        };
+        const auto flag = [&](Object* object, const char* getter, void** args = nullptr) -> std::optional<bool> {
+            auto* value = member(object, getter, "System.Boolean", args);
+            return value ? std::optional{access_.Value<bool>(value)} : std::nullopt;
+        };
+        auto task = Trial::taskId, id = Trial::objectId;
+        void* taskArgs[]{&task};
+        void* mapArgs[]{&id};
+        std::optional<bool> mapExists, matchingRecord;
+        std::optional<bool> pendingChange;
+        std::int64_t lastInteraction = -1, nextRefresh = -1;
+        // This is a read of the selected task, never a repair of all task objects.
+        try {
+            result.finished = flag(tasks, "IsFinishTask", taskArgs);
+            if (auto* node = member(tasks, "GetExcuteNode", "System.Int32", taskArgs))
+                result.node = access_.Value<std::int32_t>(node);
+            auto* players = fromWorld("get_playerMgr", "Azur.Gameplay.PlayerModule.PlayerManager");
+            auto* player = member(players, "get_myPlayerData", "Azur.Gameplay.PlayerModule.MyPlayerData");
+            Object* info{};
+            if (player && GetObject(player, api_->il2cpp_object_get_class(player), "baseInfoData", &info) &&
+                ClassName(info) == "Azur.Gameplay.PlayerModule.PlayerInfoData")
+                GetScalar(info, api_->il2cpp_object_get_class(info), "level", &result.level);
+            // The tracked target describes the destination. The live map can
+            // still be another zone or a co-op host's world.
+            if (auto* current = fromWorld("get_Instance", "Lens.Gameplay.Modules.Azur.AzurWorld")) {
+                if (auto* idValue = member(current, "get_CurWorldId", "System.Int32"))
+                    result.world = access_.Value<std::int32_t>(idValue);
+                result.shared = flag(current, "get_IsMulitPlayerOnlineMode");
+            }
+            const bool onLocalMap = result.world == Trial::mapId && result.shared == false;
+            auto* service = fromWorld("get_service", "Azur.Gameplay.World.Service.SceneService");
+            Object* map{};
+            if (service && GetObject(service, api_->il2cpp_object_get_class(service), "map", &map) &&
+                ClassName(map) == "Azur.Gameplay.World.Service.Map.MapService") {
+                result.sceneReady = flag(map, "get_IsScenePrepared");
+            }
+            if (onLocalMap && result.sceneReady == true) {
+                result.active = flag(map, "IsObjectActive", mapArgs);
+                result.localActive = flag(map, "IsLocalObjectActive", mapArgs);
+                result.mapDone = flag(map, "IsObjectComplete", mapArgs);
+                // Read the existing scene snapshot only. A missing row is not an
+                // inactive server object; static entries may have no row at all.
+                auto* record = member(map, "GetServerData", "Azur.Gameplay.World.Service.Map.ObjectServerData", mapArgs);
+                if (record) {
+                    auto* cls = api_->il2cpp_object_get_class(record);
+                    std::int32_t object{}, scene{};
+                    if (GetScalar(record, cls, "objectId", &object) && GetScalar(record, cls, "mapId", &scene)) {
+                        matchingRecord = object == id && (!scene || scene == Trial::mapId);
+                        if (*matchingRecord) {
+                            result.hasMapRecord = flag(map, "HaveServerData", mapArgs);
+                            bool value{};
+                            if (GetScalar(record, cls, "active", &value)) result.recordActive = value;
+                            if (GetScalar(record, cls, "complete", &value)) result.recordDone = value;
+                            if (GetScalar(record, cls, "dirty", &value)) pendingChange = value;
+                            GetScalar(record, cls, "lastInteractTime", &lastInteraction);
+                            GetScalar(record, cls, "nextRefreshTime", &nextRefresh);
+                        }
+                    }
+                }
+            }
+            if (markers && onLocalMap && result.sceneReady == true) {
+                mapExists = flag(markers, "IsWorldMapExist", mapArgs);
+                const auto* lookup = access_.Shape(api_->il2cpp_object_get_class(markers), "GetWorldMapUnit",
+                    {"System.Int32"}, "Azur.Gameplay.Units.World.WorldUnit", false);
+                if (lookup) {
+                    auto* unit = access_.Call(lookup, markers, mapArgs);
+                    if (!unit || flag(unit, "IsDispose") == true) {
+                        result.model = false;
+                    } else if (access_.Value<std::int32_t>(member(unit, "get_WorldMapId", "System.Int32")) == id &&
+                               access_.Value<std::int32_t>(member(unit, "get_SpawnerId", "System.Int32")) == Trial::spawnerId) {
+                        result.logic = flag(unit, "get_LogicActive");
+                        result.model = flag(unit, "get_ViewActive");
+                    }
+                }
+            }
+        } catch (const std::exception& e) {
+            LogFailure(context_, std::string("trial entrance: ") + e.what());
+        }
+        const auto status = [](std::optional<bool> field) { return field ? (*field ? "yes" : "no") : "unknown"; };
+        // JP quest graph 400201 has exactly one objective at node 3: clear
+        // the trial. Portal completion and task completion are separate facts.
+        if (result.node == 3 && result.finished == false && result.sceneReady == true &&
+            result.world == Trial::mapId && result.shared == false) {
+            void* nodeArgs[]{&task, &result.node};
+            const auto readNode = [&](Object* object, const char* name, const char* type) -> Object* {
+                if (!object) return nullptr;
+                const auto* method = access_.Shape(api_->il2cpp_object_get_class(object), name,
+                    {"System.Int32", "System.Int32"}, type, false);
+                Object* exception{};
+                return access_.Invoke(method, object, nodeArgs, &exception);
+            };
+            try {
+                result.blockedByTask = flag(tasks, "CheckTaskNodeMutexOccupiedByOther", taskArgs);
+                if (auto* before = readNode(taskStore, "GetTaskNodeBeforIsFinish", "System.Boolean"))
+                    result.beforeDone = access_.Value<bool>(before);
+                auto* targets = readNode(tasks, "GetNodeInfoParam",
+                    "System.Collections.Generic.List<Azur.Gameplay.Task.TaskInfoData>");
+                const auto values = access_.Items(targets, 2);
+                if (values.size() == 1 && values.front() &&
+                    ClassName(values.front()) == "Azur.Gameplay.Task.TaskInfoData") {
+                    bool done{};
+                    if (GetScalar(values.front(), api_->il2cpp_object_get_class(values.front()), "isComplate", &done))
+                        result.goalDone = done;
+                }
+            } catch (const std::exception& error) {
+                LogFailure(context_, std::string("trial objective: ") + error.what());
+            }
+            LogInfo(context_, std::string("trial objective: beforeDone=") + status(result.beforeDone) +
+                " blockedByTask=" + status(result.blockedByTask) + " clearGoal=" + status(result.goalDone));
+            // A map object's completed flag never establishes dungeon credit.
+            // Inspect the local history by dungeon id, not the last played dungeon.
+            std::optional<bool> hasHistory, anyPrompt;
+            const char* source = "unavailable";
+            try {
+                auto* dungeons = fromWorld("get_DungeonMgr", "Azur.Gameplay.Dungeon.DungeonManager");
+                auto dungeon = Trial::dungeonId;
+                void* args[]{&dungeon};
+                const auto* lookup = dungeons ? access_.Shape(api_->il2cpp_object_get_class(dungeons),
+                    "GetDungeonInstanceInfo", {"System.Int32"}, "Protocal.Cs.InstanceInfo", false) : nullptr;
+                Object* error{};
+                auto* entry = access_.Invoke(lookup, dungeons, args, &error);
+                if (lookup && !error) source = entry ? "present" : "no-entry";
+                if (entry && ClassName(entry) == "Protocal.Cs.InstanceInfo") {
+                    auto* key = member(entry, "get_insId", "System.UInt32");
+                    if (key) hasHistory = access_.Value<std::uint32_t>(key) == static_cast<std::uint32_t>(dungeon);
+                    if (hasHistory == true) {
+                        if (auto* time = member(entry, "get_successTime", "System.UInt64"))
+                            result.dungeonSuccess = access_.Value<std::uint64_t>(time) > 0;
+                    }
+                }
+                auto* menu = fromWorld("get_InteractMgr", "Azur.Gameplay.World.WorldInteract.WorldInteractManager");
+                if (auto* count = member(menu, "GetShownInteractiveCount", "System.Int32"))
+                    anyPrompt = access_.Value<std::int32_t>(count) > 0;
+            } catch (const std::exception& error) {
+                LogFailure(context_, std::string("trial history: ") + error.what());
+            }
+            LogInfo(context_, std::string("trial history: matched=") + status(hasHistory) +
+                " successRecorded=" + status(result.dungeonSuccess) + " anyPrompt=" + status(anyPrompt) +
+                " instance=" + source + " lastInteraction=" + std::to_string(lastInteraction) +
+                " nextRefresh=" + std::to_string(nextRefresh) +
+                " dirty=" + status(pendingChange));
+        }
+        if (tasks && result.sceneReady == true && result.world == Trial::mapId && result.shared == false) {
+            // World Difficulty also requires the node-resonance step of the
+            // main story. Do not select or advance that quest while reading it.
+            try {
+                std::int32_t story = 106010, step = 153;
+                void* storyArgs[]{&story};
+                const auto complete = flag(tasks, "IsFinishTask", storyArgs);
+                if (complete == true) {
+                    result.worldStepDone = true;
+                } else if (complete == false) {
+                    void* stepArgs[]{&story, &step};
+                    const auto* method = access_.Shape(api_->il2cpp_object_get_class(tasks), "CheckTaskNodeIsFinished",
+                        {"System.Int32", "System.Int32"}, "System.Boolean", false);
+                    Object* exception{};
+                    if (auto* done = access_.Invoke(method, tasks, stepArgs, &exception); done && !exception)
+                        result.worldStepDone = access_.Value<bool>(done);
+                }
+            } catch (const std::exception& error) {
+                LogFailure(context_, std::string("trial world difficulty: ") + error.what());
+            }
+        }
+        LogInfo(context_, "trial entrance: level=" + std::to_string(result.level) + " node=" + std::to_string(result.node) +
+            " finished=" + status(result.finished) + " active=" + status(result.active) +
+            " logic=" + status(result.logic) + " visible=" + status(result.model) +
+            " world=" + std::to_string(result.world) + " shared=" + status(result.shared) +
+            " prepared=" + status(result.sceneReady) + " exists=" + status(mapExists) +
+            " local=" + status(result.localActive) + " mapDone=" + status(result.mapDone) +
+            " serverRecord=" + status(result.hasMapRecord) +
+            " recordMatch=" + status(matchingRecord) + " recordActive=" + status(result.recordActive) +
+            " recordDone=" + status(result.recordDone) + " worldStepDone=" + status(result.worldStepDone));
+        return result;
+    }
+
     void ReadTracedTarget(std::uint64_t, bool side) {
         auto* image = FindImage("Assembly-CSharp.dll");
         auto* entryClass = image ? api_->il2cpp_class_from_name(image, "Azur.Gameplay", "AzurEntry") : nullptr;
@@ -1251,9 +1453,10 @@ class TrackedReader final {
         }
         auto* taskManager = FindPlay("Azur.Gameplay.Task.TaskManager");
         std::int32_t storeTask{};
-        if (auto* store = FindStore(dictionary, "Lens.Gameplay.UI.TaskStore")) {
-            auto* storeKlass = api_->il2cpp_object_get_class(store);
-            GetScalar(store, storeKlass, "<highestPriorityTraceTask>k__BackingField", &storeTask);
+        auto* taskStore = FindStore(dictionary, "Lens.Gameplay.UI.TaskStore");
+        if (taskStore) {
+            auto* storeKlass = api_->il2cpp_object_get_class(taskStore);
+            GetScalar(taskStore, storeKlass, "<highestPriorityTraceTask>k__BackingField", &storeTask);
         }
         // The task manager lists every traced task, main line first, side tasks after it.
         std::vector<std::int32_t> apiList;
@@ -1261,26 +1464,45 @@ class TrackedReader final {
             const auto* getList = access_.MethodNamed(api_->il2cpp_object_get_class(taskManager),"GetTraceTaskList",0);
             if (getList) {
                 auto* list = access_.Call(getList,taskManager);
-                for (auto* boxed : access_.Items(list,16)) {
+                for (auto* boxed : access_.Items(list)) {
                     const auto id = access_.Value<std::int32_t>(boxed);
                     if (id > 0) apiList.push_back(id);
                 }
             }
         }
-        std::vector<std::int32_t> candidates;
-        if (side) {
-            // Newest first, and the always-traced main task is not a side task.
-            for (auto it = apiList.rbegin(); it != apiList.rend(); ++it)
-                if (*it != storeTask) candidates.push_back(*it);
-        } else {
-            if (storeTask > 0) candidates.push_back(storeTask);
-            for (const auto id : apiList)
-                if (std::find(candidates.begin(), candidates.end(), id) == candidates.end())
-                    candidates.push_back(id);
+        if (!taskManager) {
+            LogFailure(context_, "traced target: no task manager");
+            return;
         }
-        auto* taskManagerClass = taskManager != nullptr ? api_->il2cpp_object_get_class(taskManager) : nullptr;
-        CabbirdIl2CppObjectV1* infos = nullptr;
-        if (taskManagerClass) GetStatic(taskManagerClass,"taskTraceInfos",&infos);
+        auto* managerClass = api_->il2cpp_object_get_class(taskManager);
+        auto* table = FindClassAnyImage("Azur.Gameplay.Table", "TDTaskTable");
+        const auto* rowFor = access_.Shape(table, "GetData", {"System.Int32", "System.Boolean"},
+                                           "Azur.Gameplay.Table.TDTask", true);
+        auto* rowClass = FindClassAnyImage("Azur.Gameplay.Table", "TDTask");
+        const auto* rowId = access_.Shape(rowClass, "get_id", {}, "System.Int32", false);
+        const auto* rowTab = access_.Shape(rowClass, "get_tabType", {}, "System.Int32", false);
+        if (!rowFor || !rowTab || !rowId) {
+            LogFailure(context_, "traced target: task tab metadata unavailable");
+            return;
+        }
+        std::vector<std::pair<std::int32_t, CabbirdIl2CppObjectV1*>> rows;
+        const auto candidates = player_teleport::TaskCandidates(storeTask, apiList, side, [&](std::int32_t id) {
+            bool showError = false;
+            void* args[]{&id, &showError};
+            CabbirdIl2CppObjectV1* exception{};
+            auto* row = access_.Invoke(rowFor, nullptr, args, &exception);
+            if (!row || exception || access_.Value<std::int32_t>(access_.Call(rowId, row)) != id) return 0;
+            rows.emplace_back(id, row);
+            return access_.Value<std::int32_t>(access_.Call(rowTab, row));
+        });
+        if (candidates.empty()) {
+            LogInfo(context_, side ? "side target: no tracked branch task" : "main target: no tracked main task");
+            return;
+        }
+        (side ? context_.sideTargetTask : context_.tracedTargetTask).store(candidates.front());
+        const auto* getInfos = access_.MethodNamed(managerClass, "GetTaskTraceInfos", 1);
+        const auto* getTriggers = access_.Shape(managerClass, "GetTaskNodeCommonData", {"System.Int32"},
+            "System.Collections.Generic.List<Azur.Gameplay.Task.TaskMapTriggerData>", false);
         auto* worldClass = api_->il2cpp_class_from_name(image, "Lens.Gameplay.Modules.Azur", "AzurWorld");
         auto* mapClass = api_->il2cpp_class_from_name(image, "Azur.Gameplay.World", "WorldMapMgr");
         CabbirdIl2CppObjectV1* mapManager = nullptr;
@@ -1291,269 +1513,199 @@ class TrackedReader final {
                 if (exception != nullptr) mapManager = nullptr;
             }
         }
-        // The manager already loads the task metadata for the HUD, and that carries the name.
+        // A trace may exist before the journal has populated TaskActiveMetadata.
         const auto task_name = [&](std::int32_t task) {
-            if (!taskManager || task <= 0) return std::string{};
-            const auto* method = access_.MethodNamed(api_->il2cpp_object_get_class(taskManager),"TryGetLoadedTaskMetadata",1);
-            if (!method) return std::string{};
+            const auto* method = access_.MethodNamed(managerClass, "TryGetLoadedTaskMetadata", 1);
             void* args[]{&task};
-            auto* metadata = access_.Call(method,taskManager,args);
-            return metadata ? ReadString(metadata,api_->il2cpp_object_get_class(metadata),"<mainTaskName>k__BackingField") : std::string{};
-        };
-        // The node of the followed task knows where the task stands, and unlike the trace info it is
-        // there inside task scenes as well - the game only creates the trace info outside them.
-        const auto here = ReadCurrentMap();
-        struct NodePlace {
-            bool found{};
-            Vector3 position{};
-            std::int32_t scene{};
-            std::string name;
-        };
-        // Nodes are read for the scenes that matter and remembered for this read only: the scene of
-        // the player and the scene of the task at hand, both known at run time. Only when a task
-        // names no scene are the world maps of the game tried, so a map added later needs no edit.
-        std::map<std::int32_t, NodePlace> nodes;
-        const auto nodeFor = [&](std::int32_t scene) -> const NodePlace& {
-            const auto found = nodes.find(scene);
-            if (found != nodes.end()) return found->second;
-            NodePlace place{};
-            if (scene > 0) {
-                place.found = ReadTracedNode(place.position, place.scene, place.name, scene);
-                // The node of a task can miss its trace flag for the frame a read lands on. Asking
-                // once more costs one dictionary walk and keeps the click on a real place.
-                if (!place.found) {
-                    NodePlace again{};
-                    if (ReadTracedNode(again.position, again.scene, again.name, scene)) place = again;
+            CabbirdIl2CppObjectV1* error{};
+            const auto readable = [](const std::string& value) {
+                return value.find_first_not_of("0123456789 ") != std::string::npos;
+            };
+            if (auto* metadata = access_.Invoke(method, taskManager, args, &error)) {
+                auto title = ReadString(metadata, api_->il2cpp_object_get_class(metadata), "<mainTaskName>k__BackingField");
+                if (readable(title)) return title;
+            }
+            const auto* readName = access_.Shape(rowClass, "get_name", {},
+                "Lens.Gameplay.Modules.BigWorld.Config.LangString", false);
+            for (const auto& [id, row] : rows) {
+                if (id != task) continue;
+                auto* name = access_.Invoke(readName, row, nullptr, &error);
+                if (!name) break;
+                const auto* value = access_.Shape(api_->il2cpp_object_get_class(name), "get_value", {},
+                                                  "System.String", false);
+                if (auto* str = access_.Invoke(value, name, nullptr, &error)) {
+                    auto title = access_.runtime.ReadString(str, 4096).value_or(std::string{});
+                    if (readable(title)) return title;
                 }
-            }
-            return nodes.emplace(scene, place).first->second;
-        };
-        // The world maps of the game are only a fallback for a task that names no scene. When the
-        // player stands somewhere else, a node of those maps names a place in a scene the player is
-        // not in, so nothing is reported instead of something wrong.
-        const bool worldLayer = here == 100 || here == 101 || here == 200;
-        const auto anyWorldNode = [&]() -> const NodePlace& {
-            static const NodePlace none{};
-            if (here > 0 && !worldLayer) return none;
-            for (const std::int32_t scene : {100, 101, 200}) {
-                const auto& place = nodeFor(scene);
-                if (place.found) return place;
-            }
-            return none;
-        };
-        const auto traceEntries = access_.Entries(infos);
-        std::string tried;
-        for (const auto task : candidates) {
-            CabbirdIl2CppObjectV1* traceInfo = nullptr;
-            for (const auto& traceEntry : traceEntries) {
-                if (!traceEntry.key || !traceEntry.value || access_.Value<std::int32_t>(traceEntry.key) != task) continue;
-                const auto values = access_.Items(traceEntry.value,1);
-                if (!values.empty()) traceInfo = values.front();
                 break;
             }
-            // A candidate without a trace info is still worth reading: the node of the task may name
-            // the place even when the game created no trace info for it.
-            std::int32_t worldMapId{};
-            // The HUD context of the trace info carries the scene and the map of the objective. The
-            // scene is the only scene reading that works inside a task scene, where the map service
-            // reports none.
-            std::int32_t hudScene{};
-            if (auto* hud = access_.BoxField(traceInfo,"m_HudContext")) {
-                auto* cls = api_->il2cpp_object_get_class(hud);
-                GetScalar(hud,cls,"m_SceneId",&hudScene);
-                GetScalar(hud,cls,"m_WorldMapId",&worldMapId);
-            }
-            // The trigger data of the trace info names the objective itself: the scene it stands in
-            // and its position. Inside a task scene this is the only source the game fills in - the
-            // world map id stays 0 there.
-            Vector3 triggerPos{};
-            Vector3 triggerPosValue{};
-            std::int32_t triggerScene{};
-            std::int64_t triggerTarget{};
-            bool haveTrigger{};
-            if (traceInfo != nullptr) {
-                if (auto* klass = api_->il2cpp_object_get_class(traceInfo)) {
-                    CabbirdIl2CppObjectV1* trigger = nullptr;
-                    if (GetObject(traceInfo,klass,"<TriggerData>k__BackingField",&trigger)) {
-                        if (trigger != nullptr) {
-                            auto* triggerClass = api_->il2cpp_object_get_class(trigger);
-                            GetScalar(trigger, triggerClass, "<sceneId>k__BackingField", &triggerScene);
-                            GetScalar(trigger, triggerClass, "<targetId>k__BackingField", &triggerTarget);
-                            CabbirdIl2CppObjectV1* position = nullptr;
-                            GetObject(trigger,triggerClass,"<targetPos>k__BackingField",&position);
-                            if (position != nullptr) {
-                                auto* positionClass = api_->il2cpp_object_get_class(position);
-                                haveTrigger = GetScalar(position, positionClass, "<x>k__BackingField", &triggerPosValue.x) &&
-                                    GetScalar(position, positionClass, "<y>k__BackingField", &triggerPosValue.y) &&
-                                    GetScalar(position, positionClass, "<z>k__BackingField", &triggerPosValue.z) &&
-                                    std::isfinite(triggerPosValue.x) &&
-                                    std::isfinite(triggerPosValue.y) && std::isfinite(triggerPosValue.z) &&
-                                    !(triggerPosValue.x == 0.0f && triggerPosValue.y == 0.0f &&
-                                      triggerPosValue.z == 0.0f);
+            return std::string{};
+        };
+        const auto here = ReadCurrentMap();
+        if (here <= 0) {
+            LogFailure(context_, "traced target: player map unavailable");
+            return;
+        }
+        const auto usable = [](const Vector3& p) {
+            return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z) &&
+                   (p.x != 0 || p.y != 0 || p.z != 0);
+        };
+        // Every position must have an owner. The first visible MapTaskNode belongs to an
+        // arbitrary tracked task, even if the map and the displayed tab are the same.
+        struct Place {
+            Vector3 position;
+            std::int32_t scene;
+            std::int32_t worldMap;
+            const char* source;
+        };
+        for (auto task : candidates) {
+            void* args[]{&task};
+            std::optional<Place> selected;
+            const auto consider = [&](CabbirdIl2CppObjectV1* traceInfo, CabbirdIl2CppObjectV1* trigger) {
+                auto owner = task;
+                if (traceInfo) {
+                    auto* cls = api_->il2cpp_object_get_class(traceInfo);
+                    const auto* readOwner = access_.Shape(cls, "get_TaskId", {}, "System.Int32", false);
+                    if (!readOwner) return;
+                    owner = access_.Value<std::int32_t>(access_.Call(readOwner, traceInfo));
+                    if (owner != task) return;
+                    GetObject(traceInfo, cls, "<TriggerData>k__BackingField", &trigger);
+                }
+                std::int32_t hudScene{}, worldMapId{}, triggerScene{};
+                if (auto* hud = access_.BoxField(traceInfo, "m_HudContext")) {
+                    auto* cls = api_->il2cpp_object_get_class(hud);
+                    GetScalar(hud, cls, "m_SceneId", &hudScene);
+                    GetScalar(hud, cls, "m_WorldMapId", &worldMapId);
+                }
+                Vector3 triggerPos{};
+                bool haveTrigger{};
+                if (trigger) {
+                    auto* cls = api_->il2cpp_object_get_class(trigger);
+                    GetScalar(trigger, cls, "<sceneId>k__BackingField", &triggerScene);
+                    CabbirdIl2CppObjectV1* pos{};
+                    if (GetObject(trigger, cls, "<targetPos>k__BackingField", &pos) && pos) {
+                        auto* pc = api_->il2cpp_object_get_class(pos);
+                        haveTrigger = GetScalar(pos, pc, "<x>k__BackingField", &triggerPos.x) &&
+                                      GetScalar(pos, pc, "<y>k__BackingField", &triggerPos.y) &&
+                                      GetScalar(pos, pc, "<z>k__BackingField", &triggerPos.z) && usable(triggerPos);
+                    }
+                }
+                auto scene = triggerScene > 0 ? triggerScene : (hudScene > 0 ? hudScene : here);
+                if (!player_teleport::AcceptTaskPlace(task, owner, here, scene, side)) return;
+                if (selected && scene != here) return;
+                if (traceInfo) {
+                    auto* cls = api_->il2cpp_object_get_class(traceInfo);
+                    const auto* position = access_.MethodNamed(cls, "GetPosition", 3);
+                    if (position) {
+                        bool valid{}, addHeight{};
+                        void* arguments[]{&valid, &addHeight, &scene};
+                        CabbirdIl2CppObjectV1* error{};
+                        auto* boxed = access_.Invoke(position, traceInfo, arguments, &error);
+                        if (valid && boxed && !error) {
+                            const auto point = access_.Value<Vector3>(boxed);
+                            if (usable(point)) {
+                                selected = Place{point, scene, worldMapId, "task trace"};
+                                return;
                             }
                         }
                     }
                 }
-            }
-            Vector3 found{};
-            bool resolved{};
-            // The node of a map is only about the world maps: inside a task scene or a dungeon the
-            // map manager still answers for map 100 and would place the task on the open world. The
-            // task's own trace info is the source that follows the player into those scenes.
-            // The map table holds the place of every object of a map, loaded or not, so it answers
-            // for objectives that stand in a scene this one cannot place locally.
-            const auto byTable = [&]() {
-                if (worldMapId == 0) return false;
-                auto* tableClass = api_->il2cpp_class_from_name(image, "Azur.Gameplay.Table", "TDWorldmapTable");
-                if (tableClass == nullptr) return false;
-                const auto* getData = access_.MethodNamed(tableClass, "GetData", 2);
-                if (getData == nullptr) return false;
-                auto id = worldMapId;
-                auto scene = hudScene != 0 ? hudScene : here;
-                void* arguments[]{&id, &scene};
-                CabbirdIl2CppObjectV1* exception = nullptr;
-                auto* row = access_.Invoke(getData, nullptr, arguments, &exception);
-                if (row == nullptr || exception != nullptr) return false;
-                auto* rowClass = api_->il2cpp_object_get_class(row);
-                const auto* getPosition = access_.MethodNamed(rowClass, "get_Position", 0);
-                if (getPosition == nullptr) return false;
-                exception = nullptr;
-                auto* boxed = access_.Invoke(getPosition, row, nullptr, &exception);
-                if (boxed == nullptr || exception != nullptr) return false;
-                if (access_.Name(boxed) != "UnityEngine.Vector3") return false;
-                found = access_.Value<Vector3>(boxed);
-                if (!std::isfinite(found.x) || !std::isfinite(found.y) || !std::isfinite(found.z)) return false;
-                // A row without a place answers with zeros, and an id of another layer answers with a
-                // number no place of this game has. The world coordinates sit within a few thousand.
-                const auto plausible = [](double v) { return std::abs(v) <= 5000.0; };
-                if (!plausible(found.x) || !plausible(found.y) || !plausible(found.z) ||
-                    (found.y == 0.0f && found.z == 0.0f)) {
-                    LogInfo(context_, "traced target: the map table has no usable place for " +
-                                       std::to_string(worldMapId) + " (" + Number(found.x) + ',' +
-                                       Number(found.y) + ',' + Number(found.z) + ")");
-                    return false;
+                if (haveTrigger) {
+                    selected = Place{triggerPos, scene, 0, "task trigger"};
+                    return;
                 }
-                LogInfo(context_, "traced target: the map table gave the place of the task");
-                return true;
+                Vector3 found{};
+                const auto byTable = [&]() {
+                    if (worldMapId == 0) return false;
+                    auto* tableClass = api_->il2cpp_class_from_name(image, "Azur.Gameplay.Table", "TDWorldmapTable");
+                    if (tableClass == nullptr) return false;
+                    const auto* getData = access_.MethodNamed(tableClass, "GetData", 2);
+                    if (getData == nullptr) return false;
+                    auto id = worldMapId;
+                    auto scene = hudScene != 0 ? hudScene : here;
+                    void* arguments[]{&id, &scene};
+                    CabbirdIl2CppObjectV1* exception = nullptr;
+                    auto* row = access_.Invoke(getData, nullptr, arguments, &exception);
+                    if (row == nullptr || exception != nullptr) return false;
+                    auto* rowClass = api_->il2cpp_object_get_class(row);
+                    const auto* getPosition = access_.MethodNamed(rowClass, "get_Position", 0);
+                    if (getPosition == nullptr) return false;
+                    exception = nullptr;
+                    auto* boxed = access_.Invoke(getPosition, row, nullptr, &exception);
+                    if (boxed == nullptr || exception != nullptr) return false;
+                    if (access_.Name(boxed) != "UnityEngine.Vector3") return false;
+                    found = access_.Value<Vector3>(boxed);
+                    if (!std::isfinite(found.x) || !std::isfinite(found.y) || !std::isfinite(found.z)) return false;
+                    // A row without a place answers with zeros, and an id of another layer answers with a
+                    // number no place of this game has. The world coordinates sit within a few thousand.
+                    const auto plausible = [](double v) { return std::abs(v) <= 5000.0; };
+                    if (!plausible(found.x) || !plausible(found.y) || !plausible(found.z) ||
+                        (found.y == 0.0f && found.z == 0.0f)) {
+                        LogInfo(context_, "traced target: the map table has no usable place for " +
+                                           std::to_string(worldMapId) + " (" + Number(found.x) + ',' +
+                                           Number(found.y) + ',' + Number(found.z) + ")");
+                        return false;
+                    }
+                    LogInfo(context_, "traced target: the map table gave the place of the task");
+                    return true;
+                };
+                const auto byMap = [&]() {
+                    if (worldMapId == 0 || mapManager == nullptr || mapClass == nullptr) return false;
+                    const auto* resolve =
+                        access_.MethodNamed(mapClass, "GetWorldMapCreatePos", 2);
+                    if (resolve == nullptr) return false;
+                    auto id = worldMapId;
+                    void* arguments[]{&id, &found};
+                    CabbirdIl2CppObjectV1* exception = nullptr;
+                    auto* boxed = access_.Invoke(resolve, mapManager, arguments, &exception);
+                    if (boxed == nullptr || exception != nullptr) {
+                        LogInfo(context_, "traced target: the map call failed for " + std::to_string(worldMapId) +
+                                           (exception != nullptr ? " (exception)" : " (no result)"));
+                        return false;
+                    }
+                    if (!access_.Value<bool>(boxed)) {
+                        LogInfo(context_, "traced target: the map knows no place for " + std::to_string(worldMapId));
+                        return false;
+                    }
+                    LogInfo(context_, "traced target: the map gave the place of the task");
+                    return true;
+                };
+                if ((byMap() || byTable()) && usable(found)) {
+                    if (hudScene > 0) scene = hudScene;
+                    if (player_teleport::AcceptTaskPlace(task, owner, here, scene, side))
+                        selected = Place{found, scene, worldMapId, "task map"};
+                }
             };
-            const auto byMap = [&]() {
-                if (worldMapId == 0 || mapManager == nullptr || mapClass == nullptr) return false;
-                const auto* resolve =
-                    access_.MethodNamed(mapClass, "GetWorldMapCreatePos", 2);
-                if (resolve == nullptr) return false;
-                auto id = worldMapId;
-                void* arguments[]{&id, &found};
-                CabbirdIl2CppObjectV1* exception = nullptr;
-                auto* boxed = access_.Invoke(resolve, mapManager, arguments, &exception);
-                if (boxed == nullptr || exception != nullptr) {
-                    LogInfo(context_, "traced target: the map call failed for " + std::to_string(worldMapId) +
-                                       (exception != nullptr ? " (exception)" : " (no result)"));
-                    return false;
-                }
-                if (!access_.Value<bool>(boxed)) {
-                    LogInfo(context_, "traced target: the map knows no place for " + std::to_string(worldMapId));
-                    return false;
-                }
-                LogInfo(context_, "traced target: the map gave the place of the task");
-                return true;
-            };
-            const bool triggerInScene = haveTrigger && (triggerScene == 0 || here <= 0 || triggerScene == here);
-            // The node of the player's own scene is the exact place of a task standing there; the node
-            // of the task's scene is the only source for a task of another scene. Everything else is
-            // asked from the map, which knows exact places within the scene it belongs to.
-            const auto& inSceneNode = nodeFor(here);
-            const auto& taskNode = hudScene != 0 ? nodeFor(hudScene) : inSceneNode;
-            std::int32_t chosenScene{};
-            const auto useNode = [&](const NodePlace& place) {
-                found = place.position;
-                resolved = true;
-                chosenScene = place.scene;
-                worldMapId = 0;
-                LogInfo(context_, "traced target: the node of the task gave the place, scene " +
-                                   std::to_string(place.scene));
-            };
-            // A task that stands in the player's own scene is read from the map first: the map entry
-            // is static and cannot flicker, while the node of a task can miss its flag for a frame.
-            // The node is the source for a task of another scene, where the map only knows the
-            // entrance of that scene.
-            const bool inSceneTask = hudScene == 0 || hudScene == here;
-            const auto takeMap = [&]() {
-                if (!(byMap() || byTable())) return false;
-                resolved = true;
-                chosenScene = hudScene != 0 ? hudScene : here;
-                return true;
-            };
-            if (triggerInScene) {
-                found = triggerPosValue;
-                resolved = true;
-                chosenScene = triggerScene != 0 ? triggerScene : here;
-                worldMapId = 0;
-                LogInfo(context_, "traced target: the trigger of the task gave the place, scene " +
-                                   std::to_string(triggerScene));
-            } else if (inSceneTask) {
-                // The node of the task holds the place the game marks for the objective, which is the
-                // exact point; the map entry is the place the object is created at and can sit a few
-                // metres off it, so it is only the fallback.
-                if (inSceneNode.found && inSceneNode.scene == here) useNode(inSceneNode);
-                else if (!takeMap()) {
-                    if (taskNode.found) useNode(taskNode);
-                    else if (const auto& world = anyWorldNode(); world.found) useNode(world);
-                }
-            } else if (taskNode.found) {
-                useNode(taskNode);
-                LogInfo(context_, "traced target: the task stands in another scene");
-            } else if (inSceneNode.found && inSceneNode.scene == here) {
-                useNode(inSceneNode);
-            } else if (!takeMap()) {
-                if (const auto& world = anyWorldNode(); world.found) useNode(world);
-            }            if (!resolved) {
-                tried += " " + std::to_string(task) + ":no-pos(" + std::to_string(worldMapId) + ")";
-                continue;
-            }
-            // A node can miss its trace flag for a single frame, and the fallback would then name a
-            // place of another scene. The last place of this scene is kept for a moment instead.
-            {
-                auto& last = side ? context_.lastSidePlace : context_.lastMainPlace;
-                const auto now = std::chrono::steady_clock::now();
-                const bool inPlayerScene = here > 0 && chosenScene == here;
-                if (inPlayerScene) {
-                    last = {task, chosenScene, found.x, found.y, found.z, now};
-                } else if (last.task == task && last.scene == here &&
-                           now - last.at < std::chrono::seconds(3)) {
-                    found = {static_cast<float>(last.x), static_cast<float>(last.y),
-                             static_cast<float>(last.z)};
-                    chosenScene = last.scene;
-                    worldMapId = 0;
-                    LogInfo(context_, "traced target: kept the last place of this scene, the node was "
-                                       "not readable this time");
+            CabbirdIl2CppObjectV1* error{};
+            if (getInfos) {
+                auto* traces = access_.Invoke(getInfos, taskManager, args, &error);
+                for (auto* trace : access_.Items(traces)) {
+                    if (trace) consider(trace, nullptr);
+                    if (selected && selected->scene == here) break;
                 }
             }
-            auto label = task_name(task);
-            if (label.empty()) {
-                const auto& place = taskNode.found ? taskNode : inSceneNode;
-                if (!place.name.empty()) label = place.name;
+            // Task scenes may only publish an active trigger and no world trace.
+            if ((!selected || selected->scene != here) && getTriggers) {
+                auto* triggers = access_.Invoke(getTriggers, taskManager, args, &error);
+                for (auto* trigger : access_.Items(triggers)) {
+                    if (trigger) consider(nullptr, trigger);
+                    if (selected && selected->scene == here) break;
+                }
             }
-            const auto name = std::make_shared<const std::string>(label);
-            if (side)
-                context_.sideTargetName.store(name);
-            else
-                context_.tracedTargetName.store(name);
-            // The task stands in another map, so the player has to be taken
-            // there by the game instead of being moved inside the map.
-            if (!side) {
-                // The node of the task knows the map it stands in, and that
-                // is the same kind of number as the map the player is in.
-                // An unreadable current map is not a different map: inside task scenes the game
-                // reports none, and treating that as "elsewhere" would block the local teleport.
-                context_.tracedTargetCrossMap.store(chosenScene != 0 && here > 0 && chosenScene != here);
-                LogInfo(context_, "traced target: the task is in the map " + std::to_string(chosenScene) +
-                                   ", the player is in the map " + std::to_string(here));
-            }
+            if (!selected) continue;
+            const auto& [found, chosenScene, worldMapId, source] = *selected;
+            const auto name = std::make_shared<const std::string>(task_name(task));
+            (side ? context_.sideTargetName : context_.tracedTargetName).store(name);
+            if (!side) context_.tracedTargetCrossMap.store(chosenScene != here);
             if (side) {
                 context_.sideTargetX.store(found.x);
                 context_.sideTargetY.store(found.y);
                 context_.sideTargetZ.store(found.z);
                 context_.sideTargetTask.store(task);
+                if (player_teleport::TrialEntrance::Matches(task, chosenScene, worldMapId)) {
+                    const auto trial = InspectTrial(taskManager, worldClass, mapManager, taskStore);
+                    context_.trial.store(std::make_shared<const player_teleport::TrialEntrance>(trial));
+                }
                 context_.sideTargetValid.store(true);
             } else {
                 context_.tracedTargetX.store(found.x);
@@ -1563,12 +1715,15 @@ class TrackedReader final {
                 context_.tracedTargetValid.store(true);
             }
             LogInfo(context_, std::string(side ? "side target: task=" : "traced target: task=") +
-                std::to_string(task) + " worldMap=" + std::to_string(worldMapId) + " pos=(" + Number(found.x) +
+                std::to_string(task) + " named=" + (name->empty() ? "no" : "yes") + " source=" + source + " scene=" + std::to_string(chosenScene) +
+                " worldMap=" + std::to_string(worldMapId) + " pos=(" + Number(found.x) +
                 ',' + Number(found.y) + ',' + Number(found.z) + ")");
             return;
         }
-        LogFailure(context_, std::string(side ? "side target: none" : "traced target: none") +
-            (tried.empty() ? std::string() : " (" + tried.substr(1) + ")"));
+        (side ? context_.sideTargetName : context_.tracedTargetName).store(
+            std::make_shared<const std::string>(task_name(candidates.front())));
+        LogFailure(context_, std::string(side ? "side target" : "main target") + ": no owned position for task=" +
+                             std::to_string(candidates.front()));
     }
    private:
     void Fail(std::uint64_t generation, std::string_view stage) {
@@ -1753,6 +1908,11 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
         const auto player = ReadPlayer(c.player);
         const bool live = PlayerValid(player);
         if (c.scene != player.generation || !live) {
+            c.verifyArmed.store(false);
+            if (!c.awaitingArrival.load() && !c.awaitingRead.load()) {
+                c.settleArmed.store(false);
+                c.lastMoveValid = false;
+            }
             c.gameRoles.reset();
             c.gameIdentities.reset();
             c.scanRemaining = 0;
@@ -1773,6 +1933,8 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
             PublishEffectiveLocked(c);
         }
         c.hotkeys.Update();
+        if (auto point = c.pointKeys.Update(c.savedPoints); point && live && c.teleport && !c.busy.load())
+            c.savedTeleport.store(std::move(point));
         if (c.readPositionRequested.exchange(false)) {
             if (live) {
                 std::scoped_lock lock(c.settingsMutex);
@@ -1793,11 +1955,37 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
             c.rescan.store(true);
         c.worldActive = live;
         PollControlled(c, player);
+        const bool otherDestination = c.intent.load() || c.savedTeleport.load() || c.mapTeleport.load() ||
+            (c.selectedTeleport.load() && c.selectedMapPoint.load());
         UpdateExtras(c, player, delta);
         const bool hotkeyRead = c.hotkeyTeleport.exchange(false);
         const bool buttonRead = c.readTracked.exchange(false);
         const bool can_read =
             live && c.mapIl2cpp && c.mapIl2cpp->with_runtime_v2;
+        // User input supersedes automatic follow-ups from a previous trip. A plain
+        // read must never inherit the move intent from a hotkey or an expired retry.
+        const bool mainKey = c.hotkeyTracedTarget.exchange(false);
+        const bool sideKey = c.hotkeySideTarget.exchange(false);
+        const bool readMain = c.readTracedTarget.exchange(false);
+        const bool readSide = c.readSideTarget.exchange(false);
+        bool moveMain = c.teleportTracedTarget.exchange(false);
+        bool moveSide = c.teleportSideTarget.exchange(false);
+        const bool explicitRead = readMain || readSide;
+        const bool differentMove = mainKey || sideKey || moveMain || moveSide || explicitRead ||
+            hotkeyRead || buttonRead || c.teleportTracked.load() || c.markTeleport.load() || otherDestination;
+        if (differentMove) {
+            c.settleArmed.store(false);
+            c.verifyArmed.store(false);
+            c.awaitingRead.store(false);
+            c.awaitingArrival.store(false);
+            c.confirmTransfer.store(false);
+            c.transferTracedTarget.store(false);
+            c.confirmReads = 0;
+            c.retries = 0;
+        }
+        // Only an explicit shortcut or this frame's own settled trip can combine
+        // reading and moving. Never leave a queued intent behind on failure.
+        bool resumeMain{};
         if (c.awaitingRead.load()) {
             c.readDeadline -= std::max(0.0, delta);
             if (can_read) {
@@ -1841,8 +2029,7 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
             c.settleTimer -= std::max(0.0, delta);
             if (c.settleTimer <= 0.0) {
                 c.settleArmed.store(false);
-                c.pendingTracedTarget.store(true);
-                c.readTracedTarget.store(true);
+                resumeMain = true;
                 LogInfo(c, "arrival: reading the target after the wait");
             }
         }
@@ -1862,7 +2049,7 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
                     const auto moved = std::sqrt(mx * mx + my * my + mz * mz);
                     // A write that did not take leaves the player where it stood; a write that landed
                     // somewhere a few metres off is still the teleport the player asked for.
-                    if (moved < 2.0 && c.retries < 2) {
+                    if (distance >= 2.0 && moved < 2.0 && c.retries < 2) {
                         ++c.retries;
                         LogInfo(c, "arrival: the teleport did not take (the player did not move), retrying");
                         // Put the player on the place that was asked for. Reading the target again
@@ -1873,19 +2060,22 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
                         c.verifyTimer = 2.5;
                         c.verifyArmed.store(true);
                     } else {
-                        LogInfo(c, "arrival: the teleport is done (" + Number(distance) + " m)");
+                        if (distance >= 2.0 && moved < 2.0)
+                            LogFailure(c, "arrival: move could not be confirmed after retries");
+                        else
+                            LogInfo(c, "arrival: distance to target " + Number(distance) + " m");
                         c.retries = 0;
                     }
                 }
             }
         }
-        if (c.readTracedTarget.exchange(false)) {
+        if (readMain || mainKey || resumeMain) {
             ClearTaskTarget(c,false);
             if (can_read) {
                 c.readGeneration = player.generation;
                 const auto status = c.mapIl2cpp->with_runtime_v2(c.mapIl2cpp->user, ReadTracedTargetCallback, &c);
                 if (!Succeeded(status)) ClearTaskTarget(c,false);
-                if (c.pendingTracedTarget.exchange(false)) {
+                if (resumeMain || (mainKey && !sideKey && !explicitRead && !moveSide)) {
                     if (!c.tracedTargetValid.load()) {
                         c.confirmReads = 0;
                         LogFailure(c, c.text.Text("log.no_traced_target", "No traced target position is available"));
@@ -1897,15 +2087,14 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
                         // more after a short wait and move on the answer of that read.
                         ++c.confirmReads;
                         LogInfo(c, "reached the target, reading it once more before moving");
-                        c.pendingTracedTarget.store(true);
                         c.settleArmed.store(true);
                         c.settleTimer = 0.3;
                     } else {
                         c.confirmReads = 0;
-                        c.teleportTracedTarget.store(true);
+                        moveMain = true;
                     }
                 }
-            } else if (c.pendingTracedTarget.load()) {
+            } else if (resumeMain) {
                 // The world is still being placed after the jump, so the read cannot happen yet. Keep
                 // waiting instead of dropping the second half of the trip.
                 c.awaitingRead.store(true);
@@ -1914,15 +2103,30 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
                 LogFailure(c, c.text.Text("error.tracked_unavailable", "Tracked target reading is unavailable"));
             }
         }
-        if (c.readSideTarget.exchange(false)) {
+        // A distant read can resolve the map point before the portal is loaded.
+        // Inspect it once in interaction range, without scheduling movement or input.
+        const bool arrivedAtTrial = c.inspectTrialOnArrival && !differentMove && can_read &&
+            !c.busy.load() && TrialDistance(c, player) <= player_teleport::TrialEntrance::interactionRange;
+        // A hot reload drops the old generation's task snapshot. Re-read once
+        // if already in game, with no pending input or movement. Do not poll
+        // task stores during login or enqueue any action on the player's behalf.
+        const bool restoreSide = std::exchange(c.firstUpdate, false) && can_read && !differentMove &&
+            !c.busy.load() && !c.awaitingArrival.load() && !c.awaitingRead.load();
+        if (readSide || sideKey || arrivedAtTrial || restoreSide) {
             ClearTaskTarget(c,true);
             if (can_read) {
                 c.readGeneration = player.generation;
                 const auto status = c.mapIl2cpp->with_runtime_v2(c.mapIl2cpp->user, ReadSideTargetCallback, &c);
                 if (!Succeeded(status)) ClearTaskTarget(c,true);
-                if (c.pendingSideTarget.exchange(false)) {
+                if (c.trial.load() && c.sideTargetValid.load()) {
+                    const auto distance = TrialDistance(c, player);
+                    c.inspectTrialOnArrival = !arrivedAtTrial && distance > player_teleport::TrialEntrance::interactionRange;
+                    LogInfo(c, "trial proximity: distance=" + Number(distance, 2) +
+                        " heightDelta=" + Number(player.position[1] - c.sideTargetY.load(), 2));
+                }
+                if (sideKey && !mainKey && !explicitRead && !moveMain) {
                     if (c.sideTargetValid.load())
-                        c.teleportSideTarget.store(true);
+                        moveSide = true;
                     else
                         LogFailure(c, c.text.Text("log.no_traced_target", "No traced target position is available"));
                 }
@@ -1938,21 +2142,14 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
                 LogFailure(c, c.text.Text("error.tracked_unavailable", "Tracked target reading is unavailable"));
             }
         }
-        // A hotkey must work from a cold state, so it reads first and teleports from the result.
-        if (c.hotkeyTracedTarget.exchange(false)) {
-            c.pendingTracedTarget.store(true);
-            c.readTracedTarget.store(true);
-        }
-        if (c.hotkeySideTarget.exchange(false)) {
-            c.pendingSideTarget.store(true);
-            c.readSideTarget.store(true);
-        }
-        if (c.teleportTracedTarget.exchange(false)) {
+        if (moveMain && !moveSide && !explicitRead && !c.busy.load() && c.tracedTargetValid.load()) {
             const bool crossMap = c.tracedTargetCrossMap.load();
 
             LogInfo(c, crossMap ? "the traced task stands in another map"
                                  : "the traced task stands in the map of the player");
-            if (crossMap && c.crossMapEnabled.load()) {
+            if (crossMap && !c.crossMapEnabled.load()) {
+                LogFailure(c, c.text.Text("tracked.other_map", "The task stands in another map"));
+            } else if (crossMap) {
                 // The task stands in another map. The game has to load that
                 // map, so it is the game that takes the player there.
                 c.transferTracedTarget.store(true);
@@ -1970,6 +2167,9 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
                     LogInfo(c, "the place of the task is where the player stands, reading it again");
                     c.settleArmed.store(true);
                     c.settleTimer = 1.0;
+                } else if (live && toTarget < 2.0) {
+                    c.retries = 0;
+                    LogInfo(c, "arrival: already within two metres of the task");
                 } else if (live && c.teleport && c.tracedTargetValid.load()) {
                     c.retries = 0;
                     if (!c.busy.load(std::memory_order_relaxed))
@@ -2049,7 +2249,7 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
                 c.confirmWait_ -= std::max(0.0, delta);
             }
         }
-        if (c.teleportSideTarget.exchange(false)) {
+        if (moveSide && !moveMain && !explicitRead && !c.busy.load()) {
             const std::array<double, 3> position{c.sideTargetX.load(), c.sideTargetY.load(), c.sideTargetZ.load()};
             if (live && c.teleport && c.sideTargetValid.load()) {
                 if (!c.busy.load(std::memory_order_relaxed))
@@ -2219,6 +2419,61 @@ std::string TrackedStateText(Context& c, TrackedTarget::Status status) {
     }
     return c.text.Text("tracked.state.not_read", "Not read");
 }
+std::string TrialEntranceHint(Context& c, const player_teleport::TrialEntrance& trial, double distance) {
+    using State = player_teleport::TrialEntrance::State;
+    switch (trial.Describe(distance)) {
+    case State::Complete:
+        return c.text.Text("trial.complete", "Trial cleared. Check World Difficulty in the map");
+    case State::Level:
+        return Format(c.text, "trial.level", "Player level {0} / 25 required for this trial", {std::to_string(trial.level)});
+    case State::NotStarted:
+        return c.text.Text("trial.not-started", "Check the trial in the side quest journal and track it again");
+    case State::Approach:
+        return Format(c.text, "trial.approach", "Entrance {0} m away. Walk within 2 m and face the portal", {Number(distance, 1)});
+    case State::Loading:
+        return c.text.Text("trial.loading", "The map is still loading. Check again when the area is ready");
+    case State::Shared:
+        return c.text.Text("trial.shared", "Return to your own single-player world to check this trial");
+    case State::OtherScene:
+        return c.text.Text("trial.other-scene", "Return to the trial's map and check the entrance there");
+    case State::OtherQuest:
+        return c.text.Text("trial.busy", "Another quest is using this location. Check the quest journal for conflicts");
+    case State::Preparation:
+        return c.text.Text("trial.preparation", "Trial introduction not finished. Check the quest journal for the opening dialogue");
+    case State::GoalDone:
+        return c.text.Text("trial.goal", "The trial objective is complete. Check the quest journal for the next step");
+    case State::Uncredited:
+        return c.text.Text("trial.uncredited", "Dungeon clear record found, side quest not credited. Check the objective in the quest journal");
+    case State::ServerInactive:
+        return c.text.Text("trial.server_inactive", "Trial not credited, side quest incomplete\nPortal marked complete and inactive in the server map record despite meeting local conditions");
+    case State::Conflict:
+        if (trial.goalDone == false)
+            return c.text.Text("trial.uncleared", "Trial not cleared in the quest log, side quest incomplete\nPortal marked complete on the map. Refreshing it cannot clear the trial");
+        return c.text.Text("trial.conflict", "Side quest incomplete, trial result unknown\nPortal marked complete on the map. Check the trial objective in the quest journal");
+    case State::Missing:
+        return c.text.Text("trial.missing", "No active portal here. Return to the title screen and sign in to your own world");
+    case State::Inactive:
+        return c.text.Text("trial.inactive", "Entrance inactive. Check the quest and your current world");
+    case State::Unloaded:
+        return c.text.Text("trial.unloaded", "Entrance model not loaded. Return to the area and check again");
+    case State::Center:
+        return c.text.Text("trial.center", "At the portal center. Step outside, then walk toward it and choose Enter trial");
+    case State::Interact:
+        return c.text.Text("trial.interact", "Face the portal and choose Enter trial. Clear the dungeon to finish");
+    default:
+        return c.text.Text("trial.unknown", "Could not confirm the entrance. Check again after the map loads");
+    }
+}
+
+std::string TrialHint(Context& c, const player_teleport::TrialEntrance& trial, double distance) {
+    auto hint = TrialEntranceHint(c, trial, distance);
+    if (trial.worldStepDone == false) {
+        hint += '\n';
+        hint += c.text.Text("trial.world_step", "World Difficulty also requires the main quest step to resonate with the star node");
+    }
+    return hint;
+}
+
 void DrawTrackedTab(Context& c, const Model* model, bool live, bool available) {
     const auto* ui = c.ui;
     const auto target = c.tracked.load();
@@ -2269,25 +2524,14 @@ void DrawTrackedTab(Context& c, const Model* model, bool live, bool available) {
         const bool valid = side ? c.sideTargetValid.load() : c.tracedTargetValid.load();
         const auto name = side ? c.sideTargetName.load() : c.tracedTargetName.load();
         const auto label = name && !name->empty() ? *name : std::string();
-        if (valid && !label.empty()) {
-            ui->text(ui->user,
-                     StringView(Format(c.text, "tracked.target_line_named",
-                                       "Traced task {0} \u300c{1}\u300d: ({2}, {3}, {4})",
-                                       {std::to_string(task), label,
-                                        Number(side ? c.sideTargetX.load() : c.tracedTargetX.load()),
-                                        Number(side ? c.sideTargetY.load() : c.tracedTargetY.load()),
-                                        Number(side ? c.sideTargetZ.load() : c.tracedTargetZ.load())})));
-        } else if (valid) {
-            ui->text(ui->user,
-                     StringView(Format(c.text, "tracked.target_line", "Traced task {0}: ({1}, {2}, {3})",
-                                       {std::to_string(task),
-                                        Number(side ? c.sideTargetX.load() : c.tracedTargetX.load()),
-                                        Number(side ? c.sideTargetY.load() : c.tracedTargetY.load()),
-                                        Number(side ? c.sideTargetZ.load() : c.tracedTargetZ.load())})));
+        if (!label.empty()) ui->text(ui->user, StringView(label));
+        if (valid) {
+            ui->text(ui->user, StringView(Format(c.text, "tracked.target_line", "X {0}   Y {1}   Z {2}",
+                {Number(side ? c.sideTargetX.load() : c.tracedTargetX.load()),
+                 Number(side ? c.sideTargetY.load() : c.tracedTargetY.load()),
+                 Number(side ? c.sideTargetZ.load() : c.tracedTargetZ.load())})));
         } else if (task > 0) {
-            ui->text(ui->user,
-                     StringView(Format(c.text, "tracked.target_line_only",
-                                       "Traced task {0}: position unavailable", {std::to_string(task)})));
+            ui->text(ui->user, StringView(c.text.Text("tracked.target_line_only", "No position for this task")));
         } else {
             ui->text(ui->user, StringView(c.text.Text("tracked.target_none", "No target read yet")));
         }
@@ -2298,8 +2542,8 @@ void DrawTrackedTab(Context& c, const Model* model, bool live, bool available) {
             ui->text(ui->user, StringView(c.text.Text("tracked.other_map", "The task stands in another map")));
         if (ui->button_enabled(
                 ui->user,
-                StringView(c.text.Text(side ? "tracked.teleport_side" : "tracked.teleport_target",
-                                       "Teleport to traced target")),
+                StringView(side ? c.text.Text("tracked.teleport_side", "Teleport to side task")
+                                : c.text.Text("tracked.teleport_target", "Teleport to main task")),
                 0, 0, can_teleport && valid))
             (side ? c.teleportSideTarget : c.teleportTracedTarget).store(true);
     };
@@ -2318,6 +2562,14 @@ void DrawTrackedTab(Context& c, const Model* model, bool live, bool available) {
                            can_read))
         c.readSideTarget.store(true);
     target_row(true);
+    const auto trial = c.trial.load();
+    if (trial && live && model && c.sideTargetValid.load() &&
+        c.sideTargetTask.load() == player_teleport::TrialEntrance::taskId) {
+        const double distance = TrialDistance(c, model->player);
+        ui->text_wrapped(ui->user, StringView(TrialHint(c, *trial, distance)));
+        if (ui->button_enabled(ui->user, StringView(c.text.Text("trial.check", "Check trial entrance again")),
+                               0, 0, can_read)) c.readSideTarget.store(true);
+    }
 
     ui->separator(ui->user);
     // Player-placed map markers live in MapStore.m_markInfoDic, which the node reader never sees.
@@ -2370,8 +2622,43 @@ void DrawTrackedTab(Context& c, const Model* model, bool live, bool available) {
         }
     }
 }
+void DrawMapKey(Context& c, bool selected) {
+    bool active{};
+    const auto binding = c.hotkeys.GetBinding(selected ? "map-selected" : "map-cursor", &active);
+    if (binding && binding->virtual_key) {
+        const auto key = c.pointKeys.KeyName(*binding);
+        if (!active) {
+            c.ui->text(c.ui->user, StringView(Format(c.text, "map.key-unavailable",
+                "{0} is inactive. Check for a conflict in Hotkeys or saved points", {key})));
+            return;
+        }
+        const auto hint = selected
+            ? Format(c.text, "map.click-key", "Click the world map, then press {0}", {key})
+            : Format(c.text, "map.cursor-key", "Hover over the map and press {0}", {key});
+        c.ui->text(c.ui->user, StringView(hint));
+    } else {
+        c.ui->text(c.ui->user, StringView(c.text.Text("map.bind", "Choose a key in Hotkeys")));
+    }
+}
+
+void DrawSelectedTab(Context& c, bool available) {
+    const auto* ui = c.ui;
+    DrawMapKey(c, true);
+    DrawToggle(c,"settings.map-ground","Snap map teleports to ground",&Settings::mapGround);
+    DrawToggle(c,"settings.close-map","Close map after teleport",&Settings::closeMap);
+    if (const auto point = c.selectedMapPoint.load()) {
+        ui->text(ui->user, StringView(Format(c.text, "map.picked", "Selected  X {0}   Z {1}",
+            {Number(point->position[0]), Number(point->position[2])})));
+    }
+    if (ui->button_enabled(ui->user, StringView(c.text.Text("action.map-selected", "Teleport to selected map point")),
+                           0, 0, available && c.mapIl2cpp && c.selectedMapPoint.load()))
+        c.selectedTeleport.store(true);
+}
+
 void DrawMapTab(Context& c, bool available) {
     const auto* ui = c.ui;
+    DrawMapKey(c, false);
+    DrawToggle(c,"settings.map-ground","Snap map teleports to ground",&Settings::mapGround);
     DrawToggle(c,"settings.close-map","Close map after teleport",&Settings::closeMap);
     if (ui->button_enabled(ui->user, StringView(c.text.Text("action.map-cursor", "Teleport to map cursor")),
                            0, 0, available && c.mapIl2cpp)) c.mapTeleport.store(true);
@@ -2403,10 +2690,7 @@ void DrawPointsTab(Context& c, bool live, bool available) {
     if (ui->input_text(ui->user, StringView(c.text.Text("points.filter", "Filter points")),
                         c.pointFilter.data(), c.pointFilter.size(), 0)) c.settings.pointPage = 0;
     c.settings.pointFilter = c.pointFilter.data();
-    std::vector<std::size_t> matches;
-    for (std::size_t i = 0; i < points->size(); ++i)
-        if (c.settings.pointFilter.empty() || (*points)[i].name.find(c.settings.pointFilter) != std::string::npos)
-            matches.push_back(i);
+    const auto& matches = c.savedPoints.Matches(points, c.settings.pointFilter);
     const auto pages = std::max<std::size_t>(1, (matches.size() + 7) / 8);
     c.settings.pointPage = static_cast<std::uint32_t>(std::min<std::size_t>(c.settings.pointPage, pages - 1));
     const auto begin = static_cast<std::size_t>(c.settings.pointPage) * 8;
@@ -2423,7 +2707,9 @@ void DrawPointsTab(Context& c, bool live, bool available) {
             try { c.savedPoints.Remove(point); c.extraError.store({}); }
             catch (const std::exception& error) { ExtraFailure(c, error.what()); }
         }
+        c.pointKeys.Draw(ui, point, id);
     }
+    c.pointKeys.DrawCapture(ui, c.savedPoints);
     if (ui->button_enabled(ui->user, StringView(c.text.Text("table.previous", "Previous page")),
                            0, 0, c.settings.pointPage > 0)) --c.settings.pointPage;
     if (ui->same_line) ui->same_line(ui->user, 0, 8);
@@ -2435,7 +2721,7 @@ void DrawContent(Context& c) {
     const auto* ui = c.ui;
     Window window(ui, c.text.Label("window.title", "Player Teleport", "player-teleport"), s.width, s.height,
                   c.windowInitialized);
-    if (!window) { c.hotkeys.CancelCapture(); return; }
+    if (!window) { c.hotkeys.CancelCapture(); c.pointKeys.CancelCapture(); return; }
     if (const auto error = c.extraError.load())
         ui->text(ui->user, StringView(Format(c.text, "error.operation", "Operation failed: {0}", {*error})));
     const auto model = c.model.load();
@@ -2443,7 +2729,7 @@ void DrawContent(Context& c) {
     const bool available = live && !c.busy.load();
     const bool tabs = ui->begin_tab_bar && ui->begin_tab_item && ui->end_tab_item && ui->end_tab_bar;
     if (tabs) {
-        bool hotkeysDrawn{};
+        bool hotkeysDrawn{}, pointsDrawn{};
         const int bar = ui->begin_tab_bar(ui->user, StringView("player-teleport.tabs"), 0);
         if (bar != 0) {
             if (ui->begin_tab_item(ui->user, StringView(c.text.Text("tab.manual", "Manual teleport")),
@@ -2456,11 +2742,16 @@ void DrawContent(Context& c) {
                 DrawTrackedTab(c, model.get(), live, available);
                 ui->end_tab_item(ui->user);
             }
+            if (ui->begin_tab_item(ui->user, StringView(c.text.Text("tab.selected", "World map")), nullptr, 0, 1)) {
+                DrawSelectedTab(c, available && c.teleport);
+                ui->end_tab_item(ui->user);
+            }
             if (ui->begin_tab_item(ui->user, StringView(c.text.Text("tab.map", "Map cursor")), nullptr, 0, 1)) {
                 DrawMapTab(c, available && c.teleport);
                 ui->end_tab_item(ui->user);
             }
             if (ui->begin_tab_item(ui->user, StringView(c.text.Text("tab.points", "Saved points")), nullptr, 0, 1)) {
+                pointsDrawn = true;
                 DrawPointsTab(c, live, available && c.teleport);
                 ui->end_tab_item(ui->user);
             }
@@ -2472,11 +2763,14 @@ void DrawContent(Context& c) {
             ui->end_tab_bar(ui->user);
         }
         if (!hotkeysDrawn) c.hotkeys.CancelCapture();
+        if (!pointsDrawn) c.pointKeys.CancelCapture();
         return;
     }
     DrawManualTab(c, model.get(), live, available);
     ui->separator(ui->user);
     DrawTrackedTab(c, model.get(), live, available);
+    ui->separator(ui->user);
+    DrawSelectedTab(c, available && c.teleport);
     ui->separator(ui->user);
     DrawMapTab(c, available && c.teleport);
     ui->separator(ui->user);
@@ -2522,8 +2816,12 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         c->lifecycle = Query<CabbirdGameLifecycleServiceV1>(host,CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID);
         if (!c->lifecycle || !c->lifecycle->register_stop_cleanup || !c->lifecycle->unregister_stop_cleanup)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        c->input = Query<CabbirdInputServiceV1>(host, CABBIRD_INPUT_SERVICE_V1_ID);
+        if (!c->input || !c->input->snapshot) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         const auto points_status = c->savedPoints.Bind(host);
         if (!Succeeded(points_status)) return points_status;
+        const auto keysStatus = c->pointKeys.Bind(host, c->text);
+        if (!Succeeded(keysStatus)) return keysStatus;
         c->storage = Query<CabbirdStorageServiceV1>(host, CABBIRD_STORAGE_SERVICE_V1_ID);
         c->scheduler = Query<CabbirdSchedulerServiceV1>(host, CABBIRD_SCHEDULER_SERVICE_V1_ID);
         if (!c->storage || !c->storage->read || !c->storage->write_atomic ||
@@ -2583,7 +2881,8 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         return Status(CABBIRD_STATUS_V1_FAILED);
     }
 }
-CabbirdStatusV1 CABBIRD_CALL Start(void*) noexcept {
+CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
+    static_cast<Context*>(raw)->firstUpdate = true;
     return cabbird::sdk::Ok();
 }
 CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
@@ -2591,6 +2890,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         auto& c = *static_cast<Context*>(raw);
         ReleaseMotionHold(c);
         const bool hotkeysSaved = c.hotkeys.Stop();
+        const bool keysStopped = c.pointKeys.Stop();
         const bool pointsSaved = c.savedPoints.Stop();
         const bool settingsSaved = c.config.Stop();
         if (c.cleanup.id) {
@@ -2598,7 +2898,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
             if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return status;
             c.cleanup = {};
         }
-        if (hotkeysSaved && pointsSaved && settingsSaved) return cabbird::sdk::Ok();
+        if (hotkeysSaved && keysStopped && pointsSaved && settingsSaved) return cabbird::sdk::Ok();
         LogFailure(c,c.text.Text("error.save","Could not save player teleport settings"));
         return Status(CABBIRD_STATUS_V1_FAILED);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
@@ -2618,8 +2918,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           CABBIRD_PLUGIN_API_V1_MINOR,
           cabbird::sdk::StringView("cabbird.player-teleport"),
           cabbird::sdk::StringView("Player Teleport"),
-          cabbird::sdk::StringView("Cabbird"),
-          cabbird::sdk::StringView("1.3.0"),
+          cabbird::sdk::StringView("Cabbird / CarolBicsi"),
+          cabbird::sdk::StringView("1.4.10"),
           Load,
           Start,
           Stop,

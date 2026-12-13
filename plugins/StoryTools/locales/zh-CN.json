@@ -22,7 +22,9 @@
     "action.dismiss": "解除剧情遮罩",
     "task.advance": "推进追踪目标",
     "task.stop": "停止任务请求",
-    "task.rescue": "任务物件救援",
+    "task.rescue": "任务物件救援（仅刷新）",
+    "task.refreshed": "已请求刷新，请查看任务目标",
+    "error.recovery": "当前无法刷新任务物件，请等单人世界加载完成后重试",
     "task.find": "查询追踪目标位置",
     "task.teleport": "传送至追踪目标",
     "task.position": "目标：{0}，{1}，{2}",
@@ -65,10 +67,6 @@
     "hotkeys.key-code": "按键 {0}",
     "hotkeys.mouse": "鼠标 {0}",
     "action.close-tutorial": "关闭当前教程",
-    "action.skip-guide": "跳过当前引导",
-    "settings.safe-guard": "安全跳过防护",
-    "guard.unavailable": "防护不可用：请手动跳过或关闭安全防护",
-    "guard.story-protected": "安全防护：剧情受保护节点，已暂停自动跳过",
-    "guard.task-protected": "安全防护：任务或机关同步中，已暂停自动跳过"
+    "action.skip-guide": "跳过当前引导"
   }
 }

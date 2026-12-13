@@ -346,24 +346,37 @@ public:
         auto* screen = m.FindClass("UnityEngine", "Screen");
         width_ = screen ? m.FindMethod(screen, "get_width", {}, "System.Int32", true) : nullptr;
         height_ = screen ? m.FindMethod(screen, "get_height", {}, "System.Int32", true) : nullptr;
-        screen_local_ = m.RequireMethod(m.RequireClass("UnityEngine", "RectTransformUtility"),
+        auto* rect_utility = m.RequireClass("UnityEngine", "RectTransformUtility");
+        contains_ = m.FindMethod(rect_utility, "RectangleContainsScreenPoint",
+            {"UnityEngine.RectTransform", "UnityEngine.Vector2", "UnityEngine.Camera"}, "System.Boolean", true);
+        screen_local_ = m.RequireMethod(rect_utility,
             "ScreenPointToLocalPointInRectangle",
             {"UnityEngine.RectTransform", "UnityEngine.Vector2", "UnityEngine.Camera", "UnityEngine.Vector2&"},
             "System.Boolean", true);
         map_bound_ = true;
     }
 
-    Vec3 Cursor(const Managed& m, float& search_height) {
+    Object* OpenMap(const Managed& m) {
         BindMap(m);
         auto* name = m.NewString("pageBigMap"); // Game page identifier, not UI copy.
-        Require(m.Call<bool>(shown_, "System.Boolean", nullptr, {name}), "Open the world map first");
+        if (!m.Call<bool>(shown_, "System.Boolean", nullptr, {name})) return nullptr;
         auto* page = m.Call(page_, nullptr, {name});
         Require(page && m.Api().il2cpp_object_get_class(page) == page_class_, "Map page class does not match");
+        return page;
+    }
+
+    std::int32_t OpenWorld(const Managed& m, Object* page) {
+        if (!page) return 0;
+        auto* data = m.Read<Object*>(page, data_);
+        if (!data) return 0;
+        const auto scene = m.Read<std::int32_t>(data, scene_);
+        return scene > 0 && scene == CurrentWorld(m) ? scene : 0;
+    }
+
+    Vec3 Cursor(const Managed& m, Object* page, float& search_height, const Vec2* clicked = nullptr) {
         auto* data = m.Read<Object*>(page, data_);
         auto* rect = m.Read<Object*>(page, rect_);
         Require(data && rect, "Map page data is unavailable");
-        const auto scene = m.Read<std::int32_t>(data, scene_);
-        Require(scene > 0 && scene == CurrentWorld(m), "The open map belongs to a different world");
         HWND window = GetAncestor(GetForegroundWindow(), GA_ROOT);
         DWORD pid{};
         wchar_t window_class[32]{};
@@ -372,8 +385,9 @@ public:
             std::wstring_view(window_class) == L"UnityWndClass", "The game window must be in the foreground");
         POINT point{};
         RECT client{};
-        Require(GetCursorPos(&point) && ScreenToClient(window, &point) && GetClientRect(window, &client),
-                "Cannot read the cursor position");
+        if (clicked) point = {static_cast<LONG>(clicked->x), static_cast<LONG>(clicked->y)};
+        else Require(GetCursorPos(&point) && ScreenToClient(window, &point), "Cannot read the cursor position");
+        Require(GetClientRect(window, &client), "Cannot read the game window size");
         const auto width = client.right - client.left, height = client.bottom - client.top;
         Require(width > 0 && height > 0 && point.x >= 0 && point.y >= 0 && point.x <= width && point.y <= height,
                 "The cursor is outside the game window");
@@ -388,6 +402,9 @@ public:
         Vec2 cursor{static_cast<float>(point.x) * sw / width, static_cast<float>(height - point.y) * sh / height};
         Object* camera{};
         try { camera = m.Call(camera_); } catch (const ManagedError&) {} // Overlay maps accept a null camera.
+        if (clicked && contains_)
+            Require(m.Call<bool>(contains_, "System.Boolean", nullptr, {rect, &cursor, camera}),
+                    "The selected point is outside the map");
         Vec2 local{};
         Require(m.Call<bool>(screen_local_, "System.Boolean", nullptr, {rect, &cursor, camera, &local}),
                 "Cannot project the cursor onto the map");
@@ -568,7 +585,7 @@ private:
     Class* page_class_{};
     Field *rect_{}, *data_{}, *scene_{}, *matrix_{};
     const Method *proxy_{}, *world_{}, *shown_{}, *page_{}, *close_{}, *camera_{}, *width_{}, *height_{},
-        *screen_local_{}, *local_to_world_{}, *area_id_{}, *area_data_{}, *area_height_{},
+        *screen_local_{}, *contains_{}, *local_to_world_{}, *area_id_{}, *area_data_{}, *area_height_{},
         *vertical_{}, *sample_{}, *vertical_collision_{}, *align_{}, *nearest_{}, *ground_height_{};
 };
 
