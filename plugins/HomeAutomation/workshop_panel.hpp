@@ -106,8 +106,7 @@ class Panel final {
     static bool FurnaceProduct(const Product& product) {
         const int group = product.item / 1000;
         const bool raw = (product.type >= 301 && product.type <= 303) || (group >= 301 && group <= 303);
-        const bool particle = (product.item >= 700 && product.item <= 708) ||
-                              (product.item >= 160002 && product.item <= 160010);
+        const bool particle = ParticleItem(product.item);
         return product.region == kElementRegion || raw || particle;
     }
     int Choice(const Settings& settings, int recipe) const {
@@ -269,7 +268,23 @@ public:
         const auto resume = resume_.Bind(host, "home-automation-workshop-resume", ResumeSchema());
         if (!Succeeded(resume)) return resume;
         try {
-            if (const auto json = resume_.Read()) Restore(json->get<Resume>());
+            if (const auto json = resume_.Read()) {
+                auto saved = json->get<Resume>();
+                // A run saved before the goods page was merged still carries its targets there.
+                if (saved.produceTargets.empty()) {
+                    for (const char* key : {"goodsLeft", "goods"}) {
+                        if (!json->contains(key) || !(*json)[key].is_array()) continue;
+                        for (const auto& entry : (*json)[key]) {
+                            const auto recipe = entry.value("recipe", 0);
+                            const auto units = entry.value("units", 0);
+                            if (recipe > 0 && units > 0 && saved.produceTargets.size() < kMaximumEntries)
+                                saved.produceTargets.push_back({recipe, units});
+                        }
+                        if (!saved.produceTargets.empty()) break;
+                    }
+                }
+                Restore(saved);
+            }
         } catch (...) {
             Log("invalid saved workshop runs; not picking them up");
         }
@@ -365,6 +380,12 @@ private:
         schema["properties"]["produce"] = ListSchema(produce);
         schema["properties"]["produceCollect"] = ToggleSchema();
         schema["properties"]["choices"] = ListSchema(choice);
+        // Legacy goods fields stay accepted so an old file reaches the migration below; they are
+        // optional and disappear on the next save.
+        schema["properties"]["goods"] = Json::object();
+        schema["properties"]["goodsMode"] = Json::object();
+        schema["properties"]["goodsCollect"] = Json::object();
+        schema["properties"]["rising"] = Json::object();
         return schema;
     }
     static Json ResumeSchema() {
@@ -373,6 +394,12 @@ private:
                              {"cookLeft", ListSchema(left)}});
         schema["properties"]["produce"] = ToggleSchema();
         schema["properties"]["produceTargets"] = ListSchema(left);
+        // Legacy run fields from before production was merged into the goods page.
+        schema["properties"]["goods"] = Json::object();
+        schema["properties"]["goodsMode"] = Json::object();
+        schema["properties"]["goodsCollect"] = Json::object();
+        schema["properties"]["goodsLeft"] = Json::object();
+        schema["properties"]["rising"] = Json::object();
         return schema;
     }
     // Load: turns the saved runs into starts with the targets they had left.
@@ -752,7 +779,8 @@ private:
             }
         auto planned = stock;
         for (const auto& product : local_.produce)
-            planned[product.item] += inflight[product.recipe] * std::max(1, product.count);
+            planned[product.item] = produce::SaturatingAdd(planned[product.item],
+                produce::SaturatingMul(inflight[product.recipe], std::max(1, product.count)));
         for (const auto& [recipe, units] : local_.produceLeft) {
             const auto product = std::find_if(local_.produce.begin(), local_.produce.end(),
                 [&](const Product& entry) { return entry.recipe == recipe; });
@@ -776,6 +804,7 @@ private:
             if (product == products.end() || product->second->locked) continue;
             // Queued intermediates were credited to planned stock before expanding the recipes.
             const int wanted = planner.Crafts().at(item);
+            if (wanted <= 0) continue;
             Order order{product->second->recipe, product->second->recipe, product->second->recipe, {}, {}};
             for (const auto& material : product->second->materials) {
                 order.items.push_back(material.item);
@@ -1110,7 +1139,14 @@ private:
             if (product != 0) ++qualities;
         const bool single = qualities <= 1;
         int quality = single ? 1 : job ? std::clamp(job->quality, 1, kQualities) : 1;
-        if (!single && recipe.products[static_cast<std::size_t>(quality - 1)] == 0) quality = 1;
+        if (!single && recipe.products[static_cast<std::size_t>(quality - 1)] == 0) {
+            // Fall back to the first grade this dish actually has, not blindly to grade 1.
+            for (int grade = 1; grade <= kQualities; ++grade)
+                if (recipe.products[static_cast<std::size_t>(grade - 1)] != 0) {
+                    quality = grade;
+                    break;
+                }
+        }
         if (job && job->quality != quality)
             if (auto* edit = EditCook(s, recipe.id)) edit->quality = quality;
         if (single && job && job->custom)
@@ -1269,14 +1305,14 @@ private:
             const auto total = static_cast<int>(product.options.size());
             const auto selected = std::clamp(Choice(settings_, product.recipe), 0, total - 1);
             const auto& option = product.options[static_cast<std::size_t>(selected)];
-            if (Button("<##produce-option-prev-" + id))
+            if (!running && Button("<##produce-option-prev-" + id))
                 SetChoice(settings_, product.recipe, (selected + total - 1) % total);
             SameLine();
             icons_.Draw(option.item);
             SameLine();
-            Text(F("produce.option.source", "{0} x{1}", {option.name, std::to_string(option.per)}));
+            Text(F("produce.option.source", "{0} x{1}", {Label(option.item, option.name), std::to_string(option.per)}));
             SameLine();
-            if (Button(">##produce-option-next-" + id))
+            if (!running && Button(">##produce-option-next-" + id))
                 SetChoice(settings_, product.recipe, (selected + 1) % total);
         }
         const auto possible = shown_.producePossible.find(product.item);

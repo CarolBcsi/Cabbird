@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -19,6 +20,12 @@
 #include <vector>
 
 namespace cabbird::plugins::produce {
+inline int Saturate(std::int64_t value) {
+    return value > std::numeric_limits<int>::max() ? std::numeric_limits<int>::max()
+        : value < 0 ? 0 : static_cast<int>(value);
+}
+inline int SaturatingAdd(int left, int right) { return Saturate(static_cast<std::int64_t>(left) + right); }
+inline int SaturatingMul(int left, int right) { return Saturate(static_cast<std::int64_t>(left) * right); }
 using workshop::Material;
 using workshop::Product;
 
@@ -69,7 +76,7 @@ private:
     void Expand(int item, int units, int depth, bool root) {
         if (units <= 0) return;
         if (depth > kMaximumDepth) {
-            missing_[item] += units;
+            missing_[item] = SaturatingAdd(missing_[item], units);
             return;
         }
         if (const auto found = stock_.find(item); found != stock_.end() && found->second > 0) {
@@ -79,22 +86,22 @@ private:
         }
         if (units <= 0) return;
         if (!root && excluded_.contains(item)) {
-            missing_[item] += units;
+            missing_[item] = SaturatingAdd(missing_[item], units);
             return;
         }
         const auto found = products_.find(item);
         if (found == products_.end() || found->second->materials.empty()) {
-            missing_[item] += units;
+            missing_[item] = SaturatingAdd(missing_[item], units);
             return;
         }
         const auto& product = *found->second;
         const int count = std::max(1, product.count);
-        const int crafts = (units + count - 1) / count;
-        stock_[item] += crafts * count - units;  // rounding leaves whole products behind
-        crafts_[item] += crafts;
+        const int crafts = 1 + (units - 1) / count;
+        stock_[item] = Saturate(static_cast<std::int64_t>(stock_[item]) + static_cast<std::int64_t>(crafts) * count - units);  // rounding leaves whole products behind
+        crafts_[item] = SaturatingAdd(crafts_[item], crafts);
         for (const auto& material : product.materials) {
             if (material.per <= 0) continue;
-            Expand(material.item, crafts * material.per, depth + 1, false);
+            Expand(material.item, SaturatingMul(crafts, material.per), depth + 1, false);
         }
     }
     [[nodiscard]] int Depth(int item) const {
@@ -198,12 +205,12 @@ inline void Breakdown(const std::map<int, const Product*>& products, const std::
         lines.push_back(std::move(line));
         return;
     }
-    const int crafts = (units + std::max(1, product->second->count) - 1) / std::max(1, product->second->count);
+    const int crafts = 1 + (units - 1) / std::max(1, product->second->count);
     line.craftable = true;
     lines.push_back(std::move(line));
     for (const auto& material : product->second->materials) {
         if (material.per <= 0) continue;
-        Breakdown(products, names, material.item, crafts * material.per, depth + 1, stock, lines, limit);
+        Breakdown(products, names, material.item, SaturatingMul(crafts, material.per), depth + 1, stock, lines, limit);
     }
 }
 } // namespace cabbird::plugins::produce

@@ -127,6 +127,12 @@ inline int RewardItem(Runtime& r, int product) {
 }
 // Element particles are currencies, so the bag does not hold them. Read the wallet instead; the
 // home resource product ids 160002..160010 map to currency ids 700..708.
+inline bool ParticleItem(int item) {
+    return (item >= 700 && item <= 708) || (item >= 160002 && item <= 160010);
+}
+inline int ParticleCurrency(int item) {
+    return item >= 160002 && item <= 160010 ? item - 159302 : item;
+}
 inline int CurrencyNum(Runtime& r, int currency) {
     // The game's own Lua player store has the wallet the home page shows: L_PlayerStore:getCurrencyNum(id).
     try {
@@ -167,13 +173,18 @@ inline int CurrencyNum(Runtime& r, int currency) {
     return -1;
 }
 // Item counts for the production page: bag first, then the currency wallet for element particles.
-inline int Count(Runtime& r, int item) {
+inline int Count(Runtime& r, int item, std::map<int, int>* cache = nullptr) {
+    if (cache != nullptr)
+        if (const auto found = cache->find(item); found != cache->end()) return found->second;
     auto* bag = Bag(r);
     const int held = Have(r, bag, item);
-    if (held > 0 || !((item >= 700 && item <= 708) || (item >= 160002 && item <= 160010))) return held;
-    const int currency = item >= 160002 && item <= 160010 ? item - 159302 : item;
-    const int wallet = CurrencyNum(r, currency);
-    return wallet > 0 ? wallet : held;
+    int result = held;
+    if (held <= 0 && ParticleItem(item)) {
+        const int wallet = CurrencyNum(r, ParticleCurrency(item));
+        if (wallet > 0) result = wallet;
+    }
+    if (cache != nullptr) cache->emplace(item, result);
+    return result;
 }
 // The name the home build config shows for a placed building; empty when it cannot be read.
 inline std::string BuildName(Runtime& r, Object* build) {
@@ -690,6 +701,7 @@ inline std::vector<Product> Catalog(Runtime& r, const Layout& layout, const std:
     std::vector<Product> result;
     sites.clear();
     auto* module = Products(r, Store(r));
+    std::map<int, int> counts;
     std::set<int> seen;
     for (const auto& building : Buildings(r, groups)) {
         const auto group = ProductionGroup(r, building.id);
@@ -718,15 +730,15 @@ inline std::vector<Product> Catalog(Runtime& r, const Layout& layout, const std:
                 product.region = region->second;
             const auto* name = home_names::Shared().Find(home_names::Item, product.item);
             product.name = name ? *name : Text(r, r.Read<Object*>(config, "ItemName", "System.String"));
-            product.stock = Count(r, product.item);
+            product.stock = Count(r, product.item, &counts);
             for (const auto& [item, count] : Entries(r, id, "get_material"))
-                product.materials.push_back({item, count, ItemName(r, item), Count(r, item)});
+                product.materials.push_back({item, count, ItemName(r, item), Count(r, item, &counts)});
             auto optionGroup = optionGroups.find(product.item);
             if (optionGroup == optionGroups.end() && product.item >= 160002 && product.item <= 160010)
                 optionGroup = optionGroups.find(product.item - 159302);
             if (optionGroup != optionGroups.end()) {
                 product.options = optionGroup->second;
-                for (auto& option : product.options) option.have = Count(r, option.item);
+                for (auto& option : product.options) option.have = Count(r, option.item, &counts);
                 // These recipes read their input from a group; the first option is the default.
                 if (!product.options.empty()) product.materials = {product.options.front()};
             }
