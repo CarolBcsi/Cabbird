@@ -418,6 +418,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.home-automation"), StringView("Home Automation"),
-        StringView("Cabbird / Sakuya / Compeador / doughnutbean / laoyb / CarolBicsi"), StringView("1.6.13"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("Cabbird / Sakuya / Compeador / doughnutbean / laoyb / CarolBicsi"), StringView("1.6.14"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

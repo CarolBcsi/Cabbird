@@ -738,15 +738,17 @@ private:
             stock[product.item] = product.stock;
             for (const auto& material : product.materials) stock[material.item] = material.have;
         }
+        const bool collect = settingsSeen_.produceCollect != 0;
         bool working{};
         const auto buildings = ProductionBuildings(r);
         for (const auto& building : buildings)
             for (auto* entry : QueueItems(r, building.data)) {
                 const auto recipe = static_cast<int>(r.Read<std::uint32_t>(entry, "productId", "System.UInt32"));
-                inflight[recipe] += static_cast<int>(r.Read<std::uint32_t>(entry, "totalCount", "System.UInt32"));
-                if (r.Read<std::uint32_t>(entry, "totalCount", "System.UInt32") >
-                    r.Read<std::uint32_t>(entry, "finishCount", "System.UInt32"))
-                    working = true;
+                // Same counters as mill::Progress: remaining and finished but not yet collected.
+                const auto left = r.Read<std::uint32_t>(entry, "totalCount", "System.UInt32");
+                const auto done = r.Read<std::uint32_t>(entry, "finishCount", "System.UInt32");
+                inflight[recipe] += static_cast<int>(left + done);
+                if (left || (collect && done)) working = true;
             }
         auto planned = stock;
         for (const auto& product : local_.produce)
@@ -755,7 +757,8 @@ private:
             const auto product = std::find_if(local_.produce.begin(), local_.produce.end(),
                 [&](const Product& entry) { return entry.recipe == recipe; });
             if (product == local_.produce.end() || product->locked || units <= 0) continue;
-            planned[product->item] = inflight[recipe] * std::max(1, product->count);
+            // AccountProduce already removed confirmed targets from produceLeft.
+            planned[product->item] = 0;
         }
         std::set<int> excluded;
         for (const auto& product : local_.produce)
@@ -771,8 +774,8 @@ private:
         for (const int item : planner.Order()) {
             const auto product = products.find(item);
             if (product == products.end() || product->second->locked) continue;
-            const int wanted = planner.Crafts().at(item) - inflight[product->second->recipe];
-            if (wanted <= 0) continue;
+            // Queued intermediates were credited to planned stock before expanding the recipes.
+            const int wanted = planner.Crafts().at(item);
             Order order{product->second->recipe, product->second->recipe, product->second->recipe, {}, {}};
             for (const auto& material : product->second->materials) {
                 order.items.push_back(material.item);
@@ -782,7 +785,6 @@ private:
             if (!product->second->options.empty()) order.choice.push_back(order.items.front());
             orders.emplace_back(std::move(order), wanted);
         }
-        const bool collect = settingsSeen_.produceCollect != 0;
         const auto result = produce_.Tick(r, buildings, orders,
             [&](int building, int recipe) { return productSites_[recipe].contains(building); }, false, collect,
             settingsSeen_.confirmWait);
