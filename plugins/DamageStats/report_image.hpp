@@ -212,22 +212,30 @@ struct ReportSlice {
 
 struct LineupPlacement {
     int x{}, y{}, size{};
-    static LineupPlacement At(int i,int count,bool compact,bool partner) {
+    static LineupPlacement At(int i,int count,bool compact,bool gallery) {
+        if (gallery) {
+            // Keep each row centered independently, also for parties of four or five.
+            const int row=i/3, n=std::min(3,count-row*3);
+            const int step=std::min((compact?213:303)/n,compact?110:151);
+            const int center=(compact?375:704)+(2*(i%3)+1-n)*step/2;
+            const int size=std::min(step-8,count>3 ? (compact?51:85) : (compact?108:139));
+            const int ground=count>3 ? (compact?122+row*58:101+row*95) : (compact?174:176);
+            return {center-size/2,ground-size,size};
+        }
         const int ground=compact ? 172 : 203;
         const int span=compact ? 300 : 530, step=span/count;
         const int d=count==1 ? (compact?146:193) : std::min(compact?108:148,step-15);
         const int center=count==1 ? (compact?575:886) : (compact?786:1280)-24-span+step*i+step/2;
-        const int x=center-d/2;
-        if (partner) {
-            const int s=d*52/100;
-            return {x-s/6,ground-s-4,s};
-        }
-        return {x,ground-d,d};
+        return {center-d/2,ground-d,d};
+    }
+    LineupPlacement Partner() const {
+        const int d=size*52/100;
+        return {x-d/6,y+size-d-4,d};
     }
 };
 
 struct ReportComposition {
-    struct Sparkle { int index, count; unsigned form; bool partner; };
+    struct Sparkle { LineupPlacement bounds; unsigned form; };
     std::vector<Sparkle> sparkles;
     std::vector<ReportSlice> slices;
     std::size_t distinct{};

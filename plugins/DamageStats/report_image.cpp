@@ -446,16 +446,74 @@ constexpr ARGB kSun=0xffffda8a, kCloud=0xffe8f5f9;
 constexpr ARGB kSpectrum[]{0xff68cbe8,0xff68dfb9,0xfffe96a5,kSun,0xffc5b5ff};
 constexpr ARGB kTrack=0x22414148, kRule=0x36404a53;
 
+// Fit the selected illustration above the plots instead of enlarging it
+// to the page width. The team occupies the middle third of the header.
+void GalleryBanner(Graphics& g,const ReportArt::Canvas& frame,const ReportIcons& icons,
+                   int width,int field,bool board) {
+    const auto& image=frame.image;
+    const bool narrow=board && width<900;
+    const int line=board ? (narrow ? 195 : 217) : 104;
+    const int region=board ? (narrow ? 312 : 436) : 270;
+    const bool vista=frame.source->group==Gallery::Travel;
+    const int h=vista ? line+52 : std::min(line-(image.cutout ? 12 : 0),int(region/image.aspect+.5f));
+    const int w=int(h*image.aspect+.5f);
+    const int x=width-w-(image.cutout ? (region-w)/2 : 0);
+    const int y=image.cutout ? (line-h)/2 : 0;
+    const int horizon=image.cutout ? line+52 : h;
+
+    // Carry a hint of sky behind the party even for a square, opaque print.
+    constexpr ARGB ivory=0xfffafaf5, blue=0xffdcebf0;
+    if (image.cutout && icons.Sky().empty()) {
+        SolidBrush base(ivory);
+        g.FillRectangle(&base,0,0,width,horizon);
+    }
+    ImageAttributes wrap;
+    wrap.SetWrapMode(WrapModeTileFlipXY);
+    Bitmap source(image.width,image.height,image.width*4,PixelFormat32bppARGB,
+                  reinterpret_cast<BYTE*>(const_cast<std::uint32_t*>(image.pixels.data())));
+    if (image.cutout && !icons.Sky().empty()) {
+        Bitmap sky(ReportIcons::skyWidth,ReportIcons::skyHeight,ReportIcons::skyWidth*4,PixelFormat32bppPARGB,
+                   reinterpret_cast<BYTE*>(const_cast<std::uint32_t*>(icons.Sky().data())));
+        const int sw=horizon*ReportIcons::skyWidth/ReportIcons::skyHeight;
+        g.DrawImage(&sky,Rect(width-sw,0,sw,horizon),0,0,ReportIcons::skyWidth,ReportIcons::skyHeight,UnitPixel,&wrap);
+    } else if (!image.cutout) {
+        g.DrawImage(&source,Rect(x,0,w,h),0,0,image.width,image.height,UnitPixel,&wrap);
+    }
+    const bool scene=vista || image.cutout;
+    const int start=scene ? width-region*3/2 : x;
+    const int blend=scene ? region*3/4 : w/4;
+    const int edge=std::min(start-1,width*2/5);
+    SolidBrush white(ivory);
+    g.FillRectangle(&white,0,0,edge,horizon);
+    const ARGB tint=scene ? ivory : blue;
+    LinearGradientBrush paper(Rect(edge-1,0,start-edge+2,horizon),Color(ivory),Color(tint),0.f);
+    g.FillRectangle(&paper,edge,0,start-edge,horizon);
+    LinearGradientBrush veil(Rect(start-1,0,blend+2,horizon),Color(tint),Color(tint&0xffffff),0.f);
+    g.FillRectangle(&veil,start,0,blend,horizon);
+    const int fog=horizon*4/5;
+    LinearGradientBrush mist(Rect(0,fog-1,width,horizon-fog+2),Color(kPaper&0xffffff),Color(kPaper),90.f);
+    g.FillRectangle(&mist,0,fog,width,horizon-fog);
+    SolidBrush base(kPaper);
+    g.FillRectangle(&base,0,horizon,width,field-horizon);
+    // Preserve the original alpha and colors on transparent summon art.
+    if (image.cutout)
+        g.DrawImage(&source,Rect(x,y,w,h),0,0,image.width,image.height,UnitPixel,&wrap);
+}
+
 // Pin one published frame while GDI+ reads it. The original sky stays
 // visible until a selected panorama is ready, and on missing resources.
-void Landscape(Graphics& g,const ReportIcons* icons,const std::string& scene,int width,int height,bool board) {
+bool Landscape(Graphics& g,const ReportIcons* icons,const std::string& scene,int width,int height,bool board) {
     const auto state=g.Save();
     g.SetClip(Rect(0,0,width,height),CombineModeIntersect);
     const int field=std::min(height,width);
     const auto frame=icons ? icons->art.Background() : nullptr;
-    const auto* art=frame && frame->image.width ? &frame->image : nullptr;
-    const bool sky=icons && !art && !icons->Sky().empty();
-    if (!art && !sky && icons) art=icons->art.CardBack(scene,{},false);
+    if (frame && frame->image.width) {
+        GalleryBanner(g,*frame,*icons,width,field,board);
+        g.Restore(state);
+        return true;
+    }
+    const bool sky=icons && !icons->Sky().empty();
+    const auto* art=!sky && icons ? icons->art.CardBack(scene,{},false) : nullptr;
     if (!sky && !art && icons) art=icons->art.Get(ReportArt::panorama);
     const int horizon=std::min(field,art ? width*9/16 : board ? 420 : 352);
     const auto backdrop=[&](Bitmap& source,float aspect) {
@@ -464,7 +522,7 @@ void Landscape(Graphics& g,const ReportIcons* icons,const std::string& scene,int
         const int h=std::clamp(int(sh*aspect*horizon/width),1,sh);
         // Keep the moon and floating island in frame even on a narrow
         // dashboard or a short single-row ranking.
-        const int cropY=sky ? (sh-h)/4 : frame && frame->source->group!=Gallery::Travel ? (sh-h)/5 : (sh-h)/2;
+        const int cropY=sky ? (sh-h)/4 : (sh-h)/2;
         g.DrawImage(&source,Rect(0,0,width,horizon),sky ? sw-w : (sw-w)/2,cropY,w,h,UnitPixel);
     };
     LinearGradientBrush paper(Rect(0,-1,width,field+2),Color(0xffd5e2e8),Color(kPaper),90.f);
@@ -500,6 +558,7 @@ void Landscape(Graphics& g,const ReportIcons* icons,const std::string& scene,int
     LinearGradientBrush bottom(Rect(0,field*2/3-1,width,field-field*2/3+2),Color(kPaper&0xffffff),Color(kPaper),90.f);
     g.FillRectangle(&bottom,0,field*2/3,width,field-field*2/3);
     g.Restore(state);
+    return false;
 }
 
 void Star(Graphics& g, int x, int y, int r, ARGB ink) {
@@ -793,7 +852,8 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
     FontFamily family(L"Microsoft YaHei UI");
     FontFamily numberFace(L"Segoe UI");
     const auto text = [&](int x, int y, int w, int h, int size, const std::string& s, ARGB color,
-                          bool bold=false, StringAlignment align=StringAlignmentNear, bool numeric=false) {
+                          bool bold=false, StringAlignment align=StringAlignmentNear, bool numeric=false,
+                          bool wrap=false) {
         auto* face = numeric && numberFace.IsAvailable() ? &numberFace :
             family.IsAvailable() ? &family : FontFamily::GenericSansSerif();
         StringFormat format;
@@ -810,7 +870,12 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
             RectF measured;
             g.MeasureString(value.c_str(),-1,&font,PointF{},&format,&measured);
             if (measured.Width>w-2) {
-                Font fitted(face,std::max(13.f,(w-4)*size/measured.Width),style,UnitPixel);
+                float fit=(w-4)*size/measured.Width;
+                if (wrap && fit<13.f) {
+                    format.SetFormatFlags(0);
+                    fit=14.f;
+                }
+                Font fitted(face,std::max(13.f,fit),style,UnitPixel);
                 g.DrawString(value.c_str(),-1,&fitted,target,&format,&brush);
                 return;
             }
@@ -849,7 +914,7 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
         }
         text(x+34,y-3,269,35,20,title,night?0xffffffff:kInk,true);
     };
-    Landscape(g,&icons,e.map_id,layout.Width(),layout.Height(),true);
+    const bool gallery=Landscape(g,&icons,e.map_id,layout.Width(),layout.Height(),true);
     Chapter(g,40,23,209,41);
     text(82,22,156,41,21,labels.title,0xffffffff,true,StringAlignmentCenter);
     auto location=ReportArt::Region(e.map_id);
@@ -858,7 +923,7 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
     if (crest) Medallion(g,icons,location,264,27,34);
     if (!meta.map.empty()) {
         const int x=crest?303:267;
-        text(x,22,(compact?465:682)-x,40,19,meta.map,kInk,true);
+        text(x,17,(compact?474:gallery?528:682)-x,50,19,meta.map,kInk,true,StringAlignmentNear,false,true);
     }
     if (!meta.date.empty())
         text(42,compact?157:166,302,25,16,meta.date,kMuted,false,StringAlignmentNear,true);
@@ -908,29 +973,30 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
         const int count=static_cast<int>(lineup.size());
         for (int i=0;i<count;++i) {
             const auto& group=lineup[i];
-            const auto [x,y,size]=LineupPlacement::At(i,count,compact,false);
+            auto bounds=LineupPlacement::At(i,count,compact,gallery);
+            const auto [x,y,size]=bounds;
             glow(x+size/2,y+size/2,size*2/3,0xcfffffff);
             PaintCard(g,&icons,group.card,icons.Portrait(group.pet,group.lead),group.pet,x,y,size,true,group.form,!output);
-            const bool paired=!group.paired.empty();
-            if (paired) {
-                const auto [px,py,d]=LineupPlacement::At(i,count,compact,true);
+            if (!group.paired.empty()) {
+                bounds=bounds.Partner();
+                const auto [px,py,d]=bounds;
                 glow(px+d/2,py+d/2,d*2/3,0xd4ffffff);
                 PaintCard(g,&icons,group.partnerCard,icons.Portrait(true,group.paired),true,px,py,d,false,group.form,!output);
             }
             if (IsStarlit(group.form) || IsShiny(group.form))
-                composition.sparkles.push_back({i,count,group.form,paired});
+                composition.sparkles.push_back({bounds,group.form});
         }
         g.Restore(clip);
     }
     const std::array<std::string,4> captions{labels.damage,labels.dps,labels.hits,labels.time};
     const std::array<std::string,4> values{Group(e.damage),amount(e.damage),Group(e.hits),Decimal(e.duration)};
     text(42,compact?70:75,284,27,17,captions[0],kMuted,true);
-    const int totalWidth=compact?392:348;
+    const int totalWidth=gallery ? (compact?218:245) : (compact?392:348);
     const int digitSize=std::min(compact?57:65,totalWidth*10/(6*int(values[0].size())));
     text(34,compact?85:93,totalWidth,76,digitSize,values[0],kInk,true,StringAlignmentNear,true);
     for(int i=1;i<4;++i) {
-        const int x=compact ? 40+(i-1)*238 : 397, y=compact ? 195 : 74+41*(i-1);
-        const int w=compact?230:319;
+        const int x=compact ? 40+(i-1)*238 : gallery ? 297 : 397, y=compact ? 195 : 74+41*(i-1);
+        const int w=compact?230:gallery?237:319;
         if (i==1) Capsule(g,x,y,w,compact?60:36);
         else Panel(g,x,y,w,compact?60:36,compact?13:7,0xd6fffefb);
         if (compact) {
@@ -942,9 +1008,10 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
             if (native && i==1) GameSprite(g,&icons,slot,x+13,y+6,24);
             else if (native) Medallion(g,icons,slot,x+13,y+6,24);
             else Star(g,x+23,y+18,6,i==1?kSun:kMuted);
-            text(x+43,y,129,35,16,captions[i],i==1?kCloud:kMuted,true);
-            const int size=std::min(23,1420/(6*int(values[i].size())));
-            text(x+163,y-1,141,36,size,values[i],i==1?kLemon:kInk,true,StringAlignmentFar,true);
+            const int col=gallery ? (values[i].size()>8 ? 111 : 131) : 163, digits=w-col-15;
+            text(x+43,y,gallery?col-43:129,35,16,captions[i],i==1?kCloud:kMuted,true);
+            const int size=std::min(23,(digits+1)*10/(6*int(values[i].size())));
+            text(x+col,y-1,digits,36,size,values[i],i==1?kLemon:kInk,true,StringAlignmentFar,true);
         }
     }
     const auto& bins=e.damage_curve;

@@ -1496,7 +1496,7 @@ bool DisplayBoard(Context& c, const damage_stats::Encounter& e, CabbirdGeneratio
         bars.Paint();
     }
     if (surface.Available()) for (const auto& spot:data.sparkles) {
-        const auto [x,y,d]=damage_stats::LineupPlacement::At(spot.index,spot.count,compact,spot.partner);
+        const auto [x,y,d]=spot.bounds;
         ChartSurface stars(*c.ui,scale);
         KiboGlimmer(stars,x+d*.5f,y+d*.5f,d*.45f,spot.form);
         stars.Paint();
@@ -3995,7 +3995,7 @@ void MotionFrame(damage_stats::MotionLayer& layer,const damage_stats::Encounter&
         if (layout.buffRows) fx::BuffScan(layer,e,layout,phase);
         if (layout.charts) ReportMotion(layer,e,phase,std::fmod(phase*3,1.f),layout);
         for (const auto& spot:data.sparkles) {
-            const auto [x,y,d]=LineupPlacement::At(spot.index,spot.count,false,spot.partner);
+            const auto [x,y,d]=spot.bounds;
             KiboGlimmer(layer,x+d*.5f,y+d*.5f,d*.45f,spot.form,phase);
         }
         return;
@@ -6054,7 +6054,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.28"),
+          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.29"),
           Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }
