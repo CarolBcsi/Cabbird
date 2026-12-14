@@ -26,6 +26,12 @@ public:
             "Exploration movement services are unavailable");
     }
     bool Running() const noexcept { return running_; }
+    std::string_view TipName() const noexcept { return tipName_; }
+    bool WaitingForTip() const noexcept { return !tipName_.empty(); }
+    std::string_view TargetKind() const noexcept {
+        if (!current_ || current_->target.kind.empty()) return "unknown";
+        return current_->target.kind;
+    }
     // The host skips Tick while the scene is unreadable: freeze the timers so the target is not timed out meanwhile
     void Suspend() noexcept { if (running_) Pause(GetTickCount64()); }
     bool Busy() const noexcept { return running_ || hold_.id || attackPending_; }
@@ -37,6 +43,15 @@ public:
     int Skipped() const noexcept { return skipped_; }
     int Total() const noexcept { return static_cast<int>(route_.size()); }
     int TargetId() const noexcept { return current_ ? current_->target.id : 0; }
+    std::string TipContext() const {
+        auto result = std::string(TargetKind()) + " " + std::to_string(TargetId());
+        if (current_ && !current_->target.name.empty()) result += " (" + current_->target.name + ")";
+        for (const auto& unit : units_) {
+            result += ", playable " + std::to_string(unit.id) + " worldmap " + std::to_string(unit.worldmap);
+            if (submittedClaims_.contains(unit.id)) result += " claim submitted";
+        }
+        return result;
+    }
     std::string_view Error() const noexcept { return error_; }
     void Start(Access& a, Targets& targets, AutomaticOptions options) {
         Stop(a);
@@ -56,6 +71,7 @@ public:
     }
     void Stop(Access& a, bool releasePages = false) {
         running_ = pendingMove_ = false; state_ = State::Idle; current_.reset();
+        tipName_ = {}; submittedClaims_.clear();
         pauseAt_ = retryAt_ = 0; popupAt_.fill(0); resultAt_.fill(0); lootAt_ = 0; rescan_ = false; books_.clear(); skippedGames_.clear(); closedCurrent_ = false;
         std::exception_ptr first;
         try { Leave(a); } catch (...) {} // the scene may already be gone
@@ -179,6 +195,7 @@ private:
             if (result.size() >= 3) break;
             const int id = a.Int(a.Get(unit, "id")), map = a.Int(a.Get(unit, "worldmapId"));
             if (id <= 0 || skippedGames_.contains(map) || Manual(a,unit)) continue;
+            if (map != node.target.id && submittedClaims_.contains(id)) continue;
             bool match = map == node.target.id || a.Boolean(a.Get(unit, "isRunning"));
             if (!match) if (auto* point = a.Get(unit, "Pos")) match = Distance(a.Position(point), node.target.position) <= 26 * 26;
             if (match && !AllDone(a, unit)) result.push_back({id,map});
@@ -312,23 +329,30 @@ private:
         ++attempts_; nextInteract_ = now + 1000; state_ = State::Await;
         if (node.spec->attack) AttackState(a,node); else Interact(a,node.target.id,false);
     }
-    // The claim ignores a null or empty list: it takes the reward slot indices, one per entry of the playable's statusReward
+    // No configured rewards means there is no slot zero to claim.
     static Object* RewardSlots(Access& a, Object* unit) {
-        auto* list = a.r.NewGeneric("System.Collections.Generic.List`1, mscorlib",{"System.Int32"});
         const auto slots = a.Ints(a.Get(a.Get(unit,"Config"),"statusReward")).size();
-        for (std::size_t index{}; index < std::max<std::size_t>(slots,1); ++index) a.Call(list,"Add",{a.Box<std::int32_t>(static_cast<std::int32_t>(index))});
+        if (!slots) return nullptr;
+        auto* list = a.r.NewGeneric("System.Collections.Generic.List`1, mscorlib",{"System.Int32"});
+        for (std::size_t index{}; index < slots; ++index) a.Call(list,"Add",{a.Box<std::int32_t>(static_cast<std::int32_t>(index))});
         return list;
     }
     void Drive(Access& a, Object* unit, bool allowStart, bool& acted) {
         // Nearby challenges can settle independently while the rest of the group is still pending.
         if (!a.Boolean(a.Get(unit,"initialized")) || AllDone(a, unit)) return;
+        const int id = a.Int(a.Get(unit,"id"));
+        if (id <= 0 || submittedClaims_.contains(id)) return;
         if (!a.Boolean(a.StaticCall(kUnits,"IsFinish",{unit}))) {
             if (!a.Boolean(a.Get(unit,"isRunning"))) { if (!allowStart) return; a.StaticCall(kUnits,"TryStartPlayable",{unit,nullptr}); }
             else a.StaticCall(kUnits,"SetPlayableUnitFinish",{unit,a.Box<std::int32_t>(0),nullptr,a.Box<std::uint32_t>(9999)});
         } else if (!a.Boolean(a.Get(unit,"stateComplete"))) a.StaticCall(kUnits,"SetPlayableUnitComplete",{unit,a.Box<std::int32_t>(0),nullptr});
-        else if (a.Boolean(a.StaticCall(kUnits,"CanClaimAllReward",{unit})) && !a.Boolean(a.StaticCall(kUnits,"IsAllRewardClaimed",{unit})))
-            a.StaticCall(kUnits,"ClaimPlayableFinishRewards",{unit,RewardSlots(a,unit),a.Box<std::int32_t>(-1),nullptr});
-        else return;
+        else if (a.Boolean(a.StaticCall(kUnits,"CanClaimAllReward",{unit})) && !a.Boolean(a.StaticCall(kUnits,"IsAllRewardClaimed",{unit}))) {
+            auto* slots = RewardSlots(a,unit);
+            if (!slots) return;
+            // An accepted request can outlive the next 750 ms tick. Only the game can confirm completion.
+            if (!a.Boolean(a.StaticCall(kUnits,"ClaimPlayableFinishRewards",{unit,slots,a.Box<std::int32_t>(-1),nullptr}))) return;
+            submittedClaims_.insert(id);
+        } else return;
         acted = true;
     }
     bool FinishMinigame(Access& a, ULONGLONG now) {
@@ -345,6 +369,15 @@ private:
     // UIManager also has a generic GetPage<T>(string), so a lookup by name alone is ambiguous: take the one returning a Page.
     static Object* Page(Access& a, const char* name) {
         return a.r.Invoke(a.r.Method(kUi,"GetPage","Azur.Gameplay.UI.Page",{"System.String"},true),nullptr,{a.String(name)});
+    }
+    // UI groups can be sparse: GetShowedTopPage throws for an unregistered group.
+    // Query the two dialog pages by name, including their opening transition.
+    static std::string_view CommonTip(Access& a) {
+        const auto* shown = a.r.TryMethod(kUi, "IsPageOpeningOrOpened", "System.Boolean", {"System.String"}, true);
+        if (!shown) return {};
+        if (a.Boolean(a.r.Invoke(shown, nullptr, {a.String("pageNetCommonTip")}))) return "PageNetCommonTip";
+        if (a.Boolean(a.r.Invoke(shown, nullptr, {a.String("pageCommonTip")}))) return "PageCommonTip";
+        return {};
     }
     bool Popups(Access& a, ULONGLONG now) {
         auto* ui = a.Global("L_UI"); bool blocked{};
@@ -503,7 +536,8 @@ private:
             return;
         }
         otherWorld_ = 0; otherWorldAt_ = 0;
-        if (Popups(a,now)) { Pause(now); return; }
+        tipName_ = CommonTip(a);
+        if (WaitingForTip() || Popups(a,now)) { Pause(now); return; }
         auto* map = a.Map();
         if (!a.World() || !map || scene != scene_ || a.False(a.Get(map,"IsScenePrepared"))) { Pause(now); return; }
         const auto player = cabbird::plugins::ReadPlayer(player_);
@@ -575,8 +609,7 @@ private:
         }
         if (closedCurrent_) { skippedGames_.insert(current_->target.id); Finish(a,false,now,text_->Text("runtime.43","Left unfinished minigame")); return; }
         if (now >= deadline_) {
-            const auto& kind = current_->target.kind;
-            Finish(a, false, now, "Target did not complete after bounded retries, skipped " + (kind.empty() ? "unknown" : kind));
+            Finish(a, false, now, "Target did not complete after bounded retries, skipped " + std::string(TargetKind()));
             return;
         }
         if (now - holdAt_ >= 180 && Distance(origin,destination_) > .15*.15) {
@@ -623,7 +656,7 @@ private:
     ULONGLONG lootAt_{};
     std::vector<int> tips_;
     std::vector<UnitRef> units_;
-    std::set<int> ownedErrors_, seen_, books_, skippedGames_;
+    std::set<int> ownedErrors_, seen_, books_, skippedGames_, submittedClaims_;
     std::vector<Node> route_;
     std::optional<Node> current_;
     AutomaticOptions options_;
@@ -635,6 +668,7 @@ private:
     std::size_t index_{};
     int scene_{},otherWorld_{},phase_{},done_{},skipped_{},attempts_{},retries_{},emptyScans_{};
     State state_{},stateBeforeMove_{};
+    std::string_view tipName_{};
     bool rescan_{},running_{},pendingMove_{},moveObserved_{},attackPending_{},finished_{},closedCurrent_{},booksChecked_{},correction_{};
     std::string error_;
 };

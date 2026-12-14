@@ -113,7 +113,7 @@ struct Model {
     Json report = Json::object();
     TargetSelection selection;
     CabbirdUnityPlayerSnapshotV1 player{sizeof(player)};
-    bool automatic{}, guideValid{}, minimapValid{}, radarFailed{}, reportFailed{};
+    bool automatic{}, waitingForTip{}, guideValid{}, minimapValid{}, radarFailed{}, reportFailed{};
     double target[3]{};
     std::string targetName;
     Json guideRow = Json::object();
@@ -349,6 +349,7 @@ std::shared_ptr<const Model> BuildModel(Context& c, exploration::Access& access,
     model->selection = selection;
     model->player = player;
     model->automatic = c.automatic;
+    model->waitingForTip = c.explorer.WaitingForTip();
     model->phase = c.phase;
     model->done = c.done;
     model->skipped = c.skipped;
@@ -508,7 +509,16 @@ CabbirdStatusV1 CABBIRD_CALL TickV2(void* raw, const CabbirdIl2CppApiV2* api) no
                 c.explorer.Start(access,c.targets,options);
             }
         }
+        const auto previousTip = c.explorer.TipName();
         c.explorer.Tick(access,c.targets,c.report);
+        if (previousTip != c.explorer.TipName()) {
+            c.nextSnapshot = 0;
+            if (c.explorer.WaitingForTip()) {
+                const auto line = "ExplorationTools: paused for " + std::string(c.explorer.TipName()) +
+                    ", target " + c.explorer.TipContext();
+                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(line));
+            }
+        }
         const std::int32_t explorerTarget=c.explorer.TargetId();
         if(!dungeonFarmTicked){
             c.farm.SetExcluded(explorerTarget>0?std::span<const std::int32_t>(&explorerTarget,1):std::span<const std::int32_t>{});
@@ -806,6 +816,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             "Regain control of your character. If transformed, finish or leave the challenge")));
         if (issue == ViewIssue::Scene) ui->text(ui->user, StringView(c.text.Text("error.scene", "Enter a scene before using this action")));
         if (issue == ViewIssue::Service) ui->text(ui->user, StringView(c.text.Text("error.service", "Exploration data is unavailable. Try again later")));
+        if (model && model->waitingForTip)
+            ui->text(ui->user, StringView(c.text.Text("progress.dialog", "Exploration paused. Dismiss the game dialog to resume")));
         bool hotkeys_drawn{}, progress_drawn{};
         struct Capture {
             Context& c; bool& drawn; bool& progress;
