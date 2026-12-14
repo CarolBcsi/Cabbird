@@ -87,9 +87,17 @@ struct Fight {
     bool from_archive{};
     int map{};
     std::chrono::steady_clock::time_point lastDamage{};
-    // Only the visible lineup belongs in a lightweight HUD snapshot.
-    struct Portrait { SourceKind kind{}; int config{}; bool linked{}; unsigned form{}; KiboColors colors; };
-    std::array<Portrait,6> lineup{};
+    // Three players, each with up to three heroes and three companions.
+    // Keep owner identity even when the same hero appears on both teams.
+    struct Portrait {
+        SourceKind kind{};
+        int config{};
+        bool linked{};
+        unsigned form{};
+        KiboColors colors;
+        int player{};
+    };
+    std::array<Portrait,18> lineup{};
     bool VisibleOnMeter(std::chrono::steady_clock::time_point now) const {
         return !from_archive && now - lastDamage < kIdleTimeout;
     }
@@ -353,7 +361,8 @@ private:
         fight.lastDamage = last;
         std::size_t slot{};
         const auto append=[&](const Participant& actor,const auto& state,bool linked=false) {
-            if (state.config && slot<fight.lineup.size()) fight.lineup[slot++]={actor.kind,state.config,linked,state.form,state.colors};
+            if (state.config && slot<fight.lineup.size())
+                fight.lineup[slot++]={actor.kind,state.config,linked,state.form,state.colors,actor.player};
         };
         for (const auto& [actor,state] : states) {
             if (actor.kind!=SourceKind::Hero || !state.config) continue;

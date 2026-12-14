@@ -1011,22 +1011,22 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
     }
     if (!meta.date.empty())
         text(42,compact?157:166,302,25,16,meta.date,kMuted,false,StringAlignmentNear,true);
-    // A single deployment gets the full cutout. Larger parties get a row of
-    // distinct portraits, with companions attached only by an observed link.
+    // Group by the recorded owner, never by name, skin or damage rank.
     auto composition=Compose(e,labels);
-    struct Deployment { std::string lead,paired,card,partnerCard;bool pet{}; unsigned form{}; };
+    struct Deployment { std::string lead,paired,card,partnerCard,owner; bool pet{}; unsigned form{}; };
     std::vector<Deployment> lineup;
-    const int lineupLimit=std::min(6,static_cast<int>(live?live->lineup.size():e.roster_cards.size()));
+    const auto lineupLimit=live ? live->lineup.size() : e.roster_cards.size();
     std::string lastOwner,lastHero;
-    for (int i=0;i<lineupLimit;++i) {
+    for (std::size_t i=0;i<lineupLimit;++i) {
         bool pet{},linked{};
         unsigned form{};
         KiboColors colors;
-        std::string id;
+        std::string id,owner;
         if (live) {
             const auto& actor=live->lineup[i];
             if (!actor.config) continue;
             pet=actor.kind==SourceKind::Pet;
+            owner=std::to_string(actor.player);
             linked=actor.linked;
             form=actor.form;
             colors=actor.colors;
@@ -1040,24 +1040,23 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
             form=unit.special.value_or(0);
             colors=unit.colors;
             linked=pet && !unit.pairedHero.empty() && unit.pairedHero==lastHero && lastOwner==build.player_id;
-            lastOwner=build.player_id;
+            owner=build.player_id;
+            lastOwner=owner;
             lastHero=pet ? "" : unit.id;
         }
         const auto card=icons.CardId(pet,id,form,colors);
         form=colors.Effects(form);
-        if (linked && !lineup.empty() && !lineup.back().pet) {
+        if (linked && !lineup.empty() && !lineup.back().pet &&
+            lineup.back().owner==owner && lineup.back().paired.empty()) {
             lineup.back().paired=id;
             lineup.back().partnerCard=card;
             lineup.back().form=form;
-        } else lineup.push_back({id,{},card,{},pet,form});
+        } else lineup.push_back({id,{},card,{},owner,pet,form});
     }
     if (!lineup.empty()) {
         const auto clip=g.Save();
         g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-        const int count=static_cast<int>(lineup.size());
-        for (int i=0;i<count;++i) {
-            const auto& group=lineup[i];
-            auto bounds=LineupPlacement::At(i,count,compact);
+        const auto draw=[&](const Deployment& group,LineupPlacement bounds) {
             const auto [x,y,size]=bounds;
             glow(x+size/2,y+size/2,size*2/3,0xcfffffff);
             PaintCard(g,&icons,group.card,icons.Portrait(group.pet,group.lead),group.pet,x,y,size,true,group.form,!output);
@@ -1069,6 +1068,51 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
             }
             if (IsStarlit(group.form) || IsShiny(group.form))
                 composition.sparkles.push_back({bounds,group.form});
+        };
+        struct PartyRow { std::string_view owner; std::vector<const Deployment*> groups; };
+        std::vector<PartyRow> rows;
+        for (const auto& group:lineup) {
+            auto row=std::find_if(rows.begin(),rows.end(),[&](const auto& r){return r.owner==group.owner;});
+            if (row==rows.end()) row=rows.emplace(rows.end(),PartyRow{group.owner,{}});
+            if (row->groups.size()<6) row->groups.push_back(&group);
+        }
+        if (rows.size()==1) {
+            const int count=int(rows.front().groups.size());
+            for (int i=0;i<count;++i) draw(*rows.front().groups[i],LineupPlacement::At(i,count,compact));
+        } else {
+            if (!e.local_player_id.empty()) std::stable_partition(rows.begin(),rows.end(),
+                [&](const auto& row){return row.owner==e.local_player_id;});
+            const int count=std::min(3,int(rows.size()));
+            const int left=compact ? 474 : 743, width=layout.Width()-left-(compact ? 14 : 27);
+            const int names=compact ? 125 : 180, pitch=(compact ? 170 : 201)/count;
+            for (int r=0;r<count;++r) {
+                const auto& row=rows[r];
+                const int y=10+pitch*r,cy=y+(pitch-5)/2;
+                const auto player=std::find_if(e.players.begin(),e.players.end(),[&](const auto& p){
+                    return p.attributed && p.id==row.owner;
+                });
+                std::string name;
+                if (player!=e.players.end()) name=player->name;
+                if (name.empty()) {
+                    const auto source=std::find_if(e.builds.begin(),e.builds.end(),
+                        [&](const auto& b){return b.player_id==row.owner;});
+                    if (source!=e.builds.end()) name=source->player;
+                }
+                if (name.empty()) name="#"+std::to_string(r+1);
+                const bool share=player!=e.players.end() && e.damage;
+                Panel(g,left,y,width,pitch-5,14,0xcaffffff);
+                const auto accent=row.owner==e.local_player_id ? kTeal : kAccent;
+                Disc(g,left+10,cy,3,accent);
+                text(left+19,cy-(share ? 21 : 12),names-22,23,compact?15:17,name,kInk,true);
+                if (share) text(left+19,cy+1,names-22,21,compact?14:16,
+                    Decimal(100.*player->damage/e.damage)+"%",accent,true,StringAlignmentNear,true);
+                const int n=int(row.groups.size()),step=(width-names-6)/std::max(3,n);
+                const int size=std::min(pitch-14,step-9);
+                for (int i=0;i<n;++i) {
+                    const int cx=left+names+step*i+step/2;
+                    draw(*row.groups[i],{cx-size/2,cy-size/2,size});
+                }
+            }
         }
         g.Restore(clip);
     }
