@@ -3779,8 +3779,9 @@ DailyThere LookForDailyChest(const Runtime& runtime, Context& c, Object* map, Pi
 // what the server says of the object itself, as opposed to its place.  A
 // chest the run does not find is seen this way.  Game domain only.
 
-void NextPickup(Context& c) {
-    c.pickupRunIndex.fetch_add(1);
+// The first target of a new run must not inherit retries or a map change
+// from a run the player stopped early.
+void ResetPickupStep(Context& c) {
     c.pickupStep_ = PickupStep::Moving;
     c.pickupMoveAsked_ = false;
     c.pickupMapAsked_ = false;
@@ -3793,6 +3794,11 @@ void NextPickup(Context& c) {
     c.pickupDailyAsks_ = 0;
     c.pickupTimer_ = 0.0;
     c.pickupTries_ = 0;
+}
+
+void NextPickup(Context& c) {
+    c.pickupRunIndex.fetch_add(1);
+    ResetPickupStep(c);
 }
 
 // Whether the player stands at the place.
@@ -4026,6 +4032,12 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
             // not a pickup, and the run must not count it as one.
             bool wasActive{};
             c.pickupWasComplete_ = ObjectTaken(runtime, map, pickup.objectId, wasActive);
+            if (pickup.isEgg && c.pickupWasComplete_) {
+                c.pickupRunSkipped.fetch_add(1);
+                say("the egg was already taken");
+                NextPickup(c);
+                return;
+            }
             // A chest is opened the way the game opens it when the player
             // presses the key: the button of the game is pressed for it.
             // The game keeps every object the player can interact with in one
@@ -4118,7 +4130,8 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
                             ObjectDebugInfo(runtime, map, pickup.objectId));
                     break;
                 case ChestPress::Refused:
-                    if (!pickup.isDaily) say("the game did not open the chest");
+                    if (pickup.isEgg) say("the egg pickup could not be started");
+                    else if (!pickup.isDaily) say("the game did not open the chest");
                     break;
                 case ChestPress::Unavailable:
                     say("the button of the game is not there");
@@ -4285,14 +4298,8 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
                 return;
             }
             if (complete) {
-                if (c.pickupWasComplete_) {
-                    // The object was already taken before this run asked for it.
-                    c.pickupRunSkipped.fetch_add(1);
-                    say("the object was already taken");
-                } else {
-                    c.pickupRunPicked.fetch_add(1);
-                    say("the object is taken");
-                }
+                c.pickupRunPicked.fetch_add(1);
+                say("the object is taken");
                 NextPickup(c);
                 return;
             }
@@ -6505,16 +6512,7 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* raw, const CabbirdIl2CppApiV2* ap
             }
             c.pickupRunIndex.store(0);
             c.pickupRunTotal.store(static_cast<std::int32_t>(c.pickupQueue_.size()));
-            c.pickupStep_ = PickupStep::Moving;
-            c.pickupMoveAsked_ = false;
-            c.pickupMapAsked_ = false;
-            c.pickupPickedAsked_ = false;
-            c.pickupDailyAsked_ = false;
-            c.pickupDailySince_ = 0.0;
-            c.pickupDailyLook_ = 0.0;
-            c.pickupDailyDeadline_ = 0.0;
-            c.pickupDailyAsks_ = 0;
-            c.pickupTimer_ = 0.0;
+            ResetPickupStep(c);
             c.pickupRunActive.store(!c.pickupQueue_.empty());
             if (c.core && c.core->log) {
                 std::string detail = "MapMarkers: the run of the pickups walks " +
