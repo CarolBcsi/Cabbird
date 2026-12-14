@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
+#include "kibo_appearance.hpp"
 
 #include <array>
 #include <chrono>
@@ -31,6 +32,10 @@ struct Player : Total {
     std::optional<std::uint64_t> official_damage;
     std::optional<std::uint64_t> official_boss_damage;
     std::uint64_t hero{}, pet{};
+    bool HasBreakdown() const {
+        return attributed && (hero || pet) && hero<=damage && pet<=damage-hero;
+    }
+    std::uint64_t OtherDamage() const { return HasBreakdown() ? damage-hero-pet : 0; }
 };
 
 struct Detail : Total {
@@ -93,8 +98,8 @@ struct Timeline {
     const std::string& DisplaySkill() const { return skill_group.empty() ? skill_id : skill_group; }
 };
 
-enum class TimeAnchor { Start, FirstBreak, Clear };
-double AnchorOffset(std::span<const Timeline> events, TimeAnchor anchor) noexcept;
+enum class TimeAnchor { Start, FirstBreak, Clear, End };
+double AnchorOffset(std::span<const Timeline> events, TimeAnchor anchor, double duration=0) noexcept;
 
 struct Official {
     std::string player;
@@ -172,9 +177,11 @@ struct BuildUnit {
     std::optional<double> observed_at;
     std::optional<BuildCombat> combat;
     std::string portrait_fallback;
+    std::string pairedHero; // canonical actor ID, scoped to the same player
     std::vector<Aptitude> aptitudes;
     std::string grade, species;
     std::optional<unsigned> special;
+    KiboColors colors;
     bool unique_form{};
     const std::string& PortraitId() const {
         return config_id.empty() || config_id=="0" ? portrait_fallback : config_id;
@@ -290,6 +297,7 @@ struct Encounter : Total {
 struct ComparisonRow {
     std::string name;
     std::optional<std::uint64_t> current, other;
+    std::string player_id;
 };
 
 struct ComparisonData {

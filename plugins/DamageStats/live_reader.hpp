@@ -131,6 +131,16 @@ class LiveReader {
         } catch (const std::exception&) { ++sampleErrors; }
         try {
             result.special=m.Field<int>(r,pet.get(),"special","Protocal.Cs.PetSpecialType");
+            // Read only the verified individual, never a species' roll table.
+            const auto form=static_cast<unsigned>(*result.special);
+            if (IsAlternate(form) || IsStarlit(form)) {
+                // A missing material must not discard a valid alternate portrait (or vice versa).
+                const auto color=[&](const char* key) -> std::uint32_t {
+                    try { return field(pet.get(),key); }
+                    catch (const std::exception&) { ++sampleErrors; return 0; }
+                };
+                result.colors=KiboColors::From(form,color("color"),color("colorMatId"));
+            }
         } catch (const std::exception&) { ++sampleErrors; }
         try {
             result.rank=field(pet.get(),"rank");
@@ -350,6 +360,15 @@ class LiveReader {
         if (entry.encounter!=meter.Number() || entry.participant!=pet)
             entry={pet,{},meter.Number()};
         ObserveUnit(r,data.get(),entry,now,true);
+        // Both handles belong to this player's current deployment. A delayed hit
+        // can belong to a different hero, so never use its attacker as a pairing.
+        auto current=Get(r,mine.get(),"GetHeroEntity","Lens.Gameplay.Modules.BigWorld.EntityHandle");
+        if (!current.get() || !m.Value<bool>(r,current.get(),"IsValid","System.Boolean")) return;
+        auto hero=Get(r,current.get(),"get_entity","Lens.Gameplay.Modules.BigWorld.Entity");
+        if (!hero.get() || m.Name(r,hero.get())!="Lens.Gameplay.Modules.BigWorld.HeroEntity" ||
+            m.Value<int>(r,hero.get(),"Lens.Framework.Utility.ICombatNumericalUnit.get_playerId","System.Int32")!=player) return;
+        auto title=Get(r,hero.get(),"Lens.Framework.Utility.ICombatNumericalUnit.get_configName","System.String");
+        if (title.get()) meter.Pair({player,r.ReadString(title.get(),256).value_or(""),SourceKind::Hero},pet);
     }
     void Add(const Runtime& r, Object* rec, Clock::time_point now, const std::string& target,
              std::uint64_t targetId) {

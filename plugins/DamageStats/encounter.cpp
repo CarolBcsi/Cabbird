@@ -373,8 +373,13 @@ BuildUnit ReadBuildUnit(const Json& row, std::size_t index, bool companion, cons
         unit.talents = Values(Field(row, "talent_id"));
         if (unit.talents.empty()) unit.talents = Values(Field(row, "talent_ids"));
         unit.grade = Text(row, "grade");
-        if (auto special=Number(row,"special"); special && *special<=5)
-            unit.special=static_cast<unsigned>(*special);
+        if (auto special=Number(row,"special"); special && *special<=5) {
+            const auto form=static_cast<unsigned>(*special);
+            unit.special=form;
+            auto material=Number(row,"color_mat_id");
+            if (!material) material=Number(row,"colorMatId");
+            unit.colors=KiboColors::From(form,Number(row,"color").value_or(0),material.value_or(0));
+        }
         const auto& forms=Field(names,"unique_forms");
         unit.unique_form=std::find(forms.begin(),forms.end(),unit.config_id)!=forms.end();
         const auto base=Text(Field(names,"species_portraits"),unit.config_id);
@@ -1384,7 +1389,7 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
                 const auto& prior = result.builds[card.first].units[card.second];
                 if (!first && prior.level==unit.level && prior.observed_attributes==unit.observed_attributes &&
                     prior.aptitudes==unit.aptitudes && prior.talents==unit.talents && prior.grade==unit.grade &&
-                    prior.special==unit.special && prior.rank==unit.rank) {
+                    prior.special==unit.special && prior.colors==unit.colors && prior.rank==unit.rank) {
                     unit.observed_at=prior.observed_at;
                     continue;
                 }
@@ -1395,22 +1400,53 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
         }
     }
     result.unique_units=latestUnit.size();
-    // Group each player's latest cards by first appearance in the fight.
-    // Snapshot-only units retain their relative observation order at the end.
-    std::map<std::string_view, std::size_t> appearance;
-    for (const auto& event : result.timeline) {
-        if (!event.source_id.empty()) appearance.try_emplace(event.source_id, appearance.size());
-        if (event.kind == "buff" || event.kind == "buff_baseline")
-            appearance.try_emplace(event.target_id, appearance.size());
+    // Arrange the roster and observed tracks from the same evidence. Equipped
+    // slots take precedence. Never zip together two lists sorted by hit time.
+    using ActorKey=std::pair<std::string,std::string>;
+    std::map<ActorKey,std::size_t> heroes;
+    std::map<ActorKey,std::size_t> order;
+    for (auto [bi,ui]:result.roster_cards) {
+        const auto& build=result.builds[bi];
+        const auto& u=build.units[ui];
+        if (!u.companion && !u.id.empty() && u.id!="0")
+            heroes.try_emplace(ActorKey{build.player_id,u.id},heroes.size());
+    }
+    for (auto [bi,ui]:result.roster_cards) {
+        auto& b=result.builds[bi];
+        auto& u=b.units[ui];
+        if (!u.companion) continue;
+        if (b.observed_units) {
+            const auto& pet=Field(actors,u.id);
+            const auto hero=Text(pet,"paired_hero_id");
+            if (!hero.empty() && Owner(actors,u.id)==b.player_id && Owner(actors,hero)==b.player_id &&
+                Text(pet,"kind")=="pet" && Text(Field(actors,hero),"kind")=="hero" &&
+                heroes.contains({b.player_id,hero})) u.pairedHero=hero;
+        } else {
+            for (const auto& h:b.units) if (!h.companion && h.slot==u.slot && !h.id.empty() && h.id!="0")
+                u.pairedHero=h.id;
+        }
     }
     const auto rosterOrder = [&](const auto& card) {
-        const auto& build = result.builds[card.first];
-        const auto it = appearance.find(build.units[card.second].id);
-        return std::pair<std::string_view, std::size_t>{build.player_id,
-            it == appearance.end() ? appearance.size() : it->second};
+        const auto& b=result.builds[card.first];
+        const auto& u=b.units[card.second];
+        const auto hero=heroes.find({b.player_id,u.companion?u.pairedHero:u.id});
+        const auto slot=b.observed_units ? (hero==heroes.end()?heroes.size():hero->second) : u.slot;
+        return std::tuple{std::string_view(b.player_id),slot,u.companion};
     };
-    std::stable_sort(result.roster_cards.begin(), result.roster_cards.end(),
-        [&](const auto& a, const auto& b) { return rosterOrder(a) < rosterOrder(b); });
+    std::stable_sort(result.roster_cards.begin(),result.roster_cards.end(),
+        [&](const auto& a,const auto& b){return rosterOrder(a)<rosterOrder(b);});
+    for (auto [bi,ui]:result.roster_cards) {
+        const auto& b=result.builds[bi];
+        order.try_emplace(ActorKey{b.player_id,b.units[ui].id},order.size());
+    }
+    for (auto& f:result.formations) if (f.observed) {
+        const auto rank=[&](const auto& u) {
+            if (u.id.empty()) return order.size()+1;
+            const auto it=order.find({f.player_id,u.id});
+            return it==order.end()?order.size():it->second;
+        };
+        std::stable_sort(f.units.begin(),f.units.end(),[&](const auto& a,const auto& b){return rank(a)<rank(b);});
+    }
     std::map<std::string, UnitTrack*> tracks;
     for (auto& formation : result.formations) {
         for (auto& unit : formation.units) {
@@ -1444,7 +1480,7 @@ ComparisonData Compare(const Encounter& current, const Encounter& other, TimeAnc
     const auto collect = [&](const Encounter& e, bool primary) {
         using Key = std::pair<bool, std::string_view>;
         std::map<Key, std::uint64_t> totals;
-        const auto offset = range ? AnchorOffset(e.timeline, anchor) : 0.;
+        const auto offset = range ? AnchorOffset(e.timeline, anchor, e.duration) : 0.;
         const double from = range ? (std::max)(range->first + offset, 0.) : 0.;
         const double end = range ? (std::min)(range->second + offset, e.duration) : e.duration;
         const bool whole = !range || (from <= 0 && end >= e.duration);
@@ -1470,6 +1506,7 @@ ComparisonData Compare(const Encounter& current, const Encounter& other, TimeAnc
             if (primary && p.attributed) participants.emplace(p.id, data.rows.size());
             auto& row = data.rows.emplace_back();
             row.name = p.name;
+            if (p.attributed) row.player_id=p.id;
             (primary ? row.current : row.other) = amount;
         }
     };
@@ -1578,7 +1615,8 @@ std::vector<Buff> BuffCoverage(const Encounter& e, double from, double to, std::
     return rows;
 }
 
-double AnchorOffset(std::span<const Timeline> events, TimeAnchor anchor) noexcept {
+double AnchorOffset(std::span<const Timeline> events, TimeAnchor anchor, double duration) noexcept {
+    if (anchor==TimeAnchor::End) return duration;
     if (anchor == TimeAnchor::FirstBreak) {
         for (const auto& event : events)
             if (event.kind == "break" && event.seconds) return *event.seconds;
@@ -1767,7 +1805,7 @@ Json LoadNames(const std::filesystem::path& assets, std::string_view locale) {
             for (const auto key : {"map","talent","attribute","outfit"}) names[key]=Field(localized,key);
             if (Field(localized,"hero").is_object()) names["hero"].update(Field(localized,"hero"));
             if (Field(localized,"skill").is_object()) names["skill"].update(Field(localized,"skill"));
-            for (const auto key : {"species_portraits","aptitudes","talent_level","skill_aliases","unique_forms","skill_groups","hero_viewports"})
+            for (const auto key : {"species_portraits","aptitudes","talent_level","skill_aliases","unique_forms","skill_groups","hero_viewports","hero_full","kibo_cards","report_sprites","skill_sprites","buff_sprites"})
                 names[key]=std::move(combat[key]);
         }
     }
@@ -1985,6 +2023,12 @@ static Archive RecordingArchive(const Recording& recording) {
         const auto& actor=item.actor;
         unit(actor.player,actor.name,actor.kind);
     }
+    for (const auto& [pet,hero]:recording.partners) {
+        const auto a=units.find({pet.player,pet.name,pet.kind,0});
+        const auto b=units.find({hero.player,hero.name,hero.kind,0});
+        if (pet.player==hero.player && a!=units.end() && b!=units.end())
+            actors[a->second]["paired_hero_id"]=b->second;
+    }
     archive.manifest = {{"version", 1}, {"recorded_ns", start}, {"start_ns", start},
         {"end_ns", std::to_string(recording.hits.back().time)}, {"reason", recording.reason},
         {"actors", std::move(actors)}, {"damage_policy", "local_observation"},
@@ -2014,7 +2058,13 @@ static Archive RecordingArchive(const Recording& recording) {
             const auto& pet=item.pet;
             if (pet.rank) description["rank"]=*pet.rank;
             if (pet.grade) description["grade"]=*pet.grade;
-            if (pet.special) description["special"]=*pet.special;
+            if (pet.special) {
+                description["special"]=*pet.special;
+                const auto form=static_cast<unsigned>(*pet.special);
+                const auto colors=KiboColors::From(form,pet.colors.alternate,pet.colors.material);
+                if (colors.alternate) description["color"]=colors.alternate;
+                if (colors.material) description["color_mat_id"]=colors.material;
+            }
             description["talent_id"]=pet.talents;
             for (const auto& axis:pet.aptitudes)
                 description["comprehension"].push_back({{"attr_id",axis.attribute},{"level",axis.level},
