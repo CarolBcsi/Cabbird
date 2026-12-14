@@ -54,10 +54,10 @@ constexpr std::uint32_t kUnsortedColumn = 11;
 constexpr std::uint32_t kLegacyUnsortedColumn = 10;
 constexpr std::uint32_t kDistanceSortColumn = 7;
 constexpr std::uint32_t kSortableColumnCount = 11;
-constexpr auto kSchema = R"({"type":"object","required":["chests","collections","settleSeconds"],"additionalProperties":false,"properties":{"chests":{"type":"integer","minimum":0,"maximum":1},"collections":{"type":"integer","minimum":0,"maximum":1},"settleSeconds":{"type":"number","minimum":0.2,"maximum":3},"page":{"type":"integer","minimum":0,"maximum":1000000},"categories":{"type":"array","items":{"type":"integer","minimum":0},"maxItems":64},"categoryLayoutVersion":{"type":"integer","minimum":0,"maximum":1},"readySeconds":{"type":"number","minimum":4,"maximum":30},"skipCompleteChests":{"type":"integer","minimum":0,"maximum":1},"startIndex":{"type":"integer","minimum":1,"maximum":1000000},"earlySkipEmpty":{"type":"integer","minimum":0,"maximum":1},"onlyUnknownNames":{"type":"integer","minimum":0,"maximum":1},"hideEagleBiteBean":{"type":"integer","minimum":0,"maximum":1},"hideDustStone":{"type":"integer","minimum":0,"maximum":1},"hideShrubs":{"type":"integer","minimum":0,"maximum":1},"nameFilter":{"type":"string","maxLength":127},"distanceFilter":{"type":"integer","minimum":0,"maximum":1},"distanceMeters":{"type":"number","minimum":10,"maximum":5000},"sortColumn":{"type":"integer","minimum":0,"maximum":11},"sortAscending":{"type":"integer","minimum":0,"maximum":1}}})";
+constexpr auto kSchema = R"({"type":"object","required":["chests","collections","settleSeconds"],"additionalProperties":false,"properties":{"chests":{"type":"integer","minimum":0,"maximum":1},"collections":{"type":"integer","minimum":0,"maximum":1},"settleSeconds":{"type":"number","minimum":0.2,"maximum":10},"page":{"type":"integer","minimum":0,"maximum":1000000},"categories":{"type":"array","items":{"type":"integer","minimum":0},"maxItems":64},"categoryLayoutVersion":{"type":"integer","minimum":0,"maximum":1},"readySeconds":{"type":"number","minimum":4,"maximum":30},"skipCompleteChests":{"type":"integer","minimum":0,"maximum":1},"startIndex":{"type":"integer","minimum":1,"maximum":1000000},"earlySkipEmpty":{"type":"integer","minimum":0,"maximum":1},"onlyUnknownNames":{"type":"integer","minimum":0,"maximum":1},"hideEagleBiteBean":{"type":"integer","minimum":0,"maximum":1},"hideDustStone":{"type":"integer","minimum":0,"maximum":1},"hideShrubs":{"type":"integer","minimum":0,"maximum":1},"nameFilter":{"type":"string","maxLength":127},"distanceFilter":{"type":"integer","minimum":0,"maximum":1},"distanceMeters":{"type":"number","minimum":10,"maximum":5000},"sortColumn":{"type":"integer","minimum":0,"maximum":11},"sortAscending":{"type":"integer","minimum":0,"maximum":1}}})";
 struct Settings {
     int chests{1}, collections{1};
-    float settleSeconds{.8f};
+    float settleSeconds{3.f};
     // How long a target gets to become interactable after arrival, so a slow AOI load is not skipped.
     float readySeconds{10.f};
     // Keep completed chests in the route (they are usually already-opened, empty registrations).
@@ -75,7 +75,7 @@ struct Settings {
     int distanceFilter{};
     float distanceMeters{300.f};
     std::uint32_t page{};
-    std::uint32_t sortColumn{kUnsortedColumn};
+    std::uint32_t sortColumn{kDistanceSortColumn};
     int sortAscending{1};
     int categoryLayoutVersion{kBerryCategoryLayoutVersion};
     // Enabled collection categories (TDWorldCollectingType ids). Empty means "every category".
@@ -92,9 +92,9 @@ void from_json(const Json& j, Settings& s) { j.at("chests").get_to(s.chests); j.
     s.hideShrubs = j.value("hideShrubs", 1);
     s.nameFilter = j.value("nameFilter", std::string{}); s.distanceFilter = j.value("distanceFilter", 0);
     s.distanceMeters = j.value("distanceMeters", 300.f); s.page = j.value("page", 0u);
-    s.sortColumn = j.value("sortColumn", kUnsortedColumn);
+    s.sortColumn = j.value("sortColumn", kDistanceSortColumn);
     // Only pre-distance profiles use the old column indices. Never migrate a saved v2 sort twice.
-    if (!j.contains("distanceFilter") && !j.contains("distanceMeters")) {
+    if (j.contains("sortColumn") && !j.contains("distanceFilter") && !j.contains("distanceMeters")) {
         if (s.sortColumn == kLegacyUnsortedColumn) s.sortColumn = kUnsortedColumn;
         else if (s.sortColumn >= kDistanceSortColumn && s.sortColumn < kSortableColumnCount - 1)
             ++s.sortColumn;
@@ -109,7 +109,7 @@ void from_json(const Json& j, Settings& s) { j.at("chests").get_to(s.chests); j.
 bool Valid(const Settings& s) {
     if (s.categories.size() > 64) return false;
     return (s.chests == 0 || s.chests == 1) && (s.collections == 0 || s.collections == 1) &&
-        std::isfinite(s.settleSeconds) && s.settleSeconds >= .2f && s.settleSeconds <= 3 &&
+        std::isfinite(s.settleSeconds) && s.settleSeconds >= .2f && s.settleSeconds <= 10 &&
         std::isfinite(s.readySeconds) && s.readySeconds >= 4 && s.readySeconds <= 30 &&
         (s.skipCompleteChests == 0 || s.skipCompleteChests == 1) && s.startIndex >= 1 && s.startIndex <= 1000000 &&
         (s.earlySkipEmpty == 0 || s.earlySkipEmpty == 1) && (s.onlyUnknownNames == 0 || s.onlyUnknownNames == 1) &&
@@ -1110,18 +1110,26 @@ CabbirdStatusV1 Execute(Work& work, const CabbirdIl2CppApiV1& api) {
         const bool distanceSort = settings && settings->sortColumn == kDistanceSortColumn;
         const bool distanceSortChanged = c.runDistanceSort != distanceSort ||
             (distanceSort && c.runDistanceSortAscending != settings->sortAscending);
-        const bool fresh = (c.game.phase != Phase::Stopped && c.game.phase != Phase::Unavailable) ||
+        // A failed start can leave targets queued without a complete route or reverse index.
+        // Such state cannot be resumed safely, even if the remaining settings still match.
+        const bool routeOrderIncomplete = c.routeOrder.size() != c.queue.size() ||
+            c.routeIndex.size() != c.queue.size();
+        const bool fresh = routeOrderIncomplete ||
+            (c.game.phase != Phase::Stopped && c.game.phase != Phase::Unavailable) ||
             (settings && (c.runCategories != settings->categories ||
                 c.runDistanceFilter != (settings->distanceFilter != 0) ||
                 c.runDistanceMeters != settings->distanceMeters)) ||
             distanceSortChanged || c.runNameFilter != nameFilter;
         if (fresh) {
-            c.runDistanceFilter = settings && settings->distanceFilter != 0;
-            c.runDistanceMeters = settings ? settings->distanceMeters : 300.f;
-            c.runDistanceSort = distanceSort;
-            c.runDistanceSortAscending = settings ? settings->sortAscending : 1;
-            c.runDistanceOriginValid = false;
-            if (c.runDistanceFilter || c.runDistanceSort) {
+            const bool nextDistanceFilter = settings && settings->distanceFilter != 0;
+            const float nextDistanceMeters = settings ? settings->distanceMeters : 300.f;
+            const int nextDistanceSortAscending = settings ? settings->sortAscending : 1;
+            std::array<double, 3> nextDistanceOrigin{};
+            bool nextDistanceOriginValid{};
+            std::shared_ptr<const std::array<double, 3>> nextDistanceOriginSnapshot;
+            // Validate and allocate the new origin before changing the active run. A failed
+            // coordinate check must leave the old settings intact so retry is still a fresh start.
+            if (nextDistanceFilter || distanceSort) {
                 if (!PlayerValid(work.player) ||
                     !std::isfinite(work.player.position[0]) ||
                     !std::isfinite(work.player.position[1]) ||
@@ -1129,15 +1137,19 @@ CabbirdStatusV1 Execute(Work& work, const CabbirdIl2CppApiV1& api) {
                     Fail(c, Failure::Player);
                     return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
                 }
-                std::copy_n(work.player.position, c.runDistanceOrigin.size(), c.runDistanceOrigin.begin());
-                c.runDistanceOriginValid = true;
-                c.distanceOrigin.store(
-                    std::make_shared<const std::array<double, 3>>(c.runDistanceOrigin),
-                    std::memory_order_release);
-            } else {
-                c.distanceOrigin.store(std::shared_ptr<const std::array<double, 3>>{},
-                    std::memory_order_release);
+                std::copy_n(work.player.position, nextDistanceOrigin.size(), nextDistanceOrigin.begin());
+                nextDistanceOriginValid = true;
+                nextDistanceOriginSnapshot =
+                    std::make_shared<const std::array<double, 3>>(nextDistanceOrigin);
             }
+            // Commit the run settings together only after all fallible preparation has succeeded.
+            c.runDistanceFilter = nextDistanceFilter;
+            c.runDistanceMeters = nextDistanceMeters;
+            c.runDistanceSort = distanceSort;
+            c.runDistanceSortAscending = nextDistanceSortAscending;
+            c.runDistanceOrigin = nextDistanceOrigin;
+            c.runDistanceOriginValid = nextDistanceOriginValid;
+            c.distanceOrigin.store(std::move(nextDistanceOriginSnapshot), std::memory_order_release);
             c.viewDirty.store(true, std::memory_order_release);
             if (ConsumeViewDirty(c)) RebuildView(c);
             BuildRouteOrder(c, c.runDistanceSort);
@@ -1394,6 +1406,11 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeEntry(void* raw, const CabbirdIl2CppApiV1* a
     __except (EXCEPTION_EXECUTE_HANDLER) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 void CABBIRD_CALL Update(void* raw, double) noexcept {
+    // Keep these outside the try so catch can remove only this update's incomplete queue suffix.
+    std::size_t firstNewTarget{};
+    bool hasAppendBoundary{};
+    // Publish and its view/filter code dereference every target's display cache.
+    bool displayRecordsComplete{};
     try {
         auto& c = *static_cast<Context*>(raw);
         if (!c.active.load()) return;
@@ -1489,13 +1506,15 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         }
         Work work{&c, player, command};
         // Keep the append boundary so existing targets retain their immutable display records.
-        const auto firstNewTarget = c.queue.size();
+        firstNewTarget = c.queue.size();
+        hasAppendBoundary = true;
         const auto runtimeStatus = c.il2cpp->with_runtime(c.il2cpp->user, RuntimeEntry, &work);
         // Build localized display records on the Game thread, after leaving the IL2CPP callback.
         for (auto index = firstNewTarget; index < c.queue.size(); ++index) {
             // Finish every new record before Publish can filter, sort, or copy its Target into a result page.
             c.queue[index].displayText = BuildTargetDisplayText(c, c.queue[index]);
         }
+        displayRecordsComplete = true;
         if (!Succeeded(runtimeStatus) && c.game.failure == Failure::None)
             Fail(c, Failure::Binding, StatusDetail("il2cpp.with_runtime", runtimeStatus));
         if (command == Command::Scan && c.game.phase == Phase::Scanning && c.core && c.core->log) {
@@ -1505,7 +1524,22 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         if (c.game.phase == Phase::Unavailable) c.collector.CancelScan(c.il2cpp);
         ScanLog(c); Publish(c);
     } catch (...) {
-        try { auto& c = *static_cast<Context*>(raw); c.collector.CancelScan(c.il2cpp); Fail(c, Failure::Binding); ScanLog(c); Publish(c); } catch (...) {}
+        try {
+            auto& c = *static_cast<Context*>(raw);
+            if (hasAppendBoundary && !displayRecordsComplete && c.queue.size() > firstNewTarget) {
+                // Discard this update's incomplete suffix; the collector has advanced past it,
+                // so that scan is invalid and must be repeated rather than resumed.
+                c.queue.resize(firstNewTarget);
+                ++c.queueRevision;
+                c.categoriesDirty = true;
+                c.viewDirty.store(true, std::memory_order_release);
+                c.game.scanValid = false;
+            }
+            c.collector.CancelScan(c.il2cpp);
+            Fail(c, Failure::Binding);
+            ScanLog(c);
+            Publish(c);
+        } catch (...) {}
     }
 }
 std::string CompletionText(Context& c, CompletionState state) {
@@ -1770,7 +1804,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         const auto before = c.settings;
         c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.chests", "Chests")), &c.settings.chests);
         c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.collections", "Collectibles")), &c.settings.collections);
-        c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.settle", "Wait after teleport (seconds)")), &c.settings.settleSeconds, .2f, 3);
+        c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.settle", "Wait after teleport (seconds)")), &c.settings.settleSeconds, .2f, 10);
         c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.ready", "Wait until the target is interactable (seconds)")), &c.settings.readySeconds, 4, 30);
         // Only meaningful while chest scanning is on.
         if (c.settings.chests != 0)
