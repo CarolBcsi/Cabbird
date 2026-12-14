@@ -19,6 +19,7 @@
 #include <iterator>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 
 namespace {
 namespace sdk = cabbird::sdk;
@@ -102,10 +103,10 @@ using VisitedTargets = std::set<std::pair<ProgressMetric, std::int64_t>>;
 enum class Command { None, Start, Waypoints, Stop, Claim, Refresh, Teleport, NextTarget, ResetVisited, Radar };
 enum class ViewIssue { None, Scene, Player, Service };
 
-ViewIssue UnavailableIssue(bool stop, bool requested, bool playerReady, ViewIssue previous) {
+ViewIssue UnavailableIssue(bool stop, bool requested, bool sceneMissing, ViewIssue previous) {
     if (stop || (!requested && previous != ViewIssue::Scene && previous != ViewIssue::Player))
         return ViewIssue::None;
-    return playerReady ? ViewIssue::Scene : ViewIssue::Player;
+    return sceneMissing ? ViewIssue::Scene : ViewIssue::Player;
 }
 struct Intent { Command command{}; double position[3]{}; std::uint64_t generation{}; int scene{}; };
 struct Model {
@@ -395,17 +396,30 @@ CabbirdStatusV1 CABBIRD_CALL TickV2(void* raw, const CabbirdIl2CppApiV2* api) no
         const auto intent=c.intent.exchange(nullptr);
         // Keep native dungeon rewards active without skipping the shared puzzle/minigame tick.
         if(dungeonFarmTicked)c.farm.TickDungeon(access);
-        auto* map = playerReady ? access.Map() : nullptr;
-        if (!map || !access.Boolean(access.Get(map, "IsScenePrepared"))) {
-            // Either stop control counts here: the explorer intent, or the collection panel's Stop, which
-            // Farm::Tick never sees while the scene is unavailable.
+        const auto previous = c.viewIssue.load();
+        const bool pending = previous == ViewIssue::Player || previous == ViewIssue::Scene;
+        const bool requested = intent || c.farm.StartRequested() || automaticWork || c.farm.Running();
+        bool sceneReady = false;
+        if (playerReady || requested || pending) {
+            try {
+                auto* map = access.Map();
+                sceneReady = map && access.Boolean(access.Get(map, "IsScenePrepared"));
+            } catch (const std::runtime_error& error) {
+                if (playerReady) Failure(c, error.what());
+            }
+        }
+        const auto clearSceneFailure = [&] {
+            if (!pending) return;
+            std::scoped_lock lock(c.logMutex);
+            c.lastFailure.clear();
+        };
+        if (!sceneReady || !playerReady) {
             const bool stop = (intent && intent->command == Command::Stop) || c.farm.StopRequested();
-            const auto previous = c.viewIssue.load();
-            const auto issue = UnavailableIssue(stop, intent || c.farm.StartRequested() || automaticWork ||
-                c.farm.Running(), playerReady, previous);
+            const auto issue = UnavailableIssue(stop, requested, !sceneReady, previous);
+            if (stop) clearSceneFailure();
             if (!stop && intent && (intent->command == Command::Start || intent->command == Command::Waypoints)) {
                 c.automaticFailed.store(false);
-                Failure(c, playerReady ? "Cannot start exploration: scene is not prepared"
+                Failure(c, !sceneReady ? "Cannot start exploration: scene is not prepared"
                                        : "Cannot start exploration: controlled player is unavailable");
             } else if (issue == ViewIssue::Player && previous != issue && (automaticWork || c.farm.Running())) {
                 Failure(c, "Exploration paused until control of the player is restored");
@@ -428,6 +442,7 @@ CabbirdStatusV1 CABBIRD_CALL TickV2(void* raw, const CabbirdIl2CppApiV2* api) no
             update.issue = issue;
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         }
+        clearSceneFailure();
         using Clock = std::chrono::steady_clock;
         const auto scanBegin = Clock::now();
         std::string targetFailure;
