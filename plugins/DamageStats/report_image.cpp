@@ -446,14 +446,16 @@ constexpr ARGB kSun=0xffffda8a, kCloud=0xffe8f5f9;
 constexpr ARGB kSpectrum[]{0xff68cbe8,0xff68dfb9,0xfffe96a5,kSun,0xffc5b5ff};
 constexpr ARGB kTrack=0x22414148, kRule=0x36404a53;
 
-// The report has a dedicated landscape. Menu paper and regional card
-// textures can arrive asynchronously; they must never replace this canvas.
+// Pin one published frame while GDI+ reads it. The original sky stays
+// visible until a selected panorama is ready, and on missing resources.
 void Landscape(Graphics& g,const ReportIcons* icons,const std::string& scene,int width,int height,bool board) {
     const auto state=g.Save();
     g.SetClip(Rect(0,0,width,height),CombineModeIntersect);
     const int field=std::min(height,width);
-    const bool sky=icons && !icons->Sky().empty();
-    const auto* art=icons && !sky ? icons->art.CardBack(scene,{},false) : nullptr;
+    const auto frame=icons ? icons->art.Background() : nullptr;
+    const auto* art=frame && frame->image.width ? &frame->image : nullptr;
+    const bool sky=icons && !art && !icons->Sky().empty();
+    if (!art && !sky && icons) art=icons->art.CardBack(scene,{},false);
     if (!sky && !art && icons) art=icons->art.Get(ReportArt::panorama);
     const int horizon=std::min(field,art ? width*9/16 : board ? 420 : 352);
     const auto backdrop=[&](Bitmap& source,float aspect) {
@@ -462,8 +464,8 @@ void Landscape(Graphics& g,const ReportIcons* icons,const std::string& scene,int
         const int h=std::clamp(int(sh*aspect*horizon/width),1,sh);
         // Keep the moon and floating island in frame even on a narrow
         // dashboard or a short single-row ranking.
-        g.DrawImage(&source,Rect(0,0,width,horizon),sky ? sw-w : (sw-w)/2,
-                    sky ? (sh-h)/4 : (sh-h)/2,w,h,UnitPixel);
+        const int cropY=sky ? (sh-h)/4 : frame && frame->source->group!=Gallery::Travel ? (sh-h)/5 : (sh-h)/2;
+        g.DrawImage(&source,Rect(0,0,width,horizon),sky ? sw-w : (sw-w)/2,cropY,w,h,UnitPixel);
     };
     LinearGradientBrush paper(Rect(0,-1,width,field+2),Color(0xffd5e2e8),Color(kPaper),90.f);
     g.FillRectangle(&paper,0,0,width,field);
@@ -2036,8 +2038,8 @@ struct LaneLights {
             bottom+=chart.buffHeight;
         }
     }
-    void Paint(MotionLayer& layer,float t) const {
-        motion::Sky(layer,1280,banner,t);
+    void Paint(MotionLayer& layer,float t,bool ambient) const {
+        if (ambient) motion::Sky(layer,1280,banner,t);
         const float x=axis+TimelineArt::width*t;
         if (laneEnd>top) motion::Playhead(layer,x,top-3,float(laneEnd));
         if (bottom>laneEnd) motion::Playhead(layer,x,laneEnd+46.f,float(bottom));
@@ -2208,7 +2210,7 @@ Error ReportPng::Accents(const ImageExport& options,const ReportComposition& dat
         if (options.cancelled && options.cancelled(options.context)) return Error::Cancelled;
         const float phase=float(frame)/frames;
         layer.marks.clear();
-        if (lanes.bottom) lanes.Paint(layer,phase);
+        if (lanes.bottom) lanes.Paint(layer,phase,options.ambient);
         else options.motion(layer,phase,data,sheet);
         int left=int(width),right=0,top=int(height_),bottom=0;
         for (const auto& m:layer.marks) {

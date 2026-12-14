@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "kibo_appearance.hpp"
+#include "report_backdrops.hpp"
+#include <optional>
+#include <tuple>
 
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/sdk/services/ui_resources.h"
@@ -68,6 +71,37 @@ public:
         bool cutout{};
         int subjectX{},subjectY{},subjectWidth{},subjectHeight{};
     };
+    // The immutable gallery is metadata only. A rapid sequence of choices
+    // uses at most one panorama readback and one published canvas. Workers
+    // hold their own lease while GDI+ reads the old pixels.
+    const std::vector<Backdrop> gallery=ReportGallery();
+    struct Canvas { const Backdrop* source{}; Sprite image; };
+    std::atomic_bool ambient{true};
+    const Backdrop* Selected() const { return desired_.load(); }
+    void Select(const Backdrop* choice) {
+        desired_.store(choice);
+    }
+    std::span<const Backdrop> Group(Gallery group) const {
+        const auto first=std::find_if(gallery.begin(),gallery.end(),[&](const auto& e){return e.group==group;});
+        const auto last=std::find_if(first,gallery.end(),[&](const auto& e){return e.group!=group;});
+        return {first,last};
+    }
+    std::shared_ptr<const Canvas> Background() const {
+        return Selected() ? canvas_.load() : nullptr;
+    }
+    const Backdrop* Visible() const {
+        const auto frame=Background();
+        return frame && frame->image.width ? frame->source : nullptr;
+    }
+    bool ScenePending() const {
+        const auto* choice=Selected();
+        if (!choice) return false;
+        const auto frame=canvas_.load();
+        return !frame || frame->source!=choice;
+    }
+    bool ReadingScene(unsigned lane) const {
+        return readingScene_ && work_[lane].entry==&*sceneSlot_;
+    }
     static constexpr unsigned panorama=27, journey=31;
     static unsigned Region(std::string_view scene) {
         return scene=="100" ? 28 : scene=="101" ? 29 : scene=="200" ? 30 : journey;
@@ -213,7 +247,7 @@ public:
         return (published_.load() & Bit(i)) ? &sprites_[i] : nullptr;
     }
     void Request(unsigned mask) { wanted_.fetch_or(mask); }
-    bool Pending() const { return (wanted_.load() & ~done_.load())!=0 || ImagesPending(); }
+    bool Pending() const { return (wanted_.load() & ~done_.load())!=0 || ImagesPending() || sceneBusy_ || ScenePending(); }
     bool Finished(unsigned mask) const { return (mask & ~done_.load())==0; }
     unsigned Ready(unsigned mask) const { return published_.load() & mask; }
 
@@ -237,6 +271,15 @@ public:
                 currentImage_=&job;
                 best=rank;
                 if (!best) break;
+            }
+            if (best>0 && !readingScene_ && ScenePending()) {
+                if (const auto* choice=Selected()) {
+                    readingScene_=choice;
+                    sceneBusy_=true;
+                    currentImage_=&sceneSlot_.emplace(std::piecewise_construct,
+                        std::forward_as_tuple(choice->path),std::tuple<>());
+                    return currentImage_->first;
+                }
             }
             if (currentImage_) {
                 currentImage_->second.state=DynamicImage::Loading;
@@ -297,6 +340,17 @@ public:
     }
     void Complete(unsigned lane=0) {
         auto& [active_,currentImage_]=work_[lane];
+        if (ReadingScene(lane)) {
+            // Publish a failed choice once too: it falls back to the default
+            // sky without requesting the missing texture on every update.
+            if (readingScene_==Selected())
+                canvas_.store(std::make_shared<Canvas>(readingScene_,std::move(currentImage_->second.image)));
+            currentImage_=nullptr;
+            sceneSlot_.reset();
+            readingScene_=nullptr;
+            sceneBusy_=false;
+            return;
+        }
         if (currentImage_) {
             auto& entry=currentImage_->second;
             if (!entry.image.width && entry.fallback) Queue(*entry.fallback);
@@ -335,6 +389,11 @@ private:
     std::map<std::string,DynamicImage> imagesByPath_;
     struct Work { unsigned bit{}; decltype(imagesByPath_)::value_type* entry{}; };
     std::array<Work,lanes> work_{};
+    std::atomic<const Backdrop*> desired_{};
+    std::atomic<std::shared_ptr<const Canvas>> canvas_;
+    std::atomic_bool sceneBusy_{};
+    const Backdrop* readingScene_{};
+    std::optional<decltype(imagesByPath_)::value_type> sceneSlot_;
     std::map<std::string,DynamicImage*> byId_,skills_,pictures_;
     mutable std::atomic_uint outstanding_{}, primary_{};
     std::atomic_uint imageVersion_{}, portraits_{};

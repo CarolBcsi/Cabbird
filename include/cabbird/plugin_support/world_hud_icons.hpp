@@ -134,6 +134,7 @@ public:
         return true;
     }
 
+    [[nodiscard]] bool ReadingPixels() const { return pending_ && pending_->readback; }
     [[nodiscard]] bool NeedsCleanup() const { return surface_ || (pending_ && pending_->object); }
     void Stop(Runtime& r) {
         ReleaseAsset(r);

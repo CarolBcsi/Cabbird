@@ -319,6 +319,7 @@ struct ImageExport {
     MotionPass motion;
     Cancelled cancelled{};
     const void* context{};
+    bool ambient{true};
 };
 Error SavePng(const Encounter&, const HistoryLabel&, const ReportLabels&, const std::filesystem::path&,
               const nlohmann::json&, const ReportIcons&, const NextSheet& next,bool dashboard,

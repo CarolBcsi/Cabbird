@@ -40,6 +40,7 @@ constexpr std::size_t kRowsPerPage = 100;
 constexpr std::size_t kAllUnits = 6;
 
 struct Document {
+    const damage_stats::Backdrop* background{};
     unsigned artwork{},images{},portraits{};
     damage_stats::ReportComposition composition;
     std::vector<std::uint8_t> overview, narrowOverview;
@@ -48,6 +49,7 @@ struct Document {
     std::filesystem::path path;
     damage_stats::Encounter encounter;
     std::int64_t previewStart{};
+    std::size_t backgroundSeed{};
     std::shared_ptr<const damage_stats::Recording> preview;
     bool japanese{};
     std::optional<damage_stats::AccountHero> portraitAccount;
@@ -56,6 +58,7 @@ struct Document {
 // Imports can finish before the game publishes its asynchronous sprites.
 // Repaint only the requested size from the retained encounter, never re-import.
 struct OverviewWork {
+    const damage_stats::Backdrop* background{};
     std::shared_ptr<const Document> document;
     damage_stats::ReportLabels labels;
     const damage_stats::ReportIcons* icons{};
@@ -96,6 +99,7 @@ struct LaneJob {
 using LaneList = std::vector<std::shared_ptr<LaneJob>>;
 
 struct LiveBoard {
+    const damage_stats::Backdrop* background{};
     bool compact{};
     unsigned pictures{},artwork{};
     damage_stats::ReportComposition composition;
@@ -164,6 +168,7 @@ struct BuildWindow {
 };
 
 struct SheetWork {
+    const damage_stats::Backdrop* background{};
     damage_stats::Sheet sheet;
     const damage_stats::ReportIcons* icons{};
     unsigned artMask{}, artLoaded{}, imagesLoaded{}, portraits{};
@@ -242,6 +247,7 @@ struct Context {
     struct ArtStream {
         using Reader=cabbird::plugins::world_hud::HudIcons;
         Reader emblem{Reader::Surface::Emblem},card{Reader::Surface::Card},wide{Reader::Surface::Panorama};
+        bool Readback() const {return emblem.ReadingPixels() || card.ReadingPixels() || wide.ReadingPixels();}
         bool Pending() const {return emblem.NeedsCleanup() || card.NeedsCleanup() || wide.NeedsCleanup();}
         void Stop(auto& runtime) {emblem.Stop(runtime); card.Stop(runtime); wide.Stop(runtime);}
     };
@@ -332,7 +338,10 @@ struct Context {
     unsigned ExportWidth() const {
         return imageWidth && imageWidth<nativeWidth ? imageWidth : nativeWidth;
     }
-    bool precisionMenu{}, quickMenu{}, motionMenu{};
+    bool precisionMenu{}, quickMenu{}, motionMenu{}, backgroundMenu{};
+    damage_stats::Gallery gallery{damage_stats::Gallery::Travel};
+    std::size_t galleryPage{};
+    bool shufflePerFight{};
     MotionChoice motion;
     bool chooseFolderOnly{}, imageError{};
     std::vector<std::filesystem::path> expired;
@@ -783,6 +792,8 @@ void CABBIRD_CALL Import(void* raw, CabbirdGenerationHandleV1) noexcept {
                 document->name = PathUtf8(path.filename());
                 document->meta = damage_stats::DescribeHistory(path);
             }
+            document->backgroundSeed=document->previewStart ? std::size_t(document->previewStart) :
+                std::filesystem::hash_value(document->path);
             document->encounter = std::move(result.encounter);
             document->meta.map=damage_stats::MapLabel(c.Names(),document->encounter.map_id);
             document->portraitAccount=ResolvePortraits(c,document->encounter);
@@ -793,6 +804,7 @@ void CABBIRD_CALL Import(void* raw, CabbirdGenerationHandleV1) noexcept {
                         auto& art=c.icons.art;
                         const auto mask=damage_stats::ReportArt::OverviewMask(document->encounter.map_id);
                         art.Request(mask);
+                        document->background=art.Visible();
                         document->artwork=art.Ready(mask);
                         document->images=art.ImageVersion();
                         document->portraits=art.PortraitVersion();
@@ -1478,7 +1490,7 @@ bool DisplayBoard(Context& c, const damage_stats::Encounter& e, CabbirdGeneratio
         // Separate batches keep the SDK's 96-primitive limit from dropping
         // the hover cursor or the final rows on a fully populated board.
         ChartSurface sky(*c.ui,scale),bars(*c.ui,scale);
-        fx::Sky(sky,float(layout.Width()),compact ? 172.f : 205.f,clock);
+        if (c.icons.art.ambient) fx::Sky(sky,float(layout.Width()),compact ? 172.f : 205.f,clock);
         sky.Paint();
         fx::Totals(bars,e,layout,clock);
         bars.Paint();
@@ -1546,9 +1558,11 @@ bool DrawOverview(Context& c, const Document& document) {
         const bool complete=art.Finished(mask) && !art.ImagesPending() &&
             (ready!=(c.refreshed ? c.refreshed->artwork : document.artwork) ||
              images!=(c.refreshed ? c.refreshed->images : document.images));
-        if (lineup || complete) {
+        const auto* background=art.Visible();
+        if (lineup || complete || background!=(c.refreshed ? c.refreshed->background : document.background)) {
             auto work=std::make_shared<OverviewWork>();
             work->compact=compact;
+            work->background=background;
             work->artwork=ready;
             work->images=images;
             work->portraits=portraits;
@@ -3499,7 +3513,7 @@ std::optional<std::size_t> AnimateSheet(Context& c, SheetView& view, float scale
     const float clock=ChartSurface::Phase(6.4);
     if (layer.Available()) {
         ChartSurface sky(*c.ui,scale);
-        fx::Sky(sky,float(model.Width()),102.f,clock);
+        if (c.icons.art.ambient) fx::Sky(sky,float(model.Width()),102.f,clock);
         sky.Paint();
         if (model.Chronology() && !model.rows.empty() && !layer.hover)
             fx::Journal(layer,model,clock);
@@ -3971,11 +3985,11 @@ bool SelectMotion(Context& c,const damage_stats::Encounter& e,PrintSelection& se
 }
 
 void MotionFrame(damage_stats::MotionLayer& layer,const damage_stats::Encounter& e,
-                 const damage_stats::ReportComposition& data,const damage_stats::Sheet* sheet,float phase) {
+                 const damage_stats::ReportComposition& data,const damage_stats::Sheet* sheet,float phase,bool ambient=true) {
     using namespace damage_stats;
     if (!sheet) {
         const ReportLayout layout(e);
-        fx::Sky(layer,float(layout.Width()),205.f,phase);
+        if (ambient) fx::Sky(layer,float(layout.Width()),205.f,phase);
         fx::Totals(layer,e,layout,phase);
         fx::SkillOrbit(layer,data,layout,e.damage,phase);
         if (layout.buffRows) fx::BuffScan(layer,e,layout,phase);
@@ -3987,7 +4001,7 @@ void MotionFrame(damage_stats::MotionLayer& layer,const damage_stats::Encounter&
         return;
     }
     const auto& s=*sheet;
-    fx::Sky(layer,float(s.Width()),102.f,phase);
+    if (ambient) fx::Sky(layer,float(s.Width()),102.f,phase);
     if (s.Chronology()) {
         fx::Journal(layer,s,phase);
         return;
@@ -4006,8 +4020,9 @@ damage_stats::Error PrintReport(Context& c,const Document& doc,const PrintSelect
     std::size_t index{}, first{};
     ImageExport options{selection.scope,{},Cancelled,&c};
     if (selection.animated) {
+        options.ambient=c.icons.art.ambient.load();
         options.motion=[&](MotionLayer& layer,float phase,const ReportComposition& data,const Sheet* block) {
-            MotionFrame(layer,doc.encounter,data,block,phase);
+            MotionFrame(layer,doc.encounter,data,block,phase,options.ambient);
         };
     }
     const TimelineView lanes{selection.events,selection.ranges,selection.formation,selection.from,selection.to};
@@ -4076,6 +4091,7 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
     // affected section, so a static overview formats no rows on the next frame.
     if (!view.work || view.work->sheet.offset != first || view.work->sheet.total != count ||
         view.work->sheet.compact != (width < 800) || view.work->sheet.extraWidth!=extra ||
+        view.work->background!=c.icons.art.Visible() ||
         (view.work->sheet.UnitSheet() && !c.icons.art.PortraitsPending() &&
             view.work->portraits!=c.icons.art.PortraitVersion()) ||
         (view.work->hasImages && !c.icons.art.ImagesPending() &&
@@ -4088,6 +4104,7 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
         DiscardSheet(c,view);
         view.work = std::make_shared<SheetWork>();
         view.work->icons=&c.icons;
+        view.work->background=c.icons.art.Visible();
         view.work->animated=c.ui->struct_size>=offsetof(CabbirdUiServiceV1,item_pointer) && c.ui->draw_item_primitives;
         if (c.artCleanup.id) {
             using Art=damage_stats::ReportArt;
@@ -4334,6 +4351,8 @@ void SavePaths(Context& c) {
     }
     c.save.Queue(Json{{"path", c.path.data()}, {"destination", c.destination.data()}, {"recorder", c.recorder},
                       {"history_folder", c.history_folder.data()}, {"image_folder",c.imageFolder}, {"image_width",c.imageWidth},
+                      {"background",c.icons.art.Selected() ? c.icons.art.Selected()->Key() : ""},
+                      {"ambient",c.icons.art.ambient.load()}, {"shuffle",c.shufflePerFight},
                       {"live", c.enabled.load()}, {"language", c.language},
                       {"overlay", c.overlay != 0}, {"x", c.x}, {"y", c.y}, {"zoom", c.zoom}}.dump());
 }
@@ -4488,15 +4507,28 @@ CabbirdStatusV1 CABBIRD_CALL ReadReportArt(void* raw,const CabbirdIl2CppApiV2* a
     // Advance independent asynchronous requests on Game, not threads.
     // Never spin on a readback or start another step after the frame slice.
     const auto until=std::chrono::steady_clock::now()+std::chrono::microseconds(1800);
-    for (unsigned step=0;step<art.lanes && std::chrono::steady_clock::now()<until;++step) {
-        const unsigned lane=c.artTurn;
+    // Completed GPU requests live for one frame. Drain those first; a slow
+    // frame can defer new loads, never the outstanding pixel reads.
+    const auto start=c.artTurn;
+    const bool cooling=std::chrono::steady_clock::now()<c.nextArt;
+    std::array<unsigned,damage_stats::ReportArt::lanes> order{};
+    unsigned count{};
+    for (bool readback:{true,false}) {
+        if (cooling && !readback) break;
+        for (unsigned i=0;i<art.lanes;++i) {
+            const auto lane=(start+i)%art.lanes;
+            if (c.artStreams[lane].Readback()==readback) order[count++]=lane;
+        }
+    }
+    for (unsigned step=0;step<count && std::chrono::steady_clock::now()<until;++step) {
+        const unsigned lane=order[step];
         c.artTurn=(lane+1)%art.lanes;
         const auto path=art.Next(lane);
         if (path.empty()) continue;
         auto& stream=c.artStreams[lane];
         try {
             cabbird::plugins::native::Runtime runtime(*api,&c.artMetadata);
-            const bool wide=path.starts_with("UI/Texture/MainCity/") || path.starts_with("UI/Texture/KiboArea/");
+            const bool wide=art.ReadingScene(lane) || path.starts_with("UI/Texture/MainCity/") || path.starts_with("UI/Texture/KiboArea/");
             auto& reader=wide ? stream.wide :
                 path.starts_with("UI/Texture/") ? stream.card : stream.emblem;
             bool received{},transparent{};
@@ -4573,7 +4605,8 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             c.unavailable = false;
             c.nextSampleAttempt = {};
         }
-        if (c.artCleanup.id && c.icons.art.Pending() && now>=c.nextArt &&
+        if (c.artCleanup.id && c.icons.art.Pending() &&
+            (now>=c.nextArt || std::any_of(c.artStreams.begin(),c.artStreams.end(),[](const auto& s){return s.Readback();})) &&
             (c.live.stats.world || c.accountHero.load().player)) {
             // A costly readback yields the next frames to combat.
             const auto started=std::chrono::steady_clock::now();
@@ -4930,6 +4963,7 @@ void CABBIRD_CALL PaintLiveBoard(void* raw,CabbirdGenerationHandleV1) noexcept {
         damage_stats::HistoryLabel meta;
         if (f.map>0) meta.map=damage_stats::MapLabel(c.Names(),e.map_id);
         if(f.number)meta.date="#"+std::to_string(f.number);
+        job->background=c.icons.art.Visible();
         job->pictures=c.icons.art.ImageVersion();
         job->artwork=c.icons.art.Ready(damage_stats::ReportArt::OverviewMask(e.map_id));
         job->png=damage_stats::OverviewPng(e,meta,c.labels,c.icons,&f,&job->composition,job->compact);
@@ -4977,7 +5011,7 @@ bool DrawLiveBoard(Context& c,const std::shared_ptr<const damage_stats::Fight>& 
     const bool same=c.liveBoard && c.liveBoard->fight->started==fight->started;
     const bool resized=same && c.liveBoard->compact!=compact;
     const bool newArt=same && c.artCleanup.id && !c.icons.art.PortraitsPending() &&
-        (c.liveBoard->pictures!=c.icons.art.ImageVersion() ||
+        (c.liveBoard->background!=c.icons.art.Visible() || c.liveBoard->pictures!=c.icons.art.ImageVersion() ||
          c.liveBoard->artwork!=c.icons.art.Ready(damage_stats::ReportArt::OverviewMask(c.liveBoard->encounter.map_id)));
     if(!c.nextLive && (resized || ((!same || c.liveBoard->fight!=fight || newArt) && now>=c.nextBoard))){
         c.nextBoard=now+std::chrono::milliseconds(800);
@@ -4993,6 +5027,25 @@ bool DrawLiveBoard(Context& c,const std::shared_ptr<const damage_stats::Fight>& 
     }
     return same && DisplayBoard(c,c.liveBoard->encounter,c.liveBoard->texture,width,c.liveStart,
                                 c.liveBoard->composition,c.liveSkill,c.liveBoard->compact);
+}
+
+// Hash the encounter once rather than rolling on every tab, layout
+// invalidation or export frame. The resulting choice stays in this group.
+void SelectForFight(Context& c,std::size_t seed) {
+    auto& art=c.icons.art;
+    const auto* choice=art.Selected();
+    if (!c.shufflePerFight || !choice) return;
+    const auto group=art.Group(choice->group);
+    // Whiten timestamps whose low bits are multiples of the timer resolution.
+    seed^=seed>>30;
+    seed*=0xbf58476d1ce4e5b9ull;
+    seed^=seed>>27;
+    seed*=0x94d049bb133111ebull;
+    const auto* next=&group[(seed^(seed>>31))%group.size()];
+    if (choice!=next) {
+        std::scoped_lock lock(c.mutex);
+        if (!c.exporting) art.Select(next);
+    }
 }
 
 void DrawMeter(Context& c) {
@@ -5028,6 +5081,7 @@ void DrawMeter(Context& c) {
         c.ui->same_line(c.ui->user, 0, -1);
         if (Button(c, "report.open", "Full report")) OpenFightReport(c, fight);
     }
+    if (fight && c.shufflePerFight) SelectForFight(c,fight->started);
     const bool chart = fight && DrawLiveBoard(c, (*history)[index]);
     // While a new texture is pending, show its predecessor's numbers alongside it.
     if (chart) fight = c.liveBoard->fight.get();
@@ -5409,6 +5463,100 @@ bool ExportChoices(Context& c,const Document& current,bool enabled) {
     return c.motionMenu && MotionPanel(c,current.encounter,enabled,option);
 }
 
+std::string BackgroundName(Context& c,const damage_stats::Backdrop& entry) {
+    using damage_stats::Gallery;
+    const auto id=std::to_string(entry.label);
+    if (entry.group==Gallery::Travel && entry.label<1000) {
+        const auto area=damage_stats::MapLabel(c.Names(),id);
+        return entry.variant ? c.Format("background.variant","{0} · {1}",
+            std::array<std::string_view,2>{area,std::to_string(entry.variant)}) : area;
+    }
+    if (entry.label==199001) return T(c,"background.female","Protagonist · Female");
+    if (entry.label==199002) return T(c,"background.male","Protagonist · Male");
+    return CatalogLabel(c,entry.group==Gallery::Essence ? "essence" : "hero",id);
+}
+
+void BackgroundMenu(Context& c) {
+    using namespace damage_stats;
+    auto& art=c.icons.art;
+    const auto option=[&](const std::string& title,bool selected,bool enabled=true) {
+        return c.ui->button_selected ?
+            c.ui->button_selected(c.ui->user,StringView(title),0,0,selected,enabled)!=0 :
+            c.ui->button_enabled(c.ui->user,StringView(title),0,0,enabled)!=0;
+    };
+    const auto same=[&]{c.ui->same_line(c.ui->user,0,-1);};
+    same();
+    if (option(T(c,"background.title","Background"),c.backgroundMenu)) c.backgroundMenu=!c.backgroundMenu;
+    if (!c.backgroundMenu) return;
+
+    bool enabled;
+    {
+        std::scoped_lock lock(c.mutex);
+        enabled=!c.exporting;
+    }
+    if (c.ui->separator) c.ui->separator(c.ui->user);
+    const std::string titles[]{
+        T(c,"background.travel","Travel"),T(c,"background.grade","Final resonance"),
+        T(c,"background.summon","Summon stills"),T(c,"background.essence","Essence stills")};
+    for (unsigned i=0;i<std::size(titles);++i) {
+        if (i) same();
+        if (option(titles[i],c.gallery==Gallery(i))) {
+            c.gallery=Gallery(i);
+            c.galleryPage=0;
+        }
+    }
+    float width=1140,height{};
+    if (c.ui->get_window_size) c.ui->get_window_size(c.ui->user,&width,&height);
+    const unsigned columns=width>=1000 ? 5 : width>=740 ? 4 : width>=570 ? 3 : 2;
+    const auto group=art.Group(c.gallery);
+    const auto* first=group.data();
+    const auto count=group.size();
+    const auto choose=[&](const Backdrop* entry,bool automatic=false) {
+        c.shufflePerFight=automatic;
+        art.Select(entry);
+        SavePaths(c);
+    };
+    const auto [begin,end]=Page(c,c.galleryPage,count,"background",columns*2);
+    const bool available=enabled && c.artCleanup.id;
+    for (auto i=begin;i<end;++i) {
+        if ((i-begin)%columns) same();
+        const auto& entry=first[i];
+        if (option(BackgroundName(c,entry)+"###bg-"+entry.Key(),art.Selected()==&entry,available))
+            choose(&entry);
+    }
+    if (option(T(c,"background.random","Shuffle"),false,available && count>1)) {
+        const auto* previous=art.Selected();
+        std::size_t index=std::chrono::steady_clock::now().time_since_epoch().count()%
+            (previous && previous->group==c.gallery ? count-1 : count);
+        if (previous && previous->group==c.gallery && index>=std::size_t(previous-first)) ++index;
+        c.galleryPage=index/(columns*2);
+        choose(&first[index]);
+    }
+    same();
+    const bool rotating=c.shufflePerFight && art.Selected() && art.Selected()->group==c.gallery;
+    if (option(T(c,"background.rotate","Shuffle per fight"),rotating,available && count>1)) {
+        choose(rotating ? art.Selected() : first,!rotating);
+    }
+    if (width>=640) same();
+    if (option(T(c,"background.reset","Restore default"),!art.Selected(),enabled && art.Selected()))
+        choose(nullptr);
+    same();
+    if (option(T(c,"background.ambient","Sky effects"),art.ambient,enabled)) {
+        art.ambient=!art.ambient.load();
+        SavePaths(c);
+    }
+    if (const auto* choice=art.Selected()) {
+        const auto name=BackgroundName(c,*choice);
+        const auto& caption=titles[static_cast<unsigned>(choice->group)];
+        if (art.ScenePending() && c.artCleanup.id)
+            Text(c,c.Format("background.loading","Loading {0}",std::array<std::string_view,1>{name}));
+        else if (!art.Visible())
+            Text(c,c.Format("background.missing","{0} unavailable · showing default",std::array<std::string_view,1>{name}));
+        else Text(c,c.Format("background.current","{0}  /  {1}",std::array<std::string_view,2>{caption,name}));
+    }
+    if (c.ui->separator) c.ui->separator(c.ui->user);
+}
+
 void LanguageSwitch(Context& c) {
     Text(c,T(c,"language.title","Language"));
     const auto option=[&](const char* mode,const std::string& label) {
@@ -5454,6 +5602,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         if (std::exchange(c.reportRequested, false) && c.core && c.core->log)
             c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView("DamageStats: report visible"));
         LanguageSwitch(c);
+        BackgroundMenu(c);
         if (!c.ui->begin_tab_bar(c.ui->user, StringView("stats-view"), 0)) return;
         struct Tabs {
             Context& c;
@@ -5530,6 +5679,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         bool exportImage{},exportMotion{};
         if (c.selected<c.history.size()) {
             const auto& current=*c.history[c.selected];
+            if (!busy && c.shufflePerFight) SelectForFight(c,current.backgroundSeed);
             RefreshDisplay(c);
             const bool loadingArt=c.artCleanup.id && c.accountHero.load().player && c.icons.art.Pending();
             const auto label=loadingArt ? T(c,"report.loading_art","Loading artwork…") : T(c,"report.save","Export image");
@@ -5641,6 +5791,9 @@ CabbirdStatusV1 BindConfig(Context& c, const CabbirdHostApiV1* host) {
                                                                   {"recorder", {{"type", "string"}, {"maxLength", 32}}},
                                                                   {"history_folder", path_schema}, {"image_folder",path_schema},
                                                                   {"image_width", {{"type","integer"},{"enum",imageWidths}}},
+                                                                  {"background", {{"type","string"},{"maxLength",32}}},
+                                                                  {"ambient", {{"type","boolean"}}},
+                                                                  {"shuffle", {{"type","boolean"}}},
                                                                   {"live", {{"type", "boolean"}}},
                              {"overlay", {{"type", "boolean"}}}, {"x", {{"type", "number"}}},
                              {"y", {{"type", "number"}}}, {"zoom", {{"type", "number"}}}}},
@@ -5674,6 +5827,15 @@ CabbirdStatusV1 BindConfig(Context& c, const CabbirdHostApiV1* host) {
                     c.imageFolder=dir->get<std::string>();
                 if (const auto it=json.find("image_width");it!=json.end())
                     for (auto width:imageWidths) if (*it==width) c.imageWidth=width;
+                if (const auto key=json.find("background");key!=json.end() && key->is_string())
+                    for (const auto& entry:c.icons.art.gallery) if (entry.Key()==key->get_ref<const std::string&>()) {
+                        c.icons.art.Select(&entry);
+                        c.gallery=entry.group;
+                        break;
+                    }
+                c.shufflePerFight=c.icons.art.Selected() && json.value("shuffle",false);
+                if (json.contains("ambient") && json["ambient"].is_boolean())
+                    c.icons.art.ambient=json["ambient"].get<bool>();
                 if (const auto mode=json.find("language"); mode!=json.end() && (*mode=="zh-CN" || *mode=="ja-JP"))
                     c.language=mode->get<std::string>();
                 if (json.contains("recorder") && json["recorder"].is_string())
@@ -5892,7 +6054,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.27"),
+          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.28"),
           Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }
