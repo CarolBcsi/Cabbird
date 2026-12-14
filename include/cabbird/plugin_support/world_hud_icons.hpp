@@ -213,6 +213,7 @@ private:
         return RequestPixels(r, target);
     }
 
+public:
     static Object* RequestPixels(Runtime& r, Object* target) {
         std::int32_t mip{};
         auto format = r.Enum(kFormat, "RGBA32");
@@ -220,6 +221,28 @@ private:
             {kTexture, kInt, kFormat, kCallback}, true), nullptr, {target, &mip, &format, nullptr});
     }
 
+    // Game-domain only. The caller owns the RenderTexture and verifies
+    // completion before visiting. The span is valid only during receive.
+    template<class Receive,class Fail>
+    static bool VisitPixels(Runtime& r,Object* request,int expectedWidth,int expectedHeight,
+                            float aspect,Receive receive,Fail fail) {
+        const auto width = r.Value<std::int32_t>(r.Invoke(r.Method(kRequest, "get_width", kInt), request));
+        const auto height = r.Value<std::int32_t>(r.Invoke(r.Method(kRequest, "get_height", kInt), request));
+        const auto size = r.Value<std::int32_t>(r.Invoke(r.Method(kRequest, "get_layerDataSize", kInt), request));
+        if (width != expectedWidth || height != expectedHeight || size != width * height * 4) return fail("pixel_format");
+        std::int32_t layer{};
+        const auto pointer = r.Value<std::uintptr_t>(r.Invoke(r.Method(kRequest, "GetDataRaw", "System.IntPtr", {kInt}),
+            request, {&layer}), "System.IntPtr");
+        if (!pointer) return fail("empty_pixels");
+        CabbirdTextureRequestV1 upload{sizeof(upload)};
+        upload.format = CABBIRD_TEXTURE_FORMAT_V1_RGBA8;
+        upload.width = static_cast<std::uint32_t>(width);
+        upload.height = static_cast<std::uint32_t>(height);
+        upload.encoded_bytes = {reinterpret_cast<const std::uint8_t*>(pointer), static_cast<std::size_t>(size)};
+        return receive(upload, aspect);
+    }
+
+private:
     template<class Receive>
     bool Advance(Runtime& r, Receive receive) {
         if (!pending_->image) {
@@ -246,20 +269,8 @@ private:
             pending_->readback->Reset(retry);
             return false;
         }
-        const auto width = r.Value<std::int32_t>(r.Invoke(r.Method(kRequest, "get_width", kInt), request));
-        const auto height = r.Value<std::int32_t>(r.Invoke(r.Method(kRequest, "get_height", kInt), request));
-        const auto size = r.Value<std::int32_t>(r.Invoke(r.Method(kRequest, "get_layerDataSize", kInt), request));
-        if (width != pending_->width || height != pending_->height || size != width * height * 4) return Failed("pixel_format");
-        std::int32_t layer{};
-        const auto pointer = r.Value<std::uintptr_t>(r.Invoke(r.Method(kRequest, "GetDataRaw", "System.IntPtr", {kInt}),
-            request, {&layer}), "System.IntPtr");
-        if (!pointer) return Failed("empty_pixels");
-        CabbirdTextureRequestV1 upload{sizeof(upload)};
-        upload.format = CABBIRD_TEXTURE_FORMAT_V1_RGBA8;
-        upload.width = static_cast<std::uint32_t>(width);
-        upload.height = static_cast<std::uint32_t>(height);
-        upload.encoded_bytes = {reinterpret_cast<const std::uint8_t*>(pointer), static_cast<std::size_t>(size)};
-        return receive(upload, pending_->aspect);
+        return VisitPixels(r,request,pending_->width,pending_->height,pending_->aspect,receive,
+            [&](const char* why) { return Failed(why); });
     }
 
     void ReleaseAsset(Runtime& r) {

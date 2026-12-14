@@ -75,8 +75,24 @@ public:
     // uses at most one panorama readback and one published canvas. Workers
     // hold their own lease while GDI+ reads the old pixels.
     const std::vector<Backdrop> gallery=ReportGallery();
-    struct Canvas { const Backdrop* source{}; Sprite image; };
+    struct Canvas { const Backdrop* source{}; Sprite image,subject; };
     std::atomic_bool ambient{true};
+    std::atomic<GlassStyle> glass{GlassStyle{}};
+    struct View {
+        const Backdrop* background{};
+        GlassStyle style;
+        bool layered{};
+        const GlassStyle* PlayerStyle() const { return layered ? &style : nullptr; }
+        bool operator==(const View&) const = default;
+    };
+    // The foreground is one immutable cache entry. A playing surface may
+    // change frames, but never invalidates the chart or its hit regions.
+    View Appearance() const {
+        const bool layered=streamed.load() || bool(film.load());
+        return {layered ? nullptr : Visible(),glass.load(),layered};
+    }
+    std::atomic_bool streamed{};
+    std::atomic<std::shared_ptr<const ReportFilm>> film;
     const Backdrop* Selected() const { return desired_.load(); }
     void Select(const Backdrop* choice) {
         desired_.store(choice);
@@ -87,7 +103,11 @@ public:
         return {first,last};
     }
     std::shared_ptr<const Canvas> Background() const {
-        return Selected() ? canvas_.load() : nullptr;
+        const auto* choice=Selected();
+        if (!choice) return {};
+        const auto scene=canvas_.load();
+        if (scene && scene->source==choice && scene->image.width) return scene;
+        return {};
     }
     const Backdrop* Visible() const {
         const auto frame=Background();
@@ -341,10 +361,27 @@ public:
     void Complete(unsigned lane=0) {
         auto& [active_,currentImage_]=work_[lane];
         if (ReadingScene(lane)) {
-            // Publish a failed choice once too: it falls back to the default
-            // sky without requesting the missing texture on every update.
-            if (readingScene_==Selected())
-                canvas_.store(std::make_shared<Canvas>(readingScene_,std::move(currentImage_->second.image)));
+            if (readingScene_==Selected()) {
+                auto& image=currentImage_->second.image;
+                if (!readingScene_->subject.empty() && currentImage_->first==readingScene_->path) {
+                    scenicPlate_=std::move(image);
+                    currentImage_=&sceneSlot_.emplace(std::piecewise_construct,
+                        std::forward_as_tuple(readingScene_->subject),std::tuple<>());
+                    return;
+                }
+                auto canvas=std::make_shared<Canvas>();
+                canvas->source=readingScene_;
+                if (readingScene_->subject.empty()) canvas->image=std::move(image);
+                else if (image.width) {
+                    if (scenicPlate_.width) {
+                        canvas->image=std::move(scenicPlate_);
+                        canvas->subject=std::move(image);
+                    } else canvas->image=std::move(image);
+                }
+                // A missing subject must not be shown as an empty scene.
+                canvas_.store(std::move(canvas));
+            }
+            scenicPlate_={};
             currentImage_=nullptr;
             sceneSlot_.reset();
             readingScene_=nullptr;
@@ -391,6 +428,7 @@ private:
     std::array<Work,lanes> work_{};
     std::atomic<const Backdrop*> desired_{};
     std::atomic<std::shared_ptr<const Canvas>> canvas_;
+    Sprite scenicPlate_;
     std::atomic_bool sceneBusy_{};
     const Backdrop* readingScene_{};
     std::optional<decltype(imagesByPath_)::value_type> sceneSlot_;

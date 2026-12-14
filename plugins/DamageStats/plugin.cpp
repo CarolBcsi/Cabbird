@@ -3,6 +3,7 @@
 #include "report_image.hpp"
 #include "report_motion.hpp"
 #include "report_icons.hpp"
+#include "report_movie.hpp"
 #include "cabbird/plugin_support/chart_surface.hpp"
 #include "cabbird/plugin_support/world_hud_icons.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
@@ -40,9 +41,9 @@ constexpr std::size_t kRowsPerPage = 100;
 constexpr std::size_t kAllUnits = 6;
 
 struct Document {
-    const damage_stats::Backdrop* background{};
+    damage_stats::ReportArt::View background{};
     unsigned artwork{},images{},portraits{};
-    damage_stats::ReportComposition composition;
+    damage_stats::ReportComposition composition,narrowComposition;
     std::vector<std::uint8_t> overview, narrowOverview;
     std::string name;
     damage_stats::HistoryLabel meta;
@@ -58,7 +59,7 @@ struct Document {
 // Imports can finish before the game publishes its asynchronous sprites.
 // Repaint only the requested size from the retained encounter, never re-import.
 struct OverviewWork {
-    const damage_stats::Backdrop* background{};
+    damage_stats::ReportArt::View background{};
     std::shared_ptr<const Document> document;
     damage_stats::ReportLabels labels;
     const damage_stats::ReportIcons* icons{};
@@ -99,7 +100,7 @@ struct LaneJob {
 using LaneList = std::vector<std::shared_ptr<LaneJob>>;
 
 struct LiveBoard {
-    const damage_stats::Backdrop* background{};
+    damage_stats::ReportArt::View background{};
     bool compact{};
     unsigned pictures{},artwork{};
     damage_stats::ReportComposition composition;
@@ -168,7 +169,7 @@ struct BuildWindow {
 };
 
 struct SheetWork {
-    const damage_stats::Backdrop* background{};
+    damage_stats::ReportArt::View background{};
     damage_stats::Sheet sheet;
     const damage_stats::ReportIcons* icons{};
     unsigned artMask{}, artLoaded{}, imagesLoaded{}, portraits{};
@@ -189,6 +190,8 @@ struct SheetView {
 
 constexpr unsigned kPartyUnits=18, kCardsPerSheet=2;
 // Zero is the native preference, not a snapshot of the previous monitor.
+constexpr std::array movieHeights{0u,540u,720u,1080u,1440u,2160u};
+constexpr std::array movieRates{0u,24u,30u,60u,90u,120u};
 constexpr std::array imageWidths{960u,1280u,1920u,2560u,3840u,5120u,6144u,7680u,0u};
 // Only pointers into the retained immutable Document can cross to Worker.
 // Action and coverage filters may own recalculated rows, so snapshot those.
@@ -220,7 +223,39 @@ struct PrintSelection {
     std::shared_ptr<const damage_stats::DuelPanel> duel;
 };
 
+struct FilmJob {
+    const damage_stats::Backdrop* owner{};
+    std::string path;
+    std::shared_ptr<const damage_stats::ReportFilm> film;
+    bool cancelled{};
+    std::atomic_bool ready{};
+};
+
 struct Context {
+    struct FilmSlot {
+        std::vector<std::uint32_t> pixels;
+        CabbirdGenerationHandleV1 current{},next{};
+        std::size_t frame{};
+        int w{},h{};
+        damage_stats::GlassStyle style;
+    };
+    damage_stats::ReportMovie movie;
+    unsigned coverSlot{},coverTypes{};
+    std::uint64_t coversWarmed{};
+    std::chrono::steady_clock::time_point coverStart{};
+    std::chrono::steady_clock::time_point coverDeadline{};
+    std::size_t coverRevision{};
+    unsigned coverSamples{},coverChanges{},coverContrast{},coverLit{},coverColor{};
+    std::uint64_t coverFingerprint{};
+    damage_stats::ReportStream stream;
+    std::array<FilmSlot,12> filmSlots;
+    std::atomic<std::shared_ptr<FilmJob>> filmJob;
+    std::chrono::steady_clock::time_point filmStart{};
+    std::string filmPath;
+    std::map<std::string,std::string> essenceFilms;
+    bool filmError{},restoreFilm{};
+    damage_stats::GlassStyle glassControl;
+    std::chrono::steady_clock::time_point glassDue{};
     std::array<SheetView, 11> sheets;
     std::optional<std::size_t> expandedUnit;
     bool snapshotHistory{}, overviewDetails{};
@@ -340,7 +375,8 @@ struct Context {
     }
     bool precisionMenu{}, quickMenu{}, motionMenu{}, backgroundMenu{};
     damage_stats::Gallery gallery{damage_stats::Gallery::Travel};
-    std::size_t galleryPage{};
+    std::size_t galleryPage{},essencePage{},storyPage{};
+    bool movieMenu{},essenceStill{};
     bool shufflePerFight{};
     MotionChoice motion;
     bool chooseFolderOnly{}, imageError{};
@@ -800,11 +836,11 @@ void CABBIRD_CALL Import(void* raw, CabbirdGenerationHandleV1) noexcept {
             LabelParty(c,document->encounter);
             if (c.textures) {
                 try {
+                    document->background=c.icons.art.Appearance();
                     if (c.artCleanup.id) {
                         auto& art=c.icons.art;
                         const auto mask=damage_stats::ReportArt::OverviewMask(document->encounter.map_id);
                         art.Request(mask);
-                        document->background=art.Visible();
                         document->artwork=art.Ready(mask);
                         document->images=art.ImageVersion();
                         document->portraits=art.PortraitVersion();
@@ -827,8 +863,11 @@ void CABBIRD_CALL Import(void* raw, CabbirdGenerationHandleV1) noexcept {
                                 if (a.id>=51 && a.id<=60) c.icons.NativeElement(unit.companion,a.id-51);
                         }
                     }
-                    document->overview = damage_stats::OverviewPng(document->encounter, document->meta, c.labels, c.icons, nullptr, &document->composition,false,1.5f);
-                    document->narrowOverview = damage_stats::OverviewPng(document->encounter, document->meta, c.labels, c.icons, nullptr, nullptr, true);
+                    const auto* layer=document->background.PlayerStyle();
+                    document->overview=damage_stats::OverviewPng(document->encounter,document->meta,c.labels,c.icons,
+                        nullptr,&document->composition,false,1.5f,layer);
+                    document->narrowOverview=damage_stats::OverviewPng(document->encounter,document->meta,c.labels,c.icons,
+                        nullptr,&document->narrowComposition,true,1.f,layer);
                 }
                 catch (...) { Log(c, "DamageStats: overview unavailable, using summary table"); }
             }
@@ -959,7 +998,7 @@ void RequestHistory(Context& c, std::string_view folder, std::filesystem::path r
 
 // Shell UI is modal only on the export worker. No Render/Game callback waits
 // for a selection, owns COM objects or performs filesystem I/O.
-HRESULT ChooseImageFolder(const std::filesystem::path& initial,std::string& output) {
+HRESULT ChooseMedia(const std::filesystem::path& initial,std::string& output,bool video=false) {
     using Microsoft::WRL::ComPtr;
     struct Apartment {
         HRESULT result=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE);
@@ -971,8 +1010,12 @@ HRESULT ChooseImageFolder(const std::filesystem::path& initial,std::string& outp
     if (FAILED(hr)) return hr;
     DWORD flags{};
     if (FAILED(hr=picker->GetOptions(&flags)) ||
-        FAILED(hr=picker->SetOptions(flags|FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_NOCHANGEDIR)))
+        FAILED(hr=picker->SetOptions(flags|(video ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS)|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_NOCHANGEDIR)))
         return hr;
+    if (video) {
+        const COMDLG_FILTERSPEC filter{L"MP4",L"*.mp4"};
+        if (FAILED(hr=picker->SetFileTypes(1,&filter))) return hr;
+    }
     ComPtr<IShellItem> start;
     if (!initial.empty() && SUCCEEDED(SHCreateItemFromParsingName(initial.c_str(),nullptr,IID_PPV_ARGS(&start))))
         picker->SetFolder(start.Get());
@@ -1026,7 +1069,7 @@ void CABBIRD_CALL Export(void* raw, CabbirdGenerationHandleV1) noexcept {
             auto folder=Utf8Path(output);
             std::error_code ec;
             if (chooseOnly || folder.empty() || !std::filesystem::is_directory(folder,ec)) {
-                const auto result=ChooseImageFolder(folder,picked);
+                const auto result=ChooseMedia(folder,picked);
                 cancelled=result==HRESULT_FROM_WIN32(ERROR_CANCELLED);
                 if (FAILED(result) || picked.empty() || picked.size()>=c.destination.size()) picked.clear();
                 folder=Utf8Path(picked);
@@ -1150,6 +1193,9 @@ void RequestExport(Context& c, const Document& document, ExportMode mode=ExportM
         c.imageError=false;
         c.print=std::move(selection);
         c.pending_path = path;
+        // A click immediately after dragging must export the last slider value.
+        c.icons.art.glass.store(c.glassControl);
+        c.glassDue={};
         c.exporting = true;
         c.exported = false;
         c.export_error = {};
@@ -1428,6 +1474,80 @@ bool TrendTooltip(Context& c,const std::string& begin,const std::string& end,
     return true;
 }
 
+// Keep the current frame visible until the host has uploaded its successor.
+// No file access, decoding, or report rerasterization on the render callback.
+void ReleaseFilm(Context& c) {
+    for (auto& slot:c.filmSlots) {
+        for (auto h:{slot.current,slot.next}) if (h.id) c.textures->release(c.textures->user,h);
+        slot={};
+    }
+}
+
+// Both textures belong to the host. Borrow them for this draw only. The
+// player is a regular item underneath the report, never a screen overlay.
+bool DrawReportLayers(Context& c,CabbirdGenerationHandleV1 player,CabbirdGenerationHandleV1 report,
+                      float width,float height,unsigned tint) {
+    const auto* api=c.textures;
+    if (!report.id || width<=0 || height<=0) return false;
+    if (player.id && c.ui->same_line && c.ui->set_cursor_pos_x &&
+        Succeeded(api->draw(api->user,player,width,height,0xffffffff))) {
+        // The report body has zero horizontal padding. Its foreground must
+        // be the last item for hover, clicks and chart mark clipping.
+        c.ui->same_line(c.ui->user,0,0);
+        c.ui->set_cursor_pos_x(c.ui->user,0);
+    }
+    return Succeeded(api->draw(api->user,report,width,height,tint));
+}
+
+CabbirdGenerationHandleV1 FilmTexture(Context& c,unsigned index,float width,float height) {
+    const auto* api=c.textures;
+    const auto& live=c.stream.current;
+    const auto film=live ? live : c.icons.art.film.load();
+    const auto style=c.icons.art.glass.load();
+    if (!film || style.transparency==100 || !api->state) return {};
+    auto& slot=c.filmSlots[index];
+    const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-c.filmStart).count();
+    const auto frame=live ? 0u : std::size_t(elapsed*film->fps)%film->rgba.size();
+    const auto revision=live ? c.stream.revision : frame;
+    if (slot.next.id) {
+        CabbirdTextureStateV1 info{sizeof(info)};
+        if (!Succeeded(api->state(api->user,slot.next,&info)) ||
+            info.flags&(CABBIRD_TEXTURE_STATE_V1_FAILED|CABBIRD_TEXTURE_STATE_V1_STALE_DEVICE)) {
+            api->release(api->user,std::exchange(slot.next,{}));
+        } else if (info.flags&CABBIRD_TEXTURE_STATE_V1_READY) {
+            if (slot.current.id) api->release(api->user,slot.current);
+            slot.current=std::exchange(slot.next,{});
+        }
+    }
+    const int w=std::max(1,int(width+.5f)),h=std::max(1,int(height+.5f));
+    if (!slot.next.id && (!slot.current.id || revision!=slot.frame ||
+                          w!=slot.w || h!=slot.h || style!=slot.style)) {
+        damage_stats::ReportFilm::Size box{film->width,film->height};
+        const std::uint32_t* pixels=film->rgba[frame].data();
+        if (style.Blur() || std::abs(double(w)*box.h-double(h)*box.w)>std::max(box.w,box.h)) {
+            box=film->Sample(frame,w,h,style,slot.pixels);
+            pixels=slot.pixels.data();
+        }
+        CabbirdTextureRequestV1 request{sizeof(request)};
+        request.format=CABBIRD_TEXTURE_FORMAT_V1_RGBA8;
+        request.width=box.w;
+        request.height=box.h;
+        request.encoded_bytes={reinterpret_cast<const std::uint8_t*>(pixels),std::size_t(box.w)*box.h*4};
+        if (Succeeded(api->request(api->user,&request,&slot.next))) {
+            slot.frame=revision;
+            slot.w=w;
+            slot.h=h;
+            slot.style=style;
+        }
+    }
+    return slot.current;
+}
+
+bool DrawReportTexture(Context& c,unsigned index,CabbirdGenerationHandleV1 texture,
+                       float width,float height,unsigned tint) {
+    return DrawReportLayers(c,FilmTexture(c,index,width,height),texture,width,height,tint);
+}
+
 bool DisplayBoard(Context& c, const damage_stats::Encounter& e, CabbirdGenerationHandleV1 texture, float width,
                   std::chrono::steady_clock::time_point& start, const damage_stats::ReportComposition& data,
                   std::optional<std::string>& pinned, bool compact) {
@@ -1437,8 +1557,8 @@ bool DisplayBoard(Context& c, const damage_stats::Encounter& e, CabbirdGeneratio
     const auto alpha=static_cast<std::uint32_t>(145+110*std::min(elapsed*4,1.f));
     const damage_stats::ReportLayout layout(e,false,compact);
     const float scale=ReportWidth(width)/layout.Width();
-    if(scale<=0 || !Succeeded(c.textures->draw(c.textures->user,texture,ReportWidth(width),layout.Height()*scale,
-                                    0x00ffffffu|(alpha<<24))))return false;
+    if(scale<=0 || !DrawReportTexture(c,11,texture,ReportWidth(width),layout.Height()*scale,
+                                    0x00ffffffu|(alpha<<24)))return false;
     if(start==std::chrono::steady_clock::time_point{})start=now;
     ChartSurface surface(*c.ui,scale);
     const float progress=std::min(1.f,elapsed/.94f);
@@ -1529,7 +1649,10 @@ void CABBIRD_CALL RefreshOverview(void* raw,CabbirdGenerationHandleV1) noexcept 
     if (!work) return;
     try {
         const auto& doc=*work->document;
-        work->png=damage_stats::OverviewPng(doc.encounter,doc.meta,work->labels,*work->icons,nullptr,nullptr,work->compact,work->compact ? 1.f : 1.5f);
+        // Leave glints to the live overlay, as on the initial overview.
+        damage_stats::ReportComposition overlay;
+        work->png=damage_stats::OverviewPng(doc.encounter,doc.meta,work->labels,*work->icons,
+            nullptr,&overlay,work->compact,work->compact ? 1.f : 1.5f,work->background.PlayerStyle());
     } catch (...) { work->png.clear(); }
     work->ready=true;
 }
@@ -1547,7 +1670,7 @@ bool DrawOverview(Context& c, const Document& document) {
         c.overviewCompact = compact;
         c.overviewRequested = false;
     }
-    if (c.artCleanup.id && (!c.refreshed || (c.refreshed->ready && c.refreshed->png.empty()))) {
+    if (!c.refreshed || (c.refreshed->ready && c.refreshed->png.empty())) {
         const auto& art=c.icons.art;
         const auto mask=damage_stats::ReportArt::OverviewMask(document.encounter.map_id);
         // Publish the full team without waiting for the last equipment glyph.
@@ -1558,7 +1681,7 @@ bool DrawOverview(Context& c, const Document& document) {
         const bool complete=art.Finished(mask) && !art.ImagesPending() &&
             (ready!=(c.refreshed ? c.refreshed->artwork : document.artwork) ||
              images!=(c.refreshed ? c.refreshed->images : document.images));
-        const auto* background=art.Visible();
+        const auto background=art.Appearance();
         if (lineup || complete || background!=(c.refreshed ? c.refreshed->background : document.background)) {
             auto work=std::make_shared<OverviewWork>();
             work->compact=compact;
@@ -1597,7 +1720,8 @@ bool DrawOverview(Context& c, const Document& document) {
         if (!Succeeded(c.textures->request(c.textures->user, &request, &c.overviewTexture)))
             Log(c, "DamageStats: overview upload failed");
     }
-    return DisplayBoard(c,document.encounter,c.overviewTexture,width,c.overviewStart,document.composition,c.historySkill,compact);
+    return DisplayBoard(c,document.encounter,c.overviewTexture,width,c.overviewStart,
+                        compact ? document.narrowComposition : document.composition,c.historySkill,compact);
 }
 
 void Summary(Context& c, const damage_stats::Encounter& e) {
@@ -3468,7 +3592,7 @@ void Comparison(Context& c, const damage_stats::Encounter& current) {
 void CABBIRD_CALL PaintSheet(void* raw, CabbirdGenerationHandleV1) noexcept {
     auto job = static_cast<SheetView*>(raw)->pending.exchange({});
     if (!job) return;
-    try { job->png = damage_stats::SheetPng(job->sheet,job->icons,job->animated); }
+    try { job->png = damage_stats::SheetPng(job->sheet,job->icons,job->animated,job->background.PlayerStyle()); }
     catch (...) { job->png.clear(); }
     job->ready.store(true);
 }
@@ -4091,7 +4215,7 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
     // affected section, so a static overview formats no rows on the next frame.
     if (!view.work || view.work->sheet.offset != first || view.work->sheet.total != count ||
         view.work->sheet.compact != (width < 800) || view.work->sheet.extraWidth!=extra ||
-        view.work->background!=c.icons.art.Visible() ||
+        view.work->background!=c.icons.art.Appearance() ||
         (view.work->sheet.UnitSheet() && !c.icons.art.PortraitsPending() &&
             view.work->portraits!=c.icons.art.PortraitVersion()) ||
         (view.work->hasImages && !c.icons.art.ImagesPending() &&
@@ -4104,7 +4228,7 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
         DiscardSheet(c,view);
         view.work = std::make_shared<SheetWork>();
         view.work->icons=&c.icons;
-        view.work->background=c.icons.art.Visible();
+        view.work->background=c.icons.art.Appearance();
         view.work->animated=c.ui->struct_size>=offsetof(CabbirdUiServiceV1,item_pointer) && c.ui->draw_item_primitives;
         if (c.artCleanup.id) {
             using Art=damage_stats::ReportArt;
@@ -4153,8 +4277,8 @@ bool ReportSection(Context& c, const damage_stats::Encounter& e, unsigned index,
             return false;
         }
     }
-    const bool shown = view.texture.id && scale>0 && Succeeded(c.textures->draw(c.textures->user,
-        view.texture,usable,work.sheet.Height()*scale,0xffffffff));
+    const bool shown = view.texture.id && scale>0 && DrawReportTexture(c,index,
+        view.texture,usable,work.sheet.Height()*scale,0xffffffff);
     if (shown) {
         if (const auto selected = AnimateSheet(c,view,scale)) {
             const auto i=*selected;
@@ -4350,7 +4474,14 @@ void SavePaths(Context& c) {
         c.recordFolder = PathText(c.history_folder.data());
     }
     c.save.Queue(Json{{"path", c.path.data()}, {"destination", c.destination.data()}, {"recorder", c.recorder},
-                      {"history_folder", c.history_folder.data()}, {"image_folder",c.imageFolder}, {"image_width",c.imageWidth},
+                      {"history_folder", c.history_folder.data()}, {"image_folder",c.imageFolder}, {"film",c.filmPath},
+                      {"scene_slot",c.stream.selected},{"scene_shuffle",c.stream.shuffle},
+                      {"movie_height",c.stream.heightLimit.load()},{"movie_fps",c.stream.fpsLimit.load()},
+                      {"essence_still",c.essenceStill},
+                      {"glass_material",c.glassControl.material},{"glass_transparency",c.glassControl.transparency},
+                      {"glass_blur",c.glassControl.blur},{"glass_focus",c.glassControl.focus},
+                      {"glass_cards",c.glassControl.cards},
+                      {"essence_films",c.essenceFilms}, {"image_width",c.imageWidth},
                       {"background",c.icons.art.Selected() ? c.icons.art.Selected()->Key() : ""},
                       {"ambient",c.icons.art.ambient.load()}, {"shuffle",c.shufflePerFight},
                       {"live", c.enabled.load()}, {"language", c.language},
@@ -4567,14 +4698,36 @@ CabbirdStatusV1 CABBIRD_CALL ReadReportArt(void* raw,const CabbirdIl2CppApiV2* a
     return Ok();
 }
 
+CabbirdStatusV1 CABBIRD_CALL UpdateReportMovie(void* raw,const CabbirdIl2CppApiV2* api) noexcept {
+    auto& c=*static_cast<Context*>(raw);
+    if (!api) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+    try {
+        cabbird::plugins::native::Runtime runtime(*api,&c.artMetadata);
+        if (c.live.stats.world || c.accountHero.load().player) c.movie.Tick(runtime,c.stream);
+        else c.movie.Stop(runtime,c.stream);
+        if (auto detail=c.movie.TakeDetail(); !detail.empty() && c.core && c.core->log) {
+            auto text="DamageStats movie "+std::to_string(c.stream.Requested().slot)+": "+detail;
+            c.core->log(c.core->user,CABBIRD_CORE_LOG_LEVEL_V1_INFO,StringView(text));
+        }
+        return Ok();
+    } catch (const std::exception& ex) {
+        char detail[260]{};
+        std::snprintf(detail,sizeof(detail),"DamageStats movie %u: %.190s",c.stream.Requested().slot,ex.what());
+        Log(c,detail);
+    } catch (...) { Log(c,"DamageStats movie: unavailable"); }
+    return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+}
+
 CabbirdStatusV1 CABBIRD_CALL CleanupReportArt(void* raw) noexcept {
     auto& c=*static_cast<Context*>(raw);
-    if (std::none_of(c.artStreams.begin(),c.artStreams.end(),[](const auto& a){return a.Pending();})) return Ok();
+    if (!c.movie.Pending() &&
+        std::none_of(c.artStreams.begin(),c.artStreams.end(),[](const auto& a){return a.Pending();})) return Ok();
     return c.artRuntime->with_runtime_v2(c.artRuntime->user,[](void* data,const CabbirdIl2CppApiV2* api) noexcept {
         try {
             if (!api) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
             auto& context=*static_cast<Context*>(data);
             cabbird::plugins::native::Runtime runtime(*api,&context.artMetadata);
+            context.movie.Stop(runtime,context.stream);
             for (auto& stream:context.artStreams) stream.Stop(runtime);
             return Ok();
         } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
@@ -4605,6 +4758,8 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             c.unavailable = false;
             c.nextSampleAttempt = {};
         }
+        if (c.artCleanup.id && (c.movie.Pending() || c.stream.Needed()))
+            c.artRuntime->with_runtime_v2(c.artRuntime->user,UpdateReportMovie,&c);
         if (c.artCleanup.id && c.icons.art.Pending() &&
             (now>=c.nextArt || std::any_of(c.artStreams.begin(),c.artStreams.end(),[](const auto& s){return s.Readback();})) &&
             (c.live.stats.world || c.accountHero.load().player)) {
@@ -4963,10 +5118,11 @@ void CABBIRD_CALL PaintLiveBoard(void* raw,CabbirdGenerationHandleV1) noexcept {
         damage_stats::HistoryLabel meta;
         if (f.map>0) meta.map=damage_stats::MapLabel(c.Names(),e.map_id);
         if(f.number)meta.date="#"+std::to_string(f.number);
-        job->background=c.icons.art.Visible();
+        job->background=c.icons.art.Appearance();
         job->pictures=c.icons.art.ImageVersion();
         job->artwork=c.icons.art.Ready(damage_stats::ReportArt::OverviewMask(e.map_id));
-        job->png=damage_stats::OverviewPng(e,meta,c.labels,c.icons,&f,&job->composition,job->compact);
+        job->png=damage_stats::OverviewPng(e,meta,c.labels,c.icons,&f,&job->composition,
+            job->compact,1.f,job->background.PlayerStyle());
     } catch (...) {Log(c,"DamageStats: live overview failed");}
     job->ready.store(true);
 }
@@ -5011,7 +5167,7 @@ bool DrawLiveBoard(Context& c,const std::shared_ptr<const damage_stats::Fight>& 
     const bool same=c.liveBoard && c.liveBoard->fight->started==fight->started;
     const bool resized=same && c.liveBoard->compact!=compact;
     const bool newArt=same && c.artCleanup.id && !c.icons.art.PortraitsPending() &&
-        (c.liveBoard->background!=c.icons.art.Visible() || c.liveBoard->pictures!=c.icons.art.ImageVersion() ||
+        (c.liveBoard->background!=c.icons.art.Appearance() || c.liveBoard->pictures!=c.icons.art.ImageVersion() ||
          c.liveBoard->artwork!=c.icons.art.Ready(damage_stats::ReportArt::OverviewMask(c.liveBoard->encounter.map_id)));
     if(!c.nextLive && (resized || ((!same || c.liveBoard->fight!=fight || newArt) && now>=c.nextBoard))){
         c.nextBoard=now+std::chrono::milliseconds(800);
@@ -5476,6 +5632,166 @@ std::string BackgroundName(Context& c,const damage_stats::Backdrop& entry) {
     return CatalogLabel(c,entry.group==Gallery::Essence ? "essence" : "hero",id);
 }
 
+void CABBIRD_CALL LoadFilm(void* raw,CabbirdGenerationHandleV1) noexcept {
+    auto& c=*static_cast<Context*>(raw);
+    const auto job=c.filmJob.load();
+    if (!job) return;
+    try {
+        if (job->path.empty()) {
+            const HRESULT result=ChooseMedia({},job->path,true);
+            job->cancelled=result==HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        }
+        if (!job->path.empty() && job->path.size()<c.path.size())
+            job->film=damage_stats::ReadReportFilm(Utf8Path(job->path),c.stopping);
+    } catch (...) { Log(c,"DamageStats: cannot decode local background clip"); }
+    job->ready=true;
+}
+
+void QueueFilm(Context& c,std::string path={},const damage_stats::Backdrop* owner=nullptr) {
+    if (c.filmJob.load()) return;
+    auto job=std::make_shared<FilmJob>();
+    job->owner=owner;
+    job->path=std::move(path);
+    c.filmJob.store(job);
+    CabbirdGenerationHandleV1 task{};
+    if (!Succeeded(c.scheduler->schedule(c.scheduler->user,0,LoadFilm,&c,&task)) || !task.id)
+        job->ready=true;
+}
+
+void ApplyFilm(Context& c) {
+    const auto job=c.filmJob.load();
+    if (!job || !job->ready) return;
+    {
+        std::scoped_lock lock(c.mutex);
+        if (c.exporting) return;
+    }
+    c.filmJob.store({});
+    if (job->cancelled) return;
+    c.filmError=!job->film;
+    if (!job->film) return;
+    c.stream.Select(0);
+    c.icons.art.streamed=false;
+    ReleaseFilm(c);
+    c.shufflePerFight=false;
+    if (job->owner) c.essenceFilms[job->owner->Key()]=job->path;
+    c.icons.art.Select(job->owner);
+    c.icons.art.film.store(job->film);
+    c.filmStart=std::chrono::steady_clock::now();
+    c.filmPath=job->path;
+    SavePaths(c);
+}
+
+// One player at a time. Keep a full cover for each gallery and a
+// bounded number of small transition covers, all in memory. Opening the
+// report cancels the queue without changing the selection or shuffle.
+void PrepareCover(Context& c) {
+    auto& stream=c.stream;
+    const auto now=std::chrono::steady_clock::now();
+    if (c.coverDeadline==std::chrono::steady_clock::time_point{}) {
+        if (!c.accountHero.load().player) return;
+        c.coverDeadline=now+std::chrono::seconds(9);
+    }
+    const auto& scene=*damage_stats::FindScene(c.coverSlot);
+    const bool previewOnly=scene.slot!=stream.selected;
+    stream.Tick(false,true,c.coverSlot,previewOnly);
+    if (stream.current && c.coverRevision!=stream.revision) {
+        c.coverRevision=stream.revision;
+        const auto& rgba=stream.current->rgba.front();
+        std::uint64_t signature=0;
+        unsigned lo=255,hi=0,colored=0,lit=0;
+        for (std::size_t i=0;i<rgba.size();i+=509) {
+            const auto p=rgba[i];
+            const unsigned y=((p&255)+2*((p>>8)&255)+((p>>16)&255))/4;
+            lit+=y>=16;
+            colored+=std::abs(int(p&255)-int((p>>16)&255))>20;
+            hi=std::max(hi,y);
+            lo=std::min(lo,y);
+            signature=signature*131+(p&0xffffffu);
+        }
+        if (hi-lo>16) {
+            c.coverLit=unsigned(100.*lit/((rgba.size()+508)/509));
+            c.coverColor=unsigned(100.*colored/((rgba.size()+508)/509));
+            c.coverContrast=std::max(c.coverContrast,hi-lo);
+            if (c.coverSamples && signature!=c.coverFingerprint) ++c.coverChanges;
+            c.coverFingerprint=signature;
+            if (!c.coverSamples) c.coverStart=now;
+            ++c.coverSamples;
+            stream.RememberPoster();
+        }
+    }
+    if (c.coverChanges<(previewOnly ? 5u : 30u) && !stream.error && now<c.coverDeadline) return;
+    if (c.core && c.core->log) {
+        char msg[180]{};
+        const auto elapsed=std::chrono::duration<double>(now-c.coverStart).count();
+        std::snprintf(msg,sizeof(msg),"DamageStats movie %u: cover %u lit frames, %u changes, %.1f changes/s, range %u, light %u%%, color %u%%, %dx%d, available %u",
+                      c.coverSlot,c.coverSamples,c.coverChanges,elapsed>0 ? c.coverChanges/elapsed : 0.,c.coverContrast,c.coverLit,c.coverColor,
+                      stream.current ? stream.current->width : 0,stream.current ? stream.current->height : 0,
+                      unsigned(std::popcount(stream.Available())));
+        c.core->log(c.core->user,CABBIRD_CORE_LOG_LEVEL_V1_INFO,StringView(msg));
+    }
+    unsigned next{};
+    c.coversWarmed|=scene.bit();
+    c.coverTypes|=1u<<scene.Kind();
+    const auto remaining=stream.Available()&~c.coversWarmed;
+    if (std::popcount(c.coversWarmed)<12) {
+        for (const auto& entry:damage_stats::menuScenes)
+            if ((remaining&entry.bit()) && (!next || !(c.coverTypes&(1u<<entry.Kind()))))
+                next=entry.slot;
+    }
+    c.coverSlot=next;
+    c.coverDeadline={};
+    c.coverSamples=c.coverChanges=c.coverContrast=c.coverLit=c.coverColor=0;
+    stream.Suspend();
+    // A prefetch failure is not a failure of the user's next request.
+    stream.error=false;
+}
+
+void RefreshStream(Context& c,bool visible) {
+    if (visible && c.coverSlot) {
+        c.stream.Suspend();
+        c.stream.error=false;
+        c.coverSlot=0;
+    }
+    if (c.coverSlot && c.artCleanup.id) { PrepareCover(c); return; }
+    if (visible && c.artCleanup.id && c.textures && c.textures->state && c.ui->set_cursor_pos_x) {
+        const auto* choice=c.icons.art.Selected();
+        const auto* linked=choice && choice->group==damage_stats::Gallery::Essence &&
+            !c.essenceStill && !c.stream.selected && !c.shufflePerFight &&
+            !c.icons.art.film.load() && !c.filmJob.load() ? damage_stats::EssenceScene(choice->id) : nullptr;
+        if (linked && (c.stream.Available()&linked->bit())) c.stream.Select(linked->slot);
+        c.stream.Tick(linked || (c.backgroundMenu && (c.movieMenu || c.gallery==damage_stats::Gallery::Essence)),
+                      c.icons.art.glass.load().transparency<100);
+    }
+    else {
+        c.stream.Suspend();
+        if (!visible) c.stream.error=false;
+    }
+    const bool active=bool(c.stream.current);
+    if (c.icons.art.streamed.exchange(active)!=active) {
+        ReleaseFilm(c);
+        if (active && c.core && c.core->log) {
+            char info[110]{};
+            std::snprintf(info,sizeof(info),"DamageStats movie %u: first frame %dx%d",
+                          c.stream.selected,c.stream.current->width,c.stream.current->height);
+            c.core->log(c.core->user,CABBIRD_CORE_LOG_LEVEL_V1_INFO,StringView(info));
+        }
+    }
+}
+
+std::string SceneName(Context& c,const damage_stats::MenuScene& scene) {
+    if (scene.essence) return CatalogLabel(c,"essence",std::to_string(scene.essence));
+    switch (scene.slot) {
+        case 2000: return T(c,"background.story_0","Starry Night and Evening Breeze");
+        case 2001: return T(c,"background.story_1","A Wish Revisited");
+        case 2002: return T(c,"background.story_2","Rock Tunnel");
+        case 2003: return T(c,"background.story_3","Hour of Pure Feathers");
+        case 2004: return T(c,"background.story_4","Sylphia's Thoughts");
+        case 2005: return T(c,"background.story_5","When Stars Fell");
+        case 2006: return T(c,"background.story_6","Song of the Gardener");
+        default: return {};
+    }
+}
+
 void BackgroundMenu(Context& c) {
     using namespace damage_stats;
     auto& art=c.icons.art;
@@ -5486,21 +5802,31 @@ void BackgroundMenu(Context& c) {
     };
     const auto same=[&]{c.ui->same_line(c.ui->user,0,-1);};
     same();
+    if (std::exchange(c.restoreFilm,false)) QueueFilm(c,c.filmPath,art.Selected());
+    ApplyFilm(c);
+    RefreshStream(c,true);
+    // A continuous slider drag must not queue a redraw of every section per frame.
+    if (c.glassDue!=std::chrono::steady_clock::time_point{} &&
+        std::chrono::steady_clock::now()>=c.glassDue) {
+        art.glass.store(c.glassControl);
+        c.glassDue={};
+    }
     if (option(T(c,"background.title","Background"),c.backgroundMenu)) c.backgroundMenu=!c.backgroundMenu;
     if (!c.backgroundMenu) return;
 
     bool enabled;
     {
         std::scoped_lock lock(c.mutex);
-        enabled=!c.exporting;
+        enabled=!c.exporting && !c.filmJob.load();
     }
     if (c.ui->separator) c.ui->separator(c.ui->user);
     const std::string titles[]{
         T(c,"background.travel","Travel"),T(c,"background.grade","Final resonance"),
-        T(c,"background.summon","Summon stills"),T(c,"background.essence","Essence stills")};
+        T(c,"background.summon","Summon stills"),T(c,"background.essence","Essence gallery")};
     for (unsigned i=0;i<std::size(titles);++i) {
         if (i) same();
-        if (option(titles[i],c.gallery==Gallery(i))) {
+        if (option(titles[i],!c.movieMenu && c.gallery==Gallery(i))) {
+            c.movieMenu=false;
             c.gallery=Gallery(i);
             c.galleryPage=0;
         }
@@ -5508,49 +5834,209 @@ void BackgroundMenu(Context& c) {
     float width=1140,height{};
     if (c.ui->get_window_size) c.ui->get_window_size(c.ui->user,&width,&height);
     const unsigned columns=width>=1000 ? 5 : width>=740 ? 4 : width>=570 ? 3 : 2;
-    const auto group=art.Group(c.gallery);
+    if (width>=730) same();
+    if (option(T(c,"background.movies","Game movies"),c.movieMenu)) c.movieMenu=true;
+    const auto group=art.Group(c.movieMenu ? Gallery::Essence : c.gallery);
     const auto* first=group.data();
     const auto count=group.size();
-    const auto choose=[&](const Backdrop* entry,bool automatic=false) {
+    const auto choose=[&](const Backdrop* entry,bool automatic=false,unsigned scene=0,bool shuffle=false,bool still=false) {
+        if (entry && entry->group==Gallery::Essence) {
+            still=!scene && (still || c.essenceStill);
+            c.essenceStill=still;
+        }
+        if (entry && entry->group==Gallery::Essence && !automatic && !scene && !still) {
+            if (auto* link=EssenceScene(entry->id); link && (c.stream.Available()&link->bit())) scene=link->slot;
+        }
+        c.stream.Select(scene,shuffle);
+        art.streamed=false;
+        ReleaseFilm(c);
+        art.film.store({});
+        c.filmPath.clear();
+        c.filmError=false;
         c.shufflePerFight=automatic;
         art.Select(entry);
         SavePaths(c);
     };
-    const auto [begin,end]=Page(c,c.galleryPage,count,"background",columns*2);
-    const bool available=enabled && c.artCleanup.id;
-    for (auto i=begin;i<end;++i) {
-        if ((i-begin)%columns) same();
-        const auto& entry=first[i];
-        if (option(BackgroundName(c,entry)+"###bg-"+entry.Key(),art.Selected()==&entry,available))
-            choose(&entry);
+    if (!c.movieMenu) {
+        const auto [begin,end]=Page(c,c.galleryPage,count,"background",columns*2);
+        const bool available=enabled && c.artCleanup.id;
+        for (auto i=begin;i<end;++i) {
+            if ((i-begin)%columns) same();
+            const auto& entry=first[i];
+            auto title=BackgroundName(c,entry);
+            if (entry.group==Gallery::Essence) {
+                const auto* movie=EssenceScene(entry.id);
+                if (movie && (c.stream.Available()&movie->bit()))
+                    title=c.Format("background.with_motion","{0} · Animated",std::array<std::string_view,1>{title});
+            }
+            if (option(title+"###bg-"+entry.Key(),art.Selected()==&entry,available)) choose(&entry);
+        }
+        if (option(T(c,"background.random","Shuffle"),false,available && count>1)) {
+            const auto* previous=art.Selected();
+            std::size_t index=std::chrono::steady_clock::now().time_since_epoch().count()%
+                (previous && previous->group==c.gallery ? count-1 : count);
+            if (previous && previous->group==c.gallery && index>=std::size_t(previous-first)) ++index;
+            c.galleryPage=index/(columns*2);
+            choose(&first[index]);
+        }
+        same();
+        const bool rotating=c.shufflePerFight && art.Selected() && art.Selected()->group==c.gallery;
+        if (option(T(c,"background.rotate","Shuffle per fight"),rotating,available && count>1)) {
+            choose(rotating ? art.Selected() : first,!rotating);
+        }
+        if (width>=640) same();
     }
-    if (option(T(c,"background.random","Shuffle"),false,available && count>1)) {
-        const auto* previous=art.Selected();
-        std::size_t index=std::chrono::steady_clock::now().time_since_epoch().count()%
-            (previous && previous->group==c.gallery ? count-1 : count);
-        if (previous && previous->group==c.gallery && index>=std::size_t(previous-first)) ++index;
-        c.galleryPage=index/(columns*2);
-        choose(&first[index]);
-    }
-    same();
-    const bool rotating=c.shufflePerFight && art.Selected() && art.Selected()->group==c.gallery;
-    if (option(T(c,"background.rotate","Shuffle per fight"),rotating,available && count>1)) {
-        choose(rotating ? art.Selected() : first,!rotating);
-    }
-    if (width>=640) same();
-    if (option(T(c,"background.reset","Restore default"),!art.Selected(),enabled && art.Selected()))
+    if (option(T(c,"background.reset","Restore default"),!art.Selected() && !c.stream.selected && c.filmPath.empty(),
+               enabled && (art.Selected() || c.stream.selected || !c.filmPath.empty())))
         choose(nullptr);
     same();
     if (option(T(c,"background.ambient","Sky effects"),art.ambient,enabled)) {
         art.ambient=!art.ambient.load();
         SavePaths(c);
     }
-    if (const auto* choice=art.Selected()) {
-        const auto name=BackgroundName(c,*choice);
-        const auto& caption=titles[static_cast<unsigned>(choice->group)];
-        if (art.ScenePending() && c.artCleanup.id)
+    const auto playable=c.stream.Available();
+    if (c.movieMenu && !playable && !c.stream.selected)
+        Text(c,T(c,"background.no_movies","No playable backgrounds available"));
+    if (playable && c.movieMenu) {
+        const auto clips=[&](bool items,const std::string& title) {
+            std::array<const MenuScene*,std::size(menuScenes)> entries{};
+            std::size_t n{};
+            for (const auto& scene:menuScenes)
+                if (bool(scene.essence)==items && (playable & scene.bit())) entries[n++]=&scene;
+            if (!n) return;
+            Text(c,title);
+            if (n>1) {
+                same();
+                if (option(T(c,"background.cycle","Shuffle playback")+
+                           (items ? "###essence-cycle" : "###story-cycle"),
+                           c.stream.shuffle && (c.stream.selected<2000)==items,enabled))
+                    choose(nullptr,false,entries.front()->slot,true);
+            }
+            const unsigned across=items ? columns : std::max(1u,columns-1);
+            const auto [start,stop]=Page(c,items ? c.essencePage : c.storyPage,n,
+                                         items ? "essence-stream" : "story-stream",across*2);
+            for (auto i=start;i<stop;++i) {
+                if ((i-start)%across) same();
+                const auto& scene=*entries[i];
+                if (option(SceneName(c,scene)+"###scene-"+std::to_string(scene.slot),
+                           c.stream.selected==scene.slot && !c.stream.shuffle,enabled)) {
+                    const Backdrop* still{};
+                    if (items) for (const auto& entry:group) if (entry.id==scene.essence) {
+                        still=&entry;
+                        break;
+                    }
+                    choose(still,false,scene.slot);
+                }
+            }
+        };
+        clips(true,T(c,"background.native","Essence animation"));
+        clips(false,T(c,"background.stories","Story loops"));
+    }
+    const auto* selected=art.Selected();
+    const auto* essence=selected && selected->group==Gallery::Essence ? selected : nullptr;
+    const bool playing=bool(art.film.load());
+    if (!c.movieMenu && essence && c.gallery==Gallery::Essence) {
+        const auto linked=c.essenceFilms.find(essence->Key());
+        if (option(T(c,"background.still","Still"),!playing && !c.stream.selected,enabled && (playing || c.stream.selected))) choose(essence,false,0,false,true);
+        same();
+        for (const auto& movie:menuScenes) if (movie.essence==essence->id && (playable&movie.bit())) {
+            if (option(T(c,"background.native","Essence animation")+"###native-"+std::to_string(movie.slot),
+                       c.stream.selected==movie.slot && !c.stream.shuffle,enabled))
+                choose(essence,false,movie.slot);
+            same();
+            break;
+        }
+        if (option(T(c,"background.motion","Local MP4"),playing,enabled && !playing))
+            QueueFilm(c,linked==c.essenceFilms.end()?std::string{}:linked->second,essence);
+        if (linked!=c.essenceFilms.end()) {
+            same();
+            if (option(T(c,"background.replace","Replace video"),false,enabled)) QueueFilm(c,{},essence);
+        }
+    } else if (!c.movieMenu && option(T(c,"background.clip","Video background (MP4)"),playing && !essence,enabled)) {
+        QueueFilm(c);
+    }
+    if (enabled && (c.movieMenu || c.stream.selected)) {
+        const auto quality=[&](const std::string& title,const auto& choices,
+                               std::atomic<unsigned>& setting,bool rate) {
+            Text(c,title);
+            unsigned n=0;
+            for (const unsigned value:choices) {
+                if (++n>1 && (width>=610 || (n-1)%3)) same();
+                const auto number=std::to_string(value);
+                auto label=value ? (rate ?
+                    c.Format("background.fps_value","{0} fps",std::array<std::string_view,1>{number}) :
+                    c.Format("background.height_value","{0}p",std::array<std::string_view,1>{number})) :
+                    T(c,"background.source","Native");
+                label+=(rate ? "###rate-" : "###height-")+number;
+                if (option(label,setting.load()==value,enabled) && setting.load()!=value) {
+                    setting=value;
+                    c.stream.Restart();
+                    ReleaseFilm(c);
+                    SavePaths(c);
+                }
+            }
+        };
+        quality(T(c,"background.resolution","Resolution"),movieHeights,c.stream.heightLimit,false);
+        quality(T(c,"background.rate","Frame rate"),movieRates,c.stream.fpsLimit,true);
+    }
+    if (enabled && (art.Selected() || playing || c.stream.selected)) {
+        auto& glass=c.glassControl;
+        const auto before=glass;
+        const std::array modes{T(c,"background.original","Original"),T(c,"background.frost","Frosted"),
+                               T(c,"background.acrylic","Acrylic")};
+        for (std::uint8_t i=0;i<modes.size();++i) {
+            if (i) same();
+            if (option(modes[i],i==glass.material)) glass.material=i;
+        }
+        same();
+        const bool reset=option(T(c,"background.defaults","Reset style"),false);
+        if (reset) glass={};
+        const auto slider=[&](const std::string& label,std::uint8_t& value,int limit=100) {
+            if (!c.ui->slider_float) return;
+            float v=value;
+            if (c.ui->set_next_item_width) c.ui->set_next_item_width(c.ui->user,std::clamp(width-210.f,110.f,355.f));
+            if (c.ui->slider_float(c.ui->user,StringView(label),&v,0,float(limit)))
+                value=std::uint8_t(std::clamp(int(v+.5f),0,limit));
+        };
+        slider(T(c,"background.transparency","Background transparency %"),glass.transparency);
+        slider(T(c,"background.cards","Card transparency %"),glass.cards,65);
+        if (glass.material!=GlassStyle::Original)
+            slider(T(c,"background.blur","Blur %"),glass.blur);
+        slider(T(c,"background.focus","Image position %"),glass.focus);
+        if (glass!=before) {
+            if (reset || glass.material!=before.material) {
+                art.glass.store(glass);
+                c.glassDue={};
+            } else c.glassDue=std::chrono::steady_clock::now()+std::chrono::milliseconds(130);
+            SavePaths(c);
+        }
+    }
+    if (c.filmJob.load()) {
+        same();
+        Text(c,T(c,"background.preparing","Preparing video"));
+    } else if (c.filmError) {
+        Text(c,T(c,"background.clip_error","Choose a playable local MP4 up to 90 seconds"));
+    } else if (art.film.load()) {
+        same();
+        Text(c,PathUtf8(Utf8Path(c.filmPath).filename()));
+    }
+    if (const auto* scene=FindScene(c.stream.selected)) {
+        const auto name=SceneName(c,*scene);
+        if (c.stream.error || !(playable & scene->bit()))
+            Text(c,T(c,"background.offline","Animation unavailable"));
+        else if (!c.stream.current && art.glass.load().transparency<100)
             Text(c,c.Format("background.loading","Loading {0}",std::array<std::string_view,1>{name}));
-        else if (!art.Visible())
+        else {
+            const auto caption=scene->essence ? T(c,"background.native","Essence animation") :
+                                               T(c,"background.stories","Story loops");
+            Text(c,c.Format("background.current","{0}  /  {1}",std::array<std::string_view,2>{caption,name}));
+        }
+    } else if (const auto* choice=art.Selected()) {
+        const auto name=BackgroundName(c,*choice);
+        const auto caption=playing ? T(c,"background.motion","Local MP4") : titles[static_cast<unsigned>(choice->group)];
+        if (!playing && art.ScenePending() && c.artCleanup.id)
+            Text(c,c.Format("background.loading","Loading {0}",std::array<std::string_view,1>{name}));
+        else if (!playing && !art.Visible())
             Text(c,c.Format("background.missing","{0} unavailable · showing default",std::array<std::string_view,1>{name}));
         else Text(c,c.Format("background.current","{0}  /  {1}",std::array<std::string_view,2>{caption,name}));
     }
@@ -5592,13 +6078,17 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         }
         CabbirdWindowStateV1 state{sizeof(state)};
         if (!c.window.id || !Succeeded(c.windows->state(c.windows->user, c.window, &state)) || !state.open) {
+            RefreshStream(c,false);
             c.reportWasOpen = false;
             return;
         }
         std::int32_t visible{};
-        if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) return;
+        if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) {
+            RefreshStream(c,false);
+            return;
+        }
         struct End { Context& c; ~End() { static_cast<void>(c.windows->end(c.windows->user, c.window)); } } end{c};
-        if (!visible) return;
+        if (!visible) { RefreshStream(c,false); return; }
         if (std::exchange(c.reportRequested, false) && c.core && c.core->log)
             c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView("DamageStats: report visible"));
         LanguageSwitch(c);
@@ -5786,10 +6276,20 @@ CabbirdStatusV1 BindConfig(Context& c, const CabbirdHostApiV1* host) {
     if (!config || !config->register_schema || !config->read || !config->write_atomic)
         return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
     const auto path_schema = Json{{"type", "string"}, {"maxLength", c.path.size() - 1}};
+    const auto percent=Json{{"type","integer"},{"minimum",0},{"maximum",100}};
     const auto schema = Json{{"type", "object"}, {"properties", {{"path", path_schema}, {"destination", path_schema},
                                                                   {"language", {{"type", "string"}, {"enum", {"auto","zh-CN","ja-JP"}}}},
                                                                   {"recorder", {{"type", "string"}, {"maxLength", 32}}},
-                                                                  {"history_folder", path_schema}, {"image_folder",path_schema},
+                                                                  {"history_folder", path_schema}, {"image_folder",path_schema}, {"film",path_schema},
+                                                                  {"scene_slot",{{"type","integer"},{"minimum",0},{"maximum",2006}}},
+                                                                  {"scene_shuffle",{{"type","boolean"}}},
+                                                                  {"movie_height",{{"type","integer"},{"enum",movieHeights}}},
+                                                                  {"movie_fps",{{"type","integer"},{"enum",movieRates}}},
+                                                                  {"essence_still",{{"type","boolean"}}},
+                                                                  {"glass_material",{{"type","integer"},{"minimum",0},{"maximum",2}}},
+                                                                  {"glass_transparency",percent},{"glass_blur",percent},{"glass_focus",percent},
+                                                                  {"glass_cards",{{"type","integer"},{"minimum",0},{"maximum",65}}},
+                                                                  {"essence_films", {{"type","object"},{"additionalProperties",path_schema}}},
                                                                   {"image_width", {{"type","integer"},{"enum",imageWidths}}},
                                                                   {"background", {{"type","string"},{"maxLength",32}}},
                                                                   {"ambient", {{"type","boolean"}}},
@@ -5825,6 +6325,27 @@ CabbirdStatusV1 BindConfig(Context& c, const CabbirdHostApiV1* host) {
                 loadPath(c.history_folder, "history_folder");
                 if (const auto dir=json.find("image_folder"); dir!=json.end() && dir->is_string())
                     c.imageFolder=dir->get<std::string>();
+                const auto readStyle=[&](const char* key,std::uint8_t& value,int max) {
+                    const auto item=json.find(key);
+                    if (item!=json.end() && item->is_number_integer() && *item>=0 && *item<=max)
+                        value=item->get<std::uint8_t>();
+                };
+                readStyle("glass_material",c.glassControl.material,2);
+                readStyle("glass_transparency",c.glassControl.transparency,100);
+                readStyle("glass_blur",c.glassControl.blur,100);
+                readStyle("glass_focus",c.glassControl.focus,100);
+                readStyle("glass_cards",c.glassControl.cards,65);
+                c.icons.art.glass.store(c.glassControl);
+                if (const auto clips=json.find("essence_films");clips!=json.end() && clips->is_object()) {
+                    for (const auto& entry:c.icons.art.Group(damage_stats::Gallery::Essence)) {
+                        const auto clip=clips->find(entry.Key());
+                        if (clip!=clips->end() && clip->is_string()) c.essenceFilms[entry.Key()]=clip->get<std::string>();
+                    }
+                }
+                if (const auto file=json.find("film");file!=json.end() && file->is_string()) {
+                    c.filmPath=file->get<std::string>();
+                    c.restoreFilm=!c.filmPath.empty();
+                }
                 if (const auto it=json.find("image_width");it!=json.end())
                     for (auto width:imageWidths) if (*it==width) c.imageWidth=width;
                 if (const auto key=json.find("background");key!=json.end() && key->is_string())
@@ -5834,6 +6355,22 @@ CabbirdStatusV1 BindConfig(Context& c, const CabbirdHostApiV1* host) {
                         break;
                     }
                 c.shufflePerFight=c.icons.art.Selected() && json.value("shuffle",false);
+                for (auto h:movieHeights) if (json.value("movie_height",0u)==h) c.stream.heightLimit=h;
+                for (auto f:movieRates) if (json.value("movie_fps",0u)==f) c.stream.fpsLimit=f;
+                c.essenceStill=json.value("essence_still",false);
+                if (!c.restoreFilm) {
+                    const auto slot=json.value("scene_slot",0u);
+                    if (damage_stats::FindScene(slot)) {
+                        c.stream.Select(slot,json.value("scene_shuffle",false));
+                        c.shufflePerFight=false;
+                        c.movieMenu=true;
+                        if (!c.stream.shuffle && c.glassControl.transparency<100) c.coverSlot=slot;
+                    } else if (const auto* choice=c.icons.art.Selected(); choice &&
+                               choice->group==damage_stats::Gallery::Essence && !c.essenceStill &&
+                               !c.shufflePerFight && c.glassControl.transparency<100) {
+                        if (auto* entry=damage_stats::EssenceScene(choice->id)) c.coverSlot=entry->slot;
+                    }
+                }
                 if (json.contains("ambient") && json["ambient"].is_boolean())
                     c.icons.art.ambient=json["ambient"].get<bool>();
                 if (const auto mode=json.find("language"); mode!=json.end() && (*mode=="zh-CN" || *mode=="ja-JP"))
@@ -6020,6 +6557,8 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
         c.stopping = true;
+        c.stream.Suspend();
+        c.icons.art.streamed=false;
         c.live.Close("stop");
         QueueFights(c);
         WriteFights(&c, {});
@@ -6036,6 +6575,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         ReleaseBoard(c,c.liveBoard);
         ReleaseBoard(c,c.nextLive);
         if (c.meterIcon.id) c.textures->release(c.textures->user,std::exchange(c.meterIcon,{}));
+        ReleaseFilm(c);
         c.icons.Release(c.textures);
         ResetSelection(c);
         if (c.window.id) {
@@ -6054,7 +6594,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.29"),
+          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.55"),
           Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

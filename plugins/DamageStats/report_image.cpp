@@ -446,69 +446,133 @@ constexpr ARGB kSun=0xffffda8a, kCloud=0xffe8f5f9;
 constexpr ARGB kSpectrum[]{0xff68cbe8,0xff68dfb9,0xfffe96a5,kSun,0xffc5b5ff};
 constexpr ARGB kTrack=0x22414148, kRule=0x36404a53;
 
-// Fit the selected illustration above the plots instead of enlarging it
-// to the page width. The team occupies the middle third of the header.
-void GalleryBanner(Graphics& g,const ReportArt::Canvas& frame,const ReportIcons& icons,
-                   int width,int field,bool board) {
-    const auto& image=frame.image;
-    const bool narrow=board && width<900;
-    const int line=board ? (narrow ? 195 : 217) : 104;
-    const int region=board ? (narrow ? 312 : 436) : 270;
-    const bool vista=frame.source->group==Gallery::Travel;
-    const int h=vista ? line+52 : std::min(line-(image.cutout ? 12 : 0),int(region/image.aspect+.5f));
-    const int w=int(h*image.aspect+.5f);
-    const int x=width-w-(image.cutout ? (region-w)/2 : 0);
-    const int y=image.cutout ? (line-h)/2 : 0;
-    const int horizon=image.cutout ? line+52 : h;
-
-    // Carry a hint of sky behind the party even for a square, opaque print.
-    constexpr ARGB ivory=0xfffafaf5, blue=0xffdcebf0;
-    if (image.cutout && icons.Sky().empty()) {
-        SolidBrush base(ivory);
-        g.FillRectangle(&base,0,0,width,horizon);
+// Use the complete section as a sheet of frosted glass. The image never
+// participates in header layout. Tall lists repeat an upright, edge-faded
+// view rather than stretching a face over hundreds of rows.
+void GalleryGlass(Graphics& g,const ReportArt::Canvas& canvas,int width,int height,GlassStyle style) {
+    const auto& image=canvas.image;
+    if (style.transparency==100) {
+        SolidBrush hidden(0xfff7fafa);
+        g.FillRectangle(&hidden,0,0,width,height);
+        return;
     }
-    ImageAttributes wrap;
-    wrap.SetWrapMode(WrapModeTileFlipXY);
+    LinearGradientBrush paper(Rect(0,-1,width,height+2),Color(0xfff6f6ee),Color(0xffcedfe6),65.f);
+    g.FillRectangle(&paper,0,0,width,height);
     Bitmap source(image.width,image.height,image.width*4,PixelFormat32bppARGB,
                   reinterpret_cast<BYTE*>(const_cast<std::uint32_t*>(image.pixels.data())));
-    if (image.cutout && !icons.Sky().empty()) {
-        Bitmap sky(ReportIcons::skyWidth,ReportIcons::skyHeight,ReportIcons::skyWidth*4,PixelFormat32bppPARGB,
-                   reinterpret_cast<BYTE*>(const_cast<std::uint32_t*>(icons.Sky().data())));
-        const int sw=horizon*ReportIcons::skyWidth/ReportIcons::skyHeight;
-        g.DrawImage(&sky,Rect(width-sw,0,sw,horizon),0,0,ReportIcons::skyWidth,ReportIcons::skyHeight,UnitPixel,&wrap);
-    } else if (!image.cutout) {
-        g.DrawImage(&source,Rect(x,0,w,h),0,0,image.width,image.height,UnitPixel,&wrap);
+    // Original and zero-blur never go through an intermediate thumbnail.
+    // The logical aspect may differ from the dimensions of a packed sprite.
+    int sw=image.width,sh=image.height;
+    std::unique_ptr<Bitmap> soft;
+    Bitmap* picture=&source;
+    ImageAttributes wrap;
+    wrap.SetWrapMode(WrapModeTileFlipXY);
+    const int bands=BackdropFit::Bands(width,height);
+    const auto box0=BackdropFit::Inside(width,height/bands,image.aspect,style.focus);
+    const bool feather=!image.cutout && (box0.w<width || box0.h<height/bands);
+    if (style.Blur() || canvas.subject.width || feather) {
+        const float factor=style.Scale();
+        sw=std::max(1,int(sw*factor));
+        sh=std::max(1,int(sh*factor));
+        soft=std::make_unique<Bitmap>(sw,sh,PixelFormat32bppPARGB);
+        Graphics filter(soft.get());
+        filter.SetInterpolationMode(InterpolationModeHighQualityBilinear);
+        filter.DrawImage(&source,Rect(0,0,sw,sh),0,0,image.width,image.height,UnitPixel,&wrap);
+        const auto& face=canvas.subject;
+        if (face.width) {
+            Bitmap layer(face.width,face.height,face.width*4,PixelFormat32bppARGB,
+                         reinterpret_cast<BYTE*>(const_cast<std::uint32_t*>(face.pixels.data())));
+            const auto fit=BackdropFit::Inside(sw,sh,face.aspect,50);
+            filter.DrawImage(&layer,Rect(fit.x,fit.y,fit.w,fit.h),0,0,face.width,face.height,UnitPixel,&wrap);
+        }
+        picture=soft.get();
     }
-    const bool scene=vista || image.cutout;
-    const int start=scene ? width-region*3/2 : x;
-    const int blend=scene ? region*3/4 : w/4;
-    const int edge=std::min(start-1,width*2/5);
-    SolidBrush white(ivory);
-    g.FillRectangle(&white,0,0,edge,horizon);
-    const ARGB tint=scene ? ivory : blue;
-    LinearGradientBrush paper(Rect(edge-1,0,start-edge+2,horizon),Color(ivory),Color(tint),0.f);
-    g.FillRectangle(&paper,edge,0,start-edge,horizon);
-    LinearGradientBrush veil(Rect(start-1,0,blend+2,horizon),Color(tint),Color(tint&0xffffff),0.f);
-    g.FillRectangle(&veil,start,0,blend,horizon);
-    const int fog=horizon*4/5;
-    LinearGradientBrush mist(Rect(0,fog-1,width,horizon-fog+2),Color(kPaper&0xffffff),Color(kPaper),90.f);
-    g.FillRectangle(&mist,0,fog,width,horizon-fog);
-    SolidBrush base(kPaper);
-    g.FillRectangle(&base,0,horizon,width,field-horizon);
-    // Preserve the original alpha and colors on transparent summon art.
-    if (image.cutout)
-        g.DrawImage(&source,Rect(x,y,w,h),0,0,image.width,image.height,UnitPixel,&wrap);
+    Bitmap fog(16,12,PixelFormat32bppPARGB);
+    {
+        Graphics blur(&fog);
+        blur.SetInterpolationMode(InterpolationModeHighQualityBilinear);
+        // Use the scenery only so that there is no ghost of the subject.
+        blur.DrawImage(&source,Rect(0,0,16,12),0,0,image.width,image.height,UnitPixel,&wrap);
+    }
+    if (feather) {
+        // Fade the actual border into the extension instead of painting a
+        // second pale strip on both sides of a sharply cut rectangle.
+        BitmapData data{};
+        Rect rect(0,0,sw,sh);
+        if (picture->LockBits(&rect,ImageLockModeRead|ImageLockModeWrite,PixelFormat32bppARGB,&data)==Ok) {
+            const bool side=box0.w<width;
+            const int extent=side ? sw : sh;
+            const int radius=std::max(1,extent/11);
+            const bool before=side ? box0.x>0 : box0.y>0;
+            const bool after=side ? box0.x+box0.w<width : box0.y+box0.h<height/bands;
+            auto* base=static_cast<BYTE*>(data.Scan0);
+            for (int depth=0;depth<radius;++depth) {
+                const float t=float(depth)/radius;
+                const unsigned a=unsigned(255*t*t*(3-2*t));
+                for (int i=0;i<(side ? sh : sw);++i) {
+                    auto* p=base+3+i*(side ? data.Stride : 4);
+                    const int step=side ? 4 : data.Stride;
+                    if (before) p[depth*step]=BYTE(p[depth*step]*a/255);
+                    if (after) p[(extent-1-depth)*step]=BYTE(p[(extent-1-depth)*step]*a/255);
+                }
+            }
+            picture->UnlockBits(&data);
+        }
+    }
+    Rect visible;
+    g.GetVisibleClipBounds(&visible);
+    for (int i=0;i<bands;++i) {
+        const int y=int(std::int64_t(height)*i/bands);
+        const int end=int(std::int64_t(height)*(i+1)/bands);
+        if (end<=visible.Y || y>=visible.GetBottom()) continue;
+        const int pitch=end-y;
+        const auto box=BackdropFit::Inside(width,pitch,image.aspect,style.focus);
+        const auto state=g.Save();
+        g.SetClip(Rect(0,y,width,pitch),CombineModeIntersect);
+        g.SetInterpolationMode(InterpolationModeBilinear);
+        // A soft extension fills both portrait and landscape margins.
+        g.DrawImage(&fog,Rect(0,y,width,pitch),0,0,16,12,UnitPixel,&wrap);
+        SolidBrush frost(0x44e8f1f5);
+        g.FillRectangle(&frost,0,y,width,pitch);
+        g.SetInterpolationMode(style.Blur() ? InterpolationModeBilinear : InterpolationModeHighQualityBicubic);
+        g.DrawImage(picture,Rect(box.x,y+box.y,box.w,box.h),0,0,sw,sh,UnitPixel,&wrap);
+        const bool acrylic=style.material==GlassStyle::Acrylic;
+        const ARGB light=style.Tint(acrylic?0xfff4df:0xf7fafa);
+        const ARGB cool=style.Tint(acrylic?0xc1e4ff:0xf7fafa);
+        LinearGradientBrush wash(Rect(0,y-1,width,pitch+2),Color(light),Color(cool),90.f);
+        constexpr ARGB join=0xffe6eff4;
+        Color colors[]{Color(i ? join : light),Color(light),Color(cool),
+                       Color(i+1<bands ? join : cool)};
+        REAL stops[]{0,.07f,.93f,1};
+        wash.SetInterpolationColors(colors,stops,4);
+        g.FillRectangle(&wash,0,y,width,pitch);
+        g.Restore(state);
+    }
 }
 
 // Pin one published frame while GDI+ reads it. The original sky stays
 // visible until a selected panorama is ready, and on missing resources.
-bool Landscape(Graphics& g,const ReportIcons* icons,const std::string& scene,int width,int height,bool board) {
+bool Landscape(Graphics& g,const ReportIcons* icons,const std::string& scene,int width,int height,bool board,
+               const GlassStyle* playerStyle) {
     const auto state=g.Save();
     g.SetClip(Rect(0,0,width,height),CombineModeIntersect);
     const int field=std::min(height,width);
+    if (playerStyle) {
+        // Leave a translucent foreground for the player underneath. Render
+        // from the requested snapshot, not whichever clip is now playing.
+        const auto style=*playerStyle;
+        if (style.material==GlassStyle::Acrylic && style.transparency<100) {
+            LinearGradientBrush tint(Rect(0,-1,width,height+2),Color(style.Tint(0xfff4df)),
+                                     Color(style.Tint(0xc1e4ff)),90.f);
+            g.SetCompositingMode(CompositingModeSourceCopy);
+            g.FillRectangle(&tint,0,0,width,height);
+        } else g.Clear(Color(style.Tint(0xf7fafa)));
+        g.Restore(state);
+        return true;
+    }
     const auto frame=icons ? icons->art.Background() : nullptr;
     if (frame && frame->image.width) {
-        GalleryBanner(g,*frame,*icons,width,field,board);
+        GalleryGlass(g,*frame,width,height,icons->art.glass.load());
         g.Restore(state);
         return true;
     }
@@ -576,11 +640,25 @@ void RoundRectPath(GraphicsPath& path, int x, int y, int w, int h, int r) {
     path.AddArc(x,y+h-d,d,d,90,90);
     path.CloseFigure();
 }
-void Panel(Graphics& g, int x, int y, int w, int h, int radius, ARGB surface=0xffffffff) {
+// Protect the labels on a dark illustration without bleaching the whole scene.
+void CaptionLight(Graphics& g,int width,int height) {
+    LinearGradientBrush veil(Rect(-1,0,width+2,height),Color(0xcaf8fbff),Color(0x00f8fbff),0.f);
+    Color colors[]{Color(0xcaf8fbff),Color(0xb5f8fbff),Color(0x00f8fbff)};
+    REAL stops[]{0,.53f,1};
+    veil.SetInterpolationColors(colors,stops,3);
+    g.FillRectangle(&veil,0,0,width,height);
+}
+
+void Panel(Graphics& g,int x,int y,int w,int h,int radius,ARGB surface=0xffffffff,int cardFade=-1) {
     GraphicsPath path;
     RoundRectPath(path,x,y,w,h,std::min({radius,w/2,h/2}));
     if (surface==0xffffffff) {
-        LinearGradientBrush glass(Rect(x,y,w+1,h),Color(0xe6ffffff),Color(0xb6fffefb),0.f);
+        // Only the card fill fades. Glyphs, numbers and portraits remain opaque.
+        const int alpha=255-std::max(0,cardFade)*255/100;
+        const int edgeLight=std::min(12,255-alpha);
+        LinearGradientBrush glass(Rect(x,y,w+1,h),
+            cardFade<0 ? Color(0xe6ffffff) : Color(BYTE(alpha+edgeLight),255,255,255),
+            cardFade<0 ? Color(0xb6fffefb) : Color(BYTE(alpha-edgeLight),255,255,255),0.f);
         g.FillPath(&glass,&path);
         Pen edge(Color(0xdeffffff),1.f);
         g.DrawPath(&edge,&path);
@@ -620,12 +698,16 @@ void Disc(Graphics& g,int cx,int cy,int r,ARGB color) {
 
 // Keep one time coordinate system for drawing and hit testing. Only
 // the trend needs dark glass; the legend shares the character sheet paper.
-void PlotSurfaces(Graphics& g,const ReportLayout& layout) {
+void PlotSurfaces(Graphics& g,const ReportLayout& layout,int cardFade) {
     const int y=layout.trendY+218;
     const int x=layout.compact ? 40 : 758, top=layout.ringY+218;
     GraphicsPath tray;
     RoundRectPath(tray,40,y,706,260,18);
-    LinearGradientBrush glass(Rect(40,y-1,706,262),Color(0xee262c39),Color(0xe330535d),24.f);
+    // The trend uses white lettering, so keep more contrast than on light cards.
+    const int shade=255-std::max(0,cardFade)*5/4;
+    LinearGradientBrush glass(Rect(40,y-1,706,262),
+        cardFade<0 ? Color(0xee262c39) : Color(BYTE(shade),27,36,53),
+        cardFade<0 ? Color(0xe330535d) : Color(BYTE(shade-std::min(15,255-shade)),31,57,73),24.f);
     g.FillPath(&glass,&tray);
     Pen trim(Color(0x99ffffff),1.3f);
     g.DrawPath(&trim,&tray);
@@ -636,7 +718,7 @@ void PlotSurfaces(Graphics& g,const ReportLayout& layout) {
     thread.SetDashStyle(DashStyleDot);
     g.DrawEllipse(&thread,494,y-157,502,502);
     g.Restore(state);
-    Panel(g,x,top,layout.Width()-40-x,260,18);
+    Panel(g,x,top,layout.Width()-40-x,260,18,0xffffffff,cardFade);
     const int cx=868+layout.ringX,cy=371+layout.ringY;
     Disc(g,cx,cy,89,0x33283346);
     Disc(g,cx,cy,87,kNight);
@@ -842,7 +924,7 @@ void Medallion(Graphics& g,const ReportIcons& icons,unsigned slot,int x,int y,in
 
 void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const ReportLabels& labels,
                const ReportIcons& icons, bool exporting = false, const Fight* live=nullptr,
-               ReportComposition* output=nullptr, bool compact=false) {
+               ReportComposition* output=nullptr, bool compact=false,const GlassStyle* playerStyle=nullptr) {
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
@@ -914,7 +996,9 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
         }
         text(x+34,y-3,269,35,20,title,night?0xffffffff:kInk,true);
     };
-    const bool gallery=Landscape(g,&icons,e.map_id,layout.Width(),layout.Height(),true);
+    const bool gallery=Landscape(g,&icons,e.map_id,layout.Width(),layout.Height(),true,playerStyle);
+    const int cardFade=playerStyle ? playerStyle->cards : gallery ? icons.art.glass.load().cards : -1;
+    if (gallery) CaptionLight(g,compact?548:705,compact?192:215);
     Chapter(g,40,23,209,41);
     text(82,22,156,41,21,labels.title,0xffffffff,true,StringAlignmentCenter);
     auto location=ReportArt::Region(e.map_id);
@@ -923,7 +1007,7 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
     if (crest) Medallion(g,icons,location,264,27,34);
     if (!meta.map.empty()) {
         const int x=crest?303:267;
-        text(x,17,(compact?474:gallery?528:682)-x,50,19,meta.map,kInk,true,StringAlignmentNear,false,true);
+        text(x,17,(compact?474:682)-x,50,19,meta.map,kInk,true,StringAlignmentNear,false,true);
     }
     if (!meta.date.empty())
         text(42,compact?157:166,302,25,16,meta.date,kMuted,false,StringAlignmentNear,true);
@@ -973,7 +1057,7 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
         const int count=static_cast<int>(lineup.size());
         for (int i=0;i<count;++i) {
             const auto& group=lineup[i];
-            auto bounds=LineupPlacement::At(i,count,compact,gallery);
+            auto bounds=LineupPlacement::At(i,count,compact);
             const auto [x,y,size]=bounds;
             glow(x+size/2,y+size/2,size*2/3,0xcfffffff);
             PaintCard(g,&icons,group.card,icons.Portrait(group.pet,group.lead),group.pet,x,y,size,true,group.form,!output);
@@ -991,12 +1075,12 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
     const std::array<std::string,4> captions{labels.damage,labels.dps,labels.hits,labels.time};
     const std::array<std::string,4> values{Group(e.damage),amount(e.damage),Group(e.hits),Decimal(e.duration)};
     text(42,compact?70:75,284,27,17,captions[0],kMuted,true);
-    const int totalWidth=gallery ? (compact?218:245) : (compact?392:348);
+    const int totalWidth=compact?392:348;
     const int digitSize=std::min(compact?57:65,totalWidth*10/(6*int(values[0].size())));
     text(34,compact?85:93,totalWidth,76,digitSize,values[0],kInk,true,StringAlignmentNear,true);
     for(int i=1;i<4;++i) {
-        const int x=compact ? 40+(i-1)*238 : gallery ? 297 : 397, y=compact ? 195 : 74+41*(i-1);
-        const int w=compact?230:gallery?237:319;
+        const int x=compact ? 40+(i-1)*238 : 397, y=compact ? 195 : 74+41*(i-1);
+        const int w=compact?230:319;
         if (i==1) Capsule(g,x,y,w,compact?60:36);
         else Panel(g,x,y,w,compact?60:36,compact?13:7,0xd6fffefb);
         if (compact) {
@@ -1008,8 +1092,8 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
             if (native && i==1) GameSprite(g,&icons,slot,x+13,y+6,24);
             else if (native) Medallion(g,icons,slot,x+13,y+6,24);
             else Star(g,x+23,y+18,6,i==1?kSun:kMuted);
-            const int col=gallery ? (values[i].size()>8 ? 111 : 131) : 163, digits=w-col-15;
-            text(x+43,y,gallery?col-43:129,35,16,captions[i],i==1?kCloud:kMuted,true);
+            const int col=163, digits=w-col-15;
+            text(x+43,y,129,35,16,captions[i],i==1?kCloud:kMuted,true);
             const int size=std::min(23,(digits+1)*10/(6*int(values[i].size())));
             text(x+col,y-1,digits,36,size,values[i],i==1?kLemon:kInk,true,StringAlignmentFar,true);
         }
@@ -1054,7 +1138,7 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
         }
     }
     if(layout.charts) {
-        PlotSurfaces(g,layout);
+        PlotSurfaces(g,layout,cardFade);
         if (compact) g.TranslateTransform(0,float(layout.trendY));
         section(62,237,0,labels.trend);
         if(peak) {
@@ -1191,6 +1275,7 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
     };
     const auto heading=[&](int x,int w,int type,const std::string& title,const std::string& count) {
 
+        if (gallery) Panel(g,x,top+1,w,46,12,0x9cf8fbff);
         section(x+12,top+8,type,title);
         const int badge=std::max(32,18+10*static_cast<int>(count.size()));
         Panel(g,x+w-22-badge,top+14,badge,26,13,0x17424247);
@@ -1207,7 +1292,7 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
     for(int i=0;i<layout.players;++i) {
         const int row=(layout.teamSize-68)/layout.players;
         const int y=top+59+i*row;
-        Panel(g,40,y-4,split,row-4,11);
+        Panel(g,40,y-4,split,row-4,11,0xffffffff,cardFade);
         const auto& player=e.players[i];
         const auto name=player.name==player.id || player.name.empty()?labels.player:player.name;
         const double share=e.damage?double(player.damage)/double(e.damage):0;
@@ -1330,7 +1415,7 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
         for(int i=0;i<layout.skills;++i) {
             const auto& d=e.details[i];
             const int y=top+59+i*row+(row-64)/2;
-            Panel(g,x,y-(row-64)/2,1240-x,row-4,10);
+            Panel(g,x,y-(row-64)/2,1240-x,row-4,10,0xffffffff,cardFade);
             const auto name=d.skill.empty()?labels.other:d.skill;
             const ARGB color=kPalette[composition.detailSlices[i]];
             auto [entry,fresh]=cache.try_emplace(d.skill_id+"@"+d.player+"@"+d.source_id);
@@ -1359,7 +1444,7 @@ void Dashboard(Graphics& g, const Encounter& e, const HistoryLabel& meta, const 
     if (layout.buffRows) {
         const int y=layout.BuffTop(), w=layout.Width()-80;
         const int x0=layout.BuffLeft(), x1=layout.BuffRight();
-        Panel(g,40,y,w,layout.Height()-y-18,24);
+        Panel(g,40,y,w,layout.Height()-y-18,24,0xffffffff,cardFade);
         section(62,y+13,4,labels.buffs);
         text(x0-175,y+14,108,30,15,shown(layout.buffRows,e.buff_ranges.size()),kMuted,false,StringAlignmentFar,true);
         for (int j=0;j<=4;++j) {
@@ -1601,7 +1686,7 @@ void UnitArtwork(Graphics& g,const ReportIcons* icons,const SheetRow& row,const 
     if (!animated) KiboStars(g,cx,cy,std::min(w,h)/2-10,row.form);
 }
 
-void DrawBuildRow(Graphics& g, const Sheet& sheet, std::size_t i, const auto& text,const ReportIcons* icons,bool animated) {
+void DrawBuildRow(Graphics& g, const Sheet& sheet, std::size_t i, const auto& text,const ReportIcons* icons,bool animated,int cardFade) {
     const auto& row = sheet.rows[i];
     const int y = sheet.RowTop(i), width = sheet.Width(), height = sheet.RowHeight(i) - 8;
     const SheetInk accent = row.companion ? SheetInk{kTeal,0xff59ac9c} : SheetInk{kAccent,0xff729fbe};
@@ -1632,7 +1717,7 @@ void DrawBuildRow(Graphics& g, const Sheet& sheet, std::size_t i, const auto& te
             PaintCard(g,icons,row.illustration,row.portrait,false,right+76,y+1,166);
             PaintCard(g,icons,pet.illustration,pet.portrait,true,right+10,y+54,119,false,pet.form,!animated);
         }
-        Panel(g,start,y+2,right-start,height,12);
+        Panel(g,start,y+2,right-start,height,12,0xffffffff,cardFade);
         const int artWidth=sheet.RosterArtWidth(i);
         if (!duo) {
             const int size=78;
@@ -1665,7 +1750,7 @@ void DrawBuildRow(Graphics& g, const Sheet& sheet, std::size_t i, const auto& te
         }
         if (row.readouts.empty()) return;
     } else {
-        Panel(g,16,y+2,width-32,height,23);
+        Panel(g,16,y+2,width-32,height,23,0xffffffff,cardFade);
         const auto state = g.Save();
         GraphicsPath card;
         RoundRectPath(card,16,y+2,width-32,height,23);
@@ -1889,7 +1974,7 @@ void DrawDuelRow(Graphics& g,const Sheet& sheet,std::size_t i,const auto& text,c
     text(dx+73,y+50,w-dx-104,29,17,row.note,DeltaInk(row.note),true,StringAlignmentFar,true);
 }
 
-void DrawSheet(Graphics& g, const Sheet& sheet,const ReportIcons* icons,bool animated) {
+void DrawSheet(Graphics& g,const Sheet& sheet,const ReportIcons* icons,bool animated,const GlassStyle* playerStyle) {
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
@@ -1921,7 +2006,9 @@ void DrawSheet(Graphics& g, const Sheet& sheet,const ReportIcons* icons,bool ani
         SolidBrush brush(color);
         g.DrawString(str.c_str(),-1,&font,RectF(float(x),float(y),float(w),float(h)),&format,&brush);
     };
-    Landscape(g,icons,sheet.scene,width,sheet.Height(),false);
+    const bool gallery=Landscape(g,icons,sheet.scene,width,sheet.Height(),false,playerStyle);
+    const int cardFade=playerStyle ? playerStyle->cards : gallery ? icons->art.glass.load().cards : -1;
+    if (gallery) CaptionLight(g,std::min(width,compact?730:972),sheet.Top());
     const int titleWidth=compact?246:306;
     Chapter(g,17,21,titleWidth,52);
     SheetEmblem(g,sheet,icons);
@@ -1949,7 +2036,7 @@ void DrawSheet(Graphics& g, const Sheet& sheet,const ReportIcons* icons,bool ani
             continue;
         }
         if (sheet.UnitSheet()) {
-            DrawBuildRow(g,sheet,i,text,icons,animated);
+            DrawBuildRow(g,sheet,i,text,icons,animated,cardFade);
             continue;
         }
         const auto& row=sheet.rows[i];
@@ -1969,8 +2056,8 @@ void DrawSheet(Graphics& g, const Sheet& sheet,const ReportIcons* icons,bool ani
             g.FillEllipse(&seed,node-6,middle-6,12,12);
             Star(g,node,middle,5,0xfffff9dc);
             text(4,middle-16,node-17,32,compact?14:16,row.secondary,kMuted,true,StringAlignmentFar,true);
-            Panel(g,node+16,y+3,width-node-32,sheet.RowHeight()-6,13);
-        } else Panel(g,16,y+2,width-32,sheet.RowHeight()-8,16);
+            Panel(g,node+16,y+3,width-node-32,sheet.RowHeight()-6,13,0xffffffff,cardFade);
+        } else Panel(g,16,y+2,width-32,sheet.RowHeight()-8,16,0xffffffff,cardFade);
         const bool target=sheet.section==5 && (!row.portrait.empty() || (icons && icons->Head(row.illustration)));
         const auto* effect=icons && !target && !row.buff.empty() ? icons->art.Buff(row.buff) : nullptr;
         auto art=icons && !effect && !row.skill.empty() ? SkillBitmap(*icons,row.skill,badge-4) : nullptr;
@@ -2059,7 +2146,7 @@ std::vector<std::uint8_t> EncodePng(Bitmap& bitmap) {
 }
 } // namespace
 
-std::vector<std::uint8_t> SheetPng(const Sheet& sheet,const ReportIcons* icons,bool animated) {
+std::vector<std::uint8_t> SheetPng(const Sheet& sheet,const ReportIcons* icons,bool animated,const GlassStyle* playerStyle) {
     using namespace Gdiplus;
     if (sheet.rows.empty()) return {};
     GdiplusStartupInput startup;
@@ -2067,11 +2154,11 @@ std::vector<std::uint8_t> SheetPng(const Sheet& sheet,const ReportIcons* icons,b
     if (GdiplusStartup(&token,&startup,nullptr)!=Ok) return {};
     struct Shutdown { ULONG_PTR token; ~Shutdown(){GdiplusShutdown(token);} } shutdown{token};
     Bitmap bitmap(sheet.Width(),sheet.Height(),PixelFormat32bppARGB);
-    {Graphics g(&bitmap); g.Clear(Color(kPaper)); DrawSheet(g,sheet,icons,animated);}
+    {Graphics g(&bitmap); g.Clear(Color(kPaper)); DrawSheet(g,sheet,icons,animated,playerStyle);}
     return EncodePng(bitmap);
 }
 
-std::vector<std::uint8_t> OverviewPng(const Encounter& e, const HistoryLabel& meta, const ReportLabels& labels, const ReportIcons& icons, const Fight* live, ReportComposition* composition, bool compact, float density) {
+std::vector<std::uint8_t> OverviewPng(const Encounter& e, const HistoryLabel& meta, const ReportLabels& labels, const ReportIcons& icons, const Fight* live, ReportComposition* composition, bool compact, float density,const GlassStyle* playerStyle) {
     using namespace Gdiplus;
     GdiplusStartupInput startup;
     ULONG_PTR token{};
@@ -2079,7 +2166,7 @@ std::vector<std::uint8_t> OverviewPng(const Encounter& e, const HistoryLabel& me
     struct Shutdown { ULONG_PTR token; ~Shutdown(){GdiplusShutdown(token);} } shutdown{token};
     const ReportLayout layout(e,false,compact);
     Bitmap bitmap(int(layout.Width()*density),int(std::ceil(layout.Height()*density)),PixelFormat32bppARGB);
-    {Graphics g(&bitmap); g.ScaleTransform(density,density); Dashboard(g,e,meta,labels,icons,false,live,composition,compact);}
+    {Graphics g(&bitmap); g.ScaleTransform(density,density); Dashboard(g,e,meta,labels,icons,false,live,composition,compact,playerStyle);}
     return EncodePng(bitmap);
 }
 
@@ -2126,7 +2213,34 @@ class ReportPng {
     const float scale_;
     unsigned sequence_{};
     std::uint64_t logicalHeight_{};
-    static constexpr unsigned fps=30,frames=fps*42/10; // 4.2 s loop
+    unsigned fps=30,frames=fps*42/10; // 4.2 s chart loop unless a movie supplies the clock
+    std::shared_ptr<const ReportFilm> film_;
+    GlassStyle style_;
+    std::vector<std::uint32_t> foreground_,bgra_;
+
+    // Composite the sampled film underneath, never across labels. Use the full
+    // page coordinates even when the encoder is working on a partial strip.
+    ReportFilm::Size filmSize_{};
+    void FilmStrip(std::vector<std::uint32_t>& pixels,const std::uint32_t* front,int top,int rows,
+                   int height,unsigned frame) {
+        if (!top) {
+            filmSize_=film_->Sample(frame,width,height,style_,bgra_);
+            std::transform(bgra_.begin(),bgra_.end(),bgra_.begin(),[](unsigned p){
+                return (p&0xff00ff00u)|((p&255u)<<16)|((p>>16)&255u);
+            });
+        }
+        Bitmap source(filmSize_.w,filmSize_.h,filmSize_.w*4,PixelFormat32bppARGB,
+                      reinterpret_cast<BYTE*>(bgra_.data()));
+        Bitmap foreground(width,rows,width*4,PixelFormat32bppARGB,
+                          reinterpret_cast<BYTE*>(const_cast<std::uint32_t*>(front)));
+        Bitmap target(width,rows,width*4,PixelFormat32bppARGB,reinterpret_cast<BYTE*>(pixels.data()));
+        Graphics g(&target);
+        ImageAttributes wrap;
+        wrap.SetWrapMode(WrapModeTileFlipXY);
+        g.SetInterpolationMode(InterpolationModeBilinear);
+        g.DrawImage(&source,Rect(0,-top,width,height),0,0,filmSize_.w,filmSize_.h,UnitPixel,&wrap);
+        g.DrawImage(&foreground,Rect(0,0,width,rows),0,0,width,rows,UnitPixel);
+    }
     bool delta_{},animated_{};
     std::filesystem::path tmp_;
     std::ofstream file_;
@@ -2166,8 +2280,13 @@ class ReportPng {
         },this,TDEFL_WRITE_ZLIB_HEADER|(delta_ ? TDEFL_GREEDY_PARSING_FLAG|1 : 32))==TDEFL_STATUS_OKAY;
     }
 public:
-    ReportPng(const std::filesystem::path& output,unsigned pixels,bool animated)
-        : width(pixels),scale_(pixels/1280.f),animated_(animated),tmp_(output) {
+    ReportPng(const std::filesystem::path& output,unsigned pixels,bool animated,
+              std::shared_ptr<const ReportFilm> film,GlassStyle style)
+        : width(pixels),scale_(pixels/1280.f),film_(std::move(film)),style_(style),animated_(animated),tmp_(output) {
+        if (film_ && animated_) {
+            fps=ReportFilm::fps;
+            frames=static_cast<unsigned>(film_->rgba.size());
+        }
         tmp_+=L"."+std::to_wstring(std::random_device{}())+L".tmp";
         file_.open(tmp_,std::ios::binary|std::ios::trunc);
         file_.write("\x89PNG\r\n\x1a\n",8);
@@ -2187,6 +2306,11 @@ public:
         logicalHeight_+=h;
         h=int(std::llround(double(logicalHeight_)*scale_)-height_);
         std::vector<std::uint32_t> pixels;
+        if (film_ && animated_) {
+            // Motion is scoped to one report block, never a concatenated page.
+            if (height_) return false;
+            foreground_.resize(std::size_t(width)*h);
+        }
         constexpr int stripe=1536;
         for (int top=0;top<h;top+=stripe) {
             const int rows=std::min(stripe,h-top);
@@ -2204,6 +2328,17 @@ public:
                 g.SetPixelOffsetMode(PixelOffsetModeHalf);
                 draw(g);
                 if (g.GetLastStatus()!=Ok) return false;
+            }
+            if (film_) {
+                // Still exports use a representative frame, not the intro fade.
+                if (animated_) {
+                    auto* saved=foreground_.data()+std::size_t(top)*width;
+                    std::copy(pixels.begin(),pixels.end(),saved);
+                    FilmStrip(pixels,saved,top,rows,h,0);
+                } else {
+                    auto front=pixels;
+                    FilmStrip(pixels,front.data(),top,rows,h,unsigned(film_->rgba.size()/2));
+                }
             }
             if (!FrameRows(Rect(0,0,width,rows),pixels)) return false;
         }
@@ -2224,13 +2359,13 @@ public:
             _byteswap_ulong(box.Height),_byteswap_ulong(box.X),_byteswap_ulong(box.Y)};
         std::uint8_t control[26]{};
         std::memcpy(control,fields,sizeof(fields));
-        control[21]=1; control[23]=fps;
-        if (sequence_>1) { control[24]=2; control[25]=1; } // PREVIOUS / OVER
+        control[21]=1; control[23]=static_cast<std::uint8_t>(fps);
+        if (!film_ && sequence_>1) { control[24]=2; control[25]=1; } // PREVIOUS / OVER
         return Chunk("fcTL",control,sizeof(control));
     }
     bool FrameRows(const Rect& box,const std::vector<std::uint32_t>& pixels) {
         std::vector<std::uint8_t> row(1+(animated_ ? 4 : 3)*box.Width);
-        row[0]=delta_ ? 0 : 1;
+        row[0]=delta_ && !film_ ? 0 : 1;
         const auto* src=pixels.data();
         for (int y=0;y<box.Height;++y) {
             auto* out=row.data()+1;
@@ -2241,7 +2376,7 @@ public:
                 *out++=std::uint8_t((p>>8)-(prev>>8));
                 *out++=std::uint8_t(p-prev);
                 if (animated_) *out++=std::uint8_t((p>>24)-(prev>>24));
-                if (!delta_) prev=p;
+                if (row[0]) prev=p;
             }
             if (tdefl_compress_buffer(stream_.get(),row.data(),row.size(),TDEFL_NO_FLUSH)!=TDEFL_STATUS_OKAY) return false;
         }
@@ -2289,13 +2424,15 @@ Error ReportPng::Accents(const ImageExport& options,const ReportComposition& dat
             bottom=std::max(bottom,int((std::max(m.y,y2)+pad)*zoom)+3);
         }
         Rect box(0,0,width,height_);
-        if (layer.marks.empty() || !box.Intersect(Rect(left,top,right-left,bottom-top))) box=Rect(0,0,1,1);
+        if (!film_ && (layer.marks.empty() || !box.Intersect(Rect(left,top,right-left,bottom-top))))
+            box=Rect(0,0,1,1);
         if (!FrameControl(box) || !StartStream()) return Error::File;
         constexpr int stripe=768;
         for (int y=0;y<box.Height;y+=stripe) {
             if (options.cancelled && options.cancelled(options.context)) return Error::Cancelled;
             const Rect tile(box.X,box.Y+y,box.Width,std::min(stripe,box.Height-y));
             pixels.assign(std::size_t(tile.Width)*tile.Height,0);
+            if (film_) FilmStrip(pixels,foreground_.data()+std::size_t(y)*width,y,tile.Height,height_,frame);
             {
                 Bitmap surface(tile.Width,tile.Height,tile.Width*4,PixelFormat32bppARGB,reinterpret_cast<BYTE*>(pixels.data()));
                 if (surface.GetLastStatus()!=Ok) return Error::File;
@@ -2347,12 +2484,15 @@ Error SavePng(const Encounter& e, const HistoryLabel& meta, const ReportLabels& 
     std::filesystem::create_directories(output.parent_path());
     if (!pixelWidth || pixelWidth>65535) return Error::Invalid;
     const int printScale=int((pixelWidth+1279)/1280);
-    ReportPng png(output,pixelWidth,animated);
+    const auto film=icons.art.film.load();
+    const auto style=icons.art.glass.load();
+    const auto* playerStyle=film ? &style : nullptr;
+    ReportPng png(output,pixelWidth,animated,film,style);
     ReportComposition composition;
     std::optional<Sheet> accentSheet;
     LaneLights lights;
     if (dashboard && !png.Draw(layout.Height(),[&](Graphics& g){
-            Dashboard(g,e,meta,labels,icons,full,nullptr,animated ? &composition : nullptr);
+            Dashboard(g,e,meta,labels,icons,full,nullptr,animated ? &composition : nullptr,false,playerStyle);
         }))
         return Error::File;
     FontFamily family(L"Microsoft YaHei UI");
@@ -2401,8 +2541,8 @@ Error SavePng(const Encounter& e, const HistoryLabel& meta, const ReportLabels& 
                 if (stopped()) return Error::Cancelled;
                 if (!png.Draw(h,[&](Graphics& g){
                     constexpr int axis=56+TimelineArt::keyWidth;
+                    if (banner || playerStyle || icons.art.Visible()) Landscape(g,&icons,e.map_id,1280,h,false,playerStyle);
                     if (banner) {
-                        Landscape(g,&icons,e.map_id,1280,h,false);
                         Chapter(g,40,21,277,48);
                         if (icons.art.Get(ReportArt::Header(2)))
                             GameSprite(g,&icons,ReportArt::Header(2),84,30,30);
@@ -2460,7 +2600,7 @@ Error SavePng(const Encounter& e, const HistoryLabel& meta, const ReportLabels& 
         if (!png.Draw(height,[&](Graphics& g){
             g.TranslateTransform((layout.Width()-sheet.Width()*scale)/2.f,0);
             g.ScaleTransform(scale,scale);
-            DrawSheet(g,sheet,&icons,lead);
+            DrawSheet(g,sheet,&icons,lead,playerStyle);
         })) return Error::File;
         if (lead) accentSheet=std::move(sheet);
     }

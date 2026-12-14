@@ -7,6 +7,7 @@
 #include <memory>
 
 namespace damage_stats {
+struct GlassStyle;
 enum class SheetChart { Share, Split, Moment, Interval, Compare };
 struct Readout {
     std::string label, value;
@@ -160,7 +161,8 @@ struct Sheet {
     int TrackY() const { return duel ? 51 : UnitSheet() ? (compact ? 111 : 69) : compact ? 85 : 57; }
 };
 class ReportIcons;
-std::vector<std::uint8_t> SheetPng(const Sheet&, const ReportIcons* icons=nullptr,bool animated=false);
+std::vector<std::uint8_t> SheetPng(const Sheet&, const ReportIcons* icons=nullptr,bool animated=false,
+                                   const GlassStyle* playerStyle=nullptr);
 
 struct TimelineArt {
     static constexpr int width=880, keyWidth=288, bandWidth=width+keyWidth;
@@ -212,16 +214,7 @@ struct ReportSlice {
 
 struct LineupPlacement {
     int x{}, y{}, size{};
-    static LineupPlacement At(int i,int count,bool compact,bool gallery) {
-        if (gallery) {
-            // Keep each row centered independently, also for parties of four or five.
-            const int row=i/3, n=std::min(3,count-row*3);
-            const int step=std::min((compact?213:303)/n,compact?110:151);
-            const int center=(compact?375:704)+(2*(i%3)+1-n)*step/2;
-            const int size=std::min(step-8,count>3 ? (compact?51:85) : (compact?108:139));
-            const int ground=count>3 ? (compact?122+row*58:101+row*95) : (compact?174:176);
-            return {center-size/2,ground-size,size};
-        }
+    static LineupPlacement At(int i,int count,bool compact) {
         const int ground=compact ? 172 : 203;
         const int span=compact ? 300 : 530, step=span/count;
         const int d=count==1 ? (compact?146:193) : std::min(compact?108:148,step-15);
@@ -294,7 +287,8 @@ struct ReportLayout {
     int BuffRight() const {return Width()-145;}
 };
 inline int OverviewHeight(const Encounter& e) { return ReportLayout(e).Height(); }
-std::vector<std::uint8_t> OverviewPng(const Encounter&, const HistoryLabel&, const ReportLabels&, const ReportIcons&, const Fight* live=nullptr, ReportComposition* composition=nullptr, bool compact=false, float density=1.f);
+std::vector<std::uint8_t> OverviewPng(const Encounter&, const HistoryLabel&, const ReportLabels&, const ReportIcons&, const Fight* live=nullptr, ReportComposition* composition=nullptr, bool compact=false, float density=1.f,
+                                      const GlassStyle* playerStyle=nullptr);
 struct TimelineView {
     std::span<const Timeline* const> events;
     std::span<const BuffRange* const> ranges;
