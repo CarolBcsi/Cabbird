@@ -32,7 +32,7 @@ inline bool IsLooseMapItem(native::Runtime& runtime, Object* row) {
 // reborn positions belong to the live scene and must never enter this cache.
 class MapGeometry {
 public:
-    struct Entry { Vec3 position{}; int spawner{}; bool manual{}; };
+    struct Entry { Vec3 position{}; int spawner{}; bool manual{}; int playable{}; };
     bool IsManual(int scene, int id) const {
         const auto entry = entries_.find(id);
         return scene == scene_ && entry != entries_.end() && entry->second.manual;

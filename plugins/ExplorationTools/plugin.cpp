@@ -118,7 +118,7 @@ struct Model {
     std::string targetName;
     Json guideRow = Json::object();
     float mapX{}, mapY{}, mapRadius{};
-    int phase{}, done{}, skipped{}, total{};
+    int phase{}, done{}, skipped{}, manualSkipped{}, total{};
 };
 struct Context {
     explicit Context(const CabbirdHostApiV1* host) : host(host), text(host) {}
@@ -267,9 +267,8 @@ bool MatchesTarget(const Context& c, const Json& row, const Settings& settings, 
             const auto area = row.find("area_id");
             if (area == row.end() || !area->is_number_integer() || area->get<int>() != settings.area) return false;
         }
-        if (metric == ProgressMetric::Starlinks) {
-            if (settings.rareOnly && !row.value("rare", false)) return false;
-        } else if (settings.hideDone) {
+        if (metric == ProgressMetric::Starlinks && settings.rareOnly && !row.value("rare", false)) return false;
+        if (settings.hideDone) {
             const auto done = row.find("completed");
             if (done == row.end() || !done->is_boolean() || !Available(row)) return false;
         }
@@ -350,6 +349,7 @@ std::shared_ptr<const Model> BuildModel(Context& c, exploration::Access& access,
     model->player = player;
     model->automatic = c.automatic;
     model->waitingForTip = c.explorer.WaitingForTip();
+    model->manualSkipped = c.explorer.ManualSkipped();
     model->phase = c.phase;
     model->done = c.done;
     model->skipped = c.skipped;
@@ -854,8 +854,14 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             if (c.automaticFailed.load()) ui->text(ui->user, StringView(c.text.Text("error.automatic", "Exploration failed; check the log and retry")));
             if (model && model->total > 0) {
                 const auto done = std::to_string(model->done), total = std::to_string(model->total), skipped = std::to_string(model->skipped);
-                const std::string_view args[]{done, total, skipped};
-                ui->text(ui->user, StringView(c.text.Format("progress.targets", "{0}/{1} - skipped {2}", args)));
+                if (model->manualSkipped > 0) {
+                    const auto count = std::to_string(model->manualSkipped);
+                    const std::string_view args[]{done, total, skipped, count};
+                    ui->text(ui->user, StringView(c.text.Format("progress.targets-manual", "{0}/{1} - skipped {2} ({3} manual)", args)));
+                } else {
+                    const std::string_view args[]{done, total, skipped};
+                    ui->text(ui->user, StringView(c.text.Format("progress.targets", "{0}/{1} - skipped {2}", args)));
+                }
             }
         });
         tab(c.text.Text("tab.progress", "Exploration progress"), "exploration.progress", [&] {

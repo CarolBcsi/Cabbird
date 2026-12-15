@@ -482,6 +482,14 @@ private:
         } catch (...) {}
     }
     static std::string Label(int id, const std::string& name) { return name.empty() ? std::to_string(id) : name; }
+    // Distinct egg kinds can share a localized name. Only qualify rows that would look identical.
+    static void DistinguishEggNames(std::vector<EggKind>& kinds) {
+        std::map<std::string, int> counts;
+        for (const auto& kind : kinds) ++counts[kind.name];
+        for (auto& kind : kinds)
+            if (!kind.name.empty() && counts.at(kind.name) > 1)
+                kind.name += " (" + std::to_string(kind.id) + ")";
+    }
     static const CookJob* FindCook(const Settings& s, int recipe) {
         const auto it = std::find_if(s.cook.begin(), s.cook.end(), [&](const CookJob& job) { return job.recipe == recipe; });
         return it == s.cook.end() ? nullptr : &*it;
@@ -589,6 +597,7 @@ private:
         local_.stakes = hatchery_.Stakes(r);
         // While the home loads, a missing stake is not evidence of a withdrawal.
         local_.kinds = hatchery_.Kinds(r, hatching_ && !local_.stakes.empty() && !hatchRun_.eggKinds.empty());
+        DistinguishEggNames(local_.kinds);
         local_.recipes = CookRecipes(r, layout_, cookSites_);
         // The dish item of each quality only changes with a game update; read it once per recipe.
         for (auto& recipe : local_.recipes) {

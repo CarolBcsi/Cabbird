@@ -24,6 +24,7 @@ struct Target {
     std::string kind, name, source;
     bool complete{}, active{}, known{true}, spot{}, rare{};
     int liveMapId{};
+    int playable{};
 };
 inline double Distance(Vec3 a, Vec3 b) {
     const double x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
@@ -84,12 +85,13 @@ inline Json TargetJson(const Target& t) {
         {"area_id", t.area}, {"egg_tier", t.eggTier}, {"egg_element", t.eggElement}, {"rare", t.rare},
         {"x", t.position.x}, {"y", t.position.y}, {"z", t.position.z}};
 }
-inline bool Position(Access& a, int scene, int id, Vec3& position, int* spawner = nullptr, Object** mapRow = nullptr) {
+inline bool Position(Access& a, int scene, int id, Vec3& position, int* spawner = nullptr, Object** mapRow = nullptr, int* playable = nullptr) {
     auto* row = a.StaticCall("Azur.Gameplay.Table.TDWorldmapTable", "GetData", {a.Box<std::int32_t>(id), a.Box<std::int32_t>(scene)});
     Object* point{}; int spawn{};
     if (row && a.Int(a.Get(row, "id")) == id && a.Int(a.Get(row, "cityId")) == scene) {
         if (mapRow) *mapRow = row;
         point = a.Get(row, "Position"); spawn = a.Int(a.Get(row, "spawnerId"));
+        if (playable) *playable = a.Int(a.Get(row, "expandId"));
     } else {
         auto* dynamic = a.Call(a.Map(), "GetDynamicData", {a.Box<std::int32_t>(id)});
         if (dynamic && a.Int(a.Get(dynamic, "worldMapId")) == id && a.Int(a.Get(dynamic, "mapId")) == scene) {
@@ -113,19 +115,26 @@ inline std::vector<Object*> WorldFilterMarks(Access& a, int scene) {
         "System.Collections.Generic.List<Azur.Gameplay.Table.TDWorldFilterMark>", {"System.Int32"}, true), nullptr, {&scene});
     return a.Items(rows);
 }
-inline std::map<int, bool> TransferUnlocks(Access& a, int scene) {
+inline std::map<int, bool> TransferUnlocks(Access& a, int scene, std::map<int, std::string>* names = nullptr) {
     // Use the current native map catalogue/store rather than the older game
     // template functions that can be absent from L_GameTpl / L_SceneStore.
     auto* manager = a.Static("Lens.Gameplay.Modules.Azur.AzurWorld", "MapMgr");
     Require(manager, "Map manager is not prepared");
     auto* store = a.r.Invoke(a.r.Method("Azur.Gameplay.MapManager.MapManager", "GetMapStore", "Lens.Gameplay.UI.MapStore"), manager);
     Require(store, "Waypoint store is not prepared");
-    const int transfer = a.r.Enum("Azur.Gameplay.MapManager.mapSievingType", "transfer");
+    constexpr auto filter = "Azur.Gameplay.MapManager.mapSievingType";
+    const int transfer = a.r.Enum(filter, "transfer");
+    // Simple nodes use a separate filter, but share the same position ID and unlock store.
+    const auto secondary = a.r.TryField(filter, "subTransfer", filter, true)
+        ? std::optional<int>{a.r.Enum(filter, "subTransfer")} : std::nullopt;
     std::map<int, std::optional<int>> positions;
     for (auto* row : WorldFilterMarks(a, scene)) {
-        if (a.Int(a.Get(row, "worldId")) != scene || a.Int(a.Get(row, "markType")) != transfer) continue;
+        if (a.Int(a.Get(row, "worldId")) != scene) continue;
+        const int kind = a.Int(a.Get(row, "markType"));
+        if (kind != transfer && kind != secondary) continue;
         const int id = a.Int(a.Get(row, "worldmapId")), position = a.Int(a.Get(row, "posId"));
         if (id <= 0) continue;
+        if (names) (*names)[id] = a.Name(row);
         if (const auto found = positions.find(id); found != positions.end() && found->second != position) found->second.reset();
         else if (position > 0) positions.emplace(id, position);
         else positions[id] = {};
@@ -210,7 +219,8 @@ public:
                 if (!type) { ++category_; continue; }
                 list_.Reset(a.r, a.Call(map, "GetObjectsIdByType", {a.Box<std::int32_t>(scene), a.Box<std::int32_t>(*type)}));
                 index_ = 0;
-                if (!list_.value) { buildingReady_ = false; ++category_; continue; }
+                // An otherwise loaded scene can have no list for an unused object type.
+                if (!list_.value) { ++category_; continue; }
             }
             auto* list = list_.Get(a.r);
             const int count = a.Int(a.Get(list, "Count"));
@@ -221,17 +231,18 @@ public:
             bool dynamicPlacement{};
             const auto entry = geometry_.Lookup(scene, id, [&]() -> std::optional<MapGeometry::Entry> {
                 Object* row{};
-                if (!Position(a, scene, id, target.position, &target.spawner, &row)) {
+                if (!Position(a, scene, id, target.position, &target.spawner, &row, &target.playable)) {
                     buildingReady_ = false;
                     return {};
                 }
                 if (!row) { dynamicPlacement = true; return {}; }
-                return MapGeometry::Entry{target.position, target.spawner, target.kind == "Item" && !IsLooseMapItem(a.r, row)};
+                return MapGeometry::Entry{target.position, target.spawner, target.kind == "Item" && !IsLooseMapItem(a.r, row), target.playable};
             });
             if (entry) {
                 if (entry->manual) continue;
                 target.position = entry->position;
                 target.spawner = entry->spawner;
+                target.playable = entry->playable;
             } else if (!dynamicPlacement || target.kind == "Item") continue;
             target.name = target.spawner > 0 ? a.Name(a.Table("TDWorldSpawnerTable", target.spawner)) : std::string{};
             if (spec.group == 6) {
@@ -264,7 +275,9 @@ public:
         if (category_ != std::size(kTypes) + std::size(kDynamic)) return;
         ReadRemote(a);
         rows_.clear(); for (const auto& row : building_) if (row.source == "map") rows_.push_back(row);
-        travelRows_ = std::move(building_); building_.clear(); ready_ = true; lastScanReady_ = buildingReady_; nextScan_ = now + 10000; if (++revision_ == 0) ++revision_;
+        // Require real map rows. Remote egg candidates alone say nothing about scene readiness.
+        lastScanReady_ = buildingReady_ && !rows_.empty();
+        travelRows_ = std::move(building_); building_.clear(); ready_ = true; nextScan_ = now + 10000; if (++revision_ == 0) ++revision_;
         list_.Reset(a.r); map_.Reset(a.r); category_ = index_ = 0; seen_.clear();
     }
     std::vector<Target> Live(Access& a, bool monsters) {
