@@ -288,6 +288,7 @@ private:
         for(const char* name:{"dungeonChest","suYaDungeonChest","worldBossChest"})
             if(r.TryField(interact,name,interact,true))nativeChestTypes_.insert(r.Enum(interact,name));
         if(r.TryField(interact,"PickupAstraxiom",interact,true))astraType_=r.Enum(interact,"PickupAstraxiom");
+        if(r.TryField(interact,"EggTakeUp",interact,true))eggType_=r.Enum(interact,"EggTakeUp");
         if(r.TryField(interact,"TransferToDungeon",interact,true))transferType_=r.Enum(interact,"TransferToDungeon");
         enumsReady_=true;
     }
@@ -507,7 +508,7 @@ private:
                 if(!room())break;
                 const auto& p=egg.position;
                 const Node node{egg.id,{p.x,p.y,p.z}};
-                if(!Ready(node,now)||Squared(node.position,position)>range2)continue;
+                if(nativeIds.contains(node.id)||!Ready(node,now)||Squared(node.position,position)>range2)continue;
                 // A multi-frame observation can outlive the visible model.
                 const auto current=VisibleEggs::Current(r,map,city_,node.id);
                 if(!current||Squared({current->x,current->y,current->z},position)>range2)continue;
@@ -519,7 +520,7 @@ private:
                 const auto found=grid_.find({x,z});if(found==grid_.end())continue;
                 for(const auto index:found->second){
                     if(!room())break;const auto& node=items_[index];
-                    if(!Ready(node,now)||Squared(node.position,position)>range2)continue;
+                    if(nativeIds.contains(node.id)||!Ready(node,now)||Squared(node.position,position)>range2)continue;
                     if(State(r,map,node.id).complete){tried_[node.id]=now+60;continue;}
                     if(Active(r,map,node.id)){tried_[node.id]=now+10;Interact(r,map,node.id,normal_,0,0,now);}
                 }
@@ -703,7 +704,8 @@ private:
     std::set<std::int32_t> NativePickup(Runtime& r,const Vec3& position,const WorkerOptions& options,
                                       double now,double range2,std::uint64_t budget) {
         std::set<std::int32_t> owned;
-        if(!options.pickChests&&!options.pickOculus&&!options.pickDungeonRewards)return owned;
+        if(!options.pickChests&&!options.pickOculus&&!options.pickDungeonRewards&&
+           (!options.pickItems||dungeon_||!eggType_))return owned;
         PollDungeonReward(r,options,now);
         if(dungeonReward_)return owned;
         if(options.pickChests)LiveChests(r,now);
@@ -729,7 +731,9 @@ private:
             const auto action=data?Property<std::int32_t>(r,data,"InteractType",interactType):-1;
             const bool astra=data&&astraType_&&action==*astraType_;
             const bool reward=data&&nativeChestTypes_.contains(action);
-            if(astra){if(!options.pickOculus)continue;}
+            const bool egg=data&&eggType_&&action==*eggType_;
+            if(egg){if(!options.pickItems||dungeon_)continue;}
+            else if(astra){if(!options.pickOculus)continue;}
             else if(reward){if(!dungeon_||!options.pickDungeonRewards)continue;}
             else if(!options.pickChests)continue;
             auto* host=Get(r,object,"Host",hostType);
@@ -738,23 +742,28 @@ private:
             const auto point=Position(r,r.Invoke(r.Method(hostType,"GetWorldPosition","UnityEngine.Vector3"),host));
             const auto distance2=Squared(point,position);
             if(!(distance2<=range2)||!Property<bool>(r,object,"IsEnabled","System.Boolean"))continue;
-            if(astra){
-                // Astraxioms also check the real player-to-object distance on the server.
+            if(astra||egg){
                 // Use the live interaction's range, including a map-specific override.
                 const auto* getRange=r.TryMethod(dataType,"get_Range","System.Single");
                 if(!getRange)continue;
                 const auto nativeRange=r.Value<float>(r.Invoke(getRange,data));
                 if(!std::isfinite(nativeRange)||nativeRange<=0||distance2>static_cast<double>(nativeRange)*nativeRange)continue;
             }
-            const bool chest=!astra&&!reward;
+            const bool chest=!astra&&!reward&&!egg;
             std::string actionName;
+            if(egg){
+                // The mystery prompt may exist without a visible map egg. Only
+                // accept the game's egg action, never a label or a nearby item.
+                auto* take=r.Invoke(r.Method(objectType,"GetAction","Azur.Gameplay.World.WorldInteract.WorldInteractActionBase"),object);
+                if(!take||!r.Is(take,r.Class("Azur.Gameplay.World.WorldInteract.EggTakeupAction")))continue;
+            }
             if(chest){
                 auto* chestAction=r.Invoke(r.Method(objectType,"GetAction","Azur.Gameplay.World.WorldInteract.WorldInteractActionBase"),object);
                 if(!chestAction)continue;
                 actionName=r.TypeName(chestAction);
                 if(!IsChestInteractionAction(actionName))continue;
             }
-            auto sid=chest?r.Value<std::int32_t>(r.Invoke(r.Method(objectType,"GetSID","System.Int32"),object)):
+            auto sid=(chest||egg)?r.Value<std::int32_t>(r.Invoke(r.Method(objectType,"GetSID","System.Int32"),object)):
                 Property<std::int32_t>(r,data,"sId","System.Int32");
             if(sid<=0)continue;
             const auto id=NativeObjectId(r,host);
@@ -771,7 +780,11 @@ private:
             }
             // Even a temporarily unavailable native action must not fall back to an
             // untyped request that loses its pickup animation or reward context.
-            if((chest||reward)&&id>0)owned.insert(id);
+            if((chest||reward||egg)&&id>0)owned.insert(id);
+            if(egg){
+                if(id<=0&&!excluded_.empty())continue;
+                if(id>0&&!Ready(Node{id,point},now))continue;
+            }
             if(const auto tried=nativeTried_.find(sid);tried!=nativeTried_.end()&&now<tried->second)continue;
             if((id>0&&excluded_.contains(id))||stats_.pickSent-start>=budget)continue;
             if(!r.Value<bool>(r.Invoke(r.Method(objectType,"get_CanTrigger","System.Boolean"),object))){nativeTried_[sid]=now+0.5;continue;}
@@ -788,6 +801,11 @@ private:
             nativeTried_[sid]=now+2;
             if(r.Value<bool>(r.Invoke(r.Method(managerType,"TryTriggerButtonClick","System.Boolean",{"System.Int32"}),manager,{&sid}))){
                 nativeTried_[sid]=now+8;++stats_.pickSent;
+                if(egg){
+                    if(id>0){tried_[id]=now+10;notes_[id]="native egg interaction requested; awaiting game completion";}
+                    Log("Exploration egg: native prompt triggered; awaiting game completion");
+                    continue;
+                }
                 if(chest){
                     if(id>0){tried_[id]=now+8;notes_[id]="native chest interaction accepted; awaiting game completion";}
                     continue;
@@ -843,7 +861,7 @@ private:
     std::vector<int> rewardMultipliers_;
     std::map<std::string,std::int32_t,std::less<>> objectTypes_;
     std::set<std::int32_t> chestTypes_,excluded_,ownedErrors_,nativeChestTypes_;
-    std::optional<std::int32_t> astraType_,transferType_;
+    std::optional<std::int32_t> astraType_,transferType_,eggType_;
     std::map<std::int32_t,std::optional<BreakMeta>> metadata_;
     exploration::MapGeometry geometry_;
     std::map<std::int32_t,double> tried_,nativeTried_;
