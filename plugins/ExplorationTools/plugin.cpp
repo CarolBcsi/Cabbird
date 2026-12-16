@@ -282,6 +282,10 @@ bool HasPosition(const Json& row) {
         row.contains("z") && row["z"].is_number() && std::isfinite(row["x"].get<double>()) &&
         std::isfinite(row["y"].get<double>()) && std::isfinite(row["z"].get<double>());
 }
+// An inferred position can guide the player, but it isn't a real landmark.
+bool CanMoveToTarget(const Json& row) {
+    return HasPosition(row) && row.value("source", std::string{}) != "live-pet";
+}
 const Json* NearestTarget(const Context& c, const Json& items, const Settings& settings,
                           const CabbirdUnityPlayerSnapshotV1& player, const VisitedTargets* visited = nullptr) {
     const auto filter = Fold(settings.filter);
@@ -291,7 +295,7 @@ const Json* NearestTarget(const Context& c, const Json& items, const Settings& s
     constexpr const char* fields[]{"x", "y", "z"};
     for (const auto& row : items) {
         if ((onlyAvailable && !Available(row)) || (visited && visited->contains(TargetKey(row))) ||
-            !HasPosition(row) || !MatchesTarget(c, row, settings, filter)) continue;
+            !(visited ? CanMoveToTarget(row) : HasPosition(row)) || !MatchesTarget(c, row, settings, filter)) continue;
         double distance{};
         for (int i{}; i < 3; ++i) { const auto d = row[fields[i]].get<double>() - player.position[i]; distance += d * d; }
         if (distance >= best) continue;
@@ -1033,7 +1037,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                             ui->table_next_column(ui->user);
                             // A borrowed position (live-pet) is a guess from a nearby wild group;
                             // keep the arrow but leave the teleport button to real landmarks.
-                            if (HasPosition(row) && row.value("source", std::string{}) != "live-pet") {
+                            if (CanMoveToTarget(row)) {
                                 const auto category = std::to_string(static_cast<unsigned>(metric));
                                 const auto label = c.text.Text("action.teleport", "Teleport") + "##explore-" + category + "-" + std::to_string(id);
                                 if (ui->button(ui->user, StringView(label), 0, 0)) {
