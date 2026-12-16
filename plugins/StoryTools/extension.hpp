@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cabbird/plugin_support/automation.hpp"
+#include "task_books.hpp"
 #include "guides.hpp"
 #include "playback_timing.hpp"
 #include "tasks.hpp"
@@ -42,6 +43,29 @@ inline constexpr Reward kRewards[]{
     {"tower", "reward.tower", "Tower"}
 };
 inline constexpr std::uint32_t kAllRewards = (1U << std::size(kRewards)) - 1;
+
+// A modal can keep the story idle while preventing task objects from loading.
+// During automatic story skip, avoid checking unrelated pages unless a book is open.
+inline const char* TaskPageBlocker(game::Values& values, bool booksOnly = false) {
+    try {
+        auto& r = values.r;
+        const auto* opened = r.TryMethod("Azur.Gameplay.UI.UIManager", "IsPageOpeningOrOpened",
+                                         "System.Boolean", {"System.String"}, true);
+        if (!opened) return nullptr;
+        auto showing = [&](const char* name) {
+            return values.Bool(r.Invoke(opened, nullptr, {r.String(name)}));
+        };
+        const bool book = showing("pageLibraryBookBrowse");
+        if (booksOnly && !book) return nullptr;
+        if (showing("pageTaskSubmit")) return "error.task-submit";
+        if (showing("pageReward") || showing("pageGachaShow")) return "error.task-reward";
+        if (showing("pageGuideInfoWindow") || showing("pageGuideBossInfo")) return "error.task-tutorial";
+        return book ? "error.task-book" : nullptr;
+    } catch (const std::exception&) {
+        // UI metadata may be unavailable during a scene change. Keep the other tasks running.
+        return nullptr;
+    }
+}
 
 class Extension final {
 public:
@@ -135,7 +159,7 @@ public:
                 ui->text(ui->user, StringView(text.Format("task.position", "Target: {0}, {1}, {2}", args)));
             }
         }
-        DrawError(ui, text);
+        DrawError(ui, text, task_pending_.load() ? task_hint_.load() : nullptr);
     }
     void DrawRewards(const CabbirdUiServiceV1* ui, Localizer& text) {
         if (ui->button(ui->user, StringView(text.Text("reward.all", "Claim all eligible rewards")), 0, 0))
@@ -155,6 +179,7 @@ private:
     const CabbirdUnityPlayerServiceV1* player_{};
     const CabbirdUnityPlayerTeleportServiceV1* teleport_{};
     cabbird::plugins::native::Cache native_cache_;
+    tasks::TaskBooks books_;
     guides::Controls guides_;
     tasks::Actions tasks_;
     tasks::SideQuestBatch acceptance_;
@@ -164,6 +189,7 @@ private:
     std::atomic<std::uint32_t> pending_{}, rewards_{};
     std::atomic<ULONGLONG> recovery_until_{};
     std::atomic_bool bulk_{}, task_pending_{}, auto_skip_intent_{};
+    std::atomic<const char*> task_hint_{}; // String literals only, no game objects on the UI thread.
     PlaybackTiming timing_;
     bool guide_pending_{}, guide_manual_{}, tutorial_manual_{}, wants_skip_{}, auto_skip_ready_{}, animation_attempted_{}, dialog_fallback_{};
     ULONGLONG next_native_{}, next_guide_{}, bulk_started_{}, bulk_idle_{}, skip_once_until_{}, fragment_since_{}, branch_since_{}, last_recovery_{}, next_dialog_{};
@@ -180,10 +206,19 @@ private:
     void Button(const CabbirdUiServiceV1* ui, Localizer& text, const char* key, const char* english, Action action) {
         if (ui->button(ui->user, StringView(text.Text(key, english)), 0, 0)) pending_.fetch_or(action);
     }
-    void DrawError(const CabbirdUiServiceV1* ui, Localizer& text) {
+    void DrawError(const CabbirdUiServiceV1* ui, Localizer& text, const char* hint = nullptr) {
         std::string key;
         { std::scoped_lock lock(view_mutex_); key = error_key_; }
-        if (!key.empty()) ui->text(ui->user, StringView(text.Text(key, "Action unavailable; check the current game state")));
+        if (key.empty() && hint) key = hint;
+        if (key == "error.task-reward")
+            ui->text(ui->user, StringView(text.Text("error.task-reward", "Close the rewards or item display to continue.")));
+        else if (key == "error.task-book")
+            ui->text(ui->user, StringView(text.Text("error.task-book", "Close the open letter or book to continue.")));
+        else if (key == "error.task-tutorial")
+            ui->text(ui->user, StringView(text.Text("error.task-tutorial", "Use Close current tutorial before continuing the task.")));
+        else if (key == "error.task-submit")
+            ui->text(ui->user, StringView(text.Text("error.task-submit", "Finish or cancel the item submission before continuing.")));
+        else if (!key.empty()) ui->text(ui->user, StringView(text.Text(key, "Action unavailable; check the current game state")));
     }
     void Report(const char* key, std::string_view reason, bool user_action) noexcept {
         try {
@@ -547,10 +582,12 @@ private:
     void Step(const Runtime& r, cabbird::plugins::native::Runtime& native) {
         game::Values values(native);
         const auto now = GetTickCount64();
-        const auto commands = pending_.exchange(0);
+        auto commands = pending_.exchange(0);
         if (commands & RescueTask) {
             // Stop any outstanding action before beginning one explicit recovery.
             acceptance_.Reset(native);
+            books_.Reset();
+            task_hint_ = nullptr;
             tasks_.Stop(native);
             task_pending_ = false;
             dialog_fallback_ = false;
@@ -631,8 +668,9 @@ private:
             }
         }
         const bool action = commands & (AdvanceTask | StopTask | RescueTask | FindTask | TeleportTask | CloseTutorialOnce | SkipGuideOnce);
+        const bool skip_books = auto_skip_intent_.load(std::memory_order_relaxed) || bulk_.load();
         const bool work = action || reward_requests || tutorial_manual_ || guide_pending_ || task_pending_.load() ||
-            (selected & (CloseTutorial | SkipGuide)) || bulk_.load();
+            (selected & (CloseTutorial | SkipGuide)) || skip_books || books_.Watching(now);
         if (!work || (!action && !reward_requests && now < next_native_)) return;
         next_native_ = now + 200;
         const bool report_action = action || reward_requests || task_pending_.load() || guide_manual_ || tutorial_manual_;
@@ -640,15 +678,49 @@ private:
             if (commands & SkipGuideOnce) guide_manual_ = true;
             if (commands & CloseTutorialOnce) tutorial_manual_ = true;
             if (guide_pending_ && !(selected & SkipGuide) && !guide_manual_) { guides_.StopGuide(native); guide_pending_ = false; }
-            if (commands & StopTask) { tasks_.Stop(native); task_pending_ = false; }
+            if (commands & StopTask) {
+                tasks_.Stop(native);
+                books_.Reset();
+                task_pending_ = false;
+                task_hint_ = nullptr;
+                commands &= ~AdvanceTask;
+            }
             const auto player = cabbird::plugins::ReadPlayer(player_);
+            constexpr auto world_actions = AdvanceTask | RescueTask | TeleportTask;
+            const bool requested = (commands & world_actions) || tasks_.Pending();
+            const bool may_close = !(commands & (StopTask | StopBulk)) &&
+                ((commands & AdvanceTask) || skip_books || books_.Watching(now));
+            if (requested || may_close) {
+                const auto* blocker = TaskPageBlocker(values, !requested);
+                if (!blocker) books_.PageClosed();
+                bool closed = false;
+                if (blocker && std::string_view(blocker) == "error.task-book" && may_close &&
+                    cabbird::plugins::PlayerValid(player) && (!tasks_.Pending() || tasks_.Owns(player))) {
+                    try {
+                        closed = books_.Close(values, player.generation, now, (commands & AdvanceTask) != 0, skip_books);
+                    } catch (const std::exception& error) { Report(blocker, error.what(), false); }
+                }
+                task_hint_ = closed ? nullptr : blocker;
+                if (blocker && (commands & world_actions)) {
+                    commands &= ~world_actions;
+                    if (!closed) Report(blocker, blocker, true);
+                }
+                if (closed && bulk_.load()) bulk_idle_ = 0;
+            }
             if (commands & AdvanceTask) {
                 Require(cabbird::plugins::PlayerValid(player), "Player is unavailable for task advancement");
-                tasks_.Start(values, teleport_, player, now); task_pending_ = tasks_.Pending();
+                tasks_.Start(values, teleport_, player, now);
+                task_pending_ = tasks_.Pending();
             }
             if (commands & (FindTask | TeleportTask)) FindPosition(values, (commands & TeleportTask) != 0);
             if (reward_requests) Claim(values, reward_requests);
-            if (tasks_.Pending()) { tasks_.Tick(values, teleport_, player.generation, now); task_pending_ = tasks_.Pending(); }
+            if (tasks_.Pending()) {
+                const auto task = tasks_.PendingId();
+                tasks_.Tick(values, teleport_, player.generation, now);
+                // The page can open after the task counter has already advanced.
+                books_.Watch(task, player.generation, now);
+                task_pending_ = tasks_.Pending();
+            }
             if ((selected & CloseTutorial) || bulk_.load() || tutorial_manual_) {
                 const auto tutorial = guides_.Tutorial(values);
                 if (tutorial != guides::Controls::Closing) tutorial_manual_ = false;
@@ -660,9 +732,11 @@ private:
             }
             if (!guide_pending_) guide_manual_ = false;
         } catch (const std::exception& error) {
+            const auto* blocker = task_pending_.load() && !tasks_.Pending() ? task_hint_.load() : nullptr;
+            if (task_pending_.load() && !tasks_.Pending()) books_.Reset();
             task_pending_ = tasks_.Pending();
             guides_.StopGuide(native); guide_pending_ = guide_manual_ = tutorial_manual_ = false;
-            Report("error.action", error.what(), report_action);
+            Report(blocker ? blocker : "error.action", error.what(), report_action);
         }
     }
 
@@ -684,6 +758,7 @@ private:
             self.options = 0; self.pending_ = 0; self.rewards_ = 0;
             self.auto_skip_intent_ = false;
             self.bulk_ = false; self.task_pending_ = false; self.wants_skip_ = false;
+            self.books_.Reset(); self.task_hint_ = nullptr;
             self.auto_skip_ready_ = false; self.dialog_fallback_ = false;
             self.timing_ = {};
             self.guide_pending_ = self.guide_manual_ = self.tutorial_manual_ = false;
