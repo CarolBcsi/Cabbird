@@ -1,6 +1,6 @@
 # 内建插件
 
-当前源码构建包含 50 个内建插件，其中 48 个为普通功能，2 个仅在开发者模式下显示。内建功能分别打包为独立插件，历史 Release 以实际包为准。先在插件管理器中加载插件，窗口内另有“启用”开关的功能，还需打开该开关。
+当前源码构建包含 51 个内建插件，其中 49 个为普通功能，2 个仅在开发者模式下显示。内建功能分别打包为独立插件，历史 Release 以实际包为准。先在插件管理器中加载插件，窗口内另有“启用”开关的功能，还需打开该开关。
 关闭窗口不会停用插件，停止或卸载请使用插件管理器。
 
 | 插件 | 插件 ID | 作者 | 功能 |
@@ -8,6 +8,7 @@
 | 路线捕捉（RouteCapture） | `sakuya.route-capture` | Sakuya / CarolBicsi | 附近、全图、补图鉴、记录点捕捉与击杀任务 |
 | 抓工作奇波（WorkKibo） | `lienchu.work-kibo` | Sakuya, Lienchu / CarolBicsi | 按工种勾选奇波并规划路线捕捉，检查工种评分，可选放生未达标的个体 |
 | 首领巡回（BossKibo） | `sakuya.boss-kibo` | Sakuya / CarolBicsi | 两张大地图的首领点轮流传送，捕捉勾选的特殊个体首领，击杀其余首领，按轮数重复 |
+| 奇波小屋整理（Kibo Organize） | `sixkn.kibo-organize` | sixkn | 筛选、预览和批量搬移仓库奇波 |
 | 奇波家园（Home Inventory） | `carolbicsi.home-inventory` | CarolBicsi | 导出家园资料，按规则筛选并分批放生，保留保护对象与指定个体 |
 | 家园奇波排班（Home Kibo Planner） | `cabbird.home-kibo-planner` | 帕鲁 / CarolBicsi | 扫描家园岗位、推荐并执行派驻、一键撤回在岗奇波 |
 | 家园自动化（Home Automation） | `cabbird.home-automation` | Cabbird / Sakuya / Compeador / doughnutbean / laoyb / CarolBicsi | 浇水、收获、补种、牧场与家园奖励，石磨加工作物，孵蛋、烹饪、多步生产规划与特殊加工 |
@@ -32,7 +33,7 @@
 | 倍攻（Damage Multiplier） | `cabbird.damage-replay` | Cabbird, CarolBicsi | 分别设置自己与两名联机队友的伤害倍率或零伤害，调整怪物伤害并选择作用对象 |
 | 伤害回放（Damage Replay Viewer） | `carolbcsi.damage-stats` | CarolBicsi | 实时观测伤害，导入、恢复和对比战斗档案，查看增益覆盖和官方结算 |
 | 移动速度（Move Speed） | `cabbird.move-speed` | Cabbird | 角色及坐骑移动倍率、飞行坐骑升降倍率 |
-| 剧情工具（Story Tools） | `cabbird.story-tools` | Cabbird / CarolBicsi | 剧情、选项、教学与引导处理、任务脱困及已达标奖励领取 |
+| 剧情工具（Story Tools） | `cabbird.story-tools` | Cabbird / CarolBicsi | 剧情、选项、教学与引导处理、批量接取支线、任务脱困及已达标奖励领取 |
 | 实体传送（Entity Teleport） | `cabbird.entity-teleport` | Cabbird | 筛选实体、指定坐标或带到玩家身边 |
 | 自由飞行（Free Flight） | `cabbird.free-flight` | Cabbird / CarolBicsi | 镜头方向自由移动、升降与悬停 |
 | 无敌模式（God Mode） | `cabbird.god-mode` | Cabbird / CarolBicsi | 当前受控英雄的无敌效果，可配置切换或按住快捷键 |
@@ -494,6 +495,8 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一�
 
 ## Story Tools
 
+可批量接取当前可用的支线任务，接取中可停止。
+
 使用游戏自身的跳过动作和自动对话播放。解锁跳过、自动播放与“自动跳过剧情”分别控制，
 自动跳过默认关闭；开启后按游戏原生跳过权限处理当前剧情，权限包含“解锁跳过”的选择，
 分支选择、回顾和暂停时不自动跳过。新片段就绪后等待 250 毫秒，剧情退场后等待 500 毫秒，再尝试自动跳过。
@@ -751,6 +754,14 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一�
 文案随包放在 `locales/`，缺少本地化时显示英文回退。需要游戏兼容资料的插件另有 `profile/`；
 用户设置保存在上面的配置目录，不写回 Profile。
 更新时替换完整插件包并重载，让 DLL、manifest、本地化与兼容资料保持一致。
+
+## 奇波小屋整理（Kibo Organize）
+
+按来源小屋、元素、物种、种族、阶段、工种和等级筛选仓库里的奇波，排序后在列表里勾选要搬的个体，
+再选择目标小屋（可多选）并预览完整搬运清单；确认后按设定的移动间隔（默认 3 秒，可调 0~10 秒）逐只搬入。
+每个目标小屋固定 30 格，装不下时从放不下的那只起提示「已满，无格位（原地不动）」，不会改塞到别的小屋。
+「清空移动规划」只清空屏幕上的清单和尚未发出的队列，已勾选的奇波保持不变。
+所有数据读取都在本地完成，只有搬动奇波时才会发出游戏自身的仓库请求。
 
 ## 保留一滴血（Keep One HP）
 

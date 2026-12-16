@@ -21,6 +21,7 @@ public:
               cabbird::plugins::native_aura::Compatibility aura, std::vector<int> tips, std::uint32_t message) {
         text_ = &text; tips_ = std::move(tips); stateMessage_ = message; aura_.Configure(aura);
         using namespace cabbird::plugins::automation;
+        popupPages_.Bind(cabbird::plugins::Query<CabbirdCoreServiceV1>(host, CABBIRD_CORE_SERVICE_V1_ID));
         player_ = cabbird::plugins::Query<CabbirdUnityPlayerServiceV1>(host, CABBIRD_UNITY_PLAYER_SERVICE_V1_ID);
         teleport_ = cabbird::plugins::Query<CabbirdUnityPlayerTeleportServiceV1>(host, CABBIRD_UNITY_PLAYER_TELEPORT_SERVICE_V1_ID);
         motion_ = cabbird::plugins::Query<CabbirdUnityPlayerMotionServiceV1>(host, CABBIRD_UNITY_PLAYER_MOTION_SERVICE_V1_ID);
@@ -75,7 +76,7 @@ public:
     void Stop(Access& a, bool releasePages = false) {
         running_ = pendingMove_ = false; state_ = State::Idle; current_.reset();
         tipName_ = {}; submittedClaims_.clear(); claimReadyAt_.clear();
-        popupPages_ = {};
+        popupPages_.Reset();
         pauseAt_ = retryAt_ = 0; popupAt_.fill(0); resultAt_.fill(0); lootAt_ = 0; rescan_ = false; books_.clear(); skippedGames_.clear(); closedCurrent_ = false;
         std::exception_ptr first;
         try { Leave(a); } catch (...) {} // the scene may already be gone
@@ -263,9 +264,12 @@ private:
                     if (found == unlocks.end()) { ready = false; continue; }
                     const bool simple = row.kind == "TransferPointSecondary";
                     if (found->second) {
-                        if (simple && !Complete(a, row.id) && Active(a, row.id))
-                            node.visitMission = Report::WaypointVisit(a, scene_, row.id).value_or(0);
-                        if (node.visitMission <= 0 || Report::VisitCredited(a, node.visitMission)) { seen_.insert(row.id); continue; }
+                        if (!simple || Complete(a, row.id)) { seen_.insert(row.id); continue; }
+                        if (!Active(a, row.id)) continue;
+                        const auto mission = Report::WaypointVisit(a, scene_, row.id);
+                        if (!mission) { ready = false; continue; }
+                        if (*mission <= 0 || Report::VisitCredited(a, *mission)) { seen_.insert(row.id); continue; }
+                        node.visitMission = *mission;
                     } else if (simple && Complete(a, row.id) && ServerComplete(a, row.id) && Report::WaypointVisit(a, scene_, row.id) == 0) {
                         // Extra markers can remain locked after the object is complete.
                         // With no visit mission, there is nothing left to interact with.
@@ -650,7 +654,7 @@ private:
                 if (*completed || (node.spec->playable && challenges.Read(a, node.target.playable).value_or(false))) {
                     ++index_; ++done_; continue;
                 }
-                if (node.spec->RequiresActive() && !Active(a, node.target.id)) {
+                if ((node.visitMission > 0 || node.spec->RequiresActive()) && !Active(a, node.target.id)) {
                     seen_.erase(node.target.id); ++index_; ++skipped_; continue;
                 }
                 if (node.spec->playable && Manual(a,node.target)) { ++index_; ++skipped_; ++manualSkipped_; continue; }
