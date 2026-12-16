@@ -361,10 +361,53 @@ std::shared_ptr<const Model> BuildModel(Context& c, exploration::Access& access,
         const bool creatures = selection.collectionGroup == 0 || selection.collectionGroup == 5;
         const auto scene = model->report.at("region").value("scene_id", 0);
         if ((starlinks || creatures) && (!selection.scene || selection.scene == scene) && model->report.contains("details")) {
-            auto rows = c.radar.Items(access, c.targets);
+            // The starlinks list holds the fixed exploration entries and the whole-map
+            // radar's special kibo, not the living kibo and monsters of the scene
+            // (source=live): those are not exploration progress, and listing them put
+            // every wandering monster in front of the player. Their positions are still
+            // useful - a starlink entry names a kibo id and has no position of its own, so
+            // the nearest live monster of the same species lends it one, which keeps the
+            // guide arrow on the starlink targets. Radar::Items() drops live rows itself
+            // (and skips them for the proximity check) so a radar rare is not swallowed.
+            Json living = Json::array();
+            auto rows = starlinks ? c.radar.Items(access, c.targets, false, &living) : c.radar.Items(access, c.targets);
+            std::map<int, std::vector<const Json*>> located;
+            for (const auto& row : living)
+                if (row.value("pet", 0) > 0) located[row.value("pet", 0)].push_back(&row);
+            // The whole-map enemy groups carry the same kibo id, so a starlink entry can
+            // be placed without the player walking up to it (the live list only holds
+            // what is loaded around the player). Groups that are already gone are skipped.
+            std::vector<Json> mapGroups;
+            if (starlinks) {
+                for (const auto& target : c.targets.RouteRows())
+                    if (target.group == 5 && target.pet > 0 && !target.complete)
+                        mapGroups.push_back(exploration::TargetJson(target));
+                for (const auto& row : mapGroups)
+                    located[row.value("pet", 0)].push_back(&row);
+            }
             for (auto& row : rows) {
                 if (starlinks) row["progress_metric"] = static_cast<unsigned>(ProgressMetric::Starlinks);
                 model->report["details"]["items"].push_back(std::move(row));
+            }
+            if (starlinks) {
+                for (auto& item : model->report["details"]["items"]) {
+                    if (item.contains("x") || item.value("progress_metric", 0u) != static_cast<unsigned>(ProgressMetric::Starlinks)) continue;
+                    const auto known = located.find(item.value("pet", 0));
+                    if (known == located.end()) continue;
+                    double best = std::numeric_limits<double>::infinity();
+                    const Json* chosen{};
+                    for (const Json* live : known->second) {
+                        const double dx = live->at("x").get<double>() - player.position[0];
+                        const double dy = live->at("y").get<double>() - player.position[1];
+                        const double dz = live->at("z").get<double>() - player.position[2];
+                        const double distance = dx * dx + dy * dy + dz * dz;
+                        if (distance < best) { best = distance; chosen = live; }
+                    }
+                    if (!chosen) continue;
+                    item["x"] = chosen->at("x"); item["y"] = chosen->at("y"); item["z"] = chosen->at("z");
+                    item["active"] = chosen->value("active", true);
+                    item["source"] = "live-pet";
+                }
             }
             model->radarFailed = !c.radar.Error().empty();
             if (model->radarFailed) Failure(c, c.radar.Error());
