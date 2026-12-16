@@ -31,11 +31,13 @@ struct Player : Total {
     bool attributed{};
     std::optional<std::uint64_t> official_damage;
     std::optional<std::uint64_t> official_boss_damage;
-    std::uint64_t hero{}, pet{};
+    std::uint64_t hero{}, pet{}, recordedDamage{};
+    std::uint64_t BreakdownBase() const { return recordedDamage>damage ? recordedDamage : damage; }
     bool HasBreakdown() const {
-        return attributed && (hero || pet) && hero<=damage && pet<=damage-hero;
+        const auto base=BreakdownBase();
+        return attributed && (hero || pet) && hero<=base && pet<=base-hero;
     }
-    std::uint64_t OtherDamage() const { return HasBreakdown() ? damage-hero-pet : 0; }
+    std::uint64_t OtherDamage() const { return HasBreakdown() ? BreakdownBase()-hero-pet : 0; }
 };
 
 struct Detail : Total {
@@ -95,6 +97,7 @@ struct Timeline {
     std::optional<double> cast_end;
     // Preserve the raw event ID for execution pairing and archive searches.
     std::string skill_group;
+    std::string damage_kind;
     const std::string& DisplaySkill() const { return skill_group.empty() ? skill_id : skill_group; }
 };
 
@@ -179,10 +182,11 @@ struct BuildUnit {
     std::string portrait_fallback;
     std::string pairedHero; // canonical actor ID, scoped to the same player
     std::vector<Aptitude> aptitudes;
-    std::string grade, species;
+    std::string grade, species, crown;
     std::optional<unsigned> special;
     KiboColors colors;
     bool unique_form{};
+    std::string outfit;
     const std::string& PortraitId() const {
         return config_id.empty() || config_id=="0" ? portrait_fallback : config_id;
     }
@@ -244,6 +248,20 @@ struct Buff {
     std::string source_player_id, target_player_id;
 };
 
+struct BuffTrack {
+    struct Span { double from,to; bool openStart,openEnd; };
+    std::size_t first{};
+    std::vector<Span> spans;
+    double seconds{};
+    bool Active(double t) const {
+        for (const auto& span:spans) {
+            if (span.from>t) break;
+            if (t<=span.to) return true;
+        }
+        return false;
+    }
+};
+
 struct Encounter : Total {
     std::string map_id;
     bool local_observation{};
@@ -268,6 +286,7 @@ struct Encounter : Total {
     std::vector<std::pair<std::size_t,std::size_t>> roster_cards;
     std::size_t unique_units{};
     std::vector<Buff> buffs;
+    std::vector<BuffTrack> buffTracks;
     std::map<std::string, std::string> buff_names;
     std::vector<BuffRange> buff_ranges;
     std::vector<Formation> formations;
@@ -351,6 +370,7 @@ struct HistoryResult {
 HistoryResult ListHistory(const std::filesystem::path& root, Cancelled cancelled = nullptr,
                           const void* user = nullptr);
 nlohmann::json LoadNames(const std::filesystem::path& assets, std::string_view locale);
+std::string SkillLabel(const nlohmann::json& names, const std::string& id, std::string recorded = {});
 std::string MapLabel(const nlohmann::json& names, const std::string& id);
 std::string GameName(const nlohmann::json& names, std::string_view kind, const std::string& recorded,
                      const std::string& config = {});

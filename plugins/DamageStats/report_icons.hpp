@@ -14,6 +14,7 @@
 #include <bit>
 #include <array>
 #include <cmath>
+#include <emmintrin.h>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -75,13 +76,13 @@ public:
     // uses at most one panorama readback and one published canvas. Workers
     // hold their own lease while GDI+ reads the old pixels.
     const std::vector<Backdrop> gallery=ReportGallery();
-    struct Canvas { const Backdrop* source{}; Sprite image,subject; };
-    std::atomic_bool ambient{true};
+    struct Canvas { const Backdrop* source{}; Sprite image,subject; unsigned heightLimit{}; };
     std::atomic<GlassStyle> glass{GlassStyle{}};
     struct View {
         const Backdrop* background{};
         GlassStyle style;
         bool layered{};
+        unsigned heightLimit{};
         const GlassStyle* PlayerStyle() const { return layered ? &style : nullptr; }
         bool operator==(const View&) const = default;
     };
@@ -89,14 +90,17 @@ public:
     // change frames, but never invalidates the chart or its hit regions.
     View Appearance() const {
         const bool layered=streamed.load() || bool(film.load());
-        return {layered ? nullptr : Visible(),glass.load(),layered};
+        const auto frame=layered ? nullptr : Background();
+        return {frame ? frame->source : nullptr,glass.load(),layered,frame ? frame->heightLimit : 0u};
     }
     std::atomic_bool streamed{};
+    std::atomic_bool ambient{true};
     std::atomic<std::shared_ptr<const ReportFilm>> film;
     const Backdrop* Selected() const { return desired_.load(); }
     void Select(const Backdrop* choice) {
         desired_.store(choice);
     }
+    void SetHeightLimit(unsigned limit) { heightLimit_.store(limit); }
     std::span<const Backdrop> Group(Gallery group) const {
         const auto first=std::find_if(gallery.begin(),gallery.end(),[&](const auto& e){return e.group==group;});
         const auto last=std::find_if(first,gallery.end(),[&](const auto& e){return e.group!=group;});
@@ -106,7 +110,7 @@ public:
         const auto* choice=Selected();
         if (!choice) return {};
         const auto scene=canvas_.load();
-        if (scene && scene->source==choice && scene->image.width) return scene;
+        if (scene && scene->source==choice && scene->heightLimit==heightLimit_.load() && scene->image.width) return scene;
         return {};
     }
     const Backdrop* Visible() const {
@@ -117,11 +121,19 @@ public:
         const auto* choice=Selected();
         if (!choice) return false;
         const auto frame=canvas_.load();
-        return !frame || frame->source!=choice;
+        return !frame || frame->source!=choice || frame->heightLimit!=heightLimit_.load();
     }
     bool ReadingScene(unsigned lane) const {
         return readingScene_ && work_[lane].entry==&*sceneSlot_;
     }
+    // Keep the principal card artwork at source size. Separate heads, badges
+    // and PetBox scenery still use their smaller readers.
+    bool ReadingIllustration(unsigned lane) const {
+        const auto* entry=work_[lane].entry;
+        return entry && entry->second.primary && entry->first.starts_with("UI/Texture/");
+    }
+    // Keep a single quality snapshot across both scene layers and GPU polls.
+    unsigned ReadHeightLimit(unsigned lane) const { return ReadingScene(lane) ? readingHeightLimit_ : 0u; }
     static constexpr unsigned panorama=27, journey=31;
     static unsigned Region(std::string_view scene) {
         return scene=="100" ? 28 : scene=="101" ? 29 : scene=="200" ? 30 : journey;
@@ -201,6 +213,7 @@ public:
             if (!item.is_string()) continue;
             const auto& name=item.get_ref<const std::string&>();
             if (!code(id) || !code(name)) continue;
+            if (id.size()==9) variants_[id.substr(0,6)].push_back(unsigned(id.back()-'0'));
             link("head/"+id,"UI/Icon/Pet/tex_icon_pet_"+name+".png");
             link(id,"UI/Texture/PetBoxIcon/tex_pet_kibo_card_kibo_"+name+".png");
             // pet.kiboBoxCardIcon[Sp] stores five independent sprite layers.
@@ -209,12 +222,16 @@ public:
             link("frontfx/"+id,"UI/Texture/PetBoxIcon/tex_pet_kibo_card_foreeffect_"+name+".png");
             link("fg/"+id,"UI/Texture/PetBoxIcon/tex_pet_kibo_card_foreground_"+name+".png");
         }
-        // Only references, not textures: outfits, head-only pets, elements and essences.
+        // Some pets ship a standalone PetBox subject but no five-layer set.
+        // Register only catalogued subjects matching the exact pet ID.
         const auto extras=catalog.find("report_sprites");
         if (extras!=catalog.end() && extras->is_object()) for (const auto& [key,value]:extras->items()) {
             if (!value.is_string()) continue;
             const auto& path=value.get_ref<const std::string&>();
-            if (!(path.starts_with("UI/Icon/") || path.starts_with("UI/Texture/HeroFull/")) ||
+            const bool petSubject=key.size()==6 && code(key) &&
+                path=="UI/Texture/PetBoxIcon/tex_pet_kibo_card_kibo_"+key+".png";
+            if (!(petSubject || path.starts_with("UI/Icon/") || path.starts_with("UI/Texture/HeroFull/") ||
+                  (key.starts_with("form/") && path.starts_with("UI/Atlas/PetBox/"))) ||
                 !path.ends_with(".png") || path.find_first_not_of(
                     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/")!=path.size()-4) continue;
             link(key,path);
@@ -226,6 +243,10 @@ public:
     const Sprite* LoadedPicture(const std::string& id) const {
         const auto it=pictures_.find(id);
         return it!=pictures_.end() && it->second->state==DynamicImage::Ready ? &it->second->image : nullptr;
+    }
+    std::span<const unsigned> Variants(const std::string& id) const {
+        const auto it=variants_.find(id);
+        return it==variants_.end() ? std::span<const unsigned>{} : std::span<const unsigned>(it->second);
     }
     bool HasHead(const std::string& id) const {return pictures_.contains("head/"+id) || pictures_.contains("stamp/"+id);}
     bool HasSkill(const std::string& id) const {return skills_.contains(id);}
@@ -286,7 +307,7 @@ public:
                 const auto& item=job.second;
                 if (item.state!=DynamicImage::Requested) continue;
                 const unsigned rank=item.primary ? 0 : item.portrait ? 1 :
-                    job.first.starts_with("UI/Icon/") ? 2 : 4;
+                    (job.first.starts_with("UI/Icon/") || job.first.starts_with("UI/Atlas/PetBox/")) ? 2 : 4;
                 if (rank>=best) continue;
                 currentImage_=&job;
                 best=rank;
@@ -295,6 +316,7 @@ public:
             if (best>0 && !readingScene_ && ScenePending()) {
                 if (const auto* choice=Selected()) {
                     readingScene_=choice;
+                    readingHeightLimit_=heightLimit_.load();
                     sceneBusy_=true;
                     currentImage_=&sceneSlot_.emplace(std::piecewise_construct,
                         std::forward_as_tuple(choice->path),std::tuple<>());
@@ -325,7 +347,28 @@ public:
         art.pixels.resize(n);
         bool visible{};
         std::size_t transparent{};
-        for (std::size_t i=0;i<n;++i,pixels+=4) {
+        std::size_t i{};
+        if (ReadingScene(lane)) {
+            // The Game callback owns the readback only until it returns.
+            // Convert full-size gallery RGBA to GDI+ BGRA and count alpha
+            // in one pass (SSE2 is baseline on x64). Keep the scalar tail.
+            const auto rb=_mm_set1_epi32(0x00ff00ff);
+            auto counts=_mm_setzero_si128(), any=_mm_setzero_si128();
+            for (;i+4<=n;i+=4,pixels+=16) {
+                const auto rgba=_mm_loadu_si128(reinterpret_cast<const __m128i*>(pixels));
+                const auto swap=_mm_or_si128(_mm_slli_epi32(rgba,16),_mm_srli_epi32(rgba,16));
+                const auto bgra=_mm_or_si128(_mm_and_si128(swap,rb),_mm_andnot_si128(rb,rgba));
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(art.pixels.data()+i),bgra);
+                const auto alpha=_mm_srli_epi32(rgba,24);
+                any=_mm_or_si128(any,_mm_cmpgt_epi32(alpha,_mm_set1_epi32(32)));
+                counts=_mm_sub_epi32(counts,_mm_cmplt_epi32(alpha,_mm_set1_epi32(16)));
+            }
+            visible=_mm_movemask_epi8(any)!=0;
+            alignas(16) std::uint32_t sums[4];
+            _mm_store_si128(reinterpret_cast<__m128i*>(sums),counts);
+            transparent=sums[0]+sums[1]+sums[2]+sums[3];
+        }
+        for (;i<n;++i,pixels+=4) {
             const auto a=static_cast<std::uint32_t>(pixels[3]);
             visible |= a>32;
             transparent+=a<16;
@@ -336,20 +379,31 @@ public:
         }
         if (visible) {
             art.aspect=aspect;
-            art.cutout=transparent>n/10;
+            // PetBox subjects can have strongly asymmetric transparent margins.
+            // Never trim the separately authored scenery or effect layers.
+            const bool petBody=currentImage_ && currentImage_->first.starts_with("UI/Texture/PetBoxIcon/tex_pet_kibo_card_kibo_");
+            // A tightly packed subject can have less than 10% empty space.
+            art.cutout=petBody ? transparent!=0 : transparent>n/10;
             art.width=static_cast<int>(image.width);
             art.height=static_cast<int>(image.height);
             art.subjectWidth=art.width;
             art.subjectHeight=art.height;
-            // Compute visible bounds just once. Only head slots crop the art;
-            // full illustrations keep the framing authored for the team screen.
-            if (art.cutout && currentImage_ && (currentImage_->first.starts_with("UI/Icon/Hero") ||
+            if (art.cutout && currentImage_ && !ReadingScene(lane) && (petBody ||
+                currentImage_->first.starts_with("UI/Icon/PetTalent/") ||
+                currentImage_->first.starts_with("UI/Icon/Hero") ||
                 currentImage_->first.starts_with("UI/Texture/Hero") || currentImage_->first.starts_with("UI/Icon/Pet/"))) {
                 int x0=art.width,x1=0,y0=art.height,y1=0;
-                for (int y=0;y<art.height;++y) for (int x=0;x<art.width;++x) {
-                    if ((art.pixels[y*art.width+x]>>24)<=32) continue;
-                    x0=std::min(x0,x);x1=std::max(x1,x);
-                    y0=std::min(y0,y);y1=std::max(y1,y);
+                // Only the two outer covered texels of a row can extend the
+                // crop. Don't scan the full interior again at native size.
+                const unsigned threshold=petBody ? 8u : 32u;
+                for (int y=0;y<art.height;++y) {
+                    const auto* row=art.pixels.data()+y*art.width;
+                    int left=0,right=art.width-1;
+                    while (left<art.width && (row[left]>>24)<=threshold) ++left;
+                    if (left==art.width) continue;
+                    while (right>left && (row[right]>>24)<=threshold) --right;
+                    x0=std::min(x0,left);x1=std::max(x1,right);
+                    y0=std::min(y0,y);y1=y;
                 }
                 art.subjectX=x0; art.subjectY=y0;
                 art.subjectWidth=x1-x0+1; art.subjectHeight=y1-y0+1;
@@ -361,7 +415,7 @@ public:
     void Complete(unsigned lane=0) {
         auto& [active_,currentImage_]=work_[lane];
         if (ReadingScene(lane)) {
-            if (readingScene_==Selected()) {
+            if (readingScene_==Selected() && readingHeightLimit_==heightLimit_.load()) {
                 auto& image=currentImage_->second.image;
                 if (!readingScene_->subject.empty() && currentImage_->first==readingScene_->path) {
                     scenicPlate_=std::move(image);
@@ -371,6 +425,7 @@ public:
                 }
                 auto canvas=std::make_shared<Canvas>();
                 canvas->source=readingScene_;
+                canvas->heightLimit=readingHeightLimit_;
                 if (readingScene_->subject.empty()) canvas->image=std::move(image);
                 else if (image.width) {
                     if (scenicPlate_.width) {
@@ -390,7 +445,11 @@ public:
         }
         if (currentImage_) {
             auto& entry=currentImage_->second;
-            if (!entry.image.width && entry.fallback) Queue(*entry.fallback);
+            // Don't retain a full transparent readback in a failed candidate.
+            if (!entry.image.width) {
+                entry.image={};
+                if (entry.fallback) Queue(*entry.fallback);
+            }
             entry.state=entry.image.width ? DynamicImage::Ready : DynamicImage::Missing;
             if (entry.image.width) {
                 ++imageVersion_;
@@ -427,12 +486,15 @@ private:
     struct Work { unsigned bit{}; decltype(imagesByPath_)::value_type* entry{}; };
     std::array<Work,lanes> work_{};
     std::atomic<const Backdrop*> desired_{};
+    std::atomic_uint heightLimit_{};
     std::atomic<std::shared_ptr<const Canvas>> canvas_;
     Sprite scenicPlate_;
     std::atomic_bool sceneBusy_{};
     const Backdrop* readingScene_{};
+    unsigned readingHeightLimit_{};
     std::optional<decltype(imagesByPath_)::value_type> sceneSlot_;
     std::map<std::string,DynamicImage*> byId_,skills_,pictures_;
+    std::map<std::string,std::vector<unsigned>> variants_;
     mutable std::atomic_uint outstanding_{}, primary_{};
     std::atomic_uint imageVersion_{}, portraits_{};
     // Requests can originate on Render or Worker. Publish the counts
@@ -456,8 +518,6 @@ class ReportIcons {
         bool custom{};
     };
     std::map<std::string, Image> images_;
-    std::vector<std::uint32_t> sky_;
-    void LoadSky(const std::filesystem::path& path);
     std::map<std::string, std::string> aliases_;
     std::string SkillFile(const std::string& id) const {
         auto name="skill-"+id+".png";
@@ -484,9 +544,6 @@ class ReportIcons {
 
 public:
     ReportArt art;
-    // Lifecycle only. Keep PNG bytes, never perform filesystem or archive I/O in a render callback.
-    static constexpr int skyWidth=2172, skyHeight=724;
-    const auto& Sky() const { return sky_; }
     // Character, Kibo, skill and badge pixels still come from the game.
     void RegisterGameArt(const nlohmann::json& catalog) {
         art.LoadEffects(catalog);
@@ -494,8 +551,7 @@ public:
         art.LoadCards(catalog);
     }
     // Share the report canvas, not the offline portrait/icon fallbacks.
-    void LoadReportArt(const std::filesystem::path& package, const nlohmann::json& catalog) {
-        LoadSky(package / "assets" / "sky-isle.png");
+    void LoadReportArt(const std::filesystem::path&, const nlohmann::json& catalog) {
         RegisterGameArt(catalog);
     }
     void Load(const std::filesystem::path& package, const nlohmann::json& catalog = {}) {
@@ -545,11 +601,12 @@ public:
         // A unique pet without a separate alternate card must not borrow
         // the common species' alternate. Keep the recorded variant's own art.
         if (pet && colors.Alternate(form)) {
-            auto colorId=colors.alternate;
-            // An older recording is unambiguous only for a single alternate.
-            if (!colorId && !art.HasHead(id+"_s2")) colorId=1;
-            const auto alternate=id+"_s"+std::to_string(colorId);
-            if (art.HasHead(alternate)) return alternate;
+            const auto available=art.Variants(id);
+            // Only an unambiguous catalogue entry can fill a missing number.
+            // The owner's recorded choice always wins over catalogue order.
+            const unsigned color=colors.alternate ? colors.alternate : available.size()==1 ? available.front() : 0;
+            if (color && std::find(available.begin(),available.end(),color)!=available.end())
+                return id+"_s"+std::to_string(color);
         }
         return id;
     }
@@ -558,10 +615,7 @@ public:
     }
     const ReportArt::Sprite* Head(const std::string& id) const {
         if (id.empty()) return nullptr;
-        if (auto* image=art.Head(id)) return image;
-        // A few old pets have only a pixel badge. Keep a full portrait when
-        // installed and reserve the badge for small no-archive displays.
-        return Portrait(true,id).empty() ? art.Picture("stamp/"+id) : nullptr;
+        return art.Head(id);
     }
     bool HasSkill(const std::string& id) const {return art.HasSkill(id) || !Skill(id).empty();}
     std::span<const std::uint8_t> Portrait(bool companion, const std::string& id) const {

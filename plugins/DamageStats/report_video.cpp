@@ -12,6 +12,12 @@ namespace damage_stats {
 using Microsoft::WRL::ComPtr;
 
 namespace {
+// Floor the midpoint independently for every byte. Dropping the low
+// bit before shifting prevents carries between neighbouring channels.
+std::uint32_t Midpoint(unsigned a,unsigned b) {
+    return (a&b)+(((a^b)&0xfefefefeu)>>1);
+}
+
 // An extension is fully opaque, and picks up the colors of this frame.
 // Interpolate packed pairs independently. t is the weight of b in [0,256].
 std::uint32_t Blend(unsigned a,unsigned b,unsigned t) {
@@ -32,14 +38,27 @@ void Extend(std::uint32_t* origin,int step,int stride,int count,int length) {
     }
     const auto average=Blend((r/count)|((g/count)<<8)|((b/count)<<16),0xfff6efeb,55);
     const int fade=std::min(length,48);
+    // Top/bottom bars can be taller than the movie. Write whole scanlines
+    // rather than walking the image one column at a time. Past the blend
+    // all rows are identical, including the last row of the fade.
+    if (stride==1) {
+        auto* soft=origin+fade*step;
+        for (int x=0;x<count;++x) soft[x]=Blend(origin[x],average,220);
+        for (int d=1;d<fade;++d) {
+            auto* row=origin+d*step;
+            const unsigned t=256*d/fade;
+            for (int x=0;x<count;++x) row[x]=Blend(origin[x],soft[x],t);
+        }
+        for (int d=fade+1;d<=length;++d) std::copy_n(soft,count,origin+d*step);
+        return;
+    }
     for (int i=0;i<count;++i) {
         auto* edge=origin+i*stride;
         const auto soft=Blend(edge[0],average,220);
         for (int d=1;d<=fade;++d)
             edge[d*step]=Blend(*edge,soft,256*d/fade);
         if (step==1) std::fill(edge+fade+1,edge+length+1,soft);
-        else if (step==-1) std::fill(edge-length,edge-fade,soft);
-        else for (int d=fade+1;d<=length;++d) edge[d*step]=soft;
+        else std::fill(edge-length,edge-fade,soft);
     }
 }
 } // namespace
@@ -57,6 +76,8 @@ ReportFilm::Size ReportFilm::Sample(std::size_t frame,int w,int h,GlassStyle sty
     pixels.resize(std::size_t(sw)*pitch*bands);
     const auto* src=rgba[frame].data();
     auto* dst=pixels.data()+fit.y*sw+fit.x;
+    // Advance exact source boundaries without a division for every pixel.
+    const int step=width/fit.w, remainder=width%fit.w;
     // Downsample in source space. Skip CPU filtering on a 1:1 image.
     for (int y=0;y<fit.h;++y) {
         auto* row=dst+y*sw;
@@ -67,11 +88,17 @@ ReportFilm::Size ReportFilm::Sample(std::size_t frame,int w,int h,GlassStyle sty
             std::copy_n(a,width,row);
             continue;
         }
-        int x0=0;
+        int x0=0,error=0;
         for (int x=0;x<fit.w;++x) {
-            const int next=(x+1)*width/fit.w;
+            int next=x0+step;
+            error+=remainder;
+            if (error>=fit.w) { ++next; error-=fit.w; }
             const int x1=std::max(x0,next-1);
-            row[x]=Blend(Blend(a[x0],b[x0],128),Blend(a[x1],b[x1],128),128);
+            // Rounding a fitted movie to the panel often removes just a few
+            // pixels. Most destinations then cover one source pixel, not four.
+            const auto left=y0==y1 ? a[x0] : Midpoint(a[x0],b[x0]);
+            const auto right=y0==y1 ? a[x1] : Midpoint(a[x1],b[x1]);
+            row[x]=(x0==x1 ? left : Midpoint(left,right))|0xff000000u;
             x0=next;
         }
     }

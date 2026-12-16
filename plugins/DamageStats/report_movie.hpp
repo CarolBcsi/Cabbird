@@ -33,6 +33,7 @@ class ReportMovie {
 
     std::optional<Root> owner_,movie_,target_,file_;
     std::deque<Root> pending_;
+    std::optional<int> capturedFrame_;
     SceneRequest active_{};
     Clock::time_point nextFrame_{},deadline_{},nextCatalog_{};
     int width_{},height_{},endStatus_{},errorStatus_{};
@@ -47,9 +48,23 @@ class ReportMovie {
     EssencePlayback essence_;
 
     static bool Unlocked(Runtime& r,unsigned slot) {
+        // Summon slots are local menu IDs, not esc_background table entries.
+        if (const auto* scene=FindScene(slot); scene && scene->Gacha()) return true;
         int id=int(slot);
         return r.Value<bool>(r.Invoke(r.Method("Lens.Gameplay.UI.MainCity.MainMenuState",
             "IsEscBackgroundTableUnlocked",boolean,{integer},true),nullptr,{&id}));
+    }
+
+    // Not every clip ships in the desktop media root. Probe the roots the
+    // client actually uses instead of assuming one.
+    std::string MediaPath(Runtime& r,std::string_view movie) {
+        for (const char* root:{"Video/Standalone/","Video/Mobile/","Video/"}) {
+            auto path=std::string(root)+std::string(movie);
+            if (r.Value<bool>(r.Invoke(r.Method(assets,"CheckRawLocationValid",boolean,{str},true),
+                                        nullptr,{r.String(path)})))
+                return path;
+        }
+        return {};
     }
 
     static bool Alive(Runtime& r,Object* obj) {
@@ -72,12 +87,13 @@ class ReportMovie {
         const auto limit=std::min(std::size(menuScenes),std::size_t(scan_)+3);
         while (scan_<limit) {
             const auto& scene=menuScenes[scan_++];
-            if (!Unlocked(r,scene.slot)) continue;
+            if (!scene.Gacha() && !Unlocked(r,scene.slot)) continue;
             if (!(stream.Available()&scene.bit())) {
-                const auto path=scene.Spine() ? std::string(scene.movie) : "Video/Standalone/"+std::string(scene.movie);
-                const auto method=scene.Spine() ? "CheckLocationValid" : "CheckRawLocationValid";
-                if (!r.Value<bool>(r.Invoke(r.Method(assets,method,boolean,{str},true),nullptr,{r.String(path)})))
-                    continue;
+                if (scene.Spine()) {
+                    if (!r.Value<bool>(r.Invoke(r.Method(assets,"CheckLocationValid",boolean,{str},true),
+                                                nullptr,{r.String(std::string(scene.movie))})))
+                        continue;
+                } else if (MediaPath(r,scene.movie).empty()) continue;
             }
             mask_|=scene.bit();
         }
@@ -114,10 +130,9 @@ class ReportMovie {
             file_.emplace(r,handle);
             return;
         }
-        auto* name=r.String("Video/Standalone/"+std::string(scene.movie));
-        if (!r.Value<bool>(r.Invoke(r.Method(assets,"CheckRawLocationValid",boolean,{str},true),
-                                    nullptr,{name})))
-            throw std::runtime_error("movie is not in the desktop media catalog");
+        const auto media=MediaPath(r,scene.movie);
+        if (media.empty()) throw std::runtime_error("movie is not in the desktop media catalog");
+        auto* name=r.String(media);
         int priority=r.Enum("YooAsset.LoadPriority","Mid");
         auto* handle=r.Invoke(r.Method(assets,"LoadRawFileAsync",rawFile,{str,"YooAsset.LoadPriority"},true),
                               nullptr,{name,&priority});
@@ -153,7 +168,7 @@ class ReportMovie {
         errorStatus_=r.Static<int>(r.Field(cls,"Error","CriWare.CriMana.Player.Status",true));
     }
 
-    void OpenGraphic(Runtime& r,Object* prefab,ReportStream& stream) {
+    void OpenGraphic(Runtime& r,Object* prefab) {
         auto* owner=r.New(gameObject,false);
         r.Invoke(r.Method(gameObject,".ctor",nothing,{str}),owner,{r.String("DamageStats Illustration")});
         owner_.emplace(r,owner);
@@ -164,11 +179,6 @@ class ReportMovie {
         });
         if (entry==gallery.end()) throw std::runtime_error("no matched essence illustration");
         movie_.emplace(r,essence_.Open(r,prefab,owner,entry->path));
-        const auto requested=stream.heightLimit.load();
-        const unsigned h=requested ? requested :
-            std::max(1,r.Value<int>(r.Invoke(r.Method("UnityEngine.Screen","get_height",integer,{},true))));
-        if (!(essence_.aspect>0.f && essence_.aspect<6.f)) throw std::runtime_error("invalid graphic aspect");
-        CreateTarget(r,std::max(1u,unsigned(h*essence_.aspect+.5f)),h,0.,stream);
     }
 
     void MakeTarget(Runtime& r,Object* decoder,ReportStream& stream) {
@@ -182,6 +192,8 @@ class ReportMovie {
         CreateTarget(r,w,h,d ? double(n)/d : 0.,stream);
     }
     void CreateTarget(Runtime& r,unsigned w,unsigned h,double fps,ReportStream& stream) {
+        // Zero is the user's Native setting. Only an explicit resolution
+        // cap or a gallery thumbnail may reduce the native source size.
         const auto cap=active_.thumbnail ? 360u : stream.heightLimit.load();
         const auto scale=cap ? std::min(1.,double(cap)/h) : 1.;
         const auto limit=stream.fpsLimit.load();
@@ -194,7 +206,8 @@ class ReportMovie {
         height_=std::max(1,int(h*scale+.5));
         char info[170]{};
         if (spine_)
-            std::snprintf(info,sizeof(info),"graphic, output %dx%d, %s",width_,height_,limit ? "capped" : "game clock");
+            std::snprintf(info,sizeof(info),"graphic source %ux%u, output %dx%d, %s",
+                          w,h,width_,height_,limit ? "capped" : "game clock");
         else
             std::snprintf(info,sizeof(info),"USM source %ux%u %.3f fps, output %dx%d %.3f fps",
                           w,h,fps,width_,height_,rate);
@@ -205,11 +218,12 @@ class ReportMovie {
         r.Invoke(r.Method(surface,".ctor",nothing,{integer,integer,integer,"UnityEngine.RenderTextureFormat"}),
                  target,{&width_,&height_,&depth,&format});
         target_.emplace(r,target);
+        capturedFrame_.reset();
         channelBits_=0;
         blackDeadline_=Clock::now()+std::chrono::seconds(4);
     }
 
-    void Capture(Runtime& r,Object* material) {
+    bool Capture(Runtime& r,Object* material) {
         const auto* blit=r.Method("UnityEngine.Graphics","Blit",nothing,
                                   {"UnityEngine.Texture",surface,"UnityEngine.Material"},true);
         const auto* restore=r.Method(surface,"set_active",nothing,{surface},true);
@@ -218,9 +232,9 @@ class ReportMovie {
         try { r.Invoke(blit,nullptr,{source,target_->Get(),material}); }
         catch (...) { r.Invoke(restore,nullptr,{previous}); throw; }
         r.Invoke(restore,nullptr,{previous});
-        RequestFrame(r);
+        return RequestFrame(r);
     }
-    void RequestFrame(Runtime& r) {
+    bool RequestFrame(Runtime& r) {
         Object* request{};
         try { request=Surface::RequestPixels(r,target_->Get()); }
         catch (const std::runtime_error& ex) {
@@ -228,16 +242,24 @@ class ReportMovie {
             // should not drop the last good frame or extend the deadline.
             if (std::string_view(ex.what()).find("AsyncGPUReadback.Request raised System.NullReferenceException")
                     ==std::string_view::npos || !Alive(r,target_->Get())) throw;
-            return;
+            return false;
         }
         if (!request) throw std::runtime_error("movie readback unavailable");
         pending_.emplace_back(r,request);
+        return true;
     }
 
     void Drain(Runtime& r,ReportStream& stream,Clock::time_point now) {
         const auto* ready=r.Method(readback,"get_done",boolean);
         if (!r.Value<bool>(r.Invoke(ready,pending_.front().Get()))) return;
-        if (pending_.size()>1 && r.Value<bool>(r.Invoke(ready,pending_.back().Get()))) pending_.pop_front();
+        // A completed readback lasts one frame. Present the newest good
+        // result and leave unfinished work queued for the next update.
+        std::size_t newest{};
+        for (std::size_t i=1;i<pending_.size();++i) {
+            if (!r.Value<bool>(r.Invoke(ready,pending_[i].Get()))) break;
+            if (!r.Value<bool>(r.Invoke(r.Method(readback,"get_hasError",boolean),pending_[i].Get()))) newest=i;
+        }
+        for (std::size_t i=0;i<newest;++i) pending_.pop_front();
         auto* request=pending_.front().Get();
         // A missed one-frame readback is disposable. Don't block for it.
         if (!r.Value<bool>(r.Invoke(r.Method(readback,"get_hasError",boolean),request))) {
@@ -277,6 +299,7 @@ class ReportMovie {
     }
 
     void Release(Runtime& r) noexcept {
+        capturedFrame_.reset();
         pending_.clear();
         if (spine_) {
             essence_.Release(r);
@@ -352,14 +375,20 @@ public:
                     r.Method(kind,"get_Status","YooAsset.EOperationStatus"),file_->Get()));
                 if (state!=r.Enum("YooAsset.EOperationStatus","Succeed"))
                     throw std::runtime_error("movie asset unavailable");
-                if (spine_) OpenGraphic(r,r.Invoke(r.Method(assetFile,"get_AssetObject",unityObject),file_->Get()),stream);
+                if (spine_) OpenGraphic(r,r.Invoke(r.Method(assetFile,"get_AssetObject",unityObject),file_->Get()));
                 else Open(r,r.String(FindScene(active_.slot)->movie));
                 return;
             }
             auto* movie=movie_->Get();
             if (!Alive(r,movie)) throw std::runtime_error("movie scene closed");
             if (!pending_.empty()) Drain(r,stream,now);
-            if (pending_.size()>=2 || now<nextFrame_) return;
+            if (spine_ && !target_) {
+                unsigned w{},h{};
+                if (!essence_.Prepare(r,movie,now,w,h)) return;
+                CreateTarget(r,w,h,0.,stream);
+                return;
+            }
+            if (pending_.size()>=4 || now<nextFrame_) return;
             // Preserve fractional frame timing. An overrun skips stale
             // presentations rather than shifting every later deadline.
             if (interval_.count()) {
@@ -372,7 +401,8 @@ public:
                     stream.Finish(active_,false);
                     return;
                 }
-                if (essence_.Draw(r,movie,target_->Get(),now,width_,height_)) RequestFrame(r);
+                essence_.Draw(r,movie,target_->Get(),now,width_,height_);
+                RequestFrame(r);
                 return;
             }
             auto* decoder=r.Invoke(r.Method(component,"get_player",player),movie);
@@ -389,7 +419,13 @@ public:
             if (!target_) MakeTarget(r,decoder,stream);
             if (interval_==Clock::duration{} && blackDeadline_==Clock::time_point{} &&
                 !r.Value<bool>(r.Invoke(r.Method(player,"HasRenderedNewFrame",boolean),decoder))) return;
-            Capture(r,material);
+            // CRI's rendered flag can span several game ticks. Use the
+            // decoder frame, not the game clock, to skip duplicate GPU work.
+            auto* info=r.Invoke(r.Method(player,"get_frameInfo","CriWare.CriMana.FrameInfo"),decoder);
+            std::optional<int> frame;
+            if (info) frame=r.Read<int>(info,"frameNo",integer);
+            if (blackDeadline_==Clock::time_point{} && frame && frame==capturedFrame_) return;
+            if (Capture(r,material)) capturedFrame_=frame;
         } catch (...) {
             Release(r);
             if (active_.slot) stream.Finish(active_,true);

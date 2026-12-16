@@ -45,33 +45,6 @@ class EssencePlayback {
                  loader,{r.String(path),&atlas,&mode,nullptr});
     }
 
-    bool Plate(Runtime& r,Object* target) {
-        if (!plate_) {
-            constexpr auto sprite="UnityEngine.Sprite";
-            auto* art=r.Invoke(r.Method("UnityEngine.UI.Image","get_sprite",sprite),plateImage_->Get());
-            if (!art) return false;
-            auto* tex=r.Invoke(r.Method(sprite,"get_texture","UnityEngine.Texture2D"),art);
-            struct Area { float x,y,w,h; };
-            auto rect=r.Value<Area>(r.Invoke(r.Method(sprite,"get_textureRect","UnityEngine.Rect"),art),"UnityEngine.Rect");
-            const int w=r.Value<int>(r.Invoke(r.Method(texture,"get_width",integer),tex));
-            const int h=r.Value<int>(r.Invoke(r.Method(texture,"get_height",integer),tex));
-            if (!(rect.w>0 && rect.h>0 && rect.x>=0 && rect.y>=0 && rect.x+rect.w<=w && rect.y+rect.h<=h))
-                throw std::runtime_error("invalid essence background rectangle");
-            // Crop only scenery; the foreground always retains its entire pose.
-            const float sw=std::min(rect.w,rect.h*aspect),sh=std::min(rect.h,rect.w/aspect);
-            uvScale_[0]=sw/w; uvScale_[1]=sh/h;
-            uvOffset_[0]=(rect.x+(rect.w-sw)/2)/w; uvOffset_[1]=(rect.y+(rect.h-sh)/2)/h;
-            plate_.emplace(r,tex);
-        }
-        constexpr auto rt="UnityEngine.RenderTexture",v2="UnityEngine.Vector2";
-        auto* blit=r.Method("UnityEngine.Graphics","Blit",nothing,{texture,rt,v2,v2},true);
-        auto* restore=r.Method(rt,"set_active",nothing,{rt},true);
-        auto* previous=r.Invoke(r.Method(rt,"get_active",rt,{},true));
-        try { r.Invoke(blit,nullptr,{plate_->Get(),target,uvScale_,uvOffset_}); }
-        catch (...) { r.Invoke(restore,nullptr,{previous}); throw; }
-        r.Invoke(restore,nullptr,{previous});
-        return true;
-    }
     Clock::time_point start_{},updated_{};
     float duration_{};
     float span_{};
@@ -96,7 +69,7 @@ class EssencePlayback {
         if (layers.empty()) throw std::runtime_error("essence has no drawable mesh");
         return layers;
     }
-    void Layout(Runtime& r,const std::vector<Layer>& layers) {
+    void Layout(Runtime& r,const std::vector<Layer>& layers,float aspect) {
         // Freeze the initial view, not the bounding box of every pose.
         float l=1e8f,b=l,h=-l,t=-l;
         for (auto& layer:layers) {
@@ -107,6 +80,12 @@ class EssencePlayback {
             b=std::min(b,box.y-box.hy); t=std::max(t,box.y+box.hy);
         }
         if (!(h>l && t>b)) throw std::runtime_error("empty graphic bounds");
+        span_=h-l;
+        // Preserve the complete pose without cropping or stretching the
+        // scenic canvas. Mesh coordinates are not texture pixel sizes.
+        const float padX=std::max(0.f,(t-b)*aspect-(h-l))*.5f;
+        const float padY=std::max(0.f,(h-l)/aspect-(t-b))*.5f;
+        l-=padX; h+=padX; b-=padY; t+=padY;
         float nearZ=-1000,farZ=1000;
         auto* proj=r.Invoke(r.Method(matrix,"Ortho",matrix,{real,real,real,real,real,real},true),nullptr,
                             {&l,&h,&b,&t,&nearZ,&farZ});
@@ -114,11 +93,8 @@ class EssencePlayback {
         projection_.emplace(r,r.Invoke(r.Method("UnityEngine.GL","GetGPUProjectionMatrix",matrix,
                                               {matrix,boolean},true),nullptr,{r.Payload(proj,sizeof(float)*16),&intoTexture}));
         identity_.emplace(r,r.Invoke(r.Method(matrix,"get_identity",matrix,{},true)));
-        aspect=(h-l)/(t-b);
-        span_=h-l;
     }
 public:
-    float aspect{};
     Object* Open(Runtime& r,Object* prefab,Object* owner,std::string_view path) {
         OpenPlate(r,path);
         if (!prefab || !r.Is(prefab,r.Class(go))) throw std::runtime_error("missing essence UI prefab");
@@ -163,16 +139,37 @@ public:
         float zero=0.f;
         r.Invoke(r.Method(sg,"Update",nothing,{real}),view,{&zero});
         r.Invoke(r.Method(sg,"UpdateMesh",nothing),view);
-        Layout(r,Layers(r,view));
         commands_.emplace(r,r.New(cb));
         block_.emplace(r,r.New(props));
-        start_=updated_=Clock::now();
         return view;
+    }
+    // The native raster belongs to this sprite, not the display, its
+    // parent atlas or the packed textures of individual Spine attachments.
+    // Wait for the async plate before allocating a surface or running time.
+    bool Prepare(Runtime& r,Object* view,Clock::time_point now,unsigned& width,unsigned& height) {
+        constexpr auto sprite="UnityEngine.Sprite";
+        auto* art=r.Invoke(r.Method("UnityEngine.UI.Image","get_sprite",sprite),plateImage_->Get());
+        if (!art) return false;
+        auto* tex=r.Invoke(r.Method(sprite,"get_texture","UnityEngine.Texture2D"),art);
+        struct Area { float x,y,w,h; };
+        const auto rect=r.Value<Area>(r.Invoke(r.Method(sprite,"get_textureRect","UnityEngine.Rect"),art),"UnityEngine.Rect");
+        const int w=r.Value<int>(r.Invoke(r.Method(texture,"get_width",integer),tex));
+        const int h=r.Value<int>(r.Invoke(r.Method(texture,"get_height",integer),tex));
+        if (!(rect.w>=1 && rect.h>=1 && rect.x>=0 && rect.y>=0 && rect.x+rect.w<=w && rect.y+rect.h<=h))
+            throw std::runtime_error("invalid essence background rectangle");
+        width=unsigned(rect.w+.5f);
+        height=unsigned(rect.h+.5f);
+        uvScale_[0]=rect.w/w; uvScale_[1]=rect.h/h;
+        uvOffset_[0]=rect.x/w; uvOffset_[1]=rect.y/h;
+        plate_.emplace(r,tex);
+        Layout(r,Layers(r,view),float(width)/height);
+        start_=updated_=now;
+        return true;
     }
     bool Ended(Clock::time_point now) const {
         return duration_>0 && std::chrono::duration<float>(now-start_).count()>=duration_;
     }
-    bool Draw(Runtime& r,Object* view,Object* target,Clock::time_point now,int width,int height) {
+    void Draw(Runtime& r,Object* view,Object* target,Clock::time_point now,int width,int height) {
         float delta=std::chrono::duration<float>(now-updated_).count();
         updated_=now;
         r.Invoke(r.Method(sg,"Update",nothing,{real}),view,{&delta});
@@ -185,15 +182,20 @@ public:
             r.Invoke(r.Method(targetId,".ctor",nothing,{texture}),id,{target});
             target_.emplace(r,id);
         }
-        if (!Plate(r,target)) return false;
         auto* cmd=commands_->Get();
         r.Invoke(r.Method(cb,"Clear",nothing),cmd);
         r.Invoke(r.Method(cb,"SetRenderTarget",nothing,{targetId}),cmd,{r.Payload(target_->Get())});
+        // Clear the previous pose before the backplate, never after it.
+        // Keep the entire composition in one ordered command buffer.
+        bool clearDepth=true,clearColor=true;
+        float rgba[4]{};
+        r.Invoke(r.Method(cb,"ClearRenderTarget",nothing,{boolean,boolean,"UnityEngine.Color"}),cmd,
+                 {&clearDepth,&clearColor,rgba});
+        constexpr auto v2="UnityEngine.Vector2";
+        r.Invoke(r.Method(cb,"Blit",nothing,{texture,targetId,v2,v2}),cmd,
+                 {plate_->Get(),r.Payload(target_->Get()),uvScale_,uvOffset_});
         float bounds[]{0.f,0.f,float(width),float(height)};
         r.Invoke(r.Method(cb,"SetViewport",nothing,{"UnityEngine.Rect"}),cmd,{bounds});
-        bool clear=true,color=false;
-        float rgba[4]{0,0,0,0};
-        r.Invoke(r.Method(cb,"ClearRenderTarget",nothing,{boolean,boolean,"UnityEngine.Color"}),cmd,{&clear,&color,rgba});
         auto* id=r.Payload(identity_->Get(),sizeof(float)*16);
         r.Invoke(r.Method(cb,"SetViewProjectionMatrices",nothing,{matrix,matrix}),cmd,
                  {id,id});
@@ -215,7 +217,6 @@ public:
             r.Invoke(draw,cmd,{layer.mesh,toClip,plain,&sub,&pass,block});
         }
         r.Invoke(r.Method("UnityEngine.Graphics","ExecuteCommandBuffer",nothing,{cb},true),nullptr,{cmd});
-        return true;
     }
     std::string Describe(Runtime& r,Object* view) const {
         const auto layers=Layers(r,view);

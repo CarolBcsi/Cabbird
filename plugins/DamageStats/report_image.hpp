@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "kibo_appearance.hpp"
+#include "report_pet_frames.hpp"
 #include "encounter.hpp"
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <set>
 
 namespace damage_stats {
 struct GlassStyle;
@@ -14,9 +16,34 @@ struct Readout {
     double fraction{-1};
     std::uint32_t attribute{};
     std::string skill,buff,essence;
+    std::string picture;
     bool operator==(const Readout&) const = default;
 };
 
+// Dimensions of the visible alpha crop, not the atlas or the species.
+struct PetShape {
+    int w{},h{};
+    bool operator==(const PetShape&) const = default;
+    PetSpot Fit(PetSpot area) const {
+        if (w<=0 || h<=0) return area;
+        const float scale=std::min(float(area.w)/w,float(area.h)/h);
+        const int width=std::max(1,int(w*scale+.5f)),height=std::max(1,int(h*scale+.5f));
+        return {area.x+(area.w-width)/2,area.y+(area.h-height)/2,width,height,area.form};
+    }
+    PetSpot Surround(PetSpot area,int pad) const {
+        if (!w || !h) {
+            const auto size=std::min(area.w,area.h)+pad*2;
+            return {area.x+(area.w-size)/2,area.y+(area.h-size)/2,size,size,area.form};
+        }
+        const auto body=Fit(area);
+        // Leave room for the ribbon around the silhouette without
+        // flattening the orbit to a thin line on a long tail or wing.
+        const int minimum=3*std::max(body.w,body.h)/4;
+        const int width=std::min(area.w,std::max(body.w,minimum))+pad*2;
+        const int height=std::min(area.h,std::max(body.h,minimum))+pad*2;
+        return {body.x-(width-body.w)/2,body.y-(height-body.h)/2,width,height,area.form};
+    }
+};
 struct SheetRow {
     std::string title, subtitle, value, secondary, note;
     // Share: [0, first], Split: [0, first] + [first, second],
@@ -48,6 +75,8 @@ struct SheetRow {
     // Detail-only visual reference. Never part of the recorded formation.
     std::vector<std::pair<std::string,std::string>> variants;
     std::array<int,3> viewport{};
+    std::string crown;
+    PetShape petShape;
     bool operator==(const SheetRow&) const = default;
 };
 // One immutable chart for both screen and export, on a common time/damage scale.
@@ -71,7 +100,7 @@ struct Sheet {
     std::size_t offset{}, total{};
     bool compact{};
     bool collapsible{};
-    std::optional<std::size_t> expanded;
+    std::set<std::size_t> expanded;
     bool operator==(const Sheet&) const = default;
     int extraWidth{}; // Screen only: give long labels and value tracks more room.
     int Width() const { return compact ? 740 : 1120+extraWidth; }
@@ -85,6 +114,24 @@ struct Sheet {
         return row.companion && row.linked && row.readouts.empty() ? (compact?37:53) : 16;
     }
     int RosterArtWidth(std::size_t i) const { return Duo(i) || Duo(i+1) ? 30 : compact?92:132; }
+    PetSpot PortraitSpot(std::size_t i) const {
+        if (Duo(i)) return {RowRight(i-1)+10,RowTop(i-1)+54,119,119,rows[i].form};
+        if (section==8) return {40,RowTop(i)+16,76,76,rows[i].form};
+        return {RosterStart(i)+(RosterArtWidth(i)-78)/2,RowTop(i)+5,78,78,rows[i].form};
+    }
+    void AppendEffects(PetClips& clips,std::vector<PetSprite>& target,double seconds) const {
+        if (!UnitSheet()) return;
+        for (std::size_t i=0;i<rows.size();++i) {
+            const auto& row=rows[i];
+            if (!row.companion || (!IsShiny(row.form) && !IsStarlit(row.form))) continue;
+            const auto spot=PortraitSpot(i);
+            clips.Append(target,Duo(i) ? row.petShape.Surround(spot,0) : spot,seconds);
+            if (const auto n=BesideCard(i)) {
+                const auto box=Artwork(i,n);
+                if (box.h>=68) clips.Append(target,PetEffectSpot(box.x,RowTop(i)+box.y,box.w,box.h,row.form,row.petShape),seconds);
+            }
+        }
+    }
     std::pair<int,int> RosterTrack(std::size_t i) const {
         return {RosterStart(i)+RosterArtWidth(i)+5,RowRight(i)-(collapsible?71:24)};
     }
@@ -121,6 +168,14 @@ struct Sheet {
         return {50.f + int(j % columns) * ReadoutPitch(), top + int(j / columns) * step + 48.5f};
     }
     struct Illustration { int x,y,w,h,strip; };
+    static Illustration PetSubject(int x,int y,int w,int h) {
+        const int pad=std::max(4,std::min(w,h)/24),top=std::min(48,h/5);
+        return {x+pad,y+top,w-2*pad,h-top-pad,0};
+    }
+    static PetSpot PetEffectSpot(int x,int y,int w,int h,unsigned form,PetShape shape={}) {
+        const auto art=PetSubject(x,y,w,h);
+        return shape.Surround({art.x,art.y,art.w,art.h,form},art.x-x);
+    }
     Illustration Artwork(std::size_t i,std::size_t count) const {
         const int x=50+ReadoutPitch()*2,w=Width()-44-x;
         const int end=int(ReadoutPos(i,count-1).second)+8;
@@ -160,9 +215,17 @@ struct Sheet {
     int TrackRight() const { return (duel ? (compact?444:745) : UnitSheet() ? (compact ? 696 : 860) : compact ? 662 : 846)+extraWidth; }
     int TrackY() const { return duel ? 51 : UnitSheet() ? (compact ? 111 : 69) : compact ? 85 : 57; }
 };
+// Logical-pixel ink runs, captured once alongside the poster on Worker.
+// Only the narrow illuminated columns are submitted on a render tick.
+struct ReportInk {
+    struct Run { int x,top,end; };
+    std::vector<Run> runs;
+};
+struct ReportLettering { ReportInk title,amount; };
 class ReportIcons;
-std::vector<std::uint8_t> SheetPng(const Sheet&, const ReportIcons* icons=nullptr,bool animated=false,
-                                   const GlassStyle* playerStyle=nullptr);
+std::vector<std::uint8_t> SheetPng(const Sheet&, const ReportIcons* icons=nullptr,
+                                   const GlassStyle* playerStyle=nullptr,int displayWidth=0,
+                                   ReportLettering* lettering=nullptr);
 
 struct TimelineArt {
     static constexpr int width=880, keyWidth=288, bandWidth=width+keyWidth;
@@ -204,12 +267,26 @@ struct ReportLabels {
     std::string trend, composition, peak, other, noTiming;
     std::string team, breakdown, cumulative;
     std::string actions, attributes, coverage, events, snapshot, observed;
-    std::string heroDamage, petDamage;
+    std::string heroDamage, petDamage, castShare, casts, noHitData, unassigned, ringBasis, teamBasis;
 };
 struct ReportSlice {
     std::string name;
     std::uint64_t damage{}, hits{};
     std::string key, source_id;
+};
+
+// Only the mount tilts. Portraits, badges and their effect anchors keep
+// the same upright coordinates in the poster and both animation paths.
+struct AlbumMount {
+    float cx,cy;
+    int w,h;
+    static constexpr float angle=-4.f;
+    static AlbumMount Detail(int x,int y,int w,int h) {
+        return {x+w*.5f,y+h*.5f,w-(h*7+99)/100-4,h-(w*7+99)/100-4};
+    }
+    static AlbumMount Header(int x,int y,int size) {
+        return {x+size*.5f,y+size*.5f+size/18.f,size*3/4,size*8/9};
+    }
 };
 
 struct LineupPlacement {
@@ -227,11 +304,20 @@ struct LineupPlacement {
     }
 };
 
-struct ReportComposition {
-    struct Sparkle { LineupPlacement bounds; unsigned form; };
-    std::vector<Sparkle> sparkles;
+struct SkillRing {
     std::vector<ReportSlice> slices;
     std::size_t distinct{};
+    std::string player, name;
+    std::uint64_t total{};
+    std::uint64_t contribution{};
+};
+struct ReportComposition : SkillRing {
+    std::vector<PetSpot> pets;
+    std::vector<AlbumMount> mounts;
+    ReportLettering lettering;
+    std::vector<SkillRing> playerSkills;
+    std::uint64_t casts{};
+    std::uint64_t Denominator(std::uint64_t damage) const { return casts ? casts : damage; }
     std::vector<std::size_t> detailSlices;
     int LegendStep() const { return slices.size() <= 3 ? 54 : 34; }
     int LegendTop() const { return 371 - LegendStep() * static_cast<int>(slices.size()) / 2; }
@@ -257,7 +343,7 @@ struct ReportLayout {
         players = static_cast<int>(std::min<std::size_t>(e.players.size(),exportAll?16:3));
         skills = static_cast<int>(std::min<std::size_t>(e.details.size(),exportAll?12:4));
         if (e.duration > 0 && (players || skills))
-            buffRows = static_cast<int>(std::min<std::size_t>(e.buff_ranges.size(),exportAll ? 16 : 6));
+            buffRows = static_cast<int>(std::min<std::size_t>(e.buffTracks.size(),exportAll ? 16 : 6));
         charts = e.damage && (!e.damage_curve.empty() || skills);
         top = charts ? 504 : 224;
         if (players) teamSize=68+(players==1?176:players*92);
@@ -287,6 +373,16 @@ struct ReportLayout {
     int BuffRight() const {return Width()-145;}
 };
 inline int OverviewHeight(const Encounter& e) { return ReportLayout(e).Height(); }
+// Logical pixels shared by the poster, animated export and pointer hit test.
+struct PlayerRingBox {
+    int x,width,y;
+    int Center() const {return x+width/2;}
+    int Legend(int i) const {return y+41+19*i;}
+    static PlayerRingBox At(const ReportLayout& l,int count,int index) {
+        const int w=(l.compact ? 686 : 462)/count;
+        return {(l.compact ? 50 : 768)+w*index,w,l.ringY+337};
+    }
+};
 std::vector<std::uint8_t> OverviewPng(const Encounter&, const HistoryLabel&, const ReportLabels&, const ReportIcons&, const Fight* live=nullptr, ReportComposition* composition=nullptr, bool compact=false, float density=1.f,
                                       const GlassStyle* playerStyle=nullptr);
 struct TimelineView {
@@ -302,6 +398,8 @@ enum class ExportScope { Current, Summary, Roster, Clip };
 // A worker-owned accent pass in report coordinates. It shares the chart
 // geometry with the interactive overlay, without a host UI or game clock.
 struct MotionLayer {
+    std::vector<PetSprite> sprites;
+    double seconds{};
     struct Mark { float x,y,x2,y2,pen; unsigned ink; bool line; };
     std::vector<Mark> marks;
     static constexpr bool hover=false;

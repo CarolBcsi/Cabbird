@@ -68,13 +68,21 @@ void Sky(auto& layer,float width,float high,float phase) {
         const float x=width*(.853f+.117f*std::cos(u));
         const float y=high*(.145f+.09f*std::sin(u));
         const float light=.55f+.4f*std::sin(u);
+        const float r=4+3*light, bloom=Ease((light-.35f)/.6f);
+        // Let the nearer light bloom into the existing gold trail. Keep the
+        // far side quiet and reuse each segment's endpoint on the next step.
+        if (bloom>0) for (int k=4;k>0;--k)
+            layer.Dot(x,y,r*(1.6f+k*.34f*bloom),Tint(gold,(5-k)*.019f*bloom));
+        float px=x,py=y;
         for (int j=1;j<=6;++j) {
             const auto a=u-.075f*j;
-            layer.Line(width*(.853f+.117f*std::cos(a)),high*(.145f+.09f*std::sin(a)),
-                       width*(.853f+.117f*std::cos(a+.075f)),high*(.145f+.09f*std::sin(a+.075f)),
-                       Tint(i?0xffffff:gold,(7-j)*light*.12f),1.65f);
+            const float tx=width*(.853f+.117f*std::cos(a)),ty=high*(.145f+.09f*std::sin(a));
+            if (j<=4 && bloom>0)
+                layer.Line(tx,ty,px,py,Tint(gold,(5-j)*.034f*bloom),7.f-j);
+            layer.Line(tx,ty,px,py,Tint(i?0xffffff:gold,(7-j)*light*.12f),1.65f);
+            px=tx; py=ty;
         }
-        shine(x,y,4+3*light,light);
+        shine(x,y,r,light);
     }
     // Two passing stars with a tapering tail, plus drifting dust at the
     // horizon. Nothing is painted over the numbers, labels or chart marks.
@@ -100,12 +108,167 @@ void Sky(auto& layer,float width,float high,float phase) {
     }
 }
 
+// A travelling reflection beneath a number, not a progress bar. Both ends
+// fade before the loop wraps; the glyphs and their values never move.
+void Glint(auto& out,float left,float right,float y,float t,unsigned ink) {
+    const float a=Ease(std::min(t*5,(1-t)*4));
+    if (a<=0 || right<=left) return;
+    const float x=std::lerp(left,right,Ease(t));
+    const float r=std::min(34.f,(right-left)*.36f);
+    for (int i=0;i<3;++i) {
+        const float radius=r*(1-i*.34f);
+        out.Line(std::max(left,x-radius),y,std::min(right,x+radius),y,
+                 Tint(ink,a*(.16f+.28f*i)),4.f-1.4f*i);
+    }
+    out.Dot(x,y,1.7f,Tint(0xffffff,.95f*a));
+}
+
+inline bool InBand(bool hover,float y,float top,float bottom) {
+    return hover && y>=top && y<bottom;
+}
+
+void OverviewAccents(auto& out,const Encounter& e,const ReportLayout& layout,float phase) {
+    const bool narrow=layout.compact;
+    if (!InBand(out.hover,out.y,0,narrow?258.f:204.f)) {
+        int digits=1;
+        for (auto n=e.damage;n>=10;n/=10) ++digits;
+        const float span=std::min(narrow?364.f:320.f,(digits+(digits-1)/3*.5f)*(narrow?31:35));
+        Glint(out,43,43+span,narrow?155.f:164.f,Wrap(phase*2),gold);
+        const float pass=Wrap(phase)*3;
+        const int k=int(pass);
+        const bool available=k==0 ? e.seconds && *e.seconds>0 :
+            k==1 ? !(e.local_observation && e.damage && !e.hits && !e.official.empty()) : true;
+        if (available) {
+            const float x=narrow ? 89.f+238*k : 574.f;
+            Glint(out,x,x+(narrow?132:121),narrow?252.f:108.f+41*k,Wrap(pass),k?ice:gold);
+        }
+    }
+    const float dy=float(layout.trendY);
+    if (!layout.charts || e.damage_curve.empty() ||
+        (InBand(out.hover,out.y,224+dy,484+dy) && out.x<=740)) return;
+    const auto& bins=e.damage_curve;
+    const auto peak=std::max_element(bins.begin(),bins.end());
+    if (!*peak) return;
+    // Follow the real peak shard to its existing tip, then echo the pulse
+    // on the matching legend dot. Leave the interactive time cursor alone.
+    const float x=74+639.f*((peak-bins.begin())+.5f)/bins.size();
+    const float t=Wrap(phase*2),a=Ease(std::min(t*5,(1-t)*4));
+    const float y=434+dy-122*Ease(t*1.45f);
+    out.Line(x,std::min(434+dy,y+23),x,y,Tint(gold,.42f*a),3.f);
+    out.Dot(x,y,2.6f,Tint(0xffffff,.9f*a));
+    const float pulse=Ease((t-.5f)*2);
+    if (pulse>0) {
+        out.Ring(x,312+dy,5+14*pulse,Tint(gold,.6f*(1-pulse)),1.35f);
+        out.Ring(538,253+dy,5+8*pulse,Tint(gold,.85f*(1-pulse)),1.4f);
+    }
+}
+
+// A few soft flecks rising just inside the tilted mount. Keep the
+// centre clear for the portrait; rarity FX belong to PetBox, not here.
+void PaperLight(auto& out,const Sheet& sheet,float phase) {
+    if (!sheet.UnitSheet()) return;
+    const auto count=sheet.rows.size();
+    for (std::size_t i=0;i<count;++i) {
+        const auto side=sheet.BesideCard(i);
+        if (!side || sheet.rows[i].companion ||
+            InBand(out.hover,out.y,float(sheet.RowTop(i)),float(sheet.RowTop(i)+sheet.RowHeight(i)))) continue;
+        const auto box=sheet.Artwork(i,side);
+        if (box.h<180 || box.w<150) continue;
+        const auto a=AlbumMount::Detail(box.x,sheet.RowTop(i)+box.y,box.w,box.h);
+        const float at=Wrap(phase+float(i%6)/6);
+        if (count>3 && at>=1.f/6) continue;
+        const float t=count>3 ? at*6 : at;
+        const float fade=count>3 ? Ease(7*std::min(t,1-t)) : 1.f;
+        constexpr auto rad=AlbumMount::angle*tau/360;
+        const float cs=std::cos(rad),sn=std::sin(rad);
+        for (int j=0;j<4;++j) {
+            const float u=Wrap(phase+.237f*j+.147f*i);
+            const float opacity=fade*Ease(std::min(5*u,4*(1-u)));
+            const float v=tau*(u+.19f*j);
+            const float px=(j%2 ? 1.f:-1.f)*a.w*(.406f+.044f*std::sin(v));
+            const float py=a.h*(.435f-.85f*u);
+            const float x=a.cx+cs*px-sn*py,y=a.cy+sn*px+cs*py;
+            const auto color=j%2 ? gold : ice;
+            out.Dot(x,y,11.f+3*std::cos(v),Tint(color,.115f*opacity));
+            out.Dot(x,y,5.f,Tint(color,.26f*opacity));
+            out.Dot(x,y,2.15f,Tint(0xffffff,.93f*opacity));
+            Flare(out,x,y,6.5f*opacity,color,.92f*opacity);
+        }
+    }
+}
+
+void SheetAccents(auto& out,const Sheet& s,float phase) {
+    PaperLight(out,s,phase);
+    const auto numeric=[](const std::string& value){return value.find_first_of("0123456789")!=value.npos;};
+    if (!InBand(out.hover,out.y,0,float(s.Top()))) {
+        const float x=s.compact?298.f:358.f;
+        if (numeric(s.metric)) Glint(out,x,x+std::min(s.compact?170.f:232.f,16.f*s.metric.size()),
+                                    78,Wrap(phase*2),gold);
+        if (s.duel && numeric(s.duel->dpsDelta)) {
+            const float dx=s.compact?505.f:642.f;
+            Glint(out,dx,dx+std::min(170.f,16.f*s.duel->dpsDelta.size()),78,Wrap(phase*2-.14f),ice);
+        }
+    }
+    if (s.rows.empty()) return;
+    const float pass=Wrap(phase)*s.rows.size();
+    const auto i=std::min(std::size_t(pass),s.rows.size()-1);
+    const auto& row=s.rows[i];
+    const float top=float(s.RowTop(i));
+    if (InBand(out.hover,out.y,top,top+s.RowHeight(i))) return;
+    const auto ink=row.companion ? mint : ice;
+    if (numeric(row.value)) {
+        float right=s.Width()-36.f, y=top+(s.compact?65.f:74.f);
+        if (s.section==10) {
+            right=float(s.RosterTrack(i).second);
+            y=top+68;
+        } else if (s.section==8) { right=s.Width()-40.f; y=top+79; }
+        else if (s.Chronology()) y=top+s.RowHeight()*.5f+28;
+        else if (s.duel) { right=s.TrackRight()+(s.compact?107.f:147.f); y=top+82; }
+        Glint(out,right-std::min(114.f,15.f*row.value.size()),right,y,Wrap(pass),ink);
+    }
+    if (!s.UnitSheet() || row.readouts.empty()) return;
+    // Follow the divider already highlighted by Row(), not every cell at
+    // once. Use the actual group bounds; the artwork may occupy column 3.
+    const float clock=Wrap(phase)*std::max(std::size_t{1},row.groups.size());
+    const auto group=row.groups.empty()?0:std::min(std::size_t(clock),row.groups.size()-1);
+    const auto first=row.groups.empty()?0:row.groups[group].first;
+    const auto end=group+1<row.groups.size()?row.groups[group+1].first:row.readouts.size();
+    const auto columns=first<s.BesideCard(i)?2:s.ReadoutColumns();
+    for (auto j=first;j<end && j<first+columns;++j) {
+        if (row.readouts[j].fraction>=0 || !numeric(row.readouts[j].value)) continue;
+        const auto [x,cy]=s.ReadoutPos(i,j);
+        Glint(out,x,x+s.ReadoutPitch()-32,top+cy+6.5f,(Wrap(clock)-(j-first)*.07f)*1.17f,ink);
+    }
+}
+
 // Give even a very small slice a readable turn. The arc length is still
 // proportional to actual damage, and all targets of that skill light together.
 void SkillOrbit(auto& out,const ReportComposition& card,const ReportLayout& l,
                 std::uint64_t damage,float phase) {
-    if (!damage || !l.skills || card.slices.empty()) return;
     constexpr unsigned colors[]{ice,mint,0xff9484ff,gold,0xffffabdc};
+    if (!card.playerSkills.empty()) {
+        const int count=int(card.playerSkills.size());
+        for (int i=0;i<count;++i) {
+            const auto& ring=card.playerSkills[i];
+            if (!ring.total || ring.slices.empty()) continue;
+            const auto box=PlayerRingBox::At(l,count,i);
+            const float t=Wrap(phase+.17f*i);
+            double end{};
+            for (int j=0;j<int(ring.slices.size());++j) {
+                const auto& part=ring.slices[j];
+                end+=double(part.damage)/ring.total;
+                if (t>=end) continue;
+                if (part.key=="?") break;
+                Beacon(out,box.Center()+36*std::sin(t*tau),box.y-36*std::cos(t*tau),2.6f,colors[j],.94f);
+                const float y=box.Legend(j)+9.f;
+                out.Line(box.x+11.f,y,box.x+box.width-11.f,y,Tint(colors[j],.13f),17);
+                break;
+            }
+        }
+        return;
+    }
+    damage=card.Denominator(damage);
+    if (!damage || card.slices.empty()) return;
     const float step=phase*card.slices.size();
     const auto slot=std::min(std::size_t(step),card.slices.size()-1);
     const float u=step-slot,bright=Ease(std::min(u*6,(1-u)*4));
@@ -132,6 +295,7 @@ void SkillOrbit(auto& out,const ReportComposition& card,const ReportLayout& l,
     const float row=l.ringY+card.LegendTop()+slot*card.LegendStep()+16.f;
     out.Line(977.f+l.ringX,row,1209.f+l.ringX,row,Tint(ink,.20f*bright),28);
     out.Ring(971.f+l.ringX,row,6+u*5,Tint(ink,bright),1.8f);
+    if (!l.skills) return;
     const int pitch=(l.detailSize-68)/l.skills;
     for (int i=0;i<l.skills;++i) if (card.detailSlices[i]==slot) {
         const float cy=l.detailTop+59.f+pitch*(i+.5f);
@@ -173,8 +337,7 @@ void BuffScan(auto& out,const Encounter& e,const ReportLayout& l,float t) {
     out.Line(x,y,x,l.Height()-34.f,0xaab5831d,1.5f);
     out.Dot(x,y,3.5f,0xffbd8121);
     for (int i=0;i<l.buffRows;++i) {
-        const auto& buff=e.buff_ranges[i];
-        if (e.duration*t<buff.from || e.duration*t>buff.to) continue;
+        if (!e.buffTracks[i].Active(e.duration*t)) continue;
         const float cy=y+28+44*i;
         out.Line(62,cy,left-24,cy,0x175db18b,36);
         out.Line(48,cy-11,48,cy+11,0xb3968929,3);
@@ -301,5 +464,165 @@ void Hit(auto& out,float x,float y,float distance) {
     out.Ring(x,y,19+(1-k)*3,Tint(gold,k),2.8f);
     out.Ring(x,y,17,Tint(0xffffff,k),1.3f);
     Beacon(out,x,y-19,3.8f,gold,k);
+}
+// A highlight travels along the real foil, not across names or values.
+// Phase offsets keep adjacent cards from blinking together.
+void Foil(auto& out,AlbumMount a,float phase,float duty=.68f) {
+    if (a.w<62 || a.h<62) return;
+    const float t=Wrap(phase*2);
+    if (t>=duty) return;
+    const float u=t/duty;
+    const float strength=Ease(std::min(u,1-u)*5);
+    const float rad=AlbumMount::angle*tau/360.f;
+    const float cs=std::cos(rad),sn=std::sin(rad);
+    const float local=(Ease(u)-.5f)*(a.w-38);
+    const float bottom=a.h*.5f-std::clamp(a.w/92.f,1.f,2.5f);
+    const float x=a.cx+local*cs-bottom*sn,y=a.cy+local*sn+bottom*cs;
+    const float d=std::min(40.f,a.w*.16f)*strength;
+    out.Line(x-d*cs,y-d*sn,x+d*cs,y+d*sn,Tint(gold,.26f*strength),6.f);
+    out.Line(x-d*cs,y-d*sn,x+d*cs,y+d*sn,Tint(0xffffff,.9f*strength),1.6f);
+    Beacon(out,x,y,2.7f,gold,strength);
+    Flare(out,x,y,7.f,gold,strength);
+}
+
+void AlbumLights(auto& out,const ReportComposition& data,float phase) {
+    for (std::size_t i=0;i<data.mounts.size();++i)
+        Foil(out,data.mounts[i],phase+.137f*i,data.mounts.size()>13 ? .56f : .68f);
+}
+void AlbumLights(auto& out,const Sheet& sheet,float phase) {
+    if (!sheet.UnitSheet()) return;
+    // At 18 expanded cards the original cadence can light 14 at once
+    // (98 primitives). Tighten the window, not the number of cards.
+    const float duty=sheet.rows.size()>13 ? .56f : .68f;
+    for (std::size_t i=0;i<sheet.rows.size();++i) {
+        const auto side=sheet.BesideCard(i);
+        if (side) {
+            const auto box=sheet.Artwork(i,side);
+            if (box.h>=68) Foil(out,AlbumMount::Detail(box.x,sheet.RowTop(i)+box.y,box.w,box.h),phase+.137f*i,duty);
+        } else if (sheet.Duo(i+1)) {
+            Foil(out,AlbumMount::Header(sheet.RowRight(i)+76,sheet.RowTop(i)+1,166),phase+.137f*i,duty);
+        }
+    }
+}
+// The letters are printed only once. Refract light through the occupied
+// pixels of one caption at a time, without substituting intermediate values.
+void LetterLight(auto& out,const ReportLettering& words,float phase) {
+    const float cycle=Wrap(phase);
+    const bool title=cycle<.39f;
+    const auto& runs=title ? words.title.runs : words.amount.runs;
+    const float t=title ? cycle/.39f : (cycle-.39f)/.48f;
+    if (runs.empty() || t>=1 || InBand(out.hover,out.y,0,175)) return;
+    const float radius=title?9.f:14.f;
+    const float center=std::lerp(runs.front().x-radius,runs.back().x+radius,t);
+    if (title) {
+        // Narrow lacquer reflection over the dark title capsule only.
+        const float a=Ease(6*std::min(t,1-t));
+        out.Line(center-7,55,center+7,34,Tint(ice,.13f*a),16);
+        out.Line(center+3,58,center+19,32,Tint(0xffffff,.22f*a),2);
+        Beacon(out,center+10,32,2.1f,gold,a);
+    }
+    auto it=std::lower_bound(runs.begin(),runs.end(),center-radius,
+        [](const auto& run,float x){return run.x<x;});
+    for (int count=0;it!=runs.end() && it->x<center+radius && count<90;++it,++count) {
+        const float u=(it->x-center)/radius;
+        const auto tint=title ? (u<0 ? gold : ice) : (u<0 ? 0xffc99f19u : 0xff9e62aeu);
+        const float fade=Ease(1-std::abs(u));
+        out.Line(it->x+.5f,it->top+.5f,it->x+.5f,it->end-.5f,
+                 Tint(tint,fade*(title?.92f:.83f)),1.08f);
+    }
+}
+
+// Indeterminate activity has no filled portion. It never implies a
+// completion percentage for a queued image or a pending asset.
+void Loading(auto& out,float width,float y,float phase) {
+    const float t=Wrap(phase);
+    out.Line(2,y,width-2,y,0x507d8897,2);
+    for (int i=0;i<2;++i) {
+        const float u=Wrap(t+.5f*i);
+        const float x=2+(width-4)*Ease(u);
+        const float a=Ease(6*std::min(u,1-u));
+        const auto ink=i ? mint : ice;
+        out.Line(std::max(2.f,x-width*.22f),y,x,y,Tint(ink,.54f*a),2.f);
+        Beacon(out,x,y,1.75f,ink,a);
+    }
+}
+
+// Light caught on the two sides of a tilted frame. The rays stay on
+// the rim, leaving the actual portrait, crown and variant marks upright.
+void Rim(auto& out,const AlbumMount& a,float phase) {
+    if (a.h<90 || a.w<70) return;
+    constexpr float rad=AlbumMount::angle*tau/360.f;
+    const float cs=std::cos(rad),sn=std::sin(rad);
+    const float t=Wrap(phase);
+    const bool right=t>=.5f;
+    const float u=Wrap(2*t);
+    const float power=Ease(5*std::min(u,1-u));
+    const float side=(right?1.f:-1.f)*(a.w*.5f-std::clamp(a.w/92.f,1.f,2.5f));
+    const float y0=(right?1.f:-1.f)*(Ease(u)-.5f)*(a.h-54.f);
+    const float x=a.cx+side*cs-y0*sn,y=a.cy+side*sn+y0*cs;
+    const auto ink=right?gold:ice;
+    const float length=std::min(42.f,a.h*.13f)*power;
+    for (int i=0;i<3;++i) {
+        const float d=length*(1-i*.29f);
+        out.Line(x-d*sn,y+d*cs,x+d*sn,y-d*cs,Tint(i==2?0xffffff:ink,(.14f+i*.27f)*power),7.f-2.8f*i);
+    }
+    Beacon(out,x,y,2.8f,ink,power);
+    if (a.w>160) Flare(out,x,y,9,ink,power);
+}
+
+void PortraitLight(auto& out,const ReportComposition& data,float phase) {
+    const auto count=data.mounts.size();
+    if (!count) return;
+    for (std::size_t i=0;i<count;++i) {
+        const float t=Wrap(phase+i*.147f);
+        if (t<.46f) Rim(out,data.mounts[i],t/.46f);
+    }
+}
+
+void PortraitLight(auto& out,const Sheet& s,float phase) {
+    if (!s.UnitSheet() || s.rows.empty()) return;
+    const auto n=s.rows.size();
+    // Stagger the visible album mounts; long lists don't speed up the
+    // animation. The host accepts at most 96 primitives in this pass.
+    for (std::size_t i=0;i<n;++i) {
+        const float turn=Wrap(phase+(i/2)*.137f+(i%2)*.5f);
+        if (n>9 && turn>=.5f) continue;
+        const float clock=n>9 ? turn*2 : phase+.17f*i;
+        const auto side=s.BesideCard(i);
+        if (side) {
+            const auto box=s.Artwork(i,side);
+            Rim(out,AlbumMount::Detail(box.x,s.RowTop(i)+box.y,box.w,box.h),clock);
+        } else if (s.Duo(i+1)) {
+            Rim(out,AlbumMount::Header(s.RowRight(i)+76,s.RowTop(i)+1,166),clock);
+        }
+    }
+    // A long party gets one active avatar per six rows. Even at eighteen
+    // expanded cards the three arcs and nine rims fit the same batch.
+    const auto count=std::min<std::size_t>(n,6);
+    const auto first=std::min(std::size_t(Wrap(phase)*count),count-1);
+    for (auto i=first;i<n;i+=count) {
+        if (s.Duo(i)||s.Duo(i+1)) continue;
+        const auto& row=s.rows[i];
+        if (row.portrait.empty() && row.illustration.empty()) continue;
+        const auto spot=s.PortraitSpot(i);
+        const float cx=spot.x+spot.w*.5f,cy=spot.y+spot.h*.5f;
+        const float t=Wrap(phase*count),alpha=Ease(5*std::min(t,1-t));
+        const float r=.5f*spot.w-1;
+        const auto ink=row.companion?mint:gold;
+        const float a=tau*(.6f*t+.34f);
+        // Build portraits have rounded-square windows; roster avatars
+        // are circles. Follow the real perimeter of each.
+        const auto coord=[&](float v) {
+            return s.section==8 ? (r-21)*std::clamp(5*v,-1.f,1.f)+21*v : r*v;
+        };
+        float x=cx+coord(std::cos(a)),y=cy+coord(std::sin(a));
+        Beacon(out,x,y,2.3f,ink,alpha);
+        for (int j=1;j<=5;++j) {
+            const float angle=a-.18f*j;
+            const float xx=cx+coord(std::cos(angle)),yy=cy+coord(std::sin(angle));
+            out.Line(x,y,xx,yy,Tint(ink,(6-j)*.17f*alpha),2.4f-.29f*j);
+            x=xx;y=yy;
+        }
+    }
 }
 } // namespace damage_stats::motion

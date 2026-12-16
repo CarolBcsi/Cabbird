@@ -17,7 +17,9 @@ struct MenuScene {
     std::string_view movie;
     constexpr bool Spine() const { return movie.ends_with(".prefab"); }
     constexpr unsigned Kind() const { return !essence ? 0 : Spine() ? 2 : 1; }
-    constexpr std::uint64_t bit() const { return 1ull << (essence ? slot-1000 : slot-2000+40); }
+    // Summon videos have no esc_background row, so they use their own slots.
+    constexpr bool Gacha() const { return slot>=4000; }
+    constexpr std::uint64_t bit() const { return 1ull << (essence ? slot-1000 : Gacha() ? slot-4000+50 : slot-2000+40); }
 };
 // soulessence.video, soulessence.cgPath and esc_background.storyUsm.
 // Keep the authoritative desktop table names, not local video files.
@@ -63,6 +65,18 @@ inline constexpr MenuScene menuScenes[]={
     {2004,0,"Story_Loop/usm_101132.usm"},
     {2005,0,"Story_Loop/usm_1015142.usm"},
     {2006,0,"Story_Loop/usm_208307.usm"},
+    {4000,0,"Gacha/usm_hero_video_gacha_101008.usm"},
+    {4001,0,"Gacha/usm_hero_video_gacha_101010.usm"},
+    {4002,0,"Gacha/usm_hero_video_gacha_101014.usm"},
+    {4003,0,"Gacha/usm_hero_video_gacha_103002.usm"},
+    {4004,0,"Gacha/usm_hero_video_gacha_104001.usm"},
+    {4005,0,"Gacha/usm_hero_video_gacha_107002.usm"},
+    {4006,0,"Gacha/usm_hero_video_gacha_107003.usm"},
+    {4007,0,"Gacha/usm_hero_video_gacha_108002.usm"},
+    {4008,0,"Gacha/usm_hero_video_gacha_109001.usm"},
+    {4009,0,"Gacha/usm_hero_video_gacha_109002.usm"},
+    {4010,0,"Gacha/usm_hero_video_gacha_111001.usm"},
+    {4011,0,"Gacha/usm_hero_video_gacha_112001.usm"},
 };
 
 inline const MenuScene* FindScene(unsigned slot) {
@@ -161,8 +175,9 @@ public:
     // A cached cover never grants
     // access: Tick only restores it after a fresh availability check.
     void RememberPoster() {
-        const auto slot=Requested().slot;
-        if (current && slot) covers_[std::countr_zero(FindScene(slot)->bit())]={slot,current};
+        const auto request=Requested();
+        if (current && request.slot && !request.thumbnail)
+            covers_[std::countr_zero(FindScene(request.slot)->bit())]={request.slot,current};
     }
     void Suspend() {
         if (!demand_.exchange(0) && !current) return;
@@ -187,8 +202,9 @@ private:
     bool Next(bool first=false) {
         const auto mask=Available() & ~skipped_;
         std::uint64_t allowed{};
+        const auto group=[](unsigned slot){ return slot>=4000?2u:(slot<2000?1u:0u); };
         for (const auto& item:menuScenes)
-            if ((item.essence!=0)==(selected<2000)) allowed|=item.bit()&mask;
+            if (group(item.slot)==group(selected)) allowed|=item.bit()&mask;
         remaining_&=allowed;
         if (!remaining_) remaining_=allowed;
         auto candidates=remaining_;
@@ -233,7 +249,11 @@ public:
             if (!preview && shuffle && ended) Next();
         }
         const auto slot=preview ? preview : selected;
-        if (req.slot!=slot || ended) {
+        if (req.slot!=slot || req.thumbnail!=thumbnail || ended) {
+            if (req.thumbnail!=thumbnail) {
+                latest_.store({});
+                current.reset();
+            }
             const auto& poster=covers_[std::countr_zero(FindScene(slot)->bit())];
             if (!current && !preview && poster.slot==slot && poster.frame) {
                 current=poster.frame;
