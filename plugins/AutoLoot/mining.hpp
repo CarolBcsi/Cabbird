@@ -233,12 +233,5 @@ private:
     std::map<std::int32_t, Pending> pending_;
     std::map<std::int32_t, std::uint64_t> due_;
     bool messageChecked_{};
-    n::Cache cache_;
-    std::uint32_t stateMessage_{};
-    std::int32_t scene_{};
-    std::map<std::int32_t, Metadata> metadata_;
-    std::map<std::int32_t, Pending> pending_;
-    std::map<std::int32_t, std::uint64_t> due_;
-    bool messageChecked_{};
 };
 } // namespace auto_loot
