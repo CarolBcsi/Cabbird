@@ -16,7 +16,7 @@
 | 宿舍外观外穿（Dorm Outfit） | `cabbird.dorm-outfit` | Sakuya, CarolBicsi | 在大世界显示宿舍外观；部分衣物僵硬、穿模和脚部变形问题仍未解决 |
 | 特殊宿舍服装（Special Dorm Outfit） | `cabbird.special-dorm-outfit` | Lazarites | 小玉、米砂的专用外观和服饰动作，日服效果待验证 |
 | 世界工具（World Tools） | `cabbird.world-tools` | Cabbird | 钓鱼、时间天气、画面控制、星脉恢复、迷雾与常用界面 |
-| 简化输出循环（Easy Rotation） | `cabbird.easy-rotation` | Cabbird / Compeador / CarolBicsi | 法兰塔普攻后，继续点击攻击可依次接上三段追击 |
+| 简化输出循环（Easy Rotation） | `cabbird.easy-rotation` | Cabbird / Compeador / CarolBicsi | 法兰塔普攻追击；可选在游戏完美闪避预警时自动闪避 |
 | 战斗工具（Combat Tools） | `cabbird.combat-tools` | Cabbird / Sakuya | 能量、隐身、捕捉冷却、脱战、怪物行为、光环（可保留一滴血、保护稀有种）、无限冲刺和奇波擂台（对战 NPC） |
 | 外观工具（Appearance Tools） | `cabbird.appearance-tools` | Cabbird / CarolBicsi / DayDreamerDD | 衣柜、角色和奇波皮肤、宿舍外观、本地角色试用与属性 |
 | 探索工具（Exploration Tools） | `cabbird.exploration-tools` | Cabbird / sunxiaoshou / Sakuya / CarolBicsi | 分类探索与目标指引，原生副本领奖按本次限制和体力选择不超过优先值的倍率 |
@@ -671,7 +671,9 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一�
 
 控制法兰塔时，打开「法兰塔 - 普攻必定追击」。普攻后继续点击攻击，每次点击衔接一段追击，三段结束后再点击会开始下一轮普攻。其他角色的操作和游戏自动衔接的追击保持不变。
 
-插件由原生 C++ 实现，仅使用游戏公开的技能操作。无法获取技能数据时，窗口会提示查看运行日志。开发者模式下可打开「记录技能状态」，在运行日志中查看技能状态变化和追击衔接记录。两个开关都会保存。
+「完美闪避预警时自动闪避」默认关闭，适用于所有角色。它只响应游戏自身的完美闪避预警；角色正在施放技能、格挡，或已进入闪避、完美闪避状态时不会打断。它目前不处理红圈、子弹和地面标记，也不自动招架。
+
+插件由原生 C++ 实现，仅使用游戏公开的技能操作。无法获取技能数据时，窗口会提示查看运行日志。开发者模式下可打开「记录技能状态」，在运行日志中查看技能状态变化、追击衔接和自动闪避请求。开关都会保存。
 
 ## No Skill Cooldown
 

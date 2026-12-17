@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Easy Rotation by Cabbird / Compeador (Cabbird PR #155).
-// Native port by CarolBicsi. Only a player's existing normal-attack input can
-// request a follow-up. No timers synthesize inputs or keep a combo running.
+// Native port by CarolBicsi. Follow-ups require the player's normal-attack
+// input; the optional evade path responds to the game's own attack warning.
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
+#include "defense.hpp"
 #include "rotation.hpp"
 
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <mutex>
 
 namespace {
@@ -27,7 +29,7 @@ constexpr auto kSkill = "Lens.Gameplay.Modules.BigWorld.SkillProperty.Skill";
 constexpr auto kPlayer = "Lens.Gameplay.Modules.BigWorld.SkillPlayer";
 constexpr auto kHandle = "Lens.Gameplay.Modules.BigWorld.EntityHandle";
 
-struct Settings { bool faranta{}, logging{}; };
+struct Settings { bool faranta{}, autoEvade{}, logging{}; };
 
 // Metadata is retained by the game domain. A handle, receiver or boxed result
 // is always local to one update. The nested skill class comes from GetSkill's
@@ -94,6 +96,28 @@ struct Trace {
     }
 };
 
+struct EvadeBindings {
+    Method area{}, witchTime{}, gameTime{}, bySlot{}, skillId{}, curSlot{};
+    int evadeSlot{}, blockSlot{}, skill1{}, skill2{}, ultimate{};
+
+    explicit EvadeBindings(n::Runtime& r, const Bindings& b) {
+        auto* base = r.Class("Lens.Gameplay.Modules.BigWorld.BaseData");
+        area = r.Method(base, "get_IsInWitchTimeArea", kBool);
+        witchTime = r.Method(base, "get_InWitchTime", kBool);
+        gameTime = r.Method("UnityEngine.Time", "get_timeAsDouble", "System.Double", {}, true);
+        auto* prop = r.Class("Lens.Gameplay.Modules.BigWorld.SkillProperty");
+        bySlot = r.Method(prop, "GetSkillBySlot", kSkill, {kInt});
+        skillId = r.Method(r.Api().il2cpp_method_get_class(b.player), "get_id", kInt);
+        curSlot = r.Method("Lens.Gameplay.Modules.BigWorld.SkillSyncInfo", "get_curSkillSlot", kInt);
+        constexpr auto slotType = "Lens.Gameplay.Modules.BigWorld.ESkillSlotType";
+        evadeSlot = r.Enum(slotType, "Evade");
+        blockSlot = r.Enum(slotType, "Countermeasures");
+        skill1 = r.Enum(slotType, "Skill1");
+        skill2 = r.Enum(slotType, "Skill2");
+        ultimate = r.Enum(slotType, "UltraSkill");
+    }
+};
+
 struct Context {
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
     Localizer text;
@@ -105,7 +129,9 @@ struct Context {
     n::Cache metadata;
     std::optional<Bindings> bindings;
     std::optional<Trace> trace;
+    std::optional<EvadeBindings> evadeBindings;
     easy_rotation::Rotation rotation;
+    easy_rotation::EvadePolicy evadePolicy;
     Clock::time_point retry{};
     std::string lastFailure;
     std::atomic_bool running{}, developer{}, failed{};
@@ -121,6 +147,7 @@ void Log(Context& c, std::uint32_t level, std::string_view message) noexcept {
 
 void ResetSequence(Context& c) {
     c.rotation.Reset();
+    c.evadePolicy.Reset();
     if (c.trace && c.trace->previous) {
         Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "controlled hero lost");
         c.trace->previous.reset();
@@ -166,7 +193,7 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
     if (!data) return ResetSequence(c);
     Snapshot s;
     s.hero = Number(r, data, b.configId);
-    if (!settings.logging && s.hero != easy_rotation::kFarantaHero) return ResetSequence(c);
+    if (!settings.logging && !settings.autoEvade && s.hero != easy_rotation::kFarantaHero) return ResetSequence(c);
     auto* prop = r.Invoke(b.property, data);
     auto* info = r.Invoke(b.sync, data);
     if (!prop || !info) return ResetSequence(c);
@@ -193,12 +220,38 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
                 (result == Confirmation::Started ? " follow-up started" : " follow-up timed out") +
                 " skill=" + std::to_string(s.cur) + " index=" + std::to_string(s.curSub));
     }
-    if (!hit) return;
-    r.Invoke(b.follow, nullptr, {handle, &hit->id, &hit->index});
-    c.rotation.Requested(*hit, s.frame);
+    if (hit) {
+        r.Invoke(b.follow, nullptr, {handle, &hit->id, &hit->index});
+        c.rotation.Requested(*hit, s.frame);
+        if (settings.logging)
+            Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "f=" + std::to_string(s.frame) +
+                " follow-up requested skill=" + std::to_string(hit->id) + " index=" + std::to_string(hit->index));
+    }
+    if (!settings.autoEvade) {
+        c.evadePolicy.Reset();
+        return;
+    }
+    if (!c.evadeBindings) c.evadeBindings.emplace(r, b);
+    const auto& d = *c.evadeBindings;
+    const int slot = Number(r, info, d.curSlot);
+    const double gameTime = r.Value<double>(r.Invoke(d.gameTime));
+    const easy_rotation::EvadeSample sample{s.entity,
+        static_cast<std::int64_t>(std::floor(gameTime * 60.0)),
+        r.Value<bool>(r.Invoke(d.area, data)), r.Value<bool>(r.Invoke(d.witchTime, data)),
+        s.cur > 0 && (slot == d.skill1 || slot == d.skill2 || slot == d.ultimate || slot == d.blockSlot),
+        s.cur > 0 && slot == d.evadeSlot};
+    if (!c.evadePolicy.ShouldCast(sample)) return;
+    int evadeSlot = d.evadeSlot;
+    auto* evadeSkill = r.Invoke(d.bySlot, prop, {&evadeSlot});
+    if (!evadeSkill) return;
+    int skillId = Number(r, evadeSkill, d.skillId);
+    if (skillId <= 0) return;
+    int index{};
+    r.Invoke(b.follow, nullptr, {handle, &skillId, &index});
+    c.evadePolicy.Requested(sample.tick);
     if (settings.logging)
-        Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "f=" + std::to_string(s.frame) +
-            " follow-up requested skill=" + std::to_string(hit->id) + " index=" + std::to_string(hit->index));
+        Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "t=" + std::to_string(sample.tick) +
+            " auto evade requested skill=" + std::to_string(skillId));
 }
 
 struct Tick { Context& context; Settings settings; };
@@ -234,7 +287,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         { std::scoped_lock lock(c.mutex); settings = c.settings; }
         settings.logging = settings.logging && c.developer.load();
         if (!settings.logging) c.trace.reset();
-        if (!c.running.load() || (!settings.faranta && !settings.logging)) {
+        if (!c.running.load() || (!settings.faranta && !settings.autoEvade && !settings.logging)) {
             ResetSequence(c);
             c.failed.store(false);
             c.retry = {};
@@ -261,10 +314,16 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         Settings settings;
         { std::scoped_lock lock(c.mutex); settings = c.settings; }
         bool changed = false;
-        int faranta = settings.faranta ? 1 : 0, logging = settings.logging ? 1 : 0;
+        int faranta = settings.faranta ? 1 : 0, autoEvade = settings.autoEvade ? 1 : 0;
+        int logging = settings.logging ? 1 : 0;
         if (ui->checkbox(ui->user, StringView(c.text.Text("toggle.faranta", "Faranta - Normal attacks always follow up")),
                 &faranta)) {
             settings.faranta = faranta != 0;
+            changed = true;
+        }
+        if (ui->checkbox(ui->user, StringView(c.text.Text("toggle.auto-evade", "Auto evade on perfect-evade warning")),
+                &autoEvade)) {
+            settings.autoEvade = autoEvade != 0;
             changed = true;
         }
         if (developer && ui->checkbox(ui->user, StringView(c.text.Text("toggle.logging", "Log skill state")), &logging)) {
@@ -275,7 +334,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         if (changed) {
             std::scoped_lock lock(c.mutex);
             c.settings = settings;
-            c.config.Queue(Json{{"faranta", settings.faranta}, {"logging", settings.logging}});
+            c.config.Queue(Json{{"faranta", settings.faranta}, {"autoEvade", settings.autoEvade},
+                {"logging", settings.logging}});
         }
     } catch (...) { Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "draw failed"); }
 }
@@ -294,11 +354,13 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             !c->windows->end) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         auto status = c->config.Bind(host, "easy-rotation-settings", ObjectSchema({
             {"faranta", {{"type", "boolean"}}},
+            {"autoEvade", {{"type", "boolean"}}},
             {"logging", {{"type", "boolean"}}}}));
         if (!Succeeded(status)) return status;
         try {
             if (const auto saved = c->config.Read())
-                c->settings = {saved->at("faranta").get<bool>(), saved->at("logging").get<bool>()};
+                c->settings = {saved->at("faranta").get<bool>(), saved->value("autoEvade", false),
+                    saved->at("logging").get<bool>()};
         } catch (...) {}
         *output = c.release();
         return Ok();
@@ -344,6 +406,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.easy-rotation"), StringView("Easy Rotation"), StringView("Cabbird / Compeador / CarolBicsi"),
-        StringView("1.0.0"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("1.0.1"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }
