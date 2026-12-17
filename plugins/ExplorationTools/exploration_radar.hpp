@@ -55,7 +55,7 @@ public:
     // never swallowed by a live row that the caller is about to discard.
     Json Items(Access& a, Targets& targets, bool includeLive = true, Json* liveOut = nullptr) {
         Poll(a); Json result = Json::array(); Json living = Json::array();
-        for (auto& target : targets.Live(a, true)) {
+        if (includeLive || liveOut) for (auto& target : targets.Live(a, true)) {
             if (includeLive) target.area = Area(a, target.position);
             auto row = TargetJson(target);
             if (includeLive) result.push_back(row);

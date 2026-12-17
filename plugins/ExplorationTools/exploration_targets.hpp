@@ -1,5 +1,6 @@
 #pragma once
 #include "exploration_access.hpp"
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -26,6 +27,7 @@ struct Target {
     int liveMapId{};
     int playable{};
     int pet{};   // kibo species id, for the live monster; lets starlink entries borrow a position
+    std::vector<int> pets;
 };
 inline double Distance(Vec3 a, Vec3 b) {
     const double x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
@@ -33,6 +35,21 @@ inline double Distance(Vec3 a, Vec3 b) {
 }
 inline bool Finite(Vec3 point) { return std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z); }
 inline bool EggPosition(Vec3 point) { return Finite(point) && (point.x != 0 || point.y != 0 || point.z != 0); }
+
+inline int EnemyPetId(Access& a, Object* enemy) {
+    if (!enemy) return 0;
+    const auto type = a.Type(enemy);
+    if (const auto* method = a.r.TryMethod(type, "GetBasePetId", "@value")) {
+        try { const int pet = a.Int(a.r.Invoke(method, enemy)); if (pet > 0) return pet; } catch (...) {}
+    }
+    if (const auto* method = a.r.TryMethod(type, "get_petId", "@value")) {
+        try { const int pet = a.Int(a.r.Invoke(method, enemy)); if (pet > 0) return pet; } catch (...) {}
+    }
+    if (auto* field = a.r.TryField(type, "petId", "@value")) {
+        try { const int pet = a.Int(a.r.FieldBox(enemy, field)); if (pet > 0) return pet; } catch (...) {}
+    }
+    return 0;
+}
 
 // A spawn location alone is not evidence of an egg. Only merge data for the
 // displayed world. Keep the route's original IDs and visit semantics untouched.
@@ -86,19 +103,19 @@ std::vector<Target> MergeReportRows(int world, const std::vector<Target>& route,
 inline int MonsterPet(Access& a, Object* data) {
     try {
         if (auto* enemy = a.Get(data, "config")) {
-            const int pet = a.Int(a.Call(enemy, "get_petId"));
+            const int pet = EnemyPetId(a, enemy);
             if (pet > 0) return pet;
         }
         const int config = a.Int(a.Call(data, "get_configId"));
         if (config > 0) {
             if (auto* enemy = a.Table("TDEnemyTable", config)) {
-                const int pet = a.Int(a.Call(enemy, "get_petId"));
+                const int pet = EnemyPetId(a, enemy);
                 if (pet > 0) return pet;
             }
             if (auto* pack = a.Table("TDEnemyPackTable", config)) {
                 const int enemyId = a.Int(a.Call(pack, "get_enemyId"));
                 if (enemyId > 0) if (auto* enemy = a.Table("TDEnemyTable", enemyId)) {
-                    const int pet = a.Int(a.Call(enemy, "get_petId"));
+                    const int pet = EnemyPetId(a, enemy);
                     if (pet > 0) return pet;
                 }
             }
@@ -110,20 +127,16 @@ inline Json TargetJson(const Target& t) {
     return {{"id", t.id}, {"teleport_id", t.id > 0 ? Json(t.id) : Json(nullptr)}, {"name", t.name}, {"kind", t.kind},
         {"group", t.group}, {"known", t.known}, {"completed", t.complete}, {"active", t.active}, {"source", t.source},
         {"area_id", t.area}, {"egg_tier", t.eggTier}, {"egg_element", t.eggElement}, {"rare", t.rare}, {"pet", t.pet},
+        {"pets", t.pets},
         {"x", t.position.x}, {"y", t.position.y}, {"z", t.position.z}};
 }
-// The kibo a wild enemy group stands for: map object id -> map row (expandId) -> enemy group
-// table (enemy list) -> enemy table (pet id). The starlink guide uses it to place wild kibo
-// across the whole map instead of only the ones loaded around the player.
-inline int EnemyGroupPet(Access& a, int scene, int id) {
+// A wild enemy group may represent multiple species.
+inline std::vector<int> EnemyGroupPets(Access& a, int group) {
+    std::vector<int> out;
+    if (group <= 0) return out;
     try {
-        auto* mapRow = a.StaticCall("Azur.Gameplay.Table.TDWorldmapTable", "GetData",
-            {a.Box<std::int32_t>(id), a.Box<std::int32_t>(scene)});
-        if (!mapRow) return 0;
-        const int group = a.Int(a.Get(mapRow, "expandId"));
-        if (group <= 0) return 0;
         auto* groupRow = a.Table("TDWorldEnemyGroupTable", group);
-        if (!groupRow) return 0;
+        if (!groupRow) return out;
         for (auto* boxed : a.Items(a.Call(groupRow, "GetEnemyList"))) {
             const int enemyId = a.Int(boxed);
             if (enemyId <= 0) continue;
@@ -135,13 +148,11 @@ inline int EnemyGroupPet(Access& a, int scene, int id) {
                 }
             }
             if (!enemy) continue;
-            int pet{};
-            try { pet = a.Int(a.Call(enemy, "GetBasePetId")); } catch (...) {}
-            if (pet <= 0) { try { pet = a.Int(a.Get(enemy, "petId")); } catch (...) {} }
-            if (pet > 0) return pet;
+            const int pet = EnemyPetId(a, enemy);
+            if (pet > 0 && std::find(out.begin(), out.end(), pet) == out.end()) out.push_back(pet);
         }
     } catch (...) {}
-    return 0;
+    return out;
 }
 inline bool Position(Access& a, int scene, int id, Vec3& position, int* spawner = nullptr, Object** mapRow = nullptr, int* playable = nullptr) {
     auto* row = a.StaticCall("Azur.Gameplay.Table.TDWorldmapTable", "GetData", {a.Box<std::int32_t>(id), a.Box<std::int32_t>(scene)});
@@ -308,7 +319,10 @@ public:
                 target.complete = target.known && found->second;
             } else target.complete = Complete(a, id);
             target.active = Active(a, id); target.spot = spec.group == 4;
-            if (spec.group == 5) target.pet = EnemyGroupPet(a, scene, id);
+            if (spec.group == 5) {
+                target.pets = EnemyGroupPets(a, target.playable);
+                if (!target.pets.empty()) target.pet = target.pets.front();
+            }
             EggInfo(a, target); building_.push_back(std::move(target));
         }
         if (category_ < std::size(kTypes)) return;
