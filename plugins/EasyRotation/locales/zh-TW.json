@@ -3,9 +3,18 @@
   "locale": "zh-TW",
   "messages": {
     "window.title": "簡化輸出循環",
-    "plugin.description": "法蘭塔普攻追擊與完美閃避預警自動閃避",
+    "plugin.description": "法蘭塔普攻追擊、自動閃避與攻擊格擋",
     "toggle.faranta": "法蘭塔 - 普攻必定追擊",
     "toggle.auto-evade": "完美閃避預警時自動閃避",
+    "toggle.auto-parry": "自動防禦敵方攻擊",
+    "setting.parry-lead": "格擋提前幀數",
+    "setting.dodge-lead": "閃避提前幀數",
+    "toggle.projectiles": "防禦敵方彈體",
+    "toggle.rings": "閃避紅圈攻擊",
+    "setting.reach": "彈體判定範圍（米）",
+    "toggle.markers": "閃避地面預警區域",
+    "setting.marker-fill": "預警填充閾值（%）",
+    "toggle.interrupt": "防禦時打斷戰鬥技能",
     "toggle.logging": "記錄技能狀態",
     "error.native": "無法取得技能資料，請查看執行日誌"
   }
