@@ -33,11 +33,13 @@ static_assert(sizeof(Point) == 3 * sizeof(float));
 
 template<class T> T Get(Runtime& r, Object* o, std::string_view name, std::string_view type = native::ScalarName<T>(),
                         std::initializer_list<std::string_view> signature = {}, std::initializer_list<void*> args = {}) {
+    native::Require(o != nullptr, "World HUD object is unavailable");
     return r.Value<T>(r.Invoke(r.Method(r.Api().v1.il2cpp_object_get_class(o), name, type, signature), o, args), type);
 }
 
 inline Object* Ref(Runtime& r, Object* o, std::string_view name, std::string_view type,
                    std::initializer_list<std::string_view> signature = {}, std::initializer_list<void*> args = {}) {
+    native::Require(o != nullptr, "World HUD object is unavailable");
     return r.Invoke(r.Method(r.Api().v1.il2cpp_object_get_class(o), name, type, signature), o, args);
 }
 
@@ -64,9 +66,19 @@ inline std::vector<std::int32_t> TableIds(Runtime& r, std::string_view type) {
     auto* cls = r.Api().v1.il2cpp_object_get_class(keys);
     const auto* next = r.Method(cls, "MoveNext", kBool);
     const auto* current = r.Method(cls, "get_Current", kInt);
+    const auto* dispose = r.Is(keys, r.Class("System.IDisposable"))
+        ? r.Method("System.IDisposable", "Dispose", "System.Void") : nullptr;
     std::vector<std::int32_t> ids;
-    while (r.Value<bool>(r.Invoke(next, keys)))
-        ids.push_back(r.Value<std::int32_t>(r.Invoke(current, keys)));
+    try {
+        while (r.Value<bool>(r.Invoke(next, keys))) {
+            native::Require(ids.size() < 100000, "World HUD table exceeds its limit");
+            ids.push_back(r.Value<std::int32_t>(r.Invoke(current, keys)));
+        }
+    } catch (...) {
+        if (dispose) { try { r.Invoke(dispose, keys); } catch (...) {} }
+        throw;
+    }
+    if (dispose) r.Invoke(dispose, keys);
     return ids;
 }
 
@@ -549,7 +561,7 @@ inline std::size_t DrawMarkers(const CabbirdUiServiceV1& ui, const CabbirdTextur
         }
         const auto outline = row.special ? 0xfaf5579cu : row.egg ? 0xf2050d14u : 0xfa12140au;
         const float stroke = row.special ? 1.15f : 1.0f;
-        if (!ui.overlay_rect_filled) {
+        if (row.special) {
             for (float ox : {-stroke, stroke})
                 for (float oy : {-stroke, stroke})
                     ui.overlay_text(ui.user, tx + ox, ty + oy, StringView(row.caption), outline, font);
@@ -647,18 +659,6 @@ struct Plugin {
             const auto now = Clock::now();
             Runtime r(*api, &c.metadata);
             const bool portraits = c.textures && c.portraits.load();
-            if (c.textures) {
-                // Complete a readback already in flight, but don't start the next one after disabling portraits.
-                if (!portraits) c.icons.CancelQueued();
-                try { c.icons.Tick(r, *c.textures, now); }
-                catch (const std::exception& e) {
-                    if (c.iconError != e.what()) {
-                        c.iconError = e.what();
-                        Log(c, c.iconError, CABBIRD_CORE_LOG_LEVEL_V1_WARNING);
-                    }
-                }
-            }
-            if (now < c.scan.next && (c.scan.ready.empty() || now < c.nextDraw)) return sdk::Ok();
             const auto p = ReadPlayer(c.player);
             const bool valid = PlayerValid(p);
             // During login the world classes are not loaded yet. The player
@@ -666,6 +666,7 @@ struct Plugin {
             if (!valid) {
                 if (c.scene && now - c.lastPlayer < std::chrono::milliseconds(150)) return sdk::Ok();
                 ForgetScene(c);
+                if (c.icons.HasWork() || c.icons.NeedsCleanup()) c.icons.Stop(r);
                 c.retry = now + std::chrono::milliseconds(100);
                 if (c.debug.load()) Report(c, "hidden reason=player_unavailable");
                 return sdk::Ok();
@@ -674,6 +675,7 @@ struct Plugin {
             c.lastPlayer = now;
             if (scene.id != c.scene || p.generation != c.generation) {
                 ForgetScene(c);
+                if (c.icons.HasWork() || c.icons.NeedsCleanup()) c.icons.Stop(r);
                 c.scene = scene.id;
                 c.generation = p.generation;
             }
@@ -686,6 +688,17 @@ struct Plugin {
                 if (debug) Report(c, "hidden reason=" + std::string(scene.hidden));
                 return sdk::Ok();
             }
+            if (c.textures) {
+                if (!portraits) c.icons.CancelQueued();
+                try { c.icons.Tick(r, *c.textures, now); }
+                catch (const std::exception& e) {
+                    if (c.iconError != e.what()) {
+                        c.iconError = e.what();
+                        Log(c, c.iconError, CABBIRD_CORE_LOG_LEVEL_V1_WARNING);
+                    }
+                }
+            }
+            if (now < c.scan.next && (c.scan.ready.empty() || now < c.nextDraw)) return sdk::Ok();
             if constexpr (requires { c.scanner.Prepare(r); }) {
                 if (!c.scanner.Prepare(r)) return sdk::Ok();
             }
@@ -786,7 +799,7 @@ struct Plugin {
     static void CABBIRD_CALL Update(void* raw, double) noexcept {
         auto& c = *static_cast<Context*>(raw);
         const auto start = Clock::now();
-        if (start < c.retry) return;
+        if (start < c.retry && !c.icons.ReadingPixels()) return;
         if (start < c.scan.next && (c.scan.ready.empty() || start < c.nextDraw) && !c.icons.HasWork()) return;
         const auto status = c.runtime->with_runtime_v2(c.runtime->user, Read, &c);
         if (!Succeeded(status)) ForgetScene(c);
@@ -925,6 +938,7 @@ struct Plugin {
         return c.runtime->with_runtime_v2(c.runtime->user, [](void* data, const CabbirdIl2CppApiV2* api) noexcept {
             auto& context = *static_cast<Context*>(data);
             try {
+                if (!api) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
                 Runtime runtime(*api, &context.metadata);
                 context.icons.Stop(runtime);
                 return sdk::Ok();
@@ -951,22 +965,29 @@ struct Plugin {
             spec.maximum_width = 1200;
             spec.maximum_height = 800;
             spec.default_open = 1;
-            return c.windows->register_window(c.windows->user, &spec, &c.window);
+            const auto status = c.windows->register_window(c.windows->user, &spec, &c.window);
+            if (!Succeeded(status) && c.cleanup.id) {
+                c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.cleanup);
+                c.cleanup = {};
+            }
+            return status;
         } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
     }
     static CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         auto& c = *static_cast<Context*>(raw);
-        if (!c.config.Stop()) return Status(CABBIRD_STATUS_V1_FAILED);
+        const bool configSaved = c.config.Stop();
+        CabbirdStatusV1 result = sdk::Ok();
         if (c.cleanup.id) {
             const auto status = c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.cleanup);
-            if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return status;
-            c.cleanup = {};
+            if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) result = status;
+            else c.cleanup = {};
         }
-        if (!c.window.id) return sdk::Ok();
-        const auto result = c.windows->release_window(c.windows->user, c.window);
-        if (!Succeeded(result) && result.code != CABBIRD_STATUS_V1_NOT_FOUND) return result;
-        c.window = {};
-        return sdk::Ok();
+        if (c.window.id) {
+            const auto status = c.windows->release_window(c.windows->user, c.window);
+            if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) result = status;
+            else c.window = {};
+        }
+        return !configSaved && Succeeded(result) ? Status(CABBIRD_STATUS_V1_FAILED) : result;
     }
     static void CABBIRD_CALL Unload(void* raw) noexcept { delete static_cast<Context*>(raw); }
     static CabbirdStatusV1 Entry(CabbirdPluginDescriptorV1* d) noexcept {
