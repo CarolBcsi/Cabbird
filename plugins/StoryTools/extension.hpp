@@ -191,8 +191,8 @@ private:
     std::atomic_bool bulk_{}, task_pending_{}, auto_skip_intent_{};
     std::atomic<const char*> task_hint_{}; // String literals only, no game objects on the UI thread.
     PlaybackTiming timing_;
-    bool guide_pending_{}, guide_manual_{}, tutorial_manual_{}, wants_skip_{}, auto_skip_ready_{}, animation_attempted_{}, dialog_fallback_{};
-    ULONGLONG next_native_{}, next_guide_{}, bulk_started_{}, bulk_idle_{}, skip_once_until_{}, fragment_since_{}, branch_since_{}, last_recovery_{}, next_dialog_{};
+    bool guide_pending_{}, guide_manual_{}, tutorial_manual_{}, wants_skip_{}, auto_skip_ready_{}, was_playing_{}, animation_attempted_{}, dialog_fallback_{};
+    ULONGLONG next_native_{}, next_guide_{}, bulk_started_{}, bulk_idle_{}, skip_once_until_{}, fragment_since_{}, section_ready_since_{}, story_ended_at_{}, branch_since_{}, last_recovery_{}, next_dialog_{};
     unsigned bulk_count_{};
     CabbirdIl2CppGCHandleV1 last_branch_{}, last_fragment_{}, last_section_{};
     std::mutex view_mutex_;
@@ -761,6 +761,8 @@ private:
             self.books_.Reset(); self.task_hint_ = nullptr;
             self.auto_skip_ready_ = false; self.dialog_fallback_ = false;
             self.timing_ = {};
+            self.was_playing_ = false;
+            self.section_ready_since_ = 0; self.story_ended_at_ = 0;
             self.guide_pending_ = self.guide_manual_ = self.tutorial_manual_ = false;
             cabbird::plugins::native::Runtime native(*api, &self.native_cache_);
             const auto r = native.View();
