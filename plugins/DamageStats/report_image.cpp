@@ -15,10 +15,37 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <random>
 
 namespace damage_stats {
 namespace {
+class GdiplusSession {
+public:
+    GdiplusSession() {
+        std::scoped_lock lock(mutex_);
+        if (!users_) {
+            Gdiplus::GdiplusStartupInput input;
+            if (Gdiplus::GdiplusStartup(&token_, &input, nullptr) != Gdiplus::Ok) return;
+        }
+        ++users_;
+        ready_ = true;
+    }
+    ~GdiplusSession() {
+        if (!ready_) return;
+        std::scoped_lock lock(mutex_);
+        if (!--users_) Gdiplus::GdiplusShutdown(token_);
+    }
+    explicit operator bool() const { return ready_; }
+    GdiplusSession(const GdiplusSession&) = delete;
+    GdiplusSession& operator=(const GdiplusSession&) = delete;
+private:
+    static inline std::mutex mutex_;
+    static inline ULONG_PTR token_{};
+    static inline std::size_t users_{};
+    bool ready_{};
+};
+
 std::wstring Wide(const std::string& value) {
     const int length = MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, nullptr, 0);
     std::wstring text(length, L'\0');
@@ -70,10 +97,8 @@ void ReportIcons::LoadOverrides(const std::filesystem::path& directory, std::siz
     std::error_code ec;
     const std::filesystem::directory_iterator entries(directory, ec);
     if (ec || entries == std::filesystem::directory_iterator{}) return;
-    Gdiplus::GdiplusStartupInput startup;
-    ULONG_PTR token{};
-    if (Gdiplus::GdiplusStartup(&token, &startup, nullptr) != Gdiplus::Ok) return;
-    struct Shutdown { ULONG_PTR token; ~Shutdown() { Gdiplus::GdiplusShutdown(token); } } shutdown{token};
+    GdiplusSession session;
+    if (!session) return;
     for (const auto& entry : entries) {
         if (!entry.is_regular_file(ec) || entry.is_symlink(ec)) continue;
         const auto name = entry.path().filename().u8string();
@@ -405,10 +430,8 @@ static TimelineArt PaintTimelinePixels(const Encounter& encounter, const Formati
 TimelineArt PaintTimeline(const Encounter& encounter, const Formation& formation, const nlohmann::json& names,
                           const ReportIcons& icons, std::span<const Timeline* const> events,
                           std::span<const BuffRange* const> ranges, double from, double to, int page, int density) {
-    Gdiplus::GdiplusStartupInput startup;
-    ULONG_PTR token{};
-    if (Gdiplus::GdiplusStartup(&token, &startup, nullptr) != Gdiplus::Ok) return {};
-    struct Shutdown { ULONG_PTR token; ~Shutdown() { Gdiplus::GdiplusShutdown(token); } } shutdown{token};
+    GdiplusSession session;
+    if (!session) return {};
     return PaintTimelinePixels(encounter, formation, names, icons, events, ranges, from, to, page, true, density);
 }
 
@@ -2293,10 +2316,8 @@ std::vector<std::uint8_t> SheetPng(const Sheet& sheet,const ReportIcons* icons,c
                                     ReportLettering* lettering) {
     using namespace Gdiplus;
     if (sheet.rows.empty()) return {};
-    GdiplusStartupInput startup;
-    ULONG_PTR token{};
-    if (GdiplusStartup(&token,&startup,nullptr)!=Ok) return {};
-    struct Shutdown { ULONG_PTR token; ~Shutdown(){GdiplusShutdown(token);} } shutdown{token};
+    GdiplusSession session;
+    if (!session) return {};
     // Only the interactive sheet goes through a DX11 texture. Keep the
     // logical click coordinates and full export resolution independent.
     const int height=sheet.Height();
@@ -2315,10 +2336,8 @@ std::vector<std::uint8_t> SheetPng(const Sheet& sheet,const ReportIcons* icons,c
 
 std::vector<std::uint8_t> OverviewPng(const Encounter& e, const HistoryLabel& meta, const ReportLabels& labels, const ReportIcons& icons, const Fight* live, ReportComposition* composition, bool compact, float density,const GlassStyle* playerStyle) {
     using namespace Gdiplus;
-    GdiplusStartupInput startup;
-    ULONG_PTR token{};
-    if(GdiplusStartup(&token,&startup,nullptr)!=Ok) return {};
-    struct Shutdown { ULONG_PTR token; ~Shutdown(){GdiplusShutdown(token);} } shutdown{token};
+    GdiplusSession session;
+    if (!session) return {};
     const ReportLayout layout(e,false,compact);
     const int w=std::max(1,int(std::round(layout.Width()*density)));
     const int h=std::max(1,int(std::round(layout.Height()*density)));
@@ -2551,7 +2570,10 @@ public:
         if (!Preamble()) return Error::File;
         file_.close();
         if (file_.fail()) return Error::File;
-        if (!MoveFileW(tmp_.c_str(),output.c_str())) return std::filesystem::exists(output)?Error::Exists:Error::File;
+        if (!MoveFileW(tmp_.c_str(),output.c_str())) {
+            std::error_code ec;
+            return std::filesystem::exists(output,ec) && !ec ? Error::Exists : Error::File;
+        }
         tmp_.clear();
         return Error::None;
     }
@@ -2649,12 +2671,13 @@ Error SavePng(const Encounter& e, const HistoryLabel& meta, const ReportLabels& 
     if (stopped()) return Error::Cancelled;
     if (animated && full) return Error::Invalid;
     if (output.extension()!=(animated ? L".apng" : L".png")) return Error::Invalid;
-    GdiplusStartupInput startup;
-    ULONG_PTR token{};
-    if (GdiplusStartup(&token, &startup, nullptr) != Ok) return Error::File;
-    struct Shutdown { ULONG_PTR token; ~Shutdown() { GdiplusShutdown(token); } } shutdown{token};
+    GdiplusSession session;
+    if (!session) return Error::File;
     const ReportLayout layout(e,full);
-    std::filesystem::create_directories(output.parent_path());
+    if (output.parent_path().empty()) return Error::File;
+    std::error_code directoryError;
+    std::filesystem::create_directories(output.parent_path(), directoryError);
+    if (directoryError) return Error::File;
     if (!pixelWidth || pixelWidth>65535) return Error::Invalid;
     const int printScale=int((pixelWidth+1279)/1280);
     const auto film=icons.art.film.load();
