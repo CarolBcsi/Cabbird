@@ -101,7 +101,6 @@ cabbird_add_plugin(HomeAutomation
     SHARED_ASSET plugins/shared/assets/names.json)
 target_link_libraries(HomeAutomation PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(HomeAutomation PRIVATE /utf-8)
-
 cabbird_add_plugin(AutoShop
     SOURCES plugins/AutoShop/plugin.cpp
     MANIFEST plugins/AutoShop/manifest.json
@@ -115,6 +114,13 @@ cabbird_add_plugin(DormOutfit
     PACKAGE_NAME DormOutfit)
 target_link_libraries(DormOutfit PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(DormOutfit PRIVATE /utf-8)
+
+cabbird_add_plugin(ModelSwap
+    SOURCES plugins/ModelSwap/plugin.cpp
+    MANIFEST plugins/ModelSwap/manifest.json
+    PACKAGE_NAME ModelSwap)
+target_link_libraries(ModelSwap PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(ModelSwap PRIVATE /utf-8)
 
 cabbird_add_plugin(SpecialDormOutfit
     SOURCES plugins/SpecialDormOutfit/plugin.cpp

@@ -38,6 +38,7 @@
 | 自由飞行（Free Flight） | `cabbird.free-flight` | Cabbird / CarolBicsi | 镜头方向自由移动、升降与悬停 |
 | 无敌模式（God Mode） | `cabbird.god-mode` | Cabbird / CarolBicsi | 当前受控英雄的无敌效果，可配置切换或按住快捷键 |
 | Buff 管理（Buff Tools） | `carolbicsi.buff-tools` | CarolBicsi | 按名称、目标与类别选择原生 Buff，查看效果及数值、收藏并在切换角色后继续应用 |
+| 角色模型替换（Model Swap） | `cabbird.model-swap` | Cabbird | 用游戏内已有角色模型替换目标角色模型，仅在本机显示 |
 | 后台静音（Background Mute） | `cabbird.background-mute` | Cabbird | 后台静音本进程音频，回到前台或停用插件时恢复 |
 | 反虚化（No Camera Fade） | `initcool.no-camera-fade` | initcool | 近距离相机下保持角色模型可见 |
 | 特殊奇波标记（Special Kibo Markers） | `cabbird.special-kibo-markers` | Cabbird / CarolBicsi | 全图常驻、临时显示、自定义距离与快捷键，支持强制刷新 |
@@ -129,6 +130,7 @@
 | 更好的动作（BetterPose） | `config-better-pose-settings.json` |
 | 相机工具（Camera Tools） | `config-camera-tools-settings.json` |
 | 第一人称视角（First Person） | `config-first-person-settings.json` |
+| 角色模型替换（Model Swap） | `config-model-swap-categories-settings.json` |
 | 家园奇波排班 | `config-home-kibo-planner-settings.json` |
 | 抓工作奇波 | `config-work-kibo-settings.json` |
 | 首领巡回 | `config-boss-kibo-settings.json` |

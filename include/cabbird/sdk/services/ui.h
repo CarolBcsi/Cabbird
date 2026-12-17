@@ -303,6 +303,10 @@ typedef struct CabbirdUiServiceV1 {
         void* user, const CabbirdUiScreenPrimitiveV1* primitives, size_t count);
     // Returns 1 only while hovered. pressed is the left-button down edge.
     int (CABBIRD_CALL *item_pointer)(void* user, float* x, float* y, int32_t* pressed);
+    /* Optional dropdown selection control. Item strings and the array are borrowed only for this call. */
+    int (CABBIRD_CALL *combo)(
+        void* user, CabbirdStringViewV1 label, const CabbirdStringViewV1* items,
+        size_t item_count, size_t* selected_index);
 } CabbirdUiServiceV1;
 
 #ifdef __cplusplus
