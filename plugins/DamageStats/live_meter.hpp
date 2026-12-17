@@ -314,7 +314,7 @@ public:
         return true;
     }
     void UnownedHit(Clock::time_point now,int skill,double damage,HitTraits traits) {
-        if (!Active() || !std::isfinite(damage) || damage<0.5) return;
+        if (!Active() || !std::isfinite(damage) || damage<0.5 || damage>1e12) return;
         observations.push_back({Observation::UnownedHit,started+std::chrono::duration_cast<std::chrono::nanoseconds>(now-first).count(),
             {},static_cast<std::uint64_t>(std::round(damage)),{},skill,traits});
     }
@@ -324,7 +324,7 @@ public:
                 std::uint64_t petGuid = 0, HitTraits traits = {}) {
         // The archive stores whole points per hit. Use the same unit for
         // rankings, source totals and the live graph before aggregating.
-        if (player <= 0 || !std::isfinite(damage) || damage < 0) return;
+        if (player <= 0 || !std::isfinite(damage) || damage < 0 || damage > 1e12) return;
         damage = std::round(damage);
         Expire(now);
         if (players.empty()) {
