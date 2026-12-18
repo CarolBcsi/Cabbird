@@ -10,6 +10,7 @@
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/plugin_support/home_names.hpp"
 #include "production_order.hpp"
+#include "task_schedule.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -57,7 +58,7 @@ enum class Outcome { Sent, Wait, Full, Idle, NoMill };
 struct TickResult {
     Outcome outcome{};
     int collected{}, confirmedCrop{}, confirmedUnits{}, refusedCrop{}, sentCrop{}, sentUnits{};
-    int sleepSeconds{};  // Full / Idle: until the earliest mill finishes its whole queue
+    home_schedule::Wake wake;
 };
 
 constexpr auto World = "Lens.Gameplay.Modules.Azur.AzurWorld";
@@ -172,7 +173,7 @@ inline Queue Progress(Runtime& r, Object* build, double now) {
 
 class State {
 public:
-    void Reset() { failed_.clear(); pending_.reset(); byCrop_.clear(); }
+    void Reset() { failed_.clear(); pending_.reset(); byCrop_.clear(); collecting_.clear(); }
     // Crops whose order the mill refused in this run.
     [[nodiscard]] bool Refused() const noexcept { return !failed_.empty(); }
 
@@ -296,13 +297,13 @@ public:
                 return result;
             }
         }
-        if (collect) result.collected = Collect(r, module, mills, now);
+        if (collect) result.collected = Collect(r, module, mills, now, confirmWait);
         const Building* target{};
         for (const auto& mill : mills)
             if (static_cast<int>(QueueItems(r, mill.data).size()) < MaxQueue(r, module, mill.id)) { target = &mill; break; }
         if (!target) {
             result.outcome = Outcome::Full;
-            result.sleepSeconds = NextFinish(r, mills, now);
+            result.wake = NextWake(r, mills, now, collect, result.collected > 0, confirmWait);
             return result;
         }
         for (const auto& job : jobs) {
@@ -325,7 +326,7 @@ public:
             return result;
         }
         result.outcome = Outcome::Idle;
-        result.sleepSeconds = NextFinish(r, mills, now);
+        result.wake = NextWake(r, mills, now, collect, result.collected > 0, confirmWait);
         return result;
     }
 
@@ -352,11 +353,14 @@ private:
         catch (...) { return 0; }
     }
     // A mill is collected once its whole queue is done, never halfway.
-    static int Collect(Runtime& r, Object* module, const std::vector<Building>& mills, double now) {
+    int Collect(Runtime& r, Object* module, const std::vector<Building>& mills, double now, double confirmWait) {
         int collected{};
         for (const auto& mill : mills) {
             const auto queue = Progress(r, mill.data, now);
             if (queue.left != 0 || queue.done <= 0 || !CanReward(r, mill.data)) continue;
+            if (const auto it = collecting_.find(mill.guid);
+                it != collecting_.end() && std::chrono::duration<double>(Clock::now() - it->second).count() < confirmWait) continue;
+            collecting_[mill.guid] = Clock::now();
             auto guid = mill.guid;
             r.Invoke(r.Method(ProductModule, "ReqProductFinish", "System.Void",
                 {"System.UInt32", "System.Action<System.Int32,Protocal.Cs.SCProductFinish>"}), module, {&guid, nullptr});
@@ -364,13 +368,26 @@ private:
         }
         return collected;
     }
-    static int NextFinish(Runtime& r, const std::vector<Building>& mills, double now) {
-        double best{};
+    home_schedule::Wake NextWake(Runtime& r, const std::vector<Building>& mills, double now, bool collect,
+                                 bool requestInFlight, double confirmWait) {
+        if (requestInFlight) return home_schedule::Immediate();
+        home_schedule::Timers timers;
+        const auto localNow = Clock::now();
         for (const auto& mill : mills) {
             const auto queue = Progress(r, mill.data, now);
-            if (queue.left > 0 && (best == 0 || queue.seconds < best)) best = std::max(queue.seconds, 1.0);
+            if (queue.left > 0) {
+                if (queue.seconds > 0.0) timers.After(queue.seconds);
+                else return home_schedule::Immediate();
+                continue;
+            }
+            if (!collect || queue.done <= 0) continue;
+            const auto it = collecting_.find(mill.guid);
+            if (it == collecting_.end()) return home_schedule::Immediate();
+            const double remaining = confirmWait - std::chrono::duration<double>(localNow - it->second).count();
+            if (remaining > 0.0) timers.After(remaining);
+            else return home_schedule::Immediate();
         }
-        return static_cast<int>(std::ceil(best));
+        return timers.Any() ? home_schedule::Timed(timers.Best()) : home_schedule::Idle();
     }
     static Object* Units(Runtime& r, std::uint32_t value) {
         auto* array = r.Array(r.Class("System.UInt32"), 1);
@@ -386,5 +403,6 @@ private:
     std::map<int, Entry> byCrop_;
     std::set<int> failed_;
     std::optional<Pending> pending_;
+    std::map<std::uint32_t, Clock::time_point> collecting_;
 };
 } // namespace cabbird::plugins::mill

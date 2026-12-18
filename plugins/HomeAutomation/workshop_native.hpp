@@ -11,6 +11,7 @@
 // Cooking and goods orders go out one at a time and are confirmed against the destination's product queue.
 #include "cabbird/plugin_support/home_names.hpp"
 #include "mill_native.hpp"
+#include "task_schedule.hpp"
 #include "cabbird/plugin_support/xlua_values.hpp"
 
 #include <algorithm>
@@ -94,6 +95,7 @@ enum class Outcome { Sent, Wait, Full, Idle, NoSite };
 struct OrderResult {
     Outcome outcome{};
     int confirmedKey{}, confirmedUnits{}, refusedKey{}, collected{};
+    home_schedule::Wake wake;
 };
 
 inline std::vector<int> Numbers(const std::string& text, char separator) {
@@ -282,6 +284,7 @@ public:
         int skipped{};      // wanted eggs whose catch card the bag lacks
         int missingCard{};  // one such card, 0 for none
         std::string cardError;  // why catch cards could not be read; eggs then go out without the card check
+        home_schedule::Wake wake;
     };
     // kinds: egg kinds to hatch, in priority order.
     TickResult Tick(Runtime& r, const std::vector<int>& kinds, bool collect, double confirmWait) {
@@ -308,7 +311,10 @@ public:
             std::erase_if(collecting_, [&](const auto& entry) { return !active.contains(entry.first); });
         }
         TickResult result{sent, collected, std::exchange(cancelledSinceTick_, 0)};
-        if (kinds.empty() || stakes.empty()) return result;
+        if (kinds.empty() || stakes.empty()) {
+            if (!collected) result.wake = home_schedule::Idle();
+            return result;
+        }
         std::vector<Egg> eggs;
         // Hatching uses the egg's catch card. With none left the game refuses the egg with a message, and
         // every following egg would show it again, so eggs whose card is used up are skipped. The bag is
@@ -362,7 +368,10 @@ public:
                 }
             if (chosen) break;
         }
-        if (!chosen) return result;
+        if (!chosen) {
+            result.wake = NextWake(r, stakes, now, collect, collected > 0, confirmWait);
+            return result;
+        }
         for (const auto& stake : stakes) {
             // Eggs already given to the stake hold a place even before its queue shows them.
             const auto queued = static_cast<int>(QueueItems(r, stake.data).size());
@@ -380,6 +389,7 @@ public:
             ++result.sent;
             break;
         }
+        if (result.sent == 0) result.wake = NextWake(r, stakes, now, collect, collected > 0, confirmWait);
         return result;
     }
     [[nodiscard]] bool Refused() const noexcept { return !refused_.empty(); }
@@ -406,6 +416,28 @@ private:
         return observedQueued_.erase(egg.guid) && cancelled_.insert(egg.guid).second;
     }
     static double Seconds(Clock::time_point since) { return std::chrono::duration<double>(Clock::now() - since).count(); }
+    home_schedule::Wake NextWake(Runtime& r, const std::vector<Building>& stakes, double now, bool collect,
+                                 bool requestInFlight, double confirmWait) {
+        if (requestInFlight) return home_schedule::Immediate();
+        home_schedule::Timers timers;
+        const auto localNow = Clock::now();
+        for (const auto& stake : stakes) {
+            for (auto* entry : QueueItems(r, stake.data)) {
+                if (!entry) continue;
+                const auto finish = static_cast<double>(r.Read<std::uint32_t>(entry, "finishTime", "System.UInt32"));
+                if (finish > now) { timers.After(finish - now); continue; }
+                if (finish <= 0 || !collect) continue;
+                const auto guid = r.Read<std::uint32_t>(entry, "guid", "System.UInt32");
+                const auto key = (static_cast<std::uint64_t>(stake.guid) << 32) | guid;
+                const auto it = collecting_.find(key);
+                if (it == collecting_.end()) return home_schedule::Immediate();
+                const double remaining = confirmWait - std::chrono::duration<double>(localNow - it->second).count();
+                if (remaining > 0.0) timers.After(remaining);
+                else return home_schedule::Immediate();
+            }
+        }
+        return timers.Any() ? home_schedule::Timed(timers.Best()) : home_schedule::Idle();
+    }
     static std::vector<Building> Find(Runtime& r) {
         const auto hatch = r.Enum("Protocal.Cs.WorldMapBuildType", "WmbtHatch");
         std::vector<Building> result;
@@ -539,7 +571,11 @@ public:
             room = room || queued.back() < MaxQueue(r, module, building.id);
         }
         // Full: every queue is taken, orders wait. Idle: a queue is free but no order can go now.
-        if (!room) { result.outcome = Outcome::Full; return result; }
+        if (!room) {
+            result.outcome = Outcome::Full;
+            result.wake = NextWake(r, buildings, now, collect, result.collected > 0, confirmWait);
+            return result;
+        }
         for (const auto& [order, wanted] : orders) {
             if (wanted <= 0 || refused_.contains(order.key) || order.items.empty()) continue;
             int units = wanted;
@@ -560,6 +596,7 @@ public:
             }
         }
         result.outcome = Outcome::Idle;
+        result.wake = NextWake(r, buildings, now, collect, result.collected > 0, confirmWait);
         return result;
     }
 
@@ -570,6 +607,27 @@ private:
         std::vector<mill::ProductionEntry> queue;
         Clock::time_point sent;
     };
+    home_schedule::Wake NextWake(Runtime& r, const std::vector<Building>& buildings, double now, bool collect,
+                                 bool requestInFlight, double confirmWait) {
+        if (requestInFlight) return home_schedule::Immediate();
+        home_schedule::Timers timers;
+        const auto localNow = Clock::now();
+        for (const auto& building : buildings) {
+            const auto queue = mill::Progress(r, building.data, now);
+            if (queue.left > 0) {
+                if (queue.seconds > 0.0) timers.After(queue.seconds);
+                else return home_schedule::Immediate();
+                continue;
+            }
+            if (!collect || queue.done <= 0) continue;
+            const auto it = collecting_.find(building.guid);
+            if (it == collecting_.end()) return home_schedule::Immediate();
+            const double remaining = confirmWait - std::chrono::duration<double>(localNow - it->second).count();
+            if (remaining > 0.0) timers.After(remaining);
+            else return home_schedule::Immediate();
+        }
+        return timers.Any() ? home_schedule::Timed(timers.Best()) : home_schedule::Idle();
+    }
     static void Send(Runtime& r, Object* module, bool cook, std::uint32_t building, const Order& order, int units) {
         auto guid = building;
         auto recipe = static_cast<std::uint32_t>(order.recipe);
