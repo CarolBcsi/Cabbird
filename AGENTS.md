@@ -16,6 +16,7 @@ Agent 请在会话开始时手动引用本文件。它是仓库唯一的自动�
 - `docs/api-reference/`：完整的纯 C ABI v1 契约。
 - `.agents/architecture.md`：实现时使用的模块归属、依赖和线程边界速查。
 - `.agents/tooling.md`：构建、测试、发布和实时进程工具的命令与权限规则。
+- `.agents/integration-requirements.md`：用户的上游整合、日服适配、本地部署与发布要求。每次开始 Cabbird 任务时阅读，并按当前任务核对适用项；其中的历史状态不是完成证明。
 - `CMakePresets.json`：主仓库唯一受支持的构建配置。
 
 `.build/`、`data/`、`runtime/` 都是本机或生成状态，不能作为源码输入。不要修改生成的

@@ -45,7 +45,7 @@ struct State {
     std::map<std::uint32_t, std::uint64_t> water, harvest, plant, ranch, collected;
     std::map<std::tuple<std::uint32_t, std::uint32_t, bool>, std::uint64_t> drops;
     std::uint64_t buildings{}, collect{}, inventory{};
-    bool loudCollect{};  // the quiet collection failed on this client: the game's own "collect all" is used
+    bool loudCollect{};  // per-building collection is unavailable on this client
 
     void Clear() { *this = {}; }
 };
@@ -135,22 +135,22 @@ inline std::string BuildingName(Runtime& r, Object* build, std::uint32_t id) {
     return std::to_string(id);
 }
 
-// Collection buildings, with the game's own switch for the reward window turned off.
+// Collection buildings, with independent control of reward windows and hero voice.
 template<class Claim>
-bool CollectQuietly(Runtime& r, Object* module, State& state, std::uint64_t now, bool force, const Claim& claim) {
+bool CollectAwaitingReplies(Runtime& r, Object* module, State& state, std::uint64_t now, bool force,
+                            bool showRewards, bool muteVoice, const Claim& claim) {
     auto* type = r.Api().v1.il2cpp_object_get_class(module);
     const auto* collections = r.TryMethod(type, "GetAllCollection",
         "System.Collections.Generic.Dictionary<System.UInt32,Lens.Gameplay.UI.Home.HomeCollectBuildData>");
     const auto* canCollect = r.TryMethod(type, "IsCanCollectCommonItemReward", "System.Boolean", {"System.UInt32"});
     constexpr auto currencyState = "Lens.Gameplay.UI.Home.ECurrencyExceedState";
     const auto* exceedsLimit = r.TryMethod(type, "CheckCollectCurrencyExceedState", currencyState, {"System.UInt32"});
-    const auto* collect = r.TryMethod(type, "ReqCollectTarget", "System.Void",
+    const auto* collect = r.TryMethod(type, muteVoice ? "DoReqCollect" : "ReqCollectTarget", "System.Void",
         {"System.UInt32", "Azur.Gameplay.Core.Net.OnNetMsgCallback", "System.Boolean"});
     // Fall back only when method shape validation fails before any claim is sent.
     if (!collections || !canCollect || !exceedsLimit || !collect) return false;
 
     unsigned sent{};
-    bool quiet = false;
     for (auto* key : r.Keys(r.Invoke(collections, module), 256)) {
         if (sent >= 8) break;
         auto guid = r.Value<std::uint32_t>(key);
@@ -160,14 +160,14 @@ bool CollectQuietly(Runtime& r, Object* module, State& state, std::uint64_t now,
         if (r.Value<std::int32_t>(r.Invoke(exceedsLimit, module, {&guid}), currencyState) != 0) continue;
         state.collected[guid] = now + 60000;
         claim();
-        r.Invoke(collect, module, {&guid, nullptr, &quiet});
+        r.Invoke(collect, module, {&guid, nullptr, &showRewards});
         ++sent;
     }
     return true;
 }
 
 inline Reading Tick(Runtime& r, State& state, Settings settings, std::uint64_t now,
-                    bool farm, bool force, bool inventory, bool inspect, bool mute) {
+                    bool farm, bool force, bool inventory, bool inspect, bool muteRewards, bool muteVoice) {
     if (r.Value<bool>(Static(r, "Azur.Gameplay.Flows.GameFlow", "get_inLoading", "System.Boolean"))) return {};
     const auto owner = Owner(r);
     if (!owner) return {};
@@ -181,7 +181,7 @@ inline Reading Tick(Runtime& r, State& state, Settings settings, std::uint64_t n
     Reading result;
     result.valid = true;
     // Before the request: the window stays closed even if this tick fails after sending it.
-    const auto claiming = [&] { if (mute) MuteWindow::Claim(); };
+    const auto claiming = [&] { if (muteRewards || muteVoice) MuteWindow::Claim(); };
     std::uint32_t seed{};
     bool seedLoaded{}, inventoryPlanted{};
     if (inventory) {
@@ -268,16 +268,17 @@ inline Reading Tick(Runtime& r, State& state, Settings settings, std::uint64_t n
             claiming();
             Call(r, store, "ReqReceiveAllBuildingDataInHomeCenter", "System.Void", {"System.Action"}, {nullptr});
             // Let the reply arrive first, so the same building is not asked for twice.
-            if (mute && !force) state.collect = std::max(state.collect, now + 3000);
+            if (muteRewards && !force) state.collect = std::max(state.collect, now + 3000);
         }
         auto* module = Call(r, store, "get_HomeCollectModule", "Lens.Gameplay.UI.Home.HomeStoreModule_HomeCollect");
         if (module && (force || now >= state.collect) && Predicate(r, module, "OnHadCanReceiveReward")) {
             state.collect = now + 8000;
-            if (mute && !state.loudCollect && !CollectQuietly(r, module, state, now, force, claiming)) {
+            if ((muteRewards || muteVoice) && !state.loudCollect &&
+                !CollectAwaitingReplies(r, module, state, now, force, !muteRewards, muteVoice, claiming)) {
                 state.loudCollect = true;
-                result.notice = "quiet collection methods are unavailable, collecting all at once";
+                result.notice = "per-building collection methods are unavailable, collecting all at once";
             }
-            if (!mute || state.loudCollect) {
+            if (!(muteRewards || muteVoice) || state.loudCollect) {
                 claiming();
                 Call(r, module, "ReqCollectAll", "System.Void");
             }
