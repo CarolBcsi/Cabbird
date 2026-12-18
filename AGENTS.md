@@ -37,6 +37,8 @@ CMake 文件、构建产物或正在运行的游戏文件来掩盖源码问题�
    `git add -f` 强制加入。需要纳入版本控制的实现必须移到受版本管理的模块目录。
 7. 用户要求整合后提交时，先逐项确认源码与必要指导文档，再构建所有受影响插件；插件源码或包资源变化时，把构建生成的 DLL、manifest、locales、profile、assets 同步到常用测试包并核对，不复制仓库外或旧构建目录中的 DLL。提交只包含明确的项目文件；推送前核对目标分支远端头并采用普通 fast-forward push。PR 专用工作树的修复要分别提交/推送到原 PR 分支，不与主工作树改动混为一个提交。
 
+每次任务中发现可复用的新操作、工具或路径变更、提交/部署状态变化时，及时更新对应指导文件：通用规则留在本文件，整合取舍与进度写入 `.agents/integration-requirements.md`，构建/部署/发布命令写入 `.agents/tooling.md`，dump 与解包证据路径和操作写入 `.agents/game-dump-guide.md`。只更新实际变化，保留必要限制和下一步入口，不另建重复指南，不把未执行步骤记成完成。结束前核对这些文档与实际源码、产物及远端状态一致。
+
 提交不是每项修改的必需步骤。只有用户或任务流程明确要求提交时才创建 Git commit；需要提交时，
 使用 Conventional Commit 风格，例如 `fix(plugin): drain callbacks before unload`、
 `build(cmake): unify the local preset entry point`。只暂存明确文件，禁止 `git add -A`；不要改写

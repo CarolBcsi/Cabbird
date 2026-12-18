@@ -13,6 +13,7 @@ cmake --install .build/windows-vs2022 --config RelWithDebInfo `
 ```
 
 `build.cmd` 包装同一序列。本项目的 MSBuild 调用不额外传 `--parallel`。
+PowerShell 找不到 `cmake` 时，读取现有 `.build/windows-vs2022/CMakeCache.txt` 的 `CMAKE_COMMAND:INTERNAL` 并验证该可执行文件存在，用其绝对路径执行相同命令，不另建构建树。整包安装后，逐插件比较 `package/<插件名>/` 与 `game-package/Cabbird/plugins/<插件名>/` 的运行文件和包资源哈希；`.pdb/.lib/.exp` 属于开发产物，不要求出现在运行包中。保留常用目录的用户配置、数据与宿主 `.cache`，不能把其额外文件当成待删除的包差异。
 `build.cmd fixtures` 开启已有的独立平台预览；`build.cmd package` 额外暂存 Tools、SDK。
 默认构建与 CI 不加入本机 fixture / test / smoke。新增验证源码和脚本全部放 `.temp/`，禁止提交。
 
