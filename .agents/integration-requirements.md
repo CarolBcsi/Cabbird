@@ -64,6 +64,9 @@
 
 - EasyRotation 最终构建通过，37 项新增防御合同、既有闪避/弹道测试和 56 项追击检查通过；i18n、Profile、离线包校验通过，已同步常用包并核对 DLL/manifest/locales 一致。游戏内验证和性能收益测量仍未执行。本轮为工作区内容整合，没有创建 Git merge commit、推送或触发 Release，分支仍显示 behind 8，不能称 Git 历史已合并完成。
 
+- 2026-12-18 后续交付：主工作区已完成 RelWithDebInfo 全量构建（全部内建 target 成功），全插件 i18n、Profile 检查及 `git diff --check` 通过；`cmake --install ... --component GameRuntime` 同步常用测试包。对 build package 与常用目录逐插件比较运行文件及包资源 SHA-256：57 个插件目录、0 差异（忽略 `.pdb/.lib/.exp` 调试/链接文件；常用目录原有 `.cache` 用户状态保留）。提交 `28d959e` 已 fast-forward 推送至 `origin/main`，推送前确认远端旧头等于提交父节点；GitHub Windows workflow run `50329525687` 已触发，最近查询为 `in_progress`，不能据此声称远程构建成功。未创建 tag，故未触发 GitHub Release。未完成游戏内实测。
+- 同日上游 PR 专项：#164/#165 冲突修复分别留在原 PR 分支，提交为 `61cecad4e7752e77d76926498cb819720e83d7f4` 与 `05a88146bc8d1fd503e6ddcb81bfa0d0ae26e949`；#164 当前上游 build 曾显示成功，#165 build 检查仍在运行。它们仍需按 GitHub 当前状态复核，不能与 `origin/main` 本次提交混作同一分支修复，也不能因此宣称所有上游更新/PR 已整合。
+
 ## 6. 每次任务开始及结束检查
 
 - 开始：读 `AGENTS.md`、本文件、相关 `.agents/` 文档；查 `git status`、远端、当前代码与适用的游戏/dump 证据。
