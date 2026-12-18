@@ -66,6 +66,7 @@
 
 - 2026-12-18 后续交付：主工作区已完成 RelWithDebInfo 全量构建（全部内建 target 成功），全插件 i18n、Profile 检查及 `git diff --check` 通过；`cmake --install ... --component GameRuntime` 同步常用测试包。对 build package 与常用目录逐插件比较运行文件及包资源 SHA-256：57 个插件目录、0 差异（忽略 `.pdb/.lib/.exp` 调试/链接文件；常用目录原有 `.cache` 用户状态保留）。提交 `28d959e` 已 fast-forward 推送至 `origin/main`，推送前确认远端旧头等于提交父节点；GitHub Windows workflow run `50329525687` 已触发，最近查询为 `in_progress`，不能据此声称远程构建成功。未创建 tag，故未触发 GitHub Release。未完成游戏内实测。
 - 同日上游 PR 专项：#164/#165 冲突修复分别留在原 PR 分支，提交为 `61cecad4e7752e77d76926498cb819720e83d7f4` 与 `05a88146bc8d1fd503e6ddcb81bfa0d0ae26e949`；#164 当前上游 build 曾显示成功，#165 build 检查仍在运行。它们仍需按 GitHub 当前状态复核，不能与 `origin/main` 本次提交混作同一分支修复，也不能因此宣称所有上游更新/PR 已整合。
+- 后续发布已推进：指导规则提交 `c9127fb` 已推送 `origin/main`，未占用版本 `v1.6.7` annotated tag 已创建并推送，远端 peeled target 为 `c9127fb7046311769d4edc1db9b1d3bbc36eacd3`。对应 Windows run `50330138565` 已触发，最近查询 `in_progress`；按用户要求只确认触发，不等待发布。发布源码与上面通过本地构建的 `28d959e` 相同，后续提交仅修改指导文档。本地工作树与上游的历史仍显示 behind 8，尚无完成上游 Git 历史合并的证据，不能将本次 main/tag 推送表述为所有上游 PR 已合并。
 
 ## 6. 每次任务开始及结束检查
 
