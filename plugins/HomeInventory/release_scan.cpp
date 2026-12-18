@@ -87,6 +87,7 @@ bool ParseScan(const std::string& json, std::vector<Pet>& pets, Tables& tables,
         error = "the scan has no pets";
         return false;
     }
+    pets.reserve(list->size());
     for (const auto& row : *list) {
         if (!row.is_object()) continue;
         Pet pet;

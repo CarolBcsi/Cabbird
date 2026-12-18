@@ -1426,6 +1426,9 @@ struct LoadGraph final {
                 section.SizeOfRawData);
         }
     }
+    // The mapped image now owns the headers and section bytes. Release the
+    // temporary file buffer before import resolution recursively maps dependencies.
+    std::vector<std::byte>().swap(file);
 
     auto* headers = NtHeaders(node->base, node->image_size);
     if (headers == nullptr) {

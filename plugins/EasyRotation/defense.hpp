@@ -72,44 +72,74 @@ inline bool Covers(const MarkerShape& shape, Position hero) noexcept {
     return true;
 }
 
+// The warning's linked damage window owns its lifetime, even when it is
+// longer than the fallback used for warnings without a damage behavior.
+struct MarkerWindow { int hitFrom{}, untilFrame{}; };
+inline MarkerWindow DamageWindow(int warningEnd, std::span<const TimelineHit> hits) noexcept {
+    for (const auto& hit : hits)
+        if (hit.from >= warningEnd - 5 && hit.from <= warningEnd + 15)
+            return {hit.from, hit.to + 4};
+    return {warningEnd, warningEnd + 30};
+}
+
+class MarkerRequest {
+public:
+    bool Pending(bool imminent, std::int64_t tick, std::int64_t lastEvade) noexcept {
+        if (asked_ < 0 && imminent) asked_ = tick;
+        return asked_ >= 0 && lastEvade < asked_;
+    }
+private:
+    std::int64_t asked_{-1};
+};
+
+class WitchTime {
+public:
+    void Observe(std::int64_t tick, bool active, float seconds) noexcept {
+        active_ = active;
+        if (active && std::isfinite(seconds) && seconds > 0) until_ = tick + seconds * 60.0;
+    }
+    bool Active(std::int64_t tick) const noexcept { return active_ || tick < until_; }
+private:
+    double until_{-1};
+    bool active_{};
+};
+
 struct EvadeSample {
     std::uint64_t entity{};
     std::int64_t tick{};
     bool warning{}, witchTime{}, skillBusy{}, evading{};
     int perfectWindow{};
+    std::int64_t lastEvade{-20};
 };
 
 class EvadePolicy {
 public:
     bool ShouldCast(const EvadeSample& sample) noexcept {
         if (sample.entity != entity_) {
+            Reset();
             entity_ = sample.entity;
-            requested_ = false;
-            observedWitchTime_ = false;
-            lastCast_ = -20;
-            areaActive_ = false;
-            heldAreaUntil_ = -1;
-            hasCast_ = false;
         }
+        const auto last = std::max(lastCast_, sample.lastEvade);
+        const bool hasCast = hasCast_ || sample.lastEvade >= 0;
+        if (areaActive_ && hasCast && last >= areaFrom_) requested_ = true;
         if (areaActive_ && !sample.warning) {
             if (observedWitchTime_ && !requested_) heldAreaUntil_ = sample.tick + 15;
             requested_ = false;
             observedWitchTime_ = false;
         }
         if (sample.warning && !areaActive_) {
-            requested_ = hasCast_ && sample.tick - lastCast_ <= sample.perfectWindow;
+            areaFrom_ = sample.tick;
+            requested_ = hasCast && sample.tick - last <= sample.perfectWindow;
             heldAreaUntil_ = -1;
         }
         areaActive_ = sample.warning;
-        if (sample.warning && sample.witchTime) observedWitchTime_ = true;
-        else if (sample.warning && observedWitchTime_) {
-            observedWitchTime_ = false;
-        }
-        if (heldAreaUntil_ >= 0 && sample.tick > heldAreaUntil_) heldAreaUntil_ = -1;
+        if (sample.warning && sample.witchTime && !requested_) observedWitchTime_ = true;
+        if (heldAreaUntil_ >= 0 && (sample.tick > heldAreaUntil_ || (hasCast && last >= areaFrom_)))
+            heldAreaUntil_ = -1;
         const bool due = sample.warning || heldAreaUntil_ >= sample.tick;
         const int gap = sample.warning ? sample.perfectWindow + 1 : 20;
         return due && !requested_ && !sample.witchTime && !sample.skillBusy && !sample.evading &&
-            sample.tick - lastCast_ >= gap;
+            sample.tick - last >= gap;
     }
 
     void Requested(std::int64_t tick) noexcept {
@@ -126,6 +156,7 @@ public:
         lastCast_ = -20;
         areaActive_ = false;
         heldAreaUntil_ = -1;
+        areaFrom_ = -1;
         hasCast_ = false;
     }
 
@@ -133,6 +164,7 @@ private:
     std::uint64_t entity_{};
     std::int64_t lastCast_{-20};
     std::int64_t heldAreaUntil_{-1};
+    std::int64_t areaFrom_{-1};
     bool requested_{};
     bool observedWitchTime_{};
     bool areaActive_{};

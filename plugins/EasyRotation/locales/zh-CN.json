@@ -9,7 +9,7 @@
     "toggle.auto-parry": "自动防御敌方攻击",
     "setting.parry-lead": "格挡提前帧数",
     "setting.dodge-lead": "闪避提前帧数",
-    "toggle.projectiles": "防御敌方弹体",
+    "toggle.projectiles": "闪避敌方弹体",
     "toggle.rings": "闪避红圈攻击",
     "setting.reach": "弹体判定范围（米）",
     "toggle.markers": "闪避地面预警区域",

@@ -1,0 +1,63 @@
+# 日服游戏更新后的 metadata dump 指引
+
+每次日服游戏更新后，先读本文件，再开始检查 Cabbird 插件。它说明当前可复用的输入、工具、输出路径和验证顺序；目录中的旧文件、表格版本号或一次成功的 dump 都不能单独证明与当前客户端匹配。
+
+## 固定位置
+
+- 游戏根目录：`D:/YostarGames/AZUPRO_JP/`
+- IL2CPP 二进制：`D:/YostarGames/AZUPRO_JP/GameAssembly.dll`
+- 加密 metadata：`D:/YostarGames/AZUPRO_JP/AzurPromiliaJP_Data/il2cpp_data/Metadata/global-metadata.dat`
+- 熟悉的 dump 与工具目录：`D:/AzurPro/Cabbird/.temp/ap-metadata-output/`
+- metadata 解密器：`D:/AzurPro/Cabbird/.temp/ap-metadata-output/tools/AP-MetadataDecryptor/`
+- Il2CppDumper 与匹配配置：`D:/AzurPro/Cabbird/.temp/ap-metadata-output/tools/Il2CppDumper/`
+- 当前已整理的 JP 输出：`D:/AzurPro/Cabbird/.temp/ap-metadata-output/current-jp-35107086-2026-12-17/`
+- 游戏资源表（与 IL2CPP dump 分开管理）：`D:/AzurPro/AzurPromiliaData/JP/tables/`；版本信息：`D:/AzurPro/AzurPromiliaData/JP/version.json`
+
+输出目录中仍保留 2026-12-02 及更早的历史文件。新版本必须使用新的唯一子目录，禁止覆盖输入、旧 dump 或工具配置。
+
+注意：`D:/AzurPro/Cabbird/.temp/ap-metadata-output/dump.cs` 不是完整的历史基线。检查时发现它在字节偏移 `51,380,224` 处截断于 `|-Nu`，后续为 `84,675,169` 个 NUL 字节；不要用它比较旧/新方法和字段。2026-12-17 输出目录中的 `dump.cs` 没有 NUL 填充并以完整类型声明结束。已核对的旧/新解密 metadata 与 `stringliteral.json` 哈希相同；如需方法/RVA 逐项比较，应从完整、配对的旧输出重新生成，不能把截断文件的差异当成游戏变化。保留这个旧文件，直到确认它没有其他用途。
+
+## 重新生成步骤
+
+1. 先核对游戏客户端实际使用的目录和文件存在、大小、修改时间及 SHA-256。版本号优先从客户端清单/更新记录与 `JP/version.json` 交叉确认；`client_version: unverified` 时，不能把资源构建号当作客户端二进制版本。
+
+   ```powershell
+   $gameRoot = 'D:/YostarGames/AZUPRO_JP'
+   $gameAssembly = Join-Path $gameRoot 'GameAssembly.dll'
+   $encryptedMetadata = Join-Path $gameRoot 'AzurPromiliaJP_Data/il2cpp_data/Metadata/global-metadata.dat'
+   Get-Item $gameAssembly, $encryptedMetadata | Select-Object FullName, Length, LastWriteTime
+   Get-FileHash $gameAssembly, $encryptedMetadata -Algorithm SHA256
+   Get-Content 'D:/AzurPro/AzurPromiliaData/JP/version.json'
+   ```
+
+2. 为本次运行指定新的目录，例如 `D:/AzurPro/Cabbird/.temp/ap-metadata-output/current-jp-<构建号>-<日期>/`。保留这次输入的原始哈希，确保两个输入都来自同一客户端安装。
+3. 用 `tools/AP-MetadataDecryptor/README.md` 中的命令运行解密器：`decrypt.py <GameAssembly.dll> <global-metadata.dat> <output.dat>`。脚本使用 `pefile` 与 `unicorn`；依赖缺失时用独立 Python venv 安装 `requirements.txt`，不要改动游戏目录或把解密结果写回游戏目录。
+4. 用匹配的二进制、解密后 metadata 和独立输出目录运行 Il2CppDumper：
+
+   ```powershell
+   $artifactRoot = 'D:/AzurPro/Cabbird/.temp/ap-metadata-output'
+   $runDir = Join-Path $artifactRoot 'current-jp-<构建号>-<日期>'
+   $decryptedMetadata = Join-Path $runDir 'global-metadata.decrypted.dat'
+   $dumpDir = Join-Path $runDir 'dump'
+   New-Item -ItemType Directory -Path $dumpDir
+   & (Join-Path $artifactRoot 'tools/Il2CppDumper/Il2CppDumper.exe') `
+       $gameAssembly $decryptedMetadata $dumpDir
+   ```
+
+   工具命令行的三个位置参数依次为 executable、global metadata、output directory；配置文件留在工具目录，不要把输出写入游戏目录。
+5. 确认命令成功并且输出包含 `dump.cs`、`il2cpp.h`、`script.json`、`stringliteral.json`、`DummyDll/`；保存输入/输出路径与哈希。失败、metadata 仍加密、输出缺文件或工具报错时，保留错误并停止使用该输出更新 Profile。
+6. 把通过基本完整性检查的输出移动到 `ap-metadata-output` 下清楚标注构建号和日期的目录。不要把不同客户端的 metadata 与 `GameAssembly.dll` 混配。旧输出先保留到新 dump 和依赖它的插件验证完毕。
+
+## 与上次 dump 比较并适配插件
+
+1. 比较新旧的输入哈希、metadata 哈希、`dump.cs` 声明、方法签名、字段布局和方法 RVA；仅比较文件名、大小或修改时间不够。工具版本或配置变化可能改变生成文件的字节顺序，因此哈希不同也不能单独证明游戏 ABI 改变。
+2. 从当前插件构建清单和 `profile/` 找出所有直接使用游戏方法、RVA、签名、偏移、虚表槽、记录布局、表格或资源 ID 的功能。先查高风险插件及其实际调用路径，再按 manifest 覆盖全部插件；不能从“插件能加载”推断功能正常。
+3. 当前游戏方法/字段证据必须来自这次确认过配对的 JP dump 与 GameAssembly。兼容数据按 `AGENTS.md` 的 Profile 规则落入统一 `compatibility.profile.json`；用宿主 validator 校验真实入口字节/元数据形状，不猜新偏移，也不只改 JSON 而不接入执行路径。
+4. 对受影响插件构建相应 target，并运行 `pwsh -NoProfile -File tools/check_plugin_profiles.ps1`（必要时用 `-Plugin <名称>`）及该功能对应的离线/合同验证。游戏对象、帧时序或实际客户端行为才可确认的能力标记为“待日服实机验证”；不可用功能要明确降级，不能静默删除本地能力。
+5. 更新后记录原有功能、配置保存、依赖、资源访问、热重载/卸载各自验证到哪一层。构建、离线验证和游戏内验证分别报告，不能混为一谈。
+
+## 当前已核实的输入关系
+
+2026-12-17 整理出的 metadata SHA-256 为 `407F20AB5B503A3A9EF3846D6C1EA108E2C18C437ECC7AC849799EE196CF3030`，与 2026-12-02 旧 metadata 完全相同；当时安装目录的 `GameAssembly.dll` SHA-256 为 `B5AF96A0DF164E246C9C5C89DD8B83CE7359F32D2A390E61681629A0F0EB244F`，与 `profiles/jp/unity-build-profiles.json` 中 JP 1.0.2 候选源哈希相同。2026-12-17 日服表格版本记录 2,265 张表，raw base/streaming 资源号为 `35107086`，但 `client_version` 是 `unverified`。
+
+因此这批证据表明生成时使用的 IL2CPP 输入与既有 JP 1.0.2 Profile 输入一致，且 metadata 未变化；它不能单独证明全部插件在最新游戏资源/行为下工作正常。资源号更新后，仍需检查依赖变化的插件并做相应功能验证。每次任务都应重新核对上述路径和哈希，不能把这段历史记录当作当前状态。

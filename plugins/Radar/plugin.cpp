@@ -361,8 +361,11 @@ std::shared_ptr<const Snapshot> MakeSnapshot(const radar::Frame& frame, Clock::t
     };
     for (std::size_t i = 0; i < frame.targets.size(); ++i) rank(frame.targets[i], i);
     if (catalog) for (const auto& mark : catalog->points) rank(mark, liveIds.size());
-    std::stable_sort(ranked.begin(), ranked.end(),
-        [](const RankedMark& a, const RankedMark& b) { return a.distance < b.distance; });
+    // With no origin all distances are infinite and the input is already in stable order.
+    if (frame.origin_known) {
+        std::stable_sort(ranked.begin(), ranked.end(),
+            [](const RankedMark& a, const RankedMark& b) { return a.distance < b.distance; });
+    }
     snapshot->targets.reserve(ranked.size());
     for (const auto& [source, distance, index] : ranked) {
         const auto& mark = *source;

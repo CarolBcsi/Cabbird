@@ -1116,18 +1116,21 @@ void UpdatePlanner(Context& c) {
         return;
     }
     const auto now = std::chrono::steady_clock::now();
-    // Try once after startup. If the home store is not initialized yet,
-    // leave retry timing to the user so Update does not hammer the failing path.
     const int phase = c.phase.load();
-    if (!c.initial_scan_requested && (phase == kIdle || phase == kFailed) &&
-        now >= c.next_auto_scan) {
-        c.initial_scan_requested = true;
-        c.requested.store(true);
-    }
-    if (phase == kParsing || !c.requested.exchange(false)) return;
+    const bool startup = !c.initial_scan_requested && (phase == kIdle || phase == kFailed) &&
+                         now >= c.next_auto_scan;
+    if (phase == kParsing || (!c.requested.exchange(false) && !startup)) return;
+    if (startup) c.initial_scan_requested = true;
     c.phase.store(kScanning);
     const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, ScanTask, &c);
     if (!Succeeded(status) && c.phase.load() == kScanning) FailScan(c, "native-api");
+    // HomeStore can be missing at login. Retry the initial read once, never a dispatch.
+    // A manual refresh cancels the pending rescan above.
+    if (startup && c.phase.load() == kFailed) {
+        const auto failure = c.failure.load();
+        if (failure && *failure == "Managed type unavailable: Lens.Gameplay.UI.Home.HomeStore")
+            c.rescan_at = now + std::chrono::seconds(60);
+    }
 }
 
 void CABBIRD_CALL Update(void* raw, double) noexcept {

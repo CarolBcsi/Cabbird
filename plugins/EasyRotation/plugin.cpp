@@ -45,8 +45,7 @@ struct AlertEvent { int source{}, kind{}; };
 struct AlertTrack {
     int source{}, skill{}, next{}, frame{-1}, castAt{-1};
     std::int64_t endedAt{-1};
-    std::int64_t startedAt{-1};
-    bool timelineLoaded{};
+    bool timelineLoaded{}, seeded{}, expired{};
     std::vector<TimelineHit> hits;
 };
 
@@ -116,7 +115,7 @@ struct Trace {
 };
 
 struct EvadeBindings {
-    Method area{}, areaFrom{}, witchTime{}, gameTime{}, bySlot{}, skillId{}, curSlot{}, configData{};
+    Method area{}, areaFrom{}, witchTime{}, witchTimeLeft{}, gameTime{}, bySlot{}, skillId{}, curSlot{}, configData{};
     n::FieldInfo* perfectFrame{};
     int evadeSlot{}, blockSlot{}, skill1{}, skill2{}, ultimate{};
 
@@ -125,6 +124,7 @@ struct EvadeBindings {
         area = r.Method(base, "get_IsInWitchTimeArea", kBool);
         areaFrom = r.Method(base, "GetWitchTimeAreaFrom", kHandle);
         witchTime = r.Method(base, "get_InWitchTime", kBool);
+        witchTimeLeft = r.Method(base, "get_witchTimeLeftTime", "System.Single");
         gameTime = r.Method("UnityEngine.Time", "get_timeAsDouble", "System.Double", {}, true);
         try {
             constexpr auto configType = "Lens.Gameplay.Modules.BigWorld.Config.BattleConfigData";
@@ -244,7 +244,15 @@ struct BulletTrack {
 struct MarkerTrack {
     easy_rotation::MarkerShape shape;
     int hitFrom{}, untilFrame{};
-    bool answered{};
+    easy_rotation::MarkerRequest request;
+};
+
+struct MarkerSource { int id{}; n::Object* data{}; }; // Game-domain snapshot, never retained.
+struct MarkerSkill {
+    int id{}, frame{-1};
+    bool loaded{};
+    std::vector<TimelineHit> hits;
+    std::vector<std::size_t> warnings;
 };
 
 struct BulletPosition { easy_rotation::Position position; std::int64_t tick{}; };
@@ -272,6 +280,7 @@ struct Context {
     std::optional<MarkerBindings> markerBindings;
     easy_rotation::Rotation rotation;
     easy_rotation::EvadePolicy evadePolicy;
+    easy_rotation::WitchTime witchTime;
     Clock::time_point retry{};
     std::string lastFailure;
     std::atomic_bool running{}, developer{}, failed{};
@@ -293,11 +302,12 @@ struct Context {
     std::optional<int> perfectWindow;
     std::uint64_t lastHeroEntity{};
     bool reseed{true};
-    std::unordered_map<int, std::int64_t> hostile;
+    std::unordered_set<int> hostile;
     std::unordered_map<int, BulletTrack> bullets;
     std::unordered_map<int, int> blockOf;
     std::unordered_map<int, int> windowSub;
     std::unordered_map<std::string, MarkerTrack> markerTracks;
+    std::unordered_map<int, MarkerSkill> markerSkills;
     std::unordered_map<std::string, MarkerTrack> bulletMarkerTracks;
     std::unordered_map<int, BulletPosition> bulletPositions;
     Clock::time_point alertRetry{};
@@ -427,6 +437,7 @@ void Log(Context& c, std::uint32_t level, std::string_view message) noexcept {
 void ResetSequence(Context& c) {
     c.rotation.Reset();
     c.evadePolicy.Reset();
+    c.witchTime = {};
     if (c.trace && c.trace->previous) {
         Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "controlled hero lost");
         c.trace->previous.reset();
@@ -438,7 +449,8 @@ int Number(n::Runtime& r, n::Object* source, Method method) {
 }
 
 std::optional<std::vector<TimelineHit>> ReadTimeline(n::Runtime& r, const Bindings& b,
-    const TimelineBindings& t, n::Object* property, int skillId) {
+    const TimelineBindings& t, n::Object* property, int skillId,
+    std::vector<std::size_t>* warnings = nullptr) {
     bool ignoreMapped{};
     auto* skill = r.Invoke(b.skill, property, {&skillId, &ignoreMapped});
     auto* player = skill ? r.Invoke(b.player, skill) : nullptr;
@@ -447,10 +459,13 @@ std::optional<std::vector<TimelineHit>> ReadTimeline(n::Runtime& r, const Bindin
     std::vector<TimelineHit> hits, rings;
     auto steps = r.Items(behaviors, 512);
     if (steps.empty()) return std::nullopt;
-    for (auto* behavior : steps) {
+    if (warnings) warnings->clear();
+    for (std::size_t i{}; i < steps.size(); ++i) {
+        auto* behavior = steps[i];
         if (!behavior || !r.Is(behavior, t.base)) continue;
         const bool damage = r.Is(behavior, t.inject) || r.Is(behavior, t.element) || r.Is(behavior, t.keyFrame);
         const bool ring = r.Is(behavior, t.warning);
+        if (ring && warnings) warnings->push_back(i);
         if (!damage && !ring) continue;
         const int from = Number(r, behavior, t.start);
         const int to = std::max(from, Number(r, behavior, t.end));
@@ -494,7 +509,7 @@ void TrackAlerts(Context& c, n::Runtime& r, const Settings& settings,
     const bool rebound = r.Value<bool>(r.Invoke(t.rebound, heroInfo));
     const bool busy = heroSkill > 0 && (heroSlot == d.skill1 || heroSlot == d.skill2 || heroSlot == d.ultimate);
     const bool evading = heroSkill > 0 && heroSlot == d.evadeSlot;
-    const bool witchTime = r.Value<bool>(r.Invoke(d.witchTime, heroData));
+    const bool witchTime = c.witchTime.Active(tick);
     const int heroConfig = Number(r, heroData, b.configId);
     if (heroSkill > 0 && heroSlot == d.blockSlot) {
         c.blockOf[heroConfig] = heroSkill;
@@ -530,22 +545,22 @@ void TrackAlerts(Context& c, n::Runtime& r, const Settings& settings,
     }
     c.blockAvailable = settings.autoParry && blockSkill > 0 && (!busy || settings.interrupt);
     for (auto& alert : c.alertTracks) {
-        if (alert.startedAt < 0) alert.startedAt = tick;
         if (alert.endedAt == -2) alert.endedAt = tick;
         if (alert.endedAt >= 0 && tick - alert.endedAt > 10) continue;
         auto* handle = r.Invoke(t.getEntity, nullptr, {&alert.source});
-        if (!handle || !r.Value<bool>(r.Invoke(b.valid, handle))) continue;
+        if (!handle || !r.Value<bool>(r.Invoke(b.valid, handle))) { alert.expired = true; continue; }
         auto* entity = r.Invoke(b.entity, handle);
         auto* data = entity ? r.Read<n::Object*>(entity, b.data) : nullptr;
         if (!data || r.Is(entity, r.Class("Lens.Gameplay.Modules.BigWorld.BulletEntity")) ||
-            !r.Is(data, r.Class("Lens.Gameplay.Modules.BigWorld.AliveData"))) continue;
-        c.hostile[alert.source] = tick;
+            !r.Is(data, r.Class("Lens.Gameplay.Modules.BigWorld.AliveData"))) { alert.expired = true; continue; }
+        c.hostile.insert(alert.source);
         auto* info = r.Invoke(b.sync, data);
         auto* property = r.Invoke(b.property, data);
-        if (!info || !property) continue;
+        if (!info || !property) { alert.expired = true; continue; }
         const int skillId = Number(r, info, b.current);
-        if (skillId <= 0) continue;
-        if (skillId != alert.skill) {
+        const int at = Number(r, info, t.enemyFrame);
+        if (skillId != alert.skill || (alert.frame >= 0 && at < alert.frame)) {
+            if (alert.seeded || alert.endedAt >= 0) { alert.expired = true; continue; }
             alert.skill = skillId;
             alert.next = 0;
             alert.castAt = -1;
@@ -553,6 +568,8 @@ void TrackAlerts(Context& c, n::Runtime& r, const Settings& settings,
             alert.timelineLoaded = false;
             alert.hits.clear();
         }
+        alert.frame = at;
+        if (skillId <= 0) continue;
         if (!alert.timelineLoaded) {
             const auto hits = ReadTimeline(r, b, t, property, skillId);
             if (!hits) continue;
@@ -566,8 +583,6 @@ void TrackAlerts(Context& c, n::Runtime& r, const Settings& settings,
             }
         }
         if (!settings.autoParry) continue;
-        const int at = Number(r, info, t.enemyFrame);
-        alert.frame = at;
         while (alert.next < static_cast<int>(alert.hits.size())) {
             const auto& hit = alert.hits[alert.next];
             const int lead = (hit.red ? settings.dodgeLead : settings.parryLead) + c.lateTicks;
@@ -658,75 +673,85 @@ std::vector<n::Object*> BulletMarkerControllers(n::Runtime& r, const MarkerBindi
 }
 
 void TrackSkillMarkers(Context& c, n::Runtime& r, const Settings& settings,
-    n::Object* heroHandle, n::Object* heroEntity, n::Object* heroData, n::Object* heroProperty,
-    n::Object* heroInfo, std::int64_t tick) {
-    if (!settings.autoParry || !settings.markers) { c.markerTracks.clear(); return; }
-    if (c.alertTracks.empty()) { c.markerTracks.clear(); return; }
+    n::Object* heroHandle, easy_rotation::Position hero, n::Object* heroProperty,
+    n::Object* heroInfo, std::int64_t tick, std::span<const MarkerSource> monsters) {
     if (!c.markerBindings) c.markerBindings.emplace(r);
     if (!c.bulletBindings) c.bulletBindings.emplace(r);
     const auto& m = *c.markerBindings;
     const auto& b = *c.bindings;
     const auto& t = *c.timelineBindings;
     const auto& d = *c.evadeBindings;
-    const auto hero = WorldPosition(r, *c.bulletBindings, heroEntity);
-    if (!hero) return;
     const int heroSkill = Number(r, heroInfo, b.current);
     const int heroSlot = Number(r, heroInfo, d.curSlot);
     const bool busy = heroSkill > 0 && (heroSlot == d.skill1 || heroSlot == d.skill2 || heroSlot == d.ultimate);
     const bool evading = heroSkill > 0 && heroSlot == d.evadeSlot;
-    const bool witch = r.Value<bool>(r.Invoke(d.witchTime, heroData));
+    const bool witch = c.witchTime.Active(tick);
     const bool rebound = r.Value<bool>(r.Invoke(t.rebound, heroInfo));
     std::unordered_set<std::string> seen;
-    for (const auto& alert : c.alertTracks) {
-        if (alert.skill <= 0) continue;
-        int source = alert.source;
-        auto* handle = r.Invoke(t.getEntity, nullptr, {&source});
-        if (!handle || !r.Value<bool>(r.Invoke(b.valid, handle))) continue;
-        auto* entity = r.Invoke(b.entity, handle);
-        auto* data = entity ? r.Read<n::Object*>(entity, b.data) : nullptr;
-        if (!data || !r.Is(data, r.Class("Lens.Gameplay.Modules.BigWorld.AliveData"))) continue;
-        auto* info = r.Invoke(b.sync, data);
-        auto* property = r.Invoke(b.property, data);
-        if (!info || !property || Number(r, info, b.current) != alert.skill) continue;
+    std::unordered_set<int> active;
+    for (const auto& monster : monsters) {
+        const int source = monster.id;
+        auto* info = r.Invoke(b.sync, monster.data);
+        auto* property = r.Invoke(b.property, monster.data);
+        if (!info || !property) continue;
+        int skillId = Number(r, info, b.current);
+        if (skillId <= 0) continue;
         const int at = Number(r, info, t.enemyFrame);
-        int skillId = alert.skill;
+        if (at < 0) continue;
+        active.insert(source);
+        auto& timeline = c.markerSkills[source];
+        const bool restarted = timeline.id != skillId || at < timeline.frame;
+        if (restarted) {
+            // A restarted skill with the same ID is a new marker lifecycle.
+            timeline = {};
+            timeline.id = skillId;
+        }
+        timeline.frame = at;
+        if (!timeline.loaded) {
+            if (const auto hits = ReadTimeline(r, b, t, property, skillId, &timeline.warnings)) {
+                timeline.hits = *hits;
+                timeline.loaded = true;
+            }
+        }
+        if (!timeline.loaded || timeline.warnings.empty()) continue;
         bool ignoreMapped{};
         auto* skill = r.Invoke(b.skill, property, {&skillId, &ignoreMapped});
         auto* player = skill ? r.Invoke(b.player, skill) : nullptr;
         if (!player) continue;
-        for (auto* behavior : r.Items(r.Invoke(t.getPlayers, player), 512)) {
+        const auto behaviors = r.Items(r.Invoke(t.getPlayers, player), 512);
+        for (const auto slot : timeline.warnings) {
+            if (slot >= behaviors.size()) continue;
+            auto* behavior = behaviors[slot];
             if (!behavior || !r.Is(behavior, t.warning)) continue;
             const int from = Number(r, behavior, t.start);
             const int to = Number(r, behavior, t.end);
             const int index = Number(r, behavior, t.behaviorIndex);
-            if (from < 0 || to < from || at < from || at > to + 30) continue;
+            if (from < 0 || to < from || at < from) continue;
             const auto key = std::to_string(source) + ":" + std::to_string(skillId) + ":" + std::to_string(index);
             auto found = c.markerTracks.find(key);
+            if (restarted && found != c.markerTracks.end()) {
+                c.markerTracks.erase(found);
+                found = c.markerTracks.end();
+            }
             if (at <= to) {
                 auto* controller = r.Read<n::Object*>(behavior, m.skillController);
                 const auto marker = ReadMarker(r, m, controller);
                 if (marker) {
                     auto& track = c.markerTracks[key];
                     track.shape = marker->shape;
-                    track.hitFrom = to;
-                    track.untilFrame = to + 30;
-                    for (const auto& hit : alert.hits) {
-                        if (hit.from >= to - 5 && hit.from <= to + 15) {
-                            track.hitFrom = hit.from;
-                            track.untilFrame = hit.to + 4;
-                            break;
-                        }
-                    }
+                    const auto window = easy_rotation::DamageWindow(to, timeline.hits);
+                    track.hitFrom = window.hitFrom;
+                    track.untilFrame = window.untilFrame;
                     found = c.markerTracks.find(key);
                 }
             }
             if (found == c.markerTracks.end() || at > found->second.untilFrame) continue;
             seen.insert(key);
             auto& track = found->second;
-            if (track.answered || !easy_rotation::Covers(track.shape, *hero) ||
-                at < track.hitFrom - settings.dodgeLead - c.lateTicks) continue;
+            if (!easy_rotation::Covers(track.shape, hero)) { track.request = {}; continue; }
             const bool parryCovered = BlockAnswers(c, source);
-            if (parryCovered || tick - c.lastThreatEvade < 20 || witch || evading ||
+            if (parryCovered || !track.request.Pending(at >= track.hitFrom - settings.dodgeLead - c.lateTicks,
+                tick, c.lastThreatEvade) || tick - c.lastThreatEvade < 20 || witch || evading ||
                 (busy && !settings.interrupt) || ParryProtects(c, settings, rebound, tick)) continue;
             int evadeSlot = d.evadeSlot;
             auto* evade = r.Invoke(d.bySlot, heroProperty, {&evadeSlot});
@@ -735,11 +760,11 @@ void TrackSkillMarkers(Context& c, n::Runtime& r, const Settings& settings,
             int sub{};
             r.Invoke(b.follow, nullptr, {heroHandle, &evadeSkill, &sub});
             c.lastThreatEvade = tick;
-            track.answered = true;
             if (settings.logging) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "marker evade " + key);
         }
     }
     std::erase_if(c.markerTracks, [&seen](const auto& entry) { return !seen.contains(entry.first); });
+    std::erase_if(c.markerSkills, [&active](const auto& entry) { return !active.contains(entry.first); });
 }
 
 void TrackBulletMarkers(Context& c, n::Runtime& r, const Settings& settings,
@@ -759,18 +784,17 @@ void TrackBulletMarkers(Context& c, n::Runtime& r, const Settings& settings,
         if (!marker || !easy_rotation::Covers(marker->shape, hero)) continue;
         const auto key = "bullet:" + std::to_string(bulletId) + ":" + std::to_string(i);
         seen.insert(key);
-        auto [it, entered] = c.bulletMarkerTracks.try_emplace(key);
-        auto& track = it->second;
+        auto& track = c.bulletMarkerTracks[key];
         track.shape = marker->shape;
-        if (track.answered || marker->shape.kind == easy_rotation::MarkerKind::Rectangle || !measured || moving)
-            continue;
-        const bool imminent = marker->scan > 0 ? marker->scan >= settings.markerFill / 100.0f : entered;
-        if (!imminent || evadeSkill <= 0 || tick - c.lastThreatEvade < 20 || witch || evading ||
+        if (marker->shape.kind == easy_rotation::MarkerKind::Rectangle) continue;
+        const bool imminent = marker->scan <= 0 || marker->scan >= settings.markerFill / 100.0f;
+        const bool pending = track.request.Pending(imminent, tick, c.lastThreatEvade);
+        if (!measured || moving || !pending || evadeSkill <= 0 ||
+            tick - c.lastThreatEvade < 20 || witch || evading ||
             (busy && !settings.interrupt) || ParryProtects(c, settings, rebound, tick)) continue;
         int skill = evadeSkill, sub{};
         r.Invoke(c.bindings->follow, nullptr, {heroHandle, &skill, &sub});
         c.lastThreatEvade = tick;
-        track.answered = true;
         if (settings.logging) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "bullet marker evade " + key);
     }
 }
@@ -778,10 +802,7 @@ void TrackBulletMarkers(Context& c, n::Runtime& r, const Settings& settings,
 void TrackBullets(Context& c, n::Runtime& r, const Settings& settings,
     n::Object* heroHandle, n::Object* heroEntity, n::Object* heroData,
     n::Object* heroProperty, n::Object* heroInfo, std::uint64_t heroId, std::int64_t tick) {
-    if (!settings.autoParry || (!settings.projectiles && !settings.markers && !c.reseed)) {
-        c.bullets.clear(); c.bulletMarkerTracks.clear(); c.bulletPositions.clear(); return;
-    }
-    if (c.hostile.empty() && !c.reseed) {
+    if (!settings.autoParry) {
         c.bullets.clear(); c.bulletMarkerTracks.clear(); c.bulletPositions.clear(); return;
     }
     if (!c.bindings) c.bindings.emplace(r);
@@ -794,11 +815,10 @@ void TrackBullets(Context& c, n::Runtime& r, const Settings& settings,
     const auto& p = *c.bulletBindings;
     const auto hero = WorldPosition(r, p, heroEntity);
     if (!hero) return;
-    std::erase_if(c.hostile, [tick](const auto& entry) { return tick - entry.second > 600 || tick < entry.second; });
     const int heroSkill = Number(r, heroInfo, b.current);
     const int heroSlot = Number(r, heroInfo, d.curSlot);
     const bool rebound = r.Value<bool>(r.Invoke(t.rebound, heroInfo));
-    const bool witch = r.Value<bool>(r.Invoke(d.witchTime, heroData));
+    const bool witch = c.witchTime.Active(tick);
     const bool busy = heroSkill > 0 && (heroSlot == d.skill1 || heroSlot == d.skill2 || heroSlot == d.ultimate);
     const bool evading = heroSkill > 0 && heroSlot == d.evadeSlot;
     int blockSlot = d.blockSlot, evadeSlot = d.evadeSlot;
@@ -809,6 +829,8 @@ void TrackBullets(Context& c, n::Runtime& r, const Settings& settings,
     if (blockSkill <= 0 && c.blockOf.contains(heroConfig)) blockSkill = c.blockOf.at(heroConfig);
     const int evadeSkill = evade ? Number(r, evade, d.skillId) : 0;
     std::unordered_set<int> seen;
+    std::unordered_set<int> present, monsterIds, owned, seenMarkerBullets;
+    std::vector<MarkerSource> monsters;
     std::unordered_set<std::string> seenMarkers;
     struct MarkerCandidate { int id{}; n::Object* entity{}; easy_rotation::Position position; };
     std::vector<MarkerCandidate> markerCandidates;
@@ -819,50 +841,66 @@ void TrackBullets(Context& c, n::Runtime& r, const Settings& settings,
         if (!handle || !r.Value<bool>(r.Invoke(b.valid, handle))) continue;
         auto* entity = r.Invoke(b.entity, handle);
         if (!entity) continue;
-        if (c.reseed && r.Is(entity, p.monster)) {
-            auto* enemy = r.Read<n::Object*>(entity, b.data);
-            if (!enemy) continue;
-            const auto position = WorldPosition(r, p, entity);
-            if (!position || easy_rotation::Distance(*position, *hero) > 25) continue;
-            auto* sync = r.Invoke(b.sync, enemy);
-            if (!sync || Number(r, sync, b.current) <= 0) continue;
-            const int id = Number(r, enemy, b.entityId);
-            if (id <= 0) continue;
-            const bool tracked = std::any_of(c.alertTracks.begin(), c.alertTracks.end(),
-                [id](const AlertTrack& alert) { return alert.source == id; });
-            if (!tracked && c.alertTracks.size() < 64) c.alertTracks.push_back({id});
-            c.hostile[id] = tick;
-        }
-        if (!r.Is(entity, p.bullet)) continue;
         auto* data = r.Read<n::Object*>(entity, b.data);
-        if (!data || !r.Is(data, r.Class("Lens.Gameplay.Modules.BigWorld.BulletData"))) continue;
-        const int owner = Number(r, data, p.owner);
+        if (!data) continue;
         const int id = Number(r, data, b.entityId);
         if (id <= 0) continue;
+        present.insert(id);
+        if (r.Is(entity, p.monster)) {
+            monsterIds.insert(id);
+            if (settings.markers) monsters.push_back({id, data});
+            if (c.reseed) {
+                const auto position = WorldPosition(r, p, entity);
+                if (position && easy_rotation::Distance(*position, *hero) <= 25) {
+                    auto* sync = r.Invoke(b.sync, data);
+                    const int current = sync ? Number(r, sync, b.current) : 0;
+                    const bool tracked = std::any_of(c.alertTracks.begin(), c.alertTracks.end(),
+                        [id](const AlertTrack& alert) { return alert.source == id; });
+                    if (current > 0) {
+                        if (!tracked && c.alertTracks.size() < 64) {
+                            AlertTrack alert{id};
+                            alert.skill = current;
+                            alert.seeded = true;
+                            c.alertTracks.push_back(std::move(alert));
+                        }
+                        c.hostile.insert(id);
+                    }
+                }
+            }
+        }
+        if (!r.Is(entity, p.bullet) || !r.Is(data, r.Class("Lens.Gameplay.Modules.BigWorld.BulletData"))) continue;
+        const int owner = Number(r, data, p.owner);
         candidates.push_back({id, owner, entity, data});
         bulletOwners.emplace(id, owner);
     }
     c.reseed = false;
     for (const auto& candidate : candidates) {
         int owner = candidate.owner;
-        bool hostile{};
+        bool hostile{}, monsterOwner{};
         for (int depth{}; depth < 4; ++depth) {
-            if (c.hostile.contains(owner)) { hostile = true; break; }
+            owned.insert(owner);
+            if (c.hostile.contains(owner)) hostile = true;
+            if (monsterIds.contains(owner)) { monsterOwner = true; break; }
             const auto parent = bulletOwners.find(owner);
             if (parent == bulletOwners.end() || parent->second == owner) break;
             owner = parent->second;
         }
-        if (!hostile) continue;
+        if (!hostile && !(settings.markers && monsterOwner)) continue;
         const int id = candidate.id;
         auto* entity = candidate.entity;
         auto* data = candidate.data;
         const auto position = WorldPosition(r, p, entity);
         if (!position) continue;
+        // Marker shapes can cover the hero even when their projectile origin
+        // is outside the trajectory range or its owner never emitted an alert.
+        if (settings.markers && monsterOwner) {
+            markerCandidates.push_back({id, entity, *position});
+            seenMarkerBullets.insert(id);
+        }
+        if (!hostile) continue;
         const double distance = easy_rotation::Distance(*position, *hero);
         if (distance > 40) continue;
         seen.insert(id);
-        if (settings.markers) markerCandidates.push_back({id, entity, *position});
-        if (!settings.projectiles) continue;
         auto [it, inserted] = c.bullets.try_emplace(id);
         auto& bullet = it->second;
         if (inserted) {
@@ -870,7 +908,7 @@ void TrackBullets(Context& c, n::Runtime& r, const Settings& settings,
             if (bullet.parryable && distance <= 6) bullet.threat = tick;
         } else if (tick > bullet.tick) {
             const auto movement = easy_rotation::Distance(bullet.position, *position) / (tick - bullet.tick);
-            if (movement > 0.1) {
+            if (movement * movement > 1e-6) {
                 bullet.course = true;
                 const auto eta = easy_rotation::ApproachTicks(bullet.position, *position, *hero,
                     static_cast<double>(tick - bullet.tick), settings.reach / 10.0);
@@ -896,6 +934,8 @@ void TrackBullets(Context& c, n::Runtime& r, const Settings& settings,
             c.heldBlock = HeldBlock{heroId, blockSkill, index, owner, -1, tick};
             c.hasHeldBlock.store(true);
         } else {
+            if (!settings.projectiles) continue; // This switch gates dodging, never projectile parries.
+            if (c.lastThreatEvade >= bullet.threat) { bullet.answered = true; continue; }
             if (bullet.hasArrival && tick > bullet.arrival + 3) { bullet.answered = true; continue; }
             if (evadeSkill <= 0 || tick - c.lastThreatEvade < 20 || witch || evading ||
                 (busy && !settings.interrupt) || ParryProtects(c, settings, rebound, tick)) continue;
@@ -922,10 +962,22 @@ void TrackBullets(Context& c, n::Runtime& r, const Settings& settings,
         }
     }
     std::erase_if(c.bullets, [&seen](const auto& entry) { return !seen.contains(entry.first); });
-    std::erase_if(c.bulletPositions, [&seen](const auto& entry) { return !seen.contains(entry.first); });
+    std::erase_if(c.bulletPositions, [&seenMarkerBullets](const auto& entry) {
+        return !seenMarkerBullets.contains(entry.first);
+    });
     std::erase_if(c.bulletMarkerTracks, [&seenMarkers](const auto& entry) {
         return !seenMarkers.contains(entry.first);
     });
+    std::erase_if(c.hostile, [&](int id) { return !present.contains(id) && !owned.contains(id); });
+    if (settings.markers) {
+        try {
+            TrackSkillMarkers(c, r, settings, heroHandle, *hero, heroProperty, heroInfo, tick, monsters);
+        } catch (const std::exception& e) {
+            if (settings.logging) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
+                std::string("marker tracking unavailable: ").append(e.what()));
+            c.markerTracks.clear(); c.markerSkills.clear();
+        }
+    } else { c.markerTracks.clear(); c.markerSkills.clear(); }
 }
 
 void TraceChanges(Context& c, n::Runtime& r, n::Object* prop, n::Object* info, const Snapshot& s) {
@@ -961,7 +1013,7 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
         c.alertTracks.clear();
         c.hostile.clear();
         c.bullets.clear();
-        c.markerTracks.clear();
+        c.markerTracks.clear(); c.markerSkills.clear();
         c.bulletMarkerTracks.clear();
         c.bulletPositions.clear();
         c.lastGameTick = -1;
@@ -974,7 +1026,7 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
         c.alertTracks.clear();
         c.hostile.clear();
         c.bullets.clear();
-        c.markerTracks.clear();
+        c.markerTracks.clear(); c.markerSkills.clear();
         c.bulletMarkerTracks.clear();
         c.bulletPositions.clear();
         c.reseed = true;
@@ -1022,7 +1074,7 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
     s.entity = static_cast<std::uint32_t>(Number(r, data, b.entityId));
     if (c.lastHeroEntity && c.lastHeroEntity != s.entity) {
         c.alertTracks.clear(); c.hostile.clear(); c.bullets.clear();
-        c.markerTracks.clear(); c.bulletMarkerTracks.clear(); c.bulletPositions.clear();
+        c.markerTracks.clear(); c.markerSkills.clear(); c.bulletMarkerTracks.clear(); c.bulletPositions.clear();
         c.heldBlock.reset(); c.hasHeldBlock.store(false);
         c.lastThreatEvade = -20;
         c.reseed = true;
@@ -1045,7 +1097,7 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
         if (c.lastGameTick >= 0 && gameTick < c.lastGameTick) {
             ResetSequence(c);
             c.alertTracks.clear(); c.hostile.clear(); c.bullets.clear();
-            c.markerTracks.clear(); c.bulletMarkerTracks.clear(); c.bulletPositions.clear();
+            c.markerTracks.clear(); c.markerSkills.clear(); c.bulletMarkerTracks.clear(); c.bulletPositions.clear();
             c.heldBlock.reset(); c.hasHeldBlock.store(false);
             c.lastThreatEvade = -20;
             c.reseed = true;
@@ -1053,6 +1105,9 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
         c.lateTicks = c.lastGameTick >= 0 ?
             static_cast<int>(std::clamp<std::int64_t>(gameTick - c.lastGameTick - 1, 0, 4)) : 0;
         c.lastGameTick = gameTick;
+        const auto& d = *c.evadeBindings;
+        const bool witch = r.Value<bool>(r.Invoke(d.witchTime, data));
+        c.witchTime.Observe(gameTick, witch, witch ? r.Value<float>(r.Invoke(d.witchTimeLeft, data)) : 0);
     }
     if (s.cur > 0 && (s.cur == easy_rotation::kFollowUpSkill || settings.logging || settings.autoParry || c.heldBlock)) {
         bool ignoreMapped = false;
@@ -1082,8 +1137,7 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
             const auto tick = gameTick;
             TrackAlerts(c, r, settings, handle, data, prop, info, s.entity, s.cur, s.curSub, tick);
             std::erase_if(c.alertTracks, [tick](const AlertTrack& track) {
-                return (track.endedAt >= 0 && tick - track.endedAt > 10) ||
-                    (track.startedAt >= 0 && (tick - track.startedAt > 600 || tick < track.startedAt));
+                return track.expired || (track.endedAt >= 0 && tick - track.endedAt > 10);
             });
             c.lastAlertFailure.clear();
         } catch (const std::exception& e) {
@@ -1105,16 +1159,6 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
             c.bullets.clear();
         }
     } else c.bullets.clear();
-    if (settings.autoParry && settings.markers && !c.alertTracks.empty()) {
-        try {
-            const auto tick = gameTick;
-            TrackSkillMarkers(c, r, settings, handle, entity, data, prop, info, tick);
-        } catch (const std::exception& e) {
-            if (settings.logging) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
-                std::string("marker tracking unavailable: ").append(e.what()));
-            c.markerTracks.clear();
-        }
-    } else c.markerTracks.clear();
     if (!settings.autoEvade) {
         c.evadePolicy.Reset();
         return;
@@ -1156,11 +1200,9 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
     const bool activeSkill = s.cur > 0 &&
         (slot == d.skill1 || slot == d.skill2 || slot == d.ultimate);
     const easy_rotation::EvadeSample sample{s.entity, gameTick, warning,
-        r.Value<bool>(r.Invoke(d.witchTime, data)),
+        c.witchTime.Active(gameTick),
         activeSkill && !settings.interrupt,
-        s.cur > 0 && slot == d.evadeSlot, c.perfectWindow.value_or(0)};
-    const int evadeGap = sample.warning ? sample.perfectWindow + 1 : 20;
-    if (sample.tick - c.lastThreatEvade < evadeGap) return;
+        s.cur > 0 && slot == d.evadeSlot, c.perfectWindow.value_or(0), c.lastThreatEvade};
     if (!c.evadePolicy.ShouldCast(sample)) return;
     int evadeSlot = d.evadeSlot;
     auto* evadeSkill = r.Invoke(d.bySlot, prop, {&evadeSlot});
@@ -1326,7 +1368,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                 settings.dodgeLead = std::clamp(static_cast<int>(std::lround(dodgeLead)), 0, 15);
                 changed = true;
             }
-            if (ui->checkbox(ui->user, StringView(c.text.Text("toggle.projectiles", "Defend against projectiles")),
+            if (ui->checkbox(ui->user, StringView(c.text.Text("toggle.projectiles", "Dodge enemy projectiles")),
                     &projectiles)) {
                 settings.projectiles = projectiles != 0;
                 changed = true;

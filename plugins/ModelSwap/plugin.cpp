@@ -314,6 +314,10 @@ std::vector<ModelRow> ReadModels(native::Runtime& r, std::string_view select_lab
         if (name.empty() && category == ModelCategory::Character) name = character->second;
         if (name.empty() && category == ModelCategory::Kibo) name = kibo->second;
         if (name.empty() && category == ModelCategory::Npc) name = npc->second;
+        if (name.empty()) {
+            const auto paths = r.Items(models, 1);
+            if (!paths.empty()) name = r.View().ReadString(paths.front()).value_or(std::string{});
+        }
         if (name.empty()) name = std::string(unnamed_label) + " #" + std::to_string(unit);
         rows.push_back({unit, std::move(name), category});
     });
@@ -350,6 +354,23 @@ bool ReloadFormation(native::Runtime& r) {
             r.Read<std::int32_t>(formation, "petEntityCreateStatus", status)) return false;
     auto* adapter = Call(r, players, "get_myPlayerUnitAdapter", "Azur.Gameplay.PlayerModule.PlayerUnitAdapter");
     if (!adapter) return false;
+    auto* formation_manager = [&]() -> Object* {
+        constexpr auto manager_type = "Azur.Gameplay.PlayerModule.FormationManager";
+        auto* world_class = r.Class(kWorld);
+        if (auto* field = r.TryField(world_class, "<formationMgr>k__BackingField", manager_type, true))
+            return r.Static<Object*>(field);
+        const auto* getter = r.TryMethod(kWorld, "get_formationMgr", manager_type, {}, true);
+        return getter ? r.Invoke(getter) : nullptr;
+    }();
+    if (formation_manager) {
+        auto* manager_class = r.Api().v1.il2cpp_object_get_class(formation_manager);
+        if (const auto* refresh = r.TryMethod(manager_class, "RefreshMyPlayerFormationData", "System.Void"))
+            static_cast<void>(r.Invoke(refresh, formation_manager));
+        if (const auto* dispatch = r.TryMethod(manager_class, "TempDispatchSwitchToFormation", "System.Void", {"System.Boolean"})) {
+            bool immediate = true;
+            static_cast<void>(r.Invoke(dispatch, formation_manager, {&immediate}));
+        }
+    }
     bool force = true;
     Call(r, adapter, "RefreshFormation", "System.Void", {"System.Action", "System.Boolean"}, {nullptr, &force});
     return true;
@@ -690,6 +711,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView("cabbird.model-swap"), cabbird::sdk::StringView("Model Swap"),
-        cabbird::sdk::StringView("Cabbird"), cabbird::sdk::StringView("0.2.4"), Load, Start, Stop, Unload, Update, Draw};
+        cabbird::sdk::StringView("Cabbird"), cabbird::sdk::StringView("0.2.5"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

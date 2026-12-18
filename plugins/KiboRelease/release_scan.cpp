@@ -99,6 +99,7 @@ bool ParseScan(const std::string& json, std::vector<Pet>& pets, Tables& tables,
         error = "the scan has no pets";
         return false;
     }
+    pets.reserve(list->size());
     for (const auto& row : *list) {
         if (!row.is_object()) continue;
         Pet pet;
@@ -115,6 +116,7 @@ bool ParseScan(const std::string& json, std::vector<Pet>& pets, Tables& tables,
         pet.isColor = Bool(row.value("is_color", Json(false)));
         pet.isFlash = Bool(row.value("is_flash", Json(false)));
         pet.isSpecial = Bool(row.value("is_special", Json(false)));
+        pet.colorMatId = Int(row.value("color_mat_id", Json(0)));
         pet.canNotRelease = Bool(row.value("can_not_release", Json(false)));
         // The scan says when it could not tell everything about a pet.
         pet.uncertain = Bool(row.value("uncertain", Json(false)));
