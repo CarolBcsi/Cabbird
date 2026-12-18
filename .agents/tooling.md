@@ -47,3 +47,9 @@ PowerShell 找不到 `cmake` 时，读取现有 `.build/windows-vs2022/CMakeCach
 保留初始工作区改动，使用 `git status --short --branch`、`git diff --check`、`git diff --staged`。
 只有用户或明确任务流程要求时提交，使用 Conventional Commit；仅暂存明确路径，禁止 `git add -A`，
 禁止提交 `.local/`、`.temp/`、`.build/`、日志、dump 或其他任务的文件。
+
+整合上游后，发布前必须执行 `git fetch upstream main` 与 `git fetch origin main`，随后运行
+`git merge-base --is-ancestor upstream/main origin/main`（退出码须为 0）和
+`git rev-list --left-right --count upstream/main...origin/main`（第一列须为 0）。仅 `git push`
+成功无法证明上游已合入；失败时继续处理合并，不创建本次整合的 Release tag。UI ABI 有差异时，
+保留上游公开前缀、本地扩展追加在后，宿主与所有插件需一并重建及安装，常用包不得混用旧布局的产物。

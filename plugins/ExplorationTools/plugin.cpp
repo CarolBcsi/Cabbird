@@ -294,6 +294,9 @@ const Json* NearestTarget(const Context& c, const Json& items, const Settings& s
     double best = std::numeric_limits<double>::infinity();
     constexpr const char* fields[]{"x", "y", "z"};
     for (const auto& row : items) {
+        // A borrowed position (live-pet) only drives the guide arrow; teleporting follows the
+        // table, which hides its button for those rows, so NextTarget skips them as well.
+        if (visited != nullptr && row.value("source", std::string{}) == "live-pet") continue;
         if ((onlyAvailable && !Available(row)) || (visited && visited->contains(TargetKey(row))) ||
             !(visited ? CanMoveToTarget(row) : HasPosition(row)) || !MatchesTarget(c, row, settings, filter)) continue;
         double distance{};

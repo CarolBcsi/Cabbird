@@ -451,22 +451,22 @@
           "size": 8
         },
         {
-          "name": "item_hover_fraction",
+          "name": "combo",
           "offset": 464,
           "size": 8
         },
         {
-          "name": "draw_item_primitives",
+          "name": "item_hover_fraction",
           "offset": 472,
           "size": 8
         },
         {
-          "name": "item_pointer",
+          "name": "draw_item_primitives",
           "offset": 480,
           "size": 8
         },
         {
-          "name": "combo",
+          "name": "item_pointer",
           "offset": 488,
           "size": 8
         }

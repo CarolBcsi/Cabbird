@@ -109,8 +109,10 @@
 | 插件 | 配置文件 |
 | --- | --- |
 | Entity Overlay | `config-entity-overlay-settings.json` |
+| 捕捉图鉴（Capture Book） | `config-cabbird.capture-book.json` |
 | IL2CPP Dump | `config-unity-dump-settings.json` |
 | 状态条（Status Bar） | `config-status-bar-settings.json` |
+| 野外奇波蛋（Wild Egg HUD） | `config-cabbird.egg-hud.json` |
 | 帧率解锁（FPS Unlock） | `config-fps-unlock-settings.json` |
 | Player Teleport | `config-player-teleport-settings.json` |
 | FakeUID | `config-fake-uid-settings-v1.json` |

@@ -1566,7 +1566,7 @@ const CabbirdUiServiceV1 kUiService{
     TextWrapped, BeginChildAutoFitY, SliderFloatEnabled, SetNextItemWidth,
     OverlayViewportSize, OverlayGlass, OverlayRectFilled, OverlayLine, OverlayCircle,
     OverlayRingSector, OverlayMeasureText, OverlayText, OverlayGlassRingSector,
-    DrawScreenPrimitives, CheckboxSquare, ButtonSelected, ItemHoverFraction, DrawItemPrimitives, ItemPointer, Combo};
+    DrawScreenPrimitives, CheckboxSquare, ButtonSelected, Combo, ItemHoverFraction, DrawItemPrimitives, ItemPointer};
 
 }  // namespace
 

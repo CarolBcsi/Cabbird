@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 // Stone mill tab: turns crops into the mill's (製粉所) flours, pastes and sauces.
 // Recipes come from the game's own production list of the mill (multi-quality recipes only, so the

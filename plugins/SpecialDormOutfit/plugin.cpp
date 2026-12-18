@@ -395,7 +395,7 @@ bool Section(const CabbirdUiServiceV1* ui,const std::array<std::string,2>& title
  return open;
 }
 std::array<std::string,2> SectionTitles(const std::string& label,const std::string& id) {
- return {label+"  \xE2\x96\xB8###"+id,label+"  \xE2\x96\xBE###"+id};
+ return {label+"  +###"+id,label+"  -###"+id};
 }
 std::string_view OutfitNameWithoutCharacter(std::string_view character, std::string_view name) {
  if (character.empty() || !name.starts_with(character)) return name;
