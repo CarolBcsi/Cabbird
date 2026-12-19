@@ -79,6 +79,10 @@
 - 本轮再次查询 GitHub 全部 PR 并抓取 head：116 项（101 merged、8 open、7 closed-unmerged），相较上一轮 head 变化 0、远端 PR SHA 与本地 refs 不一致 0。这个清单核对不等于游戏内验证。#126 的 `5b95ee7`、#174 的 `3bae00b`、#220 的 `dd82b77` 均已是当前祖先，且对应性能调节、分层生产、无伤害跳过逻辑仍在；#220 的击杀判定保留后续 #223（`559aa1b`）更严格的死亡确认，不恢复旧版“掉血后消失就算击杀”。本地 #126 保留自动强制 GC 独立开关，#174 保留图标、JP 队列确认和新版调度。
 - 其余 closed-unmerged PR 按“移植/后续实现覆盖”记录，不能声称原 head 已直接 merge：#2/#31 由 #79（`eaebd33`）及当前 NoSkillCD 的 typed EntityManager 路径覆盖；#12 经 `32a3592` 引入并由 #46（`0662355`）演进；#13/#25 由 #78（`9d79cb0`）及当前 MapMarkers 扫描、筛选、导航与顺序拾取覆盖；#24 由 `2659455` 移植，保留 JP 捕捉重试、重新定位及句柄清理。这些是源码与历史核对结果，不是游戏内验收。
 - 本次整合发布 tag 为 `v1.6.8`，远端 peeled target 为 `4ee042ba13bb30859e60814f8d255cdbe902e8a5`，包含合并 `92af7c7`。创建 tag 前重新 fetch 后主线计数为 `0 / 207`；GitHub Windows run `50335704699` 已由该 tag 的 push 触发，查询时为 `in_progress`，按用户要求不等待发布结果。后续若主线只有指导文档提交，不移动已发布 tag；源码修复需新 tag。
+- 2026-12-19 后续上游检查：GitHub API 的 `CabbirdAP/Cabbird` `main` 仍指向 `ac059e4`，本地 `upstream/main` 相同；本地分支已包含它，计数为 `0 / 221`。Git 对 `origin/main` 与 `upstream/main` 的 fetch 均遇到连接重置/超时，因此本轮没有刷新用户仓库远端，也没有推送。
+- 本次再次分页核对 GitHub 全部 PR：123 项，101 merged、15 open、7 closed-unmerged。Open PR 中的 #259、#260、#261、#262、#267 已分别以真实 merge commit 并入本地分支（`205cf44`、`35ceda6`、`129755c`、`a232375`、`8e57e3e`）。#262 与本地探索目标扫描及报表按需构建重叠，合并时保留本地扫描和报表实现，只补木材/矿物分类与独立选项。#267 保留本地 `PerformanceTuning`，新增独立 `PartsHide` target；精确掩码解析会去除行尾空白，因此整理掩码行空格不改变分组区间。
+- 同轮审查发现 #256 的 KiboRelease 批量锁定/解锁、#247 相关的 `input_uint32` 目标输入、#237 的 HomeAutomation 收获语音静音已存在于当前源码；不重复覆盖。#226 的新增 EasyRotation 行为随 Lua 资源交付，不符合本仓库原生 C++ 移植要求，不能把其 Lua 代码直接合入。#271（GachaTracker）和 #273（SpecialDormOutfit 更新）是新的大范围 PR；Git fetch 不可用，当前没有这些 PR head 的本地 Git 对象，故本轮未将它们伪称为已整合。#273 还涉及安装包目录改名和较大范围的外观实现迁移，需取得可审查的提交后再处理。
+- 本次完整 `windows-relwithdebinfo` 构建成功，PartsHide 与 ExplorationTools 的 i18n/Profile 校验和四个受影响插件的离线包校验通过；`MapMarkers`、`StoryTools`、`ExplorationTools`、`PartsHide` 均已同步到常用测试包，构建目录与常用目录的插件包文件哈希一致。没有进行游戏内验证；编译和离线包校验不能证明游戏中的弹窗、任务、采集或新插件行为正常。
 
 - 开始：读 `AGENTS.md`、本文件、相关 `.agents/` 文档；查 `git status`、远端、当前代码与适用的游戏/dump 证据。
 - 结束：列出真正修改的源码、构建/校验/游戏实测分别做了什么、构建包与常用目录是否一致、提交与远端/tag 的准确结果，以及尚未完成的项目。
