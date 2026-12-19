@@ -10,6 +10,7 @@
 | 首领巡回（BossKibo） | `sakuya.boss-kibo` | Sakuya / CarolBicsi | 两张大地图的首领点轮流传送，捕捉勾选的特殊个体首领，击杀其余首领，按轮数重复 |
 | 奇波小屋整理（Kibo Organize） | `sixkn.kibo-organize` | sixkn | 筛选、预览和批量搬移仓库奇波 |
 | 装备助手（Equip Helper） | `sakuya.equip-helper` | Sakuya | 按规则批量锁定饰品与灵子，二次确认后熔炼或分解其余物品 |
+| 抽卡记录（Gacha Tracker） | `sakuya.gacha-tracker` | Sakuya | 抽卡历史、保底计数、出率与歪卡统计，自动补记与 JSON/CSV 导出 |
 | 奇波家园（Home Inventory） | `carolbicsi.home-inventory` | CarolBicsi | 导出家园资料，按规则筛选并分批放生，保留保护对象与指定个体 |
 | 奇波放生（Kibo Release） | `cabbird.kibo-release` | Cabbird / Sakuya | 按规则放生、批量锁定或解锁仓库奇波，并导出包裹、家园与奇波数据 |
 | 家园奇波排班（Home Kibo Planner） | `cabbird.home-kibo-planner` | 帕鲁 / CarolBicsi | 扫描家园岗位、推荐并执行派驻、一键撤回在岗奇波 |
@@ -141,6 +142,7 @@
 | 抓工作奇波 | `config-work-kibo-settings.json` |
 | 首领巡回 | `config-boss-kibo-settings.json` |
 | 装备助手 | `config-equip-helper-settings.json` |
+| 抽卡记录 | `config-gacha-tracker-settings.json` |
 
 下列各节列出的设置在加载插件时恢复，编辑后由后台 Worker 保存，停止时补存尚未落盘的改动。
 旧格式不自动迁移；与当前配置格式不符时使用默认值，修改后按新格式保存。
@@ -863,3 +865,13 @@ BOSS 按 `EEntityType.KiBoBoss` 判定，变体读取 `MonsterData.SpecialTypePa
 停止、结束或账号切换后会重新读取背包，重新读完前不能发起新操作；停止时若还有请求在途，等回执超时后再读。每批熔炼或分解成功后游戏会弹出一次奖励窗口。
 
 保存项：四组规则、四个饰品保护开关、锁定间隔（默认 0.8 秒）、熔炼与分解间隔（默认 1.5 秒）、回执超时（默认 12 秒）和每次熔炼与分解件数（默认 100，最多 500）。
+
+## 抽卡记录（Gacha Tracker）
+
+不打开游戏的抽卡记录界面也能查看历史与保底。窗口按卡池类型分页，每页显示当前卡池的保底计数、总抽数、SSR 与 SR 数量、距上次 SSR 与 SR 的抽数、平均每个 SSR 的抽数和 UP 池歪卡数；逐抽记录可筛选全部、SR 以上或仅 SSR，每页 100 行。
+
+「同步」经游戏自身的抽卡记录请求逐页读取，遇到已保存的记录即停；「全部重新同步」读完每种卡池的全部记录。翻页间隔默认 1.5 秒、回执超时默认 8 秒；游戏抽卡记录界面打开时暂停。自动补记每 2 秒检查各卡池已抽次数，只同步增加的卡池。
+
+名称可切换游戏原文、简中或繁中；未选择时跟随界面语言。记录和导出文件保存在插件状态目录，以账号加盐哈希命名，不保存账号 ID；可导出 JSON 与 CSV。
+
+保存项：翻页间隔、回执超时、自动补记开关和名称语言。
