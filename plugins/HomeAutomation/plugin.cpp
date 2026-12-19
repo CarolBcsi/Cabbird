@@ -200,6 +200,7 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw, const CabbirdIl2CppApiV2* api) 
         c.muteTime = std::chrono::steady_clock::now() - beforeMute;
         const auto reading = cabbird::plugins::home::Tick(runtime, c.native, settings,
             static_cast<std::uint64_t>(now), farm, collect, inventory, c.visible.load(), muteRewards, muteHarvestVoice);
+        if (collect && reading.deferred) c.collectRequested.store(true);
         if (!reading.notice.empty()) {
             const auto message = "HomeAutomation: " + reading.notice;
             c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(message));

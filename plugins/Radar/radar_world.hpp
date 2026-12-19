@@ -2,7 +2,7 @@
 
 #include "radar_data.hpp"
 #include "radar_catalog.hpp"
-#include "cabbird/plugin_support/world_hud.hpp"
+#include "cabbird/plugin_support/world_hud_data.hpp"
 
 #include <set>
 #include <tuple>

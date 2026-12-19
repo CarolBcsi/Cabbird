@@ -153,7 +153,7 @@ public:
             std::array<Count, std::size(routeMetrics)> counts{};
             for (const auto& row : merged) {
                 if (row.world != current) continue;
-                if (collection && row.group > 0) rows.push_back(TargetJson(row));
+                if (collection && row.group > 0 && (collectionGroup == 0 || row.group == collectionGroup)) rows.push_back(TargetJson(row));
                 if (row.group != 3 && row.group != 4) continue;
                 const auto index = row.group - 3;
                 const auto metric = routeMetrics[index];

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "radar_capture.hpp"
-#include "cabbird/plugin_support/chart_surface.hpp"
 #include "radar_view.hpp"
 #include "radar_picker.hpp"
 #include "radar_world.hpp"
@@ -11,6 +10,7 @@
 #include "cabbird/sdk/services/ui_resources.h"
 
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -33,6 +33,11 @@ constexpr auto kMaxStoppedFrame = std::chrono::milliseconds(2500);
 constexpr std::size_t kPageSize = 24;
 constexpr std::size_t kMarkers = 96;
 constexpr float kMinRange = 150, kMaxRange = 500, kMaxDistance = 5000;
+
+float AnimationPhase(double seconds) {
+    const auto t = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
+    return static_cast<float>(std::fmod(t, seconds) / seconds);
+}
 
 struct Category {
     const char* key;
@@ -1071,7 +1076,7 @@ void BuildMapLayer(Context& c, const CabbirdUiServiceV1& ui, const radar::GameMa
         }
         if (pinned) {
             if (batch) layer.pulse = symbols.size();
-            const float pulse = ChartSurface::Phase(1.6);
+            const float pulse = AnimationPhase(1.6);
             ring(x,y,(6.f + 2*pulse)*unit,0xffffffffu,1.5f*unit);
         }
         if ((!p.edge || pinned) && (c.settings.labels || (pinned && map.large)) &&
@@ -1172,7 +1177,7 @@ void DrawMapMarks(Context& c, const CabbirdUiServiceV1& ui, const radar::GameMap
     } else if (layer.pulse) {
         // Only the selected ring changes on a stationary map. Keep every
         // label, hit region and marker in the same accepted batch.
-        layer.symbols[*layer.pulse].width = (6.f + 2*ChartSurface::Phase(1.6)) * unit;
+        layer.symbols[*layer.pulse].width = (6.f + 2*AnimationPhase(1.6)) * unit;
     }
     const auto tick = c.previous_tick.load();
     if (PaintMapLayer(layer, ui)) {
@@ -1306,7 +1311,7 @@ void DrawMinimap(Context& c, const CabbirdUiServiceV1& ui) {
             std::pair{.7071f,.7071f},std::pair{-.7071f,.7071f},std::pair{-.7071f,-.7071f},std::pair{.7071f,-.7071f}})
         ui.overlay_line(ui.user,x+dx*(radius-3),y+dy*(radius-3),x+dx*(radius-9),y+dy*(radius-9),0xafefd2ad,1.5f);
     if (ui.overlay_ring_sector) {
-        const float a=ChartSurface::Phase(5.0)*6.283185307f;
+        const float a=AnimationPhase(5.0)*6.283185307f;
         for (int n=0;n<6;++n)
             ui.overlay_ring_sector(ui.user,x,y,8,radius-8,a-.08f*(n+1),a-.08f*n,
                 0x00c6e954u|(static_cast<unsigned>(6-n)<<26));

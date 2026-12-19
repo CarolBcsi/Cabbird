@@ -863,7 +863,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         const auto before = c.settings;
         if (model && c.settings.guide) DrawGuide(c, ui, *model);
         const WindowFrame window(c.windows, c.window);
-        if (!window) { c.visible.store(false); c.hotkeys.CancelCapture(); return; }
+        if (!window) { c.visible.store(false); c.progressVisible.store(false); c.hotkeys.CancelCapture(); return; }
         c.visible.store(true);
         if (issue == ViewIssue::Player) ui->text(ui->user, StringView(c.text.Text("error.player",
             "Regain control of your character. If transformed, finish or leave the challenge")));

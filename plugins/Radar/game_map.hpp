@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 
-#include "cabbird/plugin_support/world_hud.hpp"
+#include "cabbird/plugin_support/world_hud_data.hpp"
 #include "radar_view.hpp"
 #include <cstdio>
 
