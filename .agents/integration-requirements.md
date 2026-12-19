@@ -86,3 +86,9 @@
 
 - 开始：读 `AGENTS.md`、本文件、相关 `.agents/` 文档；查 `git status`、远端、当前代码与适用的游戏/dump 证据。
 - 结束：列出真正修改的源码、构建/校验/游戏实测分别做了什么、构建包与常用目录是否一致、提交与远端/tag 的准确结果，以及尚未完成的项目。
+
+- 2026-12-19 后续刷新：Git fetch 已恢复；upstream/main 仍为 ac059e4a7edc9e7d0620205737ed6b4f27600769，origin/main 为 c34a6c61dd3ac2066aa26aea396810f4075e157d。当前工作分支含两者，分别领先 upstream 226、origin 18 个提交；本轮没有推送或发 Release。
+- 刷新 GitHub 全部 16 个 Open PR head，发现新增 #274，并更新 #226、#237、#273 等引用。#271 以真实 merge commit c2dd5b7 并入，新增原生 C++ GachaTracker；目标构建、40/40 i18n、Profile 与离线包校验通过，已同步常用测试包。
+- #274 以真实 merge commit 2e63ada 并入。RouteCapture 每轮完成后会在当前地图回待机点等刷新；等待挖矿启用时保持挖矿流程。RouteCapture、WorkKibo、BossKibo 构建及 Profile 检查通过，三包 i18n 检查通过（WorkKibo 有既存 unused key 提示）；四个受影响插件包校验通过，构建包与常用测试包的运行文件哈希一致。没有进行游戏内验证。
+- #237 最新 head 含 7 个后续收获语音/批次修复，但完整 PR 树会改动或删除本地 HomeAutomation 的资源与多步生产实现；本轮未整支合并，需把可移植修复逐项对照当前实现后再处理。
+- #273 最新 head 90241fa 含大范围 SpecialDormOutfit 行为改动及发布目录重命名。当前构建流程没有调用其旧包清理脚本，直接改目录会在常用包留下旧路径；本轮未合并，维持现有包目录，等待逐项核对本地外观功能后移植。#226 最新 head 85f5453 的实现依赖 Lua 资源，本轮未合并，不将其报告为已整合。
