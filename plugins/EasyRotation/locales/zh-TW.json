@@ -5,6 +5,7 @@
     "window.title": "簡化輸出循環",
     "plugin.description": "法蘭塔普攻追擊、自動閃避與攻擊格擋",
     "toggle.faranta": "法蘭塔 - 普攻必定追擊",
+    "toggle.cancel-faranta": "法蘭塔 - 前兩段普攻閃避取消",
     "toggle.auto-evade": "完美閃避預警時自動閃避",
     "toggle.auto-parry": "自動防禦敵方攻擊",
     "setting.parry-lead": "格擋提前幀數",

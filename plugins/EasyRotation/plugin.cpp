@@ -38,7 +38,7 @@ constexpr auto kPlayer = "Lens.Gameplay.Modules.BigWorld.SkillPlayer";
 constexpr auto kHandle = "Lens.Gameplay.Modules.BigWorld.EntityHandle";
 
 struct Settings {
-    bool faranta{}, autoEvade{}, autoParry{}, logging{}, interrupt{}, projectiles{true}, markers{true}, rings{true};
+    bool faranta{}, autoEvade{}, autoParry{}, logging{}, interrupt{}, projectiles{true}, markers{true}, rings{true}, cancelFaranta{};
     int parryLead{4}, dodgeLead{2}, reach{10}, markerFill{95};
 };
 struct AlertEvent { int source{}, kind{}; };
@@ -297,6 +297,7 @@ struct Context {
     std::atomic_bool hasHeldBlock{};
     std::atomic_bool resetThreats{};
     std::int64_t lastThreatEvade{-20};
+    std::int64_t lastFarantaCancel{-20};
     std::int64_t lastGameTick{-1};
     int lateTicks{};
     std::optional<int> perfectWindow;
@@ -1066,7 +1067,7 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
     if (!data) { c.heldBlock.reset(); c.hasHeldBlock.store(false); return ResetSequence(c); }
     Snapshot s;
     s.hero = Number(r, data, b.configId);
-    if (!settings.logging && !settings.autoEvade && !settings.autoParry && !c.heldBlock &&
+    if (!settings.logging && !settings.autoEvade && !settings.autoParry && !settings.cancelFaranta && !c.heldBlock &&
         s.hero != easy_rotation::kFarantaHero) return ResetSequence(c);
     auto* prop = r.Invoke(b.property, data);
     auto* info = r.Invoke(b.sync, data);
@@ -1088,7 +1089,7 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
     s.nextId = Number(r, info, b.nextId);
     s.nextIndex = Number(r, info, b.nextIndex);
     std::int64_t gameTick{-1};
-    if (settings.autoEvade || settings.autoParry || settings.logging || c.heldBlock) {
+    if (settings.autoEvade || settings.autoParry || settings.cancelFaranta || settings.logging || c.heldBlock) {
         if (!c.evadeBindings) c.evadeBindings.emplace(r, b);
         const double gameTime = r.Value<double>(r.Invoke(c.evadeBindings->gameTime));
         n::Require(std::isfinite(gameTime) && gameTime >= 0 && gameTime < 1000000000.0,
@@ -1114,6 +1115,20 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
         auto* current = r.Invoke(b.skill, prop, {&s.cur, &ignoreMapped});
         auto* player = current ? r.Invoke(b.player, current) : nullptr;
         if (player) s.curSub = Number(r, player, b.sub);
+    }
+    if (settings.cancelFaranta && s.hero == easy_rotation::kFarantaHero && s.cur > 0 &&
+        s.curSub >= 0 && s.curSub < 2 && s.frame != c.lastFarantaCancel) {
+        const auto& d = *c.evadeBindings;
+        int evadeSlot = d.evadeSlot;
+        auto* evade = r.Invoke(d.bySlot, prop, {&evadeSlot});
+        if (evade) {
+            int skill = Number(r, evade, d.skillId);
+            int index{};
+            if (skill > 0) {
+                r.Invoke(b.follow, nullptr, {handle, &skill, &index});
+                c.lastFarantaCancel = s.frame;
+            }
+        }
     }
     if (settings.logging) TraceChanges(c, r, prop, info, s);
     auto hit = c.rotation.Tick(s, settings.faranta);
@@ -1335,9 +1350,15 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         int projectiles = settings.projectiles ? 1 : 0, markers = settings.markers ? 1 : 0;
         int rings = settings.rings ? 1 : 0;
         int logging = settings.logging ? 1 : 0;
+        int cancelFaranta = settings.cancelFaranta ? 1 : 0;
         if (ui->checkbox(ui->user, StringView(c.text.Text("toggle.faranta", "Faranta - Normal attacks always follow up")),
                 &faranta)) {
             settings.faranta = faranta != 0;
+            changed = true;
+        }
+        if (ui->checkbox(ui->user, StringView(c.text.Text("toggle.cancel-faranta", "Faranta - Dodge cancel first two attacks")),
+                &cancelFaranta)) {
+            settings.cancelFaranta = cancelFaranta != 0;
             changed = true;
         }
         if (ui->checkbox(ui->user, StringView(c.text.Text("toggle.auto-evade", "Auto evade on perfect-evade warning")),
@@ -1414,7 +1435,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                 {"projectiles", settings.projectiles}, {"markers", settings.markers},
                 {"rings", settings.rings},
                 {"markerFill", settings.markerFill}, {"interrupt", settings.interrupt},
-                {"logging", settings.logging}});
+                {"logging", settings.logging}, {"cancelFaranta", settings.cancelFaranta}});
         }
     } catch (...) { Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "draw failed"); }
 }
@@ -1451,6 +1472,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
                 {"markers", {{"type", "boolean"}}},
                 {"markerFill", {{"type", "integer"}, {"minimum", 50}, {"maximum", 99}}},
                 {"interrupt", {{"type", "boolean"}}},
+                {"cancelFaranta", {{"type", "boolean"}}},
                 {"logging", {{"type", "boolean"}}}}}});
         if (!Succeeded(status)) return status;
         try {
@@ -1466,6 +1488,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
                 c->settings.markers = saved->value("markers", true);
                 c->settings.markerFill = std::clamp(saved->value("markerFill", 95), 50, 99);
                 c->settings.interrupt = saved->value("interrupt", false);
+                c->settings.cancelFaranta = saved->value("cancelFaranta", false);
                 c->settings.logging = saved->value("logging", false);
             }
         } catch (...) {}
