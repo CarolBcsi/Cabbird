@@ -6,6 +6,7 @@
 #include "editor_runtime.hpp"
 #include "preview.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -32,6 +33,8 @@ struct ProfileSettings {
 };
 struct Settings {
     std::map<std::string, ProfileSettings> profiles;
+    bool uvIslands{false}; // true = also split fallback triangles by UV island
+    int categoryFilter{-1};
 };
 
 Json GroupsToJson(const std::map<std::string, bool>& groups) {
@@ -50,12 +53,14 @@ Json ToJson(const Settings& s) {
     Json profiles = Json::object();
     for (const auto& [key, profile] : s.profiles)
         profiles[key] = Json{{"groups", GroupsToJson(profile.groups)}};
-    return Json{{"profiles", profiles}};
+    return Json{{"profiles", profiles}, {"uvIslands", s.uvIslands}, {"categoryFilter", s.categoryFilter}};
 }
 Settings FromJson(const Json& input) {
     Settings s;
     try {
         if (!input.is_object()) return s;
+        s.uvIslands = input.value("uvIslands", false);
+        s.categoryFilter = input.value("categoryFilter", -1);
         const auto& profiles = input.value("profiles", Json::object());
         if (profiles.is_object()) {
             for (auto it = profiles.begin(); it != profiles.end(); ++it) {
@@ -75,7 +80,9 @@ Json BuildSchema() {
                     {"required", Json::array({"groups"})},
                     {"additionalProperties", false}};
     return {{"type", "object"},
-            {"properties", {{"profiles", {{"type", "object"}, {"additionalProperties", profile}}}}},
+            {"properties", {{"profiles", {{"type", "object"}, {"additionalProperties", profile}}},
+                            {"uvIslands", {{"type", "boolean"}}},
+                            {"categoryFilter", {{"type", "integer"}, {"minimum", -1}, {"maximum", 2}}}}},
             {"required", Json::array({"profiles"})},
             {"additionalProperties", false}};
 }
@@ -100,19 +107,21 @@ public:
 };
 
 enum class UiAction {
-    None, ToggleEditor, Select, ToggleSelected, ResetEdits, PagePrev, PageNext, Exit
+    None, ToggleEditor, Select, ToggleSelected, ResetEdits, PagePrev, PageNext, SetFilter, ToggleUvIslands, Exit
 };
 struct UiOps {
     UiAction action{UiAction::None};
     std::string key;
     std::string text;
 };
-struct UiRow { std::string key, label; bool hidden{}; };
+struct UiRow { std::string key, label; bool hidden{}; int category{1}; };
 struct UiSnap {
     bool editor{}, modelReady{}, typing{};
     int groupCount{};
     std::vector<UiRow> rows;
     int page{1}, pages{1};
+    int filter{-1}; // -1 = all, 0/1/2 = category filter
+    bool uvIslands{false};
     std::string selectedKey, selectedLabel;
     bool hasSelection{}, selectedHidden{};
     std::string message;
@@ -247,7 +256,7 @@ std::map<std::string, bool> EffectiveConfig(Context& c, const partshide::ModelSt
 
 void StoreWork(Context& c, const partshide::ModelState& ms, const std::map<std::string, bool>& cfg) {
     auto& profile = c.settings.profiles[ms.profile];
-    profile.groups.clear();
+    // Keep the other subdivision mode's choices when saving this mode.
     for (const auto& group : ms.groups) {
         auto it = cfg.find(group.key);
         profile.groups[group.key] = it != cfg.end() && it->second;
@@ -334,13 +343,18 @@ void SelectKey(partshide::Runtime& r, Context& c, const std::string& key) {
     c.editor.message = key.empty() ? c.text.Text("message.nothing_selected", "Nothing selected")
                                    : c.text.Text("message.selected", "Part selected");
     c.preview.Rebuild(r, c.model, c.cfg, c.editor.selected, c.editor.feedback);
-    // Keep page in sync when selection came from a world click.
     if (!key.empty()) {
-        for (std::size_t i = 0; i < c.model.groups.size(); ++i) {
-            if (c.model.groups[i].key == key) {
-                c.editor.page = static_cast<int>(i) / 8 + 1;
-                break;
+        const auto selected = std::find_if(c.model.groups.begin(), c.model.groups.end(),
+            [&](const auto& group) { return group.key == key; });
+        if (selected != c.model.groups.end()) {
+            if (c.settings.categoryFilter >= 0 && c.settings.categoryFilter != selected->category) {
+                c.settings.categoryFilter = selected->category;
+                SaveSettings(c);
             }
+            const auto index = std::count_if(c.model.groups.begin(), selected, [&](const auto& group) {
+                return c.settings.categoryFilter < 0 || c.settings.categoryFilter == group.category;
+            });
+            c.editor.page = static_cast<int>(index) / 8 + 1;
         }
     }
     c.snapDirty = true;
@@ -380,11 +394,14 @@ void PublishSnapshot(Context& c, const partshide::Runtime* runtimeForSelected) {
     snap.editor = c.editor.active;
     snap.modelReady = c.modelValid;
     snap.groupCount = static_cast<int>(c.model.groups.size());
+    snap.filter = c.settings.categoryFilter;
+    snap.uvIslands = c.settings.uvIslands;
     if (c.editor.active) {
         snap.rows.reserve(c.model.groups.size());
         for (const auto& group : c.model.groups) {
+            if (snap.filter >= 0 && group.category != snap.filter) continue;
             const auto found = c.cfg.find(group.key);
-            snap.rows.push_back({group.key, group.display, found != c.cfg.end() && found->second});
+            snap.rows.push_back({group.key, group.display, found != c.cfg.end() && found->second, group.category});
         }
         snap.pages = std::max(1, (static_cast<int>(snap.rows.size()) + 7) / 8);
         snap.page = std::clamp(c.editor.page, 1, snap.pages);
@@ -436,7 +453,7 @@ void EnsureModel(partshide::Runtime& r, Context& c) {
     if (c.modelValid && ModelStillMatches(r, c.model, root)) return;
     if (c.modelValid || static_cast<bool>(c.model.model)) DropModel(r, c);
     try {
-        partshide::BuildModelState(r, root, c.model);
+        partshide::BuildModelState(r, root, c.model, c.settings.uvIslands);
         bool workSaved = false;
         c.cfg = EffectiveConfig(c, c.model, workSaved);
         c.modelValid = true;
@@ -502,6 +519,7 @@ void HandleAction(partshide::Runtime& r, Context& c, const UiOps& op) {
         case UiAction::ResetEdits:
             if (c.editor.active && c.modelValid) {
                 for (auto& [key, value] : c.cfg) value = false;
+                for (auto& [key, value] : c.settings.profiles[c.model.profile].groups) value = false;
                 StoreWork(c, c.model, c.cfg);
                 c.editor.feedback.clear();
                 ApplyConfigChange(r, c);
@@ -514,10 +532,31 @@ void HandleAction(partshide::Runtime& r, Context& c, const UiOps& op) {
             break;
         case UiAction::PageNext:
             if (c.editor.active) {
-                const int pages = std::max(1, (static_cast<int>(c.model.groups.size()) + 7) / 8);
+                const auto count = std::count_if(c.model.groups.begin(), c.model.groups.end(), [&](const auto& group) {
+                    return c.settings.categoryFilter < 0 || group.category == c.settings.categoryFilter;
+                });
+                const int pages = std::max(1, (static_cast<int>(count) + 7) / 8);
                 c.editor.page = std::min(pages, c.editor.page + 1);
                 c.snapDirty = true;
             }
+            break;
+        case UiAction::SetFilter:
+            if (c.editor.active) {
+                try {
+                    const int cat = std::stoi(op.key);
+                    c.settings.categoryFilter = (cat >= 0 && cat <= 2 && c.settings.categoryFilter != cat) ? cat : -1;
+                    c.editor.page = 1;
+                    SaveSettings(c);
+                } catch (...) {}
+                c.snapDirty = true;
+            }
+            break;
+        case UiAction::ToggleUvIslands:
+            if (c.editor.active) CloseEditor(r, c);
+            c.settings.uvIslands = !c.settings.uvIslands;
+            SaveSettings(c);
+            DropModel(r, c);
+            c.snapDirty = true;
             break;
         default:
             break;
@@ -591,10 +630,6 @@ CabbirdStatusV1 CABBIRD_CALL CleanupRuntime(void* raw, const CabbirdIl2CppApiV2*
     }
 }
 
-// ---------------------------------------------------------------------------
-// Render callback
-// ---------------------------------------------------------------------------
-
 void CABBIRD_CALL Update(void* raw, double dt) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
@@ -616,11 +651,14 @@ void SendOp(Context& c, UiAction action, std::string key = {}, std::string text 
     c.wake.store(true, std::memory_order_release);
 }
 
+// ---------------------------------------------------------------------------
+// Render callback
+// ---------------------------------------------------------------------------
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
         if (!ui || !c.windows || !c.window.id) return;
-        constexpr auto required = offsetof(CabbirdUiServiceV1, text_wrapped) + sizeof(ui->text_wrapped);
+        constexpr auto required = offsetof(CabbirdUiServiceV1, button_selected) + sizeof(ui->button_selected);
         if (ui->struct_size < required || !ui->text || !ui->text_wrapped || !ui->button_enabled || !ui->button_selected ||
             !ui->separator || !ui->same_line)
             return;
@@ -651,8 +689,13 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         if (!snap.editor) {
             if (!snap.modelReady) text(c.text.Text("status.no_model", "No editable character model is ready yet"));
             else text(FormatText(c.text, "status.ready", "Editable part groups on this model: {0}", {std::to_string(snap.groupCount)}));
-            if (button(c.text.Text("action.enter", "Enter part editor") + "###enter-editor", 260.f, true))
+            if (button(c.text.Text("action.enter", "Enter part editor") + "###enter-editor", 260.f, snap.modelReady))
                 SendOp(c, UiAction::ToggleEditor);
+            sameLine(8.f);
+            const std::string uvLabel = (snap.uvIslands
+                ? c.text.Text("uv.on", "Subdivide all parts: ON")
+                : c.text.Text("uv.off", "Subdivide all parts: OFF")) + "###uv-toggle";
+            if (selectedButton(uvLabel, 190.f, snap.uvIslands, true)) SendOp(c, UiAction::ToggleUvIslands);
             if (!snap.message.empty()) ui->text_wrapped(ui->user, StringView(snap.message));
             return;
         }
@@ -673,6 +716,21 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         if (button(c.text.Text("action.exit", "Exit editor") + "###exit-editor", 140.f, true)) SendOp(c, UiAction::Exit);
         if (button(c.text.Text("action.reset", "Reset all edits") + "###reset-edits", 230.f, true))
             SendOp(c, UiAction::ResetEdits);
+        separator();
+
+        // Category filter buttons: click to show only that part group, click again to show all.
+        static const std::array<std::pair<const char*, const char*>, 3> categories{{
+            {"category.head", "Head"},
+            {"category.upper", "Upper body"},
+            {"category.lower", "Lower body"},
+        }};
+        for (int cat = 0; cat < 3; ++cat) {
+            if (cat) sameLine(6.f);
+            const std::string label = c.text.Text(categories[static_cast<std::size_t>(cat)].first,
+                                                   categories[static_cast<std::size_t>(cat)].second) + "###filter-" + std::to_string(cat);
+            if (selectedButton(label, 108.f, snap.filter == cat, true))
+                SendOp(c, UiAction::SetFilter, std::to_string(cat));
+        }
         separator();
 
         const int begin = (snap.page - 1) * 8;
@@ -800,7 +858,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
                    StringView("cabbird.parts-hide"), StringView("Parts Hide"), StringView("Nemophila (port of AzurLua PartsHide)"),
-                   StringView("1.0.0"), Load, Start, Stop, Unload, Update, Draw};
+                   StringView("1.1.0"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }
 } // namespace

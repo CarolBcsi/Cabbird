@@ -2,6 +2,8 @@
 
 #include "cabbird/plugin_support/automation.hpp"
 
+#include <iterator>
+#include <optional>
 #include <unordered_set>
 
 namespace auto_puzzle {
@@ -18,6 +20,8 @@ class PuzzleRange final {
         CabbirdIl2CppGCHandleV1 handle{};
         std::int32_t version{}, sid{};
         float original{}, applied{};
+        std::optional<float> pending;
+        bool Owns(float value) const { return value == applied || (pending && value == *pending); }
     };
 public:
     bool Owned() const { return manager_ != nullptr; }
@@ -71,11 +75,11 @@ public:
             const auto current = m.Value<float>(r, item, "GetRange", "System.Single");
             Require(std::isfinite(current) && current >= 0, "Puzzle AOI radius is invalid");
             if (!inRadius) {
-                if (current == it->applied) SetRange(m, r, item, it->original);
+                if (it->Owns(current)) SetRange(m, r, item, it->original);
                 api.il2cpp_gchandle_free(it->handle);
                 items_.erase(it);
             } else {
-                const auto original = it != items_.end() && current == it->applied ? it->original : current;
+                const auto original = it != items_.end() && it->Owns(current) ? it->original : current;
                 const auto target = std::max(original, distance);
                 if (current == target) continue;
                 if (it == items_.end()) {
@@ -83,10 +87,15 @@ public:
                     const auto sid = m.Value<std::int32_t>(r, item, "GetSID", "System.Int32");
                     const auto handle = api.il2cpp_gchandle_new(item, false);
                     Require(handle != nullptr, "Puzzle AOI item root unavailable");
-                    items_.push_back({handle, version, sid, original, target});
-                } else { it->original = original; it->applied = target; }
+                    items_.push_back({handle, version, sid, original, current});
+                    it = std::prev(items_.end());
+                } else { it->original = original; }
                 // SetAOIRange refreshes the spatial tree through its native queue.
+                // An exception need not mean the setter left the value unchanged.
+                // Retain both the observed value and attempted write until success.
+                it->applied = current; it->pending = target;
                 SetRange(m, r, item, target);
+                it->applied = target; it->pending.reset();
             }
         }
 
@@ -98,7 +107,8 @@ public:
         auto type = m.StaticField<std::int32_t>(r, kCheckType, "PlayableItem", kCheckType);
         void* args[]{&type};
         const auto current = m.Value<std::int32_t>(r, condition.get(), "GetCreateRange", "System.Int32", {kCheckType}, args);
-        const auto original = condition_ && current == appliedCondition_ ? originalCondition_ : current;
+        const auto original = condition_ && (current == appliedCondition_ ||
+            (pendingCondition_ && current == *pendingCondition_)) ? originalCondition_ : current;
         // A nonpositive native creation radius means unrestricted, not zero.
         auto target = distance > 0 && original > 0 ? std::max(original, static_cast<std::int32_t>(std::ceil(distance))) : original;
         if (current != target) {
@@ -106,9 +116,10 @@ public:
                 condition_ = api.il2cpp_gchandle_new(condition.get(), false);
                 Require(condition_ != nullptr, "Puzzle condition root unavailable");
             }
-            originalCondition_ = original; appliedCondition_ = target;
+            originalCondition_ = original; appliedCondition_ = current; pendingCondition_ = target;
             void* change[]{&type, &target};
             m.Invoke(r, m.Member(r, condition.get(), "ChangeCreateRange", "System.Void", {kCheckType, "System.Int32"}), condition.get(), change);
+            appliedCondition_ = target; pendingCondition_.reset();
         }
         if (distance == 0) Clear(r);
     }
@@ -124,9 +135,11 @@ private:
         if (condition_) r.Functions().il2cpp_gchandle_free(condition_);
         if (manager_) r.Functions().il2cpp_gchandle_free(manager_);
         condition_ = manager_ = nullptr;
+        pendingCondition_.reset();
     }
     CabbirdIl2CppGCHandleV1 manager_{}, condition_{};
     std::int32_t mapId_{}, originalCondition_{}, appliedCondition_{};
+    std::optional<std::int32_t> pendingCondition_;
     std::vector<Item> items_;
 };
 } // namespace auto_puzzle

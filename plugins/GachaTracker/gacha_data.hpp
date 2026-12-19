@@ -56,12 +56,16 @@ inline std::size_t Merge(Store& store, std::uint32_t type, const Records& incomi
     Records merged = slot ? *slot : Records{};
     std::set<std::uint64_t> ids;
     for (const auto& record : merged) ids.insert(record.recordId);
+    std::set<std::uint64_t> incomingIds;
     std::size_t added{};
     for (const auto& record : incoming) {
-        if (!ids.insert(record.recordId).second) {
+        if (ids.contains(record.recordId)) {
             if (known) *known = true;
             continue;
         }
+        // Only a record kept before this page ends incremental sync. A duplicate within
+        // the reply is still deduplicated, but must not hide the remaining history.
+        if (!incomingIds.insert(record.recordId).second) continue;
         merged.push_back(record);
         ++added;
     }

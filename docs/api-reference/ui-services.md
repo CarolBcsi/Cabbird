@@ -43,7 +43,7 @@
 
 **世界空间绘制**：`draw_entity_bbox`、`draw_entity_box3d`、`draw_entity_label`
 
-`combo` 是追加的下拉选择控件，Windows x64 下位于偏移 464，完整表为 472 字节。
+`combo` 是追加的下拉选择控件，Windows x64 下位于偏移 464，完整表为 496 字节。
 
 | 可选入口 | 合同 |
 |---|---|

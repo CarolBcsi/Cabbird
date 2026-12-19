@@ -72,7 +72,7 @@ void SetToggle(Context& c, bool Settings::* member, bool value, bool transient) 
 
 void SetMute(Context& c, bool value, bool transient) {
     c.muteRewards.store(value);
-    if (!value && !c.voiceSetting.load()) cabbird::plugins::home::MuteWindow::Close();
+    if (!value) cabbird::plugins::home::MuteWindow::Close();
     if (transient) return;
     c.muteSetting.store(value);
     if (!value) c.muteFailed.store(false);

@@ -4,6 +4,14 @@
 
 ## 1. 整合原则
 
+### 当前任务范围（用户最新指令，优先于下文历史待办）
+
+- 本轮交付三项：真实合并最新 upstream/main、#281 KiboSkillAuto 全功能原生 C++ 移植、外观插件共用 Hook 与生命周期/清理问题处理；随后完成构建、常用包同步、提交推送和 Release 触发
+- 用户自行进游戏验证全部功能并反馈；继续执行源码、构建和相关离线验证，但待用户实机验证不阻断本次交付，不宣称游戏功能已实测通过
+- 停止周期性重新加载调查；用户认为可能是网络原因，此归因未被诊断证实
+- 历史缺项不自动恢复为本轮任务：GachaTracker 共享回执、BackgroundMute 最终恢复、AutoMill 迁移及 Capture 对等性等另行保留记录；本轮三项直接依赖的问题仍须处理
+- 指导文件随实际实现、构建、部署和远端状态更新，不把计划写成完成
+
 1. 先记录 `git status --short --branch`，保留无关的已修改、未跟踪文件和本地用户数据。
 2. 获取上游主体仓库最新代码，检查新旧 PR（Open、Closed，含后续更新）；已合并 PR 先确认是否随主线进入，未合并 PR 逐项看差异、讨论、构建及适用性。**抓取 PR 不等于整合**。
    - 对上游 `main` 必须做真实、可审计的 Git 历史整合：把最新 `upstream/main` merge 到目标分支；功能已在本地移植也不等于上游提交已进入历史，cherry-pick 不替代本任务的主线祖先关系验收。结束必须检查 `git merge-base --is-ancestor upstream/main <目标分支>` 和 `git rev-list --left-right --count upstream/main...<目标分支>`，并在远端复核，前者成功且后者第一列为 0 才能称主线整合完成。不得用 `merge -s ours`、改写祖先或仅推送到 `origin` 掩盖 behind；用户分支仍落后时，继续解决内容及历史整合，不为该整合任务发 Release。
@@ -14,12 +22,23 @@
 6. 对上游以 Lua 实现、而本地已有原生 C++ 插件的 PR（本轮明确包括 #226 EasyRotation），逐项比较最新 PR head 与本地实现；只补本地缺少的行为，并用本地原生 C++、宿主 SDK、Profile/i18n/配置规范实现。不得把 Lua 文件/运行时作为捷径，也不得因本地已有同名功能就跳过差异审查。保留本地更完整行为与兼容性。
 7. 对尚未处理完的指定 PR（本轮明确包括 #237 HomeAutomation 与 #273 SpecialDormOutfit），先刷新 PR head，再按功能点核对当前源码；选择性移植有效修复，保留本地独有功能、资源、标识和生产能力。整支 PR 会覆盖/删除本地实现时禁止直接整支合并。每项完成后更新对应验证、常用测试包和本指导中的实际状态；构建或静态验证不能写成游戏内已验证。
 8. 每次完成一轮上游整合后，必须重新 fetch 上游主体与用户仓库目标分支，并再次完整核对上游主体及 Open、Closed（含未合并）PR 清单和最新 head；按本地代码逐项确认哪些已合并、哪些已移植、哪些无需处理及理由、哪些仍待处理。用 Git 祖先关系与提交计数确认最新 upstream/main 已进入目标历史；未完成这次复查前，不得报告“所有代码/PR 已拉取并整合完成”，也不得触发该轮 Release。
-9. 因游戏更新而改动的接口、元数据、表、方法形状及客户端差异要用当前证据核对，特别是日服；不要猜偏移、图标、材料或测试结论。必要时使用现有 dump、解密和资源解包工具，工具留在对应目录方便以后使用。
-10. 调查游戏周期性重新加载时，区分正常传送/切图与插件引起的异常；以日志和可复现证据定位，不能凭猜测归因。
-11. 做性能、加载或内存优化时，先确定可观察到的成本和所属边界，再做最小改动。必须保持现有插件能力、用户设置、游戏资源读取路径、兼容降级行为和热重载/卸载生命周期；不得以减少功能、跳过校验、改变默认行为或引入未经验证的缓存来换取指标。优化前后用相同输入或可重复场景比较相关成本，并覆盖受影响的功能路径；没有可比基线时明确标注，不能声称已证明性能提升。
-12. 用户可见行为或插件启停、依赖、配置、资源和兼容数据有变化时，逐项核对受影响插件的功能，不以“项目编译通过”代替功能验证。优先使用已有独立验证与离线输入；需要游戏对象、方法或客户端行为才能确认的，使用当前客户端（尤其日服）的 dump/Profile/日志证据，或明确标记“未做游戏内验证”。不得为满足清单而臆测每个插件正常或失效。
+9. 用户要求的是完整功能，不得只移植 PR 的一部分就结束。对 Lua、脚本或上游描述中出现而本地原生插件缺少的每项能力，必须逐项从当前日服 dump、已解密 metadata、资源表和解包档案核对真实类型、字段、方法形状、技能时间轴与资源标识，再用原生 C++、SDK、Profile、i18n、配置持久化和正确线程域实现。若证据不足必须继续查档案或明确记录阻塞点，不能以“已有相似功能”代替缺失功能。
+10. 每次 PR 整合结束前必须建立功能对照：上游本体 + 所有适用 PR 的功能项、本地原生实现位置、当前 dump/解包证据、构建/离线验证和游戏内验证状态。任何“未实现”“仅部分实现”都必须留在清单中并继续处理，不能触发完成交付或 Release。
+11. 因游戏更新而改动的接口、元数据、表、方法形状及客户端差异要用当前证据核对，特别是日服；不要猜偏移、图标、材料或测试结论。必要时使用现有 dump、解密和资源解包工具，工具留在对应目录方便以后使用。
+12. 调查游戏周期性重新加载时，区分正常传送/切图与插件引起的异常；以日志和可复现证据定位，不能凭猜测归因。
+13. 做性能、加载或内存优化时，先确定可观察到的成本和所属边界，再做最小改动。必须保持现有插件能力、用户设置、游戏资源读取路径、兼容降级行为和热重载/卸载生命周期；不得以减少功能、跳过校验、改变默认行为或引入未经验证的缓存来换取指标。优化前后用相同输入或可重复场景比较相关成本，并覆盖受影响的功能路径；没有可比基线时明确标注，不能声称已证明性能提升。
+14. 用户可见行为或插件启停、依赖、配置、资源和兼容数据有变化时，逐项核对受影响插件的功能，不以“项目编译通过”代替功能验证。优先使用已有独立验证与离线输入；需要游戏对象、方法或客户端行为才能确认的，使用当前客户端（尤其日服）的 dump/Profile/日志证据，或明确标记“未做游戏内验证”。不得为满足清单而臆测每个插件正常或失效。
 
 ## 2. 性能优化与游戏更新后的插件验证
+
+### 合并后的强制核验顺序与本次全量范围
+
+- 本次用户明确要求核对全部插件及其全部功能，并追查最近几轮的主线合并、PR 移植、原生转换和冲突取舍；不能只查最新 PR 或 EasyRotation。清单从受版本管理的构建登记、manifest、源码及常用包交叉取得，未登记或仅常用包存在的插件也要列出来源缺口，不能悄悄排除。
+- 逐功能按“上游与本地行为对照 → 当前 JP dump 类型/字段/方法合同及相关解包表/资源匹配 → 原生日服适配 → 保持功能的优化 → 最终源码二次复验”推进。以后每轮覆盖当次合并及其共享依赖影响范围，不把这次全量要求默认扩展到每次任务。
+- 每项写清源码位置、上游提交或 PR、dump 声明与资源证据路径、支持客户端、缺失能力、已执行验证及待实机项。方法名相同不证明参数、返回值、接收者、时序或资源语义匹配；资源无关项需有源码依据。
+- 优化前先确认适配正确，优化后用相同输入复查原功能、配置、资源读取、线程和生命周期；没有可比测量不能声称性能提升。构建、离线合同、包同步和日服实机结果分别记录，失败、部分实现、未检查都不得冒充通过。
+- 全量核验同时检查插件组合：共享 Hook 的独占所有者、同一游戏回执槽、设置最终保存、卸载恢复及合成数据对其他插件的影响。逐插件独立通过不能代替组合检查；发现冲突时记录具体双方、宿主合同与受影响功能，未修复不得写为全功能完成。
+- 全量核验尚未完成时不得以先前构建/发布记录宣称全插件可用，也不得据此触发本轮 Release。规则写完不等于核验做完。
 
 ### 性能、加载与内存
 
@@ -95,4 +114,119 @@
 - #274 以真实 merge commit 2e63ada 并入。RouteCapture 每轮完成后会在当前地图回待机点等刷新；等待挖矿启用时保持挖矿流程。RouteCapture、WorkKibo、BossKibo 构建及 Profile 检查通过，三包 i18n 检查通过（WorkKibo 有既存 unused key 提示）；四个受影响插件包校验通过，构建包与常用测试包的运行文件哈希一致。没有进行游戏内验证。
 - #237 最新 head 含 7 个后续收获语音/批次修复，但完整 PR 树会改动或删除本地 HomeAutomation 的资源与多步生产实现；本轮未整支合并，需把可移植修复逐项对照当前实现后再处理。
 - #273 最新 head 90241fa 含大范围 SpecialDormOutfit 行为改动及发布目录重命名。当前构建流程没有调用其旧包清理脚本，直接改目录会在常用包留下旧路径；本轮未合并，维持现有包目录，等待逐项核对本地外观功能后移植。#226 最新 head 85f5453 的实现依赖 Lua 资源，本轮未合并，不将其报告为已整合。
-- 2026-12-19 已完成指定 PR 的真实合并并保留本地能力：#237 以 `5aac90f` 合并，保留 HomeAutomation 本地生产实现并加入独立语音窗口、代际关闭保护和空值防护；#273 以 `c16acee` 合并，加入 SpecialDormOutfit 的持有检测、商城外观、区域重载、设置迁移、CBOR 资源和旧发布目录清理；#226 以 `e6500d9` 合并，拒绝把 Lua 资源带入最终插件，在 EasyRotation 原生 C++ 中加入源千代前两段普攻闪避取消配置与执行路径。三者已分别构建受影响插件并完成 i18n 校验；尚未进行游戏内验证。完整上游主体与全 PR 清单复查、目标远端推送和 Release 仍须在本轮最后完成，不能仅凭这三个 merge commit 宣称全量完成。
+- 2026-12-19 历史记录纠正：#237（5aac90f）、#273（c16acee）、#226（e6500d9）有真实合并提交，但不能据此称功能完整。全量核对发现 c16acee 丢失 7 个本地插件构建登记、HomeInventory 的 pet_dna.json 和 SpecialDormOutfit 的 NOTICE 打包声明，并引入删除仍支持本地插件目录的清理规则；本轮已恢复这些构建/资源声明，并把清理名单收窄为改名后的旧 SpecialDormOutfit/SpecialOutfit 目录。e6500d9 实际实现为 cancelFaranta / 111001，不是源千代 104001，且缺少上游取消时机、后闪/闪A状态与快速蓄力等能力；此前“源千代已完成”的描述错误，尚待完整原生修复。#237 的语音窗口与 #273 的行为适配仍须继续逐功能验证，不能将构建通过当作保留全功能的证明。
+
+- 2026-12-19 日服 dump 功能核对：当前配对输出为 `.temp/ap-metadata-output/current-jp-35107086-2026-12-17/dump.cs`。快速蓄力必须以该 dump 的真实声明为准：`SkillPlayer.Update(float)`、`SkillPlayer.get_subSkillPlayer()`、`ISubSkillPlayer.GetCurrentFrame()`、`ConfigSkillControlData.skillPlayers`、`ConfigSkillPlayerData.skillTrackDatas`、`ConfigEventBridgeBehaviorData.startFrame/frameCount/skillId/skillIndex`、`ConfigChargingBehaviorData` 以及 `TDHeroTable.GetAllHeroList()`。不得用 Lua 文件或猜测偏移代替这些入口。
+- 2026-12-19 全功能原生实现要求：上游 PR 的 Lua/脚本逻辑必须逐项转换为 C++，包括英雄表扫描、Charging bridge 阶段识别、无伤害/多阶段/不同后续技能形状筛选、Loop 阶段停点和逐帧 `SkillPlayer.Update(1/60)` 推进；直接调用最后技能不算实现。配置、缓存、失败降级和 UI 必须保留，未完成或只实现当前英雄的版本不得标为完成，也不得触发 Release。
+- 2026-12-19 dump/解包证据要求：每次发现缺少字段、技能阶段或资源信息，先在当前 JP dump、`D:/AzurPro/AzurPromiliaData/JP/tables/` 与 `D:/AzurPro/AzurPromiliaData/apc/combat_skills.json` 交叉核对，再修改 Profile 或插件；必须记录证据路径、字段/方法名、实际实现位置和验证层级。构建通过、离线包通过与游戏内功能通过必须分开报告。
+
+## 7. 本次全插件核验状态（持续更新，不是实机验收）
+
+本轮已核对 57 份受版本管理的 manifest，恢复后登记 56 个内建 target；PlayerCoords 有明确归档记录。全量标准 RelWithDebInfo 构建成功，随后 WorldTools 修改已单独重建成功。全插件 i18n/Profile 静态检查通过。以下构建与静态状态不能替代逐功能行为验收；没有游戏内测试，不宣称全量任务完成。
+
+- 输入复核：本机 GameAssembly SHA-256 为 B5AF96A0DF164E246C9C5C89DD8B83CE7359F32D2A390E61681629A0F0EB244F，与现存 JP Profile 记录一致。未重新解密或解包；使用既有可读 dump 和 JP 表，资源 client_version 仍为 unverified。
+- 99 个 JP 插件 Profile 的已知 RVA 入口候选按 SDK 合同核对全部匹配，含 6 个必须先解码 E8 callOffset 的候选；初次直接比较源 RVA 的不一致已排除，未修改正确 Profile。未覆盖无 RVA 的扫描候选、布局或时序语义。
+- Core 产物 TLS 目录为 0/0、无 .tls 节；UI 全字段 ABI 静态断言编译通过。历史合并前 target 集合与修复后集合比较，无遗失项；清理规则在 .temp 独立目录验证支持包及其用户状态保留。
+- 可字面提取的 304 个 Method 绑定初筛（64 个源码文件，含共享头）：291 个在所属类型中有同名声明，13 个初始候选经审阅分别涉及泛型继承、方法名拼接和 WorldTools 的真实缺失接口；其中 WorldTools 已修复。该扫描不证明完整签名/接收者/时序或所有动态绑定已通过。
+- 常用包另有 AutoMill（azur.auto-mill）和 Capture（azur.capture）旧二进制。已从 Git 对象 e0fb2c5 找到两者历史源码；40b6661 的 Capture/plugin.cpp 直接包含 ../RouteCapture/capture.cpp。当前原生磨坊实现位于 HomeAutomation/mill_panel.hpp、mill_native.hpp，生产实现位于 workshop_panel.hpp、produce_native.hpp；已对照手动目标、黑白名单、保留数量、自动领取、持续监视和间隔等设置，但完整功能与旧配置迁移仍须继续核对。不得再写成源码从未存在，也不得执行或删除旧 DLL 冒充迁移。SpecialAppearanceandOpacity 是合法包名映射，.cache 是用户状态。
+- 本轮修复尚未部署到常用包，未提交/推送/触发 Release。已重新 fetch upstream/main 与 origin/main：分别为 ac059e4、68dc94f；upstream/main 是 HEAD 祖先，upstream/main...HEAD 为 0/241。这只证明当前主线历史关系，不证明全部 PR 功能完成。
+
+| 插件 | 构建/包登记 | 字面 Method 初筛数（非功能通过数） | 核验状态与后续 |
+| --- | --- | ---: | --- |
+| AlwaysCrit | 已登记：AlwaysCrit | 0 | 真实 detour 离线覆盖原函数先行、本人攻击/间接来源、敌方不改、禁用/无身份/读失败不改及 generation lease 释放；字段 Profile 与游戏内暴击仍待实测 |
+| AppearanceTools | 已登记：AppearanceTools | 0 | 原生衣柜、皮肤、背景、试用角色及等级/突破设置路径已审阅；与整合基线 28d959e 的本目录无差异。其合成拥有结果可能影响 SpecialDormOutfit 的每登录快照，组合真实性尚未解决；完整绑定、资源及日服行为未验收 |
+| AutoLoot | 已登记：AutoLoot | 4 | 26 项现行生产函数离线检查通过：设置往返、旧五类到四类迁移、交互/散落物/破坏物独立开关、手选奖励宝箱排除、请求预算和非法值；无玩家及禁用路径不借用 Runtime，日服采集未实测 |
+| AutoPuzzle | 已登记：AutoPuzzle | 8 | 修复已扩大范围后再次写入失败导致丢失最初范围；保留实际值和未确认写入值，21 项范围恢复与 20 项插件开关/设置/触发清理检查通过，目标重建；解谜和地图时序未实测 |
+| AutoShop | 已登记：AutoShop | 0 | 真实回调离线验证超时不重复购买、待购期间设置生效、停止/重启不恢复旧购买；日服响应与完整功能待验证 |
+| BackgroundMute | 已登记：BackgroundMute | 0 | 8 项真实 RestoreSessions 路径离线检查通过：多端点分别恢复、部分失败保留及重试、COM 引用按成功释放；未调用系统音量或前台操作。Worker 最终退出时恢复失败仍清空状态的路径未解决 |
+| BetterPose | 已登记：BetterPose | 0 | 现行生产绘制/输入路径离线覆盖关窗骨架、选取/拖动关节、冻结原动画与 MMD、整体平移及输入归属；完整动画/日服模型待实机 |
+| BossKibo | 已登记：BossKibo | 2 | 共享 RouteCapture 依赖已重建；巡逻、筛选与回执待行为验证 |
+| BuffTools | 已登记：BuffTools | 0 | 所有权/选择/设置、原生应用与清理、UI 筛选收藏及公式四组离线合同通过；V2 回调及 120/40 字节值类型的错尺寸拒绝已覆盖；完整日服行为未实测 |
+| CameraTools | 已登记：CameraTools | 0 | 修复 Hook 超时丢句柄、清理吞掉恢复失败、FOV/AOI 原值及窗口/清理注册句柄丢失；31 项现行生产函数离线检查通过并重建最终源码，失败保留供重试；真实镜头/切图及日服行为未验证 |
+| CaptureBook | 已登记：CaptureBook | 0 | 现行 Catalog 合同覆盖未解析物种/空头像重试、明确不可捕捉及成功项保留；旧夹具硬编码 1.0.1 已改为核对实际 manifest 1.0.3；附近目标/图鉴日服行为未实测 |
+| CharacterScale | 已登记：CharacterScale | 0 | 修复有效目标恢复原尺寸读/写失败仍丢原值；仅保留失败项并以 500ms 间隔重试，成功/游戏接管项移除；18 项生产路径离线检查通过并重建，游戏与相机仍待实机 |
+| Collectibles | 已登记：Collectibles | 0 | 现行分类/设置及 JP 树木浆果与 15 个 spawner 的离线合同通过；全部采集、伤害来源及日服场景行为仍待验证 |
+| CombatTools | 已登记：CombatTools | 3 | 原生能量、潜行、捕捉冷却、被动怪物、冲刺、脱战、光环及 NPC 环路径、筛选和恢复已审阅；代表性 JP 声明匹配。所有权/恢复、服务端行为和完整功能未实机验证 |
+| DamageReplay | 已登记：DamageReplay | 0 | 自我/分玩家次数、零伤过滤、怪物接收者及快捷键、Profile 校验和 Hook lease/重入保护路径已审阅；92af7c7..HEAD 本目录无差异。完整 JP 对应、回放归属及池对象时序待验证 |
+| DamageStats | 已登记：DamageStats | 22 | 已恢复 target；伤害归属/对账/队友个体/报告功能尚须逐项核验 |
+| DormOutfit | 已登记：DormOutfit | 2 | 原生选角/睡衣回退/编队刷新路径已审阅，22 项随包映射与可读 JP 表全部一致；与 ModelSwap 争用 TDUnit.get_model 独占 Hook，组合冲突未解决，卸载外观恢复仍待实机 |
+| EasyRotation | 已登记：EasyRotation | 11 | 已以原生 C++ 修正源千代 104001、激活门、子技能采样、前两段取消/后闪/闪A及快速蓄力；英雄扫描、Charging/Loop/伤害排除、逐帧推进、独立排除设置已实现，构建和纯策略合同通过；托管配置遍历与日服行为未实测 |
+| EggHud | 已登记：EggHud | 0 | 补上当前资源标签实际使用的 U+00B7 分隔符，9 项现行生产解析检查通过；逐条核对 82 个 spawner，38 个物种名称/简称均匹配，39 个元素标签及 15 个特殊前缀保持；目标重建，图标加载/扫描/HUD 实机未验收 |
+| EntityOverlay | 已登记：EntityOverlay | 0 | 现行地图分组/旧配置迁移、筛选持久化、动态蛋/已完成蛋/刷新、跨世界及对象身份隔离合同通过；目标刷新/投影合同覆盖三秒重扫前移除已完成解谜与拾取目标，真实覆盖层/完整功能待验证 |
+| EntityTeleport | 已登记：EntityTeleport | 0 | 17 项生产函数离线检查通过：排除本人/过期/无效实体、类别/距离/搜索筛选、身份缺失拒绝、场景/本人/坐标快照、忙碌不覆盖、落点高度及全部设置往返；宿主传送执行、场景切换及日服行为仍待验证 |
+| EquipHelper | 已登记：EquipHelper | 1 | 原生饰品/魂灵锁定、解锁、分解保护及发送前复查已审阅；修复最后 config.Stop 失败仍返回 OK。真实宿主原子写入文件锁复现，17 项检查通过，解锁后第二次 Stop 保存保留的原设置；服务端回执与实机未验证 |
+| ExplorationTools | 已登记：ExplorationTools | 16 | 分类/选择恢复、旧设置迁移、范围拾取与领奖合同通过；修复 DLL 入口版本与 manifest 的 1.1.12 一致；完整日服行为待验证 |
+| FakeUID | 已登记：FakeUID | 0 | JP 相对调用目标入口匹配；本地水印变化与还原待行为验证 |
+| FirstPerson | 已登记：FirstPerson | 25 | 修复重新调整参数在 setter 写入前失败时丢失最初相机值；记录观察值及未确认目标值。17 项生产 Override/设置路径检查修前 4 失败、修后全部通过并重建；位置/FOV/可见性实机未验证 |
+| FpsUnlock | 已登记：FpsUnlock | 0 | 15 项生产 Apply/Restore 离线检查通过：不限帧/取整、实际原值、捕获失败不写、部分应用及恢复失败重试、改上限不丢原值；配对 JP dump 的静态 getter/setter 形状已核对，实际帧率和时序未实测 |
+| FreeFlight | 已登记：FreeFlight | 0 | 16 项生产函数离线检查通过：相机相对方向/对角归一化、前后台和 UI 捕获、左右 Ctrl、非法朝向、运动 lease 的失败保留/成功释放/失效处理；相机绑定、召唤保护、飞行及无碰撞实机效果未验证 |
+| GachaTracker | 已登记：GachaTracker | 2 | 修复页内重复误停分页、切账号保存入队失败丢旧记录、Worker 写失败后丢失快照及切回账号读取陈旧文件；13 项数据/状态合同与 12 项真实文件系统回归通过，Stop 写失败返回失败并保留记录供重试；共享回执并发/迟到与日服行为仍待核验 |
+| GlobalSpeed | 已登记：GlobalSpeed | 0 | 12 项生产 Apply/Restore 离线检查通过：实际原值、不重复倍乘、游戏暂停/慢动作优先、暂停中延后应用及读写失败恢复；JP Time 静态 getter/setter 形状已核对，实际时间缩放和游戏时序未实测 |
+| GodMode | 已登记：GodMode | 0 | 现行 UI/输入合同覆盖默认关窗、可选快捷键、激活切换、UI 捕获期间不触发、停止清理；日服伤害/无敌效果未实测 |
+| HomeAutomation | 已登记：HomeAutomation | 9 | 修复语音静音仍开启时关闭奖励屏蔽未立即生效的问题；生产回调回归修前失败、修后通过，独立开关/瞬时快捷键/旧语音代际拒绝通过，目标重建通过；完整功能与实机仍待复验 |
+| HomeInventory | 已登记：HomeInventory | 0 | 已恢复 pet_dna.json 共享资源，构建包与源码逐字节一致；导出/放生待行为验证 |
+| HomeKiboPlanner | 已登记：HomeKiboPlanner | 1 | 原生奇波/建筑/牧场扫描、带权分配、容量与返还偏好、站点请求及回执验证路径已审阅，5 项设置保存路径保留；代表性 JP 请求声明匹配，表 ID/天赋评分和实际调度未全面验证 |
+| KeepOneHp | 已登记：KeepOneHp | 0 | 现行类别与清理合同、构建及 i18n/Profile 检查通过；完整动态绑定、多人归属和日服效果仍未实机验证 |
+| KiboOrganize | 已登记：KiboOrganize | 0 | 现行生产 PassesFilters 的来源箱/物种/元素/等级组合及 10/11 级边界合同通过；实际整理请求、回执与全部设置仍待验证 |
+| KiboRelease | 已登记：KiboRelease | 0 | #256 原生串行锁定/解锁、独立价值评价与剧情唯一/牵绊保护已接入，27 项放生保护合同通过；实际批量请求、回执与网络时序仍待验证 |
+| LuaConsole | 已登记：LuaConsole | 0 | 保留用户明确操作的控制台；32 项现行生产路径离线检查覆盖路径保存、Worker 读取、UTF-8/大小限制、并发读取中取消与过期结果拒绝、Stop 刷新。未执行游戏 Lua VM；取消不代表中断已运行脚本 |
+| MapMarkers | 已登记：MapMarkers | 15 | 历史类别、JP 奇波及扫描预算合同通过；现行接口 44 项离线检查覆盖导航提交/拒绝、地图/类别/完成筛选、拾取入队、快照/取消、设置往返和 #261 弹窗关闭期限调度。实际传送、跨图完成、回执、图标及游戏 Lua 弹窗调用未验证，未修改生产实现或根目录未跟踪 DLL |
+| ModelSwap | 已登记：ModelSwap | 1 | 原生模型分类、游戏名称/路径回退、原数组准备、加载暂停及编队恢复路径已审阅；与 DormOutfit 争用同一独占 Hook，不能称两插件可同时完整生效；分类/动画/编队仍待实机 |
+| MoveSpeed | 已登记：MoveSpeed | 0 | 已审阅原生方法、设置和生命周期；18 项直接生产路径离线检查通过，覆盖完整所有权链、本人/全实体选项、禁用不读、嵌套作用域、地面保留 Y、飞行缩放 Y、跨线程透传及 lease 拒绝；未验证真实 Vector3 返回 ABI、全部绑定或日服移动效果 |
+| NoCameraFade | 已登记：NoCameraFade | 0 | 修复 Unity 存活查询失败被误判销毁并丢弃原值/GC handle；13 项生产路径回归修前失败、修后通过，保留查询失败项、确认销毁才释放、恢复不覆盖游戏新值；9 个 Single 字段及 Object 方法形状与 JP dump 匹配，镜头效果未实测 |
+| NoSkillCD | 已登记：NoSkillCD | 0 | 现行 upstream_no_skill_cd_contract 验证实时实体列表、无效句柄、奇波Q、坐骑能量/充能/闪避、停止、元数据不兼容和调用故障通过；旧 fixture 对私有回调启停的假设不适用，日服仍未实测 |
+| PartsHide | 已登记：PartsHide | 2 | #267 c9b2e4d 的 UV 细分/身体分类已接入原生 C++，保留分类后分页和不同细分模式的保存记录；修复 forearm 误匹配 ear。22 项功能/设置/UI 与 27 项网格故障/清理检查通过并重建；GPU 通道、完整精确遮罩和实际渲染仍待验证 |
+| PerformanceTuning | 已登记：PerformanceTuning | 0 | 已恢复 target；阴影恢复/读取失败不写、清理失败保留原值、调度间隔变化、手动/自动合并、强制 GC 独立设置及失败区分合同通过；优化收益及日服行为未测量 |
+| PlayerCoords | 已归档，不构建 | 0 | 历史明确归档于 5e239c1，坐标由 PlayerTeleport 展示；常用包仍有旧包，未删除 |
+| PlayerTeleport | 已登记：PlayerTeleport | 0 | 保存点快捷键/地图隔离/导入导出/冲突回退/重排重载/删除清空，以及试炼单人不一致/联机/异图/加载/完成合同通过；真实传送与导航待日服验证 |
+| Radar | 已登记：Radar | 2 | 已恢复 target，保留原 /EHa 与 PCH 例外；现行合同覆盖日常/常规分层、摄影依赖/回放掩码、场景切换清理、蛋/宝箱重现、稠密排序稳定性和筛选来源身份；完整扫描/回放与日服效果待验证 |
+| RarityScan | 已登记：RarityScan | 6 | 现行生产分帧扫描 100 个对象恰好一次的合同通过；真实世界扫描、捕捉重试与日服行为仍待验证 |
+| RouteCapture | 已登记：RouteCapture | 21 | #274 待机点流程差异已审阅；导航/跨图/采集/回执待行为验证 |
+| SpecialDormOutfit | 已登记：SpecialAppearanceandOpacity | 45 | 包名 SpecialAppearanceandOpacity；修正迁移入队在窗口创建前执行、Stop 拒绝残留 Hook、释放前失效 owner。38 项直接生产 Poll/Clear/Start/Stop 合成行为检查通过并重建；12 项 Python 源码断言不计入行为结果，真实持有快照/换图/网格仍待验证 |
+| SpecialKiboMarkers | 已登记：SpecialKiboMarkers | 0 | 实际 MarkerControls 合同覆盖上游默认、定时显示、刷新、旧修饰键转换、释放重载与设置保留；地图实际标记待日服验证 |
+| StatusBar | 已登记：StatusBar | 0 | 21 项生产函数离线检查通过：12 项开关/位置/间距恢复、保存合并、拒绝调度与写失败保留、Stop 最终保存，测试自有线程通知/join；未启用硬件采样、覆盖层或实际窗口 |
+| StoryTools | 已登记：StoryTools | 7 | JP Profile 入口、现行剧情起止/暂停/切段时序、救援隔离和不可验证状态阻止自动行为的离线合同通过；旧 SafeGuard 测试已不适用（d06f610 替换），不恢复过宽拦截；完整日服行为待验证 |
+| TrialKibo | 已登记：TrialKibo | 27 | 19 项现行原生代码离线检查覆盖独立物种/天赋/六维/基因/设置往返、越界拒绝、基因位置、内存表优先/刷新不覆盖未保存项、隔离小文件实际落盘；旧 trial_contract 依赖已移除接口，未为迁就夹具恢复旧实现；生成/编队/骑乘等实机功能待验证 |
+| UnityDump | 已登记：UnityDump | 2 | 导出控件/过滤/路径、设置恢复、Game 采集到 Worker 文件输出及清理路径已审阅；未涉及加密输入或恢复内部实现。目录绑定完整性、导出正确性和取消/文件故障仍待验证 |
+| WorkKibo | 已登记：WorkKibo | 0 | 共享 RouteCapture 依赖已重建；评分、捕捉与待机路径待行为验证 |
+| WorldTools | 已登记：WorldTools | 19 | 修复 JP 已裁剪 Queue.Synchronized，改为已存在 ConcurrentQueue<Object>；目标重建通过，自动钓鱼回调待实机 |
+
+
+### 本轮继续核验补充（2026-12-19）
+
+- 再次通过标准全量 RelWithDebInfo 构建、全插件 i18n/Profile 检查；随后重建 EasyRotation、DamageStats、ExplorationTools，三个 DLL 入口版本已与 manifest 一致。使用公开 SDK 插件握手及宿主实际验证合同，在独立进程逐一读取全部 56 个自编译 DLL 的入口：当前 ABI、ID、名称、版本、必要生命周期回调、空/短 descriptor 检查全部通过；没有调用 on_load/on_start，也未连接游戏，此项不代表功能实测。
+- 新增复验已通过：源千代取消、蓄力形状、37 项防御、56 项轮转、22 项装备/家园整合、17 项家园调度、磨坊确认、生产订单、路线设置、地图扫描预算、探索设置恢复/拾取/领奖、奖励窗口、商店防重复购买、性能设置恢复、KeepOneHp 类别与清理、27 项放生保护、伤害接收者独立设置、剧情时序/救援隔离/未验证状态阻止自动动作。仅列实际通过的合同，不扩写为整个插件通过。
+- 旧 fixture 的失败不得掩盖：story_guard_contract 引用 d06f610 已替换的 SafeGuard；homeinventory_plugin_contract 依赖已移除的嵌入脚本命名空间，不为通过旧夹具恢复被替换行为。buff_tools_native_contract 已按现行公开 V2 API 完成迁移，并独立覆盖 121/41 错尺寸拒绝与 120/40 正确尺寸接受；BuffTools 所有权/选择/设置、原生应用与清理、UI 筛选收藏及公式四组离线合同均通过，仍不等于游戏内验证。
+- HomeAutomation 奖励屏蔽关闭原先错误依赖语音设置，导致语音静音保持开启时奖励屏蔽窗口没有立即关闭；已在 SetMute 修正，生产回调夹具修前失败、修后通过，并重建 HomeAutomation。独立奖励/语音开关、瞬时快捷键与过期语音代际拒绝均已覆盖。之后重新核验 56 个构建包与 56 个实际 DLL 入口通过，尚未部署。
+- 另外通过的离线合同：Collectibles 分类/设置/JP 树木浆果及 15 个 spawner、RarityScan 分帧 100 对象恰好一次、FeatureHotkeys 按下/保持/修饰键/捕获/快照、InputService 焦点与代际取消，以及 HomeInventory 现行原生放生天赋/自定义筛选/不确定回执/UI 路径；范围以各合同为限，不扩大为所有插件实机通过。
+- 已重新枚举远端 129 个 PR：101 merged、17 open、11 closed-unmerged，并刷新全部 PR head。新出现 #277–#281 的 ref；#278/#279/#280 已在当前历史，#277 的数字阈值实现已在当前原生 RouteCapture/WorkKibo/BossKibo 源码，仍须按行为保留差异，不能整树覆盖本地 UI 扩展与任务传送激活校验。
+- 新 #281（4a7a188）新增 KiboSkillAuto，包含约 2,714 行 Lua 业务逻辑；当前未移植、未登记生产 target，不把它当作第 57 个已完成插件，也不直接合入 Lua 运行时。必须继续拆分功能、核对现有原生能力和 JP 可读证据后处理。全量逐功能审阅和游戏内验证仍未完成，本轮不能报告全部 PR/插件完成或触发 Release。
+
+### 后续源码复核与修复（2026-12-19）
+
+- GachaTracker：gacha_data.hpp 的 Merge 原先把本页新加的重复行也标为 known，Step 因而可能误停增量分页。现已区分已有记录和本页去重。plugin.cpp 的 SwitchAccount 原先在 Worker 拒绝保存入队后仍清空旧账号记录，现保留旧账号状态并让既有失败重试路径重试交接。13 项直接调用生产函数的离线检查先复现失败、修后通过，覆盖记录去重/快照/往返保存、自动抽卡观察、账号隔离和入队失败；不等于实际网络或磁盘故障恢复验收。
+- GachaTracker 后续落盘修复：Worker 写入前保留每账号不可变快照，仅在成功后移除；Stop 合并失败快照、被取消的排队保存及当前未保存记录，逐账号写入，失败返回 FAILED 并保留快照供后续 Stop 重试。切回账号的 Load 优先读取 Worker 保留的最新快照，避免用陈旧文件覆盖尚未成功保存的数据。12 项真实文件系统回归修前失败、修后通过，覆盖 Worker 写失败后的最终写入、Stop 失败状态与重试、最新排队记录优先、多账号隔离及切回账号；没有新增后台重试框架。
+- GachaTracker 仍有明确缺口：当前可读 JP dump 的 Protocal.Cs.SCGachaHistoryNtf 只有 items/totalCount/nextCursor/hasMore，没有账号或请求序号。现行 gacha_native.hpp 共享 GachaManager 回执槽的并发、取消后迟到回执尚未验证；不能因保存保护修复就标为已解决，也不能据此推断游戏重加载原因。
+- CharacterScale：plugin.cpp 的 RestoreAll 原先读写恢复失败后仍清空全部原始尺寸，导致下次无法重试。现只保留失败项，成功或游戏已接管的项立即移除；禁用后的重试沿用 500ms 间隔，不每帧重写。18 项真实生产路径检查先复现失败、修后通过，覆盖读/写失败、重试、限频、非均匀缩放、无重复倍乘及游戏值优先。沿用既有 NOT_FOUND 释放规则；宿主 TransformResolve 的该状态也可能来自临时无法解析，不将其描述为已证明对象销毁。相机与实机仍待验证。
+- 本次新通过的其他生产代码离线合同：AlwaysCrit 的原调用顺序、本人/间接来源限制、敌方/禁用/无身份/读失败不改以及 lease 释放；PartsHide 的按服装设置隔离、旧子组匹配、显式组优先、JSON 持久化与非法值拒绝；BetterPose 骨架与拖动交互；CaptureBook 未解析目录/空头像重试；PlayerTeleport 保存点快捷键及试炼状态；SpecialKiboMarkers 显示计时/设置；GodMode 控件与输入归属；MapMarkers 历史分类/JP 奇波/独立筛选；PerformanceTuning 调度和 GC 独立设置。PartsHide 离线编译出现既有 preview.hpp 的 int 到 float 警告，不为此改动生产行为。完整功能与日服实机仍未结案。
+- CaptureBook 旧夹具仅因硬编码版本 1.0.1 失败；已核对实际 manifest/入口均为 1.0.3，并把夹具改为读取 manifest 后通过，未为迎合旧夹具降低生产版本。相关夹具仍只在 .temp/，不得提交。
+- AutoMill 历史配置 ID 为 auto-mill-settings，当前原生磨坊为 home-automation-mill；相同设置字段不证明跨插件配置已迁移，目前未发现自动迁移入口。Capture 的历史入口在 40b6661 直接包含 RouteCapture/capture.cpp；仍须核对普通捕捉行为及旧配置，不能只凭共用源码判定完整迁移。保留常用包旧 DLL 和用户状态。
+- GachaTracker 与 CharacterScale 已按标准预设分别重建，两个插件的 i18n/Profile 检查通过；随后重新执行 56 个自编译包校验与 56 个实际 DLL 入口合同，全部通过。此后检查暂存区仍为空，没有部署、commit、push 或 Release。构建 Core 与常用包 Core 哈希不同，不能声称当前整包产物一致；尚未核对其差异来源，不凭哈希差异推断 ABI 不兼容。
+- NoCameraFade：IsAlive 原先把托管调用异常、空返回或无法 unbox 都当成 false，ApplyOwned/RestoreOwned 随之丢弃原始阈值和 GC handle。现区分已确认存活、已确认销毁、查询失败；查询失败保留所有权并让现有 Update/Cleanup 路径重试。13 项直接生产路径回归修前失败、修后通过，覆盖三类查询失败、再次恢复、确认销毁、游戏新值优先及应用期间的所有权；目标重建、i18n/Profile 检查通过。
+- FpsUnlock 的 15 项、GlobalSpeed 的 12 项、FreeFlight 的 16 项与 EntityTeleport 的 17 项生产函数离线合同通过，覆盖范围见上表。这四个插件未为通过验证修改生产代码，也没有连接游戏。现有配对 dump 中 UnityEngine.Application/QualitySettings/Time 的静态 getter/setter，Object 的 op_Implicit 和三个参数的 FindObjectsByType，以及 CameraColliderMain 的 9 个 Single 字段形状已核对；这些路径不依赖外部解包资源。声明匹配、回调行为与实际游戏效果分别记录，不据此覆盖其余绑定和所有功能。
+- 本轮专用复验入口：.temp/gacha_state_contract.cmd、.temp/gacha_write_contract.cmd、.temp/charscale_restore_contract.cmd、.temp/camera_fade_restore_contract.cmd、.temp/unity_setting_contract.cmd、.temp/movement_plugin_contract.cmd、.temp/plugin_behavior_audit.cmd、.temp/plugin_entry_contract.cmd；构建日志为 .temp/gacha-audit-build.log、.temp/charscale-audit-build.log、.temp/gacha-camera-audit-build.log。配对 dump 声明复核入口为 .temp/audit_unity_dump.py。夹具、日志和测试产物只供本机复核，不作为版本管理实现或实机通过证据。需要撤销本轮修复时只反向撤销对应源码差异并重建，不整体还原含其他工作区改动的文件，也不创建备份副本。
+
+### 全量核对续接与当前未完成项（2026-12-19）
+
+- 本次按全部插件进行一次全面核对；以后按每次合并和共享依赖实际影响范围核对，保留既有功能、游戏数据来源及原生 C++。单插件之外还须检查共享 Hook/回执槽、清理/最终保存及合成数据之间的影响。以下状态优先于前文历史记录。
+- CameraTools 最终源码重建及 31 项生命周期检查通过；EquipHelper 最终保存失败返回值修复，17 项真实宿主原子写入/锁文件检查通过并重建；FirstPerson 的 17 项原值所有权检查通过并重建。StatusBar 21 项、LuaConsole 32 项生产路径离线检查通过，后两者没有为验证修改生产源码。
+- PartsHide 正常读取后的 Dispose 失败仍向上传递，异常期间释放失败不覆盖原始错误，也不重复释放；新增回归修前失败、修后 27 项全部通过。PartsHide 与 SpecialDormOutfit 最终构建及 i18n/Profile 检查通过。既有 preview.hpp:86 的 int→float 警告仍在，不将其写成已修复。
+- 最终两个插件重建后，56 个构建包及 56 个实际 DLL 入口再次全部通过；入口验证不调用 Load/Start，不代表完整功能或游戏验证。本轮新修复尚未部署常用包，没有 commit、push 或新 Release。
+- 最新远端刷新：HEAD/origin/main 为 68dc94f，upstream/main 为 39c039f；祖先检查退出码 1，upstream/main...HEAD 为 12 / 241。merge-tree 只读预演有 42 个冲突通知，未修改工作树且不是实际合并，不能沿用此前 0 behind 的历史结果。
+- 当前 PR 快照为 129 项：113 merged、5 open、11 closed-unmerged；#267 head c9b2e4d、#273 head 646a22b、#281 head 3df2634。129 个 API PR head 与本地 refs 逐一对比均一致，但抓取 ref 不等于功能合并。两个已删除源仓库仍返回 404。#48 历史 merge object 8d9bed0 及 #139 源分支新头 7c5df2a 已补取；#48 不属于当前 upstream/main 祖先，但其中 18 项繁中改动均在当前源码，不能再写成本地缺失。
+- 旧 PR 源分支后续变化另作差异核对，不因 PR 已关闭就忽略，也不把其分支所有历史重复合入：#204 当前源头已在 HEAD；#139 的 Collectibles 和 AutoLoot 两项功能提交已在 upstream/main；#84 工坊运行中选项更新/满队列停止路径已存在，57 项繁中名称在当前共享 names.json 全部一致；#46 的三秒找怪时限已独立为 kCatchSearchMs，保留 20 秒服务端事务等待，不能把两种等待混改成三秒。#2/#14/#17/#21 的现行替代实现及相关功能合同沿用前文核对，仍不等于整条源分支历史已 merge。
+- 上游 UI 输入 12d9053 和 presented-window 行为已在 HEAD，保留本地 ConsumeHostUiRestored 通知及 UI 尾部扩展；发布脚本保留插件目录存在即校验 DamageStats 图标的更严格本地条件，不能退回 ZIP 存在才校验而漏报缺资源。其余插件冲突仍需实际审阅合并。
+- 明确未完成：上游 12 提交的真实 Git 合并；#281 全功能原生移植；DormOutfit/ModelSwap 的 TDUnit.get_model 独占 Hook 冲突；外观持有快照与 AppearanceTools 合成结果的组合真实性；GachaTracker 共享回执/取消/迟到；BackgroundMute Worker 最终恢复失败退出；旧 AutoMill 配置迁移及 Capture 行为对等。单项通过不得覆盖这些缺项。
+- DamageStats 全伤害归属/报告、完整 EasyRotation 托管遍历/时序、HomeAutomation 全功能、RouteCapture/WorkKibo/BossKibo 请求时序及其余插件游戏行为仍有缺口。周期性游戏重新加载/网络进度条卡住的根因未被离线检查证明，不能归因或声明已修复。
+- UI 文档的 x64 完整表大小从过时的 472 修正为 496；现行 ui.h 的 combo/三个尾部接口偏移和总大小已编译期核对，没有变更 ABI 或重复增加接口。MapMarkers 现行接口 44 项检查通过，#261 仅验证尾随弹窗期限的调度，未执行真实 Lua 调用；RarityScan 直接 Update 的三秒查找/重试上限合同重新编译运行通过，20 秒事务窗口保留。
+- 本轮复核入口在 .temp/：parts_feature_contract.cmd、partshide_mesh_contract.cmd、special_dorm_lifecycle_behavior.cmd、movespeed_owner_contract.cmd、statusbar_luaconsole_contract.cmd、equip_stop_contract.cmd、firstperson_override_contract.cmd、camera_lifecycle_contract.cmd、build_mapmarkers_latest_contract.cmd、build_rarityscan_deadline.cmd。夹具/日志不提交；可读 JP dump/表路径沿用第 4 节，本轮没有重新解密或生成 dump。

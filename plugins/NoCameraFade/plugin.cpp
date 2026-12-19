@@ -8,6 +8,7 @@
 #include "cabbird/sdk/services/unity_metadata.h"
 
 #include <chrono>
+#include <optional>
 
 namespace {
 using namespace cabbird::plugins;
@@ -109,14 +110,15 @@ bool Bind(PluginState& c, const CabbirdIl2CppApiV2& api) {
     return true;
 }
 
-bool IsAlive(const PluginState& c,const CabbirdIl2CppApiV2& api,Object* object) {
-    if (!object || !c.alive || !api.v1.il2cpp_object_unbox) return false;
+std::optional<bool> IsAlive(const PluginState& c,const CabbirdIl2CppApiV2& api,Object* object) {
+    if (!object || !c.alive || !api.v1.il2cpp_object_unbox) return std::nullopt;
     Runtime runtime(api.v1);
     void* arguments[]{object};
     Object* boxed{};
-    if (!runtime.Invoke(c.alive,nullptr,arguments,&boxed) || !boxed) return false;
+    if (!runtime.Invoke(c.alive,nullptr,arguments,&boxed) || !boxed) return std::nullopt;
     const auto* flag=static_cast<const std::uint8_t*>(api.v1.il2cpp_object_unbox(boxed));
-    return flag!=nullptr && *flag!=0;
+    if (!flag) return std::nullopt;
+    return *flag!=0;
 }
 
 bool Discover(PluginState& c,const CabbirdIl2CppApiV2& api) {
@@ -133,7 +135,10 @@ bool Discover(PluginState& c,const CabbirdIl2CppApiV2& api) {
     for (std::uint32_t index{};index<count;++index) {
         Object* object{};
         if (!runtime.ArrayReferenceAt(array,index,&object)) return false;
-        if (!object || !IsAlive(c,api,object)) continue;
+        if (!object) continue;
+        const auto alive=IsAlive(c,api,object);
+        if (!alive) return false;
+        if (!*alive) continue;
         if (api.v1.il2cpp_object_get_class(object)!=c.target) return false;
         if (std::any_of(c.owned.begin(),c.owned.end(),[&](const Owned& value) {
             return api.v1.il2cpp_gchandle_get_target(value.root)==object;
@@ -157,7 +162,9 @@ bool ApplyOwned(PluginState& c,const CabbirdIl2CppApiV2& api,bool& stale) {
         auto& value=c.owned[index];
         auto* object=api.v1.il2cpp_gchandle_get_target(value.root);
         if (!object || api.v1.il2cpp_object_get_class(object)!=c.target) return false;
-        if (!IsAlive(c,api,object)) {
+        const auto alive=IsAlive(c,api,object);
+        if (!alive) return false; // A failed query does not relinquish our originals.
+        if (!*alive) {
             api.v1.il2cpp_gchandle_free(value.root);
             c.owned[index]=c.owned.back();
             c.owned.pop_back();
@@ -184,7 +191,9 @@ bool RestoreOwned(PluginState& c,const CabbirdIl2CppApiV2& api) {
         auto& value=c.owned.back();
         auto* object=api.v1.il2cpp_gchandle_get_target(value.root);
         if (!object || api.v1.il2cpp_object_get_class(object)!=c.target) return false;
-        if (IsAlive(c,api,object)) {
+        const auto alive=IsAlive(c,api,object);
+        if (!alive) return false;
+        if (*alive) {
             for (std::size_t i{};i<c.fields.size();++i) if (value.changed[i]) {
                 float current{};api.v1.il2cpp_field_get_value(object,c.fields[i],&current);
                 if (current==0.f) api.il2cpp_field_set_value(object,c.fields[i],&value.original[i]);

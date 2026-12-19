@@ -407,30 +407,40 @@ CabbirdStatusV1 CABBIRD_CALL Apply(void* raw, const CabbirdIl2CppApiV1* api) noe
 // since changed are left alone: their value is the game's answer, not ours to overwrite.
 bool RestoreAll(Runtime& runtime, const CabbirdIl2CppApiV1* api, Context& c) noexcept {
     bool complete = true;
-    for (auto& record : c.records.all()) {
-        if (record.yielded) continue;
+    auto& records = c.records.all();
+    for (auto it = records.begin(); it != records.end();) {
+        const auto& record = *it;
+        if (record.yielded) { it = records.erase(it); continue; }
         CabbirdUnityTransformResolveRequestV1 request{sizeof(request)};
         request.data = record.data;
         CabbirdUnityTransformHandleV1 handle{sizeof(handle)};
-        if (!c.transforms || !Succeeded(c.transforms->resolve(c.transforms->user, &request, &handle)) ||
-            handle.transform == 0 || handle.transform != record.transform ||
-            handle.data != record.data)
-            continue;  // The object is gone; its scale went with it.
+        const auto resolved = c.transforms
+            ? c.transforms->resolve(c.transforms->user, &request, &handle)
+            : Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        if (!Succeeded(resolved)) {
+            if (resolved.code == CABBIRD_STATUS_V1_NOT_FOUND) it = records.erase(it);
+            else { complete = false; ++it; }
+            continue;
+        }
+        if (handle.transform == 0 || handle.transform != record.transform || handle.data != record.data) {
+            it = records.erase(it);
+            continue; // The original target is gone or its identity has changed.
+        }
         auto* transform = reinterpret_cast<Object*>(static_cast<std::uintptr_t>(handle.transform));
         float current[3]{};
         if (!ReadScale(runtime, api, c.get_scale, transform, current)) {
             complete = false;
+            ++it;
             continue;
         }
         const Vec3f observed{current[0], current[1], current[2]};
-        if (!charscale::SameVec(observed, record.applied)) continue;
+        if (!charscale::SameVec(observed, record.applied)) { it = records.erase(it); continue; }
         const float original_array[3]{record.original.x, record.original.y, record.original.z};
-        if (!WriteScale(runtime, c.set_scale, transform, original_array)) complete = false;
+        if (!WriteScale(runtime, c.set_scale, transform, original_array)) { complete = false; ++it; }
+        else it = records.erase(it);
     }
-    // The table is cleared even after a failure: retrying a restore on every later tick would
-    // re-write targets that were already put back, and a record whose target is gone has nothing
-    // left to restore.
-    c.records.Clear();
+    // Retain only failed live targets. Successful restores and game-owned changes are
+    // removed, so a later retry cannot fight values already returned to the game.
     return complete;
 }
 
@@ -563,10 +573,11 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             c.camera_unavailable.store(false);
         }
         if (!c.enabled.load()) {
-            // One restore pass per disable: the table is cleared afterwards, because re-writing a
-            // target on every tick would fight a value the game has since set itself. A failed
-            // write is reported once in the log rather than retried forever.
-            if (c.records.size() != 0) {
+            // Retry failed live targets at the same bounded cadence as normal apply.
+            // RestoreAll removes successes and relinquishes subsequent game writes.
+            const auto now = std::chrono::steady_clock::now();
+            if (c.records.size() != 0 && now >= c.nextApply) {
+                c.nextApply = now + kReapplyInterval;
                 const auto status = c.il2cpp->with_runtime(c.il2cpp->user, Restore, &c);
                 if (!Succeeded(status))
                     LogOnce(c, c.restore_failure_logged, "log.restore_failed",

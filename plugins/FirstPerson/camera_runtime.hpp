@@ -39,19 +39,29 @@ struct CameraPair {
 template<class T> struct Override {
     bool applied{};
     T original{}, written{};
+    std::optional<T> pending;
+    bool Owns(const T& value) const {
+        return value == written || (pending && value == *pending);
+    }
     template<class Write> void Apply(const T& current, const T& target, Write write) {
         if (current == target) {
-            if (applied && current != written) applied = false;
+            if (applied && !Owns(current)) applied = false;
+            written = current;
+            pending.reset();
             return;
         }
-        if (!applied || current != written) original = current;
-        written = target;
+        if (!applied || !Owns(current)) original = current;
+        written = current;
+        pending = target;
         applied = true; // Retain ownership even if a setter changes state then throws.
         write(target);
+        written = target;
+        pending.reset();
     }
     template<class Write> void Restore(const T& current, Write write) {
-        if (applied && current == written) write(original);
+        if (applied && Owns(current)) write(original);
         applied = false;
+        pending.reset();
     }
 };
 

@@ -79,7 +79,8 @@ cabbird_add_plugin(HomeInventory
     SOURCES plugins/HomeInventory/plugin.cpp plugins/HomeInventory/release_assist.cpp
         plugins/HomeInventory/release_scan.cpp
     MANIFEST plugins/HomeInventory/manifest.json
-    PACKAGE_NAME HomeInventory)
+    PACKAGE_NAME HomeInventory
+    SHARED_ASSET plugins/TrialKibo/assets/pet_dna.json)
 target_link_libraries(HomeInventory PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(HomeInventory PRIVATE /utf-8)
 cabbird_add_plugin(HomeKiboPlanner
@@ -114,7 +115,8 @@ target_compile_options(ModelSwap PRIVATE /utf-8)
 cabbird_add_plugin(SpecialDormOutfit
     SOURCES plugins/SpecialDormOutfit/plugin.cpp
     MANIFEST plugins/SpecialDormOutfit/manifest.json
-    PACKAGE_NAME SpecialAppearanceandOpacity)
+    PACKAGE_NAME SpecialAppearanceandOpacity
+    SHARED_ASSET plugins/SpecialDormOutfit/NOTICE)
 target_link_libraries(SpecialDormOutfit PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(SpecialDormOutfit PRIVATE /utf-8)
 # This source project contains only the ownership-restricted implementation.
@@ -411,6 +413,60 @@ cabbird_add_plugin(EquipHelper
     MANIFEST plugins/EquipHelper/manifest.json
     PACKAGE_NAME EquipHelper)
 target_link_libraries(EquipHelper PRIVATE nlohmann_json::nlohmann_json)
+
+cabbird_add_plugin(DormOutfit
+    SOURCES plugins/DormOutfit/plugin.cpp
+    MANIFEST plugins/DormOutfit/manifest.json
+    PACKAGE_NAME DormOutfit)
+target_link_libraries(DormOutfit PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(DormOutfit PRIVATE /utf-8)
+
+cabbird_add_plugin(AppearanceTools
+    SOURCES plugins/AppearanceTools/plugin.cpp plugins/AppearanceTools/runtime.cpp
+        plugins/AppearanceTools/world.cpp plugins/AppearanceTools/world_dorm.cpp
+        plugins/AppearanceTools/world_wardrobe.cpp
+    MANIFEST plugins/AppearanceTools/manifest.json
+    PACKAGE_NAME AppearanceTools)
+target_link_libraries(AppearanceTools PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(AppearanceTools PRIVATE /utf-8)
+
+cabbird_add_plugin(PartsHide
+    SOURCES plugins/PartsHide/plugin.cpp
+    MANIFEST plugins/PartsHide/manifest.json
+    PACKAGE_NAME PartsHide)
+target_link_libraries(PartsHide PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(PartsHide PRIVATE /utf-8)
+
+cabbird_add_plugin(Radar
+    SOURCES plugins/Radar/plugin.cpp
+    MANIFEST plugins/Radar/manifest.json
+    PACKAGE_NAME Radar)
+target_link_libraries(Radar PRIVATE nlohmann_json::nlohmann_json)
+get_target_property(radar_compile_options Radar COMPILE_OPTIONS)
+list(REMOVE_ITEM radar_compile_options /EHsc)
+set_property(TARGET Radar PROPERTY COMPILE_OPTIONS "${radar_compile_options}")
+target_compile_options(Radar PRIVATE /utf-8 /EHa)
+set_property(TARGET Radar PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
+
+cabbird_add_plugin(DamageStats
+    SOURCES plugins/DamageStats/plugin.cpp plugins/DamageStats/encounter.cpp
+        plugins/DamageStats/report_image.cpp plugins/DamageStats/report_video.cpp
+    MANIFEST plugins/DamageStats/manifest.json
+    PACKAGE_NAME DamageStats)
+target_link_libraries(DamageStats PRIVATE nlohmann_json::nlohmann_json cabbird_miniz gdiplus mfplat mfreadwrite mfuuid delayimp)
+target_link_options(DamageStats PRIVATE /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
+target_compile_options(DamageStats PRIVATE /utf-8)
+
+cabbird_add_plugin(PerformanceTuning
+    SOURCES plugins/PerformanceTuning/plugin.cpp
+    MANIFEST plugins/PerformanceTuning/manifest.json
+    PACKAGE_NAME PerformanceTuning)
+
+cabbird_add_plugin(GachaTracker
+    SOURCES plugins/GachaTracker/plugin.cpp
+    MANIFEST plugins/GachaTracker/manifest.json
+    PACKAGE_NAME GachaTracker)
+target_link_libraries(GachaTracker PRIVATE nlohmann_json::nlohmann_json bcrypt)
 
 if(MSVC AND CABBIRD_ENABLE_PLUGIN_PCH)
     # Shared precompiled header for in-tree builtin plugins (omitting <windows.h>

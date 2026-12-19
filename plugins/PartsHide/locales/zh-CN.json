@@ -28,6 +28,11 @@
     "selected.line": "当前选中：{0}",
     "page.label": "{0} / {1}",
     "action.reset": "重置当前编辑",
-    "message.reset": "已重置当前编辑"
+    "message.reset": "已重置当前编辑",
+    "category.head": "头部",
+    "category.upper": "上半身",
+    "category.lower": "下半身",
+    "uv.on": "细分所有部件：开",
+    "uv.off": "细分所有部件：关"
   }
 }

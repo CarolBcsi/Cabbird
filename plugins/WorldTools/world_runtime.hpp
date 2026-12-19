@@ -170,33 +170,39 @@ struct Environment {
     }
 };
 
-// Standard managed delegates enqueue values into a managed synchronized Queue.
+// Standard managed delegates enqueue values into a managed ConcurrentQueue<Object>.
 // They never contain plugin code pointers. A late server callback after Stop can
 // only enqueue into its old, managed-owned queue; native state no longer reads it.
 struct Inbox {
     Handle queue{}, callback{};
     void Create(Runtime& r) {
         if (queue) return;
-        auto* storage = r.New("System.Collections.Queue");
-        auto* synchronized = r.Invoke(r.Method("System.Collections.Queue", "Synchronized", "System.Collections.Queue",
-            {"System.Collections.Queue"}, true), nullptr, {storage});
+        // Queue.Synchronized is stripped from the JP client. The shipped
+        // ConcurrentQueue<Object> preserves thread safety and managed ownership.
+        auto* storage = r.NewGeneric("System.Collections.Concurrent.ConcurrentQueue`1, mscorlib", {"System.Object"});
+        auto* cls = r.Api().v1.il2cpp_object_get_class(storage);
+        r.Method(cls, "Enqueue", "System.Void", {"System.Object"});
+        r.Method(cls, "TryDequeue", "System.Boolean", {"System.Object&"});
         auto* delegate_type = r.GenericType("System.Action`1", {"System.Object"});
         Require(delegate_type != nullptr, "Managed Action<Object> is unavailable");
         auto* value = r.Invoke(r.Method("System.Delegate", "CreateDelegate", "System.Delegate",
             {"System.Type", "System.Object", "System.String"}, true), nullptr,
-            {delegate_type, synchronized, r.String("Enqueue")});
+            {delegate_type, storage, r.String("Enqueue")});
         Require(value != nullptr, "Managed world callback is unavailable");
         // This closed delegate shape, not an assumed Delegate memory layout,
         // determines how the engine translates the game's callback argument.
         r.Method(r.Api().v1.il2cpp_object_get_class(value), "Invoke", "System.Void", {"System.Object"});
-        Retain(r, queue, synchronized); Retain(r, callback, value);
+        Retain(r, queue, storage); Retain(r, callback, value);
     }
     Object* Pop(Runtime& r) {
         auto* storage = Target(r, queue);
         if (!storage) return nullptr;
-        const auto count = r.Value<std::int32_t>(r.Invoke(r.Method("System.Collections.Queue", "get_Count", "System.Int32"), storage));
+        auto* cls = r.Api().v1.il2cpp_object_get_class(storage);
+        const auto count = r.Value<std::int32_t>(r.Invoke(r.Method(cls, "get_Count", "System.Int32"), storage));
         Require(count >= 0 && count <= 4096, "World callback queue exceeds its limit");
-        return count ? r.Invoke(r.Method("System.Collections.Queue", "Dequeue", "System.Object"), storage) : nullptr;
+        Object* value{};
+        const auto* pop = r.Method(cls, "TryDequeue", "System.Boolean", {"System.Object&"});
+        return r.Value<bool>(r.Invoke(pop, storage, {&value})) ? r.Keep(value) : nullptr;
     }
     void Reset(Runtime& r) { Retain(r, callback); Retain(r, queue); }
 };

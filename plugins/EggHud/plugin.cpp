@@ -31,7 +31,7 @@ EggLabel ParseEggLabel(std::string_view name) {
         const auto marker = name.find(word);
         if (marker == name.npos) continue;
         auto tail = TrimEgg(name.substr(marker + word.size()));
-        for (auto sep : {"-"sv, "\uff0d"sv, "\u2014"sv, "\u30fb"sv}) {
+        for (auto sep : {"-"sv, "\uff0d"sv, "\u2014"sv, "\u30fb"sv, "\u00b7"sv}) {
             if (!tail.starts_with(sep)) continue;
             tail.remove_prefix(sep.size());
             tail = TrimEgg(tail.substr(0, std::min(tail.find('('), tail.find("\uff08"))));

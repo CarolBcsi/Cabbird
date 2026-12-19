@@ -28,6 +28,8 @@ PowerShell 找不到 `cmake` 时，读取现有 `.build/windows-vs2022/CMakeCach
 `abi/cabbird-sdk-v1-windows-x64.json` 是既有布局基线，不能为了验证通过随意改写。
 环境不允许的验证必须明确说明限制，构建成功不代表游戏地址和游戏行为已经实测。
 
+插件 manifest 与 DLL 入口的身份/版本需要分别核对。需要离线握手验证时，仅在独立自有进程加载本构建树产出的 DLL，按公开 SDK 和宿主实际合同检查入口、descriptor 的大小/API/身份/版本及必要回调，不调用插件 on_load/on_start 或连接游戏；这与包校验、插件功能测试是不同层级。夹具放在 .temp/，不注册到生产构建或 CI，也不加载来源不明的旧 DLL。
+
 ## 工具边界
 
 | 工具 | 用途与边界 |

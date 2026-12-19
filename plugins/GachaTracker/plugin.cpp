@@ -163,6 +163,9 @@ struct Context {
     std::mutex jobMutex;
     std::vector<Job> jobs;
     bool jobScheduled{};
+    // Worker owns these until the host drains it before Lifecycle Stop. A failed
+    // write retains its immutable snapshot for the next save or the final flush.
+    std::map<std::string, Store> failedSaves;
 
     // Shared through atomics only.
     std::atomic<std::shared_ptr<const View>> view;
@@ -245,6 +248,13 @@ void RunJob(Context& c, const Job& job) {
         // A result is always published, so the account never waits on a file that failed to read.
         auto loaded = std::make_shared<Loaded>();
         loaded->key = job.key;
+        // An account can be revisited after its disk write failed. The Worker-owned
+        // snapshot is newer than the file and must survive that account handoff.
+        if (const auto pending = c.failedSaves.find(job.key); pending != c.failedSaves.end()) {
+            loaded->store = pending->second;
+            c.loadedFile.store(std::move(loaded));
+            break;
+        }
         try {
             std::ifstream input(cacheFile, std::ios::binary);
             if (input) {
@@ -260,7 +270,10 @@ void RunJob(Context& c, const Job& job) {
         break;
     }
     case Job::Save:
-        if (!WriteFile(cacheFile, gachatracker::ToJson(job.store).dump()))
+        c.failedSaves[job.key] = job.store;
+        if (WriteFile(cacheFile, gachatracker::ToJson(job.store).dump()))
+            c.failedSaves.erase(job.key);
+        else
             Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "the history could not be saved");
         break;
     case Job::Export: {
@@ -436,6 +449,9 @@ void QueueLoad(Context& c) {
 void SwitchAccount(Context& c, native::Runtime* r, native::Object* manager, std::uint32_t owner) {
     if (c.sync.active) EndSync(c, r, manager, kAccountChanged);
     Save(c);
+    // Keep the old owner's records until Worker accepts their save; a rejected task
+    // must not turn an account change into permanent loss of unsaved history.
+    native::Require(!c.unsaved, "History save could not be queued before switching accounts");
     c.owner = owner;
     c.key = owner ? AccountKey(owner) : std::string{};
     c.loaded = false;
@@ -951,12 +967,21 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
             queued.swap(c.jobs);
             c.jobScheduled = false;
         }
-        std::map<std::string, Store> saves;
+        auto saves = std::move(c.failedSaves);
         for (auto& job : queued) if (job.kind == Job::Save) saves[job.key] = std::move(job.store);
         if (c.unsaved && !c.key.empty()) saves[c.key] = c.store;
-        for (const auto& [key, store] : saves)
-            if (!WriteFile(c.stateDirectory / (key + ".json"), gachatracker::ToJson(store).dump()))
+        c.failedSaves = std::move(saves);
+        for (auto it = c.failedSaves.begin(); it != c.failedSaves.end();) {
+            bool written{};
+            try { written = WriteFile(c.stateDirectory / (it->first + ".json"), gachatracker::ToJson(it->second).dump()); }
+            catch (...) {}
+            if (written) it = c.failedSaves.erase(it);
+            else {
                 Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "the history could not be saved");
+                keep(Status(CABBIRD_STATUS_V1_FAILED));
+                ++it;
+            }
+        }
     } catch (...) { keep(Status(CABBIRD_STATUS_V1_FAILED)); }
     try {
         if (c.window.id) keep(c.windows->release_window(c.windows->user, c.window));

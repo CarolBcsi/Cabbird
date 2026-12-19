@@ -1134,7 +1134,10 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
             c.settings = *pending;
             static_cast<void>(c.config.Queue(Json(c.settings)));
         }
-        if (!c.config.Stop()) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "settings could not be saved");
+        if (!c.config.Stop()) {
+            Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "settings could not be saved");
+            keep(Status(CABBIRD_STATUS_V1_FAILED));
+        }
     } catch (...) { keep(Status(CABBIRD_STATUS_V1_FAILED)); }
     try {
         if (c.window.id) keep(c.windows->release_window(c.windows->user, c.window));

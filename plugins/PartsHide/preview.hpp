@@ -110,12 +110,15 @@ public:
                                        const std::string& suffix) {
         (void)state;
         PreviewRenderer part;
-        part.mesh = GcRef(r, [&] {
-            auto* mesh = InstantiateMesh(r, item.orig.Get(r), "azlua_cut_universal_" + suffix + "_" + std::to_string(item.rrAddr));
+        auto* mesh = InstantiateMesh(r, item.orig.Get(r), "azlua_cut_universal_" + suffix + "_" + std::to_string(item.rrAddr));
+        try {
             std::vector<std::uint8_t> empty(item.geometry.triangles.size(), 0);
             PatchMeshIndices(r, mesh, item.geometry, empty, item.geometry.stride);
-            return mesh;
-        }());
+            part.mesh = GcRef(r, mesh);
+        } catch (...) {
+            DestroyObject(r, mesh);
+            throw;
+        }
         part.meshAddr = reinterpret_cast<std::uintptr_t>(part.mesh.Get(r));
         auto* go = r.New("UnityEngine.GameObject", false);
         InvokeVoid(r, go, ".ctor", {"System.String"}, {MakeString(r, "AzurLua_Preview_" + suffix)});
@@ -184,9 +187,14 @@ public:
                 PreviewLayer layer;
                 layer.itemIndex = index;
                 auto* fill = InstantiateMesh(r, orig, "azlua_cut_universal_fill_" + std::to_string(item.rrAddr));
-                std::vector<std::uint8_t> empty(item.geometry.triangles.size(), 0);
-                PatchMeshIndices(r, fill, item.geometry, empty, item.geometry.stride);
-                layer.fill = GcRef(r, fill);
+                try {
+                    std::vector<std::uint8_t> empty(item.geometry.triangles.size(), 0);
+                    PatchMeshIndices(r, fill, item.geometry, empty, item.geometry.stride);
+                    layer.fill = GcRef(r, fill);
+                } catch (...) {
+                    DestroyObject(r, fill);
+                    throw;
+                }
                 layer.fillAddr = reinterpret_cast<std::uintptr_t>(fill);
                 layer.base = MakePreview(r, state, item, shader, "Body");
                 layer.visible = MakePreview(r, state, item, shader, "Visible");

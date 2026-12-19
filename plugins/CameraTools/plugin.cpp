@@ -686,14 +686,17 @@ void InstallHook(Context& c, HookSlot& slot, std::uintptr_t target, void* detour
     }
 }
 
-void ReleaseHook(Context& c, HookSlot& slot) noexcept {
-    if (!slot.installed) return;
-    if (c.hooks && c.hooks->release && slot.handle.id) {
-        static_cast<void>(c.hooks->release(c.hooks->user, slot.handle));
+bool ReleaseHook(Context& c, HookSlot& slot) noexcept {
+    if (!slot.installed) return true;
+    if (slot.handle.id) {
+        if (!c.hooks || !c.hooks->release) return false;
+        const auto status = c.hooks->release(c.hooks->user, slot.handle);
+        if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return false;
     }
     slot.handle = {};
     slot.original.store(0, std::memory_order_release);
     slot.installed = false;
+    return true;
 }
 
 void InstallSceneStreamingHooks(Context& c) noexcept {
@@ -718,19 +721,21 @@ void InstallAllHooks(Context& c) noexcept {
     InstallHook(c, c.hookInputSwimSprint, c.bindings.addrInputSwimSprint, reinterpret_cast<void*>(&DetourInputSwimSprint), "camera-tools.input-swim-sprint");
 }
 
-void ReleaseAllHooks(Context& c) noexcept {
-    ReleaseHook(c, c.hookSceneUpdate);
-    ReleaseHook(c, c.hookSceneLateUpdate);
-    ReleaseHook(c, c.hookRenderCameraStack);
-    ReleaseHook(c, c.hookRenderSingleCamera);
-    ReleaseHook(c, c.hookInputMovement);
-    ReleaseHook(c, c.hookInputJump);
-    ReleaseHook(c, c.hookInputEvade);
-    ReleaseHook(c, c.hookInputFlyUp);
-    ReleaseHook(c, c.hookInputFlyFall);
-    ReleaseHook(c, c.hookInputFlySprint);
-    ReleaseHook(c, c.hookInputSwimSprint);
-    c.hooksInstalledAttempted = false;
+bool ReleaseAllHooks(Context& c) noexcept {
+    bool released = true;
+    released &= ReleaseHook(c, c.hookSceneUpdate);
+    released &= ReleaseHook(c, c.hookSceneLateUpdate);
+    released &= ReleaseHook(c, c.hookRenderCameraStack);
+    released &= ReleaseHook(c, c.hookRenderSingleCamera);
+    released &= ReleaseHook(c, c.hookInputMovement);
+    released &= ReleaseHook(c, c.hookInputJump);
+    released &= ReleaseHook(c, c.hookInputEvade);
+    released &= ReleaseHook(c, c.hookInputFlyUp);
+    released &= ReleaseHook(c, c.hookInputFlyFall);
+    released &= ReleaseHook(c, c.hookInputFlySprint);
+    released &= ReleaseHook(c, c.hookInputSwimSprint);
+    if (released) c.hooksInstalledAttempted = false;
+    return released;
 }
 
 void UpdateCachedCameraHandles(Context& c, const Runtime& rt, Object* cam, Object* camTf) noexcept {
@@ -850,8 +855,8 @@ CabbirdStatusV1 CABBIRD_CALL GameTickRuntime(void* raw, const CabbirdIl2CppApiV1
                         c.fallbackFovModified = true;
                     }
                 } else if (c.fallbackFovModified) {
-                    c.bindings.WriteManagedFov(rt, cam, c.fallbackSavedFov);
-                    c.fallbackFovModified = false;
+                    if (c.bindings.WriteManagedFov(rt, cam, c.fallbackSavedFov))
+                        c.fallbackFovModified = false;
                 }
             }
             if (gotPos && gotRot) {
@@ -1052,15 +1057,16 @@ CabbirdStatusV1 CABBIRD_CALL GameCleanupRuntime(void* raw, const CabbirdIl2CppAp
         Runtime rt(*api);
 
         // Restore fallback FOV if modified without URP hook.
+        bool restored = true;
         if (c.fallbackFovModified) {
-            if (Object* cam = c.bindings.ResolveMainCamera(rt)) {
-                c.bindings.WriteManagedFov(rt, cam, c.fallbackSavedFov);
-            }
-            c.fallbackFovModified = false;
+            Object* cam = c.bindings.ResolveMainCamera(rt);
+            if (cam && c.bindings.WriteManagedFov(rt, cam, c.fallbackSavedFov))
+                c.fallbackFovModified = false;
+            else restored = false;
         }
 
         // Restore AOI streaming center back to the player if moved by Free Camera.
-        if (c.aoiModifiedByFreeCam && c.bindings.aoiReady) {
+        if (c.aoiModifiedByFreeCam) {
             Vec3 playerPos{};
             bool hasPlayer = false;
             {
@@ -1068,13 +1074,13 @@ CabbirdStatusV1 CABBIRD_CALL GameCleanupRuntime(void* raw, const CabbirdIl2CppAp
                 hasPlayer = c.playerLive && c.lastPlayerPos.IsFinite();
                 playerPos = c.lastPlayerPos;
             }
-            if (hasPlayer) {
-                c.bindings.UpdateAoiPosition(rt, playerPos);
-            }
-            c.aoiModifiedByFreeCam = false;
-            c.hasLastAoiPos = false;
+            if (hasPlayer && c.bindings.UpdateAoiPosition(rt, playerPos)) {
+                c.aoiModifiedByFreeCam = false;
+                c.hasLastAoiPos = false;
+            } else restored = false;
         }
 
+        if (!restored) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         FreeCachedCameraHandles(c, api);
         c.freeCamInitialized = false;
         c.hasLastFreeCamTick = false;
@@ -1090,12 +1096,13 @@ CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
         if (!c.hotkeys.ReleaseHolds()) return Status(CABBIRD_STATUS_V1_FAILED);
         c.running.store(false, std::memory_order_release);
         c.freeCamera.store(false);c.fov.store(0.0);
-        static_cast<void>(ReleaseMotionHold(c));
-        ReleaseAllHooks(c);
+        const bool motionReleased = ReleaseMotionHold(c);
+        const bool hooksReleased = ReleaseAllHooks(c);
         if (c.il2cpp && c.il2cpp->with_runtime) {
-            static_cast<void>(c.il2cpp->with_runtime(c.il2cpp->user, GameCleanupRuntime, &c));
+            const auto status = c.il2cpp->with_runtime(c.il2cpp->user, GameCleanupRuntime, &c);
+            if (!Succeeded(status)) return status;
         }
-        return Ok();
+        return motionReleased && hooksReleased ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
     } catch (...) {
         return Status(CABBIRD_STATUS_V1_FAILED);
     }
@@ -1346,7 +1353,8 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
     try {
         c.running.store(false, std::memory_order_release);
         bool released = ReleaseMotionHold(c);
-        ReleaseAllHooks(c);
+        if (!ReleaseAllHooks(c)) return Status(CABBIRD_STATUS_V1_FAILED);
+        if (c.fallbackFovModified || c.aoiModifiedByFreeCam) return Status(CABBIRD_STATUS_V1_FAILED);
         Context* expected = &c;
         g_activeContext.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
 
@@ -1356,13 +1364,13 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
 
         if (c.window.id != 0) {
             const auto st = c.windows->release_window(c.windows->user, c.window);
-            released = released && (Succeeded(st) || st.code == CABBIRD_STATUS_V1_NOT_FOUND);
-            c.window = {};
+            if (Succeeded(st) || st.code == CABBIRD_STATUS_V1_NOT_FOUND) c.window = {};
+            else released = false;
         }
         if (c.cleanup.id != 0) {
             const auto st = c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.cleanup);
-            released = released && (Succeeded(st) || st.code == CABBIRD_STATUS_V1_NOT_FOUND);
-            c.cleanup = {};
+            if (Succeeded(st) || st.code == CABBIRD_STATUS_V1_NOT_FOUND) c.cleanup = {};
+            else released = false;
         }
 
         return (saved && released) ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
