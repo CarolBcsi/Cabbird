@@ -50,6 +50,7 @@
 | 更好的动作（Better Pose） | `cabbird.better-pose` | Cabbird / CarolBicsi | 可视化 3D 骨骼姿态编辑、双骨 IK、镜像与姿态导入导出 |
 | 相机工具（Camera Tools） | `cabbird.camera-tools` | Cabbird | 额外视距、FOV、自由相机、场景跟随加载与开发者模式传送 |
 | 第一人称视角（First Person） | `cabbird.first-person` | Cabbird | 自动跟随角色双眼、手动眼高与前后偏移、FOV 和自身模型隐藏 |
+| 部件显隐（Parts Hide） | `cabbird.parts-hide` | Nemophila | 按角色模型分组显隐配件，并按角色装扮保存设置 |
 | 技能无冷却（No Skill Cooldown） | `nekohiko.no-skill-cd` | NEKONIKO / CarolBicsi | 清除当前角色与奇波的技能冷却与充能 |
 | 自动解谜（Auto Puzzle） | `cabbird.auto-puzzle` | Cabbird | 原生解谜、玩法启动与结算、奖励领取及附近修理确认 |
 | 自动拾取（Auto Loot） | `cabbird.auto-loot` | Cabbird | 分类拾取、砍伐采矿、宝箱、书本与留声 |
@@ -75,6 +76,7 @@
 | BuffTools | CarolBicsi | [CarolBcsi/Cabbird `8f31e29`](https://github.com/CarolBcsi/Cabbird/commit/8f31e29) |
 | HomeInventory 的 Cabbird 插件实现 | CarolBicsi | [CarolBcsi/Cabbird `3c8a79d`](https://github.com/CarolBcsi/Cabbird/commit/3c8a79d) |
 | TrialKibo | W//Z；CarolBicsi 集成到 fork | [CarolBcsi/Cabbird `8664560`](https://github.com/CarolBcsi/Cabbird/tree/8664560/plugins/TrialKibo) 中的原始署名 |
+| PartsHide（AzurLua 模组移植） | AzurLua PartsHide 贡献者、horizon8964（原始 Lua 模组）；Cabbird 移植：Nemophila | AzurLua `parts.hide` 0.8.4（MIT，见 `plugins/PartsHide/NOTICE`） |
 | EasyRotation | Cabbird / Compeador，CarolBicsi 原生移植 | [CabbirdAP/Cabbird PR #155](https://github.com/CabbirdAP/Cabbird/pull/155) |
 | RouteCapture、探索工具中的 AutoCollect 移植 | Sakuya | [LA-Sakuya/Cabbird `5b90939` 的 AzurPlugins](https://github.com/LA-Sakuya/Cabbird/tree/5b90939/AzurPlugins) |
 | 探索页改版、官方探索进度与资源分类 | sunxiaoshou | [CarolBcsi/Kibo `db74441`](https://github.com/CarolBcsi/Kibo/commit/db74441) |

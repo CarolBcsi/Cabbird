@@ -130,6 +130,13 @@ cabbird_add_plugin(SpecialDormOutfit
 target_link_libraries(SpecialDormOutfit PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(SpecialDormOutfit PRIVATE /utf-8)
 
+cabbird_add_plugin(PartsHide
+    SOURCES plugins/PartsHide/plugin.cpp
+    MANIFEST plugins/PartsHide/manifest.json
+    PACKAGE_NAME PartsHide)
+target_link_libraries(PartsHide PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(PartsHide PRIVATE /utf-8)
+
 cabbird_add_plugin(WorldTools
     SOURCES plugins/WorldTools/plugin.cpp
     MANIFEST plugins/WorldTools/manifest.json
