@@ -6396,6 +6396,8 @@ void QueueListedPickups(Context& c, std::int32_t world) {
         c.pickupQueue_.push_back(item);
         if (!all) break;
     }
+}
+
 void ClosePickupPopups(cabbird::plugins::native::Runtime& native, Context& c) noexcept {
     const auto now = GetTickCount64();
     if (now < c.popupCheckAt_) return;

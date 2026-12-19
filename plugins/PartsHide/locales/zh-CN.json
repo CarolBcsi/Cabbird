@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "locale": "zh-CN",
   "messages": {
-    "plugin.description": "通用角色配件显隐编辑：按骨骼权重自动分组，在面板列表选中部件后用按钮隐藏 / 显示，支持一键重置当前编辑；每个角色与装扮自动保存隐藏状态。",
+    "plugin.description": "通用角色配件显隐编辑：按骨骼权重自动分组，在面板列表选中部件后用按钮隐藏 / 显示，支持一键重置当前编辑；每个角色与装扮自动保存隐藏状态",
     "window.title": "部件显隐编辑",
     "status.no_model": "当前没有可编辑的角色模型",
     "action.enter": "进入部件编辑",
