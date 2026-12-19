@@ -5,6 +5,7 @@
 #include "home_runtime.hpp"
 #include "action_pacing.hpp"
 #include "reward_mute.hpp"
+#include "harvest_voice_mute.hpp"
 
 #include <algorithm>
 #include <array>
@@ -188,7 +189,10 @@ inline Reading Tick(Runtime& r, State& state, Settings settings, std::uint64_t n
     Reading result;
     result.valid = true;
     // Before the request: the window stays closed even if this tick fails after sending it.
-    const auto claiming = [&] { if (muteRewards || muteVoice) MuteWindow::Claim(); };
+    const auto claiming = [&] {
+        if (muteRewards) MuteWindow::Claim();
+        if (muteVoice) static_cast<void>(VoiceMuteWindow::Claim(VoiceMuteWindow::Capture()));
+    };
     const bool harvestWaveOpen = settings.harvest && state.harvestWave.Due(now, farm);
     std::uint32_t seed{};
     bool seedLoaded{}, inventoryPlanted{};

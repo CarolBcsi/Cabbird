@@ -12,13 +12,41 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <chrono>
 #include <cstring>
 #include <exception>
+#include <mutex>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
 
 namespace cabbird::plugins::home {
+class VoiceMuteWindow final {
+public:
+    struct Token { std::uint64_t generation{}; bool valid{}; };
+    static Token Capture() noexcept { std::scoped_lock lock(mutex_); return {generation_, true}; }
+    static bool Claim(Token token) noexcept {
+        if (!token.valid) return false;
+        std::scoped_lock lock(mutex_);
+        if (token.generation != generation_) return false;
+        until_.store(Now() + 6000, std::memory_order_release);
+        return true;
+    }
+    static void Close() noexcept {
+        std::scoped_lock lock(mutex_);
+        ++generation_;
+        until_.store(0, std::memory_order_release);
+    }
+    static bool Active() noexcept { return Now() < until_.load(std::memory_order_acquire); }
+private:
+    static std::int64_t Now() noexcept {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    inline static std::atomic<std::int64_t> until_{};
+    inline static std::mutex mutex_;
+    inline static std::uint64_t generation_{};
+};
 namespace voice_detail {
 struct StringProbe {
     CabbirdIl2CppObjectV1* value;
@@ -42,6 +70,7 @@ CabbirdStatusV1 CABBIRD_CALL ProbeString(void* raw, const CabbirdIl2CppApiV2* ap
 
 bool IsString(const CabbirdUnityMethodHookServiceV1* service, CabbirdGenerationHandleV1 lease,
               CabbirdIl2CppObjectV1* value, std::u16string_view expected) noexcept {
+    if (!service || !service->with_runtime || !value) return false;
     try {
         StringProbe probe{value, expected, false};
         return sdk::Succeeded(service->with_runtime(service->user, lease, ProbeString, &probe)) && probe.matches;
@@ -91,9 +120,10 @@ public:
         enabled_.store(true, std::memory_order_release);
     }
     bool Live() const noexcept { return info_.handle.id != 0; }
-    void Disable() noexcept { enabled_.store(false, std::memory_order_release); }
+    void Disable() noexcept { enabled_.store(false, std::memory_order_release); VoiceMuteWindow::Close(); }
     bool Stop() noexcept {
         enabled_.store(false, std::memory_order_release);
+        VoiceMuteWindow::Close();
         if (!info_.handle.id) return true;
         try {
             const auto status = service_->release(service_->user, info_.handle);
@@ -124,7 +154,7 @@ private:
             ~End() { try { static_cast<void>(service->end_callback(service->user, lease)); } catch (...) {} }
         } end{owner->service_, lease};
         const bool interpreted = owner->info_.flags & CABBIRD_UNITY_METHOD_HOOK_V1_INTERPRETED;
-        if (owner->enabled_.load(std::memory_order_acquire) && MuteWindow::Active() &&
+        if (owner->enabled_.load(std::memory_order_acquire) && VoiceMuteWindow::Active() &&
             (!interpreted || method == owner->method_) &&
             voice_detail::IsString(owner->service_, lease, eventName, kEvent)) {
             if (result) std::memset(result, 0, 16);
@@ -178,9 +208,10 @@ public:
         enabled_.store(true, std::memory_order_release);
     }
     bool Live() const noexcept { return info_.handle.id != 0; }
-    void Disable() noexcept { enabled_.store(false, std::memory_order_release); }
+    void Disable() noexcept { enabled_.store(false, std::memory_order_release); VoiceMuteWindow::Close(); }
     bool Stop() noexcept {
         enabled_.store(false, std::memory_order_release);
+        VoiceMuteWindow::Close();
         if (!info_.handle.id) return true;
         try {
             const auto status = service_->release(service_->user, info_.handle);
@@ -207,7 +238,7 @@ private:
             ~End() { try { static_cast<void>(service->end_callback(service->user, lease)); } catch (...) {} }
         } end{owner->service_, lease};
         const bool interpreted = owner->info_.flags & CABBIRD_UNITY_METHOD_HOOK_V1_INTERPRETED;
-        if (owner->enabled_.load(std::memory_order_acquire) && MuteWindow::Active() &&
+        if (owner->enabled_.load(std::memory_order_acquire) && VoiceMuteWindow::Active() &&
             (!interpreted || method == owner->method_) &&
             (voice_detail::IsString(owner->service_, lease, voiceKey, kVoice) ||
              voice_detail::IsString(owner->service_, lease, voiceKey, kCollectVoice))) {
