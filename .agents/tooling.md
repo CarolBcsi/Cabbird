@@ -57,3 +57,7 @@ Windows 本机的 Python 命令可能由 pyenv 的 python.bat shim 提供；在 
 `git rev-list --left-right --count upstream/main...origin/main`（第一列须为 0）。仅 `git push`
 成功无法证明上游已合入；失败时继续处理合并，不创建本次整合的 Release tag。UI ABI 有差异时，
 保留上游公开前缀、本地扩展追加在后，宿主与所有插件需一并重建及安装，常用包不得混用旧布局的产物。
+
+### 特殊宿舍显示偏好离线导入
+
+关闭游戏和启动器后，运行 `python tools/import_dorm_settings.py .build/windows-vs2022/game-package/Cabbird` 预检。仅在安装已支持合并配置的版本时加 `--apply`。只导入旧插件 schemaVersion 2 的显示偏好（含 4/5 项透明度）至新配置目录，保留原文件，不覆盖已有配置。无旧文件时无需操作。不迁移账号拥有记录，不处理旧包或热重载。
