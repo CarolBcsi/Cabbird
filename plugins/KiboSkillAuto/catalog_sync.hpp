@@ -53,6 +53,21 @@ struct CatalogSync {
         }
         ++revision;
     }
+    // A preview only contains observations for this login. It is not a
+    // completion signal and cannot authorize workflow or step commands.
+    std::map<int,std::vector<Task>> Observed(const std::map<int,TaskRow>& rows) {
+        std::map<int,std::vector<Task>> observed;
+        std::scoped_lock lock(mutex);
+        if (!owner) return observed;
+        for (const auto& [species,list] : tasks) {
+            for (const auto& task : list) {
+                const auto it = rows.find(task.id);
+                if (it != rows.end() && it->second.species == species && it->second.condition == 13081)
+                    observed[species].push_back(task);
+            }
+        }
+        return observed;
+    }
     std::map<int,std::vector<Task>> Snapshot() {
         // Incremental sync does not prove completeness, including unowned species.
         // No verified native full-snapshot source or completeness marker is known.

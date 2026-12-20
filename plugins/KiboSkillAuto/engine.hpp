@@ -24,7 +24,7 @@ public:
     std::vector<Dungeon> dungeons; std::optional<Batch> batch;
     std::vector<Guid> heroes; std::deque<Notice> notices;
     int runs{}, casts{}, stalls{}, workingMode{}, slot{}, castStep{}, retries{}, switchAttempts{};
-    bool running{}, unlocked{}, pendingCheck{}, resetSeen{};
+    bool running{}, pendingCheck{}, resetSeen{};
     double timer{}, clock{}; std::string error, dungeonReport;
     int resolvedId{}, resolvedEntrust{}, resolvedMode{1}; std::string resolvedName, resolvedKind;
 
@@ -41,9 +41,12 @@ public:
     }
     int Target() const { return options.dungeonIdOverride ? static_cast<int>(options.dungeonIdOverride) : resolvedId; }
     template<class Backend> void Scan(Backend& b) {
-        // Publish a complete scan, never an empty catalog on a failed read
-        auto scanned = b.Scan(options.excludeWorking); catalog = std::move(scanned.first); pets = std::move(scanned.second);
-        plan = BuildPlan(catalog, options.allowDuplicateSpecies); unlocked = b.Unlocked();
+        // Preview is independent of dungeon availability. Verify unlock on entry.
+        auto scanned = b.Scan(options.excludeWorking);
+        auto nextPlan = BuildPlan(scanned.first, options.allowDuplicateSpecies);
+        catalog = std::move(scanned.first);
+        pets = std::move(scanned.second);
+        plan = std::move(nextPlan);
     }
     template<class Backend> void Search(Backend& b) {
         auto found = b.Search(options.dungeonKeyword, dungeonReport); SortDungeons(found); dungeons = std::move(found);
@@ -82,7 +85,7 @@ public:
     void CastSetup(bool fireFirst = false) { slot = 0; castStep = fireFirst ? 2 : 0; retries = 0; SetPhase(Phase::Cast); }
     template<class Backend> void Command(Action action, Backend& b) {
         if (action == Action::Stop) { Stop(); return; }
-        if (action == Action::Scan) { Scan(b); return; }
+        if (action == Action::Scan) { Scan(b); error.clear(); return; }
         if (action == Action::Search) { Search(b); return; }
         if (running || action == Action::None || action == Action::Rebind) return;
         // Every command below can operate the game, including debug single steps.

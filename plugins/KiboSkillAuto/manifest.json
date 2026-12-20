@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "mayuzumi.kibo-skill-auto",
   "name": "Kibo Skill Auto",
-  "description": "Plans Kibo catalog skill tasks and automates daily dungeon and Abyss runs.",
+  "description": "Preview synced Kibo skill tasks and team plans for this login. Automation unavailable.",
   "author": "mayuzumi",
   "license": "AGPL-3.0-only",
   "version": "1.0.0",

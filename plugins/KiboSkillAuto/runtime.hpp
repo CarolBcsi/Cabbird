@@ -71,15 +71,8 @@ public:
                 r.Read<std::uint32_t>(p,"workBuild",UInt)!=0 || Number<bool>(r,p,"IsWorking");
             pets.push_back(std::move(pet));
         }
-        auto tasks=sync.Snapshot();
-        // Missing incremental notifications must never be interpreted as zero.
-        for(const auto& p:pets) {
-            bool relevant=false; for(const auto& [id,t]:rows) if(t.condition==13081 && t.species==p.species){relevant=true;break;}
-            const auto it=tasks.find(p.species);
-            n::Require(!relevant || (it!=tasks.end() && SelectTask(it->second,rows).has_value()),
-                "Native skill catalog snapshot missing for owned species "+std::to_string(p.species)+"; a complete native handbook sync is required after plugin load");
-        }
-        n::Require(!tasks.empty(),"No native skill catalog snapshot; load before the game handbook sync");
+        auto tasks=sync.Observed(rows);
+        n::Require(!tasks.empty(),"No observed skill catalog entries for this login");
         auto entries=Catalog(tasks,rows,pets,exclude);
         for(auto& e:entries) if(e.available.empty()) e.name=Name(Row("TDPet",e.species));
         return {std::move(entries),std::move(pets)};

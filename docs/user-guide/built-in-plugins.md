@@ -8,7 +8,7 @@
 | 路线捕捉（RouteCapture） | `sakuya.route-capture` | Sakuya / CarolBicsi | 附近、全图、补图鉴、记录点捕捉与击杀任务 |
 | 抓工作奇波（WorkKibo） | `lienchu.work-kibo` | Sakuya, Lienchu / CarolBicsi | 按工种勾选奇波并规划路线捕捉，检查工种评分，可选放生未达标的个体 |
 | 首领巡回（BossKibo） | `sakuya.boss-kibo` | Sakuya / CarolBicsi | 两张大地图的首领点轮流传送，捕捉勾选的特殊个体首领，击杀其余首领，按轮数重复 |
-| 奇波技能任务（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi | 实验性目标，默认不构建，原生移植进行中，完整图鉴来源尚未确认，自动流程暂不可用 |
+| 奇波技能任务（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi | 实验性原生目标，默认不构建；仅预览本次登录已同步的技能任务和编队，未列出的任务不能视为零进度，自动流程暂不可用 |
 | 奇波小屋整理（Kibo Organize） | `sixkn.kibo-organize` | sixkn | 筛选、预览和批量搬移仓库奇波 |
 | 装备助手（Equip Helper） | `sakuya.equip-helper` | Sakuya | 按规则批量锁定饰品与灵子，二次确认后熔炼或分解其余物品 |
 | 抽卡记录（Gacha Tracker） | `sakuya.gacha-tracker` | Sakuya | 抽卡历史、保底计数、出率与歪卡统计，自动补记与 JSON/CSV 导出 |

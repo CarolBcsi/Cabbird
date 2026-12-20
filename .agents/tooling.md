@@ -61,3 +61,5 @@ Windows 本机的 Python 命令可能由 pyenv 的 python.bat shim 提供；在 
 ### 特殊宿舍显示偏好离线导入
 
 关闭游戏和启动器后，运行 `python tools/import_dorm_settings.py .build/windows-vs2022/game-package/Cabbird` 预检。仅在安装已支持合并配置的版本时加 `--apply`。只导入旧插件 schemaVersion 2 的显示偏好（含 4/5 项透明度）至新配置目录，保留原文件，不覆盖已有配置。无旧文件时无需操作。不迁移账号拥有记录，不处理旧包或热重载。
+
+导入命令按 manifest ID 清点五种外观包，不按文件夹名判断。缺少 1.2.0+combined、存在同 ID 副本或新旧宿舍包并存时返回非零；--apply 在写入前拒绝这些状态。不会自动卸载旧包。

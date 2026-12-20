@@ -112,10 +112,11 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw,const CabbirdIl2CppApiV2* api) n
     auto& w=*static_cast<TickWork*>(raw);auto& c=w.c;
     try {
         n::Runtime r(*api,&c.metadata);Backend b(r,c.catalog,c.taskRows,c.popupAt);
-        if(c.catalog.Owner(b.Owner())){c.engine.Stop();c.engine.catalog.clear();c.engine.plan={};c.engine.batch.reset();}
+        const bool ownerChanged=c.catalog.Owner(b.Owner());
         Settings settings;std::deque<Action> actions;bool changed{};
         {std::scoped_lock lock(c.mutex);settings=c.settings;actions.swap(c.actions);changed=std::exchange(c.changed,false);}
-        if(changed){
+        if(ownerChanged){c.engine=Engine{};c.engine.Configure(settings);actions.clear();}
+        else if(changed){
             const bool rescan=c.engine.options.excludeWorking!=settings.excludeWorking;
             c.engine.Configure(settings);if(rescan&&!c.engine.catalog.empty())c.engine.Scan(b);
         }
@@ -151,6 +152,9 @@ std::string Format(Context& c,const char* key,const char* english,std::initializ
 }
 void Print(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* english){ui->text(ui->user,StringView(c.text.Text(key,english)));}
 void Button(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* english,Action action,bool enabled=true){
+    // Only read-only commands and Stop are usable without a complete catalog.
+    enabled = enabled && (action == Action::Scan || action == Action::Search ||
+                          action == Action::Stop || action == Action::Rebind);
     if(ui->button_enabled(ui->user,StringView(c.text.Text(key,english)),0,0,enabled))Enqueue(c,action);
 }
 void Combo(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* english,int& selected,
@@ -164,7 +168,7 @@ void Input(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* e
     if(ui->input_text(ui->user,StringView(c.text.Text(key,english)),buffer.data(),buffer.size(),0)){value=buffer.data();changed=true;}
 }
 void Controls(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& s,bool& changed){
-    Button(c,ui,"action.scan","Scan Catalog & Plan",Action::Scan,!d.running);
+    Button(c,ui,"action.scan","Preview Synced Tasks Only",Action::Scan,!d.running);
     ui->same_line(ui->user,0,8);Button(c,ui,"action.start","Start Workflow",Action::Start,!d.running);
     ui->same_line(ui->user,0,8);Button(c,ui,"action.stop","Stop",Action::Stop,d.running);
     Combo(c,ui,"cfg.farm_mode","Mode",s.farmMode,{{"mode.daily","Daily Entrust"},{"mode.abyss","Abyss"}},changed);
@@ -194,7 +198,7 @@ void Controls(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& 
 }
 void Workflow(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& s,bool& changed){
     int done{},missing{},todo{};for(const auto& e:d.catalog){done+=e.done;missing+=!e.done&&e.available.empty();todo+=!e.done&&!e.available.empty();}
-    ui->text(ui->user,StringView(Format(c,"stats.catalog","Catalog: {0} | Ready: {1} | Missing: {2} | Done: {3}",{std::to_string(d.catalog.size()),std::to_string(todo),std::to_string(missing),std::to_string(done)})));
+    ui->text(ui->user,StringView(Format(c,"stats.catalog","Synced: {0} | Ready: {1} | Missing: {2} | Done: {3}",{std::to_string(d.catalog.size()),std::to_string(todo),std::to_string(missing),std::to_string(done)})));
     ui->text(ui->user,StringView(Format(c,"stats.plan","Batches: {0} | Planned runs: {1}",{std::to_string(d.plan.batches),std::to_string(d.plan.runs)})));
     if(ui->begin_table(ui->user,StringView("##ksa_plan"),5,CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP,0,180)){
         ui->table_next_row(ui->user);

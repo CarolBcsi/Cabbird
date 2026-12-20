@@ -87,12 +87,63 @@ def migrate(root, apply=False):
     return "Imported dorm settings; original retained"
 
 
+APPEARANCE_IDS = (
+    "cabbird.appearance-tools", "cabbird.special-dorm-outfit",
+    "cabbird.dorm-outfit", "cabbird.model-swap", "cabbird.parts-hide",
+)
+
+
+def inspect_packages(root):
+    """Identify packages by manifest, including copies under renamed directories."""
+    folder = Path(os.path.abspath(root)) / "plugins"
+    for parent in (*reversed(folder.parents), folder):
+        if not exists(parent) or not parent.is_dir():
+            raise ValueError(f"Missing plugin directory: {parent}")
+    found = {}
+    for package in folder.iterdir():
+        if not exists(package) or not package.is_dir():
+            continue
+        manifest = package / "manifest.json"
+        if not exists(manifest):
+            continue
+        with manifest.open("rb") as stream:
+            raw = stream.read(LIMIT + 1)
+        if len(raw) > LIMIT:
+            raise ValueError(f"Oversized manifest: {manifest}")
+        doc = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
+        if not isinstance(doc, dict):
+            raise ValueError(f"Invalid manifest: {manifest}")
+        identity = doc.get("id")
+        if identity not in APPEARANCE_IDS:
+            continue
+        if identity in found:
+            raise ValueError(f"Duplicate {identity}: {found[identity][0]} and {package.name}")
+        found[identity] = (package.name, doc.get("version"))
+    return found
+
+
+def check_target(found):
+    combined = found.get("cabbird.appearance-tools")
+    if not combined or combined[1] != "1.2.0+combined":
+        raise ValueError("Expected Appearance Tools 1.2.0+combined; no settings changed")
+    if "cabbird.special-dorm-outfit" in found:
+        raise ValueError("Legacy and combined packages coexist; no settings changed")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="Cabbird root with game and launcher closed")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     try:
+        found = inspect_packages(args.root)
+        for identity in APPEARANCE_IDS:
+            name, version = found.get(identity, ("not installed", ""))
+            print(f"{identity}: {name} {version}".rstrip())
+        if args.apply:
+            check_target(found)
         print(migrate(args.root, args.apply))
+        if not args.apply:
+            check_target(found)
     except (OSError, ValueError) as error:
         parser.error(str(error))
