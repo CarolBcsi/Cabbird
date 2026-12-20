@@ -1,4 +1,4 @@
-"""Offline Windows import of legacy dorm display preferences, never account state."""
+"""Offline Windows import of legacy appearance display preferences, never account state."""
 import argparse
 import json
 import os
@@ -8,11 +8,18 @@ import tempfile
 
 NAME = "config-special-dorm-outfit-settings.json"
 LIMIT = 1024 * 1024
+PRIMARY = "cabbird.appearance-tools"
+LEGACY = {
+    "cabbird.special-dorm-outfit": NAME,
+    "cabbird.dorm-outfit": "config-dorm-outfit-settings.json",
+    "cabbird.model-swap": "config-model-swap-categories-settings.json",
+    "cabbird.parts-hide": "config-parts-hide-settings.json",
+}
 
 
 def check(condition):
     if not condition:
-        raise ValueError("Unsupported dorm settings; original retained")
+        raise ValueError("Unsupported appearance settings; original retained")
 
 
 def unique(pairs):
@@ -21,12 +28,41 @@ def unique(pairs):
     return obj
 
 
-def validate(raw):
+def validate(raw, owner="cabbird.special-dorm-outfit"):
     check(len(raw) <= LIMIT + 256)
     doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
     check(isinstance(doc, dict) and type(doc.get("schemaVersion")) is int
           and doc["schemaVersion"] == 2 and set(doc) == {"schemaVersion", "data"})
     data = doc.get("data")
+    check(len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()) <= 64 * 1024)
+    check(isinstance(data, dict))
+    if owner == "cabbird.dorm-outfit":
+        check(set(data) == {"enabled", "heroes"} and type(data["enabled"]) is bool)
+        heroes = data["heroes"]
+        check(isinstance(heroes, list) and len(heroes) <= 256)
+        check(all(type(n) is int and -(2**31) <= n < 2**31 for n in heroes))
+    elif owner == "cabbird.model-swap":
+        check(set(data) == {"enabled", "sourceCategory", "sourceUnit", "targetUnit"})
+        check(type(data["enabled"]) is bool)
+        for key in ("sourceCategory", "sourceUnit", "targetUnit"):
+            check(type(data[key]) is int and 0 <= data[key] < 2**31)
+        check(data["sourceCategory"] <= 3)
+    elif owner == "cabbird.parts-hide":
+        check(set(data) <= {"profiles", "uvIslands", "categoryFilter"})
+        check(type(data.get("uvIslands", False)) is bool)
+        category = data.get("categoryFilter", -1)
+        check(type(category) is int and -1 <= category <= 2)
+        check(isinstance(data.get("profiles"), dict))
+        for profile in data["profiles"].values():
+            check(isinstance(profile, dict) and set(profile) == {"groups"})
+            check(isinstance(profile["groups"], dict))
+            check(all(type(flag) is bool for flag in profile["groups"].values()))
+    else:
+        check(owner == "cabbird.special-dorm-outfit")
+        validate_special(data)
+
+
+def validate_special(data):
     flags = {"enabled", "interfaceModels", "inertiaEnabled"}
     check(isinstance(data, dict) and data.keys() == flags | {"looks"})
     check(all(type(data[k]) is bool for k in flags))
@@ -39,7 +75,6 @@ def validate(raw):
                 check(all(type(n) in (int, float) and 0 <= n <= 100 for n in value))
             else:
                 check(key in ("enabled", "skinTone", "shoes", "kimono") and type(value) is bool)
-    check(len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()) <= 64 * 1024)
 
 
 def exists(path):
@@ -52,7 +87,7 @@ def exists(path):
     return True
 
 
-def migrate(root, apply=False):
+def migrate(root, apply=False, owner="cabbird.special-dorm-outfit"):
     if os.name != "nt":
         raise OSError("Windows required for non-replacing rename")
     root = Path(os.path.abspath(root))
@@ -60,15 +95,15 @@ def migrate(root, apply=False):
     for folder in (*reversed(base.parents), base):
         if not exists(folder) or not folder.is_dir():
             raise ValueError(f"Missing configuration directory: {folder}")
-    old = base / "cabbird.special-dorm-outfit" / NAME
-    new = base / "cabbird.appearance-tools" / NAME
+    old = base / owner / LEGACY[owner]
+    new = base / PRIMARY / LEGACY[owner]
     if not exists(old.parent) or not exists(old):
         return "No legacy settings"
     if exists(new.parent) and exists(new):
         return "Destination exists; no changes"
     with old.open("rb") as source:
         raw = source.read(LIMIT + 257)
-    validate(raw)
+    validate(raw, owner)
     if not apply:
         return "Valid legacy settings; dry run"
     new.parent.mkdir(exist_ok=True)
@@ -84,13 +119,16 @@ def migrate(root, apply=False):
         finally:
             output.close()
             temp.unlink(missing_ok=True)
-    return "Imported dorm settings; original retained"
+    return "Imported appearance settings; original retained"
 
 
-APPEARANCE_IDS = (
-    "cabbird.appearance-tools", "cabbird.special-dorm-outfit",
-    "cabbird.dorm-outfit", "cabbird.model-swap", "cabbird.parts-hide",
-)
+APPEARANCE_IDS = (PRIMARY, *LEGACY)
+
+
+def inspect_settings(root):
+    # Scan owners even when the old plugin is no longer installed. Validate
+    # every candidate before any writes; a retry never overwrites a prior file.
+    return {owner: migrate(root, owner=owner) for owner in LEGACY}
 
 
 def inspect_packages(root):
@@ -140,10 +178,12 @@ if __name__ == "__main__":
         for identity in APPEARANCE_IDS:
             name, version = found.get(identity, ("not installed", ""))
             print(f"{identity}: {name} {version}".rstrip())
+        for owner, status in inspect_settings(args.root).items():
+            print(f"{owner}: {status}")
+        check_target(found)
         if args.apply:
-            check_target(found)
-        print(migrate(args.root, args.apply))
-        if not args.apply:
-            check_target(found)
+            # 1.2.0+combined only consumes special dorm settings. Never
+            # install unrelated preferences into a package that ignores them.
+            print(migrate(args.root, True))
     except (OSError, ValueError) as error:
         parser.error(str(error))

@@ -100,16 +100,25 @@ inline Plan BuildPlan(const std::vector<Entry>& entries, bool duplicate) {
             const int maximum = std::min({3, static_cast<int>(lead.available.size()), remaining[lead.species]});
             for (auto guid : lead.available) if (taken < maximum && push(lead, guid)) ++taken;
             const int leadRuns = (remaining[lead.species] + std::max(1, taken) - 1) / std::max(1, taken);
-            for (int safety = 0; batch.slots.size() < 3 && safety < 10; ++safety) {
+            // Only push() may insert a copy count: the run calculation divides
+            // by every value in copies, including any unselected candidates.
+            const auto usedCopies = [&](int species) {
+                const auto it = copies.find(species);
+                return it == copies.end() ? 0 : it->second;
+            };
+            while (batch.slots.size() < 3) {
                 const Entry* best{}; int difference = INT32_MAX;
-                for (auto* e : active) if (copies[e->species] < static_cast<int>(e->available.size()) && remaining[e->species] > copies[e->species]) {
+                for (auto* e : active) {
+                    const int usedCount = usedCopies(e->species);
+                    if (usedCount >= static_cast<int>(e->available.size()) || remaining[e->species] <= usedCount) continue;
                     const int diff = std::abs(remaining[e->species] - leadRuns);
                     if (diff < difference) { difference = diff; best = e; }
                 }
                 if (!best) break;
                 int added{};
+                const int takenForBest = usedCopies(best->species);
                 const int count = std::min({3 - static_cast<int>(batch.slots.size()),
-                    static_cast<int>(best->available.size()) - copies[best->species], remaining[best->species] - copies[best->species]});
+                    static_cast<int>(best->available.size()) - takenForBest, remaining[best->species] - takenForBest});
                 for (auto guid : best->available) if (added < count && push(*best, guid)) ++added;
                 if (!added) break;
             }
