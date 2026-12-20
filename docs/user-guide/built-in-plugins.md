@@ -1,6 +1,6 @@
 # 内建插件
 
-当前源码构建包含 56 个内建插件，其中 54 个为普通功能，2 个仅在开发者模式下显示。内建功能分别打包为独立插件，历史 Release 以实际包为准。先在插件管理器中加载插件，窗口内另有“启用”开关的功能，还需打开该开关。
+当前源码构建包含 59 个内建插件，其中 56 个为普通功能，3 个仅在开发者模式下显示。五个独立外观插件与「外观工具（五合一）」都在同一个运行包中，任选一组启用。历史 Release 以实际包为准。先在插件管理器中启用插件，窗口内另有“启用”开关的功能，还需打开该开关。
 关闭窗口不会停用插件，停止或卸载请使用插件管理器。
 
 | 插件 | 插件 ID | 作者 | 功能 |
@@ -8,21 +8,23 @@
 | 路线捕捉（RouteCapture） | `sakuya.route-capture` | Sakuya / CarolBicsi | 附近、全图、补图鉴、记录点捕捉与击杀任务 |
 | 抓工作奇波（WorkKibo） | `lienchu.work-kibo` | Sakuya, Lienchu / CarolBicsi | 按工种勾选奇波并规划路线捕捉，检查工种评分，可选放生未达标的个体 |
 | 首领巡回（BossKibo） | `sakuya.boss-kibo` | Sakuya / CarolBicsi | 两张大地图的首领点轮流传送，捕捉勾选的特殊个体首领，击杀其余首领，按轮数重复 |
-| 奇波技能任务（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi | 实验性原生目标，默认不构建；仅预览本次登录已同步的技能任务和编队，未列出的任务不能视为零进度，自动流程暂不可用 |
+| 奇波技能图鉴自动机（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi / CarolBicsi | 扫描图鉴、筛选奇波并分批规划，运行日常委托或日渡尘影工作流 |
 | 奇波小屋整理（Kibo Organize） | `sixkn.kibo-organize` | sixkn | 筛选、预览和批量搬移仓库奇波 |
-| 装备助手（Equip Helper） | `sakuya.equip-helper` | Sakuya | 按规则批量锁定饰品与灵子，二次确认后熔炼或分解其余物品 |
-| 抽卡记录（Gacha Tracker） | `sakuya.gacha-tracker` | Sakuya | 抽卡历史、保底计数、出率与歪卡统计，自动补记与 JSON/CSV 导出 |
+| 装备助手（Equip Helper） | `sakuya.equip-helper` | Sakuya / CarolBicsi | 按规则批量锁定饰品与灵子，二次确认后熔炼或分解其余物品 |
+| 抽卡记录（Gacha Tracker） | `sakuya.gacha-tracker` | Sakuya / CarolBicsi | 抽卡历史、保底计数、出率与歪卡统计，自动补记与 JSON/CSV 导出 |
 | 奇波家园（Home Inventory） | `carolbicsi.home-inventory` | CarolBicsi | 导出家园资料，按规则筛选并分批放生，保留保护对象与指定个体 |
-| 奇波放生（Kibo Release） | `cabbird.kibo-release` | Cabbird / Sakuya | 按规则放生、批量锁定或解锁仓库奇波，并导出包裹、家园与奇波数据 |
+| 奇波放生（Kibo Release） | `cabbird.kibo-release` | Cabbird / Sakuya / CarolBicsi | 按规则放生、批量锁定或解锁仓库奇波，并导出包裹、家园与奇波数据 |
 | 家园奇波排班（Home Kibo Planner） | `cabbird.home-kibo-planner` | 帕鲁 / CarolBicsi | 扫描家园岗位、推荐并执行派驻、一键撤回在岗奇波 |
 | 家园自动化（Home Automation） | `cabbird.home-automation` | Cabbird / Sakuya / Compeador / doughnutbean / laoyb / CarolBicsi | 浇水、收获、补种、牧场与家园奖励，石磨加工作物，孵蛋、烹饪、多步生产规划与特殊加工 |
 | 自动购买（Auto Shop） | `cabbird.auto-shop` | Cabbird / Compeador / CarolBicsi | 家园与尤尼 NPC 商店按勾选、库存与保留余额自动购买 |
 | 宿舍外观外穿（Dorm Outfit） | `cabbird.dorm-outfit` | Sakuya, CarolBicsi | 在大世界显示宿舍外观；部分衣物僵硬、穿模和脚部变形问题仍未解决 |
-| 特殊宿舍服装与透明度 | `cabbird.special-dorm-outfit` | Lazarites | 外观、材质与透明度功能，合并迁移和日服效果待验证 |
-| 世界工具（World Tools） | `cabbird.world-tools` | Cabbird | 钓鱼、时间天气、画面控制、星脉恢复、迷雾与常用界面 |
-| 简化输出循环（Easy Rotation） | `cabbird.easy-rotation` | Cabbird / Compeador / CarolBicsi | 原生法兰塔普攻追击、源千代闪避取消、快速蓄力与自动防御，支持弹体和地面预警筛选 |
-| 战斗工具（Combat Tools） | `cabbird.combat-tools` | Cabbird / Sakuya | 能量、隐身、捕捉冷却、脱战、怪物行为、光环（可保留一滴血、保护稀有种）、无限冲刺和奇波擂台（对战 NPC） |
-| 外观工具（Appearance Tools） | `cabbird.appearance-tools` | Cabbird / CarolBicsi / DayDreamerDD | 衣柜、角色和奇波皮肤、宿舍外观、本地角色试用与属性 |
+| 特殊外观与不透明度 | `cabbird.special-dorm-outfit` | Lazarites / CarolBicsi | 专属造型、材质、分组不透明度与肤色覆盖 |
+| 世界工具（World Tools） | `cabbird.world-tools` | Cabbird / CarolBicsi | 钓鱼、时间天气、画面控制、星脉恢复、迷雾与常用界面 |
+| 简化输出循环（Easy Rotation） | `cabbird.easy-rotation` | Cabbird / Compeador / qingsiweisan / CarolBicsi | 法兰塔追击、源千代闪避取消和零弦星鸣技与补火、快速蓄力及自动防御 |
+| 战斗工具（Combat Tools） | `cabbird.combat-tools` | Cabbird / Sakuya, CarolBicsi | 能量、隐身、捕捉冷却、脱战、怪物行为、光环（可保留一滴血、保护稀有种）、无限冲刺和奇波擂台（对战 NPC） |
+| 外观工具（Appearance Tools） | `cabbird.appearance-tools` | Cabbird / CarolBicsi / DayDreamerDD | 原版衣柜、角色与奇波皮肤、宿舍背景、本地角色试用与属性 |
+| 外观工具（五合一） | `carolbicsi.appearance-suite` | Cabbird / DayDreamerDD / Lazarites / Sakuya / Nemophila / CarolBicsi | 在外观工具基础上整合宿舍外穿、特殊外观与不透明度、模型替换和部件显隐 |
+| 对象检查器（Object Inspector） | `cabbird.object-inspector` | Cabbird / CCYellowStar2 / CarolBicsi | 场景层级、对象搜索、类型、模型与界面点选、变换控件，仅开发者模式显示 |
 | 探索工具（Exploration Tools） | `cabbird.exploration-tools` | Cabbird / sunxiaoshou / Sakuya / CarolBicsi | 分类探索与目标指引，原生副本领奖按本次限制和体力选择不超过优先值的倍率 |
 | Lua 脚本（Lua Console） | `cabbird.lua-console` | Cabbird | 在游戏 Lua VM 中运行本地脚本，仅开发者模式显示 |
 | 试用奇波（Trial Kibo） | `wz.trial-kibo` | W//Z / CarolBicsi | 本地试用奇波、属性、因子、皮肤、预设、编队与骑乘 |
@@ -42,23 +44,23 @@
 | 自由飞行（Free Flight） | `cabbird.free-flight` | Cabbird / CarolBicsi | 镜头方向自由移动、升降与悬停 |
 | 无敌模式（God Mode） | `cabbird.god-mode` | Cabbird / CarolBicsi | 当前受控英雄的无敌效果，可配置切换或按住快捷键 |
 | Buff 管理（Buff Tools） | `carolbicsi.buff-tools` | CarolBicsi | 按名称、目标与类别选择原生 Buff，查看效果及数值、收藏并在切换角色后继续应用 |
-| 角色模型替换（Model Swap） | `cabbird.model-swap` | Cabbird | 用游戏内已有角色模型替换目标角色模型，仅在本机显示 |
+| 角色模型替换（Model Swap） | `cabbird.model-swap` | Cabbird / CarolBicsi | 用游戏内已有角色模型替换目标角色模型，仅在本机显示 |
 | 后台静音（Background Mute） | `cabbird.background-mute` | Cabbird | 后台静音本进程音频，回到前台或停用插件时恢复 |
-| 反虚化（No Camera Fade） | `initcool.no-camera-fade` | initcool | 近距离相机下保持角色模型可见 |
+| 反虚化（No Camera Fade） | `initcool.no-camera-fade` | initcool / CarolBicsi | 近距离相机下保持角色模型可见 |
 | 特殊奇波标记（Special Kibo Markers） | `cabbird.special-kibo-markers` | Cabbird / CarolBicsi | 全图常驻、临时显示、自定义距离与快捷键，支持强制刷新 |
 | 地图标记（Map Markers） | `carolbicsi.map-markers` | Cabbird, CarolBicsi | 全图奇波蛋列表与批量拾取，普通宝箱和每日宝箱分别开启 |
 | 稀有度扫描（Rarity Scan） | `carolbicsi.rarity-scan` | CarolBicsi | 全地图分块扫描与巡回，普通／稀有筛选、去重及按条件捕捉 |
 | 收集物（Collectibles） | `cabbird.collectibles` | Cabbird, CarolBicsi | 扫描当前大地图，逐个传送并交互收集 |
 | 更好的动作（Better Pose） | `cabbird.better-pose` | Cabbird / CarolBicsi | 可视化 3D 骨骼姿态编辑、双骨 IK、镜像与姿态导入导出 |
-| 相机工具（Camera Tools） | `cabbird.camera-tools` | Cabbird | 额外视距、FOV、自由相机、场景跟随加载与开发者模式传送 |
-| 第一人称视角（First Person） | `cabbird.first-person` | Cabbird | 自动跟随角色双眼、手动眼高与前后偏移、FOV 和自身模型隐藏 |
-| 部件显隐（Parts Hide） | `cabbird.parts-hide` | Nemophila | 按骨骼权重分组显隐配件，101029 造型保留精确分组，支持分页预览、一键重置与按装扮保存 |
+| 相机工具（Camera Tools） | `cabbird.camera-tools` | Cabbird / CarolBicsi | 额外视距、FOV、自由相机、场景跟随加载与开发者模式传送 |
+| 第一人称视角（First Person） | `cabbird.first-person` | Cabbird / CarolBicsi | 自动跟随角色双眼、手动眼高与前后偏移、FOV 和自身模型隐藏 |
+| 部件显隐（Parts Hide） | `cabbird.parts-hide` | Nemophila / CarolBicsi | 按骨骼权重分组显隐配件，101029 造型保留精确分组，支持分页预览、一键重置与按装扮保存 |
 | 技能无冷却（No Skill Cooldown） | `nekohiko.no-skill-cd` | NEKONIKO / CarolBicsi | 清除当前角色与奇波的技能冷却与充能 |
-| 自动解谜（Auto Puzzle） | `cabbird.auto-puzzle` | Cabbird | 原生解谜、玩法启动与结算、奖励领取及附近修理确认 |
-| 自动拾取（Auto Loot） | `cabbird.auto-loot` | Cabbird | 分类拾取、砍伐采矿、宝箱、书本与留声 |
+| 自动解谜（Auto Puzzle） | `cabbird.auto-puzzle` | Cabbird / CarolBicsi | 原生解谜、玩法启动与结算、奖励领取及附近修理确认 |
+| 自动拾取（Auto Loot） | `cabbird.auto-loot` | Cabbird / CarolBicsi | 分类拾取、砍伐采矿、宝箱、书本与留声 |
 | 帧率解锁（FPS Unlock） | `uiharu.fps-unlock` | Uiharu | 解锁帧率上限并关闭垂直同步 |
 | 全局速度（Global Speed） | `uiharu.global-speed` | Uiharu | 缩放全局时间速度 |
-| 角色模型放大（Character Scale） | `cabbird.character-scale` | Cabbird | 放大或缩小当前受控角色的模型，可让相机跟随 |
+| 角色模型放大（Character Scale） | `cabbird.character-scale` | Cabbird / CarolBicsi | 放大或缩小当前受控角色的模型，可让相机跟随 |
 | 必定暴击（Always Crit） | `uiharu.always-crit` | Uiharu | 调整受控玩家伤害的暴击随机值 |
 | 保留一滴血（Keep One HP） | `laoyb114514.keep-one-hp` | laoyb114514 / CarolBicsi | 用游戏自带血量锁把敌对怪物压在一滴血，含快捷键、刷新间隔与 BOSS/变体筛选 |
 | 性能调整（Performance Tuning） | `laoyb114514.performance-tuning` | laoyb114514 / CarolBicsi | 追帧、阴影、LOD、日志与内存清理选项，记录卡顿统计 |
@@ -79,7 +81,10 @@
 | HomeInventory 的 Cabbird 插件实现 | CarolBicsi | [CarolBcsi/Cabbird `3c8a79d`](https://github.com/CarolBcsi/Cabbird/commit/3c8a79d) |
 | TrialKibo | W//Z；CarolBicsi 集成到 fork | [CarolBcsi/Cabbird `8664560`](https://github.com/CarolBcsi/Cabbird/tree/8664560/plugins/TrialKibo) 中的原始署名 |
 | PartsHide（AzurLua 模组移植） | AzurLua PartsHide 贡献者、horizon8964（原始 Lua 模组）；Cabbird 移植：Nemophila | AzurLua `parts.hide` 0.8.4（MIT，见 `plugins/PartsHide/NOTICE`） |
-| EasyRotation | Cabbird / Compeador，CarolBicsi 原生移植 | [CabbirdAP/Cabbird PR #155](https://github.com/CabbirdAP/Cabbird/pull/155) |
+| EasyRotation | Cabbird / Compeador（ken1882）、qingsiweisan；CarolBicsi 原生移植 | [基础追击 #155](https://github.com/CabbirdAP/Cabbird/pull/155)、[防御与简化操作 #226](https://github.com/CabbirdAP/Cabbird/pull/226)、[源千代 #288](https://github.com/CabbirdAP/Cabbird/pull/288) |
+| 外观工具与宿舍外观 | Cabbird、DayDreamerDD、Sakuya、Lazarites、1pineappleduck、Nemophila（Seikai005）；CarolBicsi 整合与日服适配 | [特殊造型 #144](https://github.com/CabbirdAP/Cabbird/pull/144)、[拥有状态 #255](https://github.com/CabbirdAP/Cabbird/pull/255)、[部件 #267](https://github.com/CabbirdAP/Cabbird/pull/267)、[材质 #273](https://github.com/CabbirdAP/Cabbird/pull/273) |
+| KiboSkillAuto | mayuzumi（mayuzumi-git）；CarolBicsi 原生移植 | [图鉴技能任务 #281](https://github.com/CabbirdAP/Cabbird/pull/281) |
+| 装备助手、巡回名单更新、对象检查器 | 原作者分别为 Sakuya（LA-Sakuya）、KaynXu、CCYellowStar2；CarolBicsi 本地整合 | [#283](https://github.com/CabbirdAP/Cabbird/pull/283)、[#286](https://github.com/CabbirdAP/Cabbird/pull/286)、[#287](https://github.com/CabbirdAP/Cabbird/pull/287) |
 | RouteCapture、探索工具中的 AutoCollect 移植 | Sakuya | [LA-Sakuya/Cabbird `5b90939` 的 AzurPlugins](https://github.com/LA-Sakuya/Cabbird/tree/5b90939/AzurPlugins) |
 | 探索页改版、官方探索进度与资源分类 | sunxiaoshou | [CarolBcsi/Kibo `db74441`](https://github.com/CarolBcsi/Kibo/commit/db74441) |
 | Kibo 捕捉流程、规则与批量击杀扩展 | 1136665827 | [CarolBcsi/Kibo `4c3eb0a`](https://github.com/CarolBcsi/Kibo/commit/4c3eb0a)、[`c54d089`](https://github.com/CarolBcsi/Kibo/commit/c54d089) |
@@ -138,13 +143,19 @@
 | 更好的动作（BetterPose） | `config-better-pose-settings.json` |
 | 相机工具（Camera Tools） | `config-camera-tools-settings.json` |
 | 第一人称视角（First Person） | `config-first-person-settings.json` |
+| 外观工具 | `config-appearance-settings-v1.json` |
+| 特殊外观与不透明度 | `config-special-dorm-outfit-settings.json` |
+| 宿舍外观外穿 | `config-dorm-outfit-settings.json` |
 | 角色模型替换（Model Swap） | `config-model-swap-categories-settings.json` |
+| 部件显隐编辑 | `config-parts-hide-settings.json` |
+| 外观工具（五合一） | 上述五个文件名，位于独立的 `carolbicsi.appearance-suite` 目录 |
 | 家园奇波排班 | `config-home-kibo-planner-settings.json` |
 | 抓工作奇波 | `config-work-kibo-settings.json` |
 | 首领巡回 | `config-boss-kibo-settings.json` |
 | 装备助手 | `config-equip-helper-settings.json` |
 | 抽卡记录 | `config-gacha-tracker-settings.json` |
-| 奇波技能任务（实验性） | `config-kibo-skill-auto-settings.json` |
+| 奇波技能图鉴自动机 | `config-kibo-skill-auto-settings.json` |
+| 对象检查器 | `config-object-inspector-settings.json` |
 
 下列各节列出的设置在加载插件时恢复，编辑后由后台 Worker 保存，停止时补存尚未落盘的改动。
 旧格式不自动迁移；与当前配置格式不符时使用默认值，修改后按新格式保存。
@@ -160,6 +171,14 @@ Story Tools、FakeUID、IL2CPP Dump、Move Speed、Free Flight、Collectibles、
 松开后恢复当前保存设置；操作类快捷键按下执行一次。绑定保存在各插件配置目录的 `config-feature-hotkeys.json`，
 临时按住状态不写入功能设置。
 快捷键被其他插件占用时，只跳过冲突的绑定，插件仍可正常启用，其余快捷键和窗口操作不受影响。
+
+## 奇波技能图鉴自动机（Kibo Skill Auto）
+
+1. 在「总览与控制」中选择日常委托或日渡尘影，按需设置副本、进入方式、工作中奇波的排除条件和批次参数。
+2. 点「扫描图鉴与奇波」，在「图鉴与工作流」核对目标、尚缺的奇波和分批编队。账号进度取自本次登录的游戏图鉴；静态任务表只说明目标，单条增量通知不能代表完整图鉴。资料缺失与已确认的零进度不同。
+3. 确认编队后点「开始工作流」，通过轮数、确认施放和停滞计数查看进展。可随时停止。若提示图鉴不完整，待游戏同步后重新扫描；不要用其他账号的记录代替。「单步测试」用于分开核对各个动作。
+
+巡回捕捉的捕捉名单、击杀名单或工作奇波选择改变时，会重新检查此前因没有目标而跳过的点，保留已有的轮次和统计。
 
 ## 奇波放生（Kibo Release）
 
@@ -669,6 +688,23 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一�
 
 保存项：骨骼显示与过滤开关、旋转环与悬停提示、IK 与关节限位开关、关节半径、动画暂停与速度、环绕相机 FOV、姿态与骨架文件路径。当前编辑的目标与姿态历史仅保存在当前会话中。
 
+## 五合一与原版对照
+
+同一运行包内有六个独立入口，不必切换文件夹。**关闭窗口不等于停用插件**。请在「插件 → 已安装」中切换：
+
+1. **测试原版**：停用「外观工具（五合一）」，按需启用外观工具、宿舍外观外穿、特殊外观与不透明度、角色模型替换、部件显隐编辑。
+2. **测试五合一**：先停用上面五个原版，再启用「外观工具（五合一）」。首页保留衣柜、角色和奇波外观、宿舍背景与本地试用。顶部四个按钮进入子页，点「返回外观工具（五合一）」返回。切换页面不会自动关闭其他页面已选的效果。
+3. **返回原版**：停用五合一后再按需开启原版。两组设置互相独立；不能同时启用。若两种模型替换作用于同一角色，明确的模型选择优先于普通宿舍外穿。本地显示不代表账号真实拥有记录。
+
+首次使用五合一前如需沿用原版偏好，退出游戏与启动器，用工具包或源码中的脚本导入（Windows、Python 3）。路径指向包含 `plugins` 的 `Cabbird` 目录：
+
+```powershell
+python -B tools/import_dorm_settings.py "D:\游戏工具\Cabbird"
+python -B tools/import_dorm_settings.py "D:\游戏工具\Cabbird" --apply
+```
+
+第一条仅预检，第二条才写入。五个原版配置域分别检查，只导入有效的显示设置，不删除原文件、不覆盖已有目标、不搬运账号记录。导入后各自保存，不会双向同步。
+
 ## 特殊宿舍服装（SpecialDormOutfit）
 
 [上游 PR #144](https://github.com/CabbirdAP/Cabbird/pull/144) 由 Lazarites 维护，提供涂山小玉和米砂的专属宿舍造型。普通睡衣仍由「宿舍外观外穿」处理。使用专属造型前，先取消其他插件对同一角色的替换。
@@ -701,7 +737,9 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一�
 
 控制法兰塔时，打开「法兰塔 - 普攻必定追击」。普攻后继续点击攻击，每次点击衔接一段追击，三段结束后再点击会开始下一轮普攻。其他角色的操作和游戏自动衔接的追击保持不变。
 
-「完美闪避预警时自动闪避」默认关闭，适用于所有角色。它只响应游戏自身的完美闪避预警；角色正在施放技能、格挡，或已进入闪避、完美闪避状态时不会打断。它目前不处理红圈、子弹和地面标记，也不自动招架。
+「完美闪避预警时自动闪避」与「自动防御敌方攻击」是不同开关。后者可按需选择敌方弹体、红圈与地面预警，调整格挡和闪避提前量、弹体范围与预警填充阈值。需要避免中断技能时，关闭「防御时打断战斗技能」。
+
+源千代的闪避取消与「自动星鸣技与补火（仅 0 弦）」分别设置，后者默认关闭，星决技仍需手动释放。快速蓄力可单独开启。
 
 插件由原生 C++ 实现，仅使用游戏公开的技能操作。无法获取技能数据时，窗口会提示查看运行日志。开发者模式下可打开「记录技能状态」，在运行日志中查看技能状态变化、追击衔接和自动闪避请求。开关都会保存。
 
@@ -780,6 +818,10 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一�
 连 1 倍也无法领取时暂停尝试，不自动补充体力；玩家补充资源后可继续。
 
 
+## 对象检查器（Object Inspector）
+
+仅在开发者模式可见。通过场景层级、名称搜索或点选查找对象，在检查器查看组件、类型与继承关系。使用变换控件前先核对当前选中的模型或界面元素。外部写入默认关闭，不能把上游尚未实现的调用监视入口当作可用功能。
+
 ## Lua Console
 
 在宿主设置中启用开发者模式后加载 Lua Console，将脚本放到
@@ -823,7 +865,7 @@ BOSS 按 `EEntityType.KiBoBoss` 判定，变体读取 `MonsterData.SpecialTypePa
 ## 性能调整（Performance Tuning）
 
 四组运行时调整可独立开关，另有统计页。追帧、阴影/LOD 和日志设置在第一次写入前读取引擎原值，
-关闭开关或停用插件时恢复；内存清理执行后不能撤销。插件每 500 ms 同步一次所选设置，以应对游戏在切换场景或画质时重设参数。
+关闭开关或停用插件时恢复；内存清理执行后不能撤销。新安装时追帧限制默认关闭，不改变已保存的用户设置。需要应用调整时按 500 ms 间隔同步，未启用相关调整时不反复解析游戏接口。
 
 **追帧**：通过 `UnityEngine.Time.maximumDeltaTime` 限制单帧最多补多少个固定步进（0.034–0.3333 秒，默认 0.0667 秒，
 按 30 Hz 固定步长即最多 2 次）。它不改变平均帧率，只缩短一次卡顿之后连续补步进造成的尾巴；
@@ -852,6 +894,10 @@ BOSS 按 `EEntityType.KiBoBoss` 判定，变体读取 `MonsterData.SpecialTypePa
 > 静音会连同游戏自己的错误提示一起消失；要复现并排查崩溃时，应先关闭该开关。
 
 ## 装备助手（Equip Helper）
+
+扫描背包后可查看九种元素微粒的余额及上限。饰品可按白板白绿装、已强化白绿装和微粒类型筛选。「白绿装强化」支持 +3 或 +5 目标，先核对待强化清单、保护资源和保留数量，再二次确认。出现保护资源异常扣减时会停止后续操作；先检查背包和日志，不要直接重复执行。
+
+「存钱罐熔炼」针对已强化的白绿饰品。选择微粒后先预览容量、预计返还与溢出件数，确认会消耗的饰品后再点第二次确认。已上锁、穿戴中及命中锁定规则的饰品不会被选中。每次只处理一件；请求成功、对应饰品移除并且每项返还都与预计增量匹配才继续。出现超时、部分到账或其他变化时停止，不会自动重发；先查看实际背包再决定是否重新扫描。
 
 饰品和灵子各一页，每页有「锁定规则」和「熔炼规则」（灵子为「分解规则」）。饰品可按稀有度、部位、套装、品阶、物品和同调分区间筛选，
 灵子按稀有度和物品筛选，不选任何条件即命中全部；列表默认全部勾选，可逐件取消，两种规则的勾选互不影响。

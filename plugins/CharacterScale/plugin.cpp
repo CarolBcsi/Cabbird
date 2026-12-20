@@ -960,7 +960,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           CABBIRD_PLUGIN_API_V1_MINOR,
           StringView("cabbird.character-scale"),
           StringView("Character Scale"),
-          StringView("Cabbird"),
+          StringView("Cabbird / CarolBicsi"),
           StringView("1.4.1"),
           Load,
           Start,

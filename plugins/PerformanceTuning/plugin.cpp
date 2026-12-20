@@ -14,11 +14,11 @@
 //   4. Memory           periodic Resources.UnloadUnusedAssets with optional forced GC, a manual
 //                       full cleanup, and a restart reminder.
 //
-// Everything is opt-in except the catch-up limit, which keeps its previous behaviour. Originals
-// are captured before the first write and restored on disable, on plugin stop, and on unload.
+// Tuning is opt-in. Existing saved choices take precedence over installation defaults.
+// Originals are captured before the first write and restored on disable or stop.
 //
 // Stall lines are written to one file per game launch under the plugin state directory
-// (<state>/logs/catchup-<session>.log). Only the three most recent launches are kept; older
+// (<state>/logs/performance-<session>.log). Only the three most recent launches are kept; older
 // files are pruned when the plugin loads. Disk I/O happens on the Worker thread through
 // cabbird.scheduler, never inside the game frame.
 //
@@ -112,7 +112,7 @@ const Service* Query(const CabbirdHostApiV1* host, std::string_view id) noexcept
 }
 
 struct Settings {
-    int enabled{1};
+    int enabled{0};
     float maximum_delta_time{kDefaultDelta};
 
     int tune_shadows{0};
@@ -219,6 +219,7 @@ bool Parse(const std::string& text, Settings& out) noexcept {
 }
 
 struct Methods {
+    Clock::time_point retry_time{}, retry_shadows{}, retry_logs{};
     bool time_ready{};
     const Method* set_maximum{};
     const Method* get_maximum{};
@@ -238,6 +239,7 @@ struct Methods {
     const Method* get_shadows{};
 
     bool logs_ready{};
+    CabbirdIl2CppClassV1* logger_class{};
     const Method* set_stack_trace{};
     const Method* get_stack_trace{};
     const Method* get_unity_logger{};
@@ -260,8 +262,17 @@ const Method* MethodWithShape(Runtime& runtime, CabbirdIl2CppClassV1* type, cons
     return ((api.il2cpp_method_get_flags(method, &implementation_flags) & 0x10u) != 0) == is_static ? method : nullptr;
 }
 
+// Successful bindings are cached. Limit repeated full-image scans independently per group.
+bool BeginLookup(Clock::time_point& retry) noexcept {
+    const auto now = Clock::now();
+    if (now < retry) return false;
+    retry = now + std::chrono::seconds(5);
+    return true;
+}
+
 bool ResolveTime(Runtime& runtime, Methods& m) noexcept {
     if (m.time_ready) return true;
+    if (!BeginLookup(m.retry_time)) return false;
     auto* time = runtime.FindClassAnyImage("UnityEngine", "Time");
     if (!time) return false;
     const Method* set_maximum = MethodWithShape(runtime, time, "set_maximumDeltaTime", "System.Void", {"System.Single"});
@@ -277,6 +288,7 @@ bool ResolveTime(Runtime& runtime, Methods& m) noexcept {
 
 bool ResolveShadows(Runtime& runtime, Methods& m) noexcept {
     if (m.shadows_ready) return true;
+    if (!BeginLookup(m.retry_shadows)) return false;
     auto* quality = runtime.FindClassAnyImage("UnityEngine", "QualitySettings");
     if (!quality) return false;
     const Method* set_distance = MethodWithShape(runtime, quality, "set_shadowDistance", "System.Void", {"System.Single"});
@@ -307,6 +319,7 @@ bool ResolveShadows(Runtime& runtime, Methods& m) noexcept {
 
 bool ResolveLogs(Runtime& runtime, Methods& m) noexcept {
     if (m.logs_ready) return true;
+    if (!BeginLookup(m.retry_logs)) return false;
     auto* app = runtime.FindClassAnyImage("UnityEngine", "Application");
     auto* debug = runtime.FindClassAnyImage("UnityEngine", "Debug");
     auto* logger = runtime.FindClassAnyImage("UnityEngine", "Logger");
@@ -318,6 +331,7 @@ bool ResolveLogs(Runtime& runtime, Methods& m) noexcept {
     const Method* set_enabled = MethodWithShape(runtime, logger, "set_logEnabled", "System.Void", {"System.Boolean"}, false);
     const Method* get_enabled = MethodWithShape(runtime, logger, "get_logEnabled", "System.Boolean", {}, false);
     if (!set_stack || !get_stack || !get_logger || !set_enabled || !get_enabled) return false;
+    m.logger_class = logger;
     m.set_stack_trace = set_stack;
     m.get_stack_trace = get_stack;
     m.get_unity_logger = get_logger;
@@ -459,13 +473,13 @@ struct Context {
     Methods methods;
 
     // Catch-up state.
-    std::atomic_bool enabled{true};
+    std::atomic_bool enabled{false};
     std::atomic<float> target{kDefaultDelta};
     std::atomic_bool originals_known{false};
     std::atomic<float> original{kMaximumDelta};
     std::atomic_bool applied{false};
     std::atomic_bool refresh{false};
-    bool previous_enabled{true};
+    bool previous_enabled{false};
     float previous_target{kDefaultDelta};
     Clock::time_point next_apply{};
 
@@ -505,7 +519,7 @@ struct Context {
     // Session log.
     std::filesystem::path log_file;
     std::string log_name;
-    std::mutex log_mutex;
+    std::mutex log_mutex, log_io_mutex;
     std::string log_pending;
     std::atomic_bool log_flush_scheduled{false};
 
@@ -650,7 +664,17 @@ bool RestoreShadows(Runtime& runtime, const CabbirdIl2CppApiV1*, Context& c) noe
     return true;
 }
 
-bool CaptureLogOriginals(Runtime& runtime, const CabbirdIl2CppApiV1* api, Context& c) noexcept {
+// Debug.unityLogger returns ILogger, not necessarily the concrete Logger used by our methods.
+Object* CheckedLogger(Runtime& runtime, const Methods& m) noexcept {
+    const auto& api = runtime.Functions();
+    Object* logger{};
+    if (!m.logger_class || !api.il2cpp_object_get_class || !api.il2cpp_class_is_assignable_from ||
+        !runtime.Invoke(m.get_unity_logger, nullptr, nullptr, &logger) || !logger) return nullptr;
+    auto* actual = api.il2cpp_object_get_class(logger);
+    return actual && api.il2cpp_class_is_assignable_from(m.logger_class, actual) ? logger : nullptr;
+}
+
+bool CaptureLogOriginals(Runtime& runtime, const CabbirdIl2CppApiV1* api, Context& c, Object* logger) noexcept {
     LogOriginals originals;
     for (std::int32_t type = 0; type < 5; ++type) {
         void* arguments[]{&type};
@@ -660,10 +684,8 @@ bool CaptureLogOriginals(Runtime& runtime, const CabbirdIl2CppApiV1* api, Contex
         if (!value) return false;
         originals.stack_trace[static_cast<std::size_t>(type)] = *value;
     }
-    Object* logger{};
     Object* boxed{};
-    if (!runtime.Invoke(c.methods.get_unity_logger, nullptr, nullptr, &logger) || !logger ||
-        !runtime.Invoke(c.methods.get_log_enabled, logger, nullptr, &boxed) || !boxed) return false;
+    if (!runtime.Invoke(c.methods.get_log_enabled, logger, nullptr, &boxed) || !boxed) return false;
     const auto* value = static_cast<const bool*>(api->il2cpp_object_unbox(boxed));
     if (!value) return false;
     originals.logger_enabled = *value;
@@ -672,7 +694,7 @@ bool CaptureLogOriginals(Runtime& runtime, const CabbirdIl2CppApiV1* api, Contex
     return true;
 }
 
-bool WriteLogSettings(Runtime& runtime, Context& c, bool strip, bool mute) noexcept {
+bool WriteLogSettings(Runtime& runtime, Context& c, Object* logger, bool strip, bool mute) noexcept {
     bool ok = true;
     for (std::int32_t type = 0; type < 5; ++type) {
         std::int32_t stack = strip ? 0 : c.log_originals.stack_trace[static_cast<std::size_t>(type)];
@@ -680,8 +702,6 @@ bool WriteLogSettings(Runtime& runtime, Context& c, bool strip, bool mute) noexc
         Object* ignored{};
         ok = runtime.Invoke(c.methods.set_stack_trace, nullptr, arguments, &ignored) && ok;
     }
-    Object* logger{};
-    if (!runtime.Invoke(c.methods.get_unity_logger, nullptr, nullptr, &logger) || !logger) return false;
     bool enabled = mute ? false : c.log_originals.logger_enabled;
     void* arguments[]{&enabled};
     Object* ignored{};
@@ -689,10 +709,11 @@ bool WriteLogSettings(Runtime& runtime, Context& c, bool strip, bool mute) noexc
 }
 
 bool ApplyLogs(Runtime& runtime, const CabbirdIl2CppApiV1* api, Context& c) noexcept {
-    if (!c.logs_known && !CaptureLogOriginals(runtime, api, c)) return false;
+    auto* logger = CheckedLogger(runtime, c.methods);
+    if (!logger || (!c.logs_known && !CaptureLogOriginals(runtime, api, c, logger))) return false;
     c.logs_applied = true;
     const auto& s = c.sync_settings;
-    if (!WriteLogSettings(runtime, c, s.strip_stack != 0, s.mute_logs != 0)) return false;
+    if (!WriteLogSettings(runtime, c, logger, s.strip_stack != 0, s.mute_logs != 0)) return false;
     c.logs_muted = s.mute_logs != 0;
     c.stack_stripped = s.strip_stack != 0;
     c.shown_logs_muted.store(c.logs_muted);
@@ -701,7 +722,8 @@ bool ApplyLogs(Runtime& runtime, const CabbirdIl2CppApiV1* api, Context& c) noex
 
 bool RestoreLogs(Runtime& runtime, const CabbirdIl2CppApiV1*, Context& c) noexcept {
     if (!c.logs_known) return true;
-    if (!WriteLogSettings(runtime, c, false, false)) return false;
+    auto* logger = CheckedLogger(runtime, c.methods);
+    if (!logger || !WriteLogSettings(runtime, c, logger, false, false)) return false;
     c.logs_known = false;
     c.logs_applied = false;
     c.logs_muted = false;
@@ -782,9 +804,10 @@ CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
     if (!c.il2cpp) return Ok();
     CabbirdStatusV1 status = Ok();
     if (c.applied.load(std::memory_order_acquire)) status = c.il2cpp->with_runtime(c.il2cpp->user, Restore, &c);
-    const auto groups = c.il2cpp->with_runtime(c.il2cpp->user, RestoreAll, &c);
+    const auto groups = (c.shadows_applied || c.logs_applied)
+        ? c.il2cpp->with_runtime(c.il2cpp->user, RestoreAll, &c) : Ok();
     if (!Succeeded(status) || !Succeeded(groups))
-        LogOnce(c, c.cleanup_failure_logged, "log.restore_failed", "Catch-up limit could not restore every setting.");
+        LogOnce(c, c.cleanup_failure_logged, "log.restore_failed", "Performance tuning could not restore every setting.");
     return Succeeded(status) ? groups : status;
 }
 
@@ -809,30 +832,43 @@ void RecordStall(Context& c, double wall_seconds) noexcept {
     }
 }
 
-void WritePendingLog(Context& c) noexcept {
+bool WritePendingLog(Context& c) noexcept {
+    // The stop-time flush and Worker share one writer. Producers only take log_mutex.
+    std::scoped_lock io(c.log_io_mutex);
     std::string pending;
     {
         std::scoped_lock lock(c.log_mutex);
         pending.swap(c.log_pending);
     }
-    if (pending.empty() || c.log_file.empty()) return;
+    if (pending.empty()) return true;
     try {
         std::ofstream stream(c.log_file, std::ios::app | std::ios::binary);
         if (stream) {
             stream.write(pending.data(), static_cast<std::streamsize>(pending.size()));
-            stream.flush();
+            stream.close();
+            if (stream) return true;
         }
     } catch (...) {}
+    // Use the same host fallback as a session with no file, without a tight retry loop.
+    try {
+        if (c.core && c.core->log) {
+            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_ERROR, StringView(pending));
+            return true;
+        }
+        std::scoped_lock lock(c.log_mutex);
+        c.log_pending.insert(0, pending);
+    } catch (...) {}
+    return false;
 }
 
 void CABBIRD_CALL FlushLogTask(void* user, CabbirdGenerationHandleV1) noexcept {
     auto& c = *static_cast<Context*>(user);
-    c.log_flush_scheduled.store(false, std::memory_order_release);
-    WritePendingLog(c);
+    const bool flushed = WritePendingLog(c);
     bool more = false;
     {
         std::scoped_lock lock(c.log_mutex);
-        more = !c.log_pending.empty();
+        c.log_flush_scheduled.store(false, std::memory_order_release);
+        more = flushed && !c.log_pending.empty();
     }
     if (more) ScheduleLogFlush(c);
 }
@@ -985,19 +1021,20 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             c.previous_target = effective_target;
             c.refresh.store(true);
         }
-        if (c.refresh.exchange(false)) c.next_apply = {};
-
-        if (!c.reminder_shown && c.sync_settings.reminder_minutes > 0) {
-            const auto minutes = std::chrono::duration_cast<std::chrono::minutes>(now - c.session_start).count();
-            if (minutes >= c.sync_settings.reminder_minutes) {
-                c.reminder_shown = true;
-                LogStats(c, "reminder");
-            }
+        if (c.refresh.exchange(false)) {
+            c.next_apply = {};
+            c.next_sync = {};
         }
+        const int reminder = c.sync_settings.reminder_minutes;
+        const bool due = reminder > 0 && now - c.session_start >= std::chrono::minutes(reminder);
+        if (!c.reminder_shown.exchange(due) && due) LogStats(c, "reminder");
 
         // Opt-in groups are re-applied on the same cadence as FpsUnlock: the game rewrites
         // quality settings on its own quality change and on some scene loads.
-        if (now >= c.next_sync) {
+        const bool sync_needed = c.sync_settings.tune_shadows || c.shadows_applied ||
+            c.sync_settings.tune_logs || c.logs_applied ||
+            (c.sync_settings.clean_heap && now >= c.next_heap_clean) || c.force_heap_clean.load();
+        if (sync_needed && now >= c.next_sync) {
             c.next_sync = now + std::chrono::milliseconds(500);
             c.sync_now = now;
             const auto status = c.il2cpp->with_runtime(c.il2cpp->user, Sync, &c);
@@ -1009,17 +1046,17 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             if (!c.applied.load(std::memory_order_acquire)) return;
             const auto status = c.il2cpp->with_runtime(c.il2cpp->user, Restore, &c);
             if (!Succeeded(status))
-                LogOnce(c, c.restore_failure_logged, "log.restore_failed", "Catch-up limit could not restore the original frame clamp.");
+                LogOnce(c, c.restore_failure_logged, "log.restore_failed", "Performance tuning could not restore the original frame clamp.");
             return;
         }
         if (now < c.next_apply) return;
         c.next_apply = now + std::chrono::milliseconds(500);
         const auto status = c.il2cpp->with_runtime(c.il2cpp->user, Apply, &c);
         if (!Succeeded(status))
-            LogOnce(c, c.apply_failure_logged, "log.apply_failed", "Catch-up limit could not write Time.maximumDeltaTime.");
+            LogOnce(c, c.apply_failure_logged, "log.apply_failed", "Performance tuning could not apply the selected settings.");
     } catch (...) {
         auto& c = *static_cast<Context*>(raw);
-        LogOnce(c, c.apply_failure_logged, "log.apply_failed", "Catch-up limit could not write Time.maximumDeltaTime.");
+        LogOnce(c, c.apply_failure_logged, "log.apply_failed", "Performance tuning could not apply the selected settings.");
     }
 }
 
@@ -1059,9 +1096,7 @@ void DrawCatchup(Context& c) {
     ui->checkbox(ui->user, StringView(c.text.Text("settings.enabled", "Enable catch-up limit")), &s.enabled);
     ui->slider_float(ui->user, StringView(c.text.Text("settings.maximum_delta_time", "Maximum frame time (seconds)")),
         &s.maximum_delta_time, kMinimumDelta, kMaximumDelta);
-    ui->text_wrapped(ui->user, StringView(c.text.Text("note.maximum_delta_time",
-        "This limits catch-up steps after a hitch, not average frame rate. A lower limit shortens catch-up bursts, "
-        "but game time can fall behind wall time during a long hitch.")));
+    if (!c.originals_known.load()) return;
     ui->text(ui->user, StringView(Formatted(c, "text.current", "Currently applied: {0} s", {Seconds(c.current.load())})));
     ui->text(ui->user, StringView(Formatted(c, "text.original", "Original value: {0} s", {Seconds(c.original.load())})));
     ui->text(ui->user, StringView(Formatted(c, "text.steps", "Maximum catch-up steps: {0}",
@@ -1072,26 +1107,15 @@ void DrawShadows(Context& c) {
     const auto* ui = c.ui;
     auto& s = c.settings;
     ui->checkbox(ui->user, StringView(c.text.Text("settings.tune_shadows", "Enable shadow / LOD tuning")), &s.tune_shadows);
-    ui->text_wrapped(ui->user, StringView(c.text.Text("note.tune_shadows",
-        "Turning this off restores the engine values captured before tuning.")));
     ui->slider_float(ui->user, StringView(c.text.Text("settings.shadow_distance", "Shadow distance (m)")),
         &s.shadow_distance, kMinimumShadowDistance, kMaximumShadowDistance);
-    ui->text_wrapped(ui->user, StringView(c.text.Text("note.shadow_distance",
-        "Shorter distances remove far shadows and reduce shadow work; nearby shadows can pop out sooner.")));
     ui->slider_float(ui->user, StringView(c.text.Text("settings.shadow_cascades", "Shadow cascades (1/2/4)")),
         &s.shadow_cascades, 1.0f, 4.0f);
-    ui->text_wrapped(ui->user, StringView(c.text.Text("note.shadow_cascades",
-        "Fewer cascades reduce shadow detail near the player. A custom render pipeline may ignore this value.")));
     ui->slider_float(ui->user, StringView(c.text.Text("settings.shadow_resolution", "Shadow resolution (0-3)")),
         &s.shadow_resolution, 0.0f, 3.0f);
-    ui->text_wrapped(ui->user, StringView(c.text.Text("note.shadow_resolution",
-        "Lower settings soften shadow edges and reduce shadow texture cost.")));
     ui->slider_float(ui->user, StringView(c.text.Text("settings.lod_bias", "LOD bias")),
         &s.lod_bias, kMinimumLodBias, kMaximumLodBias);
-    ui->text_wrapped(ui->user, StringView(c.text.Text("note.lod_bias",
-        "Below 1 selects lower-detail meshes sooner; above 1 keeps detail longer and costs more.")));
     ui->checkbox(ui->user, StringView(c.text.Text("settings.disable_shadows", "Disable shadows entirely")), &s.disable_shadows);
-    ui->separator(ui->user);
     ui->text(ui->user, StringView(Formatted(c, "text.shadow_now", "Engine now: {0} m, LOD {1}",
         {c.shown_shadow_distance.load() < 0.0f ? std::string("--") : Milliseconds(c.shown_shadow_distance.load()),
          c.shown_lod_bias.load() < 0.0f ? std::string("--") : Seconds(c.shown_lod_bias.load())})));
@@ -1102,12 +1126,7 @@ void DrawLogs(Context& c) {
     auto& s = c.settings;
     ui->checkbox(ui->user, StringView(c.text.Text("settings.tune_logs", "Enable log tuning")), &s.tune_logs);
     ui->checkbox(ui->user, StringView(c.text.Text("settings.strip_stack", "Strip log stack traces")), &s.strip_stack);
-    ui->text_wrapped(ui->user, StringView(c.text.Text("note.strip_stack",
-        "Shorter game log lines contain less stack information for later crash diagnosis.")));
     ui->checkbox(ui->user, StringView(c.text.Text("settings.mute_logs", "Mute all logs")), &s.mute_logs);
-    ui->text_wrapped(ui->user, StringView(c.text.Text("note.mute_logs",
-        "This suppresses the game's own logger output. Turn it off before collecting game logs for a diagnosis.")));
-    ui->separator(ui->user);
     ui->text(ui->user, StringView(Formatted(c, "text.logs_now", "Engine logger: {0}",
         {c.shown_logs_muted.load() ? c.text.Text("text.muted", "muted") : c.text.Text("text.active", "active")})));
 }
@@ -1117,15 +1136,15 @@ void DrawMemory(Context& c) {
     auto& s = c.settings;
     ui->checkbox(ui->user, StringView(c.text.Text("settings.clean_heap", "Enable periodic cleanup")), &s.clean_heap);
     ui->checkbox(ui->user, StringView(c.text.Text("settings.periodic_gc", "Force GC during periodic cleanup")), &s.periodic_gc);
-    ui->text_wrapped(ui->user, StringView(c.text.Text("note.clean_heap",
-        "Periodic cleanup unloads unused assets. Manual cleanup always forces GC, which may cause a brief hitch.")));
     float interval = static_cast<float>(s.heap_interval_minutes);
     if (ui->slider_float(ui->user, StringView(c.text.Text("settings.heap_interval", "Cleanup interval (minutes)")),
             &interval, 1.0f, 120.0f)) {
         s.heap_interval_minutes = static_cast<int>(std::lround(interval));
     }
-    if (ui->button(ui->user, StringView(c.text.Text("settings.clean_now", "Clean up now")), 0.0f, 0.0f))
+    if (ui->button(ui->user, StringView(c.text.Text("settings.clean_now", "Clean up now (GC)")), 0.0f, 0.0f)) {
         c.force_heap_clean.store(true);
+        c.refresh.store(true);
+    }
     float reminder = static_cast<float>(s.reminder_minutes);
     if (ui->slider_float(ui->user, StringView(c.text.Text("settings.reminder", "Restart reminder (minutes)")),
             &reminder, 0.0f, 240.0f)) {
@@ -1148,7 +1167,6 @@ void DrawStats(Context& c) {
         std::scoped_lock lock(c.stats_mutex);
         stats = c.stats;
     }
-    ui->text(ui->user, StringView(c.text.Text("stats.title", "Stalls this session (wall clock)")));
     ui->text(ui->user, StringView(Formatted(c, "stats.frames", "Frames counted: {0}", {std::to_string(stats.frames)})));
     ui->text(ui->user, StringView(Formatted(c, "stats.stalls", "Stalls over 50 ms: {0}  (over 100 ms {1} / over 200 ms {2})",
         {std::to_string(stats.stalls), std::to_string(stats.stalls_100), std::to_string(stats.stalls_200)})));
@@ -1161,9 +1179,9 @@ void DrawStats(Context& c) {
     if (ui->button(ui->user, StringView(c.text.Text("stats.reset", "Reset stall counters")), 0.0f, 0.0f)) {
         c.reset_stats.store(true);
     }
-    ui->text_wrapped(ui->user, StringView(c.log_name.empty()
+    ui->text(ui->user, StringView(c.log_name.empty()
         ? c.text.Text("stats.logfile_missing", "Session log unavailable; lines go to the host log instead.")
-        : Formatted(c, "stats.logfile", "Log file: {0} (keeps the last 3 launches)", {c.log_name})));
+        : Formatted(c, "stats.logfile", "Log file: {0}", {c.log_name})));
 }
 
 void DrawContent(Context& c) {
@@ -1215,11 +1233,11 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         if (c.settings != before && Valid(c.settings)) {
             c.refresh.store(true);
             if (!c.queue.Queue(Serialize(c.settings)))
-                LogOnce(c, c.save_failure_logged, "log.save_failed", "Catch-up settings could not be queued for saving.");
+                LogOnce(c, c.save_failure_logged, "log.save_failed", "Performance tuning settings could not be queued for saving.");
         }
     } catch (...) {
         auto& c = *static_cast<Context*>(raw);
-        LogOnce(c, c.draw_failure_logged, "log.draw_failed", "Catch-up window update failed.");
+        LogOnce(c, c.draw_failure_logged, "log.draw_failed", "Performance tuning window update failed.");
     }
 }
 
@@ -1236,7 +1254,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         c->config = Query<CabbirdConfigServiceV1>(host, CABBIRD_CONFIG_SERVICE_V1_ID);
         c->plugin_state = Query<CabbirdPluginStateServiceV1>(host, CABBIRD_PLUGIN_STATE_SERVICE_V1_ID);
         c->scheduler = Query<CabbirdSchedulerServiceV1>(host, CABBIRD_SCHEDULER_SERVICE_V1_ID);
-        if (!c->ui || !c->ui->text || !c->ui->text_wrapped || !c->ui->checkbox || !c->ui->slider_float || !c->ui->button ||
+        if (!c->ui || !c->ui->text || !c->ui->checkbox || !c->ui->slider_float || !c->ui->button ||
             !c->ui->begin_tab_bar || !c->ui->begin_tab_item || !c->ui->end_tab_item || !c->ui->end_tab_bar ||
             !c->il2cpp || !c->il2cpp->with_runtime || !c->windows || !c->windows->register_window ||
             !c->windows->release_window || !c->windows->state || !c->windows->begin || !c->windows->end ||

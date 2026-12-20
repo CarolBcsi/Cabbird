@@ -760,6 +760,7 @@ inline std::vector<Product> Catalog(Runtime& r, const Layout& layout, const std:
     sites.clear();
     auto* module = Products(r, Store(r));
     std::map<int, int> counts;
+    std::map<int, std::string> optionNames;
     std::set<int> seen;
     for (const auto& building : Buildings(r, groups)) {
         const auto group = ProductionGroup(r, building.id);
@@ -792,11 +793,24 @@ inline std::vector<Product> Catalog(Runtime& r, const Layout& layout, const std:
             for (const auto& [item, count] : Entries(r, id, "get_material"))
                 product.materials.push_back({item, count, ItemName(r, item), Count(r, item, &counts)});
             auto optionGroup = optionGroups.find(product.item);
-            if (optionGroup == optionGroups.end() && product.item >= 160002 && product.item <= 160010)
-                optionGroup = optionGroups.find(product.item - 159302);
+            if (optionGroup == optionGroups.end() && ParticleItem(product.item))
+                optionGroup = optionGroups.find(ParticleCurrency(product.item));
             if (optionGroup != optionGroups.end()) {
                 product.options = optionGroup->second;
-                for (auto& option : product.options) option.have = Count(r, option.item, &counts);
+                for (auto& option : product.options) {
+                    option.have = Count(r, option.item, &counts);
+                    // JP group 18 uses common items, but particle groups use
+                    // TDCurrency rows. Resolve repeated choices once per catalog.
+                    auto [label, added] = optionNames.try_emplace(option.item);
+                    if (added) {
+                        if (ParticleItem(option.item)) {
+                            auto* row = Row(r, "TDCurrency", ParticleCurrency(option.item));
+                            auto* value = row ? Call(r, row, "get_name", "Lens.Gameplay.Modules.BigWorld.Config.LangString") : nullptr;
+                            if (value) label->second = Text(r, Call(r, value, "get_value", "System.String"));
+                        } else label->second = ItemName(r, option.item);
+                    }
+                    if (!label->second.empty()) option.name = label->second;
+                }
                 // These recipes read their input from a group; the first option is the default.
                 if (!product.options.empty()) product.materials = {product.options.front()};
             }

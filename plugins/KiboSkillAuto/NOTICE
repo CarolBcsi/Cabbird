@@ -1,6 +1,7 @@
 KiboSkillAuto native C++ port
 Original implementation: mayuzumi, Cabbird PR 281
+Native C++ port: CarolBicsi
 Source revision: 3df263495c57d79182069b8b289dc97f6b630df6
 License: AGPL-3.0-only, see repository LICENSE
 The native port retains the original task scheduling and dungeon workflows
-No upstream Lua code, interpreter or Lua bridge is loaded by this package
+Uses the existing game data services; no bundled Lua or source evaluation

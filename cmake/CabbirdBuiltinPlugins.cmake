@@ -105,20 +105,7 @@ cabbird_add_plugin(HomeAutomation
     SHARED_ASSET plugins/shared/assets/names.json)
 target_link_libraries(HomeAutomation PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(HomeAutomation PRIVATE /utf-8)
-cabbird_add_plugin(ModelSwap
-    SOURCES plugins/ModelSwap/plugin.cpp
-    MANIFEST plugins/ModelSwap/manifest.json
-    PACKAGE_NAME ModelSwap)
-target_link_libraries(ModelSwap PRIVATE nlohmann_json::nlohmann_json)
-target_compile_options(ModelSwap PRIVATE /utf-8)
 
-cabbird_add_plugin(SpecialDormOutfit
-    SOURCES plugins/SpecialDormOutfit/plugin.cpp
-    MANIFEST plugins/SpecialDormOutfit/manifest.json
-    PACKAGE_NAME SpecialAppearanceandOpacity
-    SHARED_ASSET plugins/SpecialDormOutfit/NOTICE)
-target_link_libraries(SpecialDormOutfit PRIVATE nlohmann_json::nlohmann_json)
-target_compile_options(SpecialDormOutfit PRIVATE /utf-8)
 # This source project contains only the ownership-restricted implementation.
 cabbird_add_plugin(WorldTools
     SOURCES plugins/WorldTools/plugin.cpp
@@ -138,15 +125,13 @@ cabbird_add_plugin(EasyRotation
     PACKAGE_NAME EasyRotation)
 target_link_libraries(EasyRotation PRIVATE nlohmann_json::nlohmann_json)
 
-option(CABBIRD_EXPERIMENTAL_KIBO_SKILL "Build incomplete native Kibo catalog tools" OFF)
-if(CABBIRD_EXPERIMENTAL_KIBO_SKILL)
 cabbird_add_plugin(KiboSkillAuto
     SOURCES plugins/KiboSkillAuto/plugin.cpp
     MANIFEST plugins/KiboSkillAuto/manifest.json
-    PACKAGE_NAME KiboSkillAuto)
+    PACKAGE_NAME KiboSkillAuto
+    SHARED_ASSET plugins/KiboSkillAuto/NOTICE)
 target_link_libraries(KiboSkillAuto PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(KiboSkillAuto PRIVATE /utf-8)
-endif()
 
 cabbird_add_plugin(CombatTools
     SOURCES plugins/CombatTools/plugin.cpp
@@ -424,28 +409,52 @@ cabbird_add_plugin(EquipHelper
     PACKAGE_NAME EquipHelper)
 target_link_libraries(EquipHelper PRIVATE nlohmann_json::nlohmann_json)
 
+# Ship the five standalone comparison plugins and a sixth, independent suite.
+set(appearance_sources plugins/AppearanceTools/plugin.cpp plugins/AppearanceTools/runtime.cpp
+    plugins/AppearanceTools/world.cpp plugins/AppearanceTools/world_dorm.cpp
+    plugins/AppearanceTools/world_wardrobe.cpp)
+cabbird_add_plugin(AppearanceTools
+    SOURCES ${appearance_sources}
+    MANIFEST plugins/AppearanceTools/manifest.json
+    PACKAGE_NAME AppearanceTools)
 cabbird_add_plugin(DormOutfit
     SOURCES plugins/DormOutfit/plugin.cpp
     MANIFEST plugins/DormOutfit/manifest.json
     PACKAGE_NAME DormOutfit)
-target_link_libraries(DormOutfit PRIVATE nlohmann_json::nlohmann_json)
-target_compile_options(DormOutfit PRIVATE /utf-8)
-
-cabbird_add_plugin(AppearanceTools
-    SOURCES plugins/AppearanceTools/plugin.cpp plugins/AppearanceTools/runtime.cpp
-        plugins/AppearanceTools/world.cpp plugins/AppearanceTools/world_dorm.cpp
-        plugins/AppearanceTools/world_wardrobe.cpp
-    MANIFEST plugins/AppearanceTools/manifest.json
-    PACKAGE_NAME AppearanceTools)
-target_link_libraries(AppearanceTools PRIVATE nlohmann_json::nlohmann_json)
-target_compile_options(AppearanceTools PRIVATE /utf-8)
-
+cabbird_add_plugin(ModelSwap
+    SOURCES plugins/ModelSwap/plugin.cpp
+    MANIFEST plugins/ModelSwap/manifest.json
+    PACKAGE_NAME ModelSwap)
+cabbird_add_plugin(SpecialDormOutfit
+    SOURCES plugins/SpecialDormOutfit/plugin.cpp
+    MANIFEST plugins/SpecialDormOutfit/manifest.json
+    PACKAGE_NAME SpecialAppearanceandOpacity
+    SHARED_ASSET plugins/SpecialDormOutfit/NOTICE)
 cabbird_add_plugin(PartsHide
     SOURCES plugins/PartsHide/plugin.cpp
     MANIFEST plugins/PartsHide/manifest.json
-    PACKAGE_NAME PartsHide)
-target_link_libraries(PartsHide PRIVATE nlohmann_json::nlohmann_json)
-target_compile_options(PartsHide PRIVATE /utf-8)
+    PACKAGE_NAME PartsHide
+    SHARED_ASSET plugins/PartsHide/NOTICE)
+
+# Link the shared baseline as source, never by loading the five original DLLs.
+# Future feature changes belong to AppearanceSuite, not the comparison packages.
+file(GLOB appearance_assets CONFIGURE_DEPENDS LIST_DIRECTORIES false
+    "${CMAKE_CURRENT_SOURCE_DIR}/plugins/SpecialDormOutfit/assets/*"
+    "${CMAKE_CURRENT_SOURCE_DIR}/plugins/DormOutfit/assets/*")
+configure_file(plugins/PartsHide/NOTICE "${CABBIRD_GENERATED_DIR}/PartsHide-NOTICE" COPYONLY)
+cabbird_add_plugin(AppearanceSuite
+    SOURCES plugins/AppearanceSuite/plugin.cpp ${appearance_sources}
+        plugins/SpecialDormOutfit/plugin.cpp plugins/DormOutfit/plugin.cpp
+        plugins/ModelSwap/plugin.cpp plugins/PartsHide/plugin.cpp
+    MANIFEST plugins/AppearanceSuite/manifest.json
+    PACKAGE_NAME AppearanceSuite
+    SHARED_ASSET ${appearance_assets} plugins/SpecialDormOutfit/NOTICE
+        "${CABBIRD_GENERATED_DIR}/PartsHide-NOTICE")
+target_compile_definitions(AppearanceSuite PRIVATE CABBIRD_COMBINED_APPEARANCE)
+foreach(component IN ITEMS AppearanceTools DormOutfit ModelSwap SpecialDormOutfit PartsHide AppearanceSuite)
+    target_link_libraries(${component} PRIVATE nlohmann_json::nlohmann_json)
+    target_compile_options(${component} PRIVATE /utf-8)
+endforeach()
 
 cabbird_add_plugin(Radar
     SOURCES plugins/Radar/plugin.cpp
@@ -478,6 +487,17 @@ cabbird_add_plugin(GachaTracker
     PACKAGE_NAME GachaTracker)
 target_link_libraries(GachaTracker PRIVATE nlohmann_json::nlohmann_json bcrypt)
 
+cabbird_add_plugin(ObjectInspector
+    SOURCES plugins/ObjectInspector/plugin.cpp
+    MANIFEST plugins/ObjectInspector/manifest.json
+    PACKAGE_NAME ObjectInspector)
+target_link_libraries(ObjectInspector PRIVATE nlohmann_json::nlohmann_json)
+get_target_property(object_inspector_compile_options ObjectInspector COMPILE_OPTIONS)
+list(REMOVE_ITEM object_inspector_compile_options /EHsc)
+set_property(TARGET ObjectInspector PROPERTY COMPILE_OPTIONS "${object_inspector_compile_options}")
+target_compile_options(ObjectInspector PRIVATE /utf-8 /EHa)
+set_property(TARGET ObjectInspector PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
+
 if(MSVC AND CABBIRD_ENABLE_PLUGIN_PCH)
     # Shared precompiled header for in-tree builtin plugins (omitting <windows.h>
     # so plugins keep full control over Win32 header inclusion order).
@@ -485,6 +505,10 @@ if(MSVC AND CABBIRD_ENABLE_PLUGIN_PCH)
     set(_cabbird_pch_json_targets)
     set(_cabbird_pch_std_targets)
     foreach(_cabbird_pch_target IN LISTS _cabbird_pch_targets)
+        get_target_property(_cabbird_pch_disabled ${_cabbird_pch_target} DISABLE_PRECOMPILE_HEADERS)
+        if(_cabbird_pch_disabled)
+            continue()
+        endif()
         get_target_property(_cabbird_pch_links ${_cabbird_pch_target} LINK_LIBRARIES)
         if(_cabbird_pch_links MATCHES "nlohmann_json")
             list(APPEND _cabbird_pch_json_targets ${_cabbird_pch_target})
@@ -562,12 +586,14 @@ if(TARGET cabbird_platform_preview)
     foreach(cabbird_plugin_target IN LISTS CABBIRD_BUILTIN_PLUGIN_TARGETS)
         get_target_property(cabbird_package_name ${cabbird_plugin_target} CABBIRD_PACKAGE_NAME)
         get_target_property(cabbird_manifest ${cabbird_plugin_target} CABBIRD_PACKAGE_MANIFEST)
+        get_target_property(cabbird_shared_assets ${cabbird_plugin_target} CABBIRD_PACKAGE_SHARED_ASSET)
         get_filename_component(cabbird_package_source "${cabbird_manifest}" DIRECTORY)
         set(cabbird_preview_package "$<TARGET_FILE_DIR:cabbird_platform_preview>/Cabbird/plugins/${cabbird_package_name}")
         add_custom_target(${cabbird_plugin_target}_preview_package
             COMMAND "${CMAKE_COMMAND}"
                 "-DCABBIRD_PACKAGE_SOURCE=${cabbird_package_source}"
                 "-DCABBIRD_PACKAGE_MANIFEST=${cabbird_manifest}"
+                "-DCABBIRD_PACKAGE_SHARED_ASSET=${cabbird_shared_assets}"
                 "-DCABBIRD_PACKAGE_DIRECTORY=${cabbird_preview_package}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/sdk/SyncPluginPackage.cmake"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different

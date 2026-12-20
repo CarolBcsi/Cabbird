@@ -745,7 +745,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* d) {
     if (!d || d->struct_size < sizeof(*d)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        cabbird::sdk::StringView(kId), cabbird::sdk::StringView("Auto Puzzle"), cabbird::sdk::StringView("Cabbird"),
+        cabbird::sdk::StringView(kId), cabbird::sdk::StringView("Auto Puzzle"), cabbird::sdk::StringView("Cabbird / CarolBicsi"),
         cabbird::sdk::StringView("1.1.0"), Load, Start, Stop, Unload, Update, Draw};
     return cabbird::sdk::Ok();
 }

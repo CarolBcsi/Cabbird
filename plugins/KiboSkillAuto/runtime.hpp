@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Original: mayuzumi (#281, 3df2634) | Native C++ port: CarolBicsi
 #pragma once
 #include "engine.hpp"
 #include "catalog_sync.hpp"
@@ -21,7 +22,17 @@ public:
     n::Object* DungeonMgr() {return Manager("get_DungeonMgr","Azur.Gameplay.Dungeon.DungeonManager");}
     n::Object* AbyssMgr() {return Manager("get_abyssMgr","Azur.Gameplay.Abyss.AbyssManager");}
     n::Object* AbyssStore() {return r.Ref(AbyssMgr(),"m_abyssStore","Azur.Gameplay.UI.AbbysStore");}
-    std::uint32_t Owner() {return Number<std::uint32_t>(r,Player(),"get_myPlayerId");}
+    Account Owner() {
+        auto* manager = Player();
+        if (!manager) return {};
+        auto* mine = Call(r,manager,"get_myPlayerData","Azur.Gameplay.PlayerModule.MyPlayerData");
+        if (!mine) return {};
+        Account account{Number<std::uint32_t>(r,manager,"get_myPlayerId"),
+                        Number<Guid>(r,manager,"get_myDisplayPlayerId")};
+        if (!account || account.player != Number<std::uint32_t>(r,mine,"get_playerId") ||
+            account.display != Number<Guid>(r,mine,"get_displayPlayerId")) return {};
+        return account;
+    }
     n::Object* Table(std::string_view data) {
         bool force{}; const auto type=std::string("Azur.Gameplay.Table.")+std::string(data)+"Table";
         auto* table=r.Invoke(r.Method(type,"GetInstance",type,{Bool},true),nullptr,{&force});
@@ -34,9 +45,20 @@ public:
     }
     template<class F> void EachRow(std::string_view data,F fn) {
         auto* table=Table(data); auto* iterator=Call(r,table,"GetKeysEnumerator","@value");
-        try {while(Number<bool>(r,iterator,"MoveNext")) fn(Row(data,Number<int>(r,iterator,"get_Current")));}
+        const int expected = Number<int>(r,table,"get_count");
+        int count{};
+        try {
+            while (Number<bool>(r,iterator,"MoveNext")) {
+                const int key = Number<int>(r,iterator,"get_Current");
+                auto* row = Row(data,key);
+                n::Require(Number<int>(r,row,"get_id") == key, "Game table key mismatch");
+                fn(row);
+                ++count;
+            }
+        }
         catch (...) {try{Call(r,iterator,"Dispose",Void);}catch(...){} throw;}
         Call(r,iterator,"Dispose",Void);
+        n::Require(count == expected, "Incomplete game table: "+std::string(data));
     }
     std::string Name(n::Object* row) {
         auto* cls=r.Api().v1.il2cpp_object_get_class(row);
@@ -44,36 +66,135 @@ public:
         return Text(r,Call(r,row,"get_name","Lens.Gameplay.Modules.BigWorld.Config.LangString"));
     }
     void TaskRows() {
-        if(!rows.empty()) return; std::map<int,TaskRow> next;
+        if (!rows.empty()) return;
+        std::map<int,TaskRow> next;
         EachRow("TDIconographyTask",[&](n::Object* row) {
-            const auto text=Text(r,Call(r,row,"get_taskcondition",String));
-            if (!text.starts_with("13081|")) return;
-            const auto task=SkillDefinition(Number<int>(r,row,"get_id"), Number<int>(r,row,"get_nextTaskId"), text);
-            n::Require(task.has_value(),"Invalid skill catalog task definition");
-            n::Require(next.emplace(task->id,*task).second,"Duplicate skill catalog task ID");
-        }); rows=std::move(next);
+            const int id = Number<int>(r,row,"get_id");
+            const auto text = Text(r,Call(r,row,"get_taskcondition",String));
+            n::Require(id > 0 && !text.empty(),"Invalid catalog task row");
+            TaskRow definition{id};
+            if (text.starts_with("13081|")) {
+                auto task = SkillDefinition(id,Number<int>(r,row,"get_nextTaskId"),text);
+                n::Require(task.has_value(),"Invalid skill catalog task definition");
+                definition = *task;
+            }
+            n::Require(next.emplace(id,definition).second,"Duplicate catalog task ID");
+        });
+        std::map<int,std::vector<int>> roots;
+        EachRow("TDPet",[&](n::Object* pet) {
+            auto* ids = Call(r,pet,"get_iconographyTaskId","System.Collections.Generic.List<System.Int32>");
+            if (!ids) return;
+            auto tasks = r.Ints(ids);
+            if (!tasks.empty())
+                n::Require(roots.emplace(Number<int>(r,pet,"get_id"),std::move(tasks)).second,
+                           "Duplicate Kibo catalog identity");
+        });
+        n::Require(BindSkillChains(next,roots),"Invalid Kibo catalog task links");
+        rows = std::move(next);
     }
-    void RequireCatalogSnapshot() { static_cast<void>(sync.Snapshot()); }
-    std::pair<std::vector<Entry>,std::vector<Pet>> Scan(bool exclude) {
-        TaskRows(); auto* manager=Manager("get_petMgr","Azur.Gameplay.PlayerModule.PetManager");
-        auto* store=Call(r,manager,"get_m_PetStore","Lens.Gameplay.UI.PetStore");
-        auto* all=Call(r,store,"GetOwnPetDic","System.Collections.Generic.Dictionary<System.UInt64,Lens.Gameplay.UI.PetData>");
-        std::vector<Pet> pets;
-        for(auto* p:r.Items(all,50000)) {
-            Pet pet; pet.species=r.Read<int>(p,"configId",Int); pet.guid=r.Read<Guid>(p,"guid",ULong);
-            pet.name=Name(Row("TDPet",pet.species));
-            pet.working=r.Read<int>(p,"workStatus","Protocal.Cs.PetStationedWorkStatusType")!=0 ||
-                r.Read<std::uint32_t>(p,"workBuild",UInt)!=0 || Number<bool>(r,p,"IsWorking");
-            pets.push_back(std::move(pet));
+    n::Object* OwnPets() {
+        auto* manager = Manager("get_petMgr","Azur.Gameplay.PlayerModule.PetManager");
+        auto* store = Call(r,manager,"get_m_PetStore","Lens.Gameplay.UI.PetStore");
+        auto* all = Call(r,store,"GetOwnPetDic","System.Collections.Generic.Dictionary<System.UInt64,Lens.Gameplay.UI.PetData>");
+        n::Require(all,"Owned Kibo catalog unavailable");
+        return all;
+    }
+    Pet ReadPet(n::Object* p) {
+        n::Require(p,"Missing owned Kibo catalog row");
+        Pet pet;
+        pet.species = r.Read<int>(p,"configId",Int);
+        pet.guid = r.Read<Guid>(p,"guid",ULong);
+        n::Require(pet.species > 0 && pet.guid,"Invalid owned Kibo catalog identity");
+        pet.working = r.Read<int>(p,"workStatus","Protocal.Cs.PetStationedWorkStatusType") != 0 ||
+                      r.Read<std::uint32_t>(p,"workBuild",UInt) != 0 || Number<bool>(r,p,"IsWorking");
+        return pet;
+    }
+    CatalogRead Live(Account account,const std::set<int>& candidates,bool focused) {
+        cabbird::plugins::xlua::Values values(r);
+        auto* current = r.Invoke(r.Method("Lens.Gameplay.Managers.LuaShitManager",
+                                         "get_L_CatalogStore","XLua.LuaTable",{},true));
+        n::Require(current && values.Same(current,values.GetGlobal("L_CatalogStore")),
+                   "Live catalog store identity mismatch");
+        auto read = sync.Snapshot(values,account,rows,candidates,focused);
+        n::Require(account == Owner(),"Live catalog session changed");
+        return read;
+    }
+    ScanResult Scan(bool exclude,bool preview) {
+        const auto account = Owner();
+        n::Require(bool(account),"No active catalog account");
+        TaskRows();
+        auto* all = OwnPets();
+        std::set<int> definitions, candidates;
+        for (const auto& [id,row] : rows) if (row.condition == 13081) definitions.insert(row.species);
+        ScanResult result;
+        const int count = Number<int>(r,all,"get_Count");
+        std::set<Guid> seen;
+        for (auto* p : r.Items(all,50000)) {
+            auto pet = ReadPet(p);
+            n::Require(seen.insert(pet.guid).second,"Duplicate owned Kibo catalog identity");
+            if ((!exclude || !pet.working) && definitions.contains(pet.species)) candidates.insert(pet.species);
+            result.pets.push_back(std::move(pet));
         }
-        auto tasks=sync.Observed(rows);
-        n::Require(!tasks.empty(),"No observed skill catalog entries for this login");
-        auto entries=Catalog(tasks,rows,pets,exclude);
-        for(auto& e:entries) if(e.available.empty()) e.name=Name(Row("TDPet",e.species));
-        return {std::move(entries),std::move(pets)};
+        n::Require(count == static_cast<int>(seen.size()),"Incomplete owned Kibo catalog");
+        CatalogRead read;
+        try {
+            read = Live(account,candidates,false);
+        } catch (const std::runtime_error&) {
+            if (!preview || Owner() != account) throw;
+            read.tasks = sync.Observed(rows);
+            if (read.tasks.empty()) throw;
+            result.observedOnly = true;
+        }
+        result.incomplete = static_cast<int>(read.incomplete.size());
+        result.entries = Catalog(read.tasks,rows,result.pets,exclude);
+        for (auto& e : result.entries) e.name = Name(Row("TDPet",e.species));
+        return result;
+    }
+    // Refresh only the actual batch before dispatch and while polling progress.
+    std::vector<Entry> Refresh(const Batch& batch,bool exclude) {
+        const auto account = Owner();
+        auto* all = OwnPets();
+        std::vector<Pet> pets;
+        std::set<int> candidates;
+        for (const auto& slot : batch.slots) {
+            auto guid = slot.guid;
+            auto pet = ReadPet(Call(r,all,"get_Item","Lens.Gameplay.UI.PetData",{ULong},{&guid}));
+            n::Require(pet.guid == guid && pet.species == slot.species && (!exclude || !pet.working),
+                       "Kibo catalog candidate changed");
+            pets.push_back(std::move(pet));
+            candidates.insert(slot.species);
+        }
+        const auto read = Live(account,candidates,true);
+        n::Require(read.incomplete.empty(),"Incomplete batch catalog");
+        return Catalog(read.tasks,rows,pets,exclude);
+    }
+    FormationSlot ActiveSlot(n::Object* player,int index,int entity = 0) {
+        auto* hero = Call(r,player,"GetFormationHero","Azur.Gameplay.PlayerModule.FormationHero",{Int},{&index});
+        if (!hero || (entity && r.Read<int>(hero,"heroEntityId",Int) != entity)) return {};
+        auto* data = r.Ref(hero,"createData","Azur.Gameplay.PlayerModule.HeroCreateData");
+        if (!data) return {};
+        return {r.Read<Guid>(data,"heroGuid",ULong),r.Read<Guid>(data,"petGuid",ULong)};
+    }
+    Batch ActiveBatch(const std::vector<Entry>& catalog) {
+        auto* player = Call(r,Player(),"get_myPlayerData","Azur.Gameplay.PlayerModule.MyPlayerData");
+        Batch batch;
+        for (int i{}; i<3; ++i) {
+            const auto slot = ActiveSlot(player,i);
+            if (!slot.hero || !slot.pet) break;
+            auto it = std::find_if(catalog.begin(),catalog.end(),[&](const Entry& e) {
+                return !e.done && std::find(e.available.begin(),e.available.end(),slot.pet) != e.available.end();
+            });
+            n::Require(it != catalog.end(),"Active Kibo not in pending catalog");
+            batch.slots.push_back({it->species,it->count,it->target,it->remaining,slot.pet,it->name});
+        }
+        return batch;
     }
     bool Unlocked() {
-        int mode=r.Enum(AbyssMode,"Newer"),level=10001; auto* store=AbyssStore();
+        int mode=r.Enum(AbyssMode,"AbyssModeNewer"),level=10001; auto* store=AbyssStore();
+        auto* row = Row("TDAbbysLevel",level);
+        if (Number<int>(r,row,"get_mode") != mode ||
+            r.Ints(Call(r,row,"get_dungeonId","System.Collections.Generic.List<System.Int32>")) != std::vector<int>{34760})
+            return false;
         return r.Value<bool>(Call(r,store,"CheckModeIsUnlock",Bool,{AbyssMode},{&mode})) &&
             r.Value<bool>(Call(r,store,"HasLevelUnlocked",Bool,{Int},{&level}));
     }
@@ -90,18 +211,33 @@ public:
     }
     std::vector<Guid> AbyssHeroes() {
         std::vector<Guid> heroes; for(const auto& p:Formation(true)) if(p.hero) heroes.push_back(p.hero);
-        if(heroes.size()>=3) {heroes.resize(3);return heroes;}
-        int mode=r.Enum(AbyssMode,"Newer"); std::uint32_t level=10001;
-        auto* saved=Call(r,AbyssStore(),"GetDungeonFormationSnapshot","System.Collections.Generic.IReadOnlyList<Azur.Gameplay.UI.AbbysChallengeData>",{AbyssMode,UInt},{&mode,&level});
-        for(auto* node:r.Items(saved,32)) {
-            std::vector<Guid> found;
-            for(int i{};i<3;++i) {
-                auto* slot=Call(r,node,"GetTeamSlotData","Azur.Gameplay.UI.TeamSlotData",{Int},{&i});
-                if(slot) found.push_back(r.Read<Guid>(slot,"heroGuid",ULong));
-            }
-            if(found.size()==3 && std::all_of(found.begin(),found.end(),[](Guid g){return g!=0;})) return found;
+        if (!heroes.empty()) {
+            if (heroes.size() > 3) heroes.resize(3);
+            return heroes;
         }
-        n::Require(!heroes.empty(),"No normal or saved Abyss hero formation"); return heroes;
+        int mode = r.Enum(AbyssMode,"AbyssModeNewer");
+        std::uint32_t level = 10001;
+        auto* store = AbyssStore();
+        auto* saved = Call(r,store,"GetDungeonFormationSnapshot",
+            "System.Collections.Generic.IReadOnlyList<Azur.Gameplay.UI.AbbysChallengeData>",{AbyssMode,UInt},{&mode,&level});
+        auto nodes = r.Items(saved,32);
+        auto* node = nodes.empty() ? nullptr : nodes.front();
+        if (!node) {
+            auto* levels = Call(r,store,"get_AbbysLevelData","Azur.Gameplay.UI.AbbysLevelData");
+            auto* info = Call(r,levels,"GetSingleLevelInfo","Azur.Gameplay.UI.AbbysLevelItemData",
+                              {AbyssMode,UInt},{&mode,&level});
+            int first{};
+            if (info) node = Call(r,info,"GetChallengeDataByIndex","Azur.Gameplay.UI.AbbysChallengeData",{Int},{&first});
+        }
+        for (int i{}; node && i<3; ++i) {
+            auto* slot = Call(r,node,"GetTeamSlotData","Azur.Gameplay.UI.TeamSlotData",{Int},{&i});
+            if (slot) {
+                auto hero = r.Read<Guid>(slot,"heroGuid",ULong);
+                if (hero) heroes.push_back(hero);
+            }
+        }
+        n::Require(!heroes.empty(),"No normal or saved Abyss hero formation");
+        return heroes;
     }
     n::Object* List(std::string_view type) {return r.NewGeneric(std::string("System.Collections.Generic.List")+char(96)+"1, mscorlib",{type});}
     void Add(n::Object* list,n::Object* item,std::string_view type,bool value=false) {Call(r,list,"Add",Void,{type},{value?r.Payload(item):item});}
@@ -112,15 +248,31 @@ public:
         }
         Call(r,Form(),"ReqQuickFormation",Void,{UInt,UInt,"System.Collections.Generic.List<Azur.Gameplay.PlayerModule.FormationPosData>",Callback},{&type,&index,list,nullptr});
     }
-    void Enter(int mode,int dungeon,int entrust) {
+    // Use only the game's own store action. KiboArenaStore has a similarly
+    // named method, but is not the daily dungeon receiver.
+    bool MultiCampaign(bool quit,int dungeon = 0) {
+        cabbird::plugins::xlua::Values values(r);
+        auto* store = r.Invoke(r.Method("Lens.Gameplay.Managers.LuaShitManager",
+                                      "get_L_MultiDungeonStore","XLua.LuaTable",{},true));
+        if (!values.IsTable(store)) return false;
+        auto* action = values.Get(store,quit ? "req_CSProtoMultiCampaignQuit" : "req_CSProtoMultiCampaignCreate");
+        if (!values.IsFunction(action)) return false;
+        if (quit) values.Call(action,{store,nullptr});
+        else values.Call(action,{store,values.Box(dungeon),nullptr});
+        return true;
+    }
+    bool Enter(int mode,int dungeon,int entrust) {
+        if (mode == 1) return MultiCampaign(false,dungeon);
         if(mode==2) {
             auto* mgr=Manager("get_DungeonEntrustManager","Lens.Gameplay.Managers.DungeonEntrust.DungeonEntrustManager");
             auto* store=Call(r,mgr,"get_store","Lens.Gameplay.UI.DungeonEntrustStore");
             Call(r,store,"req_CSProtoEnterEntrust",Void,{Int,"System.Action"},{&entrust,nullptr});
         } else if(mode==3) {int difficulty=1; Call(r,DungeonMgr(),"CreateDungeon",Void,{Int,Int,"System.Action"},{&dungeon,&difficulty,nullptr});}
-        else throw std::runtime_error("MultiCampaign entry has no verified native daily-dungeon wrapper in the current JP dump");
+        else return false;
+        return true;
     }
-    void Exit(bool abyss,bool fallback) {
+    void Exit(bool abyss,bool fallback,bool multi) {
+        if (!abyss && !fallback && multi && MultiCampaign(true)) return;
         if(abyss) {
             bool no=false; auto* store=AbyssStore();
             Call(r,store,"PrepareAbyssQuitUIRestoreData",Void,{Bool,Bool},{&no,&no});
@@ -129,19 +281,21 @@ public:
         else Call(r,DungeonMgr(),"ReqExitDungeon",Void,{"System.Action"},{nullptr});
     }
     void EnterAbyss(const Batch& batch,const std::vector<Guid>& heroes) {
+        n::Require(Unlocked(),"Abyss level unavailable");
         n::Require(heroes.size()>=batch.slots.size(),"Abyss has fewer heroes than planned pets");
         auto* node=r.New("Protocal.Cs.AbyssChallengeNode"); std::uint32_t dungeon=34760;
         Call(r,node,"set_dungeonId",Void,{UInt},{&dungeon}); Guid control=heroes.front();
         Call(r,node,"set_control",Void,{ULong},{&control});
+        std::uint32_t buff{}; Call(r,node,"set_buffId",Void,{UInt},{&buff});
         auto* units=Call(r,node,"get_heros","System.Collections.Generic.List<Protocal.Cs.AbyssHeroUnit>");
         for(std::uint32_t i{};i<batch.slots.size();++i) {
             auto* wear=r.New("Protocal.Cs.CSWearPet"); auto hero=heroes[i],pet=batch.slots[i].guid;
             Call(r,wear,"set_heroGuid",Void,{ULong},{&hero}); Call(r,wear,"set_petGuid",Void,{ULong},{&pet});
-            auto* unit=r.New("Protocal.Cs.AbyssHeroUnit"); auto index=i+1;
+            auto* unit=r.New("Protocal.Cs.AbyssHeroUnit"); auto index=i;
             Call(r,unit,"set_index",Void,{UInt},{&index}); Call(r,unit,"set_hero",Void,{"Protocal.Cs.CSWearPet"},{wear}); Add(units,unit,"Protocal.Cs.AbyssHeroUnit");
         }
         auto* nodes=List("Protocal.Cs.AbyssChallengeNode"); Add(nodes,node,"Protocal.Cs.AbyssChallengeNode");
-        auto* store=AbyssStore(); int mode=r.Enum(AbyssMode,"Newer"),level=10001;
+        auto* store=AbyssStore(); int mode=r.Enum(AbyssMode,"AbyssModeNewer"),level=10001;
         Call(r,store,"SetCurrentLevelInfo",Void,{AbyssMode,Int},{&mode,&level});
         std::uint32_t id=10001; std::int64_t request{};
         Call(r,store,"ReqBattleStart",Void,{AbyssMode,UInt,"System.Collections.Generic.List<Protocal.Cs.AbyssChallengeNode>","System.Action","System.Int64"},{&mode,&id,nodes,nullptr,&request});
@@ -195,35 +349,75 @@ public:
         auto* proxyMgr=Manager("get_proxyCenter","Azur.Gameplay.World.Proxy.ProxyManager");
         auto* proxy=r.Ref(proxyMgr,"curProxy","Azur.Gameplay.World.Proxy.SceneProxy");
         s.proxyReady=proxy && Number<bool>(r,proxy,"get_started");
+        if (s.abyss) s.dungeonId = Number<int>(r,AbyssMgr(),"get_dungeonId");
+        else if (s.dungeon && s.proxyReady) {
+            int id{};
+            if (r.Value<bool>(Call(r,proxyMgr,"TryGetDungeonId",Bool,{"System.Int32&"},{&id}))) s.dungeonId = id;
+        }
         auto* data=Controlled(); s.controlled=data!=nullptr;
         auto* player=Call(r,Player(),"get_myPlayerData","Azur.Gameplay.PlayerModule.MyPlayerData");
+        if (!player) return s;
         s.controlIndex=Number<int>(r,player,"get_formationMainControlIndex");
         auto* position=Call(r,player,"get_mainControlPosition","UnityEngine.Vector3");
         s.position={r.Read<float>(position,"x","System.Single"),r.Read<float>(position,"y","System.Single"),r.Read<float>(position,"z","System.Single")};
-        auto* adapter=Call(r,Player(),"get_myPlayerUnitAdapter","Azur.Gameplay.PlayerModule.PlayerUnitAdapter");
-        auto* transform=Call(r,adapter,"get_transform","UnityEngine.Transform");
-        s.loaded=transform && r.Value<bool>(r.Invoke(r.Method("Lens.Gameplay.Managers.WorldScene.WorldSceneManager","IsLoadingComplete",Bool,{"UnityEngine.Transform"},true),nullptr,{transform}));
-        if(data)s.entity=Number<int>(r,data,"get_entityId");
+        if (data) {
+            s.entity = Number<int>(r,data,"get_entityId");
+            if (s.entity && s.controlIndex >= 0 && s.controlIndex < 3) {
+                const auto slot = ActiveSlot(player,s.controlIndex,s.entity);
+                s.hero = slot.hero;
+                s.pet = slot.pet;
+            }
+            auto* relative = Call(r,data,"get_transform",std::string(Big)+"RelativeTransform");
+            if (relative && Number<bool>(r,relative,"IsTransformValid")) {
+                auto* transform = Call(r,relative,"GetRawTransform","UnityEngine.Transform");
+                s.loaded = transform && r.Value<bool>(r.Invoke(r.Method("Lens.Gameplay.Managers.WorldScene.WorldSceneManager",
+                    "IsLoadingComplete",Bool,{"UnityEngine.Transform"},true),nullptr,{transform}));
+            }
+        }
         if(s.abyss) {
-            s.popup=Popup("pageAbbysBuffInfo")||Popup("pageAbbysTips"); int seen{};
+            s.popup=Popup("pageAbbysBuffInfo")||Popup("pageAbbysTips");
             for(auto* item:r.Items(Interacts(),4096)) {
-                if(seen++>=20)break; const int config=Number<int>(r,item,"GetConfigId");
-                auto* action=Call(r,item,"GetAction","Azur.Gameplay.World.WorldInteract.WorldInteractActionBase"); const auto type=r.TypeName(action);
+                const int config=Number<int>(r,item,"GetConfigId");
+                auto* action=Call(r,item,"GetAction","Azur.Gameplay.World.WorldInteract.WorldInteractActionBase"); const auto type=action?r.TypeName(action):std::string{};
                 if((config==4012||type.find("SetWorldObjComplete")!=std::string::npos||type.find("AbbysAction")!=std::string::npos) && Number<bool>(r,item,"get_CanTrigger")) {s.trigger=Number<int>(r,item,"GetSID");break;}
             }
         } return s;
     }
     std::vector<Dungeon> Search(const std::string& keyword,std::string& report) {
         std::vector<Dungeon> result; std::ostringstream out;
-        for(const auto* table:{"TDDungeonMaterial","TDDungeonExp","TDDungeonEntrust","TDDungeon"}) {
+        std::map<int,std::string> groups;
+        EachRow("TDDungeonEntrustGroup",[&](n::Object* row) {
+            groups.emplace(Number<int>(r,row,"get_id"),Name(row));
+        });
+        std::map<int,std::string> materialTypes;
+        EachRow("TDDungeonMaterialType",[&](n::Object* row) {
+            const int tag = Number<int>(r,row,"get_tagId");
+            materialTypes.emplace(Number<int>(r,row,"get_id"),Name(Row("TDDungeonMaterialTag",tag)));
+        });
+        for(const auto* table:{"TDDungeonMaterial","TDDungeonExp","TDDungeon","TDDungeonEntrust"}) {
             EachRow(table,[&](n::Object* row) {
                 Dungeon d; d.id=Number<int>(r,row,"get_id"); d.name=Name(row); d.dungeon=d.id;
-                d.kind=std::string_view(table)=="TDDungeonEntrust"?"entrust":std::string_view(table)=="TDDungeonMaterial"?"material":"dungeon"; d.mode=d.kind=="entrust"?2:3;
+                d.source = table;
+                d.kind = d.source == "TDDungeonEntrust" ? "entrust" : d.source == "TDDungeonMaterial" ?
+                    "material" : d.source == "TDDungeonExp" ? "exp" : "dungeon";
+                d.mode = d.kind == "entrust" ? 2 : d.kind == "dungeon" ? 3 : 1;
                 auto* cls=r.Api().v1.il2cpp_object_get_class(row);
                 if(auto* m=r.TryMethod(cls,"get_dungeonId",Int))d.dungeon=r.Value<int>(r.Invoke(m,row));
                 if(auto* m=r.TryMethod(cls,"get_level",Int))d.level=r.Value<int>(r.Invoke(m,row));
-                else if(auto* m=r.TryMethod(cls,"get_showLevel",Int))d.level=r.Value<int>(r.Invoke(m,row));
+                else if(auto* showLevel=r.TryMethod(cls,"get_showLevel",Int))d.level=r.Value<int>(r.Invoke(showLevel,row));
                 std::string names=d.name; if(auto* m=r.TryMethod(cls,"get_subName",String))names+=" "+Text(r,r.Invoke(m,row));
+                if (d.kind == "entrust") {
+                    const auto it = groups.find(Number<int>(r,row,"get_groupId"));
+                    if (it != groups.end() && names.find(it->second) == std::string::npos)
+                        names = it->second+" - "+names;
+                }
+                if (d.kind == "material") {
+                    const auto it = materialTypes.find(Number<int>(r,row,"get_type"));
+                    if (it != materialTypes.end() && names.find(it->second) == std::string::npos)
+                        names = it->second+" - "+names;
+                }
+                d.name = names;
+                if (d.dungeon <= 0) d.dungeon = d.id;
                 out<<table<<'\t'<<d.id<<'\t'<<d.dungeon<<'\t'<<d.level<<'\t'<<names<<'\n';
                 if(keyword.empty()||names.find(keyword)!=std::string::npos||std::to_string(d.id)==keyword)result.push_back(std::move(d));
             });

@@ -53,6 +53,10 @@ public:
         std::wstring_view relative_path, std::size_t max_bytes) noexcept;
     [[nodiscard]] StorageResult WriteAtomic(
         std::wstring_view relative_path, std::span<const std::byte> bytes) noexcept;
+    // A regular file already present at inspection returns ERROR_ALREADY_EXISTS
+    // without staging any bytes. The final rename also refuses a racing writer.
+    [[nodiscard]] StorageResult WriteAtomicIfAbsent(
+        std::wstring_view relative_path, std::span<const std::byte> bytes) noexcept;
     [[nodiscard]] StorageResult Delete(std::wstring_view relative_path) noexcept;
 
 private:

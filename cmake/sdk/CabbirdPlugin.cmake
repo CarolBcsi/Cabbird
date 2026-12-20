@@ -1,11 +1,11 @@
 include(CMakeParseArguments)
 
 # One declaration owns the DLL, package data, install layout and release inventory.
-# Standard data directories live beside MANIFEST; SHARED_ASSET adds one shared file to assets/.
+# Standard data directories live beside MANIFEST; SHARED_ASSET adds files by basename to assets/.
 function(cabbird_add_plugin target)
     set(options C_ONLY NO_RELEASE)
-    set(oneValueArgs MANIFEST PACKAGE_NAME OUTPUT_DIRECTORY SHARED_ASSET)
-    set(multiValueArgs SOURCES)
+    set(oneValueArgs MANIFEST PACKAGE_NAME OUTPUT_DIRECTORY)
+    set(multiValueArgs SOURCES SHARED_ASSET)
     cmake_parse_arguments(CABBIRD "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
     if(NOT CABBIRD_SOURCES OR NOT CABBIRD_MANIFEST)
         message(FATAL_ERROR "cabbird_add_plugin(${target}) requires SOURCES and MANIFEST")
@@ -22,14 +22,16 @@ function(cabbird_add_plugin target)
     if(NOT CABBIRD_OUTPUT_DIRECTORY)
         set(CABBIRD_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/package/${CABBIRD_PACKAGE_NAME}")
     endif()
-    if(CABBIRD_SHARED_ASSET)
-        if(NOT IS_ABSOLUTE "${CABBIRD_SHARED_ASSET}")
-            set(CABBIRD_SHARED_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/${CABBIRD_SHARED_ASSET}")
+    set(cabbird_shared_assets "")
+    foreach(asset IN LISTS CABBIRD_SHARED_ASSET)
+        if(NOT IS_ABSOLUTE "${asset}")
+            set(asset "${CMAKE_CURRENT_SOURCE_DIR}/${asset}")
         endif()
-        if(NOT EXISTS "${CABBIRD_SHARED_ASSET}" OR IS_DIRECTORY "${CABBIRD_SHARED_ASSET}")
-            message(FATAL_ERROR "shared plugin asset does not exist: ${CABBIRD_SHARED_ASSET}")
+        if(NOT EXISTS "${asset}" OR IS_DIRECTORY "${asset}")
+            message(FATAL_ERROR "shared plugin asset does not exist: ${asset}")
         endif()
-    endif()
+        list(APPEND cabbird_shared_assets "${asset}")
+    endforeach()
 
     add_library(${target} SHARED ${CABBIRD_SOURCES})
     target_link_libraries(${target} PRIVATE Cabbird::sdk)
@@ -43,7 +45,8 @@ function(cabbird_add_plugin target)
         PDB_OUTPUT_DIRECTORY "$<1:${CABBIRD_OUTPUT_DIRECTORY}>"
         CABBIRD_PACKAGE_NAME "${CABBIRD_PACKAGE_NAME}"
         CABBIRD_PACKAGE_DIRECTORY "${CABBIRD_OUTPUT_DIRECTORY}"
-        CABBIRD_PACKAGE_MANIFEST "${CABBIRD_MANIFEST}")
+        CABBIRD_PACKAGE_MANIFEST "${CABBIRD_MANIFEST}"
+        CABBIRD_PACKAGE_SHARED_ASSET "${cabbird_shared_assets}")
     if(MSVC)
         # Plugins are manually mapped in-process like Cabbird.Core: disable
         # compiler-generated _Init_thread_epoch static TLS for function-local statics,
@@ -67,7 +70,7 @@ function(cabbird_add_plugin target)
         COMMAND "${CMAKE_COMMAND}"
             "-DCABBIRD_PACKAGE_SOURCE=${cabbird_package_source}"
             "-DCABBIRD_PACKAGE_MANIFEST=${CABBIRD_MANIFEST}"
-            "-DCABBIRD_PACKAGE_SHARED_ASSET=${CABBIRD_SHARED_ASSET}"
+            "-DCABBIRD_PACKAGE_SHARED_ASSET=${cabbird_shared_assets}"
             "-DCABBIRD_PACKAGE_DIRECTORY=$<TARGET_FILE_DIR:${target}>"
             -P "${cabbird_sync_script}"
         VERBATIM)
@@ -91,7 +94,7 @@ function(cabbird_add_plugin target)
         execute_process(COMMAND \"${CMAKE_COMMAND}\"
             \"-DCABBIRD_PACKAGE_SOURCE=${cabbird_package_source}\"
             \"-DCABBIRD_PACKAGE_MANIFEST=${CABBIRD_MANIFEST}\"
-            \"-DCABBIRD_PACKAGE_SHARED_ASSET=${CABBIRD_SHARED_ASSET}\"
+            \"-DCABBIRD_PACKAGE_SHARED_ASSET=${cabbird_shared_assets}\"
             \"-DCABBIRD_PACKAGE_DIRECTORY=\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${cabbird_install_directory}\"
             -P \"${cabbird_sync_script}\"
             COMMAND_ERROR_IS_FATAL ANY)

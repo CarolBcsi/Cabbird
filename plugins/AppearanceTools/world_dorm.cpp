@@ -59,7 +59,7 @@ struct Bindings {
     void *notify_class{}, *change_class{}, *enter_class{}, *old_items{}, *items{}, *selected{},
         *initialized{}, *interaction{}, *day{}, *night{}, *map_data{}, *change_hero{};
     const void *current_world{}, *in_dorm{}, *current_hero{}, *store{}, *background{}, *clear_role{},
-        *create_role{};
+        *create_role{}, *has_init{};
     const void *table_instance{}, *table_data{}, *table_count{}, *table_keys{}, *scene_info{}, *hero_id{},
         *unlock_items{}, *default_scene{}, *default_night{}, *default_spawner{};
     void *table_manager{}, *table_cache{}, *table_stream{}, *table_reader_class{};
@@ -117,6 +117,7 @@ bool Deactivate(std::string &error);
 std::vector<SetEdit> set_edits;
 std::vector<DictEdit> dict_edits;
 std::unique_ptr<ManagedRoot> background_root;
+std::unordered_map<std::uint32_t, bool> original_ownership;
 Spawn spawn;
 int original_scene{}, redirected_scene{}, entering_hero{};
 ULONGLONG entering_until{}, suppress_scene_ack_until{};
@@ -502,7 +503,24 @@ void OverrideItem(Obj *dict, std::uint64_t hero, std::uint32_t item) {
     else
         Call(set, dict, {&hero, &item});
 }
+using HasFn = bool (*)(Obj *, std::uint32_t, const void *);
+bool OriginalOwnership(Obj* data, std::uint32_t item) {
+    if (!Game() || !b.methods[2]) Fail("Dorm ownership requires validated Game metadata");
+    if (!hooks[2].Installed()) {
+        if (background_root || !set_edits.empty()) Fail("Dorm ownership restoration is pending");
+        return Bool(Call(b.methods[2], data, {&item}));
+    }
+    if (!hooks[2].Healthy() || !hooks[2].MatchesMethod(b.methods[2]) || !originals[2])
+        Fail("Dorm ownership original dispatch is unavailable");
+    const auto* service = api->Hooks(); CabbirdGenerationHandleV1 lease{};
+    if (!service || !sdk::Succeeded(service->begin_callback(service->user, hooks[2].Handle(), &lease)))
+        Fail("Dorm ownership original callback lease is unavailable");
+    struct End { const CabbirdUnityMethodHookServiceV1* service; CabbirdGenerationHandleV1 lease;
+        ~End() { service->end_callback(service->user, lease); } } end{service, lease};
+    return reinterpret_cast<HasFn>(originals[2])(data, item, b.methods[2]);
+}
 void RestoreData() {
+    original_ownership.clear(); // Partial restoration must never publish ownership.
     // Restore local changes before OnHomeSync applies new authoritative data.
     for (auto &e : dict_edits) {
         auto *d = e.root->Get();
@@ -531,8 +549,17 @@ void RestoreData() {
 void ApplyData(Obj *data) {
     if (background_root && background_root->Get() != data)
         RestoreData();
-    if (!background_root)
-        background_root = std::make_unique<ManagedRoot>(*api, data);
+    if (!background_root) {
+        auto root = std::make_unique<ManagedRoot>(*api, data);
+        if (!Bool(Call(b.has_init, data))) Fail("Dorm ownership is not synchronized");
+        std::unordered_map<std::uint32_t, bool> snapshot;
+        for (auto item : all_items) snapshot.emplace(item, OriginalOwnership(data, item));
+        // Commit only after every original read succeeds, before either set changes.
+        original_ownership = std::move(snapshot);
+        background_root = std::move(root);
+    } else if (original_ownership.empty()) {
+        Fail("Dorm ownership restoration is pending");
+    }
     UnlockSet(Read<Obj *>(data, b.old_items));
     UnlockSet(Read<Obj *>(data, b.items));
     auto *dict = Read<Obj *>(data, b.selected);
@@ -797,7 +824,6 @@ void ResolveLegacyAt(ULONGLONG now){
 }
 using SpawnerFn = int (*)(void *, std::uint32_t, const void *);
 using SyncFn = void (*)(Obj *, Obj *, const void *);
-using HasFn = bool (*)(Obj *, std::uint32_t, const void *);
 using ItemFn = std::uint32_t (*)(Obj *, std::uint64_t, const void *);
 using MapSyncFn = void (*)(Obj *, int, Obj *, const void *);
 int SpawnerHookImpl(void *self, std::uint32_t item, const void *method) noexcept {
@@ -831,9 +857,12 @@ int SpawnerHook(void *self, std::uint32_t item, const void *method) noexcept {
 
 void HomeSyncHookImpl(Obj *self, Obj *data, const void *method) noexcept {
     Lease lease;
+    bool restored = false;
     try {
-        if (Active(method, 1))
+        if (Active(method, 1)) {
             RestoreData();
+            restored = true;
+        }
     } catch (...) {
         RecordFailure("Dorm data restoration failed");
     }
@@ -843,7 +872,7 @@ void HomeSyncHookImpl(Obj *self, Obj *data, const void *method) noexcept {
         return;
     }
     try {
-        if (Active(method, 1))
+        if (restored && Active(method, 1))
             ApplyData(self);
     } catch (...) {
         RecordFailure("Dorm ownership refresh failed");
@@ -1070,6 +1099,7 @@ void Bind() {
     auto *bg = Class("Lens.Gameplay.UI.Home", "HomeDormHeroBackGroundData");
     b.background = Required(Class("Lens.Gameplay.UI.Home", "HomeDormStore"), "get_homeDormHeroBackGroundData",
                             {}, "Lens.Gameplay.UI.Home.HomeDormHeroBackGroundData");
+    b.has_init = Required(bg, "get_isHasInit", {}, "System.Boolean");
     b.old_items = Field(bg, "m_oldSceneItemIdSet", "@ref");
     b.items = Field(bg, "m_sceneItemIdSet", "@ref");
     b.selected = Field(bg, "m_heroGuid2DormSceneItemIdDic", "@ref");
@@ -1262,6 +1292,19 @@ bool Initialize(Il2cpp &runtime, std::string &error) {
     bound = false;
     error = failure;
     return false;
+}
+std::optional<bool> AuthenticOwnership(std::uint32_t item) {
+    if (!Game() || !bound || !item) return {};
+    auto* data = Background();
+    ManagedRoot root(*api, data);
+    if (!Bool(Call(b.has_init, data))) return {};
+    if (background_root) {
+        if (background_root->Get() != data) return {};
+        const auto found = original_ownership.find(item);
+        return found == original_ownership.end() ? std::nullopt : std::optional<bool>{found->second};
+    }
+    if (!set_edits.empty() || !dict_edits.empty()) return {};
+    return OriginalOwnership(data, item);
 }
 bool Owns(std::string_view key) {
     return key == "unlockDormSkins";

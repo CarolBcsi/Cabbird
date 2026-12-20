@@ -71,6 +71,10 @@
     {
       "id": "cabbird.input",
       "minVersion": 1
+    },
+    {
+      "id": "cabbird.ipc",
+      "minVersion": 1
     }
   ],
   "capabilities": [
@@ -82,6 +86,7 @@
     "scheduler",
     "storage",
     "json",
-    "input"
+    "input",
+    "ipc"
   ]
 }

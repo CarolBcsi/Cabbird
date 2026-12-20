@@ -83,11 +83,11 @@ public:
         int queue = renderQueue;
         InvokeVoid(r, material, "set_renderQueue", {"System.Int32"}, {&queue});
         const std::pair<const char*, float> values[] = {
-            {"_SrcBlend", 5}, {"_DstBlend", 10}, {"_SrcBlendAlpha", 1}, {"_ZWriteMode", 0}, {"_Cull", 2},
-            {"_AlphaMulti", 0}, {"_AlphaClip", 0}, {"_UseTexcoord", 0}, {"_ZTest", 8}, {"_StencilComp", 8},
-            {"_StencilRef", 0}, {"_UseVertexColor", 0}, {"_UseAdditionalLights", 0}, {"_Layer1PreMultiAlpha", 0},
-            {"_Layer1Intensity", 1}, {"_Layer1Panner", 0}, {"_UseFog", 0}, {"_Fade", 0}, {"_FadeClip", 1},
-            {"_FadeControl", 1}, {"_FadeSelf", 1}, {"_FXFadeControl", 1}};
+            {"_SrcBlend", 5.f}, {"_DstBlend", 10.f}, {"_SrcBlendAlpha", 1.f}, {"_ZWriteMode", 0.f}, {"_Cull", 2.f},
+            {"_AlphaMulti", 0.f}, {"_AlphaClip", 0.f}, {"_UseTexcoord", 0.f}, {"_ZTest", 8.f}, {"_StencilComp", 8.f},
+            {"_StencilRef", 0.f}, {"_UseVertexColor", 0.f}, {"_UseAdditionalLights", 0.f}, {"_Layer1PreMultiAlpha", 0.f},
+            {"_Layer1Intensity", 1.f}, {"_Layer1Panner", 0.f}, {"_UseFog", 0.f}, {"_Fade", 0.f}, {"_FadeClip", 1.f},
+            {"_FadeControl", 1.f}, {"_FadeSelf", 1.f}, {"_FXFadeControl", 1.f}};
         for (const auto& [key, value] : values) SetArrayProperty(r, material, key, value);
         SetMaterialColor(r, material, "_Color", color);
         SetMaterialColor(r, material, "_ColorBack", color);
@@ -344,11 +344,11 @@ public:
         int queue = 4998;
         InvokeVoid(r, material, "set_renderQueue", {"System.Int32"}, {&queue});
         const std::pair<const char*, float> values[] = {
-            {"_SrcBlend", 1}, {"_DstBlend", 0}, {"_SrcBlendAlpha", 1}, {"_ZWriteMode", 0}, {"_Cull", 0},
-            {"_ZTest", 8}, {"_AlphaIntensity", 1}, {"_AlphaMulti", 0}, {"_AlphaClip", 0}, {"_UseTexcoord", 0},
-            {"_UseVertexColor", 0}, {"_UseAdditionalLights", 0}, {"_Layer1PreMultiAlpha", 0}, {"_Layer1Intensity", 1},
-            {"_Layer1Panner", 0}, {"_UseFog", 0}, {"_Fade", 0}, {"_FadeClip", 1}, {"_FadeControl", 1},
-            {"_FadeSelf", 1}, {"_FXFadeControl", 1}};
+            {"_SrcBlend", 1.f}, {"_DstBlend", 0.f}, {"_SrcBlendAlpha", 1.f}, {"_ZWriteMode", 0.f}, {"_Cull", 0.f},
+            {"_ZTest", 8.f}, {"_AlphaIntensity", 1.f}, {"_AlphaMulti", 0.f}, {"_AlphaClip", 0.f}, {"_UseTexcoord", 0.f},
+            {"_UseVertexColor", 0.f}, {"_UseAdditionalLights", 0.f}, {"_Layer1PreMultiAlpha", 0.f}, {"_Layer1Intensity", 1.f},
+            {"_Layer1Panner", 0.f}, {"_UseFog", 0.f}, {"_Fade", 0.f}, {"_FadeClip", 1.f}, {"_FadeControl", 1.f},
+            {"_FadeSelf", 1.f}, {"_FXFadeControl", 1.f}};
         for (const auto& [key, value] : values) SetArrayProperty(r, material, key, value);
         SetMaterialColor(r, material, "_Color", Color4{0, 0, 0, 1});
         SetMaterialColor(r, material, "_ColorBack", Color4{0, 0, 0, 1});

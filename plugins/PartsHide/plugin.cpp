@@ -2,6 +2,7 @@
 // Original authors: AzurLua PartsHide contributors and horizon8964 (MIT); Cabbird/IL2CPP port for the Cabbird SDK.
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
+#include "../AppearanceTools/extra_components.hpp"
 
 #include "editor_runtime.hpp"
 #include "preview.hpp"
@@ -130,19 +131,16 @@ struct UiSnap {
 // ---------------------------------------------------------------------------
 // Context
 // ---------------------------------------------------------------------------
-struct Context {
-    explicit Context(const CabbirdHostApiV1* host) : text(host) {}
-    Localizer text;
+struct Context : AppearancePanel {
+    using AppearancePanel::AppearancePanel;
     ConfigStore config;
     Settings settings;
     native::Cache metadata;
 
     const CabbirdCoreServiceV1* core{};
     const CabbirdIl2CppServiceV2* il2cpp{};
-    const CabbirdWindowServiceV1* windows{};
     const CabbirdGameLifecycleServiceV1* lifecycle{};
-    CabbirdGenerationHandleV1 window{}, cleanup{};
-    std::atomic_bool running{};
+    CabbirdGenerationHandleV1 cleanup{};
     std::atomic_bool wake{};
     std::atomic<int> windowCommand{}; // 1 = open, 2 = close
     std::atomic_bool editorActive{};
@@ -295,7 +293,7 @@ void CloseEditor(partshide::Runtime& r, Context& c) {
 bool OpenEditor(partshide::Runtime& r, Context& c) {
     if (c.editor.active) return true;
     if (!c.modelValid) {
-        c.editor.message = c.text.Text("message.no_model", "No editable character model is ready yet");
+        c.editor.message = c.text.Text("parts-hide.message.no_model", "No editable character model is ready yet");
         return false;
     }
     std::string error;
@@ -318,7 +316,7 @@ bool OpenEditor(partshide::Runtime& r, Context& c) {
         c.editor.selected.clear();
         c.editor.feedback.clear();
         RefreshEditorPreview(c, r);
-        c.editor.message = c.text.Text("message.select_hint", "Select a part in the list, then use the button to hide or show it");
+        c.editor.message = c.text.Text("parts-hide.message.select_hint", "Select a part in the list, then use the button to hide or show it");
         c.windowCommand.store(1);
         c.editorActive.store(true);
         c.snapDirty = true;
@@ -340,8 +338,8 @@ bool OpenEditor(partshide::Runtime& r, Context& c) {
 void SelectKey(partshide::Runtime& r, Context& c, const std::string& key) {
     c.editor.selected = key;
     c.editor.feedback.clear();
-    c.editor.message = key.empty() ? c.text.Text("message.nothing_selected", "Nothing selected")
-                                   : c.text.Text("message.selected", "Part selected");
+    c.editor.message = key.empty() ? c.text.Text("parts-hide.message.nothing_selected", "Nothing selected")
+                                   : c.text.Text("parts-hide.message.selected", "Part selected");
     c.preview.Rebuild(r, c.model, c.cfg, c.editor.selected, c.editor.feedback);
     if (!key.empty()) {
         const auto selected = std::find_if(c.model.groups.begin(), c.model.groups.end(),
@@ -363,14 +361,14 @@ void SelectKey(partshide::Runtime& r, Context& c, const std::string& key) {
 void ToggleSelected(partshide::Runtime& r, Context& c) {
     if (!c.editor.active) return;
     if (c.editor.selected.empty()) {
-        c.editor.message = c.text.Text("message.select_first", "Select a part first");
+        c.editor.message = c.text.Text("parts-hide.message.select_first", "Select a part first");
         c.snapDirty = true;
         return;
     }
     bool exists = false;
     for (const auto& group : c.model.groups) if (group.key == c.editor.selected) { exists = true; break; }
     if (!exists) {
-        c.editor.message = c.text.Text("message.not_editable", "This part cannot be edited");
+        c.editor.message = c.text.Text("parts-hide.message.not_editable", "This part cannot be edited");
         c.snapDirty = true;
         return;
     }
@@ -379,8 +377,8 @@ void ToggleSelected(partshide::Runtime& r, Context& c) {
     c.editor.feedback = next ? "hidden" : "shown";
     StoreWork(c, c.model, c.cfg);
     RefreshEditorPreview(c, r);
-    c.editor.message = next ? c.text.Text("message.hidden_saved", "Hidden (orange) and saved")
-                            : c.text.Text("message.shown_saved", "Shown (green) and saved");
+    c.editor.message = next ? c.text.Text("parts-hide.message.hidden_saved", "Hidden (orange) and saved")
+                            : c.text.Text("parts-hide.message.shown_saved", "Shown (green) and saved");
     c.snapDirty = true;
 }
 
@@ -523,7 +521,7 @@ void HandleAction(partshide::Runtime& r, Context& c, const UiOps& op) {
                 StoreWork(c, c.model, c.cfg);
                 c.editor.feedback.clear();
                 ApplyConfigChange(r, c);
-                c.editor.message = c.text.Text("message.reset", "All edits were reset");
+                c.editor.message = c.text.Text("parts-hide.message.reset", "All edits were reset");
                 c.snapDirty = true;
             }
             break;
@@ -570,7 +568,7 @@ void TickEditor(partshide::Runtime& r, Context& c) {
     if (!c.editor.active) return;
     auto* root = ResolveModelRoot(r);
     if (!root || reinterpret_cast<std::uintptr_t>(root) != c.model.modelAddr) {
-        const auto message = c.text.Text("message.model_changed", "Character changed; editor closed");
+        const auto message = c.text.Text("parts-hide.message.model_changed", "Character changed; editor closed");
         CloseEditor(r, c);
         c.editor.message = message;
         return;
@@ -582,16 +580,26 @@ void TickEditor(partshide::Runtime& r, Context& c) {
 // ---------------------------------------------------------------------------
 // Game callback
 // ---------------------------------------------------------------------------
+std::optional<UiOps> ReceiveUiAction(Context& c) {
+    const UiOps* pending = c.ops.Receive() ? &c.ops.Read() : nullptr;
+    // Hidden window groups get no Draw callbacks. Dismiss an active editor
+    // or a queued enter click here, without a second mailbox producer.
+    if (c.navigation && (c.editor.active || (pending && pending->action == UiAction::ToggleEditor))) {
+        CabbirdWindowStateV1 state{sizeof(state)};
+        if (Succeeded(c.windows->state(c.windows->user, c.window, &state)) && !state.open)
+            return UiOps{UiAction::Exit};
+    }
+    if (pending) return *pending;
+    return std::nullopt;
+}
+
 CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
         native::Require(api != nullptr, "Game runtime unavailable");
         partshide::Runtime r(*api, &c.metadata, c.il2cpp);
 
-        if (c.ops.Receive()) {
-            const UiOps op = c.ops.Read();
-            HandleAction(r, c, op);
-        }
+        if (const auto op = ReceiveUiAction(c)) HandleAction(r, c, *op);
         const auto now = Clock::now();
         if (now >= c.nextModelCheck) {
             c.nextModelCheck = now + std::chrono::milliseconds(250);
@@ -616,21 +624,19 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw, const CabbirdIl2CppApiV2* api) 
 CabbirdStatusV1 CABBIRD_CALL CleanupRuntime(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
-        if (c.editor.active || c.modelValid || static_cast<bool>(c.model.model) || c.preview.active) {
-            partshide::Runtime r(*api, &c.metadata, c.il2cpp);
-            if (c.editor.active) CloseEditor(r, c);
-            partshide::RestoreModel(r, c.model);
-            if (c.preview.active) c.preview.Dispose(r);
-            c.modelValid = false;
-            c.cfg.clear();
-        }
+        partshide::Runtime r(*api, &c.metadata, c.il2cpp);
+        if (c.editor.active) CloseEditor(r, c);
+        partshide::RestoreModel(r, c.model);
+        if (c.preview.active) c.preview.Dispose(r);
+        c.modelValid = false;
+        c.cfg.clear();
         return Ok();
     } catch (...) {
         return Status(CABBIRD_STATUS_V1_FAILED);
     }
 }
 
-void CABBIRD_CALL Update(void* raw, double dt) noexcept {
+void CABBIRD_CALL Update(void* raw, double) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
         if (!c.running.load(std::memory_order_acquire)) return;
@@ -663,38 +669,46 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             !ui->separator || !ui->same_line)
             return;
         const int command = c.windowCommand.exchange(0);
-        if (command == 1) c.windows->set_open(c.windows->user, c.window, 1);
-        else if (command == 2) c.windows->set_open(c.windows->user, c.window, 0);
-        CabbirdWindowStateV1 state{sizeof(state)};
-        if (Succeeded(c.windows->state(c.windows->user, c.window, &state))) {
-            if (state.open == 0 && c.editorActive.load(std::memory_order_acquire) && c.lastWindowOpen == 1)
-                SendOp(c, UiAction::Exit);
-            c.lastWindowOpen = state.open;
+        // In the combined UI the editor lives inside the selected page.
+        // An old editor command must not reopen or dismiss a later visit.
+        if (!c.navigation) {
+            if (command == 1) c.windows->set_open(c.windows->user, c.window, 1);
+            else if (command == 2) c.windows->set_open(c.windows->user, c.window, 0);
+            CabbirdWindowStateV1 state{sizeof(state)};
+            if (Succeeded(c.windows->state(c.windows->user, c.window, &state))) {
+                if (!state.open && c.editorActive.load(std::memory_order_acquire) && c.lastWindowOpen == 1)
+                    SendOp(c, UiAction::Exit);
+                c.lastWindowOpen = state.open;
+                if (!state.open) return;
+            }
         }
         c.snap.Receive();
         WindowFrame frame(c.windows, c.window);
-        if (!frame) return;
+        if (!frame || !c.DrawNavigation(ui)) return;
         const UiSnap& snap = c.snap.Read();
-        auto text = [&](std::string_view value) { if (!value.empty()) ui->text(ui->user, StringView(value)); };
+        float windowWidth = 320.f, windowHeight{};
+        if (ui->get_window_size) ui->get_window_size(ui->user, &windowWidth, &windowHeight);
+        // Reserve gutters and a scrollbar; wrap controls rather than clipping the last one.
+        const float usable = std::max(1.f, windowWidth - 48.f);
+        auto text = [&](std::string_view value) { if (!value.empty()) ui->text_wrapped(ui->user, StringView(value)); };
         auto button = [&](const std::string& label, float width, bool enabled) {
-            if (enabled) return ui->button_enabled(ui->user, StringView(label), width, 0.f, 1) != 0;
-            return ui->button_enabled(ui->user, StringView(label), width, 0.f, 0) != 0;
+            return ui->button_enabled(ui->user, StringView(label), std::min(width, usable), 0.f, enabled ? 1 : 0) != 0;
         };
         auto selectedButton = [&](const std::string& label, float width, bool selected, bool enabled) {
-            return ui->button_selected(ui->user, StringView(label), width, 0.f, selected ? 1 : 0, enabled ? 1 : 0) != 0;
+            return ui->button_selected(ui->user, StringView(label), std::min(width, usable), 0.f, selected ? 1 : 0, enabled ? 1 : 0) != 0;
         };
         auto sameLine = [&](float spacing) { ui->same_line(ui->user, 0.f, spacing); };
         auto separator = [&]() { ui->separator(ui->user); };
 
         if (!snap.editor) {
-            if (!snap.modelReady) text(c.text.Text("status.no_model", "No editable character model is ready yet"));
-            else text(FormatText(c.text, "status.ready", "Editable part groups on this model: {0}", {std::to_string(snap.groupCount)}));
-            if (button(c.text.Text("action.enter", "Enter part editor") + "###enter-editor", 260.f, snap.modelReady))
+            if (!snap.modelReady) text(c.text.Text("parts-hide.status.no_model", "No editable character model is ready yet"));
+            else text(FormatText(c.text, "parts-hide.status.ready", "Editable part groups on this model: {0}", {std::to_string(snap.groupCount)}));
+            if (button(c.text.Text("parts-hide.action.enter", "Enter part editor") + "###enter-editor", 260.f, snap.modelReady))
                 SendOp(c, UiAction::ToggleEditor);
-            sameLine(8.f);
+            if (usable >= 458.f) sameLine(8.f);
             const std::string uvLabel = (snap.uvIslands
-                ? c.text.Text("uv.on", "Subdivide all parts: ON")
-                : c.text.Text("uv.off", "Subdivide all parts: OFF")) + "###uv-toggle";
+                ? c.text.Text("parts-hide.uv.on", "Subdivide all parts: ON")
+                : c.text.Text("parts-hide.uv.off", "Subdivide all parts: OFF")) + "###uv-toggle";
             if (selectedButton(uvLabel, 190.f, snap.uvIslands, true)) SendOp(c, UiAction::ToggleUvIslands);
             if (!snap.message.empty()) ui->text_wrapped(ui->user, StringView(snap.message));
             return;
@@ -703,29 +717,29 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         // Selection header.
         std::string selectionLine;
         if (snap.hasSelection) {
-            selectionLine = FormatText(c.text, "selected.line", "Selected: {0}", {snap.selectedLabel});
+            selectionLine = FormatText(c.text, "parts-hide.selected.line", "Selected: {0}", {snap.selectedLabel});
             selectionLine += " ";
-            selectionLine += snap.selectedHidden ? c.text.Text("state.hidden", "[hidden]") : c.text.Text("state.shown", "[shown]");
+            selectionLine += snap.selectedHidden ? c.text.Text("parts-hide.state.hidden", "[hidden]") : c.text.Text("parts-hide.state.shown", "[shown]");
         } else {
-            selectionLine = c.text.Text("selected.none", "Nothing selected");
+            selectionLine = c.text.Text("parts-hide.selected.none", "Nothing selected");
         }
         ui->text_wrapped(ui->user, StringView(selectionLine));
-        if (button(c.text.Text("action.toggle", "Hide / show selected part") + "###toggle-selected", 230.f, snap.hasSelection))
+        if (button(c.text.Text("parts-hide.action.toggle", "Hide / show selected part") + "###toggle-selected", 230.f, snap.hasSelection))
             SendOp(c, UiAction::ToggleSelected);
-        sameLine(8.f);
-        if (button(c.text.Text("action.exit", "Exit editor") + "###exit-editor", 140.f, true)) SendOp(c, UiAction::Exit);
-        if (button(c.text.Text("action.reset", "Reset all edits") + "###reset-edits", 230.f, true))
+        if (usable >= 378.f) sameLine(8.f);
+        if (button(c.text.Text("parts-hide.action.exit", "Exit editor") + "###exit-editor", 140.f, true)) SendOp(c, UiAction::Exit);
+        if (button(c.text.Text("parts-hide.action.reset", "Reset all edits") + "###reset-edits", 230.f, true))
             SendOp(c, UiAction::ResetEdits);
         separator();
 
         // Category filter buttons: click to show only that part group, click again to show all.
         static const std::array<std::pair<const char*, const char*>, 3> categories{{
-            {"category.head", "Head"},
-            {"category.upper", "Upper body"},
-            {"category.lower", "Lower body"},
+            {"parts-hide.category.head", "Head"},
+            {"parts-hide.category.upper", "Upper body"},
+            {"parts-hide.category.lower", "Lower body"},
         }};
         for (int cat = 0; cat < 3; ++cat) {
-            if (cat) sameLine(6.f);
+            if (cat && usable >= 336.f) sameLine(6.f);
             const std::string label = c.text.Text(categories[static_cast<std::size_t>(cat)].first,
                                                    categories[static_cast<std::size_t>(cat)].second) + "###filter-" + std::to_string(cat);
             if (selectedButton(label, 108.f, snap.filter == cat, true))
@@ -735,22 +749,22 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
 
         const int begin = (snap.page - 1) * 8;
         const int end = std::min(begin + 8, static_cast<int>(snap.rows.size()));
-        if (snap.rows.empty()) text(c.text.Text("list.empty", "No editable accessories were recognized on this model"));
+        if (snap.rows.empty()) text(c.text.Text("parts-hide.list.empty", "No editable accessories were recognized on this model"));
         for (int i = begin; i < end; ++i) {
             const auto& row = snap.rows[static_cast<std::size_t>(i)];
             const std::string label = row.label + "###row-" + row.key;
             if (selectedButton(label, 340.f, row.key == snap.selectedKey, true)) SendOp(c, UiAction::Select, row.key);
         }
         if (snap.pages > 1) {
-            if (button(c.text.Text("page.prev", "Previous page") + "###page-prev", 140.f, snap.page > 1)) SendOp(c, UiAction::PagePrev);
-            sameLine(8.f);
-            if (button(c.text.Text("page.next", "Next page") + "###page-next", 140.f, snap.page < snap.pages)) SendOp(c, UiAction::PageNext);
-            sameLine(8.f);
-            text(FormatText(c.text, "page.label", "{0} / {1}", {std::to_string(snap.page), std::to_string(snap.pages)}));
+            if (button(c.text.Text("parts-hide.page.prev", "Previous page") + "###page-prev", 140.f, snap.page > 1)) SendOp(c, UiAction::PagePrev);
+            if (usable >= 288.f) sameLine(8.f);
+            if (button(c.text.Text("parts-hide.page.next", "Next page") + "###page-next", 140.f, snap.page < snap.pages)) SendOp(c, UiAction::PageNext);
+            if (usable >= 400.f) sameLine(8.f);
+            text(FormatText(c.text, "parts-hide.page.label", "{0} / {1}", {std::to_string(snap.page), std::to_string(snap.pages)}));
         }
         separator();
         if (!snap.message.empty()) ui->text_wrapped(ui->user, StringView(snap.message));
-        const std::string hint = c.text.Text("hint.editor", "Select a part in the list and toggle it with the button above; reset restores every part");
+        const std::string hint = c.text.Text("parts-hide.hint.editor", "Select a part in the list and toggle it with the button above; reset restores every part");
         ui->text_wrapped(ui->user, StringView(hint));
         return;
     } catch (...) {
@@ -764,6 +778,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
 CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
+        if (!c.editor.active && !c.modelValid && !c.model.model && !c.preview.active) return Ok();
         if (!c.il2cpp || !c.il2cpp->with_runtime_v2) return Ok();
         return c.il2cpp->with_runtime_v2(c.il2cpp->user, CleanupRuntime, &c);
     } catch (...) {
@@ -771,11 +786,11 @@ CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
     }
 }
 
-CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
+CabbirdStatusV1 LoadInternal(const CabbirdHostApiV1* host, void** output, AppearanceNavigation* shared) noexcept {
     if (!host || !output) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *output = nullptr;
     try {
-        auto c = std::make_unique<Context>(host);
+        auto c = std::make_unique<Context>(host, shared);
         c->core = Query<CabbirdCoreServiceV1>(host, CABBIRD_CORE_SERVICE_V1_ID);
         auto invocation = cabbird::sdk::Host(host).Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID, 2);
         c->il2cpp = invocation && invocation->struct_size >= sizeof(CabbirdIl2CppServiceV2) ? invocation.get() : nullptr;
@@ -789,7 +804,11 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         const auto bound = c->config.Bind(host, "parts-hide-settings", BuildSchema());
         if (!Succeeded(bound)) return bound;
         if (const auto saved = c->config.Read()) c->settings = FromJson(*saved);
-        c->snap.Initialize([](UiSnap& snap) { snap = UiSnap{}; });
+        c->snap.Initialize([&](UiSnap& snap) {
+            snap = UiSnap{};
+            snap.filter = c->settings.categoryFilter;
+            snap.uvIslands = c->settings.uvIslands;
+        });
         c->ops.Initialize([](UiOps& ops) { ops = UiOps{}; });
         *output = c.release();
         return Ok();
@@ -798,10 +817,14 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
     }
 }
 
+CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
+    return LoadInternal(host, output, nullptr);
+}
+
 CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
-        const auto title = c.text.Text("window.title", "Parts Hide");
+        const auto title = c.text.Text("parts-hide.window.title", "Parts Hide");
         CabbirdWindowSpecV1 spec{sizeof(spec)};
         spec.id = StringView("parts-hide");
         spec.title = StringView(title);
@@ -812,12 +835,14 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
         spec.maximum_width = 4096.f;
         spec.maximum_height = 4096.f;
         spec.default_open = 0;
-        const auto status = c.windows->register_window(c.windows->user, &spec, &c.window);
+        const auto status = c.RegisterWindow(AppearancePage::Parts, spec);
         if (!Succeeded(status)) return status;
         const auto cleanup = c.lifecycle->register_stop_cleanup(c.lifecycle->user, Cleanup, &c, &c.cleanup);
         if (!Succeeded(cleanup)) {
-            c.windows->release_window(c.windows->user, c.window);
-            c.window = {};
+            if (!c.navigation) {
+                c.windows->release_window(c.windows->user, c.window);
+                c.window = {};
+            }
             return cleanup;
         }
         c.running.store(true, std::memory_order_release);
@@ -831,7 +856,7 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
 CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
-        c.running.store(false, std::memory_order_release);
+        if (!c.BeginStop()) return Ok();
         if (c.cleanup.id) {
             const auto status = c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.cleanup);
             if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return status;
@@ -853,12 +878,23 @@ void CABBIRD_CALL Unload(void* raw) noexcept {
     try { delete static_cast<Context*>(raw); } catch (...) {}
 }
 
+#ifdef CABBIRD_COMBINED_APPEARANCE
+} // namespace
+CabbirdStatusV1 PartsHideComponentLoad(const CabbirdHostApiV1* host, void** output, AppearanceNavigation& shared) noexcept {
+    return LoadInternal(host, output, &shared);
+}
+
+extern "C" CabbirdStatusV1 CABBIRD_CALL PartsHideComponentEntry(CabbirdPluginDescriptorV1* descriptor) noexcept {
+#else
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor) noexcept {
+#endif
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-                   StringView("cabbird.parts-hide"), StringView("Parts Hide"), StringView("Nemophila (port of AzurLua PartsHide)"),
+                   StringView("cabbird.parts-hide"), StringView("Parts Hide"), StringView("Nemophila / CarolBicsi"),
                    StringView("1.1.0"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }
+#ifndef CABBIRD_COMBINED_APPEARANCE
 } // namespace
+#endif

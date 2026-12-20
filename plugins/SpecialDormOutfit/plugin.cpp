@@ -1,9 +1,11 @@
 // SpecialAppearanceandOpacity: explicitly selected special dorm looks, never ordinary pajamas.
+#include "../shared/appearance_layout.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "display_retarget.hpp"
 #include "store_part.hpp"
 #include "ownership_support.hpp"
+#include "../AppearanceTools/combined_components.hpp"
 #include "mesh_partitions.hpp"
 #include "opacity_support.hpp"
 #include "skin_tone_support.hpp"
@@ -16,6 +18,11 @@
 #include "setting_migration.hpp"
 #include <cstdio>
 #include <limits>
+#ifdef CABBIRD_COMBINED_APPEARANCE
+constexpr auto kSpecialTitleKey = "special.window.title";
+#else
+constexpr auto kSpecialTitleKey = "window.title";
+#endif
 namespace {
 using namespace cabbird::plugins;using namespace cabbird::plugins::automation;
 using cabbird::plugins::native::Object;using cabbird::sdk::Ok;using cabbird::sdk::Localizer;using Clock=std::chrono::steady_clock;
@@ -40,15 +47,16 @@ struct UiLabels {
 };
 struct UiEdits {Settings requested,activated;std::uint64_t revision{},applyRevision{};};
 struct UiStatus {std::array<char,4096> error{},detail{};};
-struct Context{
- explicit Context(const CabbirdHostApiV1* host):text(host){}Localizer text;ConfigStore config;
+struct Context : AppearancePanel {
+ using AppearancePanel::AppearancePanel;
+ ConfigStore config;
  std::vector<Outfit> outfits;special_dorm::DisplayRetarget retarget;special_dorm::MeshPartitions partitions;special_dorm::OpacitySupport opacity;
  std::map<int,std::unique_ptr<special_dorm::SkinToneSupport>> skins;std::map<int,std::unique_ptr<ProfileJob>> profiles;native::Cache metadata;
  std::map<int,special_dorm::ManagedRef> equippedDisplays;int storeClothingIdCache{};
  special_dorm::OwnershipSupport ownership;std::vector<DormLook> dormLooks;special_dorm::UiMailbox<DormCatalog> catalog;Clock::time_point nextCatalog{},nextRegion{};std::size_t storeOwnership{};
  special_dorm::ManagedRef localPlayer;std::vector<InterfaceSource> interfaces;Clock::time_point nextInterfaceScan{};const CabbirdSchedulerServiceV1* scheduler{};
- const CabbirdCoreServiceV1* core{};const CabbirdIl2CppServiceV2* il2cpp{};const CabbirdUnityPlayerServiceV1* player{};const CabbirdWindowServiceV1* windows{};const CabbirdGameLifecycleServiceV1* lifecycle{};
- CabbirdGenerationHandleV1 window{},cleanup{};std::atomic_bool running{},armed{},dirty{},rebuild{},appearanceDirty{};bool appliedOnce{},storeVisibilityPending{},storeVisibilityEligible{},migratedSettings{};special_dorm::RegionReload region;
+ const CabbirdCoreServiceV1* core{};const CabbirdIl2CppServiceV2* il2cpp{};const CabbirdUnityPlayerServiceV1* player{};const CabbirdGameLifecycleServiceV1* lifecycle{};
+ CabbirdGenerationHandleV1 cleanup{};std::atomic_bool armed{},dirty{},rebuild{},appearanceDirty{};bool appliedOnce{},storeVisibilityPending{},storeVisibilityEligible{},migratedSettings{};special_dorm::RegionReload region;
  // settings / labels / expansion belong to Render; requested / applied belong to Game.
  Settings settings,requested,applied;
  std::vector<UiLabels> labels;std::set<std::string> expanded;
@@ -390,12 +398,12 @@ bool Section(const CabbirdUiServiceV1* ui,const std::array<std::string,2>& title
 void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1* ui)noexcept{auto& c=*static_cast<Context*>(raw);try{
  constexpr auto required=offsetof(CabbirdUiServiceV1,slider_float)+sizeof(ui->slider_float);
  if(!ui||ui->struct_size<required||!ui->button||!ui->checkbox||!ui->slider_float||!ui->text)return;
- WindowFrame frame(c.windows,c.window);if(!frame)return;using cabbird::sdk::StringView;
+ WindowFrame frame(c.windows,c.window);if(!frame||!c.DrawNavigation(ui))return;using cabbird::sdk::StringView;
  auto& settings=c.settings;
  bool apply=ui->button(ui->user,StringView(c.globalLabels[0]),-1,0)!=0,changed=false;
  c.status.Receive();const auto& status=c.status.Read();
- if(status.error[0])ui->text(ui->user,StringView(status.error.data()));
- if(status.detail[0])ui->text(ui->user,StringView(status.detail.data()));
+ if(status.error[0])cabbird::plugins::appearance_ui::Wrapped(ui,StringView(status.error.data()));
+ if(status.detail[0])cabbird::plugins::appearance_ui::Wrapped(ui,StringView(status.detail.data()));
  c.troubleshootingExpanded=Section(ui,c.troubleshootingTitles,c.troubleshootingExpanded);
  if(c.troubleshootingExpanded){
   if(ui->struct_size>=offsetof(CabbirdUiServiceV1,text_wrapped)+sizeof(ui->text_wrapped)&&ui->text_wrapped)ui->text_wrapped(ui->user,StringView(c.troubleshootingText));
@@ -457,11 +465,16 @@ void PrepareUi(Context& c){
 }
 CabbirdStatusV1 CABBIRD_CALL CleanupRuntime(void* raw,const CabbirdIl2CppApiV2* api)noexcept{auto& c=*static_cast<Context*>(raw);try{native::Require(api,"Cleanup runtime unavailable");special_dorm::Runtime r(*api,&c.metadata,c.il2cpp);special_dorm::CleanupBatch cleanup;cleanup.Step([&]{ClearAppearance(c,r);});cleanup.Step([&]{c.retarget.Shutdown(r);});cleanup.Step([&]{c.ownership.Clear(r);});cleanup.Finish();c.equippedDisplays.clear();return Ok();}catch(...){return Status(CABBIRD_STATUS_V1_FAILED);}}
 CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw)noexcept{auto& c=*static_cast<Context*>(raw);bool skins=false;for(const auto& [id,skin]:c.skins)skins|=skin->Count()!=0;if(!c.retarget.RequiresCleanup()&&!c.partitions.Count()&&!c.opacity.Count()&&!skins&&!c.ownership.RequiresCleanup())return Ok();return c.il2cpp->with_runtime_v2(c.il2cpp->user,CleanupRuntime,&c);}
-CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host,void** output)noexcept{if(!host||!output)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);*output=nullptr;try{
- auto c=std::make_unique<Context>(host);c->core=Query<CabbirdCoreServiceV1>(host,CABBIRD_CORE_SERVICE_V1_ID);auto invocation=cabbird::sdk::Host(host).Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID,2);c->il2cpp=invocation&&invocation.get()->struct_size>=sizeof(CabbirdIl2CppServiceV2)?invocation.get():nullptr;c->player=Query<CabbirdUnityPlayerServiceV1>(host,CABBIRD_UNITY_PLAYER_SERVICE_V1_ID);c->windows=Query<CabbirdWindowServiceV1>(host,CABBIRD_WINDOW_SERVICE_V1_ID);c->lifecycle=Query<CabbirdGameLifecycleServiceV1>(host,CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID);auto* hooks=Query<CabbirdUnityMethodHookServiceV1>(host,CABBIRD_UNITY_METHOD_HOOK_SERVICE_V1_ID);
+CabbirdStatusV1 LoadInternal(const CabbirdHostApiV1* host,void** output,AppearanceNavigation* shared)noexcept{if(!host||!output)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);*output=nullptr;try{
+ auto c=std::make_unique<Context>(host,shared);c->core=Query<CabbirdCoreServiceV1>(host,CABBIRD_CORE_SERVICE_V1_ID);auto invocation=cabbird::sdk::Host(host).Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID,2);c->il2cpp=invocation&&invocation.get()->struct_size>=sizeof(CabbirdIl2CppServiceV2)?invocation.get():nullptr;c->player=Query<CabbirdUnityPlayerServiceV1>(host,CABBIRD_UNITY_PLAYER_SERVICE_V1_ID);c->windows=Query<CabbirdWindowServiceV1>(host,CABBIRD_WINDOW_SERVICE_V1_ID);c->lifecycle=Query<CabbirdGameLifecycleServiceV1>(host,CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID);auto* hooks=Query<CabbirdUnityMethodHookServiceV1>(host,CABBIRD_UNITY_METHOD_HOOK_SERVICE_V1_ID);
  if(!c->core||!c->core->log||!c->core->plugin_directory||!c->il2cpp||!c->il2cpp->with_runtime_v2||!c->il2cpp->release_handles||!c->player||!c->player->snapshot||!c->windows||!c->windows->register_window||!c->windows->release_window||!c->windows->begin||!c->windows->end||!c->lifecycle||!c->lifecycle->register_stop_cleanup||!c->lifecycle->unregister_stop_cleanup||!hooks||!hooks->create||!hooks->refresh||!hooks->release||!hooks->begin_callback||!hooks->end_callback||!hooks->with_runtime)return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
  c->scheduler=Query<CabbirdSchedulerServiceV1>(host,CABBIRD_SCHEDULER_SERVICE_V1_ID);if(!c->scheduler||!c->scheduler->schedule)return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
- c->retarget.Bind(hooks,c->il2cpp);c->ownership.Bind(hooks);c->ownership.clothingId=[context=c.get()](special_dorm::Runtime& r){if(!context->storeClothingIdCache)context->storeClothingIdCache=special_dorm::StoreClothingId(r);return context->storeClothingIdCache;};auto* context=c.get();auto logger=[context](const std::string& line){Log(*context,CABBIRD_CORE_LOG_LEVEL_V1_INFO,"SpecialAppearanceandOpacity: "+line);};c->retarget.activeEntity=[context](special_dorm::Runtime& r){
+ const CabbirdIpcServiceV1* ipc=nullptr;
+ if(!shared){
+  ipc=Query<CabbirdIpcServiceV1>(host,CABBIRD_IPC_SERVICE_V1_ID);
+  if(!ipc||ipc->struct_size<sizeof(*ipc)||!ipc->invoke_async||!ipc->cancel)return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+ }
+ c->retarget.Bind(hooks,c->il2cpp);c->ownership.Bind(hooks,ipc);c->ownership.clothingId=[context=c.get()](special_dorm::Runtime& r){if(!context->storeClothingIdCache)context->storeClothingIdCache=special_dorm::StoreClothingId(r);return context->storeClothingIdCache;};auto* context=c.get();auto logger=[context](const std::string& line){Log(*context,CABBIRD_CORE_LOG_LEVEL_V1_INFO,"SpecialAppearanceandOpacity: "+line);};c->retarget.activeEntity=[context](special_dorm::Runtime& r){
   auto* mine=context->localPlayer.Get(r);if(mine){auto* mount=r.Ref(mine,"mountData");auto* rider=mount?Call(r,mount,"GetRiderEntity","Lens.Gameplay.Modules.BigWorld.EntityHandle"):nullptr;
    for(auto* handle:std::array<Object*,2>{rider,Call(r,mine,"GetHeroEntity","Lens.Gameplay.Modules.BigWorld.EntityHandle")}){auto* entity=handle?Call(r,handle,"get_entity","Lens.Gameplay.Modules.BigWorld.Entity"):nullptr;auto* data=entity?r.Ref(entity,"data"):nullptr;if(data)return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(data));}
   }const auto player=ReadPlayer(context->player);return PlayerValid(player)?player.entity_id:std::uint64_t{0};
@@ -481,8 +494,60 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host,void** output)noe
  PrepareUi(*c);
  status=c->lifecycle->register_stop_cleanup(c->lifecycle->user,Cleanup,c.get(),&c->cleanup);if(!Succeeded(status))return status;*output=c.release();return Ok();
  }catch(...){return Status(CABBIRD_STATUS_V1_FAILED);}}
-CabbirdStatusV1 CABBIRD_CALL Start(void* raw)noexcept{try{auto& c=*static_cast<Context*>(raw);CabbirdWindowSpecV1 spec{sizeof(spec)};auto title=c.text.Text("window.title","Special Appearance & Opacity");spec.id=cabbird::sdk::StringView("special-dorm-outfit");spec.title=cabbird::sdk::StringView(title);spec.initial_width=410;spec.initial_height=500;spec.minimum_width=200;spec.minimum_height=120;spec.maximum_width=8192;spec.maximum_height=8192;spec.default_open=1;if(c.migratedSettings&&!c.config.Queue(Json(c.settings)))return Status(CABBIRD_STATUS_V1_FAILED);auto status=c.windows->register_window(c.windows->user,&spec,&c.window);if(Succeeded(status)){c.migratedSettings=false;c.running.store(true);}return status;}catch(...){return Status(CABBIRD_STATUS_V1_FAILED);}}
-CabbirdStatusV1 CABBIRD_CALL Stop(void* raw,std::uint32_t)noexcept{try{auto& c=*static_cast<Context*>(raw);c.running.store(false);if(c.uiRevision!=c.processedRevision&&!c.config.Queue(Json(c.settings)))return Status(CABBIRD_STATUS_V1_FAILED);bool saved=c.config.Stop();if(c.retarget.RequiresCleanup()||c.ownership.RequiresCleanup()||!saved)return Status(CABBIRD_STATUS_V1_FAILED);if(c.cleanup.id){auto status=c.lifecycle->unregister_stop_cleanup(c.lifecycle->user,c.cleanup);if(!Succeeded(status)&&status.code!=CABBIRD_STATUS_V1_NOT_FOUND)return status;c.cleanup={};}if(c.window.id){auto status=c.windows->release_window(c.windows->user,c.window);if(!Succeeded(status)&&status.code!=CABBIRD_STATUS_V1_NOT_FOUND)return status;c.window={};}return Ok();}catch(...){return Status(CABBIRD_STATUS_V1_FAILED);}}
+CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host,void** output)noexcept{return LoadInternal(host,output,nullptr);}
+bool QueueMigration(Context& c) {
+ if(!c.migratedSettings)return true;
+ if(!c.config.Queue(Json(c.settings)))return false;
+ c.migratedSettings=false;
+ return true;
+}
+CabbirdStatusV1 CABBIRD_CALL Start(void* raw)noexcept{
+ try{
+  auto& c=*static_cast<Context*>(raw);
+  CabbirdWindowSpecV1 spec{sizeof(spec)};
+  auto title=c.text.Text(kSpecialTitleKey,"Special Appearance & Opacity");
+  spec.id=cabbird::sdk::StringView("special-dorm-outfit");
+  spec.title=cabbird::sdk::StringView(title);
+  spec.initial_width=410;spec.initial_height=500;spec.minimum_width=340;spec.minimum_height=240;
+  spec.maximum_width=8192;spec.maximum_height=8192;spec.default_open=1;
+  if(!c.navigation&&!QueueMigration(c))return Status(CABBIRD_STATUS_V1_FAILED);
+  auto status=c.RegisterWindow(AppearancePage::Special,spec);
+  if(Succeeded(status))c.running.store(true);
+  return status;
+ }catch(...){return Status(CABBIRD_STATUS_V1_FAILED);}
+}
+CabbirdStatusV1 CABBIRD_CALL Stop(void* raw,std::uint32_t)noexcept{
+ try{
+  auto& c=*static_cast<Context*>(raw);
+  if(!c.BeginStop())return Ok();
+  if(c.uiRevision!=c.processedRevision&&!c.config.Queue(Json(c.settings)))return Status(CABBIRD_STATUS_V1_FAILED);
+  const bool saved=c.config.Stop();
+  if(saved)c.processedRevision=c.uiRevision;
+  if(c.retarget.RequiresCleanup()||c.ownership.RequiresCleanup()||!saved)return Status(CABBIRD_STATUS_V1_FAILED);
+  if(c.cleanup.id){
+   auto status=c.lifecycle->unregister_stop_cleanup(c.lifecycle->user,c.cleanup);
+   if(!Succeeded(status)&&status.code!=CABBIRD_STATUS_V1_NOT_FOUND)return status;
+   c.cleanup={};
+  }
+  if(c.window.id){
+   auto status=c.windows->release_window(c.windows->user,c.window);
+   if(!Succeeded(status)&&status.code!=CABBIRD_STATUS_V1_NOT_FOUND)return status;
+   c.window={};
+  }
+  return Ok();
+ }catch(...){return Status(CABBIRD_STATUS_V1_FAILED);}
+}
 void CABBIRD_CALL Unload(void* raw)noexcept{try{delete static_cast<Context*>(raw);}catch(...){}}
 }
-CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor)noexcept{if(!descriptor||descriptor->struct_size<sizeof(*descriptor)||descriptor->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);*descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,cabbird::sdk::StringView("cabbird.special-dorm-outfit"),cabbird::sdk::StringView("Special Appearance & Opacity"),cabbird::sdk::StringView("Lazarites"),cabbird::sdk::StringView("1.2.1"),Load,Start,Stop,Unload,Update,Draw};return Ok();}
+#ifdef CABBIRD_COMBINED_APPEARANCE
+CabbirdStatusV1 SpecialDormComponentLoad(const CabbirdHostApiV1* host,void** output,AppearanceNavigation& navigation) noexcept{return LoadInternal(host,output,&navigation);}
+bool QueueSpecialDormMigration(void* raw){return QueueMigration(*static_cast<Context*>(raw));}
+void SpecialDormBindOwnership(void* raw,void* appearance,AppearanceOwnershipQuery query){
+ auto& c=*static_cast<Context*>(raw);
+ c.ownership.BindAuthenticDormOwnership([appearance,query](special_dorm::Runtime& r,std::uint32_t item){return query(appearance,r.Api(),item);});
+}
+CabbirdStatusV1 CABBIRD_CALL SpecialDormComponentEntry(CabbirdPluginDescriptorV1* descriptor)noexcept
+#else
+CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor)noexcept
+#endif
+{if(!descriptor||descriptor->struct_size<sizeof(*descriptor)||descriptor->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);*descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,cabbird::sdk::StringView("cabbird.special-dorm-outfit"),cabbird::sdk::StringView("Special Appearance & Opacity"),cabbird::sdk::StringView("Lazarites / CarolBicsi"),cabbird::sdk::StringView("1.2.1"),Load,Start,Stop,Unload,Update,Draw};return Ok();}

@@ -3,8 +3,10 @@
   "locale": "zh-CN",
   "messages": {
     "window.title": "宿舍外观外穿",
+    "dorm-outfit.window.title": "宿舍外观外穿",
     "plugin.description": "角色在宿舍以外也穿宿舍里的形象，只在本机显示",
-    "enabled": "在宿舍以外穿宿舍形象",
-    "error": "错误：{0}"
+    "dorm-outfit.plugin.description": "角色在宿舍以外也穿宿舍里的形象，只在本机显示",
+    "dorm-outfit.enabled": "在宿舍以外穿宿舍形象",
+    "dorm-outfit.error": "错误：{0}"
   }
 }

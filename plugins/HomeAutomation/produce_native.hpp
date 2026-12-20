@@ -79,7 +79,9 @@ private:
             missing_[item] = SaturatingAdd(missing_[item], units);
             return;
         }
-        if (const auto found = stock_.find(item); found != stock_.end() && found->second > 0) {
+        // A root is a request for new output, already net of confirmed orders.
+        // Keep its existing supply available to other recipes in this same plan.
+        if (const auto found = stock_.find(item); !root && found != stock_.end() && found->second > 0) {
             const int used = std::min(found->second, units);
             found->second -= used;
             units -= used;

@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "cabbird.model-swap",
   "name": "Model Swap",
-  "author": "Cabbird",
+  "author": "Cabbird / CarolBicsi",
   "license": "AGPL-3.0-only",
   "version": "0.2.5",
   "description": "Replace a target hero model with an in-game hero, kibo, or NPC model locally, with category filters.",

@@ -250,18 +250,9 @@ public:
         try {
             if (const auto json = config_.Read()) {
                 auto loaded = json->get<Settings>();
-                // The goods tab was merged into production: its old targets become production targets
-                // while the production list is still empty.
-                const bool hasProduce = json->contains("produce") && !(*json)["produce"].empty();
-                if (!hasProduce && json->contains("goods") && !(*json)["goods"].empty()) {
-                    for (const auto& entry : (*json)["goods"]) {
-                        const auto recipe = entry.value("recipe", 0);
-                        const auto units = entry.value("units", 0);
-                        if (recipe > 0 && units > 0 && loaded.produce.size() < kMaximumEntries)
-                            loaded.produce.push_back({recipe, units});
-                    }
-                    if (json->contains("goodsCollect")) loaded.produceCollect = (*json)["goodsCollect"].get<int>();
-                }
+                if (!json->contains("produce")) loaded.produce = LegacyJobs(*json, "goods");
+                if (!json->contains("produceCollect"))
+                    loaded.produceCollect = LegacyToggle(*json, "goodsCollect", loaded.produceCollect);
                 if (Valid(loaded)) settings_ = std::move(loaded);
             }
         } catch (...) {
@@ -272,18 +263,15 @@ public:
         try {
             if (const auto json = resume_.Read()) {
                 auto saved = json->get<Resume>();
-                // A run saved before the goods page was merged still carries its targets there.
-                if (saved.produceTargets.empty()) {
-                    for (const char* key : {"goodsLeft", "goods"}) {
-                        if (!json->contains(key) || !(*json)[key].is_array()) continue;
-                        for (const auto& entry : (*json)[key]) {
-                            const auto recipe = entry.value("recipe", 0);
-                            const auto units = entry.value("units", 0);
-                            if (recipe > 0 && units > 0 && saved.produceTargets.size() < kMaximumEntries)
-                                saved.produceTargets.push_back({recipe, units});
-                        }
-                        if (!saved.produceTargets.empty()) break;
-                    }
+                // The old run flag was independent of its remainder. Never restart
+                // a cancelled run, or repopulate a modern collection-only run.
+                if (!json->contains("produceTargets"))
+                    saved.produceTargets = LegacyJobs(*json, json->contains("goodsLeft") ? "goodsLeft" : "goods");
+                if (!json->contains("produce")) {
+                    // Only an explicitly empty legacy list means collection-only.
+                    const auto left = json->find("goodsLeft");
+                    if (!saved.produceTargets.empty() || (left != json->end() && left->is_array() && left->empty()))
+                        saved.produce = LegacyToggle(*json, "goods", 0);
                 }
                 Restore(saved);
             }
@@ -362,6 +350,25 @@ public:
     }
 
 private:
+    static int LegacyToggle(const Json& document, const char* key, int fallback) {
+        const auto it = document.find(key);
+        return it != document.end() && it->is_number_integer() && (*it == 0 || *it == 1)
+            ? it->get<int>() : fallback;
+    }
+    static std::vector<GoodsJob> LegacyJobs(const Json& document, const char* key) {
+        std::vector<GoodsJob> jobs;
+        const auto list = document.find(key);
+        if (list == document.end() || !list->is_array()) return jobs;
+        for (const auto& entry : *list) {
+            if (!entry.is_object()) continue;
+            const auto recipe = entry.find("recipe"), units = entry.find("units");
+            if (recipe == entry.end() || !recipe->is_number_integer() || *recipe < 1 || *recipe > kMaximumId ||
+                units == entry.end() || !units->is_number_integer() || *units < 1 || *units > kMaximumUnits) continue;
+            jobs.push_back({recipe->get<int>(), units->get<int>()});
+            if (jobs.size() == kMaximumEntries) break;
+        }
+        return jobs;
+    }
     static Json IntegerSchema(std::int64_t low, std::int64_t high) {
         return {{"type", "integer"}, {"minimum", low}, {"maximum", high}};
     }
@@ -789,20 +796,14 @@ private:
                 // Same counters as mill::Progress: remaining and finished but not yet collected.
                 const auto left = r.Read<std::uint32_t>(entry, "totalCount", "System.UInt32");
                 const auto done = r.Read<std::uint32_t>(entry, "finishCount", "System.UInt32");
-                inflight[recipe] += static_cast<int>(left + done);
+                auto& queued = inflight[recipe];
+                queued = produce::Saturate(static_cast<std::int64_t>(queued) + left + done);
                 if (left || (collect && done)) working = true;
             }
         auto planned = stock;
         for (const auto& product : local_.produce)
             planned[product.item] = produce::SaturatingAdd(planned[product.item],
                 produce::SaturatingMul(inflight[product.recipe], std::max(1, product.count)));
-        for (const auto& [recipe, units] : local_.produceLeft) {
-            const auto product = std::find_if(local_.produce.begin(), local_.produce.end(),
-                [&](const Product& entry) { return entry.recipe == recipe; });
-            if (product == local_.produce.end() || product->locked || units <= 0) continue;
-            // AccountProduce already removed confirmed targets from produceLeft.
-            planned[product->item] = 0;
-        }
         std::set<int> excluded;
         for (const auto& product : local_.produce)
             if (FurnaceProduct(product)) excluded.insert(product.item);
@@ -1329,15 +1330,18 @@ private:
             const auto total = static_cast<int>(product.options.size());
             const auto selected = std::clamp(Choice(settings_, product.recipe), 0, total - 1);
             const auto& option = product.options[static_cast<std::size_t>(selected)];
-            if (!running && Button("<##produce-option-prev-" + id))
-                SetChoice(settings_, product.recipe, (selected + total - 1) % total);
-            SameLine();
-            icons_.Draw(option.item);
-            SameLine();
+            if (!running) {
+                if (Button("<##produce-option-prev-" + id))
+                    SetChoice(settings_, product.recipe, (selected + total - 1) % total);
+                SameLine();
+            }
+            if (icons_.Draw(option.item)) SameLine();
             Text(F("produce.option.source", "{0} x{1}", {Label(option.item, option.name), std::to_string(option.per)}));
-            SameLine();
-            if (!running && Button(">##produce-option-next-" + id))
-                SetChoice(settings_, product.recipe, (selected + 1) % total);
+            if (!running) {
+                SameLine();
+                if (Button(">##produce-option-next-" + id))
+                    SetChoice(settings_, product.recipe, (selected + 1) % total);
+            }
         }
         const auto possible = shown_.producePossible.find(product.item);
         Text(F("produce.possible_line", "Possible {0}",

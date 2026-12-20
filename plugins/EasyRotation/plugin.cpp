@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Easy Rotation by Cabbird / Compeador (Cabbird PR #155).
-// Native port by CarolBicsi. Follow-ups require the player's normal-attack
-// input; the optional evade path responds to the game's own attack warning.
+// Easy Rotation by Cabbird / Compeador (#155, #226). Native C++ port by CarolBicsi.
+// Chiyo S0: CabbirdAP/Cabbird #288 by GitHub qingsiweisan (6c98fa3, Git: qisiweisan).
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "cabbird/sdk/services/unity_method_hook.h"
 #include "defense.hpp"
 #include "rotation.hpp"
-#include "cancel.hpp"
+#include "chiyo.hpp"
 #include "charge.hpp"
 
 #include <algorithm>
@@ -32,6 +31,7 @@ using Method = const n::MethodInfo*;
 using Clock = std::chrono::steady_clock;
 using easy_rotation::Snapshot;
 using easy_rotation::TimelineHit;
+namespace chiyo = easy_rotation::chiyo;
 
 constexpr auto kNamespace = "Lens.Gameplay.Modules.BigWorld.";
 constexpr auto kInt = "System.Int32";
@@ -41,7 +41,7 @@ constexpr auto kPlayer = "Lens.Gameplay.Modules.BigWorld.SkillPlayer";
 constexpr auto kHandle = "Lens.Gameplay.Modules.BigWorld.EntityHandle";
 
 struct Settings {
-    bool faranta{}, autoEvade{}, autoParry{}, logging{}, interrupt{}, projectiles{true}, markers{true}, rings{true}, chiyo{}, quickCharge{};
+    bool faranta{}, autoEvade{}, autoParry{}, logging{}, interrupt{}, projectiles{true}, markers{true}, rings{true}, chiyo{}, chiyoSkill{}, quickCharge{};
     std::array<std::int32_t, 64> chargeOff{};
     int parryLead{4}, dodgeLead{2}, reach{10}, markerFill{95};
 };
@@ -188,9 +188,9 @@ struct HeldBlock {
 struct ChiyoBindings {
     n::ClassInfo *bridge{}, *ownElement{}, *broadcast{};
     n::FieldInfo *kind{}, *skill{}, *index{};
-    Method players{}, start{}, end{};
+    Method players{}, start{}, end{}, release{}, ready{}, cooldown{}, cdReady{}, inCD{}, charges{};
     int interrupt{}, continuous{}, backSlot{}, attackSlot{};
-    explicit ChiyoBindings(n::Runtime& r) {
+    ChiyoBindings(n::Runtime& r, const Bindings& b) {
         bridge = r.Class("Lens.Gameplay.Modules.BigWorld.EventBridgeBehavior");
         ownElement = r.Class("Lens.Gameplay.Modules.BigWorld.InjectToOwnElementBehavior");
         broadcast = r.Class("Lens.Gameplay.Modules.BigWorld.BoardCastBehavior");
@@ -207,6 +207,36 @@ struct ChiyoBindings {
         constexpr auto slots = "Lens.Gameplay.Modules.BigWorld.ESkillSlotType";
         backSlot = r.Enum(slots, "EvadeBack");
         attackSlot = r.Enum(slots, "EvadeAttack");
+        auto* skillClass = r.Api().il2cpp_method_get_class(b.player);
+        release = r.Method(skillClass, "get_CanReleaseState", kBool);
+        ready = r.TryMethod(skillClass, "Ready", kBool);
+        constexpr auto cd = "Lens.Gameplay.Modules.BigWorld.CoolDown";
+        cooldown = r.Method(skillClass, "get_coolDown", cd);
+        cdReady = r.TryMethod(cd, "Ready", kBool);
+        inCD = r.TryMethod(cd, "InCD", kBool);
+        charges = r.Method(cd, "get_currentChargeCount", kInt);
+    }
+};
+
+struct RefillBindings {
+    Method property{}, elements{}, elementId{}, layers{}, inBattle{}, boss{};
+    std::array<n::ClassInfo*, 5> damage{};
+    explicit RefillBindings(n::Runtime& r) {
+        constexpr auto element = "Lens.Gameplay.Modules.BigWorld.BaseElement";
+        constexpr auto prop = "Lens.Gameplay.Modules.BigWorld.ElementProperty";
+        property = r.Method("Lens.Gameplay.Modules.BigWorld.AliveData", "get_elementProperty", prop);
+        elements = r.Method(prop, "get_existElements",
+            "System.Collections.Generic.List<Lens.Gameplay.Modules.BigWorld.BaseElement>");
+        elementId = r.Method(element, "get_elementConfigId", kInt);
+        layers = r.Method(element, "get_numberLayers", kInt);
+        constexpr auto battle = "Lens.Gameplay.Modules.BigWorld.BattleManager";
+        inBattle = r.Method(battle, "IsInBattle", kBool, {kHandle}, true);
+        boss = r.Method(battle, "IsInBossBattle", kBool, {}, true);
+        damage = {r.Class("Lens.Gameplay.Modules.BigWorld.InjectToTargetBehaviorV2"),
+            r.Class("Lens.Gameplay.Modules.BigWorld.InjectToTargetElementBehavior"),
+            r.Class("Lens.Gameplay.Modules.BigWorld.InjectToTargetKeyFrameBehavior"),
+            r.Class("Lens.Gameplay.Modules.BigWorld.CreateBulletBehavior"),
+            r.Class("Lens.Gameplay.Modules.BigWorld.IndependentSkillBehavior")};
     }
 };
 
@@ -309,12 +339,15 @@ struct Context {
     std::optional<BulletBindings> bulletBindings;
     std::optional<MarkerBindings> markerBindings;
     easy_rotation::Rotation rotation;
-    easy_rotation::ChiyoCancel chiyo;
+    chiyo::ChiyoRotation chiyoRotation;
+    chiyo::StarGate starGate;
+    Method chiyoStar{}, kiboBattle{};
     easy_rotation::QuickCharge charge;
     std::shared_ptr<const std::vector<easy_rotation::QuickCharge::Hero>> chargeHeroes;
     std::string chargeFailure;
     std::optional<ChiyoBindings> chiyoBindings;
-    std::unordered_map<std::uint64_t, std::optional<easy_rotation::CancelStep>> cancelSteps;
+    std::optional<RefillBindings> refillBindings;
+    std::unordered_map<std::uint64_t, chiyo::StepTiming> chiyoTimings;
     easy_rotation::EvadePolicy evadePolicy;
     easy_rotation::WitchTime witchTime;
     Clock::time_point retry{};
@@ -470,9 +503,14 @@ void Log(Context& c, std::uint32_t level, std::string_view message) noexcept {
     } catch (...) {}
 }
 
+void ResetChiyo(Context& c) noexcept {
+    c.chiyoRotation.Reset();
+    c.chiyoTimings.clear();
+}
+
 void ResetSequence(Context& c) {
     c.rotation.Reset();
-    c.chiyo.Reset();
+    ResetChiyo(c);
     c.charge.ResetRun();
     c.evadePolicy.Reset();
     c.witchTime = {};
@@ -486,70 +524,206 @@ int Number(n::Runtime& r, n::Object* source, Method method) {
     return r.Value<std::int32_t>(r.Invoke(method, source));
 }
 
-void CancelChiyo(Context& c, n::Runtime& r, const Settings& settings,
-    const Snapshot& s, n::Object* handle, n::Object* prop, n::Object* info,
-    n::Object* player, std::int64_t tick) {
-    if (!settings.chiyo || s.hero != easy_rotation::kChiyoHero) { c.chiyo.Reset(); return; }
-    if (!c.chiyoBindings) c.chiyoBindings.emplace(r);
-    const auto& b = *c.chiyoBindings;
-    std::optional<easy_rotation::CancelStep> step;
-    if (player && s.cur > 0 && s.curSub >= 0 && c.chiyo.NeedsStep(s)) {
+n::Object* SkillState(n::Runtime& r, const Bindings& b, Snapshot& s,
+    n::Object* prop, n::Object* info, bool needPlayer) {
+    s.cur = Number(r, info, b.current);
+    s.nextId = Number(r, info, b.nextId);
+    s.nextIndex = Number(r, info, b.nextIndex);
+    s.curSub = -1;
+    if (s.cur <= 0 || (!needPlayer && s.cur != easy_rotation::kFollowUpSkill)) return nullptr;
+    bool ignoreMapped{};
+    auto* current = r.Invoke(b.skill, prop, {&s.cur, &ignoreMapped});
+    auto* player = current ? r.Invoke(b.player, current) : nullptr;
+    if (player) s.curSub = Number(r, player, b.sub);
+    return player;
+}
+
+bool PauseChiyo(Context& c, n::Runtime& r, bool enabled, n::Object* data) {
+    std::optional<int> star;
+    if (enabled) {
+        try {
+            if (!c.chiyoStar) c.chiyoStar = r.Method("Lens.Gameplay.Modules.BigWorld.HeroData", "get_star", kInt);
+            star = Number(r, data, c.chiyoStar);
+        } catch (const std::exception&) {} // Missing/unreadable is not S0.
+    }
+    return c.starGate.Paused(enabled, star, [&] {
+        Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, star ?
+            "Chiyo rotation paused: only S0 is supported" : "Chiyo rotation paused: star unavailable");
+    });
+}
+
+bool ChargeEnabled(const Settings& settings, int hero) {
+    return settings.quickCharge &&
+        std::find(settings.chargeOff.begin(), settings.chargeOff.end(), hero) == settings.chargeOff.end();
+}
+
+void ChargeError(Context& c, std::string_view message) {
+    if (c.chargeFailure == message) return;
+    Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, message);
+    c.chargeFailure = message;
+}
+
+// One Game update only. Data comes from the same controlled hero as #226;
+// the live guard reads a new snapshot before submitting a skill.
+struct ChiyoView {
+    Context& c;
+    n::Runtime& r;
+    const Settings& settings;
+    const Snapshot& s;
+    n::Object *handle, *data, *prop, *player;
+
+    std::optional<int> Fire() const {
+        const auto& b = *c.refillBindings;
+        auto* property = r.Invoke(b.property, data);
+        auto* elements = property ? r.Invoke(b.elements, property) : nullptr;
+        if (!elements) return {};
+        chiyo::FireGauge gauge;
+        for (auto* element : r.Items(elements, 4096)) {
+            if (!element) continue;
+            const int id = Number(r, element, b.elementId);
+            if (id == chiyo::FireElement) gauge.Add(id, Number(r, element, b.layers));
+        }
+        return gauge.Value();
+    }
+
+    chiyo::SlotState ReadSlot(chiyo::Slot slot) const {
+        const auto& b = *c.chiyoBindings;
+        const auto& d = *c.evadeBindings;
+        int key{};
+        switch (slot) {
+        case chiyo::Slot::Skill1: key = d.skill1; break;
+        case chiyo::Slot::Skill2: key = d.skill2; break;
+        case chiyo::Slot::Ultimate: key = d.ultimate; break;
+        case chiyo::Slot::EvadeBack: key = b.backSlot; break;
+        case chiyo::Slot::EvadeAttack: key = b.attackSlot; break;
+        }
+        auto* skill = r.Invoke(d.bySlot, prop, {&key});
+        if (!skill) return {};
+        chiyo::SlotState result{Number(r, skill, d.skillId)};
+        if (slot == chiyo::Slot::EvadeAttack) return result;
+        result.release = r.Value<bool>(r.Invoke(b.release, skill));
+        if (b.ready) result.ready = r.Value<bool>(r.Invoke(b.ready, skill));
+        if (auto* cd = r.Invoke(b.cooldown, skill)) {
+            if (slot == chiyo::Slot::EvadeBack) result.charges = Number(r, cd, b.charges);
+            if (b.cdReady) result.coolReady = r.Value<bool>(r.Invoke(b.cdReady, cd));
+            if (b.inCD) result.inCooldown = r.Value<bool>(r.Invoke(b.inCD, cd));
+        }
+        return result;
+    }
+
+    chiyo::StepTiming Timing() const {
         const auto key = (static_cast<std::uint64_t>(s.cur) << 32) | static_cast<std::uint32_t>(s.curSub);
-        auto found = c.cancelSteps.find(key);
-        if (found != c.cancelSteps.end()) step = found->second;
-        else {
-            const auto behaviors = r.Items(r.Invoke(b.players, player), 4096);
-            int open = -1, ready = 0, window = -1;
-            easy_rotation::FollowUp next{};
-            for (auto* behavior : behaviors) {
-                const auto from = Number(r, behavior, b.start);
-                if (from < 0) continue;
-                if (r.Is(behavior, b.ownElement) || r.Is(behavior, b.broadcast))
-                    ready = std::max(ready, Number(r, behavior, b.end));
-                if (!r.Is(behavior, b.bridge)) continue;
+        if (auto it = c.chiyoTimings.find(key); it != c.chiyoTimings.end()) return it->second;
+        if (!player) return {};
+        const auto& b = *c.chiyoBindings;
+        chiyo::StepTiming t;
+        const bool opener = s.cur == chiyo::A1 || s.cur == chiyo::A2;
+        for (auto* behavior : r.Items(r.Invoke(b.players, player), 4096)) {
+            if (!behavior) continue;
+            const int from = Number(r, behavior, b.start);
+            if (from < 0) continue;
+            if (r.Is(behavior, b.bridge)) {
                 const auto kind = r.Read<std::int32_t>(behavior, b.kind);
-                if (kind == b.interrupt && (open < 0 || from < open)) open = from;
-                if (kind == b.continuous && (window < 0 || from < window)) {
-                    window = from;
-                    next = {r.Read<std::int32_t>(behavior, b.skill), r.Read<std::int32_t>(behavior, b.index)};
-                }
+                if (kind == b.interrupt) t.Open(from);
+                if (kind == b.continuous) t.Bridge(from, Number(r, behavior, b.end),
+                    {r.Read<std::int32_t>(behavior, b.skill), r.Read<std::int32_t>(behavior, b.index)});
+            } else if (opener && (r.Is(behavior, b.ownElement) || r.Is(behavior, b.broadcast))) {
+                t.ready = std::max(t.ready, Number(r, behavior, b.end));
+            } else if (!opener && c.refillBindings) {
+                const auto& damage = c.refillBindings->damage;
+                if (std::any_of(damage.begin(), damage.end(), [&](auto* type) { return r.Is(behavior, type); }))
+                    t.Hit(from, Number(r, behavior, b.end));
             }
-            if (open >= 0 && window >= 0 && next.id > 0 && next.index >= 0)
-                step = easy_rotation::CancelStep{std::max(open, ready), window, next};
-            // An empty timeline may still be loading; do not cache it as unsupported.
-            if (!behaviors.empty()) c.cancelSteps.emplace(key, step);
+        }
+        if (t.Cacheable(s.cur)) c.chiyoTimings.emplace(key, t);
+        return t;
+    }
+
+    bool CanCharge() const {
+        return ChargeEnabled(settings, s.hero) &&
+            c.charge.CanRefill(r, s.hero, chiyo::Z, [&](std::string_view why) { ChargeError(c, why); });
+    }
+    std::optional<bool> Battle() const {
+        if (!c.alertTracks.empty() || !c.bullets.empty() || !c.bulletMarkerTracks.empty() ||
+            !c.markerTracks.empty()) return true;
+        const auto& b = *c.refillBindings;
+        try {
+            return r.Value<bool>(r.Invoke(b.inBattle, nullptr, {handle})) || r.Value<bool>(r.Invoke(b.boss));
+        } catch (const std::exception&) { return {}; }
+    }
+
+    std::optional<chiyo::ChiyoFrame> Live() {
+        const auto& b = *c.bindings;
+        handle = r.Invoke(b.controlled);
+        if (!handle || !r.Value<bool>(r.Invoke(b.valid, handle))) return {};
+        auto* entity = r.Invoke(b.entity, handle);
+        auto* active = entity ? r.Read<n::Object*>(entity, b.data) : nullptr;
+        if (!active) return {};
+        chiyo::ChiyoFrame f;
+        f.s.hero = Number(r, active, b.configId);
+        f.s.entity = static_cast<std::uint32_t>(Number(r, active, b.entityId));
+        auto* property = r.Invoke(b.property, active);
+        auto* info = r.Invoke(b.sync, active);
+        if (!property || !info || !SkillState(r, b, f.s, property, info, true)) return {};
+        f.frame = Number(r, info, b.skillFrame);
+        return f;
+    }
+
+    bool Cast(int skill) const {
+        int index{};
+        try {
+            r.Invoke(c.bindings->follow, nullptr, {handle, &skill, &index});
+        } catch (const std::exception& e) {
+            Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, e.what());
+            return false;
+        }
+        if (settings.logging) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO,
+            "Chiyo request " + std::to_string(skill) + " from " + std::to_string(s.cur));
+        return true; // CastNextSkill is void; only the next snapshot confirms startup.
+    }
+};
+
+chiyo::ChargeMode RunChiyo(Context& c, n::Runtime& r, const Settings& settings,
+    const Snapshot& s, n::Object* handle, n::Object* data, n::Object* prop, n::Object* info,
+    n::Object* player, std::int64_t tick) {
+    if (!c.chiyoBindings) c.chiyoBindings.emplace(r, *c.bindings);
+    if (settings.chiyoSkill && !c.refillBindings) c.refillBindings.emplace(r);
+    ChiyoView view{c, r, settings, s, handle, data, prop, player};
+    const auto before = c.chiyoRotation.Route().Stage();
+    const auto mode = c.chiyoRotation.Tick({s, Number(r, info, c.bindings->skillFrame), tick},
+        settings.chiyo, settings.chiyoSkill, view);
+    if (settings.logging) {
+        const auto& route = c.chiyoRotation.Route();
+        if (route.Stage() != before) {
+            constexpr std::array names{"idle", "first", "wait R", "R", "second", "wait E", "E", "finish", "done"};
+            Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, std::string("Chiyo 443: ") +
+                names[static_cast<std::size_t>(route.Stage())] + " observed spent=" + std::to_string(route.Spent()));
+        }
+        const auto observation = c.chiyoRotation.LastObservation();
+        if (observation != chiyo::Observation::None) {
+            constexpr std::array messages{"", "E started", "Z started", "Z +3, native attack resumed",
+                "Z interrupted by manual R", "Z exited unconfirmed", "Z timed out"};
+            Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, std::string("Chiyo S0: ") +
+                messages[static_cast<std::size_t>(observation)] + " tick=" + std::to_string(tick));
         }
     }
-    const auto action = c.chiyo.Tick(s, Number(r, info, c.bindings->skillFrame), tick, step, true);
-    if (!action) return;
-    int slot = *action == easy_rotation::ChiyoCancel::Action::BackDodge ? b.backSlot : b.attackSlot;
-    const auto& d = *c.evadeBindings;
-    auto* skill = r.Invoke(d.bySlot, prop, {&slot});
-    n::Require(skill, "Chiyo dodge slot unavailable");
-    int id = Number(r, skill, d.skillId), index = 0;
-    n::Require(id > 0, "Chiyo dodge skill unavailable");
-    r.Invoke(c.bindings->follow, nullptr, {handle, &id, &index});
-    if (*action == easy_rotation::ChiyoCancel::Action::BackDodge) c.chiyo.Requested(id, tick, *step);
+    return mode;
 }
 
 bool ChargeNative(Context& c, n::Runtime& r, const Settings& settings, const Snapshot& s,
-    n::Object* info, n::Object* player) {
+    n::Object* info, n::Object* player, chiyo::ChargeMode mode) {
     if (!settings.quickCharge) { c.charge.ResetRun(); return false; }
-    const auto error = [&](std::string_view message) {
-        if (c.chargeFailure != message) {
-            Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, message);
-            c.chargeFailure = message;
-        }
-    };
+    const auto error = [&](std::string_view message) { ChargeError(c, message); };
     try { c.charge.Scan(r, error); }
     catch (const std::exception& e) { error(e.what()); c.charge.StopScan(); }
     if (c.charge.Listed()) {
         std::scoped_lock lock(c.mutex);
         if (!c.chargeHeroes) c.chargeHeroes = std::make_shared<const std::vector<easy_rotation::QuickCharge::Hero>>(c.charge.Heroes());
     }
-    const bool enabled = std::find(settings.chargeOff.begin(), settings.chargeOff.end(), s.hero) == settings.chargeOff.end();
+    if (mode == chiyo::ChargeMode::Skip) return false;
     try {
-        return c.charge.Advance(r, s, Number(r, info, c.bindings->skillFrame), player, info, enabled, error);
+        return c.charge.Advance(r, s, Number(r, info, c.bindings->skillFrame), player, info,
+            ChargeEnabled(settings, s.hero), error, mode == chiyo::ChargeMode::AutoZ);
     } catch (const std::exception& e) { error(e.what()); return true; } // refresh state after a partial advance
 }
 
@@ -1110,32 +1284,29 @@ void TraceChanges(Context& c, n::Runtime& r, n::Object* prop, n::Object* info, c
     Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, line);
 }
 
+void ReseedThreats(Context& c) {
+    c.alertTracks.clear();
+    c.hostile.clear();
+    c.bullets.clear();
+    c.markerTracks.clear();
+    c.markerSkills.clear();
+    c.bulletMarkerTracks.clear();
+    c.bulletPositions.clear();
+    c.reseed = true;
+}
+
 void Sample(Context& c, n::Runtime& r, const Settings& settings) {
     if (!settings.logging) c.trace.reset();
     if (c.resetThreats.exchange(false)) {
         ResetSequence(c);
+        c.starGate = {};
         c.trace.reset();
-        c.alertTracks.clear();
-        c.hostile.clear();
-        c.bullets.clear();
-        c.markerTracks.clear(); c.markerSkills.clear();
-        c.bulletMarkerTracks.clear();
-        c.bulletPositions.clear();
+        ReseedThreats(c);
         c.lastGameTick = -1;
         c.lateTicks = 0;
         c.lastThreatEvade = -20;
         c.lastHeroEntity = 0;
-        c.reseed = true;
-    }
-    if (!settings.autoParry && !settings.logging && !c.heldBlock) {
-        c.alertTracks.clear();
-        c.hostile.clear();
-        c.bullets.clear();
-        c.markerTracks.clear(); c.markerSkills.clear();
-        c.bulletMarkerTracks.clear();
-        c.bulletPositions.clear();
-        c.reseed = true;
-    }
+    } else if (!settings.autoParry && !settings.logging && !c.heldBlock) ReseedThreats(c);
     if (settings.logging || settings.autoParry) InstallAlertHook(c, r);
     std::array<AlertEvent, 64> alerts{};
     std::size_t alertCount{};
@@ -1163,37 +1334,40 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
     const auto& b = *c.bindings;
     auto* handle = r.Invoke(b.controlled);
     if (!handle || !r.Value<bool>(r.Invoke(b.valid, handle))) {
+        c.starGate = {};
         c.heldBlock.reset(); c.hasHeldBlock.store(false);
         return ResetSequence(c);
     }
     auto* entity = r.Invoke(b.entity, handle);
     auto* data = entity ? r.Read<n::Object*>(entity, b.data) : nullptr;
-    if (!data) { c.heldBlock.reset(); c.hasHeldBlock.store(false); return ResetSequence(c); }
+    if (!data) { c.starGate = {}; c.heldBlock.reset(); c.hasHeldBlock.store(false); return ResetSequence(c); }
     Snapshot s;
     s.hero = Number(r, data, b.configId);
-    if (!settings.logging && !settings.autoEvade && !settings.autoParry && !settings.chiyo && !settings.quickCharge && !c.heldBlock &&
+    const bool chiyoHero = s.hero == easy_rotation::kChiyoHero;
+    const bool s0 = settings.chiyoSkill && chiyoHero;
+    if (PauseChiyo(c, r, s0, data)) {
+        // Gate every automatic action on this hero, including #226 and defense.
+        if (settings.autoParry || settings.logging || c.heldBlock) ReseedThreats(c);
+        return ResetSequence(c);
+    }
+    if (!settings.logging && !settings.autoEvade && !settings.autoParry && !settings.chiyo && !s0 && !settings.quickCharge && !c.heldBlock &&
         s.hero != easy_rotation::kFarantaHero) return ResetSequence(c);
     auto* prop = r.Invoke(b.property, data);
     auto* info = r.Invoke(b.sync, data);
     if (!prop || !info) return ResetSequence(c);
     s.entity = static_cast<std::uint32_t>(Number(r, data, b.entityId));
     if (c.lastHeroEntity && c.lastHeroEntity != s.entity) {
-        c.alertTracks.clear(); c.hostile.clear(); c.bullets.clear();
-        c.markerTracks.clear(); c.markerSkills.clear(); c.bulletMarkerTracks.clear(); c.bulletPositions.clear();
+        ReseedThreats(c);
         c.heldBlock.reset(); c.hasHeldBlock.store(false);
         c.lastThreatEvade = -20;
-        c.reseed = true;
         ResetSequence(c);
     }
     c.lastHeroEntity = s.entity;
     s.frame = Number(r, nullptr, b.frame);
     s.attackSkill = Number(r, prop, b.attack);
-    s.cur = Number(r, info, b.current);
     s.contGroup = Number(r, info, b.group);
-    s.nextId = Number(r, info, b.nextId);
-    s.nextIndex = Number(r, info, b.nextIndex);
     std::int64_t gameTick{-1};
-    if (settings.autoEvade || settings.autoParry || settings.chiyo || settings.logging || c.heldBlock) {
+    if (settings.autoEvade || settings.autoParry || settings.chiyo || s0 || settings.logging || c.heldBlock) {
         if (!c.evadeBindings) c.evadeBindings.emplace(r, b);
         const double gameTime = r.Value<double>(r.Invoke(c.evadeBindings->gameTime));
         n::Require(std::isfinite(gameTime) && gameTime >= 0 && gameTime < 1000000000.0,
@@ -1201,11 +1375,9 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
         gameTick = static_cast<std::int64_t>(std::floor(gameTime * 60.0));
         if (c.lastGameTick >= 0 && gameTick < c.lastGameTick) {
             ResetSequence(c);
-            c.alertTracks.clear(); c.hostile.clear(); c.bullets.clear();
-            c.markerTracks.clear(); c.markerSkills.clear(); c.bulletMarkerTracks.clear(); c.bulletPositions.clear();
+            ReseedThreats(c);
             c.heldBlock.reset(); c.hasHeldBlock.store(false);
             c.lastThreatEvade = -20;
-            c.reseed = true;
         }
         c.lateTicks = c.lastGameTick >= 0 ?
             static_cast<int>(std::clamp<std::int64_t>(gameTick - c.lastGameTick - 1, 0, 4)) : 0;
@@ -1214,25 +1386,36 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
         const bool witch = r.Value<bool>(r.Invoke(d.witchTime, data));
         c.witchTime.Observe(gameTick, witch, witch ? r.Value<float>(r.Invoke(d.witchTimeLeft, data)) : 0);
     }
-    n::Object* currentPlayer = nullptr;
-    if (s.cur > 0 && (s.cur == easy_rotation::kFollowUpSkill || settings.chiyo || settings.quickCharge || settings.logging || settings.autoParry || c.heldBlock)) {
-        bool ignoreMapped = false;
-        auto* current = r.Invoke(b.skill, prop, {&s.cur, &ignoreMapped});
-        currentPlayer = current ? r.Invoke(b.player, current) : nullptr;
-        if (currentPlayer) s.curSub = Number(r, currentPlayer, b.sub);
+    const bool needPlayer = settings.chiyo || s0 || settings.quickCharge || settings.logging || settings.autoParry || c.heldBlock;
+    auto* currentPlayer = SkillState(r, b, s, prop, info, needPlayer);
+    bool inKibo{};
+    auto mode = chiyo::ChargeMode::Normal;
+    if (s0) {
+        if (!c.kiboBattle) c.kiboBattle = r.Method("Lens.Gameplay.Modules.BigWorld.BattleManager",
+            "IsInKiBoBattle", kBool, {}, true);
+        inKibo = r.Value<bool>(r.Invoke(c.kiboBattle));
+        // Observe the actual Z opener before the native quick-charge pass.
+        if (!inKibo) mode = RunChiyo(c, r, settings, s, handle, data, prop, info, currentPlayer, gameTick);
     }
-    if (ChargeNative(c, r, settings, s, info, currentPlayer)) {
-        s.cur = Number(r, info, b.current);
+    if (ChargeNative(c, r, settings, s, info, currentPlayer, mode)) {
         s.contGroup = Number(r, info, b.group);
-        s.nextId = Number(r, info, b.nextId);
-        s.nextIndex = Number(r, info, b.nextIndex);
-        s.curSub = -1;
-        bool ignoreMapped = false;
-        auto* current = s.cur > 0 ? r.Invoke(b.skill, prop, {&s.cur, &ignoreMapped}) : nullptr;
-        currentPlayer = current ? r.Invoke(b.player, current) : nullptr;
-        if (currentPlayer) s.curSub = Number(r, currentPlayer, b.sub);
+        currentPlayer = SkillState(r, b, s, prop, info, true);
     }
-    CancelChiyo(c, r, settings, s, handle, prop, info, currentPlayer, gameTick);
+    if (inKibo) {
+        // Keep #226's independent manual charge run, not the S0 request
+        // or any threats observed before entering the Kibo battle.
+        ResetChiyo(c);
+        c.rotation.Reset();
+        c.evadePolicy.Reset();
+        c.witchTime = {};
+        if (settings.autoParry || settings.logging || c.heldBlock) ReseedThreats(c);
+        return;
+    }
+    if (!s0) {
+        if (settings.chiyo && chiyoHero)
+            RunChiyo(c, r, settings, s, handle, data, prop, info, currentPlayer, gameTick);
+        else c.chiyoRotation.Reset();
+    }
     if (settings.logging) TraceChanges(c, r, prop, info, s);
     auto hit = c.rotation.Tick(s, settings.faranta);
     if (settings.logging) {
@@ -1404,6 +1587,9 @@ CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
     auto& c = *static_cast<Context*>(raw);
     c.running.store(false);
     c.observeAlerts.store(false);
+    ResetChiyo(c);
+    c.starGate = {};
+    c.charge.ResetRun();
     if (!c.hasHeldBlock.load()) return Ok();
     return c.il2cpp->with_runtime_v2(c.il2cpp->user, ReleaseHeldWork, &c);
 }
@@ -1420,7 +1606,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             std::scoped_lock lock(c.alertMutex);
             c.alertCount = 0;
         }
-        if (!c.running.load() || (!settings.faranta && !settings.chiyo && !settings.quickCharge && !settings.autoEvade && !settings.autoParry &&
+        if (!c.running.load() || (!settings.faranta && !settings.chiyo && !settings.chiyoSkill && !settings.quickCharge && !settings.autoEvade && !settings.autoParry &&
             !settings.logging && !c.hasHeldBlock.load())) {
             c.resetThreats.store(true);
             c.failed.store(false);
@@ -1455,6 +1641,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         int rings = settings.rings ? 1 : 0;
         int logging = settings.logging ? 1 : 0;
         int chiyo = settings.chiyo ? 1 : 0;
+        int chiyoSkill = settings.chiyoSkill ? 1 : 0;
         int quickCharge = settings.quickCharge ? 1 : 0;
         if (ui->checkbox(ui->user, StringView(c.text.Text("toggle.faranta", "Faranta - Normal attacks always follow up")),
                 &faranta)) {
@@ -1464,6 +1651,11 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         if (ui->checkbox(ui->user, StringView(c.text.Text("toggle.chiyo", "Chiyo - Dodge-cancel into the third normal attack")),
                 &chiyo)) {
             settings.chiyo = chiyo != 0;
+            changed = true;
+        }
+        if (ui->checkbox(ui->user, StringView(c.text.Text("toggle.chiyo-skill", "Chiyo - Auto Skill2 and fire refill (S0 only)")),
+                &chiyoSkill)) {
+            settings.chiyoSkill = chiyoSkill != 0;
             changed = true;
         }
         if (ui->checkbox(ui->user, StringView(c.text.Text("toggle.quick-charge", "Quick charge attack")), &quickCharge)) {
@@ -1559,7 +1751,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                 {"projectiles", settings.projectiles}, {"markers", settings.markers},
                 {"rings", settings.rings},
                 {"markerFill", settings.markerFill}, {"interrupt", settings.interrupt},
-                {"logging", settings.logging}, {"chiyo", settings.chiyo},
+                {"logging", settings.logging}, {"chiyo", settings.chiyo}, {"chiyoSkill", settings.chiyoSkill},
                 {"quickCharge", settings.quickCharge}, {"quickChargeOff", std::move(chargeOff)}});
         }
     } catch (...) { Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "draw failed"); }
@@ -1584,7 +1776,9 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             !c->lifecycle->unregister_stop_cleanup) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         auto status = c->config.Bind(host, "easy-rotation-settings", Json{
             {"type", "object"}, {"additionalProperties", false},
-            {"required", Json::array({"faranta", "autoEvade", "logging"})},
+            // #155 wrote only these two keys. Accept the #226/#288 spelling
+            // on input; continue saving one canonical set of native options.
+            {"required", Json::array({"faranta", "logging"})},
             {"properties", Json{
                 {"faranta", {{"type", "boolean"}}},
                 {"autoEvade", {{"type", "boolean"}}},
@@ -1592,12 +1786,19 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
                 {"parryLead", {{"type", "integer"}, {"minimum", 1}, {"maximum", 30}}},
                 {"dodgeLead", {{"type", "integer"}, {"minimum", 0}, {"maximum", 15}}},
                 {"reach", {{"type", "integer"}, {"minimum", 5}, {"maximum", 40}}},
+                {"projectileDistance", {{"type", "number"}, {"minimum", 0.5}, {"maximum", 4.0}}},
+                {"dodgeRange", {{"type", "boolean"}}},
+                {"dodgeProjectiles", {{"type", "boolean"}}},
+                {"dodgeRings", {{"type", "boolean"}}},
+                {"dodgeMarkers", {{"type", "boolean"}}},
+                {"interruptSkills", {{"type", "boolean"}}},
                 {"projectiles", {{"type", "boolean"}}},
                 {"rings", {{"type", "boolean"}}},
                 {"markers", {{"type", "boolean"}}},
                 {"markerFill", {{"type", "integer"}, {"minimum", 50}, {"maximum", 99}}},
                 {"interrupt", {{"type", "boolean"}}},
                 {"chiyo", {{"type", "boolean"}}},
+                {"chiyoSkill", {{"type", "boolean"}}},
                 {"cancelFaranta", {{"type", "boolean"}}},
                 {"quickCharge", {{"type", "boolean"}}},
                 {"quickChargeOff", {{"type", "array"}, {"maxItems", 64}, {"uniqueItems", true},
@@ -1607,17 +1808,21 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         try {
             if (const auto saved = c->config.Read()) {
                 c->settings.faranta = saved->value("faranta", false);
-                c->settings.autoEvade = saved->value("autoEvade", false);
                 c->settings.autoParry = saved->value("autoParry", false);
+                // Upstream range evasion was subordinate to autoParry.
+                c->settings.autoEvade = saved->value("autoEvade",
+                    c->settings.autoParry && saved->value("dodgeRange", false));
                 c->settings.parryLead = std::clamp(saved->value("parryLead", 4), 1, 30);
                 c->settings.dodgeLead = std::clamp(saved->value("dodgeLead", 2), 0, 15);
-                c->settings.reach = std::clamp(saved->value("reach", 10), 5, 40);
-                c->settings.projectiles = saved->value("projectiles", true);
-                c->settings.rings = saved->value("rings", true);
-                c->settings.markers = saved->value("markers", true);
+                const auto metres = saved->value("projectileDistance", 1.0);
+                c->settings.reach = std::clamp(saved->value("reach", static_cast<int>(std::lround(metres * 10))), 5, 40);
+                c->settings.projectiles = saved->value("projectiles", saved->value("dodgeProjectiles", true));
+                c->settings.rings = saved->value("rings", saved->value("dodgeRings", true));
+                c->settings.markers = saved->value("markers", saved->value("dodgeMarkers", true));
                 c->settings.markerFill = std::clamp(saved->value("markerFill", 95), 50, 99);
-                c->settings.interrupt = saved->value("interrupt", false);
+                c->settings.interrupt = saved->value("interrupt", saved->value("interruptSkills", false));
                 c->settings.chiyo = saved->value("chiyo", saved->value("cancelFaranta", false));
+                c->settings.chiyoSkill = saved->value("chiyoSkill", false);
                 c->settings.quickCharge = saved->value("quickCharge", false);
                 if (const auto off = saved->find("quickChargeOff"); off != saved->end()) {
                     std::size_t at = 0;
@@ -1681,7 +1886,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("cabbird.easy-rotation"), StringView("Easy Rotation"), StringView("Cabbird / Compeador / CarolBicsi"),
-        StringView("1.0.4"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("cabbird.easy-rotation"), StringView("Easy Rotation"), StringView("Cabbird / Compeador / qingsiweisan / CarolBicsi"),
+        StringView("1.2.0"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

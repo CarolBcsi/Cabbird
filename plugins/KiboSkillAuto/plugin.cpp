@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Native port of mayuzumi's PR 281, source revision 3df2634
+// Original: mayuzumi (#281, 3df2634) | Native C++ port: CarolBicsi
 #include "settings.hpp"
 #include "runtime.hpp"
 #include "cabbird/sdk/plugin.h"
@@ -51,7 +51,7 @@ CabbirdStatusV1 CABBIRD_CALL CopySync(void* raw,const CabbirdIl2CppApiV2* api) n
     auto& w=*static_cast<SyncWork*>(raw);
     try {
         n::Runtime r(*api); Backend b(r,w.c.catalog,w.c.taskRows,w.c.popupAt);
-        w.c.catalog.Owner(b.Owner()); w.c.catalog.Copy(r,w.response); return Ok();
+        w.c.catalog.Copy(r,w.response,b.Owner()); return Ok();
     }catch(const std::exception& e){Log(w.c,e.what());return Status(CABBIRD_STATUS_V1_UNAVAILABLE);}
     catch(...){return Status(CABBIRD_STATUS_V1_UNAVAILABLE);}
 }
@@ -112,23 +112,40 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw,const CabbirdIl2CppApiV2* api) n
     auto& w=*static_cast<TickWork*>(raw);auto& c=w.c;
     try {
         n::Runtime r(*api,&c.metadata);Backend b(r,c.catalog,c.taskRows,c.popupAt);
-        const bool ownerChanged=c.catalog.Owner(b.Owner());
+        const auto owner = b.Owner();
+        const bool ownerChanged = c.catalog.Owner(owner);
         Settings settings;std::deque<Action> actions;bool changed{};
         {std::scoped_lock lock(c.mutex);settings=c.settings;actions.swap(c.actions);changed=std::exchange(c.changed,false);}
-        if(ownerChanged){c.engine=Engine{};c.engine.Configure(settings);actions.clear();}
+        if (ownerChanged || !owner) {
+            c.engine = Engine{};
+            c.engine.Configure(settings);
+            c.popupAt = -1;
+            actions.clear();
+        }
         else if(changed){
             const bool rescan=c.engine.options.excludeWorking!=settings.excludeWorking;
-            c.engine.Configure(settings);if(rescan&&!c.engine.catalog.empty())c.engine.Scan(b);
+            c.engine.Configure(settings);if(rescan&&!c.engine.catalog.empty())c.engine.Scan(b,true);
         }
-        if(c.installNeeded){c.installNeeded=false;Install(c,r);}
+        // The incremental preview is optional. A hook conflict must not
+        // prevent direct, account-bound reads of the current store.
+        if (owner && c.installNeeded) {
+            c.installNeeded = false;
+            try { Install(c,r); } catch (const std::exception& e) { Log(c,e.what()); }
+        }
         for(auto action:actions){
             if(action==Action::Rebind){
                 const auto status=ReleaseHook(c);if(!Succeeded(status))throw std::runtime_error("Catalog hook could not be released");
-                c.engine.Stop();c.metadata={};c.taskRows.clear();Install(c,r);c.engine.error.clear();
+                c.engine=Engine{};c.engine.Configure(settings);c.metadata={};c.taskRows.clear();c.installNeeded=true;
             }else {c.engine.Command(action,b);if(action==Action::Search)QueueReport(c);}
         }
         c.engine.Tick(w.dt,b);
-    }catch(const std::exception& e){Failure(c,e.what());}catch(...){Failure(c,"Native Kibo skill action failed");}
+    } catch (const std::exception& e) {
+        Failure(c,e.what());
+        std::scoped_lock lock(c.mutex); c.actions.clear();
+    } catch (...) {
+        Failure(c,"Native Kibo skill action failed");
+        std::scoped_lock lock(c.mutex); c.actions.clear();
+    }
     {std::scoped_lock lock(c.mutex);c.display=c.engine;}
     return Ok();
 }
@@ -139,10 +156,18 @@ void CABBIRD_CALL Update(void* raw,double dt) noexcept {
         bool pending{};{std::scoped_lock lock(c.mutex);pending=!c.actions.empty()||c.changed;}
         if(!c.engine.running&&!c.installNeeded&&!pending&&c.elapsed<.25)return;
         TickWork w{c,c.elapsed}; c.elapsed=0;auto result=c.il2cpp->with_runtime_v2(c.il2cpp->user,GameWork,&w);
-        if(!Succeeded(result)){Failure(c,"Game runtime admission unavailable");std::scoped_lock lock(c.mutex);c.display=c.engine;}
+        if (!Succeeded(result)) {
+            Failure(c,"Game runtime admission unavailable");
+            std::scoped_lock lock(c.mutex);
+            c.actions.clear(); c.display=c.engine;
+        }
     }catch(...){Log(c,"Kibo skill update failed");}
 }
-void Enqueue(Context& c,Action action){std::scoped_lock lock(c.mutex);if(c.actions.size()<16)c.actions.push_back(action);}
+void Enqueue(Context& c,Action action) {
+    std::scoped_lock lock(c.mutex);
+    if (action == Action::Stop) c.actions.clear();
+    if (c.actions.empty()) c.actions.push_back(action);
+}
 void Persist(Context& c,const Settings& settings){
     {std::scoped_lock lock(c.mutex);c.settings=settings;c.changed=true;}
     if(!c.saves.Queue(Document(settings).dump()))Log(c,"Could not queue Kibo skill settings");
@@ -152,9 +177,6 @@ std::string Format(Context& c,const char* key,const char* english,std::initializ
 }
 void Print(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* english){ui->text(ui->user,StringView(c.text.Text(key,english)));}
 void Button(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* english,Action action,bool enabled=true){
-    // Only read-only commands and Stop are usable without a complete catalog.
-    enabled = enabled && (action == Action::Scan || action == Action::Search ||
-                          action == Action::Stop || action == Action::Rebind);
     if(ui->button_enabled(ui->user,StringView(c.text.Text(key,english)),0,0,enabled))Enqueue(c,action);
 }
 void Combo(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* english,int& selected,
@@ -168,7 +190,7 @@ void Input(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* e
     if(ui->input_text(ui->user,StringView(c.text.Text(key,english)),buffer.data(),buffer.size(),0)){value=buffer.data();changed=true;}
 }
 void Controls(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& s,bool& changed){
-    Button(c,ui,"action.scan","Preview Synced Tasks Only",Action::Scan,!d.running);
+    Button(c,ui,"action.scan","Scan Catalog & Kibo",Action::Scan,!d.running);
     ui->same_line(ui->user,0,8);Button(c,ui,"action.start","Start Workflow",Action::Start,!d.running);
     ui->same_line(ui->user,0,8);Button(c,ui,"action.stop","Stop",Action::Stop,d.running);
     Combo(c,ui,"cfg.farm_mode","Mode",s.farmMode,{{"mode.daily","Daily Entrust"},{"mode.abyss","Abyss"}},changed);
@@ -190,15 +212,38 @@ void Controls(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& 
     check("cfg.show_debug_tab","Show Step Tests",s.showDebugTab);
     ui->separator(ui->user);
     ui->text(ui->user,StringView(Format(c,"stats.runs","Runs: {0} | Confirmed casts: {1} | Stalls: {2}",{std::to_string(d.runs),std::to_string(d.casts),std::to_string(d.stalls)})));
-    if(!d.resolvedName.empty())ui->text(ui->user,StringView(Format(c,"stats.dungeon","Dungeon: {0} [{1}]",{d.resolvedName,std::to_string(d.Target())})));
+    if(!s.farmMode && !d.resolvedName.empty())ui->text(ui->user,StringView(Format(c,"stats.dungeon","Dungeon: {0} [{1}]",{d.resolvedName,std::to_string(d.Target())})));
+    if (!d.notices.empty() && d.error.empty()) {
+        const auto& notice = d.notices.back();
+        switch (notice.event) {
+        case Event::Progress: ui->text(ui->user,StringView(Format(c,"event.progress","Catalog gain: {0}",{std::to_string(notice.value)}))); break;
+        case Event::Unconfirmed: ui->text(ui->user,StringView(Format(c,"event.missed","Slot {0}: cast unconfirmed",{std::to_string(notice.value)}))); break;
+        case Event::Complete: Print(c,ui,"event.complete","No eligible tasks left"); break;
+        case Event::SingleDone: Print(c,ui,"event.step","Step finished"); break;
+        case Event::Swapped: Print(c,ui,"event.swapped","Formation confirmed"); break;
+        case Event::Entered: Print(c,ui,"event.entered","Dungeon loaded"); break;
+        default: break;
+        }
+    }
+    if (d.observedOnly) Print(c,ui,"error.preview","Sync preview only; live catalog unavailable");
+    if (d.incomplete) ui->text(ui->user,StringView(Format(c,"error.incomplete",
+        "Missing task chains for {0} eligible species; rescan",{std::to_string(d.incomplete)})));
     if(!d.error.empty()){
         const bool catalog=d.error.find("catalog")!=std::string::npos;
-        Print(c,ui,catalog?"error.catalog":"error.action",catalog?"Skill catalog unavailable: complete native snapshot cannot be verified":"Action failed; see plugin log");
+        if (d.error.find("stall limit") != std::string::npos) Print(c,ui,"error.stall","Stopped: no catalog progress");
+        else if (d.error.find("locked") != std::string::npos) Print(c,ui,"error.locked","Unlock the Abyss level first");
+        else if (d.error.find("Search for") != std::string::npos) Print(c,ui,"error.dungeon","Change the dungeon keyword or enter a dungeon ID");
+        else if (catalog) Print(c,ui,"error.catalog","Live skill catalog incomplete; rescan before continuing");
+        else Print(c,ui,"error.action","Action failed; see plugin log");
     }
 }
 void Workflow(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& s,bool& changed){
+    Button(c,ui,"action.scan","Scan Catalog & Kibo",Action::Scan,!d.running);
+    const auto working = std::count_if(d.pets.begin(),d.pets.end(),[](const Pet& p){ return p.working; });
+    ui->text(ui->user,StringView(Format(c,"stats.inventory","Owned: {0} | Idle: {1} | Working: {2}",
+        {std::to_string(d.pets.size()),std::to_string(d.pets.size()-working),std::to_string(working)})));
     int done{},missing{},todo{};for(const auto& e:d.catalog){done+=e.done;missing+=!e.done&&e.available.empty();todo+=!e.done&&!e.available.empty();}
-    ui->text(ui->user,StringView(Format(c,"stats.catalog","Synced: {0} | Ready: {1} | Missing: {2} | Done: {3}",{std::to_string(d.catalog.size()),std::to_string(todo),std::to_string(missing),std::to_string(done)})));
+    ui->text(ui->user,StringView(Format(c,"stats.catalog","Catalog: {0} | Ready: {1} | Missing: {2} | Done: {3}",{std::to_string(d.catalog.size()),std::to_string(todo),std::to_string(missing),std::to_string(done)})));
     ui->text(ui->user,StringView(Format(c,"stats.plan","Batches: {0} | Planned runs: {1}",{std::to_string(d.plan.batches),std::to_string(d.plan.runs)})));
     if(ui->begin_table(ui->user,StringView("##ksa_plan"),5,CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP,0,180)){
         ui->table_next_row(ui->user);
@@ -304,5 +349,5 @@ void CABBIRD_CALL Unload(void* raw) noexcept {try{delete static_cast<Context*>(r
 }
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor){
     if(!descriptor||descriptor->struct_size<sizeof(*descriptor)||descriptor->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
-    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi"),StringView("1.0.0"),Load,Start,Stop,Unload,Update,Draw};return Ok();
+    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / CarolBicsi"),StringView("1.0.0"),Load,Start,Stop,Unload,Update,Draw};return Ok();
 }

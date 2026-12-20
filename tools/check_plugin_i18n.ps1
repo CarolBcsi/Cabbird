@@ -64,7 +64,15 @@ foreach ($name in $Plugin) {
     } catch {
         Write-Host "  manifest 无法读取: $($_.Exception.Message)"; $anyFailed = $true; continue
     }
-    $sourceFiles = @(Get-ChildItem $dir -Recurse -File -Include *.c,*.h,*.cpp,*.hpp |
+    # The suite compiles the original components into its own DLL. A catalog
+    # containing only the entry-point labels must not pass the combined check.
+    $sourceDirs = @($dir)
+    if ($name -eq 'AppearanceSuite') {
+        foreach ($component in 'AppearanceTools','SpecialDormOutfit','DormOutfit','ModelSwap','PartsHide') {
+            $sourceDirs += Join-Path $root $component
+        }
+    }
+    $sourceFiles = @(Get-ChildItem -Path $sourceDirs -Recurse -File -Include *.c,*.h,*.cpp,*.hpp |
         Where-Object { $_.Name -notmatch '_tests?\.cpp$|^tests?\.cpp$' })
     # Header-only shared UI contributes keys to each package that uses it.
     if ($sourceFiles | Select-String -Pattern '#\s*include\s*[<"]cabbird/plugin_support/feature_hotkeys\.hpp[>"]' -List) {

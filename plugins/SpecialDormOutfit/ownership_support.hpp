@@ -1,5 +1,7 @@
 #pragma once
 #include "runtime_helpers.hpp"
+#include "dorm_ownership_query.hpp"
+#include "../shared/dorm_ownership_ipc.hpp"
 #include "cabbird/sdk/services/unity_method_hook.h"
 #include <atomic>
 #include <functional>
@@ -22,6 +24,9 @@ private:
  std::atomic<std::uint64_t> known_{},owned_{},epoch_{},revision_{};
  ManagedRef player_;std::uint32_t playerId_{};std::uint64_t seenEpoch_{};
  bool dormRead_{},clothingRead_{};
+ cabbird::plugins::dorm_ownership::AsyncQuery dormQuery_;
+ std::function<std::optional<bool>(Runtime&,std::uint32_t)> authenticDormOwnership_;
+ std::map<std::uint32_t,bool> dormItems_;
  static constexpr auto kWorld="Lens.Gameplay.Modules.Azur.AzurWorld";
  static Object* Table(Runtime& r,const std::string& table,int id){
   bool errors=false;auto* row=r.Invoke(r.Method("Azur.Gameplay.Table."+table+"Table","GetData","Azur.Gameplay.Table."+table,{"System.Int32","System.Boolean"},true),nullptr,{&id,&errors});
@@ -60,7 +65,23 @@ private:
    Require(found&&look.item>0,"Special dorm ownership item is missing");
   }
   std::uint64_t known=0,owned=0;
-  for(std::size_t i=0;i<looks.size();++i)if(!looks[i].clothing){auto item=static_cast<std::uint32_t>(looks[i].item);const auto bit=std::uint64_t{1}<<i;known|=bit;if(r.Value<bool>(Invoke(r,data,"GetIsHasSceneItem","System.Boolean",{"System.UInt32"},{&item})))owned|=bit;}
+  for(std::size_t i=0;i<looks.size();++i)if(!looks[i].clothing){
+   auto item=static_cast<std::uint32_t>(looks[i].item);
+   auto found=dormItems_.find(item);
+   if(found==dormItems_.end()){
+    const auto result=ResolveDormOwnership(bool(authenticDormOwnership_),[&]{
+     return authenticDormOwnership_(r,item);
+    },[&]() -> std::optional<bool> {
+     const auto answer=dormQuery_.Poll(item);
+     if(!answer)return {};
+     // Only immediate resolution on this Game callback can authorize this getter.
+     return answer->missing?r.Value<bool>(Invoke(r,data,"GetIsHasSceneItem","System.Boolean",{"System.UInt32"},{&item})):answer->owned;
+    });
+    if(!result)return; // Never publish a partial or unknown dorm snapshot.
+    found=dormItems_.emplace(item,*result).first;
+   }
+   const auto bit=std::uint64_t{1}<<i;known|=bit;if(found->second)owned|=bit;
+  }
   dormRead_=true;Publish(known,owned);if(log)log("Dorm ownership: one HomeSync snapshot for this login; owned mask="+std::to_string(owned));
  }
  void ReadClothing(Runtime& r,Object* manager,Object* player){
@@ -79,11 +100,13 @@ private:
 public:
  std::size_t Register(Look look){
   for(std::size_t i=0;i<looks.size();++i)if(looks[i].key==look.key){Require(looks[i].hero==look.hero&&looks[i].unit==look.unit&&looks[i].item==look.item,"Ownership catalog identity changed");return i;}
-  Require(looks.size()<64,"Too many special outfit ownership entries");looks.push_back(std::move(look));return looks.size()-1;
+  Require(looks.size()<64,"Too many special outfit ownership entries");dormRead_=false;looks.push_back(std::move(look));return looks.size()-1;
  }
  bool OwnedKey(const std::string& key)const{for(std::size_t i=0;i<looks.size();++i)if(looks[i].key==key)return Owned(i);return false;}
- bool RequiresCleanup()const{return hook_.handle.id!=0||bool(player_);}
- void Bind(const CabbirdUnityMethodHookServiceV1* hooks){hooks_=hooks;}
+ bool RequiresCleanup()const{return hook_.handle.id!=0||bool(player_)||dormQuery_.RequiresCleanup();}
+ void Bind(const CabbirdUnityMethodHookServiceV1* hooks,const CabbirdIpcServiceV1* ipc=nullptr){hooks_=hooks;dormQuery_.Bind(ipc);}
+ // Bind before polling, when both features share one plugin and one Game domain.
+ void BindAuthenticDormOwnership(std::function<std::optional<bool>(Runtime&,std::uint32_t)> query){authenticDormOwnership_=std::move(query);}
  bool Known(std::size_t index)const{return (known_.load(std::memory_order_acquire)&(std::uint64_t{1}<<index))!=0;}
  bool Owned(std::size_t index)const{return Known(index)&&(owned_.load(std::memory_order_acquire)&(std::uint64_t{1}<<index))!=0;}
  std::uint64_t Revision()const{return revision_.load(std::memory_order_acquire);}
@@ -91,17 +114,20 @@ public:
   Install(r);auto* manager=r.Invoke(r.Method(kWorld,"get_playerMgr","Azur.Gameplay.PlayerModule.PlayerManager",{},true));auto* player=manager?Invoke(r,manager,"get_myPlayerData","Azur.Gameplay.PlayerModule.MyPlayerData"):nullptr;
   auto id=manager?r.Value<std::uint32_t>(Invoke(r,manager,"get_myPlayerId","System.UInt32")):0;
   const auto epoch=epoch_.load(std::memory_order_acquire);
-  if(epoch!=seenEpoch_){Invalidate();player_={};playerId_=0;seenEpoch_=epoch;dormRead_=false;clothingRead_=false;}
+  if(epoch!=seenEpoch_){Invalidate();dormItems_.clear();dormQuery_.Reset();player_={};playerId_=0;seenEpoch_=epoch;dormRead_=false;clothingRead_=false;}
   // Missing world/player services while changing maps are not a logout.
   if(!player||!id)return;
-  if(id!=playerId_){Invalidate();playerId_=id;dormRead_=false;clothingRead_=false;}
+  if(id!=playerId_){Invalidate();dormItems_.clear();dormQuery_.Reset();playerId_=id;dormRead_=false;clothingRead_=false;}
   if(player!=player_.Get(r))player_=ManagedRef(r,player);
   if(!clothingRead_)ReadClothing(r,manager,player);
   if(!dormRead_)ReadDorm(r);
  }
  void Clear(Runtime&){
   active_.store(nullptr);
-  if(hook_.handle.id){auto status=hooks_->release(hooks_->user,hook_.handle);Require(cabbird::sdk::Succeeded(status)||status.code==CABBIRD_STATUS_V1_NOT_FOUND,"Ownership session callback release pending");hook_={sizeof(hook_)};}
+  CleanupBatch cleanup;
+  cleanup.Step([&]{dormQuery_.Reset();dormItems_.clear();});
+  cleanup.Step([&]{if(hook_.handle.id){auto status=hooks_->release(hooks_->user,hook_.handle);Require(cabbird::sdk::Succeeded(status)||status.code==CABBIRD_STATUS_V1_NOT_FOUND,"Ownership session callback release pending");hook_={sizeof(hook_)};}});
+  cleanup.Finish();
   Invalidate();player_={};
  }
 };

@@ -301,7 +301,7 @@ void MarkDelete(HANDLE handle) noexcept {
 }
 
 StorageResult RenameRelative(
-    HANDLE file, HANDLE parent, std::wstring_view target_name) {
+    HANDLE file, HANDLE parent, std::wstring_view target_name, bool replace) {
     const NativeApi& api = GetNativeApi();
     if (api.set_information == nullptr) {
         return Failure(StorageError::InternalFailure, ERROR_PROC_NOT_FOUND);
@@ -326,7 +326,7 @@ StorageResult RenameRelative(
     const std::size_t name_bytes = target_name.size() * sizeof(wchar_t);
     const std::size_t buffer_size =
         offsetof(NativeRenameInformationEx, file_name) + name_bytes;
-    rename.flags = kNtFileRenameReplaceIfExists | kNtFileRenamePosixSemantics;
+    rename.flags = replace ? kNtFileRenameReplaceIfExists | kNtFileRenamePosixSemantics : 0;
     rename.root_directory = parent;
     rename.file_name_length = static_cast<ULONG>(name_bytes);
     std::memcpy(rename.file_name.data(), target_name.data(), name_bytes);
@@ -405,7 +405,7 @@ public:
     }
 
     StorageResult WriteAtomic(
-        std::wstring_view relative_path, std::span<const std::byte> bytes) {
+        std::wstring_view relative_path, std::span<const std::byte> bytes, bool replace) {
         std::scoped_lock lock(operation_mutex_);
         if (!initialization_result_) return initialization_result_;
 
@@ -417,7 +417,7 @@ public:
         HANDLE parent{};
         result = ResolveParent(normalized, owned_parent, parent);
         if (!result) return result;
-        result = InspectTarget(parent, normalized.Leaf());
+        result = InspectTarget(parent, normalized.Leaf(), replace);
         if (!result) return result;
 
         UniqueHandle temp;
@@ -447,7 +447,7 @@ public:
             MarkDelete(temp.get());
             return Failure(StorageError::IoFailure, error, offset);
         }
-        result = RenameRelative(temp.get(), parent, normalized.Leaf());
+        result = RenameRelative(temp.get(), parent, normalized.Leaf(), replace);
         if (!result) {
             MarkDelete(temp.get());
             result.bytes_processed = offset;
@@ -546,7 +546,7 @@ private:
     }
 
     StorageResult InspectTarget(
-        HANDLE parent, std::wstring_view target_name) const noexcept {
+        HANDLE parent, std::wstring_view target_name, bool replace) const noexcept {
         UniqueHandle target;
         StorageResult result = OpenRelative(
             parent, target_name, FILE_READ_ATTRIBUTES, kShareAll, kNtFileOpen, 0, target);
@@ -554,7 +554,9 @@ private:
             if (result.win32_error == ERROR_FILE_NOT_FOUND) return Success();
             return result;
         }
-        return RequireRegularFile(target.get());
+        result = RequireRegularFile(target.get());
+        if (!result || replace) return result;
+        return Failure(StorageError::IoFailure, ERROR_ALREADY_EXISTS);
     }
 
     StorageResult CreateTemp(HANDLE parent, UniqueHandle& temp) const noexcept {
@@ -622,7 +624,17 @@ StorageResult ReliableStorage::WriteAtomic(
     std::wstring_view relative_path, std::span<const std::byte> bytes) noexcept {
     if (!impl_) return Failure(StorageError::OutOfMemory, ERROR_NOT_ENOUGH_MEMORY);
     try {
-        return impl_->WriteAtomic(relative_path, bytes);
+        return impl_->WriteAtomic(relative_path, bytes, true);
+    } catch (...) {
+        return ExceptionFailure();
+    }
+}
+
+StorageResult ReliableStorage::WriteAtomicIfAbsent(
+    std::wstring_view relative_path, std::span<const std::byte> bytes) noexcept {
+    if (!impl_) return Failure(StorageError::OutOfMemory, ERROR_NOT_ENOUGH_MEMORY);
+    try {
+        return impl_->WriteAtomic(relative_path, bytes, false);
     } catch (...) {
         return ExceptionFailure();
     }

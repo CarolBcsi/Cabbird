@@ -1,5 +1,6 @@
 #include "runtime.hpp"
 #include <vector>
+#include <optional>
 #include <cstdint>
 #pragma once
 #include <string>
@@ -17,6 +18,8 @@ struct StatusSnapshot {
 // Game thread only; copies the current native catalog and saved selection counts.
 StatusSnapshot ReadSnapshot();
 bool Initialize(Il2cpp &, std::string &);
+// Game only: absent while native data or original ownership is unknown.
+std::optional<bool> AuthenticOwnership(std::uint32_t item);
 bool Owns(std::string_view);
 bool Set(std::string_view, double, std::string &);
 bool Action(std::string_view, std::string &);

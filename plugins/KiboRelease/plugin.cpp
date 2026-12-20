@@ -2597,7 +2597,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor))
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {nullptr, 0}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-                   StringView(kId), StringView(kName), StringView("Cabbird"), StringView("1.1.0"),
+                   StringView(kId), StringView(kName), StringView("Cabbird / Sakuya / CarolBicsi"), StringView("1.1.0"),
                    Load, Start, Stop, Unload, Update, Draw};
     return Success();
 }

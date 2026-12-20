@@ -2,10 +2,12 @@
 // for the hero's current dorm item) outside the dorm too. TDUnit.get_model is detoured so the world unit
 // of a chosen hero loads the dorm unit's prefab; the unit id, and with it the world animation timeline,
 // stays the game's own. Nothing is sent to the server, other players keep seeing the real outfit.
+#include "../shared/appearance_layout.hpp"
+#include "../AppearanceTools/extra_components.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
-#include "cabbird/sdk/services/unity_method_hook.h"
+#include "../shared/appearance_model_hook.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -46,107 +48,11 @@ struct HeroRow {
     std::string name;
 };
 
-// Model arrays a world unit row (by rowOffset) loads instead of its own. Strong handles keep the
-// arrays alive until no detour can still be reading this snapshot.
-// The last owner may be a detour on another game thread, outside any with_runtime callback, so the
-// handles go back through the service's release_handles, which attaches the calling thread itself.
-struct Swap {
-    explicit Swap(const CabbirdIl2CppServiceV2* service) : service(service) {}
-    Swap(const Swap&) = delete;
-    Swap& operator=(const Swap&) = delete;
-    ~Swap() {
-        if (!handles.empty()) static_cast<void>(service->release_handles(service->user, handles.data(), handles.size()));
-    }
-    void Add(std::int32_t row, Object* model, CabbirdIl2CppGCHandleV1 handle) {
-        handles.push_back(handle);
-        models[row] = model;
-    }
-    const CabbirdIl2CppServiceV2* service;
-    std::vector<CabbirdIl2CppGCHandleV1> handles;
-    std::unordered_map<std::int32_t, Object*> models;
-};
+using appearance::ModelHook;
+using appearance::Swap;
 
-// TDUnit.get_model detour. TDUnit is a struct, so the receiver is the unboxed row; the snapshot is
-// replaced whole, so the detour only loads one pointer.
-class ModelHook final {
-    using Original = Object*(CABBIRD_CALL*)(void*, const CabbirdMethodInfoV1*);
-
-public:
-    void Bind(const CabbirdUnityMethodHookServiceV1* service) noexcept { service_ = service; }
-    void Install(native::Runtime& r, Object* row) {
-        if (info_.handle.id) {
-            native::Require(cabbird::sdk::Succeeded(service_->refresh(service_->user, info_.handle)), "Outfit hook changed");
-            return;
-        }
-        using cabbird::sdk::StringView;
-        const std::string type = std::string(kTable) + "TDUnit";
-        method_ = r.Method(type, "get_model", "System.String[]", {}, false);
-        // rowOffset as seen from the unboxed receiver the detour gets.
-        const auto boxed = r.Api().il2cpp_field_get_offset(r.Field(type, "rowOffset", "System.Int32"));
-        const auto header = static_cast<std::size_t>(static_cast<const char*>(r.Api().v1.il2cpp_object_unbox(row)) -
-            reinterpret_cast<const char*>(row));
-        native::Require(boxed >= header, "TDUnit.rowOffset layout is unexpected");
-        rowOffset_ = boxed - header;
-        CabbirdUnityMethodHookRequestV1 request{sizeof(request)};
-        request.method = {sizeof(request.method), CABBIRD_UNITY_METHOD_V1_INSTANCE, StringView("GameAssembly.dll"),
-            StringView("Azur.Gameplay.Table.TDUnit"), StringView("get_model"), StringView("System.String[]"), nullptr, 0};
-        request.detour = reinterpret_cast<void*>(Detour);
-        request.passthrough = &passthrough_;
-        request.label = StringView("cabbird.dorm-outfit.model");
-        active_.store(this, std::memory_order_release);
-        if (!cabbird::sdk::Succeeded(service_->create(service_->user, &request, &info_))) {
-            if (!info_.handle.id) active_.store(nullptr, std::memory_order_release);
-            throw std::runtime_error("Unit model hook is unavailable");
-        }
-    }
-    bool Release() noexcept {
-        swap_.store(nullptr);
-        if (!info_.handle.id) return true;
-        const auto status = service_->release(service_->user, info_.handle);
-        if (!cabbird::sdk::Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return false;
-        info_ = {sizeof(info_)};
-        active_.store(nullptr, std::memory_order_release);
-        return true;
-    }
-    void Publish(std::shared_ptr<const Swap> swap) { swap_.store(std::move(swap)); }
-
-private:
-    static Object* CABBIRD_CALL Detour(void* self, const CabbirdMethodInfoV1* method) noexcept {
-        const auto original = reinterpret_cast<Original>(passthrough_);
-        try {
-            auto* owner = active_.load(std::memory_order_acquire);
-            if (!owner) return original ? original(self, method) : nullptr;
-            CabbirdGenerationHandleV1 lease{};
-            if (!cabbird::sdk::Succeeded(owner->service_->begin_callback(owner->service_->user, owner->info_.handle, &lease)))
-                return original ? original(self, method) : nullptr;
-            struct End {
-                const CabbirdUnityMethodHookServiceV1* service; CabbirdGenerationHandleV1 lease;
-                ~End() { try { static_cast<void>(service->end_callback(service->user, lease)); } catch (...) {} }
-            } end{owner->service_, lease};
-            if (self && !((owner->info_.flags & CABBIRD_UNITY_METHOD_HOOK_V1_INTERPRETED) && method != owner->method_)) {
-                if (const auto swap = owner->swap_.load()) {
-                    std::int32_t row{};
-                    std::memcpy(&row, static_cast<const char*>(self) + owner->rowOffset_, sizeof(row));
-                    if (const auto found = swap->models.find(row); found != swap->models.end()) return found->second;
-                }
-            }
-            return original ? original(self, method) : nullptr;
-        } catch (...) {
-            return nullptr;
-        }
-    }
-    inline static std::atomic<ModelHook*> active_{};
-    inline static std::uintptr_t passthrough_{};
-    const CabbirdUnityMethodHookServiceV1* service_{};
-    CabbirdUnityMethodHookInfoV1 info_{sizeof(info_)};
-    const CabbirdMethodInfoV1* method_{};
-    std::size_t rowOffset_{};
-    std::atomic<std::shared_ptr<const Swap>> swap_;
-};
-
-struct Context {
-    explicit Context(const CabbirdHostApiV1* host) : text(host) {}
-    Localizer text;
+struct Context : AppearancePanel {
+    using AppearancePanel::AppearancePanel;
     ConfigStore config;
     // Hero config id -> default dorm pajama unit, from the shipped table snapshot; the live
     // TDHomeDormScene table is only parsed while the home is loaded.
@@ -155,10 +61,9 @@ struct Context {
     ModelHook hook;
     const CabbirdCoreServiceV1* core{};
     const CabbirdIl2CppServiceV2* il2cpp{};
-    const CabbirdWindowServiceV1* windows{};
     const CabbirdGameLifecycleServiceV1* lifecycle{};
-    CabbirdGenerationHandleV1 window{}, cleanup{};
-    std::atomic_bool running{}, dirty{true};
+    CabbirdGenerationHandleV1 cleanup{};
+    std::atomic_bool dirty{true};
     std::mutex mutex;
     Settings settings;            // guarded by mutex
     std::vector<HeroRow> rows;    // guarded by mutex
@@ -273,7 +178,7 @@ std::shared_ptr<const Swap> BuildSwap(native::Runtime& r, const CabbirdIl2CppSer
         auto* dormRow = Row(r, "TDUnit", dorm);
         if (!worldRow || !dormRow) continue;
         hook.Install(r, worldRow);
-        auto* model = Call(r, dormRow, "get_model", "System.String[]");
+        auto* model = hook.ReadOriginal(r, dormRow);
         if (!model) continue;
         const auto handle = r.Api().v1.il2cpp_gchandle_new(model, false);
         native::Require(handle != nullptr, "GC handle for the dorm model is unavailable");
@@ -425,6 +330,9 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noex
             c.applied = std::move(wanted);
             c.reload = true;
         }
+        // Reclaim the hook after the other plugin unloads, even with unchanged settings.
+        if (!c.applied.empty()) c.hook.Install(r, Row(r, "TDUnit", c.applied.begin()->first));
+        if (c.hook.CompositionChanged()) c.reload = true;
         if (c.reload && ReloadFormation(r)) c.reload = false;
         if (settings.enabled && !c.reload) {
             try { InspectModels(c, r); }
@@ -469,7 +377,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     try {
         if (!ui || ui->struct_size < sizeof(*ui) || !ui->checkbox || !ui->text) return;
         const WindowFrame frame(c.windows, c.window);
-        if (!frame) return;
+        if (!frame || !c.DrawNavigation(ui)) return;
         using cabbird::sdk::StringView;
         Settings settings;
         std::vector<HeroRow> rows;
@@ -482,13 +390,13 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         }
         bool changed{};
         int enabled = settings.enabled;
-        if (ui->checkbox(ui->user, StringView(c.text.Text("enabled", "Wear the dorm look outside the dorm")), &enabled)) {
+        if (ui->checkbox(ui->user, StringView(c.text.Text("dorm-outfit.enabled", "Wear the dorm look outside the dorm")), &enabled)) {
             settings.enabled = enabled != 0;
             changed = true;
         }
         if (!error.empty()) {
             const std::string_view arguments[]{error};
-            ui->text(ui->user, StringView(c.text.Format("error", "Error: {0}", arguments)));
+            cabbird::plugins::appearance_ui::Wrapped(ui, StringView(c.text.Format("dorm-outfit.error", "Error: {0}", arguments)));
         }
         if (settings.enabled) {
             auto& heroes = settings.heroes;
@@ -525,21 +433,20 @@ CabbirdStatusV1 CABBIRD_CALL RestoreFormation(void* raw, const CabbirdIl2CppApiV
 CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        c.hook.Publish(nullptr);
         const bool worn = !c.applied.empty();
+        if (!c.hook.Release()) return Status(CABBIRD_STATUS_V1_FAILED);
         c.applied.clear();
         c.reload = false;
-        if (!c.hook.Release()) return Status(CABBIRD_STATUS_V1_FAILED);
         if (worn) static_cast<void>(c.il2cpp->with_runtime_v2(c.il2cpp->user, RestoreFormation, &c));
         return Ok();
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 
-CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
+CabbirdStatusV1 LoadInternal(const CabbirdHostApiV1* host, void** output, AppearanceNavigation* shared) noexcept {
     if (!host || !output) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *output = nullptr;
     try {
-        auto c = std::make_unique<Context>(host);
+        auto c = std::make_unique<Context>(host, shared);
         c->core = Query<CabbirdCoreServiceV1>(host, CABBIRD_CORE_SERVICE_V1_ID);
         const auto invocation = cabbird::sdk::Host(host).Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID, 2);
         c->il2cpp = invocation && invocation.get()->struct_size >= sizeof(CabbirdIl2CppServiceV2) ? invocation.get() : nullptr;
@@ -551,7 +458,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             !c->lifecycle->register_stop_cleanup || !c->lifecycle->unregister_stop_cleanup || !hooks || !hooks->create ||
             !hooks->refresh || !hooks->release || !hooks->begin_callback || !hooks->end_callback)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
-        c->hook.Bind(hooks);
+        c->hook.Bind(hooks, ModelHook::Layer::Dorm);
         std::size_t size{};
         auto status = c->core->plugin_directory(c->core->user, nullptr, &size);
         if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_BUFFER_TOO_SMALL) return status;
@@ -576,17 +483,21 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 
+CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
+    return LoadInternal(host, output, nullptr);
+}
+
 CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        const auto title = c.text.Text("window.title", "Dorm Outfit");
+        const auto title = c.text.Text("dorm-outfit.window.title", "Dorm Outfit");
         CabbirdWindowSpecV1 spec{sizeof(spec)};
         spec.id = cabbird::sdk::StringView("dorm-outfit");
         spec.title = cabbird::sdk::StringView(title);
         spec.initial_width = 360; spec.initial_height = 420;
-        spec.minimum_width = 100; spec.minimum_height = 100;
+        spec.minimum_width = 320; spec.minimum_height = 180;
         spec.maximum_width = 8192; spec.maximum_height = 8192; spec.default_open = 1;
-        const auto status = c.windows->register_window(c.windows->user, &spec, &c.window);
+        const auto status = c.RegisterWindow(AppearancePage::Dorm, spec);
         if (Succeeded(status)) c.running.store(true);
         return status;
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
@@ -595,9 +506,9 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
 CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        c.running.store(false);
+        if (!c.BeginStop()) return Ok();
         const bool saved = c.config.Stop();
-        if (!c.applied.empty() || !saved) return Status(CABBIRD_STATUS_V1_FAILED);
+        if (!c.applied.empty() || !c.hook.Released() || !saved) return Status(CABBIRD_STATUS_V1_FAILED);
         if (c.cleanup.id) {
             const auto status = c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.cleanup);
             if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return status;
@@ -615,7 +526,15 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
 void CABBIRD_CALL Unload(void* raw) noexcept { try { delete static_cast<Context*>(raw); } catch (...) {} }
 } // namespace
 
+#ifdef CABBIRD_COMBINED_APPEARANCE
+CabbirdStatusV1 DormOutfitComponentLoad(const CabbirdHostApiV1* host, void** output, AppearanceNavigation& shared) noexcept {
+    return LoadInternal(host, output, &shared);
+}
+
+extern "C" CabbirdStatusV1 CABBIRD_CALL DormOutfitComponentEntry(CabbirdPluginDescriptorV1* descriptor) {
+#else
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor) {
+#endif
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) ||
         descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,

@@ -10,7 +10,7 @@
 ## 1. 字段
 
 必需 9 个：`schemaVersion` `id` `name` `version` `entry` `api` `games` `builds` `loadPhase`。
-可选：`description` `author` `license` `audience` `dependencies` `services` `capabilities`。
+可选：`description` `author` `license` `audience` `dependencies` `conflicts` `services` `capabilities`。
 Schema 是 `additionalProperties: false`——多写一个字段就是 `SchemaViolation`。
 
 | 字段 | 约束（来自 schema） |
@@ -28,6 +28,7 @@ Schema 是 `additionalProperties: false`——多写一个字段就是 `SchemaVi
 | `builds` | 1–128 项，每项 `^[a-z0-9][a-z0-9._-]*\*?$`，且必须是 `<game-id>-<模式>` |
 | `loadPhase` | 目前只接受 **`game-ready`** |
 | `dependencies[]` | `{id, version, optional?}`，最多 128 项，不允许自依赖 |
+| `conflicts[]` | 不能同时加载的插件 ID，最多 128 项且不得重复或包含自身。任一方声明即生效。启用目标及其必需依赖与已有启用项冲突时不保存本次更改；实际加载前也会检查驻留和隔离的插件，包括热重载与回滚。不会自动卸载另一方或删除配置。旧宿主不识别此字段，请同步更新 Core |
 | `services[]` | `{id, minVersion, optional?}`，最多 128 项，不允许重复 |
 | `capabilities[]` | 最多 64 项，不允许重复 |
 

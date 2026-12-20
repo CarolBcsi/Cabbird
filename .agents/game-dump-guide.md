@@ -50,6 +50,8 @@
 
 ## 与上次 dump 比较并适配插件
 
+遇到“同一物种有多条技能任务”的情况，先用当前日服 `tables/pet.json` 的 `iconographyTaskId` 和 `TDPet.get_iconographyTaskId(): List<int>` 找到该物种实际引用的根，再按 `tables/iconography_task.json` 的 `nextTaskId` 核对阶段。35107086 表有 216 个有效技能根，物种 500367 引用 3115 而不是同条件的 3133；不能按任务条件匹配到的行数要求客户端同步，也不得把表定义当作玩家进度。装备助手还要把 `accessory_level.return_item` 的材料、霊精、微粒和货币全量核对，不以任意一项余额变化替代完整对账。
+
 此核验也适用于每次上游合并，不仅是游戏版本更新。先将每项实际调用与完整配对 dump 的接收者、静态/实例属性、参数、返回值、字段类型和尺寸对应，再对依赖资源的功能核对 JP 表结构、实际行、技能阶段与资源标识。当前可读证据为 current-jp-35107086-2026-12-17/dump.cs、D:/AzurPro/AzurPromiliaData/JP/tables/；D:/AzurPro/AzurPromiliaData/apc/combat_skills.json 只能证明其实际包含的数据，不能未经检查当作完整技能时间轴。无资源依赖需说明源码依据。先适配、后优化，最后对最终源码重新验证；dump 声明存在、资源号未变或构建成功均不能替代行为验证。本次按用户要求覆盖全部插件，后续按当次合并与依赖影响范围核对，具体状态回写 integration-requirements，不重复建立指南。
 
 1. 比较新旧的输入哈希、metadata 哈希、`dump.cs` 声明、方法签名、字段布局和方法 RVA；仅比较文件名、大小或修改时间不够。工具版本或配置变化可能改变生成文件的字节顺序，因此哈希不同也不能单独证明游戏 ABI 改变。

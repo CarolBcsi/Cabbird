@@ -18,6 +18,7 @@ install(CODE "
     " COMPONENT GameRuntime)
 
 install(TARGETS cabbird_cli cabbird_plugin_tool RUNTIME DESTINATION . COMPONENT Tools)
+install(FILES tools/import_dorm_settings.py DESTINATION tools COMPONENT Tools)
 install(FILES tools/theme_layout_editor/index.html
     DESTINATION tools/theme_layout_editor COMPONENT Tools)
 

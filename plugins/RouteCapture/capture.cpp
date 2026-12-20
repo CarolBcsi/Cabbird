@@ -1987,6 +1987,10 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         {
             std::scoped_lock guard(c.lock);
             if (c.seen_revision != c.revision) {
+                // #286 (KaynXu; local integration: CarolBicsi): a stop empty for one list may match the next.
+                if (c.s.targets != c.published.targets || c.s.killTargets != c.published.killTargets ||
+                    c.s.workPicks != c.published.workPicks)
+                    c.engine.ForgetEmptyStops();
                 c.s = c.published;
                 c.seen_revision = c.revision;
             }

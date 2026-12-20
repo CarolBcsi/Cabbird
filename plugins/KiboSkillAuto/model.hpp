@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Native port of mayuzumi's KiboSkillAuto, PR 281 / 3df2634
+// Original: mayuzumi (#281, 3df2634) | Native C++ port: CarolBicsi
 #pragma once
 #include <algorithm>
 #include <array>
@@ -16,7 +16,7 @@
 namespace ksa {
 using Guid = std::uint64_t;
 struct Task { int id{}, count{}; bool complete{}; };
-struct TaskRow { int id{}, next{}, condition{}, species{}, target{50}; };
+struct TaskRow { int id{}, next{}, condition{}, species{}, target{}; };
 // JP iconography_task: condition|species|stage target. This describes a
 // task definition, not a player's progress or a complete handbook snapshot.
 inline std::optional<TaskRow> SkillDefinition(int id, int next, std::string_view condition) {
@@ -33,7 +33,7 @@ inline std::optional<TaskRow> SkillDefinition(int id, int next, std::string_view
 }
 struct Pet { int species{}; Guid guid{}; std::string name; bool working{}; };
 struct Entry {
-    int species{}, task{}, count{}, target{50}, remaining{}, working{};
+    int species{}, task{}, count{}, target{}, remaining{}, working{};
     std::string name;
     bool done{};
     std::vector<Guid> available;
@@ -46,20 +46,49 @@ struct Plan { std::vector<Batch> preview; int batches{}, runs{}; };
 // Follow the final task stage; an intermediate complete flag is not completion
 // of the final 50-cast task. Hash/dictionary enumeration order is irrelevant.
 inline int ChainTarget(const std::map<int, TaskRow>& rows, int id) {
-    int target = 50; std::set<int> visited;
-    for (int i = 0; i < 20 && id && visited.insert(id).second; ++i) {
-        auto it = rows.find(id); if (it == rows.end()) break;
-        if (it->second.target > 0) target = it->second.target;
-        id = it->second.next;
+    int species{}, target{};
+    while (id) {
+        auto it = rows.find(id);
+        if (it == rows.end()) return 0;
+        const auto& row = it->second;
+        if (row.id != id || row.condition != 13081 || row.species <= 0 ||
+            (species && row.species != species) || row.target <= target) return 0;
+        species = row.species;
+        target = row.target; // Strictly increasing stages rule out cycles
+        id = row.next;
     }
     return target;
 }
+
+// The task table retains historical chains. A species owns only the chains
+// reachable from its current TDPet.iconographyTaskId, not every matching row.
+inline bool BindSkillChains(std::map<int,TaskRow>& rows, const std::map<int,std::vector<int>>& roots) {
+    std::set<int> active;
+    for (const auto& [species, ids] : roots) {
+        for (int id : ids) {
+            const auto found = rows.find(id);
+            if (found == rows.end()) return false;
+            if (found->second.condition != 13081) continue;
+            if (found->second.species != species || !ChainTarget(rows,id)) return false;
+            for (; id; id = rows.at(id).next)
+                if (!active.insert(id).second) return false;
+        }
+    }
+    if (active.empty()) return false;
+    // Keep known non-active IDs distinguishable from unknown task data.
+    for (auto& [id,row] : rows)
+        if (row.condition == 13081 && !active.contains(id)) row = TaskRow{id};
+    return true;
+}
+
 inline std::optional<Task> SelectTask(const std::vector<Task>& tasks, const std::map<int, TaskRow>& rows, int species) {
     std::optional<Task> best; bool bestDone{};
     for (const auto& t : tasks) {
         auto row = rows.find(t.id);
         if (row == rows.end() || row->second.condition != 13081 || row->second.species != species) continue;
-        const bool done = t.count >= ChainTarget(rows, t.id) || (t.complete && !row->second.next);
+        const int target = ChainTarget(rows, t.id);
+        if (!target || t.count < 0) continue;
+        const bool done = t.count >= target || (t.complete && !row->second.next);
         if (!best || (done != bestDone ? done : t.count != best->count ? t.count > best->count : t.id > best->id)) {
             best = t; bestDone = done;
         }
@@ -179,20 +208,18 @@ inline std::vector<int> EnterModes(int selected, int working, const std::string&
 }
 struct Scene {
     bool dungeon{}, abyss{}, loaded{}, controlled{}, proxyReady{true}, popup{}, exiting{};
-    int controlIndex{-1}, entity{}, trigger{};
-    Guid hero{};
+    int controlIndex{-1}, entity{}, trigger{}, dungeonId{};
+    Guid hero{}, pet{};
     std::array<float, 3> position{};
 };
 struct Skill {
     std::optional<float> cooldown; int id{}, currentId{}, currentSlot{};
 };
 inline bool CastConfirmed(const Skill& skill, const Skill& before) {
-    if (skill.cooldown) {
-        const auto now = *skill.cooldown; const auto base = before.cooldown.value_or(-1.797667e9f);
-        if ((base < -1e6f && now > -1e6f) || (now >= 0 && std::abs(now - base) > .01f) ||
-            (now > -1e6f && now > base + .05f)) return true;
-    }
-    return skill.currentSlot == 5 || (before.id && skill.currentId == before.id);
+    if (skill.cooldown && before.cooldown && *skill.cooldown > *before.cooldown + .01f &&
+        *skill.cooldown > -1e6f) return true;
+    return (skill.currentSlot == 5 && before.currentSlot != 5) ||
+           (before.id && skill.currentId == before.id && before.currentId != before.id);
 }
 inline bool Visible(const Entry& e, int view, std::string filter) {
     if ((view == 0 && (e.done || e.available.empty())) || (view == 1 && (e.done || !e.available.empty())) || (view == 2 && !e.done)) return false;

@@ -34,7 +34,8 @@ CMake 文件、构建产物或正在运行的游戏文件来掩盖源码问题�
    target，运行对应的单元、契约或集成验证；仅在跨共享模块边界、修改构建图/公开 ABI/发布打包，
    或用户明确要求时扩大范围。不得仅因改动属于 Runtime、Launcher、CMake 或工具等类别就默认扩大
    验证范围。具体命令见 `.agents/tooling.md`。
-5. 完成前执行 `git diff --check`，检查暂存差异，并说明实际执行的验证或未执行原因。 插件版本或身份变动时核对源码入口 descriptor 与 manifest 的 id/name/version，不能只更新 manifest；离线包校验不执行 DLL 握手，也不能替代功能验证。
+5. 完成前执行 `git diff --check`，检查暂存差异，并说明实际执行的验证或未执行原因。插件版本、身份或署名变动时核对源码入口 descriptor 与 manifest 的 id/name/version/author，不能只更新 manifest；离线包校验不执行 DLL 握手，也不能替代功能验证。
+   保留原作者及其命名空间；本分支实际修改或原生移植的插件在原署名后注明 CarolBicsi（GitHub 账号 CarolBcsi）。组合插件按组件保留作者与贡献来源，核对用户指南、NOTICE 和实际安装包，不能只写合并者或把未采用的 PR 记为已合入。
 6. `.local/` 保存本机私有代码与输入，`.temp/` 保存临时 fixture 和验证产物；两者中的源码、测试代码和构建脚本禁止暂存、提交或通过
    `git add -f` 强制加入。需要纳入版本控制的实现必须移到受版本管理的模块目录。
 7. 用户要求整合后提交时，先逐项确认源码与必要指导文档，再构建所有受影响插件；插件源码或包资源变化时，把构建生成的 DLL、manifest、locales、profile、assets 同步到常用测试包并核对，不复制仓库外或旧构建目录中的 DLL。提交只包含明确的项目文件；推送前核对目标分支远端头并采用普通 fast-forward push。PR 专用工作树的修复要分别提交/推送到原 PR 分支，不与主工作树改动混为一个提交。
@@ -138,6 +139,8 @@ CMake 文件、构建产物或正在运行的游戏文件来掩盖源码问题�
 禁止仅保存在内存中或在 Game/Render 回调中执行配置文件 I/O；临时运行状态和游戏对象句柄不属于持久化设置。
 
 ## 内建插件注册
+
+外观插件的交付和维护规则：常用包与发布包内同时保留 AppearanceTools、SpecialDormOutfit、DormOutfit、ModelSwap、PartsHide 五个独立原版，以及第六个单独的 AppearanceSuite（外观工具五合一）。同包安装，原版组和五合一分开启用，不能通过删旧包或要求切换目录替代。原五个是本次交付后的固定对照基线；以后涉及这五个插件的上游代码、PR、适配和本地功能更新只移植到 `plugins/AppearanceSuite/`，不能顺手改动原版或通过共用源码改变原版。维护方式及验收见 `.agents/integration-requirements.md`。
 
 内建插件构建信息统一写在 `cmake/CabbirdBuiltinPlugins.cmake` 的
 `if(CABBIRD_BUILD_BUILTIN_PLUGINS)` 块内，由根 `CMakeLists.txt` 编排。

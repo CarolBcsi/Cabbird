@@ -3,7 +3,7 @@
   "id": "cabbird.camera-tools",
   "name": "Camera Tools",
   "description": "Adjusts extra view distance and field of view, provides a free camera with optional scene streaming, and teleports to the camera position in developer mode.",
-  "author": "Cabbird",
+  "author": "Cabbird / CarolBicsi",
   "license": "AGPL-3.0-only",
   "version": "1.0.0",
   "entry": "plugin.dll",

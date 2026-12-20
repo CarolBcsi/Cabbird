@@ -7,9 +7,12 @@
 #include "cabbird/plugin_support/native_reply.hpp"
 #include "equip_rules.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -34,6 +37,15 @@ constexpr std::int32_t kAccountChanged = -3;
 constexpr std::int32_t kCancelled = -4;
 constexpr std::int32_t kUnavailable = -5;
 constexpr std::int32_t kSendFailed = -6;
+// Enhance (upgrade) outcomes.
+constexpr std::int32_t kReconcileMismatch = -7;   // essence drop or level did not match the table
+constexpr std::int32_t kFatalEssence = -8;        // a non-whitelisted essence was consumed; latched
+constexpr std::int32_t kLevelUnconfirmed = -9;    // answered but the level never rose by one
+constexpr std::int32_t kPiggyUnverified = -10;   // preview, removal or full return could not be reconciled
+
+// Upper bound on reflective item reads done in one Game frame by a runner's pick loop, so a long
+// run of skipped guids cannot stall a single callback; the loop continues on the next frame.
+constexpr std::size_t kPickBudget = 150;
 
 inline bool TablesReady(Runtime& r) {
     return r.Value<bool>(r.Invoke(r.Method("Azur.Gameplay.Core.Table.TableMgr", "TableLoadReady", "System.Boolean", {}, true)));
@@ -43,10 +55,13 @@ inline Object* Manager(Runtime& r, Kind kind) {
         ? inventory::Static(r, inventory::World, "get_AccessoryMgr", kAccessoryManager)
         : inventory::Static(r, inventory::World, "get_SoulEssenceMgr", kSoulManager);
 }
-// Owned item guids, read once per scan.
+// An unavailable list is not evidence that the last accessory was removed.
 inline std::vector<std::int32_t> Guids(Runtime& r, Object* manager, Kind kind) {
-    if (kind == Kind::Accessory)
-        return r.Ints(inventory::Call(r, manager, "getAccessoryGuidList", "System.Collections.Generic.List<System.Int32>"), 10000);
+    if (kind == Kind::Accessory) {
+        auto* list = inventory::Call(r, manager, "getAccessoryGuidList", "System.Collections.Generic.List<System.Int32>");
+        cabbird::plugins::native::Require(list != nullptr, "Accessory list unavailable");
+        return r.Ints(list, 10000);
+    }
     std::vector<std::int32_t> result;
     for (auto* key : r.Keys(inventory::Call(r, manager, "getSoulEssenceMap", "@ref"), 10000))
         result.push_back(r.Value<std::int32_t>(key));
@@ -56,6 +71,57 @@ inline Object* Find(Runtime& r, Object* manager, Kind kind, std::int32_t guid) {
     auto id = guid;
     return inventory::Call(r, manager, kind == Kind::Accessory ? "getAccessory" : "getsoulessenceItem", "@ref",
         {"System.Int32"}, {&id});
+}
+
+// Currency and bag reads for the particle overview, the enhance preview and runtime prechecks.
+// Particles (700..708) and uni (2) are currencies on MyPlayerData; essences and materials are
+// bag items. GetElementCurrencyMaxNum returns the live particle cap (0 or below means unknown).
+inline Object* MyPlayer(Runtime& r) {
+    auto* player = inventory::Static(r, inventory::World, "get_playerMgr", "Azur.Gameplay.PlayerModule.PlayerManager");
+    return player ? inventory::Call(r, player, "get_myPlayerData", "Azur.Gameplay.PlayerModule.MyPlayerData") : nullptr;
+}
+inline Object* Bag(Runtime& r) {
+    return inventory::Static(r, inventory::World, "get_BagMgr", "Azur.Gameplay.PlayerModule.BagManager");
+}
+inline long long Currency(Runtime& r, Object* mine, int id) {
+    if (!mine) return 0;
+    auto cid = static_cast<std::int32_t>(id);
+    return r.Value<std::int64_t>(inventory::Call(r, mine, "GetCurrencyNum", "System.Int64", {"System.Int32"}, {&cid}));
+}
+inline long long CurrencyMax(Runtime& r, Object* mine, int id) {
+    if (!mine) return 0;
+    auto cid = static_cast<std::int32_t>(id);
+    return r.Value<std::int64_t>(inventory::Call(r, mine, "GetElementCurrencyMaxNum", "System.Int64", {"System.Int32"}, {&cid}));
+}
+inline int ItemCount(Runtime& r, Object* bag, int id) {
+    if (!bag) return 0;
+    auto iid = static_cast<std::int32_t>(id);
+    return r.Value<std::int32_t>(inventory::Call(r, bag, "getItemNumByItemId", "System.Int32", {"System.Int32"}, {&iid}));
+}
+
+// Fills a Balances snapshot for the overview and the plan builders. Material ids are only those
+// referenced by rarity<=1 accessories (the ones enhance and piggy can touch), kept small.
+inline bool ReadBalances(Runtime& r, const equiphelper::Costs& costs, equiphelper::Balances& out) {
+    out = {};
+    auto* mine = MyPlayer(r);
+    auto* bag = Bag(r);
+    if (!mine || !bag) return false;
+    for (int i = 0; i < equiphelper::kEssenceCount; ++i)
+        out.essence[static_cast<std::size_t>(i)] = ItemCount(r, bag, equiphelper::kEssenceFirst + i);
+    for (int i = 0; i < equiphelper::kParticleCount; ++i) {
+        out.particle[static_cast<std::size_t>(i)] = Currency(r, mine, equiphelper::kParticleFirst + i);
+        out.particleCap[static_cast<std::size_t>(i)] = CurrencyMax(r, mine, equiphelper::kParticleFirst + i);
+    }
+    out.uni = Currency(r, mine, equiphelper::kUniCurrency);
+    std::set<int> materials;
+    for (const auto& [id, info] : costs.All()) {
+        if (info.rarity > 1) continue;
+        for (const auto& row : info.cost)
+            for (const auto& ci : row)
+                if (ci[0] == 3 && !equiphelper::IsEssence(ci[1])) materials.insert(ci[1]);
+    }
+    for (const int id : materials) out.material[id] = ItemCount(r, bag, id);
+    return true;
 }
 
 struct ConfigInfo {
@@ -150,7 +216,9 @@ inline Object* UIntArray(Runtime& r, const std::vector<std::int32_t>& values) {
     return array;
 }
 
-enum class Action : int { Lock = 0, Unlock = 1, Smelt = 2 };
+enum class Action : int { Lock = 0, Unlock = 1, Smelt = 2, Upgrade = 3, SmeltPiggy = 4 };
+// Same native smelt request, but piggy runs never batch, retry, or count removal alone.
+inline bool SmeltLike(Action action) { return action == Action::Smelt || action == Action::SmeltPiggy; }
 
 struct Pace {
     double delay{1.0};       // seconds between two requests
@@ -168,19 +236,48 @@ class Runner final {
 public:
     using Allowed = std::function<bool(Runtime&, Object*)>;
 
-    void Begin(Runtime& r, std::uint32_t owner, Kind kind, Action action, std::vector<std::int32_t> guids) {
+    void Begin(Runtime& r, std::uint32_t owner, Kind kind, Action action, std::vector<std::int32_t> guids,
+               std::shared_ptr<const PiggyPlan> piggy = {}, const Balances* balances = nullptr) {
         Reset(r);
         kind_ = kind; action_ = action; owner_ = owner; guids_ = std::move(guids);
+        if (action_ == Action::SmeltPiggy) {
+            if (!owner || kind != Kind::Accessory || !piggy || piggy->selected.empty() || !balances ||
+                !IsParticle(piggy->particle)) { Finish(r, kPiggyUnverified); return; }
+            piggy_ = std::move(piggy);
+            guids_ = piggy_->inventory;
+            // The first live snapshot must still match the confirmed scan. Keep previous materials
+            // and the protected essences in the ledger even when the next row doesn't name them.
+            for (int i = 0; i < kEssenceCount; ++i)
+                ledger_[{3, kEssenceFirst + i}].before = balances->essence[static_cast<std::size_t>(i)];
+            ledger_[{10, piggy_->particle}].before = balances->particle[static_cast<std::size_t>(piggy_->particle - kParticleFirst)];
+            ledger_[{10, kUniCurrency}].before = balances->uni;
+            for (const auto& entry : piggy_->selected) {
+                for (const auto& ci : entry.returns) {
+                    if (ci[0] != 3 || IsEssence(ci[1])) continue;
+                    const auto it = balances->material.find(ci[1]);
+                    if (it == balances->material.end()) { Finish(r, kPiggyUnverified); return; }
+                    ledger_[{3, ci[1]}].before = it->second;
+                }
+            }
+        }
         active_ = true;
     }
-    void Tick(Runtime& r, std::uint64_t now, const Pace& pace, const Allowed& allowed) {
+    bool MatchesPiggy(const Item& item) const {
+        // SmeltBlock was applied to this exact preview item, including lock, wear, grade and score.
+        return active_ && piggy_ && piggy_->selected[next_].item == item;
+    }
+    void Tick(Runtime& r, std::uint64_t now, const Pace& pace, const Allowed& allowed,
+              const Rule& keep = {}, const Guards& guards = {}) {
         if (!active_) return;
+        // After removal there is no item left to pass to the live predicate.
+        if (piggy_ && (piggy_->keep != keep || piggy_->guards != guards)) { Finish(r, kPiggyUnverified); return; }
         const auto timeout = static_cast<std::uint64_t>(pace.timeout * 1000.0);
         try {
             Step(r, now, timeout, pace, allowed);
             failingSince_ = 0;
         } catch (...) {
-            if (active_) {
+            if (active_ && piggy_) Finish(r, kPiggyUnverified);
+            else if (active_) {
                 if (failingSince_ == 0) failingSince_ = now;
                 else if (now - failingSince_ >= timeout) Finish(r, kUnavailable);
             }
@@ -208,6 +305,7 @@ public:
         guids_.clear(); flight_.clear();
         next_ = 0; done_ = 0; skipped_ = 0; code_ = 0; busy_ = 0;
         resume_ = 0; deadline_ = 0; failingSince_ = 0; owner_ = 0;
+        piggy_.reset(); ledger_.clear(); credited_ = removed_ = false;
         state_ = State::Pausing; active_ = false; finished_ = false;
     }
     // Outside the Game domain: frees the inbox's GC handles through the service and forgets the run.
@@ -222,28 +320,94 @@ public:
     bool Finished() const noexcept { return finished_; }
     Kind GetKind() const noexcept { return kind_; }
     Action GetAction() const noexcept { return action_; }
-    int Total() const noexcept { return static_cast<int>(guids_.size()); }
+    int Total() const noexcept { return static_cast<int>(piggy_ ? piggy_->selected.size() : guids_.size()); }
     int Done() const noexcept { return done_; }
     int Skipped() const noexcept { return skipped_; }
     std::int32_t Code() const noexcept { return code_; }
 
 private:
     enum class State { Pausing, Waiting, Confirming };
+
+    // One fixed flight and one deadline. A match is an observed inventory reconciliation, not
+    // proof of the source of a credit. Never let an error fall through to ordinary smelt retries.
+    void StepPiggy(Runtime& r, Object* manager, std::uint64_t now, std::uint64_t timeout,
+                   const Pace& pace, const Allowed& allowed) {
+        const bool pending = state_ != State::Pausing;
+        if (pending) {
+            if (now >= deadline_) { Finish(r, state_ == State::Waiting ? kNoReply : kPiggyUnverified); return; }
+            if (const auto reply = inbox_.Poll(r)) {
+                if (reply->code != 0) { Finish(r, reply->code); return; }
+                state_ = State::Confirming;
+            }
+        }
+        auto* mine = MyPlayer(r);
+        auto* bag = Bag(r);
+        if (!mine || !bag) { Finish(r, kUnavailable); return; }
+        if (CurrencyMax(r, mine, piggy_->particle) != piggy_->cap) { Finish(r, kPiggyUnverified); return; }
+        // Unchanged while notifications are pending is fine. Any partial, negative, excessive
+        // or reverted delta is ambiguous and stops the run immediately, even before the reply.
+        bool unchanged = true, exact = pending;
+        for (const auto& [key, line] : ledger_) {
+            const auto [type, id] = key;
+            const long long live = type == 3 ? ItemCount(r, bag, id) : Currency(r, mine, id);
+            unchanged &= live >= 0 && live == line.before;
+            exact &= live == line.before + line.gain;
+        }
+        if (!exact && (!unchanged || credited_)) { Finish(r, kPiggyUnverified); return; }
+        credited_ = exact;
+        if (!pending && now < resume_) return;
+
+        const auto& entry = piggy_->selected[next_];
+        const auto guid = entry.item.guid;
+        auto* item = Find(r, manager, Kind::Accessory, guid);
+        if (item && (removed_ || !allowed(r, item))) { Finish(r, kPiggyUnverified); return; }
+        if (pending) {
+            removed_ = !item;
+            if (state_ != State::Confirming || !removed_ || !exact) return;
+        } else if (!item) { Finish(r, kPiggyUnverified); return; }
+
+        // Compare the entire set only at the two transaction boundaries. Before sending it must
+        // equal the confirmed scan minus earlier matches; afterwards precisely this GUID is gone.
+        auto liveIds = Guids(r, manager, Kind::Accessory);
+        std::sort(liveIds.begin(), liveIds.end());
+        if (liveIds != guids_) { Finish(r, kPiggyUnverified); return; }
+        if (pending) {
+            inbox_.Reset(r);
+            for (auto& [key, line] : ledger_) { line.before += line.gain; line.gain = 0; }
+            credited_ = removed_ = false;
+            ++next_;
+            Settle(r, now, pace);
+            return;
+        }
+        const auto target = std::lower_bound(guids_.begin(), guids_.end(), guid);
+        if (target == guids_.end() || *target != guid) { Finish(r, kPiggyUnverified); return; }
+        for (const auto& [type, id, amount] : entry.returns) {
+            auto& line = ledger_.at({type, id});
+            const long long limit = type == 3 ? (std::numeric_limits<int>::max)() :
+                (id == piggy_->particle ? piggy_->cap : (std::numeric_limits<long long>::max)());
+            if (amount > limit - line.before) { Finish(r, kPiggyUnverified); return; }
+            line.gain = amount;
+        }
+        guids_.erase(target);
+        flight_.assign(1, guid);
+        Send(r, manager, now, timeout);
+    }
     void Step(Runtime& r, std::uint64_t now, std::uint64_t timeout, const Pace& pace, const Allowed& allowed) {
         if (inventory::Owner(r) != owner_) { Finish(r, kAccountChanged); return; }
         auto* manager = Manager(r, kind_);
         if (!manager) { Finish(r, kUnavailable); return; }
+        if (piggy_) { StepPiggy(r, manager, now, timeout, pace, allowed); return; }
         if (state_ == State::Waiting) {
             const auto reply = inbox_.Poll(r);
             if (!reply) {
                 if (now >= deadline_) {
-                    if (action_ == Action::Smelt) done_ += static_cast<int>(flight_.size() - Remaining(r, manager));
+                    if (SmeltLike(action_)) done_ += static_cast<int>(flight_.size() - Remaining(r, manager));
                     Finish(r, kNoReply);
                 }
                 return;
             }
             inbox_.Reset(r);
-            if (reply->code == 0 && action_ == Action::Smelt) {
+            if (reply->code == 0 && SmeltLike(action_)) {
                 state_ = State::Confirming; deadline_ = now + timeout;
             } else if (reply->code == 0) {
                 Settle(r, now, pace);
@@ -280,7 +444,7 @@ private:
             if (flight_.empty()) busy_ = 0;
         }
         if (flight_.empty()) {
-            const auto batch = action_ == Action::Smelt ? std::max<std::size_t>(1, pace.batch) : 1;
+            const auto batch = SmeltLike(action_) ? std::max<std::size_t>(1, pace.batch) : 1;
             while (next_ < guids_.size() && flight_.size() < batch) {
                 const auto guid = guids_[next_];
                 if (check(guid)) flight_.push_back(guid);
@@ -299,7 +463,7 @@ private:
     void Settle(Runtime& r, std::uint64_t now, const Pace& pace) {
         done_ += static_cast<int>(flight_.size());
         flight_.clear(); busy_ = 0;
-        if (next_ >= guids_.size()) { Finish(r, 0); return; }   // nothing left to wait for
+        if (next_ >= (piggy_ ? piggy_->selected.size() : guids_.size())) { Finish(r, 0); return; }
         state_ = State::Pausing;
         resume_ = now + static_cast<std::uint64_t>(pace.delay * 1000.0);
     }
@@ -314,7 +478,7 @@ private:
             inbox_.Create(r);
             state_ = State::Waiting; deadline_ = now + timeout;
             auto* callback = inbox_.Callback(r);
-            if (action_ != Action::Smelt) {
+            if (!SmeltLike(action_)) {
                 bool lock = action_ == Action::Lock;
                 if (kind_ == Kind::Accessory) {
                     auto guid = flight_.front();
@@ -335,7 +499,7 @@ private:
                 inventory::Call(r, manager, "req_decomposeSoulEssence", "System.Void",
                     {"System.UInt32[]", kCallback}, {UIntArray(r, flight_), callback});
             }
-        } catch (...) { Finish(r, kSendFailed); throw; }
+        } catch (...) { Finish(r, piggy_ ? kPiggyUnverified : kSendFailed); throw; }
     }
 
     ReplyInbox inbox_;
@@ -345,10 +509,295 @@ private:
     std::vector<std::int32_t> guids_, flight_;
     std::size_t next_{};
     int done_{}, skipped_{}, busy_{};
+    struct Credit { long long before{}; int gain{}; };
+    std::shared_ptr<const PiggyPlan> piggy_;
+    std::map<std::pair<int, int>, Credit> ledger_; // (resource type, id) -> verified balance and expected gain
+    bool credited_{}, removed_{};
     std::int32_t code_{};
     std::uint64_t resume_{}, deadline_{}, failingSince_{};
     State state_{State::Pausing};
     bool active_{}, finished_{};
+};
+
+// Raises white and green accessories one level at a time with req_upgradeAccessory(guid, 1, cb). Each step
+// re-reads the item, checks the whitelist and balances, snapshots the five essences, sends, waits
+// for errorCode 0 and then for the level to rise by one, and reconciles the essence change against
+// the offline cost row. A non-whitelisted essence dropping is fatal and latches (the window then
+// refuses to start another run until the plugin reloads). One request is in flight at a time; a
+// timeout stops the run without resending, because a drained request may still have cost items.
+class UpgradeRunner final {
+public:
+    // The confirmed steps, not just the distinct guids, bound what the run may spend.
+    void Begin(Runtime& r, std::uint32_t owner, std::shared_ptr<const EnhancePlan> plan,
+               const equiphelper::Costs& costs, const equiphelper::EnhanceSettings& settings) {
+        Reset(r);
+        if (fatal_) { Finish(r, kFatalEssence); return; }
+        owner_ = owner; plan_ = std::move(plan); costs_ = &costs; settings_ = settings;
+        allowed_ = equiphelper::AllowedBottles(settings.target);
+        active_ = true;
+    }
+    void Tick(Runtime& r, std::uint64_t now, const Pace& pace) {
+        if (!active_) return;
+        const auto timeout = static_cast<std::uint64_t>(pace.timeout * 1000.0);
+        try {
+            Step(r, now, timeout, pace);
+            failingSince_ = 0;
+        } catch (...) {
+            if (active_) {
+                if (failingSince_ == 0) failingSince_ = now;
+                else if (now - failingSince_ >= timeout) Finish(r, kUnavailable);
+            }
+            throw;
+        }
+    }
+    // A cancel after a request was already sent (Waiting/Leveling/Settling) keeps the run alive for
+    // one more timeout window and only watches for a protected-essence loss (H2); a cancel while
+    // still picking ends at once. An observation already running is left to finish on its own.
+    void Cancel(Runtime& r, std::uint64_t now, std::uint64_t timeout) noexcept {
+        if (!active_) return;
+        if (state_ == State::Observing) return;
+        if (state_ == State::Picking && !busy_) { Finish(r, kCancelled); return; }
+        BeginObserve(r, now, timeout, kCancelled);
+    }
+    void Reset(Runtime& r) noexcept { inbox_.Reset(r); Clear(); }
+    void Clear() noexcept {
+        plan_.reset(); costs_ = nullptr; cursor_ = 0;
+        done_ = 0; skipped_ = 0; busy_ = 0; code_ = 0; pendingCode_ = 0;
+        resume_ = 0; deadline_ = 0; failingSince_ = 0; owner_ = 0;
+        row_.clear(); before_ = {};
+        state_ = State::Picking; active_ = false; finished_ = false;
+        // fatal_ and its details are deliberately kept so the window can latch until reload.
+    }
+    bool ReleaseHandles(const CabbirdIl2CppServiceV2* service) noexcept {
+        const bool released = inbox_.Release(service);
+        Clear();
+        return released;
+    }
+    bool HasHandles() const noexcept { return inbox_.Active(); }
+
+    bool Active() const noexcept { return active_; }
+    bool Finished() const noexcept { return finished_; }
+    int Total() const noexcept { return plan_ ? static_cast<int>(plan_->steps.size()) : 0; }
+    int Done() const noexcept { return done_; }
+    int Skipped() const noexcept { return skipped_; }
+    std::int32_t Code() const noexcept { return code_; }
+    bool Fatal() const noexcept { return fatal_; }
+    std::int32_t FatalGuid() const noexcept { return fatalGuid_; }
+    int FatalConfig() const noexcept { return fatalConfig_; }
+    int FatalEssence() const noexcept { return fatalEssence_; }
+    long long FatalAmount() const noexcept { return fatalAmount_; }
+
+private:
+    // Picking: choosing the next guid and step. Waiting: a request is out. Leveling: waiting for the
+    // level to rise by one. Settling: level rose, waiting for the whitelisted essence to be deducted
+    // before judging (H2, avoids a two-message race). Pausing: keep watching the settled
+    // step's protected balances until the next pick. Observing: a sent request ended by timeout,
+    // error, level-unconfirmed or cancel, and the bag is watched one more timeout window for a
+    // protected-essence loss before the run truly ends (H2).
+    enum class State { Picking, Waiting, Leveling, Settling, Pausing, Observing };
+
+    static int Level(Runtime& r, Object* object) { return r.Read<std::int32_t>(object, "level", "System.Int32"); }
+    static int Config(Runtime& r, Object* object) { return r.Read<std::int32_t>(object, "accessoryId", "System.Int32"); }
+    static bool Worn(Runtime& r, Object* object) { return r.Read<std::uint64_t>(object, "wearHero", "System.UInt64") != 0; }
+    static bool Locked(Runtime& r, Object* object) { return r.Read<bool>(object, "bLock", "System.Boolean"); }
+
+    std::array<long long, equiphelper::kEssenceCount> Snapshot(Runtime& r, Object* bag) {
+        std::array<long long, equiphelper::kEssenceCount> out{};
+        for (int i = 0; i < equiphelper::kEssenceCount; ++i)
+            out[static_cast<std::size_t>(i)] = ItemCount(r, bag, equiphelper::kEssenceFirst + i);
+        return out;
+    }
+    bool Precheck(Runtime& r, Object* mine, Object* bag, const equiphelper::CostRow& row) {
+        for (const auto& ci : row) {
+            const int type = ci[0], id = ci[1];
+            const long long need = ci[2];
+            if (type == 3 && equiphelper::IsEssence(id)) {
+                if (before_[static_cast<std::size_t>(id - kEssenceFirst)] - need < EssenceReserveFor(settings_, id)) return false;
+            } else if (type == 3) {
+                if (ItemCount(r, bag, id) < need) return false;
+            } else if (type == 10 && equiphelper::IsParticle(id)) {
+                if (Currency(r, mine, id) - need < settings_.particleFloor[static_cast<std::size_t>(id - equiphelper::kParticleFirst)]) return false;
+            } else if (type == 10 && id == equiphelper::kUniCurrency) {
+                if (Currency(r, mine, id) - need < settings_.uniReserve) return false;
+            }
+        }
+        return true;
+    }
+
+    void Step(Runtime& r, std::uint64_t now, std::uint64_t timeout, const Pace& pace) {
+        if (inventory::Owner(r) != owner_) { Finish(r, kAccountChanged); return; }
+        // A bag notification can precede the reply, the level change, or a delayed retry.
+        // Do not wait for (or depend on) the accessory manager to detect a protected loss.
+        auto* bag = Bag(r);
+        const bool watching = state_ != State::Picking || busy_ != 0;
+        if (!bag) {
+            if (!watching) Finish(r, kUnavailable);
+            else if (now >= deadline_) {
+                if (state_ == State::Observing) Finish(r, kUnavailable);
+                else BeginObserve(r, now, timeout, kUnavailable);
+            }
+            return;
+        }
+        const auto after = Snapshot(r, bag);
+        bool debited = false;
+        if (watching) {
+            for (std::size_t i = 0; i < after.size(); ++i) {
+                if (after[i] >= before_[i]) continue;
+                if (!allowed_.ok[i]) { LatchFatal(after); Finish(r, kFatalEssence); return; }
+                debited = true;
+            }
+            if (state_ == State::Picking && debited) {
+                // A rate-limited call should not have spent anything. Never reset the
+                // baseline and resend a step whose payment may already have arrived.
+                BeginObserve(r, now, timeout, kReconcileMismatch);
+                return;
+            }
+        }
+        if (state_ == State::Observing) {
+            if (now >= deadline_) Finish(r, pendingCode_);
+            return;
+        }
+        if (state_ == State::Waiting) {
+            const auto reply = inbox_.Poll(r);
+            if (!reply) { if (now >= deadline_) BeginObserve(r, now, timeout, kNoReply); return; }
+            inbox_.Reset(r);
+            if (reply->code == 0) { state_ = State::Leveling; deadline_ = now + timeout; }
+            else if (reply->code == kTooFrequent && debited) BeginObserve(r, now, timeout, kReconcileMismatch);
+            else if (reply->code == kTooFrequent && busy_ < 3) {
+                ++busy_; state_ = State::Picking;
+                resume_ = now + static_cast<std::uint64_t>(pace.delay * 1000.0) * (2ULL << busy_);
+                deadline_ = resume_ + timeout;
+            } else BeginObserve(r, now, timeout, reply->code);
+            return;
+        }
+        if (now < resume_) return;
+        if (state_ == State::Pausing) {
+            ++cursor_;
+            state_ = State::Picking;
+        }
+        auto* manager = Manager(r, Kind::Accessory);
+        if (!manager) {
+            if (state_ == State::Picking) Finish(r, kUnavailable);
+            else if (now >= deadline_) BeginObserve(r, now, timeout, kUnavailable);
+            return;
+        }
+        if (state_ == State::Leveling || state_ == State::Settling) {
+            const auto& step = plan_->steps[cursor_];
+            auto* object = Find(r, manager, Kind::Accessory, step.guid);
+            if (!object || Config(r, object) != step.config || Level(r, object) != step.fromLevel + 1) {
+                if (state_ == State::Settling || now >= deadline_) BeginObserve(r, now, timeout, kLevelUnconfirmed);
+                return;
+            }
+            if (state_ == State::Leveling) { state_ = State::Settling; deadline_ = now + timeout; }
+            if (WhitelistArrived(after) || now >= deadline_) Reconcile(r, now, pace, after);
+            return;
+        }
+        // Picking.
+        auto* mine = MyPlayer(r);
+        if (!mine) { Finish(r, kUnavailable); return; }
+        std::size_t scanned = 0;
+        before_ = after;
+        while (cursor_ < plan_->steps.size()) {
+            if (++scanned > kPickBudget) return;   // resume this pick on the next frame (M6)
+            const auto& step = plan_->steps[cursor_];
+            auto* object = Find(r, manager, Kind::Accessory, step.guid);
+            const auto* cost = costs_->Find(step.config);
+            if (object && Config(r, object) == step.config && Level(r, object) == step.fromLevel &&
+                cost && WhiteOrGreen(cost->rarity) && !Worn(r, object) && !Locked(r, object) &&
+                settings_.particles[static_cast<std::size_t>(cost->particle - kParticleFirst)]) {
+                // Same immutable table and fromLevel as the confirmed plan.
+                const auto& row = cost->cost[static_cast<std::size_t>(step.fromLevel)];
+                if (StepAllowed(row, allowed_) && Precheck(r, mine, bag, row)) {
+                    row_ = row;
+                    Send(r, manager, now, timeout);
+                    return;
+                }
+            }
+            // Later levels for this same item were conditional on the skipped step.
+            do { ++cursor_; ++skipped_; } while (cursor_ < plan_->steps.size() && plan_->steps[cursor_].guid == step.guid);
+            busy_ = 0;
+        }
+        Finish(r, 0);
+    }
+    // Begins the post-request observation window (H2): the request may still be processed server
+    // side, so the bag is watched for a protected-essence loss before the run ends with `code`.
+    void BeginObserve(Runtime& r, std::uint64_t now, std::uint64_t timeout, std::int32_t code) noexcept {
+        inbox_.Reset(r);
+        pendingCode_ = code;
+        deadline_ = now + timeout;
+        state_ = State::Observing;
+    }
+    // Records the first non-whitelisted essence that dropped for the banner and latches fatal.
+    void LatchFatal(const std::array<long long, equiphelper::kEssenceCount>& after) noexcept {
+        for (int i = 0; i < equiphelper::kEssenceCount; ++i) {
+            const long long drop = before_[static_cast<std::size_t>(i)] - after[static_cast<std::size_t>(i)];
+            if (!allowed_.ok[static_cast<std::size_t>(i)] && drop > 0) {
+                fatalEssence_ = equiphelper::kEssenceFirst + i; fatalAmount_ = drop; break;
+            }
+        }
+        fatal_ = true; fatalGuid_ = plan_->steps[cursor_].guid; fatalConfig_ = plan_->steps[cursor_].config;
+    }
+    // True once every whitelisted essence the sent row spends has dropped by at least its table
+    // amount, so the deduction message has arrived and reconciliation will not misfire (H2).
+    bool WhitelistArrived(const std::array<long long, equiphelper::kEssenceCount>& after) const {
+        std::array<long long, equiphelper::kEssenceCount> expect{};
+        for (const auto& ci : row_)
+            if (ci[0] == 3 && equiphelper::IsEssence(ci[1])) expect[static_cast<std::size_t>(ci[1] - equiphelper::kEssenceFirst)] += ci[2];
+        for (int i = 0; i < equiphelper::kEssenceCount; ++i)
+            if (allowed_.ok[static_cast<std::size_t>(i)] && expect[static_cast<std::size_t>(i)] > 0 &&
+                before_[static_cast<std::size_t>(i)] - after[static_cast<std::size_t>(i)] < expect[static_cast<std::size_t>(i)]) return false;
+        return true;
+    }
+    void Reconcile(Runtime& r, std::uint64_t now, const Pace& pace,
+                   const std::array<long long, equiphelper::kEssenceCount>& after) {
+        const auto result = equiphelper::Verify(before_, after, row_, allowed_);
+        if (result == equiphelper::VerifyResult::Fatal) { LatchFatal(after); Finish(r, kFatalEssence); return; }
+        if (result == equiphelper::VerifyResult::Mismatch) { Finish(r, kReconcileMismatch); return; }
+        ++done_; busy_ = 0;
+        if (cursor_ + 1 == plan_->steps.size()) { Finish(r, 0); return; }
+        // Do not roll a delayed protected debit into the next item's baseline.
+        state_ = State::Pausing;
+        resume_ = now + static_cast<std::uint64_t>(pace.delay * 1000.0);
+    }
+    void Send(Runtime& r, Object* manager, std::uint64_t now, std::uint64_t timeout) {
+        try {
+            inbox_.Create(r);
+            auto* callback = inbox_.Callback(r);
+            auto guid = static_cast<std::uint32_t>(plan_->steps[cursor_].guid);
+            std::int32_t autoCount = 1;
+            state_ = State::Waiting; deadline_ = now + timeout;
+            inventory::Call(r, manager, "req_upgradeAccessory", "System.Void",
+                {"System.UInt32", "System.Int32", kCallback}, {&guid, &autoCount, callback});
+        } catch (...) {
+            // An exception from the manager does not prove the request was never submitted.
+            if (state_ == State::Waiting) BeginObserve(r, now, timeout, kSendFailed);
+            else Finish(r, kSendFailed);
+            throw;
+        }
+    }
+    void Finish(Runtime& r, std::int32_t code) noexcept {
+        inbox_.Reset(r);
+        code_ = code; active_ = false; finished_ = true; state_ = State::Picking;
+    }
+
+    ReplyInbox inbox_;
+    const equiphelper::Costs* costs_{};
+    equiphelper::EnhanceSettings settings_;
+    equiphelper::Bottles allowed_{};
+    std::uint32_t owner_{};
+    std::shared_ptr<const EnhancePlan> plan_;
+    std::size_t cursor_{};
+    equiphelper::CostRow row_;
+    std::array<long long, equiphelper::kEssenceCount> before_{};
+    int done_{}, skipped_{}, busy_{};
+    std::int32_t code_{}, pendingCode_{};
+    std::uint64_t resume_{}, deadline_{}, failingSince_{};
+    State state_{State::Picking};
+    bool active_{}, finished_{};
+    bool fatal_{};
+    std::int32_t fatalGuid_{};
+    int fatalConfig_{}, fatalEssence_{};
+    long long fatalAmount_{};
 };
 
 } // namespace equiphelper::game

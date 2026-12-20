@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "id": "sakuya.equip-helper",
   "name": "Equip Helper",
-  "description": "Sorts accessories and soul essences by rarity, slot, set, quality and score. Locks the items a lock rule matches and smelts or decomposes the items a smelt rule matches, one request at a time at a configurable pace, after a second confirmation. Equipped and locked items are never smelted, and enhanced, starred, gold and legend accessories stay protected unless lifted.",
-  "author": "Sakuya",
+  "description": "Filter, lock or unlock accessories and soul essences. Confirm before smelting or decomposing; equipped and locked items are kept. Track particles and bulk-enhance white and green accessories to +3 or +5 with resource reserves. Preview piggy-bank returns and reconcile each smelt separately.",
+  "author": "Sakuya / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "entry": "plugin.dll",
   "api": {
     "major": 1,

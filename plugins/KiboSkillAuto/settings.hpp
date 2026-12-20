@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Original: mayuzumi (#281, 3df2634) | Native C++ port: CarolBicsi
 #pragma once
 #include "engine.hpp"
 #include <nlohmann/json.hpp>

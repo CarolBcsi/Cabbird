@@ -105,7 +105,7 @@ DLL、上下文与 generation，进入 quarantine。该服务独立版本化，�
 | `log` | `(user, level, message)` | level 见 `CabbirdCoreLogLevelV1`：`TRACE`/`INFO`/`WARNING`/`ERROR` |
 | `read_memory` | `(user, address, CabbirdMutableByteSpanV1 destination)` | 范围未提交或不可读时返回 `UNAVAILABLE`，**不会**触发访问违例 |
 | `write_memory` | `(user, address, CabbirdByteSpanV1 source)` | 仅当范围内每一页**已经可写**才写；要改代码页请用 `patch_memory` |
-| `plugin_directory` | `(user, char* dest, size_t* inout_size)` | 写入插件加载目录（NUL 结尾），`*inout_size` 为所需大小（含终止符）；缓冲不足返回 `BUFFER_TOO_SMALL` 且不写 |
+| `plugin_directory` | `(user, char* dest, size_t* inout_size)` | 写入当前 generation 的只读包快照目录（NUL 结尾），`*inout_size` 为所需大小（含终止符）；缓冲不足返回 `BUFFER_TOO_SMALL` 且不写。回滚时与旧 DLL、Profile 同步，路径不得跨代保存；用户数据写入配置或状态服务 |
 | `patch_memory` | 与 `write_memory` 相同 | 需要时改保护、写、再恢复。**hook/patch 路径**，可被 capability 策略单独门禁 |
 | `module_base` | `(user, module_name) -> uintptr_t` | 按名取已加载模块基址，未加载返回 0。Unity 运行时与游戏程序集是不同模块，插件常需两者 |
 | `last_status` | `(user) -> CabbirdStatusV1` | 取本线程最近一次状态；两个字段都是借用视图 |

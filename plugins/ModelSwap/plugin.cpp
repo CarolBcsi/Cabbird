@@ -1,10 +1,12 @@
 // ModelSwap: replace a hero's local model with another game-owned unit model.
 // The target keeps its own unit, animation, skills and gameplay identity. Only the
 // local TDUnit model path is changed; no request is sent to the server.
+#include "../shared/appearance_layout.hpp"
+#include "../AppearanceTools/extra_components.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
-#include "cabbird/sdk/services/unity_method_hook.h"
+#include "../shared/appearance_model_hook.hpp"
 
 #include <algorithm>
 #include <array>
@@ -49,113 +51,20 @@ struct ModelRow {
     ModelCategory category{ModelCategory::Other};
 };
 
-// Model arrays returned by a source TDUnit are kept alive while the detour can read them.
-struct Swap {
-    explicit Swap(const CabbirdIl2CppServiceV2* service) : service(service) {}
-    Swap(const Swap&) = delete;
-    Swap& operator=(const Swap&) = delete;
-    ~Swap() {
-        if (!handles.empty()) static_cast<void>(service->release_handles(service->user, handles.data(), handles.size()));
-    }
-    void Add(std::int32_t row, Object* model, CabbirdIl2CppGCHandleV1 handle) {
-        handles.push_back(handle);
-        models.emplace(row, model);
-    }
-    const CabbirdIl2CppServiceV2* service;
-    std::vector<CabbirdIl2CppGCHandleV1> handles;
-    std::unordered_map<std::int32_t, Object*> models;
-};
+using appearance::ModelHook;
+using appearance::Swap;
 
-class ModelHook final {
-    using Original = Object*(CABBIRD_CALL*)(void*, const CabbirdMethodInfoV1*);
-
-public:
-    void Bind(const CabbirdUnityMethodHookServiceV1* service) noexcept { service_ = service; }
-    void Install(native::Runtime& r, Object* row) {
-        if (info_.handle.id) {
-            native::Require(cabbird::sdk::Succeeded(service_->refresh(service_->user, info_.handle)), "Model hook changed");
-            return;
-        }
-        using cabbird::sdk::StringView;
-        const std::string type = std::string(kTable) + "TDUnit";
-        method_ = r.Method(type, "get_model", "System.String[]", {}, false);
-        const auto* row_class = r.Api().v1.il2cpp_object_get_class(row);
-        native::Require(r.Api().il2cpp_class_is_valuetype(row_class), "TDUnit row is not a boxed value type");
-        const auto boxed = r.Api().il2cpp_field_get_offset(r.Field(type, "rowOffset", "System.Int32"));
-        const auto header = static_cast<std::size_t>(static_cast<const char*>(r.Api().v1.il2cpp_object_unbox(row)) -
-            reinterpret_cast<const char*>(row));
-        native::Require(boxed >= header, "TDUnit.rowOffset layout is unexpected");
-        rowOffset_ = boxed - header;
-        CabbirdUnityMethodHookRequestV1 request{sizeof(request)};
-        request.method = {sizeof(request.method), CABBIRD_UNITY_METHOD_V1_INSTANCE, StringView("GameAssembly.dll"),
-            StringView("Azur.Gameplay.Table.TDUnit"), StringView("get_model"), StringView("System.String[]"), nullptr, 0};
-        request.detour = reinterpret_cast<void*>(Detour);
-        request.passthrough = &passthrough_;
-        request.label = StringView("cabbird.model-swap.model");
-        if (!cabbird::sdk::Succeeded(service_->create(service_->user, &request, &info_))) {
-            if (!info_.handle.id) active_.store(nullptr, std::memory_order_release);
-            throw std::runtime_error("Unit model hook is unavailable");
-        }
-        active_.store(this, std::memory_order_release);
-    }
-    bool Release() noexcept {
-        swap_.store(nullptr);
-        if (!info_.handle.id) return true;
-        const auto status = service_->release(service_->user, info_.handle);
-        if (!cabbird::sdk::Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return false;
-        info_ = {sizeof(info_)};
-        active_.store(nullptr, std::memory_order_release);
-        return true;
-    }
-    void Publish(std::shared_ptr<const Swap> swap) { swap_.store(std::move(swap)); }
-
-private:
-    static Object* CABBIRD_CALL Detour(void* self, const CabbirdMethodInfoV1* method) noexcept {
-        const auto original = reinterpret_cast<Original>(passthrough_);
-        try {
-            auto* owner = active_.load(std::memory_order_acquire);
-            if (!owner) return original ? original(self, method) : nullptr;
-            CabbirdGenerationHandleV1 lease{};
-            if (!cabbird::sdk::Succeeded(owner->service_->begin_callback(owner->service_->user, owner->info_.handle, &lease)))
-                return original ? original(self, method) : nullptr;
-            struct End {
-                const CabbirdUnityMethodHookServiceV1* service; CabbirdGenerationHandleV1 lease;
-                ~End() { try { static_cast<void>(service->end_callback(service->user, lease)); } catch (...) {} }
-            } end{owner->service_, lease};
-            if (self && !((owner->info_.flags & CABBIRD_UNITY_METHOD_HOOK_V1_INTERPRETED) && method != owner->method_)) {
-                if (const auto swap = owner->swap_.load()) {
-                    std::int32_t row{};
-                    std::memcpy(&row, static_cast<const char*>(self) + owner->rowOffset_, sizeof(row));
-                    if (const auto found = swap->models.find(row); found != swap->models.end()) return found->second;
-                }
-            }
-            return original ? original(self, method) : nullptr;
-        } catch (...) {
-            return original ? original(self, method) : nullptr;
-        }
-    }
-    inline static std::atomic<ModelHook*> active_{};
-    inline static std::uintptr_t passthrough_{};
-    const CabbirdUnityMethodHookServiceV1* service_{};
-    CabbirdUnityMethodHookInfoV1 info_{sizeof(info_)};
-    const CabbirdMethodInfoV1* method_{};
-    std::size_t rowOffset_{};
-    std::atomic<std::shared_ptr<const Swap>> swap_;
-};
-
-struct Context {
-    explicit Context(const CabbirdHostApiV1* host) : text(host) {}
-    Localizer text;
+struct Context : AppearancePanel {
+    using AppearancePanel::AppearancePanel;
     ConfigStore config;
     native::Cache metadata;
     ModelHook hook;
     const CabbirdCoreServiceV1* core{};
     const CabbirdIl2CppServiceV2* il2cpp{};
-    const CabbirdWindowServiceV1* windows{};
     const CabbirdUnityPlayerServiceV1* player{};
     const CabbirdGameLifecycleServiceV1* lifecycle{};
-    CabbirdGenerationHandleV1 window{}, cleanup{};
-    std::atomic_bool running{}, dirty{true};
+    CabbirdGenerationHandleV1 cleanup{};
+    std::atomic_bool dirty{true};
     std::atomic_bool restoreRequested{};
     std::mutex mutex;
     Settings settings;
@@ -214,7 +123,7 @@ bool ContainsText(std::string_view value, std::string_view query) {
     }) != value.end();
 }
 
-std::vector<ModelRow> ReadModels(native::Runtime& r, std::string_view select_label, std::string_view unnamed_label) {
+std::vector<ModelRow> ReadModels(native::Runtime& r, ModelHook& hook, std::string_view select_label, std::string_view unnamed_label) {
     const auto enumerate = [&](std::string_view table_name, std::string_view row_type, auto&& visit) {
         const std::string table_type = std::string(kTable) + std::string(table_name);
         const auto* get_instance = r.TryMethod(table_type, "GetInstance", table_type, {"System.Boolean"}, true);
@@ -302,7 +211,7 @@ std::vector<ModelRow> ReadModels(native::Runtime& r, std::string_view select_lab
         const int row_offset = r.Read<std::int32_t>(row, "rowOffset", "System.Int32");
         if (key <= 0 || row_offset <= 0 || !seen.insert(key).second) return;
         const int unit = key;
-        auto* models = Call(r, row, "get_model", "System.String[]");
+        auto* models = hook.ReadOriginal(r, row);
         if (!models || r.Items(models, 64).empty()) return;
         const auto character = character_names.find(unit);
         const auto kibo = kibo_names.find(unit);
@@ -387,7 +296,7 @@ std::shared_ptr<const Swap> BuildSwap(native::Runtime& r, const CabbirdIl2CppSer
         if (!targetRow || !sourceRow) continue;
         hook.Install(r, targetRow);
         const auto row_offset = r.Read<std::int32_t>(targetRow, "rowOffset", "System.Int32");
-        auto* model = Call(r, sourceRow, "get_model", "System.String[]");
+        auto* model = hook.ReadOriginal(r, sourceRow);
         if (!model) continue;
         const auto handle = r.Api().v1.il2cpp_gchandle_new(model, false);
         native::Require(handle != nullptr, "GC handle for the source model is unavailable");
@@ -445,7 +354,7 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noex
         { std::scoped_lock lock(c.mutex); rows = c.rows; }
         const bool read_catalog = rows.empty();
         if (read_catalog)
-            rows = ReadModels(r, c.text.Text("select.none", "Select model"), c.text.Text("unnamed.model", "Unnamed model"));
+            rows = ReadModels(r, c.hook, c.text.Text("model-swap.select.none", "Select model"), c.text.Text("model-swap.unnamed.model", "Unnamed model"));
         UnitMap wanted;
         if (settings.enabled && settings.sourceUnit > 0 && settings.targetUnit > 0 && settings.sourceUnit != settings.targetUnit &&
             settings.sourceCategory >= 0 && settings.sourceCategory <= static_cast<int>(ModelCategory::Other)) {
@@ -464,11 +373,13 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noex
         }
         if (read_catalog) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "Model swap: unit catalog refreshed");
         if (wanted != c.applied) {
-            c.hook.Publish(nullptr);
             c.hook.Publish(BuildSwap(r, c.il2cpp, c.hook, wanted));
             c.applied = std::move(wanted);
             c.reload = true;
         }
+        // Reclaim the hook after the other plugin unloads, even with unchanged settings.
+        if (!c.applied.empty()) c.hook.Install(r, Row(r, c.applied.begin()->first));
+        if (c.hook.CompositionChanged()) c.reload = true;
         if (c.reload && ReloadFormation(r)) c.reload = false;
         return Ok();
     } catch (const std::exception& e) {
@@ -507,7 +418,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         if (!ui || ui->struct_size < offsetof(CabbirdUiServiceV1, combo) + sizeof(ui->combo) ||
             !ui->combo || !ui->checkbox || !ui->button || !ui->text || !ui->input_text) return;
         const WindowFrame frame(c.windows, c.window);
-        if (!frame) return;
+        if (!frame || !c.DrawNavigation(ui)) return;
         using cabbird::sdk::StringView;
         Settings settings;
         std::vector<ModelRow> rows;
@@ -520,11 +431,11 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         }
         bool changed{};
         int enabled = settings.enabled;
-        if (ui->checkbox(ui->user, StringView(c.text.Text("enabled", "Enable local model replacement")), &enabled)) {
+        if (ui->checkbox(ui->user, StringView(c.text.Text("model-swap.enabled", "Enable local model replacement")), &enabled)) {
             settings.enabled = enabled != 0;
             changed = true;
         }
-        if (ui->button(ui->user, StringView(c.text.Text("restore", "Restore original models")), 0, 0)) {
+        if (ui->button(ui->user, StringView(c.text.Text("model-swap.restore", "Restore original models")), 0, 0)) {
             settings.enabled = false;
             settings.sourceUnit = 0;
             settings.targetUnit = 0;
@@ -533,28 +444,28 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         }
         if (!error.empty()) {
             const std::string_view arguments[]{error};
-            ui->text(ui->user, StringView(c.text.Format("error", "Error: {0}", arguments)));
+            cabbird::plugins::appearance_ui::Wrapped(ui, StringView(c.text.Format("model-swap.error", "Error: {0}", arguments)));
         }
         if (rows.empty()) {
-            ui->text(ui->user, StringView(c.text.Text("empty", "No game models are available")));
+            cabbird::plugins::appearance_ui::Wrapped(ui, StringView(c.text.Text("model-swap.empty", "No game models are available")));
         } else {
-            const auto none = c.text.Text("select.none", "Select model");
+            const auto none = c.text.Text("model-swap.select.none", "Select model");
             std::vector<std::string> category_labels{
-                c.text.Text("category.character", "Character"),
-                c.text.Text("category.kibo", "Kibo"),
-                c.text.Text("category.npc", "NPC"),
-                c.text.Text("category.other", "Other")};
+                c.text.Text("model-swap.category.character", "Character"),
+                c.text.Text("model-swap.category.kibo", "Kibo"),
+                c.text.Text("model-swap.category.npc", "NPC"),
+                c.text.Text("model-swap.category.other", "Other")};
             std::vector<CabbirdStringViewV1> category_items;
             for (const auto& label : category_labels) category_items.push_back(StringView(label));
             std::size_t category = static_cast<std::size_t>(std::clamp(settings.sourceCategory, 0, 3));
-            if (ui->combo(ui->user, StringView(c.text.Text("source.category", "Source category")),
+            if (ui->combo(ui->user, StringView(cabbird::plugins::appearance_ui::Field(ui, c.text.Text("model-swap.source.category", "Source category"), "##model-swap.source.category")),
                     category_items.data(), category_items.size(), &category) &&
                 static_cast<int>(category) != settings.sourceCategory) {
                 settings.sourceCategory = static_cast<int>(category);
                 settings.sourceUnit = 0;
                 changed = true;
             }
-            ui->input_text(ui->user, StringView(c.text.Text("source.search", "Search source models")),
+            ui->input_text(ui->user, StringView(cabbird::plugins::appearance_ui::Field(ui, c.text.Text("model-swap.source.search", "Search source models"), "##model-swap.source.search")),
                 c.sourceSearch.data(), c.sourceSearch.size(), 0);
 
             std::vector<ModelRow> source_rows{{0, none, ModelCategory::Other}};
@@ -571,12 +482,12 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             const auto source_found = std::find_if(source_rows.begin(), source_rows.end(),
                 [&](const ModelRow& row) { return row.unit == settings.sourceUnit; });
             if (source_found != source_rows.end()) source = static_cast<std::size_t>(source_found - source_rows.begin());
-            if (ui->combo(ui->user, StringView(c.text.Text("source", "Source model")),
+            if (ui->combo(ui->user, StringView(cabbird::plugins::appearance_ui::Field(ui, c.text.Text("model-swap.source", "Source model"), "##model-swap.source")),
                     source_items.data(), source_items.size(), &source)) {
                 settings.sourceUnit = source_rows[source].unit;
                 changed = true;
             }
-            ui->input_text(ui->user, StringView(c.text.Text("target.search", "Search target characters")),
+            ui->input_text(ui->user, StringView(cabbird::plugins::appearance_ui::Field(ui, c.text.Text("model-swap.target.search", "Search target characters"), "##model-swap.target.search")),
                 c.targetSearch.data(), c.targetSearch.size(), 0);
 
             std::vector<ModelRow> target_rows{{0, none, ModelCategory::Other}};
@@ -594,13 +505,13 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                 [&](const ModelRow& row) { return row.unit == settings.targetUnit; });
             if (target_found != target_rows.end())
                 target = static_cast<std::size_t>(target_found - target_rows.begin());
-            if (ui->combo(ui->user, StringView(c.text.Text("target", "Target character")),
+            if (ui->combo(ui->user, StringView(cabbird::plugins::appearance_ui::Field(ui, c.text.Text("model-swap.target", "Target character"), "##model-swap.target")),
                     target_items.data(), target_items.size(), &target)) {
                 settings.targetUnit = target_rows[target].unit;
                 changed = true;
             }
             if (settings.sourceUnit == settings.targetUnit && settings.sourceUnit != 0)
-                ui->text(ui->user, StringView(c.text.Text("same", "Source and target must be different")));
+                cabbird::plugins::appearance_ui::Wrapped(ui, StringView(c.text.Text("model-swap.same", "Source and target must be different")));
         }
         if (!changed) return;
         std::scoped_lock lock(c.mutex);
@@ -624,21 +535,20 @@ CabbirdStatusV1 CABBIRD_CALL RestoreFormation(void* raw, const CabbirdIl2CppApiV
 CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        c.hook.Publish(nullptr);
         const bool swapped = !c.applied.empty();
+        if (!c.hook.Release()) return Status(CABBIRD_STATUS_V1_FAILED);
         c.applied.clear();
         c.reload = false;
-        if (!c.hook.Release()) return Status(CABBIRD_STATUS_V1_FAILED);
         if (swapped) static_cast<void>(c.il2cpp->with_runtime_v2(c.il2cpp->user, RestoreFormation, &c));
         return Ok();
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 
-CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
+CabbirdStatusV1 LoadInternal(const CabbirdHostApiV1* host, void** output, AppearanceNavigation* shared) noexcept {
     if (!host || !output) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *output = nullptr;
     try {
-        auto c = std::make_unique<Context>(host);
+        auto c = std::make_unique<Context>(host, shared);
         c->core = Query<CabbirdCoreServiceV1>(host, CABBIRD_CORE_SERVICE_V1_ID);
         const auto invocation = cabbird::sdk::Host(host).Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID, 2);
         c->il2cpp = invocation && invocation.get()->struct_size >= sizeof(CabbirdIl2CppServiceV2) ? invocation.get() : nullptr;
@@ -652,7 +562,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             !c->lifecycle || !c->lifecycle->register_stop_cleanup || !c->lifecycle->unregister_stop_cleanup || !hooks ||
             !hooks->create || !hooks->refresh || !hooks->release || !hooks->begin_callback || !hooks->end_callback)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
-        c->hook.Bind(hooks);
+        c->hook.Bind(hooks, ModelHook::Layer::ModelSwap);
         auto status = c->config.Bind(host, "model-swap-categories-settings", ObjectSchema(Json{
             {"enabled", Json{{"type", "boolean"}}},
             {"sourceCategory", Json{{"type", "integer"}, {"minimum", 0}, {"maximum", 3}}},
@@ -667,17 +577,21 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 
+CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
+    return LoadInternal(host, output, nullptr);
+}
+
 CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        const auto title = c.text.Text("window.title", "Model Swap");
+        const auto title = c.text.Text("model-swap.window.title", "Model Swap");
         CabbirdWindowSpecV1 spec{sizeof(spec)};
         spec.id = cabbird::sdk::StringView("model-swap");
         spec.title = cabbird::sdk::StringView(title);
         spec.initial_width = 420; spec.initial_height = 640;
-        spec.minimum_width = 240; spec.minimum_height = 200;
+        spec.minimum_width = 320; spec.minimum_height = 200;
         spec.maximum_width = 8192; spec.maximum_height = 8192; spec.default_open = 1;
-        const auto status = c.windows->register_window(c.windows->user, &spec, &c.window);
+        const auto status = c.RegisterWindow(AppearancePage::Model, spec);
         if (Succeeded(status)) c.running.store(true);
         return status;
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
@@ -686,9 +600,9 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
 CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        c.running.store(false);
+        if (!c.BeginStop()) return Ok();
         const bool saved = c.config.Stop();
-        if (!c.applied.empty() || !saved) return Status(CABBIRD_STATUS_V1_FAILED);
+        if (!c.applied.empty() || !c.hook.Released() || !saved) return Status(CABBIRD_STATUS_V1_FAILED);
         if (c.cleanup.id) {
             const auto status = c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.cleanup);
             if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return status;
@@ -706,11 +620,19 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
 void CABBIRD_CALL Unload(void* raw) noexcept { try { delete static_cast<Context*>(raw); } catch (...) {} }
 } // namespace
 
+#ifdef CABBIRD_COMBINED_APPEARANCE
+CabbirdStatusV1 ModelSwapComponentLoad(const CabbirdHostApiV1* host, void** output, AppearanceNavigation& shared) noexcept {
+    return LoadInternal(host, output, &shared);
+}
+
+extern "C" CabbirdStatusV1 CABBIRD_CALL ModelSwapComponentEntry(CabbirdPluginDescriptorV1* descriptor) {
+#else
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor) {
+#endif
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView("cabbird.model-swap"), cabbird::sdk::StringView("Model Swap"),
-        cabbird::sdk::StringView("Cabbird"), cabbird::sdk::StringView("0.2.5"), Load, Start, Stop, Unload, Update, Draw};
+        cabbird::sdk::StringView("Cabbird / CarolBicsi"), cabbird::sdk::StringView("0.2.5"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

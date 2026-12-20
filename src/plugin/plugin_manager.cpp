@@ -1777,7 +1777,6 @@ struct PluginServiceContext {
     std::string plugin_id;
     std::uint64_t generation{};
     std::filesystem::path package_directory;
-    std::filesystem::path profile_package_directory;
     std::string profile_variant;
     std::filesystem::path state_directory;
     std::filesystem::path configuration_directory;
@@ -3040,7 +3039,7 @@ CabbirdStatusV1 CABBIRD_CALL RegisterWebV1(
         binding->generation = context.generation;
         binding->callback = callback;
         binding->callback_user = callback_user;
-        return provider->Register(context.scope, context.profile_package_directory,
+        return provider->Register(context.scope, context.package_directory,
             ServiceString(assets), InvokeWebRequestV1, binding.get(), application, binding);
     });
 }
@@ -3941,7 +3940,7 @@ CabbirdStatusV1 CABBIRD_CALL LoadProfileV1(
             return StatusV1(CABBIRD_STATUS_V1_UNAVAILABLE,
                 "profile loading requires Lifecycle or Worker");
         auto result = cabbird::LoadPluginProfile(
-            context.profile_package_directory, ServiceString(relative_path), context.profile_variant);
+            context.package_directory, ServiceString(relative_path), context.profile_variant);
         if (!result) {
             LogV1(user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
                 {result.error.data(), result.error.size()});
@@ -4918,8 +4917,9 @@ bool PluginManager::Activate(LoadedPlugin& plugin) {
     plugin.service_context.ui_stack = &plugin.ui_stack;
     plugin.service_context.plugin_id = plugin.view.id;
     plugin.service_context.generation = plugin.view.generation;
-    plugin.service_context.package_directory = plugin.view.package_directory;
-    plugin.service_context.profile_package_directory = plugin.shadow_generation.package_root;
+    // The catalog path can already contain the next version during rollback.
+    // Read assets, fonts and profiles from the same generation as the DLL.
+    plugin.service_context.package_directory = plugin.shadow_generation.package_root;
     plugin.service_context.profile_variant = profile_variant_;
     plugin.service_context.state_directory = ValidPluginStateId(plugin.view.id)
         ? (root_ / L"state" / L"plugins" /
@@ -5098,7 +5098,7 @@ bool PluginManager::Activate(LoadedPlugin& plugin) {
     plugin.ui_proxy_context.service = ui_service_;
     plugin.ui_proxy = MakeUiProxy(&plugin.ui_proxy_context);
     g_loading_plugin_id.Get() = plugin.view.id;
-    g_loading_package_directory.Get() = plugin.view.package_directory;
+    g_loading_package_directory.Get() = plugin.service_context.package_directory;
     CabbirdStatusV1 load_status = StatusV1(CABBIRD_STATUS_V1_FAILED);
     {
         auto callback = plugin.scope->AcquireCallback(plugin.view.generation);
@@ -5285,6 +5285,24 @@ bool PluginManager::LoadBinary(
         Log(CABBIRD_CORE_LOG_LEVEL_V1_ERROR, std::move(message));
     };
 
+    // All activation paths (including hot reload and rollback) pass here. Test
+    // both manifests before mapping: an older package may predate conflicts.
+    for (const auto* group : {&plugins_, &quarantined_plugins_}) {
+        for (const auto& resident : *group) {
+            if (shadow_generation.plugin_id == resident->view.id) {
+                reject("duplicate plugin id: " + shadow_generation.plugin_id);
+                discard_shadow();
+                return false;
+            }
+            if (shadow_generation.manifest.ConflictsWith(resident->shadow_generation.manifest)) {
+                reject("plugin conflict: " + shadow_generation.plugin_id +
+                       " cannot coexist with " + resident->view.id);
+                discard_shadow();
+                return false;
+            }
+        }
+    }
+
     const cabbird::PluginCapabilityGrant grant =
         cabbird::ResolvePluginCapabilityGrant(&shadow_generation.manifest);
     if (!grant.IsEnforceable()) {
@@ -5438,16 +5456,6 @@ bool PluginManager::LoadBinary(
         plugin->ui_proxy = MakeUiProxy(&plugin->ui_proxy_context);
         plugin->shadow = binary;
         plugin->shadow_generation = std::move(shadow_generation);
-        if (std::any_of(plugins_.begin(), plugins_.end(), [&](const auto& loaded) {
-                return loaded->view.id == plugin->view.id;
-        }) || std::any_of(quarantined_plugins_.begin(), quarantined_plugins_.end(),
-                [&](const auto& loaded) { return loaded->view.id == plugin->view.id; })) {
-            reject("duplicate plugin id: " + plugin->view.id);
-            static_cast<void>(plugin->scope->RevokeAll());
-            unload_module(plugin->module);
-            shadow_store_.Retire(plugin->shadow_generation);
-            return false;
-        }
         if (!Activate(*plugin)) {
             reject("ABI v1 plugin rejected activation: " + plugin->view.id +
                 (plugin->view.status_reason.empty() ? std::string{} : " " + plugin->view.status_reason));
@@ -6177,12 +6185,23 @@ void PluginManager::RetryWaitingForAdapterServices() {
 }
 
 void PluginManager::RetryWaitingPlugins() {
-    for (const auto& plugin : plugins_) {
-        if (!plugin->waiting_for_service || Activate(*plugin)) continue;
+    for (auto it = plugins_.begin(); it != plugins_.end();) {
+        auto& plugin = *it;
+        if (!plugin->waiting_for_service || Activate(*plugin)) {
+            ++it;
+            continue;
+        }
         plugin->waiting_for_service = false;
         plugin->faulted = true;
         Log(CABBIRD_CORE_LOG_LEVEL_V1_ERROR,
             "ABI v1 deferred activation failed: " + plugin->view.id);
+        if (plugin->activation_rollback_failed) {
+            plugin->view.state = "quarantined";
+            quarantined_plugins_.push_back(std::move(plugin));
+            it = plugins_.erase(it);
+        } else {
+            ++it;
+        }
     }
 }
 

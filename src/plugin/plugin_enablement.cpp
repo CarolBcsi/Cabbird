@@ -28,15 +28,19 @@ bool LoadPluginStates(
     return true;
 }
 
-void SetDependencies(
-    const PluginCatalogSnapshot& catalog, PluginEnablementState& state,
-    std::string_view id, std::set<std::string>& visited) {
+void CollectDependencies(
+    const PluginCatalogSnapshot& catalog, std::string_view id,
+    std::set<std::string>& visited, const PluginEnablementState* existing = nullptr) {
     if (!visited.insert(std::string(id)).second) return;
-    state.plugins[std::string(id)] = true;
     const auto* entry = catalog.Find(id);
     if (entry == nullptr || !entry->manifest) return;
     for (const auto& dependency : entry->manifest->dependencies) {
-        if (!dependency.optional) SetDependencies(catalog, state, dependency.id, visited);
+        if (dependency.optional) continue;
+        if (existing) {
+            const auto flag = existing->plugins.find(dependency.id);
+            if (flag != existing->plugins.end() && !flag->second) continue;
+        }
+        CollectDependencies(catalog, dependency.id, visited, existing);
     }
 }
 
@@ -124,8 +128,34 @@ bool PluginEnablementStore::SetPluginEnabled(
         return false;
     }
     std::set<std::string> visited;
-    if (enabled) SetDependencies(catalog, state_, plugin_id, visited);
-    else DisableDependents(catalog, state_, plugin_id, visited);
+    if (!enabled) {
+        DisableDependents(catalog, state_, plugin_id, visited);
+        return Save(error);
+    }
+
+    // Only the requested closure can override explicit disables. Include it in
+    // the comparison so two new requirements cannot conflict with each other.
+    CollectDependencies(catalog, plugin_id, visited);
+    auto intended = visited;
+    for (const auto& entry : catalog.Entries()) {
+        if (!entry.LoadCandidate() || !entry.manifest) continue;
+        const auto flag = state_.plugins.find(entry.Id());
+        if (flag == state_.plugins.end() ? state_.default_enabled : flag->second)
+            CollectDependencies(catalog, entry.Id(), intended, &state_);
+    }
+    for (const auto& id : visited) {
+        const auto* target = catalog.Find(id);
+        if (!target) continue;
+        for (const auto& other : intended) {
+            if (other == id) continue;
+            const auto* peer = catalog.Find(other);
+            if (peer && target->manifest->ConflictsWith(*peer->manifest)) {
+                if (error) *error = "plugin conflict: " + id + " cannot coexist with " + other;
+                return false;
+            }
+        }
+    }
+    for (const auto& id : visited) state_.plugins[id] = true;
     return Save(error);
 }
 

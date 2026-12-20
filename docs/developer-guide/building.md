@@ -103,6 +103,12 @@ cmake --build .build/windows-vs2022 --config RelWithDebInfo --target cabbird_pla
 预览使用普通窗口运行宿主管理界面，不附加游戏；`--frames=N` 使它绘制指定帧数后退出，
 `--palette=<name>` 选择主题。预览所需的字体、本地化、配置与内建插件由构建自动准备。
 
+### 外观插件同包对照
+
+一次标准构建和安装即包含六个不同 ID 的外观插件。五个原版是独立的对照基线；`AppearanceSuite` 从这五套原生组件编译出单独的 DLL，有自己的 manifest、目录、Profile、设置和窗口状态，不需要先加载原版。新插件清单中的 `conflicts` 列出五个独立 ID。允许同包安装，不允许混合启用，切换及设置导入见[五合一与原版对照](../user-guide/built-in-plugins.md#五合一与原版对照)。
+
+后续外观 PR 与本地功能更新只进入 `plugins/AppearanceSuite`。若需改动原版共用的实现或资源，在五合一目录中分离相应实现或资源，并只替换五合一的构建输入，不反向修改对照版。
+
 ## 本机验证
 
 遵守根 `AGENTS.md`：新增 fixture、test、smoke 的源码、脚本与产物都放在被忽略的 `.temp/`，
@@ -118,7 +124,7 @@ cmake --build .build/windows-vs2022 --config RelWithDebInfo --target cabbird_pla
 | --- | --- |
 | `GameRuntime` | `CabbirdLauncher.exe`、`Cabbird/Cabbird.Core.dll`、配置、Profile、字体、本地化与内建插件 |
 | `SDK` | 公开 SDK 头文件、CMake 插件助手、schema、冻结 ABI 资料与四个独立示例 |
-| `Tools` | 进程诊断 `cabbird-cli.exe` 与离线插件包工具 `cabbird-plugin.exe` |
+| `Tools` | 进程诊断 `cabbird-cli.exe`、离线插件包工具 `cabbird-plugin.exe` 与外观设置导入 `tools/import_dorm_settings.py` |
 | `Symbols` | 已发布 PE 对应的唯一命名 PDB |
 
 四个组件都安装 `LICENSE`、`NOTICE` 和第三方许可证。开发夹具不随运行包发布。

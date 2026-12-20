@@ -142,7 +142,7 @@ jobs:
           path: .build/release/Cabbird-*-symbols.zip
           if-no-files-found: error
   release:
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: build
     permissions:
       contents: write

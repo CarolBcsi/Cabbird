@@ -3,7 +3,7 @@
   "id": "cabbird.first-person",
   "name": "First Person",
   "description": "First-person camera with automatic eye positioning for each character, manual eye height, forward offset and field of view, optional model hiding, and automatic restoration when disabled.",
-  "author": "Cabbird",
+  "author": "Cabbird / CarolBicsi",
   "license": "AGPL-3.0-only",
   "version": "1.0.0",
   "entry": "plugin.dll",

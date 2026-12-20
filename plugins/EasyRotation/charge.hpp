@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Native port of the charge-stage discovery in upstream EasyRotation PR #226.
+// Native charge discovery from Compeador's #226; auto-refill budget from qingsiweisan's #288.
 #pragma once
 
 #include "rotation.hpp"
@@ -13,6 +13,38 @@
 
 namespace easy_rotation {
 struct ChargeStage { int from{}, to{}, stop{}; FollowUp target; };
+inline bool SupportsRefill(const std::vector<std::optional<ChargeStage>>& stages) noexcept {
+    // #288: either opener can be selected by the native skill router.
+    return stages.size() > 3 && stages[0] && stages[3] &&
+        stages[0]->stop == 110 && stages[0]->to == 110 &&
+        stages[3]->stop == 50 && stages[3]->to == 50;
+}
+
+enum class AdvanceResult { Reached, Handoff, Rewind, Stalled, Budget };
+template<class NextFrame>
+AdvanceResult AdvanceFrames(int at, int stop, bool autoZ, NextFrame next) {
+    const std::int64_t distance = static_cast<std::int64_t>(stop) - at;
+    const int first = at;
+    std::int64_t limit = 2 * distance + 4;
+    int stale{};
+    for (std::int64_t i = 1; at < stop && i <= limit; ++i) {
+        const auto frame = next();
+        if (!frame) return AdvanceResult::Handoff;
+        if (autoZ) {
+            if (*frame < at) return AdvanceResult::Rewind;
+            stale = *frame == at ? stale + 1 : 0;
+            if (stale >= 16) return AdvanceResult::Stalled;
+            // Slow game time requires more normal 1/60 updates, not a larger dt.
+            if (i % 20 == 0 && *frame > first && *frame < stop) {
+                const auto progress = *frame - first;
+                const auto needed = (distance * i + progress - 1) / progress + 20;
+                limit = std::min(6 * distance + 20, std::max(limit, needed));
+            }
+        }
+        at = *frame;
+    }
+    return at >= stop ? AdvanceResult::Reached : AdvanceResult::Budget;
+}
 struct ChargeShape {
     std::optional<ChargeStage> first, last;
     std::optional<int> hit, loop;
@@ -65,9 +97,13 @@ public:
         } while (std::chrono::steady_clock::now() < deadline);
     }
 
+    bool CanRefill(cabbird::plugins::native::Runtime& r, int hero, int skill, const Error& error) {
+        return listed_ && supported_.contains(hero) && SupportsRefill(Stages(r, skill, error));
+    }
+
     bool Advance(cabbird::plugins::native::Runtime& r, const Snapshot& s,
         int frame, cabbird::plugins::native::Object* player, cabbird::plugins::native::Object* sync,
-        bool enabled, const Error& error) {
+        bool enabled, const Error& error, bool autoZ = false) {
         if (!enabled || !listed_ || !supported_.contains(s.hero) || !player || s.cur <= 0 || s.curSub < 0) {
             run_.reset(); return false;
         }
@@ -89,21 +125,25 @@ public:
         const auto currentSkill = r.Method("Lens.Gameplay.Modules.BigWorld.SkillSyncInfo", "get_curSkillId", "System.Int32");
         auto* step = r.Invoke(sub, player);
         if (!step) return false;
-        int at = r.Value<std::int32_t>(r.Invoke(currentFrame, step));
+        const int at = r.Value<std::int32_t>(r.Invoke(currentFrame, step));
         cabbird::plugins::native::Require(at >= 0, "Negative charge frame");
-        const std::int64_t limit = 2LL * (stage.stop - at) + 4;
-        std::int64_t updates{};
-        while (at < stage.stop && updates < limit) {
+        if (at >= stage.stop) return false;
+        const auto sameStep = [&] {
+            return step && r.Value<std::int32_t>(r.Invoke(index, player)) == s.curSub &&
+                r.Value<std::int32_t>(r.Invoke(currentSkill, sync)) == s.cur;
+        };
+        if (autoZ && !sameStep()) return true;
+        const auto result = AdvanceFrames(at, stage.stop, autoZ, [&]() -> std::optional<int> {
             float dt = 1.0f / 60.0f;
             r.Invoke(update, player, {&dt});
-            ++updates;
             step = r.Invoke(sub, player);
-            if (!step || r.Value<std::int32_t>(r.Invoke(index, player)) != s.curSub ||
-                r.Value<std::int32_t>(r.Invoke(currentSkill, sync)) != s.cur) return true;
-            at = r.Value<std::int32_t>(r.Invoke(currentFrame, step));
-        }
-        cabbird::plugins::native::Require(at >= stage.stop, "Charge update stopped before its authored stage");
-        return updates != 0;
+            if (!sameStep()) return {};
+            return r.Value<std::int32_t>(r.Invoke(currentFrame, step));
+        });
+        cabbird::plugins::native::Require(result == AdvanceResult::Reached || result == AdvanceResult::Handoff,
+            result == AdvanceResult::Stalled ? "Chiyo charge stalled" :
+            result == AdvanceResult::Rewind ? "Chiyo charge rewound" : "Charge update stopped before its authored stage");
+        return true;
     }
     void ResetRun() noexcept { run_.reset(); }
     void StopScan() noexcept { listed_ = true; scanning_.reset(); }

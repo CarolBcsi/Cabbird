@@ -27,8 +27,8 @@ public:
             service->state && service->draw && service->release)
             textures_ = service;
     }
-    void Draw(int item) {
-        if (textures_ == nullptr) return;
+    bool Draw(int item) {
+        if (textures_ == nullptr) return false;
         auto [entry, added] = items_.try_emplace(item);
         if (added) {
             const auto path = "assets/icons/" + std::to_string(item) + ".png";
@@ -41,15 +41,8 @@ public:
                 entry->second.state = 1;
             } else entry->second.state = 3;
         }
-        if (entry->second.state == 1) {
-            CabbirdTextureStateV1 state{sizeof(state)};
-            if (Succeeded(textures_->state(textures_->user, entry->second.handle, &state))) {
-                if ((state.flags & CABBIRD_TEXTURE_STATE_V1_READY) != 0) entry->second.state = 2;
-                else if ((state.flags & CABBIRD_TEXTURE_STATE_V1_FAILED) != 0) entry->second.state = 3;
-            }
-        }
-        if (entry->second.state == 2)
-            static_cast<void>(textures_->draw(textures_->user, entry->second.handle, 64.0f, 64.0f, 0xFFFFFFFFu));
+        return Ready(entry->second) &&
+            Succeeded(textures_->draw(textures_->user, entry->second.handle, 64.0f, 64.0f, 0xFFFFFFFFu));
     }
     // Any other package image at its native size, e.g. the outlined price badges.
     void DrawAsset(const std::string& relative_path) {
@@ -65,14 +58,7 @@ public:
                 entry->second.state = 1;
             } else entry->second.state = 3;
         }
-        if (entry->second.state == 1) {
-            CabbirdTextureStateV1 state{sizeof(state)};
-            if (Succeeded(textures_->state(textures_->user, entry->second.handle, &state))) {
-                if ((state.flags & CABBIRD_TEXTURE_STATE_V1_READY) != 0) entry->second.state = 2;
-                else if ((state.flags & CABBIRD_TEXTURE_STATE_V1_FAILED) != 0) entry->second.state = 3;
-            }
-        }
-        if (entry->second.state == 2)
+        if (Ready(entry->second))
             static_cast<void>(textures_->draw(textures_->user, entry->second.handle, 0.0f, 0.0f, 0xFFFFFFFFu));
     }
     void Release() {
@@ -90,6 +76,17 @@ public:
 
 private:
     struct Art { CabbirdGenerationHandleV1 handle{}; int state{}; };  // 0 new, 1 queued, 2 ready, 3 failed
+    bool Ready(Art& art) {
+        if (art.state != 1) return art.state == 2;
+        CabbirdTextureStateV1 state{sizeof(state)};
+        if (!Succeeded(textures_->state(textures_->user, art.handle, &state))) return false;
+        if (state.flags & CABBIRD_TEXTURE_STATE_V1_READY) art.state = 2;
+        else if (state.flags & CABBIRD_TEXTURE_STATE_V1_FAILED) {
+            static_cast<void>(textures_->release(textures_->user, art.handle));
+            art.state = 3;
+        }
+        return art.state == 2;
+    }
     const CabbirdTextureServiceV1* textures_{};
     std::map<int, Art> items_;
     std::map<std::string, Art> assets_;

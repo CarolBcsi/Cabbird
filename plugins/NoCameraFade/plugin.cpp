@@ -344,7 +344,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if(!descriptor||descriptor->struct_size<sizeof(*descriptor)||descriptor->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("initcool.no-camera-fade"),StringView("No Camera Fade"),StringView("initcool"),StringView("1.1.0"),
+        StringView("initcool.no-camera-fade"),StringView("No Camera Fade"),StringView("initcool / CarolBicsi"),StringView("1.1.0"),
         Load,Start,Stop,Unload,Update,Draw};
     return Ok();
 }

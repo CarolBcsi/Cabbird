@@ -3,9 +3,10 @@
   "locale": "zh-CN",
   "messages": {
     "window.title": "简化输出循环",
-    "plugin.description": "法兰塔普攻追击、源千代闪避取消、快速蓄力与自动防御",
+    "plugin.description": "法兰塔普攻追击、源千代闪避取消及可选的 0 弦星鸣技与补火（星决技手动）、快速蓄力与自动防御",
     "toggle.faranta": "法兰塔 - 普攻必定追击",
     "toggle.chiyo": "源千代 - 闪避取消衔接第三段普攻",
+    "toggle.chiyo-skill": "源千代 - 自动星鸣技与补火（仅 0 弦）",
     "toggle.quick-charge": "快速蓄力攻击",
     "toggle.auto-evade": "完美闪避预警时自动闪避",
     "toggle.auto-parry": "自动防御敌方攻击",

@@ -1033,7 +1033,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     d->id = StringView(kId);
     d->name = StringView("Gacha Tracker");
-    d->author = StringView("Sakuya");
+    d->author = StringView("Sakuya / CarolBicsi");
     d->version = StringView("0.1.0");
     d->struct_size = sizeof(*d);
     d->api_minor = CABBIRD_PLUGIN_API_V1_MINOR;

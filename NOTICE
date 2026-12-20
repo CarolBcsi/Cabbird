@@ -59,8 +59,28 @@ original manifest.
 
 Easy Rotation is a native C++ adaptation of the plugin by Cabbird / Compeador
 in CabbirdAP/Cabbird pull request #155, licensed under AGPL-3.0-only.
-Native adaptation by CarolBicsi.
+Native adaptation by CarolBicsi. Additional controls and automatic defense
+adapted from #226 by ken1882; Chiyo's skill and fire replenishment from
+#288 by qingsiweisan (Git commit author: qisiweisan).
 https://github.com/CabbirdAP/Cabbird/pull/155
+https://github.com/CabbirdAP/Cabbird/pull/226
+https://github.com/CabbirdAP/Cabbird/pull/288
+
+Kibo Skill Auto is a native C++ port by CarolBicsi of mayuzumi's
+(mayuzumi-git) #281. See plugins/KiboSkillAuto/NOTICE.
+Equipment Helper: Sakuya (LA-Sakuya), including #283.
+Route Capture: Sakuya, with list-change fixes by KaynXu (#286).
+Object Inspector: Cabbird / CCYellowStar2 (#287).
+Local integration, Japanese client compatibility and maintenance: CarolBicsi
+(GitHub: CarolBcsi). Original authors remain credited in plugin manifests.
+
+Appearance Suite (5-in-1) and the five standalone comparison plugins retain
+the work of Cabbird, DayDreamerDD, Sakuya (Dorm Outfit), Lazarites (Special
+Dorm Outfit, #144 and #273), 1pineappleduck (#255), and Nemophila (Seikai005,
+Parts Hide, #267). Parts Hide is derived from the MIT-licensed AzurLua
+PartsHide by its contributors and horizon8964. Refer to plugins/PartsHide/NOTICE
+and plugins/SpecialDormOutfit/NOTICE for the original notices, also shipped
+in the combined plugin as assets/PartsHide-NOTICE and assets/NOTICE.
 
 Wild Egg HUD is a native C++ implementation by CarolBicsi. The behavior reference
 is AhKiu69's Lua plugin. No Lua source is bundled. Its copyright notice and

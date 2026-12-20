@@ -311,6 +311,7 @@ bool RejectOversizedKnownArrays(
         {"games", 16},
         {"builds", 128},
         {"dependencies", 128},
+        {"conflicts", 128},
         {"services", 128},
         {"capabilities", 64},
     };
@@ -421,6 +422,15 @@ void MaterializeManifest(
         manifest.version = std::move(*version);
     }
 
+    if (const auto it = document.find("conflicts"); it != document.end()) {
+        manifest.conflicts = it->get<std::vector<std::string>>();
+        if (std::find(manifest.conflicts.begin(), manifest.conflicts.end(), manifest.id) !=
+            manifest.conflicts.end()) {
+            AddDiagnostic(result, PluginManifestErrorCode::SchemaViolation, "/conflicts",
+                          "plugin cannot conflict with itself");
+        }
+    }
+
     std::unordered_set<std::string> dependency_ids;
     const auto dependencies = document.find("dependencies");
     if (dependencies != document.end()) {
@@ -480,6 +490,11 @@ void MaterializeManifest(
 }
 
 }  // namespace
+
+bool PluginManifest::ConflictsWith(const PluginManifest& other) const noexcept {
+    return std::find(conflicts.begin(), conflicts.end(), other.id) != conflicts.end() ||
+        std::find(other.conflicts.begin(), other.conflicts.end(), id) != other.conflicts.end();
+}
 
 PluginManifestParseResult ParsePluginManifest(std::string_view utf8_json) {
     PluginManifestParseResult result;

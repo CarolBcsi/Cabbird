@@ -4317,7 +4317,9 @@ private:
             }
             ImGui::SetCursorScreenPos(Offset(
                 origin, title_x, Scaled(IsCompact() ? 43.0f : 49.0f)));
-            ImGui::TextDisabled("%s", metadata.c_str());
+            const std::string shown = Ellipsize(metadata, identity_width);
+            ImGui::TextDisabled("%s", shown.c_str());
+            if (shown != metadata) DrawTooltip(metadata.c_str());
         }
         const ImVec2 actions_origin = stack_actions
             ? Offset(origin, title_x, Scaled(IsCompact() ? 76.0f : 86.0f))

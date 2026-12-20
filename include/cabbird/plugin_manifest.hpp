@@ -68,6 +68,9 @@ struct PluginManifest {
     std::vector<PluginDependencyManifest> dependencies;
     std::vector<PluginServiceRequirement> services;
     std::vector<std::string> capabilities;
+    std::vector<std::string> conflicts;
+
+    [[nodiscard]] bool ConflictsWith(const PluginManifest& other) const noexcept;
 };
 
 enum class PluginManifestErrorCode : std::uint16_t {

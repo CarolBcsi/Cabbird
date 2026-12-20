@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Original: mayuzumi (#281, 3df2634) | Native C++ port: CarolBicsi
 #pragma once
-#include "model.hpp"
+#include "live_catalog.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include <mutex>
 namespace ksa {
@@ -27,14 +28,14 @@ inline std::string Text(n::Runtime& r, n::Object* o) {
 // No managed response survives OnSocket_11020: protobuf responses are pooled.
 // Partial syncs never imply zero counts; this cache belongs to one login session.
 struct CatalogSync {
-    std::mutex mutex; std::uint32_t owner{}; std::uint64_t revision{};
+    std::mutex mutex; Account owner{};
     std::map<int,std::vector<Task>> tasks;
-    bool Owner(std::uint32_t id) {
+    bool Owner(Account id) {
         std::scoped_lock lock(mutex);
         if (owner == id) return false;
-        owner=id; tasks.clear(); ++revision; return true;
+        owner=id; tasks.clear(); return true;
     }
-    void Copy(n::Runtime& r, n::Object* response) {
+    void Copy(n::Runtime& r, n::Object* response, Account source) {
         std::map<int,std::vector<Task>> incoming;
         for (auto* info : r.Items(Call(r,response,"get_infos","System.Collections.Generic.List<Protocal.Cs.PetHandbookInfo>"),4096)) {
             const auto id=Number<std::uint32_t>(r,info,"get_petId");
@@ -46,12 +47,11 @@ struct CatalogSync {
             }
         }
         std::scoped_lock lock(mutex);
-        if (!owner) return;
+        if (!owner || owner != source) return;
         for (const auto& [id,list] : incoming) for (const auto& t:list) {
             auto& dest=tasks[id]; auto found=std::find_if(dest.begin(),dest.end(),[&](const Task& old){return old.id==t.id;});
             if(found==dest.end()) dest.push_back(t); else *found=t;
         }
-        ++revision;
     }
     // A preview only contains observations for this login. It is not a
     // completion signal and cannot authorize workflow or step commands.
@@ -68,10 +68,14 @@ struct CatalogSync {
         }
         return observed;
     }
-    std::map<int,std::vector<Task>> Snapshot() {
-        // Incremental sync does not prove completeness, including unowned species.
-        // No verified native full-snapshot source or completeness marker is known.
-        throw std::runtime_error("Native catalog unavailable: complete snapshot cannot be verified");
+    template<class Values>
+    CatalogRead Snapshot(Values& values, Account account, const std::map<int,TaskRow>& rows,
+                         const std::set<int>& candidates, bool focused = false) {
+        {
+            std::scoped_lock lock(mutex);
+            n::Require(owner && owner == account, "Live catalog owner changed");
+        }
+        return ReadCatalog(values,rows,candidates,focused);
     }
 };
 }
