@@ -10,7 +10,7 @@
 | 首领巡回（BossKibo） | `sakuya.boss-kibo` | Sakuya / CarolBicsi | 两张大地图的首领点轮流传送，捕捉勾选的特殊个体首领，击杀其余首领，按轮数重复 |
 | 奇波技能图鉴自动机（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi / CarolBicsi | 扫描图鉴、筛选奇波并分批规划，运行日常委托或日渡尘影工作流 |
 | 奇波小屋整理（Kibo Organize） | `sixkn.kibo-organize` | sixkn | 筛选、预览和批量搬移仓库奇波 |
-| 装备助手（Equip Helper） | `sakuya.equip-helper` | Sakuya / CarolBicsi | 按规则批量锁定饰品与灵子，二次确认后熔炼或分解其余物品 |
+| 装备助手（Equip Helper） | `sakuya.equip-helper` | Sakuya / CarolBicsi | 装备保护、强化和熔炼、随身制作绿装与微粒防溢出 |
 | 抽卡记录（Gacha Tracker） | `sakuya.gacha-tracker` | Sakuya / CarolBicsi | 抽卡历史、保底计数、出率与歪卡统计，自动补记与 JSON/CSV 导出 |
 | 奇波家园（Home Inventory） | `carolbicsi.home-inventory` | CarolBicsi | 导出家园资料，按规则筛选并分批放生，保留保护对象与指定个体 |
 | 奇波放生（Kibo Release） | `cabbird.kibo-release` | Cabbird / Sakuya / CarolBicsi | 按规则放生、批量锁定或解锁仓库奇波，并导出包裹、家园与奇波数据 |
@@ -25,7 +25,7 @@
 | 外观工具（Appearance Tools） | `cabbird.appearance-tools` | Cabbird / CarolBicsi / DayDreamerDD | 原版衣柜、角色与奇波皮肤、宿舍背景、本地角色试用与属性 |
 | 外观工具（五合一） | `carolbicsi.appearance-suite` | Cabbird / DayDreamerDD / Lazarites / Sakuya / Nemophila / CarolBicsi | 在外观工具基础上整合宿舍外穿、特殊外观与不透明度、模型替换和部件显隐 |
 | 对象检查器（Object Inspector） | `cabbird.object-inspector` | Cabbird / CCYellowStar2 / CarolBicsi | 场景层级、对象搜索、类型、模型与界面点选、变换控件，仅开发者模式显示 |
-| 探索工具（Exploration Tools） | `cabbird.exploration-tools` | Cabbird / sunxiaoshou / Sakuya / CarolBicsi | 分类探索与目标指引，原生副本领奖按本次限制和体力选择不超过优先值的倍率 |
+| 探索工具（Exploration Tools） | `cabbird.exploration-tools` | Cabbird / sunxiaoshou / Sakuya / z1364525045 / CarolBicsi | 分类探索与目标指引，原生副本领奖按本次限制和体力选择不超过优先值的倍率 |
 | Lua 脚本（Lua Console） | `cabbird.lua-console` | Cabbird | 在游戏 Lua VM 中运行本地脚本，仅开发者模式显示 |
 | 试用奇波（Trial Kibo） | `wz.trial-kibo` | W//Z / CarolBicsi | 本地试用奇波、属性、因子、皮肤、预设、编队与骑乘 |
 | 捕捉图鉴（Capture Book） | `cabbird.capture-book` | CarolBicsi | 显示附近还未抓满的物种及已捕捉次数 |
@@ -59,7 +59,7 @@
 | 技能无冷却（No Skill Cooldown） | `nekohiko.no-skill-cd` | NEKONIKO / CarolBicsi | 清除当前角色与奇波的技能冷却与充能 |
 | 自动解谜（Auto Puzzle） | `cabbird.auto-puzzle` | Cabbird / CarolBicsi | 原生解谜、玩法启动与结算、奖励领取及附近修理确认 |
 | 自动拾取（Auto Loot） | `cabbird.auto-loot` | Cabbird / CarolBicsi | 分类拾取、砍伐采矿、宝箱、书本与留声 |
-| 帧率解锁（FPS Unlock） | `uiharu.fps-unlock` | Uiharu | 解锁帧率上限并关闭垂直同步 |
+| 帧率解锁（FPS Unlock） | `uiharu.fps-unlock` | Uiharu, yzcjdxmx, CarolBicsi | 解锁帧率、失焦或最小化时独立限帧 |
 | 全局速度（Global Speed） | `uiharu.global-speed` | Uiharu | 缩放全局时间速度 |
 | 角色模型放大（Character Scale） | `cabbird.character-scale` | Cabbird / CarolBicsi | 放大或缩小当前受控角色的模型，可让相机跟随 |
 | 必定暴击（Always Crit） | `uiharu.always-crit` | Uiharu | 调整受控玩家伤害的暴击随机值 |
@@ -314,7 +314,9 @@ GPU 频率、温度和功耗沿用 NVIDIA NVML，其他显卡的这些项目显�
 每半秒重写一次，因为游戏在切换分辨率或场景时会改回原值。目标帧率 0 表示不限帧（写入 -1），范围 0–1000，默认 240。
 
 首次应用时先读出游戏原有的目标帧率与垂直同步设置，两者都读成功后才会写入；取消启用、点“重置为正常”或停止插件时写回原值。
-恢复失败会在下一帧重试，不会因为一次失败就留在解锁状态。保存项：启用状态与目标帧率；窗口状态由宿主保存。
+恢复失败会在下一帧重试，不会因为一次失败就留在解锁状态。窗口状态由宿主保存。
+
+「后台限帧」默认关闭，可单独启用。失焦或最小化时限制为 10–60 FPS，默认 30 FPS，切回前台后恢复。勾选「前台也应用此上限」会让该上限一直生效。插件会保存两组开关和帧率设置。
 
 ## 全局速度（Global Speed）
 
@@ -811,6 +813,10 @@ python -B tools/import_dorm_settings.py "D:\游戏工具\Cabbird" --apply
 **稀有度扫描** 负责全地图奇波分组巡回、去重和按条件捕捉，扫描后可在普通和稀有筛选之间切换。
 若未抵达目标区块、扫描失败或途中更换地图与角色，巡回会停止。检查提示后重新扫描，未访问的区块不会计入完成。
 扫描清单、临时目标与待确认操作不会作为下次启动的任务保存。
+自动采集可单独选择首领、奇波区域、固定奇波、随机奇波和传送点。选择木材或矿石不会再连带选中这些目标。范围拾取默认 10 米，上限 200 米。
+
+「双图轮替」默认关闭。从新芽山谷或弗利斯城邦开始，当前地图重扫后没有符合条件的目标时，切换到另一张地图。新地图扫描就绪后默认再等 5 秒，换图总超时默认 90 秒，包含到图后的等待。两图各完成一次后停止本轮。
+
 探索工具另外提供十一类官方进度与明细、搜索、完成筛选、小地图最近目标指引和按分类自动探索。
 奇波蛋按当前地图统计可拾取、已拾取和总数。同一枚蛋的地图记录与现场模型只统计一次，未确认的候选点不计入总数。
 自动探索完成小游戏后领取奖励、关闭结算与战利品弹窗，并重新扫描附近以先开掉落的宝箱；奖励已全部领取的小游戏视为完成。
@@ -923,6 +929,14 @@ BOSS 按 `EEntityType.KiBoBoss` 判定，变体读取 `MonsterData.SpecialTypePa
 停止、结束或账号切换后会重新读取背包，重新读完前不能发起新操作；停止时若还有请求在途，等回执超时后再读。每批熔炼或分解成功后游戏会弹出一次奖励窗口。
 
 保存项：四组规则、四个饰品保护开关、锁定间隔（默认 0.8 秒）、熔炼与分解间隔（默认 1.5 秒）、回执超时（默认 12 秒）和每次熔炼与分解件数（默认 100，最多 500）。
+
+### 随身做绿装与微粒防溢出
+
+「防溢出」沿用强化页的目标等级、微粒选择和资源保留线。先查看现有白绿装能消耗多少微粒，再检查新制件数、素材余量和强化消耗。手动运行需再次确认。勾选「只做绿装」可跳过后续强化。
+
+每次只下一件订单。材料扣减与配方相符且背包出现对应的新饰品后才继续。超时后不会自动重发，成品仍可能稍后入包。同款迟到的成品无法仅凭饰品类型区分订单，请先核对背包和生产队列。
+
+「后台自动防溢出」默认关闭。开启后，所选微粒达到阈值时会重新扫描，条件满足就自动消耗材料，无需逐次确认。默认每 60 秒检查一次，阈值为上限的 90%。自动运行失败或手动取消后，先检查原因并手动成功运行一次才能恢复自动执行。
 
 ## 抽卡记录（Gacha Tracker）
 

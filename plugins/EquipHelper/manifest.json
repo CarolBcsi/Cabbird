@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "id": "sakuya.equip-helper",
   "name": "Equip Helper",
-  "description": "Filter, lock or unlock accessories and soul essences. Confirm before smelting or decomposing; equipped and locked items are kept. Track particles and bulk-enhance white and green accessories to +3 or +5 with resource reserves. Preview piggy-bank returns and reconcile each smelt separately.",
+  "description": "Filter, lock or unlock accessories and soul essences. Confirm before smelting or decomposing; equipped and locked items are kept. Track particles and bulk-enhance white and green accessories to +3 or +5 with resource reserves. Preview piggy-bank returns and reconcile each smelt separately. Craft green accessories and guard against particle overflow.",
   "author": "Sakuya / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "entry": "plugin.dll",
   "api": {
     "major": 1,

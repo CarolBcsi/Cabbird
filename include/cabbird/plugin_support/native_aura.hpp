@@ -258,6 +258,18 @@ private:
         const auto now = r.Value<float>(r.Invoke(r.Method("UnityEngine.Time","get_realtimeSinceStartup","System.Single",{},true)));
         native::Require(std::isfinite(now),"Game time is invalid");
         std::erase_if(recent_,[&](const auto& item){return now < item.second || now-item.second > 30;});
+        // Death state can change after Hit returns (the final damage is processed by the game first).
+        // Recheck recently hit monsters on later passes so a real kill is not lost to that timing.
+        for (auto it=recent_.begin(); !selectedTarget && it!=recent_.end();) {
+            try {
+                if (now-it->second > .25 && now-it->second <= 8.0 && ConfirmedKill(r,it->first,true)) {
+                    ++result.kills;
+                    it=recent_.erase(it);
+                    continue;
+                }
+            } catch (...) {}
+            ++it;
+        }
 
         const auto kit = Prepare(r);
         if (!kit) return result;
@@ -308,11 +320,12 @@ private:
                 const auto health=Hp(r,data);
                 if (health.hp<=0 && health.total<=0 && health.index<=0) continue;
                 if (Identify(r,self)!=selfIdentity || !Alive(r,self,selfIdentity.id)) break;
-                ++selected;recent_[target.identity]=now;
+                ++selected;
                 const float floor=options.keepHp?Lock(r,data,target.identity):0;
                 const bool total=options.keepHp&&locks_.at(target.identity).total;
                 const auto base=Hit(r,me,self,current,kit->damageType,kit->config,kit->source,kit->collision,kit->formula,0);
                 ++result.hits;
+                recent_[target.identity]=now;
                 const double estimated=base>0?std::ceil((static_cast<double>(health.hp)+1)/base*1.5)+1:options.maxHits;
                 const auto wanted=static_cast<std::uint32_t>(std::clamp(estimated,1.0,static_cast<double>(options.maxHits)));
                 for (std::uint32_t hit=2;hit<=wanted;++hit) {
@@ -323,7 +336,10 @@ private:
                     Hit(r,me,self,next,kit->damageType,kit->config,kit->source,kit->collision,kit->formula,hit);
                     ++result.hits;
                 }
-                if (ConfirmedKill(r,target.identity)) ++result.kills;
+                if (ConfirmedKill(r,target.identity,!selectedTarget)) {
+                    ++result.kills;
+                    recent_.erase(target.identity);
+                }
             } catch (const std::exception& error) { FirstError(result,error.what()); }
         }
         return result;
@@ -413,11 +429,16 @@ private:
         return Get<std::int32_t>(r,data,"aliveState","Lens.Gameplay.Modules.BigWorld.EEntityAliveState")==alive_ &&
             !IsDead(r,id);
     }
-    bool ConfirmedKill(Runtime& r,const Identity& target) {
+    bool ConfirmedKill(Runtime& r,const Identity& target,bool checkHp=false) {
         // A missing handle can also mean the target left the loaded area.
         auto* after=Data(r,Lookup(r,target.id));
         if (!after) return IsDead(r,target.id);
-        return Identify(r,after)==target && !Alive(r,after,target.id);
+        if (Identify(r,after)!=target) return false;
+        if (!Alive(r,after,target.id)) return true;
+        if (!checkHp) return false;
+        // aliveState can lag behind the damage call; fully depleted HP is already a lethal hit.
+        const auto remaining=RemainingPercent(r,after);
+        return remaining && *remaining <= 0.f;
     }
     static Vec3 Position(Runtime& r,Object* data) {
         auto* box = r.Invoke(r.Method(ClassOf(r,data),"GetPosition","UnityEngine.Vector3"),data);
