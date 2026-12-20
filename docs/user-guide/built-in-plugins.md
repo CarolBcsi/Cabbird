@@ -1,6 +1,6 @@
 # 内建插件
 
-当前源码构建包含 54 个内建插件，其中 52 个为普通功能，2 个仅在开发者模式下显示。内建功能分别打包为独立插件，历史 Release 以实际包为准。先在插件管理器中加载插件，窗口内另有“启用”开关的功能，还需打开该开关。
+当前源码构建包含 56 个内建插件，其中 54 个为普通功能，2 个仅在开发者模式下显示。内建功能分别打包为独立插件，历史 Release 以实际包为准。先在插件管理器中加载插件，窗口内另有“启用”开关的功能，还需打开该开关。
 关闭窗口不会停用插件，停止或卸载请使用插件管理器。
 
 | 插件 | 插件 ID | 作者 | 功能 |
@@ -8,6 +8,7 @@
 | 路线捕捉（RouteCapture） | `sakuya.route-capture` | Sakuya / CarolBicsi | 附近、全图、补图鉴、记录点捕捉与击杀任务 |
 | 抓工作奇波（WorkKibo） | `lienchu.work-kibo` | Sakuya, Lienchu / CarolBicsi | 按工种勾选奇波并规划路线捕捉，检查工种评分，可选放生未达标的个体 |
 | 首领巡回（BossKibo） | `sakuya.boss-kibo` | Sakuya / CarolBicsi | 两张大地图的首领点轮流传送，捕捉勾选的特殊个体首领，击杀其余首领，按轮数重复 |
+| 奇波技能任务（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi | 实验性目标，默认不构建，原生移植进行中，完整图鉴来源尚未确认，自动流程暂不可用 |
 | 奇波小屋整理（Kibo Organize） | `sixkn.kibo-organize` | sixkn | 筛选、预览和批量搬移仓库奇波 |
 | 装备助手（Equip Helper） | `sakuya.equip-helper` | Sakuya | 按规则批量锁定饰品与灵子，二次确认后熔炼或分解其余物品 |
 | 抽卡记录（Gacha Tracker） | `sakuya.gacha-tracker` | Sakuya | 抽卡历史、保底计数、出率与歪卡统计，自动补记与 JSON/CSV 导出 |
@@ -17,9 +18,9 @@
 | 家园自动化（Home Automation） | `cabbird.home-automation` | Cabbird / Sakuya / Compeador / doughnutbean / laoyb / CarolBicsi | 浇水、收获、补种、牧场与家园奖励，石磨加工作物，孵蛋、烹饪、多步生产规划与特殊加工 |
 | 自动购买（Auto Shop） | `cabbird.auto-shop` | Cabbird / Compeador / CarolBicsi | 家园与尤尼 NPC 商店按勾选、库存与保留余额自动购买 |
 | 宿舍外观外穿（Dorm Outfit） | `cabbird.dorm-outfit` | Sakuya, CarolBicsi | 在大世界显示宿舍外观；部分衣物僵硬、穿模和脚部变形问题仍未解决 |
-| 特殊宿舍服装（Special Dorm Outfit） | `cabbird.special-dorm-outfit` | Lazarites | 小玉、米砂的专用外观和服饰动作，日服效果待验证 |
+| 特殊宿舍服装与透明度 | `cabbird.special-dorm-outfit` | Lazarites | 外观、材质与透明度功能，合并迁移和日服效果待验证 |
 | 世界工具（World Tools） | `cabbird.world-tools` | Cabbird | 钓鱼、时间天气、画面控制、星脉恢复、迷雾与常用界面 |
-| 简化输出循环（Easy Rotation） | `cabbird.easy-rotation` | Cabbird / Compeador / CarolBicsi | 法兰塔普攻追击；可选在游戏完美闪避预警时自动闪避 |
+| 简化输出循环（Easy Rotation） | `cabbird.easy-rotation` | Cabbird / Compeador / CarolBicsi | 原生法兰塔普攻追击、源千代闪避取消、快速蓄力与自动防御，支持弹体和地面预警筛选 |
 | 战斗工具（Combat Tools） | `cabbird.combat-tools` | Cabbird / Sakuya | 能量、隐身、捕捉冷却、脱战、怪物行为、光环（可保留一滴血、保护稀有种）、无限冲刺和奇波擂台（对战 NPC） |
 | 外观工具（Appearance Tools） | `cabbird.appearance-tools` | Cabbird / CarolBicsi / DayDreamerDD | 衣柜、角色和奇波皮肤、宿舍外观、本地角色试用与属性 |
 | 探索工具（Exploration Tools） | `cabbird.exploration-tools` | Cabbird / sunxiaoshou / Sakuya / CarolBicsi | 分类探索与目标指引，原生副本领奖按本次限制和体力选择不超过优先值的倍率 |

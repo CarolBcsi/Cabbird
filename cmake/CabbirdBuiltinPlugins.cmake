@@ -138,6 +138,16 @@ cabbird_add_plugin(EasyRotation
     PACKAGE_NAME EasyRotation)
 target_link_libraries(EasyRotation PRIVATE nlohmann_json::nlohmann_json)
 
+option(CABBIRD_EXPERIMENTAL_KIBO_SKILL "Build incomplete native Kibo catalog tools" OFF)
+if(CABBIRD_EXPERIMENTAL_KIBO_SKILL)
+cabbird_add_plugin(KiboSkillAuto
+    SOURCES plugins/KiboSkillAuto/plugin.cpp
+    MANIFEST plugins/KiboSkillAuto/manifest.json
+    PACKAGE_NAME KiboSkillAuto)
+target_link_libraries(KiboSkillAuto PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(KiboSkillAuto PRIVATE /utf-8)
+endif()
+
 cabbird_add_plugin(CombatTools
     SOURCES plugins/CombatTools/plugin.cpp
     MANIFEST plugins/CombatTools/manifest.json

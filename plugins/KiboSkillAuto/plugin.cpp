@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Native port of mayuzumi's PR 281, source revision 3df2634
+#include "settings.hpp"
+#include "runtime.hpp"
+#include "cabbird/sdk/plugin.h"
+#include "cabbird/sdk/cpp.hpp"
+#include "cabbird/sdk/localization.hpp"
+#include "cabbird/sdk/config_save_queue.hpp"
+#include "cabbird/sdk/services/unity_method_hook.h"
+#include "cabbird/sdk/services/game_lifecycle.h"
+#include "cabbird/sdk/services/ui_resources.h"
+#include <atomic>
+#include <cstring>
+#include <memory>
+namespace {
+using namespace cabbird::sdk;
+using namespace ksa;
+using Method = const n::MethodInfo*;
+constexpr CabbirdStatusV1 Status(std::uint32_t code) noexcept {return {code,0,{}};}
+template<class T> bool Service(const T* table,std::uint32_t version=1) {
+    return table && table->struct_size>=sizeof(T) && table->service_version==version;
+}
+struct Context {
+    explicit Context(const CabbirdHostApiV1* host):text(host){}
+    Localizer text; ConfigSaveQueue saves;
+    const CabbirdCoreServiceV1* core{}; const CabbirdConfigServiceV1* config{};
+    const CabbirdUiServiceV1* ui{}; const CabbirdWindowServiceV1* windows{};
+    const CabbirdSchedulerServiceV1* scheduler{}; const CabbirdStorageServiceV1* storage{};
+    const CabbirdIl2CppServiceV2* il2cpp{}; const CabbirdUnityMethodHookServiceV1* hooks{};
+    const CabbirdGameLifecycleServiceV1* lifecycle{};
+    CabbirdGenerationHandleV1 window{},cleanup{};
+    CabbirdUnityMethodHookInfoV1 hook{sizeof(hook)}; Method syncMethod{};
+    std::atomic<bool> active{}; bool installNeeded{true};
+    std::mutex mutex; Settings settings; Engine engine,display; std::deque<Action> actions;
+    std::string pendingReport; bool reportScheduled{}; int reportResult{};
+    CatalogSync catalog; n::Cache metadata; std::map<int,TaskRow> taskRows;
+    double elapsed{},popupAt{-1}; bool changed{true}; std::string lastFailure;
+};
+std::atomic<Context*> observer{};
+alignas(std::atomic_ref<std::uintptr_t>::required_alignment) std::uintptr_t originalSync{};
+using Dispatch=void(CABBIRD_CALL*)(n::Object*,int,n::Object*,Method);
+void Log(Context& c,std::string_view message) noexcept {
+    try {if(c.core&&c.core->log)c.core->log(c.core->user,CABBIRD_CORE_LOG_LEVEL_V1_WARNING,StringView(message));}catch(...){}
+}
+void Failure(Context& c,std::string message) {
+    if(c.lastFailure!=message){Log(c,message);c.lastFailure=message;}
+    c.engine.Fail(std::move(message));
+}
+struct SyncWork {Context& c;n::Object* response;};
+CabbirdStatusV1 CABBIRD_CALL CopySync(void* raw,const CabbirdIl2CppApiV2* api) noexcept {
+    auto& w=*static_cast<SyncWork*>(raw);
+    try {
+        n::Runtime r(*api); Backend b(r,w.c.catalog,w.c.taskRows,w.c.popupAt);
+        w.c.catalog.Owner(b.Owner()); w.c.catalog.Copy(r,w.response); return Ok();
+    }catch(const std::exception& e){Log(w.c,e.what());return Status(CABBIRD_STATUS_V1_UNAVAILABLE);}
+    catch(...){return Status(CABBIRD_STATUS_V1_UNAVAILABLE);}
+}
+void CABBIRD_CALL Observe(n::Object* self,int error,n::Object* response,Method method) noexcept {
+    auto original=reinterpret_cast<Dispatch>(std::atomic_ref<std::uintptr_t>(originalSync).load(std::memory_order_acquire));
+    auto pass=[&]() noexcept {try{if(original)original(self,error,response,method);}catch(...){}};
+    auto* c=observer.load(std::memory_order_acquire); if(!c){pass();return;}
+    CabbirdGenerationHandleV1 lease{};
+    if(!Succeeded(c->hooks->begin_callback(c->hooks->user,c->hook.handle,&lease))){pass();return;}
+    struct End {Context& c;CabbirdGenerationHandleV1 lease;~End(){try{c.hooks->end_callback(c.hooks->user,lease);}catch(...){}}} end{*c,lease};
+    try {
+        if(c->active.load()&&!error&&response&&(!(c->hook.flags&CABBIRD_UNITY_METHOD_HOOK_V1_INTERPRETED)||method==c->syncMethod)){
+            SyncWork w{*c,response}; static_cast<void>(c->hooks->with_runtime(c->hooks->user,lease,CopySync,&w));
+        }
+    }catch(...){}
+    pass(); // Exactly once, including all observation failures, before the response can be recycled
+}
+CabbirdStatusV1 ReleaseHook(Context& c) {
+    if(!c.hook.handle.id)return Ok();
+    auto result=c.hooks->release(c.hooks->user,c.hook.handle);
+    if(Succeeded(result)||result.code==CABBIRD_STATUS_V1_NOT_FOUND){c.hook={sizeof(c.hook)};observer.store(nullptr);return Ok();}
+    return result;
+}
+void Install(Context& c,n::Runtime& r) {
+    constexpr auto type="Lens.Gameplay.UI.BattleParser";
+    c.syncMethod=r.Method(type,"OnSocket_11020",Void,{Int,"Protocal.Cs.SCPetHandbookInfoSync"});
+    CabbirdStringViewV1 args[]{StringView(Int),StringView("Protocal.Cs.SCPetHandbookInfoSync")};
+    CabbirdUnityMethodHookRequestV1 req{sizeof(req)};
+    req.method={sizeof(req.method),CABBIRD_UNITY_METHOD_V1_INSTANCE,StringView("GameAssembly.dll"),
+        StringView(type),StringView("OnSocket_11020"),StringView(Void),args,std::size(args)};
+    req.detour=reinterpret_cast<void*>(Observe);req.passthrough=&originalSync;req.label=StringView("mayuzumi.kibo-skill-auto.catalog");
+    observer.store(&c); auto result=c.hooks->create(c.hooks->user,&req,&c.hook);
+    if(!Succeeded(result)||!c.hook.handle.id){
+        if(c.hook.handle.id)static_cast<void>(ReleaseHook(c));else observer.store(nullptr);
+        std::string message="Native catalog observation unavailable";
+        if(result.message.data)message.append(": ").append(result.message.data,result.message.size);
+        throw std::runtime_error(message);
+    }
+}
+void CABBIRD_CALL ExportReport(void* raw,CabbirdGenerationHandleV1) noexcept {
+    auto& c=*static_cast<Context*>(raw);
+    try {
+        std::string report; {std::scoped_lock lock(c.mutex);report=std::move(c.pendingReport);c.reportScheduled=false;}
+        auto result=c.storage->write_atomic(c.storage->user,StringView("dungeon_scan.txt"),
+            {reinterpret_cast<const std::uint8_t*>(report.data()),report.size()});
+        {std::scoped_lock lock(c.mutex);c.reportResult=Succeeded(result)?1:-1;}
+        if(!Succeeded(result))Log(c,"Dungeon report storage write failed");
+    }catch(...){Log(c,"Dungeon report export failed");}
+}
+void QueueReport(Context& c) {
+    std::scoped_lock lock(c.mutex); c.pendingReport=c.engine.dungeonReport; c.reportResult=0;
+    if(c.reportScheduled)return; CabbirdGenerationHandleV1 task{};
+    const auto result=c.scheduler->schedule(c.scheduler->user,0,ExportReport,&c,&task);
+    c.reportScheduled=Succeeded(result)&&task.id; if(!c.reportScheduled){c.reportResult=-1;Log(c,"Could not schedule dungeon report export");}
+}
+struct TickWork {Context& c;double dt;};
+CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw,const CabbirdIl2CppApiV2* api) noexcept {
+    auto& w=*static_cast<TickWork*>(raw);auto& c=w.c;
+    try {
+        n::Runtime r(*api,&c.metadata);Backend b(r,c.catalog,c.taskRows,c.popupAt);
+        if(c.catalog.Owner(b.Owner())){c.engine.Stop();c.engine.catalog.clear();c.engine.plan={};c.engine.batch.reset();}
+        Settings settings;std::deque<Action> actions;bool changed{};
+        {std::scoped_lock lock(c.mutex);settings=c.settings;actions.swap(c.actions);changed=std::exchange(c.changed,false);}
+        if(changed){
+            const bool rescan=c.engine.options.excludeWorking!=settings.excludeWorking;
+            c.engine.Configure(settings);if(rescan&&!c.engine.catalog.empty())c.engine.Scan(b);
+        }
+        if(c.installNeeded){c.installNeeded=false;Install(c,r);}
+        for(auto action:actions){
+            if(action==Action::Rebind){
+                const auto status=ReleaseHook(c);if(!Succeeded(status))throw std::runtime_error("Catalog hook could not be released");
+                c.engine.Stop();c.metadata={};c.taskRows.clear();Install(c,r);c.engine.error.clear();
+            }else {c.engine.Command(action,b);if(action==Action::Search)QueueReport(c);}
+        }
+        c.engine.Tick(w.dt,b);
+    }catch(const std::exception& e){Failure(c,e.what());}catch(...){Failure(c,"Native Kibo skill action failed");}
+    {std::scoped_lock lock(c.mutex);c.display=c.engine;}
+    return Ok();
+}
+void CABBIRD_CALL Update(void* raw,double dt) noexcept {
+    auto& c=*static_cast<Context*>(raw); if(!c.active.load())return;
+    try {
+        c.elapsed+=std::isfinite(dt)?std::clamp(dt,0.,.5):0.;
+        bool pending{};{std::scoped_lock lock(c.mutex);pending=!c.actions.empty()||c.changed;}
+        if(!c.engine.running&&!c.installNeeded&&!pending&&c.elapsed<.25)return;
+        TickWork w{c,c.elapsed}; c.elapsed=0;auto result=c.il2cpp->with_runtime_v2(c.il2cpp->user,GameWork,&w);
+        if(!Succeeded(result)){Failure(c,"Game runtime admission unavailable");std::scoped_lock lock(c.mutex);c.display=c.engine;}
+    }catch(...){Log(c,"Kibo skill update failed");}
+}
+void Enqueue(Context& c,Action action){std::scoped_lock lock(c.mutex);if(c.actions.size()<16)c.actions.push_back(action);}
+void Persist(Context& c,const Settings& settings){
+    {std::scoped_lock lock(c.mutex);c.settings=settings;c.changed=true;}
+    if(!c.saves.Queue(Document(settings).dump()))Log(c,"Could not queue Kibo skill settings");
+}
+std::string Format(Context& c,const char* key,const char* english,std::initializer_list<std::string> args){
+    std::vector<std::string_view> views;for(const auto& arg:args)views.push_back(arg);return c.text.Format(key,english,views);
+}
+void Print(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* english){ui->text(ui->user,StringView(c.text.Text(key,english)));}
+void Button(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* english,Action action,bool enabled=true){
+    if(ui->button_enabled(ui->user,StringView(c.text.Text(key,english)),0,0,enabled))Enqueue(c,action);
+}
+void Combo(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* english,int& selected,
+        const std::vector<std::pair<const char*,const char*>>& labels,bool& changed){
+    std::vector<std::string> text;std::vector<CabbirdStringViewV1> views;
+    for(const auto& [k,v]:labels)text.push_back(c.text.Text(k,v));for(const auto& v:text)views.push_back(StringView(v));
+    auto index=static_cast<std::size_t>(selected);if(ui->combo(ui->user,StringView(c.text.Text(key,english)),views.data(),views.size(),&index)){selected=static_cast<int>(index);changed=true;}
+}
+void Input(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* english,std::string& value,bool& changed){
+    std::array<char,512> buffer{};std::memcpy(buffer.data(),value.data(),std::min(value.size(),buffer.size()-1));
+    if(ui->input_text(ui->user,StringView(c.text.Text(key,english)),buffer.data(),buffer.size(),0)){value=buffer.data();changed=true;}
+}
+void Controls(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& s,bool& changed){
+    Button(c,ui,"action.scan","Scan Catalog & Plan",Action::Scan,!d.running);
+    ui->same_line(ui->user,0,8);Button(c,ui,"action.start","Start Workflow",Action::Start,!d.running);
+    ui->same_line(ui->user,0,8);Button(c,ui,"action.stop","Stop",Action::Stop,d.running);
+    Combo(c,ui,"cfg.farm_mode","Mode",s.farmMode,{{"mode.daily","Daily Entrust"},{"mode.abyss","Abyss"}},changed);
+    if(!s.farmMode){
+        Input(c,ui,"cfg.keyword","Dungeon Keyword",s.dungeonKeyword,changed);
+        changed|=ui->input_uint32(ui->user,StringView(c.text.Text("cfg.dungeon_id","Dungeon ID Override (0=auto)")),&s.dungeonIdOverride,1,100)!=0;
+        Combo(c,ui,"cfg.enter_mode","Entry Route",s.enterMode,{{"enter.auto","Auto"},{"enter.multi","MultiCampaign"},{"enter.entrust","EnterEntrust"},{"enter.campaign","CampaignCreate"}},changed);
+    }
+    auto check=[&](const char* key,const char* fallback,bool& flag){int value=flag; if(ui->checkbox(ui->user,StringView(c.text.Text(key,fallback)),&value)){flag=value!=0;changed=true;}};
+    check("cfg.exclude_working","Exclude Working Kibo",s.excludeWorking);
+    check("cfg.allow_dup","Allow Same Species in Multiple Slots",s.allowDuplicateSpecies);
+    auto number=[&](const char* key,const char* fallback,double& v,double lo,double hi){
+        if(ui->input_double(ui->user,StringView(c.text.Text(key,fallback)),&v,.05,.5)){v=std::isfinite(v)?std::clamp(v,lo,hi):lo;changed=true;}
+    };
+    number("cfg.swap_delay","Swap Delay (s)",s.swapDelay,.05,10);number("cfg.enter_wait","Entry Wait (s)",s.enterWait,.1,20);
+    number("cfg.cast_delay","Cast Delay (s)",s.castDelay,.02,10);number("cfg.exit_wait","Exit Wait (s)",s.exitWait,.2,20);
+    std::uint32_t stalls=static_cast<std::uint32_t>(s.stallLimit);
+    if(ui->input_uint32(ui->user,StringView(c.text.Text("cfg.stall_limit","No-progress Limit")),&stalls,1,5)){s.stallLimit=static_cast<int>(std::clamp(stalls,1u,20u));changed=true;}
+    check("cfg.show_debug_tab","Show Step Tests",s.showDebugTab);
+    ui->separator(ui->user);
+    ui->text(ui->user,StringView(Format(c,"stats.runs","Runs: {0} | Confirmed casts: {1} | Stalls: {2}",{std::to_string(d.runs),std::to_string(d.casts),std::to_string(d.stalls)})));
+    if(!d.resolvedName.empty())ui->text(ui->user,StringView(Format(c,"stats.dungeon","Dungeon: {0} [{1}]",{d.resolvedName,std::to_string(d.Target())})));
+    if(!d.error.empty()){
+        const bool catalog=d.error.find("catalog")!=std::string::npos;
+        Print(c,ui,catalog?"error.catalog":"error.action",catalog?"Skill catalog unavailable: complete native snapshot cannot be verified":"Action failed; see plugin log");
+    }
+}
+void Workflow(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& s,bool& changed){
+    int done{},missing{},todo{};for(const auto& e:d.catalog){done+=e.done;missing+=!e.done&&e.available.empty();todo+=!e.done&&!e.available.empty();}
+    ui->text(ui->user,StringView(Format(c,"stats.catalog","Catalog: {0} | Ready: {1} | Missing: {2} | Done: {3}",{std::to_string(d.catalog.size()),std::to_string(todo),std::to_string(missing),std::to_string(done)})));
+    ui->text(ui->user,StringView(Format(c,"stats.plan","Batches: {0} | Planned runs: {1}",{std::to_string(d.plan.batches),std::to_string(d.plan.runs)})));
+    if(ui->begin_table(ui->user,StringView("##ksa_plan"),5,CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP,0,180)){
+        ui->table_next_row(ui->user);
+        for(const auto& label:std::array<std::pair<const char*,const char*>,5>{{{"col.batch","Batch"},{"col.slot1","Slot 1"},{"col.slot2","Slot 2"},{"col.slot3","Slot 3"},{"col.runs","Runs"}}}){ui->table_next_column(ui->user);Print(c,ui,label.first,label.second);}
+        for(const auto& batch:d.plan.preview){
+            ui->table_next_row(ui->user);ui->table_next_column(ui->user);ui->text(ui->user,StringView(std::to_string(batch.index)));
+            for(std::size_t i{};i<3;++i){ui->table_next_column(ui->user);if(i<batch.slots.size()){const auto& sl=batch.slots[i];ui->text(ui->user,StringView(Format(c,"wf.slot","{0} ({1}/{2})",{sl.name,std::to_string(sl.count),std::to_string(sl.target)})));}}
+            ui->table_next_column(ui->user);ui->text(ui->user,StringView(std::to_string(batch.runs)));
+        }ui->end_table(ui->user);
+    }
+    Combo(c,ui,"wf.view","Catalog View",s.view,{{"view.todo","Ready"},{"view.missing","Missing"},{"view.done","Done"},{"view.all","All"}},changed);
+    Input(c,ui,"wf.filter","Filter by Name/ID",s.filter,changed);
+    if(ui->begin_table(ui->user,StringView("##ksa_catalog"),6,CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP,0,220)){
+        ui->table_next_row(ui->user);
+        for(const auto& label:std::array<std::pair<const char*,const char*>,6>{{{"col.kibo","Kibo"},{"col.id","ID"},{"col.progress","Progress"},{"col.remaining","Left"},{"col.idle","Idle"},{"col.working","Working"}}}){ui->table_next_column(ui->user);Print(c,ui,label.first,label.second);}
+        int shown{};for(const auto& e:d.catalog)if(Visible(e,s.view,s.filter)&&shown++<300){
+            ui->table_next_row(ui->user);
+            for(const auto& cell:std::array<std::string,6>{e.name,std::to_string(e.species),Format(c,"wf.progress","{0}/{1}",{std::to_string(e.count),std::to_string(e.target)}),std::to_string(e.remaining),std::to_string(e.available.size()),std::to_string(e.working)}){ui->table_next_column(ui->user);ui->text(ui->user,StringView(cell));}
+        }ui->end_table(ui->user);
+    }
+}
+void Debug(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,const Settings& s){
+    if(!s.farmMode)Button(c,ui,"action.search_dungeon","Search & Export Dungeon Report",Action::Search,!d.running);
+    Button(c,ui,"action.rebind","Rebind Native Metadata",Action::Rebind,!d.running);
+    if(!s.farmMode)Button(c,ui,"action.step_swap","Step: Swap First Batch",Action::StepSwap,!d.running);
+    Button(c,ui,"action.step_enter","Step: Enter Dungeon",Action::StepEnter,!d.running);
+    if(s.farmMode)Button(c,ui,"action.step_abyss_activate","Step: Activate Combat",Action::StepActivate,!d.running);
+    Button(c,ui,"action.step_cast","Step: Cast Kibo Skills",Action::StepCast,!d.running);
+    if(s.farmMode)Button(c,ui,"action.step_abyss_retry","Step: Retry Abyss",Action::StepRetry,!d.running);
+    Button(c,ui,"action.step_exit","Step: Exit Dungeon",Action::StepExit,!d.running);
+    int result{};{std::scoped_lock lock(c.mutex);result=c.reportResult;}
+    if(result>0)Print(c,ui,"report.saved","Report saved: dungeon_scan.txt");else if(result<0)Print(c,ui,"report.failed","Report export failed; see plugin log");
+}
+void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1* ui) noexcept {
+    auto& c=*static_cast<Context*>(raw);try{
+        if(!c.active.load()||!ui||ui->struct_size<sizeof(*ui)||!c.window.id)return;
+        CabbirdWindowStateV1 state{sizeof(state)};if(!Succeeded(c.windows->state(c.windows->user,c.window,&state))||!state.open)return;
+        int visible{};if(!Succeeded(c.windows->begin(c.windows->user,c.window,0,&visible)))return;
+        struct End{Context& c;~End(){c.windows->end(c.windows->user,c.window);}}end{c};if(!visible)return;
+        Engine d;Settings s;{std::scoped_lock lock(c.mutex);d=c.display;s=c.settings;}bool changed{};
+        if(ui->begin_tab_bar(ui->user,StringView("##ksa_tabs"),0)){
+            if(ui->begin_tab_item(ui->user,StringView(c.text.Text("tab.control","Overview & Control")),nullptr,0,1)){Controls(c,ui,d,s,changed);ui->end_tab_item(ui->user);}
+            if(ui->begin_tab_item(ui->user,StringView(c.text.Text("tab.workflow","Catalog & Workflow")),nullptr,0,1)){Workflow(c,ui,d,s,changed);ui->end_tab_item(ui->user);}
+            if(s.showDebugTab&&ui->begin_tab_item(ui->user,StringView(c.text.Text("tab.debug","Step Tests")),nullptr,0,1)){Debug(c,ui,d,s);ui->end_tab_item(ui->user);}ui->end_tab_bar(ui->user);
+        }if(changed)Persist(c,ParseSettings(Document(s).dump()));
+    }catch(...){Log(c,"Kibo skill UI failed");}
+}
+CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
+    auto& c=*static_cast<Context*>(raw);try{c.engine.Stop();return Ok();}catch(...){return Status(CABBIRD_STATUS_V1_FAILED);}
+}
+CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host,void** output) noexcept {
+    if(!host||!output)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);*output=nullptr;
+    try {
+        auto c=std::make_unique<Context>(host);Host h(host);
+        c->core=h.Query<CabbirdCoreServiceV1>(CABBIRD_CORE_SERVICE_V1_ID).get();
+        c->ui=h.Query<CabbirdUiServiceV1>(CABBIRD_UI_SERVICE_V1_ID).get();
+        c->windows=h.Query<CabbirdWindowServiceV1>(CABBIRD_WINDOW_SERVICE_V1_ID).get();
+        c->config=h.Query<CabbirdConfigServiceV1>(CABBIRD_CONFIG_SERVICE_V1_ID).get();
+        c->storage=h.Query<CabbirdStorageServiceV1>(CABBIRD_STORAGE_SERVICE_V1_ID).get();
+        c->scheduler=h.Query<CabbirdSchedulerServiceV1>(CABBIRD_SCHEDULER_SERVICE_V1_ID).get();
+        c->il2cpp=h.Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID,CABBIRD_IL2CPP_SERVICE_V2_VERSION).get();
+        c->hooks=h.Query<CabbirdUnityMethodHookServiceV1>(CABBIRD_UNITY_METHOD_HOOK_SERVICE_V1_ID).get();
+        c->lifecycle=h.Query<CabbirdGameLifecycleServiceV1>(CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID).get();
+        if(!Service(c->core)||!Service(c->ui)||!Service(c->windows)||!Service(c->config)||!Service(c->storage)||
+            !Service(c->scheduler)||!Service(c->il2cpp,2)||!Service(c->hooks)||!Service(c->lifecycle))return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        if(!c->core->log||!c->windows->state||!c->windows->begin||!c->windows->end||!c->windows->register_window||!c->windows->release_window||
+            !c->config->register_schema||!c->config->read||!c->config->write_atomic||!c->storage->write_atomic||!c->scheduler->schedule||
+            !c->il2cpp->with_runtime_v2||!c->hooks->create||!c->hooks->release||!c->hooks->refresh||!c->hooks->begin_callback||
+            !c->hooks->end_callback||!c->hooks->with_runtime||!c->lifecycle->register_stop_cleanup||!c->lifecycle->unregister_stop_cleanup)return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        const auto* u=c->ui;
+        if(!u->combo||!u->input_text||!u->input_uint32||!u->input_double||!u->checkbox||!u->button_enabled||!u->text||!u->same_line||!u->separator||!u->begin_table||!u->end_table||!u->table_next_row||!u->table_next_column||!u->begin_tab_bar||!u->end_tab_bar||!u->begin_tab_item||!u->end_tab_item)return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        const auto schema=SettingsSchema();CabbirdGenerationHandleV1 handle{};
+        auto result=c->config->register_schema(c->config->user,StringView(ConfigId),ConfigVersion,{reinterpret_cast<const std::uint8_t*>(schema.data()),schema.size()},&handle);if(!Succeeded(result))return result;
+        std::uint32_t version{};std::size_t size{};result=c->config->read(c->config->user,StringView(ConfigId),&version,{},&size);
+        if((Succeeded(result)||result.code==CABBIRD_STATUS_V1_BUFFER_TOO_SMALL)&&size&&size<=16384&&version==ConfigVersion){
+            std::string document(size,'\0');result=c->config->read(c->config->user,StringView(ConfigId),&version,{reinterpret_cast<std::uint8_t*>(document.data()),document.size()},&size);
+            if(!Succeeded(result)||size>document.size()||version!=ConfigVersion)return Status(CABBIRD_STATUS_V1_FAILED);document.resize(size);c->settings=ParseSettings(document);
+        }else if(result.code!=CABBIRD_STATUS_V1_NOT_FOUND)return Status(CABBIRD_STATUS_V1_FAILED);
+        c->saves.Bind(host,c->config,ConfigId,ConfigVersion);*output=c.release();return Ok();
+    }catch(...){return Status(CABBIRD_STATUS_V1_FAILED);}
+}
+CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
+    auto& c=*static_cast<Context*>(raw);try{
+        const auto title=c.text.Text("window.title","Kibo Skill Auto");CabbirdWindowSpecV1 spec{sizeof(spec)};
+        spec.id=StringView("kibo-skill-auto");spec.title=StringView(title);spec.initial_width=640;spec.initial_height=560;
+        spec.minimum_width=420;spec.minimum_height=360;spec.maximum_width=8192;spec.maximum_height=8192;spec.default_open=1;
+        auto result=c.windows->register_window(c.windows->user,&spec,&c.window);if(!Succeeded(result))return result;
+        result=c.lifecycle->register_stop_cleanup(c.lifecycle->user,Cleanup,&c,&c.cleanup);
+        if(!Succeeded(result)){c.windows->release_window(c.windows->user,c.window);c.window={};return result;}
+        c.active.store(true);return Ok();
+    }catch(...){return Status(CABBIRD_STATUS_V1_FAILED);}
+}
+CabbirdStatusV1 CABBIRD_CALL Stop(void* raw,std::uint32_t) noexcept {
+    auto& c=*static_cast<Context*>(raw);try{
+        c.active.store(false);auto result=ReleaseHook(c);
+        if(c.cleanup.id){auto status=c.lifecycle->unregister_stop_cleanup(c.lifecycle->user,c.cleanup);if(Succeeded(status)||status.code==CABBIRD_STATUS_V1_NOT_FOUND)c.cleanup={};else if(Succeeded(result))result=status;}
+        if(!c.saves.Flush()&&Succeeded(result))result=Status(CABBIRD_STATUS_V1_FAILED);
+        if(c.window.id){auto status=c.windows->release_window(c.windows->user,c.window);if(Succeeded(status)||status.code==CABBIRD_STATUS_V1_NOT_FOUND)c.window={};else if(Succeeded(result))result=status;}
+        return result;
+    }catch(...){return Status(CABBIRD_STATUS_V1_FAILED);}
+}
+void CABBIRD_CALL Unload(void* raw) noexcept {try{delete static_cast<Context*>(raw);}catch(...){}}
+}
+CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor){
+    if(!descriptor||descriptor->struct_size<sizeof(*descriptor)||descriptor->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
+    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi"),StringView("1.0.0"),Load,Start,Stop,Unload,Update,Draw};return Ok();
+}
