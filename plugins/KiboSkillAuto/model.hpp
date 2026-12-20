@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <charconv>
+#include <string_view>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -15,6 +17,20 @@ namespace ksa {
 using Guid = std::uint64_t;
 struct Task { int id{}, count{}; bool complete{}; };
 struct TaskRow { int id{}, next{}, condition{}, species{}, target{50}; };
+// JP iconography_task: condition|species|stage target. This describes a
+// task definition, not a player's progress or a complete handbook snapshot.
+inline std::optional<TaskRow> SkillDefinition(int id, int next, std::string_view condition) {
+    if (!condition.starts_with("13081|") || id <= 0 || next < 0) return std::nullopt;
+    condition.remove_prefix(6);
+    const auto* end = condition.data() + condition.size();
+    TaskRow row{id, next, 13081};
+    const auto species = std::from_chars(condition.data(), end, row.species);
+    if (species.ec != std::errc{} || row.species <= 0 || species.ptr == end || *species.ptr != '|')
+        return std::nullopt;
+    const auto target = std::from_chars(species.ptr + 1, end, row.target);
+    if (target.ec != std::errc{} || target.ptr != end || row.target <= 0) return std::nullopt;
+    return row;
+}
 struct Pet { int species{}; Guid guid{}; std::string name; bool working{}; };
 struct Entry {
     int species{}, task{}, count{}, target{50}, remaining{}, working{};
@@ -38,11 +54,11 @@ inline int ChainTarget(const std::map<int, TaskRow>& rows, int id) {
     }
     return target;
 }
-inline std::optional<Task> SelectTask(const std::vector<Task>& tasks, const std::map<int, TaskRow>& rows) {
+inline std::optional<Task> SelectTask(const std::vector<Task>& tasks, const std::map<int, TaskRow>& rows, int species) {
     std::optional<Task> best; bool bestDone{};
     for (const auto& t : tasks) {
         auto row = rows.find(t.id);
-        if (row == rows.end() || row->second.condition != 13081) continue;
+        if (row == rows.end() || row->second.condition != 13081 || row->second.species != species) continue;
         const bool done = t.count >= ChainTarget(rows, t.id) || (t.complete && !row->second.next);
         if (!best || (done != bestDone ? done : t.count != best->count ? t.count > best->count : t.id > best->id)) {
             best = t; bestDone = done;
@@ -54,7 +70,7 @@ inline std::vector<Entry> Catalog(const std::map<int, std::vector<Task>>& tasks,
         const std::map<int, TaskRow>& rows, const std::vector<Pet>& pets, bool excludeWorking) {
     std::vector<Entry> result;
     for (const auto& [id, list] : tasks) {
-        const auto selected = SelectTask(list, rows); if (!selected) continue;
+        const auto selected = SelectTask(list, rows, id); if (!selected) continue;
         Entry e; e.species = id; e.task = selected->id; e.count = selected->count;
         e.target = ChainTarget(rows, selected->id);
         e.done = e.count >= e.target || (selected->complete && !rows.at(selected->id).next);

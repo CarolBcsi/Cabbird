@@ -243,7 +243,7 @@ public:
     }
 private:
     std::map<int,int> counts; std::vector<int> modes; std::size_t modeIndex{};
-    bool sent{}, fallback{}; int activation{}, preEntity{}; Guid preHero{};
+    bool sent{}, fallback{}; int activation{};
     double triggerGone{-1}, lastSwitch{}, lastFire{}; std::array<float,3> retryPosition{};
     bool Ready() const { return scene.loaded && scene.controlled; }
     void Timeout(double seconds, const char* reason) const { if (timer >= seconds) throw std::runtime_error(reason); }
@@ -255,13 +255,11 @@ private:
         }
         if (options.farmMode || scene.abyss) b.DismissPopup(clock);
         if (castStep == 0) {
-            preHero = scene.hero; preEntity = scene.entity;
             if (scene.controlIndex == slot && scene.controlled) { castStep = 2; timer = 0; return; }
             b.Switch(slot, false); switchAttempts = 1; lastSwitch = 0; castStep = 1; timer = 0;
         } else if (castStep == 1) {
-            const bool changed = (scene.entity && preEntity && scene.entity != preEntity) || (scene.hero && preHero && scene.hero != preHero);
-            if (scene.controlled && (scene.controlIndex == slot || changed || (slot == 0 && timer >= .35))) { castStep = 2; timer = 0; }
-            else if (timer >= 3.5) { castStep = 2; timer = 0; }
+            if (scene.controlled && scene.controlIndex == slot) { castStep = 2; timer = 0; }
+            else if (timer >= 3.5) throw std::runtime_error("Formation control switch was not confirmed");
             else if (timer - lastSwitch >= .2) { b.Switch(slot, switchAttempts % 2 == 0); ++switchAttempts; lastSwitch = timer; }
         } else if (castStep == 2) {
             beforeSkill = b.SkillStatus(); b.Fire(); retries = 1; lastFire = 0; castStep = 3; timer = 0;

@@ -46,16 +46,11 @@ public:
     void TaskRows() {
         if(!rows.empty()) return; std::map<int,TaskRow> next;
         EachRow("TDIconographyTask",[&](n::Object* row) {
-            TaskRow t; t.id=Number<int>(r,row,"get_id"); t.next=Number<int>(r,row,"get_nextTaskId");
-            const auto text=Text(r,Call(r,row,"get_taskcondition",String)); std::vector<int> v;
-            for(std::size_t i{};i<text.size();) {
-                if(text[i]<'0'||text[i]>'9'){++i;continue;} int value{};
-                const auto p=std::from_chars(text.data()+i,text.data()+text.size(),value);
-                n::Require(p.ec==std::errc{},"Invalid iconography task condition");
-                v.push_back(value); i=static_cast<std::size_t>(p.ptr-text.data());
-            }
-            if(v.size()>=3){t.condition=v[0]; t.species=v[1]; t.target=v[2]>0?v[2]:50;}
-            next[t.id]=t;
+            const auto text=Text(r,Call(r,row,"get_taskcondition",String));
+            if (!text.starts_with("13081|")) return;
+            const auto task=SkillDefinition(Number<int>(r,row,"get_id"), Number<int>(r,row,"get_nextTaskId"), text);
+            n::Require(task.has_value(),"Invalid skill catalog task definition");
+            n::Require(next.emplace(task->id,*task).second,"Duplicate skill catalog task ID");
         }); rows=std::move(next);
     }
     void RequireCatalogSnapshot() { static_cast<void>(sync.Snapshot()); }
