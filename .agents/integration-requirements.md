@@ -14,7 +14,15 @@
 - 作者核对按原 manifest、源文件、Git 提交及上游 PR 多方确认；不得把提交者一律改写成原作者。本地实际移植或改动保留原作者并注明 CarolBicsi（GitHub CarolBcsi）。核对 manifest、DLL descriptor、包内 NOTICE 及用户指南；同名不同版本分别验。上游 #155/#226 为 ken1882 提交的 Compeador 版，#288 为 qingsiweisan；#281 mayuzumi，#283 Sakuya，#286 KaynXu，#287 CCYellowStar2。宿舍外观含 Sakuya、Lazarites、1pineappleduck 的贡献，部件编辑保留 Nemophila（Seikai005）、AzurLua 贡献者及 horizon8964 的 MIT 声明。
 - 不能把查不到数据、入口被永久关闭、按钮占位或只有预览写成移植完成。优先检查官方游戏对象当次登录的真实数据，再与已配对的 JP 表关联，查清所有权、空值、重名、旧版残留与可用边界；先验证行为，再优化并回归。静态档案不是账号进度。原版独立可用与合成版可用必须分别核对。
 
-### 2026-12-20 本轮核对
+### 2026-12-20 晚间增量（优先于下方 v1.6.10 快照）
+
+- 本地分支 codex/upstream-jp-adaptation 通过 e75a986（父提交 0114f54、8c29393）真实合并上游 7 个提交。#273、#283、#286、#287、#288 对应插件与前次 PR head 无新增差异，保留本地原生实现、旧包清理范围及 5+1 外观基线。#290/#292 新增 KiboEggScanner，EggHud 共用前缀判断。733fac0 单独移植仍开放的 #291、#293、#295。仅本地合并与常用包交付，未推送、未打标签。origin/main 和 v1.6.10 仍为 0114f54，上次 Windows 工作流 50605373888 已成功。不要将本地合并状态当成远端已更新。
+- 合并后重新抓取主线和 139 个 PR，122 merged、12 closed 未合并、5 open，head 逐项相符。#126、#174 及 12 个关闭项沿用上次取舍，#162–165 均已合并，未重复移植。28 个可读来源仓库 174 个分支，DayDreamerDD/Cabbird-Sec 仍返回 404。独立框架实验与私人 CI 不引入。
+- 当前 GameAssembly 和已整理 metadata 哈希与 game-dump-guide 记录相符，沿用配对 JP dump 和 35107086 表，client_version 仍为 unverified。KiboEggScanner/plugin.cpp 按 GetRemoteDynamicData 的 WorldMapObjCfgData 值类型读取。82 条蛋生成记录中 15 个特殊前缀，不能从前缀推断词条。扫描器 23 项和 EggHud 9 项离线检查通过。
+- #291 dd4e19a 在 EquipHelper 0.3.0 加入绿装制作与防溢出，保留强化保护和熔炼逐项对账，修正余量扣算、取消/异常后自动失败状态、停止清理与过期扫描。核对 JP 19 类型 56 声明、products → accessory_customed → accessory 的 10 个配方及 147 件 2044 级记录，704 项离线检查及 75 组返还通过。#293 408daf6 在 ExplorationTools 1.2.0 增加双图轮替、独立目标和 200 米拾取上限。核对 QueryCityBirthPos、RequestTransfer、world_city 与 world_borthpos 的 100/101，保留副本领奖设置。native_aura.hpp 延迟击败复查限非指定目标，避免对巡回单目标错误归属。32 项筛选和配置检查、报告、拾取与副本领奖回归通过。#295 fd8a359 在 FpsUnlock 1.1.0 增加后台限帧，沿用 Unity targetFrameRate / vSyncCount，无外部表依赖，32 项离线检查通过。
+- 733fac0 标准 RelWithDebInfo 构建、全量 i18n（有未使用键提示）、Profile、DamageStats 图标、Core 空 TLS 核对通过。干净安装和常用包均有 60 个内建插件（57 普通、3 开发者）通过入口握手，1227 个插件文件一致。原五个外观和五合一源码未改，包内互斥声明与五个 ID 相符。常用包原配置、状态、缓存及三个额外插件共 1077 个既有文件哈希未变。未进行游戏内验证、热重载或视觉验收，尤其换图全程、延迟击败计数、传送、生产交易和焦点切换仍待用户实测。
+
+### 2026-12-20 上一轮核对（v1.6.10）
 
 - 本轮常用包基线为源码提交 `9637ed3`，已通过标准构建并同步到 `.build/windows-vs2022/game-package/Cabbird`。共 59 个内建插件（56 普通、3 开发者），干净包及常用包均通过 59/59 入口、版本及作者握手和 1222 项插件文件比对。五原版和第六个 AppearanceSuite 在同一目录；原外观工具与宿舍外穿两份已有设置已导入五合一，原有 88 个配置及状态文件内容未改，AutoMill、Capture、PlayerCoords 三个额外插件保留原样，不计入 59。全量 i18n、Profile、伤害统计图标检查通过，另以关闭预编译头的配置重建了六个外观目标、KiboSkillAuto、EquipHelper、HomeAutomation、PerformanceTuning。实机测试由用户执行。
 - 对应远端目标为 `origin/main` 和 `v1.6.10`；以实际远端分支、标签指向和 Windows 工作流的 tag push 运行记录核对。要求仅触发发布，不等候或推断 Release 成功。后续更新须保留此轮五个原版基线，功能修订只进 AppearanceSuite。
