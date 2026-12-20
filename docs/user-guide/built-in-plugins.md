@@ -52,7 +52,7 @@
 | 更好的动作（Better Pose） | `cabbird.better-pose` | Cabbird / CarolBicsi | 可视化 3D 骨骼姿态编辑、双骨 IK、镜像与姿态导入导出 |
 | 相机工具（Camera Tools） | `cabbird.camera-tools` | Cabbird | 额外视距、FOV、自由相机、场景跟随加载与开发者模式传送 |
 | 第一人称视角（First Person） | `cabbird.first-person` | Cabbird | 自动跟随角色双眼、手动眼高与前后偏移、FOV 和自身模型隐藏 |
-| 部件显隐（Parts Hide） | `cabbird.parts-hide` | Nemophila | 按角色模型分组显隐配件，并按角色装扮保存设置 |
+| 部件显隐（Parts Hide） | `cabbird.parts-hide` | Nemophila | 按骨骼权重分组显隐配件，101029 造型保留精确分组，支持分页预览、一键重置与按装扮保存 |
 | 技能无冷却（No Skill Cooldown） | `nekohiko.no-skill-cd` | NEKONIKO / CarolBicsi | 清除当前角色与奇波的技能冷却与充能 |
 | 自动解谜（Auto Puzzle） | `cabbird.auto-puzzle` | Cabbird | 原生解谜、玩法启动与结算、奖励领取及附近修理确认 |
 | 自动拾取（Auto Loot） | `cabbird.auto-loot` | Cabbird | 分类拾取、砍伐采矿、宝箱、书本与留声 |
@@ -144,6 +144,7 @@
 | 首领巡回 | `config-boss-kibo-settings.json` |
 | 装备助手 | `config-equip-helper-settings.json` |
 | 抽卡记录 | `config-gacha-tracker-settings.json` |
+| 奇波技能任务（实验性） | `config-kibo-skill-auto-settings.json` |
 
 下列各节列出的设置在加载插件时恢复，编辑后由后台 Worker 保存，停止时补存尚未落盘的改动。
 旧格式不自动迁移；与当前配置格式不符时使用默认值，修改后按新格式保存。
