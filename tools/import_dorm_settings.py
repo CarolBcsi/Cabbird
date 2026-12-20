@@ -156,16 +156,21 @@ def inspect_packages(root):
             continue
         if identity in found:
             raise ValueError(f"Duplicate {identity}: {found[identity][0]} and {package.name}")
+        if identity == PRIMARY:
+            entry = package / "plugin.dll"
+            if doc.get("entry") != entry.name or not exists(entry) or not entry.is_file() or not entry.stat().st_size:
+                raise ValueError(f"Missing or invalid appearance entry: {package.name}")
         found[identity] = (package.name, doc.get("version"))
     return found
 
 
 def check_target(found):
     combined = found.get("cabbird.appearance-tools")
-    if not combined or combined[1] != "1.2.0+combined":
-        raise ValueError("Expected Appearance Tools 1.2.0+combined; no settings changed")
-    if "cabbird.special-dorm-outfit" in found:
-        raise ValueError("Legacy and combined packages coexist; no settings changed")
+    if not combined or combined[1] != "1.3.0":
+        raise ValueError("Expected Appearance Tools 1.3.0; no settings changed")
+    present = sorted(set(LEGACY) & found.keys())
+    if present:
+        raise ValueError(f"Legacy and combined packages coexist ({', '.join(present)}); no settings changed")
 
 
 if __name__ == "__main__":
@@ -182,8 +187,7 @@ if __name__ == "__main__":
             print(f"{owner}: {status}")
         check_target(found)
         if args.apply:
-            # 1.2.0+combined only consumes special dorm settings. Never
-            # install unrelated preferences into a package that ignores them.
-            print(migrate(args.root, True))
+            for owner in LEGACY:
+                print(f"{owner}: {migrate(args.root, True, owner)}")
     except (OSError, ValueError) as error:
         parser.error(str(error))
