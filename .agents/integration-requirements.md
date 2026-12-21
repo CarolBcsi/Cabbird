@@ -14,6 +14,16 @@
 - 作者核对按原 manifest、源文件、Git 提交及上游 PR 多方确认；不得把提交者一律改写成原作者。本地实际移植或改动保留原作者并注明 CarolBicsi（GitHub CarolBcsi）。核对 manifest、DLL descriptor、包内 NOTICE 及用户指南；同名不同版本分别验。上游 #155/#226 为 ken1882 提交的 Compeador 版，#288 为 qingsiweisan；#281 mayuzumi，#283 Sakuya，#286 KaynXu，#287 CCYellowStar2。宿舍外观含 Sakuya、Lazarites、1pineappleduck 的贡献，部件编辑保留 Nemophila（Seikai005）、AzurLua 贡献者及 horizon8964 的 MIT 声明。
 - 不能把查不到数据、入口被永久关闭、按钮占位或只有预览写成移植完成。优先检查官方游戏对象当次登录的真实数据，再与已配对的 JP 表关联，查清所有权、空值、重名、旧版残留与可用边界；先验证行为，再优化并回归。静态档案不是账号进度。原版独立可用与合成版可用必须分别核对。
 
+### 2026-12-21 增量（v1.6.12 源码与本地包）
+
+- 已按功能审阅 upstream/main 3ec8d61 的三个新增提交，以真实 merge 保留上游历史。#293、#295 最终合并内容与前轮已移植 head 一致，保留本地探索领奖、双图独立目标、延迟击败保护、后台限帧与署名，不重复覆盖原生实现。#298 加入 RouteCapture 恢复默认值，保留目标名单、路线/待机点、卡片、命令和独立快捷键，WorkKibo/BossKibo 不显示此入口；RouteCapture 入口与 manifest 升至 0.4.7。
+- 开放 #302 d65967a 移植到 plugins/ChiyoTeamAuto，以原生 C++ 的 plan.hpp、rotation.hpp、legacy.hpp、game.hpp 和宿主壳实现九套计划、条件回退、阶级门禁、重复/蓄力/提交帧、联机锁、切人暂停、换波、宠物终结输入、旧 schema1 与未知队伍自动计划。九套计划与原文件逐字节一致，包内计划优先于自定义同编队方案，optional 文件仅从宿主给出的本插件目录读取。没有导入 Lua 或诊断脚本。完整保留 qingsiweisan 和 CarolBicsi 署名。
+- 当前 JP 证据沿用 game-dump-guide 的可读配对 dump 和 35107086 表。15 个英雄、59 个显式技能/确认 ID 及 0..6 阶级记录匹配。游戏绑定逐次校验方法、参数和字段形状，不新增裸 RVA/偏移或空 Profile。owned GUID 缺失时阶级与仓库属性保持未知，冷启动的实时属性单独保留来源；不能将未知阶级写为零阶。终结使用 MainPlayer 持有的真实 JointStrikeInputAction，经控制英雄及 CanCastBreakCombine 核对后输入。
+- 新插件设置经 cabbird.config 持久化，Lifecycle 初读、Worker 重读计划，Game 仅消费不可变快照。故障暂停不自动重发不确定操作，重新启用和停止清理数值快照。五个原版外观和独立 AppearanceSuite 的源码没有变化，仍同包交付。标准全量构建及最终 ChiyoTeamAuto 重建通过，全量 i18n/Profile、710 个伤害统计 PNG 和 Core 空 TLS 检查通过。轮转 53 项执行/解析检查、373 个动作解析及配置壳 43 项检查通过，#298 默认值 120 项检查通过；前轮 FPS 与双图各 32 项及领奖/拾取回归重新执行通过。
+- 干净安装和常用目录 `.build/windows-vs2022/game-package/Cabbird` 均有 61 个内建插件（58 普通、3 开发者），61/61 实际 DLL 入口、版本、名称和署名握手通过，1242 个运行文件与当前构建包逐字节一致。原五个外观及五合一在同包，互斥 ID 对齐。309 个既有配置、状态、嵌套旧目录及额外 AutoMill/Capture/PlayerCoords 文件哈希保持不变，未清理这些用户数据。
+- 交付前重新查询 141 个 PR，125 merged、12 closed 未合并、4 open，head 与本轮初查无变化。新功能输入只有 #298 和 #302，#293/#295 仅状态变为 merged，其余沿用前轮逐项结论。30 个来源仓库名字、29 个 API 端点可读，Stars426 与 z1364525045 为同仓库改名，实际沿用 28 个可读仓库；DayDreamerDD/Cabbird-Sec 仍 404。相对前轮只新增 KaynXu 的 reset 与 qingsiweisan 的 adaptive 分支，其他变化为本体和本地交付头。用户自己的 #162–165 均已合并，未重复移植。
+- 游戏内未验证，尤其真实技能时序、联机、深渊 GUID、AttributeManager 泛型入口和初始化终结输入动作的可用性仍待用户实测。配置壳夹具的写入端是 ABI 接收端，不能写为宿主真实磁盘持久化已经验证。上一版 v1.6.11 的 Actions 50636900259 现已确认成功；本轮标签与远端状态以本节交付记录及新会话交接的实际检查为准。
+
 ### 2026-12-20 晚间增量（优先于下方 v1.6.10 快照）
 
 - 本地分支 codex/upstream-jp-adaptation 通过 e75a986（父提交 0114f54、8c29393）真实合并上游 7 个提交。#273、#283、#286、#287、#288 对应插件与前次 PR head 无新增差异，保留本地原生实现、旧包清理范围及 5+1 外观基线。#290/#292 新增 KiboEggScanner，EggHud 共用前缀判断。733fac0 单独移植仍开放的 #291、#293、#295。随后按用户要求将 e63cdb8 快进推送到 origin/main，重新抓取后 upstream/main...origin/main 为 0 / 256。v1.6.11 指向 e63cdb8，[Windows 标签构建](https://github.com/CarolBcsi/Cabbird/actions/runs/50636900259) 已触发，未等待发布结果。常用包复查 60/60 握手与 1227 个文件一致。

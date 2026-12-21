@@ -66,10 +66,14 @@ https://github.com/CabbirdAP/Cabbird/pull/155
 https://github.com/CabbirdAP/Cabbird/pull/226
 https://github.com/CabbirdAP/Cabbird/pull/288
 
+Adaptive Team Rotation is a native C++ adaptation by CarolBicsi of
+qingsiweisan's #302 (Git commit author qisiweisan). The nine plans retain
+their original source and author fields. See plugins/ChiyoTeamAuto/NOTICE.
+
 Kibo Skill Auto is a native C++ port by CarolBicsi of mayuzumi's
 (mayuzumi-git) #281. See plugins/KiboSkillAuto/NOTICE.
 Equipment Helper: Sakuya (LA-Sakuya), including #283.
-Route Capture: Sakuya, with list-change fixes by KaynXu (#286).
+Route Capture: Sakuya, with list-change fixes and defaults reset by KaynXu (#286, #298).
 Object Inspector: Cabbird / CCYellowStar2 (#287).
 Local integration, Japanese client compatibility and maintenance: CarolBicsi
 (GitHub: CarolBcsi). Original authors remain credited in plugin manifests.

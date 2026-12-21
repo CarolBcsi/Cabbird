@@ -373,6 +373,13 @@ cabbird_add_plugin(AutoLoot
     PACKAGE_NAME AutoLoot)
 target_link_libraries(AutoLoot PRIVATE nlohmann_json::nlohmann_json)
 
+cabbird_add_plugin(ChiyoTeamAuto
+    SOURCES plugins/ChiyoTeamAuto/plugin.cpp
+    MANIFEST plugins/ChiyoTeamAuto/manifest.json
+    PACKAGE_NAME ChiyoTeamAuto
+    SHARED_ASSET plugins/ChiyoTeamAuto/NOTICE)
+target_link_libraries(ChiyoTeamAuto PRIVATE nlohmann_json::nlohmann_json)
+
 cabbird_add_plugin(FpsUnlock
     SOURCES plugins/FpsUnlock/plugin.cpp
     MANIFEST plugins/FpsUnlock/manifest.json

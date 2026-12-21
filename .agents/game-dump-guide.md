@@ -62,6 +62,8 @@
 
 ## 当前已核实的输入关系
 
+2026-12-21 的 #302 原生适配使用上述既有可读 dump 和 JP 表，没有重新处理加密输入。当前 GameAssembly.dll 哈希仍为下文 B5AF96A0…244F。15 个计划英雄及 59 个显式技能 ID 均有对应 JP 行，hero_grade 有 0..6 阶级。运行时字段类型和方法形状经公开 IL2CPP V2 服务核对，EntityHandle 是引用类型，CastNextSkill 与 IsInBattle 的参数传对象引用。ConfigObject.pointerOffset 是字段，包装类型通过实际 runtimeType 匹配。TDHero.skillSystem 的 JP 行当前没有末两位为 10 的技能，冷启动后备不能从 skillList 猜造重击 ID。BaseData.get_level 存在，AliveProperty 没有名为 atk/attack/mastery 的属性，冷启动实时值使用公开 GetBattlePropertyCurrentValue 与 EBattlePropertyType.ATK/MASTERY，仓库属性仍单独保留来源。此项为声明和数据证据，不能替代实际施放与游戏时序验证。
+
 2026-12-17 整理出的 metadata SHA-256 为 `407F20AB5B503A3A9EF3846D6C1EA108E2C18C437ECC7AC849799EE196CF3030`，与 2026-12-02 旧 metadata 完全相同；当时安装目录的 `GameAssembly.dll` SHA-256 为 `B5AF96A0DF164E246C9C5C89DD8B83CE7359F32D2A390E61681629A0F0EB244F`，与 `profiles/jp/unity-build-profiles.json` 中 JP 1.0.2 候选源哈希相同。2026-12-17 日服表格版本记录 2,265 张表，raw base/streaming 资源号为 `35107086`，但 `client_version` 是 `unverified`。
 
 因此这批证据表明生成时使用的 IL2CPP 输入与既有 JP 1.0.2 Profile 输入一致，且 metadata 未变化；它不能单独证明全部插件在最新游戏资源/行为下工作正常。资源号更新后，仍需检查依赖变化的插件并做相应功能验证。每次任务都应重新核对上述路径和哈希，不能把这段历史记录当作当前状态。

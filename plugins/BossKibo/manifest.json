@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "sakuya.boss-kibo",
   "name": "BossKibo",
-  "author": "Sakuya / CarolBicsi",
+  "author": "Sakuya / KaynXu / CarolBicsi",
   "license": "AGPL-3.0-only",
   "version": "0.1.2",
   "description": "Boss patrol: teleports to every boss spawn point of the two large maps in turn, captures shiny, color variant and astral bosses and kills the others, for a chosen number of passes.",

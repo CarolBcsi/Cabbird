@@ -1,13 +1,13 @@
 # 内建插件
 
-当前源码构建包含 60 个内建插件，其中 57 个为普通功能，3 个仅在开发者模式下显示。五个独立外观插件与「外观工具（五合一）」都在同一个运行包中，任选一组启用。历史 Release 以实际包为准。先在插件管理器中启用插件，窗口内另有“启用”开关的功能，还需打开该开关。
+当前源码构建包含 61 个内建插件，其中 58 个为普通功能，3 个仅在开发者模式下显示。五个独立外观插件与「外观工具（五合一）」都在同一个运行包中，任选一组启用。历史 Release 以实际包为准。先在插件管理器中启用插件，窗口内另有“启用”开关的功能，还需打开该开关。
 关闭窗口不会停用插件，停止或卸载请使用插件管理器。
 
 | 插件 | 插件 ID | 作者 | 功能 |
 | --- | --- | --- | --- |
-| 路线捕捉（RouteCapture） | `sakuya.route-capture` | Sakuya / CarolBicsi | 附近、全图、补图鉴、记录点捕捉与击杀任务 |
-| 抓工作奇波（WorkKibo） | `lienchu.work-kibo` | Sakuya, Lienchu / CarolBicsi | 按工种勾选奇波并规划路线捕捉，检查工种评分，可选放生未达标的个体 |
-| 首领巡回（BossKibo） | `sakuya.boss-kibo` | Sakuya / CarolBicsi | 两张大地图的首领点轮流传送，捕捉勾选的特殊个体首领，击杀其余首领，按轮数重复 |
+| 路线捕捉（RouteCapture） | `sakuya.route-capture` | Sakuya / KaynXu / CarolBicsi | 附近、全图、补图鉴、记录点捕捉与击杀任务 |
+| 抓工作奇波（WorkKibo） | `lienchu.work-kibo` | Sakuya, Lienchu / KaynXu / CarolBicsi | 按工种勾选奇波并规划路线捕捉，检查工种评分，可选放生未达标的个体 |
+| 首领巡回（BossKibo） | `sakuya.boss-kibo` | Sakuya / KaynXu / CarolBicsi | 两张大地图的首领点轮流传送，捕捉勾选的特殊个体首领，击杀其余首领，按轮数重复 |
 | 奇波技能图鉴自动机（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi / CarolBicsi | 扫描图鉴、筛选奇波并分批规划，运行日常委托或日渡尘影工作流 |
 | 奇波小屋整理（Kibo Organize） | `sixkn.kibo-organize` | sixkn | 筛选、预览和批量搬移仓库奇波 |
 | 装备助手（Equip Helper） | `sakuya.equip-helper` | Sakuya / CarolBicsi | 装备保护、强化和熔炼、随身制作绿装与微粒防溢出 |
@@ -21,6 +21,7 @@
 | 特殊外观与不透明度 | `cabbird.special-dorm-outfit` | Lazarites / CarolBicsi | 专属造型、材质、分组不透明度与肤色覆盖 |
 | 世界工具（World Tools） | `cabbird.world-tools` | Cabbird / CarolBicsi | 钓鱼、时间天气、画面控制、星脉恢复、迷雾与常用界面 |
 | 简化输出循环（Easy Rotation） | `cabbird.easy-rotation` | Cabbird / Compeador / qingsiweisan / CarolBicsi | 法兰塔追击、源千代闪避取消和零弦星鸣技与补火、快速蓄力及自动防御 |
+| 多队伍智能合轴（Adaptive Team Rotation） | `local.chiyo-team-auto` | qingsiweisan / CarolBicsi | 根据编队、定弦和战斗状态执行原生合轴，附九套计划 |
 | 战斗工具（Combat Tools） | `cabbird.combat-tools` | Cabbird / Sakuya, CarolBicsi | 能量、隐身、捕捉冷却、脱战、怪物行为、光环（可保留一滴血、保护稀有种）、无限冲刺和奇波擂台（对战 NPC） |
 | 外观工具（Appearance Tools） | `cabbird.appearance-tools` | Cabbird / CarolBicsi / DayDreamerDD | 原版衣柜、角色与奇波皮肤、宿舍背景、本地角色试用与属性 |
 | 外观工具（五合一） | `carolbicsi.appearance-suite` | Cabbird / DayDreamerDD / Lazarites / Sakuya / Nemophila / CarolBicsi | 在外观工具基础上整合宿舍外穿、特殊外观与不透明度、模型替换和部件显隐 |
@@ -308,10 +309,17 @@ GPU 频率、温度和功耗沿用 NVIDIA NVML，其他显卡的这些项目显�
 保存项：六个屏幕位置、间距和各显示项开关。关闭设置窗口后状态条继续显示，从插件管理器重新打开设置；停用插件会停止状态条与硬件采样。
 设置保留 Anomaly 的 `key=value` 编解码，通过宿主配置服务保存为 JSON 字符串，编辑后由 Worker 落盘，停止时补存。
 
+## 多队伍智能合轴（Adaptive Team Rotation）
+
+在插件管理中启用后，勾选窗口内的自动合轴。插件读取当前编队与真实定弦，匹配包内九套计划，按技能回执、时间轴、能量、增益层数和破韧状态推进。触发距离默认 12 米，可设为 2–20 米，并可单独限制仅 Boss 战。露露蓄力攻击、爆发阶段自动攻击和详细日志分别保存。
+
+计划默认用于副本，普通大世界不自动接管。手动切换角色会暂停当前轮次，点击停止后重新启用可重新开始并读取计划。未知或不完整的游戏数据不会当作零定弦或已满足技能条件。与其他自动施法插件分开启用，避免同时发出技能指令。
+
+包内 `assets/plans/manifest.json` 登记九套计划，保留原作者及来源字段。可在插件目录放置 `generic_rotation_plan.json`，同编队优先采用包内计划。兼容的 `rotation_plan.json` 旧格式作为后备。无匹配计划时，根据当前队伍真实可读属性生成循环。配置文件和计划读取均在 Lifecycle 或 Worker，游戏回调只消费快照。当前验证范围为日服数据声明与离线执行合同，实际施放时序、联机与换波效果仍需游戏内验证。
+
 ## 帧率解锁（FPS Unlock）
 
-通过 `Application.targetFrameRate` 与 `QualitySettings.vSyncCount` 控制帧率上限：启用后写入目标帧率并关闭垂直同步，
-每半秒重写一次，因为游戏在切换分辨率或场景时会改回原值。目标帧率 0 表示不限帧（写入 -1），范围 0–1000，默认 240。
+在“插件 → 已安装”启用“帧率解锁”插件后，窗口里的两个开关可以独立使用。
 
 首次应用时先读出游戏原有的目标帧率与垂直同步设置，两者都读成功后才会写入；取消启用、点“重置为正常”或停止插件时写回原值。
 恢复失败会在下一帧重试，不会因为一次失败就留在解锁状态。窗口状态由宿主保存。
@@ -790,6 +798,7 @@ python -B tools/import_dorm_settings.py "D:\游戏工具\Cabbird" --apply
 停用时在游戏线程恢复插件仍持有的临时状态。
 
 路线捕捉提供附近、全图、图鉴和记录点模式，可分别设置捕捉与击杀名单，保存路线和等待参数。
+停止任务后可在设置页恢复默认值，确认后保留捕捉和击杀名单、路线和待机点、手动卡种、允许卡种、外部命令及快捷键，其余设置恢复默认值。
 「扫描时每帧读取的奇波数」和「每帧扫描预算（毫秒）」中任一达到上限，余下的扫描留到下一帧。遇到卡顿可先调低耗时上限。
 放生数按回执统计。制卡申请和背包增量分别显示，背包增量也可能来自其他途径。
 路线模式下，站到希望等待的位置后按 F6 或点击路线页的“记录待机点”。每轮间隔从首站开始计时，路线完成后若仍需等待，会返回本地图的待机点。双图轮替会先切换地图，再使用新地图的待机点；开启等待挖矿时沿用挖矿逻辑，不会返回待机点。
