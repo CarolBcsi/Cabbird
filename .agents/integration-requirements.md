@@ -300,3 +300,17 @@
 - DamageStats 全伤害归属/报告、完整 EasyRotation 托管遍历/时序、HomeAutomation 全功能、RouteCapture/WorkKibo/BossKibo 请求时序及其余插件游戏行为仍有缺口。周期性游戏重新加载/网络进度条卡住的根因未被离线检查证明，不能归因或声明已修复。
 - UI 文档的 x64 完整表大小从过时的 472 修正为 496；现行 ui.h 的 combo/三个尾部接口偏移和总大小已编译期核对，没有变更 ABI 或重复增加接口。MapMarkers 现行接口 44 项检查通过，#261 仅验证尾随弹窗期限的调度，未执行真实 Lua 调用；RarityScan 直接 Update 的三秒查找/重试上限合同重新编译运行通过，20 秒事务窗口保留。
 - 本轮复核入口在 .temp/：parts_feature_contract.cmd、partshide_mesh_contract.cmd、special_dorm_lifecycle_behavior.cmd、movespeed_owner_contract.cmd、statusbar_luaconsole_contract.cmd、equip_stop_contract.cmd、firstperson_override_contract.cmd、camera_lifecycle_contract.cmd、build_mapmarkers_latest_contract.cmd、build_rarityscan_deadline.cmd。夹具/日志不提交；可读 JP dump/表路径沿用第 4 节，本轮没有重新解密或生成 dump。
+
+### 本轮上游同步与插件、启动器修正（2026-12-22）
+
+- 已从 upstream/main 获取并真实合入 82dfb724（PR #308）。merge 提交 c2ec6d7 建立祖先关系，随后 efbf44d 恢复本地原生 EasyRotation C++ 实现并保留上游 1.2.1 版本。Lua 资源继续删除，不把 Lua 壳覆盖原生实现。
+- EasyRotation 继续使用日服动态时间线，不恢复固定命中帧；运行时仅允许 Z 子段 0、3 进入补火/尾击路径。阶段列表的静态 SupportsRefill 不能替代运行时子段门槛。已重跑 er288_flow，137 项离线检查通过，未进行游戏内验证。
+- AutoShop 不再把 goods.specialPrice 当原价或计算折扣，因配表与 dump 证据只支持角标文本链。Home 与 Treasure 货币 103 的余额读取合并为一次并共享显示，保留每件商品购买前余额复核。
+- HomeAutomation 已移除自动结算，接入请求独立托管回调与唯一卖箱条目的 ID、GUID、数量核对，确认后暂停交由用户手动结算；超时、发送结果不明或不匹配进入 review，禁止自动重试。四组直接生产路径合同通过，含 Game cleanup 两个 GCHandle 释放。配对 dump 仅证明声明，实际交易/回调时序未实测。
+- #174 最新 PR head 92fce35 本身不含 PNG，但本地历史和常用包仍有 739 张 icons 与 99 张 prices，来源和再分发授权未确认，暂不宣称资源安全发布。
+
+- 当前再次刷新 145 个 PR（126 merged、12 closed、7 open），相对 .temp/pr-current.json 初查只见 #308 状态与 #312 head 变化，#312 最新 3c9e8b9 的启动器增量已移植。开放状态不阻断交付，选择性移植不宣称 PR 已合并。
+- #305 的材料选择、木炭软硬木、加工建筑与配方和元素粒货币读数已由本地动态 Catalog/Discover/ProductCard/ApplyChoices 覆盖，保留递归生产，不引入 PR 的硬编码表；烹饪任意品质选项已补齐，默认关闭、持久化，优先选材料足够的最高实际品质，自定义材料经 CalculateProductIdFromSelects 回查实际产物；四组合同覆盖固定模式、缺品质/材料、自定义产物与旧配置恢复。未采用其泛奖励管理器/页面 Hook 与缓存他人回调的 SellHook，保留限定家园范围的屏蔽与独立托管回调，避免扩大影响及未释放 Hook。选择性移植不等同整份 PR 合并。
+- #312 启动器最新 helper 增量已移植，保留 ASCII TEMP/TMP、按变量名排序环境块，并探针验证首选临时目录写权限后回退。直接提取生产 helper 的独立合同 44 项通过，cabbird_launcher 重建通过；未启动游戏，亦不涉及游戏资源/dump 绑定。
+- AutoShop 新页签/配置恢复及原有超时、余额保留、动态勾选、停止清理五组合同重跑通过；HomeAutomation 奖励/语音独立开关和收获 8/8/1、延迟回执等回归重跑通过。全量 i18n（既存未用 key 提示）、Profile 检查、标准全量构建通过，最终 HomeAutomation 另行重建通过。
+- 最终干净临时安装与常用包均为 61 插件，61/61 descriptor 握手、1242 包文件/资源字节核对通过，Core 无 TLS，5+1 外观与三个旧额外插件保留。105 项用户/旧包文件快照中 102 项未变，启用配置、窗口状态与性能日志发生变化；安装清单未写入这三路径，保留当前文件，不声称全部用户状态哈希不变。游戏内验证、实际回调和交易行为未执行。

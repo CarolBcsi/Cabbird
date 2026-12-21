@@ -12,7 +12,7 @@ inline constexpr int Z = 10400110, E = 10400112, Counter = 10400148;
 // JP hero_battle_info rows 10400100 and 10400101 use parent/variant IDs.
 inline bool ManualR(int id) noexcept { return id == 10400113 || id == 1040010113; }
 inline bool Dodge(int id) noexcept { return id == Back || id == DodgeAttack; }
-inline int LastZHit(int sub) noexcept { return sub == 0 ? 136 : sub == 3 ? 79 : -1; }
+inline bool RefillSub(int sub) noexcept { return sub == 0 || sub == 3; }
 
 class StarGate {
 public:
@@ -86,7 +86,10 @@ struct SlotState {
 
     Readiness Status(Slot slot) const noexcept {
         if (id <= 0 || !release) return Readiness::Unknown;
-        if (!*release || ready == false) return Readiness::Blocked;
+        // CanReleaseState is false while another skill is active even when this
+        // skill itself reports Ready(). CastNextSkill intentionally interrupts
+        // that active skill, so only an unreadable or non-ready skill blocks.
+        if (ready == false || (!*release && ready != true)) return Readiness::Blocked;
         if (slot == Slot::EvadeBack) {
             if (id != Back || charges.value_or(0) <= 0) return Readiness::Unknown;
             // One charge may be available while another is recharging.
@@ -409,13 +412,13 @@ private:
         if (!fire || *fire <= m.fire || !m.attempts.Due(tick_) || c.dodge || opener_.Pending() ||
             tick_ == lastAction_ || f.frame < 0) return;
         if (s.cur == E) {
-            if (s.curSub != 0 || f.frame < 25) return;
+            if (s.curSub != 0) return;
         } else {
-            const auto last = LastZHit(s.curSub);
-            if (last < 0 || f.frame <= last || *fire - m.fire < 3) return;
+            if (s.cur != Z || !RefillSub(s.curSub) || *fire - m.fire < 3) return;
         }
-        const auto& t = port.Timing();
-        if (t.hit < 0 || f.frame <= t.hit || f.frame < t.open) return;
+        const auto& timing = port.Timing();
+        if (timing.hit < 0 || f.frame <= timing.hit ||
+            (timing.open >= 0 && f.frame < timing.open)) return;
         const auto back = port.ReadSlot(Slot::EvadeBack);
         if (back.charges == 0) { c.mid.reset(); return; }
         if (back.Status(Slot::EvadeBack) != Readiness::Ready) return;
@@ -446,11 +449,12 @@ private:
         }
         t.gap = -1;
         if (f.s.curSub != 0 || f.frame < 0) return;
-        if (f.frame < t.frame || f.frame > 115) { tail.reset(); return; }
+        if (f.frame < t.frame) { tail.reset(); return; }
         t.frame = f.frame;
-        if (f.frame < 79) return;
         const auto& info = port.Timing();
-        if (info.window < 0 || f.frame < info.window) return;
+        if (info.window < 0) return;
+        if (info.end >= 0 && f.frame > info.end) { tail.reset(); return; }
+        if (f.frame < info.window) return;
         if (TryTail(f, port, t, info.end)) tail.reset();
     }
 
@@ -487,9 +491,13 @@ private:
             }
             return ChargeMode::Normal;
         }
+        if (!RefillSub(s.curSub)) {
+            observation_ = Observation::ZExited;
+            c.z.reset();
+            return ChargeMode::Skip;
+        }
         z.tail.gap = -1;
-        const int last = LastZHit(s.curSub);
-        if (last < 0 || (started && z.sub != s.curSub) || f.frame < z.tail.frame) {
+        if ((started && z.sub != s.curSub) || f.frame < z.tail.frame) {
             observation_ = Observation::ZExited;
             c.z.reset();
             return ChargeMode::Skip;
@@ -502,9 +510,9 @@ private:
         z.tail.frame = f.frame;
         if (s.nextId > 0) z.yielded = true;
         if (z.yielded) return ChargeMode::Skip;
-        if (f.frame <= last || !fire || *fire - z.fire != 3)
-            return started ? ChargeMode::Skip : ChargeMode::AutoZ;
         const auto& info = port.Timing();
+        if (info.hit < 0 || f.frame <= info.hit || !fire || *fire - z.fire != 3)
+            return started ? ChargeMode::Skip : ChargeMode::AutoZ;
         if (info.hit >= 0 && f.frame > info.hit && f.frame >= info.open && f.frame >= info.window &&
             TryTail(f, port, z.tail, info.end)) c.z.reset();
         return ChargeMode::Skip;

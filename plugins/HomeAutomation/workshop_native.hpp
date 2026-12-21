@@ -1,13 +1,13 @@
 #pragma once
 
-// Workshop automation through the game's own home requests (each request was tried in game):
+// Workshop automation through the game's own home requests:
 // - Hatching: PetManager.ReqHatchPetEgg(stake, egg) queues an egg on a hatch stake (WmbtHatch). A stake
 //   holds GetMaxproduceQueueNum entries; an entry carries its egg in specialGuid, and a hatched entry is
 //   collected with ReqProductFinishByPGuidList(stake, {entry}).
 // - Cooking: ReqCook(pot, recipe, units, items, per-unit counts); fixed materials go into the same lists.
 //   GetDefaultGradeMaterials(recipe, quality) is the game's own set of same-quality materials.
-// - Goods: the goods page of the workbench and the studio. Outputs of the goods item type are goods; boards,
-//   ingots and flours on that page are raw materials and are left out. ReqNormalProductStart orders them.
+// - Production: the home processing buildings provide their available products, including materials
+//   and the workbench/studio goods page. ReqNormalProductStart orders them.
 // Cooking and goods orders go out one at a time and are confirmed against the destination's product queue.
 #include "cabbird/plugin_support/home_names.hpp"
 #include "mill_native.hpp"
@@ -746,6 +746,49 @@ inline std::vector<Material> CookMaterials(Runtime& r, const CookRecipe& recipe,
         result.push_back({item, per, ItemName(r, item), Have(r, bag, item)});
     }
     return result;
+}
+
+struct CookSelection {
+    int quality{}, product{}, possible{};
+    std::vector<Material> materials;
+};
+
+inline CookSelection SelectCook(Runtime& r, const CookRecipe& recipe, int quality,
+                                const std::map<int, int>& overrides, bool anyQuality) {
+    const auto read = [&](int grade) {
+        CookSelection selected;
+        selected.product = CookProduct(r, recipe.id, grade);
+        if (!selected.product) return selected;
+        selected.quality = grade;
+        selected.materials = CookMaterials(r, recipe, grade, overrides);
+        if (!overrides.empty() && !selected.materials.empty()) {
+            std::vector<int> items;
+            for (const auto& material : selected.materials) items.push_back(material.item);
+            selected.product = CookProduct(r, recipe.id, items);
+            selected.quality = 0;
+            for (int actual = 1; actual <= 5; ++actual)
+                if (selected.product && CookProduct(r, recipe.id, actual) == selected.product) {
+                    selected.quality = actual;
+                    break;
+                }
+            if (!selected.quality) return CookSelection{};
+        }
+        selected.possible = selected.materials.empty() ? 0 : INT32_MAX;
+        for (const auto& material : selected.materials)
+            selected.possible = std::min(selected.possible,
+                material.per > 0 ? material.have / material.per : 0);
+        return selected;
+    };
+    if (!anyQuality) return read(quality);
+    CookSelection best;
+    for (int grade = 5; grade >= 1; --grade) {
+        auto selected = read(grade);
+        if (selected.possible > 0 && selected.quality > best.quality) {
+            if (overrides.empty()) return selected;
+            best = std::move(selected);
+        }
+    }
+    return best;
 }
 
 // Every product a production building can order. The workbench and the studio keep their goods

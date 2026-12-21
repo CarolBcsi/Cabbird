@@ -180,6 +180,25 @@
     "produce.detail.price_label": "今日價格",
     "mill.card.ratio": "{0} {1}/{2}",
     "mill.card.legend": "作物 · 庫存/可做",
-    "produce.option.source": "使用 {0} ×{1}"
+    "produce.option.source": "使用 {0} ×{1}",
+    "settings.auto-sell": "自動將選中貨物加入賣箱",
+    "sell.threshold": "最低漲幅（%）",
+    "sell.scan": "掃描可出售貨物",
+    "sell.action": "加入一項選中貨物",
+    "sell.item": "{0} ×{1}（{2}%）",
+    "sell.notice": "{0}",
+    "sell.resume": "核對並清空賣箱後繼續",
+    "sell.not_ready": "開啟家園介面後重新掃描",
+    "sell.item_fallback": "物品 #{0}",
+    "sell.read_error": "無法掃描可出售貨物（{0}）",
+    "sell.read_failed": "無法掃描可出售貨物",
+    "sell.no_goods": "沒有可加入賣箱的選中貨物",
+    "sell.manual_settlement": "貨物已加入賣箱，請核對後手動結算",
+    "sell.mismatch": "賣箱內容與本次請求不符，請核對後再繼續",
+    "sell.timeout": "加入請求逾時，請核對賣箱後再繼續",
+    "sell.unconfirmed": "加入請求尚未確認，請核對賣箱後再繼續",
+    "sell.clear_first": "請先核對並結算或移除賣箱貨物，再繼續",
+    "sell.review_error": "請核對賣箱後再繼續（{0}）",
+    "workshop.cook.any_quality": "自動選擇可製作的品質"
   }
 }

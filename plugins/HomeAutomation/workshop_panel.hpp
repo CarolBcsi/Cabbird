@@ -86,6 +86,7 @@ struct Settings {
     int hatchCollect{1};
     std::vector<CookJob> cook;
     int cookCollect{1};
+    int cookAnyQuality{};  // choose the highest quality currently supported by the materials
     std::vector<GoodsJob> produce;  // production: units per product of the goods page
     int produceCollect{1};
     int risingUnits{10};  // units the rising-goods button fills in per good
@@ -94,7 +95,7 @@ struct Settings {
     float confirmWait{5.f};  // seconds a request may take before it counts as refused
     bool operator==(const Settings&) const = default;
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, eggKinds, hatchCollect, cook, cookCollect, produce,
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, eggKinds, hatchCollect, cook, cookCollect, cookAnyQuality, produce,
                                                 produceCollect, risingUnits, choices, interval, confirmWait)
 
 class Panel final {
@@ -154,6 +155,7 @@ class Panel final {
         std::vector<CookRecipe> recipes;
         std::vector<Site> pots;
         std::map<int, int> cookPossible;  // recipe -> units the stock allows with the job's materials
+        std::map<int, int> cookQuality;  // recipe -> quality currently selected for the material preview
         std::map<int, std::array<int, kQualities>> cookScan;  // recipe -> units per quality, -1 = no such quality
         int detail{};
         std::vector<Material> detailMaterials;
@@ -387,6 +389,7 @@ private:
                              {"confirmWait", NumberSchema(kConfirmWait.low, kConfirmWait.high)}});
         // Optional, so a file written before production existed still validates as it is.
         schema["properties"]["produce"] = ListSchema(produce);
+        schema["properties"]["cookAnyQuality"] = ToggleSchema();
         schema["properties"]["produceCollect"] = ToggleSchema();
         schema["properties"]["choices"] = ListSchema(choice);
         // Legacy goods fields stay accepted so an old file reaches the migration below; they are
@@ -475,7 +478,7 @@ private:
                std::all_of(s.choices.begin(), s.choices.end(), [&](const ProduceChoice& choice) {
                    return id(choice.recipe) && choice.option >= 0 && choice.option <= 7;
                }) &&
-               Toggle(s.hatchCollect) && Toggle(s.cookCollect) && Toggle(s.produceCollect) &&
+               Toggle(s.hatchCollect) && Toggle(s.cookCollect) && Toggle(s.cookAnyQuality) && Toggle(s.produceCollect) &&
                Range(s.interval, kInterval.low, kInterval.high) && Range(s.confirmWait, kConfirmWait.low, kConfirmWait.high);
     }
 
@@ -625,16 +628,17 @@ private:
         if (producing_ || produceTabSeen_) local_.produce = Catalog(r, layout_, productionGroups_, regionByGroup_, materialGroups_, productSites_);
         local_.benches = produce_.Sites(r, ProductionBuildings(r));
         local_.cookPossible.clear();
+        local_.cookQuality.clear();
         local_.detail = detail;
         local_.detailMaterials.clear();
         for (const auto& recipe : local_.recipes) {
             const auto* job = FindCook(settings, recipe.id);
             if (recipe.id != detail && (!job || job->units <= 0)) continue;
-            const auto materials = CookMaterials(r, recipe, job ? job->quality : 1, job ? Overrides(*job) : std::map<int, int>{});
-            int possible = materials.empty() ? 0 : INT32_MAX;
-            for (const auto& material : materials) possible = std::min(possible, material.per > 0 ? material.have / material.per : 0);
-            local_.cookPossible[recipe.id] = possible;
-            if (recipe.id == detail) local_.detailMaterials = materials;
+            const auto selected = SelectCook(r, recipe, job ? job->quality : 1,
+                job ? Overrides(*job) : std::map<int, int>{}, settings.cookAnyQuality != 0);
+            local_.cookPossible[recipe.id] = selected.possible;
+            local_.cookQuality[recipe.id] = selected.quality;
+            if (recipe.id == detail) local_.detailMaterials = selected.materials;
         }
         RefreshProduce(produceDetail, settings);
     }
@@ -758,10 +762,10 @@ private:
             if (left == local_.cookLeft.end()) continue;
             const auto recipe = std::find_if(local_.recipes.begin(), local_.recipes.end(), [&](const CookRecipe& e) { return e.id == job.recipe; });
             if (recipe == local_.recipes.end() || recipe->locked) continue;
-            const auto product = CookProduct(r, job.recipe, job.quality);
-            if (!product) continue;
-            Order order{job.recipe, job.recipe, product, {}, {}};
-            for (const auto& material : CookMaterials(r, *recipe, job.quality, Overrides(job))) {
+            const auto selected = SelectCook(r, *recipe, job.quality, Overrides(job), cookRun_.cookAnyQuality != 0);
+            if (!selected.product) continue;
+            Order order{job.recipe, job.recipe, selected.product, {}, {}};
+            for (const auto& material : selected.materials) {
                 order.items.push_back(material.item);
                 order.per.push_back(material.per);
             }
@@ -1140,6 +1144,8 @@ private:
             Text(F("workshop.site", "Queue {0}/{1}, {2} in production, {3} ready",
                    {std::to_string(pot.queued), std::to_string(pot.max), std::to_string(pot.left), std::to_string(pot.done)}));
         Check(T("workshop.collect", "Collect finished products"), s.cookCollect);
+        if (!running) Check(T("workshop.cook.any_quality", "Choose any available quality"), s.cookAnyQuality);
+        else if (s.cookAnyQuality) Text(T("workshop.cook.any_quality", "Choose any available quality"));
         if (shown_.recipes.empty()) return;
         DrawCookDetail(running);
         std::vector<const CookRecipe*> visible;
@@ -1164,6 +1170,10 @@ private:
             if (product != 0) ++qualities;
         const bool single = qualities <= 1;
         int quality = single ? 1 : job ? std::clamp(job->quality, 1, kQualities) : 1;
+        if (s.cookAnyQuality) {
+            const auto automatic = shown_.cookQuality.find(recipe.id);
+            if (automatic != shown_.cookQuality.end() && automatic->second > 0) quality = automatic->second;
+        }
         if (!single && recipe.products[static_cast<std::size_t>(quality - 1)] == 0) {
             // Fall back to the first grade this dish actually has, not blindly to grade 1.
             for (int grade = 1; grade <= kQualities; ++grade)
@@ -1172,7 +1182,7 @@ private:
                     break;
                 }
         }
-        if (job && job->quality != quality)
+        if (!s.cookAnyQuality && job && job->quality != quality)
             if (auto* edit = EditCook(s, recipe.id)) edit->quality = quality;
         if (single && job && job->custom)
             if (auto* edit = EditCook(s, recipe.id)) edit->custom = 0;
@@ -1194,7 +1204,7 @@ private:
         for (int q = 1; q <= kQualities; ++q)
             valid[static_cast<std::size_t>(q - 1)] = recipe.products[static_cast<std::size_t>(q - 1)] == 0
                 ? -1 : scanned ? (*scanned)[static_cast<std::size_t>(q - 1)] : 0;
-        if (!single) {
+        if (!single && !s.cookAnyQuality) {
             if (running) {
                 Text(job && job->custom ? T("workshop.cook.custom", "Custom") : std::to_string(quality));
             } else if (QualityButtons("cook-quality-" + id, quality, &valid)) {

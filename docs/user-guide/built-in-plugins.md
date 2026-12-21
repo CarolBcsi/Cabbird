@@ -15,12 +15,12 @@
 | 奇波家园（Home Inventory） | `carolbicsi.home-inventory` | CarolBicsi | 导出家园资料，按规则筛选并分批放生，保留保护对象与指定个体 |
 | 奇波放生（Kibo Release） | `cabbird.kibo-release` | Cabbird / Sakuya / CarolBicsi | 按规则放生、批量锁定或解锁仓库奇波，并导出包裹、家园与奇波数据 |
 | 家园奇波排班（Home Kibo Planner） | `cabbird.home-kibo-planner` | 帕鲁 / CarolBicsi | 扫描家园岗位、推荐并执行派驻、一键撤回在岗奇波 |
-| 家园自动化（Home Automation） | `cabbird.home-automation` | Cabbird / Sakuya / Compeador / doughnutbean / laoyb / CarolBicsi | 浇水、收获、补种、牧场与家园奖励，石磨加工作物，孵蛋、烹饪、多步生产规划与特殊加工 |
-| 自动购买（Auto Shop） | `cabbird.auto-shop` | Cabbird / Compeador / CarolBicsi | 家园与尤尼 NPC 商店按勾选、库存与保留余额自动购买 |
+| 家园自动化（Home Automation） | `cabbird.home-automation` | Cabbird / Sakuya / Compeador / doughnutbean / laoyb / Stars426 / CarolBicsi | 浇水、收获、补种、牧场与家园奖励，石磨加工作物，孵蛋、烹饪、多步生产规划、特殊加工与家园出售 |
+| 自动购买（Auto Shop） | `cabbird.auto-shop` | Cabbird / Compeador / Stars426 / CarolBicsi | 家园、闪亮奇珍与尤尼 NPC 商店按勾选、库存与保留余额自动购买 |
 | 宿舍外观外穿（Dorm Outfit） | `cabbird.dorm-outfit` | Sakuya, CarolBicsi | 在大世界显示宿舍外观；部分衣物僵硬、穿模和脚部变形问题仍未解决 |
 | 特殊外观与不透明度 | `cabbird.special-dorm-outfit` | Lazarites / CarolBicsi | 专属造型、材质、分组不透明度与肤色覆盖 |
 | 世界工具（World Tools） | `cabbird.world-tools` | Cabbird / CarolBicsi | 钓鱼、时间天气、画面控制、星脉恢复、迷雾与常用界面 |
-| 简化输出循环（Easy Rotation） | `cabbird.easy-rotation` | Cabbird / Compeador / qingsiweisan / CarolBicsi | 法兰塔追击、源千代闪避取消和零弦星鸣技与补火、快速蓄力及自动防御 |
+| 简化输出循环（Easy Rotation） | `cabbird.easy-rotation` | Cabbird / Compeador / ken1882 / qingsiweisan / CarolBicsi | 法兰塔追击、源千代闪避取消和零弦星鸣技与补火、快速蓄力及自动防御 |
 | 多队伍智能合轴（Adaptive Team Rotation） | `local.chiyo-team-auto` | qingsiweisan / CarolBicsi | 根据编队、定弦和战斗状态执行原生合轴，附九套计划 |
 | 战斗工具（Combat Tools） | `cabbird.combat-tools` | Cabbird / Sakuya, CarolBicsi | 能量、隐身、捕捉冷却、脱战、怪物行为、光环（可保留一滴血、保护稀有种）、无限冲刺和奇波擂台（对战 NPC） |
 | 外观工具（Appearance Tools） | `cabbird.appearance-tools` | Cabbird / CarolBicsi / DayDreamerDD | 原版衣柜、角色与奇波皮肤、宿舍背景、本地角色试用与属性 |
@@ -787,12 +787,16 @@ python -B tools/import_dorm_settings.py "D:\游戏工具\Cabbird" --apply
 设置每种作物保留数量，整台石磨做完后一次领取，并列出背包中的家园物品及其 ID。
 石磨、孵蛋、烹饪与生产按运行队列的预计完成时间或领取重试时间安排检查，多项任务取最早事件；等待下单确认或还能立即下单时保持设定的兜底间隔，没有已知事件时每 60 秒复查，最长等待 10 分钟。关闭自动领取只跳过领取及其重试，不跳过运行队列的完成时间。石磨的作物监视模式在空闲时保留设定间隔，以便及时处理新收获的作物。
 孵蛋时缺少孵化用星结卡的蛋会跳过，并在开始按钮旁显示跳过的数量；孵蛋继续运行并领取孵出的奇波，补卡后下次检查自动放入。
+烹饪可开启“自动选择可制作的品质”，优先使用材料足够的最高实际品质，保留手选材料与目标数量；关闭后沿用固定品质设置。
+
 石磨与工坊页可勾选“重新上线后继续正在运行的任务”（默认开启）：关游戏时仍在运行的任务连同剩余目标一起保存，
 下次上线自动接续，已下的订单不会重复；重新登录期间家园尚未加载时等待而不是停止。
 
-自动购买从家园与尤尼 NPC 商店读取商品和库存，按勾选项、剩余可购数量与货币保留额依次购买；扫描不到商品时可重新扫描。
+自动购买从家园、闪亮奇珍与尤尼 NPC 商店读取商品和库存，按勾选项、剩余可购数量与货币保留额依次购买；家园与闪亮奇珍共用家园货币和保留额；扫描不到商品时可重新扫描。价格字段按当前成交价显示，不把特殊角标文本推断为原价。
 「上线后自动购买」默认关闭，勾选后从下次上线起购买已勾选商品，窗口关闭时也执行。玩家或商店尚未就绪时每 5 秒重试；手动开始、停止或完成后，本次登录不再自动启动。
 当前页、商品勾选、货币保留额和上线后自动购买开关均保存。
+
+家园自动化的出售页先扫描当前可出售货物，只把勾选货物加入空卖箱，自动模式还须达到最低涨幅。每次添加核对请求回调、货物 ID、GUID 与数量后暂停，由玩家在游戏中核对并手动结算；超时、条目不符或状态无效时暂停，不自动重试、结算或清空卖箱。
 
 世界工具提供钓鱼、时间天气、战斗镜头、伤害数字、游戏界面、星脉恢复、迷雾、轮廓与常用界面入口。
 停用时在游戏线程恢复插件仍持有的临时状态。

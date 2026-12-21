@@ -20,9 +20,16 @@ namespace cabbird::plugins::home {
 using native::Object;
 using native::Runtime;
 
+struct SellEntry {
+    int id{}, guid{}, itemId{}, num{}, change{};
+    std::string name, quality;
+};
 struct Settings {
     bool water{}, harvest{}, replant{}, ranch{}, collect{};
-    bool Active() const { return water || harvest || replant || ranch || collect; }
+    bool autoSell{};
+    int sellChange{};
+    std::vector<int> sellGoods;
+    bool Active() const { return water || harvest || replant || ranch || collect || autoSell; }
 };
 struct Reading {
     struct Production {
