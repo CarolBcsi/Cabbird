@@ -23,7 +23,7 @@
 - 干净安装和常用目录 `.build/windows-vs2022/game-package/Cabbird` 均有 61 个内建插件（58 普通、3 开发者），61/61 实际 DLL 入口、版本、名称和署名握手通过，1242 个运行文件与当前构建包逐字节一致。原五个外观及五合一在同包，互斥 ID 对齐。309 个既有配置、状态、嵌套旧目录及额外 AutoMill/Capture/PlayerCoords 文件哈希保持不变，未清理这些用户数据。
 - 交付前重新查询 141 个 PR，125 merged、12 closed 未合并、4 open，head 与本轮初查无变化。新功能输入只有 #298 和 #302，#293/#295 仅状态变为 merged，其余沿用前轮逐项结论。30 个来源仓库名字、29 个 API 端点可读，Stars426 与 z1364525045 为同仓库改名，实际沿用 28 个可读仓库；DayDreamerDD/Cabbird-Sec 仍 404。相对前轮只新增 KaynXu 的 reset 与 qingsiweisan 的 adaptive 分支，其他变化为本体和本地交付头。用户自己的 #162–165 均已合并，未重复移植。
 - 游戏内未验证，尤其真实技能时序、联机、深渊 GUID、AttributeManager 泛型入口和初始化终结输入动作的可用性仍待用户实测。配置壳夹具的写入端是 ABI 接收端，不能写为宿主真实磁盘持久化已经验证。上一版 v1.6.11 的 Actions 50636900259 现已确认成功；本轮标签与远端状态以本节交付记录及新会话交接的实际检查为准。
-- 交付提交 8aaac025 已普通快进推送 origin/main，父提交为 73d1e003 和 3ec8d618，远端祖先检查通过，计数为 0 / 258。v1.6.12 指向同一源码提交，[标签工作流](https://github.com/CarolBcsi/Cabbird/actions/runs/50780878317) 已触发，编译成功后进入打包阶段；[main 同提交工作流](https://github.com/CarolBcsi/Cabbird/actions/runs/50780824699) 已成功。此后的纯文档提交不移动标签，不把进行中的发布步骤写为已成功。
+- 交付提交 8aaac025 已普通快进推送 origin/main，父提交为 73d1e003 和 3ec8d618，推送后远端祖先检查通过，计数为 0 / 258。v1.6.12 指向同一源码提交，[标签工作流](https://github.com/CarolBcsi/Cabbird/actions/runs/50780878317) 的 build 与 release 均已成功；[main 同提交工作流](https://github.com/CarolBcsi/Cabbird/actions/runs/50780824699) 也成功。纯文档提交 274d985 随后推送，未移动标签，最终远端上游计数为 0 / 259。游戏内实际功能仍待用户验证。
 
 ### 2026-12-20 晚间增量（优先于下方 v1.6.10 快照）
 
