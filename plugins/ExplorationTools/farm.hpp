@@ -195,7 +195,7 @@ public:
                 if(running_&&!pending_)Traverse(a,targets,player,now);
                 if(rotating_){Publish();return;}
             }
-            effects_.Tick(runtime,extended,running_,Options());
+            effects_.Tick(runtime,extended,player,running_,Options());
             Publish();
         }catch(const std::exception& error){
             Failure(error.what());

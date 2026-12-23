@@ -506,7 +506,10 @@ void DrawContent(Context& c) {
     check("settings.toughness", "Draw toughness", s.toughness);
     check("settings.shiny", "Highlight shiny kibo", s.shiny);
     check("settings.map", "Draw map objects", s.mapMarkers);
+    const int oldRadar = s.radar;
     check("settings.radar", "Show radar list", s.radar);
+    if (s.radar != oldRadar && c.radarWindow.id)
+        static_cast<void>(c.windows->set_open(c.windows->user, c.radarWindow, s.radar));
     check("settings.hide_unnamed", "Hide unnamed entities", s.hideUnnamed);
     check("settings.show_local", "Show controlled player", s.showLocal);
     ui->separator(ui->user);

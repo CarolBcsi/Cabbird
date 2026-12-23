@@ -5233,6 +5233,40 @@ void ReadPanel(const Runtime& runtime, Context& c) {
     }
 }
 
+// The sprite of the icon of a marker.
+//
+// The map shows a goal that is finished with another picture, so the picture
+// of the icon tells the finished ones from the rest.
+
+// Which goals are finished.
+//
+// The map shows a goal that is finished with another picture, so within one
+// kind the goals that stand out are the finished ones.
+void MarkFinished(Context& c) {
+    std::map<std::int32_t, std::map<std::string, std::uint32_t>> counts;
+    std::map<std::int32_t, std::uint32_t> totals;
+    for (const auto& marker : c.markers_) {
+        ++counts[marker.kind][marker.icon];
+        ++totals[marker.kind];
+    }
+    for (auto& marker : c.markers_) {
+        const auto found = counts.find(marker.kind);
+        if (found == counts.end() || found->second.size() < 2) continue;
+        // The picture the kind shows by itself.
+        std::string usual;
+        std::uint32_t most = 0;
+        for (const auto& [icon, number] : found->second) {
+            if (number > most) { most = number; usual = icon; }
+        }
+        // Only when the kind shares one picture can the other one mean a
+        // finished goal.
+        if (most * 5 < totals[marker.kind] * 4) continue;
+        if (marker.icon == usual) continue;
+        marker.complete = true;
+        marker.hasProgress = true;
+    }
+}
+
 // The areas of a map.
 //
 // The map gives every marker the number of the area it stands in, and every
