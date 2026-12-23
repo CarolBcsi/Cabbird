@@ -195,3 +195,5 @@ Windows 本机的 Python 命令可能由 pyenv 的 python.bat shim 提供；在 
 - 游戏内验证由用户自行完成。本项目不把游戏启动、照护、播种、设置重载、交易、卡顿或闪退的现场结果写成已验证。用户反馈后再按日志和转储修源码。
 - 全插件功能完整性和开放 PR #305/#317/#320/#328 仍是源码审查任务。#328 只读审查，尚未移植。
 - 工作树中的既有修改、删除和未跟踪文件必须保留。当前未提交、未推送、未发布。
+- 2026-12-23 提交发布记录：GameRuntime 已重新执行官方安装命令，`.build/windows-vs2022/game-package/CabbirdLauncher.exe` 与 `Cabbird/Cabbird.Core.dll` 均存在。提交链为 `d43f950` → `0058da8` → `7be13cc`，其中 `7be13cc` 修复了 `KiboRelease/manifest.json` 被合并冲突误删导致的 CMake 配置失败。
+- `7be13cc` 已普通 fast-forward 推送到 `origin/main`，并推送标签 `v1.6.15`。`v1.6.14` workflow 失败，`v1.6.15` workflow 在记录时仍运行，Release 资产尚未可见。只有 workflow 成功且 `gh release view v1.6.15` 能看到资产后，才可记录为已发布。

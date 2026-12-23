@@ -586,3 +586,7 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 - 游戏内验证由用户自行完成。本项目不把游戏启动、照护、播种、设置重载、交易、卡顿或闪退的现场结果写成已验证。用户反馈后再按日志和转储修源码。
 - 全插件功能完整性和开放 PR #305/#317/#320/#328 仍是源码审查任务。#328 只读审查，尚未移植。
 - 工作树中的既有修改、删除和未跟踪文件必须保留。当前未提交、未推送、未发布。
+- 本轮提交与发布记录：源码与指导文件先提交为 `d43f950`，与远端已有 `codex/upstream-jp-adaptation` 合并为 `0058da8`，随后恢复合并冲突误删的 `plugins/KiboRelease/manifest.json` 及其源码，形成 `7be13cc`。该工作分支原本已存在，不是本轮新建，但它不是最终交付目标。
+- 依据指导书，`7be13cc` 已普通 fast-forward 推送到 `origin/main`，当前 `origin/main` 与工作树同为 `7be13cc`，`upstream/main` 是其祖先，差异为 `0 / 301`。未使用强制推送。
+- `v1.6.14` 的 tag workflow 因 `plugins/KiboRelease/manifest.json` 缺失在 Configure 阶段失败。修复后已推送 `v1.6.15` 并触发 Windows 发布工作流。记录时 `main` 与 `v1.6.15` 工作流仍为 `in_progress`，GitHub Release 尚未生成，不能标为发布完成。
+- 以后每次提交、推送、标签和发布动作都要在本文件及 `.agents/tooling.md` 立即记录目标、提交、远端头和验证状态。
