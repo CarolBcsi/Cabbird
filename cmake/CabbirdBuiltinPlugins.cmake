@@ -512,6 +512,14 @@ set_property(TARGET ObjectInspector PROPERTY COMPILE_OPTIONS "${object_inspector
 target_compile_options(ObjectInspector PRIVATE /utf-8 /EHa)
 set_property(TARGET ObjectInspector PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
 
+cabbird_add_plugin(GlobalExtermination
+    SOURCES plugins/GlobalExtermination/plugin.cpp
+    MANIFEST plugins/GlobalExtermination/manifest.json
+    PACKAGE_NAME GlobalExtermination)
+target_link_libraries(GlobalExtermination PRIVATE nlohmann_json::nlohmann_json)
+target_compile_definitions(GlobalExtermination PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(GlobalExtermination PRIVATE /utf-8)
+
 if(MSVC AND CABBIRD_ENABLE_PLUGIN_PCH)
     # Shared precompiled header for in-tree builtin plugins (omitting <windows.h>
     # so plugins keep full control over Win32 header inclusion order).

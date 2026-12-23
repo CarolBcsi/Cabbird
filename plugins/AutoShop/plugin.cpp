@@ -1,4 +1,4 @@
-// Automatic purchasing from NPC shops (home coin, Shining Treasures, and Uni).
+// Automatic purchasing from the NPC shops (home coin and Uni shops).
 // Catalog: the game's C# configuration tables (shop groups, shops, goods).
 // Purchasing: the game's own Lua shop store, exactly as the shop page sends it
 // (CSProtoShopBuyItems with one goods line per request). Game objects are only
@@ -27,12 +27,12 @@ using namespace cabbird::plugins;
 using Object = native::Object;
 using Clock = std::chrono::steady_clock;
 
-// Game currency ids (TDCurrency rows) that select the three shop tabs.
+// Game currency ids (TDCurrency rows) that select the shop tabs.
 constexpr std::int32_t kHomeCoin = 103;  // home shop coin
 constexpr std::int32_t kUni = 2;         // Uni
 constexpr std::int32_t kCurrencyCost = 10; // TDGoods.costId entry type for currencies
 constexpr std::int32_t kNpcShopType = 2;   // TDShopGroup.shopType of NPC shops
-constexpr std::int32_t kTreasureShopType = 6; // TDShopGroup.shopType of Shining Treasures
+constexpr std::int32_t kTreasureShopType = 6;  // TDShopGroup.shopType of 闪亮奇珍 (farm shop group)
 constexpr auto kReplyTimeout = std::chrono::seconds(6);
 constexpr auto kTick = std::chrono::milliseconds(200);
 constexpr auto kBalanceRefresh = std::chrono::seconds(1);
@@ -46,7 +46,7 @@ enum Tab : int { Home = 0, Uni = 1, Treasure = 2 };
 constexpr std::int32_t Currency(Tab tab) { return tab == Uni ? kUni : kHomeCoin; }
 
 struct Goods final {
-    std::int32_t id{}, price{}, currency{}, limit{};
+    std::int32_t id{}, price{}, currency{}, limit{}, original_price{}, discount_percent{};
     std::string name, limit_label;
 };
 struct Shop final { std::int32_t id{}; Tab tab{}; std::string name; std::vector<Goods> goods; };
@@ -209,7 +209,13 @@ std::vector<Shop> LoadCatalog(native::Runtime& runtime, CatalogStats& stats) {
                 if (cost.size() != 1 || cost[0].size() != 3 || cost[0][0] != kCurrencyCost || cost[0][2] < 0) continue;
                 const auto limit = t.Int(goods, "get_goodsNum");
                 if (limit <= 0) continue;
-                Goods entry{goods_id, cost[0][2], cost[0][1], limit, t.Lang(goods, "get_goodsName"), {}};
+                Goods entry{goods_id, cost[0][2], cost[0][1], limit, 0, 0, t.Lang(goods, "get_goodsName"), {}};
+                const auto original_price = t.Int(goods, "get_specialPrice");
+                if (original_price > entry.price && original_price > 0) {
+                    entry.original_price = original_price;
+                    entry.discount_percent = std::clamp(
+                        static_cast<std::int32_t>(std::lround((original_price - entry.price) * 100.0 / original_price)), 0, 100);
+                }
                 entry.limit_label = t.Lang(goods, "get_limitTxt");
                 if (const auto placeholder = entry.limit_label.find("{0}"); placeholder != std::string::npos)
                     entry.limit_label.replace(placeholder, 3, std::to_string(limit));
@@ -302,10 +308,8 @@ void Finish(Context& c, std::string_view reason) {
         c.buying = false;
         c.counters.pending = 0;
     }
-    try {
-        Info(c, "run ended (" + std::string(reason) + "): purchased " + std::to_string(counters.purchased) + " skipped " +
-            std::to_string(counters.skipped) + " unprocessed " + std::to_string(counters.pending) + " in " + Ms(Clock::now() - began));
-    } catch (...) {}
+    Info(c, "run ended (" + std::string(reason) + "): purchased " + std::to_string(counters.purchased) + " skipped " +
+        std::to_string(counters.skipped) + " unprocessed " + std::to_string(counters.pending) + " in " + Ms(Clock::now() - began));
 }
 
 bool LoginCheckDue(const Context& c, Clock::time_point now) {
@@ -428,10 +432,10 @@ void Step(Context& c, Store& store, Clock::time_point now) {
         run.balance_after = balance - static_cast<double>(times) * job.price;
     }
     run.stock_before = store.Stock(job.shop, job.goods);
-    run.wait = Run::Wait::Purchase; run.sent_at = now; run.deadline = c.settle_until = now + kReplyTimeout;
     store.Purchase(job.shop, job.goods, times);
     Info(c, "purchase sent: goods " + std::to_string(job.goods) + " in shop " + std::to_string(job.shop) + " times " +
         std::to_string(times) + " stock " + Num(run.stock_before) + " limit " + std::to_string(job.limit) + " " + funds);
+    run.wait = Run::Wait::Purchase; run.sent_at = now; run.deadline = c.settle_until = now + kReplyTimeout;
 }
 
 CabbirdStatusV1 CABBIRD_CALL GameTick(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
@@ -449,7 +453,19 @@ CabbirdStatusV1 CABBIRD_CALL GameTick(void* raw, const CabbirdIl2CppApiV2* api) 
             if (check_login)
                 c.next_login_check = now + std::chrono::seconds(c.login_handled ? 1 : 5);
         }
-        if (c.scan.exchange(false) || retry_catalog) {
+        const bool scan_pending = c.scan.load() || retry_catalog;
+        if (scan_pending) {
+            // Reading TDShopGroupTable before the game's player/Lua state is ready calls
+            // TDBaseTable.RefreshDataR before the table is registered ("未找到配置表:shop_group").
+            // That leaves the shared table with count=0 and also blanks the in-game shop UI.
+            // Wait for the player store to be ready before the first catalog access.
+            bool ready = false;
+            try {
+                xlua::Values probe(runtime);
+                ready = ReadPlayerState(probe) == PlayerState::Ready;
+            } catch (...) {}
+            if (!ready) return Ok();
+            c.scan.exchange(false);
             CatalogStats stats;
             auto catalog = LoadCatalog(runtime, stats);
             Tables tables(runtime);
@@ -481,15 +497,16 @@ CabbirdStatusV1 CABBIRD_CALL GameTick(void* raw, const CabbirdIl2CppApiV2* api) 
         { std::scoped_lock lock(c.mutex); buying = c.buying; }
         const bool refresh = now >= c.next_balance && (buying || Visible(c, now));
         if (!buying && !refresh && !check_login) return Ok();
-        if (refresh) c.next_balance = now + kBalanceRefresh;  // before game access, which may be unavailable during loading
+        if (refresh) c.next_balance = now + kBalanceRefresh;  // before Lua access, which throws outside the game
         xlua::Values values(runtime);
         const bool auto_start = check_login && !buying && ShouldStartOnLogin(c, ReadPlayerState(values));
         if (!buying && !refresh && !auto_start) return Ok();
         Store store(values);
         if (refresh || auto_start) {
             const auto home_balance = store.Balance(Currency(Home), auto_start);
-            const std::array<std::optional<double>, 3> balances{
-                home_balance, store.Balance(Currency(Uni), auto_start), home_balance};
+            const auto uni_balance = store.Balance(Currency(Uni), auto_start);
+            // Home and Shining Treasures both use kHomeCoin; query that balance once.
+            const std::array<std::optional<double>, 3> balances{home_balance, uni_balance, home_balance};
             std::scoped_lock lock(c.mutex);
             c.balances = balances;
         }
@@ -573,7 +590,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         ui->same_line(ui->user, 0, -1);
         tab_button(Uni, c.text.Text("tab.uni", "Uni shops"));
         ui->same_line(ui->user, 0, -1);
-        tab_button(Treasure, c.text.Text("tab.treasure", "Shining Treasures"));
+        tab_button(Treasure, c.text.Text("tab.treasure", "Shining treasures"));
         // Currency reserve of the active tab.
         auto& keep = c.settings.tab == Uni ? c.settings.keep_uni : c.settings.keep_home;
         ui->text(ui->user, StringView(c.text.Text("settings.keep", "Keep at least")));
@@ -607,16 +624,22 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             for (const auto& goods : shop.goods) {
                 ui->table_next_row(ui->user);
                 ui->table_next_column(ui->user);
-                std::string label = goods.name;  // game data
+                std::string label = goods.name + "  [";
+                auto append_original = [&]() {
+                    const std::string word = c.text.Text("goods.original", "Original");
+                    const std::string price = std::to_string(goods.original_price);
+                    const std::string discount = std::to_string(goods.discount_percent);
+                    const std::array<std::string_view, 3> original_args{word, price, discount};
+                    label += c.text.Format("goods.original_suffix", ", {0} {1}, -{2}%", original_args);
+                };
                 if (goods.price == 0) {
-                    label += " [" + c.text.Text("goods.free", "Free");
+                    label += c.text.Text("goods.free", "Free");
+                    if (goods.original_price > 0) append_original();
                 } else {
-                    const auto price = std::to_string(goods.price);
-                    const std::array<std::string_view, 1> price_args{price};
-                    label += " [" + c.text.Format("goods.price", "Price {0}", price_args);
+                    label += std::to_string(goods.price);
+                    if (goods.original_price > goods.price) append_original();
                 }
-                if (!goods.limit_label.empty()) label += "  " + goods.limit_label;
-                label += "]";
+                label += "]  " + goods.limit_label;
                 ui->text(ui->user, StringView(label));
                 ui->table_next_column(ui->user);
                 auto& selected = c.settings.goods;
@@ -690,9 +713,9 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         c.running.store(false);
         c.start.store(false);
         c.stop.store(false);
-        Finish(c, "plugin stopped");
         {
-            std::scoped_lock lock(c.mutex);
+            std::scoped_lock lock(c.mutex);  // a later Start begins idle; BeginRun resets the game-thread run
+            c.buying = false;
             c.counters = {};
             c.balances = {};
         }
@@ -712,7 +735,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("cabbird.auto-shop"), StringView("Auto Shop"), StringView("Cabbird / Compeador / Stars426 / CarolBicsi"),
+        StringView("cabbird.auto-shop"), StringView("Auto Shop"), StringView("Cabbird / Compeador"),
         StringView("1.2.1"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }
