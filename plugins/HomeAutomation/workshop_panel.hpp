@@ -629,64 +629,6 @@ private:
         home.waiting = true;
         return true;
     }
-    static Json ResumeSchema() {
-        const auto left = ObjectSchema({{"recipe", IntegerSchema(1, kMaximumId)}, {"units", IntegerSchema(1, kMaximumUnits)}});
-        return ObjectSchema({{"enabled", ToggleSchema()}, {"hatch", ToggleSchema()}, {"cook", ToggleSchema()},
-                             {"goods", ToggleSchema()}, {"cookLeft", ListSchema(left)}, {"goodsLeft", ListSchema(left)},
-                             {"rising", ListSchema(IntegerSchema(1, kMaximumId))}});
-    }
-    // Load: turns the saved runs into starts with the targets they had left.
-    void Restore(const Resume& saved) {
-        resumeSaved_ = saved;
-        resumeEnabled_.store(saved.enabled != 0);
-        if (!saved.enabled) return;
-        const auto left = [](const std::vector<GoodsJob>& jobs, int recipe) {
-            const auto it = std::find_if(jobs.begin(), jobs.end(), [&](const GoodsJob& e) { return e.recipe == recipe; });
-            return it == jobs.end() ? 0 : it->units;
-        };
-        auto run = settings_;
-        for (auto& job : run.cook) job.units = left(saved.cookLeft, job.recipe);
-        if (run.goodsMode == 0)
-            for (auto& job : run.goods) job.units = left(saved.goodsLeft, job.recipe);
-        if (!Valid(run)) return;
-        const auto any = [](const auto& jobs) {
-            return std::any_of(jobs.begin(), jobs.end(), [](const auto& e) { return e.units > 0; });
-        };
-        // With nothing left to order, a run that collects still has products to pick up.
-        if (saved.hatch && !run.eggKinds.empty()) resumed_.push_back({Kind::StartHatch, run, 0, true});
-        if (saved.cook && (any(run.cook) || run.cookCollect)) resumed_.push_back({Kind::StartCook, run, 0, true});
-        if (saved.goods && (run.goodsMode == 1 || any(run.goods) || run.goodsCollect))
-            resumed_.push_back({Kind::StartGoods, run, 0, true});
-        if (saved.goods && run.goodsMode == 1) {
-            std::map<int, int> goodsLeft;
-            for (const auto& job : saved.goodsLeft) goodsLeft[job.recipe] = job.units;
-            risingResume_.emplace(std::set<int>(saved.rising.begin(), saved.rising.end()), std::move(goodsLeft));
-        }
-    }
-    // What the runs still going when the game closes need; written from Game whenever it changes.
-    void SaveResume() {
-        if (!resumed_.empty()) return;  // the last session's runs are not picked up yet: keep them
-        const bool enabled = resumeEnabled_.load();
-        Resume state{enabled ? 1 : 0, enabled && hatching_, enabled && cooking_, enabled && crafting_, {}, {}, {}};
-        const auto list = [](const std::map<int, int>& left, std::vector<GoodsJob>& out) {
-            for (const auto& [recipe, units] : left)
-                if (units > 0 && out.size() < kMaximumEntries)
-                    out.push_back({recipe, static_cast<int>(std::min<std::int64_t>(units, kMaximumUnits))});
-        };
-        if (state.cook) list(local_.cookLeft, state.cookLeft);
-        if (state.goods) list(local_.goodsLeft, state.goodsLeft);
-        if (state.goods && goodsRun_.goodsMode == 1) state.rising.assign(rising_.begin(), rising_.end());
-        if (state == resumeSaved_) return;
-        if (resume_.Queue(Json(state))) resumeSaved_ = std::move(state);
-        else Log("workshop runs could not be queued for saving");
-    }
-    // A site this run already worked with is gone only while the home loads again (a new login).
-    bool WaitForHome(Home& home) {
-        if (!home.seen || !resumeEnabled_.load()) return false;
-        if (!home.waiting) Note(T("workshop.log.wait_home", "Waiting for the home to load"));
-        home.waiting = true;
-        return true;
-    }
     static bool Valid(const Settings& s) {
         const auto id = [](int value) { return value >= 1 && value <= kMaximumId; };
         const auto quality = [](int value) { return value >= 1 && value <= kQualities; };
