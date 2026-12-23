@@ -591,3 +591,4 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 - `v1.6.14` 的 tag workflow 因 `plugins/KiboRelease/manifest.json` 缺失在 Configure 阶段失败。修复后已推送 `v1.6.15` 并触发 Windows 发布工作流。记录时 `main` 与 `v1.6.15` 工作流仍为 `in_progress`，GitHub Release 尚未生成，不能标为发布完成。
 - 以后每次提交、推送、标签和发布动作都要在本文件及 `.agents/tooling.md` 立即记录目标、提交、远端头和验证状态。
 - `v1.6.15` 首次 CI 构建暴露 `plugins/HomeAutomation/workshop_panel.hpp` 中旧版 `goods*` Resume/Save/Restore 残留与当前 `produce*` 结构重复，导致 `Settings`/`Resume` 字段不存在的编译错误。已删除冲突残留，保留当前 `produce*` 实现；本地 `HomeAutomation` RelWithDebInfo target 重建成功。远端 tag workflow 需在修复提交后重新触发，旧失败运行不得标为发布完成。
+- 修复提交为 `81247f7`，已推送 `origin/main`，并重新安装 HomeAutomation 到常用包。旧标签 `v1.6.15` 保持失败状态，新标签 `v1.6.16` 已推送并触发发布工作流。记录时仍需等待 Actions 成功及 Release 资产出现。
