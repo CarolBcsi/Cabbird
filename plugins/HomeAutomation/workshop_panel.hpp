@@ -1,19 +1,25 @@
 #pragma once
 
-// Workshop tab: hatches eggs of the chosen kinds, cooks dishes and crafts goods for the trading post.
+// Workshop tab: hatches eggs of the chosen kinds, cooks dishes and runs production across every
+// processing building of the home.
 // - Hatching keeps every hatch stake queue full with eggs of the chosen kinds (locked eggs are kept) and
 //   collects finished hatches until stopped.
 // - Cooking orders a number of dishes per recipe. Materials keep one quality (the game's own default set
 //   for the chosen quality) unless the recipe has its own quality per material group.
-// - Goods: a number per good, or each good whose price rises today; raw materials are not goods.
-// The game work lives in workshop_native.hpp.
+// - Production: one table for the workbench, studio, furnace, smelter, tanning table, tannery and
+//   weaving shop. Every product shows a 64px icon, the stock and the recursive possible count; a
+//   target walks the recipe down to raw materials, subtracts what the bag and the queues already
+//   hold and orders the missing intermediates first. The old goods tab is merged in.
+// The game work lives in workshop_native.hpp, the planning in produce_native.hpp.
 // Runs still going when the game closes are saved with what they have left and picked up in the next session.
 // Bind in Load, Draw in Render, Update and Cleanup in Game, Stop in Lifecycle.
-#include "workshop_native.hpp"
+#include "produce_native.hpp"
+#include "ui_items.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/profile.hpp"
 #include "cabbird/sdk/services/il2cpp.h"
+#include "cabbird/sdk/services/ui_resources.h"
 
 #include <algorithm>
 #include <array>
@@ -24,6 +30,8 @@
 #include <ctime>
 #include <deque>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -48,96 +56,225 @@ struct CookJob {
     int recipe{}, quality{1}, units{};
     int custom{0};                       // use the per-group qualities below
     std::vector<GroupQuality> groups;
-    std::vector<int> stars;              // optional per-star targets, index 0..4 = 1..5 star
     bool operator==(const CookJob&) const = default;
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(CookJob, recipe, quality, units, custom, groups, stars)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(CookJob, recipe, quality, units, custom, groups)
 struct GoodsJob {
     int recipe{}, units{};
     bool operator==(const GoodsJob&) const = default;
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(GoodsJob, recipe, units)
-struct GoodsPick {
-    int recipe{}, item{};  // chosen optional material item id
-    bool operator==(const GoodsPick&) const = default;
+// Which alternative material of a recipe's material group the player picked.
+struct ProduceChoice {
+    int recipe{}, option{};
+    bool operator==(const ProduceChoice&) const = default;
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(GoodsPick, recipe, item)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(ProduceChoice, recipe, option)
+struct LegacyProduceChoice {
+    int recipe{}, item{};
+    bool operator==(const LegacyProduceChoice&) const = default;
+};
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(LegacyProduceChoice, recipe, item)
 
 // Kept apart from the settings so a saved run never changes what the player set.
+struct CookRemaining {
+    int recipe{}, units{}, quality{}; // zero quality identifies a legacy single-target run
+    bool operator==(const CookRemaining&) const = default;
+};
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(CookRemaining, recipe, units, quality)
+
 struct Resume {
     int enabled{1};
-    int hatch{0}, cook{0}, goods{0};
-    std::vector<GoodsJob> cookLeft, goodsLeft;  // recipe and units each run still had to order
-    std::vector<int> rising;                     // rising mode: the rising goods the goods left belong to
-    int goodsCategory{-1};                       // 0..5 active goods tab; -1 legacy unfiltered run
+    int hatch{0}, cook{0}, produce{0};
+    std::vector<CookRemaining> cookLeft;         // cooking: recipe and units the run still had to order
+    std::vector<GoodsJob> produceTargets;   // production: the targets the run still had left
+    int produceRegions{};                   // bit mask of independently active production tabs
+    std::vector<int> rising;                // current continuous-mode recipe set for resume
     bool operator==(const Resume&) const = default;
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Resume, enabled, hatch, cook, goods, cookLeft, goodsLeft, rising, goodsCategory)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Resume, enabled, hatch, cook, produce, cookLeft, produceTargets, produceRegions, rising)
 
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(EggPick, kind, affixes)
 struct Settings {
     std::vector<int> eggKinds;  // in priority order
+    std::vector<EggPick> eggPicks, eggPrismatic;
+    std::vector<int> eggAffixFilter;
     int hatchCollect{1};
-    std::vector<int> eggAffixes;  // hatch only eggs carrying any selected affix; empty = all
-    int hatchPrismaticFlash{};    // use the prismatic star card only on eggs with 必定闪光
-    std::vector<std::uint32_t> prismaticEggGuids;  // explicitly chosen guaranteed-flash eggs to give the prismatic card
     std::vector<CookJob> cook;
+    std::set<int> favoriteCooks, favoriteProducts;
+    int favoriteCookOnly{}, favoriteRegions{};
     int cookCollect{1};
-    int cookAnyQuality{};    // selected recipes keep cooking whichever quality currently has enough materials
-    int goodsMode{0};  // 0 manual targets, 1 every good whose price rises today
-    int goodsMaterials{};  // legacy persisted field kept for config compatibility; unused
-    int charcoalWood{};  // 0 auto; 300000 soft wood, 300001 hard wood (legacy single-recipe pick)
-    std::vector<GoodsPick> goodsPicks;  // explicit optional material choice per recipe
-    std::vector<GoodsJob> goods;
-    std::vector<int> favoriteCook;   // recipe ids marked with the star button
-    std::vector<int> favoriteGoods;  // goods/recipes marked with the star button
-    int risingUnits{10};
-    int goodsCollect{1};
+    int cookAnyQuality{};  // choose the highest quality currently supported by the materials
+    std::vector<GoodsJob> produce;  // production: units per product of the goods page
+    int produceCollect{1};
+    int produceMode{};  // 0 manual targets, 1 continuously follow today's rising goods
+    int risingUnits{10};  // units the rising-goods button fills in per good
+    std::vector<ProduceChoice> choices;  // selected material-group option per recipe
+    std::vector<LegacyProduceChoice> legacyChoices;  // unresolved old item IDs, retained until the live catalog can map them
     float interval{2.f};     // seconds between two checks
     float confirmWait{5.f};  // seconds a request may take before it counts as refused
     bool operator==(const Settings&) const = default;
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, eggKinds, hatchCollect, eggAffixes, hatchPrismaticFlash, prismaticEggGuids, cook, cookCollect, cookAnyQuality, goodsMode, goodsMaterials, charcoalWood, goodsPicks, goods,
-                                                risingUnits, goodsCollect, interval, confirmWait, favoriteCook, favoriteGoods)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, eggKinds, eggPicks, eggPrismatic, eggAffixFilter, hatchCollect, cook, cookCollect, cookAnyQuality, produce,
+                                                produceCollect, produceMode, risingUnits, choices, legacyChoices, interval, confirmWait,
+                                                favoriteCooks, favoriteProducts, favoriteCookOnly, favoriteRegions)
+
+inline void ReconcileRisingTargets(std::set<int>& previous, std::map<int, int>& targets,
+                                   const std::set<int>& current, int units) {
+    for (auto it = targets.begin(); it != targets.end();) {
+        if (!current.contains(it->first)) it = targets.erase(it);
+        else ++it;
+    }
+    for (const auto recipe : current)
+        if (!previous.contains(recipe)) targets[recipe] = units;
+    previous = current;
+}
+
+inline void SetProduceRegion(std::set<int>& active, int region, bool enabled) {
+    region = std::clamp(region, 0, 6);
+    if (enabled) active.insert(region);
+    else active.erase(region);
+}
+
+inline int ProduceRegionMask(const std::set<int>& active) {
+    int mask{};
+    for (const auto region : active)
+        if (region >= 0 && region < 7) mask |= 1 << region;
+    return mask;
+}
+
+inline int LegacyProduceMode(const nlohmann::json& value, int fallback) {
+    const auto mode = value.find("goodsMode");
+    return mode != value.end() && mode->is_number_integer() && (*mode == 0 || *mode == 1)
+        ? mode->get<int>() : fallback;
+}
+
+inline int LegacyProduceRegions(const nlohmann::json& value) {
+    const auto category = value.find("goodsCategory");
+    if (category == value.end() || !category->is_number_integer()) return 127;
+    // PR #305 persists a bit mask over its six pages, with -1 for an
+    // unfiltered run. Keep the local alchemy page and translate each bit.
+    const int oldMask = category->get<int>();
+    if (oldMask == -1) return 127;
+    if (oldMask < 0 || oldMask > 63) return 127;
+    if (oldMask == 0) return 1;  // older single-page general category
+    int regions{};
+    if (oldMask & (1 << 0)) regions |= 1 << 0;  // general production
+    if (oldMask & (1 << 1)) regions |= 1 << 4;  // leather
+    if (oldMask & (1 << 2)) regions |= 1 << 5;  // cloth
+    if (oldMask & (1 << 3)) regions |= 1 << 6;  // furnace
+    if (oldMask & (1 << 4)) regions |= 1 << 2;  // element furnace
+    if (oldMask & (1 << 5)) regions |= 1 << 1;  // resonance
+    return regions;
+}
 
 class Panel final {
     static constexpr std::size_t kLogLines = 80;
     static constexpr std::size_t kMaximumEntries = 256;
+    // Element stone furnace conversions are not treated as material supply for other products.
+    static constexpr int kElementRegion = 2;
+    // The furnace turns stone, element condensate and ores into other stones/ores, so those item
+    // ids/types are raw materials for every other product even when the building was not
+    // classified into region 2: 尘石 -> 坚岩 and 闪锡矿 -> 镜铁矿 are furnace conversions.
+    static bool FurnaceProduct(const Product& product) {
+        const int group = product.item / 1000;
+        const bool raw = (product.type >= 301 && product.type <= 303) || (group >= 301 && group <= 303);
+        const bool particle = ParticleItem(product.item);
+        return product.region == kElementRegion || raw || particle;
+    }
+    int Choice(const Settings& settings, int recipe) const {
+        const auto found = std::find_if(settings.choices.begin(), settings.choices.end(),
+            [&](const ProduceChoice& choice) { return choice.recipe == recipe; });
+        return found == settings.choices.end() ? -1 : found->option;
+    }
+    bool SetChoice(Settings& settings, int recipe, int option, bool keepLegacy = false) {
+        const auto found = std::find_if(settings.choices.begin(), settings.choices.end(),
+            [&](const ProduceChoice& choice) { return choice.recipe == recipe; });
+        if (option < 0) {
+            if (found != settings.choices.end()) settings.choices.erase(found);
+        } else if (found != settings.choices.end()) found->option = option;
+        else if (settings.choices.size() < kMaximumEntries) settings.choices.push_back({recipe, option});
+        else return false;
+        if (!keepLegacy) std::erase_if(settings.legacyChoices, [&](const LegacyProduceChoice& choice) { return choice.recipe == recipe; });
+        return true;
+    }
+    // Replace a grouped recipe's material with the option the player picked.
+    void ApplyChoices(const Settings& settings) {
+        for (auto& product : local_.produce) {
+            if (product.options.empty()) continue;
+            const int requested = Choice(settings, product.recipe);
+            const int option = requested >= 0 && requested < static_cast<int>(product.options.size()) ? requested : product.BestOption();
+            product.materials = product.fixedInputs;
+            product.materials.insert(product.materials.begin(), product.options[static_cast<std::size_t>(option)]);
+            // JP 1600023 draws both groups from the same stock. Include the first
+            // (possibly manual) choice in the cost, preserving each group's row ID.
+            for (const auto& group : product.additionalGroups) {
+                const auto capacity = [&](const Material& candidate) {
+                    int required = candidate.per;
+                    for (const auto& input : product.materials)
+                        if (input.item == candidate.item) required += input.per;
+                    return candidate.have / required;
+                };
+                product.materials.push_back(*std::max_element(group.begin(), group.end(),
+                    [&](const Material& a, const Material& b) { return capacity(a) < capacity(b); }));
+            }
+        }
+    }
+    void MigrateLegacyChoices() {
+        for (auto it = settings_.legacyChoices.begin(); it != settings_.legacyChoices.end();) {
+            const auto product = std::find_if(shown_.produce.begin(), shown_.produce.end(),
+                [&](const Product& entry) { return entry.recipe == it->recipe; });
+            if (product == shown_.produce.end() || product->options.empty()) { ++it; continue; }
+            const auto option = std::find_if(product->options.begin(), product->options.end(),
+                [&](const Material& entry) { return entry.item == it->item; });
+            if (option == product->options.end()) { ++it; continue; }
+            if (SetChoice(settings_, it->recipe, static_cast<int>(option - product->options.begin()), true))
+                it = settings_.legacyChoices.erase(it);
+            else ++it;
+        }
+    }
     static constexpr std::int64_t kMaximumId = 99999999, kMaximumUnits = 100000;
     static constexpr int kQualities = 5;
-    static constexpr int kStarKeyScale = 100000000;  // quality key = quality * scale + recipe
+    // Recipe IDs are limited to eight digits. Keep the native recipe separate from this local order key.
+    static int CookKey(int recipe, int quality) { return recipe * 10 + quality; }
+    static int CookKey(const CookJob& job) { return CookKey(job.recipe, job.quality); }
+    static constexpr auto kCookEntries = kMaximumEntries * kQualities;
     struct Range2 { float low, high; };
     static constexpr Range2 kInterval{1.f, 30.f}, kConfirmWait{2.f, 30.f};
 
-    enum class Kind { StartHatch, StopHatch, StartCook, StopCook, StartGoods, StopGoods, Refresh, ScanCook, Options };
+    enum class Kind { StartHatch, StopHatch, StartCook, StopCook, StartProduce, StopProduce, Refresh, ScanCook,
+                      Options };
     struct Command {
         Kind kind{};
         Settings settings;
-        int detail{};  // Refresh: the cooking recipe whose materials are shown
-        bool resumed{};  // Start: picked up from the last session
-        int goodsCategory{};  // goods tab (0..5), resume bitmask (-1..63), or -1 unfiltered
+        int detail{};          // Refresh: the cooking recipe whose materials are shown
+        int produceDetail{};   // Refresh: the produced item whose steps are shown
+        bool resumed{};        // Start: picked up from the last session
+        bool produceTab{};     // Refresh: the production tab is the visible one
+        int produceRegion{-1}; // Start/stop: production category selected by the user
     };
     struct Home { bool seen{}, waiting{}; };  // a run's sites: worked with once; gone now, waiting for the home to load
     struct Shared {
-        bool hatching{}, cooking{}, crafting{};
+        bool hatching{}, cooking{}, producing{};
+        int produceRegions{};
         std::vector<Stake> stakes;
         std::vector<EggKind> kinds;
-        std::vector<int> eggAffixes;
-        std::map<int, std::string> affixNames;
-        std::vector<HatchingEgg> hatchingEggs;
-        std::vector<HatchingEgg> guaranteedFlashEggs;
+        std::map<int, std::string> savedAffixLabels;
         std::vector<CookRecipe> recipes;
         std::vector<Site> pots;
         std::map<int, int> cookPossible;  // recipe -> units the stock allows with the job's materials
+        std::map<int, int> cookQuality;  // recipe -> quality currently selected for the material preview
         std::map<int, std::array<int, kQualities>> cookScan;  // recipe -> units per quality, -1 = no such quality
         int detail{};
-        std::array<std::vector<Material>, kQualities> detailMaterialsStars;
-        std::array<int, kQualities> detailPossible{};
-        std::vector<Good> goods;
-        std::vector<Site> benches;
-            std::map<int, int> cookLeft, goodsLeft;
-        std::map<int, int> goodsStoppedLeft;  // remaining targets captured when the user stops a goods category
-        std::uint64_t goodsStopVersion{};
-        std::uint64_t hatched{}, cooked{}, crafted{}, collected{};
+        std::vector<Material> detailMaterials;
+        std::vector<Site> benches;           // every production building in the home
+        std::map<int, int> cookLeft;
+        std::vector<Product> produce;        // every product of the production buildings
+        std::map<int, int> producePossible;  // item -> units the stock can make through every step
+        std::map<int, int> produceLeft;      // recipe -> units of the run's target still to order
+        int produceDetail{};                 // item of the product whose steps are shown
+        std::vector<cabbird::plugins::produce::Line> produceSteps;
+        std::uint64_t hatched{}, cooked{}, produced{}, collected{};
         int cardSkipped{};  // wanted eggs skipped for lack of catch cards at the last check
         std::string error;
         std::deque<std::string> log;
@@ -145,23 +282,128 @@ class Panel final {
     };
 
 public:
+    // Regions that get a production tab of their own. The file maps a placed building's id or its
+    // displayed name to one of them; anything not listed stays on the general production tab.
+    struct RegionRule {
+        int region{};
+        std::vector<int> buildIds;
+        std::vector<std::string> names;
+    };
+    void LoadAssets(const std::filesystem::path& directory) {
+        try {
+            std::ifstream input(directory / "assets" / "buildings.json", std::ios::binary);
+            const auto document = Json::parse(input, nullptr, false);
+            if (!document.is_object()) throw std::runtime_error("buildings.json is not an object");
+            std::vector<RegionRule> rules;
+            for (const auto& entry : document.value("regions", Json::array())) {
+                if (!entry.is_object()) continue;
+                RegionRule rule;
+                rule.region = entry.value("region", 0);
+                if (rule.region <= 0) continue;
+                for (const auto& id : entry.value("buildIds", Json::array()))
+                    if (id.is_number_integer()) rule.buildIds.push_back(id.get<int>());
+                for (const auto& name : entry.value("names", Json::array()))
+                    if (name.is_string()) rule.names.push_back(name.get<std::string>());
+                rules.push_back(std::move(rule));
+            }
+            regionRules_ = std::move(rules);
+        } catch (...) {
+            Log("building regions could not be read; every processing building stays on production");
+        }
+        try {
+            std::ifstream input(directory / "assets" / "cook_icons.json", std::ios::binary);
+            const auto document = Json::parse(input, nullptr, false);
+            if (document.is_object()) {
+                cookIcons_.clear();
+                const auto recipes = document.value("recipes", Json::object());
+                for (const auto& [key, value] : recipes.items()) {
+                    if (!value.is_array()) continue;
+                    std::array<int, kQualities> icons{};
+                    for (std::size_t index = 0; index < icons.size() && index < value.size(); ++index)
+                        if (value[index].is_number_integer()) icons[index] = value[index].get<int>();
+                    try { cookIcons_[std::stoi(key)] = icons; } catch (...) {}
+                }
+            }
+        } catch (...) {}
+        try {
+            std::ifstream input(directory / "assets" / "material_groups.json", std::ios::binary);
+            const auto document = Json::parse(input, nullptr, false);
+            if (document.is_object()) {
+                materialGroups_.clear();
+                const auto groups = document.value("groups", Json::object());
+                for (const auto& [key, value] : groups.items()) {
+                    if (!value.is_array()) continue;
+                    std::vector<Material> options;
+                    for (const auto& entry : value) {
+                        if (!entry.is_object()) continue;
+                        Material option;
+                        option.item = entry.value("item", 0);
+                        option.per = entry.value("per", 0);
+                        option.name = entry.value("name", std::string{});
+                        if (option.item > 0 && option.per > 0) options.push_back(std::move(option));
+                    }
+                    try { materialGroups_[std::stoi(key)] = std::move(options); } catch (...) {}
+                }
+            }
+        } catch (...) {}
+        Log("assets loaded: regions=" + std::to_string(regionRules_.size()) +
+            " cookIcons=" + std::to_string(cookIcons_.size()) +
+            " materialGroups=" + std::to_string(materialGroups_.size()));
+    }
+
     CabbirdStatusV1 Bind(const CabbirdHostApiV1* host, const Localizer& text, const CabbirdCoreServiceV1* core) {
         text_ = &text;
         core_ = core;
+        icons_.Bind(host);
         const auto status = config_.Bind(host, "home-automation-workshop", Schema());
         if (!Succeeded(status)) return status;
         try {
             if (const auto json = config_.Read()) {
                 auto loaded = json->get<Settings>();
+                if (!json->contains("produce")) loaded.produce = LegacyJobs(*json, "goods");
+                if (!json->contains("produceCollect"))
+                    loaded.produceCollect = LegacyToggle(*json, "goodsCollect", loaded.produceCollect);
+                if (!json->contains("produceMode")) loaded.produceMode = LegacyProduceMode(*json, loaded.produceMode);
+                if (!json->contains("choices")) {
+                    const auto picks = json->find("goodsPicks");
+                    if (picks != json->end() && picks->is_array())
+                        for (const auto& pick : *picks) {
+                            if (!pick.is_object()) continue;
+                            const auto recipe = pick.find("recipe"), item = pick.find("item");
+                            if (recipe != pick.end() && recipe->is_number_integer() && *recipe > 0 && *recipe <= kMaximumId &&
+                                item != pick.end() && item->is_number_integer() && *item > 0 && *item <= kMaximumId)
+                                loaded.legacyChoices.push_back({recipe->get<int>(), item->get<int>()});
+                        }
+                    const auto charcoal = json->find("charcoalWood");
+                    if (charcoal != json->end() && charcoal->is_number_integer() &&
+                        (*charcoal == 300000 || *charcoal == 300001)) loaded.legacyChoices.push_back({301002, charcoal->get<int>()});
+                }
                 if (Valid(loaded)) settings_ = std::move(loaded);
             }
         } catch (...) {
             Log("invalid saved workshop settings; using defaults");
         }
+        persisted_ = settings_;
         const auto resume = resume_.Bind(host, "home-automation-workshop-resume", ResumeSchema());
         if (!Succeeded(resume)) return resume;
         try {
-            if (const auto json = resume_.Read()) Restore(json->get<Resume>());
+            if (const auto json = resume_.Read()) {
+                auto saved = json->get<Resume>();
+                // The old run flag was independent of its remainder. Never restart
+                // a cancelled run, or repopulate a modern collection-only run.
+                if (!json->contains("produceTargets"))
+                    saved.produceTargets = LegacyJobs(*json, json->contains("goodsLeft") ? "goodsLeft" : "goods");
+                if (!json->contains("produce")) {
+                    // Only an explicitly empty legacy list means collection-only.
+                    const auto left = json->find("goodsLeft");
+                    if (!saved.produceTargets.empty() || (left != json->end() && left->is_array() && left->empty()))
+                        saved.produce = LegacyToggle(*json, "goods", 0);
+                }
+                if (!json->contains("produceRegions") && saved.produce) {
+                    saved.produceRegions = LegacyProduceRegions(*json);
+                }
+                Restore(saved);
+            }
         } catch (...) {
             Log("invalid saved workshop runs; not picking them up");
         }
@@ -172,7 +414,7 @@ public:
                 const auto& value = profile.value();
                 const auto read = [&](const char* key) { return static_cast<std::int32_t>(value.Value(key, INT32_MAX)); };
                 layout_ = {read("cookGroupId"), read("cookShopGroupId"), read("workbenchGroupId"), read("studioGroupId"),
-                           read("goodsTabId"), read("goodsItemType")};
+                           read("goodsTabId"), read("goodsItemType"), read("millGroupId")};
             } catch (const std::exception& error) { layoutError_ = error.what(); }
         } else layoutError_ = profile.error();
         return sdk::Ok();
@@ -193,14 +435,16 @@ public:
         status_ = local_;
     }
     void Cleanup() {
-        hatching_ = cooking_ = crafting_ = false;
-        materialRows_.clear();
+        hatching_ = cooking_ = producing_ = false;
+        activeProduceRegions_.clear();
+        rising_.clear();
         work_.clear();
         hatchery_.Reset();
         cook_.Reset();
-        goods_.Reset();
-        local_.hatching = local_.cooking = local_.crafting = false;
+        produce_.Reset();
+        local_.hatching = local_.cooking = local_.producing = false;
         local_.cardSkipped = 0;
+        local_.produceLeft.clear();
         ++local_.version;
         std::scoped_lock guard(lock_);
         inbox_.clear();
@@ -211,19 +455,20 @@ public:
     void Draw(const CabbirdUiServiceV1* ui) {
         if (!ui->begin_tab_bar || !ui->end_tab_bar || !ui->begin_tab_item || !ui->end_tab_item || !ui->begin_table ||
             !ui->table_next_row || !ui->table_next_column || !ui->end_table || !ui->begin_child || !ui->end_child ||
-            !ui->button || !ui->button_enabled || !ui->checkbox || !ui->input_uint32 || !ui->same_line ||
+            !ui->button || !ui->button_enabled || !ui->checkbox || !ui->input_uint32 || !ui->input_text || !ui->same_line ||
             !ui->separator || !ui->set_next_item_width || !ui->slider_float || !ui->text || !ui->text_wrapped)
             return;
         ui_ = ui;
         Exchange();
         const auto before = settings_;
+        MigrateLegacyChoices();
         DrawContent();
         if (settings_ == before) return;
         if (!Valid(settings_)) {
             settings_ = before;
             return;
         }
-        if (!config_.Queue(Json(settings_))) Log("workshop settings could not be queued for saving");
+        settingsDirty_ = true;
         // A running task picks up collect toggles, interval and confirm wait now, even if the tab closes next.
         Send(Kind::Options);
         Exchange();
@@ -231,11 +476,33 @@ public:
 
     // Lifecycle domain.
     bool Stop() {
+        icons_.Release();
+        // The last render exchange may have missed the lock before the tab closed.
+        if (settingsDirty_) Exchange();
         const bool settings = config_.Stop();
         return resume_.Stop() && settings;
     }
 
 private:
+    static int LegacyToggle(const Json& document, const char* key, int fallback) {
+        const auto it = document.find(key);
+        return it != document.end() && it->is_number_integer() && (*it == 0 || *it == 1)
+            ? it->get<int>() : fallback;
+    }
+    static std::vector<GoodsJob> LegacyJobs(const Json& document, const char* key) {
+        std::vector<GoodsJob> jobs;
+        const auto list = document.find(key);
+        if (list == document.end() || !list->is_array()) return jobs;
+        for (const auto& entry : *list) {
+            if (!entry.is_object()) continue;
+            const auto recipe = entry.find("recipe"), units = entry.find("units");
+            if (recipe == entry.end() || !recipe->is_number_integer() || *recipe < 1 || *recipe > kMaximumId ||
+                units == entry.end() || !units->is_number_integer() || *units < 1 || *units > kMaximumUnits) continue;
+            jobs.push_back({recipe->get<int>(), units->get<int>()});
+            if (jobs.size() == kMaximumEntries) break;
+        }
+        return jobs;
+    }
     static Json IntegerSchema(std::int64_t low, std::int64_t high) {
         return {{"type", "integer"}, {"minimum", low}, {"maximum", high}};
     }
@@ -243,36 +510,58 @@ private:
     static Json Schema() {
         const auto id = IntegerSchema(1, kMaximumId);
         const auto group = ObjectSchema({{"group", id}, {"quality", IntegerSchema(1, kQualities)}});
-        auto cook = ObjectSchema({{"recipe", id}, {"quality", IntegerSchema(1, kQualities)},
-            {"units", IntegerSchema(0, kMaximumUnits)}, {"custom", ToggleSchema()}, {"groups", ListSchema(group)},
-            {"stars", ListSchema(IntegerSchema(0, kMaximumUnits))}});
-        // Existing workshop configs predate per-star targets.
-        auto cookRequired = Json::array();
-        for (const auto& key : cook["required"]) if (key != "stars") cookRequired.push_back(key);
-        cook["required"] = std::move(cookRequired);
-        const auto goods = ObjectSchema({{"recipe", id}, {"units", IntegerSchema(0, kMaximumUnits)}});
-        const auto pick = ObjectSchema({{"recipe", id}, {"item", id}});
-        return ObjectSchema({{"eggKinds", ListSchema(id)}, {"hatchCollect", ToggleSchema()},
-                             {"eggAffixes", ListSchema(IntegerSchema(1, 2147483647))},
-                             {"hatchPrismaticFlash", ToggleSchema()},
-                             {"prismaticEggGuids", ListSchema(IntegerSchema(1, 4294967295))},
-                             {"cook", ListSchema(cook)}, {"cookCollect", ToggleSchema()}, {"cookAnyQuality", ToggleSchema()},
-                             {"goodsMode", IntegerSchema(0, 1)}, {"goodsMaterials", IntegerSchema(0, 2)}, {"charcoalWood", IntegerSchema(0, 300001)}, {"goodsPicks", ListSchema(pick)}, {"goods", ListSchema(goods)},
-                             {"risingUnits", IntegerSchema(1, kMaximumUnits)}, {"goodsCollect", ToggleSchema()},
+        const auto cook = ObjectSchema({{"recipe", id}, {"quality", IntegerSchema(1, kQualities)},
+            {"units", IntegerSchema(0, kMaximumUnits)}, {"custom", ToggleSchema()}, {"groups", ListSchema(group)}});
+        const auto produce = ObjectSchema({{"recipe", id}, {"units", IntegerSchema(0, kMaximumUnits)}});
+        const auto choice = ObjectSchema({{"recipe", id}, {"option", IntegerSchema(0, 8)}});
+        const auto eggPick = ObjectSchema({{"kind", id}, {"affixes", ListSchema(id)}});
+        auto schema = ObjectSchema({{"eggKinds", ListSchema(id)}, {"hatchCollect", ToggleSchema()},
+                             {"cook", ListSchema(cook)}, {"cookCollect", ToggleSchema()},
+                             {"risingUnits", IntegerSchema(1, kMaximumUnits)},
                              {"interval", NumberSchema(kInterval.low, kInterval.high)},
-                             {"confirmWait", NumberSchema(kConfirmWait.low, kConfirmWait.high)},
-                             {"favoriteCook", ListSchema(id)}, {"favoriteGoods", ListSchema(id)}});
+                             {"confirmWait", NumberSchema(kConfirmWait.low, kConfirmWait.high)}});
+        // Optional, so a file written before production existed still validates as it is.
+        schema["properties"]["produce"] = ListSchema(produce);
+        schema["properties"]["cook"]["maxItems"] = kCookEntries;
+        schema["properties"]["favoriteCooks"] = ListSchema(id);
+        schema["properties"]["favoriteProducts"] = ListSchema(id);
+        schema["properties"]["favoriteCookOnly"] = ToggleSchema();
+        schema["properties"]["favoriteRegions"] = IntegerSchema(0, 127);
+        schema["properties"]["eggPicks"] = ListSchema(eggPick);
+        schema["properties"]["eggPrismatic"] = ListSchema(eggPick);
+        schema["properties"]["eggAffixFilter"] = ListSchema(id);
+        schema["properties"]["cookAnyQuality"] = ToggleSchema();
+        schema["properties"]["produceCollect"] = ToggleSchema();
+        schema["properties"]["produceMode"] = IntegerSchema(0, 1);
+        schema["properties"]["choices"] = ListSchema(choice);
+        schema["properties"]["legacyChoices"] = ListSchema(ObjectSchema({{"recipe", id}, {"item", id}}));
+        // Legacy goods fields stay accepted so an old file reaches the migration below; they are
+        // optional and disappear on the next save.
+        schema["properties"]["goods"] = Json::object();
+        schema["properties"]["goodsMode"] = Json::object();
+        schema["properties"]["goodsPicks"] = Json::object();
+        schema["properties"]["charcoalWood"] = Json::object();
+        schema["properties"]["goodsCategory"] = Json::object();
+        schema["properties"]["goodsCollect"] = Json::object();
+        schema["properties"]["rising"] = Json::object();
+        return schema;
     }
     static Json ResumeSchema() {
-        const auto left = ObjectSchema({{"recipe", IntegerSchema(1, kStarKeyScale * kQualities + kMaximumId)},
-                                       {"units", IntegerSchema(1, kMaximumUnits)}});
+        const auto left = ObjectSchema({{"recipe", IntegerSchema(1, kMaximumId)}, {"units", IntegerSchema(1, kMaximumUnits)}});
         auto schema = ObjectSchema({{"enabled", ToggleSchema()}, {"hatch", ToggleSchema()}, {"cook", ToggleSchema()},
-                                    {"goods", ToggleSchema()}, {"cookLeft", ListSchema(left)}, {"goodsLeft", ListSchema(left)},
-                                    {"rising", ListSchema(IntegerSchema(1, kMaximumId))}, {"goodsCategory", IntegerSchema(-1, 63)}});
-        // Old resume files predate goodsCategory; keep the new field optional.
-        auto required = Json::array();
-        for (const auto& key : schema["required"]) if (key != "goodsCategory") required.push_back(key);
-        schema["required"] = std::move(required);
+                             {"cookLeft", ListSchema(left)}});
+        schema["properties"]["produce"] = ToggleSchema();
+        schema["properties"]["cookLeft"]["maxItems"] = kCookEntries;
+        schema["properties"]["cookLeft"]["items"]["properties"]["quality"] = IntegerSchema(0, kQualities);
+        schema["properties"]["produceTargets"] = ListSchema(left);
+        schema["properties"]["produceRegions"] = IntegerSchema(0, 127);
+        schema["properties"]["rising"] = ListSchema(IntegerSchema(1, kMaximumId));
+        // Legacy run fields from before production was merged into the goods page.
+        schema["properties"]["goods"] = Json::object();
+        schema["properties"]["goodsMode"] = Json::object();
+        schema["properties"]["goodsCategory"] = Json::object();
+        schema["properties"]["goodsCollect"] = Json::object();
+        schema["properties"]["goodsLeft"] = Json::object();
         return schema;
     }
     // Load: turns the saved runs into starts with the targets they had left.
@@ -280,70 +569,55 @@ private:
         resumeSaved_ = saved;
         resumeEnabled_.store(saved.enabled != 0);
         if (!saved.enabled) return;
-        const auto left = [](const std::vector<GoodsJob>& jobs, int recipe) {
-            const auto it = std::find_if(jobs.begin(), jobs.end(), [&](const GoodsJob& e) { return e.recipe == recipe; });
-            return it == jobs.end() ? 0 : it->units;
-        };
         auto run = settings_;
+        std::set<int> restoredLegacy;
         for (auto& job : run.cook) {
-            int legacyLeft = -1;
-            std::vector<int> stars(kQualities, 0);
-            bool qualitySaved{};
-            for (const auto& entry : saved.cookLeft) {
-                if (StarKeyRecipe(entry.recipe) != job.recipe) continue;
-                const int quality = StarKeyQuality(entry.recipe);
-                if (quality == 0) legacyLeft = entry.units;
-                else if (quality >= 1 && quality <= kQualities) {
-                    stars[quality - 1] = entry.units;
-                    qualitySaved = true;
-                }
-            }
-            if (qualitySaved || HasStarTargets(job)) {
-                job.stars = std::move(stars);
-                job.units = 0;
-                job.quality = 1;
-            } else if (legacyLeft >= 0) {
-                job.units = legacyLeft;
-            } else {
-                job.units = 0;
-            }
+            const auto entry = std::find_if(saved.cookLeft.begin(), saved.cookLeft.end(), [&](const CookRemaining& e) {
+                return e.recipe == job.recipe && (!e.quality || e.quality == job.quality);
+            });
+            // One legacy order has no grade. Never repeat it for every new grade.
+            job.units = entry != saved.cookLeft.end() && (entry->quality || restoredLegacy.insert(job.recipe).second)
+                ? entry->units : 0;
         }
-        if (run.goodsMode == 0)
-            for (auto& job : run.goods) job.units = left(saved.goodsLeft, job.recipe);
+        // Production keeps the targets it still had to order; anything collected is not ordered again.
+        if (saved.produce) run.produce = saved.produceTargets;
         if (!Valid(run)) return;
-        const auto anyGoods = [](const auto& jobs) {
+        const auto any = [](const auto& jobs) {
             return std::any_of(jobs.begin(), jobs.end(), [](const auto& e) { return e.units > 0; });
         };
-        const auto anyCook = [](const auto& jobs) {
-            return std::any_of(jobs.begin(), jobs.end(), [](const CookJob& e) { return CookTargetUnits(e) > 0; });
-        };
         // With nothing left to order, a run that collects still has products to pick up.
-        if (saved.hatch && !run.eggKinds.empty()) resumed_.push_back({Kind::StartHatch, run, 0, true});
-        if (saved.cook && (anyCook(run.cook) || run.cookCollect)) resumed_.push_back({Kind::StartCook, run, 0, true});
-        if (saved.goods && (run.goodsMode == 1 || anyGoods(run.goods) || run.goodsCollect))
-            resumed_.push_back({Kind::StartGoods, run, 0, true, saved.goodsCategory});
-        if (saved.goods && run.goodsMode == 1) {
-            std::map<int, int> goodsLeft;
-            for (const auto& job : saved.goodsLeft) goodsLeft[job.recipe] = job.units;
-            risingResume_.emplace(std::set<int>(saved.rising.begin(), saved.rising.end()), std::move(goodsLeft));
+        if (saved.hatch && (!run.eggKinds.empty() || !run.eggPicks.empty())) resumed_.push_back({Kind::StartHatch, run, 0, 0, true});
+        if (saved.cook && (any(run.cook) || run.cookCollect)) resumed_.push_back({Kind::StartCook, run, 0, 0, true});
+        if (saved.produce && (run.produceMode == 1 || any(run.produce) || run.produceCollect)) {
+            const int regions = saved.produceRegions ? saved.produceRegions : 15;
+            for (int region = 0; region < 7; ++region) if (regions & (1 << region)) {
+                Command command{Kind::StartProduce, run, 0, 0, true};
+                command.produceRegion = region;
+                resumed_.push_back(std::move(command));
+            }
+            if (run.produceMode == 1) {
+                std::map<int, int> leftTargets;
+                for (const auto& job : run.produce) if (job.units > 0) leftTargets[job.recipe] = job.units;
+                risingResume_.emplace(std::set<int>(saved.rising.begin(), saved.rising.end()), std::move(leftTargets));
+            }
         }
     }
     // What the runs still going when the game closes need; written from Game whenever it changes.
     void SaveResume() {
         if (!resumed_.empty()) return;  // the last session's runs are not picked up yet: keep them
         const bool enabled = resumeEnabled_.load();
-        Resume state{enabled ? 1 : 0, enabled && hatching_, enabled && cooking_, enabled && crafting_, {}, {}, {}, -1};
-        int goodsMask = 0;
-        for (int category : goodsActive_) goodsMask |= 1 << category;
-        state.goodsCategory = crafting_ ? goodsMask : -1;
+        Resume state{enabled ? 1 : 0, enabled && hatching_, enabled && cooking_, enabled && producing_, {}, {}, 0};
+        if (state.produce) state.produceRegions = ProduceRegionMask(activeProduceRegions_);
         const auto list = [](const std::map<int, int>& left, std::vector<GoodsJob>& out) {
             for (const auto& [recipe, units] : left)
                 if (units > 0 && out.size() < kMaximumEntries)
                     out.push_back({recipe, static_cast<int>(std::min<std::int64_t>(units, kMaximumUnits))});
         };
-        if (state.cook) list(local_.cookLeft, state.cookLeft);
-        if (state.goods) list(local_.goodsLeft, state.goodsLeft);
-        if (state.goods && goodsRun_.goodsMode == 1) state.rising.assign(rising_.begin(), rising_.end());
+        if (state.cook)
+            for (const auto& [key, units] : local_.cookLeft)
+                if (units > 0) state.cookLeft.push_back({key / 10, units, key % 10});
+        if (state.produce) list(local_.produceLeft, state.produceTargets);
+        if (state.produce && settingsSeen_.produceMode == 1) state.rising.assign(rising_.begin(), rising_.end());
         if (state == resumeSaved_) return;
         if (resume_.Queue(Json(state))) resumeSaved_ = std::move(state);
         else Log("workshop runs could not be queued for saving");
@@ -359,30 +633,40 @@ private:
         const auto id = [](int value) { return value >= 1 && value <= kMaximumId; };
         const auto quality = [](int value) { return value >= 1 && value <= kQualities; };
         const auto units = [](int value) { return value >= 0 && value <= kMaximumUnits; };
-        return s.eggKinds.size() <= kMaximumEntries && std::all_of(s.eggKinds.begin(), s.eggKinds.end(), id) &&
-               s.eggAffixes.size() <= kMaximumEntries && std::all_of(s.eggAffixes.begin(), s.eggAffixes.end(),
-                   [](int value) { return value > 0; }) &&
-               s.prismaticEggGuids.size() <= kMaximumEntries &&
-               s.cook.size() <= kMaximumEntries &&
+        const auto validPicks = [&](const std::vector<EggPick>& picks) {
+            return picks.size() <= kMaximumEntries && std::all_of(picks.begin(), picks.end(), [&](const EggPick& pick) {
+                return id(pick.kind) && pick.affixes.size() <= kMaximumEntries &&
+                       std::all_of(pick.affixes.begin(), pick.affixes.end(), id) &&
+                       std::is_sorted(pick.affixes.begin(), pick.affixes.end());
+            });
+        };
+        return validPicks(s.eggPicks) && validPicks(s.eggPrismatic) &&
+               s.eggAffixFilter.size() <= kMaximumEntries &&
+               std::all_of(s.eggAffixFilter.begin(), s.eggAffixFilter.end(), id) &&
+               s.eggKinds.size() <= kMaximumEntries && std::all_of(s.eggKinds.begin(), s.eggKinds.end(), id) &&
+               s.favoriteCooks.size() <= kMaximumEntries && s.favoriteProducts.size() <= kMaximumEntries &&
+               std::all_of(s.favoriteCooks.begin(), s.favoriteCooks.end(), id) &&
+               std::all_of(s.favoriteProducts.begin(), s.favoriteProducts.end(), id) &&
+               Toggle(s.favoriteCookOnly) && s.favoriteRegions >= 0 && s.favoriteRegions <= 127 &&
+               s.cook.size() <= kCookEntries &&
                std::all_of(s.cook.begin(), s.cook.end(), [&](const CookJob& job) {
                    return id(job.recipe) && quality(job.quality) && units(job.units) && Toggle(job.custom) &&
-                          (job.stars.empty() || (job.stars.size() == static_cast<std::size_t>(kQualities) &&
-                              std::all_of(job.stars.begin(), job.stars.end(), units))) &&
                           job.groups.size() <= kMaximumEntries &&
                           std::all_of(job.groups.begin(), job.groups.end(),
                                       [&](const GroupQuality& g) { return id(g.group) && quality(g.quality); });
                }) &&
-               s.goods.size() <= kMaximumEntries &&
-               std::all_of(s.goods.begin(), s.goods.end(), [&](const GoodsJob& job) { return id(job.recipe) && units(job.units); }) &&
-               s.goodsPicks.size() <= kMaximumEntries &&
-               std::all_of(s.goodsPicks.begin(), s.goodsPicks.end(), [&](const GoodsPick& pick) { return id(pick.recipe) && id(pick.item); }) &&
-               (s.goodsMode == 0 || s.goodsMode == 1) && s.risingUnits >= 1 && s.risingUnits <= kMaximumUnits &&
-               Toggle(s.hatchCollect) && Toggle(s.hatchPrismaticFlash) && Toggle(s.cookCollect) && Toggle(s.goodsCollect) &&
-               (s.charcoalWood == 0 || s.charcoalWood == 300000 || s.charcoalWood == 300001) &&
-               s.favoriteCook.size() <= kMaximumEntries &&
-               std::all_of(s.favoriteCook.begin(), s.favoriteCook.end(), id) &&
-               s.favoriteGoods.size() <= kMaximumEntries &&
-               std::all_of(s.favoriteGoods.begin(), s.favoriteGoods.end(), id) &&
+               s.produce.size() <= kMaximumEntries &&
+               std::all_of(s.produce.begin(), s.produce.end(), [&](const GoodsJob& job) { return id(job.recipe) && units(job.units); }) &&
+               s.risingUnits >= 1 && s.risingUnits <= kMaximumUnits &&
+               (s.produceMode == 0 || s.produceMode == 1) &&
+               std::all_of(s.choices.begin(), s.choices.end(), [&](const ProduceChoice& choice) {
+                   return id(choice.recipe) && choice.option >= 0 && choice.option <= 8;
+               }) &&
+               s.legacyChoices.size() <= kMaximumEntries &&
+               std::all_of(s.legacyChoices.begin(), s.legacyChoices.end(), [&](const LegacyProduceChoice& choice) {
+                   return id(choice.recipe) && id(choice.item);
+               }) &&
+               Toggle(s.hatchCollect) && Toggle(s.cookCollect) && Toggle(s.cookAnyQuality) && Toggle(s.produceCollect) &&
                Range(s.interval, kInterval.low, kInterval.high) && Range(s.confirmWait, kConfirmWait.low, kConfirmWait.high);
     }
 
@@ -398,115 +682,24 @@ private:
         } catch (...) {}
     }
     static std::string Label(int id, const std::string& name) { return name.empty() ? std::to_string(id) : name; }
-    static bool IsFavorite(const std::vector<int>& favorites, int id) {
-        return std::find(favorites.begin(), favorites.end(), id) != favorites.end();
-    }
-    static void ToggleFavorite(std::vector<int>& favorites, int id) {
-        if (const auto it = std::find(favorites.begin(), favorites.end(), id); it != favorites.end())
-            favorites.erase(it);
-        else if (favorites.size() < kMaximumEntries) favorites.push_back(id);
-    }
     // Distinct egg kinds can share a localized name. Only qualify rows that would look identical.
     static void DistinguishEggNames(std::vector<EggKind>& kinds) {
-        std::map<std::string, int> counts;
-        for (const auto& kind : kinds) ++counts[kind.name];
+        std::map<std::string, std::set<int>> ids;
+        for (const auto& kind : kinds) ids[kind.name].insert(kind.id);
         for (auto& kind : kinds)
-            if (!kind.name.empty() && counts.at(kind.name) > 1)
+            if (!kind.name.empty() && ids.at(kind.name).size() > 1)
                 kind.name += " (" + std::to_string(kind.id) + ")";
     }
-    static const CookJob* FindCook(const Settings& s, int recipe) {
-        const auto it = std::find_if(s.cook.begin(), s.cook.end(), [&](const CookJob& job) { return job.recipe == recipe; });
-        return it == s.cook.end() ? nullptr : &*it;
+    static const CookJob* FindCook(const Settings& s, int recipe, int quality) {
+        for (const auto& job : s.cook)
+            if (job.recipe == recipe && job.quality == quality) return &job;
+        return nullptr;
     }
-    static int StarKey(int recipe, int quality) { return quality * kStarKeyScale + recipe; }
-    static int StarKeyRecipe(int key) { return key >= kStarKeyScale ? key % kStarKeyScale : key; }
-    static int StarKeyQuality(int key) { return key >= kStarKeyScale ? key / kStarKeyScale : 0; }
-    static bool HasStarTargets(const CookJob& job) {
-        return job.stars.size() == static_cast<std::size_t>(kQualities);
-    }
-    static std::vector<int> StarTargets(const CookJob& job) {
-        if (HasStarTargets(job)) return job.stars;
-        std::vector<int> result(kQualities);
-        if (job.quality >= 1 && job.quality <= kQualities) result[job.quality - 1] = job.units;
-        return result;
-    }
-    static int CookTargetUnits(const CookJob& job) {
-        int total{};
-        for (const int units : StarTargets(job)) total += units;
-        return total;
-    }
-    static int CookLeftForRecipe(const Shared& shared, int recipe) {
-        int total{};
-        for (const auto& [key, units] : shared.cookLeft)
-            if (StarKeyRecipe(key) == recipe) total += units;
-        return total;
-    }
-    // Each accepted order reduces the saved target too, so stopping and
-    // restarting continues from what is still outstanding instead of redoing it.
-    static void SyncCookTargets(Settings& settings, const Shared& shared) {
-        for (auto& job : settings.cook) {
-            if (HasStarTargets(job)) {
-                for (int quality = 1; quality <= kQualities; ++quality) {
-                    const auto left = shared.cookLeft.find(StarKey(job.recipe, quality));
-                    job.stars[quality - 1] = left == shared.cookLeft.end() ? 0 : left->second;
-                }
-            } else {
-                const auto left = shared.cookLeft.find(job.recipe);
-                job.units = left == shared.cookLeft.end() ? 0 : left->second;
-            }
-        }
-    }
-    static void CollapseCookStars(Settings& settings) {
-        for (auto& job : settings.cook) {
-            if (!HasStarTargets(job)) continue;
-            int total{};
-            for (const int units : job.stars)
-                total = static_cast<int>(std::min<std::int64_t>(kMaximumUnits, static_cast<std::int64_t>(total) + units));
-            job.units = total;
-            job.stars.clear();
-            job.quality = 1;
-        }
-    }
-    // Goods targets follow the confirmed orders just like cooking. The map in
-    // Shared is the source of truth while a run exists; stopping a category
-    // snapshots what was left so its target field keeps that remainder too.
-    void SyncGoodsTargets(const Shared& shared) {
-        if (settings_.goodsMode != 0) {
-            goodsLeftSeen_.clear();
-            return;
-        }
-        if (shared.goodsStopVersion != goodsStopVersionSeen_) {
-            for (auto& job : settings_.goods) {
-                const auto left = shared.goodsStoppedLeft.find(job.recipe);
-                if (left != shared.goodsStoppedLeft.end()) job.units = left->second;
-            }
-            goodsStopVersionSeen_ = shared.goodsStopVersion;
-            goodsLeftSeen_.clear();
-        }
-        if (shared.crafting) {
-            std::set<int> nowLeft;
-            for (auto& job : settings_.goods) {
-                const auto left = shared.goodsLeft.find(job.recipe);
-                if (left != shared.goodsLeft.end()) {
-                    job.units = left->second;
-                    nowLeft.insert(job.recipe);
-                } else if (goodsLeftSeen_.contains(job.recipe)) {
-                    job.units = 0;  // this target has just been fully accepted
-                }
-            }
-            goodsLeftSeen_ = std::move(nowLeft);
-        } else if (!goodsLeftSeen_.empty()) {
-            for (auto& job : settings_.goods)
-                if (goodsLeftSeen_.contains(job.recipe)) job.units = 0;
-            goodsLeftSeen_.clear();
-        }
-    }
-    // null when the list is full: the setting would no longer pass the schema.
-    static CookJob* EditCook(Settings& s, int recipe) {
-        auto it = std::find_if(s.cook.begin(), s.cook.end(), [&](const CookJob& job) { return job.recipe == recipe; });
-        if (it != s.cook.end()) return &*it;
-        if (s.cook.size() >= kMaximumEntries) return nullptr;
-        s.cook.push_back({recipe, 1, 0, 0, {}});
+    static CookJob* EditCook(Settings& s, int recipe, int quality) {
+        for (auto& job : s.cook)
+            if (job.recipe == recipe && job.quality == quality) return &job;
+        if (s.cook.size() >= kCookEntries) return nullptr;
+        s.cook.push_back({recipe, quality, 0, 0, {}});
         return &s.cook.back();
     }
     static std::map<int, int> Overrides(const CookJob& job) {
@@ -515,7 +708,7 @@ private:
             for (const auto& group : job.groups) result[group.group] = group.quality;
         return result;
     }
-    bool Running() const { return hatching_ || cooking_ || crafting_; }
+    bool Running() const { return hatching_ || cooking_ || producing_; }
 
     // ------------------------------------------------------------------------------------------
     // Game domain
@@ -533,55 +726,174 @@ private:
         for (const auto& entry : local_.recipes) if (entry.id == recipe) return Label(recipe, entry.name);
         return std::to_string(recipe);
     }
-    std::string GoodName(int recipe) const {
-        for (const auto& entry : local_.goods) if (entry.id == recipe) return Label(recipe, entry.name);
+    std::string ProduceName(int recipe) const {
+        for (const auto& entry : local_.produce)
+            if (entry.recipe == recipe) return Label(entry.item, entry.name);
         return std::to_string(recipe);
     }
-    void Refresh(Runtime& r, int detail, const Settings& settings) {
-        local_.stakes = hatchery_.Stakes(r);
-        local_.eggAffixes = hatchery_.AffixIds(r);
-        local_.affixNames.clear();
-        for (const int affix : local_.eggAffixes) local_.affixNames[affix] = hatchery_.AffixName(r, affix);
-        local_.hatchingEggs = hatchery_.Hatching(r);
-        local_.guaranteedFlashEggs = hatchery_.GuaranteedFlashEggs(r);
-        local_.kinds = hatchery_.Kinds(r, settings.eggAffixes);
-        DistinguishEggNames(local_.kinds);
-        local_.recipes = CookRecipes(r, layout_, cookSites_);
-        local_.pots = cook_.Sites(r, CookBuildings(r, layout_));
-        std::vector<std::pair<int, int>> goodsChoices;
-        for (const auto& pick : settings.goodsPicks) goodsChoices.emplace_back(pick.recipe, pick.item);
-        if (settings.charcoalWood == 300000 || settings.charcoalWood == 300001) goodsChoices.emplace_back(301002, settings.charcoalWood);
-        local_.goods = Goods(r, layout_, goodsSites_, true, settings.charcoalWood, goodsChoices, materialRows_);
-
-        local_.benches = goods_.Sites(r, GoodsBuildings(r, layout_, true));
-        local_.cookPossible.clear();
-        local_.detail = detail;
-        for (auto& materials : local_.detailMaterialsStars) materials.clear();
-        local_.detailPossible.fill(-1);
-        for (const auto& recipe : local_.recipes) {
-            const auto* job = FindCook(settings, recipe.id);
-            const bool selected = recipe.id == detail;
-            if (!selected && (!job || CookTargetUnits(*job) <= 0)) continue;
-            const auto overrides = job ? Overrides(*job) : std::map<int, int>{};
-            const auto possibleFor = [](const std::vector<Material>& materials) {
-                int possible = materials.empty() ? 0 : INT32_MAX;
-                for (const auto& material : materials)
-                    possible = std::min(possible, material.per > 0 ? material.have / material.per : 0);
-                return possible;
-            };
-            if (selected) {
-                for (int quality = 1; quality <= kQualities; ++quality) {
-                    if (!CookProduct(r, recipe.id, quality)) continue;
-                    auto materials = CookMaterials(r, recipe, quality, overrides);
-                    local_.detailPossible[quality - 1] = possibleFor(materials);
-                    local_.detailMaterialsStars[quality - 1] = std::move(materials);
+    int ProduceCount(int recipe) const {
+        for (const auto& entry : local_.produce)
+            if (entry.recipe == recipe) return std::max(1, entry.count);
+        return 1;
+    }
+    // A rising good shows the larger pre-rendered price with a red outline; anything else stays plain text.
+    void PriceBadge(int percent) {
+        if (percent > 0 && percent < 100) {
+            icons_.DrawAsset("assets/prices/p" + std::to_string(percent) + ".png");
+            return;
+        }
+        Text(Price(percent));
+    }
+    // Production buildings are discovered once per home: every building whose production group is
+    // not the cooking pot or the mill and whose page returns at least one product. The furnace, the
+    // tannery, the tanning table and the weaving shop are found this way without their group ids.
+    void Discover(Runtime& r) {
+        const auto homes = HomeBuildings(r);
+        const auto now = Clock::now();
+        // A building whose page was not loaded yet when it was tried is retried every so often.
+        if (!productionGroups_.empty() && homes.size() == buildingsSeen_ && now < nextDiscover_) return;
+        nextDiscover_ = now + 20s;
+        buildingsSeen_ = homes.size();
+        std::set<std::int32_t> groups{layout_.workbenchGroup, layout_.studioGroup};
+        auto* module = Products(r, Store(r));
+        for (const auto& building : homes) {
+            const auto group = ProductionGroup(r, building.id);
+            if (group <= 0 || group == layout_.cookGroup || group == layout_.cookShopGroup ||
+                group == layout_.millGroup)
+                continue;
+            if (!groups.contains(group)) {
+                try {
+                    const auto configs = PageList(r, module, building.id, -1);
+                    if (std::none_of(configs.begin(), configs.end(), [](Object* config) { return config != nullptr; }))
+                        continue;
+                } catch (...) {
+                    continue;
                 }
+                groups.insert(group);
             }
-            if (job && !HasStarTargets(*job)) {
-                const auto materials = CookMaterials(r, recipe, job->quality, overrides);
-                local_.cookPossible[recipe.id] = possibleFor(materials);
+            if (!regionByGroup_.contains(group)) regionByGroup_[group] = RegionOf(r, building);
+        }
+        if (groups != productionGroups_) {
+            std::string found;
+            for (const auto group : groups) found += (found.empty() ? "" : ", ") + std::to_string(group);
+            Log("production groups: " + found, CABBIRD_CORE_LOG_LEVEL_V1_INFO);
+        }
+        productionGroups_ = std::move(groups);
+    }
+    std::vector<Building> ProductionBuildings(Runtime& r) { return Buildings(r, productionGroups_); }
+    int RegionOf(Runtime& r, const Building& building) const {
+        for (const auto& rule : regionRules_)
+            if (std::find(rule.buildIds.begin(), rule.buildIds.end(), building.id) != rule.buildIds.end())
+                return rule.region;
+        const auto name = BuildName(r, building.data);
+        if (!name.empty())
+            for (const auto& rule : regionRules_)
+                for (const auto& known : rule.names)
+                    if (!known.empty() && name.find(known) != std::string::npos) return rule.region;
+        return 0;
+    }
+    void Refresh(Runtime& r, int detail, int produceDetail, const Settings& settings) {
+        Discover(r);
+        local_.stakes = hatchery_.Stakes(r);
+        // While the home loads, a missing stake is not evidence of a withdrawal.
+        local_.kinds = hatchery_.Kinds(r, hatching_ && !local_.stakes.empty() && (!hatchRun_.eggKinds.empty() || !hatchRun_.eggPicks.empty()));
+        DistinguishEggNames(local_.kinds);
+        std::erase_if(local_.savedAffixLabels, [&](const auto& label) {
+            return std::find(settings.eggAffixFilter.begin(), settings.eggAffixFilter.end(), label.first)
+                == settings.eggAffixFilter.end();
+        });
+        for (const int id : settings.eggAffixFilter) {
+            if (local_.savedAffixLabels.contains(id)) continue;
+            try { local_.savedAffixLabels.emplace(id, hatchery_.AffixLabel(r, id)); }
+            catch (...) { /* Keep the filter editable with its ID until the table is available. */ }
+        }
+        local_.recipes = CookRecipes(r, layout_, cookSites_);
+        // The dish item of each quality only changes with a game update; read it once per recipe.
+        for (auto& recipe : local_.recipes) {
+            auto found = cookProducts_.find(recipe.id);
+            if (found == cookProducts_.end()) {
+                std::array<int, kQualities> products{};
+                for (int quality = 1; quality <= kQualities; ++quality)
+                    if (const auto product = CookProduct(r, recipe.id, quality); product)
+                        products[quality - 1] = RewardItem(r, product);
+                found = cookProducts_.emplace(recipe.id, products).first;
+            }
+            recipe.products = found->second;
+        }
+        local_.pots = cook_.Sites(r, CookBuildings(r, layout_));
+        // The product catalogue is only read while a production run needs it or its tab is open.
+        if (producing_ || produceTabSeen_) local_.produce = Catalog(r, layout_, productionGroups_, regionByGroup_, materialGroups_, productSites_);
+        local_.benches = produce_.Sites(r, ProductionBuildings(r));
+        local_.cookPossible.clear();
+        local_.cookQuality.clear();
+        local_.detail = detail;
+        local_.detailMaterials.clear();
+        for (const auto& recipe : local_.recipes) {
+            for (int quality = 1; quality <= kQualities; ++quality) {
+                const int key = CookKey(recipe.id, quality);
+                const auto* job = FindCook(settings, recipe.id, quality);
+                if (key != detail && (!job || job->units <= 0)) continue;
+                const auto selected = SelectCook(r, recipe, quality,
+                    job ? Overrides(*job) : std::map<int, int>{}, settings.cookAnyQuality != 0);
+                local_.cookPossible[key] = selected.possible;
+                local_.cookQuality[key] = selected.quality;
+                if (key == detail) local_.detailMaterials = selected.materials;
             }
         }
+        RefreshProduce(produceDetail, settings);
+    }
+    // The production table: what the stock makes through every step and the step table of the
+    // picked product. ProduceLeft belongs to the running task and is not touched here.
+    void RefreshProduce(int produceDetail, const Settings& settings) {
+        local_.produceDetail = produceDetail;
+        local_.produceSteps.clear();
+        if (!producing_ && !produceTabSeen_) return;
+        ApplyChoices(settingsSeen_);
+        local_.producePossible.clear();
+        if (local_.produce.empty()) return;
+        std::map<int, int> stock;
+        std::map<int, std::string> names;
+        for (const auto& product : local_.produce) {
+            stock[product.item] = product.stock;
+            names[product.item] = product.name;
+            for (const auto& material : product.materials) {
+                stock[material.item] = material.have;
+                names[material.item] = material.name;
+            }
+        }
+        const auto products = produce::Index(local_.produce);
+        const auto productsWithoutFurnace = produce::Index(local_.produce,
+            [](const Product& product) { return !FurnaceProduct(product); });
+        for (const auto& product : local_.produce) {
+            if (local_.producePossible.size() >= kMaximumEntries) break;
+            std::map<int, const Product*> special;
+            const std::map<int, const Product*>* recipes = &productsWithoutFurnace;
+            if (FurnaceProduct(product)) {
+                special = productsWithoutFurnace;
+                special[product.item] = &product;
+                recipes = &special;
+            }
+            local_.producePossible[product.item] =
+                produce::MaxCraft(*recipes, product, stock, static_cast<int>(kMaximumUnits), product.item);
+        }
+        const auto& targets = producing_ ? produceRun_ : settings;
+        if (produceDetail <= 0) return;
+        const auto product = std::find_if(local_.produce.begin(), local_.produce.end(),
+            [&](const Product& entry) { return entry.item == produceDetail; });
+        if (product == local_.produce.end()) return;
+        int units = 1;
+        for (const auto& job : targets.produce)
+            if (job.recipe == product->recipe) units = std::max(1, job.units);
+        std::map<int, const Product*> special;
+        const std::map<int, const Product*>* detailRecipes = &productsWithoutFurnace;
+        if (FurnaceProduct(*product)) {
+            special = productsWithoutFurnace;
+            special[product->item] = &*product;
+            detailRecipes = &special;
+        }
+        auto detailStock = stock;
+        detailStock.erase(product->item);
+        produce::Breakdown(*detailRecipes, names, product->item, units, 0, detailStock, local_.produceSteps, 96);
     }
 
     struct Messages {
@@ -592,11 +904,6 @@ private:
         "workshop.log.cooked", "Cooking {0} x{1}", "workshop.log.cook_refused", "{0} was not taken, skipped this run",
         "workshop.log.cook_done", "Cooking finished: every target is done",
         "workshop.log.cook_short", "Cooking stopped: not enough materials for the remaining targets"};
-    static constexpr Messages kGoodsMessages{
-        "workshop.log.goods_no_site", "Goods stopped: no workbench or studio in the home",
-        "workshop.log.crafted", "Crafting {0} x{1}", "workshop.log.goods_refused", "{0} was not taken, skipped this run",
-        "workshop.log.goods_done", "Goods finished: every target is done",
-        "workshop.log.goods_short", "Goods stopped: not enough materials for the remaining targets"};
 
     // Units of every unlocked recipe the stock allows at each quality with same-quality materials.
     void ScanCook(Runtime& r) {
@@ -616,27 +923,26 @@ private:
     }
 
     std::optional<home_schedule::Wake> TickHatch(Runtime& r) {
-        hatchery_.SetPrismaticForSelected(r, settingsSeen_.prismaticEggGuids, settingsSeen_.confirmWait);
         const auto [sent, collected, cancelled, skipped, missingCard, cardError, wake] =
-            hatchery_.Tick(r, hatchRun_.eggKinds, settingsSeen_.hatchCollect != 0, settingsSeen_.confirmWait,
-                           settingsSeen_.eggAffixes);
+            hatchery_.Tick(r, hatchRun_.eggKinds, hatchRun_.eggPicks, settingsSeen_.hatchCollect != 0,
+                           settingsSeen_.confirmWait, settingsSeen_.eggAffixFilter, hatchRun_.eggPrismatic);
         if (!cardError.empty() && !hatchCardWarned_) {
             hatchCardWarned_ = true;
-            Log("catch cards unreadable, hatching without the card check: " + cardError);
+            Log("catch cards unreadable, skipping prismatic picks and using unchecked defaults for others: " + cardError);
         }
         local_.hatched += static_cast<std::uint64_t>(sent);
         local_.collected += static_cast<std::uint64_t>(collected);
         if (sent > 0) Note(F("workshop.log.hatch_sent", "Queued {0} eggs", {std::to_string(sent)}));
         if (collected > 0) Note(F("workshop.log.hatch_collected", "Collected {0} hatches", {std::to_string(collected)}));
         if (cancelled > 0)
-            Note(F("workshop.log.hatch_cancelled", "Detected {0} manually canceled eggs. They will not be queued again this run",
-                {std::to_string(cancelled)}));
+            Note(F("workshop.log.hatch_cancelled", "{0} eggs removed from the queue will be skipped this run",
+                   {std::to_string(cancelled)}));
         // Eggs without cards are skipped and the run goes on collecting; they go out once cards are added.
         // Counted only with the home loaded, and logged once each time skipping starts, not every check.
         if (!local_.stakes.empty()) {
             if (skipped > 0 && local_.cardSkipped == 0) {
-                Note(F("workshop.hatch.card_skipped", "{0} eggs skipped for lack of catch cards. Change the default capture card",
-                    {std::to_string(skipped)}));
+                Note(F("workshop.hatch.card_skipped", "{0} eggs skipped for lack of catch cards. Restock the default or prismatic card",
+                       {std::to_string(skipped)}));
                 Log("skipping " + std::to_string(skipped) + " eggs: no catch card " + std::to_string(missingCard) + " left",
                     CABBIRD_CORE_LOG_LEVEL_V1_INFO);
             }
@@ -652,141 +958,131 @@ private:
 
     std::optional<home_schedule::Wake> TickCook(Runtime& r) {
         std::vector<std::pair<Order, int>> orders;
-        const auto add = [&](const CookJob& job, const CookRecipe& recipe, int quality, int wanted, int key,
-                             const std::map<int, int>& overrides) {
-            const auto product = CookProduct(r, job.recipe, quality);
-            if (!product) return;
-            Order order{key, job.recipe, product, {}, {}};
-            for (const auto& material : CookMaterials(r, recipe, quality, overrides)) {
+        for (const auto& job : cookRun_.cook) {
+            const auto left = local_.cookLeft.find(CookKey(job));
+            if (left == local_.cookLeft.end()) continue;
+            const auto recipe = std::find_if(local_.recipes.begin(), local_.recipes.end(), [&](const CookRecipe& e) { return e.id == job.recipe; });
+            if (recipe == local_.recipes.end() || recipe->locked) continue;
+            const auto selected = SelectCook(r, *recipe, job.quality, Overrides(job), cookRun_.cookAnyQuality != 0);
+            if (!selected.product) continue;
+            Order order{CookKey(job), job.recipe, selected.product, {}, {}};
+            for (const auto& material : selected.materials) {
                 order.items.push_back(material.item);
                 order.per.push_back(material.per);
             }
-            orders.emplace_back(std::move(order), wanted);
-        };
-        for (const auto& job : cookRun_.cook) {
-            const auto recipe = std::find_if(local_.recipes.begin(), local_.recipes.end(), [&](const CookRecipe& e) { return e.id == job.recipe; });
-            if (recipe == local_.recipes.end() || recipe->locked) continue;
-            if (HasStarTargets(job)) {
-                for (int quality = 1; quality <= kQualities; ++quality) {
-                    if (job.stars[quality - 1] <= 0) continue;
-                    const auto key = StarKey(job.recipe, quality);
-                    const auto left = local_.cookLeft.find(key);
-                    if (left == local_.cookLeft.end()) continue;
-                    add(job, *recipe, quality, left->second, key, Overrides(job));
-                }
-                continue;
-            }
-            const auto left = local_.cookLeft.find(job.recipe);
-            if (left == local_.cookLeft.end()) continue;
-            int quality = job.quality;
-            auto chosen = Overrides(job);
-            if (cookRun_.cookAnyQuality) {
-                quality = 0;
-                for (int q = kQualities; q >= 1; --q) {
-                    if (!CookProduct(r, job.recipe, q)) continue;
-                    if (job.custom) {
-                        const auto materials = CookMaterials(r, *recipe, q, chosen);
-                        bool enough = !materials.empty();
-                        for (const auto& material : materials)
-                            if (material.per <= 0 || material.have < material.per) { enough = false; break; }
-                        if (enough) { quality = q; break; }
-                        continue;
-                    }
-                    // Start with the highest grade for every ingredient group, and
-                    // when one group runs short, step down only that group's chosen
-                    // material quality (the other groups keep their higher grade).
-                    std::map<int, int> choices;
-                    for (const auto& group : recipe->groups) choices[group.group] = q;
-                    for (int attempt = 0; attempt < 32; ++attempt) {
-                        const auto materials = CookMaterials(r, *recipe, q, choices);
-                        int shortItem{};
-                        bool enough = !materials.empty();
-                        for (const auto& material : materials)
-                            if (material.per <= 0 || material.have < material.per) {
-                                enough = false;
-                                shortItem = material.item;
-                                break;
-                            }
-                        if (enough) { quality = q; chosen = choices; break; }
-                        bool lowered{};
-                        for (const auto& group : recipe->groups) {
-                            const auto it = choices.find(group.group);
-                            if (it == choices.end() || it->second <= 1) continue;
-                            const auto item = group.items.find(it->second);
-                            if (item != group.items.end() && item->second == shortItem) {
-                                --it->second;
-                                lowered = true;
-                                break;
-                            }
-                        }
-                        if (!lowered) break;
-                    }
-                    if (quality) break;
-                }
-                if (quality == 0) continue;
-            }
-            add(job, *recipe, quality, left->second, job.recipe, chosen);
+            orders.emplace_back(std::move(order), left->second);
         }
         const auto result = cook_.Tick(r, CookBuildings(r, layout_), orders,
             [&](int building, int recipe) { return cookSites_[recipe].contains(building); }, true, settingsSeen_.cookCollect != 0,
             settingsSeen_.confirmWait);
         Account(result, local_.cookLeft, local_.cooked, cooking_, cookHome_, false, local_.pots, settingsSeen_.cookCollect != 0,
-            [&](int key) {
-                const int quality = StarKeyQuality(key);
-                return quality > 0 ? RecipeName(StarKeyRecipe(key)) + " " +
-                    F("workshop.cook.star", "{0}-star", {std::to_string(quality)}) : RecipeName(key);
-            }, kCookMessages);
+            [&](int key) { return RecipeName(key / 10); }, kCookMessages);
         if (!cooking_ || cookHome_.waiting) return std::nullopt;
         return result.wake;
     }
 
-    std::optional<home_schedule::Wake> TickGoods(Runtime& r) {
-        if (goodsRun_.goodsMode == 1) {
-            std::set<int> rising;
-            for (const auto& good : local_.goods)
-                if (good.price > 0 && !good.locked && goodsActive_.contains(GoodsCategory(good))) rising.insert(good.id);
-            // An empty list is a home not loaded yet, not a day without rising goods.
-            if (!local_.goods.empty() && rising != rising_) {
-                rising_ = rising;
-                local_.goodsLeft.clear();
-                goods_.Reset();
-                for (const auto id : rising) local_.goodsLeft[id] = goodsRun_.risingUnits;
-                std::string names;
-                for (const auto id : rising) names += (names.empty() ? "" : ", ") + GoodName(id);
-                Note(F("workshop.log.rising", "Rising today: {0}", {names.empty() ? "-" : names}));
+    // Orders the recipes the plan still needs, materials first, so a missing board or ingot is made
+    // before the product that needs it. Stock plus the units already queued count as covered. The
+    // target asks for new units: copies already in the bag do not shorten the order.
+    std::optional<home_schedule::Wake> TickProduce(Runtime& r) {
+        ApplyChoices(settingsSeen_);
+        const auto products = produce::Index(local_.produce);
+        std::map<int, int> stock, inflight;
+        for (const auto& product : local_.produce) {
+            stock[product.item] = product.stock;
+            for (const auto& material : product.materials) stock[material.item] = material.have;
+        }
+        const bool collect = settingsSeen_.produceCollect != 0;
+        bool working{};
+        const auto buildings = ProductionBuildings(r);
+        for (const auto& building : buildings)
+            for (auto* entry : QueueItems(r, building.data)) {
+                const auto recipe = static_cast<int>(r.Read<std::uint32_t>(entry, "productId", "System.UInt32"));
+                // Same counters as mill::Progress: remaining and finished but not yet collected.
+                const auto left = r.Read<std::uint32_t>(entry, "totalCount", "System.UInt32");
+                const auto done = r.Read<std::uint32_t>(entry, "finishCount", "System.UInt32");
+                auto& queued = inflight[recipe];
+                queued = produce::Saturate(static_cast<std::int64_t>(queued) + left + done);
+                if (left || (collect && done)) working = true;
             }
+        auto planned = stock;
+        for (const auto& product : local_.produce)
+            planned[product.item] = produce::SaturatingAdd(planned[product.item],
+                produce::SaturatingMul(inflight[product.recipe], std::max(1, product.count)));
+        if (settingsSeen_.produceMode == 1) {
+            std::set<int> rising;
+            for (const auto& product : local_.produce)
+                if (activeProduceRegions_.contains(product.region) && product.price > 0 && !product.locked && !product.materials.empty())
+                    rising.insert(product.recipe);
+            if (!local_.produce.empty()) ReconcileRisingTargets(rising_, local_.produceLeft, rising, settingsSeen_.risingUnits);
+        }
+        std::set<int> excluded;
+        for (const auto& product : local_.produce)
+            if (FurnaceProduct(product)) excluded.insert(product.item);
+        produce::Planner planner(products, std::move(planned), std::move(excluded));
+        for (const auto& [recipe, units] : local_.produceLeft) {
+            if (units <= 0) continue;
+            const auto product = std::find_if(local_.produce.begin(), local_.produce.end(),
+                [&](const Product& entry) { return entry.recipe == recipe; });
+            if (product != local_.produce.end() && !product->locked) planner.Add(product->item, units);
         }
         std::vector<std::pair<Order, int>> orders;
-        for (const auto& [recipe, left] : local_.goodsLeft) {
-            const auto good = std::find_if(local_.goods.begin(), local_.goods.end(), [&](const Good& e) { return e.id == recipe; });
-            if (good == local_.goods.end() || good->locked) continue;
-            Order order{recipe, recipe, recipe, {}, {}};
-            for (const auto& material : good->materials) {
-                order.items.push_back(material.item);
-                order.per.push_back(material.per);
-            }
-            order.picks = good->picks;
-            orders.emplace_back(std::move(order), left);
+        for (const int item : planner.Order()) {
+            const auto product = products.find(item);
+            if (product == products.end() || product->second->locked) continue;
+            // Queued intermediates were credited to planned stock before expanding the recipes.
+            const int wanted = planner.Crafts().at(item);
+            if (wanted <= 0) continue;
+            auto order = ProductionOrder(*product->second);
+            if (order.items.empty()) continue;
+            orders.emplace_back(std::move(order), wanted);
         }
-        const auto result = goods_.Tick(r, GoodsBuildings(r, layout_, true), orders,
-            [&](int building, int recipe) { return goodsSites_[recipe].contains(building); }, false, settingsSeen_.goodsCollect != 0,
+        const auto result = produce_.Tick(r, buildings, orders,
+            [&](int building, int recipe) { return productSites_[recipe].contains(building); }, false, collect,
             settingsSeen_.confirmWait);
-        // The rising mode keeps running for the next day's goods.
-        Account(result, local_.goodsLeft, local_.crafted, crafting_, goodsHome_, goodsRun_.goodsMode == 1, local_.benches,
-            settingsSeen_.goodsCollect != 0, [&](int key) { return GoodName(key); }, kGoodsMessages);
-        if (!crafting_) goodsActive_.clear();
-        else if (goodsRun_.goodsMode == 0) {
-            for (auto it = goodsActive_.begin(); it != goodsActive_.end();) {
-                bool hasLeft = false;
-                for (const auto& [recipe, left] : local_.goodsLeft) {
-                    const auto good = std::find_if(local_.goods.begin(), local_.goods.end(), [&](const Good& e) { return e.id == recipe; });
-                    if (good != local_.goods.end() && GoodsCategory(*good) == *it) { hasLeft = true; break; }
-                }
-                if (hasLeft) ++it; else it = goodsActive_.erase(it);
+        AccountProduce(result, working);
+        if (!producing_ || produceHome_.waiting) return std::nullopt;
+        return result.wake;
+    }
+
+    void AccountProduce(const OrderResult& result, bool working) {
+        local_.collected += static_cast<std::uint64_t>(std::max(0, result.collected));
+        if (result.outcome == Outcome::NoSite) {
+            if (WaitForHome(produceHome_)) return;
+            producing_ = false;
+            activeProduceRegions_.clear();
+            Note(T("produce.log.no_site", "Production stopped: no production building in the home"));
+            return;
+        }
+        produceHome_ = {true, false};
+        if (const int key = result.confirmedKey; key > 0) {
+            const int units = result.confirmedUnits * ProduceCount(key);
+            Note(F("produce.log.crafted", "Crafted {0} x{1}", {ProduceName(key), std::to_string(units)}));
+            // Only the targets count on the running line; intermediates are only logged.
+            if (auto it = local_.produceLeft.find(key); it != local_.produceLeft.end()) {
+                if (settingsSeen_.produceMode == 0) ConfirmTarget(false, key, units);
+                local_.produced += static_cast<std::uint64_t>(std::max(0, units));
+                if ((it->second -= units) <= 0) local_.produceLeft.erase(it);
             }
         }
-        if (!crafting_ || goodsHome_.waiting) return std::nullopt;
-        return result.wake;
+        if (const int key = result.refusedKey; key > 0)
+            Note(F("produce.log.refused", "{0} was not taken, skipped this run", {ProduceName(key)}));
+        if (local_.produceLeft.empty()) {
+            // Everything was ordered: stay until the queues are collected, then finish.
+            if (working) return;
+            if (settingsSeen_.produceMode == 1) return;
+            producing_ = false;
+            activeProduceRegions_.clear();
+            Note(T("produce.log.done", "Production finished: every target is done"));
+            return;
+        }
+        // Fixed targets stop when no more can be made. Continuous rising-goods runs wait for
+        // materials or the next day's products while keeping their selected categories active.
+        if (result.outcome == Outcome::Idle && !working && settingsSeen_.produceMode != 1) {
+            producing_ = false;
+            activeProduceRegions_.clear();
+            Note(T("produce.log.short", "Production stopped: not enough materials for the remaining targets"));
+        }
     }
 
     // Applies one order tick to a cooking or goods run and stops it when it is done or stuck (endless: never).
@@ -802,6 +1098,7 @@ private:
         }
         home = {true, false};
         if (const int key = result.confirmedKey; key > 0) {
+            ConfirmTarget(true, key, result.confirmedUnits);
             ordered += static_cast<std::uint64_t>(std::max(0, result.confirmedUnits));
             if (auto it = left.find(key); it != left.end() && (it->second -= result.confirmedUnits) <= 0) left.erase(it);
             Note(F(m.sentKey, m.sent, {name(key), std::to_string(result.confirmedUnits)}));
@@ -820,7 +1117,7 @@ private:
         switch (command.kind) {
         case Kind::StartHatch:
             hatchRun_ = settingsSeen_ = command.settings;
-            hatchery_.Begin();
+            hatchery_.Reset();
             local_.cardSkipped = 0;
             hatchCardWarned_ = false;
             nextTick_ = {};
@@ -839,12 +1136,7 @@ private:
             cook_.Reset();
             nextTick_ = {};
             local_.cookLeft.clear();
-            for (const auto& job : cookRun_.cook) {
-                if (HasStarTargets(job)) {
-                    for (int quality = 1; quality <= kQualities; ++quality)
-                        if (job.stars[quality - 1] > 0) local_.cookLeft[StarKey(job.recipe, quality)] = job.stars[quality - 1];
-                } else if (job.units > 0) local_.cookLeft[job.recipe] = job.units;
-            }
+            for (const auto& job : cookRun_.cook) if (job.units > 0) local_.cookLeft[CookKey(job)] = job.units;
             cooking_ = true;
             cookHome_ = {command.resumed, false};
             Note(command.resumed ? T("workshop.log.cook_resumed", "Cooking picked up from the last session")
@@ -854,62 +1146,56 @@ private:
             if (cooking_) Note(T("workshop.log.cook_stop", "Cooking stopped"));
             cooking_ = false;
             break;
-        case Kind::StartGoods: {
-            const bool fresh = !crafting_;
-            const int value = command.goodsCategory;
-            goodsRun_ = settingsSeen_ = command.settings;
-            nextTick_ = {};
+        case Kind::StartProduce: {
+            const bool fresh = !producing_;
             if (fresh) {
-                goods_.Reset();
+                produce_.Reset();
+                local_.produceLeft.clear();
+                local_.produced = 0;
                 rising_.clear();
-                local_.goodsLeft.clear();
-                goodsActive_.clear();
-                goodsHome_ = {command.resumed, false};
+                produceHome_ = {command.resumed, false};
             }
-            if (goodsRun_.goodsMode == 0) {
-                for (const auto& job : goodsRun_.goods) if (job.units > 0) {
-                    if (command.resumed) {
-                        // Restore already reduced these units to the saved goodsLeft.
-                        local_.goodsLeft[job.recipe] = job.units;
-                    } else {
-                        const auto good = std::find_if(local_.goods.begin(), local_.goods.end(), [&](const Good& e) { return e.id == job.recipe; });
-                        if (good != local_.goods.end() && GoodsCategory(*good) == value) local_.goodsLeft[job.recipe] = job.units;
-                    }
+            produceRun_ = settingsSeen_ = command.settings;
+            const int region = std::clamp(command.produceRegion, 0, 6);
+            SetProduceRegion(activeProduceRegions_, region, true);
+            if (command.resumed && fresh) {
+                for (const auto& job : produceRun_.produce) if (job.units > 0) local_.produceLeft[job.recipe] = job.units;
+            } else if (produceRun_.produceMode == 0) {
+                for (const auto& job : produceRun_.produce) {
+                    if (job.units <= 0) continue;
+                    const auto product = std::find_if(local_.produce.begin(), local_.produce.end(),
+                        [&](const Product& entry) { return entry.recipe == job.recipe; });
+                    if (product != local_.produce.end() && product->region == region)
+                        local_.produceLeft[job.recipe] = job.units;
                 }
             }
-            if (command.resumed) {
-                if (value < 0) { for (const auto& good : local_.goods) if (local_.goodsLeft.contains(good.id)) goodsActive_.insert(GoodsCategory(good)); }
-                else for (int category = 0; category <= 5; ++category) if (value & (1 << category)) goodsActive_.insert(category);
-                if (risingResume_) {
-                    // While today's rising goods are the same, only what was left of them is ordered.
-                    rising_ = std::move(risingResume_->first);
-                    local_.goodsLeft = std::move(risingResume_->second);
-                }
+            if (command.resumed && fresh && risingResume_) {
+                rising_ = std::move(risingResume_->first);
+                local_.produceLeft = std::move(risingResume_->second);
                 risingResume_.reset();
-            } else {
-                goodsActive_.insert(value);
             }
-            crafting_ = true;
-            if (!fresh) goodsHome_ = {true, false};
-            if (command.resumed) Note(T("workshop.log.goods_resumed", "Goods picked up from the last session"));
-            else Note(goodsRun_.goodsMode == 0 ? T("workshop.log.goods_start", "Goods started: manual targets")
-                                          : T("workshop.log.goods_rising", "Goods started: today's rising goods"));
+            producing_ = true;
+            nextTick_ = {};
+            if (!fresh) produceHome_ = {true, false};
+            Note(command.resumed ? T("produce.log.resumed", "Production picked up from the last session")
+                                 : T("produce.log.start", "Production started"));
             break;
         }
-        case Kind::StopGoods: {
-            const int category = command.goodsCategory;
-            local_.goodsStoppedLeft.clear();
-            for (auto it = local_.goodsLeft.begin(); it != local_.goodsLeft.end();) {
-                const auto good = std::find_if(local_.goods.begin(), local_.goods.end(), [&](const Good& e) { return e.id == it->first; });
-                if (good != local_.goods.end() && GoodsCategory(*good) == category) {
-                    local_.goodsStoppedLeft[it->first] = it->second;
-                    it = local_.goodsLeft.erase(it);
-                } else ++it;
+        case Kind::StopProduce: {
+            const int region = std::clamp(command.produceRegion, 0, 6);
+            SetProduceRegion(activeProduceRegions_, region, false);
+            for (auto it = local_.produceLeft.begin(); it != local_.produceLeft.end();) {
+                const auto product = std::find_if(local_.produce.begin(), local_.produce.end(),
+                    [&](const Product& entry) { return entry.recipe == it->first; });
+                if (product != local_.produce.end() && product->region == region) it = local_.produceLeft.erase(it);
+                else ++it;
             }
-            ++local_.goodsStopVersion;
-            goodsActive_.erase(category);
-            if (goodsActive_.empty()) { crafting_ = false; goods_.Reset(); rising_.clear(); }
-            if (!crafting_) Note(T("workshop.log.goods_stop", "Goods stopped"));
+            if (activeProduceRegions_.empty()) {
+                if (producing_) Note(T("produce.log.stop", "Production stopped"));
+                producing_ = false;
+                produce_.Reset();
+                rising_.clear();
+            }
             break;
         }
         case Kind::ScanCook:
@@ -917,10 +1203,12 @@ private:
             break;
         case Kind::Refresh:
             settingsSeen_ = command.settings;
-            Refresh(r, command.detail, command.settings);
+            produceTabSeen_ = command.produceTab;
+            Refresh(r, command.detail, command.produceDetail, command.settings);
             break;
         case Kind::Options:
             settingsSeen_ = command.settings;
+            produceTabSeen_ = command.produceTab;
             // A shorter interval applies from now instead of after the tick already planned.
             if (Running())
                 nextTick_ = std::min(nextTick_, Clock::now() +
@@ -932,13 +1220,11 @@ private:
         auto& p = *static_cast<Panel*>(raw);
         try {
             if (!api || api->struct_size < sizeof(*api) || api->api_version != 2) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
-            Runtime runtime(*api, &p.metadata_);
+            const auto view = home::LookupApi(*api, p.metadata_);
+            Runtime runtime(view, &p.metadata_);
             const auto now = Clock::now();
             // Ahead of the layout check: unticking resume is saved even while the layout data is broken.
-            if (!p.resumed_.empty() && !p.resumeEnabled_.load()) {
-                p.resumed_.clear();
-                p.risingResume_.reset();
-            }
+            if (!p.resumed_.empty() && !p.resumeEnabled_.load()) p.resumed_.clear();
             try {
                 native::Require(p.layoutError_.empty(), p.layoutError_);
                 if (!p.resumed_.empty()) {
@@ -954,20 +1240,20 @@ private:
                 if (p.Running() && now >= p.nextTick_) {
                     // Collect toggles, interval and confirm wait follow the latest settings; targets stay as started.
                     p.nextTick_ = now + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(p.settingsSeen_.interval));
-                    p.Refresh(runtime, p.local_.detail, p.settingsSeen_);
+                    p.Refresh(runtime, p.local_.detail, p.local_.produceDetail, p.settingsSeen_);
                     double pause = std::numeric_limits<double>::infinity();
                     const auto observe = [&](const std::optional<home_schedule::Wake>& wake) {
                         if (wake) pause = std::min(pause, home_schedule::PauseSeconds(*wake, p.settingsSeen_.interval));
                     };
                     if (p.hatching_) observe(p.TickHatch(runtime));
                     if (p.cooking_) observe(p.TickCook(runtime));
-                    if (p.crafting_) observe(p.TickGoods(runtime));
+                    if (p.producing_) observe(p.TickProduce(runtime));
                     if (p.Running() && std::isfinite(pause))
                         p.nextTick_ = Clock::now() +
                             std::chrono::milliseconds(static_cast<long long>(pause * 1000.0 + 0.5));
                     // Every running task waits for the home: look again in a while, not every interval.
                     if (p.Running() && (!p.hatching_ || p.hatchHome_.waiting) && (!p.cooking_ || p.cookHome_.waiting) &&
-                        (!p.crafting_ || p.goodsHome_.waiting))
+                        (!p.producing_ || p.produceHome_.waiting))
                         p.nextTick_ = std::max(p.nextTick_, now + 10s);
                 }
                 p.local_.error.clear();
@@ -979,8 +1265,10 @@ private:
             p.work_.clear();
             p.local_.hatching = p.hatching_;
             p.local_.cooking = p.cooking_;
-            p.local_.crafting = p.crafting_;
-                p.SaveResume();
+            p.local_.producing = p.producing_;
+            p.local_.produceRegions = 0;
+            p.local_.produceRegions = ProduceRegionMask(p.activeProduceRegions_);
+            p.SaveResume();
             ++p.local_.version;
             return sdk::Ok();
         } catch (...) {
@@ -992,10 +1280,41 @@ private:
     // ------------------------------------------------------------------------------------------
     // Render domain
 
-    void Send(Kind kind) { outbox_.push_back({kind, settings_, detail_, false, goodsView_}); }
+    void Send(Kind kind, int region = -1) {
+        Command command{kind, settings_, detail_, produceDetail_, false, produceTab_};
+        command.produceRegion = region;
+        outbox_.push_back(std::move(command));
+    }
+    // Both domains publish under lock_. Queue only schedules the worker write. Preserve
+    // acknowledgements while the panel is hidden, including through a concurrent options edit.
+    static void Deduct(Settings& settings, bool cook, int key, int units) {
+        if (cook) {
+            for (auto& job : settings.cook)
+                if (CookKey(job) == key) job.units = std::max(0, job.units - units);
+        } else {
+            for (auto& job : settings.produce)
+                if (job.recipe == key) job.units = std::max(0, job.units - units);
+        }
+    }
+    void SaveTargets() {
+        if (!config_.Queue(Json(persisted_))) Log("workshop settings could not be queued for saving");
+    }
+    void ConfirmTarget(bool cook, int key, int units) {
+        std::scoped_lock guard(lock_);
+        Deduct(persisted_, cook, key, units);
+        deductions_[{cook, key}] += units;
+        SaveTargets();
+    }
     void Exchange() {
         std::unique_lock guard(lock_, std::try_to_lock);
         if (!guard) return;
+        for (const auto& [target, units] : deductions_) Deduct(settings_, target.first, target.second, units);
+        deductions_.clear();
+        if (settingsDirty_) {
+            persisted_ = settings_;
+            SaveTargets();
+            settingsDirty_ = false;
+        }
         inbox_.insert(inbox_.end(), outbox_.begin(), outbox_.end());
         outbox_.clear();
         if (status_.version != shown_.version) shown_ = status_;
@@ -1014,13 +1333,6 @@ private:
     bool Column() { return ui_->table_next_column(ui_->user) != 0; }
     static std::string Price(int percent) {
         return percent > 0 ? "+" + std::to_string(percent) + "%" : percent < 0 ? std::to_string(percent) + "%" : "-";
-    }
-    bool Units(const std::string& id, int& value, std::int64_t maximum, float width = -1) {
-        auto units = static_cast<std::uint32_t>(value);
-        ui_->set_next_item_width(ui_->user, width);
-        if (!ui_->input_uint32(ui_->user, StringView(id), &units, 1, 10)) return false;
-        value = static_cast<int>(std::min<std::int64_t>(units, maximum));
-        return true;
     }
     // Quality 1..5 as buttons, the chosen one highlighted; counts (from a scan) follow each quality.
     bool QualityButtons(const std::string& id, int& quality, const std::array<int, kQualities>* counts) {
@@ -1044,18 +1356,25 @@ private:
             Send(start);
         }
     }
+    void StartStopProduce(bool running, int region, bool ready) {
+        if (running) {
+            if (Button(T("workshop.action.stop", "Stop"))) Send(Kind::StopProduce, region);
+        } else if (Button(T("workshop.action.start", "Start"), ready && layoutError_.empty())) {
+            Send(Kind::StartProduce, region);
+        }
+    }
 
     void DrawHatch() {
         auto& s = settings_;
         const bool running = shown_.hatching;
-        StartStop(running, Kind::StartHatch, Kind::StopHatch, !s.eggKinds.empty());
+        StartStop(running, Kind::StartHatch, Kind::StopHatch, (!s.eggKinds.empty() || !s.eggPicks.empty()));
         if (running) {
             SameLine();
             Text(F("workshop.hatch.running", "Running, {0} eggs queued", {std::to_string(shown_.hatched)}));
             if (shown_.cardSkipped > 0) {
                 SameLine();
-                Text(F("workshop.hatch.card_skipped", "{0} eggs skipped for lack of catch cards. Change the default capture card",
-                    {std::to_string(shown_.cardSkipped)}));
+                Text(F("workshop.hatch.card_skipped", "{0} eggs skipped for lack of catch cards. Restock the default or prismatic card",
+                       {std::to_string(shown_.cardSkipped)}));
             }
         }
         if (shown_.stakes.empty()) Text(T("workshop.hatch.no_stake", "No hatch stake in the home"));
@@ -1063,131 +1382,168 @@ private:
             Text(F("workshop.hatch.stake", "Hatch stake queue {0}/{1}, {2} hatched",
                    {std::to_string(stake.queued), std::to_string(stake.max), std::to_string(stake.ready)}));
         Check(T("workshop.hatch.collect", "Collect hatched kibo"), s.hatchCollect);
-        {
-            const auto header = std::string(hatchPrismaticOpen_ ? "- " : "+ ") +
-                T("workshop.hatch.prismatic_section", "Eggs assigned prismatic star cards") + " (" +
-                std::to_string(shown_.guaranteedFlashEggs.size()) + ")##hatch-prismatic-toggle";
-            if (Button(header)) hatchPrismaticOpen_ = !hatchPrismaticOpen_;
-            if (hatchPrismaticOpen_) {
-                if (shown_.guaranteedFlashEggs.empty()) {
-                    Text(T("workshop.hatch.prismatic_none", "No hatchable eggs have the guaranteed-shiny or shiny-rate affix"));
-                } else {
-                    Text(T("workshop.hatch.prismatic_select", "Choose eggs to use prismatic star cards on:"));
-                    for (const auto& egg : shown_.guaranteedFlashEggs) {
-                        const bool chosen = std::find(s.prismaticEggGuids.begin(), s.prismaticEggGuids.end(), egg.guid) !=
-                            s.prismaticEggGuids.end();
-                        int selected = chosen ? 1 : 0;
-                        std::string affixTag;
-                        if (std::find(egg.affixes.begin(), egg.affixes.end(), 6) != egg.affixes.end())
-                            affixTag += T("workshop.hatch.affix_guaranteed_shiny", "[Guaranteed shiny]");
-                        if (std::find(egg.affixes.begin(), egg.affixes.end(), 5) != egg.affixes.end())
-                            affixTag += T("workshop.hatch.affix_shiny_rate", "[Shiny rate+]");
-                        auto label = egg.name + affixTag + (egg.card == 1000091
-                            ? T("workshop.hatch.current_prismatic", " [prismatic star card]") : std::string{}) +
-                            "##prismatic-egg-" + std::to_string(egg.guid);
-                        if (ui_->checkbox(ui_->user, StringView(label), &selected) != 0) {
-                            if (selected && !chosen && s.prismaticEggGuids.size() < kMaximumEntries)
-                                s.prismaticEggGuids.push_back(egg.guid);
-                            if (!selected && chosen) std::erase(s.prismaticEggGuids, egg.guid);
-                        }
-                    }
-                    if (Button(T("workshop.hatch.prismatic_clear", "Clear prismatic star card selection"))) s.prismaticEggGuids.clear();
-                }
+        std::map<int, std::string> affixTags;
+        for (const auto& kind : shown_.kinds)
+            for (const auto& tag : kind.affixes) affixTags.emplace(tag.id, tag.name);
+        // Keep saved selections removable after their last egg leaves the bag.
+        for (const int id : s.eggAffixFilter) {
+            if (affixTags.contains(id)) continue;
+            const auto found = shown_.savedAffixLabels.find(id);
+            affixTags.emplace(id, found != shown_.savedAffixLabels.end()
+                ? found->second : F("workshop.hatch.affix_unknown", "Affix #{0}", {std::to_string(id)}));
+        }
+        if (!shown_.kinds.empty() || !affixTags.empty()) {
+            Text(T("workshop.hatch.affix_filter", "Only hatch eggs with affixes (any selected):"));
+            int position{};
+            const auto filterButton = [&](const std::string& label, bool selected, auto&& click) {
+                if (position++ % 3) SameLine();
+                if (Selected(label, selected)) click();
+            };
+            filterButton(T("workshop.hatch.filter_all", "All") + "##affix-filter-all", s.eggAffixFilter.empty(),
+                         [&] { s.eggAffixFilter.clear(); });
+            if (affixTags.empty()) {
+                SameLine();
+                Text(T("workshop.hatch.filter_none", "No free egg carries an affix right now"));
+            }
+            for (const auto& [id, name] : affixTags) {
+                const bool selected = std::find(s.eggAffixFilter.begin(), s.eggAffixFilter.end(), id) != s.eggAffixFilter.end();
+                filterButton(name + "##affix-filter-" + std::to_string(id), selected, [&] {
+                    const auto at = std::find(s.eggAffixFilter.begin(), s.eggAffixFilter.end(), id);
+                    if (at != s.eggAffixFilter.end()) s.eggAffixFilter.erase(at);
+                    else if (s.eggAffixFilter.size() < kMaximumEntries) s.eggAffixFilter.push_back(id);
+                });
             }
         }
+        if (shown_.kinds.empty()) return;
+        const bool filtering = !s.eggAffixFilter.empty();
+        const auto matching = [&](const EggKind& kind) {
+            return MatchesEggFilter(kind.signature, s.eggAffixFilter) ? kind.free : 0;
+        };
+        const auto pickMatches = [](const EggPick& pick, const EggKind& kind) {
+            return pick.kind == kind.id && pick.affixes == kind.signature;
+        };
+        // Narrow only the edited legacy kind. Other kinds retain their priority and future variants.
+        const auto materializePicks = [&](int id) {
+            if (std::find(s.eggKinds.begin(), s.eggKinds.end(), id) == s.eggKinds.end()) return true;
+            auto next = s.eggPicks;
+            for (const auto& kind : shown_.kinds) {
+                if (kind.id != id) continue;
+                if (next.size() >= kMaximumEntries) return false;
+                next.push_back({id, kind.signature});
+            }
+            s.eggPicks = std::move(next);
+            std::erase(s.eggKinds, id);
+            return true;
+        };
+        // Number only the selected rows that are actually visible in the table, so saved
+        // selections whose eggs are gone (or filtered out) do not leave gaps.
+        std::map<std::pair<int, std::vector<int>>, int> hatchOrder;
         {
-            const auto header = std::string(hatchHatchingOpen_ ? "- " : "+ ") +
-                T("workshop.hatch.current_section", "Eggs currently hatching") + " (" +
-                std::to_string(shown_.hatchingEggs.size()) + ")##hatch-current-toggle";
-            if (Button(header)) hatchHatchingOpen_ = !hatchHatchingOpen_;
-            if (hatchHatchingOpen_) {
-                if (shown_.hatchingEggs.empty()) {
-                    Text(T("workshop.hatch.current_none", "No eggs are currently hatching"));
-                } else {
-                    Text(F("workshop.hatch.current", "Currently hatching: {0} eggs",
-                        {std::to_string(shown_.hatchingEggs.size())}));
-                    for (std::size_t i = 0; i < shown_.hatchingEggs.size(); ++i) {
-                        const auto& egg = shown_.hatchingEggs[i];
-                        Text(F("workshop.hatch.current_item", "  {0}. {1}{2}",
-                            {std::to_string(i + 1), egg.name,
-                             egg.card == 1000091 ? T("workshop.hatch.current_prismatic", " [prismatic star card]") : std::string{}}));
-                        if (!egg.description.empty())
-                            Text(F("workshop.hatch.current_possible", "      {0}", {egg.description}));
-                        if (!egg.poolProbability.empty())
-                            Text(F("workshop.hatch.current_pool_probability", "      Egg probability: {0}", {egg.poolProbability}));
-                        if (!egg.possible.empty()) {
-                            std::string possible;
-                            for (const auto& name : egg.possible)
-                                possible += (possible.empty() ? "" : ", ") + name;
-                            Text(F("workshop.hatch.current_hatchable", "      Hatchable: {0}", {possible}));
-                        }
-                    }
+            int number{};
+            {
+                for (const auto& pick : s.eggPicks) {
+                    const auto at = std::find_if(shown_.kinds.begin(), shown_.kinds.end(),
+                                                 [&](const EggKind& kind) { return pickMatches(pick, kind); });
+                    if (at == shown_.kinds.end()) continue;
+                    if (filtering && matching(*at) == 0) continue;
+                    hatchOrder[{at->id, at->signature}] = ++number;
                 }
             }
-        }
-        if (!shown_.eggAffixes.empty()) {
-            const auto header = std::string(hatchAffixOpen_ ? "- " : "+ ") +
-                T("workshop.hatch.affix_section", "Affix filter") + " (" +
-                std::to_string(s.eggAffixes.size()) + ")##hatch-affix-toggle";
-            if (Button(header)) hatchAffixOpen_ = !hatchAffixOpen_;
-            if (hatchAffixOpen_) {
-                Text(T("workshop.hatch.affix_filter", "Only hatch eggs with selected affixes (multi-select):"));
-                for (const int affix : shown_.eggAffixes) {
-                    const bool chosen = std::find(s.eggAffixes.begin(), s.eggAffixes.end(), affix) != s.eggAffixes.end();
-                    int selected = chosen ? 1 : 0;
-                    const auto affixName = shown_.affixNames.find(affix);
-                    const auto display = affixName != shown_.affixNames.end() && !affixName->second.empty()
-                        ? affixName->second : std::to_string(affix);
-                    const auto label = T("workshop.col.affix", "Affix") + " " + display + "##egg-affix-" + std::to_string(affix);
-                    if (ui_->checkbox(ui_->user, StringView(label), &selected) != 0) {
-                        if (selected && !chosen && s.eggAffixes.size() < kMaximumEntries) s.eggAffixes.push_back(affix);
-                        if (!selected && chosen) std::erase(s.eggAffixes, affix);
+            {
+                for (const int selectedId : s.eggKinds)
+                    for (const auto& kind : shown_.kinds) {
+                        if (kind.id != selectedId) continue;
+                        if (filtering && matching(kind) == 0) continue;
+                        hatchOrder[{kind.id, kind.signature}] = ++number;
                     }
-                }
             }
         }
-        {
-            const auto header = std::string(hatchEggKindsOpen_ ? "- " : "+ ") +
-                T("workshop.hatch.kinds_section", "Hatchable egg types") + " (" +
-                std::to_string(shown_.kinds.size()) + ")##hatch-kinds-toggle";
-            if (Button(header)) hatchEggKindsOpen_ = !hatchEggKindsOpen_;
-            if (!hatchEggKindsOpen_) return;
-        }
-        if (shown_.kinds.empty()) {
-            if (!s.eggAffixes.empty()) Text(T("workshop.hatch.no_match", "No hatchable eggs match the selected affixes"));
-            return;
-        }
-        if (!ui_->begin_table(ui_->user, StringView("workshop-eggs"), 3, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) return;
+        if (!ui_->begin_table(ui_->user, StringView("workshop-eggs"), 5, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) return;
         ui_->table_next_row(ui_->user);
         if (Column()) Text(T("workshop.col.egg", "Egg"));
+        if (Column()) Text(T("workshop.col.affix", "Affixes"));
         if (Column()) Text(T("workshop.col.free", "Free"));
         if (Column()) Text(T("workshop.col.hatch", "Hatch"));
+        if (Column()) Text(T("workshop.col.card", "Catch card"));
+        bool anyShown{};
         for (const auto& kind : shown_.kinds) {
+            const int free = matching(kind);
+            if (filtering && free == 0) continue;
+            anyShown = true;
+            std::string rowId = std::to_string(kind.id);
+            for (const int affix : kind.signature) rowId += "_" + std::to_string(affix);
             ui_->table_next_row(ui_->user);
             if (Column()) Text(Label(kind.id, kind.name));
-            if (Column()) Text(std::to_string(kind.free));
             if (Column()) {
-                const auto at = std::find(s.eggKinds.begin(), s.eggKinds.end(), kind.id);
-                int value = at != s.eggKinds.end();
-                const auto label = (value ? std::to_string(at - s.eggKinds.begin() + 1) : std::string{}) + "##egg-" + std::to_string(kind.id);
-                if (!running && ui_->checkbox(ui_->user, StringView(label), &value)) {
-                    if (value && at == s.eggKinds.end() && s.eggKinds.size() < kMaximumEntries) s.eggKinds.push_back(kind.id);
-                    if (!value) std::erase(s.eggKinds, kind.id);
+                std::string tags;
+                for (const auto& tag : kind.affixes) {
+                    if (!tags.empty()) tags += ", ";
+                    tags += tag.name;
+                }
+                Text(tags.empty() ? "-" : tags);
+            }
+            if (Column()) Text(std::to_string(free));
+            if (Column()) {
+                const auto order = hatchOrder.find({kind.id, kind.signature});
+                const auto shownOrder = order != hatchOrder.end() ? order->second : 0;
+                const bool value = shownOrder > 0;
+                const auto label = (value && shownOrder > 0 ? std::to_string(shownOrder) : std::string{}) +
+                                   "##egg-" + rowId;
+                int checked = value ? 1 : 0;
+                if (!running && ui_->checkbox(ui_->user, StringView(label), &checked)) {
+                    if (!materializePicks(kind.id)) continue;
+                    if (checked) {
+                        if (!std::any_of(s.eggPicks.begin(), s.eggPicks.end(),
+                                         [&](const EggPick& pick) { return pickMatches(pick, kind); }) &&
+                            s.eggPicks.size() < kMaximumEntries)
+                            s.eggPicks.push_back({kind.id, kind.signature});
+                    } else {
+                        std::erase_if(s.eggPicks, [&](const EggPick& pick) { return pickMatches(pick, kind); });
+                    }
                 } else if (running) {
-                    Text(value ? std::to_string(at - s.eggKinds.begin() + 1) : std::string{"-"});
+                    Text(value ? (shownOrder > 0 ? std::to_string(shownOrder) : std::string{"-"}) : std::string{"-"});
+                }
+            }
+            if (Column()) {
+                if (!ShinyEgg(kind.signature)) {
+                    Text("-");
+                } else {
+                    const bool on = std::any_of(s.eggPrismatic.begin(), s.eggPrismatic.end(),
+                                                [&](const EggPick& pick) { return pickMatches(pick, kind); });
+                    if (running) {
+                        Text(on ? T("workshop.hatch.prismatic", "Use the prismatic catch card") : std::string{"-"});
+                    } else {
+                        int checked = on ? 1 : 0;
+                        const std::string label = T("workshop.hatch.prismatic", "Use the prismatic catch card") +
+                                                  "##egg-prismatic-" + rowId;
+                        if (ui_->checkbox(ui_->user, StringView(label), &checked)) {
+                            if (checked) {
+                                if (!on && s.eggPrismatic.size() < kMaximumEntries)
+                                    s.eggPrismatic.push_back({kind.id, kind.signature});
+                            } else {
+                                std::erase_if(s.eggPrismatic, [&](const EggPick& pick) { return pickMatches(pick, kind); });
+                            }
+                        }
+                    }
                 }
             }
         }
         ui_->end_table(ui_->user);
+        if (!anyShown) Text(T("workshop.hatch.no_match", "No free eggs carry the selected affixes"));
     }
 
+    void Favorite(std::set<int>& favorites, int id, const std::string& suffix) {
+        SameLine();
+        const bool active = favorites.contains(id);
+        if (Button((active ? T("workshop.star.on", "\u2605") : T("workshop.star.off", "\u2606")) + "##star-" + suffix)) {
+            if (active) favorites.erase(id);
+            else favorites.insert(id);
+        }
+    }
     void DrawCook() {
         auto& s = settings_;
         const bool running = shown_.cooking;
-        if (running || cookingWasVisible_) SyncCookTargets(s, shown_);
-        cookingWasVisible_ = running;
-        if (s.cookAnyQuality) CollapseCookStars(s);
-        const bool any = std::any_of(s.cook.begin(), s.cook.end(), [](const CookJob& job) { return CookTargetUnits(job) > 0; });
+        const bool any = std::any_of(s.cook.begin(), s.cook.end(), [](const CookJob& job) { return job.units > 0; });
         StartStop(running, Kind::StartCook, Kind::StopCook, any);
         if (running) {
             SameLine();
@@ -1204,324 +1560,278 @@ private:
             Text(F("workshop.site", "Queue {0}/{1}, {2} in production, {3} ready",
                    {std::to_string(pot.queued), std::to_string(pot.max), std::to_string(pot.left), std::to_string(pot.done)}));
         Check(T("workshop.collect", "Collect finished products"), s.cookCollect);
-        {
-            int anyQuality = s.cookAnyQuality ? 1 : 0;
-            Check(T("workshop.cook.any_quality", "Any quality: auto-pick highest-star materials; if short, downgrade only that material's quality"),
-                  anyQuality);
-            if (running) anyQuality = s.cookAnyQuality ? 1 : 0;  // keep the running snapshot unchanged
-            else if (anyQuality && !s.cookAnyQuality) CollapseCookStars(s);
-            s.cookAnyQuality = anyQuality != 0;
-        }
+        if (!running) Check(T("workshop.cook.any_quality", "Choose any available quality"), s.cookAnyQuality);
+        else if (s.cookAnyQuality) Text(T("workshop.cook.any_quality", "Choose any available quality"));
         if (shown_.recipes.empty()) return;
-        if (Selected(T("workshop.list.all", "All"), !cookFavoritesOnly_)) cookFavoritesOnly_ = false;
-        SameLine();
-        if (Selected(T("workshop.list.favorites", "Favorites"), cookFavoritesOnly_)) cookFavoritesOnly_ = true;
-        if (cookFavoritesOnly_ && std::none_of(shown_.recipes.begin(), shown_.recipes.end(), [&](const CookRecipe& recipe) {
-                return !recipe.locked && IsFavorite(s.favoriteCook, recipe.id);
-            })) {
-            Text(T("workshop.fav.empty", "No favorite recipes yet; press the star after a recipe name."));
-            return;
-        }
+        Check(T("workshop.star.only", "Favorites only"), s.favoriteCookOnly);
+        DrawCookDetail(running);
+        std::vector<const CookRecipe*> visible;
+        for (const auto& recipe : shown_.recipes)
+            if (!recipe.locked && (!s.favoriteCookOnly || s.favoriteCooks.contains(recipe.id))) visible.push_back(&recipe);
         if (!ui_->begin_child(ui_->user, StringView("workshop-cook"), 0, 0, 0)) {
             ui_->end_child(ui_->user);
             return;
         }
-        if (ui_->begin_table(ui_->user, StringView("workshop-cook-table"), 6, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) {
-            ui_->table_next_row(ui_->user);
-            if (Column()) Text(T("workshop.col.recipe", "Recipe"));
-            if (Column()) Text(T("workshop.col.price", "Price"));
-            if (Column()) Text(T("workshop.col.quality", "Quality"));
-            if (Column()) Text(T("workshop.col.possible", "Possible"));
-            if (Column()) Text(T("workshop.col.target", "Target"));
-            if (Column()) Text(T("workshop.col.left", "Left"));
-            for (const auto& recipe : shown_.recipes) {
-                if (recipe.locked) continue;
-                if (cookFavoritesOnly_ && !IsFavorite(s.favoriteCook, recipe.id)) continue;
-                const auto* job = FindCook(s, recipe.id);
-                const auto id = std::to_string(recipe.id);
-                ui_->table_next_row(ui_->user);
-                if (Column()) {
-                    if (Selected(Label(recipe.id, recipe.name) + "##cook-pick-" + id, detail_ == recipe.id)) {
-                        detail_ = detail_ == recipe.id ? 0 : recipe.id;
-                        detailQuality_ = 1;
-                        if (detail_) {
-                            const auto* picked = FindCook(s, recipe.id);
-                            if (picked) {
-                                const auto targets = StarTargets(*picked);
-                                for (int q = 1; q <= kQualities; ++q)
-                                    if (targets[q - 1] > 0) { detailQuality_ = q; break; }
-                            }
-                        }
-                    }
-                    SameLine();
-                    if (Button((IsFavorite(s.favoriteCook, recipe.id) ? "★" : "☆") + std::string("##cook-fav-") + id))
-                        ToggleFavorite(s.favoriteCook, recipe.id);
-                }
-                if (Column()) Text(Price(recipe.price));
-                const auto scan = shown_.cookScan.find(recipe.id);
-                const auto* counts = scan == shown_.cookScan.end() ? nullptr : &scan->second;
-                int quality = job ? job->quality : 1;
-                if (Column()) {
-                    if (job && HasStarTargets(*job)) Text(T("workshop.col.star", "Stars"));
-                    else if (s.cookAnyQuality) Text(T("workshop.cook.auto_quality", "Auto"));
-                    else if (running) Text(job && job->custom ? T("workshop.cook.custom", "Custom") : std::to_string(quality));
-                    else if (QualityButtons("cook-quality-" + id, quality, counts)) {
-                        if (auto* edit = EditCook(s, recipe.id)) edit->quality = quality;
-                    }
-                }
-                job = FindCook(s, recipe.id);
-                if (Column()) {
-                    if (job && HasStarTargets(*job)) {
-                        if (!counts) Text(std::string{"-"});
-                        else {
-                            const auto targets = StarTargets(*job);
-                            long long total = 0;
-                            bool available{};
-                            for (int q = 0; q < kQualities; ++q)
-                                if (targets[q] > 0 && (*counts)[q] > 0) { total += (*counts)[q]; available = true; }
-                            Text(available ? std::to_string(total) : std::string{"-"});
-                        }
-                    } else if (const bool autoQuality = running ? cookRun_.cookAnyQuality : s.cookAnyQuality;
-                               autoQuality && job && job->units > 0) {
-                        if (counts) {
-                            long long total = 0;
-                            for (int q = 0; q < kQualities; ++q) if ((*counts)[q] > 0) total += (*counts)[q];
-                            Text(std::to_string(total));
-                        } else Text(std::string{"-"});
-                    } else {
-                        const auto possible = shown_.cookPossible.find(recipe.id);
-                        Text(possible != shown_.cookPossible.end() ? std::to_string(possible->second)
-                             : counts && (*counts)[quality - 1] >= 0 ? std::to_string((*counts)[quality - 1]) : std::string{"-"});
-                    }
-                }
-                if (Column()) {
-                    if (running) Text(std::to_string(CookLeftForRecipe(shown_, recipe.id)));
-                    else if (job && HasStarTargets(*job)) Text(std::to_string(CookTargetUnits(*job)));
-                    else {
-                        int units = job ? job->units : 0;
-                        if (Units("##cook-units-" + id, units, kMaximumUnits)) {
-                            if (auto* edit = EditCook(s, recipe.id)) edit->units = units;
-                        }
-                    }
-                }
-                if (Column()) {
-                    Text(running ? std::to_string(CookLeftForRecipe(shown_, recipe.id)) : std::string{"-"});
-                }
-                if (detail_ == recipe.id) {
-                    ui_->table_next_row(ui_->user);
-                    if (Column()) DrawCookDetail(running);
-                    for (int cell = 1; cell < 6; ++cell) Column();
-                }
-            }
-            ui_->end_table(ui_->user);
-        }
+        ui_items::Grid(ui_, "cook-grid", 570.f, visible.size(),
+                       [&](std::size_t index) { CookCard(*visible[index], running); });
         ui_->end_child(ui_->user);
-        std::erase_if(s.cook, [](const CookJob& job) { return CookTargetUnits(job) == 0 && !job.custom; });
+        std::erase_if(s.cook, [](const CookJob& job) { return job.units == 0 && !job.custom && job.groups.empty(); });
+    }
+    void CookCard(const CookRecipe& recipe, bool running) {
+        auto& s = settings_;
+        int quality = 1;
+        while (quality < kQualities && !recipe.products[quality - 1]) ++quality;
+        if (detail_ / 10 == recipe.id) quality = detail_ % 10;
+        const auto id = std::to_string(recipe.id);
+        const auto mapped = cookIcons_.find(recipe.id);
+        const auto dish = mapped != cookIcons_.end() && mapped->second[static_cast<std::size_t>(quality - 1)]
+            ? mapped->second[static_cast<std::size_t>(quality - 1)]
+            : recipe.products[static_cast<std::size_t>(quality - 1)];
+        if (dish > 0) {
+            icons_.Draw(dish);
+            SameLine();
+        }
+        if (Selected(Label(recipe.id, recipe.name) + "##cook-pick-" + id, detail_ / 10 == recipe.id))
+            detail_ = detail_ / 10 == recipe.id ? 0 : CookKey(recipe.id, quality);
+        Favorite(s.favoriteCooks, recipe.id, "cook-" + id);
+        PriceBadge(recipe.price);
+        const auto scan = shown_.cookScan.find(recipe.id);
+        const auto row = "cook-targets-" + id;
+        if (!ui_->begin_table(ui_->user, StringView(row), kQualities, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) return;
+        ui_->table_next_row(ui_->user);
+        for (int q = 1; q <= kQualities; ++q) {
+            if (!Column() || !recipe.products[q - 1]) continue;
+            const int key = CookKey(recipe.id, q);
+            const auto suffix = std::to_string(key);
+            const auto* job = FindCook(s, recipe.id, q);
+            const auto actual = shown_.cookQuality.find(key);
+            auto label = std::to_string(q) + "*";
+            if (actual != shown_.cookQuality.end() && actual->second && actual->second != q)
+                label += ">" + std::to_string(actual->second) + "*";
+            if (Selected(label + "##grade-" + suffix, detail_ == key)) detail_ = detail_ == key ? 0 : key;
+            int units = job ? job->units : 0;
+            if (running) {
+                const auto left = shown_.cookLeft.find(key);
+                Text(F("produce.left_line", "Left {0}", {left == shown_.cookLeft.end() ? "0" : std::to_string(left->second)}));
+            } else if (ui_items::NumberField(ui_, "##cook-units-" + suffix, units, kMaximumUnits, -1.f)) {
+                if (auto* edit = EditCook(s, recipe.id, q)) edit->units = units;
+            }
+            const auto possible = shown_.cookPossible.find(key);
+            const int count = possible != shown_.cookPossible.end() ? possible->second :
+                              scan != shown_.cookScan.end() ? scan->second[q - 1] : -1;
+            Text(F("produce.possible_line", "Possible {0}", {count < 0 ? "-" : std::to_string(count)}));
+        }
+        ui_->end_table(ui_->user);
     }
     // The picked recipe: its materials at the chosen quality and, when custom, a quality per material group.
     void DrawCookDetail(bool running) {
-        const auto recipe = std::find_if(shown_.recipes.begin(), shown_.recipes.end(), [&](const CookRecipe& e) { return e.id == detail_; });
+        const auto recipe = std::find_if(shown_.recipes.begin(), shown_.recipes.end(), [&](const CookRecipe& e) { return e.id == detail_ / 10; });
         if (recipe == shown_.recipes.end()) return;
         auto& s = settings_;
-        if (running) {
-            if (shown_.detail == detail_) {
-                Text(F("workshop.cook.detail", "{0} materials:", {Label(recipe->id, recipe->name)}));
-                for (const auto& material : shown_.detailMaterialsStars[std::clamp(detailQuality_, 1, kQualities) - 1])
-                    Text(F("workshop.material", "  {0} x{1} (have {2})",
-                           {Label(material.item, material.name), std::to_string(material.per), std::to_string(material.have)}));
-            }
-            return;
-        }
-        auto* job = EditCook(s, recipe->id);
-        if (!job) return;
-        if (s.cookAnyQuality) {
-            Text(T("workshop.cook.any_quality_hint",
-                "Any-quality mode: enter the total in the Target column above. The highest-star ingredients make the highest-star dish first; if they run short, it steps down one quality."));
-        } else {
-            Text(T("workshop.cook.detail_hint", "Enter a quantity at a star level to see that level's ingredients"));
-            for (int q = 1; q <= kQualities; ++q) {
-                const auto star = F("workshop.cook.star", "{0}-star", {std::to_string(q)}) +
-                    "##cook-star-" + std::to_string(recipe->id) + "-" + std::to_string(q);
-                if (Selected(star, detailQuality_ == q)) detailQuality_ = q;
-                SameLine();
-                auto targets = StarTargets(*job);
-                int units = targets[q - 1];
-                if (Units("##cook-star-units-" + std::to_string(recipe->id) + "-" + std::to_string(q), units, kMaximumUnits)) {
-                    if (!HasStarTargets(*job)) {
-                        job->stars = targets;
-                        job->units = 0;
-                        job->quality = 1;
-                    }
-                    job->stars[q - 1] = units;
-                    detailQuality_ = q;
-                }
-                SameLine();
-                const int possible = shown_.detail == detail_ ? shown_.detailPossible[q - 1] : -1;
-                Text(F("workshop.cook.can_make", "Can make {0}",
-                    {possible >= 0 ? std::to_string(possible) : std::string{"-"}}));
-            }
-            if (shown_.detail == detail_) {
-                const auto& quality = std::clamp(detailQuality_, 1, kQualities);
-                Text(F("workshop.cook.detail", "{0} materials:", {Label(recipe->id, recipe->name)}));
-                for (const auto& material : shown_.detailMaterialsStars[quality - 1])
-                    Text(F("workshop.material", "  {0} x{1} (have {2})",
-                           {Label(material.item, material.name), std::to_string(material.per), std::to_string(material.have)}));
-            }
-        }
-        int custom = job->custom;
+        Text(F("workshop.cook.detail", "{0} materials:", {Label(recipe->id, recipe->name)}));
+        if (shown_.detail == detail_)
+            for (const auto& material : shown_.detailMaterials)
+                Text(F("workshop.material", "  {0} x{1} (have {2})",
+                       {Label(material.item, material.name), std::to_string(material.per), std::to_string(material.have)}));
+        if (running) return;
+        const auto* job = FindCook(s, recipe->id, detail_ % 10);
+        int custom = job ? job->custom : 0;
         if (ui_->checkbox(ui_->user, StringView(T("workshop.cook.custom_toggle", "Set a quality per material")), &custom)) {
-            job->custom = custom;
-            if (custom && job->groups.empty())
-                for (const auto& group : recipe->groups) job->groups.push_back({group.group, detailQuality_});
+            auto* edit = EditCook(s, recipe->id, detail_ % 10);
+            if (!edit) return;
+            edit->custom = custom;
+            if (custom && edit->groups.empty())
+                for (const auto& group : recipe->groups) edit->groups.push_back({group.group, edit->quality});
         }
         if (!custom) return;
+        auto* found = EditCook(s, recipe->id, detail_ % 10);
+        if (!found) return;
+        auto& edit = *found;
         for (const auto& group : recipe->groups) {
-            auto it = std::find_if(job->groups.begin(), job->groups.end(), [&](const GroupQuality& g) { return g.group == group.group; });
-            if (it == job->groups.end()) {
-                job->groups.push_back({group.group, detailQuality_});
-                it = job->groups.end() - 1;
+            auto it = std::find_if(edit.groups.begin(), edit.groups.end(), [&](const GroupQuality& g) { return g.group == group.group; });
+            if (it == edit.groups.end()) {
+                edit.groups.push_back({group.group, edit.quality});
+                it = edit.groups.end() - 1;
             }
             // Named after the group's material in the list above.
             std::string name = std::to_string(group.group);
-            if (shown_.detail == detail_)
-                for (const auto& materials : shown_.detailMaterialsStars)
-                    for (const auto& material : materials)
-                        if (std::any_of(group.items.begin(), group.items.end(),
-                                [&](const auto& pair) { return pair.second == material.item; }))
-                            name = Label(material.item, material.name);
+            for (const auto& material : shown_.detailMaterials)
+                if (std::any_of(group.items.begin(), group.items.end(), [&](const auto& pair) { return pair.second == material.item; }))
+                    name = Label(material.item, material.name);
             Text(name);
             SameLine();
             QualityButtons("cook-group-" + std::to_string(group.group), it->quality, nullptr);
         }
     }
 
-    int GoodsCategory(const Good& good) const {
-        if (good.out == 313001 || good.out == 313002) return 1;
-        if (good.out == 313011 || good.out == 313013) return 2;
-        if (good.building == 20201 || good.building == 20041) return 3;  // 熔炉（两座）
-        if (good.building == 20091) return 4;                            // 元素石炉
-        if (good.building == 110011) return 5;                           // 共鸣石台
-        if (good.out == 350000 || good.out == 350001 || good.type == layout_.goodsItemType) return 0;
-        return -1;
-    }
-    void DrawGoods() {
+    // One card per product, laid out in as many columns as the window has room for. Region 0 is
+    // the general production tab; 1..3 are the resonance stone table, the element stone furnace and
+    // the alchemy table. All regions share the one production task and its target list.
+    void DrawProduce(int region) {
+        produceActive_ = true;
         auto& s = settings_;
-        SyncGoodsTargets(shown_);
-        std::set<int> visibleBuildings;
-        for (const auto& good : shown_.goods) if (GoodsCategory(good) == goodsView_) visibleBuildings.insert(good.building);
-        const bool anyRunning = shown_.crafting;
-        bool running = false;
-        if (anyRunning) for (const auto& [recipe, units] : shown_.goodsLeft) {
-            const auto good = std::find_if(shown_.goods.begin(), shown_.goods.end(), [&](const Good& e) { return e.id == recipe; });
-            if (good != shown_.goods.end() && GoodsCategory(*good) == goodsView_) { running = true; break; }
-        }
-        const bool any = s.goodsMode == 1 || std::any_of(s.goods.begin(), s.goods.end(), [&](const GoodsJob& job) {
+        const bool running = (shown_.produceRegions & (1 << region)) != 0;
+        std::vector<const Product*> products;
+        for (const auto& product : shown_.produce)
+            if (product.region == region) products.push_back(&product);
+        const bool any = s.produceMode == 1 || std::any_of(s.produce.begin(), s.produce.end(), [&](const GoodsJob& job) {
             if (job.units <= 0) return false;
-            const auto good = std::find_if(shown_.goods.begin(), shown_.goods.end(), [&](const Good& e) { return e.id == job.recipe; });
-            return good != shown_.goods.end() && GoodsCategory(*good) == goodsView_;
+            const auto product = std::find_if(shown_.produce.begin(), shown_.produce.end(),
+                [&](const Product& entry) { return entry.recipe == job.recipe; });
+            return product != shown_.produce.end() && product->region == region;
         });
-        StartStop(running, Kind::StartGoods, Kind::StopGoods, any);
+        StartStopProduce(running, region, any);
         if (running) {
             SameLine();
-            Text(F("workshop.goods.running", "Running, {0} goods ordered", {std::to_string(shown_.crafted)}));
+            Text(F("produce.run.running", "Running, {0} crafted", {std::to_string(shown_.produced)}));
         }
-        if (shown_.benches.empty()) Text(T("workshop.goods.no_site", "No workbench or studio in the home"));
-        for (const auto& bench : shown_.benches) {
-            if (!visibleBuildings.contains(bench.building)) continue;
-            Text(F("workshop.site", "Queue {0}/{1}, {2} in production, {3} ready",
-                   {std::to_string(bench.queued), std::to_string(bench.max), std::to_string(bench.left), std::to_string(bench.done)}));
-        }
-        if (!running) {
-            if (Selected(T("workshop.goods.manual", "Manual targets"), s.goodsMode == 0)) s.goodsMode = 0;
+        if (!shown_.producing) {
+            if (Button(T("produce.mode.manual", "Manual targets"), s.produceMode == 0)) s.produceMode = 0;
             SameLine();
-            if (Selected(T("workshop.goods.rising", "Today's rising goods"), s.goodsMode == 1)) s.goodsMode = 1;
-            if (s.goodsMode == 1) {
-                Units(T("workshop.goods.rising_units", "Units of each rising good"), s.risingUnits, kMaximumUnits, 160);
-                s.risingUnits = std::max(1, s.risingUnits);
+            if (Button(T("produce.mode.rising", "Today's rising goods"), s.produceMode == 1)) s.produceMode = 1;
+        }
+        if (!shown_.producing && s.produceMode == 1) {
+            SameLine();
+            ui_items::NumberField(ui_, T("produce.option.rising_units", "Units per rising good") + "##rising-units", s.risingUnits, kMaximumUnits);
+            s.risingUnits = std::max(1, s.risingUnits);
+        }
+        if (!shown_.producing && s.produceMode == 0) {
+            if (Button(T("workshop.action.clear_targets", "Clear targets"))) s.produce.clear();
+            SameLine();
+            if (Button(T("produce.action.rising", "Fill rising goods"), !products.empty())) {
+                for (const auto* product : products) {
+                    if (product->price <= 0 || product->locked || product->materials.empty()) continue;
+                    auto it = std::find_if(s.produce.begin(), s.produce.end(),
+                        [&](const GoodsJob& job) { return job.recipe == product->recipe; });
+                    if (it != s.produce.end()) it->units = s.risingUnits;
+                    else if (s.produce.size() < kMaximumEntries) s.produce.push_back({product->recipe, s.risingUnits});
+                }
             }
         }
-        Check(T("workshop.collect", "Collect finished products"), s.goodsCollect);
-        if (Selected(T("workshop.list.all", "All"), !goodsFavoritesOnly_)) goodsFavoritesOnly_ = false;
-        SameLine();
-        if (Selected(T("workshop.list.favorites", "Favorites"), goodsFavoritesOnly_)) goodsFavoritesOnly_ = true;
-        if (shown_.goods.empty()) return;
-        if (goodsFavoritesOnly_ && std::none_of(shown_.goods.begin(), shown_.goods.end(), [&](const Good& good) {
-                return GoodsCategory(good) == goodsView_ && !good.locked && IsFavorite(s.favoriteGoods, good.id);
-            })) {
-            const char* key = goodsView_ == 1 ? "workshop.leather.fav.empty" : goodsView_ == 2 ? "workshop.textile.fav.empty"
-                            : goodsView_ == 3 ? "workshop.smelt.fav.empty" : "workshop.goods.fav.empty";
-            Text(T(key, "No favorite recipes yet; press the star after a recipe name."));
+        if (region == 0) {
+            if (shown_.benches.empty()) Text(T("produce.no_site", "No production building in the home"));
+            // Only buildings with something in their queue are listed; an idle home would otherwise
+            // repeat one line per processing building above the cards.
+            for (const auto& bench : shown_.benches)
+                if (bench.queued > 0 || bench.left > 0 || bench.done > 0)
+                    Text(F("workshop.site", "Queue {0}/{1}, {2} in production, {3} ready",
+                           {std::to_string(bench.queued), std::to_string(bench.max), std::to_string(bench.left), std::to_string(bench.done)}));
+        }
+        Check(T("workshop.collect", "Collect finished products"), s.produceCollect);
+        if (products.empty()) {
+            if (region != 0) Text(T("produce.no_region", "No matching building in the home"));
             return;
         }
-        const bool manual = s.goodsMode == 0;
-        if (!ui_->begin_child(ui_->user, StringView("workshop-goods"), 0, 0, 0)) {
+        const int mask = 1 << region;
+        int only = (s.favoriteRegions & mask) != 0;
+        Check(T("workshop.star.only", "Favorites only"), only);
+        if (only) {
+            s.favoriteRegions |= mask;
+            std::erase_if(products, [&](const Product* product) { return !s.favoriteProducts.contains(product->recipe); });
+        } else s.favoriteRegions &= ~mask;
+        DrawProduceSteps();
+        const auto child = "workshop-produce-" + std::to_string(region);
+        if (!ui_->begin_child(ui_->user, StringView(child), 0, 0, 0)) {
             ui_->end_child(ui_->user);
             return;
         }
-        if (ui_->begin_table(ui_->user, StringView("workshop-goods-table"), 6, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) {
+        const auto grid = "produce-grid-" + std::to_string(region);
+        ui_items::Grid(ui_, grid.c_str(), 300.f, products.size(),
+                       [&](std::size_t index) { ProductCard(*products[index], running); });
+        ui_->end_child(ui_->user);
+        std::erase_if(s.produce, [](const GoodsJob& job) { return job.units == 0; });
+    }
+    void ProductCard(const Product& product, bool running) {
+        auto& s = settings_;
+        const auto id = std::to_string(product.recipe);
+        if (Selected(Label(product.item, product.name) + "##produce-pick-" + id, produceDetail_ == product.item))
+            produceDetail_ = produceDetail_ == product.item ? 0 : product.item;
+        SameLine();
+        icons_.Draw(product.item);
+        Favorite(s.favoriteProducts, product.recipe, "product-" + id);
+        Text(F("produce.stock_line", "Stock {0}", {std::to_string(product.stock)}));
+        SameLine();
+        PriceBadge(product.price);
+        if (!product.options.empty()) {
+            const auto total = static_cast<int>(product.options.size());
+            const int requested = Choice(settings_, product.recipe);
+            const int selected = requested >= 0 && requested < total ? requested : product.BestOption();
+            const auto& option = product.options[static_cast<std::size_t>(selected)];
+            if (!running) {
+                if (Button("<##produce-option-prev-" + id))
+                    SetChoice(settings_, product.recipe, requested <= -1 ? total - 1 : requested - 1);
+                SameLine();
+            }
+            if (requested < 0) { Text(T("produce.option.auto", "Auto")); SameLine(); }
+            if (icons_.Draw(option.item)) SameLine();
+            Text(F("produce.option.source", "{0} x{1}", {Label(option.item, option.name), std::to_string(option.per)}));
+            if (!running) {
+                SameLine();
+                if (Button(">##produce-option-next-" + id))
+                    SetChoice(settings_, product.recipe, requested + 1 >= total ? -1 : requested + 1);
+            }
+        }
+        const auto possible = shown_.producePossible.find(product.item);
+        Text(F("produce.possible_line", "Possible {0}",
+               {possible != shown_.producePossible.end() ? std::to_string(possible->second) : std::string{"-"}}));
+        if (running) {
+            const auto left = shown_.produceLeft.find(product.recipe);
+            if (left != shown_.produceLeft.end())
+                Text(F("produce.left_line", "Left {0}", {std::to_string(left->second)}));
+        } else if (product.locked) {
+            Text(T("workshop.locked", "Locked"));
+        } else if (s.produceMode == 1) {
+            Text(product.price > 0 ? std::to_string(s.risingUnits) : std::string{"-"});
+        } else if (!product.materials.empty() || !product.options.empty()) {
+            auto it = std::find_if(s.produce.begin(), s.produce.end(),
+                [&](const GoodsJob& job) { return job.recipe == product.recipe; });
+            int units = it == s.produce.end() ? 0 : it->units;
+            if (ui_items::NumberField(ui_, T("produce.col.target", "Target") + "##produce-units-" + id, units, kMaximumUnits)) {
+                if (it != s.produce.end()) it->units = units;
+                else if (units > 0 && s.produce.size() < kMaximumEntries) s.produce.push_back({product.recipe, units});
+            }
+        }
+    }
+
+    // The picked product: its price, its materials per craft and the full step table of the target.
+    void DrawProduceSteps() {
+        if (produceDetail_ <= 0) return;
+        const auto product = std::find_if(shown_.produce.begin(), shown_.produce.end(),
+            [&](const Product& entry) { return entry.item == produceDetail_; });
+        if (product == shown_.produce.end()) return;
+        Text(F("produce.detail.title", "{0} in steps", {Label(product->item, product->name)}));
+        SameLine();
+        icons_.Draw(product->item);
+        if (product->price != 0) {
+            Text(T("produce.detail.price_label", "Today's price"));
+            SameLine();
+            PriceBadge(product->price);
+        }
+        for (const auto& material : product->materials)
+            Text(F("workshop.material", "  {0} x{1} (have {2})",
+                   {Label(material.item, material.name), std::to_string(material.per), std::to_string(material.have)}));
+        if (shown_.produceDetail != produceDetail_ || shown_.produceSteps.empty()) return;
+        if (!ui_->begin_child(ui_->user, StringView("produce-steps"), 0, 160, 0)) {
+            ui_->end_child(ui_->user);
+            return;
+        }
+        if (ui_->begin_table(ui_->user, StringView("produce-steps-table"), 4, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) {
             ui_->table_next_row(ui_->user);
-            if (Column()) Text(T("workshop.col.good", "Good"));
-            if (Column()) Text(T("workshop.col.price", "Price"));
-            if (Column()) Text(T("workshop.col.materials", "Materials"));
-            if (Column()) Text(T("workshop.col.possible", "Possible"));
-            if (Column()) Text(T("workshop.col.target", "Target"));
-            if (Column()) Text(T("workshop.col.left", "Left"));
-            for (const auto& good : shown_.goods) {
-                if (GoodsCategory(good) != goodsView_) continue;
-                if (goodsFavoritesOnly_ && !IsFavorite(s.favoriteGoods, good.id)) continue;
+            if (Column()) Text(T("produce.detail.material", "Material"));
+            if (Column()) Text(T("produce.detail.need", "Needed"));
+            if (Column()) Text(T("produce.col.stock", "Stock"));
+            if (Column()) Text(T("produce.detail.short", "Short"));
+            for (const auto& line : shown_.produceSteps) {
                 ui_->table_next_row(ui_->user);
-                const auto id = std::to_string(good.id);
-                if (Column()) {
-                    Text(Label(good.out, good.name));
-                    SameLine();
-                    if (Button((IsFavorite(s.favoriteGoods, good.id) ? "★" : "☆") + std::string("##goods-fav-") + id))
-                        ToggleFavorite(s.favoriteGoods, good.id);
-                }
-                if (Column()) Text(Price(good.price));
-                int possible = good.materials.empty() ? 0 : INT32_MAX;
-                std::string materials;
-                for (const auto& material : good.materials) {
-                    materials += (materials.empty() ? "" : ", ") + Label(material.item, material.name) + " x" + std::to_string(material.per);
-                    possible = std::min(possible, material.per > 0 ? material.have / material.per : 0);
-                }
-                if (Column()) {
-                    if (good.optionItems.size() > 1) {
-                        if (Button(materials + T("workshop.goods.material_switch", " [Change materials]") + "##goods-mat-" + id)) {
-                            int current = good.materials.empty() ? 0 : good.materials.back().item;
-                            auto at = std::find(good.optionItems.begin(), good.optionItems.end(), current);
-                            int next = good.optionItems.front();
-                            if (at != good.optionItems.end()) next = good.optionItems[(at - good.optionItems.begin() + 1) % good.optionItems.size()];
-                            auto entry = std::find_if(s.goodsPicks.begin(), s.goodsPicks.end(), [&](const GoodsPick& pick) { return pick.recipe == good.id; });
-                            if (entry != s.goodsPicks.end()) entry->item = next;
-                            else if (s.goodsPicks.size() < kMaximumEntries) s.goodsPicks.push_back({good.id, next});
-                            if (good.id == 301002) s.charcoalWood = next;
-                            nextRefresh_ = {};
-                        }
-                    } else Text(materials);
-                }
-                if (Column()) Text(good.locked ? T("workshop.locked", "Locked") : std::to_string(possible));
-                if (Column()) {
-                    auto it = std::find_if(s.goods.begin(), s.goods.end(), [&](const GoodsJob& job) { return job.recipe == good.id; });
-                    int units = it == s.goods.end() ? 0 : it->units;
-                    if (!manual) Text(good.price > 0 ? std::to_string(s.risingUnits) : std::string{"-"});
-                    else if (running) {
-                        const auto left = shown_.goodsLeft.find(good.id);
-                        Text(std::to_string(left != shown_.goodsLeft.end() ? left->second : units));
-                    } else if (good.locked) Text(std::to_string(units));
-                    else if (Units("##goods-units-" + id, units, kMaximumUnits)) {
-                        if (it != s.goods.end()) it->units = units;
-                        else if (units > 0 && s.goods.size() < kMaximumEntries) s.goods.push_back({good.id, units});
-                    }
-                }
-                if (Column()) {
-                    const auto left = shown_.goodsLeft.find(good.id);
-                    Text(running && left != shown_.goodsLeft.end() ? std::to_string(left->second) : std::string{"-"});
-                }
+                if (Column())
+                    Text(std::string(static_cast<std::size_t>(std::max(0, line.depth)) * 2, ' ') + Label(line.item, line.name));
+                if (Column()) Text(std::to_string(line.need));
+                if (Column()) Text(std::to_string(line.have));
+                if (Column()) Text(line.craftable ? std::string{} : std::to_string(std::max(0, line.need - line.have)));
             }
             ui_->end_table(ui_->user);
         }
         ui_->end_child(ui_->user);
-        std::erase_if(s.goods, [](const GoodsJob& job) { return job.units == 0; });
     }
 
     void DrawOptions() {
@@ -1544,9 +1854,14 @@ private:
     }
     void DrawContent() {
         const auto now = Clock::now();
-        if (now >= nextRefresh_ || detail_ != sentDetail_) {
+        produceTab_ = produceActive_;
+        produceActive_ = false;
+        if (now >= nextRefresh_ || detail_ != sentDetail_ || produceDetail_ != sentProduceDetail_ ||
+            produceTab_ != sentProduceTab_) {
             nextRefresh_ = now + 3s;
             sentDetail_ = detail_;
+            sentProduceDetail_ = produceDetail_;
+            sentProduceTab_ = produceTab_;
             Send(Kind::Refresh);
         }
         if (!layoutError_.empty()) Wrapped(F("workshop.status.error", "Error: {0}", {layoutError_}));
@@ -1566,12 +1881,13 @@ private:
         };
         tab(T("workshop.tab.hatch", "Hatching"), [&] { DrawHatch(); });
         tab(T("workshop.tab.cook", "Cooking"), [&] { DrawCook(); });
-        tab(T("workshop.tab.goods", "Goods"), [&] { if (goodsView_ != 0) { goodsView_ = 0; nextRefresh_ = {}; } DrawGoods(); });
-        tab(T("workshop.tab.leather", "Leather"), [&] { if (goodsView_ != 1) { goodsView_ = 1; nextRefresh_ = {}; } DrawGoods(); });
-        tab(T("workshop.tab.cloth", "Cloth"), [&] { if (goodsView_ != 2) { goodsView_ = 2; nextRefresh_ = {}; } DrawGoods(); });
-        tab(T("workshop.tab.furnace", "Furnace"), [&] { if (goodsView_ != 3) { goodsView_ = 3; nextRefresh_ = {}; } DrawGoods(); });
-        tab(T("workshop.tab.element_furnace", "Elemental Furnace"), [&] { if (goodsView_ != 4) { goodsView_ = 4; nextRefresh_ = {}; } DrawGoods(); });
-        tab(T("workshop.tab.resonance", "Resonance Altar"), [&] { if (goodsView_ != 5) { goodsView_ = 5; nextRefresh_ = {}; } DrawGoods(); });
+        tab(T("workshop.tab.produce", "Production"), [&] { DrawProduce(0); });
+        tab(T("workshop.tab.resonance", "Resonance"), [&] { DrawProduce(1); });
+        tab(T("workshop.tab.element", "Element"), [&] { DrawProduce(2); });
+        tab(T("workshop.tab.alchemy", "Alchemy"), [&] { DrawProduce(3); });
+        tab(T("workshop.tab.leather", "Leather"), [&] { DrawProduce(4); });
+        tab(T("workshop.tab.cloth", "Cloth"), [&] { DrawProduce(5); });
+        tab(T("workshop.tab.furnace", "Furnace"), [&] { DrawProduce(6); });
         tab(T("workshop.tab.options", "Options"), [&] { DrawOptions(); });
         tab(T("workshop.tab.log", "Log"), [&] { DrawLog(); });
         ui_->end_tab_bar(ui_->user);
@@ -1580,52 +1896,55 @@ private:
     const Localizer* text_{};
     const CabbirdCoreServiceV1* core_{};
     const CabbirdUiServiceV1* ui_{};
+    ui_items::Icons icons_;
     ConfigStore config_;
     ConfigStore resume_;
     std::atomic_bool resumeEnabled_{true};  // Render writes, Game reads
     Resume resumeSaved_;                    // Game: last state written
     std::vector<Command> resumed_;          // Load fills, Game sends once: the last session's runs
-    std::optional<std::pair<std::set<int>, std::map<int, int>>> risingResume_;  // Load fills, StartGoods takes
-    Home hatchHome_, cookHome_, goodsHome_;
+    Home hatchHome_, cookHome_, produceHome_;
     bool hatchCardWarned_{};  // the unreadable catch cards were logged for this hatching run
     Layout layout_;  // from the package Profile, immutable after Bind
     std::string layoutError_;
 
     // Render-owned.
     Settings settings_;
+    bool settingsDirty_{};
     std::vector<Command> outbox_;
     Shared shown_;
     Clock::time_point nextRefresh_{};
     int detail_{}, sentDetail_{-1};
-    int detailQuality_{1};
-    int goodsView_{};  // render-only selected goods tab: 0 goods, 1 leather, 2 cloth, 3 furnace, 4 element furnace, 5 resonance altar
-    bool cookFavoritesOnly_{};
-    bool goodsFavoritesOnly_{};
-    bool hatchPrismaticOpen_{};
-    bool hatchHatchingOpen_{};
-    bool hatchAffixOpen_{};
-    bool hatchEggKindsOpen_{};
-    bool cookingWasVisible_{};
-    std::set<int> goodsLeftSeen_;
-    std::uint64_t goodsStopVersionSeen_{};
+    int produceDetail_{}, sentProduceDetail_{-1};
+    bool produceActive_{}, produceTab_{}, sentProduceTab_{};
 
     // Shared; render only try_locks.
     std::mutex lock_;
     std::vector<Command> inbox_;
     Shared status_;
+    Settings persisted_;
+    std::map<std::pair<bool, int>, int> deductions_;
 
     // Game-owned.
     native::Cache metadata_;
-    std::map<std::pair<int, int>, int> materialRows_;
     Hatchery hatchery_;
-    Producer cook_, goods_;
-    std::map<int, std::set<int>> cookSites_, goodsSites_;
-    std::set<int> rising_;
-    std::set<int> goodsActive_;  // goods tabs currently being produced (0 goods, 1 leather, 2 cloth, 3 furnace, 4 element, 5 resonance)
+    Producer cook_, produce_;
+    std::map<int, std::set<int>> cookSites_, productSites_;
+    std::map<int, std::array<int, kQualities>> cookProducts_;
+    std::map<int, std::array<int, kQualities>> cookIcons_;
+    std::map<int, std::vector<Material>> materialGroups_;
+    std::set<std::int32_t> productionGroups_;
+    std::map<std::int32_t, int> regionByGroup_;
+    std::vector<RegionRule> regionRules_;
+    std::size_t buildingsSeen_{};
+    Clock::time_point nextDiscover_{};
+    bool produceTabSeen_{};
     std::vector<Command> work_;
     Shared local_;
-    Settings hatchRun_, cookRun_, goodsRun_, settingsSeen_;
-    bool hatching_{}, cooking_{}, crafting_{};
+    Settings hatchRun_, cookRun_, produceRun_, settingsSeen_;
+    bool hatching_{}, cooking_{}, producing_{};
+    std::set<int> activeProduceRegions_;
+    std::set<int> rising_;
+    std::optional<std::pair<std::set<int>, std::map<int, int>>> risingResume_;
     Clock::time_point nextTick_{};
 };
 } // namespace cabbird::plugins::workshop

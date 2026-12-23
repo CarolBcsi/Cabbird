@@ -254,9 +254,10 @@ foreach ($name in $Plugin) {
             }
         }
         # Local helper wrappers such as ScopedLabel("key","fallback"),
-        # TextLocalized(ui,"key","fallback") and LocalizedStatus("key","fallback")
+        # TextLocalized(ui,"key","fallback"), LocalizedStatus("key","fallback")
+        # and short panel-local T("key","fallback") helpers
         # take both literals directly; the localizer.* form above cannot see them.
-        foreach ($match in [regex]::Matches($source, '(?:ScopedLabel|TextLocalized|LocalizedStatus)\s*\(\s*(?:[^,"()]*,\s*)?"([^"]+)"\s*,\s*"((?:[^"\\]|\\.)*)"')) {
+        foreach ($match in [regex]::Matches($source, '(?:ScopedLabel|TextLocalized|LocalizedStatus|T)\s*\(\s*(?:[^,"()]*,\s*)?"([^"]+)"\s*,\s*"((?:[^"\\]|\\.)*)"')) {
             $used[$match.Groups[1].Value] = $file.Name
             $english[$match.Groups[1].Value] = $match.Groups[2].Value
         }

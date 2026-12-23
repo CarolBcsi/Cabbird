@@ -18,6 +18,10 @@
   "builds": [
     "ap-*"
   ],
+  "conflicts": [
+    "sakuya.route-capture",
+    "sakuya.boss-kibo"
+  ],
   "loadPhase": "game-ready",
   "services": [
     {

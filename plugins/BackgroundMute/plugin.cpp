@@ -44,6 +44,8 @@ struct Context {
     std::mutex mutex;
     std::condition_variable wake;
     bool stopping{};     // guarded by mutex
+    bool worker_exited{true}; // guarded by mutex
+    std::atomic_bool worker_failed{};
     std::atomic_bool com_logged{};
     std::atomic_bool session_logged{};
     std::atomic_bool restore_logged{};
@@ -140,8 +142,19 @@ bool RestoreSessions(SavedSessions& saved) noexcept {
 }
 
 void WorkerLoop(Context* context) noexcept {
+    struct Completion {
+        Context* context;
+        ~Completion() {
+            {
+                std::scoped_lock lock(context->mutex);
+                context->worker_exited = true;
+            }
+            context->wake.notify_all();
+        }
+    } completion{context};
     const HRESULT initialized = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(initialized)) {
+        context->worker_failed.store(true);
         LogOnce(*context, context->com_logged, context->texts.com_failed);
         return;
     }
@@ -173,11 +186,16 @@ void WorkerLoop(Context* context) noexcept {
             }
         }
     } catch (...) {
+        context->worker_failed.store(true);
         LogOnce(*context, context->restore_logged, context->texts.mute_failed);
     }
-    if (!RestoreSessions(saved))
+    // A stop that exceeds the host deadline is quarantined and is not called
+    // again. Keep the original apartment and failed sessions alive until they
+    // recover instead of discarding the only restoration state on worker exit.
+    while (!RestoreSessions(saved)) {
         LogOnce(*context, context->restore_logged, context->texts.mute_failed);
-    saved.clear(); // Release COM objects before the apartment goes away.
+        std::this_thread::sleep_for(kPollInterval);
+    }
     ::CoUninitialize();
 }
 
@@ -212,6 +230,8 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
         if (context.worker.joinable()) return Ok();
         std::scoped_lock lock(context.mutex);
         context.stopping = false;
+        context.worker_exited = false;
+        context.worker_failed.store(false);
         context.worker = std::thread(WorkerLoop, &context);
         return Ok();
     } catch (...) {
@@ -219,7 +239,7 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
     }
 }
 
-CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
+CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t deadline_milliseconds) noexcept {
     if (raw == nullptr) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     auto& context = *static_cast<Context*>(raw);
     try {
@@ -228,7 +248,17 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
             context.stopping = true;
         }
         context.wake.notify_all();
-        if (context.worker.joinable()) context.worker.join();
+        if (context.worker.joinable()) {
+            std::unique_lock lock(context.mutex);
+            // A timeout quarantines this generation. Keep the owned worker,
+            // apartment and restoration state alive until audio recovers.
+            if (!context.wake.wait_for(lock, std::chrono::milliseconds(deadline_milliseconds),
+                                       [&context] { return context.worker_exited; }))
+                return {CABBIRD_STATUS_V1_TIMEOUT, 0, {}};
+            lock.unlock();
+            context.worker.join();
+        }
+        if (context.worker_failed.load()) return {CABBIRD_STATUS_V1_FAILED, 0, {}};
         return Ok();
     } catch (...) {
         return {CABBIRD_STATUS_V1_FAILED, 0, {}};
@@ -251,7 +281,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
                    StringView("cabbird.background-mute"), StringView("Background Mute"),
-                   StringView("Cabbird"), StringView("1.0.0"),
+                   StringView("Cabbird; CarolBicsi"), StringView("1.0.1"),
                    Load, Start, Stop, Unload, nullptr, nullptr};
     return Ok();
 }

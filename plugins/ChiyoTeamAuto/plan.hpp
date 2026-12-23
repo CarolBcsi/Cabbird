@@ -122,6 +122,6 @@ inline LegacyPlan ParseLegacyPlan(const Json& j) {
 }
 inline std::vector<std::string> ParseLibraryManifest(const Json& j) {
     Check(j.is_object()&&j.at("schema")==1&&j.at("plans").is_array(),"Invalid plan library manifest");std::vector<std::string> result;std::set<std::string> seen;
-    for(const auto& item:j.at("plans")){auto name=Label(item);Check(name.size()>5&&name.ends_with(".json")&&name!="manifest.json"&&name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-. ")==std::string::npos&&name.front()!='.'&&name.front()!=' ',"Invalid plan filename");if(seen.insert(name).second)result.push_back(std::move(name));}return result;
+    for(const auto& item:j.at("plans")){auto name=Label(item);Check(name.size()>5&&name.size()<=255&&name.find("..")==std::string::npos&&name.ends_with(".json")&&name!="manifest.json"&&name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-. ")==std::string::npos&&name.front()!='.'&&name.front()!=' ',"Invalid plan filename");if(seen.insert(name).second)result.push_back(std::move(name));}return result;
 }
 } // namespace chiyo_team_auto

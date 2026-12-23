@@ -18,6 +18,10 @@
   "builds": [
     "ap-*"
   ],
+  "conflicts": [
+    "lienchu.work-kibo",
+    "sakuya.boss-kibo"
+  ],
   "loadPhase": "game-ready",
   "services": [
     {

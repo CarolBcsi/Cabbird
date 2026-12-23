@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "id": "cabbird.home-automation",
   "name": "Home Automation",
-  "description": "Water and harvest crops, replant seeds, collect ranch drops and home rewards, run the stone mill, hatch eggs, cook and craft goods. One-press Kibo petting is included.",
-  "author": "Cabbird / Sakuya / YuFermion (Kibo Care)",
+  "description": "Automates home farming, milling, hatching, cooking and multi-step production, with rarity-framed item cards and separate tabs for special production buildings.",
+  "author": "Cabbird / Sakuya / Compeador / doughnutbean / laoyb / Stars426 / subsharp / YuFermion / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.4.2",
+  "version": "1.6.20",
   "entry": "plugin.dll",
   "api": {
     "major": 1,
@@ -49,11 +49,19 @@
       "minVersion": 2
     },
     {
+      "id": "cabbird.unity.player",
+      "minVersion": 1
+    },
+    {
       "id": "cabbird.game-lifecycle",
       "minVersion": 1
     },
     {
       "id": "cabbird.input",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.texture",
       "minVersion": 1
     },
     {
@@ -68,23 +76,19 @@
     },
     {
       "id": "cabbird.json",
-      "minVersion": 1,
-      "optional": true
-    },
-    {
-      "id": "cabbird.unity.player",
       "minVersion": 1
     }
   ],
   "capabilities": [
     "ui",
     "ui-window",
+    "ui-texture",
     "configuration",
     "scheduler",
     "unity-il2cpp",
+    "unity-player-snapshot",
     "input",
     "json",
-    "interop-hook",
-    "unity-player-snapshot"
+    "interop-hook"
   ]
 }

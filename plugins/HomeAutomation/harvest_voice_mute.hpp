@@ -95,7 +95,6 @@ public:
     void Install(native::Runtime& r, const CabbirdUnityMethodHookServiceV1* service) {
         service_ = service;
         if (info_.handle.id) {
-            native::Require(sdk::Succeeded(service_->refresh(service_->user, info_.handle)), "The harvest sound hook changed");
             enabled_.store(true, std::memory_order_release);
             return;
         }
@@ -184,7 +183,6 @@ public:
     void Install(native::Runtime& r, const CabbirdUnityMethodHookServiceV1* service) {
         service_ = service;
         if (info_.handle.id) {
-            native::Require(sdk::Succeeded(service_->refresh(service_->user, info_.handle)), "The harvest voice hook changed");
             enabled_.store(true, std::memory_order_release);
             return;
         }

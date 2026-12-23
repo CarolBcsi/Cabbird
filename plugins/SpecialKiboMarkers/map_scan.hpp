@@ -72,7 +72,7 @@ class MapScan final {
 public:
     MapScan(const cabbird::sdk::Host&, const cabbird::sdk::Localizer&);
     ~MapScan();
-    // Automatic gates map-entry triggers only; manual bypasses the completed-map latch.
+    // Automatic waits 1s after a new map is ready; manual bypasses the delay and map latch.
     void Tick(const cabbird::sdk::il2cpp::Context&, bool automatic, bool manual = false,
               bool markersReady = true) noexcept;
     void Cancel(const cabbird::sdk::il2cpp::Context&) noexcept;

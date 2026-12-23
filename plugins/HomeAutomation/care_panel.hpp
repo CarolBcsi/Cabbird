@@ -79,24 +79,19 @@ struct MethodHookLease final {
 };
 
 struct Context {
-    explicit Context(const CabbirdHostApiV1* host) : text(host) {}
+    explicit Context(const cabbird::sdk::Localizer& localizer) : text(localizer) {}
 
-    cabbird::sdk::Localizer text;
+    const cabbird::sdk::Localizer& text;
     SettingsStore store;
     Settings settings{};
     std::mutex settingsMutex;
 
     const CabbirdCoreServiceV1* core{};
-    const CabbirdUiServiceV1* ui{};
-    const CabbirdWindowServiceV1* windows{};
     const CabbirdInputServiceV1* input{};
     const CabbirdIl2CppServiceV2* il2cpp{};
     const CabbirdUnityPlayerServiceV1* player{};
-    const CabbirdGameLifecycleServiceV1* lifecycle{};
     const CabbirdUnityMethodHookServiceV1* methodHooks{};
 
-    CabbirdGenerationHandleV1 window{};
-    CabbirdGenerationHandleV1 stopCleanup{};
     CabbirdGenerationHandleV1 hotkeyPrimary{};
     CabbirdGenerationHandleV1 hotkeyShift{};
     MethodHookSlot caressHook{};
@@ -150,11 +145,11 @@ bool KeyDownInSnapshot(const CabbirdInputSnapshotV1& sample, std::uint32_t vk) n
 }
 
 std::string FormatKeyName(const cabbird::sdk::Localizer& text, std::uint32_t vk) {
-    if (vk == 0u) return text.Text("settings.key_unbound", "Unbound");
+    if (vk == 0u) return text.Text("care.settings.key_unbound", "Unbound");
     if (vk == 0x04u || vk == 0x05u || vk == 0x06u) {
         const auto num = std::to_string(vk - 1u);
         const std::string_view args[]{num};
-        return text.Format("key.mouse", "Mouse {0}", args);
+        return text.Format("care.key.mouse", "Mouse {0}", args);
     }
     if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) {
         return std::string(1u, static_cast<char>(vk));
@@ -164,7 +159,7 @@ std::string FormatKeyName(const cabbird::sdk::Localizer& text, std::uint32_t vk)
     }
     const auto num = std::to_string(vk);
     const std::string_view args[]{num};
-    return text.Format("key.code", "Key {0}", args);
+    return text.Format("care.key.code", "Key {0}", args);
 }
 
 void CABBIRD_CALL OnCareHotkeyPressed(void* raw, CabbirdGenerationHandleV1,
@@ -326,22 +321,24 @@ void CABBIRD_CALL StartCaressDetour(rt::Object* self, rt::Object* heroEntity, rt
                 std::scoped_lock lock(c->interceptMutex);
                 if (c->interceptedQueue.size() < 8u) {
                     c->interceptedQueue.push_back({payload.result.petGuid, snapshot.interceptPetsAll != 0});
+                    return;
                 }
             } catch (...) {}
-            return;
         }
     }
 
     original(self, heroEntity, kiboAliveEntity, method);
 }
 
-void ReleaseMethodHook(Context& c) noexcept {
+bool ReleaseMethodHook(Context& c) noexcept {
     if (c.methodHooks && c.methodHooks->release && c.caressHook.info.handle.id != 0u) {
-        static_cast<void>(c.methodHooks->release(c.methodHooks->user, c.caressHook.info.handle));
+        const auto status = c.methodHooks->release(c.methodHooks->user, c.caressHook.info.handle);
+        if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return false;
     }
     c.caressHook.info = {sizeof(c.caressHook.info)};
     c.caressHook.passthrough.store(0u, std::memory_order_release);
     c.caressHook.method = nullptr;
+    return true;
 }
 
 void SyncMethodHook(Context& c, const CabbirdIl2CppApiV2& api, const Settings& settings) noexcept {
@@ -442,15 +439,6 @@ CabbirdStatusV1 CABBIRD_CALL RunCleanupGame(void* raw, const CabbirdIl2CppApiV2*
     return Ok();
 }
 
-CabbirdStatusV1 CABBIRD_CALL OnGameStopCleanup(void* raw) noexcept {
-    auto& c = *static_cast<Context*>(raw);
-    c.running.store(false, std::memory_order_release);
-    if (c.il2cpp && c.il2cpp->with_runtime_v2) {
-        static_cast<void>(c.il2cpp->with_runtime_v2(c.il2cpp->user, RunCleanupGame, &c));
-    }
-    return Ok();
-}
-
 // Fallback only when cabbird.input register_hotkey is unavailable on the host.
 bool PollCareKeyRisingEdge(Context& c, std::uint32_t careKey) noexcept {
     if (careKey == 0u || !c.input || !c.input->snapshot || c.capturingKey.load(std::memory_order_acquire)) {
@@ -529,102 +517,8 @@ void HandleKeyCapture(Context& c, Settings& settings) noexcept {
     c.captureStartSequence = sample.sequence;
 }
 
-CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
-    if (!host || !output) return MakeStatus(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
-    *output = nullptr;
+void UpdateContext(Context& c) noexcept {
     try {
-        auto c = std::make_unique<Context>(host);
-        const cabbird::sdk::Host services(host);
-        c->core = services.Query<CabbirdCoreServiceV1>(CABBIRD_CORE_SERVICE_V1_ID).get();
-        c->ui = services.Query<CabbirdUiServiceV1>(CABBIRD_UI_SERVICE_V1_ID).get();
-        c->windows = services.Query<CabbirdWindowServiceV1>(CABBIRD_WINDOW_SERVICE_V1_ID).get();
-        c->input = services.Query<CabbirdInputServiceV1>(CABBIRD_INPUT_SERVICE_V1_ID).get();
-        c->il2cpp = services.Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID, 2u).get();
-        c->player = services.Query<CabbirdUnityPlayerServiceV1>(CABBIRD_UNITY_PLAYER_SERVICE_V1_ID).get();
-        c->lifecycle = services.Query<CabbirdGameLifecycleServiceV1>(CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID).get();
-        c->methodHooks =
-            services.Query<CabbirdUnityMethodHookServiceV1>(CABBIRD_UNITY_METHOD_HOOK_SERVICE_V1_ID).get();
-
-        if (!c->core || !c->ui || !c->windows || !c->windows->register_window || !c->windows->release_window ||
-            !c->windows->state || !c->windows->begin || !c->windows->end || !c->input || !c->input->snapshot ||
-            !c->il2cpp || c->il2cpp->struct_size < sizeof(CabbirdIl2CppServiceV2) || !c->il2cpp->with_runtime_v2 ||
-            !c->player || !c->player->snapshot || !c->lifecycle || !c->lifecycle->register_stop_cleanup ||
-            !c->lifecycle->unregister_stop_cleanup) {
-            return MakeStatus(CABBIRD_STATUS_V1_UNAVAILABLE);
-        }
-
-        c->store.Bind(host, c->settings);
-        const auto reg = c->lifecycle->register_stop_cleanup(c->lifecycle->user, OnGameStopCleanup, c.get(),
-                                                             &c->stopCleanup);
-        if (!Succeeded(reg)) return reg;
-
-        *output = c.release();
-        return Ok();
-    } catch (...) {
-        return MakeStatus(CABBIRD_STATUS_V1_FAILED);
-    }
-}
-
-CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
-    try {
-        auto& c = *static_cast<Context*>(raw);
-        c.hotkeysDirty.store(true, std::memory_order_release);
-        g_active.store(&c, std::memory_order_release);
-        c.running.store(true, std::memory_order_release);
-        return Ok();
-    } catch (...) {
-        return MakeStatus(CABBIRD_STATUS_V1_FAILED);
-    }
-}
-
-CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
-    try {
-        auto& c = *static_cast<Context*>(raw);
-        c.running.store(false, std::memory_order_release);
-        c.capturingKey.store(false, std::memory_order_release);
-
-        ReleaseMethodHook(c);
-
-        CabbirdStatusV1 result = Ok();
-        if (!ReleaseHotkeys(c, &result)) {
-            LogWarningOnce(c, "Failed to release care hotkey on stop");
-        }
-        c.hotkeysSynced = false;
-        c.registeredHotkeyKey = 0u;
-
-        if (c.stopCleanup.id != 0u) {
-            const auto released = c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.stopCleanup);
-            if (Succeeded(released) || released.code == CABBIRD_STATUS_V1_NOT_FOUND) c.stopCleanup = {};
-            else result = released;
-        }
-
-        if (!c.engine.ReleaseHandlesLifecycle(c.il2cpp)) {
-            result = MakeStatus(CABBIRD_STATUS_V1_FAILED);
-        }
-        if (!c.store.Stop()) {
-            LogWarningOnce(c, "Failed to flush settings on stop");
-        }
-        if (c.window.id != 0u) {
-            const auto released = c.windows->release_window(c.windows->user, c.window);
-            if (Succeeded(released) || released.code == CABBIRD_STATUS_V1_NOT_FOUND) c.window = {};
-            else result = released;
-        }
-        return result;
-    } catch (...) {
-        return MakeStatus(CABBIRD_STATUS_V1_FAILED);
-    }
-}
-
-void CABBIRD_CALL Unload(void* raw) noexcept {
-    g_active.store(nullptr, std::memory_order_release);
-    try {
-        delete static_cast<Context*>(raw);
-    } catch (...) {}
-}
-
-void CABBIRD_CALL Update(void* raw, double) noexcept {
-    try {
-        auto& c = *static_cast<Context*>(raw);
         if (!c.running.load(std::memory_order_acquire)) return;
         c.gameThreadId.store(GetCurrentThreadId(), std::memory_order_release);
 
@@ -688,22 +582,18 @@ void DrawTab(Context& c, const CabbirdUiServiceV1* ui) noexcept {
         const Settings before = c.settings;
 
         // Live status summary.
-        if (!status.worldReady) {
-            ui->text(ui->user, StringView(c.text.Text("status.world_not_ready", "Status: Waiting to enter world")));
-        } else if (status.sweepActive) {
+        if (status.sweepActive) {
             const auto doneStr = std::to_string(status.completedCount);
             const auto queueStr = std::to_string(status.queuedCount);
             const auto roundStr = std::to_string(status.currentRound);
             const std::string_view args[]{doneStr, queueStr, roundStr};
             ui->text(ui->user,
-                     StringView(c.text.Format("status.running", "Petting: {0} done, {1} queued (round {2})", args)));
-        } else if (!status.inHome && c.settings.onlyInHome != 0) {
-            ui->text(ui->user, StringView(c.text.Text("status.not_in_home", "Status: Not in homestead")));
-        } else {
+                     StringView(c.text.Format("care.status.running", "Petting: {0} done, {1} queued (round {2})", args)));
+        } else if (status.worldReady) {
             const auto eligibleStr = std::to_string(status.eligibleCount);
             const auto totalStr = std::to_string(status.totalScopeCount);
             const std::string_view args[]{eligibleStr, totalStr};
-            ui->text(ui->user, StringView(c.text.Format("status.ready", "Homestead pettable Kibos: {0} / {1}", args)));
+            ui->text(ui->user, StringView(c.text.Format("care.status.ready", "Homestead pettable Kibos: {0} / {1}", args)));
         }
 
         if (status.hasLastResult) {
@@ -714,23 +604,23 @@ void DrawTab(Context& c, const CabbirdUiServiceV1* ui) noexcept {
                 const std::string_view args[]{petStr, expStr, lvStr};
                 ui->text(
                     ui->user,
-                    StringView(c.text.Format("status.last_result",
+                    StringView(c.text.Format("care.status.last_result",
                                              "Last result: {0} pets, +{1} favor, {2} level-ups", args)));
             } else {
                 ui->text(ui->user,
-                         StringView(c.text.Text("status.last_none", "Last result: No Kibos currently need petting")));
+                         StringView(c.text.Text("care.status.last_none", "Last result: No Kibos currently need petting")));
             }
         }
 
         // Primary action button.
         if (status.sweepActive) {
-            if (ui->button(ui->user, StringView(c.text.Label("action.stop", "Stop current petting", "kc.stop")), 0.0f,
+            if (ui->button(ui->user, StringView(c.text.Label("care.action.stop", "Stop current petting", "kc.stop")), 0.0f,
                            0.0f) != 0) {
                 c.pendingStopRequest.store(true, std::memory_order_release);
             }
         } else {
             if (ui->button(ui->user,
-                           StringView(c.text.Label("action.pet_now", "Pet all homestead Kibos now", "kc.petnow")),
+                           StringView(c.text.Label("care.action.pet_now", "Pet all homestead Kibos now", "kc.petnow")),
                            0.0f, 0.0f) != 0) {
                 if (c.settings.enabled != 0) {
                     c.pendingManualTrigger.store(true, std::memory_order_release);
@@ -740,17 +630,17 @@ void DrawTab(Context& c, const CabbirdUiServiceV1* ui) noexcept {
 
         ui->separator(ui->user);
 
-        ui->checkbox(ui->user, StringView(c.text.Label("settings.enabled", "Enable Kibo Care", "kc.enabled")),
+        ui->checkbox(ui->user, StringView(c.text.Label("care.settings.enabled", "Enable Kibo Care", "kc.enabled")),
                      &c.settings.enabled);
 
         // Keybind row.
-        ui->text(ui->user, StringView(c.text.Text("settings.care_key", "Care hotkey")));
+        ui->text(ui->user, StringView(c.text.Text("care.settings.care_key", "Care hotkey")));
         if (HAS_UI_FIELD(ui, same_line)) {
             ui->same_line(ui->user, 0.0f, -1.0f);
         }
         const bool listening = c.capturingKey.load(std::memory_order_acquire);
         const std::string keyBtn =
-            (listening ? c.text.Text("settings.key_listening", "Press a key (Esc cancels)")
+            (listening ? c.text.Text("care.settings.key_listening", "Press a key (Esc cancels)")
                        : FormatKeyName(c.text, c.settings.careKey)) +
             "###kc.bind";
         if (ui->button(ui->user, StringView(keyBtn), 0.0f, 0.0f) != 0) {
@@ -767,7 +657,7 @@ void DrawTab(Context& c, const CabbirdUiServiceV1* ui) noexcept {
         if (HAS_UI_FIELD(ui, same_line)) {
             ui->same_line(ui->user, 0.0f, -1.0f);
         }
-        if (ui->button(ui->user, StringView(c.text.Label("settings.key_reset", "Reset F8", "kc.reset")), 0.0f,
+        if (ui->button(ui->user, StringView(c.text.Label("care.settings.key_reset", "Reset F8", "kc.reset")), 0.0f,
                        0.0f) != 0) {
             c.capturingKey.store(false, std::memory_order_release);
             c.settings.careKey = kDefaultCareKey;
@@ -778,73 +668,73 @@ void DrawTab(Context& c, const CabbirdUiServiceV1* ui) noexcept {
         if (c.settings.enabled != 0 && c.settings.careKey != 0u &&
             c.hotkeyConflict.load(std::memory_order_acquire)) {
             ui->text(ui->user,
-                     StringView(c.text.Text("settings.key_conflict",
+                     StringView(c.text.Text("care.settings.key_conflict",
                                             "Hotkey conflicts with another binding; please rebind")));
         }
 
         ui->separator(ui->user);
-        ui->text(ui->user, StringView(c.text.Text("settings.section_targets", "Target Kibo scope")));
+        ui->text(ui->user, StringView(c.text.Text("care.settings.section_targets", "Target Kibo scope")));
         ui->checkbox(
             ui->user,
-            StringView(c.text.Label("settings.include_home_stationed",
+            StringView(c.text.Label("care.settings.include_home_stationed",
                                     "Homestead stationed Kibos (work, ranch, rest, hub)", "kc.home")),
             &c.settings.includeHomeStationed);
         ui->checkbox(
             ui->user,
-            StringView(c.text.Label("settings.include_formation", "Current formation Kibos", "kc.formation")),
+            StringView(c.text.Label("care.settings.include_formation", "Current formation Kibos", "kc.formation")),
             &c.settings.includeFormationPets);
         ui->checkbox(
             ui->user,
-            StringView(c.text.Label("settings.include_show_pets", "Homestead showcase Kibos", "kc.show")),
+            StringView(c.text.Label("care.settings.include_show_pets", "Homestead showcase Kibos", "kc.show")),
             &c.settings.includeShowPets);
         ui->checkbox(
             ui->user,
-            StringView(c.text.Label("settings.include_all_owned", "Also include all owned Kibos in Kibo Box",
+            StringView(c.text.Label("care.settings.include_all_owned", "Also include all owned Kibos in Kibo Box",
                                     "kc.allowned")),
             &c.settings.includeAllOwnedPets);
 
         ui->separator(ui->user);
-        ui->text(ui->user, StringView(c.text.Text("settings.section_behavior", "Execution & native F interaction")));
+        ui->text(ui->user, StringView(c.text.Text("care.settings.section_behavior", "Execution & native F interaction")));
         ui->checkbox(
             ui->user,
-            StringView(c.text.Label("settings.pet_until_cap", "Repeat automatically until daily favor cap",
+            StringView(c.text.Label("care.settings.pet_until_cap", "Repeat automatically until daily favor cap",
                                     "kc.untilcap")),
             &c.settings.petUntilDailyCap);
         ui->checkbox(
             ui->user,
-            StringView(c.text.Label("settings.skip_max_favor", "Skip Kibos already at max favor level",
+            StringView(c.text.Label("care.settings.skip_max_favor", "Skip Kibos already at max favor level",
                                     "kc.skipmax")),
             &c.settings.skipMaxFavorLevel);
         ui->checkbox(
             ui->user,
-            StringView(c.text.Label("settings.record_count", "Also report caress count (dailies & achievements)",
+            StringView(c.text.Label("care.settings.record_count", "Also report caress count (dailies & achievements)",
                                     "kc.record")),
             &c.settings.recordCaressCount);
         ui->checkbox(
             ui->user,
-            StringView(c.text.Label("settings.show_native_hud", "Show native favor-up HUD above nearby Kibos",
+            StringView(c.text.Label("care.settings.show_native_hud", "Show native favor-up HUD above nearby Kibos",
                                     "kc.hud")),
             &c.settings.showNativeHud);
         ui->checkbox(
             ui->user,
-            StringView(c.text.Label("settings.intercept_native",
+            StringView(c.text.Label("care.settings.intercept_native",
                                     "Intercept native F petting (skip crouch animation)", "kc.intercept")),
             &c.settings.interceptNativeCaress);
         if (c.settings.interceptNativeCaress != 0) {
             ui->checkbox(
                 ui->user,
-                StringView(c.text.Label("settings.intercept_all",
+                StringView(c.text.Label("care.settings.intercept_all",
                                         "Also pet all target Kibos when intercepting native F", "kc.interceptall")),
                 &c.settings.interceptPetsAll);
         }
         ui->checkbox(
             ui->user,
-            StringView(c.text.Label("settings.auto_enter_home", "Auto-pet once when entering homestead",
+            StringView(c.text.Label("care.settings.auto_enter_home", "Auto-pet once when entering homestead",
                                     "kc.autoenter")),
             &c.settings.autoCareOnEnterHome);
         ui->checkbox(
             ui->user,
-            StringView(c.text.Label("settings.only_in_home", "Only active inside homestead", "kc.onlyhome")),
+            StringView(c.text.Label("care.settings.only_in_home", "Only active inside homestead", "kc.onlyhome")),
             &c.settings.onlyInHome);
 
         Sanitize(c.settings);
@@ -860,5 +750,78 @@ void DrawTab(Context& c, const CabbirdUiServiceV1* ui) noexcept {
 inline void WindowHidden(Context& c) noexcept {
     c.capturingKey.store(false, std::memory_order_release);
 }
+
+class Panel final {
+public:
+    CabbirdStatusV1 Bind(const CabbirdHostApiV1* host, const cabbird::sdk::Localizer& text,
+                         const CabbirdCoreServiceV1* core) noexcept {
+        if (!host || context_) return MakeStatus(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
+        try {
+            auto c = std::make_unique<Context>(text);
+            const cabbird::sdk::Host services(host);
+            c->core = core;
+            c->input = services.Query<CabbirdInputServiceV1>(CABBIRD_INPUT_SERVICE_V1_ID).get();
+            c->player = services.Query<CabbirdUnityPlayerServiceV1>(CABBIRD_UNITY_PLAYER_SERVICE_V1_ID).get();
+            c->methodHooks = services.Query<CabbirdUnityMethodHookServiceV1>(CABBIRD_UNITY_METHOD_HOOK_SERVICE_V1_ID).get();
+            if (!c->core || !c->input || !c->input->snapshot || !c->input->was_pressed ||
+                !c->player || !c->player->snapshot)
+                return MakeStatus(CABBIRD_STATUS_V1_UNAVAILABLE);
+            if (!c->store.Bind(host, c->settings)) return MakeStatus(CABBIRD_STATUS_V1_UNAVAILABLE);
+            c->running.store(true, std::memory_order_release);
+            g_active.store(c.get(), std::memory_order_release);
+            context_ = std::move(c);
+            return Ok();
+        } catch (...) { return MakeStatus(CABBIRD_STATUS_V1_FAILED); }
+    }
+
+    // Called by the parent plugin in the Game domain.
+    void Update(const CabbirdIl2CppServiceV2* il2cpp) noexcept {
+        if (!context_ || !il2cpp || il2cpp->struct_size < sizeof(*il2cpp) || !il2cpp->with_runtime_v2) return;
+        context_->il2cpp = il2cpp;
+        UpdateContext(*context_);
+    }
+
+    // The parent plugin's game-stop cleanup owns this ordering.
+    CabbirdStatusV1 Cleanup() noexcept {
+        if (!context_) return Ok();
+        auto& c = *context_;
+        c.running.store(false, std::memory_order_release);
+        const bool hookReleased = ReleaseMethodHook(c);
+        if (!c.il2cpp || !c.il2cpp->with_runtime_v2) {
+            return hookReleased ? Ok() : MakeStatus(CABBIRD_STATUS_V1_FAILED);
+        }
+        const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, RunCleanupGame, &c);
+        return hookReleased ? status : MakeStatus(CABBIRD_STATUS_V1_FAILED);
+    }
+
+    bool Stop() noexcept {
+        if (!context_) return true;
+        auto& c = *context_;
+        c.running.store(false, std::memory_order_release);
+        c.capturingKey.store(false, std::memory_order_release);
+        const bool hooks = ReleaseMethodHook(c);
+        CabbirdStatusV1 status = Ok();
+        const bool released = ReleaseHotkeys(c, &status);
+        const bool handles = c.engine.ReleaseHandlesLifecycle(c.il2cpp);
+        bool queued;
+        { std::scoped_lock lock(c.settingsMutex); queued = c.store.QueueSave(c.settings); }
+        const bool saved = c.store.Stop();
+        if (!hooks || !released || !handles || !queued || !saved) return false;
+        Context* expected = &c;
+        g_active.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+        return true;
+    }
+
+    void Draw(const CabbirdUiServiceV1* ui) noexcept {
+        if (context_) kibo_care_embed::DrawTab(*context_, ui);
+    }
+    void DrawTab(const CabbirdUiServiceV1* ui) noexcept { Draw(ui); }
+    void WindowHidden() noexcept {
+        if (context_) kibo_care_embed::WindowHidden(*context_);
+    }
+
+private:
+    std::unique_ptr<Context> context_;
+};
 
 } // namespace kibo_care_embed

@@ -164,3 +164,8 @@ Fitting and partition references are derived from Azur Promilia client assets.
 Game asset names and rights remain with their respective owners.
 See plugins/SpecialDormOutfit/NOTICE in the source tree or assets/NOTICE
 in the packaged plugin for the full attribution.
+
+SpecialKiboDaily is based on Kibo Daily by z1364525045.
+Local adaptation and persistence changes by CarolBicsi.
+Source: https://github.com/CabbirdAP/Cabbird/pull/328
+License: AGPL-3.0-only.

@@ -1,5 +1,21 @@
 # 日服游戏更新后的 metadata dump 指引
 
+2026-12-23 奖励 ABI 更正。既有配对 dump.cs 第 46892 行 Gameplay.UI.Manager.Reward.InteractType 为 class，不能与 WorldInteract 下同名 enum 混淆。ShowReward 的列表、Rewards、RewardShowBundle 重载及 ShowItemServerRewardsNotSort 对应参数在原生 detour 必须为对象指针。只核对参数数目和方法名不足以验证 ABI，须核对完整命名空间、引用/值类型、每个参数宽度及静态/实例接收者。四次既有崩溃对象地址丢失高 32 位，离线生产 detour 高位指针回归修前失败、修后通过。当前客户端安装目录实查为 E:/YostarGames/AZUPRO_JP，下面 D 盘路径属于历史记录；本轮仍按用户指定沿用可读 dump 和 JP 表，未重新生成或证明全部新客户端二进制匹配。
+
+2026-12-23 再核当前 E 盘安装文件，GameAssembly.dll 为 311160832 字节，SHA256 B5AF96A0DF164E246C9C5C89DD8B83CE7359F32D2A390E61681629A0F0EB244F，与上述配对源一致。原始 metadata 文件为 55575188 字节，SHA256 D042563F687437470B9B1E731A9DD4D5C27E592D3972AA1A2DB5411399511433；它与可读输出是不同文件，不混用两者哈希，本轮只读取既有输出。
+
+PR #328 SpecialKiboDaily 复用同一既有 dump。使用的是约 681564 行的 `Lens.Gameplay.UI.PetData`，其中 `special` 为 `Protocal.Cs.PetSpecialType`，`catchItem`、`catchLevel` 为 `uint`。约 2265847 行的枚举显示 0 为普通，1–5 为五种特殊，6 为未定义。`Lens.Gameplay.Modules.Azur.EnemyUnit` 的 `OnEntityDead(EntityHandle)` 与 `OnEntityDying(EntityHandle)` 在约 202053、202056 行，`EntityHandle` 是引用类型。声明无法确认两个回调的实机时序和复生去重。日服评分表有九档，`GetPetGradeNew(ulong)` 返回 `ValueTuple<int,int>`，第二项语义、六维／移速 ID 与 `catchLevel == 0` 是否覆盖全部孵化来源仍待核实。没有生成新 dump。
+
+#326 补证：35107086 dump.cs 第 332140 行 OnEntityDead(int,bool)，194908/194911 行 AOIRangeScale 读写，195102 行 UpdateAOI(Vector3)。EEntityAliveState 仅 Dead 计死亡，不能把 OverHurt 或 Reborn 当作死亡。
+
+#326 沿用既有 35107086 dump.cs，MonsterData.get_SpecialTypeParam 为 EMonsterSpecialType，Normal 为普通，另有 5 个变体。get_ColorfulId 和 get_IsFlash 独立检查。IsEntityDead(int)、GetAllMonsters()、EntityHandle.get_entity() 见 332410、332829、339113。刷新点与 RouteCapture 的场景 100/101 对照 2032 行，剔除 500220、500313 各两个点后为 2028 个。没有以静态点位推断实际在线实体。
+
+客户端重装期间用户明确指定沿用 .temp/ap-metadata-output/current-jp-35107086-2026-12-17/dump.cs 和 D:/AzurPro/AzurPromiliaData/JP/tables/，不重新生成。已整理 metadata 哈希仍为 407F20AB…3030。下方 D 盘安装位置为旧路径，E 盘临时文件不能配对。安装完成后再核实实际安装路径及二进制哈希，当前不声称新客户端已匹配。
+
+2026-12-22 AutoShop 核验：JP TDGoods.get_specialPrice() 返回 int，get_specialTips() 返回 List<string>。goods.json 的 300 行中 97 条非零 specialPrice 均对应 specialTips 的 102|N，specialPrice = 100 × N；mall_shop_goods_superscript.json 角标 102 模板为 -{0}。96 条有价记录可用成交价 × 100 / (100 - N) 整数折算，2050101 免费不反推。不要把 specialPrice 当货币或直接当角标 ID。游戏新版本需复验两表映射。
+
+2026-12-22 #320 材料选择核验：配对 dump 的 TDProducts.get_materialSelect 返回 List<int>，TDProductsMaterialGroupTable.GetMaterialGroupsByGroupID(int) 返回结构体列表，ReqNormalProductStart 第四参为 uint[]。结合 JP products.json、products_material_group.json 和 #320 下单记录，301002 的材料组 18 传行 117/118，库存检查用物品 300000/300001。组 20 的 303001 等同时要求固定材料，1600023 还含两个组。不能用物品号代替行号，也不能覆盖固定投入。此处未在本机游戏内下单。
+
 每次日服游戏更新后，先读本文件，再开始检查 Cabbird 插件。它说明当前可复用的输入、工具、输出路径和验证顺序；目录中的旧文件、表格版本号或一次成功的 dump 都不能单独证明与当前客户端匹配。
 
 ## 固定位置
@@ -56,7 +72,7 @@
 
 1. 比较新旧的输入哈希、metadata 哈希、`dump.cs` 声明、方法签名、字段布局和方法 RVA；仅比较文件名、大小或修改时间不够。工具版本或配置变化可能改变生成文件的字节顺序，因此哈希不同也不能单独证明游戏 ABI 改变。
 2. 从当前插件构建清单和 `profile/` 找出所有直接使用游戏方法、RVA、签名、偏移、虚表槽、记录布局、表格或资源 ID 的功能。先查高风险插件及其实际调用路径，再按 manifest 覆盖全部插件；不能从“插件能加载”推断功能正常。
-3. 当前游戏方法/字段证据必须来自这次确认过配对的 JP dump 与 GameAssembly。兼容数据按 `AGENTS.md` 的 Profile 规则落入统一 `compatibility.profile.json`；用宿主 validator 校验真实入口字节/元数据形状，不猜新偏移，也不只改 JSON 而不接入执行路径。
+3. 当前游戏方法/字段证据必须来自这次确认过配对的 JP dump 与 GameAssembly。兼容数据按 `AGENTS.md` 的 Profile 规则落入统一 `compatibility.profile.json`；用宿主 validator 校验真实入口字节/元数据形状，不猜新偏移，也不只改 JSON 而不接入执行路径。Hook 还要逐项比对 dump 的完整静态/实例签名、请求参数列表、detour 形参数目及 wrapper 模板参数数目；异步回调要独立核对线程域、generation lease、失败回退和副作用是否会被重复触发。
 4. 对受影响插件构建相应 target，并运行 `pwsh -NoProfile -File tools/check_plugin_profiles.ps1`（必要时用 `-Plugin <名称>`）及该功能对应的离线/合同验证。游戏对象、帧时序或实际客户端行为才可确认的能力标记为“待日服实机验证”；不可用功能要明确降级，不能静默删除本地能力。
 5. 更新后记录原有功能、配置保存、依赖、资源访问、热重载/卸载各自验证到哪一层。构建、离线验证和游戏内验证分别报告，不能混为一谈。
 
@@ -69,3 +85,5 @@
 因此这批证据表明生成时使用的 IL2CPP 输入与既有 JP 1.0.2 Profile 输入一致，且 metadata 未变化；它不能单独证明全部插件在最新游戏资源/行为下工作正常。资源号更新后，仍需检查依赖变化的插件并做相应功能验证。每次任务都应重新核对上述路径和哈希，不能把这段历史记录当作当前状态。
 
 2026-12-22 本轮增量核对仍使用上述配对可读 dump 与 JP 表，GameAssembly 哈希再次确认一致，未重新解密。卖箱依据 HomeExchangeBoxItemData.exchangeItemId/num 与 get_guid()，ReqAddExchangeBoxItem(int,int,int,Action)；回调仅托管 ManualResetEventSlim(bool)/Set/get_IsSet，不借用其他 UI 回调。烹饪依据 ReqCook(uint,uint,uint,uint[],uint[],Action<int>)、GetDefaultGradeMaterials(int,int) 与 CalculateProductIdFromSelects(int,uint[])，products_multi_quality.json id1001 的五档 productId 验证品质范围。仅属声明/数据与离线合同证据，实际交易、施放、回调时序仍未实测。
+
+2026-12-22 ChiyoTeamAuto 联机锁再次核对同一配对 dump：`Azur.Gameplay.PlayerModule.PlayerManager.otherPlayerUnits` 为 `Dictionary<long, PlayerUnit>`，`playerDataCenter` 为 `PlayerDataCenter`，后者公开 `presentPlayerIds: HashSet<uint>`；`PlayerManager.get_myPlayerId()` 返回 `uint`。判定时只允许唯一 present ID 等于本机 ID 且 otherPlayerUnits 为空时认定单机。集合缺失、为空或不含本机 ID 均保持 Unknown 并阻止强制换人/蓄力推进；识别到联机后在离开副本前锁定。此处使用公开元数据名称/类型，不新增 Profile 偏移；声明与类型匹配不是实际联机行为验证。

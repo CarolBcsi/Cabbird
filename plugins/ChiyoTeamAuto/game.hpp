@@ -2,6 +2,7 @@
 // Native bindings for qingsiweisan's #302, adapted by CarolBicsi.
 #pragma once
 #include "rotation.hpp"
+#include "coop_safety.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include <array>
 #include <functional>
@@ -18,10 +19,12 @@ struct AuthoredTiming {
 // These snapshots contain no managed objects. Their owner resets them on a new
 // plugin session. A co-op observation remains latched until leaving the dungeon.
 struct GameState {
-    bool coop{},recovering{};
+    CoopState coop{CoopState::Unknown};
+    bool recovering{};
     int target{},map{};
     std::map<int,std::vector<AuthoredTiming>> timings;
-    void Reset() {coop=recovering=false;target=map=0;timings.clear();}
+    void ResetRound() {recovering=false;target=map=0;timings.clear();}
+    void Reset() {coop=CoopState::Unknown;ResetRound();}
 };
 class Game final : public Port {
     static constexpr auto Int="System.Int32",Bool="System.Boolean",Float="System.Single",Void="System.Void";
@@ -34,6 +37,7 @@ class Game final : public Port {
     n::Object *handle{},*entity{},*data{},*mine{};
     struct Member {int index{},id{},entity{};std::uint64_t guid{};n::Object* data{};};
     std::vector<Member> members;
+    bool formationComplete{};
     std::string B(std::string_view type)const{return "Lens.Gameplay.Modules.BigWorld."+std::string(type);}
     n::Object* Call(n::Object* object,std::string_view name,std::string_view result,
         std::initializer_list<std::string_view> types={},std::initializer_list<void*> args={}) {
@@ -69,22 +73,70 @@ class Game final : public Port {
             if(id>0)result[id]=std::max(result[id],static_cast<float>(layers));
         }return result;
     }
-    void Formation() {
-        auto* manager=Manager("get_playerMgr","Azur.Gameplay.PlayerModule.PlayerManager");
+    void Formation(n::Object* manager) {
         mine=Get(manager,"myPlayerData","Azur.Gameplay.PlayerModule.MyPlayerData");
         if(!mine)return;
-        for(int i=0;i<3;++i) {
+        formationComplete=true;
+        auto* formation=r.Ref(mine,"formationHeroes","System.Collections.Generic.Dictionary<System.Int32,Azur.Gameplay.PlayerModule.FormationHero>");
+        std::vector<int> slots;
+        for(auto* key:r.Keys(formation,4))slots.push_back(r.Value<int>(key));
+        std::sort(slots.begin(),slots.end());
+        for(int i:slots) {
             auto* f=Call(mine,"GetFormationHero","Azur.Gameplay.PlayerModule.FormationHero",{Int},{&i});
             if(!f||r.Read<bool>(f,"disable",Bool))continue;
             auto* create=r.Ref(f,"createData","Azur.Gameplay.PlayerModule.HeroCreateData");
-            if(!create)continue;
+            if(!create){formationComplete=false;continue;}
             Member m{i,r.Read<int>(create,"heroConfigId",Int),r.Read<int>(f,"heroEntityId",Int),r.Read<std::uint64_t>(create,"heroGuid","System.UInt64")};
-            if(m.id<=0||m.entity<=0||!m.guid)continue;
+            if(m.id<=0||m.entity<=0||!m.guid){formationComplete=false;continue;}
             m.data=Data(ById(m.entity));
-            if(!m.data||I(m.data,"configId")!=m.id||I(m.data,"entityId")!=m.entity)continue;
+            if(!m.data||I(m.data,"configId")!=m.id||I(m.data,"entityId")!=m.entity){formationComplete=false;continue;}
             n::Require(!Find(m.id),"Ambiguous formation hero identity");
-            members.push_back(m);frame.roster.push_back(m.id);
+            members.push_back(m);frame.roster.push_back(m.id);frame.formation.emplace_back(i,m.id);
         }
+    }
+    void ObserveCoop(n::Object* manager) {
+        n::Require(manager != nullptr, "Player manager is unavailable");
+        // The entity list can lag behind multiplayer state. Use the manager's
+        // authoritative player collections first, and keep the lock enabled
+        // whenever that state cannot prove a single-player session.
+        auto* others = r.Ref(manager, "otherPlayerUnits",
+            "System.Collections.Generic.Dictionary<System.Int64,Azur.Gameplay.PlayerModule.PlayerUnit>");
+        const auto otherCount = others ? I(others, "Count") : -1;
+        if (otherCount < 0) {
+            state.coop = LatchCoop(state.coop, CoopState::Unknown);
+            return;
+        }
+        if (otherCount > 0) {
+            state.coop = LatchCoop(state.coop, CoopState::Multiplayer);
+            return;
+        }
+        auto* center = Get(manager, "playerDataCenter", "Azur.Gameplay.PlayerModule.PlayerDataCenter");
+        if (!center) {
+            state.coop = LatchCoop(state.coop, CoopState::Unknown);
+            return;
+        }
+        auto* present = r.Ref(center, "presentPlayerIds",
+            "System.Collections.Generic.HashSet<System.UInt32>");
+        if (!present) {
+            state.coop = LatchCoop(state.coop, CoopState::Unknown);
+            return;
+        }
+        const auto ids = r.Items(present, 4096);
+        auto* idObject = Get(manager, "myPlayerId", "System.UInt32");
+        if (!idObject) {
+            state.coop = LatchCoop(state.coop, CoopState::Unknown);
+            return;
+        }
+        const auto localPlayerId = r.Value<std::uint32_t>(idObject);
+        bool ownsEntry = false;
+        for (auto* id : ids) {
+            if (localPlayerId && id && r.Value<std::uint32_t>(id) == localPlayerId) {
+                ownsEntry = true;
+                break;
+            }
+        }
+        const auto observed = chiyo_team_auto::ObserveCoop(static_cast<std::size_t>(otherCount), ids.size(), ownsEntry);
+        state.coop = LatchCoop(state.coop, observed);
     }
     bool Same(bool queue=true) {
         auto* h=Controlled();auto* d=Data(h);
@@ -148,17 +200,22 @@ class Game final : public Port {
     }
 public:
     Game(n::Runtime& runtime,GameState& persistent):r(runtime),state(persistent){}
-    Frame Read(const std::function<bool(const Frame&)>& legacyTargeting={}) {
+    Frame Read(const std::function<bool(const Frame&)>& legacyTargeting={},
+               const std::function<bool(const Frame&)>& openWorldAllowed={}) {
         frame.now=r.Value<double>(r.Invoke(r.Method("UnityEngine.Time","get_timeAsDouble","System.Double",{},true)));
         auto* dungeon=Manager("get_DungeonMgr","Azur.Gameplay.Dungeon.DungeonManager");
-        frame.dungeon=Number<bool>(dungeon,"CheckIsDungeonScene");
+        const bool dungeonScene=Number<bool>(dungeon,"CheckIsDungeonScene");
         frame.abyss=V(Manager("get_abyssMgr","Azur.Gameplay.Abyss.AbyssManager"),"isInAbyss");
-        if(!frame.dungeon){state.coop=false;state.target=0;state.recovering=false;}
-        if(frame.dungeon) {
+        frame.dungeon=frame.abyss||dungeonScene;
+        if(!frame.dungeon)state.coop=CoopState::Unknown;
+        if(dungeonScene) {
             auto* info=Call(dungeon,"GetServerDungeonInfo","Azur.Gameplay.Dungeon.ServerDungeonInfo");
             frame.mapId=r.Read<int>(info,"curSceneId",Int);
-            if(state.map!=frame.mapId){state.target=0;state.recovering=false;state.map=frame.mapId;}
+        } else {
+            auto* proxy=Manager("get_proxyCenter","Azur.Gameplay.World.Proxy.ProxyManager");
+            if(proxy)frame.mapId=I(proxy,"curWorldId");
         }
+        if(state.map!=frame.mapId){state.target=0;state.recovering=false;state.map=frame.mapId;}
         frame.kiboBattle=r.Value<bool>(r.Invoke(r.Method(B("BattleManager"),"IsInKiBoBattle",Bool,{},true)));
         frame.boss=r.Value<bool>(r.Invoke(r.Method(B("BattleManager"),"IsInBossBattle",Bool,{},true)));
         handle=Controlled();entity=Entity(handle);data=entity?r.Ref(entity,"data",B("BaseData")):nullptr;
@@ -170,10 +227,14 @@ public:
         if(frame.currentSkill>0)if(auto* p=Player(data,frame.currentSkill)) {
             frame.sub=I(p,"currentSubSkillIndex");if(auto* sub=Get(p,"subSkillPlayer",B("ISubSkillPlayer")))frame.frame=Number<int>(sub,"GetCurrentFrame");
         }
-        Formation();
-        // Disabled sessions never construct Game. Open world and idle dungeon
-        // callbacks do not enumerate world entities.
-        if(!frame.dungeon||(!frame.battle&&!frame.boss)||frame.kiboBattle)return frame;
+        auto* playerManager = Manager("get_playerMgr", "Azur.Gameplay.PlayerModule.PlayerManager");
+        Formation(playerManager);
+        const auto* controlled=Find(frame.hero);
+        formationComplete=formationComplete&&controlled&&controlled->entity==static_cast<int>(frame.entity);
+        if (frame.dungeon) ObserveCoop(playerManager);
+        // Only a matching plan that allows this world may enumerate combat targets.
+        // Disabled sessions never construct Game, and idle callbacks do not scan.
+        if((!frame.dungeon&&(!openWorldAllowed||!openWorldAllowed(frame)))||(!frame.battle&&!frame.boss)||frame.kiboBattle)return frame;
         const int camp=r.Value<int>(Get(data,"campType",B("ECampType"))),owner=I(data,"playerId");
         auto* lock=Get(data,"lockTarget",Handle);auto* locked=Data(lock);const int lockId=locked?I(locked,"entityId"):0;
         const bool legacy=legacyTargeting&&legacyTargeting(frame);
@@ -182,8 +243,9 @@ public:
             auto* e=Entity(h);if(!e)continue;auto* d=r.Ref(e,"data",B("BaseData"));if(!d)continue;
             if(r.Is(d,r.Class(B("HeroData")))) {
                 const int other=I(d,"playerId"),id=I(d,"entityId");
-                if(other>0&&owner>0){if(other!=owner)state.coop=true;}
-                else if(members.size()==3&&Find(frame.hero)&&std::none_of(members.begin(),members.end(),[&](const Member& m){return m.entity==id;}))state.coop=true;
+                if(other>0&&owner>0){if(other!=owner)state.coop=LatchCoop(state.coop,CoopState::Multiplayer);}
+                else if(!formationComplete||std::none_of(members.begin(),members.end(),[&](const Member& m){return m.entity==id;}))
+                    state.coop=LatchCoop(state.coop,CoopState::Multiplayer);
                 continue;
             }
             if(!r.Is(d,r.Class(B("MonsterData")))||r.Value<int>(Get(d,"campType",B("ECampType")))==camp||F(Prop(d,"aliveProperty","AliveProperty"),"hp")<=0)continue;
@@ -192,7 +254,7 @@ public:
             if(len<distance){distance=len;nearest=d;}const int id=I(d,"entityId");if(id==state.target)tracked=d;if(id==lockId)lockData=d;
         }
         chosen=legacy?(state.target?tracked:lockData?lockData:alive==1?single:nullptr):tracked?tracked:lockData?lockData:nearest;
-        frame.distance=distance;frame.coopLocked=state.coop;
+        frame.distance=distance;frame.coopLocked=frame.dungeon&&CoopActionsLocked(state.coop);
         if(!chosen){state.target=0;state.recovering=false;return frame;}
         frame.target=I(chosen,"entityId");frame.targetValid=true;
         if(state.target!=static_cast<int>(frame.target))state.recovering=false;state.target=static_cast<int>(frame.target);
@@ -273,8 +335,9 @@ public:
             }
         }return result;
     }
+    bool CoopActionsBlocked()const noexcept {return CoopLockEnabled()&&frame.dungeon&&CoopActionsLocked(state.coop);}
     bool Switch(int hero,bool force)override {
-        const auto* m=Find(hero);if(!m||!Same()||(force&&state.coop))return false;
+        const auto* m=Find(hero);if(!m||!Same()||(force&&CoopActionsBlocked()))return false;
         auto* manager=Manager("get_playerMgr","Azur.Gameplay.PlayerModule.PlayerManager");auto* adapter=Get(manager,"myPlayerUnitAdapter","Azur.Gameplay.PlayerModule.PlayerUnitAdapter");
         int slot=m->index,source=r.Enum("Azur.Gameplay.PlayerModule.ESwitchSource","Normal");bool no=false;
         Call(adapter,"SwitchFormationMainControlIndex",Void,{Int,Bool,Bool,Bool,"Azur.Gameplay.PlayerModule.ESwitchSource"},{&slot,&force,&no,&no,&source});return true;
@@ -301,7 +364,7 @@ public:
         }return false;
     }
     void AdvanceCharge(const Action& action)override {
-        if(state.coop||!Same(false)||frame.hero!=action.hero||frame.currentSkill<=0||frame.sub<0)return;
+        if(CoopActionsBlocked()||!Same(false)||frame.hero!=action.hero||frame.currentSkill<=0||frame.sub<0)return;
         const auto& timings=Authored(frame.currentSkill);if(static_cast<std::size_t>(frame.sub)>=timings.size())return;
         const auto& t=timings[frame.sub];int stop=action.commitFrame;
         if(action.quickCharge) {

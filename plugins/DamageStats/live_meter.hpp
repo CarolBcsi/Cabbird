@@ -404,6 +404,15 @@ public:
         prior=slots;
         return true;
     }
+    // GetPlayerData can confirm the combat identity after roster scores have
+    // already arrived. A second independent score owner is not an alias.
+    bool ResolvePlayer(int account,int owner) {
+        if (account<=0 || owner<=0) return false;
+        if (account==owner) return true;
+        if (teamCounters.contains(owner)) return false;
+        MergePlayer(account,owner);
+        return true;
+    }
     std::map<int,int> ReconcilePeers(unsigned members,const std::map<int,int>& deployed={}) {
         // Only an independently complete scoreboard can bound the party.
         const bool complete=members>=2 && teamCounters.size()==members &&
@@ -445,28 +454,7 @@ public:
             seen.erase(owner);
         }
         matches.merge(MatchPeers(slots,seen));
-        for (auto [account,owner]:matches) {
-            auto& row=players.at(owner);
-            row.name=players.at(account).name;
-            players.erase(account);
-            teamCounters[owner]=teamCounters.at(account);
-            teamCounters.erase(account);
-            party[owner]=std::move(party.at(account));
-            party.erase(account);
-            // Rebuild the high-water curve in event order, not by subtracting
-            // an overlap from the last bin. Leave all detailed hits intact.
-            double team{},detail{};
-            for (auto& hit:hits) {
-                if (hit.player==account) hit.player=owner;
-                if (hit.player!=owner) continue;
-                const auto before=(std::max)(team,detail);
-                (hit.teamUpdate ? team : detail)+=hit.amount;
-                hit.credited=(std::max)(team,detail)-before;
-            }
-            row.teamDamage=team;
-            row.total=(std::max)(team,detail);
-            curvePrefixes={};
-        }
+        for (auto [account,owner]:matches) MergePlayer(account,owner);
         return matches;
     }
     unsigned FormationCount(bool peersOnly=false) const {
@@ -609,6 +597,72 @@ public:
 private:
     bool completeTeam{};
     bool Unresolved(int id) const { return completeTeam && id>0 && !teamCounters.contains(id); }
+    void MergePlayer(int account,int owner) {
+        if (auto it=players.find(account);it!=players.end()) {
+            auto source=std::move(it->second);
+            players.erase(it);
+            auto& row=players[owner];
+            row.player=owner;
+            if (!source.name.empty()) row.name=std::move(source.name);
+            row.local|=source.local;
+            row.hero+=source.hero;
+            row.pet+=source.pet;
+            row.hits+=source.hits;
+            for (auto& [key,value]:source.sources) {
+                auto& detail=row.sources[key];
+                detail.damage+=value.damage;
+                detail.hits+=value.hits;
+                if (detail.target.empty()) detail.target=std::move(value.target);
+            }
+        }
+        if (auto counter=teamCounters.extract(account);!counter.empty()) {
+            counter.key()=owner;
+            teamCounters.insert(std::move(counter));
+        }
+        if (auto slots=party.extract(account);!slots.empty()) {
+            party[owner]=std::move(slots.mapped());
+        }
+        // Rebuild the high-water curve in event order, not by subtracting
+        // an overlap from the last bin. Leave all detailed hits intact.
+        double team{},detail{};
+        int latestSkill{};
+        for (auto& hit:hits) {
+            if (hit.player==account) hit.player=owner;
+            if (hit.player!=owner) continue;
+            const auto before=(std::max)(team,detail);
+            (hit.teamUpdate ? team : detail)+=hit.amount;
+            hit.credited=(std::max)(team,detail)-before;
+            if (!hit.teamUpdate && hit.amount>0 && hit.skill>0) latestSkill=hit.skill;
+        }
+        if (auto it=players.find(owner);it!=players.end()) {
+            it->second.teamDamage=team;
+            it->second.observedDamage=detail;
+            it->second.total=(std::max)(team,detail);
+            it->second.latestSkill=latestSkill;
+        }
+        const auto relabel=[&](Participant& actor) { if (actor.player==account) actor.player=owner; };
+        for (auto& unit:units) relabel(unit.actor);
+        for (auto& event:observations) { relabel(event.actor); relabel(event.effect.from); }
+        decltype(states) remappedStates;
+        for (auto& [actor,state]:states) {
+            auto key=actor;
+            relabel(key);
+            for (auto& [_,effect]:state.effects) relabel(effect.from);
+            const auto it=remappedStates.find(key);
+            if (it==remappedStates.end()) remappedStates.emplace(std::move(key),std::move(state));
+            else if (state.sampleTime>it->second.sampleTime) it->second=std::move(state);
+        }
+        states=std::move(remappedStates);
+        decltype(partners) remappedPartners;
+        for (const auto& [pet,hero]:partners) {
+            auto a=pet,b=hero;
+            relabel(a); relabel(b);
+            const auto [it,inserted]=remappedPartners.emplace(std::move(a),b);
+            if (!inserted && it->second!=b) it->second={};
+        }
+        partners=std::move(remappedPartners);
+        curvePrefixes={};
+    }
     std::string TargetLabel(std::uint64_t id) const {
         const auto& label = targets.at(id);
         if (label.name.empty()) return "#" + std::to_string(label.ordinal);

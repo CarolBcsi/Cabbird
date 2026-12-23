@@ -1,5 +1,28 @@
 # 构建、验证与工具规则
 
+## 2026-12-23 上游四插件续接
+
+- 本次上游 `ea110b28` 真实 merge 到 HEAD `93add9e` 后，`HomeAutomation` 和 `GlobalExtermination` 使用标准 RelWithDebInfo target 构建成功，`AutoShop` 和 `ChiyoTeamAuto` 也已重建。
+- 当前 PowerShell 不提供 PATH 中的 `cmake`。按既有规则从 `.build/windows-vs2022/CMakeCache.txt` 读取并验证 `CMAKE_COMMAND:INTERNAL`，使用 `D:/Microsoft Visual Studio/2022/Professional/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe` 完成构建和 GameRuntime 安装。
+- 本轮标准包同步后，四个受影响插件的源包和 `game-package/Cabbird/plugins` 运行文件递归 SHA-256 均一致，文件数为 847、7、4、16。`.pdb/.lib/.exp` 仍不复制到运行包。
+- `.temp/current-plugin-descriptor.exe` 对 `HomeAutomation`、`GlobalExtermination`、`AutoShop`、`ChiyoTeamAuto` 的本构建包入口握手返回 0 mismatches。该夹具不执行 on_load/on_start，也不代表游戏内行为通过。
+- 复核时若 DLL 已重建，必须连同 manifest 与 locales 一起重新比较。此次发现并修复了 `ChiyoTeamAuto` 常用包残留旧 descriptor 资源的问题，当前四插件合计 874 个运行文件（847+7+4+16）均与构建包 SHA-256 一致。
+- 全包递归复查发现 `PerformanceTuning/locales/zh-TW.json` 仅有换行格式差异但 SHA-256 不同，已从当前构建包重新覆盖。该阶段的旧结果为 1273 个运行文件一致，最终 ChiyoTeamAuto 重建后的计数以本节末尾复核为准。
+- 2026-12-23 续审又重建 `HomeAutomation`、`AutoShop`、`ChiyoTeamAuto`、`GlobalExtermination`、`SpecialKiboDaily`、`CaptureNotify`、`AppearanceSuite`，七个 target 均成功。`.temp/current-plugin-descriptor.exe` 对源包和 `game-package/Cabbird/plugins` 均返回 `ABI descriptors 7 mismatches 0`。
+- AutoShop manifest 曾与入口 descriptor 的作者集合不一致，现已恢复为 `Cabbird / Compeador / Stars426 / CarolBicsi` 并重建。常用包中的旧 `DamageStats/DamageStats` 生成副本已用 CMake `-E remove_directory` 清理。`PerformanceTuning/locales/zh-TW.json` 已用 `cmake -E copy_if_different` 从主构建包同步，哈希一致。
+- 锁释放后的最终只读复核确认主构建包 67/67 个插件目录均有 `plugin.dll`，排除 `.pdb/.lib/.exp/.ilk/.obj` 后的 1,272 个源包运行文件与常用包同路径 SHA-256 全部一致，缺失 0、差异 0。常用包额外保留 `.cache` 978 个文件和 `TrialKibo/out` 8 个本机状态文件。64 个当前内建插件两边均为 `ABI descriptors 64 mismatches 0`。
+- 本次包核对排除 `.pdb/.lib/.exp`，递归比较源包与常用包的运行 DLL、manifest、locales、assets、profile。不要把入口握手、包哈希或离线夹具结果写成游戏内功能完成。
+
+## 既有 JP 崩溃的离线诊断
+
+2026-12-23 实查游戏日志位于 E:/YostarGames/AZUPRO_JP/PersistentDataPath/Log/，常用包日志位于 .build/windows-vs2022/game-package/Cabbird/logs/。Unity 已有 crash.dmp/Player.log 位于 C:/Users/CarolBicsi/AppData/Local/Temp/YostarJP/AzurPromiliaJP/Crashes/，WER 已有转储位于 C:/Users/CarolBicsi/AppData/Local/CrashDumps/。可用 D:/Windows Kits/10/Debuggers/x64/cdb.exe 仅读取这些文件，不需连接或操作游戏。按日志中的实际插件映射基址计算故障返回 RVA，再用对应本次构建的 DLL/PDB 解析；新旧会话 runtime=1.6.10 相同，不能用该宿主版本串代替插件版本。
+
+用户回退旧整包作为对照后，单插件修复只同步本主构建树 package/<插件>/ 内的运行文件及资源到对应常用 plugins/<插件>/，排除 .pdb/.lib/.exp 并逐个核对 SHA256，不覆盖配置，不连带恢复其他未验证插件。这种增量交付不能继续沿用此前全量包文件数一致的结论。2026-12-23 最新增量涉及七个插件，共复制 23 个运行文件，902 个运行文件 SHA-256 全部一致，源包和常用包各 7/7 DLL 入口握手通过。通用离线夹具为 `.temp/current-plugin-descriptor.exe <包根目录> <插件目录名...>`，只加载本次构建或已校验同步的 DLL，不执行 on_load/on_start。
+
+SpecialKiboDaily 已登记生产 target。可用 `cmake --build --preset windows-relwithdebinfo --target SpecialKiboDaily` 重建。专项离线入口为 `.temp/build_special_kibo_persistence.cmd`，覆盖宿主存储、加载迁移、日切及明细往返。AppearanceSuite 的更新夹具为 `.temp/appearance_model_update.cmd`，基线和五合一用独立夹具可执行文件。此次 SpecialKiboDaily、CaptureNotify 和 AppearanceSuite 的常用包增量复制 6 个文件、核对 30 个运行文件，两个包根分别通过 3/3 DLL 入口握手。
+
+SpecialKiboDaily 保存测试还覆盖后台从共享记录快照序列化、失败保留 dirty 状态与历史记录，以及仓库详情重新出现、保存并重启读取。该夹具只运行本机离线对象和宿主存储替身，不覆盖游戏回调真实时序或登录切号行为。
+
 ## 标准构建
 
 Windows x64、Visual Studio 2022 C++ 工具链、Windows SDK、CMake 3.22+。
@@ -68,3 +91,107 @@ Windows 本机的 Python 命令可能由 pyenv 的 python.bat shim 提供；在 
 关闭游戏和启动器后运行 `python -B tools/import_dorm_settings.py .build/windows-vs2022/game-package/Cabbird` 预检，添加 `--apply` 才导入。按 ID 检查合成包 `carolbicsi.appearance-suite`、1.3.0、有效入口及五项互斥声明，不根据文件夹名猜版本。原地导入检查五个原版配置域，文件名不变，写入五合一自己的配置目录；需要读取另一安装的设置时另加 `--source-root <原安装下的Cabbird目录>`。原文件保留、不覆盖已有目标，不迁移账号记录，也不代为启用或停用插件。脚本随 Tools 组件发布。
 
 验收包数量按全新临时目录安装的 GameRuntime/plugins 实际目录清点，再逐个执行包校验和描述符握手；不把关闭的可选目标或构建目录中遗留 DLL 计入。入口文件存在性检查不能代替握手。
+
+### 2026-12-23 本轮收尾更新
+
+- HomeAutomation 照护面板接线已进入 plugin.cpp，目标构建成功，全量 i18n 检查通过，Profile 检查通过。
+- 本次 HomeAutomation 847 个运行文件和资源已同步到常用包并逐项 SHA256 一致。游戏内照护操作、设置重启往返和播种仍未验证。
+- upstream/main 是 HEAD 祖先，当前计数 0 / 268。未提交、推送或发布。
+- 全插件功能核验和开放 PR #305/#317/#320/#328 逐项核验仍未完成。#328 仅只读审查，.temp/pr320-audit-result.txt 当前不存在。慢帧没有新日志证据，奖励崩溃修复仍待用户实机确认。
+
+## 2026-12-23 当前有效状态覆盖
+
+以下内容优先于本文件中的旧快照。
+
+- HEAD 93add9e 已真实合并 upstream/main ea110b28，祖先检查通过，upstream/main...HEAD 为 0 / 268。新增上游提交为 #306、#305、#331、#326。
+- HomeAutomation 1.6.20 奖励 Hook 已修复为对象指针，离线 ABI/回调合同通过。照护面板已接入 plugin.cpp，HomeAutomation target、i18n、Profile 检查通过，847 个运行文件已同步常用包并逐项 SHA256 一致。
+- 游戏内验证由用户自行完成。本项目不把游戏启动、照护、播种、设置重载、交易、卡顿或闪退的现场结果写成已验证。用户反馈后再按日志和转储修源码。
+- 全插件功能完整性和开放 PR #305/#317/#320/#328 仍是源码审查任务。#328 只读审查，尚未移植。
+- 工作树中的既有修改、删除和未跟踪文件必须保留。当前未提交、未推送、未发布。
+
+### 2026-12-23 18:01 UTC 当前构建与同步记录
+
+- 重新抓取上游后，`upstream/main...HEAD` 为 `0 / 268`，`origin/main...HEAD` 为 `0 / 11`。没有执行推送或发布。
+- 增量重建 target：`ChiyoTeamAuto`、`GlobalExtermination`、`HomeAutomation`、`SpecialKiboDaily`、`CaptureNotify`，构建退出码为 0。
+- 从 `.build/windows-vs2022/package/<插件>` 同步这五个插件到 `.build/windows-vs2022/game-package/Cabbird/plugins/<插件>`，共复制 877 个运行文件。入口夹具对源包和常用包分别报告 `ABI descriptors 5 mismatches 0`，文件哈希核对 `missing=0 different=0`。
+- 同步脚本只复制 DLL、manifest、locales、assets、profile 等源包运行文件，排除 `.pdb/.lib/.exp/.obj/.ilk`，不覆盖用户配置、缓存或旧额外插件目录。
+- 本轮门禁：`tools/check_plugin_i18n.ps1`、`tools/check_plugin_profiles.ps1`、`git diff --check` 均为 0。GameRuntime 全量安装仍因缺少 `RelWithDebInfo/CabbirdLauncher.exe` 在宿主阶段失败，不能报告整包安装成功。
+
+## 2026-12-23 常用包同步复核（当前执行）
+
+- 使用 VS2022 CMake 绝对路径执行 `cmake --build --preset windows-relwithdebinfo --target ChiyoTeamAuto --clean-first`，成功生成当前 `ChiyoTeamAuto` DLL。源码、构建包和常用包的 manifest/descriptor 版本均为 `0.2.0`，两份入口核对均为 `ABI descriptors 1 mismatches 0`，15 个运行文件 SHA-256 一致。
+- 随后执行 `cmake --install .build/windows-vs2022 --config RelWithDebInfo --component GameRuntime`，64 个当前内建插件的 DLL 和包资源已落到 `game-package/Cabbird/plugins`。source package 的 1,272 个运行文件逐项与常用包一致，64 个当前内建插件两边入口核对均为 `ABI descriptors 64 mismatches 0`。
+- 安装命令在最后安装宿主时因当前构建树缺少 `RelWithDebInfo/CabbirdLauncher.exe` 返回失败。插件同步部分已完成，不能把整条 GameRuntime 安装命令记为成功。旧 `game-package/Cabbird/Cabbird/plugins` 层是历史残留，不作为当前运行根。`TrialKibo/out/` 的 8 个本机生成文本保留，未覆盖用户数据。
+- 本次重跑的全量 i18n、Profile 和 `git diff --check` 均退出码 0。i18n 的“未使用 key”与 GlobalExtermination 长描述提示仍是非失败警告。以上仍不代表游戏内功能、卡死或闪退已验证。
+
+## 2026-12-23 最终包状态（以本节为准）
+
+- 已补建前一轮 source package 缺失的 14 个内建 DLL，并再次构建 `ChiyoTeamAuto`。当前 67 个 source package 目录均含 `plugin.dll`。
+- 64 个当前内建插件在构建包和常用包入口握手均为 `ABI descriptors 64 mismatches 0`。1,272 个运行文件递归 SHA-256 均一致，缺失 0、差异 0。常用包额外保留 `.cache`、AutoMill、Capture、PlayerCoords 等本机状态或旧插件。
+- 旧 Capture 的 manifest/DLL 署名不一致（Azur/Sakuya），不计入当前内建握手。构建、入口和哈希结果不代表游戏内功能或稳定性。
+
+## 2026-12-23 最终当前状态
+
+- 本轮补建了 source package 缺失的 14 个内建 DLL，并再次构建 `ChiyoTeamAuto`。当前 `.build/windows-vs2022/package` 的 67 个目录均有 `plugin.dll`。
+- 当前内建插件共 64 个，构建包与常用包的入口握手各为 `ABI descriptors 64 mismatches 0`。递归运行文件共 1,272 个，SHA-256 缺失 0、差异 0。常用包额外保留 `.cache`、AutoMill、Capture 和 PlayerCoords 等本机状态或旧插件。
+- 旧 Capture 的 manifest/DLL 署名不一致（Azur/Sakuya），不计入当前内建握手。构建、入口和哈希结果不代表游戏内行为或稳定性。
+
+## 2026-12-23 收尾终态（当前有效）
+
+- 最终门禁实际退出码均为 0：`tools/check_plugin_i18n.ps1`、`tools/check_plugin_profiles.ps1`、`git diff --check`。
+- `.build/windows-vs2022/package` 共 67 个插件目录，67 个均含 `plugin.dll`。当前内建清单 64 个，source/common descriptor 复核为 `64/64、0 mismatches`。
+- source package 与 `game-package/Cabbird/plugins` 的 1,272 个共有运行文件 SHA-256 全部一致，缺失 0、差异 0。锁释放后的复核当时统计常用包本机额外状态为 `.cache` 978 个文件和 `TrialKibo/out` 8 个文本，均保留。`.cache` 数量会随宿主运行变化。旧 AutoMill、Capture、PlayerCoords 也保留，旧 Capture 的作者不一致单独记录，不混入内建门禁。
+- HomeAutomation 修改后没有后台 MSBuild 进程。`home_reward_abi` 为 `44/44`，`home_reward_hook_contract.py` 为 `19/19`，`home_sell_contract` 为 5 项通过，`home_mute_independence` 通过。修复未删除任何用户入口或能力。
+- GameRuntime 安装流程最后因构建树缺少 `RelWithDebInfo/CabbirdLauncher.exe` 返回失败，因此只能报告插件包同步完成，不能报告宿主安装完成。游戏内启动、卡死、闪退、交易、通知、联机和自动行为仍需用户实机验证。
+
+### 2026-12-23 SpecialKiboDaily 日切修复复核
+
+- 修复 `plugins/SpecialKiboDaily/plugin.cpp` 的跨日日切状态。重置 `ledger.seen`、`normalSeen`、`killedUnits`、两类 baseline 和计数，第一轮扫描重新建立当日库存基线，边界到下一轮扫描之间的击杀不计入新日。
+- `cmd /c .temp\\build_special_kibo_persistence.cmd` 退出码 0。`cmake --build --preset windows-relwithdebinfo --target SpecialKiboDaily` 退出码 0，仅保留既有 MSVC 遮蔽/窄化警告。
+- 已从 `.build/windows-vs2022/package/SpecialKiboDaily` 同步 `plugin.dll`、`manifest.json`、`locales/` 到常用包。两边 4 个运行文件哈希一致，source/common descriptor 各为 `ABI descriptors 1 mismatches 0`。
+
+## 2026-12-23 ChiyoTeamAuto 同步复核
+
+- `cmake --build --preset windows-relwithdebinfo --target ChiyoTeamAuto --clean-first` 已成功。PowerShell 不识别 `cmake` 时继续使用 `D:/Microsoft Visual Studio/2022/Professional/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe`。
+- 本次复核曾发现常用包 ChiyoTeamAuto 仍是旧 DLL/manifest，造成入口夹具 `ABI descriptors 0 mismatches 1`。修复步骤是从 `.build/windows-vs2022/package/ChiyoTeamAuto` 同步 `plugin.dll`、`manifest.json`、`assets/`、`locales/` 到 `game-package/Cabbird/plugins/ChiyoTeamAuto`，随后重新执行 `.temp/current-plugin-descriptor.cmd` 和运行文件 SHA-256。
+- 当前 ChiyoTeamAuto 源包与常用包均为 `1/1、0 mismatches`，15 个运行文件哈希一致，`dumpbin /exports` 可见 `CabbirdPluginEntryV1`。`.temp/chiyo_coop_contract.cmd` 和 `.temp/chiyo_cancel_run.cmd` 均通过。
+
+### 2026-12-23 ChiyoTeamAuto native-only correction
+
+- `ChiyoTeamAuto` 的生产 target 现在只编译 `plugins/ChiyoTeamAuto/native_impl.cpp`。Lua dispatcher、Lua 模块、Lua 测试和 Lua 资产不进入源码生产路径或运行包。
+- 原生入口直接导出 `CabbirdPluginEntryV1`。构建包和常用包均通过 `current-plugin-descriptor.cmd` 的 `ABI descriptors 1 mismatches 0`，15 个运行文件递归 SHA-256 一致，DLL SHA-256 为 `467370285CA40DB994F95A62EDD32C20E8A64B50E5A02D731E9F5104106C3751`。
+- `chiyo_coop_contract.cmd`、`chiyo_cancel_run.cmd`、`chiyo_policy.cmd`、`rotation293.cmd` 已通过。离线合同不代表游戏内联机、轮转、卡死或闪退已验证。
+
+### 2026-12-23 增量同步记录
+
+- `SpecialKiboMarkers` 与 `ChiyoTeamAuto` 重建后，使用 `.build/windows-vs2022/package/<插件>` 作为唯一源，递归同步 manifest、locales、assets/profile 与 DLL 到 `game-package/Cabbird/plugins/<插件>`，再执行 SHA256 与 `current-plugin-descriptor.cmd`。开发产物 `.pdb/.lib/.exp` 不复制到运行包。
+- `PerformanceTuning` 曾出现 package 与 game-package 的 `zh-TW.json` 内容差异，已从当前主构建产物重新同步并复核。今后不能只核对 DLL，必须递归比较所有运行资源。
+
+### 2026-12-23 续接最终核对
+
+- 第二批常用包结果记录于 `.temp/package-batch2-result.txt` 和 `.temp/package-batch2-sha256.json`。报告为 12/12 描述符握手通过、29 个运行文件增量复制并验证哈希一致；不等价于插件行为通过。
+- 最终离线门禁已重跑：全插件 `tools/check_plugin_i18n.ps1`、`tools/check_plugin_profiles.ps1`、`git diff --check` 均退出码 0。
+- `SpecialKiboDaily` 已登记生产 target。若 PowerShell 找不到 `cmake`，从 `.build/windows-vs2022/CMakeCache.txt` 读取并验证 `CMAKE_COMMAND:INTERNAL`，然后使用该完整路径执行 `--build --preset windows-relwithdebinfo --target SpecialKiboDaily`。日报专项离线入口为 `.temp/build_special_kibo_persistence.cmd`，覆盖宿主存储、迁移、日切、明细往返和重启恢复。
+
+### 2026-12-23 最终包同步复核
+
+- 首轮递归比对发现 source package 对 14 个内建插件缺少 DLL，尽管目录中的 manifest 和资源已更新。此时常用包仍混有旧 DLL，不能沿用以前的全包一致结论。
+- 使用现有 `windows-vs2022` 构建树补建 `AlwaysCrit`、`AppearanceSuite`、`AppearanceTools`、`AutoLoot`、`AutoPuzzle`、`AutoShop`、`BackgroundMute`、`BetterPose`、`BossKibo`、`BuffTools`、`CameraTools`、`CaptureBook`、`CaptureNotify`、`CharacterScale`，并再次构建 `ChiyoTeamAuto`。15 个 target 均生成 package DLL。
+- 从 `.build/windows-vs2022/package/<插件>` 同步到 `.build/windows-vs2022/game-package/Cabbird/plugins/<插件>`。本批处理 114 个运行文件，18 个文件内容发生变化。最终全部 67 个 source package 目录中的 1,272 个运行文件递归 SHA-256 一致，缺失 0、差异 0；常用目录额外保留 `.cache`。开发产物 `.pdb/.lib/.exp/.ilk/.obj` 不复制。
+- 以 `current-plugin-descriptor.exe` 对 64 个当前内建插件分别核对 source package 与常用包，均为 `ABI descriptors 64 mismatches 0`。常用目录的额外旧 `AutoMill`、`Capture`、`PlayerCoords` 不计入内建插件握手并保留。旧 `Capture` 单独握手仍报告 manifest author `Azur`、DLL descriptor author `Sakuya`，这是其 2026-12-07 遗留包自身不一致，不是当前 64 个内建包失败。
+- 同步和描述符只证明当前构建产物及入口合同，不证明游戏内功能或稳定性。记录文件为 `.temp/package-sync-20261223-targeted.csv`、`.temp/package-descriptor-source-20261223.txt` 和 `.temp/package-descriptor-common-20261223.txt`。
+
+### 2026-12-23 18:06 UTC 当前专项复核
+
+- 离线合同复核命令集为 `.temp/320-egg.cmd`、`.temp/320-affix-filter.cmd`、`.temp/320_panel_test.cmd`、`.temp/320-material.cmd`、`.temp/capture_notify_queue_contract.cmd`、`.temp/capture_shutdown.cmd`、`.temp/capture_order.cmd`、`.temp/capture_catalog_retry.cmd`、`.temp/chiyo_coop_contract.cmd`、`.temp/chiyo_cancel_run.cmd`、`.temp/chiyo_policy.cmd`、`.temp/rotation293.cmd` 和 `.temp/build_special_kibo_persistence.cmd`，本轮全部退出码 0。
+- `SpecialKiboDaily` 当前 package 与 game-package DLL SHA-256 均为 `F2046740085A8B284E13A40B73B67004A133AFF4828687EE84C9B5CB11EFBFAF`。使用 `.temp/current-plugin-descriptor.cmd <根目录> SpecialKiboDaily` 对两处包分别核对，均为 `ABI descriptors 1 mismatches 0`。
+
+## 2026-12-23 当前有效状态覆盖
+
+以下内容优先于本文件中的旧快照。
+
+- HEAD 93add9e 已真实合并 upstream/main ea110b28，祖先检查通过，upstream/main...HEAD 为 0 / 268。新增上游提交为 #306、#305、#331、#326。
+- HomeAutomation 1.6.20 奖励 Hook 已修复为对象指针，离线 ABI/回调合同通过。照护面板已接入 plugin.cpp，HomeAutomation target、i18n、Profile 检查通过，847 个运行文件已同步常用包并逐项 SHA256 一致。
+- 游戏内验证由用户自行完成。本项目不把游戏启动、照护、播种、设置重载、交易、卡顿或闪退的现场结果写成已验证。用户反馈后再按日志和转储修源码。
+- 全插件功能完整性和开放 PR #305/#317/#320/#328 仍是源码审查任务。#328 只读审查，尚未移植。
+- 工作树中的既有修改、删除和未跟踪文件必须保留。当前未提交、未推送、未发布。

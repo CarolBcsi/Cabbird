@@ -249,15 +249,15 @@ void UpdateScan(Context& c, const Runtime& runtime, Object* manager) {
 
     const bool manual = c.panel.Read().phase == ScanPhase::Queued;
     const auto now = std::chrono::steady_clock::now();
-    if (manual && !manager) {
-        c.panel.Publish({ScanPhase::RequestFailed});
-        return;
-    }
     if (manager && now >= c.nextCount) {
         c.targets.store(TargetCount(c, runtime, manager));
         c.nextCount = now + std::chrono::milliseconds(250);
     }
     c.scan->Tick(runtime, automatic, manual, manager != nullptr);
+    if (manual && !manager) {
+        c.panel.Publish({ScanPhase::RequestFailed});
+        return;
+    }
     const auto after = c.scan->Snapshot();
     if (manual || before.Busy() || after.Busy() || after.phase != before.phase || after.map != before.map ||
         c.panel.Read().phase == ScanPhase::Loading || !manager || !c.scan->MapReady())
@@ -402,7 +402,10 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         c->il2cpp = Query<CabbirdIl2CppServiceV1>(host, CABBIRD_IL2CPP_SERVICE_V1_ID);
         c->metadata = Query<CabbirdUnityMetadataServiceV1>(host, CABBIRD_UNITY_METADATA_SERVICE_V1_ID);
         c->lifecycle = Query<CabbirdGameLifecycleServiceV1>(host, CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID);
-        c->ui = Query<CabbirdUiServiceV1>(host, CABBIRD_UI_SERVICE_V1_ID);
+        const auto ui = Host(host).Query<CabbirdUiServiceV1>(CABBIRD_UI_SERVICE_V1_ID);
+        constexpr auto required_ui = offsetof(CabbirdUiServiceV1, text_wrapped)
+            + sizeof(decltype(CabbirdUiServiceV1::text_wrapped));
+        c->ui = ui && ui->struct_size >= required_ui ? ui.get() : nullptr;
         c->windows = Query<CabbirdWindowServiceV1>(host, CABBIRD_WINDOW_SERVICE_V1_ID);
         c->input = Query<CabbirdInputServiceV1>(host, CABBIRD_INPUT_SERVICE_V1_ID);
         if (!c->core || !c->core->log || !c->core->read_memory || !c->core->write_memory ||
@@ -483,7 +486,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     descriptor->id = StringView("cabbird.special-kibo-markers");
     descriptor->name = StringView("Special Kibo Markers");
-    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.1.8");
+    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.1.9");
     descriptor->on_load = Load; descriptor->on_start = Start; descriptor->on_stop = Stop;
     descriptor->on_unload = Unload; descriptor->on_update = Update; descriptor->on_draw = Draw;
     return Ok();

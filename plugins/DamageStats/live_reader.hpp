@@ -128,6 +128,15 @@ class LiveReader {
         }
     };
     std::map<int,MemberSnapshot> roster;
+    void MoveRoster(int account,int owner) {
+        if (account<=0 || owner<=0 || account==owner) return;
+        if (auto prior=roster.find(account);prior!=roster.end()) {
+            auto snapshot=std::move(prior->second);
+            roster.erase(prior);
+            snapshot.rosterId=account;
+            roster[owner]=std::move(snapshot);
+        }
+    }
     unsigned teamUpdates{}, teamMembers{},teamSlots{};
     std::map<int,int> combatIds;
     void ReadParty(const Runtime& r,Clock::time_point now) {
@@ -146,6 +155,7 @@ class LiveReader {
         std::array<int,3> seen{};
         unsigned zeroRows{};
         std::map<int,int> deployed;
+        std::vector<std::pair<int,Root>> rows;
         for (int slot=0;slot<=3 && teamSlots<teamMembers;++slot) try {
             void* args[]{&slot};
             Root row(r,m.Invoke(r,get,adapter.get(),args));
@@ -153,27 +163,57 @@ class LiveReader {
             const int id=m.Value<int>(r,row.get(),"get_PlayerId","System.Int32");
             if (id<=0 || std::find(seen.begin(),seen.end(),id)!=seen.end()) continue;
             seen[teamSlots++]=id;
-            auto title=Get(r,row.get(),"get_PlayerName","System.String");
-            auto& info=roster[id];
-            info.rosterId=id;
-            if (title.get()) {
-                auto name=r.ReadString(title.get(),256).value_or("");
-                if (!name.empty()) info.name=std::move(name);
-            }
-            // The adapter uses roster IDs. Use the combat entity when the game
-            // confirms it; keep one identity per roster member across refreshes.
-            auto& combat=combatIds[id];
-            if (!combat && manager.get()) try {
+            rows.emplace_back(id,std::move(row));
+        } catch (const std::exception&) { ++sampleErrors; }
+        std::map<int,int> candidates;
+        for (const auto& [id,row]:rows) {
+            if (combatIds[id] || !manager.get()) continue;
+            try {
                 auto pid=static_cast<std::uint32_t>(id);
                 void* lookup[]{&pid};
                 Root data(r,m.Invoke(r,m.Member(r,manager.get(),"GetPlayerData",
                     "Azur.Gameplay.PlayerModule.AzurPlayerData",{"System.UInt32"}),manager.get(),lookup));
                 if (data.get()) {
                     const int entity=m.Value<int>(r,data.get(),"get_playerEntityId","System.Int32");
-                    if (entity>0 && !names.contains(id)) combat=entity;
+                    if (entity>0) candidates.emplace(id,entity);
                 }
             } catch (const std::exception&) { ++sampleErrors; }
+        }
+        for (const auto& [id,row]:rows) try {
+            auto title=Get(r,row.get(),"get_PlayerName","System.String");
+            // The adapter uses roster IDs. Use the combat entity when the game
+            // confirms it; keep one identity per roster member across refreshes.
+            auto& combat=combatIds[id];
+            if (const auto found=candidates.find(id);found!=candidates.end()) {
+                const int entity=found->second;
+                if (std::count_if(candidates.begin(),candidates.end(),[&](const auto& p){return p.second==entity;})==1 &&
+                    std::none_of(combatIds.begin(),combatIds.end(),[&](const auto& p){return p.first!=id && p.second==entity;}) &&
+                    meter.ResolvePlayer(id,entity)) {
+                    combat=entity;
+                    if (id!=entity) {
+                        if (auto prior=names.find(id);prior!=names.end()) {
+                            auto& label=names[entity];
+                            label.local|=prior->second.local;
+                            if (label.name.empty()) label.name=std::move(prior->second.name);
+                            names.erase(prior);
+                        }
+                        for (auto& [_,unit]:observed)
+                            if (unit.participant.player==id) unit.participant.player=entity;
+                    }
+                    dirty=true;
+                }
+            }
             const int player=combat ? combat : id;
+            // A delayed mapping must move the roster snapshot as well as the
+            // meter, names and observed participants. Keeping both keys causes
+            // later refreshes to maintain two snapshots for one member.
+            MoveRoster(id,player);
+            auto& info=roster[player];
+            info.rosterId=id;
+            if (title.get()) {
+                auto name=r.ReadString(title.get(),256).value_or("");
+                if (!name.empty()) info.name=std::move(name);
+            }
             auto& label=names[player];
             label.local|=mine==static_cast<std::uint32_t>(id) || mine==static_cast<std::uint32_t>(player);
             if (!info.name.empty() && label.name!=info.name) {
@@ -239,7 +279,6 @@ class LiveReader {
                     }
                 }
             } catch (const std::exception&) { ++sampleErrors; }
-            if (player!=id) roster[player]=info;
             if (damage>0 && meter.Active()) try {
                 ObserveDeployedPet(r,player,label,now,&deployed);
             } catch (const std::exception&) { ++sampleErrors; }
@@ -257,9 +296,9 @@ class LiveReader {
             if (!it->second.local) info.PairUnique(meter,pid);
         }
         if (teamSlots==teamMembers) for (const auto& [pid,owner]:meter.ReconcilePeers(teamMembers,deployed)) {
-            const auto& info=roster.at(pid);
+            MoveRoster(pid,owner);
+            const auto& info=roster.at(owner);
             combatIds[info.rosterId]=owner;
-            roster[owner]=info;
             names[owner].name=info.name;
             info.PairUnique(meter,owner);
             dirty=true;

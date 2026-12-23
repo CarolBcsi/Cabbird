@@ -28,7 +28,7 @@ namespace {
 using namespace cabbird::sdk;
 
 constexpr auto kId = "cabbird.story-tools";
-constexpr auto kVersion = "1.1.4";
+constexpr auto kVersion = "1.1.5";
 constexpr auto kConfigId = "settings";
 // Keep optional legacy "safeGuard" accepted so v1.5.0 configs still validate on load.
 constexpr std::string_view kSchema = R"({"type":"object","required":["enabled","unlockSkip","autoPlay","speedEnabled","playbackSpeed"],"additionalProperties":false,"properties":{"enabled":{"type":"boolean"},"unlockSkip":{"type":"boolean"},"autoPlay":{"type":"boolean"},"autoSkip":{"type":"boolean"},"autoPick":{"type":"boolean"},"skipAnimation":{"type":"boolean"},"closeTutorial":{"type":"boolean"},"skipGuide":{"type":"boolean"},"safeGuard":{"type":"boolean"},"speedEnabled":{"type":"boolean"},"playbackSpeed":{"type":"number","minimum":1,"maximum":9}}})";
@@ -989,7 +989,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor) {
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor)) return Error(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView(kId), StringView("Story Tools"), StringView("Cabbird / CarolBicsi"), StringView(kVersion),
+        StringView(kId), StringView("Story Tools"), StringView("Cabbird / KaynXu / CarolBicsi"), StringView(kVersion),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

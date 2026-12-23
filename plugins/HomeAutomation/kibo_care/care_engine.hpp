@@ -283,7 +283,7 @@ public:
             rt::Runtime r(api, &cache_);
             ResetScene(r);
         } catch (...) {}
-        cache_.Clear();
+        cache_ = {};
         enumsBound_ = false;
         maxFavorLevelCache_ = 0;
         city_ = 0;
@@ -297,8 +297,8 @@ public:
     bool ReleaseHandlesLifecycle(const CabbirdIl2CppServiceV2* il2cpp) noexcept {
         bool ok = true;
         if (inFlight_) {
-            if (!inFlight_->inbox.Release(il2cpp)) ok = false;
-            inFlight_.reset();
+            if (inFlight_->inbox.Release(il2cpp)) inFlight_.reset();
+            else ok = false;
         }
         queue_.clear();
         nextRoundCandidates_.clear();

@@ -653,6 +653,7 @@ public:
 
     bool Active() const noexcept { return active_; }
     bool Finished() const noexcept { return finished_; }
+    bool TakeFinished() noexcept { const bool done = finished_; finished_ = false; return done; }
     int Total() const noexcept { return plan_ ? static_cast<int>(plan_->steps.size()) : 0; }
     int Done() const noexcept { return done_; }
     int Skipped() const noexcept { return skipped_; }

@@ -374,7 +374,8 @@ cabbird_add_plugin(AutoLoot
 target_link_libraries(AutoLoot PRIVATE nlohmann_json::nlohmann_json)
 
 cabbird_add_plugin(ChiyoTeamAuto
-    SOURCES plugins/ChiyoTeamAuto/plugin.cpp
+    SOURCES
+        plugins/ChiyoTeamAuto/native_impl.cpp
     MANIFEST plugins/ChiyoTeamAuto/manifest.json
     PACKAGE_NAME ChiyoTeamAuto
     SHARED_ASSET plugins/ChiyoTeamAuto/NOTICE)
@@ -459,7 +460,7 @@ configure_file(plugins/PartsHide/NOTICE "${CABBIRD_GENERATED_DIR}/PartsHide-NOTI
 cabbird_add_plugin(AppearanceSuite
     SOURCES plugins/AppearanceSuite/plugin.cpp ${appearance_sources}
         plugins/SpecialDormOutfit/plugin.cpp plugins/DormOutfit/plugin.cpp
-        plugins/ModelSwap/plugin.cpp plugins/PartsHide/plugin.cpp
+        plugins/AppearanceSuite/model_swap.cpp plugins/PartsHide/plugin.cpp
     MANIFEST plugins/AppearanceSuite/manifest.json
     PACKAGE_NAME AppearanceSuite
     SHARED_ASSET ${appearance_assets} plugins/SpecialDormOutfit/NOTICE
@@ -501,6 +502,29 @@ cabbird_add_plugin(GachaTracker
     PACKAGE_NAME GachaTracker)
 target_link_libraries(GachaTracker PRIVATE nlohmann_json::nlohmann_json bcrypt)
 
+cabbird_add_plugin(SpecialKiboDaily
+    SOURCES plugins/SpecialKiboDaily/plugin.cpp
+    MANIFEST plugins/SpecialKiboDaily/manifest.json
+    PACKAGE_NAME SpecialKiboDaily)
+target_link_libraries(SpecialKiboDaily PRIVATE nlohmann_json::nlohmann_json)
+target_compile_definitions(SpecialKiboDaily PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(SpecialKiboDaily PRIVATE /utf-8)
+
+cabbird_add_plugin(CaptureNotify
+    SOURCES plugins/CaptureNotify/plugin.cpp
+    MANIFEST plugins/CaptureNotify/manifest.json
+    PACKAGE_NAME CaptureNotify)
+target_link_libraries(CaptureNotify PRIVATE nlohmann_json::nlohmann_json ws2_32 secur32 crypt32 winhttp)
+target_compile_options(CaptureNotify PRIVATE /utf-8)
+
+cabbird_add_plugin(GlobalExtermination
+    SOURCES plugins/GlobalExtermination/plugin.cpp
+    MANIFEST plugins/GlobalExtermination/manifest.json
+    PACKAGE_NAME GlobalExtermination)
+target_link_libraries(GlobalExtermination PRIVATE nlohmann_json::nlohmann_json)
+target_compile_definitions(GlobalExtermination PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(GlobalExtermination PRIVATE /utf-8)
+
 cabbird_add_plugin(ObjectInspector
     SOURCES plugins/ObjectInspector/plugin.cpp
     MANIFEST plugins/ObjectInspector/manifest.json
@@ -511,14 +535,6 @@ list(REMOVE_ITEM object_inspector_compile_options /EHsc)
 set_property(TARGET ObjectInspector PROPERTY COMPILE_OPTIONS "${object_inspector_compile_options}")
 target_compile_options(ObjectInspector PRIVATE /utf-8 /EHa)
 set_property(TARGET ObjectInspector PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
-
-cabbird_add_plugin(GlobalExtermination
-    SOURCES plugins/GlobalExtermination/plugin.cpp
-    MANIFEST plugins/GlobalExtermination/manifest.json
-    PACKAGE_NAME GlobalExtermination)
-target_link_libraries(GlobalExtermination PRIVATE nlohmann_json::nlohmann_json)
-target_compile_definitions(GlobalExtermination PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_options(GlobalExtermination PRIVATE /utf-8)
 
 if(MSVC AND CABBIRD_ENABLE_PLUGIN_PCH)
     # Shared precompiled header for in-tree builtin plugins (omitting <windows.h>

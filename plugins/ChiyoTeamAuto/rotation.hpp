@@ -38,12 +38,20 @@ struct Frame {
     std::optional<bool> broken;
     std::optional<std::map<int,float>> targetBuffs;
     std::vector<int> roster;
+    std::vector<std::pair<int,int>> formation;
 };
 // All methods run in Game. Implementations recheck the controlling entity and
 // queue immediately before issuing a command. No live game object crosses Tick.
 class Port {
 public:
     virtual ~Port()=default;
+    // The selected schema 1/2 plan owns this policy for the current Game callback.
+    void SetCoopLock(bool enabled)noexcept{coopLock_=enabled;}
+protected:
+    bool CoopLockEnabled()const noexcept{return coopLock_;}
+private:
+    bool coopLock_{true};
+public:
     virtual HeroState Hero(int hero)=0;
     virtual SkillState Skill(int hero,std::string_view slot)=0;
     virtual Timeline Timing(int id,int sub)=0;
@@ -63,12 +71,18 @@ public:
     void SetLegacyPlan(std::optional<LegacyPlan> plan){legacyPlan_=std::move(plan);Reset();}
     void Reset()noexcept{plan_=nullptr;phase_=chiyo_team_auto::Phase::Idle;state_={};gap_.reset();target_=jointTarget_=0;jointTries_=0;jointAt_=0;event_.clear();legacy_.Reset();usingLegacy_=false;}
     bool UsesLegacyTargeting(const Frame& f)const {auto ids=f.roster;std::sort(ids.begin(),ids.end());return !Find(ids)&&ids==std::vector<int>{104001,108002,112001};}
+    bool AllowsOpenWorld(const Frame& f)const {
+        const auto* p=Find(f.roster);
+        const auto* o=p?&p->options:UsesLegacyTargeting(f)&&legacyPlan_?&legacyPlan_->options.location:nullptr;
+        return o&&(!o->dungeonOnly||!o->abyssOnly)&&(o->mapIds.empty()||std::find(o->mapIds.begin(),o->mapIds.end(),f.mapId)!=o->mapIds.end());
+    }
     chiyo_team_auto::Phase Phase()const noexcept{return usingLegacy_?legacy_.Stage():phase_;}
     std::size_t Step()const noexcept{return usingLegacy_?legacy_.Step():state_.index;}
     std::string_view Team()const noexcept{return usingLegacy_?"104001,108002,112001":plan_?plan_->team:std::string_view{};}
     std::string_view LastEvent()const noexcept{return event_;}
     void Fault(std::string_view reason="Game operation failed") {phase_=chiyo_team_auto::Phase::Done;legacy_.Fault();manual_=false;state_.pending.reset();Event(reason);}
     void Tick(const Frame& f,const Settings& cfg,Port& port) {
+        port.SetCoopLock(true);
         event_.clear();
         if(!cfg.enabled){Reset();return;}
         if(!std::isfinite(f.now)){Reset();return;}
@@ -84,6 +98,7 @@ public:
         if(selected!=plan_){Reset();plan_=selected;lastNow_=f.now;}
         if(!plan_) {Event("No plan matches the current formation");return;}
         const auto& o=plan_->options;
+        port.SetCoopLock(o.coopLock);
         if((o.dungeonOnly&&o.abyssOnly&&!f.dungeon)||(!o.mapIds.empty()&&std::find(o.mapIds.begin(),o.mapIds.end(),f.mapId)==o.mapIds.end())||
             !f.entity||f.kiboBattle||!f.playerHp||*f.playerHp<=0||((cfg.bossOnly||o.bossOnly)&&!f.boss)) {Idle("Plan location or battle requirements are unavailable");return;}
         const bool gap=(!f.battle&&!f.boss)||!f.targetValid;

@@ -3,6 +3,12 @@
   "locale": "zh-TW",
   "messages": {
     "hotkeys.unavailable": "此快捷鍵無法使用，請改用其他組合",
+    "settings.radar": "顯示雷達清單",
+    "radar.title": "實體雷達",
+    "radar.search": "搜尋",
+    "radar.previous": "上一頁",
+    "radar.next": "下一頁",
+    "radar.count": "{0} 個目標 / 第 {1} / {2} 頁",
     "plugin.description": "實體方框、名稱、距離、血量、韌性、閃光奇波、地圖標記",
     "window.title": "實體透視",
     "settings.enabled": "啟用實體透視",

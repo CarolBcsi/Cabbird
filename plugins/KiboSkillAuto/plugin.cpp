@@ -32,6 +32,9 @@ struct Context {
     CabbirdUnityMethodHookInfoV1 hook{sizeof(hook)}; Method syncMethod{};
     std::atomic<bool> active{}; bool installNeeded{true};
     std::mutex mutex; Settings settings; Engine engine,display; std::deque<Action> actions;
+    enum class Import { Idle, Reading, Ready, Applied, Failed };
+    Import importState{Import::Idle};
+    nlohmann::json pendingOverride;
     std::string pendingReport; bool reportScheduled{}; int reportResult{};
     CatalogSync catalog; n::Cache metadata; std::map<int,TaskRow> taskRows;
     double elapsed{},popupAt{-1}; bool changed{true}; std::string lastFailure;
@@ -189,6 +192,59 @@ void Input(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* e
     std::array<char,512> buffer{};std::memcpy(buffer.data(),value.data(),std::min(value.size(),buffer.size()-1));
     if(ui->input_text(ui->user,StringView(c.text.Text(key,english)),buffer.data(),buffer.size(),0)){value=buffer.data();changed=true;}
 }
+void DrawProgress(Context& c, const CabbirdUiServiceV1* ui, const Engine& d) {
+    if (d.running) {
+        std::string stage;
+        switch (d.phase) {
+        case Phase::Idle: break;
+        case Phase::Swap: stage = c.text.Text("phase.swap", "Swap team"); break;
+        case Phase::Enter: case Phase::AbyssEnter: stage = c.text.Text("phase.enter", "Enter"); break;
+        case Phase::WaitDungeon: case Phase::AbyssReady: stage = c.text.Text("phase.load", "Load dungeon"); break;
+        case Phase::Activate: stage = c.text.Text("phase.activate", "Activate combat"); break;
+        case Phase::Cast: stage = c.text.Text("phase.cast", "Cast skills"); break;
+        case Phase::Check: stage = c.text.Text("phase.check", "Check progress"); break;
+        case Phase::Retry: case Phase::WaitRetry: stage = c.text.Text("phase.retry", "Retry"); break;
+        case Phase::Exit: case Phase::Quit: stage = c.text.Text("phase.exit", "Exit"); break;
+        case Phase::WaitWorld: case Phase::AbyssWorld: stage = c.text.Text("phase.world", "Return to world"); break;
+        }
+        const auto scene = d.scene.abyss ? c.text.Text("mode.abyss", "Abyss")
+                         : d.scene.dungeon ? c.text.Text("mode.daily", "Daily")
+                                           : c.text.Text("scene.world", "World");
+        ui->text(ui->user, StringView(Format(c, "stats.stage", "{0} / {1}", {scene,stage})));
+        if (d.batch) {
+            std::string names;
+            for (const auto& slot : d.batch->slots) {
+                if (!names.empty()) names += " / ";
+                names += slot.name.empty() ? std::to_string(slot.species) : slot.name;
+            }
+            if (!names.empty()) ui->text(ui->user, StringView(Format(c, "stats.batch", "Current batch: {0}", {names})));
+        }
+    }
+    if (d.notices.empty()) return;
+    const bool child = ui->begin_child && ui->end_child;
+    const bool visible = !child || ui->begin_child(ui->user, StringView("##ksa_logs"), 0, 160, 0);
+    struct EndChild {
+        const CabbirdUiServiceV1* ui;
+        ~EndChild() { if (ui) ui->end_child(ui->user); }
+    } end{child ? ui : nullptr};
+    if (!visible) return;
+    const auto count = std::min<std::size_t>(40, d.notices.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& notice = d.notices[d.notices.size() - 1 - i];
+        switch (notice.event) {
+        case Event::Progress: ui->text(ui->user,StringView(Format(c,"event.progress","Catalog gain: {0}",{std::to_string(notice.value)}))); break;
+        case Event::Unconfirmed: ui->text(ui->user,StringView(Format(c,"event.missed","Slot {0}: cast unconfirmed",{std::to_string(notice.value)}))); break;
+        case Event::Complete: Print(c,ui,"event.complete","No eligible tasks left"); break;
+        case Event::SingleDone: Print(c,ui,"event.step","Step finished"); break;
+        case Event::Swapped: Print(c,ui,"event.swapped","Formation confirmed"); break;
+        case Event::Entered: Print(c,ui,"event.entered","Dungeon loaded"); break;
+        case Event::Cast: Print(c,ui,"event.cast","Cast confirmed"); break;
+        case Event::Stopped: Print(c,ui,"event.stop","Stopped"); break;
+        case Event::ModeChanged: Print(c,ui,"event.mode","Mode changed"); break;
+        case Event::Stalled: ui->text(ui->user,StringView(Format(c,"event.stall","No progress for {0} runs",{std::to_string(notice.value)}))); break;
+        }
+    }
+}
 void Controls(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& s,bool& changed){
     Button(c,ui,"action.scan","Scan Catalog & Kibo",Action::Scan,!d.running);
     ui->same_line(ui->user,0,8);Button(c,ui,"action.start","Start Workflow",Action::Start,!d.running);
@@ -213,18 +269,7 @@ void Controls(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& 
     ui->separator(ui->user);
     ui->text(ui->user,StringView(Format(c,"stats.runs","Runs: {0} | Confirmed casts: {1} | Stalls: {2}",{std::to_string(d.runs),std::to_string(d.casts),std::to_string(d.stalls)})));
     if(!s.farmMode && !d.resolvedName.empty())ui->text(ui->user,StringView(Format(c,"stats.dungeon","Dungeon: {0} [{1}]",{d.resolvedName,std::to_string(d.Target())})));
-    if (!d.notices.empty() && d.error.empty()) {
-        const auto& notice = d.notices.back();
-        switch (notice.event) {
-        case Event::Progress: ui->text(ui->user,StringView(Format(c,"event.progress","Catalog gain: {0}",{std::to_string(notice.value)}))); break;
-        case Event::Unconfirmed: ui->text(ui->user,StringView(Format(c,"event.missed","Slot {0}: cast unconfirmed",{std::to_string(notice.value)}))); break;
-        case Event::Complete: Print(c,ui,"event.complete","No eligible tasks left"); break;
-        case Event::SingleDone: Print(c,ui,"event.step","Step finished"); break;
-        case Event::Swapped: Print(c,ui,"event.swapped","Formation confirmed"); break;
-        case Event::Entered: Print(c,ui,"event.entered","Dungeon loaded"); break;
-        default: break;
-        }
-    }
+    DrawProgress(c, ui, d);
     if (d.observedOnly) Print(c,ui,"error.preview","Sync preview only; live catalog unavailable");
     if (d.incomplete) ui->text(ui->user,StringView(Format(c,"error.incomplete",
         "Missing task chains for {0} eligible species; rescan",{std::to_string(d.incomplete)})));
@@ -265,8 +310,58 @@ void Workflow(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& 
         }ui->end_table(ui->user);
     }
 }
+void CABBIRD_CALL ReadOverride(void* raw, CabbirdGenerationHandleV1) noexcept {
+    auto& c = *static_cast<Context*>(raw);
+    try {
+        std::string bytes(16384, '\0');
+        std::size_t size{};
+        const auto result = c.storage->read(c.storage->user, StringView("override.json"),
+            {reinterpret_cast<std::uint8_t*>(bytes.data()), bytes.size()}, &size);
+        if (!Succeeded(result) || size > bytes.size()) throw std::runtime_error("Cannot read override.json");
+        bytes.resize(size);
+        auto patch = nlohmann::json::parse(bytes);
+        if (!patch.is_object() || patch.empty()) throw std::runtime_error("Expected workflow settings");
+        auto document = Document(Settings{});
+        for (auto& [key, value] : patch.items()) {
+            if (!document.contains(key) || key == "view" || key == "filter" || key == "showDebugTab")
+                throw std::runtime_error("Unknown workflow setting");
+            if (value.is_boolean() && (key == "excludeWorking" || key == "allowDuplicateSpecies"))
+                value = int(value.get<bool>());
+            document[key] = value;
+        }
+        // Config migration clamps old values. An explicit import must reject them instead.
+        if (Document(ParseSettings(document.dump())) != document)
+            throw std::runtime_error("Invalid workflow setting");
+        std::scoped_lock lock(c.mutex);
+        c.pendingOverride = std::move(patch);
+        c.importState = Context::Import::Ready;
+    } catch (...) {
+        Log(c, "Could not read or validate Kibo skill override.json");
+        std::scoped_lock lock(c.mutex);
+        c.importState = Context::Import::Failed;
+    }
+}
+void ImportWorkflow(Context& c, const CabbirdUiServiceV1* ui, bool running) {
+    using Import = Context::Import;
+    Import state;
+    { std::scoped_lock lock(c.mutex); state = c.importState; }
+    if (ui->button_enabled(ui->user, StringView(c.text.Text("action.override", "Load override.json")),
+                           0, 0, !running && state != Import::Reading && state != Import::Ready)) {
+        { std::scoped_lock lock(c.mutex); c.importState = Import::Reading; }
+        CabbirdGenerationHandleV1 task{};
+        if (!Succeeded(c.scheduler->schedule(c.scheduler->user, 0, ReadOverride, &c, &task)) || !task.id) {
+            std::scoped_lock lock(c.mutex);
+            c.importState = Import::Failed;
+        }
+    } else if (state == Import::Failed) {
+        Print(c, ui, "override.failed", "Check override.json and stop the workflow before importing");
+    } else if (state == Import::Applied) {
+        Print(c, ui, "override.applied", "Settings imported from override.json");
+    }
+}
 void Debug(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,const Settings& s){
     if(!s.farmMode)Button(c,ui,"action.search_dungeon","Search & Export Dungeon Report",Action::Search,!d.running);
+    ImportWorkflow(c,ui,d.running);
     Button(c,ui,"action.rebind","Rebind Native Metadata",Action::Rebind,!d.running);
     if(!s.farmMode)Button(c,ui,"action.step_swap","Step: Swap First Batch",Action::StepSwap,!d.running);
     Button(c,ui,"action.step_enter","Step: Enter Dungeon",Action::StepEnter,!d.running);
@@ -283,7 +378,24 @@ void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1* ui) noexcept {
         CabbirdWindowStateV1 state{sizeof(state)};if(!Succeeded(c.windows->state(c.windows->user,c.window,&state))||!state.open)return;
         int visible{};if(!Succeeded(c.windows->begin(c.windows->user,c.window,0,&visible)))return;
         struct End{Context& c;~End(){c.windows->end(c.windows->user,c.window);}}end{c};if(!visible)return;
-        Engine d;Settings s;{std::scoped_lock lock(c.mutex);d=c.display;s=c.settings;}bool changed{};
+        Engine d; Settings s; bool changed{};
+        {
+            std::scoped_lock lock(c.mutex);
+            d = c.display;
+            s = c.settings;
+            if (c.importState == Context::Import::Ready) {
+                if (d.running || !c.actions.empty()) {
+                    c.importState = Context::Import::Failed;
+                } else {
+                    auto document = Document(s);
+                    document.update(c.pendingOverride);
+                    s = ParseSettings(document.dump());
+                    changed = true;
+                    c.importState = Context::Import::Applied;
+                }
+                c.pendingOverride.clear();
+            }
+        }
         if(ui->begin_tab_bar(ui->user,StringView("##ksa_tabs"),0)){
             if(ui->begin_tab_item(ui->user,StringView(c.text.Text("tab.control","Overview & Control")),nullptr,0,1)){Controls(c,ui,d,s,changed);ui->end_tab_item(ui->user);}
             if(ui->begin_tab_item(ui->user,StringView(c.text.Text("tab.workflow","Catalog & Workflow")),nullptr,0,1)){Workflow(c,ui,d,s,changed);ui->end_tab_item(ui->user);}
@@ -310,7 +422,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host,void** output) no
         if(!Service(c->core)||!Service(c->ui)||!Service(c->windows)||!Service(c->config)||!Service(c->storage)||
             !Service(c->scheduler)||!Service(c->il2cpp,2)||!Service(c->hooks)||!Service(c->lifecycle))return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         if(!c->core->log||!c->windows->state||!c->windows->begin||!c->windows->end||!c->windows->register_window||!c->windows->release_window||
-            !c->config->register_schema||!c->config->read||!c->config->write_atomic||!c->storage->write_atomic||!c->scheduler->schedule||
+            !c->config->register_schema||!c->config->read||!c->config->write_atomic||!c->storage->read||!c->storage->write_atomic||!c->scheduler->schedule||
             !c->il2cpp->with_runtime_v2||!c->hooks->create||!c->hooks->release||!c->hooks->refresh||!c->hooks->begin_callback||
             !c->hooks->end_callback||!c->hooks->with_runtime||!c->lifecycle->register_stop_cleanup||!c->lifecycle->unregister_stop_cleanup)return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         const auto* u=c->ui;

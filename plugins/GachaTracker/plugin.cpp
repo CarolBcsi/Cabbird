@@ -354,8 +354,12 @@ void Save(Context& c) {
 
 void EndSync(Context& c, native::Runtime* r, native::Object* manager, int code) {
     // A request still on its way would leave its reply in the slot the history page reads.
-    if (c.sync.waiting && r) {
-        try { if (const auto m = manager ? manager : game::Manager(*r)) game::Clear(*r, m); } catch (...) {}
+    if (c.sync.waiting && r && code != kAccountChanged) {
+        try {
+            if (!game::HistoryPageOpen(*r)) {
+                if (const auto m = manager ? manager : game::Manager(*r)) game::Clear(*r, m);
+            }
+        } catch (...) {}
     }
     c.lastSync = {};
     c.lastSync.full = c.sync.full;
@@ -405,12 +409,31 @@ void Watch(Context& c, ULONGLONG now) {
     }
 }
 
+// The manager has a single slot and SCGachaHistoryNtf carries no request ID.
+// On UI takeover keep the cursor and queue but discard our claim on the slot.
+bool YieldHistorySlot(Context::Sync& s, bool pageOpen, ULONGLONG now) {
+    s.paused = pageOpen;
+    if (!pageOpen) return false;
+    s.waiting = false;
+    s.nextAt = now + 1000;
+    return true;
+}
+
+bool MatchesKnownPools(const Infos& infos, std::uint32_t type, const Records& rows) {
+    return std::all_of(rows.begin(), rows.end(), [&](const auto& record) {
+        const auto pool = infos.pools.find(record.poolId);
+        return pool == infos.pools.end() || !pool->second.gachaType || pool->second.gachaType == type;
+    });
+}
+
 void Step(Context& c, native::Runtime& r, native::Object* manager, ULONGLONG now) {
     auto& s = c.sync;
+    if (!s.waiting && now < s.nextAt) return;
+    if (YieldHistorySlot(s, game::HistoryPageOpen(r), now)) return;
     if (s.waiting) {
         if (!c.replyChecked) { game::RequireRetainedReply(r); c.replyChecked = true; }
         auto page = game::Reply(r, manager, s.type);
-        if (!page) {
+        if (!page || !MatchesKnownPools(c.infos, s.type, page->records)) {
             if (now - s.sentAt > static_cast<ULONGLONG>(c.settings.replyTimeout * 1000.0)) EndSync(c, &r, manager, kNoReply);
             return;
         }
@@ -431,10 +454,6 @@ void Step(Context& c, native::Runtime& r, native::Object* manager, ULONGLONG now
         s.cursor = 0;
         return;
     }
-    if (now < s.nextAt) return;
-    // The game's own history page shares the reply slot; wait until it is closed.
-    s.paused = game::HistoryPageOpen(r);
-    if (s.paused) { s.nextAt = now + 1000; return; }
     game::Request(r, manager, s.type, s.cursor);
     s.waiting = true;
     s.sentAt = now;
@@ -836,7 +855,9 @@ CabbirdStatusV1 CABBIRD_CALL CleanupRuntime(void* raw, const CabbirdIl2CppApiV2*
     try {
         auto& c = *static_cast<Context*>(raw);
         native::Runtime r(*api, &c.cache);
-        if (auto* manager = game::Manager(r)) game::Clear(r, manager);
+        if (!game::HistoryPageOpen(r)) {
+            if (auto* manager = game::Manager(r)) game::Clear(r, manager);
+        }
         return Ok();
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }

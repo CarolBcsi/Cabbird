@@ -1,10 +1,89 @@
 # Cabbird 整合与交付要求
 
+## 2026-12-23 上游续接实况
+
+- 已抓取 `upstream/main` 到 `ea110b28`，当前分支 HEAD 为 `93add9e`。`upstream/main` 是 HEAD 的真实祖先，`git rev-list --left-right --count upstream/main...HEAD` 为 `0 / 268`。
+- 本次真实 merge 保留了上游 `#306 AutoShop`、`#305 HomeAutomation`、`#331 ChiyoTeamAuto` 和 `#326 GlobalExtermination`。AutoShop 继续使用上游 `SetDiscount` 处理 `specialPrice`，没有把角标索引当原价。ChiyoTeamAuto 保留原生 C++ 适配、本地联机安全和计划资源。HomeAutomation 保留本地资源、奖励 Hook 修复、工坊扩展和照护面板。
+- 合并后的 `HomeAutomation` 与 `GlobalExtermination` target 使用现有 `.build/windows-vs2022` CMake 路径构建成功。PowerShell 当前找不到 `cmake`，实际使用 `.build/windows-vs2022/CMakeCache.txt` 中存在的 Visual Studio CMake 3.31.6 绝对路径，未新建构建树。
+- GameRuntime 已重新安装。`HomeAutomation` 847、`GlobalExtermination` 7、`AutoShop` 4、`ChiyoTeamAuto` 当前 15 个运行文件从 `package/<插件>` 到 `game-package/Cabbird/plugins/<插件>` 递归哈希一致。四个插件的独立 descriptor 握手结果为 0 mismatches，未调用 on_load/on_start。
+- 全量 `check_plugin_i18n.ps1`、`check_plugin_profiles.ps1` 和 `git diff --check` 均退出 0。i18n 输出中的未使用键是既有提示，不是失败。全插件逐功能审查、JP 游戏时序、卡死和闪退仍未由离线结果替代，需按用户实际日志继续追查。
+- 日志复查未发现本次 merge 后的新游戏会话。最近游戏日志为 `MJLog_2026_1223_0204_06.log`（2026-12-23 02:27:38），Cabbird runtime JSONL 为 02:27:39，现有四个 `AzurPromiliaJP.exe` WER dump 仍是 01:46:04 至 02:02:27 的旧会话。不能把旧转储当作四插件新版本稳定性证据。
+- 复核包时发现常用包的 `ChiyoTeamAuto/manifest.json` 和两份 locale 曾停留在旧 `qingsiweisan` 0.2.0 资源，而本次构建为 `local.chiyo-team-auto` 0.1.1、IL2CPP v2。已从当前构建包覆盖这 3 个运行资源，随后四插件 874 个运行文件重新哈希均一致，descriptor 握手仍为 0 mismatches。
+- 随后对全部 staged 插件做递归包差异扫描，发现并修复 `PerformanceTuning/locales/zh-TW.json` 的换行哈希差异。该阶段的旧结果为 1273 个运行文件一致，未复制 `.pdb/.lib/.exp`。最终 ChiyoTeamAuto 重建后的计数以当前续接记录为准。
+- 续审重建已覆盖 `HomeAutomation`、`AutoShop`、`ChiyoTeamAuto`、`GlobalExtermination`、`SpecialKiboDaily`、`CaptureNotify`、`AppearanceSuite`，七个 target 均成功。入口握手夹具对源包和常用包均返回 7/7、0 mismatches。
+- 发现并修复 AutoShop manifest 丢失源码入口已有的 `Stars426 / CarolBicsi` 署名，源包与常用包 manifest 已一致。发现常用包生成目录含旧的 `plugins/DamageStats/DamageStats` 嵌套副本，已删除该生成重复目录，未触碰用户配置或 `.cache`。
+- `PerformanceTuning/locales/zh-TW.json` 曾与主构建包不一致，已从当前 `package/PerformanceTuning` 同步并复核 SHA-256。七个 target 的 i18n、Profile 与 `git diff --check` 重新通过。上述均为源码、离线合同和包同步证据，不代表游戏内行为或闪退已验收。
+- 锁释放后的最终包复核确认 67 个 source package 目录均有 `plugin.dll`，排除 `.pdb/.lib/.exp/.ilk/.obj` 后的 1,272 个运行文件与常用包同路径 SHA-256 一致，缺失 0、差异 0。常用包额外保留 `.cache` 978 个文件和 `TrialKibo/out` 8 个本机状态文件。64 个当前内建插件两边的入口握手均为 `ABI descriptors 64 mismatches 0`。
+
+## 当前续接（2026-12-23）
+
+- 已重新抓取 upstream/main 与 origin/main。当前 HEAD `93add9e` 真实合并 upstream/main `ea110b28`，祖先检查通过，`upstream/main...HEAD` 为 `0 / 268`。origin/main 仍为 `b36be8a`，`origin/main...HEAD` 为 `0 / 11`；本轮未提交、推送或发版。
+- 常用包增量同步完成。HomeAutomation、AutoShop、CaptureNotify、GlobalExtermination、BackgroundMute、ChiyoTeamAuto、AppearanceSuite 共复制 23 个变化的运行文件，涉及的 902 个文件与主构建树 SHA-256 全部一致，两边各 7/7 DLL 入口握手通过。不覆盖用户配置、缓存、额外旧插件和五个独立外观插件。不以旧整包核对结果代表当前混合包。
+- HomeAutomation 1.6.20 修复奖励 Hook 把日服 InteractType 对象引用当作 int32 的问题，四份历史转储指向地址高位截断。离线生产 detour 36/36、奖励回调 18/18，通过；照护面板已接线，#305 补种按作物收折及选择计数，#320 补齐孵化词条筛选和无库存选择的取消入口。工坊断点 114 项和种子选择／配置往返夹具通过。实际闪退和卡顿分开追踪。
+- 再次抓取后，上游已前进到 `ea110b28`，本次 merge 纳入 #306、#305、#331、#326。当前分支为 `0 / 268`。#317 和 #328 的本地实现及验证更新见下节。全插件功能核验仍在进行。
+- 实机验收由用户操作。优先用常用包 1.6.20 复走旧闪退操作，分别记录卡死、闪退和会话时间；卡顿请保留 care_us、workshop_us、reward_mute_us、voice_mute_us。随后验证照护、播种、工坊恢复和孵化筛选、自动出售与回执、交易与通知实网、联机锁和外观页启停。离线构建、Profile 与 i18n 全部通过，不代表这些实机行为已验证。
+
+### #317、#328 与外观五合一的常用包增量
+
+- **奇波日报 #328** 已登记生产 target，保留原作者 z1364525045 与插件 ID `local.special-kibo-daily`，另列本地贡献者 CarolBicsi。保留日报汇总、五种特殊、普通／精英／首领击杀、野生与孵蛋页及个体详情。只将 JP 枚举 1–5 计作特殊，6 为未定义。读取不到捕获等级时不按 0 当作孵化、不提前将个体标记已处理。等级 0 的来源判定沿用上游，仍需实机核对。
+- **日报存档**由宿主原子存储和 Worker 保存，闭停补写。旧 SKD1–4、SKN1、SKE1 保留读路径，正式存档缺失时才读取旧配置目录，读取或解析失败不覆盖现存记录。新格式保存六维、评分、速度、因子、天赋和工种明细，普通与孵蛋文件独立携带日期。专项离线通过失败重试、新快照优先、停用补写、三类旧存档迁移、新格式详情往返和跨日旧文件与当日文件混合读取。尚未验证账号切换隔离、重复死亡及复生边界、捕获等级对所有孵化来源的解释、六维及评分与游戏面板一致性。
+- **捕捉推送 #317** 新设置默认关闭 SMTP，旧已配置凭据且缺少开关的记录沿用迁移。64 条待发送队列溢出时保留较新的条目并记录警告，自定义 Webhook 地址在界面遮蔽。专项夹具复核默认值、队列、遮蔽标志、回执对账及取消。现有成功回执只覆盖 RouteCapture 自己完成的交易，非 RouteCapture 来源没有已验证的个体 UUID 归属，图鉴增量最多提示未确认个体。未连接真实通知平台。
+- **外观五合一** 的 ModelSwap 空闲更新沿用两秒场景探测间隔，期间仍逐帧检查玩家快照。编辑唤醒、玩家失效恢复、编队刷新、手动恢复及在用替换继续探测。专项夹具跑过 120 个空闲帧及上述状态转换，五个独立版目录无差异。历史 276–316 ms 慢帧缺少组件分时，无法归因到 ModelSwap。
+- **包验证** 三个 target 均按标准构建，源包和常用包均通过包校验及 3/3 DLL 入口握手。增量更新 6 个文件，逐项核对 30 个运行文件 SHA-256。未改变用户设置、启用状态和五个原版包。日报构建仍有既有 UI 警告。此轮无提交、推送或发布。
+- **日服实机（用户操作）** 旧闪退步骤先用 HomeAutomation 1.6.20 复验。外观五合一单独启用后复走切图、编辑、换人、撤下替换，卡顿时看同次五项分时。日报分别记录五类特殊、野生、孵化和三档击杀，核对同一敌人双回调、复生与 04:00 日切，重启后打开已离开仓库的个体详情；对照面板的六维、评分和工种。推送分别验证真实回执、图鉴增量提示、渠道测试、停用与既有 SMTP 设置迁移。
+
+### #326 增量与组合复验
+
+- 主线仍为 82dfb72，150 项 PR（126 merged、12 closed、12 open）。#326 yandifei 11c5f2a 本地移植，保留两地图、两路线、首领开关、等待、恢复与诊断能力。插件复用本仓共享 native_aura/runtime，避免引入旧版托管句柄引用和缺句柄误计死。新增日文首领名。特殊属性缺失不视为普通奇波。启停动作移到 Game，Render 读取快照，修复停止时未请求恢复、二次启动清理未登记和旧请求残留。开发者字段导出由按钮发起。上游与本地功能已做上述范围核对，实际移动、切图、保护和恢复仍待日服实机。
+- .temp/ge_filter.cmd 覆盖 2028 可用点、26 首领点及常规／特殊／未知类别筛选，.temp/326-lifecycle.cmd 覆盖启停、快照、恢复请求及两轮生命周期。CaptureNotify .temp/capture_order.cmd 修前复现批量和日志半行漏读，修后 26 断言通过，包含乱序、时间窗、重复、停用重启和测试发送隔离。没有向外发送。DamageStats 的 reader 与 meter 复跑分别 62 与 2867 项通过，覆盖 80 种交错，未验证真实战斗。
+- 标准配置构建和最终 GlobalExtermination 重建成功，新插件与 CaptureNotify 的 i18n/Profile 通过。安装对照更新为 .temp/326-stage，常用包完成同步。 .temp/326-descriptor.exe、326-installed.exe 各 63/63，1252 文件一致，用户配置未覆盖。禁止继续用 62 个的旧夹具验新包。未暂存提交或发布。其余全插件逐功能核验沿用下方未结清单。
+
+### #323、#325、#291 新增量（优先于 #320 交接）
+
+本轮全量 windows-relwithdebinfo 构建成功，.temp/325-build.log。常用包已同步 8 个插件的 9 个文件，复核 1246/1246 SHA-256 一致，.temp/320-descriptor.exe 和 320-installed.exe 各 62/62。StoryTools、EquipHelper、HomeAutomation 专项 i18n/Profile 通过。未操作游戏、未提交、未推送、未发布。
+
+- #291 补齐空闲扫描基线按账号、设置、实时余额匹配，手动操作和刷新失效，强化结束一次性结算，保留本地取消等待与异常退避。日服 dump 1060175、1067074、1067080 核对背包数量与两项货币读取。 .temp/equip291.cmd 12 项通过。异常注入和实际交易时序未测。
+- 家园复核另修 JP 1600023 两材料组争用库存、旧无星级断点重复套用。保留首组手选和各组行号，旧断点只落到第一个匹配星级。 .temp/home_cross.cmd、持续模式和断点 114 项通过。未验证游戏重登和下单。
+- 旧 azur.auto-mill 和 azur.capture 配置目录均空，两个目标设置均已存在，未覆盖。AutoMill 九字段同名，不生成恢复任务。Capture 旧 75 项有 73 同名，另两项 releaseWeak、craftCard 已有读取映射；旧模式 6 转 5 + purpose 1。跨 owner 迁移仍无样本，尤其不可擅自将旧弱个体放生扩大到所有未受保护普通个体。
+
+刷新 upstream/main 仍为 82dfb72，HEAD/origin/main b36be8a，祖先成立 0/266。149 项 PR（126 merged、12 closed、11 open），相对 147 项基线新增 #323 dd366ce0、#325 0f614867，#291 从 dd4e19a 前进到 e4be5591。均为开放 PR 的本地移植。用户重装客户端，按要求只用现有 35107086 配对资料。
+
+- #323 共享 native_aura.hpp 恢复定点迟到复查，联合比较实体 ID 和 UUID，保持定点不以血量归零判死。 .temp/spot323.py 修前复现漏计，修后 6 条通过。覆盖构建范围包括 CombatTools、ExplorationTools、RouteCapture、BossKibo 和 WorkKibo。
+- #325 StoryTools 1.1.5 使用显式 TargetKey，保留本地传送点状态检查和剧情时序。story_timing、jp_story_rescue、jp_story_unverified 重新编译通过；旧 story_guard_contract 仍引用 d06f610 已删除接口，未通过，不能恢复旧拦截。仅本地 VS2022 环境，未验证 VS2026。
+
+### #320 续接清单（2026-12-22，最新优先，下一模型从这里开始）
+
+最新纠正：#306 AutoShop 1.2.2 已补折扣显示。此前把 specialPrice 说成角标索引不准确，角标来自 specialTips。运行时双字段对应才展示减免比例，整除时才显示折算原价，免费不反推。原价是计算结果，未确认有独立官方标价。购买继续只用 costId。 .temp/320-shop.cmd 验证 97 条角标、96 条折算结果和 5 组购买回归。i18n 17/17、Profile、标准目标通过，常用包已更新 DLL、manifest 和两份语言，1246 文件一致、两包各 62/62 握手。GachaTracker .temp/gacha_write_contract.cmd 另 12 项落盘回归通过。未执行游戏内购买或抽卡。
+
+最新补充（优先于下面同日记录）：全量 i18n/Profile 退出码均为 0。DamageReplay 用 .temp/320-replay.cmd 补齐 SDK 和插件 include 后，damage_replay_zero_contract.cpp 八项及 check_damage_replay_jp_profile.ps1 均通过。旧 damage_replay_policy_test.cpp 与 damage_replay_runtime_contract.cpp 依赖当前主线与本地都没有的 damage_policy.hpp / damage_runtime.hpp，不再仅是 include 问题。下一步按现有 player_selection.hpp、plugin.cpp 真实路径重新核对，不直接运行旧 exe。
+
+GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面接管后暂停并保留游标、队列，关页后重新请求。取消/停用避开游戏已打开的记录页，切号不清新账号槽，已知卡池类型冲突的整页不入库。新增 .temp/320-gacha.cmd 18 项通过，含页面接管、保留游标、异池混页及旧池兼容。专项 i18n 40/40、Profile、标准 target 通过，已同步 GachaTracker/plugin.dll，干净和常用各 62/62 握手、1246 文件逐字节一致。JP dump SCGachaHistoryNtf 没有账号或请求 ID，同类型迟到、空页和无法解析的旧池仍不能确证归属，实际游戏交错未测。不要据此标记全量验收完成。
+
+最新部署实查：已从 .build/windows-vs2022/package 同步到 .build/windows-vs2022/game-package/Cabbird/plugins，覆盖 9 插件 20 文件，BossKibo 1、CaptureNotify 3、ChiyoTeamAuto 3、EntityOverlay 3、HomeAutomation 4、KiboSkillAuto 3、MapMarkers 1、RouteCapture 1、WorkKibo 1。对照 .temp/320-final-stage 全部 1246 文件 SHA-256 一致。干净包 .temp/320-descriptor.cmd、常用包 .temp/320-installed.cmd 各 62/62 入口握手通过，未调用 on_load/on_start。320_panel_test 275 键、320-egg、305-page 复跑通过。未实机、未提交推送发布。无需重复部署相同产物。
+
+额外差异定位：62 个插件源码 manifest、locales、profile JSON 与干净包按内容核对未发现差异。上游与本地源码 manifest ID 中仅 cabbird.player-coords 不在干净包，上游及本地内建 CMake 均未登记，常用目录保留 PlayerCoords 1.0.0、AutoMill 0.1.2、Capture 0.4.3，未加载这些旧 DLL。常用包的 Cabbird/Cabbird 子树另有 33 个旧 manifest，勿把嵌套目录用作部署目标。plugins/.cache 本次 979 文件，DamageStats/DamageStats 14 文件，TrialKibo/out 8 文件，全部保留。干净安装 1275 个路径中唯一保留差异为用户 plugin-repositories.json 的 enabled 和 repositories，禁止用安装默认值覆盖。后续调查旧目录来源、配置迁移和实际启用路径，未经用户确认不清理。
+
+用户要求继续全插件逐功能核验，不能仅作增量简报。严禁以风险为由删功能或把自动流程永久改手工。上游变动先对照本地，再核 JP 声明和资源，再修复、优化、复验。所有修改仍在工作树，未提交。上游主线祖先复核 0/266。全量构建日志 .temp/320-final-build.log，干净安装 .temp/320-final-stage/Cabbird（62 个插件），前一轮全量 i18n/Profile 已通过，最后几次编辑后需要最终复验。新增代码注意未跟踪 CaptureNotify 目录及 ChiyoTeamAuto/coop_safety.hpp。
+
+1. 家园优先。#320 及 #305 具体改动见下一节，新增离线测试 .temp/320-material.cmd（木炭 117/118、固定+可选、重复材料合计）、320_panel_test.cmd、320-egg.cmd、305-page.cmd。出售单批 5、批量 7、奖励回调 18、断点 114 本次重跑通过。补了 pageReward/pageCommonRewardsTip 仅在结算前未占用、确认出售且拦截过的窗口内关闭。仍须核对同时发生的其他奖励、回调时序、真实耗卡、五档输入窄窗和跨登录。#305 的手工售卖旁路诊断日志未移植，需安全补等价观察，绝不可复用别人的回调。核对所有通用奖励路径，不能以 19 个声明判定全覆盖。
+2. #317 CaptureNotify 已由 RouteCapture/native_route.hpp 在交易成功并结算后写 capture.result.v1，普通捕捉也对账，按物种、UUID 去重，图鉴单独增长不再冒认特殊个体。独立 .temp/320-receipt.cmd 通过正常与特殊同种、重复、先后顺序、筛选和未确认超时。继续测日志实际格式、轮替、同种多只批量乱序、旧日志重放、10 渠道和停用。Cleanup 仍 join 两线程；宿主 plugin_manager.cpp 5907 后会先撤非 config 服务再 on_stop，不能直接 detach 或假设服务仍有效。未实际发通知。
+3. #302 82a5b31，ChiyoTeamAuto 修正 PlayerManager 实例 get_myPlayerId、联机锁跨重置、阵容 ID、深渊识别、计划限制。9 份计划与 PR JSON 对齐，373 动作，57 轮转检查及联机锁合同通过。#312 启动器 44 项通过。#291 暂无新确认缺项，#306 缺原价和折扣显示，JP specialPrice 是角标索引，继续查可靠原价来源，禁止臆算。
+4. 主线 58 目录做过删除文件、语言键及函数名初筛，绝非逐功能完成。已找回 EntityOverlay 内置雷达（.temp/entity_overlay_radar.cmd）和 KiboSkillAuto 最近40条日志、阶段/队员、原生 override.json 参数加载（.temp/ksa_import.cmd）。尚需核对上游 override.lua 的行为覆盖范围，保持原生 C++。DamageStats 迟到数据 Meter 2867、Reader 62 断言通过，未证明全伤害归属；DamageReplay 夹具缺 SDK include，先修夹具。GachaTracker 共享回执与取消迟到、旧 AutoMill/Capture 设置迁移、#174 图标授权继续追。优先复查大改写 DamageReplay/DamageStats/DormOutfit/EasyRotation/EquipHelper/HomeAutomation/HomeInventory/HomeKiboPlanner/KiboSkillAuto/MapMarkers/ModelSwap/NoCameraFade/NoSkillCD/PlayerTeleport，再逐项核查其余和本地独有插件。五原版外观冻结，后续差异仅进 AppearanceSuite。
+5. 交付前再次查询全部 PR，复核 9 个 open #126/#174/#291/#302/#305/#306/#312/#317/#320 及 closed/merged 增量。常用包保留用户状态、旧 AutoMill/Capture/PlayerCoords、DamageStats 嵌套副本与 TrialKibo/out 输出，不自动删除。按工具指南完成验证和同步，没有用户新授权不推送或发布。自身 #162–165 不重复移植。
+
+### 2026-12-22 续审进度（工作区，未发布）
+
+- 本轮基线 HEAD/origin/main b36be8a、upstream/main 82dfb72，0 / 266。v1.6.13 标签与 main 的 6640072 构建均已成功，三个发布资产已上传，不含本轮工作区改动。147 项 PR 中 126 merged、12 closed、9 open，相对前次 146 项仅新增 #320（subsharp，87743dc）。按功能移植，不认作上游已合并。
+- 已确认两处遗漏。HomeAutomation 曾把库存物品号传给材料选择参数，且遗漏同时含固定材料与材料组的配方。现读取运行时材料组行号，保留固定投入、旧手选顺序和库存自动选择。#320 的分星目标、收藏、入队扣减、分词条孵蛋和幻彩卡已进入工作区。保留原 780 宽窗口、递归规划、持续涨价模式及自动品质。实际下单、耗卡、重登和交互待验。
+- EntityOverlay 在 ff3a1a3 拆分后缺内置雷达，现恢复独立窗口、筛选搜索、距离排序及分页，保留独立 Radar。离线绘制合同通过。全量删除文件与语言键筛查仅用于定位遗漏，不能代替逐功能验收。继续追查未完成项，不以旧发布代替本轮交付。
+
 此文件整理用户在 Cabbird 任务中提出的持续要求，供后续 Agent **每次开始任务时阅读**。它补充 `AGENTS.md`，不替代当前用户指令、仓库规范或实际验证。历史描述不是当前完成证明；每次须重新检查当前代码、工作树、远端、构建包和游戏版本。不得把“抓取了 PR 引用”“编译成功”或“复制了 DLL”说成“功能、游戏实测或发布全部完成”。
 
 ## 1. 整合原则
 
 ### 当前任务范围（用户最新指令，优先于下文历史待办）
+
+**用户再次明确的功能完整性要求：全部适用的上游功能都要有，本地独有功能也要保留。逻辑错误、风险、副作用或日服兼容问题是需要修复的实现问题，不能成为删功能、隐藏入口、永久停用或把自动流程改成人工流程的理由。逐项修复并验证，未补齐就记录实际缺项并继续处理，禁止把缩减后的版本报告为完整整合。当前先补齐 HomeAutomation，再核对其他插件。**
 
 最新交代：本体、全部新旧 PR、常用包内的五个原版和第六个五合一插件、原生移植、作者、验证及按指导交付。用户自行做游戏内验证；不要取代用户操作游戏，不再排查周期性重载，网络原因没有实证。以下本轮记录优先于所有 12 月 19 日及更早的状态描述。
 
@@ -315,3 +394,195 @@
 - AutoShop 新页签/配置恢复及原有超时、余额保留、动态勾选、停止清理五组合同重跑通过；HomeAutomation 奖励/语音独立开关和收获 8/8/1、延迟回执等回归重跑通过。全量 i18n（既存未用 key 提示）、Profile 检查、标准全量构建通过，最终 HomeAutomation 另行重建通过。
 - 最终干净临时安装与常用包均为 61 插件，61/61 descriptor 握手、1242 包文件/资源字节核对通过，Core 无 TLS，5+1 外观与三个旧额外插件保留。105 项用户/旧包文件快照中 102 项未变，启用配置、窗口状态与性能日志发生变化；安装清单未写入这三路径，保留当前文件，不声称全部用户状态哈希不变。游戏内验证、实际回调和交易行为未执行。
 - 交付源码提交 6640072 已普通快进推送 origin/main（远端旧头 2aca205），推后 upstream/main 为 origin/main 祖先，计数 0 / 265。新标签 v1.6.13 指向同一提交，标签 Windows Actions 50872940397 已触发（最近 queued），main 50872903193 正在构建；不将触发写成 Release 已成功，按用户要求不等待。
+
+### 交付范围纠正（2026-12-22）
+
+- 用户追问后按第 1 节步骤 9、10 复核，v1.6.13 的 HomeAutomation 自动出售被改为加入卖箱后人工结算，且未移植 #305 的通用奖励管理器/页面屏蔽，属于功能未对等，不能标为 #305 完整整合或整体完成交付。此前构建、包校验和发布触发均是实际执行结果，但不能替代该功能缺项。
+- 未直接采用原实现的具体理由仍有效：卖箱非空不能确认是该批添加，SellHook 缓存其他请求的未保活回调，RewardMute.Stop 未逐一释放新增 Hook。正确后续是保留自动出售与奖励屏蔽目标，核对日服合同并修复确认、归属和生命周期；这些理由不授权把完整能力永久改成人工流程。通用奖励 Hook 由 MuteWindow 时间窗口控制，不能描述成永久全局屏蔽。此处先记录缺项，不把待实现写成完成。
+
+### HomeAutomation 优先补齐（2026-12-22，进行中）
+
+- 用户要求先完成此插件的全部缺项，再核对其他插件；上游完整用户能力为基准，保留本地独有能力，不能用安全取舍永久改成人工操作。
+- 新确认缺项包括自动批量出售/自动结算、通用奖励屏蔽和结算弹窗处理、持续今日涨价商品模式、加工分类独立启停、对应模式/分类恢复与旧 goodsMode/goodsCategory/goodsPicks/charcoalWood 配置迁移。旧记录中动态生产覆盖全部 #305 工坊能力的结论不成立，材料生产能力不能替代控制功能。各项实现、验证和同步尚在进行，不记为完成。
+
+### 全插件续审与功能补齐（2026-12-22，进行中）
+
+- 当前 HEAD/origin/main 为 b36be8a，重新 fetch 后 upstream/main 仍为 82dfb72，祖先检查成功，计数 0 / 266。这只证明主线历史关系。GitHub 全量 PR 列表现为 146 项（126 merged、12 closed、8 open），新增 #317 42f336b，#302 更新到 82a5b31；两项新增量尚未完成适配，不得沿用上轮 145 项快照报告整合完成。GitHub 连接器的空查询只返回了用户自身四个 PR，本次完整枚举使用 gh pr list --state all --limit 1000 复核。
+- HomeAutomation 工作区已恢复逐项加入、整批卖箱核对、自动结算、回执与清箱确认，保留每 30 秒持续自动出售及按钮出售，异常和不确定结果不重发。home_sell_contract 与 home_sell_batch_contract 本轮重新编译执行通过，覆盖精确回执、失效预览、超时、内容不符、重复条目和 GC handle 清理。自动出售开关文案已纠正，与实际持续出售行为一致；实际交易未实测，尚未同步常用包。
+- workshop_panel.hpp 的 Restore 原先只恢复区域 0–3，导致新增皮革、布料、熔炉任务丢失，现已覆盖 0–6，历史无区域字段仍保持原四类默认。AccountProduce 原先会在今日涨价持续模式缺料时清空运行状态，现持续等待材料或下一批涨价商品，固定目标仍保留缺料停止行为。直接调用当前生产方法的 home_workshop_resume_contract 修复前复现失败，最终 114 项通过，包含七分类、旧 goodsCategory 映射、剩余目标、仅领取、停用恢复及持续模式；现有 mode 合同也重新编译通过。不能以这些结果代替真实跨登录恢复或生产请求时序。
+- reward_mute.hpp 的 EnqueueLeftMiddleReward 已接入安装、存活、状态与释放；可读配对 JP dump 确认 static void(string, CommonItem)。19 个奖励 hook 经 `.temp/home_reward_hook_contract.py` 对照配对 dump、生产方法规格、模板参数数目及 Install/Live/Stop 引用均通过。ShowFullPageReward 按 dump 的 `List<CommonItem>, Action, string` 三参数修正；`.temp/home_reward_callback_contract.cmd` 重新编译并运行当前生产 detour 的 18 项回调合同，失败均先保留原显示/关闭流程，已通过。该结果证明 hook 合同和受控回调路径，不证明通用奖励屏蔽覆盖所有 UI 路径、#305 泛奖励管理器或真实游戏时序。
+- BackgroundMute 已保留原 Worker、COM apartment 与未恢复会话，每 400ms 继续最终恢复，全部成功才退出；不重新枚举或再次静音。宿主 Stop 超时后只隔离而不再调用 Stop，因此不能依赖第二次 Stop 恢复，永久失败仍可能保留隔离线程。独立原生产 Start/Worker/Stop 夹具修前失败、修后 43 项通过，BackgroundMute 标准 target 构建成功；manifest/descriptor 同为 1.0.1，署名 Cabbird; CarolBicsi，用户指南已同步。未操作真实音频设备，尚未部署。
+- DamageStats 直接 Meter 合同已覆盖 80 种累计快照与逐条命中交错（14 组、2,845 断言），未确认数值对账缺陷。读取层另已复现 GetPlayerData 迟到后 roster/entity 映射不刷新的缺项，导致本地细节暂列 unresolved，正在修复，不能标为全伤害归属通过。GachaTracker 共享回执、取消后迟到归属及旧 AutoMill/Capture 配置与功能对等仍需继续核对。
+- 本轮当前全插件 i18n、Profile 检查通过；HomeAutomation、AppearanceSuite、BackgroundMute 的阶段构建通过，后续回调修复已重建 HomeAutomation。AppearanceSuite 已仅在五合一 manifest/descriptor 和用户指南补列 1pineappleduck，原五个外观源码未改。游戏二进制与已整理 metadata 哈希再次匹配 game-dump-guide 记录，JP 表仍为 35107086、2,265 张、client_version unverified，没有重新处理加密输入。上述修复尚未提交、推送、部署或发布，不宣称全量核验完成。
+
+- HomeAutomation 奖励回调补修后，`.temp/home_reward_hook_contract.py` 对照 paired JP dump 和生产代码通过 19/19 hook 签名、静态/实例形状、模板参数及生命周期引用；`.temp/home_reward_callback_contract.cmd` 重新编译运行通过 18/18 受控 detour/回调检查，最终 HomeAutomation target 也已重建成功。通用屏蔽覆盖面和实际 UI/游戏时序仍未验收。
+- AutoMill 历史 schema ID 为 `auto-mill-settings`，当前 HomeAutomation 磨坊九项字段与旧版逐项对应，但常用包 `config/plugins/azur.auto-mill/` 为空，未发现旧设置样本。目标磨坊配置已经存在，不能覆盖或推断来源。宿主 config 按插件 owner 隔离，未找到跨 owner 自动迁移；旧 AutoMill 配置迁移状态应写为“样本未发现、迁移未验证”。旧 Capture 入口在历史 commit `40b6661` 直接包含 `../RouteCapture/capture.cpp`，静态实现有对应；旧配置 `capture-settings` 到当前 `route-capture-settings` 未找到迁移，CaptureBook 的图鉴标记不等价于捕捉自动化。
+- PR #317 当前仍开放，head `42f336b5d656020461fab4044ddcd54d1c3666a7` 新增未进入 HEAD 的 CaptureNotify 插件，8 个改动文件没有测试文件，GitHub 未报告 checks。独立审阅发现 zh-TW 事件标记不匹配、普通特殊个体成功捕捉路径不发发现标记、成功归属只按种类和 120 秒近邻、路线家族过滤混用进化线 ID 与 family ID，routeMode 相关筛选未读取。Feishu payload 键为 `msgtype`；SMTP 使用手动证书验证但未验证链和主机名，发件/收件地址允许 CR/LF，`stopWorker` 跨线程未同步，README 声称并行而 Worker 实际串行发送；Update 每 500ms/2s 同步读日志/路由文件并写游标，调用位于 Game 域。上述为 PR 源码/合同审阅结论，尚未适配或行为验证；移植时保留所有通知渠道和可见设置，同时逐项修复与验证，不把有风险当作删功能理由。
+- AppearanceSuite 组合生命周期合同复测：`.temp/combined_appearance_contract.cmd` 当前通过。夹具修正了失败 `on_start` 组件的预期，按插件管理器的 activation rollback 合同，仅成功启动的前缀调用 `on_stop`，已加载但启动失败的组件仍在 `on_unload` 释放；覆盖空参数、重复启动、部分加载、停止重试及反序卸载。该结果只证明离线生命周期合同，未证明五个外观组件的游戏行为、资源匹配或真实窗口交互。
+
+- ChiyoTeamAuto 联机锁复核：旧逻辑在战斗实体枚举中才发现其他玩家，漏掉实体列表晚到时的联机状态。配对 JP dump 还明确提供 `PlayerManager.otherPlayerUnits: Dictionary<long, PlayerUnit>`、`PlayerManager.playerDataCenter`、`PlayerDataCenter.presentPlayerIds: HashSet<uint>` 和 `PlayerManager.get_myPlayerId(): uint`。现加入 Unknown/Solo/Multiplayer 判定，只有 `presentPlayerIds` 唯一包含本机 ID 且没有其他玩家时才按单机解锁；未知状态阻止强制换人与逐帧蓄力，已确认联机状态在离开副本前保持锁定。实体枚举仍作为第二处联机证据。`.temp/chiyo_coop_contract.cmd` 通过 13 项合同，ChiyoTeamAuto 目标重建成功；实际玩家列表语义和联机战斗仍待用户在日服实测。
+- 当前全插件任务仍未完成：PR #317、#302 最新差异审查，CaptureNotify 事件归属与实际通知行为，其他未核插件、常用包完整同步、入口握手、提交/推送和发布结果仍待按实际状态核验；不得沿用 v1.6.13 交付快照作为本轮完成证明。
+
+### CaptureNotify 路由适配进展（2026-12-22）
+
+- PR #317 的 CaptureNotify 已在工作区补入独立 route_metadata.hpp，保留所有通知渠道和设置。RouteCapture TSV 的同一物种多行现在按行保存 family、进化线、kind 和元素，筛选不会因只读第一行而漏掉 fixed/random/wild 变体；按进化线筛选会跳过无效 line 和 boss 行，旧 routeFamily 只在 routeFamilies 为空时迁移。默认 routeMode/element/kinds/line 已与 RouteCapture 的生产默认一致。
+- 日志轮替同一文件被截断时，游标现在从偏移 0 重新读取新前缀。线程启动改为两个必需 worker 作为一个原子启动步骤，任一线程创建失败会停止已启动线程、释放窗口并返回失败，避免报告启用成功但没有监视或发送线程。
+- .temp/capture-notify-contract/route_contract.cpp 使用实际构建包的 kibo_points.tsv，解析 2142 行、171 个物种，并验证物种 500024 的 69 行、四种 kind、进化线 boss 排除和元素筛选。该夹具与 CaptureNotify 的独立元数据辅助代码一致，不能替代游戏行为验证。
+- GameLifecycle 的 Cleanup 仍同步 join 监视和发送线程。现有宿主接口没有异步清理并等待安全卸载的重试合同，不能通过 detach、任意超时、提前注销或伪造失败状态规避。游戏域停用时可能被 worker drain 阻塞，记录为宿主合同缺项，暂不改动。
+- Capture 成功通知仍无法由 petCatalog.obtainCount 唯一归属到特殊个体 UUID。当前可读 JP dump 仅证明 PetStore.petCatchPetInfoHistoryDic、CatchPetInfo.uuid 和 UpdatePetCatchHistoryInfoByScan 存在，未完成生产路径绑定与独立行为验证，因此不能称事件归属已修复。
+- CaptureNotify target 已重建成功，路由合同已通过。尚未完成全插件最终包同步、入口握手、提交、推送或发布，游戏内通知和交易行为仍待实测。
+
+### 2026-12-22 HomeAutomation callback safety follow-up
+
+- Reviewed upstream PR #305 at head f737a9fd8448316aeefd2292ed75e791c636c4f against the current HomeAutomation implementation. The current branch retains upstream user-facing sell, workshop, material, reward and persistence capabilities through native C++ paths while preserving local reward/voice controls. The PR sell observer and broad generic reward hooks were not copied as-is because the observer cannot establish request ownership and the broad hook set requires separate lifecycle and signature evidence. Current reward muting uses the scoped HomeAutomation hook set and time window.
+- Restored the safe indeterminate-send behavior in SendSellAdd and SendSellSettlement. Invocation exceptions no longer free callback GC handles or reset the sell phase before the outcome is known. The existing review path keeps the operation blocked, prevents duplicate sends, and Game cleanup releases retained handles. This preserves automatic batch add and settlement without replaying an unknown request.
+- Re-ran .temp/home_sell_contract.cmd (5/5), .temp/home_sell_batch_contract.cmd (7/7), .temp/home_workshop_resume_contract.cmd (114/114), and .temp/home_workshop_mode_contract.cmd (completed with exit code 0). These are independent offline contracts only. check_plugin_i18n.ps1 -Plugin HomeAutomation, check_plugin_profiles.ps1 -Plugin HomeAutomation, git diff --check, and the HomeAutomation target build passed. Actual JP game transaction, callback timing, reward page coverage and cross-login persistence remain unverified.
+
+### 2026-12-23 upstream merge follow-up
+- Real merge commit 028174f integrates upstream/main 73399fe. Verification: upstream/main...HEAD = 0/267 and merge-base ancestor succeeds. Conflict review retained local JP/native implementations, Story TargetKey, native_aura selected-target filtering, and EquipHelper craft/overflow paths.
+- Superseded upstream Chiyo Lua runtime and committed Lua test were removed because the production target uses native C++ and repository tests belong under .temp. Ten plan JSON files were semantically identical to upstream.
+- Crash evidence was rechecked against Windows Application Error records, Cabbird JSONL sessions, and the four matching `%LOCALAPPDATA%\CrashDumps\AzurPromiliaJP.exe.<PID>.dmp` exception streams. PIDs 6264 and 41360 faulted at GameAssembly+0x3848f31, and PIDs 15836 and 42072 at +0x381de8a. All four are `0xc0000005` faults in GameAssembly timestamp `6af7236c`; each corresponding Cabbird session loaded HomeAutomation 1.6.19 and logged successful reward hook installation before the crash. The first pair report read faults and the second pair report write faults. All four target addresses fit within 32 bits. This supports the previous analysis of the 1.6.19 managed `InteractType` reference truncation. The event and exception records alone do not establish the exact call path.
+- The PID 9480 session on 2026-12-23 02:04-02:27 did not record an access violation. Its logs show HomeAutomation 1.6.19 loaded at 02:04:05, then package cache generation 28 / HomeAutomation 1.6.17 loaded at 02:04:19. It cannot serve as a post-fix 1.6.20 stability run. The source manifest and descriptor identify 1.6.20. The main build and common package DLL hashes match, and the main build descriptor inquiry returned no mismatches. Re-ran `.temp/home_reward_abi.cmd` on 2026-12-23 and observed 36/36 checks pass; this is offline contract evidence and does not establish a game run. AppearanceSuite separately logged 315004, 315891, and 276408 µs update times in PID 9480, leaving the observed stutter unresolved and distinct from the four crashes.
+- No game stability claim is made. User game validation should use a session confirmed by its runtime log to have loaded HomeAutomation 1.6.20, and record plugin versions, crash/hang outcome, and session end time. Keep AppearanceSuite latency observation as a separate comparison.
+- Remaining concrete gaps are Chiyo coopLock=false execution-boundary parity, GlobalExtermination creation-layout adaptation, and HomeAutomation #305 care UI parity. No game stability claim or package deployment is made from this merge.
+
+### 2026-12-23 本轮收尾更新
+
+- HomeAutomation 照护面板接线已进入 plugin.cpp，目标构建成功，全量 i18n 检查通过，Profile 检查通过。
+- 本次 HomeAutomation 847 个运行文件和资源已同步到常用包并逐项 SHA256 一致。游戏内照护操作、设置重启往返和播种仍未验证。
+- upstream/main 是 HEAD 祖先，当前计数 0 / 268。未提交、推送或发布。
+- 全插件功能核验和开放 PR #305/#317/#320/#328 逐项核验仍未完成。#328 仅只读审查，.temp/pr320-audit-result.txt 当前不存在。慢帧没有新日志证据，奖励崩溃修复仍待用户实机确认。
+
+## 2026-12-23 当前有效状态覆盖
+
+以下内容优先于本文件中的旧快照。
+
+- HEAD 93add9e 已真实合并 upstream/main ea110b28，祖先检查通过，upstream/main...HEAD 为 0 / 268。新增上游提交为 #306、#305、#331、#326。
+- HomeAutomation 1.6.20 奖励 Hook 已修复为对象指针，离线 ABI/回调合同通过。照护面板已接入 plugin.cpp，HomeAutomation target、i18n、Profile 检查通过，847 个运行文件已同步常用包并逐项 SHA256 一致。
+- 游戏内验证由用户自行完成。本项目不把游戏启动、照护、播种、设置重载、交易、卡顿或闪退的现场结果写成已验证。用户反馈后再按日志和转储修源码。
+- 全插件功能完整性和开放 PR #305/#317/#320/#328 仍是源码审查任务。#328 只读审查，尚未移植。
+- 工作树中的既有修改、删除和未跟踪文件必须保留。当前未提交、未推送、未发布。
+
+### 2026-12-23 18:01 UTC 终态复核
+
+- 重新执行 `git fetch upstream main` 与 `git fetch origin main`。当前 `HEAD=93add9e`、`upstream/main=ea110b28`、`origin/main=b36be8a`，`upstream/main` 是 HEAD 的祖先，`upstream/main...HEAD=0/268`，origin 仍落后本地 11 个提交，本轮未推送。
+- 重新构建 `ChiyoTeamAuto`、`GlobalExtermination`、`HomeAutomation`、`SpecialKiboDaily`、`CaptureNotify`，五个 target 均成功。只从当前 `.build/windows-vs2022/package` 同步到常用包，877 个运行文件复制后，五个插件入口握手为 `5/5、0 mismatches`，同步文件缺失和差异均为 0。
+- 生产 `ChiyoTeamAuto` 继续只使用原生 `native_impl.cpp`，没有恢复 Lua 入口或 Lua 兼容后备。GlobalExtermination 入口仍在 CMake，未因分段暂存差异被移除。
+- `check_plugin_i18n.ps1`、`check_plugin_profiles.ps1`、`git diff --check` 均退出 0。GameRuntime 宿主安装仍受构建树缺少 `RelWithDebInfo/CabbirdLauncher.exe` 阻塞，插件包同步不等于宿主安装完成。
+- 旧转储仍只能定位到 `GameAssembly.dll` 访问违规，没有修复后真实 1.6.20 会话可归因证据。HomeAutomation 卡死/闪退、全插件游戏内行为、真实通知/交易/联机/刷怪/日切时序仍由用户实机确认，不能写成已通过。
+
+## 2026-12-23 收尾终态（当前有效）
+
+- 当前分支 `codex/upstream-jp-adaptation` 的 HEAD 为 `93add9e`，`upstream/main` 为 `ea110b28`。`git merge-base --is-ancestor upstream/main HEAD` 成功，`git rev-list --left-right --count upstream/main...HEAD` 为 `0 / 268`。这证明上游主线已真实进入本地历史，本轮没有提交、推送或发布。
+- 当前 `.build/windows-vs2022/package` 的 67 个插件目录均含 `plugin.dll`。其中 64 个属于当前内建清单，source package 与 `game-package/Cabbird/plugins` 的入口握手均为 `ABI descriptors 64 mismatches 0`。
+- 两个包共有的 1,272 个运行文件递归 SHA-256 均一致，缺失 0、差异 0。锁释放后的复核当时统计常用包额外保留 978 个 `.cache` 文件和 `TrialKibo/out` 的 8 个本机生成文本，另有 AutoMill、Capture、PlayerCoords 遗留目录。`.cache` 数量随宿主运行状态变化，不能作为包差异删除。旧 Capture 的 manifest/DLL 署名 `Azur/Sakuya` 不计入当前内建握手。
+- HomeAutomation 的奖励 Hook 已保留全部入口，只把已安装 Hook 的每 Game tick 全量 refresh 收敛为缺失句柄重试。`home_reward_abi` 为 `44/44`、`home_reward_hook_contract.py` 为 `19/19`，卖箱合同 5 项通过，奖励与语音静音独立性合同通过。该修复仍需要用户在加载 HomeAutomation 1.6.20 的真实会话中复走卡死和闪退场景。
+- 全量 `tools/check_plugin_i18n.ps1`、`tools/check_plugin_profiles.ps1` 和 `git diff --check` 均退出码 0。i18n 输出里的未使用 key 及长描述提示是非失败提示。
+- 当前未完成证据仅包括用户实机加载 1.6.20 后的稳定性、全插件实际行为、交易/通知/联机/地图时序，以及 SpecialKiboDaily 账号切换隔离等只能由游戏或新日志确认的部分。离线合同、构建、包哈希和入口握手不作为实机通过证明。
+
+### 2026-12-23 SpecialKiboDaily 日切修复
+
+- 发现并修复确定性日切缺陷：`RollDailyRecords` 现在清空特殊捕获 `ledger.seen`、普通奇波 `normalSeen`、击杀去重集合和旧基线，并把 `ledger.baseline`、`normalBaseline` 置为待重建。04:00 后第一轮库存扫描只建立当日基线，跨日且发生在该扫描之前的死亡回调被拒绝，不会进入新日统计。
+- `Load` 在读取旧日期状态时也会重置这些集合和基线，避免未进入游戏前沿用上一日的 GUID。`.temp/build_special_kibo_persistence.cmd` 退出码 0，覆盖重启、迁移、明细往返、写入失败重试、双死亡回调去重及跨日日切基线；`SpecialKiboDaily` target 构建成功。
+- 构建包和常用包的 `SpecialKiboDaily` 4 个运行文件哈希一致，两个入口握手均为 `ABI descriptors 1 mismatches 0`，DLL SHA-256 当前以现场包为准。真实游戏死亡回调顺序、账号切换和 JP 公式仍待用户实机验证。
+
+### 2026-12-23 HomeAutomation Game 线程重复 refresh 修复
+
+- 复查 `plugins/HomeAutomation/reward_mute.hpp` 与 `harvest_voice_mute.hpp` 后，已移除已安装 Hook 在每次 Game tick 重复调用 `refresh` 的路径。已持有句柄继续沿用当前 generation，缺失句柄仍按原逻辑重试 `create`，奖励屏蔽、收获声音屏蔽、HomeExperience 和页面 Hook 入口没有删除或改成人工流程。
+- `.temp/home_reward_abi.cpp` 增加重复安装回归检查，`cmd /c ".temp\\home_reward_abi.cmd"` 重新编译并运行通过 `REWARD ABI checks=44 failures=0`。`.temp/home_reward_hook_contract.py` 对配对 JP dump 重新通过 `19/19` 签名、静态/实例形状、模板参数与 Install/Live/Stop 覆盖。
+- 之前已完成的 `home_reward_callback_contract`、`home_sell_contract`、`home_mute_independence`、工坊模式与恢复夹具仍为离线证据，本次未宣称游戏内稳定性。`home_sell_contract` 5 项和 `home_mute_independence` 1 组均退出 0。用户仍需使用确认实际加载 HomeAutomation 1.6.20 的常用包复走旧卡死操作，并保留 `care_us`、`workshop_us`、`reward_mute_us`、`voice_mute_us`。
+- 本次修改对应 HomeAutomation target 已由前序工作重建，构建包与常用包的运行文件同步和 descriptor 握手已完成。离线合同、构建、包哈希和入口握手不能替代游戏内卡死/闪退验证，现有转储也不足以把故障精确归因到单一插件。
+
+## 2026-12-23 当前交付复核
+
+- `ChiyoTeamAuto` 已按当前 native-only 源码 clean-first 重建，UI ABI `struct_size` 检查已纳入入口路径。源码、构建包和常用包均保持 `0.2.0`，两包 descriptor 均为 `1/1、0 mismatches`，15 个运行文件哈希一致。Lua dispatcher、Lua 模块和 Lua 测试仍不进入生产包，九套 plan JSON 资源保留。
+- 通过项目 GameRuntime 安装流程同步后，64 个当前内建插件在 `.build/windows-vs2022/package` 与 `game-package/Cabbird/plugins` 的入口核对均为 `64/64、0 mismatches`，源包 1,272 个运行文件逐项 SHA-256 一致。额外的 `.cache`、AutoMill、Capture、PlayerCoords 旧目录和 `TrialKibo/out` 本机生成文件保留，不计入当前内建功能结论。
+- GameRuntime 安装在宿主 `RelWithDebInfo/CabbirdLauncher.exe` 缺失处返回失败。插件 DLL/manifest/locales/assets/profile 的同步已完成，宿主安装失败不能写成整包安装成功，也没有执行提交、推送或发布。
+- 当前仍未完成的证据是全插件游戏内行为复走、HomeAutomation 修复后的稳定性、Chiyo 联机与轮转时序、GlobalExtermination 实体创建时序、SpecialKiboDaily 账号隔离及开放 PR #305/#317/#320/#328 的完整功能闭环。用户负责实机验收，助手不得把离线合同、构建、包哈希或入口握手写成实机通过。
+
+## 2026-12-23 最终包状态（以本节为准）
+
+- 已补建前一轮 source package 缺失的 14 个内建 DLL，并再次构建 `ChiyoTeamAuto`。当前 67 个 source package 目录均含 DLL。
+- 64 个当前内建插件在构建包和常用包入口握手均为 `64/64、0 mismatches`。1,272 个运行文件递归 SHA-256 均一致，常用包的 `.cache` 及 AutoMill、Capture、PlayerCoords 旧目录保留。
+- Capture 遗留包仍有 Azur/Sakuya 署名差异，排除于内建计数。以上是构建、包资源和 ABI 入口证据，游戏内功能、卡死和闪退仍需用户实机验证。
+
+## 2026-12-23 最终当前状态
+
+- 已补建前一轮 source package 缺失的 14 个内建 DLL，并再次构建 `ChiyoTeamAuto`。当前 67 个 source package 目录均含 DLL。
+- 64 个当前内建插件在构建包和常用包入口握手均为 `64/64、0 mismatches`。1,272 个运行文件递归 SHA-256 均一致，常用包的 `.cache` 及 AutoMill、Capture、PlayerCoords 旧目录保留。
+- Capture 遗留包仍有 Azur/Sakuya 署名差异，排除于内建计数。以上是构建、包资源和 ABI 入口证据，游戏内功能、卡死和闪退仍需用户实机验证。
+
+## 2026-12-23 ChiyoTeamAuto 常用包回归修复
+
+- 续接复核发现 `package/ChiyoTeamAuto` 的入口握手为 `1/1、0 mismatches`，而 `game-package/Cabbird/plugins/ChiyoTeamAuto` 仍残留旧 DLL 和旧 manifest，入口夹具因此报 `ABI descriptors 0 mismatches 1`。问题是常用包同步不完整，不是当前源码入口缺失。
+- 已用现有 `windows-vs2022` 构建树执行 `cmake --build --preset windows-relwithdebinfo --target ChiyoTeamAuto --clean-first`，确认 DLL 导出 `CabbirdPluginEntryV1`，重建包入口握手通过。
+- 已从当前 `package/ChiyoTeamAuto` 重新同步 `plugin.dll`、`manifest.json`、`assets/` 和 `locales/` 到常用包，未复制 `.pdb/.lib/.exp`，未覆盖用户配置或缓存。源包与常用包的 15 个运行文件 SHA-256 一致，两个包入口均为 `1/1、0 mismatches`。
+- `.temp/chiyo_coop_contract.cmd` 与 `.temp/chiyo_cancel_run.cmd` 均退出 0。它们只验证独立合同，不代表游戏内行为、卡死或闪退已验收。
+- 今后任何插件重建后必须先检查构建包和常用包的 DLL、manifest、locales、assets/profile 是否来自同一次构建，再运行入口握手和递归 SHA-256。仅替换 DLL 不足以证明常用包已更新。
+
+### 2026-12-23 GlobalExtermination 与 SpecialKiboDaily 收尾核对
+
+- `GlobalExtermination` 的 `.temp/ge_creation_contract.exe` 与 `.temp/ge_presence_contract.exe` 已通过。夹具覆盖 JP `CreateMonsterData`/`EnemyUnitKey` 的重排和扩大 value-type 字段、`CreateEnemy` 的 `ref Action` 参数、缺字段或错误枚举宽度拒绝创建，以及 presence hook 的字段尺寸与回调租约检查。现有源码没有发现可凭猜测修复的 creation-layout 缺陷。target 已构建，真实刷怪、实体出现和 presence 时序仍由用户实机验证。
+- `SpecialKiboDaily` 已登记生产 target，完成宿主 storage 原子写入、Worker 序列化、失败 dirty 保留、停止补写、双死亡回调 UUID 去重和捕获明细原子解析。`.temp/build_special_kibo_persistence.cmd`、全量 i18n、Profile 与 `git diff --check` 通过。当前 package 与 game-package DLL SHA-256 均为 `F2046740085A8B284E13A40B73B67004A133AFF4828687EE84C9B5CB11EFBFAF`。账号切换隔离、真实回调时序、JP 公式和游戏内行为仍未验证。
+
+### 2026-12-23 #330 SpecialKiboMarkers 移植
+
+- 已将开放 PR #330 的 SpecialKiboMarkers 修复移植到当前工作树。扫描绑定改用 `get_ControllingHeroEntity`，Scene 保存实际实体并记录扫描实体类型，自动扫描在地图准备且控制实体可用后延迟 1 秒，手动扫描仍立即执行；UI 服务查询增加 `struct_size` 兼容检查，手动无 manager 时先让扫描逻辑处理再发布失败状态。manifest/descriptor 版本更新为 1.1.9，新增 `log.scan-entity` 中英文回退文案。
+- `SpecialKiboMarkers` target 构建成功，i18n 57/57 通过，Profile 检查通过，构建包和 `.build/windows-vs2022/game-package/Cabbird/plugins/SpecialKiboMarkers` DLL SHA256 均为 `05795EC16ADCF5612C7843A33A2E476420C5365AABD2F6BEE069C18FB3653CF6`，两处描述符握手均为 1 mismatch 0。MapMarkers 离线合同中 birthpoint/latest/parity/scan-budget 通过，update_contract 使用旧 API/旧符号且未能编译，属于过时夹具，不作为本插件失败证据。
+- #330 的真实游戏地图切换、骑乘控制实体时序和扫描结果仍由用户实机验证。全插件审查、#331 功能核对、提交/推送/发布仍未完成。
+
+### 2026-12-23 即时续审结果
+
+- 当前 PR 状态需按远端重新核对。上游四提交已真实进入 HEAD `93add9e`，祖先检查通过，差异 `0 / 268`。无提交、推送或发布。
+- 已复跑 `.temp/320-egg.cmd`、`.temp/320-affix-filter.cmd`、`.temp/320_panel_test.cmd`、`.temp/320-material.cmd`，均通过。覆盖蛋种及词条签名选择、词条筛选、设置往返、UI key 和工坊材料合同，不覆盖游戏下单和实际耗卡。PR #320 文字描述要求按蛋种和词条选择，没有逐行孵蛋数量要求，当前不把数量输入当缺项。
+- `SpecialKiboDaily` 专项重启测试此前失败，原因是 SKN3 写入 `SEEN` 后读取端匹配了字面量反斜杠和字母 t。已修为实际制表符，并将解析改为先构造临时日期、baseline、UUID 和捕获记录，完整成功后才替换 Context 状态。`.temp/build_special_kibo_persistence.cmd` 现通过，含迁移、日切、记录详情与重启恢复。`SpecialKiboDaily` target 已构建成功，专项 i18n 83/83 通过。存在既有 MSVC 遮蔽及 int32 到 float 警告。未同步改后 DLL 至常用包；账号切换隔离和真实回调时序未验证。
+- #317 旧审查项中的“Worker 实际串行发送”已过时。当前 `plugins/CaptureNotify/plugin.cpp` 用 `std::async(std::launch::async, ...)` 并行启动多渠道发送。其余审查判断仍需用当前源码重新核实。
+- 全插件与 #305/#317/#328 逐项功能核对仍未完成，不能称全量整合已验收。实机验证由用户完成。
+
+### 2026-12-23 PR 续审补充
+
+- #317 当前工作树的 CaptureNotify 已复跑 `.temp/capture_notify_queue_contract.cmd`、`.temp/capture_shutdown.cmd`、`.temp/capture_order.cmd` 和 `.temp/capture_catalog_retry.cmd`，全部通过。覆盖 SMTP 默认值、64 条队列及溢出、九类 HTTP payload、SMTP 输入注入拒绝、停机取消、线程入口异常隔离、普通与特殊回执对账、空图鉴及不可捕获条目保留。CaptureNotify 和 SpecialKiboDaily target 均构建成功，源包与常用包 DLL SHA-256 一致，描述符握手为 2/2。
+- CaptureNotify 多渠道广播当前确实使用 `std::async(std::launch::async, ...)` 并行发送。之前“Worker 实际串行发送”的记录已失效。真实通知平台、真实 SMTP 证书链验证和游戏内日志交错仍未验证。
+- #328 的 SKN3 重启恢复缺陷已修复并通过专项夹具，当前仍缺账号切换生命周期和稳定账号分区键的宿主合同。不能猜测 `PlayerInfoData.id` 作为持久化分区并覆盖其他账号，账号隔离继续列为缺项。
+
+### 2026-12-23 #330/#331 续审
+
+- #330 `SpecialKiboMarkers` 已移植。扫描绑定改用 `get_ControllingHeroEntity`，Scene 保存实际实体并记录实体类型，自动扫描在地图准备且控制实体可用后延迟 1 秒，手动扫描保持立即执行；UI 服务查询增加 `struct_size` 兼容检查，手动无 manager 时先让扫描逻辑处理再发布失败。版本为 1.1.9，i18n 57/57、Profile、构建和两份包入口握手通过，构建包与常用包 DLL SHA256 为 `05795EC16ADCF5612C7843A33A2E476420C5365AABD2F6BEE069C18FB3653CF6`。真实地图切换、骑乘控制实体和扫描结果仍未实测。
+- #331 `ChiyoTeamAuto` 当前工作树已改为生产包只使用原生 C++ `native_impl.cpp`，Lua dispatcher、Lua 模块和 Lua 测试已移除。adaptiveBreak、联机安全、闪避取消、计划加载、配置持久化和九套 plan JSON 资源由原生路径承担。`chiyo_coop_contract.cmd`、`chiyo_cancel_run.cmd`、`chiyo_policy.cmd`、`rotation293.cmd` 通过，target 构建成功，i18n/Profile 仍需随本轮全量门禁复跑。构建包与常用包入口均为 1/1、0 mismatches，15 个运行文件哈希一致，DLL SHA256 为 `467370285CA40DB994F95A62EDD32C20E8A64B50E5A02D731E9F5104106C3751`。Lua 不参与生产运行，游戏内行为仍未实测。
+- 崩溃转储复查：`AzurPromiliaJP.exe.6264/41360/15836/42072.dmp` 均为 `0xc0000005`，故障指令在 `GameAssembly.dll`，分别为读/写访问违规，Cabbird 日志只证明对应会话成功加载插件和旧版 HomeAutomation 1.6.19。没有足够堆栈证据将故障精确归因到单个插件，1.6.20 修复只具备离线合同证据，游戏稳定性仍待用户使用确认加载 1.6.20 的会话复验。
+- `PerformanceTuning` 已从当前主构建包重新同步到 `game-package/Cabbird/plugins`，DLL SHA256 两边均为 `E08537E18C3CED81EFCB7283AA502BB7B784CCAB4AFE8D3E13E4BB42FAC9FCF6`，构建包与常用包入口握手均通过。
+
+## 2026-12-23 奇波日报继续核验
+
+- `SpecialKiboDaily` 的保存已改为存储服务原子写入和 Worker 调度序列化。Game 只标记 ledger、野生记录或孵化记录为待保存；Worker 在快照锁之外构造文本并写入，失败保留快照或 dirty 标记，停止时同步冲刷。日切仍保存空列表和新日期。原格式迁移和三类明细格式不变。
+- 仓库中已记录的普通奇波再次出现在背包时，原记录保持捕获时间和已有详情；本轮读取到的新详情会更新并排队落盘。若当前读取缺字段，旧的六维、捕获等级、因子、天赋、工种、种族和属性名称会保留。专项 `.temp/build_special_kibo_persistence.cmd` 的写入失败重试、保存快照合并、迁移、跨日、明细往返和重启后丢失对象时的保留检查通过。构建仍有既有 C4456、C4244、C4189 警告。
+- 当前日服 dump 明确给出 `PlayerInfoData.id: uint` 与 `MyPlayerData.baseInfoData`，但仅此不足以证明插件生命周期的账号切换事件或稳定分区机制。日报还没有按账号隔离状态；必须继续核实宿主/游戏切号时序和状态键合同后再实现，不能猜一个字段值并覆盖其他账号记录。
+- `OnEntityDying(EntityHandle)` 与 `OnEntityDead(EntityHandle)` 均在 EnemyUnit 声明。两个 detour 当前调用同一个 UUID 去重 ledger，但缺少这两个回调以同一实体、重复调用和并发顺序到达的独立合同夹具，因此双回调只可认为有实现级去重意图，仍须补测。死亡 UUID 集合只在内存中去重，游戏重启窗口内重复回调的跨会话行为也尚未确认。
+- 续接后已在 `.temp/special_kibo_persistence.cpp` 增加双 Hook 共用记账路径的顺序合同用例：同 UUID 的 `Dying → Dead → Dead` 只计一次，`Dead → Dying` 也只计一次；在不同 UUID 间核对分类计数。`cmd /c .temp/build_special_kibo_persistence.cmd` 退出码 0。该夹具验证 `RecordDailyKill` 被两个 detour 共用后的去重路径，不模拟宿主 Hook 调度，也不证明真实回调时序、UUID 生命周期或跨游戏会话去重。
+- 当前未发现可据此修正的记账重复问题。`killedUnits` 在 04:00 日切清空，重启也不持久化；是否需要跨会话 UUID 去重仍无游戏合同证据，暂不扩大持久化范围。
+- README 与用户插件指南按 CMake/manifest 现状核对为 64 个内建插件，其中 61 个普通插件、3 个开发者插件，64 个 manifest ID 和作者均匹配文档表。该项为清单审阅，不代表 64 项行为已验收。
+
+### 2026-12-23 常用包最终纠正
+
+- 首轮包检查发现主构建 package 有 14 个内建插件仅有 manifest/资源而没有 DLL。已经在现有 VS2022 构建树补建这 14 个 target，并重建 ChiyoTeamAuto。源 package 与常用包随后重新同步。
+- 当前全部 67 个 source package 目录共 1,272 个运行文件与 `.build/windows-vs2022/game-package/Cabbird/plugins` 递归 SHA-256 一致，缺失和内容差异均为 0。常用包的额外 `.cache` 和旧 AutoMill/Capture/PlayerCoords 保留。64 个内建插件 source/common descriptor 均为 64/64，0 mismatches。
+- 旧 Capture 不属于当前 CMake 内建清单，其 manifest author `Azur` 与 DLL descriptor `Sakuya` 不一致，故排除于 64 个内建握手之外并保留该目录。不得用它的旧 mismatch 表述为当前内建包失败。
+- 该核对消除了此前“全包已同步”的过期/不完整数字；它仍是构建、文件和 ABI 入口证据，不代表全插件行为或用户遇到的卡死/闪退已实机验证。
+
+### 2026-12-23 续接最终核对
+
+- 第二批常用包已同步 BossKibo、CombatTools、DamageStats、EntityOverlay、EquipHelper、ExplorationTools、GachaTracker、KiboSkillAuto、MapMarkers、RouteCapture、StoryTools、WorkKibo。代理报告记载 100 个运行文件核对、29 个复制，复制后 SHA-256 相同，12/12 描述符握手同步前后通过；详细清单为 `.temp/package-batch2-sha256.json` 和 `.temp/package-batch2-result.txt`。这些是包/入口证据，不是游戏功能验收。
+- 本次重跑全量 i18n、Profile 检查和 `git diff --check` 退出码为 0。i18n 输出对多个目录列出未使用 key，这是工具报告的提示，不是检查失败。
+- RouteCapture 在成功且验证完成的自身捕获交易后写 `capture.result.v1`，CaptureNotify 按物种与 UUID 结算去重；这不能证明其他捕获来源有真实结算 UUID，也不能宣称所有捕获通知已验收。
+- `SpecialKiboDaily` 已登记 `cmake/CabbirdBuiltinPlugins.cmake`、完成生产 target 构建并同步常用包。作者为 `z1364525045`，本地贡献者为 `CarolBicsi`。已完成宿主原子存储/Worker 持久化、失败保留 dirty、停止补写、死亡回调 UUID 去重，以及 `LoadEggCaptures` 先解析临时日期和捕获列表、成功后整体替换 Context 的原子更新。专项持久化夹具、i18n、Profile、入口握手通过，当前构建包与常用包 DLL SHA-256 为 `F2046740085A8B284E13A40B73B67004A133AFF4828687EE84C9B5CB11EFBFAF`。账号隔离、真实死亡回调时序、JP 类型/枚举/公式与游戏内行为仍未验证。
+- 全插件功能核验仍未完成。游戏日志没有本次修复后新崩溃转储，因此崩溃修复只具备离线 ABI 合同证据，游戏稳定性待用户实机反馈。
+
+## 2026-12-23 当前有效状态覆盖
+
+以下内容优先于本文件中的旧快照。
+
+- HEAD 93add9e 已真实合并 upstream/main ea110b28，祖先检查通过，upstream/main...HEAD 为 0 / 268。新增上游提交为 #306、#305、#331、#326。
+- HomeAutomation 1.6.20 奖励 Hook 已修复为对象指针，离线 ABI/回调合同通过。照护面板已接入 plugin.cpp，HomeAutomation target、i18n、Profile 检查通过，847 个运行文件已同步常用包并逐项 SHA256 一致。
+- 游戏内验证由用户自行完成。本项目不把游戏启动、照护、播种、设置重载、交易、卡顿或闪退的现场结果写成已验证。用户反馈后再按日志和转储修源码。
+- 全插件功能完整性和开放 PR #305/#317/#320/#328 仍是源码审查任务。#328 只读审查，尚未移植。
+- 工作树中的既有修改、删除和未跟踪文件必须保留。当前未提交、未推送、未发布。

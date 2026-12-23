@@ -51,7 +51,8 @@ public:
             service->begin_callback && service->end_callback, "The method hook service is unavailable");
         service_ = service;
         if (info_.handle.id) {
-            native::Require(sdk::Succeeded(service_->refresh(service_->user, info_.handle)), "A home notification hook changed");
+            // An installed hook remains active for this generation. Re-resolving all dispatch
+            // aliases on the Game thread is expensive, so retry only hooks that are missing.
             return;
         }
         method_ = Find(r, std::index_sequence_for<Args...>{});
@@ -126,6 +127,216 @@ private:
     const CabbirdMethodInfoV1* method_{};
 };
 
+// Generic reward display used for the sell payout "获得" overlay (not the home claim windows above).
+struct SellRewardWindow {
+    static constexpr const char* kType = "Lens.Gameplay.UI.Manager.Reward.RewardManager";
+    static constexpr const char* kMethod = "ShowNormalReward";
+    static constexpr std::array<std::string_view, 6> kParams{
+        "System.Collections.Generic.List<Lens.Gameplay.UI.Manager.Reward.RewardCommonItem>", "System.Int32",
+        "System.Boolean", "System.Boolean", "System.Boolean", "System.String"};
+    static constexpr const char* kLabel = "cabbird.home.sell-reward-window";
+};
+template<class Spec, class... Args>
+class InstanceMute final {
+    static_assert(sizeof...(Args) == Spec::kParams.size(), "Reward hook arguments must match the method contract");
+    using Original = void(CABBIRD_CALL*)(CabbirdIl2CppObjectV1*, Args..., const CabbirdMethodInfoV1*);
+public:
+    void Install(native::Runtime& r, const CabbirdUnityMethodHookServiceV1* service) {
+        native::Require(service && service->create && service->refresh && service->release &&
+            service->begin_callback && service->end_callback, "The method hook service is unavailable");
+        service_ = service;
+        if (info_.handle.id) {
+            // An installed hook remains active for this generation. Re-resolving all dispatch
+            // aliases on the Game thread is expensive, so retry only hooks that are missing.
+            return;
+        }
+        method_ = Find(r, std::index_sequence_for<Args...>{});
+        std::array<CabbirdStringViewV1, sizeof...(Args)> params{};
+        for (std::size_t i{}; i < sizeof...(Args); ++i) params[i] = sdk::StringView(Spec::kParams[i]);
+        CabbirdUnityMethodHookRequestV1 request{sizeof(request)};
+        request.method = {sizeof(request.method), CABBIRD_UNITY_METHOD_V1_INSTANCE, sdk::StringView("GameAssembly.dll"),
+            sdk::StringView(Spec::kType), sdk::StringView(Spec::kMethod), sdk::StringView("System.Void"), params.data(), std::size(params)};
+        request.detour = reinterpret_cast<void*>(Detour);
+        request.passthrough = &passthrough_;
+        request.label = sdk::StringView(Spec::kLabel);
+        active_.store(this, std::memory_order_release);
+        const auto status = service_->create(service_->user, &request, &info_);
+        if (!sdk::Succeeded(status)) {
+            if (status.code != CABBIRD_STATUS_V1_FAILED || !info_.handle.id) {
+                info_ = {sizeof(info_)};
+                active_.store(nullptr, std::memory_order_release);
+            }
+            throw std::runtime_error(std::string("Cannot hook reward method ") + Spec::kMethod);
+        }
+    }
+    bool Live() const noexcept { return info_.handle.id != 0; }
+    bool Stop() noexcept {
+        if (!info_.handle.id) return true;
+        try {
+            const auto status = service_->release(service_->user, info_.handle);
+            if (!sdk::Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return false;
+            info_ = {sizeof(info_)};
+            active_.store(nullptr, std::memory_order_release);
+            return true;
+        } catch (...) { return false; }
+    }
+private:
+    template<std::size_t... I>
+    static const CabbirdMethodInfoV1* Find(native::Runtime& r, std::index_sequence<I...>) {
+        return r.Method(Spec::kType, Spec::kMethod, "System.Void", {Spec::kParams[I]...}, false);
+    }
+    static void CABBIRD_CALL Detour(CabbirdIl2CppObjectV1* self, Args... args, const CabbirdMethodInfoV1* method) noexcept {
+        try {
+            auto* owner = active_.load(std::memory_order_acquire);
+            const auto original = reinterpret_cast<Original>(std::atomic_ref<std::uintptr_t>(passthrough_).load(std::memory_order_acquire));
+            if (!owner) { if (original) original(self, args..., method); return; }
+            CabbirdGenerationHandleV1 lease{};
+            if (!sdk::Succeeded(owner->service_->begin_callback(owner->service_->user, owner->info_.handle, &lease))) {
+                if (original) original(self, args..., method); return;
+            }
+            struct End { const CabbirdUnityMethodHookServiceV1* s; CabbirdGenerationHandleV1 lease; ~End() { try { static_cast<void>(s->end_callback(s->user, lease)); } catch (...) {} } } end{owner->service_, lease};
+            if (MuteWindow::Active() &&
+                (!(owner->info_.flags & CABBIRD_UNITY_METHOD_HOOK_V1_INTERPRETED) || method == owner->method_)) {
+                if constexpr (requires { Spec::Complete(owner->service_, lease, args...); }) {
+                    if (!Spec::Complete(owner->service_, lease, args...)) {
+                        if (original) original(self, args..., method);
+                        return;
+                    }
+                }
+                if constexpr (requires { Spec::suppressed; }) ++Spec::suppressed;
+                MuteWindow::Count(); return;
+            }
+            if (original) original(self, args..., method);
+        } catch (...) {}
+    }
+    inline static std::atomic<InstanceMute*> active_{};
+    alignas(std::atomic_ref<std::uintptr_t>::required_alignment) inline static std::uintptr_t passthrough_{};
+    const CabbirdUnityMethodHookServiceV1* service_{};
+    CabbirdUnityMethodHookInfoV1 info_{sizeof(info_)};
+    const CabbirdMethodInfoV1* method_{};
+};
+
+struct RewardListWindow { static constexpr const char* kType="Lens.Gameplay.UI.Manager.Reward.RewardManager"; static constexpr const char* kMethod="ShowReward"; static constexpr std::array<std::string_view,5> kParams{"System.Collections.Generic.List<Protocal.Cs.CommonItem>","System.Int32","System.Boolean","Gameplay.UI.Manager.Reward.InteractType","System.Boolean"}; static constexpr const char* kLabel="cabbird.home.sell-reward-list"; };
+struct RewardAWindow { static constexpr const char* kType="Lens.Gameplay.UI.Manager.Reward.RewardManager"; static constexpr const char* kMethod="ShowReward"; static constexpr std::array<std::string_view,5> kParams{"Protocal.Cs.Rewards","System.Int32","System.Boolean","System.Boolean","System.Boolean"}; static constexpr const char* kLabel="cabbird.home.sell-reward-a"; };
+struct RewardBWindow { static constexpr const char* kType="Lens.Gameplay.UI.Manager.Reward.RewardManager"; static constexpr const char* kMethod="ShowReward"; static constexpr std::array<std::string_view,4> kParams{"Protocal.Cs.Rewards","System.Boolean","Gameplay.UI.Manager.Reward.InteractType","System.Boolean"}; static constexpr const char* kLabel="cabbird.home.sell-reward-b"; };
+struct RewardBundleWindow { static constexpr const char* kType="Lens.Gameplay.UI.Manager.Reward.RewardManager"; static constexpr const char* kMethod="ShowReward"; static constexpr std::array<std::string_view,4> kParams{"Lens.Gameplay.UI.Manager.Reward.RewardShowBundle","System.Boolean","Gameplay.UI.Manager.Reward.InteractType","System.Boolean"}; static constexpr const char* kLabel="cabbird.home.sell-reward-bundle"; };
+struct RewardLuaWindow { static constexpr const char* kType="Lens.Gameplay.UI.Manager.Reward.RewardManager"; static constexpr const char* kMethod="ShowReward_Lua"; static constexpr std::array<std::string_view,5> kParams{"System.Object","System.Boolean","XLua.LuaTable","System.Int32","System.Boolean"}; static constexpr const char* kLabel="cabbird.home.sell-reward-lua"; };
+
+struct RewardOpenPageWindow { static constexpr const char* kType="Lens.Gameplay.UI.Manager.Reward.RewardManagerLuaBridge"; static constexpr const char* kMethod="OpenPage"; static constexpr std::array<std::string_view,3> kParams{"System.String","Lens.Gameplay.UI.Manager.Reward.RewardPageParam","System.Boolean"}; static constexpr const char* kLabel="cabbird.home.sell-reward-openpage"; };
+struct RewardStaticShow { static constexpr const char* kType="Lens.Gameplay.UI.Manager.Reward.RewardManagerLuaManger"; static constexpr const char* kMethod="ShowReward"; static constexpr std::array<std::string_view,5> kParams{"System.Object","System.Boolean","XLua.LuaTable","System.Int32","System.Boolean"}; static constexpr const char* kLabel="cabbird.home.sell-reward-staticshow"; };
+struct RewardServerItems { static constexpr const char* kType="Lens.Gameplay.UI.Manager.Reward.RewardManagerLuaBridge"; static constexpr const char* kMethod="ShowItemServerRewards"; static constexpr std::array<std::string_view,1> kParams{"System.Collections.Generic.List<Protocal.Cs.CommonItem>"}; static constexpr const char* kLabel="cabbird.home.sell-reward-serveritems"; };
+struct RewardServerItemsRaw { static constexpr const char* kType="Lens.Gameplay.UI.Manager.Reward.RewardManagerLuaBridge"; static constexpr const char* kMethod="ShowItemServerRewardsNotSort"; static constexpr std::array<std::string_view,4> kParams{"System.Collections.Generic.List<Protocal.Cs.CommonItem>","System.Boolean","Gameplay.UI.Manager.Reward.InteractType","System.String"}; static constexpr const char* kLabel="cabbird.home.sell-reward-serveritemsraw"; };
+struct RewardStaticTpl { static constexpr const char* kType="Lens.Gameplay.UI.Manager.Reward.RewardManagerLuaManger"; static constexpr const char* kMethod="ShowTplReward"; static constexpr std::array<std::string_view,3> kParams{"System.Object","System.Int32","System.Int32"}; static constexpr const char* kLabel="cabbird.home.sell-reward-statictpl"; };
+struct RewardInstanceTpl { static constexpr const char* kType="Lens.Gameplay.UI.Manager.Reward.RewardManager"; static constexpr const char* kMethod="ShowTplReward"; static constexpr std::array<std::string_view,3> kParams{"System.Object","System.Int32","System.Int32"}; static constexpr const char* kLabel="cabbird.home.sell-reward-instance-tpl"; };
+struct RewardStaticFull {
+    static constexpr const char* kType = "Lens.Gameplay.UI.Manager.Reward.RewardManager";
+    static constexpr const char* kMethod = "ShowFullPageReward";
+    static constexpr std::array<std::string_view, 3> kParams{
+        "System.Collections.Generic.List<Protocal.Cs.CommonItem>", "System.Action", "System.String"};
+    static constexpr const char* kLabel = "cabbird.home.sell-reward-full-page";
+
+    static bool Complete(const CabbirdUnityMethodHookServiceV1* service, CabbirdGenerationHandleV1 lease,
+                         CabbirdIl2CppObjectV1*, CabbirdIl2CppObjectV1* callback, CabbirdIl2CppObjectV1*) noexcept {
+        if (!callback) return true;
+        if (!service || service->struct_size < sizeof(*service) || !service->with_runtime) return false;
+        struct Invocation { CabbirdIl2CppObjectV1* callback; bool attempted{}; } invocation{callback};
+        try {
+            static_cast<void>(service->with_runtime(service->user, lease,
+                [](void* raw, const CabbirdIl2CppApiV2* api) noexcept -> CabbirdStatusV1 {
+                    auto& call = *static_cast<Invocation*>(raw);
+                    try {
+                        native::Require(api != nullptr, "The reward callback runtime is unavailable");
+                        native::Runtime runtime(*api);
+                        const auto* invoke = runtime.Method("System.Action", "Invoke", "System.Void");
+                        native::Require(runtime.Is(call.callback, runtime.Class("System.Action")),
+                            "The reward close callback is not an Action");
+                        CabbirdIl2CppObjectV1* exception{};
+                        // Once entered, a throwing delegate must not later run again through an opened page.
+                        call.attempted = true;
+                        static_cast<void>(api->v1.il2cpp_runtime_invoke(invoke, call.callback, nullptr, &exception));
+                        return {static_cast<std::uint32_t>(exception ? CABBIRD_STATUS_V1_FAILED : CABBIRD_STATUS_V1_OK),
+                            0, {nullptr, 0}};
+                    } catch (...) { return {CABBIRD_STATUS_V1_FAILED, 0, {nullptr, 0}}; }
+                }, &invocation));
+        } catch (...) {}
+        // A rejected Game admission or missing method leaves the original display/close flow intact.
+        return invocation.attempted;
+    }
+};
+struct RewardLeftMiddle { static constexpr const char* kType="Lens.Gameplay.UI.Manager.Reward.RewardManagerLuaBridge"; static constexpr const char* kMethod="ShowPageLeftMiddleReward"; static constexpr std::array<std::string_view,1> kParams{"System.Collections.Generic.List<Protocal.Cs.CommonItem>"}; static constexpr const char* kLabel="cabbird.home.sell-reward-left-middle"; };
+struct RewardEnqueueLeftMiddle { static constexpr const char* kType="Lens.Gameplay.UI.Manager.Reward.RewardManagerLuaBridge"; static constexpr const char* kMethod="EnqueueLeftMiddleReward"; static constexpr std::array<std::string_view,2> kParams{"System.String","Protocal.Cs.CommonItem"}; static constexpr const char* kLabel="cabbird.home.sell-reward-enqueue-left-middle"; };
+
+struct PageRewardOpenWindow {
+    inline static std::atomic_uint64_t suppressed{};
+    static constexpr const char* kType = "Lens.Gameplay.UI.pageReward";
+    static constexpr const char* kMethod = "OnOpen";
+    static constexpr std::array<std::string_view, 0> kParams{};
+    static constexpr const char* kLabel = "cabbird.home.sell-pagereward-open";
+};
+struct PageRewardShowWindow { static constexpr const char* kType="Lens.Gameplay.UI.pageReward"; static constexpr const char* kMethod="OnShow"; static constexpr std::array<std::string_view,0> kParams{}; static constexpr const char* kLabel="cabbird.home.sell-pagereward-show"; };
+
+struct CommonRewardsTipWindow {
+    inline static std::atomic_uint64_t suppressed{};
+    static constexpr const char* kType = "Gameplay.UI.Page.Common.PageCommonRewardsTip";
+    static constexpr const char* kMethod = "OnOpen";
+    static constexpr std::array<std::string_view, 0> kParams{};
+    static constexpr const char* kLabel = "cabbird.home.sell-commonrewards-tip";
+};
+struct ModuleCommonRewardPreWindow { static constexpr const char* kType="Lens.Gameplay.UI.ModuleCommonRewardPanel"; static constexpr const char* kMethod="OnPreOpen"; static constexpr std::array<std::string_view,0> kParams{}; static constexpr const char* kLabel="cabbird.home.sell-modulecommon-pre"; };
+
+template<class Spec, class... Args>
+class ManagerStaticMute final {
+    using Original = void(CABBIRD_CALL*)(Args..., const CabbirdMethodInfoV1*);
+public:
+    void Install(native::Runtime& r, const CabbirdUnityMethodHookServiceV1* service) {
+        native::Require(service && service->create && service->refresh && service->release &&
+            service->begin_callback && service->end_callback, "The method hook service is unavailable");
+        service_ = service;
+        if (info_.handle.id) return;
+        method_ = Method(r, std::index_sequence_for<Args...>{});
+        CabbirdStringViewV1 params[sizeof...(Args)]{};
+        for (std::size_t i{}; i < sizeof...(Args); ++i) params[i] = sdk::StringView(Spec::kParams[i]);
+        CabbirdUnityMethodHookRequestV1 request{sizeof(request)};
+        request.method = {sizeof(request.method), CABBIRD_UNITY_METHOD_V1_STATIC, sdk::StringView("GameAssembly.dll"), sdk::StringView(Spec::kType), sdk::StringView(Spec::kMethod), sdk::StringView("System.Void"), params, std::size(params)};
+        request.detour = reinterpret_cast<void*>(Detour); request.passthrough = &passthrough_; request.label = sdk::StringView(Spec::kLabel);
+        active_.store(this, std::memory_order_release);
+        const auto status = service_->create(service_->user, &request, &info_);
+        if (!sdk::Succeeded(status)) {
+            if (status.code != CABBIRD_STATUS_V1_FAILED || !info_.handle.id) {
+                info_ = {sizeof(info_)};
+                active_.store(nullptr, std::memory_order_release);
+            }
+            throw std::runtime_error(std::string("Cannot hook reward method ") + Spec::kType + "." + Spec::kMethod);
+        }
+    }
+    bool Live() const noexcept { return info_.handle.id != 0; }
+    bool Stop() noexcept {
+        if (!info_.handle.id) return true;
+        try { const auto status = service_->release(service_->user, info_.handle); if (!sdk::Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return false; info_ = {sizeof(info_)}; active_.store(nullptr, std::memory_order_release); return true; } catch (...) { return false; }
+    }
+private:
+    template<std::size_t... I> static const CabbirdMethodInfoV1* Method(native::Runtime& r, std::index_sequence<I...>) { return r.Method(Spec::kType, Spec::kMethod, "System.Void", {Spec::kParams[I]...}, true); }
+    static void CABBIRD_CALL Detour(Args... args, const CabbirdMethodInfoV1* method) noexcept {
+        try {
+            auto* owner = active_.load(std::memory_order_acquire);
+            const auto original = reinterpret_cast<Original>(std::atomic_ref<std::uintptr_t>(passthrough_).load(std::memory_order_acquire));
+            if (!owner) { if (original) original(args..., method); return; }
+            CabbirdGenerationHandleV1 lease{};
+            if (!sdk::Succeeded(owner->service_->begin_callback(owner->service_->user, owner->info_.handle, &lease))) { if (original) original(args..., method); return; }
+            struct End { const CabbirdUnityMethodHookServiceV1* s; CabbirdGenerationHandleV1 lease; ~End() { try { static_cast<void>(s->end_callback(s->user, lease)); } catch (...) {} } } end{owner->service_, lease};
+            if (MuteWindow::Active() &&
+                (!(owner->info_.flags & CABBIRD_UNITY_METHOD_HOOK_V1_INTERPRETED) || method == owner->method_)) {
+                MuteWindow::Count(); return;
+            }
+            if (original) original(args..., method);
+        } catch (...) {}
+    }
+    inline static std::atomic<ManagerStaticMute*> active_{};
+    alignas(std::atomic_ref<std::uintptr_t>::required_alignment) inline static std::uintptr_t passthrough_{};
+    const CabbirdUnityMethodHookServiceV1* service_{}; CabbirdUnityMethodHookInfoV1 info_{sizeof(info_)};
+    const CabbirdMethodInfoV1* method_{};
+};
+
 // Swallows the home-level experience flymsg enqueue while the mute window is open. The method
 // only builds a display record and adds it to the cosmetic UI queue; module progression and the
 // experience granted by the server are separate and untouched.
@@ -137,10 +348,7 @@ public:
         native::Require(service && service->create && service->refresh && service->release &&
             service->begin_callback && service->end_callback, "The method hook service is unavailable");
         service_ = service;
-        if (info_.handle.id) {
-            native::Require(sdk::Succeeded(service_->refresh(service_->user, info_.handle)), "A home notification hook changed");
-            return;
-        }
+        if (info_.handle.id) return;
         method_ = r.Method(Type, kMethod, "System.Void",
             {"System.UInt32", "System.UInt32", "System.UInt32", "System.UInt32", "System.UInt32"}, false);
         CabbirdStringViewV1 params[std::size(kParams)]{};
@@ -250,14 +458,55 @@ public:
         install(typed_);
         install(plain_);
         install(experience_);
+        install(normal_);
+        install(rewardList_); install(rewardA_); install(rewardB_); install(rewardBundle_); install(rewardLua_);
+        install(rewardInstanceTpl_); install(rewardFullPage_);
+        install(commonRewardsTip_); install(moduleCommonPre_); install(pageRewardOpen_); install(pageRewardShow_);
+        install(rewardStaticShow_); install(rewardServerItems_); install(rewardServerItemsRaw_); install(rewardStaticTpl_); install(rewardOpenPage_);
+        install(rewardLeftMiddle_); install(rewardEnqueueLeftMiddle_);
         if (failure) std::rethrow_exception(failure);
     }
-    bool Live() const noexcept { return reap_.Live() || typed_.Live() || plain_.Live() || experience_.Live(); }
+    bool Live() const noexcept {
+        return reap_.Live() || typed_.Live() || plain_.Live() || experience_.Live() || normal_.Live() ||
+            rewardList_.Live() || rewardA_.Live() || rewardB_.Live() || rewardBundle_.Live() || rewardLua_.Live() ||
+            rewardInstanceTpl_.Live() || rewardFullPage_.Live() ||
+            commonRewardsTip_.Live() || moduleCommonPre_.Live() || pageRewardOpen_.Live() || pageRewardShow_.Live() ||
+            rewardStaticShow_.Live() || rewardServerItems_.Live() || rewardServerItemsRaw_.Live() || rewardStaticTpl_.Live() || rewardOpenPage_.Live() ||
+            rewardLeftMiddle_.Live() || rewardEnqueueLeftMiddle_.Live();
+    }
+    std::string Status() const {
+        return std::string("old=") + ((reap_.Live() || typed_.Live() || plain_.Live() || experience_.Live()) ? "1" : "0") +
+            " normal=" + (normal_.Live() ? "1" : "0") + " list=" + (rewardList_.Live() ? "1" : "0") +
+            " A=" + (rewardA_.Live() ? "1" : "0") + " B=" + (rewardB_.Live() ? "1" : "0") +
+            " bundle=" + (rewardBundle_.Live() ? "1" : "0") + " lua=" + (rewardLua_.Live() ? "1" : "0") +
+            " openpage=" + (rewardOpenPage_.Live() ? "1" : "0") +
+            " staticshow=" + (rewardStaticShow_.Live() ? "1" : "0") + " serveritems=" + (rewardServerItems_.Live() ? "1" : "0") +
+            " serverraw=" + (rewardServerItemsRaw_.Live() ? "1" : "0") + " statictpl=" + (rewardStaticTpl_.Live() ? "1" : "0") +
+            " instancetpl=" + (rewardInstanceTpl_.Live() ? "1" : "0") + " fullpage=" + (rewardFullPage_.Live() ? "1" : "0") +
+            " pagerewardopen=" + (pageRewardOpen_.Live() ? "1" : "0") + " pagerewardshow=" + (pageRewardShow_.Live() ? "1" : "0") +
+            " commontip=" + (commonRewardsTip_.Live() ? "1" : "0") + " modulecommonpre=" + (moduleCommonPre_.Live() ? "1" : "0") +
+            " leftmiddle=" + (rewardLeftMiddle_.Live() ? "1" : "0") +
+            " enqueueleftmiddle=" + (rewardEnqueueLeftMiddle_.Live() ? "1" : "0");
+    }
     bool Stop() noexcept {
         MuteWindow::Close();
         const bool reap = reap_.Stop(), typed = typed_.Stop(), plain = plain_.Stop();
         const bool experience = experience_.Stop();
-        return reap && typed && plain && experience;
+        const bool normal = normal_.Stop();
+        const bool rewardList = rewardList_.Stop(), rewardA = rewardA_.Stop(), rewardB = rewardB_.Stop();
+        const bool rewardBundle = rewardBundle_.Stop(), rewardLua = rewardLua_.Stop();
+        const bool rewardInstanceTpl = rewardInstanceTpl_.Stop(), rewardFullPage = rewardFullPage_.Stop();
+        const bool commonTip = commonRewardsTip_.Stop(), moduleCommon = moduleCommonPre_.Stop();
+        const bool pageOpen = pageRewardOpen_.Stop(), pageShow = pageRewardShow_.Stop();
+        const bool staticShow = rewardStaticShow_.Stop(), serverItems = rewardServerItems_.Stop();
+        const bool serverRaw = rewardServerItemsRaw_.Stop(), staticTpl = rewardStaticTpl_.Stop();
+        const bool openPage = rewardOpenPage_.Stop();
+        const bool leftMiddle = rewardLeftMiddle_.Stop();
+        const bool enqueueLeftMiddle = rewardEnqueueLeftMiddle_.Stop();
+        return reap && typed && plain && experience && normal && rewardList && rewardA && rewardB &&
+            rewardBundle && rewardLua && rewardInstanceTpl && rewardFullPage &&
+            commonTip && moduleCommon && pageOpen && pageShow && staticShow && serverItems && serverRaw && staticTpl && openPage &&
+            leftMiddle && enqueueLeftMiddle;
     }
 private:
     const CabbirdUnityMethodHookServiceV1* service_{};
@@ -265,5 +514,25 @@ private:
     StaticMute<TypedWindow, std::int32_t, CabbirdIl2CppObjectV1*, std::int32_t, CabbirdIl2CppObjectV1*, bool> typed_;
     StaticMute<PlainWindow, std::int32_t, CabbirdIl2CppObjectV1*> plain_;
     HomeExperienceMute experience_;
+    InstanceMute<SellRewardWindow, CabbirdIl2CppObjectV1*, std::int32_t, bool, bool, bool, CabbirdIl2CppObjectV1*> normal_;
+    // Gameplay.UI.Manager.Reward.InteractType is a managed class, so its native argument is a reference.
+    InstanceMute<RewardListWindow, CabbirdIl2CppObjectV1*, std::int32_t, bool, CabbirdIl2CppObjectV1*, bool> rewardList_;
+    InstanceMute<RewardAWindow, CabbirdIl2CppObjectV1*, std::int32_t, bool, bool, bool> rewardA_;
+    InstanceMute<RewardBWindow, CabbirdIl2CppObjectV1*, bool, CabbirdIl2CppObjectV1*, bool> rewardB_;
+    InstanceMute<RewardBundleWindow, CabbirdIl2CppObjectV1*, bool, CabbirdIl2CppObjectV1*, bool> rewardBundle_;
+    InstanceMute<RewardLuaWindow, CabbirdIl2CppObjectV1*, bool, CabbirdIl2CppObjectV1*, std::int32_t, bool> rewardLua_;
+    ManagerStaticMute<RewardOpenPageWindow, CabbirdIl2CppObjectV1*, CabbirdIl2CppObjectV1*, bool> rewardOpenPage_;
+    ManagerStaticMute<RewardStaticShow, CabbirdIl2CppObjectV1*, bool, CabbirdIl2CppObjectV1*, std::int32_t, bool> rewardStaticShow_;
+    ManagerStaticMute<RewardServerItems, CabbirdIl2CppObjectV1*> rewardServerItems_;
+    ManagerStaticMute<RewardServerItemsRaw, CabbirdIl2CppObjectV1*, bool, CabbirdIl2CppObjectV1*, CabbirdIl2CppObjectV1*> rewardServerItemsRaw_;
+    ManagerStaticMute<RewardStaticTpl, CabbirdIl2CppObjectV1*, std::int32_t, std::int32_t> rewardStaticTpl_;
+    InstanceMute<RewardInstanceTpl, CabbirdIl2CppObjectV1*, std::int32_t, std::int32_t> rewardInstanceTpl_;
+    InstanceMute<RewardStaticFull, CabbirdIl2CppObjectV1*, CabbirdIl2CppObjectV1*, CabbirdIl2CppObjectV1*> rewardFullPage_;
+    ManagerStaticMute<RewardLeftMiddle, CabbirdIl2CppObjectV1*> rewardLeftMiddle_;
+    ManagerStaticMute<RewardEnqueueLeftMiddle, CabbirdIl2CppObjectV1*, CabbirdIl2CppObjectV1*> rewardEnqueueLeftMiddle_;
+    InstanceMute<PageRewardOpenWindow> pageRewardOpen_;
+    InstanceMute<PageRewardShowWindow> pageRewardShow_;
+    InstanceMute<CommonRewardsTipWindow> commonRewardsTip_;
+    InstanceMute<ModuleCommonRewardPreWindow> moduleCommonPre_;
 };
 } // namespace cabbird::plugins::home

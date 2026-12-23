@@ -3,6 +3,7 @@
   "locale": "zh-TW",
   "messages": {
     "window.title": "特殊奇波標記",
+    "log.scan-entity": "特殊奇波掃描實體：{0}",
     "scan.queued": "掃描已排入佇列",
     "scan.loading": "地圖與標記載入完成後可掃描",
     "scan.preparing": "正在整理地圖區域",

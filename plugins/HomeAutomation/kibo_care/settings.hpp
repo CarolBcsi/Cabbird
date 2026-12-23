@@ -221,7 +221,7 @@ inline bool ParseSettings(const CabbirdJsonServiceV1* json, std::string_view doc
 
 class SettingsStore final {
 public:
-    void Bind(const CabbirdHostApiV1* host, Settings& settings) noexcept {
+    bool Bind(const CabbirdHostApiV1* host, Settings& settings) {
         Reset();
         const cabbird::sdk::Host services(host);
         const auto cfg = services.Query<CabbirdConfigServiceV1>(
@@ -230,7 +230,7 @@ public:
             CABBIRD_JSON_SERVICE_V1_ID, CABBIRD_JSON_SERVICE_V1_VERSION);
         if (!cfg || cfg->struct_size < sizeof(CabbirdConfigServiceV1) || !cfg->register_schema ||
             !cfg->unregister_schema || !cfg->read || !cfg->write_atomic) {
-            return;
+            return false;
         }
         config_ = cfg.get();
         json_ = json.get();
@@ -244,7 +244,7 @@ public:
             config_ = nullptr;
             json_ = nullptr;
             schema_handle_ = {};
-            return;
+            return false;
         }
         queue_.Bind(host, config_, kConfigSchemaId, kConfigSchemaVersion);
 
@@ -262,6 +262,7 @@ public:
             const std::string_view text(reinterpret_cast<const char*>(buffer.data()), size);
             static_cast<void>(ParseSettings(json_, text, settings));
         }
+        return true;
     }
 
     bool QueueSave(const Settings& settings) noexcept {
@@ -277,14 +278,17 @@ public:
         bool ok = true;
         if (config_) {
             ok = queue_.Flush();
+            if (!ok) return false;
             if (schema_handle_.id != 0u && config_->unregister_schema) {
                 const auto released = config_->unregister_schema(config_->user, schema_handle_);
                 if (!cabbird::sdk::Succeeded(released) && released.code != CABBIRD_STATUS_V1_NOT_FOUND) {
                     ok = false;
+                } else {
+                    schema_handle_ = {};
                 }
             }
         }
-        Reset();
+        if (ok) Reset();
         return ok;
     }
 

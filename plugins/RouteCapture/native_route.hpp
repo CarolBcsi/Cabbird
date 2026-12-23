@@ -716,7 +716,13 @@ private:
             }
             if(!done){++it;continue;}
             const auto row=it->row;const auto after=LookupDex(r,row.petId,true);
-            if(success){++caught_total_;++run_caught_;visited_.insert(row.uuid);attempts_.erase(row.uuid);}
+            if(success){
+                ++caught_total_;++run_caught_;visited_.insert(row.uuid);attempts_.erase(row.uuid);
+                // Only a completed, non-cancelled transaction reaches this branch.
+                // Include normal catches so a nearby rare of the same species cannot claim the dex increment.
+                notes_.push_back("capture.result.v1 " + Json{{"pet",row.petId},{"uuid",row.uuid},
+                    {"special",row.specialType},{"name",row.name}}.dump(-1,' ',false,Json::error_handler_t::replace));
+            }
             else{
                 ++failed_total_;last_error_=error;const auto count=++attempts_[row.uuid];
                 Note(F("log.capture_failed","Capture failed: {0} ({1})",{row.name,error}));

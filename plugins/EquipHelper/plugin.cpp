@@ -22,6 +22,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -398,7 +399,16 @@ struct Context {
     std::uint64_t watchBeforeGen{};             // the scan generation when the watch asked for a rescan
     std::uint32_t watchOwner{};                 // the account that armed the pending watch eval
     ULONGLONG watchDeadline{};                  // give up the pending watch eval after this time
-    std::string lastWatchSkip;                  // the last watch skip reason, to log each reason once
+    struct WatchIdle {
+        std::uint32_t owner;
+        Settings settings;
+        equiphelper::Balances balances;
+        bool Matches(std::uint32_t id, const Settings& options, const equiphelper::Balances& live) const {
+            return owner == id && settings == options && balances == live;
+        }
+    };
+    std::optional<WatchIdle> watchIdle;
+    std::string lastWatchSkip;
     // overflowAutoFailed is read on the Render thread and written on the Game thread, so it is atomic.
     std::atomic<bool> overflowAutoFailed{false}; // the last auto run failed; a real manual run re-arms it
     ULONGLONG overflowNextCheck{};              // next background watch time
@@ -589,6 +599,7 @@ void PublishRefusal(Context& c, const Command& command, std::int32_t code) {
 }
 // The bag must be read again from `at` on; until then the window treats its list as out of date.
 void Owe(Context& c, ULONGLONG at) {
+    c.watchIdle.reset();
     c.rescan = true;
     c.retryAt = at;
     Publish(c);
@@ -604,6 +615,7 @@ bool Empty(const View& view) { return !view.rows || ((*view.rows)[0].empty() && 
 // A requested scan stays owed (rescan) until one completes, so a start that fails or a scan that
 // is cut off is tried again once the game answers.
 void StartScan(Context& c, native::Runtime& r, ULONGLONG now) {
+    c.watchIdle.reset();
     c.rescan = true;
     const auto owner = cabbird::plugins::inventory::Owner(r);
     if (owner == 0 || !equiphelper::game::TablesReady(r) || !equiphelper::game::Manager(r, Kind::Accessory) ||
@@ -708,12 +720,15 @@ void LogFinished(Context& c) {
         std::to_string(c.runner.Done()) + "/" + std::to_string(c.runner.Total()) +
         " skipped=" + std::to_string(c.runner.Skipped()) + " code=" + std::to_string(c.runner.Code()));
 }
-void SettleUpgrade(Context& c) {
+void SettleUpgrade(Context& c, ULONGLONG oweAt) {
+    if (!c.upgradeRunner.TakeFinished()) return;
     const bool ok = c.upgradeRunner.Code() == 0 && !c.upgradeRunner.Fatal();
     if (c.autoRun && !ok) c.overflowAutoFailed = true;
     if (!c.autoRun && c.overflowFlow && ok && c.upgradeRunner.Done() >= 1) c.overflowAutoFailed = false;
     c.autoRun = false;
     c.overflowFlow = false;
+    PublishUpgradeOp(c);
+    Owe(c, oweAt);
     Log(c, c.upgradeRunner.Code() == 0 ? CABBIRD_CORE_LOG_LEVEL_V1_INFO : CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
         "upgrade done " + std::to_string(c.upgradeRunner.Done()) + "/" + std::to_string(c.upgradeRunner.Total()) +
         " skipped=" + std::to_string(c.upgradeRunner.Skipped()) + " code=" + std::to_string(c.upgradeRunner.Code()) +
@@ -809,7 +824,11 @@ void RunOverflowWatch(Context& c, native::Runtime& r, ULONGLONG now) {
             try { read = equiphelper::game::ReadBalances(r, c.costs, balances); } catch (...) { read = false; }
             if (!read) { skip = "balances-unread"; }
             else if (!AnyParticleOverTrigger(c, balances, EnhanceOf(c.settings))) {
-                return;   // nothing to burn yet; not a block, so not logged
+                c.watchIdle.reset();
+                return;
+            } else if (c.watchIdle && c.watchIdle->Matches(owner, c.settings, balances)) {
+                LogWatchSkip(c, "no-work");
+                return;
             } else {
                 // Over the trigger: request a fresh scan and evaluate + run once it lands.
                 c.watchBeforeGen = c.generation;
@@ -822,7 +841,6 @@ void RunOverflowWatch(Context& c, native::Runtime& r, ULONGLONG now) {
                     c.pendingWatchEval = true;
                     c.watchOwner = owner;
                     c.watchDeadline = now + static_cast<ULONGLONG>(c.settings.overflowScanTimeout * 1000.0);
-                    c.lastWatchSkip.clear();
                     Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "overflow watch over trigger; scanning to plan");
                 }
                 return;
@@ -855,7 +873,7 @@ void EvalWatchAfterScan(Context& c, native::Runtime& r, ULONGLONG now) {
     const bool enhanceWork = !c.settings.craftOnly &&
         !equiphelper::BuildEnhancePlan(items, view->balances, enh, c.costs).steps.empty();
     if (!over || (plan.steps.empty() && !enhanceWork)) {
-        // threshold slipped after the scan, or nothing to craft/enhance. Log the reason once.
+        if (over) c.watchIdle = Context::WatchIdle{view->owner, c.settings, view->balances};
         LogWatchSkip(c, !over ? "trigger-cleared" : "no-work");
         return;
     }
@@ -918,11 +936,8 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
                     // here when the cancel ended it at once (nothing was in flight).
                     const auto upgradeWait = static_cast<ULONGLONG>(c.settings.upgradeTimeout * 1000.0);
                     c.upgradeRunner.Cancel(r, input.now, upgradeWait);
-                    PublishUpgradeOp(c);
-                    if (!c.upgradeRunner.Active()) {
-                        SettleUpgrade(c);
-                        Owe(c, input.now + upgradeWait);
-                    }
+                    if (c.upgradeRunner.Active()) PublishUpgradeOp(c);
+                    else SettleUpgrade(c, input.now + upgradeWait);
                 } else if (c.runner.Active()) {
                     // A smelt still on its way changes the bag later; read it once the reply would be due.
                     const bool pending = c.runner.Cancel(r);
@@ -966,6 +981,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
                         // the overflow auto latch.
                         c.autoRun = false;
                         c.overflowFlow = false;
+                        c.watchIdle.reset();
                         c.upgradeRunner.Begin(r, view->owner, command->plan, c.costs, command->enhance);
                         Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "start upgrade target=" + std::to_string(command->enhance.target) +
                             " items=" + std::to_string(command->plan->itemCount) + " steps=" + std::to_string(command->plan->steps.size()));
@@ -984,6 +1000,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
                         c.chainEnhance = command->chainEnhance;
                         c.chainSettings = command->enhance;
                         c.pendingEnhanceAfterScan = false;
+                        c.watchIdle.reset();
                         c.craftRunner.Begin(r, view->owner, command->craftSteps, &c.costs, command->enhance, command->craftSet);
                         Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "start craft pieces=" + std::to_string(command->craftSteps.size()) +
                             " chain=" + std::to_string(command->chainEnhance ? 1 : 0) +
@@ -992,6 +1009,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
                         answered = true;
                     }
                 } else {
+                    c.watchIdle.reset();
                     c.runner.Begin(r, view->owner, command->kind, command->action, command->guids, command->piggy, &view->balances);
                     Log(c, c.runner.Active() ? CABBIRD_CORE_LOG_LEVEL_V1_INFO : CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "start " + std::to_string(static_cast<int>(command->action)) +
                         " kind=" + std::to_string(static_cast<int>(command->kind)) + " items=" + std::to_string(c.runner.Total()));
@@ -1072,12 +1090,9 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
             pace.delay = c.settings.upgradeDelay;
             pace.timeout = c.settings.upgradeTimeout;
             c.upgradeRunner.Tick(r, input.now, pace);
-            PublishUpgradeOp(c);
-            if (!c.upgradeRunner.Active()) {
-                SettleUpgrade(c);
-                Owe(c, input.now);
-            }
+            if (c.upgradeRunner.Active()) PublishUpgradeOp(c);
         }
+        SettleUpgrade(c, input.now);
         // A chained enhance (after a craft run) starts once a fresh scan has landed (§4).
         if (c.pendingEnhanceAfterScan && !c.scan.active && !c.rescan && !Busy(c)) {
             c.pendingEnhanceAfterScan = false;
@@ -1112,9 +1127,10 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
             // The runner ends itself once a step keeps failing past the reply timeout, or at once when a
             // request cannot be sent; a run whose end is not shown yet is published, logged and rescanned.
             const auto shown = c.op.load();
-            if (c.upgradeRunner.Active() || (shown && shown->active && shown->action == Action::Upgrade)) {
+            if (c.upgradeRunner.Finished()) {
+                SettleUpgrade(c, c.retryAt);
+            } else if (c.upgradeRunner.Active()) {
                 PublishUpgradeOp(c);
-                if (!c.upgradeRunner.Active()) { SettleUpgrade(c); c.rescan = true; Publish(c); }
             } else if (c.runner.Active() || (shown && shown->active)) {
                 PublishOp(c);
                 if (!c.runner.Active()) { LogFinished(c); c.rescan = true; Publish(c); }
@@ -2304,6 +2320,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         c.pendingWatchEval = false;
         c.overflowFlow = false;
         c.chainOwner = 0;
+        c.watchIdle.reset();
         c.watchBeforeGen = 0;
         c.lastWatchSkip.clear();
         c.autoRun = false;

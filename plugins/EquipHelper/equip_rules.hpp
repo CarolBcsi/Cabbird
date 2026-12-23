@@ -363,6 +363,7 @@ inline bool StepAllowed(const CostRow& row, const Bottles& allowed) {
 // Live balances snapshot, filled from the game (essences and materials are bag items, particles
 // and uni are currencies). A particle cap <= 0 means the game did not report one.
 struct Balances {
+    bool operator==(const Balances&) const = default;
     std::array<long long, kEssenceCount> essence{};
     std::array<long long, kParticleCount> particle{};
     std::array<long long, kParticleCount> particleCap{};

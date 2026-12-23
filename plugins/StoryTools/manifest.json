@@ -2,9 +2,9 @@
   "schemaVersion": 2,
   "id": "cabbird.story-tools",
   "name": "Story Tools",
-  "author": "Cabbird / CarolBicsi",
+  "author": "Cabbird / KaynXu / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "description": "Story skipping and playback controls, dialogue options, tutorial and guide handling, story recovery, task tools, and eligible reward claims",
   "entry": "plugin.dll",
   "api": {

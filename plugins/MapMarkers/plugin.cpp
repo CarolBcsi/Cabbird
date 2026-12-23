@@ -3024,18 +3024,18 @@ bool SwitchMap(const Runtime& runtime, std::int32_t city, std::int32_t pointId =
     if (pointId == 0) {
         // The place where the player arrives in that map.
         auto* table = runtime.FindClassAnyImage("Azur.Gameplay.Table", "TDWorldBorthposTable");
-        const auto* query = table ? runtime.FindMethod(table, "QueryCityBirthPos", 2) : nullptr;
-        if (query) {
-            std::int32_t cityValue = city;
-            void* arguments[]{&cityValue, &pointId};
-            Object* result{};
-            Invoke(runtime, query, nullptr, arguments, result);
-        }
-        if (pointId == 0) return false;
+        const auto* query = Static(runtime, table, "QueryCityBirthPos",
+            {"System.Int32", "System.Int32&"}, "System.Boolean");
+        if (!query) return false;
+        std::int32_t cityValue = city;
+        void* arguments[]{&cityValue, &pointId};
+        bool found{};
+        if (!Value(runtime, query, nullptr, arguments, found) || !found || pointId == 0) return false;
     }
-    const auto& api = runtime.Functions();
-    auto* proxyClass = api.il2cpp_object_get_class(proxy);
-    const auto* request = runtime.FindMethod(proxyClass, "RequestTransfer", 8);
+    const auto* request = Member(runtime, proxy, "RequestTransfer",
+        {"System.Int32", "System.Int32", "Azur.Gameplay.World.Proxy.ETranslateLoadingType",
+         "System.Boolean", "System.Boolean", "System.Int32", "System.Int32",
+         "Azur.Gameplay.Core.Net.OnNetMsgCallback"}, "System.Void");
     if (!request) return false;
     std::int32_t cityArgument = city;
     std::int32_t pointArgument = pointId;

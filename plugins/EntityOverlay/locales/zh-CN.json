@@ -3,6 +3,12 @@
   "locale": "zh-CN",
   "messages": {
     "hotkeys.unavailable": "请选择其他快捷键",
+    "settings.radar": "显示雷达列表",
+    "radar.title": "实体雷达",
+    "radar.search": "搜索",
+    "radar.previous": "上一页",
+    "radar.next": "下一页",
+    "radar.count": "{0} 个目标 / 第 {1} / {2} 页",
     "plugin.description": "实体方框、名称、距离、血量、韧性、闪光奇波、地图标记",
     "window.title": "实体透视",
     "settings.enabled": "启用实体透视",

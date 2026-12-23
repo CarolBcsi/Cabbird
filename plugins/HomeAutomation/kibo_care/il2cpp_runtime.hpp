@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cabbird/plugin_support/native_runtime.hpp"
+#include <cabbird/sdk/cpp.hpp>
 
 #include <array>
 #include <optional>

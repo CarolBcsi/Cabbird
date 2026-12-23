@@ -2,6 +2,8 @@
 #include "../AppearanceTools/extra_components.hpp"
 #include "cabbird/sdk/cpp.hpp"
 #include <array>
+#include <chrono>
+#include <cstdio>
 #include <memory>
 
 using cabbird::sdk::Ok;
@@ -126,6 +128,7 @@ struct Combined {
     std::array<Component, AppearanceNavigation::count> components{};
     bool startAttempted{};
     std::size_t started{};
+    std::chrono::steady_clock::time_point nextTimingLog{};
 };
 using ComponentLoad = decltype(&AppearanceComponentLoad);
 struct Factory { CabbirdPluginEntryV1Fn entry; ComponentLoad load; };
@@ -213,9 +216,26 @@ void CABBIRD_CALL Unload(void* raw) noexcept {
 
 void CABBIRD_CALL Update(void* raw, double delta) noexcept {
     auto& c = *static_cast<Combined*>(raw);
+    const auto begin = std::chrono::steady_clock::now();
+    auto previous = begin;
+    std::array<long long, AppearanceNavigation::count> elapsed{};
     for (std::size_t i = 0; i < c.started; ++i) {
         auto& part = c.components[i];
         part.descriptor.on_update(part.context, delta);
+        const auto now = std::chrono::steady_clock::now();
+        elapsed[i] = std::chrono::duration_cast<std::chrono::microseconds>(now - previous).count();
+        previous = now;
+    }
+    if (previous - begin >= std::chrono::milliseconds(50) && previous >= c.nextTimingLog) {
+        c.nextTimingLog = previous + std::chrono::seconds(10);
+        const auto core = cabbird::sdk::Host(c.host).Query<CabbirdCoreServiceV1>(CABBIRD_CORE_SERVICE_V1_ID);
+        if (core && core.get()->log) {
+            char message[256]{};
+            std::snprintf(message, sizeof(message),
+                "AppearanceSuite: appearance_us=%lld special_us=%lld dorm_us=%lld model_us=%lld parts_us=%lld",
+                elapsed[0], elapsed[1], elapsed[2], elapsed[3], elapsed[4]);
+            core.get()->log(core.get()->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(message));
+        }
     }
 }
 
@@ -232,7 +252,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView("carolbicsi.appearance-suite"),cabbird::sdk::StringView("Appearance Suite (5-in-1)"),
-        cabbird::sdk::StringView("Cabbird / DayDreamerDD / Lazarites / Sakuya / Nemophila / CarolBicsi"),cabbird::sdk::StringView("1.3.0"),
+        cabbird::sdk::StringView("Cabbird / DayDreamerDD / Lazarites / 1pineappleduck / Sakuya / Nemophila / CarolBicsi"),cabbird::sdk::StringView("1.3.0"),
         Load,Start,Stop,Unload,Update,Draw};
     return cabbird::sdk::Ok();
 }
