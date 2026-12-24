@@ -647,5 +647,20 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 - SpecialKiboMarkers 的本地代码已经具备 #330 的受控英雄实体解析、实体日志、自动扫描一秒延迟和本地设置持久化。冲突时保留本地控制范围、快捷键、显示状态、作者 `Cabbird / CarolBicsi` 与本地 UI，未采用上游会删减这些能力的旧文件。
 - EggHud 与 StoryTools 的已合入上游功能随三方 merge 保留，文档以完整本地指南为准，保留外观 5+1、插件署名、本地任务救援和家园扩建任务说明。
 - `SpecialKiboMarkers`、`SpecialKiboDaily`、`EggHud`、`StoryTools` target 均在既有 VS2022 RelWithDebInfo 构建树成功。SpecialKiboMarkers/SpecialKiboDaily 的 i18n 与 Profile 检查通过，`git diff --check` 通过。构建包到常用包同步 22 个运行文件，复核 `missing_or_different=0`。这些是源码、构建、资源和入口边界证据，不代表游戏内扫描、日切、蛋筛选、支线流程或稳定性已实机验收。
+
+## 2026-12-24 PR #339 HomeAutomation 补种整合
+
+- `upstream/pr/339` 当前 head 为 `060e20f3`，包含 `1f37919c` 与 `060e20f3` 两个提交。已通过真实 merge 进入当前分支，merge commit 为 `11c9541c`，保留本地 HomeAutomation 1.6.20 的宿主配置、Worker 持久化、奖励/收获 Hook ABI 修复和性能修复。
+- 合入功能包括固定补种数量与 quota tracking、12 槽种子仓库读取、`Req_OperateSeed(HoawtAdd/HoawtDel)`、仓库读取失败使用 `nullopt` 防止误判为空仓库，以及对应中英文文案和用户指南条目。未覆盖本地独有实现。
+- HomeAutomation RelWithDebInfo target 构建成功。`check_plugin_i18n.ps1 -Plugin HomeAutomation` 与 `check_plugin_profiles.ps1 -Plugin HomeAutomation` 均退出 0。当前构建包同步到常用包 847 个运行文件，SHA-256 `files=847 mismatches=0`。
+- 以上为源码、构建、Profile/i18n 和包同步证据。补种时序、种子仓库真实读取、游戏启动稳定性和卡死/闪退仍需用户实机验证，不能写成游戏功能已通过。
 - 本轮刷新发现开放 PR #339 `060e20f`、#342 `194d0c3`、#344 `87c309c`，以及仍开放的 #336、#317、#174、#126。它们尚未进入 `upstream/main`，不能在本轮写成已整合。#339 涉及 HomeAutomation 补种数量和种子仓库，#342 涉及 EquipHelper 战斗保护/重试/粒子优先级，#344 涉及 Launcher/manual_map、在线 MOD 管理和第三方引擎，均需分别做源码、架构、许可和日服合同审查后再处理。
+
+## 2026-12-24 当前续接修复与 PR 状态
+
+- 发现工作树残留未完成的 merge 状态，冲突来自 PR #339 `060e20f`。已完成冲突收尾提交 `11c9541c`，保留本地 HomeAutomation 1.6.20 实现和本地文案、署名及功能入口。冲突前后均未删除本地功能，未跟踪的本机文件继续保留。
+- 复查本地 `HomeAutomation` 源码确认已包含 #339 关键能力，包括 `SeedWarehouse` 读取失败返回 `nullopt`、逐步清除/补种确认超时、UI 按钮禁用、数字输入限制和旧配置数量清理。该源码核对不等于游戏内行为验证。
+- 重新抓取后 `upstream/main=87c555717e531a449ffa6eeb86907b30ed31826d`，已是当前分支祖先，`upstream/main...HEAD=0/331`。开放 PR #339、#342、#344 仍未进入 `upstream/main`。
+- PR #342 基于较旧主线，整体 diff 包含大量删除和旧架构变更，不能整支 cherry-pick。PR #344 修改 `apps/launcher/main.cpp`、`src/launcher/manual_map.cpp` 并加入在线 GameBanana 下载、外部进程执行、归档部署和第三方 MOD 引擎，必须完成独立架构/安全/许可审查后再合并，不能用整树覆盖方式合入。
+- 本次没有将未审查的 #342/#344 宣称为已合并，也没有发布新版本。下一步应在确认 PR 最新 head 后，按模块做三方合并和受影响 target 构建，再更新本节记录。
 
