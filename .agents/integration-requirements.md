@@ -592,3 +592,12 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 - 以后每次提交、推送、标签和发布动作都要在本文件及 `.agents/tooling.md` 立即记录目标、提交、远端头和验证状态。
 - `v1.6.15` 首次 CI 构建暴露 `plugins/HomeAutomation/workshop_panel.hpp` 中旧版 `goods*` Resume/Save/Restore 残留与当前 `produce*` 结构重复，导致 `Settings`/`Resume` 字段不存在的编译错误。已删除冲突残留，保留当前 `produce*` 实现；本地 `HomeAutomation` RelWithDebInfo target 重建成功。远端 tag workflow 需在修复提交后重新触发，旧失败运行不得标为发布完成。
 - 修复提交为 `81247f7`，已推送 `origin/main`，并重新安装 HomeAutomation 到常用包。旧标签 `v1.6.15` 保持失败状态，新标签 `v1.6.16` 已推送并触发发布工作流。记录时仍需等待 Actions 成功及 Release 资产出现。
+# 2026-12-24 上游 PR 续接
+
+## #337 StoryTools 批量支线过滤
+
+- 从 `upstream/pr/337` 合入 #337，保留本地任务接取、回执确认、停止和任务物件救援逻辑。`SideQuestBatch::Eligible` 跳过任务 `400001`，避免提前消耗唯一家园扩建许可。
+- 配对日服 `task.json` 的 400001 行确认 `type=2`、`tabType=2`、`filter=1`、`autoAccept=0`、`canRepeat=0`，名称资源键为 `1717991213369344`。此证据支持其为可手动接取的一次性支线，不独立证明游戏触发时序。
+- StoryTools 使用既有 VS2022 `windows-relwithdebinfo` target 构建成功。PR 所述模拟的 CN/JP 167 行、41 断言未在本机复跑；游戏内未验证。合并说明已加入用户指南并保留原任务救援说明。
+- 当前本地工作分支仍未推送；不要沿用旧 upstream/origin 计数，交付前重新 fetch 并验证。
+
