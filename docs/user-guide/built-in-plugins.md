@@ -1,6 +1,6 @@
 # 内建插件
 
-当前源码构建包含 64 个内建插件，其中 61 个为普通功能，3 个仅在开发者模式下显示。五个独立外观插件与「外观工具（五合一）」都在同一个运行包中，任选一组启用。历史 Release 以实际包为准。先在插件管理器中启用插件，窗口内另有“启用”开关的功能，还需打开该开关。
+当前源码构建包含 65 个内建插件，其中 62 个为普通功能，3 个仅在开发者模式下显示。五个独立外观插件与「外观工具（五合一）」都在同一个运行包中，任选一组启用。历史 Release 以实际包为准。先在插件管理器中启用插件，窗口内另有“启用”开关的功能，还需打开该开关。
 关闭窗口不会停用插件，停止或卸载请使用插件管理器。
 
 | 插件 | 插件 ID | 作者 | 功能 |
@@ -12,8 +12,8 @@
 | 首领巡回（BossKibo） | `sakuya.boss-kibo` | Sakuya / KaynXu / CarolBicsi | 两张大地图的首领点轮流传送，捕捉勾选的特殊个体首领，击杀其余首领，按轮数重复 |
 | 奇波技能图鉴自动机（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi / CarolBicsi | 扫描图鉴、筛选奇波并分批规划，运行日常委托或日渡尘影工作流 |
 | 奇波小屋整理（Kibo Organize） | `sixkn.kibo-organize` | sixkn | 筛选、预览和批量搬移仓库奇波 |
-| 装备助手（Equip Helper） | `sakuya.equip-helper` | Sakuya / CarolBicsi | 装备保护、强化和熔炼、随身制作绿装与微粒防溢出 |
-| 抽卡记录（Gacha Tracker） | `sakuya.gacha-tracker` | Sakuya / CarolBicsi | 抽卡历史、保底计数、出率与歪卡统计，自动补记与 JSON/CSV 导出 |
+| 装备助手（Equip Helper） | `sakuya.equip-helper` | Sakuya / CarolBicsi | 按规则锁定饰品与灵子，确认后熔炼或分解其余物品；支持绿装强化、存钱罐熔炼、随身制作绿装和微粒防溢出 |
+| 抽卡记录（Gacha Tracker） | `sakuya.gacha-tracker` | Sakuya / CarolBicsi | 按卡池记录历史、保底、出率与歪卡，自动补记并导出 JSON/CSV |
 | 奇波家园（Home Inventory） | `carolbicsi.home-inventory` | CarolBicsi | 导出家园资料，按规则筛选并分批放生，保留保护对象与指定个体 |
 | 奇波放生（Kibo Release） | `cabbird.kibo-release` | Cabbird / Sakuya / CarolBicsi | 按规则放生、批量锁定或解锁仓库奇波，并导出包裹、家园与奇波数据 |
 | 家园奇波排班（Home Kibo Planner） | `cabbird.home-kibo-planner` | 帕鲁 / CarolBicsi | 扫描家园岗位、推荐并执行派驻、一键撤回在岗奇波 |
@@ -35,6 +35,9 @@
 | 奇波蛋扫描（Kibo Egg Scanner） | `custom.kibo-egg-scanner` | mowuwuwu / CarolBicsi | 按特殊前缀和距离排列奇波蛋，选择单枚传送 |
 | 野外奇波蛋（Wild Egg HUD） | `cabbird.egg-hud` | CarolBicsi | 标出当前地图的有效奇波蛋，区分地图记录与现场实物 |
 | 实体透视（Entity Overlay） | `cabbird.entity-overlay` | Cabbird / CarolBicsi | 实体框、分类筛选、闪光、地图标记和可搜索分页的雷达列表 |
+| 全图灭绝计划（Global Extermination） | `yandifei.global-extermination` | yandifei / CarolBicsi | 两张大地图奇波刷新组巡回，AOI 加载窗口清场，特殊奇波不杀，首领默认关闭，路线可选全图或蝴蝶/蝙蝠 |
+| 蝴蝶/蝙蝠灭杀计划（Butterfly/Bat Extermination Plan） | `research.butterfly-loop` | yandifei / CarolBicsi | 遍历蝴蝶与蝙蝠固定刷新点，传送到点清理已加载普通奇波，特殊奇波不杀 |
+| 地图标记（Map Markers） | `carolbicsi.map-markers` | CarolBicsi | 探索点、奇波蛋、每日宝箱分类筛选，支持单个传送与逐个或批量交互 |
 | 探索雷达（Radar） | `carolbicsi.radar` | CarolBicsi | 小地图、探索目标、观察名单、本地快照与 `.capture` 录像回放 |
 | IL2CPP 导出（IL2CPP Dump） | `cabbird.unity-dump` | Cabbird | IL2CPP 类型、方法、元数据与资源清单导出，仅开发者模式显示 |
 | 状态条（Status Bar） | `b1ank.status-bar` | b1ank | 玻璃状态条、帧率与 1% Low、时间及 CPU/GPU/内存指标 |
@@ -52,7 +55,6 @@
 | 后台静音（Background Mute） | `cabbird.background-mute` | Cabbird; CarolBicsi | 后台静音本进程音频，回到前台或停用插件时恢复 |
 | 反虚化（No Camera Fade） | `initcool.no-camera-fade` | initcool / CarolBicsi | 近距离相机下保持角色模型可见 |
 | 特殊奇波标记（Special Kibo Markers） | `cabbird.special-kibo-markers` | Cabbird / CarolBicsi | 全图常驻、临时显示、自定义距离与快捷键，支持强制刷新 |
-| 地图标记（Map Markers） | `carolbicsi.map-markers` | Cabbird, CarolBicsi | 全图奇波蛋列表与批量拾取，普通宝箱和每日宝箱分别开启 |
 | 稀有度扫描（Rarity Scan） | `carolbicsi.rarity-scan` | CarolBicsi | 全地图分块扫描与巡回，普通／稀有筛选、去重及按条件捕捉 |
 | 收集物（Collectibles） | `cabbird.collectibles` | Cabbird, CarolBicsi | 扫描当前大地图，逐个传送并交互收集 |
 | 更好的动作（Better Pose） | `cabbird.better-pose` | Cabbird / CarolBicsi | 可视化 3D 骨骼姿态编辑、双骨 IK、镜像与姿态导入导出 |
@@ -64,7 +66,6 @@
 | 自动拾取（Auto Loot） | `cabbird.auto-loot` | Cabbird / CarolBicsi | 分类拾取、砍伐采矿、宝箱、书本与留声 |
 | 帧率解锁（FPS Unlock） | `uiharu.fps-unlock` | Uiharu, yzcjdxmx, CarolBicsi | 解锁帧率、失焦或最小化时独立限帧 |
 | 全局速度（Global Speed） | `uiharu.global-speed` | Uiharu | 缩放全局时间速度 |
-| 全图灭绝计划（Global Extermination） | `yandifei.global-extermination` | yandifei / CarolBicsi | 新芽山谷与弗利斯城邦巡回，支持全图或蝴蝶／蝙蝠路线 |
 | 角色模型放大（Character Scale） | `cabbird.character-scale` | Cabbird / CarolBicsi | 放大或缩小当前受控角色的模型，可让相机跟随 |
 | 必定暴击（Always Crit） | `uiharu.always-crit` | Uiharu | 调整受控玩家伤害的暴击随机值 |
 | 保留一滴血（Keep One HP） | `laoyb114514.keep-one-hp` | laoyb114514 / CarolBicsi | 用游戏自带血量锁把敌对怪物压在一滴血，含快捷键、刷新间隔与 BOSS/变体筛选 |
@@ -163,6 +164,7 @@
 | 奇波技能图鉴自动机 | `config-kibo-skill-auto-settings.json` |
 | 捕捉推送（CaptureNotify） | `config-capture-notify-settings.json` |
 | 对象检查器 | `config-object-inspector-settings.json` |
+| 蝴蝶/蝙蝠灭杀计划（Butterfly/Bat Extermination Plan） | `config-butterfly-loop-settings.json` |
 
 下列各节列出的设置在加载插件时恢复，编辑后由后台 Worker 保存，停止时补存尚未落盘的改动。
 旧格式不自动迁移；与当前配置格式不符时使用默认值，修改后按新格式保存。
@@ -997,3 +999,11 @@ BOSS 按 `EEntityType.KiBoBoss` 判定，变体读取 `MonsterData.SpecialTypePa
 名称可切换游戏原文、简中或繁中；未选择时跟随界面语言。记录和导出文件保存在插件状态目录，以账号加盐哈希命名，不保存账号 ID；可导出 JSON 与 CSV。
 
 保存项：翻页间隔、回执超时、自动补记开关和名称语言。
+
+## 蝴蝶/蝙蝠灭杀计划（Butterfly/Bat Extermination Plan）
+
+遍历场景 100 中所有小浮蝶/浮蝶/幻蝶/小夜蝠/夜蝠/影蝠的固定刷新点，逐个传送到点，用游戏自身伤害管线清理落地后已加载的普通奇波；特殊物种（500220 星云伊欧、500313 绒心布里尼）与闪光/异色/星彩变体在进入伤害管线前排除。点位按场景和 x/z 10 米聚类去重为 21 个传送点，全部冷却后按重扫间隔继续扫描。
+
+窗口提供开始/停止、阶段与点位进度、击杀数、上次扫描实体与目标数、下次重扫倒计时；设置包括范围内所有普通奇波、重新扫描间隔、刷新等待、攻击轮间隔和单目标段数。停止或卸载时停止光环并释放玩家位置保持。
+
+保存项：范围内所有普通奇波、重新扫描间隔、刷新等待、攻击轮间隔、单目标段数，配置文件为 `config-butterfly-loop-settings.json`。

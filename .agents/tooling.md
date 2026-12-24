@@ -199,3 +199,10 @@ Windows 本机的 Python 命令可能由 pyenv 的 python.bat shim 提供；在 
 - `7be13cc` 已普通 fast-forward 推送到 `origin/main`，并推送标签 `v1.6.15`。`v1.6.14` workflow 失败，`v1.6.15` workflow 在记录时仍运行，Release 资产尚未可见。只有 workflow 成功且 `gh release view v1.6.15` 能看到资产后，才可记录为已发布。
 - `v1.6.15` 远端首次构建失败的直接错误是 `HomeAutomation/workshop_panel.hpp` 使用已删除的 `goodsMode/goods/goodsLeft` 字段。删除重复旧版 Resume/Save/Restore 块后，本地 `cmake --build .build/windows-vs2022 --config RelWithDebInfo --target HomeAutomation --parallel 4` 成功。该修复尚未进入 `v1.6.15` 标签，必须提交并推送修复后重新触发发布。
 - 修复提交 `81247f7` 已推送 `origin/main`，并执行 GameRuntime 安装，HomeAutomation/plugin.dll 已更新到常用包。`v1.6.16` 标签已推送，发布 workflow 结果尚未完成，不能把 `v1.6.16` 写成已发布。
+
+## 2026-12-24 PR #336 构建与包复核
+
+- 在现有 `.build/windows-vs2022` 树使用 `CMAKE_COMMAND:INTERNAL` 指向的 VS2022 CMake 执行 `--build --preset windows-relwithdebinfo --target ButterflyBatExtermination`，target 构建成功。
+- `pwsh -NoProfile -File tools/check_plugin_i18n.ps1 -Plugin ButterflyBatExtermination` 通过，目录覆盖 29/29；`pwsh -NoProfile -File tools/check_plugin_profiles.ps1 -Plugin ButterflyBatExtermination` 通过。
+- 构建包 `.build/windows-vs2022/package/ButterflyBatExtermination` 与常用包 `.build/windows-vs2022/game-package/Cabbird/plugins/ButterflyBatExtermination` 均有 7 个运行文件。最终复核发现常用包的 `plugin.dll` 与 `locales/zh-CN.json` 落后，使用同一 CMake 的 `-E copy_if_different` 同步后，7 个运行文件逐项 SHA-256 一致。`.temp/current-plugin-descriptor.exe` 对两处分别报告 `ABI descriptors 1 mismatches 0`。
+- 以上是构建、包资源和入口 descriptor 证据，不执行插件 `on_load` / `on_start`，不代表游戏内路线、伤害、刷新或稳定性验收。实机验证由用户进行。

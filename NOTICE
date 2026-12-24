@@ -72,6 +72,10 @@ their original source and author fields. See plugins/ChiyoTeamAuto/NOTICE.
 
 Kibo Skill Auto is a native C++ port by CarolBicsi of mayuzumi's
 (mayuzumi-git) #281. See plugins/KiboSkillAuto/NOTICE.
+
+Butterfly/Bat Extermination Plan retains yandifei's #336 implementation.
+Local configuration-range correction by CarolBicsi.
+https://github.com/CabbirdAP/Cabbird/pull/336
 Equipment Helper: Sakuya (LA-Sakuya), including #283.
 Route Capture: Sakuya, with list-change fixes and defaults reset by KaynXu (#286, #298).
 Object Inspector: Cabbird / CCYellowStar2 (#287).

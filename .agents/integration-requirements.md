@@ -594,10 +594,28 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 - 修复提交为 `81247f7`，已推送 `origin/main`，并重新安装 HomeAutomation 到常用包。旧标签 `v1.6.15` 保持失败状态，新标签 `v1.6.16` 已推送并触发发布工作流。记录时仍需等待 Actions 成功及 Release 资产出现。
 # 2026-12-24 上游 PR 续接
 
+## #336 Butterfly/Bat Extermination Plan
+
+- 已在本地分支真实合并 `upstream/pr/336`，新增 `ButterflyBatExtermination` 内建插件、manifest、三份 locale、Profile 和 `kibo_points.tsv`，并保留本地 `ObjectInspector`、`CaptureNotify`、`GlobalExtermination`、外观五个原版及 `AppearanceSuite`。
+- 冲突文档以本地交付说明为基准，加入新插件条目和配置项。未采用上游“拒绝 DormOutfit/AppearanceTools”的旧限制段，因为它与本仓库的五个原版外观对照基线冲突。
+- 对 #336 源码做了离线合同审查。Profile、i18n、manifest 署名和配置服务声明通过。新 TSV 的 21 个点位全部在 `plugins/RouteCapture/assets/data/kibo_points.tsv` 中找到同物种、同场景 10 米内来源点，属于资源对应证据，不代表游戏内路线行为已验证。
+- 修复界面 `maxHits` 输入上限从 8 调整为与 Schema/Valid 一致的 64，未删除上游能力。其余停止时位置恢复、特殊物种过滤和真实刷新时序保留待用户实机验证，未凭猜测扩大行为。
+- `ButterflyBatExtermination` RelWithDebInfo 构建成功。`check_plugin_i18n.ps1 -Plugin ButterflyBatExtermination` 与 `check_plugin_profiles.ps1 -Plugin ButterflyBatExtermination` 均退出 0。构建包到常用包同步 7 个运行文件，SHA-256 `missing=0 different=0`，源包与常用包入口握手均为 `ABI descriptors 1 mismatches 0`。
+- 本轮只整合 #335、#336、#337 的上游内容，未进行其他插件全量功能审查，未推送、未发布。游戏内功能、卡死和闪退仍由用户验证。
+
 ## #337 StoryTools 批量支线过滤
 
 - 从 `upstream/pr/337` 合入 #337，保留本地任务接取、回执确认、停止和任务物件救援逻辑。`SideQuestBatch::Eligible` 跳过任务 `400001`，避免提前消耗唯一家园扩建许可。
 - 配对日服 `task.json` 的 400001 行确认 `type=2`、`tabType=2`、`filter=1`、`autoAccept=0`、`canRepeat=0`，名称资源键为 `1717991213369344`。此证据支持其为可手动接取的一次性支线，不独立证明游戏触发时序。
 - StoryTools 使用既有 VS2022 `windows-relwithdebinfo` target 构建成功。PR 所述模拟的 CN/JP 167 行、41 断言未在本机复跑；游戏内未验证。合并说明已加入用户指南并保留原任务救援说明。
 - 当前本地工作分支仍未推送；不要沿用旧 upstream/origin 计数，交付前重新 fetch 并验证。
+
+## 2026-12-24 PR #335 EggHud 合并复核
+
+- 已开始真实合并上游 PR #335，PR head `c05bc3b`，base `ea110b28`。合并冲突只在 `docs/user-guide/built-in-plugins.md`。上游文档会丢失大量本地插件条目、功能说明、外观 5+1 对照和用户数据说明，因此以完整本地指南为基础，保留本地内容并合入 EggHud 的高级筛选、稀有度预设、最近目标锁定和“下一枚”操作说明。源码、文档和共享影响检查完成，合并提交待完成。
+- 保留本地 EggHud 动态解析 `world_spawner`、品质识别、头像回退、既有标记及日志行为。新高级分类映射沿用已核对的日服 `world_spawner` 记录，前次核验 46/46 匹配；`551100–551136` 的唯一排除项为 `551125`，地区资源仍按既有映射使用。此为表数据/映射证据，不是游戏内筛选交互验收。
+- PR #335 修改共享 `world_hud.hpp`，影响 EggHud、CaptureBook、ExplorationTools、MapMarkers。四个 target 均使用仓库 `.build/windows-vs2022` 的 RelWithDebInfo 构建成功。EggHud 的 `check_plugin_i18n.ps1 -Plugin EggHud` 和 `check_plugin_profiles.ps1 -Plugin EggHud` 均通过，完整工作树 `git diff --check` 通过。
+- 构建时一并验证了此前已在工作区的 ExplorationTools 修复，包括 Dungeon Tick 传入当前玩家快照，以及拾取处理对两类目标列表都进行候选比较。该改动使受影响 target 成功构建，仍属源码和构建层证据，副本领奖及拾取行为未做游戏内验证。
+- PowerShell 环境未将 `cmake` 加入 PATH。依 `.agents/tooling.md` 从 `CMAKE_COMMAND:INTERNAL` 核验现有 CMake 可执行文件，并使用 VS2022 安装下的 CMake 与标准 `windows-relwithdebinfo` preset；未新增构建树。
+- 本轮只核对 #335 的共享影响范围，不扩大为其他插件全量功能审查。实际游戏内蛋筛选、目标切换和标记行为仍由用户现场验证。
 
