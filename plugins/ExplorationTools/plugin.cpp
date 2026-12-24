@@ -449,7 +449,7 @@ CabbirdStatusV1 CABBIRD_CALL TickV2(void* raw, const CabbirdIl2CppApiV2* api) no
             access.Boolean(access.StaticCall("Lens.Gameplay.UI.Util.GameUtil","IsInDungeon"));
         const auto intent=c.intent.exchange(nullptr);
         // Keep native dungeon rewards active without skipping the shared puzzle/minigame tick.
-        if(dungeonFarmTicked)c.farm.TickDungeon(access);
+        if(dungeonFarmTicked)c.farm.TickDungeon(access,player);
         const auto previous = c.viewIssue.load();
         const bool pending = previous == ViewIssue::Player || previous == ViewIssue::Scene;
         const bool requested = intent || c.farm.StartRequested() || automaticWork || c.farm.Running();

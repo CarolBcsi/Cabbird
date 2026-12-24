@@ -1,4 +1,5 @@
 #include "il2cpp_runtime.hpp"
+#include "calendar_data.hpp"
 
 #include <cabbird/sdk/cpp.hpp>
 #include <cabbird/sdk/localization.hpp>
@@ -17,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -57,6 +59,52 @@ std::string LocalDate() {
     return date;
 }
 
+std::string CalendarDayText(const cabbird::sdk::Localizer& text, const SYSTEMTIME& now) {
+    std::string out;
+    const auto add = [&](const char* key, const char* fallback) {
+        if (!out.empty()) out += " · ";
+        out += text.Text(key, fallback);
+    };
+    struct FixedHoliday { unsigned month, day; const char* key; const char* fallback; };
+    static constexpr FixedHoliday holidays[] = {
+        {1, 1, "calendar.fixed.new_year", "New Year's Day"},
+        {2, 14, "calendar.fixed.valentine", "Valentine's Day"},
+        {3, 8, "calendar.fixed.womens_day", "Women's Day"},
+        {3, 12, "calendar.fixed.arbor_day", "Arbor Day"},
+        {4, 1, "calendar.fixed.april_fools", "April Fools' Day"},
+        {5, 1, "calendar.fixed.labour_day", "Labour Day"},
+        {5, 4, "calendar.fixed.youth_day", "Youth Day"},
+        {6, 1, "calendar.fixed.childrens_day", "Children's Day"},
+        {7, 1, "calendar.fixed.party_day", "CPC Founding Day"},
+        {8, 1, "calendar.fixed.army_day", "Army Day"},
+        {9, 10, "calendar.fixed.teachers_day", "Teachers' Day"},
+        {10, 1, "calendar.fixed.national_day", "National Day"},
+        {10, 31, "calendar.fixed.halloween", "Halloween"},
+        {12, 24, "calendar.fixed.christmas_eve", "Christmas Eve"},
+        {12, 25, "calendar.fixed.christmas", "Christmas Day"},
+    };
+    for (const auto& holiday : holidays)
+        if (holiday.month == now.wMonth && holiday.day == now.wDay) add(holiday.key, holiday.fallback);
+    if (now.wYear >= 1900 && now.wYear <= 2099) {
+        const auto& festivals = skd_calendar::kLunarFestivalMD[now.wYear - 1900];
+        for (std::size_t i = 0; i < 9; ++i) {
+            const unsigned value = festivals[i];
+            if ((value >> 8) == now.wMonth && (value & 0xffu) == now.wDay)
+                add(skd_calendar::kLunarFestivalKeys[i], skd_calendar::kLunarFestivalFallback[i]);
+        }
+    }
+    if (now.wYear >= 1900 && now.wYear <= 2100) {
+        const auto& days = skd_calendar::kSolarTermDays[now.wYear - 1900];
+        for (std::size_t i = 0; i < 24; ++i) {
+            if ((i / 2 + 1) == now.wMonth && days[i] == now.wDay) {
+                add(skd_calendar::kSolarTermKeys[i], skd_calendar::kSolarTermFallback[i]);
+                break;
+            }
+        }
+    }
+    return out;
+}
+
 // Capture details are snapshots so records can still be opened after a pet leaves the store.
 struct CaptureEntry {
     std::uint64_t guid{};
@@ -91,6 +139,13 @@ struct CaptureEntry {
     std::vector<std::pair<std::int32_t, std::int32_t>> laborGrades;
     bool operator==(const CaptureEntry&) const = default;
 };
+
+std::string CaptureSourceText(const cabbird::sdk::Localizer& text, const CaptureEntry& entry) {
+    if (!entry.catchLevel) return text.Text("source.unknown", "Unknown");
+    return *entry.catchLevel == 0u ? text.Text("source.egg", "Hatched")
+                                   : text.Text("source.wild", "Captured");
+}
+
 struct Ledger {
     bool baseline{};
     std::string date;
@@ -881,7 +936,11 @@ void ReadPetExtras(rt::Runtime& r, rt::Object* pet, CaptureEntry& entry) noexcep
                     value = *static_cast<const int*>(r.Api().v1.il2cpp_object_unbox(boxed));
                 };
                 if (getId) unboxRawInt(r.Invoke(getId, item), id);
-                if (getGrade) unboxRawInt(r.Invoke(getGrade, item), grade);
+                if (getGrade) {
+                    auto* boxed = r.Invoke(getGrade, item);
+                    if (boxed) grade = static_cast<std::int32_t>(
+                        *static_cast<const std::uint32_t*>(api.il2cpp_object_unbox(boxed)));
+                }
                 if (id || grade) entry.laborGrades.emplace_back(id, grade);
             }
         } catch (...) {}
@@ -1705,6 +1764,11 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             GetLocalTime(&now);
             char clock[32]{}, resetIn[32]{};
             std::snprintf(clock, sizeof(clock), "%02u:%02u:%02u", now.wHour, now.wMinute, now.wSecond);
+            const auto celebration = CalendarDayText(c.text, now);
+            if (!celebration.empty()) {
+                const auto used = std::strlen(clock);
+                std::snprintf(clock + used, sizeof(clock) - used, " · %s", celebration.c_str());
+            }
             const auto seconds = now.wHour * 3600 + now.wMinute * 60 + now.wSecond;
             const auto untilReset = (4 * 3600 - seconds > 0 ? 4 * 3600 - seconds : 4 * 3600 - seconds + 24 * 3600);
             std::snprintf(resetIn, sizeof(resetIn), "%02d:%02d:%02d",
@@ -1755,9 +1819,17 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                     "Earlier special Kibos only have counts; details start from this update.")));
             } else {
                 ui->text(ui->user, StringView(c.text.Text("captures.hint", "Click a Kibo to expand details; click again to hide.")));
+                const auto missingDetails = snapshot.total > snapshot.captures.size()
+                    ? snapshot.total - snapshot.captures.size() : 0u;
+                if (missingDetails != 0u) {
+                    const std::string count = std::to_string(missingDetails);
+                    const std::string_view args[]{count};
+                    ui->text(ui->user, StringView(c.text.Format("captures.partial_note",
+                        "Another {0} special Kibos from earlier today only have counts, not details.", args)));
+                }
                 for (const auto& entry : snapshot.captures) {
                     const auto type = SpecialTypeText(c.text, entry.special);
-                    std::string label = type + " · " + entry.name + " · " + entry.caughtAt;
+                    std::string label = CaptureSourceText(c.text, entry) + " · " + type + " · " + entry.name + " · " + entry.caughtAt;
                     label += TalentSuffix(c.text, entry);
                     label += "##skd-capture-" + std::to_string(entry.guid);
                     if (ui->button(ui->user, StringView(label), 0, 0)) {
@@ -1779,6 +1851,9 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                 const std::string typeArg = SpecialTypeText(c.text, chosen->special);
                 const std::string_view typeArgs[]{typeArg};
                 ui->text(ui->user, StringView(c.text.Format("capture.type", "Type: {0}", typeArgs)));
+                const std::string sourceArg = CaptureSourceText(c.text, *chosen);
+                const std::string_view sourceArgs[]{sourceArg};
+                ui->text(ui->user, StringView(c.text.Format("capture.source", "Source: {0}", sourceArgs)));
                 const std::string timeArg = chosen->caughtAt;
                 const std::string_view timeArgs[]{timeArg};
                 ui->text(ui->user, StringView(c.text.Format("capture.time", "Recorded at: {0}", timeArgs)));
@@ -2071,9 +2146,16 @@ if (!chosen2->laborGrades.empty()) {
  const std::string eggCount = std::to_string(eggCaptures.size());
   const std::string_view eggCountArgs[]{eggCount};
   std::string eggHeading = c.text.Format("egg.heading", "Hatched Kibos · {0}", eggCountArgs);
+ const auto eggSpecialCount = static_cast<std::size_t>(std::count_if(eggCaptures.begin(), eggCaptures.end(),
+     [](const CaptureEntry& entry) { return entry.special != 0u; }));
+ const auto eggNormalCount = eggCaptures.size() - eggSpecialCount;
+ const std::string eggSpecialText = std::to_string(eggSpecialCount), eggNormalText = std::to_string(eggNormalCount);
+ const std::string_view hatchSummaryArgs[]{eggCount, eggSpecialText, eggNormalText};
+ ui->text(ui->user, StringView(c.text.Format("status.hatch_summary",
+     "Eggs hatched today: {0} total, {1} special, {2} ordinary", hatchSummaryArgs)));
  ui->text(ui->user, StringView(eggHeading));
  if (eggCaptures.empty()) {
-  ui->text(ui->user, StringView(c.text.Text("egg.empty", "No ordinary Kibos hatched since this update.")));
+  ui->text(ui->user, StringView(c.text.Text("egg.empty", "No Kibos hatched since this update.")));
  } else {
   ui->text(ui->user, StringView(c.text.Text("captures.hint", "Click a Kibo to expand details; click again to hide.")));
   for (const auto& entry : eggCaptures) {
@@ -2219,6 +2301,42 @@ if (!chosen3->laborGrades.empty()) {
             const std::string_view breakdownArgs[]{flash, star, color, flashStar, flashColor};
             ui->text(ui->user, StringView(c.text.Format("status.breakdown",
                 "Flash {0} / Star {1} / Color {2} / Flash+Star {3} / Flash+Color {4}", breakdownArgs)));
+            std::array<std::uint64_t, 5> wildExact{}, eggExact{};
+            std::uint64_t wildSource{}, eggSource{}, unknownSource =
+                snapshot.total > snapshot.captures.size() ? snapshot.total - snapshot.captures.size() : 0u;
+            for (const auto& entry : snapshot.captures) {
+                if (!entry.catchLevel) {
+                    ++unknownSource;
+                } else if (*entry.catchLevel == 0u) {
+                    ++eggSource;
+                    if (entry.special >= 1u && entry.special <= 5u) ++eggExact[entry.special - 1u];
+                } else {
+                    ++wildSource;
+                    if (entry.special >= 1u && entry.special <= 5u) ++wildExact[entry.special - 1u];
+                }
+            }
+            const auto sourceBreakdown = [&](const std::array<std::uint64_t, 5>& counts) {
+                const std::string sourceFlash = std::to_string(counts[1]),
+                    sourceStar = std::to_string(counts[3]), sourceColor = std::to_string(counts[0]),
+                    sourceFlashStar = std::to_string(counts[4]), sourceFlashColor = std::to_string(counts[2]);
+                const std::string_view args[]{sourceFlash, sourceStar, sourceColor, sourceFlashStar, sourceFlashColor};
+                return c.text.Format("status.breakdown",
+                    "Flash {0} / Star {1} / Color {2} / Flash+Star {3} / Flash+Color {4}", args);
+            };
+            const std::string wildText = std::to_string(wildSource), eggText = std::to_string(eggSource);
+            const std::string_view wildArgs[]{wildText}, eggArgs[]{eggText};
+            ui->text(ui->user, StringView(c.text.Format("status.captured_specials",
+                "Newly captured special Kibos today: {0}", wildArgs)));
+            ui->text(ui->user, StringView(sourceBreakdown(wildExact)));
+            ui->text(ui->user, StringView(c.text.Format("status.hatched_specials",
+                "Newly hatched special Kibos today: {0}", eggArgs)));
+            ui->text(ui->user, StringView(sourceBreakdown(eggExact)));
+            if (unknownSource != 0u) {
+                const std::string unknownText = std::to_string(unknownSource);
+                const std::string_view unknownArgs[]{unknownText};
+                ui->text(ui->user, StringView(c.text.Format("status.unknown_specials",
+                    "Source unknown: {0}", unknownArgs)));
+            }
             if (snapshot.total == 0u)
                 ui->text(ui->user, StringView(c.text.Text("status.none", "No new special Kibos today yet.")));
             const std::string normalKills = std::to_string(snapshot.normalKills),

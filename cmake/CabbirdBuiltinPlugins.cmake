@@ -503,7 +503,7 @@ cabbird_add_plugin(GachaTracker
 target_link_libraries(GachaTracker PRIVATE nlohmann_json::nlohmann_json bcrypt)
 
 cabbird_add_plugin(SpecialKiboDaily
-    SOURCES plugins/SpecialKiboDaily/plugin.cpp
+    SOURCES plugins/SpecialKiboDaily/plugin.cpp plugins/SpecialKiboDaily/calendar_data.hpp
     MANIFEST plugins/SpecialKiboDaily/manifest.json
     PACKAGE_NAME SpecialKiboDaily)
 target_link_libraries(SpecialKiboDaily PRIVATE nlohmann_json::nlohmann_json)

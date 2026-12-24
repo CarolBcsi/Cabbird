@@ -621,3 +621,13 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 - PowerShell 环境未将 `cmake` 加入 PATH。依 `.agents/tooling.md` 从 `CMAKE_COMMAND:INTERNAL` 核验现有 CMake 可执行文件，并使用 VS2022 安装下的 CMake 与标准 `windows-relwithdebinfo` preset；未新增构建树。
 - 本轮只核对 #335 的共享影响范围，不扩大为其他插件全量功能审查。实际游戏内蛋筛选、目标切换和标记行为仍由用户现场验证。
 
+## 2026-12-24 PR #328 更新整合
+
+- 重新 fetch 后 `upstream/main` 仍为 `ea110b28`，没有新的 main 提交。开放 PR 中只有 #328 的 head 比上次核对前进到 `ea17a3e`；#335、#336、#337、#330、#317、#174、#126 的当前 head 未见新提交。#328 仍为 OPEN，最新 head 的 upstream Windows Actions 已成功。
+- 已将 `upstream/pr/328` 最新 head 作为真实 merge 第二父提交，并以本地 `SpecialKiboDaily` 实现解决整文件冲突。保留 `local.special-kibo-daily`、`z1364525045 / CarolBicsi` 身份，以及宿主 storage、scheduler、plugin-state、原子持久化、坏数据拒载、旧格式迁移、失败后保留 dirty 和 04:00 换日基线。没有采用上游直接文件写入和移除宿主服务的重写。
+- 补入最新 PR 的日期节日/农历节日/节气显示、特殊奇波的捕捉/孵化/未知来源分类和五类分组统计、孵蛋总数/特殊/普通计数、旧明细缺项提示，以及工种评分按 `UInt32` 解包。`catchLevel` 缺失的历史记录仍显示来源未知。
+- `SpecialKiboDaily` target 构建、i18n、Profile 与 `.temp/build_special_kibo_persistence.cmd` 通过。i18n 工具将由日历数据 key 动态索引的 `calendar.term.dongzhi`、`calendar.lunar.new_year_eve` 提示为未使用，但目录校验退出码为 0；两项 key 由日期表间接引用，保留。
+- 已构建 `ExplorationTools`，并将 `SpecialKiboDaily`、`ExplorationTools` 的运行资源从当前 `.build/windows-vs2022/package` 同步到 `.build/windows-vs2022/game-package/Cabbird/plugins`。共 10 个运行文件 SHA-256 一致，source/common 入口 descriptor 均为 `2/2、0 mismatches`。保留 `ExplorationTools` 原工作区修复并纳入本轮提交范围。
+- 这是代码、离线夹具、构建、i18n/Profile、包资源及入口验证。账号切换隔离、真实捕捉来源语义、日历呈现及游戏内功能由用户实测；不报告为游戏通过。
+- 发布提交、`origin/main` 推送与新 tag/Actions/Release 结果以本节后续追加记录为准。全插件功能审查仍按用户要求暂缓。
+

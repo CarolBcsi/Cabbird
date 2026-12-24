@@ -202,13 +202,13 @@ public:
             if(command!=Action::Area&&command!=Action::Reset){try{Halt(a);}catch(...){}try{effects_.Stop(runtime,extended);}catch(...){}}
         }catch(...){Failure("Automatic collection Game callback failed");try{Halt(a);}catch(...){}try{effects_.Stop(runtime,extended);}catch(...){}}
     }
-    void TickDungeon(exploration::Access& a)noexcept {
+    void TickDungeon(exploration::Access& a,const CabbirdUnityPlayerSnapshotV1& player)noexcept {
         try{
             const auto command=action_.exchange(Action::None);
             if(running_||hold_.id||area_.active)Halt(a);
             if(command==Action::Start)Require(false,"World collection traversal is unavailable inside a dungeon");
             if(command==Action::Reset){effects_.Reset(a.r.View(),a.r.Api());done_=gone_=0;failed_.store(false);}
-            if(configured_)effects_.Tick(a.r.View(),a.r.Api(),false,Options());
+            if(configured_)effects_.Tick(a.r.View(),a.r.Api(),player,false,Options());
             Publish();
         }catch(const std::exception& error){Failure(error.what());}
         catch(...){Failure("Dungeon pickup Game callback failed");}

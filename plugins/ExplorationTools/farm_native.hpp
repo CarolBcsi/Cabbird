@@ -563,7 +563,7 @@ private:
                 if(node.needActive&&!Active(r,map,node.id))continue;
                 if(!nearest||squared<distance){nearest=&node;distance=squared;}
             }};
-            if(!dispatched){consider(chests_);consider(live_);}
+            consider(chests_);consider(live_);
             if(nearest){tried_[nearest->id]=now+4;Discover(r,nearest->id);Interact(r,map,nearest->id,normal_,0,0,now,true);}
         }
         if(options.pickItems&&room()){
@@ -944,6 +944,5 @@ private:
     std::string eggError_;
     std::map<std::pair<int,int>,std::vector<std::size_t>> grid_;
     CabbirdIl2CppGCHandleV1 errorSet_{};
-    const CabbirdCoreServiceV1* core_{};
 };
 } // namespace exploration_farm

@@ -186,6 +186,14 @@ Windows 本机的 Python 命令可能由 pyenv 的 python.bat shim 提供；在 
 - 离线合同复核命令集为 `.temp/320-egg.cmd`、`.temp/320-affix-filter.cmd`、`.temp/320_panel_test.cmd`、`.temp/320-material.cmd`、`.temp/capture_notify_queue_contract.cmd`、`.temp/capture_shutdown.cmd`、`.temp/capture_order.cmd`、`.temp/capture_catalog_retry.cmd`、`.temp/chiyo_coop_contract.cmd`、`.temp/chiyo_cancel_run.cmd`、`.temp/chiyo_policy.cmd`、`.temp/rotation293.cmd` 和 `.temp/build_special_kibo_persistence.cmd`，本轮全部退出码 0。
 - `SpecialKiboDaily` 当前 package 与 game-package DLL SHA-256 均为 `F2046740085A8B284E13A40B73B67004A133AFF4828687EE84C9B5CB11EFBFAF`。使用 `.temp/current-plugin-descriptor.cmd <根目录> SpecialKiboDaily` 对两处包分别核对，均为 `ABI descriptors 1 mismatches 0`。
 
+### 2026-12-24 #328 更新构建与常用包同步
+
+- 从 `.build/windows-vs2022/CMakeCache.txt` 读取并使用 `CMAKE_COMMAND:INTERNAL` 指定的 VS2022 CMake，执行 `--build --preset windows-relwithdebinfo --target SpecialKiboDaily` 与 `--target ExplorationTools`，均退出 0。CMake 按既有 target 自动重新生成，没有新增构建树。
+- `pwsh -NoProfile -File tools/check_plugin_i18n.ps1 -Plugin SpecialKiboDaily`、`pwsh -NoProfile -File tools/check_plugin_profiles.ps1 -Plugin SpecialKiboDaily` 和 `cmd /c .temp\build_special_kibo_persistence.cmd` 均退出 0。i18n 对动态日历索引的两个 key 输出 unused 提示，不影响目录校验通过。
+- 从 `.build/windows-vs2022/package/{SpecialKiboDaily,ExplorationTools}` 同步运行文件到 `.build/windows-vs2022/game-package/Cabbird/plugins/{SpecialKiboDaily,ExplorationTools}`，使用 VS2022 CMake `-E copy_if_different`；排除 `.pdb/.lib/.exp/.obj/.ilk`。10 个源包运行文件 SHA-256 `missing=0 different=0`，两边 descriptor 各为 `ABI descriptors 2 mismatches 0`。
+- descriptor 检查只调用 DLL 的 `CabbirdPluginEntryV1`，不调用 `on_load/on_start`，也不验证游戏行为。常用目录仍保留本机配置、状态、缓存和额外旧插件。
+- 发布仍必须按 Git 小节重新 fetch，确认 `upstream/main` 是目标分支祖先、`origin/main` 可普通快进，并确认新 tag 可用。标签触发、Actions 成功和 Release 资产出现分别记录，不混为一项。
+
 ## 2026-12-23 当前有效状态覆盖
 
 以下内容优先于本文件中的旧快照。
