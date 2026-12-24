@@ -632,3 +632,11 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 - 代码与本节前述指导书改动已提交为 merge commit `139d36159e8c86cda5180f76c352d3c8f88e1a72`，第一父为原工作分支提交，第二父为 PR #328 最新 head `ea17a3e01244268521c7eba1b309d9abeea74d0b`。已普通快进推送到既有 `origin/main`，推送前后 `origin/main` 与该提交一致，`upstream/main...origin/main=0/324`。没有强推或新建远端分支。
 - 新 tag 与 Actions/Release 状态以本节后续追加结果为准。全插件功能审查仍按用户要求暂缓。
 
+## 2026-12-24 v1.6.17 发布及 PR 复核
+
+- 2026-12-24 复核 `CabbirdAP/Cabbird` 当前开放 PR：#337 `2821851`、#336 `ae0d2c8`、#335 `c05bc3b`、#330 `3f8839c`、#328 `ea17a3e`、#317 `ccceac3`、#174 `92fce35`、#126 `d1c9a20`。与前次指导记录的 head 一致，本次没有发现这些 PR 的新提交。#328 仍在上游 OPEN，但其记录中的最新 head 已按用户要求作为真实 merge 纳入本地并推送。此结论仅对应本次查询时点。
+- 上游主线核对为 `upstream/main...origin/main=0/325`，`upstream/main` 是 `origin/main` 祖先。已提交代码和指导文档的基线为 `e1d07e19afc0c19bf0054540cf354232c027b844`，`origin/main` 与该提交一致；tag `v1.6.17` 指向该基线。
+- GitHub tag workflow `51514060414` 的 Build、Package runtime/SDK/tools、Upload release archives、Upload debug symbols 均成功。`v1.6.17` Release 已公开，包含 `Cabbird-1.6.17-runtime.zip`、`Cabbird-1.6.17-sdk.zip`、`Cabbird-1.6.17-tools.zip`。对应 `main` workflow `51513904444` 在记录时仍运行，不能写成已通过。
+- `v1.6.17` 发行包由 CI 成功构建并上传。SpecialKiboDaily 和 ExplorationTools 的源码 target、常用包运行文件哈希与入口 descriptor 已另见上节记录。上述证据不等于所有插件游戏内行为通过；用户仍负责游戏实机验收，全插件功能审查仍暂缓。
+- 未跟踪本机文件 `.ignore`、`damage_replay_runtime_contract.obj`、`docs/superpowers/`、`graft/`、`plugins/MapMarkers/plugin.dll`、`scan_key.obj` 均保留，未纳入提交。
+

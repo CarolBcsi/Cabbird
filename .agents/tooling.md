@@ -195,6 +195,12 @@ Windows 本机的 Python 命令可能由 pyenv 的 python.bat shim 提供；在 
 - 发布仍必须按 Git 小节重新 fetch，确认 `upstream/main` 是目标分支祖先、`origin/main` 可普通快进，并确认新 tag 可用。标签触发、Actions 成功和 Release 资产出现分别记录，不混为一项。
 - 本轮整合提交 `139d36159e8c86cda5180f76c352d3c8f88e1a72` 已普通快进推送 `origin/main`；推送后 `origin/main` 等于 HEAD，`upstream/main...origin/main=0/324`。后续 tag/Actions/Release 只按实际查询结果记录。
 
+### 2026-12-24 v1.6.17 发布核验
+
+- 推送提交 `e1d07e19afc0c19bf0054540cf354232c027b844` 后推送 tag `v1.6.17`。tag 解析到 `acd8c3e66dd783400f5935d20a6b25e84105a682`，发布构建 workflow 为 `51514060414`。
+- `gh run view 51514060414 --repo CarolBcsi/Cabbird` 显示 Build、Package runtime/SDK/tools、Upload release archives、Upload debug symbols 均成功；`gh release view v1.6.17 --repo CarolBcsi/Cabbird` 返回公开非草稿 Release，资产为 runtime、SDK、tools 三个 ZIP。runtime ZIP SHA-256 为 `8e3e160fa78650ae1d6957509ad3d5459dd6572479dcc97f86b1843720aaf2fa`，SDK 为 `f28028c1810dcdafbc8e353149fbcc32c4032e91ce94b1618406f2fcce8800f4`，tools 为 `23bcff6beb5bf7885a15fdbad346b13e94f303ae2114ffb0145fb013f7e8822f`。
+- `main` workflow `51513904444` 在本次核验时仍为 `in_progress`，后续需按 `gh run view 51513904444 --repo CarolBcsi/Cabbird` 复查最终结果。tag 发布成功不代表 `main` workflow 已成功，也不代表游戏内验证通过。
+
 ## 2026-12-23 当前有效状态覆盖
 
 以下内容优先于本文件中的旧快照。
