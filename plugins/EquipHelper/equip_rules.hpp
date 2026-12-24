@@ -787,7 +787,7 @@ inline CraftPlan BuildCraftPlan(const std::vector<Item>& items, const Balances& 
             // spend is reserved out of the running balance before any new piece is planned. Dropping
             // below zero means no essence is left for new pieces (they will be blocked on essence).
             for (std::size_t e = 0; e < kEssenceCount; ++e) essence[e] -= own.essence[e];
-            if (absorbed >= surplus) break;
+            if (absorbed >= ps.surplus) break;
         }
         ps.absorbed = absorbed;
         if (absorbed >= ps.surplus) { ps.active = false; plan.blocked.push_back({ps.particleId, CraftBlock::AbsorbedByBlanks, 0, 0}); continue; }

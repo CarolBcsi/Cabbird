@@ -413,6 +413,16 @@ struct Context {
     };
     std::optional<WatchIdle> watchIdle;
     std::string lastWatchSkip;
+    std::string lastEvalSummary;
+    struct WatchCache {
+        bool valid{};
+        std::uint32_t owner{};
+        Settings settings;
+        std::vector<equiphelper::Item> items;
+        int accessoryCount{};
+        int skips{};
+    } watchCache;
+    static constexpr int kMaxCachedSkips = 10;
     // overflowAutoFailed is read on the Render thread and written on the Game thread, so it is atomic.
     std::atomic<bool> overflowAutoFailed{false}; // the last auto run failed permanently; a manual run re-arms it
     // A transient auto failure never latches; it waits (overflowRetryDelay x a growing backoff factor)
@@ -540,6 +550,33 @@ std::string CodeText(const sdk::Localizer& text, std::int32_t code) {
         return text.Format("error.code", "server code {0}", args);
     }
     }
+}
+
+bool IsTransientFail(std::int32_t code) {
+    using namespace equiphelper::game;
+    return code == kNoReply || code == kUnavailable || code == kSendFailed || code == kTooFrequent;
+}
+
+void ResetOverflowRetry(Context& c) {
+    c.overflowTransientFails = 0;
+    c.overflowRetryAt = 0;
+    c.overflowRetryWaiting.store(false);
+}
+
+void RegisterAutoOutcome(Context& c, ULONGLONG now, bool ok, bool transientSkip, std::int32_t code) {
+    c.autoRun = false;
+    if (ok) { c.overflowAutoFailed = false; ResetOverflowRetry(c); return; }
+    if (transientSkip) return;
+    if (c.autoCancelRequested) { c.autoCancelRequested = false; c.overflowAutoFailed = true; ResetOverflowRetry(c); return; }
+    if (IsTransientFail(code)) {
+        ++c.overflowTransientFails;
+        const auto wait = c.settings.overflowRetryDelay * static_cast<double>(equiphelper::RetryBackoffFactor(c.overflowTransientFails)) * 1000.0;
+        c.overflowRetryAt = now + static_cast<ULONGLONG>(wait);
+        c.overflowRetryWaiting.store(true);
+        return;
+    }
+    c.overflowAutoFailed = true;
+    ResetOverflowRetry(c);
 }
 
 // ---------------------------------------------------------------- Game domain

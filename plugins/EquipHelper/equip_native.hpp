@@ -45,9 +45,9 @@ constexpr std::int32_t kSendFailed = -6;
 constexpr std::int32_t kReconcileMismatch = -7;   // essence drop or level did not match the table
 constexpr std::int32_t kFatalEssence = -8;        // a non-whitelisted essence was consumed; latched
 constexpr std::int32_t kLevelUnconfirmed = -9;    // answered but the level never rose by one
-constexpr std::int32_t kPiggyUnverified = -10;   // preview, removal or full return could not be reconciled
+constexpr std::int32_t kPiggyUnverified = -17;   // preview, removal or full return could not be reconciled
 // Craft (make-green) outcomes.
-constexpr std::int32_t kCraftNoDeduct = -16;   // the order was sent but no material was deducted in time
+constexpr std::int32_t kCraftNoDeduct = -10;   // the order was sent but no material was deducted in time
 constexpr std::int32_t kCraftMismatch = -11;   // the material deduction did not match the recipe
 constexpr std::int32_t kCraftNoFinish = -12;   // the crafted item did not arrive in time (still crafting)
 constexpr std::int32_t kCraftQueueBusy = -13;  // the quick-production queue is not idle

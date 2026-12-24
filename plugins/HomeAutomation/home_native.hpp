@@ -31,6 +31,7 @@ struct Settings {
     int sellChange{};
     std::vector<int> sellGoods;
     std::vector<int> replantSeeds;
+    std::vector<int> replantCounts;
     bool Active() const { return water || harvest || replant || ranch || collect || autoSell; }
 };
 struct SeedOption {
@@ -65,6 +66,8 @@ struct State {
     bool manualCollectOpen{}, manualCenterSent{};
     std::set<std::uint32_t> manualSent;  // preserve the sent prefix across capped manual passes
     home_pacing::WaveTimer harvestWave, ranchWave;
+    std::vector<int> replantPlanSeeds, replantPlanCounts;
+    std::map<int, int> replantUsed;
 
     void Clear() { *this = {}; }
 };
@@ -324,8 +327,22 @@ inline Reading Tick(Runtime& r, State& state, Settings settings, std::uint64_t n
         } else if (settings.replant && current == 0 && Due(state.plant, id, now)) {
             if (careSent >= careLimit) continue;
             if (!seedLoaded) {
-                seed = settings.replantSeeds.empty() ? SelectedSeed(r, store, state, now, inventoryPlanted)
-                                                    : ChosenSeed(r, settings.replantSeeds);
+                if (settings.replantSeeds.empty()) {
+                    seed = SelectedSeed(r, store, state, now, inventoryPlanted);
+                } else {
+                    if (state.replantPlanSeeds != settings.replantSeeds || state.replantPlanCounts != settings.replantCounts) {
+                        state.replantPlanSeeds = settings.replantSeeds;
+                        state.replantPlanCounts = settings.replantCounts;
+                        state.replantUsed.clear();
+                    }
+                    std::vector<int> eligible;
+                    for (std::size_t i = 0; i < settings.replantSeeds.size(); ++i) {
+                        const int quota = i < settings.replantCounts.size() ? settings.replantCounts[i] : 0;
+                        if (quota <= 0 || state.replantUsed[settings.replantSeeds[i]] < quota)
+                            eligible.push_back(settings.replantSeeds[i]);
+                    }
+                    seed = ChosenSeed(r, eligible.empty() ? settings.replantSeeds : eligible);
+                }
                 seedLoaded = true;
             }
             if (inventoryPlanted) continue;
@@ -340,6 +357,8 @@ inline Reading Tick(Runtime& r, State& state, Settings settings, std::uint64_t n
             if (seed) {
                 state.plant[id] = now + 6000;
                 Call(r, crop, "Req_Plant", "System.Void", {"System.UInt32", "System.Boolean", "System.Collections.Generic.List<System.UInt32>"}, {&seed, &quiet, nullptr}); ++careSent;
+                for (std::size_t i = 0; i < settings.replantSeeds.size(); ++i)
+                    if (SeedConfig(r, settings.replantSeeds[i]) == seed) { ++state.replantUsed[settings.replantSeeds[i]]; break; }
             }
         }
     }

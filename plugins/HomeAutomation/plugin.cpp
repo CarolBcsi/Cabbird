@@ -22,7 +22,7 @@
 #include <set>
 
 namespace cabbird::plugins::home {
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, water, harvest, replant, ranch, collect, autoSell, sellChange, sellGoods, replantSeeds)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, water, harvest, replant, ranch, collect, autoSell, sellChange, sellGoods, replantSeeds, replantCounts)
 }
 
 namespace {
@@ -962,7 +962,9 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             {"sellGoods", {{"type", "array"}, {"maxItems", 2000}, {"uniqueItems", true},
                 {"items", {{"type", "integer"}, {"minimum", 1}}}}},
             {"replantSeeds", {{"type", "array"}, {"maxItems", 2000}, {"uniqueItems", true},
-                {"items", {{"type", "integer"}, {"minimum", 1}}}}}}));
+                {"items", {{"type", "integer"}, {"minimum", 1}}}}},
+            {"replantCounts", {{"type", "array"}, {"maxItems", 2000},
+                {"items", {{"type", "integer"}, {"minimum", 0}, {"maximum", 999999999}}}}}}));
         if (!Succeeded(configured)) return configured;
         try { if (const auto saved = c->config.Read()) c->settings = saved->get<Settings>(); }
         catch (...) { c->core->log(c->core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
