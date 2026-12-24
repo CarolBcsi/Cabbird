@@ -640,3 +640,12 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 - `v1.6.17` 发行包由 CI 成功构建并上传。SpecialKiboDaily 和 ExplorationTools 的源码 target、常用包运行文件哈希与入口 descriptor 已另见上节记录。上述证据不等于所有插件游戏内行为通过；用户仍负责游戏实机验收，全插件功能审查仍暂缓。
 - 未跟踪本机文件 `.ignore`、`damage_replay_runtime_contract.obj`、`docs/superpowers/`、`graft/`、`plugins/MapMarkers/plugin.dll`、`scan_key.obj` 均保留，未纳入提交。
 
+## 2026-12-24 upstream/main 新增 4 提交整合
+
+- 刷新后 `upstream/main` 从 `ea110b28` 前进到 `87c555717e53`，新增并已合入上游主线的提交为 #330 `87c5557`、#328 `d3f8b30`、#335 `42740de`、#337 `5544a7e`。本地通过普通三方 merge 形成 `b605189`，`upstream/main` 是 HEAD 的真实祖先，`upstream/main...HEAD=0/327`。
+- 冲突处理保留本地 SpecialKiboDaily 的宿主 storage、Worker 持久化、坏存档隔离、旧格式迁移、日切基线和本地署名，同时保留已移植的节日/节气、来源分类、孵蛋统计、评分读取等上游能力。没有用上游直接文件写入版本覆盖本地实现。
+- SpecialKiboMarkers 的本地代码已经具备 #330 的受控英雄实体解析、实体日志、自动扫描一秒延迟和本地设置持久化。冲突时保留本地控制范围、快捷键、显示状态、作者 `Cabbird / CarolBicsi` 与本地 UI，未采用上游会删减这些能力的旧文件。
+- EggHud 与 StoryTools 的已合入上游功能随三方 merge 保留，文档以完整本地指南为准，保留外观 5+1、插件署名、本地任务救援和家园扩建任务说明。
+- `SpecialKiboMarkers`、`SpecialKiboDaily`、`EggHud`、`StoryTools` target 均在既有 VS2022 RelWithDebInfo 构建树成功。SpecialKiboMarkers/SpecialKiboDaily 的 i18n 与 Profile 检查通过，`git diff --check` 通过。构建包到常用包同步 22 个运行文件，复核 `missing_or_different=0`。这些是源码、构建、资源和入口边界证据，不代表游戏内扫描、日切、蛋筛选、支线流程或稳定性已实机验收。
+- 本轮刷新发现开放 PR #339 `060e20f`、#342 `194d0c3`、#344 `87c309c`，以及仍开放的 #336、#317、#174、#126。它们尚未进入 `upstream/main`，不能在本轮写成已整合。#339 涉及 HomeAutomation 补种数量和种子仓库，#342 涉及 EquipHelper 战斗保护/重试/粒子优先级，#344 涉及 Launcher/manual_map、在线 MOD 管理和第三方引擎，均需分别做源码、架构、许可和日服合同审查后再处理。
+

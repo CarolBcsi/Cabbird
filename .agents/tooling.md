@@ -201,6 +201,13 @@ Windows 本机的 Python 命令可能由 pyenv 的 python.bat shim 提供；在 
 - `gh run view 51514060414 --repo CarolBcsi/Cabbird` 显示 Build、Package runtime/SDK/tools、Upload release archives、Upload debug symbols 均成功；`gh release view v1.6.17 --repo CarolBcsi/Cabbird` 返回公开非草稿 Release，资产为 runtime、SDK、tools 三个 ZIP。runtime ZIP SHA-256 为 `8e3e160fa78650ae1d6957509ad3d5459dd6572479dcc97f86b1843720aaf2fa`，SDK 为 `f28028c1810dcdafbc8e353149fbcc32c4032e91ce94b1618406f2fcce8800f4`，tools 为 `23bcff6beb5bf7885a15fdbad346b13e94f303ae2114ffb0145fb013f7e8822f`。
 - `main` workflow `51513904444` 在本次核验时仍为 `in_progress`，后续需按 `gh run view 51513904444 --repo CarolBcsi/Cabbird` 复查最终结果。tag 发布成功不代表 `main` workflow 已成功，也不代表游戏内验证通过。
 
+### 2026-12-24 upstream/main merge 87c5557
+
+- 使用 `git fetch upstream --prune` 后，`upstream/main` 为 `87c555717e53`，相对本地新增 4 个上游提交。使用 `git merge --no-commit --no-ff upstream/main` 完成真实三方合并，冲突解决后提交 `b605189f`。未使用 `merge -s ours`，未覆盖本地功能。
+- 受影响 target 使用现有 `windows-relwithdebinfo` preset 构建：`SpecialKiboMarkers`、`SpecialKiboDaily`、`EggHud`、`StoryTools`，均成功。检查命令 `tools/check_plugin_i18n.ps1` 和 `tools/check_plugin_profiles.ps1` 对 SpecialKiboMarkers/SpecialKiboDaily 均退出 0，`git diff --check` 退出 0。
+- 从 `.build/windows-vs2022/package/{SpecialKiboMarkers,SpecialKiboDaily,EggHud,StoryTools}` 同步到 `.build/windows-vs2022/game-package/Cabbird/plugins/`，共复制 22 个运行文件，递归 SHA-256 复核 `missing_or_different=0`。不复制 `.pdb/.lib/.exp/.obj/.ilk`。
+- 开放 PR #339/#342/#344 尚未进入 upstream/main，本轮不构建、不合并、不发布它们。#344 触及 launcher/manual_map 和在线 MOD 引擎，必须先完成架构与许可审查。
+
 ## 2026-12-23 当前有效状态覆盖
 
 以下内容优先于本文件中的旧快照。
