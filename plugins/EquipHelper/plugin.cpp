@@ -2487,7 +2487,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     d->name = StringView("Equip Helper");
     // Original EquipHelper, #283 and #291: Sakuya (GitHub: LA-Sakuya).
     d->author = StringView("Sakuya / CarolBicsi");
-    d->version = StringView("0.3.0");
+    d->version = StringView("0.3.1");
     d->struct_size = sizeof(*d);
     d->api_minor = CABBIRD_PLUGIN_API_V1_MINOR;
     d->on_load = Load;
