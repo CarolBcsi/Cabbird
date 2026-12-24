@@ -601,7 +601,9 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 - 对 #336 源码做了离线合同审查。Profile、i18n、manifest 署名和配置服务声明通过。新 TSV 的 21 个点位全部在 `plugins/RouteCapture/assets/data/kibo_points.tsv` 中找到同物种、同场景 10 米内来源点，属于资源对应证据，不代表游戏内路线行为已验证。
 - 修复界面 `maxHits` 输入上限从 8 调整为与 Schema/Valid 一致的 64，未删除上游能力。其余停止时位置恢复、特殊物种过滤和真实刷新时序保留待用户实机验证，未凭猜测扩大行为。
 - `ButterflyBatExtermination` RelWithDebInfo 构建成功。`check_plugin_i18n.ps1 -Plugin ButterflyBatExtermination` 与 `check_plugin_profiles.ps1 -Plugin ButterflyBatExtermination` 均退出 0。构建包到常用包同步 7 个运行文件，SHA-256 `missing=0 different=0`，源包与常用包入口握手均为 `ABI descriptors 1 mismatches 0`。
-- 本轮只整合 #335、#336、#337 的上游内容，未进行其他插件全量功能审查，未推送、未发布。游戏内功能、卡死和闪退仍由用户验证。
+- #336 已由 merge commit `057407c` 纳入当前分支；该提交以 `upstream/pr/336` 为第二父提交。远端 PR #336 仍为 OPEN，本轮没有推送或发布。刷新远端后 `upstream/main` 仍为 `ea110b28`。
+- 2026-12-24 结束核对：`upstream/main` 是 HEAD 祖先，`upstream/main...HEAD` 为 `0 / 310`；PR #336 head `ae0d2c8` 是 HEAD 祖先，`upstream/pr/336...HEAD` 为 `0 / 309`。`origin/main...HEAD` 为 `0 / 6`，未推送。PR #335（head `c05bc3b`）与 #337（head `2821851`）远端仍 OPEN，其本地整合提交分别为 `f21c897` 和 `99a077b`。
+- 本轮只处理 #335、#336、#337 的上游内容，未进行其他插件全量功能审查。游戏内功能、卡死和闪退仍由用户验证。
 
 ## #337 StoryTools 批量支线过滤
 
@@ -612,7 +614,7 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 
 ## 2026-12-24 PR #335 EggHud 合并复核
 
-- 已开始真实合并上游 PR #335，PR head `c05bc3b`，base `ea110b28`。合并冲突只在 `docs/user-guide/built-in-plugins.md`。上游文档会丢失大量本地插件条目、功能说明、外观 5+1 对照和用户数据说明，因此以完整本地指南为基础，保留本地内容并合入 EggHud 的高级筛选、稀有度预设、最近目标锁定和“下一枚”操作说明。源码、文档和共享影响检查完成，合并提交待完成。
+- PR #335 head `c05bc3b`、base `ea110b28` 已由 merge commit `f21c897` 纳入本地分支。合并冲突只在 `docs/user-guide/built-in-plugins.md`。上游文档会丢失大量本地插件条目、功能说明、外观 5+1 对照和用户数据说明，因此以完整本地指南为基础，保留本地内容并合入 EggHud 的高级筛选、稀有度预设、最近目标锁定和“下一枚”操作说明。远端 PR 仍 OPEN，未推送。
 - 保留本地 EggHud 动态解析 `world_spawner`、品质识别、头像回退、既有标记及日志行为。新高级分类映射沿用已核对的日服 `world_spawner` 记录，前次核验 46/46 匹配；`551100–551136` 的唯一排除项为 `551125`，地区资源仍按既有映射使用。此为表数据/映射证据，不是游戏内筛选交互验收。
 - PR #335 修改共享 `world_hud.hpp`，影响 EggHud、CaptureBook、ExplorationTools、MapMarkers。四个 target 均使用仓库 `.build/windows-vs2022` 的 RelWithDebInfo 构建成功。EggHud 的 `check_plugin_i18n.ps1 -Plugin EggHud` 和 `check_plugin_profiles.ps1 -Plugin EggHud` 均通过，完整工作树 `git diff --check` 通过。
 - 构建时一并验证了此前已在工作区的 ExplorationTools 修复，包括 Dungeon Tick 传入当前玩家快照，以及拾取处理对两类目标列表都进行候选比较。该改动使受影响 target 成功构建，仍属源码和构建层证据，副本领奖及拾取行为未做游戏内验证。

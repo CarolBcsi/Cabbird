@@ -206,3 +206,4 @@ Windows 本机的 Python 命令可能由 pyenv 的 python.bat shim 提供；在 
 - `pwsh -NoProfile -File tools/check_plugin_i18n.ps1 -Plugin ButterflyBatExtermination` 通过，目录覆盖 29/29；`pwsh -NoProfile -File tools/check_plugin_profiles.ps1 -Plugin ButterflyBatExtermination` 通过。
 - 构建包 `.build/windows-vs2022/package/ButterflyBatExtermination` 与常用包 `.build/windows-vs2022/game-package/Cabbird/plugins/ButterflyBatExtermination` 均有 7 个运行文件。最终复核发现常用包的 `plugin.dll` 与 `locales/zh-CN.json` 落后，使用同一 CMake 的 `-E copy_if_different` 同步后，7 个运行文件逐项 SHA-256 一致。`.temp/current-plugin-descriptor.exe` 对两处分别报告 `ABI descriptors 1 mismatches 0`。
 - 以上是构建、包资源和入口 descriptor 证据，不执行插件 `on_load` / `on_start`，不代表游戏内路线、伤害、刷新或稳定性验收。实机验证由用户进行。
+- 本地整合提交为 `057407c`，目标分支 `codex/upstream-jp-adaptation`。刷新后 `upstream/main=ea110b28`，`upstream/main...HEAD=0/310`；`origin/main...HEAD=0/6`。本轮未推送、未发布，远端 PR #336 仍 OPEN。
