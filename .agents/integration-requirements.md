@@ -661,6 +661,12 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 - #342 已形成提交 `390fc388` 并保留本地 EquipHelper 冲突实现。上游非冲突部分已纳入，包括版本 `0.3.1`、战斗错误文案、重试配置文案、退避计算和配方规划改动。
 - 本地构建尚未重新通过，必须继续跑 `EquipHelper` target、i18n/Profile 检查并同步常用包后才能标为交付完成。游戏内战斗暂停和重试行为仍未实机验证。
 
+### 2026-12-24 实现修复
+
+- `HomeAutomation` 已补入 `replantCounts` 配置持久化、补种计划和已用数量配额逻辑，target、i18n、Profile 与 `git diff --check` 通过。12 槽种子仓库的 `Req_OperateSeed` 读写流程仍未移植，不能写成完整仓库功能已交付。
+- `EquipHelper` 已修复 #342 合并后的编译冲突，包括错误码重复、粒子规划变量、自动结果/重试辅助函数和上下文状态。target、i18n 与 `git diff --check` 通过。战斗内行为仍需用户实机验证。
+- 两个插件构建产物已同步到常用包，未进行游戏内验证。
+
 - `upstream/pr/339` 当前 head 为 `060e20f3`，包含 `1f37919c` 与 `060e20f3` 两个提交。已通过真实 merge 进入当前分支，merge commit 为 `11c9541c`，保留本地 HomeAutomation 1.6.20 的宿主配置、Worker 持久化、奖励/收获 Hook ABI 修复和性能修复。
 - 合入功能包括固定补种数量与 quota tracking、12 槽种子仓库读取、`Req_OperateSeed(HoawtAdd/HoawtDel)`、仓库读取失败使用 `nullopt` 防止误判为空仓库，以及对应中英文文案和用户指南条目。未覆盖本地独有实现。
 - HomeAutomation RelWithDebInfo target 构建成功。`check_plugin_i18n.ps1 -Plugin HomeAutomation` 与 `check_plugin_profiles.ps1 -Plugin HomeAutomation` 均退出 0。当前构建包同步到常用包 847 个运行文件，SHA-256 `files=847 mismatches=0`。
