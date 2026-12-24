@@ -629,5 +629,6 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 - `SpecialKiboDaily` target 构建、i18n、Profile 与 `.temp/build_special_kibo_persistence.cmd` 通过。i18n 工具将由日历数据 key 动态索引的 `calendar.term.dongzhi`、`calendar.lunar.new_year_eve` 提示为未使用，但目录校验退出码为 0；两项 key 由日期表间接引用，保留。
 - 已构建 `ExplorationTools`，并将 `SpecialKiboDaily`、`ExplorationTools` 的运行资源从当前 `.build/windows-vs2022/package` 同步到 `.build/windows-vs2022/game-package/Cabbird/plugins`。共 10 个运行文件 SHA-256 一致，source/common 入口 descriptor 均为 `2/2、0 mismatches`。保留 `ExplorationTools` 原工作区修复并纳入本轮提交范围。
 - 这是代码、离线夹具、构建、i18n/Profile、包资源及入口验证。账号切换隔离、真实捕捉来源语义、日历呈现及游戏内功能由用户实测；不报告为游戏通过。
-- 发布提交、`origin/main` 推送与新 tag/Actions/Release 结果以本节后续追加记录为准。全插件功能审查仍按用户要求暂缓。
+- 代码与本节前述指导书改动已提交为 merge commit `139d36159e8c86cda5180f76c352d3c8f88e1a72`，第一父为原工作分支提交，第二父为 PR #328 最新 head `ea17a3e01244268521c7eba1b309d9abeea74d0b`。已普通快进推送到既有 `origin/main`，推送前后 `origin/main` 与该提交一致，`upstream/main...origin/main=0/324`。没有强推或新建远端分支。
+- 新 tag 与 Actions/Release 状态以本节后续追加结果为准。全插件功能审查仍按用户要求暂缓。
 

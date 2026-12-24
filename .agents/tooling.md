@@ -193,6 +193,7 @@ Windows 本机的 Python 命令可能由 pyenv 的 python.bat shim 提供；在 
 - 从 `.build/windows-vs2022/package/{SpecialKiboDaily,ExplorationTools}` 同步运行文件到 `.build/windows-vs2022/game-package/Cabbird/plugins/{SpecialKiboDaily,ExplorationTools}`，使用 VS2022 CMake `-E copy_if_different`；排除 `.pdb/.lib/.exp/.obj/.ilk`。10 个源包运行文件 SHA-256 `missing=0 different=0`，两边 descriptor 各为 `ABI descriptors 2 mismatches 0`。
 - descriptor 检查只调用 DLL 的 `CabbirdPluginEntryV1`，不调用 `on_load/on_start`，也不验证游戏行为。常用目录仍保留本机配置、状态、缓存和额外旧插件。
 - 发布仍必须按 Git 小节重新 fetch，确认 `upstream/main` 是目标分支祖先、`origin/main` 可普通快进，并确认新 tag 可用。标签触发、Actions 成功和 Release 资产出现分别记录，不混为一项。
+- 本轮整合提交 `139d36159e8c86cda5180f76c352d3c8f88e1a72` 已普通快进推送 `origin/main`；推送后 `origin/main` 等于 HEAD，`upstream/main...origin/main=0/324`。后续 tag/Actions/Release 只按实际查询结果记录。
 
 ## 2026-12-23 当前有效状态覆盖
 
