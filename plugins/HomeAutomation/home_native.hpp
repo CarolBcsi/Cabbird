@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -179,6 +180,67 @@ inline std::vector<SeedOption> ListSeeds(Runtime& r, const std::vector<int>& sel
         return std::tie(a.cropId, a.quality, a.itemId) < std::tie(b.cropId, b.quality, b.itemId);
     });
     return result;
+}
+
+constexpr int kSeedWarehouseSlots = 12;
+struct WarehouseSlot { int item{}, config{}, crop{}, star{}, count{}; std::string name; };
+struct CabinLogEntry { SeedOption seed; int actual{}, configured{}; };
+inline std::string ReflectiveFieldText(Runtime& r, Object* object, const char* field) {
+    if (!object) return {};
+    try {
+        auto* type = r.SystemType(r.Api().v1.il2cpp_object_get_class(object));
+        auto flags = r.Enum("System.Reflection.BindingFlags", "Instance") |
+            r.Enum("System.Reflection.BindingFlags", "Public") | r.Enum("System.Reflection.BindingFlags", "NonPublic");
+        auto* info = r.Invoke(r.Method("System.Type", "GetField", "System.Reflection.FieldInfo",
+            {"System.String", "System.Reflection.BindingFlags"}), type, {r.String(field), &flags});
+        auto* boxed = info ? r.Invoke(r.Method("System.Reflection.FieldInfo", "GetValue", "System.Object", {"System.Object"}), info, {object}) : nullptr;
+        auto* text = boxed ? r.Invoke(r.Method("System.Object", "ToString", "System.String"), boxed) : nullptr;
+        return r.View().ReadString(text).value_or(std::string{});
+    } catch (...) { return {}; }
+}
+inline int ReflectiveFieldInt(Runtime& r, Object* object, const char* field) {
+    try { return std::stoi(ReflectiveFieldText(r, object, field)); } catch (...) { return 0; }
+}
+inline Object* SeedWarehouseAutoData(Runtime& r) {
+    auto* store = r.Invoke(r.Method(HomeStore, "GetStore", HomeStore, {}, true));
+    if (!store) return nullptr;
+    auto* builds = r.Invoke(r.Method(HomeStore, "GetBuildDatas", "System.Collections.Generic.Dictionary<System.UInt32,Lens.Gameplay.UI.Home.HomeBuildData>"), store);
+    for (auto* build : r.Items(builds, 4096)) {
+        auto* data = build ? r.Read<Object*>(build, "auto", "@ref") : nullptr;
+        if (data && r.Read<Object*>(data, "seeds", "@ref")) return data;
+    }
+    return nullptr;
+}
+inline std::optional<std::vector<WarehouseSlot>> SeedWarehouse(Runtime& r) noexcept {
+    try {
+        auto* data = SeedWarehouseAutoData(r); if (!data) return std::nullopt;
+        auto* seeds = r.Read<Object*>(data, "seeds", "@ref"); if (!seeds) return std::nullopt;
+        std::vector<WarehouseSlot> out;
+        for (auto* cell : r.Items(seeds, kSeedWarehouseSlots)) {
+            const int item = ReflectiveFieldInt(r, cell, "itemId"); if (item <= 0) continue;
+            const int count = ReflectiveFieldInt(r, cell, "itemNum");
+            auto seed = DescribeSeed(r, item, count, true);
+            out.push_back({item, static_cast<int>(SeedConfig(r, item)), seed.cropId, seed.quality, count, seed.name});
+        }
+        return out;
+    } catch (...) { return std::nullopt; }
+}
+inline int AddSeedWarehouseOne(Runtime& r, int item, int wanted) {
+    auto* data = SeedWarehouseAutoData(r); if (!data) return 0;
+    auto* bag = Static(r, World, "get_BagMgr", "Azur.Gameplay.PlayerModule.BagManager"); if (!bag) return 0;
+    const int count = r.Value<int>(Call(r, bag, "getItemNumByItemId", "System.Int32", {"System.Int32"}, {&item}));
+    const int amount = std::max(0, std::min(wanted, count)); if (!amount) return 0;
+    auto type = r.Enum("Protocal.Cs.HomeOperateAutoWorkType", "HoawtAdd");
+    Call(r, data, "Req_OperateSeed", "System.Void", {"Protocal.Cs.HomeOperateAutoWorkType", "System.Int32", "System.Int32"}, {&type, &item, const_cast<int*>(&amount)});
+    return amount;
+}
+inline int RemoveSeedWarehouseFirst(Runtime& r) {
+    auto* data = SeedWarehouseAutoData(r); if (!data) return 0;
+    auto snap = SeedWarehouse(r); if (!snap || snap->empty()) return 0;
+    int item = (*snap)[0].item; int amount = (*snap)[0].count;
+    auto type = r.Enum("Protocal.Cs.HomeOperateAutoWorkType", "HoawtDel");
+    Call(r, data, "Req_OperateSeed", "System.Void", {"Protocal.Cs.HomeOperateAutoWorkType", "System.Int32", "System.Int32"}, {&type, &item, &amount});
+    return amount;
 }
 inline Object* Manager(Runtime& r) {
     return Static(r, World, "get_HomeMgr", "Lens.Gameplay.Home.HomeManager");

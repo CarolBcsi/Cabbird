@@ -681,3 +681,9 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 - PR #342 基于较旧主线，整体 diff 包含大量删除和旧架构变更，不能整支 cherry-pick。PR #344 修改 `apps/launcher/main.cpp`、`src/launcher/manual_map.cpp` 并加入在线 GameBanana 下载、外部进程执行、归档部署和第三方 MOD 引擎，必须完成独立架构/安全/许可审查后再合并，不能用整树覆盖方式合入。
 - 本次没有将未审查的 #342/#344 宣称为已合并，也没有发布新版本。下一步应在确认 PR 最新 head 后，按模块做三方合并和受影响 target 构建，再更新本节记录。
 
+### 2026-12-24 HomeAutomation 种子仓库与 EquipHelper 续接
+
+- HomeAutomation 已补齐上游固定补种数量和 12 槽种子仓库流程。仓库清空与补仓使用 GameWork 状态机，包含 150 ms 请求节奏、单步 3 秒确认超时、清空 30 秒总超时、补仓 120 秒总超时、读取失败与空仓区分、逐格移除、逐项补入、回读确认以及 added/skipped 日志。实现保留本地配置持久化和原有自动化入口。
+- HomeAutomation、EquipHelper target 已重建成功。HomeAutomation i18n/Profile 通过，现有 unused key `workshop.cook.custom` 仅为提示。构建包同步到常用包后，HomeAutomation 847 个、EquipHelper 6 个运行文件递归 SHA-256 均为 `missing=0 different=0`。
+- 本轮未进行游戏内验证。构建、离线合同、Profile、i18n、入口或包哈希不能替代用户在日服客户端中的实际卡死、播种和仓库操作验证。
+- upstream PR #344 当前 head `87c309c4`，包含约 9500 行 Launcher MOD manager、在线下载和第三方引擎变更。它尚未合入本分支，因为其手工映射、Launcher 架构、许可证和第三方运行时边界仍需逐模块审查，不能用整树覆盖方式合并。该 PR 不计入已完成上游整合。

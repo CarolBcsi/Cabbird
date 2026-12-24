@@ -27,6 +27,8 @@
     "action.collect": "領取家園獎勵",
     "action.farm": "澆水、收穫並補種",
     "action.inventory": "用庫存最多的種子播種",
+    "action.seed-warehouse": "套用種子倉庫設定",
+    "action.seed-warehouse-clear": "清空種子倉庫",
     "farm.next": "最近成熟：{0}",
     "ranch.counts": "牧場掉落 {0} / 奇波蛋 {1}",
     "production.claimable": "可收取",
