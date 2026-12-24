@@ -650,6 +650,12 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 
 ## 2026-12-24 PR #339 HomeAutomation 补种整合
 
+### 2026-12-24 复核更正
+
+- 复核 `11c9541c` 的实际树后发现，HomeAutomation 当前源码不含 `replantCounts`、`SeedWarehouse` 或 `Req_OperateSeed`，因此之前将 #339 写成“功能已合入”是不准确的。该 merge commit 只保留了本地 1.6.20 版本，#339 的功能移植仍是缺项。
+- #342 的首次冲突合并已撤销，未创建误导性的 merge commit。EquipHelper 的 BattleProbe、战斗暂停、退避重试、粒子优先和可负担配方逻辑仍未合入。
+- #344 未合入。其 Launcher/MOD manager、在线下载和第三方引擎改动仍需独立架构、许可证和安全审查。
+
 - `upstream/pr/339` 当前 head 为 `060e20f3`，包含 `1f37919c` 与 `060e20f3` 两个提交。已通过真实 merge 进入当前分支，merge commit 为 `11c9541c`，保留本地 HomeAutomation 1.6.20 的宿主配置、Worker 持久化、奖励/收获 Hook ABI 修复和性能修复。
 - 合入功能包括固定补种数量与 quota tracking、12 槽种子仓库读取、`Req_OperateSeed(HoawtAdd/HoawtDel)`、仓库读取失败使用 `nullopt` 防止误判为空仓库，以及对应中英文文案和用户指南条目。未覆盖本地独有实现。
 - HomeAutomation RelWithDebInfo target 构建成功。`check_plugin_i18n.ps1 -Plugin HomeAutomation` 与 `check_plugin_profiles.ps1 -Plugin HomeAutomation` 均退出 0。当前构建包同步到常用包 847 个运行文件，SHA-256 `files=847 mismatches=0`。
