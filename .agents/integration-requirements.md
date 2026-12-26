@@ -12,6 +12,11 @@
 - 源码复核确认 `cabbird.unity.entities` 与 `cabbird.unity.il2cpp` 在 manifest 中是可选服务，`Load` 只查询一次。游戏适配器启动时服务尚未发布时，两个指针永久为空，`Update` 只设置 unavailable 并静默返回，插件看似加载却从不采样。已在 `plugins/DamageStats/plugin.cpp` 保存 host，并在每次更新缺失时重新查询这两个服务，保留归档查看和可选服务设计，不启用独立的 `cabbird.damage-replay` 倍率插件。
 - `DamageStats` target 已用 `windows-relwithdebinfo` 重建。`.temp/dec26-package.ps1 -Packages @('DamageStats')` 返回 `ABI descriptors 1 mismatches 0`、`packages=1 files=11 copied=1 SHA-256 mismatches=0`。`check_plugin_i18n.ps1 -Plugin DamageStats` 与 `check_plugin_profiles.ps1 -Plugin DamageStats` 均通过。当前 runtime 日志在 16:55 UTC 后没有继续写入，因此没有热重载或新战斗采样证据，不能把本次源码、构建和包同步写成游戏内已验证。用户下一场战斗需要确认回放记录出现。
 
+### 2026-12-26 17:40 UTC 上游最新四提交
+
+- `git fetch upstream main` 后发现 `b52343e9`（AutoGift）、`dde8e267`（HomeAutomation）、`d9b02950`（KiboEggScanner）和 `27b4e444`（WorkKibo）在核对期间新到上游。它们与本地此前的适配实现发生冲突，逐文件保留本地日服适配、保护条件、文案和用户指南的完整版本，确认没有冲突标记后以真实 merge commit `7e9d5ce` 收口。该 merge commit 现在让 `upstream/main` 成为当前历史祖先，未使用 `merge -s ours` 忽略整树内容。
+- 上游四提交的功能以本地等价或增强实现保留，WorkKibo 的特殊/稀有保留、AutoGift 的日服限制、HomeAutomation 的折叠和 KiboEggScanner 的到达复核均仍在当前源码。后续需按受影响目标重建并同步常用包，不能把 merge commit 本身当成功能验收。
+
 ### 2026-12-26 12:48 UTC 运行中插件问题复核
 
 - 当前运行会话 `local-42940-17982847543083708-1` 的宿主日志确认 `cabbird.combat-tools` 已加载，但 Kibo ring 在启动阶段因 `Managed type unavailable: Lens.Gameplay.Modules.BigWorld.KiboDuelAPI` 被永久置为不可用。配对日服 dump `\.temp/ap-metadata-output/dump.cs` 和 `AzurPromilia-dump.cs` 明确存在该类型、`kiboDuelType`、`m_CurKiboDuelMgr` 及 `IsInKiBoArena`，因此原逻辑把启动时的惰性类型缺失当成整场禁用是源码缺陷。
