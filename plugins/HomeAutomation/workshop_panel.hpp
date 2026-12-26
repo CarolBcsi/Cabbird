@@ -94,11 +94,14 @@ struct Resume {
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Resume, enabled, hatch, cook, produce, cookLeft, produceTargets, produceRegions, rising)
 
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(EggPick, kind, affixes)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(EggPick, kind, affixes, units)
 struct Settings {
     std::vector<int> eggKinds;  // in priority order
     std::vector<EggPick> eggPicks, eggPrismatic;
     std::vector<int> eggAffixFilter;
+    std::vector<std::uint32_t> prismaticEggGuids;
+    std::uint32_t prismaticOwner{};
+    int collectRegions{127};
     int hatchCollect{1};
     std::vector<CookJob> cook;
     std::set<int> favoriteCooks, favoriteProducts;
@@ -117,7 +120,7 @@ struct Settings {
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, eggKinds, eggPicks, eggPrismatic, eggAffixFilter, hatchCollect, cook, cookCollect, cookAnyQuality, produce,
                                                 produceCollect, produceMode, risingUnits, choices, legacyChoices, interval, confirmWait,
-                                                favoriteCooks, favoriteProducts, favoriteCookOnly, favoriteRegions)
+                                                favoriteCooks, favoriteProducts, favoriteCookOnly, favoriteRegions, prismaticEggGuids, prismaticOwner, collectRegions)
 
 inline void ReconcileRisingTargets(std::set<int>& previous, std::map<int, int>& targets,
                                    const std::set<int>& current, int units) {
@@ -259,6 +262,7 @@ class Panel final {
         int produceRegions{};
         std::vector<Stake> stakes;
         std::vector<EggKind> kinds;
+        HatchList hatch;
         std::map<int, std::string> savedAffixLabels;
         std::vector<CookRecipe> recipes;
         std::vector<Site> pots;
@@ -299,7 +303,7 @@ public:
                 if (!entry.is_object()) continue;
                 RegionRule rule;
                 rule.region = entry.value("region", 0);
-                if (rule.region <= 0) continue;
+                if (rule.region <= 0 || rule.region > 6) continue;
                 for (const auto& id : entry.value("buildIds", Json::array()))
                     if (id.is_number_integer()) rule.buildIds.push_back(id.get<int>());
                 for (const auto& name : entry.value("names", Json::array()))
@@ -339,7 +343,22 @@ public:
                         Material option;
                         option.item = entry.value("item", 0);
                         option.per = entry.value("per", 0);
-                        option.name = entry.value("name", std::string{});
+                        // Table labels take precedence. Localize the fallback
+                        // even if the live row has no display name.
+                        switch (option.item) {
+                        case 300000: option.name = T("produce.material.softwood", "Softwood"); break;
+                        case 300001: option.name = T("produce.material.hardwood", "Hardwood"); break;
+                        case 700: option.name = T("produce.material.earth", "Earth particle"); break;
+                        case 701: option.name = T("produce.material.water", "Water particle"); break;
+                        case 702: option.name = T("produce.material.fire", "Fire particle"); break;
+                        case 703: option.name = T("produce.material.wind", "Wind particle"); break;
+                        case 704: option.name = T("produce.material.ice", "Ice particle"); break;
+                        case 705: option.name = T("produce.material.lightning", "Lightning particle"); break;
+                        case 706: option.name = T("produce.material.wood", "Wood particle"); break;
+                        case 707: option.name = T("produce.material.light", "Light particle"); break;
+                        case 708: option.name = T("produce.material.dark", "Dark particle"); break;
+                        }
+
                         if (option.item > 0 && option.per > 0) options.push_back(std::move(option));
                     }
                     try { materialGroups_[std::stoi(key)] = std::move(options); } catch (...) {}
@@ -351,10 +370,10 @@ public:
             " materialGroups=" + std::to_string(materialGroups_.size()));
     }
 
-    CabbirdStatusV1 Bind(const CabbirdHostApiV1* host, const Localizer& text, const CabbirdCoreServiceV1* core) {
+    CabbirdStatusV1 Bind(const CabbirdHostApiV1* host, const Localizer& text, const CabbirdCoreServiceV1* core, ui_items::Icons& icons) {
         text_ = &text;
         core_ = core;
-        icons_.Bind(host);
+        icons_ = &icons;
         const auto status = config_.Bind(host, "home-automation-workshop", Schema());
         if (!Succeeded(status)) return status;
         try {
@@ -378,6 +397,7 @@ public:
                     if (charcoal != json->end() && charcoal->is_number_integer() &&
                         (*charcoal == 300000 || *charcoal == 300001)) loaded.legacyChoices.push_back({301002, charcoal->get<int>()});
                 }
+                MigrateSettings(*json, loaded);
                 if (Valid(loaded)) settings_ = std::move(loaded);
             }
         } catch (...) {
@@ -402,6 +422,7 @@ public:
                 if (!json->contains("produceRegions") && saved.produce) {
                     saved.produceRegions = LegacyProduceRegions(*json);
                 }
+                MigrateResume(*json, saved);
                 Restore(saved);
             }
         } catch (...) {
@@ -476,7 +497,6 @@ public:
 
     // Lifecycle domain.
     bool Stop() {
-        icons_.Release();
         // The last render exchange may have missed the lock before the tab closed.
         if (settingsDirty_) Exchange();
         const bool settings = config_.Stop();
@@ -503,6 +523,78 @@ private:
         }
         return jobs;
     }
+    static void MigrateSettings(const Json& document, Settings& loaded) {
+        if (!document.contains("eggAffixFilter") && document.contains("eggAffixes"))
+            loaded.eggAffixFilter = document.at("eggAffixes").get<std::vector<int>>();
+        const auto favorites = [&](const char* name, auto& output) {
+            if (const auto list = document.find(name); list != document.end() && list->is_array())
+                for (const auto& value : *list)
+                    if (value.is_number_integer() && value > 0 && value <= kMaximumId) output.insert(value.get<int>());
+        };
+        if (!document.contains("favoriteCooks")) {
+            favorites("favoriteCook", loaded.favoriteCooks);
+            favorites("cookFavorites", loaded.favoriteCooks);
+        }
+        if (!document.contains("favoriteProducts")) {
+            for (const auto* name : {"favoriteGoods", "goodsFavorites", "leatherFavorites", "textileFavorites", "smeltFavorites"})
+                favorites(name, loaded.favoriteProducts);
+        }
+        // The old recipe format stored up to five independent targets in stars.
+        if (document.contains("cook")) {
+            std::vector<CookJob> expanded;
+            for (const auto& value : document.at("cook")) {
+                auto job = value.get<CookJob>();
+                const auto stars = value.find("stars");
+                if (stars == value.end() || !stars->is_array() || stars->size() != kQualities) {
+                    expanded.push_back(std::move(job));
+                    continue;
+                }
+                for (int quality = 1; quality <= kQualities; ++quality) {
+                    job.quality = quality;
+                    job.units = (*stars)[quality - 1].get<int>();
+                    if (job.units) expanded.push_back(job);
+                }
+            }
+            loaded.cook = std::move(expanded);
+        }
+        if (!document.contains("produce") && (document.contains("leatherJobs") || document.contains("textileJobs") ||
+                                              document.contains("smeltJobs"))) {
+            loaded.collectRegions = loaded.produceCollect ? 15 : 0;
+            int region = 4;
+            for (const std::string prefix : {"leather", "textile", "smelt"}) {
+                const auto jobs = LegacyJobs(document, (prefix + "Jobs").c_str());
+                loaded.produce.insert(loaded.produce.end(), jobs.begin(), jobs.end());
+                if (LegacyToggle(document, (prefix + "Collect").c_str(), 1)) loaded.collectRegions |= 1 << region;
+                ++region;
+            }
+            loaded.produceCollect = loaded.collectRegions != 0;
+        }
+    }
+    static void MigrateResume(const Json& document, Resume& saved) {
+        // PR 305 used quality * 100000000 + recipe. Preserve an ungraded legacy key.
+        for (auto& entry : saved.cookLeft) {
+            if (entry.recipe <= kMaximumId) continue;
+            entry.quality = entry.recipe / 100000000;
+            entry.recipe %= 100000000;
+        }
+        if (document.contains("produce") || document.contains("produceTargets") ||
+            (!document.contains("leather") && !document.contains("textile") && !document.contains("smelt"))) return;
+        // PR 320 stored independently active workshops. A cancelled workshop's
+        // targets are retained as settings only and must never restart it.
+        if (!saved.produce) saved.produceTargets.clear();
+        saved.produceRegions = saved.produce ? 15 : 0;
+        int region = 4;
+        for (const std::string prefix : {"leather", "textile", "smelt"}) {
+            const auto key = prefix + "Left";
+            if (LegacyToggle(document, prefix.c_str(), 0) && document.contains(key) && document.at(key).is_array()) {
+                const auto jobs = LegacyJobs(document, key.c_str());
+                saved.produceTargets.insert(saved.produceTargets.end(), jobs.begin(), jobs.end());
+                saved.produceRegions |= 1 << region;
+            }
+            ++region;
+        }
+        saved.produce = saved.produceRegions != 0;
+    }
     static Json IntegerSchema(std::int64_t low, std::int64_t high) {
         return {{"type", "integer"}, {"minimum", low}, {"maximum", high}};
     }
@@ -514,7 +606,8 @@ private:
             {"units", IntegerSchema(0, kMaximumUnits)}, {"custom", ToggleSchema()}, {"groups", ListSchema(group)}});
         const auto produce = ObjectSchema({{"recipe", id}, {"units", IntegerSchema(0, kMaximumUnits)}});
         const auto choice = ObjectSchema({{"recipe", id}, {"option", IntegerSchema(0, 8)}});
-        const auto eggPick = ObjectSchema({{"kind", id}, {"affixes", ListSchema(id)}});
+        auto eggPick = ObjectSchema({{"kind", id}, {"affixes", ListSchema(id)}});
+        eggPick["properties"]["units"] = IntegerSchema(0, kMaximumUnits);
         auto schema = ObjectSchema({{"eggKinds", ListSchema(id)}, {"hatchCollect", ToggleSchema()},
                              {"cook", ListSchema(cook)}, {"cookCollect", ToggleSchema()},
                              {"risingUnits", IntegerSchema(1, kMaximumUnits)},
@@ -530,6 +623,9 @@ private:
         schema["properties"]["eggPicks"] = ListSchema(eggPick);
         schema["properties"]["eggPrismatic"] = ListSchema(eggPick);
         schema["properties"]["eggAffixFilter"] = ListSchema(id);
+        schema["properties"]["prismaticEggGuids"] = ListSchema(IntegerSchema(1, UINT32_MAX));
+        schema["properties"]["prismaticOwner"] = IntegerSchema(0, UINT32_MAX);
+        schema["properties"]["collectRegions"] = IntegerSchema(0, 127);
         schema["properties"]["cookAnyQuality"] = ToggleSchema();
         schema["properties"]["produceCollect"] = ToggleSchema();
         schema["properties"]["produceMode"] = IntegerSchema(0, 1);
@@ -540,6 +636,12 @@ private:
         schema["properties"]["goods"] = Json::object();
         schema["properties"]["goodsMode"] = Json::object();
         schema["properties"]["goodsPicks"] = Json::object();
+        schema["properties"]["cook"]["items"]["properties"]["stars"] = ListSchema(IntegerSchema(0, kMaximumUnits));
+        for (const auto* key : {"eggAffixes", "hatchPrismaticFlash", "goodsMaterials", "favoriteCook", "favoriteGoods",
+                               "cookFavorites", "goodsFavorites", "leatherJobs", "textileJobs", "smeltJobs",
+                               "leatherFavorites", "textileFavorites", "smeltFavorites", "leatherCollect",
+                               "textileCollect", "smeltCollect"})
+            schema["properties"][key] = Json::object();
         schema["properties"]["charcoalWood"] = Json::object();
         schema["properties"]["goodsCategory"] = Json::object();
         schema["properties"]["goodsCollect"] = Json::object();
@@ -552,6 +654,9 @@ private:
                              {"cookLeft", ListSchema(left)}});
         schema["properties"]["produce"] = ToggleSchema();
         schema["properties"]["cookLeft"]["maxItems"] = kCookEntries;
+        schema["properties"]["cookLeft"]["items"]["properties"]["recipe"] = IntegerSchema(1, 599999999);
+        for (const auto* key : {"leather", "textile", "smelt", "leatherLeft", "textileLeft", "smeltLeft"})
+            schema["properties"][key] = Json::object();
         schema["properties"]["cookLeft"]["items"]["properties"]["quality"] = IntegerSchema(0, kQualities);
         schema["properties"]["produceTargets"] = ListSchema(left);
         schema["properties"]["produceRegions"] = IntegerSchema(0, 127);
@@ -586,7 +691,8 @@ private:
             return std::any_of(jobs.begin(), jobs.end(), [](const auto& e) { return e.units > 0; });
         };
         // With nothing left to order, a run that collects still has products to pick up.
-        if (saved.hatch && (!run.eggKinds.empty() || !run.eggPicks.empty())) resumed_.push_back({Kind::StartHatch, run, 0, 0, true});
+        if (saved.hatch && (!run.eggKinds.empty() || !run.eggPicks.empty() || run.hatchCollect))
+            resumed_.push_back({Kind::StartHatch, run, 0, 0, true});
         if (saved.cook && (any(run.cook) || run.cookCollect)) resumed_.push_back({Kind::StartCook, run, 0, 0, true});
         if (saved.produce && (run.produceMode == 1 || any(run.produce) || run.produceCollect)) {
             const int regions = saved.produceRegions ? saved.produceRegions : 15;
@@ -635,12 +741,13 @@ private:
         const auto units = [](int value) { return value >= 0 && value <= kMaximumUnits; };
         const auto validPicks = [&](const std::vector<EggPick>& picks) {
             return picks.size() <= kMaximumEntries && std::all_of(picks.begin(), picks.end(), [&](const EggPick& pick) {
-                return id(pick.kind) && pick.affixes.size() <= kMaximumEntries &&
+                return id(pick.kind) && units(pick.units) && pick.affixes.size() <= kMaximumEntries &&
                        std::all_of(pick.affixes.begin(), pick.affixes.end(), id) &&
                        std::is_sorted(pick.affixes.begin(), pick.affixes.end());
             });
         };
         return validPicks(s.eggPicks) && validPicks(s.eggPrismatic) &&
+               s.prismaticEggGuids.size() <= kMaximumEntries && s.collectRegions >= 0 && s.collectRegions <= 127 &&
                s.eggAffixFilter.size() <= kMaximumEntries &&
                std::all_of(s.eggAffixFilter.begin(), s.eggAffixFilter.end(), id) &&
                s.eggKinds.size() <= kMaximumEntries && std::all_of(s.eggKinds.begin(), s.eggKinds.end(), id) &&
@@ -738,10 +845,8 @@ private:
     }
     // A rising good shows the larger pre-rendered price with a red outline; anything else stays plain text.
     void PriceBadge(int percent) {
-        if (percent > 0 && percent < 100) {
-            icons_.DrawAsset("assets/prices/p" + std::to_string(percent) + ".png");
-            return;
-        }
+        if (percent > 0 && percent < 100 &&
+            icons_->DrawAsset("assets/prices/p" + std::to_string(percent) + ".png")) return;
         Text(Price(percent));
     }
     // Production buildings are discovered once per home: every building whose production group is
@@ -796,7 +901,7 @@ private:
         Discover(r);
         local_.stakes = hatchery_.Stakes(r);
         // While the home loads, a missing stake is not evidence of a withdrawal.
-        local_.kinds = hatchery_.Kinds(r, hatching_ && !local_.stakes.empty() && (!hatchRun_.eggKinds.empty() || !hatchRun_.eggPicks.empty()));
+        local_.kinds = hatchery_.Kinds(r, hatching_ && !local_.stakes.empty(), local_.stakes, local_.hatch, hatchDetails_.load());
         DistinguishEggNames(local_.kinds);
         std::erase_if(local_.savedAffixLabels, [&](const auto& label) {
             return std::find(settings.eggAffixFilter.begin(), settings.eggAffixFilter.end(), label.first)
@@ -814,7 +919,7 @@ private:
             if (found == cookProducts_.end()) {
                 std::array<int, kQualities> products{};
                 for (int quality = 1; quality <= kQualities; ++quality)
-                    if (const auto product = CookProduct(r, recipe.id, quality); product)
+                    if (const auto product = recipe.outputs[quality - 1]; product)
                         products[quality - 1] = RewardItem(r, product);
                 found = cookProducts_.emplace(recipe.id, products).first;
             }
@@ -913,7 +1018,7 @@ private:
             auto& row = local_.cookScan[recipe.id];
             for (int quality = 1; quality <= kQualities; ++quality) {
                 row[quality - 1] = -1;
-                if (!CookProduct(r, recipe.id, quality)) continue;
+                if (!recipe.outputs[quality - 1]) continue;
                 const auto materials = CookMaterials(r, recipe, quality, {});
                 int possible = materials.empty() ? 0 : INT32_MAX;
                 for (const auto& material : materials) possible = std::min(possible, material.per > 0 ? material.have / material.per : 0);
@@ -923,16 +1028,23 @@ private:
     }
 
     std::optional<home_schedule::Wake> TickHatch(Runtime& r) {
-        const auto [sent, collected, cancelled, skipped, missingCard, cardError, wake] =
+        const auto [sent, collected, cancelled, skipped, missingCard, cardError, wake, confirmed] =
             hatchery_.Tick(r, hatchRun_.eggKinds, hatchRun_.eggPicks, settingsSeen_.hatchCollect != 0,
-                           settingsSeen_.confirmWait, settingsSeen_.eggAffixFilter, hatchRun_.eggPrismatic);
+                           settingsSeen_.confirmWait, settingsSeen_.eggAffixFilter, hatchRun_.eggPrismatic,
+                           settingsSeen_.prismaticEggGuids, settingsSeen_.prismaticOwner);
+        if (confirmed && ConsumeEgg(hatchRun_.eggPicks, *confirmed)) {
+            std::scoped_lock guard(lock_);
+            ConsumeEgg(persisted_.eggPicks, *confirmed);
+            eggDeductions_.push_back(*confirmed);
+            SaveTargets();
+        }
         if (!cardError.empty() && !hatchCardWarned_) {
             hatchCardWarned_ = true;
             Log("catch cards unreadable, skipping prismatic picks and using unchecked defaults for others: " + cardError);
         }
-        local_.hatched += static_cast<std::uint64_t>(sent);
+        if (confirmed) ++local_.hatched;
         local_.collected += static_cast<std::uint64_t>(collected);
-        if (sent > 0) Note(F("workshop.log.hatch_sent", "Queued {0} eggs", {std::to_string(sent)}));
+        if (confirmed) Note(F("workshop.log.hatch_sent", "Queued {0} eggs", {"1"}));
         if (collected > 0) Note(F("workshop.log.hatch_collected", "Collected {0} hatches", {std::to_string(collected)}));
         if (cancelled > 0)
             Note(F("workshop.log.hatch_cancelled", "{0} eggs removed from the queue will be skipped this run",
@@ -952,6 +1064,10 @@ private:
             hatching_ = false;
             Note(T("workshop.log.no_stake", "Hatching stopped: no hatch stake in the home"));
         }
+        if (hatchRun_.eggKinds.empty() && hatchRun_.eggPicks.empty() &&
+            (!settingsSeen_.hatchCollect || (!local_.stakes.empty() && local_.hatch.current.empty() &&
+                std::none_of(local_.stakes.begin(), local_.stakes.end(), [](const auto& stake) { return stake.queued; }))))
+            hatching_ = false;
         if (!hatching_ || hatchHome_.waiting) return std::nullopt;
         return wake;
     }
@@ -992,10 +1108,16 @@ private:
             stock[product.item] = product.stock;
             for (const auto& material : product.materials) stock[material.item] = material.have;
         }
-        const bool collect = settingsSeen_.produceCollect != 0;
+        const bool collect = settingsSeen_.produceCollect && settingsSeen_.collectRegions;
         bool working{};
+        std::set<std::uint32_t> excludedFromCollect;
         const auto buildings = ProductionBuildings(r);
-        for (const auto& building : buildings)
+        for (const auto& building : buildings) {
+            if (collect && settingsSeen_.collectRegions != 127) {
+                const auto group = regionByGroup_.find(ProductionGroup(r, building.id));
+                const int region = group != regionByGroup_.end() ? group->second : 0;
+                if (!(settingsSeen_.collectRegions & (1 << region))) excludedFromCollect.insert(building.guid);
+            }
             for (auto* entry : QueueItems(r, building.data)) {
                 const auto recipe = static_cast<int>(r.Read<std::uint32_t>(entry, "productId", "System.UInt32"));
                 // Same counters as mill::Progress: remaining and finished but not yet collected.
@@ -1003,8 +1125,9 @@ private:
                 const auto done = r.Read<std::uint32_t>(entry, "finishCount", "System.UInt32");
                 auto& queued = inflight[recipe];
                 queued = produce::Saturate(static_cast<std::int64_t>(queued) + left + done);
-                if (left || (collect && done)) working = true;
+                if (left || (collect && done && !excludedFromCollect.contains(building.guid))) working = true;
             }
+        }
         auto planned = stock;
         for (const auto& product : local_.produce)
             planned[product.item] = produce::SaturatingAdd(planned[product.item],
@@ -1039,7 +1162,7 @@ private:
         }
         const auto result = produce_.Tick(r, buildings, orders,
             [&](int building, int recipe) { return productSites_[recipe].contains(building); }, false, collect,
-            settingsSeen_.confirmWait);
+            settingsSeen_.confirmWait, excludedFromCollect);
         AccountProduce(result, working);
         if (!producing_ || produceHome_.waiting) return std::nullopt;
         return result.wake;
@@ -1056,7 +1179,7 @@ private:
         }
         produceHome_ = {true, false};
         if (const int key = result.confirmedKey; key > 0) {
-            const int units = result.confirmedUnits * ProduceCount(key);
+            const int units = produce::SaturatingMul(result.confirmedUnits, ProduceCount(key));
             Note(F("produce.log.crafted", "Crafted {0} x{1}", {ProduceName(key), std::to_string(units)}));
             // Only the targets count on the running line; intermediates are only logged.
             if (auto it = local_.produceLeft.find(key); it != local_.produceLeft.end()) {
@@ -1310,6 +1433,8 @@ private:
         if (!guard) return;
         for (const auto& [target, units] : deductions_) Deduct(settings_, target.first, target.second, units);
         deductions_.clear();
+        for (const auto& pick : eggDeductions_) ConsumeEgg(settings_.eggPicks, pick);
+        eggDeductions_.clear();
         if (settingsDirty_) {
             persisted_ = settings_;
             SaveTargets();
@@ -1364,6 +1489,72 @@ private:
         }
     }
 
+    bool HatchSection(bool& open, const std::string& label, const char* id) {
+        if (Button((open ? "- " : "+ ") + label + "###" + id)) open = !open;
+        return open;
+    }
+    void DrawHatchOverview() {
+        auto& s = settings_;
+        const auto& list = shown_.hatch;
+        const auto label = [&](const VisibleEgg& egg) {
+            const auto name = egg.name.empty() ? "#" + std::to_string(egg.guid) : egg.name;
+            return egg.card == kPrismaticCard ? F("workshop.hatch.with_card", "{0} · Prismatic card", {name}) : name;
+        };
+        if (HatchSection(shinyOpen_, F("workshop.hatch.individual", "Prismatic cards by egg ({0})",
+                {std::to_string(list.shiny.size())}), "hatch-individual")) {
+            const bool otherOwner = s.prismaticOwner && list.owner != s.prismaticOwner && !s.prismaticEggGuids.empty();
+            if (otherOwner)
+                Wrapped(T("workshop.hatch.other_owner", "Another character owns this selection. Clear it to choose new eggs."));
+            if (!s.prismaticEggGuids.empty() && Button(T("workshop.hatch.clear_cards", "Clear individual card choices"))) {
+                s.prismaticEggGuids.clear();
+                s.prismaticOwner = 0;
+            }
+            if (!otherOwner && list.owner) for (const auto& egg : list.shiny) {
+                const bool guaranteed = std::binary_search(egg.affixes.begin(), egg.affixes.end(), 6);
+                const auto kind = guaranteed ? T("workshop.hatch.guaranteed", "Guaranteed shiny")
+                                             : T("workshop.hatch.chance", "Shiny rate up");
+                const auto id = std::to_string(egg.guid);
+                const auto title = F("workshop.hatch.one", "{0} · {1} · #{2}", {label(egg), kind, id}) + "###egg-card-" + id;
+                auto& chosen = s.prismaticEggGuids;
+                const auto at = std::find(chosen.begin(), chosen.end(), egg.guid);
+                int checked = at != chosen.end();
+                if (!ui_->checkbox(ui_->user, StringView(title), &checked)) continue;
+                if (checked && at == chosen.end() && chosen.size() < kMaximumEntries) {
+                    s.prismaticOwner = list.owner;
+                    chosen.push_back(egg.guid);
+                } else if (!checked && at != chosen.end()) chosen.erase(at);
+            }
+        }
+        auto details = hatchDetails_.load();
+        HatchSection(details, F("workshop.hatch.current", "Currently hatching ({0})", {std::to_string(list.current.size())}),
+                     "hatch-current");
+        if (details != hatchDetails_.exchange(details)) nextRefresh_ = {};
+        if (!details) return;
+        for (const auto& egg : list.current) {
+            Wrapped(F("workshop.hatch.stake_egg", "Stake #{0} · {1}", {std::to_string(egg.stake), label(egg)}));
+            const auto at = list.info.find(egg.kind);
+            if (at == list.info.end()) continue;
+            const auto& info = at->second;
+            if (!info.description.empty()) Wrapped(info.description);
+            const auto append = [&](std::string& row, const std::string& name, double percent) {
+                char buffer[32]{};
+                std::snprintf(buffer, sizeof(buffer), "%.2f", percent);
+                if (!row.empty()) row += "  ";
+                row += F("workshop.hatch.weight", "{0} {1}%", {name, buffer});
+            };
+            std::string species, rarity;
+            std::int64_t total{};
+            for (const auto& entry : info.species) total += entry.second;
+            if (total > 0) for (const auto& [name, weight] : info.species)
+                append(species, name, 100.0 * weight / static_cast<double>(total));
+            // Grade identifiers match the game's probability columns.
+            constexpr const char* grades[]{"SSR", "SR", "R5", "R4", "R3", "R2", "R1"};
+            for (std::size_t i{}; i < info.rarity.size(); ++i)
+                if (info.rarity[i]) append(rarity, grades[i], info.rarity[i] / 100.0);
+            if (!rarity.empty()) Wrapped(F("workshop.hatch.rarity", "Rarity {0}", {rarity}));
+            if (!species.empty()) Wrapped(F("workshop.hatch.possible", "Hatchable Kibo (estimated) {0}", {species}));
+        }
+    }
     void DrawHatch() {
         auto& s = settings_;
         const bool running = shown_.hatching;
@@ -1382,6 +1573,7 @@ private:
             Text(F("workshop.hatch.stake", "Hatch stake queue {0}/{1}, {2} hatched",
                    {std::to_string(stake.queued), std::to_string(stake.max), std::to_string(stake.ready)}));
         Check(T("workshop.hatch.collect", "Collect hatched kibo"), s.hatchCollect);
+        DrawHatchOverview();
         std::map<int, std::string> affixTags;
         for (const auto& kind : shown_.kinds)
             for (const auto& tag : kind.affixes) affixTags.emplace(tag.id, tag.name);
@@ -1392,11 +1584,11 @@ private:
             affixTags.emplace(id, found != shown_.savedAffixLabels.end()
                 ? found->second : F("workshop.hatch.affix_unknown", "Affix #{0}", {std::to_string(id)}));
         }
-        if (!shown_.kinds.empty() || !affixTags.empty()) {
+        if ((!shown_.kinds.empty() || !affixTags.empty()) &&
+            HatchSection(affixOpen_, F("workshop.hatch.filters", "Affix filters ({0})",
+                {std::to_string(s.eggAffixFilter.size())}), "hatch-affix-section")) {
             Text(T("workshop.hatch.affix_filter", "Only hatch eggs with affixes (any selected):"));
-            int position{};
             const auto filterButton = [&](const std::string& label, bool selected, auto&& click) {
-                if (position++ % 3) SameLine();
                 if (Selected(label, selected)) click();
             };
             filterButton(T("workshop.hatch.filter_all", "All") + "##affix-filter-all", s.eggAffixFilter.empty(),
@@ -1414,7 +1606,13 @@ private:
                 });
             }
         }
-        if (shown_.kinds.empty()) return;
+        if (!running && (!s.eggKinds.empty() || !s.eggPicks.empty()) &&
+            Button(T("workshop.hatch.clear", "Clear hatch choices"))) {
+            s.eggPicks.clear();
+            s.eggKinds.clear();
+        }
+        if (shown_.kinds.empty() || !HatchSection(kindsOpen_,
+                F("workshop.hatch.groups", "Egg groups ({0})", {std::to_string(shown_.kinds.size())}), "hatch-groups")) return;
         const bool filtering = !s.eggAffixFilter.empty();
         const auto matching = [&](const EggKind& kind) {
             return MatchesEggFilter(kind.signature, s.eggAffixFilter) ? kind.free : 0;
@@ -1428,6 +1626,7 @@ private:
             auto next = s.eggPicks;
             for (const auto& kind : shown_.kinds) {
                 if (kind.id != id) continue;
+                if (std::any_of(next.begin(), next.end(), [&](const auto& pick) { return pickMatches(pick, kind); })) continue;
                 if (next.size() >= kMaximumEntries) return false;
                 next.push_back({id, kind.signature});
             }
@@ -1458,12 +1657,13 @@ private:
                     }
             }
         }
-        if (!ui_->begin_table(ui_->user, StringView("workshop-eggs"), 5, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) return;
+        if (!ui_->begin_table(ui_->user, StringView("workshop-eggs"), 6, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) return;
         ui_->table_next_row(ui_->user);
         if (Column()) Text(T("workshop.col.egg", "Egg"));
         if (Column()) Text(T("workshop.col.affix", "Affixes"));
         if (Column()) Text(T("workshop.col.free", "Free"));
         if (Column()) Text(T("workshop.col.hatch", "Hatch"));
+        if (Column()) Wrapped(T("workshop.hatch.quantity", "Quantity (0 = continuous)"));
         if (Column()) Text(T("workshop.col.card", "Catch card"));
         bool anyShown{};
         for (const auto& kind : shown_.kinds) {
@@ -1480,7 +1680,7 @@ private:
                     if (!tags.empty()) tags += ", ";
                     tags += tag.name;
                 }
-                Text(tags.empty() ? "-" : tags);
+                Wrapped(tags.empty() ? "-" : tags);
             }
             if (Column()) Text(std::to_string(free));
             if (Column()) {
@@ -1502,6 +1702,21 @@ private:
                     }
                 } else if (running) {
                     Text(value ? (shownOrder > 0 ? std::to_string(shownOrder) : std::string{"-"}) : std::string{"-"});
+                }
+            }
+            if (Column()) {
+                const auto findPick = [&] {
+                    return std::find_if(s.eggPicks.begin(), s.eggPicks.end(), [&](const auto& pick) { return pickMatches(pick, kind); });
+                };
+                const auto at = findPick();
+                int amount = at == s.eggPicks.end() ? 0 : at->units;
+                if (running) Text(hatchOrder.contains({kind.id, kind.signature}) ? std::to_string(amount) : "-");
+                else if (ui_items::NumberField(ui_, "##hatch-units-" + rowId, amount, kMaximumUnits, -1.f) &&
+                         materializePicks(kind.id)) {
+                    const auto pick = findPick();
+                    if (pick != s.eggPicks.end()) pick->units = amount;
+                    else if (amount && s.eggPicks.size() < kMaximumEntries)
+                        s.eggPicks.push_back({kind.id, kind.signature, amount});
                 }
             }
             if (Column()) {
@@ -1584,28 +1799,26 @@ private:
         if (detail_ / 10 == recipe.id) quality = detail_ % 10;
         const auto id = std::to_string(recipe.id);
         const auto mapped = cookIcons_.find(recipe.id);
-        const auto dish = mapped != cookIcons_.end() && mapped->second[static_cast<std::size_t>(quality - 1)]
-            ? mapped->second[static_cast<std::size_t>(quality - 1)]
-            : recipe.products[static_cast<std::size_t>(quality - 1)];
-        if (dish > 0) {
-            icons_.Draw(dish);
-            SameLine();
-        }
+        const auto activeDish = recipe.products[static_cast<std::size_t>(quality - 1)];
+        const auto dish = activeDish || mapped == cookIcons_.end()
+            ? activeDish : mapped->second[static_cast<std::size_t>(quality - 1)];
+        if (dish > 0 && icons_->Draw(dish)) SameLine();
         if (Selected(Label(recipe.id, recipe.name) + "##cook-pick-" + id, detail_ / 10 == recipe.id))
             detail_ = detail_ / 10 == recipe.id ? 0 : CookKey(recipe.id, quality);
         Favorite(s.favoriteCooks, recipe.id, "cook-" + id);
         PriceBadge(recipe.price);
         const auto scan = shown_.cookScan.find(recipe.id);
         const auto row = "cook-targets-" + id;
-        if (!ui_->begin_table(ui_->user, StringView(row), kQualities, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) return;
+        if (!ui_->begin_table(ui_->user, StringView(row), recipe.fixedOutput ? 1 : kQualities, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) return;
         ui_->table_next_row(ui_->user);
         for (int q = 1; q <= kQualities; ++q) {
+            if (recipe.fixedOutput && q > 1) break;
             if (!Column() || !recipe.products[q - 1]) continue;
             const int key = CookKey(recipe.id, q);
             const auto suffix = std::to_string(key);
             const auto* job = FindCook(s, recipe.id, q);
             const auto actual = shown_.cookQuality.find(key);
-            auto label = std::to_string(q) + "*";
+            auto label = recipe.fixedOutput ? T("workshop.cook.fixed", "Fixed output") : std::to_string(q) + "*";
             if (actual != shown_.cookQuality.end() && actual->second && actual->second != q)
                 label += ">" + std::to_string(actual->second) + "*";
             if (Selected(label + "##grade-" + suffix, detail_ == key)) detail_ = detail_ == key ? 0 : key;
@@ -1633,8 +1846,12 @@ private:
             for (const auto& material : shown_.detailMaterials)
                 Text(F("workshop.material", "  {0} x{1} (have {2})",
                        {Label(material.item, material.name), std::to_string(material.per), std::to_string(material.have)}));
-        if (running) return;
         const auto* job = FindCook(s, recipe->id, detail_ % 10);
+        if (running) {
+            if (job && job->custom) Text(T("workshop.cook.custom", "Custom quality"));
+            return;
+        }
+        if (recipe->groups.empty()) return;
         int custom = job ? job->custom : 0;
         if (ui_->checkbox(ui_->user, StringView(T("workshop.cook.custom_toggle", "Set a quality per material")), &custom)) {
             auto* edit = EditCook(s, recipe->id, detail_ % 10);
@@ -1686,9 +1903,9 @@ private:
             Text(F("produce.run.running", "Running, {0} crafted", {std::to_string(shown_.produced)}));
         }
         if (!shown_.producing) {
-            if (Button(T("produce.mode.manual", "Manual targets"), s.produceMode == 0)) s.produceMode = 0;
+            if (Selected(T("produce.mode.manual", "Manual targets"), s.produceMode == 0)) s.produceMode = 0;
             SameLine();
-            if (Button(T("produce.mode.rising", "Today's rising goods"), s.produceMode == 1)) s.produceMode = 1;
+            if (Selected(T("produce.mode.rising", "Today's rising goods"), s.produceMode == 1)) s.produceMode = 1;
         }
         if (!shown_.producing && s.produceMode == 1) {
             SameLine();
@@ -1696,7 +1913,15 @@ private:
             s.risingUnits = std::max(1, s.risingUnits);
         }
         if (!shown_.producing && s.produceMode == 0) {
-            if (Button(T("workshop.action.clear_targets", "Clear targets"))) s.produce.clear();
+            if (Button(T("produce.clear_page", "Clear this page's targets"))) {
+                std::erase_if(s.produce, [&](const auto& job) {
+                    return std::any_of(products.begin(), products.end(), [&](const auto* product) {
+                        return product->recipe == job.recipe;
+                    });
+                });
+            }
+            SameLine();
+            if (Button(T("produce.clear_all", "Clear all production targets"))) s.produce.clear();
             SameLine();
             if (Button(T("produce.action.rising", "Fill rising goods"), !products.empty())) {
                 for (const auto* product : products) {
@@ -1718,6 +1943,14 @@ private:
                            {std::to_string(bench.queued), std::to_string(bench.max), std::to_string(bench.left), std::to_string(bench.done)}));
         }
         Check(T("workshop.collect", "Collect finished products"), s.produceCollect);
+        if (s.produceCollect) {
+            const int bit = 1 << region;
+            int enabled = (s.collectRegions & bit) != 0;
+            SameLine();
+            Check(T("produce.collect_page", "Collect on this page"), enabled);
+            if (enabled) s.collectRegions |= bit;
+            else s.collectRegions &= ~bit;
+        }
         if (products.empty()) {
             if (region != 0) Text(T("produce.no_region", "No matching building in the home"));
             return;
@@ -1747,7 +1980,7 @@ private:
         if (Selected(Label(product.item, product.name) + "##produce-pick-" + id, produceDetail_ == product.item))
             produceDetail_ = produceDetail_ == product.item ? 0 : product.item;
         SameLine();
-        icons_.Draw(product.item);
+        icons_->Draw(product.item);
         Favorite(s.favoriteProducts, product.recipe, "product-" + id);
         Text(F("produce.stock_line", "Stock {0}", {std::to_string(product.stock)}));
         SameLine();
@@ -1757,15 +1990,15 @@ private:
             const int requested = Choice(settings_, product.recipe);
             const int selected = requested >= 0 && requested < total ? requested : product.BestOption();
             const auto& option = product.options[static_cast<std::size_t>(selected)];
-            if (!running) {
+            if (!shown_.producing) {
                 if (Button("<##produce-option-prev-" + id))
                     SetChoice(settings_, product.recipe, requested <= -1 ? total - 1 : requested - 1);
                 SameLine();
             }
             if (requested < 0) { Text(T("produce.option.auto", "Auto")); SameLine(); }
-            if (icons_.Draw(option.item)) SameLine();
+            if (icons_->Draw(option.item)) SameLine();
             Text(F("produce.option.source", "{0} x{1}", {Label(option.item, option.name), std::to_string(option.per)}));
-            if (!running) {
+            if (!shown_.producing) {
                 SameLine();
                 if (Button(">##produce-option-next-" + id))
                     SetChoice(settings_, product.recipe, requested + 1 >= total ? -1 : requested + 1);
@@ -1801,7 +2034,7 @@ private:
         if (product == shown_.produce.end()) return;
         Text(F("produce.detail.title", "{0} in steps", {Label(product->item, product->name)}));
         SameLine();
-        icons_.Draw(product->item);
+        icons_->Draw(product->item);
         if (product->price != 0) {
             Text(T("produce.detail.price_label", "Today's price"));
             SameLine();
@@ -1896,7 +2129,7 @@ private:
     const Localizer* text_{};
     const CabbirdCoreServiceV1* core_{};
     const CabbirdUiServiceV1* ui_{};
-    ui_items::Icons icons_;
+    ui_items::Icons* icons_{};
     ConfigStore config_;
     ConfigStore resume_;
     std::atomic_bool resumeEnabled_{true};  // Render writes, Game reads
@@ -1923,6 +2156,9 @@ private:
     Shared status_;
     Settings persisted_;
     std::map<std::pair<bool, int>, int> deductions_;
+    std::vector<EggPick> eggDeductions_;
+    std::atomic_bool hatchDetails_{};
+    bool shinyOpen_{}, affixOpen_{true}, kindsOpen_{true};
 
     // Game-owned.
     native::Cache metadata_;

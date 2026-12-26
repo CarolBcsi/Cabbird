@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <span>
+#include <limits>
 #include <vector>
 
 namespace cabbird::plugins::home {
@@ -36,6 +37,17 @@ struct SellRewardPage {
     }
 };
 
+struct SellEstimate {
+    std::int64_t unit{}, total{};
+};
+
+inline SellEstimate EstimateSell(int price, int change, int count) noexcept {
+    if (price <= 0 || count <= 0 || change < -100) return {};
+    const auto unit = (price * (100LL + change) + 50) / 100;
+    if (unit > std::numeric_limits<std::int64_t>::max() / count) return {};
+    return {unit, unit * count};
+}
+
 struct SellRequest {
     int itemId{}, guid{}, num{};
 };
@@ -52,9 +64,10 @@ inline bool MatchesSellRequest(std::span<const SellBoxItem> items, SellRequest e
 
 inline bool MatchesSellBatch(std::span<const SellBoxItem> items,
                              std::span<const SellRequest> expected) {
-    if (items.size() != expected.size()) return false;
+    if (expected.empty() || items.size() != expected.size()) return false;
     std::vector<bool> matched(items.size());
     for (const auto& request : expected) {
+        if (request.itemId <= 0 || request.num <= 0) return false;
         bool found{};
         for (std::size_t i = 0; i < items.size(); ++i) {
             if (matched[i]) continue;

@@ -68,12 +68,13 @@ inline Object* Manager(Runtime& r, Kind kind) {
         : inventory::Static(r, inventory::World, "get_SoulEssenceMgr", kSoulManager);
 }
 // An unavailable list is not evidence that the last accessory was removed.
+inline Object* AccessoryList(Runtime& r, Object* manager) {
+    auto* list = inventory::Call(r, manager, "getAccessoryGuidList", "System.Collections.Generic.List<System.Int32>");
+    cabbird::plugins::native::Require(list != nullptr, "Accessory list unavailable");
+    return list;
+}
 inline std::vector<std::int32_t> Guids(Runtime& r, Object* manager, Kind kind) {
-    if (kind == Kind::Accessory) {
-        auto* list = inventory::Call(r, manager, "getAccessoryGuidList", "System.Collections.Generic.List<System.Int32>");
-        cabbird::plugins::native::Require(list != nullptr, "Accessory list unavailable");
-        return r.Ints(list, 10000);
-    }
+    if (kind == Kind::Accessory) return r.Ints(AccessoryList(r, manager), 10000);
     std::vector<std::int32_t> result;
     for (auto* key : r.Keys(inventory::Call(r, manager, "getSoulEssenceMap", "@ref"), 10000))
         result.push_back(r.Value<std::int32_t>(key));
@@ -154,7 +155,8 @@ inline bool ProbeControllingBattle(Runtime& r) {
         const auto* isInBattle = r.TryMethod("Lens.Gameplay.Modules.BigWorld.BattleManager",
             "IsInBattle", "System.Boolean", {kEntityHandle}, true);
         if (!isInBattle) return false;
-        return r.Value<bool>(r.Invoke(isInBattle, nullptr, {r.Payload(handle)}));
+        // EntityHandle is a managed class. Pass the reference directly.
+        return r.Value<bool>(r.Invoke(isInBattle, nullptr, {handle}));
     } catch (...) { return false; }
 }
 // A static, parameterless, bool-returning reading on `cls`. An absent method or invoke error -> false.
@@ -219,10 +221,9 @@ inline bool RecipeUnlocked(Runtime& r, Object* module, int productId, bool& foun
     }
     return false;
 }
-// The current count of owned accessories, used only as context in logs. No reliable accessory cap
-// was found in the dump, so bag-space is backstopped by the per-run craft cap in the window.
+// Idle checks need only the list size. Avoid enumerating and boxing every GUID.
 inline int AccessoryCount(Runtime& r, Object* manager) {
-    return manager ? static_cast<int>(Guids(r, manager, Kind::Accessory).size()) : 0;
+    return r.Value<std::int32_t>(inventory::Call(r, AccessoryList(r, manager), "get_Count", "System.Int32"));
 }
 // Sends one quick-production order. selectMaterial and the reward callback are both null: the
 // recipe's materials are fixed and the plugin does not rely on the order callback (§5 of the api
@@ -675,7 +676,7 @@ public:
         plan_.reset(); costs_ = nullptr; cursor_ = 0;
         done_ = 0; skipped_ = 0; busy_ = 0; code_ = 0; pendingCode_ = 0;
         resume_ = 0; deadline_ = 0; failingSince_ = 0; owner_ = 0;
-        row_.clear(); before_ = {};
+        row_.clear(); before_ = {}; noReplyProbe_ = {};
         state_ = State::Picking; active_ = false; finished_ = false;
         // fatal_ and its details are deliberately kept so the window can latch until reload.
     }
@@ -830,6 +831,7 @@ private:
                 // Same immutable table and fromLevel as the confirmed plan.
                 const auto& row = cost->cost[static_cast<std::size_t>(step.fromLevel)];
                 if (StepAllowed(row, allowed_) && Precheck(r, mine, bag, row)) {
+                    if (InBattle(r)) { Finish(r, kInBattle); return; }
                     row_ = row;
                     Send(r, manager, now, timeout);
                     return;

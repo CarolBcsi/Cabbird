@@ -177,7 +177,7 @@
     "error.craft-queue": "快速生产队列忙，稍后再试",
     "error.craft-unavailable": "生产模块不可用",
     "error.craft-all-skipped": "配方全部未解锁或材料不足，未做出任何件",
-    "error.in-battle": "处于战斗状态，无法强化，脱战后再试",
+    "error.in-battle": "战斗中无法强化或制作，脱战后再试",
     "tab.overflow": "防溢出",
     "m6.disabled": "随身做绿装已禁用：制作配表加载失败",
     "m6.fatal": "!! 强化已致命锁定，一键防溢出已禁用，直到插件重载",

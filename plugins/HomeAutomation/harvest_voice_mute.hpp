@@ -1,4 +1,5 @@
 #pragma once
+#include "action_pacing.hpp"
 
 // Silences the harvest sounds of requests sent by HomeAutomation without changing their results.
 // OnHarvest plays AK.Wwise.AudioManager.Play("Play_SFX_CHAR_Home_Ripe") and checks the crop
@@ -259,21 +260,21 @@ public:
         native::Require(service_ && service_->create && service_->refresh && service_->release &&
             service_->begin_callback && service_->end_callback && service_->with_runtime,
             "The method hook service is unavailable");
-        std::exception_ptr failure;
-        const auto install = [&](auto& hook) {
-            try { hook.Install(r, service_); } catch (...) { if (!failure) failure = std::current_exception(); }
-        };
-        install(sound_);
-        install(voice_);
-        if (failure) std::rethrow_exception(failure);
+        preparation_.Step([&](auto install) {
+            install(sound_);
+            install(voice_);
+        }, [&](auto& item) { item.Install(r, service_); });
     }
+    bool Pending() const noexcept { return preparation_.Pending(); }
     bool Live() const noexcept { return sound_.Live() || voice_.Live(); }
     void Disable() noexcept { sound_.Disable(); voice_.Disable(); }
     bool Stop() noexcept {
+        preparation_.Reset();
         const bool sound = sound_.Stop(), voice = voice_.Stop();
         return sound && voice;
     }
 private:
+    home_pacing::PreparationBatch preparation_;
     const CabbirdUnityMethodHookServiceV1* service_{};
     HarvestSoundMute sound_;
     HeroHarvestVoiceMute voice_;

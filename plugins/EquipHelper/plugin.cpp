@@ -151,6 +151,7 @@ void from_json(const Json& j, Settings& s) {
     s.overflowCheckInterval = j.value("overflowCheckInterval", def.overflowCheckInterval);
     s.overflowTriggerPercent = number("overflowTriggerPercent", def.overflowTriggerPercent);
     s.overflowScanTimeout = j.value("overflowScanTimeout", def.overflowScanTimeout);
+    s.overflowRetryDelay = j.value("overflowRetryDelay", def.overflowRetryDelay);
     s.enhanceParticles = def.enhanceParticles;
     if (const auto it = j.find("enhanceParticles"); it != j.end() && it->is_array() &&
         it->size() == s.enhanceParticles.size() && std::all_of(it->begin(), it->end(), [](const Json& v) { return v.is_boolean(); }))
@@ -391,7 +392,6 @@ struct Context {
     equiphelper::game::UpgradeRunner upgradeRunner;
     equiphelper::game::CraftRunner craftRunner;
     bool enhanceFatal{};        // an enhance run latched fatally; refuse new runs until reload
-    // the particle currency of the running piggy smelt
     // T26 one-key overflow guard orchestration (all written in the Game domain).
     bool chainEnhance{};                        // craft succeeded -> enhance after the next rescan
     equiphelper::EnhanceSettings chainSettings; // the enhance snapshot the chained pass runs with
@@ -407,21 +407,13 @@ struct Context {
         std::uint32_t owner;
         Settings settings;
         equiphelper::Balances balances;
-        bool Matches(std::uint32_t id, const Settings& options, const equiphelper::Balances& live) const {
-            return owner == id && settings == options && balances == live;
-        }
+        std::vector<equiphelper::Item> items;
+        int accessoryCount{};
+        int skips{};
     };
     std::optional<WatchIdle> watchIdle;
     std::string lastWatchSkip;
     std::string lastEvalSummary;
-    struct WatchCache {
-        bool valid{};
-        std::uint32_t owner{};
-        Settings settings;
-        std::vector<equiphelper::Item> items;
-        int accessoryCount{};
-        int skips{};
-    } watchCache;
     static constexpr int kMaxCachedSkips = 10;
     // overflowAutoFailed is read on the Render thread and written on the Game thread, so it is atomic.
     std::atomic<bool> overflowAutoFailed{false}; // the last auto run failed permanently; a manual run re-arms it
@@ -539,7 +531,7 @@ std::string CodeText(const sdk::Localizer& text, std::int32_t code) {
     case kCraftQueueBusy: return text.Text("error.craft-queue", "the quick-production queue is busy; try again later");
     case kProductUnavailable: return text.Text("error.craft-unavailable", "the production module is not available");
     case kCraftAllSkipped: return text.Text("error.craft-all-skipped", "every recipe was locked or short on materials; nothing made");
-    case kInBattle: return text.Text("error.in-battle", "in battle; enhance is unavailable, try again after leaving combat");
+    case kInBattle: return text.Text("error.in-battle", "wait until combat ends to enhance or craft");
     case 10019: case 10013: case 10036: return text.Text("error.equipped", "an item is equipped");
     case 10021: case 10035: return text.Text("error.locked", "an item is locked");
     case 10027: case 10026: return text.Text("error.missing", "an item no longer exists");
@@ -554,7 +546,8 @@ std::string CodeText(const sdk::Localizer& text, std::int32_t code) {
 
 bool IsTransientFail(std::int32_t code) {
     using namespace equiphelper::game;
-    return code == kNoReply || code == kUnavailable || code == kSendFailed || code == kTooFrequent;
+    return code == kNoReply || code == kUnavailable || code == kSendFailed || code == kTooFrequent ||
+        code == kCraftNoDeduct || code == kCraftNoFinish;
 }
 
 void ResetOverflowRetry(Context& c) {
@@ -565,9 +558,9 @@ void ResetOverflowRetry(Context& c) {
 
 void RegisterAutoOutcome(Context& c, ULONGLONG now, bool ok, bool transientSkip, std::int32_t code) {
     c.autoRun = false;
+    if (c.autoCancelRequested) { c.autoCancelRequested = false; c.overflowAutoFailed = true; ResetOverflowRetry(c); return; }
     if (ok) { c.overflowAutoFailed = false; ResetOverflowRetry(c); return; }
     if (transientSkip) return;
-    if (c.autoCancelRequested) { c.autoCancelRequested = false; c.overflowAutoFailed = true; ResetOverflowRetry(c); return; }
     if (IsTransientFail(code)) {
         ++c.overflowTransientFails;
         const auto wait = c.settings.overflowRetryDelay * static_cast<double>(equiphelper::RetryBackoffFactor(c.overflowTransientFails)) * 1000.0;
@@ -772,16 +765,25 @@ void LogFinished(Context& c) {
         std::to_string(c.runner.Done()) + "/" + std::to_string(c.runner.Total()) +
         " skipped=" + std::to_string(c.runner.Skipped()) + " code=" + std::to_string(c.runner.Code()));
 }
-void SettleUpgrade(Context& c, ULONGLONG oweAt) {
+void SettleUpgrade(Context& c, ULONGLONG now, ULONGLONG oweAt = 0) {
     if (!c.upgradeRunner.TakeFinished()) return;
-    const bool ok = c.upgradeRunner.Code() == 0 && !c.upgradeRunner.Fatal();
-    if (c.autoRun && !ok) c.overflowAutoFailed = true;
-    if (!c.autoRun && c.overflowFlow && ok && c.upgradeRunner.Done() >= 1) c.overflowAutoFailed = false;
-    c.autoRun = false;
+    const auto code = c.upgradeRunner.Code();
+    const bool ok = code == 0 && !c.upgradeRunner.Fatal();
+    if (c.autoRun) RegisterAutoOutcome(c, now, ok, code == equiphelper::game::kInBattle, code);
+    else if (c.overflowFlow && ok && c.upgradeRunner.Done() >= 1) {
+        c.overflowAutoFailed = false;
+        ResetOverflowRetry(c);
+    }
     c.overflowFlow = false;
     PublishUpgradeOp(c);
-    Owe(c, oweAt);
-    Log(c, c.upgradeRunner.Code() == 0 ? CABBIRD_CORE_LOG_LEVEL_V1_INFO : CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
+    Owe(c, oweAt ? oweAt : now);
+    if (code == equiphelper::game::kNoReply) {
+        const auto& p = c.upgradeRunner.NoReplyProbe();
+        Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "no reply; battle probes controlling=" + std::to_string(p.controlling) +
+            " mine=" + std::to_string(p.mine) + " field=" + std::to_string(p.field) +
+            " kibo=" + std::to_string(p.kibo) + " boss=" + std::to_string(p.boss));
+    }
+    Log(c, code == 0 ? CABBIRD_CORE_LOG_LEVEL_V1_INFO : CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
         "upgrade done " + std::to_string(c.upgradeRunner.Done()) + "/" + std::to_string(c.upgradeRunner.Total()) +
         " skipped=" + std::to_string(c.upgradeRunner.Skipped()) + " code=" + std::to_string(c.upgradeRunner.Code()) +
         (c.upgradeRunner.Fatal() ? " FATAL" : ""));
@@ -830,8 +832,6 @@ ChainResult StartChainEnhance(Context& c, native::Runtime& r) {
     return ChainResult::Started;
 }
 
-// logs a watch skip reason only when it differs from the previous one, so a steady state (e.g.
-// home-busy every interval) does not flood the log. Any run that actually proceeds clears this.
 bool AnyParticleOverTrigger(const Context& c, const equiphelper::Balances& balances, const equiphelper::EnhanceSettings& enh) {
     for (int i = 0; i < equiphelper::kParticleCount; ++i) {
         if (!enh.particles[static_cast<std::size_t>(i)]) continue;
@@ -846,6 +846,8 @@ void LogWatchSkip(Context& c, const std::string& reason) {
     c.lastWatchSkip = reason;
     Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "overflow watch skipped: " + reason);
 }
+
+bool StillIdle(Context& c, std::uint32_t owner, int accessoryCount, const equiphelper::Balances& live);
 
 // The background overflow guard (§5, default off). each interval it reads the LIVE balances (not
 // a possibly hours-old view) to decide whether any selected particle is over its trigger; only then
@@ -862,8 +864,10 @@ void RunOverflowWatch(Context& c, native::Runtime& r, ULONGLONG now) {
     else {
         c.overflowRetryWaiting.store(false);   // the retry window has passed; no longer waiting
         const auto owner = cabbird::plugins::inventory::Owner(r);
-        if (owner == 0 || !equiphelper::game::TablesReady(r) ||
-            !equiphelper::game::Manager(r, Kind::Accessory) || !equiphelper::game::Manager(r, Kind::Soul))
+        if (owner == 0 || !equiphelper::game::TablesReady(r))
+            skip = "world-not-ready";
+        else if (auto* manager = equiphelper::game::Manager(r, Kind::Accessory);
+                 !manager || !equiphelper::game::Manager(r, Kind::Soul))
             skip = "world-not-ready";
         else if (equiphelper::game::InBattle(r))
             skip = "in-battle";   // a real battle gate, independent of the home-store check below
@@ -880,7 +884,7 @@ void RunOverflowWatch(Context& c, native::Runtime& r, ULONGLONG now) {
             else if (!AnyParticleOverTrigger(c, balances, EnhanceOf(c.settings))) {
                 c.watchIdle.reset();
                 return;
-            } else if (c.watchIdle && c.watchIdle->Matches(owner, c.settings, balances)) {
+            } else if (c.watchIdle && StillIdle(c, owner, equiphelper::game::AccessoryCount(r, manager), balances)) {
                 LogWatchSkip(c, "no-work");
                 return;
             } else {
@@ -942,7 +946,13 @@ std::string BuildEvalSummary(const Context& c, const equiphelper::Balances& bal,
         if (cap <= 0 || cur * 100 < cap * static_cast<long long>(c.settings.overflowTriggerPercent)) continue;
         if (!first) s += " ";
         first = false;
-        s += std::to_string(equiphelper::kParticleFirst + i) + "=" + std::to_string(cur) + "/" + std::to_string(cap);
+        s += std::to_string(equiphelper::kParticleFirst + i);
+    }
+    s += "] particles=[";
+    for (std::size_t i = 0; i < bal.particle.size(); ++i) {
+        if (i) s += " ";
+        s += std::to_string(equiphelper::kParticleFirst + i) + "=" +
+            std::to_string(bal.particle[i]) + "/" + std::to_string(bal.particleCap[i]);
     }
     s += "] craft=pieces:" + std::to_string(craft.pieceCount);
     for (const auto& b : craft.blocked) s += " " + std::to_string(b.particle) + ":" + CraftBlockCode(b.reason);
@@ -954,6 +964,31 @@ std::string BuildEvalSummary(const Context& c, const equiphelper::Balances& bal,
     s += " ess31=" + std::to_string(bal.essence[0]) + " ess32=" + std::to_string(bal.essence[1]) +
          " uni=" + std::to_string(bal.uni);
     return s;
+}
+
+void LogEvaluation(Context& c, const equiphelper::Balances& balances, const equiphelper::EnhanceSettings& enh,
+                   const equiphelper::CraftPlan& craft, const equiphelper::EnhancePlan& enhance) {
+    const auto summary = BuildEvalSummary(c, balances, enh, craft, enhance);
+    if (c.lastEvalSummary == summary) return;
+    c.lastEvalSummary = summary;
+    Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "eval " + summary);
+}
+
+// Cached items may only suppress a scan. Always obtain a fresh inventory before starting work.
+bool StillIdle(Context& c, std::uint32_t owner, int accessoryCount, const equiphelper::Balances& live) {
+    auto& idle = *c.watchIdle;
+    if (idle.owner != owner || idle.settings != c.settings || idle.accessoryCount != accessoryCount ||
+        idle.skips >= Context::kMaxCachedSkips) return false;
+    if (idle.balances != live) {
+        const auto enh = EnhanceOf(c.settings);
+        const auto craft = equiphelper::BuildCraftPlan(idle.items, live, enh, CraftOf(c.settings), c.costs);
+        const auto enhance = equiphelper::BuildEnhancePlan(idle.items, live, enh, c.costs);
+        if (!craft.steps.empty() || (!c.settings.craftOnly && !enhance.steps.empty())) return false;
+        LogEvaluation(c, live, enh, craft, enhance);
+        idle.balances = live;
+    }
+    ++idle.skips;
+    return true;
 }
 
 // runs once a watch-requested scan has landed. Rebuilds the plan from the freshly scanned items
@@ -973,17 +1008,16 @@ void EvalWatchAfterScan(Context& c, native::Runtime& r, ULONGLONG now) {
         return;   // the fresh scan has not landed yet (or the account changed); try again next frame
     c.pendingWatchEval = false;
     const auto enh = EnhanceOf(c.settings);
-    const auto items = AccessoryItems(*view);
+    auto items = AccessoryItems(*view);
     const bool over = AnyParticleOverTrigger(c, view->balances, enh);
     const auto plan = equiphelper::BuildCraftPlan(items, view->balances, enh, CraftOf(c.settings), c.costs);
     const auto enhancePlan = equiphelper::BuildEnhancePlan(items, view->balances, enh, c.costs);
     const bool enhanceWork = !c.settings.craftOnly && !enhancePlan.steps.empty();
     // log one deduplicated summary of this evaluation (what is over trigger, the two plans and the
     // key balances), whether or not a run follows.
-    const auto summary = BuildEvalSummary(c, view->balances, enh, plan, enhancePlan);
-    if (c.lastEvalSummary != summary) { c.lastEvalSummary = summary; Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "eval " + summary); }
+    LogEvaluation(c, view->balances, enh, plan, enhancePlan);
     if (!over || (plan.steps.empty() && !enhanceWork)) {
-        if (over) c.watchIdle = Context::WatchIdle{view->owner, c.settings, view->balances};
+        if (over) c.watchIdle = Context::WatchIdle{view->owner, c.settings, view->balances, std::move(items), view->accessoryListed};
         LogWatchSkip(c, !over ? "trigger-cleared" : "no-work");
         return;
     }
@@ -1009,7 +1043,7 @@ void EvalWatchAfterScan(Context& c, native::Runtime& r, ULONGLONG now) {
     c.chainSettings = enh;
     c.pendingEnhanceAfterScan = false;
     c.lastWatchSkip.clear();
-    c.watchCache.valid = false;   // a run starts; the cached no-work reading no longer applies
+    c.watchIdle.reset();
     c.craftRunner.Begin(r, view->owner, plan.steps, &c.costs, enh, CraftOf(c.settings));
     Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "overflow auto run start pieces=" +
         std::to_string(plan.steps.size()) + " chain=" + std::to_string(c.settings.craftOnly ? 0 : 1));
@@ -1052,7 +1086,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
                     if (c.autoRun) c.autoCancelRequested = true;   // a cancel during the observe window must still latch hard
                     c.upgradeRunner.Cancel(r, input.now, upgradeWait);
                     if (c.upgradeRunner.Active()) PublishUpgradeOp(c);
-                    else SettleUpgrade(c, input.now + upgradeWait);
+                    else SettleUpgrade(c, input.now, input.now + upgradeWait);
                 } else if (c.runner.Active()) {
                     // A smelt still on its way changes the bag later; read it once the reply would be due.
                     const bool pending = c.runner.Cancel(r);
@@ -1181,7 +1215,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
                 c.chainEnhance = false;
             } else {
                 // Craft-only, a failure, or a cancel: no enhance pass; the flow ends here. An auto
-                // failure latches until a real manual run.
+                // outcome determines whether to skip, retry or pause.
                 // an auto run that placed no order and ended because the queue was busy, the
                 // product module was unreachable, or every recipe was locked/unaffordable is a transient
                 // skip, not a failure -- do not latch; the next interval retries. An in-battle stop is a
@@ -1247,7 +1281,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
             // request cannot be sent; a run whose end is not shown yet is published, logged and rescanned.
             const auto shown = c.op.load();
             if (c.upgradeRunner.Finished()) {
-                SettleUpgrade(c, c.retryAt);
+                SettleUpgrade(c, input.now, c.retryAt);
             } else if (c.upgradeRunner.Active()) {
                 PublishUpgradeOp(c);
             } else if (c.runner.Active() || (shown && shown->active)) {
@@ -1268,6 +1302,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
     try {
         if (auto settings = c.pendingSettings.exchange(nullptr)) {
             c.settings = *settings;
+            c.watchIdle.reset();
             if (!c.settings.overflowWatch) c.pendingWatchEval = false;
             if (!c.config.Queue(Json(c.settings))) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "settings could not be queued");
         }
@@ -2149,8 +2184,10 @@ void DrawOverflow(Context& c, const CabbirdUiServiceV1* ui, const View* view, co
             IntField(c, ui, c.text.Text("m6.trigger", "Trigger at % of cap"), s.overflowTriggerPercent, 100);
             if (s.overflowTriggerPercent < 50) s.overflowTriggerPercent = 50;
             SliderField(c, ui, c.text.Text("m6.scan-timeout", "Scan wait timeout (s)"), s.overflowScanTimeout, 10.f, 600.f);
+            SliderField(c, ui, c.text.Text("m6.retry-delay", "Retry delay after a transient failure (s)"), s.overflowRetryDelay, 30.f, 3600.f);
             wrapped(ui->user, StringView(c.text.Text("m6.watch-note", "Auto runs with no confirmation; it waits while busy, in battle or after a failed auto run")));
             if (c.overflowAutoFailed.load()) wrapped(ui->user, StringView(c.text.Text("m6.auto-failed", "The last auto run failed; run once manually to re-arm auto")));
+            else if (c.overflowRetryWaiting.load()) wrapped(ui->user, StringView(c.text.Text("m6.retry-wait", "The last auto run hit a transient failure and will retry automatically")));
         }
     }
     ui->separator(ui->user);
@@ -2442,6 +2479,9 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         c.watchIdle.reset();
         c.watchBeforeGen = 0;
         c.lastWatchSkip.clear();
+        c.lastEvalSummary.clear();
+        ResetOverflowRetry(c);
+        c.autoCancelRequested = false;
         c.autoRun = false;
         c.overflowNextCheck = 0;
         c.craftCache = {};
@@ -2487,7 +2527,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     d->name = StringView("Equip Helper");
     // Original EquipHelper, #283 and #291: Sakuya (GitHub: LA-Sakuya).
     d->author = StringView("Sakuya / CarolBicsi");
-    d->version = StringView("0.3.1");
+    d->version = StringView("0.3.2");
     d->struct_size = sizeof(*d);
     d->api_minor = CABBIRD_PLUGIN_API_V1_MINOR;
     d->on_load = Load;

@@ -97,10 +97,10 @@ class Panel final {
     };
 
 public:
-    CabbirdStatusV1 Bind(const CabbirdHostApiV1* host, const Localizer& text, const CabbirdCoreServiceV1* core) {
+    CabbirdStatusV1 Bind(const CabbirdHostApiV1* host, const Localizer& text, const CabbirdCoreServiceV1* core, ui_items::Icons& icons) {
         text_ = &text;
         core_ = core;
-        icons_.Bind(host);
+        icons_ = &icons;
         const auto status = config_.Bind(host, "home-automation-mill", Schema());
         if (!Succeeded(status)) return status;
         try {
@@ -188,7 +188,6 @@ public:
 
     // Lifecycle domain.
     bool Stop() {
-        icons_.Release();
         const bool settings = config_.Stop();
         return resume_.Stop() && settings;
     }
@@ -596,7 +595,7 @@ private:
                     icon = crop.out;
                 }
             const auto child = "mill-card-" + std::to_string(recipe.id);
-            if (icon > 0) icons_.Draw(icon);
+            if (icon > 0) icons_->Draw(icon);
             SameLine();
             if (!ui_->begin_child(ui_->user, StringView(child), 250.f, 260, 0)) {
                 ui_->end_child(ui_->user);
@@ -735,7 +734,7 @@ private:
     const Localizer* text_{};
     const CabbirdCoreServiceV1* core_{};
     const CabbirdUiServiceV1* ui_{};
-    ui_items::Icons icons_;
+    ui_items::Icons* icons_{};
     ConfigStore config_;
     ConfigStore resume_;
     std::atomic_bool resumeEnabled_{true};  // Render writes, Game reads

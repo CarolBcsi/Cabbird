@@ -68,8 +68,19 @@ struct EggKind {
 struct EggPick {
     int kind{};
     std::vector<int> affixes;
+    int units{}; // 0 keeps continuous hatching from the original checkbox
     bool operator==(const EggPick&) const = default;
 };
+inline bool ConsumeEgg(std::vector<EggPick>& picks, const EggPick& confirmed) {
+    const auto it = std::find_if(picks.begin(), picks.end(), [&](const auto& p) {
+        return p.kind == confirmed.kind && p.affixes == confirmed.affixes;
+    });
+    if (it == picks.end() || it->units <= 0) return false;
+    if (!--it->units) picks.erase(it);
+    return true;
+}
+// JP common_item 1000091, egg_affix 5 and 6. These are table identifiers.
+inline constexpr int kPrismaticCard = 1000091;
 inline bool ShinyEgg(const std::vector<int>& tags) {
     // JP egg_affix: increased and guaranteed flash, respectively.
     return std::any_of(tags.begin(), tags.end(), [](int id) { return id == 5 || id == 6; });
@@ -82,6 +93,24 @@ inline bool MatchesEggFilter(const std::vector<int>& tags, const std::vector<int
 struct Stake {
     std::uint32_t guid{};
     int queued{}, max{}, ready{};
+    std::vector<std::uint32_t> eggs;
+};
+
+struct VisibleEgg {
+    std::uint32_t guid{}, stake{};
+    int kind{}, card{};
+    std::vector<int> affixes;
+    std::string name;
+};
+struct EggInfo {
+    std::string description;
+    std::vector<std::pair<std::string, int>> species;
+    std::array<int, 7> rarity{};
+};
+struct HatchList {
+    std::vector<VisibleEgg> current, shiny;
+    std::map<int, EggInfo> info;
+    std::uint32_t owner{};
 };
 struct CookGroup {
     int group{};
@@ -92,8 +121,22 @@ struct CookRecipe {
     bool locked{};
     std::string name;
     std::vector<CookGroup> groups;  // materials whose quality decides the dish
-    std::array<int, 5> products{};  // dish item per quality 1..5, 0 when the recipe has no such quality
+    std::array<int, 5> products{};  // dish item per quality 1..5
+    std::array<int, 5> outputs{};   // recipe outputs for order confirmation
+    bool fixedOutput{};
 };
+
+// JP uses a single "0#product" for ungraded dishes. Slot one keeps the
+// existing target and resume format, without inventing five grades.
+inline void SetCookOutputs(CookRecipe& recipe, const std::vector<std::vector<std::int32_t>>& rows) {
+    recipe.outputs = {};
+    recipe.fixedOutput = rows.size() == 1 && rows.front().size() == 2 && rows.front()[0] == 0;
+    for (const auto& pair : rows) {
+        if (pair.size() != 2 || pair[1] <= 0) continue;
+        const int grade = recipe.fixedOutput ? 1 : pair[0];
+        if (grade >= 1 && grade <= 5) recipe.outputs[grade - 1] = pair[1];
+    }
+}
 // One entry of a production page: the product it orders, its output item and how many it makes.
 // region: 0 general production, 1 resonance stone table, 2 element stone furnace, 3 alchemy table.
 struct Product {
@@ -301,6 +344,8 @@ public:
             Stake row{stake.guid, 0, MaxQueue(r, module, stake.id), 0};
             for (auto* entry : QueueItems(r, stake.data)) {
                 ++row.queued;
+                const auto egg = r.Read<std::uint32_t>(entry, "specialGuid", "System.UInt32");
+                if (egg) row.eggs.push_back(egg);
                 if (Ready(r, entry, now)) ++row.ready;
             }
             result.push_back(row);
@@ -308,16 +353,49 @@ public:
         return result;
     }
 
-    std::vector<EggKind> Kinds(Runtime& r, bool hatching) {
+    std::vector<EggKind> Kinds(Runtime& r, bool hatching, const std::vector<Stake>& stakes,
+                               HatchList& list, bool details) {
+        list.current.clear();
+        list.shiny.clear();
+        list.owner = 0;
         std::map<std::pair<int, std::vector<int>>, int> free;
-        for (const auto& egg : Eggs(r)) {
+        std::string cardError;
+        const auto eggs = Eggs(r, &cardError, list.owner, details ? &stakes : nullptr);
+        std::map<int, std::string> names;
+        const auto nameOf = [&](int id) -> const std::string& {
+            const auto [entry, added] = names.try_emplace(id);
+            if (added) entry->second = EggName(r, id);
+            return entry->second;
+        };
+        std::map<std::uint32_t, std::uint32_t> queued;
+        for (const auto& stake : stakes) for (const auto guid : stake.eggs) queued[guid] = stake.guid;
+        for (const auto& egg : eggs) {
             if (hatching && Observe(egg)) ++cancelledSinceTick_;
-            if (egg.free) ++free[{egg.kind, egg.affixes}];
+            const auto at = queued.find(egg.guid);
+            const auto stake = at != queued.end() ? at->second : egg.stake;
+            if (at != queued.end()) queued.erase(at);
+            if (egg.free && !stake) ++free[{egg.kind, egg.affixes}];
+            if (stake || (egg.free && ShinyEgg(egg.affixes))) {
+                auto& out = stake ? list.current : list.shiny;
+                out.push_back({egg.guid, stake, egg.kind, egg.card, egg.affixes, nameOf(egg.kind)});
+            }
         }
+        // Queued eggs may no longer appear in GetAllEgg.
+        for (const auto& [guid, stake] : queued) list.current.push_back({guid, stake});
+        if (details) {
+            for (const auto& egg : list.current) {
+                if (!egg.kind || list.info.contains(egg.kind)) continue;
+                try { list.info.emplace(egg.kind, Describe(r, egg.kind)); }
+                catch (...) {} // Missing optional details cannot stop other production.
+            }
+        }
+        std::erase_if(list.info, [&](const auto& row) {
+            return !std::any_of(list.current.begin(), list.current.end(), [&](const auto& egg) { return row.first == egg.kind; });
+        });
         std::vector<EggKind> result;
         for (const auto& [key, count] : free) {
             const auto& [id, tags] = key;
-            EggKind kind{id, count, EggName(r, id), tags};
+            EggKind kind{id, count, nameOf(id), tags};
             for (const auto tag : tags) {
                 kind.affixes.push_back({tag, count, AffixLabel(r, tag)});
             }
@@ -340,11 +418,13 @@ public:
         int missingCard{};  // one such card, 0 for none
         std::string cardError;  // why catch cards could not be read; eggs then go out without the card check
         home_schedule::Wake wake;
+        std::optional<EggPick> confirmed;
     };
     // kinds: egg kinds to hatch, in priority order.
     TickResult Tick(Runtime& r, const std::vector<int>& kinds, const std::vector<EggPick>& picks,
                     bool collect, double confirmWait, const std::vector<int>& filter,
-                    const std::vector<EggPick>& prismatic) {
+                    const std::vector<EggPick>& prismatic, const std::vector<std::uint32_t>& individuals,
+                    std::uint32_t individualOwner) {
         auto* module = Products(r, Store(r));
         const auto now = ServerNow(r);
         const auto stakes = Find(r);
@@ -387,8 +467,15 @@ public:
             }
             return it->second > 0;
         };
+        std::uint32_t owner{};
+        const auto individual = [&](const Egg& egg) {
+            return owner && (!individualOwner || owner == individualOwner) &&
+                std::find(individuals.begin(), individuals.end(), egg.guid) != individuals.end();
+        };
         const auto wantsPrismatic = [&](const Egg& egg) {
-            return ShinyEgg(egg.affixes) && std::any_of(prismatic.begin(), prismatic.end(),
+            if (!ShinyEgg(egg.affixes)) return false;
+            if (individual(egg)) return true;
+            return std::any_of(prismatic.begin(), prismatic.end(),
                 [&](const EggPick& pick) { return pick.kind == egg.kind && pick.affixes == egg.affixes; });
         };
         const auto available = [&](const Egg& egg) {
@@ -398,7 +485,10 @@ public:
         const auto cardOf = [&](const Egg& egg) { return wantsPrismatic(egg) ? kPrismaticCard : egg.card; };
         // Keep bag reads lazy. Failure after collecting must not lose the confirmed request count.
         try {
-            eggs = Eggs(r, &result.cardError);
+            eggs = Eggs(r, &result.cardError, owner);
+            // Within one selected signature, reserve a finite quota for
+            // individually chosen eggs before considering otherwise identical ones.
+            if (!individuals.empty()) std::stable_partition(eggs.begin(), eggs.end(), individual);
             for (const auto& egg : eggs) {
                 if (Observe(egg)) ++result.cancelled;
                 if (!available(egg)) continue;
@@ -419,8 +509,17 @@ public:
             const bool queued = std::any_of(eggs.begin(), eggs.end(), [&](const Egg& e) {
                 return e.guid == pending_->egg && e.stake == pending_->stake;
             });
-            if (queued) pending_.reset();
-            else if (Seconds(pending_->sent) < confirmWait) return result;
+            const auto confirms = [&](const auto& stake) {
+                if (stake.guid != pending_->stake) return false;
+                for (auto* entry : QueueItems(r, stake.data))
+                    if (r.Read<std::uint32_t>(entry, "specialGuid", "System.UInt32") == pending_->egg) return true;
+                return false;
+            };
+            if (queued || std::any_of(stakes.begin(), stakes.end(), confirms)) {
+                result.confirmed = std::move(pending_->pick);
+                pending_.reset();
+                return result;
+            } else if (Seconds(pending_->sent) < confirmWait) return result;
             else {
                 refused_.insert(pending_->egg);
                 pending_.reset();
@@ -489,7 +588,7 @@ public:
             auto guid = chosen->guid;
             r.Invoke(r.Method("Azur.Gameplay.PlayerModule.PetManager", "ReqHatchPetEgg", "System.Void",
                 {"System.UInt32", "System.UInt32", "Azur.Gameplay.Core.Net.OnNetMsgCallback"}), manager, {&building, &guid, nullptr});
-            pending_ = Pending{guid, stake.guid, Clock::now()};
+            pending_ = Pending{guid, stake.guid, Clock::now(), {chosen->kind, chosen->affixes}};
             ++result.sent;
             break;
         }
@@ -499,7 +598,6 @@ public:
     [[nodiscard]] bool Refused() const noexcept { return !refused_.empty(); }
 
 private:
-    static constexpr int kPrismaticCard = 1000091;  // 幻彩的星结卡
     struct PendingCard {
         std::uint32_t egg{};
         Clock::time_point sent;
@@ -516,6 +614,7 @@ private:
     struct Pending {
         std::uint32_t egg{}, stake{};
         Clock::time_point sent;
+        EggPick pick;
     };
     // Only a previously queued egg now present without a stake was withdrawn.
     // A missing row alone may be a completed hatch or an incomplete snapshot.
@@ -567,13 +666,14 @@ private:
         const auto finish = r.Read<std::uint32_t>(entry, "finishTime", "System.UInt32");
         return finish > 0 && finish <= now;
     }
-    // cardError: read each egg's catch card, for hatching only; null leaves cards 0. The egg list is also read
-    // every check for the kinds on the page, which runs ahead of cooking and goods, so a client without the
-    // card members must not stop it: the reason goes to cardError and every card stays 0 (no card check).
-    static std::vector<Egg> Eggs(Runtime& r, std::string* cardError = nullptr) {
+    // The catalog is refreshed before cooking and goods. Missing card data
+    // must not prevent either task, or authorize a prismatic card change.
+    static std::vector<Egg> Eggs(Runtime& r, std::string* cardError, std::uint32_t& owner,
+                                 const std::vector<Stake>* stakes = nullptr) {
         auto* players = r.Invoke(r.Method("Lens.Gameplay.Modules.Azur.AzurWorld", "get_playerMgr",
             "Azur.Gameplay.PlayerModule.PlayerManager", {}, true));
         native::Require(players != nullptr, "Player manager is not active");
+        owner = r.Value<std::uint32_t>(Call(r, players, "get_myPlayerId", "System.UInt32"));
         auto* data = Call(r, players, "get_myPlayerData", "Azur.Gameplay.PlayerModule.MyPlayerData");
         native::Require(data != nullptr, "Player data is not active");
         auto* store = Call(r, data, "get_petData", "Lens.Gameplay.UI.PetStore");
@@ -610,6 +710,20 @@ private:
                                   !r.Read<bool>(egg, "lockState", "System.Boolean") && stake == 0,
                               stake, static_cast<int>(card ? card : fallback), std::move(tags), static_cast<int>(card)});
         }
+        // GetAllEgg can omit items moved to a stake. GetEggData with
+        // isCreate=false is a read-only lookup of that exact GUID.
+        if (stakes) for (const auto& stake : *stakes) for (auto guid : stake.eggs) {
+            if (std::any_of(result.begin(), result.end(), [&](const auto& e) { return e.guid == guid; })) continue;
+            try {
+                bool create{};
+                auto* egg = Call(r, store, "GetEggData", "Lens.Gameplay.UI.PetEggData",
+                    {"System.UInt32", "System.Boolean"}, {&guid, &create});
+                if (!egg || r.Read<std::uint32_t>(egg, "guid", "System.UInt32") != guid) continue;
+                const auto kind = r.Read<std::uint32_t>(egg, "configId", "System.UInt32");
+                const auto card = readCard([&] { return r.Read<std::uint32_t>(egg, "cardId", "System.UInt32"); });
+                result.push_back({guid, static_cast<int>(kind), false, stake.guid, static_cast<int>(card)});
+            } catch (...) {} // Preserve the queue GUID if optional details are unavailable.
+        }
         if (cardError && !cards)
             for (auto& egg : result) egg.card = 0;
         return result;
@@ -635,6 +749,40 @@ private:
         }
         return result;
     }
+    static EggInfo Describe(Runtime& r, int kind) {
+        EggInfo info;
+        const auto plain = [&](Object* row, const char* field) {
+            if (!row) return std::string{};
+            auto* name = Call(r, row, field, "Lens.Gameplay.Modules.BigWorld.Config.LangString");
+            return name ? PlainText(Text(r, Call(r, name, "get_value", "System.String"))) : std::string{};
+        };
+        auto* egg = Row(r, "TDPetEgg", kind);
+        info.description = plain(egg, "get_desc");
+        // JP probList describes rarity, independently of species weights.
+        auto* rules = Row(r, "TDEggProbList", Int(r, egg, "get_probList"));
+        std::size_t index{};
+        for (const auto* field : {"get_probability_SSR", "get_probability_SR", "get_probability_R5",
+                                  "get_probability_R4", "get_probability_R3", "get_probability_R2", "get_probability_R1"})
+            info.rarity[index++] = Int(r, rules, field);
+        auto* item = Row(r, "TDEggPoolitem", kind);
+        std::map<int, int> weights;
+        for (const auto* field : {"get_kipopool1", "get_kipopool2", "get_kipopool3", "get_kipopool4"}) {
+            const auto id = Int(r, item, field);
+            if (!id) continue;
+            auto* pool = Row(r, "TDEggPooltype", id);
+            if (!pool) return info; // Do not normalize a truncated distribution.
+            for (const auto& pair : Pairs(r, pool, "get_poolTypeProb")) {
+                if (pair.size() != 2 || pair[0] <= 0 || pair[1] <= 0) return info;
+                weights[pair[0]] += pair[1];
+            }
+        }
+        for (const auto& [id, weight] : weights) {
+            auto name = plain(Row(r, "TDPet", id), "get_name");
+            if (name.empty()) name = "#" + std::to_string(id);
+            info.species.emplace_back(std::move(name), weight);
+        }
+        return info;
+    }
     static AffixText AffixName(Runtime& r, int id) {
         auto* row = Row(r, "TDEggAffix", id);
         if (!row) return {"#" + std::to_string(id), {}};
@@ -645,10 +793,14 @@ private:
             } catch (...) { return {}; }
         };
         auto shortName = read("get_affixname");
-        const auto detail = read("get_name");
-        if (shortName.empty()) shortName = detail;
+        const auto description = read("get_affixtxt");
+        const auto name = read("get_name");
+        if (shortName.empty()) shortName = name;
         if (shortName.empty()) shortName = "#" + std::to_string(id);
-        return {shortName, detail};
+        std::string detail = shortName;
+        if (!description.empty()) detail += " · " + description;
+        if (!name.empty() && name != shortName) detail += " (" + name + ")";
+        return {std::move(shortName), std::move(detail)};
     }
     std::map<int, std::string> affixLabels_;
     std::optional<PendingCard> pendingCard_;
@@ -683,7 +835,8 @@ public:
     // allowed(building id, recipe): whether a building can make a recipe. cook: ReqCook, else ReqNormalProductStart.
     template<class Allowed>
     OrderResult Tick(Runtime& r, const std::vector<Building>& buildings, const std::vector<std::pair<Order, int>>& orders,
-                     Allowed&& allowed, bool cook, bool collect, double confirmWait) {
+                     Allowed&& allowed, bool cook, bool collect, double confirmWait,
+                     const std::set<std::uint32_t>& excludedFromCollect = {}) {
         OrderResult result;
         if (buildings.empty()) { result.outcome = Outcome::NoSite; return result; }
         auto* module = Products(r, Store(r));
@@ -712,7 +865,7 @@ public:
                 return result;
             }
         }
-        if (collect) result.collected = Collect(r, module, buildings, now, confirmWait);
+        if (collect) result.collected = Collect(r, module, buildings, now, confirmWait, excludedFromCollect);
         std::vector<int> queued;
         bool room{};
         for (const auto& building : buildings) {
@@ -722,7 +875,7 @@ public:
         // Full: every queue is taken, orders wait. Idle: a queue is free but no order can go now.
         if (!room) {
             result.outcome = Outcome::Full;
-            result.wake = NextWake(r, buildings, now, collect, result.collected > 0, confirmWait);
+            result.wake = NextWake(r, buildings, now, collect, result.collected > 0, confirmWait, excludedFromCollect);
             return result;
         }
         for (const auto& [order, wanted] : orders) {
@@ -745,7 +898,7 @@ public:
             }
         }
         result.outcome = Outcome::Idle;
-        result.wake = NextWake(r, buildings, now, collect, result.collected > 0, confirmWait);
+        result.wake = NextWake(r, buildings, now, collect, result.collected > 0, confirmWait, excludedFromCollect);
         return result;
     }
 
@@ -757,7 +910,7 @@ private:
         Clock::time_point sent;
     };
     home_schedule::Wake NextWake(Runtime& r, const std::vector<Building>& buildings, double now, bool collect,
-                                 bool requestInFlight, double confirmWait) {
+                                 bool requestInFlight, double confirmWait, const std::set<std::uint32_t>& excludedFromCollect) {
         if (requestInFlight) return home_schedule::Immediate();
         home_schedule::Timers timers;
         const auto localNow = Clock::now();
@@ -768,7 +921,7 @@ private:
                 else return home_schedule::Immediate();
                 continue;
             }
-            if (!collect || queue.done <= 0) continue;
+            if (!collect || queue.done <= 0 || excludedFromCollect.contains(building.guid)) continue;
             const auto it = collecting_.find(building.guid);
             if (it == collecting_.end()) return home_schedule::Immediate();
             const double remaining = confirmWait - std::chrono::duration<double>(localNow - it->second).count();
@@ -793,9 +946,11 @@ private:
     }
     // A building is collected once its whole queue is done, never halfway. A request is not repeated for the
     // same building within the confirm wait, so a full bag or a slow reply does not resend it every tick.
-    int Collect(Runtime& r, Object* module, const std::vector<Building>& buildings, double now, double confirmWait) {
+    int Collect(Runtime& r, Object* module, const std::vector<Building>& buildings, double now, double confirmWait,
+                const std::set<std::uint32_t>& excludedFromCollect) {
         int collected{};
         for (const auto& building : buildings) {
+            if (excludedFromCollect.contains(building.guid)) continue;
             const auto queue = mill::Progress(r, building.data, now);
             if (queue.left != 0 || queue.done <= 0 || !r.Value<bool>(Call(r, building.data, "CanReward", "System.Boolean"))) continue;
             if (const auto it = collecting_.find(building.guid);
@@ -839,6 +994,7 @@ inline std::vector<CookRecipe> CookRecipes(Runtime& r, const Layout& layout, std
         recipe.name = name ? *name : Text(r, r.Read<Object*>(config, "ItemName", "System.String"));
         auto* row = Row(r, "TDProductsMultiQuality", recipe.id);
         if (!row) continue;
+        SetCookOutputs(recipe, Pairs(r, row, "get_productId"));
         for (const auto& need : Pairs(r, row, "get_calculateNeedMaterial")) {
             if (need.empty()) continue;
             CookGroup group{need[0], {}};
@@ -854,15 +1010,6 @@ inline std::vector<CookRecipe> CookRecipes(Runtime& r, const Layout& layout, std
         result.push_back(std::move(recipe));
     }
     return result;
-}
-
-// The dish a recipe makes at one quality (TDProductsMultiQuality.productId is "quality#product").
-inline int CookProduct(Runtime& r, int recipe, int quality) {
-    auto* row = Row(r, "TDProductsMultiQuality", recipe);
-    if (!row) return 0;
-    for (const auto& output : Pairs(r, row, "get_productId"))
-        if (output.size() >= 2 && output[0] == quality) return output[1];
-    return 0;
 }
 
 inline int CookProduct(Runtime& r, std::int32_t recipe, const std::vector<int>& selected) {
@@ -906,7 +1053,7 @@ inline CookSelection SelectCook(Runtime& r, const CookRecipe& recipe, int qualit
                                 const std::map<int, int>& overrides, bool anyQuality) {
     const auto read = [&](int grade) {
         CookSelection selected;
-        selected.product = CookProduct(r, recipe.id, grade);
+        selected.product = recipe.outputs[grade - 1];
         if (!selected.product) return selected;
         selected.quality = grade;
         selected.materials = CookMaterials(r, recipe, grade, overrides);
@@ -916,7 +1063,7 @@ inline CookSelection SelectCook(Runtime& r, const CookRecipe& recipe, int qualit
             selected.product = CookProduct(r, recipe.id, items);
             selected.quality = 0;
             for (int actual = 1; actual <= 5; ++actual)
-                if (selected.product && CookProduct(r, recipe.id, actual) == selected.product) {
+                if (selected.product && recipe.outputs[actual - 1] == selected.product) {
                     selected.quality = actual;
                     break;
                 }

@@ -37,14 +37,16 @@ struct Settings {
     std::array<double, 3> position{}, rotation{};
     std::uint32_t page{}, pageSize{8}, trackedKey{}, tracedKey{}, sideKey{};
     float width{600}, height{670};
+    int watchCoordinates{1};
     bool operator==(const Settings&) const = default;
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, relative, setRotation, trackRoles, crossMap,
                                                 snapGround, closeMap, mapGround, mapKey, pointFile, pointFilter, pointPage,
                                                 position, rotation, page, pageSize, trackedKey, tracedKey, sideKey,
-                                                width, height)
+                                                width, height, watchCoordinates)
 Json Schema() {
     auto schema = ObjectSchema({{"relative", ToggleSchema()},
+                         {"watchCoordinates", ToggleSchema()},
                          {"setRotation", ToggleSchema()},
                          {"trackRoles", ToggleSchema()},
                          {"crossMap", ToggleSchema()},
@@ -64,12 +66,12 @@ Json Schema() {
                          {"height", NumberSchema(100, 8192)}});
     // Existing version-2 documents predate the new optional settings.
     auto& required = schema["required"];
-    for (const auto* key : {"snapGround", "closeMap", "mapGround", "mapKey", "pointFile", "pointFilter", "pointPage"})
+    for (const auto* key : {"watchCoordinates", "snapGround", "closeMap", "mapGround", "mapKey", "pointFile", "pointFilter", "pointPage"})
         std::erase_if(required.get_ref<Json::array_t&>(), [&](const auto& value) { return value == key; });
     return schema;
 }
 bool Valid(const Settings& s) {
-    return Toggle(s.relative) && Toggle(s.setRotation) && Toggle(s.trackRoles) &&
+    return Toggle(s.relative) && Toggle(s.setRotation) && Toggle(s.trackRoles) && Toggle(s.watchCoordinates) &&
            Toggle(s.crossMap) && Toggle(s.snapGround) && Toggle(s.closeMap) && Toggle(s.mapGround) && s.mapKey <= 255 &&
            !s.pointFile.empty() && s.pointFile.size() <= 240 && s.pointFilter.size() <= 160 && s.pointPage <= 10000 &&
            InRange(s.position, -1e6, 1e6) && InRange(s.rotation, -1e6, 1e6) && s.page <= 1000000 &&
@@ -203,6 +205,10 @@ struct Context {
     int cursorPollFrames{};
     std::mutex settingsMutex;
     Settings settings, effective;
+    // Cabbird's archived PlayerCoords reading. Protected by settingsMutex,
+    // independent of the live Model used for targeting and movement.
+    CabbirdUnityPlayerSnapshotV1 coordinateReading{sizeof(coordinateReading)};
+    bool refreshCoordinates{};
     std::atomic_bool readPositionRequested{}, coordinateTeleportRequested{};
     std::atomic_bool tracking{}, rescan{}, busy{};
     std::atomic_bool readTracked{}, teleportTracked{}, hotkeyTeleport{};
@@ -1939,6 +1945,12 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
             std::scoped_lock lock(c.settingsMutex);
             c.effective = c.settings;
             PublishEffectiveLocked(c);
+            auto& reading = c.coordinateReading;
+            if (c.settings.watchCoordinates || c.refreshCoordinates || !live || !PlayerValid(reading) ||
+                reading.entity_id != player.entity_id || reading.generation != player.generation) {
+                reading = player;
+                c.refreshCoordinates = false;
+            }
         }
         c.hotkeys.Update();
         auto ctrlClick = c.ctrlClick.Take();
@@ -2355,11 +2367,24 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
 void DrawManualTab(Context& c, const Model* model, bool live, bool available) {
     auto& s = c.settings;
     const auto* ui = c.ui;
-    if (live)
-        ui->text(ui->user,
-                 StringView(Format(c.text, "snapshot.current", "Current world pivot: ({0}, {1}, {2})",
-                                   {Number(model->player.position[0]), Number(model->player.position[1]),
-                                    Number(model->player.position[2])})));
+    DrawToggle(c,"settings.watch_coordinates","Refresh coordinates continuously",&Settings::watchCoordinates);
+    if (!s.watchCoordinates && ui->button_enabled(ui->user,
+            StringView(c.text.Text("action.refresh_coordinates", "Read current position")), 0, 0, live))
+        c.refreshCoordinates = true;
+    const auto& reading = c.coordinateReading;
+    if (PlayerValid(reading)) {
+        const auto x = Number(reading.position[0]);
+        const auto y = Number(reading.position[1]);
+        const auto z = Number(reading.position[2]);
+        ui->text(ui->user, StringView(s.watchCoordinates
+            ? Format(c.text, "snapshot.current", "Current world pivot: ({0}, {1}, {2})", {x,y,z})
+            : Format(c.text, "snapshot.held", "Held world pivot: ({0}, {1}, {2})", {x,y,z})));
+        if ((reading.flags & CABBIRD_UNITY_PLAYER_V1_HAS_BOUNDS) && ValidVector(reading.bounds_center))
+            ui->text(ui->user, StringView(Format(c.text, "snapshot.bounds", "Box center: ({0}, {1}, {2})",
+                {Number(reading.bounds_center[0]), Number(reading.bounds_center[1]), Number(reading.bounds_center[2])})));
+    } else {
+        ui->text(ui->user, StringView(c.text.Text("snapshot.empty", "World pivot: --")));
+    }
     DrawToggle(c,"settings.relative","Relative to the current world pivot",&Settings::relative);
     ui->input_double(ui->user, StringView(c.text.Text("settings.x", "X")), &s.position[0], 0, 0);
     ui->input_double(ui->user, StringView(c.text.Text("settings.y", "Y (up)")), &s.position[1], 0, 0);
@@ -2953,7 +2978,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           cabbird::sdk::StringView("cabbird.player-teleport"),
           cabbird::sdk::StringView("Player Teleport"),
           cabbird::sdk::StringView("Cabbird / Yumouqianxia / CarolBicsi"),
-          cabbird::sdk::StringView("1.4.13"),
+          cabbird::sdk::StringView("1.4.14"),
           Load,
           Start,
           Stop,

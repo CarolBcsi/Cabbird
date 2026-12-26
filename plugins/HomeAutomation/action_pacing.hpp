@@ -2,9 +2,41 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
+#include <utility>
 #include <limits>
 
 namespace cabbird::plugins::home_pacing {
+
+// Traverse the existing preparation list one cold operation per Game update.
+// Every item still gets a turn after a failure. Never retain any callback or
+// borrowed runtime object across updates.
+class PreparationBatch {
+public:
+    bool Pending() const noexcept { return next_ != 0; }
+    void Reset() noexcept { next_ = 0; first_ = nullptr; }
+
+    template<class Visit, class Prepare>
+    void Step(Visit visit, Prepare prepare) {
+        std::size_t position{};
+        bool attempted{};
+        visit([&](auto& item) {
+            if (position++ < next_ || attempted) return;
+            ++next_;
+            attempted = !item.Live();
+            try { prepare(item); }
+            catch (...) { if (!first_) first_ = std::current_exception(); }
+        });
+        if (next_ == position) {
+            next_ = 0;
+            if (auto error = std::exchange(first_, nullptr)) std::rethrow_exception(error);
+        }
+    }
+
+private:
+    std::size_t next_{};
+    std::exception_ptr first_;
+};
 
 // Crops and ranch rewards accumulate over minutes. Batch automatic claims once a minute
 // instead of sending another small group whenever the 400 ms home tick comes around.

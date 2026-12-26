@@ -30,6 +30,7 @@ PR #328 SpecialKiboDaily 复用同一既有 dump。使用的是约 681564 行的
 - 外观目录可用 JP unit.json 全部 865 行核对多候选读取，862 行多路径、3 行为空。战报的 PetStore.GetPet(ulong,bool) 在配对 dump.cs 第 682026 行，读资料使用 false，队友数据须分清未采集、未匹配、未同步、未绘制。#356 JP 神秘蛋 552001 和 550001 资源编号有复用，不能把资源键当刷新点身份。
 - #126 的 Time、QualitySettings、Application、Debug、Logger、Resources、GC 按现有日服 dump 核对，日志状态取当前 logger，Resources.UnloadUnusedAssets 需实际返回异步任务。方法存在与客户端执行成功要分开记录。
 - #317 图鉴基线的账号身份在 JP 复核 get_playerMgr、get_myDisplayPlayerId，目标来源复核 GetAllMonsters 与游戏已有图鉴数据，离线回执不可替代真实网络送达。
+- 家园 Req_OperateSeed 在配对 JP dump.cs 第 690765 行为 (HomeOperateAutoWorkType,uint,uint,ulong,OnNetMsgCallback)，il2cpp.h 第 660145、2022205 行核对 List<Lens.Gameplay.UI.CommonItem>。本次验证 26 处声明、67 种子、404 条交易、94 个蛋记录、9 栋加工建筑、10 组选材。products_multi_quality 中 50 个 1–5 星加 5 个 0# 固定产物；cook_icons 275 个配方/品质键中 6 个配方共 24 个高星映射需采用实际产物 ID。#342 EntityHandle 为引用类型，不能拆箱；.temp/suite352/equip_jp.py 复核 29 处合同、147 饰品、1897 级费用、2044 行返还和 10 配方，灵魂精华 CN 77 / JP 80，日服额外 10086、10148、10164 取原名。
 
 ## 固定位置
 

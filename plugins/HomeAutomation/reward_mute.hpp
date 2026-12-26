@@ -1,4 +1,5 @@
 #pragma once
+#include "action_pacing.hpp"
 // Keeps the home reward windows and home-level experience flymsgs closed for a moment after
 // the plugin claimed something. Progression, items and currencies are untouched.
 // The method hooks follow RouteCapture's StaticMute. The four intercepted methods only build UI
@@ -450,22 +451,20 @@ public:
     // Call it in the game callback, before any claim is sent. MuteWindow::Claim() opens the window.
     void Install(native::Runtime& r) {
         // One missing method does not keep the others from being muted.
-        std::exception_ptr failure;
-        const auto install = [&](auto& mute) {
-            try { mute.Install(r, service_); } catch (...) { if (!failure) failure = std::current_exception(); }
-        };
-        install(reap_);
-        install(typed_);
-        install(plain_);
-        install(experience_);
-        install(normal_);
-        install(rewardList_); install(rewardA_); install(rewardB_); install(rewardBundle_); install(rewardLua_);
-        install(rewardInstanceTpl_); install(rewardFullPage_);
-        install(commonRewardsTip_); install(moduleCommonPre_); install(pageRewardOpen_); install(pageRewardShow_);
-        install(rewardStaticShow_); install(rewardServerItems_); install(rewardServerItemsRaw_); install(rewardStaticTpl_); install(rewardOpenPage_);
-        install(rewardLeftMiddle_); install(rewardEnqueueLeftMiddle_);
-        if (failure) std::rethrow_exception(failure);
+        preparation_.Step([&](auto install) {
+            install(reap_);
+            install(typed_);
+            install(plain_);
+            install(experience_);
+            install(normal_);
+            install(rewardList_); install(rewardA_); install(rewardB_); install(rewardBundle_); install(rewardLua_);
+            install(rewardInstanceTpl_); install(rewardFullPage_);
+            install(commonRewardsTip_); install(moduleCommonPre_); install(pageRewardOpen_); install(pageRewardShow_);
+            install(rewardStaticShow_); install(rewardServerItems_); install(rewardServerItemsRaw_); install(rewardStaticTpl_); install(rewardOpenPage_);
+            install(rewardLeftMiddle_); install(rewardEnqueueLeftMiddle_);
+        }, [&](auto& item) { item.Install(r, service_); });
     }
+    bool Pending() const noexcept { return preparation_.Pending(); }
     bool Live() const noexcept {
         return reap_.Live() || typed_.Live() || plain_.Live() || experience_.Live() || normal_.Live() ||
             rewardList_.Live() || rewardA_.Live() || rewardB_.Live() || rewardBundle_.Live() || rewardLua_.Live() ||
@@ -489,6 +488,7 @@ public:
             " enqueueleftmiddle=" + (rewardEnqueueLeftMiddle_.Live() ? "1" : "0");
     }
     bool Stop() noexcept {
+        preparation_.Reset();
         MuteWindow::Close();
         const bool reap = reap_.Stop(), typed = typed_.Stop(), plain = plain_.Stop();
         const bool experience = experience_.Stop();
@@ -509,6 +509,7 @@ public:
             leftMiddle && enqueueLeftMiddle;
     }
 private:
+    home_pacing::PreparationBatch preparation_;
     const CabbirdUnityMethodHookServiceV1* service_{};
     StaticMute<ReapWindow, std::uint32_t, std::uint32_t, CabbirdIl2CppObjectV1*, std::int32_t> reap_;
     StaticMute<TypedWindow, std::int32_t, CabbirdIl2CppObjectV1*, std::int32_t, CabbirdIl2CppObjectV1*, bool> typed_;

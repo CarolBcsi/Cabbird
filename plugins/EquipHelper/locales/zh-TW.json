@@ -177,7 +177,7 @@
     "error.craft-queue": "快速生產佇列忙，稍後再試",
     "error.craft-unavailable": "生產模組不可用",
     "error.craft-all-skipped": "配方全部未解鎖或材料不足，未做出任何件",
-    "error.in-battle": "處於戰鬥狀態，無法強化，脫戰後再試",
+    "error.in-battle": "戰鬥中無法強化或製作，脫戰後再試",
     "tab.overflow": "防溢出",
     "m6.disabled": "隨身做綠裝已停用：製作資料表載入失敗",
     "m6.fatal": "!! 強化已致命鎖定，一鍵防溢出已停用，直到插件重載",

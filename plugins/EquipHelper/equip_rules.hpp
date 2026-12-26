@@ -777,16 +777,13 @@ inline CraftPlan BuildCraftPlan(const std::vector<Item>& items, const Balances& 
         if (!ps.active) continue;
         long long absorbed = 0;
         for (const auto& item : items) {
-            if (!item.known || item.rarity < 0 || item.rarity > 1 || item.level != 0 || item.locked || item.equipped) continue;
+            if (!item.known || !WhiteOrGreen(item.rarity) || item.level != 0 || item.locked || item.equipped) continue;
             const auto* ac = costs.Find(item.config);
-            if (!ac || ac->particle != ps.particleId) continue;
+            if (!ac || ac->rarity != item.rarity || ac->particle != ps.particleId) continue;
             const CraftUnit own = CraftUnitCost(costs, item.config, ps.particleId, internalTarget);
             if (!own.ok) continue;
             absorbed += own.particle;
-            // the following enhance pass raises these blank greens too, so the essence they will
-            // spend is reserved out of the running balance before any new piece is planned. Dropping
-            // below zero means no essence is left for new pieces (they will be blocked on essence).
-            for (std::size_t e = 0; e < kEssenceCount; ++e) essence[e] -= own.essence[e];
+            ps.blanks.push_back({own.particle, own.essence});
             if (absorbed >= ps.surplus) break;
         }
         ps.absorbed = absorbed;
