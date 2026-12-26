@@ -10,7 +10,6 @@
 #include "cabbird/platform_ui_model.hpp"
 #include "cabbird/platform_ui_layout.hpp"
 #include "cabbird/platform_ui_input_policy.hpp"
-#include "platform_tick_timing.hpp"
 #include "platform_window_region.hpp"
 #include "standalone_ui_resource_render_backend.hpp"
 #include "cabbird/cabbird_ui_theme.hpp"
@@ -20,7 +19,6 @@
 #include "cabbird/ui_resource_registry.hpp"
 #include "cabbird/ui_resource_render_backend.hpp"
 #include "cabbird/reliable_storage.hpp"
-#include "cabbird/structured_logger.hpp"
 #include "cabbird/unity_adapter.hpp"
 #include "cabbird/plugin_manager.hpp"
 
@@ -258,7 +256,8 @@ HWND FindProcessWindow() {
 // down, and a captured window keeps receiving input regardless of its region.
 void UpdateHostWindowRegion(HostWindow& host) {
     if (!host.attached && !cabbird::HostUiAllHidden()) {
-        if (host.region_applied && SetWindowRgn(host.window, nullptr, TRUE) != 0) {
+        if (host.region_applied) {
+            SetWindowRgn(host.window, nullptr, TRUE);
             host.region_applied = false;
             host.region_panels.clear();
         }
@@ -268,20 +267,22 @@ void UpdateHostWindowRegion(HostWindow& host) {
     if (context == nullptr) return;
     auto panels = BuildPlatformWindowRegions(*context);
     if (host.region_applied && panels == host.region_panels) return;
-    // A single pixel keeps the swap chain visible when the panel list is empty.
-    HRGN region = panels.empty() ? CreateRectRgn(0, 0, 1, 1) : CreatePlatformWindowRegion(panels);
-    if (region == nullptr) return;
-    if (SetWindowRgn(host.window, region, TRUE) == 0) {
-        DeleteObject(region);
+    host.region_applied = true;
+    host.region_panels = panels;
+    if (panels.empty()) {
+        // Nothing is being drawn. An empty region would make the window vanish
+        // in a way that also drops the swap chain's output, so keep a single
+        // pixel and leave the rest of the client area to the game.
+        SetWindowRgn(host.window, CreateRectRgn(0, 0, 1, 1), TRUE);
         return;
     }
-    // Windows owns the region only on success. Keep the previous layout on
-    // failure so the next frame can retry applying the changed hit region.
-    host.region_panels = std::move(panels);
-    host.region_applied = true;
+    HRGN region = CreatePlatformWindowRegion(panels);
+    if (region == nullptr) return;
+    // The window manager owns the region from here, so it must not be deleted.
+    if (SetWindowRgn(host.window, region, TRUE) == 0) DeleteObject(region);
 }
 
-bool PlaceAttachedWindow(HostWindow& host, bool frame_update = false) {
+bool PlaceAttachedWindow(HostWindow& host) {
     if (!host.attached) return true;
     if (!IsWindow(host.target)) return false;
     RECT client{};
@@ -301,18 +302,6 @@ bool PlaceAttachedWindow(HostWindow& host, bool frame_update = false) {
         ? client_height : std::max(240, std::min(720, client_height - 32));
     const int left = full_client ? origin.x : origin.x + (client_width - width) / 2;
     const int top = full_client ? origin.y : origin.y + (client_height - height) / 2;
-    if (frame_update && IsWindowVisible(host.window) && !IsIconic(host.window) &&
-        GetWindow(host.window, GW_OWNER) == host.target) {
-        RECT actual{};
-        const RECT desired{left, top, left + width, top + height};
-        if (GetWindowRect(host.window, &actual) && EqualRect(&actual, &desired)) {
-            // HWND_TOP raises a normal window only within the non-topmost band.
-            const HWND above = GetWindow(host.window, GW_HWNDPREV);
-            if (!above || ((GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST) &&
-                           !(GetWindowLongPtrW(host.window, GWL_EXSTYLE) & WS_EX_TOPMOST)))
-                return true;
-        }
-    }
     return SetWindowPos(
                host.window, HWND_TOP, left, top, width, height,
                SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW) != FALSE;
@@ -357,8 +346,7 @@ LRESULT WINAPI WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         ImGui_ImplWin32_WndProcHandler(window, message, wparam, lparam)) return TRUE;
     switch (message) {
     case WM_SIZE:
-        if (g_window != nullptr && g_window->context != nullptr && g_window->swap_chain != nullptr &&
-            g_window->device != nullptr && wparam != SIZE_MINIMIZED) {
+        if (g_window != nullptr && g_window->device != nullptr && wparam != SIZE_MINIMIZED) {
             // ResizeBuffers requires every backbuffer reference to be unbound.
             // Leaving the RTV on the output-merger can expose the default white
             // client background while Windows resizes the standalone preview.
@@ -896,6 +884,7 @@ public:
         // context so a device rebuild does not reset the management surface.
         model_.State() = std::move(state);
         model_.State().favorite_plugin_ids = plugins_.FavoritePlugins();
+        model_.State().favorite_authors = plugins_.FavoriteAuthors();
         if (model_.State().route == Route::UnityCompatibility) {
             model_.State().route = Route::Diagnostics;
         }
@@ -1197,13 +1186,10 @@ public:
             !notice_pending && management_shell_was_collapsed_ && !shell_collapsed_now;
         const bool restored = !notice_pending && !shell_collapsed_now && cabbird::ConsumeHostUiRestored();
         RefreshSnapshot(measure, shell_collapsed_now, expanding_shell || restored);
-        if (!notice_pending && !shell_collapsed_now && (restored || !plugin_order_initialized_)) {
+        if (!notice_pending && !shell_collapsed_now &&
+            (restored || !running_plugins_captured_)) {
             model_.CaptureRunningPlugins();
-            plugin_order_initialized_ = !model_.Snapshot().installed_plugins.empty();
-            if (restored && model_.State().plugin_filter == Filter::All) {
-                scroll_plugins_to_top_ = true;
-                keyboard_plugin_focus_id_.clear();
-            }
+            running_plugins_captured_ = !model_.Snapshot().installed_plugins.empty();
         }
         ApplySettingsPreview();
         phase_started = measure ? std::chrono::steady_clock::now()
@@ -1389,24 +1375,6 @@ public:
         // Mutations are flushed by FlushPlatformUiActions after the render
         // lock is released. Draw itself only consumes a snapshot and queues
         // typed intents.
-    }
-
-    bool DiscardStandaloneImages() {
-        std::scoped_lock submission_lock(submission_mutex_);
-        std::scoped_lock operation_lock(operation_mutex_);
-        {
-            std::scoped_lock lifetime_lock(lifetime_mutex_);
-            if (closing_) return false;
-        }
-        // Wallpaper and stickers are direct D3D views in the standalone host.
-        // Let the existing worker reload them without touching the saved layout.
-        ReleaseThemeResources();
-        {
-            std::scoped_lock lock(theme_mutex_);
-            theme_reload_ = true;
-        }
-        theme_changed_.notify_all();
-        return true;
     }
 
     void PrepareResources() noexcept {
@@ -3385,8 +3353,292 @@ private:
         }
     }
 
+    [[nodiscard]] bool IsAuthorFavorite(const std::string_view author_key) const {
+        if (author_key.empty() || author_key == cabbird::kPlatformUiUnknownAuthorKey) return false;
+        const std::string normalized = cabbird::NormalizePluginAuthorKey(author_key);
+        const auto& favorites = model_.State().favorite_authors;
+        return favorites.contains(normalized) || favorites.contains(std::string(author_key));
+    }
+
+    void ToggleAuthorFavorite(const std::string_view author_key) {
+        if (author_key.empty() || author_key == cabbird::kPlatformUiUnknownAuthorKey) return;
+        const std::string normalized = cabbird::NormalizePluginAuthorKey(author_key);
+        auto& favorites = model_.State().favorite_authors;
+        const bool was_favorite = favorites.contains(normalized) ||
+            favorites.contains(std::string(author_key));
+        if (was_favorite) {
+            favorites.erase(normalized);
+            favorites.erase(std::string(author_key));
+            plugins_.SetAuthorFavorite(normalized, false);
+            if (normalized != author_key) plugins_.SetAuthorFavorite(author_key, false);
+        } else {
+            favorites.insert(normalized);
+            plugins_.SetAuthorFavorite(normalized, true);
+        }
+    }
+
+    [[nodiscard]] bool DrawAuthorPillBar(
+        const char* id,
+        const std::vector<cabbird::PluginAuthorCount>& authors,
+        const std::size_t total_count,
+        std::string& selected_author,
+        const float max_height,
+        const float outer_pad_x = 4.0f) {
+        struct AuthorPillItem final {
+            std::string key;
+            std::string full_label;
+            std::string count_text;
+            bool selected{};
+            bool has_star{};
+            bool favorite{};
+        };
+        struct PlacedAuthorPill final {
+            float x{};
+            float y{};
+            float w{};
+            float name_w{};
+            float count_w{};
+            std::string shown_label;
+            bool ellipsized{};
+        };
+
+        std::vector<AuthorPillItem> items;
+        items.reserve(authors.size() + 2U);
+        items.push_back({
+            {},
+            Text(cabbird::MessageId::PluginsFilterAll),
+            std::to_string(total_count),
+            selected_author.empty(),
+            false,
+            false,
+        });
+
+        const bool active_in_list = !selected_author.empty() &&
+            std::any_of(authors.begin(), authors.end(), [&](const auto& entry) {
+                return cabbird::PluginAuthorKeysEqual(entry.key, selected_author);
+            });
+        if (!selected_author.empty() && !active_in_list) {
+            const bool unknown = selected_author == cabbird::kPlatformUiUnknownAuthorKey;
+            items.push_back({
+                selected_author,
+                unknown ? std::string(Text(cabbird::MessageId::CommonUnknown)) : selected_author,
+                "0",
+                true,
+                !unknown,
+                !unknown && IsAuthorFavorite(selected_author),
+            });
+        }
+
+        for (const auto& entry : authors) {
+            const bool unknown = entry.key == cabbird::kPlatformUiUnknownAuthorKey ||
+                entry.label.empty();
+            items.push_back({
+                entry.key,
+                unknown ? std::string(Text(cabbird::MessageId::CommonUnknown)) : entry.label,
+                std::to_string(entry.count),
+                !selected_author.empty() &&
+                    cabbird::PluginAuthorKeysEqual(entry.key, selected_author),
+                !unknown,
+                !unknown && IsAuthorFavorite(entry.key),
+            });
+        }
+
+        const float pad_x = Scaled(outer_pad_x);
+        const float pad_top = Scaled(4.0f);
+        const float pad_bottom = Scaled(4.0f);
+        const float pill_pad_x = Scaled(10.0f);
+        const float pill_count_gap = Scaled(5.0f);
+        const float star_gap = Scaled(5.0f);
+        const float star_pad_right = Scaled(8.0f);
+        const float star_size = ImGui::GetFontSize() * 0.85f;
+        const ImVec2 star_extent = ImGui::GetFont()->CalcTextSizeA(
+            star_size, FLT_MAX, 0.0f, ShellGlyphText(ShellGlyph::StarFilled));
+        const float star_w = std::max(Scaled(12.0f), star_extent.x);
+        const float pill_h = std::max(Scaled(24.0f), ImGui::GetTextLineHeight() + Scaled(8.0f));
+        const float gap_x = Scaled(6.0f);
+        const float gap_y = Scaled(6.0f);
+        const float two_row_height = pad_top + pill_h * 2.0f + gap_y + pad_bottom;
+        const float one_row_height = pad_top + pill_h + pad_bottom;
+        const float capped_max_height = max_height > 0.0f
+            ? std::clamp(max_height, one_row_height, two_row_height)
+            : two_row_height;
+        const float avail_width = std::max(Scaled(80.0f), ImGui::GetContentRegionAvail().x);
+
+        std::vector<PlacedAuthorPill> placed;
+        float content_height = 0.0f;
+        const auto compute_layout = [&](const float inner_width) {
+            placed.clear();
+            placed.reserve(items.size());
+            float cursor_x = 0.0f;
+            float cursor_y = 0.0f;
+            for (const auto& item : items) {
+                const float count_w = ImGui::CalcTextSize(item.count_text.c_str()).x;
+                const float trailing_w = item.has_star
+                    ? (star_gap + star_w + star_pad_right) : pill_pad_x;
+                const float max_name_w = std::max(Scaled(20.0f),
+                    inner_width - pill_pad_x - pill_count_gap - count_w - trailing_w);
+                std::string shown = Ellipsize(item.full_label, max_name_w);
+                const bool ellipsized = shown != item.full_label;
+                const float name_w = ImGui::CalcTextSize(shown.c_str()).x;
+                const float pill_w = std::min(inner_width,
+                    pill_pad_x + name_w + pill_count_gap + count_w + trailing_w);
+                if (cursor_x > 0.0f && cursor_x + pill_w > inner_width + 0.5f) {
+                    cursor_x = 0.0f;
+                    cursor_y += pill_h + gap_y;
+                }
+                placed.push_back({
+                    cursor_x, cursor_y, pill_w, name_w, count_w, std::move(shown), ellipsized});
+                cursor_x += pill_w + gap_x;
+            }
+            content_height = pad_top + cursor_y + pill_h + pad_bottom;
+        };
+
+        const float base_inner_width = std::max(Scaled(48.0f), avail_width - pad_x * 2.0f);
+        compute_layout(base_inner_width);
+        const bool needs_scroll = content_height > capped_max_height + 0.5f;
+        if (needs_scroll) {
+            const float scroll_inner_width = std::max(Scaled(48.0f),
+                base_inner_width - ImGui::GetStyle().ScrollbarSize - Scaled(2.0f));
+            compute_layout(scroll_inner_width);
+        }
+
+        const float child_height = needs_scroll ? capped_max_height : content_height;
+        const ImGuiWindowFlags child_flags = ImGuiWindowFlags_NoBackground |
+            (needs_scroll ? ImGuiWindowFlags_None
+                          : (ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse));
+        bool changed = false;
+        std::string toggle_favorite_key;
+        if (ImGui::BeginChild(id, ImVec2(avail_width, child_height), false, child_flags)) {
+            const ImVec2 base = ImGui::GetCursorScreenPos();
+            ImDrawList* const draw_list = ImGui::GetWindowDrawList();
+            const auto& theme = cabbird::CabbirdUiTheme();
+            const bool dark = cabbird::glass::DarkAppearance();
+            const float rounding = pill_h * 0.5f;
+            const float text_offset_y = (pill_h - ImGui::GetTextLineHeight()) * 0.5f;
+            const float border_thickness = std::max(1.0f, PlatformUiScale());
+
+            for (std::size_t index = 0; index < items.size(); ++index) {
+                const auto& item = items[index];
+                const auto& layout = placed[index];
+                const ImVec2 min(base.x + pad_x + layout.x, base.y + pad_top + layout.y);
+                const ImVec2 max(min.x + layout.w, min.y + pill_h);
+                bool main_clicked = false;
+                bool main_hovered = false;
+                bool main_held = false;
+                bool star_clicked = false;
+                bool star_hovered = false;
+                bool star_held = false;
+                const float star_x = min.x + pill_pad_x + layout.name_w +
+                    pill_count_gap + layout.count_w + star_gap;
+
+                ImGui::PushID(static_cast<int>(index));
+                if (item.has_star) {
+                    const float star_hit_left = std::clamp(
+                        star_x - star_gap * 0.5f, min.x + Scaled(8.0f), max.x - Scaled(8.0f));
+                    ImGui::SetCursorScreenPos(min);
+                    main_clicked = ImGui::InvisibleButton(
+                        "##author-pill", ImVec2(std::max(1.0f, star_hit_left - min.x), pill_h));
+                    main_hovered = ImGui::IsItemHovered();
+                    main_held = ImGui::IsItemActive();
+
+                    ImGui::SetCursorScreenPos(ImVec2(star_hit_left, min.y));
+                    star_clicked = ImGui::InvisibleButton(
+                        "##author-star", ImVec2(std::max(1.0f, max.x - star_hit_left), pill_h));
+                    star_hovered = ImGui::IsItemHovered();
+                    star_held = ImGui::IsItemActive();
+                } else {
+                    ImGui::SetCursorScreenPos(min);
+                    main_clicked = ImGui::InvisibleButton("##author-pill", ImVec2(layout.w, pill_h));
+                    main_hovered = ImGui::IsItemHovered();
+                    main_held = ImGui::IsItemActive();
+                }
+                ImGui::PopID();
+
+                const bool pill_hovered = main_hovered || star_hovered;
+                const bool pill_held = main_held || star_held;
+                if (item.selected) {
+                    cabbird::glass::DrawThumb(draw_list, min, max, rounding, PlatformUiScale(), true);
+                } else {
+                    const ImVec4 fill = dark
+                        ? ImVec4(1.0f, 1.0f, 1.0f, pill_held ? 0.14f : pill_hovered ? 0.105f : 0.055f)
+                        : ImVec4(0.47f, 0.47f, 0.50f, pill_held ? 0.22f : pill_hovered ? 0.16f : 0.09f);
+                    draw_list->AddRectFilled(min, max, ImGui::GetColorU32(fill), rounding);
+                    draw_list->AddRect(
+                        ImVec2(min.x + 0.5f, min.y + 0.5f),
+                        ImVec2(max.x - 0.5f, max.y - 0.5f),
+                        ImGui::GetColorU32(InkColor(pill_hovered ? 0.20f : 0.10f)),
+                        rounding, 0, border_thickness);
+                }
+
+                const ImVec4 name_col = item.selected || pill_hovered
+                    ? ThemeColor(theme.text)
+                    : ThemeColorWithAlpha(theme.text, 0.84f);
+                const ImVec4 count_col = item.selected
+                    ? ThemeColorWithAlpha(theme.text, 0.78f)
+                    : ThemeColorWithAlpha(theme.text, pill_hovered ? 0.68f : 0.52f);
+                draw_list->AddText(
+                    ImVec2(min.x + pill_pad_x, min.y + text_offset_y),
+                    ImGui::GetColorU32(name_col), layout.shown_label.c_str());
+                draw_list->AddText(
+                    ImVec2(min.x + pill_pad_x + layout.name_w + pill_count_gap, min.y + text_offset_y),
+                    ImGui::GetColorU32(count_col), item.count_text.c_str());
+
+                if (item.has_star) {
+                    const ImVec4 star_col = item.favorite
+                        ? ThemeColor(star_hovered ? theme.accent_hovered : theme.accent)
+                        : (star_hovered ? ThemeColor(theme.accent)
+                                        : ThemeColorWithAlpha(theme.text,
+                                              item.selected ? 0.65f : 0.42f));
+                    DrawGlyphCentred(
+                        item.favorite ? ShellGlyph::StarFilled : ShellGlyph::Star,
+                        ImVec2(star_x, min.y),
+                        ImVec2(star_x + star_w, max.y),
+                        ImGui::GetColorU32(star_col),
+                        star_size);
+                }
+
+                if (star_hovered) {
+                    ImGui::SetTooltip("%s", Text(item.favorite
+                        ? cabbird::MessageId::PluginsRemoveFavorite
+                        : cabbird::MessageId::PluginsAddFavorite));
+                } else if (main_hovered && layout.ellipsized) {
+                    ImGui::SetTooltip("%s  %s", item.full_label.c_str(), item.count_text.c_str());
+                } else if (main_hovered && item.key.empty()) {
+                    ImGui::SetTooltip("%s", Text(cabbird::MessageId::CommonAuthor));
+                }
+
+                if (star_clicked) {
+                    toggle_favorite_key = item.key;
+                } else if (main_clicked) {
+                    if (item.key.empty()) {
+                        if (!selected_author.empty()) {
+                            selected_author.clear();
+                            changed = true;
+                        }
+                    } else if (item.selected) {
+                        selected_author.clear();
+                        changed = true;
+                    } else {
+                        selected_author = item.key;
+                        changed = true;
+                    }
+                }
+            }
+            // Anchor the child content bounds cleanly for ImGui 1.91+.
+            ImGui::SetCursorScreenPos(ImVec2(base.x, base.y + content_height - pad_bottom));
+            ImGui::Dummy(ImVec2(1.0f, pad_bottom));
+        }
+        ImGui::EndChild();
+        if (!toggle_favorite_key.empty()) {
+            ToggleAuthorFavorite(toggle_favorite_key);
+        }
+        return changed;
+    }
+
     void DrawRepositoryWorkspace(bool updates_only) {
         auto& state = model_.State();
+        std::string& author_filter = updates_only
+            ? updates_author_filter_ : available_author_filter_;
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
         SetAvailableItemWidth(0.0f, 360.0f);
         if (ImGui::InputTextWithHint("##RepositorySearch",
@@ -3395,9 +3647,17 @@ private:
             state.search = search_.data();
         }
         ImGui::PopStyleVar();
-        ImGui::Separator();
 
-        std::size_t visible{};
+        struct RepositoryCandidate final {
+            const cabbird::RepositoryPluginView* plugin{};
+            const cabbird::InstalledPluginView* installed{};
+            const cabbird::RepositoryOperationView* operation{};
+            cabbird::RepositoryPluginInstallState install_state{};
+        };
+        std::vector<RepositoryCandidate> candidates;
+        std::vector<std::string_view> candidate_authors;
+        candidates.reserve(model_.Snapshot().repository.plugins.size());
+        candidate_authors.reserve(model_.Snapshot().repository.plugins.size());
         for (const auto& plugin : model_.Snapshot().repository.plugins) {
             if (!state.search.empty() &&
                 plugin.entry.internal_name.find(state.search) == std::string::npos &&
@@ -3413,6 +3673,31 @@ private:
                 !settings_snapshot_.values.updates_include_disabled && installed->IsDisabled()) {
                 continue;
             }
+            candidates.push_back({&plugin, installed, operation, install_state});
+            candidate_authors.push_back(plugin.entry.author);
+        }
+
+        if (!candidates.empty() || !author_filter.empty()) {
+            const auto author_counts = cabbird::CollectPluginAuthorCounts(
+                candidate_authors, state.favorite_authors);
+            ImGui::Dummy(ImVec2(0.0f, Scaled(4.0f)));
+            (void)DrawAuthorPillBar(
+                updates_only ? "PlatformUpdatesAuthorBar" : "PlatformAvailableAuthorBar",
+                author_counts, candidates.size(), author_filter, 0.0f, 0.0f);
+        }
+        ImGui::Separator();
+
+        ImGui::BeginChild(
+            updates_only ? "PlatformUpdatesRows" : "PlatformAvailableRows",
+            ImVec2(0.0f, 0.0f), false, ImGuiWindowFlags_NoBackground);
+        std::size_t visible{};
+        for (const auto& candidate : candidates) {
+            const auto& plugin = *candidate.plugin;
+            if (!cabbird::MatchesPluginAuthor(plugin.entry.author, author_filter)) {
+                continue;
+            }
+            const auto* operation = candidate.operation;
+            const auto install_state = candidate.install_state;
             ++visible;
 
             ImGui::PushID(plugin.entry.internal_name.c_str());
@@ -3471,10 +3756,21 @@ private:
         }
         if (visible == 0) {
             ImGui::Spacing();
-            ImGui::TextDisabled("%s", Text(updates_only
-                ? cabbird::MessageId::PluginsInstalledUpToDate
-                : cabbird::MessageId::PluginsNoRepositoryMatch));
+            if (!author_filter.empty() && !candidates.empty()) {
+                ImGui::TextDisabled("%s", Text(cabbird::MessageId::PluginsNoFilterMatch));
+                const std::string reset_filters = StableLabel(
+                    cabbird::MessageId::PluginsResetFilters, "repo-reset-author-filter");
+                if (ImGui::Button(reset_filters.c_str())) {
+                    author_filter.clear();
+                }
+            } else {
+                ImGui::TextDisabled("%s", Text(updates_only
+                    ? cabbird::MessageId::PluginsInstalledUpToDate
+                    : cabbird::MessageId::PluginsNoRepositoryMatch));
+            }
         }
+        ImGui::Dummy(ImVec2(0.0f, FloatingBarClearance()));
+        ImGui::EndChild();
     }
 
     void DrawShellRoute() {
@@ -3586,9 +3882,11 @@ private:
             EndShellBodyChild();
         } else if (!installed) {
             if (repository.BrowseAvailable()) {
-                BeginShellBodyChild("PlatformRepositoryCatalog", {}, true);
+                BeginCardChild("PlatformRepositoryCatalog", ImVec2(0.0f, 0.0f),
+                    IsCompact() ? 12.0f : 16.0f,
+                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
                 DrawRepositoryWorkspace(state.plugin_tab == Tab::Updates);
-                EndShellBodyChild();
+                ImGui::EndChild();
             } else {
                 DrawShellProviderUnavailable(
                     Text(state.plugin_tab == Tab::Available
@@ -3821,13 +4119,12 @@ private:
         DrawTooltip(Text(cabbird::MessageId::PluginsSortName));
     }
 
-    void DrawPluginRows(const std::vector<std::size_t>& visible) {
-        const auto& plugins = model_.Snapshot().installed_plugins;
+    void DrawPluginRows(const std::vector<cabbird::InstalledPluginView>& visible) {
         ImGuiListClipper clipper;
         clipper.Begin(static_cast<int>(visible.size()), Scaled(IsCompact() ? 60.0f : 64.0f));
         if (!keyboard_plugin_focus_id_.empty()) {
-            const auto focus = std::find_if(visible.begin(), visible.end(), [&](auto index) {
-                return plugins[index].id == keyboard_plugin_focus_id_;
+            const auto focus = std::find_if(visible.begin(), visible.end(), [&](const auto& plugin) {
+                return plugin.id == keyboard_plugin_focus_id_;
             });
             if (focus != visible.end()) {
                 clipper.IncludeItemByIndex(static_cast<int>(focus - visible.begin()));
@@ -3836,10 +4133,10 @@ private:
         while (clipper.Step()) {
             for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
                 const auto index = static_cast<std::size_t>(row);
-                DrawShellPluginRow(plugins[visible[index]],
-                    index == 0 ? std::string_view{} : std::string_view{plugins[visible[index - 1]].id},
+                DrawShellPluginRow(visible[index],
+                    index == 0 ? std::string_view{} : std::string_view{visible[index - 1].id},
                     index + 1 == visible.size() ? std::string_view{}
-                                               : std::string_view{plugins[visible[index + 1]].id});
+                                               : std::string_view{visible[index + 1].id});
             }
         }
         if (layout_mode_ != LayoutMode::Wide) {
@@ -3847,59 +4144,112 @@ private:
         }
     }
 
-    void DrawInstalledPluginWorkspace() {
-        const auto& visible = model_.VisiblePluginIndices(developer_mode_);
-        const auto& plugins = model_.Snapshot().installed_plugins;
-        if (!visible.empty() && std::ranges::none_of(visible, [&](auto index) {
-                return plugins[index].id == model_.State().selected_plugin_id;
-            })) {
-            model_.State().selected_plugin_id = plugins[visible.front()].id;
+    void DrawInstalledPluginListCardBody(std::vector<cabbird::InstalledPluginView>& visible) {
+        auto& state = model_.State();
+        const auto author_facets = model_.AuthorCounts(developer_mode_);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+        if (author_facets.total > 0 || !state.plugin_author.empty()) {
+            if (DrawAuthorPillBar("PlatformInstalledAuthorBar", author_facets.authors,
+                    author_facets.total, state.plugin_author, 0.0f, 4.0f)) {
+                cabbird::ReconcileUiStateSelection(model_.Snapshot(), state, developer_mode_);
+                visible = model_.VisiblePlugins(developer_mode_);
+            }
+            const ImVec2 divider_origin = ImGui::GetCursorScreenPos();
+            const float divider_width = ImGui::GetContentRegionAvail().x;
+            const float inset = Scaled(6.0f);
+            if (divider_width > inset * 2.0f) {
+                ImGui::GetWindowDrawList()->AddLine(
+                    ImVec2(divider_origin.x + inset, divider_origin.y + Scaled(3.0f)),
+                    ImVec2(divider_origin.x + divider_width - inset, divider_origin.y + Scaled(3.0f)),
+                    ImGui::GetColorU32(InkColor(0.08f)));
+            }
+            ImGui::Dummy(ImVec2(0.0f, Scaled(7.0f)));
         }
-        keyboard_plugin_navigation_consumed_ = false;
+        ImGui::PopStyleVar();
+
+        ImGui::BeginChild("PlatformPluginListRows", ImVec2(0.0f, 0.0f), false,
+            ImGuiWindowFlags_NoBackground);
         if (visible.empty()) {
             keyboard_plugin_focus_id_.clear();
-            BeginShellBodyChild("PlatformPluginEmpty", {}, true);
-            if (model_.Snapshot().installed_plugins.empty()) {
-                ImGui::TextDisabled("%s", Text(cabbird::MessageId::PluginsNoInstalled));
-            } else if (!model_.State().search.empty()) {
-                const std::array<std::string_view, 1> arguments{model_.State().search};
+            ImGui::SetCursorPos(ImVec2(Scaled(10.0f), Scaled(10.0f)));
+            ImGui::BeginGroup();
+            if (!state.search.empty()) {
+                const std::array<std::string_view, 1> arguments{state.search};
                 const std::string no_match =
                     Format(cabbird::MessageId::PluginsNoSearchMatch, arguments);
-                ImGui::TextUnformatted(no_match.c_str());
+                ImGui::TextWrapped("%s", no_match.c_str());
+                ImGui::Spacing();
                 const std::string clear_search = StableLabel(
                     cabbird::MessageId::PluginsClearSearch, "empty-clear-search");
                 if (ImGui::Button(clear_search.c_str())) {
                     search_.fill('\0');
-                    model_.State().search.clear();
+                    state.search.clear();
+                    cabbird::ReconcileUiStateSelection(model_.Snapshot(), state, developer_mode_);
                     focus_plugin_search_ = true;
+                }
+                if (state.plugin_filter != Filter::All || !state.plugin_author.empty()) {
+                    ImGui::SameLine();
+                    const std::string reset_filters = StableLabel(
+                        cabbird::MessageId::PluginsResetFilters, "empty-search-reset-filters");
+                    if (ImGui::Button(reset_filters.c_str())) {
+                        state.plugin_filter = Filter::All;
+                        state.plugin_author.clear();
+                        cabbird::ReconcileUiStateSelection(
+                            model_.Snapshot(), state, developer_mode_);
+                    }
                 }
             } else {
                 ImGui::TextDisabled("%s", Text(cabbird::MessageId::PluginsNoFilterMatch));
+                ImGui::Spacing();
                 const std::string reset_filters = StableLabel(
                     cabbird::MessageId::PluginsResetFilters, "empty-reset-filters");
                 if (ImGui::Button(reset_filters.c_str())) {
-                    model_.State().plugin_filter = Filter::All;
+                    state.plugin_filter = Filter::All;
+                    state.plugin_author.clear();
                     cabbird::ReconcileUiStateSelection(
-                        model_.Snapshot(), model_.State(), developer_mode_);
+                        model_.Snapshot(), state, developer_mode_);
                 }
             }
+            ImGui::EndGroup();
+            if (layout_mode_ != LayoutMode::Wide) {
+                ImGui::Dummy(ImVec2(0.0f, FloatingBarClearance()));
+            }
+        } else {
+            DrawPluginRows(visible);
+        }
+        ImGui::EndChild();
+    }
+
+    void DrawInstalledPluginWorkspace() {
+        keyboard_plugin_navigation_consumed_ = false;
+        if (model_.Snapshot().installed_plugins.empty()) {
+            keyboard_plugin_focus_id_.clear();
+            BeginShellBodyChild("PlatformPluginEmpty", {}, true);
+            ImGui::TextDisabled("%s", Text(cabbird::MessageId::PluginsNoInstalled));
             EndShellBodyChild();
             return;
         }
 
-        if (std::exchange(scroll_plugins_to_top_, false) && model_.State().plugin_filter == Filter::All)
-            ImGui::SetNextWindowScroll(ImVec2(-1.0f, 0.0f));
+        auto visible = model_.VisiblePlugins(developer_mode_);
+        if (!visible.empty() && std::ranges::none_of(visible, [&](const auto& plugin) {
+                return plugin.id == model_.State().selected_plugin_id;
+            })) {
+            model_.State().selected_plugin_id = visible.front().id;
+        }
+
         if (IsCompact()) {
-            BeginCardChild("PlatformPluginList", ImVec2(0.0f, 0.0f), 6.0f);
-            DrawPluginRows(visible);
+            BeginCardChild("PlatformPluginList", ImVec2(0.0f, 0.0f), 6.0f,
+                ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+            DrawInstalledPluginListCardBody(visible);
             ImGui::EndChild();
             return;
         }
 
         const float available = ImGui::GetContentRegionAvail().x;
         const float list_width = PluginListWidth(available);
-        BeginCardChild("PlatformPluginList", ImVec2(list_width, 0.0f), 6.0f);
-        DrawPluginRows(visible);
+        BeginCardChild("PlatformPluginList", ImVec2(list_width, 0.0f), 6.0f,
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        DrawInstalledPluginListCardBody(visible);
         ImGui::EndChild();
         ImGui::SameLine(0.0f, 0.0f);
         const ImVec2 splitter_origin = ImGui::GetCursorScreenPos();
@@ -3920,7 +4270,13 @@ private:
         ImGui::SameLine(0.0f, 0.0f);
         BeginCardChild("PlatformPluginDetail", ImVec2(0.0f, 0.0f), 0.0f,
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        const auto* selected = model_.Snapshot().FindPlugin(model_.State().selected_plugin_id);
+        const cabbird::InstalledPluginView* selected = nullptr;
+        for (const auto& plugin : visible) {
+            if (plugin.id == model_.State().selected_plugin_id) {
+                selected = &plugin;
+                break;
+            }
+        }
         if (selected != nullptr) DrawPluginPublicDetail(*selected);
         else ImGui::TextDisabled("%s", Text(cabbird::MessageId::PluginsSelectDetails));
         ImGui::EndChild();
@@ -4317,9 +4673,7 @@ private:
             }
             ImGui::SetCursorScreenPos(Offset(
                 origin, title_x, Scaled(IsCompact() ? 43.0f : 49.0f)));
-            const std::string shown = Ellipsize(metadata, identity_width);
-            ImGui::TextDisabled("%s", shown.c_str());
-            if (shown != metadata) DrawTooltip(metadata.c_str());
+            ImGui::TextDisabled("%s", metadata.c_str());
         }
         const ImVec2 actions_origin = stack_actions
             ? Offset(origin, title_x, Scaled(IsCompact() ? 76.0f : 86.0f))
@@ -8272,14 +8626,14 @@ private:
     bool plugin_search_active_{};
     float plugin_search_reveal_{};
     bool focus_plugin_search_{};
-    bool plugin_order_initialized_{};
-    bool scroll_plugins_to_top_{};
     std::string keyboard_plugin_focus_id_;
     bool keyboard_plugin_navigation_consumed_{};
     bool logs_follow_live_{};
     bool operation_details_open_{};
     bool operation_details_popup_requested_{};
     float plugin_list_width_{};
+    std::string available_author_filter_;
+    std::string updates_author_filter_;
     std::string performance_selected_plugin_id_;
     bool performance_selected_update_{true};
     std::size_t selected_log_index_{};
@@ -8307,6 +8661,7 @@ private:
     std::string settings_apply_error_;
     bool settings_save_pending_{};
     bool settings_route_restored_{};
+    bool running_plugins_captured_{};
     bool notice_accepted_{};
     bool notice_revealed_{};
     bool notice_body_layout_ready_{};
@@ -8364,59 +8719,6 @@ void ReapPlatformUiQuarantineLocked() {
     std::erase_if(g_platform_ui_quarantine, [](const auto& owner) {
         return owner == nullptr || owner->CanReap();
     });
-}
-
-bool InitializeStandaloneRenderer(HostWindow& host, bool& initialized) {
-    initialized = ImGui_ImplDX11_Init(host.device, host.context);
-    if (!initialized || !ImGui_ImplDX11_CreateDeviceObjects()) return false;
-    auto* fonts = ImGui::GetIO().Fonts;
-    if (!fonts || !fonts->TexID) return false;
-    fonts->ClearTexData();
-    static_cast<void>(cabbird::glass::InitializeRenderer(host.device, host.context));
-    static_cast<void>(CreateStandaloneHeaderLogo(host));
-    return true;
-}
-
-// Rebuild only the standalone graphics objects between frames. The window,
-// ImGui context, platform owner and all plugin generations remain in place.
-bool RebuildStandaloneDevice(HostWindow& host, bool& initialized, std::mutex& plugin_mutex,
-                             std::shared_ptr<UiResourceRenderBackend>& backend, std::stop_token stop) {
-    if (stop.stop_requested() || !initialized || !IsWindow(host.window)) return false;
-    auto& plugins = *host.plugin_owner;
-    std::shared_ptr<PlatformUi> ui;
-    {
-        std::scoped_lock lock(g_platform_ui_lifecycle_mutex);
-        if (g_platform_ui_shutdown_in_progress || g_platform_ui_shutdown_pending) return false;
-        ui = g_platform_ui;
-    }
-    if (!ui || !ui->BelongsTo(plugins)) return false;
-    {
-        std::scoped_lock lock(plugin_mutex);
-        if (!ui->DiscardStandaloneImages()) return false;
-        plugins.OnUiDeviceLost();
-        plugins.SetUiResourceRenderBackend({});
-        backend.reset();
-    }
-    cabbird::glass::ShutdownRenderer();
-    ImGui_ImplDX11_Shutdown();
-    initialized = false;
-    host.context->ClearState();
-    host.context->Flush();
-    DestroyDevice(host);
-    if (stop.stop_requested() || !CreateDevice(host) || !InitializeStandaloneRenderer(host, initialized) ||
-        FAILED(host.device->GetDeviceRemovedReason()))
-        return false;
-    auto replacement = CreateStandaloneUiResourceRenderBackend(host.device, ImGui::GetCurrentContext());
-    if (!replacement || stop.stop_requested()) return false;
-    std::scoped_lock lock(plugin_mutex);
-    if (ui->Closing()) return false;
-    plugins.SetUiResourceRenderBackend(replacement);
-    if (!plugins.OnUiDeviceRebuilt()) {
-        plugins.SetUiResourceRenderBackend({});
-        return false;
-    }
-    backend = std::move(replacement);
-    return true;
 }
 
 }  // namespace
@@ -8833,18 +9135,13 @@ void RunPlatform(
     host.toggle_key = config.platform_toggle_key;
     host.hide_all_key = config.platform_hide_all_key;
     const auto settings_snapshot = diagnostics.settings_snapshot;
-    const auto sync_settings = [&] {
-        if (!settings_snapshot) return;
+    if (settings_snapshot) {
         const auto settings = settings_snapshot();
-        const bool measure = settings.ready && settings.values.advanced_detailed_performance_diagnostics;
-        if (measure != plugins.PerformanceDiagnosticsEnabled())
-            plugins.SetPerformanceDiagnosticsEnabled(measure);
         if (settings.ready) {
             host.toggle_key = settings.values.input_menu_toggle;
             host.hide_all_key = settings.values.input_hide_all_toggle;
         }
-    };
-    sync_settings();
+    }
     if (config.platform_attach_to_process_window) {
         for (int attempt = 0;
              attempt < 100 && host.target == nullptr && !stop_token.stop_requested();
@@ -8920,8 +9217,13 @@ void RunPlatform(
     LoadStandaloneImGuiSettings(root);
     imgui_win32_initialized = ImGui_ImplWin32_Init(host.window);
     if (!imgui_win32_initialized) return;
-    if (!InitializeStandaloneRenderer(host, imgui_dx11_initialized)) return;
+    imgui_dx11_initialized = ImGui_ImplDX11_Init(host.device, host.context);
+    if (!imgui_dx11_initialized) return;
+    if (!ImGui_ImplDX11_CreateDeviceObjects()) return;
+    if (io.Fonts != nullptr) io.Fonts->ClearTexData();
+    static_cast<void>(cabbird::glass::InitializeRenderer(host.device, host.context));
     ApplyCabbirdUiStyle();
+    static_cast<void>(CreateStandaloneHeaderLogo(host));
 
     plugin_mutex = std::make_shared<std::mutex>();
     const auto lifecycle_invoke = diagnostics.lifecycle_invoke;
@@ -8957,37 +9259,10 @@ void RunPlatform(
     };
     if (adapter != nullptr) {
         tick_callback_installed = true;
-        adapter->SetTickCallback([plugin_mutex, &plugins, logger = diagnostics.logger,
-                                  timing = PlatformTickTiming{}](double delta_seconds) mutable {
-            using Clock = std::chrono::steady_clock;
-            const bool measure = logger && plugins.PerformanceDiagnosticsEnabled();
-            const auto arrival = measure ? Clock::now() : Clock::time_point{};
+        adapter->SetTickCallback([plugin_mutex, &plugins](double delta_seconds) {
             std::unique_lock lock(*plugin_mutex, std::try_to_lock);
-            if (!lock.owns_lock()) {
-                if (measure) timing.Skipped(arrival);
-                return;
-            }
-            if (!measure) {
-                timing = {};
-                plugins.GameUpdate(delta_seconds);
-                return;
-            }
-            PluginUpdateTiming update;
-            plugins.GameUpdate(delta_seconds, &update);
-            if (const auto stall = timing.Finished(arrival, Clock::now())) {
-                LogDetails details;
-                details.thread_domain = LogThreadDomain::Game;
-                details.event_id = "platform.game_tick_stall";
-                std::string message =
-                    "Game tick: idle_ms=" + std::to_string(stall->idle_ms) +
-                    " max_arrival_gap_ms=" + std::to_string(stall->arrival_gap_ms) +
-                    " skipped_manager_locks=" + std::to_string(stall->skipped) +
-                    " update_ms=" + std::to_string(stall->update_ms) +
-                    " slowest_update=" + std::string(update.slowest_plugin) +
-                    " slowest_us=" + std::to_string(static_cast<std::uint64_t>(update.slowest_ms * 1000.0));
-                lock.unlock();
-                static_cast<void>(logger->Log(LogLevel::Info, "platform", std::move(message), std::move(details)));
-            }
+            if (!lock.owns_lock()) return;
+            plugins.GameUpdate(delta_seconds);
         });
     }
     diagnostics.standalone_window = !host.attached;
@@ -9025,32 +9300,6 @@ void RunPlatform(
 
     auto previous = std::chrono::steady_clock::now();
     HRESULT present_error = S_OK;
-    HRESULT device_removed_reason = S_OK;
-    bool recovery_attempted{};
-    const auto recover = [&](HRESULT error) {
-        present_error = error;
-        device_removed_reason = host.device->GetDeviceRemovedReason();
-        // A fresh device immediately failing must not start another rebuild.
-        if (recovery_attempted || stop_token.stop_requested() ||
-            (error != DXGI_ERROR_DEVICE_REMOVED && error != DXGI_ERROR_DEVICE_RESET)) return false;
-        recovery_attempted = true;
-        bool restored{};
-        try {
-            restored = RebuildStandaloneDevice(host, imgui_dx11_initialized, *plugin_mutex,
-                                                plugin_texture_backend, stop_token);
-        } catch (...) {
-            // The normal shutdown guard owns any partially rebuilt device.
-        }
-        std::ofstream(root / CABBIRD_TEXT(L"cabbird-platform.log"), std::ios::app)
-            << "standalone device recovery=" << (restored ? "rebuilt" : "failed")
-            << " result=0x" << std::hex << static_cast<unsigned long>(error)
-            << " device_removed_reason=0x" << static_cast<unsigned long>(device_removed_reason) << '\n';
-        if (restored) {
-            present_error = device_removed_reason = S_OK;
-            previous = std::chrono::steady_clock::now();
-        }
-        return restored;
-    };
     bool running = true;
     while (running && !stop_token.stop_requested()) {
         MSG message{};
@@ -9059,7 +9308,13 @@ void RunPlatform(
             DispatchMessageW(&message);
             if (message.message == WM_QUIT) running = false;
         }
-        sync_settings();
+        if (settings_snapshot) {
+            const auto settings = settings_snapshot();
+            if (settings.ready) {
+                host.toggle_key = settings.values.input_menu_toggle;
+                host.hide_all_key = settings.values.input_hide_all_toggle;
+            }
+        }
         // The menu hotkey must only react while the game (or, in attached mode,
         // the overlay host itself) owns focus, not while the user is typing in
         // an unrelated application.
@@ -9131,15 +9386,13 @@ void RunPlatform(
         plugins.PersistUiWindowState();
         if (io.WantSaveIniSettings) SaveStandaloneImGuiSettings(root);
         if (host.attached && !IsWindow(host.target)) running = false;
-        if (host.visible && host.attached && !IsIconic(host.target)) PlaceAttachedWindow(host, true);
+        if (host.visible && host.attached && !IsIconic(host.target)) PlaceAttachedWindow(host);
         if (!host.visible || IsIconic(host.window) || (host.attached && IsIconic(host.target))) {
             Sleep(50);
             continue;
         }
         if (host.render_target == nullptr && !CreateRenderTarget(host)) {
-            const HRESULT reason = host.device->GetDeviceRemovedReason();
-            if (FAILED(reason)) running = recover(DXGI_ERROR_DEVICE_REMOVED);
-            else Sleep(10);
+            Sleep(10);
             continue;
         }
 
@@ -9168,7 +9421,10 @@ void RunPlatform(
         host.context->ClearRenderTargetView(host.render_target, kHostClearColor);
         cabbird::glass::RenderDrawData(host.context, ImGui::GetDrawData());
         const HRESULT presented = host.swap_chain->Present(1, 0);
-        if (FAILED(presented)) running = recover(presented);
+        if (FAILED(presented)) {
+            present_error = presented;
+            running = false;
+        }
         FlushPlatformUiActions();
     }
 
@@ -9176,8 +9432,7 @@ void RunPlatform(
     if (FAILED(present_error)) {
         std::ofstream(root / CABBIRD_TEXT(L"cabbird-platform.log"), std::ios::app)
             << "standalone presentation failed; stopping UI: "
-            << static_cast<unsigned long>(present_error)
-            << " device_removed_reason=0x" << std::hex << static_cast<unsigned long>(device_removed_reason) << '\n';
+            << static_cast<unsigned long>(present_error) << '\n';
     }
 
     // Stop the external tick source before draining lifecycle UI callbacks so

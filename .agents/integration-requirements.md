@@ -700,3 +700,13 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 - #348 KiboRelease、#350 宿主作者筛选、#352 SpecialKiboMarkers、#356 KiboEggScanner、#317 CaptureNotify、#174 HomeAutomation 仍需继续逐项移植。#353 KiboSkillAuto 含 Lua 运行时资源，与当前 native-only 约束冲突，必须只移植可保留的原生 C++ 功能，不能整树合入。#344 的 Launcher/MOD engine 仍需独立架构、许可证和安全审查。
 - 本轮未进行游戏内验证。构建、入口握手和包哈希不能替代日服客户端中的实际行为与稳定性验证。
 - #356 KiboEggScanner 已按其当前原生 C++ 分支移植，构建、i18n、Profile 和差异检查通过。#352 直接整合曾因上游 manifest/UI 文案合同与本地 SpecialKiboMarkers 1.1.9 不兼容而编译和 i18n 失败，已恢复本地可工作合同，新增 map overlay 代码未宣称已接入功能路径，后续需按本地接口单独移植。
+
+### 2026-12-26 KiboRelease #348 原生规则续接
+
+- #348 的 `release_assist.hpp/.cpp` 已按本地日服 C++ 合同手工移植，保留本地放生扫描、持久化和入口。新增奇波蛋专属保护、S 及以上资质、金词条开关、工种评分阈值、坐骑速度阈值及旧配置键迁移，并修正锁定宠物的价值判定。
+- `KiboRelease` target 构建成功，i18n/Profile 检查和 `git diff --check` 通过。上游 locate 宠物盒、hover help 依赖的 UI 组合尚未接入，不能标为完整合入；后续应在保留本地 UI 合同的前提下单独移植并验证。
+
+### 2026-12-26 宿主作者筛选 PR #350
+
+- #350 冲突已手工解决并保留本地运行中插件优先级、搜索、排序、插件收藏和诊断路由。新增作者规范化、作者 facet/count、作者筛选、作者收藏持久化及宿主 UI 作者胶囊。
+- `cabbird_ui` target 构建成功，`git diff --check` 通过。常用包和远程提交尚未在本节记录前完成，提交前必须继续核对 merge 父提交、包同步和远端头。

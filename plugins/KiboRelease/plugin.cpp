@@ -377,13 +377,14 @@ struct Context final {
     // The words of the rules that the player may change.
     std::string labelMinGrade;
     std::string labelLaborTop;
-    std::string labelTalentTop;
+    std::string labelProtectLaborScore;
+    std::string labelProtectGoldGenes;
     std::string labelMountSpeed;
     std::string labelProtectStarters;
     std::string labelKeepOne;
     std::string labelKeepFastest;
-    std::string labelProtectSsDim;
-    std::string labelProtectDoubleS;
+    std::string labelProtectSOrAbove;
+    std::string labelProtectEggExclusive;
     std::string labelProtectMatchedTalent;
     // The word of the export, and the report it was made from.  The report
     // is kept, for a report that is let go may be made again at the same
@@ -1490,17 +1491,17 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
                 rulesChanged();
             }
         }
-        auto talent = static_cast<std::uint32_t>(c.releaseRules.matchedTalentLaborTopN);
-        if (ui->input_uint32(ui->user, StringView(c.labelTalentTop), &talent, 1, 5)) {
-            if (talent >= 1 && talent <= 50) {
-                c.releaseRules.matchedTalentLaborTopN = static_cast<int>(talent);
+        auto laborScore = static_cast<std::uint32_t>(c.releaseRules.minLaborScore);
+        if (ui->input_uint32(ui->user, StringView(c.labelProtectLaborScore), &laborScore, 1, 5)) {
+            if (laborScore >= 1 && laborScore <= 999) {
+                c.releaseRules.minLaborScore = static_cast<int>(laborScore);
                 rulesChanged();
             }
         }
-        auto speed = static_cast<std::uint32_t>(c.releaseRules.minMountSpeedCoeff);
+        auto speed = static_cast<std::uint32_t>(c.releaseRules.minMountSpeed);
         if (ui->input_uint32(ui->user, StringView(c.labelMountSpeed), &speed, 1, 100)) {
-            if (speed >= 100 && speed <= 20000) {
-                c.releaseRules.minMountSpeedCoeff = static_cast<int>(speed);
+            if (speed >= 1 && speed <= 20000) {
+                c.releaseRules.minMountSpeed = static_cast<int>(speed);
                 rulesChanged();
             }
         }
@@ -1519,14 +1520,14 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
             c.releaseRules.protectFastestPerMount = fastest != 0;
             rulesChanged();
         }
-        auto ssDim = c.releaseRules.protectSSDim ? 1 : 0;
-        if (ui->checkbox(ui->user, StringView(c.labelProtectSsDim), &ssDim)) {
-            c.releaseRules.protectSSDim = ssDim != 0;
+        auto eggExclusive = c.releaseRules.protectEggExclusive ? 1 : 0;
+        if (ui->checkbox(ui->user, StringView(c.labelProtectEggExclusive), &eggExclusive)) {
+            c.releaseRules.protectEggExclusive = eggExclusive != 0;
             rulesChanged();
         }
-        auto doubleS = c.releaseRules.protectDoubleS ? 1 : 0;
-        if (ui->checkbox(ui->user, StringView(c.labelProtectDoubleS), &doubleS)) {
-            c.releaseRules.protectDoubleS = doubleS != 0;
+        auto sOrAbove = c.releaseRules.protectSOrAbove ? 1 : 0;
+        if (ui->checkbox(ui->user, StringView(c.labelProtectSOrAbove), &sOrAbove)) {
+            c.releaseRules.protectSOrAbove = sOrAbove != 0;
             rulesChanged();
         }
         auto matched = c.releaseRules.protectMatchedLv3Talent ? 1 : 0;
@@ -2172,8 +2173,10 @@ CabbirdStatusV1 Start(void* raw) noexcept {
         c.columnLabels[5] = c.text.Text("release.column.reasons", "Why");
         c.labelLaborTop = c.text.Text("release.labor_top",
             "The best of the warehouse that are kept for their work");
-        c.labelTalentTop = c.text.Text("release.talent_top",
-            "The best of the warehouse that are kept for their talent");
+        c.labelProtectLaborScore = c.text.Text("release.protect_labor_score",
+            "Keep pets with a work score at or above this mark");
+        c.labelProtectGoldGenes = c.text.Text("release.protect_gold_genes",
+            "Keep pets with enough gold genes");
         c.labelMountSpeed = c.text.Text("release.mount_speed",
             "The smallest speed of a mount that is kept");
         c.labelProtectStarters = c.text.Text("release.protect_starters",
@@ -2181,10 +2184,10 @@ CabbirdStatusV1 Start(void* raw) noexcept {
         c.labelKeepOne = c.text.Text("release.keep_one", "Keep one pet of every species");
         c.labelKeepFastest = c.text.Text("release.keep_fastest",
             "Keep the fastest mount of every species");
-        c.labelProtectSsDim = c.text.Text("release.protect_ss_dim",
-            "Keep the pets that have a skill of SS or SSS");
-        c.labelProtectDoubleS = c.text.Text("release.protect_double_s",
-            "Keep the pets that have two skills of S or better");
+        c.labelProtectSOrAbove = c.text.Text("release.protect_s_above",
+            "Keep the pets that have an aptitude of S or better");
+        c.labelProtectEggExclusive = c.text.Text("release.protect_egg_exclusive",
+            "Keep pets that come exclusively from Kibo eggs");
         c.labelProtectMatchedTalent = c.text.Text("release.protect_matched_talent",
             "Keep the pets that have a talent of the third level that fits their work");
         // The strips of the colours of the starlit pets: the first colour of

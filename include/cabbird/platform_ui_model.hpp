@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -218,11 +219,13 @@ struct PlatformUiState final {
     PlatformUiPluginSort plugin_sort{PlatformUiPluginSort::Name};
     PlatformUiDiagnosticsTab diagnostics_tab{PlatformUiDiagnosticsTab::Overview};
     std::string search;
+    std::string plugin_author;
     std::string selected_plugin_id;
     std::string diagnostics_plugin_id;
     std::string diagnostics_log_filter;
     // A shell preference, kept in sync with PluginManager's persisted UI state.
     std::unordered_set<std::string> favorite_plugin_ids;
+    std::unordered_set<std::string> favorite_authors;
     // Frozen until the next Hide All / restore cycle. Status badges remain live.
     std::unordered_set<std::string> running_at_open;
 };
@@ -389,7 +392,29 @@ struct PlatformUiIntentSubmission final {
 [[nodiscard]] PlatformUiPluginMutation ResolvePlatformUiMutation(
     const PlatformUiIntent& intent) noexcept;
 
+inline constexpr std::string_view kPlatformUiUnknownAuthorKey = "\x1funknown";
+
+struct PluginAuthorCount final {
+    std::string key;
+    std::string label;
+    std::size_t count{};
+};
+
+struct PlatformUiAuthorFacets final {
+    std::size_t total{};
+    std::vector<PluginAuthorCount> authors;
+};
+
 [[nodiscard]] bool IsMutationIntent(PlatformUiIntentKind kind) noexcept;
+[[nodiscard]] std::string NormalizePluginAuthorKey(std::string_view author);
+[[nodiscard]] std::vector<std::string> SplitPluginAuthors(std::string_view raw_author);
+[[nodiscard]] bool PluginAuthorKeysEqual(
+    std::string_view left, std::string_view right) noexcept;
+[[nodiscard]] bool MatchesPluginAuthor(
+    std::string_view raw_author, std::string_view selected_author) noexcept;
+[[nodiscard]] std::vector<PluginAuthorCount> CollectPluginAuthorCounts(
+    std::span<const std::string_view> raw_authors,
+    const std::unordered_set<std::string>& favorite_authors = {});
 [[nodiscard]] bool MatchesPluginSearch(
     const InstalledPluginView& plugin, std::string_view search) noexcept;
 [[nodiscard]] bool MatchesPluginFilter(
@@ -402,6 +427,7 @@ struct PlatformUiIntentSubmission final {
     PlatformUiPluginSort sort,
     bool include_developer = true,
     const std::unordered_set<std::string>& favorites = {},
+    std::string_view author = {},
     const std::unordered_set<std::string>& running_at_open = {});
 [[nodiscard]] std::vector<std::string> FilteredPluginIds(
     const std::vector<InstalledPluginView>& plugins,
@@ -409,7 +435,9 @@ struct PlatformUiIntentSubmission final {
     PlatformUiPluginFilter filter,
     PlatformUiPluginSort sort,
     bool include_developer = true,
-    const std::unordered_set<std::string>& favorites = {});
+    const std::unordered_set<std::string>& favorites = {},
+    std::string_view author = {},
+    const std::unordered_set<std::string>& running_at_open = {});
 
 struct PlatformUiPluginFilterCounts final {
     std::size_t all{};
@@ -424,7 +452,15 @@ struct PlatformUiPluginFilterCounts final {
 [[nodiscard]] PlatformUiPluginFilterCounts CountFilteredPlugins(
     const std::vector<InstalledPluginView>& plugins, std::string_view search,
     bool include_developer = true,
-    const std::unordered_set<std::string>& favorites = {});
+    const std::unordered_set<std::string>& favorites = {},
+    std::string_view author = {});
+[[nodiscard]] PlatformUiAuthorFacets CountPluginAuthors(
+    const std::vector<InstalledPluginView>& plugins,
+    std::string_view search,
+    PlatformUiPluginFilter filter,
+    bool include_developer = true,
+    const std::unordered_set<std::string>& favorites = {},
+    const std::unordered_set<std::string>& favorite_authors = {});
 [[nodiscard]] std::string ReconcilePluginSelection(
     const std::vector<InstalledPluginView>& sorted_plugins,
     std::string_view previous_selection);
@@ -477,10 +513,9 @@ public:
     [[nodiscard]] PlatformUiState& State() noexcept { return state_; }
     [[nodiscard]] std::vector<InstalledPluginView> VisiblePlugins(
         bool include_developer = true) const;
-    // Indices refer to Snapshot().installed_plugins until the next Publish or list change.
-    [[nodiscard]] const std::vector<std::size_t>& VisiblePluginIndices(
-        bool include_developer = true);
     [[nodiscard]] PlatformUiPluginFilterCounts FilterCounts(
+        bool include_developer = true) const;
+    [[nodiscard]] PlatformUiAuthorFacets AuthorCounts(
         bool include_developer = true) const;
     [[nodiscard]] PlatformUiIntent NewIntent(
         PlatformUiIntentKind kind,
@@ -493,16 +528,6 @@ public:
     }
 
 private:
-    struct PluginListOrder final {
-        std::string search;
-        PlatformUiPluginFilter filter;
-        PlatformUiPluginSort sort;
-        bool include_developer;
-        std::unordered_set<std::string> favorites;
-        std::unordered_set<std::string> running_at_open;
-        std::vector<std::size_t> indices;
-    };
-    std::optional<PluginListOrder> plugin_order_;
     PlatformUiSnapshot snapshot_;
     PlatformUiState state_;
     std::uint64_t next_intent_id_{1};
