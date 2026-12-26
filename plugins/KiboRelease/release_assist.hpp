@@ -67,6 +67,8 @@ struct Config final {
     int minGradeRank{6};
     // A pet with an aptitude of S or better is kept.
     bool protectSOrAbove{true};
+    bool protectSSDim{};
+    bool protectDoubleS{};
     // Whether gold words protect a pet, and how many it must have.
     bool protectGoldGenes{true};
     int minNonInnateGoldGenes{2};
@@ -80,8 +82,12 @@ struct Config final {
     int minLaborScore{kDefaultLaborScoreKeepThreshold};
     // A pet with a talent of the third level that suits its work is kept.
     bool protectMatchedLv3Talent{true};
+    bool limitMatchedTalent{};
+    int matchedTalentLaborTopN{15};
     // Whether a mount at or above the smallest kept speed is kept.
     bool protectMountSpeed{true};
+    bool protectMountCoefficient{};
+    int minMountSpeedCoeff{10300};
     // The smallest displayed speed of a mount that is kept.  A speed equal to
     // the mark is kept.
     int minMountSpeed{kDefaultMountSpeedKeepThreshold};

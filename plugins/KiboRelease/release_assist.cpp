@@ -198,6 +198,8 @@ std::string Config::to_json() const {
     document["protectEggExclusive"] = protectEggExclusive;
     document["minGradeRank"] = minGradeRank;
     document["protectSOrAbove"] = protectSOrAbove;
+    document["protectSSDim"] = protectSSDim;
+    document["protectDoubleS"] = protectDoubleS;
     document["protectGoldGenes"] = protectGoldGenes;
     document["minNonInnateGoldGenes"] = minNonInnateGoldGenes;
     document["protectLaborTop"] = protectLaborTop;
@@ -205,8 +207,12 @@ std::string Config::to_json() const {
     document["protectLaborScore"] = protectLaborScore;
     document["minLaborScore"] = minLaborScore;
     document["protectMatchedLv3Talent"] = protectMatchedLv3Talent;
+    document["limitMatchedTalent"] = limitMatchedTalent;
+    document["matchedTalentLaborTopN"] = matchedTalentLaborTopN;
     document["protectMountSpeed"] = protectMountSpeed;
     document["minMountSpeed"] = minMountSpeed;
+    document["protectMountCoefficient"] = protectMountCoefficient;
+    document["minMountSpeedCoeff"] = minMountSpeedCoeff;
     document["protectFastestPerMount"] = protectFastestPerMount;
     document["keepOnePerSpecies"] = keepOnePerSpecies;
     document["whitelistSpeciesIds"] = whitelistSpeciesIds;
@@ -261,15 +267,22 @@ void Config::from_json(const std::string& text) {
     readBool("protectStarters", protectStarters);
     readBool("protectEggExclusive", protectEggExclusive);
     readNumber("minGradeRank", minGradeRank, 1, 9);
-    // The switch replaces the SS/SSS switch and the two-S switch.  A saved
-    // setting keeps the aptitude rule on when either old switch was on, and
-    // the new name wins when both names are present.
-    bool legacySSDim = protectSOrAbove;
-    bool legacyDoubleS = protectSOrAbove;
-    readBool("protectSSDim", legacySSDim);
-    readBool("protectDoubleS", legacyDoubleS);
-    protectSOrAbove = legacySSDim || legacyDoubleS;
+    // Before the broad S rule, both narrower checks defaulted to enabled.
+    const auto boolean = [&](const char* key) {
+        const auto it = document.find(key);
+        return it != document.end() && it->is_boolean();
+    };
+    const auto integer = [&](const char* key) {
+        const auto it = document.find(key);
+        return it != document.end() && it->is_number_integer();
+    };
+    if (!boolean("protectSOrAbove") && (boolean("protectSSDim") || boolean("protectDoubleS"))) {
+        protectSOrAbove = false;
+        protectSSDim = protectDoubleS = true;
+    }
     readBool("protectSOrAbove", protectSOrAbove);
+    readBool("protectSSDim", protectSSDim);
+    readBool("protectDoubleS", protectDoubleS);
     readBool("protectGoldGenes", protectGoldGenes);
     readNumber("minNonInnateGoldGenes", minNonInnateGoldGenes, 1, 50);
     readBool("protectLaborTop", protectLaborTop);
@@ -280,9 +293,17 @@ void Config::from_json(const std::string& text) {
     readBool("protectLaborScore", protectLaborScore);
     readNumber("minLaborScore", minLaborScore, 1, 999);
     readBool("protectMatchedLv3Talent", protectMatchedLv3Talent);
+    if (integer("matchedTalentLaborTopN")) limitMatchedTalent = true;
+    readBool("limitMatchedTalent", limitMatchedTalent);
+    readNumber("matchedTalentLaborTopN", matchedTalentLaborTopN, 1, 50);
+    // Coefficient (hundredths of a percent) and displayed speed are separate game fields.
+    if (integer("minMountSpeedCoeff") && !integer("minMountSpeed")) {
+        protectMountCoefficient = true;
+        protectMountSpeed = false;
+    }
+    readBool("protectMountCoefficient", protectMountCoefficient);
+    readNumber("minMountSpeedCoeff", minMountSpeedCoeff, 100, 20000);
     readBool("protectMountSpeed", protectMountSpeed);
-    // The old value counted hundredths of a percent rather than the speed
-    // shown for the pet, so it cannot be carried over to the new mark.
     readNumber("minMountSpeed", minMountSpeed, 1, 20000);
     readBool("protectFastestPerMount", protectFastestPerMount);
     readBool("keepOnePerSpecies", keepOnePerSpecies);
@@ -293,7 +314,8 @@ void Config::from_json(const std::string& text) {
 namespace {
 
 Verdict JudgeOne(const Config& config, const Tables& tables, const Pet& pet,
-                 const std::map<int, int>& topLabor, const std::map<int, const Pet*>& fastest,
+                 const std::map<int, int>& topLabor, const std::map<int, int>& topTalent,
+                 const std::map<int, const Pet*>& fastest,
                  const std::unordered_set<int>& whitelist) {
     Verdict verdict;
     // The lock is not a reason of the worth of a pet.  It is told apart, and
@@ -350,10 +372,17 @@ Verdict JudgeOne(const Config& config, const Tables& tables, const Pet& pet,
     if (pet.gradeRank >= config.minGradeRank)
         reasons.push_back({"release.reason.grade", {GradeLetter(tables, pet.gradeRank)}});
     int good = 0;
+    int strong = 0;
     for (const auto level : pet.comprehensionLevels) {
         if (level >= 7) ++good;
+        if (level >= 8) ++strong;
     }
-    if (config.protectSOrAbove && good > 0) reasons.push_back({"release.reason.one_s", {}});
+    if (config.protectSOrAbove) {
+        if (good > 0) reasons.push_back({"release.reason.one_s", {}});
+    } else {
+        if (config.protectSSDim && strong > 0) reasons.push_back({"release.reason.ss", {}});
+        if (config.protectDoubleS && good >= 2) reasons.push_back({"release.reason.doubles", {}});
+    }
     const auto gold = GoldGenes(pet, tables);
     if (config.protectGoldGenes && static_cast<int>(gold.size()) >= config.minNonInnateGoldGenes)
         reasons.push_back({"release.reason.gold", {std::to_string(gold.size())}});
@@ -391,14 +420,28 @@ Verdict JudgeOne(const Config& config, const Tables& tables, const Pet& pet,
             continue;
         }
         const auto laborId = LaborOfTalent(talentId);
-        if (config.protectMatchedLv3Talent && laborId != 0 &&
-            std::any_of(pet.laborInfo.begin(), pet.laborInfo.end(),
-                [laborId](const auto& work) { return work.first == laborId; }))
+        if (!laborId) continue;
+        const auto work = std::find_if(pet.laborInfo.begin(), pet.laborInfo.end(),
+            [laborId](const auto& row) { return row.first == laborId; });
+        if (work == pet.laborInfo.end()) continue;
+        if (config.limitMatchedTalent) {
+            const auto cutoff = topTalent.find(laborId);
+            if (cutoff != topTalent.end() && work->second < cutoff->second) {
+                optional.push_back({"release.reason.talent_weak",
+                                    {std::to_string(config.matchedTalentLaborTopN), label}});
+                continue;
+            }
+            if (!config.protectMatchedLv3Talent)
+                optional.push_back({"release.reason.talent_unprotected", {label}});
+        }
+        if (config.protectMatchedLv3Talent)
             reasons.push_back({"release.reason.talent", {label}});
     }
     if (pet.mountSpeed > 0) {
         if (config.protectMountSpeed && pet.mountSpeed >= config.minMountSpeed)
             reasons.push_back({"release.reason.mount_speed", {std::to_string(pet.mountSpeed)}});
+        if (config.protectMountCoefficient && pet.speed >= config.minMountSpeedCoeff)
+            reasons.push_back({"release.reason.mount_coefficient", {std::to_string(pet.speed)}});
         if (config.protectFastestPerMount) {
             const auto found = fastest.find(pet.petId);
             if (found != fastest.end() && found->second->guid == pet.guid)
@@ -420,11 +463,9 @@ Verdict JudgeOne(const Config& config, const Tables& tables, const Pet& pet,
         return verdict;
     }
 
-    // The fourth level: a pet that no rule recommends keeping is a fodder
-    // candidate when it has an aptitude of S or better.  The aptitude is the
-    // only reason shown, so the player can see why it is a fodder candidate.
-    if (good > 0) {
-        reasons.push_back({"release.reason.one_s", {}});
+    // Ranked talent rules keep useful fodder out of the safe batch even below the cutoff.
+    if (good > 0 || (config.limitMatchedTalent && !optional.empty())) {
+        if (good > 0) reasons.push_back({"release.reason.one_s", {}});
         for (const auto& text : optional) reasons.emplace_back(text);
         verdict.evaluation = Tier::FodderOptional;
         verdict.reasons = std::move(reasons);
@@ -447,14 +488,18 @@ Verdict JudgeOne(const Config& config, const Tables& tables, const Pet& pet,
 
 std::vector<Verdict> JudgeAll(const Config& config, const Tables& tables,
                               const std::vector<Pet>& pets) {
-    const auto topLabor = LaborThresholds(pets, config.laborTopN);
-    const auto fastest = FastestMounts(pets);
+    const auto topLabor = config.protectLaborTop
+        ? LaborThresholds(pets, config.laborTopN) : std::map<int, int>{};
+    const auto topTalent = config.limitMatchedTalent
+        ? LaborThresholds(pets, config.matchedTalentLaborTopN) : std::map<int, int>{};
+    const auto fastest = config.protectFastestPerMount
+        ? FastestMounts(pets) : std::map<int, const Pet*>{};
     std::unordered_set<int> whitelist;
     for (const auto id : config.whitelistSpeciesIds) whitelist.insert(id);
     std::vector<Verdict> verdicts;
     verdicts.reserve(pets.size());
     for (const auto& pet : pets) {
-        auto verdict = JudgeOne(config, tables, pet, topLabor, fastest, whitelist);
+        auto verdict = JudgeOne(config, tables, pet, topLabor, topTalent, fastest, whitelist);
         // Keep a locked pet out of the recommendation tiers, but let a pet
         // that is safe to release remain visible in the safe-release list.
         // Its lock is still shown and is checked before any release.

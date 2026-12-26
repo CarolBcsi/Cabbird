@@ -362,6 +362,10 @@ enum class HelpSlot : std::size_t {
     keepFastest,
     sOrAbove,
     matchedTalent,
+    ssDim,
+    doubleS,
+    talentRank,
+    mountCoefficient,
     filterAll,
     filterHardProtect,
     filterValueProtect,
@@ -452,6 +456,10 @@ struct Context final {
     std::string labelKeepFastest;
     std::string labelProtectSOrAbove;
     std::string labelProtectMatchedTalent;
+    std::string labelProtectSSDim;
+    std::string labelProtectDoubleS;
+    std::string labelTalentRank;
+    std::string labelMountCoefficient;
     std::array<HelpEntry, static_cast<std::size_t>(HelpSlot::count)> helps;
     // The word of the export, and the report it was made from.  The report
     // is kept, for a report that is let go may be made again at the same
@@ -1221,6 +1229,22 @@ std::string ReasonText(const sdk::Localizer& text, const std::string& key,
         return text.Text("release.reason.one_gold", "one gold word");
     if (key == "release.reason.one_s")
         return text.Text("release.reason.one_s", "an aptitude of S or better");
+    if (key == "release.reason.ss")
+        return text.Text("release.reason.ss", "an SS or SSS aptitude");
+    if (key == "release.reason.doubles")
+        return text.Text("release.reason.doubles", "two or more aptitudes at S or above");
+    if (key == "release.reason.talent_weak" && arguments.size() >= 2) {
+        const std::array<std::string_view, 2> values{arguments[0], arguments[1]};
+        return text.Format("release.reason.talent_weak", "{1} outside the top {0} for this work type", values);
+    }
+    if (key == "release.reason.talent_unprotected" && !arguments.empty()) {
+        const std::array<std::string_view, 1> values{arguments[0]};
+        return text.Format("release.reason.talent_unprotected", "talent protection off for {0}", values);
+    }
+    if (key == "release.reason.mount_coefficient" && !arguments.empty()) {
+        const std::array<std::string_view, 1> values{arguments[0]};
+        return text.Format("release.reason.mount_coefficient", "mount speed coefficient {0} (10000 = 100%)", values);
+    }
     if (key == "release.reason.last_of_species")
         return text.Text("release.reason.last_of_species", "the last one of its species");
     if (key == "release.reason.favor" && arguments.size() >= 1) {
@@ -1715,9 +1739,10 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
             DrawHelp(c, ui, slot);
             return flag;
         };
-        const auto threshold = [&](const char* id, int& value, std::uint32_t maximum, std::uint32_t fast = 1) {
+        const auto threshold = [&](const char* id, int& value, std::uint32_t maximum,
+                                   std::uint32_t fast = 1, std::uint32_t minimum = 1) {
             auto input = static_cast<std::uint32_t>(value);
-            if (ui->input_uint32(ui->user, StringView(id), &input, 1, fast) && input >= 1 && input <= maximum) {
+            if (ui->input_uint32(ui->user, StringView(id), &input, 1, fast) && input >= minimum && input <= maximum) {
                 value = static_cast<int>(input);
                 rulesChanged();
             }
@@ -1735,8 +1760,15 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
         toggle(c.labelProtectEggExclusive, rules.protectEggExclusive, HelpSlot::eggExclusive);
         toggle(c.labelKeepOne, rules.keepOnePerSpecies, HelpSlot::keepOne);
         toggle(c.labelKeepFastest, rules.protectFastestPerMount, HelpSlot::keepFastest);
-        toggle(c.labelProtectSOrAbove, rules.protectSOrAbove, HelpSlot::sOrAbove);
+        if (!toggle(c.labelProtectSOrAbove, rules.protectSOrAbove, HelpSlot::sOrAbove)) {
+            toggle(c.labelProtectSSDim, rules.protectSSDim, HelpSlot::ssDim);
+            toggle(c.labelProtectDoubleS, rules.protectDoubleS, HelpSlot::doubleS);
+        }
         toggle(c.labelProtectMatchedTalent, rules.protectMatchedLv3Talent, HelpSlot::matchedTalent);
+        if (toggle(c.labelTalentRank, rules.limitMatchedTalent, HelpSlot::talentRank))
+            threshold("##release-talent-rank", rules.matchedTalentLaborTopN, 50);
+        if (toggle(c.labelMountCoefficient, rules.protectMountCoefficient, HelpSlot::mountCoefficient))
+            threshold("##release-mount-coefficient", rules.minMountSpeedCoeff, 20000, 100, 100);
     }
 
     {
@@ -2414,6 +2446,10 @@ CabbirdStatusV1 Start(void* raw) noexcept {
             "S or higher aptitude");
         c.labelProtectMatchedTalent = c.text.Text("release.protect_matched_talent",
             "Matching Lv.3 talent");
+        c.labelProtectSSDim = c.text.Text("release.protect_ss_dim", "Keep SS or SSS");
+        c.labelProtectDoubleS = c.text.Text("release.protect_double_s", "Keep two S or higher");
+        c.labelTalentRank = c.text.Text("release.talent_rank", "Limit matching talent to top N");
+        c.labelMountCoefficient = c.text.Text("release.mount_coefficient", "Speed coefficient (10000 = 100%)");
         {
             static constexpr std::array<std::pair<const char*, const char*>,
                 static_cast<std::size_t>(HelpSlot::count)> kHelpTexts{{
@@ -2439,6 +2475,14 @@ CabbirdStatusV1 Start(void* raw) noexcept {
                     "Keep pets with any aptitude at S or above, including SS and SSS"},
                 {"release.help.protect_matched_talent",
                     "Keep pets with a level 3 talent that matches their work type; general function talents do not count"},
+                {"release.help.ss_dim",
+                    "Keep pets with at least one SS or SSS aptitude"},
+                {"release.help.double_s",
+                    "Keep pets with two or more aptitudes at S or above"},
+                {"release.help.talent_rank",
+                    "Rank work scores across the warehouse, including ties. Unprotected matching talents stay out of the safe batch"},
+                {"release.help.mount_coefficient",
+                    "Use the mount speed coefficient independently of displayed speed. Enter 10300 for 103%"},
                 {"release.help.filter_all",
                     "Show every pet in the warehouse without filtering by value tier"},
                 {"release.help.filter_hard_protect",
@@ -2446,7 +2490,7 @@ CabbirdStatusV1 Start(void* raw) noexcept {
                 {"release.help.filter_value_protect",
                     "Show unlocked pets that the current rules recommend keeping"},
                 {"release.help.filter_fodder_optional",
-                    "Show pets that no keeping rule recommends and that have an aptitude of S or better as fodder candidates"},
+                    "Show unprotected pets with S or higher aptitude, plus spare talents when talent ranking is on"},
                 {"release.help.filter_safe_release",
                     "Show pets that trigger no protection rule; locked pets also appear here with a lock mark and must be unlocked before actual release"},
                 {"release.help.filter_starlit",
@@ -2928,7 +2972,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor))
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {nullptr, 0}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-                   StringView(kId), StringView(kName), StringView("Cabbird / Sakuya / tiankongmax / CarolBicsi"), StringView("1.2.0"),
+                   StringView(kId), StringView(kName), StringView("Cabbird / Sakuya / tiankongmax / CarolBicsi"), StringView("1.2.1"),
                    Load, Start, Stop, Unload, Update, Draw};
     return Success();
 }
