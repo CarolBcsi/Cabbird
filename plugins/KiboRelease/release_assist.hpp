@@ -7,8 +7,8 @@
 //   hard_protect    it is already kept: in use or invested in, or locked
 //                   while its own evaluation recommends keeping it
 //   value_protect   a rule recommends keeping it
-//   fodder_optional no rule recommends keeping it, but it has an aptitude of
-//                   S or better and is a fodder candidate
+//   fodder_optional unprotected S or better aptitude, or a spare level 3
+//                   talent under the optional talent ranking rules
 //   safe_release    it may be given away
 //
 // The game says of every pet whether it may be given away at all, and that

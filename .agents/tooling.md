@@ -6,6 +6,7 @@
 - 本轮 KiboRelease 用 .temp/kibo-348/test.cmd、locate_test.py、jp_contract.py。地图两项用 .temp/map352_tests.cmd、.temp/map352_jp.py。技能图鉴用 .temp/ksa353/suite.cmd（完整链带 BIND_PETS）、behavior.cmd、jp.cmd。主构建树重建四项，检查及同步用 & .temp/dec26-package.ps1 -Packages @('KiboRelease','KiboSkillAuto','SpecialKiboMarkers','PlayerTeleport')，当轮 DLL SHA-256 前缀依次 28E362654AD1、D9A1629C7A58、61739E6EFD7D、BD5C6ADF544D。
 - .temp/dec26-run.py 在原工作区以独立 MSVC 临时可执行文件编译离线样例，不注册生产 target。dec26-butter、dec26-global、dec26-map-render、dec26-map-receipt 和原 mapmarkers_latest_contract、mapmarkers_birthpoint_contract、mapmarkers_egg_poll、mapmarkers_eggs_reset 通过。ButterflyBatExtermination、GlobalExtermination、MapMarkers 的 DLL SHA-256 前缀为 1918D10B8E1C、DFE2760A588F、2458D79039CC。
 - 宿主离线回归 `.temp/ui350/linked.cmd` 使用本次 windows-relwithdebinfo 的实际库，运行前先构建 cabbird_ported、cabbird_core_image，改 UI 或宿主库后重新链接。`.temp/ui350/pages.cpp` 使用内存 ImGui，无系统窗口或真实输入。测试用本地仓库缓存和临时配置，无外部下载。
+- 临时离线 PluginManager 验收在 `.temp/dec26-offline-host` 独立 GameRuntime，配套 `.temp/ui350/linked.cmd catalog26` 与 `activate26`。后者使用 JP 选区、无游戏的服务表、内存 ImGui、隔离配置、测试内清理回调及不接收设备输入的队列，不更新游戏，不发送请求。读取 `.temp/dec26-run/startup26-jp.jsonl` 逐条核对 state、render、faults、reloaded、stopped，不能仅看退出码。后台静音不启动真实音频，FreeFlight 的进入字节在 `.temp/dec26-profile-check.py` 静态核对。
 
 ## 2026-12-23 上游四插件续接
 

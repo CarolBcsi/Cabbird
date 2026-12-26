@@ -309,6 +309,17 @@ void Config::from_json(const std::string& text) {
     readBool("keepOnePerSpecies", keepOnePerSpecies);
     readNumbers("whitelistSpeciesIds", whitelistSpeciesIds);
     readNumbers("protectedPetIds", protectedPetIds);
+    // Older files shared a list for the bundled forms and user additions.
+    // Only the bundled forms should follow the new egg-exclusive switch.
+    if (!document.contains("protectEggExclusive") && document.contains("protectedPetIds")) {
+        const auto builtIn = Config{}.protectedPetIds;
+        std::erase_if(protectedPetIds, [&](int id) {
+            if (std::find(builtIn.begin(), builtIn.end(), id) != builtIn.end()) return false;
+            if (std::find(whitelistSpeciesIds.begin(), whitelistSpeciesIds.end(), id) == whitelistSpeciesIds.end())
+                whitelistSpeciesIds.push_back(id);
+            return true;
+        });
+    }
 }
 
 namespace {
