@@ -22,8 +22,8 @@
 - 最近一段可读宿主日志是会话 `local-31388-17982986958229433-1`，时间为 15:24:55–16:55:36 UTC，早于本轮 `DamageStats` 重建和 1.7 发布候选。它启动了 26 个插件，配置中启用 28 个 ID。`cabbird.map-markers` 与 `carolbcsi.wild-kibo` 在本地 `plugin-enablement.json` 中为 true，但没有对应的启动记录，当前源码也没有 `carolbcsi.wild-kibo`，MapMarkers 的现行 ID 是 `carolbicsi.map-markers`。这两个是本机旧配置残留，不能当作发布包缺插件，暂不自动删除用户设置。
 - 约 90 分钟会话中，`laoyb114514.performance-tuning`、`local.special-kibo-daily`、`sakuya.route-capture` 有启动记录但没有插件业务日志或错误。它们属于本次没有触发操作的插件，证据不足以判故障或通过功能验收。
 - 日志确实记录了需要关注的运行告警。`cabbird.fake-uid` 找不到 UID 的 `TMP_Text` 对象，`cabbird.god-mode` 报游戏元数据恢复与原生无敌元素不匹配，`cabbird.special-kibo-markers` 先报 `cabbird.ui` code 2、字段缺失和一次 `KeyNotFoundException` 后仍完成一次地图定位，`cabbird.home-kibo-planner` 多次找不到 `AzurWorld` 后以 `no-player` 结束，`uiharu.always-crit` 启动阶段 UI 不可用但稍后记录了已安装。它们分别按能力失败、启动时序失败或可恢复告警记录，不能合并成“全部正常”。
-- `DamageStats` 在该旧会话只有 artwork 日志，没有 sample 或 live encounter 记录。源码已修复晚发布服务的重新查询，仍缺少新构建后的游戏内采样证据。未取得新会话前，不创建 1.7 发布标签。
-- 远端 Release 目前仍是 `v1.6.18`。本地存在一个来自上游旧历史的 `v1.7.0` tag，远端没有同名 tag，不能直接把旧 tag 当作本轮发布版本。只有新构建运行日志确认上述告警属于启动时序或未触发操作后，才可将当前 HEAD 重新核对后创建 `v1.7.0` 并发布。
+- `DamageStats` 在该旧会话只有 artwork 日志，没有 sample 或 live encounter 记录。源码已修复晚发布服务的重新查询，游戏内采样仍由用户验收。当前构建已按用户要求发布为 `v1.7.0`，不能把发布成功写成游戏内功能通过。
+- 远端 Release 已更新为 `v1.7.0`，标签指向提交 `cede772dc4118e6c01a7b00167a3c3187bd39b29`。本地原有的上游旧 `v1.7.0` tag 已在确认远端无同名标签后移动到本轮当前提交，再由 workflow 完成正式发布。
 
 ### 2026-12-26 12:48 UTC 运行中插件问题复核
 
