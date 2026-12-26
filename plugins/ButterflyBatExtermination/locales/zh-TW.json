@@ -30,6 +30,6 @@
     "log.travel_failed": "傳送到點超時或失敗",
     "log.point_done": "點位已清空 累計擊殺 {0}",
     "log.no_points": "蝴蝶點位數據不可用",
-    "log.save": "蝴蝶/蝙蝠滅殺計劃設置保存失敗"
+    "log.save": "蝴蝶/蝙蝠滅殺計劃設定儲存失敗"
   }
 }

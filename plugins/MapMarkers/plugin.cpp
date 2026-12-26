@@ -750,10 +750,26 @@ struct Model {
 // The things in the bag of the player.
 struct Bag {
     // How many things the bag holds.
-    std::int32_t total{-1};
-    // How many kinds of things there are.
+    std::int64_t total{-1};
     std::int32_t kinds{-1};
+
+    std::optional<std::int64_t> ChangeFrom(const Bag& before) const {
+        if (before.total < 0 || total < 0) return {};
+        return total - before.total;
+    }
 };
+
+enum class PickupOutcome { Waiting, Confirmed, Rejected };
+
+// A native reply belongs to one request. A chest needs reward or completion
+// evidence, whereas a successful egg acknowledgement is sufficient by itself.
+PickupOutcome PickupResult(bool egg, bool button, std::optional<std::int32_t> code,
+                           bool reward, bool completed, bool bagGrew) {
+    if (code && *code != 0) return PickupOutcome::Rejected;
+    if (completed || (egg && code) || (!egg && (button || code) && (reward || bagGrew)))
+        return PickupOutcome::Confirmed;
+    return PickupOutcome::Waiting;
+}
 
 struct Context {
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
@@ -923,7 +939,6 @@ struct Context {
     // How many times the game was asked to take the current thing.
     std::int32_t pickupTries_{};
     // Whether the thing was already taken before the game was asked to take it.
-    bool pickupWasComplete_{};
     // Whether the game was asked for the daily chest of the run and has not
     // answered yet.
     bool pickupDailyAsked_{};
@@ -2359,18 +2374,20 @@ bool BagFingerprint(const Runtime& runtime, Bag& out) {
     Object* items{};
     if (!Invoke(runtime, getAll, bag, nullptr, items) || !items) return false;
     Root itemsRoot(runtime, items);
-    std::int32_t total = 0;
-    std::int32_t kinds = 0;
+    Bag observed{0, 0};
+    bool valid = true;
     const bool walked = ForEachIntObjectDictionary(runtime, itemsRoot.get(), [&](std::int32_t, Object* value) {
-        if (!value) return true;
         std::int32_t count{};
-        if (ReadInt(runtime, value, "itemNum", count) && count > 0) total += count;
-        ++kinds;
+        if (!ReadInt(runtime, value, "itemNum", count) || count < 0) {
+            valid = false;
+            return false;
+        }
+        observed.total += count;
+        ++observed.kinds;
         return true;
     });
-    if (!walked) return false;
-    out.total = total;
-    out.kinds = kinds;
+    if (!walked || !valid) return false;
+    out = observed;
     return true;
 }
 
@@ -2435,14 +2452,13 @@ std::string RewardText(const Runtime& runtime, Object* message) {
 // The game is asked to take an object of the world, and the answer of the
 // server is put into the reply inbox by the game, so that it can be read
 // afterwards. The answer is a number: zero when the server was pleased, and a
-// number that says what was wrong when it was not. A reply that has not come
-// yet is told apart from a refusal by the code -999.
+// number that says what was wrong when it was not. No reply is distinct
+// from every possible server error code.
 bool ReadPickupCode(cabbird::plugins::native::Runtime& native, Context& c,
     std::int32_t& code, std::string& detail) {
-    code = -999;
     detail.clear();
     const auto reply = c.pickupReply.Poll(native);
-    if (!reply) return true;                 // the server has not answered yet
+    if (!reply) return false;
     if (reply->code != 0) {                  // the server refused the request
         code = reply->code;
         return true;
@@ -2452,7 +2468,7 @@ bool ReadPickupCode(cabbird::plugins::native::Runtime& native, Context& c,
     if (!payload) return true;
     // The message of the server can be a protocol object or the value table the
     // game left for its own Lua. Only the reward is read from it, for the
-    // log; its absence does not change the success of the request.
+    // log and to distinguish a reward from an empty acknowledgement.
     std::optional<cabbird::plugins::xlua::Values> values;
     if (native.TypeName(payload) == "XLua.LuaTable") values.emplace(native);
     auto* tables = values ? &*values : nullptr;
@@ -2624,7 +2640,7 @@ bool StartPickupNative(cabbird::plugins::native::Runtime& native, Context& c,
         cabbird::plugins::native::RequireUnpooledReply(native, protocol);
         c.pickupReply.Reset(native);
         c.pickupReply.Create(native);
-        c.pickupReplyObjectId = id;
+        c.pickupReplyObjectId = 0;
         auto* callback = c.pickupReply.Callback(native);
         auto normal = native.Enum("Protocal.Cs.WorldObjInteractType", "InteractNormal");
         std::int32_t zero{};
@@ -2650,6 +2666,7 @@ bool StartPickupNative(cabbird::plugins::native::Runtime& native, Context& c,
                 "Protocal.Cs.ExtWorldContext", "System.UInt32", "System.UInt32"}), map,
                 {&objectId, &zero, &off, &normal, &off, callback, &zero, &zero, nullptr, &zeroUnsigned, &zeroUnsigned});
         }
+        c.pickupReplyObjectId = id;
         return true;
     } catch (...) { return false; }
 }
@@ -3785,6 +3802,9 @@ DailyThere LookForDailyChest(const Runtime& runtime, Context& c, Object* map, Pi
 // The first target of a new run must not inherit retries or a map change
 // from a run the player stopped early.
 void ResetPickupStep(Context& c) {
+    c.pickupBag_ = {};
+    c.pickupButtonOpened_ = false;
+    c.pickupReplyObjectId = 0;
     c.pickupStep_ = PickupStep::Moving;
     c.pickupMoveAsked_ = false;
     c.pickupMapAsked_ = false;
@@ -4030,14 +4050,23 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
             }
             c.pickupPickedAsked_ = true;
             c.pickupTimer_ = now;
-            // Whether the object is still there is said out loud before the
-            // game is asked to take it: an object that was already taken is
-            // not a pickup, and the run must not count it as one.
+            // Completion may arrive between the timeout and the next attempt.
+            // Only count it if this run already requested this same object.
             bool wasActive{};
-            c.pickupWasComplete_ = ObjectTaken(runtime, map, pickup.objectId, wasActive);
-            if (pickup.isEgg && c.pickupWasComplete_) {
-                c.pickupRunSkipped.fetch_add(1);
-                say("the egg was already taken");
+            bool wasComplete{};
+            if (pickup.isDaily) {
+                if (!ServerState(runtime, map, pickup.objectId, wasComplete, wasActive)) wasComplete = false;
+            } else {
+                wasComplete = ObjectTaken(runtime, map, pickup.objectId, wasActive);
+            }
+            if (wasComplete) {
+                if (c.pickupDailyAsks_ || c.pickupReplyObjectId == pickup.objectId) {
+                    c.pickupRunPicked.fetch_add(1);
+                    say("the previous pickup was confirmed");
+                } else {
+                    c.pickupRunSkipped.fetch_add(1);
+                    say(pickup.isEgg ? "the egg was already taken" : "the chest was already opened");
+                }
                 NextPickup(c);
                 return;
             }
@@ -4161,35 +4190,24 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
             bool active{};
             const bool complete = ObjectTaken(runtime, map, pickup.objectId, active);
             const bool local = ObjectActive(runtime, map, pickup.objectId);
-            // A chest is taken when the reward of it arrives: the bag of the
-            // player grows.  The world takes the chest away as soon as the
-            // game begins to open it, whether the server gave the reward or
-            // not, so the bag is the truth about the reward.
+            // Disappearance alone can precede a failed interaction.
             if (pickup.isDaily) {
                 // The answer of the server is the truth about a daily chest:
                 // it says the chest is opened, or it says nothing.  The bag
                 // is counted beside it, so that the reward is seen.
                 Bag after;
                 BagFingerprint(runtime, after);
-                const std::int32_t grew = after.total - c.pickupBag_.total;
+                const auto change = after.ChangeFrom(c.pickupBag_);
                 bool serverComplete{};
                 bool serverActive{};
                 // The server is asked by the number of the object alone: the
                 // number of the place is the number of something else to it.
                 const bool known = ServerState(runtime, map, pickup.objectId, serverComplete, serverActive);
-                const auto bag = "the bag holds " + std::to_string(after.total) + " things of " +
-                    std::to_string(after.kinds) + " kinds, it is " + std::to_string(grew) +
-                    " more than before";
+                const auto bag = change ? "bag change: " + std::to_string(*change)
+                                        : std::string("bag change unavailable");
                 if (known && serverComplete) {
-                    if (c.pickupWasComplete_) {
-                        // The chest was opened before this run asked for it.
-                        c.pickupRunSkipped.fetch_add(1);
-                        say("the chest was already opened before the run asked for it");
-                    } else {
-                        c.pickupRunPicked.fetch_add(1);
-                        say("the server says the chest is opened, " + bag +
-                            (grew > 0 ? "" : ", and the reward is not seen in the bag"));
-                    }
+                    c.pickupRunPicked.fetch_add(1);
+                    say("the server confirmed the chest, " + bag);
                     NextPickup(c);
                     return;
                 }
@@ -4238,71 +4256,42 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
                 NextPickup(c);
                 return;
             }
-            if (!pickup.isEgg) {
-                // A chest opened with the in-world interaction button does not
-                // use the native reply inbox. Its reward is the independent
-                // success signal for that path.
+            std::optional<std::int32_t> code;
+            std::string detail;
+            const bool requested = c.pickupReplyObjectId != 0 && c.pickupReplyObjectId == pickup.objectId;
+            if (requested) {
+                std::int32_t answer{};
+                if (ReadPickupCode(native, c, answer, detail)) code = answer;
+            }
+            std::optional<std::int64_t> change;
+            if (!pickup.isEgg && !complete && detail.empty() &&
+                (c.pickupButtonOpened_ || (code && *code == 0))) {
                 Bag after;
-                BagFingerprint(runtime, after);
-                const std::int32_t grew = after.total - c.pickupBag_.total;
-                const bool nativeReply = !c.pickupButtonOpened_ &&
-                    c.pickupReplyObjectId == pickup.objectId;
-                if (grew > 0 || (!nativeReply && (complete || !local))) {
-                    c.pickupRunPicked.fetch_add(1);
-                    say(grew > 0 ? "the chest reward arrived, the bag grew by " + std::to_string(grew)
-                        : "the chest interaction completed and the chest left the world");
-                    NextPickup(c);
-                    return;
-                }
-                // If the native map-service path was used, its reply inbox is
-                // the authoritative answer for this request.
-                std::int32_t answer = 0;
-                std::string detail;
-                const bool answered = nativeReply && ReadPickupCode(native, c, answer, detail);
-                if (!nativeReply) {
+                if (BagFingerprint(runtime, after)) change = after.ChangeFrom(c.pickupBag_);
+            }
+            switch (PickupResult(pickup.isEgg, c.pickupButtonOpened_, code, !detail.empty(),
+                                 complete && (requested || c.pickupButtonOpened_), change.value_or(0) > 0)) {
+                case PickupOutcome::Rejected:
                     c.pickupRunSkipped.fetch_add(1);
-                    say("the chest interaction did not produce a reward or a world-state change");
+                    say("the server refused the pickup with code " + std::to_string(*code));
                     NextPickup(c);
                     return;
-                }
-                if (answered && answer == 0) {
-                    // The server was pleased, and the chest gave its reward.
+                case PickupOutcome::Confirmed:
                     c.pickupRunPicked.fetch_add(1);
-                    say("the chest was opened, the server gave: " +
-                        (detail.empty() ? std::string("nothing it says of") : detail) +
-                        ", the bag holds " + std::to_string(after.total) + " things of " +
-                        std::to_string(after.kinds) + " kinds, it is " + std::to_string(grew) +
-                        " more than before");
+                    if (!detail.empty()) say("the server gave: " + detail);
+                    else if (change) say("the chest reward increased the bag by " + std::to_string(*change));
+                    else say(pickup.isEgg ? "the egg was taken" : "the chest was opened");
                     NextPickup(c);
                     return;
-                }
-                if (answered && answer != -999 && answer != -998 &&
-                    answer != std::numeric_limits<std::int32_t>::min()) {
-                    // The server said no, and it says why.
-                    c.pickupRunSkipped.fetch_add(1);
-                    say("the server refused the chest with the code " + std::to_string(answer) +
-                        ", it said: " + detail);
-                    NextPickup(c);
-                    return;
-                }
-                // The server has not answered yet.  The answer is waited for,
-                // and the game is not asked again, because the game counts the
-                // times a chest is asked for.
+                case PickupOutcome::Waiting: break;
+            }
+            if (!pickup.isEgg) {
                 if (++c.pickupTries_ < kPickupAnswers) {
                     c.pickupTimer_ = now;
-                    say("the server has not answered yet, the bag holds " +
-                        std::to_string(after.total) + " things, the answer is waited for");
                     return;
                 }
                 c.pickupRunSkipped.fetch_add(1);
-                say("the server did not answer, the bag holds " + std::to_string(after.total) +
-                    " things of " + std::to_string(after.kinds) + " kinds");
-                NextPickup(c);
-                return;
-            }
-            if (complete) {
-                c.pickupRunPicked.fetch_add(1);
-                say("the object is taken");
+                say("no reward or completion was confirmed for the chest");
                 NextPickup(c);
                 return;
             }
@@ -4566,22 +4555,23 @@ bool ForEachIntObjectDictionary(const Runtime& runtime, Object* dictionary, Fn&&
     const auto& api = runtime.Functions();
     for (std::uint32_t guard = 0; guard < 100000; ++guard) {
         bool more{};
-        if (!StructValue(runtime, moveNext, root.get(), more) || !more) break;
+        if (!StructValue(runtime, moveNext, root.get(), more)) return false;
+        if (!more) return true;
         Object* pair{};
-        if (!StructInvoke(runtime, current, root.get(), pair) || !pair) break;
+        if (!StructInvoke(runtime, current, root.get(), pair) || !pair) return false;
         auto* pairClass = const_cast<Class*>(api.il2cpp_object_get_class(pair));
         auto* keyField = pairClass ? runtime.FindField(pairClass, "key") : nullptr;
         auto* valueField = pairClass ? runtime.FindField(pairClass, "value") : nullptr;
-        if (!keyField || !valueField) break;
+        if (!keyField || !valueField) return false;
         // The pair is a boxed value type, so its fields are read through the
         // box itself.
         std::int32_t key{};
         Object* value{};
         api.il2cpp_field_get_value(pair, keyField, &key);
         api.il2cpp_field_get_value(pair, valueField, &value);
-        if (!visit(key, value)) break;
+        if (!visit(key, value)) return true;
     }
-    return true;
+    return false;
 }
 
 // The place of a candidate of the eggs.
@@ -6231,7 +6221,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** out) {
         c->windows = Host(host).Query<CabbirdWindowServiceV1>(CABBIRD_WINDOW_SERVICE_V1_ID).get();
         c->config = Host(host).Query<CabbirdConfigServiceV1>(CABBIRD_CONFIG_SERVICE_V1_ID).get();
         c->il2cpp = Host(host).Query<CabbirdIl2CppServiceV1>(CABBIRD_IL2CPP_SERVICE_V1_ID).get();
-        c->il2cppV2 = Host(host).Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID).get();
+        c->il2cppV2 = Host(host).Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID, 2).get();
         c->player = Host(host).Query<CabbirdUnityPlayerServiceV1>(CABBIRD_UNITY_PLAYER_SERVICE_V1_ID).get();
         c->teleport = Host(host).Query<CabbirdUnityPlayerTeleportServiceV1>(
             CABBIRD_UNITY_PLAYER_TELEPORT_SERVICE_V1_ID).get();
@@ -6239,18 +6229,28 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** out) {
             CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID, CABBIRD_GAME_LIFECYCLE_SERVICE_V1_VERSION).get();
         {
             const char* missing = nullptr;
-            if (!c->ui || !c->ui->text || !c->ui->button_enabled || !c->ui->checkbox ||
+            if (c->core && c->core->struct_size < offsetof(CabbirdCoreServiceV1, log) + sizeof(c->core->log))
+                c->core = nullptr;
+            if (!c->ui || c->ui->struct_size < offsetof(CabbirdUiServiceV1, button_enabled) + sizeof(c->ui->button_enabled) ||
+                !c->ui->text || !c->ui->button_enabled || !c->ui->checkbox ||
                 !c->ui->same_line || !c->ui->begin_table || !c->ui->table_next_row ||
                 !c->ui->table_next_column || !c->ui->end_table) missing = "ui";
-            else if (!c->windows || !c->windows->register_window || !c->windows->release_window ||
+            else if (!c->windows || c->windows->struct_size < offsetof(CabbirdWindowServiceV1, end) + sizeof(c->windows->end) ||
+                !c->windows->register_window || !c->windows->release_window ||
                 !c->windows->state || !c->windows->begin || !c->windows->end) missing = "windows";
-            else if (!c->config || !c->config->register_schema || !c->config->read ||
+            else if (!c->config || c->config->struct_size < offsetof(CabbirdConfigServiceV1, write_atomic) + sizeof(c->config->write_atomic) ||
+                !c->config->register_schema || !c->config->read ||
                 !c->config->write_atomic) missing = "config";
-            else if (!c->il2cpp || !c->il2cpp->with_runtime || !c->il2cpp->release_handles) missing = "il2cpp-v1";
-            else if (!c->il2cppV2 || !c->il2cppV2->with_runtime_v2) missing = "il2cpp-v2";
-            else if (!c->player || !c->player->snapshot) missing = "player";
-            else if (!c->teleport || !c->teleport->teleport) missing = "teleport";
-            else if (!c->lifecycle || !c->lifecycle->register_stop_cleanup ||
+            else if (!c->il2cpp || c->il2cpp->struct_size < sizeof(*c->il2cpp) ||
+                !c->il2cpp->with_runtime || !c->il2cpp->release_handles) missing = "il2cpp-v1";
+            else if (!c->il2cppV2 || c->il2cppV2->struct_size < sizeof(*c->il2cppV2) ||
+                !c->il2cppV2->with_runtime_v2) missing = "il2cpp-v2";
+            else if (!c->player || c->player->struct_size < sizeof(*c->player) ||
+                !c->player->snapshot) missing = "player";
+            else if (!c->teleport || c->teleport->struct_size < offsetof(CabbirdUnityPlayerTeleportServiceV1, teleport) + sizeof(c->teleport->teleport) ||
+                !c->teleport->teleport) missing = "teleport";
+            else if (!c->lifecycle || c->lifecycle->struct_size < sizeof(*c->lifecycle) ||
+                !c->lifecycle->register_stop_cleanup ||
                 !c->lifecycle->unregister_stop_cleanup) missing = "lifecycle";
             if (missing) {
                 if (c->core && c->core->log) {
@@ -6672,7 +6672,7 @@ void DrawEggTable(Context& c, const Model& model) {
     struct End { Context& c; ~End() { c.ui->end_table(c.ui->user); } } end{c};
     const auto cell = [&](std::string_view value) {
         c.ui->table_next_column(c.ui->user);
-        if (c.ui->text_wrapped) c.ui->text_wrapped(c.ui->user, StringView(value));
+        if (c.ui->struct_size >= offsetof(CabbirdUiServiceV1, text_wrapped) + sizeof(c.ui->text_wrapped) && c.ui->text_wrapped) c.ui->text_wrapped(c.ui->user, StringView(value));
         else c.ui->text(c.ui->user, StringView(value));
     };
     c.ui->table_next_row(c.ui->user);
@@ -6819,7 +6819,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         if (model && !model->traced.empty()) {
             const auto cell = [&](std::string_view text) {
                 c.ui->table_next_column(c.ui->user);
-                if (c.ui->text_wrapped) c.ui->text_wrapped(c.ui->user, StringView(text));
+                if (c.ui->struct_size >= offsetof(CabbirdUiServiceV1, text_wrapped) + sizeof(c.ui->text_wrapped) && c.ui->text_wrapped) c.ui->text_wrapped(c.ui->user, StringView(text));
                 else c.ui->text(c.ui->user, StringView(text));
             };
             if (c.ui->begin_table(c.ui->user, StringView("map-markers-traced"), 4,
@@ -6889,7 +6889,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             std::int32_t previousMap = -1;
             const auto cell = [&](std::string_view text) {
                 c.ui->table_next_column(c.ui->user);
-                if (c.ui->text_wrapped) c.ui->text_wrapped(c.ui->user, StringView(text));
+                if (c.ui->struct_size >= offsetof(CabbirdUiServiceV1, text_wrapped) + sizeof(c.ui->text_wrapped) && c.ui->text_wrapped) c.ui->text_wrapped(c.ui->user, StringView(text));
                 else c.ui->text(c.ui->user, StringView(text));
             };
             if (c.ui->begin_table(c.ui->user, StringView("map-markers-results"), 3,
@@ -7235,7 +7235,7 @@ const CabbirdPluginDescriptorV1 kDescriptor = {
     cabbird::sdk::StringView("carolbicsi.map-markers"),
     cabbird::sdk::StringView("Map Markers"),
     cabbird::sdk::StringView("Cabbird, CarolBicsi"),
-    cabbird::sdk::StringView("1.4.4"),
+    cabbird::sdk::StringView("1.4.5"),
     Load,
     Start,
     Stop,

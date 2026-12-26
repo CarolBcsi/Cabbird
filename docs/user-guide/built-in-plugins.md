@@ -38,7 +38,7 @@
 | 实体透视（Entity Overlay） | `cabbird.entity-overlay` | Cabbird / CarolBicsi | 实体框、分类筛选、闪光、地图标记和可搜索分页的雷达列表 |
 | 全图灭绝计划（Global Extermination） | `yandifei.global-extermination` | yandifei / CarolBicsi | 两张大地图奇波刷新组巡回，AOI 加载窗口清场，特殊奇波不杀，首领默认关闭，路线可选全图或蝴蝶/蝙蝠 |
 | 蝴蝶/蝙蝠灭杀计划（Butterfly/Bat Extermination Plan） | `research.butterfly-loop` | yandifei / CarolBicsi | 遍历蝴蝶与蝙蝠固定刷新点，传送到点清理已加载普通奇波，特殊奇波不杀 |
-| 地图标记（Map Markers） | `carolbicsi.map-markers` | CarolBicsi | 探索点、奇波蛋、每日宝箱分类筛选，支持单个传送与逐个或批量交互 |
+| 地图标记（Map Markers） | `carolbicsi.map-markers` | Cabbird / CarolBicsi | 探索点、奇波蛋、每日宝箱分类筛选，支持单个传送与逐个或批量交互 |
 | 探索雷达（Radar） | `carolbicsi.radar` | CarolBicsi | 小地图、探索目标、观察名单、本地快照与 `.capture` 录像回放 |
 | IL2CPP 导出（IL2CPP Dump） | `cabbird.unity-dump` | Cabbird | IL2CPP 类型、方法、元数据与资源清单导出，仅开发者模式显示 |
 | 状态条（Status Bar） | `b1ank.status-bar` | b1ank | 玻璃状态条、帧率与 1% Low、时间及 CPU/GPU/内存指标 |
@@ -867,7 +867,7 @@ python -B tools/import_dorm_settings.py "D:\游戏工具\Cabbird" --apply
 每张地图开跑前向游戏确认在场的首领，等刷新的点跳过；目录外的首领点（如凶兽首领）和当日刷新的首领也会加入。
 多条血的首领倒下后在原地等下一条血，血量长时间不降才放弃；可选巡回期间开启游戏原生无敌，停止后恢复原状态。
 
-**地图标记** 打开后点「拾取全部奇波蛋」可按当前筛选巡回本图有效目标。蛋表中的「传送」只移动到该点，「拾取」会在抵达时复核实物。没有可拾取的目标时，批量按钮仍可见，执行中也能随时停止。「开启所有普通宝箱」与「开启每日宝箱」分别操作。
+**地图标记** 打开后点「拾取全部奇波蛋」可按当前筛选巡回本图有效目标。蛋表中的「传送」只移动到该点，「拾取」会在抵达时复核实物。没有可拾取的目标时，批量按钮仍可见，执行中也能随时停止。「开启所有普通宝箱」与「开启每日宝箱」分别操作。目标消失或空回执不会单独计为开箱成功。确认奖励、背包变化或完成状态后才计入，服务器明确拒绝时计入跳过。
 
 **稀有度扫描** 负责全地图奇波分组巡回、去重和按条件捕捉，扫描后可在普通和稀有筛选之间切换。
 若未抵达目标区块、扫描失败或途中更换地图与角色，巡回会停止。检查提示后重新扫描，未访问的区块不会计入完成。

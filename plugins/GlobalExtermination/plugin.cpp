@@ -10,17 +10,15 @@
 // (upstream origin/main, CombatTools 1.1.0) and only depends on the public
 // CabbirdSDK. Target selection is this plugin's own: variants and protected
 // species are filtered before any entity id reaches the aura.
-#include "cabbird/plugin_support/native_aura.hpp"
+#include "cabbird/plugin_support/extermination_profile.hpp"
 
 #include "cabbird/sdk/config_save_queue.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/services/core.h"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "cabbird/sdk/services/il2cpp.h"
-#include "cabbird/sdk/services/json.h"
 #include "cabbird/sdk/services/platform.h"
 #include "cabbird/sdk/services/player_motion.h"
-#include "cabbird/sdk/services/profile.h"
 #include "cabbird/sdk/services/ui.h"
 #include "cabbird/sdk/services/ui_resources.h"
 #include "cabbird/sdk/services/unity.h"
@@ -33,6 +31,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -193,7 +192,8 @@ public:
     CabbirdStatusV1 Bind(const CabbirdHostApiV1* host, std::string_view id, const Json& schema) {
         const auto config = Host(host).Query<CabbirdConfigServiceV1>(CABBIRD_CONFIG_SERVICE_V1_ID);
         config_ = config.get();
-        if (config_ == nullptr || config_->register_schema == nullptr || config_->read == nullptr ||
+        if (config_ == nullptr || config_->struct_size < offsetof(CabbirdConfigServiceV1, write_atomic) + sizeof(config_->write_atomic) ||
+            config_->register_schema == nullptr || config_->read == nullptr ||
             config_->write_atomic == nullptr)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         id_ = id;
@@ -229,64 +229,6 @@ private:
     ConfigSaveQueue queue_;
 };
 
-struct ProfileIds {
-    std::uint32_t element{}, formula{};
-    std::vector<std::uint32_t> protectedPets;
-};
-
-// profile/compatibility.profile.json, read through the host profile service.
-std::optional<ProfileIds> LoadProfileIds(const CabbirdHostApiV1* host) {
-    const auto profile = Host(host).Query<CabbirdProfileServiceV1>(CABBIRD_PROFILE_SERVICE_V1_ID);
-    const auto json = Host(host).Query<CabbirdJsonServiceV1>(CABBIRD_JSON_SERVICE_V1_ID);
-    if (!profile || profile->load == nullptr || !json || json->object_find == nullptr ||
-        json->number_value == nullptr || json->release == nullptr)
-        return {};
-    CabbirdGenerationHandleV1 document{};
-    const auto status = profile->load(profile->user, StringView("compatibility.profile.json"), &document);
-    if (!Succeeded(status) || document.id == 0) return {};
-    struct ReleaseDocument {
-        const CabbirdJsonServiceV1* service;
-        CabbirdGenerationHandleV1 handle;
-        ~ReleaseDocument() { if (handle.id != 0) service->release(service->user, handle); }
-    } release{json.get(), document};
-    const auto find = [&](CabbirdGenerationHandleV1 parent, const char* key,
-                          CabbirdGenerationHandleV1* child) {
-        *child = {};
-        return Succeeded(json->object_find(json->user, parent, StringView(key), child)) &&
-            child->id != 0;
-    };
-    CabbirdGenerationHandleV1 layout{};
-    if (!find(document, "layout", &layout)) return {};
-    struct ReleaseLayout {
-        const CabbirdJsonServiceV1* service;
-        CabbirdGenerationHandleV1 handle;
-        ~ReleaseLayout() { if (handle.id != 0) service->release(service->user, handle); }
-    } releaseLayout{json.get(), layout};
-    ProfileIds ids;
-    const auto number = [&](const char* key, std::uint32_t* value, bool allowZero = false) {
-        CabbirdGenerationHandleV1 child{};
-        if (!find(layout, key, &child)) return false;
-        struct ReleaseChild {
-            const CabbirdJsonServiceV1* service;
-            CabbirdGenerationHandleV1 handle;
-            ~ReleaseChild() { if (handle.id != 0) service->release(service->user, handle); }
-        } releaseChild{json.get(), child};
-        double parsed{};
-        if (!Succeeded(json->number_value(json->user, child, &parsed))) return false;
-        if (parsed < (allowZero ? 0.0 : 1.0) || parsed > 4294967295.0) return false;
-        *value = static_cast<std::uint32_t>(parsed);
-        return true;
-    };
-    if (!number("elementId", &ids.element) || !number("formulaId", &ids.formula)) return {};
-    for (int index = 1; index <= 8; ++index) {
-        char key[24]{};
-        std::snprintf(key, sizeof(key), "protectedPet%d", index);
-        std::uint32_t pet{};
-        if (number(key, &pet, true) && pet > 0) ids.protectedPets.push_back(pet);
-    }
-    return ids;
-}
-
 // ---------------------------------------------------------------------------
 // Species categories
 // ---------------------------------------------------------------------------
@@ -311,9 +253,6 @@ struct BossTable {
 BossTable LoadBossTable(const std::filesystem::path& file, const std::vector<std::uint32_t>& protectedPets) {
     BossTable table;
     for (const auto pet : protectedPets) table.protectedPets.insert(static_cast<std::int32_t>(pet));
-    // These two never enter a damage pipeline even when the profile misses them.
-    table.protectedPets.insert(500220);
-    table.protectedPets.insert(500313);
     try {
         std::ifstream input(file, std::ios::binary);
         if (input) {
@@ -8283,10 +8222,18 @@ std::string StageName(Context& c, Stage stage) {
     return {};
 }
 
+bool ValidUi(const CabbirdUiServiceV1* ui) noexcept {
+    return ui && ui->service_version >= CABBIRD_UI_SERVICE_V1_VERSION &&
+        ui->struct_size >= offsetof(CabbirdUiServiceV1, text_wrapped) + sizeof(ui->text_wrapped) &&
+        ui->text && ui->button && ui->checkbox && ui->slider_float && ui->input_uint32 && ui->separator &&
+        ui->same_line && ui->text_wrapped && ui->begin_table && ui->end_table &&
+        ui->table_next_row && ui->table_next_column;
+}
+
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
-        if (ui == nullptr || c.windows == nullptr || c.window.id == 0) return;
+        if (!ValidUi(ui) || c.windows == nullptr || c.window.id == 0) return;
         std::int32_t visible{};
         if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) return;
         struct End {
@@ -8398,7 +8345,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             const std::string quickLabel =
                 c.text.Text("settings.route_quick", "Butterfly/bat route") + "##route-quick";
             const auto selectTab = [&](const std::string& label, bool selected) {
-                if (ui->button_selected != nullptr)
+                if (ui->struct_size >= offsetof(CabbirdUiServiceV1, button_selected) + sizeof(ui->button_selected) &&
+                    ui->button_selected != nullptr)
                     return ui->button_selected(ui->user, StringView(label), 0, 0,
                         selected ? 1 : 0, 1) != 0;
                 return ui->button(ui->user,
@@ -8470,56 +8418,56 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
 CabbirdStatusV1 CABBIRD_CALL CleanupTick(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
-        if (api != nullptr) {
-            try {
-                Runtime runtime(*api, &c.cache);
-                if (c.pendingStoryDelegate.load(std::memory_order_acquire) != 0)
-                    ProcessSuppressedStory(c, runtime, api);
-                RestoreAoiScale(c, runtime);
-                if (c.aoiMoved) {
-                    const auto player = ReadPlayer(c.player);
-                    if (PlayerValid(player))
-                        MoveAoi(c, runtime, player.position[0], player.position[1],
-                            player.position[2]);
-                    c.aoiMoved = false;
-                }
-                RestorePresenceScan(c, runtime);
-            } catch (...) {}
-            if (c.hooks != nullptr && c.deathHook.handle.id != 0) {
-                static_cast<void>(c.hooks->release(c.hooks->user, c.deathHook.handle));
-                c.deathHook = CabbirdUnityMethodHookInfoV1{sizeof(CabbirdUnityMethodHookInfoV1)};
-                c.deathHookActive.store(false);
+        if (!api || api->struct_size < sizeof(*api) || api->api_version != 2)
+            return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        try {
+            Runtime runtime(*api, &c.cache);
+            if (c.pendingStoryDelegate.load(std::memory_order_acquire) != 0)
+                ProcessSuppressedStory(c, runtime, api);
+            RestoreAoiScale(c, runtime);
+            if (c.aoiMoved) {
+                const auto player = ReadPlayer(c.player);
+                if (PlayerValid(player))
+                    MoveAoi(c, runtime, player.position[0], player.position[1],
+                        player.position[2]);
+                c.aoiMoved = false;
             }
-            if (c.hooks != nullptr && c.presenceHook.handle.id != 0) {
-                static_cast<void>(c.hooks->release(c.hooks->user, c.presenceHook.handle));
-                c.presenceHook = CabbirdUnityMethodHookInfoV1{sizeof(CabbirdUnityMethodHookInfoV1)};
-                c.presenceHookActive.store(false);
-                c.presenceTargetValid.store(false);
-            }
-            if (c.hooks != nullptr && c.storyHook.handle.id != 0) {
-                static_cast<void>(c.hooks->release(c.hooks->user, c.storyHook.handle));
-                c.storyHook = CabbirdUnityMethodHookInfoV1{sizeof(CabbirdUnityMethodHookInfoV1)};
-                c.storyHookActive.store(false);
-            }
-            const auto pending = c.pendingStoryDelegate.exchange(0, std::memory_order_acq_rel);
-            if (pending != 0 && api->v1.il2cpp_gchandle_free != nullptr)
-                api->v1.il2cpp_gchandle_free(reinterpret_cast<CabbirdIl2CppGCHandleV1>(pending));
-            try { c.aura.Stop(*api); }
-            catch (const std::exception& error) { ReportError(c, error.what()); }
-            catch (...) { ReportError(c, "aura cleanup failed"); }
+            RestorePresenceScan(c, runtime);
+        } catch (...) {}
+        if (c.hooks != nullptr && c.deathHook.handle.id != 0) {
+            static_cast<void>(c.hooks->release(c.hooks->user, c.deathHook.handle));
+            c.deathHook = CabbirdUnityMethodHookInfoV1{sizeof(CabbirdUnityMethodHookInfoV1)};
+            c.deathHookActive.store(false);
         }
-        return Ok();
+        if (c.hooks != nullptr && c.presenceHook.handle.id != 0) {
+            static_cast<void>(c.hooks->release(c.hooks->user, c.presenceHook.handle));
+            c.presenceHook = CabbirdUnityMethodHookInfoV1{sizeof(CabbirdUnityMethodHookInfoV1)};
+            c.presenceHookActive.store(false);
+            c.presenceTargetValid.store(false);
+        }
+        if (c.hooks != nullptr && c.storyHook.handle.id != 0) {
+            static_cast<void>(c.hooks->release(c.hooks->user, c.storyHook.handle));
+            c.storyHook = CabbirdUnityMethodHookInfoV1{sizeof(CabbirdUnityMethodHookInfoV1)};
+            c.storyHookActive.store(false);
+        }
+        const auto pending = c.pendingStoryDelegate.exchange(0, std::memory_order_acq_rel);
+        if (pending != 0 && api->v1.il2cpp_gchandle_free != nullptr)
+            api->v1.il2cpp_gchandle_free(reinterpret_cast<CabbirdIl2CppGCHandleV1>(pending));
+        c.aura.Stop(*api);
+        return c.aura.Owned() ? Status(CABBIRD_STATUS_V1_FAILED) : Ok();
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 
 CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
-        if (c.il2cpp != nullptr && c.il2cpp->with_runtime_v2 != nullptr) {
-            const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, CleanupTick, &c);
-            if (!Succeeded(status)) return status;
-        }
-        return Ok();
+        // The host drains normal callbacks and runs this on Game before Stop.
+        c.running.store(false, std::memory_order_release);
+        c.phase = Phase::Idle;
+        c.waitUntil = Clock::time_point{};
+        c.roundStarted = Clock::time_point{};
+        ReleaseHold(c);
+        return c.il2cpp->with_runtime_v2(c.il2cpp->user, CleanupTick, &c);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 
@@ -8556,23 +8504,25 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** out) noex
             CABBIRD_UNITY_METHOD_HOOK_SERVICE_V1_ID).get();
         context->dump = Host(host).Query<CabbirdUnityDumpServiceV1>(
             CABBIRD_UNITY_DUMP_SERVICE_V1_ID).get();
-        if (context->core == nullptr || context->core->log == nullptr ||
-            context->core->plugin_directory == nullptr || context->ui == nullptr ||
-            context->ui->button == nullptr || context->ui->checkbox == nullptr ||
-            context->ui->slider_float == nullptr || context->ui->input_uint32 == nullptr ||
-            context->ui->separator == nullptr || context->ui->text == nullptr ||
-            context->ui->text_wrapped == nullptr || context->ui->same_line == nullptr ||
-            context->ui->begin_table == nullptr || context->ui->end_table == nullptr ||
-            context->ui->table_next_row == nullptr ||
-            context->ui->table_next_column == nullptr ||
-            context->windows == nullptr || context->windows->register_window == nullptr ||
-            context->windows->release_window == nullptr || context->windows->begin == nullptr ||
-            context->windows->end == nullptr || context->il2cpp == nullptr ||
-            context->il2cpp->with_runtime_v2 == nullptr || context->lifecycle == nullptr ||
-            context->lifecycle->register_stop_cleanup == nullptr ||
-            context->lifecycle->unregister_stop_cleanup == nullptr || context->player == nullptr ||
-            context->player->snapshot == nullptr || context->teleport == nullptr ||
-            context->teleport->teleport == nullptr || context->teleport->state == nullptr)
+        if (context->motion && (context->motion->struct_size < sizeof(*context->motion) ||
+            !context->motion->acquire || !context->motion->release)) context->motion = nullptr;
+        if (context->hooks && (context->hooks->struct_size < sizeof(*context->hooks) ||
+            !context->hooks->create || !context->hooks->release || !context->hooks->begin_callback ||
+            !context->hooks->end_callback || !context->hooks->with_runtime)) context->hooks = nullptr;
+        if (context->dump && context->dump->struct_size < sizeof(*context->dump)) context->dump = nullptr;
+        if (!context->core || context->core->struct_size < offsetof(CabbirdCoreServiceV1, plugin_directory) +
+                sizeof(context->core->plugin_directory) || !context->core->log || !context->core->plugin_directory ||
+            !ValidUi(context->ui) ||
+            !context->windows || context->windows->struct_size < offsetof(CabbirdWindowServiceV1, end) +
+                sizeof(context->windows->end) || !context->windows->register_window ||
+            !context->windows->release_window || !context->windows->begin || !context->windows->end ||
+            !context->il2cpp || context->il2cpp->struct_size < sizeof(*context->il2cpp) ||
+            !context->il2cpp->with_runtime_v2 ||
+            !context->lifecycle || context->lifecycle->struct_size < sizeof(*context->lifecycle) ||
+            !context->lifecycle->register_stop_cleanup || !context->lifecycle->unregister_stop_cleanup ||
+            !context->player || context->player->struct_size < sizeof(*context->player) || !context->player->snapshot ||
+            !context->teleport || context->teleport->struct_size < sizeof(*context->teleport) ||
+            !context->teleport->teleport || !context->teleport->state)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         const auto status = context->config.Bind(host, "global-extermination-settings", Schema());
         if (!Succeeded(status)) return status;
@@ -8587,18 +8537,14 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** out) noex
                 }
             } catch (...) {}
         }
-        const auto ids = LoadProfileIds(host);
-        if (ids) {
-            try {
-                context->aura.Configure({ids->element, ids->formula, 0, 0, 0});
-            } catch (const std::exception& error) {
-                context->auraError = error.what();
-            }
-        } else {
-            context->auraError = "profile/compatibility.profile.json is unavailable";
-        }
         std::vector<std::uint32_t> protectedPets;
-        if (ids) protectedPets = ids->protectedPets;
+        try {
+            auto ids = extermination::LoadIds(host, "yandifei.global-extermination.aura.v1");
+            context->aura.Configure(ids.aura);
+            protectedPets = std::move(ids.protectedPets);
+        } catch (const std::exception& error) {
+            context->auraError = error.what();
+        }
         CabbirdStatusV1 directoryStatus{};
         const auto directory = PluginDirectory(*context, directoryStatus);
         if (directory.empty()) return directoryStatus;
@@ -8643,11 +8589,6 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
 CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
-        c.running.store(false, std::memory_order_release);
-        c.phase = Phase::Idle;
-        c.waitUntil = Clock::time_point{};
-        c.roundStarted = Clock::time_point{};
-        ReleaseHold(c);
         auto result = c.config.Stop() ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
         if (c.window.id != 0) {
             const auto status = c.windows->release_window(c.windows->user, c.window);
@@ -8676,6 +8617,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("yandifei.global-extermination"), StringView("Global Extermination"),
-        StringView("yandifei"), StringView("0.41.5"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("yandifei / CarolBicsi"), StringView("0.41.6"), Load, Start, Stop, Unload, Update, Draw};
     return {CABBIRD_STATUS_V1_OK, 0, {}};
 }

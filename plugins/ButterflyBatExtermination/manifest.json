@@ -5,7 +5,7 @@
   "description": "Teleports to every butterfly and bat fixed spawn point on the map, clears ordinary Kibo there and never kills special Kibo.",
   "author": "yandifei / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "entry": "plugin.dll",
   "api": {
     "major": 1,
@@ -20,6 +20,10 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {
+      "id": "cabbird.scheduler",
+      "minVersion": 1
+    },
     {
       "id": "cabbird.core",
       "minVersion": 1
@@ -74,6 +78,7 @@
     "ui",
     "ui-window",
     "configuration",
+    "scheduler",
     "json",
     "unity-il2cpp",
     "unity-player-snapshot",

@@ -81,8 +81,12 @@ contributions (#330, #352). Player Teleport includes Yumouqianxia's Ctrl
 click gesture (#359). Native integration and JP adaptation by CarolBicsi.
 
 Butterfly/Bat Extermination Plan retains yandifei's #336 implementation.
-Local configuration-range correction by CarolBicsi.
+Global Extermination retains yandifei's #326 implementation. Profile,
+configuration and lifecycle updates for both plugins by CarolBicsi.
 https://github.com/CabbirdAP/Cabbird/pull/336
+
+Map Markers retains Cabbird and CarolBicsi contributions, including native
+map navigation, pickup and reward confirmation.
 Auto Gift retains Cabbird / mowuwuwu's #349 implementation, with native JP
 quota checks and receipt handling by CarolBicsi.
 Equipment Helper: Sakuya (LA-Sakuya), including #283.
