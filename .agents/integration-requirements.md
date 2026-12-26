@@ -710,3 +710,9 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 
 - #350 冲突已手工解决并保留本地运行中插件优先级、搜索、排序、插件收藏和诊断路由。新增作者规范化、作者 facet/count、作者筛选、作者收藏持久化及宿主 UI 作者胶囊。
 - `cabbird_ui` target 构建成功，`git diff --check` 通过。常用包和远程提交尚未在本节记录前完成，提交前必须继续核对 merge 父提交、包同步和远端头。
+
+### 2026-12-26 CaptureNotify PR #317 续接
+
+- PR #317 audit head `ccceac3` 已作为真实第二父提交合入 `bb032a2`。冲突处理保留本地更强的 CaptureNotify 原生合同，没有把日志/图鉴身份匹配降级为未确认的单纯数量轮询。
+- 保留 `CaptureReceipts` 去重与时间窗匹配、RouteCapture 日志事件来源、独立 Monitor/Worker 线程、64 条发送队列及丢弃日志、停机取消、SMTP TLS 证书链/主机名校验和 WinHTTP cooperative cancellation。没有在 Game/Render 回调执行网络 I/O。
+- `CaptureNotify` target、i18n、Profile、`git diff --check` 通过。构建包到常用包 4 个运行文件 `bad=0`，入口 descriptor 两边均为 `ABI descriptors 1 mismatches 0`。这些证据不等于真实通知服务或游戏内捕捉行为已通过，仍需用户实机验证。
