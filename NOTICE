@@ -55,7 +55,9 @@ maintenance branches of Kibo (7070de6) and Cabbird (3ab4e4d), and the Traditiona
 Chinese contribution package supplied with this integration. Original plugin
 authors are retained in their manifests. RouteCapture and automatic collection
 originate from Azur's AzurPlugins in LA-Sakuya/Cabbird; TrialKibo retains W//Z's
-original manifest. RouteCapture and WorkKibo release protection options include
+original authorship. Kibo Organize is by sixkn (CabbirdAP/Cabbird #197),
+with native storage and confirmation changes by CarolBicsi.
+RouteCapture and WorkKibo release protection options include
 work by Stars426 from CabbirdAP/Cabbird pull requests #361 and #362.
 
 Easy Rotation is a native C++ adaptation of the plugin by Cabbird / Compeador

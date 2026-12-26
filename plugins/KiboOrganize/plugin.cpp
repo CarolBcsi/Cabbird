@@ -28,6 +28,9 @@ namespace {
 namespace sdk = cabbird::sdk;
 using namespace cabbird::plugins;
 using cabbird::plugins::native::Object;
+using kiboorganize::Position;
+using kiboorganize::Slots;
+using kiboorganize::Access;
 using sdk::Ok;
 using sdk::StringView;
 using sdk::Succeeded;
@@ -67,7 +70,7 @@ Json Schema() {
     });
 }
 bool Valid(const Settings& s) {
-    return (s.sortField >= 0 && s.sortField <= 6) &&
+    return (s.sortField >= 0 && s.sortField <= 6) && (s.sortAsc == 0 || s.sortAsc == 1) &&
         std::isfinite(s.moveDelay) && s.moveDelay >= 0.0 && s.moveDelay <= 10.0 &&
         std::all_of(s.lvBands.begin(), s.lvBands.end(), [](int b) { return b >= 0 && b <= 3; });
 }
@@ -113,7 +116,8 @@ inline std::string LaborName(const sdk::Localizer& text, int id) {
 }
 struct PetInfo {
     std::uint64_t guid{};
-    int petId{}, box{}, element{}, race{}, lv{}, rank{};
+    int petId{}, box{}, slot{}, element{}, race{}, lv{}, rank{};
+    std::vector<int> elements;
     std::string name, elementName, raceName, laborText, talentText;
     std::vector<int> laborIds;
     std::map<int, int> laborGrade;   // laborId -> grade, for the labor sort
@@ -125,6 +129,7 @@ struct BoxRow {
 // Filter totals and labels the panel needs, computed once per scan so the draw path does not
 // walk the whole kibo list for every option on every frame.
 struct Model {
+    std::uint32_t owner{};
     std::vector<PetInfo> pets;
     std::vector<BoxRow> boxes;
     std::map<int, std::string> elementNames;
@@ -140,6 +145,19 @@ struct Model {
 struct PetTemplate {
     std::string name, elementName, raceName;
     int element{}, race{}, rank{};
+    std::vector<int> elements;
+};
+struct Move {
+    std::uint64_t guid{};
+    Position from, to;
+    bool operator==(const Move&) const = default;
+};
+enum class Command { Preview, MoveSelected, Clear };
+struct Request {
+    Command command;
+    std::uint32_t owner{};
+    std::set<std::uint64_t> selected;
+    Settings settings;
 };
 struct Context {
     const CabbirdCoreServiceV1* core{};
@@ -152,38 +170,32 @@ struct Context {
     std::mutex settingsMutex;
     Settings settings;
     std::atomic<std::shared_ptr<const Model>> model;
-    ULONGLONG nextScan{};
+    ULONGLONG nextScan{}, nextPoll{};
     std::atomic<ULONGLONG> uiSeenAt{0};
     std::map<int, PetTemplate> petTemplates;
+    std::map<int, std::string> elementNames;
     std::map<int, std::string> talentNames;
     std::map<int, std::string> raceNames;   // race id -> label, cached like the templates
-    std::atomic<int> moveSent{0};
+    std::atomic<int> moveConfirmed{0};
     std::atomic<int> moveFailed{0};
     std::atomic<int> moveTotal{0};
-    std::mutex queueLock;
-    std::vector<std::pair<std::uint64_t, std::pair<int, int>>> moveQueue;
+    std::atomic<bool> moving{};
+    std::atomic<std::shared_ptr<const Request>> request;
+    // Game owns the queue and managed receipt. The UI only submits immutable requests.
+    std::uint32_t owner{};
+    std::vector<Move> moveQueue;
     std::size_t moveIndex{};
-    ULONGLONG moveNext{};
-    int moveTotalQueued{};
-    std::atomic<int> pendingClearPlan{0};
-    std::atomic<int> pendingPreview{0};
+    ULONGLONG moveNext{}, receiptDeadline{};
+    native::ReplyInbox reply;
+    std::vector<Move> preview;
     std::mutex planLock;
     std::string planText;
     std::set<std::string> openSections;
     std::map<std::string, int> sectionPage;
     std::mutex selectedLock;
     std::set<std::uint64_t> selected;
-    std::atomic<int> pendingSelectedMove{0};
     cabbird::plugins::native::Cache cache;
 };
-Object* PetStore(kiboorganize::Access& a) {
-    auto* manager = a.Static("Lens.Gameplay.UI.StoreManager", "Instance");
-    auto* dictionary = manager ? a.Get(manager, "m_typeDict") : nullptr;
-    if (!dictionary) return nullptr;
-    auto* type = a.r.SystemType("Lens.Gameplay.UI.PetStore");
-    if (!type || !a.Boolean(a.Call(dictionary, "ContainsKey", {type}))) return nullptr;
-    return a.Call(dictionary, "get_Item", {type});
-}
 // Each filter lists only the values that still exist under the other filters. skip names the
 // filter whose own selection is ignored while its options are collected.
 bool PassesFilters(const PetInfo& pet, const Settings& settings, int skip) {
@@ -191,7 +203,9 @@ bool PassesFilters(const PetInfo& pet, const Settings& settings, int skip) {
         return std::find(set.begin(), set.end(), value) != set.end();
     };
     if (skip != 0 && !settings.srcBoxes.empty() && !inSet(settings.srcBoxes, pet.box)) return false;
-    if (skip != 1 && !settings.filterElements.empty() && !inSet(settings.filterElements, pet.element)) return false;
+    if (skip != 1 && !settings.filterElements.empty() && !inSet(settings.filterElements, pet.element) &&
+        std::none_of(pet.elements.begin(), pet.elements.end(),
+                     [&](int element) { return inSet(settings.filterElements, element); })) return false;
     if (skip != 2 && !settings.filterPets.empty() && !inSet(settings.filterPets, pet.petId)) return false;
     if (skip != 3 && !settings.filterRaceKeys.empty() &&
         std::find(settings.filterRaceKeys.begin(), settings.filterRaceKeys.end(), pet.raceName) == settings.filterRaceKeys.end()) return false;
@@ -204,6 +218,9 @@ bool PassesFilters(const PetInfo& pet, const Settings& settings, int skip) {
         if (!inside) return false;
     }
     if (skip != 5 && !settings.filterRanks.empty() && !inSet(settings.filterRanks, pet.rank)) return false;
+    if (skip != 6 && !settings.filterLabors.empty() &&
+        std::none_of(pet.laborIds.begin(), pet.laborIds.end(),
+                     [&](int labor) { return inSet(settings.filterLabors, labor); })) return false;
     return true;
 }
 // The sorted list the panel shows; the plan builder walks the same order so the preview matches
@@ -212,8 +229,6 @@ std::vector<const PetInfo*> SortedPets(const Model& model, const Settings& setti
     std::vector<const PetInfo*> list;
     for (const auto& pet : model.pets) {
         if (!PassesFilters(pet, settings, -1)) continue;
-        if (!settings.filterLabors.empty() && std::none_of(settings.filterLabors.begin(), settings.filterLabors.end(),
-            [&](int want) { return std::find(pet.laborIds.begin(), pet.laborIds.end(), want) != pet.laborIds.end(); })) continue;
         list.push_back(&pet);
     }
     std::sort(list.begin(), list.end(), [&](const PetInfo* l, const PetInfo* r) {
@@ -231,7 +246,7 @@ std::vector<const PetInfo*> SortedPets(const Model& model, const Settings& setti
             };
             const int lv = bestGrade(l), rv = bestGrade(r);
             if (lv != rv) return settings.sortAsc ? lv > rv : lv < rv;
-            return false;
+            return l->guid < r->guid;
         }
         switch (settings.sortField) {
         case 1: cmp = l->element - r->element; break;
@@ -242,377 +257,314 @@ std::vector<const PetInfo*> SortedPets(const Model& model, const Settings& setti
         case 6: cmp = (l->petId > r->petId) - (l->petId < r->petId); break;
         default: cmp = l->name.compare(r->name); break;
         }
+        if (cmp == 0) return l->guid < r->guid;
         return settings.sortAsc ? cmp < 0 : cmp > 0;
     });
     return list;
 }
-CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
-    auto& c = *static_cast<Context*>(raw);
-    try {
-        if (!api || api->api_version != 2 || api->struct_size < sizeof(*api))
-            return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
-        native::Runtime runtime(*api, &c.cache);
-        kiboorganize::Access a(runtime);
-        Settings settings;
-        {
-            std::scoped_lock lock(c.settingsMutex);
-            settings = c.settings;
-        }
-        auto model = std::make_shared<Model>();
-        const int scene = a.Scene();
-        if (scene > 0) {
-            {
-                auto* store = PetStore(a);
-                std::map<int, std::string> names;
-                std::map<int, int> counts;
-                if (store) {
-                    // The name table is keyed from 0 while the box UI shows 1-based numbers:
-                    // a box shown as N keeps its name at N-1.
-                    if (auto* dict = a.Get(store, "petBoxNameDict")) {
-                        try {
-                            std::vector<int> ids;
-                            std::vector<std::string> labels;
-                            if (auto* keys = a.Call(dict, "get_Keys")) for (auto* k : a.Items(keys)) ids.push_back(a.Int(k));
-                            if (auto* values = a.Call(dict, "get_Values")) for (auto* v : a.Items(values)) labels.push_back(a.Text(v));
-                            for (std::size_t i{}; i < ids.size() && i < labels.size(); ++i) names[ids[i]] = labels[i];
-                        } catch (...) {}
-                    }
-                    if (auto* pets = a.Get(store, "petDic")) {
-                        // Keys and Values are two views of one dictionary, in the same order,
-                        // and the value is the pet itself: no second lookup by guid is needed.
-                        if (auto* keys = a.Call(pets, "get_Keys")) {
-                            auto guids = a.Items(keys);
-                            auto* valuesView = a.Call(pets, "get_Values");
-                            auto datas = valuesView ? a.Items(valuesView) : std::vector<Object*>{};
-                            for (std::size_t index{}; index < guids.size(); ++index) {
-                                auto* guid = guids[index];
-                                PetInfo info;
-                                try { info.guid = a.r.Value<std::uint64_t>(guid); } catch (...) {}
-                                if (info.guid == 0) continue;
-                                // GetPetBoxIdx is 0-based: 0 is the box the game calls 1.
-                                const int rawBoxIdx = a.Int(a.Call(store, "GetPetBoxIdx", {guid}));
-                                if (rawBoxIdx < 0) continue;
-                                info.box = rawBoxIdx + 1;
-                                // datas[index] is the pet object itself: reuse it for boxId and
-                                // the fields below instead of asking GetPet once more.
-                                auto* data = index < datas.size() ? datas[index] : nullptr;
-                                if (!data) data = a.Call(store, "GetPet", {guid, a.Box<bool>(false)});
-                                int rawBoxId{}; bool rawOk{};
-                                if (data) { try { rawBoxId = a.Int(a.Get(data, "boxId")); rawOk = true; } catch (...) {} }
-                                // A kibo whose stored boxId disagrees with the live map is in no box
-                                // (world kibo, deployed kibo): it must not inflate a box count.
-                                if (rawOk && static_cast<int>(rawBoxId / 100) != info.box) continue;
-                                std::vector<int> talentIds;
-                                if (data) {
-                                    info.petId = a.Int(a.Get(data, "configId"));
-                                    // Home labors: the instance answers {laborId, laborGrade} and
-                                    // the grade is the score the panel shows.
-                                    try {
-                                        if (auto* labors = a.Call(data, "GetLaborInfoList")) {
-                                            for (auto* item : a.Items(labors)) {
-                                                const int lid = a.Int(a.Get(item, "laborId"));
-                                                if (lid <= 0) continue;
-                                                const int grade = a.Int(a.Get(item, "laborGrade"));
-                                                info.laborIds.push_back(lid);
-                                                info.laborGrade[lid] = grade;
-                                                if (!info.laborText.empty()) info.laborText += ' ';
-                                                info.laborText += LaborName(c.text, lid) + std::to_string(grade);
-                                            }
-                                        }
-                                    } catch (...) {}
-                                    try {
-                                        if (auto* tids = a.Get(data, "talentIds")) {
-                                            for (auto* t : a.Items(tids)) {
-                                                const int tid = a.Int(t);
-                                                if (tid > 0) talentIds.push_back(tid);
-                                            }
-                                        }
-                                    } catch (...) {}
-                                    // Level lives on the instance, not on the template.
-                                    for (const char* lvField : {"lv", "level", "petLv"}) {
-                                        try {
-                                            const int lvValue = a.Int(a.Get(data, lvField));
-                                            if (lvValue > 0 && lvValue < 200) { info.lv = lvValue; break; }
-                                        } catch (...) {}
-                                    }
-                                }
-                                // Template data is read once per pet id and kept for the session.
-                                if (info.petId > 0) {
-                                    auto known = c.petTemplates.find(info.petId);
-                                    if (known == c.petTemplates.end()) {
-                                        PetTemplate fresh;
-                                        try {
-                                            if (auto* row = a.Table("TDPetTable", info.petId)) {
-                                                fresh.name = a.Name(row);
-                                                const auto elements = a.Ints(a.Get(row, "element"));
-                                                if (!elements.empty()) fresh.element = elements.front();
-                                                const auto races = a.Ints(a.Get(row, "race"));
-                                                if (!races.empty()) fresh.race = races.front();
-                                                for (const int value : races) fresh.raceName += (fresh.raceName.empty() ? "" : "+") + std::to_string(value);
-                                                // petStage is the growth stage: baby, growing, mature, perfect.
-                                                fresh.rank = a.Int(a.Call(row, "get_petStage"));
-                                                if (auto* elementRow = a.Table("TDElementTypeTable", fresh.element)) fresh.elementName = a.Name(elementRow);
-                                            }
-                                        } catch (...) {}
-                                        known = c.petTemplates.emplace(info.petId, std::move(fresh)).first;
-                                    }
-                                    const auto& tpl = known->second;
-                                    info.name = tpl.name;
-                                    info.element = tpl.element;
-                                    info.elementName = tpl.elementName;
-                                    info.race = tpl.race;
-                                    info.raceName = tpl.raceName;
-                                    info.rank = tpl.rank;
-                                }
-                                // Talent names are shared by every kibo with the same id.
-                                for (const int tid : talentIds) {
-                                    auto found = c.talentNames.find(tid);
-                                    if (found == c.talentNames.end()) {
-                                        std::string shown;
-                                        try {
-                                            if (auto* trow = a.Table("TDHomeTalentTable", tid)) {
-                                                if (auto* value = a.Get(trow, "talentName")) {
-                                                    if (a.Type(value) == "System.String") shown = a.Text(value);
-                                                    else { auto* inner = a.Get(value, "value"); if (inner) shown = a.Text(inner); }
-                                                }
-                                                const std::string roman = RomanLevel(a.Int(a.Call(trow, "get_talentLevel")));
-                                                if (!shown.empty() && !roman.empty()) shown += " \xC2\xB7 " + roman;
-                                            }
-                                        } catch (...) {}
-                                        if (shown.empty()) shown = "#" + std::to_string(tid);
-                                        found = c.talentNames.emplace(tid, std::move(shown)).first;
-                                    }
-                                    if (!info.talentText.empty()) info.talentText += " \xC2\xB7 ";
-                                    info.talentText += found->second;
-                                }
-                                ++counts[info.box];
-                                model->pets.push_back(info);
-                            }
-                        }
-                    }
-                }
-                std::set<int> allBoxes;
-                for (const auto& entry : names) allBoxes.insert(entry.first + 1);
-                for (const auto& entry : counts) allBoxes.insert(entry.first);
-                for (const int id : allBoxes) {
-                    const auto known = names.find(id - 1);
-                    const auto counted = counts.find(id);
-                    model->boxes.push_back({id, counted == counts.end() ? 0 : counted->second,
-                        known == names.end() || known->second.empty() ? "#" + std::to_string(id) : known->second});
-                }
-                std::sort(model->boxes.begin(), model->boxes.end(), [](const BoxRow& l, const BoxRow& r) { return l.id < r.id; });
-                // Element and race labels are collected here so the panel never needs the game
-                // runtime. The race table keeps its label in `raceType`, not `name`. Race labels
-                // are cached for the session; the table is asked once per race id.
-                for (const auto& pet : model->pets) {
-                    if (pet.element > 0 && !pet.elementName.empty() && !model->elementNames.count(pet.element))
-                        model->elementNames[pet.element] = pet.elementName;
-                    if (pet.raceName.empty()) continue;
-                    for (const auto& piece : SplitRace(pet.raceName)) {
-                        int id{};
-                        try { id = std::stoi(piece); } catch (...) { id = 0; }
-                        if (id <= 0 || model->raceNames.count(id)) continue;
-                        const auto cached = c.raceNames.find(id);
-                        if (cached != c.raceNames.end()) { model->raceNames[id] = cached->second; continue; }
-                        std::string label = "#" + std::to_string(id);
-                        try {
-                            auto* row = a.Table("TDPetRaceTable", id);
-                            if (row) {
-                                auto* value = a.Get(row, "raceType");
-                                if (!value) label = a.Name(row);
-                                else if (a.Type(value) == "System.String") label = a.Text(value);
-                                else { auto* inner = a.Get(value, "value"); label = inner ? a.Text(inner) : a.Name(row); }
-                            }
-                        } catch (...) {}
-                        c.raceNames[id] = label;
-                        model->raceNames[id] = label;
-                    }
-                }
-                // Totals the filter menus show as "(N)", computed once per scan instead of
-                // walking the kibo list once per option on every frame.
-                for (const auto& pet : model->pets) {
-                    ++model->elementCount[pet.element];
-                    ++model->petCount[pet.petId];
-                    ++model->stageCount[pet.rank];
-                    ++model->raceCount[pet.raceName];
-                    if (pet.lv > 0) ++model->bandCount[static_cast<std::size_t>(std::min(3, (pet.lv - 1) / 10))];
-                    if (pet.petId > 0 && !pet.name.empty()) model->petNames.emplace(pet.petId, pet.name);
-                    for (const int lid : pet.laborIds) ++model->laborCount[lid];
-                    for (const auto& [lid, grade] : pet.laborGrade) {
-                        const auto found = model->laborMax.find(lid);
-                        if (found == model->laborMax.end() || grade > found->second) model->laborMax[lid] = grade;
-                    }
-                }
-            }
-        }
-        // One protocol request moves a kibo into a box. The game builds and sends the request
-        // itself through PetManager.ReqSetPetBox, so the field layout is whatever this build uses
-        // and the response is routed by the game too.
-        // The stored boxId is displayBox * 100 + slot, both 1-based; the slot must come from the
-        // caller, because a batch of moves shares one snapshot and counting inside would send
-        // every kibo of the batch to the same slot.
-        auto readBoxSlots = [&](int boxDisp) -> std::set<int> {
-            std::set<int> out;
-            try {
-                auto* storeP = PetStore(a);
-                auto* bd = storeP ? a.Get(storeP, "petBoxDict") : nullptr;
-                if (!bd) return out;
-                auto* inner = a.Call(bd, "get_Item", {a.Box<std::uint32_t>(static_cast<std::uint32_t>(boxDisp - 1))});
-                if (!inner) return out;
-                // The slot keys are 0-based; the game shows slot number key + 1.
-                for (std::uint32_t key{}; key < 30; ++key) {
-                    try {
-                        auto* v = a.Call(inner, "get_Item", {a.Box<std::uint32_t>(key)});
-                        const auto g = v ? a.r.Value<std::uint64_t>(v) : std::uint64_t{};
-                        if (g != 0) out.insert(static_cast<int>(key) + 1);
-                    } catch (...) {}
-                }
-            } catch (...) {}
-            return out;
-        };
-        auto sendSet = [&](std::uint64_t guid, int box, int slot) -> bool {
-            // PetManager hangs off AzurWorld as a static `petMgr` backing field.
-            auto* manager = a.Static("Lens.Gameplay.Modules.Azur.AzurWorld", "petMgr");
-            if (!manager) {
-                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView("Kibo Organize: AzurWorld.petMgr unavailable"));
-                return false;
-            }
-            const int boxId = box * 100 + slot;
-            a.Call(manager, "ReqSetPetBox", {a.Box<std::uint64_t>(guid), a.Box<std::uint32_t>(static_cast<std::uint32_t>(boxId)), nullptr});
-            return true;
-        };
+PetTemplate ReadTemplate(Access& a, int id, Model& model) {
+    PetTemplate result;
+    auto* row = a.Table("TDPet", id);
+    if (!row) return result;
+    result.name = a.Name(row);
+    result.elements = a.r.Ints(inventory::Call(a.r, row, "get_element", "System.Collections.Generic.List<System.Int32>"));
+    if (!result.elements.empty()) result.element = result.elements.front();
+    for (const auto element : result.elements) {
+        if (element <= 0) continue;
+        auto& label = model.elementNames[element];
+        if (label.empty()) label = a.Name(a.Table("TDElementType", element));
+        if (!result.elementName.empty()) result.elementName += "\xC2\xB7";
+        result.elementName += label.empty() ? "#" + std::to_string(element) : label;
+    }
+    const auto races = a.r.Ints(inventory::Call(a.r, row, "get_race", "System.Collections.Generic.List<System.Int32>"));
+    if (!races.empty()) result.race = races.front();
+    for (const auto race : races) result.raceName += (result.raceName.empty() ? "" : "+") + std::to_string(race);
+    result.rank = a.r.Value<int>(inventory::Call(a.r, row, "get_petStage", "System.Int32"));
+    return result;
+}
 
-        // The plan builder. Every candidate takes the first free slot of the next target box.
-        // The moment a target box has no free slot left, that kibo and every candidate behind it
-        // are reported as "no slot, stays put": the run stops assigning instead of scattering the
-        // leftovers over whatever target happens to still have room. Nothing is sent from here.
-        auto buildPlan = [&](const std::vector<int>& tos,
-                const std::set<std::uint64_t>* only,
-                std::vector<std::pair<std::uint64_t, std::pair<int, int>>>& plan) {
-            std::string placed, stuck;
-            std::map<int, std::set<int>> occupied;
-            std::size_t turn{};
-            int blocked{};
-            bool full{};
-            for (const PetInfo* petPtr : SortedPets(*model, settings)) {
-                const auto& pet = *petPtr;
-                if (only && !only->count(pet.guid)) continue;
-                if (tos.empty()) break;
-                const int to = tos[turn % tos.size()];
-                if (pet.box == to) continue;
-                if (!full) {
-                    if (!occupied.count(to)) occupied[to] = readBoxSlots(to);
-                    int slot{};
-                    for (int s{1}; s <= 30; ++s) if (!occupied[to].count(s)) { slot = s; break; }
-                    if (slot) {
-                        ++turn;
-                        occupied[to].insert(slot);
-                        plan.push_back({pet.guid, {to, slot}});
-                        const std::string nameText = pet.name, toText = std::to_string(to), slotText = std::to_string(slot);
-                        const std::string_view args[]{nameText, toText, slotText};
-                        placed += c.text.Format("org.plan.placed", "{0} -> Home {1} / Slot {2}", args) + "\n";
-                        continue;
-                    }
-                    // Thirty slots is the fixed box capacity, so an empty result here means the box
-                    // really is full; from this kibo on nothing else gets a target.
-                    full = true;
-                }
-                ++blocked;
-                const std::string nameText = pet.name, toText = std::to_string(to);
-                const std::string_view args[]{nameText, toText};
-                stuck += c.text.Format("org.plan.full", "{0} -> Home {1} is full, no slot (stays put)", args) + "\n";
-            }
-            std::string text;
-            if (blocked > 0) {
-                const std::string blockedText = std::to_string(blocked);
-                const std::string_view args[]{blockedText};
-                text = c.text.Format("org.plan.blocked", "Not enough room in the target homes: {0} kibo have no slot and will stay put", args) + "\n";
-                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
-                    StringView("Kibo Organize: target box full, " + blockedText + " kibo stay put"));
-            }
-            text += placed;
-            text += stuck;
-            if (text.empty()) text = c.text.Text("org.plan.empty", "No kibo to move");
-            { std::lock_guard pl(c.planLock); c.planText = text; }
-        };
-        // Everything below needs a live scene: with no PetStore to read, a plan cannot be built
-        // and the queue pauses instead of firing requests that keep failing.
-        if (scene > 0) {
-        // Clearing throws away the plan on screen and whatever is still queued, so a run built
-        // against a stale box layout cannot start by itself.
-        if (c.pendingClearPlan.exchange(0) > 0) {
-            { std::lock_guard ql(c.queueLock); c.moveQueue.clear(); c.moveIndex = 0; c.moveNext = 0; c.moveTotalQueued = 0; }
-            { std::lock_guard pl(c.planLock); c.planText.clear(); }
-            c.moveTotal.store(0); c.moveSent.store(0); c.moveFailed.store(0);
-            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView("Kibo Organize: plan cleared"));
+void ReadModel(Context& c, Access& a, Model& model) {
+    auto& r = a.r;
+    const auto names = inventory::ReadBoxNames(r, a.store);
+    std::map<int, int> counts;
+    for (const auto box : a.BoxNumbers()) counts.emplace(box, 0);
+    for (const auto& [box, name] : names) counts.emplace(static_cast<int>(box), 0);
+    model.owner = c.owner;
+    model.elementNames = c.elementNames;
+    for (auto* data : r.Items(a.pets)) {
+        PetInfo info;
+        info.guid = r.Read<std::uint64_t>(data, "guid", "System.UInt64");
+        if (!info.guid) continue;
+        const auto position = a.Location(data, info.guid);
+        if (!position.Valid()) continue;
+        info.box = position.box;
+        info.slot = position.slot;
+        info.petId = r.Read<int>(data, "configId", "System.Int32");
+        info.lv = r.Read<int>(data, "lv", "System.Int32");
+        const auto* laborType = "System.Collections.Generic.List<Protocal.Cs.laborInfo>";
+        for (auto* item : r.Items(inventory::Call(r, data, "GetLaborInfoList", laborType))) {
+            const int id = static_cast<int>(r.Value<std::uint32_t>(inventory::Call(r, item, "get_laborId", "System.UInt32")));
+            const int grade = static_cast<int>(r.Value<std::uint32_t>(inventory::Call(r, item, "get_laborGrade", "System.UInt32")));
+            if (id <= 0) continue;
+            info.laborIds.push_back(id);
+            info.laborGrade[id] = grade;
+            if (!info.laborText.empty()) info.laborText += ' ';
+            info.laborText += LaborName(c.text, id) + std::to_string(grade);
         }
-        // Preview: run the plan builder over the ticked kibo and show the list, send nothing.
-        if (c.pendingPreview.exchange(0) > 0) {
-            std::set<std::uint64_t> targets;
-            { std::lock_guard lock(c.selectedLock); targets = c.selected; }
-            std::vector<std::pair<std::uint64_t, std::pair<int, int>>> plan;
-            buildPlan(settings.boxTos, &targets, plan);
+        auto known = c.petTemplates.find(info.petId);
+        if (known == c.petTemplates.end()) {
+            auto fresh = ReadTemplate(a, info.petId, model);
+            if (!fresh.name.empty()) known = c.petTemplates.emplace(info.petId, std::move(fresh)).first;
         }
-        // Move only the kibo the player ticked on the filter page.
-        if (c.pendingSelectedMove.exchange(0) > 0) {
-            std::set<std::uint64_t> targets;
-            { std::lock_guard lock(c.selectedLock); targets = c.selected; }
-            std::vector<std::pair<std::uint64_t, std::pair<int, int>>> plan;
-            buildPlan(settings.boxTos, &targets, plan);
-            const int queued = static_cast<int>(plan.size());
-            { std::lock_guard ql(c.queueLock); c.moveQueue = std::move(plan); c.moveIndex = 0; c.moveNext = 0; c.moveTotalQueued = queued; }
-            c.moveTotal.store(queued); c.moveSent.store(0); c.moveFailed.store(0);
-            { std::lock_guard lock(c.selectedLock); c.selected.clear(); }
+        if (known != c.petTemplates.end()) {
+            const auto& tpl = known->second;
+            info.name = tpl.name;
+            info.element = tpl.element;
+            info.elements = tpl.elements;
+            info.elementName = tpl.elementName;
+            info.race = tpl.race;
+            info.raceName = tpl.raceName;
+            info.rank = tpl.rank;
+        } else {
+            info.name = "#" + std::to_string(info.petId);
         }
-        // The queue paces the moves: one per tick window, separated by the configured delay, so a
-        // batch of thirty does not reach the server as thirty messages in one frame. The entry is
-        // taken under the lock, sent outside it, and the counters are updated under the lock again.
-        {
-            std::uint64_t guid{};
-            int targetBox{}, targetSlot{};
-            int totalQueued{};
-            bool due{};
-            {
-                std::lock_guard ql(c.queueLock);
-                if (c.moveIndex < c.moveQueue.size() && GetTickCount64() >= c.moveNext) {
-                    const auto& entry = c.moveQueue[c.moveIndex];
-                    guid = entry.first; targetBox = entry.second.first; targetSlot = entry.second.second;
-                    totalQueued = c.moveTotalQueued;
-                    due = true;
+        for (auto* item : r.Items(r.Ref(data, "talentIds", "System.Collections.Generic.List<System.UInt32>"))) {
+            const int tid = static_cast<int>(r.Value<std::uint32_t>(item));
+            if (tid <= 0) continue;
+            auto& name = c.talentNames[tid];
+            if (name.empty()) {
+                auto* row = a.Table("TDHomeTalent", tid);
+                name = a.Name(row, "get_talentName");
+                if (!name.empty()) {
+                    const std::string roman = RomanLevel(r.Value<int>(inventory::Call(r, row, "get_talentLevel", "System.Int32")));
+                    if (!roman.empty()) name += " \xC2\xB7 " + roman;
                 }
             }
-            if (due) {
-                bool ok{};
-                try { ok = sendSet(guid, targetBox, targetSlot); } catch (const std::exception& e) {
-                    c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
-                        StringView(std::string("queued move failed: ") + e.what()));
-                } catch (...) {}
-                c.moveTotal.store(totalQueued);
-                c.moveSent.store(c.moveSent.load() + (ok ? 1 : 0));
-                if (!ok) c.moveFailed.store(c.moveFailed.load() + 1);
-                const double delay = std::clamp(settings.moveDelay, 0.0, 10.0);
-                std::lock_guard ql(c.queueLock);
-                ++c.moveIndex;
-                c.moveNext = GetTickCount64() + static_cast<ULONGLONG>(delay * 1000.0);
-                if (c.moveIndex >= c.moveQueue.size()) {
-                    const std::string line = "organize queue done: total=" + std::to_string(c.moveTotalQueued)
-                        + " sent=" + std::to_string(c.moveSent.load()) + " failed=" + std::to_string(c.moveFailed.load());
-                    c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(line));
-                    c.moveQueue.clear(); c.moveIndex = 0;
-                }
-            }
+            if (!info.talentText.empty()) info.talentText += " \xC2\xB7 ";
+            info.talentText += name.empty() ? "#" + std::to_string(tid) : name;
         }
+        ++counts[info.box];
+        for (const auto element : info.elements) ++model.elementCount[element];
+        ++model.petCount[info.petId];
+        ++model.stageCount[info.rank];
+        ++model.raceCount[info.raceName];
+        if (info.lv > 0) ++model.bandCount[static_cast<std::size_t>(std::min(3, (info.lv - 1) / 10))];
+        model.petNames.emplace(info.petId, info.name);
+        for (const auto& [id, grade] : info.laborGrade) {
+            ++model.laborCount[id];
+            model.laborMax[id] = std::max(model.laborMax[id], grade);
         }
-        c.model.store(std::move(model));
-        return Ok();
-    } catch (const std::exception&) {
-        // Before the world is prepared the classes this reads are not loaded yet; that is
-        // normal and must not fill the log.
-        return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
-    } catch (...) {
-        return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        model.pets.push_back(std::move(info));
+    }
+    c.elementNames = model.elementNames;
+    for (const auto& [id, count] : counts) {
+        const auto it = names.find(static_cast<std::uint32_t>(id));
+        model.boxes.push_back({id, count, it == names.end() || it->second.empty() ? "#" + std::to_string(id) : it->second});
+    }
+    for (const auto& [key, count] : model.raceCount) {
+        if (key.empty()) continue;
+        for (const auto& part : SplitRace(key)) {
+            const int id = std::stoi(part);
+            if (id <= 0 || model.raceNames.contains(id)) continue;
+            auto& label = c.raceNames[id];
+            if (label.empty()) label = a.Name(a.Table("TDPetRace", id), "get_raceType");
+            if (!label.empty()) model.raceNames[id] = label;
+        }
     }
 }
+
+void PlanText(Context& c, std::string text) {
+    std::lock_guard lock(c.planLock);
+    c.planText = std::move(text);
+}
+
+std::vector<Move> BuildPlan(Context& c, const Model& model, const Request& request,
+                            std::map<int, Slots> occupied) {
+    std::vector<Move> plan;
+    std::string placed, stuck;
+    int blocked{};
+    const auto& targets = request.settings.boxTos;
+    if (targets.empty()) {
+        PlanText(c, c.text.Text("org.plan.choose", "Choose a target home"));
+        return plan;
+    }
+    // Never allocate a slot that an owned pet still reports during a store update.
+    for (const auto& pet : model.pets) {
+        const auto home = occupied.find(pet.box);
+        if (home == occupied.end()) continue;
+        native::Require(Position{pet.box, pet.slot}.Valid() &&
+                        home->second[pet.slot - 1] == pet.guid, "Kibo storage is changing");
+    }
+    for (const auto* pet : SortedPets(model, request.settings)) {
+        if (!request.selected.contains(pet->guid)) continue;
+        const int to = targets[plan.size() % targets.size()];
+        if (pet->box == to) continue;
+        const auto toText = std::to_string(to);
+        auto& slots = occupied.at(to);
+        const auto free = std::find(slots.begin(), slots.end(), 0);
+        if (!blocked && free != slots.end()) {
+            const int slot = static_cast<int>(std::distance(slots.begin(), free)) + 1;
+            *free = pet->guid;
+            plan.push_back({pet->guid, {pet->box, pet->slot}, {to, slot}});
+            const auto slotText = std::to_string(slot);
+            const std::string_view args[]{pet->name, toText, slotText};
+            placed += c.text.Format("org.plan.placed", "{0} -> Home {1} / Slot {2}", args) + "\n";
+        } else {
+            // Full means stay put, never spill the remainder into another home.
+            ++blocked;
+            const std::string_view args[]{pet->name, toText};
+            stuck += c.text.Format("org.plan.full", "{0} -> Home {1} is full, no slot (stays put)", args) + "\n";
+        }
+    }
+    if (blocked) {
+        const auto count = std::to_string(blocked);
+        const std::string_view args[]{count};
+        placed = c.text.Format("org.plan.blocked", "Not enough room in the target homes: {0} kibo have no slot and will stay put", args)
+                 + "\n" + placed + stuck;
+    }
+    PlanText(c, placed.empty() ? c.text.Text("org.plan.empty", "No kibo to move") : std::move(placed));
+    return plan;
+}
+
+void ResetQueue(Context& c) {
+    c.moveQueue.clear();
+    c.moveIndex = 0;
+    c.moveNext = c.receiptDeadline = 0;
+    c.moving.store(false);
+}
+
+void ClearPlan(Context& c, native::Runtime& r) {
+    c.reply.Reset(r);
+    ResetQueue(c);
+    c.preview.clear();
+    PlanText(c, {});
+    c.moveConfirmed.store(0);
+    c.moveFailed.store(0);
+    c.moveTotal.store(0);
+}
+
+void ChangeOwner(Context& c, native::Runtime& r, std::uint32_t owner) {
+    ClearPlan(c, r);
+    c.owner = owner;
+    c.model.store(nullptr);
+    std::lock_guard lock(c.selectedLock);
+    c.selected.clear();
+}
+
+void PrepareMoves(Context& c, const Request& request, std::vector<Move> plan) {
+    if (request.command == Command::Preview) {
+        c.preview = std::move(plan);
+        return;
+    }
+    if (!c.preview.empty() && c.preview != plan) {
+        c.preview.clear();
+        PlanText(c, c.text.Text("org.changed", "The plan changed. Preview again before moving."));
+        return;
+    }
+    c.preview.clear();
+    c.moveTotal.store(static_cast<int>(plan.size()));
+    c.moveConfirmed.store(0);
+    c.moveFailed.store(0);
+    if (plan.empty()) return;
+    c.moveQueue = std::move(plan);
+    c.moving.store(true);
+    std::lock_guard lock(c.selectedLock);
+    for (const auto& move : c.moveQueue) c.selected.erase(move.guid);
+}
+
+enum class TransferState { Ready, Waiting, Confirmed, Changed, Rejected, TimedOut };
+
+TransferState InspectMove(const Move& move, Position location, std::uint64_t source, std::uint64_t target,
+                      bool sent, std::optional<int> code, bool expired) {
+    if (code && *code != 0) return TransferState::Rejected;
+    if (target && target != move.guid) return TransferState::Changed;
+    if (!sent)
+        return location == move.from && source == move.guid && target == 0 ? TransferState::Ready : TransferState::Changed;
+    if (code && location == move.to && source != move.guid && target == move.guid) return TransferState::Confirmed;
+    return expired ? TransferState::TimedOut : TransferState::Waiting;
+}
+
+void AdvanceQueue(Context& c, Access& a, ULONGLONG now) {
+    if (!c.moving.load()) return;
+    const bool sent = c.reply.Active();
+    if (!sent && now < c.moveNext) return;
+    const auto& move = c.moveQueue.at(c.moveIndex);
+    const auto receipt = c.reply.Poll(a.r);
+    const auto source = a.ReadSlot(move.from);
+    const auto target = a.ReadSlot(move.to);
+    const auto state = InspectMove(move, a.Location(move.guid), source, target, sent,
+                                   receipt ? std::optional<int>{receipt->code} : std::nullopt,
+                                   now >= c.receiptDeadline);
+    if (state == TransferState::Waiting) return;
+    if (state == TransferState::Ready) {
+        // Clear or a new command can arrive during the storage scan.
+        if (c.request.load()) return;
+        double delay{};
+        { std::lock_guard lock(c.settingsMutex); delay = c.settings.moveDelay; }
+        a.Send(move.guid, move.to, c.reply);
+        c.receiptDeadline = now + 12000;
+        c.moveNext = now + static_cast<ULONGLONG>(std::clamp(delay, 0.0, 10.0) * 1000);
+        return;
+    }
+    if (state == TransferState::Rejected) throw std::runtime_error("ReqSetPetBox rejected: " + std::to_string(receipt->code));
+    native::Require(state != TransferState::Changed, "Kibo source or target slot changed");
+    native::Require(state != TransferState::TimedOut, "Kibo move confirmation timed out");
+    c.reply.Reset(a.r);
+    c.moveConfirmed.fetch_add(1);
+    if (++c.moveIndex == c.moveQueue.size()) ResetQueue(c);
+}
+
+CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
+    auto& c = *static_cast<Context*>(raw);
+    if (!api || api->api_version != 2 || api->struct_size < sizeof(*api))
+        return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+    try {
+        native::Runtime runtime(*api, &c.cache);
+        Access a(runtime);
+        const auto request = c.request.exchange(nullptr);
+        if (request && request->command == Command::Clear) {
+            ClearPlan(c, runtime);
+            return Ok();
+        }
+        try {
+            if (a.Scene() <= 0) return Ok();
+            const auto owner = inventory::Owner(runtime);
+            if (!owner) return Ok();
+            if (owner != c.owner) ChangeOwner(c, runtime, owner);
+            a.Open();
+            const auto now = GetTickCount64();
+            if (c.moving.load()) AdvanceQueue(c, a, now);
+            const bool build = request && request->owner == owner && !c.moving.load();
+            const auto seen = c.uiSeenAt.load();
+            if (!build && (now < c.nextScan || !seen || now - seen > 1500)) return Ok();
+            c.nextScan = now + 1500;
+            auto model = std::make_shared<Model>();
+            ReadModel(c, a, *model);
+            c.model.store(model);
+            if (build) {
+                std::map<int, Slots> occupied;
+                for (const auto box : request->settings.boxTos)
+                    if (!occupied.contains(box)) occupied.emplace(box, a.ReadBox(box));
+                PrepareMoves(c, *request, BuildPlan(c, *model, *request, std::move(occupied)));
+                AdvanceQueue(c, a, now);
+            }
+            return Ok();
+        } catch (const std::exception& error) {
+            if (c.moving.load() || request) {
+                if (c.moving.load()) c.moveFailed.fetch_add(1);
+                c.reply.Reset(runtime);
+                ResetQueue(c);
+                c.preview.clear();
+                PlanText(c, c.text.Text("org.stopped", "Storage or move confirmation unavailable. Check the homes and preview again."));
+                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(error.what()));
+            }
+            return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        }
+    } catch (...) {
+        return Status(CABBIRD_STATUS_V1_FAILED);
+    }
+}
+
 void DrawBoxPage(Context& c, const CabbirdUiServiceV1* ui, const Model* model) {
     if (ui->text) {
         const int boxes = model ? static_cast<int>(model->boxes.size()) : 0;
@@ -629,7 +581,7 @@ void DrawBoxPage(Context& c, const CabbirdUiServiceV1* ui, const Model* model) {
     for (const auto& label : {c.text.Text("table.box", "Home"), c.text.Text("table.count", "Kibo")}) {
         ui->table_next_column(ui->user); ui->text(ui->user, StringView(label));
     }
-    const auto limit = std::min<std::size_t>(model->boxes.size(), 60);
+    const auto limit = model->boxes.size();
     for (std::size_t index{}; index < limit; ++index) {
         const auto& row = model->boxes[index];
         ui->table_next_row(ui->user);
@@ -760,7 +712,9 @@ void DrawOrganizePage(Context& c, const CabbirdUiServiceV1* ui, const Model* mod
         std::set<int> elements, pets, stages;
         std::set<std::string> races;
         for (const auto& pet : model->pets) {
-            if (PassesFilters(pet, settings, 1) && pet.element > 0) elements.insert(pet.element);
+            if (PassesFilters(pet, settings, 1)) {
+                for (const int element : pet.elements) if (element > 0) elements.insert(element);
+            }
             if (PassesFilters(pet, settings, 2) && pet.petId > 0) pets.insert(pet.petId);
             if (PassesFilters(pet, settings, 3) && !pet.raceName.empty()) races.insert(pet.raceName);
             if (PassesFilters(pet, settings, 5) && pet.rank > 0) stages.insert(pet.rank);
@@ -888,7 +842,7 @@ void DrawOrganizePage(Context& c, const CabbirdUiServiceV1* ui, const Model* mod
                  c.text.Text("table.stage", "Stage"), c.text.Text("table.labor", "Labor"), c.text.Text("table.talent", "Talent"), c.text.Text("table.box", "Home")}) {
             ui->table_next_column(ui->user); ui->text(ui->user, StringView(label));
         }
-        const auto limit = std::min<std::size_t>(list.size(), 3000);
+        const auto limit = list.size();
         for (std::size_t index{}; index < limit; ++index) {
             const auto* pet = list[index];
             ui->table_next_row(ui->user);
@@ -897,7 +851,7 @@ void DrawOrganizePage(Context& c, const CabbirdUiServiceV1* ui, const Model* mod
                 bool chosen{};
                 { std::lock_guard lock(c.selectedLock); chosen = c.selected.count(pet->guid) > 0; }
                 int checked = chosen ? 1 : 0;
-                const std::string id = "##sel" + std::to_string(index);
+                const std::string id = "##sel" + std::to_string(pet->guid);
                 const auto checkbox = ui->checkbox_square ? ui->checkbox_square : ui->checkbox;
                 if (checkbox(ui->user, StringView(id), &checked)) {
                     std::lock_guard lock(c.selectedLock);
@@ -934,18 +888,31 @@ void DrawOrganizePage(Context& c, const CabbirdUiServiceV1* ui, const Model* mod
         ui->text(ui->user, StringView(c.text.Format("org.selected", "{0} selected", args)));
         { float delayValue = static_cast<float>(settings.moveDelay);
           if (ui->slider_float && ui->slider_float(ui->user, StringView(c.text.Text("org.delay", "Delay between moves (s)")), &delayValue, 0.f, 10.f)) settings.moveDelay = delayValue; }
-        if (ui->button(ui->user, StringView(c.text.Text("org.preview", "Preview plan") + "##org-prev-sel"), 0, 0) && selectedCount > 0) c.pendingPreview.store(1);
+        const auto submit = [&](Command command) {
+            auto request = std::make_shared<Request>();
+            request->command = command;
+            request->owner = model->owner;
+            if (command != Command::Clear) {
+                if (c.moving.load() || c.request.load()) return;
+                request->settings = settings;
+                std::lock_guard lock(c.selectedLock);
+                request->selected = c.selected;
+            }
+            c.request.store(std::move(request));
+        };
+        if (ui->button(ui->user, StringView(c.text.Text("org.preview", "Preview plan") + "##org-prev-sel"), 0, 0) && selectedCount > 0)
+            submit(Command::Preview);
         if (ui->same_line) ui->same_line(ui->user, 0, 8);
         if (ui->button(ui->user, StringView(c.text.Text("org.move-selected", "Move selected") + "##org-move-sel"), 0, 0) && selectedCount > 0)
-            c.pendingSelectedMove.store(1);
+            submit(Command::MoveSelected);
         if (ui->same_line) ui->same_line(ui->user, 0, 8);
-        if (ui->button(ui->user, StringView(c.text.Text("org.clear", "Clear plan") + "##org-clear-f"), 0, 0)) c.pendingClearPlan.store(1);
-        const int total = c.moveTotal.load(), sent = c.moveSent.load(), failed = c.moveFailed.load();
+        if (ui->button(ui->user, StringView(c.text.Text("org.clear", "Clear plan") + "##org-clear-f"), 0, 0))
+            submit(Command::Clear);
+        const int total = c.moveTotal.load(), confirmed = c.moveConfirmed.load(), failed = c.moveFailed.load();
         if (total > 0) {
-            const std::string sentText = std::to_string(sent), totalText = std::to_string(total), failedText = std::to_string(failed);
-            const std::string_view progress[]{sentText, totalText, failedText};
-            ui->text(ui->user, StringView(c.text.Format("org.progress", "sent {0}/{1}, failed {2}", progress)));
-
+            const std::string confirmedText = std::to_string(confirmed), totalText = std::to_string(total), failedText = std::to_string(failed);
+            const std::string_view progress[]{confirmedText, totalText, failedText};
+            ui->text(ui->user, StringView(c.text.Format("org.progress", "confirmed {0}/{1}, failed {2}", progress)));
         }
         DrawPlanLines(c, ui);
     }
@@ -973,8 +940,7 @@ void DrawPanel(Context& c, const CabbirdUiServiceV1* ui, const Model* model, Set
 }
 CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
     auto& c = *static_cast<Context*>(raw);
-    static_cast<void>(c.config.Stop());
-    return Ok();
+    return c.reply.Release(c.il2cpp2) ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
 }
 CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
     if (!host || !output) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
@@ -1036,29 +1002,27 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
             if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return status;
             c.cleanup = {};
         }
-        // A save queue with nothing left to write is not a reason to fail the stop: the host
-        // quarantines a plugin whose stop returns an error.
-        static_cast<void>(c.config.Stop());
+        if (!c.reply.Release(c.il2cpp2)) return Status(CABBIRD_STATUS_V1_FAILED);
+        const bool saved = c.config.Stop();
         if (c.window.id) {
             const auto status = c.windows->release_window(c.windows->user, c.window);
             if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return status;
             c.window = {};
         }
-        // Drop queued work, pending flags and session caches so the next start begins clean.
-        {
-            std::lock_guard ql(c.queueLock);
-            c.moveQueue.clear(); c.moveIndex = 0; c.moveNext = 0; c.moveTotalQueued = 0;
-        }
-        { std::lock_guard pl(c.planLock); c.planText.clear(); }
+        ResetQueue(c);
+        c.preview.clear();
+        PlanText(c, {});
         { std::lock_guard sl(c.selectedLock); c.selected.clear(); }
-        c.pendingClearPlan.store(0); c.pendingPreview.store(0); c.pendingSelectedMove.store(0);
-        c.moveTotal.store(0); c.moveSent.store(0); c.moveFailed.store(0);
-        c.petTemplates.clear(); c.talentNames.clear(); c.raceNames.clear();
+        c.request.store(nullptr);
+        c.owner = 0;
+        c.nextPoll = 0;
+        c.moveTotal.store(0); c.moveConfirmed.store(0); c.moveFailed.store(0);
+        c.petTemplates.clear(); c.elementNames.clear(); c.talentNames.clear(); c.raceNames.clear();
         c.cache = native::Cache{};
         c.openSections.clear(); c.sectionPage.clear();
         c.model.store(nullptr);
         c.uiSeenAt.store(0);
-        return Ok();
+        return saved ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 void CABBIRD_CALL Unload(void* raw) noexcept {
@@ -1068,17 +1032,15 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
         const auto now = GetTickCount64();
-        if (now < c.nextScan) return;
-        // A scan is only worth doing while the panel is visible or something is pending/queued;
-        // with the panel closed and the queue idle this plugin costs nothing.
-        bool busy = c.pendingPreview.load() || c.pendingSelectedMove.load() || c.pendingClearPlan.load();
-        if (!busy) {
-            std::lock_guard ql(c.queueLock);
-            busy = c.moveIndex < c.moveQueue.size();
+        if (!c.request.load()) {
+            if (c.moving.load()) {
+                if (now < c.nextPoll) return;
+            } else {
+                const auto seen = c.uiSeenAt.load();
+                if (!seen || now - seen > 1500 || now < c.nextScan) return;
+            }
         }
-        const auto seen = c.uiSeenAt.load();
-        if (!busy && (seen == 0 || now - seen > 1500)) return;
-        c.nextScan = now + 500;
+        c.nextPoll = now + 250;
         static_cast<void>(c.il2cpp2->with_runtime_v2(c.il2cpp2->user, Tick, &c));
     } catch (...) {}
 }
@@ -1104,8 +1066,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     d->id = StringView(kId);
     d->name = StringView("Kibo Organize");
-    d->author = StringView("sixkn");
-    d->version = StringView("1.0.0");
+    d->author = StringView("sixkn / CarolBicsi");
+    d->version = StringView("1.0.1");
     d->struct_size = sizeof(*d);
     d->api_minor = CABBIRD_PLUGIN_API_V1_MINOR;
     d->on_load = Load;

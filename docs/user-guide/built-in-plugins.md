@@ -11,7 +11,7 @@
 | 抓工作奇波（WorkKibo） | `lienchu.work-kibo` | Sakuya, Lienchu / KaynXu / Stars426 / CarolBicsi | 按工种勾选奇波并规划路线捕捉，检查工种评分，可选放生未达标的个体 |
 | 首领巡回（BossKibo） | `sakuya.boss-kibo` | Sakuya / KaynXu / CarolBicsi | 两张大地图的首领点轮流传送，捕捉勾选的特殊个体首领，击杀其余首领，按轮数重复 |
 | 奇波技能图鉴自动机（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi / z1364525045 / CarolBicsi | 按图鉴进度组队运行日常委托或日渡尘影，可选进化、捕捉、孵化补齐缺少的奇波 |
-| 奇波小屋整理（Kibo Organize） | `sixkn.kibo-organize` | sixkn | 筛选、预览和批量搬移仓库奇波 |
+| 奇波小屋整理（Kibo Organize） | `sixkn.kibo-organize` | sixkn / CarolBicsi | 筛选、预览和批量搬移仓库奇波 |
 | 装备助手（Equip Helper） | `sakuya.equip-helper` | Sakuya / CarolBicsi | 按规则锁定饰品与灵子，确认后熔炼或分解其余物品；支持绿装强化、存钱罐熔炼、随身制作绿装和微粒防溢出 |
 | 抽卡记录（Gacha Tracker） | `sakuya.gacha-tracker` | Sakuya / CarolBicsi | 按卡池记录历史、保底、出率与歪卡，自动补记并导出 JSON/CSV |
 | 奇波家园（Home Inventory） | `carolbicsi.home-inventory` | CarolBicsi | 导出家园资料，按规则筛选并分批放生，保留保护对象与指定个体 |
@@ -158,6 +158,7 @@
 | 部件显隐编辑 | `config-parts-hide-settings.json` |
 | 外观工具（五合一） | 上述五个文件名，位于独立的 `carolbicsi.appearance-suite` 目录 |
 | 家园奇波排班 | `config-home-kibo-planner-settings.json` |
+| 奇波小屋整理 | `config-kibo-organize-settings.json` |
 | 抓工作奇波 | `config-work-kibo-settings.json` |
 | 首领巡回 | `config-boss-kibo-settings.json` |
 | 装备助手 | `config-equip-helper-settings.json` |
@@ -934,10 +935,11 @@ python -B tools/import_dorm_settings.py "D:\游戏工具\Cabbird" --apply
 
 ## 奇波小屋整理（Kibo Organize）
 
-按来源小屋、元素、物种、种族、阶段、工种和等级筛选仓库里的奇波，排序后在列表里勾选要搬的个体，
-再选择目标小屋（可多选）并预览完整搬运清单；确认后按设定的移动间隔（默认 3 秒，可调 0~10 秒）逐只搬入。
-每个目标小屋固定 30 格，装不下时从放不下的那只起提示「已满，无格位（原地不动）」，不会改塞到别的小屋。
-「清空移动规划」只清空屏幕上的清单和尚未发出的队列，已勾选的奇波保持不变。
+按来源小屋、元素、物种、种族、阶段、工种和等级筛选，双属性奇波可用任一属性找到。排序并勾选个体后，选一个或多个目标小屋。可先预览清单，再点「移动所选」。
+
+按所选小屋的顺序逐只搬入，每间 30 格，全部已满时剩余奇波原地不动。移动间隔默认 3 秒，可调 0~10 秒。收到成功回执并核对新旧格位和奇波归属后，「已确认」才会增加。游戏拒绝、格位冲突或 12 秒内未能确认时，先检查小屋再重新预览。
+
+「清空移动规划」会清除清单、撤销未发出的请求，保留已勾选的奇波。已经发出的请求仍可能生效。
 所有数据读取都在本地完成，只有搬动奇波时才会发出游戏自身的仓库请求。
 
 ## 保留一滴血（Keep One HP）

@@ -7,14 +7,14 @@
     "tab.box": "小屋",
     "org.to": "目标小屋",
     "org.srcbox": "来源小屋",
-    "org.progress": "已发 {0}/{1} · 失败 {2}",
+    "org.progress": "已确认 {0}/{1} · 失败 {2}",
     "org.preview": "预览规划",
     "org.clear": "清空移动规划",
     "org.delay": "移动间隔（秒）",
     "org.no-pets": "还读不到奇波",
     "org.hit": "命中 {0} 只",
     "org.select-all": "全选",
-    "org.select-none": "反选",
+    "org.select-none": "取消全选",
     "org.selected": "已勾选 {0} 只",
     "org.move-selected": "移动所选",
     "org.all": "全选",
@@ -55,6 +55,9 @@
     "org.plan.placed": "{0} → 小屋{1} · 格{2}",
     "org.plan.full": "{0} → 小屋{1} 已满，无格位（原地不动）",
     "org.plan.blocked": "⚠ 目标空间不足：{0} 只没有格位，将原地不动",
-    "org.plan.empty": "没有需要移动的奇波"
+    "org.plan.empty": "没有需要移动的奇波",
+    "org.plan.choose": "请选择目标小屋",
+    "org.changed": "搬运规划已变化，请重新预览",
+    "org.stopped": "无法确认格位或搬运结果，请检查小屋后重新预览"
   }
 }

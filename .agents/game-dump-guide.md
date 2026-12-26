@@ -38,6 +38,7 @@ PR #328 SpecialKiboDaily 复用同一既有 dump。使用的是约 681564 行的
 - JP dump 2233868 `SCGachaHistoryNtf` 可读 items/totalCount/nextCursor/hasMore，不提供账号或请求 ID。用日服表核对非空简体文案 24 角色、80 灵子、7 池、5 类型、10 保底，新增 6 项繁中人工繁化。无标识的迟到回执无法仅靠声明判定身份。
 - 在已配对 GameAssembly SHA-256 B5AF96A0…244F 上，`.temp/dec26-profile-check.py` 再验 JP profile 的 99 个已登记入口全部吻合，含 6 个 callOffset。FreeFlight 坐骑选择方法对应 dump.cs 1064749，入口 24 字节相符。此结果只验证现有入口，不证明活动游戏对象或回调时序。
 - EasyRotation `.temp/ui350/rotjp.py` 对应日服 41 类 117 个声明，`.temp/er288_jp.py` 62 项。复核 hero 111001、两种源千代形态与技能 31001601/31001602。离线碰撞与就绪回放不验证网络时序。
+- 小屋整理 #197 的 JP 宠物数据有 259 种，73 种双属性。筛选取元素集合，排序仍保留主属性。原始字典键按零基读取，箱内显示格位从 1 起，缺箱、格位不可读不能当空。离线校验覆盖 73 种，真实 ObservableDictionary 与 ReqSetPetBox 到达顺序需在游戏内核对。
 
 ## 固定位置
 
