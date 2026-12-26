@@ -699,3 +699,4 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 - 当前三插件包同步结果为 AutoGift 4、HomeAutomation 847、PlayerTeleport 5 个运行文件，均 `missing=0 different=0`。三插件入口合计 `ABI descriptors 3 mismatches 0`。
 - #348 KiboRelease、#350 宿主作者筛选、#352 SpecialKiboMarkers、#356 KiboEggScanner、#317 CaptureNotify、#174 HomeAutomation 仍需继续逐项移植。#353 KiboSkillAuto 含 Lua 运行时资源，与当前 native-only 约束冲突，必须只移植可保留的原生 C++ 功能，不能整树合入。#344 的 Launcher/MOD engine 仍需独立架构、许可证和安全审查。
 - 本轮未进行游戏内验证。构建、入口握手和包哈希不能替代日服客户端中的实际行为与稳定性验证。
+- #356 KiboEggScanner 已按其当前原生 C++ 分支移植，构建、i18n、Profile 和差异检查通过。#352 直接整合曾因上游 manifest/UI 文案合同与本地 SpecialKiboMarkers 1.1.9 不兼容而编译和 i18n 失败，已恢复本地可工作合同，新增 map overlay 代码未宣称已接入功能路径，后续需按本地接口单独移植。

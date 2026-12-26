@@ -1111,7 +1111,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           CABBIRD_PLUGIN_API_V1_MINOR,
           StringView(Id),
           StringView("Kibo Egg Scanner"),
-          StringView("mowuwuwu"),
+          StringView("mowuwuwu / CarolBicsi"),
           StringView("1.6.0"),
           load,
           start,
