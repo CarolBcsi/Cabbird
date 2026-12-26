@@ -110,6 +110,7 @@ struct Context {
     std::int32_t boxStarted{};
     std::atomic<DWORD> gameThread{};
     std::atomic<bool> running{}, boxFault{};
+    bool callbackEntered{};
     std::atomic<std::uint32_t> boxesCompleted{};
     std::vector<Triggered> triggered;
     CabbirdIl2CppGCHandleV1 jigsaw{};
@@ -188,8 +189,9 @@ CabbirdStatusV1 BindHotkeys(Context& c, const CabbirdHostApiV1* host) {
     toggle("world.puzzle-claim", "units.claim", "Claim playable rewards", &Settings::unitClaim);
     const auto action = [&](const char* id, const char* key, const char* english, const char* command, int Settings::*field = nullptr) {
         entries.push_back({id, key, english, {}, {}, [&c, command, field] {
-            int id{}; if (field) { std::scoped_lock lock(c.settingsMutex); id = c.settings.*field; }
-            QueueUnitAction(c, command, id);
+            int selected{}; if (field) { std::scoped_lock lock(c.settingsMutex); selected = c.settings.*field; }
+            if (field && !selected) { Failure(c, 7, "Select a puzzle ID before using this shortcut"); return; }
+            QueueUnitAction(c, command, selected);
         }, {}});
     };
     entries.push_back({"world.puzzle-list", "units.refresh", "Refresh puzzles", {}, {}, [&c] { c.unitRefresh.store(true); }, {}});
@@ -517,6 +519,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV1* api) noex
 }
 CabbirdStatusV1 CABBIRD_CALL TickV2(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
     auto& c = *static_cast<Context*>(raw);
+    c.callbackEntered = true;
     try {
         Require(api != nullptr, "IL2CPP API V2 is unavailable");
         cabbird::plugins::native::Runtime runtime(*api, &c.units.cache);
@@ -541,10 +544,15 @@ CabbirdStatusV1 CABBIRD_CALL RestoreRange(void* raw, const CabbirdIl2CppApiV1* a
 CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
     auto& c = *static_cast<Context*>(raw);
     c.running.store(false, std::memory_order_release);
-    if (!c.hotkeys.ReleaseHolds()) return Status(CABBIRD_STATUS_V1_FAILED);
+    const bool released = c.hotkeys.ReleaseHolds();
     c.units.Reset();
-    if (!c.puzzleRange.Owned()) return Ok();
-    return c.il2cpp->with_runtime(c.il2cpp->user, RestoreRange, &c);
+    c.unitAction.store(nullptr);
+    c.unitModel.store(nullptr);
+    if (c.puzzleRange.Owned()) {
+        const auto status = c.il2cpp->with_runtime(c.il2cpp->user, RestoreRange, &c);
+        if (!Succeeded(status)) return status;
+    }
+    return released ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
 }
 CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
     if (!host || !output) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
@@ -612,6 +620,8 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
 CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw); c.running.store(false, std::memory_order_release);
+        const bool saved = c.config.Stop();
+        if (!saved) Failure(c, 7, "Settings could not be saved");
         if (c.puzzleRange.Owned()) return Status(CABBIRD_STATUS_V1_FAILED);
         if (c.cleanup.id) {
             const auto released = c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.cleanup);
@@ -628,7 +638,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
             if (Succeeded(released)) { c.triggered.clear(); c.jigsaw = nullptr; }
             else status = released;
         }
-        if (!c.config.Stop()) { Failure(c, 7, "Settings could not be saved"); status = Status(CABBIRD_STATUS_V1_FAILED); }
+        if (!saved) status = Status(CABBIRD_STATUS_V1_FAILED);
         if (c.window.id) {
             const auto released = c.windows->release_window(c.windows->user, c.window);
             if (Succeeded(released) || released.code == CABBIRD_STATUS_V1_NOT_FOUND) c.window = {};
@@ -650,38 +660,46 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         c.gameThread.store(GetCurrentThreadId(), std::memory_order_release);
         if (GetTickCount64() < c.next) return;
         c.next = GetTickCount64() + 350;
+        c.callbackEntered = false;
         const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, TickV2, &c);
-        if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_UNAVAILABLE)
+        if (!Succeeded(status) && !c.callbackEntered)
             Failure(c, 7, "Game runtime callback was refused");
-    } catch (...) {}
+    } catch (...) { Failure(*static_cast<Context*>(raw), 7, "Unexpected auto puzzle update failure"); }
 }
 void DrawUnits(Context& c, const CabbirdUiServiceV1* ui) {
     c.unitUiVisibleUntil.store(GetTickCount64() + 1500, std::memory_order_relaxed);
-    if (!ui->button || !ui->input_uint32 || !ui->text) return;
     if (ui->separator) ui->separator(ui->user);
     ui->checkbox(ui->user, StringView(c.text.Text("units.auto", "Complete nearby playables")), &c.settings.unitAuto);
     ui->checkbox(ui->user, StringView(c.text.Text("units.claim", "Claim playable rewards")), &c.settings.unitClaim);
-    ui->slider_float(ui->user, StringView(c.text.Text("units.delay", "Completion delay (s)")), &c.settings.unitDelay, 0.2f, 8.f);
+    if (ui->slider_float) {
+        ui->slider_float(ui->user, StringView(c.text.Text("units.delay", "Completion delay (s)")), &c.settings.unitDelay, 0.2f, 8.f);
+        c.settings.unitDelay = std::clamp(c.settings.unitDelay, 0.2f, 8.f);
+    }
+    if (!ui->button) return;
     if (ui->button(ui->user, StringView(c.text.Text("units.refresh", "Refresh puzzles")), 0, 0)) c.unitRefresh.store(true);
     if (ui->button(ui->user, StringView(c.text.Text("units.nearby", "Solve nearest puzzle")), 0, 0)) QueueUnitAction(c, "nearby");
     if (ui->button(ui->user, StringView(c.text.Text("units.claim-nearby", "Claim nearby rewards")), 0, 0)) QueueUnitAction(c, "claimNearby");
     if (ui->button(ui->user, StringView(c.text.Text("units.activate", "Activate nearby mechanisms")), 0, 0)) QueueUnitAction(c, "activate");
     if (ui->button(ui->user, StringView(c.text.Text("units.cancel", "Cancel pending puzzle")), 0, 0)) QueueUnitAction(c, "cancel");
     if (ui->button(ui->user, StringView(c.text.Text("units.clear", "Clear attempted puzzles")), 0, 0)) QueueUnitAction(c, "clear");
+    const auto selectedButton = [&](std::string_view label, int id) {
+        if (ui->button_enabled) return ui->button_enabled(ui->user, StringView(label), 0, 0, id > 0) != 0;
+        return ui->button(ui->user, StringView(label), 0, 0) && id > 0;
+    };
     auto playable = static_cast<std::uint32_t>(c.settings.selectedPlayable);
-    if (ui->input_uint32(ui->user, StringView(c.text.Text("units.playable-id", "Playable ID")), &playable, 1, 100))
+    if (ui->input_uint32 && ui->input_uint32(ui->user, StringView(c.text.Text("units.playable-id", "Playable ID")), &playable, 1, 100))
         c.settings.selectedPlayable = static_cast<int>(std::min(playable, 2147483647u));
-    if (ui->button(ui->user, StringView(c.text.Text("units.solve-id", "Solve selected playable")), 0, 0))
+    if (selectedButton(c.text.Text("units.solve-id", "Solve selected playable"), c.settings.selectedPlayable))
         QueueUnitAction(c, "solve", c.settings.selectedPlayable);
-    if (ui->button(ui->user, StringView(c.text.Text("units.claim-id", "Claim selected playable")), 0, 0))
+    if (selectedButton(c.text.Text("units.claim-id", "Claim selected playable"), c.settings.selectedPlayable))
         QueueUnitAction(c, "claim", c.settings.selectedPlayable);
     auto worldmap = static_cast<std::uint32_t>(c.settings.selectedWorldmap);
-    if (ui->input_uint32(ui->user, StringView(c.text.Text("units.worldmap-id", "World-map ID")), &worldmap, 1, 100))
+    if (ui->input_uint32 && ui->input_uint32(ui->user, StringView(c.text.Text("units.worldmap-id", "World-map ID")), &worldmap, 1, 100))
         c.settings.selectedWorldmap = static_cast<int>(std::min(worldmap, 2147483647u));
-    if (ui->button(ui->user, StringView(c.text.Text("units.solve-worldmap", "Solve world-map puzzle")), 0, 0))
+    if (selectedButton(c.text.Text("units.solve-worldmap", "Solve world-map puzzle"), c.settings.selectedWorldmap))
         QueueUnitAction(c, "worldmap", c.settings.selectedWorldmap);
     const auto model = c.unitModel.load();
-    if (!model || !model->state.contains("items") || !model->state["items"].is_array() ||
+    if (!ui->text || !model || !model->state.contains("items") || !model->state["items"].is_array() ||
         !ui->begin_table || !ui->table_next_row || !ui->table_next_column || !ui->end_table) return;
     if (!ui->begin_table(ui->user, StringView("auto-puzzle.units"), 5, 0, 0, 0)) return;
     ui->table_next_row(ui->user);
@@ -713,14 +731,15 @@ void DrawUnits(Context& c, const CabbirdUiServiceV1* ui) {
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        if (!ui || ui->struct_size < sizeof(*ui) || !ui->checkbox || !ui->slider_float || !c.window.id) return;
+        if (!ui || ui->struct_size < sizeof(*ui) || !ui->checkbox || !c.window.id) return;
         std::unique_lock settingsLock(c.settingsMutex);
         const auto before = c.settings;
         const WindowFrame window(c.windows, c.window);
         if (!window) { c.hotkeys.CancelCapture(); return; }
         {
             ui->checkbox(ui->user, StringView(c.text.Text("settings.enabled", "Enable auto puzzle")), &c.settings.enabled);
-            ui->slider_float(ui->user, StringView(c.text.Text("settings.puzzle-distance", "Puzzle distance (m)")), &c.settings.puzzleDistance, 1.f, 200.f);
+            if (ui->slider_float)
+                ui->slider_float(ui->user, StringView(c.text.Text("settings.puzzle-distance", "Puzzle distance (m)")), &c.settings.puzzleDistance, 1.f, 200.f);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.triggers", "Puzzle triggers")), &c.settings.features[0]);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.altars", "Fire altars")), &c.settings.features[1]);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.turntables", "Turntables")), &c.settings.features[2]);
@@ -728,7 +747,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             ui->checkbox(ui->user, StringView(c.text.Text("settings.push-box", "Push box")), &c.settings.features[4]);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.jigsaw", "Jigsaw puzzles")), &c.settings.features[5]);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.repairs", "Open nearby repair confirmations")), &c.settings.repairs);
-            ui->slider_float(ui->user, StringView(c.text.Text("settings.distance", "Repair distance (m)")), &c.settings.distance, 1.f, 20.f);
+            if (ui->slider_float)
+                ui->slider_float(ui->user, StringView(c.text.Text("settings.distance", "Repair distance (m)")), &c.settings.distance, 1.f, 20.f);
             c.settings.distance = std::clamp(c.settings.distance, 1.f, 20.f);
             c.settings.puzzleDistance = std::clamp(c.settings.puzzleDistance, 1.f, 200.f);
             DrawUnits(c, ui);
@@ -746,6 +766,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView(kId), cabbird::sdk::StringView("Auto Puzzle"), cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-        cabbird::sdk::StringView("1.1.0"), Load, Start, Stop, Unload, Update, Draw};
+        cabbird::sdk::StringView("1.1.1"), Load, Start, Stop, Unload, Update, Draw};
     return cabbird::sdk::Ok();
 }

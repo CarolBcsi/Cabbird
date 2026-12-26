@@ -3,8 +3,8 @@
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include <nlohmann/json.hpp>
 #include <cmath>
-#include <limits>
 #include <unordered_set>
+#include <utility>
 
 // Playable-unit rules ported from Kibo world_puzzle.cpp, AGPL-3.0-only.
 // Only native metadata and scalar request state survive a Game callback.
@@ -19,7 +19,7 @@ constexpr auto kUnit = "Lens.Gameplay.Modules.Azur.PlayableUnit";
 constexpr auto kInts = "System.Collections.Generic.List<System.Int32>";
 struct Vec3 { float x{}, y{}, z{}; };
 struct Options { bool automatic{}, claim{true}; double range{40}, delay{1.8}; };
-struct Pending { int phase{}, id{}, worldmap{}; std::uint32_t result{}; bool claim{}; std::uint64_t started{}, due{}; };
+struct Pending { int phase{}, id{}, worldmap{}; std::uint32_t result{}; bool claim{}, manual{}; std::uint64_t started{}, due{}; };
 struct Bindings {
     Field *manager{}, *taskManager{}, *story{}, *dungeon{}, *service{}, *map{}, *units{}, *runningUnits{};
     Field *taskCore{}, *taskHandles{}, *activeTasks{}, *taskNodes{}, *nodeComplete{}, *conditions{}, *branches{};
@@ -43,28 +43,39 @@ public:
         generation_ = generation;
     }
     void Tick(n::Runtime& runtime, const Options& options, Vec3 player, std::uint64_t now) {
+        auto& p = pending_;
+        // Explicit selections can be completed with automatic play switched off.
+        if (!options.automatic && !p.manual) { p = {}; return; }
         Frame f(*this, runtime, options, player); f.Bind();
         if (f.Blocked()) { pending_ = {}; return; }
         auto* manager = f.Static(b_.manager);
         if (!manager) { pending_ = {}; return; }
-        auto& p = pending_;
         if (p.phase) {
             if (now - p.started > 11000) { p = {}; return; }
             auto* unit = f.Call(b_.getUnit, manager, {&p.id});
             if (!unit || f.Int(b_.worldmap, unit) != p.worldmap || !f.Eligible(unit, f.TaskIds())) { p = {}; return; }
+            if (!p.manual && !f.InRange(unit)) { p = {}; return; }
+            p.claim = p.claim && options.claim;
             if (p.phase == 2) {
-                if (now >= p.due) { if (p.claim) f.Claim(unit, now); p = {}; lastAuto_ = now; }
+                if (now < p.due) return;
+                if (std::exchange(p.claim, false)) {
+                    // Wait for the finish state, but never resend an attempted claim.
+                    f.Claim(unit, now, &p.claim);
+                    if (p.claim) return;
+                }
+                p = {}; lastAuto_ = now;
                 return;
             }
             if (f.Finished(unit)) { p.phase = 2; p.due = now + 300; return; }
             if (now >= p.due && f.Running(manager, p.id)) {
-                f.Finish(unit, p.result); p.phase = 2; p.due = now + 650; p.started = now; lastAuto_ = now; return;
+                p.phase = 2; p.due = now + 650; p.started = now; lastAuto_ = now;
+                f.Finish(unit, p.result); return;
             }
-            if (now - p.started > 4500) p = {};
+            if (now >= p.due && now - p.started > 4500) p = {};
         } else if (options.automatic && now - lastAuto_ >= 2500) f.Select(manager, false, 0, now);
     }
     bool Action(n::Runtime& runtime, const Options& options, Vec3 player, std::string_view action, int id, std::uint64_t now) {
-        if (action == "cancel") { pending_ = {}; return true; }
+        if (action == "cancel") { pending_ = {}; lastAuto_ = now; return true; }
         if (action == "clear") { attempted_.clear(); return true; }
         Frame f(*this, runtime, options, player); f.Bind();
         n::Require(!f.Blocked(), "Puzzles are unavailable during loading, story or dungeon tasks");
@@ -75,7 +86,7 @@ public:
         if (action == "worldmap") { n::Require(id > 0, "Choose a positive world-map ID"); return f.Select(manager, true, id, now); }
         const auto tasks = f.TaskIds();
         if (action == "claimNearby") {
-            for (auto* unit : f.All(manager)) if (f.Eligible(unit, tasks) && f.Distance(f.Position(unit), player) <= options.range * options.range && f.Claim(unit, now)) return true;
+            for (auto* unit : f.All(manager)) if (f.Eligible(unit, tasks) && f.InRange(unit) && f.Claim(unit, now)) return true;
             return false;
         }
         n::Require(id > 0, "Choose a positive playable ID");
@@ -122,6 +133,7 @@ private:
         Object* Static(Field* field) { return r.Static<Object*>(field); }
         Object* Read(Object* object, Field* field) { return object ? r.Read<Object*>(object, field) : nullptr; }
         Vec3 Position(Object* unit) { return r.Value<Vec3>(Call(s.b_.position, unit), "UnityEngine.Vector3"); }
+        bool InRange(Object* unit) { return Distance(Position(unit), player) <= o.range * o.range; }
         static double Distance(Vec3 a, Vec3 b) { const double x = double(a.x) - b.x, y = double(a.y) - b.y, z = double(a.z) - b.z; return x*x+y*y+z*z; }
         void Bind();
         std::unordered_set<int> TaskIds() {
@@ -169,9 +181,13 @@ private:
                 if (unit && ids.insert(Int(s.b_.id, unit)).second) result.push_back(unit);
             return result;
         }
-        bool Claim(Object* unit, std::uint64_t now) {
+        bool Claim(Object* unit, std::uint64_t now, bool* waiting = nullptr) {
             auto& b = s.b_;
-            if (!Finished(unit) || Bool(b.claimed, nullptr, {unit}) || (s.lastClaim_ && now - s.lastClaim_ < 850)) return false;
+            if (!Finished(unit) || (s.lastClaim_ && now - s.lastClaim_ < 850)) {
+                if (waiting) *waiting = true;
+                return false;
+            }
+            if (Bool(b.claimed, nullptr, {unit})) return false;
             auto* rewards = Call(b.rewards, Call(b.config, unit));
             const auto count = std::min(r.Items(rewards).size(), std::size_t(32)); if (!count) return false;
             auto* cls = r.Api().v1.il2cpp_object_get_class(rewards);
@@ -196,7 +212,7 @@ private:
                 }
                 if (!accepted && !Running(manager, id)) return false;
             }
-            s.pending_ = {running && manual ? 2 : 1, id, Int(b.worldmap, unit), score, o.claim, now,
+            s.pending_ = {running && manual ? 2 : 1, id, Int(b.worldmap, unit), score, o.claim, manual, now,
                 now + static_cast<std::uint64_t>((running && manual ? .65 : running ? std::min(o.delay, .8) : o.delay) * 1000)};
             if (running && manual) Finish(unit, score);
             s.attempted_.insert(id); s.lastAuto_ = now; return true;
@@ -221,13 +237,13 @@ private:
         }
         bool Select(Object* manager, bool manual, int worldmap, std::uint64_t now) {
             const auto tasks = TaskIds(); Object *best{}, *running{};
-            double distance = o.range * o.range, runningDistance = std::numeric_limits<double>::infinity();
+            double distance = o.range * o.range, runningDistance = distance;
             for (auto* unit : All(manager)) {
                 const int id = Int(s.b_.id, unit);
                 if (!Eligible(unit, tasks) || (!manual && s.attempted_.contains(id)) || (Finished(unit) && (!manual || !o.claim || Bool(s.b_.claimed, nullptr, {unit})))) continue;
                 if (worldmap) { if (Int(s.b_.worldmap, unit) == worldmap) { best = unit; break; } continue; }
                 const auto d = Distance(Position(unit), player); const bool active = Running(manager, id);
-                if (active && d < runningDistance) { running = unit; runningDistance = d; }
+                if (active && d <= runningDistance) { running = unit; runningDistance = d; }
                 if (d <= distance && (active || CanStart(unit) || Finished(unit))) { best = unit; distance = d; }
             }
             if (running) best = running;
