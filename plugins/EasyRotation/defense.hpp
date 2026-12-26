@@ -6,18 +6,94 @@
 #include <cmath>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace easy_rotation {
 
 struct Position { double x{}, y{}, z{}; };
 
-struct TimelineHit { int from{}, to{}; bool red{}, yellow{}; };
+enum class HitShape { Box, Sphere, Other, Spawn };
+struct HitKey {
+    int frame{};
+    Position origin, size;
+};
+struct HitArea {
+    HitShape kind{};
+    int step{}, from{}, to{};
+    std::vector<HitKey> keys;
+    std::optional<int> Frame(int at) const noexcept {
+        if (keys.size() < 2) return {};
+        if (keys.back().frame <= to - from) return std::max(at - from, 0);
+        if (keys.front().frame >= from) return std::max(at, from);
+        return {};
+    }
+    bool Contains(const HitKey& sample) const noexcept {
+        for (auto field : {&HitKey::origin, &HitKey::size}) {
+            for (auto axis : {&Position::x, &Position::y, &Position::z}) {
+                const auto value = [=](const HitKey& key) { return (key.*field).*axis; };
+                const auto [lo, hi] = std::minmax_element(keys.begin(), keys.end(),
+                    [=](const auto& a, const auto& b) { return value(a) < value(b); });
+                if (lo == keys.end() || value(sample) < value(*lo) - 0.01 || value(sample) > value(*hi) + 0.01)
+                    return false;
+            }
+        }
+        return true;
+    }
+};
+
+// #226 uses the attacker's frame, a two-metre body and the measured
+// contact margins. Unknown areas retain the authored hit timing.
+inline double ContactGap(HitShape shape, const HitKey& key, Position delta, double fx, double fz) noexcept {
+    const auto [x, y, z] = key.origin;
+    const auto [w, h, d] = key.size;
+    const double right = delta.x * fz - delta.z * fx;
+    const double forward = delta.x * fx + delta.z * fz;
+    double out{}, half{};
+    if (shape == HitShape::Box) {
+        out = std::max(std::abs(forward - z) - d / 2, std::abs(right) - std::abs(x) - w / 2);
+        half = h / 2;
+    } else if (shape == HitShape::Spawn) {
+        out = std::hypot(right - x, forward - z) - w;
+        half = h / 2;
+    } else {
+        half = shape == HitShape::Sphere ? w : std::max(w, d);
+        out = std::hypot(delta.x, delta.z) - std::hypot(x, z) - half;
+    }
+    const auto high = std::max(y - half - delta.y - 2, delta.y - y - half) - 1;
+    return std::max({out - 0.75, high, 0.0});
+}
+
+struct ContactProgress {
+    std::int64_t tick{-1};
+    int hit{-1};
+    double gap{};
+    bool Outside(int index, double distance, std::int64_t now, int lead, bool parry) noexcept {
+        const double closing = hit == index && now > tick ? (gap - distance) / (now - tick) : 0;
+        tick = now;
+        hit = index;
+        gap = distance;
+        return distance > std::max(closing, 0.0) * (lead + (parry ? 8 : 3));
+    }
+};
+
+struct TimelineHit {
+    int from{}, to{};
+    bool red{}, yellow{};
+    std::optional<bool> counter;
+    bool spawn{}, unknownArea{};
+    std::vector<HitArea> areas;
+    bool CanParry() const noexcept { return counter.value_or(yellow); }
+    void MergeCounter(std::optional<bool> value) noexcept {
+        if (value && counter != true) counter = *value;
+    }
+};
 
 inline bool NextHitCanBeBlocked(std::span<const TimelineHit> hits, int frame, int castAt) noexcept {
     if (frame < 0) return false;
     for (const auto& hit : hits) {
+        if (hit.spawn) continue;
         if (frame > std::max(hit.from, hit.to)) continue;
-        if (hit.red) return false;
+        if (!hit.CanParry()) return false;
         return frame < hit.from || (castAt >= 0 && hit.from <= castAt + 30);
     }
     return false;
@@ -77,7 +153,7 @@ inline bool Covers(const MarkerShape& shape, Position hero) noexcept {
 struct MarkerWindow { int hitFrom{}, untilFrame{}; };
 inline MarkerWindow DamageWindow(int warningEnd, std::span<const TimelineHit> hits) noexcept {
     for (const auto& hit : hits)
-        if (hit.from >= warningEnd - 5 && hit.from <= warningEnd + 15)
+        if (!hit.spawn && hit.from >= warningEnd - 5 && hit.from <= warningEnd + 15)
             return {hit.from, hit.to + 4};
     return {warningEnd, warningEnd + 30};
 }

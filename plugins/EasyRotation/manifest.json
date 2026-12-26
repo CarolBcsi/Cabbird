@@ -5,7 +5,7 @@
   "description": "Faranta follow-ups, Chiyo dodge cancels and optional S0 Skill2 and fire refill (manual ultimate), quick charge and automatic defense.",
   "author": "Cabbird / Compeador / ken1882 / qingsiweisan / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "entry": "plugin.dll",
   "api": { "major": 1, "minMinor": 0, "maxMinor": 0 },
   "games": ["ap"],

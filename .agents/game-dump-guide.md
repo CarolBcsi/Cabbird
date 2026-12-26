@@ -37,6 +37,7 @@ PR #328 SpecialKiboDaily 复用同一既有 dump。使用的是约 681564 行的
 - RarityScan 点表 181 个配置中 179 个为直接 enemy ID，17 组里的 TDUnit 220290、220297 在 JP 表唯一映射为 TDEnemy 310299、310385，歧义不推断。Radar 211 个物种核对 ID、中文名和属性；表的 `texts.ja-JP` 包含汉字，不能独立证明全部日文别名。`home_dorm_scene`→`world_spawner` 核对 22/22 默认造型，外观另核四套解锁道具、Unit 及商城 1040011→104045。
 - JP dump 2233868 `SCGachaHistoryNtf` 可读 items/totalCount/nextCursor/hasMore，不提供账号或请求 ID。用日服表核对非空简体文案 24 角色、80 灵子、7 池、5 类型、10 保底，新增 6 项繁中人工繁化。无标识的迟到回执无法仅靠声明判定身份。
 - 在已配对 GameAssembly SHA-256 B5AF96A0…244F 上，`.temp/dec26-profile-check.py` 再验 JP profile 的 99 个已登记入口全部吻合，含 6 个 callOffset。FreeFlight 坐骑选择方法对应 dump.cs 1064749，入口 24 字节相符。此结果只验证现有入口，不证明活动游戏对象或回调时序。
+- EasyRotation `.temp/ui350/rotjp.py` 对应日服 41 类 117 个声明，`.temp/er288_jp.py` 62 项。复核 hero 111001、两种源千代形态与技能 31001601/31001602。离线碰撞与就绪回放不验证网络时序。
 
 ## 固定位置
 

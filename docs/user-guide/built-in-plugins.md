@@ -88,7 +88,7 @@
 | HomeInventory 的 Cabbird 插件实现 | CarolBicsi | [CarolBcsi/Cabbird `3c8a79d`](https://github.com/CarolBcsi/Cabbird/commit/3c8a79d) |
 | TrialKibo | W//Z；CarolBicsi 集成到 fork | [CarolBcsi/Cabbird `8664560`](https://github.com/CarolBcsi/Cabbird/tree/8664560/plugins/TrialKibo) 中的原始署名 |
 | PartsHide（AzurLua 模组移植） | AzurLua PartsHide 贡献者、horizon8964（原始 Lua 模组）；Cabbird 移植：Nemophila | AzurLua `parts.hide` 0.8.4（MIT，见 `plugins/PartsHide/NOTICE`） |
-| EasyRotation | Cabbird / Compeador（ken1882）、qingsiweisan；CarolBicsi 原生移植 | [基础追击 #155](https://github.com/CabbirdAP/Cabbird/pull/155)、[防御与简化操作 #226](https://github.com/CabbirdAP/Cabbird/pull/226)、[源千代 #288](https://github.com/CabbirdAP/Cabbird/pull/288) |
+| EasyRotation | Cabbird / Compeador（ken1882）、qingsiweisan；CarolBicsi 原生移植 | [基础追击 #155](https://github.com/CabbirdAP/Cabbird/pull/155)、[防御与简化操作 #226](https://github.com/CabbirdAP/Cabbird/pull/226)、[源千代 #288](https://github.com/CabbirdAP/Cabbird/pull/288)、[技能就绪判定 #308](https://github.com/CabbirdAP/Cabbird/pull/308) |
 | 外观工具与宿舍外观 | Cabbird、DayDreamerDD、Sakuya、Lazarites、1pineappleduck、Nemophila（Seikai005）；CarolBicsi 整合与日服适配 | [特殊造型 #144](https://github.com/CabbirdAP/Cabbird/pull/144)、[拥有状态 #255](https://github.com/CabbirdAP/Cabbird/pull/255)、[部件 #267](https://github.com/CabbirdAP/Cabbird/pull/267)、[材质 #273](https://github.com/CabbirdAP/Cabbird/pull/273) |
 | KiboSkillAuto | mayuzumi（mayuzumi-git）、z1364525045、CarolBicsi 原生移植 | [图鉴技能任务 #281](https://github.com/CabbirdAP/Cabbird/pull/281)、[自动补齐 #353](https://github.com/CabbirdAP/Cabbird/pull/353) |
 | 装备助手、巡回名单更新、对象检查器 | 原作者分别为 Sakuya（LA-Sakuya）、KaynXu、CCYellowStar2；CarolBicsi 本地整合 | [#283](https://github.com/CabbirdAP/Cabbird/pull/283)、[#286](https://github.com/CabbirdAP/Cabbird/pull/286)、[#287](https://github.com/CabbirdAP/Cabbird/pull/287) |
@@ -806,7 +806,7 @@ python -B tools/import_dorm_settings.py "D:\游戏工具\Cabbird" --apply
 
 控制法兰塔时，打开「法兰塔 - 普攻必定追击」。普攻后继续点击攻击，每次点击衔接一段追击，三段结束后再点击会开始下一轮普攻。其他角色的操作和游戏自动衔接的追击保持不变。
 
-「完美闪避预警时自动闪避」与「自动防御敌方攻击」是不同开关。后者可按需选择敌方弹体、红圈与地面预警，调整格挡和闪避提前量、弹体范围与预警填充阈值。需要避免中断技能时，关闭「防御时打断战斗技能」。
+「完美闪避预警时自动闪避」可独立使用。开启「自动防御敌方攻击」后，可单独选择是否响应完美闪避预警、敌方弹体、红圈等不可格挡攻击和地面预警，并调整格挡和闪避提前量、弹体范围与预警填充阈值。需要避免中断技能时，关闭「防御时打断战斗技能」。
 
 源千代的闪避取消与「自动星鸣技与补火（仅 0 弦）」分别设置，后者默认关闭，星决技仍需手动释放。快速蓄力可单独开启。
 

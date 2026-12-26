@@ -61,11 +61,12 @@ work by Stars426 from CabbirdAP/Cabbird pull requests #361 and #362.
 Easy Rotation is a native C++ adaptation of the plugin by Cabbird / Compeador
 in CabbirdAP/Cabbird pull request #155, licensed under AGPL-3.0-only.
 Native adaptation by CarolBicsi. Additional controls and automatic defense
-adapted from #226 by ken1882; Chiyo's skill and fire replenishment from
+adapted from #226 and #308 by ken1882. Chiyo's skill and fire replenishment from
 #288 by qingsiweisan (Git commit author: qisiweisan).
 https://github.com/CabbirdAP/Cabbird/pull/155
 https://github.com/CabbirdAP/Cabbird/pull/226
 https://github.com/CabbirdAP/Cabbird/pull/288
+https://github.com/CabbirdAP/Cabbird/pull/308
 
 Adaptive Team Rotation is a native C++ adaptation by CarolBicsi of
 qingsiweisan's #302 (Git commit author qisiweisan). The nine plans retain
