@@ -62,6 +62,7 @@ struct Context {
     std::atomic<int> phase{kIdle};
     std::chrono::steady_clock::time_point next_auto_scan{};
     bool initial_scan_requested{};
+    int transient_scan_retries{};
     // Dispatch: one station per step, serial, each step verified by read-back.
     std::atomic_int dispatch_state{0};  // 0 idle, 1 running, 2 done, 3 failed, 4 no changes, 5 manual
     int dispatch_phase{};  // 0 hub request, 1 hub read-back, 2 facility request, 3 facility read-back
@@ -128,6 +129,11 @@ const char* ErrorEnglish(std::string_view code) {
     if (code == "scheduler") return "the worker task could not be queued";
     if (code == "native-exception") return "the scan raised a native exception";
     return "the scan failed";
+}
+
+bool IsTransientScanFailure(std::string_view failure) noexcept {
+    return failure.rfind("Managed type unavailable: ", 0) == 0 ||
+           failure.rfind("Class unavailable: ", 0) == 0;
 }
 
 void FailScan(Context& c, std::string reason) {
@@ -805,6 +811,7 @@ void UpdatePlanner(Context& c) {
         c.dispatch_state.store(0);
         c.rescan_at = {};
         c.failure.store({});
+        c.transient_scan_retries = 0;
         c.requested.store(true);
         c.phase.store(kScanning);
         c.action.store(Action::None);
@@ -1157,12 +1164,17 @@ void UpdatePlanner(Context& c) {
     c.phase.store(kScanning);
     const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, ScanTask, &c);
     if (!Succeeded(status) && c.phase.load() == kScanning) FailScan(c, "native-api");
-    // HomeStore can be missing at login. Retry the initial read once, never a dispatch.
-    // A manual refresh cancels the pending rescan above.
-    if (startup && c.phase.load() == kFailed) {
+    // IL2CPP metadata can still be settling when the first game-ready callback runs.
+    // Retry transient type/class discovery a few times, then leave a real mismatch
+    // visible instead of retrying forever. A manual refresh resets the retry budget.
+    if (c.phase.load() == kFailed) {
         const auto failure = c.failure.load();
-        if (failure && *failure == "Managed type unavailable: Lens.Gameplay.UI.Home.HomeStore")
-            c.rescan_at = now + std::chrono::seconds(60);
+        if (failure && IsTransientScanFailure(*failure) && c.transient_scan_retries < 3) {
+            ++c.transient_scan_retries;
+            c.rescan_at = now + std::chrono::seconds(10);
+        }
+    } else if (c.phase.load() == kReady) {
+        c.transient_scan_retries = 0;
     }
 }
 

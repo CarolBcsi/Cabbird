@@ -2,7 +2,10 @@
 
 ## 2026-12-26 当前核验
 
-当前 PowerShell 继续使用已核实的 CMAKE_COMMAND:INTERNAL 和 windows-relwithdebinfo 预设。#349 合并前在现有主构建树重建 AutoGift，.temp/dec26-gift.cmd 重新编译后执行 22 项离线检查。增量校验使用 .temp/dec26-package.ps1 -Packages AutoGift，从 CMake 的 PACKAGE_NAME 取白名单，对主构建包先 validate 和入口握手，再仅复制变化的运行文件，复核 SHA-256 和常用包入口。4 文件中复制 2 个，DLL 5BAB823AAAE5107310C68D693FE6BBAEA47241C128D29C38F6B6588EBE986CAC。此脚本不替代新安装目录清单对照，不触及旧额外包或用户设置。
+当前 PowerShell 继续使用已核实的 CMAKE_COMMAND:INTERNAL 和 windows-relwithdebinfo 预设。
+- 2026-12-26 运行中问题复核使用 `.build/windows-vs2022/game-package/Cabbird/logs/cabbird-runtime.jsonl`，当前会话为 `local-42940-17982847543083708-1`。`CombatTools` 的 KiboDuelAPI 早期缺失已按惰性日服类型处理为 2 秒退避重试，使用 `cmake --build --preset windows-relwithdebinfo --target CombatTools --parallel 4`，随后执行 `.temp/dec26-package.ps1 -Packages ([string[]]@('CombatTools','HomeKiboPlanner'))`，结果为 2 个 descriptor、0 mismatches、11 个运行文件、SHA-256 `missing=0 different=0`。该同步不覆盖用户配置。
+- 当前日志中 `HomeAutomation` 的分时字段和 `SpecialKiboMarkers` 的全图定位开始/完成区间仅作性能证据。用户本轮要求先修功能，暂不因这些记录改动卡顿路径。后续若重新定位卡顿，优先使用同一会话的 `platform.game_tick_stall` 记录和 `slowest_update`，区分宿主帧未到达与插件回调耗时。
+#349 合并前在现有主构建树重建 AutoGift，.temp/dec26-gift.cmd 重新编译后执行 22 项离线检查。增量校验使用 .temp/dec26-package.ps1 -Packages AutoGift，从 CMake 的 PACKAGE_NAME 取白名单，对主构建包先 validate 和入口握手，再仅复制变化的运行文件，复核 SHA-256 和常用包入口。4 文件中复制 2 个，DLL 5BAB823AAAE5107310C68D693FE6BBAEA47241C128D29C38F6B6588EBE986CAC。此脚本不替代新安装目录清单对照，不触及旧额外包或用户设置。
 - 本轮 KiboRelease 用 .temp/kibo-348/test.cmd、locate_test.py、jp_contract.py。地图两项用 .temp/map352_tests.cmd、.temp/map352_jp.py。技能图鉴用 .temp/ksa353/suite.cmd（完整链带 BIND_PETS）、behavior.cmd、jp.cmd。主构建树重建四项，检查及同步用 & .temp/dec26-package.ps1 -Packages @('KiboRelease','KiboSkillAuto','SpecialKiboMarkers','PlayerTeleport')，当轮 DLL SHA-256 前缀依次 28E362654AD1、D9A1629C7A58、61739E6EFD7D、BD5C6ADF544D。
 - .temp/dec26-run.py 在原工作区以独立 MSVC 临时可执行文件编译离线样例，不注册生产 target。dec26-butter、dec26-global、dec26-map-render、dec26-map-receipt 和原 mapmarkers_latest_contract、mapmarkers_birthpoint_contract、mapmarkers_egg_poll、mapmarkers_eggs_reset 通过。ButterflyBatExtermination、GlobalExtermination、MapMarkers 的 DLL SHA-256 前缀为 1918D10B8E1C、DFE2760A588F、2458D79039CC。
 - 宿主离线回归 `.temp/ui350/linked.cmd` 使用本次 windows-relwithdebinfo 的实际库，运行前先构建 cabbird_ported、cabbird_core_image，改 UI 或宿主库后重新链接。`.temp/ui350/pages.cpp` 使用内存 ImGui，无系统窗口或真实输入。测试用本地仓库缓存和临时配置，无外部下载。

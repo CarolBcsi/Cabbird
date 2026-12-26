@@ -93,7 +93,7 @@ struct Context {
     float petStamina{};
     std::uint32_t monsterCursor{};
     std::uintptr_t pruneCursor{};
-    Clock::time_point nextApply{}, nextAura{}, nextRing{};
+    Clock::time_point nextApply{}, nextAura{}, nextRing{}, nextRingRetry{};
     native_aura::Aura nativeAura;
     Ring ring;
     std::atomic_bool ringUnavailable{};
@@ -115,7 +115,12 @@ void SaveSettingsLocked(Context& c) {
         StringView(c.text.Text("log.save", "Combat Tools settings could not be saved")));
 }
 bool UnavailableRingSetting(const Context& c, int Settings::* member) {
-    return (member == &Settings::ringKill || member == &Settings::ringGuard) && c.ringUnavailable.load();
+    // KiboDuelAPI is loaded lazily by the game when the duel scene opens.  A
+    // startup lookup failure must not make the persisted ring settings
+    // permanently read-only.
+    static_cast<void>(c);
+    static_cast<void>(member);
+    return false;
 }
 CabbirdStatusV1 BindHotkeys(Context& c, const CabbirdHostApiV1* host) {
     const auto toggle = [&c](const char* id, const char* key, const char* english, int Settings::* member) {
@@ -177,10 +182,20 @@ constexpr std::string_view kRingOperation = "kibo ring";
 // Match only the exact missing-type diagnostic reported in #160. Other failures can be transient.
 constexpr std::string_view kMissingRingType = "Managed type unavailable: Lens.Gameplay.Modules.BigWorld.KiboDuelAPI";
 template<class F> bool Run(Context& c, std::string_view key, F&& fn) {
-    if (key == kRingOperation && c.ringUnavailable.load()) return false;
+    if (key == kRingOperation) {
+        const auto now = Clock::now();
+        if (c.ringUnavailable.load() && now < c.nextRingRetry) return false;
+        c.ringUnavailable.store(false);
+    }
     try { fn(); Report(c, key, {}); return true; }
     catch (const std::exception& e) {
-        if (key == kRingOperation && e.what() == kMissingRingType) c.ringUnavailable.store(true);
+        if (key == kRingOperation && e.what() == kMissingRingType) {
+            // The duel API is absent until the duel runtime is materialized.
+            // Retry after a short backoff so entering Kibo Duel later can
+            // activate the feature without reloading the plugin.
+            c.ringUnavailable.store(true);
+            c.nextRingRetry = Clock::now() + std::chrono::seconds(2);
+        }
         Report(c, key, e.what());
         return false;
     }
@@ -511,16 +526,11 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             checkbox("settings.colorful", "Include variants", settings.auraColorful);
             checkbox("settings.keep_hp", "Keep 1 HP", settings.auraKeepHp);
             c.ui->separator(c.ui->user);
-            if (c.ringUnavailable.load()) {
-                c.ui->text(c.ui->user, StringView(c.text.Text("error.ring_unavailable",
-                    "Kibo ring disabled this session (missing dependency)")));
-            } else {
-                checkbox("settings.ring_kill", "Kibo ring (NPC): knock out the opponents", settings.ringKill);
-                checkbox("settings.ring_guard", "Kibo ring (NPC): our fighters take no damage", settings.ringGuard);
-                c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.ring_interval", "Ring interval (s)")), &settings.ringInterval, 0.2f, 2);
-                c.ui->input_uint32(c.ui->user, StringView(c.text.Text("settings.ring_hits", "Ring hits per opponent")), &settings.ringHits, 1, 4);
-                settings.ringHits = std::clamp(settings.ringHits, 1U, 64U);
-            }
+            checkbox("settings.ring_kill", "Kibo ring (NPC): knock out the opponents", settings.ringKill);
+            checkbox("settings.ring_guard", "Kibo ring (NPC): our fighters take no damage", settings.ringGuard);
+            c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.ring_interval", "Ring interval (s)")), &settings.ringInterval, 0.2f, 2);
+            c.ui->input_uint32(c.ui->user, StringView(c.text.Text("settings.ring_hits", "Ring hits per opponent")), &settings.ringHits, 1, 4);
+            settings.ringHits = std::clamp(settings.ringHits, 1U, 64U);
             EditSettings(c,before,settings);
         });
     } catch (...) {}

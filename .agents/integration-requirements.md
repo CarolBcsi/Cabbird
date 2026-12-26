@@ -6,6 +6,13 @@
 
 用户恢复全量范围。整合本体及所有适用 PR，逐项复核宿主和每个插件的入口、行为、配置与共享依赖，再按证据优化和复验。不得把人工替代、剩余缺口、只拉取引用或编译通过计为完成。游戏内验收由用户负责。处理期间只用现有工作分支和交付目标 origin/main，保留五个原版、独立五合一、旧包和用户状态。
 
+### 2026-12-26 12:48 UTC 运行中插件问题复核
+
+- 当前运行会话 `local-42940-17982847543083708-1` 的宿主日志确认 `cabbird.combat-tools` 已加载，但 Kibo ring 在启动阶段因 `Managed type unavailable: Lens.Gameplay.Modules.BigWorld.KiboDuelAPI` 被永久置为不可用。配对日服 dump `\.temp/ap-metadata-output/dump.cs` 和 `AzurPromilia-dump.cs` 明确存在该类型、`kiboDuelType`、`m_CurKiboDuelMgr` 及 `IsInKiBoArena`，因此原逻辑把启动时的惰性类型缺失当成整场禁用是源码缺陷。
+- 已修复 `plugins/CombatTools/plugin.cpp`。KiboDuelAPI 缺失只进入 2 秒退避并重试，界面和快捷键不再永久隐藏或锁死 ringKill/ringGuard，进入奇波对决场景后会重新解析当前运行时。保留缺失时的警告去重，不改变真正的战斗模式限制。`CombatTools` target 已重建，i18n/Profile 通过，构建包与常用包入口为 `ABI descriptors 2 mismatches 0`，11 个运行文件 `missing=0 different=0`，热重载日志确认新 DLL 已加载。游戏内进入奇波对决并完成击倒/护血仍由用户验证，不能把热重载写成实机通过。
+- 同轮将 `HomeKiboPlanner` 启动时一次 `AzurWorld` 类型缺失后的永久失败改为最多三次的瞬时类型重试，target、i18n/Profile、包同步和热重载均通过，尚未有游戏内扫描回执。
+- 卡顿暂按用户要求不作为当前修复阻塞项。已有同一会话的日志仍记录 `HomeAutomation` 多次约 16–19 ms、`ExplorationTools` 约 8–22 ms，以及此前 `SpecialKiboMarkers` 73 区域全图定位 6–11 秒的完整调用区间。它们是后续性能定位证据，不能据此把 2–3 秒停顿归因给某一插件或宣称已解决。
+
 - 开始时 HEAD 57520d2c，origin/main c2f9a52b（Windows run 51874383755 成功），upstream/main f99173cd 为本地祖先，差异 0/359。GitHub 返回 168 个 PR，141 merged、15 closed、12 open，168 个 head 与本地引用逐一相符。除 #48 的旧历史外，已合并项的合并提交或原头均在主线。#162–165 为本人的已合入项，#164/165 有成功检查，#162/163 未返回检查。35 个可读的源仓库共 209 分支，另有 4 个 PR 源仓库字段缺失。#344 仍有 Git 引用 87c309c4，GitHub PR 查询返回 404，须与可见列表分开审查。不能把这些数字写成行为验收。
 - #349 822014d8 的插件目录与本轮开始时的源码逐字相同，已含目录缓存、短时绘制锁和停止计数保留。合并时恢复在用户指南缺失的总览、配置与操作说明，修正 66 个内建插件的计数。AutoGift 1.0.1 改按精确日服键分别读取单角色与账号上限，保留手动兜底，修正空偏好名单、取消勾选、保留量、超时引用失效及切号继续赠送的问题。对同一角色 GUID 和已扣背包数交叉确认，单个变化不能算成功。上游署名与本地改动同步至 manifest、入口和 NOTICE。标准构建、22 项离线检查、25/25 文案、Profile、包校验通过，常用包 4 个运行文件 SHA-256 一致，两侧各 1/1 入口无差异。实际游戏单笔、多笔、切号和日切时序未验。
 - 日志对照使用旧会话，12 月 25 日 23:40 开始的游戏日志有 2204 次 TimeLimitGuard.CheckGuardTargetStatus 空引用。常用包同次 15:40:48 UTC 的家园更新 1552284 µs，奖励部分 1485587 µs，紧随一批 Hook 安装成功日志。外观五合一的 87 次分时告警里 PartsHide 最高 257156 µs。旧 WER 最晚仍为 12 月 23 日。均按实际会话区分，未证明新插件导致游戏异常或卡死。
