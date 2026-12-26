@@ -69,15 +69,33 @@ inline bool sameTarget(const Row &old, const Row &now) {
 // Game-localized item names, not UI translations. A spawn name takes precedence
 // over the fallback template, which may be shared across different spawners.
 inline bool elementalSuffix(std::string_view name) {
-    auto i = name.rfind("\u86CB");
-    if (i == name.npos)
-        return false;
-    auto suffix = name.substr(i + std::string_view("\u86CB").size());
-    for (auto token :
-         {"\u706B", "\u51B0", "\u96F7", "\u5730", "\u6C34", "\u98CE", "\u98A8", "\u5149", "\u6697", "\u6728",
-          "\u8349", "\u5CA9", "\u7535", "\u96FB", "\u571F", "\u94A2", "\u92FC", "\u91D1", "\u708E", "\u6C37"})
-        if (suffix.find(token) != suffix.npos)
-            return true;
+    using cabbird::plugins::world_hud::TrimEgg;
+    // Game labels include both "Egg - Fire" and "Egg - Firebird".
+    // Only a complete attribute token following the egg marker is an element.
+    for (std::string_view marker : {"\u86CB", "\u30BF\u30DE\u30B4", "\u5375"}) {
+        auto i = name.rfind(marker);
+        if (i == name.npos)
+            continue;
+        auto suffix = TrimEgg(name.substr(i + marker.size()));
+        for (std::string_view sep : {"-", "\uFF0D", "\u2014", "\u30FB", "\u00B7"}) {
+            if (suffix.starts_with(sep)) {
+                suffix.remove_prefix(sep.size());
+                break;
+            }
+        }
+        suffix = TrimEgg(suffix.substr(0, std::min(suffix.find('('), suffix.find("\uFF08"))));
+        for (std::string_view ending : {"\u5C5E\u6027", "\u5C6C\u6027"}) {
+            if (suffix.ends_with(ending)) {
+                suffix = TrimEgg(suffix.substr(0, suffix.size() - ending.size()));
+                break;
+            }
+        }
+        for (auto token :
+             {"\u706B", "\u51B0", "\u96F7", "\u5730", "\u6C34", "\u98CE", "\u98A8", "\u5149", "\u6697", "\u95C7",
+              "\u6728", "\u8349", "\u5CA9", "\u7535", "\u96FB", "\u571F", "\u94A2", "\u92FC", "\u91D1", "\u708E", "\u6C37"})
+            if (suffix == token)
+                return true;
+    }
     return false;
 }
 inline Row::Group classify(std::string_view label, const Info &info = {}) {
@@ -104,7 +122,7 @@ inline Row::Group classify(std::string_view label, const Info &info = {}) {
     // A named regional egg can share an elemental template. Its own name wins.
     const bool generic = label == "\u666E\u901A\u5947\u6CE2\u86CB" || label == "\u666E\u901A\u7684\u5947\u6CE2\u86CB" ||
                          label == "\u666E\u901A\u86CB" || label == "Normal Kibo Egg";
-    if (elementalSuffix(label) || (generic && (info.element > 0 || elementalSuffix(alt))))
+    if (elementalSuffix(label) || (generic && ((info.element > 0 && info.element <= 9) || elementalSuffix(alt))))
         return Row::Group::Elemental;
     return Row::Group::Ordinary;
 }

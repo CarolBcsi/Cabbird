@@ -73,9 +73,9 @@ struct Scan {
 };
 struct Catalogue {
     std::map<int, Info> items;
-    // These regional spawners have different world IDs but their bag rows share 550001.
-    // Cache only their localized titles during the existing template pass.
-    std::map<int, std::string> regionalNames;
+    // The four regional spawners share bag resource 550001 with unrelated
+    // eggs. Keep the exact localized template and quality by spawner ID.
+    std::map<int, Info> regional;
     static int regionalTemplate(int resource) {
         switch (resource) {
         case 550001:
@@ -93,9 +93,9 @@ struct Catalogue {
     std::string title(int resource, const Row &row) const {
         using cabbird::plugins::world_hud::TrimEgg;
         auto name = TrimEgg(row.info.name);
-        if (auto id = regionalTemplate(resource)) {
-            if (auto it = regionalNames.find(id); it != regionalNames.end() && !TrimEgg(it->second).empty())
-                return std::string(TrimEgg(it->second));
+        if (auto id = regionalTemplate(row.key.spawn)) {
+            if (auto it = regional.find(id); it != regional.end() && !TrimEgg(it->second.name).empty())
+                return std::string(TrimEgg(it->second.name));
             // A shared world ID alone must not turn a named regional egg into another region.
             if (resource == 550001 && !TrimEgg(row.label).empty())
                 return std::string(TrimEgg(row.label));
@@ -114,7 +114,12 @@ struct Catalogue {
         }
         return std::string(name.empty() ? TrimEgg(row.label) : name);
     }
-    std::map<int, std::pair<std::string, Info>> spawners;
+    struct Description {
+        std::string label;
+        Info info;
+        Row::Group category;
+    };
+    std::map<int, Description> spawners;
     std::vector<int> keys;
     size_t cursor{};
     bool ready{}, degraded{};
@@ -140,15 +145,15 @@ struct Catalogue {
                     info.name = Name(r, item);
                 } catch (const std::exception &) {
                 }
-                if (id == 20101001 || id == 30101001 || id == 20201001 || id == 30201001)
-                    regionalNames[id] = info.name;
-                if (resource <= 0)
-                    continue;
                 try {
                     info.rarity = Get<int>(r, item, "get_rarity");
                     info.element = Get<int>(r, item, "get_element");
                 } catch (const std::exception &) {
                 }
+                if (id == 20101001 || id == 30101001 || id == 20201001 || id == 30201001)
+                    regional[id] = info;
+                if (resource <= 0)
+                    continue;
                 auto [it, added] = items.try_emplace(resource, info);
                 if (!added)
                     it->second.intersect(info);
@@ -160,12 +165,25 @@ struct Catalogue {
         if (keys.empty())
             degraded = true;
     }
+    void applyTemplate(int resource, Row &row) const {
+        if (auto exact = regional.find(regionalTemplate(row.key.spawn)); exact != regional.end())
+            row.info = exact->second;
+        else if (auto found = items.find(resource); found != items.end())
+            row.info = found->second;
+        // Specific bag names often omit the ordinary/rare prefix.
+        const auto spawnGroup = classify(row.label, row.info);
+        row.label = title(resource, row);
+        row.category = classify(row.label, row.info);
+        if (row.category == Row::Group::Unclassified)
+            row.category = spawnGroup;
+    }
     void describe(Runtime &r, Row &row) {
         if (row.key.spawn <= 0)
             return;
         if (auto it = spawners.find(row.key.spawn); it != spawners.end()) {
-            row.label = it->second.first;
-            row.info = it->second.second;
+            row.label = it->second.label;
+            row.info = it->second.info;
+            row.category = it->second.category;
             return;
         }
         auto *sp = TableRow(r, SpawnerTable, SpawnerRow, row.key.spawn);
@@ -175,13 +193,9 @@ struct Catalogue {
             row.label = Name(r, sp);
         } catch (const std::exception &) {
         }
-        int resource = Get<int>(r, sp, "get_resourceId");
-        auto found = items.find(resource);
-        if (found != items.end())
-            row.info = found->second;
-        row.label = title(resource, row);
+        applyTemplate(Get<int>(r, sp, "get_resourceId"), row);
         if (!row.label.empty())
-            spawners.emplace(row.key.spawn, std::make_pair(row.label, row.info));
+            spawners.emplace(row.key.spawn, Description{row.label, row.info, row.category});
     }
 };
 struct DisplayRow {
@@ -266,7 +280,9 @@ struct Context {
     void waitForScene(Time now) {
         auto probe = std::move(arrival);
         clear();
-        if (probe && now - probe->sent <= 25s) {
+        if (probe && now - probe->sent > 25s) {
+            result = Result::Unverified;
+        } else if (probe) {
             probe->landed = {};
             probe->checking = false;
             arrival = std::move(probe);
@@ -285,6 +301,33 @@ struct Context {
             } else
                 key.sceneToken = owner.sceneToken;
         }
+    }
+    void checkArrival(const Player &p, Time now) {
+        if (!arrival)
+            return;
+        if (now - arrival->sent > 25s || (arrival->checking && !arrival->atDestination(p))) {
+            arrival.reset();
+            result = Result::Unverified;
+        } else if (!arrival->checking && arrival->ready(p, now)) {
+            arrival->checking = true;
+            next = {};
+            scan = {};
+            forceUnits = forceUnitsDeep = true;
+        }
+    }
+    void rescan(Time now) {
+        misses.clear();
+        nativeAfter = {};
+        catalogue.spawners.clear();
+        if (now >= deepAfter || scan.deep) {
+            forceUnitsDeep = true;
+            deepAfter = now + 5s;
+        }
+        next = {};
+        forceUnits = true;
+        scan = {};
+        if (catalogue.degraded)
+            catalogue = {};
     }
     void warn(const char *message) {
         if (lastError == message)
@@ -438,10 +481,10 @@ void sweep(Runtime &r, Scan &scan, int map, int kind) {
     try {
         auto *list = entityList(r);
         int count = Get<int>(r, list, "get_Count");
-        if (scan.limit < 0)
-            scan.limit = std::min(count, 4096);
         if (count > 4096 || count < scan.limit)
             scan.entityErrors = true;
+        // Include entities appended while the destination is loading.
+        scan.limit = std::min(count, 4096);
         for (int n = 0; n < 16 && scan.offset < std::min(scan.limit, count) && (!n || Clock::now() < end); ++n) {
             int i = scan.offset++;
             try {
@@ -716,9 +759,9 @@ void scanStep(Context &c, Runtime &r, Scene scene, const Player &p, int kind, Ti
             try {
                 c.catalogue.describe(r, *row);
             } catch (const std::exception &) {
+                row->category = classify(row->label, row->info);
                 scan.pending.partial = true;
             }
-            row->category = classify(row->label, row->info);
             scan.pending.rows.push_back(std::move(*row));
         } catch (const std::exception &e) {
             if (!scan.pending.partial)
@@ -768,31 +811,9 @@ CabbirdStatusV1 CABBIRD_CALL readScene(void *raw, const CabbirdIl2CppApiV2 *api)
         if (c.owner.map != scene.id || c.owner.generation != p.generation || c.owner.player != p.entity_id) {
             c.newScene(scene.id, p, now);
         }
-        if (c.arrival && !c.arrival->checking) {
-            if (now - c.arrival->sent > 25s) {
-                c.arrival.reset();
-                c.result = Result::Unverified;
-            } else if (c.arrival->ready(p, now)) {
-                c.arrival->checking = true;
-                c.next = {};
-                c.scan = {};
-                c.forceUnits = c.forceUnitsDeep = true;
-            }
-        }
-        if (c.refresh.exchange(false)) {
-            c.misses.clear();
-            if (now >= c.deepAfter && !(c.scan.active && c.scan.deep)) {
-                c.forceUnitsDeep = true;
-                c.deepAfter = now + 5s;
-            }
-            if (c.scan.active && c.scan.deep)
-                return sdk::Ok();
-            c.next = {};
-            c.forceUnits = true;
-            c.scan = {};
-            if (c.catalogue.degraded)
-                c.catalogue = {};
-        }
+        c.checkArrival(p, now);
+        if (c.refresh.exchange(false))
+            c.rescan(now);
         if (!c.request.load() && !c.scan.active && c.next != Time{} && now < c.next) {
             c.nextCheck = now + 1s;
             return sdk::Ok();
@@ -820,7 +841,6 @@ CabbirdStatusV1 CABBIRD_CALL readScene(void *raw, const CabbirdIl2CppApiV2 *api)
         }
         int kind = *c.kind;
         if (auto click = c.request.exchange(nullptr)) {
-            c.arrival.reset();
             if (now - click->at < 1500ms && now >= c.nextClick) {
                 bool partial = false;
                 const auto sources = collect(r, scene, kind, false, false, partial);
@@ -840,8 +860,6 @@ CabbirdStatusV1 CABBIRD_CALL readScene(void *raw, const CabbirdIl2CppApiV2 *api)
             }
             if (!c.move)
                 c.result = Result::Changed;
-            c.next = {};
-            c.scan = {};
             return sdk::Ok();
         }
         scanStep(c, r, scene, p, kind, now);
@@ -898,8 +916,13 @@ void CABBIRD_CALL update(void *raw, double) noexcept {
             req.position[2] = row->z;
             c.nextClick = Clock::now() + 1200ms;
             bool sent = Succeeded(c.teleport->teleport(c.teleport->user, &req));
-            if (sent)
+            if (sent) {
+                // A stale or rejected second click must not cancel the first
+                // accepted teleport's in-progress destination check.
                 c.arrival = Arrival{*row, Clock::now()};
+                c.next = {};
+                c.scan = {};
+            }
             c.result = sent ? Result::Queued : Result::Refused;
         }
     } catch (...) {
@@ -1096,10 +1119,18 @@ CabbirdStatusV1 CABBIRD_CALL start(void *raw) noexcept {
 }
 CabbirdStatusV1 CABBIRD_CALL stop(void *raw, uint32_t) noexcept {
     auto &c = *static_cast<Context *>(raw);
+    c.visible = false;
+    c.refresh = false;
+    c.clear();
+    c.display = {};
+    c.result = Result::None;
     if (!c.window.id)
         return sdk::Ok();
     const auto status = c.windows->release_window(c.windows->user, c.window);
-    return status.code == CABBIRD_STATUS_V1_NOT_FOUND ? sdk::Ok() : status;
+    if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND)
+        return status;
+    c.window = {};
+    return sdk::Ok();
 }
 void CABBIRD_CALL unload(void *raw) noexcept { delete static_cast<Context *>(raw); }
 } // namespace
@@ -1112,7 +1143,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           StringView(Id),
           StringView("Kibo Egg Scanner"),
           StringView("mowuwuwu / CarolBicsi"),
-          StringView("1.6.0"),
+          StringView("1.6.1"),
           load,
           start,
           stop,
