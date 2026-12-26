@@ -113,11 +113,12 @@ inline bool NumberField(const CabbirdUiServiceV1* ui, const std::string& id, int
     ui->set_next_item_width(ui->user, width);
     if (!ui->input_text(ui->user, StringView(id), buffer, sizeof(buffer), CABBIRD_UI_TEXT_INPUT_V1_DIGITS))
         return false;
-    int parsed{};
-    const auto* begin = buffer;
+    // Fifteen digits fit in int64_t. An int overflow used to clear a target
+    // (or make a finite hatch selection unlimited).
+    std::int64_t parsed{};
     const auto* end = buffer + std::strlen(buffer);
-    const auto result = std::from_chars(begin, end, parsed);
-    value = result.ec == std::errc{} ? std::clamp(parsed, 0, static_cast<int>(maximum)) : 0;
+    if (end != buffer && std::from_chars(buffer, end, parsed).ptr != end) return false;
+    value = static_cast<int>(std::clamp<std::int64_t>(parsed, 0, maximum));
     return true;
 }
 

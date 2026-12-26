@@ -8,6 +8,7 @@
 - 宿主离线回归 `.temp/ui350/linked.cmd` 使用本次 windows-relwithdebinfo 的实际库，运行前先构建 cabbird_ported、cabbird_core_image，改 UI 或宿主库后重新链接。`.temp/ui350/pages.cpp` 使用内存 ImGui，无系统窗口或真实输入。测试用本地仓库缓存和临时配置，无外部下载。
 - 临时离线 PluginManager 验收在 `.temp/dec26-offline-host` 独立 GameRuntime，配套 `.temp/ui350/linked.cmd catalog26` 与 `activate26`。后者使用 JP 选区、无游戏的服务表、内存 ImGui、隔离配置、测试内清理回调及不接收设备输入的队列，不更新游戏，不发送请求。读取 `.temp/dec26-run/startup26-jp.jsonl` 逐条核对 state、render、faults、reloaded、stopped，不能仅看退出码。后台静音不启动真实音频，FreeFlight 的进入字节在 `.temp/dec26-profile-check.py` 静态核对。
 - 宿主滑块检查使用 .temp/ui350/linked.cmd sliders26，真实 HostUiServiceTable、ImGui 独立帧和测试内存中的输入队列。运行前重建 cabbird_ported 和 cabbird_core_image，重新链接夹具以免沿用旧静态库。该测试不发送桌面输入。
+- Tools 安装时保留 tools/import_legacy_settings.py 与 import_dorm_settings.py 同目录。关闭宿主后在解压工具包根目录先运行 `python -B tools/import_legacy_settings.py <Cabbird目录>`，可加 `--source-root <旧Cabbird目录>`、`--plugin AutoMill` 或 `--plugin Capture`。预览确认后加 `--apply` 才创建缺失项。保留原文件，跳过目标冲突、石磨续跑或已存在的旧 RouteCapture 配置。Capture 仅接受已核验的 RouteCapture 0.4.9，新版本需先验证读取语义。此次安装到 .temp/dec26-tools-legacy 后两脚本与源码字节一致，.temp/suite352/legacy/test-pack26.py 以包内模块和 CLI 做临时树与 C++ 反序列化往返，135 项通过。
 
 ## 2026-12-23 上游四插件续接
 
@@ -97,7 +98,7 @@ Windows 本机的 Python 命令可能由 pyenv 的 python.bat shim 提供；在 
 
 一次标准构建、一次 GameRuntime 安装，常用包和发布包均同时包含五个原版和独立的 `AppearanceSuite`。不移动原插件、不另建对照包、不使用构建二选一开关。六个入口、六个 ID，保持独立启用状态；五合一声明和原五个 ID 互斥。新版本 `KiboSkillAuto` 默认注册。
 
-关闭游戏和启动器后运行 `python -B tools/import_dorm_settings.py .build/windows-vs2022/game-package/Cabbird` 预检，添加 `--apply` 才导入。按 ID 检查合成包 `carolbicsi.appearance-suite`、1.3.0、有效入口及五项互斥声明，不根据文件夹名猜版本。原地导入检查五个原版配置域，文件名不变，写入五合一自己的配置目录；需要读取另一安装的设置时另加 `--source-root <原安装下的Cabbird目录>`。原文件保留、不覆盖已有目标，不迁移账号记录，也不代为启用或停用插件。脚本随 Tools 组件发布。
+关闭游戏和启动器后运行 `python -B tools/import_dorm_settings.py .build/windows-vs2022/game-package/Cabbird` 预检，添加 `--apply` 才导入。按 ID 检查合成包 `carolbicsi.appearance-suite`、1.3.0 或 1.3.1、有效入口及五项互斥声明，不根据文件夹名猜版本。原地导入检查五个原版配置域，文件名不变，写入五合一自己的配置目录；需要读取另一安装的设置时另加 `--source-root <原安装下的Cabbird目录>`。原文件保留、不覆盖已有目标，不迁移账号记录，也不代为启用或停用插件。脚本随 Tools 组件发布。
 
 验收包数量按全新临时目录安装的 GameRuntime/plugins 实际目录清点，再逐个执行包校验和描述符握手；不把关闭的可选目标或构建目录中遗留 DLL 计入。入口文件存在性检查不能代替握手。
 

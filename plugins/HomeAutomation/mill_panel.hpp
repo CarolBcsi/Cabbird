@@ -512,6 +512,8 @@ private:
         return 0;
     }
     static void SetTarget(Settings& s, int crop, int units) {
+        // Fill from stock can exceed the limit of a single saved target.
+        units = std::min(units, static_cast<int>(kMaximumUnits));
         const auto it = std::find_if(s.queue.begin(), s.queue.end(), [&](const QueueEntry& e) { return e.crop == crop; });
         if (units <= 0) {
             if (it != s.queue.end()) s.queue.erase(it);

@@ -68,7 +68,7 @@ constexpr bool kRoute = false;
 constexpr std::string_view kContract = "sakuya.capture.v1", kId = "sakuya.capture", kName = "Capture",
                            kConfigId = "capture-settings", kWindowId = "azur-capture";
 #endif
-constexpr std::string_view kVersion = route_capture::kWorkKibo || route_capture::kBossKibo ? "0.1.3" : "0.4.8";
+constexpr std::string_view kVersion = route_capture::kWorkKibo || route_capture::kBossKibo ? "0.1.3" : "0.4.9";
 // The builds whose stops come from a fixed choice instead of the route planner and the name lists.
 constexpr bool kFixedRoute = route_capture::kWorkKibo || route_capture::kBossKibo;
 constexpr std::string_view kAuthor = route_capture::kWorkKibo ? "Sakuya, Lienchu / KaynXu / Stars426 / CarolBicsi" : route_capture::kBossKibo
@@ -191,6 +191,7 @@ Json Schema() {
         properties["workPicks"] = {{"type", "array"}, {"maxItems", kMaximumWorkPicks}, {"items", IntegerSchema(1, kMaximumWorkPick)}};
     }
     schema["properties"]["releaseKeepRank"] = IntegerSchema(7, 9);
+    if constexpr (!route_capture::kWorkKibo && !route_capture::kBossKibo) schema["properties"]["releaseAtThreshold"] = ToggleSchema();
     if constexpr (route_capture::kBossKibo) {
         auto& properties = schema["properties"];
         properties["bossRounds"] = IntegerSchema(1, 99);
@@ -230,7 +231,7 @@ bool Valid(const Settings& s) {
                           s.killOthers, s.killSkipUnfilled, s.skipSpecial, s.killOnFull, s.resumeTimer,
                           s.routeLine, s.routeTargets, s.autoEnter, s.autoRelease, s.autoCraft,
                           s.idleMine, s.verifyCapture, s.spotBatch, s.groupKill, s.addToKill, s.skipSpecialTypes,
-                          s.hideDamageText, s.skipMonthCard, s.releaseCaught, s.upkeepPreview, s.craftQuick, s.dualMap,
+                          s.hideDamageText, s.skipMonthCard, s.releaseCaught, s.releaseAtThreshold, s.upkeepPreview, s.craftQuick, s.dualMap,
                           s.mapArrive, s.mineArrive, s.workRelease,
                           s.workKeepSpecial, s.workKeepRare, s.workKeepFruit,
                           s.bossKill, s.bossDaily, s.bossGod};
@@ -309,7 +310,7 @@ constexpr HotkeyToggle kToggleHotkeys[] = {
     {&Settings::killOnFull, "kill-on-full", "set.kill_on_full", "Switch to killing when storage is full"},
     {&Settings::resumeTimer, "resume-timer", "set.resume_timer", "Keep the round countdown when stopped"},
     {&Settings::autoEnter, "auto-enter", "set.auto_enter", "Enter the game automatically"},
-    {&Settings::autoRelease, "auto-release", "set.auto_release", "Release selected kibo when storage is full"},
+    {&Settings::autoRelease, "auto-release", "set.auto_release", "Run the external release command at the storage threshold"},
     {&Settings::autoCraft, "auto-craft", "set.auto_craft", "Craft cards when the count is low"},
     {&Settings::idleMine, "idle-mine", "set.idle_mine", "Mine while waiting for respawn"},
     {&Settings::verifyCapture, "verify-capture", "set.verify_capture", "Confirm the capture result"},
@@ -2929,13 +2930,14 @@ void DrawOther(Context& c) {
     Check(c, c.w.Text("set.skip_month_card", "Skip the month card animation and reward window while capturing"), s.skipMonthCard);
     Check(c, c.w.Text("set.release_caught", "Release this run's ordinary captures"), s.releaseCaught);
     if (s.releaseCaught) {
+        Check(c, c.w.Text("set.release_at_threshold", "Only release when storage reaches the threshold"), s.releaseAtThreshold);
         Text(c, c.w.Text("set.release_keep_rank", "Aptitude kept when releasing"));
         DrawKeepRank(c, s.releaseKeepRank);
     }
     Check(c, c.w.Text("set.upkeep_preview", "Preview native release and card crafting"), s.upkeepPreview);
     Check(c, c.w.Text("set.auto_enter", "Enter the game automatically"), s.autoEnter);
-    Check(c, c.w.Text("set.auto_release", "Release selected kibo when storage is full"), s.autoRelease);
-    if (s.autoRelease || s.killOnFull)
+    Check(c, c.w.Text("set.auto_release", "Run the external release command at the storage threshold"), s.autoRelease);
+    if (s.autoRelease || s.killOnFull || (s.releaseCaught && s.releaseAtThreshold))
         SliderInt(c, c.w.Text("set.release_threshold", "Storage threshold"), s.releaseThreshold, 0, 600);
     if (s.autoRelease) {
         EditText(c, c.w.Text("set.release_talents", "Talents to release"), s.releaseTalents, 32);

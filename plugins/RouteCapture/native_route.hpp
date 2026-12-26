@@ -238,7 +238,7 @@ public:
         if (flights_.empty()) Upkeep(r, s, now);
         // Reserve a slot for each unresolved result, including dex verification.
         if (s.captureLimit > 0 && run_caught_ + flights_.size() >= static_cast<std::uint64_t>(s.captureLimit)) {
-            if (!flights_.empty() || ((s.releaseCaught || route_capture::kWorkKibo) && upkeep_.Busy(now)))
+            if (!flights_.empty() || ((ReleaseCaught(s) || route_capture::kWorkKibo) && upkeep_.Busy(now)))
                 return "busy|" + T("lua.message_097", "Capture submitted; waiting for confirmation");
             return "stop|" + F("status.capture_limit", "Captured {0} this run, the limit is {1}; stopped",
                                {std::to_string(run_caught_), std::to_string(s.captureLimit)});
@@ -549,16 +549,20 @@ private:
             r.Value<std::int32_t>(r.Invoke(r.Method("Azur.Gameplay.Table.TDPet","get_petrare","System.Int32"),row))>=static_cast<std::int32_t>(rare_rarity_);
         return rare_[pet]=rare;
     }
+    bool ReleaseCaught(const Settings& s) const {
+        return s.releaseCaught && (!s.releaseAtThreshold || (mode_ != 6 && !s.killOnFull));
+    }
     void Upkeep(Runtime& r,const Settings& s,Clock::time_point now){
         const bool work=route_capture::kWorkKibo&&!s.workPicks.empty();
-        if(!s.releaseCaught&&!work&&!(s.autoCraft&&QuickCraft(s)))return;
+        if(!ReleaseCaught(s)&&!work&&!(s.autoCraft&&QuickCraft(s)))return;
         const auto note=[&](std::string line){Note(std::move(line));};
         const auto problem=[&](std::string line){problems_.emplace_back(line,std::string{});Note(std::move(line));};
         try{
-            if (s.releaseCaught || work) {
+            if (ReleaseCaught(s) || work) {
                 upkeep_.Release(r, now, {s.releaseCaught != 0, work, s.workRelease != 0, s.workMinScore,
                     &s.workPicks, s.upkeepPreview != 0, s.releaseKeepRank, s.workKeepRank,
-                    s.workKeepSpecial != 0, s.workKeepRare != 0, s.workKeepFruit != 0},
+                    s.workKeepSpecial != 0, s.workKeepRare != 0, s.workKeepFruit != 0,
+                    s.releaseAtThreshold ? s.releaseThreshold : 0},
                     [&](int pet) { return Rare(r, pet); }, note, problem);
             }
             if(s.autoCraft&&QuickCraft(s)){

@@ -5,7 +5,7 @@
   "description": "Automates home farming, milling, hatching, cooking and multi-step production, with rarity-framed item cards and separate tabs for special production buildings.",
   "author": "Cabbird / Sakuya / Compeador / doughnutbean / laoyb / Stars426 / subsharp / YuFermion / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.6.21",
+  "version": "1.6.22",
   "entry": "plugin.dll",
   "api": {
     "major": 1,

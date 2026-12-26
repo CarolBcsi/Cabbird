@@ -51,6 +51,7 @@ public:
         bool keepSpecial{true};  // keep special individuals among them
         bool keepRare{true};     // keep rare species among them
         bool keepFruit{true};
+        int minimumStored{};  // zero means immediate release
     };
     void Bind(const cabbird::sdk::Localizer& text) noexcept { text_ = &text; }
     // A new run: the kibo already in storage are never released.
@@ -127,6 +128,10 @@ public:
             note(F("release.resync", "Kept {0} new Kibo without a matching capture receipt", {std::to_string(external)}));
         std::vector<std::uint64_t> group;
         pending_ = false;
+        // Track receipts and settle pending requests even below the threshold.
+        // Only the confirmed captures considered below may be released.
+        if (rules.minimumStored > 0 && std::count_if(stored.begin(), stored.end(),
+            [](auto* pet) { return pet != nullptr; }) < rules.minimumStored) return;
         for (auto* pet : stored) {
             if (!pet) continue;
             const auto guid = Guid(r, pet);

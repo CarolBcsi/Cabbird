@@ -103,6 +103,7 @@ struct Settings {
     int scanBatch{4};           // creatures read per frame while scanning
     int captureLimit{0};        // stop after this many captures in one run, 0 = no limit
     int releaseCaught{0};       // release this run's ordinary captures with the game's own request
+    int releaseAtThreshold{};   // defer that native action until the storage threshold is reached
     int upkeepPreview{0};       // show native release/crafting decisions without sending requests
     int releaseKeepRank{7};     // releasing: lowest aptitude to keep (7 = S, 8 = SS, 9 = SSS)
     int craftQuick{1};          // card crafting uses the game's quick production
@@ -251,6 +252,7 @@ void VisitSettings(Self& settings, Visitor&& field) {
     field("scanBatch", settings.scanBatch);
     field("captureLimit", settings.captureLimit);
     field("releaseCaught", settings.releaseCaught);
+    if constexpr (!kWorkKibo && !kBossKibo) field("releaseAtThreshold", settings.releaseAtThreshold);
     field("upkeepPreview", settings.upkeepPreview);
     field("releaseKeepRank", settings.releaseKeepRank);
     field("craftQuick", settings.craftQuick);
@@ -306,6 +308,30 @@ void from_json(const Json& document, Settings& settings) {
         if (const auto old = document.find("craftAuto"); old != document.end()) old->get_to(settings.autoCraft);
     if (!document.contains("craftThreshold"))
         if (const auto old = document.find("craftBelow"); old != document.end()) old->get_to(settings.craftThreshold);
+    if constexpr (!kWorkKibo && !kBossKibo) {
+        // Two legacy Capture builds shared a version. Only the older one's map,
+        // dex and stop controls were all backed by the same set of values.
+        if (document.contains("craftBelow") && document.contains("craftAuto") && !document.contains("spotKillHits")) {
+            settings.mapRadius = settings.dexRadius = settings.radius;
+            settings.mapWait = settings.dexWait = settings.waitSeconds;
+            settings.spotKillHits = settings.killHits;
+            settings.spotKillRadius = settings.killRadius;
+            // That UI migrated the old kill list but never persisted kill mode.
+            if (settings.purpose == 1) {
+                if (settings.killTargets.empty()) settings.killTargets.swap(settings.targets);
+                settings.purpose = 0;
+            }
+            if (settings.mode == 6) settings.mode = 5;
+            settings.killOnFull = 0;  // the legacy switch was inactive
+        }
+        // The later build's autoRelease applied to this run's new catches only.
+        // It must never start an external warehouse operation on import.
+        if (document.contains("releaseWeak") && document.contains("craftCard") &&
+            !document.contains("releaseCaught") && settings.autoRelease == 1) {
+            settings.autoRelease = 0;
+            if (!settings.releaseCaught) settings.releaseCaught = settings.releaseAtThreshold = 1;
+        }
+    }
     // Older profiles permitted a zero gap. Keep the newer minimum between full scans.
     if (settings.scanGapSeconds >= 0.f && settings.scanGapSeconds < .2f) settings.scanGapSeconds = .2f;
     if (!document.contains("craftItem")) {
