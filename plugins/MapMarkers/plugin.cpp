@@ -1876,26 +1876,19 @@ bool ServerPosition(const Runtime& runtime, Object* map, std::int32_t id, Vector
 // The table of the map holds the place of every object, but the object is
 // created somewhere else: a chest stands in the place the game made for it,
 // and the game is the one who knows it.  Game domain only.
-bool WorldCreatePosition(const Runtime& runtime, std::int32_t id, Vector3& out) {
+bool WorldCreatePosition(const Runtime& runtime, std::int32_t id, Vector3& position) {
     auto* world = runtime.FindClassAnyImage("Lens.Gameplay.Modules.Azur", "AzurWorld");
-    const auto* getter = Static(runtime, world, "get_MapMgr", {}, "Azur.Gameplay.World.WorldMapMgr");
     Object* manager{};
-    if (!getter || !Invoke(runtime, getter, nullptr, nullptr, manager) || !manager) return false;
-    const auto* method = runtime.FindMethod(
-        const_cast<Class*>(runtime.Functions().il2cpp_object_get_class(manager)),
-        "GetWorldMapCreatePos", 2);
-    if (!method) return false;
-    std::int32_t value = id;
-    float numbers[3]{};
-    void* arguments[]{&value, numbers};
-    Object* result{};
-    if (!Invoke(runtime, method, manager, arguments, result) || !result) return false;
-    const auto* storage = runtime.Functions().il2cpp_object_unbox(result);
-    if (!storage) return false;
-    bool known{};
-    std::memcpy(&known, storage, sizeof(known));
-    if (!known) return false;
-    out = Vector3{numbers[0], numbers[1], numbers[2]};
+    if (!Invoke(runtime, Static(runtime, world, "get_WorldMapMgr", {},
+            "Azur.Gameplay.World.WorldMapMgr"), nullptr, nullptr, manager) || !manager) return false;
+    Root root(runtime, manager);
+    Vector3 candidate{};
+    void* args[]{&id, &candidate};
+    bool found{};
+    if (!Value(runtime, Member(runtime, root.get(), "GetWorldMapCreatePos",
+            {"System.Int32", "UnityEngine.Vector3&"}, "System.Boolean"), root.get(), args, found) || !found)
+        return false;
+    position = candidate;
     return true;
 }
 
@@ -7235,7 +7228,7 @@ const CabbirdPluginDescriptorV1 kDescriptor = {
     cabbird::sdk::StringView("carolbicsi.map-markers"),
     cabbird::sdk::StringView("Map Markers"),
     cabbird::sdk::StringView("Cabbird, CarolBicsi"),
-    cabbird::sdk::StringView("1.4.5"),
+    cabbird::sdk::StringView("1.4.6"),
     Load,
     Start,
     Stop,

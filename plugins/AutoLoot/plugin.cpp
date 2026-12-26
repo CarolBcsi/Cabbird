@@ -180,34 +180,27 @@ public:
         readIds(itemType_, itemIds_);
         if (placesLocal_ == reinterpret_cast<std::uintptr_t>(local)) return;
         cache_.clear();
-        // The place of an object does not change while the scene stays, so one walk per scene is
-        // enough. Both calls are taken by name only: the return type of `get_MapMgr` does not match
-        // the name the metadata carries, so a shape-checked resolve refuses it.
+        // WorldMapMgr owns creation positions. MapMgr is the separate map UI store.
         places_.clear();
-        placesLocal_ = reinterpret_cast<std::uintptr_t>(local);
-        auto* world = m.Find(r, "Lens.Gameplay.Modules.Azur.AzurWorld");
-        auto* getMapMgr = world != nullptr
-            ? api.il2cpp_class_get_method_from_name(world, "get_MapMgr", 0)
-            : nullptr;
-        auto* mapClass = m.Find(r, "Azur.Gameplay.World.WorldMapMgr");
-        const auto* place = mapClass != nullptr
-            ? api.il2cpp_class_get_method_from_name(mapClass, "GetWorldMapCreatePos", 2)
-            : nullptr;
-        if (getMapMgr == nullptr || place == nullptr) return;
-        CabbirdIl2CppObjectV1* exception = nullptr;
-        auto* manager = api.il2cpp_runtime_invoke(getMapMgr, nullptr, nullptr, &exception);
-        if (manager == nullptr || exception != nullptr) return;
-        for (const auto id : ids_) {
+        placesLocal_ = 0;
+        if (ids_.empty()) return;
+        const auto* getManager = m.Resolve(r, m.Find(r, "Lens.Gameplay.Modules.Azur.AzurWorld"),
+            "get_WorldMapMgr", "Azur.Gameplay.World.WorldMapMgr", {}, true);
+        Root manager(r, m.Invoke(r, getManager));
+        if (!manager.get()) return;
+        const auto* place = m.Member(r, manager.get(), "GetWorldMapCreatePos", "System.Boolean",
+                                     {"System.Int32", "UnityEngine.Vector3&"});
+        for (auto id : ids_) {
             if (places_.size() >= 256) break;
-            auto value = id;
-            std::array<float, 3> position{};
-            void* arguments[]{&value, position.data()};
-            exception = nullptr;
-            auto* boxed = api.il2cpp_runtime_invoke(place, manager, arguments, &exception);
-            if (boxed == nullptr || exception != nullptr) continue;
-            if (!*static_cast<bool*>(api.il2cpp_object_unbox(boxed))) continue;
-            places_.push_back({position[0], position[1], position[2]});
+            Vec3 point{};
+            void* args[]{&id, &point};
+            Object* result{};
+            if (!r.Invoke(place, manager.get(), args, &result) || !result ||
+                !m.Unbox<bool>(r, result, "System.Boolean")) continue;
+            const std::array<double, 3> position{point.x, point.y, point.z};
+            if (ValidVector(position.data()) && position != std::array<double, 3>{}) places_.push_back(position);
         }
+        placesLocal_ = reinterpret_cast<std::uintptr_t>(local);
     }
     // The map object the interaction belongs to, or 0 when the game cannot name one.
     std::int32_t IdOf(Metadata& m, const Runtime& r, CabbirdIl2CppObjectV1* interaction) const {
@@ -275,58 +268,33 @@ public:
     }
     // True when the interaction or the objects under it are named after a chest model.
     bool NamedAsChest(Metadata& m, const Runtime& r, CabbirdIl2CppObjectV1* interaction) const {
-        CabbirdIl2CppObjectV1* host = m.Invoke(r, host_, interaction, nullptr);
-        if (host == nullptr) return false;
-        const auto& api = r.Functions();
-        auto* goField = api.il2cpp_class_get_field_from_name(api.il2cpp_object_get_class(host), "m_Go");
-        if (goField == nullptr) return false;
-        CabbirdIl2CppObjectV1* gameObject = nullptr;
-        api.il2cpp_field_get_value(host, goField, &gameObject);
-        if (gameObject == nullptr) return false;
-        if (ObjectName(r, gameObject).find("hest") != std::string::npos) return true;
-        const auto* getTransform = api.il2cpp_class_get_method_from_name(
-            api.il2cpp_object_get_class(gameObject), "get_transform", 0);
-        if (getTransform == nullptr) return false;
-        CabbirdIl2CppObjectV1* exception = nullptr;
-        auto* transform = api.il2cpp_runtime_invoke(getTransform, gameObject, nullptr, &exception);
-        if (transform == nullptr || exception != nullptr) return false;
-        auto* transformClass = api.il2cpp_object_get_class(transform);
-        const auto* getCount = api.il2cpp_class_get_method_from_name(transformClass, "get_childCount", 0);
-        const auto* getChild = api.il2cpp_class_get_method_from_name(transformClass, "GetChild", 1);
-        if (getCount == nullptr || getChild == nullptr) return false;
-        exception = nullptr;
-        auto* boxed = api.il2cpp_runtime_invoke(getCount, transform, nullptr, &exception);
-        if (boxed == nullptr || exception != nullptr) return false;
-        auto count = *static_cast<std::int32_t*>(api.il2cpp_object_unbox(boxed));
-        if (count > 8) count = 8;
+        auto* host = m.Invoke(r, host_, interaction);
+        if (!host) return false;
+        auto* gameObject = m.Field<Object*>(r, host, "m_Go", "UnityEngine.GameObject");
+        if (!gameObject) return false;
+        if (HasChestName(m, r, gameObject)) return true;
+        auto* transform = m.Invoke(r, m.Member(r, gameObject, "get_transform", "UnityEngine.Transform"), gameObject);
+        if (!transform) return false;
+        const auto count = std::min(8, m.Value<std::int32_t>(r, transform, "get_childCount", "System.Int32"));
+        if (count <= 0) return false;
+        const auto* getChild = m.Member(r, transform, "GetChild", "UnityEngine.Transform", {"System.Int32"});
         for (std::int32_t index{}; index < count; ++index) {
             void* args[]{&index};
-            exception = nullptr;
-            auto* child = api.il2cpp_runtime_invoke(getChild, transform, args, &exception);
-            if (child == nullptr || exception != nullptr) continue;
-            if (ObjectName(r, child).find("hest") != std::string::npos) return true;
+            Object* child{};
+            if (r.Invoke(getChild, transform, args, &child) && child && HasChestName(m, r, child)) return true;
         }
         return false;
     }
 private:
     static constexpr auto kIntList = "System.Collections.Generic.List<System.Int32>";
     static constexpr auto kInteractType = "Azur.Gameplay.World.WorldInteract.InteractType";
-    static std::string ObjectName(const Runtime& r, CabbirdIl2CppObjectV1* object) {
-        const auto& api = r.Functions();
-        const auto* getName = api.il2cpp_class_get_method_from_name(
-            api.il2cpp_object_get_class(object), "get_name", 0);
-        if (getName == nullptr) return {};
-        CabbirdIl2CppObjectV1* exception = nullptr;
-        auto* text = api.il2cpp_runtime_invoke(getName, object, nullptr, &exception);
-        if (text == nullptr || exception != nullptr) return {};
-        const auto length = api.il2cpp_string_length(text);
-        auto* chars = api.il2cpp_string_chars(text);
-        std::string out;
-        for (std::int32_t index{}; chars != nullptr && index < length && index < 64; ++index) {
-            const auto code = chars[index];
-            out.push_back(code < 0x80 ? static_cast<char>(code) : '?');
-        }
-        return out;
+    static bool HasChestName(Metadata& m, const Runtime& r, Object* object) {
+        Object* text{};
+        if (!r.Invoke(m.Member(r, object, "get_name", "System.String"), object, nullptr, &text)) return false;
+        auto name = r.ReadString(text);
+        if (!name) return false;
+        for (char& ch : *name) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
+        return name->find("chest") != std::string::npos;
     }
     bool FindUnit(Metadata& m, const Runtime& r, std::int32_t id, CabbirdIl2CppObjectV1*& unit) const {
         const auto& api = r.Functions();
@@ -690,6 +658,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView(kId), cabbird::sdk::StringView("Auto Loot"), cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-        cabbird::sdk::StringView("1.0.2"), Load, Start, Stop, Unload, Update, Draw};
+        cabbird::sdk::StringView("1.0.3"), Load, Start, Stop, Unload, Update, Draw};
     return cabbird::sdk::Ok();
 }

@@ -42,6 +42,7 @@ PR #328 SpecialKiboDaily 复用同一既有 dump。使用的是约 681564 行的
 - JP task.json 共 167 行。TDTask 见 dump.cs 959519，HasExecuteTaskById / IsFinishTask / GetTaskIsOpenCondition 和 TaskLockInfo.pass 见 1183948、1183945、1184044、1181934，ReqGetTaskAccept 见 684387。400001 也符合支线表面条件，必须留给家园升级流程。
 - TrialKibo 以日服 pet、mount、pet_skin、pet_dna、pet_feature、home_talent 的 rows 和 texts.ja-JP 逐项核对，共 259+259+51+20+234+7+102 行。JP 补回 500639 及 7 条皮肤，不再混入 501017/501018，旧表仍供其他版本。仅前四份差异表在 assets/jp/。复查脚本 .temp/kibo-353/trialtables.py，表证据不证明骑乘、装扮或编队在游戏内生效。
 - 家园排班采用 JP home_talent 102 条、生产 19 项、采集 8 项、工效与等级各 100 条、216 条家园奇波、66 条建筑。防具台 20101 与防具铺 20251 需工种 10，采集尺寸从 TDHomeBuildingHomecollection 获取。祭坛 home_drop 七种 288 秒、光暗 792 秒，依各自天赋条件加权。94 条 pet_egg 均 18000 秒。等级差异行缺项用离线样本覆盖，未把假设的缺行记为实服异常。
+- AzurWorld.get_WorldMapMgr 见 188301，get_MapMgr 见 188829，后者返回另一个类。世界物件实际生成坐标必须用 WorldMapMgr.GetWorldMapCreatePos(int, out Vector3) 实例方法，布尔返回值见 1027926。自动拾取模型的 GameObject、Transform 与继承 get_name 见 1033779、2566812、2567802、2571044、2571109。测试 .temp/dec26-createpos.cpp 同时模拟两个不同管理器、错误参数形状、找不到坐标与异常返回。
 
 ## 固定位置
 
