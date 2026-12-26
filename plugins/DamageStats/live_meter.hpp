@@ -175,6 +175,8 @@ struct Observation {
     int skill{};
     HitTraits traits;
 };
+// The card and the live reader must agree on what constitutes all six axes.
+inline constexpr std::array<std::uint32_t,6> kAptitudeAxes{1,3,5,7,229,230};
 struct PetBuild {
     struct Aptitude { std::uint32_t attribute, level, initial; std::int32_t value; };
     struct Skill { std::uint32_t id, level, slot; };
@@ -189,6 +191,13 @@ struct PetBuild {
     std::optional<std::uint32_t> skin;
     std::uint64_t guid{}; // In-memory only, never exported.
 
+    bool SixAxes() const {
+        return std::all_of(kAptitudeAxes.begin(),kAptitudeAxes.end(),[&](auto id) {
+            return std::count_if(aptitudes.begin(),aptitudes.end(),[&](const auto& axis) {
+                return axis.attribute==id;
+            })==1;
+        });
+    }
     void Merge(PetBuild incoming) {
         if (!incoming.identified || (matchedPeer && !incoming.matchedPeer)) return;
         // The first confirmed peer record replaces unverified fields. A
@@ -839,7 +848,7 @@ public:
         for (const auto& [id, _] : targets) view->targetLabels.emplace(id, TargetLabel(id));
         CopyParticipants(*view);
         for (const auto& event : observations)
-            if (event.time <= hits.back().time) view->observations.push_back(event);
+            if (event.type==Observation::UnownedHit || event.time <= hits.back().time) view->observations.push_back(event);
         for (const auto& unit : units)
             if (unit.time <= hits.back().time) view->units.push_back(unit);
         CompleteParty(*view,hits.back().time);
@@ -883,7 +892,8 @@ public:
             recording.targetLabels.emplace(entry.first, TargetLabel(entry.first));
         CopyParticipants(recording);
         for (auto& event : observations)
-            if (event.time <= recording.hits.back().time) recording.observations.push_back(std::move(event));
+            if (event.type==Observation::UnownedHit || event.time <= recording.hits.back().time)
+                recording.observations.push_back(std::move(event));
         for (auto& unit : units)
             if (unit.time <= recording.hits.back().time) recording.units.push_back(std::move(unit));
         CompleteParty(recording,recording.hits.back().time);

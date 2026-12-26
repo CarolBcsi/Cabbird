@@ -466,7 +466,7 @@ configure_file(plugins/PartsHide/NOTICE "${CABBIRD_GENERATED_DIR}/PartsHide-NOTI
 cabbird_add_plugin(AppearanceSuite
     SOURCES plugins/AppearanceSuite/plugin.cpp ${appearance_sources}
         plugins/SpecialDormOutfit/plugin.cpp plugins/DormOutfit/plugin.cpp
-        plugins/AppearanceSuite/model_swap.cpp plugins/PartsHide/plugin.cpp
+        plugins/AppearanceSuite/model_swap.cpp plugins/AppearanceSuite/parts_hide.cpp
     MANIFEST plugins/AppearanceSuite/manifest.json
     PACKAGE_NAME AppearanceSuite
     SHARED_ASSET ${appearance_assets} plugins/SpecialDormOutfit/NOTICE

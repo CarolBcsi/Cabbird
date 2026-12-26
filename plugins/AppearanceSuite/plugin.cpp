@@ -252,7 +252,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView("carolbicsi.appearance-suite"),cabbird::sdk::StringView("Appearance Suite (5-in-1)"),
-        cabbird::sdk::StringView("Cabbird / DayDreamerDD / Lazarites / 1pineappleduck / Sakuya / Nemophila / CarolBicsi"),cabbird::sdk::StringView("1.3.0"),
+        cabbird::sdk::StringView("Cabbird / DayDreamerDD / Lazarites / 1pineappleduck / Sakuya / Nemophila / CarolBicsi"),cabbird::sdk::StringView("1.3.1"),
         Load,Start,Stop,Unload,Update,Draw};
     return cabbird::sdk::Ok();
 }

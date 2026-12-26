@@ -386,6 +386,7 @@
     "buff.stack_count": "{0} 层",
     "kind.hit": "命中",
     "kind.heal": "治疗",
+    "event.category": "类别 #{0}",
     "event.amount": "数值",
     "event.field": "在场状态",
     "event.packet": "消息序号与路由",

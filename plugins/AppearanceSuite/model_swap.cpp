@@ -212,8 +212,10 @@ std::vector<ModelRow> ReadModels(native::Runtime& r, ModelHook& hook, std::strin
         const int row_offset = r.Read<std::int32_t>(row, "rowOffset", "System.Int32");
         if (key <= 0 || row_offset <= 0 || !seen.insert(key).second) return;
         const int unit = key;
-        auto* models = hook.ReadOriginal(r, row);
-        if (!models || r.Items(models, 64).empty()) return;
+        // JP TDUnit.model normally contains both prefab and instance paths.
+        // Runtime::Items validates the full array length, not a requested prefix.
+        const auto paths = r.Items(hook.ReadOriginal(r, row), 64);
+        if (paths.empty()) return;
         const auto character = character_names.find(unit);
         const auto kibo = kibo_names.find(unit);
         const auto npc = npc_names.find(unit);
@@ -225,8 +227,10 @@ std::vector<ModelRow> ReadModels(native::Runtime& r, ModelHook& hook, std::strin
         if (name.empty() && category == ModelCategory::Kibo) name = kibo->second;
         if (name.empty() && category == ModelCategory::Npc) name = npc->second;
         if (name.empty()) {
-            const auto paths = r.Items(models, 1);
-            if (!paths.empty()) name = r.View().ReadString(paths.front()).value_or(std::string{});
+            for (auto* path : paths) {
+                name = r.View().ReadString(path).value_or(std::string{});
+                if (!name.empty()) break;
+            }
         }
         if (name.empty()) name = std::string(unnamed_label) + " #" + std::to_string(unit);
         rows.push_back({unit, std::move(name), category});
@@ -315,7 +319,7 @@ void Fail(Context& c, std::string message) {
         if (message == c.error) return;
         c.error = message;
     }
-    Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, message);
+    Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "Model swap: " + message);
 }
 
 void Suspend(Context& c) {

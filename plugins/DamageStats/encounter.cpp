@@ -402,7 +402,7 @@ BuildUnit ReadBuildUnit(const Json& row, std::size_t index, bool companion, cons
         std::erase(unit.talents,std::string{});
         // The game can reorder these entries. Missing axes are not a score of zero.
         const auto& axes=Field(row,"comprehension");
-        if (axes.is_array()) for (auto id : {1u,3u,5u,7u,229u,230u}) {
+        if (axes.is_array()) for (auto id : kAptitudeAxes) {
             const auto found=std::find_if(axes.begin(),axes.end(),[&](const auto& axis){
                 return Number(axis,"attr_id")==id;
             });
@@ -1227,6 +1227,7 @@ Encounter Analyze(const Reader& reader, const Json& manifest, const std::string&
             event.player_name += " \u2192 " + player_name(recipient);
         }
         event.amount = amount;
+        event.damage_category = Number(row, "damage_category");
         event.sequence = Number(row, "sequence");
         event.direction = Number(row, "direction");
         event.route = Number(row, "route");
@@ -2351,6 +2352,10 @@ static Archive RecordingArchive(const Recording& recording) {
         archive.events += row.dump() + '\n';
         if (!unresolved) total += damage;
     }
+    // The last unattributed record is still evidence. Preserve its own time
+    // in the log without extending combat duration or crediting any player.
+    for (; observed!=recording.observations.end(); ++observed)
+        if (observed->type==Observation::UnownedHit) writeObservation(*observed);
     for (const auto& item:recording.units) {
         if (item.time>recording.hits.back().time) continue;
         const auto& actor=item.actor;

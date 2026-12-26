@@ -27,6 +27,7 @@ PR #328 SpecialKiboDaily 复用同一既有 dump。使用的是约 681564 行的
 - .temp/kibo-348/jp_contract.py 复核 11 个类型 35 项成员及页面名称。C++ 经公开服务调用 UIManager.GetPage 等既有方法及游戏页面控制器，不执行脚本。39 蛋专属形态、15 星彩组、9 档、102 天赋；中文名匹配 258/259，char_kibo 的 104001 对应赠送 500639 保留原名。动态方法与实际响应需实机。
 - .temp/map352_jp.py 复核 world_filter_mark 9901–9905/9913，TDWorldArea 是值类型（961621），PageBigMapOptions.taskId（599053）及 TeleportNodeLogicInternal 的目标图归属（599899–911）。.temp/ksa353/jp.cmd 对照 JP 表与技能图鉴，216 根、116 条有效进化、137 种可捕捉、32 种只孵化、18 种赠送。1600050 礼包与 drop 910027 支持 11 种自选蛋。蛋概率为基础概率。
 - MapMarkers 的 BagManager.BagItemData.itemNum 是 int，getAllItem() 返回 Dictionary<int, BagManager.BagItemData>（1059762–1059767、1060166），单项仍读 System.Int32，总量改为 int64。传送服务回执 applied_position 回显提交目标，measured_position 才是复测位置，见 include/cabbird/sdk/services/unity.h 和 src/game/azur/azur_unity_adapter.cpp，不能仅按序号变化判成功。
+- 外观目录可用 JP unit.json 全部 865 行核对多候选读取，862 行多路径、3 行为空。战报的 PetStore.GetPet(ulong,bool) 在配对 dump.cs 第 682026 行，读资料使用 false，队友数据须分清未采集、未匹配、未同步、未绘制。#356 JP 神秘蛋 552001 和 550001 资源编号有复用，不能把资源键当刷新点身份。
 
 ## 固定位置
 

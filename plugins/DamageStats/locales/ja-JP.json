@@ -386,6 +386,7 @@
     "buff.stack_count": "{0} スタック",
     "kind.hit": "命中",
     "kind.heal": "回復",
+    "event.category": "分類 #{0}",
     "event.amount": "数値",
     "event.field": "出場状況",
     "event.packet": "メッセージ番号と経路",

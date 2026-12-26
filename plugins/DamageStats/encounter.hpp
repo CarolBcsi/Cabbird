@@ -98,6 +98,7 @@ struct Timeline {
     // Preserve the raw event ID for execution pairing and archive searches.
     std::string skill_group;
     std::string damage_kind;
+    std::optional<std::uint64_t> damage_category;
     const std::string& DisplaySkill() const { return skill_group.empty() ? skill_id : skill_group; }
 };
 

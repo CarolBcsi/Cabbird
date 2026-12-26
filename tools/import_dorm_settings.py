@@ -232,8 +232,8 @@ def inspect_packages(root):
 
 def check_target(found):
     combined = found.get(SUITE)
-    if not combined or combined[1] != "1.3.0":
-        raise ValueError("Expected Appearance Suite 1.3.0; no settings changed")
+    if not combined or combined[1] not in ("1.3.0", "1.3.1"):
+        raise ValueError("Expected Appearance Suite 1.3.0 or 1.3.1. No settings changed")
     conflicts = combined[2] if len(combined) > 2 else None
     if (not isinstance(conflicts, list) or len(conflicts) != len(LEGACY)
             or any(owner not in conflicts for owner in LEGACY)):

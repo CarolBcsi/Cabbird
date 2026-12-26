@@ -2373,8 +2373,15 @@ std::string EventTitle(Context& c,const damage_stats::Timeline& row,const damage
         }
         return text;
     }
-    if (!row.damage_kind.empty() && row.damage_kind!=row.label) return row.label+" · "+row.damage_kind;
-    return row.label;
+    auto text=row.label;
+    if (!row.damage_kind.empty() && row.damage_kind!=row.label)
+        text=text.empty() ? row.damage_kind : text+" · "+row.damage_kind;
+    if (row.damage_category.value_or(0)) {
+        const auto id=std::to_string(*row.damage_category);
+        if (!text.empty()) text+=" · ";
+        text+=c.Format("event.category","Category #{0}",std::array<std::string_view,1>{id});
+    }
+    return text;
 }
 
 void EventTable(Context& c, const std::vector<const damage_stats::Timeline*>& events, std::size_t& page) {
@@ -7073,7 +7080,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.73"),
+          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.74"),
           Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

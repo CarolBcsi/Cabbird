@@ -339,7 +339,22 @@ class LiveReader {
     std::uint64_t PetIdentity(const Runtime& r,Object* data) {
         try {
             const auto id=m.Field<std::uint64_t>(r,data,"UUID","System.UInt64");
-            return id ? id : m.Value<std::uint64_t>(r,data,"get_source_pet_guid","System.UInt64");
+            if (id) return id;
+            const auto source=m.Value<std::uint64_t>(r,data,"get_source_pet_guid","System.UInt64");
+            if (source) return source;
+            // A deployed peer may still have an exact creation GUID. Resolve
+            // it before forming the Participant key, never from a species alone.
+            const int owner=m.Value<int>(r,data,"get_playerId","System.Int32");
+            const auto member=roster.find(owner);
+            const auto label=names.find(owner);
+            if (member==roster.end() || member->second.rosterId<=0 ||
+                label==names.end() || label->second.local) return 0;
+            const auto entity=m.Value<int>(r,data,"get_entityId","System.Int32");
+            const auto config=m.Value<int>(r,data,"get_configId","System.Int32");
+            if (entity<=0 || config<=0) return 0;
+            std::uint64_t guid{};
+            auto slot=MatchingFormation(r,member->second.rosterId,owner,guid,0,entity,config);
+            return slot.get() ? guid : 0;
         }
         catch (const std::exception&) { ++sampleErrors; return 0; }
     }
@@ -366,7 +381,7 @@ class LiveReader {
                 if (!owner || (owner!=static_cast<unsigned>(account) && owner!=static_cast<unsigned>(combat)))
                     return false;
                 const auto deployed=m.Field<std::uint64_t>(r,slot,"PetGuid","System.UInt64");
-                if (deployed==guid) return true;
+                if (deployed && deployed==guid) return true;
                 if (source && deployed==source) {
                     guid=source;
                     ++peerChecks[10];
@@ -441,7 +456,7 @@ class LiveReader {
                 return Root(r,m.Invoke(r,m.Member(r,shared.get(),"get_Item","Lens.Gameplay.UI.PetData",
                     {"System.UInt64"}),shared.get(),key));
             }
-            bool create=true;
+            bool create=false; // A read must never create an empty PetData record.
             void* args[]{&id,&create};
             return Root(r,m.Invoke(r,m.Member(r,store.get(),"GetPet","Lens.Gameplay.UI.PetData",
                 {"System.UInt64","System.Boolean"}),store.get(),args));
@@ -472,7 +487,14 @@ class LiveReader {
                 result.aptitudes.push_back({value(a,"get_attrId"),value(a,"get_level"),value(a,"get_initLevel"),
                     m.Value<int>(r,a,"get_value","System.Int32")});
         } catch (const std::exception&) { ++sampleErrors; }
-        if (result.aptitudes.size()==6) try {
+        // A duplicate attribute cannot certify two axes. Leave ambiguous
+        // values out until a later sample supplies a unique observation.
+        for (auto attribute:kAptitudeAxes) {
+            const auto matches=[&](const auto& axis) { return axis.attribute==attribute; };
+            if (std::count_if(result.aptitudes.begin(),result.aptitudes.end(),matches)>1)
+                std::erase_if(result.aptitudes,matches);
+        }
+        if (result.SixAxes()) try {
             if (peerId) ++peerChecks[3];
             void* args[]{pet.get()};
             Root talent(r,m.Invoke(r,m.Resolve(r,m.Find(r,"Lens.Gameplay.UI.FlymsgPetCatalog"),
@@ -565,7 +587,7 @@ class LiveReader {
         Clock::time_point next{};
         unsigned encounter{};
         Clock::time_point lastSkill{};
-        bool described{}, localPetChecked{};
+        bool described{};
         Clock::time_point nextDetails{};
     };
     // Keys are opaque snapshot identities. Re-read a current, valid row
@@ -612,30 +634,28 @@ class LiveReader {
         const auto& who = unit.participant;
         // An owner can become identifiable after the first combat snapshot.
         const bool localPet=who.kind==SourceKind::Pet && names[who.player].local;
-        if (unit.described && (who.kind!=SourceKind::Pet || unit.localPetChecked ||
-            (!localPet && now<unit.nextDetails))) return;
-        unit.nextDetails=now+std::chrono::seconds(2);
+        const auto teammate=who.kind==SourceKind::Pet && !localPet ? roster.find(who.player) : roster.end();
+        const bool peerPet=teammate!=roster.end() && teammate->second.rosterId>0;
+        // Do not consume the first details sample while owner mapping is missing.
+        if (unit.described && ((!localPet && !peerPet) || now<unit.nextDetails)) return;
+        if (localPet || peerPet) unit.nextDetails=now+std::chrono::seconds(2);
         try {
             const auto config = m.Value<int>(r,data,"get_configId","System.Int32");
             const auto level = m.Value<int>(r,data,"get_level","System.Int32");
             if (config > 0 && level > 0) {
                 PetBuild pet;
                 if (localPet) try {
-                    unit.localPetChecked=true;
                     pet=PetDetails(r,who.petGuid,config);
                 } catch (const std::exception&) { ++sampleErrors; }
-                if (who.kind==SourceKind::Pet && !localPet) {
-                    auto teammate=roster.find(who.player);
-                    if (teammate!=roster.end() && teammate->second.rosterId>0) {
-                        const auto& member=teammate->second;
-                        auto appearance=member.appearances.find(config);
-                        if (appearance!=member.appearances.end()) pet=appearance->second;
-                        try { pet.Merge(PetDetails(r,who.petGuid,config,member.rosterId,who.player,data)); }
-                        catch (const std::exception&) { ++sampleErrors; }
-                        if (pet.aptitudes.size()==6 && !pet.talents.empty() && pet.crown>0)
-                            unit.nextDetails=Clock::time_point::max();
-                    }
+                if (peerPet) {
+                    const auto& member=teammate->second;
+                    auto appearance=member.appearances.find(config);
+                    if (appearance!=member.appearances.end()) pet=appearance->second;
+                    try { pet.Merge(PetDetails(r,who.petGuid,config,member.rosterId,who.player,data)); }
+                    catch (const std::exception&) { ++sampleErrors; }
                 }
+                if (pet.SixAxes() && !pet.talents.empty() && pet.crown>0)
+                    unit.nextDetails=Clock::time_point::max();
                 meter.Describe(now,who,level,config,unit.described ? decltype(CombatStats(r,data)){} : CombatStats(r,data),std::move(pet));
                 if (auto it=roster.find(who.player);it!=roster.end() && !names[who.player].local)
                     it->second.PairUnique(meter,who.player);
@@ -811,7 +831,9 @@ class LiveReader {
         constexpr auto playerId = "Lens.Framework.Utility.ICombatNumericalUnit.get_playerId";
         auto actor = [&]() -> Root {
             auto source=Get(r,rec,"Lens.Framework.Utility.IDamageRecord.get_attacker",unit);
-            if (source.get() || !teamMembers) return source;
+            // The record owns this handle in both solo and team battles.
+            // Require its live identity even before a scoreboard is available.
+            if (source.get()) return source;
             Root handle(r,m.Field<Object*>(r,rec,"attacker","Lens.Gameplay.Modules.BigWorld.EntityHandle"));
             if (!handle.get() || !m.Value<bool>(r,handle.get(),"IsValid","System.Boolean")) return Root(r,nullptr);
             return Get(r,handle.get(),"get_entity","Lens.Gameplay.Modules.BigWorld.Entity");
