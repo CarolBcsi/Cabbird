@@ -37,6 +37,11 @@ inline Object* Store(Runtime& r) {
     return value;
 }
 
+inline std::uint32_t Owner(Runtime& r) {
+    auto* manager = r.Invoke(r.Method(World, "get_playerMgr", "Azur.Gameplay.PlayerModule.PlayerManager", {}, true));
+    return manager ? r.Value<std::uint32_t>(Call(r, manager, "get_myPlayerId", "System.UInt32")) : 0;
+}
+
 inline Object* Pets(Runtime& r) {
     auto* manager = r.Invoke(r.Method(World, "get_playerMgr", "Azur.Gameplay.PlayerModule.PlayerManager", {}, true));
     Require(manager != nullptr, "no-manager");
@@ -159,15 +164,13 @@ inline void Reply(Runtime& r, NativeState& state, Json& output) {
     const auto reply = state.reply.Poll(r);
     output["called"] = reply.has_value();
     output["code"] = reply ? reply->code : -1;
-    if (reply && reply->code != 0) {
-        const auto reason = "server-" + std::to_string(reply->code);
-        state.reply.Reset(r);
-        throw std::runtime_error(reason);
-    }
+    if (!reply) return;
+    state.reply.Reset(r);
+    if (reply->code != 0) throw std::runtime_error("server-" + std::to_string(reply->code));
 }
 
 inline Object* BeginRequest(Runtime& r, NativeState& state) {
-    state.reply.Reset(r);
+    Require(!state.reply.Active(), "request-pending");
     state.reply.Create(r);
     return state.reply.Callback(r);
 }
@@ -178,6 +181,7 @@ template<class Work> bool Run(const CabbirdIl2CppApiV2& api, NativeState& state,
     error.clear();
     try {
         Runtime runtime(api, &state.cache);
+        if (state.owner) Require(Owner(runtime) == state.owner, "account-changed");
         auto result = work(runtime);
         output = result.dump();
         return true;

@@ -53,6 +53,7 @@ struct Context {
     std::atomic_bool requested{false};
     std::atomic<Action> action{Action::None};
     bool dispatch_after_scan{};
+    std::uint32_t dispatch_owner{};
     std::atomic_bool clearing{false};
     std::atomic_int clear_remaining{-1};
     // The game assigns the hub Kibos to their stations asynchronously, so the
@@ -170,7 +171,12 @@ void ParseScan(Context& c) {
                         ",\"error\":\"" + snapshot->error + "\"}");
     if (snapshot->ok) WritePlan(c, *snapshot);
     const bool reconciling = c.dispatch_reconcile_pending.load();
-    if (snapshot->ok && reconciling && c.clearing.load()) {
+    if (reconciling && c.dispatch_owner != c.native.owner) {
+        std::lock_guard lock(c.dispatch_mutex);
+        c.dispatch_error = "account-changed";
+        c.dispatch_state.store(3);
+        c.clear_remaining.store(-1);
+    } else if (snapshot->ok && reconciling && c.clearing.load()) {
         const auto remaining = home_kibo::BuildClearSteps(*snapshot);
         c.clear_remaining.store(remaining ? static_cast<int>(remaining->size()) : -1);
         c.dispatch_state.store(remaining && remaining->empty() ? 2 : 3);
@@ -429,7 +435,8 @@ CabbirdStatusV1 CABBIRD_CALL HubStatusTask(void* user, const CabbirdIl2CppApiV2*
     // A confirmed hub member can still move to its planned slot.
     c.dispatch_status_confirmed = text.find("\"status\":\"7\"") != std::string::npos ||
         (c.dispatch_hub_requested && text.find("\"inHub\":true") != std::string::npos);
-    c.dispatch_status_released = text.find("\"status\":\"0\"") != std::string::npos;
+    c.dispatch_status_released = text.find("\"status\":\"0\"") != std::string::npos &&
+                                 text.find("\"inHub\":false") != std::string::npos;
     c.dispatch_status_working = text.find("\"status\":\"1\"") != std::string::npos ||
                                 text.find("\"status\":\"2\"") != std::string::npos ||
                                 text.find("\"status\":\"5\"") != std::string::npos ||
@@ -608,18 +615,23 @@ bool ReadTarget(Context& c, const CabbirdIl2CppApiV2& api,
                                     vacant, output, error)
             : home_kibo::Verify(api, c.native, step.buildGuidValue, step.petGuid, found, vacant, output, error);
     QueueDiagnostic(c, "verify.json", output);
-    std::string expected;
-    if (step.ranch) {
-        expected = step.ranchSlot == 0
-            ? "\"manager\":\"" + step.expectedGuid + "\""
-            : "{\"i\":" + std::to_string(step.ranchSlot) + ",\"pet\":\"" +
-                  step.expectedGuid + "\"}";
-    } else if (step.crop) {
-        expected = "\"pet\":\"" + step.expectedGuid + "\"";
-    } else {
-        expected = "\"" + step.expectedGuid + "\"";
+    // Only the requested slot is evidence of occupancy. A decimal GUID can
+    // also appear in fields such as petBuild, petStatus or another ranch slot.
+    bool expectedStillThere = found && step.expectedGuid == step.petGuid;
+    if (read && preflight && !vacant && !found && !step.expectedGuid.empty()) {
+        const auto target = Json::parse(output);
+        if (step.ranch && step.ranchSlot > 0) {
+            const auto& slots = target.at("slots");
+            expectedStillThere = std::any_of(slots.begin(), slots.end(), [&](const Json& row) {
+                return row.at("i") == step.ranchSlot && row.at("pet") == step.expectedGuid;
+            });
+        } else if (step.ranch || step.crop) {
+            expectedStillThere = target.at(step.ranch ? "manager" : "pet") == step.expectedGuid;
+        } else {
+            const auto& workers = target.at("assigned");
+            expectedStillThere = std::find(workers.begin(), workers.end(), step.expectedGuid) != workers.end();
+        }
     }
-    const bool expectedStillThere = !step.expectedGuid.empty() && output.find(expected) != std::string::npos;
     if (step.ranchReleaseOnly) {
         if (!read || (preflight && !vacant && !expectedStillThere)) {
             std::lock_guard lock(c.dispatch_mutex);
@@ -711,6 +723,12 @@ void FinishDispatch(Context& c, int state) {
 
 void AdvanceDispatch(Context& c, std::chrono::steady_clock::time_point stamp, bool placed) {
     const auto& step = c.dispatch_current;
+    // The timed-out request owns a private managed delegate. Retire it here
+    // so a late refusal cannot be charged to the next slot's preflight.
+    if (!c.native.reply.Release(c.il2cpp)) {
+        FinishDispatch(c, 3);
+        return;
+    }
     if (step.ranchReleaseOnly || step.releaseCurrentOnly || step.exitHubOnly) {
         if (placed) {
             AppendLog(c, "{\"step\":" + std::to_string(c.dispatch_index.load()) +
@@ -751,7 +769,7 @@ void AdvanceDispatch(Context& c, std::chrono::steady_clock::time_point stamp, bo
 }
 
 bool DispatchUnavailable(std::string_view reason) {
-    return reason == "no-store" || reason == "no-build";
+    return reason == "no-store" || reason == "no-build" || reason == "account-changed";
 }
 
 void HandleStepFailure(Context& c, std::chrono::steady_clock::time_point stamp) {
@@ -807,6 +825,7 @@ void UpdatePlanner(Context& c) {
             }
             c.action.store(Action::None);
         } else if (!c.dispatch_after_scan) {
+            c.dispatch_owner = c.native.owner;
             c.dispatch_after_scan = true;
             c.clearing.store(action == Action::Clear);
             c.clear_remaining.store(-1);
@@ -863,9 +882,11 @@ void UpdatePlanner(Context& c) {
                 }
             }
             if (step.exitHubOnly) {
-                if (c.clearing.load() &&
-                    Succeeded(c.il2cpp->with_runtime_v2(c.il2cpp->user, HubStatusTask, &c)) &&
-                    c.dispatch_status_released) {
+                if (!Succeeded(c.il2cpp->with_runtime_v2(c.il2cpp->user, HubStatusTask, &c))) {
+                    HandleStepFailure(c, stamp);
+                    return;
+                }
+                if (c.dispatch_status_released) {
                     AdvanceDispatch(c, stamp, true);
                     return;
                 }
@@ -948,6 +969,18 @@ void UpdatePlanner(Context& c) {
             const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, HubStatusTask, &c);
             if (!Succeeded(status)) {
                 HandleStepFailure(c, stamp);
+                return;
+            }
+            if (c.native.reply.Active()) {
+                if (++c.dispatch_verify_attempts < 8) {
+                    c.dispatch_next = stamp + std::chrono::milliseconds(600);
+                    return;
+                }
+                {
+                    std::lock_guard lock(c.dispatch_mutex);
+                    c.dispatch_error = "reply-timeout";
+                }
+                AdvanceDispatch(c, stamp, false);
                 return;
             }
             if (c.dispatch_current.exitHubOnly) {
@@ -1102,7 +1135,7 @@ void UpdatePlanner(Context& c) {
             HandleStepFailure(c, stamp);
             return;
         }
-        if (c.dispatch_verified) {
+        if (c.dispatch_verified && !c.native.reply.Active()) {
             AdvanceDispatch(c, stamp, true);
         } else if (++c.dispatch_verify_attempts >= 8) {
             {
@@ -1148,6 +1181,12 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
 void StartDispatch(Context& c, Action action) {
     const auto snapshot = c.snapshot.load();
     if (!snapshot) return;
+    if (!c.dispatch_owner || c.dispatch_owner != c.native.owner) {
+        std::lock_guard lock(c.dispatch_mutex);
+        c.dispatch_error = "account-changed";
+        c.dispatch_state.store(3);
+        return;
+    }
     const bool clearing = action == Action::Clear;
     c.clearing.store(clearing);
     std::vector<home_kibo::DispatchStep> steps;
@@ -1193,6 +1232,8 @@ void StartDispatch(Context& c, Action action) {
 std::string DispatchReason(Context& c, const std::string& raw) {
     if (raw == "no-manager")
         return std::string(c.text.Text("dispatch.no-manager", "the pet manager is unavailable"));
+    if (raw == "account-changed")
+        return std::string(c.text.Text("dispatch.account", "Player changed, scan again"));
     if (raw == "no-callback-type" || raw == "no-callback")
         return std::string(c.text.Text("dispatch.no-callback", "a game callback could not be created"));
     if (raw == "verify" || raw == "no-build" || raw.ends_with("-timeout"))
@@ -1699,6 +1740,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         c.action.store(Action::None);
         c.requested.store(false);
         c.dispatch_after_scan = false;
+        c.dispatch_owner = c.native.owner = 0;
         c.dispatch_reconcile_pending.store(false);
         c.dispatch_state.store(0);
         {
@@ -1765,7 +1807,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           cabbird::sdk::StringView("cabbird.home-kibo-planner"),
           cabbird::sdk::StringView("Home Kibo Planner"),
           cabbird::sdk::StringView("\u5E15\u9C81 / CarolBicsi"),
-          cabbird::sdk::StringView("1.1.1"),
+          cabbird::sdk::StringView("1.1.2"),
           Load,
           Start,
           Stop,

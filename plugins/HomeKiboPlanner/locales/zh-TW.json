@@ -38,6 +38,7 @@
     "dispatch.release-verify": "撤崗後無法讀取崗位狀態",
     "dispatch.hub": "奇波未能進入家園中樞",
     "dispatch.already-grazing": "奇波已在其他放牧位",
+    "dispatch.account": "角色已切換，請重新掃描",
     "dispatch.ranch-read": "無法確認目前放牧安排",
     "dispatch.ranch": "奇波未能進入牧場工位",
     "dispatch.crop": "奇波未能派駐耕作小屋",

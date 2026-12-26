@@ -4,7 +4,7 @@
   "name": "Home Kibo Planner",
   "author": "帕鲁 / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Plans Kibo assignments for the homestead and applies recommended placements.",
   "entry": "plugin.dll",
   "api": {

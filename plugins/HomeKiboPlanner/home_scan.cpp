@@ -1,4 +1,5 @@
 #include "home_scan.hpp"
+#include "home_data.hpp"
 #include "home_native.hpp"
 
 #include <algorithm>
@@ -13,9 +14,18 @@ Json ReadPets(Runtime& r, std::set<int>& talents) {
     auto* dictionary = Call(r, Pets(r), "GetOwnPetDic",
         "System.Collections.Generic.Dictionary<System.UInt64,Lens.Gameplay.UI.PetData>");
     Require(dictionary != nullptr, "stores");
+    // Multiple owned Kibo often share the same home template.
+    struct Template { int size{}; std::string products; };
+    std::map<int, Template> templates;
     for (auto* pet : r.Items(dictionary, 100000)) {
         const auto id = r.Read<std::int32_t>(pet, "configId", "System.Int32");
-        auto* home = Row(r, "TDPetHomeTalent", id);
+        auto [it, inserted] = templates.try_emplace(id);
+        if (inserted) {
+            if (auto* home = Row(r, "TDPetHomeTalent", id)) {
+                it->second.size = r.Value<int>(Call(r, home, "get_sizeType", "System.Int32"));
+                it->second.products = IntList(r, Call(r, home, "get_farmProducts", "System.Collections.Generic.List<System.Int32>"));
+            }
+        }
         Json labor = Json::array(), petTalents = Json::array();
         for (auto* info : r.Items(Call(r, pet, "GetLaborInfoList",
                  "System.Collections.Generic.List<Protocal.Cs.laborInfo>"), 256)) {
@@ -34,11 +44,35 @@ Json ReadPets(Runtime& r, std::set<int>& talents) {
             {"st", r.Read<std::int32_t>(pet, "workStatus", "@enum32")},
             {"sat", r.Read<std::uint32_t>(pet, "satietyVal", "System.UInt32")},
             {"b", std::to_string(r.Read<std::uint32_t>(pet, "workBuild", "System.UInt32"))},
-            {"sz", home ? r.Value<std::int32_t>(Call(r, home, "get_sizeType", "System.Int32")) : 0},
-            {"fp", home ? IntList(r, Call(r, home, "get_farmProducts", "System.Collections.Generic.List<System.Int32>")) : std::string{}},
+            {"sz", it->second.size}, {"fp", it->second.products},
             {"l", std::move(labor)}, {"t", std::move(petTalents)}});
     }
     return result;
+}
+
+std::map<int, double> AltarShares(Runtime& r, Object* collection) {
+    const auto plans = r.Ints(Call(r, collection, "get_planID", "System.Collections.Generic.List<System.Int32>"));
+    if (plans.size() != 1) return {};
+    auto* plan = Row(r, "TDHomeBuildingCollectionplan", plans.front());
+    if (!plan) return {};
+    std::map<int, double> shares;
+    double total{};
+    for (auto id : r.Ints(Call(r, plan, "get_products", "System.Collections.Generic.List<System.Int32>"))) {
+        auto* drop = Row(r, "TDHomeDrop", id);
+        if (!drop) return {};
+        const auto field = [&](const char* name) { return r.Value<int>(Call(r, drop, name, "System.Int32")); };
+        const int element = field("get_elementTypeId");
+        if (element <= 0) continue;  // The experience drop is not a particle.
+        const int period = field("get_dropTime");
+        const int amount = field("get_minValue");
+        if (period <= 0 || amount != field("get_maxValue")) return {};
+        const double rate = static_cast<double>(amount) * field("get_rate") / period;
+        total += rate;
+        shares[element] += rate;
+    }
+    if (total <= 0.0) return {};
+    for (auto& [element, share] : shares) share /= total;
+    return shares;
 }
 
 Json ReadBuilds(Runtime& r, Object* store) {
@@ -51,6 +85,18 @@ Json ReadBuilds(Runtime& r, Object* store) {
         Require(id <= INT32_MAX, "Building configuration identifier is invalid");
         const auto occupants = Occupants(r, build);
         auto* production = Row(r, "TDHomeBuildingProduction", static_cast<int>(id));
+        auto* facility = production;
+        std::vector<int> labors;
+        std::map<int, double> shares;
+        if (production) {
+            labors = r.Ints(Call(r, production, "get_laborType", "System.Collections.Generic.List<System.Int32>"));
+        } else if (HasGatherPlacement(static_cast<int>(id)) || id == 130041 || id == 130051) {
+            if (auto* collection = Row(r, "TDHomeBuildingHomecollection", static_cast<int>(id))) {
+                facility = collection;
+                if (id == 130041) shares = AltarShares(r, collection);
+                labors.push_back(r.Value<int>(Call(r, collection, "get_laborType", "System.Int32")));
+            }
+        }
         auto* config = Call(r, build, "GetBuildConfig", "Azur.Gameplay.Table.TDHomeBuilding");
         auto* automatic = r.Ref(build, "auto", AutoData);
         std::array<std::string, 3> crop;
@@ -68,7 +114,8 @@ Json ReadBuilds(Runtime& r, Object* store) {
             {"ap", crop[0]}, {"aw", crop[1]}, {"ah", crop[2]},
             {"ak", Json::array({automatic != nullptr, automatic != nullptr, automatic != nullptr})},
             {"autoProbe", automatic ? "native:truetruetrue" : "nil"},
-            {"ps", production ? IntList(r, Call(r, production, "get_petSize", "System.Collections.Generic.List<System.Int32>")) : std::string{}},
+            {"labors", std::move(labors)}, {"elementShares", std::move(shares)},
+            {"ps", facility ? IntList(r, Call(r, facility, "get_petSize", "System.Collections.Generic.List<System.Int32>")) : std::string{}},
             {"pt", production ? r.Value<std::int32_t>(Call(r, production, "get_type", "System.Int32")) : 0},
             {"prod", Json::array()}});
     }
@@ -120,7 +167,22 @@ Json ReadTalents(Runtime& r, const std::set<int>& talents) {
         if (!row) continue;
         const auto buffs = r.Ints(Call(r, row, "get_buffId", "System.Collections.Generic.List<System.Int32>"), 256);
         if (buffs.empty()) continue;
-        result[std::to_string(id)] = Json{{"b", buffs.front()}, {"n", Name(r, row, "get_talentName")},
+        constexpr auto matrix = "System.Collections.Generic.List<System.Collections.Generic.List<System.Int32>>";
+        const auto params = r.Items(Call(r, row, "get_buffParams", matrix), 256);
+        if (params.empty()) continue;
+        const auto values = r.Ints(params.front(), 256);
+        if (values.empty()) continue;
+        int productType{}, elementType{};
+        if (buffs.front() == 2011 || buffs.front() == 2013 || buffs.front() == 2004) {
+            for (auto* condition : r.Items(Call(r, row, "get_buffCondition", matrix), 256)) {
+                const auto pair = r.Ints(condition, 256);
+                if (pair.size() != 2) continue;
+                if (pair[0] == 2021) productType = pair[1];
+                if (pair[0] == 2024) elementType = pair[1];
+            }
+        }
+        result[std::to_string(id)] = Json{{"b", buffs.front()}, {"bp", values.front()}, {"pt", productType},
+            {"et", elementType}, {"n", Name(r, row, "get_talentName")},
             {"lv", r.Value<std::int32_t>(Call(r, row, "get_talentLevel", "System.Int32"))}};
     }
     return result;
@@ -137,7 +199,7 @@ void ReadLimits(Runtime& r, Object* store, Json& result) {
         nullptr, {&oldLevel, &latestLevel});
     const auto workers = r.Enum("Lens.Gameplay.Home.EHomeLevelPropertyType", "WorkerMax");
     const auto pasture = r.Enum("Lens.Gameplay.Home.EHomeLevelPropertyType", "PastureWokerMax");
-    int limit = 0, pastureLimit = 0;
+    int limit = -1, pastureLimit = -1;
     Json levelRows = Json::array();
     for (auto* row : r.Items(rows, 256)) {
         const auto property = r.Read<std::int32_t>(row, "PropertyType", "@enum32");
@@ -151,6 +213,14 @@ void ReadLimits(Runtime& r, Object* store, Json& result) {
         else pastureLimit = capacity;
         levelRows.push_back(Json{{"pt", property == workers ? "WorkerMax" : "PastureWokerMax"}, {"ov", previous}, {"nv", latest}});
     }
+    // The comparison view can omit an unchanged property. In particular,
+    // many early levels share one pasture capacity. Read only missing rows.
+    if (limit < 0 || pastureLimit < 0) {
+        auto* current = Row(r, "TDHomeLevel", static_cast<int>(homeLevel));
+        Require(current != nullptr, "capacity-unavailable");
+        if (limit < 0) limit = r.Value<int>(Call(r, current, "get_worker_max", "System.Int32"));
+        if (pastureLimit < 0) pastureLimit = r.Value<int>(Call(r, current, "get_pasture_woker_max", "System.Int32"));
+    }
     Require(limit > 0 && pastureLimit >= 0, "capacity-unavailable");
     result["homeLevel"] = homeLevel;
     result["limit"] = limit;
@@ -161,7 +231,11 @@ void ReadLimits(Runtime& r, Object* store, Json& result) {
 }  // namespace
 
 bool Scan(const CabbirdIl2CppApiV2& api, NativeState& state, std::string& output, std::string& error) {
+    state.owner = 0;
     return game::Run(api, state, output, error, [&](game::Runtime& r) {
+        state.reply.Reset(r);
+        state.owner = Owner(r);
+        Require(state.owner != 0, "no-player");
         auto* store = Store(r);
         Json result{{"ok", true}};
         std::set<int> talents;

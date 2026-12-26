@@ -30,6 +30,8 @@ struct TalentEffect {
     std::string name;
     double percent{};
     double seconds{};
+    int productType{};
+    int elementType{};
 };
 struct Pet {
     std::string guid;
@@ -70,6 +72,8 @@ struct Build {
     // 纺织铺 11, 磨坊 19 ...). Unused by the client request, kept because it is
     // the building's own statement of what it produces.
     int productType{};
+    std::vector<int> labors;
+    std::map<int, double> elementShares;
 };
 struct RanchSlot {
     int index{};

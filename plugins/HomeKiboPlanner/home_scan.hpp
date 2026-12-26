@@ -8,6 +8,7 @@ namespace home_kibo {
 // Metadata is cached per generation. Only the reply's GC handles survive a Game
 // callback; managed object pointers never leave the callback that borrowed them.
 struct NativeState {
+    std::uint32_t owner{};
     cabbird::plugins::native::Cache cache;
     cabbird::plugins::native::ReplyInbox reply;
 };

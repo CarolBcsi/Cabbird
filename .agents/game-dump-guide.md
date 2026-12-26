@@ -41,6 +41,7 @@ PR #328 SpecialKiboDaily 复用同一既有 dump。使用的是约 681564 行的
 - 小屋整理 #197 的 JP 宠物数据有 259 种，73 种双属性。筛选取元素集合，排序仍保留主属性。原始字典键按零基读取，箱内显示格位从 1 起，缺箱、格位不可读不能当空。离线校验覆盖 73 种，真实 ObservableDictionary 与 ReqSetPetBox 到达顺序需在游戏内核对。
 - JP task.json 共 167 行。TDTask 见 dump.cs 959519，HasExecuteTaskById / IsFinishTask / GetTaskIsOpenCondition 和 TaskLockInfo.pass 见 1183948、1183945、1184044、1181934，ReqGetTaskAccept 见 684387。400001 也符合支线表面条件，必须留给家园升级流程。
 - TrialKibo 以日服 pet、mount、pet_skin、pet_dna、pet_feature、home_talent 的 rows 和 texts.ja-JP 逐项核对，共 259+259+51+20+234+7+102 行。JP 补回 500639 及 7 条皮肤，不再混入 501017/501018，旧表仍供其他版本。仅前四份差异表在 assets/jp/。复查脚本 .temp/kibo-353/trialtables.py，表证据不证明骑乘、装扮或编队在游戏内生效。
+- 家园排班采用 JP home_talent 102 条、生产 19 项、采集 8 项、工效与等级各 100 条、216 条家园奇波、66 条建筑。防具台 20101 与防具铺 20251 需工种 10，采集尺寸从 TDHomeBuildingHomecollection 获取。祭坛 home_drop 七种 288 秒、光暗 792 秒，依各自天赋条件加权。94 条 pet_egg 均 18000 秒。等级差异行缺项用离线样本覆盖，未把假设的缺行记为实服异常。
 
 ## 固定位置
 
