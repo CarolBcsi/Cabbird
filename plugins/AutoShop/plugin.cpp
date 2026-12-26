@@ -260,8 +260,12 @@ public:
     }
     bool Cached(std::int32_t shop) { return v.Get(v.Path(shop_, {"data", "shopList"}), v.Box<std::int32_t>(shop)) != nullptr; }
     void List(std::int32_t shop) { v.CallMethod(shop_, "req_listShopItems", {v.Box<std::int32_t>(shop)}); }
-    double Stock(std::int32_t shop, std::int32_t goods) {
-        return First(v.CallMethod(shop_, "getStock", {v.Box<std::int32_t>(shop), v.Box<std::int32_t>(goods)}));
+    std::optional<double> Stock(std::int32_t shop, std::int32_t goods) {
+        const auto result = v.CallMethod(shop_, "getStock", {v.Box<std::int32_t>(shop), v.Box<std::int32_t>(goods)});
+        if (result.empty() || !result.front()) return {};
+        const auto remaining = First(result);
+        if (remaining < 0) return {};
+        return remaining;
     }
     double Balance(std::int32_t currency, bool require_ready = false) {
         const auto result = v.CallMethod(player_, "getCurrencyNum", {v.Box<std::int32_t>(currency)});
@@ -359,7 +363,9 @@ void BeginRun(Context& c, bool automatic = false) {
     std::vector<Job> jobs;
     {
         std::scoped_lock lock(c.mutex);
-        // Render may have disabled automation or requested a manual start during the game reads.
+        // Consume the queued start and publish the active run under the same UI lock.
+        if (!automatic) c.start.store(false);
+        if (c.stop.load() || c.buying) return;
         if (automatic && (!c.settings.buy_on_login || c.login_handled || c.start.load())) return;
         c.login_handled = true;
         const std::set<std::int32_t> selected(c.settings.goods.begin(), c.settings.goods.end());
@@ -384,9 +390,10 @@ void Step(Context& c, Store& store, Clock::time_point now) {
     auto& run = c.run;
     if (run.wait == Run::Wait::Purchase) {
         const auto& job = run.jobs.front();
-        if (const double after = store.Stock(job.shop, job.goods); after < run.stock_before) {
+        // Missing stock is not a receipt. Keep the original deadline and balance cap.
+        if (const auto after = store.Stock(job.shop, job.goods); after && *after < run.stock_before) {
             Info(c, "purchased goods " + std::to_string(job.goods) + " in shop " + std::to_string(job.shop) + ": stock " +
-                Num(run.stock_before) + " -> " + Num(after) + " after " + Ms(now - run.sent_at));
+                Num(run.stock_before) + " -> " + Num(*after) + " after " + Ms(now - run.sent_at));
             LowerCap(run, job.currency);
             c.settle_until = {};
             run.wait = Run::Wait::None; run.jobs.pop_front(); Resolve(c, true);
@@ -430,7 +437,9 @@ void Step(Context& c, Store& store, Clock::time_point now) {
         keep = static_cast<double>(job.tab == Uni ? c.settings.keep_uni : c.settings.keep_home);
     }
     if (!selected) { run.jobs.pop_front(); Skip(c, job, "unticked during the run"); return; }
-    const double stock = std::min(store.Stock(job.shop, job.goods), static_cast<double>(job.limit));
+    const auto available = store.Stock(job.shop, job.goods);
+    if (!available) { run.jobs.pop_front(); Skip(c, job, "stock unavailable"); return; }
+    const double stock = std::min(*available, static_cast<double>(job.limit));
     if (stock < 1) { run.jobs.pop_front(); Skip(c, job, "sold out or not restocked yet, stock " + Num(stock)); return; }
     run.balance_after.reset();
     auto times = static_cast<std::int32_t>(stock);
@@ -447,7 +456,8 @@ void Step(Context& c, Store& store, Clock::time_point now) {
         if (times < 1) { run.jobs.pop_front(); Skip(c, job, "not enough currency above the reserve, " + funds); return; }
         run.balance_after = balance - static_cast<double>(times) * job.price;
     }
-    run.stock_before = store.Stock(job.shop, job.goods);
+    if (c.stop.load()) return;
+    run.stock_before = *available;
     run.wait = Run::Wait::Purchase; run.sent_at = now; run.deadline = c.settle_until = now + kReplyTimeout;
     store.Purchase(job.shop, job.goods, times);
     Info(c, "purchase sent: goods " + std::to_string(job.goods) + " in shop " + std::to_string(job.shop) + " times " +
@@ -457,6 +467,15 @@ void Step(Context& c, Store& store, Clock::time_point now) {
 CabbirdStatusV1 CABBIRD_CALL GameTick(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
+        if (c.stop.exchange(false)) {
+            {
+                std::scoped_lock lock(c.mutex);
+                c.start.store(false);
+                c.login_handled = true;
+            }
+            Finish(c, "stopped");
+            return Ok();
+        }
         if (!api) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         native::Runtime runtime(*api, &c.metadata);
         const auto now = Clock::now();
@@ -492,19 +511,12 @@ CabbirdStatusV1 CABBIRD_CALL GameTick(void* raw, const CabbirdIl2CppApiV2* api) 
             c.catalog = std::move(catalog);
             c.currency_names = std::move(names);
         }
-        if (c.stop.exchange(false)) {
-            {
-                std::scoped_lock lock(c.mutex);
-                c.login_handled = true;
-            }
-            Finish(c, "stopped");
-        }
         if (c.start.load() && now < c.settle_until) {
             if (!c.start_deferred_logged) Info(c, "start waits " + Ms(c.settle_until - now) + " for the unconfirmed purchase");
             c.start_deferred_logged = true;
         } else {
             c.start_deferred_logged = false;
-            if (c.start.exchange(false)) BeginRun(c);
+            if (c.start.load()) BeginRun(c);
         }
         bool buying;
         { std::scoped_lock lock(c.mutex); buying = c.buying; }
@@ -523,7 +535,7 @@ CabbirdStatusV1 CABBIRD_CALL GameTick(void* raw, const CabbirdIl2CppApiV2* api) 
             c.balances = balances;
         }
         if (auto_start) BeginRun(c, true);
-        if (buying) Step(c, store, now);
+        if (buying && !c.stop.load()) Step(c, store, now);
         return Ok();
     } catch (const std::exception& error) {
         Diagnostic(c, error.what());
@@ -568,16 +580,18 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         const auto* ui = c.ui;
         std::scoped_lock lock(c.mutex);
         // Start / stop with run counters.
-        if (c.buying) {
+        if (c.buying || c.start.load()) {
             if (ui->button(ui->user, StringView(c.text.Text("action.stop", "Stop")), 0, 0)) c.stop.store(true);
-            ui->same_line(ui->user, 0, -1);
-            const auto purchased = std::to_string(c.counters.purchased), pending = std::to_string(c.counters.pending),
-                skipped = std::to_string(c.counters.skipped);
-            const std::array<std::string_view, 3> args{purchased, pending, skipped};
-            ui->text(ui->user, StringView(c.text.Format("run.counters", "Purchased {0}  Pending {1}  Skipped {2}", args)));
+            if (c.buying) {
+                ui->same_line(ui->user, 0, -1);
+                const auto purchased = std::to_string(c.counters.purchased), pending = std::to_string(c.counters.pending),
+                    skipped = std::to_string(c.counters.skipped);
+                const std::array<std::string_view, 3> args{purchased, pending, skipped};
+                ui->text(ui->user, StringView(c.text.Format("run.counters", "Purchased {0}  Pending {1}  Skipped {2}", args)));
+            }
         } else {
             if (ui->button_enabled(ui->user, StringView(c.text.Text("action.start", "Start")), 0, 0,
-                    !c.catalog.empty() && !c.settings.goods.empty() && !c.start.load()))
+                    !c.catalog.empty() && !c.settings.goods.empty() && !c.stop.load()))
                 c.start.store(true);
             // Rescan when the shop tables could not be read.
             if (c.catalog.empty()) {
@@ -752,6 +766,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.auto-shop"), StringView("Auto Shop"), StringView("Cabbird / Compeador / Stars426 / CarolBicsi"),
-        StringView("1.2.3"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("1.2.4"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

@@ -369,13 +369,13 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         const bool saved = hotkeys_saved && settings_saved;
         if (c.window.id) {
             const auto status = c.windows->release_window(c.windows->user, c.window);
-            released = released && (Succeeded(status) || status.code == CABBIRD_STATUS_V1_NOT_FOUND);
-            c.window = {};
+            if (Succeeded(status) || status.code == CABBIRD_STATUS_V1_NOT_FOUND) c.window = {};
+            else released = false;
         }
         if (c.cleanup.id) {
             const auto status = c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.cleanup);
-            released = released && (Succeeded(status) || status.code == CABBIRD_STATUS_V1_NOT_FOUND);
-            c.cleanup = {};
+            if (Succeeded(status) || status.code == CABBIRD_STATUS_V1_NOT_FOUND) c.cleanup = {};
+            else released = false;
         }
         return saved && released ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
@@ -392,7 +392,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("uiharu.always-crit"), StringView("Always Crit"), StringView("Uiharu"), StringView("1.0.0"),
+          StringView("uiharu.always-crit"), StringView("Always Crit"), StringView("Uiharu / CarolBicsi"), StringView("1.0.1"),
           Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

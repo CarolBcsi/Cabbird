@@ -209,14 +209,19 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* user,std::uint32_t) noexcept {
         const bool hotkeys_saved = c.hotkeys.Stop();
         if (c.save_failed.load()) SettingsChanged(c);
         const bool settings_saved = c.save_queue.Flush();
-        if (!hotkeys_saved || c.save_failed.load() || !settings_saved) return {CABBIRD_STATUS_V1_FAILED,0,{}};
-        const auto released=c.windows->release_window(c.windows->user,c.window);
-        if (!Succeeded(released) && released.code!=CABBIRD_STATUS_V1_NOT_FOUND) return released;
-        c.window={};
-        const auto cleanup=c.lifecycle->unregister_stop_cleanup(c.lifecycle->user,c.cleanup);
-        if (!Succeeded(cleanup) && cleanup.code!=CABBIRD_STATUS_V1_NOT_FOUND) return cleanup;
-        c.cleanup={};
-        return Ok();
+        auto result = hotkeys_saved && !c.save_failed.load() && settings_saved
+            ? Ok() : CabbirdStatusV1{CABBIRD_STATUS_V1_FAILED,0,{}};
+        if (c.window.id) {
+            const auto released=c.windows->release_window(c.windows->user,c.window);
+            if (Succeeded(released) || released.code==CABBIRD_STATUS_V1_NOT_FOUND) c.window={};
+            else result=released;
+        }
+        if (c.cleanup.id) {
+            const auto cleanup=c.lifecycle->unregister_stop_cleanup(c.lifecycle->user,c.cleanup);
+            if (Succeeded(cleanup) || cleanup.code==CABBIRD_STATUS_V1_NOT_FOUND) c.cleanup={};
+            else result=cleanup;
+        }
+        return result;
     } catch (...) { return {CABBIRD_STATUS_V1_FAILED,0,{}}; }
 }
 void CABBIRD_CALL Unload(void* user) noexcept {
@@ -265,7 +270,7 @@ void CABBIRD_CALL Draw(void* user,const CabbirdUiServiceV1* ui) noexcept {
 } // namespace
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* d) {
     if(!d || d->struct_size<sizeof(*d) || d->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT,0,{}};
-    d->id=StringView("cabbird.move-speed");d->name=StringView("Move Speed");d->author=StringView("Cabbird");d->version=StringView("1.0.0");
+    d->id=StringView("cabbird.move-speed");d->name=StringView("Move Speed");d->author=StringView("Cabbird / CarolBicsi");d->version=StringView("1.0.1");
     d->on_load=Load;d->on_start=Start;d->on_stop=Stop;d->on_unload=Unload;d->on_update=Update;d->on_draw=Draw;
     return Ok();
 }

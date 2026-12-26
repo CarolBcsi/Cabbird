@@ -15,6 +15,7 @@
     "settings.early_skip_empty": "提前跳过从未出现的点位（加载慢时可能误跳）",
     "settings.skip_complete_chests": "跳过已完成的宝箱",
     "settings.start_index": "从第几个目标开始",
+    "settings.start_outside": "起始序号不能超过筛选后的目标数",
     "settings.unknown_names": "仅显示名称未识别项（只筛选列表）",
     "settings.hide_eagle_bite_bean": "默认隐藏普通鹰咬豆（Spawner ID 11602）",
     "settings.hide_dust_stone": "默认隐藏尘石（Spawner ID 10561）",

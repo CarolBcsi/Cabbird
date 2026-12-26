@@ -5,7 +5,7 @@
   "description": "Buys selected goods from home, Shining Treasures and Uni NPC shops.",
   "author": "Cabbird / Compeador / Stars426 / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "entry": "plugin.dll",
   "api": { "major": 1, "minMinor": 0, "maxMinor": 0 },
   "games": ["ap"],

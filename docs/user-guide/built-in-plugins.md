@@ -46,7 +46,7 @@
 | 玩家传送（Player Teleport） | `cabbird.player-teleport` | Cabbird / Yumouqianxia / CarolBicsi | 主线与支线分开追踪，大地图点选、Ctrl 点击、光标和自定义点位传送 |
 | 倍攻（Damage Multiplier） | `cabbird.damage-replay` | Cabbird, CarolBicsi | 分别设置自己与两名联机队友的伤害倍率或零伤害，调整怪物伤害并选择作用对象 |
 | 伤害回放（Damage Replay Viewer） | `carolbcsi.damage-stats` | CarolBicsi | 实时观测伤害，导入、恢复和对比战斗档案，查看增益覆盖和官方结算 |
-| 移动速度（Move Speed） | `cabbird.move-speed` | Cabbird | 角色及坐骑移动倍率、飞行坐骑升降倍率 |
+| 移动速度（Move Speed） | `cabbird.move-speed` | Cabbird / CarolBicsi | 角色及坐骑移动倍率、飞行坐骑升降倍率 |
 | 剧情工具（Story Tools） | `cabbird.story-tools` | Cabbird / KaynXu / CarolBicsi | 剧情、选项、教学与引导处理、批量接取支线、任务脱困及已达标奖励领取 |
 | 实体传送（Entity Teleport） | `cabbird.entity-teleport` | Cabbird / CarolBicsi | 筛选实体、指定坐标或带到玩家身边 |
 | 自由飞行（Free Flight） | `cabbird.free-flight` | Cabbird / CarolBicsi | 镜头方向自由移动、升降与悬停 |
@@ -68,7 +68,7 @@
 | 帧率解锁（FPS Unlock） | `uiharu.fps-unlock` | Uiharu, yzcjdxmx, CarolBicsi | 解锁帧率、失焦或最小化时独立限帧 |
 | 全局速度（Global Speed） | `uiharu.global-speed` | Uiharu | 缩放全局时间速度 |
 | 角色模型放大（Character Scale） | `cabbird.character-scale` | Cabbird / CarolBicsi | 放大或缩小当前受控角色的模型，可让相机跟随 |
-| 必定暴击（Always Crit） | `uiharu.always-crit` | Uiharu | 调整受控玩家伤害的暴击随机值 |
+| 必定暴击（Always Crit） | `uiharu.always-crit` | Uiharu / CarolBicsi | 调整受控玩家伤害的暴击随机值 |
 | 保留一滴血（Keep One HP） | `laoyb114514.keep-one-hp` | laoyb114514 / CarolBicsi | 用游戏自带血量锁把敌对怪物压在一滴血，含快捷键、刷新间隔与 BOSS/变体筛选 |
 | 性能调整（Performance Tuning） | `laoyb114514.performance-tuning` | laoyb114514 / CarolBicsi | 追帧、阴影、LOD、日志与内存清理选项，记录卡顿统计 |
 
@@ -698,7 +698,7 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一�
 
 ## Collectibles
 
-先扫描当前已准备的大地图，再开始逐个传送和交互。扫描读取地图静态配置，包含未加载区域的目标；
+先扫描当前已准备的大地图，再开始逐个传送和交互。起始序号以筛选后的目标列表为准。切图后请重新扫描，等待玩家数据时也可点击「停止」。扫描读取地图静态配置，包含未加载区域的目标；
 不包含其他地图或临时动态掉落物。本次收集数只接受同一目标的原生完成响应，且响应必须包含正数奖励；
 交互请求被接受或本地状态变为完成都不代表拾取成功。宝箱的世界物体完成状态不等于奖励已领取，
 扫描和执行都会保留这些箱子并尝试交互；只有对应目标的完成奖励响应才确认本次领取。
@@ -860,7 +860,7 @@ python -B tools/import_dorm_settings.py "D:\游戏工具\Cabbird" --apply
 石磨与工坊页可勾选“重新上线后继续正在运行的任务”（默认开启）：关游戏时仍在运行的任务连同剩余目标一起保存，
 下次上线自动接续，已下的订单不会重复；重新登录期间家园尚未加载时等待而不是停止。
 
-自动购买从家园、闪亮奇珍与尤尼 NPC 商店读取商品和库存，按勾选项、剩余可购数量与货币保留额依次购买；家园与闪亮奇珍共用家园货币和保留额；扫描不到商品时可重新扫描。折扣与商品角标一致时显示减免比例，能整除时同时显示折算原价。购买和保留余额只按成交价计算。
+自动购买从家园、闪亮奇珍与尤尼 NPC 商店读取商品和库存，按勾选项、剩余可购数量与货币保留额依次购买；家园与闪亮奇珍共用家园货币和保留额；扫描不到商品时可重新扫描。折扣与商品角标一致时显示减免比例，能整除时同时显示折算原价。购买和保留余额只按成交价计算。库存读数缺失时不计购买成功。若上一单还在等待结果，点击「停止」可取消排队中的下一轮。
 「上线后自动购买」默认关闭，勾选后从下次上线起购买已勾选商品，窗口关闭时也执行。玩家或商店尚未就绪时每 5 秒重试；手动开始、停止或完成后，本次登录不再自动启动。
 当前页、商品勾选、货币保留额和上线后自动购买开关均保存。
 

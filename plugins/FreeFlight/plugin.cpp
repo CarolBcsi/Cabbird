@@ -35,7 +35,8 @@ struct Context {
     ConfigStore config;
     Settings settings;
     std::mutex settingsMutex; // Hotkeys run on Lifecycle; widgets run on Render.
-    bool capturingHotkey{}, hotkeyError{};
+    std::atomic_bool capturingHotkey{};
+    bool hotkeyError{};
     CabbirdInputSnapshotV1 captureInput{sizeof(captureInput)};
     std::atomic_bool enabled{}, running{};
     std::atomic_bool noClip{true};
@@ -322,6 +323,16 @@ CabbirdStatusV1 CABBIRD_CALL ReadCamera(void* raw, const CabbirdIl2CppApiV1* api
 void CABBIRD_CALL Update(void* raw, double) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
+        // Closing the host menu may stop Draw before the recorder loses focus.
+        if (c.capturingHotkey.load()) {
+            std::scoped_lock lock(c.settingsMutex);
+            CabbirdWindowStateV1 state{sizeof(state)};
+            CabbirdInputSnapshotV1 sample{sizeof(sample)};
+            if (!Succeeded(c.windows->state(c.windows->user, c.window, &state)) || !state.open ||
+                !Succeeded(c.input->snapshot(c.input->user, &sample)) ||
+                (c.captureInput.capture_flags && !(sample.capture_flags & c.captureInput.capture_flags)))
+                c.capturingHotkey = false;
+        }
         if (!c.running.load() || !c.enabled.load()) { static_cast<void>(ReleaseMotion(c)); return; }
         CabbirdUnityPlayerSnapshotV1 player{sizeof(player)};
         if (!Succeeded(c.player->snapshot(c.player->user, &player)) ||
@@ -437,11 +448,13 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         c.capturingHotkey = false;
         if (c.window.id) {
             const auto status = c.windows->release_window(c.windows->user, c.window);
-            released = released && (Succeeded(status) || status.code == CABBIRD_STATUS_V1_NOT_FOUND); c.window = {};
+            if (Succeeded(status) || status.code == CABBIRD_STATUS_V1_NOT_FOUND) c.window = {};
+            else released = false;
         }
         if (c.cleanup.id) {
             const auto status = c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.cleanup);
-            released = released && (Succeeded(status) || status.code == CABBIRD_STATUS_V1_NOT_FOUND); c.cleanup = {};
+            if (Succeeded(status) || status.code == CABBIRD_STATUS_V1_NOT_FOUND) c.cleanup = {};
+            else released = false;
         }
         return saved && released ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
@@ -457,7 +470,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             return;
         }
         std::int32_t visible{};
-        if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) return;
+        if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) { c.capturingHotkey = false; return; }
         struct End { Context& c; ~End() { static_cast<void>(c.windows->end(c.windows->user, c.window)); } } end{c};
         if (!visible) { c.capturingHotkey = false; return; }
         const auto before = c.settings;
@@ -474,7 +487,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     descriptor->id = StringView("cabbird.free-flight"); descriptor->name = StringView("Free Flight");
-    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.0.0");
+    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.0.1");
     descriptor->on_load = Load; descriptor->on_start = Start; descriptor->on_stop = Stop;
     descriptor->on_unload = Unload; descriptor->on_update = Update; descriptor->on_draw = Draw;
     return Ok();

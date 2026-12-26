@@ -398,7 +398,7 @@ struct Model {
     Phase phase{Phase::Stopped};
     Failure failure{};
     std::uint32_t total{}, visited{}, completed{}, skipped{}, unknownSkipped{};
-    bool scanValid{};
+    bool scanValid{}, waitingPlayer{};
     // Targets walked past because their category is switched off; the progress line subtracts them.
     std::uint32_t filtered{};
     // Skip breakdown: already complete, never appeared, unsupported action, timed out.
@@ -437,7 +437,6 @@ struct Context {
     ConfigSaveQueue saves;
     cabbird::plugins::FeatureHotkeys hotkeys;
     // One-shot teleport request raised by a row button, resolved on the game thread.
-    std::atomic<bool> manualRequested{false};
     std::atomic<std::int32_t> manualTarget{0};
     CabbirdGenerationHandleV1 window{};
     Settings settings;
@@ -455,6 +454,8 @@ struct Context {
     std::vector<std::size_t> routeIndex;
     // Category selection the current run started with; changing it restarts the route from the top.
     std::vector<std::int32_t> runCategories;
+    std::uint32_t runStartIndex{};
+    int runChests{}, runCollections{};
     int runHideEagleBiteBean{}, runHideDustStone{}, runHideShrubs{};
     std::string runNameFilter;
     bool runDistanceSort{};
@@ -564,7 +565,8 @@ std::int32_t EffectiveCategoryId(const Target& target) {
     return target.categoryId;
 }
 bool TargetEnabled(const Settings& settings, const Target& target) {
-    if (target.chest) return true;
+    if (target.chest) return settings.chests != 0;
+    if (!settings.collections) return false;
     if (HiddenBySettings(settings.hideEagleBiteBean, settings.hideDustStone,
             settings.hideShrubs, target))
         return false;
@@ -656,10 +658,11 @@ bool NormalizeCategoriesAfterScan(Context& c) {
     while (settings) {
         Settings updated = *settings;
         bool changed = MigrateLegacyCategoryIds(c, updated);
-        if (!updated.categories.empty()) {
+        if (!updated.categories.empty() && updated.collections) {
             const bool any = std::any_of(c.queue.begin(), c.queue.end(),
                 [&](const Target& target) {
-                    return !target.chest && TargetEnabled(updated, target);
+                    return !target.chest && std::find(updated.categories.begin(), updated.categories.end(),
+                        target.effectiveCategoryId) != updated.categories.end();
                 });
             if (!any) {
                 updated.categories.clear();
@@ -697,15 +700,23 @@ CabbirdStatusV1 BindHotkeys(Context& c, const CabbirdHostApiV1* host) {
     using Hotkeys = cabbird::plugins::FeatureHotkeys;
     std::vector<Hotkeys::Entry> entries;
     entries.push_back({"collect.scan", "action.scan", "Scan", {}, {}, [&c] {
-        if (!Executing(c.game.phase)) c.command.store(Command::Scan);
+        const auto settings = c.options.load();
+        if (!Executing(c.game.phase) && !c.game.waitingPlayer && settings && (settings->chests || settings->collections))
+            c.command.store(Command::Scan);
     }, {}});
     entries.push_back({"collect.start", "action.start", "Start", {}, {}, [&c] {
         const bool resume = c.game.phase == Phase::Stopped || c.game.phase == Phase::Unavailable;
-        if (!Executing(c.game.phase) && c.game.scanValid && c.game.total && (c.game.phase == Phase::Ready || resume))
+        const auto settings = c.options.load();
+        if (!Executing(c.game.phase) && !c.game.waitingPlayer && c.game.scanValid && settings &&
+            settings->startIndex <= c.game.total &&
+            (c.game.phase == Phase::Ready || resume))
             c.command.store(Command::Start);
     }, {}});
     entries.push_back({"collect.stop", "action.stop", "Stop", {}, {}, [&c] {
-        if (Executing(c.game.phase)) { c.hold.Cancel(); c.command.store(Command::Stop); }
+        if (Executing(c.game.phase) || c.game.waitingPlayer || c.manualTarget.load() || c.command.load() != Command::None) {
+            c.hold.Cancel();
+            c.command.store(Command::Stop);
+        }
     }, {}});
     return c.hotkeys.Bind(host, c.text, std::move(entries));
 }
@@ -1152,6 +1163,8 @@ void Advance(Context& c, bool completed, bool unknown = false, RouteState result
     c.queue[index].route = completed ? RouteState::Complete : unknown ? RouteState::UnknownTimeout : result;
     Changed(c, index);
     if (completed) ++c.game.completed;
+    else if (result == RouteState::Filtered || result == RouteState::FilteredByName ||
+             result == RouteState::FilteredByDistance) ++c.game.filtered;
     else {
         ++c.game.skipped;
         switch (result) {
@@ -1176,6 +1189,7 @@ struct Work {
     Context* context;
     CabbirdUnityPlayerSnapshotV1 player;
     Command command;
+    std::int32_t manualTarget{};
 };
 CabbirdStatusV1 Execute(Work& work, const CabbirdIl2CppApiV1& api) {
     auto& c = *work.context;
@@ -1185,7 +1199,7 @@ CabbirdStatusV1 Execute(Work& work, const CabbirdIl2CppApiV1& api) {
         return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
     }
     const bool identityChanged = c.scene != work.player.generation || c.playerId != work.player.entity_id;
-    if (work.command != Command::Scan && (work.command == Command::Start || identityChanged)) {
+    if (work.command != Command::Scan && (work.command == Command::Start || work.manualTarget || identityChanged)) {
         const auto world = c.collector.CheckScanWorld(runtime);
         if (world != ScanWorld::Current) {
             if (world == ScanWorld::Changed) c.game.scanValid = false;
@@ -1205,6 +1219,21 @@ CabbirdStatusV1 Execute(Work& work, const CabbirdIl2CppApiV1& api) {
                 c.queue[index].route = RouteState::Queued; Changed(c, index);
             }
         }
+    }
+    if (work.manualTarget) {
+        const auto found = std::find_if(c.queue.begin(), c.queue.end(),
+            [&](const Target& item) { return item.mapId == work.manualTarget; });
+        if (!c.game.scanValid || found == c.queue.end()) {
+            Fail(c, Failure::Scene, "Manual teleport target expired");
+            return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        }
+        CabbirdUnityPlayerWriteRequestV1 request{sizeof(request)};
+        request.entity_id = work.player.entity_id;
+        const auto position = TeleportPosition(*found);
+        std::copy(position.begin(), position.end(), request.position);
+        const auto status = c.teleport->teleport(c.teleport->user, &request);
+        if (!Succeeded(status)) Fail(c, Failure::Teleport, StatusDetail("manual teleport", status));
+        return status;
     }
     if (work.command == Command::Scan) {
         const auto settings = c.options.load();
@@ -1284,6 +1313,8 @@ CabbirdStatusV1 Execute(Work& work, const CabbirdIl2CppApiV1& api) {
         const bool fresh = routeOrderIncomplete ||
             (c.game.phase != Phase::Stopped && c.game.phase != Phase::Unavailable) ||
             (settings && (c.runCategories != settings->categories ||
+                c.runStartIndex != settings->startIndex ||
+                c.runChests != settings->chests || c.runCollections != settings->collections ||
                 c.runHideEagleBiteBean != settings->hideEagleBiteBean ||
                 c.runHideDustStone != settings->hideDustStone ||
                 c.runHideShrubs != settings->hideShrubs ||
@@ -1327,20 +1358,23 @@ CabbirdStatusV1 Execute(Work& work, const CabbirdIl2CppApiV1& api) {
             c.lastDistanceViewRefresh = Clock::now();
             c.viewDirty.store(true, std::memory_order_release);
             if (ConsumeViewDirty(c)) RebuildView(c);
-            BuildRouteOrder(c, c.runDistanceSort);
-            c.game.visited = 0;
-            c.game.listStart = 0;
             const auto position = settings && settings->startIndex > 0 ? settings->startIndex - 1 : 0;
-            if (position < c.view.size() && !c.view.empty() && !c.queue.empty()) {
-                const auto index = static_cast<std::size_t>(c.view[position] - c.queue.data());
-                if (index < c.queue.size()) {
-                    c.game.visited = static_cast<std::uint32_t>(c.routeIndex[index]);
-                    c.game.listStart = position;
-                }
+            if (position >= c.view.size()) {
+                c.routeOrder.clear();
+                c.routeIndex.clear();
+                Fail(c, Failure::Scan, "Start index exceeds the filtered target count");
+                return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
             }
+            BuildRouteOrder(c, c.runDistanceSort);
+            const auto index = static_cast<std::size_t>(c.view[position] - c.queue.data());
+            c.game.visited = static_cast<std::uint32_t>(c.routeIndex[index]);
+            c.game.listStart = position;
             c.game.completed = c.game.skipped = c.game.unknownSkipped = 0;
             if (settings) {
                 c.runCategories = settings->categories;
+                c.runStartIndex = settings->startIndex;
+                c.runChests = settings->chests;
+                c.runCollections = settings->collections;
                 c.runHideEagleBiteBean = settings->hideEagleBiteBean;
                 c.runHideDustStone = settings->hideDustStone;
                 c.runHideShrubs = settings->hideShrubs;
@@ -1369,6 +1403,7 @@ CabbirdStatusV1 Execute(Work& work, const CabbirdIl2CppApiV1& api) {
         c.attempts = 0; c.consecutiveFailures = 0; c.retryAt = {};
     }
     if (!Executing(c.game.phase)) return Ok();
+    bool allowMoreHits = true;
     {
         const auto settings = c.options.load();
         while (c.game.visited < c.routeOrder.size()) {
@@ -1380,8 +1415,19 @@ CabbirdStatusV1 Execute(Work& work, const CabbirdIl2CppApiV1& api) {
                 (!c.runDistanceFilter || (c.runDistanceOriginValid &&
                     WithinDistance(c.runDistanceOrigin, target, c.runDistanceMeters)));
             if (categoryEnabled && nameMatches && distanceMatches) break;
-            target.route = !categoryEnabled ? RouteState::Filtered :
+            // A sent interaction still owns its receipt. Never apply it to the
+            // next row after a filter edit, or send further hits for a hidden row.
+            if (c.game.phase == Phase::Interacting) {
+                allowMoreHits = false;
+                break;
+            }
+            const auto filtered = !categoryEnabled ? RouteState::Filtered :
                 !nameMatches ? RouteState::FilteredByName : RouteState::FilteredByDistance;
+            if (c.game.phase == Phase::Settling || c.deadline != Clock::time_point{} || c.attempts) {
+                Advance(c, false, false, filtered);
+                return Ok();
+            }
+            target.route = filtered;
             Changed(c, index);
             ++c.game.visited;
             ++c.game.filtered;
@@ -1486,7 +1532,7 @@ CabbirdStatusV1 Execute(Work& work, const CabbirdIl2CppApiV1& api) {
                 target.route = RouteState::Waiting; Changed(c, RouteQueueIndex(c));
                 c.settled = now + std::chrono::duration_cast<Clock::duration>(
                     std::chrono::duration<double>(c.options.load()->settleSeconds));
-                c.deadline = now + std::chrono::duration_cast<Clock::duration>(
+                c.deadline = c.settled + std::chrono::duration_cast<Clock::duration>(
                     std::chrono::duration<double>(c.options.load()->readySeconds));
             }
         }
@@ -1558,14 +1604,15 @@ CabbirdStatusV1 Execute(Work& work, const CabbirdIl2CppApiV1& api) {
         const auto state = c.collector.Completion(runtime, target, &transient);
         if (target.completion != state) { target.completion = state; Changed(c, RouteQueueIndex(c)); }
         if (c.collector.RewardConfirmed()) { LogTargetResult(c, target, "reward_confirmed"); Advance(c, true); }
-        else if (state == CompletionState::Complete && c.preCompletion != CompletionState::Complete) {
+        else if (state == CompletionState::Complete && c.preCompletion == CompletionState::Incomplete) {
             // Some native actions never surface the reward packet to the observer, but the server
             // completion flag flipping during this interaction is this run's own evidence.
             LogTargetResult(c, target, "completed_by_state_transition");
             Advance(c, true);
         }
         else if (transient && now < c.deadline) return Ok();
-        else if (c.collector.LastHitCollection() && c.hitsIssued > 0 && c.hitsIssued < kHitAttempts && now >= c.nextHit) {
+        else if (allowMoreHits && now < c.deadline && c.collector.LastHitCollection() &&
+                 c.hitsIssued > 0 && c.hitsIssued < kHitAttempts && now >= c.nextHit) {
             // Chopping and mining nodes lose one damage step per hit, so keep hitting while the
             // server has not reported the collection yet.
             ++c.hitsIssued;
@@ -1599,19 +1646,28 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         if (!c.active.load()) return;
         ApplyLatestPlayerSample(c);
         if (!c.hotkeys.Update()) Fail(c, Failure::Services, "Collection feature hotkeys could not be applied");
-        const auto command = c.command.exchange(Command::None);
+        auto command = c.command.exchange(Command::None);
+        const auto requested = c.manualTarget.exchange(0);
+        const auto manual = c.game.scanValid && command != Command::Stop && command != Command::Scan ? requested : 0;
+        if (manual) command = Command::None;
+        c.game.waitingPlayer = false;
 
-        if (command == Command::Stop) {
-            c.hold.End();
+        // Manual movement cancels a running route first. A stop or rescan
+        // consumes any outstanding row selection without carrying it forward.
+        if (command == Command::Stop || (manual && Executing(c.game.phase))) {
+            const bool motionReleased = c.hold.End();
             const bool released = c.collector.CancelScan(c.il2cpp);
-            if (c.game.phase == Phase::Scanning) { c.game.scanValid = false; c.scanLogPending = false; }
+            c.scanLogPending = false;
+            if (c.game.phase == Phase::Scanning) c.game.scanValid = false;
             else if (Executing(c.game.phase) && c.game.visited < c.routeOrder.size()) {
                 const auto index = RouteQueueIndex(c);
                 c.queue[index].route = RouteState::Stopped; Changed(c, index);
             }
             c.game.phase = Phase::Stopped; c.game.failure = {};
-            if (!released) Fail(c, Failure::Binding, "il2cpp.release_handles failed");
-            Publish(c); return;
+            c.deadline = {};
+            if (!released || !motionReleased)
+                Fail(c, Failure::Binding, !released ? "il2cpp.release_handles failed" : "player motion hold release failed");
+            if (!manual || !released || !motionReleased) { Publish(c); return; }
         }
         if (command == Command::Scan) {
             if (!c.scanLogPending) {
@@ -1633,11 +1689,16 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         }
         // A pending manual teleport has to get past this idle shortcut, because it is handled below
         // and does not go through the route state machine.
-        if (command == Command::None && !Executing(c.game.phase) && !c.manualRequested.load()) { Publish(c); return; }
+        if (command == Command::None && !Executing(c.game.phase) && !manual) { Publish(c); return; }
         if (!c.collector.Available()) { Fail(c, Failure::Profile); ScanLog(c); Publish(c); return; }
         CabbirdUnityPlayerSnapshotV1 player{sizeof(player)};
         const auto playerStatus = c.player->snapshot(c.player->user, &player);
         if (!Succeeded(playerStatus) || !PlayerValid(player)) {
+            if (manual) {
+                Fail(c, Failure::Player, StatusDetail("manual teleport player.snapshot", playerStatus));
+                Publish(c);
+                return;
+            }
             if (command == Command::Scan && !c.scanPlayerWaitLogged && c.core && c.core->log) {
                 const auto detail = StatusDetail("player.snapshot", playerStatus) +
                     " flags=" + std::to_string(player.flags) + " entityId=" + std::to_string(player.entity_id);
@@ -1654,43 +1715,17 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             const bool transient = c.deadline == Clock::time_point{} ||
                 now < c.deadline + std::chrono::seconds(2);
             if (transient) {
-                if (command != Command::None) c.command.store(command, std::memory_order_release);
+                if (command != Command::None) {
+                    auto idle = Command::None;
+                    c.game.waitingPlayer = c.command.compare_exchange_strong(idle, command);
+                }
                 Publish(c);
                 return;
             }
             c.collector.CancelScan(c.il2cpp);
             Fail(c, Failure::Player, StatusDetail("player.snapshot", playerStatus)); ScanLog(c); Publish(c); return;
         }
-        if (c.manualRequested.exchange(false)) {
-            const auto requested = c.manualTarget.exchange(0);
-            // A manual teleport wins over the running route: stop it first so the state machine
-            // cannot pull the player straight back to its own target.
-            if (Executing(c.game.phase)) {
-                c.hold.End();
-                static_cast<void>(c.collector.CancelInteraction(c.il2cpp));
-                c.game.phase = Phase::Stopped;
-                c.deadline = {};
-            }
-            const auto found = std::find_if(c.queue.begin(), c.queue.end(),
-                [&](const Target& item) { return item.mapId == requested; });
-            // Only failures are worth a log line: a successful manual teleport is visible on screen.
-            std::string failure;
-            if (found == c.queue.end()) failure = "not in queue";
-            else if (!c.teleport) failure = "teleport service unavailable";
-            else {
-                CabbirdUnityPlayerWriteRequestV1 request{sizeof(request)};
-                request.entity_id = player.entity_id;
-                const auto position = TeleportPosition(*found);
-                std::copy(position.begin(), position.end(), request.position);
-                const auto status = c.teleport->teleport(c.teleport->user, &request);
-                if (!Succeeded(status)) failure = "failed=" + std::to_string(status.code);
-            }
-            if (!failure.empty() && c.core && c.core->log) {
-                const std::string detail = "manual teleport rejected: " + failure;
-                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(detail));
-            }
-        }
-        Work work{&c, player, command};
+        Work work{&c, player, command, manual};
         // Keep the append boundary so existing targets retain their immutable display records.
         firstNewTarget = c.queue.size();
         hasAppendBoundary = true;
@@ -1954,7 +1989,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         struct End { Context& c; ~End() { c.windows->end(c.windows->user, c.window); } } end{c};
         if (!visible) { c.hotkeys.CancelCapture(); return; }
         const auto model = c.model.load();
-        const bool busy = model && Executing(model->phase);
+        const bool busy = (model && (Executing(model->phase) || model->waitingPlayer)) ||
+            c.command.load() != Command::None || c.manualTarget.load() != 0;
         if (const auto settings = c.options.load(); settings && c.settings != *settings)
             c.settings = *settings;
         const auto now = Clock::now();
@@ -1980,15 +2016,10 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 c.playerSnapshotGenerationValid = true;
             }
             if (sceneGenerationChanged) {
-                // A new lifecycle invalidates coordinates and any distance origin from the old scene.
+                // ApplyLatestPlayerSample handles the Game-domain origin.
+                // An active route keeps its starting point until stopped.
                 c.playerPositionValid = false;
                 c.playerSnapshotUnavailableSince = {};
-                c.latestPlayerSample.store({}, std::memory_order_release);
-                c.playerSampleAppliedAt = {};
-                c.distanceOriginGenerationValid = false;
-                c.distanceOrigin.store({}, std::memory_order_release);
-                // Rebuild any view whose distance filter or sort used the previous scene origin.
-                c.viewDirty.store(true, std::memory_order_release);
                 c.lastPlayerSnapshotFailure.clear();
             }
             const auto snapshotReason = PlayerSnapshotReason(snapshot);
@@ -2063,6 +2094,10 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 "Name filter is locked while collecting.")));
         }
         c.ui->input_uint32(c.ui->user, StringView(c.text.Text("settings.start_index", "Start at target number")), &c.settings.startIndex, 1, 10);
+        c.settings.startIndex = std::clamp(c.settings.startIndex, 1u, 1000000u);
+        if (!busy && model && model->scanValid && model->total && c.settings.startIndex > model->total)
+            c.ui->text(c.ui->user, StringView(c.text.Text("settings.start_outside",
+                "Choose a starting number within the filtered targets")));
         if (model && !model->categories.empty()) {
             c.ui->text(c.ui->user, StringView(c.text.Text("settings.categories",
                 "Collectible categories (all selected by default)")));
@@ -2104,12 +2139,13 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             !c.playerPositionValid)
             c.ui->text(c.ui->user, StringView(c.text.Text("settings.distance_unavailable",
                 "Player coordinates are unavailable; distance filtering and sorting are unavailable.")));
-        if (c.ui->button_enabled(c.ui->user, StringView(c.text.Text("action.scan", "Scan")), 0, 0, !busy))
+        if (c.ui->button_enabled(c.ui->user, StringView(c.text.Text("action.scan", "Scan")), 0, 0,
+                !busy && (c.settings.chests || c.settings.collections)))
             c.command.store(Command::Scan);
         const bool resume = model && (model->phase == Phase::Stopped || model->phase == Phase::Unavailable);
         const auto startLabel = resume ? c.text.Text("action.resume", "Resume") : c.text.Text("action.start", "Start");
         if (c.ui->button_enabled(c.ui->user, StringView(startLabel), 0, 0,
-                !busy && model && model->scanValid && model->total > 0 &&
+                !busy && model && model->scanValid && c.settings.startIndex <= model->total &&
                 (!(c.settings.distanceFilter || c.settings.sortColumn == kDistanceSortColumn) ||
                     c.playerPositionValid) &&
                 (model->phase == Phase::Ready || resume))) c.command.store(Command::Start);
@@ -2220,9 +2256,9 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                     // Each row needs its own widget id, otherwise the repeated label collapses to one id.
                     const std::string teleportLabel = std::string(c.text.Text("action.teleport", "Teleport")) +
                         "##teleport" + std::to_string(target.mapId);
-                    if (c.ui->button_enabled(c.ui->user, StringView(teleportLabel), 0, 0, true)) {
+                    if (c.ui->button_enabled(c.ui->user, StringView(teleportLabel), 0, 0,
+                            model && model->scanValid && !model->waitingPlayer && target.mapId > 0)) {
                         c.manualTarget.store(target.mapId);
-                        c.manualRequested.store(true);
                     }
 
                 }
@@ -2408,7 +2444,7 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
 CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        c.active.store(false); c.command.store(Command::None);
+        c.active.store(false); c.command.store(Command::None); c.manualTarget.store(0);
         // The motion hold belongs to the player service and is dropped with the generation anyway,
         // so a refused release must not quarantine this plugin on reload.
         if (!c.hold.Release()) LogStopFailure(c, "player motion hold release refused");

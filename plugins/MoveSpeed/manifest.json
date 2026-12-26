@@ -2,9 +2,9 @@
   "schemaVersion": 2,
   "id": "cabbird.move-speed",
   "name": "Move Speed",
-  "author": "Cabbird",
+  "author": "Cabbird / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Scales verified locomotion and mount flight inputs while preserving ordinary jump curves and global time.",
   "entry": "plugin.dll",
   "api": {
