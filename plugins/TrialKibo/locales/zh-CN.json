@@ -284,6 +284,11 @@
     "picker.appearance": "外观",
     "picker.talents": "家园天赋",
     "picker.use": "使用",
-    "picker.presets": "预设"
+    "picker.presets": "预设",
+    "catalog.missing": "数据表缺少或为空：{0}，请检查文件后刷新列表",
+    "catalog.fallback": "自定义表无法读取，已使用内置表：{0}",
+    "catalog.missing_skin": "当前奇波无法使用已保存的装扮 {0}",
+    "catalog.reset_skin": "改用默认装扮",
+    "error.ambiguous-name": "“{0}”有多条同名记录，请输入编号"
   }
 }

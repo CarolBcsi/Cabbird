@@ -51,11 +51,13 @@ void from_json(const Json& j, Settings& s) {
     s.interval = j.value("interval", s.interval);
     s.maxSends = j.value("maxSends", s.maxSends);
     const auto found = j.find("categories");
-    if (found == j.end() || !found->is_array()) return;
+    if (found == j.end()) return;
     const auto& stored = *found;
+    Require(stored.is_array() && (stored.size() == 4 || stored.size() == 5),
+            "Invalid auto loot category list");
     if (stored.size() == 4) {
         for (std::size_t index{}; index < 4; ++index) s.categories[index] = stored[index].get<int>();
-    } else if (stored.size() == 5) {
+    } else {
         // 0 chests, 1 collections, 2 astraxioms, 3 chest hints (dropped), 4 all default interactions.
         s.categories[0] = stored[0].get<int>();
         s.categories[1] = stored[1].get<int>();
@@ -177,6 +179,7 @@ public:
         for (const auto type : types_) readIds(type, ids_);
         readIds(itemType_, itemIds_);
         if (placesLocal_ == reinterpret_cast<std::uintptr_t>(local)) return;
+        cache_.clear();
         // The place of an object does not change while the scene stays, so one walk per scene is
         // enough. Both calls are taken by name only: the return type of `get_MapMgr` does not match
         // the name the metadata carries, so a shape-checked resolve refuses it.
@@ -389,7 +392,7 @@ struct Context {
     CabbirdGenerationHandleV1 window{};
     Metadata methods;
     ChestObjects chests;
-    bool chestsTried{};
+    bool callbackEntered{};
     ULONGLONG chestsNext{};
     Interactions interactions;
     Hook update;
@@ -424,7 +427,9 @@ CabbirdStatusV1 BindHotkeys(Context& c, const CabbirdHostApiV1* host) {
     toggle("pickup.enabled", "settings.enabled", "Enable auto loot", [](Settings& s) -> int& { return s.enabled; });
     toggle("pickup.items", "settings.items", "Loose items", [](Settings& s) -> int& { return s.items; });
     toggle("pickup.breakable", "settings.breakable", "Breakable resources", [](Settings& s) -> int& { return s.breakable; });
-    toggle("pickup.chests", "settings.chests", "Enemy chests", [](Settings& s) -> int& { return s.categories[0]; });
+    toggle("pickup.chests", "settings.chests", "World and enemy chests", [](Settings& s) -> int& { return s.categories[0]; });
+    toggle("pickup.collections", "settings.collections", "Collections", [](Settings& s) -> int& { return s.categories[1]; });
+    toggle("pickup.default-all", "settings.default-all", "All default interactions (may trigger other actions)", [](Settings& s) -> int& { return s.categories[3]; });
     toggle("pickup.instant-mining", "settings.instant_mining", "Instant resource gathering", [](Settings& s) -> int& { return s.instantMining; });
     toggle("pickup.oculus", "settings.astraxioms", "Astraxioms", [](Settings& s) -> int& { return s.categories[2]; });
     toggle("pickup.books", "settings.books", "Books and voice records", [](Settings& s) -> int& { return s.books; });
@@ -441,10 +446,9 @@ CabbirdStatusV1 BindHotkeys(Context& c, const CabbirdHostApiV1* host) {
 CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
     auto& c = *static_cast<Context*>(raw);
     c.running.store(false, std::memory_order_release);
-    if (!c.hotkeys.ReleaseHolds()) return Status(CABBIRD_STATUS_V1_FAILED);
     c.itemPickup.Reset();
     c.mining.Reset();
-    return Ok();
+    return c.hotkeys.ReleaseHolds() ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
 }
 using UpdateFn = void(CABBIRD_CALL*)(Object*, float, const Method*);
 void CABBIRD_CALL InteractUpdate(Object* self, float delta, const Method* method) noexcept {
@@ -461,6 +465,7 @@ void CABBIRD_CALL InteractUpdate(Object* self, float delta, const Method* method
 }
 CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
     auto& c = *static_cast<Context*>(raw);
+    c.callbackEntered = true;
     try {
         Require(api && api->struct_size >= sizeof(*api) && api->api_version == 2 && ApiAvailable(&api->v1), "IL2CPP API unavailable");
         const Runtime runtime(api->v1);
@@ -472,31 +477,32 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
         const auto* options = &c.effective;
         if (!options || !options->enabled) return Ok();
         const auto player = ReadPlayer(c.player);
+        if (!PlayerValid(player)) { c.mining.Reset(); return Ok(); }
+        const auto now = GetTickCount64();
+        // Finish pending gathers first. Their retries and final interactions
+        // share the player's per-tick limit with items, books and new actions.
+        auto remaining = *options;
+        remaining.maxSends -= c.mining.Tick(*api, options->instantMining && options->breakable &&
+                                            options->categories[1], now, options->maxSends);
+        if (remaining.maxSends <= 0 || c.itemPickup.Tick(*api, player, remaining, now) >= remaining.maxSends)
+            return Ok();
         std::function<bool(Object*)> instantMining = options->instantMining
             ? std::function<bool(Object*)>([&](Object* object) {
                 return c.mining.Begin(*api, object, GetTickCount64());
             })
             : std::function<bool(Object*)>{};
-        const auto sent = c.itemPickup.Tick(*api, player, *options, GetTickCount64());
-        const auto now = GetTickCount64();
-        c.mining.Tick(*api, options->instantMining && options->breakable && options->categories[1], now);
-        if (sent >= options->maxSends) return Ok();
-        if (!c.chests.Ready() && !c.chestsTried) {
-            c.chestsTried = true;
-            if (!c.chests.Bind(c.methods, runtime)) {
-                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
-                    StringView("Auto Loot: the chest object types of the map are unavailable"));
-            }
-        }
-        if (c.chests.Ready() && GetTickCount64() >= c.chestsNext) {
-            c.chestsNext = GetTickCount64() + 2000;
-            c.chests.Refresh(c.methods, runtime);
-
+        if ((options->categories[0] || options->categories[3]) && now >= c.chestsNext) {
+            c.chestsNext = now + 2000;
+            if (c.chests.Ready() || c.chests.Bind(c.methods, runtime))
+                c.chests.Refresh(c.methods, runtime);
+            else
+                Failure(c, "The chest object types of the map are unavailable");
         }
 
         c.interactions.Run(c.methods, runtime, player, std::clamp(options->distance, 1.f, kMaximumDistance),
             [&](CabbirdIl2CppObjectV1* object, std::string_view action) {
-                return Accept(*options, action, action == kDefaultAction && c.chests.Manual(c.methods, runtime, object));
+                return Accept(*options, action) &&
+                    (action != kDefaultAction || !c.chests.Manual(c.methods, runtime, object));
             }, true, nullptr,
             options->categories[3] != 0 ? 2 : 1,
             [&](CabbirdIl2CppObjectV1* object, std::string_view) {
@@ -576,6 +582,8 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
 CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw); c.running.store(false, std::memory_order_release);
+        const bool saved = c.config.Stop();
+        if (!saved) Failure(c, "Settings could not be saved");
         if (c.cleanup.id) {
             const auto released = c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.cleanup);
             if (!Succeeded(released) && released.code != CABBIRD_STATUS_V1_NOT_FOUND) return released;
@@ -584,7 +592,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         auto status = c.update.Release(c.hooks);
         if (!c.hotkeys.Stop()) status = Status(CABBIRD_STATUS_V1_FAILED);
         c.mining.Reset();
-        if (!c.config.Stop()) { Failure(c, "Settings could not be saved"); status = Status(CABBIRD_STATUS_V1_FAILED); }
+        if (!saved) status = Status(CABBIRD_STATUS_V1_FAILED);
         if (c.window.id) {
             const auto released = c.windows->release_window(c.windows->user, c.window);
             if (Succeeded(released) || released.code == CABBIRD_STATUS_V1_NOT_FOUND) c.window = {};
@@ -604,19 +612,29 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         if (const auto desired = c.options.load()) c.effective = *desired;
         if (!c.hotkeys.Update()) Failure(c, "Feature hotkeys could not be applied");
         const auto* options = &c.effective;
-        if (!options->enabled) { c.mining.Reset(); return; }
+        if (!options->enabled) {
+            if (c.next) {
+                c.mining.Reset();
+                c.itemPickup.Reset();
+                c.next = c.chestsNext = 0;
+                std::scoped_lock lock(c.logMutex);
+                c.lastFailure.clear();
+            }
+            return;
+        }
         if (c.exploration.Busy()) return;
         const auto now = GetTickCount64();
         if (now < c.next) return;
         c.next = now + static_cast<ULONGLONG>(options->interval * 1000.f);
+        c.callbackEntered = false;
         const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, Tick, &c);
-        if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_UNAVAILABLE) Failure(c, "Game runtime callback was refused");
-    } catch (...) {}
+        if (!Succeeded(status) && !c.callbackEntered) Failure(c, "Game runtime callback was refused");
+    } catch (...) { Failure(*static_cast<Context*>(raw), "Unexpected auto loot update failure"); }
 }
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        if (!ui || ui->struct_size < sizeof(*ui) || !ui->checkbox || !ui->slider_float || !c.window.id) return;
+        if (!ui || ui->struct_size < sizeof(*ui) || !ui->checkbox || !c.window.id) return;
         std::unique_lock settingsLock(c.settingsMutex);
         const auto before = c.settings;
         const WindowFrame window(c.windows, c.window);
@@ -625,21 +643,27 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             ui->checkbox(ui->user, StringView(c.text.Text("settings.enabled", "Enable auto loot")), &c.settings.enabled);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.items", "Loose items")), &c.settings.items);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.breakable", "Breakable resources")), &c.settings.breakable);
-            ui->slider_float(ui->user, StringView(c.text.Text("settings.interval", "Interval (s)")), &c.settings.interval, 0.f, 3.f);
+            if (ui->slider_float) {
+                ui->slider_float(ui->user, StringView(c.text.Text("settings.interval", "Interval (s)")), &c.settings.interval, 0.f, 3.f);
+                c.settings.interval = std::clamp(c.settings.interval, 0.f, 3.f);
+            }
             ui->checkbox(ui->user, StringView(c.text.Text("settings.instant_mining", "Instant resource gathering")), &c.settings.instantMining);
             if (ui->input_uint32) {
                 auto budget = static_cast<std::uint32_t>(c.settings.maxSends);
                 if (ui->input_uint32(ui->user, StringView(c.text.Text("settings.budget", "Interactions per tick")), &budget, 1, 1))
                     c.settings.maxSends = static_cast<int>(std::clamp(budget, 1u, 8u));
             }
-            ui->slider_float(ui->user, StringView(c.text.Text("settings.distance", "Distance (m)")), &c.settings.distance, 1.f, kMaximumDistance);
-    c.settings.gatherDistance = std::clamp(c.settings.gatherDistance, 1.f, kMaximumGather);
-    ui->slider_float(ui->user,
-                     StringView(c.text.Text("settings.gather_distance", "Gathering distance (m)")),
-                     &c.settings.gatherDistance, 1.f, kMaximumGather);
-            c.settings.distance = std::clamp(c.settings.distance, 1.f, kMaximumDistance);
-            ui->checkbox(ui->user, StringView(c.text.Text("settings.chests", "Enemy chests")), &c.settings.categories[0]);
+            if (ui->slider_float) {
+                ui->slider_float(ui->user, StringView(c.text.Text("settings.distance", "Distance (m)")), &c.settings.distance, 1.f, kMaximumDistance);
+                ui->slider_float(ui->user, StringView(c.text.Text("settings.gather_distance", "Gathering distance (m)")),
+                                 &c.settings.gatherDistance, 1.f, kMaximumGather);
+                c.settings.distance = std::clamp(c.settings.distance, 1.f, kMaximumDistance);
+                c.settings.gatherDistance = std::clamp(c.settings.gatherDistance, 1.f, kMaximumGather);
+            }
+            ui->checkbox(ui->user, StringView(c.text.Text("settings.chests", "World and enemy chests")), &c.settings.categories[0]);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.collections", "Collections")), &c.settings.categories[1]);
+            if (ui->text && c.settings.instantMining && (!c.settings.breakable || !c.settings.categories[1]))
+                ui->text(ui->user, StringView(c.text.Text("settings.mining-required", "Enable Collections and Breakable resources to gather instantly")));
             ui->checkbox(ui->user, StringView(c.text.Text("settings.astraxioms", "Astraxioms")), &c.settings.categories[2]);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.books", "Books and voice records")), &c.settings.books);
             ui->checkbox(ui->user, StringView(c.text.Text("items.material", "Materials and food")), &c.settings.itemCategories[0]);
@@ -650,8 +674,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             ui->checkbox(ui->user, StringView(c.text.Text("items.equipment", "Equipment")), &c.settings.itemCategories[5]);
             ui->checkbox(ui->user, StringView(c.text.Text("items.quest", "Quest items")), &c.settings.itemCategories[6]);
             ui->checkbox(ui->user, StringView(c.text.Text("items.tool", "Gathering tools")), &c.settings.itemCategories[7]);
-    ui->checkbox(ui->user, StringView(c.text.Text("settings.default-all", "All default interactions")),
-        &c.settings.categories[3]);
+            ui->checkbox(ui->user, StringView(c.text.Text("settings.default-all", "All default interactions (may trigger other actions)")),
+                         &c.settings.categories[3]);
         }
         if (before != c.settings) {
             c.options.store(std::make_shared<const Settings>(c.settings));
@@ -666,6 +690,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView(kId), cabbird::sdk::StringView("Auto Loot"), cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-        cabbird::sdk::StringView("1.0.1"), Load, Start, Stop, Unload, Update, Draw};
+        cabbird::sdk::StringView("1.0.2"), Load, Start, Stop, Unload, Update, Draw};
     return cabbird::sdk::Ok();
 }

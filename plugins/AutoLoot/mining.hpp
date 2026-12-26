@@ -152,8 +152,9 @@ class Mining final {
             "Protocal.Cs.ExtWorldContext", "System.UInt32", "System.UInt32"});
         r.Invoke(method, map, {&id, &zero, &no, &kind, &no, nullptr, &tool, &config, nullptr, &zero32, &zero32});
     }
-    void Poll(Runtime& r, Object* map, std::uint64_t now) {
-        for (auto it = pending_.begin(); it != pending_.end();) {
+    int Poll(Runtime& r, Object* map, std::uint64_t now, int budget) {
+        int sent{};
+        for (auto it = pending_.begin(); it != pending_.end() && sent < budget;) {
             auto& pending = it->second;
             if (now - pending.startedAt > 10000) {
                 due_[it->first] = now + 12000;
@@ -165,17 +166,20 @@ class Mining final {
             if (state.complete) { due_[it->first] = now + 60000; it = pending_.erase(it); continue; }
             if (state.present && state.step >= static_cast<std::uint32_t>(pending.steps) && state.hp == 0) {
                 Interact(r, map, pending);
+                ++sent;
                 due_[it->first] = now + 12000;
                 it = pending_.erase(it);
                 continue;
             }
             if (now - pending.sentAt > 1200) {
                 SendState(r, pending.node, pending.tool, pending.config, pending.steps);
+                ++sent;
                 pending.sentAt = now;
                 pending.nextAt = now + 600;
             } else pending.nextAt = now + 250;
             ++it;
         }
+        return sent;
     }
 public:
     void Configure(std::uint32_t stateMessage) {
@@ -183,17 +187,17 @@ public:
         stateMessage_ = stateMessage;
     }
     void Reset() { pending_.clear(); due_.clear(); metadata_.clear(); scene_ = 0; }
-    void Tick(const CabbirdIl2CppApiV2& api, bool enabled, std::uint64_t now) {
+    int Tick(const CabbirdIl2CppApiV2& api, bool enabled, std::uint64_t now, int budget) {
+        if (!enabled) { pending_.clear(); return 0; }
         Runtime r(api, &cache_);
         auto* world = Static(r, kWorld, "get_Instance", kWorld);
-        if (!world) return;
+        if (!world) return 0;
         const auto city = Property<std::int32_t>(r, world, "CurWorldId", "System.Int32");
-        if (city <= 0) { Reset(); return; }
+        if (city <= 0) { Reset(); return 0; }
         if (scene_ != city) { Reset(); scene_ = city; }
-        if (!enabled) { pending_.clear(); return; }
-        if (pending_.empty()) return;
+        if (pending_.empty()) return 0;
         auto* map = Map(r);
-        if (map) Poll(r, map, now);
+        return map ? Poll(r, map, now, budget) : 0;
     }
     bool Begin(const CabbirdIl2CppApiV2& api, Object* interaction, std::uint64_t now) {
         Runtime r(api, &cache_);

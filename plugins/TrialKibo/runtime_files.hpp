@@ -12,6 +12,7 @@
 #include <sstream>
 #include <streambuf>
 #include <string_view>
+#include <set>
 #include <utility>
 
 namespace trial_kibo {
@@ -41,19 +42,26 @@ public:
         } catch (...) {}
     }
 
-    void Load(const std::string& output_directory, const std::string& asset_directory) {
+    void Load(const std::string& output_directory, const std::string& asset_directory, bool jp = false,
+              const std::string& legacy_output = {}) {
         directory_ = output_directory;
+        legacy_ = legacy_output;
+        files_.clear();
+        assets_.clear();
         for (const auto& entry : std::filesystem::directory_iterator(asset_directory)) {
             if (!entry.is_regular_file()) continue;
             if (auto text = ReadDisk(entry.path()))
-                assets_.emplace(output_directory + "\\" + entry.path().filename().string(), std::move(*text));
+                assets_.emplace(directory_ + "\\" + entry.path().filename().string(), std::move(*text));
         }
-        if (std::filesystem::is_directory(output_directory)) {
-            for (const auto& entry : std::filesystem::directory_iterator(output_directory)) {
-                if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
-                if (auto text = ReadDisk(entry.path())) files_[entry.path().string()].text = std::move(*text);
-            }
+        // Only these four tables differ in the paired Japanese export. Do
+        // not offer another client's skin IDs when a JP file is missing.
+        if (jp) for (const auto* name : {"pet_names.json", "pet_meta.json", "mount_list.json", "pet_skins.json"}) {
+            const auto key = directory_ + "\\" + name;
+            if (auto text = ReadDisk(std::filesystem::path(asset_directory) / "jp" / name))
+                assets_[key] = std::move(*text);
+            else assets_.erase(key);
         }
+        PublishTableOverrides(ReadTableOverrides());
     }
 
     using TableOverrides = std::map<std::string, std::optional<std::string>>;
@@ -63,13 +71,16 @@ public:
         for (const char* name : {"pet_names.json", "pet.json", "pet_dna.json", "pet_feature.json", "pet_meta.json",
                                  "mount_list.json", "pet_skins.json", "home_talents.json"}) {
             const auto path = directory_ + "\\" + name;
-            overrides.emplace(path, ReadDisk(path));
+            auto text = ReadDisk(path);
+            if (!text && !legacy_.empty()) text = ReadDisk(std::filesystem::path(legacy_) / name);
+            overrides.emplace(path, std::move(text));
         }
         return overrides;
     }
 
     void PublishTableOverrides(TableOverrides overrides) {
         std::scoped_lock lock(gate_);
+        fallback_.clear();
         for (auto& [path, text] : overrides) {
             const auto file = files_.find(path);
             if (file != files_.end() && file->second.dirty) continue;
@@ -87,27 +98,56 @@ public:
 
     nlohmann::json ReadTable(const std::string& path,
         std::initializer_list<const char*> integers, std::initializer_list<const char*> strings = {}) {
-        const auto [found, text] = Read(path);
-        if (!found) return nlohmann::json::array();
-        auto rows = nlohmann::json::parse(text, nullptr, false);
-        bool valid = rows.is_array();
-        if (valid) for (const auto& row : rows) {
-            if (!row.is_object()) { valid = false; break; }
-            for (const auto* key : integers) {
-                const auto value = row.find(key);
-                if (value == row.end() || !value->is_number_integer() ||
-                    *value < (std::numeric_limits<std::int32_t>::min)() ||
-                    *value > (std::numeric_limits<std::int32_t>::max)()) { valid = false; break; }
+        const auto validate = [&](const nlohmann::json& rows) {
+            if (!rows.is_array()) return false;
+            for (const auto& row : rows) {
+                if (!row.is_object()) return false;
+                for (const auto* key : integers) {
+                    const auto value = row.find(key);
+                    if (value == row.end() || !value->is_number_integer() ||
+                        *value < (std::numeric_limits<std::int32_t>::min)() ||
+                        *value > (std::numeric_limits<std::int32_t>::max)()) return false;
+                }
+                for (const auto* key : strings) {
+                    const auto value = row.find(key);
+                    if (value == row.end() || !value->is_string()) return false;
+                }
             }
-            for (const auto* key : strings) {
-                const auto value = row.find(key);
-                if (value == row.end() || !value->is_string()) { valid = false; break; }
-            }
-            if (!valid) break;
+            return true;
+        };
+        std::optional<std::string> custom;
+        {
+            std::scoped_lock lock(gate_);
+            if (const auto file = files_.find(path); file != files_.end()) custom = file->second.text;
         }
-        if (valid) return rows;
-        LogWarning("TrialKibo invalid JSON table: " + path);
+        if (custom) {
+            auto rows = nlohmann::json::parse(*custom, nullptr, false);
+            if (validate(rows)) return rows;
+            LogWarning("TrialKibo invalid JSON override: " + path);
+        }
+        if (const auto file = assets_.find(path); file != assets_.end()) {
+            auto rows = nlohmann::json::parse(file->second, nullptr, false);
+            if (validate(rows)) {
+                if (custom) {
+                    std::scoped_lock lock(gate_);
+                    fallback_.insert(std::filesystem::path(path).filename().string());
+                }
+                return rows;
+            }
+            LogWarning("TrialKibo invalid packaged table: " + path);
+        }
         return nlohmann::json::array();
+    }
+
+    std::set<std::string> FallbackTables() {
+        std::scoped_lock lock(gate_);
+        return fallback_;
+    }
+
+    bool Pending(const std::string& path) {
+        std::scoped_lock lock(gate_);
+        const auto it = files_.find(path);
+        return it != files_.end() && it->second.dirty;
     }
 
     void WriteTable(const std::string& path, const nlohmann::json& rows) {
@@ -145,7 +185,6 @@ public:
                 for (auto& [path, file] : files_) {
                     if (file.dirty) {
                         pending.emplace(path, file.text);
-                        file.dirty = false;
                     }
                 }
             }
@@ -157,10 +196,11 @@ public:
                 std::ofstream output(path, std::ios::binary | std::ios::trunc);
                 output.write(text.data(), static_cast<std::streamsize>(text.size()));
                 output.close();
-                if (!output) {
+                if (!output) saved = false;
+                else {
                     std::scoped_lock lock(gate_);
-                    files_[path].dirty = true;
-                    saved = false;
+                    auto& file = files_.at(path);
+                    if (file.text == text) file.dirty = false;
                 }
             }
             if (!saved && core_ && core_->log) core_->log(core_->user,
@@ -188,7 +228,8 @@ private:
     std::mutex gate_, io_gate_;
     std::map<std::string, File> files_;
     std::map<std::string, std::string> assets_;
-    std::string directory_;
+    std::set<std::string> fallback_;
+    std::string directory_, legacy_;
     const CabbirdSchedulerServiceV1* scheduler_{};
     const CabbirdCoreServiceV1* core_{};
     bool scheduled_{};

@@ -10,6 +10,7 @@
     "settings.gather_distance": "砍伐/采矿距离（米）",
     "settings.chests": "宝箱（世界金箱/木箱/战斗箱等）",
     "settings.collections": "采集物",
+    "settings.mining-required": "使用资源秒采需同时开启采集物和可破坏资源",
     "settings.astraxioms": "星轴",
     "settings.default-all": "默认交互（全部，可能误触，一般无需开启）",
     "settings.interval": "交互间隔（秒）",

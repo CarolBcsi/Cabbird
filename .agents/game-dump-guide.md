@@ -39,6 +39,8 @@ PR #328 SpecialKiboDaily 复用同一既有 dump。使用的是约 681564 行的
 - 在已配对 GameAssembly SHA-256 B5AF96A0…244F 上，`.temp/dec26-profile-check.py` 再验 JP profile 的 99 个已登记入口全部吻合，含 6 个 callOffset。FreeFlight 坐骑选择方法对应 dump.cs 1064749，入口 24 字节相符。此结果只验证现有入口，不证明活动游戏对象或回调时序。
 - EasyRotation `.temp/ui350/rotjp.py` 对应日服 41 类 117 个声明，`.temp/er288_jp.py` 62 项。复核 hero 111001、两种源千代形态与技能 31001601/31001602。离线碰撞与就绪回放不验证网络时序。
 - 小屋整理 #197 的 JP 宠物数据有 259 种，73 种双属性。筛选取元素集合，排序仍保留主属性。原始字典键按零基读取，箱内显示格位从 1 起，缺箱、格位不可读不能当空。离线校验覆盖 73 种，真实 ObservableDictionary 与 ReqSetPetBox 到达顺序需在游戏内核对。
+- JP task.json 共 167 行。TDTask 见 dump.cs 959519，HasExecuteTaskById / IsFinishTask / GetTaskIsOpenCondition 和 TaskLockInfo.pass 见 1183948、1183945、1184044、1181934，ReqGetTaskAccept 见 684387。400001 也符合支线表面条件，必须留给家园升级流程。
+- TrialKibo 以日服 pet、mount、pet_skin、pet_dna、pet_feature、home_talent 的 rows 和 texts.ja-JP 逐项核对，共 259+259+51+20+234+7+102 行。JP 补回 500639 及 7 条皮肤，不再混入 501017/501018，旧表仍供其他版本。仅前四份差异表在 assets/jp/。复查脚本 .temp/kibo-353/trialtables.py，表证据不证明骑乘、装扮或编队在游戏内生效。
 
 ## 固定位置
 

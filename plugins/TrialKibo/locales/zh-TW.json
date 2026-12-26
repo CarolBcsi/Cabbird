@@ -288,6 +288,11 @@
     "picker.appearance": "外觀",
     "picker.talents": "家園天賦",
     "picker.use": "使用",
-    "picker.presets": "預設"
+    "picker.presets": "預設",
+    "catalog.missing": "資料表缺少或為空：{0}，請檢查檔案後重新整理清單",
+    "catalog.fallback": "自訂表無法讀取，已使用內建表：{0}",
+    "catalog.missing_skin": "目前奇波無法使用已存的裝扮 {0}",
+    "catalog.reset_skin": "改用預設裝扮",
+    "error.ambiguous-name": "「{0}」有多筆同名記錄，請輸入編號"
   }
 }

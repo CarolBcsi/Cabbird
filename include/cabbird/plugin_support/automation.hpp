@@ -242,6 +242,8 @@ public:
         if (!dictionary.get()) return false;
         auto objects = m.Enumerate(r, m.CollectionValues(r, dictionary.get()), kInteraction);
         std::optional<NativeState> state;
+        const float gatherReach = hitCollections && hitDistance > 0.f ? hitDistance : distance;
+        const float searchReach = std::max(distance, gatherReach);
         // Hint/default actions can remain registered after a successful native
         // call. Rotate the start so they cannot starve other loaded pickups.
         for (std::size_t step{}; step < objects.size(); ++step) {
@@ -252,16 +254,19 @@ public:
                 (!extendedDistance && !m.Value<bool>(r, object, "get_CanTrigger", "System.Boolean")))
                 continue;
             const auto point = m.Value<Vec3>(r, object, "GetWorldPosition", "UnityEngine.Vector3");
-            if (!InDistance(point, player, distance)) continue;
+            if (!InDistance(point, player, searchReach)) continue;
             Root action(r, m.Invoke(r, m.Member(r, object, "GetAction", kAction), object));
             if (!action.get()) continue;
-            const auto actionName = m.Name(r, action.get());
-            if constexpr (std::is_invocable_r_v<bool, Accept, Object*, std::string_view>) {
-                if (!accept(object, actionName)) continue;
-            } else {
-                if (!accept(actionName)) continue;
-            }
             const auto name = m.Name(r, action.get());
+            // The action determines which of the two independent radii applies.
+            const bool gather = hitCollections && name.ends_with(".HitCollectionAction");
+            const float reach = gather ? gatherReach : distance;
+            if (reach != searchReach && !InDistance(point, player, reach)) continue;
+            if constexpr (std::is_invocable_r_v<bool, Accept, Object*, std::string_view>) {
+                if (!accept(object, name)) continue;
+            } else {
+                if (!accept(name)) continue;
+            }
             // Wait for a dispatched interaction to settle before opening it again.
             const auto objectSid = m.Value<std::int32_t>(r, object, "GetSID", "System.Int32");
             const auto dispatchCooldown = name.ends_with(".HitCollectionAction") ? 300 : 3000;
@@ -271,17 +276,14 @@ public:
                 if (!m.Value<bool>(r, object, "get_HasInteractionAction", "System.Boolean")) continue;
                 // Only a chest is taken from the default class; everything else it carries (a puzzle
                 // panel, a trigger) is left to the player.
-                if (defaultMode == 1 && (!objectAccept || !objectAccept(object, actionName))) continue;
+                if (defaultMode == 1 && (!objectAccept || !objectAccept(object, name))) continue;
             }
             // A node that needs one hit with the gathering tool answers its own button only by
             // starting the process: the damage step is asked from the unit behind it, and the server
             // decides the outcome.
-            if (hitCollections && name.ends_with(".HitCollectionAction")) {
+            if (gather) {
                 // Route breakable nodes through the caller's server-state workflow when provided.
                 // Other callers retain the native animation guard below.
-                // Gather nodes follow their own reach; the pickup distance is a different job.
-                const auto reach = hitDistance > 0.0f ? hitDistance : distance;
-                if (!InDistance(point, player, reach)) continue;
                 if (hitCollection) {
                     if (!hitCollection(object)) continue;
                     if (dispatchedSid) *dispatchedSid = m.Value<std::int32_t>(r, object, "GetSID", "System.Int32");

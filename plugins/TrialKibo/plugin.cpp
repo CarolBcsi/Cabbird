@@ -68,6 +68,7 @@ std::string LocalizedStatus(const char* key, const char* fallback, std::initiali
 
 using DictionaryLayout = trial_kibo::DictionaryLayout;
 DictionaryLayout g_layout;
+bool g_catalog_jp{};
 
 bool LoadLayout(const cabbird::sdk::Host& services, std::string& error) {
     const auto profile = cabbird::sdk::LoadProfile(services, "compatibility.profile.json",
@@ -82,6 +83,7 @@ bool LoadLayout(const cabbird::sdk::Host& services, std::string& error) {
             layout.key + sizeof(uint64_t) > layout.wide_value || layout.wide_value + sizeof(uint64_t) > layout.wide_size ||
             layout.key + sizeof(int32_t) > layout.narrow_value || layout.narrow_value + sizeof(int32_t) > layout.narrow_size)
             throw std::runtime_error("overlapping or undersized dictionary entry layout");
+        g_catalog_jp = p.Value("catalogJp", 1) != 0;
         g_layout = layout;
         return true;
     } catch (const std::exception& e) { error = e.what(); return false; }
@@ -230,6 +232,7 @@ struct SelectedGeneState {
     bool operator==(const SelectedGeneState&) const = default;
     int32_t id{};
     uint32_t level{0};
+    uint32_t position{}; // 0 assigns an unused slot for a new picker entry
 };
 
 struct CatalogEntry {
@@ -329,6 +332,7 @@ struct Plugin {
     std::vector<TalentEntry> talent_catalog;
     std::vector<uint64_t> spawned_guids;
     int catalog_loaded{};
+    std::string catalog_warning;
     bool auto_mount_appearance{};
     bool game_state_touched{};
     bool local_mount_owned{};
@@ -364,7 +368,10 @@ std::string Trim(std::string text) {
 
 void CopyText(char* dest, size_t dest_size, const std::string& value) {
     if (dest == nullptr || dest_size == 0) return;
-    std::snprintf(dest, dest_size, "%s", value.c_str());
+    auto count = (std::min)(dest_size - 1, value.size());
+    while (count && count < value.size() && (static_cast<unsigned char>(value[count]) & 0xc0u) == 0x80u) --count;
+    std::memcpy(dest, value.data(), count);
+    dest[count] = '\0';
 }
 
 uint32_t EncodeSpecial(int color, int flash, int colorful) {
@@ -467,7 +474,8 @@ NameTable LoadNameTable(const char* file_name) {
         const auto name = Trim(row.at("name").get<std::string>());
         if (id == 0 || name.empty()) continue;
         table.by_id.emplace(id, name);
-        table.by_name.emplace(name, id);
+        auto [match, added] = table.by_name.emplace(name, id);
+        if (!added && match->second != id) match->second = 0;
     }
     return table;
 }
@@ -517,6 +525,11 @@ bool ResolveNamedId(const NameTable& table, const std::string& raw, int32_t& id,
     const auto it = table.by_name.find(text);
     if (it == table.by_name.end()) {
         error = std::string(Tr("trial.text-050", "Cannot find")) + label + "「" + text + Tr("trial.text-051", "\". Export the table first or use a name from the table");
+        return false;
+    }
+    if (!it->second) {
+        error = LocalizedStatus("error.ambiguous-name",
+            "Multiple entries share the name {0}. Use the numeric ID", {text});
         return false;
     }
     id = it->second;
@@ -666,10 +679,14 @@ nlohmann::json EncodeState(const UiState& state) {
     j["talent_ids"] = state.talent_ids;
     j["dim_lv"] = state.dim_lv;
     j["selected_genes"] = nlohmann::json::array();
-    for (const auto& gene : state.selected_genes)
-        j["selected_genes"].push_back({{"id", gene.id}, {"level", gene.level}});
+    for (const auto& gene : state.selected_genes) {
+        auto& item = j["selected_genes"].emplace_back(nlohmann::json{{"id", gene.id}, {"level", gene.level}});
+        if (gene.position) item["position"] = gene.position;
+    }
     return j;
 }
+
+bool ParseGenes(const char* text, const NameTable& dna_names, std::vector<Gene>& out, std::string& error);
 
 UiState DecodeState(const nlohmann::json& j) {
     UiState state;
@@ -732,7 +749,23 @@ UiState DecodeState(const nlohmann::json& j) {
     if (j.at("selected_genes").size() > 12) throw std::runtime_error("too many stored genes");
     for (const auto& gene : j.at("selected_genes"))
         state.selected_genes.push_back({static_cast<int32_t>(integer(gene.at("id"), 1, INT32_MAX)),
-            static_cast<uint32_t>(integer(gene.at("level"), 0, 10))});
+            static_cast<uint32_t>(integer(gene.at("level"), 0, 10)),
+            gene.contains("position") ? static_cast<uint32_t>(integer(gene.at("position"), 1, 12)) : 0u});
+    // Older settings only kept explicit slots in the manual gene text.
+    // Never apply that text to a picker selection with different IDs.
+    if (!state.selected_genes.empty() && state.genes[0] &&
+        std::ranges::none_of(state.selected_genes, [](const auto& gene) { return gene.position != 0; })) {
+        std::vector<Gene> old;
+        std::string error;
+        const auto names = std::string_view(state.genes).find_first_not_of("0123456789,: ") == std::string_view::npos
+            ? NameTable{} : LoadNameTable("pet_dna.json");
+        if (ParseGenes(state.genes, names, old, error) &&
+            std::ranges::equal(old, state.selected_genes, [](const auto& item, const auto& choice) {
+                return item.id == static_cast<uint32_t>(choice.id);
+            })) {
+            for (size_t i = 0; i < old.size(); ++i) state.selected_genes[i].position = old[i].pos;
+        }
+    }
     // Numeric picker IDs are persisted directly; do not reparse localized names.
     state.picker_synced = 1;
     return state;
@@ -762,8 +795,9 @@ bool LoadSettings(Plugin& plugin, const CabbirdHostApiV1* host) {
     size_t size{};
     auto status = plugin.config->read(plugin.config->user, StringView(kSettingsId), &version, {nullptr, 0}, &size);
     if (status.code == CABBIRD_STATUS_V1_NOT_FOUND) {
-        LoadCfgFromPath(kCfg, plugin.ui_state);
+        const bool imported = LoadCfgFromPath(kCfg, plugin.ui_state);
         EnsureCatalog(plugin);
+        if (imported) SyncLegacyPreset(plugin, plugin.ui_state);
         for (size_t i = 0; i < plugin.presets.size(); ++i) {
             UiState preset;
             if (LoadCfgFromPath(PresetPath(i), preset)) {
@@ -775,7 +809,8 @@ bool LoadSettings(Plugin& plugin, const CabbirdHostApiV1* host) {
         SaveSettings(plugin);
         return true;
     }
-    if (!Succeeded(status) || version != 1 || size == 0 || size > 65536) return false;
+    if ((!Succeeded(status) && status.code != CABBIRD_STATUS_V1_BUFFER_TOO_SMALL) ||
+        version != 1 || size == 0 || size > 65536) return false;
     std::vector<uint8_t> bytes(size);
     status = plugin.config->read(plugin.config->user, StringView(kSettingsId), &version,
         {bytes.data(), bytes.size()}, &size);
@@ -4034,6 +4069,22 @@ void CABBIRD_CALL Update(void* raw, double dt) noexcept {
     }
 }
 
+std::array<uint32_t, 12> GenePositions(const std::vector<SelectedGeneState>& genes) {
+    std::array<uint32_t, 12> positions{};
+    std::array<bool, 13> used{};
+    for (size_t i = 0; i < genes.size(); ++i) {
+        positions[i] = genes[i].position;
+        if (positions[i]) used[positions[i]] = true;
+    }
+    uint32_t slot{1};
+    for (size_t i = 0; i < genes.size(); ++i) {
+        if (positions[i]) continue;
+        while (used[slot]) ++slot;
+        positions[i] = slot++;
+    }
+    return positions;
+}
+
 void SyncManualFields(UiState& form) {
     // Picker selections use authoritative numeric IDs directly so duplicate names
     // (e.g. 531053 vs 531159 鲁莽) never collide on reverse lookup.
@@ -4050,12 +4101,12 @@ void SyncManualFields(UiState& form) {
         form.feature[0] = '\0';
     }
     if (!form.selected_genes.empty()) {
+        const auto positions = GenePositions(form.selected_genes);
         std::string built;
         for (size_t i = 0; i < form.selected_genes.size(); ++i) {
             const auto& gene = form.selected_genes[i];
             if (i != 0) built += ',';
-            // Real pets store 1-based pos (1..4).
-            built += std::to_string(gene.id) + ':' + std::to_string(gene.level) + ':' + std::to_string(i + 1);
+            built += std::to_string(gene.id) + ':' + std::to_string(gene.level) + ':' + std::to_string(positions[i]);
         }
         CopyText(form.genes, sizeof(form.genes), built);
         form.write_genes = 1;
@@ -4075,7 +4126,7 @@ void SyncManualFields(UiState& form) {
 
 void Queue(Plugin& plugin, int kind, bool from_picker = true, uint32_t equip_slot = 0) {
     std::lock_guard<std::recursive_mutex> lock(plugin.gate);
-    if (plugin.busy) return;
+    if (plugin.busy || plugin.pending.kind) return;
     auto& form = plugin.ui_state;
     if (from_picker && (kind == 2 || kind == 5 || kind == 6 || kind == 7)) SyncManualFields(form);
     Job job{};
@@ -4088,6 +4139,10 @@ void Queue(Plugin& plugin, int kind, bool from_picker = true, uint32_t equip_slo
     const uint32_t ss_max = StarSoulMaxNode(job.star_soul_stage);
     job.star_soul_node = (form.star_soul_node >= 1 && form.star_soul_node <= ss_max) ? form.star_soul_node : 1U;
     job.wear_skin_id = form.wear_skin_id;
+    if (from_picker && job.wear_skin_id &&
+        std::none_of(plugin.skin_catalog.begin(), plugin.skin_catalog.end(), [&](const SkinEntry& skin) {
+            return skin.kibo_id == form.species_id && static_cast<uint32_t>(skin.id) == job.wear_skin_id;
+        })) job.wear_skin_id = 0;
     for (int i = 0; i < 3; ++i) job.talent_ids[i] = form.talent_ids[i];
     job.attr_value = 0;
     job.star_color_id = form.star_color_id;
@@ -4125,9 +4180,10 @@ void SameLine(const CabbirdUiServiceV1* ui) {
 
 void EnsureCatalog(Plugin& plugin) {
     if (plugin.catalog_loaded != 0) return;
-    plugin.catalog_loaded = 1;
+    std::vector<std::string> missing;
     plugin.pet_catalog = LoadCatalogFile("pet_names.json", false);
     if (plugin.pet_catalog.empty()) plugin.pet_catalog = LoadCatalogFile("pet.json", false);
+    if (plugin.pet_catalog.empty()) missing.emplace_back("pet_names.json");
     {
         std::unordered_map<int32_t, int32_t> mount_tags;
         for (const auto& row : g_files.ReadTable(std::string(kOutDir) + "\\mount_list.json", {"id", "air"})) {
@@ -4135,6 +4191,7 @@ void EnsureCatalog(Plugin& plugin) {
             const auto air = row.at("air").get<std::int32_t>();
             if (id > 0) mount_tags[id] = (air == 2 || air == 6) ? 2 : 1;
         }
+        if (mount_tags.empty()) missing.emplace_back("mount_list.json");
         for (auto& entry : plugin.pet_catalog) {
             if (const auto it = mount_tags.find(entry.id); it != mount_tags.end()) entry.mount_tag = it->second;
         }
@@ -4147,7 +4204,8 @@ void EnsureCatalog(Plugin& plugin) {
             if (id > 0) meta[id] = {row.at("elem").get<std::int32_t>(),
                 row.at("tag").get<std::int32_t>(), row.at("show").get<std::int32_t>()};
         }
-        if (!meta.empty()) {
+        if (meta.empty()) missing.emplace_back("pet_meta.json");
+        else {
             std::vector<CatalogEntry> filtered;
             filtered.reserve(plugin.pet_catalog.size());
             for (auto& entry : plugin.pet_catalog) {
@@ -4185,7 +4243,29 @@ void EnsureCatalog(Plugin& plugin) {
         entry.name = row.at("name").get<std::string>();
         if (entry.id > 0) plugin.talent_catalog.push_back(std::move(entry));
     }
+    if (plugin.dna_catalog.empty()) missing.emplace_back("pet_dna.json");
+    if (plugin.feature_catalog.empty()) missing.emplace_back("pet_feature.json");
+    if (plugin.talent_catalog.empty()) missing.emplace_back("home_talents.json");
+    if (plugin.skin_catalog.empty()) missing.emplace_back("pet_skins.json");
+    const auto join = [](const auto& files) {
+        std::string result;
+        for (const auto& file : files) {
+            if (!result.empty()) result += ", ";
+            result += file;
+        }
+        return result;
+    };
+    plugin.catalog_warning.clear();
+    if (!missing.empty()) plugin.catalog_warning = LocalizedStatus("catalog.missing",
+        "Missing or empty tables: {0}. Check the files and refresh the list", {join(missing)});
+    const auto fallback = g_files.FallbackTables();
+    if (!fallback.empty()) {
+        if (!plugin.catalog_warning.empty()) plugin.catalog_warning += "\n";
+        plugin.catalog_warning += LocalizedStatus("catalog.fallback",
+            "Unreadable overrides, using packaged tables: {0}", {join(fallback)});
+    }
     SyncPicker(plugin, plugin.ui_state);
+    plugin.catalog_loaded = 1;
 }
 
 void SyncPicker(Plugin& plugin, UiState& form) {
@@ -4195,13 +4275,13 @@ void SyncPicker(Plugin& plugin, UiState& form) {
         char* end = nullptr;
         const auto id = std::strtol(form.species, &end, 10);
         if (*end == '\0' && id > 0) form.species_id = id;
-        else for (const auto& entry : plugin.pet_catalog) {
-            if (entry.name != form.species) continue;
-            form.species_id = entry.id;
-            break;
+        else {
+            const auto names = LoadNameTable("pet_names.json");
+            if (const auto found = names.by_name.find(form.species); found != names.by_name.end())
+                form.species_id = found->second;
         }
     }
-    if (form.species_id == 0 && !plugin.pet_catalog.empty()) {
+    if (form.species_id == 0 && !form.species[0] && !plugin.pet_catalog.empty()) {
         form.species_id = plugin.pet_catalog.front().id;
         CopyText(form.species, sizeof(form.species), plugin.pet_catalog.front().name);
     }
@@ -4225,7 +4305,7 @@ void SyncPicker(Plugin& plugin, UiState& form) {
         if (ParseGenes(form.genes, LoadNameTable("pet_dna.json"), parsed, error)) {
             for (const auto& gene : parsed) {
                 if (form.selected_genes.size() == 12) break;
-                form.selected_genes.push_back(SelectedGeneState{static_cast<int32_t>(gene.id), std::min(gene.level, 10U)});
+                form.selected_genes.push_back({static_cast<int32_t>(gene.id), gene.level, gene.pos});
             }
         }
     }
@@ -4241,7 +4321,8 @@ void SyncLegacyPreset(Plugin& plugin, UiState& form) {
     SyncPicker(plugin, picker);
     form.species_id = picker.species_id;
     form.feature_id = form.write_feature != 0 ? picker.feature_id : 0;
-    form.selected_genes = std::move(picker.selected_genes);
+    if (form.write_genes) form.selected_genes = std::move(picker.selected_genes);
+    else form.selected_genes.clear();
     form.picker_synced = 1;
 }
 
@@ -4268,7 +4349,10 @@ void CABBIRD_CALL LoadPreset(void* raw, CabbirdGenerationHandleV1 task) noexcept
             stored = !plugin.presets[slot].is_null();
             if (stored) preset = DecodeState(plugin.presets[slot]);
         }
-        const bool imported = LoadCfgFromPath(PresetPath(slot), preset);
+        // A save may be queued on the same Worker. Its in-memory preset
+        // takes priority until the legacy file has actually been replaced.
+        const auto path = PresetPath(slot);
+        const bool imported = !g_files.Pending(path) && LoadCfgFromPath(path, preset);
         std::lock_guard lock(plugin.gate);
         if (plugin.preset_load.id != task.id) return;
         plugin.preset_load = {};
@@ -4292,6 +4376,19 @@ std::string CatalogLabel(const std::vector<CatalogEntry>& catalog, int32_t id, c
     return fallback;
 }
 
+struct EndTabBar {
+    const CabbirdUiServiceV1* ui;
+    ~EndTabBar() { ui->end_tab_bar(ui->user); }
+};
+struct EndTabItem {
+    const CabbirdUiServiceV1* ui;
+    ~EndTabItem() { ui->end_tab_item(ui->user); }
+};
+struct EndChild {
+    const CabbirdUiServiceV1* ui;
+    ~EndChild() { if (ui) ui->end_child(ui->user); }
+};
+
 void DrawPicker(Plugin& plugin) {
     const auto* ui = plugin.ui;
     auto& form = plugin.ui_state;
@@ -4301,23 +4398,27 @@ void DrawPicker(Plugin& plugin) {
     if (form.special_mode < -1 || form.special_mode > 5) form.special_mode = 0;
     if (form.wear_skin_id && std::none_of(plugin.skin_catalog.begin(), plugin.skin_catalog.end(), [&](const SkinEntry& skin) {
         return skin.kibo_id == form.species_id && static_cast<uint32_t>(skin.id) == form.wear_skin_id;
-    })) form.wear_skin_id = 0;
+    })) {
+        ui->text(ui->user, StringView(LocalizedStatus("catalog.missing_skin",
+            "Saved skin {0} is unavailable for this Kibo", {std::to_string(form.wear_skin_id)})));
+        if (PickButton(ui, Tr("catalog.reset_skin", "Use default skin"), 0, false)) form.wear_skin_id = 0;
+    }
     const auto species_name = form.species_id > 0 ? CatalogLabel(plugin.pet_catalog, form.species_id, Tr("trial.text-164", "Not selected")) : Tr("trial.text-164", "Not selected");
     ui->text(ui->user, StringView(species_name));
     if (plugin.pet_catalog.empty())
         ui->text(ui->user, StringView(Tr("trial.text-173", "The list is empty; export and refresh the tables in Presets")));
     if (!ui->begin_tab_bar(ui->user, StringView("trial-kibo.picker"), 0)) return;
     {
-    struct EndBar { const CabbirdUiServiceV1* ui; ~EndBar() { ui->end_tab_bar(ui->user); } } bar{ui};
+    EndTabBar bar{ui};
     const auto tab = [&](const char* key, const char* label, auto&& body) {
         if (!ui->begin_tab_item(ui->user, StringView(Tr(key, label)), nullptr, 0, 1)) return;
-        struct EndItem { const CabbirdUiServiceV1* ui; ~EndItem() { ui->end_tab_item(ui->user); } } item{ui};
+        EndTabItem item{ui};
         body();
     };
     const auto draw_list = [&](const char* id, float height, auto&& body) {
-        if (!child) return;
+        if (!child) { body(); return; }
         const bool visible = ui->begin_child(ui->user, StringView(id), 0.0f, height, 0) != 0;
-        struct EndChild { const CabbirdUiServiceV1* ui; ~EndChild() { ui->end_child(ui->user); } } end{ui};
+        EndChild end{ui};
         if (visible) body();
     };
     tab("picker.species", "Kibo", [&] {
@@ -4372,6 +4473,7 @@ void DrawPicker(Plugin& plugin) {
                 else if (entry.mount_tag == 1) label += Tr("trial.text-205", " [Rideable]");
                 label += " (" + std::to_string(entry.id) + ")";
                 if (PickButton(ui, label, -1.0f, entry.id == form.species_id)) {
+                    if (form.species_id != entry.id) form.wear_skin_id = 0;
                     form.species_id = entry.id;
                     CopyText(form.species, sizeof(form.species), entry.name);
                 }
@@ -4501,12 +4603,13 @@ void DrawPicker(Plugin& plugin) {
         });
         if (!form.selected_genes.empty()) {
             int remove_index = -1;
+            const auto positions = GenePositions(form.selected_genes);
             for (size_t i = 0; i < form.selected_genes.size(); ++i) {
                 auto& gene = form.selected_genes[i];
                 const auto name = CatalogLabel(plugin.dna_catalog, gene.id, std::to_string(gene.id).c_str());
                 const auto tag = "##gene_" + std::to_string(i);
                 ui->text(ui->user, StringView(LocalizedStatus("settings.gene", "{0}. {1} ({2}) Lv{3}",
-                    {std::to_string(i + 1), name, std::to_string(gene.id), std::to_string(gene.level)})));
+                    {std::to_string(positions[i]), name, std::to_string(gene.id), std::to_string(gene.level)})));
                 if (ui->button(ui->user, StringView(Tr("settings.gene-down", "Lv-") + tag), 0.0f, 0.0f) != 0 && gene.level > 0) --gene.level;
                 SameLine(ui);
                 if (ui->button(ui->user, StringView(Tr("settings.gene-up", "Lv+") + tag), 0.0f, 0.0f) != 0 && gene.level < 10) ++gene.level;
@@ -4589,6 +4692,7 @@ void DrawPicker(Plugin& plugin) {
             if (ui->button(ui->user, StringView(Tr("trial.text-237", "Clear talents##tclr")), 0.0f, 0.0f) != 0)
                 form.talent_ids[0] = form.talent_ids[1] = form.talent_ids[2] = 0;
             const bool in_tchild = child && ui->begin_child(ui->user, StringView("##talent_list"), 0.0f, 230.0f, 1) != 0;
+            EndChild end{child ? ui : nullptr};
             if (!child || in_tchild) {
                 int tcol = 0;
                 for (const auto& te : plugin.talent_catalog) {
@@ -4611,7 +4715,6 @@ void DrawPicker(Plugin& plugin) {
                     tcol = (tcol + 1) % 2;
                 }
             }
-            if (child) ui->end_child(ui->user);
         }
     });
     tab("picker.use", "Use", [&] {
@@ -4739,37 +4842,36 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             Plugin& plugin; bool& drawn;
             ~Capture() { if (!drawn) plugin.hotkeys.CancelCapture(); }
         } capture{plugin, hotkeys_drawn};
-        std::vector<std::string> lines;
-        {
-            std::lock_guard<std::recursive_mutex> lock(plugin.gate);
-            lines = plugin.lines;
-        }
-        for (const auto& line : lines) {
+        for (const auto& line : plugin.lines) {
             if (ui->text_wrapped) ui->text_wrapped(ui->user, StringView(line));
             else ui->text(ui->user, StringView(line));
         }
         ui->separator(ui->user);
         EnsureCatalog(plugin);
+        if (!plugin.catalog_warning.empty()) {
+            if (ui->text_wrapped) ui->text_wrapped(ui->user, StringView(plugin.catalog_warning));
+            else ui->text(ui->user, StringView(plugin.catalog_warning));
+        }
         const bool tabs = Has(ui, offsetof(CabbirdUiServiceV1, begin_tab_bar), sizeof(ui->begin_tab_bar)) && ui->begin_tab_bar != nullptr &&
                           Has(ui, offsetof(CabbirdUiServiceV1, begin_tab_item), sizeof(ui->begin_tab_item)) && ui->begin_tab_item != nullptr &&
                           Has(ui, offsetof(CabbirdUiServiceV1, end_tab_item), sizeof(ui->end_tab_item)) && ui->end_tab_item != nullptr &&
                           Has(ui, offsetof(CabbirdUiServiceV1, end_tab_bar), sizeof(ui->end_tab_bar)) && ui->end_tab_bar != nullptr;
         if (tabs && ui->begin_tab_bar(ui->user, StringView("trial-kibo.tabs"), 0) != 0) {
+            EndTabBar bar{ui};
             if (ui->begin_tab_item(ui->user, StringView(Tr("trial.text-267", "Picker")), nullptr, 0, 1) != 0) {
+                EndTabItem item{ui};
                 DrawPicker(plugin);
-                ui->end_tab_item(ui->user);
             }
             if (ui->begin_tab_item(ui->user, StringView(Tr("trial.text-268", "Manual")), nullptr, 0, 1) != 0) {
+                EndTabItem item{ui};
                 DrawManual(plugin);
-                ui->end_tab_item(ui->user);
             }
             if (ui->begin_tab_item(ui->user, StringView(Tr("hotkeys.title", "Hotkeys")), nullptr, 0, 1) != 0) {
+                EndTabItem item{ui};
                 hotkeys_drawn = true;
                 if (ui->checkbox) ui->checkbox(ui->user, StringView(Tr("trial.text-246", "Enable hotkeys##hk")), &plugin.ui_state.enable_hotkeys);
                 plugin.hotkeys.Draw(ui, false);
-                ui->end_tab_item(ui->user);
             }
-            ui->end_tab_bar(ui->user);
         } else {
             DrawPicker(plugin);
             ui->separator(ui->user);
@@ -4799,7 +4901,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             !plugin->ui->begin_tab_bar || !plugin->ui->end_tab_bar || !plugin->ui->begin_tab_item || !plugin->ui->end_tab_item ||
             plugin->ui->text == nullptr || plugin->ui->button == nullptr || plugin->ui->separator == nullptr ||
             plugin->windows == nullptr || plugin->windows->register_window == nullptr || plugin->windows->begin == nullptr ||
-            plugin->windows->end == nullptr || plugin->windows->state == nullptr ||
+            plugin->windows->end == nullptr || plugin->windows->state == nullptr || !plugin->windows->release_window ||
             plugin->il2cpp == nullptr || plugin->il2cpp->struct_size < sizeof(*plugin->il2cpp) ||
             plugin->il2cpp->with_runtime_v2 == nullptr ||
             !plugin->lifecycle || plugin->lifecycle->struct_size < sizeof(*plugin->lifecycle) ||
@@ -4822,7 +4924,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             return Fail(CABBIRD_STATUS_V1_UNAVAILABLE);
         }
         g_files.Bind(host);
-        g_files.Load(OutDir(), PluginDir() + "\\assets");
+        g_files.Load(OutDir(), PluginDir() + "\\assets", g_catalog_jp, PluginDir() + "\\out");
         if (!LoadSettings(*plugin, host)) return Fail(CABBIRD_STATUS_V1_UNAVAILABLE);
         const auto hotkeys = BindHotkeys(*plugin, host);
         if (!Succeeded(hotkeys)) return hotkeys;
@@ -4851,7 +4953,12 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
         spec.maximum_width = 1200;
         spec.maximum_height = 900;
         spec.default_open = 1;
-        return plugin.windows->register_window(plugin.windows->user, &spec, &plugin.window);
+        const auto status = plugin.windows->register_window(plugin.windows->user, &spec, &plugin.window);
+        if (!Succeeded(status)) {
+            const auto removed = plugin.lifecycle->unregister_stop_cleanup(plugin.lifecycle->user, plugin.cleanup);
+            if (Succeeded(removed) || removed.code == CABBIRD_STATUS_V1_NOT_FOUND) plugin.cleanup = {};
+        }
+        return status;
     } catch (...) {
         return Fail(CABBIRD_STATUS_V1_FAILED);
     }
@@ -4874,6 +4981,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, uint32_t) noexcept {
         if (plugin.window.id != 0) {
             const auto status = plugin.windows->release_window(plugin.windows->user, plugin.window);
             if (Succeeded(status) || status.code == CABBIRD_STATUS_V1_NOT_FOUND) plugin.window = {};
+            else return status;
         }
         return saved && exported && hotkeys_saved ? Ok() : Fail(CABBIRD_STATUS_V1_FAILED);
     } catch (...) {
@@ -4892,7 +5000,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Fail(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {
         sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("wz.trial-kibo"), StringView("Trial Kibo"), StringView("W//Z / CarolBicsi"), StringView("1.0.2"),
+        StringView("wz.trial-kibo"), StringView("Trial Kibo"), StringView("W//Z / CarolBicsi"), StringView("1.1.0"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }
