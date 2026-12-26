@@ -32,6 +32,8 @@
 **基本控件**：`text`、`button`、`button_enabled`、`checkbox`、`slider_float`、`input_uint32`、
 `input_double`、`input_text`、`color_edit4`、`text_link`、`combo`
 
+`slider_float` 和 `slider_float_enabled` 拖动和 Ctrl 单击键入时都遵守传入的最小值与最大值。需要在滑块范围以外精确输入时，可另用 `input_double` 并按插件自身设置范围校验。
+
 `input_uint32` 按十进制读取整个输入框的内容, 范围为 `0` 到 `4294967295`. 输入负数或超出上限时, 控件返回 `0` 并保留上一个有效值.
 `step` 为 `0` 时隐藏加减按钮. 按住 Ctrl 时优先使用非零的 `step_fast`. 加减以插件本帧传入的值为准, 到达上下限时停止.
 

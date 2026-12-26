@@ -757,7 +757,8 @@ int CABBIRD_CALL SliderFloat(
     if (value == nullptr || !std::isfinite(minimum) || !std::isfinite(maximum) ||
         minimum >= maximum) return 0;
     const std::string text = Copy(label);
-    return cabbird::glass::SliderFloat(text.c_str(), value, minimum, maximum) ? 1 : 0;
+    return glass::SliderFloat(text.c_str(), value, minimum, maximum,
+        "%.3f", ImGuiSliderFlags_ClampOnInput) ? 1 : 0;
 }
 
 bool EditUInt32(const char* label, std::uint32_t& value) {
@@ -1310,7 +1311,8 @@ int CABBIRD_CALL SliderFloatEnabled(
         minimum >= maximum) return 0;
     const std::string text = Copy(label);
     ImGui::BeginDisabled(enabled == 0);
-    const bool changed = glass::SliderFloat(text.c_str(), value, minimum, maximum);
+    const bool changed = glass::SliderFloat(text.c_str(), value, minimum, maximum,
+        "%.3f", ImGuiSliderFlags_ClampOnInput);
     ImGui::EndDisabled();
     return enabled != 0 && changed ? 1 : 0;
 }
