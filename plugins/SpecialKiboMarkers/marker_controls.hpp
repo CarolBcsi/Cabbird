@@ -13,11 +13,11 @@ struct MarkerSettings {
     float rangeMeters{5000.f}, scanSeconds{5.f};
     int scanOnEnter{1}, alwaysOn{};
     std::uint32_t scanHotkey{}, scanHotkeyModifiers{}, alwaysHotkey{}, alwaysHotkeyModifiers{};
-    bool autoScan{true};
+    bool autoScan{true}, mapTeleport{};
     bool operator==(const MarkerSettings&) const = default;
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MarkerSettings, custom, rangeMeters, scanSeconds,
-    scanOnEnter, alwaysOn, scanHotkey, scanHotkeyModifiers, alwaysHotkey, alwaysHotkeyModifiers, autoScan)
+    scanOnEnter, alwaysOn, scanHotkey, scanHotkeyModifiers, alwaysHotkey, alwaysHotkeyModifiers, autoScan, mapTeleport)
 
 // A zero outer distance asks the existing marker owner to restore the native display.
 class MarkerDisplay final {
@@ -58,6 +58,7 @@ public:
         schema["properties"]["custom"] = ToggleSchema(); // Absent in the old settings document.
         // The JP scanOnEnter option only controls the three-second HUD display.
         schema["properties"]["autoScan"] = {{"type", "boolean"}};
+        schema["properties"]["mapTeleport"] = {{"type", "boolean"}};
         const auto status = config_.Bind(host, "special-kibo-markers-settings", schema);
         if (!Succeeded(status)) return status;
         try {
@@ -75,6 +76,8 @@ public:
                     throw std::invalid_argument("Invalid marker options");
                 if (const auto automatic = saved->find("autoScan"); automatic != saved->end() && !automatic->is_boolean())
                     throw std::invalid_argument("autoScan must be boolean");
+                if (const auto click = saved->find("mapTeleport"); click != saved->end() && !click->is_boolean())
+                    throw std::invalid_argument("mapTeleport must be boolean");
                 auto value = saved->get<MarkerSettings>();
                 // Upstream's old scan-only document used scanOnEnter for automatic scans.
                 // Local documents also contain HUD settings, where it controls a short display.
@@ -85,6 +88,7 @@ public:
                 if (!Range(value.rangeMeters, 50, 10000) || !Range(value.scanSeconds, 2, 60))
                     throw std::invalid_argument("Invalid marker display range");
                 settings_ = value;
+                if (saved->contains("riderSubject")) Save();
             }
         } catch (...) {
             const auto core = Query<CabbirdCoreServiceV1>(host, CABBIRD_CORE_SERVICE_V1_ID);
@@ -111,6 +115,10 @@ public:
         // Run one last pass after disabling the mode to release registered keys.
         if (keysActive_.load() || releaseKeys_.exchange(false)) keys_.Update();
     }
+    bool MapTeleport() {
+        std::scoped_lock lock(mutex_);
+        return settings_.mapTeleport;
+    }
     bool AutomaticScan() {
         std::scoped_lock lock(mutex_);
         return settings_.autoScan;
@@ -134,6 +142,10 @@ public:
         if (ui->checkbox(ui->user, StringView(text_->Text("option.auto",
                 "Scan automatically on map entry")), &automatic))
             settings_.autoScan = automatic != 0;
+        int teleport = settings_.mapTeleport;
+        if (ui->checkbox(ui->user, StringView(text_->Text("option.map-teleport",
+                "Big map click teleport (Alt + left click)")), &teleport))
+            settings_.mapTeleport = teleport != 0;
         if (ui->checkbox(ui->user, StringView(text_->Text("settings.custom", "Custom marker display")), &settings_.custom)) {
             requested_ = false;
             ApplyBindings();

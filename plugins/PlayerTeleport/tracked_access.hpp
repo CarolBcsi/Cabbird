@@ -61,8 +61,8 @@ public:
             return Shape(cls,name,{},"System.Void",false);
         if (key == "IsTaskTargetInCurrentScene") return Shape(cls,name,{"System.Int32"},"System.Boolean",true);
         if (key == "OpenTaskJumpTarget") return Shape(cls,name,{"System.Int32","System.Action<System.Boolean>","System.Boolean"},"System.Void",true);
-        if (key == "GetAllPages") {
-            const auto* method = Shape(cls,name,{"Azur.Gameplay.EUIGroup"},"System.Collections.Generic.List<Azur.Gameplay.UI.Page>",true);
+        if (key == "GetShowedTopPage") {
+            const auto* method = Shape(cls,name,{"Azur.Gameplay.EUIGroup"},"Azur.Gameplay.UI.Page",true);
             if (!method) return nullptr;
             auto* group = extended.il2cpp_class_from_type(v1.il2cpp_method_get_param(method,0));
             std::uint32_t alignment{};

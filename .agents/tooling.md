@@ -3,6 +3,7 @@
 ## 2026-12-26 当前核验
 
 当前 PowerShell 继续使用已核实的 CMAKE_COMMAND:INTERNAL 和 windows-relwithdebinfo 预设。#349 合并前在现有主构建树重建 AutoGift，.temp/dec26-gift.cmd 重新编译后执行 22 项离线检查。增量校验使用 .temp/dec26-package.ps1 -Packages AutoGift，从 CMake 的 PACKAGE_NAME 取白名单，对主构建包先 validate 和入口握手，再仅复制变化的运行文件，复核 SHA-256 和常用包入口。4 文件中复制 2 个，DLL 5BAB823AAAE5107310C68D693FE6BBAEA47241C128D29C38F6B6588EBE986CAC。此脚本不替代新安装目录清单对照，不触及旧额外包或用户设置。
+- 本轮 KiboRelease 用 .temp/kibo-348/test.cmd、locate_test.py、jp_contract.py。地图两项用 .temp/map352_tests.cmd、.temp/map352_jp.py。技能图鉴用 .temp/ksa353/suite.cmd（完整链带 BIND_PETS）、behavior.cmd、jp.cmd。主构建树重建四项，检查及同步用 & .temp/dec26-package.ps1 -Packages @('KiboRelease','KiboSkillAuto','SpecialKiboMarkers','PlayerTeleport')，当轮 DLL SHA-256 前缀依次 28E362654AD1、D9A1629C7A58、61739E6EFD7D、BD5C6ADF544D。
 
 ## 2026-12-23 上游四插件续接
 

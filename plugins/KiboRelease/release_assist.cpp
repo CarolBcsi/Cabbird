@@ -62,20 +62,6 @@ std::vector<std::pair<int, int>> GoldGenes(const Pet& pet, const Tables& tables)
     return gold;
 }
 
-// Whether the house of the pet is one whose pets are never given away.
-bool ExemptHouse(const std::string& name, const Config& config) {
-    if (name.empty()) return false;
-    if (!config.exemptBoxes.empty()) {
-        for (const auto& box : config.exemptBoxes)
-            if (box == name) return true;
-        return false;
-    }
-    if (!config.exemptByKeyword) return false;
-    for (const auto& keyword : config.exemptKeywords)
-        if (!keyword.empty() && name.find(keyword) != std::string::npos) return true;
-    return false;
-}
-
 // The mark of the best of the warehouse for every work.
 std::map<int, int> LaborThresholds(const std::vector<Pet>& pets, int topN) {
     std::map<int, std::vector<int>> marks;
@@ -127,10 +113,9 @@ constexpr std::array<int, 14> kStarterForms = {
 // the table char_kibo, the wolf a hero brings in the story, which is the pet
 // of that hero in the same table, and the same wolf when the wolf god comes
 // down, which a step of the main story gives (task 106022, drop 11026).
-// There is only one of each, none of them can be caught or hatched, and
-// nothing gives it again, so they are never given away.
-constexpr std::array<int, 15> kBondGiftForms = {
-    500091, 500296, 500309, 500490, 500544, 500747, 500748,
+// Keep all gift forms, including the JP bond reward for hero 104001.
+constexpr std::array<int, 16> kBondGiftForms = {
+    500091, 500296, 500309, 500490, 500544, 500639, 500747, 500748,
     500750, 500751, 500752, 500753, 500754, 500755, 500072, 500356,
 };
 
@@ -153,6 +138,20 @@ bool Better(const Pet& left, const Pet& right) {
 }
 
 }  // namespace
+
+// Whether the house of the pet is one whose pets are never given away.
+bool ExemptHouse(const std::string& name, const Config& config) {
+    if (name.empty()) return false;
+    if (!config.exemptBoxes.empty()) {
+        for (const auto& box : config.exemptBoxes)
+            if (box == name) return true;
+        return false;
+    }
+    if (!config.exemptByKeyword) return false;
+    for (const auto& keyword : config.exemptKeywords)
+        if (!keyword.empty() && name.find(keyword) != std::string::npos) return true;
+    return false;
+}
 
 std::string_view TierKey(Tier tier) {
     switch (tier) {
@@ -392,8 +391,9 @@ Verdict JudgeOne(const Config& config, const Tables& tables, const Pet& pet,
             continue;
         }
         const auto laborId = LaborOfTalent(talentId);
-        if (laborId == 0) continue;
-        if (config.protectMatchedLv3Talent)
+        if (config.protectMatchedLv3Talent && laborId != 0 &&
+            std::any_of(pet.laborInfo.begin(), pet.laborInfo.end(),
+                [laborId](const auto& work) { return work.first == laborId; }))
             reasons.push_back({"release.reason.talent", {label}});
     }
     if (pet.mountSpeed > 0) {

@@ -12,6 +12,7 @@ inline constexpr auto Callback = "Azur.Gameplay.Core.Net.OnNetMsgCallback";
 inline constexpr auto AbyssMode = "Protocal.Cs.AbyssModeType";
 inline constexpr auto PosData = "Azur.Gameplay.PlayerModule.FormationPosData";
 class Backend {
+protected:
     n::Runtime& r; CatalogSync& sync; std::map<int,TaskRow>& rows; double& popupAt;
 public:
     Backend(n::Runtime& runtime,CatalogSync& catalog,std::map<int,TaskRow>& taskRows,double& lastPopup)
@@ -147,7 +148,11 @@ public:
         }
         result.incomplete = static_cast<int>(read.incomplete.size());
         result.entries = Catalog(read.tasks,rows,result.pets,exclude);
-        for (auto& e : result.entries) e.name = Name(Row("TDPet",e.species));
+        for (auto& e : result.entries) {
+            auto* row = Row("TDPet",e.species);
+            e.name = Name(row);
+            e.codex = Number<int>(r,row,"get_iconographyNum");
+        }
         return result;
     }
     // Refresh only the actual batch before dispatch and while polling progress.

@@ -6,7 +6,8 @@
 #include "map_runtime.hpp"
 #include "saved_points.hpp"
 #include "point_hotkeys.hpp"
-#include "map_click.hpp"
+#include "map_shortcut.hpp"
+#include "teleport_receipt.hpp"
 #include "tracked_access.hpp"
 #include "task_targets.hpp"
 #include "trial_entrance.hpp"
@@ -155,8 +156,7 @@ struct PointFileRequest {
     std::shared_ptr<const player_teleport::SavedPoints::List> points;
 };
 struct Context {
-    const CabbirdInputServiceV1* clickInput{};
-    bool leftWasDown{true};
+    player_teleport::MapShortcut ctrlClick{CABBIRD_INPUT_MODIFIER_V1_CONTROL};
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
     cabbird::sdk::Localizer text;
     ConfigStore config;
@@ -226,6 +226,8 @@ struct Context {
     // The traced task stands in another map, so the game has to take the
     // player there instead of the player being moved inside the map.
     std::atomic_bool tracedTargetCrossMap{};
+    std::int32_t tracedScene{}; // Game only
+    player_teleport::TaskTransfer transfer;
     std::atomic_bool transferTracedTarget{};
     // The question of the game is answered a moment after it was asked.
     std::atomic_bool confirmTransfer{};
@@ -235,10 +237,8 @@ struct Context {
     std::int32_t jumpAttempts{};
     double jumpTimer{};
     std::int32_t pageSeen{};
-    std::atomic_bool jumpAnswered{};
     // After a cross-map jump the map changes; the target is read and teleported again once it does.
     std::atomic_bool awaitingArrival{};
-    std::atomic<std::uint32_t> mapBeforeTransfer{};
     double arrivalTimer{};
     double arrivalDeadline{};
     // Right after a scene change the player is not readable for a moment; the target read waits for it.
@@ -264,8 +264,6 @@ struct Context {
     double readDeadline{};
     double confirmDelay{};
     double confirmWait_{};
-    // The pages of the game are told once, so the search can be followed.
-    std::atomic_bool pagesLogged{};
     // Display names, read from the task metadata the manager already loads.
     std::atomic<std::shared_ptr<const std::string>> tracedTargetName;
     std::atomic<std::shared_ptr<const std::string>> sideTargetName;
@@ -285,8 +283,7 @@ struct Context {
     std::shared_ptr<const EntityIdentities> gameIdentities;
     EntityMover mover;
     std::optional<EntityMove> controlled;
-    std::uint32_t baselineSequence{};
-    std::uint32_t pollFailure{};
+    player_teleport::TeleportReceipt receipt;
     std::uint64_t readGeneration{};
     double scanRemaining{}, scanStep{}, trackingElapsed{};
     std::uint64_t scene{};
@@ -345,26 +342,28 @@ bool TrackedPositionReady(const TrackedTarget& target) noexcept {
            std::isfinite(target.position[2]) &&
            (target.position[0] != 0.0 || target.position[1] != 0.0 || target.position[2] != 0.0);
 }
-void ReleaseMotionHold(Context& c) {
+bool ReleaseMotionHold(Context& c) {
     if (!c.motion || c.motionHold.id == 0) {
         c.motionHold = {};
         c.holdRemaining = 0;
-        return;
+        return true;
     }
     const auto status = c.motion->release(c.motion->user, c.motionHold);
-    if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND &&
-        status.code != CABBIRD_STATUS_V1_UNAVAILABLE)
+    if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) {
         LogFailure(c, Format(c.text, "error.hold_release", "Could not release the movement hold (status {0})",
                              {std::to_string(status.code)}));
+        return false;
+    }
     c.motionHold = {};
     c.holdRemaining = 0;
+    return true;
 }
 bool BeginMotionHold(Context& c, const CabbirdUnityPlayerSnapshotV1& player) {
     if (!c.motion || !c.motion->acquire) {
         LogFailure(c, c.text.Text("error.hold_unavailable", "Player movement hold is unavailable"));
         return false;
     }
-    ReleaseMotionHold(c);
+    if (!ReleaseMotionHold(c)) return false;
     CabbirdUnityPlayerMotionRequestV1 request{sizeof(request)};
     request.mode = CABBIRD_UNITY_PLAYER_MOTION_V1_HOLD_POSITION;
     request.entity_id = player.entity_id;
@@ -534,27 +533,16 @@ void PollControlled(Context& c, const CabbirdUnityPlayerSnapshotV1& player) {
         return;
     }
     CabbirdUnityPlayerWriteResultV1 result{sizeof(result)};
-    const auto status = c.teleport->state(c.teleport->user, &result);
-    if (!Succeeded(status)) {
-        if (status.code != CABBIRD_STATUS_V1_UNAVAILABLE && status.code != CABBIRD_STATUS_V1_NOT_FOUND &&
-            status.code != CABBIRD_STATUS_V1_CANCELLED && status.code != c.pollFailure)
-            LogFailure(c, Format(c.text, "error.verification", "Player teleport verification failed (status {0})",
-                                 {std::to_string(status.code)}));
-        c.pollFailure = status.code;
-        return;
-    }
-    c.pollFailure = 0;
-    if (result.request_sequence == c.baselineSequence)
-        return;
-    if (result.entity_id != c.controlled->entity)
-        return;
-    if (result.result_code == CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_PENDING)
-        return;
-    if (result.result_code != CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_OK) {
-        LogFailure(c, Format(c.text, "error.result",
-                             "Player teleport failed (result {0}, request {1}, offset {2} m)",
-                             {std::to_string(result.result_code), std::to_string(result.request_sequence),
-                              Number(result.position_error)}));
+    const auto verdict = c.receipt.Poll(*c.teleport, result);
+    if (verdict == player_teleport::TeleportReceipt::Verdict::Waiting) return;
+    if (verdict == player_teleport::TeleportReceipt::Verdict::Failed) {
+        if (result.result_code == CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_REFUSED ||
+            result.result_code == CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_REVERTED)
+            LogFailure(c, Format(c.text, "error.result",
+                                 "Player teleport failed (result {0}, request {1}, offset {2} m)",
+                                 {std::to_string(result.result_code), std::to_string(result.request_sequence),
+                                  Number(result.position_error)}));
+        else LogFailure(c, c.text.Text("error.receipt", "No matching teleport result was received"));
         ReleaseMotionHold(c);
         c.groundMove.reset();
     } else if (c.motionHold.id != 0 && !c.groundMove) {
@@ -584,15 +572,12 @@ void ApplyControlled(Context& c, const EntityMove& move, const CabbirdUnityPlaye
         c.busy.store(false);
         return;
     }
-    CabbirdUnityPlayerWriteResultV1 previous{sizeof(previous)};
-    c.baselineSequence =
-        Succeeded(c.teleport->state(c.teleport->user, &previous)) ? previous.request_sequence : 0;
     CabbirdUnityPlayerWriteRequestV1 request{sizeof(request)};
     request.entity_id = move.entity;
     request.flags = move.setRotation ? CABBIRD_UNITY_PLAYER_WRITE_V1_SET_ROTATION : 0;
     std::copy(target.begin(), target.end(), request.position);
     std::copy(move.rotation.begin(), move.rotation.end(), request.euler_degrees);
-    const auto status = c.teleport->teleport(c.teleport->user, &request);
+    const auto status = c.receipt.Submit(*c.teleport, request);
     if (!Succeeded(status)) {
         LogFailure(c, Format(c.text, "error.request", "Player teleport request failed (status {0})",
                              {std::to_string(status.code)}));
@@ -600,7 +585,6 @@ void ApplyControlled(Context& c, const EntityMove& move, const CabbirdUnityPlaye
         return;
     }
     c.controlled = move;
-    c.pollFailure = 0;
 }
 
 void StartExtraMove(Context& c, EntityMove move, const CabbirdUnityPlayerSnapshotV1& player,
@@ -685,7 +669,7 @@ void UpdateMapSelection(Context& c, const CabbirdUnityPlayerSnapshotV1& player, 
         c.selectedMapPoint.store({});
         return;
     }
-    const bool captured = (input.capture_flags & (CABBIRD_INPUT_CAPTURE_V1_MOUSE | CABBIRD_INPUT_CAPTURE_V1_TEXT)) != 0;
+    const bool captured = input.capture_flags != 0 || input.modifiers != 0;
     const bool held = (input.mouse_buttons & 1u) != 0;
     const auto clicked = c.mapClick.Sample(held, input.mouse_x, input.mouse_y, captured);
     if (clicked) {
@@ -716,7 +700,8 @@ void UpdateMapSelection(Context& c, const CabbirdUnityPlayerSnapshotV1& player, 
     MoveOnMap(c, player, selected->position, selected->searchHeight);
 }
 
-void UpdateExtras(Context& c, const CabbirdUnityPlayerSnapshotV1& player, double delta, bool ctrlClick) {
+bool UpdateExtras(Context& c, const CabbirdUnityPlayerSnapshotV1& player, double delta,
+                  std::optional<player_teleport::MapClick::Pixel> ctrlClick) {
     const bool live = PlayerValid(player);
     if (const auto name = c.savePointName.exchange({})) {
         if (live) {
@@ -787,10 +772,17 @@ void UpdateExtras(Context& c, const CabbirdUnityPlayerSnapshotV1& player, double
     }
     UpdateMapSelection(c, player, delta);
     if ((c.mapTeleport.exchange(false) || ctrlClick) && live && !c.busy.load() && c.teleport) {
-        MapCall cursor{c, MapOperation::Cursor};
-        if (CallMap(cursor)) MoveOnMap(c, player, cursor.position, cursor.searchHeight);
-        else if (!ctrlClick || cursor.error != c.text.Text("error.open-map", "Open the world map first")) ExtraFailure(c, cursor.error);
+        MapCall cursor{c, ctrlClick ? MapOperation::Select : MapOperation::Cursor};
+        if (ctrlClick) cursor.click = {ctrlClick->x, ctrlClick->y};
+        if (CallMap(cursor)) {
+            if (cursor.found) {
+                c.selectedMapPoint.store({});
+                MoveOnMap(c, player, cursor.position, cursor.searchHeight);
+                return true;
+            }
+        } else if (!ctrlClick || cursor.world) ExtraFailure(c, cursor.error);
     }
+    return false;
 }
 
 void CABBIRD_CALL PointFileTask(void* raw, CabbirdGenerationHandleV1) noexcept {
@@ -899,8 +891,19 @@ CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
         const bool restored = c.hotkeys.ReleaseHolds();
-        ReleaseMotionHold(c);
-        return restored ? cabbird::sdk::Ok() : Status(CABBIRD_STATUS_V1_FAILED);
+        c.confirmTransfer.store(false);
+        c.transfer = {};
+        c.awaitingArrival.store(false);
+        c.awaitingRead.store(false);
+        c.settleArmed.store(false);
+        c.verifyArmed.store(false);
+        c.controlled.reset();
+        c.groundMove.reset();
+        c.cursorMove = false;
+        c.selectedMapPoint.store({});
+        c.mapClick = {};
+        c.busy.store(false);
+        return ReleaseMotionHold(c) && restored ? cabbird::sdk::Ok() : Status(CABBIRD_STATUS_V1_FAILED);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 
@@ -920,6 +923,7 @@ void ClearTaskTarget(Context& c, bool side, bool clearTask = true) noexcept {
     } else {
         c.tracedTargetValid.store(false);
         c.tracedTargetCrossMap.store(false);
+        c.tracedScene = 0;
         c.tracedTargetName.store({});
         if (clearTask) c.tracedTargetTask.store(0);
     }
@@ -1166,101 +1170,65 @@ class TrackedReader final {
         return true;
     }
 
-    // The question the game asks, and the button that answers it.
-    //
-    // The game asks the player before it sends the request to the server. The
-    // question is a page of the game, and its button of confirmation is
-    // pressed here, so the player is taken there without a question.
+    // Only the task-owned map and its own teleport confirmation are actionable.
+    // Other pages also expose OnClick_Confirm, including cost and reward dialogs.
     bool ConfirmTransferPrompt() {
-        auto* image = FindImage("Assembly-CSharp.dll");
-        if (image == nullptr) return false;
-        // The manager of the pages.
-        auto* managerClass = FindClassAnyImage("Azur.Gameplay.UI", "UIManager");
-        if (managerClass == nullptr) return false;
-        const auto* getAll = access_.MethodNamed(managerClass, "GetAllPages", 1);
-        if (getAll == nullptr) {
-            LogFailure(context_, "cross map: the pages of the game cannot be read");
-            return false;
-        }
-        CabbirdIl2CppObjectV1* candidate = nullptr;
-        const CabbirdMethodInfoV1* candidateConfirm = nullptr;
-        std::string candidateName;
-        bool pressedThisPoll{};
+        using Object = player_teleport::Object;
+        const auto& transfer = context_.transfer;
+        if (!transfer.Valid() || !context_.awaitingArrival.load() || !context_.crossMapEnabled.load()) return false;
+        const player_teleport::Managed managed(access_.runtime, access_.extended);
+        const auto* top = access_.MethodNamed(FindClassAnyImage("Azur.Gameplay.UI", "UIManager"), "GetShowedTopPage", 1);
+        const auto get = [&](Object* object, const char* method, const char* type) -> Object* {
+            if (!object) return nullptr;
+            return access_.Call(managed.RequireMethod(api_->il2cpp_object_get_class(object), method, {}, type), object);
+        };
+        const auto read = [&](Object* object, const char* name, const char* type) -> Object* {
+            if (!object) return nullptr;
+            auto* field = managed.FindField(api_->il2cpp_object_get_class(object), name, type);
+            return field ? access_.Keep(managed.Read<Object*>(object, field)) : nullptr;
+        };
+        const auto matches = [&](Object* page) {
+            if (access_.Name(page) != "Lens.Gameplay.UI.PageBigMap") return false;
+            auto* options = get(page, "get_options", "Azur.Gameplay.UI.UIOptions");
+            auto* data = read(page, "mapData", "Lens.Gameplay.UI.Map.MapBuilderData");
+            if (!data || access_.Name(options) != "Lens.Gameplay.UI.PageBigMapOptions") return false;
+            const auto integer = [&](Object* object, const char* field) {
+                return managed.Read<std::int32_t>(object, managed.RequireField(
+                    api_->il2cpp_object_get_class(object), field, "System.Int32"));
+            };
+            return transfer.Matches(integer(options, "taskId"), integer(data, "sceneId"));
+        };
 
-        // The game keeps its pages in two groups.
-        for (std::int32_t group = 0; group < 2; ++group) {
-            auto value = group;
-            void* arguments[]{&value};
-            CabbirdIl2CppObjectV1* exception = nullptr;
-            auto* list = access_.Invoke(getAll, nullptr, arguments, &exception);
-            if (list == nullptr) continue;
-            for (auto* page : access_.Items(list)) {
-                if (page == nullptr) continue;
-                const auto name = ClassName(page);
-                auto* pageClass = api_->il2cpp_object_get_class(page);
-                // The jump screen of the big map has to be confirmed by pressing its own entry, the
-                // same call its button makes; the question that follows is answered below.
-                if (!context_.jumpAnswered.load() && !pressedThisPoll && context_.jumpAttempts < 4 &&
-                    name.find("BigMap") != std::string::npos) {
-                    // The page is counted once per poll: pressing while it is still opening is what
-                    // gets swallowed, so the first press waits for a second sighting. The scan for
-                    // the question continues in this same poll.
-                    ++context_.pageSeen;
-                    if (context_.pageSeen >= 2 && context_.jumpTimer <= 0.0) {
-                        if (const auto* jump = access_.MethodNamed(
-                                pageClass, "TeleportAndTraceNodeLogic", 0)) {
-                            CabbirdIl2CppObjectV1* jumpException = nullptr;
-                            access_.Invoke(jump, page, nullptr, &jumpException);
-                            pressedThisPoll = true;
-                            ++context_.jumpAttempts;
-                            context_.jumpTimer = 1.0;
-                            LogInfo(context_, "cross map: the entry of the big map was pressed (attempt " +
-                                std::to_string(context_.jumpAttempts) + ")" +
-                                (jumpException != nullptr ? " (failed)" : ""));
-                        }
-                    }
-                }
-                // The button of confirmation of the question.
-                const auto* confirm = access_.MethodNamed(pageClass, "OnClick_Confirm", 0);
-                if (confirm == nullptr) continue;
-                // The question of the game is a tip of the game, and not
-                // another window of the game.
-                if (name.find("Tip") != std::string::npos) {
-                    if (!AnswerQuestion(page, confirm))
-                        return false;
-                    context_.jumpAnswered.store(true);
-                    LogInfo(context_, "cross map: the question of the game was answered, the tip is " + name);
-                    return true;
-                }
-                if (candidate == nullptr) {
-                    candidate = page;
-                    candidateName = name;
-                    candidateConfirm = confirm;
-                }
-            }
-        }
-
-        // The question of the game is not always a tip, and when there is no
-        // tip the only window that can be answered is taken.
-        if (candidate != nullptr) {
-            if (!AnswerQuestion(candidate, candidateConfirm))
-                return false;
-            LogInfo(context_, "cross map: the question of the game was answered, the window is " +
-                                  candidateName);
+        Object* map{};
+        // EUIGroup.Stack and EUIGroup.Freedom are the two JP UI stacks.
+        for (std::int32_t group{}; group < 2; ++group) {
+            void* args[]{&group};
+            auto* page = access_.Call(top, nullptr, args);
+            if (matches(page)) map = page;
+            if (access_.Name(page) != "Lens.Gameplay.UI.PageCommonTip") continue;
+            auto* options = get(page, "get_options", "Azur.Gameplay.UI.UIOptions");
+            if (access_.Name(options) != "Lens.Gameplay.UI.PageCommonTipParams") return false;
+            auto* action = read(options, "confirmCallback", "System.Action");
+            auto* owner = get(action, "get_Target", "System.Object");
+            if (!owner) return false;
+            auto* cls = api_->il2cpp_object_get_class(owner);
+            // The JP TeleportNodeLogicInternal closure captures both the page and the destination.
+            auto* scene = managed.FindField(cls, "sceneId", "System.UInt32");
+            if (!scene || !managed.FindMethod(cls, "<TeleportNodeLogicInternal>b__0", {}, "System.Void") ||
+                managed.Read<std::uint32_t>(owner, scene) != static_cast<std::uint32_t>(transfer.destination) ||
+                !matches(read(owner, "<>4__this", "Lens.Gameplay.UI.PageBigMap"))) return false;
+            access_.Call(access_.MethodNamed(api_->il2cpp_object_get_class(page), "OnClick_Confirm", 0), page);
+            LogInfo(context_, "cross map: confirmed the task map's teleport prompt");
             return true;
         }
-        return false;
-    }
-
-    // The button of confirmation of a window of the game is pressed.
-    bool AnswerQuestion(CabbirdIl2CppObjectV1* page, const CabbirdMethodInfoV1* confirm) {
-        CabbirdIl2CppObjectV1* error = nullptr;
-        access_.Invoke(confirm, page, nullptr, &error);
-        if (error != nullptr) {
-            LogFailure(context_, "cross map: the question of the game could not be answered");
-            return false;
+        if (!map) context_.pageSeen = 0;
+        else if (++context_.pageSeen >= 2 && context_.jumpTimer <= 0.0 && context_.jumpAttempts < 2) {
+            ++context_.jumpAttempts;
+            context_.jumpTimer = 1.0;
+            access_.Call(access_.MethodNamed(api_->il2cpp_object_get_class(map), "TeleportAndTraceNodeLogic", 0), map);
+            LogInfo(context_, "cross map: requested teleport from the task map");
         }
-        return true;
+        return false;
     }
 
     player_teleport::TrialEntrance InspectTrial(CabbirdIl2CppObjectV1* tasks, CabbirdIl2CppClassV1* world,
@@ -1748,6 +1716,7 @@ class TrackedReader final {
                 context_.tracedTargetY.store(found.y);
                 context_.tracedTargetZ.store(found.z);
                 context_.tracedTargetTask.store(task);
+                context_.tracedScene = chosenScene;
                 context_.tracedTargetValid.store(true);
             }
             LogInfo(context_, std::string(side ? "side target: task=" : "traced target: task=") +
@@ -1870,7 +1839,10 @@ CabbirdStatusV1 CABBIRD_CALL TransferTracedTargetCallback(void* raw, const Cabbi
     if (api == nullptr)
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     try {
-        TrackedReader(c, api).RequestCrossMapTransfer(c.tracedTargetTask.load());
+        TrackedReader reader(c, api);
+        const player_teleport::TaskTransfer pending{c.tracedTargetTask.load(), reader.ReadCurrentMap(), c.tracedScene};
+        if (!pending.Valid() || !reader.RequestCrossMapTransfer(pending.task)) return Status(CABBIRD_STATUS_V1_FAILED);
+        c.transfer = pending;
     } catch (const std::exception& e) {
         return TrackedUnavailable(c,e.what());
     } catch (...) {
@@ -1896,7 +1868,7 @@ CabbirdStatusV1 CABBIRD_CALL ConfirmTransferCallback(void* raw, const CabbirdIl2
     if (api == nullptr)
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     try {
-        TrackedReader(c, api).ConfirmTransferPrompt();
+        if (TrackedReader(c, api).ConfirmTransferPrompt()) c.confirmTransfer.store(false);
     } catch (const std::exception& e) {
         return TrackedUnavailable(c,e.what());
     } catch (...) {
@@ -1969,15 +1941,8 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
             PublishEffectiveLocked(c);
         }
         c.hotkeys.Update();
-        bool ctrlClick = false;
-        CabbirdInputSnapshotV1 mouse{sizeof(mouse)};
-        if (c.clickInput && c.clickInput->snapshot && Succeeded(c.clickInput->snapshot(c.clickInput->user, &mouse))) {
-            const bool down = (mouse.mouse_buttons & 1u) != 0;
-            if (down && !c.leftWasDown && mouse.modifiers == CABBIRD_INPUT_MODIFIER_V1_CONTROL &&
-                !mouse.capture_flags && live && !c.busy.load() && c.mapIl2cpp)
-                ctrlClick = true;
-            c.leftWasDown = down;
-        } else c.leftWasDown = true;
+        auto ctrlClick = c.ctrlClick.Take();
+        if (!live || c.busy.load() || !c.mapIl2cpp) ctrlClick.reset();
         if (auto point = c.pointKeys.Update(c.savedPoints); point && live && c.teleport && !c.busy.load())
             c.savedTeleport.store(std::move(point));
         if (c.readPositionRequested.exchange(false)) {
@@ -2000,9 +1965,9 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
             c.rescan.store(true);
         c.worldActive = live;
         PollControlled(c, player);
-        const bool otherDestination = c.intent.load() || c.savedTeleport.load() || c.mapTeleport.load() ||
+        const bool pendingDestination = c.intent.load() || c.savedTeleport.load() || c.mapTeleport.load() ||
             (c.selectedTeleport.load() && c.selectedMapPoint.load());
-        UpdateExtras(c, player, delta, ctrlClick);
+        const bool otherDestination = UpdateExtras(c, player, delta, ctrlClick) || pendingDestination;
         const bool hotkeyRead = c.hotkeyTeleport.exchange(false);
         const bool buttonRead = c.readTracked.exchange(false);
         const bool can_read =
@@ -2018,7 +1983,8 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
         const bool explicitRead = readMain || readSide;
         const bool differentMove = mainKey || sideKey || moveMain || moveSide || explicitRead ||
             hotkeyRead || buttonRead || c.teleportTracked.load() || c.markTeleport.load() || otherDestination;
-        if (differentMove) {
+        if (differentMove || (c.transfer.Valid() && !c.crossMapEnabled.load())) {
+            c.transfer = {};
             c.settleArmed.store(false);
             c.verifyArmed.store(false);
             c.awaitingRead.store(false);
@@ -2121,7 +2087,12 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
                 const auto status = c.mapIl2cpp->with_runtime_v2(c.mapIl2cpp->user, ReadTracedTargetCallback, &c);
                 if (!Succeeded(status)) ClearTaskTarget(c,false);
                 if (resumeMain || (mainKey && !sideKey && !explicitRead && !moveSide)) {
-                    if (!c.tracedTargetValid.load()) {
+                    if (resumeMain && c.transfer.Valid() &&
+                        (!c.transfer.Matches(c.tracedTargetTask.load(), c.tracedScene) || c.tracedTargetCrossMap.load())) {
+                        c.confirmReads = 0;
+                        c.transfer = {};
+                        LogFailure(c, c.text.Text("error.transfer-target", "The task or map changed during transfer"));
+                    } else if (!c.tracedTargetValid.load()) {
                         c.confirmReads = 0;
                         LogFailure(c, c.text.Text("log.no_traced_target", "No traced target position is available"));
                     } else if (c.confirmReads < 1 && c.lastMoveValid &&
@@ -2240,14 +2211,22 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
             c.arrivalTimer -= std::max(0.0, delta);
             if (c.arrivalDeadline <= 0.0) {
                 c.awaitingArrival.store(false);
-                LogInfo(c, "arrival: the map never changed");
+                c.confirmTransfer.store(false);
+                c.transfer = {};
+                LogInfo(c, "arrival: destination map was not reached");
             } else if (c.arrivalTimer <= 0.0) {
                 c.arrivalTimer = 0.5;
                 if (c.mapIl2cpp && c.mapIl2cpp->with_runtime_v2)
                     c.mapIl2cpp->with_runtime_v2(c.mapIl2cpp->user, PollMapCallback, &c);
                 const auto now = c.currentMapId.load();
-                const auto before = c.mapBeforeTransfer.load();
-                if (now != 0 && before != 0 && now != before) {
+                const auto before = c.transfer.source;
+                if (now && now != static_cast<std::uint32_t>(before) &&
+                    now != static_cast<std::uint32_t>(c.transfer.destination)) {
+                    c.awaitingArrival.store(false);
+                    c.confirmTransfer.store(false);
+                    c.transfer = {};
+                    LogFailure(c, c.text.Text("error.transfer-target", "The task or map changed during transfer"));
+                } else if (now && now == static_cast<std::uint32_t>(c.transfer.destination)) {
                     c.awaitingArrival.store(false);
                     c.confirmTransfer.store(false);
                     c.awaitingRead.store(true);
@@ -2257,19 +2236,14 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
                 }
             }
         }
-        if (c.transferTracedTarget.exchange(false)) {
-            if (c.mapIl2cpp && c.mapIl2cpp->with_runtime_v2)
-                c.mapIl2cpp->with_runtime_v2(c.mapIl2cpp->user, TransferTracedTargetCallback, &c);
-            // The question of the game is looked for from the start, because
-            // the player may press the button of the task at any moment.
+        if (c.transferTracedTarget.exchange(false) && c.mapIl2cpp && c.mapIl2cpp->with_runtime_v2 &&
+            Succeeded(c.mapIl2cpp->with_runtime_v2(c.mapIl2cpp->user, TransferTracedTargetCallback, &c))) {
             c.confirmDelay = 20.0;
             c.confirmWait_ = 1.0;
             c.jumpAttempts = 0;
             c.jumpTimer = 0.0;
             c.pageSeen = 0;
-            c.jumpAnswered.store(false);
             c.confirmTransfer.store(true);
-            c.mapBeforeTransfer.store(c.currentMapId.load());
             c.arrivalTimer = 1.0;
             c.arrivalDeadline = 120.0;
             c.awaitingArrival.store(true);
@@ -2703,6 +2677,12 @@ void DrawSelectedTab(Context& c, bool available) {
 
 void DrawMapTab(Context& c, bool available) {
     const auto* ui = c.ui;
+    if (c.mapIl2cpp && c.teleport) {
+        const auto hint = c.ctrlClick.Bound()
+            ? c.text.Text("map.ctrl-click", "Ctrl + left click on the map to teleport")
+            : c.text.Text("map.ctrl-conflict", "Ctrl + left click is unavailable, check for hotkey conflicts");
+        ui->text(ui->user, StringView(hint));
+    }
     DrawMapKey(c, false);
     DrawToggle(c,"settings.map-ground","Snap map teleports to ground",&Settings::mapGround);
     DrawToggle(c,"settings.close-map","Close map after teleport",&Settings::closeMap);
@@ -2857,15 +2837,14 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         }
         c->effective = c->settings;
         PublishEffectiveLocked(*c);
-        const auto clickService = cabbird::sdk::Host(host).Query<CabbirdInputServiceV1>(CABBIRD_INPUT_SERVICE_V1_ID);
-        if (clickService && clickService->struct_size >= sizeof(CabbirdInputServiceV1)) c->clickInput = clickService.get();
         const auto hotkeyStatus = BindFeatureHotkeys(*c,host);
         if (!Succeeded(hotkeyStatus)) return hotkeyStatus;
         c->lifecycle = Query<CabbirdGameLifecycleServiceV1>(host,CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID);
         if (!c->lifecycle || !c->lifecycle->register_stop_cleanup || !c->lifecycle->unregister_stop_cleanup)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         c->input = Query<CabbirdInputServiceV1>(host, CABBIRD_INPUT_SERVICE_V1_ID);
-        if (!c->input || !c->input->snapshot) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        if (!c->input || !c->input->snapshot || !c->input->register_hotkey || !c->input->release_hotkey)
+            return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         const auto points_status = c->savedPoints.Bind(host);
         if (!Succeeded(points_status)) return points_status;
         const auto keysStatus = c->pointKeys.Bind(host, c->text);
@@ -2930,13 +2909,19 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
     }
 }
 CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
-    static_cast<Context*>(raw)->firstUpdate = true;
-    return cabbird::sdk::Ok();
+    try {
+        auto& c = *static_cast<Context*>(raw);
+        c.firstUpdate = true;
+        if (c.mapIl2cpp && c.teleport && !c.ctrlClick.Bind(*c.input, "player-teleport.map-ctrl-click"))
+            LogFailure(c, c.text.Text("map.ctrl-conflict", "Ctrl + left click is unavailable, check for hotkey conflicts"));
+        return cabbird::sdk::Ok();
+    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        ReleaseMotionHold(c);
+        const bool released = ReleaseMotionHold(c);
+        const bool shortcutReleased = c.ctrlClick.Release(*c.input);
         const bool hotkeysSaved = c.hotkeys.Stop();
         const bool keysStopped = c.pointKeys.Stop();
         const bool pointsSaved = c.savedPoints.Stop();
@@ -2946,7 +2931,8 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
             if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return status;
             c.cleanup = {};
         }
-        if (hotkeysSaved && keysStopped && pointsSaved && settingsSaved) return cabbird::sdk::Ok();
+        if (hotkeysSaved && keysStopped && pointsSaved && settingsSaved)
+            return released && shortcutReleased ? cabbird::sdk::Ok() : Status(CABBIRD_STATUS_V1_FAILED);
         LogFailure(c,c.text.Text("error.save","Could not save player teleport settings"));
         return Status(CABBIRD_STATUS_V1_FAILED);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
@@ -2959,15 +2945,15 @@ void CABBIRD_CALL Unload(void* raw) noexcept {
 }
 }  // namespace
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* d) {
-    if (!d || d->struct_size < sizeof(*d))
+    if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d),
           CABBIRD_PLUGIN_API_V1_MAJOR,
           CABBIRD_PLUGIN_API_V1_MINOR,
           cabbird::sdk::StringView("cabbird.player-teleport"),
           cabbird::sdk::StringView("Player Teleport"),
-          cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-          cabbird::sdk::StringView("1.4.12"),
+          cabbird::sdk::StringView("Cabbird / Yumouqianxia / CarolBicsi"),
+          cabbird::sdk::StringView("1.4.13"),
           Load,
           Start,
           Stop,

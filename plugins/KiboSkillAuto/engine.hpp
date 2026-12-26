@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Original: mayuzumi (#281, 3df2634) | Native C++ port: CarolBicsi
 #pragma once
-#include "model.hpp"
+#include "acquisition.hpp"
 #include <deque>
 #include <stdexcept>
 namespace ksa {
 struct Options {
     int farmMode{}, enterMode{}, stallLimit{3};
     std::uint32_t dungeonIdOverride{};
-    bool excludeWorking{true}, allowDuplicateSpecies{true};
+    bool excludeWorking{true}, allowDuplicateSpecies{};
+    bool autoCapture{}, autoEvolve{}, autoHatch{};
+    bool FillEnabled() const { return autoCapture || autoEvolve || autoHatch; }
     double swapDelay{.35}, enterWait{.8}, castDelay{.15}, exitWait{1};
     // Game table text, not UI copy; matches upstream's default search term
     std::string dungeonKeyword{"\u94f6\u5149\u95ea\u95ea"};
@@ -18,26 +20,49 @@ struct ScanResult {
     std::vector<Pet> pets;
     int incomplete{};
     bool observedOnly{};
+    std::shared_ptr<const Acquisition> acquisition;
+    std::string sourceError;
 };
 enum class Phase { Idle, Swap, Enter, WaitDungeon, Cast, Exit, WaitWorld, AbyssEnter, AbyssReady,
-    Activate, Check, Retry, WaitRetry, Quit, AbyssWorld };
-enum class Action { None, Scan, Search, Start, Stop, StepSwap, StepEnter, StepCast, StepExit, StepActivate, StepRetry, Rebind };
-enum class Event { Stopped, Complete, Swapped, Entered, Cast, Unconfirmed, Progress, Stalled, SingleDone, ModeChanged };
-struct Notice { Event event{}; int value{}; };
+    Activate, Check, Retry, WaitRetry, Quit, AbyssWorld, Fill };
+enum class Action { None, Scan, Search, Start, Stop, StepSwap, StepEnter, StepCast, StepExit, StepActivate, StepRetry, Rebind, Probe, Acquire };
+enum class Event { Stopped, Complete, Swapped, Entered, Cast, Unconfirmed, Progress, Stalled, SingleDone, ModeChanged,
+    Evolving, Evolved, Moving, NoSpawn, Catching, Caught, Hatch, Queued, Full, MissingCard, Remaining, Nearby };
+struct Notice { Event event{}; int value{}; std::string name; };
 class Engine {
 public:
     Options options; Phase phase{Phase::Idle}; Action single{Action::None};
     Scene scene; Skill beforeSkill; Plan plan; std::vector<Entry> catalog; std::vector<Pet> pets;
     std::vector<Dungeon> dungeons; std::optional<Batch> batch;
+    std::shared_ptr<const Acquisition> acquisition;
+    std::string sourceError;
     std::vector<Guid> heroes; std::deque<Notice> notices;
     int runs{}, casts{}, stalls{}, workingMode{}, slot{}, castStep{}, retries{}, switchAttempts{};
-    bool running{}, pendingCheck{}, resetSeen{}, observedOnly{};
+    bool running{}, pendingCheck{}, resetSeen{}, observedOnly{}, settling{};
     int incomplete{};
     double timer{}, clock{}; std::string error, dungeonReport;
     int resolvedId{}, resolvedEntrust{}, resolvedMode{1}; std::string resolvedName, resolvedKind;
 
     void SetPhase(Phase value) { phase = value; timer = nextPoll = 0; sent = fallback = false; activation = 0; triggerGone = -1; }
-    void Notify(Event e, int n = 0) { if (notices.size() == 80) notices.pop_front(); notices.push_back({e,n}); }
+    void Notify(Event e, int n = 0, std::string name = {}) {
+        if (notices.size() == 80) notices.pop_front();
+        notices.push_back({e,n,std::move(name)});
+    }
+    void Finish() {
+        single = Action::None;
+        running = false;
+        SetPhase(Phase::Idle);
+        const auto pending = std::count_if(catalog.begin(),catalog.end(),[](const Entry& e){return !e.done;});
+        if (pending) Notify(Event::Remaining,static_cast<int>(pending));
+        else Notify(Event::Complete);
+    }
+    void Exhausted() {
+        if ((single == Action::None || single == Action::Acquire) && options.FillEnabled() && acquisition && !acquisition->missing.empty()) {
+            if (scene.dungeon || scene.abyss) throw std::runtime_error("Acquisition requires the overworld");
+            running = true;
+            SetPhase(Phase::Fill);
+        } else Finish();
+    }
     void Stop() { running = false; single = Action::None; SetPhase(Phase::Idle); Notify(Event::Stopped); }
     void Fail(std::string reason) { error = std::move(reason); Stop(); }
     void Done() { single = Action::None; running = false; SetPhase(Phase::Idle); Notify(Event::SingleDone); }
@@ -51,7 +76,9 @@ public:
             if (running && !value.farmMode) Stop();
         }
         if (running && (options.excludeWorking != value.excludeWorking ||
-                        options.allowDuplicateSpecies != value.allowDuplicateSpecies)) Stop();
+                        options.allowDuplicateSpecies != value.allowDuplicateSpecies ||
+                        options.autoCapture != value.autoCapture || options.autoEvolve != value.autoEvolve ||
+                        options.autoHatch != value.autoHatch)) Stop();
         options = std::move(value); plan = BuildPlan(catalog, options.allowDuplicateSpecies);
     }
     int Target() const { return options.dungeonIdOverride ? static_cast<int>(options.dungeonIdOverride) : resolvedId; }
@@ -61,6 +88,8 @@ public:
         pets = std::move(scanned.pets);
         observedOnly = scanned.observedOnly;
         incomplete = scanned.incomplete;
+        acquisition = std::move(scanned.acquisition);
+        sourceError = std::move(scanned.sourceError);
         plan = BuildPlan(catalog,options.allowDuplicateSpecies);
         if (!preview && (observedOnly || incomplete || catalog.empty()))
             throw std::runtime_error("Incomplete live catalog for eligible Kibo");
@@ -117,6 +146,21 @@ public:
     }
     void EnterSetup() { modes = EnterModes(options.enterMode, workingMode, resolvedKind); modeIndex = 0; SetPhase(Phase::Enter); }
     void CastSetup() { slot = 0; castStep = 0; retries = 0; SetPhase(Phase::Cast); }
+    // Return to the normal Daily / Abyss state machine after an acquisition.
+    // The caller has just refreshed the live tasks and owned Kibo.
+    template<class Backend> void Resume(Backend& b) {
+        batch = plan.preview.front();
+        slot = castStep = retries = stalls = 0;
+        counts.clear(); pendingCheck = false;
+        if (options.farmMode) {
+            if (!b.Unlocked()) throw std::runtime_error("The target Abyss mode or level is locked");
+            PrepareHeroes(b); Snapshot(); SetPhase(Phase::AbyssEnter);
+        } else {
+            if (!Target()) Search(b);
+            if (!Target()) throw std::runtime_error("Search for a dungeon or enter a valid dungeon ID");
+            SetPhase(Phase::Swap);
+        }
+    }
     template<class Backend> void Command(Action action, Backend& b) {
         if (action == Action::Stop) { Stop(); return; }
         if (running) return;
@@ -126,6 +170,11 @@ public:
         error.clear(); notices.clear(); scene = b.SceneStatus();
         single = action == Action::Start ? Action::None : action;
         counts.clear(); batch.reset(); heroes.clear();
+        if (action == Action::Acquire) {
+            Scan(b);
+            Exhausted();
+            return;
+        }
         if (action == Action::StepSwap && (scene.abyss || scene.dungeon))
             throw std::runtime_error("Swap requires the overworld");
         if ((action == Action::StepActivate || action == Action::StepRetry) && !scene.abyss)
@@ -137,7 +186,7 @@ public:
             if (batch->slots.empty()) throw std::runtime_error("No active catalog slot");
         }
         if (action == Action::Start || action == Action::StepSwap || action == Action::StepEnter) {
-            if (!Prepare(b)) { single = Action::None; Notify(Event::Complete); return; }
+            if (!Prepare(b)) { Exhausted(); return; }
         }
         if (action == Action::Start || action == Action::StepEnter) {
             if (options.farmMode) {
@@ -172,7 +221,7 @@ public:
         timer += dt; scene = b.SceneStatus();
         switch (phase) {
         case Phase::Swap: {
-            if (!batch && !Prepare(b)) { Stop(); Notify(Event::Complete); break; }
+            if (!batch && !Prepare(b)) { Exhausted(); break; }
             auto current = b.Formation();
             if (current.empty()) throw std::runtime_error("The active formation has no hero slots");
             // Do not silently skip a requested pet in an empty hero slot
@@ -230,14 +279,14 @@ public:
             if (!scene.dungeon && !scene.abyss && Ready() && timer >= options.exitWait) {
                 if (single == Action::StepExit) { Done(); break; }
                 if (abyss) {
-                    if (!Prepare(b)) { Stop(); Notify(Event::Complete); break; }
+                    if (!Prepare(b)) { Exhausted(); break; }
                     PrepareHeroes(b); Snapshot(); SetPhase(Phase::AbyssEnter);
                 } else {
                     // Initial exit is preparation, not a completed farming run
                     if (counts.empty()) { SetPhase(Phase::Swap); break; }
                     const auto [gained, done] = Progress(b); if (!AccountProgress(gained, done)) break;
                     if (done) {
-                        if (!Prepare(b)) { Stop(); Notify(Event::Complete); break; } SetPhase(Phase::Swap);
+                        if (!Prepare(b)) { Exhausted(); break; } SetPhase(Phase::Swap);
                     } else EnterSetup();
                 }
             } else Timeout(25, "Overworld loading timed out");

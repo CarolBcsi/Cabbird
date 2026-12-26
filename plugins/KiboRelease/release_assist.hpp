@@ -48,7 +48,7 @@ inline constexpr int kDefaultMountSpeedKeepThreshold = 800;
 
 // The knobs of the rules, and the defaults of them.
 struct Config final {
-    // The names of the houses whose pets are recommended to be kept.  When the list
+    // The names of the houses whose pets cannot be released.  When the list
     // is empty the names are matched by the keywords below.
     std::vector<std::string> exemptBoxes;
     // Whether the names of the houses are matched by the keywords.  It is the
@@ -229,6 +229,9 @@ int LaborOfTalent(int talentId);
 // table of the game.
 extern const int kStarterIds[];
 extern const std::size_t kStarterCount;
+
+// Used both at scan time and immediately before releasing a pet.
+bool ExemptHouse(const std::string& name, const Config& config);
 
 // Puts every pet into its tier.  The verdict of every pet is returned in
 // the order of the pets.  Configurable rules only recommend keeping a pet;

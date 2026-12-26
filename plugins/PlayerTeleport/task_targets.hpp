@@ -52,6 +52,15 @@ std::vector<std::int32_t> TaskCandidates(std::int32_t priority, const std::vecto
     return result;
 }
 
+// Only a successful task request owns a pending automatic map jump.
+struct TaskTransfer {
+    std::int32_t task{}, source{}, destination{};
+    bool Valid() const { return task > 0 && source > 0 && destination > 0 && destination != source; }
+    bool Matches(std::int32_t pageTask, std::int32_t scene) const {
+        return Valid() && task == pageTask && destination == scene;
+    }
+};
+
 // Only main tasks have a cross-map transfer path. A map alone never identifies a task.
 inline bool AcceptTaskPlace(std::int32_t requested, std::int32_t owner, std::int32_t currentScene,
                             std::int32_t targetScene, bool side) {

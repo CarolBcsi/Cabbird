@@ -1,7 +1,10 @@
 KiboSkillAuto native C++ port
 Original implementation: mayuzumi, Cabbird PR 281
-Native C++ port: CarolBicsi
 Source revision: 3df263495c57d79182069b8b289dc97f6b630df6
+Acquisition workflow and capture_points.generated.hpp: z1364525045, Cabbird PR 353
+Source revision: ec5ede69dc1924ce24269a09815a0aa5814ac928
+Capture transaction support: 1136665827, Sakuya, teki0815 and CarolBicsi
+Native C++ port: CarolBicsi
 License: AGPL-3.0-only, see repository LICENSE
 The native port retains the original task scheduling and dungeon workflows
 Uses the existing game data services; no bundled Lua or source evaluation

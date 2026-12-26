@@ -10,12 +10,12 @@
 | 奇波日报（Kibo Daily） | `local.special-kibo-daily` | z1364525045 / CarolBicsi | 按天统计特殊奇波和三档击杀，分别查看野生、孵蛋和个体详情 |
 | 抓工作奇波（WorkKibo） | `lienchu.work-kibo` | Sakuya, Lienchu / KaynXu / CarolBicsi | 按工种勾选奇波并规划路线捕捉，检查工种评分，可选放生未达标的个体 |
 | 首领巡回（BossKibo） | `sakuya.boss-kibo` | Sakuya / KaynXu / CarolBicsi | 两张大地图的首领点轮流传送，捕捉勾选的特殊个体首领，击杀其余首领，按轮数重复 |
-| 奇波技能图鉴自动机（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi / CarolBicsi | 扫描图鉴、筛选奇波并分批规划，运行日常委托或日渡尘影工作流 |
+| 奇波技能图鉴自动机（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi / z1364525045 / CarolBicsi | 按图鉴进度组队运行日常委托或日渡尘影，可选进化、捕捉、孵化补齐缺少的奇波 |
 | 奇波小屋整理（Kibo Organize） | `sixkn.kibo-organize` | sixkn | 筛选、预览和批量搬移仓库奇波 |
 | 装备助手（Equip Helper） | `sakuya.equip-helper` | Sakuya / CarolBicsi | 按规则锁定饰品与灵子，确认后熔炼或分解其余物品；支持绿装强化、存钱罐熔炼、随身制作绿装和微粒防溢出 |
 | 抽卡记录（Gacha Tracker） | `sakuya.gacha-tracker` | Sakuya / CarolBicsi | 按卡池记录历史、保底、出率与歪卡，自动补记并导出 JSON/CSV |
 | 奇波家园（Home Inventory） | `carolbicsi.home-inventory` | CarolBicsi | 导出家园资料，按规则筛选并分批放生，保留保护对象与指定个体 |
-| 奇波放生（Kibo Release） | `cabbird.kibo-release` | Cabbird / Sakuya / CarolBicsi | 按规则放生、批量锁定或解锁仓库奇波，并导出包裹、家园与奇波数据 |
+| 奇波放生（Kibo Release） | `cabbird.kibo-release` | Cabbird / Sakuya / tiankongmax / CarolBicsi | 定位小屋、按规则放生、批量锁定或解锁仓库奇波，并导出包裹、家园与奇波数据 |
 | 家园奇波排班（Home Kibo Planner） | `cabbird.home-kibo-planner` | 帕鲁 / CarolBicsi | 扫描家园岗位、推荐并执行派驻、一键撤回在岗奇波 |
 | 家园自动化（Home Automation） | `cabbird.home-automation` | Cabbird / Sakuya / Compeador / doughnutbean / laoyb / Stars426 / subsharp / YuFermion / CarolBicsi | 浇水、收获、补种、牧场与家园奖励，石磨加工作物，孵蛋、烹饪、多步生产规划、特殊加工与家园出售 |
 | 一键送礼（Auto Gift） | `cabbird.auto-gift` | Cabbird / mowuwuwu / CarolBicsi | 为勾选的角色批量送礼，按偏好、好感值、保留数量和每日上限安排 |
@@ -43,7 +43,7 @@
 | IL2CPP 导出（IL2CPP Dump） | `cabbird.unity-dump` | Cabbird | IL2CPP 类型、方法、元数据与资源清单导出，仅开发者模式显示 |
 | 状态条（Status Bar） | `b1ank.status-bar` | b1ank | 玻璃状态条、帧率与 1% Low、时间及 CPU/GPU/内存指标 |
 | 自定义 UID（FakeUID） | `cabbird.fake-uid` | Cabbird | 替换本地 UID 水印文本 |
-| 玩家传送（Player Teleport） | `cabbird.player-teleport` | Cabbird / CarolBicsi | 主线与支线分开追踪，大地图选点、光标和自定义点位传送 |
+| 玩家传送（Player Teleport） | `cabbird.player-teleport` | Cabbird / Yumouqianxia / CarolBicsi | 主线与支线分开追踪，大地图点选、Ctrl 点击、光标和自定义点位传送 |
 | 倍攻（Damage Multiplier） | `cabbird.damage-replay` | Cabbird, CarolBicsi | 分别设置自己与两名联机队友的伤害倍率或零伤害，调整怪物伤害并选择作用对象 |
 | 伤害回放（Damage Replay Viewer） | `carolbcsi.damage-stats` | CarolBicsi | 实时观测伤害，导入、恢复和对比战斗档案，查看增益覆盖和官方结算 |
 | 移动速度（Move Speed） | `cabbird.move-speed` | Cabbird | 角色及坐骑移动倍率、飞行坐骑升降倍率 |
@@ -55,7 +55,7 @@
 | 角色模型替换（Model Swap） | `cabbird.model-swap` | Cabbird / CarolBicsi | 用游戏内已有角色模型替换目标角色模型，仅在本机显示 |
 | 后台静音（Background Mute） | `cabbird.background-mute` | Cabbird; CarolBicsi | 后台静音本进程音频，回到前台或停用插件时恢复 |
 | 反虚化（No Camera Fade） | `initcool.no-camera-fade` | initcool / CarolBicsi | 近距离相机下保持角色模型可见 |
-| 特殊奇波标记（Special Kibo Markers） | `cabbird.special-kibo-markers` | Cabbird / CarolBicsi | 全图常驻、临时显示、自定义距离与快捷键，支持强制刷新 |
+| 特殊奇波标记（Special Kibo Markers） | `cabbird.special-kibo-markers` | Cabbird / DayDreamerDD / z1364525045 / CarolBicsi | 大世界和大地图标记、临时显示、自定义距离、刷新及可选的 Alt 点击传送 |
 | 稀有度扫描（Rarity Scan） | `carolbicsi.rarity-scan` | CarolBicsi | 全地图分块扫描与巡回，普通／稀有筛选、去重及按条件捕捉 |
 | 收集物（Collectibles） | `cabbird.collectibles` | Cabbird, CarolBicsi | 扫描当前大地图，逐个传送并交互收集 |
 | 更好的动作（Better Pose） | `cabbird.better-pose` | Cabbird / CarolBicsi | 可视化 3D 骨骼姿态编辑、双骨 IK、镜像与姿态导入导出 |
@@ -90,7 +90,7 @@
 | PartsHide（AzurLua 模组移植） | AzurLua PartsHide 贡献者、horizon8964（原始 Lua 模组）；Cabbird 移植：Nemophila | AzurLua `parts.hide` 0.8.4（MIT，见 `plugins/PartsHide/NOTICE`） |
 | EasyRotation | Cabbird / Compeador（ken1882）、qingsiweisan；CarolBicsi 原生移植 | [基础追击 #155](https://github.com/CabbirdAP/Cabbird/pull/155)、[防御与简化操作 #226](https://github.com/CabbirdAP/Cabbird/pull/226)、[源千代 #288](https://github.com/CabbirdAP/Cabbird/pull/288) |
 | 外观工具与宿舍外观 | Cabbird、DayDreamerDD、Sakuya、Lazarites、1pineappleduck、Nemophila（Seikai005）；CarolBicsi 整合与日服适配 | [特殊造型 #144](https://github.com/CabbirdAP/Cabbird/pull/144)、[拥有状态 #255](https://github.com/CabbirdAP/Cabbird/pull/255)、[部件 #267](https://github.com/CabbirdAP/Cabbird/pull/267)、[材质 #273](https://github.com/CabbirdAP/Cabbird/pull/273) |
-| KiboSkillAuto | mayuzumi（mayuzumi-git）；CarolBicsi 原生移植 | [图鉴技能任务 #281](https://github.com/CabbirdAP/Cabbird/pull/281) |
+| KiboSkillAuto | mayuzumi（mayuzumi-git）、z1364525045、CarolBicsi 原生移植 | [图鉴技能任务 #281](https://github.com/CabbirdAP/Cabbird/pull/281)、[自动补齐 #353](https://github.com/CabbirdAP/Cabbird/pull/353) |
 | 装备助手、巡回名单更新、对象检查器 | 原作者分别为 Sakuya（LA-Sakuya）、KaynXu、CCYellowStar2；CarolBicsi 本地整合 | [#283](https://github.com/CabbirdAP/Cabbird/pull/283)、[#286](https://github.com/CabbirdAP/Cabbird/pull/286)、[#287](https://github.com/CabbirdAP/Cabbird/pull/287) |
 | RouteCapture、探索工具中的 AutoCollect 移植 | Sakuya | [LA-Sakuya/Cabbird `5b90939` 的 AzurPlugins](https://github.com/LA-Sakuya/Cabbird/tree/5b90939/AzurPlugins) |
 | 探索页改版、官方探索进度与资源分类 | sunxiaoshou | [CarolBcsi/Kibo `db74441`](https://github.com/CarolBcsi/Kibo/commit/db74441) |
@@ -191,11 +191,15 @@ Story Tools、FakeUID、IL2CPP Dump、Move Speed、Free Flight、Collectibles、
 2. 点「扫描图鉴与奇波」，在「图鉴与工作流」核对目标、尚缺的奇波和分批编队。账号进度取自本次登录的游戏图鉴；静态任务表只说明目标，单条增量通知不能代表完整图鉴。资料缺失与已确认的零进度不同。
 3. 确认编队后点「开始工作流」，通过轮数、确认施放和停滞计数查看进展。可随时停止。若提示图鉴不完整，待游戏同步后重新扫描；不要用其他账号的记录代替。「单步测试」用于分开核对各个动作。
 
-巡回捕捉的捕捉名单、击杀名单或工作奇波选择改变时，会重新检查此前因没有目标而跳过的点，保留已有的轮次和统计。
+默认按图鉴顺序安排三种不同的奇波，完成后补入下一个目标。需要集中刷同一种时，开启「允许同种奇波占多个槽位」。
+
+「补齐清单」列出缺少的奇波、可用来源和蛋的基础概率。使用「查看附近可补齐的奇波」可以先查看目标。自动进化、捕捉、孵化默认都关，开启后分别会消耗材料、捕捉卡或蛋。按需勾选后点「开始工作流并按勾选补齐」，依次尝试已勾选的进化、捕捉、孵化，确认入库后继续任务。只想补齐时，点「仅执行勾选的补齐操作」。孵化位已满时隔 30 秒检查，无法确认上次结果时停止，先核对仓库再重新开始。
 
 ## 奇波放生（Kibo Release）
 
-读取仓库奇波并按规则分组，硬保护个体不参与放生；全选会选中其余可放生个体，执行前需要再次确认。可导出包裹、家园与奇波数据，文件按账号保存在插件状态目录。
+读取仓库后可按评价、锁定状态、名称或小屋筛选。点「定位」打开对应小屋并选中该奇波，悬停筛选和规则可查看判定条件。包裹、家园与奇波数据按账号导出到插件状态目录。
+
+「全部」视图的批量选择只勾选安全项。需要放生「建议保留」或「狗粮」时，切换到相应分类或逐只勾选，再核对确认框中的数量。未命中保留规则且至少有一项 S 及以上资质的奇波才归为「狗粮」。开启每种留一后会检查整个仓库，筛选和分批不会绕过保留规则。
 
 列表可按锁定状态（已锁 / 未锁）筛选，搜索框同时匹配奇波名与所在小屋。勾选后可批量锁定或解锁：
 游戏只提供逐只锁定的请求（`PetManager.ReqLockPet`），插件一次发一只，收到服务器回执后等待设定的锁定间隔（默认 1500 毫秒，可调 300~10000 毫秒）再发下一只。
@@ -204,10 +208,10 @@ Story Tools、FakeUID、IL2CPP Dump、Move Speed、Free Flight、Collectibles、
 切换锁定筛选会清空已勾选的奇波，锁定用的勾选不会带进放生列表。
 
 列表按名称、总评（F~SSS 字母）、锁定、评价、工种评分、理由分列。评价不受锁定影响：已锁定的奇波照常显示它本身的评价与理由（例如含 SS 资质），
-锁定单独成列，放生时已锁定或硬保护的奇波一律跳过。硬保护的奇波在硬保护原因之后也列出价值理由。保留的总评档位用 F~SSS 字母按钮选择。评价筛选末尾的「星彩」只列出星彩与星彩闪光奇波，理由栏开头写明星彩种类和颜色，并画出该星彩的两种主色（游戏没有给星彩颜色命名，颜色名是插件自拟的）。
+锁定单独成列，已锁定、正在使用、已有投入、豁免小屋内和其他「已保留」个体一律跳过。发送前重新核对归属和保护规则。「保留奇波蛋专属奇波」控制 39 个形态的建议保留，关闭此项仍会应用其他规则。保留的总评档位用 F~SSS 字母按钮选择。评价筛选末尾的「星彩」只列出星彩与星彩闪光奇波，理由栏开头写明星彩种类和颜色，并画出该星彩的两种主色（游戏没有给星彩颜色命名，颜色名是插件自拟的）。
 奇波名称可选跟随界面、游戏原文、简体中文或繁體中文：插件带有游戏表格里的中文名（包括星彩、异色名），工种名与天赋名也一起换；
 只有游戏写出的是日服表格里的原名时才换：改过名的奇波、表格里没有的奇波，以及其它语言客户端显示的名字都保持原样，搜索同时匹配中文名与游戏原名。
-角色赠送或剧情唯一的奇波（牵绊奖励，如阿兹莱霆；剧情中忒拉拉带来的乌尔，以及主线剧情给的乌尔·狼神降临）只有一只且无法再获得，始终硬保护，不受任何设置影响。
+角色赠送或剧情唯一的奇波（牵绊奖励，如阿兹莱霆；剧情中忒拉拉带来的乌尔，以及主线剧情给的乌尔·狼神降临）只有一只且无法再获得，始终属于「已保留」，不受任何设置影响。
 
 设置保存在宿主配置目录中的 `config-kibo-release-settings.json`。
 
@@ -225,6 +229,8 @@ Story Tools、FakeUID、IL2CPP Dump、Move Speed、Free Flight、Collectibles、
 启用后分批扫描当前地图，为特殊奇波补齐原生引导图标和距离。自动扫描控制进入和切换地图时的扫描，可以单独关闭。
 按 **F9** 或点击 **扫描一次** 可以手动扫描，关闭自动扫描后仍可使用。窗口支持停止扫描和清理失败后重试，并显示扫描进度与原生目标数。
 默认在当前地图常驻显示。开启 **自定义标记显示** 后，可以调节距离、单次显示时长，选择进大世界时显示 3 秒或常驻显示，也能为临时显示和常驻开关分别绑定按键。
+打开大地图后可查看当前地图的特殊奇波标记，标记跟随缩放更新。需要点击传送时先勾选「大地图点击传送（Alt + 左键）」，此选项默认关闭。按住 Alt 单击当前地图中的目标位置，贴地超时会尝试返回原位。
+
 关闭窗口不停止标记，停用插件时清理扫描并恢复原生显示范围。
 
 ## 捕捉图鉴（Capture Book）
@@ -441,6 +447,7 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一�
   - 「复查试炼入口」分别读取漩涡状态、副本成功记录和支线目标。漩涡被标记为已完成时，支线可能仍未计入通关。复查仅重新读取游戏当前提供的记录，不会重置入口或推进任务。
   - 若提示服务器记录中漩涡未激活，重复传送或刷新物件无法开启入口。可在「大冒険家 → 開拓の道・1」和「マップレベル → 智慧の星泉」核对进度。切换世界难度还需要完成「芽吹の谷との出会い」中的星脉节点共鸣。
 - **大地图传送** 打开游戏大地图，在目标处单击左键，再按 `T`。点选后可移动鼠标，拖动地图不算选点。切图、关闭地图或完成传送后需要重新选点。在「快捷键」页找到「传送到大地图选点」可以改键。
+- **直接传送** 在当前大地图的可见区域按住 Ctrl 单击左键。弹窗遮挡、其他地图和拖动不会当作普通选点。Alt 点击由特殊奇波标记的独立开关控制。
 - **地图光标** 先在「快捷键」页绑定「传送到地图光标」。打开地图，将鼠标停在目标处再按绑定键，无需事先点击。
 - 这两种地图传送共用「地图传送贴地」和「传送后关闭地图」。关闭贴地时使用角色当前高度。
 - **自定义点位** 输入名称，点击「保存当前位置」，再点该点位旁的「快捷键」录入按键或组合键。按 `Esc` 取消录入。「清除」只解除按键。点位可以筛选、删除，也能导入导出 `.json` 或 `.tp` 文件。按键保存在本机，不随点位文件交换。传送前会核对点位所属地图。
@@ -840,6 +847,7 @@ python -B tools/import_dorm_settings.py "D:\游戏工具\Cabbird" --apply
 停用时在游戏线程恢复插件仍持有的临时状态。
 
 路线捕捉提供附近、全图、图鉴和记录点模式，可分别设置捕捉与击杀名单，保存路线和等待参数。
+巡回捕捉的捕捉名单、击杀名单或工作奇波选择改变时，会重新检查此前因没有目标而跳过的点，保留已有的轮次和统计。
 停止任务后可在设置页恢复默认值，确认后保留捕捉和击杀名单、路线和待机点、手动卡种、允许卡种、外部命令及快捷键，其余设置恢复默认值。
 「扫描时每帧读取的奇波数」和「每帧扫描预算（毫秒）」中任一达到上限，余下的扫描留到下一帧。遇到卡顿可先调低耗时上限。
 放生数按回执统计。制卡申请和背包增量分别显示，背包增量也可能来自其他途径。

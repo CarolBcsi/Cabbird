@@ -75,6 +75,8 @@ public:
     // Automatic waits 1s after a new map is ready; manual bypasses the delay and map latch.
     void Tick(const cabbird::sdk::il2cpp::Context&, bool automatic, bool manual = false,
               bool markersReady = true) noexcept;
+    void ResetAutomaticDelay() noexcept;
+    [[nodiscard]] std::int32_t CollisionMask() const noexcept;
     void Cancel(const cabbird::sdk::il2cpp::Context&) noexcept;
     CabbirdStatusV1 Cleanup(const cabbird::sdk::il2cpp::Context&) noexcept;
     [[nodiscard]] bool Stopped() const noexcept;

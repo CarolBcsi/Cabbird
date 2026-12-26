@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "id": "mayuzumi.kibo-skill-auto",
   "name": "Kibo Skill Auto",
-  "description": "Plan Kibo skill tasks from the live catalog and run Daily or Abyss batches.",
-  "author": "mayuzumi / CarolBicsi",
+  "description": "Run Daily or Abyss skill tasks and optionally evolve, catch or hatch missing Kibo.",
+  "author": "mayuzumi / z1364525045 / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "entry": "plugin.dll",
   "api": {"major": 1, "minMinor": 0, "maxMinor": 0},
   "games": ["ap"],
@@ -21,7 +21,10 @@
     {"id": "cabbird.scheduler", "minVersion": 1},
     {"id": "cabbird.game-lifecycle", "minVersion": 1},
     {"id": "cabbird.unity.il2cpp", "minVersion": 2},
+    {"id": "cabbird.unity.player", "minVersion": 1},
+    {"id": "cabbird.unity.player-teleport", "minVersion": 1},
+    {"id": "cabbird.unity.player-motion", "minVersion": 1},
     {"id": "cabbird.unity.method-hook", "minVersion": 1}
   ],
-  "capabilities": ["ui", "ui-window", "configuration", "storage", "scheduler", "unity-il2cpp", "interop-hook"]
+  "capabilities": ["ui", "ui-window", "configuration", "storage", "scheduler", "unity-il2cpp", "interop-hook", "unity-player-snapshot", "unity-player-teleport", "unity-player-motion"]
 }

@@ -4,7 +4,6 @@
 // CabbirdIl2CppServiceV2::with_runtime_v2 (Game domain) and reports failures by
 // throwing ManagedError, which callers catch at the callback boundary.
 #include "cabbird/sdk/il2cpp.hpp"
-#include "cabbird/plugin_support/lua.hpp"
 #include <Windows.h>
 #include <algorithm>
 #include <cmath>
@@ -56,7 +55,7 @@ inline bool MetadataApiAvailable(const CabbirdIl2CppApiV1& api) noexcept {
 inline bool MetadataApiAvailable(const CabbirdIl2CppApiV2* api) noexcept {
     return api && api->struct_size >= offsetof(CabbirdIl2CppApiV2,il2cpp_type_is_byref) + sizeof(api->il2cpp_type_is_byref) &&
         api->api_version == 2 && MetadataApiAvailable(api->v1) && api->il2cpp_class_from_type &&
-        api->il2cpp_class_is_valuetype && api->il2cpp_type_is_byref && api->il2cpp_class_value_size &&
+        api->il2cpp_class_is_valuetype && api->il2cpp_class_is_enum && api->il2cpp_type_is_byref && api->il2cpp_class_value_size &&
         api->il2cpp_class_instance_size && api->il2cpp_field_get_offset;
 }
 
@@ -83,7 +82,7 @@ public:
     // A static reference field identified by name and the static flag (Cabbird's p_instance rule).
     Field* RequireStaticReference(Class* klass, std::string_view name) const;
 
-    // Throws with the managed exception message on failure. `instance` is the object for reference
+    // Throws with the managed exception type on failure. `instance` is the object for reference
     // types and the unboxed payload for value types (see Unboxed()).
     Object* Call(const Method* method, void* instance = nullptr, std::initializer_list<void*> arguments = {}) const;
     void* Unboxed(Object* boxed) const;
@@ -242,7 +241,7 @@ inline Object* Managed::Call(const Method* method, void* instance, std::initiali
     Object* exception{};
     void** argv = arguments.size() ? const_cast<void**>(arguments.begin()) : nullptr;
     if (!runtime_.Invoke(method, static_cast<Object*>(instance), argv, &result, &exception))
-        Fail(exception ? cabbird::plugins::ExceptionMessage(runtime_, exception) : "Managed call faulted");
+        Fail(exception ? "Managed call failed: " + TypeOf(exception) : "Managed call faulted");
     return result;
 }
 
@@ -304,7 +303,7 @@ public:
     }
 
     std::int32_t CurrentWorld(const Managed& m) {
-        if (!proxy_) {
+        if (!world_) {
             proxy_ = m.RequireMethod(m.RequireClass("Lens.Gameplay.Modules.Azur", "AzurWorld"),
                 "get_proxyCenter", {}, "Azur.Gameplay.World.Proxy.ProxyManager", true);
             world_ = m.RequireMethod(m.RequireClass("Azur.Gameplay.World.Proxy", "ProxyManager"),
@@ -325,11 +324,17 @@ public:
         auto* ui = m.RequireClass("Azur.Gameplay.UI", "UIManager");
         shown_ = m.RequireMethod(ui, "IsPageShowed", {"System.String"}, "System.Boolean", true);
         page_ = m.RequireMethod(ui, "GetPage", {"System.String"}, "Azur.Gameplay.UI.Page", true);
+        top_ = m.RequireMethod(ui, "GetShowedTopPage", {"Azur.Gameplay.EUIGroup"}, "Azur.Gameplay.UI.Page", true);
+        auto* group = m.Api2().il2cpp_class_from_type(m.Api().il2cpp_method_get_param(top_, 0));
+        std::uint32_t alignment{};
+        Require(group && m.Api2().il2cpp_class_is_enum(group) &&
+            m.Api2().il2cpp_class_value_size(group, &alignment) == sizeof(std::int32_t), "UI group layout mismatch");
         close_ = m.RequireMethod(ui, "Close",
             {"System.String", "Azur.Gameplay.UI.UIOptions", "System.Action", "System.Boolean"},
             "System.Void", true);
         page_class_ = m.RequireClass("Lens.Gameplay.UI", "PageBigMap");
         rect_ = m.RequireField(page_class_, "m_imgMap", "UnityEngine.RectTransform");
+        viewport_ = m.FindField(page_class_, "m_mapShowRect", "UnityEngine.RectTransform");
         data_ = m.RequireField(page_class_, "mapData", "Lens.Gameplay.UI.Map.MapBuilderData");
         auto* data = m.RequireClass("Lens.Gameplay.UI.Map", "MapBuilderData");
         scene_ = m.RequireField(data, "sceneId", "System.Int32");
@@ -339,7 +344,7 @@ public:
         if (auto* table = m.FindClass("Azur.Gameplay.Table", "TDWorldAreaTable"))
             area_data_ = m.FindMethod(table, "GetData", {"System.Int32", "System.Boolean"},
                 "Azur.Gameplay.Table.TDWorldArea", true);
-        if (auto* row = m.FindClass("Azur.Gameplay.Table", "TDWorldArea"))
+        if (auto* row = m.FindClass("Azur.Gameplay.Table", "TDWorldArea"); row && m.Api2().il2cpp_class_is_valuetype(row))
             area_height_ = m.FindMethod(row, "get_height", {}, "System.Single");
         camera_ = m.RequireMethod(m.RequireClass("Lens.Framework.Managers", "CameraManager"),
             "get_uiCamera", {}, "UnityEngine.Camera", true);
@@ -362,7 +367,14 @@ public:
         if (!m.Call<bool>(shown_, "System.Boolean", nullptr, {name})) return nullptr;
         auto* page = m.Call(page_, nullptr, {name});
         Require(page && m.Api().il2cpp_object_get_class(page) == page_class_, "Map page class does not match");
-        return page;
+        // Ignore a map hidden under another page, particularly a pending transfer dialog.
+        bool visible{};
+        for (std::int32_t group{}; group < 2; ++group) {
+            auto* top = m.Call(top_, nullptr, {&group}); // JP EUIGroup.Stack / Freedom
+            if (top == page) visible = true;
+            else if (top && m.TypeOf(top) == "Lens.Gameplay.UI.PageCommonTip") return nullptr;
+        }
+        return visible ? page : nullptr;
     }
 
     std::int32_t OpenWorld(const Managed& m, Object* page) {
@@ -383,13 +395,17 @@ public:
         GetWindowThreadProcessId(window, &pid);
         Require(window && pid == GetCurrentProcessId() && GetClassNameW(window, window_class, 32) &&
             std::wstring_view(window_class) == L"UnityWndClass", "The game window must be in the foreground");
-        POINT point{};
         RECT client{};
-        if (clicked) point = {static_cast<LONG>(clicked->x), static_cast<LONG>(clicked->y)};
-        else Require(GetCursorPos(&point) && ScreenToClient(window, &point), "Cannot read the cursor position");
         Require(GetClientRect(window, &client), "Cannot read the game window size");
         const auto width = client.right - client.left, height = client.bottom - client.top;
-        Require(width > 0 && height > 0 && point.x >= 0 && point.y >= 0 && point.x <= width && point.y <= height,
+        Vec2 pixel{};
+        if (clicked) pixel = *clicked;
+        else {
+            POINT point{};
+            Require(GetCursorPos(&point) && ScreenToClient(window, &point), "Cannot read the cursor position");
+            pixel = {static_cast<float>(point.x), static_cast<float>(point.y)};
+        }
+        Require(pixel.x >= 0 && pixel.y >= 0 && pixel.x < width && pixel.y < height,
                 "The cursor is outside the game window");
         auto sw = width, sh = height;
         if (width_ && height_) {
@@ -399,12 +415,16 @@ public:
             } catch (const ManagedError&) { sw = width; sh = height; }
         }
         if (sw <= 0 || sh <= 0) { sw = width; sh = height; }
-        Vec2 cursor{static_cast<float>(point.x) * sw / width, static_cast<float>(height - point.y) * sh / height};
+        Vec2 cursor{pixel.x * sw / width, (height - pixel.y) * sh / height};
         Object* camera{};
         try { camera = m.Call(camera_); } catch (const ManagedError&) {} // Overlay maps accept a null camera.
-        if (clicked && contains_)
-            Require(m.Call<bool>(contains_, "System.Boolean", nullptr, {rect, &cursor, camera}),
+        if (clicked) {
+            auto* viewport = viewport_ ? m.Read<Object*>(page, viewport_) : nullptr;
+            Require(viewport && contains_ &&
+                    m.Call<bool>(contains_, "System.Boolean", nullptr, {viewport, &cursor, camera}) &&
+                    m.Call<bool>(contains_, "System.Boolean", nullptr, {rect, &cursor, camera}),
                     "The selected point is outside the map");
+        }
         Vec2 local{};
         Require(m.Call<bool>(screen_local_, "System.Boolean", nullptr, {rect, &cursor, camera, &local}),
                 "Cannot project the cursor onto the map");
@@ -432,7 +452,8 @@ public:
                 if (area > 0) {
                     bool print_error{};
                     if (auto* row = m.Call(area_data_, nullptr, {&area, &print_error})) {
-                        const auto area_height = m.Call<float>(area_height_, "System.Single", row);
+                        // TDWorldArea is a value type. Its instance getter expects the payload.
+                        const auto area_height = m.Call<float>(area_height_, "System.Single", m.Unboxed(row));
                         if (std::isfinite(area_height) && area_height > 1 && area_height < 2000) search_height = area_height;
                     }
                 }
@@ -583,8 +604,8 @@ private:
 
     bool map_bound_{}, ground_bound_{};
     Class* page_class_{};
-    Field *rect_{}, *data_{}, *scene_{}, *matrix_{};
-    const Method *proxy_{}, *world_{}, *shown_{}, *page_{}, *close_{}, *camera_{}, *width_{}, *height_{},
+    Field *rect_{}, *viewport_{}, *data_{}, *scene_{}, *matrix_{};
+    const Method *proxy_{}, *world_{}, *shown_{}, *page_{}, *top_{}, *close_{}, *camera_{}, *width_{}, *height_{},
         *screen_local_{}, *contains_{}, *local_to_world_{}, *area_id_{}, *area_data_{}, *area_height_{},
         *vertical_{}, *sample_{}, *vertical_collision_{}, *align_{}, *nearest_{}, *ground_height_{};
 };

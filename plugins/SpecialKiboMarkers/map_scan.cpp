@@ -27,6 +27,7 @@ struct MapScan::Impl {
     const CabbirdHookServiceV1* hooks{};
     detail::PacketLayout packet;
     std::uint32_t radius{};
+    std::int32_t collisionMask{};
     bool available{}, bound{}, scanning{}, collecting{}, suspended{}, sent{}, needsRestore{};
     std::string initializationError, bindingError, cleanupError;
     Clock::time_point nextBindAttempt{};
@@ -102,6 +103,9 @@ struct MapScan::Impl {
             radius = p.Value("coverageRadiusMeters", 1000);
             if (!radius) throw std::runtime_error("coverageRadiusMeters");
             available = true;
+            // Missing ground data disables only the optional map teleport.
+            try { collisionMask = static_cast<std::int32_t>(p.Value("collisionMask", INT32_MAX)); }
+            catch (const std::exception&) { collisionMask = 0; }
         } catch (const std::exception& error) { initializationError = error.what(); LogFailure(initializationError); }
         catch (...) { initializationError = "CABBIRD_STATUS_V1_FAILED"; LogFailure(initializationError); }
     }
@@ -609,6 +613,7 @@ MapScan::~MapScan() = default;
 void MapScan::Tick(const Runtime& r, bool automatic, bool manual, bool markersReady) noexcept {
     try { impl_->Tick(r, automatic, manual, markersReady); }
     catch (const std::exception& error) {
+        ResetAutomaticDelay();
         try {
             if (impl_->bound || manual || impl_->bindingError != error.what()) impl_->LogFailure(error.what());
             if (!impl_->bound) {
@@ -618,6 +623,7 @@ void MapScan::Tick(const Runtime& r, bool automatic, bool manual, bool markersRe
         } catch (...) {}
         if (impl_->scanning || manual) impl_->End(r, ScanPhase::Failed, true);
     } catch (...) {
+        ResetAutomaticDelay();
         try {
             if (impl_->bound || manual || impl_->bindingError != "CABBIRD_STATUS_V1_FAILED") impl_->LogFailure("CABBIRD_STATUS_V1_FAILED");
             if (!impl_->bound) {
@@ -628,6 +634,8 @@ void MapScan::Tick(const Runtime& r, bool automatic, bool manual, bool markersRe
         if (impl_->scanning || manual) impl_->End(r, ScanPhase::Failed, true);
     }
 }
+void MapScan::ResetAutomaticDelay() noexcept { impl_->autoScanMap = 0; }
+std::int32_t MapScan::CollisionMask() const noexcept { return impl_->collisionMask; }
 void MapScan::Cancel(const Runtime& r) noexcept {
     if (impl_->scanning || impl_->outcome.phase == ScanPhase::CleanupPending)
         impl_->End(r, ScanPhase::Cancelled, true);

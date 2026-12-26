@@ -71,7 +71,14 @@ qingsiweisan's #302 (Git commit author qisiweisan). The nine plans retain
 their original source and author fields. See plugins/ChiyoTeamAuto/NOTICE.
 
 Kibo Skill Auto is a native C++ port by CarolBicsi of mayuzumi's
-(mayuzumi-git) #281. See plugins/KiboSkillAuto/NOTICE.
+(mayuzumi-git) #281 and the acquisition workflow and capture points from
+z1364525045's #353. See plugins/KiboSkillAuto/NOTICE.
+
+Kibo Release retains Cabbird and Sakuya's work, with filtering, protection
+and help by tiankongmax (#348) and JP adaptation by CarolBicsi.
+Special Kibo Markers retains Cabbird, DayDreamerDD and z1364525045's
+contributions (#330, #352). Player Teleport includes Yumouqianxia's Ctrl
+click gesture (#359). Native integration and JP adaptation by CarolBicsi.
 
 Butterfly/Bat Extermination Plan retains yandifei's #336 implementation.
 Local configuration-range correction by CarolBicsi.
