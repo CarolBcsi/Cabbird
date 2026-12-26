@@ -256,7 +256,10 @@ void CABBIRD_CALL Update(void* raw,double) noexcept {
     try {
         {std::scoped_lock lock(c.settings_mutex);c.effective=c.desired!=0;}
         static_cast<void>(c.hotkeys.Update());
-        if (!c.effective && c.owned.empty()) return;
+        if (!c.effective) {
+            c.next_scan={}; // A new toggle or hold must apply on its first tick.
+            if (c.owned.empty()) return;
+        }
         const auto status=c.il2cpp->with_runtime_v2(c.il2cpp->user,Work,&c);
         if (!Succeeded(status)) LogOnce(c,c.runtime_reported,"log.runtime","Camera fade thresholds could not be applied or restored.");
     } catch (...) {LogOnce(c,c.runtime_reported,"log.runtime","Camera fade thresholds could not be applied or restored.");}
@@ -344,7 +347,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if(!descriptor||descriptor->struct_size<sizeof(*descriptor)||descriptor->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("initcool.no-camera-fade"),StringView("No Camera Fade"),StringView("initcool / CarolBicsi"),StringView("1.1.0"),
+        StringView("initcool.no-camera-fade"),StringView("No Camera Fade"),StringView("initcool / CarolBicsi"),StringView("1.1.1"),
         Load,Start,Stop,Unload,Update,Draw};
     return Ok();
 }

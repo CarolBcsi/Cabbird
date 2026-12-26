@@ -151,13 +151,13 @@ public:
                     sample = confirmed;
                 }
             }
-            // V1 has no OS-focus or hidden flag. A recording whose observed
-            // modal keyboard capture disappeared is cancelled; callers also
-            // cancel explicitly when their window closes or Draw is hidden.
+            // A menu captures the mouse immediately. Once the modal acquires
+            // keyboard focus, losing that focus ends recording independently.
             if (recording) {
                 std::scoped_lock lock(mutex_);
-                if (sample.capture_flags & (CABBIRD_INPUT_CAPTURE_V1_KEYBOARD | CABBIRD_INPUT_CAPTURE_V1_TEXT)) recording_capture_seen_ = true;
-                else if (recording_capture_seen_) CancelCaptureLocked();
+                constexpr auto keyboard = CABBIRD_INPUT_CAPTURE_V1_KEYBOARD | CABBIRD_INPUT_CAPTURE_V1_TEXT;
+                if (sample.capture_flags & keyboard) recording_capture_ = keyboard;
+                else if (recording_capture_ && !(sample.capture_flags & recording_capture_)) CancelCaptureLocked();
             } else if (suppressed && sample.sequence > *suppressed) {
                 std::scoped_lock lock(mutex_);
                 if (suppress_sequence_ && sample.sequence > *suppress_sequence_) suppress_sequence_.reset();
@@ -297,7 +297,8 @@ public:
                 else {
                     CabbirdInputSnapshotV1 sample{sizeof(sample)};
                     if (Succeeded(input_->snapshot(input_->user, &sample))) {
-                        recording_sequence_ = sample.sequence; recording_ = i; recording_capture_seen_ = false;
+                        recording_sequence_ = sample.sequence; recording_ = i;
+                        recording_capture_ = kTrackMenuCapture ? sample.capture_flags : 0;
                         suppress_sequence_ = sample.sequence; popup_open_ = true; popup_close_ = false;
                     }
                 }
@@ -339,6 +340,12 @@ private:
     };
     struct Pending { std::size_t index; CabbirdGenerationHandleV1 handle; std::uint64_t sequence; };
     struct FrameBinding { Binding binding; CabbirdGenerationHandleV1 handle; };
+    // The independent comparison package keeps the original modal-only behavior.
+#ifdef CABBIRD_BASELINE_MODAL_HOTKEYS
+    static constexpr bool kTrackMenuCapture = false;
+#else
+    static constexpr bool kTrackMenuCapture = true;
+#endif
     static constexpr std::size_t kNone = std::numeric_limits<std::size_t>::max();
     static bool ValidId(std::string_view value) {
         return !value.empty() && value.size() <= 96 && std::all_of(value.begin(), value.end(), [](char c) {
@@ -451,7 +458,11 @@ private:
                 CaptureLocked();
             }
             if (popup_close_ || recording_ == kNone) { ui->close_current_popup(ui->user); popup_close_ = false; }
-        } else if (recording_ == kNone) popup_close_ = false;
+        } else {
+            // No modal is left to close if the host removed this popup.
+            if constexpr (kTrackMenuCapture) CancelCaptureLocked();
+            if (recording_ == kNone) popup_close_ = false;
+        }
         if (!open) CancelCaptureLocked();
     }
     void CaptureLocked() {
@@ -515,6 +526,7 @@ private:
     std::optional<std::uint64_t> suppress_sequence_;
     bool bindings_dirty_{true};
     std::optional<std::chrono::steady_clock::time_point> retry_conflicts_;
-    bool sampled_{}, bound_{}, stopped_{}, dirty_{}, popup_open_{}, popup_close_{}, recording_capture_seen_{};
+    bool sampled_{}, bound_{}, stopped_{}, dirty_{}, popup_open_{}, popup_close_{};
+    std::uint32_t recording_capture_{};
 };
 } // namespace cabbird::plugins

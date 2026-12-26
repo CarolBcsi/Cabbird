@@ -45,7 +45,7 @@ class NativeWorkers final {
     static constexpr const char* kInteractType="Protocal.Cs.WorldObjInteractType";
     struct Node { std::int32_t id{};Vec3 position{};int tool{},steps{1};bool needActive{}; };
     struct BreakMeta { int tool{},steps{1}; };
-    struct Pending { Node node;int tool{},config{},steps{1};double at{}; };
+    struct Pending { Node node;int tool{},config{},steps{1};double at{},deadline{}; };
     struct Request { std::int32_t id{};double sent{};Inbox reply;bool egg{}; };
     struct DungeonReward {
         cabbird::plugins::native::Root action;
@@ -116,15 +116,14 @@ public:
         for(const auto& [id,value]:pending_){(void)value;ids.insert(id);}
         return {ids.begin(),ids.end()};
     }
-    void Tick(const cabbird::plugins::automation::Runtime& runtime,const CabbirdIl2CppApiV2& api,
-              const CabbirdUnityPlayerSnapshotV1& player,
-              bool traversalRunning,const WorkerOptions& options) {
+    void Tick(const CabbirdIl2CppApiV2& api,bool traversalRunning,const WorkerOptions& options) {
         Require(loaded_,"Native farm workers have no package configuration");
         const bool pickup=options.pick&&(traversalRunning||options.pickIdle)&&
             (options.pickItems||options.pickChests||options.pickOculus||options.pickBreakable||options.pickDungeonRewards);
         const bool aura=options.aura&&(traversalRunning||options.auraIdle);
         Runtime r(api,&cache_);
-        if(options.pickDungeonRewards&&rewardMultipliers_.empty()){
+        if(!options.pickDungeonRewards)dungeonReward_.reset();
+        if(pickup&&options.pickDungeonRewards&&rewardMultipliers_.empty()){
             cabbird::plugins::xlua::Values values(r);
             auto* templates=values.GetGlobal("L_GameTpl");
             const auto constants=values.CallMethod(templates,"getGameConstTpl");
@@ -164,13 +163,11 @@ public:
             if(now>=nextPrune_){
                 nextPrune_=now+60;
                 std::erase_if(tried_,[&](const auto& entry){return entry.second<now;});
-                std::erase_if(chestClicks_,[&](const auto& entry){return entry.second<now;});
-                std::erase_if(pending_,[&](const auto& entry){return now-entry.second.at>10;});
             }
             BindEnums(r);
             if(!dungeon&&(!cacheReady_||now-cacheAt_>45))Build(r,map,city,now);
             if(!options.pickBreakable)pending_.clear();
-            Pickup(runtime,r,map,player,*position,options,now);
+            Pickup(r,map,*position,options,now);
         });
         part([&] {
             if(!aura){if(auraActive_||aura_.Owned())aura_.Stop(api);auraActive_=false;return;}
@@ -188,8 +185,9 @@ public:
         });
         if(failure)std::rethrow_exception(failure);
     }
-    void Reset(const cabbird::plugins::automation::Runtime&,const CabbirdIl2CppApiV2& api) {
+    void Reset(const cabbird::plugins::automation::Runtime&,const CabbirdIl2CppApiV2& api,bool preserveCounters=false) {
         Runtime r(api,&cache_);ResetPickup(r);aura_.Stop(api);auraActive_=false;nextAura_=lastAura_=0;
+        if(!preserveCounters)stats_={};
     }
     void Stop(const cabbird::plugins::automation::Runtime&,const CabbirdIl2CppApiV2& api) {
         std::exception_ptr failure;
@@ -468,82 +466,24 @@ private:
         values.CallMethod(Sender(values),"sendMessage",{values.Box(static_cast<std::int32_t>(stateMessage_)),packet,nullptr,nullptr,controls});
         ++stats_.pickSent;
     }
-    std::int32_t ChestObjectId(Runtime& r,Object* host) {
-        if(!host||!r.Value<bool>(r.Invoke(r.Method(ClassOf(r,host),"IsHostValid","System.Boolean"),host)))return 0;
-        if(auto* entity=r.Invoke(r.Method(ClassOf(r,host),"GetWorldEntity",
-            "Lens.Gameplay.Modules.BigWorld.WorldEntity"),host)){
-            const auto id=r.Value<std::int32_t>(r.Invoke(r.Method(ClassOf(r,entity),"GetWorldGuid","System.Int32"),entity));
-            if(id>0)return id;
-        }
-        // Static scene chests are hosted by WorldInstance rather than WorldEntity.
-        auto* go=r.Ref(host,"m_Go","UnityEngine.GameObject");
-        if(!go)return 0;
-        const auto& api=r.Api().v1;
-        Require(api.il2cpp_type_get_object!=nullptr,"WorldInstance reflection API unavailable");
-        auto* klass=r.Class("Azur.Gameplay.Units.World.WorldInstance");
-        auto* type=r.Keep(api.il2cpp_type_get_object(api.il2cpp_class_get_type(klass)));
-        Require(type!=nullptr,"WorldInstance reflection type unavailable");
-        bool inactive=true;
-        auto* instance=r.Invoke(r.Method("UnityEngine.GameObject","GetComponentInParent","UnityEngine.Component",
-            {"System.Type","System.Boolean"}),go,{type,&inactive});
-        if(!r.Is(instance,klass))return 0;
-        auto unitId=r.Value<std::uint64_t>(r.Invoke(r.Method(ClassOf(r,instance),"get_worldUnitID","System.UInt64"),instance));
-        if(!unitId)return 0;
-        auto* manager=r.Invoke(r.Method(kWorld,"get_worldUnitMgr","Azur.Gameplay.Units.WorldUnitMgr",{},true));
-        if(!manager)return 0;
-        auto* unit=r.Invoke(r.Method("Azur.Gameplay.Units.WorldUnitMgr","GetWorldUnit",
-            "Azur.Gameplay.Units.World.WorldUnit",{"System.UInt64"}),manager,{&unitId});
-        return unit?r.Value<std::int32_t>(r.Invoke(r.Method(ClassOf(r,unit),"get_WorldMapId","System.Int32"),unit)):0;
-    }
-    bool NativeChest(const cabbird::plugins::automation::Runtime& runtime,Runtime& r,Object* map,
-                     const CabbirdUnityPlayerSnapshotV1& player,float range,double now) {
-        std::int32_t selected{},sid{};
-        const auto accepted=chestInteractions_.Run(interactionMetadata_,runtime,player,range,
-            [&](Object* object,std::string_view action) {
-                const bool plain=action=="Azur.Gameplay.World.WorldInteract.DefaultWorldInteractAction" ||
-                    action=="Azur.Gameplay.World.WorldInteract.DirectSendMessageAction" ||
-                    action=="Azur.Gameplay.World.WorldInteract.SetWorldObjComplete";
-                for(const char* page:{"RandomChestAction","DungeonChestAction","WorldBossChestAction","SuYaDungeonChestAction"})
-                    if(action.ends_with(page))return false;
-                const bool specific=action.ends_with("ChestAction")||action.ends_with("ChestEnemyAction");
-                if(!plain&&!specific)return false;
-                auto currentSid=r.Value<std::int32_t>(r.Invoke(r.Method(ClassOf(r,object),"GetSID","System.Int32"),object));
-                if(const auto it=chestClicks_.find(currentSid);it!=chestClicks_.end()&&now<it->second)return false;
-                auto* host=r.Invoke(r.Method(ClassOf(r,object),"get_Host",
-                    "Azur.Gameplay.World.WorldInteract.WorldInteractHost"),object);
-                const auto objectId=ChestObjectId(r,host);
-                const Node* target{};
-                for(const auto* nodes:{&live_,&chests_})for(const auto& node:*nodes)
-                    if(objectId>0&&node.id==objectId)target=&node;
-                if(!specific&&!target)return false;
-                if(target&&(!Ready(*target,now)||State(r,map,target->id).complete||
-                    (target->needActive&&!Active(r,map,target->id))))return false;
-                selected=target?target->id:0;
-                return true;
-            },true,&sid,2);
-        if(!accepted)return false;
-        chestClicks_[sid]=now+3;
-        if(selected){tried_[selected]=now+3;notes_[selected]="native chest action dispatched; awaiting completion";}
-        if(core_&&core_->log){
-            const auto message="Range pickup: native chest interaction sid="+std::to_string(sid)+", object="+std::to_string(selected);
-            core_->log(core_->user,CABBIRD_CORE_LOG_LEVEL_V1_INFO,cabbird::sdk::StringView(message));
-        }
-        ++stats_.pickSent;return true;
-    }
-    void Pickup(const cabbird::plugins::automation::Runtime& runtime,Runtime& r,Object* map,
-                const CabbirdUnityPlayerSnapshotV1& player,const Vec3& position,const WorkerOptions& options,double now) {
+    void Pickup(Runtime& r,Object* map,const Vec3& position,const WorkerOptions& options,double now) {
         Require(std::isfinite(options.pickRange),"Pickup range is invalid");
         const double range=std::clamp(static_cast<double>(options.pickRange),1.0,200.0),range2=range*range;
         const auto start=stats_.pickSent;const auto budget=static_cast<std::uint64_t>(std::clamp(options.pickMaxSends,1,8));
         const auto room=[&]{return stats_.pickSent-start<budget;};
-        const auto nativeIds=NativePickup(r,position,options,now,range2,budget);
+        const auto nativeIds=NativePickup(r,map,position,options,now,range2,budget);
         // MapService's ordinary world-object request has no dungeon reward context.
         // Dungeon reward windows, stamina choices and puzzle state transitions belong
         // to the game's own interaction action, never to a guessed world-map packet.
         if(dungeon_)return;
-        for(auto it=pending_.begin();it!=pending_.end()&&room();){
+        for(auto it=pending_.begin();it!=pending_.end();){
             auto& pending=it->second;const auto id=it->first;
-            if(excluded_.contains(id)||now<pending.at){++it;continue;}
+            // A retry moves the next poll, never the end of this gathering attempt.
+            if(now>=pending.deadline||Squared(pending.node.position,position)>range2){
+                if(now>=pending.deadline){notes_[id]="resource confirmation timed out";tried_[id]=now+12;}
+                it=pending_.erase(it);continue;
+            }
+            if(!room()||excluded_.contains(id)||now<pending.at){++it;continue;}
             const auto state=State(r,map,id);
             if(state.complete){tried_[id]=now+60;it=pending_.erase(it);}
             else if(state.present&&state.step>=static_cast<std::uint32_t>(pending.steps)&&state.hp==0){
@@ -564,7 +504,7 @@ private:
                 if(!nearest||squared<distance){nearest=&node;distance=squared;}
             }};
             consider(chests_);consider(live_);
-            if(nearest){tried_[nearest->id]=now+4;Discover(r,nearest->id);Interact(r,map,nearest->id,normal_,0,0,now,true);}
+            if(nearest){tried_[nearest->id]=now+4;Discover(r,nearest->id);Interact(r,map,nearest->id,normal_,0,0,now);}
         }
         if(options.pickItems&&room()){
             // Prefer a confirmed nearby egg to an ordinary grid item. Both
@@ -602,7 +542,7 @@ private:
                 const auto config=tools[static_cast<std::size_t>(node.tool)];
                 if(node.tool&&config<=0){notes_[node.id]="missing collection tool type "+std::to_string(node.tool);tried_[node.id]=now+10;continue;}
                 if(node.tool&&!(state.present&&state.step>=static_cast<std::uint32_t>(node.steps)&&state.hp==0)){
-                    StateZero(r,node,node.tool,config,node.steps);tried_[node.id]=now+12;pending_[node.id]={node,node.tool,config,node.steps,now+.35};
+                    StateZero(r,node,node.tool,config,node.steps);tried_[node.id]=now+12;pending_[node.id]={node,node.tool,config,node.steps,now+.35,now+10};
                 }else{tried_[node.id]=now+12;Interact(r,map,node.id,node.tool==0?attacked_:collect_,node.tool,config,now);}
             }
         }
@@ -659,17 +599,20 @@ private:
     }
     std::int32_t NativeObjectId(Runtime& r,Object* host) {
         constexpr auto hostType="Azur.Gameplay.World.WorldInteract.WorldInteractHost";
-        if(auto* entity=r.Invoke(r.Method(hostType,"GetWorldEntity","Lens.Gameplay.Modules.BigWorld.WorldEntity"),host))
-            return r.Value<std::int32_t>(r.Invoke(r.Method(ClassOf(r,entity),"GetWorldGuid","System.Int32"),entity));
-        // Some puzzle and reward chests are scene WorldInstances, not WorldEntities.
+        if(auto* entity=r.Invoke(r.Method(hostType,"GetWorldEntity","Lens.Gameplay.Modules.BigWorld.WorldEntity"),host)){
+            const auto id=r.Value<std::int32_t>(r.Invoke(r.Method(ClassOf(r,entity),"GetWorldGuid","System.Int32"),entity));
+            if(id>0)return id;
+        }
+        // A live entity can still have no map ID. Consult its scene WorldInstance.
         auto* go=r.Ref(host,"m_Go","UnityEngine.GameObject");
         if(!go)return 0;
         constexpr auto instanceType="Azur.Gameplay.Units.World.WorldInstance";
         auto* type=r.SystemType(instanceType);
         bool inactive=true;
         auto* instance=r.Invoke(r.Method(ClassOf(r,go),"GetComponentInParent","UnityEngine.Component",{"System.Type","System.Boolean"}),go,{type,&inactive});
-        if(!instance)return 0;
+        if(!r.Is(instance,r.Class(instanceType)))return 0;
         auto unitId=Property<std::uint64_t>(r,instance,"worldUnitID","System.UInt64");
+        if(!unitId)return 0;
         auto* units=r.Invoke(r.Method(kWorld,"get_worldUnitMgr","Azur.Gameplay.Units.WorldUnitMgr",{},true));
         auto* unit=units?r.Invoke(r.Method(ClassOf(r,units),"GetWorldUnit","Azur.Gameplay.Units.World.WorldUnit",{"System.UInt64"}),units,{&unitId}):nullptr;
         if(!unit)return 0;
@@ -696,22 +639,26 @@ private:
         auto* ui=values.GetGlobal("L_UI");
         auto* page=values.String("pageDungeonReward"); // Existing game page identifier.
         const auto visible=values.CallMethod(ui,"checkPageOpen",{page});
-        if(visible.empty()||!values.Boolean(visible.front()))return;
-        if(dungeonReward_->sent){
-            if(r.Ref(action,"m_Reward","Protocal.Cs.SCStaminaReward")){
-                values.CallMethod(ui,"close",{page});
-                Log("Dungeon reward confirmed by the native reward action: chest="+std::to_string(dungeonReward_->chest));
-                dungeonReward_.reset();
-            }
+        if(visible.empty()||!values.Boolean(visible.front())){
+            // A paused refill belongs to the open page only.
+            if(!std::isfinite(dungeonReward_->deadline))dungeonReward_.reset();
             return;
         }
-        const auto chest=r.Read<std::int32_t>(action,"m_StaminaChestId","System.Int32");
+        if(dungeonReward_->sent&&!r.Ref(action,"m_Reward","Protocal.Cs.SCStaminaReward"))return;
+        const auto chest=dungeonReward_->sent?dungeonReward_->chest:r.Read<std::int32_t>(action,"m_StaminaChestId","System.Int32");
         Require(chest>0,"Native dungeon reward has no stamina chest identity");
         const auto pages=values.CallMethod(ui,"getPage",{page});
         Require(!pages.empty(),"Dungeon reward page is unavailable");
         auto* rewardPage=values.Get(pages.front(),"cls");
-        Require(rewardPage&&values.Integer(values.Get(rewardPage,"_staminaChestId"))==static_cast<std::uint64_t>(chest),
-            "Dungeon reward page belongs to a different chest");
+        const bool sameChest=rewardPage&&values.Integer(values.Get(rewardPage,"_staminaChestId"))==static_cast<std::uint64_t>(chest);
+        if(dungeonReward_->sent){
+            // A late receipt cannot dismiss another chest opened by the player.
+            if(sameChest)values.CallMethod(ui,"close",{page});
+            Log("Dungeon reward confirmed by the native reward action: chest="+std::to_string(chest));
+            dungeonReward_.reset();
+            return;
+        }
+        Require(sameChest,"Dungeon reward page belongs to a different chest");
         const auto first=values.Boolean(values.Get(rewardPage,"isFirst"));
         const auto multiple=values.Boolean(values.Path(rewardPage,{"bind","go_rewardTimeOpen"}));
         const auto allowed=first||!multiple?std::vector<int>{1}:ReadRewardMultipliers(values,values.Get(rewardPage,"staminaReward"));
@@ -766,13 +713,13 @@ private:
     void Log(const std::string& line)const {
         if(core_)core_->log(core_->user,CABBIRD_CORE_LOG_LEVEL_V1_INFO,cabbird::sdk::StringView(line));
     }
-    std::set<std::int32_t> NativePickup(Runtime& r,const Vec3& position,const WorkerOptions& options,
+    std::set<std::int32_t> NativePickup(Runtime& r,Object* map,const Vec3& position,const WorkerOptions& options,
                                       double now,double range2,std::uint64_t budget) {
         std::set<std::int32_t> owned;
-        if(!options.pickChests&&!options.pickOculus&&!options.pickDungeonRewards&&
-           (!options.pickItems||dungeon_||!eggType_))return owned;
         PollDungeonReward(r,options,now);
         if(dungeonReward_)return owned;
+        if(!options.pickChests&&!options.pickOculus&&!options.pickDungeonRewards&&
+           (!options.pickItems||dungeon_||!eggType_))return owned;
         if(options.pickChests)LiveChests(r,now);
         std::set<std::int32_t> chestIds;
         const auto addNearby=[&](const auto& nodes){
@@ -846,13 +793,17 @@ private:
             // Even a temporarily unavailable native action must not fall back to an
             // untyped request that loses its pickup animation or reward context.
             if((chest||reward||egg)&&id>0)owned.insert(id);
-            if(egg){
-                if(id<=0&&!excluded_.empty())continue;
-                if(id>0&&!Ready(Node{id,point},now))continue;
-            }
+            if(egg&&id<=0&&!excluded_.empty())continue;
+            // Multiple prompts can refer to one world object with different SIDs.
+            if((chest||egg)&&id>0&&!Ready(Node{id,point},now))continue;
             if(const auto tried=nativeTried_.find(sid);tried!=nativeTried_.end()&&now<tried->second)continue;
             if((id>0&&excluded_.contains(id))||stats_.pickSent-start>=budget)continue;
             if(!r.Value<bool>(r.Invoke(r.Method(objectType,"get_CanTrigger","System.Boolean"),object))){nativeTried_[sid]=now+0.5;continue;}
+            if(chest&&!dungeon_&&chestIds.contains(id)){
+                if(State(r,map,id).complete){tried_[id]=now+60;continue;}
+                const auto requiresActive=[id](const Node& node){return node.id==id&&node.needActive;};
+                if((std::ranges::any_of(chests_,requiresActive)||std::ranges::any_of(live_,requiresActive))&&!Active(r,map,id))continue;
+            }
             Object* rewardAction{};
             if(reward){
                 rewardAction=r.Invoke(r.Method(objectType,"GetAction","Azur.Gameplay.World.WorldInteract.WorldInteractActionBase"),object);
@@ -918,10 +869,6 @@ private:
     void StopPickup(Runtime& r) { ResetPickup(r);RestoreTips(r); }
     cabbird::plugins::native::Cache cache_;
     const CabbirdCoreServiceV1* core_{};
-    cabbird::plugins::automation::Metadata interactionMetadata_;
-    cabbird::plugins::automation::Interactions chestInteractions_;
-    std::map<std::int32_t,double> chestClicks_;
-    std::string chestError_;
     cabbird::plugins::native_aura::Aura aura_;
     std::uint32_t stateMessage_{},discoveryMessage_{},firstError_{},lastError_{};
     bool loaded_{},enumsReady_{},cacheReady_{},liveReady_{},auraActive_{},dungeon_{};

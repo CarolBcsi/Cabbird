@@ -90,7 +90,13 @@ public:
         motion_=Query<CabbirdUnityPlayerMotionServiceV1>(host,CABBIRD_UNITY_PLAYER_MOTION_SERVICE_V1_ID);
         Require(player_&&player_->snapshot&&teleport_&&teleport_->teleport&&teleport_->state&&motion_&&motion_->acquire&&motion_->update&&motion_->release,"Automatic collection services are unavailable");
         Require(sdk::Succeeded(config_.Bind(host,"auto-collect-settings",Schema())),"Automatic collection configuration is unavailable");
-        if(const auto saved=config_.Read()){const auto value=saved->get<Settings>();if(Valid(value))desired_=value;else Failure("Stored automatic collection settings failed validation");}
+        try {
+            if(const auto saved=config_.Read()){
+                const auto value=saved->get<Settings>();
+                if(Valid(value))desired_=value;
+                else Failure("Stored automatic collection settings failed validation");
+            }
+        } catch(const Json::exception&) { Failure("Stored automatic collection settings could not be restored"); }
         effective_=desired_;
         std::snprintf(keyword_.data(),keyword_.size(),"%s",desired_.keyword.c_str());
         const auto profile=sdk::LoadProfile(sdk::Host(host),"compatibility.profile.json",{"ap","GameAssembly.dll","il2cpp","cabbird.exploration.farm.v1"});
@@ -140,7 +146,7 @@ public:
         toggle("farm.aura-flash", "farm.aura-flash", "Also attack shiny kibo", &Settings::auraFlash);
         toggle("farm.aura-colorful", "farm.aura-colorful", "Also attack colorful or special kibo", &Settings::auraColorful);
         const auto action = [&](const char* id, const char* key, const char* english, Action command) {
-            entries.push_back({id, key, english, {}, {}, [this, command] { action_.store(command); }, {}});
+            entries.push_back({id, key, english, {}, {}, [this, command] { Request(command); }, {}});
         };
         action("farm.start", "farm.start", "Start automatic collection", Action::Start);
         action("farm.stop", "farm.stop", "Stop automatic collection", Action::Stop);
@@ -158,7 +164,14 @@ public:
             const auto now=GetTickCount64();
             if(suspendedSince_){Log("Automatic collection: resumed after "+std::to_string((now-suspendedSince_)/1000)+"s");suspendedSince_=0;resumeAt_=now+1500;}
             if(area_.active&&now>=area_.backAt)RestoreArea(a);
-            if(command==Action::Start){Halt(a);Require(effective_.groups!=0||effective_.extras!=0,"Select at least one automatic collection group");runGroups_=effective_.groups;runExtras_=effective_.extras;runKeyword_=effective_.keyword;running_=true;phase_=Phase::Seek;emptyRevision_=0;seekSince_=0;travelFailures_=0;resumeAt_=0;moveRetryUntil_=0;hopPending_=false;scene_=a.Scene();rotationCompleted_=0;failed_.store(false);}
+            if(command==Action::Start){
+                Halt(a,false);
+                if(StopRequested()){Publish();return;}
+                Require(effective_.groups!=0||effective_.extras!=0,"Select at least one automatic collection group");
+                runGroups_=effective_.groups;runExtras_=effective_.extras;runKeyword_=effective_.keyword;
+                running_=true;phase_=Phase::Seek;emptyRevision_=0;seekSince_=0;travelFailures_=0;
+                resumeAt_=0;moveRetryUntil_=0;hopPending_=false;scene_=a.Scene();rotationCompleted_=0;failed_.store(false);
+            }
             else if(command==Action::Stop)Halt(a);
             else if(command==Action::Skip&&running_){CancelTravel();phase_=Phase::Seek;current_.reset();}
             else if(command==Action::Reset){visited_[a.Scene()].clear();done_=gone_=0;rotationCompleted_=0;targets.Refresh();effects_.Reset(runtime,extended);failed_.store(false);}
@@ -175,7 +188,7 @@ public:
                 if(!arrived||now-rotationArrivedAt_<static_cast<ULONGLONG>(effective_.mapSettle*1000.0f)){Publish();return;}
                 rotating_=false;rotationArrivedAt_=0;scene_=rotationTarget_;rotationTarget_=0;rotationDeadline_=0;
                 visited_[scene_].clear();resumeAt_=0;waitSince_=0;
-                effects_.Reset(runtime,extended);
+                effects_.Reset(runtime,extended,true);
                 Log("Automatic collection: arrived on map "+std::to_string(scene_)+", resuming automatic collection");
             }
             if(running_)ClosePopups(a,now);
@@ -195,20 +208,20 @@ public:
                 if(running_&&!pending_)Traverse(a,targets,player,now);
                 if(rotating_){Publish();return;}
             }
-            effects_.Tick(runtime,extended,player,running_,Options());
+            effects_.Tick(extended,running_,Options());
             Publish();
         }catch(const std::exception& error){
             Failure(error.what());
             if(command!=Action::Area&&command!=Action::Reset){try{Halt(a);}catch(...){}try{effects_.Stop(runtime,extended);}catch(...){}}
         }catch(...){Failure("Automatic collection Game callback failed");try{Halt(a);}catch(...){}try{effects_.Stop(runtime,extended);}catch(...){}}
     }
-    void TickDungeon(exploration::Access& a,const CabbirdUnityPlayerSnapshotV1& player)noexcept {
+    void TickDungeon(exploration::Access& a)noexcept {
         try{
             const auto command=action_.exchange(Action::None);
             if(running_||hold_.id||area_.active)Halt(a);
             if(command==Action::Start)Require(false,"World collection traversal is unavailable inside a dungeon");
             if(command==Action::Reset){effects_.Reset(a.r.View(),a.r.Api());done_=gone_=0;failed_.store(false);}
-            if(configured_)effects_.Tick(a.r.View(),a.r.Api(),player,false,Options());
+            if(configured_)effects_.Tick(a.r.Api(),false,Options());
             Publish();
         }catch(const std::exception& error){Failure(error.what());}
         catch(...){Failure("Dungeon pickup Game callback failed");}
@@ -247,10 +260,11 @@ public:
         }catch(...){}
         suspendedSince_=0;return Cleanup(a);
     }
-    void Halt(exploration::Access& a){
+    void Halt(exploration::Access& a,bool discardRequests=true){
         suspendedSince_=0;
         popupLogged_.fill(false);popupCheck_=0;popupPages_.Reset();
-        action_.store(Action::None);running_=false;phase_=Phase::Idle;current_.reset();waitSince_=0;
+        if(discardRequests)action_.store(Action::None);
+        running_=false;phase_=Phase::Idle;current_.reset();waitSince_=0;
         rotating_=false;rotationTarget_=0;rotationDeadline_=0;rotationArrivedAt_=0;
         std::exception_ptr first;
         try{CancelTravel();}catch(...){first=std::current_exception();}
@@ -271,7 +285,10 @@ public:
         std::unique_lock lock(mutex_);
         const auto before = desired_;
         const auto check = [&](const char* key, const char* english, int& field) { ui->checkbox(ui->user, sdk::StringView(text_->Text(key, english)), &field); };
-        const auto slider = [&](const char* key, const char* english, float& field, float low, float high) { ui->slider_float(ui->user, sdk::StringView(text_->Text(key, english)), &field, low, high); };
+        const auto slider = [&](const char* key, const char* english, float& field, float low, float high) {
+            if(ui->slider_float && ui->slider_float(ui->user, sdk::StringView(text_->Text(key, english)), &field, low, high))
+                field=std::clamp(field,low,high);
+        };
         const auto number = [&](const char* key, const char* english, int& field, unsigned low, unsigned high) {
             if (!ui->input_uint32) return;
             auto value = static_cast<std::uint32_t>(field);
@@ -314,7 +331,7 @@ public:
                 slider("farm.map-timeout", "Stop when a map change takes longer than (s)", desired_.mapTimeout, 5, 90);
             }
             const auto action = [&](const char* key, const char* english, Action command) {
-                if (ui->button(ui->user, sdk::StringView(text_->Text(key, english)), 0, 0)) action_.store(command);
+                if (ui->button(ui->user, sdk::StringView(text_->Text(key, english)), 0, 0)) Request(command);
             };
             action("farm.start", "Start automatic collection", Action::Start); action("farm.stop", "Stop automatic collection", Action::Stop);
             action("farm.skip", "Skip current collection target", Action::Skip); action("farm.reset", "Reset collection visits and counters", Action::Reset);
@@ -340,6 +357,8 @@ public:
                 }
             }
             check("farm.pick-breakable", "Harvest trees, ores and crates", desired_.pickBreakable); check("farm.pick-idle", "Pick up while stopped", desired_.pickIdle);
+            if (desired_.pickDungeonRewards && (!desired_.pick || !desired_.pickIdle))
+                ui->text(ui->user, sdk::StringView(text_->Text("farm.reward-required", "Enable Range pickup and Pick up while stopped to claim dungeon rewards")));
             slider("farm.pick-range", "Pickup range (m)", desired_.pickRange, 3, 200); slider("farm.pick-interval", "Pickup interval (s)", desired_.pickInterval, 0.1f, 3);
             number("farm.pick-budget", "Pickup requests per pass", desired_.pickMaxSends, 1, 8);
         }
@@ -361,12 +380,12 @@ public:
           if(model->value("pickSent",std::uint64_t{})||model->value("auraHits",std::uint64_t{})){
             const auto pick=std::to_string(model->value("pickSent",std::uint64_t{})),hits=std::to_string(model->value("auraHits",std::uint64_t{})),kills=std::to_string(model->value("auraKills",std::uint64_t{}));
             const std::string_view args[]{pick,hits,kills};
-            ui->text(ui->user,sdk::StringView(text_->Format("farm.worker-counts","Picked {0} - hits {1} - defeats {2}",args)));
+            ui->text(ui->user,sdk::StringView(text_->Format("farm.worker-counts","Pickup requests {0} - hits {1} - defeats {2}",args)));
           }
           if (page == Page::Collection && model->value("rotating", false))
             ui->text(ui->user, sdk::StringView(text_->Text("farm.rotating", "Automatic collection: switching maps...")));
           else if (page == Page::Collection && model->value("rotationDone", 0) >= 2)
-            ui->text(ui->user, sdk::StringView(text_->Text("farm.rotation-complete", "Both rotation maps cleared; automatic collection stopped")));
+            ui->text(ui->user, sdk::StringView(text_->Text("farm.rotation-complete", "Both rotation maps cleared (2/2), automatic collection stopped")));
           else if (page == Page::Collection && model->value("dualMap", false)) {
             const auto maps = std::to_string(model->value("rotationDone", 0));
             const std::string_view args[]{maps};
@@ -376,6 +395,11 @@ public:
         if (failed_.load()) ui->text(ui->user, sdk::StringView(text_->Text("farm.error", "Automatic collection failed; check the log")));
     }
 private:
+    void Request(Action command) noexcept {
+        // The window and hotkeys share this slot, including while the Game callback is unavailable.
+        auto pending=action_.load();
+        while(pending!=Action::Stop && !action_.compare_exchange_weak(pending,command)) {}
+    }
     enum class Phase{Idle=0,Seek=1,Ground=2,Travel=3,Settle=4,Stay=5};
     struct Area {bool active{};std::uint64_t riding{};ULONGLONG backAt{};};
     WorkerOptions Options()const {

@@ -5,7 +5,7 @@
   "description": "Exploration progress and guidance, waypoint unlocking, reward collection, automatic multi-group collection with nearby pickup and combat controls, plus two-map rotation and independent extra targets.",
   "author": "Cabbird / sunxiaoshou / Sakuya / z1364525045 / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "entry": "plugin.dll",
   "api": {
     "major": 1,

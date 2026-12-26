@@ -210,6 +210,16 @@ bool KeyDown(const CabbirdInputSnapshotV1& snapshot, unsigned key) noexcept {
     return key < 256U && (snapshot.keys[key / 8U] & (1U << (key % 8U))) != 0;
 }
 
+// A closed window receives no Draw callbacks, so cancel recording from the input path too.
+bool CapturingKey(Context& c) {
+    if (!c.capture_active.load()) return false;
+    CabbirdWindowStateV1 state{sizeof(state)};
+    if (c.window.id && Succeeded(c.windows->state(c.windows->user, c.window, &state)) && state.open)
+        return true;
+    c.capture_active.store(false);
+    return false;
+}
+
 // A window-toggle hotkey callback. It only flips the window; the scale itself keeps its own
 // switch, because opening the window must not silently enable scaling.
 void CABBIRD_CALL OnToggleHotkey(void* raw, CabbirdGenerationHandleV1 handle,
@@ -218,10 +228,10 @@ void CABBIRD_CALL OnToggleHotkey(void* raw, CabbirdGenerationHandleV1 handle,
     try {
         // A rebind in progress owns the keyboard: the key being pressed is the new binding, not
         // a request to toggle.
-        if (c.capture_active.load()) return;
         const auto active = c.toggle_hotkey.load();
         if (handle.id == 0 || handle.id != active.id || handle.generation != active.generation) return;
         if (!c.windows || !c.windows->toggle || c.window.id == 0) return;
+        if (CapturingKey(c)) return;
         static_cast<void>(c.windows->toggle(c.windows->user, c.window));
     } catch (...) {
     }
@@ -558,7 +568,8 @@ void StepFromArrows(Context& c) {
 void CABBIRD_CALL Update(void* raw, double) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        if (c.enabled.load()) StepFromArrows(c);
+        if (!CapturingKey(c) && c.enabled.load()) StepFromArrows(c);
+        else c.arrow_held = false;
         if (c.refresh.exchange(false)) c.nextApply = {};
         if (!c.enabled.load() || !c.follow_camera.load()) {
             c.base_distance_valid = false;
@@ -707,7 +718,7 @@ void DrawContent(Context& c, Settings& s) {
     c.slider_span = SliderSpan(s.factor, c.slider_span);
     if (ui->slider_float(ui->user, StringView(c.text.Text("settings.factor", "Model scale factor")),
                          &dragged, static_cast<float>(kMinimumFactor), c.slider_span))
-        s.factor = dragged;
+        s.factor = NormalizeFactor(dragged, s.factor); // The float floor rounds below 0.01 in double.
     // Direct entry for the exact value, including anything above the slider's current span.
     double typed = s.factor;
     if (ui->input_double(ui->user,
@@ -719,7 +730,7 @@ void DrawContent(Context& c, Settings& s) {
     ui->checkbox(ui->user,
                  StringView(c.text.Text("settings.camera", "Move the camera back with the model")),
                  &s.camera);
-    // Numpad arrows are a fixed, unregistered binding: they read the key bitmap, so they need no
+    // Left/right arrows are a fixed, unregistered binding: they read the key bitmap, so they need no
     // hotkey slot and cannot collide with another plugin's bindings. Stated here because there is
     // nowhere else the user could discover it.
     ui->checkbox(ui->user, StringView(c.text.Text("settings.arrows", "Arrow keys change the factor")),
@@ -735,8 +746,8 @@ void DrawContent(Context& c, Settings& s) {
                                                {KeyName(c, s.toggle_key)});
         label += "###character-scale.toggle-key";
         if (ui->button(ui->user, StringView(label), 0.0f, 0.0f)) {
-            c.capture_active.store(!capturing);
-            c.hotkey_error.store(false);
+            c.capture_active.store(c.input && !capturing);
+            c.hotkey_error.store(!c.input);
         }
     }
     if (s.toggle_key != 0 &&
@@ -760,12 +771,13 @@ void DrawContent(Context& c, Settings& s) {
                 c.capture_active.store(false);
                 break;
             }
+            c.capture_active.store(false);
+            if (key == s.toggle_key && c.toggle_hotkey.load().id) break;
             if (!Succeeded(BindToggleHotkey(c, key))) {
                 c.hotkey_error.store(true);
             } else {
                 s.toggle_key = key;
                 c.hotkey_error.store(false);
-                c.capture_active.store(false);
             }
             break;
         }
@@ -796,15 +808,23 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
         CabbirdWindowStateV1 state{sizeof(state)};
-        if (!c.window.id || !Succeeded(c.windows->state(c.windows->user, c.window, &state)) || !state.open)
+        if (!c.window.id || !Succeeded(c.windows->state(c.windows->user, c.window, &state)) || !state.open) {
+            c.capture_active.store(false);
             return;
+        }
         std::int32_t visible{};
-        if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) return;
+        if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) {
+            c.capture_active.store(false);
+            return;
+        }
         struct EndWindow {
             Context& c;
             ~EndWindow() { static_cast<void>(c.windows->end(c.windows->user, c.window)); }
         } end{c};
-        if (!visible) return;
+        if (!visible) {
+            c.capture_active.store(false);
+            return;
+        }
         Settings before;
         {
             std::scoped_lock lock(c.settings_mutex);
@@ -830,6 +850,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         }
     } catch (...) {
         auto& c = *static_cast<Context*>(raw);
+        c.capture_active.store(false);
         LogOnce(c, c.draw_failure_logged, "log.draw_failed", "Character scale window update failed.");
     }
 }
@@ -961,7 +982,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           StringView("cabbird.character-scale"),
           StringView("Character Scale"),
           StringView("Cabbird / CarolBicsi"),
-          StringView("1.4.1"),
+          StringView("1.4.2"),
           Load,
           Start,
           Stop,

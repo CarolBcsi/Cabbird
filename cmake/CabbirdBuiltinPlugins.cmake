@@ -438,6 +438,8 @@ cabbird_add_plugin(AppearanceTools
     SOURCES ${appearance_sources}
     MANIFEST plugins/AppearanceTools/manifest.json
     PACKAGE_NAME AppearanceTools)
+# Keep the standalone comparison DLL on its original hotkey recording behavior.
+target_compile_definitions(AppearanceTools PRIVATE CABBIRD_BASELINE_MODAL_HOTKEYS)
 cabbird_add_plugin(DormOutfit
     SOURCES plugins/DormOutfit/plugin.cpp
     MANIFEST plugins/DormOutfit/manifest.json

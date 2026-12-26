@@ -1143,20 +1143,34 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         const Settings before = c.settings;
         const auto* ui = c.ui;
 
-        // Distance and FOV rows in a clean fixed-fit table (no white boxes, no clipping).
-        if (ui->begin_table && ui->table_next_row && ui->table_next_column && ui->end_table &&
-            ui->begin_table(ui->user, StringView("camera-tools.metrics"), 2,
-                            CABBIRD_UI_TABLE_V1_SIZING_FIXED_FIT, 0.f, 0.f)) {
+        // Stack controls when the reset buttons cannot fit alongside the input fields.
+        float width{}, height{};
+        if (HAS_UI_FIELD(ui, get_window_size)) ui->get_window_size(ui->user, &width, &height);
+        const bool table = (width <= 0.f || width >= 460.f) && ui->begin_table && ui->table_next_row &&
+                           ui->table_next_column && ui->end_table &&
+                           ui->begin_table(ui->user, StringView("camera-tools.metrics"), 2,
+                                           CABBIRD_UI_TABLE_V1_SIZING_FIXED_FIT, 0.f, 0.f);
+        const auto field = [&](std::string_view label, float size) {
+            if (!table) {
+                const auto id = label.rfind("###"); // All three labels use Localizer::Label.
+                ui->text(ui->user, StringView(label.substr(0, id)));
+                label.remove_prefix(id);
+            }
+            if (HAS_UI_FIELD(ui, set_next_item_width)) ui->set_next_item_width(ui->user, table ? size : -1.f);
+            return StringView(label);
+        };
+        {
             // Extra view distance row.
-            ui->table_next_row(ui->user);
-            ui->table_next_column(ui->user);
-            if (HAS_UI_FIELD(ui, set_next_item_width)) ui->set_next_item_width(ui->user, 150.f);
+            if (table) {
+                ui->table_next_row(ui->user);
+                ui->table_next_column(ui->user);
+            }
             double distVal = c.settings.distance;
             const std::string distLabel = c.text.Label("settings.distance", "Extra view distance", "ct.dist");
-            if (ui->input_double(ui->user, StringView(distLabel), &distVal, 0.5, 2.0)) {
+            if (ui->input_double(ui->user, field(distLabel, 150.f), &distVal, 0.5, 2.0)) {
                 c.settings.distance = NormalizeDistanceSetting(distVal);
             }
-            ui->table_next_column(ui->user);
+            if (table) ui->table_next_column(ui->user);
             const std::string resetDistLabel = c.text.Label("action.reset_distance", "Restore game default", "ct.reset-dist");
             if (HAS_UI_FIELD(ui, button_enabled)) {
                 if (ui->button_enabled(ui->user, StringView(resetDistLabel), 0.f, 0.f, c.settings.distance > 0.0 ? 1 : 0)) {
@@ -1167,18 +1181,19 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             }
 
             // Disabling the override retains the chosen FOV.
-            ui->table_next_row(ui->user);
-            ui->table_next_column(ui->user);
-            if (HAS_UI_FIELD(ui, set_next_item_width)) ui->set_next_item_width(ui->user, 150.f);
+            if (table) {
+                ui->table_next_row(ui->user);
+                ui->table_next_column(ui->user);
+            }
             ui->checkbox(ui->user,StringView(c.text.Text("settings.fov-enabled","Override field of view")),&c.settings.fovEnabled);
             double fovDisplay = c.settings.fov;
             const std::string fovLabel = c.text.Label("settings.fov", "Field of view", "ct.fov");
-            if (ui->input_double(ui->user, StringView(fovLabel), &fovDisplay, 1.0, 5.0)) {
+            if (ui->input_double(ui->user, field(fovLabel, 150.f), &fovDisplay, 1.0, 5.0)) {
                 const double normalized=NormalizeFovSetting(fovDisplay);
                 c.settings.fovEnabled=normalized>0.0;
                 if(normalized>0.0)c.settings.fov=normalized;
             }
-            ui->table_next_column(ui->user);
+            if (table) ui->table_next_column(ui->user);
             const std::string resetFovLabel = c.text.Label("action.reset_fov", "Restore game default", "ct.reset-fov");
             if (HAS_UI_FIELD(ui, button_enabled)) {
                 if (ui->button_enabled(ui->user, StringView(resetFovLabel), 0.f, 0.f, c.settings.fovEnabled ? 1 : 0)) {
@@ -1188,7 +1203,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 c.settings.fovEnabled = 0;
             }
 
-            ui->end_table(ui->user);
+            if (table) ui->end_table(ui->user);
         }
 
         // Free Camera section.
@@ -1198,10 +1213,9 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         ui->checkbox(ui->user, StringView(c.text.Text("settings.lod_follow", "Scene loads around free camera")),
                      &c.settings.lodFollow);
 
-        if (HAS_UI_FIELD(ui, set_next_item_width)) ui->set_next_item_width(ui->user, 180.f);
         const std::string speedLabel = c.text.Label("settings.speed", "Movement speed (m/s)", "ct.speed");
-        ui->slider_float(ui->user, StringView(speedLabel), &c.settings.speed, kMinSpeed, kMaxSpeed);
-        if (HAS_UI_FIELD(ui, same_line)) ui->same_line(ui->user, 0.f, 8.f);
+        ui->slider_float(ui->user, field(speedLabel, 180.f), &c.settings.speed, kMinSpeed, kMaxSpeed);
+        if (table && HAS_UI_FIELD(ui, same_line)) ui->same_line(ui->user, 0.f, 8.f);
         const std::string resetSpeedLabel = c.text.Label("action.reset_speed", "Reset speed", "ct.reset-speed");
         if (ui->button(ui->user, StringView(resetSpeedLabel), 0.f, 0.f)) {
             c.settings.speed = kDefaultSpeed;
@@ -1400,7 +1414,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     descriptor->id        = StringView("cabbird.camera-tools");
     descriptor->name      = StringView("Camera Tools");
     descriptor->author    = StringView("Cabbird / CarolBicsi");
-    descriptor->version   = StringView("1.0.0");
+    descriptor->version   = StringView("1.0.1");
     descriptor->on_load   = Load;
     descriptor->on_start  = Start;
     descriptor->on_stop   = Stop;

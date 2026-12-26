@@ -123,7 +123,7 @@ license are preserved in the plugin's assets/licenses directory.
 https://github.com/AhKiu69/azurpromilia-kibo-capture-book
 
 The bundled StatusBar plugin is ported from Anomaly's StatusBar by b1ank under
-AGPL-3.0-only. Its Material Symbols Rounded font subset is redistributed under
+AGPL-3.0-only. The Cabbird port is by 1pineappleduck with layout changes by CarolBicsi. Its Material Symbols Rounded font subset is redistributed under
 Apache-2.0, with the full license in the plugin's assets/MaterialSymbols-LICENSE.
 
 Capture Book and Wild Egg HUD use AhKiu69's Lua plugins as behavior references

@@ -43,6 +43,8 @@ PR #328 SpecialKiboDaily 复用同一既有 dump。使用的是约 681564 行的
 - TrialKibo 以日服 pet、mount、pet_skin、pet_dna、pet_feature、home_talent 的 rows 和 texts.ja-JP 逐项核对，共 259+259+51+20+234+7+102 行。JP 补回 500639 及 7 条皮肤，不再混入 501017/501018，旧表仍供其他版本。仅前四份差异表在 assets/jp/。复查脚本 .temp/kibo-353/trialtables.py，表证据不证明骑乘、装扮或编队在游戏内生效。
 - 家园排班采用 JP home_talent 102 条、生产 19 项、采集 8 项、工效与等级各 100 条、216 条家园奇波、66 条建筑。防具台 20101 与防具铺 20251 需工种 10，采集尺寸从 TDHomeBuildingHomecollection 获取。祭坛 home_drop 七种 288 秒、光暗 792 秒，依各自天赋条件加权。94 条 pet_egg 均 18000 秒。等级差异行缺项用离线样本覆盖，未把假设的缺行记为实服异常。
 - AzurWorld.get_WorldMapMgr 见 188301，get_MapMgr 见 188829，后者返回另一个类。世界物件实际生成坐标必须用 WorldMapMgr.GetWorldMapCreatePos(int, out Vector3) 实例方法，布尔返回值见 1027926。自动拾取模型的 GameObject、Transform 与继承 get_name 见 1033779、2566812、2567802、2571044、2571109。测试 .temp/dec26-createpos.cpp 同时模拟两个不同管理器、错误参数形状、找不到坐标与异常返回。
+- 探索原生路径核验 get_worldUnitMgr 188285、GetWorldGuid 323755、WorldInteractHost.GetWorldEntity 1033839、GetWorldUnit(ulong) 1043804、WorldInstance.worldUnitID 1049242、WorldUnit.WorldMapId 1054180。WorldEntity 可有对象但无有效编号，保留 64 位场景对象查询。JP worldmap 表 874 条宝箱，2618 条无选项 Item 是散落物。6800 和 6801 有选项的两条对应副本阶段转移，需人工操作。EntityOverlay 的 WorldItemData 继承 get_worldType，见 321297、323816、323938。
+- 相机和状态复核。CameraColliderMain 43006–43036、Object 2567787/2568037、Transform 2570842/45、近裁剪面 2546227/30、FOV 2546239/42、相机绑定和骨骼 76181、78180/83/86、78870/73、2553143/46、3054946。Time 2570193/96、Application 2545279/83、QualitySettings 2551586/89 用于时间和帧率回归。
 
 ## 固定位置
 

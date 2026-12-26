@@ -88,7 +88,22 @@ public:
     Detail Inspect(const Runtime& runtime, Object* data, bool health, bool toughness, bool flash) {
         Detail result;
         const auto name = metadata_.Name(runtime, data);
-        if (name.find("Chest") != std::string::npos) result.kind = DetailKind::Chest;
+        if (name == "Lens.Gameplay.Modules.BigWorld.WorldItemData") {
+            // WorldItemData is shared by multiple categories. WorldEntityData
+            // carries the same object type that the map service indexes.
+            const auto type = metadata_.Value<std::int32_t>(runtime, data, "get_worldType", kWorldType);
+            if (worldKinds_.empty()) {
+                std::map<std::int32_t, DetailKind> resolved;
+                for (const auto& entry : kinds) {
+                    if (entry.reborn || entry.group == 5) continue;
+                    const auto id = metadata_.StaticField<std::int32_t>(runtime, kWorldType, entry.name, kWorldType);
+                    resolved.emplace(id, MapKind(entry.group));
+                }
+                worldKinds_ = std::move(resolved);
+            }
+            if (const auto found = worldKinds_.find(type); found != worldKinds_.end())
+                result.kind = found->second;
+        } else if (name.find("Chest") != std::string::npos) result.kind = DetailKind::Chest;
         else if (name.find("KiboEgg") != std::string::npos) result.kind = DetailKind::Egg;
         else if (name.find("Oculus") != std::string::npos) result.kind = DetailKind::Oculus;
         else if (name.find("Puzzle") != std::string::npos || name.find("RepairItem") != std::string::npos)
@@ -155,22 +170,11 @@ public:
             nextReview_ = now + std::chrono::milliseconds(25);
         }
         if (now < nextScan_) return;
-        struct ObjectGroup { const char* name; int group; bool reborn{}; };
-        static constexpr ObjectGroup kinds[]{
-            {"ChestGold",1},{"ChestSilver",1},{"ChestIron",1},{"ChestWooden",1},{"Chest",1},
-            {"PuzzleChestItem",1},{"ChestEnemies",1},{"Oculus",8},{"Wumi",2},{"GuideNavigator",2},
-            {"PuzzleItem",2},{"RepairItem",2},{"PetPuzzleAttrItem",2},{"PetPuzzleTalkItem",2},{"Playable",2},
-            {"KiboEgg",4},{"KiboEgg",4,true},{"Item",3},{"BreakableItem",3},{"PlayableBreakableItem",3},
-            {"AffixBoss",5},{"KiboArea",5},{"FixedEnemies",5},{"RandomEnemies",5},
-            {"TransferPointSmall",6},{"TransferPointSecondary",6},{"STP",6},
-            {"FishingPoint",7},{"WildBuffPoint",7},{"NestCoopPoint",7}};
         std::size_t work = 24;
         while (category_ < std::size(kinds) && work && std::chrono::steady_clock::now() < deadline) {
             const auto [name, group, reborn] = kinds[category_];
             if (!filter.Includes(group)) { ++category_; index_ = 0; continue; }
-            const auto type = metadata_.StaticField<std::int32_t>(runtime,
-                "Lens.Gameplay.Modules.Azur.EWorldObjectType", name,
-                "Lens.Gameplay.Modules.Azur.EWorldObjectType");
+            const auto type = metadata_.StaticField<std::int32_t>(runtime, kWorldType, name, kWorldType);
             void* args[]{const_cast<std::int32_t*>(&city), const_cast<std::int32_t*>(&type)};
             constexpr auto listType = "System.Collections.Generic.List<System.Int32>";
             const auto* method = reborn ? metadata_.Member(runtime, map.get(), "GetObjectsIdByTypeFromRebornPos",
@@ -274,6 +278,17 @@ public:
     }
 
 private:
+    static constexpr auto kWorldType = "Lens.Gameplay.Modules.Azur.EWorldObjectType";
+    struct ObjectGroup { const char* name; int group; bool reborn{}; };
+    static constexpr ObjectGroup kinds[]{
+        {"ChestGold",1},{"ChestSilver",1},{"ChestIron",1},{"ChestWooden",1},{"Chest",1},
+        {"PuzzleChestItem",1},{"ChestEnemies",1},{"Oculus",8},{"Wumi",2},{"GuideNavigator",2},
+        {"PuzzleItem",2},{"RepairItem",2},{"PetPuzzleAttrItem",2},{"PetPuzzleTalkItem",2},{"Playable",2},
+        {"KiboEgg",4},{"KiboEgg",4,true},{"Item",3},{"BreakableItem",3},{"PlayableBreakableItem",3},
+        {"AffixBoss",5},{"KiboArea",5},{"FixedEnemies",5},{"RandomEnemies",5},
+        {"TransferPointSmall",6},{"TransferPointSecondary",6},{"STP",6},
+        {"FishingPoint",7},{"WildBuffPoint",7},{"NestCoopPoint",7}};
+    std::map<std::int32_t, DetailKind> worldKinds_;
     bool Number(const Runtime& runtime, Object* owner, const char* getter, float& value) {
         const auto& api = runtime.Functions();
         auto* cls = api.il2cpp_object_get_class(owner);

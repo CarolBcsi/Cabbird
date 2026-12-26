@@ -193,7 +193,7 @@
     "farm.map-timeout": "换图超过几秒就停止",
     "farm.rotating": "当前地图采集完，正在自动换图…",
     "farm.rotation-progress": "双图轮替：本轮已清空 {0}/2 张地图",
-    "farm.rotation-complete": "双图轮替完成：两张地图均已清空，自动采集已停止",
+    "farm.rotation-complete": "双图轮替完成（2/2），自动采集已停止",
     "farm.start": "开始自动采集",
     "farm.stop": "停止自动采集",
     "farm.skip": "跳过当前采集目标",
@@ -204,7 +204,8 @@
     "farm.pick-chests": "拾取宝箱",
     "farm.pick-oculus": "拾取星瞳",
     "farm.pick-breakable": "采集树木、矿脉与箱罐",
-    "farm.pick-idle": "停止巡回后继续拾取",
+    "farm.pick-idle": "未巡回时也拾取（含副本）",
+    "farm.reward-required": "领取副本奖励需同时开启范围拾取和未巡回时也拾取",
     "farm.pick-range": "拾取范围（米）",
     "farm.pick-interval": "拾取间隔（秒）",
     "farm.pick-budget": "每轮拾取请求数",
@@ -220,7 +221,7 @@
     "farm.error": "自动采集失败，请查看日志",
     "runtime.element-puzzle": "{0}元素{1}",
     "runtime.playable-type": "玩法 #{0}",
-    "farm.worker-counts": "拾取 {0} · 命中 {1} · 击败 {2}",
+    "farm.worker-counts": "拾取请求 {0} · 命中 {1} · 击败 {2}",
     "farm.reward-multiplier": "优先领奖倍率",
     "farm.reward-choice": "{0} 倍"
   }

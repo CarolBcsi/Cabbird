@@ -43,7 +43,7 @@ struct Settings {
     int guide{}, hideDone{1}, availableOnly{1}, rareOnly{}, area{}, eggFilter{}, scene{}, collectionGroup{-1};
     MetricMask metrics{MetricBit(ProgressMetric::Puzzles)};
     std::uint32_t page{};
-    float delay{0.5f};
+    double delay{0.5};
     std::string filter, gatherName;
     TargetSelection Selection() const { return {scene, collectionGroup < 0 ? metrics : 0, collectionGroup}; }
     bool operator==(const Settings&) const = default;
@@ -449,7 +449,7 @@ CabbirdStatusV1 CABBIRD_CALL TickV2(void* raw, const CabbirdIl2CppApiV2* api) no
             access.Boolean(access.StaticCall("Lens.Gameplay.UI.Util.GameUtil","IsInDungeon"));
         const auto intent=c.intent.exchange(nullptr);
         // Keep native dungeon rewards active without skipping the shared puzzle/minigame tick.
-        if(dungeonFarmTicked)c.farm.TickDungeon(access,player);
+        if(dungeonFarmTicked)c.farm.TickDungeon(access);
         const auto previous = c.viewIssue.load();
         const bool pending = previous == ViewIssue::Player || previous == ViewIssue::Scene;
         const bool requested = intent || c.farm.StartRequested() || automaticWork || c.farm.Running();
@@ -558,7 +558,7 @@ CabbirdStatusV1 CABBIRD_CALL TickV2(void* raw, const CabbirdIl2CppApiV2* api) no
                 c.farm.Halt(access);
                 exploration::AutomaticOptions options;
                 options.waypoints=settings->waypoints!=0;options.oculi=settings->oculi!=0;options.chests=settings->chests!=0;options.puzzles=settings->puzzles!=0;
-                options.books=settings->books!=0;options.claim=settings->claim!=0;options.delay=settings->delay;options.waypointsOnly=intent->command==Command::Waypoints;
+                options.books=settings->books!=0;options.claim=settings->claim!=0;options.delay=static_cast<float>(settings->delay);options.waypointsOnly=intent->command==Command::Waypoints;
                 c.explorer.Start(access,c.targets,options);
             }
         }
@@ -651,7 +651,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         c->motion = Query<CabbirdUnityPlayerMotionServiceV1>(host, CABBIRD_UNITY_PLAYER_MOTION_SERVICE_V1_ID);
         c->lifecycle = Query<CabbirdGameLifecycleServiceV1>(host, CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID);
         if (!c->core || !c->core->log || !c->core->plugin_directory || !c->ui || !c->ui->checkbox ||
-            !c->ui->button || !c->ui->slider_float || !c->ui->text || !c->windows || !c->windows->register_window ||
+            !c->ui->button || !c->ui->text || !c->windows || !c->windows->register_window ||
             !c->windows->release_window || !c->windows->begin || !c->windows->end ||
             !c->il2cpp2 || !c->il2cpp2->with_runtime_v2 ||
             !c->player || !c->player->snapshot || !c->teleport || !c->teleport->teleport || !c->motion || !c->motion->acquire ||
@@ -697,6 +697,8 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
 CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw); c.running.store(false);
+        const bool settingsSaved = c.config.Stop();
+        const bool farmSaved = c.farm.Stop();
         if (GameOwned(c)) return Status(CABBIRD_STATUS_V1_FAILED);
         if (!c.busy.Stop()) return Status(CABBIRD_STATUS_V1_FAILED);
         if (c.cleanup.id) {
@@ -705,8 +707,6 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
             c.cleanup = {};
         }
         const bool hotkeysSaved = c.hotkeys.Stop();
-        const bool settingsSaved = c.config.Stop();
-        const bool farmSaved = c.farm.Stop();
         if (!hotkeysSaved || !settingsSaved || !farmSaved) return Status(CABBIRD_STATUS_V1_FAILED);
         if (c.window.id) {
             const auto status = c.windows->release_window(c.windows->user, c.window);
@@ -896,7 +896,10 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             ui->checkbox(ui->user, StringView(c.text.Text("settings.puzzles", "Puzzles")), &c.settings.puzzles);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.books", "Books and voice records")), &c.settings.books);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.claim", "Claim exploration rewards")), &c.settings.claim);
-            ui->slider_float(ui->user, StringView(c.text.Text("settings.delay", "Delay between targets (s)")), &c.settings.delay, 0.35f, 6.f);
+            // 0.35f is slightly below the configuration schema's minimum of 0.35.
+            float delay = static_cast<float>(c.settings.delay);
+            if (ui->slider_float && ui->slider_float(ui->user, StringView(c.text.Text("settings.delay", "Delay between targets (s)")), &delay, 0.35f, 6.f))
+                c.settings.delay = std::clamp(static_cast<double>(delay), 0.35, 6.);
             const auto startLabel = c.text.Text("action.start", "Start exploration");
             const bool start = ui->button_selected ? ui->button_selected(ui->user, StringView(startLabel), 0, 0, model && model->automatic, 1) != 0 :
                 ui->button(ui->user, StringView(startLabel), 0, 0) != 0;
@@ -1092,6 +1095,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         sdk::StringView(kId), sdk::StringView("Exploration Tools"), sdk::StringView("Cabbird / sunxiaoshou / Sakuya / z1364525045 / CarolBicsi"),
-        sdk::StringView("1.2.0"), Load, Start, Stop, Unload, Update, Draw};
+        sdk::StringView("1.2.1"), Load, Start, Stop, Unload, Update, Draw};
     return sdk::Ok();
 }

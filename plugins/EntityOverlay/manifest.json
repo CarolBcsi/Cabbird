@@ -4,7 +4,7 @@
   "name": "Entity Overlay",
   "author": "Cabbird / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Entity boxes, names, distance, health, toughness, shiny kibo and world map markers.",
   "entry": "plugin.dll",
   "api": {

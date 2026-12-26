@@ -433,8 +433,9 @@ Settings ParseSettings(const std::string_view document) {
         const std::string_view key = line.substr(0, equals);
         const std::string_view text = line.substr(equals + 1);
         if (key == "spacing") {
+            if (text.empty() || text.size() > 3) continue;
             int spacing = 0;
-            bool digits = !text.empty() && text.size() <= 3;
+            bool digits = true;
             for (const char digit : text) {
                 if (digit < '0' || digit > '9') digits = false;
                 spacing = spacing * 10 + (digit - '0');
@@ -698,55 +699,87 @@ void DrawBar(Context& context, const CabbirdUiServiceV1& ui, const Readings& rea
     // icon-to-text gap is small: the bearing already separates them.
     const float scale = static_cast<float>(context.settings.spacing) / 100.0F;
     const float padding = std::round(line * 0.7F);
-    const float height = std::round(line * 1.55F);
+    const float row_height = std::round(line * 1.55F);
     const float gap = std::round(line * 0.75F * scale);
     const float icon_gap = std::round(line * 0.15F);
     const float logo_size = std::round(line * 1.05F);
-    float width = padding * 2.0F + (logo ? logo_size : 0.0F) + (logo && count != 0 ? gap : 0.0F);
-    for (std::size_t index = 0; index < count; ++index) {
-        const auto& item = items[index];
-        if (index != 0) width += gap;
-        if (icons) width += item.icon_size.width + icon_gap;
-        width += item.text_size.width;
-    }
-
     float viewport_width{};
     float viewport_height{};
     ui.overlay_viewport_size(ui.user, &viewport_width, &viewport_height);
     if (viewport_width <= 0.0F || viewport_height <= 0.0F) return;
     const float margin = 10.0F;
+
+    // Keep each reading, its unit and its icon together. The first row also owns the logo.
+    struct Row { std::size_t end{}; float width{}; };
+    std::array<Row, kItemCount + 1> rows{};
+    rows[0].width = logo ? logo_size : 0.0F;
+    std::size_t last{};
+    const auto item_width = [&](std::size_t i) {
+        return items[i].text_size.width + (icons ? items[i].icon_size.width + icon_gap : 0.0F);
+    };
+    const float available = viewport_width - 2.0F * (margin + padding);
+    for (std::size_t i = 0; i < count; ++i) {
+        const float size = item_width(i);
+        if (rows[last].width && rows[last].width + gap + size > available) ++last;
+        rows[last].width += size + (rows[last].width ? gap : 0.0F);
+        rows[last].end = i + 1;
+    }
+    // Balance short trailing rows without changing the order, spacing or number of rows.
+    for (std::size_t i = last; i > 0; --i) {
+        auto& above = rows[i - 1];
+        auto& below = rows[i];
+        while (above.end > (i > 1 ? rows[i - 2].end : 0)) {
+            const float shift = gap + item_width(above.end - 1);
+            if (above.width - shift <= below.width) break;
+            --above.end;
+            above.width -= shift;
+            below.width += shift;
+        }
+    }
+    float widest{};
+    for (std::size_t i = 0; i <= last; ++i) widest = std::max(widest, rows[i].width);
+    const float width = padding * 2.0F + widest;
+    const float height = row_height * static_cast<float>(last + 1);
     const int position = static_cast<int>(context.settings.position);
     const int column = position % 3;  // 0 left, 1 center, 2 right
     float x = margin;
     if (column == 1) x = std::round((viewport_width - width) * 0.5F);
     if (column == 2) x = viewport_width - width - margin;
     const float y = position < 3 ? margin : viewport_height - height - margin;
-    const float middle = y + height * 0.5F;
+    const auto row_x = [&](std::size_t i) {
+        return x + padding + (widest - rows[i].width) * (static_cast<float>(column) * 0.5F);
+    };
+    float middle = y + row_height * 0.5F;
 
     // Dark smoky glass so light text stays readable over a bright sky; no rim line.
     CabbirdUiGlassStyleV1 style{sizeof(style)};
     style.flags = CABBIRD_UI_GLASS_V1_NO_RIM;
     style.variant = CABBIRD_UI_GLASS_V1_REGULAR;
     style.tint_rgba = CABBIRD_RGBA_V1(18u, 20u, 26u, 120u);
-    style.rounding = height * 0.5F;
+    style.rounding = row_height * 0.5F;
     style.scale = 1.0F;
     style.opacity = 1.0F;
     style.refraction_scale = 1.3F;
     ui.overlay_glass(ui.user, x, y, width, height, &style);
 
-    float cursor = x + padding;
+    std::size_t row{};
+    float cursor = row_x(row);
     if (logo) {
         static_cast<void>(context.texture->draw_overlay(
             context.texture->user, context.logo, cursor, middle - logo_size * 0.5F, logo_size,
             logo_size, CABBIRD_RGBA_V1(255u, 255u, 255u, 255u)));
         cursor += logo_size + gap;
     }
-    std::array<float, kItemCount> icon_x{};
+    std::array<float, kItemCount> icon_x{}, icon_y{};
     for (std::size_t index = 0; index < count; ++index) {
         const auto& item = items[index];
-        if (index != 0) cursor += gap;
+        if (index == rows[row].end) {
+            cursor = row_x(++row);
+            middle += row_height;
+        } else if (index != 0) cursor += gap;
         if (icons) {
             icon_x[index] = cursor;
+            icon_y[index] = std::round(middle - item.icon_size.height * 0.5F);
             cursor += item.icon_size.width + icon_gap;
         }
         ui.overlay_text(ui.user, cursor, std::round(middle - item.text_size.height * 0.5F),
@@ -757,8 +790,7 @@ void DrawBar(Context& context, const CabbirdUiServiceV1& ui, const Readings& rea
         WithIconFont(context, [&] {
             for (std::size_t index = 0; index < count; ++index) {
                 const auto& item = items[index];
-                ui.overlay_text(ui.user, icon_x[index],
-                                std::round(middle - item.icon_size.height * 0.5F),
+                ui.overlay_text(ui.user, icon_x[index], icon_y[index],
                                 StringView(item.icon), item.color, 0.0F);
             }
         });
@@ -960,7 +992,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(
     *descriptor = {
         sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("b1ank.status-bar"), StringView("Status Bar"),
-        StringView("b1ank"), StringView("1.0.0"),
+        StringView("b1ank / 1pineappleduck / CarolBicsi"), StringView("1.0.1"),
         Load, Start, Stop, Unload, nullptr, Draw};
     return cabbird::sdk::Ok();
 }

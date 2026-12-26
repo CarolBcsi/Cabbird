@@ -5,7 +5,7 @@
   "description": "Adjusts extra view distance and field of view, provides a free camera with optional scene streaming, and teleports to the camera position in developer mode.",
   "author": "Cabbird / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "entry": "plugin.dll",
   "api": {
     "major": 1,

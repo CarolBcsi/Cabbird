@@ -326,7 +326,12 @@ CabbirdStatusV1 CABBIRD_CALL Frame(void* raw, const CabbirdIl2CppApiV2* api) noe
     std::optional<Runtime> runtime;
     try {
         auto& r = runtime.emplace(*api, &c.cache);
-        if (!c.enabled.load()) { c.camera.Restore(r); c.issue.store(Issue::None); return Ok(); }
+        if (!c.enabled.load()) {
+            c.anchor_missing.store(false);
+            c.camera.Restore(r);
+            c.issue.store(Issue::None);
+            return Ok();
+        }
         c.camera.Prepare(r);
         c.camera.BeginFrame(r, c.player, c.transforms, c.game_settings);
         c.anchor_missing.store(c.game_settings.auto_position && c.camera.HasTarget() && !c.camera.HasHead());
@@ -344,7 +349,7 @@ CabbirdStatusV1 CABBIRD_CALL Frame(void* raw, const CabbirdIl2CppApiV2* api) noe
             c.observed_frames = c.applied_frames;
             c.idle_since = now;
             c.idle_frames = 0;
-        } else if (c.applied_frames != 0) {
+        } else if (c.applied_frames != 0 && now - c.idle_since < std::chrono::seconds(3)) {
             if (c.idle_frames < 2) ++c.idle_frames;
             if (c.idle_frames == 2) {
                 c.camera.RestoreEffects(r);
@@ -430,6 +435,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) { c.hotkeys.CancelCapture(); return; }
         struct End { Context& c; ~End() { static_cast<void>(c.windows->end(c.windows->user, c.window)); } } end{c};
         if (!visible) { c.hotkeys.CancelCapture(); return; }
+        const auto message = c.ui->text_wrapped ? c.ui->text_wrapped : c.ui->text;
         {
             std::scoped_lock lock(c.settings_mutex);
             const auto before = c.settings;
@@ -438,8 +444,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.auto_position", "Automatic viewpoint")), &s.auto_position);
             if (!s.auto_position)
                 c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.eye_height", "Eye height (m)")), &s.eye_height, 0.1f, 5.f);
-            else if (c.anchor_missing.load())
-                c.ui->text(c.ui->user, StringView(c.text.Text("status.anchor", "Head bone unavailable; using manual eye height. Turn off automatic viewpoint to adjust it")));
+            else if (s.enabled && c.anchor_missing.load())
+                message(c.ui->user, StringView(c.text.Text("status.anchor", "Head bone unavailable; using manual eye height. Turn off automatic viewpoint to adjust it")));
             c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.forward_offset", "Forward offset (m)")), &s.forward_offset, -0.5f, 0.5f);
             c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.fov", "Field of view")), &s.fov, 40.f, 120.f);
             c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.hide_model", "Hide own model")), &s.hide_model);
@@ -452,13 +458,13 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             if (s != before) Save(c);
         }
         if (c.issue.load() == Issue::Hook)
-            c.ui->text(c.ui->user, StringView(c.text.Text("status.hook", "Camera hook unavailable; check the plugin log")));
+            message(c.ui->user, StringView(c.text.Text("status.hook", "Camera hook unavailable; check the plugin log")));
         else if (c.issue.load() == Issue::NoCameraUpdate)
-            c.ui->text(c.ui->user, StringView(c.text.Text("status.no_update", "Main camera update callback was not observed; reload the plugin and check the log")));
+            message(c.ui->user, StringView(c.text.Text("status.no_update", "Main camera update callback was not observed; reload the plugin and check the log")));
         else if (c.issue.load() != Issue::None)
-            c.ui->text(c.ui->user, StringView(c.text.Text("status.runtime", "Camera update failed; disable first-person view and check the plugin log")));
+            message(c.ui->user, StringView(c.text.Text("status.runtime", "Camera update failed; disable first-person view and check the plugin log")));
         if (c.visibility_unavailable.load())
-            c.ui->text(c.ui->user, StringView(c.text.Text("status.visibility", "Model visibility hook unavailable; check the plugin log")));
+            message(c.ui->user, StringView(c.text.Text("status.visibility", "Model visibility hook unavailable; check the plugin log")));
         c.hotkeys.Draw(c.ui);
     } catch (...) {
         c.hotkeys.CancelCapture();
@@ -561,7 +567,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("cabbird.first-person"), StringView("First Person"), StringView("Cabbird / CarolBicsi"), StringView("1.0.0"),
+        StringView("cabbird.first-person"), StringView("First Person"), StringView("Cabbird / CarolBicsi"), StringView("1.0.1"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

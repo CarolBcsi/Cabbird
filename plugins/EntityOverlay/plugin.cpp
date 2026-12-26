@@ -772,7 +772,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
                    cabbird::sdk::StringView("cabbird.entity-overlay"),
                    cabbird::sdk::StringView("Entity Overlay"),
                    cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-                   cabbird::sdk::StringView("1.1.0"),
+                   cabbird::sdk::StringView("1.1.1"),
                    Load,
                    Start,
                    Stop,
