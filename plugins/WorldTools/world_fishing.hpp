@@ -91,14 +91,18 @@ struct Fishing {
         Require(constants != nullptr, "Fishing state constants are unavailable");
         v.CallMethod(current, "switchFishingState", {constants});
     }
-    void CompleteLoops(Runtime& r, xlua::Values& v, Object* current) {
+    void CompleteLoops(Runtime& r, xlua::Values& v, Object* current, bool confirmed = false) {
+        bool matching{};
         for (auto* event = loop_events.Pop(r); event; event = loop_events.Pop(r)) {
-            if (!Same(r, event, current)) continue;
-            ClearCast(r);
-            ++caught;
-            note.clear();
-            Switch(v, event, "Success");
+            if (Same(r, event, current)) matching = true;
         }
+        // Drain duplicates before changing state. A rejected transition must
+        // not leave a second callback that retries it on the next frame.
+        if (!matching || (!confirmed && (pending_cast || awaiting_reply))) return;
+        ClearCast(r);
+        Switch(v, current, "Success");
+        if (confirmed) ++caught;
+        note.clear();
     }
     void Bind(Runtime& r, xlua::Values& v) {
         auto* target = FindClass(v);
@@ -123,8 +127,9 @@ struct Fishing {
         auto* current = CurrentPage(r);
         // Both the event and the current managed page must name the same Lua
         // object. Closing/reopening a page invalidates old waits and responses.
-        if (page && (!Same(r, current, Target(r, page)) ||
-            v.Integer(v.Get(current, "_pointId")) != v.Integer(Target(r, point)))) ClearCast(r);
+        const bool changed = page && (!Same(r, current, Target(r, page)) ||
+            v.Integer(v.Get(current, "_pointId")) != v.Integer(Target(r, point)));
+        if (changed) ClearCast(r);
         for (auto* event = wait_events.Pop(r); event; event = wait_events.Pop(r)) {
             if (!Same(r, event, current)) continue;
             v.Call(Target(r, wait.original), {event});
@@ -135,7 +140,8 @@ struct Fishing {
             cast_at = now + std::chrono::milliseconds(150);
             pending_cast = true;
         }
-        CompleteLoops(r, v, current);
+        // An event from the previous point can still reference the same page.
+        CompleteLoops(r, v, changed ? nullptr : current);
         if (pending_cast && now >= cast_at) {
             auto* active = Target(r, page);
             auto* store = v.GetGlobal("L_FishingStore");
@@ -167,14 +173,16 @@ struct Fishing {
         if (awaiting_reply) {
             if (auto* fish = reply.Pop(r)) {
                 auto* active = Target(r, page);
-                Require(v.Integer(fish) != 0, "Fishing response has no fish identity");
+                const bool identified = v.Integer(fish) != 0;
+                if (!identified) ClearCast(r);
+                Require(identified, "Fishing response has no fish identity");
                 if (Same(r, active, current) && v.Integer(v.Get(active, "_pointId")) == v.Integer(Target(r, point))) {
                     v.Set(active, "_getFishId", fish);
                     Switch(v, active, "Loop");
                     // The stock state entry calls our managed loop delegate
                     // synchronously. Consume it in the same Game callback so a
                     // later point change cannot complete this old response.
-                    CompleteLoops(r, v, current);
+                    CompleteLoops(r, v, current, true);
                 }
                 ClearCast(r);
             }

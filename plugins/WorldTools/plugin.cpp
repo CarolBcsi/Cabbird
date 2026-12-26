@@ -247,7 +247,13 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             c.action.load() == Action::None && c.effective == c.applied) return;
         c.next_tick = now + std::chrono::milliseconds(150);
         const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, GameTick, &c);
-        if (!Succeeded(status)) c.ready.store(false);
+        if (!Succeeded(status)) {
+            c.ready.store(false);
+            if (c.action.exchange(Action::None) != Action::None) {
+                std::scoped_lock lock(c.mutex);
+                c.action_error = ErrorText(c, {});
+            }
+        }
     } catch (...) {}
 }
 
@@ -395,6 +401,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.world-tools"), StringView("World Tools"), StringView("Cabbird / CarolBicsi"),
-        StringView("1.0.0"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("1.0.1"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

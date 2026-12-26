@@ -3,8 +3,8 @@
   "id": "cabbird.fake-uid",
   "name": "FakeUID",
   "description": "Customizes the local Unity watermark UID text without changing account or network data.",
-  "author": "Cabbird",
-  "version": "1.0.0",
+  "author": "Cabbird / CarolBicsi",
+  "version": "1.0.1",
   "entry": "plugin.dll",
   "api": {
     "major": 1,

@@ -40,9 +40,9 @@
 | 蝴蝶/蝙蝠灭杀计划（Butterfly/Bat Extermination Plan） | `research.butterfly-loop` | yandifei / CarolBicsi | 遍历蝴蝶与蝙蝠固定刷新点，传送到点清理已加载普通奇波，特殊奇波不杀 |
 | 地图标记（Map Markers） | `carolbicsi.map-markers` | Cabbird / CarolBicsi | 探索点、奇波蛋、每日宝箱分类筛选，支持单个传送与逐个或批量交互 |
 | 探索雷达（Radar） | `carolbicsi.radar` | CarolBicsi | 小地图、探索目标、观察名单、本地快照与 `.capture` 录像回放 |
-| IL2CPP 导出（IL2CPP Dump） | `cabbird.unity-dump` | Cabbird | IL2CPP 类型、方法、元数据与资源清单导出，仅开发者模式显示 |
+| IL2CPP 导出（IL2CPP Dump） | `cabbird.unity-dump` | Cabbird / CarolBicsi | IL2CPP 类型、方法、元数据与资源清单导出，仅开发者模式显示 |
 | 状态条（Status Bar） | `b1ank.status-bar` | b1ank | 玻璃状态条、帧率与 1% Low、时间及 CPU/GPU/内存指标 |
-| 自定义 UID（FakeUID） | `cabbird.fake-uid` | Cabbird | 替换本地 UID 水印文本 |
+| 自定义 UID（FakeUID） | `cabbird.fake-uid` | Cabbird / CarolBicsi | 替换本地 UID 水印文本 |
 | 玩家传送（Player Teleport） | `cabbird.player-teleport` | Cabbird / Yumouqianxia / CarolBicsi | 主线与支线分开追踪，大地图点选、Ctrl 点击、光标和自定义点位传送 |
 | 倍攻（Damage Multiplier） | `cabbird.damage-replay` | Cabbird, CarolBicsi | 分别设置自己与两名联机队友的伤害倍率或零伤害，调整怪物伤害并选择作用对象 |
 | 伤害回放（Damage Replay Viewer） | `carolbcsi.damage-stats` | CarolBicsi | 实时观测伤害，导入、恢复和对比战斗档案，查看增益覆盖和官方结算 |

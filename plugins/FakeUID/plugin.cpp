@@ -50,6 +50,7 @@ CabbirdGenerationHandleV1 g_window{};
 int g_hide_prefix{0};
 char g_display[1025]{"12345678"};
 bool g_save_failed{};
+std::string g_editor_error;
 float g_width{440}, g_height{260};
 cabbird::sdk::ConfigSaveQueue g_save;
 const CabbirdGameLifecycleServiceV1* g_game_lifecycle{};
@@ -80,12 +81,19 @@ void LoadConfig() {
         std::snprintf(loaded.display_uid, sizeof(loaded.display_uid), "%s", display.c_str());
         loaded.hide_prefix = json.value("hidePrefix", false);
         loaded.enabled = json.value("enabled", false);
-        // Parse all fields before committing; a malformed field must not leave
-        // a partially loaded editor. Load validates the final runtime request.
+        const float width = json.value("windowWidth", 440.0f);
+        const float height = json.value("windowHeight", 260.0f);
+        std::string error;
+        if (!fake_uid::ValidateSettings(loaded, error) || !std::isfinite(width) ||
+            !std::isfinite(height) || width < 240 || height < 120 || width > 8192 || height > 8192) {
+            fake_uid::LogFailure("Stored settings were invalid; defaults retained.");
+            return;
+        }
+        // A malformed window size must not leave the override enabled.
         g_active = loaded;
         std::memcpy(g_display, loaded.display_uid, sizeof(g_display));
         g_hide_prefix = loaded.hide_prefix;
-        g_width = json.value("windowWidth", 440.0f); g_height = json.value("windowHeight", 260.0f);
+        g_width = width; g_height = height;
     } catch (...) {
         fake_uid::LogFailure("Stored settings were invalid; defaults retained.");
     }
@@ -97,10 +105,6 @@ void SaveConfig() {
     const bool failed = !g_save.Queue(document);
     if (failed && !g_save_failed) fake_uid::LogFailure("Settings could not be queued for saving.");
     g_save_failed = failed;
-}
-void CopyEditor(fake_uid::Settings& request) {
-    request.hide_prefix = g_hide_prefix;
-    std::memcpy(request.display_uid, g_display, sizeof(g_display));
 }
 void CABBIRD_CALL Draw(void*, const CabbirdUiServiceV1*) {
     std::scoped_lock lock(g_mutex);
@@ -122,32 +126,30 @@ void CABBIRD_CALL Draw(void*, const CabbirdUiServiceV1*) {
         const std::array<std::string_view, 1> original{original_value};
         ui->text(ui->user, StringView(g_text.Format("uid.original", "Original UID: {0}", original)));
     }
-    changed |= ui->input_text(ui->user, StringView(g_text.Text("settings.display", "Display UID")), g_display, sizeof(g_display), 0) != 0;
-    changed |= ui->checkbox(ui->user, StringView(g_text.Text("settings.hide-prefix", "Hide UID prefix")), &g_hide_prefix) != 0;
-    if (changed) {
-        auto request = g_active; CopyEditor(request); std::string error;
-        if (fake_uid::ValidateSettings(request, error)) { g_active = request; SaveConfig(); }
-        else fake_uid::LogFailure(error);
-    }
-    const int usable = g_running;
-    if (ui->button_enabled(ui->user, StringView(g_text.Text("action.apply", "Apply")), 0, 0, usable)) {
-        fake_uid::Settings request{};
-        CopyEditor(request);
-        request.enabled = 1;
-        std::string error;
-        if (fake_uid::ValidateSettings(request, error)) {
+    const bool edited = ui->input_text(ui->user, StringView(g_text.Text("settings.display", "Display UID")), g_display, sizeof(g_display), 0) != 0;
+    if (edited) {
+        auto request = g_active;
+        std::memcpy(request.display_uid, g_display, sizeof(g_display));
+        if (fake_uid::ValidateSettings(request, g_editor_error)) {
             g_active = request;
-            SaveConfig();
-        } else {
-            fake_uid::LogFailure(error);
+            changed = true;
         }
     }
-    if (ui->button_enabled(ui->user, StringView(g_text.Text("action.revert", "Revert to original")), 0, 0, usable)) {
-        g_active.enabled = 0;
-        std::string error;
-        if (fake_uid::ValidateSettings(g_active, error)) SaveConfig();
-        else fake_uid::LogFailure("Restore request could not be queued.");
+    if (!g_editor_error.empty()) ui->text(ui->user, StringView(g_editor_error));
+    if (ui->checkbox(ui->user, StringView(g_text.Text("settings.hide-prefix", "Hide UID prefix")), &g_hide_prefix)) {
+        g_active.hide_prefix = g_hide_prefix != 0;
+        changed = true;
     }
+    const int usable = g_running;
+    if (ui->button_enabled(ui->user, StringView(g_text.Text("action.apply", "Apply")), 0, 0, usable && g_editor_error.empty())) {
+        g_active.enabled = true;
+        changed = true;
+    }
+    if (ui->button_enabled(ui->user, StringView(g_text.Text("action.revert", "Revert to original")), 0, 0, usable)) {
+        g_active.enabled = false;
+        changed = true;
+    }
+    if (changed) SaveConfig();
     g_hotkeys->Draw(g_ui);
 }
 CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** context) {
@@ -177,6 +179,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** context) 
         return {CABBIRD_STATUS_V1_UNAVAILABLE, 0, {}};
     g_hotkeys=std::make_unique<cabbird::plugins::FeatureHotkeys>();
     g_active = {};
+    g_editor_error.clear();
     g_hide_prefix = g_active.hide_prefix;
     std::memcpy(g_display, g_active.display_uid, sizeof(g_display));
     g_width = 440; g_height = 260; g_save_failed = false;
@@ -216,13 +219,6 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** context) 
                 return status;
             }, nullptr, &g_cleanup)))
         return {CABBIRD_STATUS_V1_UNAVAILABLE, 0, {}};
-    CopyEditor(g_active);
-    std::string error;
-    if (!fake_uid::ValidateSettings(g_active, error)) {
-        g_active.enabled = false;
-        static_cast<void>(fake_uid::ValidateSettings(g_active, error));
-        fake_uid::LogFailure("Stored settings were rejected; override disabled.");
-    }
     return Ok();
 }
 CabbirdStatusV1 CABBIRD_CALL Start(void*) {
@@ -289,10 +285,10 @@ void fake_uid::LogFailure(std::string_view message) {
 }
 
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor) {
-    if (!descriptor || descriptor->struct_size < sizeof(*descriptor))
+    if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("cabbird.fake-uid"), StringView("FakeUID"), StringView("Cabbird"), StringView("1.0.0"),
+        StringView("cabbird.fake-uid"), StringView("FakeUID"), StringView("Cabbird / CarolBicsi"), StringView("1.0.1"),
         SafeLoad, SafeStart, SafeStop, SafeUnload, SafeUpdate, SafeDraw};
     return Ok();
 }

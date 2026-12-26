@@ -10,6 +10,7 @@
 #include <Windows.h>
 #include <shellapi.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -49,6 +50,8 @@ struct Context {
     std::uint32_t frames{};
     std::uint32_t poll_error{};
     bool running{}, requested{}, save_failed{};
+    bool output_requested{}, metadata_file_requested{};
+    std::string export_error;
     struct PathAction {
         std::atomic<bool> pending{};
         bool copy{};
@@ -119,13 +122,28 @@ bool LoadSettings(Context& ctx) {
 void ReportResult(Context& ctx, CabbirdStatusV1 status) {
     if (!ctx.requested || ctx.result.state == CABBIRD_DUMP_V1_RESULT_PENDING) return;
     ctx.requested = false;
-    if (ctx.result.state == CABBIRD_DUMP_V1_RESULT_FAILED || ctx.result.state == CABBIRD_DUMP_V1_RESULT_UNAVAILABLE) {
+    if (ctx.result.state != CABBIRD_DUMP_V1_RESULT_COMPLETE &&
+        ctx.result.state != CABBIRD_DUMP_V1_RESULT_IN_MEMORY) {
         const auto code = ctx.result.state == CABBIRD_DUMP_V1_RESULT_UNAVAILABLE
             ? CABBIRD_STATUS_V1_UNAVAILABLE : CABBIRD_STATUS_V1_FAILED;
+        ctx.export_error = ctx.text.Text("error.export", "Export did not complete");
         LogStatus(ctx, "Requested dump", {static_cast<std::uint32_t>(code), 0, status.message});
-    } else if (ctx.result.contained_faults) {
-        const auto line = "IL2CPP Dump: requested dump is incomplete (contained faults=" + std::to_string(ctx.result.contained_faults) + ").";
+        return;
+    }
+    // A completed walk does not guarantee either requested file was written.
+    // The editor can have changed while the request was in flight.
+    const auto report = [&](const std::string& line) {
+        if (!ctx.export_error.empty()) ctx.export_error += '\n';
+        ctx.export_error += line;
         ctx.core->log(ctx.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(line));
+    };
+    if (ctx.output_requested && !ctx.result.bytes_written)
+        report(ctx.text.Text("error.output", "Output file was not written, check the path and permissions"));
+    if (ctx.metadata_file_requested && !ctx.result.metadata_written)
+        report(ctx.text.Text("error.metadata-file", "Metadata file was not written"));
+    if (ctx.result.contained_faults) {
+        const auto count = std::to_string(ctx.result.contained_faults);
+        report(ctx.text.Format("error.incomplete", "Incomplete export ({0} errors)", std::array<std::string_view, 1>{count}));
     }
 }
 void Poll(Context& ctx) {
@@ -192,6 +210,8 @@ void QueuePathAction(Context& ctx, bool copy) {
     }
 }
 void Request(Context& ctx, bool metadata_only) {
+    if (ctx.requested || ctx.result.state == CABBIRD_DUMP_V1_RESULT_PENDING) return;
+    ctx.export_error.clear();
     CabbirdDumpRequestV1 request{}; request.struct_size = sizeof(request);
     if (!metadata_only && ctx.settings.fields) request.flags |= CABBIRD_DUMP_V1_FIELDS;
     if (!metadata_only && ctx.settings.methods) request.flags |= CABBIRD_DUMP_V1_METHODS;
@@ -203,6 +223,7 @@ void Request(Context& ctx, bool metadata_only) {
     request.class_filter_size = static_cast<std::uint32_t>(std::strlen(ctx.settings.class_filter));
     std::wstring output, metadata;
     if ((!metadata_only && !Widen(ctx.settings.output, output)) || !Widen(ctx.settings.metadata_path, metadata)) {
+        ctx.export_error = ctx.text.Text("error.encoding", "Enter a valid UTF-8 output path");
         LogFailure(ctx, "Output paths must be valid UTF-8."); return;
     }
     request.output_path = output.empty() ? nullptr : output.data(); request.output_path_length = static_cast<std::uint32_t>(output.size());
@@ -211,8 +232,14 @@ void Request(Context& ctx, bool metadata_only) {
     const auto status = ctx.dump->run(ctx.dump->user, &request, &result);
     if (Succeeded(status)) {
         ctx.requested = true; ctx.result = result; ctx.poll_error = CABBIRD_STATUS_V1_OK;
+        ctx.output_requested = !output.empty();
+        ctx.metadata_file_requested = (request.flags & CABBIRD_DUMP_V1_METADATA) && !metadata.empty();
         ReportResult(ctx, status);
-    } else if (status.code != CABBIRD_STATUS_V1_CONFLICT) {
+    } else if (status.code == CABBIRD_STATUS_V1_CONFLICT) {
+        // Another request owns this result. Poll it without claiming its files.
+        ctx.result.state = CABBIRD_DUMP_V1_RESULT_PENDING;
+    } else {
+        ctx.export_error = ctx.text.Text("error.export", "Export did not complete");
         ctx.result = result; ctx.result.state = CABBIRD_DUMP_V1_RESULT_FAILED;
         LogStatus(ctx, "Starting dump", status);
     }
@@ -230,7 +257,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) {
         ctx->scheduler = services.Query<CabbirdSchedulerServiceV1>(CABBIRD_SCHEDULER_SERVICE_V1_ID, 1).get();
         if (!ctx->core || ctx->core->struct_size < offsetof(CabbirdCoreServiceV1, log) + sizeof(ctx->core->log) || !ctx->core->log ||
             !ctx->ui || ctx->ui->struct_size < offsetof(CabbirdUiServiceV1, button_enabled) + sizeof(ctx->ui->button_enabled) ||
-            !ctx->ui->input_text || !ctx->ui->checkbox || !ctx->ui->button_enabled ||
+            !ctx->ui->input_text || !ctx->ui->checkbox || !ctx->ui->button_enabled || !ctx->ui->text ||
             !ctx->windows || ctx->windows->struct_size < sizeof(*ctx->windows) || !ctx->windows->register_window || !ctx->windows->begin || !ctx->windows->end ||
             !ctx->config || ctx->config->struct_size < sizeof(*ctx->config) || !ctx->config->register_schema || !ctx->config->read || !ctx->config->write_atomic ||
             !ctx->scheduler || ctx->scheduler->struct_size < sizeof(*ctx->scheduler) || !ctx->scheduler->schedule)
@@ -281,8 +308,14 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) {
         changed |= ui->checkbox(ui->user, StringView(ctx.text.Text("settings.interfaces", "Implemented interfaces")), &s.interfaces) != 0;
         changed |= ui->checkbox(ui->user, StringView(ctx.text.Text("settings.metadata", "Recover plaintext metadata")), &s.metadata) != 0;
         changed |= ui->input_text(ui->user, StringView(ctx.text.Text("settings.filter", "Method image filter")), s.filter, sizeof(s.filter), 0) != 0;
-    changed |= ui->input_text(ui->user, StringView(ctx.text.Text("settings.class-filter", "Class filter (substring, empty = all)")), s.class_filter, sizeof(s.class_filter), 0) != 0;
         if (ui->button_enabled(ui->user, StringView(ctx.text.Text("action.all-images", "All method images")), 0, 0, *s.filter != 0)) { s.filter[0] = 0; changed = true; }
+        changed |= ui->input_text(ui->user, StringView(ctx.text.Text("settings.class-filter", "Class filter (substring, empty = all)")), s.class_filter, sizeof(s.class_filter), 0) != 0;
+        if (ui->button_enabled(ui->user, StringView(ctx.text.Text("action.all-classes", "All classes")), 0, 0, *s.class_filter != 0)) { s.class_filter[0] = 0; changed = true; }
+        if (ui->struct_size >= offsetof(CabbirdUiServiceV1, input_uint32) + sizeof(ui->input_uint32) && ui->input_uint32 &&
+            ui->input_uint32(ui->user, StringView(ctx.text.Text("settings.poll", "Status check interval (frames)")), &s.poll_frames, 1, 10)) {
+            s.poll_frames = std::clamp(s.poll_frames, 1u, 600u);
+            changed = true;
+        }
         changed |= ui->input_text(ui->user, StringView(ctx.text.Text("settings.output", "Output file")), s.output, sizeof(s.output), 0) != 0;
         changed |= ui->input_text(ui->user, StringView(ctx.text.Text("settings.metadata-path", "Metadata file")), s.metadata_path, sizeof(s.metadata_path), 0) != 0;
         changed |= ui->input_text(ui->user, StringView(ctx.text.Text("settings.catalog-path", "Resource / Lua directory")), s.catalog_path, sizeof(s.catalog_path), 0) != 0;
@@ -297,6 +330,20 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) {
         const int enabled = ctx.running && ctx.dump && !busy;
         if (ui->button_enabled(ui->user, StringView(ctx.text.Text("action.dump", "Dump now")), 0, 0, enabled && (s.fields || s.methods || s.properties || s.interfaces || s.metadata))) Request(ctx, false);
         if (ui->button_enabled(ui->user, StringView(ctx.text.Text("action.metadata", "Metadata only")), 0, 0, enabled)) Request(ctx, true);
+        if (ctx.result.state == CABBIRD_DUMP_V1_RESULT_PENDING) {
+            if (ctx.poll_error != CABBIRD_STATUS_V1_OK)
+                ui->text(ui->user, StringView(ctx.text.Text("error.poll", "Cannot read the export result")));
+            else if (!ctx.requested)
+                ui->text(ui->user, StringView(ctx.text.Text("error.busy", "Another export is in progress")));
+            else {
+                const auto classes = std::to_string(ctx.result.progress_classes);
+                const auto elapsed = std::to_string(ctx.result.progress_elapsed_ms);
+                ui->text(ui->user, StringView(ctx.text.Format("export.progress", "{0} classes, {1} ms",
+                    std::array<std::string_view, 2>{classes, elapsed})));
+            }
+        } else if (!ctx.export_error.empty()) {
+            ui->text(ui->user, StringView(ctx.export_error));
+        }
         if (ui->button_enabled(ui->user, StringView(ctx.text.Text("action.catalog", "Export resource / Lua catalog")), 0, 0, ctx.running && !ctx.catalog.Busy() && *s.catalog_path)) ctx.catalog.Request(s.catalog_path);
         const auto catalog_result = ctx.catalog.Result();
         if (!catalog_result.empty()) {
@@ -311,6 +358,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("cabbird.unity-dump"), StringView("IL2CPP Dump"), StringView("Cabbird"), StringView("1.1.3"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("cabbird.unity-dump"), StringView("IL2CPP Dump"), StringView("Cabbird / CarolBicsi"), StringView("1.1.4"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }
