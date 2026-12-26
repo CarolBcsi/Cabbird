@@ -47,6 +47,7 @@ PR #328 SpecialKiboDaily 复用同一既有 dump。使用的是约 681564 行的
 - 相机和状态复核。CameraColliderMain 43006–43036、Object 2567787/2568037、Transform 2570842/45、近裁剪面 2546227/30、FOV 2546239/42、相机绑定和骨骼 76181、78180/83/86、78870/73、2553143/46、3054946。Time 2570193/96、Application 2545279/83、QualitySettings 2551586/89 用于时间和帧率回归。
 - BetterPose 使用配对 dump.cs 的 PlayableAnimator 418764/767、Animator 3311464/67、Transform 2570768/71/820/823、Behaviour 2565772、SkinnedMeshRenderer 2556924/27/60/63 复核读写和恢复。EntityTeleport 复核原有 229331/230153、230640/231197、265050/265526、332359/339092/339113，未改变底层调用。EquipHelper 核对 147 饰品、1897 等级、2044 返还、10 配方及 29 个类型或方法，三种魂髓沿用日服原名。
 - EggHud 与 KiboEggScanner 都按 JP pet_egg 的 20101001、30101001、20201001、30201001 查地区蛋，四条共享 worldItemId 550001，不能按该 ID 直接取首条。551100 的苗鸡可指向 500023、500297 两种头像，不强配其一。其他 37 种物种点按唯一匹配使用头像。
+- 捕捉图鉴按 dump.cs 201257 AddEnemyUnit(idx,enemyPackId)、202193 get_EnemyPackId、977254/977257/977284 的 TDEnemyPack，以及 305437–445 的捕捉类型复核。JP world_enemy_group 的 3160 组共 11650 槽全部为 enemy_pack.id，直接查 enemy.id 只能命中 2558。经 enemyId 后仍有 181 槽缺对应 enemy，未与 unitId 强配。172 个普通异号槽中，以静态 petId 代模拟 GetBasePetId 有 171 个可取得 pet 行。组 713 第 0 槽 40311145 → 311145 → 5001341 无 pet 行，实际按运行时 GetBasePetId 与 CanCatchPet，不以静态数推断可捕数量。
 
 ## 固定位置
 

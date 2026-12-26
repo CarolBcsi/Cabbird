@@ -5,6 +5,7 @@ using namespace cabbird::plugins;
 using namespace cabbird::plugins::world_hud;
 
 constexpr auto kEnemyRow = "Azur.Gameplay.Table.TDEnemy";
+constexpr auto kPackRow = "Azur.Gameplay.Table.TDEnemyPack";
 constexpr auto kPetRow = "Azur.Gameplay.Table.TDPet";
 constexpr auto kEnemyUnit = "Lens.Gameplay.Modules.Azur.EnemyUnit";
 constexpr auto kGroupUnit = "Lens.Gameplay.Modules.Azur.EnemyGroupUnit";
@@ -22,10 +23,12 @@ struct Pet {
 // Failed lookups are shared by the members of one group, but can become
 // available once the game finishes loading a table or a portrait.
 struct Catalog {
+    std::unordered_map<std::int32_t, std::int32_t> packs;
     std::unordered_map<std::int32_t, std::int32_t> species;
     std::unordered_map<std::int32_t, Pet> pets;
 
     void EndScan() {
+        std::erase_if(packs, [](const auto& item) { return item.second < 0; });
         std::erase_if(species, [](const auto& item) { return item.second < 0; });
         std::erase_if(pets, [](const auto& item) { return item.second.icon.empty(); });
     }
@@ -40,7 +43,7 @@ class CaptureBook final {
 public:
     static constexpr auto pluginId = "cabbird.capture-book";
     static constexpr auto title = "Capture Book";
-    static constexpr auto version = "1.0.3";
+    static constexpr auto version = "1.0.4";
     static constexpr std::array kinds{"FixedEnemies", "RandomEnemies", "AffixBoss", "ChestEnemies"};
     static constexpr auto interval = std::chrono::milliseconds(1200);
     static constexpr float defaultRange = 1500, maxRange = 6000;
@@ -89,6 +92,23 @@ public:
 private:
     struct ScanCounts { int resolved{}, live{}; } current_, last_;
 
+    // EnemyGroupUnit.AddEnemyUnit takes a pack ID. Even when it happens
+    // to equal the enemy ID, the pack has separate capture restrictions.
+    std::int32_t PackEnemy(Runtime& r, std::int32_t id) {
+        if (id <= 0) return 0;
+        if (const auto known = catalog_.packs.find(id); known != catalog_.packs.end())
+            return known->second;
+        auto* row = TableRow(r, "Azur.Gameplay.Table.TDEnemyPackTable", kPackRow, id);
+        std::int32_t enemyId = -1;
+        if (row && Get<std::int32_t>(r, row, "get_id") == id) {
+            // TDEnemyPack.uncatchableType is an Int32. Zero is MonsterData.ECatchType.Normal.
+            if (Get<std::int32_t>(r, row, "get_uncatchableType") != 0) enemyId = 0;
+            else if (const auto real = Get<std::int32_t>(r, row, "get_enemyId"); real > 0) enemyId = real;
+        }
+        catalog_.packs.emplace(id, enemyId);
+        return enemyId;
+    }
+
     bool ReadLoaded(Runtime& r, std::vector<Mark>& pending, Object* unit) {
         auto* group = Ref(r, unit, "get_Group", kGroupUnit);
         if (!group) return false;
@@ -106,8 +126,12 @@ private:
             const auto state = Get<std::int32_t>(r, enemy, "get_StateType", kEnemyState);
             if (state != finding && state != loading && (state != loaded || !Get<bool>(r, enemy, "IsAlive")))
                 continue;
+            const auto pack = Get<std::int32_t>(r, enemy, "get_EnemyPackId");
+            const auto config = Get<std::int32_t>(r, enemy, "GetConfigId");
+            const auto enemyId = pack > 0 ? PackEnemy(r, pack) : config;
+            if (enemyId <= 0 || (config > 0 && config != pack && config != enemyId)) continue;
             const auto point = state == loaded ? Get<Point>(r, enemy, "GetPosition", kVector) : center;
-            Append(r, pending, Get<std::int32_t>(r, enemy, "GetConfigId"), point, state != loaded);
+            Append(r, pending, enemyId, point, state != loaded);
         }
         return true;
     }
@@ -147,8 +171,9 @@ private:
             "Capture Book enemy slots exceed their limit");
         for (std::int32_t i{}; i < count; ++i) {
             auto slot = Get<std::int32_t>(r, slots, "get_Item", kInt, {kInt}, {&i});
-            if (slot >= 0 && slot < size)
-                Append(r, pending, Get<std::int32_t>(r, enemies, "get_Item", kInt, {kInt}, {&slot}), point, true);
+            if (slot < 0 || slot >= size) continue;
+            const auto pack = Get<std::int32_t>(r, enemies, "get_Item", kInt, {kInt}, {&slot});
+            Append(r, pending, PackEnemy(r, pack), point, true);
         }
     }
 
