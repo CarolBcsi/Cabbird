@@ -97,6 +97,7 @@ struct InstalledPluginView final : unitymem::PluginView {
     std::vector<PluginCompatibilityIssue> compatibility_issues;
     std::vector<PluginDependencyManifest> dependencies;
     std::vector<std::string> dependency_ids;
+    std::vector<std::string> conflicts;
 
     [[nodiscard]] PlatformUiPluginState UiState() const noexcept;
     [[nodiscard]] bool IsRunning() const noexcept;
@@ -262,6 +263,7 @@ struct PlatformUiAffectedSetPreflight final {
     std::string subject_id;
     std::string reason;
     std::vector<AffectedPlugin> affected;
+    std::array<std::string, 2> conflicting_plugins;
 
     [[nodiscard]] bool Allowed() const noexcept {
         return decision != PlatformUiPreflightDecision::Blocked &&
@@ -417,6 +419,8 @@ struct PlatformUiAuthorFacets final {
     const std::unordered_set<std::string>& favorite_authors = {});
 [[nodiscard]] bool MatchesPluginSearch(
     const InstalledPluginView& plugin, std::string_view search) noexcept;
+[[nodiscard]] bool MatchesRepositoryPluginSearch(
+    const PluginListEntry& plugin, std::string_view search) noexcept;
 [[nodiscard]] bool MatchesPluginFilter(
     const InstalledPluginView& plugin, PlatformUiPluginFilter filter,
     const std::unordered_set<std::string>& favorites = {}) noexcept;
@@ -506,7 +510,7 @@ public:
     // The model owns the control revision. Frame-local telemetry and repository
     // progress may refresh without invalidating a queued plugin operation.
     // A change to the installed catalog, generation or control state advances it.
-    void Publish(PlatformUiSnapshot snapshot);
+    void Publish(PlatformUiSnapshot snapshot, bool include_developer = true);
     void CaptureRunningPlugins();
     [[nodiscard]] const PlatformUiSnapshot& Snapshot() const noexcept { return snapshot_; }
     [[nodiscard]] const PlatformUiState& State() const noexcept { return state_; }

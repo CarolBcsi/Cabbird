@@ -571,6 +571,10 @@
     "launcher.update.check_failed": "Update check failed: {0}",
     "launcher.section.about": "About",
     "launcher.about.github": "GitHub",
-    "launcher.about.discord": "Discord"
+    "launcher.about.discord": "Discord",
+    "plugins.conflict": "{0} and {1} cannot run together",
+    "operation.group_result": "{0} succeeded, {1} failed, {2} skipped",
+    "operation.partial_failure": "Partially failed",
+    "operation.revision_conflict": "Plugin state changed, review the affected plugins and try again"
   }
 }

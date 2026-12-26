@@ -41,6 +41,9 @@ struct RepositoryPluginView {
     std::string source_id;  // the repository URL this entry came from
     bool compatible{true};
     std::string compatibility_reason;
+    // An installed package must remain identifiable for removal even after
+    // its publication channel has been deselected.
+    bool in_update_channel{true};
 };
 
 struct RepositoryOperationView {
@@ -83,6 +86,7 @@ struct RepositoryCoordinatorOptions {
     std::string game;             // host game id (e.g. "ap") for compatibility filtering
     std::uint32_t api_major{};    // host plugin ABI major, for compatibility filtering
     bool automatic_refresh{true};
+    std::string update_channel{"stable"};
 };
 
 class RepositoryCoordinator final {
@@ -101,6 +105,8 @@ public:
     // editor to seed its draft.
     [[nodiscard]] PluginRepositoryConfig Configuration() const;
     [[nodiscard]] RepositoryOperationSubmission Refresh();
+    // Re-evaluates the lists already in memory, without requesting a download.
+    void SetUpdateChannel(std::string_view channel);
     [[nodiscard]] RepositoryOperationSubmission InstallPlugin(
         std::string_view plugin_id, std::string_view version = {});
     [[nodiscard]] RepositoryOperationSubmission UninstallPlugin(std::string_view plugin_id);

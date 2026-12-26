@@ -129,6 +129,17 @@ PluginListParseResult ParsePluginList(std::string_view json_text) {
             entry.download_link_update = entry.download_link_install;
         }
         entry.accepts_feedback = GetBool(item, "AcceptsFeedback");
+        // The flat list uses PascalCase. Native repository metadata uses
+        // lowercase "channel". Untagged entries keep their original scope.
+        if (item.contains("Channel") || item.contains("channel")) {
+            entry.channel = GetString(item, item.contains("Channel") ? "Channel" : "channel");
+            if ((entry.channel != "stable" && entry.channel != "preview" &&
+                 entry.channel != "nightly") ||
+                (item.contains("channel") && GetString(item, "channel") != entry.channel)) {
+                ++result.skipped;
+                continue;
+            }
+        }
 
         result.entries.push_back(std::move(entry));
     }

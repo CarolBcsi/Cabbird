@@ -4819,10 +4819,10 @@ void PluginManager::LogImpl(
     line << std::setfill('0') << std::setw(2) << time.wHour << ':' << std::setw(2) << time.wMinute
          << ':' << std::setw(2) << time.wSecond << " [pid " << GetCurrentProcessId() << "] ["
          << LevelName(level) << "] " << message;
-    const std::string rendered = line.str();
+    std::string rendered = line.str();
     {
         std::scoped_lock events_lock(events_mutex_);
-        events_.push_back(rendered);
+        events_.push_back({plugin_id, std::move(rendered)});
         if (events_.size() > 256) events_.erase(events_.begin(), events_.begin() + 64);
     }
     if (logger_ != nullptr) {
@@ -4840,8 +4840,36 @@ void PluginManager::LogImpl(
 }
 
 std::vector<std::string> PluginManager::Events() const {
+    return EventsForPlugin({});
+}
+
+std::vector<std::string> PluginManager::EventsForPlugin(std::string_view plugin_id) const {
+    // Manager events (startup, dependency errors) mention the package in
+    // their text. Owned callbacks carry an exact ID even when the log line
+    // doesn't name its author, or happens to name a different plugin.
+    const auto mentions = [plugin_id](std::string_view text) {
+        constexpr std::string_view id_chars = "abcdefghijklmnopqrstuvwxyz0123456789.-_";
+        auto pos = text.find(plugin_id);
+        while (pos != std::string_view::npos) {
+            const auto end = pos + plugin_id.size();
+            if ((pos == 0 || id_chars.find(text[pos - 1]) == std::string_view::npos) &&
+                (end == text.size() || id_chars.find(text[end]) == std::string_view::npos)) {
+                return true;
+            }
+            pos = text.find(plugin_id, end);
+        }
+        return false;
+    };
     std::scoped_lock events_lock(events_mutex_);
-    return events_;
+    std::vector<std::string> result;
+    result.reserve(events_.size());
+    for (const auto& event : events_) {
+        if (plugin_id.empty() || (event.plugin_id.empty()
+                ? mentions(event.text) : event.plugin_id == plugin_id)) {
+            result.push_back(event.text);
+        }
+    }
+    return result;
 }
 
 cabbird::PluginScope::CallbackLease PluginManager::AcquireCallback(

@@ -83,6 +83,7 @@ void SetCatalogState(InstalledPluginView& view, const PluginCatalogEntry& entry)
         if (view.source.empty()) view.source = entry.entry_file;
         if (view.package_directory.empty()) view.package_directory = entry.package_root;
         view.dependencies = manifest.dependencies;
+        view.conflicts = manifest.conflicts;
         view.dependency_ids.clear();
         view.dependency_ids.reserve(manifest.dependencies.size());
         for (const auto& dependency : manifest.dependencies) {
@@ -138,6 +139,9 @@ void ApplyMetadataState(
     if (decision != nullptr) {
         view.enablement_configured = decision->configured;
         view.enablement_default_enabled = decision->enabled;
+        // A failed activation also publishes enabled=false. Preserve its
+        // runtime failure and reason instead of reporting a user disable.
+        if (view.has_runtime_view && !view.enabled && view.HasIssue()) return;
         view.enabled = decision->enabled;
         if (!decision->enabled) {
             view.state = "disabled";
@@ -178,7 +182,8 @@ bool SamePluginControlState(
                 return left.id == right.id && left.version_expression == right.version_expression &&
                     left.optional == right.optional;
             }) &&
-        left.dependency_ids == right.dependency_ids && left.version == right.version &&
+        left.dependency_ids == right.dependency_ids && left.conflicts == right.conflicts &&
+        left.version == right.version &&
         left.package_directory == right.package_directory && left.source == right.source;
 }
 
@@ -575,12 +580,22 @@ std::vector<PluginAuthorCount> CollectPluginAuthorCounts(
 }
 
 bool MatchesPluginSearch(const InstalledPluginView& plugin, std::string_view search) noexcept {
+    search = TrimAsciiWhitespace(search);
     if (search.empty()) return true;
     return ContainsInsensitive(plugin.id, search) || ContainsInsensitive(plugin.name, search) ||
         ContainsInsensitive(plugin.description, search) ||
         ContainsInsensitive(plugin.author, search) || ContainsInsensitive(plugin.version, search) ||
         ContainsInsensitive(plugin.state, search) || ContainsInsensitive(plugin.status_reason, search) ||
         ContainsInsensitive(plugin.catalog_reason, search);
+}
+
+bool MatchesRepositoryPluginSearch(const PluginListEntry& plugin, std::string_view search) noexcept {
+    search = TrimAsciiWhitespace(search);
+    return search.empty() || ContainsInsensitive(plugin.internal_name, search) ||
+        ContainsInsensitive(plugin.name, search) || ContainsInsensitive(plugin.author, search) ||
+        ContainsInsensitive(plugin.version, search) || ContainsInsensitive(plugin.punchline, search) ||
+        ContainsInsensitive(plugin.description, search) ||
+        std::ranges::any_of(plugin.tags, [&](const auto& tag) { return ContainsInsensitive(tag, search); });
 }
 
 bool MatchesPluginFilter(
@@ -716,6 +731,11 @@ std::string ReconcilePluginSelection(
 void ReconcileUiStateSelection(
     const PlatformUiSnapshot& snapshot, PlatformUiState& state,
     bool include_developer) {
+    // The diagnostics selector lists every plugin, independent of the
+    // Installed tab's current author, search and status filters.
+    if (include_developer && state.route == PlatformUiRoute::Diagnostics &&
+        state.diagnostics_tab == PlatformUiDiagnosticsTab::Developer &&
+        snapshot.FindPlugin(state.selected_plugin_id) != nullptr) return;
     const auto sorted = FilterAndSortPlugins(
         snapshot.installed_plugins, state.search, state.plugin_filter, state.plugin_sort,
         include_developer, state.favorite_plugin_ids, state.plugin_author, state.running_at_open);
@@ -880,11 +900,11 @@ void PlatformUiModel::CaptureRunningPlugins() {
     }
 }
 
-void PlatformUiModel::Publish(PlatformUiSnapshot snapshot) {
+void PlatformUiModel::Publish(PlatformUiSnapshot snapshot, bool include_developer) {
     snapshot.revision = snapshot_.revision +
         (snapshot_.revision == 0 || !SameInstalledControlState(snapshot_, snapshot) ? 1U : 0U);
     snapshot_ = std::move(snapshot);
-    ReconcileUiStateSelection(snapshot_, state_);
+    ReconcileUiStateSelection(snapshot_, state_, include_developer);
     pending_operations_.erase(
         std::remove_if(pending_operations_.begin(), pending_operations_.end(), [&](const auto& pending) {
             return std::any_of(snapshot_.operation_results.begin(), snapshot_.operation_results.end(),

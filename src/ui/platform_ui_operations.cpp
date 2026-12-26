@@ -146,6 +146,26 @@ PlatformUiAffectedSetPreflight PreflightPluginMutation(
         }
     }
 
+    if (IsStartLike(result.mutation) && result.Allowed()) {
+        // Either manifest can declare a conflict, including between two
+        // requirements that would first be enabled by the same action.
+        const auto intended = [&](const InstalledPluginView& plugin) {
+            return plugin.enabled || affected.contains(plugin.id);
+        };
+        for (const auto& plugin : snapshot.installed_plugins) {
+            if (!intended(plugin)) continue;
+            for (const auto& id : plugin.conflicts) {
+                if (!affected.contains(plugin.id) && !affected.contains(id)) continue;
+                const auto* other = snapshot.FindPlugin(id);
+                if (!other || !intended(*other)) continue;
+                result.decision = PlatformUiPreflightDecision::Blocked;
+                result.conflicting_plugins = {plugin.id, id};
+                result.reason = "plugin conflict: " + plugin.id + " cannot coexist with " + id;
+                break;
+            }
+            if (!result.Allowed()) break;
+        }
+    }
     for (auto& [id, item] : affected) result.affected.push_back(std::move(item));
     if (result.decision == PlatformUiPreflightDecision::Blocked) return result;
     if (result.affected.empty()) {
@@ -274,14 +294,18 @@ void FinalizeOperation(PlatformUiOperationResult& operation) {
     for (const auto& plugin : operation.plugins) {
         succeeded += plugin.outcome == PluginOperationOutcome::Succeeded;
         failed += plugin.outcome == PluginOperationOutcome::Failed;
-        skipped += plugin.outcome == PluginOperationOutcome::Skipped;
+        // Reload All intentionally leaves disabled packages inactive. Keep
+        // them visible as skipped without turning a valid reload into a fault.
+        const bool inactive = operation.mutation == PlatformUiPluginMutation::ReloadAll &&
+            plugin.reason == PluginOperationReason::Disabled && plugin.previous_generation == 0;
+        skipped += plugin.outcome == PluginOperationOutcome::Skipped && !inactive;
         operation.retryable = operation.retryable || plugin.retryable;
     }
-    if (failed == 0 && skipped == 0) {
+    if (succeeded != 0 && failed == 0 && skipped == 0) {
         operation.state = PlatformUiOperationState::Succeeded;
         operation.code = PlatformUiResultCode::Accepted;
         operation.message = "all plugins succeeded";
-    } else if (succeeded == 0 && failed == 0 && skipped != 0) {
+    } else if (succeeded == 0 && failed == 0) {
         operation.state = PlatformUiOperationState::Cancelled;
         operation.code = PlatformUiResultCode::BackendFailure;
         operation.message = "all plugins were skipped";

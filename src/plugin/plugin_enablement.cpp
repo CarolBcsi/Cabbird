@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <deque>
 #include <fstream>
 #include <set>
 
@@ -67,6 +68,7 @@ bool PluginEnablementStore::Load(std::string* error) {
     try {
         std::error_code file_error;
         if (!std::filesystem::exists(file_, file_error)) {
+            if (file_error) throw std::runtime_error("plugin enablement file is unavailable");
             state_ = {};
             return Save(error);
         }
@@ -96,6 +98,7 @@ bool PluginEnablementStore::Load(std::string* error) {
 
 bool PluginEnablementStore::Save(std::string* error) const {
     try {
+        if (state_.plugins.size() > 10000) throw std::runtime_error("plugin enablement map is too large");
         nlohmann::json plugins = nlohmann::json::object();
         for (const auto& [id, enabled] : state_.plugins) plugins[id] = enabled;
         nlohmann::json json{{"schemaVersion", 1},
@@ -103,16 +106,19 @@ bool PluginEnablementStore::Save(std::string* error) const {
         std::error_code file_error;
         std::filesystem::create_directories(file_.parent_path(), file_error);
         if (file_error) throw std::runtime_error("enablement directory create failed");
+        const std::string document = json.dump(2) + '\n';
+        if (document.size() > 1024U * 1024U) throw std::runtime_error("plugin enablement file is too large");
         const auto temporary = file_.wstring() + L".tmp-" + std::to_wstring(GetCurrentProcessId());
         std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-        output << json.dump(2) << '\n';
+        output << document;
         output.flush();
         output.close();
-        if (!output) throw std::runtime_error("plugin enablement write failed");
-        std::filesystem::remove(file_, file_error);
-        file_error.clear();
-        std::filesystem::rename(temporary, file_, file_error);
-        if (file_error) throw std::runtime_error("plugin enablement publish failed");
+        if (!output || !MoveFileExW(temporary.c_str(), file_.c_str(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            std::filesystem::remove(temporary, file_error);
+            throw std::runtime_error(output ? "plugin enablement publish failed"
+                                            : "plugin enablement write failed");
+        }
         return true;
     } catch (const std::exception& exception) {
         if (error) *error = exception.what();
@@ -127,10 +133,17 @@ bool PluginEnablementStore::SetPluginEnabled(
         if (error) *error = "plugin is not present in the catalog";
         return false;
     }
+    // Publish the in-memory decision only after the same set is on disk.
+    PluginEnablementStore next = *this;
+    const auto publish = [&] {
+        if (!next.Save(error)) return false;
+        state_ = std::move(next.state_);
+        return true;
+    };
     std::set<std::string> visited;
     if (!enabled) {
-        DisableDependents(catalog, state_, plugin_id, visited);
-        return Save(error);
+        DisableDependents(catalog, next.state_, plugin_id, visited);
+        return publish();
     }
 
     // Only the requested closure can override explicit disables. Include it in
@@ -145,7 +158,10 @@ bool PluginEnablementStore::SetPluginEnabled(
     }
     for (const auto& id : visited) {
         const auto* target = catalog.Find(id);
-        if (!target) continue;
+        if (!target) {
+            if (error) *error = "required dependency is not available: " + id;
+            return false;
+        }
         for (const auto& other : intended) {
             if (other == id) continue;
             const auto* peer = catalog.Find(other);
@@ -155,13 +171,16 @@ bool PluginEnablementStore::SetPluginEnabled(
             }
         }
     }
-    for (const auto& id : visited) state_.plugins[id] = true;
-    return Save(error);
+    for (const auto& id : visited) next.state_.plugins[id] = true;
+    return publish();
 }
 
 std::map<std::string, PluginEnablementDecision, std::less<>>
 PluginEnablementStore::Resolve(const PluginCatalogSnapshot& catalog) const {
     std::map<std::string, PluginEnablementDecision, std::less<>> decisions;
+    std::map<std::string, std::vector<std::string>, std::less<>> consumers;
+    std::set<std::string> blocked;
+    std::deque<std::string> pending;
     for (const auto& entry : catalog.Entries()) {
         if (!entry.manifest) continue;
         const auto configured = state_.plugins.find(entry.manifest->id);
@@ -169,32 +188,43 @@ PluginEnablementStore::Resolve(const PluginCatalogSnapshot& catalog) const {
             configured == state_.plugins.end() ? state_.default_enabled : configured->second,
             configured != state_.plugins.end(),
             configured == state_.plugins.end() ? "enablement default" : "enablement override"};
+        if (configured != state_.plugins.end() && !configured->second &&
+            blocked.insert(entry.manifest->id).second) {
+            pending.push_back(entry.manifest->id);
+        }
+        for (const auto& dependency : entry.manifest->dependencies) {
+            if (!dependency.optional) consumers[dependency.id].push_back(entry.manifest->id);
+        }
     }
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (const auto& entry : catalog.Entries()) {
-            if (!entry.manifest) continue;
-            auto& decision = decisions[entry.manifest->id];
-            if (!decision.enabled) continue;
-            for (const auto& dependency : entry.manifest->dependencies) {
-                if (dependency.optional) continue;
-                const auto dependency_decision = decisions.find(dependency.id);
-                if (dependency_decision == decisions.end()) continue;
-                const auto configured = state_.plugins.find(dependency.id);
-                if (configured != state_.plugins.end() && !configured->second) {
-                    decision.enabled = false;
-                    decision.reason = "disabled because dependency " + dependency.id + " is disabled";
-                    changed = true;
-                    break;
-                }
-                if (!dependency_decision->second.enabled) {
-                    dependency_decision->second.enabled = true;
-                    dependency_decision->second.reason =
-                        "enabled as dependency of " + entry.manifest->id;
-                    changed = true;
-                }
-            }
+    // Propagate explicit disables first. Otherwise A requiring B can repeatedly
+    // enable B while B's explicitly disabled dependency C turns it off.
+    while (!pending.empty()) {
+        const auto& id = pending.front();
+        for (const auto& dependent : consumers[id]) {
+            if (!blocked.insert(dependent).second) continue;
+            auto& decision = decisions.at(dependent);
+            decision.enabled = false;
+            decision.reason = "disabled because dependency " + id + " is disabled";
+            pending.push_back(dependent);
+        }
+        pending.pop_front();
+    }
+    // Only remaining enabled roots can pull in default-off requirements.
+    // Graph validity, including cycle diagnostics, stays with the resolver.
+    for (const auto& [id, decision] : decisions) {
+        if (decision.enabled) pending.push_back(id);
+    }
+    while (!pending.empty()) {
+        const auto* entry = catalog.Find(pending.front());
+        pending.pop_front();
+        if (!entry) continue;
+        for (const auto& dependency : entry->manifest->dependencies) {
+            if (dependency.optional) continue;
+            const auto found = decisions.find(dependency.id);
+            if (found == decisions.end() || found->second.enabled) continue;
+            found->second.enabled = true;
+            found->second.reason = "enabled as dependency of " + entry->manifest->id;
+            pending.push_back(dependency.id);
         }
     }
     return decisions;

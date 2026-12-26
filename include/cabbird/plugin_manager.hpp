@@ -284,6 +284,7 @@ public:
     [[nodiscard]] PluginRuntimeDiagnosticsSnapshot DiagnosticsSnapshot() const;
     [[nodiscard]] std::string DiagnosticsJson() const;
     [[nodiscard]] std::vector<std::string> Events() const;
+    [[nodiscard]] std::vector<std::string> EventsForPlugin(std::string_view plugin_id) const;
     [[nodiscard]] const std::filesystem::path& Directory() const noexcept { return plugin_directory_; }
     [[nodiscard]] const cabbird::CoreMemoryServices& MemoryServices() const noexcept {
         return memory_services_;
@@ -362,7 +363,11 @@ private:
     std::vector<std::unique_ptr<LoadedPlugin>> plugins_;
     std::vector<std::unique_ptr<LoadedPlugin>> quarantined_plugins_;
     mutable std::mutex events_mutex_;
-    std::vector<std::string> events_;
+    struct RecentEvent {
+        std::string plugin_id;
+        std::string text;
+    };
+    std::vector<RecentEvent> events_;
     std::unordered_map<std::string, PluginView> disabled_plugins_;
     void* imgui_context_{};
     const CabbirdUiServiceV1* ui_service_{};

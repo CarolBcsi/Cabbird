@@ -366,7 +366,10 @@ DWORD PrepareRepository(
     options.api_major = CABBIRD_PLUGIN_API_V1_MAJOR;
     if (context->settings != nullptr) {
         const auto settings = context->settings->Snapshot();
-        if (settings.ready) options.automatic_refresh = settings.values.updates_automatic_check;
+        if (settings.ready) {
+            options.automatic_refresh = settings.values.updates_automatic_check;
+            options.update_channel = cabbird::PlatformUpdateChannelName(settings.values.updates_channel);
+        }
     }
     auto repository = std::make_shared<cabbird::RepositoryCoordinator>(std::move(options));
     const bool started = repository->Start();
@@ -1062,7 +1065,8 @@ DWORD RunPlatform(const std::shared_ptr<CoreContext>& context, std::stop_token s
                     result.snapshot.values.diagnostics_ring_capacity));
             }
             if (const auto active_repository = repository.lock()) {
-                static_cast<void>(active_repository->Refresh());
+                active_repository->SetUpdateChannel(
+                    cabbird::PlatformUpdateChannelName(result.snapshot.values.updates_channel));
             }
             return result;
         };

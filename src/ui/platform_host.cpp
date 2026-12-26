@@ -1673,10 +1673,8 @@ private:
         About,
     };
 
-    // One editable row in the third-party plugin source editor. The URL lives
-    // in a fixed buffer because the host does not vendor imgui_stdlib.
     struct RepositoryChannelRow {
-        std::array<char, 1024> url{};
+        std::string url;
         bool enabled{true};
     };
 
@@ -2165,7 +2163,7 @@ private:
                                 : std::chrono::steady_clock::time_point{};
         snapshot.operation_results = model_.Snapshot().operation_results;
         snapshot.operation_plans = model_.Snapshot().operation_plans;
-        model_.Publish(std::move(snapshot));
+        model_.Publish(std::move(snapshot), developer_mode_);
         ResolveAwaitingBatch(model_.Snapshot());
         RecordPerformance(PlatformUiPerformanceStage::ModelPublish, phase_started);
         phase_started = measure ? std::chrono::steady_clock::now()
@@ -2217,7 +2215,9 @@ private:
                         Navigate(route);
                     }
                 } else {
-                    settings_apply_error_ = result->message;
+                    settings_route_after_save_.reset();
+                    settings_apply_error_ = result->message.empty()
+                        ? Text(cabbird::MessageId::SettingsSaveFailed) : result->message;
                     settings_validation_errors_ = std::move(result->validation_errors);
                     status_ = Text(cabbird::MessageId::SettingsSaveFailed);
                     status_failure_ = true;
@@ -2241,7 +2241,9 @@ private:
                     status_failure_ = false;
                 } else {
                     const std::array<std::string_view, 1> arguments{
-                        result->submission.message};
+                        result->submission.message.empty()
+                            ? std::string_view(Text(cabbird::MessageId::SettingsRepositoriesProviderUnavailable))
+                            : std::string_view(result->submission.message)};
                     repo_editor_status_ = Format(
                         cabbird::MessageId::SettingsRepositoriesApplyFailed, arguments);
                     repo_editor_status_failure_ = true;
@@ -2480,6 +2482,7 @@ private:
         case cabbird::PlatformUiOperationState::Succeeded:
             return Text(cabbird::MessageId::CommonSucceeded);
         case cabbird::PlatformUiOperationState::PartiallyFailed:
+            return Text(cabbird::MessageId::OperationPartialFailure);
         case cabbird::PlatformUiOperationState::Failed:
             return Text(cabbird::MessageId::CommonFailed);
         case cabbird::PlatformUiOperationState::Cancelled:
@@ -2533,7 +2536,7 @@ private:
     void UpdateLayout() noexcept {
         const LayoutMode next = ComputeLayoutMode();
         if (next != LayoutMode::Compact) {
-            compact_plugin_detail_ = false;
+            compact_plugin_detail_id_.clear();
             compact_plugin_detail_pending_id_.clear();
         }
         layout_mode_ = next;
@@ -2967,12 +2970,14 @@ private:
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F) &&
             model_.State().route == Route::Plugins &&
             model_.State().plugin_tab == Tab::Installed) {
+            compact_plugin_detail_id_.clear();
+            compact_plugin_detail_pending_id_.clear();
             focus_plugin_search_ = true;
         }
         if (ImGui::IsKeyPressed(ImGuiKey_Escape) && IsCompact() &&
             !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
-            if (compact_plugin_detail_) compact_plugin_detail_ = false;
-            else compact_plugin_detail_pending_id_.clear();
+            compact_plugin_detail_id_.clear();
+            compact_plugin_detail_pending_id_.clear();
         }
     }
 
@@ -3531,7 +3536,7 @@ private:
                 const float star_x = min.x + pill_pad_x + layout.name_w +
                     pill_count_gap + layout.count_w + star_gap;
 
-                ImGui::PushID(static_cast<int>(index));
+                ImGui::PushID(item.key.c_str());
                 if (item.has_star) {
                     const float star_hit_left = std::clamp(
                         star_x - star_gap * 0.5f, min.x + Scaled(8.0f), max.x - Scaled(8.0f));
@@ -3609,6 +3614,7 @@ private:
 
                 if (star_clicked) {
                     toggle_favorite_key = item.key;
+                    if (!item.favorite) ImGui::SetScrollY(0.0f);
                 } else if (main_clicked) {
                     if (item.key.empty()) {
                         if (!selected_author.empty()) {
@@ -3659,16 +3665,13 @@ private:
         candidates.reserve(model_.Snapshot().repository.plugins.size());
         candidate_authors.reserve(model_.Snapshot().repository.plugins.size());
         for (const auto& plugin : model_.Snapshot().repository.plugins) {
-            if (!state.search.empty() &&
-                plugin.entry.internal_name.find(state.search) == std::string::npos &&
-                plugin.entry.name.find(state.search) == std::string::npos) {
-                continue;
-            }
+            if (!plugin.in_update_channel) continue;
+            if (!cabbird::MatchesRepositoryPluginSearch(plugin.entry, state.search)) continue;
             const auto* installed = model_.Snapshot().FindPlugin(plugin.entry.internal_name);
             const auto* operation = RepositoryOperation(plugin.entry.internal_name);
             const auto install_state = cabbird::ResolveRepositoryPluginInstallState(
                 installed, plugin);
-            if (updates_only && !install_state.update_available) continue;
+            if (updates_only && (!plugin.compatible || !install_state.update_available)) continue;
             if (updates_only && installed != nullptr && settings_snapshot_.ready &&
                 !settings_snapshot_.values.updates_include_disabled && installed->IsDisabled()) {
                 continue;
@@ -3721,6 +3724,15 @@ private:
                     ImGuiTableColumnFlags_WidthFixed, button_width);
                 ImGui::TableNextRow(ImGuiTableRowFlags_None, 52.0f);
                 ImGui::TableSetColumnIndex(0);
+                ImGui::PushTextWrapPos(0.0f);
+                if (!plugin.entry.channel.empty()) {
+                    const auto channel = plugin.entry.channel == "preview"
+                        ? cabbird::MessageId::SettingsPreview
+                        : plugin.entry.channel == "nightly"
+                        ? cabbird::MessageId::SettingsNightly : cabbird::MessageId::SettingsStable;
+                    ImGui::TextDisabled("%s", Text(channel));
+                    ImGui::SameLine();
+                }
                 ImGui::TextUnformatted(plugin.entry.name.empty()
                     ? plugin.entry.internal_name.c_str()
                     : plugin.entry.name.c_str());
@@ -3737,6 +3749,7 @@ private:
                      operation->state == cabbird::RepositoryOperationState::Succeeded)) {
                     ImGui::TextDisabled("%s", operation->message.c_str());
                 }
+                ImGui::PopTextWrapPos();
                 ImGui::TableSetColumnIndex(1);
                 ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 8.0f);
                 ImGui::BeginDisabled(!enabled);
@@ -3756,12 +3769,25 @@ private:
         }
         if (visible == 0) {
             ImGui::Spacing();
-            if (!author_filter.empty() && !candidates.empty()) {
-                ImGui::TextDisabled("%s", Text(cabbird::MessageId::PluginsNoFilterMatch));
-                const std::string reset_filters = StableLabel(
-                    cabbird::MessageId::PluginsResetFilters, "repo-reset-author-filter");
-                if (ImGui::Button(reset_filters.c_str())) {
-                    author_filter.clear();
+            if (!state.search.empty() || !author_filter.empty()) {
+                if (!state.search.empty()) {
+                    const std::array<std::string_view, 1> arguments{state.search};
+                    ImGui::TextWrapped("%s", Format(
+                        cabbird::MessageId::PluginsNoSearchMatch, arguments).c_str());
+                    const auto clear = StableLabel(
+                        cabbird::MessageId::PluginsClearSearch, "repo-clear-search");
+                    if (ImGui::Button(clear.c_str())) {
+                        search_.fill('\0');
+                        state.search.clear();
+                    }
+                } else {
+                    ImGui::TextDisabled("%s", Text(cabbird::MessageId::PluginsNoFilterMatch));
+                }
+                if (!author_filter.empty()) {
+                    if (!state.search.empty()) ImGui::SameLine();
+                    const std::string reset_filters = StableLabel(
+                        cabbird::MessageId::PluginsResetFilters, "repo-reset-author-filter");
+                    if (ImGui::Button(reset_filters.c_str())) author_filter.clear();
                 }
             } else {
                 ImGui::TextDisabled("%s", Text(updates_only
@@ -3783,6 +3809,9 @@ private:
     }
 
     void ResolveCompactPluginDetail() {
+        if (model_.State().selected_plugin_id != compact_plugin_detail_id_) {
+            compact_plugin_detail_id_.clear();
+        }
         if (!IsCompact() || compact_plugin_detail_pending_id_.empty()) return;
         if (ImGui::GetTime() - compact_plugin_detail_requested_at_ <
             ImGui::GetIO().MouseDoubleClickTime) {
@@ -3791,7 +3820,7 @@ private:
         if (model_.State().route == Route::Plugins &&
             model_.State().plugin_tab == Tab::Installed &&
             model_.State().selected_plugin_id == compact_plugin_detail_pending_id_) {
-            compact_plugin_detail_ = true;
+            compact_plugin_detail_id_ = compact_plugin_detail_pending_id_;
         }
         compact_plugin_detail_pending_id_.clear();
     }
@@ -3799,7 +3828,7 @@ private:
     void DrawPluginsShell() {
         auto& state = model_.State();
         ResolveCompactPluginDetail();
-        const bool compact_detail = IsCompact() && compact_plugin_detail_ &&
+        const bool compact_detail = IsCompact() && !compact_plugin_detail_id_.empty() &&
             state.plugin_tab == Tab::Installed;
         const auto* selected = model_.Snapshot().FindPlugin(state.selected_plugin_id);
         if (compact_detail && selected != nullptr) {
@@ -3807,7 +3836,7 @@ private:
                 [](const ImVec2&, const ImVec2&) {});
             if (DrawShellIconButton("back-to-plugin-list", ShellGlyph::ChevronLeft,
                     Text(cabbird::MessageId::CommonBack))) {
-                compact_plugin_detail_ = false;
+                compact_plugin_detail_id_.clear();
             }
             ImGui::SameLine();
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() +
@@ -3902,7 +3931,11 @@ private:
 
     void DrawPluginsTopBar(const bool installed) {
         auto& state = model_.State();
-        const std::size_t installed_count = model_.Snapshot().runtime_summary.installed;
+        const std::size_t installed_count = developer_mode_
+            ? model_.Snapshot().runtime_summary.installed
+            : std::ranges::count_if(model_.Snapshot().installed_plugins, [](const auto& plugin) {
+                return plugin.audience != cabbird::PluginAudience::Developer;
+            });
         const std::string installed_label =
             std::string(PluginTabLabel(Tab::Installed)) + "  " + std::to_string(installed_count);
         const std::array<const char*, 4> tab_labels{installed_label.c_str(),
@@ -3924,8 +3957,9 @@ private:
         const float row_height = Scaled(52.0f);
         const float available = ImGui::GetContentRegionAvail().x;
         const float search_collapsed = Scaled(40.0f);
+        // The expanded search needs room for text between the glyph and clear button.
         const bool one_row = !installed || available >= edge + tabs_width + gap +
-            search_collapsed + Scaled(8.0f) + filter_width + Scaled(8.0f) + sort_width + edge;
+            Scaled(136.0f) + Scaled(8.0f) + filter_width + Scaled(8.0f) + sort_width + edge;
         ImGui::BeginChild("PlatformPluginsTopBar",
             ImVec2(0.0f, one_row ? row_height : row_height * 2.0f), false,
             ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -3935,7 +3969,7 @@ private:
         int selected = static_cast<int>(state.plugin_tab);
         if (cabbird::glass::SegmentedControl("plugin-tabs", tab_labels, selected, tab_options)) {
             state.plugin_tab = static_cast<Tab>(selected);
-            compact_plugin_detail_ = false;
+            compact_plugin_detail_id_.clear();
             compact_plugin_detail_pending_id_.clear();
         }
         if (installed) {
@@ -4292,7 +4326,8 @@ private:
             state == cabbird::PlatformUiPluginState::Stopping) {
             return false;
         }
-        return plugin.enabled || state == cabbird::PlatformUiPluginState::Disabled;
+        return plugin.enabled || state == cabbird::PlatformUiPluginState::Disabled ||
+            state == cabbird::PlatformUiPluginState::Faulted;
     }
 
     [[nodiscard]] std::string PluginToggleDisabledReason(
@@ -4376,7 +4411,7 @@ private:
                 if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                     compact_plugin_detail_pending_id_.clear();
                     if (!plugin.IsRunning() || !plugin.visibility_control) {
-                        compact_plugin_detail_ = true;
+                        compact_plugin_detail_id_ = plugin.id;
                     }
                 } else {
                     compact_plugin_detail_pending_id_ = plugin.id;
@@ -4650,13 +4685,14 @@ private:
                 (stack_actions ? inset : actions_width + inset + Scaled(12.0f)));
         const float name_width = std::max(Scaled(20.0f),
             identity_width - PluginStateBadgeWidth(plugin.UiState()) - Scaled(8.0f));
-        const std::string name = Ellipsize(
-            plugin.name.empty() ? plugin.id : plugin.name, name_width / 1.15f);
+        const auto& full_name = plugin.name.empty() ? plugin.id : plugin.name;
+        const std::string name = Ellipsize(full_name, name_width / 1.15f);
         ImGui::SetCursorScreenPos(Offset(
             origin, title_x, Scaled(IsCompact() ? 17.0f : 20.0f)));
         ImGui::SetWindowFontScale(1.15f);
         ImGui::TextUnformatted(name.c_str());
         ImGui::SetWindowFontScale(1.0f);
+        if (name != full_name) DrawTooltip(full_name.c_str());
         // Centring the pill on the name line box keeps its text on the same
         // baseline as the label; hanging it from the bottom edge left it high.
         const ImVec2 name_rect_min = ImGui::GetItemRectMin();
@@ -4666,14 +4702,14 @@ private:
                 PluginStateBadgeHeight() * 0.5f),
             plugin.UiState());
         if (!plugin.author.empty() || !plugin.version.empty()) {
-            std::string metadata = plugin.author;
-            if (!plugin.version.empty()) {
-                if (!metadata.empty()) metadata += "  ";
-                metadata += "v" + plugin.version;
-            }
+            const std::string version = plugin.version.empty() ? std::string{} :
+                (plugin.author.empty() ? "v" : "  v") + plugin.version;
+            const float author_width = identity_width - ImGui::CalcTextSize(version.c_str()).x;
+            const auto metadata = Ellipsize(Ellipsize(plugin.author, author_width) + version, identity_width);
             ImGui::SetCursorScreenPos(Offset(
                 origin, title_x, Scaled(IsCompact() ? 43.0f : 49.0f)));
             ImGui::TextDisabled("%s", metadata.c_str());
+            if (metadata != plugin.author + version) DrawTooltip((plugin.author + version).c_str());
         }
         const ImVec2 actions_origin = stack_actions
             ? Offset(origin, title_x, Scaled(IsCompact() ? 76.0f : 86.0f))
@@ -4681,7 +4717,7 @@ private:
                 Scaled(IsCompact() ? 16.0f : 33.0f));
         DrawPluginPublicActions(plugin, actions_origin,
             stack_actions ? size.x - title_x - inset : actions_width,
-            compact_actions && !stack_actions);
+            compact_actions && (!stack_actions || size.x - title_x - inset < full_actions_width));
         ImGui::GetWindowDrawList()->AddLine(
             Offset(origin, inset, size.y - 1.0f), Offset(origin, size.x - inset, size.y - 1.0f),
             ImGui::GetColorU32(InkColor(0.08f)));
@@ -4692,6 +4728,11 @@ private:
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(body_padding, body_padding));
         ImGui::BeginChild("PlatformPluginDetailBody", ImVec2(0.0f, 0.0f),
             ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground);
+        if (plugin.HasIssue() && !plugin.Reason().empty()) {
+            const auto reason = plugin.Reason();
+            ImGui::TextWrapped("%.*s", static_cast<int>(reason.size()), reason.data());
+            ImGui::Spacing();
+        }
         ImGui::TextUnformatted(Text(cabbird::MessageId::PluginsAbout));
         ImGui::Separator();
         ImGui::Spacing();
@@ -4764,7 +4805,14 @@ private:
                 primary_allowed, ImVec2(primary_width, Scaled(30.0f)))) {
             if (can_open) submit_visibility();
             else if (state == cabbird::PlatformUiPluginState::Faulted) submit_reload();
-            else if (state == cabbird::PlatformUiPluginState::DependencyBlocked) OpenDeveloperPlugin(plugin.id);
+            else if (state == cabbird::PlatformUiPluginState::DependencyBlocked) {
+                if (developer_mode_) OpenDeveloperPlugin(plugin.id);
+                else {
+                    status_ = plugin.Reason().empty() ? DisplayPluginState(state)
+                                                     : std::string(plugin.Reason());
+                    status_failure_ = true;
+                }
+            }
             else if (PluginToggleAllowed(plugin)) {
                 SubmitPluginToggle(plugin);
             }
@@ -4831,12 +4879,12 @@ private:
     }
 
     void OpenDeveloperPlugin(const std::string_view plugin_id) {
+        Navigate(Route::Diagnostics);
         model_.State().selected_plugin_id = std::string(plugin_id);
-        model_.State().route = Route::Diagnostics;
         model_.State().diagnostics_tab = DiagnosticTab::Developer;
         developer_panel_ = DeveloperPanel::Plugins;
         developer_plugin_tab_ = DeveloperPluginTab::Overview;
-        compact_plugin_detail_ = false;
+        compact_plugin_detail_id_.clear();
         compact_plugin_detail_pending_id_.clear();
     }
 
@@ -5263,20 +5311,27 @@ private:
     }
 
     void DrawLogsShell() {
+        auto& state = model_.State();
         ImGui::BeginChild("PlatformLogsToolbar",
             ImVec2(0.0f, Scaled(50.0f)), true,
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        SetAvailableItemWidth(IsCompact() ? 40.0f : 0.0f, 280.0f);
+        const float buttons = ImGui::CalcTextSize(Text(cabbird::MessageId::DiagnosticsLive)).x +
+            ImGui::CalcTextSize(Text(cabbird::MessageId::DiagnosticsCopyFiltered)).x +
+            ImGui::GetStyle().FramePadding.x * 4.0f + ImGui::GetStyle().ItemSpacing.x * 3.0f
+            + Scaled(34.0f);
+        ImGui::SetNextItemWidth(std::clamp(
+            ImGui::GetContentRegionAvail().x - buttons, 1.0f, Scaled(280.0f)));
         if (ImGui::InputTextWithHint("##diagnostic-log-filter",
                 Text(cabbird::MessageId::DiagnosticsSearchLogs), log_filter_.data(),
                 log_filter_.size())) {
-            model_.State().diagnostics_log_filter = log_filter_.data();
+            state.diagnostics_log_filter = log_filter_.data();
         }
         ImGui::SameLine();
-        ImGui::BeginDisabled(model_.State().diagnostics_log_filter.empty());
+        ImGui::BeginDisabled(state.diagnostics_log_filter.empty() && state.diagnostics_plugin_id.empty());
         if (IconButton("x##clear-log-filter", Text(cabbird::MessageId::PluginsClearSearch))) {
             log_filter_.fill('\0');
-            model_.State().diagnostics_log_filter.clear();
+            state.diagnostics_log_filter.clear();
+            state.diagnostics_plugin_id.clear();
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
@@ -5286,14 +5341,12 @@ private:
         if (ImGui::Button(live_label.c_str())) logs_follow_live_ = !logs_follow_live_;
         ImGui::PopStyleColor();
 
-        const auto events = plugins_.Events();
+        const auto events = plugins_.EventsForPlugin(state.diagnostics_plugin_id);
         const std::string_view text_filter(log_filter_.data());
-        const std::string_view plugin_filter(model_.State().diagnostics_plugin_id);
         std::vector<std::size_t> filtered;
         filtered.reserve(events.size());
         for (std::size_t index = 0; index < events.size(); ++index) {
             if (!text_filter.empty() && events[index].find(text_filter) == std::string::npos) continue;
-            if (!plugin_filter.empty() && events[index].find(plugin_filter) == std::string::npos) continue;
             filtered.push_back(index);
         }
         ImGui::SameLine();
@@ -5313,18 +5366,26 @@ private:
         ImGui::EndDisabled();
         ImGui::EndChild();
 
-        if (selected_log_index_ >= events.size() && !filtered.empty()) selected_log_index_ = filtered.front();
+        if (!std::binary_search(filtered.begin(), filtered.end(), selected_log_index_)) {
+            selected_log_index_ = filtered.empty() ? events.size() : filtered.front();
+        }
         const float detail_height = IsCompact() ? 0.0f : 160.0f;
         BeginShellBodyChild("PlatformLogRecords", ImVec2(0.0f,
             detail_height == 0.0f ? 0.0f : -detail_height - 4.0f), true,
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         ImGui::TextUnformatted(Text(cabbird::MessageId::DiagnosticsRawLogStream));
         ImGui::SameLine();
-        const std::string event_count = std::to_string(events.size());
+        const std::string event_count = std::to_string(filtered.size());
         const std::array<std::string_view, 1> count_arguments{event_count};
         const std::string buffered =
             Format(cabbird::MessageId::DiagnosticsBufferedRecords, count_arguments);
         ImGui::TextDisabled("%s", buffered.c_str());
+        if (!state.diagnostics_plugin_id.empty()) {
+            ImGui::SameLine();
+            const auto label = Ellipsize(state.diagnostics_plugin_id, ImGui::GetContentRegionAvail().x);
+            ImGui::TextUnformatted(label.c_str());
+            if (label != state.diagnostics_plugin_id) DrawTooltip(state.diagnostics_plugin_id.c_str());
+        }
         if (ImGui::BeginTable("PlatformLogTable", IsCompact() ? 1 : 2,
                 ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY |
                 ImGuiTableFlags_SizingStretchProp, ShellScrollTableSize())) {
@@ -5760,11 +5821,16 @@ private:
     }
 
     void DrawDeveloperPluginLogs(const cabbird::InstalledPluginView& plugin) {
-        ImGui::TextUnformatted(Text(cabbird::MessageId::DeveloperRecentRecords));
-        ImGui::TextDisabled("%s", Text(cabbird::MessageId::DeveloperRawRecordsHint));
         const std::string open_logs = StableLabel(
             cabbird::MessageId::DeveloperOpenFullLogs, "developer-open-full-logs");
         if (ImGui::Button(open_logs.c_str())) OpenPluginLogs(plugin.id);
+        const auto events = plugins_.EventsForPlugin(plugin.id);
+        if (events.empty()) return;
+        ImGui::TextUnformatted(Text(cabbird::MessageId::DeveloperRecentRecords));
+        const auto count = std::min<std::size_t>(events.size(), 5);
+        for (std::size_t index = events.size() - count; index < events.size(); ++index) {
+            ImGui::TextWrapped("%s", events[index].c_str());
+        }
     }
 
     void DrawDeveloperUnityCompatibility() {
@@ -5831,7 +5897,7 @@ private:
         const std::string_view label,
         const std::string_view description,
         const std::string_view keywords = {}) const {
-        const std::string_view query(settings_search_.data());
+        const std::string query = TrimAscii(settings_search_.data());
         if (query.empty()) return true;
         const auto contains = [](const std::string_view value, const std::string_view needle) {
             std::string haystack(value);
@@ -6046,18 +6112,12 @@ private:
         return std::string(value.substr(begin, end - begin + 1));
     }
 
-    static void CopyToBuffer(std::array<char, 1024>& buffer, std::string_view value) {
-        const std::size_t count = (std::min)(value.size(), buffer.size() - 1);
-        value.copy(buffer.data(), count);
-        buffer[count] = '\0';
-    }
-
     [[nodiscard]] cabbird::PluginRepositoryConfig BuildRepositoryConfigFromEditor() const {
         cabbird::PluginRepositoryConfig config;
         config.enabled = repo_editor_master_enabled_;
         config.allow_insecure_sources = repo_editor_allow_insecure_;
         for (const auto& row : repo_editor_rows_) {
-            std::string url = TrimAscii(row.url.data());
+            std::string url = TrimAscii(row.url);
             if (url.empty()) continue;
             config.repositories.push_back({std::move(url), row.enabled});
         }
@@ -6069,10 +6129,7 @@ private:
         repo_editor_allow_insecure_ = config.allow_insecure_sources;
         repo_editor_rows_.clear();
         for (const auto& entry : config.repositories) {
-            RepositoryChannelRow row;
-            row.enabled = entry.enabled;
-            CopyToBuffer(row.url, entry.url);
-            repo_editor_rows_.push_back(row);
+            repo_editor_rows_.push_back({entry.url, entry.enabled});
         }
         repo_editor_baseline_ = config;
         repo_editor_loaded_ = true;
@@ -6157,7 +6214,13 @@ private:
                 AvailableItemWidth(remove_width + ImGui::GetStyle().ItemSpacing.x));
             ImGui::InputTextWithHint("##channel-url",
                 Text(cabbird::MessageId::SettingsRepositoriesUrlHint),
-                row.url.data(), row.url.size());
+                row.url.data(), row.url.capacity() + 1, ImGuiInputTextFlags_CallbackResize,
+                [](ImGuiInputTextCallbackData* data) {
+                    auto& url = *static_cast<std::string*>(data->UserData);
+                    url.resize(static_cast<std::size_t>(data->BufTextLen));
+                    data->Buf = url.data();
+                    return 0;
+                }, &row.url);
             ImGui::SameLine();
             if (DrawShellIconButton("remove-channel", ShellGlyph::Close,
                     Text(cabbird::MessageId::SettingsRepositoriesRemove))) {
@@ -6601,12 +6664,14 @@ private:
 
     void QueueSettingsSave(const std::optional<Route> route_after_save = std::nullopt) {
         if (!settings_draft_ || settings_save_pending_) return;
-            settings_validation_errors_ = cabbird::ValidatePlatformSettings(*settings_draft_);
+        settings_validation_errors_ = cabbird::ValidatePlatformSettings(*settings_draft_);
         if (!settings_validation_errors_.empty()) return;
         cabbird::PlatformSettingsApplyRequest request;
         request.expected_revision = settings_base_revision_;
         request.values = *settings_draft_;
         pending_settings_apply_ = request;
+        settings_hotkey_capture_ = false;
+        settings_apply_error_.clear();
         settings_save_pending_ = true;
         settings_route_after_save_ = route_after_save;
     }
@@ -7194,6 +7259,7 @@ private:
         BeginCardChild("PlatformSettingsContent", ImVec2(0.0f, 0.0f), 16.0f, 0);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Scaled(12.0f, 10.0f));
         bool any_visible{};
+        ImGui::BeginDisabled(settings_save_pending_);
         if (settings_search_[0] == '\0') {
             any_visible = DrawSettingsSection(settings_section_);
         } else {
@@ -7203,6 +7269,7 @@ private:
                 any_visible = any_visible || section_visible;
             }
         }
+        ImGui::EndDisabled();
         if (!any_visible) {
             ImGui::SetCursorPosY(Scaled(28.0f));
             const std::array<std::string_view, 1> search_arguments{
@@ -7427,7 +7494,8 @@ private:
                 ImGui::TableNextColumn(); ImGui::TextUnformatted(plugin.plugin_id.c_str());
                 ImGui::TableNextColumn();
                 const bool failure = plugin.outcome == cabbird::PluginOperationOutcome::Failed;
-                ImGui::TextColored(failure ? ErrorColor() : SuccessColor(), "%s",
+                ImGui::TextColored(failure ? ErrorColor() :
+                    plugin.outcome == cabbird::PluginOperationOutcome::Skipped ? WarningColor() : SuccessColor(), "%s",
                     Text(plugin.outcome == cabbird::PluginOperationOutcome::Succeeded
                         ? cabbird::MessageId::CommonSucceeded
                         : failure ? cabbird::MessageId::CommonFailed
@@ -7602,6 +7670,10 @@ private:
 
     void Navigate(Route route) {
         if (route == Route::UnityCompatibility) route = Route::Diagnostics;
+        if (model_.State().route == Route::Settings && settings_save_pending_) {
+            settings_route_after_save_ = route;
+            return;
+        }
         if (model_.State().route == Route::Settings && route != Route::Settings &&
             SettingsDirty()) {
             settings_pending_route_ = route;
@@ -7619,9 +7691,12 @@ private:
     }
 
     void OpenPluginLogs(std::string_view plugin_id) {
-        model_.State().route = Route::Diagnostics;
+        Navigate(Route::Diagnostics);
         model_.State().diagnostics_tab = DiagnosticTab::Logs;
         model_.State().diagnostics_plugin_id = std::string(plugin_id);
+        model_.State().diagnostics_log_filter.clear();
+        log_filter_.fill('\0');
+        selected_log_index_ = 0;
         status_ = Text(cabbird::MessageId::OperationLogsFiltered);
         status_failure_ = false;
     }
@@ -7636,8 +7711,20 @@ private:
                 confirmation_popup_requested_ = true;
                 return;
             }
-            status_ = submission.reason.empty()
-                ? std::string(cabbird::ToString(submission.code)) : submission.reason;
+            if (submission.code == cabbird::PlatformUiResultCode::RevisionConflict) {
+                status_ = Text(cabbird::MessageId::OperationRevisionConflict);
+            } else if (submission.preflight && !submission.preflight->conflicting_plugins[0].empty()) {
+                const auto& ids = submission.preflight->conflicting_plugins;
+                const auto display = [&](const auto& id) -> std::string_view {
+                    const auto* plugin = model_.Snapshot().FindPlugin(id);
+                    return plugin && !plugin->name.empty() ? plugin->name : id;
+                };
+                const std::array<std::string_view, 2> names{display(ids[0]), display(ids[1])};
+                status_ = Format(cabbird::MessageId::PluginsConflict, names);
+            } else {
+                status_ = submission.reason.empty()
+                    ? std::string(cabbird::ToString(submission.code)) : submission.reason;
+            }
             status_failure_ = true;
             return;
         }
@@ -7785,7 +7872,6 @@ private:
             action_button_label.c_str(), ImVec2(action_width, 0.0f));
         if (confirm) {
             Intent intent = std::move(*confirmation_intent_);
-            intent.expected_revision = model_.Snapshot().revision;
             intent.confirmed = true;
             DismissConfirmation(nullptr);
             ImGui::CloseCurrentPopup();
@@ -8006,6 +8092,8 @@ private:
         result.state = cabbird::PlatformUiOperationState::Failed;
         result.code = code;
         model_.ApplyOperationResult(std::move(result));
+        status_ = Text(cabbird::MessageId::OperationFailedDiagnostics);
+        status_failure_ = true;
         return true;
     }
 
@@ -8039,23 +8127,29 @@ private:
         const auto submit = diagnostics_.lifecycle_post
             ? diagnostics_.lifecycle_post
             : diagnostics_.lifecycle_invoke;
+        const auto dispatch = [&submit](const auto& operation) -> std::uint32_t {
+            try {
+                if (submit) return submit(operation);
+                operation();
+                return ERROR_SUCCESS;
+            } catch (...) {
+                return ERROR_GEN_FAILURE;
+            }
+        };
         if (apply) {
             const auto mailbox = settings_apply_mailbox_;
             const auto provider = diagnostics_.settings_apply;
             const auto operation = [mailbox, provider, request = *apply] {
                 cabbird::PlatformSettingsApplyResult result;
-                if (provider) {
-                    result = provider(request);
-                } else {
-                    result.code = cabbird::PlatformSettingsApplyCode::ProviderUnavailable;
-                    result.message = "settings apply provider is unavailable";
+                try {
+                    if (provider) result = provider(request);
+                } catch (...) {
+                    result.code = cabbird::PlatformSettingsApplyCode::IoFailure;
                 }
                 std::scoped_lock lock(mailbox->mutex);
                 mailbox->result = std::move(result);
             };
-            std::uint32_t error = ERROR_SUCCESS;
-            if (submit) error = submit(operation);
-            else operation();
+            const auto error = dispatch(operation);
             if (error != ERROR_SUCCESS) {
                 cabbird::PlatformSettingsApplyResult result;
                 result.code = cabbird::PlatformSettingsApplyCode::ProviderUnavailable;
@@ -8070,17 +8164,15 @@ private:
             const auto provider = diagnostics_.repository_configure;
             const auto operation = [mailbox, provider, config = *repository_configure] {
                 cabbird::RepositoryOperationSubmission submission;
-                if (provider) {
-                    submission = provider(config);
-                } else {
-                    submission.message = "repository configuration provider is unavailable";
+                try {
+                    if (provider) submission = provider(config);
+                } catch (...) {
+                    submission.accepted = false;
                 }
                 std::scoped_lock lock(mailbox->mutex);
                 mailbox->result = RepositoryConfigureResult{config, std::move(submission)};
             };
-            std::uint32_t error = ERROR_SUCCESS;
-            if (submit) error = submit(operation);
-            else operation();
+            const auto error = dispatch(operation);
             if (error != ERROR_SUCCESS) {
                 cabbird::RepositoryOperationSubmission submission;
                 submission.message = "lifecycle dispatcher rejected repository configuration: " +
@@ -8095,23 +8187,20 @@ private:
             const auto operation = [provider, route = *route] {
                 static_cast<void>(provider(route));
             };
-            if (submit) static_cast<void>(submit(operation));
-            else operation();
+            static_cast<void>(dispatch(operation));
         }
         if (notice_scroll_version && diagnostics_.settings_record_notice_scroll) {
             const auto provider = diagnostics_.settings_record_notice_scroll;
             const auto operation = [provider, version = *notice_scroll_version] {
                 static_cast<void>(provider(version));
             };
-            if (submit) static_cast<void>(submit(operation));
-            else operation();
+            static_cast<void>(dispatch(operation));
         }
         if (external_url) {
             const auto operation = [url = std::move(*external_url)] {
                 static_cast<void>(OpenExternalUrl(url));
             };
-            if (submit) static_cast<void>(submit(operation));
-            else operation();
+            static_cast<void>(dispatch(operation));
         }
     }
 
@@ -8176,6 +8265,25 @@ private:
         memory_invocation_pending_ = false;
         pending_memory_write_.reset();
         memory_status_ = Text(cabbird::MessageId::DeveloperMemoryOwnerClosed);
+    }
+
+    void FinishOperation(cabbird::PlatformUiOperationResult result, const cabbird::MessageId success) {
+        cabbird::FinalizeOperation(result);
+        status_failure_ = result.state != cabbird::PlatformUiOperationState::Succeeded;
+        if (result.plugins.size() > 1) {
+            const auto count = [&](const cabbird::PluginOperationOutcome outcome) {
+                return std::to_string(std::ranges::count(result.plugins, outcome,
+                    &cabbird::PluginOperationResult::outcome));
+            };
+            const auto succeeded = count(cabbird::PluginOperationOutcome::Succeeded);
+            const auto failed = count(cabbird::PluginOperationOutcome::Failed);
+            const auto skipped = count(cabbird::PluginOperationOutcome::Skipped);
+            const std::array<std::string_view, 3> arguments{succeeded, failed, skipped};
+            status_ = Format(cabbird::MessageId::OperationGroupResult, arguments);
+        } else {
+            status_ = Text(status_failure_ ? cabbird::MessageId::OperationFailedDiagnostics : success);
+        }
+        model_.ApplyOperationResult(std::move(result));
     }
 
     void ExecuteIntent(QueuedIntent queued) {
@@ -8292,8 +8400,9 @@ private:
                 const auto mark_failure_or_skip = [&](cabbird::PluginOperationReason failure_reason,
                                                         std::string failure_message,
                                                         bool can_retry) {
-                    outcome = direct ? cabbird::PluginOperationOutcome::Failed
-                                     : cabbird::PluginOperationOutcome::Skipped;
+                    outcome = direct || succeeded || generation != before
+                        ? cabbird::PluginOperationOutcome::Failed
+                        : cabbird::PluginOperationOutcome::Skipped;
                     reason = failure_reason;
                     message = std::move(failure_message);
                     retryable = can_retry;
@@ -8319,7 +8428,9 @@ private:
                     return detail;
                 };
 
-                if (!succeeded) {
+                // A direct failure can still leave a new dependency generation
+                // running. Check independently observed changes in the group.
+                if (!succeeded && (direct || generation == before)) {
                     mark_failure_or_skip(
                         found == after.end() || state_reason == cabbird::PluginOperationReason::None
                             ? (found == after.end() ? cabbird::PluginOperationReason::NotFound
@@ -8338,7 +8449,7 @@ private:
                         } else if (state_reason != cabbird::PluginOperationReason::None) {
                             mark_failure_or_skip(state_reason,
                                 "plugin was not reloadable in the resulting snapshot", false);
-                        } else if (before != 0 && generation != before) {
+                        } else if (generation != 0 && generation != before) {
                             mark_success("new generation published");
                         } else {
                             mark_failure_or_skip(
@@ -8359,9 +8470,7 @@ private:
                         }
                         break;
                     case Mutation::Disable:
-                        if (found == after.end() && !direct) {
-                            mark_success("dependent plugin is no longer installed");
-                        } else if (found == after.end()) {
+                        if (found == after.end()) {
                             mark_failure_or_skip(cabbird::PluginOperationReason::NotFound,
                                 "plugin was not present after disable operation", true);
                         } else if (state != cabbird::PlatformUiPluginState::Disabled &&
@@ -8409,12 +8518,7 @@ private:
                     result.message, 0, 0, !succeeded});
             }
             if (!TrySettleIntent(queued, IntentExecutionState::Running)) return;
-            cabbird::FinalizeOperation(result);
-            model_.ApplyOperationResult(std::move(result));
-            status_ = Text(succeeded
-                ? cabbird::MessageId::OperationAccepted
-                : cabbird::MessageId::OperationFailedDiagnostics);
-            status_failure_ = !succeeded;
+            FinishOperation(std::move(result), cabbird::MessageId::OperationAccepted);
         } catch (...) {
             ApplyIntentFailure(
                 queued, IntentExecutionState::Running,
@@ -8485,11 +8589,14 @@ private:
                 } else if (after->UiState() != cabbird::PlatformUiPluginState::Active &&
                            after->UiState() != cabbird::PlatformUiPluginState::Loaded) {
                     const auto reason = OperationReasonForState(after->UiState());
-                    result.plugins.push_back({id, cabbird::PluginOperationOutcome::Skipped,
-                        reason, "plugin was not reloadable in the resulting snapshot",
+                    const bool disabled = before_generation == 0 && after->IsDisabled();
+                    result.plugins.push_back({id, disabled ? cabbird::PluginOperationOutcome::Skipped
+                                                           : cabbird::PluginOperationOutcome::Failed,
+                        reason, after->Reason().empty() ? "plugin was not reloadable in the resulting snapshot"
+                                                       : std::string(after->Reason()),
                         before_generation, after->generation, reason ==
                             cabbird::PluginOperationReason::BackendFailure});
-                } else if (after->generation != before_generation) {
+                } else if (after->enabled && after->generation != 0 && after->generation != before_generation) {
                     result.plugins.push_back({id, cabbird::PluginOperationOutcome::Succeeded,
                         cabbird::PluginOperationReason::None, "new generation published",
                         before_generation, after->generation, false});
@@ -8509,10 +8616,7 @@ private:
                 iterator = awaiting_batches_.erase(iterator);
                 continue;
             }
-            cabbird::FinalizeOperation(result);
-            model_.ApplyOperationResult(std::move(result));
-            status_ = Text(cabbird::MessageId::OperationReloadAllPublished);
-            status_failure_ = false;
+            FinishOperation(std::move(result), cabbird::MessageId::OperationReloadAllPublished);
             iterator = awaiting_batches_.erase(iterator);
         }
     }
@@ -8617,7 +8721,7 @@ private:
     // Logical viewport size from the previous frame. Embedded windows keep a
     // manual size until the viewport changes; desktop hosts fill their client.
     ImVec2 management_shell_viewport_{};
-    bool compact_plugin_detail_{};
+    std::string compact_plugin_detail_id_;
     std::string compact_plugin_detail_pending_id_;
     double compact_plugin_detail_requested_at_{};
     std::function<void(const ImVec2&, const ImVec2&)> page_header_actions_;

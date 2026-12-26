@@ -571,6 +571,10 @@
     "launcher.update.check_failed": "檢查更新失敗：{0}",
     "launcher.section.about": "關於",
     "launcher.about.github": "GitHub",
-    "launcher.about.discord": "Discord"
+    "launcher.about.discord": "Discord",
+    "plugins.conflict": "{0} 和 {1} 不能同時啟用",
+    "operation.group_result": "成功 {0} 項，失敗 {1} 項，略過 {2} 項",
+    "operation.partial_failure": "部分失敗",
+    "operation.revision_conflict": "插件狀態已變更，請重新核對受影響的插件後再試"
   }
 }

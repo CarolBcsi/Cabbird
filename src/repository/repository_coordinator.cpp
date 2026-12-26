@@ -113,26 +113,40 @@ bool IsCompatible(const PluginListEntry& entry, const RepositoryCoordinatorOptio
     return true;
 }
 
-// Keeps the highest-version entry per internal_name across all sources.
+// Choose within the selected channel before comparing versions. Keep a
+// rejected entry for diagnostics or removal if no usable publication exists.
 std::vector<RepositoryPluginView> BuildCatalog(
     const std::vector<RepositorySource>& sources, const RepositoryCoordinatorOptions& options,
     const PluginRepositoryConfig& config) {
     std::map<std::string, RepositoryPluginView, std::less<>> selected;
     for (const auto& source : sources) {
         for (const auto& entry : source.entries) {
+            const bool in_channel = entry.channel.empty() || entry.channel == options.update_channel;
+            std::string reason;
+            const bool compatible = in_channel && IsCompatible(entry, options, config, reason);
             const auto existing = selected.find(entry.internal_name);
             if (existing != selected.end()) {
-                const auto current = ParseSemanticVersion(existing->second.entry.version);
-                const auto candidate = ParseSemanticVersion(entry.version);
-                if (!(current && candidate &&
-                      CompareSemanticVersionPrecedence(*current, *candidate) < 0)) {
-                    continue;
+                const auto& previous = existing->second;
+                if (previous.in_update_channel != in_channel) {
+                    if (!in_channel) continue;
+                } else if (previous.compatible != compatible) {
+                    if (!compatible) continue;
+                } else {
+                    const auto current = ParseSemanticVersion(previous.entry.version);
+                    const auto candidate = ParseSemanticVersion(entry.version);
+                    if (!(current && candidate &&
+                          CompareSemanticVersionPrecedence(*current, *candidate) < 0)) {
+                        continue;
+                    }
                 }
             }
             RepositoryPluginView view;
             view.entry = entry;
             view.source_id = source.url;
-            view.compatible = IsCompatible(entry, options, config, view.compatibility_reason);
+            view.in_update_channel = in_channel;
+            view.compatible = compatible;
+            view.compatibility_reason = in_channel
+                ? std::move(reason) : "plugin is published on another update channel";
             selected.insert_or_assign(entry.internal_name, std::move(view));
         }
     }
@@ -325,6 +339,13 @@ public:
     RepositoryCoordinatorSnapshot Snapshot() const {
         std::scoped_lock lock(mutex_);
         return snapshot_;
+    }
+
+    void SetUpdateChannel(const std::string_view channel) {
+        std::scoped_lock lock(mutex_);
+        if (channel == options_.update_channel) return;
+        options_.update_channel = channel;
+        snapshot_.plugins = BuildCatalog(sources_, options_, config_);
     }
 
     RepositoryOperationSubmission QueueRefresh() {
@@ -949,6 +970,9 @@ void RepositoryCoordinator::Stop() noexcept { impl_->Stop(); }
 RepositoryCoordinatorSnapshot RepositoryCoordinator::Snapshot() const { return impl_->Snapshot(); }
 PluginRepositoryConfig RepositoryCoordinator::Configuration() const { return impl_->Configuration(); }
 RepositoryOperationSubmission RepositoryCoordinator::Refresh() { return impl_->QueueRefresh(); }
+void RepositoryCoordinator::SetUpdateChannel(const std::string_view channel) {
+    impl_->SetUpdateChannel(channel);
+}
 RepositoryOperationSubmission RepositoryCoordinator::InstallPlugin(
     std::string_view plugin_id, std::string_view version) {
     return impl_->QueueInstall(plugin_id, version);

@@ -26,6 +26,7 @@ struct PluginListEntry {
     std::string download_link_install; // zip download URL ("DownloadLinkInstall")
     std::string download_link_update;  // ("DownloadLinkUpdate"); falls back to install
     bool accepts_feedback{};           // ("AcceptsFeedback")
+    std::string channel;               // optional "Channel", empty for untagged lists
 };
 
 enum class PluginListParseError : std::uint8_t {
