@@ -18,6 +18,7 @@
     "sync.progress": "正在同步{0}：已读 {1} 页，新增 {2} 条",
     "sync.done": "同步完成：新增 {0} 条",
     "sync.no-reply": "同步中断：服务器没有回应",
+    "sync.inconsistent": "两次回执不一致，关闭游戏抽卡记录页后重新同步",
     "sync.account": "同步中断：账号已切换",
     "sync.cancelled": "已停止同步：保留新增 {0} 条",
     "sync.unavailable": "同步中断：抽卡数据不可用",

@@ -18,6 +18,7 @@
     "sync.progress": "正在同步{0}：已讀 {1} 頁，新增 {2} 筆",
     "sync.done": "同步完成：新增 {0} 筆",
     "sync.no-reply": "同步中斷：伺服器沒有回應",
+    "sync.inconsistent": "兩次回覆不一致，關閉遊戲抽卡記錄頁後重新同步",
     "sync.account": "同步中斷：帳號已切換",
     "sync.cancelled": "已停止同步：保留新增 {0} 筆",
     "sync.unavailable": "同步中斷：抽卡資料不可用",

@@ -24,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -76,6 +77,7 @@ enum Code : int {
     kAccountChanged = -2,
     kCancelled = -3,
     kUnavailable = -4,
+    kInconsistent = -5,
 };
 
 struct SyncView {
@@ -89,6 +91,7 @@ struct SyncView {
 struct View {
     enum State { NoAccount, Loading, Unavailable, Ready } state{NoAccount};
     std::uint64_t version{};
+    std::string accountKey;
     Store store;
     std::shared_ptr<const Infos> infos;
     std::vector<game::Pool> pools;
@@ -97,9 +100,11 @@ struct View {
 struct ExportView {
     bool ok{};
     std::string files;
+    std::string accountKey;
 };
 struct Command {
     enum Type { Sync, FullSync, Cancel, Export } type{Sync};
+    std::string accountKey;
 };
 
 // Worker jobs: a cache file to read for an account, or the history to write or export.
@@ -144,14 +149,20 @@ struct Context {
     std::map<std::uint32_t, std::uint32_t> draws;   // draw count by pool, to notice a pull
     bool baseline{};
     bool replyChecked{};
+    // The manager may still receive a reply to an interrupted request. Require
+    // one matching reread before committing the next page, even across logins.
+    ULONGLONG verifyAfter{};
     struct Sync {
         bool active{}, full{}, waiting{}, paused{};
         std::deque<std::uint32_t> queue;
         std::uint32_t type{};
         std::uint64_t cursor{};
+        std::set<std::uint64_t> seenCursors;
         int pages{};
         std::size_t added{};
         ULONGLONG sentAt{}, nextAt{};
+        std::unique_ptr<native::Root> previousReply;
+        std::optional<game::Page> candidate;
     } sync;
     SyncView lastSync;
     std::uint64_t version{};
@@ -278,6 +289,7 @@ void RunJob(Context& c, const Job& job) {
         break;
     case Job::Export: {
         auto result = std::make_shared<ExportView>();
+        result->accountKey = job.key;
         const auto directory = c.stateDirectory / "exports";
         const auto json = directory / (job.key + "-gacha.json");
         const auto csv = directory / (job.key + "-gacha.csv");
@@ -325,6 +337,7 @@ void Publish(Context& c, View::State state) {
     auto view = std::make_shared<View>();
     view->state = state;
     view->version = c.version;
+    view->accountKey = c.key;
     view->store = c.store;
     view->infos = c.publishedInfos;
     view->pools = c.pools;
@@ -352,15 +365,11 @@ void Save(Context& c) {
     c.unsaved = !QueueJob(c, {Job::Save, c.key, c.store, nullptr});
 }
 
-void EndSync(Context& c, native::Runtime* r, native::Object* manager, int code) {
-    // A request still on its way would leave its reply in the slot the history page reads.
-    if (c.sync.waiting && r && code != kAccountChanged) {
-        try {
-            if (!game::HistoryPageOpen(*r)) {
-                if (const auto m = manager ? manager : game::Manager(*r)) game::Clear(*r, m);
-            }
-        } catch (...) {}
-    }
+void EndSync(Context& c, int code) {
+    // Outstanding requests have no cancellable handle. Never clear another
+    // reader's slot or resend on cancellation, timeout or account change.
+    if (c.sync.waiting)
+        c.verifyAfter = c.sync.sentAt + static_cast<ULONGLONG>(c.settings.pageDelay * 1000.0);
     c.lastSync = {};
     c.lastSync.full = c.sync.full;
     c.lastSync.type = c.sync.type;
@@ -382,7 +391,7 @@ void BeginSync(Context& c, std::vector<std::uint32_t> types, bool full, ULONGLON
     c.sync.full = full;
     c.sync.queue.assign(types.begin() + 1, types.end());
     c.sync.type = types.front();
-    c.sync.nextAt = start;
+    c.sync.nextAt = std::max(start, c.verifyAfter);
     Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, std::string(full ? "full" : "incremental") + " sync of " + std::to_string(types.size()) + " gacha types");
 }
 
@@ -429,31 +438,72 @@ bool MatchesKnownPools(const Infos& infos, std::uint32_t type, const Records& ro
 void Step(Context& c, native::Runtime& r, native::Object* manager, ULONGLONG now) {
     auto& s = c.sync;
     if (!s.waiting && now < s.nextAt) return;
-    if (YieldHistorySlot(s, game::HistoryPageOpen(r), now)) return;
+    const auto delay = static_cast<ULONGLONG>(c.settings.pageDelay * 1000.0);
+    const bool wasWaiting = s.waiting;
+    if (YieldHistorySlot(s, game::HistoryPageOpen(r), now)) {
+        if (wasWaiting) c.verifyAfter = s.sentAt + delay;
+        s.previousReply.reset();
+        s.candidate.reset();
+        s.nextAt = std::max(s.nextAt, c.verifyAfter);
+        return;
+    }
+    if (s.waiting && now - s.sentAt >= static_cast<ULONGLONG>(c.settings.replyTimeout * 1000.0)) {
+        EndSync(c, kNoReply);
+        return;
+    }
+    if (!c.replyChecked) { game::RequireRetainedReply(r); c.replyChecked = true; }
+    auto* reply = game::CurrentReply(r, manager);
     if (s.waiting) {
-        if (!c.replyChecked) { game::RequireRetainedReply(r); c.replyChecked = true; }
-        auto page = game::Reply(r, manager, s.type);
-        if (!page || !MatchesKnownPools(c.infos, s.type, page->records)) {
-            if (now - s.sentAt > static_cast<ULONGLONG>(c.settings.replyTimeout * 1000.0)) EndSync(c, &r, manager, kNoReply);
+        if (!reply || (s.previousReply && s.previousReply->Get() == reply)) return;
+        auto page = game::ReadPage(r, reply, s.type);
+        // A previously inactive pool may not appear in the login snapshot.
+        // Resolve it before validating the whole page, never after the merge.
+        Resolve(c, r, page.records);
+        if (!MatchesKnownPools(c.infos, s.type, page.records) ||
+            (page.hasMore && (page.records.empty() || !page.nextCursor || s.seenCursors.contains(page.nextCursor)))) {
+            s.previousReply = std::make_unique<native::Root>(r, reply);
             return;
+        }
+        s.previousReply.reset();
+        if (c.verifyAfter) {
+            if (!s.candidate) {
+                s.candidate = std::move(page);
+                s.waiting = false;
+                s.nextAt = c.verifyAfter = now + delay;
+                return;
+            }
+            if (*s.candidate != page) {
+                EndSync(c, kInconsistent);
+                return;
+            }
+            s.candidate.reset();
+            c.verifyAfter = 0;
         }
         s.waiting = false;
         game::Clear(r, manager);
         bool known{};
-        const auto added = gachatracker::Merge(c.store, s.type, page->records, &known);
+        const auto added = gachatracker::Merge(c.store, s.type, page.records, &known);
         s.added += added;
         ++s.pages;
-        if (added) { c.unsaved = true; ++c.version; Resolve(c, r, page->records); }
-        const bool last = !page->hasMore || page->records.empty() || page->nextCursor == s.cursor || (!s.full && known);
-        s.nextAt = now + static_cast<ULONGLONG>(c.settings.pageDelay * 1000.0);
-        if (!last) { s.cursor = page->nextCursor; return; }
+        if (added) { c.unsaved = true; ++c.version; }
+        const bool last = !page.hasMore || (!s.full && known);
+        s.nextAt = now + delay;
+        if (!last) {
+            s.cursor = page.nextCursor;
+            s.seenCursors.insert(s.cursor);
+            return;
+        }
         Save(c);
-        if (s.queue.empty()) { EndSync(c, &r, manager, kNone); return; }
+        if (s.queue.empty()) { EndSync(c, kNone); return; }
         s.type = s.queue.front();
         s.queue.pop_front();
         s.cursor = 0;
+        s.seenCursors.clear();
         return;
     }
+    // A pre-existing reply may belong to the native page. Keep only its
+    // managed identity until a new notification arrives; do not erase it.
+    if (reply) s.previousReply = std::make_unique<native::Root>(r, reply);
     game::Request(r, manager, s.type, s.cursor);
     s.waiting = true;
     s.sentAt = now;
@@ -465,8 +515,8 @@ void QueueLoad(Context& c) {
     if (!c.loadQueued) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "the saved history could not be queued for reading");
 }
 
-void SwitchAccount(Context& c, native::Runtime* r, native::Object* manager, std::uint32_t owner) {
-    if (c.sync.active) EndSync(c, r, manager, kAccountChanged);
+void SwitchAccount(Context& c, std::uint32_t owner) {
+    if (c.sync.active) EndSync(c, kAccountChanged);
     Save(c);
     // Keep the old owner's records until Worker accepts their save; a rejected task
     // must not turn an account change into permanent loss of unsaved history.
@@ -502,7 +552,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
     try {
         native::Runtime r(*api, &c.cache);
         const auto owner = cabbird::plugins::inventory::Owner(r);
-        if (owner != c.owner) SwitchAccount(c, &r, nullptr, owner);
+        if (owner != c.owner) SwitchAccount(c, owner);
         if (!owner) { Publish(c, View::NoAccount); return Ok(); }
         if (!c.loaded) {
             QueueLoad(c);
@@ -517,7 +567,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
         }
         manager = game::Manager(r);
         if (!manager || !game::TablesReady(r)) {
-            if (c.sync.active) EndSync(c, &r, nullptr, kUnavailable);
+            if (c.sync.active) EndSync(c, kUnavailable);
             Publish(c, View::Unavailable);
             return Ok();
         }
@@ -528,12 +578,15 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
             Resolve(c, r, all);
             c.resolveAll = false;
         }
-        if (const auto& command = input.command) {
+        if (const auto& command = input.command; command && command->accountKey == c.key) {
             if (command->type == Command::Cancel) {
-                if (c.sync.active) EndSync(c, &r, manager, kCancelled);
+                if (c.sync.active) EndSync(c, kCancelled);
+                // A count increase observed on the same tick must not undo Stop.
+                c.baseline = false;
+                c.nextPoll = now;
             } else if (command->type == Command::Export) {
                 if (!QueueJob(c, {Job::Export, c.key, c.store, c.publishedInfos, Language(c, c.settings.nameLanguage)}))
-                    c.exported.store(std::make_shared<const ExportView>());
+                    c.exported.store(std::make_shared<const ExportView>(ExportView{false, {}, c.key}));
             } else if (!c.sync.active) {
                 std::vector<std::uint32_t> types;
                 for (const auto& [type, name] : c.infos.types) types.push_back(type);
@@ -558,7 +611,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
                 c.lastError = error.what();
                 Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, c.lastError);
             }
-            if (c.sync.active) EndSync(c, nullptr, nullptr, kUnavailable);
+            if (c.sync.active) EndSync(c, kUnavailable);
             c.retryAt = now + std::min<ULONGLONG>(30000, 2000ULL << std::min(c.failures++, 4));
             Publish(c, c.loaded ? View::Unavailable : View::Loading);
         } catch (...) {}
@@ -637,6 +690,7 @@ std::string SyncText(Context& c, const View& view) {
     switch (s.code) {
     case kNone: return c.text.Format("sync.done", "Sync finished: {0} new records", args);
     case kNoReply: return c.text.Text("sync.no-reply", "Sync stopped: the server did not answer");
+    case kInconsistent: return c.text.Text("sync.inconsistent", "History replies differed. Close the game's history page and sync again");
     case kAccountChanged: return c.text.Text("sync.account", "Sync stopped: the account changed");
     case kCancelled: return c.text.Format("sync.cancelled", "Sync stopped: {0} new records kept", args);
     default: return c.text.Text("sync.unavailable", "Sync stopped: the gacha data is not available");
@@ -778,7 +832,9 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         c.seenAt.store(GetTickCount64());
         const auto view = c.view.load();
         const auto before = c.draft;
-        const auto send = [&](Command::Type type) { c.command.store(std::make_shared<const Command>(Command{type})); };
+        const auto send = [&](Command::Type type) {
+            if (view) c.command.store(std::make_shared<const Command>(Command{type, view->accountKey}));
+        };
         const bool ready = view && view->state == View::Ready && view->infos;
         const bool syncing = view && view->sync.active;
 
@@ -824,7 +880,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             View named = *view;
             named.infos = shown.localized;
             if (const auto line = SyncText(c, named); !line.empty()) ui->text(ui->user, StringView(line));
-            if (const auto exported = c.exported.load()) {
+            if (const auto exported = c.exported.load(); exported && exported->accountKey == view->accountKey) {
                 const std::string_view args[]{exported->files};
                 ui->text(ui->user, StringView(exported->ok
                     ? c.text.Format("export.done", "Exported to the plugin state folder: {0}", args)
@@ -851,25 +907,21 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
 
 // ---------------------------------------------------------------- Lifecycle
 
-CabbirdStatusV1 CABBIRD_CALL CleanupRuntime(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
-    try {
-        auto& c = *static_cast<Context*>(raw);
-        native::Runtime r(*api, &c.cache);
-        if (!game::HistoryPageOpen(r)) {
-            if (auto* manager = game::Manager(r)) game::Clear(r, manager);
-        }
-        return Ok();
-    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
+CabbirdStatusV1 CABBIRD_CALL CleanupRuntime(void* raw, const CabbirdIl2CppApiV2*) noexcept {
+    static_cast<Context*>(raw)->sync.previousReply.reset();
+    return Ok();
 }
-// Only a request still on its way leaves something behind: its reply in the manager's history
-// slot. An idle plugin skips the runtime so a stop while logged out does not fail.
+
 CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        const bool waiting = c.sync.waiting;
+        if (c.sync.previousReply) {
+            const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, CleanupRuntime, &c);
+            if (!Succeeded(status)) return status;
+            if (c.sync.previousReply) return Status(CABBIRD_STATUS_V1_FAILED);
+        }
         c.sync = {};
-        if (!waiting) return Ok();
-        return c.il2cpp->with_runtime_v2(c.il2cpp->user, CleanupRuntime, &c);
+        return Ok();
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 CabbirdStatusV1 RegisterCleanup(Context& c) {
@@ -977,7 +1029,10 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
             c.settings = *pending;
             static_cast<void>(c.config.Queue(Json(c.settings)));
         }
-        if (!c.config.Stop()) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "settings could not be saved");
+        if (!c.config.Stop()) {
+            Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "settings could not be saved");
+            keep(Status(CABBIRD_STATUS_V1_FAILED));
+        }
     } catch (...) { keep(Status(CABBIRD_STATUS_V1_FAILED)); }
     try {
         // The host cancels Worker tasks that have not started before Stop, so saves still queued are
@@ -1031,7 +1086,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         c.draws.clear();
         c.sync = {};
         c.lastSync = {};
-        c.nextTick = c.nextPoll = c.retryAt = 0;
+        c.nextTick = c.nextPoll = c.retryAt = c.verifyAfter = 0;
         c.failures = 0;
         c.lastError.clear();
         c.stats.clear();
@@ -1055,7 +1110,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     d->id = StringView(kId);
     d->name = StringView("Gacha Tracker");
     d->author = StringView("Sakuya / CarolBicsi");
-    d->version = StringView("0.1.0");
+    d->version = StringView("0.1.1");
     d->struct_size = sizeof(*d);
     d->api_minor = CABBIRD_PLUGIN_API_V1_MINOR;
     d->on_load = Load;

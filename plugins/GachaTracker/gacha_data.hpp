@@ -41,6 +41,7 @@ struct Record {
     std::uint32_t poolId{};
     std::uint64_t time{};
     std::vector<Item> items;
+    bool operator==(const Record&) const = default;
 };
 using Records = std::vector<Record>;   // one gacha type, newest first
 using Store = std::map<std::uint32_t, std::shared_ptr<const Records>>;

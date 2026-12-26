@@ -35,6 +35,7 @@ PR #328 SpecialKiboDaily 复用同一既有 dump。使用的是约 681564 行的
 - KiboSkillAuto #281/#353 的跨语言委托匹配使用 JP `dungeon_material` 92 行核对 10101..10106 对应的六组副本 ID，含 10101→3580、10106→31810。同名检索和数字检索均走已知表键。`.temp/kibo-353/guide.cpp`、`receipt.cpp` 离线回执覆盖切换和延迟达标。
 - 放生旧版坐骑速度系数读取 `inventory_native.hpp` 的 `speed`（万分比，10300 对应 103%），`getMountSpeed` 得到的 `mountSpeed` 是独立的面板速度。已用两者高低方向相反的离线个体验证，不能拿一种阈值去比较另一种。`home_talent` 的三级天赋按工种与同仓排名核对，保留并列和功能型区分。
 - RarityScan 点表 181 个配置中 179 个为直接 enemy ID，17 组里的 TDUnit 220290、220297 在 JP 表唯一映射为 TDEnemy 310299、310385，歧义不推断。Radar 211 个物种核对 ID、中文名和属性；表的 `texts.ja-JP` 包含汉字，不能独立证明全部日文别名。`home_dorm_scene`→`world_spawner` 核对 22/22 默认造型，外观另核四套解锁道具、Unit 及商城 1040011→104045。
+- JP dump 2233868 `SCGachaHistoryNtf` 可读 items/totalCount/nextCursor/hasMore，不提供账号或请求 ID。用日服表核对非空简体文案 24 角色、80 灵子、7 池、5 类型、10 保底，新增 6 项繁中人工繁化。无标识的迟到回执无法仅靠声明判定身份。
 
 ## 固定位置
 

@@ -73,11 +73,13 @@ inline std::vector<Pool> Pools(Runtime& r, Object* manager) {
     return result;
 }
 
-// Empties the manager's history slot, as the history page does when it switches tabs.
+// The UI shares this slot. Only clear a response after accepting it.
+inline Object* CurrentReply(Runtime& r, Object* manager) {
+    return inventory::Call(r, manager, "GetGachaHistory", "Protocal.Cs.SCGachaHistoryNtf");
+}
 inline void Clear(Runtime& r, Object* manager) { inventory::Call(r, manager, "ClearGachaHistory", "System.Void"); }
 
 inline void Request(Runtime& r, Object* manager, std::uint32_t type, std::uint64_t cursor) {
-    Clear(r, manager);
     auto gachaType = static_cast<std::int32_t>(type);
     auto at = static_cast<std::int64_t>(cursor);
     auto size = kPageSize;
@@ -89,12 +91,13 @@ struct Page {
     Records records;
     std::uint64_t nextCursor{};
     bool hasMore{};
+    std::uint64_t totalCount{};
+    bool operator==(const Page&) const = default;
 };
-// The reply to the last request, or nothing while it is still on its way.
-inline std::optional<Page> Reply(Runtime& r, Object* manager, std::uint32_t type) {
-    auto* reply = inventory::Call(r, manager, "GetGachaHistory", "Protocal.Cs.SCGachaHistoryNtf");
-    if (!reply) return std::nullopt;
+
+inline Page ReadPage(Runtime& r, Object* reply, std::uint32_t type) {
     Page page;
+    page.totalCount = Get<std::uint64_t>(r, reply, "get_totalCount");
     page.nextCursor = Get<std::uint64_t>(r, reply, "get_nextCursor");
     page.hasMore = Get<bool>(r, reply, "get_hasMore");
     for (auto* entry : r.Items(inventory::Call(r, reply, "get_items", "@ref"), 1000)) {
