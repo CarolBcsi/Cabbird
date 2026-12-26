@@ -68,10 +68,10 @@ constexpr bool kRoute = false;
 constexpr std::string_view kContract = "sakuya.capture.v1", kId = "sakuya.capture", kName = "Capture",
                            kConfigId = "capture-settings", kWindowId = "azur-capture";
 #endif
-constexpr std::string_view kVersion = route_capture::kWorkKibo || route_capture::kBossKibo ? "0.1.2" : "0.4.8";
+constexpr std::string_view kVersion = route_capture::kWorkKibo || route_capture::kBossKibo ? "0.1.3" : "0.4.8";
 // The builds whose stops come from a fixed choice instead of the route planner and the name lists.
 constexpr bool kFixedRoute = route_capture::kWorkKibo || route_capture::kBossKibo;
-constexpr std::string_view kAuthor = route_capture::kWorkKibo ? "Sakuya, Lienchu / KaynXu / CarolBicsi" : route_capture::kBossKibo
+constexpr std::string_view kAuthor = route_capture::kWorkKibo ? "Sakuya, Lienchu / KaynXu / Stars426 / CarolBicsi" : route_capture::kBossKibo
         ? "Sakuya / KaynXu / CarolBicsi" : "Sakuya / KaynXu / Stars426 / CarolBicsi";
 constexpr int kSpotMode = 5;
 constexpr std::size_t kMaximumTargets = 40;
@@ -184,6 +184,10 @@ Json Schema() {
         properties["workWorld"] = IntegerSchema(0, 4);
         properties["workMinScore"] = IntegerSchema(0, 100);
         properties["workRelease"] = ToggleSchema();
+        properties["workKeepRank"] = IntegerSchema(7, 9);
+        properties["workKeepSpecial"] = ToggleSchema();
+        properties["workKeepRare"] = ToggleSchema();
+        properties["workKeepFruit"] = ToggleSchema();
         properties["workPicks"] = {{"type", "array"}, {"maxItems", kMaximumWorkPicks}, {"items", IntegerSchema(1, kMaximumWorkPick)}};
     }
     schema["properties"]["releaseKeepRank"] = IntegerSchema(7, 9);
@@ -228,6 +232,7 @@ bool Valid(const Settings& s) {
                           s.idleMine, s.verifyCapture, s.spotBatch, s.groupKill, s.addToKill, s.skipSpecialTypes,
                           s.hideDamageText, s.skipMonthCard, s.releaseCaught, s.upkeepPreview, s.craftQuick, s.dualMap,
                           s.mapArrive, s.mineArrive, s.workRelease,
+                          s.workKeepSpecial, s.workKeepRare, s.workKeepFruit,
                           s.bossKill, s.bossDaily, s.bossGod};
     if (!std::all_of(toggles.begin(), toggles.end(), Toggle)) return false;
     if (std::find(kModes.begin(), kModes.end(), s.mode) == kModes.end()) return false;
@@ -256,6 +261,7 @@ bool Valid(const Settings& s) {
         s.minePause < 0 || s.minePause > 10 || s.mapTrip < 10 || s.mapTrip > 120 || s.mapSettle < 1 || s.mapSettle > 30 || s.mapTimeout < 30 || s.mapTimeout > 300 ||
         s.mineSettle < 1 || s.mineSettle > 30 || s.mineTimeout < 30 || s.mineTimeout > 300 ||
         s.workWorld < 0 || s.workWorld > 4 || s.workMinScore < 0 || s.workMinScore > 100 || s.workPicks.size() > kMaximumWorkPicks ||
+        s.workKeepRank < 7 || s.workKeepRank > 9 ||
         s.bossRounds < 1 || s.bossRounds > 99 || s.bossLinger < 0 || s.bossLinger > 60 || s.bossStall < 5 || s.bossStall > 300 || s.bossSearch < 20 || s.bossSearch > 150 || s.bossSkip.size() > kMaximumBossSkip || s.bossSpecies.size() > kMaximumBossSkip)
         return false;
     for (const auto family : s.routeFamilies)

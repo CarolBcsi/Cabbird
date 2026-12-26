@@ -463,6 +463,12 @@
     "set.upkeep_preview": "僅預覽原生放生與製卡",
     "set.craft_card.auto": "插件目前使用的卡",
     "upkeep.preview.release": "預計放生 {0} 隻（預覽，未執行）",
-    "upkeep.preview.craft": "預計製作 {0} 張（預覽，未執行）"
+    "upkeep.preview.craft": "預計製作 {0} 張（預覽，未執行）",
+    "set.work_keep_rank": "未達標時按資質保留的最低等級",
+    "set.work_keep_special": "保留特殊個體",
+    "set.work_keep_rare": "保留稀有種",
+    "set.work_keep_fruit": "保留餵過果子的奇波",
+    "work.release_custom": "僅放生本輪未達標且未受保護的奇波，鎖定、在崗或資料不全時仍保留",
+    "release.reason.rank_floor": "{0} 資質及以上"
   }
 }

@@ -2,9 +2,9 @@
   "schemaVersion": 2,
   "id": "lienchu.work-kibo",
   "name": "WorkKibo",
-  "author": "Sakuya, Lienchu / KaynXu / CarolBicsi",
+  "author": "Sakuya, Lienchu / KaynXu / Stars426 / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Catches the kibo with the best home work scores: tick them by job, the stops are planned from the spawn catalog, and the work score of every capture is checked.",
   "entry": "plugin.dll",
   "api": {

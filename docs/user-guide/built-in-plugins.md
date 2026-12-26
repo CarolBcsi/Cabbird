@@ -8,7 +8,7 @@
 | 路线捕捉（RouteCapture） | `sakuya.route-capture` | Sakuya / KaynXu / Stars426 / CarolBicsi | 附近、全图、补图鉴、记录点捕捉与击杀任务 |
 | 捕捉推送（CaptureNotify） | `yinhua.capture-notify` | 银花 / CarolBicsi | 配合路线捕捉只读监视日志与图鉴数量，推送特殊个体发现、确认捕捉成功与失败，提供十种通知渠道 |
 | 奇波日报（Kibo Daily） | `local.special-kibo-daily` | z1364525045 / CarolBicsi | 按天统计特殊奇波和三档击杀，分别查看野生、孵蛋和个体详情 |
-| 抓工作奇波（WorkKibo） | `lienchu.work-kibo` | Sakuya, Lienchu / KaynXu / CarolBicsi | 按工种勾选奇波并规划路线捕捉，检查工种评分，可选放生未达标的个体 |
+| 抓工作奇波（WorkKibo） | `lienchu.work-kibo` | Sakuya, Lienchu / KaynXu / Stars426 / CarolBicsi | 按工种勾选奇波并规划路线捕捉，检查工种评分，可选放生未达标的个体 |
 | 首领巡回（BossKibo） | `sakuya.boss-kibo` | Sakuya / KaynXu / CarolBicsi | 两张大地图的首领点轮流传送，捕捉勾选的特殊个体首领，击杀其余首领，按轮数重复 |
 | 奇波技能图鉴自动机（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi / z1364525045 / CarolBicsi | 按图鉴进度组队运行日常委托或日渡尘影，可选进化、捕捉、孵化补齐缺少的奇波 |
 | 奇波小屋整理（Kibo Organize） | `sixkn.kibo-organize` | sixkn | 筛选、预览和批量搬移仓库奇波 |
@@ -871,7 +871,7 @@ python -B tools/import_dorm_settings.py "D:\游戏工具\Cabbird" --apply
 执行时需要游戏在前台并关闭捕获鼠标的管理界面，停止任务或停用插件会取消助手进程。
 
 抓工作奇波与路线捕捉共用捕捉流程，设置互相独立，两者不要同时运行。在工种页勾选奇波（或用一键配置勾好所有工种）后按开始，按点位资料规划路线；
-捕捉后读取工种评分，达标的保留，未达标的默认只列出，开启放生后才放生。特殊个体、稀有种、S 资质、上锁或工作中的奇波不会被放生。
+捕捉后读取工种评分，达标的保留，未达标的默认只列出，开启放生后才放生。可选 S、SS 或 SSS 作为未达标时保留的最低资质，默认 S。特殊个体、稀有种和喂过果子的奇波默认分别保留。取消其中某项后，符合其他保留条件的个体仍会留下。锁定、工作中、信息不全或没有对应捕捉回执的奇波不会被放生。勾选预览可先看数量，不会实际放生或制卡。
 
 首领巡回同样共用路线捕捉的流程，设置互相独立，不要和路线捕捉、抓工作奇波同时运行。按开始后依次传送萌芽谷、芙丽斯城的首领点：
 异色、闪光、星彩等勾选的特殊类型先削弱再捕捉，其余首领（含稀有首领）击杀，两张地图都跑完算一轮，跑满设定轮数后停止。

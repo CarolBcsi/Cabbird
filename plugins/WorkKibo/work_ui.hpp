@@ -50,8 +50,16 @@ void DrawWork(Context& c, const Json& snap) {
                          : c.w.Text("work.world_unknown", "Not detected yet, counted as world 1: enter the open world, or pick it yourself"));
     SliderInt(c, c.w.Text("set.work_min", "Work score to reach"), s.workMinScore, 0, 100);
     Check(c, c.w.Text("set.work_release", "Release those below it (cannot be undone)"), s.workRelease);
-    if (s.workRelease)
-        Wrapped(c, c.w.Text("work.release_on", "Only this run's captures below the score are released. Specials, rare species, S aptitude, locked and working kibo are always kept"));
+    Check(c, c.w.Text("set.upkeep_preview", "Preview native release and card crafting"), s.upkeepPreview);
+    if (s.workRelease) {
+        Text(c, c.w.Text("set.work_keep_rank", "Aptitude kept below the score"));
+        DrawKeepRank(c, s.workKeepRank);
+        Check(c, c.w.Text("set.work_keep_special", "Keep special individuals"), s.workKeepSpecial);
+        SameLine(c);
+        Check(c, c.w.Text("set.work_keep_rare", "Keep rare species"), s.workKeepRare);
+        Check(c, c.w.Text("set.work_keep_fruit", "Keep fruit-fed kibo"), s.workKeepFruit);
+        Wrapped(c, c.w.Text("work.release_custom", "Release only unprotected catches below the score this run. Locked, working and unread ones are kept"));
+    }
 
     const std::vector<std::int32_t> maps = s.dualMap && Transferable(c.shown.world)
         ? std::vector<std::int32_t>(kRotation.begin(), kRotation.end()) : std::vector<std::int32_t>{c.shown.world};

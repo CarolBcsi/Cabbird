@@ -3,11 +3,10 @@
 // game's own requests. Release follows HomeInventory's native release (PetManager.ReqRemovePet with
 // a managed reply inbox). Only the GUID and species from a completed capture
 // may be handled, and the GUID must not have existed when this run began.
-// A kibo is kept when the game protects it (locked, bound, on duty, marked), when it is special
-// (shiny, color variant, astral) or a rare species, when a comprehension was fed fruit, or when any
-// comprehension reaches S. With the work rules a capture of a ticked work kibo is judged by its
-// work score first: at the mark it is kept, below it the rules above decide. Unless told to release
-// those, they are only listed. A score that cannot be read always keeps the kibo. Cards are made with the quick production of L_ProductStore.
+// Game protections and unread scores always prevent release. Route and work use separate
+// aptitude floors. Work captures below the score are only listed by default. Only this
+// mode can relax protection for specials, rare species and fruit-fed individuals.
+// Cards use the quick production of L_ProductStore.
 #include "cabbird/plugin_support/native_reply.hpp"
 #include "cabbird/plugin_support/xlua_values.hpp"
 #include "cabbird/sdk/localization.hpp"
@@ -48,18 +47,25 @@ public:
         const std::vector<int>* picks{};
         bool preview{};
         int releaseKeepRank{7};  // aptitude floor to keep when releasing this run's captures (7 = S, 8 = SS, 9 = SSS)
+        int keepRank{7};         // below-mark work captures: aptitude floor to keep (7 = S, 8 = SS, 9 = SSS)
+        bool keepSpecial{true};  // keep special individuals among them
+        bool keepRare{true};     // keep rare species among them
+        bool keepFruit{true};
     };
     void Bind(const cabbird::sdk::Localizer& text) noexcept { text_ = &text; }
     // A new run: the kibo already in storage are never released.
     void Restart() noexcept {
         base_.reset(); seen_.clear(); kept_.clear(); tries_.clear(); judged_.clear(); preview_.clear();
-        confirmed_.clear(); names_.clear(); pending_ = false; next_release_ = {}; group_ = kGroup;
+        confirmed_.clear(); unmatched_.clear(); names_.clear(); pending_ = false; next_release_ = {}; group_ = kGroup;
         product_.reset(); warned_ = false;
     }
     void Confirm(std::uint64_t guid, int species, Clock::time_point now) {
         if (!guid || species <= 0 || !base_ || base_->contains(guid)) return;
         const auto [it, inserted] = confirmed_.emplace(guid, species);
-        if (inserted) caught_at_ = now;
+        if (inserted) {
+            unmatched_.erase(guid);
+            caught_at_ = now;
+        }
         else if (it->second != species) kept_.insert(guid);
     }
     // Also busy while a capture has not reached the storage yet (at most kUnread after the last one).
@@ -114,7 +120,8 @@ public:
             const auto guid = Guid(r, pet);
             if (!guid || base_->contains(guid)) continue;
             if (confirmed_.contains(guid)) seen_.try_emplace(guid, now);
-            else if (base_->insert(guid).second) ++external;
+            // The inventory update may arrive before this run's capture reply.
+            else if (unmatched_.insert(guid).second) ++external;
         }
         if (external)
             note(F("release.resync", "Kept {0} new Kibo without a matching capture receipt", {std::to_string(external)}));
@@ -163,7 +170,8 @@ public:
             const bool free = rules.all || (below && rules.work && rules.release);
             if (!free && !below) { kept_.insert(guid); continue; }
             if (free && group.size() >= group_) { pending_ = true; continue; }
-            const auto reason = KeepReason(r, store, pet, rare, rules.releaseKeepRank);
+            const bool workJudge = below && rules.work && rules.release;
+            const auto reason = KeepReason(r, store, pet, rare, rules, workJudge);
             if (!reason && !free) { kept_.insert(guid); continue; }
             if (!reason) { group.push_back(guid); names_[guid] = Name(r, pet); continue; }
             if (reason->empty()) { if (now - first < kUnread) { pending_ = true; continue; }
@@ -284,8 +292,9 @@ private:
         return name ? r.View().ReadString(name).value_or(std::string{}) : std::string{};
     }
     // nullopt: release; empty: aptitude not read yet; otherwise the reason to keep.
-    std::optional<std::string> KeepReason(Runtime& r, Object* store, Object* pet, const std::function<bool(int)>& rare,
-                                          int rankFloor) const {
+    std::optional<std::string> KeepReason(Runtime& r, Object* store, Object* pet,
+                                          const std::function<bool(int)>& rare, const Rules& rules,
+                                          bool workJudge) const {
         if (r.Read<bool>(pet, "canNotRelease", "System.Boolean") ||
             r.Read<std::uint32_t>(pet, "favorLv", "System.UInt32") >= 2)
             return T("release.reason.protected", "marked as non-releasable by the game");
@@ -302,23 +311,31 @@ private:
             return T("release.reason.work", "at work");
         auto guid = Guid(r, pet);
         const auto flag = [&](const char* method) { return r.Value<bool>(Call(r, store, method, "System.Boolean", {"System.UInt64"}, {&guid})); };
-        if (r.Read<std::int32_t>(pet, "special", "Protocal.Cs.PetSpecialType") > 0 || r.Read<std::uint32_t>(pet, "color", "System.UInt32") > 0 ||
-            flag("GetIsFlash") || flag("GetIsColor") || flag("GetIsSpecial"))
+        // Only below-target work catches can relax these protections.
+        const bool keepSpecial = !workJudge || rules.keepSpecial;
+        const bool keepRare = !workJudge || rules.keepRare;
+        const bool keepFruit = !workJudge || rules.keepFruit;
+        const int rankFloor = workJudge ? rules.keepRank : rules.releaseKeepRank;
+        if (keepSpecial && (r.Read<std::int32_t>(pet, "special", "Protocal.Cs.PetSpecialType") > 0 ||
+                            r.Read<std::uint32_t>(pet, "color", "System.UInt32") > 0 ||
+                            flag("GetIsFlash") || flag("GetIsColor") || flag("GetIsSpecial")))
             return T("release.reason.special", "special individual");
         const auto species = r.Read<std::int32_t>(pet, "configId", "System.Int32");
         if (species <= 0) return std::string{};
-        if (rare(species)) return T("release.reason.rare", "rare species");
+        if (keepRare && rare(species)) return T("release.reason.rare", "rare species");
         std::set<std::uint32_t> attributes;
         std::uint32_t best{};
         for (auto* item : r.Items(r.Ref(pet, "comprehension", "System.Collections.Generic.List<Protocal.Cs.Comprehension>"))) {
             if (!item) return std::string{};
             const auto id = r.Value<std::uint32_t>(Call(r, item, "get_attrId", "System.UInt32"));
             if (!id || !attributes.insert(id).second) return std::string{};
-            if (r.Value<bool>(Call(r, item, "get_feedFruit", "System.Boolean"))) return T("release.reason.fruit", "fed fruit");
-            best = std::max({best, r.Value<std::uint32_t>(Call(r, item, "get_level", "System.UInt32")),
-                             r.Value<std::uint32_t>(Call(r, item, "get_initLevel", "System.UInt32"))});
+            if (keepFruit && r.Value<bool>(Call(r, item, "get_feedFruit", "System.Boolean"))) return T("release.reason.fruit", "fed fruit");
+            const auto rank = std::max(r.Value<std::uint32_t>(Call(r, item, "get_level", "System.UInt32")),
+                                       r.Value<std::uint32_t>(Call(r, item, "get_initLevel", "System.UInt32")));
+            if (!rank) return std::string{};
+            best = std::max(best, rank);
         }
-        if (attributes.size() != 6 || !best) return std::string{};
+        if (attributes.size() != 6) return std::string{};
         if (best >= static_cast<std::uint32_t>(rankFloor)) {
             if (rankFloor == static_cast<int>(kRankS)) return T("release.reason.rank", "S aptitude or better");
             return F("release.reason.rank_floor", "{0} aptitude or better", {rankFloor == 8 ? "SS" : "SSS"});
@@ -352,6 +369,7 @@ private:
     cabbird::plugins::native::ReplyInbox inbox_;
     std::optional<std::set<std::uint64_t>> base_;
     std::map<std::uint64_t, int> confirmed_;
+    std::set<std::uint64_t> unmatched_;
     std::map<std::uint64_t, Clock::time_point> seen_;
     std::map<std::uint64_t, int> tries_;
     std::map<std::uint64_t, std::string> names_;
