@@ -34,7 +34,6 @@ constexpr auto kSnapshotRefresh = std::chrono::seconds(2);
 constexpr auto kDrawnRecently = std::chrono::seconds(2);
 constexpr std::size_t kMaxSelectedHeroes = 512;
 constexpr std::size_t kMaxHeroes = 2048;
-constexpr std::size_t kMaxTableRows = 100000;
 constexpr std::uint32_t kDefaultManualDailyLimit = 10;
 constexpr std::uint32_t kMaxDailyLimit = 9999;
 constexpr std::uint32_t kMaxReserve = 99999;
@@ -99,6 +98,7 @@ struct Counters final {
 
 struct InFlight final {
     std::int32_t hero_id{};
+    std::uint64_t hero_guid{};
     std::int32_t gift_id{};
     std::uint32_t sent_num{};
     std::int32_t bag_before{};
@@ -110,6 +110,7 @@ struct InFlight final {
 
 struct RunState final {
     std::deque<std::int32_t> hero_queue;
+    std::uint32_t account{};
     std::optional<InFlight> pending;
     Clock::time_point next_send{};
     Clock::time_point began_at{};
@@ -141,6 +142,7 @@ struct Context final {
     std::int32_t cached_max_level{};
     Clock::time_point next_tick{}, next_refresh{}, settle_until{};
     bool daily_key_probed{};
+    std::optional<std::uint32_t> account_daily_limit;
     std::string last_diagnostic;
 };
 
@@ -171,14 +173,6 @@ void SaveSettings(Context& c) {
 
 bool Visible(const Context& c, Clock::time_point now) {
     return now - Clock::time_point(Clock::duration(c.drawn_at.load())) < kDrawnRecently;
-}
-
-std::string ToLowerAscii(std::string_view s) {
-    std::string out(s);
-    for (char& ch : out) {
-        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-    }
-    return out;
 }
 
 std::optional<std::uint32_t> ParseUInt(std::string_view text) {
@@ -220,70 +214,47 @@ std::int32_t ComputeRemainingExp(native::Runtime& r, std::int32_t level, std::in
 void ProbeDailyLimitFromGameTable(native::Runtime& r, Context& c) {
     if (c.daily_key_probed) return;
     try {
-        bool create = false;
-        auto* inst = r.Invoke(
-            r.Method("Azur.Gameplay.Table.TDGameTable", "GetInstance", "@ref", {"System.Boolean"}, true),
-            nullptr, {&create});
-        if (!inst) return;
-        auto* inst_cls = r.Api().v1.il2cpp_object_get_class(inst);
-        auto* keys = r.Invoke(r.Method(inst_cls, "GetKeysEnumerator", "@value"), inst);
-        if (!keys) return;
-        auto* enum_cls = r.Api().v1.il2cpp_object_get_class(keys);
-        const auto* next = r.Method(enum_cls, "MoveNext", "System.Boolean");
-        const auto* current = r.TryMethod(enum_cls, "get_Current", "System.String");
-        if (!current) current = r.TryMethod(enum_cls, "get_Current", "@ref");
-        if (!current) {
-            c.daily_key_probed = true;
-            return;
-        }
-        const auto* get_data_2 = r.TryMethod("Azur.Gameplay.Table.TDGameTable", "GetData", "@value",
-            {"System.String", "System.Boolean"}, true);
-        const auto* get_data_1 = get_data_2 ? nullptr : r.Method("Azur.Gameplay.Table.TDGameTable", "GetData", "@value",
-            {"System.String"}, true);
-        std::size_t scanned{};
-        std::optional<std::uint32_t> detected;
-        std::string detected_key;
-        while (scanned < kMaxTableRows && r.Value<bool>(r.Invoke(next, keys))) {
-            ++scanned;
-            auto* key_obj = r.Invoke(current, keys);
-            if (!key_obj) continue;
-            const auto key = r.View().ReadString(key_obj).value_or(std::string{});
-            const auto lower = ToLowerAscii(key);
-            if (lower.find("gift") == std::string::npos) continue;
-            Object* row{};
-            if (get_data_2) {
-                bool create_row = false;
-                row = r.Invoke(get_data_2, nullptr, {key_obj, &create_row});
-            } else {
-                row = r.Invoke(get_data_1, nullptr, {key_obj});
-            }
-            if (!row) continue;
-            auto* row_cls = r.Api().v1.il2cpp_object_get_class(row);
-            auto* val_obj = r.Invoke(r.Method(row_cls, "get_value", "System.String"), row);
-            const auto val_str = val_obj ? r.View().ReadString(val_obj).value_or(std::string{}) : std::string{};
-            Info(c, "TDGameTable gift key: " + key + " = " + val_str);
-            const bool looks_daily =
-                (lower.find("daily") != std::string::npos || lower.find("day") != std::string::npos ||
-                 lower.find("num") != std::string::npos || lower.find("limit") != std::string::npos ||
-                 lower.find("max") != std::string::npos || lower.find("count") != std::string::npos ||
-                 lower.find("times") != std::string::npos) &&
-                lower.find("hero") != std::string::npos;
-            if (looks_daily && !detected) {
-                if (const auto parsed = ParseUInt(val_str); parsed && *parsed > 0 && *parsed <= kMaxDailyLimit) {
-                    detected = *parsed;
-                    detected_key = key;
-                }
-            }
-        }
-        if (scanned > 0) c.daily_key_probed = true;
-        if (detected) {
-            std::scoped_lock lock(c.mutex);
-            c.detected_daily_limit = detected;
-            Info(c, "detected daily gift limit " + std::to_string(*detected) + " from " + detected_key);
-        }
+        // TDGameTable has VString keys. Its string overload avoids enumerating unrelated limits.
+        const auto* get = r.Method("Azur.Gameplay.Table.TDGameTable", "GetData",
+            "Azur.Gameplay.Table.TDGame", {"System.String"}, true);
+        const auto limit = [&](std::string_view key) -> std::optional<std::uint32_t> {
+            auto* row = r.Invoke(get, nullptr, {r.String(key)});
+            if (!row) return {};
+            auto* raw = r.Invoke(r.Method("Azur.Gameplay.Table.TDGame", "get_value", "System.String"), row);
+            if (!raw) return {};
+            auto n = ParseUInt(r.View().ReadString(raw).value_or(std::string{}));
+            return n && *n && *n <= kMaxDailyLimit ? n : std::nullopt;
+        };
+        const auto per_hero = limit("HERO_FAVORABILITY_GIFT_NUM");
+        c.account_daily_limit = limit("HERO_FAVORABILITY_ALL_GIFT_NUM");
+        c.daily_key_probed = per_hero.has_value() || c.account_daily_limit.has_value();
+        std::scoped_lock lock(c.mutex);
+        c.detected_daily_limit = per_hero;
     } catch (const std::exception& e) {
-        Info(c, std::string("TDGameTable daily limit probe skipped: ") + e.what());
+        Diagnostic(c, std::string("TDGameTable daily limit probe skipped: ") + e.what());
     }
+}
+
+struct PlayerGiftState {
+    std::uint32_t account{};
+    std::optional<std::uint32_t> sent;
+};
+
+PlayerGiftState ReadPlayerGiftState(native::Runtime& r) {
+    auto* players = r.Invoke(r.Method("Lens.Gameplay.Modules.Azur.AzurWorld", "get_playerMgr",
+        "Azur.Gameplay.PlayerModule.PlayerManager", {}, true));
+    if (!players) return {};
+    auto* mine = r.Invoke(r.Method("Azur.Gameplay.PlayerModule.PlayerManager", "get_myPlayerData",
+        "Azur.Gameplay.PlayerModule.MyPlayerData"), players);
+    auto* info = mine ? r.Ref(mine, "baseInfoData", "Azur.Gameplay.PlayerModule.PlayerInfoData") : nullptr;
+    if (!info) return {};
+    PlayerGiftState result;
+    result.account = r.Read<std::uint32_t>(info, "id", "System.UInt32");
+    if (auto* gifts = r.Ref(info, "giftInfo", "Protocal.Cs.HeroSendGiftInfo")) {
+        result.sent = r.Value<std::uint32_t>(r.Invoke(
+            r.Method("Protocal.Cs.HeroSendGiftInfo", "get_giftNum", "System.UInt32"), gifts));
+    }
+    return result;
 }
 
 struct Managers final {
@@ -395,7 +366,7 @@ std::vector<HeroSnapshot> LoadHeroes(native::Runtime& r, Object* hero_mgr, std::
             name_obj = r.Invoke(name_fallback, hero_mgr, {&guid_arg});
         }
         h.name = name_obj ? r.View().ReadString(name_obj).value_or(std::string{}) : std::string{};
-        if (h.name.empty()) h.name = "Hero #" + std::to_string(h.config_id);
+        if (h.name.empty()) h.name = std::to_string(h.config_id);
         heroes.push_back(std::move(h));
     }
     std::sort(heroes.begin(), heroes.end(), [](const HeroSnapshot& a, const HeroSnapshot& b) {
@@ -454,12 +425,14 @@ struct PlannedSend final {
 };
 
 std::optional<PlannedSend> PickNextGift(const HeroSnapshot& hero, const std::vector<GiftInfo>& gifts,
-                                        const Settings& settings, std::uint32_t daily_limit) {
+                                        const Settings& settings, std::uint32_t daily_limit,
+                                        std::uint32_t account_remaining = kMaxDailyLimit) {
     if (hero.is_max || hero.remaining_exp <= 0) return std::nullopt;
-    std::uint32_t remaining_daily = kMaxDailyLimit;
+    if (!account_remaining) return std::nullopt;
+    std::uint32_t remaining_daily = account_remaining;
     if (daily_limit > 0) {
         if (hero.daily_sent >= daily_limit) return std::nullopt;
-        remaining_daily = daily_limit - hero.daily_sent;
+        remaining_daily = std::min(remaining_daily, daily_limit - hero.daily_sent);
     }
 
     struct Candidate {
@@ -473,7 +446,8 @@ std::optional<PlannedSend> PickNextGift(const HeroSnapshot& hero, const std::vec
         if (g.item_type <= 0) continue;
         if (static_cast<std::uint32_t>(std::max(0, g.stock)) <= settings.reserve_per_gift) continue;
         const std::uint32_t avail = static_cast<std::uint32_t>(g.stock) - settings.reserve_per_gift;
-        const bool preferred = g.favour_heroes.contains(hero.config_id);
+        // The gift table defines an empty preference list as a gift liked by everyone.
+        const bool preferred = g.favour_heroes.empty() || g.favour_heroes.contains(hero.config_id);
         if (settings.strategy == PreferredOnly && !preferred) continue;
         const std::int32_t val = preferred ? g.favour_value : g.normal_value;
         if (val <= 0) continue;
@@ -491,7 +465,7 @@ std::optional<PlannedSend> PickNextGift(const HeroSnapshot& hero, const std::vec
 
     if (!settings.anti_overflow) {
         const auto& top = candidates.front();
-        const std::uint32_t need = static_cast<std::uint32_t>((hero.remaining_exp + top.value - 1) / top.value);
+        const std::uint32_t need = static_cast<std::uint32_t>(1 + (hero.remaining_exp - 1) / top.value);
         const std::uint32_t count = std::min({top.available, remaining_daily, std::max<std::uint32_t>(1, need)});
         if (count > 0) return PlannedSend{top.gift->id, top.gift->item_type, count, top.value, top.preferred};
         return std::nullopt;
@@ -523,6 +497,14 @@ std::optional<PlannedSend> PickNextGift(const HeroSnapshot& hero, const std::vec
     return std::nullopt;
 }
 
+bool GiftConfirmed(const InFlight& request, const std::optional<HeroSnapshot>& hero, std::int32_t bag_now) {
+    // A partial bag update, unrelated EXP gain or a character from another login is not a receipt.
+    return hero && hero->guid == request.hero_guid && hero->config_id == request.hero_id &&
+           request.bag_before - bag_now >= static_cast<std::int32_t>(request.sent_num) &&
+           (hero->daily_sent > request.daily_before || hero->level > request.level_before ||
+            (hero->level == request.level_before && hero->exp > request.exp_before));
+}
+
 void SendGiftProto(native::Runtime& r, Object* gift_mgr, std::int32_t hero_id,
                    std::int32_t item_id, std::int32_t item_type, std::uint32_t num) {
     auto* proto = r.New("Protocal.Cs.CSSendHeroGift");
@@ -540,6 +522,7 @@ void SendGiftProto(native::Runtime& r, Object* gift_mgr, std::int32_t hero_id,
 }
 
 void FinishRun(Context& c, std::string_view reason) {
+    c.start.store(false);
     const auto began = c.run.began_at;
     c.run = {};
     Counters counters;
@@ -556,7 +539,7 @@ void FinishRun(Context& c, std::string_view reason) {
         std::to_string(counters.skipped) + " elapsed=" + std::to_string(ms) + "ms");
 }
 
-void BeginRun(Context& c) {
+void BeginRun(Context& c, std::uint32_t account) {
     std::vector<std::int32_t> selected;
     {
         std::scoped_lock lock(c.mutex);
@@ -566,6 +549,7 @@ void BeginRun(Context& c) {
     }
     c.active_run.store(!selected.empty());
     c.run = {};
+    c.run.account = account;
     c.run.hero_queue.assign(selected.begin(), selected.end());
     if (!selected.empty()) {
         c.run.began_at = Clock::now();
@@ -593,17 +577,23 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
 
         native::Runtime r(*api, &c.metadata);
         bool refreshed_this_tick = false;
-        if (c.scan.exchange(false) || (!sending && Visible(c, now) && now >= c.next_refresh)) {
+        if ((c.scan.exchange(false) || (!sending && Visible(c, now) && now >= c.next_refresh)) && !c.start.load()) {
             c.next_refresh = now + kSnapshotRefresh;
             RefreshSnapshot(r, c);
             refreshed_this_tick = true;
         }
 
-        if (c.start.load() && now >= c.settle_until) {
+        if (!sending && (!c.start.load() || now < c.settle_until)) return Ok();
+        const auto player = ReadPlayerGiftState(r);
+        if (!player.account || (sending && c.run.account != player.account)) {
+            FinishRun(c, "player changed or unavailable");
+            return Ok();
+        }
+        if (!sending && c.start.load()) {
             c.start.store(false);
             RefreshSnapshot(r, c);
             refreshed_this_tick = true;
-            BeginRun(c);
+            BeginRun(c, player.account);
             std::scoped_lock lock(c.mutex);
             sending = c.sending;
         }
@@ -631,12 +621,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
             const auto& inflight = *c.run.pending;
             const auto hero_now = ReadSingleHero(r, m.hero, inflight.hero_id, max_level);
             const std::int32_t bag_now = ReadBagNum(r, m.bag, inflight.gift_id);
-            const bool confirmed =
-                bag_now < inflight.bag_before ||
-                (hero_now && (hero_now->daily_sent > inflight.daily_before ||
-                              hero_now->level > inflight.level_before ||
-                              hero_now->exp != inflight.exp_before));
-            if (confirmed) {
+            if (GiftConfirmed(inflight, hero_now, bag_now)) {
                 {
                     std::scoped_lock lock(c.mutex);
                     c.counters.items_sent += inflight.sent_num;
@@ -654,9 +639,9 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
                     std::scoped_lock lock(c.mutex);
                     ++c.counters.skipped;
                 }
-                c.run.pending.reset();
                 if (!c.run.hero_queue.empty() && c.run.hero_queue.front() == inflight.hero_id)
                     c.run.hero_queue.pop_front();
+                c.run.pending.reset();
                 c.run.next_send = now + kStepDelay;
                 RefreshSnapshot(r, c);
             }
@@ -665,26 +650,38 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
 
         if (now < c.run.next_send) return Ok();
 
-        // 2. Pick next hero and plan next gift send.
+        // 2. The account limit and the per-hero limit count different things.
+        std::uint32_t account_remaining = kMaxDailyLimit;
+        if (player.sent && c.account_daily_limit) {
+            if (*player.sent >= *c.account_daily_limit) {
+                FinishRun(c, "account daily limit reached");
+                return Ok();
+            }
+            account_remaining = *c.account_daily_limit - *player.sent;
+        }
         if (!refreshed_this_tick) {
             RefreshGiftStocks(r, m.bag, c);
         }
         while (!c.run.hero_queue.empty()) {
             const std::int32_t hero_id = c.run.hero_queue.front();
+            if (std::find(settings.heroes.begin(), settings.heroes.end(), hero_id) == settings.heroes.end()) {
+                c.run.hero_queue.pop_front();
+                continue;
+            }
             const auto hero_now = ReadSingleHero(r, m.hero, hero_id, max_level);
-            if (!hero_now) {
+            if (!hero_now || !hero_now->guid) {
                 c.run.hero_queue.pop_front();
                 std::scoped_lock lock(c.mutex);
                 ++c.counters.skipped;
                 continue;
             }
-            const auto planned = PickNextGift(*hero_now, c.gift_catalog_cache, settings, daily_limit);
+            const auto planned = PickNextGift(*hero_now, c.gift_catalog_cache, settings, daily_limit, account_remaining);
             if (!planned) {
                 c.run.hero_queue.pop_front();
                 continue;
             }
             const std::int32_t bag_before = ReadBagNum(r, m.bag, planned->gift_id);
-            if (bag_before < static_cast<std::int32_t>(planned->count)) {
+            if (static_cast<std::uint32_t>(bag_before) < planned->count + settings.reserve_per_gift) {
                 c.run.hero_queue.pop_front();
                 continue;
             }
@@ -694,7 +691,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
                 " remainExp=" + std::to_string(hero_now->remaining_exp));
             SendGiftProto(r, m.gift, hero_id, planned->gift_id, planned->item_type, planned->count);
             c.run.pending = InFlight{
-                hero_id, planned->gift_id, planned->count, bag_before,
+                hero_id, hero_now->guid, planned->gift_id, planned->count, bag_before,
                 hero_now->daily_sent, hero_now->exp, hero_now->level, now + kReplyTimeout};
             return Ok();
         }
@@ -728,7 +725,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
 
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     auto& c = *static_cast<Context*>(raw);
-    if (!ui || !c.window.id) return;
+    if (!ui || ui->struct_size < sizeof(*ui) || !c.window.id) return;
     try {
         std::int32_t visible{};
         if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) return;
@@ -780,7 +777,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             c.start.store(true);
         }
         ui->same_line(ui->user, 0, -1);
-        if (ui->button_enabled(ui->user, StringView(c.text.Text("action.stop", "Stop")), 0, 0, snap.busy)) {
+        if (ui->button_enabled(ui->user, StringView(c.text.Text("action.stop", "Stop")), 0, 0, snap.busy || c.start.load())) {
             c.stop.store(true);
         }
         ui->same_line(ui->user, 0, -1);
@@ -1011,6 +1008,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         c.start.store(false);
         c.stop.store(false);
         c.active_run.store(false);
+        c.run = {};
         {
             std::scoped_lock lock(c.mutex);
             c.sending = false;
@@ -1040,7 +1038,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.auto-gift"), StringView("Auto Gift"),
-        StringView("Cabbird / mowuwuwu"), StringView("1.0.0"),
+        StringView("Cabbird / mowuwuwu / CarolBicsi"), StringView("1.0.1"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

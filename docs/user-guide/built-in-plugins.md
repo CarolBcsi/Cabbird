@@ -1,6 +1,6 @@
 # 内建插件
 
-当前源码构建包含 65 个内建插件，其中 62 个为普通功能，3 个仅在开发者模式下显示。五个独立外观插件与「外观工具（五合一）」都在同一个运行包中，任选一组启用。历史 Release 以实际包为准。先在插件管理器中启用插件，窗口内另有“启用”开关的功能，还需打开该开关。
+当前源码构建包含 66 个内建插件，其中 63 个为普通功能，3 个仅在开发者模式下显示。五个独立外观插件与「外观工具（五合一）」都在同一个运行包中，任选一组启用。历史 Release 以实际包为准。先在插件管理器中启用插件，窗口内另有“启用”开关的功能，还需打开该开关。
 关闭窗口不会停用插件，停止或卸载请使用插件管理器。
 
 | 插件 | 插件 ID | 作者 | 功能 |
@@ -18,6 +18,7 @@
 | 奇波放生（Kibo Release） | `cabbird.kibo-release` | Cabbird / Sakuya / CarolBicsi | 按规则放生、批量锁定或解锁仓库奇波，并导出包裹、家园与奇波数据 |
 | 家园奇波排班（Home Kibo Planner） | `cabbird.home-kibo-planner` | 帕鲁 / CarolBicsi | 扫描家园岗位、推荐并执行派驻、一键撤回在岗奇波 |
 | 家园自动化（Home Automation） | `cabbird.home-automation` | Cabbird / Sakuya / Compeador / doughnutbean / laoyb / Stars426 / subsharp / YuFermion / CarolBicsi | 浇水、收获、补种、牧场与家园奖励，石磨加工作物，孵蛋、烹饪、多步生产规划、特殊加工与家园出售 |
+| 一键送礼（Auto Gift） | `cabbird.auto-gift` | Cabbird / mowuwuwu / CarolBicsi | 为勾选的角色批量送礼，按偏好、好感值、保留数量和每日上限安排 |
 | 自动购买（Auto Shop） | `cabbird.auto-shop` | Cabbird / Compeador / Stars426 / CarolBicsi | 家园、闪亮奇珍与尤尼 NPC 商店按勾选、库存与保留余额自动购买 |
 | 宿舍外观外穿（Dorm Outfit） | `cabbird.dorm-outfit` | Sakuya, CarolBicsi | 在大世界显示宿舍外观；部分衣物僵硬、穿模和脚部变形问题仍未解决 |
 | 特殊外观与不透明度 | `cabbird.special-dorm-outfit` | Lazarites / CarolBicsi | 专属造型、材质、分组不透明度与肤色覆盖 |
@@ -162,6 +163,7 @@
 | 装备助手 | `config-equip-helper-settings.json` |
 | 抽卡记录 | `config-gacha-tracker-settings.json` |
 | 奇波技能图鉴自动机 | `config-kibo-skill-auto-settings.json` |
+| 一键送礼（Auto Gift） | `config-auto-gift-settings.json` |
 | 捕捉推送（CaptureNotify） | `config-capture-notify-settings.json` |
 | 对象检查器 | `config-object-inspector-settings.json` |
 | 蝴蝶/蝙蝠灭杀计划（Butterfly/Bat Extermination Plan） | `config-butterfly-loop-settings.json` |
@@ -323,6 +325,15 @@ GPU 频率、温度和功耗沿用 NVIDIA NVML，其他显卡的这些项目显�
 
 保存项：六个屏幕位置、间距和各显示项开关。关闭设置窗口后状态条继续显示，从插件管理器重新打开设置；停用插件会停止状态条与硬件采样。
 设置保留 Anomaly 的 `key=value` 编解码，通过宿主配置服务保存为 JSON 字符串，编辑后由 Worker 落盘，停止时补存。
+
+## 一键送礼（Auto Gift）
+
+点击「刷新」读取已拥有的角色、当前好感和背包礼物。勾选目标角色或选择「全选未满级」，按需设置每种礼物的保留数量，再点击「开始送礼」。可随时停止后续赠送，已经发出的请求不会撤回。
+
+- 「仅送偏好」只用角色喜欢的礼物。「偏好优先」会在偏好礼物不足时改用普通礼物。「最高好感」优先使用单份好感值最高的礼物。
+- 默认开启满级防溢出。剩余好感不足一份时可允许最后一份略有溢出。关闭保护时按所需数量向上取整。
+- 单角色每日上限优先读取游戏表，无法读取时用手动值，手动值 0 表示不额外限制。全体角色共享的上限按游戏提供的计数另行检查。
+- 每次只提交一笔赠送。核对目标角色和背包变化后至少间隔 250 毫秒再送，6 秒未确认则跳过该角色。选择、策略、溢出开关、保留数量和手动上限都会保存。
 
 ## 多队伍智能合轴（Adaptive Team Rotation）
 

@@ -1,5 +1,11 @@
 # 日服游戏更新后的 metadata dump 指引
 
+## 2026-12-26 日服复核
+
+E 盘 GameAssembly、原始 metadata、现有整理 metadata 的 SHA-256 分别与下文 B5AF96…244F、D04256…1433、407F20…3030 匹配。继续用 current-jp-35107086-2026-12-17/dump.cs 与 JP/tables，不重做提取。表版本仍标明 client_version 为 unverified。
+
+AutoGift 的 TDGameTable.GetData(string) 位于 946731，枚举键为 VString。game.json 中 HERO_FAVORABILITY_GIFT_NUM 和 HERO_FAVORABILITY_ALL_GIFT_NUM 分别为 10 和 20。HeroData.dailyGiftNum 为 uint（1066900），MyPlayerData.baseInfoData、PlayerInfoData.id/giftInfo、Protocal.Cs.HeroSendGiftInfo.get_giftNum() 见 1066989、1067230、1067250、2216325。GiftManager.reqSendgift(CSSendHeroGift) 为实例 void，四个设置参数均为 uint。hero_favorability_gift.json 的十种礼物均在 common_item.json 对应类型 110，空偏好名单的列说明为全员喜爱，hero_favorability_exp.json 为 0–10 级。运行时使用游戏表，资料不证明真实结算、总量更新时间或跨日行为。
+
 2026-12-23 奖励 ABI 更正。既有配对 dump.cs 第 46892 行 Gameplay.UI.Manager.Reward.InteractType 为 class，不能与 WorldInteract 下同名 enum 混淆。ShowReward 的列表、Rewards、RewardShowBundle 重载及 ShowItemServerRewardsNotSort 对应参数在原生 detour 必须为对象指针。只核对参数数目和方法名不足以验证 ABI，须核对完整命名空间、引用/值类型、每个参数宽度及静态/实例接收者。四次既有崩溃对象地址丢失高 32 位，离线生产 detour 高位指针回归修前失败、修后通过。当前客户端安装目录实查为 E:/YostarGames/AZUPRO_JP，下面 D 盘路径属于历史记录；本轮仍按用户指定沿用可读 dump 和 JP 表，未重新生成或证明全部新客户端二进制匹配。
 
 2026-12-23 再核当前 E 盘安装文件，GameAssembly.dll 为 311160832 字节，SHA256 B5AF96A0DF164E246C9C5C89DD8B83CE7359F32D2A390E61681629A0F0EB244F，与上述配对源一致。原始 metadata 文件为 55575188 字节，SHA256 D042563F687437470B9B1E731A9DD4D5C27E592D3972AA1A2DB5411399511433；它与可读输出是不同文件，不混用两者哈希，本轮只读取既有输出。
