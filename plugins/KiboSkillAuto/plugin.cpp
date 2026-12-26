@@ -280,7 +280,7 @@ void DrawProgress(Context& c, const CabbirdUiServiceV1* ui, const Engine& d) {
             break;
         case Event::Progress: ui->text(ui->user,StringView(Format(c,"event.progress","Catalog gain: {0}",{std::to_string(notice.value)}))); break;
         case Event::Unconfirmed: ui->text(ui->user,StringView(Format(c,"event.missed","Slot {0}: cast unconfirmed",{std::to_string(notice.value)}))); break;
-        case Event::Complete: Print(c,ui,"event.complete","No eligible tasks left"); break;
+        case Event::Complete: Print(c,ui,"event.complete","All active skill tasks completed"); break;
         case Event::SingleDone: Print(c,ui,"event.step","Step finished"); break;
         case Event::Swapped: Print(c,ui,"event.swapped","Formation confirmed"); break;
         case Event::Entered: Print(c,ui,"event.entered","Dungeon loaded"); break;
@@ -291,7 +291,31 @@ void DrawProgress(Context& c, const CabbirdUiServiceV1* ui, const Engine& d) {
         }
     }
 }
+struct UiEnd {
+    const CabbirdUiServiceV1* ui;
+    void (CABBIRD_CALL *end)(void*);
+    ~UiEnd() { end(ui->user); }
+};
+void ShowCoverage(Context& c,const CabbirdUiServiceV1* ui,const Engine& d) {
+    if (d.unverified) ui->text_wrapped(ui->user,StringView(Format(c,"stats.unverified",
+        "No live task for {0} species. Open the catalog and rescan to verify remaining progress",
+        {std::to_string(d.unverified)})));
+}
 void Controls(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& s,bool& changed){
+    if (ui->button_enabled(ui->user,StringView(c.text.Text("guide.title","Quick Start")),0,0,1)) {
+        s.showGuide = !s.showGuide;
+        changed = true;
+    }
+    if (s.showGuide) {
+        ui->text_wrapped(ui->user,StringView(c.text.Text("guide.step1",
+            "1. Scan the catalog and review the planned batches. Working Kibo are excluded by default")));
+        ui->text_wrapped(ui->user,StringView(c.text.Text("guide.step2",
+            "2. Daily Entrust swaps overworld Kibo and exits after each run. Abyss uses a separate formation and retries until the batch changes")));
+        ui->text_wrapped(ui->user,StringView(c.text.Text("guide.step3",
+            "3. Start the workflow. Each batch casts skills in up to three slots. Allow duplicates to train multiple Kibo of one species")));
+        ui->text_wrapped(ui->user,StringView(c.text.Text("guide.note",
+            "Optional acquisitions spend resources after the last batch. Stop cancels future actions and leaves submitted requests to settle")));
+    }
     Button(c,ui,"action.scan","Scan Catalog & Kibo",Action::Scan,!d.running && !d.settling);
     ui->same_line(ui->user,0,8);
     if (s.FillEnabled()) Button(c,ui,"action.start_fill","Start with selected acquisitions",Action::Start,!d.running && !d.settling);
@@ -327,6 +351,7 @@ void Controls(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& 
     ui->text(ui->user,StringView(Format(c,"stats.runs","Runs: {0} | Confirmed casts: {1} | Stalls: {2}",{std::to_string(d.runs),std::to_string(d.casts),std::to_string(d.stalls)})));
     if(!s.farmMode && !d.resolvedName.empty())ui->text(ui->user,StringView(Format(c,"stats.dungeon","Dungeon: {0} [{1}]",{d.resolvedName,std::to_string(d.Target())})));
     DrawProgress(c, ui, d);
+    ShowCoverage(c,ui,d);
     if (d.observedOnly) Print(c,ui,"error.preview","Sync preview only; live catalog unavailable");
     if (d.incomplete) ui->text(ui->user,StringView(Format(c,"error.incomplete",
         "Missing task chains for {0} eligible species; rescan",{std::to_string(d.incomplete)})));
@@ -382,10 +407,11 @@ void AcquisitionLog(Context& c,const CabbirdUiServiceV1* ui,const Engine& d) {
         Button(c,ui,"action.stop","Stop",Action::Stop);
     }
     if (!d.sourceError.empty()) Print(c,ui,"error.sources","Acquisition data unavailable, rebind and scan again");
+    ShowCoverage(c,ui,d);
     if (!d.acquisition) {
         if (d.observedOnly) Print(c,ui,"error.preview","Sync preview only; live catalog unavailable");
         else if (d.incomplete) Print(c,ui,"error.catalog","Live skill catalog incomplete; rescan before continuing");
-        else if (!d.catalog.empty() && d.sourceError.empty()) Print(c,ui,"source.none","All remaining tasks have an owned Kibo");
+        else if (!d.catalog.empty() && !d.unverified && d.sourceError.empty()) Print(c,ui,"source.none","All remaining tasks have an owned Kibo");
         return;
     }
     const auto& plan = *d.acquisition;
@@ -438,19 +464,22 @@ void Workflow(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& 
     int done{},missing{},todo{};for(const auto& e:d.catalog){done+=e.done;missing+=!e.done&&e.available.empty();todo+=!e.done&&!e.available.empty();}
     ui->text(ui->user,StringView(Format(c,"stats.catalog","Catalog: {0} | Ready: {1} | Missing: {2} | Done: {3}",{std::to_string(d.catalog.size()),std::to_string(todo),std::to_string(missing),std::to_string(done)})));
     ui->text(ui->user,StringView(Format(c,"stats.plan","Batches: {0} | Planned runs: {1}",{std::to_string(d.plan.batches),std::to_string(d.plan.runs)})));
+    ShowCoverage(c,ui,d);
     if (d.acquisition) SummaryLine(c,ui,*d.acquisition);
     if(ui->begin_table(ui->user,StringView("##ksa_plan"),5,CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP,0,180)){
+        UiEnd table{ui,ui->end_table};
         ui->table_next_row(ui->user);
         for(const auto& label:std::array<std::pair<const char*,const char*>,5>{{{"col.batch","Batch"},{"col.slot1","Slot 1"},{"col.slot2","Slot 2"},{"col.slot3","Slot 3"},{"col.runs","Runs"}}}){ui->table_next_column(ui->user);Print(c,ui,label.first,label.second);}
         for(const auto& batch:d.plan.preview){
             ui->table_next_row(ui->user);ui->table_next_column(ui->user);ui->text(ui->user,StringView(std::to_string(batch.index)));
             for(std::size_t i{};i<3;++i){ui->table_next_column(ui->user);if(i<batch.slots.size()){const auto& sl=batch.slots[i];ui->text(ui->user,StringView(Format(c,"wf.slot","{0} ({1}/{2})",{sl.name,std::to_string(sl.count),std::to_string(sl.target)})));}}
             ui->table_next_column(ui->user);ui->text(ui->user,StringView(std::to_string(batch.runs)));
-        }ui->end_table(ui->user);
+        }
     }
     Combo(c,ui,"wf.view","Catalog View",s.view,{{"view.todo","Ready"},{"view.missing","Missing"},{"view.done","Done"},{"view.all","All"},{"view.unowned","Unowned"}},changed);
     Input(c,ui,"wf.filter","Filter by Name/ID",s.filter,changed);
     if(ui->begin_table(ui->user,StringView("##ksa_catalog"),7,CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP,0,220)){
+        UiEnd table{ui,ui->end_table};
         ui->table_next_row(ui->user);
         for(const auto& label:std::array<std::pair<const char*,const char*>,7>{{{"col.kibo","Kibo"},{"col.id","ID"},{"col.progress","Progress"},{"col.remaining","Left"},{"col.idle","Idle"},{"col.working","Working"},{"col.source","Source"}}}){ui->table_next_column(ui->user);Print(c,ui,label.first,label.second);}
         int shown{};for(const auto& e:d.catalog)if(Visible(e,s.view,s.filter)&&shown++<300){
@@ -459,7 +488,7 @@ void Workflow(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& 
             ui->table_next_column(ui->user);
             if (const auto* gap = d.acquisition ? d.acquisition->Find(e.species) : nullptr)
                 ui->text_wrapped(ui->user,StringView(SourceLabel(c,*gap)));
-        }ui->end_table(ui->user);
+        }
     }
 }
 void CABBIRD_CALL ReadOverride(void* raw, CabbirdGenerationHandleV1) noexcept {
@@ -475,7 +504,7 @@ void CABBIRD_CALL ReadOverride(void* raw, CabbirdGenerationHandleV1) noexcept {
         if (!patch.is_object() || patch.empty()) throw std::runtime_error("Expected workflow settings");
         auto document = Document(Settings{});
         for (auto& [key, value] : patch.items()) {
-            if (!document.contains(key) || key == "view" || key == "filter" || key == "showDebugTab" ||
+            if (!document.contains(key) || key == "view" || key == "filter" || key == "showDebugTab" || key == "showGuide" ||
                 key == "autoEvolve" || key == "autoCapture" || key == "autoHatch")
                 throw std::runtime_error("Unknown workflow setting");
             if (value.is_boolean() && (key == "excludeWorking" || key == "allowDuplicateSpecies"))
@@ -555,10 +584,16 @@ void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1* ui) noexcept {
             }
         }
         if(ui->begin_tab_bar(ui->user,StringView("##ksa_tabs"),0)){
-            if(ui->begin_tab_item(ui->user,StringView(c.text.Text("tab.control","Overview & Control")),nullptr,0,1)){Controls(c,ui,d,s,changed);ui->end_tab_item(ui->user);}
-            if(ui->begin_tab_item(ui->user,StringView(c.text.Text("tab.workflow","Catalog & Workflow")),nullptr,0,1)){Workflow(c,ui,d,s,changed);ui->end_tab_item(ui->user);}
-            if(ui->begin_tab_item(ui->user,StringView(c.text.Text("tab.acquisition","Acquisition")),nullptr,0,1)){AcquisitionLog(c,ui,d);ui->end_tab_item(ui->user);}
-            if(s.showDebugTab&&ui->begin_tab_item(ui->user,StringView(c.text.Text("tab.debug","Step Tests")),nullptr,0,1)){Debug(c,ui,d,s);ui->end_tab_item(ui->user);}ui->end_tab_bar(ui->user);
+            UiEnd bar{ui,ui->end_tab_bar};
+            const auto tab = [&](const std::string& label, auto render) {
+                if (!ui->begin_tab_item(ui->user,StringView(label),nullptr,0,1)) return;
+                UiEnd item{ui,ui->end_tab_item};
+                render();
+            };
+            tab(c.text.Text("tab.control","Overview & Control"),[&]{Controls(c,ui,d,s,changed);});
+            tab(c.text.Text("tab.workflow","Catalog & Workflow"),[&]{Workflow(c,ui,d,s,changed);});
+            tab(c.text.Text("tab.acquisition","Acquisition"),[&]{AcquisitionLog(c,ui,d);});
+            if (s.showDebugTab) tab(c.text.Text("tab.debug","Step Tests"),[&]{Debug(c,ui,d,s);});
         }if(changed)Persist(c,ParseSettings(Document(s).dump()));
     }catch(...){Log(c,"Kibo skill UI failed");}
 }
@@ -644,5 +679,5 @@ void CABBIRD_CALL Unload(void* raw) noexcept {try{delete static_cast<Context*>(r
 }
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor){
     if(!descriptor||descriptor->struct_size<sizeof(*descriptor)||descriptor->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
-    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / z1364525045 / CarolBicsi"),StringView("1.1.0"),Load,Start,Stop,Unload,Update,Draw};return Ok();
+    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / z1364525045 / CarolBicsi"),StringView("1.1.1"),Load,Start,Stop,Unload,Update,Draw};return Ok();
 }

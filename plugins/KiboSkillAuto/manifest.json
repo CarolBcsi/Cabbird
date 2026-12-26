@@ -5,7 +5,7 @@
   "description": "Run Daily or Abyss skill tasks and optionally evolve, catch or hatch missing Kibo.",
   "author": "mayuzumi / z1364525045 / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "entry": "plugin.dll",
   "api": {"major": 1, "minMinor": 0, "maxMinor": 0},
   "games": ["ap"],

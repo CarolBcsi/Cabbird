@@ -22,6 +22,7 @@ struct ScanResult {
     bool observedOnly{};
     std::shared_ptr<const Acquisition> acquisition;
     std::string sourceError;
+    int unverified{};
 };
 enum class Phase { Idle, Swap, Enter, WaitDungeon, Cast, Exit, WaitWorld, AbyssEnter, AbyssReady,
     Activate, Check, Retry, WaitRetry, Quit, AbyssWorld, Fill };
@@ -39,7 +40,7 @@ public:
     std::vector<Guid> heroes; std::deque<Notice> notices;
     int runs{}, casts{}, stalls{}, workingMode{}, slot{}, castStep{}, retries{}, switchAttempts{};
     bool running{}, pendingCheck{}, resetSeen{}, observedOnly{}, settling{};
-    int incomplete{};
+    int incomplete{}, unverified{};
     double timer{}, clock{}; std::string error, dungeonReport;
     int resolvedId{}, resolvedEntrust{}, resolvedMode{1}; std::string resolvedName, resolvedKind;
 
@@ -54,7 +55,7 @@ public:
         SetPhase(Phase::Idle);
         const auto pending = std::count_if(catalog.begin(),catalog.end(),[](const Entry& e){return !e.done;});
         if (pending) Notify(Event::Remaining,static_cast<int>(pending));
-        else Notify(Event::Complete);
+        else if (!unverified) Notify(Event::Complete);
     }
     void Exhausted() {
         if ((single == Action::None || single == Action::Acquire) && options.FillEnabled() && acquisition && !acquisition->missing.empty()) {
@@ -88,6 +89,7 @@ public:
         pets = std::move(scanned.pets);
         observedOnly = scanned.observedOnly;
         incomplete = scanned.incomplete;
+        unverified = scanned.unverified;
         acquisition = std::move(scanned.acquisition);
         sourceError = std::move(scanned.sourceError);
         plan = BuildPlan(catalog,options.allowDuplicateSpecies);
@@ -247,7 +249,14 @@ public:
                 SetPhase(Phase::WaitDungeon); break;
             }
             if (!sent) {
-                if (batch) Validate(b);
+                // Other slots can finish between the first progress sample
+                // and this dispatch. Rotate without counting the same run twice.
+                if (single != Action::None) Validate(b);
+                else if (Progress(b).second) {
+                    if (!Prepare(b)) { Exhausted(); break; }
+                    SetPhase(Phase::Swap);
+                    break;
+                }
                 resolvedMode = modes.at(modeIndex); sent = true; timer = 0;
                 if (!b.Enter(resolvedMode, Target(), options.dungeonIdOverride || resolvedKind != "entrust" ? Target() : resolvedEntrust)) {
                     if (++modeIndex >= modes.size()) throw std::runtime_error("Dungeon entry route unavailable");
@@ -336,7 +345,8 @@ public:
                     AccountProgress(gained,done);
                     if (done) { SetPhase(Phase::Quit); break; }
                 }
-            } else Validate(b);
+            } else if (single == Action::StepRetry) Validate(b);
+            else if (Progress(b).second) { SetPhase(Phase::Quit); break; }
             retryPosition = scene.position; resetSeen = false; b.Retry(); SetPhase(Phase::WaitRetry); break;
         case Phase::WaitRetry: {
             b.DismissPopup(clock); double distance{};
@@ -397,10 +407,10 @@ private:
             b.Fire(); retries = 1; lastFire = 0; castStep = 3; timer = 0;
         } else if (castStep == 3) {
             const auto current = b.SkillStatus();
+            if (current.id != beforeSkill.id) throw std::runtime_error("Active Kibo skill changed");
             if (CastConfirmed(current, beforeSkill)) { ++casts; Notify(Event::Cast); castStep = 4; timer = 0; }
             else if (timer >= 1.8) { Notify(Event::Unconfirmed, slot + 1); castStep = 4; timer = 0; }
             else if (timer - lastFire >= .12) {
-                if (current.id != beforeSkill.id) throw std::runtime_error("Active Kibo skill changed");
                 if (!Pending(b,expected)) { castStep = 4; timer = 0; return; }
                 b.Fire(); lastFire = timer; ++retries;
             }

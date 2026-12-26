@@ -147,6 +147,10 @@ public:
             result.observedOnly = true;
         }
         result.incomplete = static_cast<int>(read.incomplete.size());
+        // An absent live task is not evidence of completion or a missing pet.
+        if (!result.observedOnly)
+            for (int species : definitions)
+                if (!candidates.contains(species) && !read.tasks.contains(species)) ++result.unverified;
         result.entries = Catalog(read.tasks,rows,result.pets,exclude);
         for (auto& e : result.entries) {
             auto* row = Row("TDPet",e.species);
@@ -424,7 +428,7 @@ public:
                 d.name = names;
                 if (d.dungeon <= 0) d.dungeon = d.id;
                 out<<table<<'\t'<<d.id<<'\t'<<d.dungeon<<'\t'<<d.level<<'\t'<<names<<'\n';
-                if(keyword.empty()||names.find(keyword)!=std::string::npos||std::to_string(d.id)==keyword)result.push_back(std::move(d));
+                if (MatchesDungeon(d,keyword)) result.push_back(std::move(d));
             });
         } report=out.str(); return result;
     }

@@ -198,6 +198,16 @@ inline std::vector<FormationSlot> WearPets(std::vector<FormationSlot> current, c
     return current;
 }
 struct Dungeon { int id{}, dungeon{}, level{}, mode{}; std::string kind, name, source; };
+inline bool MatchesDungeon(const Dungeon& row, std::string_view keyword) {
+    if (keyword.empty() || row.name.find(keyword) != std::string::npos ||
+        std::to_string(row.id) == keyword || std::to_string(row.dungeon) == keyword) return true;
+    // JP dungeon_material 101 (silver), identified by both table keys.
+    // Preserve the original search term when the client renders Japanese text.
+    if (row.kind != "material" || row.id < 10101 || row.id > 10106) return false;
+    constexpr int dungeons[] = {3580, 3710, 3820, 31290, 31410, 31810};
+    return row.dungeon == dungeons[row.id - 10101] &&
+        (keyword == "\u94f6\u5149\u95ea\u95ea" || keyword == "\u9280\u5149\u9583\u9583");
+}
 inline void SortDungeons(std::vector<Dungeon>& rows) {
     std::stable_sort(rows.begin(), rows.end(), [](const Dungeon& a, const Dungeon& b) {
         const int la = a.level > 0 ? a.level : 9999, lb = b.level > 0 ? b.level : 9999;
@@ -222,6 +232,7 @@ struct Skill {
     std::optional<float> cooldown; int id{}, currentId{}, currentSlot{};
 };
 inline bool CastConfirmed(const Skill& skill, const Skill& before) {
+    if (!before.id || skill.id != before.id) return false;
     if (skill.cooldown && before.cooldown && *skill.cooldown > *before.cooldown + .01f &&
         *skill.cooldown > -1e6f) return true;
     return (skill.currentSlot == 5 && before.currentSlot != 5) ||

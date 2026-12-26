@@ -7,7 +7,7 @@ namespace ksa {
 inline constexpr auto ConfigId = "kibo-skill-auto-settings";
 inline constexpr unsigned ConfigVersion = 1;
 struct Settings : Options {
-    bool showDebugTab{};
+    bool showDebugTab{}, showGuide{};
     int view{};
     std::string filter;
 };
@@ -17,7 +17,7 @@ inline nlohmann::json Document(const Settings& s) {
         {"autoCapture",int(s.autoCapture)},{"autoEvolve",int(s.autoEvolve)},{"autoHatch",int(s.autoHatch)},
         {"allowDuplicateSpecies",int(s.allowDuplicateSpecies)},{"swapDelay",s.swapDelay},
         {"enterWait",s.enterWait},{"castDelay",s.castDelay},{"exitWait",s.exitWait},
-        {"stallLimit",s.stallLimit},{"showDebugTab",int(s.showDebugTab)},{"view",s.view},{"filter",s.filter}};
+        {"stallLimit",s.stallLimit},{"showDebugTab",int(s.showDebugTab)},{"showGuide",int(s.showGuide)},{"view",s.view},{"filter",s.filter}};
 }
 inline Settings ParseSettings(std::string_view text) {
     Settings s; const auto j = nlohmann::json::parse(text);
@@ -38,7 +38,7 @@ inline Settings ParseSettings(std::string_view text) {
     }
     number("swapDelay",s.swapDelay,.05,10); number("enterWait",s.enterWait,.1,20);
     number("castDelay",s.castDelay,.02,10); number("exitWait",s.exitWait,.2,20);
-    number("stallLimit",s.stallLimit,1,20); number("showDebugTab",s.showDebugTab,0,1); number("view",s.view,0,4);
+    number("stallLimit",s.stallLimit,1,20); number("showDebugTab",s.showDebugTab,0,1); number("showGuide",s.showGuide,0,1); number("view",s.view,0,4);
     if (j.contains("dungeonKeyword")) s.dungeonKeyword = j.at("dungeonKeyword").get<std::string>();
     if (j.contains("filter")) s.filter = j.at("filter").get<std::string>();
     if (s.dungeonKeyword.size() > 480 || s.filter.size() > 480) throw std::runtime_error("Setting text is too long");
@@ -48,7 +48,7 @@ inline std::string SettingsSchema() {
     nlohmann::json p;
     for (const auto* key : {"farmMode","enterMode","dungeonIdOverride","excludeWorking","allowDuplicateSpecies","stallLimit","showDebugTab","view"})
         p[key] = {{"type","integer"},{"minimum",0},{"maximum",2000000000}};
-    for (const auto* key : {"autoCapture","autoEvolve","autoHatch"})
+    for (const auto* key : {"autoCapture","autoEvolve","autoHatch","showGuide"})
         p[key] = {{"type","integer"},{"minimum",0},{"maximum",1}};
     for (const auto* key : {"swapDelay","enterWait","castDelay","exitWait"}) p[key] = {{"type","number"},{"minimum",0},{"maximum",20}};
     for (const auto* key : {"dungeonKeyword","filter"}) p[key] = {{"type","string"},{"maxLength",480}};
