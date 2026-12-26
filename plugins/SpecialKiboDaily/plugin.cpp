@@ -1,4 +1,5 @@
-#include "il2cpp_runtime.hpp"
+#include <cabbird/plugin_support/native_runtime.hpp>
+#include <cabbird/sdk/config_save_queue.hpp>
 #include "calendar_data.hpp"
 
 #include <cabbird/sdk/cpp.hpp>
@@ -22,6 +23,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -37,7 +39,35 @@ namespace {
 using cabbird::sdk::Ok;
 using cabbird::sdk::StringView;
 using cabbird::sdk::Succeeded;
-using namespace gather_egg;
+namespace rt {
+using Object = cabbird::plugins::native::Object;
+using ClassInfo = cabbird::plugins::native::ClassInfo;
+
+class Runtime final : public cabbird::plugins::native::Runtime {
+public:
+    using Base = cabbird::plugins::native::Runtime;
+    using Base::Base;
+
+    [[nodiscard]] ClassInfo* ClassOf(Object* object) const {
+        return object ? Api().v1.il2cpp_object_get_class(object) : nullptr;
+    }
+
+    [[nodiscard]] std::optional<std::string> ReadString(Object* object) const {
+        if (!object || TypeName(object) != "System.String") return std::nullopt;
+        return View().ReadString(object);
+    }
+
+    Object* GetProperty(Object* object, std::string_view name, std::string_view type) {
+        if (!object) throw std::runtime_error("Managed property receiver is null");
+        return Invoke(Method(ClassOf(object), "get_" + std::string(name), type), object);
+    }
+
+    template <class T>
+    T PropertyValue(Object* object, std::string_view name, std::string_view type = cabbird::plugins::native::ScalarName<T>()) {
+        return Value<T>(GetProperty(object, name, type), type);
+    }
+};
+}
 
 CabbirdStatusV1 MakeStatus(std::uint32_t code) noexcept {
     return {code, 0u, {nullptr, 0u}};
@@ -48,15 +78,21 @@ CabbirdStatusV1 MakeStatus(std::uint32_t code) noexcept {
      (table)->struct_size >= offsetof(CabbirdUiServiceV1, field) + sizeof((table)->field) && \
      (table)->field != nullptr)
 
+std::string ReportDate(const SYSTEMTIME& local) {
+    using namespace std::chrono;
+    const year_month_day day{year{local.wYear}, month{local.wMonth}, std::chrono::day{local.wDay}};
+    if (!day.ok()) return {};
+    // Subtract a calendar day before 04:00, even across a DST change.
+    const year_month_day date{sys_days{day} - days{local.wHour < 4 ? 1 : 0}};
+    char text[32]{};
+    std::snprintf(text, sizeof(text), "%04d-%02u-%02u", int(date.year()), unsigned(date.month()), unsigned(date.day()));
+    return text;
+}
+
 std::string LocalDate() {
-    // Use a 04:00 local-time day boundary: between midnight and 04:00 the
-    // statistic still belongs to the previous day.
-    const std::time_t shifted = std::time(nullptr) - 4 * 60 * 60;
-    const std::tm* now = std::localtime(&shifted);
-    if (!now) return {};
-    char date[32]{};
-    std::strftime(date, sizeof(date), "%Y-%m-%d", now);
-    return date;
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    return ReportDate(now);
 }
 
 std::string CalendarDayText(const cabbird::sdk::Localizer& text, const SYSTEMTIME& now) {
@@ -157,7 +193,19 @@ struct Ledger {
     std::vector<CaptureEntry> captures;
 };
 
-struct Context {
+struct DailyRecords {
+    Ledger ledger;
+    std::uint64_t baselineCount{};
+    std::set<std::uint64_t> killedUnits;
+    std::vector<CaptureEntry> normalCaptures, eggCaptures;
+    std::string normalDate, eggDate;
+    std::set<std::uint64_t> normalSeen;
+    bool normalBaseline{};
+};
+
+using PlayerRecords = std::map<std::string, DailyRecords>;
+
+struct Context : DailyRecords {
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
 
     cabbird::sdk::Localizer text;
@@ -169,32 +217,24 @@ struct Context {
     const CabbirdStorageServiceV1* storage{};
     const CabbirdSchedulerServiceV1* scheduler{};
     CabbirdUnityMethodHookInfoV1 deathHookInfo{sizeof(CabbirdUnityMethodHookInfoV1)};
-    std::uintptr_t deathPassthrough{};
     CabbirdUnityMethodHookInfoV1 dyingHookInfo{sizeof(CabbirdUnityMethodHookInfoV1)};
-    std::uintptr_t dyingPassthrough{};
     std::uint64_t nextDeathHookTry{};
     inline static std::atomic<Context*> active{};
     CabbirdGenerationHandleV1 window{};
     std::atomic<bool> running{};
     std::mutex mutex;
-    Ledger ledger;
     bool waiting{true};
-    std::uint64_t baselineCount{};
-    std::set<std::uint64_t> killedUnits;
-int skdPage{};  // 0 = today summary, 1 = today's captured special details
-std::uint64_t selectedCapture{};
-std::vector<CaptureEntry> normalCaptures;
-std::vector<CaptureEntry> eggCaptures;
-    std::string normalDate, eggDate;
-std::set<std::uint64_t> normalSeen;
-bool normalBaseline{};
-std::uint64_t selectedNormal{};
-std::uint64_t selectedEgg{};
-std::int32_t playerLevel{};
-std::int32_t selectedLabor{};
+    std::string account;
+    PlayerRecords inactive;
+    std::optional<DailyRecords> legacy, upstreamLegacy;
+    int archive{};
+    int skdPage{};
+    std::uint64_t selectedCapture{}, selectedNormal{}, selectedEgg{};
+    std::int32_t selectedLabor{};
+    cabbird::sdk::ConfigSaveQueue settings;
     std::mutex persistMutex;
     std::string pendingLedger, pendingNormal, pendingEgg;
-    bool ledgerDirty{}, normalDirty{}, eggDirty{};
+    std::set<std::string> loadPlayers, savePlayers;
     CabbirdGenerationHandleV1 persistTask{};
     bool persistStopping{};
     std::chrono::steady_clock::time_point nextPoll{};
@@ -209,7 +249,7 @@ std::string SerializeCaptures(const std::vector<CaptureEntry>& captures, bool eg
 constexpr std::string_view kLedgerPath = "daily-ledger.txt";
 constexpr std::string_view kNormalPath = "normal-captures.tsv";
 constexpr std::string_view kEggPath = "egg-captures.tsv";
-constexpr std::string_view kNormalSeenPath = "normal-seen.txt";
+std::string PlayerPath(const std::string& id) { return "daily-" + id + ".json"; }
 
 enum class StateRead { Missing, Present, Failed };
 
@@ -241,7 +281,7 @@ void LogPersistFailure(Context& c, std::string_view path, std::uint32_t code,
 }
 
 bool HasPendingWrites(const Context& c) noexcept {
-    return c.ledgerDirty || c.normalDirty || c.eggDirty ||
+    return !c.loadPlayers.empty() || !c.savePlayers.empty() ||
         !c.pendingLedger.empty() || !c.pendingNormal.empty() || !c.pendingEgg.empty();
 }
 
@@ -254,72 +294,71 @@ void SchedulePersistLocked(Context& c, std::uint32_t delay) noexcept {
     else LogPersistFailure(c, "pending state", status.code, "schedule");
 }
 
+// All three categories for a player share a single atomic document. This
+// keeps the hatch list and the seen GUIDs in sync across a failed write.
+std::string SerializePlayer(const DailyRecords& day) {
+    return nlohmann::json{
+        {"version", 1}, {"baseline", day.ledger.baseline}, {"baselineCount", day.baselineCount},
+        {"ledger", SerializeLedger(day.ledger)},
+        {"normal", SerializeCaptures(day.normalCaptures, false, day.normalDate, &day.normalSeen, day.normalBaseline)},
+        {"eggs", SerializeCaptures(day.eggCaptures, true, day.eggDate)}
+    }.dump();
+}
+
+bool ReadPlayer(Context& c, const std::string& key);
+
 bool FlushPersist(Context& c) {
+    std::set<std::string> loadPlayers, savePlayers;
     std::string ledger, normal, eggs;
-    bool ledgerDirty{}, normalDirty{}, eggDirty{};
     {
         std::scoped_lock lock(c.persistMutex);
-        ledgerDirty = std::exchange(c.ledgerDirty, false);
-        normalDirty = std::exchange(c.normalDirty, false);
-        eggDirty = std::exchange(c.eggDirty, false);
+        loadPlayers.swap(c.loadPlayers);
+        savePlayers.swap(c.savePlayers);
         ledger.swap(c.pendingLedger);
         normal.swap(c.pendingNormal);
         eggs.swap(c.pendingEgg);
     }
-    const auto write = [&](std::string_view path, std::string& bytes, bool dirty,
-                           bool Context::* dirtyFlag, auto snapshot) {
-        if (bytes.empty() && !dirty) return true;
-        CabbirdStatusV1 status = MakeStatus(CABBIRD_STATUS_V1_FAILED);
+    // Copy the old config files to plugin-state once. Their content is
+    // immutable from this point, including after an account switch.
+    const auto migrate = [&](std::string_view path, std::string& bytes) {
+        if (bytes.empty()) return;
+        const auto status = c.storage->write_atomic(c.storage->user, StringView(path),
+            {reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()});
+        if (Succeeded(status)) bytes.clear();
+        else LogPersistFailure(c, path, status.code);
+    };
+    migrate(kLedgerPath, ledger);
+    migrate(kNormalPath, normal);
+    migrate(kEggPath, eggs);
+    for (const auto& id : loadPlayers) {
+        bool loaded{};
+        try { loaded = ReadPlayer(c, id); } catch (...) {}
+        // Never overwrite an unreadable file with an empty day. A later
+        // scan may request another read once the storage error is fixed.
+        if (!loaded) LogPersistFailure(c, "player history", CABBIRD_STATUS_V1_FAILED, "read");
+    }
+    for (auto it = savePlayers.begin(); it != savePlayers.end();) {
+        auto status = MakeStatus(CABBIRD_STATUS_V1_FAILED);
         try {
-            if (dirty) {
-                bytes.clear();
-                bytes = snapshot();
+            DailyRecords day;
+            {
+                std::scoped_lock lock(c.mutex);
+                const auto& active = static_cast<const DailyRecords&>(c);
+                day = *it == c.account ? active : c.inactive.at(*it);
             }
-            status = c.storage->write_atomic(c.storage->user, StringView(path),
+            const auto bytes = SerializePlayer(day);
+            status = c.storage->write_atomic(c.storage->user, StringView(PlayerPath(*it)),
                 {reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()});
         } catch (...) {}
-        if (Succeeded(status)) {
-            bytes.clear();
-            return true;
+        if (Succeeded(status)) it = savePlayers.erase(it);
+        else {
+            LogPersistFailure(c, "player history", status.code);
+            ++it;
         }
-        if (dirty && bytes.empty()) {
-            std::scoped_lock lock(c.persistMutex);
-            c.*dirtyFlag = true;
-        }
-        LogPersistFailure(c, path, status.code);
-        return false;
-    };
-    const auto ledgerSaved = write(kLedgerPath, ledger, ledgerDirty, &Context::ledgerDirty, [&] {
-        Ledger snapshot;
-        {
-            std::scoped_lock lock(c.mutex);
-            snapshot = c.ledger;
-        }
-        return SerializeLedger(snapshot);
-    });
-    const auto captureSnapshot = [&](bool eggs) {
-        std::vector<CaptureEntry> captures;
-        std::string date;
-        std::set<std::uint64_t> seen;
-        bool baseline{};
-        {
-            std::scoped_lock lock(c.mutex);
-            captures = eggs ? c.eggCaptures : c.normalCaptures;
-            date = eggs ? c.eggDate : c.normalDate;
-            if (!eggs) {
-                seen = c.normalSeen;
-                baseline = c.normalBaseline;
-            }
-        }
-        if (eggs) return SerializeCaptures(captures, true, date);
-        return SerializeCaptures(captures, false, date, &seen, baseline);
-    };
-    const auto normalSaved = write(kNormalPath, normal, normalDirty, &Context::normalDirty,
-        [&] { return captureSnapshot(false); });
-    const auto eggSaved = write(kEggPath, eggs, eggDirty, &Context::eggDirty,
-        [&] { return captureSnapshot(true); });
-    if (ledgerSaved && normalSaved && eggSaved) return true;
+    }
+    if (ledger.empty() && normal.empty() && eggs.empty() && savePlayers.empty()) return true;
     std::scoped_lock lock(c.persistMutex);
+    c.savePlayers.merge(savePlayers);
     if (c.pendingLedger.empty()) c.pendingLedger.swap(ledger);
     if (c.pendingNormal.empty()) c.pendingNormal.swap(normal);
     if (c.pendingEgg.empty()) c.pendingEgg.swap(eggs);
@@ -340,9 +379,9 @@ void CABBIRD_CALL PersistTask(void* raw, CabbirdGenerationHandleV1 task) noexcep
     } catch (...) { LogPersistFailure(c, "pending state", CABBIRD_STATUS_V1_FAILED, "schedule"); }
 }
 
-void MarkPersistDirty(Context& c, bool Context::* target) {
+void SavePlayer(Context& c) {
     std::scoped_lock lock(c.persistMutex);
-    c.*target = true;
+    c.savePlayers.insert(c.account);
     SchedulePersistLocked(c, 0u);
 }
 
@@ -413,13 +452,7 @@ std::string SerializeLedger(const Ledger& ledger) {
     return out.str();
 }
 
-void SaveLedger(Context& c) noexcept {
-    try {
-        MarkPersistDirty(c, &Context::ledgerDirty);
-    } catch (...) { LogPersistFailure(c, kLedgerPath, CABBIRD_STATUS_V1_FAILED); }
-}
-
-bool LoadLedger(Context& c, std::string_view bytes) noexcept {
+bool LoadLedger(DailyRecords& c, std::string_view bytes) noexcept {
     try {
         std::istringstream in{std::string(bytes)};
         std::string magic, date;
@@ -466,7 +499,8 @@ bool LoadLedger(Context& c, std::string_view bytes) noexcept {
                     if (end == line.size()) break;
                     begin = end + 1;
                 }
-                if (fields.size() != (magic == "SKD5" ? 13u : 12u)) return false;
+                const bool hasSource = magic == "SKD4" && fields.size() == 13u;
+                if (!hasSource && fields.size() != (magic == "SKD5" ? 13u : 12u)) return false;
                 try {
                     CaptureEntry entry{};
                     entry.guid = std::stoull(fields[0]);
@@ -482,6 +516,11 @@ bool LoadLedger(Context& c, std::string_view bytes) noexcept {
                     entry.name = fields[10];
                     entry.desc = fields[11];
                     if (magic == "SKD5") DecodeCaptureDetails(entry, fields[12]);
+                    else if (hasSource) {
+                        if (fields[12] == "egg") entry.catchLevel = 0u;
+                        else if (fields[12] == "wild") entry.catchLevel = 1u;
+                        else if (fields[12] != "unknown") return false;
+                    }
                     captures.push_back(std::move(entry));
                 } catch (...) { return false; }
             }
@@ -517,13 +556,7 @@ std::string SerializeCaptures(const std::vector<CaptureEntry>& captures, bool eg
     return out.str();
 }
 
-void SaveNormalCaptures(Context& c) noexcept {
-    try {
-        MarkPersistDirty(c, &Context::normalDirty);
-    } catch (...) { LogPersistFailure(c, kNormalPath, CABBIRD_STATUS_V1_FAILED); }
-}
-
-bool LoadNormalCaptures(Context& c, std::string_view bytes) noexcept {
+bool LoadNormalCaptures(DailyRecords& c, std::string_view bytes) noexcept {
     try {
         std::istringstream in{std::string(bytes)};
         std::string magic;
@@ -595,13 +628,7 @@ bool LoadNormalCaptures(Context& c, std::string_view bytes) noexcept {
     } catch (...) { return false; }
 }
 
-void SaveEggCaptures(Context& c) noexcept {
-    try {
-        MarkPersistDirty(c, &Context::eggDirty);
-    } catch (...) { LogPersistFailure(c, kEggPath, CABBIRD_STATUS_V1_FAILED); }
-}
-
-bool LoadEggCaptures(Context& c, std::string_view bytes) noexcept {
+bool LoadEggCaptures(DailyRecords& c, std::string_view bytes) noexcept {
     try {
         std::istringstream in{std::string(bytes)};
         std::string magic;
@@ -644,6 +671,26 @@ bool LoadEggCaptures(Context& c, std::string_view bytes) noexcept {
         c.eggCaptures = std::move(captures);
         return true;
     } catch (...) { return false; }
+}
+
+bool ReadPlayer(Context& c, const std::string& key) {
+    std::string bytes;
+    const auto state = ReadState(c.storage, PlayerPath(key), bytes);
+    if (state == StateRead::Failed) return false;
+    DailyRecords data;
+    if (state == StateRead::Present) {
+        const auto player = nlohmann::json::parse(bytes);
+        if (player.at("version") != 1 ||
+            !LoadLedger(data, player.at("ledger").get_ref<const std::string&>()) ||
+            !LoadNormalCaptures(data, player.at("normal").get_ref<const std::string&>()) ||
+            !LoadEggCaptures(data, player.at("eggs").get_ref<const std::string&>()) ||
+            data.normalDate != data.ledger.date || data.eggDate != data.ledger.date) return false;
+        data.ledger.baseline = player.at("baseline").get<bool>();
+        data.baselineCount = player.at("baselineCount").get<std::uint64_t>();
+    }
+    std::scoped_lock lock(c.mutex);
+    if (c.account != key) c.inactive.try_emplace(key, std::move(data));
+    return true;
 }
 
 bool CalculateSixStats(rt::Runtime& r, rt::Object* pet, CaptureEntry& entry) noexcept {
@@ -924,47 +971,24 @@ void ReadPetExtras(rt::Runtime& r, rt::Object* pet, CaptureEntry& entry) noexcep
             }
         } catch (...) {}
         try {
-            auto* list = r.Ref(pet, "laborInfoList");
-            for (auto* item : r.Items(list, 16u)) {
+            auto* getter = r.Method(r.ClassOf(pet), "GetLaborInfoList",
+                "System.Collections.Generic.List<Protocal.Cs.laborInfo>");
+            for (auto* item : r.Items(r.Invoke(getter, pet), 16u)) {
                 if (!item) continue;
-                int id = 0, grade = 0;
-                const auto& api = r.Api().v1;
-                auto* getId = api.il2cpp_class_get_method_from_name(r.ClassOf(item), "get_laborId", 0);
-                auto* getGrade = api.il2cpp_class_get_method_from_name(r.ClassOf(item), "get_laborGrade", 0);
-                auto unboxRawInt = [&](rt::Object* boxed, int& value) {
-                    if (!boxed) return;
-                    value = *static_cast<const int*>(r.Api().v1.il2cpp_object_unbox(boxed));
-                };
-                if (getId) unboxRawInt(r.Invoke(getId, item), id);
-                if (getGrade) {
-                    auto* boxed = r.Invoke(getGrade, item);
-                    if (boxed) grade = static_cast<std::int32_t>(
-                        *static_cast<const std::uint32_t*>(api.il2cpp_object_unbox(boxed)));
-                }
-                if (id || grade) entry.laborGrades.emplace_back(id, grade);
+                const auto id = r.PropertyValue<std::uint32_t>(item, "laborId");
+                const auto grade = r.PropertyValue<std::uint32_t>(item, "laborGrade");
+                if (id) entry.laborGrades.emplace_back(static_cast<int>(id), static_cast<int>(grade));
             }
         } catch (...) {}
         try {
-            auto readNumber = [&](rt::Object* item, const char* name) -> std::int32_t {
-                auto* cls = r.ClassOf(item);
-                if (auto* field = r.Api().v1.il2cpp_class_get_field_from_name(cls, name)) {
-                    std::int32_t value{};
-                    r.Api().v1.il2cpp_field_get_value(item, field, &value);
-                    return value;
-                }
-                std::string method = std::string("get_") + name;
-                auto* getter = r.Api().v1.il2cpp_class_get_method_from_name(cls, method.c_str(), 0);
-                auto* boxed = getter ? r.Invoke(getter, item) : nullptr;
-                return boxed ? *static_cast<const int*>(r.Api().v1.il2cpp_object_unbox(boxed)) : 0;
-            };
-            auto* list = r.Ref(pet, "comprehension");
+            auto* list = r.Ref(pet, "comprehension", "System.Collections.Generic.List<Protocal.Cs.Comprehension>");
             for (auto* item : r.Items(list, 16u)) {
                 if (!item) continue;
-                const auto attrId = readNumber(item, "attrId");
-                const auto level = readNumber(item, "level");
-                static constexpr std::array<int, 6> sixIds{5, 1, 3, 7, 230, 229};
+                const auto attrId = r.PropertyValue<std::uint32_t>(item, "attrId");
+                const auto level = r.PropertyValue<std::uint32_t>(item, "level");
+                static constexpr std::array<std::uint32_t, 6> sixIds{5, 1, 3, 7, 230, 229};
                 for (std::size_t i = 0; i < sixIds.size(); ++i)
-                    if (attrId == sixIds[i]) entry.gradeLevels[i] = level;
+                    if (attrId == sixIds[i]) entry.gradeLevels[i] = static_cast<int>(level);
             }
         } catch (...) {}
         try {
@@ -1008,58 +1032,67 @@ void ReadPetExtras(rt::Runtime& r, rt::Object* pet, CaptureEntry& entry) noexcep
     } catch (...) {}
 }
 
-bool ReadSpecialPets(rt::Runtime& r, std::vector<CaptureEntry>& out,
-    std::vector<CaptureEntry>* normals = nullptr, std::vector<rt::Object*>* normalObjects = nullptr) {
-    auto* getPm = r.TryMethod("Lens.Gameplay.Modules.Azur.AzurWorld", "get_playerMgr",
-        "Azur.Gameplay.PlayerModule.PlayerManager", {}, true);
-    auto* pm = getPm ? r.Invoke(getPm) : nullptr;
-    auto* getMp = pm ? r.TryMethod(r.ClassOf(pm), "get_myPlayerData", "Azur.Gameplay.PlayerModule.MyPlayerData") : nullptr;
-    auto* mp = getMp ? r.Invoke(getMp, pm) : nullptr;
-    auto* getPd = mp ? r.TryMethod(r.ClassOf(mp), "get_petData", "Lens.Gameplay.UI.PetStore") : nullptr;
-    auto* store = getPd ? r.Invoke(getPd, mp) : nullptr;
-    auto* own = store ? r.Ref(store, "ownPetDic") : nullptr;
-    if (!own) return false;
-    auto* petType = r.TryClass("Lens.Gameplay.UI.PetData");
-    auto* specialField = r.TryField(petType, "special", "Protocal.Cs.PetSpecialType");
-    if (!specialField) return false;
-    const auto pets = r.Items(own, 4096u);
-    if (pets.empty()) return false;
- out.reserve(pets.size());
- if (normals) normals->reserve(pets.size());
- if (normalObjects) normalObjects->reserve(pets.size());
-    for (auto* pet : pets) {
-        try {
-            if (!r.Is(pet, petType)) continue;
-            const auto guid = r.Read<std::uint64_t>(pet, "guid", "System.UInt64");
-            if (guid == 0u) continue;
-            // JP Protocal.Cs.PetSpecialType: normal = 0, five variants = 1..5.
-            const auto special = r.Read<std::int32_t>(pet, specialField);
-            if (special < 0 || special > 5) continue;
- if (special == 0u && !normals) continue;
-            CaptureEntry entry{};
-            entry.guid = guid;
-            entry.special = static_cast<std::uint32_t>(special);
-            try { entry.configId = r.Read<std::int32_t>(pet, "configId", "System.Int32"); } catch (...) {}
-            try {
-                if (auto* nameObj = r.Read<rt::Object*>(pet, "petName", "System.String"))
-                    if (auto name = r.ReadString(nameObj)) entry.name = *name;
-            } catch (...) {}
-            try { entry.lv = r.Read<std::int32_t>(pet, "lv", "System.Int32"); } catch (...) {}
-            try { entry.exp = r.Read<std::uint32_t>(pet, "exp", "System.UInt32"); } catch (...) {}
-            try { entry.rank = r.Read<std::uint32_t>(pet, "rank", "System.UInt32"); } catch (...) {}
-            try { entry.favorLv = r.Read<std::uint32_t>(pet, "favorLv", "System.UInt32"); } catch (...) {}
-            try { entry.favorVal = r.Read<std::uint32_t>(pet, "favorVal", "System.UInt32"); } catch (...) {}
-        try { entry.grade = r.Read<std::uint32_t>(pet, "grade", "System.UInt32"); } catch (...) {}
-        if (special != 0u) { ReadSixStats(r, pet, entry); ReadPetExtras(r, pet, entry); }
- if (special == 0u) {
-  normals->push_back(std::move(entry));
-  if (normalObjects) normalObjects->push_back(pet);
- } else {
-  out.push_back(std::move(entry));
- }
-        } catch (...) {}
+// The manager and the current player data can change at different times.
+std::string CurrentPlayer(rt::Runtime& r, rt::Object*& mine) {
+    auto* manager = r.Invoke(r.Method("Lens.Gameplay.Modules.Azur.AzurWorld", "get_playerMgr",
+        "Azur.Gameplay.PlayerModule.PlayerManager", {}, true));
+    if (!manager) return {};
+    mine = r.GetProperty(manager, "myPlayerData", "Azur.Gameplay.PlayerModule.MyPlayerData");
+    if (!mine) return {};
+    const auto player = r.PropertyValue<std::uint32_t>(manager, "myPlayerId");
+    const auto display = r.PropertyValue<std::uint64_t>(manager, "myDisplayPlayerId");
+    if (!player || !display || r.PropertyValue<std::uint32_t>(mine, "playerId") != player ||
+        r.PropertyValue<std::uint64_t>(mine, "displayPlayerId") != display) return {};
+    return std::to_string(player) + "-" + std::to_string(display);
+}
+
+// Called with c.mutex held. A new player's file is read on Worker before
+// any inventory is accepted. Unidentified history is never adopted.
+bool SelectPlayer(Context& c, const std::string& key) {
+    if (!key.empty() && c.account == key) return true;
+    c.waiting = true;
+    if (key.empty()) return false;
+    auto pending = c.inactive.find(key);
+    if (pending == c.inactive.end()) {
+        std::scoped_lock lock(c.persistMutex);
+        c.loadPlayers.insert(key);
+        SchedulePersistLocked(c, 0u);
+        return false;
     }
-return true;
+    auto& active = static_cast<DailyRecords&>(c);
+    if (!c.account.empty()) c.inactive.emplace(c.account, std::move(active));
+    active = std::move(pending->second);
+    c.inactive.erase(pending);
+    c.account = key;
+    c.selectedCapture = c.selectedNormal = c.selectedEgg = 0;
+    return true;
+}
+
+struct InventoryItem {
+    std::uint64_t guid{};
+    std::uint32_t special{};
+    rt::Object* pet{};
+};
+
+std::vector<InventoryItem> ReadInventory(rt::Runtime& r, rt::Object* mine) {
+    auto* store = r.GetProperty(mine, "petData", "Lens.Gameplay.UI.PetStore");
+    if (!store) return {};
+    auto* getOwn = r.Method(r.ClassOf(store), "GetOwnPetDic",
+        "System.Collections.Generic.Dictionary<System.UInt64,Lens.Gameplay.UI.PetData>");
+    const auto pets = r.Items(r.Invoke(getOwn, store), 4096u);
+    auto* petType = r.Class("Lens.Gameplay.UI.PetData");
+    auto* specialField = r.Field(petType, "special", "Protocal.Cs.PetSpecialType");
+    std::vector<InventoryItem> out;
+    out.reserve(pets.size());
+    for (auto* pet : pets) {
+        if (!pet || !r.Is(pet, petType)) continue;
+        const auto guid = r.Read<std::uint64_t>(pet, "guid", "System.UInt64");
+        const auto special = r.Read<std::int32_t>(pet, specialField);
+        // JP PetSpecialType 6 is undefined, not another variant.
+        if (guid && special >= 0 && special <= 5)
+            out.push_back({guid, static_cast<std::uint32_t>(special), pet});
+    }
+    return out;
 }
 
 std::string PetDescription(rt::Runtime& r, std::int32_t configId) noexcept {
@@ -1109,6 +1142,8 @@ bool RefreshCapture(CaptureEntry& saved, CaptureEntry fresh) {
         fresh.talentDescriptions = saved.talentDescriptions;
     }
     if (fresh.laborGrades.empty()) fresh.laborGrades = saved.laborGrades;
+    for (std::size_t i = 0; i < fresh.gradeLevels.size(); ++i)
+        if (!fresh.gradeLevels[i]) fresh.gradeLevels[i] = saved.gradeLevels[i];
     if (fresh == saved) return false;
     saved = std::move(fresh);
     return true;
@@ -1157,7 +1192,7 @@ std::string StageName(const cabbird::sdk::Localizer& text, std::int32_t stage) {
         default: return text.Text("stage.unknown", "Unknown");
     }
 }
-std::string BodyName(const cabbird::sdk::Localizer& text, float height) {
+std::string BodyName(const cabbird::sdk::Localizer& text, std::int32_t height) {
     if (height < 1000000) return text.Text("body.small", "Small");
     if (height < 2000000) return text.Text("body.medium", "Medium");
     if (height < 3000000) return text.Text("body.large", "Large");
@@ -1202,163 +1237,165 @@ bool RollDailyRecords(Context& c, const std::string& today) {
     c.ledger.captures.clear();
     c.baselineCount = 0;
     c.killedUnits.clear();
+    c.selectedCapture = c.selectedNormal = c.selectedEgg = 0;
     c.normalDate = today;
     c.normalBaseline = false;
     c.normalSeen.clear();
     c.normalCaptures.clear();
-    SaveNormalCaptures(c);
     c.eggDate = today;
     c.eggCaptures.clear();
-    SaveEggCaptures(c);
     return true;
 }
 
 enum class KillKind { Normal, Elite, Boss };
 
-bool RecordDailyKill(Context& c, std::uint64_t uuid, KillKind kind, const std::string& today) {
+bool RecordDailyKill(Context& c, std::uint64_t uuid, KillKind kind, const std::string& today,
+                     std::string_view account) {
     if (!uuid || today.empty()) return false;
     std::scoped_lock lock(c.mutex);
-    if (!c.ledger.baseline) return false;
+    if (account.empty() || account != c.account || c.waiting || !c.ledger.baseline) return false;
     if (RollDailyRecords(c, today)) {
         // A death between the 04:00 boundary and the next scan belongs to the
         // next scan's baseline and must not be counted.
-        SaveLedger(c);
+        SavePlayer(c);
         return false;
     }
-    if (!c.ledger.baseline) return false;
     if (!c.killedUnits.insert(uuid).second) return false;
     switch (kind) {
         case KillKind::Boss: ++c.ledger.bossKills; break;
         case KillKind::Elite: ++c.ledger.eliteKills; break;
         case KillKind::Normal: ++c.ledger.normalKills; break;
     }
-    SaveLedger(c);
+    SavePlayer(c);
     return true;
+}
+
+CaptureEntry ReadCapture(rt::Runtime& r, const InventoryItem& item, bool needsDescription) {
+    CaptureEntry entry{};
+    auto* pet = item.pet;
+    entry.guid = item.guid;
+    entry.special = item.special;
+    entry.configId = r.Read<std::int32_t>(pet, "configId", "System.Int32");
+    if (auto name = r.ReadString(r.Ref(pet, "petName", "System.String"))) entry.name = OneLine(*name);
+    entry.lv = r.Read<std::int32_t>(pet, "lv", "System.Int32");
+    entry.exp = r.Read<std::uint32_t>(pet, "exp", "System.UInt32");
+    entry.rank = r.Read<std::uint32_t>(pet, "rank", "System.UInt32");
+    entry.favorLv = r.Read<std::uint32_t>(pet, "favorLv", "System.UInt32");
+    entry.favorVal = r.Read<std::uint32_t>(pet, "favorVal", "System.UInt32");
+    entry.grade = r.Read<std::uint32_t>(pet, "grade", "System.UInt32");
+    ReadPetExtras(r, pet, entry);
+    ReadSixStats(r, pet, entry);
+    if (needsDescription) entry.desc = OneLine(PetDescription(r, entry.configId));
+    return entry;
+}
+
+struct CaptureRead {
+    InventoryItem item;
+    bool needsDescription{};
+};
+
+// Only new or recorded pets need detail reads. The initial inventory and
+// pets remaining from an earlier day must never contribute to today's totals.
+std::vector<CaptureRead> PlanScan(Context& c, const std::string& today,
+                                  const std::vector<InventoryItem>& inventory) {
+    std::scoped_lock lock(c.mutex);
+    if (c.account.empty()) return {};
+    RollDailyRecords(c, today);
+    if (!c.ledger.baseline || !c.normalBaseline) {
+        for (const auto& pet : inventory) {
+            if (pet.special && !c.ledger.baseline) c.ledger.seen.insert(pet.guid);
+            if (!pet.special && !c.normalBaseline) c.normalSeen.insert(pet.guid);
+        }
+        if (!c.ledger.baseline) c.baselineCount = c.ledger.seen.size();
+        c.ledger.baseline = c.normalBaseline = true;
+        c.normalDate = c.eggDate = today;
+        SavePlayer(c);
+    }
+    c.waiting = false;
+    std::map<std::uint64_t, bool> recorded;
+    for (const auto* list : {&c.ledger.captures, &c.normalCaptures, &c.eggCaptures})
+        for (const auto& entry : *list) recorded.emplace(entry.guid, entry.desc.empty());
+    std::vector<CaptureRead> todo;
+    for (const auto& pet : inventory) {
+        if (const auto it = recorded.find(pet.guid); it != recorded.end()) todo.push_back({pet, it->second});
+        else if (!c.ledger.seen.contains(pet.guid) && !c.normalSeen.contains(pet.guid))
+            todo.push_back({pet, true});
+    }
+    return todo;
+}
+
+void ApplyScan(Context& c, const std::string& key, const std::string& today,
+               std::map<std::uint64_t, CaptureEntry>& captures) {
+    std::scoped_lock lock(c.mutex);
+    if (c.waiting || c.account != key || !c.ledger.baseline || c.ledger.date != today) return;
+    bool changed{};
+    for (auto* list : {&c.ledger.captures, &c.normalCaptures, &c.eggCaptures}) {
+        for (auto& saved : *list) {
+            auto fresh = captures.extract(saved.guid);
+            if (fresh.empty() || fresh.mapped().special != saved.special) continue;
+            changed |= RefreshCapture(saved, std::move(fresh.mapped()));
+        }
+    }
+    for (auto& [guid, entry] : captures) {
+        if (c.ledger.seen.contains(guid) || c.normalSeen.contains(guid)) continue;
+        entry.caughtAt = LocalTimeNow();
+        if (entry.special) {
+            c.ledger.seen.insert(guid);
+            ++c.ledger.total;
+            ++c.ledger.exact.at(entry.special - 1u);
+            c.ledger.captures.push_back(std::move(entry));
+        } else {
+            // Unknown is not a hatch. Wait for the actual catch level.
+            if (!entry.catchLevel) continue;
+            c.normalSeen.insert(guid);
+            auto& list = *entry.catchLevel ? c.normalCaptures : c.eggCaptures;
+            list.push_back(std::move(entry));
+        }
+        changed = true;
+    }
+    if (changed) SavePlayer(c);
 }
 
 void RunScan(Context& c, const CabbirdIl2CppApiV2* api) noexcept {
     try {
         if (!api || api->api_version != 2u) return;
- rt::Runtime r(*api);
- int playerLevel = 0;
- try {
-  auto* getManager = r.TryMethod("Lens.Gameplay.Modules.Azur.AzurWorld", "get_playerMgr",
-      "Azur.Gameplay.PlayerModule.PlayerManager", {}, true);
-  auto* manager = getManager ? r.Invoke(getManager) : nullptr;
-  auto* getMine = manager ? r.TryMethod(r.ClassOf(manager), "get_myPlayerData",
-      "Azur.Gameplay.PlayerModule.MyPlayerData") : nullptr;
-  auto* mine = getMine ? r.Invoke(getMine, manager) : nullptr;
-  auto* getLevel = mine ? r.TryMethod(r.ClassOf(mine), "get_Lv", "System.Int32") : nullptr;
-  if (!getLevel && mine) getLevel = r.TryMethod(r.ClassOf(mine), "getLv", "System.Int32");
-  if (!getLevel && mine) getLevel = r.TryMethod(r.ClassOf(mine), "get_Level", "System.Int32");
-  auto* level = getLevel ? r.Invoke(getLevel, mine) : nullptr;
-  if (level) playerLevel = r.Value<std::int32_t>(level);
- } catch (...) {}
- std::vector<CaptureEntry> specials;
- std::vector<CaptureEntry> normals;
- std::vector<rt::Object*> normalObjects;
- if (!ReadSpecialPets(r, specials, &normals, &normalObjects)) {
- std::scoped_lock lock(c.mutex);
-  c.playerLevel = playerLevel;
-            c.waiting = true;
- return;
- }
-        const auto today = LocalDate();
-        if (today.empty()) return;
-        bool save = false;
-{
- std::scoped_lock lock(c.mutex);
- c.playerLevel = playerLevel;
- if (!c.ledger.baseline) {
-                for (const auto& entry : specials) c.ledger.seen.insert(entry.guid);
-                c.ledger.baseline = true;
-                c.ledger.date = today;
-                c.ledger.total = 0;
-                c.ledger.exact.fill(0);
-  c.ledger.normalKills = c.ledger.eliteKills = c.ledger.bossKills = 0;
-  c.ledger.captures.clear();
-                c.baselineCount = c.ledger.seen.size();
-                save = true;
-            } else {
-                const bool rolled = RollDailyRecords(c, today);
-                save = rolled;
-                if (rolled) {
-                    // Existing inventory at the first scan after 04:00 is the
-                    // baseline. Only GUIDs appearing after that scan count.
-                    for (const auto& entry : specials) c.ledger.seen.insert(entry.guid);
-                    c.ledger.baseline = true;
-                    c.baselineCount = c.ledger.seen.size();
-                } else {
-                    for (const auto& entry : specials) {
-                        if (!c.ledger.seen.insert(entry.guid).second) continue;
-                        ++c.ledger.total;
-                        if (entry.special >= 1u && entry.special <= 5u) ++c.ledger.exact[entry.special - 1u];
-                        CaptureEntry capture = entry;
-                        capture.caughtAt = LocalTimeNow();
-                        capture.name = OneLine(capture.name);
-                        capture.desc = OneLine(PetDescription(r, capture.configId));
-                        c.ledger.captures.push_back(std::move(capture));
-                    }
-                    save = true;
-                }
-            }
-            for (auto& capture : c.ledger.captures) {
-                for (const auto& entry : specials) {
-                    if (entry.guid != capture.guid) continue;
-                    save |= RefreshCapture(capture, entry);
-                    break;
-                }
-            }
-  if (!c.normalBaseline) {
-   for (const auto& entry : normals) c.normalSeen.insert(entry.guid);
-   c.normalBaseline = true;
-   SaveNormalCaptures(c);
-  } else {
-   bool saveNormal = false, saveEgg = false;
-   for (std::size_t i = 0; i < normals.size(); ++i) {
-    const auto& entry = normals[i];
-    if (c.normalSeen.contains(entry.guid) || i >= normalObjects.size()) continue;
-    CaptureEntry capture = entry;
-    ReadPetExtras(r, normalObjects[i], capture);
-    if (!capture.catchLevel) continue;
-    ReadSixStats(r, normalObjects[i], capture);
-    capture.caughtAt = LocalTimeNow();
-    capture.name = OneLine(capture.name);
-    capture.desc = OneLine(PetDescription(r, capture.configId));
-    if (*capture.catchLevel == 0u) {
-     c.eggCaptures.push_back(std::move(capture));
-     c.normalSeen.insert(entry.guid);
-     saveEgg = true;
-     continue;
-    }
-    c.normalCaptures.push_back(std::move(capture));
-    c.normalSeen.insert(entry.guid);
-    saveNormal = true;
-   }
-   const auto refresh = [&](std::vector<CaptureEntry>& captures) {
-    bool changed = false;
-    for (auto& capture : captures) {
-     for (std::size_t i = 0; i < normals.size() && i < normalObjects.size(); ++i) {
-      if (normals[i].guid != capture.guid) continue;
-      CaptureEntry fresh = normals[i];
-      if (!capture.hasSix) ReadSixStats(r, normalObjects[i], fresh);
-      ReadPetExtras(r, normalObjects[i], fresh);
-      changed |= RefreshCapture(capture, std::move(fresh));
-      break;
-     }
-    }
-    return changed;
-   };
-   saveEgg |= refresh(c.eggCaptures);
-   saveNormal |= refresh(c.normalCaptures);
-   if (saveEgg) SaveEggCaptures(c);
-   if (saveNormal) SaveNormalCaptures(c);
-  }
+        rt::Runtime r(*api);
+        rt::Object* mine{};
+        const auto key = CurrentPlayer(r, mine);
+        {
+            std::scoped_lock lock(c.mutex);
+            if (!SelectPlayer(c, key)) return;
         }
-            c.waiting = false;
-            if (save) SaveLedger(c);
-    } catch (...) {}
+        const auto inventory = ReadInventory(r, mine);
+        const auto today = LocalDate();
+        if (inventory.empty() || today.empty()) {
+            std::scoped_lock lock(c.mutex);
+            c.waiting = true;
+            return;
+        }
+        auto items = PlanScan(c, today, inventory);
+        std::map<std::uint64_t, CaptureEntry> captures;
+        for (const auto& read : items) {
+            try {
+                captures.try_emplace(read.item.guid, ReadCapture(r, read.item, read.needsDescription));
+            } catch (...) {}
+        }
+        if (!captures.empty()) ApplyScan(c, key, today, captures);
+    } catch (...) {
+        std::scoped_lock lock(c.mutex);
+        c.waiting = true;
+    }
 }
+
+// Callback routing must outlive Context. The service publishes the original
+// before enabling callbacks and drains them before release returns.
+struct DailyCallback {
+    std::uintptr_t original{};
+    std::atomic<const CabbirdUnityMethodHookServiceV1*> service{};
+    std::atomic<CabbirdGenerationHandleV1> handle{};
+};
+
+DailyCallback deadCallback, dyingCallback;
 
 struct MethodHookLease {
     const CabbirdUnityMethodHookServiceV1* service{};
@@ -1367,7 +1404,7 @@ struct MethodHookLease {
     MethodHookLease(const CabbirdUnityMethodHookServiceV1* hooks, CabbirdGenerationHandleV1 handle) noexcept
         : service(hooks) {
         if (service && service->begin_callback && handle.id != 0u &&
-            Succeeded(service->begin_callback(service->user, handle, &lease))) {}
+            !Succeeded(service->begin_callback(service->user, handle, &lease))) lease = {};
     }
     MethodHookLease(const MethodHookLease&) = delete;
     MethodHookLease& operator=(const MethodHookLease&) = delete;
@@ -1408,7 +1445,7 @@ CabbirdStatusV1 CABBIRD_CALL RecordKillRuntime(void* raw, const CabbirdIl2CppApi
         int monsterType = -1;
         try {
             if (auto* mt = r.TryMethod(dataClass, "get_monsterType", "Lens.Gameplay.Modules.BigWorld.EMonsterType"))
-                monsterType = r.Value<int>(r.Invoke(mt, data));
+                monsterType = r.Value<std::int32_t>(r.Invoke(mt, data), "Lens.Gameplay.Modules.BigWorld.EMonsterType");
         } catch (...) {}
         if (monsterType < 0) {
             try { monsterType = r.PropertyValue<std::int32_t>(data, "monsterType"); } catch (...) {}
@@ -1426,46 +1463,40 @@ CabbirdStatusV1 CABBIRD_CALL RecordKillRuntime(void* raw, const CabbirdIl2CppApi
             try { uuid = r.Read<std::uint64_t>(data, "UUID", "System.UInt64"); } catch (...) {}
         }
         if (!boss && !elite && !normal) return Ok();
-        static_cast<void>(RecordDailyKill(c, uuid,
-            boss ? KillKind::Boss : elite ? KillKind::Elite : KillKind::Normal, LocalDate()));
+        rt::Object* mine{};
+        const auto account = CurrentPlayer(r, mine);
+        if (!account.empty()) static_cast<void>(RecordDailyKill(c, uuid,
+            boss ? KillKind::Boss : elite ? KillKind::Elite : KillKind::Normal, LocalDate(), account));
     } catch (...) {}
     return Ok();
 }
 
 using DeathOriginal = void(CABBIRD_CALL*)(void*, void*, const CabbirdMethodInfoV1*);
 
-void CABBIRD_CALL DeathDetour(void* self, void* entityHandle,
-                              const CabbirdMethodInfoV1* method) noexcept {
-    auto* c = Context::active.load(std::memory_order_acquire);
-    auto original = c ? reinterpret_cast<DeathOriginal>(c->deathPassthrough) : nullptr;
-    if (!c || !original) {
-        if (original) original(self, entityHandle, method);
-        return;
-    }
-    const MethodHookLease lease(c->hooks, c->deathHookInfo.handle);
+void DailyEvent(const DailyCallback& callback, void* self, void* entityHandle,
+                const CabbirdMethodInfoV1* method) noexcept {
+    auto original = reinterpret_cast<DeathOriginal>(callback.original);
+    if (!original) return;
+    const MethodHookLease lease(callback.service.load(std::memory_order_acquire),
+                                callback.handle.load(std::memory_order_acquire));
     if (lease) {
-        KillPayload payload{c, reinterpret_cast<rt::Object*>(entityHandle)};
-        if (c->hooks && c->hooks->with_runtime)
-            static_cast<void>(c->hooks->with_runtime(c->hooks->user, lease.lease, RecordKillRuntime, &payload));
+        auto* c = Context::active.load(std::memory_order_acquire);
+        if (c && c->running.load(std::memory_order_acquire)) {
+            KillPayload payload{c, reinterpret_cast<rt::Object*>(entityHandle)};
+            static_cast<void>(lease.service->with_runtime(lease.service->user, lease.lease, RecordKillRuntime, &payload));
+        }
     }
     original(self, entityHandle, method);
 }
 
+void CABBIRD_CALL DeathDetour(void* self, void* entityHandle,
+                              const CabbirdMethodInfoV1* method) noexcept {
+    DailyEvent(deadCallback, self, entityHandle, method);
+}
+
 void CABBIRD_CALL DyingDetour(void* self, void* entityHandle,
                              const CabbirdMethodInfoV1* method) noexcept {
-    auto* c = Context::active.load(std::memory_order_acquire);
-    auto original = c ? reinterpret_cast<DeathOriginal>(c->dyingPassthrough) : nullptr;
-    if (!c || !original) {
-        if (original) original(self, entityHandle, method);
-        return;
-    }
-    const MethodHookLease lease(c->hooks, c->dyingHookInfo.handle);
-    if (lease) {
-        KillPayload payload{c, reinterpret_cast<rt::Object*>(entityHandle)};
-        if (c->hooks && c->hooks->with_runtime)
-            static_cast<void>(c->hooks->with_runtime(c->hooks->user, lease.lease, RecordKillRuntime, &payload));
-    }
-    original(self, entityHandle, method);
+    DailyEvent(dyingCallback, self, entityHandle, method);
 }
 
 void EnsureDeathHook(Context& c) noexcept {
@@ -1474,9 +1505,8 @@ void EnsureDeathHook(Context& c) noexcept {
     c.nextDeathHookTry = now + 2000;
     if (!c.hooks || !c.hooks->create || !c.hooks->begin_callback || !c.hooks->end_callback ||
         !c.hooks->with_runtime) return;
-    Context::active.store(&c, std::memory_order_release);
     const auto install = [&](const char* methodName, const char* label,
-                             CabbirdUnityMethodHookInfoV1& info, std::uintptr_t& passthrough, void* detour) {
+                             CabbirdUnityMethodHookInfoV1& info, DailyCallback& callback, void* detour) {
         if (info.handle.id != 0u) return;
         try {
             CabbirdStringViewV1 params[1]{
@@ -1491,31 +1521,29 @@ void EnsureDeathHook(Context& c) noexcept {
             request.method.parameter_types = params;
             request.method.parameter_count = 1u;
             request.detour = detour;
-            request.passthrough = &passthrough;
+            request.passthrough = &callback.original;
             request.label = StringView(label);
             CabbirdUnityMethodHookInfoV1 created{sizeof(created)};
             const auto status = c.hooks->create(c.hooks->user, &request, &created);
-            if (Succeeded(status) && created.handle.id != 0u && passthrough != 0u) info = created;
-            else { info = {sizeof(info)}; passthrough = 0; }
+            if (Succeeded(status) && created.handle.id != 0u && callback.original != 0u) {
+                info = created;
+                callback.handle.store(info.handle, std::memory_order_release);
+                callback.service.store(c.hooks, std::memory_order_release);
+                Context::active.store(&c, std::memory_order_release);
+            }
         } catch (...) {}
     };
-    install("OnEntityDead", "local.special-kibo-daily.kill", c.deathHookInfo, c.deathPassthrough,
+    install("OnEntityDead", "local.special-kibo-daily.kill", c.deathHookInfo, deadCallback,
             reinterpret_cast<void*>(&DeathDetour));
-    install("OnEntityDying", "local.special-kibo-daily.kill-dying", c.dyingHookInfo, c.dyingPassthrough,
+    install("OnEntityDying", "local.special-kibo-daily.kill-dying", c.dyingHookInfo, dyingCallback,
             reinterpret_cast<void*>(&DyingDetour));
-    if (c.deathHookInfo.handle.id == 0u && c.dyingHookInfo.handle.id == 0u)
-        Context::active.store(nullptr, std::memory_order_release);
 }
 
 bool ReleaseDeathHook(Context& c) noexcept {
+    Context::active.store(nullptr, std::memory_order_release);
     bool released = true;
-    const auto release = [&](CabbirdUnityMethodHookInfoV1& info,
-                             std::uintptr_t& passthrough) noexcept {
-        if (info.handle.id == 0u) {
-            passthrough = 0;
-            info = {sizeof(info)};
-            return;
-        }
+    const auto release = [&](CabbirdUnityMethodHookInfoV1& info, DailyCallback& callback) noexcept {
+        if (info.handle.id == 0u) return;
         if (!c.hooks || !c.hooks->release) {
             released = false;
             return;
@@ -1527,12 +1555,13 @@ bool ReleaseDeathHook(Context& c) noexcept {
             return;
         }
         info = {sizeof(info)};
-        passthrough = 0;
+        callback.service.store(nullptr, std::memory_order_release);
+        callback.handle.store({}, std::memory_order_release);
+        callback.original = 0;
     };
 
-    release(c.deathHookInfo, c.deathPassthrough);
-    release(c.dyingHookInfo, c.dyingPassthrough);
-    if (released) Context::active.store(nullptr, std::memory_order_release);
+    release(c.deathHookInfo, deadCallback);
+    release(c.dyingHookInfo, dyingCallback);
     return released;
 }
 
@@ -1541,6 +1570,46 @@ CabbirdStatusV1 CABBIRD_CALL ScanGame(void* raw, const CabbirdIl2CppApiV2* api) 
     EnsureDeathHook(c);
     RunScan(c, api);
     return Ok();
+}
+
+constexpr std::array<std::int32_t, 9> kLaborOptions{1, 2, 3, 4, 5, 6, 7, 9, 11};
+
+CabbirdStatusV1 LoadFilter(Context& c, const CabbirdHostApiV1* host) {
+    const auto config = cabbird::sdk::Host(host).Query<CabbirdConfigServiceV1>(CABBIRD_CONFIG_SERVICE_V1_ID);
+    if (!config || config->struct_size < sizeof(CabbirdConfigServiceV1) ||
+        !config->register_schema || !config->read || !config->write_atomic)
+        return MakeStatus(CABBIRD_STATUS_V1_UNAVAILABLE);
+    constexpr std::string_view id = "filter";
+    constexpr std::uint32_t version = 1;
+    constexpr std::string_view schema =
+        R"({"type":"object","properties":{"labor":{"type":"integer","minimum":0,"maximum":11}},"required":["labor"],"additionalProperties":false})";
+    CabbirdGenerationHandleV1 handle{};
+    auto status = config->register_schema(config->user, StringView(id), version,
+        {reinterpret_cast<const std::uint8_t*>(schema.data()), schema.size()}, &handle);
+    if (!Succeeded(status)) return status;
+    c.settings.Bind(host, config.get(), id, version);
+    std::uint32_t loaded{};
+    std::size_t size{};
+    status = config->read(config->user, StringView(id), &loaded, {}, &size);
+    if (status.code == CABBIRD_STATUS_V1_NOT_FOUND) return Ok();
+    if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_BUFFER_TOO_SMALL) return status;
+    if (loaded != version || !size) return MakeStatus(CABBIRD_STATUS_V1_FAILED);
+    std::string doc(size, '\0');
+    status = config->read(config->user, StringView(id), &loaded,
+        {reinterpret_cast<std::uint8_t*>(doc.data()), doc.size()}, &size);
+    if (!Succeeded(status) || loaded != version || size > doc.size()) return MakeStatus(CABBIRD_STATUS_V1_FAILED);
+    doc.resize(size);
+    const auto labor = nlohmann::json::parse(doc).at("labor").get<std::int32_t>();
+    if (labor && std::ranges::find(kLaborOptions, labor) == kLaborOptions.end())
+        return MakeStatus(CABBIRD_STATUS_V1_FAILED);
+    c.selectedLabor = labor;
+    return Ok();
+}
+
+bool HasHistory(const DailyRecords& records) {
+    const auto& ledger = records.ledger;
+    return ledger.total || ledger.normalKills || ledger.eliteKills || ledger.bossKills ||
+        !ledger.captures.empty() || !records.normalCaptures.empty() || !records.eggCaptures.empty();
 }
 
 CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
@@ -1580,27 +1649,28 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         status = state->directory(state->user, directory.data(), &size);
         if (!Succeeded(status)) return status;
         while (!directory.empty() && directory.back() == '\0') directory.pop_back();
+        if (auto result = LoadFilter(*c, host); !Succeeded(result)) return result;
         const auto stateDir = std::filesystem::path(std::u8string_view(
             reinterpret_cast<const char8_t*>(directory.data()), directory.size()));
         // The legacy records live in config/plugins/<id> beside state/plugins/<id>.
         const auto legacyDir = stateDir.parent_path().parent_path().parent_path() /
             "config" / "plugins" / stateDir.filename();
+        const auto readOldFile = [](const std::filesystem::path& path, DailyRecords& records,
+                                    auto parse, std::string& bytes) {
+            std::error_code error;
+            if (!std::filesystem::exists(path, error))
+                return error ? StateRead::Failed : StateRead::Missing;
+            std::ifstream input(path, std::ios::binary);
+            if (input) bytes.assign(std::istreambuf_iterator<char>(input), {});
+            return input && !bytes.empty() && parse(records, bytes) ? StateRead::Present : StateRead::Failed;
+        };
         const auto loadState = [&](std::string_view path, std::string_view legacyName, auto parse,
                                    std::string Context::* pending) {
             std::string bytes;
             auto result = ReadState(c->storage, path, bytes);
             if (result == StateRead::Missing) {
-                // All legacy file names are fixed ASCII storage keys.
-                const auto legacy = legacyDir / std::filesystem::path(legacyName);
-                std::error_code error;
-                const bool exists = std::filesystem::exists(legacy, error);
-                if (error) result = StateRead::Failed;
-                else if (exists) {
-                    std::ifstream input(legacy, std::ios::binary);
-                    if (input) bytes.assign(std::istreambuf_iterator<char>(input), {});
-                    result = input && !bytes.empty() && parse(*c, bytes) ? StateRead::Present : StateRead::Failed;
-                    if (result == StateRead::Present) (*c).*pending = std::move(bytes);
-                }
+                result = readOldFile(legacyDir / std::filesystem::path(legacyName), *c, parse, bytes);
+                if (result == StateRead::Present) (*c).*pending = std::move(bytes);
             } else if (result == StateRead::Present && !parse(*c, bytes)) {
                 result = StateRead::Failed;
             }
@@ -1618,30 +1688,18 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         // legacy ledger date, while new files keep their own atomic date.
         if (c->normalDate.empty()) c->normalDate = c->ledger.date;
         if (c->eggDate.empty()) c->eggDate = c->ledger.date;
-        if (c->ledger.baseline && c->ledger.date < today) {
-            c->ledger.baseline = false;
-            c->ledger.date = today;
-            c->ledger.total = 0;
-            c->ledger.exact.fill(0);
-            c->ledger.normalKills = c->ledger.eliteKills = c->ledger.bossKills = 0;
-            c->ledger.seen.clear();
-            c->ledger.captures.clear();
-            c->baselineCount = 0;
-            c->killedUnits.clear();
-            c->pendingLedger = SerializeLedger(c->ledger);
-        }
-        if (c->normalDate < today) {
-            c->normalBaseline = false;
-            c->normalSeen.clear();
-            c->normalCaptures.clear();
-            c->normalDate = today;
-            c->pendingNormal = SerializeCaptures(c->normalCaptures, false, today, &c->normalSeen, false);
-        }
-        if (c->eggDate < today) {
-            c->eggCaptures.clear();
-            c->eggDate = today;
-            c->pendingEgg = SerializeCaptures(c->eggCaptures, true, today);
-        }
+        // The previous local and upstream files do not contain a player ID.
+        // They remain separate read-only archives, even on another day.
+        if (HasHistory(*c)) c->legacy = static_cast<const DailyRecords&>(*c);
+        const auto upstreamDir = legacyDir.parent_path() / "cabbird.special-kibo-daily";
+        DailyRecords previous;
+        std::string bytes;
+        if (readOldFile(upstreamDir / "special-kibo-daily-state.txt", previous, LoadLedger, bytes) == StateRead::Failed ||
+            readOldFile(upstreamDir / "normal-captures.tsv", previous, LoadNormalCaptures, bytes) == StateRead::Failed ||
+            readOldFile(upstreamDir / "egg-captures.tsv", previous, LoadEggCaptures, bytes) == StateRead::Failed)
+            LogPersistFailure(*c, "legacy history", CABBIRD_STATUS_V1_FAILED, "read");
+        else if (HasHistory(previous)) c->upstreamLegacy = std::move(previous);
+        static_cast<DailyRecords&>(*c) = {};
         *output = c.release();
         return Ok();
     } catch (...) { return MakeStatus(CABBIRD_STATUS_V1_FAILED); }
@@ -1690,7 +1748,8 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
                 status.code != CABBIRD_STATUS_V1_NOT_FOUND)
                 LogPersistFailure(c, "pending state", status.code, "cancel");
         }
-        const bool persisted = FlushPersist(c);
+        const bool filterSaved = c.settings.Flush();
+        const bool persisted = FlushPersist(c) && filterSaved;
         CabbirdStatusV1 result = hooksReleased && persisted ? Ok() : MakeStatus(CABBIRD_STATUS_V1_FAILED);
         if (c.window.id != 0u) {
             const auto released = c.windows->release_window(c.windows->user, c.window);
@@ -1716,6 +1775,214 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
     } catch (...) {}
 }
 
+void DrawDetails(const CabbirdUiServiceV1* ui, Context& c, const CaptureEntry& entry) {
+    ui->separator(ui->user);
+    const std::string nameArg = entry.name;
+    const std::string_view nameArgs[]{nameArg};
+    ui->text(ui->user, StringView(c.text.Format("capture.name", "Name: {0}", nameArgs)));
+    if (entry.special) {
+        const std::string typeArg = SpecialTypeText(c.text, entry.special);
+        const std::string_view typeArgs[]{typeArg};
+        ui->text(ui->user, StringView(c.text.Format("capture.type", "Type: {0}", typeArgs)));
+        const std::string sourceArg = CaptureSourceText(c.text, entry);
+        const std::string_view sourceArgs[]{sourceArg};
+        ui->text(ui->user, StringView(c.text.Format("capture.source", "Source: {0}", sourceArgs)));
+    }
+    const std::string timeArg = entry.caughtAt;
+    const std::string_view timeArgs[]{timeArg};
+    ui->text(ui->user, StringView(c.text.Format("capture.time", "Recorded at: {0}", timeArgs)));
+    const std::string level = std::to_string(entry.lv),
+        exp = std::to_string(entry.exp), rank = std::to_string(entry.rank);
+    const std::string_view baseArgs[]{level, exp, rank};
+    ui->text(ui->user, StringView(c.text.Format("capture.base",
+        "Level {0} / EXP {1} / Rank {2}", baseArgs)));
+    const std::string favorLv = std::to_string(entry.favorLv),
+        favorVal = std::to_string(entry.favorVal), grade = std::to_string(entry.grade);
+    const std::string gradePrefix = GradePrefix(entry);
+    const std::string_view favorArgs[]{favorLv, favorVal, grade, gradePrefix};
+    ui->text(ui->user, StringView(c.text.Format("capture.favor",
+    "Favor Lv.{0} ({1}) / Grade {3}{2}", favorArgs)));
+    if (entry.hasSix) {
+        const auto names = StatNames(c.text);
+        ui->text(ui->user, StringView(c.text.Text("detail.six", "Six stats")));
+        for (std::size_t i = 0; i < entry.six.size(); ++i) {
+            static constexpr std::array<const char*, 9> letters{
+                "F", "E", "D", "C", "B", "A", "S", "SS", "SSS"};
+            const auto gradeLevel = entry.gradeLevels[i];
+            const char* letter = gradeLevel >= 1 && gradeLevel <= 9 ? letters[gradeLevel - 1] : "";
+            char line[128]{};
+            if (i == 3)
+                std::snprintf(line, sizeof(line), "%s %s: %.1f%% + %.1f%%", letter, names[i].c_str(),
+                    entry.six[i].base / 100.0f, entry.six[i].extra / 100.0f);
+            else
+                std::snprintf(line, sizeof(line), "%s %s: %.0f + %.0f", letter, names[i].c_str(),
+                    entry.six[i].base, entry.six[i].extra);
+            ui->text(ui->user, StringView(line));
+        }
+    }
+    else {
+        ui->text(ui->user, StringView(c.text.Text("normal.no_six", "This Kibo has no six-stat data yet.")));
+    }
+    if (entry.baseSpeed > 0.0f && entry.speed) {
+        char value[64]{};
+        std::snprintf(value, sizeof(value), "%.0f",
+            std::floor(entry.baseSpeed * entry.speed / 10000.0 / 100.0 * 1.10));
+        const std::string_view args[]{value};
+        ui->text(ui->user, StringView(c.text.Format("detail.mount_speed", "Mount speed: {0}", args)));
+    } else if (entry.speed) {
+        char value[64]{};
+        std::snprintf(value, sizeof(value), "%.2f", entry.speed / 100.0);
+        const std::string_view args[]{value};
+        ui->text(ui->user, StringView(c.text.Format("detail.speed_multiplier", "Speed multiplier: {0}%", args)));
+    }
+    if (entry.height) {
+        const std::string body = BodyName(c.text, entry.height);
+        const std::string_view bodyArgs[]{body};
+        ui->text(ui->user, StringView(c.text.Format("detail.body", "Body: {0}", bodyArgs)));
+        char value[64]{};
+        std::snprintf(value, sizeof(value), "%.0f", entry.height / 10000.0);
+        const std::string_view heightArgs[]{value};
+        ui->text(ui->user, StringView(c.text.Format("detail.height", "Height: {0}cm", heightArgs)));
+    }
+    if (entry.petStage) {
+        const std::string stage = StageName(c.text, entry.petStage);
+        const std::string_view stageArgs[]{stage};
+        ui->text(ui->user, StringView(c.text.Format("detail.stage", "Stage: {0}", stageArgs)));
+    }
+    if (!entry.elementNames.empty()) {
+        std::string e = c.text.Text("detail.elements", "Elements: ");
+        for (const auto& name : entry.elementNames) e += name + " ";
+        ui->text(ui->user, StringView(e));
+    } else if (!entry.elements.empty()) {
+        std::string e = c.text.Text("detail.element_ids", "Element IDs: ");
+        for (const auto id : entry.elements) e += std::to_string(id) + " ";
+        ui->text(ui->user, StringView(e));
+    }
+    if (!entry.raceNames.empty()) {
+        std::string rr = c.text.Text("detail.races", "Races: ");
+        for (const auto& name : entry.raceNames) rr += name + " ";
+        ui->text(ui->user, StringView(rr));
+    } else if (!entry.races.empty()) {
+        std::string rr = c.text.Text("detail.race_ids", "Race IDs: ");
+        for (const auto id : entry.races) rr += std::to_string(id) + " ";
+        ui->text(ui->user, StringView(rr));
+    }
+    if (!entry.factorNames.empty()) {
+        std::string factors = c.text.Text("detail.factors", "Factors: ");
+        bool factorFirst = true;
+        for (int pass = 0; pass < 2; ++pass)
+            for (std::size_t i = 0; i < entry.factorNames.size(); ++i) {
+                const bool innate = i < entry.factorInnate.size() && entry.factorInnate[i];
+                if (innate != (pass == 0)) continue;
+                if (!factorFirst) factors += " / ";
+                factorFirst = false;
+                if (innate) factors += c.text.Text("detail.innate_prefix", "Innate·");
+                factors += entry.factorNames[i];
+            }
+        if (HAS_UI_FIELD(ui, text_wrapped)) ui->text_wrapped(ui->user, StringView(factors));
+        else ui->text(ui->user, StringView(factors));
+    }
+    DrawTalentLines(ui, c, entry);
+    if (!entry.laborGrades.empty()) {
+        std::string lab = c.text.Text("detail.labor", "Homestead work grades: ");
+        for (const auto& [id, score] : entry.laborGrades)
+            lab += LaborName(c.text, id) + " " + std::to_string(score) + "  ";
+        ui->text(ui->user, StringView(lab));
+    }
+    ui->separator(ui->user);
+    ui->text(ui->user, StringView(c.text.Text("capture.book", "Dex entry")));
+    if (entry.desc.empty()) ui->text(ui->user, StringView(c.text.Text("capture.no_desc", "No dex description available.")));
+    else if (HAS_UI_FIELD(ui, text_wrapped)) ui->text_wrapped(ui->user, StringView(entry.desc));
+    else ui->text(ui->user, StringView(entry.desc));
+}
+
+void DrawHatchTotal(const CabbirdUiServiceV1* ui, Context& c, std::size_t special, std::size_t ordinary) {
+    const auto total = std::to_string(special + ordinary);
+    const auto rare = std::to_string(special), normal = std::to_string(ordinary);
+    const std::string_view args[]{total, rare, normal};
+    ui->text(ui->user, StringView(c.text.Format("status.hatch_summary",
+        "Eggs hatched: {0} total, {1} special, {2} ordinary", args)));
+}
+
+std::int32_t LaborScore(const CaptureEntry& entry, std::int32_t job) {
+    for (const auto& [id, score] : entry.laborGrades) if (id == job) return score;
+    return -1;
+}
+
+void DrawCaptures(const CabbirdUiServiceV1* ui, Context& c, int page, const std::vector<CaptureEntry>& entries,
+                  std::uint64_t selected, std::int32_t labor) {
+    const auto button = [&](const std::string& label) {
+        return ui->button(ui->user, StringView(label), 0, 0) != 0;
+    };
+    if (page == 2) {
+        int column{};
+        for (const auto id : kLaborOptions) {
+            const auto count = std::ranges::count_if(entries, [id](const auto& e) { return LaborScore(e, id) >= 0; });
+            if (column++ % 3 != 0 && HAS_UI_FIELD(ui, same_line)) ui->same_line(ui->user, 0, -1);
+            const auto name = LaborName(c.text, id), amount = std::to_string(count);
+            const std::string_view args[]{name, amount};
+            const auto label = c.text.Format("normal.labor_filter", "{0} ({1})", args);
+            if (button((labor == id ? "▶ " : "") + label + "##skd-labor-" + std::to_string(id))) {
+                labor = labor == id ? 0 : id;
+                selected = 0;
+                {
+                    std::scoped_lock lock(c.mutex);
+                    c.selectedLabor = labor;
+                    c.selectedNormal = 0;
+                }
+                c.settings.Queue(nlohmann::json{{"labor", labor}}.dump());
+            }
+        }
+    }
+    std::vector<const CaptureEntry*> rows;
+    for (const auto& entry : entries)
+        if (page != 2 || !labor || LaborScore(entry, labor) >= 0) rows.push_back(&entry);
+    if (page == 2 && labor)
+        std::stable_sort(rows.begin(), rows.end(), [labor](const auto* a, const auto* b) {
+            return LaborScore(*a, labor) > LaborScore(*b, labor);
+        });
+    const auto count = std::to_string(rows.size());
+    const std::string_view countArgs[]{count};
+    if (page == 1)
+        ui->text(ui->user, StringView(c.text.Format("captures.title", "Special Kibos: {0}", countArgs)));
+    else if (page == 3)
+        ui->text(ui->user, StringView(c.text.Format("egg.heading", "Hatched Kibos · {0}", countArgs)));
+    else {
+        const auto heading = labor ? LaborName(c.text, labor) : c.text.Text("normal.heading", "Wild Kibos");
+        const std::string_view args[]{heading, count};
+        ui->text(ui->user, StringView(c.text.Format("normal.heading.labor", "{0} · {1} Kibos", args)));
+    }
+    if (rows.empty()) {
+        if (page == 1) ui->text(ui->user, StringView(c.text.Text("captures.empty", "No special Kibo details recorded.")));
+        else if (page == 3) ui->text(ui->user, StringView(c.text.Text("egg.empty", "No hatched Kibos recorded.")));
+        else if (entries.empty()) ui->text(ui->user, StringView(c.text.Text("normal.empty", "No wild Kibos recorded.")));
+        else ui->text(ui->user, StringView(c.text.Text("normal.empty_labor", "No captured Kibos use this trade.")));
+        return;
+    }
+    for (const auto* row : rows) {
+        const auto& entry = *row;
+        std::string label = entry.guid == selected ? "▶ " : "";
+        if (entry.special)
+            label += CaptureSourceText(c.text, entry) + " · " + SpecialTypeText(c.text, entry.special) + " · ";
+        const std::string level = std::to_string(entry.lv);
+        const std::string_view rowArgs[]{entry.name, level, entry.caughtAt};
+        label += c.text.Format("capture.row", "{0} · Lv.{1} · {2}", rowArgs);
+        if (page == 2 && labor) {
+            const auto job = LaborName(c.text, labor), score = std::to_string(LaborScore(entry, labor));
+            const std::string_view args[]{job, score};
+            label += " · " + c.text.Format("capture.labor_score", "{0} {1}", args);
+        }
+        label += TalentSuffix(c.text, entry);
+        label += page == 1 ? "##skd-capture-" : page == 2 ? "##skd-normal-" : "##skd-egg-";
+        if (button(label + std::to_string(entry.guid))) {
+            selected = selected == entry.guid ? 0 : entry.guid;
+            std::scoped_lock lock(c.mutex);
+            (page == 1 ? c.selectedCapture : page == 2 ? c.selectedNormal : c.selectedEgg) = selected;
+        }
+        if (entry.guid == selected) DrawDetails(ui, c, entry);
+    }
+}
+
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
@@ -1734,565 +2001,134 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         // matching end_window must still run or Cabbird marks the UI stack unbalanced.
         if (visible == 0) return;
 
-        Ledger snapshot;
-        bool waiting{};
-        std::uint64_t baselineCount{};
- int page{};
- std::uint64_t selected{};
- std::vector<CaptureEntry> normalCaptures;
- std::vector<CaptureEntry> eggCaptures;
- std::uint64_t selectedNormal{};
- std::uint64_t selectedEgg{};
- std::int32_t playerLevel{};
- std::int32_t selectedLabor{};
-        {
-            std::scoped_lock lock(c.mutex);
-            snapshot = c.ledger;
-            waiting = c.waiting;
-            baselineCount = c.baselineCount;
-  page = c.skdPage;
-  selected = c.selectedCapture;
-  normalCaptures = c.normalCaptures;
-  selectedNormal = c.selectedNormal;
-  eggCaptures = c.eggCaptures;
-  selectedEgg = c.selectedEgg;
-  playerLevel = c.playerLevel;
-  selectedLabor = c.selectedLabor;
+        const auto button = [&](std::string label, bool active) {
+            if (active) label.insert(0, "▶ ");
+            return ui->button(ui->user, StringView(label), 0, 0) != 0;
+        };
+        const auto sameLine = [&] { if (HAS_UI_FIELD(ui, same_line)) ui->same_line(ui->user, 0, -1); };
+        if (c.legacy || c.upstreamLegacy) {
+            int archive = c.archive;
+            if (button(c.text.Text("history.current", "Current player") + "##skd-live", archive == 0)) archive = 0;
+            if (c.legacy) {
+                sameLine();
+                if (button(c.text.Text("history.local", "Local archive") + "##skd-local", archive == 1)) archive = 1;
+            }
+            if (c.upstreamLegacy) {
+                sameLine();
+                if (button(c.text.Text("history.imported", "Upstream archive") + "##skd-upstream", archive == 2)) archive = 2;
+            }
+            if (archive != c.archive) {
+                std::scoped_lock lock(c.mutex);
+                c.archive = archive;
+                c.selectedCapture = c.selectedNormal = c.selectedEgg = 0;
+            }
         }
-        {
+        if (!c.archive) {
             SYSTEMTIME now{};
             GetLocalTime(&now);
             char clock[32]{}, resetIn[32]{};
-            std::snprintf(clock, sizeof(clock), "%02u:%02u:%02u", now.wHour, now.wMinute, now.wSecond);
+            std::snprintf(clock, sizeof(clock), "%04u-%02u-%02u %02u:%02u:%02u",
+                now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
             const auto celebration = CalendarDayText(c.text, now);
-            if (!celebration.empty()) {
-                const auto used = std::strlen(clock);
-                std::snprintf(clock + used, sizeof(clock) - used, " · %s", celebration.c_str());
-            }
-            const auto seconds = now.wHour * 3600 + now.wMinute * 60 + now.wSecond;
-            const auto untilReset = (4 * 3600 - seconds > 0 ? 4 * 3600 - seconds : 4 * 3600 - seconds + 24 * 3600);
-            std::snprintf(resetIn, sizeof(resetIn), "%02d:%02d:%02d",
-                untilReset / 3600, (untilReset / 60) % 60, untilReset % 60);
-            const std::string_view clockArgs[]{std::string_view(clock)};
+            std::string local = clock;
+            if (!celebration.empty()) local += " · " + celebration;
+            const std::string_view clockArgs[]{local};
             ui->text(ui->user, StringView(c.text.Format("status.now", "Current local time: {0}", clockArgs)));
-            const std::string_view resetArgs[]{std::string_view(resetIn)};
-            ui->text(ui->user, StringView(c.text.Format("status.reset_in",
-                "Until next 04:00 reset: {0}", resetArgs)));
+            std::tm reset{};
+            reset.tm_year = now.wYear - 1900;
+            reset.tm_mon = now.wMonth - 1;
+            reset.tm_mday = now.wDay + (now.wHour >= 4);
+            reset.tm_hour = 4;
+            reset.tm_isdst = -1;
+            const auto untilReset = static_cast<int>(std::difftime(std::mktime(&reset), std::time(nullptr)));
+            if (untilReset > 0) {
+                std::snprintf(resetIn, sizeof(resetIn), "%02d:%02d:%02d",
+                    untilReset / 3600, (untilReset / 60) % 60, untilReset % 60);
+                const std::string_view resetArgs[]{resetIn};
+                ui->text(ui->user, StringView(c.text.Format("status.reset_in",
+                    "Until next 04:00 reset: {0}", resetArgs)));
+            }
         }
+        auto& page = c.skdPage;
+        if (button(c.text.Text("page.summary", "Summary") + "##skd-page-summary", page == 0)) page = 0;
+        sameLine();
+        if (button(c.text.Text("page.captures", "Special Kibos") + "##skd-page-captures", page == 1)) page = 1;
+        sameLine();
+        if (button(c.text.Text("page.normal", "Wild Kibos") + "##skd-page-normal", page == 2)) page = 2;
+        sameLine();
+        if (button(c.text.Text("page.eggs", "Hatched Kibos") + "##skd-page-eggs", page == 3)) page = 3;
+        ui->separator(ui->user);
+
+        Ledger snapshot;
+        std::vector<CaptureEntry> entries;
+        std::uint64_t baselineCount{}, selected{};
+        std::int32_t labor{};
+        std::size_t ordinaryHatches{};
         {
-            const std::string summaryLabel = c.text.Text("page.summary", "Today summary") + "##skd-page-summary";
-            if (ui->button(ui->user, StringView(summaryLabel), 0, 0)) {
-                page = 0;
-                std::scoped_lock lock(c.mutex);
-                c.skdPage = 0;
-            }
-            if (HAS_UI_FIELD(ui, same_line)) ui->same_line(ui->user, 0, -1);
-            const std::string capturesLabel = c.text.Text("page.captures", "Special Kibos") + "##skd-page-captures";
- if (ui->button(ui->user, StringView(capturesLabel), 0, 0)) {
-                page = 1;
-                std::scoped_lock lock(c.mutex);
-  c.skdPage = 1;
- }
- if (HAS_UI_FIELD(ui, same_line)) ui->same_line(ui->user, 0, -1);
- const std::string normalLabel = c.text.Text("page.normal", "Wild Kibos") + "##skd-page-normal";
- if (ui->button(ui->user, StringView(normalLabel), 0, 0)) {
-  page = 2;
-  std::scoped_lock lock(c.mutex);
-  c.skdPage = 2;
- }
- if (HAS_UI_FIELD(ui, same_line)) ui->same_line(ui->user, 0, -1);
- const std::string eggLabel = c.text.Text("page.eggs", "Hatched Kibos") + "##skd-page-eggs";
- if (ui->button(ui->user, StringView(eggLabel), 0, 0)) {
-  page = 3;
-  std::scoped_lock lock(c.mutex);
-  c.skdPage = 3;
- }
-            ui->separator(ui->user);
-        }
-        if (page == 1) {
-            const std::string captureCount = std::to_string(snapshot.captures.size());
-            const std::string_view titleArgs[]{captureCount};
-            ui->text(ui->user, StringView(c.text.Format("captures.title", "Special Kibos: {0}", titleArgs)));
-            if (snapshot.captures.empty()) {
-                ui->text(ui->user, StringView(c.text.Text("captures.empty", "No captured special details to show today.")));
-                ui->text(ui->user, StringView(c.text.Text("captures.before_note",
-                    "Earlier special Kibos only have counts; details start from this update.")));
+            std::scoped_lock lock(c.mutex);
+            if (!c.archive && c.waiting) return;
+            const auto& day = c.archive == 1 ? *c.legacy :
+                              c.archive == 2 ? *c.upstreamLegacy : static_cast<const DailyRecords&>(c);
+            const auto& ledger = day.ledger;
+            snapshot.date = ledger.date;
+            snapshot.total = ledger.total;
+            ordinaryHatches = day.eggCaptures.size();
+            if (!page) {
+                snapshot.baseline = ledger.baseline;
+                snapshot.exact = ledger.exact;
+                snapshot.normalKills = ledger.normalKills;
+                snapshot.eliteKills = ledger.eliteKills;
+                snapshot.bossKills = ledger.bossKills;
+                baselineCount = day.baselineCount;
+                for (const auto& capture : ledger.captures) {
+                    auto& summary = snapshot.captures.emplace_back();
+                    summary.special = capture.special;
+                    summary.catchLevel = capture.catchLevel;
+                }
+            } else if (page == 1) {
+                entries = ledger.captures;
+                selected = c.selectedCapture;
+            } else if (page == 2) {
+                entries = day.normalCaptures;
+                if (!day.normalDate.empty()) snapshot.date = day.normalDate;
+                labor = c.selectedLabor;
+                selected = c.selectedNormal;
             } else {
-                ui->text(ui->user, StringView(c.text.Text("captures.hint", "Click a Kibo to expand details; click again to hide.")));
-                const auto missingDetails = snapshot.total > snapshot.captures.size()
-                    ? snapshot.total - snapshot.captures.size() : 0u;
-                if (missingDetails != 0u) {
-                    const std::string count = std::to_string(missingDetails);
-                    const std::string_view args[]{count};
-                    ui->text(ui->user, StringView(c.text.Format("captures.partial_note",
-                        "Another {0} special Kibos from earlier today only have counts, not details.", args)));
-                }
-                for (const auto& entry : snapshot.captures) {
-                    const auto type = SpecialTypeText(c.text, entry.special);
-                    std::string label = CaptureSourceText(c.text, entry) + " · " + type + " · " + entry.name + " · " + entry.caughtAt;
-                    label += TalentSuffix(c.text, entry);
-                    label += "##skd-capture-" + std::to_string(entry.guid);
-                    if (ui->button(ui->user, StringView(label), 0, 0)) {
-                        selected = selected == entry.guid ? 0 : entry.guid;
-                        std::scoped_lock lock(c.mutex);
-                        c.selectedCapture = selected;
-                    }
-                }
-                const CaptureEntry* chosen = nullptr;
-                for (const auto& entry : snapshot.captures)
-                    if (entry.guid == selected) chosen = &entry;
-                if (!chosen) {
-                    ui->text(ui->user, StringView(c.text.Text("captures.hint", "Click a Kibo to expand details; click again to hide.")));
-                } else {
-                ui->separator(ui->user);
-                const std::string nameArg = chosen->name;
-                const std::string_view nameArgs[]{nameArg};
-                ui->text(ui->user, StringView(c.text.Format("capture.name", "Name: {0}", nameArgs)));
-                const std::string typeArg = SpecialTypeText(c.text, chosen->special);
-                const std::string_view typeArgs[]{typeArg};
-                ui->text(ui->user, StringView(c.text.Format("capture.type", "Type: {0}", typeArgs)));
-                const std::string sourceArg = CaptureSourceText(c.text, *chosen);
-                const std::string_view sourceArgs[]{sourceArg};
-                ui->text(ui->user, StringView(c.text.Format("capture.source", "Source: {0}", sourceArgs)));
-                const std::string timeArg = chosen->caughtAt;
-                const std::string_view timeArgs[]{timeArg};
-                ui->text(ui->user, StringView(c.text.Format("capture.time", "Recorded at: {0}", timeArgs)));
-                const std::string level = std::to_string(chosen->lv),
-                    exp = std::to_string(chosen->exp), rank = std::to_string(chosen->rank);
-                const std::string_view baseArgs[]{level, exp, rank};
-                ui->text(ui->user, StringView(c.text.Format("capture.base",
-                    "Level {0} / EXP {1} / Rank {2}", baseArgs)));
-                const std::string favorLv = std::to_string(chosen->favorLv),
-                    favorVal = std::to_string(chosen->favorVal), grade = std::to_string(chosen->grade);
-const std::string gradePrefix = GradePrefix(*chosen);
-const std::string_view favorArgs[]{favorLv, favorVal, grade, gradePrefix};
-ui->text(ui->user, StringView(c.text.Format("capture.favor",
-"Favor Lv.{0} ({1}) / Grade {3}{2}", favorArgs)));
-if (chosen->hasSix) {
-    const auto names = StatNames(c.text);
-    ui->text(ui->user, StringView(c.text.Text("detail.six", "Six stats")));
-    for (std::size_t i = 0; i < chosen->six.size(); ++i) {
-        static constexpr std::array<const char*, 9> letters{
-            "F", "E", "D", "C", "B", "A", "S", "SS", "SSS"};
-        const auto level = chosen->gradeLevels[i];
-        const char* letter = level >= 1 && level <= 9 ? letters[level - 1] : "";
-        char line[128]{};
-        if (i == 3)
-            std::snprintf(line, sizeof(line), "%s %s: %.1f%% + %.1f%%", letter, names[i].c_str(),
-                chosen->six[i].base / 100.0f, chosen->six[i].extra / 100.0f);
-        else
-            std::snprintf(line, sizeof(line), "%s %s: %.0f + %.0f", letter, names[i].c_str(),
-                chosen->six[i].base, chosen->six[i].extra);
-        ui->text(ui->user, StringView(line));
-    }
-}
-auto laborName = [&](std::int32_t id) { return LaborName(c.text, id); };
-if (chosen->baseSpeed > 0.0f && chosen->speed) {
-    char value[64]{};
-    std::snprintf(value, sizeof(value), "%.0f",
-        std::floor(chosen->baseSpeed * chosen->speed / 10000.0 / 100.0 * 1.10));
-    const std::string_view args[]{value};
-    ui->text(ui->user, StringView(c.text.Format("detail.mount_speed", "Mount speed: {0}", args)));
-} else if (chosen->speed) {
-    char value[64]{};
-    std::snprintf(value, sizeof(value), "%.2f", chosen->speed / 100.0);
-    const std::string_view args[]{value};
-    ui->text(ui->user, StringView(c.text.Format("detail.speed_multiplier", "Speed multiplier: {0}%", args)));
-}
-if (chosen->height) {
-    const std::string body = BodyName(c.text, chosen->height);
-    const std::string_view bodyArgs[]{body};
-    ui->text(ui->user, StringView(c.text.Format("detail.body", "Body: {0}", bodyArgs)));
-    char value[64]{};
-    std::snprintf(value, sizeof(value), "%.0f", chosen->height / 10000.0);
-    const std::string_view heightArgs[]{value};
-    ui->text(ui->user, StringView(c.text.Format("detail.height", "Height: {0}cm", heightArgs)));
-}
-if (chosen->petStage) {
-    const std::string stage = StageName(c.text, chosen->petStage);
-    const std::string_view stageArgs[]{stage};
-    ui->text(ui->user, StringView(c.text.Format("detail.stage", "Stage: {0}", stageArgs)));
-}
-if (!chosen->elementNames.empty()) {
-    std::string e = c.text.Text("detail.elements", "Elements: ");
-    for (const auto& name : chosen->elementNames) e += name + " ";
-    ui->text(ui->user, StringView(e));
-}
-if (!chosen->raceNames.empty()) {
-    std::string rr = c.text.Text("detail.races", "Races: ");
-    for (const auto& name : chosen->raceNames) rr += name + " ";
-    ui->text(ui->user, StringView(rr));
-}
-if (!chosen->factorNames.empty()) {
-    std::string factors = c.text.Text("detail.factors", "Factors: ");
-    bool factorFirst = true;
-    for (int pass = 0; pass < 2; ++pass)
-        for (std::size_t i = 0; i < chosen->factorNames.size(); ++i) {
-            const bool innate = i < chosen->factorInnate.size() && chosen->factorInnate[i];
-            if (innate != (pass == 0)) continue;
-            if (!factorFirst) factors += " / ";
-            factorFirst = false;
-            if (innate) factors += c.text.Text("detail.innate_prefix", "Innate·");
-            factors += chosen->factorNames[i];
-        }
-    if (HAS_UI_FIELD(ui, text_wrapped)) ui->text_wrapped(ui->user, StringView(factors));
-    else ui->text(ui->user, StringView(factors));
-}
-DrawTalentLines(ui, c, *chosen);
-if (!chosen->laborGrades.empty()) {
-    std::string lab = c.text.Text("detail.labor", "Homestead work grades: ");
-    for (const auto& [id, grade] : chosen->laborGrades)
-        lab += std::string(laborName(id)) + " " + std::to_string(grade) + "  ";
-    ui->text(ui->user, StringView(lab));
-}
-ui->separator(ui->user);
-                ui->text(ui->user, StringView(c.text.Text("capture.book", "Dex entry")));
-                if (chosen->desc.empty()) ui->text(ui->user, StringView(c.text.Text("capture.no_desc", "No dex description available.")));
-                else if (HAS_UI_FIELD(ui, text_wrapped)) ui->text_wrapped(ui->user, StringView(chosen->desc));
-                else ui->text(ui->user, StringView(chosen->desc));
-                }
+                entries = day.eggCaptures;
+                if (!day.eggDate.empty()) snapshot.date = day.eggDate;
+                for (const auto& capture : ledger.captures)
+                    if (capture.catchLevel == 0u) entries.push_back(capture);
+                selected = c.selectedEgg;
             }
-} else if (page == 2) {
- static constexpr std::array<std::int32_t, 9> laborOptions{1, 2, 3, 4, 5, 6, 7, 9, 11};
- auto laborName = [&](std::int32_t id) { return LaborName(c.text, id); };
- auto laborCount = [&](std::int32_t id) {
-  int count = 0;
-  for (const auto& entry : normalCaptures)
-   for (const auto& [laborId, grade] : entry.laborGrades) if (laborId == id) { ++count; break; }
-  return count;
- };
- std::size_t laborColumn = 0;
- for (const auto id : laborOptions) {
-  const auto count = laborCount(id);
-  if (laborColumn % 3 != 0 && HAS_UI_FIELD(ui, same_line)) ui->same_line(ui->user, 0, -1);
-  ++laborColumn;
-  const std::string label = LaborName(c.text, id) + " (" + std::to_string(count) + ")##skd-labor-" + std::to_string(id);
-  if (ui->button(ui->user, StringView(label), 0, 0)) {
-   selectedLabor = selectedLabor == id ? 0 : id;
-   selectedNormal = 0;
-   std::scoped_lock lock(c.mutex);
-   c.selectedLabor = selectedLabor;
-   c.selectedNormal = 0;
-  }
- }
- std::vector<const CaptureEntry*> visible;
- for (const auto& entry : normalCaptures) {
-  bool matches = false;
-  if (selectedLabor != 0) for (const auto& [laborId, grade] : entry.laborGrades)
-   if (laborId == selectedLabor) { matches = true; break; }
-  if (matches) visible.push_back(&entry);
- }
- if (selectedLabor) {
-  auto gradeFor = [&](const CaptureEntry* e) {
-   for (const auto& [id, grade] : e->laborGrades) if (id == selectedLabor) return grade;
-   return 0;
-  };
-  std::stable_sort(visible.begin(), visible.end(), [&](const CaptureEntry* a, const CaptureEntry* b) {
-   return gradeFor(a) > gradeFor(b);
-  });
- }
- std::string heading;
- const std::string laborHeading = selectedLabor ? LaborName(c.text, selectedLabor) : std::string{};
- const std::string headingCount = std::to_string(visible.size());
- if (selectedLabor) {
-  const std::string_view headingArgs[]{laborHeading, headingCount};
-  heading = c.text.Format("normal.heading.labor", "{0} · {1} Kibos", headingArgs);
- } else heading = c.text.Text("normal.heading", "Kibos");
- ui->text(ui->user, StringView(heading));
- if (normalCaptures.empty()) {
-  ui->text(ui->user, StringView(c.text.Text("normal.empty", "No Kibos captured since this update.")));
- } else if (selectedLabor == 0) {
-  ui->text(ui->user, StringView(c.text.Text("normal.choose_labor", "Choose a trade filter above first.")));
- } else if (visible.empty()) {
-  ui->text(ui->user, StringView(c.text.Text("normal.empty_labor", "No captured Kibos use this trade.")));
- } else {
-  ui->text(ui->user, StringView(c.text.Text("captures.hint", "Click a Kibo to expand details; click again to hide.")));
-  for (const auto* pointer : visible) {
-   const auto& entry = *pointer;
-   std::string label2 = entry.name + " · Lv." + std::to_string(entry.lv) + " · " + entry.caughtAt;
-   if (selectedLabor) for (const auto& [laborId, grade] : entry.laborGrades)
-    if (laborId == selectedLabor) { label2 += " · " + std::string(laborName(selectedLabor)) + " "
-     + std::to_string(grade); break; }
-   label2 += TalentSuffix(c.text, entry);
-   label2 += "##skd-normal-" + std::to_string(entry.guid);
-   if (ui->button(ui->user, StringView(label2), 0, 0)) {
-    selectedNormal = selectedNormal == entry.guid ? 0 : entry.guid;
-    std::scoped_lock lock(c.mutex);
-    c.selectedNormal = selectedNormal;
-   }
-  }
-  const CaptureEntry* chosen2 = nullptr;
-  for (const auto* entry : visible)
-   if (entry->guid == selectedNormal) chosen2 = entry;
-  if (!chosen2) {
-
-  } else {
-  ui->separator(ui->user);
- const std::string nameArg2 = chosen2->name;
-  const std::string_view nameArgs2[]{nameArg2};
-  ui->text(ui->user, StringView(c.text.Format("capture.name", "Name: {0}", nameArgs2)));
-  const std::string timeArg2 = chosen2->caughtAt;
-  const std::string_view timeArgs2[]{timeArg2};
-  ui->text(ui->user, StringView(c.text.Format("capture.time", "Recorded at: {0}", timeArgs2)));
-  const std::string level2 = std::to_string(chosen2->lv),
-      exp2 = std::to_string(chosen2->exp), rank2 = std::to_string(chosen2->rank);
-  const std::string_view baseArgs2[]{level2, exp2, rank2};
-  ui->text(ui->user, StringView(c.text.Format("capture.base",
-      "Level {0} / EXP {1} / Rank {2}", baseArgs2)));
-  const std::string favorLv2 = std::to_string(chosen2->favorLv),
-      favorVal2 = std::to_string(chosen2->favorVal), grade2 = std::to_string(chosen2->grade);
-  const std::string gradePrefix2 = GradePrefix(*chosen2);
-  const std::string_view favorArgs2[]{favorLv2, favorVal2, grade2, gradePrefix2};
-  ui->text(ui->user, StringView(c.text.Format("capture.favor",
-      "Favor Lv.{0} ({1}) / Grade {3}{2}", favorArgs2)));
-  if (chosen2->hasSix) {
-   const auto sixNames = StatNames(c.text);
-   ui->text(ui->user, StringView(c.text.Text("detail.six", "Six stats")));
-   for (std::size_t i = 0; i < chosen2->six.size(); ++i) {
-    static constexpr std::array<const char*, 9> letters{
-        "F", "E", "D", "C", "B", "A", "S", "SS", "SSS"};
-    const auto level = chosen2->gradeLevels[i];
-    const char* letter = level >= 1 && level <= 9 ? letters[level - 1] : "";
-    char line2[128]{};
-    if (i == 3)
-     std::snprintf(line2, sizeof(line2), "%s %s: %.1f%% + %.1f%%", letter, sixNames[i].c_str(),
-         chosen2->six[i].base / 100.0f, chosen2->six[i].extra / 100.0f);
-    else
-     std::snprintf(line2, sizeof(line2), "%s %s: %.0f + %.0f", letter, sixNames[i].c_str(),
-         chosen2->six[i].base, chosen2->six[i].extra);
-    ui->text(ui->user, StringView(line2));
-   }
-  } else {
-   ui->text(ui->user, StringView(c.text.Text("normal.no_six", "This Kibo has no six-stat data yet.")));
-  }
-  {
-   char extra[256]{};
-   if (chosen2->baseSpeed > 0.0f && chosen2->speed) {
-    char value[64]{};
-    std::snprintf(value, sizeof(value), "%.0f",
-        std::floor(chosen2->baseSpeed * chosen2->speed / 10000.0 / 100.0 * 1.10));
-    const std::string_view args[]{value};
-    ui->text(ui->user, StringView(c.text.Format("detail.mount_speed", "Mount speed: {0}", args)));
-} else if (chosen2->speed) {
-    char value[64]{};
-    std::snprintf(value, sizeof(value), "%.2f", chosen2->speed / 100.0);
-    const std::string_view args[]{value};
-    ui->text(ui->user, StringView(c.text.Format("detail.speed_multiplier", "Speed multiplier: {0}%", args)));
-}
-if (chosen2->height) {
-    const std::string body = BodyName(c.text, chosen2->height);
-    const std::string_view bodyArgs[]{body};
-    ui->text(ui->user, StringView(c.text.Format("detail.body", "Body: {0}", bodyArgs)));
-    char value[64]{};
-    std::snprintf(value, sizeof(value), "%.0f", chosen2->height / 10000.0);
-    const std::string_view heightArgs[]{value};
-    ui->text(ui->user, StringView(c.text.Format("detail.height", "Height: {0}cm", heightArgs)));
-}
-if (chosen2->petStage) {
-    const std::string stage = StageName(c.text, chosen2->petStage);
-    const std::string_view stageArgs[]{stage};
-    ui->text(ui->user, StringView(c.text.Format("detail.stage", "Stage: {0}", stageArgs)));
-}
-if (!chosen2->elementNames.empty()) {
-    std::string e = c.text.Text("detail.elements", "Elements: ");
-    for (const auto& name : chosen2->elementNames) e += name + " ";
-    ui->text(ui->user, StringView(e));
-   } else if (!chosen2->elements.empty()) {
-    std::string e = c.text.Text("detail.element_ids", "Element IDs: ");
-    for (auto id : chosen2->elements) e += std::to_string(id) + " ";
-    ui->text(ui->user, StringView(e));
-   }
-   if (!chosen2->raceNames.empty()) {
-    std::string rr = c.text.Text("detail.races", "Races: ");
-    for (const auto& name : chosen2->raceNames) rr += name + " ";
-    ui->text(ui->user, StringView(rr));
-   } else if (!chosen2->races.empty()) {
-    std::string rr = c.text.Text("detail.race_ids", "Race IDs: ");
-    for (auto id : chosen2->races) rr += std::to_string(id) + " ";
-    ui->text(ui->user, StringView(rr));
-   }
-   if (!chosen2->factorNames.empty()) {
-    std::string factors = c.text.Text("detail.factors", "Factors: ");
-    bool factorFirst = true;
-    for (int pass = 0; pass < 2; ++pass)
-     for (std::size_t i = 0; i < chosen2->factorNames.size(); ++i) {
-      const bool innate = i < chosen2->factorInnate.size() && chosen2->factorInnate[i];
-      if (innate != (pass == 0)) continue;
-      if (!factorFirst) factors += " / ";
-      factorFirst = false;
-      if (innate) factors += c.text.Text("detail.innate_prefix", "Innate·");
-      factors += chosen2->factorNames[i];
-     }
-    if (HAS_UI_FIELD(ui, text_wrapped)) ui->text_wrapped(ui->user, StringView(factors));
-    else ui->text(ui->user, StringView(factors));
-   }
-   DrawTalentLines(ui, c, *chosen2);
-if (!chosen2->laborGrades.empty()) {
-    auto laborName = [&](std::int32_t id) { return LaborName(c.text, id); };
-    std::string lab = c.text.Text("detail.labor", "Homestead work grades: ");
-    for (const auto& [id, grade] : chosen2->laborGrades)
-     lab += std::string(laborName(id)) + " " + std::to_string(grade) + "  ";
-    ui->text(ui->user, StringView(lab));
-   }
-  }
-  ui->separator(ui->user);
-  ui->text(ui->user, StringView(c.text.Text("capture.book", "Dex entry")));
-  if (chosen2->desc.empty()) ui->text(ui->user, StringView(c.text.Text("capture.no_desc", "No dex description available.")));
-  else if (HAS_UI_FIELD(ui, text_wrapped)) ui->text_wrapped(ui->user, StringView(chosen2->desc));
-  else ui->text(ui->user, StringView(chosen2->desc));
- }
- }
-} else if (page == 3) {
- const std::string eggCount = std::to_string(eggCaptures.size());
-  const std::string_view eggCountArgs[]{eggCount};
-  std::string eggHeading = c.text.Format("egg.heading", "Hatched Kibos · {0}", eggCountArgs);
- const auto eggSpecialCount = static_cast<std::size_t>(std::count_if(eggCaptures.begin(), eggCaptures.end(),
-     [](const CaptureEntry& entry) { return entry.special != 0u; }));
- const auto eggNormalCount = eggCaptures.size() - eggSpecialCount;
- const std::string eggSpecialText = std::to_string(eggSpecialCount), eggNormalText = std::to_string(eggNormalCount);
- const std::string_view hatchSummaryArgs[]{eggCount, eggSpecialText, eggNormalText};
- ui->text(ui->user, StringView(c.text.Format("status.hatch_summary",
-     "Eggs hatched today: {0} total, {1} special, {2} ordinary", hatchSummaryArgs)));
- ui->text(ui->user, StringView(eggHeading));
- if (eggCaptures.empty()) {
-  ui->text(ui->user, StringView(c.text.Text("egg.empty", "No Kibos hatched since this update.")));
- } else {
-  ui->text(ui->user, StringView(c.text.Text("captures.hint", "Click a Kibo to expand details; click again to hide.")));
-  for (const auto& entry : eggCaptures) {
-   std::string label3 = entry.name + " · Lv." + std::to_string(entry.lv) + " · " + entry.caughtAt;
-   label3 += TalentSuffix(c.text, entry);
-   label3 += "##skd-egg-" + std::to_string(entry.guid);
-   if (ui->button(ui->user, StringView(label3), 0, 0)) {
-    selectedEgg = selectedEgg == entry.guid ? 0 : entry.guid;
-    std::scoped_lock lock(c.mutex);
-    c.selectedEgg = selectedEgg;
-   }
-  }
-  const CaptureEntry* chosen3 = nullptr;
-  for (const auto& entry : eggCaptures)
-   if (entry.guid == selectedEgg) chosen3 = &entry;
-  if (!chosen3) {
-
-  } else {
-   ui->separator(ui->user);
-   const std::string nameArg3 = chosen3->name;
-   const std::string_view nameArgs3[]{nameArg3};
-   ui->text(ui->user, StringView(c.text.Format("capture.name", "Name: {0}", nameArgs3)));
-   const std::string timeArg3 = chosen3->caughtAt;
-   const std::string_view timeArgs3[]{timeArg3};
-   ui->text(ui->user, StringView(c.text.Format("capture.time", "Recorded at: {0}", timeArgs3)));
-   const std::string baseLevel3 = std::to_string(chosen3->lv), baseExp3 = std::to_string(chosen3->exp), baseRank3 = std::to_string(chosen3->rank);
-   const std::string_view baseArgs3[]{baseLevel3, baseExp3, baseRank3};
-   ui->text(ui->user, StringView(c.text.Format("capture.base", "Level {0} / EXP {1} / Rank {2}", baseArgs3)));
-   const std::string favorLv3 = std::to_string(chosen3->favorLv), favorVal3 = std::to_string(chosen3->favorVal), score3 = std::to_string(chosen3->grade);
-   const std::string gradePrefix3 = GradePrefix(*chosen3);
-   const std::string_view favorArgs3[]{favorLv3, favorVal3, score3, gradePrefix3};
-   ui->text(ui->user, StringView(c.text.Format("capture.favor", "Favor Lv.{0} ({1}) / Grade {3}{2}", favorArgs3)));
-   if (chosen3->hasSix) {
-    const auto sixNames3 = StatNames(c.text);
-    static constexpr std::array<const char*, 9> letters3{
-        "F", "E", "D", "C", "B", "A", "S", "SS", "SSS"};
-    ui->text(ui->user, StringView(c.text.Text("detail.six", "Six stats")));
-    for (std::size_t i = 0; i < chosen3->six.size(); ++i) {
-     const auto level3 = chosen3->gradeLevels[i];
-     const char* letter3 = level3 >= 1 && level3 <= 9 ? letters3[level3 - 1] : "";
-     char line3[128]{};
-     if (i == 3)
-      std::snprintf(line3, sizeof(line3), "%s %s: %.1f%% + %.1f%%", letter3, sixNames3[i].c_str(),
-          chosen3->six[i].base / 100.0f, chosen3->six[i].extra / 100.0f);
-     else
-      std::snprintf(line3, sizeof(line3), "%s %s: %.0f + %.0f", letter3, sixNames3[i].c_str(),
-          chosen3->six[i].base, chosen3->six[i].extra);
-     ui->text(ui->user, StringView(line3));
-    }
-   }
-   if (!chosen3->factorNames.empty()) {
-    std::string factors3 = c.text.Text("detail.factors", "Factors: ");
-    bool factorFirst = true;
-    for (int pass = 0; pass < 2; ++pass)
-     for (std::size_t i = 0; i < chosen3->factorNames.size(); ++i) {
-      const bool innate = i < chosen3->factorInnate.size() && chosen3->factorInnate[i];
-      if (innate != (pass == 0)) continue;
-      if (!factorFirst) factors3 += " / ";
-      factorFirst = false;
-      if (innate) factors3 += c.text.Text("detail.innate_prefix", "Innate·");
-      factors3 += chosen3->factorNames[i];
-     }
-    if (HAS_UI_FIELD(ui, text_wrapped)) ui->text_wrapped(ui->user, StringView(factors3));
-    else ui->text(ui->user, StringView(factors3));
-   }
-   {
-    char extra3[256]{};
-   if (chosen3->baseSpeed > 0.0f && chosen3->speed) {
-    char value[64]{};
-    std::snprintf(value, sizeof(value), "%.0f",
-        std::floor(chosen3->baseSpeed * chosen3->speed / 10000.0 / 100.0 * 1.10));
-    const std::string_view args[]{value};
-    ui->text(ui->user, StringView(c.text.Format("detail.mount_speed", "Mount speed: {0}", args)));
-} else if (chosen3->speed) {
-    char value[64]{};
-    std::snprintf(value, sizeof(value), "%.2f", chosen3->speed / 100.0);
-    const std::string_view args[]{value};
-    ui->text(ui->user, StringView(c.text.Format("detail.speed_multiplier", "Speed multiplier: {0}%", args)));
-}
-if (chosen3->height) {
-    const std::string body = BodyName(c.text, chosen3->height);
-    const std::string_view bodyArgs[]{body};
-    ui->text(ui->user, StringView(c.text.Format("detail.body", "Body: {0}", bodyArgs)));
-    char value[64]{};
-    std::snprintf(value, sizeof(value), "%.0f", chosen3->height / 10000.0);
-    const std::string_view heightArgs[]{value};
-    ui->text(ui->user, StringView(c.text.Format("detail.height", "Height: {0}cm", heightArgs)));
-}
-if (chosen3->petStage) {
-    const std::string stage = StageName(c.text, chosen3->petStage);
-    const std::string_view stageArgs[]{stage};
-    ui->text(ui->user, StringView(c.text.Format("detail.stage", "Stage: {0}", stageArgs)));
-}
-if (!chosen3->elementNames.empty()) {
-    std::string e = c.text.Text("detail.elements", "Elements: ");
-    for (const auto& name : chosen3->elementNames) e += name + " ";
-    ui->text(ui->user, StringView(e));
-   } else if (!chosen3->elements.empty()) {
-    std::string e = c.text.Text("detail.element_ids", "Element IDs: ");
-    for (auto id : chosen3->elements) e += std::to_string(id) + " ";
-    ui->text(ui->user, StringView(e));
-   }
-   if (!chosen3->raceNames.empty()) {
-    std::string rr = c.text.Text("detail.races", "Races: ");
-    for (const auto& name : chosen3->raceNames) rr += name + " ";
-    ui->text(ui->user, StringView(rr));
-   } else if (!chosen3->races.empty()) {
-    std::string rr = c.text.Text("detail.race_ids", "Race IDs: ");
-    for (auto id : chosen3->races) rr += std::to_string(id) + " ";
-    ui->text(ui->user, StringView(rr));
-   }
-   DrawTalentLines(ui, c, *chosen3);
-if (!chosen3->laborGrades.empty()) {
-    auto laborName = [&](int id) { return LaborName(c.text, id); };
-    std::string lab = c.text.Text("detail.labor", "Homestead work grades: ");
-    for (const auto& [id, grade] : chosen3->laborGrades)
-     lab += std::string(laborName(id)) + " " + std::to_string(grade) + "  ";
-    ui->text(ui->user, StringView(lab));
-   }
-  }
-   ui->separator(ui->user);
-   if (chosen3->desc.empty()) ui->text(ui->user, StringView(c.text.Text("capture.no_desc", "No dex description available.")));
-   else if (HAS_UI_FIELD(ui, text_wrapped)) ui->text_wrapped(ui->user, StringView(chosen3->desc));
-   else ui->text(ui->user, StringView(chosen3->desc));
-  }
- }
-} else if (waiting) {
-            ui->text(ui->user, StringView(c.text.Text("status.waiting", "Waiting for the game world...")));
+        }
+        if (c.archive) {
+            const auto date = snapshot.date.empty() ? c.text.Text("history.no_date", "Undated") : snapshot.date;
+            const std::string_view args[]{date};
+            ui->text(ui->user, StringView(c.text.Format("history.date", "Archive · {0} · Player unknown", args)));
+        }
+        if (page) {
+            if (page == 1 && snapshot.total > entries.size()) {
+                const auto count = std::to_string(snapshot.total - entries.size());
+                const std::string_view args[]{count};
+                ui->text(ui->user, StringView(c.text.Format("captures.partial_note",
+                    "{0} earlier special Kibos only have counts.", args)));
+            }
+            if (page == 3) {
+                DrawHatchTotal(ui, c, entries.size() - ordinaryHatches, ordinaryHatches);
+                std::stable_sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+                    return a.caughtAt < b.caughtAt;
+                });
+            }
+            DrawCaptures(ui, c, page, entries, selected, labor);
         } else {
             const std::string date = snapshot.date;
             const std::string_view dateArgs[]{date};
-            ui->text(ui->user, StringView(c.text.Format("status.date",
+            if (!c.archive) ui->text(ui->user, StringView(c.text.Format("status.date",
                 "Date: {0} (local date, resets at 04:00)", dateArgs)));
             const std::string total = std::to_string(snapshot.total);
             const std::string_view totalArgs[]{total};
             ui->text(ui->user, StringView(c.text.Format("status.total",
-                "Today's newly obtained special Kibos: {0}", totalArgs)));
+                "Special Kibos acquired: {0}", totalArgs)));
             const std::string flash = std::to_string(snapshot.exact[1]),
                 star = std::to_string(snapshot.exact[3]),
                 color = std::to_string(snapshot.exact[0]),
@@ -2326,10 +2162,10 @@ if (!chosen3->laborGrades.empty()) {
             const std::string wildText = std::to_string(wildSource), eggText = std::to_string(eggSource);
             const std::string_view wildArgs[]{wildText}, eggArgs[]{eggText};
             ui->text(ui->user, StringView(c.text.Format("status.captured_specials",
-                "Newly captured special Kibos today: {0}", wildArgs)));
+                "Special Kibos captured: {0}", wildArgs)));
             ui->text(ui->user, StringView(sourceBreakdown(wildExact)));
             ui->text(ui->user, StringView(c.text.Format("status.hatched_specials",
-                "Newly hatched special Kibos today: {0}", eggArgs)));
+                "Special Kibos hatched: {0}", eggArgs)));
             ui->text(ui->user, StringView(sourceBreakdown(eggExact)));
             if (unknownSource != 0u) {
                 const std::string unknownText = std::to_string(unknownSource);
@@ -2338,28 +2174,26 @@ if (!chosen3->laborGrades.empty()) {
                     "Source unknown: {0}", unknownArgs)));
             }
             if (snapshot.total == 0u)
-                ui->text(ui->user, StringView(c.text.Text("status.none", "No new special Kibos today yet.")));
+                ui->text(ui->user, StringView(c.text.Text("status.none", "No special Kibos recorded.")));
             const std::string normalKills = std::to_string(snapshot.normalKills),
                 eliteKills = std::to_string(snapshot.eliteKills),
                 bossKills = std::to_string(snapshot.bossKills);
             const std::string_view normalArgs[]{normalKills};
             ui->text(ui->user, StringView(c.text.Format("status.normal_kills",
-                "Normal Kibos defeated today: {0}", normalArgs)));
+                "Normal Kibos defeated: {0}", normalArgs)));
             const std::string_view eliteArgs[]{eliteKills};
             ui->text(ui->user, StringView(c.text.Format("status.elite_kills",
-                "Elite Kibos defeated today: {0}", eliteArgs)));
+                "Elite Kibos defeated: {0}", eliteArgs)));
             const std::string_view bossArgs[]{bossKills};
             ui->text(ui->user, StringView(c.text.Format("status.boss_kills",
-                "Boss Kibos defeated today: {0}", bossArgs)));
-            if (snapshot.baseline) {
+                "Boss Kibos defeated: {0}", bossArgs)));
+            DrawHatchTotal(ui, c, static_cast<std::size_t>(eggSource), ordinaryHatches);
+            if (!c.archive && snapshot.baseline) {
                 const std::string baseline = std::to_string(baselineCount);
                 const std::string_view baselineArgs[]{baseline};
                 ui->text(ui->user, StringView(c.text.Format("status.baseline",
                     "Baseline: {0} existing special Kibos are not counted today.", baselineArgs)));
             }
-            ui->separator(ui->user);
-            ui->text(ui->user, StringView(c.text.Text("status.help",
-                "Recording starts at first run; saved across restarts. Only newly obtained special Kibos count.")));
         }
     } catch (...) {}
 }
@@ -2372,6 +2206,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return MakeStatus(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("local.special-kibo-daily"), StringView("Kibo Daily"),
-        StringView("z1364525045 / CarolBicsi"), StringView("1.0.0"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("z1364525045 / Stars426 / CarolBicsi"), StringView("1.1.0"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

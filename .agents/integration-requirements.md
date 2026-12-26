@@ -46,6 +46,7 @@
 - 03:01 UTC 更新。main f99173cd 对 HEAD 0/392，GitHub 170 份 PR 中 141 合并、15 关闭未合并、14 个开放。14 个 head 已全进本地历史。#361、#362 上游构建成功、初查无讨论，两项点击与 JSON 往返在 `.temp/dec26-rank-panel.py` 额外通过。#174、#126 显示和上游主线有冲突，本分支已按文件解决。#317、#348、#350、#359 无 checks 返回，另 10 个开放 PR 显示 build 成功。#48 历史缺原合并对象，逐键核对繁中 RouteCapture 12、TrialKibo 6 共 18/18 完整保留。
 - 主体与整包实测第一轮。独立安装 `.temp/dec26-offline-host/` 经实际 PluginManager 发现 66 个唯一 ID、66 个简中和 65 个繁中目录。对照原版 PartsHide 仅简中，与上游一致，五合一有繁中。验证作者和插件收藏落盘重开。单独启用 65 款时首轮无 Profile 且清理回调不可用，出现 11 个清理隔离与 3 个互斥冲突，未当作游戏缺陷。补 JP 选区、清理回调和输入分发器后 64 款各 9 帧，共 576 帧实际离线渲染并完成热重载和停用，仅 FreeFlight 无真实模块而等待服务。BackgroundMute 以独立 8 项恢复及停止失败重试合同代替真实音频。未实例化游戏对象、未进入游戏。GameRuntime 最终交付需用最终文件复跑。
 - #348 补查旧自定义 protectedPetIds。旧设置在关闭蛋限定保护后可能丢掉玩家自加的保留项。只迁移没有 protectEggExclusive 字段的旧记录，将非内建物种并入原有白名单，不改已采用新开关的自定义列表。重现 1 项失败后修复，新增测试共 205 项，原 #348 442 项再过。标准构建、177 文案、Profile、入口和两边文件通过，KiboRelease DLL 更新为 C2CD3B2A9E41。
+- SpecialKiboDaily 1.1.0 二查 #328 ea17a3e0，保留 local.special-kibo-daily 及两位原作者。按玩家 ID 与展示 ID 双核对，Worker 写独立 daily-<player>-<display>.json。两套无主旧档分别只读，首次清点为基线，按本地 04:00 换日。恢复 SKD4 兼容、三页展开、孵蛋总计、工种筛选和完整日期。改用共享 native_runtime，旧重复头只有本插件一处引用，回调在授权期内访问对象。`.temp/kibo-353/special.py` 与 `test.cmd special` 152 项、18 帧通过，覆盖两账号、旧档、节日、跨日、失败重试和停用。标准构建、141 个直接引用键及末项数据表引用冬至/除夕、Profile、两侧 1/1 入口、4 文件一致，DLL 9C7C88E4A85D。catchLevel 为 0 的来源判定仍需游戏内核实。
 
 ## 2026-12-23 上游续接实况
 
