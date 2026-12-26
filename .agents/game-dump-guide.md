@@ -23,6 +23,7 @@ PR #328 SpecialKiboDaily 复用同一既有 dump。使用的是约 681564 行的
 2026-12-22 #320 材料选择核验：配对 dump 的 TDProducts.get_materialSelect 返回 List<int>，TDProductsMaterialGroupTable.GetMaterialGroupsByGroupID(int) 返回结构体列表，ReqNormalProductStart 第四参为 uint[]。结合 JP products.json、products_material_group.json 和 #320 下单记录，301002 的材料组 18 传行 117/118，库存检查用物品 300000/300001。组 20 的 303001 等同时要求固定材料，1600023 还含两个组。不能用物品号代替行号，也不能覆盖固定投入。此处未在本机游戏内下单。
 
 每次日服游戏更新后，先读本文件，再开始检查 Cabbird 插件。它说明当前可复用的输入、工具、输出路径和验证顺序；目录中的旧文件、表格版本号或一次成功的 dump 都不能单独证明与当前客户端匹配。
+- PetData.boxId、PetStore.petBoxNameDict、PetStore.GetPetBoxIdx(ulong) 分别见 681590、681965、682146，类型为 uint、Dictionary<uint, string>、uint。零基键的依据是 KiboOrganize 实际读取时将 GetPetBoxIdx 加一与 boxId/100 比较，再从 names.find(id - 1) 读取。dump 只证明签名。导出与两处放生守卫使用同一编号，实机待检查首末小屋、相邻名称、改名及移动。
 
 ## 固定位置
 

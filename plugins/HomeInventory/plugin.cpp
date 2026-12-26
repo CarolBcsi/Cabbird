@@ -519,30 +519,18 @@ ReleaseGuard RecheckCustomProtection(Context& c, bool nextBatch = false) {
         pet.petId = r.Read<std::int32_t>(object, "configId", "System.Int32");
         if (pet.petId <= 0) return false;
         if (protectedBoxes) {
-            const auto box = r.Read<std::uint32_t>(object, "boxId", "System.UInt32") / 100;
-            if (box) {
-                // Cache only for this batch: the player can move pets or rename
-                // a protected box between the scan and the confirmation.
-                if (boxes.empty()) {
-                    auto* names = r.Ref(inventory::Store(r), "petBoxNameDict",
-                        "System.Collections.Generic.Dictionary<System.UInt32,System.String>");
-                    for (auto* key : r.Keys(names)) {
-                        auto id = r.Value<std::uint32_t>(key);
-                        auto* value = Call(r, names, "get_Item", "System.String", {"System.UInt32"}, {&id});
-                        boxes[id] = inventory::ReadText(r, value);
-                    }
-                }
-                auto& name = boxes[box];
-                if (name.empty()) {
-                    inventory::Data data(r);
-                    for (const auto* method : {"getPetBoxCustomName", "getPetBoxDisplayName", "getPetBoxName"}) {
-                        name = data.Text(data.Optional(data.petStore, method, {data.x.Box(box)}));
-                        if (!name.empty()) break;
-                    }
-                }
-                if (name.empty()) return false;
-                pet.boxName = name;
+            auto* store = inventory::Store(r);
+            const auto guid = r.Read<std::uint64_t>(object, "guid", "System.UInt64");
+            const auto box = inventory::PetBoxNumber(r, store, object, guid);
+            // The player can rename a protected house between batches.
+            if (boxes.empty()) boxes = inventory::ReadBoxNames(r, store);
+            auto& name = boxes[box];
+            if (name.empty()) {
+                inventory::Data data(r);
+                inventory::BoxName(data, box, name);
             }
+            if (name.empty()) return false;
+            pet.boxName = name;
         }
         if (config.protectAptitudeThreshold) {
             auto* attributes = r.Ref(object, "comprehension",
@@ -1750,7 +1738,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor))
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {nullptr, 0}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-                   StringView(kId), StringView(kName), StringView("CarolBicsi"), StringView("1.1.3"),
+                   StringView(kId), StringView(kName), StringView("CarolBicsi"), StringView("1.1.4"),
                    Load, Start, Stop, Unload, Update, Draw};
     return Success();
 }

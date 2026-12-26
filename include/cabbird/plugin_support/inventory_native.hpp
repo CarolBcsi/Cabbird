@@ -213,6 +213,36 @@ public:
     }
 };
 
+// PetStore uses zero-based keys, while PetData.boxId / 100 and the exported
+// house numbers start at one. Never use an adjacent house's name for a guard.
+inline std::map<std::uint32_t, std::string> ReadBoxNames(Runtime& r, Object* store) {
+    std::map<std::uint32_t, std::string> result;
+    auto* names = r.Ref(store, "petBoxNameDict", "System.Collections.Generic.Dictionary<System.UInt32,System.String>");
+    for (auto* key : r.Keys(names)) {
+        auto index = r.Value<std::uint32_t>(key);
+        auto* text = Call(r, names, "get_Item", "System.String", {"System.UInt32"}, {&index});
+        result[index + 1] = ReadText(r, text);
+    }
+    return result;
+}
+
+inline const std::string& BoxName(Data& d, std::uint32_t box, std::string& name) {
+    if (name.empty()) {
+        for (const auto* method : {"getPetBoxCustomName", "getPetBoxDisplayName", "getPetBoxName"}) {
+            name = d.Text(d.Optional(d.petStore, method, {d.x.Box(box)}));
+            if (!name.empty()) break;
+        }
+    }
+    return name;
+}
+
+inline std::uint32_t PetBoxNumber(Runtime& r, Object* store, Object* pet, std::uint64_t guid) {
+    const auto box = r.Read<std::uint32_t>(pet, "boxId", "System.UInt32") / 100;
+    const auto index = r.Value<std::uint32_t>(Call(r, store, "GetPetBoxIdx", "System.UInt32", {"System.UInt64"}, {&guid}));
+    Require(box && index == box - 1, "The pet is not in a house");
+    return box;
+}
+
 struct BuildInfo { std::uint32_t guid{}, id{}, block{}; };
 struct RanchInfo { std::uint32_t block{}, slot{}; std::string role; };
 struct Export final {
@@ -242,21 +272,9 @@ struct Export final {
         Require(count >= 0 && count <= 4096 && limit >= 0, "Pet box count is invalid");
         output["box_count"] = count; output["box_limit"] = limit;
         output["egg_count"] = r.Items(Call(r, store, "GetAllEgg", "System.Collections.Generic.Dictionary<System.UInt32,Lens.Gameplay.UI.PetEggData>")).size();
-        auto* names = r.Ref(store, "petBoxNameDict", "System.Collections.Generic.Dictionary<System.UInt32,System.String>");
-        for (auto* key : r.Keys(names)) {
-            auto index = r.Value<std::uint32_t>(key);
-            auto* text = Call(r, names, "get_Item", "System.String", {"System.UInt32"}, {&index});
-            boxNames[index] = ReadText(r, text);
-        }
-        for (int index = 1; index <= count; ++index) {
-            auto& name = boxNames[static_cast<std::uint32_t>(index)];
-            if (name.empty()) {
-                for (const auto* method : {"getPetBoxCustomName", "getPetBoxDisplayName", "getPetBoxName"}) {
-                    name = d.Text(d.Optional(d.petStore, method, {d.x.Box(index)}));
-                    if (!name.empty()) break;
-                }
-            }
-        }
+        boxNames = ReadBoxNames(r, store);
+        for (std::uint32_t box = 1; box <= static_cast<std::uint32_t>(count); ++box)
+            BoxName(d, box, boxNames[box]);
         ReadHome(r, d);
     }
 
