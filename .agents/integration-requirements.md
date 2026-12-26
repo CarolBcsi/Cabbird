@@ -17,6 +17,13 @@
 - `git fetch upstream main` 后发现 `b52343e9`（AutoGift）、`dde8e267`（HomeAutomation）、`d9b02950`（KiboEggScanner）和 `27b4e444`（WorkKibo）在核对期间新到上游。它们与本地此前的适配实现发生冲突，逐文件保留本地日服适配、保护条件、文案和用户指南的完整版本，确认没有冲突标记后以真实 merge commit `7e9d5ce` 收口。该 merge commit 现在让 `upstream/main` 成为当前历史祖先，未使用 `merge -s ours` 忽略整树内容。
 - 上游四提交的功能以本地等价或增强实现保留，WorkKibo 的特殊/稀有保留、AutoGift 的日服限制、HomeAutomation 的折叠和 KiboEggScanner 的到达复核均仍在当前源码。后续需按受影响目标重建并同步常用包，不能把 merge commit 本身当成功能验收。
 
+### 2026-12-26 17:54 UTC 运行插件与长期未触发插件日志审查
+
+- 最近一段可读宿主日志是会话 `local-31388-17982986958229433-1`，时间为 15:24:55–16:55:36 UTC，早于本轮 `DamageStats` 重建和 1.7 发布候选。它启动了 26 个插件，配置中启用 28 个 ID。`cabbird.map-markers` 与 `carolbcsi.wild-kibo` 在本地 `plugin-enablement.json` 中为 true，但没有对应的启动记录，当前源码也没有 `carolbcsi.wild-kibo`，MapMarkers 的现行 ID 是 `carolbicsi.map-markers`。这两个是本机旧配置残留，不能当作发布包缺插件，暂不自动删除用户设置。
+- 约 90 分钟会话中，`laoyb114514.performance-tuning`、`local.special-kibo-daily`、`sakuya.route-capture` 有启动记录但没有插件业务日志或错误。它们属于本次没有触发操作的插件，证据不足以判故障或通过功能验收。
+- 日志确实记录了需要关注的运行告警。`cabbird.fake-uid` 找不到 UID 的 `TMP_Text` 对象，`cabbird.god-mode` 报游戏元数据恢复与原生无敌元素不匹配，`cabbird.special-kibo-markers` 先报 `cabbird.ui` code 2、字段缺失和一次 `KeyNotFoundException` 后仍完成一次地图定位，`cabbird.home-kibo-planner` 多次找不到 `AzurWorld` 后以 `no-player` 结束，`uiharu.always-crit` 启动阶段 UI 不可用但稍后记录了已安装。它们分别按能力失败、启动时序失败或可恢复告警记录，不能合并成“全部正常”。
+- `DamageStats` 在该旧会话只有 artwork 日志，没有 sample 或 live encounter 记录。源码已修复晚发布服务的重新查询，仍缺少新构建后的游戏内采样证据。未取得新会话前，不创建 1.7 发布标签。
+
 ### 2026-12-26 12:48 UTC 运行中插件问题复核
 
 - 当前运行会话 `local-42940-17982847543083708-1` 的宿主日志确认 `cabbird.combat-tools` 已加载，但 Kibo ring 在启动阶段因 `Managed type unavailable: Lens.Gameplay.Modules.BigWorld.KiboDuelAPI` 被永久置为不可用。配对日服 dump `\.temp/ap-metadata-output/dump.cs` 和 `AzurPromilia-dump.cs` 明确存在该类型、`kiboDuelType`、`m_CurKiboDuelMgr` 及 `IsInKiBoArena`，因此原逻辑把启动时的惰性类型缺失当成整场禁用是源码缺陷。
