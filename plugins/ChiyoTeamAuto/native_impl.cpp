@@ -23,6 +23,8 @@ struct Telemetry {
     bool dungeon{};
     float distance{std::numeric_limits<float>::infinity()};
     std::vector<std::pair<int,int>> formation;
+    std::uint64_t target{};
+    a::BreakStage stage{};
 };
 struct Context {
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
@@ -130,6 +132,8 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw,const CabbirdIl2CppApiV2* api) n
                 [&](const a::Frame& f){return c.engine.AllowsOpenWorld(f);});
             telemetry={frame.entity,frame.hero,frame.dungeon,frame.distance,frame.formation};
             c.engine.Tick(frame,tick.settings,game);
+            telemetry.target=frame.target;
+            telemetry.stage=c.engine.Stage();
             coopLocked=game.CoopActionsBlocked();
         }
         const std::string event(c.engine.LastEvent());
@@ -186,7 +190,18 @@ void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1* ui) noexcept {
             if(coopLocked)ui->text(ui->user,StringView(c.text.Text("coop","Co-op safety lock")));
             if(!team.empty())ui->text(ui->user,StringView(team));
             const auto number=std::to_string(step+1);
-            ui->text(ui->user,StringView(c.text.Format("step","Step {0}",std::array<std::string_view,1>{number})));
+            std::string stage;
+            switch(telemetry.stage){
+            case a::BreakStage::Opener:stage=c.text.Text("phase.opener","Opening");break;
+            case a::BreakStage::Build:stage=c.text.Text("phase.build","Build");break;
+            case a::BreakStage::Hold:stage=c.text.Text("phase.hold","Hold");break;
+            case a::BreakStage::Commit:stage=c.text.Text("phase.commit","Prepare");break;
+            case a::BreakStage::Push:stage=c.text.Text("phase.push","Break");break;
+            case a::BreakStage::Burst:stage=c.text.Text("phase.burst","Burst");break;
+            default:break;
+            }
+            if(stage.empty())ui->text(ui->user,StringView(c.text.Format("step","Step {0}",std::array<std::string_view,1>{number})));
+            else ui->text(ui->user,StringView(c.text.Format("phase.step","{0} / Step {1}",std::array<std::string_view,2>{stage,number})));
         }
         if(s.enabled&&telemetry.entity) {
             const auto hero=std::to_string(telemetry.hero);
@@ -194,11 +209,12 @@ void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1* ui) noexcept {
             std::string formation;
             for(const auto& [slot,id]:telemetry.formation){if(!formation.empty())formation+=" / ";formation+=std::to_string(slot+1)+"="+std::to_string(id);}
             if(formation.empty())formation="-";
-            const std::string_view values[]{hero,distance,formation};
-            ui->text(ui->user,StringView(c.text.Format("telemetry","Hero {0} / nearest {1} / slots {2}",values)));
+            const auto enemy=telemetry.target?std::to_string(telemetry.target):std::string("-");
+            const std::string_view values[]{hero,enemy,distance,formation};
+            ui->text(ui->user,StringView(c.text.Format("telemetry","Hero {0} / target {1} ({2}) / slots {3}",values)));
         }
         if(s.enabled&&phase==a::Phase::Done&&failure.empty())
-            ui->text(ui->user,StringView(c.text.Text("done","Round completed, rearm to run again")));
+            ui->text(ui->user,StringView(c.text.Text("done","Paused or complete, resumes on idle or after battle")));
         if(s.enabled&&!failure.empty())ui->text(ui->user,StringView(c.text.Text("error.native","Game interface unavailable, see the runtime log")));
         if(before!=Encode(s)){
             std::scoped_lock lock(c.mutex);
@@ -255,5 +271,5 @@ void CABBIRD_CALL Unload(void* raw) noexcept {try{delete static_cast<Context*>(r
 }
 extern "C" CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* d){
     if(!d||d->struct_size<sizeof(*d)||d->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
-    *d={sizeof(*d),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("local.chiyo-team-auto"),StringView("Adaptive Team Rotation"),StringView("qingsiweisan / CarolBicsi"),StringView("0.2.0"),Load,Start,Stop,Unload,Update,Draw};return Ok();
+    *d={sizeof(*d),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("local.chiyo-team-auto"),StringView("Adaptive Team Rotation"),StringView("qingsiweisan / CarolBicsi"),StringView("0.2.1"),Load,Start,Stop,Unload,Update,Draw};return Ok();
 }

@@ -10,7 +10,7 @@ public:
     void Tick(const LegacyPlan& plan,const Frame& f,const Settings& settings,Port& port){
         const auto& o=plan.options;const auto& l=o.location;
         port.SetCoopLock(l.coopLock);
-        if((l.dungeonOnly&&l.abyssOnly&&!f.dungeon)||(!l.mapIds.empty()&&std::find(l.mapIds.begin(),l.mapIds.end(),f.mapId)==l.mapIds.end())||!f.entity||f.kiboBattle||!f.playerHp||*f.playerHp<=0||((settings.bossOnly||l.bossOnly)&&!f.boss)){Reset();return;}
+        if(!l.Allows(f.abyss,f.dungeon,f.mapId)||!f.entity||f.kiboBattle||!f.playerHp||*f.playerHp<=0||((settings.bossOnly||l.bossOnly)&&!f.boss)){Reset();return;}
         const bool noBattle=(!f.battle&&!f.boss)||!f.targetValid;
         if(noBattle){if(phase_!=Phase::Idle&&f.dungeon){if(!gap_)gap_=f.now;if(f.now-*gap_<2.5)return;}Reset();return;}gap_.reset();
         if(phase_==Phase::Done)return;
@@ -21,7 +21,7 @@ public:
         const int hero=burst?104001:HeroId(plan.roles[step_]);
         if(control_&&f.hero!=hero){phase_=Phase::Done;return;}
         if(!f.breakCombine){jointTries_=0;jointTarget_=0;jointAt_=0;}
-        else if((!control_||f.hero==hero)&&(!burst||f.hero==104001)&&l.autoBreakFinisher&&f.distance<=settings.triggerRange&&Queue(f)&&jointTarget_!=f.target&&f.now>=jointAt_){
+        else if((!control_||f.hero==hero)&&(!burst||f.hero==104001)&&l.autoBreakFinisher&&!(l.coopLock&&f.coopLocked)&&f.distance<=settings.triggerRange&&Queue(f)&&jointTarget_!=f.target&&f.now>=jointAt_){
             const auto ult=port.Skill(f.hero,"UltraSkill").id;
             if((ult<=0||f.currentSkill!=ult)&&(!pending_||pending_->action!='R')){++jointTries_;jointAt_=f.now+.55;if(jointTries_==1)readyAt_=std::max(readyAt_,f.now+.65);port.Finisher();if(jointTries_>=3)jointTarget_=f.target;}
         }
@@ -78,7 +78,7 @@ private:
     struct Pending {int id{},previousFrame{-1};double sent{};char action{};bool maid{},assisted{};std::optional<double> started;std::optional<float> fire,beforeWp;};
     Phase phase_{};std::size_t step_{},index_{};double entered_{},readyAt_{},retryAt_{},attackAt_{},skillAt_{},startAt_{};bool control_{},forced_{},retryZ_{},woveE_{},sawBreak_{},ultimate_{},refill_{},finalA3_{};int attempts_{},retries_{},extra_{},stalls_{},lastCur_{},bridgeSub_{-1};bool bridgeSent_{};std::uint64_t target_{};std::optional<double> firstSwitch_,finishAt_,committed_,waitE_,waitQ_,gap_,idleSince_,regenStable_;std::optional<float> maxWp_,minWp_,lastWp_,zBefore_;std::optional<Pending> pending_;
     static int HeroId(int role){return role==1?112001:role==2?108002:104001;}
-    static bool Queue(const Frame& f){return f.currentSkill<=0||f.nextId<=0;}
+    static bool Queue(const Frame& f){return f.QueueReady();}
     static bool Ready(const SkillState& s){return s.id>0&&s.ready!=false&&!s.Cooling();}
     static bool Broken(const Frame& f){return f.broken==true||(f.wp&&*f.wp<=0);}
     bool Remaining(const Frame& f)const{return f.target==target_&&f.wp&&*f.wp>0&&f.broken!=true;}

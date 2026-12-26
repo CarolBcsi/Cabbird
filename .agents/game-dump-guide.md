@@ -31,6 +31,7 @@ PR #328 SpecialKiboDaily 复用同一既有 dump。使用的是约 681564 行的
 - #126 的 Time、QualitySettings、Application、Debug、Logger、Resources、GC 按现有日服 dump 核对，日志状态取当前 logger，Resources.UnloadUnusedAssets 需实际返回异步任务。方法存在与客户端执行成功要分开记录。
 - #317 图鉴基线的账号身份在 JP 复核 get_playerMgr、get_myDisplayPlayerId，目标来源复核 GetAllMonsters 与游戏已有图鉴数据，离线回执不可替代真实网络送达。
 - 家园 Req_OperateSeed 在配对 JP dump.cs 第 690765 行为 (HomeOperateAutoWorkType,uint,uint,ulong,OnNetMsgCallback)，il2cpp.h 第 660145、2022205 行核对 List<Lens.Gameplay.UI.CommonItem>。本次验证 26 处声明、67 种子、404 条交易、94 个蛋记录、9 栋加工建筑、10 组选材。products_multi_quality 中 50 个 1–5 星加 5 个 0# 固定产物；cook_icons 275 个配方/品质键中 6 个配方共 24 个高星映射需采用实际产物 ID。#342 EntityHandle 为引用类型，不能拆箱；.temp/suite352/equip_jp.py 复核 29 处合同、147 饰品、1897 级费用、2044 行返还和 10 配方，灵魂精华 CN 77 / JP 80，日服额外 10086、10148、10164 取原名。
+- #331 日服 hero 表确认 104001 源千代、112001 姬瑟贝露、101014 兰香子，skill 表覆盖 10400101/02/10/12/13/15/24。现有 dump.cs 第 244272–244315 行为事件和技能槽，271395 充能，272617 nextSkillIndex，291981、293697 为释放行为，301734 GetSkillPlayer 返回字典，370072 CastNextSkill(EntityHandle,int,int) 返回 void。1061475 为奇波技能，1067657 为 FormationHero。1036406–1036454 为 EWorldType，2575747–2576037 为 Scene 布尔加载状态及 SceneManager 活动与叠加场景接口，可与 dungeon_batch_scene_map、world_city 对照。
 
 ## 固定位置
 

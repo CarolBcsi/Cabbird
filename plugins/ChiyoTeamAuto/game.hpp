@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Native bindings for qingsiweisan's #302, adapted by CarolBicsi.
+// Native bindings for qingsiweisan's #302 and #331, adapted by CarolBicsi.
 #pragma once
 #include "rotation.hpp"
 #include "coop_safety.hpp"
@@ -18,12 +18,24 @@ struct AuthoredTiming {
 };
 // These snapshots contain no managed objects. Their owner resets them on a new
 // plugin session. A co-op observation remains latched until leaving the dungeon.
+struct SceneProbe {
+    std::string active;
+    int world{},map{},count{};
+    double sampled{-1};
+    bool matches{};
+    static bool Activity(std::string name) {
+        for(auto& ch:name)if(ch>='A'&&ch<='Z')ch=static_cast<char>(ch-'A'+'a');
+        return name.find("dungeon")!=name.npos||name.find("_trial_")!=name.npos||
+               name.find("reedboundary_02")!=name.npos;
+    }
+};
 struct GameState {
+    SceneProbe scenes;
     CoopState coop{CoopState::Unknown};
     bool recovering{};
     int target{},map{};
     std::map<int,std::vector<AuthoredTiming>> timings;
-    void ResetRound() {recovering=false;target=map=0;timings.clear();}
+    void ResetRound() {scenes={};recovering=false;target=map=0;timings.clear();}
     void Reset() {coop=CoopState::Unknown;ResetRound();}
 };
 class Game final : public Port {
@@ -142,8 +154,9 @@ class Game final : public Port {
         auto* h=Controlled();auto* d=Data(h);
         if(!d||I(d,"entityId")!=static_cast<int>(frame.entity)||I(d,"configId")!=frame.hero)return false;
         if(!queue)return true;
-        const int next=I(Sync(d),"nextSkillId"),cur=I(Sync(d),"curSkillId");
-        return cur<=0||next<=0;
+        auto* sync=Sync(d);
+        const int next=I(sync,"nextSkillId"),cur=I(sync,"curSkillId");
+        return next<=0||(cur>0&&next==cur);
     }
     std::vector<n::Object*> Array(n::Object* array,std::string_view type) {
         const int count=I(array,"Count");n::Require(count>=0&&count<=4096,"Skill config array exceeds traversal bound");
@@ -200,6 +213,32 @@ class Game final : public Port {
     }
 public:
     Game(n::Runtime& runtime,GameState& persistent):r(runtime),state(persistent){}
+    bool ActivityScene(n::Object* proxy) {
+        constexpr auto type="Azur.Gameplay.World.Proxy.EWorldType";
+        constexpr auto manager="UnityEngine.SceneManagement.SceneManager";
+        constexpr auto scene="UnityEngine.SceneManagement.Scene";
+        const int world=r.Value<int>(Get(proxy,"curWorldType",type));
+        for(const char* name:{"Home","HomeBase","HomeDorm","HomeStory","CulMain"})
+            if(world==r.Enum(type,name))return false;
+        for(const char* name:{"Dungeon","TaskDungeon","MultiDungeon","CulTrial","KiboDuelArena"})
+            if(world==r.Enum(type,name))return true;
+        const auto loadedName=[&](n::Object* value){
+            if(!value||!V(value,"isLoaded"))return std::string{};
+            return r.View().ReadString(Get(value,"name","System.String")).value_or("");
+        };
+        const auto current=loadedName(r.Invoke(r.Method(manager,"GetActiveScene",scene,{},true)));
+        const int count=r.Value<int>(r.Invoke(r.Method(manager,"get_sceneCount",Int,{},true)));
+        auto& probe=state.scenes;
+        if(probe.map==frame.mapId&&probe.world==world&&probe.active==current&&probe.count==count&&
+           frame.now>=probe.sampled&&frame.now-probe.sampled<.5)return probe.matches;
+        bool hit=SceneProbe::Activity(current);
+        for(int i=0;!hit&&i<std::min(count,32);++i){
+            auto* candidate=r.Invoke(r.Method(manager,"GetSceneAt",scene,{Int},true),nullptr,{&i});
+            hit=SceneProbe::Activity(loadedName(candidate));
+        }
+        probe={current,world,frame.mapId,count,frame.now,hit};
+        return hit;
+    }
     Frame Read(const std::function<bool(const Frame&)>& legacyTargeting={},
                const std::function<bool(const Frame&)>& openWorldAllowed={}) {
         frame.now=r.Value<double>(r.Invoke(r.Method("UnityEngine.Time","get_timeAsDouble","System.Double",{},true)));
@@ -207,14 +246,17 @@ public:
         const bool dungeonScene=Number<bool>(dungeon,"CheckIsDungeonScene");
         frame.abyss=V(Manager("get_abyssMgr","Azur.Gameplay.Abyss.AbyssManager"),"isInAbyss");
         frame.dungeon=frame.abyss||dungeonScene;
-        if(!frame.dungeon)state.coop=CoopState::Unknown;
         if(dungeonScene) {
             auto* info=Call(dungeon,"GetServerDungeonInfo","Azur.Gameplay.Dungeon.ServerDungeonInfo");
             frame.mapId=r.Read<int>(info,"curSceneId",Int);
         } else {
             auto* proxy=Manager("get_proxyCenter","Azur.Gameplay.World.Proxy.ProxyManager");
-            if(proxy)frame.mapId=I(proxy,"curWorldId");
+            if(proxy){
+                frame.mapId=I(proxy,"curWorldId");
+                if(!frame.dungeon)frame.dungeon=ActivityScene(proxy);
+            }
         }
+        if(!frame.dungeon)state.coop=CoopState::Unknown;
         if(state.map!=frame.mapId){state.target=0;state.recovering=false;state.map=frame.mapId;}
         frame.kiboBattle=r.Value<bool>(r.Invoke(r.Method(B("BattleManager"),"IsInKiBoBattle",Bool,{},true)));
         frame.boss=r.Value<bool>(r.Invoke(r.Method(B("BattleManager"),"IsInBossBattle",Bool,{},true)));
@@ -224,6 +266,7 @@ public:
         frame.battle=r.Value<bool>(r.Invoke(r.Method(B("BattleManager"),"IsInBattle",Bool,{Handle},true),nullptr,{handle}));
         frame.playerHp=F(Prop(data,"aliveProperty","AliveProperty"),"hp");
         auto* sync=Sync(data);frame.currentSkill=I(sync,"curSkillId");frame.nextId=I(sync,"nextSkillId");frame.frame=I(sync,"curFrame");
+        if(frame.nextId>0)frame.nextIndex=I(sync,"nextSkillIndex");
         if(frame.currentSkill>0)if(auto* p=Player(data,frame.currentSkill)) {
             frame.sub=I(p,"currentSubSkillIndex");if(auto* sub=Get(p,"subSkillPlayer",B("ISubSkillPlayer")))frame.frame=Number<int>(sub,"GetCurrentFrame");
         }
@@ -254,8 +297,14 @@ public:
             if(len<distance){distance=len;nearest=d;}const int id=I(d,"entityId");if(id==state.target)tracked=d;if(id==lockId)lockData=d;
         }
         chosen=legacy?(state.target?tracked:lockData?lockData:alive==1?single:nullptr):tracked?tracked:lockData?lockData:nearest;
-        frame.distance=distance;frame.coopLocked=frame.dungeon&&CoopActionsLocked(state.coop);
+        frame.coopLocked=frame.dungeon&&CoopActionsLocked(state.coop);
         if(!chosen){state.target=0;state.recovering=false;return frame;}
+        // A second nearby enemy must not make a distant pinned target actionable.
+        if(chosen==nearest)frame.distance=distance;
+        else{
+            const auto q=Pos(chosen);
+            frame.distance=std::sqrt((p.x-q.x)*(p.x-q.x)+(p.y-q.y)*(p.y-q.y)+(p.z-q.z)*(p.z-q.z));
+        }
         frame.target=I(chosen,"entityId");frame.targetValid=true;
         if(state.target!=static_cast<int>(frame.target))state.recovering=false;state.target=static_cast<int>(frame.target);
         auto* life=Prop(chosen,"aliveProperty","AliveProperty");
@@ -265,6 +314,18 @@ public:
         if(*frame.wp<=0)state.recovering=true;else if(*frame.wp>*frame.preBreak)state.recovering=false;
         frame.breakCombine=V(chosen,"IsInBreakCombineState")||(*frame.wp>0&&*frame.preBreak>0&&*frame.wp<=*frame.preBreak&&!state.recovering);
         return frame;
+    }
+    std::optional<float> Health(int hero) override {
+        const auto* member=Find(hero);if(!member)return {};
+        return F(Prop(member->data,"aliveProperty","AliveProperty"),"hp");
+    }
+    std::optional<float> Energy(int hero) override {
+        const auto* member=Find(hero);if(!member)return {};
+        return F(Prop(member->data,"aliveProperty","AliveProperty"),"sp");
+    }
+    bool SharesSkillProperty(int hero)override {
+        const auto* member=Find(hero);
+        return member&&Prop(member->data,"skillProperty","SkillProperty")==Prop(data,"skillProperty","SkillProperty");
     }
     HeroState Hero(int hero)override {
         HeroState result;const auto* member=Find(hero);if(!member)return result;
@@ -321,6 +382,9 @@ public:
     }
     Timeline Timing(int id,int sub)override {
         Timeline result;const auto& all=Authored(id);if(sub>=0&&static_cast<std::size_t>(sub)<all.size())result=all[sub].timeline;
+        // #331 preserves the fourth and fifth hits when the active track
+        // exposes only a bridge. Prefer observed hit timing when available.
+        if(result.last<0&&(id==10400104||id==10400105))result.last=id==10400104?50:102;
         if(!data||frame.currentSkill!=id)return result;auto* player=Player(data,id);if(!player)return result;
         const int interrupt=r.Enum(B("ESkillEventType"),"InterruptSkill"),continuous=r.Enum(B("ESkillEventType"),"ContinuousAttack");
         for(auto* b:r.Items(Call(player,"GetSkillPlayer","@ref"),4096)) {
@@ -328,6 +392,8 @@ public:
             const auto type=r.TypeName(b);
             if(type.find("InjectToTarget")!=std::string::npos||type.find("CreateBullet")!=std::string::npos||type.find("IndependentSkill")!=std::string::npos)
                 result.last=std::max(result.last,std::max(from,I(b,"endFrame")));
+            if(type.ends_with("InjectToOwnElementBehavior")||type.ends_with("BoardCastBehavior"))
+                result.release=std::max(result.release,std::max(from,I(b,"endFrame")));
             if(r.Is(b,r.Class(B("EventBridgeBehavior")))) {
                 const int event=r.Read<int>(b,"m_type",B("ESkillEventType"));
                 if(event==interrupt&&(result.interrupt<0||from<result.interrupt))result.interrupt=from;
@@ -343,12 +409,20 @@ public:
         Call(adapter,"SwitchFormationMainControlIndex",Void,{Int,Bool,Bool,Bool,"Azur.Gameplay.PlayerModule.ESwitchSource"},{&slot,&force,&no,&no,&source});return true;
     }
     bool Cast(int id,int index)override {
-        if(id<=0||index<0||!Same())return false;
+        if(id<=0||index<0)return false;
+        if(id==10400124||id==10400115){
+            if(CoopActionsBlocked()||frame.hero!=104001||!Same(false))return false;
+            auto* sync=Sync(data);
+            const int cur=I(sync,"curSkillId"),next=I(sync,"nextSkillId");
+            if(cur!=frame.currentSkill||next!=frame.nextId)return false;
+            // Only a matching, already checked A1/A2 continuation can be replaced.
+            if(!frame.QueueReady()&&(id!=10400124||I(sync,"nextSkillIndex")!=frame.nextIndex))return false;
+        }else if(!Same())return false;
         r.Invoke(r.Method(B("SkillUtility"),"CastNextSkill",Void,{Handle,Int,Int},true),nullptr,{handle,&id,&index});return true;
     }
     bool Pet()override {if(!Same())return false;Call(Manager("get_UIBattleDataMgr","Azur.Gameplay.PlayerModule.UIBattleDataManager"),"TransmitCommandPetUltraSkill",Void);return true;}
     bool Finisher()override {
-        if(!Same()||!frame.breakCombine||!frame.targetValid)return false;
+        if(CoopActionsBlocked()||!Same()||!frame.breakCombine||!frame.targetValid)return false;
         auto* target=Data(ById(static_cast<int>(frame.target)));if(!target)return false;
         auto* life=Prop(target,"aliveProperty","AliveProperty");
         const float wp=F(life,"weaknessPoint"),threshold=F(life,"preBreakThreshold");

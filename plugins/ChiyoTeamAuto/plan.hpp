@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Native adaptation of ChiyoTeamAuto #302 plan contracts.
+// Native adaptation of ChiyoTeamAuto #302 and #331 plan contracts.
 #pragma once
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -17,7 +17,7 @@ namespace chiyo_team_auto {
 using Json = nlohmann::json;
 struct Condition {
     std::optional<int> gradeMin,gradeMax,buff,noBuff,buffMax,buffStacksMin,buffStacksMax,targetBuff,targetBuffStacksMin,targetBuffStacksMax;
-    std::optional<double> spMin,wpMax;
+    std::optional<double> spMin,wpMax,wpRatioMin;
     std::optional<bool> bossBroken,bossNotBroken;
     std::map<int,int> marksMin;
 };
@@ -25,14 +25,26 @@ struct Action {
     int hero{},skillId{},skillIndex{},confirmSkillId{},commitFrame{-1},repeat{1};
     double holdMs{},timeout{};
     std::string code,slot,wait{"timeline"};
-    bool quickCharge{},independentRepeat{},directSkill{},requireExactSkillId{},intentionalCancel{},breakRole{};
+    bool quickCharge{},independentRepeat{},directSkill{},requireExactSkillId{},intentionalCancel{},breakRole{},conditional{};
     Condition when;
     std::shared_ptr<const Action> fallback;
 };
 struct PlanOptions {
     double stepTimeout{7},switchForceAfter{1.2};
-    bool coopLock{true},skipOpenerOnLowHp{true},skipOpenerOnNoBreak{true},autoBreakFinisher{true},bossOnly{},abyssOnly{true},dungeonOnly{true};
+    bool coopLock{true},skipOpenerOnLowHp{true},skipOpenerOnNoBreak{true},autoBreakFinisher{true},bossOnly{},abyssOnly{},dungeonOnly{true};
     std::vector<int> mapIds;
+    bool Allows(bool abyss, bool dungeon, int map) const {
+        return (abyssOnly ? abyss : !dungeonOnly || dungeon) &&
+            (mapIds.empty() || std::find(mapIds.begin(),mapIds.end(),map)!=mapIds.end());
+    }
+};
+struct BreakPlan {
+    double holdWp{},holdRatio{},preBreakBuffer{},commitFloorWp{},commitFloorRatio{};
+    double maxHold{28},maxCommit{25},executeRatio{.12};
+    int carry{};
+    std::optional<double> carrySp;
+    std::map<int,double> readySp;
+    std::vector<Action> opener,build,hold,commit,commitBreak,burst;
 };
 struct Plan {
     std::string team,name,source;
@@ -40,6 +52,7 @@ struct Plan {
     std::vector<Action> opener,actions;
     bool loop{true};
     PlanOptions options;
+    std::optional<BreakPlan> adaptive;
 };
 struct LegacyOptions {
     double lethalBreakWp{1200},finisherTimeout{14};int maxExtraActions{8};
@@ -70,6 +83,7 @@ inline Condition ParseCondition(const Json& j) {
         else if(key=="targetBuff")w.targetBuff=Integer(v);else if(key=="targetBuffStacksMin")w.targetBuffStacksMin=Integer(v);
         else if(key=="targetBuffStacksMax")w.targetBuffStacksMax=Integer(v,0);
         else if(key=="bossBroken")w.bossBroken=Boolean(v);else if(key=="bossNotBroken")w.bossNotBroken=Boolean(v);
+        else if(key=="wpRatioMin"){const auto n=Number(v);Check(n>=0&&n<=1,"Invalid weakness point ratio");w.wpRatioMin=n;}
         else if(key=="spMin"||key=="wpMax") {const auto n=Number(v);Check(n>=0&&(key!="spMin"||n<=200),"Invalid condition threshold");if(key=="spMin")w.spMin=n;else w.wpMax=n;}
         else if(key=="marksMin") {Check(v.is_object()&&!v.empty(),"Invalid mark conditions");for(const auto& [raw,n]:v.items()){std::size_t used{};const auto id=std::stoll(raw,&used);Check(used==raw.size()&&id>0&&id<=INT_MAX,"Invalid mark ID");Check(w.marksMin.emplace(static_cast<int>(id),Integer(n)).second,"Duplicate mark ID");}}
         else throw std::runtime_error("Unknown action predicate");
@@ -88,11 +102,62 @@ inline Action ParseAction(const Json& j,const std::set<int>& allowed,const Actio
     if(j.contains("code"))a.code=Label(j.at("code"));
     if(j.contains("skillId"))a.skillId=Integer(j.at("skillId"));if(j.contains("skillIndex"))a.skillIndex=Integer(j.at("skillIndex"),0);
     if(j.contains("confirmSkillId"))a.confirmSkillId=Integer(j.at("confirmSkillId"));if(j.contains("commitFrame"))a.commitFrame=Integer(j.at("commitFrame"),0);
-    if(j.contains("repeat"))a.repeat=Integer(j.at("repeat"),1,a.slot=="Attack"?5:4);
+    if(j.contains("repeat"))a.repeat=Integer(j.at("repeat"),1,a.slot=="Attack"?6:4);
     if(j.contains("holdMs")){a.holdMs=Number(j.at("holdMs"));Check(a.holdMs>=0,"Invalid hold duration");}
     if(j.contains("timeout"))a.timeout=std::clamp(Number(j.at("timeout")),.5,12.);
     for(const auto* key:{"quickCharge","independentRepeat","directSkill","requireExactSkillId","intentionalCancel","breakRole"})if(j.contains(key)) {const bool b=Boolean(j.at(key));if(std::string_view(key)=="quickCharge")a.quickCharge=b;else if(std::string_view(key)=="independentRepeat")a.independentRepeat=b;else if(std::string_view(key)=="directSkill")a.directSkill=b;else if(std::string_view(key)=="requireExactSkillId")a.requireExactSkillId=b;else if(std::string_view(key)=="intentionalCancel")a.intentionalCancel=b;else a.breakRole=b;}
-    Check(!a.directSkill||a.skillId>0,"Direct action requires a skill ID");if(j.contains("when"))a.when=ParseCondition(j.at("when"));if(j.contains("fallback"))a.fallback=std::make_shared<Action>(ParseAction(j.at("fallback"),allowed,&a));return a;
+    Check(!a.directSkill||a.skillId>0,"Direct action requires a skill ID");if(j.contains("when")){a.conditional=true;a.when=ParseCondition(j.at("when"));}if(j.contains("fallback"))a.fallback=std::make_shared<Action>(ParseAction(j.at("fallback"),allowed,&a));return a;
+}
+inline std::optional<BreakPlan> ParseBreakPlan(const Json& value,const std::set<int>& roster) {
+    Check(value.is_object(),"Invalid adaptive break plan");
+    const bool enabled=!value.contains("enabled")||Boolean(value.at("enabled"));
+    BreakPlan plan;
+    const auto read=[&](const char* key,double& target,bool ratio=false) {
+        if(!value.contains(key))return;
+        target=Number(value.at(key));
+        Check(target>=0&&(!ratio||target<=1),"Invalid break threshold");
+    };
+    read("holdWp",plan.holdWp);
+    read("holdWpRatio",plan.holdRatio,true);
+    read("preBreakBuffer",plan.preBreakBuffer);
+    read("commitFloorWp",plan.commitFloorWp);
+    read("commitFloorRatio",plan.commitFloorRatio,true);
+    read("maxHoldSec",plan.maxHold);
+    read("maxCommitSec",plan.maxCommit);
+    read("executeHpRatio",plan.executeRatio,true);
+    Check(plan.maxHold>0&&plan.maxCommit>0,"Invalid break time limit");
+    if(value.contains("carryHero")){
+        plan.carry=Integer(value.at("carryHero"));
+        Check(roster.contains(plan.carry),"Break carry is absent from roster");
+    }
+    if(value.contains("carryReadySp"))read("carryReadySp",plan.carrySp.emplace());
+    if(value.contains("readySp")){
+        const auto& thresholds=value.at("readySp");
+        Check(thresholds.is_object(),"Invalid break SP thresholds");
+        for(const auto& [key,entry]:thresholds.items()){
+            std::size_t end{};
+            const auto id=std::stoll(key,&end);
+            const auto sp=Number(entry);
+            Check(end==key.size()&&id>0&&id<=INT_MAX&&roster.contains(static_cast<int>(id))&&sp>=0&&
+                plan.readySp.emplace(static_cast<int>(id),sp).second,"Invalid or duplicate break SP entry");
+        }
+    }
+    const auto actions=[&](const char* key,std::vector<Action>& list,bool required=true) {
+        if(value.contains(key)){
+            const auto& seq=value.at(key);
+            Check(seq.is_array()&&seq.size()<=128,"Invalid break sequence");
+            for(const auto& item:seq)list.push_back(ParseAction(item,roster));
+        }
+        Check(!enabled||!required||!list.empty(),"Missing break sequence");
+    };
+    actions("opener",plan.opener,false);
+    actions("build",plan.build);
+    actions("hold",plan.hold);
+    actions("commit",plan.commit);
+    actions("commitBreak",plan.commitBreak,false);
+    actions("burst",plan.burst);
+    if(!enabled)return {};
+    return plan;
 }
 inline Plan ParsePlan(const Json& j) {
     Check(j.is_object()&&j.at("schema")==2,"Expected plan schema 2");Plan p;p.team=Label(j.at("team"));Check(p.team.find_first_not_of(" \t\r\n")!=std::string::npos,"Missing plan team");
@@ -101,7 +166,9 @@ inline Plan ParsePlan(const Json& j) {
     if(j.contains("options")){const auto& o=j.at("options");Check(o.is_object(),"Invalid plan options");auto& v=p.options;
         if(o.contains("stepTimeout"))v.stepTimeout=std::clamp(Number(o.at("stepTimeout")),2.,20.);if(o.contains("switchForceAfter"))v.switchForceAfter=std::clamp(Number(o.at("switchForceAfter")),.4,5.);
         for(const auto* key:{"coopLock","skipOpenerOnLowHp","skipOpenerOnNoBreak","autoBreakFinisher","bossOnly","abyssOnly","dungeonOnly"})if(o.contains(key)){const bool b=Boolean(o.at(key));const std::string_view k=key;if(k=="coopLock")v.coopLock=b;else if(k=="skipOpenerOnLowHp")v.skipOpenerOnLowHp=b;else if(k=="skipOpenerOnNoBreak")v.skipOpenerOnNoBreak=b;else if(k=="autoBreakFinisher")v.autoBreakFinisher=b;else if(k=="bossOnly")v.bossOnly=b;else if(k=="abyssOnly")v.abyssOnly=b;else v.dungeonOnly=b;}
+        if(o.contains("abyssOnly")&&!o.contains("dungeonOnly"))v.dungeonOnly=false;
         if(o.contains("mapIds")){Check(o.at("mapIds").is_array(),"Invalid map IDs");for(const auto& id:o.at("mapIds"))v.mapIds.push_back(Integer(id));}}
+    if(j.contains("adaptiveBreak"))p.adaptive=ParseBreakPlan(j.at("adaptiveBreak"),allowed);
     const auto read=[&](const char* key,std::vector<Action>& out,std::size_t cap,bool required){if(!j.contains(key)){Check(!required,"Missing plan actions");return;}const auto& a=j.at(key);Check(a.is_array()&&a.size()<=cap&&(!required||!a.empty()),"Invalid plan actions");for(const auto& item:a)out.push_back(ParseAction(item,allowed));};read("opener",p.opener,64,false);read("actions",p.actions,128,true);return p;
 }
 inline LegacyPlan ParseLegacyPlan(const Json& j) {

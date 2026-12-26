@@ -1,4 +1,5 @@
 Adaptive Team Rotation by qingsiweisan (Git author qisiweisan), CabbirdAP/Cabbird #302, d65967a935eecf76bb2959a13b61bd111b55cac6
+Adaptive break sequences, Chiyo cancels and revised plan data by qingsiweisan, CabbirdAP/Cabbird #331, 9443e7f388ac661436f39c2e26d9364fc2dd0ebb
 Native C++ adaptation and Japanese client integration by CarolBicsi
 Licensed under AGPL-3.0-only
 The nine rotation plans retain the original author and source fields
