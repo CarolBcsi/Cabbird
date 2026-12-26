@@ -29,6 +29,7 @@ PR #328 SpecialKiboDaily 复用同一既有 dump。使用的是约 681564 行的
 - MapMarkers 的 BagManager.BagItemData.itemNum 是 int，getAllItem() 返回 Dictionary<int, BagManager.BagItemData>（1059762–1059767、1060166），单项仍读 System.Int32，总量改为 int64。传送服务回执 applied_position 回显提交目标，measured_position 才是复测位置，见 include/cabbird/sdk/services/unity.h 和 src/game/azur/azur_unity_adapter.cpp，不能仅按序号变化判成功。
 - 外观目录可用 JP unit.json 全部 865 行核对多候选读取，862 行多路径、3 行为空。战报的 PetStore.GetPet(ulong,bool) 在配对 dump.cs 第 682026 行，读资料使用 false，队友数据须分清未采集、未匹配、未同步、未绘制。#356 JP 神秘蛋 552001 和 550001 资源编号有复用，不能把资源键当刷新点身份。
 - #126 的 Time、QualitySettings、Application、Debug、Logger、Resources、GC 按现有日服 dump 核对，日志状态取当前 logger，Resources.UnloadUnusedAssets 需实际返回异步任务。方法存在与客户端执行成功要分开记录。
+- #317 图鉴基线的账号身份在 JP 复核 get_playerMgr、get_myDisplayPlayerId，目标来源复核 GetAllMonsters 与游戏已有图鉴数据，离线回执不可替代真实网络送达。
 
 ## 固定位置
 

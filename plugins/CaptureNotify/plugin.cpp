@@ -30,6 +30,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <charconv>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -50,6 +51,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // Manual-mapper safe Win32 TLS replacement for MinGW libstdc++ Itanium EH globals.
@@ -345,6 +347,7 @@ struct Context {
     std::unordered_map<std::uint32_t, int> dex;
     CaptureReceipts receipts;  // protected by lock
     bool dexBaseline{};
+    std::uint64_t catalogOwner{};
     std::size_t entityCursor{};
     int pollTick{};
     Clock::time_point nextMonitor{};
@@ -674,6 +677,11 @@ bool MatchesRouteList(Context& c, std::uint32_t petId, const std::string& name) 
 // ---------------------------------------------------------------------------
 void HandleLogLine(Context& c, const Json& entry, const Settings& s) {
     if (!s.enabled || !entry.is_object()) return;
+    // Legacy hosts omitted this field. Never settle a receipt from a different plugin.
+    if (const auto owner = entry.find("plugin_id"); owner != entry.end() && owner->is_string()) {
+        const auto& id = owner->get_ref<const std::string&>();
+        if (!id.empty() && id != "sakuya.route-capture" && id != "azur.route-capture") return;
+    }
     const auto messageIt = entry.find("message");
     if (messageIt == entry.end() || !messageIt->is_string()) return;
     const std::string& message = messageIt->get_ref<const std::string&>();
@@ -937,6 +945,44 @@ void ScanEntities(native::Runtime& r, Context& c, const Settings& s, Clock::time
     } catch (...) {}
 }
 
+void SetCatalogOwner(Context& c, std::uint64_t owner) {
+    if (c.catalogOwner == owner) return;
+    c.catalogOwner = owner;
+    c.dex.clear();
+    c.dexBaseline = false;
+    c.entityCursor = 0;
+    c.specials.clear();
+    c.pets.clear();
+    std::scoped_lock guard(c.lock);
+    c.receipts = {};
+}
+
+void ObserveCatalog(Context& c, const Settings& s, Clock::time_point now,
+                    std::unordered_map<std::uint32_t, int> next) {
+    if (!c.dexBaseline) {
+        c.dex = std::move(next);
+        c.dexBaseline = true;
+        return;
+    }
+    // A transient missing row must not turn an old lifetime total into
+    // fresh captures when that species is readable again.
+    for (const auto& [pet, count] : next) {
+        auto& observed = c.dex[pet];
+        if (count <= observed) continue;
+        const int previous = std::exchange(observed, count);
+        if (!s.enabled || !s.notifyCapture) continue;
+        std::string name = "#" + std::to_string(pet);
+        auto pit = c.pets.find(pet);
+        if (pit != c.pets.end() && !pit->second.name.empty() && now - pit->second.nameSeen < std::chrono::seconds(900))
+            name = pit->second.name;
+        const bool nearby = std::any_of(c.specials.begin(), c.specials.end(), [&](const auto& entry) {
+            return entry.second.petId == pet && now - entry.second.seen <= std::chrono::seconds(120);
+        });
+        std::scoped_lock guard(c.lock);
+        c.receipts.Increase(pet, count - previous, nearby ? name : std::string{}, now);
+    }
+}
+
 void ReadDex(native::Runtime& r, Context& c, const Settings& s, Clock::time_point now) {
     xlua::Values v(r);
     auto* store = v.GetGlobal("L_CatalogStore");
@@ -947,21 +993,23 @@ void ReadDex(native::Runtime& r, Context& c, const Settings& s, Clock::time_poin
         auto values = v.CallMethod(store, "getData");
         if (!values.empty()) data = values.front();
     }
-    if (!data) throw std::runtime_error("L_CatalogStore data is unavailable");
-    auto* map = v.Get(data, "petCatalog");
-    if (!map) throw std::runtime_error("petCatalog is unavailable");
+    auto* map = data ? v.Get(data, "petCatalog") : nullptr;
+    if (!v.IsTable(map) && v.IsFunction(v.Get(store, "getAllCatalog"))) {
+        const auto catalog = v.CallMethod(store, "getAllCatalog");
+        if (!catalog.empty() && v.IsTable(catalog.front()))
+            map = v.Get(catalog.front(), "petCatalog");
+    }
+    if (!v.IsTable(map)) throw std::runtime_error("petCatalog is unavailable");
 
     std::unordered_map<std::uint32_t, int> next;
     for (auto* key : v.Keys(map)) {
         try {
             std::uint64_t pet = 0;
-            try {
-                pet = v.Integer(key);
-            } catch (...) {
+            if (v.Type(key) == "System.String") {
                 const auto text = v.Text(key, "");
-                if (text.empty()) continue;
-                pet = std::stoull(text);
-            }
+                const auto parsed = std::from_chars(text.data(), text.data() + text.size(), pet);
+                if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) continue;
+            } else pet = v.Integer(key);
             if (pet == 0 || pet > 0x7fffffffULL) continue;
             auto* entry = v.Get(map, key);
             if (!entry) continue;
@@ -977,27 +1025,7 @@ void ReadDex(native::Runtime& r, Context& c, const Settings& s, Clock::time_poin
     }
     if (next.empty()) throw std::runtime_error("petCatalog is empty");
 
-    if (!c.dexBaseline) {
-        c.dex = std::move(next);
-        c.dexBaseline = true;
-        return;
-    }
-    for (const auto& [pet, count] : next) {
-        const auto found = c.dex.find(pet);
-        const int previous = found == c.dex.end() ? 0 : found->second;
-        if (count <= previous) continue;
-        if (!s.enabled || !s.notifyCapture) continue;
-        std::string name = "#" + std::to_string(pet);
-        auto pit = c.pets.find(pet);
-        if (pit != c.pets.end() && !pit->second.name.empty() && now - pit->second.nameSeen < std::chrono::seconds(900))
-            name = pit->second.name;
-        const bool nearby = std::any_of(c.specials.begin(), c.specials.end(), [&](const auto& entry) {
-            return entry.second.petId == pet && now - entry.second.seen <= std::chrono::seconds(120);
-        });
-        std::scoped_lock guard(c.lock);
-        c.receipts.Increase(pet, count - previous, nearby ? name : std::string{}, now);
-    }
-    c.dex.swap(next);
+    ObserveCatalog(c, s, now, std::move(next));
 }
 
 CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
@@ -1010,8 +1038,17 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
         const auto now = Clock::now();
         native::Runtime r(*api, &c.cache);
         ++c.pollTick;
-        ScanEntities(r, c, s, now);
-        if (s.notifyCapture && (!c.dexBaseline || (c.pollTick % 2) == 0)) ReadDex(r, c, s, now);
+        if (s.notifyCapture || s.notifySpecial) {
+            constexpr auto managerType = "Azur.Gameplay.PlayerModule.PlayerManager";
+            auto* manager = r.Invoke(r.Method(native::kCaptureWorld, "get_playerMgr", managerType, {}, true));
+            const auto owner = manager ? r.Value<std::uint64_t>(
+                r.Invoke(r.Method(managerType, "get_myDisplayPlayerId", "System.UInt64"), manager)) : 0;
+            SetCatalogOwner(c, owner);
+            if (owner) {
+                ScanEntities(r, c, s, now);
+                if (s.notifyCapture && (!c.dexBaseline || (c.pollTick % 2) == 0)) ReadDex(r, c, s, now);
+            }
+        }
         {
             std::scoped_lock guard(c.lock);
             c.monitorError.clear();
@@ -1896,6 +1933,7 @@ void StopMonitoring(Context& c) {
     c.sendStop.request_stop();
     StopMonitor(c);
     StopWorker(c);
+    SetCatalogOwner(c, 0);
     c.receipts = {};
     c.dexBaseline = false;
     c.specials.clear();
@@ -2075,7 +2113,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     // Author UTF-8 bytes match manifest.json ("閾惰姳").
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("yinhua.capture-notify"), StringView("Capture Notify"),
-        StringView("\xE9\x93\xB6\xE8\x8A\xB1 / CarolBicsi"), StringView("1.0.2"),
+        StringView("\xE9\x93\xB6\xE8\x8A\xB1 / CarolBicsi"), StringView("1.0.3"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

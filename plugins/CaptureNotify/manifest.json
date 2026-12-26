@@ -4,7 +4,7 @@
   "name": "Capture Notify",
   "author": "银花 / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Enable together with Route Capture. Read-only multi-platform capture push companion supporting SMTP Mail, ServerChan, PushPlus, Bark, WeCom, DingTalk, Feishu, Discord, Telegram, and custom webhooks.",
   "entry": "plugin.dll",
   "api": {
