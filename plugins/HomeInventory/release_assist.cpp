@@ -294,6 +294,7 @@ Verdict JudgeOne(const Config& config, const Tables& tables, const Pet& pet,
 
     // The third level: the pet may be given away, but it is of some use.
     if (gold.size() == 1) reasons.push_back({"release.reason.one_gold", {}});
+    else if (!gold.empty()) reasons.push_back({"release.reason.gold", {std::to_string(gold.size())}});
     for (const auto level : pet.comprehensionLevels)
         if (level == 7) { reasons.push_back({"release.reason.one_s", {}}); break; }
     for (const auto& text : optional) reasons.emplace_back(text);

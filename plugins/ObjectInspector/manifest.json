@@ -6,7 +6,7 @@
   "author": "Cabbird / CCYellowStar2 / CarolBicsi",
   "license": "AGPL-3.0-only",
   "audience": "developer",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "entry": "plugin.dll",
   "api": {
     "major": 1,

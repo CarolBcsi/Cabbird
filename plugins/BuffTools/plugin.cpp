@@ -1297,7 +1297,7 @@ void DrawContent(Context& c, const CabbirdUiServiceV1* ui) {
     const auto view = [&](const char* key, const char* english, std::uint32_t value) {
         const auto label = c.text.Text(key, english);
         if (ui->button_selected(ui->user, StringView(label), 0, 0, c.settings.view == value, 1)) {
-            c.settings.view = value; c.filteredCatalog.reset();
+            c.settings.view = value;
         }
     };
     view("view.all", "All Buffs", 0); ui->same_line(ui->user, 0, -1);
@@ -1310,12 +1310,15 @@ void DrawContent(Context& c, const CabbirdUiServiceV1* ui) {
         int checked = value;
         const auto label = c.text.Text(key, english);
         if (ui->checkbox(ui->user, StringView(label), &checked)) {
-            value = checked != 0; c.filteredCatalog.reset();
+            value = checked != 0;
         }
     };
     checkbox("settings.unnamed", "Include unnamed configurations", c.settings.showUnnamed);
     checkbox("settings.targets", "Include other target types", c.settings.otherTargets);
-    if (catalog != c.filteredCatalog || c.settings.search != c.filter) {
+    const bool filterChanged = before.view != c.settings.view ||
+        (c.settings.view == 0 && (before.showUnnamed != c.settings.showUnnamed ||
+                                 before.otherTargets != c.settings.otherTargets));
+    if (catalog != c.filteredCatalog || c.settings.search != c.filter || filterChanged) {
         c.filteredCatalog = catalog; c.filter = c.settings.search; c.page = 0; c.matches.clear();
         if (catalog) for (std::size_t i = 0; i < catalog->size(); ++i) {
             const auto& row = (*catalog)[i];
@@ -1411,7 +1414,11 @@ void DrawContent(Context& c, const CabbirdUiServiceV1* ui) {
     }
     if (c.settings.enabled != before.enabled) PublishSelection(c);
     if (c.settings != before) {
-        c.filteredCatalog.reset();
+        // Only edits that change membership in the visible list invalidate it.
+        // Selecting, expanding rules or editing another list must keep this page.
+        if ((c.settings.view == 1 && before.favorites != c.settings.favorites) ||
+            (c.settings.view == 2 && before.enabled != c.settings.enabled))
+            c.filteredCatalog.reset();
         if (!c.config.Queue(Json(c.settings))) LogOnce(c, 32, "log.save", "Buff Tools: settings could not be queued for saving.");
     }
 }
@@ -1527,7 +1534,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("carolbicsi.buff-tools"), StringView("Buff Tools"), StringView("CarolBicsi"), StringView("1.0.1"),
+        StringView("carolbicsi.buff-tools"), StringView("Buff Tools"), StringView("CarolBicsi"), StringView("1.0.2"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

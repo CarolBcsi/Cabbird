@@ -46,6 +46,7 @@ using namespace object_inspector;
     ((ui) != nullptr && (ui)->struct_size >= offsetof(CabbirdUiServiceV1, field) + sizeof((ui)->field) && (ui)->field != nullptr)
 
 constexpr const char* kSchemaId = "object-inspector-settings";
+constexpr float kMinWindowWidth = 520.f, kMinWindowHeight = 380.f;
 constexpr const char* kSettingsSchema = R"({
   "type":"object",
   "properties":{
@@ -471,14 +472,6 @@ void QueueSaveSettings(Context& c) {
 }
 
 void LoadSettings(Context& c) {
-    if (!c.config || !c.config->register_schema || !c.config->read) return;
-    CabbirdGenerationHandleV1 schemaHandle{};
-    if (!Succeeded(c.config->register_schema(
-            c.config->user, StringView(kSchemaId), 1,
-            {reinterpret_cast<const uint8_t*>(kSettingsSchema), std::strlen(kSettingsSchema)},
-            &schemaHandle))) {
-        return;
-    }
     uint32_t ver = 0;
     size_t sz = 0;
     const auto probe = c.config->read(c.config->user, StringView(kSchemaId), &ver, {nullptr, 0}, &sz);
@@ -492,8 +485,8 @@ void LoadSettings(Context& c) {
     try {
         const auto j = nlohmann::json::parse(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(sz));
         Settings s{};
-        s.windowWidth = std::clamp(j.value("windowWidth", 860.f), 420.f, 8192.f);
-        s.windowHeight = std::clamp(j.value("windowHeight", 640.f), 320.f, 8192.f);
+        s.windowWidth = std::clamp(j.value("windowWidth", 860.f), kMinWindowWidth, 8192.f);
+        s.windowHeight = std::clamp(j.value("windowHeight", 640.f), kMinWindowHeight, 8192.f);
         s.showGizmo = j.value("showGizmo", true) ? 1 : 0;
         s.showMove = j.value("showMove", true) ? 1 : 0;
         s.showRotate = j.value("showRotate", false) ? 1 : 0;
@@ -2803,6 +2796,41 @@ OpenTabUiState* OpenOrFocusStaticTab(Context& c, uintptr_t classPtr) {
 
 // ---------- UI Drawing Sections ----------
 
+void ShortenLabel(std::string& label, size_t bytes) {
+    if (label.size() <= bytes) return;
+    size_t end = bytes - 3;
+    while (end && (static_cast<unsigned char>(label[end]) & 0xc0) == 0x80) --end;
+    label.resize(end);
+    label += "...";
+}
+
+// Measure the visible part of each label in the current host font. Reserve
+// frame padding, spacing and the scrollbar before placing another item.
+struct ControlRow {
+    const CabbirdUiServiceV1* ui;
+    float width{}, used{};
+
+    explicit ControlRow(const CabbirdUiServiceV1* service) : ui(service) {
+        float height{};
+        if (HAS_UI(ui, get_window_size)) ui->get_window_size(ui->user, &width, &height);
+    }
+    std::string Place(std::string label, float extra = 0.f) {
+        float text{}, height{};
+        if (HAS_UI(ui, overlay_measure_text)) {
+            const auto visible = std::string_view(label).substr(0, label.find("##"));
+            ui->overlay_measure_text(ui->user, StringView(visible), 0.f, &text, &height);
+        }
+        const float line = (std::max)(height, 18.f);
+        const float item = text + extra + 1.7f * line;
+        if (used > 0 && text > 0 && used + item + 2.5f * line <= width)
+            ui->same_line(ui->user, 0.f, -1.f);
+        else
+            used = 0.f;
+        used += item;
+        return label;
+    }
+};
+
 bool SelBtn(const CabbirdUiServiceV1* ui, std::string_view label, bool selected, float w = 0.f, float h = 0.f) {
     if (HAS_UI(ui, button_selected)) {
         return ui->button_selected(ui->user, StringView(label), w, h, selected ? 1 : 0, 1) != 0;
@@ -3000,10 +3028,10 @@ std::string FormatErrorBanner(const Localizer& tr, std::string_view raw) {
 
 void DrawTopToolbar(Context& c, const CabbirdUiServiceV1* ui, Settings& s, const GizmoRenderSnapshot& gSnap) {
     const auto& tr = c.text;
-    auto same = [&]() { ui->same_line(ui->user, 0.f, -1.f); };
+    ControlRow row(ui);
     bool dirty = false;
 
-    if (SelBtn(ui, tr.Label("pick.toggle", "Pick", "tb_pick"), c.pickActive)) {
+    if (SelBtn(ui, row.Place(tr.Label("pick.toggle", "Pick", "tb_pick")), c.pickActive)) {
         c.pickActive = !c.pickActive;
         if (!c.pickActive) {
             c.pickFrozen = false;
@@ -3011,52 +3039,43 @@ void DrawTopToolbar(Context& c, const CabbirdUiServiceV1* ui, Settings& s, const
             c.hoverPickSnap.reset();
         }
     }
-    same();
-    if (SelBtn(ui, tr.Label("pick.mode3d", "3D", "tb_3d"), !c.pickUiMode)) {
+    if (SelBtn(ui, row.Place(tr.Label("pick.mode3d", "3D", "tb_3d")), !c.pickUiMode)) {
         if (c.pickUiMode) {
             c.pickUiMode = false;
             s.pickUiMode = 0;
             dirty = true;
         }
     }
-    same();
-    if (SelBtn(ui, tr.Label("pick.modeui", "UI", "tb_ui"), c.pickUiMode)) {
+    if (SelBtn(ui, row.Place(tr.Label("pick.modeui", "UI", "tb_ui")), c.pickUiMode)) {
         if (!c.pickUiMode) {
             c.pickUiMode = true;
             s.pickUiMode = 1;
             dirty = true;
         }
     }
-    same();
-    if (SelBtn(ui, tr.Label("gizmo.toggle", "Gizmo", "tb_gz"), s.showGizmo != 0)) {
+    if (SelBtn(ui, row.Place(tr.Label("gizmo.toggle", "Gizmo", "tb_gz")), s.showGizmo != 0)) {
         s.showGizmo = s.showGizmo ? 0 : 1; dirty = true;
     }
-    same();
-    if (SelBtn(ui, tr.Label("gizmo.move", "Move", "tb_mv"), s.showMove != 0)) {
+    if (SelBtn(ui, row.Place(tr.Label("gizmo.move", "Move", "tb_mv")), s.showMove != 0)) {
         s.showMove = s.showMove ? 0 : 1; dirty = true;
     }
-    same();
-    if (SelBtn(ui, tr.Label("gizmo.rotate", "Rotate", "tb_rt"), s.showRotate != 0)) {
+    if (SelBtn(ui, row.Place(tr.Label("gizmo.rotate", "Rotate", "tb_rt")), s.showRotate != 0)) {
         s.showRotate = s.showRotate ? 0 : 1; dirty = true;
     }
-    same();
-    if (SelBtn(ui, tr.Label("gizmo.scale", "Scale", "tb_sc"), s.showScale != 0)) {
+    if (SelBtn(ui, row.Place(tr.Label("gizmo.scale", "Scale", "tb_sc")), s.showScale != 0)) {
         s.showScale = s.showScale ? 0 : 1; dirty = true;
     }
-    same();
     const std::string spaceLabel = s.localSpace
-        ? tr.Label("gizmo.local", "Local", "tb_sp")
-        : tr.Label("gizmo.world", "World", "tb_sp");
+        ? row.Place(tr.Label("gizmo.local", "Local", "tb_sp"))
+        : row.Place(tr.Label("gizmo.world", "World", "tb_sp"));
     if (Btn(ui, spaceLabel)) {
         s.localSpace = s.localSpace ? 0 : 1; dirty = true;
     }
-    same();
-    if (SelBtn(ui, tr.Label("gizmo.bounds", "Box", "tb_bx"), s.showBounds != 0)) {
+    if (SelBtn(ui, row.Place(tr.Label("gizmo.bounds", "Box", "tb_bx")), s.showBounds != 0)) {
         s.showBounds = s.showBounds ? 0 : 1; dirty = true;
     }
     if (gSnap.hasTarget) {
-        same();
-        if (Btn(ui, tr.Label("gizmo.clear", "Clear Gizmo", "tb_clr"))) {
+        if (Btn(ui, row.Place(tr.Label("gizmo.clear", "Clear Gizmo", "tb_clr")))) {
             Command cmd{};
             cmd.kind = CommandKind::SetGizmoTarget;
             cmd.objId = 0;
@@ -3069,26 +3088,21 @@ void DrawTopToolbar(Context& c, const CabbirdUiServiceV1* ui, Settings& s, const
             if (HAS_UI(ui, button_enabled)) return ui->button_enabled(ui->user, StringView(lbl), 0.f, 0.f, en ? 1 : 0) != 0;
             return en && Btn(ui, lbl);
         };
-        same();
-        if (actBtn(tr.Label("btn.undo", "Undo", "tb_undo"), !c.tfUndoStack.empty())) {
+        if (actBtn(row.Place(tr.Label("btn.undo", "Undo", "tb_undo")), !c.tfUndoStack.empty())) {
             PerformTransformUndo(c);
         }
-        same();
-        if (actBtn(tr.Label("btn.redo", "Redo", "tb_redo"), !c.tfRedoStack.empty())) {
+        if (actBtn(row.Place(tr.Label("btn.redo", "Redo", "tb_redo")), !c.tfRedoStack.empty())) {
             PerformTransformRedo(c);
         }
     }
     if (!c.mcpUrl.empty()) {
-        same();
-        if (Btn(ui, tr.Label("mcp.copy", "Copy MCP", "tb_mcpcp"))) {
+        if (Btn(ui, row.Place(tr.Label("mcp.copy", "Copy MCP", "tb_mcpcp")))) {
             CopyToClipboard(mcp::BuildClientConfigJson(c.mcpUrl));
         }
         if (HAS_UI(ui, text_link)) {
-            same();
-            ui->text_link(ui->user, StringView(tr.Text("mcp.page", "MCP Page")), StringView(c.mcpUrl));
+            ui->text_link(ui->user, StringView(row.Place(tr.Text("mcp.page", "MCP Page"))), StringView(c.mcpUrl));
         }
-        same();
-        if (ui->checkbox(ui->user, StringView(tr.Label("mcp.allow_write", "Allow MCP Write/Invoke", "tb_mcpwr")), &s.mcpAllowWrite)) {
+        if (ui->checkbox(ui->user, StringView(row.Place(tr.Label("mcp.allow_write", "Allow MCP Write/Invoke", "tb_mcpwr"), 44.f)), &s.mcpAllowWrite)) {
             dirty = true;
         }
     }
@@ -3217,33 +3231,29 @@ void DrawHierarchyTab(Context& c, const CabbirdUiServiceV1* ui, const GizmoRende
     }
 
     // Quick shortcuts
-    if (Btn(ui, tr.Label("quick.camera", "Main Camera", "q_cam"))) {
+    ControlRow shortcuts(ui);
+    if (Btn(ui, shortcuts.Place(tr.Label("quick.camera", "Main Camera", "q_cam")))) {
         Command cmd{}; cmd.kind = CommandKind::OpenQuickTarget; cmd.textA = "camera"; cmd.tabId = c.nextTabId++;
         PushCommand(c, std::move(cmd));
     }
-    same();
-    if (Btn(ui, tr.Label("quick.player", "Player", "q_plr"))) {
+    if (Btn(ui, shortcuts.Place(tr.Label("quick.player", "Player", "q_plr")))) {
         Command cmd{}; cmd.kind = CommandKind::OpenQuickTarget; cmd.textA = "player"; cmd.tabId = c.nextTabId++;
         PushCommand(c, std::move(cmd));
     }
-    same();
-    if (Btn(ui, tr.Label("quick.eventsystem", "EventSystem", "q_es"))) {
+    if (Btn(ui, shortcuts.Place(tr.Label("quick.eventsystem", "EventSystem", "q_es")))) {
         Command cmd{}; cmd.kind = CommandKind::OpenQuickTarget; cmd.textA = "eventsystem"; cmd.tabId = c.nextTabId++;
         PushCommand(c, std::move(cmd));
     }
-    same();
-    if (Btn(ui, tr.Label("btn.refresh", "Refresh", "h_ref"))) {
+    if (Btn(ui, shortcuts.Place(tr.Label("btn.refresh", "Refresh", "h_ref")))) {
         triggerRefresh(false);
     }
     if (currentFocusObjId != 0) {
-        same();
-        if (SelBtn(ui, tr.Label("hier.locate", "Locate Selected", "h_loc"), true)) {
+        if (SelBtn(ui, shortcuts.Place(tr.Label("hier.locate", "Locate Selected", "h_loc")), true)) {
             RevealObjectInHierarchy(c, currentFocusObjId, true);
         }
     }
     if (c.hierPinnedTargetObjId != 0) {
-        same();
-        if (Btn(ui, tr.Label("hier.unpin", "Full Order", "h_unpin"))) {
+        if (Btn(ui, shortcuts.Place(tr.Label("hier.unpin", "Full Order", "h_unpin")))) {
             triggerRefresh(true);
         }
     }
@@ -3365,31 +3375,29 @@ void DrawSearchTab(Context& c, const CabbirdUiServiceV1* ui) {
         {"Material", "UnityEngine.Material"},
         {"Object", "UnityEngine.Object"}
     }};
+    ControlRow presets(ui);
     for (size_t i = 0; i < kPresets.size(); ++i) {
-        if (i > 0) same();
         const bool active = std::strcmp(c.searchTypeBuf, kPresets[i].second) == 0;
         const std::string lbl = std::string(kPresets[i].first) + "##sp_" + std::to_string(i);
-        if (SelBtn(ui, lbl, active)) {
+        if (SelBtn(ui, presets.Place(lbl), active)) {
             std::snprintf(c.searchTypeBuf, sizeof(c.searchTypeBuf), "%s", kPresets[i].second);
             runSearch(0, true);
         }
     }
 
+    ControlRow fields(ui);
     if (HAS_UI(ui, set_next_item_width)) ui->set_next_item_width(ui->user, 230.f);
-    ui->input_text(ui->user, StringView(tr.Label("search.type", "Type", "s_type")), c.searchTypeBuf, sizeof(c.searchTypeBuf), 0);
-    same();
+    ui->input_text(ui->user, StringView(fields.Place(tr.Label("search.type", "Type", "s_type"), 230.f)), c.searchTypeBuf, sizeof(c.searchTypeBuf), 0);
     if (HAS_UI(ui, set_next_item_width)) ui->set_next_item_width(ui->user, 200.f);
-    ui->input_text(ui->user, StringView(tr.Label("search.name", "Name", "s_name")), c.searchNameBuf, sizeof(c.searchNameBuf), 0);
-    same();
-    if (ui->checkbox(ui->user, StringView(tr.Label("hier.active_only", "Active only", "s_act")), &c.searchActiveOnly)) {
+    ui->input_text(ui->user, StringView(fields.Place(tr.Label("search.name", "Name", "s_name"), 200.f)), c.searchNameBuf, sizeof(c.searchNameBuf), 0);
+    if (ui->checkbox(ui->user, StringView(fields.Place(tr.Label("hier.active_only", "Active only", "s_act"), 44.f)), &c.searchActiveOnly)) {
         {
             std::scoped_lock lk(c.settingsMutex);
             c.settings.searchActiveOnly = c.searchActiveOnly;
         }
         QueueSaveSettings(c);
     }
-    same();
-    if (Btn(ui, tr.Label("btn.search", "Search", "s_go"))) {
+    if (Btn(ui, fields.Place(tr.Label("btn.search", "Search", "s_go")))) {
         runSearch(0, true);
     }
 
@@ -3468,13 +3476,12 @@ void DrawTypesTab(Context& c, const CabbirdUiServiceV1* ui) {
         PushCommand(c, std::move(cmd));
     };
 
+    ControlRow fields(ui);
     if (HAS_UI(ui, set_next_item_width)) ui->set_next_item_width(ui->user, 190.f);
-    ui->input_text(ui->user, StringView(tr.Label("types.assembly", "Assembly", "t_asm")), c.typesAsmBuf, sizeof(c.typesAsmBuf), 0);
-    same();
+    ui->input_text(ui->user, StringView(fields.Place(tr.Label("types.assembly", "Assembly", "t_asm"), 190.f)), c.typesAsmBuf, sizeof(c.typesAsmBuf), 0);
     if (HAS_UI(ui, set_next_item_width)) ui->set_next_item_width(ui->user, 220.f);
-    ui->input_text(ui->user, StringView(tr.Label("types.class", "Class", "t_cls")), c.typesClsBuf, sizeof(c.typesClsBuf), 0);
-    same();
-    if (Btn(ui, tr.Label("btn.search", "Search", "t_go"))) runTypes(0);
+    ui->input_text(ui->user, StringView(fields.Place(tr.Label("types.class", "Class", "t_cls"), 220.f)), c.typesClsBuf, sizeof(c.typesClsBuf), 0);
+    if (Btn(ui, fields.Place(tr.Label("btn.search", "Search", "t_go")))) runTypes(0);
 
     std::shared_ptr<TypesSnapshot> snap;
     {
@@ -3530,23 +3537,22 @@ void DrawPickTab(Context& c, const CabbirdUiServiceV1* ui, Settings& s) {
     auto same = [&]() { ui->same_line(ui->user, 0.f, -1.f); };
     bool dirty = false;
 
-    if (ui->checkbox(ui->user, StringView(tr.Label("pick.colliders", "Include Colliders", "pk_col")), &s.includeColliders)) {
+    ControlRow fields(ui);
+    if (ui->checkbox(ui->user, StringView(fields.Place(tr.Label("pick.colliders", "Include Colliders", "pk_col"), 44.f)), &s.includeColliders)) {
         dirty = true;
     }
-    same();
-    if (ui->checkbox(ui->user, StringView(tr.Label("pick.filter_junk", "Filter Particles/Triggers", "pk_jnk")), &s.pickFilterJunk)) {
+    if (ui->checkbox(ui->user, StringView(fields.Place(tr.Label("pick.filter_junk", "Filter Particles/Triggers", "pk_jnk"), 44.f)), &s.pickFilterJunk)) {
         dirty = true;
     }
-    same();
     if (HAS_UI(ui, set_next_item_width)) ui->set_next_item_width(ui->user, 80.f);
-    if (ui->input_double(ui->user, StringView(tr.Label("gizmo.grid_step", "Grid (m)", "pk_grid")), &s.gridStep, 0.0, 0.0)) {
-        s.gridStep = std::clamp(s.gridStep, 0.01, 100.0);
+    double grid = s.gridStep, angle = s.angleStep;
+    if (ui->input_double(ui->user, StringView(fields.Place(tr.Label("gizmo.grid_step", "Grid (m)", "pk_grid"), 80.f)), &grid, 0.0, 0.0) && std::isfinite(grid)) {
+        s.gridStep = std::clamp(grid, 0.01, 100.0);
         dirty = true;
     }
-    same();
     if (HAS_UI(ui, set_next_item_width)) ui->set_next_item_width(ui->user, 80.f);
-    if (ui->input_double(ui->user, StringView(tr.Label("gizmo.angle_step", "Angle (deg)", "pk_ang")), &s.angleStep, 0.0, 0.0)) {
-        s.angleStep = std::clamp(s.angleStep, 1.0, 90.0);
+    if (ui->input_double(ui->user, StringView(fields.Place(tr.Label("gizmo.angle_step", "Angle (deg)", "pk_ang"), 80.f)), &angle, 0.0, 0.0) && std::isfinite(angle)) {
+        s.angleStep = std::clamp(angle, 1.0, 90.0);
         dirty = true;
     }
     if (dirty) {
@@ -3554,13 +3560,13 @@ void DrawPickTab(Context& c, const CabbirdUiServiceV1* ui, Settings& s) {
         QueueSaveSettings(c);
     }
 
+    ControlRow filter(ui);
     if (HAS_UI(ui, set_next_item_width)) ui->set_next_item_width(ui->user, 220.f);
-    ui->input_text(ui->user, StringView(tr.Label("hier.filter", "Filter", "pk_flt")), c.pickFilter, sizeof(c.pickFilter), 0);
+    ui->input_text(ui->user, StringView(filter.Place(tr.Label("hier.filter", "Filter", "pk_flt"), 220.f)), c.pickFilter, sizeof(c.pickFilter), 0);
     if (c.pickActive) {
-        same();
         const std::string frzLbl = c.pickFrozen
-            ? tr.Label("pick.resume", "Resume Live (F8)", "pk_frz")
-            : tr.Label("pick.freeze", "Freeze List (F8)", "pk_frz");
+            ? filter.Place(tr.Label("pick.resume", "Resume Live (F8)", "pk_frz"))
+            : filter.Place(tr.Label("pick.freeze", "Freeze List (F8)", "pk_frz"));
         if (SelBtn(ui, frzLbl, c.pickFrozen)) {
             c.pickFrozen = !c.pickFrozen;
             if (c.pickFrozen) {
@@ -3569,8 +3575,7 @@ void DrawPickTab(Context& c, const CabbirdUiServiceV1* ui, Settings& s) {
             }
         }
     }
-    same();
-    if (Btn(ui, tr.Label("btn.clear", "Clear", "pk_clr"))) {
+    if (Btn(ui, filter.Place(tr.Label("btn.clear", "Clear", "pk_clr")))) {
         c.pickFilter[0] = '\0';
         std::scoped_lock lk(c.snapMutex);
         c.pickSnap.reset();
@@ -3678,7 +3683,7 @@ void DrawInspectorTabBody(Context& c, const CabbirdUiServiceV1* ui, Settings& s,
             }
             std::string cl = tab.history[hi].label;
             if (cl.empty()) cl = "#" + std::to_string(tab.history[hi].objId);
-            if (cl.size() > 18) cl = cl.substr(0, 15) + "...";
+            ShortenLabel(cl, 18);
             const bool isCur = (hi == tab.historyIndex);
             if (SelBtn(ui, cl + "##bc_" + std::to_string(tab.tabId) + "_" + std::to_string(hi), isCur) && !isCur) {
                 NavigateTabToIndex(c, tab, hi, false);
@@ -4346,7 +4351,7 @@ void DrawInspectorTabBody(Context& c, const CabbirdUiServiceV1* ui, Settings& s,
                                     if (ot.isStatic || !ot.objId) continue;
                                     if (chipCount > 0) same();
                                     std::string cn = (ot.snap && !ot.snap->title.empty()) ? ot.snap->title : ("#" + std::to_string(ot.objId));
-                                    if (cn.size() > 12) cn = cn.substr(0, 9) + "...";
+                                    ShortenLabel(cn, 12);
                                     if (Btn(ui, "#" + std::to_string(ot.objId) + " " + cn + "##mrc_" + rowId + "_" + std::to_string(ti))) {
                                         draft = "#" + std::to_string(ot.objId);
                                     }
@@ -4613,7 +4618,7 @@ void DrawInspectorTabBody(Context& c, const CabbirdUiServiceV1* ui, Settings& s,
                                         if (ot.isStatic || !ot.objId) continue;
                                         if (chipCount > 0) same();
                                         std::string chipName = (ot.snap && !ot.snap->title.empty()) ? ot.snap->title : ("#" + std::to_string(ot.objId));
-                                        if (chipName.size() > 14) chipName = chipName.substr(0, 11) + "...";
+                                        ShortenLabel(chipName, 14);
                                         const std::string chipLbl = "#" + std::to_string(ot.objId) + " " + chipName + "##mpc_" + std::to_string(p) + "_" + std::to_string(ti) + tSuffix;
                                         if (Btn(ui, chipLbl)) {
                                             std::snprintf(tab.methodArgBufs[p].data(), tab.methodArgBufs[p].size(), "#%llu",
@@ -5020,6 +5025,7 @@ CabbirdStatusV1 CABBIRD_CALL OnGameStopCleanup(void* raw) noexcept {
 CabbirdStatusV1 CABBIRD_CALL OnLoad(const CabbirdHostApiV1* host, void** outContext) noexcept {
     try {
         if (!host || !outContext) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
+        *outContext = nullptr;
         auto ctx = std::make_unique<Context>(host);
         const Host h(host);
 
@@ -5040,10 +5046,15 @@ CabbirdStatusV1 CABBIRD_CALL OnLoad(const CabbirdHostApiV1* host, void** outCont
             return {CABBIRD_STATUS_V1_UNAVAILABLE, 0, {}};
         }
 
-        if (ctx->config) {
-            LoadSettings(*ctx);
-            ctx->saves.Bind(host, ctx->config, kSchemaId, 1);
-        }
+        if (!ctx->config || !ctx->config->register_schema || !ctx->config->read || !ctx->config->write_atomic)
+            return {CABBIRD_STATUS_V1_UNAVAILABLE, 0, {}};
+        CabbirdGenerationHandleV1 schemaHandle{};
+        const auto registered = ctx->config->register_schema(
+            ctx->config->user, StringView(kSchemaId), 1,
+            {reinterpret_cast<const uint8_t*>(kSettingsSchema), std::strlen(kSettingsSchema)}, &schemaHandle);
+        if (!Succeeded(registered)) return registered;
+        LoadSettings(*ctx);
+        ctx->saves.Bind(host, ctx->config, kSchemaId, 1);
 
         Settings s{};
         {
@@ -5063,8 +5074,8 @@ CabbirdStatusV1 CABBIRD_CALL OnLoad(const CabbirdHostApiV1* host, void** outCont
         spec.title = StringView(title);
         spec.initial_width = s.windowWidth;
         spec.initial_height = s.windowHeight;
-        spec.minimum_width = 520.f;
-        spec.minimum_height = 380.f;
+        spec.minimum_width = kMinWindowWidth;
+        spec.minimum_height = kMinWindowHeight;
         spec.maximum_width = 8192.f;
         spec.maximum_height = 8192.f;
         spec.default_open = 0;
@@ -5120,6 +5131,7 @@ void CABBIRD_CALL OnDraw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     try {
         if (!raw) return;
         auto& c = *static_cast<Context*>(raw);
+        if (!c.running.load()) return;
         if (!ui) ui = c.ui;
         if (!ui || !c.windows) return;
 
@@ -5323,7 +5335,8 @@ void CABBIRD_CALL OnDraw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             ~WinGuard() {
                 CabbirdWindowStateV1 st{sizeof(st)};
                 if (Succeeded(ctx.windows->state(ctx.windows->user, ctx.windowHandle, &st)) &&
-                    std::isfinite(st.width) && st.width >= 420.f && std::isfinite(st.height) && st.height >= 320.f) {
+                    st.width >= kMinWindowWidth && st.width <= 8192.f &&
+                    st.height >= kMinWindowHeight && st.height <= 8192.f) {
                     bool changed = false;
                     {
                         std::scoped_lock lk(ctx.settingsMutex);
@@ -5380,17 +5393,17 @@ void CABBIRD_CALL OnDraw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         // Row 3: Dedicated open Inspector tabs bar (separate row!)
         if (!c.tabs.empty()) {
             ui->separator(ui->user);
+            ControlRow tabRow(ui);
             int closeIdx = -1;
             bool closeAll = false;
             for (size_t i = 0; i < c.tabs.size(); ++i) {
-                if (i > 0) same();
                 const auto& tab = c.tabs[i];
                 std::string rawLabel = (tab.snap && !tab.snap->title.empty()) ? tab.snap->title : tr.Text("tab.inspector", "Inspector");
-                if (rawLabel.size() > 22) rawLabel = rawLabel.substr(0, 19) + "...";
+                ShortenLabel(rawLabel, 22);
                 std::string label = tab.isPickTab ? (tr.Text("pick.tab_prefix", "[Pick] ") + rawLabel) : rawLabel;
                 label += "###otab_" + std::to_string(tab.tabId);
                 const bool isAct = (c.activeView == MainView::Inspector && c.activeTabId == tab.tabId);
-                if (SelBtn(ui, label, isAct)) {
+                if (SelBtn(ui, tabRow.Place(std::move(label), 52.f), isAct)) {
                     c.activeView = MainView::Inspector;
                     c.activeTabId = tab.tabId;
                 }
@@ -5400,8 +5413,7 @@ void CABBIRD_CALL OnDraw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                 }
             }
             if (c.tabs.size() > 1) {
-                same();
-                if (Btn(ui, tr.Label("btn.close_all", "Close All", "ot_clall"))) {
+                if (Btn(ui, tabRow.Place(tr.Label("btn.close_all", "Close All", "ot_clall")))) {
                     closeAll = true;
                 }
             }
@@ -5603,7 +5615,7 @@ extern "C" CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(
         descriptor->id = cabbird::sdk::StringView("cabbird.object-inspector");
         descriptor->name = cabbird::sdk::StringView("Object Inspector");
         descriptor->author = cabbird::sdk::StringView("Cabbird / CCYellowStar2 / CarolBicsi");
-        descriptor->version = cabbird::sdk::StringView("1.0.0");
+        descriptor->version = cabbird::sdk::StringView("1.0.1");
         descriptor->on_load = OnLoad;
         descriptor->on_start = OnStart;
         descriptor->on_stop = OnStop;

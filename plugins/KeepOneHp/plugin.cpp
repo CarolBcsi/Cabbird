@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -43,8 +44,8 @@ using Clock = std::chrono::steady_clock;
 constexpr auto kSettingsId = "keep-one-hp-settings";
 // Every field except `enabled` is optional so a document written by an earlier
 // release keeps loading after the category switches and interval were added. The
-// excludeBoss/only* keys are accepted and ignored: they belonged to the earlier
-// negative filters and are dropped on the first save.
+// excludeBoss maps to the inverse of boss when the modern setting is absent.
+// Retain legacy only* flags without guessing how they map to a single rare switch.
 constexpr const char* kSchema = R"({"type":"object","additionalProperties":false,"required":["enabled"],"properties":{"enabled":{"type":"boolean"},"interval":{"type":"integer","minimum":10,"maximum":5000},"boss":{"type":"boolean"},"rare":{"type":"boolean"},"normal":{"type":"boolean"},"excludeBoss":{"type":"boolean"},"onlyFlash":{"type":"boolean"},"onlyColor":{"type":"boolean"},"onlyColorful":{"type":"boolean"}}})";
 
 constexpr std::uint32_t kMinimumInterval = 10, kMaximumInterval = 5000, kDefaultInterval = 300;
@@ -117,10 +118,11 @@ const CabbirdGameLifecycleServiceV1* g_lifecycle{};
 const CabbirdNotificationsServiceV1* g_notify{};
 cabbird::sdk::Localizer g_text;
 cabbird::sdk::ConfigSaveQueue g_save;
-cabbird::plugins::FeatureHotkeys g_hotkeys;
+std::optional<cabbird::plugins::FeatureHotkeys> g_hotkeys;
 State g_state;
 std::mutex g_lock;
 Settings g_settings;   // desired, persisted
+std::string g_legacyFilters;
 Settings g_effective;  // applied this frame (a held hotkey may override it)
 std::atomic_bool g_running{};
 std::atomic<std::uint32_t> g_locked{};
@@ -237,21 +239,20 @@ bool Wanted(const State& state, std::int32_t kind, std::int32_t special, const S
     return special == state.rarity.normal ? settings.normal != 0 : settings.rare != 0;
 }
 
-void Unlock(Runtime& r, const Held& held) noexcept {
+bool Unlock(Runtime& r, const Held& held) noexcept {
     try {
         auto id = held.entity;
         auto* handle = r.Invoke(r.Method(kManager, "GetEntity", kHandle, {kInt}, true), nullptr, {&id});
         auto* data = DataOf(r, handle);
-        if (!data) return;
-        if (Get<std::int32_t>(r, data, "version", kInt) != held.version) return;
+        if (!data) return true;
+        if (Get<std::int32_t>(r, data, "version", kInt) != held.version) return true;
         auto* property = Property(r, data, "aliveProperty", kAliveProperty);
-        if (!property) return;
+        if (!property) return false;
         auto lock = held.lock;
         r.Invoke(r.Method(ClassOf(r, property), "RemoveLockHpData", "System.Void", {kInt}),
             property, {&lock});
-    } catch (...) {
-        // The target may already be gone or recycled; its lock dies with it.
-    }
+        return true;
+    } catch (...) { return false; }
 }
 
 // Locks every live hostile monster that passes the filters at the HP floor, and
@@ -366,11 +367,11 @@ CabbirdStatusV1 CABBIRD_CALL ReleaseAll(void* raw, const CabbirdIl2CppApiV2* api
         if (!api || api->struct_size < sizeof(*api) || api->api_version != 2)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         Runtime r(*api, &state.cache);
-        for (const auto& item : state.held) Unlock(r, item.second);
-        state.held.clear();
-        g_locked.store(0, std::memory_order_relaxed);
-        g_failed.store(false, std::memory_order_relaxed);
-        return Success();
+        // Only confirmed releases and targets that are gone can be forgotten.
+        std::erase_if(state.held, [&](const auto& item) { return Unlock(r, item.second); });
+        g_locked.store(static_cast<std::uint32_t>(state.held.size()), std::memory_order_relaxed);
+        g_failed.store(!state.held.empty(), std::memory_order_relaxed);
+        return state.held.empty() ? Success() : Status(CABBIRD_STATUS_V1_FAILED);
     } catch (...) {
         return Status(CABBIRD_STATUS_V1_FAILED);
     }
@@ -388,12 +389,22 @@ void PersistLocked() {
         ",\"interval\":" + std::to_string(g_settings.interval) +
         ",\"boss\":" + Toggle(g_settings.boss != 0) +
         ",\"rare\":" + Toggle(g_settings.rare != 0) +
-        ",\"normal\":" + Toggle(g_settings.normal != 0) + "}";
+        ",\"normal\":" + Toggle(g_settings.normal != 0) + g_legacyFilters + "}";
     if (!g_save.Queue(document))
         Publish("settings.queue-failed", "Settings could not be queued for saving.");
 }
-void Persist() {
+void Persist(const Settings& previous, const Settings& edited) {
     std::scoped_lock guard(g_lock);
+    // A Game hotkey may change enabled while Render edits a different field.
+    const auto apply = [&](auto member) {
+        if (previous.*member != edited.*member)
+            g_settings.*member = g_effective.*member = edited.*member;
+    };
+    apply(&Settings::enabled);
+    apply(&Settings::interval);
+    apply(&Settings::boss);
+    apply(&Settings::rare);
+    apply(&Settings::normal);
     PersistLocked();
 }
 std::uint32_t ClampInterval(std::uint32_t value) {
@@ -423,18 +434,25 @@ void RestoreSettings() {
         const auto found = g_json->object_find(g_json->user, document.handle, StringView(key), &node.handle);
         if (found.code == CABBIRD_STATUS_V1_NOT_FOUND) {
             if (required) throw std::runtime_error("missing required setting");
-            return;
+            return false;
         }
         std::int32_t value{};
         if (found.code != CABBIRD_STATUS_V1_OK ||
             g_json->boolean_value(g_json->user, node.handle, &value).code != CABBIRD_STATUS_V1_OK)
             throw std::runtime_error("boolean setting failed the registered contract");
         target = value != 0 ? 1 : 0;
+        return true;
     };
     boolean("enabled", restored.enabled, true);
-    boolean("boss", restored.boss, false);
+    int legacy{};
+    if (!boolean("boss", restored.boss, false) && boolean("excludeBoss", legacy, false))
+        restored.boss = !legacy;
     boolean("rare", restored.rare, false);
     boolean("normal", restored.normal, false);
+    std::string legacyFilters;
+    for (const char* key : {"onlyFlash", "onlyColor", "onlyColorful"})
+        if (boolean(key, legacy, false))
+            legacyFilters += std::string(",\"") + key + "\":" + Toggle(legacy != 0);
     JsonNode interval;
     const auto found = g_json->object_find(g_json->user, document.handle, StringView("interval"), &interval.handle);
     if (found.code == CABBIRD_STATUS_V1_OK) {
@@ -450,6 +468,7 @@ void RestoreSettings() {
     std::scoped_lock guard(g_lock);
     g_settings = restored;
     g_effective = restored;
+    g_legacyFilters = std::move(legacyFilters);
 }
 
 // ---------------------------------------------------------------------------
@@ -461,7 +480,7 @@ CabbirdStatusV1 BindHotkeys(const CabbirdHostApiV1* host) {
         return cabbird::plugins::FeatureHotkeys::Entry{id, key, english,
             [member] {
                 std::scoped_lock guard(g_lock);
-                return bool(g_effective.*member);
+                return bool(g_settings.*member);
             },
             [member](bool value, bool transient) {
                 std::scoped_lock guard(g_lock);
@@ -472,7 +491,7 @@ CabbirdStatusV1 BindHotkeys(const CabbirdHostApiV1* host) {
             },
             {}};
     };
-    return g_hotkeys.Bind(host, g_text,
+    return g_hotkeys.emplace().Bind(host, g_text,
         {toggle("enable", "hotkeys.toggle", "Toggle the 1 HP lock", &Settings::enabled)});
 }
 
@@ -481,8 +500,8 @@ CabbirdStatusV1 BindHotkeys(const CabbirdHostApiV1* host) {
 CabbirdStatusV1 CABBIRD_CALL StopCleanup(void* raw) {
     auto& state = *static_cast<State*>(raw);
     try {
-        bool ok = g_hotkeys.ReleaseHolds();
-        if (!Succeeded(g_il2cpp->with_runtime_v2(g_il2cpp->user, ReleaseAll, &state))) ok = false;
+        bool ok = !g_hotkeys || g_hotkeys->ReleaseHolds();
+        if (!state.held.empty() && !Succeeded(g_il2cpp->with_runtime_v2(g_il2cpp->user, ReleaseAll, &state))) ok = false;
         return ok ? Success() : Status(CABBIRD_STATUS_V1_FAILED);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
@@ -518,6 +537,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** context) 
             std::scoped_lock guard(g_lock);
             g_settings = {};
             g_effective = {};
+            g_legacyFilters.clear();
         }
         g_locked.store(0);
         g_failed.store(false);
@@ -553,8 +573,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void*, std::uint32_t) {
         g_running.store(false);
         {
             std::scoped_lock guard(g_lock);
-            g_settings.enabled = 0;
-            g_effective = g_settings;
+            g_effective.enabled = 0;
         }
         g_applied = false;
         // Game state was already restored by StopCleanup on Game; on_stop runs on the
@@ -566,7 +585,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void*, std::uint32_t) {
             if (Succeeded(status) || status.code == CABBIRD_STATUS_V1_NOT_FOUND) g_cleanup = {};
             else ok = false;
         }
-        if (!g_hotkeys.Stop()) ok = false;
+        if (g_hotkeys && !g_hotkeys->Stop()) ok = false;
         if (!g_save.Flush()) ok = false;
         if (!g_state.held.empty()) ok = false;
         return ok ? Success() : Status(CABBIRD_STATUS_V1_FAILED);
@@ -576,6 +595,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void*, std::uint32_t) {
 void CABBIRD_CALL Unload(void*) {
     try {
         g_save.Reset();
+        g_hotkeys.reset();
         g_core = nullptr; g_ui = nullptr; g_il2cpp = nullptr; g_config = nullptr; g_json = nullptr;
         g_notify = nullptr; g_lifecycle = nullptr; g_cleanup = {};
         g_text = {};
@@ -592,7 +612,7 @@ void CABBIRD_CALL Update(void*, double) {
             std::scoped_lock guard(g_lock);
             g_effective = g_settings;
         }
-        g_hotkeys.Update();
+        g_hotkeys->Update();
         Settings effective;
         {
             std::scoped_lock guard(g_lock);
@@ -601,18 +621,24 @@ void CABBIRD_CALL Update(void*, double) {
         // Report every switch change once, whichever input produced it.
         if (effective.enabled != (g_reported_enabled ? 1 : 0)) {
             g_reported_enabled = effective.enabled != 0;
+            g_next_pass = {};
             NotifyEnabled(g_reported_enabled);
         }
+        const auto now = Clock::now();
         if (!effective.enabled) {
-            if (g_applied) {
-                g_applied = false;
-                g_next_pass = {};
-                static_cast<void>(g_il2cpp->with_runtime_v2(g_il2cpp->user, ReleaseAll, &g_state));
+            if (g_applied && now >= g_next_pass) {
+                // Keep an outstanding release pending if the runtime was unavailable.
+                g_applied = !g_state.held.empty() &&
+                    !Succeeded(g_il2cpp->with_runtime_v2(g_il2cpp->user, ReleaseAll, &g_state));
+                g_failed.store(g_applied);
+                if (g_applied) {
+                    g_next_pass = now + std::chrono::milliseconds(ClampInterval(effective.interval));
+                    Publish("status.release-failed", "Some locks could not be released");
+                }
             }
             return;
         }
         g_applied = true;
-        const auto now = Clock::now();
         if (now < g_next_pass) return;
         g_next_pass = now + std::chrono::milliseconds(ClampInterval(effective.interval));
         PassRequest request{&g_state, effective};
@@ -627,7 +653,7 @@ void CABBIRD_CALL Draw(void*, const CabbirdUiServiceV1* ui) {
         int open = 1;
         const cabbird::sdk::UiWindow window(ui, title, &open);
         if (!window) {
-            g_hotkeys.CancelCapture();
+            g_hotkeys->CancelCapture();
             return;
         }
         Settings edited;
@@ -667,15 +693,8 @@ void CABBIRD_CALL Draw(void*, const CabbirdUiServiceV1* ui) {
             const auto failed = g_text.Text("status.failed-hint", "Lock pass failed, see the log");
             ui->text(ui->user, StringView(failed));
         }
-        if (!(previous == edited)) {
-            {
-                std::scoped_lock guard(g_lock);
-                g_settings = edited;
-                g_effective = edited;
-            }
-            Persist();
-        }
-        g_hotkeys.Draw(ui);
+        if (!(previous == edited)) Persist(previous, edited);
+        g_hotkeys->Draw(ui);
     } catch (...) {}
 }
 } // namespace
@@ -685,6 +704,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("laoyb114514.keep-one-hp"), StringView("Keep One HP"), StringView("laoyb114514 / CarolBicsi"),
-        StringView("1.0.0"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("1.0.1"), Load, Start, Stop, Unload, Update, Draw};
     return Success();
 }

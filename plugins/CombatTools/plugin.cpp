@@ -461,6 +461,7 @@ CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
         auto& c = *static_cast<Context*>(raw);
         const bool holdsReleased = c.hotkeys.ReleaseHolds();
         c.running.store(false); c.sprintEnabled.store(false);
+        c.actions.store(0);
         if (c.passives.empty() && !c.stealthOwner && !c.sprintOwner && !c.controlledOwner && !c.nativeAura.Owned() && !c.ring.Owned()) {
             c.auraActive = false;
             return holdsReleased ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
@@ -472,6 +473,7 @@ CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
 void CABBIRD_CALL Update(void* raw, double) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
+        if (!c.running.load()) return;
         { std::scoped_lock guard(c.lock); c.effective = c.settings; }
         CabbirdWindowStateV1 window{sizeof(window)};
         if (!c.window.id || !Succeeded(c.windows->state(c.windows->user,c.window,&window)) || !window.open)
@@ -483,6 +485,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
+        if (!c.running.load()) return;
         std::int32_t visible{};
         if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) { c.hotkeys.CancelCapture(); return; }
         struct End { Context& c; ~End(){ static_cast<void>(c.windows->end(c.windows->user, c.window)); } } end{c};
@@ -580,6 +583,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
         c.running.store(false);
+        c.actions.store(0);
         const bool hotkeysSaved = c.hotkeys.Stop();
         const bool settingsSaved = c.config.Stop();
         auto result = hotkeysSaved && settingsSaved ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
@@ -605,6 +609,6 @@ void CABBIRD_CALL Unload(void* raw) noexcept { try { delete static_cast<Context*
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* d) {
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR, StringView("cabbird.combat-tools"),
-        StringView("Combat Tools"), StringView("Cabbird / Sakuya, CarolBicsi"), StringView("1.1.1"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("Combat Tools"), StringView("Cabbird / Sakuya, CarolBicsi"), StringView("1.1.2"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

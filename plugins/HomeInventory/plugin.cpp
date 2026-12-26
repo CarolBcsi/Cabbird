@@ -27,6 +27,7 @@
 #include <nlohmann/json.hpp>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <tuple>
 #include <unordered_set>
@@ -59,6 +60,19 @@ constexpr auto kConfigSchema = R"json({
   }
 })json";
 
+// The schema limits Unicode characters, while the UI buffer stores UTF-8 bytes.
+constexpr std::size_t kSearchLength = 63;
+std::string SearchText(std::string text) {
+    std::size_t length{};
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (!text[i] || ((text[i] & 0xc0) != 0x80 && ++length > kSearchLength)) {
+            text.resize(i);
+            break;
+        }
+    }
+    return text;
+}
+
 struct Settings final {
     bool autoRefresh{false};
     std::uint32_t refreshSeconds{10};
@@ -76,7 +90,7 @@ struct Settings final {
         refreshSeconds = std::clamp(j.value("refreshSeconds", 10), 5, 300);
         release = j.value("release", nlohmann::json::object()).dump();
         tierFilter = std::clamp(j.value("tierFilter", -1), -1, 3);
-        search = j.value("search", std::string{}).substr(0, 63);
+        search = SearchText(j.value("search", std::string{}));
     }
 };
 
@@ -204,6 +218,8 @@ struct Context final {
     std::atomic_bool releaseRejudgeRequested{false};
     std::vector<::homeinventory::release::Pet> releasePets;
     std::vector<::homeinventory::release::Verdict> releaseVerdicts;
+    std::set<std::string> releaseHouseNames;
+    char houseKeyword[256]{};
     std::vector<ProtectSpeciesOption> releaseSpeciesOptions;
     std::vector<ProtectTalentOption> releaseTalentOptions;
     // Whether the pet of the row is chosen to be given away.
@@ -211,10 +227,10 @@ struct Context final {
     // The rows of the list, as they are shown.  They are built when the scan
     // is done and when the filter is changed, and not on every frame.
     std::vector<ReleaseRow> releaseRows;
+    std::uint64_t releaseRowsRevision{};
+    ULONGLONG lastReleaseDraw{};
     // The tier the list is filtered by, or -1 for all of them.
     int releaseTierFilter{-1};
-    // The text the list is searched by.
-    char releaseSearch[64]{};
     // How many pets of the warehouse there are in every tier.
     std::uint32_t releaseTierCounts[4]{};
     // idle, scanning, ready, sending or failed.
@@ -235,6 +251,16 @@ struct Context final {
     // Whether the pets are to be given away on the next press of the button.
     // The button asks twice, for the giving away of a pet cannot be undone.
     bool releaseArmed{false};
+
+    // Called with stateMutex held. Once confirmed, the request owns these IDs.
+    void CancelReview() {
+        if (!releaseArmed) return;
+        releaseArmed = false;
+        releasePending.clear();
+        releasePendingNames.clear();
+    }
+
+    bool CanSelect() const { return releaseStage == "ready" && !releaseRejudgeRequested.load(); }
 };
 
 // The rows of the list of the pets are built from the pets of the scan.
@@ -413,8 +439,8 @@ CabbirdStatusV1 ReleaseScanStep(void* user, const CabbirdIl2CppApiV2* api) noexc
         c.releaseScanRetry = 0;
         c.releaseScanDeadline = 0;
         c.releaseStatus.clear();
-        c.releaseArmed = false;
         RebuildReleaseRows(c);
+        c.releaseRejudgeRequested.store(false);
         if (c.core && c.core->log) {
             std::size_t counts[4]{};
             for (const auto& verdict : verdicts) {
@@ -813,6 +839,7 @@ std::string TierText(const sdk::Localizer& text, ::homeinventory::release::Tier 
 void RebuildReleaseRows(Context& c) {
     std::vector<ReleaseRow> rows;
     std::uint32_t counts[4]{};
+    c.releaseHouseNames.clear();
     std::map<int, ProtectSpeciesOption> species;
     std::map<int, ProtectTalentOption> talents;
     const auto tierOf = [](::homeinventory::release::Tier tier) {
@@ -826,6 +853,7 @@ void RebuildReleaseRows(Context& c) {
     };
     for (std::size_t index = 0; index < c.releasePets.size(); ++index) {
         const auto& pet = c.releasePets[index];
+        if (!pet.boxName.empty()) c.releaseHouseNames.insert(pet.boxName);
         if (pet.petId > 0) {
             auto& option = species[pet.petId];
             option.id = pet.petId;
@@ -867,9 +895,7 @@ void RebuildReleaseRows(Context& c) {
         row.reasons = reasons;
         rows.push_back(std::move(row));
     }
-    std::string search;
-    for (const auto character : std::string(c.releaseSearch))
-        if (character != '\0') search.push_back(character);
+    const auto& search = c.settings.search;
     if (!search.empty()) {
         std::vector<ReleaseRow> kept;
         for (auto& row : rows)
@@ -877,6 +903,8 @@ void RebuildReleaseRows(Context& c) {
         rows = std::move(kept);
     }
     c.releaseRows = std::move(rows);
+    ++c.releaseRowsRevision;
+    c.CancelReview();
     c.releaseSpeciesOptions.clear();
     c.releaseSpeciesOptions.reserve(species.size());
     for (auto& [id, option] : species) { (void)id; c.releaseSpeciesOptions.push_back(std::move(option)); }
@@ -896,6 +924,9 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
     std::string status;
     {
         std::scoped_lock lock(c.stateMutex);
+        const auto now = GetTickCount64();
+        if (now - c.lastReleaseDraw > 500) c.CancelReview();
+        c.lastReleaseDraw = now;
         stage = c.releaseStage;
         status = c.releaseStatus;
     }
@@ -907,7 +938,7 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
         c.releaseStage = "scanning";
         c.releaseScanRetry = 0;
         c.releaseScanDeadline = 0;
-        c.releaseArmed = false;
+        c.CancelReview();
         c.releaseScanRequested.store(true, std::memory_order_release);
     }
     if (!status.empty()) ui->text(ui->user, StringView(status));
@@ -935,6 +966,10 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
                 setRule(rules.minGradeRank, static_cast<int>(grade));
             }
         }
+        auto gold = static_cast<std::uint32_t>(rules.minNonInnateGoldGenes);
+        if (ui->input_uint32(ui->user, StringView(c.text.Text("release.min_gold",
+                "Recommend keeping at this many non-innate gold genes (1-6)")), &gold, 1, 1) &&
+            gold >= 1 && gold <= 6) setRule(rules.minNonInnateGoldGenes, static_cast<int>(gold));
         auto labor = static_cast<std::uint32_t>(rules.laborTopN);
         if (ui->input_uint32(ui->user, StringView(c.text.Text("release.labor_top",
                                 "The best of the warehouse that are kept for their work")),
@@ -1021,6 +1056,60 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
         struct EndChild { const CabbirdUiServiceV1* ui; ~EndChild() { ui->end_child(ui->user); } } end{ui};
         if (visible) body();
     };
+    if (ui->checkbox && ui->button && ui->text) {
+        std::set<std::string> houses;
+        { std::scoped_lock lock(c.stateMutex); houses = c.releaseHouseNames; }
+        // Keep configured names available even if the house is now empty or renamed.
+        houses.insert(rules.exemptBoxes.begin(), rules.exemptBoxes.end());
+        if (!houses.empty()) {
+            ui->text(ui->user, StringView(c.text.Text("release.exempt_houses",
+                "Protected house names (any selection overrides keywords)")));
+            drawList("home-inventory-protected-houses", 90.0f, [&] {
+                for (const auto& name : houses) {
+                    int selected = std::ranges::find(rules.exemptBoxes, name) != rules.exemptBoxes.end();
+                    if (ui->checkbox(ui->user, StringView("##protect-house-" + name), &selected)) {
+                        if (selected) rules.exemptBoxes.push_back(name);
+                        else std::erase(rules.exemptBoxes, name);
+                        rulesChanged = true;
+                    }
+                    if (ui->same_line) ui->same_line(ui->user, 0, 6);
+                    ui->text(ui->user, StringView(name));
+                }
+            });
+        }
+        if (rules.exemptBoxes.empty()) {
+            int enabled = rules.exemptByKeyword;
+            if (ui->checkbox(ui->user, StringView(c.text.Text("release.exempt_by_keyword",
+                    "Protect houses by keyword")), &enabled)) setRule(rules.exemptByKeyword, enabled != 0);
+            if (rules.exemptByKeyword) {
+                if (!rules.exemptKeywords.empty()) drawList("home-inventory-house-keywords", 80.0f, [&] {
+                    for (auto it = rules.exemptKeywords.begin(); it != rules.exemptKeywords.end();) {
+                        const auto label = c.text.Text("release.remove_keyword", "Remove") + "##keyword-" + *it;
+                        const bool remove = ui->button(ui->user, StringView(label), 0, 0) != 0;
+                        if (ui->same_line) ui->same_line(ui->user, 0, 6);
+                        ui->text(ui->user, StringView(*it));
+                        if (remove) {
+                            it = rules.exemptKeywords.erase(it);
+                            rulesChanged = true;
+                        } else ++it;
+                    }
+                });
+                if (ui->input_text) {
+                    ui->input_text(ui->user, StringView(c.text.Text("release.house_keyword", "House keyword")),
+                        c.houseKeyword, sizeof(c.houseKeyword), 0);
+                    if (c.houseKeyword[0] && ui->button(ui->user, StringView(c.text.Text(
+                            "release.add_keyword", "Add keyword")), 0, 0)) {
+                        if (std::ranges::find(rules.exemptKeywords, c.houseKeyword) == rules.exemptKeywords.end()) {
+                            rules.exemptKeywords.emplace_back(c.houseKeyword);
+                            rulesChanged = true;
+                        }
+                        c.houseKeyword[0] = '\0';
+                    }
+                }
+            }
+        }
+    }
+
     if (ui->checkbox && hasSpeciesOptions) {
         ui->text(ui->user, StringView(c.text.Text("release.protected_species_title", "Kibo types to protect")));
         drawList("home-inventory-protected-species", 100.0f, [&] {
@@ -1071,7 +1160,7 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
         c.releaseConfig = std::move(rules);
         c.settings.release = std::move(document);
         c.saves.Queue(c.settings.to_json());
-        c.releaseArmed = false;
+        c.CancelReview();
         c.releaseRejudgeRequested.store(true);
     }
 
@@ -1085,7 +1174,7 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
         }
         const auto count = std::to_string(marked);
         const std::array<std::string_view, 1> arguments{count};
-        const auto canRelease = marked != 0 && c.releaseStage == "ready" && !c.releaseRejudgeRequested.load();
+        const auto canRelease = marked != 0 && c.CanSelect();
         const auto label = c.releaseArmed
             ? c.text.Format("action.release_confirm", "Confirm the release ({0})", arguments)
             : c.text.Format("action.release_selected", "Release ({0})", arguments);
@@ -1146,9 +1235,7 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
             }
             ui->text(ui->user, StringView(list));
             if (ui->button && ui->button(ui->user, StringView(c.text.Text("action.release_cancel", "Cancel confirmation")), 0, 0)) {
-                c.releaseArmed = false;
-                c.releasePending.clear();
-                c.releasePendingNames.clear();
+                c.CancelReview();
             }
         }
     }
@@ -1162,8 +1249,7 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
             std::scoped_lock lock(c.stateMutex);
             for (int index = 0; index < 4; ++index) counts[index] = c.releaseTierCounts[index];
             filter = c.releaseTierFilter;
-            for (const auto character : std::string(c.releaseSearch))
-                if (character != '\0') search.push_back(character);
+            search = c.settings.search;
         }
         bool changed = false;
         if (ui->button_selected) {
@@ -1211,9 +1297,11 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
             };
             std::size_t shown = 0;
             std::size_t picked = 0;
+            std::uint64_t revision{};
             {
                 std::scoped_lock lock(c.stateMutex);
-                for (const auto& row : c.releaseRows) {
+                revision = c.releaseRowsRevision;
+                if (c.CanSelect()) for (const auto& row : c.releaseRows) {
                     if (!offered(row)) continue;
                     ++shown;
                     if (row.index < c.releaseChosen.size() && c.releaseChosen[row.index]) ++picked;
@@ -1227,20 +1315,22 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
                 : filter < 0 ? c.text.Format("release.select_safe", "Select safe pets ({0})", countView)
                              : c.text.Format("release.select_all", "Choose every one ({0})", countView);
             if (shown && ui->same_line) ui->same_line(ui->user, 0.0f, 6.0f);
-            if (shown && ui->button(ui->user, StringView(label), 0.0f, 0.0f)) {
+            if (shown && ui->button(ui->user, StringView(label + "##bulk-" + std::to_string(revision)), 0, 0)) {
                 std::scoped_lock lock(c.stateMutex);
-                for (const auto& row : c.releaseRows)
-                    if (offered(row) && row.index < c.releaseChosen.size())
-                        c.releaseChosen[row.index] = every ? 0 : 1;
-                c.releaseArmed = false;
+                if (c.CanSelect() && revision == c.releaseRowsRevision) {
+                    for (const auto& row : c.releaseRows)
+                        if (offered(row) && row.index < c.releaseChosen.size())
+                            c.releaseChosen[row.index] = every ? 0 : 1;
+                    c.CancelReview();
+                }
             }
         }
         if (ui->input_text) {
-            char buffer[64]{};
-            { std::scoped_lock lock(c.stateMutex); std::memcpy(buffer, c.releaseSearch, sizeof(buffer)); }
+            char buffer[kSearchLength * 4 + 1]{};
+            std::memcpy(buffer, search.data(), search.size());
             if (ui->input_text(ui->user, StringView(c.text.Text("release.search", "Search the name")),
                     buffer, sizeof(buffer), 0)) {
-                { std::scoped_lock lock(c.stateMutex); std::memcpy(c.releaseSearch, buffer, sizeof(buffer)); }
+                search = SearchText(buffer);
                 changed = true;
             }
         }
@@ -1248,8 +1338,7 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
             std::scoped_lock lock(c.stateMutex);
             c.releaseTierFilter = filter;
             c.settings.tierFilter = filter;
-            c.settings.search = c.releaseSearch;
-            c.releaseArmed = false;
+            c.settings.search = std::move(search);
             c.saves.Queue(c.settings.to_json());
             RebuildReleaseRows(c);
         }
@@ -1263,10 +1352,14 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
     drawList("home-inventory-release-list", 240.0f, [&] {
         std::vector<ReleaseRow> rows;
         std::vector<int> chosen;
+        std::uint64_t revision{};
+        bool selectable{};
         {
             std::scoped_lock lock(c.stateMutex);
             rows = c.releaseRows;
             chosen = c.releaseChosen;
+            revision = c.releaseRowsRevision;
+            selectable = c.CanSelect();
         }
         if (ui->begin_table(ui->user, StringView("home-inventory-release-grid"), 4,
                 CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) {
@@ -1274,16 +1367,15 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui) {
                 ui->table_next_row(ui->user);
                 ui->table_next_column(ui->user);
                 auto picked = row.index < chosen.size() ? chosen[row.index] : 0;
-                if (row.tier == 0) {
+                if (!selectable || !ui->checkbox || row.tier == 0) {
                     ui->text(ui->user, StringView("-"));
-                } else if (ui->checkbox(ui->user, StringView("##rel" + std::to_string(row.index)), &picked)) {
-                    chosen[row.index] = picked;
-                    // The choice is kept, for it is the choice of the player
-                    // and not of a frame.
+                } else if (ui->checkbox(ui->user, StringView("##rel" + std::to_string(row.guid)), &picked)) {
                     std::scoped_lock lock(c.stateMutex);
-                    if (row.index < c.releasePets.size() && c.releasePets[row.index].guid == row.guid &&
-                        row.index < c.releaseChosen.size()) c.releaseChosen[row.index] = picked;
-                    c.releaseArmed = false;
+                    if (c.CanSelect() && revision == c.releaseRowsRevision && row.index < c.releasePets.size() &&
+                        c.releasePets[row.index].guid == row.guid && row.index < c.releaseChosen.size()) {
+                        c.releaseChosen[row.index] = picked;
+                        c.CancelReview();
+                    }
                 }
                 ui->table_next_column(ui->user);
                 ui->text(ui->user, StringView(row.name));
@@ -1433,7 +1525,7 @@ CabbirdStatusV1 Load(const CabbirdHostApiV1* host, void** output) noexcept {
             std::uint32_t version{};
             const auto asked = c->config->read(c->config->user, StringView(kConfig), &version, {}, &size);
             if ((Succeeded(asked) || asked.code == CABBIRD_STATUS_V1_BUFFER_TOO_SMALL) && size > 0 &&
-                size <= 65536 && version == 1) {
+                size <= 1024U * 1024U && version == 1) {
                 std::vector<std::uint8_t> bytes(size);
                 const auto reading = c->config->read(c->config->user, StringView(kConfig), &version,
                                                      {bytes.data(), bytes.size()}, &size);
@@ -1452,7 +1544,6 @@ CabbirdStatusV1 Load(const CabbirdHostApiV1* host, void** output) noexcept {
         }
         c->settings.release = c->releaseConfig.to_json();
         c->releaseTierFilter = c->settings.tierFilter;
-        std::memcpy(c->releaseSearch, c->settings.search.c_str(), c->settings.search.size() + 1);
         // The directory the files of the export are written into.
         if (c->state && c->state->directory) {
             std::vector<char> buffer(4096);
@@ -1627,12 +1718,13 @@ void UpdateRelease(void* raw) noexcept {
             else if (GetTickCount64() >= retry)
                 RunReleaseScan(c);
         }
-        if (stage == "ready" && c.releaseRejudgeRequested.exchange(false)) {
+        if (stage == "ready" && c.releaseRejudgeRequested.load()) {
             std::scoped_lock lock(c.stateMutex);
+            if (c.releaseStage != "ready") return;
             c.releaseVerdicts = ::homeinventory::release::JudgeAll(c.releaseConfig, c.releaseTables, c.releasePets);
             c.releaseChosen.assign(c.releasePets.size(), 0);
-            c.releaseArmed = false;
             RebuildReleaseRows(c);
+            c.releaseRejudgeRequested.store(false);
         }
         if (stage == "sending" &&
             !Succeeded(c.il2cpp->with_runtime_v2(c.il2cpp->user, ReleaseCheckStep, &c)))
@@ -1688,7 +1780,11 @@ void Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         auto& c = *static_cast<Context*>(raw);
         if (!ui || ui->struct_size < sizeof(*ui) || !ui->button || !ui->text || !c.window.id) return;
         const WindowFrame window(c.windows, c.window);
-        if (!window) return;
+        if (!window) {
+            std::scoped_lock lock(c.stateMutex);
+            c.CancelReview();
+            return;
+        }
         std::shared_ptr<const ::homeinventory::owned::Summary> warehouse;
         Report report;
         Settings settings;
@@ -1738,7 +1834,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor))
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {nullptr, 0}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-                   StringView(kId), StringView(kName), StringView("CarolBicsi"), StringView("1.1.4"),
+                   StringView(kId), StringView(kName), StringView("CarolBicsi"), StringView("1.1.5"),
                    Load, Start, Stop, Unload, Update, Draw};
     return Success();
 }

@@ -36,6 +36,7 @@ struct Identity {
     bool operator==(const Identity&) const = default;
 };
 struct OwnedElement { Identity owner; std::uint64_t unique{}; };
+constexpr float kMinimumWidth = 220, kMinimumHeight = 120;
 struct Context {
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
     Localizer text;
@@ -93,10 +94,10 @@ CabbirdStatusV1 BindControls(Context& c,const CabbirdHostApiV1* host) {
     try {
         if (const auto document = c.config.Read()) {
             const auto enabled = document->at("enabled").get<int>();
-            const auto width = document->at("width").get<float>(), height = document->at("height").get<float>();
-            if (controls::Toggle(enabled) && controls::Range(width,100,8192) && controls::Range(height,100,8192)) {
-                c.desired = enabled; c.width = width; c.height = height;
-            }
+            if (controls::Toggle(enabled)) c.desired = enabled;
+            const auto width = document->value("width", c.width), height = document->value("height", c.height);
+            if (controls::Range(width,100,8192)) c.width = (std::max)(kMinimumWidth, width);
+            if (controls::Range(height,100,8192)) c.height = (std::max)(kMinimumHeight, height);
         }
     } catch (...) {}
     c.enabled.store(c.desired != 0);
@@ -121,14 +122,20 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         } end{c};
         if (!visible) { c.hotkeys.CancelCapture(); return; }
         if (!ui) ui = c.ui;
+        float width{}, height{};
+        if (ui->get_window_size) ui->get_window_size(ui->user, &width, &height);
         {
             std::scoped_lock lock(c.settingsMutex);
             auto enabled = c.desired;
-            if (ui->checkbox(ui->user, StringView(c.text.Text("settings.enabled", "Enable God Mode")), &enabled)) {
+            const bool resized = controls::Range(width,kMinimumWidth,8192) && controls::Range(height,kMinimumHeight,8192) &&
+                                 (c.width != width || c.height != height);
+            if (resized) { c.width = width; c.height = height; }
+            const bool changed = ui->checkbox(ui->user, StringView(c.text.Text("settings.enabled", "Enable God Mode")), &enabled) != 0;
+            if (changed) {
                 c.desired = enabled;
                 c.enabled.store(enabled != 0);
-                SaveSettingsLocked(c);
             }
+            if (changed || resized) SaveSettingsLocked(c);
         }
         c.hotkeys.Draw(ui);
     } catch (...) {}
@@ -517,8 +524,8 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
         spec.title = StringView(title);
         spec.initial_width = c.width;
         spec.initial_height = c.height;
-        spec.minimum_width = 220;
-        spec.minimum_height = 120;
+        spec.minimum_width = kMinimumWidth;
+        spec.minimum_height = kMinimumHeight;
         spec.maximum_width = spec.maximum_height = 8192;
         spec.default_open = 0;
         const auto registered = c.windows->register_window(c.windows->user, &spec, &c.window);
@@ -555,7 +562,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     descriptor->id = StringView("cabbird.god-mode"); descriptor->name = StringView("God Mode");
-    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.1.0");
+    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.1.1");
     descriptor->on_load = Load; descriptor->on_start = Start; descriptor->on_stop = Stop;
     descriptor->on_unload = Unload; descriptor->on_update = Update; descriptor->on_draw = Draw;
     return Ok();
