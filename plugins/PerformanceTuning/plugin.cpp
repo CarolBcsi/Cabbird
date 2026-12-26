@@ -66,7 +66,7 @@ using Method = CabbirdMethodInfoV1;
 using Runtime = cabbird::sdk::il2cpp::Context;
 using Clock = std::chrono::steady_clock;
 
-constexpr const char* kPluginVersion = "1.0.2";
+constexpr const char* kPluginVersion = "1.0.3";
 
 constexpr float kMinimumDelta = 0.0340f;
 constexpr float kMaximumDelta = 0.3333f;
@@ -493,8 +493,6 @@ struct Context {
     ShadowOriginals shadow_originals;
     bool logs_known{};
     bool logs_applied{};
-    bool logs_muted{};
-    bool stack_stripped{};
     LogOriginals log_originals;
     Clock::time_point next_heap_clean{};
 
@@ -504,7 +502,7 @@ struct Context {
     std::atomic<float> fixed{0.0f};
     std::atomic<float> shown_shadow_distance{-1.0f};
     std::atomic<float> shown_lod_bias{-1.0f};
-    std::atomic_bool shown_logs_muted{false};
+    std::atomic<int> shown_logger_enabled{-1};
 
     // Stall ledger.
     std::mutex stats_mutex;
@@ -674,6 +672,15 @@ Object* CheckedLogger(Runtime& runtime, const Methods& m) noexcept {
     return actual && api.il2cpp_class_is_assignable_from(m.logger_class, actual) ? logger : nullptr;
 }
 
+bool ReadLoggerEnabled(Runtime& runtime, const Methods& methods, Object* logger, bool& enabled) noexcept {
+    Object* boxed{};
+    if (!runtime.Invoke(methods.get_log_enabled, logger, nullptr, &boxed) || !boxed) return false;
+    const auto* value = static_cast<const bool*>(runtime.Functions().il2cpp_object_unbox(boxed));
+    if (!value) return false;
+    enabled = *value;
+    return true;
+}
+
 bool CaptureLogOriginals(Runtime& runtime, const CabbirdIl2CppApiV1* api, Context& c, Object* logger) noexcept {
     LogOriginals originals;
     for (std::int32_t type = 0; type < 5; ++type) {
@@ -684,11 +691,7 @@ bool CaptureLogOriginals(Runtime& runtime, const CabbirdIl2CppApiV1* api, Contex
         if (!value) return false;
         originals.stack_trace[static_cast<std::size_t>(type)] = *value;
     }
-    Object* boxed{};
-    if (!runtime.Invoke(c.methods.get_log_enabled, logger, nullptr, &boxed) || !boxed) return false;
-    const auto* value = static_cast<const bool*>(api->il2cpp_object_unbox(boxed));
-    if (!value) return false;
-    originals.logger_enabled = *value;
+    if (!ReadLoggerEnabled(runtime, c.methods, logger, originals.logger_enabled)) return false;
     c.log_originals = originals;
     c.logs_known = true;
     return true;
@@ -710,13 +713,15 @@ bool WriteLogSettings(Runtime& runtime, Context& c, Object* logger, bool strip, 
 
 bool ApplyLogs(Runtime& runtime, const CabbirdIl2CppApiV1* api, Context& c) noexcept {
     auto* logger = CheckedLogger(runtime, c.methods);
+    c.shown_logger_enabled.store(-1);
     if (!logger || (!c.logs_known && !CaptureLogOriginals(runtime, api, c, logger))) return false;
     c.logs_applied = true;
     const auto& s = c.sync_settings;
     if (!WriteLogSettings(runtime, c, logger, s.strip_stack != 0, s.mute_logs != 0)) return false;
-    c.logs_muted = s.mute_logs != 0;
-    c.stack_stripped = s.strip_stack != 0;
-    c.shown_logs_muted.store(c.logs_muted);
+    // A logger may already have been muted before this group took ownership.
+    bool enabled{};
+    if (ReadLoggerEnabled(runtime, c.methods, logger, enabled))
+        c.shown_logger_enabled.store(enabled ? 1 : 0);
     return true;
 }
 
@@ -726,9 +731,7 @@ bool RestoreLogs(Runtime& runtime, const CabbirdIl2CppApiV1*, Context& c) noexce
     if (!logger || !WriteLogSettings(runtime, c, logger, false, false)) return false;
     c.logs_known = false;
     c.logs_applied = false;
-    c.logs_muted = false;
-    c.stack_stripped = false;
-    c.shown_logs_muted.store(false);
+    c.shown_logger_enabled.store(-1);
     return true;
 }
 
@@ -761,8 +764,11 @@ CabbirdStatusV1 CABBIRD_CALL Sync(void* raw, const CabbirdIl2CppApiV1* api) noex
             const auto begin = Clock::now();
             const bool resolved = ResolveHeap(runtime, c.methods, collect);
             const auto resolved_at = Clock::now();
-            const bool unloaded = resolved && CallVoid(runtime, c.methods.unload_unused);
-            // Only the request is synchronous. Do not wait on the returned operation.
+            // Resource cleanup still works when the separate GC method is unavailable.
+            // A request needs a real AsyncOperation. Never wait on it in the game callback.
+            Object* operation{};
+            const bool unloaded = c.methods.heap_ready &&
+                runtime.Invoke(c.methods.unload_unused, nullptr, nullptr, &operation) && operation;
             const auto requested_at = Clock::now();
             const bool collected = collect && resolved && CallVoid(runtime, c.methods.gc_collect);
             const auto end = Clock::now();
@@ -1127,8 +1133,10 @@ void DrawLogs(Context& c) {
     ui->checkbox(ui->user, StringView(c.text.Text("settings.tune_logs", "Enable log tuning")), &s.tune_logs);
     ui->checkbox(ui->user, StringView(c.text.Text("settings.strip_stack", "Strip log stack traces")), &s.strip_stack);
     ui->checkbox(ui->user, StringView(c.text.Text("settings.mute_logs", "Mute all logs")), &s.mute_logs);
-    ui->text(ui->user, StringView(Formatted(c, "text.logs_now", "Engine logger: {0}",
-        {c.shown_logs_muted.load() ? c.text.Text("text.muted", "muted") : c.text.Text("text.active", "active")})));
+    const int enabled = c.shown_logger_enabled.load();
+    if (enabled >= 0)
+        ui->text(ui->user, StringView(Formatted(c, "text.logs_now", "Engine logger: {0}",
+            {enabled ? c.text.Text("text.active", "active") : c.text.Text("text.muted", "muted")})));
 }
 
 void DrawMemory(Context& c) {

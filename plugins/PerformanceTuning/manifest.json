@@ -4,7 +4,7 @@
   "name": "Performance Tuning",
   "author": "laoyb114514 / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Catch-up limit, shadow and LOD controls, game log settings, memory cleanup and session stall statistics",
   "entry": "plugin.dll",
   "api": {
