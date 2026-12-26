@@ -62,6 +62,8 @@ struct Settings {
     double smeltDelay{1.5};
     double replyTimeout{12.0};
     int smeltBatch{100};
+    int piggyChoice{};  // particle index selected for the return preview
+    bool showSettings{};
     int listCategory{};  // all / blank white-green / enhanced white-green
     std::uint64_t listParticleMask{};  // zero shows every particle
     // enhanceTarget is the +N level the game shows (3 or 5), which is the internal level.
@@ -95,6 +97,7 @@ void to_json(Json& j, const Settings& s) {
         {"soulLock", s.soulLock}, {"soulSmelt", s.soulSmelt}, {"guards", s.guards},
         {"lockDelay", s.lockDelay}, {"smeltDelay", s.smeltDelay}, {"replyTimeout", s.replyTimeout},
         {"smeltBatch", s.smeltBatch}, {"enhanceTarget", s.enhanceTarget},
+        {"piggyChoice", s.piggyChoice}, {"showSettings", s.showSettings},
         {"listCategory", s.listCategory}, {"listParticleMask", s.listParticleMask},
         {"enhanceParticles", s.enhanceParticles}, {"particleFloor", s.particleFloor},
         {"whiteReserve", s.whiteReserve}, {"greenReserve", s.greenReserve}, {"uniReserve", s.uniReserve},
@@ -131,6 +134,8 @@ void from_json(const Json& j, Settings& s) {
         return it == j.end() ? fallback : nonnegative(*it);
     };
     s.smeltBatch = number("smeltBatch", def.smeltBatch);
+    s.piggyChoice = number("piggyChoice", def.piggyChoice);
+    s.showSettings = j.value("showSettings", def.showSettings);
     s.listCategory = number("listCategory", def.listCategory);
     s.listParticleMask = static_cast<std::uint64_t>(number("listParticleMask", 0));
     s.enhanceTarget = number("enhanceTarget", def.enhanceTarget);
@@ -191,7 +196,7 @@ Json RuleSchema() {
     });
 }
 Json Schema() {
-    return ObjectSchema({
+    auto schema = ObjectSchema({
         {"accessoryLock", RuleSchema()}, {"accessorySmelt", RuleSchema()},
         {"soulLock", RuleSchema()}, {"soulSmelt", RuleSchema()},
         {"guards", ObjectSchema({{"enhanced", ToggleSchema()}, {"starred", ToggleSchema()},
@@ -224,6 +229,10 @@ Json Schema() {
         {"overflowScanTimeout", NumberSchema(10.0, 600.0)},
         {"overflowRetryDelay", NumberSchema(30.0, 3600.0)},
     });
+    // Optional in settings written before the selection was saved.
+    schema["properties"]["piggyChoice"] = {{"type", "integer"}, {"minimum", 0}, {"maximum", equiphelper::kParticleCount - 1}};
+    schema["properties"]["showSettings"] = {{"type", "boolean"}};
+    return schema;
 }
 bool ValidRule(const Rule& rule) {
     return rule.scoreMin >= 0 && rule.scoreMax <= 999 && rule.scoreMin <= rule.scoreMax;
@@ -234,6 +243,7 @@ bool Valid(const Settings& s) {
         Toggle(s.guards.enhanced) && Toggle(s.guards.starred) && Toggle(s.guards.gold) && Toggle(s.guards.legend) &&
         Range(s.lockDelay, 0.2, 10.0) && Range(s.smeltDelay, 0.5, 30.0) && Range(s.replyTimeout, 3.0, 60.0) &&
         s.smeltBatch >= 1 && s.smeltBatch <= 500 &&
+        s.piggyChoice >= 0 && s.piggyChoice < equiphelper::kParticleCount &&
         s.listCategory >= 0 && s.listCategory <= 2 && s.listParticleMask <= kAllParticles &&
         (s.enhanceTarget == 3 || s.enhanceTarget == 5) &&
         s.whiteReserve >= 0 && s.whiteReserve <= kReserveMax && s.greenReserve >= 0 && s.greenReserve <= kReserveMax &&
@@ -458,13 +468,11 @@ struct Context {
     std::array<std::uint64_t, 4> excludedVersion{};
     std::array<Derived, 2> derived;
     std::array<Selection, 2> selections;
-    bool showSettings{};
     bool armed{};                // the first click of a two-click action
     Action armedAction{};
     std::uint64_t armedGeneration{};
     std::vector<std::int32_t> armedIds;   // exactly what the second click would send
     std::shared_ptr<const equiphelper::EnhancePlan> armedPlan;
-    int piggyChoice{};           // M4: index 0..8 of the chosen particle
     std::uint32_t ticksOwner{};           // the account the unticked guids belong to
     ULONGLONG lastDrawAt{};               // on_draw stops while the window is closed or the overlay hidden
     std::string openSection;
@@ -740,8 +748,10 @@ bool AllowedNow(Context& c, native::Runtime& r, Kind kind, Action action, native
     if (kind == Kind::Accessory && action != Action::SmeltPiggy &&
         !MatchesList(item, c.settings.listCategory, c.settings.listParticleMask, c.costs)) return false;
     switch (action) {
-    case Action::Lock: return item.known && !item.locked;
-    case Action::Unlock: return item.known && item.locked;
+    case Action::Lock:
+    case Action::Unlock:
+        return item.locked == (action == Action::Unlock) &&
+            equiphelper::Matches(item, LockRule(c.settings, kind), kind);
     case Action::SmeltPiggy:
         return c.runner.MatchesPiggy(item);
     default:
@@ -1662,7 +1672,7 @@ void DrawOp(Context& c, const CabbirdUiServiceV1* ui, const OpView* op, Kind kin
 void DrawKind(Context& c, const CabbirdUiServiceV1* ui, const View* view, const OpView* op, Kind kind, const std::string& locale) {
     const auto k = static_cast<std::size_t>(kind);
     // Refresh stays available while the list is only marked out of date; actions wait for the new list.
-    const bool reading = (op && op->active) || (view && view->scanning);
+    const bool reading = c.command.load() || (op && op->active) || (view && view->scanning);
     const bool busy = reading || (view && view->stale);
     int& mode = c.mode[k];
     if (ui->button_selected(ui->user, StringView(c.text.Text("mode.lock", "Lock rule") + "###mode-lock-" + std::to_string(k)), 0, 0, mode == 0, 1)) { mode = 0; c.armed = false; }
@@ -1677,9 +1687,9 @@ void DrawKind(Context& c, const CabbirdUiServiceV1* ui, const View* view, const 
         c.armed = false;
     }
     ui->same_line(ui->user, 0, 8);
-    if (ui->button_selected(ui->user, StringView(c.text.Text("action.settings", "Settings") + "###settings-" + std::to_string(k)), 0, 0, c.showSettings, 1))
-        c.showSettings = !c.showSettings;
-    if (c.showSettings) { DrawSettings(c, ui, kind); ui->separator(ui->user); }
+    if (ui->button_selected(ui->user, StringView(c.text.Text("action.settings", "Settings") + "###settings-" + std::to_string(k)), 0, 0, c.draft.showSettings, 1))
+        c.draft.showSettings = !c.draft.showSettings;
+    if (c.draft.showSettings) { DrawSettings(c, ui, kind); ui->separator(ui->user); }
 
     DrawOp(c, ui, op, kind);
     if (!view || !view->ready || !view->rows) {
@@ -1942,7 +1952,7 @@ void DrawEnhance(Context& c, const CabbirdUiServiceV1* ui, const View* view, con
         ui->text(ui->user, StringView(c.text.Text("m2.disabled", "Enhancement unavailable: check assets/equip-costs.json")));
         return;
     }
-    const bool busy = (op && op->active) || (view && (view->scanning || view->stale));
+    const bool busy = c.command.load() || (op && op->active) || (view && (view->scanning || view->stale));
     if (fatal) {
         // L4: {2} is the item guid, matching the "item {2}" wording in both locales.
         const auto ess = std::to_string(fatal->essence), amt = std::to_string(fatal->amount), id = std::to_string(fatal->guid);
@@ -2064,8 +2074,8 @@ void DrawPiggy(Context& c, const CabbirdUiServiceV1* ui, const View* view, const
     DrawOp(c, ui, op, Kind::Accessory);
     ui->text(ui->user, StringView(c.text.Text("m4.particle", "Particle to refill")));
     for (int i = 0; i < equiphelper::kParticleCount; ++i) {
-        if (ui->button_selected(ui->user, StringView(ParticleName(c.text, 700 + i) + "###pig-p" + std::to_string(i)), 0, 0, c.piggyChoice == i, 1)) {
-            if (c.piggyChoice != i) { c.piggyChoice = i; c.armed = false; }
+        if (ui->button_selected(ui->user, StringView(ParticleName(c.text, 700 + i) + "###pig-p" + std::to_string(i)), 0, 0, c.draft.piggyChoice == i, 1)) {
+            if (c.draft.piggyChoice != i) { c.draft.piggyChoice = i; c.armed = false; }
         }
         if (i % 3 != 2 && i != equiphelper::kParticleCount - 1) ui->same_line(ui->user, 0, 8);
     }
@@ -2075,8 +2085,8 @@ void DrawPiggy(Context& c, const CabbirdUiServiceV1* ui, const View* view, const
         ui->text(ui->user, StringView(c.text.Text("m4.need-scan", "Scan the bag first (particle balances required)")));
         return;
     }
-    const int pid = 700 + c.piggyChoice;
-    const auto idx = static_cast<std::size_t>(c.piggyChoice);
+    const int pid = 700 + c.draft.piggyChoice;
+    const auto idx = static_cast<std::size_t>(c.draft.piggyChoice);
     const long long cur = view->balances.particle[idx], cap = view->balances.particleCap[idx];
     if (cap <= 0) {
         c.armed = false;
@@ -2154,7 +2164,7 @@ void DrawOverflow(Context& c, const CabbirdUiServiceV1* ui, const View* view, co
         wrapped(ui->user, StringView(c.text.Text("m6.disabled", "Make-green is disabled: the craft table could not be loaded")));
         return;
     }
-    const bool busy = (op && op->active) || (view && (view->scanning || view->stale));
+    const bool busy = c.command.load() || (op && op->active) || (view && (view->scanning || view->stale));
     if (fatal) {
         wrapped(ui->user, StringView(c.text.Text("m6.fatal", "!! Enhance is fatally locked; the overflow guard is disabled until the plugin reloads")));
         ui->separator(ui->user);
@@ -2527,7 +2537,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     d->name = StringView("Equip Helper");
     // Original EquipHelper, #283 and #291: Sakuya (GitHub: LA-Sakuya).
     d->author = StringView("Sakuya / CarolBicsi");
-    d->version = StringView("0.3.2");
+    d->version = StringView("0.3.3");
     d->struct_size = sizeof(*d);
     d->api_minor = CABBIRD_PLUGIN_API_V1_MINOR;
     d->on_load = Load;

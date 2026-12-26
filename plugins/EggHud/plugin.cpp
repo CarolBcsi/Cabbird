@@ -115,7 +115,7 @@ class EggHud final {
 public:
     static constexpr auto pluginId = "cabbird.egg-hud";
     static constexpr auto title = "Wild Egg HUD";
-    static constexpr auto version = "1.0.3";
+    static constexpr auto version = "1.0.4";
     static constexpr std::array kinds{"KiboEgg"};
     static constexpr auto interval = std::chrono::milliseconds(900);
     static constexpr float defaultRange = 5000, maxRange = egg_hud::Options::maxRange;
@@ -206,7 +206,12 @@ public:
     }
 
     void OnSceneChange() { nextUnits_ = {}; loaded_.clear(); current_ = last_ = {}; choices_.store(emptyChoices_); }
-    void OnScanComplete() { last_ = std::exchange(current_, {}); }
+    void OnScanComplete() {
+        last_ = std::exchange(current_, {});
+        // A lookup made while the spawner table is loading must not remain
+        // cached as an unnamed, unfilterable egg for the rest of the session.
+        std::erase_if(styles_, [](const auto& row) { return row.second.name.empty(); });
+    }
     std::size_t VisibleCount() const { return last_; }
     std::string Statistics() const {
         return " loaded_eggs=" + std::to_string(last_);
@@ -273,6 +278,16 @@ public:
             EggTemplate next{rarity >= 1 && rarity <= 6 ? rarity : 0, Get<int>(r, row, "get_element"), pet,
                 IconPath(r, row, "get_eggImg", "UI/Icon/PetEgg/")};
             if (SpeciesItem(item)) next.name = Name(r, row);
+            // Enzan and Fertile each have ordinary and rare templates. The JP
+            // pet_egg table uses world item 550001 for all four and other eggs.
+            if (item == 550001) {
+                constexpr std::array regionalIds{20101001, 30101001, 20201001, 30201001};
+                const auto regional = std::find(regionalIds.begin(), regionalIds.end(), id);
+                if (regional != regionalIds.end()) {
+                    auto& exact = regional_[regional - regionalIds.begin()].emplace(next);
+                    exact.name = Name(r, row);
+                }
+            }
             if (next.element > 0 && !next.icon.empty()) {
                 auto [best, added] = elementIcons_.try_emplace(next.element, next);
                 if (!added && std::tie(next.quality, next.icon) < std::tie(best->second.quality, best->second.icon))
@@ -316,7 +331,7 @@ private:
         auto style = styles_.find(spawnerId);
         if (style == styles_.end()) {
             Style next{};
-            auto resourceId = spawnerId;
+            std::int32_t resourceId{};
             if (spawnerId > 0) {
                 auto* row = TableRow(r, "Azur.Gameplay.Table.TDWorldSpawnerTable", kSpawnerRow, spawnerId);
                 if (row && Get<std::int32_t>(r, row, "get_id") == spawnerId) {
@@ -332,9 +347,15 @@ private:
                 if (portrait == portraits_.end()) portrait = portraits_.find(label.shortName);
                 if (portrait != portraits_.end()) next.icon = portrait->second;
             }
-            if (const auto found = templates_.find(resourceId); found != templates_.end()) {
+            const auto kind = EggCategory(next.spawner);
+            if (kind.group == EggGroup::region && regional_[kind.index]) {
+                const auto& exact = *regional_[kind.index];
+                if (!exact.name.empty()) next.name = exact.name;
+                next.quality = exact.quality;
+                next.icon = exact.icon;
+            } else if (const auto found = templates_.find(resourceId); found != templates_.end()) {
                 const auto& item = found->second;
-                if (EggCategory(next.spawner).group == EggGroup::species && !item.name.empty()) next.name = item.name;
+                if (kind.group == EggGroup::species && !item.name.empty()) next.name = item.name;
                 next.quality = item.quality;
                 if (label.suffix.empty() && item.pet > 0) {
                     auto* pet = TableRow(r, "Azur.Gameplay.Table.TDPetTable", kPetRow, item.pet);
@@ -353,6 +374,7 @@ private:
 
     std::unordered_map<std::int32_t, Style> styles_;
     std::unordered_map<std::int32_t, EggTemplate> templates_, elementIcons_;
+    std::array<std::optional<EggTemplate>, 4> regional_;
     std::vector<int> keys_;
     std::vector<std::int32_t> loaded_;
     Clock::time_point nextUnits_{};

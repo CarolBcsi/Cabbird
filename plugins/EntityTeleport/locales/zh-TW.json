@@ -6,6 +6,7 @@
     "result.reverted": "遊戲已將實體移離目標位置",
     "result.unavailable": "實體傳送服務不可用",
     "result.refused": "遊戲或宿主拒絕了傳送",
+    "result.expired": "目標已失效，請從重新整理後的清單中重新選取實體",
     "result.invalid": "座標必須是有效數字且位於正負一百萬以內",
     "window.title": "實體傳送",
     "settings.track": "每秒更新實體清單",

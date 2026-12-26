@@ -2,9 +2,9 @@
   "schemaVersion": 2,
   "id": "cabbird.entity-teleport",
   "name": "Entity Teleport",
-  "author": "Cabbird",
+  "author": "Cabbird / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Move validated entity identities to world coordinates, relative offsets or the current player, with later position verification. Filters, targets, list and window settings persist across restarts.",
   "entry": "plugin.dll",
   "api": {

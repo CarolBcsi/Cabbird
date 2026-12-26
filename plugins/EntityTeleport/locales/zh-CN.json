@@ -6,6 +6,7 @@
     "result.reverted": "游戏已将实体移离目标位置",
     "result.unavailable": "实体传送服务不可用",
     "result.refused": "游戏或宿主拒绝了传送",
+    "result.expired": "目标已失效，请从刷新后的列表中重新选择实体",
     "result.invalid": "坐标必须是有效数字且位于正负一百万以内",
     "window.title": "实体传送",
     "settings.track": "每秒刷新实体列表",

@@ -89,12 +89,15 @@ struct Settings {
     float orbitFov{45.f};
     std::string poseFilePath{"pose.json"};
     std::string skeletonFilePath{"skeleton.json"};
+    int boneCategory{};
+    std::string boneSearch;
 
     // Persisted MMD import, playback, camera, and music settings.
     std::string mmdMotionPath{};
     std::string mmdCameraPath{};
     std::string mmdMusicPath{};
     int mmdMusicVolume{100};
+    int mmdMusicMuted{};
     float mmdMusicOffset{0.f};
     int mmdReferenceMode{0};
     int mmdIkMode{0};
@@ -121,8 +124,8 @@ struct Settings {
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings,
     showSkeleton, bodyOnly, showFaceBones, showGizmo, showTooltip,
     enableLimbIk, lockLegPlane, enableJointLimits, jointRadius,
-    pauseAnim, animSpeed, orbitFov, poseFilePath, skeletonFilePath,
-    mmdMotionPath, mmdCameraPath, mmdMusicPath, mmdMusicVolume, mmdMusicOffset,
+    pauseAnim, animSpeed, orbitFov, poseFilePath, skeletonFilePath, boneCategory, boneSearch,
+    mmdMotionPath, mmdCameraPath, mmdMusicPath, mmdMusicVolume, mmdMusicMuted, mmdMusicOffset,
     mmdReferenceMode, mmdIkMode, mmdLoop,
     mmdSpeed, mmdHipOnPelvis, mmdFeetAnchor, mmdTargetLegIk, mmdApplyRoot,
     mmdLockPlanar, mmdPlayExpressions, mmdAmpMaster, mmdCamFollow,
@@ -148,7 +151,10 @@ Json SettingsSchema() {
         {"mmdMotionPath", {{"type", "string"}, {"maxLength", 520}}},
         {"mmdCameraPath", {{"type", "string"}, {"maxLength", 520}}},
         {"mmdMusicPath", {{"type", "string"}, {"maxLength", 520}}},
+        {"boneCategory", {{"type", "integer"}, {"minimum", 0}, {"maximum", static_cast<int>(BoneCategoryFilter::Face)}}},
+        {"boneSearch", {{"type", "string"}, {"maxLength", 127}}},
         {"mmdMusicVolume", {{"type", "integer"}, {"minimum", 0}, {"maximum", 100}}},
+        {"mmdMusicMuted", ToggleSchema()},
         {"mmdMusicOffset", NumberSchema(-5.0, 5.0)},
         {"mmdReferenceMode", {{"type", "integer"}, {"minimum", 0}, {"maximum", 2}}},
         {"mmdIkMode", {{"type", "integer"}, {"minimum", 0}, {"maximum", 2}}},
@@ -188,6 +194,8 @@ bool ValidSettings(const Settings& s) {
            !s.skeletonFilePath.empty() && s.skeletonFilePath.size() <= 260 &&
            s.mmdMotionPath.size() <= 520 && s.mmdCameraPath.size() <= 520 &&
            s.mmdMusicPath.size() <= 520 &&
+           s.boneCategory >= 0 && s.boneCategory <= static_cast<int>(BoneCategoryFilter::Face) &&
+           s.boneSearch.size() <= 127 && Toggle(s.mmdMusicMuted) &&
            s.mmdMusicVolume >= 0 && s.mmdMusicVolume <= 100 &&
            Range(s.mmdMusicOffset, -5.0, 5.0) &&
            s.mmdReferenceMode >= 0 && s.mmdReferenceMode <= 2 &&
@@ -213,6 +221,15 @@ bool MouseDown(const CabbirdInputSnapshotV1& input, unsigned buttonIndex) noexce
     return (input.mouse_buttons & (1U << buttonIndex)) != 0;
 }
 
+// Import uses the exact skeleton the user selected, even if the Worker runs after a target switch.
+struct PoseImport {
+    uint64_t targetId{};
+    std::vector<std::string> names;
+    std::vector<EulerAngles> offsets;
+    Vec3 root{};
+    PoseImportStats stats{};
+};
+
 // Commands queued from UI / Render thread and consumed on the Game thread.
 struct PendingCommands {
     bool refreshTargets{};
@@ -229,6 +246,7 @@ struct PendingCommands {
     bool hasBoneEdit{};
     std::vector<std::pair<int, EulerAngles>> boneEdits;
 
+    std::optional<PoseImport> importedPose;
     bool hasBulkOffsets{};
     std::vector<EulerAngles> bulkOffsets;
     bool hasRootOffsetEdit{};
@@ -270,8 +288,6 @@ struct PendingCommands {
     bool mmdCamClear{};
     bool mmdCamReanchor{};
     bool mmdMusicClear{};
-    bool mmdMusicHasMute{};
-    bool mmdMusicWantMute{};
 };
 
 // Active Game-thread skeleton bone entry (owns GC handle).
@@ -281,6 +297,9 @@ struct GameBone {
     std::string name;
     int parent{-1};
     Vec3 capturedLocalPos{};
+    Vec3 bindLocalPos{};
+    bool positionModified{};
+    bool rotationModified{};
     Quat capturedLocalRot{Quat::Identity()};
     Quat bindLocalRot{Quat::Identity()};
     bool hasBindLocalRot{};
@@ -369,6 +388,7 @@ struct WorkerIoJob {
     std::string jsonPayload;
     int mmdReferenceMode{0};
     mmd::RetargetOptions mmdOptions{};
+    PoseImport pose{};
 };
 
 struct PendingMmdMusicResult {
@@ -406,6 +426,7 @@ struct MmdPlaybackState {
     bool loop{true};
     float speed{1.f};
     bool playExpressions{true};
+    bool restoreExpressions{};
     mmd::MotionAmplitude amplitude{};
     mmd::MotionTravel travel{};
 
@@ -552,6 +573,7 @@ struct Context {
     float savedCameraFov{45.f};
     bool hasSavedCameraFov{};
     CabbirdIl2CppGCHandleV1 modifiedCameraHandle{};
+    bool canSetCameraFov{};
 
     // Render-thread UI & interaction state (touched ONLY in on_draw).
     RenderSnapshot renderSnap;
@@ -560,15 +582,14 @@ struct Context {
     int hoveredBone{-1};
     int hoveredGizmoAxis{kGizmoAxisNone};
     int hoveredRootAxis{kGizmoAxisNone};
-    BoneCategoryFilter categoryFilter{BoneCategoryFilter::All};
     size_t targetPage{};
     size_t bonePage{};
     char boneSearchBuf[128]{};
-    char posePathBuf[260]{};
-    char skeletonPathBuf[260]{};
-    char mmdMotionPathBuf[520]{};
-    char mmdCameraPathBuf[520]{};
-    char mmdMusicPathBuf[520]{};
+    char posePathBuf[261]{};
+    char skeletonPathBuf[261]{};
+    char mmdMotionPathBuf[521]{};
+    char mmdCameraPathBuf[521]{};
+    char mmdMusicPathBuf[521]{};
     bool pathBufsInitialized{};
     bool showResetConfirm{};
     DragState drag;
@@ -651,37 +672,44 @@ bool IsClassOrSubclass(const Runtime& rt, CabbirdIl2CppClassV1* cls, CabbirdIl2C
     return false;
 }
 
-void ReleaseCameraTakeoverIfIdle(Context& c, const Runtime& rt) {
-    if (c.orbitEnabled || c.mmd.camSettings.enabled) return;
-    const auto& api = rt.Functions();
-    if (c.disabledBrainActive && c.disabledBrainHandle && c.unity.behaviourSetEnabled) {
-        Object* brain = api.il2cpp_gchandle_get_target(c.disabledBrainHandle);
-        if (brain && c.unity.IsUnityObjectAlive(rt, brain)) {
-            bool enable = true;
-            void* args[]{&enable};
-            Object* ret = nullptr;
-            rt.Invoke(c.unity.behaviourSetEnabled, brain, args, &ret);
-        }
+// A failed setter leaves its original pending. Other fields may still be restored now.
+template<class T>
+bool RestoreChanged(Context& c, const Runtime& rt, Object* target, const CabbirdMethodInfoV1* setter,
+                    bool& changed, T value) {
+    if (!changed) return true;
+    if (target && c.unity.IsUnityObjectAlive(rt, target)) {
+        void* args[]{&value};
+        Object* ret{};
+        if (!setter || !rt.Invoke(setter, target, args, &ret)) return false;
     }
-    FreeHandle(api, c.disabledBrainHandle);
-    c.disabledBrainActive = false;
+    changed = false;
+    return true;
+}
 
-    if (c.hasSavedCameraFov && c.modifiedCameraHandle && c.unity.camSetFov) {
-        Object* cam = api.il2cpp_gchandle_get_target(c.modifiedCameraHandle);
-        if (cam && c.unity.IsUnityObjectAlive(rt, cam)) {
-            float fov = c.savedCameraFov;
-            void* args[]{&fov};
-            Object* ret = nullptr;
-            rt.Invoke(c.unity.camSetFov, cam, args, &ret);
-        }
+bool RestoreSavedCamera(Context& c, const Runtime& rt) {
+    const auto& api = rt.Functions();
+    if (c.disabledBrainHandle &&
+        RestoreChanged(c, rt, api.il2cpp_gchandle_get_target(c.disabledBrainHandle),
+                       c.unity.behaviourSetEnabled, c.disabledBrainActive, true)) {
+        FreeHandle(api, c.disabledBrainHandle);
     }
-    FreeHandle(api, c.modifiedCameraHandle);
-    c.hasSavedCameraFov = false;
+    if (c.modifiedCameraHandle &&
+        RestoreChanged(c, rt, api.il2cpp_gchandle_get_target(c.modifiedCameraHandle),
+                       c.unity.camSetFov, c.hasSavedCameraFov, c.savedCameraFov)) {
+        FreeHandle(api, c.modifiedCameraHandle);
+    }
+    return !c.disabledBrainActive && !c.hasSavedCameraFov;
+}
+
+void ReleaseCameraTakeoverIfIdle(Context& c, const Runtime& rt) {
+    if (!c.orbitEnabled && !c.mmd.camSettings.enabled) RestoreSavedCamera(c, rt);
 }
 
 void EnsureCameraTakeover(Context& c, const Runtime& rt, Object* cam) {
     if (!cam || !c.unity.IsUnityObjectAlive(rt, cam)) return;
     const auto& api = rt.Functions();
+    if (c.modifiedCameraHandle && api.il2cpp_gchandle_get_target(c.modifiedCameraHandle) != cam &&
+        !RestoreSavedCamera(c, rt)) return;
     // Always disable CinemachineBrain while Orbit Camera or MMD Camera owns MainCamera, because
     // Cinemachine can update in LateUpdate/onPreCull after RunAfterLateUpdate and overwrite our writes.
     if (!c.disabledBrainActive && c.unity.cinemachineBrainTypeHandle && c.unity.goGetComponent1 &&
@@ -698,21 +726,21 @@ void EnsureCameraTakeover(Context& c, const Runtime& rt, Object* cam) {
                     bool disable = false;
                     void* setArgs[]{&disable};
                     Object* ret = nullptr;
-                    if (rt.Invoke(c.unity.behaviourSetEnabled, brain, setArgs, &ret)) {
-                        c.disabledBrainHandle = api.il2cpp_gchandle_new(brain, false);
-                        c.disabledBrainActive = true;
+                    c.disabledBrainHandle = api.il2cpp_gchandle_new(brain, false);
+                    if (c.disabledBrainHandle) {
+                        c.disabledBrainActive = rt.Invoke(c.unity.behaviourSetEnabled, brain, setArgs, &ret);
+                        if (!c.disabledBrainActive) FreeHandle(api, c.disabledBrainHandle);
                     }
                 }
             }
         }
     }
-    if (!c.hasSavedCameraFov && c.unity.camGetFov) {
+    if (!c.hasSavedCameraFov && c.unity.camGetFov && c.unity.camSetFov) {
         float fov = 45.f;
         if (UnityBindings::InvokeValue(rt, c.unity.camGetFov, cam, nullptr, fov) && std::isfinite(fov)) {
-            c.savedCameraFov = fov;
-            c.hasSavedCameraFov = true;
-            FreeHandle(api, c.modifiedCameraHandle);
             c.modifiedCameraHandle = api.il2cpp_gchandle_new(cam, false);
+            c.savedCameraFov = fov;
+            c.hasSavedCameraFov = c.modifiedCameraHandle != nullptr;
         }
     }
 }
@@ -724,8 +752,8 @@ void RestoreOrbitCamera(Context& c, const Runtime& rt) {
     ReleaseCameraTakeoverIfIdle(c, rt);
 }
 
-void RestoreBlendShapes(Context& c, const Runtime& rt) {
-    if (!c.unity.smrSetBlendShapeWeight || c.blendShapes.empty()) return;
+bool RestoreBlendShapes(Context& c, const Runtime& rt) {
+    bool restored = true;
     const auto& api = rt.Functions();
     for (auto& bs : c.blendShapes) {
         if (!bs.modified) continue;
@@ -738,77 +766,52 @@ void RestoreBlendShapes(Context& c, const Runtime& rt) {
             float w = bs.originalWeight;
             void* args[]{&idx, &w};
             Object* ret = nullptr;
-            rt.Invoke(c.unity.smrSetBlendShapeWeight, smr, args, &ret);
+            if (!c.unity.smrSetBlendShapeWeight || !rt.Invoke(c.unity.smrSetBlendShapeWeight, smr, args, &ret)) {
+                restored = false;
+                continue;
+            }
         }
         bs.modified = false;
     }
+    return restored;
 }
 
-void RestoreActiveAnimationAndBones(Context& c, const Runtime& rt, bool restoreBones) {
+bool RestoreActiveAnimationAndBones(Context& c, const Runtime& rt, bool restoreBones) {
     const auto& api = rt.Functions();
-
+    bool restored = true;
     if (restoreBones) {
-        RestoreBlendShapes(c, rt);
+        restored = RestoreBlendShapes(c, rt);
         for (size_t i = 0; i < c.bones.size(); ++i) {
             auto& b = c.bones[i];
-            if (!b.transformHandle) continue;
+            if (!b.transformHandle || (!b.positionModified && !b.rotationModified)) continue;
             Object* tf = api.il2cpp_gchandle_get_target(b.transformHandle);
-            if (!tf || !c.unity.IsUnityObjectAlive(rt, tf)) continue;
-            UnityQuat q = ToUnity(b.capturedLocalRot);
-            void* qArgs[]{&q};
-            Object* ret = nullptr;
-            rt.Invoke(c.unity.tfSetLocalRotation, tf, qArgs, &ret);
-            if (static_cast<int>(i) == c.rootBoneIndex) {
-                UnityVec3 p = ToUnity(c.capturedRootLocalPos);
-                void* pArgs[]{&p};
-                rt.Invoke(c.unity.tfSetLocalPosition, tf, pArgs, &ret);
-            }
+            restored &= RestoreChanged(c, rt, tf, c.unity.tfSetLocalRotation, b.rotationModified,
+                                       ToUnity(b.capturedLocalRot));
+            const Vec3& original = static_cast<int>(i) == c.rootBoneIndex ? c.capturedRootLocalPos : b.capturedLocalPos;
+            restored &= RestoreChanged(c, rt, tf, c.unity.tfSetLocalPosition, b.positionModified, ToUnity(original));
         }
     }
-
-    if (c.hasSavedPlayableSpeed && c.activePlayableAnimHandle && c.unity.playableAnimSetSpeed) {
-        Object* pa = api.il2cpp_gchandle_get_target(c.activePlayableAnimHandle);
-        if (pa && c.unity.IsUnityObjectAlive(rt, pa)) {
-            float spd = c.savedPlayableSpeed;
-            void* args[]{&spd};
-            Object* ret = nullptr;
-            rt.Invoke(c.unity.playableAnimSetSpeed, pa, args, &ret);
-        }
+    if (c.hasSavedPlayableSpeed && c.activePlayableAnimHandle) {
+        restored &= RestoreChanged(c, rt, api.il2cpp_gchandle_get_target(c.activePlayableAnimHandle),
+                                   c.unity.playableAnimSetSpeed, c.hasSavedPlayableSpeed, c.savedPlayableSpeed);
     }
-    c.hasSavedPlayableSpeed = false;
-
-    if (c.hasSavedAnimatorSpeed && c.activeAnimatorHandle && c.unity.animSetSpeed) {
-        Object* an = api.il2cpp_gchandle_get_target(c.activeAnimatorHandle);
-        if (an && c.unity.IsUnityObjectAlive(rt, an)) {
-            float spd = c.savedAnimatorSpeed;
-            void* args[]{&spd};
-            Object* ret = nullptr;
-            rt.Invoke(c.unity.animSetSpeed, an, args, &ret);
-        }
+    if (c.hasSavedAnimatorSpeed && c.activeAnimatorHandle) {
+        restored &= RestoreChanged(c, rt, api.il2cpp_gchandle_get_target(c.activeAnimatorHandle),
+                                   c.unity.animSetSpeed, c.hasSavedAnimatorSpeed, c.savedAnimatorSpeed);
     }
-    c.hasSavedAnimatorSpeed = false;
-    c.animModified = false;
-
-    if (c.unity.smrSetUpdateWhenOffscreen) {
-        for (auto& s : c.activeSmrs) {
-            if (!s.modified || !s.smrHandle) continue;
-            Object* smr = api.il2cpp_gchandle_get_target(s.smrHandle);
-            if (smr && c.unity.IsUnityObjectAlive(rt, smr)) {
-                bool orig = s.origUpdateWhenOffscreen;
-                void* args[]{&orig};
-                Object* ret = nullptr;
-                rt.Invoke(c.unity.smrSetUpdateWhenOffscreen, smr, args, &ret);
-            }
-            s.modified = false;
-        }
+    c.animModified = c.hasSavedPlayableSpeed || c.hasSavedAnimatorSpeed;
+    for (auto& s : c.activeSmrs) {
+        if (!s.modified || !s.smrHandle) continue;
+        restored &= RestoreChanged(c, rt, api.il2cpp_gchandle_get_target(s.smrHandle),
+                                   c.unity.smrSetUpdateWhenOffscreen, s.modified, s.origUpdateWhenOffscreen);
     }
+    return restored;
 }
 
-void ClearActiveSkeleton(Context& c, const Runtime& rt, bool restoreState) {
+bool ClearActiveSkeleton(Context& c, const Runtime& rt, bool restoreState) {
     const auto& api = rt.Functions();
-    if (restoreState) {
-        RestoreActiveAnimationAndBones(c, rt, true);
-    }
+    if (restoreState && !RestoreActiveAnimationAndBones(c, rt, true)) return false;
+    c.hasSavedPlayableSpeed = c.hasSavedAnimatorSpeed = c.animModified = false;
     c.mmd.motion.reset();
     c.mmd.morphBindings.clear();
     c.mmd.playing = false;
@@ -833,6 +836,7 @@ void ClearActiveSkeleton(Context& c, const Runtime& rt, bool restoreState) {
         c.targetSkelForMmd = {};
         c.morphTargetSlotsForMmd.clear();
     }
+    return true;
 }
 
 void ClearTargetList(Context& c, const CabbirdIl2CppApiV1& api) noexcept {
@@ -1317,7 +1321,7 @@ bool LoadSkeletonFromTarget(Context& c, const Runtime& rt, const TargetEntry& ta
     std::vector<int> rawToSorted(count, -1);
     for (size_t s = 0; s < order.size(); ++s) rawToSorted[order[s]] = static_cast<int>(s);
 
-    ClearActiveSkeleton(c, rt, true);
+    if (!ClearActiveSkeleton(c, rt, true)) return false;
 
     c.activeTargetId = target.id;
     c.activeTargetKind = target.kind;
@@ -1341,6 +1345,7 @@ bool LoadSkeletonFromTarget(Context& c, const Runtime& rt, const TargetEntry& ta
     for (Object* smr : smrs) {
         SavedSmrState st;
         st.smrHandle = api.il2cpp_gchandle_new(smr, false);
+        if (!st.smrHandle) continue;
         st.framePtr = smr;
         if (c.unity.smrGetUpdateWhenOffscreen && c.unity.smrSetUpdateWhenOffscreen) {
             bool orig = false;
@@ -1382,8 +1387,8 @@ bool LoadSkeletonFromTarget(Context& c, const Runtime& rt, const TargetEntry& ta
                         std::string bsName = rt.ReadString(nameObj).value_or(std::string{});
                         if (bsName.empty()) continue;
                         float initWeight = 0.f;
-                        UnityBindings::InvokeValue(rt, c.unity.smrGetBlendShapeWeight, smr, nameArgs, initWeight);
-                        if (!std::isfinite(initWeight)) initWeight = 0.f;
+                        if (!UnityBindings::InvokeValue(rt, c.unity.smrGetBlendShapeWeight, smr, nameArgs, initWeight) ||
+                            !std::isfinite(initWeight)) continue;
                         c.blendShapes.push_back({smrIdx, si, std::move(bsName), initWeight, false});
                     }
                 }
@@ -1415,8 +1420,13 @@ bool LoadSkeletonFromTarget(Context& c, const Runtime& rt, const TargetEntry& ta
 
         UnityVec3 lp{}, wp{}, ls{1.f, 1.f, 1.f};
         UnityQuat lr{}, wr{};
-        if (UnityBindings::InvokeValue(rt, c.unity.tfGetLocalPosition, tf, nullptr, lp)) b.capturedLocalPos = FromUnity(lp);
-        if (UnityBindings::InvokeValue(rt, c.unity.tfGetLocalRotation, tf, nullptr, lr)) b.capturedLocalRot = FromUnity(lr);
+        if (!b.transformHandle || !UnityBindings::InvokeValue(rt, c.unity.tfGetLocalPosition, tf, nullptr, lp) ||
+            !UnityBindings::InvokeValue(rt, c.unity.tfGetLocalRotation, tf, nullptr, lr)) {
+            ClearActiveSkeleton(c, rt, true);
+            return false;
+        }
+        b.capturedLocalPos = FromUnity(lp);
+        b.capturedLocalRot = FromUnity(lr);
         if (UnityBindings::InvokeValue(rt, c.unity.tfGetPosition, tf, nullptr, wp)) b.restWorldPos = FromUnity(wp);
         if (UnityBindings::InvokeValue(rt, c.unity.tfGetRotation, tf, nullptr, wr)) b.restWorldRot = FromUnity(wr);
         if (c.unity.tfGetLocalScale && UnityBindings::InvokeValue(rt, c.unity.tfGetLocalScale, tf, nullptr, ls)) {
@@ -1523,6 +1533,7 @@ bool LoadSkeletonFromTarget(Context& c, const Runtime& rt, const TargetEntry& ta
     ComputeBindLocalTransforms(parents, capturedLocalPos, capturedLocalScale, rootParentInGo,
                                smrSets, bindLocalRots, bindRotValid, bindLocalPos, bindPosValid);
     for (size_t i = 0; i < count; ++i) {
+        c.bones[i].bindLocalPos = bindPosValid[i] ? bindLocalPos[i] : c.bones[i].capturedLocalPos;
         c.bones[i].bindLocalRot = bindLocalRots[i];
         c.bones[i].hasBindLocalRot = bindRotValid[i];
         c.bones[i].limit = BuildJointLimit(static_cast<int>(i), names, parents,
@@ -1541,7 +1552,7 @@ bool LoadSkeletonFromTarget(Context& c, const Runtime& rt, const TargetEntry& ta
             const auto& b = c.bones[i];
             skel.bones.push_back({
                 b.name, b.parent,
-                bindPosValid[i] ? bindLocalPos[i] : b.capturedLocalPos,
+                b.bindLocalPos,
                 b.hasBindLocalRot ? b.bindLocalRot : b.capturedLocalRot,
                 b.hasBindLocalRot,
                 capturedLocalScale[i]
@@ -1592,6 +1603,7 @@ void SyncMmdSettingsToGame(Context& c) {
     c.mmd.camSettings.yawOffsetDeg = std::clamp(copy.mmdCamYawOffset, -180.f, 180.f);
     c.mmd.camSettings.offsetY = std::clamp(copy.mmdCamOffsetY, -3.f, 3.f);
     c.mmd.musicVolume = std::clamp(copy.mmdMusicVolume, 0, 100);
+    c.mmd.musicMuted = copy.mmdMusicMuted != 0;
     const float newOffset = std::clamp(copy.mmdMusicOffset, -5.f, 5.f);
     if (std::fabs(newOffset - c.mmd.musicOffsetSec) > 1e-4f) {
         c.mmd.musicOffsetSec = newOffset;
@@ -1935,7 +1947,7 @@ void ApplyPoseAndPublishNative(Context& c) {
                     q = (q * Quat::FromUnityEuler(b.offsetEuler)).Normalized();
                 }
                 UnityQuat uq = ToUnity(q);
-                seh::CallTransformQuat(setLocalRot, b.framePtr, &uq, c.unity.nativeSetLocalRot.method);
+                if (seh::CallTransformQuat(setLocalRot, b.framePtr, &uq, c.unity.nativeSetLocalRot.method)) b.rotationModified = true;
             }
             for (int idx : mot.rigidHoldBones) {
                 if (idx < 0 || static_cast<size_t>(idx) >= c.bones.size()) continue;
@@ -1946,7 +1958,7 @@ void ApplyPoseAndPublishNative(Context& c) {
                     q = (q * Quat::FromUnityEuler(b.offsetEuler)).Normalized();
                 }
                 UnityQuat uq = ToUnity(q);
-                seh::CallTransformQuat(setLocalRot, b.framePtr, &uq, c.unity.nativeSetLocalRot.method);
+                if (seh::CallTransformQuat(setLocalRot, b.framePtr, &uq, c.unity.nativeSetLocalRot.method)) b.rotationModified = true;
             }
             for (const auto& offTrack : mot.boneOffsetTracks) {
                 const int idx = offTrack.targetBoneIndex;
@@ -1954,7 +1966,7 @@ void ApplyPoseAndPublishNative(Context& c) {
                 auto& b = c.bones[static_cast<size_t>(idx)];
                 if (!c.unity.IsUnityObjectAliveFast(b.framePtr)) continue;
                 UnityVec3 up = ToUnity(mmd::SampleVec3Track(offTrack.frames, frame));
-                seh::CallTransformVec3(setLocalPos, b.framePtr, &up, c.unity.nativeSetLocalPos.method);
+                if (seh::CallTransformVec3(setLocalPos, b.framePtr, &up, c.unity.nativeSetLocalPos.method)) b.positionModified = true;
             }
             const int rIdx = (mot.rootBoneIndex >= 0 && static_cast<size_t>(mot.rootBoneIndex) < c.bones.size())
                                  ? mot.rootBoneIndex
@@ -1968,7 +1980,7 @@ void ApplyPoseAndPublishNative(Context& c) {
                     c.mmd.lastAppliedRootChar = mot.charToRootParentRot.Conjugate().Rotate(appliedLocal + c.rootOffset);
                     const Vec3 basePos = (rIdx == c.rootBoneIndex) ? c.capturedRootLocalPos : rb.capturedLocalPos;
                     UnityVec3 up = ToUnity(basePos + appliedLocal + c.rootOffset);
-                    seh::CallTransformVec3(setLocalPos, rb.framePtr, &up, c.unity.nativeSetLocalPos.method);
+                    if (seh::CallTransformVec3(setLocalPos, rb.framePtr, &up, c.unity.nativeSetLocalPos.method)) rb.positionModified = true;
                 }
             }
             if (c.mmd.playExpressions && c.unity.nativeBlendVerified && !c.mmd.morphBindings.empty()) {
@@ -1996,24 +2008,24 @@ void ApplyPoseAndPublishNative(Context& c) {
                 if (fullOverride) {
                     const Quat baseQ = (c.useBindBase && b.hasBindLocalRot) ? b.bindLocalRot : b.capturedLocalRot;
                     UnityQuat q = ToUnity((baseQ * Quat::FromUnityEuler(b.offsetEuler)).Normalized());
-                    seh::CallTransformQuat(setLocalRot, b.framePtr, &q, c.unity.nativeSetLocalRot.method);
+                    if (seh::CallTransformQuat(setLocalRot, b.framePtr, &q, c.unity.nativeSetLocalRot.method)) b.rotationModified = true;
                 } else if (!b.offsetEuler.IsNearZero()) {
                     UnityQuat cur{};
                     if (seh::CallTransformQuat(getLocalRot, b.framePtr, &cur, c.unity.nativeGetLocalRot.method)) {
                         UnityQuat q = ToUnity((FromUnity(cur) * Quat::FromUnityEuler(b.offsetEuler)).Normalized());
-                        seh::CallTransformQuat(setLocalRot, b.framePtr, &q, c.unity.nativeSetLocalRot.method);
+                        if (seh::CallTransformQuat(setLocalRot, b.framePtr, &q, c.unity.nativeSetLocalRot.method)) b.rotationModified = true;
                     }
                 }
 
                 if (static_cast<int>(i) == c.rootBoneIndex && (fullOverride || c.rootOffset.LengthSq() > 1e-10)) {
                     if (fullOverride) {
                         UnityVec3 p = ToUnity(c.capturedRootLocalPos + c.rootOffset);
-                        seh::CallTransformVec3(setLocalPos, b.framePtr, &p, c.unity.nativeSetLocalPos.method);
+                        if (seh::CallTransformVec3(setLocalPos, b.framePtr, &p, c.unity.nativeSetLocalPos.method)) b.positionModified = true;
                     } else {
                         UnityVec3 cur{};
                         if (seh::CallTransformVec3(getLocalPos, b.framePtr, &cur, c.unity.nativeGetLocalPos.method)) {
                             UnityVec3 p = ToUnity(FromUnity(cur) + c.rootOffset);
-                            seh::CallTransformVec3(setLocalPos, b.framePtr, &p, c.unity.nativeSetLocalPos.method);
+                            if (seh::CallTransformVec3(setLocalPos, b.framePtr, &p, c.unity.nativeSetLocalPos.method)) b.positionModified = true;
                         }
                     }
                 }
@@ -2037,8 +2049,10 @@ void ApplyPoseAndPublishNative(Context& c) {
                                    c.frameCameraTfPtr, &pos, c.unity.nativeSetPos.method);
             seh::CallTransformQuat(reinterpret_cast<NativeTransformQuatFn>(c.unity.nativeSetRot.address),
                                    c.frameCameraTfPtr, &rot, c.unity.nativeSetRot.method);
-            seh::CallCameraSetFov(reinterpret_cast<NativeCameraSetFovFn>(c.unity.nativeCamSetFov.address),
-                                  c.frameCameraPtr, camPose.verticalFovDeg, c.unity.nativeCamSetFov.method);
+            if (c.canSetCameraFov) {
+                seh::CallCameraSetFov(reinterpret_cast<NativeCameraSetFovFn>(c.unity.nativeCamSetFov.address),
+                                      c.frameCameraPtr, camPose.verticalFovDeg, c.unity.nativeCamSetFov.method);
+            }
         }
     } else if (c.orbitEnabled && c.orbit.initialized &&
                c.unity.IsUnityObjectAliveFast(c.frameCameraPtr) &&
@@ -2049,8 +2063,10 @@ void ApplyPoseAndPublishNative(Context& c) {
                                c.frameCameraTfPtr, &pos, c.unity.nativeSetPos.method);
         seh::CallTransformQuat(reinterpret_cast<NativeTransformQuatFn>(c.unity.nativeSetRot.address),
                                c.frameCameraTfPtr, &rot, c.unity.nativeSetRot.method);
-        seh::CallCameraSetFov(reinterpret_cast<NativeCameraSetFovFn>(c.unity.nativeCamSetFov.address),
-                              c.frameCameraPtr, c.orbit.fovDeg, c.unity.nativeCamSetFov.method);
+        if (c.canSetCameraFov) {
+            seh::CallCameraSetFov(reinterpret_cast<NativeCameraSetFovFn>(c.unity.nativeCamSetFov.address),
+                                  c.frameCameraPtr, c.orbit.fovDeg, c.unity.nativeCamSetFov.method);
+        }
     }
 
     CameraProjection cam{};
@@ -2096,6 +2112,7 @@ void ApplyPoseAndPublishNative(Context& c) {
         rd.parent = b.parent;
         rd.restWorldPos = b.restWorldPos;
         rd.restWorldRot = b.restWorldRot;
+        rd.restLocalPos = c.useBindBase ? b.bindLocalPos : b.capturedLocalPos;
         rd.restLocalRot = (c.useBindBase && b.hasBindLocalRot) ? b.bindLocalRot : b.capturedLocalRot;
         rd.offsetEuler = b.offsetEuler;
         rd.isBodyBone = b.isBodyBone;
@@ -2149,7 +2166,7 @@ void ApplyPoseAndPublishReflection(Context& c, const Runtime& rt, Object* cam) {
                 }
                 UnityQuat uq = ToUnity(q);
                 void* args[]{&uq};
-                rt.Invoke(c.unity.tfSetLocalRotation, tf, args, &ret);
+                if (rt.Invoke(c.unity.tfSetLocalRotation, tf, args, &ret)) b.rotationModified = true;
             }
             for (int idx : mot.rigidHoldBones) {
                 if (idx < 0 || static_cast<size_t>(idx) >= c.bones.size()) continue;
@@ -2163,7 +2180,7 @@ void ApplyPoseAndPublishReflection(Context& c, const Runtime& rt, Object* cam) {
                 }
                 UnityQuat uq = ToUnity(q);
                 void* args[]{&uq};
-                rt.Invoke(c.unity.tfSetLocalRotation, tf, args, &ret);
+                if (rt.Invoke(c.unity.tfSetLocalRotation, tf, args, &ret)) b.rotationModified = true;
             }
             for (const auto& offTrack : mot.boneOffsetTracks) {
                 const int idx = offTrack.targetBoneIndex;
@@ -2174,7 +2191,7 @@ void ApplyPoseAndPublishReflection(Context& c, const Runtime& rt, Object* cam) {
                 if (!tf || !c.unity.IsUnityObjectAlive(rt, tf)) continue;
                 UnityVec3 up = ToUnity(mmd::SampleVec3Track(offTrack.frames, frame));
                 void* args[]{&up};
-                rt.Invoke(c.unity.tfSetLocalPosition, tf, args, &ret);
+                if (rt.Invoke(c.unity.tfSetLocalPosition, tf, args, &ret)) b.positionModified = true;
             }
             const int rIdx = (mot.rootBoneIndex >= 0 && static_cast<size_t>(mot.rootBoneIndex) < c.bones.size())
                                  ? mot.rootBoneIndex
@@ -2190,7 +2207,7 @@ void ApplyPoseAndPublishReflection(Context& c, const Runtime& rt, Object* cam) {
                     const Vec3 basePos = (rIdx == c.rootBoneIndex) ? c.capturedRootLocalPos : rb.capturedLocalPos;
                     UnityVec3 up = ToUnity(basePos + appliedLocal + c.rootOffset);
                     void* args[]{&up};
-                    rt.Invoke(c.unity.tfSetLocalPosition, tf, args, &ret);
+                    if (rt.Invoke(c.unity.tfSetLocalPosition, tf, args, &ret)) rb.positionModified = true;
                 }
             }
             if (c.mmd.playExpressions && c.unity.smrSetBlendShapeWeight && !c.mmd.morphBindings.empty()) {
@@ -2225,26 +2242,26 @@ void ApplyPoseAndPublishReflection(Context& c, const Runtime& rt, Object* cam) {
                     const Quat baseQ = (c.useBindBase && b.hasBindLocalRot) ? b.bindLocalRot : b.capturedLocalRot;
                     UnityQuat q = ToUnity((baseQ * Quat::FromUnityEuler(b.offsetEuler)).Normalized());
                     void* args[]{&q};
-                    rt.Invoke(c.unity.tfSetLocalRotation, tf, args, &ret);
+                    if (rt.Invoke(c.unity.tfSetLocalRotation, tf, args, &ret)) b.rotationModified = true;
                 } else if (!b.offsetEuler.IsNearZero()) {
                     UnityQuat cur{};
                     if (UnityBindings::InvokeValue(rt, c.unity.tfGetLocalRotation, tf, nullptr, cur)) {
                         UnityQuat q = ToUnity((FromUnity(cur) * Quat::FromUnityEuler(b.offsetEuler)).Normalized());
                         void* args[]{&q};
-                        rt.Invoke(c.unity.tfSetLocalRotation, tf, args, &ret);
+                        if (rt.Invoke(c.unity.tfSetLocalRotation, tf, args, &ret)) b.rotationModified = true;
                     }
                 }
                 if (static_cast<int>(i) == c.rootBoneIndex && (fullOverride || c.rootOffset.LengthSq() > 1e-10)) {
                     if (fullOverride) {
                         UnityVec3 p = ToUnity(c.capturedRootLocalPos + c.rootOffset);
                         void* args[]{&p};
-                        rt.Invoke(c.unity.tfSetLocalPosition, tf, args, &ret);
+                        if (rt.Invoke(c.unity.tfSetLocalPosition, tf, args, &ret)) b.positionModified = true;
                     } else {
                         UnityVec3 cur{};
                         if (UnityBindings::InvokeValue(rt, c.unity.tfGetLocalPosition, tf, nullptr, cur)) {
                             UnityVec3 p = ToUnity(FromUnity(cur) + c.rootOffset);
                             void* args[]{&p};
-                            rt.Invoke(c.unity.tfSetLocalPosition, tf, args, &ret);
+                            if (rt.Invoke(c.unity.tfSetLocalPosition, tf, args, &ret)) b.positionModified = true;
                         }
                     }
                 }
@@ -2272,7 +2289,7 @@ void ApplyPoseAndPublishReflection(Context& c, const Runtime& rt, Object* cam) {
                 rt.Invoke(c.unity.tfSetPosition, camTf, pArgs, &ret);
                 rt.Invoke(c.unity.tfSetRotation, camTf, rArgs, &ret);
             }
-            if (c.unity.camSetFov) {
+            if (c.canSetCameraFov && c.unity.camSetFov) {
                 float fov = camPose.verticalFovDeg;
                 void* fArgs[]{&fov};
                 Object* ret = nullptr;
@@ -2290,7 +2307,7 @@ void ApplyPoseAndPublishReflection(Context& c, const Runtime& rt, Object* cam) {
             rt.Invoke(c.unity.tfSetPosition, camTf, pArgs, &ret);
             rt.Invoke(c.unity.tfSetRotation, camTf, rArgs, &ret);
         }
-        if (c.unity.camSetFov) {
+        if (c.canSetCameraFov && c.unity.camSetFov) {
             float fov = c.orbit.fovDeg;
             void* fArgs[]{&fov};
             Object* ret = nullptr;
@@ -2329,6 +2346,7 @@ void ApplyPoseAndPublishReflection(Context& c, const Runtime& rt, Object* cam) {
         rd.parent = b.parent;
         rd.restWorldPos = b.restWorldPos;
         rd.restWorldRot = b.restWorldRot;
+        rd.restLocalPos = c.useBindBase ? b.bindLocalPos : b.capturedLocalPos;
         rd.restLocalRot = (c.useBindBase && b.hasBindLocalRot) ? b.bindLocalRot : b.capturedLocalRot;
         rd.offsetEuler = b.offsetEuler;
         rd.isBodyBone = b.isBodyBone;
@@ -2484,12 +2502,17 @@ void TryInstallAfterLateHook(Context& c) {
     }
 }
 
-void RemoveAfterLateHook(Context& c) noexcept {
-    if (!c.afterLateHook.id || !c.hook || !c.hook->release) return;
-    static_cast<void>(c.hook->release(c.hook->user, c.afterLateHook));
+bool RemoveAfterLateHook(Context& c) noexcept {
+    if (c.afterLateHook.id) {
+        if (!c.hook || !c.hook->release) return false;
+        const auto status = c.hook->release(c.hook->user, c.afterLateHook);
+        if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return false;
+    }
     c.afterLateHook = {};
     c.afterLateOriginal = 0;
-    g_activeDetourContext.store(nullptr, std::memory_order_release);
+    Context* expected = &c;
+    g_activeDetourContext.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+    return true;
 }
 
 bool ComputeCharacterOrbitCenter(const Context& c, const Runtime& rt, Vec3& outCenter) {
@@ -2558,10 +2581,6 @@ void UpdateOrbitCameraSetup(Context& c, const Runtime& rt, Object* cam, bool wan
             c.orbit.InitFromView(curCam.cameraPos, curCam.cameraRot, orbitDist, liveFov);
             c.savedOrbitInitial = c.orbit;
             c.hasSavedOrbitInitial = true;
-            {
-                std::scoped_lock lock(c.settingsMutex);
-                c.settings.orbitFov = c.orbit.fovDeg;
-            }
         }
     }
     c.orbitEnabled = true;
@@ -2573,40 +2592,23 @@ void ApplyAnimationSpeedControl(Context& c, const Runtime& rt) {
     const float desiredSpeed = c.pauseAnim ? 0.f : c.animSpeed;
 
     if (wantModify) {
-        if (c.activePlayableAnimHandle && c.unity.playableAnimSetSpeed) {
-            Object* pa = api.il2cpp_gchandle_get_target(c.activePlayableAnimHandle);
-            if (pa && c.unity.IsUnityObjectAlive(rt, pa)) {
-                if (!c.hasSavedPlayableSpeed && c.unity.playableAnimGetSpeed) {
-                    float orig = 1.f;
-                    if (UnityBindings::InvokeValue(rt, c.unity.playableAnimGetSpeed, pa, nullptr, orig)) {
-                        c.savedPlayableSpeed = orig;
-                        c.hasSavedPlayableSpeed = true;
-                    }
-                }
-                float spd = desiredSpeed;
-                void* args[]{&spd};
-                Object* ret = nullptr;
-                rt.Invoke(c.unity.playableAnimSetSpeed, pa, args, &ret);
-                c.animModified = true;
-            }
-        }
-        if (c.activeAnimatorHandle && c.unity.animSetSpeed) {
-            Object* an = api.il2cpp_gchandle_get_target(c.activeAnimatorHandle);
-            if (an && c.unity.IsUnityObjectAlive(rt, an)) {
-                if (!c.hasSavedAnimatorSpeed && c.unity.animGetSpeed) {
-                    float orig = 1.f;
-                    if (UnityBindings::InvokeValue(rt, c.unity.animGetSpeed, an, nullptr, orig)) {
-                        c.savedAnimatorSpeed = orig;
-                        c.hasSavedAnimatorSpeed = true;
-                    }
-                }
-                float spd = desiredSpeed;
-                void* args[]{&spd};
-                Object* ret = nullptr;
-                rt.Invoke(c.unity.animSetSpeed, an, args, &ret);
-                c.animModified = true;
-            }
-        }
+        const auto apply = [&](CabbirdIl2CppGCHandleV1 handle, const CabbirdMethodInfoV1* get,
+                               const CabbirdMethodInfoV1* set, bool& saved, float& original) {
+            if (!handle || !set) return;
+            Object* target = api.il2cpp_gchandle_get_target(handle);
+            if (!target || !c.unity.IsUnityObjectAlive(rt, target)) return;
+            if (!saved && (!UnityBindings::InvokeValue(rt, get, target, nullptr, original) ||
+                           !std::isfinite(original))) return;
+            float speed = desiredSpeed;
+            void* args[]{&speed};
+            Object* ret{};
+            if (rt.Invoke(set, target, args, &ret)) saved = true;
+        };
+        apply(c.activePlayableAnimHandle, c.unity.playableAnimGetSpeed, c.unity.playableAnimSetSpeed,
+              c.hasSavedPlayableSpeed, c.savedPlayableSpeed);
+        apply(c.activeAnimatorHandle, c.unity.animGetSpeed, c.unity.animSetSpeed,
+              c.hasSavedAnimatorSpeed, c.savedAnimatorSpeed);
+        c.animModified = c.hasSavedPlayableSpeed || c.hasSavedAnimatorSpeed;
     } else if (c.animModified) {
         RestoreActiveAnimationAndBones(c, rt, false);
     }
@@ -2676,12 +2678,14 @@ CabbirdStatusV1 CABBIRD_CALL GameUpdateCallback(void* raw, const CabbirdIl2CppAp
 
         if (!c.settingsSyncedToGame) {
             c.settingsSyncedToGame = true;
-            std::scoped_lock lock(c.settingsMutex);
-            c.pauseAnim = (c.settings.pauseAnim != 0);
-            c.animSpeed = c.settings.animSpeed;
-            c.orbit.fovDeg = c.settings.orbitFov;
+            {
+                std::scoped_lock lock(c.settingsMutex);
+                c.pauseAnim = (c.settings.pauseAnim != 0);
+                c.animSpeed = c.settings.animSpeed;
+                c.orbit.fovDeg = c.settings.orbitFov;
+            }
+            SyncMmdSettingsToGame(c);
         }
-        SyncMmdSettingsToGame(c);
 
         // Install completed Worker-thread MMD motion / camera / music loads on the Game thread.
         {
@@ -2856,6 +2860,23 @@ CabbirdStatusV1 CABBIRD_CALL GameUpdateCallback(void* raw, const CabbirdIl2CppAp
                 }
             }
         }
+        if (cmd.importedPose) {
+            const auto& pose = *cmd.importedPose;
+            if (pose.targetId == c.activeTargetId && c.frameTargetAlive &&
+                std::equal(pose.names.begin(), pose.names.end(), c.bones.begin(), c.bones.end(),
+                           [](const std::string& name, const GameBone& bone) { return name == bone.name; })) {
+                for (size_t i = 0; i < c.bones.size(); ++i) c.bones[i].offsetEuler = pose.offsets[i];
+                c.rootOffset = pose.root;
+                const auto names = std::to_string(pose.stats.matchedByName);
+                const auto indices = std::to_string(pose.stats.matchedByIndex);
+                const auto skipped = std::to_string(pose.stats.skipped);
+                const std::string_view args[]{names, indices, skipped};
+                SetNotice(c, c.text.Format("notice.pose-imported",
+                    "Imported pose: {0} by name, {1} by index, {2} skipped.", args));
+            } else {
+                SetNotice(c, c.text.Text("notice.import-target-changed", "Target skeleton changed. Select the target and import again."));
+            }
+        }
         if (cmd.hasBulkOffsets && cmd.bulkOffsets.size() == c.bones.size()) {
             for (size_t i = 0; i < c.bones.size(); ++i) c.bones[i].offsetEuler = cmd.bulkOffsets[i];
         }
@@ -2913,8 +2934,6 @@ CabbirdStatusV1 CABBIRD_CALL GameUpdateCallback(void* raw, const CabbirdIl2CppAp
             if (cmd.orbitResetView) {
                 if (c.hasSavedOrbitInitial) {
                     c.orbit = c.savedOrbitInitial;
-                    std::scoped_lock lock(c.settingsMutex);
-                    c.settings.orbitFov = c.orbit.fovDeg;
                 } else {
                     c.orbit.initialized = false;
                     UpdateOrbitCameraSetup(c, rt, cam, true);
@@ -2925,10 +2944,9 @@ CabbirdStatusV1 CABBIRD_CALL GameUpdateCallback(void* raw, const CabbirdIl2CppAp
         if (cmd.mmdSyncSettings) {
             const bool prevExpr = c.mmd.playExpressions;
             SyncMmdSettingsToGame(c);
-            if (prevExpr && !c.mmd.playExpressions) {
-                RestoreBlendShapes(c, rt);
-            }
+            if (prevExpr != c.mmd.playExpressions) c.mmd.restoreExpressions = !c.mmd.playExpressions;
         }
+        if (c.mmd.restoreExpressions && RestoreBlendShapes(c, rt)) c.mmd.restoreExpressions = false;
         if (cmd.mmdTogglePlay) {
             if (c.mmd.motion || !c.mmd.cameraKeys.empty()) {
                 const bool wasPlaying = c.mmd.playing;
@@ -2992,33 +3010,6 @@ CabbirdStatusV1 CABBIRD_CALL GameUpdateCallback(void* raw, const CabbirdIl2CppAp
             RestoreBlendShapes(c, rt);
         }
         if (cmd.mmdUnload) {
-            RestoreBlendShapes(c, rt);
-            if (c.mmd.motion) {
-                Object* ret = nullptr;
-                for (const auto& offTrack : c.mmd.motion->boneOffsetTracks) {
-                    const int idx = offTrack.targetBoneIndex;
-                    if (idx < 0 || static_cast<size_t>(idx) >= c.bones.size()) continue;
-                    Object* tf = c.bones[static_cast<size_t>(idx)].transformHandle
-                                     ? api->il2cpp_gchandle_get_target(c.bones[static_cast<size_t>(idx)].transformHandle)
-                                     : nullptr;
-                    if (tf && c.unity.IsUnityObjectAlive(rt, tf)) {
-                        UnityVec3 p = ToUnity(c.bones[static_cast<size_t>(idx)].capturedLocalPos);
-                        void* pArgs[]{&p};
-                        rt.Invoke(c.unity.tfSetLocalPosition, tf, pArgs, &ret);
-                    }
-                }
-                const int rIdx = c.mmd.motion->rootBoneIndex;
-                if (rIdx >= 0 && rIdx != c.rootBoneIndex && static_cast<size_t>(rIdx) < c.bones.size()) {
-                    Object* tf = c.bones[static_cast<size_t>(rIdx)].transformHandle
-                                     ? api->il2cpp_gchandle_get_target(c.bones[static_cast<size_t>(rIdx)].transformHandle)
-                                     : nullptr;
-                    if (tf && c.unity.IsUnityObjectAlive(rt, tf)) {
-                        UnityVec3 p = ToUnity(c.bones[static_cast<size_t>(rIdx)].capturedLocalPos);
-                        void* pArgs[]{&p};
-                        rt.Invoke(c.unity.tfSetLocalPosition, tf, pArgs, &ret);
-                    }
-                }
-            }
             c.mmd.motion.reset();
             c.mmd.morphBindings.clear();
             c.mmd.playing = false;
@@ -3054,9 +3045,6 @@ CabbirdStatusV1 CABBIRD_CALL GameUpdateCallback(void* raw, const CabbirdIl2CppAp
             CloseMmdMusicState(c);
             c.mmd.musicPairedForMotion = c.mmd.motion ? c.mmd.motion->sourcePath : std::string{};
         }
-        if (cmd.mmdMusicHasMute) {
-            c.mmd.musicMuted = cmd.mmdMusicWantMute;
-        }
         if (cmd.mmdCamClear) {
             c.mmd.camSettings.enabled = false;
             c.mmd.cameraKeys.clear();
@@ -3086,6 +3074,8 @@ CabbirdStatusV1 CABBIRD_CALL GameUpdateCallback(void* raw, const CabbirdIl2CppAp
             CaptureMmdCameraAnchor(c, rt);
         }
 
+        if (!c.orbitEnabled && !c.mmd.camSettings.enabled && (c.hasSavedCameraFov || c.disabledBrainActive))
+            RestoreSavedCamera(c, rt);
         StepMmdMusic(c);
 
         Object* activeGo = c.activeGoHandle ? api->il2cpp_gchandle_get_target(c.activeGoHandle) : nullptr;
@@ -3145,6 +3135,8 @@ CabbirdStatusV1 CABBIRD_CALL GameUpdateCallback(void* raw, const CabbirdIl2CppAp
         }
 
         c.frameCameraPtr = (cam && c.unity.IsUnityObjectAlive(rt, cam)) ? cam : nullptr;
+        c.canSetCameraFov = c.hasSavedCameraFov && c.modifiedCameraHandle &&
+                            api->il2cpp_gchandle_get_target(c.modifiedCameraHandle) == c.frameCameraPtr;
         c.frameCameraTfPtr = nullptr;
         if (c.frameCameraPtr) {
             Object* camTf = nullptr;
@@ -3165,15 +3157,15 @@ CabbirdStatusV1 CABBIRD_CALL GameUpdateCallback(void* raw, const CabbirdIl2CppAp
 
 CabbirdStatusV1 CABBIRD_CALL CleanupWithRuntime(void* raw, const CabbirdIl2CppApiV1* api) noexcept {
     try {
-        if (!api || api->struct_size < sizeof(*api) || api->api_version != 1) return Ok();
+        if (!api || api->struct_size < sizeof(*api) || api->api_version != 1) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         auto& c = *static_cast<Context*>(raw);
         Runtime rt(*api);
         CloseMmdMusicState(c);
         c.mmd.camSettings.enabled = false;
         RestoreOrbitCamera(c, rt);
-        ReleaseCameraTakeoverIfIdle(c, rt);
-        ClearActiveSkeleton(c, rt, true);
+        const bool restored = ClearActiveSkeleton(c, rt, true);
         ClearTargetList(c, *api);
+        if (!restored || c.disabledBrainActive || c.hasSavedCameraFov) return Status(CABBIRD_STATUS_V1_FAILED);
         c.unity.ReleaseTypeHandles(api);
         return Ok();
     } catch (...) {
@@ -3185,11 +3177,10 @@ CabbirdStatusV1 CABBIRD_CALL StopCleanup(void* raw) noexcept {
     auto& c = *static_cast<Context*>(raw);
     c.stopping.store(true, std::memory_order_release);
     c.running.store(false, std::memory_order_release);
-    RemoveAfterLateHook(c);
-    if (c.il2cpp && c.il2cpp->with_runtime) {
-        static_cast<void>(c.il2cpp->with_runtime(c.il2cpp->user, CleanupWithRuntime, &c));
-    }
-    return Ok();
+    const bool released = RemoveAfterLateHook(c);
+    if (!c.il2cpp || !c.il2cpp->with_runtime) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+    const auto restored = c.il2cpp->with_runtime(c.il2cpp->user, CleanupWithRuntime, &c);
+    return released ? restored : Status(CABBIRD_STATUS_V1_FAILED);
 }
 
 // ---------- Worker Async File I/O & MMD Retargeting (NEVER runs on Game/Render threads) ----------
@@ -3459,7 +3450,7 @@ void CABBIRD_CALL RunWorkerIoTask(void* raw, CabbirdGenerationHandleV1) noexcept
             std::scoped_lock lock(c.ioMutex);
             batch.swap(c.ioQueue);
         }
-        for (const auto& job : batch) {
+        for (auto& job : batch) {
             if (job.kind == WorkerJobKind::BrowseMmdMotion) {
                 if (c.fileDialogOpen.exchange(true, std::memory_order_acq_rel)) continue;
                 std::optional<std::string> picked;
@@ -3575,37 +3566,14 @@ void CABBIRD_CALL RunWorkerIoTask(void* raw, CabbirdGenerationHandleV1) noexcept
                     SetNotice(c, c.text.Format("notice.import-invalid", "Invalid pose JSON in {0}.", args));
                     continue;
                 }
-                const auto latest = c.published.load(std::memory_order_acquire);
-                std::vector<std::string> boneNames;
-                if (latest) {
-                    boneNames.reserve(latest->bones.size());
-                    for (const auto& b : latest->bones) boneNames.push_back(b.name);
-                }
-                if (boneNames.empty()) {
-                    SetNotice(c, c.text.Text("notice.no-skeleton", "Load a target skeleton before importing."));
-                    continue;
-                }
-                std::vector<EulerAngles> importedOffsets;
-                Vec3 importedRoot{};
-                PoseImportStats stats{};
-                if (!DeserializePoseJson(doc, boneNames, importedOffsets, importedRoot, stats)) {
+                auto& pose = job.pose;
+                if (!DeserializePoseJson(doc, pose.names, pose.offsets, pose.root, pose.stats)) {
                     const std::string_view args[]{displayPath};
                     SetNotice(c, c.text.Format("notice.import-invalid", "Invalid pose JSON in {0}.", args));
                     continue;
                 }
-                {
-                    std::scoped_lock lock(c.commandMutex);
-                    c.pending.hasBulkOffsets = true;
-                    c.pending.bulkOffsets = std::move(importedOffsets);
-                    c.pending.hasRootOffsetEdit = true;
-                    c.pending.rootOffsetEdit = importedRoot;
-                }
-                const std::string sName = std::to_string(stats.matchedByName);
-                const std::string sIdx = std::to_string(stats.matchedByIndex);
-                const std::string sSkip = std::to_string(stats.skipped);
-                const std::string_view args[]{sName, sIdx, sSkip};
-                SetNotice(c, c.text.Format("notice.pose-imported",
-                    "Imported pose: {0} by name, {1} by index, {2} skipped.", args));
+                std::scoped_lock lock(c.commandMutex);
+                c.pending.importedPose = std::move(pose);
             }
         }
     } catch (...) {
@@ -3620,12 +3588,14 @@ void QueueWorkerIo(Context& c, WorkerIoJob job) {
         SetNotice(c, c.text.Text("notice.io-error", "File operation failed."));
         return;
     }
-    {
-        std::scoped_lock lock(c.ioMutex);
-        c.ioQueue.push_back(std::move(job));
-    }
+    std::scoped_lock lock(c.ioMutex);
+    c.ioQueue.push_back(std::move(job));
+    if (c.ioQueue.size() > 1) return; // A pending Worker drains this batch.
     CabbirdGenerationHandleV1 task{};
-    static_cast<void>(c.scheduler->schedule(c.scheduler->user, 0, RunWorkerIoTask, &c, &task));
+    if (!Succeeded(c.scheduler->schedule(c.scheduler->user, 0, RunWorkerIoTask, &c, &task))) {
+        c.ioQueue.pop_back();
+        SetNotice(c, c.text.Text("notice.io-error", "File operation failed."));
+    }
 }
 
 // ---------- Render-thread Pose Editing, Picking, Gizmo & Overlay Drawing ----------
@@ -4523,6 +4493,15 @@ void DrawTargetAndSettingsTab(Context& c, const CabbirdUiServiceV1* ui, Settings
             c.pending.hasOrbitFov = true;
             c.pending.orbitFov = liveFov;
         }
+        if (std::fabs(liveFov - s.orbitFov) > 0.01f) {
+            const auto saved = std::to_string(std::lround(s.orbitFov));
+            const std::string_view args[]{saved};
+            if (ui->button(u, StringView(c.text.Format("camera.saved-fov", "Use saved FOV ({0} deg)", args)), 0.f, 0.f)) {
+                std::scoped_lock lock(c.commandMutex);
+                c.pending.hasOrbitFov = true;
+                c.pending.orbitFov = s.orbitFov;
+            }
+        }
         if (ui->button_enabled(u, StringView(c.text.Text("camera.focus-joint", "Focus Selected Joint")), 0.f, 0.f,
                                c.selectedBone >= 0 ? 1 : 0)) {
             std::scoped_lock lock(c.commandMutex);
@@ -4547,8 +4526,8 @@ void DrawTargetAndSettingsTab(Context& c, const CabbirdUiServiceV1* ui, Settings
             settingsChanged = true;
         }
     }
-    const int hasSkel = c.renderSnap.targetAlive ? 1 : 0;
-    if (ui->button_enabled(u, StringView(c.text.Text("file.export-pose", "Export Pose")), 0.f, 0.f, hasSkel)) {
+    const int canUsePose = c.renderSnap.targetAlive && c.posePathBuf[0] != '\0';
+    if (ui->button_enabled(u, StringView(c.text.Text("file.export-pose", "Export Pose")), 0.f, 0.f, canUsePose)) {
         std::vector<std::string> names;
         std::vector<EulerAngles> offs;
         names.reserve(c.renderSnap.bones.size());
@@ -4561,25 +4540,34 @@ void DrawTargetAndSettingsTab(Context& c, const CabbirdUiServiceV1* ui, Settings
         QueueWorkerIo(c, {WorkerJobKind::ExportPose, c.posePathBuf, doc.dump(2), 0, {}});
     }
     ui->same_line(u, 0.f, 6.f);
-    if (ui->button_enabled(u, StringView(c.text.Text("file.import-pose", "Import Pose")), 0.f, 0.f, hasSkel)) {
-        QueueWorkerIo(c, {WorkerJobKind::ImportPose, c.posePathBuf, {}, 0, {}});
+    if (ui->button_enabled(u, StringView(c.text.Text("file.import-pose", "Import Pose")), 0.f, 0.f, canUsePose)) {
+        WorkerIoJob job{WorkerJobKind::ImportPose, c.posePathBuf};
+        job.pose.targetId = c.renderSnap.activeTargetId;
+        job.pose.names.reserve(c.renderSnap.bones.size());
+        for (const auto& b : c.renderSnap.bones) job.pose.names.push_back(b.name);
+        QueueWorkerIo(c, std::move(job));
     }
-    ui->same_line(u, 0.f, 6.f);
-    if (ui->button_enabled(u, StringView(c.text.Text("file.export-skeleton", "Export Skeleton")), 0.f, 0.f, hasSkel)) {
+    if (ui->input_text(u, StringView(c.text.Text("file.skeleton-path", "Skeleton File")),
+                       c.skeletonPathBuf, sizeof(c.skeletonPathBuf), CABBIRD_UI_TEXT_INPUT_V1_NONE) &&
+        c.skeletonPathBuf[0] != '\0') {
+        s.skeletonFilePath = c.skeletonPathBuf;
+        settingsChanged = true;
+    }
+    const int canExportSkeleton = c.renderSnap.targetAlive && c.skeletonPathBuf[0] != '\0';
+    if (ui->button_enabled(u, StringView(c.text.Text("file.export-skeleton", "Export Skeleton")), 0.f, 0.f, canExportSkeleton)) {
         std::vector<SkeletonExportBone> out;
         out.reserve(c.renderSnap.bones.size());
         for (const auto& b : c.renderSnap.bones) {
-            out.push_back({b.name, b.parent, {}, b.restLocalRot, b.worldPos});
+            out.push_back({b.name, b.parent, b.restLocalPos, b.restLocalRot, b.worldPos});
         }
         const auto doc = SerializeSkeletonJson(c.renderSnap.activeTargetName, out);
         QueueWorkerIo(c, {WorkerJobKind::ExportSkeleton, c.skeletonPathBuf, doc.dump(2), 0, {}});
     }
 }
 
-void DrawMmdTab(Context& c, const CabbirdUiServiceV1* ui, Settings& s, bool& settingsChanged) {
+void DrawMmdTab(Context& c, const CabbirdUiServiceV1* ui, Settings& s, bool& settingsChanged, bool& mmdRuntimeChanged) {
     const auto u = ui->user;
     const auto& ms = c.renderSnap.mmd;
-    bool mmdRuntimeChanged = false;
 
     auto buildRetargetOptions = [&]() -> mmd::RetargetOptions {
         mmd::RetargetOptions opts{};
@@ -4886,11 +4874,9 @@ void DrawMmdTab(Context& c, const CabbirdUiServiceV1* ui, Settings& s, bool& set
         const std::string_view mArgs[]{ms.musicName, posStr, lenStr};
         UiTextWrapped(ui, c.text.Format("mmd.music-summary", "{0}  {1} / {2}", mArgs));
 
-        int muted = ms.musicMuted ? 1 : 0;
-        if (ui->checkbox(u, StringView(c.text.Text("mmd.music-mute", "Mute") + "##bp_mus_mute"), &muted)) {
-            std::scoped_lock lock(c.commandMutex);
-            c.pending.mmdMusicHasMute = true;
-            c.pending.mmdMusicWantMute = (muted != 0);
+        if (ui->checkbox(u, StringView(c.text.Text("mmd.music-mute", "Mute") + "##bp_mus_mute"), &s.mmdMusicMuted)) {
+            settingsChanged = true;
+            mmdRuntimeChanged = true;
         }
         float volVal = static_cast<float>(std::clamp(s.mmdMusicVolume, 0, 100));
         if (ui->slider_float(u, StringView(c.text.Text("mmd.music-volume", "Volume") + "##bp_mus_vol"),
@@ -4915,14 +4901,9 @@ void DrawMmdTab(Context& c, const CabbirdUiServiceV1* ui, Settings& s, bool& set
         const std::string_view eArgs[]{ms.musicError};
         UiTextWrapped(ui, c.text.Format("notice.mmd-music-failed", "Music: {0}", eArgs));
     }
-
-    if (mmdRuntimeChanged) {
-        std::scoped_lock lock(c.commandMutex);
-        c.pending.mmdSyncSettings = true;
-    }
 }
 
-void DrawJointPoseTab(Context& c, const CabbirdUiServiceV1* ui, const Settings& s) {
+void DrawJointPoseTab(Context& c, const CabbirdUiServiceV1* ui, Settings& s, bool& settingsChanged) {
     const auto u = ui->user;
 
     if (!c.renderSnap.targetAlive) {
@@ -5028,10 +5009,11 @@ void DrawJointPoseTab(Context& c, const CabbirdUiServiceV1* ui, const Settings& 
 
     auto filterBtn = [&](BoneCategoryFilter cat, std::string title, bool sameLine) {
         if (sameLine) ui->same_line(u, 0.f, 4.f);
-        const bool sel = (c.categoryFilter == cat);
+        const bool sel = (s.boneCategory == static_cast<int>(cat));
         const std::string lbl = std::move(title) + "##bp_cat_" + std::to_string(static_cast<int>(cat));
         if (UiButtonSelectable(ui, lbl, 0.f, sel)) {
-            c.categoryFilter = cat;
+            s.boneCategory = static_cast<int>(cat);
+            settingsChanged = true;
             c.bonePage = 0;
         }
     };
@@ -5050,6 +5032,8 @@ void DrawJointPoseTab(Context& c, const CabbirdUiServiceV1* ui, const Settings& 
     ui->same_line(u, 0.f, 6.f);
     if (ui->input_text(u, StringView(c.text.Text("filter.search", "Filter") + "##bp_bsearch"),
                        c.boneSearchBuf, sizeof(c.boneSearchBuf), CABBIRD_UI_TEXT_INPUT_V1_NONE)) {
+        s.boneSearch = c.boneSearchBuf;
+        settingsChanged = true;
         c.bonePage = 0;
     }
 
@@ -5059,12 +5043,12 @@ void DrawJointPoseTab(Context& c, const CabbirdUiServiceV1* ui, const Settings& 
     std::optional<size_t> selectedFilteredPos;
     for (size_t i = 0; i < c.renderSnap.bones.size(); ++i) {
         const auto& b = c.renderSnap.bones[i];
-        if (c.categoryFilter == BoneCategoryFilter::All && s.bodyOnly != 0 &&
+        if (s.boneCategory == static_cast<int>(BoneCategoryFilter::All) && s.bodyOnly != 0 &&
             !b.isBodyBone && !(s.showFaceBones != 0 && b.isFaceBone) &&
             static_cast<int>(i) != c.selectedBone) {
             continue;
         }
-        if (!MatchesBoneCategory(b.name, c.categoryFilter)) continue;
+        if (!MatchesBoneCategory(b.name, static_cast<BoneCategoryFilter>(s.boneCategory))) continue;
         if (!searchLower.empty() && !ContainsAscii(ToLowerAscii(b.name), searchLower)) continue;
         if (static_cast<int>(i) == c.selectedBone) {
             selectedFilteredPos = filtered.size();
@@ -5208,6 +5192,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* frameUi) noexcept {
             s = c.settings;
         }
         if (!c.pathBufsInitialized) {
+            std::snprintf(c.boneSearchBuf, sizeof(c.boneSearchBuf), "%s", s.boneSearch.c_str());
             std::snprintf(c.posePathBuf, sizeof(c.posePathBuf), "%s", s.poseFilePath.c_str());
             std::snprintf(c.skeletonPathBuf, sizeof(c.skeletonPathBuf), "%s", s.skeletonFilePath.c_str());
             std::snprintf(c.mmdMotionPathBuf, sizeof(c.mmdMotionPathBuf), "%s", s.mmdMotionPath.c_str());
@@ -5324,6 +5309,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* frameUi) noexcept {
         ui->separator(u);
 
         bool settingsChanged = false;
+        bool mmdRuntimeChanged = false;
         if (ui->begin_tab_bar && ui->begin_tab_bar(u, StringView("##bp_tabs"), CABBIRD_UI_TAB_BAR_V1_NONE)) {
             if (ui->begin_tab_item(u, StringView(c.text.Text("tab.skeleton", "Characters")), nullptr,
                                    CABBIRD_UI_TAB_ITEM_V1_NONE, 1)) {
@@ -5332,12 +5318,12 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* frameUi) noexcept {
             }
             if (ui->begin_tab_item(u, StringView(c.text.Text("tab.mmd", "MMD Motion")), nullptr,
                                    CABBIRD_UI_TAB_ITEM_V1_NONE, 1)) {
-                DrawMmdTab(c, ui, s, settingsChanged);
+                DrawMmdTab(c, ui, s, settingsChanged, mmdRuntimeChanged);
                 ui->end_tab_item(u);
             }
             if (ui->begin_tab_item(u, StringView(c.text.Text("tab.pose", "Joint Pose")), nullptr,
                                    CABBIRD_UI_TAB_ITEM_V1_NONE, 1)) {
-                DrawJointPoseTab(c, ui, s);
+                DrawJointPoseTab(c, ui, s, settingsChanged);
                 ui->end_tab_item(u);
             }
             ui->end_tab_bar(u);
@@ -5371,6 +5357,10 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* frameUi) noexcept {
             {
                 std::scoped_lock lock(c.settingsMutex);
                 c.settings = s;
+            }
+            if (mmdRuntimeChanged) {
+                std::scoped_lock lock(c.commandMutex);
+                c.pending.mmdSyncSettings = true;
             }
             QueueSaveSettings(c);
         }
@@ -5497,14 +5487,16 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, uint32_t) noexcept {
     try {
         c.stopping.store(true, std::memory_order_release);
         c.running.store(false, std::memory_order_release);
-        RemoveAfterLateHook(c);
-
-        if (c.il2cpp && c.il2cpp->release_handles) {
+        bool released = RemoveAfterLateHook(c);
+        const bool saved = c.config.Stop();
+        {
+            // Only clear a slot after the host confirms the batch was released.
             std::vector<CabbirdIl2CppGCHandleV1> handles;
-            c.unity.CollectHandles(handles);
+            std::vector<CabbirdIl2CppGCHandleV1*> slots;
             auto take = [&](CabbirdIl2CppGCHandleV1& h) {
-                if (h) { handles.push_back(h); h = nullptr; }
+                if (h) { handles.push_back(h); slots.push_back(&h); }
             };
+            c.unity.CollectHandles(take);
             take(c.activeGoHandle);
             take(c.activePlayableAnimHandle);
             take(c.activeAnimatorHandle);
@@ -5518,21 +5510,24 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, uint32_t) noexcept {
                 take(t.animatorHandle);
             }
             if (!handles.empty()) {
-                static_cast<void>(c.il2cpp->release_handles(c.il2cpp->user, handles.data(), handles.size()));
+                if (c.il2cpp && c.il2cpp->release_handles &&
+                    Succeeded(c.il2cpp->release_handles(c.il2cpp->user, handles.data(), handles.size()))) {
+                    for (auto* slot : slots) *slot = nullptr;
+                } else {
+                    released = false;
+                }
             }
         }
 
-        const bool saved = c.config.Stop();
-        bool released = true;
         if (c.window.id) {
             const auto st = c.windows->release_window(c.windows->user, c.window);
-            released = released && (Succeeded(st) || st.code == CABBIRD_STATUS_V1_NOT_FOUND);
-            c.window = {};
+            if (Succeeded(st) || st.code == CABBIRD_STATUS_V1_NOT_FOUND) c.window = {};
+            else released = false;
         }
         if (c.cleanup.id) {
             const auto st = c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.cleanup);
-            released = released && (Succeeded(st) || st.code == CABBIRD_STATUS_V1_NOT_FOUND);
-            c.cleanup = {};
+            if (Succeeded(st) || st.code == CABBIRD_STATUS_V1_NOT_FOUND) c.cleanup = {};
+            else released = false;
         }
         return (saved && released) ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
     } catch (...) {
@@ -5556,7 +5551,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     descriptor->id = StringView("cabbird.better-pose");
     descriptor->name = StringView("Better Pose");
     descriptor->author = StringView("Cabbird / CarolBicsi");
-    descriptor->version = StringView("1.0.1");
+    descriptor->version = StringView("1.0.2");
     descriptor->on_load = Load;
     descriptor->on_start = Start;
     descriptor->on_stop = Stop;

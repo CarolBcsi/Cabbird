@@ -45,6 +45,8 @@ PR #328 SpecialKiboDaily 复用同一既有 dump。使用的是约 681564 行的
 - AzurWorld.get_WorldMapMgr 见 188301，get_MapMgr 见 188829，后者返回另一个类。世界物件实际生成坐标必须用 WorldMapMgr.GetWorldMapCreatePos(int, out Vector3) 实例方法，布尔返回值见 1027926。自动拾取模型的 GameObject、Transform 与继承 get_name 见 1033779、2566812、2567802、2571044、2571109。测试 .temp/dec26-createpos.cpp 同时模拟两个不同管理器、错误参数形状、找不到坐标与异常返回。
 - 探索原生路径核验 get_worldUnitMgr 188285、GetWorldGuid 323755、WorldInteractHost.GetWorldEntity 1033839、GetWorldUnit(ulong) 1043804、WorldInstance.worldUnitID 1049242、WorldUnit.WorldMapId 1054180。WorldEntity 可有对象但无有效编号，保留 64 位场景对象查询。JP worldmap 表 874 条宝箱，2618 条无选项 Item 是散落物。6800 和 6801 有选项的两条对应副本阶段转移，需人工操作。EntityOverlay 的 WorldItemData 继承 get_worldType，见 321297、323816、323938。
 - 相机和状态复核。CameraColliderMain 43006–43036、Object 2567787/2568037、Transform 2570842/45、近裁剪面 2546227/30、FOV 2546239/42、相机绑定和骨骼 76181、78180/83/86、78870/73、2553143/46、3054946。Time 2570193/96、Application 2545279/83、QualitySettings 2551586/89 用于时间和帧率回归。
+- BetterPose 使用配对 dump.cs 的 PlayableAnimator 418764/767、Animator 3311464/67、Transform 2570768/71/820/823、Behaviour 2565772、SkinnedMeshRenderer 2556924/27/60/63 复核读写和恢复。EntityTeleport 复核原有 229331/230153、230640/231197、265050/265526、332359/339092/339113，未改变底层调用。EquipHelper 核对 147 饰品、1897 等级、2044 返还、10 配方及 29 个类型或方法，三种魂髓沿用日服原名。
+- EggHud 与 KiboEggScanner 都按 JP pet_egg 的 20101001、30101001、20201001、30201001 查地区蛋，四条共享 worldItemId 550001，不能按该 ID 直接取首条。551100 的苗鸡可指向 500023、500297 两种头像，不强配其一。其他 37 种物种点按唯一匹配使用头像。
 
 ## 固定位置
 

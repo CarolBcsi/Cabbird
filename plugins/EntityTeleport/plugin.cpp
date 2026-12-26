@@ -51,6 +51,8 @@ struct Context {
     const CabbirdUnityEntitiesServiceV1* entities{};
     const CabbirdUnityTransformServiceV1* transforms{};
     Settings settings;
+    std::optional<std::array<double, 3>> invalidPosition;
+    std::atomic<MoveState> lastMove{MoveState::Idle};
     std::atomic_bool tracking{}, refresh{}, busy{};
     std::atomic<std::shared_ptr<const EntityMove>> intent;
     std::atomic<std::shared_ptr<const Model>> model;
@@ -66,25 +68,28 @@ void LogFailure(Context& c, std::string_view message) {
     if (c.core && c.core->log)
         c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(message));
 }
-void ReportMoveFailure(Context& c, MoveState state) {
-    std::string message;
+std::string MoveFailure(Context& c, MoveState state) {
     switch (state) {
         case MoveState::Reverted:
-            message = c.text.Text("result.reverted", "The game moved the entity away from the target");
-            break;
+            return c.text.Text("result.reverted", "The game moved the entity away from the target");
         case MoveState::Unavailable:
-            message = c.text.Text("result.unavailable", "Entity teleport service unavailable");
-            break;
+            return c.text.Text("result.unavailable", "Entity teleport service unavailable");
         case MoveState::Refused:
-            message = c.text.Text("result.refused", "The game or host refused the teleport");
-            break;
+            return c.text.Text("result.refused", "The game or host refused the teleport");
+        case MoveState::Expired:
+            return c.text.Text("result.expired", "The target expired, select an entity from the refreshed list");
         case MoveState::Invalid:
-            message = c.text.Text("result.invalid", "Coordinates must be finite and within +/-1e6");
-            break;
+            return c.text.Text("result.invalid", "Coordinates must be finite and within +/-1e6");
         default:
-            return;
+            return {};
     }
-    LogFailure(c, message);
+}
+void FinishMove(Context& c) {
+    const auto state = c.mover.Result().state;
+    if (state == MoveState::Expired) c.refresh.store(true);
+    c.lastMove.store(state);
+    c.busy.store(false);
+    if (const auto message = MoveFailure(c, state); !message.empty()) LogFailure(c, message);
 }
 double Distance(const double a[3], const double b[3]) {
     double sum{};
@@ -117,9 +122,6 @@ bool Matches(const Settings& s, const EntityRow& row, const CabbirdUnityPlayerSn
 void Queue(Context& c, const Model& model, std::uint64_t entity, MoveKind kind) {
     if (!model.identities || !model.identities->contains(entity))
         return;
-    bool expected = false;
-    if (!c.busy.compare_exchange_strong(expected, true))
-        return;
     auto move = std::make_shared<EntityMove>();
     move->kind = kind;
     move->entity = entity;
@@ -128,6 +130,8 @@ void Queue(Context& c, const Model& model, std::uint64_t entity, MoveKind kind) 
     move->identity = model.identities->at(entity);
     move->position = kind == MoveKind::ToPlayer ? std::array<double, 3>{0, c.settings.landingHeight, 0}
                                                 : c.settings.position;
+    if (c.busy.exchange(true)) return;
+    c.lastMove.store(MoveState::Pending);
     c.intent.store(std::move(move));
 }
 void CABBIRD_CALL Update(void* raw, double delta) noexcept {
@@ -146,17 +150,11 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
         c.worldActive = live;
         if (c.mover.Busy()) {
             c.mover.Tick(player, c.entities, c.transforms);
-            if (!c.mover.Busy()) {
-                ReportMoveFailure(c, c.mover.Result().state);
-                c.busy.store(false);
-            }
+            if (!c.mover.Busy()) FinishMove(c);
         }
         if (const auto intent = c.intent.exchange({})) {
             c.mover.Apply(*intent, player, c.entities, c.transforms);
-            if (!c.mover.Busy()) {
-                ReportMoveFailure(c, c.mover.Result().state);
-                c.busy.store(false);
-            }
+            if (!c.mover.Busy()) FinishMove(c);
         }
         if (PlayerValid(player) && c.entities) {
             if (c.refresh.exchange(false)) {
@@ -211,8 +209,10 @@ void DrawContent(Context& c) {
     ui->checkbox(ui->user, StringView(c.text.Text("settings.track", "Refresh entity list every second")),
                  &s.track);
     if (ui->button_enabled(ui->user, StringView(c.text.Text("action.refresh", "Refresh entity list")), 0, 0,
-                           live && c.entities))
+                           live && c.entities)) {
+        c.lastMove.store(MoveState::Idle);
         c.refresh.store(true);
+    }
     auto check = [&](const char* key, const char* english, int& value) {
         ui->checkbox(ui->user, StringView(c.text.Text(key, english)), &value);
     };
@@ -240,6 +240,7 @@ void DrawContent(Context& c) {
                      4);
     s.pageSize = std::clamp(s.pageSize, 1u, 64u);
     const auto frame = model ? model->entities : nullptr;
+    if (!frame) c.selected = 0;
     if (frame) {
         if (c.selectedScene != model->player.generation) {
             c.selected = 0;
@@ -282,6 +283,7 @@ void DrawContent(Context& c) {
                                    0, 0, model->identities && model->identities->contains(row.entity.entity_id))) {
                 c.selected = row.entity.entity_id;
                 c.selectedIdentity = model->identities->at(c.selected);
+                c.lastMove.store(MoveState::Idle);
             }
             if (ui->button_enabled(ui->user,
                                    StringView(c.text.Label("action.bring", "Bring to player", "bring-" + id)),
@@ -297,7 +299,7 @@ void DrawContent(Context& c) {
         if (ui->button_enabled(
                 ui->user,
                 StringView(c.text.Text("action.nearest", "Bring nearest matching entity to player")), 0, 0,
-                available && !rows.empty())) {
+                available && std::any_of(rows.begin(), rows.end(), [&](const auto* row) { return movable(*row); }))) {
             const EntityRow* nearest{};
             double best{};
             for (const auto* row : rows)
@@ -323,15 +325,25 @@ void DrawContent(Context& c) {
     ui->text(ui->user, StringView(Format(
                            c.text, "status.selected", "Selected entity: {0}",
                            {selectedName})));
-    ui->input_double(ui->user, StringView(c.text.Text("settings.x", "X")), &s.position[0], 0, 0);
-    ui->input_double(ui->user, StringView(c.text.Text("settings.y", "Y (up)")), &s.position[1], 0, 0);
-    ui->input_double(ui->user, StringView(c.text.Text("settings.z", "Z")), &s.position[2], 0, 0);
+    auto position = c.invalidPosition.value_or(s.position);
+    ui->input_double(ui->user, StringView(c.text.Text("settings.x", "X")), &position[0], 0, 0);
+    ui->input_double(ui->user, StringView(c.text.Text("settings.y", "Y (up)")), &position[1], 0, 0);
+    ui->input_double(ui->user, StringView(c.text.Text("settings.z", "Z")), &position[2], 0, 0);
+    if (ValidVector(position.data())) {
+        s.position = position;
+        c.invalidPosition.reset();
+    } else {
+        c.invalidPosition = position;
+    }
     ui->checkbox(ui->user,
                  StringView(c.text.Text("settings.relative", "Relative to the entity's current world pivot")),
                  &s.relative);
     if (ui->button_enabled(ui->user, StringView(c.text.Text("action.move", "Move selected entity")), 0, 0,
-                           available && c.selected && model->identities && model->identities->contains(c.selected)))
+                           available && !c.invalidPosition && c.selected && model->identities &&
+                               model->identities->contains(c.selected)))
         Queue(c, *model, c.selected, s.relative ? MoveKind::Relative : MoveKind::Absolute);
+    const auto message = MoveFailure(c, c.invalidPosition ? MoveState::Invalid : c.lastMove.load());
+    if (!message.empty()) ui->text(ui->user, StringView(message));
 }
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
     try {
@@ -413,8 +425,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           CABBIRD_PLUGIN_API_V1_MINOR,
           cabbird::sdk::StringView("cabbird.entity-teleport"),
           cabbird::sdk::StringView("Entity Teleport"),
-          cabbird::sdk::StringView("Cabbird"),
-          cabbird::sdk::StringView("1.0.0"),
+          cabbird::sdk::StringView("Cabbird / CarolBicsi"),
+          cabbird::sdk::StringView("1.0.1"),
           Load,
           Start,
           Stop,

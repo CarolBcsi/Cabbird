@@ -84,6 +84,7 @@ struct BoneRenderData {
     Quat worldRot{Quat::Identity()};
     Vec3 restWorldPos{};
     Quat restWorldRot{Quat::Identity()};
+    Vec3 restLocalPos{};
     Quat restLocalRot{Quat::Identity()};
     EulerAngles offsetEuler{};
     bool isBodyBone{true};
@@ -506,13 +507,10 @@ struct UnityBindings {
         freeHandle(cinemachineBrainTypeHandle);
     }
 
-    void CollectHandles(std::vector<CabbirdIl2CppGCHandleV1>& out) {
-        if (skinnedMeshTypeHandle) out.push_back(skinnedMeshTypeHandle);
-        if (animatorTypeHandle) out.push_back(animatorTypeHandle);
-        if (cinemachineBrainTypeHandle) out.push_back(cinemachineBrainTypeHandle);
-        skinnedMeshTypeHandle = nullptr;
-        animatorTypeHandle = nullptr;
-        cinemachineBrainTypeHandle = nullptr;
+    void CollectHandles(auto&& collect) {
+        collect(skinnedMeshTypeHandle);
+        collect(animatorTypeHandle);
+        collect(cinemachineBrainTypeHandle);
     }
 
     bool Bind(const cabbird::sdk::il2cpp::Context& rt, const CabbirdUnityMetadataServiceV1* metadata) {
