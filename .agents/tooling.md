@@ -9,6 +9,9 @@
 - 临时离线 PluginManager 验收在 `.temp/dec26-offline-host` 独立 GameRuntime，配套 `.temp/ui350/linked.cmd catalog26` 与 `activate26`。后者使用 JP 选区、无游戏的服务表、内存 ImGui、隔离配置、测试内清理回调及不接收设备输入的队列，不更新游戏，不发送请求。读取 `.temp/dec26-run/startup26-jp.jsonl` 逐条核对 state、render、faults、reloaded、stopped，不能仅看退出码。后台静音不启动真实音频，FreeFlight 的进入字节在 `.temp/dec26-profile-check.py` 静态核对。
 - 宿主滑块检查使用 .temp/ui350/linked.cmd sliders26，真实 HostUiServiceTable、ImGui 独立帧和测试内存中的输入队列。运行前重建 cabbird_ported 和 cabbird_core_image，重新链接夹具以免沿用旧静态库。该测试不发送桌面输入。
 - Tools 安装时保留 tools/import_legacy_settings.py 与 import_dorm_settings.py 同目录。关闭宿主后在解压工具包根目录先运行 `python -B tools/import_legacy_settings.py <Cabbird目录>`，可加 `--source-root <旧Cabbird目录>`、`--plugin AutoMill` 或 `--plugin Capture`。预览确认后加 `--apply` 才创建缺失项。保留原文件，跳过目标冲突、石磨续跑或已存在的旧 RouteCapture 配置。Capture 仅接受已核验的 RouteCapture 0.4.9，新版本需先验证读取语义。此次安装到 .temp/dec26-tools-legacy 后两脚本与源码字节一致，.temp/suite352/legacy/test-pack26.py 以包内模块和 CLI 做临时树与 C++ 反序列化往返，135 项通过。
+- 以最终提交的 v1.6.18 配置完成 windows-relwithdebinfo 后，用 `.temp/dec26-package.ps1 -Packages ALL -VerifyOnly` 复查插件。主体从独立 GameRuntime 安装目录核对，保留用户仓库和个人数据。离线宿主验证使用 .temp/ui350/linked.cmd 分别构建 catalog26 与 activate26，输入独立安装目录，配置与记录写到测试目录，再核实 .temp/dec26-run/startup26-jp.jsonl 的 ID、故障、帧、重载及停止状态。不要对常用包运行该隔离夹具。
+- 本地有用户自留未跟踪文件，故仅在本地预演时使用 `tools/package_release.ps1 -BuildDirectory .build/windows-vs2022 -Version 1.6.18 -Configuration RelWithDebInfo -OutputDirectory .temp/dec26-package-c6a -AllowDirtySource`。执行前核对跟踪内容与 c6a57f05 相同。四份预演 ZIP 逐项对照安装文件并检查完整性，运行包 1303、SDK 62、工具 13、符号 78，含 70 PDB。预演包不上传，远端工作流从标签干净检出独立构建。
+- 发布后用 gh run download 读取标签工作流的 release-archives，并以 gh attestation verify 限定仓库、windows.yml、标签和源码提交。另用 gh release download 从正式发布独立下载，核对 GitHub 元数据、各文件 SHA-256 和归档字节。SDK 导出的 CabbirdSDKTargets.cmake 含 cmake/CabbirdTargets.cmake 在每次构建独立生成的编译定义，比较本地和远端 SDK 时仅该值与换行存在差异。远端 SDK 的 share/cabbird/examples 用独立 VS2022 消费者配置并指定该 SDK 的 CMAKE_PREFIX_PATH，四个示例均编译、校验且描述符一致。
 
 ## 2026-12-23 上游四插件续接
 
