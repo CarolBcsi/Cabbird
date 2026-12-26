@@ -544,17 +544,21 @@ CabbirdStatusV1 CABBIRD_CALL ReadLiveSpecies(void* raw, const CabbirdIl2CppApiV2
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 
+bool WriteRecording(Context& c, const radar::Recording& recording) noexcept {
+    try {
+        const auto bytes = recording.Encode();
+        if (Succeeded(c.storage->write_atomic(c.storage->user, StringView(kRecordPath),
+                {reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()}))) return true;
+    } catch (...) {}
+    c.replay_error.store(2);
+    Log(c, "Radar could not save replay");
+    return false;
+}
+
 void CABBIRD_CALL SaveReplay(void* raw, CabbirdGenerationHandleV1) noexcept {
     auto& c = *static_cast<Context*>(raw);
-    auto recording = c.pending_recording.exchange(nullptr);
-    try {
-        if (recording) {
-            const auto bytes = recording->Encode();
-            if (!Succeeded(c.storage->write_atomic(c.storage->user, StringView(kRecordPath),
-                    {reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()})))
-                throw std::runtime_error("Radar could not save replay");
-        }
-    } catch (...) { c.replay_error.store(2); Log(c, "Radar could not save replay"); }
+    if (auto recording = c.pending_recording.load(); recording && WriteRecording(c, *recording))
+        c.pending_recording.store(nullptr);
     c.record_state.store(RecordState::idle);
 }
 
@@ -633,7 +637,6 @@ void FinishRecording(Context& c) {
     c.pending_recording.store(std::move(recording));
     CabbirdGenerationHandleV1 task{};
     if (!Succeeded(c.scheduler->schedule(c.scheduler->user, 0, SaveReplay, &c, &task))) {
-        c.pending_recording.store(nullptr);
         c.record_state.store(RecordState::idle);
         c.replay_error.store(2);
         Log(c, "Radar could not schedule replay save");
@@ -1940,7 +1943,17 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         status = c.windows->release_window(c.windows->user, c.window);
         c.window = {};
     }
-    c.record_state.store(RecordState::idle);
+    // The host has drained regular callbacks. A save click may still be
+    // waiting for Update, or the scheduled worker may have been cancelled.
+    bool recording_saved = true;
+    if (c.record_state.load() == RecordState::stop && !c.recording.frames.empty())
+        recording_saved = WriteRecording(c, c.recording);
+    else if (const auto pending = c.pending_recording.load())
+        recording_saved = WriteRecording(c, *pending);
+    if (recording_saved) {
+        c.pending_recording.store(nullptr);
+        c.record_state.store(RecordState::idle);
+    }
     c.replay_snapshot.reset();
     const bool settings_saved = c.config.Stop();
     const bool species_saved = c.species_config.Stop();
@@ -1948,6 +1961,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         Log(c, "Radar: could not save settings");
         return Status(CABBIRD_STATUS_V1_FAILED);
     }
+    if (!recording_saved) return Status(CABBIRD_STATUS_V1_FAILED);
     return Succeeded(status) || status.code == CABBIRD_STATUS_V1_NOT_FOUND ?
         cabbird::sdk::Ok() : status;
 }
@@ -1958,7 +1972,7 @@ void CABBIRD_CALL Unload(void* raw) noexcept { delete static_cast<Context*>(raw)
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor) {
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor)) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("carolbicsi.radar"), StringView("Radar"), StringView("CarolBicsi"), StringView("1.0.6"),
+        StringView("carolbicsi.radar"), StringView("Radar"), StringView("CarolBicsi"), StringView("1.0.7"),
         Load, Start, Stop, Unload, Update, Draw};
     return cabbird::sdk::Ok();
 }

@@ -14,7 +14,9 @@
        locales\zh-CN.json
        locales\zh-TW.json
        assets\map-data.json
-       profile\compatibility.profile.json
+       profile\cn\compatibility.profile.json
+       profile\global\compatibility.profile.json
+       profile\jp\compatibility.profile.json
    ```
 
 3. 编辑 `<蓝原工具箱>\Cabbird\config\plugin-enablement.json`，在 `plugins` 里加入以下条目，并按 JSON 格式补上相邻条目间的逗号：
@@ -35,7 +37,7 @@
 
 **扫描全图奇波**：自动传送到地图记录中的奇波组，等待区域加载后重新扫描，完成或点击停止后返回起点。「扫描晚上的全图奇波」只遍历记录中标为夜间的点位，用于夜间补漏；它不会改变游戏时间。
 
-**清空地图记录（重新扫）**：清除已有记录后重扫，适合点位记录需要更新时使用。
+**清空地图记录（重新扫）**：清除扫描和捕获记录，恢复随包的出生点、夜间点位和首领标记，并自动重新扫描。
 
 **筛选**：
 
@@ -65,7 +67,7 @@
 - 捕捉逻辑由 C++ 状态机执行，通过 IL2CPP 元数据解析游戏的捕捉对象、当前捕捉卡和网络协议类型，不执行 Lua 脚本；接口形状或响应保留条件不匹配时结束并记录原因
 - 捕捉卡请求、捕捉结果与结算分别跟踪；存在尚未确认的服务端事务时保留请求所有权，不直接重发。停用或热重载时通过 Game 生命周期清理，清理尚未完成则由宿主隔离该代插件
 - 需要宿主提供 IL2CPP V2 与 Game 生命周期服务
-- `profile/compatibility.profile.json` 提供怪物创建记录布局，宿主加载后由插件校验；布局不适配时扫描显示不可用原因
+- `profile/<客户端>/compatibility.profile.json` 提供怪物创建记录布局，宿主加载后由插件校验；布局不适配时扫描显示不可用原因
 - 确认捕获后，稀有奇波标记为已捕获；普通点位暂时隐藏 10 分钟，首领点位暂时隐藏 1 分钟
 - 累积结果保存在 `<蓝原工具箱>\Cabbird\state\plugins\carolbicsi.rarity-scan\rarity-scan-cache.json`，重启后继续读取；切换地图后可重新扫描
 

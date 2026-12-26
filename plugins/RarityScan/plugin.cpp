@@ -1010,6 +1010,8 @@ struct Target {
     // The place of this member in its group. Two members of a group can be of
     // one kind, and the row of one of them must not hide the other.
     std::int32_t memberIndex{};
+    // Live entity IDs and map object IDs are separate namespaces.
+    std::int32_t spawnObjectId{};
     // Where the pet stands, as the window shows it.  It is made once by the
     // game domain, for the window must not make a word of its own every
     // frame.
@@ -1035,7 +1037,9 @@ struct Target {
             colorfulId == other.colorfulId && typeId == other.typeId &&
             position[0] == other.position[0] && position[1] == other.position[1] &&
             position[2] == other.position[2] && category == other.category &&
-            name == other.name && kind == other.kind && rarity == other.rarity && completion == other.completion &&
+            memberIndex == other.memberIndex && boss == other.boss && spawnObjectId == other.spawnObjectId &&
+            petName == other.petName && name == other.name && kind == other.kind &&
+            rarity == other.rarity && completion == other.completion &&
             matchedByType == other.matchedByType;
     }
 };
@@ -1050,7 +1054,8 @@ struct PendingRow {
     std::int32_t specialType{};
     std::int32_t memberIndex{};
     double position[3]{};
-    bool entity{};
+    std::int32_t spawnObjectId{};
+    bool entity{}, boss{};
     char name[256]{};
 };
 
@@ -1064,6 +1069,8 @@ PendingRow PendingFromTarget(const Target& target) {
     row.memberIndex = target.memberIndex;
     std::copy(target.position, target.position + 3, row.position);
     row.entity = target.kind == "entity";
+    row.boss = target.boss;
+    row.spawnObjectId = target.spawnObjectId;
     std::snprintf(row.name, sizeof(row.name), "%s", target.name.c_str());
     return row;
 }
@@ -1078,6 +1085,8 @@ Target TargetFromPending(const PendingRow& row) {
     target.memberIndex = row.memberIndex;
     std::copy(row.position, row.position + 3, target.position);
     target.kind = row.entity ? "entity" : "member";
+    target.boss = row.boss;
+    target.spawnObjectId = row.spawnObjectId;
     target.name = row.name;
     target.petName = row.name;
     return target;
@@ -1925,6 +1934,7 @@ bool UsablePlace(const double* place) {
 
 // The window the words belong to.
 struct Context;
+struct CacheSnapshot;
 
 // The words of the window.
 //
@@ -1998,7 +2008,7 @@ struct Context {
     const CabbirdStorageServiceV1* storage{};
     const CabbirdSchedulerServiceV1* scheduler{};
     std::mutex cacheLock_;
-    std::string cachePending_;
+    std::unique_ptr<CacheSnapshot> cachePending_;
     bool cacheWriteScheduled_{}; // guarded by cacheLock_
     std::mutex cacheIoLock_;
     ConfigSaveQueue saves;
@@ -2341,11 +2351,9 @@ struct Context {
     // The directory the plugin is in. The host only answers it while the
     // plugin loads, so it is kept.
     std::string pluginDirectory_;
-    // The groups the map of the plugin holds.
-    std::uint32_t mapDataGroups_{};
-    // The groups the record of the map holds. The record of the sessions is
-    // wider than the map, and the walk is only after the groups of the map.
-    std::set<std::pair<std::int32_t, std::int32_t>> mapDataGroupKeys_;
+    // Keep the original spawn data separate from session observations. A reset can
+    // restore every route (including night and boss flags) without Game-domain file I/O.
+    decltype(groupMembers_) packagedGroups_;
     // The places of the map that were found empty, and the moment the row of
     // each is shown again. The game fills a place again ten minutes after its
     // pet was taken, so a row of an empty place is hidden for that long and
@@ -5103,7 +5111,7 @@ void BuildSweepPlaces(Context& c) {
     // The groups of the record of the map.
     for (const auto& entry : c.groupMembers_) {
         if (entry.first.first != c.worldId_) continue;
-        if (!c.mapDataGroupKeys_.count(entry.first)) continue;
+        if (!c.packagedGroups_.count(entry.first)) continue;
         if (entry.second.empty()) continue;
         if (c.sweepNight_) {
             bool night = false;
@@ -5661,7 +5669,9 @@ void BuildNameTables(const Runtime& runtime, Context& c) {
             "get_unitId", {});
         std::int32_t unitId{};
         if (unit && StructValue(runtime, unit, row, unitId) && unitId) {
-            c.enemyUnit_[unitId] = id;
+            // Several enemies can share a unit. Only use unambiguous aliases.
+            const auto [found, added] = c.enemyUnit_.emplace(unitId, id);
+            if (!added && found->second != id) found->second = 0;
             if (!name.empty()) c.enemyNames_[unitId] = name;
             if (petId) c.enemyBasePet_[unitId] = petId;
         }
@@ -5774,6 +5784,12 @@ void BuildNameTables(const Runtime& runtime, Context& c) {
     }
 }
 
+// Map members may be keyed by a TDUnit. Captures require the TDEnemy ID.
+std::int32_t MemberEnemy(const Context& c, std::int32_t configId) {
+    const auto unit = c.enemyUnit_.find(configId);
+    return unit != c.enemyUnit_.end() && unit->second > 0 ? unit->second : configId;
+}
+
 // The enemy of the rare member of a group, by the enemy's own id.
 //
 // The group's enemy list holds ids of their own kind, so a group entry is
@@ -5796,21 +5812,13 @@ std::int32_t GroupEnemyAt(const Context& c, std::int32_t groupId, std::int32_t s
     const auto pack = c.enemyPackEnemy_.find(listed);
     if (pack != c.enemyPackEnemy_.end()) {
         if (chain) (*chain)["packEnemy"] = pack->second;
-        // The pack names the enemy's unit; the unit names the enemy.
-        const auto unit = c.enemyUnit_.find(pack->second);
-        if (unit != c.enemyUnit_.end()) {
-            if (chain) (*chain)["unitEnemy"] = unit->second;
-            return unit->second;
-        }
-        return pack->second;
+        const auto enemy = MemberEnemy(c, pack->second);
+        if (chain && enemy != pack->second) (*chain)["unitEnemy"] = enemy;
+        return enemy;
     }
-    // It may be the enemy's own id, or its unit's.
-    if (c.enemyNames_.count(listed) || c.enemyBasePet_.count(listed)) return listed;
-    const auto unit = c.enemyUnit_.find(listed);
-    if (unit != c.enemyUnit_.end()) {
-        if (chain) (*chain)["unitEnemy"] = unit->second;
-        return unit->second;
-    }
+    const auto enemy = MemberEnemy(c, listed);
+    if (chain && enemy != listed) (*chain)["unitEnemy"] = enemy;
+    if (enemy != listed || c.enemyNames_.count(listed) || c.enemyBasePet_.count(listed)) return enemy;
     return fail("pack not in table");
 }
 
@@ -6438,13 +6446,9 @@ void Publish(Context& c) {
         std::size_t row{};
     };
     std::vector<RareNear> rareNears;
-    // The rows of the members of the groups, keyed by the member itself: the
-    // kind of the pet and the place it stands at.
-    //
-    // The maps share one set of coordinates, and a group of one map and a
-    // group of the other can hold the same pet at the same place. The two
-    // are one pet, so they are one row.
-    using MemberKey = std::tuple<std::int32_t, std::int64_t, std::int64_t, std::int64_t>;
+    // Co-located members of different maps or slots are independent spawns.
+    using MemberKey = std::tuple<std::int32_t, std::int32_t, std::int32_t,
+        std::int64_t, std::int64_t, std::int64_t>;
     std::map<MemberKey, std::size_t> membersByKey;
     // The reach of the nearness. The record of the map says where a pet
     // stood when the walk came to it, and the pet walks about after that:
@@ -6455,6 +6459,8 @@ void Publish(Context& c) {
     // walked over, and a pet wanders a little.
     constexpr double kMemberReach = 25.0;
     const auto addRow = [&](const Target& target) {
+        if (settings.currentMapOnly && !settings.showOtherMaps && c.worldId_ &&
+            target.worldId && target.worldId != c.worldId_) return;
         // The one place the game fills with a placeholder. It is left out
         // wherever the row comes from, for the list holds rows that were
         // remembered from the last time as well.
@@ -6518,6 +6524,9 @@ void Publish(Context& c) {
             for (std::size_t index = 0; index < rareNears.size(); ++index) {
                 const auto& other = rareNears[index];
                 if (other.petId != row.petId) continue;
+                const auto& seen = c.targets_[other.row];
+                if (seen.worldId != row.worldId || seen.specialType != row.specialType) continue;
+                if (seen.kind == row.kind && seen.objectId && row.objectId && seen.objectId != row.objectId) continue;
                 if (other.alive && row.kind == "entity") continue;
                 const auto dx = other.x - row.position[0];
                 const auto dy = other.y - row.position[1];
@@ -6531,7 +6540,13 @@ void Publish(Context& c) {
                 auto& other = rareNears[best];
                 auto& existing = c.targets_[other.row];
                 if (betterOf(existing, row)) {
+                    if (row.kind == "entity" && existing.kind != "entity") {
+                        row.spawnObjectId = existing.objectId;
+                        row.memberIndex = existing.memberIndex;
+                        row.boss = existing.boss;
+                    }
                     existing = row;
+                    rowsByKey.emplace(key, other.row);
                     other.x = row.position[0];
                     other.y = row.position[1];
                     other.z = row.position[2];
@@ -6635,7 +6650,8 @@ void Publish(Context& c) {
                 if (matchPet) {
                     const auto base = c.enemyBasePet_.find(candidate.configId);
                     if (base == c.enemyBasePet_.end() || base->second != observation->petId) continue;
-                } else if (!observation->enemyId || candidate.configId != observation->enemyId) continue;
+                } else if (!observation->enemyId ||
+                    MemberEnemy(c, candidate.configId) != MemberEnemy(c, observation->enemyId)) continue;
                 specialMember = &candidate;
                 if (candidate.memberIndex == rare->second.index) { matches = 1; break; }
                 ++matches;
@@ -6659,7 +6675,7 @@ void Publish(Context& c) {
             row.mapId = static_cast<std::int32_t>(c.targets_.size() + 1);
             row.objectId = objectId;
             row.worldId = worldId;
-            row.enemyId = member.configId;
+            row.enemyId = MemberEnemy(c, member.configId);
             row.groupId = member.configId;
             row.specialType = member.rarity;
             row.boss = member.boss;
@@ -6741,9 +6757,9 @@ void Publish(Context& c) {
             // place with a new one.
             // The name of the pet.
             {
-                const auto base = c.enemyBasePet_.find(member.configId);
+                const auto base = c.enemyBasePet_.find(row.enemyId);
                 if (base != c.enemyBasePet_.end()) row.petId = base->second;
-                row.name = row.petName = PetNameOf(c, row.petId, member.configId);
+                row.name = row.petName = PetNameOf(c, row.petId, row.enemyId);
             }
             if (row.petId) {
                 const std::string place = std::to_string(row.worldId) + ":" +
@@ -6769,26 +6785,17 @@ void Publish(Context& c) {
                         : c.text.Text("state.unknown", "Unknown");
                 }
             }
-            // A group that holds one pet is that pet, and the record of the
-            // object is the record of it: a place whose pet was taken holds
-            // nothing, and the row of it sends the player to an empty place.
-            //
-            // A group that holds several pets is not read this way: its record
-            // says nothing about one member of it.
-            if (row.petId && entry.second.size() == 1) {
-                const auto known = c.known_.find(std::make_pair(row.worldId, objectId));
-                if (known != c.known_.end() && known->second.petId == row.petId &&
-                    known->second.completion == c.text.Text("state.caught", "Caught")) {
-                    row.completion = known->second.completion;
-                }
+            // A cached catch belongs only to the indicated rare slot. Normal
+            // members and bosses use the countdown above, including after expiry.
+            if (!row.boss && row.specialType > 0 && row.petId && observation &&
+                observation->petId == row.petId && observation->specialType == row.specialType &&
+                (entry.second.size() == 1 ||
+                    (rare != c.groupRares_.end() && rare->second.index == row.memberIndex)) &&
+                observation->completion == c.text.Text("state.caught", "Caught")) {
+                row.completion = observation->completion;
             }
             ++index;
-            // The key of a member row is the member itself: the kind of the
-            // pet and the place it stands at. The number of the map is not in
-            // it, for the maps share one set of coordinates and a group of
-            // one map can hold the same pet at the same place as a group of
-            // the other. The two are one pet, so they are one row.
-            const MemberKey memberKey{row.petId,
+            const MemberKey memberKey{row.worldId, row.memberIndex, row.petId,
                 static_cast<std::int64_t>(row.position[0] * 100.0),
                 static_cast<std::int64_t>(row.position[1] * 100.0),
                 static_cast<std::int64_t>(row.position[2] * 100.0)};
@@ -6936,10 +6943,11 @@ void Publish(Context& c) {
     for (auto& target : c.targets_) {
         if (target.kind != "FixedEnemies" && target.kind != "RandomEnemies" &&
             target.kind != "group" && target.kind != "member") continue;
-        if (!target.petId) continue;
+        if (!target.petId || target.worldId != c.worldId_) continue;
         const auto found = c.nearestByPet_.find(target.petId);
         if (found == c.nearestByPet_.end()) continue;
         const auto& creature = found->second;
+        if (creature.specialType != target.specialType) continue;
         const auto dx = creature.position[0] - target.position[0];
         const auto dy = creature.position[1] - target.position[1];
         const auto dz = creature.position[2] - target.position[2];
@@ -6960,15 +6968,19 @@ void Publish(Context& c) {
     // The row is read here, after the place of it was corrected with the pet
     // that is alive: the place the player is sent to is the place of the
     // correction, and the row is only read when the player stands on it.
-    if (c.aliveRead_ && c.aliveTotal_ > 0 && !c.loading_ && c.playerKnown_ && c.worldId_) {
+    if (!c.emptyUntil_.empty() && c.aliveRead_ && c.aliveTotal_ > 0 &&
+        !c.loading_ && c.playerKnown_ && c.worldId_) {
         // Whether the group of a row stands in the world at all: at least one
         // member of it is a living creature by the place of the group. A group
         // with no member is a group the game has not made, and the rows of it
         // say nothing about the pets of it.
         std::map<std::pair<std::int32_t, std::int32_t>, bool> groupHere;
         for (auto& target : c.targets_) {
-            if (target.kind != "member" || !target.petId) continue;
-            if (target.worldId != c.worldId_) continue;
+            if (target.kind != "member" || !target.petId || target.worldId != c.worldId_) continue;
+            const std::string place = std::to_string(target.worldId) + ":" +
+                std::to_string(target.objectId) + ":" + std::to_string(target.petId) + ":" +
+                std::to_string(target.memberIndex);
+            if (!c.emptyUntil_.contains(place)) continue;
             const auto groupKey = std::make_pair(target.worldId, target.objectId);
             auto here = groupHere.find(groupKey);
             if (here == groupHere.end()) {
@@ -6977,7 +6989,7 @@ void Publish(Context& c) {
                 if (members != c.groupMembers_.end()) {
                     for (const auto& member : members->second) {
                         for (const auto& creature : c.alive_) {
-                            if (creature.enemyId != member.configId) continue;
+                            if (creature.enemyId != MemberEnemy(c, member.configId)) continue;
                             const auto dx = creature.position[0] - target.position[0];
                             const auto dy = creature.position[1] - target.position[1];
                             const auto dz = creature.position[2] - target.position[2];
@@ -7006,18 +7018,13 @@ void Publish(Context& c) {
             for (const auto& creature : c.alive_) {
                 if (target.enemyId && creature.enemyId != target.enemyId) continue;
                 if (!target.enemyId && creature.petId != target.petId) continue;
-                if (target.specialType > 0 && creature.specialType != target.specialType) continue;
+                if (creature.specialType != target.specialType) continue;
                 const auto dx = creature.position[0] - target.position[0];
                 const auto dy = creature.position[1] - target.position[1];
                 const auto dz = creature.position[2] - target.position[2];
                 if (dx * dx + dy * dy + dz * dz <= 35.0 * 35.0) { there = true; break; }
             }
-            const std::string place = std::to_string(target.worldId) + ":" +
-                std::to_string(target.objectId) + ":" + std::to_string(target.petId) + ":" +
-                std::to_string(target.memberIndex);
-            if (there) {
-                if (c.emptyUntil_.erase(place)) c.publishRequested.store(true);
-            }
+            if (there && c.emptyUntil_.erase(place)) c.publishRequested.store(true);
             // A place that holds no pet is not a catch: the game may not have
             // loaded its group yet. Only the catch itself starts the ten
             // minutes, at the moment the server says the catch is done.
@@ -7719,6 +7726,58 @@ CabbirdStatusV1 CABBIRD_CALL CatchWork(void* user, const CabbirdIl2CppApiV2* api
     return Ok();
 }
 
+// Apply only an acknowledged catch to the selected spawn and live sighting.
+void RecordConfirmedCatch(Context& c) {
+    const auto objectId = c.catchObjectId_.exchange(0);
+    const auto world = c.catchWorldId_.exchange(0);
+    const auto pet = c.catchPetId_.exchange(0);
+    const auto slot = c.catchMemberIndex_.exchange(0);
+    const auto boss = c.catchBoss_.exchange(false);
+    const auto rarity = c.catchRarity_.load();
+    const auto entity = c.catchEntityId_.exchange(0);
+    c.publishRequested.store(true);
+    if (entity) {
+        const auto same = [&](const Target& t) { return t.worldId == world && t.objectId == entity; };
+        std::erase_if(c.aliveTargets_, same);
+        const auto found = c.liveFound_.find({world, pet, rarity});
+        if (found != c.liveFound_.end() && same(found->second)) c.liveFound_.erase(found);
+        if (world == c.worldId_) {
+            std::erase_if(c.alive_, [entity](const auto& t) { return t.entityId == entity; });
+            const auto nearest = c.nearestByPet_.find(pet);
+            if (nearest != c.nearestByPet_.end() && nearest->second.entityId == entity)
+                c.nearestByPet_.erase(nearest);
+        }
+    }
+    // A live creature can be unrelated to a group with the same numeric ID.
+    if (!objectId) return;
+    const auto group = std::make_pair(world, objectId);
+    if (!boss && rarity > 0) {
+        const auto known = c.known_.find(group);
+        const auto rare = c.groupRares_.find(group);
+        if (known != c.known_.end() && known->second.specialType == rarity &&
+            (!known->second.petId || known->second.petId == pet) &&
+            (rare == c.groupRares_.end() || rare->second.index < 0 || rare->second.index == slot)) {
+            known->second.completion = c.text.Text("state.caught", "Caught");
+            SaveKnown(c);
+            return;
+        }
+        if (const auto members = c.groupMembers_.find(group); members != c.groupMembers_.end()) {
+            for (auto& member : members->second) {
+                if (member.memberIndex != slot || member.rarity != rarity ||
+                    MemberEnemy(c, member.configId) != c.catchConfigId_.load()) continue;
+                member.caught = true;
+                SaveKnown(c);
+                return;
+            }
+        }
+    }
+    if (pet) {
+        const auto place = std::to_string(world) + ":" + std::to_string(objectId) + ":" +
+            std::to_string(pet) + ":" + std::to_string(slot);
+        c.emptyUntil_[place] = GetTickCount64() + (boss ? kBossHideMs : kEmptyHideMs);
+    }
+}
+
 // One native transaction is polled until settlement or refund relinquishes it.
 CabbirdStatusV1 CABBIRD_CALL CatchPollWork(void* user, const CabbirdIl2CppApiV2* api) noexcept {
     auto& c = *static_cast<Context*>(user);
@@ -7806,33 +7865,7 @@ CabbirdStatusV1 CABBIRD_CALL CatchPollWork(void* user, const CabbirdIl2CppApiV2*
                                             : CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
                             StringView(detail));
             }
-            // The pet is caught, so it is not on the map any more. The record
-            // of it says so, for the server only knows the groups that are
-            // near the player, and the record is what the next session reads.
-            if (stage == "done" && success == "true") {
-                const auto objectId = c.catchObjectId_.exchange(0);
-                const auto worldId = c.catchWorldId_.exchange(0);
-                const auto petId = c.catchPetId_.exchange(0);
-                const auto memberIndex = c.catchMemberIndex_.exchange(0);
-                const auto boss = c.catchBoss_.exchange(false);
-                if (objectId) {
-                    // A pet that was caught comes back: the game fills the
-                    // place with a new one ten minutes after the catch. A rare
-                    // pet is gone for good; an ordinary one is hidden for the
-                    // ten minutes and then comes back.
-                    const auto known = c.known_.find(std::make_pair(worldId, objectId));
-                    if (known != c.known_.end() && known->second.specialType != 0) {
-                        known->second.completion = c.text.Text("state.caught", "Caught");
-                    } else if (petId) {
-                        const std::string place = std::to_string(worldId) + ":" +
-                            std::to_string(objectId) + ":" + std::to_string(petId) + ":" +
-                            std::to_string(memberIndex);
-                        c.emptyUntil_[place] = GetTickCount64() +
-                            (boss ? kBossHideMs : kEmptyHideMs);
-                    }
-                    c.publishRequested.store(true);
-                }
-            }
+            if (stage == "done" && success == "true") RecordConfirmedCatch(c);
             // The server answered and the pet was not caught. The pet still
             // stands at the place of its row, so the catch is tried again
             // while tries are left.
@@ -8080,9 +8113,8 @@ void LoadMapData(Context& c) {
                 members.push_back(entry);
             }
             if (members.empty()) continue;
+            c.packagedGroups_.emplace(key, members);
             c.groupMembers_[key] = std::move(members);
-            c.mapDataGroupKeys_.insert(key);
-            c.mapDataGroups_ += 1;
             ++groups;
         }
         c.mapDataLoaded_ = !file.bad() && groups > 0;
@@ -8132,7 +8164,8 @@ void DropCopiedGroups(Context& c) {
         }
         if (recorded.size() != 1) continue;
         for (const auto& other : entry.second) {
-            if (other.first != recorded.front()) drop.push_back({other.first, entry.first});
+            const auto key = std::make_pair(other.first, entry.first);
+            if (other.first != recorded.front() && !c.packagedGroups_.contains(key)) drop.push_back(key);
         }
     }
     if (drop.empty()) return;
@@ -8411,27 +8444,37 @@ void LoadKnown(Context& c) {
     DropCopiedGroups(c);
 }
 
-// The record of the map, as a document.
-//
-// The document is made in the game domain, for it is made of what the game
-// has told the plugin, and the way the settings are saved is the same: the
-// document is made where the state is, and the writing of it is given to the
-// worker domain, for the game domain must not do file I/O.
-std::string BuildCache(Context& c) {
-    try {
-    Json cache = Json::object();
-    // The day of the record. The places of the pets do not change from one
-    // day to the next, but which pets are there does.
-    {
+// Copy the game-owned data before dispatch. JSON construction and formatting can
+// take an entire frame on a full map and must never read a changing Context.
+struct CacheSnapshot {
+    std::string day, caught, unknown;
+    std::uint32_t spawnResetHour_, spawnResetUtcOffsetMinutes_;
+    decltype(Context::known_) known_;
+    decltype(Context::enemyBasePet_) enemyBasePet_;
+    decltype(Context::groupMembers_) groupMembers_;
+    decltype(Context::groupMarks_) groupMarks_, coarseMarks_;
+    decltype(Context::visitedGroups_) visitedGroups_;
+    decltype(Context::groupRares_) groupRares_;
+
+    explicit CacheSnapshot(Context& c)
+        : caught(c.text.Text("state.caught", "Caught")), unknown(c.text.Text("state.unknown", "Unknown")),
+          spawnResetHour_(c.spawnResetHour_), spawnResetUtcOffsetMinutes_(c.spawnResetUtcOffsetMinutes_),
+          known_(c.known_), enemyBasePet_(c.enemyBasePet_), groupMembers_(c.groupMembers_),
+          groupMarks_(c.groupMarks_), coarseMarks_(c.coarseMarks_),
+          visitedGroups_(c.visitedGroups_), groupRares_(c.groupRares_) {
+        for (auto& [key, target] : known_) target.entityId = 0;
         std::scoped_lock lock(c.cacheDayMutex_);
-        cache["day"] = c.cacheDay_.empty()
-            ? SpawnDay(c.spawnResetHour_, c.spawnResetUtcOffsetMinutes_)
-            : c.cacheDay_;
+        day = c.cacheDay_.empty() ? SpawnDay(spawnResetHour_, spawnResetUtcOffsetMinutes_) : c.cacheDay_;
     }
+};
+
+std::string BuildCache(const CacheSnapshot& c) {
+    Json cache = Json::object();
+    cache["day"] = c.day;
     cache["resetHour"] = c.spawnResetHour_;
     cache["resetUtcOffsetMinutes"] = c.spawnResetUtcOffsetMinutes_;
     Json pets = Json::object();
-    const auto caughtText = c.text.Text("state.caught", "Caught");
+    const auto& caughtText = c.caught;
     for (const auto& entry : c.known_) {
         const auto& target = entry.second;
         const bool caught = target.specialType != 0 && target.completion == caughtText;
@@ -8443,7 +8486,7 @@ std::string BuildCache(Context& c) {
             {"petId", target.petId}, {"enemyId", target.enemyId},
             {"kind", target.kind}, {"name", target.name},
             {"petName", target.petName},
-            {"completion", caught ? caughtText : c.text.Text("state.unknown", "Unknown")},
+            {"completion", caught ? caughtText : c.unknown},
             // Whether the pet was caught, without a language: the text of the
             // state is the one of the session that wrote the record, and the
             // record is read in a session of another language sometimes.
@@ -8515,30 +8558,23 @@ std::string BuildCache(Context& c) {
     }
     cache["rares"] = std::move(rares);
     return cache.dump(2);
-    } catch (...) {
-        // A record that cannot be built is not worth stopping for.
-        return {};
-    }
 }
 
-// The write of the record of the map, in the worker domain.
-//
-// The document is made in the game domain, for it is made of what the game
-// has told the plugin, and the writing of it is given to the worker domain of
-// the host, for the game domain must not do file I/O.
+// Worker and the final Lifecycle flush share exactly the same write and retry path.
 void CABBIRD_CALL WriteCacheTask(void* raw, CabbirdGenerationHandleV1) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
         std::scoped_lock ioLock(c.cacheIoLock_);
         for (;;) {
-            std::string document;
+            std::unique_ptr<CacheSnapshot> snapshot;
             {
                 std::scoped_lock lock(c.cacheLock_);
-                if (c.cachePending_.empty()) { c.cacheWriteScheduled_ = false; return; }
-                document = std::exchange(c.cachePending_, {});
+                if (!c.cachePending_) { c.cacheWriteScheduled_ = false; return; }
+                snapshot = std::move(c.cachePending_);
             }
             auto status = Status(CABBIRD_STATUS_V1_FAILED);
             try {
+                const auto document = BuildCache(*snapshot);
                 if (c.storage && c.storage->write_atomic)
                     status = c.storage->write_atomic(c.storage->user, StringView("rarity-scan-cache.json"),
                         {reinterpret_cast<const std::uint8_t*>(document.data()), document.size()});
@@ -8546,7 +8582,7 @@ void CABBIRD_CALL WriteCacheTask(void* raw, CabbirdGenerationHandleV1) noexcept 
             if (Succeeded(status)) continue;
             {
                 std::scoped_lock lock(c.cacheLock_);
-                if (c.cachePending_.empty()) c.cachePending_ = std::move(document);
+                if (!c.cachePending_) c.cachePending_ = std::move(snapshot);
                 c.cacheWriteScheduled_ = false;
             }
             if (c.core && c.core->log) c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
@@ -8559,18 +8595,13 @@ void CABBIRD_CALL WriteCacheTask(void* raw, CabbirdGenerationHandleV1) noexcept 
     }
 }
 
-// The record of the map is written, in the worker domain.
-//
-// The document is made in the game domain, for it is made of what the game
-// has told the plugin, and the writing of it is given to the worker domain of
-// the host, for the game domain must not do file I/O.
+// Only the latest pending observation is needed when several scans complete together.
 void SaveKnown(Context& c) {
     if (!c.storage || !c.storage->write_atomic || !c.scheduler || !c.scheduler->schedule) return;
-    const auto document = BuildCache(c);
-    if (document.empty()) return;
+    auto snapshot = std::make_unique<CacheSnapshot>(c);
     {
         std::scoped_lock lock(c.cacheLock_);
-        c.cachePending_ = document;
+        c.cachePending_.swap(snapshot);
         if (c.cacheWriteScheduled_) return;
         c.cacheWriteScheduled_ = true;
     }
@@ -8825,8 +8856,9 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         c.ui->text(c.ui->user, StringView(c.words.Text("settings.keywords_label", "Rarity keywords")));
         c.ui->input_text(c.ui->user, StringView(c.words.Text("settings.keywords", "Keywords")),
             c.keywordBuffer.data(), c.keywordBuffer.size(), 0);
-        if (std::string(c.keywordBuffer.data()) != c.uiSettings.keywords)
-            c.uiSettings.keywords = c.keywordBuffer.data();
+        // Clearing a search must still yield a valid settings document.
+        const std::string_view keywords = c.keywordBuffer[0] ? c.keywordBuffer.data() : kDefaultKeywords;
+        if (keywords != c.uiSettings.keywords) c.uiSettings.keywords = keywords;
         c.ui->checkbox(c.ui->user, StringView(c.words.Text("settings.collectibles", "Also scan the collectible catalogue (slow, off by default)")), &c.uiSettings.collectibles);
 
         c.ui->checkbox(c.ui->user, StringView(c.words.Text("settings.show_taken", "Also show the pets that were already taken")), &c.uiSettings.showTaken);
@@ -9050,7 +9082,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             // again from the beginning. The places of the pets do not change
             // from one day to the next, so the record is emptied only when it
             // is wrong.
-            if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("action.clear_map", "Empty the record of the map")), 0, 0, !busy)) {
+            if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("action.clear_map", "Clear map records and scan again")), 0, 0, !busy)) {
                 c.clearMap_.store(true);
             }
             const auto& sweepLabel = sweeping
@@ -9255,8 +9287,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         // The settings the player has changed are given to the host, so they
         // are still there the next time the game is started.
         if (!(c.saved_ == c.uiSettings)) {
-            c.saved_ = c.uiSettings;
-            static_cast<void>(c.saves.Queue(Json(c.uiSettings).dump()));
+            if (c.saves.Queue(Json(c.uiSettings).dump())) c.saved_ = c.uiSettings;
             // A setting the list is cut by changes the list, so it is built
             // again now and not at the next walk over the map.
             c.publishRequested.store(true);
@@ -9396,7 +9427,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** out) noex
             !c->ui->table_next_row || !c->ui->table_next_column || !c->ui->end_table ||
             !c->windows || !c->windows->register_window || !c->windows->release_window || !c->windows->state ||
             !c->windows->begin || !c->windows->end ||
-            !c->config || !c->config->register_schema || !c->config->read ||
+            !c->config || !c->config->register_schema || !c->config->read || !c->config->write_atomic ||
             !c->il2cpp || !c->il2cpp->with_runtime || !c->il2cpp->with_runtime_v2 || !c->il2cpp->release_handles ||
             !c->lifecycle || !c->lifecycle->register_stop_cleanup || !c->lifecycle->unregister_stop_cleanup ||
             !c->player || !c->player->snapshot || !c->teleport || !c->teleport->teleport)
@@ -9551,26 +9582,11 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         } catch (...) {
             stopStatus = Status(CABBIRD_STATUS_V1_FAILED);
         }
-        try {
-            std::scoped_lock ioLock(c.cacheIoLock_);
-            std::string document;
-            {
-                std::scoped_lock lock(c.cacheLock_);
-                document = std::move(c.cachePending_);
-                c.cachePending_.clear();
-                c.cacheWriteScheduled_ = false;
-            }
-            if (!document.empty() && c.storage && c.storage->write_atomic) {
-                static_cast<void>(c.storage->write_atomic(c.storage->user,
-                    StringView("rarity-scan-cache.json"),
-                    {reinterpret_cast<const std::uint8_t*>(document.data()), document.size()}));
-            }
-        } catch (...) {
+        WriteCacheTask(&c, {});
+        {
+            std::scoped_lock lock(c.cacheLock_);
+            if (c.cachePending_) stopStatus = Status(CABBIRD_STATUS_V1_FAILED);
         }
-        // The record is written while the plugin runs, not here: a task of the
-        // worker domain asked for during the stop may never be answered, and
-        // the stop must not wait for it.
-        //
         // Complete the independent cleanup steps even if a GC release failed;
         // returning that failure keeps the context and its remaining ownership.
         try {
@@ -9588,16 +9604,12 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
             }
         }
         try {
-            if (!c.saves.Flush() && c.core && c.core->log) {
-                const std::string detail = "RarityScan stop: settings flush refused";
-                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(detail));
+            if (!c.saves.Flush()) {
+                stopStatus = Status(CABBIRD_STATUS_V1_FAILED);
+                if (c.core && c.core->log) c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
+                    StringView("RarityScan stop: settings flush refused"));
             }
-        } catch (...) {
-            if (c.core && c.core->log) {
-                const std::string detail = "RarityScan stop: the settings could not be flushed";
-                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(detail));
-            }
-        }
+        } catch (...) { stopStatus = Status(CABBIRD_STATUS_V1_FAILED); }
         try {
             if (c.window.id) {
                 const auto status = c.windows->release_window(c.windows->user, c.window);
@@ -9623,6 +9635,27 @@ void CABBIRD_CALL Unload(void* raw) noexcept {
     try { delete static_cast<Context*>(raw); } catch (...) {}
 }
 
+void ClearObservations(Context& c) {
+    c.groupRares_.clear(); c.visitedGroups_.clear(); c.takenIds_.clear();
+    c.liveGroupIds_.clear(); c.caughtGroupIds_.clear(); c.groupRareCount_ = 0;
+    c.objectCompletion_.clear(); c.emptyUntil_.clear();
+    c.wholeMapRolled_.clear(); c.wholeMapRolls_.clear(); c.sweepRolled_.clear();
+    c.targets_.clear(); c.nodeTargets_.clear(); c.groupTargets_.clear();
+    c.liveTargets_.clear(); c.aliveTargets_.clear();
+    c.liveFound_.clear();
+    c.nearestByPet_.clear();
+    c.alive_.clear();
+    c.aliveRead_ = false;
+    c.aliveTotal_ = c.aliveRare_ = c.aliveCount_ = c.aliveCatchable_ = 0;
+    c.aliveMaxDistance_ = c.alivePetDistance_ = 0.0;
+    c.alivePetsNear20_ = c.alivePetsNear35_ = c.alivePetsNear50_ = c.alivePetsUnder100_ = 0;
+    c.aliveSummary_.clear(); c.aliveRareSummary_.clear();
+    c.lastAliveRead_ = {};
+    c.liveScanned_ = false;
+    c.wholeMapIndex_ = 0; c.wholeMapDone_ = false;
+    c.publishRequested.store(true);
+}
+
 bool RefreshCacheDay(Context& c) {
     const auto today = SpawnDay(c.spawnResetHour_, c.spawnResetUtcOffsetMinutes_);
     bool changed{};
@@ -9641,23 +9674,7 @@ bool RefreshCacheDay(Context& c) {
         target.category = target.rarity;
         target.completion = c.text.Text("state.unknown", "Unknown");
     }
-    c.groupRares_.clear(); c.visitedGroups_.clear(); c.takenIds_.clear();
-    c.liveGroupIds_.clear(); c.caughtGroupIds_.clear(); c.groupRareCount_ = 0;
-    c.objectCompletion_.clear(); c.emptyUntil_.clear();
-    c.wholeMapRolled_.clear(); c.wholeMapRolls_.clear(); c.sweepRolled_.clear();
-    c.targets_.clear(); c.nodeTargets_.clear(); c.groupTargets_.clear();
-    c.liveTargets_.clear(); c.aliveTargets_.clear();
-    c.liveFound_.clear();
-    c.alive_.clear();
-    c.aliveRead_ = false;
-    c.aliveTotal_ = c.aliveRare_ = c.aliveCount_ = c.aliveCatchable_ = 0;
-    c.aliveMaxDistance_ = c.alivePetDistance_ = 0.0;
-    c.alivePetsNear20_ = c.alivePetsNear35_ = c.alivePetsNear50_ = c.alivePetsUnder100_ = 0;
-    c.aliveSummary_.clear(); c.aliveRareSummary_.clear();
-    c.lastAliveRead_ = {};
-    c.liveScanned_ = false;
-    c.wholeMapIndex_ = 0; c.wholeMapDone_ = false;
-    c.publishRequested.store(true);
+    ClearObservations(c);
     return true;
 }
 
@@ -9796,6 +9813,11 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
         if (RefreshCacheDay(c)) SaveKnown(c);
+        if (!c.emptyUntil_.empty()) {
+            const auto now = GetTickCount64();
+            if (std::erase_if(c.emptyUntil_, [now](const auto& entry) { return entry.second <= now; }))
+                c.publishRequested.store(true);
+        }
         // The settings are an immutable snapshot made by the window in the
         // Render domain. The Game domain only reads that snapshot.
         const auto options = c.options.load(std::memory_order_acquire);
@@ -9813,32 +9835,14 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                 c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(detail));
             }
         }
-        // The map is read again from the beginning: everything the walk has
-        // read is forgotten, and the record of it is written empty.
-        //
-        // It is done here and not in the reading of the game, for that only
-        // runs while the map is being read.
         if (c.clearMap_.exchange(false)) {
-            c.groupMembers_.clear();
+            c.groupMembers_ = c.packagedGroups_;
             c.groupMarks_.clear();
-        c.coarseMarks_.clear();
-            c.visitedGroups_.clear();
+            c.coarseMarks_.clear();
             c.known_.clear();
-            c.groupRares_.clear();
-            c.takenIds_.clear();
-            c.objectCompletion_.clear();
-            {
-                std::scoped_lock lock(c.cacheDayMutex_);
-                c.cacheDay_ = SpawnDay(c.spawnResetHour_, c.spawnResetUtcOffsetMinutes_);
-            }
-            c.targets_.clear();
+            ClearObservations(c);
             SaveKnown(c);
-            Publish(c);
-            if (c.core && c.core->log) {
-                const std::string detail =
-                    "RarityScan: the record of the map is empty now, the walk can read it again";
-                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(detail));
-            }
+            c.command.store(Command::Scan);
         }
         if (c.publishRequested.exchange(false)) Publish(c);
         const auto command = c.command.exchange(Command::None);
@@ -10016,7 +10020,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                 // the window is not that place.
                 c.catchPosition_.store(
                     {catchRow.position[0], catchRow.position[1], catchRow.position[2]});
-                c.catchObjectId_.store(catchRow.objectId);
+                c.catchObjectId_.store(catchRow.kind == "entity" ? catchRow.spawnObjectId : catchRow.objectId);
                 c.catchWorldId_.store(catchRow.worldId);
                 c.catchPetId_.store(catchRow.petId);
                 c.catchMemberIndex_.store(catchRow.memberIndex);
@@ -10293,6 +10297,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView("carolbicsi.rarity-scan"), cabbird::sdk::StringView("Rarity Scan"),
-        cabbird::sdk::StringView("CarolBicsi"), cabbird::sdk::StringView("1.3.7"), Load, Start, Stop, Unload, Update, Draw};
+        cabbird::sdk::StringView("CarolBicsi"), cabbird::sdk::StringView("1.3.8"), Load, Start, Stop, Unload, Update, Draw};
     return {CABBIRD_STATUS_V1_OK, 0, {nullptr, 0}};
 }
