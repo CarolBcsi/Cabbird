@@ -6,6 +6,12 @@
 
 用户恢复全量范围。整合本体及所有适用 PR，逐项复核宿主和每个插件的入口、行为、配置与共享依赖，再按证据优化和复验。不得把人工替代、剩余缺口、只拉取引用或编译通过计为完成。游戏内验收由用户负责。处理期间只用现有工作分支和交付目标 origin/main，保留五个原版、独立五合一、旧包和用户状态。
 
+### 2026-12-26 17:36 UTC DamageStats 伤害回放无效果复核
+
+- 用户实机反馈 `DamageStats` 能加载，但战斗回放没有效果。当前运行日志只出现 `carolbcsi.damage-stats` 启动、`Damage Replay Viewer 0.3.74` 加载和 artwork 记录，没有 `DamageStats sample`、live encounter 或 sampling resumed 记录。配置文件 `config/plugins/carolbcsi.damage-stats/config-damage-stats-settings.json` 明确为 `live=true`，因此不是用户把实时记录关闭。
+- 源码复核确认 `cabbird.unity.entities` 与 `cabbird.unity.il2cpp` 在 manifest 中是可选服务，`Load` 只查询一次。游戏适配器启动时服务尚未发布时，两个指针永久为空，`Update` 只设置 unavailable 并静默返回，插件看似加载却从不采样。已在 `plugins/DamageStats/plugin.cpp` 保存 host，并在每次更新缺失时重新查询这两个服务，保留归档查看和可选服务设计，不启用独立的 `cabbird.damage-replay` 倍率插件。
+- `DamageStats` target 已用 `windows-relwithdebinfo` 重建。`.temp/dec26-package.ps1 -Packages @('DamageStats')` 返回 `ABI descriptors 1 mismatches 0`、`packages=1 files=11 copied=1 SHA-256 mismatches=0`。`check_plugin_i18n.ps1 -Plugin DamageStats` 与 `check_plugin_profiles.ps1 -Plugin DamageStats` 均通过。当前 runtime 日志在 16:55 UTC 后没有继续写入，因此没有热重载或新战斗采样证据，不能把本次源码、构建和包同步写成游戏内已验证。用户下一场战斗需要确认回放记录出现。
+
 ### 2026-12-26 12:48 UTC 运行中插件问题复核
 
 - 当前运行会话 `local-42940-17982847543083708-1` 的宿主日志确认 `cabbird.combat-tools` 已加载，但 Kibo ring 在启动阶段因 `Managed type unavailable: Lens.Gameplay.Modules.BigWorld.KiboDuelAPI` 被永久置为不可用。配对日服 dump `\.temp/ap-metadata-output/dump.cs` 和 `AzurPromilia-dump.cs` 明确存在该类型、`kiboDuelType`、`m_CurKiboDuelMgr` 及 `IsInKiBoArena`，因此原逻辑把启动时的惰性类型缺失当成整场禁用是源码缺陷。

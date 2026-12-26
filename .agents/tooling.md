@@ -3,6 +3,7 @@
 ## 2026-12-26 当前核验
 
 当前 PowerShell 继续使用已核实的 CMAKE_COMMAND:INTERNAL 和 windows-relwithdebinfo 预设。
+- 2026-12-26 17:36 UTC 复核 `DamageStats` 伤害回放无效果。日志确认插件加载且 `live=true`，但没有采样记录。根因是可选的 `cabbird.unity.entities` 与 `cabbird.unity.il2cpp` 只在 `Load` 查询一次，服务晚于插件发布时会永久空指针。修复后执行 `cmake --build --preset windows-relwithdebinfo --target DamageStats --parallel 4`，再运行 `.temp/dec26-package.ps1 -Packages ([string[]]@('DamageStats'))`，结果为 1 个 descriptor、0 mismatches、11 个运行文件、`SHA-256 mismatches=0`。i18n 与 Profile 检查均通过。日志没有继续产生新会话，未执行或证明游戏内热重载与实际战斗回放。
 - 2026-12-26 运行中问题复核使用 `.build/windows-vs2022/game-package/Cabbird/logs/cabbird-runtime.jsonl`，当前会话为 `local-42940-17982847543083708-1`。`CombatTools` 的 KiboDuelAPI 早期缺失已按惰性日服类型处理为 2 秒退避重试，使用 `cmake --build --preset windows-relwithdebinfo --target CombatTools --parallel 4`，随后执行 `.temp/dec26-package.ps1 -Packages ([string[]]@('CombatTools','HomeKiboPlanner'))`，结果为 2 个 descriptor、0 mismatches、11 个运行文件、SHA-256 `missing=0 different=0`。该同步不覆盖用户配置。
 - 当前日志中 `HomeAutomation` 的分时字段和 `SpecialKiboMarkers` 的全图定位开始/完成区间仅作性能证据。用户本轮要求先修功能，暂不因这些记录改动卡顿路径。后续若重新定位卡顿，优先使用同一会话的 `platform.game_tick_stall` 记录和 `slowest_update`，区分宿主帧未到达与插件回调耗时。
 #349 合并前在现有主构建树重建 AutoGift，.temp/dec26-gift.cmd 重新编译后执行 22 项离线检查。增量校验使用 .temp/dec26-package.ps1 -Packages AutoGift，从 CMake 的 PACKAGE_NAME 取白名单，对主构建包先 validate 和入口握手，再仅复制变化的运行文件，复核 SHA-256 和常用包入口。4 文件中复制 2 个，DLL 5BAB823AAAE5107310C68D693FE6BBAEA47241C128D29C38F6B6588EBE986CAC。此脚本不替代新安装目录清单对照，不触及旧额外包或用户设置。

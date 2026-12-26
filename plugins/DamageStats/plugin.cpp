@@ -256,6 +256,7 @@ struct BackgroundLimits {
 };
 
 struct Context {
+    const CabbirdHostApiV1* host{};
     BackgroundLimits limits;
     struct FilmSlot {
         std::vector<std::uint32_t> pixels;
@@ -5137,6 +5138,13 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
     auto& c = *static_cast<Context*>(raw);
     if (c.stopping.load()) return;
     try {
+        // These services are optional so archive viewing can still load before
+        // the game adapter is ready. Re-query them after startup instead of
+        // latching a missing service and silently disabling live sampling.
+        if (c.host) {
+            if (!c.entities) c.entities = Query<CabbirdUnityEntitiesServiceV1>(c.host, CABBIRD_UNITY_ENTITIES_SERVICE_V1_ID);
+            if (!c.il2cpp) c.il2cpp = Query<CabbirdIl2CppServiceV1>(c.host, CABBIRD_IL2CPP_SERVICE_V1_ID);
+        }
         const auto now = std::chrono::steady_clock::now();
         if (const auto start = c.forgottenStart.exchange(0); start && c.live.Forget(start))
             c.ranking.store(std::make_shared<const damage_stats::Fights>(c.live.Snapshot()));
@@ -6861,6 +6869,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
     *output = nullptr;
     try {
         auto c = std::make_unique<Context>(host);
+        c->host = host;
         c->input = Query<CabbirdInputServiceV1>(host, CABBIRD_INPUT_SERVICE_V1_ID);
         c->entities = Query<CabbirdUnityEntitiesServiceV1>(host, CABBIRD_UNITY_ENTITIES_SERVICE_V1_ID);
         c->il2cpp = Query<CabbirdIl2CppServiceV1>(host, CABBIRD_IL2CPP_SERVICE_V1_ID);
