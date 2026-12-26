@@ -555,7 +555,7 @@ private:
         const auto note=[&](std::string line){Note(std::move(line));};
         const auto problem=[&](std::string line){problems_.emplace_back(line,std::string{});Note(std::move(line));};
         try{
-            if(s.releaseCaught||work)upkeep_.Release(r,now,{s.releaseCaught!=0,work,s.workRelease!=0,s.workMinScore,&s.workPicks,s.upkeepPreview!=0},[&](int pet){return Rare(r,pet);},note,problem);
+            if(s.releaseCaught||work)upkeep_.Release(r,now,{s.releaseCaught!=0,work,s.workRelease!=0,s.workMinScore,&s.workPicks,s.upkeepPreview!=0,s.releaseKeepRank},[&](int pet){return Rare(r,pet);},note,problem);
             if(s.autoCraft&&QuickCraft(s)){
                 const auto card=s.craftItem?s.craftItem:PickBall(r,s,nullptr,true);
                 upkeep_.Craft(r,card,CardCount(r,card),s.craftThreshold,now,note,problem,s.upkeepPreview!=0);

@@ -411,6 +411,8 @@
     "set.upkeep_preview": "仅预览原生放生与制卡",
     "set.craft_card.auto": "插件当前使用的卡",
     "upkeep.preview.release": "预计放生 {0} 只（预览，未执行）",
-    "upkeep.preview.craft": "预计制作 {0} 张（预览，未执行）"
+    "upkeep.preview.craft": "预计制作 {0} 张（预览，未执行）",
+    "set.release_keep_rank": "放生时按资质保留的最低等级",
+    "release.reason.rank_floor": "{0} 资质及以上"
   }
 }

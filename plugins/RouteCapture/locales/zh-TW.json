@@ -411,6 +411,8 @@
     "set.upkeep_preview": "僅預覽原生放生與製卡",
     "set.craft_card.auto": "插件目前使用的卡",
     "upkeep.preview.release": "預計放生 {0} 隻（預覽，未執行）",
-    "upkeep.preview.craft": "預計製作 {0} 張（預覽，未執行）"
+    "upkeep.preview.craft": "預計製作 {0} 張（預覽，未執行）",
+    "set.release_keep_rank": "放生時按資質保留的最低等級",
+    "release.reason.rank_floor": "{0} 資質及以上"
   }
 }

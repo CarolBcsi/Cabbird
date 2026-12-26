@@ -68,10 +68,11 @@ constexpr bool kRoute = false;
 constexpr std::string_view kContract = "sakuya.capture.v1", kId = "sakuya.capture", kName = "Capture",
                            kConfigId = "capture-settings", kWindowId = "azur-capture";
 #endif
-constexpr std::string_view kVersion = route_capture::kWorkKibo || route_capture::kBossKibo ? "0.1.2" : "0.4.7";
+constexpr std::string_view kVersion = route_capture::kWorkKibo || route_capture::kBossKibo ? "0.1.2" : "0.4.8";
 // The builds whose stops come from a fixed choice instead of the route planner and the name lists.
 constexpr bool kFixedRoute = route_capture::kWorkKibo || route_capture::kBossKibo;
-constexpr std::string_view kAuthor = route_capture::kWorkKibo ? "Sakuya, Lienchu / KaynXu / CarolBicsi" : "Sakuya / KaynXu / CarolBicsi";
+constexpr std::string_view kAuthor = route_capture::kWorkKibo ? "Sakuya, Lienchu / KaynXu / CarolBicsi" : route_capture::kBossKibo
+        ? "Sakuya / KaynXu / CarolBicsi" : "Sakuya / KaynXu / Stars426 / CarolBicsi";
 constexpr int kSpotMode = 5;
 constexpr std::size_t kMaximumTargets = 40;
 constexpr std::size_t kNameBytes = 64;
@@ -185,6 +186,7 @@ Json Schema() {
         properties["workRelease"] = ToggleSchema();
         properties["workPicks"] = {{"type", "array"}, {"maxItems", kMaximumWorkPicks}, {"items", IntegerSchema(1, kMaximumWorkPick)}};
     }
+    schema["properties"]["releaseKeepRank"] = IntegerSchema(7, 9);
     if constexpr (route_capture::kBossKibo) {
         auto& properties = schema["properties"];
         properties["bossRounds"] = IntegerSchema(1, 99);
@@ -203,7 +205,7 @@ Json Schema() {
         "verifyCapture", "spotAttempts", "spotBatch", "groupKill", "spotStagger", "waitPoints", "targetFilter",
         "routeFilter", "addToKill", "skipSpecialTypes", "specialMask", "mapRadius", "dexRadius", "mapWait",
         "dexWait", "spotKillRadius", "spotKillHits", "ballList", "catalogPetId", "hideDamageText", "skipMonthCard", "spotLandSeconds",
-        "scanGapSeconds", "scanBudgetMs", "scanBatch", "captureLimit", "releaseCaught", "upkeepPreview", "craftQuick", "craftItem", "tpLoadSeconds", "shinyPrismatic",
+        "scanGapSeconds", "scanBudgetMs", "scanBatch", "captureLimit", "releaseCaught", "releaseKeepRank", "upkeepPreview", "craftQuick", "craftItem", "tpLoadSeconds", "shinyPrismatic",
         "tpRetries", "tpRetryGap", "smallWindow", "dualMap", "mineMap", "mineOres",
         "minePause", "mapTrip", "mapSettle", "mapTimeout", "mapArrive",
         "mineSettle", "mineTimeout", "mineArrive"};
@@ -239,7 +241,7 @@ bool Valid(const Settings& s) {
         s.routeElement > 9 || s.routeKinds < 1 || s.routeKinds > 15 || s.purpose < 0 || s.purpose > 1 ||
         s.routeFamilies.size() > kMaximumRouteFamilies || s.killTargets.size() > kMaximumTargets ||
         s.routeAction < 0 || s.routeAction > 1 || s.idleMineReturn < 5 || s.idleMineReturn > 120 ||
-        s.releaseThreshold < 0 || s.releaseThreshold > 600 || s.craftThreshold < 0 ||
+        s.releaseThreshold < 0 || s.releaseThreshold > 600 || s.releaseKeepRank < 7 || s.releaseKeepRank > 9 || s.craftThreshold < 0 ||
         s.craftThreshold > kMaximumCraftThreshold || s.releaseCommand.size() > 512 || s.craftCommand.size() > 512 ||
         s.releaseTalents.size() > 32 || s.dexLimit < 1 || s.dexLimit > 20 ||
         s.spotAttempts < 1 || s.spotAttempts > 100 || !Range(s.spotStagger, 0.1, 10) ||
@@ -2087,6 +2089,13 @@ bool Selected(Context& c, const std::string& label, bool selected) {
                                : ui->button(ui->user, StringView((selected ? "> " : "") + label), 0, 0) != 0;
 }
 void SameLine(Context& c) { c.ui->same_line(c.ui->user, 0, -1); }
+void DrawKeepRank(Context& c, int& value) {
+    constexpr const char* ranks[] = {"S##keep7", "SS##keep8", "SSS##keep9"};
+    for (int rank = 7; rank <= 9; ++rank) {
+        if (rank != 7) SameLine(c);
+        if (Selected(c, ranks[rank - 7], value == rank)) value = rank;
+    }
+}
 void Check(Context& c, const std::string& label, int& value) { c.ui->checkbox(c.ui->user, StringView(label), &value); }
 void Slider(Context& c, const std::string& label, float& value, float low, float high) {
     c.ui->set_next_item_width(c.ui->user, 200);
@@ -2913,6 +2922,10 @@ void DrawOther(Context& c) {
     Check(c, c.w.Text("set.hide_damage_text", "Hide damage numbers while capturing"), s.hideDamageText);
     Check(c, c.w.Text("set.skip_month_card", "Skip the month card animation and reward window while capturing"), s.skipMonthCard);
     Check(c, c.w.Text("set.release_caught", "Release this run's ordinary captures"), s.releaseCaught);
+    if (s.releaseCaught) {
+        Text(c, c.w.Text("set.release_keep_rank", "Aptitude kept when releasing"));
+        DrawKeepRank(c, s.releaseKeepRank);
+    }
     Check(c, c.w.Text("set.upkeep_preview", "Preview native release and card crafting"), s.upkeepPreview);
     Check(c, c.w.Text("set.auto_enter", "Enter the game automatically"), s.autoEnter);
     Check(c, c.w.Text("set.auto_release", "Release selected kibo when storage is full"), s.autoRelease);
