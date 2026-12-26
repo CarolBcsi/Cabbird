@@ -255,6 +255,8 @@
     "tab.home": "家園",
     "care.settings.enabled": "啟用奇波照料",
     "care.settings.show_native_hud": "顯示原生好感提示",
-    "care.key.mouse": "滑鼠 {0}"
+    "care.key.mouse": "滑鼠 {0}",
+    "settings.replant_seeds_expand": "展開種子設定",
+    "settings.replant_seeds_collapse": "收起種子設定"
   }
 }

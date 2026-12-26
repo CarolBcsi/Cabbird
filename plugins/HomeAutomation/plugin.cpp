@@ -129,6 +129,7 @@ struct Context {
     int clearPendingCount{}, clearTotal{};
     Reading reading;
     std::vector<SeedOption> seedOptions;
+    bool replantSeedsExpanded{};
     std::set<std::pair<int, int>> openSeedGroups;  // Render-owned navigation state.
     std::chrono::steady_clock::time_point seedRefreshNext{};
     std::vector<cabbird::plugins::home::SellEntry> sellItems;
@@ -960,6 +961,12 @@ void DrawReplantSeeds(Context& c, const CabbirdUiServiceV1* ui, const Settings& 
     ui->text(ui->user, StringView(c.text.Text("replant.group", "Replant seed choices")));
     ui->text(ui->user, StringView(c.text.Text("replant.hint",
         "Select seeds to restrict automatic replanting. Leave all unchecked to use the original choice.")));
+    const auto foldLabel = c.replantSeedsExpanded
+        ? c.text.Text("settings.replant_seeds_collapse", "Collapse seed settings")
+        : c.text.Text("settings.replant_seeds_expand", "Expand seed settings");
+    if (ui->button_enabled(ui->user, StringView(foldLabel), 0, 0, 1))
+        c.replantSeedsExpanded = !c.replantSeedsExpanded;
+    if (!c.replantSeedsExpanded) return;
     const auto groupKey = [](const SeedOption& seed) {
         return std::pair{seed.cropId, seed.cropId > 0 ? 0 : seed.itemId};
     };
