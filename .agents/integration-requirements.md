@@ -689,3 +689,13 @@ GachaTracker 等待回执时原先没有检查游戏记录页，现检测界面�
 - upstream PR #344 当前 head `87c309c4`，包含约 9500 行 Launcher MOD manager、在线下载和第三方引擎变更。它尚未合入本分支，因为其手工映射、Launcher 架构、许可证和第三方运行时边界仍需逐模块审查，不能用整树覆盖方式合并。该 PR 不计入已完成上游整合。
 - 追加复核发现 EquipHelper manifest 为 `0.3.1` 而 DLL descriptor 仍导出 `0.3.0`，已修正源码入口为 `0.3.1`，重建并同步常用包。构建包和常用包入口夹具现均为 `ABI descriptors 1 mismatches 0`，i18n/Profile 和 `git diff --check` 通过。
 - 提交 `ff0e083e` 与 `b616bf23` 均已推送 `origin/main`，GitHub Windows workflow 分别成功完成。随后仅修改指导书的提交 `7b40b99c` 已推送，当前远端头与本地一致；该文档提交未产生新的 Windows run，不影响前两次源码构建结果。
+
+### 2026-12-25 开放 PR 续接
+
+- 已真实合入最新 `upstream/main`，上游新增的 #339/#342 主线提交成为当前历史祖先。冲突文件保留本地日服适配、种子仓库完整状态机和 EquipHelper 本地逻辑，未用整树覆盖。
+- #349 AutoGift 已移植为原生 C++ 内建插件并登记 CMake。构建、i18n、Profile、包同步和入口握手通过，构建包与常用包 4 个运行文件一致。
+- #351 HomeAutomation 固定补种清单增加默认折叠/展开控制，保留现有 1.6.20 版本和仓库状态机。两份 locale 已补齐。构建和 i18n 通过。
+- #359 PlayerTeleport 已移植 Ctrl+左键地图传送，使用公开 Input snapshot，检查按键边沿、Ctrl 修饰键、capture flags、玩家状态和忙状态后才发起传送。PlayerTeleport 构建、包同步和入口握手通过。
+- 当前三插件包同步结果为 AutoGift 4、HomeAutomation 847、PlayerTeleport 5 个运行文件，均 `missing=0 different=0`。三插件入口合计 `ABI descriptors 3 mismatches 0`。
+- #348 KiboRelease、#350 宿主作者筛选、#352 SpecialKiboMarkers、#356 KiboEggScanner、#317 CaptureNotify、#174 HomeAutomation 仍需继续逐项移植。#353 KiboSkillAuto 含 Lua 运行时资源，与当前 native-only 约束冲突，必须只移植可保留的原生 C++ 功能，不能整树合入。#344 的 Launcher/MOD engine 仍需独立架构、许可证和安全审查。
+- 本轮未进行游戏内验证。构建、入口握手和包哈希不能替代日服客户端中的实际行为与稳定性验证。
