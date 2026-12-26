@@ -584,7 +584,10 @@ private:
         const auto now = GetTickCount64();
         auto commands = pending_.exchange(0);
         if (commands & RescueTask) {
-            // Stop any outstanding action before beginning one explicit recovery.
+            // Recovery consumes this frame. Honor a simultaneous stop and do not
+            // let AfterSkip revive a previous one-shot dialogue action.
+            if (commands & StopBulk) bulk_ = false;
+            skip_once_until_ = 0;
             acceptance_.Reset(native);
             books_.Reset();
             task_hint_ = nullptr;
@@ -683,7 +686,7 @@ private:
                 books_.Reset();
                 task_pending_ = false;
                 task_hint_ = nullptr;
-                commands &= ~AdvanceTask;
+                commands &= ~(AdvanceTask | TeleportTask);
             }
             const auto player = cabbird::plugins::ReadPlayer(player_);
             constexpr auto world_actions = AdvanceTask | RescueTask | TeleportTask;
@@ -759,7 +762,7 @@ private:
             self.auto_skip_intent_ = false;
             self.bulk_ = false; self.task_pending_ = false; self.wants_skip_ = false;
             self.books_.Reset(); self.task_hint_ = nullptr;
-            self.auto_skip_ready_ = false; self.dialog_fallback_ = false;
+            self.auto_skip_ready_ = false; self.dialog_fallback_ = false; self.skip_once_until_ = 0;
             self.timing_ = {};
             self.was_playing_ = false;
             self.section_ready_since_ = 0; self.story_ended_at_ = 0;

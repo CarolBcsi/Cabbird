@@ -28,7 +28,7 @@ namespace {
 using namespace cabbird::sdk;
 
 constexpr auto kId = "cabbird.story-tools";
-constexpr auto kVersion = "1.1.5";
+constexpr auto kVersion = "1.1.6";
 constexpr auto kConfigId = "settings";
 // Keep optional legacy "safeGuard" accepted so v1.5.0 configs still validate on load.
 constexpr std::string_view kSchema = R"({"type":"object","required":["enabled","unlockSkip","autoPlay","speedEnabled","playbackSpeed"],"additionalProperties":false,"properties":{"enabled":{"type":"boolean"},"unlockSkip":{"type":"boolean"},"autoPlay":{"type":"boolean"},"autoSkip":{"type":"boolean"},"autoPick":{"type":"boolean"},"skipAnimation":{"type":"boolean"},"closeTutorial":{"type":"boolean"},"skipGuide":{"type":"boolean"},"safeGuard":{"type":"boolean"},"speedEnabled":{"type":"boolean"},"playbackSpeed":{"type":"number","minimum":1,"maximum":9}}})";

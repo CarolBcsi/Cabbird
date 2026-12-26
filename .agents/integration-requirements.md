@@ -86,7 +86,7 @@
 
 | 源码及版本 | 用户功能 | 本轮检查依据或边界 |
 | --- | --- | --- |
-| AlwaysCrit 1.0.1 | 本人和间接来源、开关与归属 | 攻击来源与字段 Profile，alwayscrit_behavior_contract 覆盖敌方、无身份、读取失败、lease 归还 |
+| AlwaysCrit 1.0.1 | 本人和间接来源、开关与归属 | 攻击来源与字段 Profile，alwayscrit_behavior_contract 覆盖敌方、无身份、读取失败、lease 归还，另测 10 项设置与清理 |
 | AppearanceSuite 1.3.1 | 五个原版能力、单项互斥、分项配置迁移 | #222 #267 #273，HomeSync 所有权、unit 表 865 行、多路径、网格 38 组、五页签 3 宽度及故障恢复 |
 | AppearanceTools 1.1.3 | 独立原版衣柜、背景、皮肤、试用角色与属性 | 冻结原版，角色表与原配置路径保留，按键走原模态录制分支，keys-original 与独立窗口 |
 | AutoGift 1.0.1 | 角色偏好、单次与自动送礼、限额及留存 | #349，JP game 两种限额，按账号、角色和背包扣减核对，空选择、超时及切号 |
@@ -133,7 +133,7 @@
 | LuaConsole 1.0.0 | 原有开发者手动控制台、路径、读取、取消和输出 | 仅既有显式用户操作，StatusBar 合同合计 32 项含 UTF-8、大小和取消，未执行脚本，未打包脚本 |
 | MapMarkers 1.4.6 | 地图标记、筛选、宝箱、蛋表与巡回 | #13 #25 #78 #103 #261，JP 创建位置、背包和奖励，拒绝优先、清空过期状态及绘制 |
 | ModelSwap 0.2.5 | 独立原版模型分类、名字、路径和恢复 | 冻结原版，JP unit 与原模型路径，保留独立设置，和睡衣共享入口的组合操作由五合一承接 |
-| MoveSpeed 1.0.1 | 角色、坐骑、地面及飞行选项 | JP 所有权与服务，movespeed_owner_contract 18 项含禁用、作用域、失效及线程边界 |
+| MoveSpeed 1.0.1 | 角色、坐骑、地面及飞行选项 | JP 所有权与服务，18 项作用域和线程、9 项设置与停止 |
 | NoCameraFade 1.1.1 | 遮挡设置、原值保存与恢复 | #4 #19，JP CameraColliderMain，重开及恢复 8 项 |
 | NoSkillCD 1.0.1 | 角色、奇波和坐骑选项及停止 | #2 #3 #31 #79，现行公开回调、无效句柄、元数据不符及停用，no_skill_current_tick 与 upstream_no_skill_cd_contract |
 | ObjectInspector 1.0.1 | 场景、搜索、点选、检查和多页签 | #287，JP 对象元数据，UI 454 处检查含日文、多字号、窄窗、失效设置，无真实场景操作 |
@@ -146,9 +146,9 @@
 | RouteCapture 0.4.9 | 全图、附近、图鉴、定点、路线、补给及本轮设置 | #120 #148 #277 #280 #298 #323 #361，JP 物种、GUID、捕捉回执，843 项和两套旧版导入 |
 | SpecialDormOutfit 1.2.1 | 独立原版特装、透明度、换人和模型恢复 | #273，冻结原版，包名 SpecialAppearanceandOpacity，Profile 验签和生命周期用例，和组合版分开启用 |
 | SpecialKiboDaily 1.1.0 | 野生、孵蛋、统计、日期和工种筛选 | #328，JP PetData，双 ID 归属、无主旧档、04:00 换日与 SKD4 回读 |
-| SpecialKiboMarkers 1.1.10 | 特殊标记、地图叠加、骑乘、手动刷新和 Alt 选点 | #166 #330 #352，JP 标记和地图，原图标、切图、缩放、焦点及旧入口，specialui 44 项 |
+| SpecialKiboMarkers 1.1.10 | 特殊标记、地图叠加、骑乘、手动刷新和 Alt 选点 | #166 #330 #352，JP 标记和地图，原图标、切图、缩放、焦点及旧入口，specialui 与 specialground 共 84 项 |
 | StatusBar 1.0.1 | 状态项开关、排列、窗口与缩放 | 宿主指标和本地字体，2160 个字体与宽度组合、状态栏与开发控制台合同 |
-| StoryTools 1.1.5 | 对话、选项、教程、任务、恢复和奖励 | #141 #156 #192 #212，JP 进度与输入，story_timing、jp_story_rescue、jp_story_unverified 和面板，已移除的旧接口不算通过 |
+| StoryTools 1.1.6 | 对话、选项、教程、任务、恢复和奖励 | #141 #156 #192 #212，JP 进度与输入，同帧取消 11 项、任务过滤 167 行、剧情时序、救援和面板，#156 已移除的旧接口不恢复 |
 | TrialKibo 1.1.0 | 试用、属性、因子、皮肤、编队、骑乘与导出 | #48，分区 Profile、JP 932 行，旧配置、70 项回放和两处用户 out 保留 |
 | UnityDump 1.1.4 | 筛选、导出任务、索引、停止和错误提示 | #9，前端任务生命周期 31 项，单文件失败、取消及路径，未运行游戏导出 |
 | WorkKibo 0.1.3 | 需求、筛选、未达标保留、独立特殊和喂果保护 | #120 #362，JP 个体与捕捉回执，871 项，保留 S 至 SSS 和喂果默认保护 |
@@ -158,6 +158,7 @@
 - MoveSpeed、AlwaysCrit、FreeFlight 1.0.1 在保存失败时继续清理，注销失败保留实际未释放项。FreeFlight 收菜单打断录制后原键仍有效。NoSkillCD 无需变动。四者在 .temp/ui-8 的新增检查分别 9、10、15、12，和同目录前五包合计 581 项通过，原合同复跑。四包构建、i18n/Profile、双目录 ABI、22 文件 SHA-256 一致。SpecialKiboMarkers 复核 #166 #330 #352 和世界图标表，.temp/ui350/specialui.cpp 44 项通过。
 - #139 Collectibles 2.0.5 修正切图前手动请求、等待时无法停止、跨线程重置、筛选变化串用回执、停留长于等待先超时及未知状态误计数，越界起点有提示。首次全量构建遇改动中 3 处遗留字段，全部移除后重配成功。collectroute.cpp 从 17 项失败到 44 项通过，原分类与分页通过。AutoShop 1.2.4 空、nil、负库存不按成交，停止优先于排队启动，保留原价折算与 6 秒超时。7 处失败修复，重连 10 组和日服 189 件商品通过。两包分别 148/148、17/17 文案、Profile 和入口一致，常用包 8 和 4 文件核过。
 - windows-vs2022 以 v1.6.18 配置，windows-relwithdebinfo 的 66 目标及主体均已生成。i18n 全部 67 目录和 Profile 脚本返回 0，未使用键是提示。7 份日服 Profile 共 99 条静态候选匹配，Core 无 .tls 且 TLS 目录 0/0。构建和常用目录各 66 个入口，1274 文件一致。GameRuntime 安装 .temp/dec26-check06，常用包另同步启动器、Core、宿主三语、NOTICE、CONTACT，1302 文件相同，保留自定义 plugin-repositories.json 和其他用户数据。实际离线宿主发现 66 个 ID、131 目录，64 款各 9 帧及热重载通过，65 次停用完成。FreeFlight 缺实际游戏模块时等待服务，BackgroundMute 独立离线。
+- StoryTools 1.1.6 复核 #156、#337。救援与停止批量同帧时不丢停止，清掉旧单次跳过计时，停止任务与传送同帧时不发过期请求。保留独立自动开关、奖励队列与旧键兼容，不恢复上游已移除的 SafeGuard。.temp/suite352/story/actions.cmd 修前 5 个失败、现 11/11，jp_story_rescue、jp_story_unverified、story_timing、upstream-ui-story 通过。并行的单独目标因同一 obj 写入冲突终止，全预设完成 66 个目标。StoryTools i18n 78/81（3 动态键提示）、三服各 19 个 Profile 符号、两侧入口及 7 文件一致，DLL B7C3BF996661。SpecialKiboMarkers 另补 specialground 40 项，合计 84 项。04:11 UTC 再取上游，main f99173cd，170 个 PR 头和 211 个来源分支未出现新变化。
 
 ## 2026-12-23 上游续接实况
 
