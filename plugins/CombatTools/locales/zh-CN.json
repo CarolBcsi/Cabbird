@@ -21,7 +21,6 @@
     "settings.ring_kill": "奇波擂台（对战 NPC）：击倒对方上场的奇波",
     "settings.ring_guard": "奇波擂台（对战 NPC）：我方上场的奇波不掉血",
     "settings.ring_interval": "擂台间隔（秒）",
-    "error.ring_unavailable": "缺少必要组件，本次已停用奇波擂台功能",
     "settings.ring_hits": "擂台每只最多攻击段数",
     "action.leave": "强制脱战",
     "log.operation": "战斗工具：{0}：{1}",
