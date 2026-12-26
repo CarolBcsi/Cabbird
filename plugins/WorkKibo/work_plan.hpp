@@ -54,6 +54,10 @@ bool PlanRun(Context& c, std::int32_t world) {
     }
     if (std::exchange(c.work_planned, true) && StopCount(c.s, world)) return true;
     auto spots = WorkRoute(c, c.s, world, c.local.position);
+    if (spots.empty()) {
+        c.local.error = c.w.Text("work.no_points", "▲ The ticked work kibo do not appear on this map");
+        return false;
+    }
     if (spots == c.s.spots) return true;
     c.s.spots = std::move(spots);
     std::scoped_lock guard(c.lock);

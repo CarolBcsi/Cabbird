@@ -513,9 +513,9 @@ struct Context {
     std::int32_t wait_world{};
     Clock::time_point next_mine{}, mine_timeout{};
     Clock::time_point next_month_card{};
-    Clock::time_point next_bind{}, next_tick{}, next_retry{}, next_points{}, next_snapshot{}, next_position{};
+    Clock::time_point next_bind{}, next_tick{}, next_retry{}, next_snapshot{}, next_position{};
     Clock::time_point pending_since{}, goto_deadline{};
-    bool goto_pending{}, arrived{}, kill_switch{}, hold_lost{};
+    bool goto_pending{}, manual_jump{}, arrived{}, kill_switch{}, hold_lost{};
     bool goto_again{};  // the teleport to goto_target could not start yet
     Clock::time_point jump_failing{}, jump_failed{};  // the first and the last failure of one teleport
     // The screen mode taken before switching to the small capture window; restored when capture ends.
@@ -541,10 +541,6 @@ struct Context {
     int slow_ticks{};
     // BossKibo: the maps whose boss round is done in the current pass.
     std::set<std::int32_t> boss_done;
-    std::int32_t points_world{-1};
-    int points_skip_boss{-1};
-    std::string static_points, live_points, points_text, points_error;
-    std::size_t static_count{}, live_count{};
 };
 
 void AddScalarEdit(Context& c, int Settings::* member, int value) {
@@ -808,60 +804,6 @@ int Mode(const Context& c) {
 }
 bool SpotLike(int mode) { return mode == 5 || mode == 6; }
 
-std::string SpotsText(const Context& c, std::int32_t world) {
-    std::string text;
-    for (const auto& spot : c.s.spots)
-        if (spot.scene == world) text += "P|" + Fixed(spot.x, 3) + "|" + Fixed(spot.y, 3) + "|" + Fixed(spot.z, 3) + "\n";
-    return text;
-}
-
-std::string Clean(std::string text) {
-    std::replace_if(text.begin(), text.end(), [](char ch) { return ch == '|' || ch == '\n' || ch == '\r'; }, ' ');
-    return text;
-}
-
-const char* KindName(std::uint32_t kind) {
-    switch (kind) {
-    case azur::kKiboFixed: return "FixedEnemies";
-    case azur::kKiboRandom: return "RandomEnemies";
-    case azur::kKiboBoss: return "AffixBoss";
-    default: return "Wild";
-    }
-}
-
-// Static points of the map from the catalog ("name|x|y|z|id|static|pet|kind"), ids = index + 1.
-void BuildStatic(Context& c, std::int32_t world) {
-    const int skip = c.s.skipBoss ? 1 : 0;
-    if (c.points_world == world && c.points_skip_boss == skip) return;
-    c.points_world = world;
-    c.points_skip_boss = skip;
-    c.static_points.clear();
-    c.static_count = 0;
-    const auto& points = c.catalog.Points();
-    for (std::size_t i = 0; i < points.size(); ++i) {
-        const auto& p = points[i];
-        if (p.scene != world || (skip && p.kind == azur::kKiboBoss)) continue;
-        const auto name = Clean(p.name_ja.empty() ? p.name_zh : p.name_ja);
-        if (name.empty()) continue;
-        c.static_points += name + "|" + Fixed(p.position.x) + "|" + Fixed(p.position.y) + "|" + Fixed(p.position.z) +
-                           "|" + std::to_string(i + 1) + "|static|" + std::to_string(p.species) + "|" +
-                           KindName(p.kind) + "\n";
-        ++c.static_count;
-    }
-}
-
-void RefreshPoints(Context& c, native::Runtime&, std::int32_t world, Clock::time_point now) {
-    if (now < c.next_points) return;
-    c.next_points = now + 3s;
-    BuildStatic(c, world);
-    c.live_points = c.s.livePoints ? c.engine.LivePoints() : std::string{};
-    c.live_count = std::count(c.live_points.begin(), c.live_points.end(), '\n');
-    c.points_text = c.static_points + c.live_points;
-    c.points_error.clear();
-    if (c.static_count + c.live_count == 0)
-        c.points_error = c.w.Text("points.empty", "This map has no kibo spawn points in the catalog");
-}
-
 void SetError(Context& c, std::string text, Clock::time_point now) {
     c.local.error = std::move(text);
     c.next_retry = now + 1s;
@@ -1028,7 +970,7 @@ void StopCapture(Context& c, const azur::Managed& m, native::Runtime& r) {
 #if defined(AZUR_BOSS_KIBO)
     attempt([&] { Invincible(c, r, false); });
 #endif
-    c.goto_pending = c.goto_again = c.arrived = c.kill_switch = false;
+    c.goto_pending = c.manual_jump = c.goto_again = c.arrived = c.kill_switch = false;
     c.slow_ticks = 0;
     if (!c.s.resumeTimer) {
         c.round_wait_until = {};
@@ -1074,7 +1016,7 @@ void Goto(Context& c, const azur::Managed& m, azur::Vec3 target, Clock::time_poi
     c.ground.Start(m, c.mover, c.hold, target, true, 200.f, c.s.tpLoadSeconds);
     c.jump_failed = {};
     c.goto_pending = true;
-    c.arrived = false;
+    c.manual_jump = c.arrived = false;
     c.goto_target = target;
     // Landing may take the whole load wait; the arrival check gets a few seconds more on top.
     c.goto_deadline = now + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(c.s.tpLoadSeconds + 5.f));
@@ -1119,7 +1061,7 @@ void PollArrival(Context& c, const azur::Managed& m, Clock::time_point now) {
         const double dx = p.x - c.goto_target.x, dz = p.z - c.goto_target.z, dy = p.y - c.goto_target.y;
         if (std::sqrt(dx * dx + dz * dz) <= kArriveRadius && std::fabs(dy) <= 80.0) {
             c.goto_pending = false;
-            c.arrived = true;
+            c.arrived = !std::exchange(c.manual_jump, false);
             c.local.position = p;
             c.local.has_position = true;
             c.local.status = c.w.Text("status.arrived", "Arrived at the target point");
@@ -1129,7 +1071,8 @@ void PollArrival(Context& c, const azur::Managed& m, Clock::time_point now) {
     if (now >= c.goto_deadline) {
         // Not there in time: the route decides (teleport again or skip the stop) instead of stopping the run.
         c.goto_pending = false;
-        c.arrived = true;
+        c.arrived = false;
+        if (!std::exchange(c.manual_jump, false)) c.engine.TravelTimedOut();
         c.local.status = c.w.Text("status.goto_timeout", "Teleport wait timed out; checking the stop again");
     }
 }
@@ -1479,7 +1422,7 @@ bool WaitTick(Context& c, const azur::Managed& m, native::Runtime& r, std::int32
     }
     if (now < c.round_wait_until) {
         // Only the map we actually wait on gets a standby trip, once per round.
-        if (c.local.has_position && std::exchange(c.plan.standby_pending, false) && !c.s.idleMine && !c.ground.Active()) {
+        if (c.local.has_position && !c.ground.Active() && std::exchange(c.plan.standby_pending, false) && !c.s.idleMine) {
             const auto point = StandbyPoint(c.s, world);
             const auto& p = c.local.position;
             if (point && std::hypot(p.x - point->x, p.y - point->y, p.z - point->z) > kArriveRadius) {
@@ -1579,7 +1522,7 @@ void Directive(Context& c, const azur::Managed& m, native::Runtime& r, const std
         return;
     }
     if (d.starts_with("rescan")) {
-        c.next_points = {};
+        c.next_snapshot = {};
         c.local.phase = "rescan";
         c.local.status = d.size() > 7 ? after(7) : c.w.Text("status.rescan", "All points visited; scanning again");
         return;
@@ -1638,7 +1581,6 @@ void CaptureTick(Context& c, const azur::Managed& m, native::Runtime& r, std::in
         return;
     }
     if (c.goto_again) return Travel(c, m, r, c.goto_target, now);
-    if (!SpotLike(Mode(c))) RefreshPoints(c, r, world, now);
     const auto started = Clock::now();
     const auto directive = c.engine.Tick(r, c.s, c.arrived);
     // Watchdog (Kibo): a tick over 2 s means a scan held the game thread; pause, and stop after three.
@@ -1661,12 +1603,13 @@ void CaptureTick(Context& c, const azur::Managed& m, native::Runtime& r, std::in
 // ---------------------------------------------------------------------------------------------
 // Game: snapshot for the window
 
-void Snapshot(Context& c, const azur::Managed&, native::Runtime& r, std::int32_t world, Clock::time_point now) {
-    if (!c.running) RefreshPoints(c, r, world, now);
+void Snapshot(Context& c, native::Runtime& r, std::int32_t world) {
     auto document = c.engine.Snapshot(r, c.s);
-    document["staticPoints"] = c.static_count;
-    document["livePoints"] = c.live_count;
-    document["pointsError"] = c.points_error;
+    const auto [fixed, live] = c.engine.PointCounts(world);
+    document["staticPoints"] = fixed;
+    document["livePoints"] = live;
+    if (!fixed && !live)
+        document["pointsError"] = c.w.Text("points.empty", "This map has no kibo spawn points in the catalog");
     document["registryBall"] = c.registry_ball.load();
     c.local.snapshot = std::make_shared<const Json>(std::move(document));
 }
@@ -1679,13 +1622,11 @@ void Execute(Context& c, const azur::Managed& m, native::Runtime& r, const Comma
     switch (command.kind) {
     case Kind::Scan:
         c.engine.Refresh(r);
-        c.next_points = {};
         c.next_snapshot = {};
         c.local.status = c.w.Text("status.scan", "Refreshing nearby kibo");
         break;
     case Kind::Reset:
         azur::Require(c.engine.Reset(r, c.s), "Capture settlement or refund is still pending");
-        c.next_points = {};
         c.next_snapshot = {};
         c.local.phase = "idle";
         c.local.status.clear();
@@ -1741,8 +1682,10 @@ void Execute(Context& c, const azur::Managed& m, native::Runtime& r, const Comma
         c.next_mine = now;
         break;
     case Kind::Teleport:
+        // Commands can cross a map change between rendering and dispatch.
+        if (!command.id || command.id != static_cast<std::uint32_t>(c.local.world)) break;
         Goto(c, m, command.target, now);
-        c.goto_pending = false;  // a manual jump is not a capture target
+        c.manual_jump = true;  // wait for landing without advancing the capture route
         c.local.status = c.w.Text("status.teleported", "Teleporting to the point");
         c.next_tick = now + 1500ms;
         break;
@@ -1853,14 +1796,37 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noex
             }
             return Ok();
         }
+        const auto owner = route_capture::Engine::CurrentAccount(r);
+        if (!owner) {
+            c.local.has_position = false;
+            c.local.snapshot.reset();
+            return Ok();
+        }
+        if (owner != c.engine.Owner()) {
+            if (c.engine.Owner()) {
+                // Settings belong to the plugin. A run, its observations,
+                // outstanding actions and storage decisions belong to one login.
+                DisableCapture(c);
+                c.journey = {}; c.plan = {}; c.round_wait_until = {};
+                c.work_planned = false; c.boss_done.clear(); c.mined_out.clear();
+                c.local = {};
+                StopCapture(c,m,r);
+                c.engine.BindAccount(owner);
+                c.next_snapshot = c.next_position = {};
+                return Ok();
+            }
+            c.engine.BindAccount(owner);
+        }
         const auto world = c.mover.CurrentWorld(m);
         if (world != c.local.world) {
-            // A new map: rebuild points right away and give the scene a moment to stream in.
-            c.next_points = {};
+            // A new map: rebuild points and read a position on this map before planning.
+            c.next_snapshot = c.next_position = {};
+            c.local.has_position = false;
+            if (c.manual_jump) c.local.status.clear();
             if (c.local.world != 0) {
                 c.round_wait_until = {};
                 if (!c.journey.target) c.plan.home = 0;
-                c.goto_pending = c.goto_again = c.arrived = c.kill_switch = false;
+                c.goto_pending = c.manual_jump = c.goto_again = c.arrived = c.kill_switch = false;
                 ResetMining(c);
                 if (c.task_active) { c.automation.Cancel(); FinishTaskClock(c); c.task_active = c.task_waiting = c.task_retry = false; }
                 if (c.ground.Bound()) c.ground.Cancel(m, c.hold);
@@ -1868,6 +1834,7 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noex
             }
         }
         c.local.world = world;
+        if (c.manual_jump && !c.ground.Active()) PollArrival(c, m, now);
         if (now >= c.next_position || recording) {
             c.next_position = now + 250ms;
             try {
@@ -1899,6 +1866,7 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noex
             try { Execute(c, m, r, command, now); }
             catch (const std::exception& error) { RuntimeFailure(c, error.what(), now); }
         }
+        if (c.enabled.load() && !c.running && !c.local.has_position) return Ok();
 #if defined(AZUR_WORK_KIBO)
         if (c.enabled.load() && !c.running && !c.journey.target && !PlanRun(c, world)) DisableCapture(c);
 #elif defined(AZUR_BOSS_KIBO)
@@ -1937,7 +1905,7 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noex
         const bool visible = NowMs() - c.drawn_at.load() < 1000;
         if (visible && now >= c.next_snapshot) {
             c.next_snapshot = now + 500ms;
-            try { Snapshot(c, m, r, world, now); }
+            try { Snapshot(c, r, world); }
             catch (const std::exception& error) { RuntimeFailure(c, error.what(), now); }
         }
         return Ok();
@@ -1983,7 +1951,6 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
     try {
         ProcessFileResults(c);
         const auto old_mode = c.s.mode, old_purpose = c.s.purpose;
-        const auto old_skip_boss = c.s.skipBoss;
         {
             std::scoped_lock guard(c.lock);
             if (c.seen_revision != c.revision) {
@@ -2018,7 +1985,6 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                 }
             }
         }
-        if (old_skip_boss != c.s.skipBoss) c.points_world = -1;
         if (!c.s.resumeTimer && !c.running) {
             c.round_wait_until = {};
             if (!c.journey.target) c.plan = {};
@@ -2035,7 +2001,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         const bool visible = NowMs() - c.drawn_at.load() < 1000;
         if (!pending && !c.enabled.load() && !c.running && !c.task_active && !c.mining_manual && !c.s.autoEnter &&
             !c.cancel_task.load() && c.record_requests.load() == 0 &&
-            !c.ground.Active() && !c.stop_pending && !c.engine.Owned() && !c.screen.saved && !visible) return;
+            !c.ground.Active() && !c.manual_jump && !c.stop_pending && !c.engine.Owned() && !c.screen.saved && !visible) return;
         c.hold.KeepSampled();
         if (!c.hold.Maintain()) c.hold_lost = true;
         const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, Work, &c);
@@ -2685,7 +2651,8 @@ void DrawSpots(Context& c) {
         Cell(c, Fixed(spot.x, 1) + ", " + Fixed(spot.y, 1) + ", " + Fixed(spot.z, 1));
         c.ui->table_next_column(c.ui->user);
         if (Button(c, c.w.Text("spots.go", "Teleport") + "##sg" + std::to_string(i)))
-            c.outbox.push_back({Kind::Teleport, {static_cast<float>(spot.x), static_cast<float>(spot.y), static_cast<float>(spot.z)}});
+            c.outbox.push_back({Kind::Teleport, {static_cast<float>(spot.x), static_cast<float>(spot.y), static_cast<float>(spot.z)},
+                                static_cast<std::uint32_t>(spot.scene)});
         c.ui->table_next_column(c.ui->user);
         if (Button(c, c.w.Text("spots.delete", "Delete") + "##sd" + std::to_string(i))) {
             spots.erase(spots.begin() + static_cast<std::ptrdiff_t>(i));
@@ -3019,10 +2986,12 @@ void DrawRecords(Context& c, const Json& snap) {
             Cell(c, Str(row, "kind"));
             const azur::Vec3 p{static_cast<float>(Num(row, "x")), static_cast<float>(Num(row, "y")),
                                static_cast<float>(Num(row, "z"))};
-            Cell(c, Fixed(p.x, 0) + ", " + Fixed(p.y, 0) + ", " + Fixed(p.z, 0));
+            const auto world = static_cast<std::int32_t>(Num(row, "world"));
+            Cell(c, MapName(c, world) + "  " + Fixed(p.x, 0) + ", " + Fixed(p.y, 0) + ", " + Fixed(p.z, 0));
             c.ui->table_next_column(c.ui->user);
-            if (Button(c, c.w.Text("spots.go", "Teleport") + "##sp" + std::to_string(index++)))
-                c.outbox.push_back({Kind::Teleport, p});
+            if (Button(c, c.w.Text("spots.go", "Teleport") + "##sp" + std::to_string(index++),
+                       world > 0 && c.shown.world_ready && world == c.shown.world))
+                c.outbox.push_back({Kind::Teleport, p, static_cast<std::uint32_t>(world)});
         }
         c.ui->end_table(c.ui->user);
     }

@@ -1,8 +1,8 @@
 #pragma once
 // Release of this run's ordinary captures and quick production of star knot cards, through the
 // game's own requests. Release follows HomeInventory's native release (PetManager.ReqRemovePet with
-// a managed reply inbox) and only looks at kibo that entered the storage after the run started,
-// never more of them than the run caught.
+// a managed reply inbox). Only the GUID and species from a completed capture
+// may be handled, and the GUID must not have existed when this run began.
 // A kibo is kept when the game protects it (locked, bound, on duty, marked), when it is special
 // (shiny, color variant, astral) or a rare species, when a comprehension was fed fruit, or when any
 // comprehension reaches S. With the work rules a capture of a ticked work kibo is judged by its
@@ -50,10 +50,20 @@ public:
     };
     void Bind(const cabbird::sdk::Localizer& text) noexcept { text_ = &text; }
     // A new run: the kibo already in storage are never released.
-    void Restart() noexcept { base_.reset(); seen_.clear(); kept_.clear(); tries_.clear(); judged_.clear(); preview_.clear(); counted_ = caught_ = 0; group_ = kGroup; }
+    void Restart() noexcept {
+        base_.reset(); seen_.clear(); kept_.clear(); tries_.clear(); judged_.clear(); preview_.clear();
+        confirmed_.clear(); names_.clear(); pending_ = false; next_release_ = {}; group_ = kGroup;
+        product_.reset(); warned_ = false;
+    }
+    void Confirm(std::uint64_t guid, int species, Clock::time_point now) {
+        if (!guid || species <= 0 || !base_ || base_->contains(guid)) return;
+        const auto [it, inserted] = confirmed_.emplace(guid, species);
+        if (inserted) caught_at_ = now;
+        else if (it->second != species) kept_.insert(guid);
+    }
     // Also busy while a capture has not reached the storage yet (at most kUnread after the last one).
     [[nodiscard]] bool Busy(Clock::time_point now) const noexcept {
-        return inbox_.Active() || pending_ || (base_ && seen_.size() < caught_ - counted_ && now - caught_at_ < kUnread);
+        return inbox_.Active() || pending_ || (base_ && seen_.size() < confirmed_.size() && now - caught_at_ < kUnread);
     }
     [[nodiscard]] bool Muting(Clock::time_point now) const noexcept { return inbox_.Active() || now < mute_until_; }
     [[nodiscard]] std::uint64_t Released() const noexcept { return released_; }
@@ -71,10 +81,9 @@ public:
     }
     void Stop(Runtime& r) noexcept { inbox_.Reset(r); flight_.clear(); pending_ = false; cards_.CancelObservation(); }
 
-    // `caught`: captures confirmed in this run. `problem`: a note that goes to the error log too.
-    void Release(Runtime& r, Clock::time_point now, std::uint64_t caught, const Rules& rules,
+    // Only called from the current player's Game tick.
+    void Release(Runtime& r, Clock::time_point now, const Rules& rules,
                  const std::function<bool(int)>& rare, const Note& note, const Note& problem) {
-        if (caught != caught_) { caught_ = caught; caught_at_ = now; }
         if (inbox_.Active()) {
             if (const auto reply = inbox_.Poll(r)) Settle(r, reply->code, now, note, problem);
             else if (now >= sent_ + kReplyTimeout) {
@@ -90,35 +99,41 @@ public:
         auto* store = Call(r, manager, "get_m_PetStore", "Lens.Gameplay.UI.PetStore");
         const auto stored = r.Items(Call(r, store, "GetOwnPetDic",
             "System.Collections.Generic.Dictionary<System.UInt64,Lens.Gameplay.UI.PetData>"));
-        const auto owner = Owner(r);
-        if (!base_ || owner != owner_) {
-            // A base taken before the storage synced would count every kibo synced later as caught.
-            if (!owner || stored.empty()) return;
-            base_.emplace(); owner_ = owner; seen_.clear(); counted_ = caught;
-            for (auto* pet : stored) if (pet) base_->insert(Guid(r, pet));
+        if (!base_) {
+            if (stored.empty()) return;
+            std::set<std::uint64_t> existing;
+            for (auto* pet : stored) if (pet) existing.insert(Guid(r, pet));
+            base_.emplace(std::move(existing));
             return;
         }
-        // Never more new kibo than this run caught: the rest arrived by a late storage sync (or from
-        // outside the run), so every new kibo joins the base and nothing is released this pass.
-        for (auto* pet : stored) if (pet) if (const auto guid = Guid(r, pet); !base_->contains(guid)) seen_.try_emplace(guid, now);
-        const auto settled = static_cast<std::uint64_t>(std::ranges::count_if(seen_, [&](const auto& item) { return now - item.second >= kSettle; }));
-        if (settled > caught - counted_) {
-            note(F("release.resync", "{0} kibo were not caught in this run; all new kibo are kept and none were released",
-                   {std::to_string(settled - (caught - counted_))}));
-            for (auto* pet : stored) if (pet) base_->insert(Guid(r, pet));
-            seen_.clear(); counted_ = caught;
-            return;
+        // A trade, hatch or late warehouse sync can coincide with a capture.
+        // Never assign a capture to a row by count or arrival order.
+        std::size_t external{};
+        for (auto* pet : stored) if (pet) {
+            const auto guid = Guid(r, pet);
+            if (!guid || base_->contains(guid)) continue;
+            if (confirmed_.contains(guid)) seen_.try_emplace(guid, now);
+            else if (base_->insert(guid).second) ++external;
         }
+        if (external)
+            note(F("release.resync", "Kept {0} new Kibo without a matching capture receipt", {std::to_string(external)}));
         std::vector<std::uint64_t> group;
         pending_ = false;
         for (auto* pet : stored) {
             if (!pet) continue;
             const auto guid = Guid(r, pet);
-            if (base_->contains(guid) || kept_.contains(guid) || tries_[guid] >= kTries) continue;
+            const auto receipt = confirmed_.find(guid);
+            if (receipt == confirmed_.end() || kept_.contains(guid) || tries_[guid] >= kTries) continue;
             const auto first = seen_.at(guid);
             if (now - first < kSettle) { pending_ = true; continue; }
-            bool below = judged_.contains(guid);
-            if (!below && rules.work && rules.picks) {
+            const auto species = r.Read<std::int32_t>(pet, "configId", "System.Int32");
+            if (species != receipt->second) {
+                if (species <= 0 && now - first < kUnread) pending_ = true;
+                else kept_.insert(guid);
+                continue;
+            }
+            bool below{};
+            if (rules.work && rules.picks) {
                 const auto grades = Grades(r, pet, *rules.picks);
                 if (grades && grades->empty()) {
                     if (now - first < kUnread) { pending_ = true; continue; }
@@ -130,13 +145,18 @@ public:
                     const auto best = *std::ranges::max_element(*grades, {}, [](const auto& item) { return item.second; });
                     const auto name = Name(r, pet);
                     below = best.second < rules.minimum;
-                    entries_.insert(entries_.begin(), {guid, name, best.first, best.second, below ? "missed" : "passed", {}});
-                    if (entries_.size() > kEntries) entries_.pop_back();
-                    ++(below ? missed_ : passed_);
-                    note(below ? F("work.missed", "{0}: work score {1}, below the mark of {2}", {name, std::to_string(best.second), std::to_string(rules.minimum)})
-                               : F("work.passed", "{0}: work score {1}, at the mark; kept", {name, std::to_string(best.second)}));
-                    if (!below) { kept_.insert(guid); continue; }
-                    judged_.insert(guid);
+                    if (judged_.contains(guid)) {
+                        // A retry must still match the current picks and threshold.
+                        if (!below) { kept_.insert(guid); Mark(guid, "passed"); continue; }
+                    } else {
+                        entries_.insert(entries_.begin(), {guid, name, best.first, best.second, below ? "missed" : "passed", {}});
+                        if (entries_.size() > kEntries) entries_.pop_back();
+                        ++(below ? missed_ : passed_);
+                        note(below ? F("work.missed", "{0}: work score {1}, below the mark of {2}", {name, std::to_string(best.second), std::to_string(rules.minimum)})
+                                   : F("work.passed", "{0}: work score {1}, at the mark; kept", {name, std::to_string(best.second)}));
+                        if (!below) { kept_.insert(guid); continue; }
+                        judged_.insert(guid);
+                    }
                 }
             }
             const bool free = rules.all || (below && rules.work && rules.release);
@@ -251,22 +271,21 @@ private:
             if (!item) continue;
             const auto job = static_cast<int>(r.Value<std::uint32_t>(Call(r, item, "get_laborId", "System.UInt32")));
             const auto grade = static_cast<int>(r.Value<std::uint32_t>(Call(r, item, "get_laborGrade", "System.UInt32")));
-            if (grade > 0 && jobs.contains(job)) grades.emplace_back(job, grade);
+            if (grade > 0 && jobs.erase(job)) grades.emplace_back(job, grade);
         }
+        // Choosing the best of multiple jobs requires every selected grade.
+        if (!jobs.empty()) grades.clear();
         return grades;
     }
     static std::uint64_t Guid(Runtime& r, Object* pet) { return r.Read<std::uint64_t>(pet, "guid", "System.UInt64"); }
-    static std::uint32_t Owner(Runtime& r) {
-        auto* player = r.Invoke(r.Method(kWorld, "get_playerMgr", "Azur.Gameplay.PlayerModule.PlayerManager", {}, true));
-        return player ? r.Value<std::uint32_t>(Call(r, player, "get_myPlayerId", "System.UInt32")) : 0;
-    }
     static std::string Name(Runtime& r, Object* pet) {
         auto* name = Call(r, pet, "GetPetName", "System.String");
         return name ? r.View().ReadString(name).value_or(std::string{}) : std::string{};
     }
     // nullopt: release; empty: aptitude not read yet; otherwise the reason to keep.
     std::optional<std::string> KeepReason(Runtime& r, Object* store, Object* pet, const std::function<bool(int)>& rare) const {
-        if (r.Read<bool>(pet, "canNotRelease", "System.Boolean"))
+        if (r.Read<bool>(pet, "canNotRelease", "System.Boolean") ||
+            r.Read<std::uint32_t>(pet, "favorLv", "System.UInt32") >= 2)
             return T("release.reason.protected", "marked as non-releasable by the game");
         if (r.Read<bool>(pet, "isLock", "System.Boolean"))
             return T("release.reason.locked", "locked");
@@ -287,16 +306,17 @@ private:
         const auto species = r.Read<std::int32_t>(pet, "configId", "System.Int32");
         if (species <= 0) return std::string{};
         if (rare(species)) return T("release.reason.rare", "rare species");
-        std::size_t count{};
+        std::set<std::uint32_t> attributes;
         std::uint32_t best{};
         for (auto* item : r.Items(r.Ref(pet, "comprehension", "System.Collections.Generic.List<Protocal.Cs.Comprehension>"))) {
-            if (!item) continue;
-            ++count;
+            if (!item) return std::string{};
+            const auto id = r.Value<std::uint32_t>(Call(r, item, "get_attrId", "System.UInt32"));
+            if (!id || !attributes.insert(id).second) return std::string{};
             if (r.Value<bool>(Call(r, item, "get_feedFruit", "System.Boolean"))) return T("release.reason.fruit", "fed fruit");
             best = std::max({best, r.Value<std::uint32_t>(Call(r, item, "get_level", "System.UInt32")),
                              r.Value<std::uint32_t>(Call(r, item, "get_initLevel", "System.UInt32"))});
         }
-        if (!count) return std::string{};
+        if (attributes.size() != 6 || !best) return std::string{};
         if (best >= kRankS) return T("release.reason.rank", "S aptitude or better");
         return std::nullopt;
     }
@@ -305,6 +325,8 @@ private:
         if (code == 0) {
             std::string names;
             for (const auto guid : flight_) { if (!names.empty()) names += ", "; names += names_[guid]; names_.erase(guid); }
+            // A successful reply can precede removal from the warehouse.
+            kept_.insert(flight_.begin(), flight_.end());
             released_ += flight_.size();
             for (const auto guid : flight_) if (judged_.contains(guid)) { ++work_released_; Mark(guid, "released"); }
             note(F("release.done", "Released {0}: {1}", {std::to_string(flight_.size()), names}));
@@ -324,7 +346,7 @@ private:
     const cabbird::sdk::Localizer* text_{};
     cabbird::plugins::native::ReplyInbox inbox_;
     std::optional<std::set<std::uint64_t>> base_;
-    std::uint32_t owner_{};
+    std::map<std::uint64_t, int> confirmed_;
     std::map<std::uint64_t, Clock::time_point> seen_;
     std::map<std::uint64_t, int> tries_;
     std::map<std::uint64_t, std::string> names_;
@@ -335,7 +357,7 @@ private:
     std::vector<std::uint64_t> flight_;
     std::vector<std::uint64_t> preview_;
     std::size_t group_{kGroup};
-    std::uint64_t released_{}, counted_{}, caught_{};  // counted_: captures before the base or the last resync
+    std::uint64_t released_{};
     CraftTotals cards_;
     bool pending_{}, warned_{};
     Clock::time_point sent_{}, next_release_{}, mute_until_{}, next_craft_{}, caught_at_{};

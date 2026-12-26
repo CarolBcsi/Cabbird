@@ -291,7 +291,7 @@
     "log.list_no_points": "目前地圖沒有名單內奇波的重生點（{0}）",
     "release.timeout": "放生請求沒有回應，稍後重試",
     "release.kept": "保留 {0}：{1}",
-    "release.resync": "有 {0} 隻奇波不是本次捕捉的，新入庫的奇波已全部保留，這一輪不放生",
+    "release.resync": "已保留 {0} 隻沒有對應捕捉回覆的新入庫奇波",
     "release.reason.unread": "資質未讀到",
     "release.reason.protected": "遊戲標記為不可放生",
     "release.reason.locked": "已鎖定",

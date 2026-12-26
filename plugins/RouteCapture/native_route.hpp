@@ -45,11 +45,18 @@ class Engine final {
     static constexpr int kFreshSettle = 20;  // seconds a new map's first stop waits for kibo to load
     static constexpr auto kRowsFresh = std::chrono::seconds(5);
     struct Row : Creature { int dex{-1}; double distance{}; bool rare{}; std::optional<float> hpPercent; };
-    struct Point { Vec3 position{}; std::string name; int pet{}, id{}; bool live{}; };
+    struct Point {
+        Vec3 position{}; std::string name; int pet{}, id{}; bool live{};
+        std::uint64_t uuid{};
+        bool boss{};
+        // Reused entity IDs identify neither a spawn nor a previous visit.
+        auto Key() const { return std::pair{live ? 0 : id,uuid}; }
+    };
     struct Flight {
         std::uint64_t token{}; Row row; std::uint32_t ball{};
         int world{};
         bool verifying{}; Clock::time_point verify_until{};
+        std::uint64_t guid{};
     };
     struct Kill {
         Row row; int world{}, hits{}; bool weaken{};
@@ -83,12 +90,47 @@ class Engine final {
         std::map<std::string, int> killed;     // kills this round by kibo name
     };
 public:
+    struct Account {
+        std::uint32_t player{};
+        std::uint64_t display{};
+        explicit operator bool() const { return player && display; }
+        bool operator==(const Account&) const = default;
+    };
+    static Account CurrentAccount(Runtime& r) {
+        constexpr auto player = "Azur.Gameplay.PlayerModule.PlayerManager";
+        constexpr auto data = "Azur.Gameplay.PlayerModule.MyPlayerData";
+        auto* manager = r.Invoke(r.Method(kWorld,"get_playerMgr",player,{},true));
+        if (!manager) return {};
+        auto* current = r.Invoke(r.Method(player,"get_myPlayerData",data),manager);
+        if (!current) return {};
+        Account account{
+            r.Value<std::uint32_t>(r.Invoke(r.Method(player,"get_myPlayerId","System.UInt32"),manager)),
+            r.Value<std::uint64_t>(r.Invoke(r.Method(player,"get_myDisplayPlayerId","System.UInt64"),manager))};
+        if (!account ||
+            r.Value<std::uint32_t>(r.Invoke(r.Method(data,"get_playerId","System.UInt32"),current)) != account.player ||
+            r.Value<std::uint64_t>(r.Invoke(r.Method(data,"get_displayPlayerId","System.UInt64"),current)) != account.display)
+            return {};
+        return account;
+    }
+    Account Owner() const noexcept { return owner_; }
+    void BindAccount(Account owner) {
+        if (owner_) {
+            ClearRun();
+            ClearSpecial();
+            upkeep_.Restart();
+            world_ = 0;
+            live_points_.clear(); points_.clear(); points_skip_boss_ = -1; cards_.clear(); next_cards_ = {};
+            problems_.clear(); notes_.clear();
+        }
+        owner_ = owner;
+    }
     void Bind(const cabbird::sdk::Localizer& text) noexcept { text_ = &text; upkeep_.Bind(text); }
     void Configure(cabbird::plugins::native_aura::Compatibility value, std::uint32_t rareRarity) {
         aura_.Configure(value); compatibility_ = value; rare_rarity_ = rareRarity;
     }
     void Catalog(const azur::KiboCatalog& catalog) {
         aliases_.clear(); localized_species_.clear(); localized_index_ = 0;
+        points_skip_boss_ = -1;
         for (const auto& point : catalog.Points()) {
             auto& names = aliases_[point.species];
             for (const auto* name : {&point.name_zh, &point.name_ja})
@@ -111,7 +153,7 @@ public:
             const bool drained = transactions_.Stop(r);
             if (drained) flights_.clear();
             else std::erase_if(flights_,[&](const Flight& flight){return flight.verifying||!transactions_.Has(flight.token);});
-            ResetScan(r); rows_.clear(); rows_started_ = {}; live_points_.clear(); points_.clear(); target_.reset(); point_target_.reset(); kill_.reset(); kill_queue_.clear();
+            ResetScan(r); rows_.clear(); rows_started_ = {}; live_points_.clear(); points_.clear(); points_skip_boss_ = -1; target_.reset(); point_target_.reset(); kill_.reset(); kill_queue_.clear();
             visited_.clear(); visited_points_.clear(); attempts_.clear();chases_.clear(); dex_.clear(); round_.reset(); round_started_ = {};
             teleport_log_ = Json::array(); wait_pending_ = wait_reached_ = false; world_ = world; next_scan_ = {};
             linger_until_ = {}; daily_stop_ = false;
@@ -127,7 +169,10 @@ public:
         std::exception_ptr first;
         bool drained{};
         const auto attempt = [&](auto&& operation) { try { operation(); } catch (...) { if (!first) first = std::current_exception(); } };
-        attempt([&] { drained = transactions_.Stop(r); });
+        attempt([&] {
+            // Never settle an outstanding card against another player's bag.
+            drained = !transactions_.Owned() || (owner_ && CurrentAccount(r) == owner_ && transactions_.Stop(r));
+        });
         attempt([&] { aura_.Stop(r.Api()); });
         upkeep_.Stop(r);
         ResetScan(r); target_.reset(); point_target_.reset(); kill_.reset(); kill_queue_.clear();
@@ -144,11 +189,25 @@ public:
     }
     bool Reset(Runtime& r, const Settings& settings) {
         if (!Stop(r, settings)) return false;
+        ClearRun();
+        return true;
+    }
+    void ClearRun() {
         Resume(); history_ = Json::array(); logs_ = Json::array(); mine_logs_ = Json::array(); teleport_log_ = Json::array();
         attempts_total_ = caught_total_ = failed_total_ = kill_total_ = teleport_total_ = 0; upkeep_.ClearTotals(); last_error_.clear(); kill_names_.clear();
-        dex_.clear(); ForgetEmptyStops(); rows_.clear(); rows_started_ = {}; fresh_ = false; fresh_until_ = {}; return true;
+        dex_.clear(); ForgetEmptyStops(); rows_.clear(); rows_started_ = {}; fresh_ = false; fresh_until_ = {};
     }
     void ForgetEmptyStops() noexcept { empty_stops_.clear(); }
+    void TravelTimedOut() {
+        // Route stops have their own retry counter. A missed map point
+        // must not produce a successful arrival, a visit log or an endless retry.
+        if (point_target_) {
+            visited_points_.insert(point_target_->Key());
+            point_target_.reset();
+        }
+        if (wait_pending_) { wait_pending_ = false; wait_reached_ = true; }
+        next_scan_ = {};
+    }
     [[nodiscard]] bool RewardMuting(Clock::time_point now) const noexcept { return upkeep_.Muting(now); }
     // Log lines added since the last call, for the host log.
     // Mining has a log of its own.
@@ -157,7 +216,11 @@ public:
     std::vector<std::string> TakeNotes() { return std::exchange(notes_, {}); }
     // For the error log: what it means and the message of the code, if any.
     std::vector<std::pair<std::string, std::string>> TakeProblems() { return std::exchange(problems_, {}); }
-    void Refresh(Runtime& r) { ResetScan(r); rows_.clear(); rows_started_ = {}; next_scan_ = {}; next_cards_ = {}; dex_.clear(); }
+    void Refresh(Runtime& r) {
+        ResetScan(r); rows_.clear(); rows_started_ = {}; next_scan_ = {}; next_cards_ = {}; dex_.clear();
+        live_points_.clear();
+        std::erase_if(points_, [](const Point& p){ return p.live; });
+    }
     void Enabled() noexcept { check_storage_ = true; run_caught_ = 0; fresh_ = false; fresh_until_ = {}; upkeep_.Restart(); }
     // On another map now: the first stop there has to be reached, and an empty look at it does not count.
     void MapChanged(int seconds) noexcept { fresh_ = true; fresh_limit_ = seconds; fresh_until_ = {}; }
@@ -173,10 +236,13 @@ public:
         const auto now = Clock::now();
         if (arrived) Arrival(r, s, now);
         if (flights_.empty()) Upkeep(r, s, now);
-        if (s.captureLimit > 0 && run_caught_ >= static_cast<std::uint64_t>(s.captureLimit) && flights_.empty() &&
-            ((!s.releaseCaught && !route_capture::kWorkKibo) || !upkeep_.Busy(now)))
+        // Reserve a slot for each unresolved result, including dex verification.
+        if (s.captureLimit > 0 && run_caught_ + flights_.size() >= static_cast<std::uint64_t>(s.captureLimit)) {
+            if (!flights_.empty() || ((s.releaseCaught || route_capture::kWorkKibo) && upkeep_.Busy(now)))
+                return "busy|" + T("lua.message_097", "Capture submitted; waiting for confirmation");
             return "stop|" + F("status.capture_limit", "Captured {0} this run, the limit is {1}; stopped",
                                {std::to_string(run_caught_), std::to_string(s.captureLimit)});
+        }
         if (check_storage_) {
             check_storage_ = false;
             if (mode_ != 6 && (s.killOnFull || s.autoRelease)) {
@@ -245,14 +311,15 @@ public:
         const Point* point{}; double best = std::numeric_limits<double>::infinity();
         const auto choose = [&](bool named_only, bool static_only) {
             for (const auto& candidate : points_) {
-                if (visited_points_.contains(candidate.id) || (static_only && candidate.live)) continue;
+                if (visited_points_.contains(candidate.Key()) ||
+                    (candidate.live && (static_only || visited_.contains(candidate.uuid)))) continue;
                 if (named_only && !Named(s.targets, candidate.name, candidate.pet) && (mode_ != 1 || !Named(s.killTargets,candidate.name,candidate.pet))) continue;
                 if ((mode_ == 0 || mode_ == 2) && candidate.pet > 0) {
                     const auto cached = dex_.find(candidate.pet);
                     if (cached != dex_.end() && cached->second >= s.dexLimit) continue;
                 }
                 const auto squared = Squared(origin_,candidate.position);
-                if (squared <= 6*6) { visited_points_.insert(candidate.id); continue; }
+                if (squared <= 6*6) { visited_points_.insert(candidate.Key()); continue; }
                 if (squared < best) { best=squared;point=&candidate; }
             }
         };
@@ -361,7 +428,7 @@ public:
         for(const auto& row:rows_){if(nearby.size()>=40)break;auto item=RowJson(row);item["visited"]=visited_.contains(row.uuid);nearby.push_back(std::move(item));}
         std::vector<const Point*> nearest;for(const auto& point:points_)nearest.push_back(&point);
         std::stable_sort(nearest.begin(),nearest.end(),[&](const Point* a,const Point* b){return Squared(origin_,a->position)<Squared(origin_,b->position);});
-        for(const auto* point:nearest){if(points.size()>=30)break;points.push_back({{"name",point->name},{"dist",std::sqrt(Squared(origin_,point->position))},{"visited",visited_points_.contains(point->id)},{"id",point->id}});}
+        for(const auto* point:nearest){if(points.size()>=30)break;points.push_back({{"name",point->name},{"dist",std::sqrt(Squared(origin_,point->position))},{"visited",visited_points_.contains(point->Key())},{"id",point->id}});}
         for(const auto& [id,count]:cards_)balls.push_back({{"id",id},{"count",count}});
         const auto ball=PickBall(r,s,nullptr,true);
         Json target=nullptr;if(target_)target=RowJson(*target_);else if(point_target_)target={{"name",point_target_->name},{"kind","point"}};
@@ -371,11 +438,10 @@ public:
             {"history",history_},{"log",logs_},{"mineLog",mine_logs_},{"tpLog",teleport_log_},{"specialRecords",special_records_},{"work",upkeep_.Work()},{"worldLevel",world_level},
             {"killCount",kill_total_},{"killNames",kill_names_},{"tpCount",teleport_total_},{"stats",{{"attempt",attempts_total_},{"ok",caught_total_},{"fail",failed_total_},{"last",last_error_}}}};
     }
-    std::string LivePoints() const {
-        std::string out;
-        for(const auto& point:live_points_)out+=point.name+"|"+std::to_string(point.position.x)+"|"+std::to_string(point.position.y)+"|"+
-            std::to_string(point.position.z)+"|"+std::to_string(point.id)+"|live_entity|"+std::to_string(point.pet)+"|\n";
-        return out;
+    std::pair<std::size_t,std::size_t> PointCounts(int world) const {
+        if (world != world_) return {};
+        const auto live = static_cast<std::size_t>(std::ranges::count_if(points_, &Point::live));
+        return {points_.size()-live,live};
     }
     void ClearSpecial() { special_records_=Json::array();recorded_.clear(); }
     std::string ExportSpecial() const {
@@ -489,7 +555,7 @@ private:
         const auto note=[&](std::string line){Note(std::move(line));};
         const auto problem=[&](std::string line){problems_.emplace_back(line,std::string{});Note(std::move(line));};
         try{
-            if(s.releaseCaught||work)upkeep_.Release(r,now,run_caught_,{s.releaseCaught!=0,work,s.workRelease!=0,s.workMinScore,&s.workPicks,s.upkeepPreview!=0},[&](int pet){return Rare(r,pet);},note,problem);
+            if(s.releaseCaught||work)upkeep_.Release(r,now,{s.releaseCaught!=0,work,s.workRelease!=0,s.workMinScore,&s.workPicks,s.upkeepPreview!=0},[&](int pet){return Rare(r,pet);},note,problem);
             if(s.autoCraft&&QuickCraft(s)){
                 const auto card=s.craftItem?s.craftItem:PickBall(r,s,nullptr,true);
                 upkeep_.Craft(r,card,CardCount(r,card),s.craftThreshold,now,note,problem,s.upkeepPreview!=0);
@@ -515,6 +581,13 @@ private:
         if constexpr(route_capture::kBossKibo)if(Planned(row,s)||row.specialType)return std::max<double>(radius,std::clamp(s.bossSearch,20,150));
         return radius;
     }
+    bool AtStation(const Row& row,const Settings& s,Vec3 stop,double radius) const {
+        if constexpr (route_capture::kBossKibo) {
+            // #120: following one boss must not move the patrol's search centre.
+            const auto reach=Reach(row,s,radius);
+            return Squared(row.position,stop)<=reach*reach;
+        } else return row.distance<=radius;
+    }
     bool KillListed(const Row& row,const Settings& s)const{
         if constexpr(route_capture::kBossKibo)return BossRow(row,s)&&s.bossKill&&!row.specialType;
         return !route_capture::kWorkKibo&& Named(mode_==6&&s.killTargets.empty()?s.targets:s.killTargets,row.name,row.petId)&&(mode_==6||!CaptureListed(row,s));}
@@ -532,7 +605,7 @@ private:
     }
     void Record(const Row& row){
         if(!recorded_.insert({world_,row.uuid}).second)return;
-        special_records_.push_back({{"name",row.name},{"kind",Special(row.specialType)},{"x",row.position.x},{"y",row.position.y},{"z",row.position.z}});
+        special_records_.push_back({{"world",world_},{"name",row.name},{"kind",Special(row.specialType)},{"x",row.position.x},{"y",row.position.y},{"z",row.position.z}});
         Note(F("lua.message_069","Recorded special: {0} ({1})",{row.name,Special(row.specialType)}));
     }
     Json RowJson(const Row& row)const{
@@ -605,7 +678,8 @@ private:
             if((compatibility_.blockedPetId&&creature->petId==static_cast<int>(compatibility_.blockedPetId))||
                (compatibility_.blockedConfigId&&creature->configId==static_cast<int>(compatibility_.blockedConfigId)))continue;
             AddAlias(creature->petId, creature->name);
-            if(scan_points_.size()<200)scan_points_.push_back({creature->position,creature->name,creature->petId,-creature->entityId,true});
+            if(s.livePoints && scan_points_.size()<200 && creature->uuid)
+                scan_points_.push_back({creature->position,creature->name,creature->petId,-creature->entityId,true,creature->uuid,creature->boss});
             if(!in_range)continue;
             Row row;static_cast<Creature&>(row)=std::move(*creature);row.distance=std::sqrt(Squared(row.position,origin_));row.rare=Rare(r,row.petId);
             row.hpPercent=cabbird::plugins::native_aura::Aura::RemainingPercent(r,data);
@@ -622,12 +696,13 @@ private:
             auto& row=scan_rows_[dex_index_];row.dex=LookupDex(r,row.petId,false);
         }
         if(dex_index_<scan_rows_.size())return;
-        rows_=std::move(scan_rows_);live_points_=std::move(scan_points_);rows_started_=scan_started_;rows_origin_=scan_origin_;ResetScan(r);
+        rows_=std::move(scan_rows_);live_points_=std::move(scan_points_);points_live_=-1;rows_started_=scan_started_;rows_origin_=scan_origin_;ResetScan(r);
         next_scan_=now+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(std::clamp(s.scanGapSeconds,.2f,10.f)));
     }
     void BuildPoints(const Settings& s,const azur::KiboCatalog& catalog){
         if(!aliases_ready_)Catalog(catalog);
-        if(points_.empty()||points_skip_boss_!=s.skipBoss){
+        if (points_skip_boss_ == s.skipBoss && points_live_ == s.livePoints) return;
+        if(points_skip_boss_!=s.skipBoss){
             points_.clear();int id{};for(const auto& point:catalog.Points()){
                 ++id;if(point.scene!=world_||(s.skipBoss&&point.kind==azur::kKiboBoss))continue;
                 if(compatibility_.blockedPetId&&point.species==static_cast<int>(compatibility_.blockedPetId))continue;
@@ -636,7 +711,9 @@ private:
             points_skip_boss_=s.skipBoss;
         }
         std::erase_if(points_,[](const Point& p){return p.live;});
-        if(s.livePoints)points_.insert(points_.end(),live_points_.begin(),live_points_.end());
+        if (s.livePoints)
+            for (const auto& p : live_points_) if (!s.skipBoss || !p.boss) points_.push_back(p);
+        points_live_ = s.livePoints;
     }
     std::string Travel(Vec3 point,Clock::time_point now,float delay){
         after_arrival_=now+std::chrono::seconds(12);next_teleport_=now+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(delay));
@@ -646,7 +723,7 @@ private:
         ++teleport_total_;if(round_started_==Clock::time_point{})round_started_=now;
         if(wait_pending_){wait_pending_=false;wait_reached_=true;}
         if(point_target_) {
-            if(s.pointOnce)visited_points_.insert(point_target_->id);
+            if(s.pointOnce)visited_points_.insert(point_target_->Key());
             teleport_log_.insert(teleport_log_.begin(),point_target_->name+" @ "+std::to_string(point_target_->position.x)+", "+std::to_string(point_target_->position.z));
             if(teleport_log_.size()>200)teleport_log_.erase(teleport_log_.end()-1);
         }
@@ -677,7 +754,13 @@ private:
     void StartFlight(Runtime& r,const Settings& s,const Row& row){
         if(std::any_of(flights_.begin(),flights_.end(),[&](const Flight& f){return f.row.uuid==row.uuid;}))return;
         const auto ball=PickBall(r,s,&row);
-        cabbird::plugins::native::Require(ball!=0,"No allowed capture card is available");
+        if(!ball || (ball==s.ball && CardCount(r,ball)<=0)){
+            // Card selection failed before submission. Do not revisit this
+            // target every tick or silently spend a different manual card.
+            visited_.insert(row.uuid);
+            target_.reset();
+            throw std::runtime_error("No allowed capture card is available");
+        }
         Transaction::Request request{};request.token=++next_token_;request.petId=row.petId;request.specialType=row.specialType;
         request.worldId=world_;request.entityId=row.entityId;request.uuid=row.uuid;request.position={row.position.x,row.position.y,row.position.z};
         request.radius=std::max<double>(25,mode_==5||mode_==6?s.spotRadius:s.radius);request.ball=ball;
@@ -703,6 +786,7 @@ private:
                 const auto result=transactions_.Poll(r,it->token);if(!result.Terminal()){++it;continue;}
                 if(!transactions_.Forget(r,it->token)){++it;continue;}
                 success=result.success&&result.stage==Transaction::Stage::Complete;error=result.error;
+                it->guid = result.guid;
                 if(result.cancelled||world_!=it->world){it=flights_.erase(it);continue;}
                 else if(success&&s.verifyCapture){it->verifying=true;it->verify_until=now+std::chrono::seconds(8);dex_.erase(it->row.petId);}
                 else done=true;
@@ -718,6 +802,7 @@ private:
             const auto row=it->row;const auto after=LookupDex(r,row.petId,true);
             if(success){
                 ++caught_total_;++run_caught_;visited_.insert(row.uuid);attempts_.erase(row.uuid);
+                upkeep_.Confirm(it->guid,row.petId,now);
                 // Only a completed, non-cancelled transaction reaches this branch.
                 // Include normal catches so a nearby rare of the same species cannot claim the dex increment.
                 notes_.push_back("capture.result.v1 " + Json{{"pet",row.petId},{"uuid",row.uuid},
@@ -726,7 +811,7 @@ private:
             else{
                 ++failed_total_;last_error_=error;const auto count=++attempts_[row.uuid];
                 Note(F("log.capture_failed","Capture failed: {0} ({1})",{row.name,error}));
-                if(count>=(mode_==5||mode_==6?s.spotAttempts:5)&&(!(mode_==5||mode_==6)||!row.specialType))visited_.insert(row.uuid);
+                if(count>=(mode_==5||mode_==6?s.spotAttempts:5))visited_.insert(row.uuid);
                 else if(mode_!=5&&mode_!=6)target_=row;
             }
             history_.insert(history_.begin(),Json{{"t",TimeText()},{"name",row.name},{"before",std::max(0,row.dex)},
@@ -779,6 +864,16 @@ private:
             if(!current&&GoneAfterHit(r,handle,job))CountKill(job.row.name);
             if(!job.weaken)KillDone(job.row,s,now);else{visited_.insert(job.row.uuid);kill_.reset();next_scan_={};}
             return "idle";
+        }
+        if constexpr(route_capture::kBossKibo) {
+            // Recheck a moving target with its current position before following it.
+            if(round_ && round_->index < round_->stops.size()) {
+                const double reach=Reach(job.row,s,s.spotRadius);
+                if(Squared(current->position,round_->stops[round_->index])>reach*reach) {
+                    if(job.weaken)aura_.Stop(r.Api());
+                    kill_.reset();next_scan_={};return "idle";
+                }
+            }
         }
         // The kill was queued from a scan; a special type showing up since then still wins: stop and let the next scan capture it.
         if(!job.weaken&&current->specialType){kill_.reset();next_scan_={};return "idle";}
@@ -859,7 +954,7 @@ private:
             if(!round.craft_done){round.craft_done=true;if(s.autoCraft&&!QuickCraft(s)&&CardCount(r,PickBall(r,s,nullptr,true))<s.craftThreshold)return "craft|";}
             return RoundDone(s,now,-1);
         }
-        const auto stop=round.stops[round.index];const auto key=PointKey(stop);const auto number=std::to_string(round.index+1);
+        const auto stop=round.stops[round.index];const auto key=std::to_string(world_)+":"+PointKey(stop);const auto number=std::to_string(round.index+1);
         daily_stop_=round.index<round.daily.size()&&round.daily[round.index];
         const double radius=mode_==6?s.spotKillRadius:s.spotRadius;
         if(fresh_&&fresh_until_==Clock::time_point{})fresh_until_=now+std::chrono::seconds(fresh_limit_);
@@ -885,7 +980,8 @@ private:
                     if(now<round.retry_at)return "busy";
                     Note(F("log.spot_retry","Stop {0}/{1} is {2} m away; teleporting again ({3})",{number,total,away,std::to_string(round.tries)}));
                 }else{
-                    const double reach=std::sqrt(Squared(origin_,stop))+radius;
+                    const double search=route_capture::kBossKibo ? std::max<double>(radius,s.bossSearch) : radius;
+                    const double reach=std::sqrt(Squared(origin_,stop))+search;
                     if(!fresh&&reach<=kLoadedReach&&RowsCover(reach,now)&&std::none_of(rows_.begin(),rows_.end(),[&](const Row& row){
                             return Squared(row.position,stop)<=std::pow(Reach(row,s,radius),2)&&SpotTarget(row,s);})){
                         Note(F("log.spot_precheck","Stop {0} has no live target; not teleporting",{number}));
@@ -910,7 +1006,7 @@ private:
         if(!kill_queue_.empty()){auto row=kill_queue_.front();kill_queue_.pop_front();return StartKill(row,s,now);}
         unsigned queued{};
         for(auto& row:rows_){
-            if(row.distance>Reach(row,s,radius)||Blocked(row,s))continue;
+            if(!AtStation(row,s,stop,radius)||Blocked(row,s))continue;
             if(!row.specialType&&!landed)continue;
             if(Spared(row)){if(RecordOnly(row,s)){Record(row);visited_.insert(row.uuid);continue;}}
             else if(row.hostile&&KillListed(row,s)){
@@ -944,7 +1040,7 @@ private:
         }
         // A scan begun after landing shows what this stop holds: leave once its targets are
         // handled, or at once when only unlisted kibo have loaded.
-        if(landed&&std::none_of(rows_.begin(),rows_.end(),[&](const Row& row){return row.distance<=Reach(row,s,radius)&&SpotTarget(row,s);})){
+        if(landed&&std::none_of(rows_.begin(),rows_.end(),[&](const Row& row){return AtStation(row,s,stop,radius)&&SpotTarget(row,s);})){
             if(round.activity){empty_stops_[key]=0;return NextStop(round);}
             const auto nearby=NearbyNames(radius);
             if(!nearby.empty()){
@@ -984,17 +1080,18 @@ private:
     cabbird::plugins::native_aura::Compatibility compatibility_;
     cabbird::plugins::native_aura::Aura aura_;
     Transaction transactions_;
+    Account owner_{};
     route_capture::Upkeep upkeep_;
     std::map<int,bool> rare_;std::uint32_t rare_rarity_{};std::uint64_t run_caught_{};std::string upkeep_error_;
     Clock::time_point scan_started_{},rows_started_{};Vec3 rows_origin_{};std::vector<std::string> notes_;
-    int world_{},mode_{},registry_{},points_skip_boss_{-1};Vec3 origin_{},scan_origin_{};
+    int world_{},mode_{},registry_{},points_skip_boss_{-1},points_live_{-1};Vec3 origin_{},scan_origin_{};
     CabbirdIl2CppGCHandleV1 scan_{};std::size_t scan_index_{},dex_index_{};
     bool scan_ordered_{};
     std::vector<Row> scan_rows_,rows_;std::vector<Point> points_,scan_points_,live_points_;
     std::optional<Row> target_;std::optional<Point> point_target_;std::optional<Kill> kill_;std::deque<Row> kill_queue_;
     std::optional<Round> round_;
     std::vector<Flight> flights_;std::uint64_t next_token_{};
-    std::set<std::uint64_t> visited_;std::set<int> visited_points_;std::map<std::uint64_t,int> attempts_;
+    std::set<std::uint64_t> visited_;std::set<std::pair<int,std::uint64_t>> visited_points_;std::map<std::uint64_t,int> attempts_;
     std::map<std::uint64_t,int> chases_;  // BossKibo: teleports after a boss or special that is out of reach
     std::map<std::string,int> empty_stops_,kill_names_;std::set<std::pair<int,std::uint64_t>> recorded_;std::map<int,int> dex_;
     std::map<int,std::vector<std::string>> aliases_;bool aliases_ready_{};
