@@ -421,6 +421,8 @@ v1.7.0 已正式发布，不能重新发布或覆盖。当前工作保留本地�
 
 - 18:53 两个 1.3.7 DLL 在两套宿主 SDK 模拟环境按 cn/global/jp/未确认共 16 场景完成生命周期。独立上游包 cabbird.special-kibo-daily 通过 profile.load 在两套宿主均可读已绑定服区。个人包 local.special-kibo-daily 使用 profile.client，旧宿主无此接口时无法分区，不能作为通用包。插件设置、启用、存档和上传回执按 ID 隔离，禁止双装或覆盖个人存档。个人独立包只取构建树 DLL、manifest 和三语文件，SHA256 12160f15092cd8cd988458fea7c820d45e9b70f35e48bb6d92d3dfbf716130d4，解压与常用包五文件一致。v1.7.2 与当前个人主线业务代码一致，用户七项排除保留。未更换实机插件、未发送数据，离线验证不等同游戏实测。
 
+- 18:57 用户要求 Codex 摘要不再混入本机生成索引、临时编译文件和已保留的未跟踪文件。按路径写入本机 .git/info/exclude，保留 593 个原件。MapMarkers 源码目录旧 DLL 的 Git 对象与历史 68d3134a 相同，a52cfe0e 已从版本库移除，常用包及构建包为另一份相同的新 DLL。ButterflyBatExtermination 的 zh-CN.json 原文件、索引对象、HEAD 字节相同，索引缓存大小 1636 与实际 1601 不同。仅刷新文件索引元数据，前后 git ls-files --stage 全部一致。未使用 assume-unchanged 或 skip-worktree。逐文件状态及暂存区归零，真实源码改动仍会显示。
+
 ## 2026-12-26 历史整合与全量复查（下方旧快照只作历史）
 
 **已发布 [v1.6.18](https://github.com/CarolBcsi/Cabbird/releases/tag/v1.6.18)**，源码 [c6a57f05](https://github.com/CarolBcsi/Cabbird/commit/c6a57f05fbee25f8d0026287f6f0b9543a3f0c64)。主线和标签工作流都成功，三份正式资产已下载核对。常用包已同步，游戏内效果由用户验证。下文先记整合过程，最终范围见[主体及全部插件复查索引](#主体及全部插件复查索引2026-12-26)，交付依据见[本轮交付核对](#本轮交付核对)。

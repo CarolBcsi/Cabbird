@@ -128,6 +128,8 @@ Windows 本机的 Python 命令可能由 pyenv 的 python.bat shim 提供；在 
 
 ## Git
 
+用户要求 Codex 更改摘要只列需要处理的改动。本机通过 Git 的 info/exclude 排除 /.ignore、/damage_replay_runtime_contract.obj、/scan_key.obj、/docs/superpowers/、/graft/、/plugins/MapMarkers/plugin.dll。原件保留，仍可直接读取，不上传这些内容。不全局屏蔽未跟踪文件或所有 DLL，不对已跟踪源码使用 assume-unchanged、skip-worktree。若状态显示修改而内容无差异，先逐字节比对磁盘、索引与 HEAD，再刷新文件状态并验证索引对象未变。用 git status --porcelain=v1 --untracked-files=all 检查摘要计数，真实改动保留可见。
+
 保留初始工作区改动，使用 `git status --short --branch`、`git diff --check`、`git diff --staged`。
 只有用户或明确任务流程要求时提交，使用 Conventional Commit；仅暂存明确路径，禁止 `git add -A`，
 禁止提交 `.local/`、`.temp/`、`.build/`、日志、dump 或其他任务的文件。
