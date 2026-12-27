@@ -6,7 +6,7 @@
 #include "store.hpp"
 #include "web/http.hpp"
 #ifdef KIBO_WITH_GUIDES
-#include "web/index.hpp"
+#include "web/portraits.hpp"
 #endif
 #ifdef KIBO_SAMPLE_IMPORT
 #include <openssl/sha.h>
@@ -116,7 +116,7 @@ public:
 // proxies. Ignore client-supplied prefixes. Keep only an in-memory hash for
 // the current minute, never a request log or persistent identifier.
 class RateLimit {
-    struct Bucket { int writes{}, reads{}; };
+    struct Bucket { int writes{}, reads{}, icons{}; };
     const int proxies_ = ParseNumber(Environment("TRUST_PROXY_HOPS", "0"), 0, 8);
     const std::size_t maxPeers_ = ParseNumber(Environment("RATE_MAX_PEERS", "65536"), 1, 1048576);
     std::mutex mutex_;
@@ -159,6 +159,7 @@ public:
         }
         if (counts_.size() >= maxPeers_ && !counts_.contains(id)) return false;
         auto& b = counts_[id];
+        if (req.path.starts_with("/icons/") && req.method != "POST") return ++b.icons <= 720;
         return req.method == "POST" ? ++b.writes <= 60 : ++b.reads <= 180;
     }
 };
@@ -205,6 +206,7 @@ int Run() {
     const auto origin = ArtOrigin();
     std::string guides;
 #ifdef KIBO_WITH_GUIDES
+    web::guide::Portraits portraits;
     std::unique_ptr<web::guide::Index> directory;
     if (Environment("KIBO_GUIDES", "0") == "1") {
         if (curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK) {
@@ -284,6 +286,12 @@ int Run() {
         res.set_content("ok\n", "text/plain");
     });
     server.Get("/assets/kibo.css", web::Stylesheet);
+#ifdef KIBO_WITH_GUIDES
+    if (directory)
+        server.Get(R"(/icons/([1-9][0-9]{0,9})\.webp)", [&](const Request& req, Response& res) {
+            portraits.Serve(*directory->ForPage(), req, res);
+        });
+#endif
     server.Get("/art/.*", [&](const Request& req, Response& res) { artwork.Serve(req, res); });
     server.Post("/v2/daily", [&](const Request& req, Response& res, const httplib::ContentReader& read) {
         res.set_header("Cache-Control", "no-store");

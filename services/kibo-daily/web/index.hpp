@@ -16,16 +16,19 @@ namespace kibo::web::guide {
 
 // Only fixed public catalogs are fetched. A visitor's query, region,
 // report and request headers never participate in a fetch.
-inline std::string Fetch(const char* url) {
+inline std::string Fetch(const char* url, long timeout = 6000) {
     using Client = std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>;
-    Client client(curl_easy_init(), curl_easy_cleanup);
+    // This worker owns its connection pool. Reuse the same TLS connection
+    // across same-origin thumbnails, without retaining a visitor's headers.
+    thread_local Client client(curl_easy_init(), curl_easy_cleanup);
     if (!client) return {};
+    curl_easy_reset(client.get());
     std::string body;
     curl_easy_setopt(client.get(), CURLOPT_URL, url);
     curl_easy_setopt(client.get(), CURLOPT_USERAGENT, "KiboDaily/1 (+https://github.com/CarolBcsi/Cabbird)");
     curl_easy_setopt(client.get(), CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(client.get(), CURLOPT_CONNECTTIMEOUT_MS, 2500L);
-    curl_easy_setopt(client.get(), CURLOPT_TIMEOUT_MS, 6000L);
+    curl_easy_setopt(client.get(), CURLOPT_CONNECTTIMEOUT_MS, std::min(timeout, 2500L));
+    curl_easy_setopt(client.get(), CURLOPT_TIMEOUT_MS, timeout);
     curl_easy_setopt(client.get(), CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(client.get(), CURLOPT_WRITEDATA, &body);
     curl_easy_setopt(client.get(), CURLOPT_WRITEFUNCTION,

@@ -6,7 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssl \
 
 FROM debian:trixie-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl g++ libcurl4-openssl-dev libssl-dev libpq-dev zlib1g-dev \
+        ca-certificates curl g++ libcurl4-openssl-dev libssl-dev libpng-dev libwebp-dev libpq-dev zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 RUN mkdir -p include/nlohmann notices \
@@ -21,11 +21,11 @@ RUN mkdir -p include/nlohmann notices \
 COPY main.cpp *.hpp ./
 COPY web/page.cpp web/*.hpp ./web/
 RUN mkdir -p web/art && g++ -std=c++20 -O2 -pthread -DKIBO_WITH_GUIDES=1 -DKIBO_SAMPLE_IMPORT=1 -Iinclude -I/usr/include/postgresql \
-    main.cpp web/page.cpp -lpq -lcurl -lcrypto -lz -o /kibo-daily
+    main.cpp web/page.cpp -lpq -lcurl -lcrypto -lpng -lwebp -lz -o /kibo-daily
 
 FROM debian:trixie-slim AS server
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl libcurl4t64 libpq5 libstdc++6 zlib1g \
+        ca-certificates curl libcurl4t64 libpng16-16t64 libwebp7 libpq5 libstdc++6 zlib1g \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /kibo-daily /app/kibo-daily
@@ -44,7 +44,7 @@ RUN g++ -std=c++20 -O2 -Wall -Wextra -Werror deploy/standalone.cpp -o /kibo-stan
 
 FROM postgres:17-trixie AS standalone
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates openssl libcurl4t64 libstdc++6 libpq5 zlib1g \
+        ca-certificates openssl libcurl4t64 libpng16-16t64 libwebp7 libstdc++6 libpq5 zlib1g \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=standalone-build /kibo-standalone /kibo-daily /app/

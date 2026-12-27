@@ -386,7 +386,7 @@ docker run --rm -p 127.0.0.1:10000:10000 \
   -v "$PWD/local-test-ca.crt:/run/ca.crt:ro" kibo-daily
 ```
 
-镜像使用 Debian trixie、libpq、zlib、cpp-httplib 和 nlohmann/json。后两项在构建时下载固定版本、校验 SHA-256，许可随镜像保存。源码构建与运行阶段均不要求玩家密钥。不要将 `.env`、数据库数据目录、私钥、临时证书或测试报告放入仓库。
+镜像使用 Debian trixie、libpq、zlib、libcurl、libpng、libwebp、cpp-httplib 和 nlohmann/json。后两项在构建时下载固定版本、校验 SHA-256，许可随镜像保存。源码构建与运行阶段均不要求玩家密钥。不要将 `.env`、数据库数据目录、私钥、临时证书或测试报告放入仓库。
 
 ## 隔离演示数据
 

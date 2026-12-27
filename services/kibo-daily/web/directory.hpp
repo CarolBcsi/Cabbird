@@ -1,6 +1,10 @@
 #pragma once
 
+#include "catalog.hpp"
+
+#include <algorithm>
 #include <map>
+#include <vector>
 #include <string>
 #include <string_view>
 
@@ -44,6 +48,25 @@ inline std::string ThumbPath(int id, std::string_view key) {
 
 inline std::string PetPath(int id) {
     return "/images/ui/icon/pet/tex_icon_pet_" + std::to_string(id) + ".webp";
+}
+
+inline const catalog::Name* FindName(int id) {
+    const auto pos = std::lower_bound(catalog::names.begin(), catalog::names.end(), id,
+        [](const catalog::Name& row, int value) { return row.id < value; });
+    return pos == catalog::names.end() || pos->id != id ? nullptr : &*pos;
+}
+
+inline std::vector<std::string> PortraitSources(const Directory& dir, int id) {
+    std::vector<std::string> sources;
+    const auto* row = FindName(id);
+    const auto* live = dir.Lookup(id);
+    if (live && !live->thumb.empty()) sources.push_back(ThumbPath(id, live->thumb));
+    else if (row && !row->thumb.empty()) sources.push_back(ThumbPath(id, row->thumb));
+    if (live && live->wiki)
+        sources.push_back(std::string(artworkHost) + "/img/kibo/" + std::to_string(id) + ".webp");
+    if (dir.japaneseIndex ? live && live->portrait : row && row->guideIcon)
+        sources.push_back(std::string(guideHost) + PetPath(id));
+    return sources;
 }
 
 } // namespace kibo::web

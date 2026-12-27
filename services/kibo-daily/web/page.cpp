@@ -143,11 +143,7 @@ string Width(Number n, Number d) {
     return Decimal(Percent(n, d), 5) + "%";
 }
 
-const catalog::Name* Find(int id) {
-    auto pos = std::lower_bound(catalog::names.begin(), catalog::names.end(), id,
-        [](const catalog::Name& row, int value) { return row.id < value; });
-    return pos == catalog::names.end() || pos->id != id ? nullptr : &*pos;
-}
+const catalog::Name* Find(int id) { return web::FindName(id); }
 
 string Name(const Filter& f, int id) {
     const auto* extra = f.directory ? f.directory->Lookup(id) : nullptr;
@@ -162,22 +158,13 @@ string PortraitUrl(const Filter& f, int id) {
     const auto row = Find(id);
     if (f.hasArt && row && row->portrait) return f.artOrigin + "/art/" + to_string(id) + ".webp";
     if (!f.directory) return {};
-    const auto* added = f.directory->Lookup(id);
-    if (added && !added->thumb.empty()) return web::ThumbPath(id, added->thumb);
-    if (row && !row->thumb.empty()) return web::ThumbPath(id, row->thumb);
-    if (added && added->wiki)
-        return string(web::artworkHost) + "/img/kibo/" + to_string(id) + ".webp";
-    const bool verified = f.directory->japaneseIndex ? added && added->portrait : row && row->guideIcon;
-    if (!verified || (!row && f.region != "jp" && (!added || added->zh.empty()))) return {};
-    return string(web::guideHost) + web::PetPath(id);
+    if (web::PortraitSources(*f.directory, id).empty()) return {};
+    return "/icons/" + to_string(id) + ".webp";
 }
 
 string Portrait(const Filter& f, int id, int size, bool lazy = false) {
     const auto url = PortraitUrl(f, id);
     if (url.empty()) return "<span class=\"no-art\" aria-hidden=\"true\">◇</span>";
-    if (url.starts_with(web::guideHost))
-        return "<span class=guide-pet aria-hidden=true style=\"--size:" + to_string(size) +
-            "px;background-image:url('" + url + "')\"></span>";
     return "<img alt=\"\" width=" + to_string(size) + " height=" + to_string(size) +
            " decoding=async src=\"" + url + "\"" + (lazy ? " loading=lazy" : "") + ">";
 }
