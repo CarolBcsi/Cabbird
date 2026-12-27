@@ -1,0 +1,16 @@
+*
+!Dockerfile
+!main.cpp
+!*.hpp
+!web/
+web/*
+!web/page.cpp
+!web/*.hpp
+web/art/
+!deploy/
+deploy/*
+!deploy/standalone.cpp
+!deploy/standalone.conf
+!deploy/standalone.sql
+!deploy/pg_hba.conf
+!deploy/init.sql

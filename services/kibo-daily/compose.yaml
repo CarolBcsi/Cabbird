@@ -1,0 +1,155 @@
+name: kibo-daily
+
+services:
+  # One-time local provisioning. The app never mounts the database's key or
+  # administrator credential. No secret is passed through build arguments.
+  provision:
+    build:
+      context: .
+      target: provision
+    network_mode: none
+    read_only: true
+    environment:
+      RENEW_DB_CERT: "${RENEW_DB_CERT:-0}"
+    volumes:
+      - db-private:/db
+      - app-private:/app
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        if [ ! -f /db/initialized ]; then
+          openssl rand -hex 32 > /db/admin-password
+          openssl rand -hex 32 > /db/app-password
+        fi
+        if [ ! -f /db/initialized ] || [ "$$RENEW_DB_CERT" = "1" ]; then
+          openssl req -new -x509 -newkey rsa:3072 -nodes -days 1825 \
+            -subj '/CN=database' -addext 'subjectAltName=DNS:database' \
+            -keyout /db/server.key -out /db/server.crt
+          touch /db/initialized
+        fi
+        test -s /db/admin-password
+        test -s /db/app-password
+        test -s /db/server.key
+        openssl x509 -checkend 0 -noout -in /db/server.crt
+        cp /db/server.crt /app/root.crt
+        cp /db/app-password /app/password
+        chmod 0700 /db /app
+        chmod 0600 /db/* /app/*
+        chown 999:999 /db /db/*
+        chown 65532:65532 /app /app/*
+
+  database:
+    image: postgres:17-trixie
+    restart: unless-stopped
+    depends_on:
+      provision:
+        condition: service_completed_successfully
+    networks: [storage]
+    environment:
+      POSTGRES_DB: kibo
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/kibo-db/admin-password
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=peer"
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/kibo-db/server.crt
+      - -c
+      - ssl_key_file=/run/kibo-db/server.key
+      - -c
+      - hba_file=/etc/kibo-pg_hba.conf
+      - -c
+      - log_parameter_max_length=0
+      - -c
+      - log_parameter_max_length_on_error=0
+      - -c
+      - log_min_error_statement=panic
+    volumes:
+      - database:/var/lib/postgresql/data
+      - db-private:/run/kibo-db:ro
+      - ./deploy/init.sql:/docker-entrypoint-initdb.d/10-kibo.sql:ro
+      - ./deploy/pg_hba.conf:/etc/kibo-pg_hba.conf:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$(cat /run/kibo-db/app-password)"
+          PGSSLMODE=verify-full PGSSLROOTCERT=/run/kibo-db/server.crt
+          psql -X -w -h database -U kibo_service -d kibo -Atqc 'SELECT 1'
+      interval: 5s
+      timeout: 4s
+      retries: 18
+
+  app:
+    build:
+      context: .
+      target: server
+    restart: unless-stopped
+    depends_on:
+      database:
+        condition: service_healthy
+    networks: [backend, storage]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - app-private:/run/kibo:ro
+    environment:
+      DATABASE_URL: postgresql://kibo_service@database:5432/kibo
+      DATABASE_PASSWORD_FILE: /run/kibo/password
+      PGSSLROOTCERT: /run/kibo/root.crt
+      TRUST_PROXY_HOPS: "1"
+      RATE_MAX_PEERS: "${RATE_MAX_PEERS:-65536}"
+      HTTP_WORKERS: "${HTTP_WORKERS:-6}"
+      FIRST_GAME_DAY: "${FIRST_GAME_DAY:-2026-11-26}"
+      KIBO_READ_ONLY: "${KIBO_READ_ONLY:-0}"
+      KIBO_IDLE_CHECK_MINUTES: "${KIBO_IDLE_CHECK_MINUTES:-0}"
+      REPORT_LIMIT: "${REPORT_LIMIT:-20000}"
+      HATCH_KEY_LIMIT: "${HATCH_KEY_LIMIT:-4096}"
+      JP_UTC_MINUTES: "${JP_UTC_MINUTES:-540}"
+      CN_UTC_MINUTES: "${CN_UTC_MINUTES:-480}"
+      GLOBAL_UTC_MINUTES: "${GLOBAL_UTC_MINUTES:-480}"
+      PAYLOAD_LIMIT_MIB: "${PAYLOAD_LIMIT_MIB:-64}"
+      DB_WARN_MIB: "${DB_WARN_MIB:-380}"
+      KIBO_ART_ORIGIN: "${KIBO_ART_ORIGIN:-}"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "3", "http://127.0.0.1:10000/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    networks: [edge, backend]
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+      - "443:443/udp"
+    environment:
+      KIBO_DOMAIN: "${KIBO_DOMAIN:?Set KIBO_DOMAIN to a public DNS name}"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+networks:
+  edge:
+  backend:
+    internal: true
+  storage:
+    internal: true
+
+volumes:
+  db-private:
+  app-private:
+  database:
+  caddy-data:
+  caddy-config:

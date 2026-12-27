@@ -1,0 +1,133 @@
+#pragma once
+
+#include "web/catalog.hpp"
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace kibo {
+
+inline constexpr int minReports = 5;
+
+namespace web { struct Directory; }
+
+struct Filter {
+    std::string region = "jp";
+    int source = 3;  // -7..-5 hatches, -4 ordinary captures, -3..-1 special unions, 0..11 field
+    int species = 0; // 0 all
+    std::string day;
+    std::string q;   // display-only species search, never part of a database query
+    int period = 1;  // 1, 7, 30 calendar days, or 0 for all days through day
+    std::string artOrigin; // deployment setting, never a query parameter
+    int rank = -1;   // -3 active reports, -2 specials, -1 all, 0..5 individual types
+    int page = 1;
+    bool hasArt = true; // computed from the server's asset inventory or CDN
+    int aptitude = 0; // 0 all, 1..5 by special type, 6 ordinary hatches
+    int egg = 0;      // 0 all matched eggs
+    int affix = -2;   // -2 all masks, -1 unread, 0 none, 1..4095 exact combination
+    std::string eggQuery; // display-only egg or candidate species search
+    std::shared_ptr<const web::Directory> directory{}; // optional display labels, never persisted with reports
+};
+
+inline bool IsHatchSource(int source) {
+    return source == -5 || source == -6 || source == -7;
+}
+
+inline bool HasKindPanels(const Filter& filter) {
+    return IsHatchSource(filter.source) ||
+        (filter.species != 0 && (filter.source == 1 || filter.source == 5 || filter.source == -2));
+}
+
+struct Counts {
+    std::int64_t reports{}; // all reports, including empty ones, for the published days
+    std::int64_t active{};  // reports with at least one matching entry
+    std::int64_t special{}; // reports with at least one matching special
+    std::array<std::int64_t, 6> counts{};    // individual Kibo, indexed by PetSpecialType
+    std::array<std::int64_t, 6> players{};   // one report can have several types
+    std::array<std::int64_t, 6> frequency{}; // per-report matches, all types on hatch pages
+    std::array<std::int64_t, 9> grades{};    // only known grades, F through SSS
+    std::array<std::int64_t, 6> crowns{};    // pet_talent ID 1..6
+    std::array<std::array<std::int64_t, 9>, 6> axes{}; // six complete Comprehension level histograms
+    bool published{}; // ordinary captures expose the three histograms only
+    bool maskedGrades{}, maskedCrowns{}, maskedAxes{}; // at least one positive, low-support day
+    std::array<std::int64_t, 7> tail{}; // 5–9, 10–14, 15–19, 20–29, 30–49, 50–99, 100+
+
+    bool operator==(const Counts&) const = default;
+};
+
+struct Daily {
+    std::string day;
+    Counts data;
+};
+
+struct Species {
+    int id{};
+    Counts data;
+};
+
+struct Rainbow {
+    int kind{};
+    // -1 suppresses a positive small sample. read == 0 means no complete
+    // observation, whereas read > 0 and colored == 0 is an observed zero.
+    std::int64_t read{}, colored{};
+    std::array<std::int64_t, catalog::rainbow.size()> carries{};
+    // New game versions can supply more numeric IDs before names are known.
+    std::vector<std::pair<int, std::int64_t>> extra{};
+};
+
+struct FieldCounts {
+    bool published{};
+    std::int64_t reports{}, minutes{}, deaths{}, initial{}, later{}, renewed{};
+    std::int64_t reportsWithRenewed{}, reportsWithRenewedAfterDeath{}, renewedAfterDeath{}, deathsBeforeRenewed{};
+};
+
+struct FieldDay {
+    std::string day;
+    FieldCounts data;
+};
+
+struct PairCounts {
+    bool published{};
+    std::int64_t reports{}, pairs{}, withRenewed{}, renewed{};
+};
+
+struct FocusCounts {
+    int species{}, band{};
+    std::int64_t reports{}, pairs{}, following{}, same{};
+    std::int64_t otherReports{}, otherPairs{}, otherFollowing{}, otherSame{};
+};
+
+struct FieldStats {
+    FieldCounts total;
+    std::array<FieldCounts, 4> durations{}; // 0..14, 15..59, 60..179, 180+ minutes
+    std::array<FieldCounts, 6> deaths{};    // 0, 1..9, 10..49, 50..99, 100..299, 300+
+    std::array<std::array<FieldCounts, 6>, 4> grid{};
+    std::vector<FieldDay> days;
+    std::array<PairCounts, 6> pairs{};      // same death bands in the first 15 minutes
+    std::vector<FocusCounts> focus;         // both cohorts met the daily disclosure threshold
+};
+
+struct Stats {
+    Filter filter;
+    Counts total;                 // selected period, source and species
+    std::vector<Daily> days;      // published days within the last 30 calendar days, newest first
+    std::vector<Species> species; // selected period and source, before display-only filtering
+    Counts observed;              // same period and species, source 3 only
+    Counts caught;                // same period and species, union of sources 1 and 5
+    Counts defeated;              // same period and species, source 7 only
+    std::array<Counts, 5> byKind{}; // captured or hatched, indexed by special type minus one
+    std::array<Rainbow, 3> rainbow{{{2}, {3}, {5}}};
+    std::vector<Species> eggs;      // matched eggs at selected species, affix and time
+    std::vector<Species> affixes;   // observed masks at selected species, egg and time
+    Counts ordinary;                // aptitude panels for ordinary hatches
+    std::string lastClosedDay;      // region's most recent completed game day, even on historical pages
+    FieldStats field;               // whole overworld, independent of selected species
+};
+
+std::string RenderPage(const Stats& stats);
+
+} // namespace kibo

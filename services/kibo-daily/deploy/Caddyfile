@@ -1,0 +1,18 @@
+{
+	admin off
+	log default {
+		exclude http.log.access http.log.error
+	}
+}
+
+{$KIBO_DOMAIN} {
+	encode zstd gzip
+	request_body {
+		max_size 256KiB
+	}
+	reverse_proxy app:10000 {
+		header_up -Cookie
+		header_up -Authorization
+		header_up -User-Agent
+	}
+}

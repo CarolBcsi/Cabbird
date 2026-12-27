@@ -1,0 +1,325 @@
+#define CPPHTTPLIB_REQUEST_URI_MAX_LENGTH 2048
+#define CPPHTTPLIB_HEADER_MAX_COUNT 64
+#include <httplib.h>
+#include <zlib.h>
+
+#include "store.hpp"
+#include "web/http.hpp"
+#ifdef KIBO_WITH_GUIDES
+#include "web/index.hpp"
+#endif
+
+#include <filesystem>
+#include <functional>
+#include <thread>
+#include <unordered_map>
+
+namespace kibo {
+namespace {
+
+using httplib::Request;
+using httplib::Response;
+using httplib::Server;
+namespace fs = std::filesystem;
+constexpr std::size_t bodyLimit = 256 * 1024;
+struct BodyTooLarge {};
+
+std::string ArtOrigin() {
+    auto url = Environment("KIBO_ART_ORIGIN");
+    if (url.empty()) return {};
+    if (!url.starts_with("https://") || url.size() > 261) throw InvalidRequest{};
+    std::string_view host{url};
+    host.remove_prefix(8);
+    while (true) {
+        auto dot = host.find('.');
+        auto label = host.substr(0, dot);
+        if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-' ||
+            label.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-") !=
+                std::string_view::npos)
+            throw InvalidRequest{};
+        if (dot == std::string_view::npos) break;
+        host.remove_prefix(dot + 1);
+    }
+    return url;
+}
+
+class Artwork {
+    std::map<std::string, std::pair<std::string, std::string>> files_;
+public:
+    Artwork() {
+        const fs::path root{"web/art"};
+        if (!fs::is_directory(root) || fs::is_symlink(root)) return;
+        const std::map<std::string, std::string> types{{".webp", "image/webp"}, {".png", "image/png"},
+                                                      {".jpg", "image/jpeg"}, {".svg", "image/svg+xml"}};
+        for (const auto& item : fs::recursive_directory_iterator(root)) {
+            if (item.is_symlink() || !item.is_regular_file() || !item.file_size()) continue;
+            auto type = types.find(item.path().extension().string());
+            if (type == types.end()) continue;
+            auto path = item.path().lexically_relative(root).generic_string();
+            files_.emplace("/art/" + path, std::make_pair(item.path().string(), type->second));
+        }
+    }
+
+    bool Complete() const {
+        for (auto name : {"paper", "sky", "winter"})
+            if (!files_.contains("/art/" + std::string(name) + ".webp")) return false;
+        for (std::size_t i = 0; i < catalog::elements.size(); ++i)
+            if (!files_.contains("/art/e" + std::to_string(i) + ".webp")) return false;
+        for (const auto& species : catalog::names)
+            if (species.portrait && !files_.contains("/art/" + std::to_string(species.id) + ".webp"))
+                return false;
+        return true;
+    }
+
+    void Serve(const Request& req, Response& res) const {
+        auto it = files_.find(req.path);
+        if (it == files_.end()) {
+            res.status = 404;
+            return;
+        }
+        res.set_header("Cache-Control", "public, max-age=2592000");
+        res.set_file_content(it->second.first, it->second.second);
+    }
+};
+
+// Trust forwarded addresses only behind an explicitly configured number of
+// proxies. Ignore client-supplied prefixes. Keep only an in-memory hash for
+// the current minute, never a request log or persistent identifier.
+class RateLimit {
+    struct Bucket { int writes{}, reads{}; };
+    const int proxies_ = ParseNumber(Environment("TRUST_PROXY_HOPS", "0"), 0, 8);
+    const std::size_t maxPeers_ = ParseNumber(Environment("RATE_MAX_PEERS", "65536"), 1, 1048576);
+    std::mutex mutex_;
+    std::unordered_map<std::size_t, Bucket> counts_;
+    std::chrono::steady_clock::time_point reset_{};
+
+    std::size_t Peer(const Request& req) const {
+        auto hash = std::hash<std::string>{};
+        if (proxies_ == 0 || req.get_header_value_count("X-Forwarded-For") != 1)
+            return hash(req.remote_addr);
+        std::string addresses = req.get_header_value("X-Forwarded-For");
+        std::string_view chain{addresses};
+        for (int i = 1; i < proxies_; ++i) {
+            const auto comma = chain.rfind(',');
+            if (comma == std::string_view::npos) return hash(req.remote_addr);
+            chain = chain.substr(0, comma);
+        }
+        auto ip = chain.substr(chain.rfind(',') + 1);
+        while (!ip.empty() && ip.front() == ' ') ip.remove_prefix(1);
+        while (!ip.empty() && ip.back() == ' ') ip.remove_suffix(1);
+        if (ip.empty() || ip.size() > 45) return hash(req.remote_addr);
+        std::array<unsigned char, 16> binary{};
+        const auto field = std::string(ip);
+        if (inet_pton(AF_INET, field.c_str(), binary.data()) == 1)
+            return hash(std::string(reinterpret_cast<const char*>(binary.data()), 4));
+        if (inet_pton(AF_INET6, field.c_str(), binary.data()) == 1)
+            return hash(std::string(reinterpret_cast<const char*>(binary.data()), 16));
+        return hash(req.remote_addr);
+    }
+
+public:
+    bool Admit(const Request& req) {
+        using namespace std::chrono_literals;
+        auto id = Peer(req);
+        std::lock_guard lock(mutex_);
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= reset_) {
+            counts_.clear();
+            reset_ = now + 60s;
+        }
+        if (counts_.size() >= maxPeers_ && !counts_.contains(id)) return false;
+        auto& b = counts_[id];
+        return req.method == "POST" ? ++b.writes <= 60 : ++b.reads <= 180;
+    }
+};
+
+bool JsonContent(const Request& req) {
+    if (req.get_header_value_count("Content-Type") != 1 || req.get_header_value_count("Content-Encoding") > 1)
+        return false;
+    auto lower = [](std::string& value) {
+        for (char& c : value) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+    };
+    if (req.has_header("Content-Encoding")) {
+        auto encoding = req.get_header_value("Content-Encoding");
+        lower(encoding);
+        if (encoding != "deflate") return false;
+    }
+    auto type = req.get_header_value("Content-Type");
+    const auto end = type.find(';');
+    if (end != std::string::npos) type.resize(end);
+    while (!type.empty() && type.back() == ' ') type.pop_back();
+    lower(type);
+    return type == "application/json";
+}
+
+std::string InflateReport(const std::string& body) {
+    // HTTP deflate uses one zlib stream, including its checksum. A single
+    // extra output byte distinguishes oversize data from a full valid buffer.
+    std::string decoded(bodyLimit + 1, '\0');
+    auto size = static_cast<uLongf>(decoded.size());
+    auto consumed = static_cast<uLong>(body.size());
+    const int status = uncompress2(reinterpret_cast<Bytef*>(decoded.data()), &size,
+        reinterpret_cast<const Bytef*>(body.data()), &consumed);
+    if (size > bodyLimit) throw BodyTooLarge{};
+    if (status == Z_MEM_ERROR) throw std::bad_alloc{};
+    if (status != Z_OK || consumed != body.size()) throw InvalidRequest{};
+    decoded.resize(size);
+    return decoded;
+}
+
+int Run() {
+    const auto host = Environment("BIND_ADDRESS", "127.0.0.1");
+    if (host != "127.0.0.1" && host != "0.0.0.0") throw InvalidRequest{};
+    const int port = ParseNumber(Environment("PORT", "10000"), 1, 65535);
+    const int workers = ParseNumber(Environment("HTTP_WORKERS", "6"), 2, 64);
+    const auto origin = ArtOrigin();
+    std::string guides;
+#ifdef KIBO_WITH_GUIDES
+    std::unique_ptr<web::guide::Index> directory;
+    if (Environment("KIBO_GUIDES", "0") == "1") {
+        if (curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK) {
+            directory = std::make_unique<web::guide::Index>(Environment("KIBO_GUIDE_CACHE"));
+            guides = " " + std::string(web::guideHost) + " " + std::string(web::artworkHost) +
+                     " " + std::string(web::thumbHost);
+        } else std::cerr << "Public Kibo directory disabled: HTTPS client unavailable.\n";
+    }
+#endif
+    Artwork artwork;
+    const bool hasArt = !origin.empty() || artwork.Complete();
+    RateLimit limit;
+    const bool readOnly = ReadOnlyMode();
+    Store store(readOnly);
+    std::jthread publisher;
+    if (!readOnly) publisher = std::jthread([&](std::stop_token stop) { store.Run(stop); });
+    Server server;
+    server.new_task_queue = [workers] { return new httplib::ThreadPool(workers, workers, 256); };
+    server.set_payload_max_length(bodyLimit);
+    server.set_read_timeout(10);
+    server.set_write_timeout(15);
+    server.set_keep_alive_timeout(5);
+    server.set_default_headers({{"X-Content-Type-Options", "nosniff"}});
+    const auto pagePolicy = "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'" +
+        (origin.empty() ? std::string{} : " " + origin) + guides +
+        "; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+    server.set_exception_handler([](const Request&, Response& res, std::exception_ptr error) {
+        try {
+            std::rethrow_exception(error);
+        } catch (const InvalidRequest&) {
+            res.status = 400;
+        } catch (const BodyTooLarge&) {
+            res.status = 413;
+        } catch (const QuotaReached&) {
+            res.status = 429;
+            res.set_header("Retry-After", "3600");
+        } catch (...) {
+            res.status = 503;
+            res.set_header("Retry-After", "60");
+        }
+        if (!res.has_header("Cache-Control")) res.set_header("Cache-Control", "no-store");
+    });
+    server.set_pre_routing_handler([&](const Request& req, Response& res) {
+        if (!req.path.starts_with("/art/") && req.path != "/healthz" && !limit.Admit(req)) {
+            res.status = 429;
+            res.set_header("Retry-After", "60");
+        } else if (req.path == "/v1/daily" || req.path == "/v1/stats") {
+            res.status = 410;
+            res.set_header("Cache-Control", "no-store");
+        } else if (req.method == "POST" && req.target != "/v2/daily") {
+            res.status = 400;
+        } else if (req.method == "POST" && readOnly) {
+            res.status = 503;
+            res.set_header("Retry-After", "60");
+            res.set_header("Cache-Control", "no-store");
+        } else if (req.method == "POST" && !JsonContent(req)) {
+            res.status = 415;
+        } else {
+            return Server::HandlerResponse::Unhandled;
+        }
+        return Server::HandlerResponse::Handled;
+    });
+    server.Get("/healthz", [](const Request&, Response& res) {
+        res.set_content("ok\n", "text/plain");
+    });
+    server.Get("/assets/kibo.css", web::Stylesheet);
+    server.Get("/art/.*", [&](const Request& req, Response& res) { artwork.Serve(req, res); });
+    server.Post("/v2/daily", [&](const Request& req, Response& res, const httplib::ContentReader& read) {
+        res.set_header("Cache-Control", "no-store");
+        // cpp-httplib v0.73 passes its mutable Request to this callback as
+        // const. Its server reader forces automatic decoding (or 415 if
+        // compiled without zlib). Hide only the validated coding during
+        // this synchronous read so we can check the entire stream ourselves.
+        auto& headers = const_cast<Request&>(req).headers;
+        const bool deflated = headers.erase("Content-Encoding") != 0;
+        std::string body;
+        const bool ok = read([&](const char* chunk, std::size_t n) {
+            if (n > bodyLimit - body.size()) throw BodyTooLarge{};
+            body.append(chunk, n);
+            return true;
+        });
+        if (deflated) headers.emplace("Content-Encoding", "deflate");
+        if (!ok) {
+            if (res.status < 400) res.status = 400;
+            return;
+        }
+        if (deflated) body = InflateReport(body);
+        res.status = store.Save(ParseSubmission(body));
+    });
+    auto dashboard = [&](const Request& req, Response& res) {
+        auto f = ParseFilter(req.params, req.path == "/");
+        f.artOrigin = origin;
+        f.hasArt = hasArt;
+        auto stats = store.Read(f);
+        const bool cacheable = f.q.empty() && f.eggQuery.empty();
+        res.set_header("Cache-Control", cacheable ?
+                       "public, max-age=" + std::to_string(store.CacheDuration(f.region).count()) :
+                       "private, no-store");
+        if (req.path == "/") {
+#ifdef KIBO_WITH_GUIDES
+            if (directory) stats.filter.directory = directory->ForPage();
+#endif
+            res.set_header("Content-Security-Policy", pagePolicy);
+            res.set_header("Referrer-Policy", "no-referrer");
+            web::Report(req, res, cacheable, RenderPage(stats), "text/html; charset=utf-8");
+        } else {
+            web::Report(req, res, cacheable, Describe(stats), "application/json; charset=utf-8");
+        }
+    };
+    server.Get("/v2/summary", [&](const Request& req, Response& res) {
+        if (req.params.size() != 3 || !req.params.count("region") ||
+            !req.params.count("period") || !req.params.count("source")) throw InvalidRequest{};
+        const auto f = ParseFilter(req.params, false);
+        if (!f.period || !(IsHatchSource(f.source) || f.source == -2 || f.source == 3 ||
+                           (f.source >= 8 && f.source <= 11))) throw InvalidRequest{};
+        auto data = store.Summary(f);
+        res.set_header("Cache-Control", "public, max-age=" + std::to_string(store.CacheDuration(f.region).count()));
+        // Payload is a fixed set of integers below the compression threshold.
+        res.set_content(std::move(data), "application/json; charset=utf-8");
+    });
+    server.Get("/", dashboard);
+    server.Get("/v2/stats", dashboard);
+    return server.listen(host, port) ? 0 : 1;
+}
+
+} // namespace
+} // namespace kibo
+
+int main(int argc, char** argv) {
+    try {
+        if (argc == 2 && std::string_view(argv[1]) == "--compact" && !kibo::ReadOnlyMode()) {
+            kibo::Store store(false);
+            const auto count = store.Compact();
+            std::cout << "Compacted " << count << " closed receipts.\n";
+            return 0;
+        }
+        if (argc != 1) {
+            std::cerr << "Usage: kibo-daily [--compact]. Compaction requires write access.\n";
+            return 2;
+        }
+        return kibo::Run();
+    } catch (const kibo::DatabaseError&) {
+        std::cerr << "Database unavailable. Check DATABASE_URL, CA certificate and schema permissions.\n";
+    } catch (...) {
+        std::cerr << "Cannot start the daily service. Check environment variables and web/art access.\n";
+    }
+    return 1;
+}

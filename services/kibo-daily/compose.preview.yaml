@@ -1,0 +1,10 @@
+# Local browser preview. Keep this override out of public deployments.
+services:
+  app:
+    environment:
+      TRUST_PROXY_HOPS: "0"
+      KIBO_ART_ORIGIN: ""
+    volumes:
+      - ./web/art:/app/web/art:ro
+    ports:
+      - "127.0.0.1:10000:10000/tcp"

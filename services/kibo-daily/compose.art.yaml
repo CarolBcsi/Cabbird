@@ -1,0 +1,10 @@
+# Optional deployment override. Mount only assets cleared for public use.
+services:
+  app:
+    volumes:
+      - type: bind
+        source: ${KIBO_PUBLIC_ART:?Set KIBO_PUBLIC_ART to an approved artwork directory}
+        target: /app/web/art
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,0 +1,780 @@
+#pragma once
+
+#include "archives.hpp"
+#include "web/catalog.hpp"
+
+#include <string>
+
+namespace kibo::sql {
+
+// Only the application role owns this schema. The database's public API does
+// not need USAGE on it. No PL/pgSQL functions, extensions or schedulers.
+inline constexpr char schema[] = R"sql(
+REVOKE ALL ON SCHEMA kibo_special FROM PUBLIC;
+CREATE TABLE IF NOT EXISTS kibo_special.snapshots (
+    game_day date NOT NULL,
+    region text NOT NULL,
+    token uuid NOT NULL,
+    revision integer NOT NULL,
+    payload text,
+    receipt bytea,
+    previous_payload text,
+    previous_size integer,
+    changed boolean NOT NULL DEFAULT true,
+    PRIMARY KEY (game_day, region, token)
+) WITH (toast_tuple_target = 512, fillfactor = 80);
+ALTER TABLE kibo_special.snapshots ADD COLUMN IF NOT EXISTS receipt bytea, ALTER COLUMN payload DROP NOT NULL;
+CREATE INDEX IF NOT EXISTS live_payloads ON kibo_special.snapshots(region, game_day, token)
+    WHERE payload IS NOT NULL AND NOT changed;
+CREATE INDEX IF NOT EXISTS pending ON kibo_special.snapshots(game_day, region, token) WHERE changed;
+CREATE INDEX IF NOT EXISTS sealed ON kibo_special.snapshots(game_day, region, token) WHERE receipt IS NOT NULL;
+-- Immutable chunks for closed reports. A token is still compared in full,
+-- never by its one-byte lookup bucket. Later arrivals create new chunks.
+CREATE TABLE IF NOT EXISTS kibo_special.cold_receipts (
+    game_day date NOT NULL,
+    region text NOT NULL,
+    bucket smallint NOT NULL,
+    part uuid NOT NULL,
+    tokens uuid[] NOT NULL,
+    revisions integer[] NOT NULL,
+    fingerprints bytea[] NOT NULL,
+    CHECK (cardinality(tokens)=cardinality(revisions) AND cardinality(tokens)=cardinality(fingerprints)),
+    PRIMARY KEY (game_day, region, bucket, part)
+);
+CREATE TABLE IF NOT EXISTS kibo_special.budget (
+    game_day date PRIMARY KEY,
+    report_limit integer NOT NULL,
+    byte_limit bigint NOT NULL,
+    reports integer NOT NULL CONSTRAINT daily_reports CHECK (reports <= report_limit),
+    bytes bigint NOT NULL CONSTRAINT daily_bytes CHECK (bytes <= byte_limit)
+);
+CREATE TABLE IF NOT EXISTS kibo_special.published (
+    region text NOT NULL,
+    source smallint NOT NULL,
+    game_day date NOT NULL,
+    species integer NOT NULL,
+    -- Metrics 1..3 hold report totals, 4..21 type and frequency counts,
+    -- 22..30 grades, 31..33 panel contributors and 34..40 the expanded tail.
+    metrics bigint[] NOT NULL CHECK (cardinality(metrics) = 40),
+    attributes bigint[] CHECK (cardinality(attributes) = 60),
+    PRIMARY KEY (region, source, game_day, species)
+) WITH (toast_tuple_target = 512, fillfactor = 85);
+CREATE INDEX IF NOT EXISTS history ON kibo_special.published(region, source, species, game_day DESC);
+CREATE INDEX IF NOT EXISTS latest_day ON kibo_special.published(region, game_day DESC) WHERE species=0;
+CREATE TABLE IF NOT EXISTS kibo_special.rainbow (
+    region text NOT NULL,
+    source smallint NOT NULL,
+    species integer NOT NULL,
+    game_day date NOT NULL,
+    kind smallint NOT NULL,
+    trait integer NOT NULL,
+    quantity bigint NOT NULL,
+    contributors integer NOT NULL,
+    PRIMARY KEY (region, source, species, game_day, kind, trait)
+);
+CREATE INDEX IF NOT EXISTS rainbow_expiry ON kibo_special.rainbow(game_day, region);
+CREATE TABLE IF NOT EXISTS kibo_special.rosters (
+    game_day date NOT NULL,
+    region text NOT NULL,
+    ids integer[] NOT NULL, -- retained for pre-budget installations
+    PRIMARY KEY (game_day, region)
+);
+-- One bounded set for hatch groups and unlisted IDs. Real hatch masks
+-- start at -1. With mask -2, egg=0 reserves a species and egg<0 reserves
+-- the corresponding positive trait ID for that species.
+CREATE TABLE IF NOT EXISTS kibo_special.hatch_keys (
+    game_day date NOT NULL,
+    region text NOT NULL,
+    egg integer NOT NULL,
+    affix smallint NOT NULL,
+    species integer NOT NULL,
+    PRIMARY KEY (game_day, region, egg, affix, species)
+);
+CREATE TABLE IF NOT EXISTS kibo_special.hatch_budget (
+    game_day date PRIMARY KEY,
+    key_limit integer NOT NULL,
+    used integer NOT NULL CONSTRAINT daily_hatches CHECK (used <= key_limit)
+);
+CREATE TABLE IF NOT EXISTS kibo_special.hatches (
+    region text NOT NULL,
+    source smallint NOT NULL,
+    game_day date NOT NULL,
+    egg integer NOT NULL,
+    affix smallint NOT NULL,
+    species integer NOT NULL,
+    panel smallint NOT NULL, -- -1 all, 0..5 aptitude by hatched type
+    metrics bigint[] NOT NULL CHECK (cardinality(metrics) = 40),
+    attributes bigint[] CHECK (cardinality(attributes) = 60),
+    PRIMARY KEY (region, source, game_day, egg, affix, species, panel)
+) WITH (toast_tuple_target = 512, fillfactor = 85);
+CREATE INDEX IF NOT EXISTS hatch_history ON kibo_special.hatches
+    (region, source, egg, affix, species, game_day DESC, panel);
+CREATE INDEX IF NOT EXISTS hatch_eggs ON kibo_special.hatches
+    (region, source, species, affix, game_day DESC) WHERE panel=-1 AND egg<>0;
+CREATE INDEX IF NOT EXISTS hatch_affixes ON kibo_special.hatches
+    (region, source, species, egg, game_day DESC) WHERE panel=-1 AND affix<>-2;
+CREATE TABLE IF NOT EXISTS kibo_special.hatch_terms (
+    region text NOT NULL,
+    source smallint NOT NULL,
+    game_day date NOT NULL,
+    egg integer NOT NULL,
+    affix smallint NOT NULL,
+    species integer NOT NULL,
+    kind smallint NOT NULL,
+    trait integer NOT NULL,
+    quantity bigint NOT NULL,
+    contributors integer NOT NULL,
+    PRIMARY KEY (region, source, egg, affix, species, game_day, kind, trait)
+);
+CREATE INDEX IF NOT EXISTS hatch_term_expiry ON kibo_special.hatch_terms(game_day, region);
+CREATE TABLE IF NOT EXISTS kibo_special.field_daily (
+    game_day date NOT NULL,
+    region text NOT NULL,
+    duration smallint NOT NULL, -- -2 paired windows, -1 all, 0..3 duration bands
+    deaths smallint NOT NULL,   -- -1 all, 0..5 death bands
+    metrics bigint[] NOT NULL CHECK (cardinality(metrics)=CASE WHEN duration=-2 THEN 4 ELSE 10 END),
+    PRIMARY KEY (region, game_day, duration, deaths)
+);
+CREATE TABLE IF NOT EXISTS kibo_special.focus_daily (
+    game_day date NOT NULL,
+    region text NOT NULL,
+    band smallint NOT NULL,
+    species integer NOT NULL, -- 0 is the internal total across all targets
+    -- reports, pairs, following, same, seen, reports exclusive to this target
+    metrics bigint[] NOT NULL CHECK (cardinality(metrics)=6),
+    PRIMARY KEY (region, game_day, band, species)
+);
+REVOKE ALL ON ALL TABLES IN SCHEMA kibo_special FROM PUBLIC;
+)sql";
+
+// The single-day hot path and bundled backfill use one prepared statement.
+// A bundle is enclosed in a transaction by the caller. Lock in day order so
+// overlapping uploads always touch the same daily budgets in the same order.
+inline constexpr char save[] = R"sql(
+WITH boundary AS MATERIALIZED (
+    SELECT ((clock_timestamp() AT TIME ZONE 'UTC') +
+           ($10::integer-240) * interval '1 minute')::date - 1 AS closed
+), supplied AS (
+    SELECT $1::date AS game_day, $3::uuid AS token, $4::int AS revision, $5::text AS payload, $8::json AS hatches
+    UNION ALL
+    SELECT * FROM json_to_recordset(NULLIF($12::text,'')::json)
+        AS extra(game_day date, token uuid, revision integer, payload text, hatches json)
+), admitted AS (
+    SELECT * FROM supplied
+    WHERE NOT EXISTS (SELECT 1 FROM supplied, boundary WHERE game_day NOT BETWEEN $11::date AND closed)
+), archived AS (
+    SELECT a.game_day, c.revisions[p]=a.revision AND
+        c.fingerprints[p]=sha256(uuid_send(a.token)||convert_to(a.payload,'UTF8')) AS identical
+    FROM admitted a JOIN kibo_special.cold_receipts c
+        ON c.game_day=a.game_day AND c.region=$2 AND c.bucket=get_byte(sha256(uuid_send(a.token)),0)
+    CROSS JOIN LATERAL (SELECT array_position(c.tokens,a.token) AS p) AS ordinal
+    WHERE p IS NOT NULL
+), written AS (
+    INSERT INTO kibo_special.snapshots AS old (game_day, region, token, revision, payload)
+    SELECT game_day, $2, token, revision, payload FROM admitted
+    WHERE game_day NOT IN (SELECT game_day FROM archived) ORDER BY game_day
+    ON CONFLICT (game_day, region, token) DO UPDATE SET
+        previous_size = octet_length(old.payload),
+        previous_payload = CASE WHEN old.changed THEN old.previous_payload
+                                WHEN old.payload <> EXCLUDED.payload THEN old.payload END,
+        changed = old.changed OR (old.payload IS NOT NULL AND old.payload <> EXCLUDED.payload),
+        revision = EXCLUDED.revision,
+        payload = CASE WHEN old.payload IS NOT NULL THEN EXCLUDED.payload END
+    WHERE (old.payload IS NOT NULL AND old.revision < EXCLUDED.revision AND old.game_day=(SELECT closed FROM boundary))
+       OR (old.revision = EXCLUDED.revision AND
+           (old.payload = EXCLUDED.payload OR
+            (old.payload IS NULL AND old.receipt = sha256(uuid_send(old.token)||convert_to(EXCLUDED.payload,'UTF8')))))
+    RETURNING game_day, previous_size, octet_length(payload) AS bytes
+), status AS (
+    SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM admitted) THEN 422
+                WHEN (SELECT count(*) FROM written)+(SELECT count(*) FROM archived WHERE identical)
+                     <>(SELECT count(*) FROM supplied) THEN 409
+                ELSE 204 END AS code
+), added AS (
+    INSERT INTO kibo_special.hatch_keys (game_day, region, egg, affix, species)
+    SELECT game_day, $2, (g->>0)::int, (g->>1)::int, (g->>2)::int
+    FROM written JOIN supplied USING (game_day) CROSS JOIN LATERAL json_array_elements(hatches) AS g
+    WHERE bytes IS NOT NULL AND (SELECT code FROM status)=204
+    ORDER BY 1, 3, 4, 5
+    ON CONFLICT DO NOTHING RETURNING game_day
+), reserved AS (
+    INSERT INTO kibo_special.hatch_budget AS b (game_day, key_limit, used)
+    SELECT game_day, $9::int, count(*) FROM added GROUP BY game_day ORDER BY game_day
+    ON CONFLICT (game_day) DO UPDATE SET
+        key_limit = greatest(b.used, EXCLUDED.key_limit), used = b.used + EXCLUDED.used
+), accounted AS (
+    INSERT INTO kibo_special.budget AS b (game_day, report_limit, byte_limit, reports, bytes)
+    SELECT game_day, $6::int, $7::bigint, (previous_size IS NULL)::integer, bytes - coalesce(previous_size, 0)
+    FROM written WHERE bytes IS NOT NULL AND (SELECT code FROM status)=204 ORDER BY game_day
+    ON CONFLICT (game_day) DO UPDATE SET
+        report_limit = greatest(b.reports, EXCLUDED.report_limit),
+        byte_limit = greatest(b.bytes, EXCLUDED.byte_limit),
+        reports = b.reports + EXCLUDED.reports, bytes = b.bytes + EXCLUDED.bytes
+)
+SELECT code FROM status
+)sql";
+
+inline constexpr char pending[] = R"sql(
+WITH clocks AS MATERIALIZED (
+    SELECT region, (statement_timestamp() AT TIME ZONE 'UTC') +
+           (minutes-240) * interval '1 minute' AS shifted
+    FROM unnest(ARRAY['jp','cn','global'],$1::integer[]) AS c(region,minutes)
+), boundary AS (
+    SELECT ceil(min(extract(epoch FROM (date_trunc('day', shifted)+interval '1 day'-shifted))))::int AS wake
+    FROM clocks
+), work AS (
+    SELECT game_day, region, game_day < shifted::date-1 AS expired, count(*) FILTER (WHERE changed) AS n
+    FROM kibo_special.snapshots JOIN clocks USING (region)
+    WHERE changed OR (payload IS NOT NULL AND NOT changed AND game_day < shifted::date-1)
+    GROUP BY game_day, region, shifted
+), dates AS (
+    SELECT w.*, coalesce(r.packed,false) AS packed
+    FROM work w LEFT JOIN kibo_special.rosters r USING (game_day,region)
+    UNION ALL
+    -- Includes older databases upgraded after their last payload was erased,
+    -- or a publisher interrupted between receipt cleanup and daily packing.
+    SELECT game_day, region, true, 0, false
+    FROM kibo_special.rosters r JOIN clocks USING (region)
+    WHERE NOT packed AND game_day < shifted::date-1
+      AND NOT EXISTS (SELECT 1 FROM work w WHERE w.game_day=r.game_day AND w.region=r.region)
+)
+SELECT game_day::text, region, expired, n, wake, packed
+FROM boundary LEFT JOIN dates ON true ORDER BY expired, game_day DESC, region
+)sql";
+
+// Fold only changed reports. A correction subtracts the last accounted
+// version, even after multiple replacements. The caller applies hatch deltas
+// in this same transaction before committing the queue acknowledgement.
+inline constexpr char publish[] = R"sql(
+WITH locked AS MATERIALIZED (
+    SELECT token, payload, previous_payload
+    FROM kibo_special.snapshots
+    WHERE game_day = $1::date AND region = $2 AND changed
+    ORDER BY token LIMIT $3::int FOR UPDATE
+), picked AS MATERIALIZED (
+    -- Bound raw bytes as well as report count. Compressed, many-row
+    -- corrections can otherwise exceed the statement timeout as a batch.
+    SELECT token, payload, previous_payload
+    FROM (
+        SELECT *, sum(octet_length(payload) + coalesce(octet_length(previous_payload), 0))
+                     OVER (ORDER BY token) AS bytes FROM locked
+    ) sized WHERE bytes <= 2097152
+), bodies AS (
+    SELECT token, payload::jsonb AS payload, 1 AS sign FROM picked
+    UNION ALL
+    SELECT token, previous_payload::jsonb, -1 FROM picked WHERE previous_payload IS NOT NULL
+), inputs AS (
+    SELECT token, coalesce(payload->'rows',payload) AS payload,
+           payload->'field' AS field, payload->'pairs' AS pairs, payload->'focus' AS focus, sign FROM bodies
+), per_report AS (
+    SELECT sign, cells.*, n1+n2+n3+n4+n5 AS specials, n0+n1+n2+n3+n4+n5 AS matched
+    FROM inputs CROSS JOIN LATERAL (
+        SELECT scope AS source, coalesce(species, 0) AS species,
+               coalesce(sum(qty) FILTER (WHERE kind=0 AND scope=10), 0) AS n0,
+               coalesce(sum(qty) FILTER (WHERE kind=1), 0) AS n1,
+               coalesce(sum(qty) FILTER (WHERE kind=2), 0) AS n2,
+               coalesce(sum(qty) FILTER (WHERE kind=3), 0) AS n3,
+               coalesce(sum(qty) FILTER (WHERE kind=4), 0) AS n4,
+               coalesce(sum(qty) FILTER (WHERE kind=5), 0) AS n5,
+               sum((grade->>0)::int) FILTER (WHERE scope<>-1) AS g0, sum((grade->>1)::int) FILTER (WHERE scope<>-1) AS g1,
+               sum((grade->>2)::int) FILTER (WHERE scope<>-1) AS g2, sum((grade->>3)::int) FILTER (WHERE scope<>-1) AS g3,
+               sum((grade->>4)::int) FILTER (WHERE scope<>-1) AS g4, sum((grade->>5)::int) FILTER (WHERE scope<>-1) AS g5,
+               sum((grade->>6)::int) FILTER (WHERE scope<>-1) AS g6, sum((grade->>7)::int) FILTER (WHERE scope<>-1) AS g7,
+               sum((grade->>8)::int) FILTER (WHERE scope<>-1) AS g8,
+               bool_or(scope<>-1 AND grade->0 IS NOT NULL) AS read_grades,
+               bool_or(scope<>-1 AND coalesce(first_slot<6, false)) AS read_crowns,
+               bool_or(scope<>-1 AND coalesce(last_slot>=6, false)) AS read_axes
+        FROM (
+            SELECT (item->>0)::int AS species, (item->>1)::int AS source,
+                   (item->>2)::int AS kind, (item->>3)::int AS qty,
+                   CASE WHEN item->>1 IN ('1','5') THEN item->4 END AS grade,
+                   CASE WHEN item->>1 IN ('1','5') THEN (item->6->0->>0)::int END AS first_slot,
+                   CASE WHEN item->>1 IN ('1','5') THEN (item->6->-1->>0)::int END AS last_slot
+            FROM jsonb_array_elements(payload) AS item
+            WHERE item->>2<>'0' OR item->>1 IN ('1','5','7')
+        ) AS entries
+        CROSS JOIN LATERAL (VALUES
+            (CASE WHEN source=7 THEN 10 WHEN kind=0 THEN -4 WHEN source IN (8,9) THEN 3 ELSE source END),
+            (CASE WHEN source=3 THEN 11 WHEN source IN (8,9) THEN source
+                  WHEN source=7 THEN CASE WHEN kind<>0 THEN 7 END WHEN kind<>0 THEN -1 END),
+            (CASE WHEN kind<>0 AND source IN (1,5) THEN -2 WHEN source IN (2,6) THEN -3 END),
+            (CASE WHEN kind<>0 AND source IN (1,5) THEN (CASE source WHEN 1 THEN 30 ELSE 50 END)+kind END),
+            (CASE WHEN kind<>0 AND source IN (1,5) THEN 20+kind END)
+        ) AS scopes(scope)
+        WHERE scope IS NOT NULL
+        GROUP BY scope, ROLLUP(species)
+        -- A map marker may lack a species. Keep it in the report subtotal,
+        -- never as a detail row at the same key as the ROLLUP subtotal.
+        HAVING GROUPING(species)=1 OR species<>0
+    ) AS cells
+), buckets AS (
+    SELECT source, species,
+           ARRAY[sum(sign), sum(sign * (specials>0)::int),
+                 sum(sign*n0), sum(sign*n1), sum(sign*n2), sum(sign*n3), sum(sign*n4), sum(sign*n5),
+                 sum(sign * (n0>0)::int), sum(sign * (n1>0)::int), sum(sign * (n2>0)::int),
+                 sum(sign * (n3>0)::int), sum(sign * (n4>0)::int), sum(sign * (n5>0)::int),
+                 sum(sign * (matched=0)::int), sum(sign * (matched=1)::int),
+                 sum(sign * (matched=2)::int), sum(sign * (matched=3)::int),
+                 sum(sign * (matched=4)::int), sum(sign * (matched>=5)::int),
+                 coalesce(sum(sign*g0),0), coalesce(sum(sign*g1),0), coalesce(sum(sign*g2),0),
+                 coalesce(sum(sign*g3),0), coalesce(sum(sign*g4),0), coalesce(sum(sign*g5),0),
+                 coalesce(sum(sign*g6),0), coalesce(sum(sign*g7),0), coalesce(sum(sign*g8),0),
+                 sum(sign*read_grades::int), sum(sign*read_crowns::int), sum(sign*read_axes::int),
+                 sum(sign*(matched BETWEEN 5 AND 9)::int), sum(sign*(matched BETWEEN 10 AND 14)::int),
+                 sum(sign*(matched BETWEEN 15 AND 19)::int), sum(sign*(matched BETWEEN 20 AND 29)::int),
+                 sum(sign*(matched BETWEEN 30 AND 49)::int), sum(sign*(matched BETWEEN 50 AND 99)::int),
+                 sum(sign*(matched>=100)::int)]::bigint[] AS measures
+    FROM per_report GROUP BY source, species
+), enrolled AS (
+    -- Every accepted species must be folded, including late arrivals and
+    -- corrections. Capacity is charged atomically on intake, not by
+    -- discarding detail after acknowledging a report.
+    INSERT INTO kibo_special.rosters AS r (game_day, region, ids)
+    VALUES ($1::date, $2, '{}')
+    ON CONFLICT DO NOTHING
+), deltas AS (
+    SELECT source, species, ARRAY[0::bigint] || measures AS metrics
+    FROM buckets WHERE species<>0
+    UNION ALL
+    SELECT s, 0, ARRAY[n] || coalesce(measures, array_fill(0::bigint, ARRAY[39]))
+    FROM (SELECT sum(sign) AS n FROM inputs) AS size CROSS JOIN generate_series(-4,11) AS s
+    LEFT JOIN buckets ON source = s AND species = 0 WHERE n IS NOT NULL
+), bins AS (
+    -- Histograms are additive like quantities. Keep their sparse payload
+    -- separate from the per-report distinct counts and the five special types.
+    SELECT scope AS source, coalesce(species,0) AS species, (bin->>0)::int AS slot,
+           sum(sign * (bin->>1)::int) AS amount
+    FROM (
+        SELECT sign, (item->>0)::int AS species, (item->>1)::int AS source,
+               (item->>2)::int AS kind, item->6 AS attributes
+        FROM inputs CROSS JOIN LATERAL jsonb_array_elements(payload) AS item
+        WHERE item->6 IS NOT NULL AND item->>1 IN ('1','5')
+    ) AS metadata
+    CROSS JOIN LATERAL (VALUES
+        (CASE WHEN kind=0 THEN -4 ELSE source END),
+        (CASE WHEN kind<>0 THEN -2 END),
+        (CASE WHEN kind<>0 THEN (CASE source WHEN 1 THEN 30 ELSE 50 END)+kind END),
+        (CASE WHEN kind<>0 THEN 20+kind END)
+    ) AS scopes(scope)
+    CROSS JOIN LATERAL jsonb_array_elements(attributes) AS bin
+    WHERE scope IS NOT NULL
+    GROUP BY scope, slot, ROLLUP(species)
+), histograms AS (
+    SELECT source, species, jsonb_object_agg(slot, amount) AS amounts
+    FROM bins GROUP BY source, species
+), recorded AS (
+    INSERT INTO kibo_special.published AS p (game_day, region, source, species, metrics, attributes)
+    SELECT $1::date, $2, source, species, metrics,
+        CASE WHEN amounts IS NOT NULL THEN ARRAY(
+            SELECT coalesce((amounts->>i::text)::bigint,0) FROM generate_series(0,59) AS i
+        ) END
+    FROM deltas LEFT JOIN histograms USING (source, species) ORDER BY source, species
+    ON CONFLICT (region, source, game_day, species) DO UPDATE SET
+        metrics = ARRAY(SELECT p.metrics[i] + EXCLUDED.metrics[i] FROM generate_series(1,40) AS i),
+        attributes = CASE
+            WHEN p.attributes IS NULL THEN EXCLUDED.attributes
+            WHEN EXCLUDED.attributes IS NULL THEN p.attributes
+            ELSE ARRAY(SELECT p.attributes[i] + EXCLUDED.attributes[i] FROM generate_series(1,60) AS i)
+        END
+), rainbow_reports AS (
+    -- 0 = number fully read, -1 = number with a rainbow factor. One
+    -- contributor per report and cell, even across sources and species.
+    SELECT token, sign, scope AS source, coalesce(species, 0) AS species, kind, trait, sum(n) AS qty
+    FROM (
+        SELECT token, sign, (item->>0)::int AS species, (item->>1)::int AS source,
+               (item->>2)::int AS kind, item->5 AS info
+        FROM inputs CROSS JOIN LATERAL jsonb_array_elements(payload) AS item
+        WHERE item->5->0 IS NOT NULL AND item->>1 IN ('1','5')
+    ) AS metadata
+    CROSS JOIN LATERAL (VALUES
+        (source), (-2)
+    ) AS scopes(scope)
+    CROSS JOIN LATERAL (
+        SELECT 0 AS trait, (info->>0)::int AS n
+        UNION ALL SELECT -1, (info->>1)::int
+        UNION ALL SELECT (pair->>0)::int, (pair->>1)::int FROM jsonb_array_elements(info->2) AS pair
+    ) AS factors
+    WHERE scope IS NOT NULL AND n > 0
+    GROUP BY token, sign, scope, kind, trait, ROLLUP(species)
+), rainbow_written AS (
+    INSERT INTO kibo_special.rainbow AS r (region, source, species, game_day, kind, trait, quantity, contributors)
+    SELECT $2, source, species, $1::date, kind, trait, sum(sign * qty), sum(sign)
+    FROM rainbow_reports
+    GROUP BY source, species, kind, trait ORDER BY source, species, kind, trait
+    ON CONFLICT (region, source, species, game_day, kind, trait) DO UPDATE SET
+        quantity = r.quantity + EXCLUDED.quantity,
+        contributors = r.contributors + EXCLUDED.contributors
+), field_samples AS (
+    SELECT sign, (field->>0)::int AS minutes, (field->>1)::int AS deaths,
+           (field->>2)::int AS before_first, (field->>3)::int AS after_death,
+           (field->>4)::int AS initial, (field->>5)::int AS later, (field->>6)::int AS renewed,
+           width_bucket((field->>0)::int, ARRAY[0,15,60,180])-1 AS duration,
+           width_bucket((field->>1)::int, ARRAY[0,1,10,50,100,300])-1 AS band
+    FROM inputs WHERE field IS NOT NULL
+), field_delta AS (
+    -- At most one field record per report. Compute marginal and crossed
+    -- groups before applying the disclosure threshold separately per day.
+    SELECT coalesce(duration,-1) AS duration, coalesce(band,-1) AS band,
+           ARRAY[sum(sign), sum(sign*minutes), sum(sign*deaths), sum(sign*initial),
+                 sum(sign*later), sum(sign*renewed), sum(sign*(renewed>0)::int),
+                 sum(sign*(after_death>0)::int), sum(sign*after_death),
+                 sum(sign*greatest(0,before_first))] AS metrics
+    FROM field_samples GROUP BY CUBE(duration,band) HAVING count(*)>0
+    UNION ALL
+    -- A paired-window row is unique per report and band. Several windows
+    -- from the same report still contribute only one unit of support.
+    SELECT -2, (item->>0)::int,
+           ARRAY[sum(sign),sum(sign*(item->>1)::int),sum(sign*(item->>2)::int),sum(sign*(item->>3)::int)]
+    FROM inputs CROSS JOIN LATERAL jsonb_array_elements(pairs) AS item
+    GROUP BY (item->>0)::int
+), field_written AS (
+    INSERT INTO kibo_special.field_daily AS f (game_day,region,duration,deaths,metrics)
+    SELECT $1::date, $2, duration, band, metrics FROM field_delta ORDER BY duration,band
+    ON CONFLICT (region,game_day,duration,deaths) DO UPDATE SET
+        metrics=ARRAY(SELECT f.metrics[i]+EXCLUDED.metrics[i] FROM generate_subscripts(f.metrics,1) AS i)
+), focus_delta AS (
+    SELECT (item->>0)::int AS species, (item->>1)::int AS band,
+           ARRAY[sum(sign*((item->>2)::int>0)::int),sum(sign*(item->>2)::int),
+                 sum(sign*(item->>3)::int),sum(sign*(item->>4)::int),
+                 sum(sign*(item->>5)::int),sum(sign*(item->>6)::int)] AS metrics
+    FROM inputs CROSS JOIN LATERAL jsonb_array_elements(focus) AS item
+    GROUP BY (item->>0)::int,(item->>1)::int
+), focus_written AS (
+    INSERT INTO kibo_special.focus_daily AS f (game_day,region,band,species,metrics)
+    SELECT $1::date, $2, band, species, metrics FROM focus_delta
+    ORDER BY band,species
+    ON CONFLICT (region,game_day,band,species) DO UPDATE SET
+        metrics=ARRAY(SELECT f.metrics[i]+EXCLUDED.metrics[i] FROM generate_subscripts(f.metrics,1) AS i)
+), cleared AS (
+    UPDATE kibo_special.snapshots AS s SET changed=false, previous_payload=NULL, previous_size=NULL,
+        receipt=CASE WHEN $4::boolean THEN sha256(uuid_send(s.token)||convert_to(s.payload,'UTF8')) END,
+        payload=CASE WHEN NOT $4::boolean THEN s.payload END
+    WHERE s.game_day = $1::date AND s.region = $2 AND s.token = ANY(ARRAY(SELECT token FROM picked))
+    RETURNING 1
+)
+SELECT (SELECT count(*) FROM cleared), (SELECT sum(sign) FROM inputs), h.sign, h.rows
+FROM (SELECT 1) AS root LEFT JOIN (
+    SELECT sign, json_agg(item) AS rows
+    FROM inputs CROSS JOIN LATERAL jsonb_array_elements(payload) AS item
+    WHERE item->>1 IN ('2','6')
+    GROUP BY token, sign
+) AS h ON true
+)sql";
+
+// Replace each folded report with a receipt in the same unique row. A
+// concurrent retry can never see a gap between deletion and deduplication.
+// Keep private aggregate cells: historical arrivals may lift their support.
+inline constexpr char expire[] = R"sql(
+WITH folded AS (
+    SELECT ctid AS row_id FROM kibo_special.snapshots
+    WHERE game_day=$1::date AND region=$2 AND payload IS NOT NULL AND NOT changed
+    ORDER BY token LIMIT 4096 FOR UPDATE
+)
+UPDATE kibo_special.snapshots s SET
+    receipt=sha256(uuid_send(s.token)||convert_to(s.payload,'UTF8')),
+    payload=NULL, previous_size=NULL
+WHERE s.ctid=ANY(ARRAY(SELECT row_id FROM folded))
+)sql";
+
+inline constexpr char coldDays[] = R"sql(
+SELECT game_day::text, region FROM kibo_special.snapshots WHERE receipt IS NOT NULL
+GROUP BY game_day,region HAVING count(*) >= $1::integer ORDER BY game_day,region
+)sql";
+
+// Only the publisher holding an exclusive lock on this date can move
+// receipts. A failed insert restores the original rows in this transaction.
+inline constexpr char compact[] = R"sql(
+WITH moved AS (
+    DELETE FROM kibo_special.snapshots s
+    -- These physical identifiers are held under row locks for this one
+    -- statement. A TID scan avoids a large self-join while estimates lag
+    -- behind the first day's burst of newly sealed receipts.
+    WHERE s.ctid=ANY(ARRAY(
+        SELECT ctid FROM kibo_special.snapshots
+        WHERE game_day=$1::date AND region=$2 AND receipt IS NOT NULL
+        ORDER BY token LIMIT 16384 FOR UPDATE
+    ))
+    RETURNING token,revision,receipt
+), packed AS (
+    INSERT INTO kibo_special.cold_receipts (game_day,region,bucket,part,tokens,revisions,fingerprints)
+    SELECT $1::date,$2,get_byte(sha256(uuid_send(token)),0),min(token::text)::uuid,
+           array_agg(token ORDER BY token),array_agg(revision ORDER BY token),array_agg(receipt ORDER BY token)
+    FROM moved GROUP BY 3
+)
+SELECT count(*) FROM moved
+)sql";
+
+// Shared public daily and period layout for observations and hatches.
+inline void AppendMetrics(std::string& query) {
+    // Use native sums per column. Unnesting all 100 cells would multiply
+    // the number of rows read for every all-time dashboard request.
+    for (int i = 2; i <= 40; ++i) {
+        const auto value = "m[" + std::to_string(i) + "]";
+        if (i >= 31 && i <= 33) {
+            // A single masked day also masks its period. Otherwise
+            // subtracting other periods could reveal that day's values.
+            query += ",max(CASE WHEN " + value + "<>0 AND " + value + "<$6::int THEN 1 ELSE 0 END)";
+        } else {
+            query += ",sum(" + value + ")";
+        }
+    }
+    query += "] || CASE WHEN bool_or(cardinality(m)>40) THEN ARRAY[";
+    for (int i = 41; i <= 100; ++i) {
+        if (i != 41) query += ',';
+        query += "coalesce(sum(m[" + std::to_string(i) + "]),0)";
+    }
+    query += "] ELSE ARRAY[]::numeric[] END AS data";
+}
+
+// The ID list is compiled into this binary. Include its decimal integers
+// once in the prepared statement rather than resending them for each filter.
+// Request data always goes through the separate libpq parameters.
+inline std::string CatalogIds(const auto& rows) {
+    std::string ids = "{";
+    for (const auto& row : rows) {
+        if (ids.size() > 1) ids += ',';
+        ids += std::to_string(row.id);
+    }
+    return ids + "}";
+}
+
+inline std::string ReadPrefix() {
+    return "WITH catalog AS (SELECT unnest('" + CatalogIds(catalog::names) + "'::int[]) AS id),"
+           "labels AS (SELECT unnest('" + CatalogIds(catalog::rainbow) + "'::int[]) AS id),";
+}
+
+// Keep read/colored totals and all named IDs first. Limit an untrusted
+// stream of new, currently unlabeled IDs without losing them in storage.
+inline constexpr char rankFactors[] = R"sql(
+), ranked_factors AS (
+    SELECT *, row_number() OVER (PARTITION BY kind ORDER BY
+        (trait<=0) DESC, (trait IN (SELECT id FROM labels)) DESC, n DESC, trait) AS slot
+    FROM factors
+), results AS (
+)sql";
+
+// Hold the denominator once per (day, region, source), including empty
+// reports. Hide low-support cells before aggregating periods or species.
+inline const std::string read = [] {
+    std::string query = ReadPrefix() + R"sql(
+clock AS (
+    SELECT ((statement_timestamp() AT TIME ZONE 'UTC') +
+            ($9::int-240) * interval '1 minute')::date-1 AS closed
+), boundary AS (
+    SELECT coalesce(NULLIF($3, '')::date, closed) AS until, closed FROM clock
+), days AS MATERIALIZED (
+    -- Read one indexed root per day first. A one-day dashboard should not
+    -- join the full history of every species before checking its date.
+    SELECT game_day, source, metrics[1] AS reports,
+           ($5::int=0 OR game_day>(SELECT until FROM boundary)-$5::int) AS in_period
+    FROM kibo_special.published
+    WHERE region=$1 AND species=0 AND metrics[1] >= $6::int
+      AND (source=$2::smallint OR ($2::smallint<>-4 AND source IN (-2,3,7)))
+      AND game_day <= (SELECT until FROM boundary)
+      AND ($5::int=0 OR game_day>(SELECT until FROM boundary)-30)
+), visible AS (
+    SELECT d.game_day, d.source, p.species, p.metrics || p.attributes AS m, d.reports
+    FROM days d CROSS JOIN LATERAL (
+        -- Trend and comparison cards need the selected species only.
+        SELECT species, metrics, attributes FROM kibo_special.all_wild
+        WHERE region=$1 AND source=d.source AND game_day=d.game_day AND species=$4::int
+          AND (d.source=$2::smallint OR d.in_period)
+        UNION ALL
+        -- Only the active source and requested period need the full list.
+        SELECT species, metrics, attributes FROM kibo_special.all_wild
+        WHERE $8::boolean AND d.in_period AND d.source=$2::smallint AND region=$1
+          AND source=$2::smallint AND game_day=d.game_day AND species<>$4::int
+    ) p
+    WHERE p.metrics[2] >= $6::int OR (p.species=0 AND d.source<>-4 AND p.metrics[2]=0)
+    UNION ALL
+    -- Private by-kind capture groups have no all-species row. A group
+    -- with five contributing reports also has five reports that day.
+    SELECT game_day, source, species, metrics || attributes, 0::bigint
+    FROM kibo_special.all_wild
+    WHERE $7::int<>0 AND region=$1 AND species=$4::int
+      AND source BETWEEN $7::int+1 AND $7::int+5 AND metrics[2]>=$6::int
+      AND game_day<=(SELECT until FROM boundary)
+      AND ($5::int=0 OR game_day>(SELECT until FROM boundary)-$5::int)
+), period AS (
+    SELECT source, species, ARRAY[sum(reports))sql";
+    AppendMetrics(query);
+    query += R"sql(
+    FROM visible, boundary
+    WHERE $5::int=0 OR game_day > until - $5::int
+    GROUP BY source, species
+), factors AS (
+    SELECT kind, trait, CASE WHEN min(contributors) < $6::int THEN -1 ELSE sum(quantity) END AS n
+    FROM kibo_special.all_rainbow AS r
+    WHERE r.region=$1 AND r.source=$2::smallint AND r.species=$4::int
+      AND quantity<>0 AND r.game_day=ANY(ARRAY(
+          SELECT game_day FROM visible CROSS JOIN boundary
+          WHERE source=$2::smallint AND species=$4::int AND ($5::int=0 OR game_day > until - $5::int)
+      ))
+    GROUP BY kind, trait
+)sql";
+    query += rankFactors;
+    query += R"sql(
+    -- Bound response size. Keep all catalog species first, then the most
+    -- frequent new IDs. An explicit selection always keeps its own totals.
+    (SELECT '' AS game_day, source, species, array_to_json(data) AS data
+     FROM period WHERE species<>0 AND species<>$4::int AND source=$2::smallint
+     ORDER BY species IN (SELECT id FROM catalog) DESC,
+              data[4]+data[5]+data[6]+data[7]+data[8]+data[9] DESC, species
+     LIMIT CASE WHEN $4::int=0 THEN 512 ELSE 511 END)
+    UNION ALL
+    SELECT '', source, species, array_to_json(data)
+    FROM period WHERE species=0 OR species=$4::int
+    UNION ALL
+    SELECT game_day::text, source, species, array_to_json(ARRAY[reports] || m[2:100])
+    FROM visible, boundary
+    WHERE source=$2::smallint AND species=$4::int AND game_day > until - 30
+), field_visible AS (
+    SELECT game_day, duration, deaths, metrics AS m, until, closed
+    FROM kibo_special.field_daily CROSS JOIN boundary
+    WHERE region=$1 AND $2::smallint<>-4 AND metrics[1]>=$6::int
+      AND game_day<=until AND ($5::int=0 OR game_day>until-30)
+), focus_visible AS (
+    -- The comparison population is all reports with at least one pair for
+    -- a different target. A mixed report contributes once on each side.
+    SELECT f.band, f.species, f.metrics AS m, t.metrics AS total, until, closed
+    FROM kibo_special.focus_daily f JOIN kibo_special.focus_daily t
+        USING (region,game_day,band)
+    CROSS JOIN boundary
+    WHERE f.region=$1 AND $2::smallint<>-4 AND t.species=0 AND f.species<>0
+      AND f.metrics[1]>=$6::int AND t.metrics[1]-f.metrics[6]>=$6::int
+      AND f.game_day<=until AND ($5::int=0 OR f.game_day>until-$5::int)
+), focus_summary AS (
+    SELECT until,closed,band,species,
+           ARRAY[sum(m[1]),sum(m[2]),sum(m[3]),sum(m[4]),
+                 sum(total[1]-m[6]),sum(total[2]-m[2]),sum(total[3]-m[3]),sum(m[5]-m[4])] AS metrics
+    FROM focus_visible GROUP BY until,closed,band,species
+    ORDER BY species=$4::int DESC,species IN (SELECT id FROM catalog) DESC,species,band LIMIT 2048
+)
+SELECT until::text, game_day, source, species, data,
+    CASE WHEN game_day='' AND source=$2::smallint AND species=$4::int
+         THEN (SELECT json_agg(json_build_array(kind, trait, n)) FROM ranked_factors WHERE slot<=512) END, closed::text
+FROM boundary LEFT JOIN results ON true
+UNION ALL
+SELECT until::text, '', NULL, NULL, json_build_array(duration, deaths,
+       ARRAY[sum(m[1]),sum(m[2]),sum(m[3]),sum(m[4]),sum(m[5]),sum(m[6]),
+             sum(m[7]),sum(m[8]),sum(m[9]),sum(m[10])]), NULL, closed::text
+FROM field_visible WHERE $5::int=0 OR game_day>until-$5::int
+GROUP BY until,closed,duration,deaths
+UNION ALL
+SELECT until::text, game_day::text, NULL, NULL, json_build_array(duration,deaths,m), NULL, closed::text
+FROM field_visible WHERE duration=-1 AND deaths=-1 AND game_day>until-30
+UNION ALL
+SELECT until::text, '', NULL, NULL, json_build_array(-3,band,metrics,species), NULL, closed::text
+FROM focus_summary
+ORDER BY 2 DESC
+)sql";
+    return query;
+}();
+
+// For each selector vary only its own dimension, retaining all other
+// filters. No join can pair a result from one egg with another egg's mask.
+inline const std::string readHatches = [] {
+    std::string query = ReadPrefix() + R"sql(
+clock AS (
+    SELECT ((statement_timestamp() AT TIME ZONE 'UTC') +
+            ($9::int-240) * interval '1 minute')::date-1 AS closed
+), boundary AS (
+    SELECT coalesce(NULLIF($3,'')::date, closed) AS until, closed FROM clock
+), days AS MATERIALIZED (
+    SELECT game_day, metrics[1] AS reports, ($5::int=0 OR game_day>until-$5::int) AS in_period
+    FROM kibo_special.hatches CROSS JOIN boundary
+    WHERE region=$1 AND source=$2::smallint AND egg=0 AND affix=-2 AND species=0 AND panel=-1
+      AND metrics[1]>=$6::int AND game_day<=until AND ($5::int=0 OR game_day>until-30)
+), visible AS MATERIALIZED (
+    SELECT d.*, h.family, h.id, h.panel, h.m
+    FROM days d CROSS JOIN LATERAL (
+        SELECT 0 AS family, 0 AS id, panel, metrics || attributes AS m
+        FROM kibo_special.all_hatches
+        WHERE region=$1 AND source=$2::smallint AND game_day=d.game_day
+          AND egg=$7::int AND affix=$8::int AND species=$4::int AND (d.in_period OR panel=-1)
+          AND (metrics[2]>=$6::int OR (panel=-1 AND metrics[2]=0 AND egg=0 AND affix=-2 AND species=0))
+        UNION ALL
+        SELECT 1, species, -1, metrics[1:15] FROM kibo_special.all_hatches
+        WHERE d.in_period AND region=$1 AND source=$2::smallint AND game_day=d.game_day
+          AND egg=$7::int AND affix=$8::int AND species<>0 AND panel=-1 AND metrics[2]>=$6::int
+        UNION ALL
+        SELECT 2, egg, -1, metrics[1:15] FROM kibo_special.all_hatches
+        WHERE $2::smallint=-5 AND d.in_period AND region=$1 AND source=-5 AND game_day=d.game_day
+          AND egg<>0 AND affix=$8::int AND species=$4::int AND panel=-1 AND metrics[2]>=$6::int
+        UNION ALL
+        SELECT 3, affix, -1, metrics[1:15] FROM kibo_special.all_hatches
+        WHERE $2::smallint=-5 AND d.in_period AND region=$1 AND source=-5 AND game_day=d.game_day
+          AND egg=$7::int AND affix<>-2 AND species=$4::int AND panel=-1 AND metrics[2]>=$6::int
+    ) h
+), focus AS (
+    SELECT panel, ARRAY[sum(reports))sql";
+    AppendMetrics(query);
+    query += R"sql(
+    FROM visible WHERE family=0 AND in_period GROUP BY panel
+), lists AS (
+    SELECT family, id, ARRAY[sum(reports), sum(m[2]), sum(m[3]),
+        sum(m[4]), sum(m[5]), sum(m[6]), sum(m[7]), sum(m[8]), sum(m[9]),
+        sum(m[10]), sum(m[11]), sum(m[12]), sum(m[13]), sum(m[14]), sum(m[15])] AS data
+    FROM visible WHERE family<>0 GROUP BY family, id
+), ranked AS (
+    SELECT *, row_number() OVER (PARTITION BY family ORDER BY
+        (id=CASE family WHEN 1 THEN $4::int WHEN 2 THEN $7::int ELSE $8::int END) DESC,
+        (family=1 AND id IN (SELECT id FROM catalog)) DESC,
+        data[4]+data[5]+data[6]+data[7]+data[8]+data[9] DESC, id) AS position
+    FROM lists
+), factors AS (
+    SELECT kind, trait, CASE WHEN min(contributors)<$6::int THEN -1 ELSE sum(quantity) END AS n
+    -- Pass the already public dates to the block index. Joining the expanded
+    -- view directly can decompress the entire archive once per visible day.
+    FROM kibo_special.all_terms AS r
+    WHERE r.region=$1 AND r.source=$2::smallint AND r.egg=$7::int AND r.affix=$8::int
+      AND r.species=$4::int AND quantity<>0 AND r.game_day=ANY(ARRAY(
+          SELECT game_day FROM visible WHERE family=0 AND panel=-1 AND in_period
+      ))
+    GROUP BY kind, trait
+)sql";
+    query += rankFactors;
+    query += R"sql(
+    SELECT '' AS date, 0 AS family, 0 AS id, panel, array_to_json(data) AS data FROM focus
+    UNION ALL
+    SELECT game_day::text, family, id, panel, array_to_json(ARRAY[reports] || m[2:100])
+    FROM visible CROSS JOIN boundary WHERE family=0 AND panel=-1 AND game_day>until-30
+    UNION ALL
+    SELECT '', family, id, -1, array_to_json(data) FROM ranked WHERE position<=512
+)
+SELECT until::text, date, family, id, panel, data,
+    CASE WHEN date='' AND family=0 AND panel=-1
+         THEN (SELECT json_agg(json_build_array(kind, trait, n)) FROM ranked_factors WHERE slot<=512) END, closed::text
+FROM boundary LEFT JOIN results ON true ORDER BY date DESC
+)sql";
+    return query;
+}();
+
+// The in-game numeric view needs only the public day roots. Project the
+// same report and active-day thresholds as read/readHatches before summing.
+// A single round trip serves all period and source buttons for this region.
+inline constexpr char summary[] = R"sql(
+WITH wall AS (
+    SELECT ((statement_timestamp() AT TIME ZONE 'UTC') +
+            ($2::int-240) * interval '1 minute')::date-1 AS closed
+), roots AS (
+    SELECT game_day, source, metrics[1:9] AS m
+    FROM kibo_special.published, wall
+    WHERE region=$1 AND species=0 AND source IN (-2,3,8,9,10,11)
+      AND game_day>closed-30 AND game_day<=closed
+    UNION ALL
+    SELECT game_day, source, metrics[1:9] AS m
+    FROM kibo_special.hatches, wall
+    WHERE region=$1 AND species=0 AND source IN (-5,-6,-7) AND egg=0 AND affix=-2 AND panel=-1
+      AND game_day>closed-30 AND game_day<=closed
+), totals AS (
+    SELECT source, n, sum(m[1]) AS reports, sum(m[2]) AS active,
+           array_to_json(ARRAY[sum(m[4]),sum(m[5]),sum(m[6]),sum(m[7]),sum(m[8]),sum(m[9])]) AS counts
+    FROM roots CROSS JOIN wall CROSS JOIN (VALUES (1),(7),(30)) AS windows(n)
+    WHERE game_day>closed-n AND m[1]>=$3::int AND (m[2]=0 OR m[2]>=$3::int)
+    GROUP BY source, n
+)
+SELECT closed::text, source, n, reports, active, counts FROM wall LEFT JOIN totals ON true
+)sql";
+
+} // namespace kibo::sql

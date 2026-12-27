@@ -1,0 +1,1485 @@
+#include "../stats.hpp"
+#include "catalog.hpp"
+#include "eggs.hpp"
+#include "styles.hpp"
+#include "directory.hpp"
+
+#include <map>
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <cstdint>
+#include <numeric>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace kibo {
+namespace {
+
+using std::string;
+using std::string_view;
+using std::to_string;
+using Number = std::int64_t;
+using namespace std::string_literals;
+
+constexpr std::array kinds{"普通", "异色", "闪光", "异色闪光", "星彩", "星彩闪光"};
+constexpr std::array colors{"#8799af", "#168a82", "#f1a029", "#a06bda", "#387ad4", "#e1638e"};
+constexpr std::array grades{"F", "E", "D", "C", "B", "A", "S", "SS", "SSS"};
+constexpr std::array sources{"普通资质", "孵化合计", "捕捉特殊", "特殊新增", "来源待核实", "推定捕捉",
+                             "推定孵化", "遇见特殊", "其他已知获得", "确认捕捉", "确认孵化", "特殊死亡",
+                             "首批遇见", "确认再刷", "全部死亡", "后续初见"};
+constexpr std::array rankings{"有记录的日报", "特殊只数", "特殊只数", "特殊只数", "异色", "闪光",
+                              "异色闪光", "星彩", "星彩闪光"};
+
+string Escape(string_view text) {
+    string out;
+    for (char c : text) {
+        switch (c) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        case '\'': out += "&#39;"; break;
+        default: out += c;
+        }
+    }
+    return out;
+}
+
+string Encode(string_view text) {
+    constexpr char hex[] = "0123456789ABCDEF";
+    string out;
+    for (const unsigned char c : text) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '.' || c == '_' || c == '~') {
+            out += static_cast<char>(c);
+        } else {
+            out += '%';
+            out += hex[c >> 4];
+            out += hex[c & 15];
+        }
+    }
+    return out;
+}
+
+// All links are same-origin. Searches and presentation order never enter the JSON API.
+string Url(const Filter& f, string_view section = {}, bool json = false) {
+    string u = json ? "/v2/stats?" : "/?";
+    u += "region=" + Encode(f.region) + "&amp;period=" + to_string(f.period) +
+         "&amp;source=" + to_string(f.source);
+    if (!f.day.empty()) u += "&amp;day=" + Encode(f.day);
+    if (f.species) u += "&amp;species=" + to_string(f.species);
+    if (f.egg) u += "&amp;egg=" + to_string(f.egg);
+    if (f.affix != -2) u += "&amp;affix=" + to_string(f.affix);
+    if (!json) {
+        if (f.source == -5 && !f.eggQuery.empty()) u += "&amp;e=" + Encode(f.eggQuery);
+        if (f.aptitude && HasKindPanels(f))
+            u += "&amp;apt=" + to_string(f.aptitude);
+        if (f.rank != -1) u += "&amp;rank=" + to_string(f.rank);
+        if (!f.q.empty()) u += "&amp;q=" + Encode(f.q);
+        if (f.page > 1) u += "&amp;page=" + to_string(f.page);
+    }
+    if (!section.empty()) {
+        u += '#';
+        u += section;
+    }
+    return u;
+}
+
+string Hidden(string_view name, string_view value) {
+    return "<input type=hidden name=\"" + string(name) + "\" value=\"" + Escape(value) + "\">";
+}
+
+string FilterFields(const Filter& f) {
+    return Hidden("species", to_string(f.species)) + Hidden("source", to_string(f.source)) +
+           (f.egg ? Hidden("egg", to_string(f.egg)) : ""s) +
+           (f.affix == -2 ? ""s : Hidden("affix", to_string(f.affix))) +
+           (f.eggQuery.empty() ? ""s : Hidden("e", f.eggQuery)) +
+           Hidden("period", to_string(f.period)) + (f.aptitude ? Hidden("apt", to_string(f.aptitude)) : ""s);
+}
+
+string Format(Number n) {
+    string s = to_string(n);
+    for (auto p = s.size(); p > 3; p -= 3) s.insert(p - 3, 1, ',');
+    return s;
+}
+
+Number Specials(const Counts& c) {
+    return std::accumulate(c.counts.begin() + 1, c.counts.end(), Number{});
+}
+
+string Decimal(double value, int places) {
+    char buf[64];
+    auto r = std::to_chars(buf, buf + sizeof(buf), value, std::chars_format::fixed, places);
+    return string(buf, r.ptr);
+}
+
+double Percent(Number n, Number d) {
+    return d > 0 ? 100.0 * static_cast<double>(n) / static_cast<double>(d) : 0.0;
+}
+
+string Ratio(Number n, Number d) {
+    if (!d) return "—";
+    if (!n) return "0%";
+    if (n == d) return "100%";
+    const double p = Percent(n, d);
+    if (p < 0.01) return "&lt;0.01%";
+    if (p > 99.99) return "&gt;99.99%";
+    return Decimal(p, p < 1 || p >= 99.9 ? 2 : 1) + "%";
+}
+
+string Width(Number n, Number d) {
+    return Decimal(Percent(n, d), 5) + "%";
+}
+
+const catalog::Name* Find(int id) {
+    auto pos = std::lower_bound(catalog::names.begin(), catalog::names.end(), id,
+        [](const catalog::Name& row, int value) { return row.id < value; });
+    return pos == catalog::names.end() || pos->id != id ? nullptr : &*pos;
+}
+
+string Name(const Filter& f, int id) {
+    const auto* extra = f.directory ? f.directory->Lookup(id) : nullptr;
+    if (extra && f.region == "cn" && !extra->zh.empty()) return Escape(extra->zh);
+    if (auto row = Find(id)) return Escape(row->zh);
+    if (extra && f.region == "jp" && !extra->ja.empty())
+        return Escape(extra->zh.empty() ? extra->ja : extra->zh);
+    return "编号 " + to_string(id);
+}
+
+string PortraitUrl(const Filter& f, int id) {
+    const auto row = Find(id);
+    if (f.hasArt && row && row->portrait) return f.artOrigin + "/art/" + to_string(id) + ".webp";
+    if (!f.directory) return {};
+    const auto* added = f.directory->Lookup(id);
+    if (added && !added->thumb.empty()) return web::ThumbPath(id, added->thumb);
+    if (row && !row->thumb.empty()) return web::ThumbPath(id, row->thumb);
+    if (added && added->wiki)
+        return string(web::artworkHost) + "/img/kibo/" + to_string(id) + ".webp";
+    const bool verified = f.directory->japaneseIndex ? added && added->portrait : row && row->guideIcon;
+    if (!verified || (!row && f.region != "jp" && (!added || added->zh.empty()))) return {};
+    return string(web::guideHost) + web::PetPath(id);
+}
+
+string Portrait(const Filter& f, int id, int size, bool lazy = false) {
+    const auto url = PortraitUrl(f, id);
+    if (url.empty()) return "<span class=\"no-art\" aria-hidden=\"true\">◇</span>";
+    if (url.starts_with(web::guideHost))
+        return "<span class=guide-pet aria-hidden=true style=\"--size:" + to_string(size) +
+            "px;background-image:url('" + url + "')\"></span>";
+    return "<img alt=\"\" width=" + to_string(size) + " height=" + to_string(size) +
+           " decoding=async src=\"" + url + "\"" + (lazy ? " loading=lazy" : "") + ">";
+}
+
+string Element(const Filter& f, int index) {
+    if (index < 0) return {};
+    const auto name = string(catalog::elements[index]);
+    if (!f.hasArt) return "<span class=elem-tag>" + name + "</span> ";
+    const auto src = f.artOrigin + "/art/e" + to_string(index) + ".webp";
+    return "<img class=element width=18 height=18 alt=\"" + name + "\" title=\"" + name +
+           "\" src=\"" + src + "\" loading=lazy decoding=async>";
+}
+
+string Day(const std::chrono::sys_days date) {
+    const std::chrono::year_month_day d{date};
+    auto pad = [](unsigned value, std::size_t width) {
+        auto s = to_string(value);
+        if (s.size() < width) s.insert(0, width - s.size(), '0');
+        return s;
+    };
+    if (int(d.year()) < 1) return {};
+    return pad(unsigned(int(d.year())), 4) + "-" + pad(unsigned(d.month()), 2) + "-" + pad(unsigned(d.day()), 2);
+}
+
+std::chrono::sys_days EndDay(const Filter& f) {
+    using namespace std::chrono;
+    // Filter dates are validated by the request parser or supplied by PostgreSQL.
+    return sys_days{year{std::stoi(f.day.substr(0, 4))} /
+                    unsigned(std::stoi(f.day.substr(5, 2))) / unsigned(std::stoi(f.day.substr(8, 2)))};
+}
+
+string Range(const Filter& f) {
+    if (f.day.empty()) return "等待首批日报";
+    if (!f.period) return "截至 " + f.day;
+    if (f.period == 1) return f.day;
+    return Day(EndDay(f) - std::chrono::days{f.period - 1}) + " 至 " + f.day;
+}
+
+string Option(string_view value, string_view label, bool selected) {
+    return "<option value=\"" + Escape(value) + "\"" + (selected ? " selected" : "") +
+           ">" + Escape(label) + "</option>";
+}
+
+string Choice(const Filter& next, string_view label, bool current, string_view section = "view") {
+    return "<a href=\"" + Url(next, section) + "\"" + (current ? " aria-current=true" : "") +
+           ">" + Escape(label) + "</a>";
+}
+
+string EggName(int id) {
+    if (!id) return "所有蛋种";
+    if (const auto* egg = catalog::FindEgg(id)) return string(egg->name);
+    return "蛋种 " + to_string(id);
+}
+
+string AffixName(int mask) {
+    if (mask == -2) return "所有词缀";
+    if (mask < 0) return "词缀未读";
+    if (!mask) return "无词缀";
+    string result;
+    for (std::size_t i = 0; i < catalog::affixes.size(); ++i) {
+        if (!(mask & (1 << i))) continue;
+        if (!result.empty()) result += " ＋ ";
+        result += catalog::affixes[i];
+    }
+    return result;
+}
+
+string SourceName(const Filter& f) {
+    if (f.source == -5) return "已配对原蛋";
+    if (f.source == -6) return "已孵出 · 蛋种未确认";
+    if (f.source == -7) return "推定孵化";
+    return sources[f.source + 4];
+}
+
+string Scope(const Filter& f) {
+    auto label = f.egg ? EggName(f.egg) + " #" + to_string(f.egg) : SourceName(f);
+    if (f.affix != -2) label += " · " + AffixName(f.affix);
+    return label + " · " + (f.species ? Name(f, f.species) : "全部物种");
+}
+
+string Opening(const Stats& stats) {
+    const auto& f = stats.filter;
+    string out = R"html(<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><meta name="referrer" content="no-referrer">
+<title>)html" + Scope(f) + " | 奇波日报 · 蓝色星原：旅谣</title>";
+    if (auto icon = PortraitUrl(f, 500023); !icon.empty()) out += "<link rel=icon href=\"" + icon + "\">";
+    out += "<link rel=stylesheet href=\"/assets/kibo.css?v=" + web::StyleRevision() + "\"></head><body id=top";
+    if (f.hasArt) {
+        out += " style=\"--winter:url('" + f.artOrigin +
+               "/art/winter.webp');--sky:url('" + f.artOrigin + "/art/sky.webp');--paper:url('" +
+               f.artOrigin + "/art/paper.webp')\"";
+    } else if (f.directory) {
+        out += " style=\"--winter:url('" + string(web::artworkHost) + "/img/kv/main.webp')\"";
+    }
+    out += ">";
+    out += R"html(<a class=skip href="#view">跳到统计</a>
+<header><div class="wrap topbar"><a class=brand href="#top">)html" +
+        Portrait(f, 500023, 42) + R"html(<span>奇波日报</span></a>
+<nav aria-label="本页目录"><a href="#view">总览</a>)html";
+    if (f.source == -4) {
+        out += R"html(<a href="#grades">资质</a><a href="#crowns">皇冠</a><a href="#axes">六维</a>)html";
+    } else if (IsHatchSource(f.source)) {
+        out += R"html(<a href="#types">孵化分布</a><a href="#grades">资质</a><a href="#rainbow">彩色词条</a>)html";
+        if (f.source == -5) out += R"html(<a href="#eggs">查蛋</a>)html";
+        out += R"html(<a href="#trend">每日趋势</a>)html";
+    } else {
+        out += R"html(<a href="#types">特殊分布</a>)html";
+        if (f.source == 9) out += "<a href=\"#field\">刷新对照</a>";
+        out += R"html(<a href="#rainbow">彩色词条</a><a href="#grades">资质</a><a href="#trend">每日趋势</a>)html";
+    }
+    out += R"html(
+<a href="#species">物种图鉴</a><a href="#about">统计说明</a></nav></div></header>
+<main class=wrap>
+<div class=hero><div><p class=eyebrow>蓝色星原：旅谣　/　玩家观测</p>
+<h1>奇波日报</h1><p class=origin>玩家匿名日报<span>每天 04:00 换日 · 汇总已结束的游戏日</span></p></div></div>
+<section id=view class=filters aria-label="选择统计范围">)html";
+    const bool hatch = IsHatchSource(f.source);
+    auto target = [&](int source) {
+        auto next = f;
+        next.source = source;
+        next.page = 1;
+        next.aptitude = 0;
+        if (source == -4 || (!IsHatchSource(source) && source != 10 && (f.rank == -2 || f.rank == 0))) next.rank = -1;
+        if (source != -5) {
+            next.egg = 0;
+            next.affix = -2;
+            next.eggQuery.clear();
+        }
+        return next;
+    };
+    out += "<div class=modes role=group aria-label=\"选择研究方向\">";
+    out += Choice(target(3), "野外与捕捉", !hatch) + Choice(target(-5), "孵蛋", hatch);
+    out += "</div><form action=\"/#view\" method=get class=cal>";
+    out += FilterFields(f) + Hidden("rank", to_string(f.rank));
+    if (!f.q.empty()) out += Hidden("q", f.q);
+    out += "<label>服区<select name=region>" +
+           Option("jp", "日服", f.region == "jp") + Option("cn", "国服", f.region == "cn") +
+           Option("global", "国际服", f.region == "global") + "</select></label><label>" +
+           (f.period == 1 ? "日期" : "截至") +
+           "<input type=date name=day min=0001-01-01" + (stats.lastClosedDay.empty() ? ""s :
+            " max=" + Escape(stats.lastClosedDay)) + " value=\"" + Escape(f.day) +
+           "\"></label><button>查看</button>";
+    auto latest = f;
+    latest.day.clear();
+    latest.page = 1;
+    out += "<a class=text-link href=\"" + Url(latest, "view") + "\">看最新</a></form>";
+    out += "<div class=\"segment period\" role=group aria-label=\"统计时长\">";
+    for (int p : {1, 7, 30, 0}) {
+        auto next = f;
+        next.period = p;
+        next.page = 1;
+        out += Choice(next, p == 1 ? "单日" : p == 7 ? "近 7 天" : p == 30 ? "近 30 天" : "全部",
+                      f.period == p);
+    }
+    out += "</div><div class=\"segment source\" role=group aria-label=\"来源\">";
+    if (hatch) {
+        for (int source : {-5, -6, -7})
+            out += Choice(target(source), SourceName(target(source)), f.source == source);
+        if (f.source == -5)
+            out += "<a href=\"#eggs\" class=text-link>查蛋与物种 ↓</a>";
+    } else {
+        for (int source : {3, -2, 10, -4})
+            out += Choice(target(source), SourceName(target(source)), f.source == source);
+        out += Choice(target(9), "刷新对照", f.source == 9, "field");
+        out += "<details class=precise";
+        if (f.source != 3 && f.source != 10 && f.source != 9 && f.source != -2 && f.source != -4) out += " open";
+        out += "><summary>细分来源</summary><div class=segment>";
+        for (int source : {8, 9, 11, 7, 5, 1, 4, 0, -1})
+            out += Choice(target(source), SourceName(target(source)), f.source == source);
+        out += "</div></details>";
+    }
+    out += "</div></section><div class=scope><h2>" + SourceName(f) + "</h2>";
+    if (f.species) {
+        auto reset = f;
+        reset.species = 0;
+        reset.page = 1;
+        reset.q.clear();
+        out += "<a class=selected href=\"" + Url(reset, "view") + "\" aria-label=\"清除物种筛选，查看全部\">" +
+            Portrait(f, f.species, 34) + Name(f, f.species) + (Find(f.species) ? " · " + to_string(f.species) : "") + "　×</a>";
+    } else {
+        out += "<a class=text-link href=\"#species\">选物种 ↓</a>";
+    }
+    out += "<span class=range>" + Range(f) + "</span></div>";
+    return out;
+}
+
+string Empty(string_view label, string_view text) {
+    return "<div class=empty><strong>" + Escape(label) + "</strong><p>" + Escape(text) + "</p></div>";
+}
+
+string PanelTitle(string_view title, string_view caption) {
+    return "<div class=panel-title><h2>" + Escape(title) + "</h2><span>" + Escape(caption) + "</span></div>";
+}
+
+bool Ordinary(const Filter& f) {
+    return f.source == -4;
+}
+
+bool CatchSource(const Filter& f) {
+    return f.source == -2 || f.source == 1 || f.source == 5;
+}
+
+Number Hatched(const Counts& c) {
+    return c.counts[0] + Specials(c);
+}
+
+Number Shiny(const Counts& c) {
+    return c.counts[2] + c.counts[3] + c.counts[5];
+}
+
+string HatchOverview(const Stats& s) {
+    const auto& c = s.total;
+    const auto n = Hatched(c);
+    const auto& f = s.filter;
+    string out = "<section class=\""s + (n >= 10'000'000 ? "overview big" : "overview") +
+        "\" aria-label=\"孵化结果概况\">";
+    auto stat = [&](string_view label, string_view color, Number count, string_view subtitle) {
+        return "<div class=\"metric " + string(color) + "\"><h3>" + string(label) +
+            "</h3><p>" + (c.reports ? Format(count) : "—"s) + "<small> 只</small></p><span>" +
+            (c.reports ? string(subtitle) : "还没有可公开的样本"s) + "</span></div>";
+    };
+    const auto share = [&](Number count) { return "占本组 " + Ratio(count, n); };
+    out += stat(f.source == -7 ? "推定孵出" : "本组孵出", "blue", n, "来自 " + Format(c.active) + " 份日报");
+    out += stat("普通奇波", "aqua", c.counts[0], share(c.counts[0]));
+    out += stat("特殊奇波", "lilac", Specials(c), share(Specials(c)));
+    out += stat("其中带闪光", "amber", Shiny(c), share(Shiny(c)) + " · 合计三种闪光");
+    out += "</section><p class=note>";
+    if (f.source == -5) {
+        if (f.affix == -2)
+            out += "这里合计了不同词缀的孵化结果，可能包含必出闪光，研究出闪差异请分组对照";
+        else if (f.affix < 0)
+            out += "已确认原蛋，未能读到完整词缀，不能视为无词缀";
+        else
+            out += "仅统计词缀组合完全相同的蛋，闪光包含单闪光、异色闪光和星彩闪光";
+        if (f.species) out += "。已限物种，分母只含该物种";
+        out += "　<a href=\"#modifiers\" class=text-link>比较蛋词缀 ↓</a>";
+    } else if (f.source == -6) {
+        out += "有孵化回执，尚未确认具体原蛋。旧版记录可能只有特殊奇波，不用于估算蛋种概率";
+    } else {
+        out += "只有入仓信息，缺少孵化回执。推定样本不计入已确认的孵化结果";
+    }
+    return out + "</p>";
+}
+
+string Overview(const Stats& s) {
+    const auto& f = s.filter;
+    const auto& c = s.total;
+    auto num = [](const Counts& x) { return x.reports ? Format(Specials(x)) : "—"; };
+    auto detail = [](const Counts& x) {
+        return x.reports ? "见于 " + Format(x.active) + " 份日报" : "还没有可公开的样本"s;
+    };
+    const auto peak = std::max({Specials(s.observed), Specials(s.caught), Specials(s.defeated)});
+    string out = "<section class=\""s + (peak >= 10'000'000 ? "overview big" : "overview") +
+                 "\" aria-label=\"特殊奇波概况\">";
+    auto card = [&](string_view label, const Counts& x, int source, int pet, string_view color) {
+        auto next = f;
+        next.source = source;
+        if (source == -4) next.rank = -1;
+        next.page = 1;
+        return "<a class=\"metric " + string(color) + "\" href=\"" + Url(next, "view") + "\"" +
+            (source == f.source ? " aria-current=true" : "") + "><h3>" + Escape(label) + "</h3>" +
+            Portrait(f, pet, 75) + "<p>" + num(x) + "<small> 只</small></p><span>" + detail(x) + "</span></a>";
+    };
+    out += card("遇见特殊奇波", s.observed, 3, 500020, "blue");
+    out += card("捕捉特殊奇波", s.caught, -2, 500002, "aqua");
+    out += card("目击特殊死亡", s.defeated, 7, 500185, "lilac");
+    out += "<div class=\"metric amber\"><h3>" + SourceName(f) + " · 日报占比</h3><p>" +
+        Ratio(c.active, c.reports) + "</p><span>" +
+        (c.reports ? Format(c.active) + " / " + Format(c.reports) + " 份日报有记录" :
+         "还没有可公开的样本"s) + "</span></div></section>";
+    if (c.reports) {
+        const auto volume = f.source == 10 ? Hatched(c) : Specials(c);
+        out += "<div class=context><strong>" + Scope(f) + "</strong>";
+        if (f.source == 10) out += "<span>普通 " + Format(c.counts[0]) + " 只</span>";
+        out += "<span>特殊 " + Format(Specials(c)) +
+            " 只</span><span>平均每份 " + Decimal(Percent(volume, c.reports) / 100, 2) +
+            " 只</span><span>" + Format(c.reports - c.active) + " 份没有这项记录</span></div>";
+    }
+    out += "<p class=note>";
+    if (f.source == 3) out += "地图和现场看见同一只，只记一次。没抓也算，能确认的新一轮刷新另计";
+    else if (f.source == 7 || f.source == 10) out += "只计大地图上确实死亡的奇波，不限击败者。副本、标记消失、放生和单纯造成伤害都不计入";
+    else if (f.source == 8) out += "首轮完整扫描中已经出现的特殊奇波。上线的时间不同，看到的首批也可能不同";
+    else if (f.source == 9) out += "首扫后能确认同一点进入新一轮的特殊奇波。重登、切图、标记暂时消失都不算再刷";
+    else if (f.source == 11) out += "首扫后才认出的新地点或个体，无法确认出现时刻。单独列出，不当成再刷";
+    else if (f.source == -1) out += "统计所有新增入仓的特殊奇波，之后放生仍计入";
+    else if (f.source == 0) out += "已确认入仓，现有信息还不能确定如何获得";
+    else if (f.source < -1) out += "合计包含确认和推定，打开细分来源可分别查看";
+    else if (f.source == 4) out += "已核实通过其他途径获得的奇波，如初始伙伴";
+    else if (f.source >= 5) out += "只统计能核对到对应获得记录的特殊奇波";
+    else out += "依据新增时的捕捉信息推定来源，之后放生仍计入";
+    out += "　<a class=text-link href=\"#about\">为什么三项不能相加？</a></p>";
+    return out;
+}
+
+constexpr std::array deathBands{"0", "1–9", "10–49", "50–99", "100–299", "300+"};
+constexpr std::array timeBands{"不足 15 分", "15–59 分", "1–3 小时内", "3 小时及以上"};
+
+string ObservationsLink(const Filter& current, int source, string_view label, string_view section) {
+    auto f = current;
+    f.source = source;
+    f.rank = -1;
+    f.page = 1;
+    f.aptitude = 0;
+    f.q.clear();
+    return "<a class=text-link href=\"" + Url(f, section) + "\">" + Escape(label) + "</a>";
+}
+
+string Fraction(Number n, Number total) {
+    if (!total) return "—";
+    return "<strong>" + Ratio(n, total) + "</strong><small>" + Format(n) + " / " + Format(total) + "</small>";
+}
+
+string RenewalCohorts(const FieldStats& field) {
+    string out = R"html(<details class=study-more><summary>按观察时长和死亡数量比较</summary>
+<p class=note>每格显示有确认再刷的日报比例、符合条件的份数和可比较的总份数。横向表示目击死亡只数，纵向表示首扫后的观察时间。</p>
+<table class=cohorts><thead><tr><th>观察时长</th>)html";
+    for (auto label : deathBands) out += "<th>"s + label + " 只</th>";
+    out += "<th>该时长合计</th></tr></thead><tbody>";
+    auto cell = [&](string label, const FieldCounts& x) {
+        const auto content = x.published ? Fraction(x.reportsWithRenewed, x.reports) : "—"s;
+        return "<td data-head=\"" + label + "\">" + content + "</td>";
+    };
+    for (std::size_t i = 0; i < timeBands.size(); ++i) {
+        out += "<tr><th scope=row>"s + timeBands[i] + "</th>";
+        for (std::size_t j = 0; j < deathBands.size(); ++j)
+            out += cell(deathBands[j] + " 只"s, field.grid[i][j]);
+        out += cell("该时长合计", field.durations[i]) + "</tr>";
+    }
+    out += "<tr><th scope=row>所有时长</th>";
+    for (std::size_t j = 0; j < deathBands.size(); ++j)
+        out += cell(deathBands[j] + " 只"s, field.deaths[j]);
+    out += cell("全部", field.total);
+    return out + "</tr></tbody></table><p class=note>— 表示当日分组未满足公开条件或没有样本。边缘合计单独判定公开条件，隐藏小组不会显示为零。</p></details>";
+}
+
+string OrderedWindows(const FieldStats& field) {
+    string out = R"html(<section class="panel study" id=windows><div class=study-heading>
+<div><h2>前 15 分钟清理后，接下来 15 分钟呢？</h2>
+<p class=note>先按目击死亡只数分组，再看下一段时间里出现确认再刷的比例。每个连续 30 分钟的样本只用一次。</p></div>
+<div class=study-clock aria-hidden=true><span>15 分钟<br><b>数死亡</b></span><i>→</i><span>15 分钟<br><b>看再刷</b></span></div></div>)html";
+    bool any = false;
+    for (std::size_t i = 0; i < field.pairs.size(); ++i) {
+        const auto& group = field.pairs[i];
+        if (!group.published || !group.pairs) continue;
+        any = true;
+        const auto share = Ratio(group.withRenewed, group.pairs);
+        out += "<div class=pair-entry><div><b>"s + deathBands[i] +
+            " 只</b><small>来自 " + Format(group.reports) + " 份日报</small></div><div><div class=track><div style=\"width:" +
+            Width(group.withRenewed, group.pairs) + "\"></div></div><small>" + Format(group.withRenewed) + " / " +
+            Format(group.pairs) + " 段有再刷</small></div><div><strong>" + share +
+            "</strong><small>共再刷 " + Format(group.renewed) + " 只</small></div></div>";
+    }
+    if (!any) out += Empty("还没有足够的完整观察段", "可试试最近 7 天或 30 天");
+    return out + "<p class=note>同一份日报可提供多个观察段。断线、切换地图或观察中断时舍弃未完成的观察段。出现先后只能说明相关性。</p></section>";
+}
+
+// Show both sample sizes rather than sorting by the largest difference.
+// The control has to come from the same death band on the same public days.
+string TargetComparison(const Stats& s) {
+    const auto& f = s.filter;
+    const auto& list = s.field.focus;
+    string out = R"html(<section class="panel study" id=focus>
+<h2>集中清理一种，会更常刷出同一种吗？</h2>
+<p class=note>前 15 分钟至少目击 10 只死亡，且一种奇波占一半以上，才记为集中清理。对照组选同一天、同一死亡数量档里集中清理其他物种的观察段。</p>)html";
+    if (list.empty())
+        return out + Empty("暂无可比较的样本", "同一天两组各需至少 5 份有效日报，或换个日期再看") + "</section>";
+    std::map<int, Number> contributions;
+    for (const auto& group : list) contributions[group.species] += group.pairs;
+    std::vector<std::pair<int, Number>> byCount(contributions.begin(), contributions.end());
+    std::stable_sort(byCount.begin(), byCount.end(), [](auto a, auto b) { return a.second > b.second; });
+    const int selected = f.species ? f.species : byCount.front().first;
+    auto target = f;
+    target.q.clear();
+    target.page = 1;
+    out += "<form class=lookup action=\"/#focus\" method=get>" + Hidden("source", "9") +
+        Hidden("region", f.region) + Hidden("period", to_string(f.period)) + Hidden("day", f.day) +
+        "<label>要比较的物种<select name=species>";
+    if (!contributions.contains(selected)) out += Option(to_string(selected), Name(f, selected), true);
+    for (auto [id, n] : byCount)
+        out += Option(to_string(id), Name(f, id) + " · " + Format(n) + " 段", selected == id);
+    out += "</select></label><button>按物种比较</button>";
+    if (f.species) {
+        target.species = 0;
+        out += ObservationsLink(target, 9, "返回全部物种", "focus");
+    }
+    out += "</form><div class=focus-title>" + Portrait(f, selected, 58, true) +
+        "<div><h3>" + Name(f, selected) + "</h3><p class=note>下半段再刷中，这一物种占已认出物种的只数比例</p></div></div>";
+    if (!contributions.contains(selected))
+        return out + Empty("该物种暂无两组可比数据", "请选择列表中有完整观察段的物种") + "</section>";
+    out += "<div class=focus-breakdown>";
+    for (const auto& group : list) {
+        if (group.species != selected || group.band < 2 || group.band >= static_cast<int>(deathBands.size())) continue;
+        out += "<article><h3>前段死亡 "s + deathBands[group.band] + " 只</h3>";
+        const auto block = [](string_view text, Number n, Number total, Number pairs, Number reports) {
+            return "<div><span>" + string(text) + "</span>" + Fraction(n, total) +
+                "<span class=track><span style=\"width:" + Width(n, total) + "\"></span></span><small>" +
+                Format(pairs) + " 段 · " + Format(reports) + " 份日报</small></div>";
+        };
+        out += block("集中清理该物种", group.same, group.following, group.pairs, group.reports) +
+            block("集中清理其他物种", group.otherSame, group.otherFollowing, group.otherPairs, group.otherReports);
+        if (group.following && group.otherFollowing) {
+            const double delta = Percent(group.same, group.following) - Percent(group.otherSame, group.otherFollowing);
+            out += "<p>相差 <b>"s + (delta > 0.005 ? "+" : "") + Decimal(delta, 2) + "</b> 个百分点</p>";
+        } else out += "<p>缺少可识别的再刷样本</p>";
+        out += "</article>";
+    }
+    return out + "</div><p class=note>清理门槛是本站的分组方法。地图、路线、在线时长、样本重叠都会影响差异，不能据此认定定向刷新。</p></section>";
+}
+
+string FieldStudy(const Stats& s) {
+    auto f = s.filter;
+    if (f.source != 3 && f.source != 7 && f.source < 8) return {};
+    const auto& x = s.field.total;
+    string out;
+    if (f.source != 9) {
+        if (f.species || !x.published)
+            return "<div class=study-jump>" + ObservationsLink(f, 9, "查看同服刷新对照 →", "field") + "</div>";
+        return "<section class=wave-strip aria-label=\"已完成首扫的日报\"><span>首扫后的观测<br><b>" +
+            Format(x.reports) + " 份日报</b></span><div>" + ObservationsLink(f, 8, "首批 " + Format(x.initial), "view") +
+            ObservationsLink(f, 9, "确认再刷 " + Format(x.renewed), "view") +
+            ObservationsLink(f, 11, "后续初见 " + Format(x.later), "view") + "</div>" +
+            ObservationsLink(f, 9, "看刷新对照 →", "field") + "</section>";
+    }
+    out = "<section id=field class=\"panel study field-intro\">" +
+        PanelTitle("野外刷新对照", "同服全部物种 · " + Range(f));
+    if (!x.published || !x.reports) {
+        return out + Empty("没有足够的完整首扫记录", "单日同组至少 5 份日报才公开，试试更长的时间范围") + "</section>";
+    }
+    out += "<p class=note>取完成首轮扫描的 " + Format(x.reports) + " 份日报，共观察 " +
+        Format(x.minutes) + " 分钟。只看特殊奇波的确认再刷，死亡包含大地图的普通和特殊奇波。</p>";
+    out += "<div class=study-numbers><div>出现过再刷" + Fraction(x.reportsWithRenewed, x.reports) +
+        "</div><div>目击死亡后有再刷" + Fraction(x.reportsWithRenewedAfterDeath, x.reports) +
+        "</div><div>首扫后目击死亡<strong>" + Format(x.deaths) + "</strong><small>普通和特殊合计</small></div>"
+        "<div>首次再刷前平均死亡<strong>" +
+        (x.reportsWithRenewed ? Decimal(static_cast<double>(x.deathsBeforeRenewed) /
+             static_cast<double>(x.reportsWithRenewed), 1) : "—"s) +
+        "</strong><small>仅含出现再刷的日报</small></div></div>";
+    out += "<p class=note>共确认再刷 " + Format(x.renewed) + " 只，其中 " + Format(x.renewedAfterDeath) +
+        " 只发生在首次目击死亡后。未完成首扫和确认不了时间的记录不参与推算。</p>";
+    out += RenewalCohorts(s.field) + "</section>";
+    return out + OrderedWindows(s.field) + TargetComparison(s);
+}
+
+string Ring(const Counts& c, bool hatch) {
+    const auto n = hatch ? Hatched(c) : Specials(c);
+    string out = "<div class=ring aria-hidden=true style=\"background:";
+    if (!n) {
+        out += "#dde7ee";
+    } else {
+        out += "conic-gradient(";
+        Number start = 0;
+        for (std::size_t i = hatch ? 0 : 1; i < kinds.size(); ++i) {
+            if (!c.counts[i]) continue;
+            if (start) out += ',';
+            out += colors[i] + " "s + Width(start, n) + " ";
+            start += c.counts[i];
+            out += Width(start, n);
+        }
+        out += ')';
+    }
+    return out + "\"><div>" + (hatch ? "孵出合计" : "特殊合计") + "<b>" + Format(n) + "</b>只</div></div>";
+}
+
+struct Band { string label; Number value; };
+
+std::vector<Band> Bands(const Counts& c) {
+    std::vector<Band> result;
+    result.reserve(12);
+    for (int i = 0; i <= 4; ++i) result.push_back({to_string(i) + " 只", c.frequency[i]});
+    if (!c.frequency[5] || !std::any_of(c.tail.begin() + 1, c.tail.end(), [](auto n) { return n > 0; })) {
+        result.push_back({"至少 5 只", c.frequency[5]});
+    } else {
+        constexpr std::array names{"5–9 只", "10–14 只", "15–19 只", "20–29 只", "30–49 只", "50–99 只", "至少 100 只"};
+        for (std::size_t i = 0; i < names.size(); ++i) result.push_back({names[i], c.tail[i]});
+    }
+    return result;
+}
+
+// Report an observed band. Unequal bin widths make "the most common count"
+// misleading, and the grouped data do not identify a mean within the band.
+string MiddleBand(const Counts& c) {
+    Number through = 0;
+    for (const auto& band : Bands(c)) {
+        through += band.value;
+        if (through >= (c.reports + 1) / 2) {
+            return "<a href=\"#types\"><small>每份日报通常有几只？</small><b>" + band.label +
+                "</b>按只数排序，居中的日报落在这一档</a>";
+        }
+    }
+    return {};
+}
+
+string Brief(const Stats& s) {
+    const auto& c = s.total;
+    if (!c.active) return {};
+    auto f = s.filter;
+    f.q.clear();
+    f.page = 1;
+    string out = "<section class=brief aria-label=\"本期看点\">";
+    if (Specials(c)) {
+        auto first = c.counts.begin() + 1;
+        auto end = c.counts.end();
+        const Number peak = *std::max_element(first, end);
+        auto winner = std::find(first, end, peak);
+        f.rank = static_cast<int>(winner - c.counts.begin());
+        out += "<a href=\"" + Url(f, "species") + "\"><small>最常见的特殊类型</small><b>" + kinds[f.rank] +
+            (std::count(first, end, peak) > 1 ? " 等并列" : "") +
+            "</b>占特殊 " + Ratio(peak, Specials(c)) + "</a>";
+    }
+    out += MiddleBand(c);
+    if (!s.filter.species && !s.species.empty()) {
+        auto it = std::max_element(s.species.begin(), s.species.end(),
+            [](const Species& a, const Species& b) { return a.data.active < b.data.active; });
+        auto tied = std::count_if(s.species.begin(), s.species.end(),
+            [&](const Species& x) { return x.data.active == it->data.active; });
+        f.rank = -3;
+        out += "<a href=\"" + Url(f, "species") + "\">" + Portrait(f, it->id, 58) +
+            "<small>最多日报提到的物种</small><b>" + Name(f, it->id) +
+            (tied > 1 ? " 等并列" : "") + "</b>见于 " + Format(it->data.active) + " 份日报</a>";
+    } else if (s.filter.species) {
+        f.species = 0;
+        out += "<a href=\"" + Url(f, "species") + "\"><small>有这一物种的日报</small><b>" +
+               Ratio(c.active, c.reports) + "</b>占同期公开日报</a>";
+    }
+    return out + "</section>";
+}
+
+string Types(const Stats& s) {
+    const auto& c = s.total;
+    const bool hatch = IsHatchSource(s.filter.source);
+    const auto n = hatch ? Hatched(c) : Specials(c);
+    string out = "<div id=types class=pair><section class=panel>" +
+        (hatch ? PanelTitle("孵化结果分布", "占本组全部孵出，包含普通") : PanelTitle("特殊奇波分布", "只在选中的特殊奇波中计算"));
+    if (s.filter.source == 10 && c.reports && !n) {
+        out += Empty("这组没有特殊奇波死亡", "普通死亡单独统计，不参与特殊类型的占比");
+    } else if (!c.active) {
+        out += Empty(c.reports ? "这些日报没有匹配的记录" : "暂无可公开的统计",
+            c.reports ? "试试其他来源或物种" : "单日同组需至少 5 份日报，试试其他日期或扩大范围");
+    } else {
+        out += "<div class=breakdown>" + Ring(c, hatch) +
+               "<table><thead><tr><th>类型</th><th>只数</th><th>占比</th><th>日报份数</th></tr></thead><tbody>";
+        for (std::size_t i = hatch ? 0 : 1; i < kinds.size(); ++i) {
+            auto next = s.filter;
+            next.rank = static_cast<int>(i);
+            next.page = 1;
+            next.q.clear();
+            out += "<tr><th scope=row><a href=\"" + Url(next, "species") + "\" aria-label=\"查看" + kinds[i] +
+                   "的物种排名\"><i class=dot style=\"--color:" + colors[i] + "\"></i>" + kinds[i] +
+                   "</a></th><td data-head=只数" + (n >= 10'000'000 ? " class=large-n" : "") +
+                   ">" + Format(c.counts[i]) + "</td><td data-head=" + (hatch ? "占孵出" : "占特殊") + ">" +
+                   Ratio(c.counts[i], n) +
+                   "</td><td data-head=日报份数>" + Format(c.players[i]) + "</td></tr>";
+        }
+        out += "</tbody></table></div><p class=note>";
+        out += "点类型查看对应物种排名，同一份日报可以包含多种类型";
+        out += "</p>";
+    }
+    const bool deaths = s.filter.source == 10;
+    out += "</section><section class=panel>" + PanelTitle(hatch ? "每份日报孵出几只？" :
+        deaths ? "每份日报目击几只死亡？" : "每份日报有几只特殊奇波？",
+        deaths ? "大地图 · 普通和特殊合计" : "按全部公开日报");
+    if (!c.reports) {
+        out += Empty("还算不出分布", "选个有公开日报的日期或物种");
+    } else {
+        const auto bands = Bands(c);
+        out += bands.size() > 6 ? "<div class=\"bars wide-bands\">" : "<div class=bars>";
+        for (const auto& [label, value] : bands) {
+            out += "<div><span>" + label + "</span>"
+                "<div class=track><div style=\"width:" + Width(value, c.reports) + "\"></div></div><b>" +
+                Format(value) + " 份</b><span>" + Ratio(value, c.reports) + "</span></div>";
+        }
+        out += "</div><p class=note>0 只指日报里没有这项记录</p>";
+    }
+    out += "</section></div>";
+    return out;
+}
+
+template<std::size_t N>
+Number Sum(const std::array<Number, N>& bins) {
+    return std::accumulate(bins.begin(), bins.end(), Number{});
+}
+
+template<std::size_t N>
+string Common(const std::array<Number, N>& bins, const std::array<const char*, N>& labels) {
+    const auto peak = *std::max_element(bins.begin(), bins.end());
+    if (!peak) return "暂无评级";
+    string out;
+    for (std::size_t i = 0; i < N; ++i) {
+        if (bins[i] != peak) continue;
+        if (!out.empty()) out += "、";
+        out += labels[i];
+    }
+    return out;
+}
+
+// pet_talent IDs 1 and 2 have the same in-game filterContentId (20) and icon.
+constexpr std::array crowns{"天赋平平", "略有才能", "充满潜力", "天资出众", "天赋异禀"};
+constexpr std::array abilities{"生命", "攻击", "防御", "暴击率", "破韧值", "超限强度"};
+
+string Measurements(Number size, Number count) {
+    if (!count) return "<span>暂无完整样本</span>";
+    auto out = "<span>已读 " + Format(count) + " 只</span>";
+    if (count < size) out += "<span>未读 " + Format(size - count) + " 只</span>";
+    return out;
+}
+
+string GradeCard(const Stats& s) {
+    auto next = s.filter;
+    const bool hatch = IsHatchSource(next.source);
+    const bool plain = Ordinary(next);
+    next.page = 1;
+    if (!hatch && !plain && !CatchSource(next)) {
+        next.source = -2;
+        return "<a class=grade-link id=grades href=\"" + Url(next, "grades") + "\">" +
+            Portrait(s.filter, 500001, 48) +
+            "<span>捕捉后才能读取个体资质</span><strong>查看特殊奇波资质、皇冠与六维 →</strong></a>";
+    }
+    const auto kind = HasKindPanels(next) ? next.aptitude : 0;
+    const auto& c = kind == 6 ? s.ordinary : kind ? s.byKind[kind - 1] : s.total;
+    const auto size = plain ? Number{} : hatch ?
+        (kind ? s.total.counts[kind == 6 ? 0 : kind] : Hatched(c)) :
+        (kind ? s.total.counts[kind] : Specials(c));
+    const auto count = Sum(c.grades);
+    const auto known = Sum(c.crowns);
+    const auto sampled = Sum(c.axes.front());
+    string out;
+    if (!hatch) {
+        next.source = plain ? -2 : -4;
+        next.rank = -1;
+        next.aptitude = 0;
+        out += "<div class=compare><span>"s +
+            (plain ? "普通奇波只统计捕捉后的资质、皇冠和六维" : "只看捕捉到的特殊奇波，培养后的变化不计入") +
+            "</span><a class=text-link href=\"" + Url(next, "grades") + "\">" +
+            (plain ? "看特殊奇波的资质 →" : "看普通奇波的资质 →") + "</a></div>";
+    }
+    const auto scope = Scope(s.filter) + (kind ? " · "s + kinds[kind == 6 ? 0 : kind] : ""s);
+    out += "<section class=panel id=grades>" +
+        PanelTitle(hatch ? "孵出时的初始资质" : plain ? "普通奇波的初始资质" : "特殊奇波的初始资质", scope);
+    if (HasKindPanels(s.filter)) {
+        out += "<div class=\"segment variants\" role=group aria-label=\"选择资质对应的类型\">";
+        auto chosen = s.filter;
+        const auto category = [&](int i, string_view label) {
+            chosen.aptitude = i;
+            return Choice(chosen, label, i == kind, "grades");
+        };
+        out += category(0, hatch ? "全部孵出" : "五类合计");
+        if (hatch) out += category(6, "普通");
+        for (int i = 1; i <= 5; ++i) out += category(i, kinds[i]);
+        out += "</div>";
+    } else if (!plain) {
+        out += "<a class=text-link href=\"#species\">选择一个物种，分类型查看资质 ↓</a>";
+    }
+    if (kind && !c.published) return out + Empty("该类型暂无可公开的资质", "可切换其他类型或调整日期") + "</section>";
+    if (c.maskedGrades) {
+        out += Empty("已读资质的日报不足", "所选日期中有单日未达到公开门槛，暂不显示这一组");
+    } else if (!count) {
+        out += Empty("还没有可公开的资质统计", "试试其他物种，或换一个日期范围");
+    } else {
+        out += "<div class=readings>" + Measurements(size, count) + "<span>最常见 <b>" +
+               Common(c.grades, grades) + "</b></span></div><div class=\"grades"s +
+               (count >= 10'000'000 ? " large-grades" : "") + "\">";
+        const Number peak = *std::max_element(c.grades.begin(), c.grades.end());
+        for (std::size_t i = 0; i < grades.size(); ++i) {
+            out += "<div><b>"s + grades[i] + "</b><div class=track><div style=\"--share:" +
+                Width(c.grades[i], peak) + "\"></div></div><strong>" + Format(c.grades[i]) +
+                "</strong><span>" + Ratio(c.grades[i], count) + "</span></div>";
+        }
+        out += "</div>";
+    }
+    out += "</section><section class=panel id=crowns>" + PanelTitle("皇冠分布", scope);
+    if (c.maskedCrowns) {
+        out += Empty("已读皇冠的日报不足", "所选日期中有单日未达到公开门槛，暂不显示这一组");
+    } else if (!known) {
+        out += Empty("还没有可公开的皇冠统计", "未核实的个体不参与比例计算");
+    } else {
+        const auto& b = c.crowns;
+        const std::array<Number, 5> shown{b[0] + b[1], b[2], b[3], b[4], b[5]};
+        out += "<div class=readings>" + Measurements(size, known) + "<span>最常见 <b>" +
+               Common(shown, crowns) + "</b></span></div><div class=tiers>";
+        for (std::size_t i = 0; i < shown.size(); ++i) {
+            out += "<div><b>"s + crowns[i] + "</b><span>" + Ratio(shown[i], known) +
+                   "</span><div class=track><div style=\"width:" + Width(shown[i], known) +
+                   "\"></div></div><span>" + Format(shown[i]) + " 只</span></div>";
+        }
+        out += "</div>";
+    }
+    out += "</section><section id=axes class=panel>" + PanelTitle("初始六维分布", scope);
+    if (c.maskedAxes) return out + Empty("已读六维的日报不足", "所选日期中有单日未达到公开门槛，暂不显示这一组") + "</section>";
+    if (!sampled) return out + Empty("还没有完整的六维样本", "六项都读到后才会计入这一组") + "</section>";
+    out += "<div class=readings>" + Measurements(size, sampled) +
+        "<span>颜色越深，占比越高</span><span>粗框标出每项最常见的档位</span></div>"
+        "<div class=heat>";
+    for (std::size_t i = 0; i < c.axes.size(); ++i) {
+        const auto& axis = c.axes[i];
+        const auto peak = *std::max_element(axis.begin(), axis.end());
+        out += "<div class=row><b>"s + abilities[i] + "</b>";
+        for (std::size_t j = 0; j < axis.size(); ++j) {
+            const auto n = axis[j];
+            out += "<div class=\""s + (n == peak ? "level peak" : "level") + "\" style=\"--strength:" +
+                   Decimal(0.04 + 0.29 * Percent(n, peak) / 100, 4) +
+                   "\"><b>" + grades[j] + "</b><span>" + Ratio(n, sampled) + "</span></div>";
+        }
+        out += "</div>";
+    }
+    out += "</div><details class=daily><summary>查看各档只数</summary><table><thead><tr><th>档位</th>";
+    for (auto name : abilities) out += "<th>"s + name + "</th>";
+    out += "</tr></thead><tbody>";
+    for (std::size_t j = 0; j < grades.size(); ++j) {
+        out += "<tr><th scope=row>"s + grades[j] + "</th>";
+        for (std::size_t i = 0; i < abilities.size(); ++i) {
+            out += "<td data-head="s + abilities[i] + ">" + Format(c.axes[i][j]) + "</td>";
+        }
+        out += "</tr>";
+    }
+    return out + "</tbody></table></details><p class=note>每项占比都按六维齐全的只数计算，无法据此判断同一只同时有几项 SSS</p></section>";
+}
+
+bool Candidate(const catalog::Name* pet, int id) {
+    if (!pet || pet->flashPool.empty()) return false;
+    const auto pool = "|" + string(pet->flashPool) + "|";
+    return pool.find("|" + to_string(id) + "|") != string::npos;
+}
+
+string TraitCatalog(const catalog::Name* pet) {
+    if (!pet || pet->flashPool.empty()) return {};
+    string out = "<div class=pool><strong>" + Escape(pet->zh) + "的候选词条</strong>";
+    for (const auto& x : catalog::rainbow) {
+        if (Candidate(pet, x.id)) out += "<span>" + Escape(x.zh) + "</span>";
+    }
+    out += "<small>日服物种表 · 不代表实际占比</small></div>";
+    return out;
+}
+
+// A hidden daily cell makes the corresponding period aggregate unavailable.
+// Never turn a suppressed positive into a zero, including in the combined view.
+Number Combine(Number a, Number b) {
+    return a < 0 || b < 0 ? -1 : a + b;
+}
+
+string TraitGroup(const Rainbow& g, Number n, const catalog::Name* pet) {
+    if (n == 0) return Empty("还没有这一类闪光的可用样本", "试试换一个物种、来源或更长的日期范围");
+    if (g.read < 0) return Empty("已读样本不足", "有日期的日报不足公开门槛，暂不展示这一组比例");
+    if (!g.read) return Empty("暂时没有读到词条", Format(n) + " 只闪光奇波尚无可核实的因子记录");
+    string out = "<div class=readings><span>本组 <b>" + Format(n) + "</b> 只</span>"
+            "<span>已读 <b>" + Format(g.read) + "</b> 只</span><span>未读 <b>" +
+            Format(n - g.read) + "</b> 只</span>";
+    if (g.colored < 0)
+        return out + "</div>" + Empty("带彩色词条的样本不足", "暂不公开携带只数和比例");
+    out += "<span>带彩色词条 <b>" + Format(g.colored) + "</b> 只</span></div>";
+    if (!g.colored) return out + Empty("已读样本中没有彩色词条", "未读样本不参与占比计算");
+
+    struct Counted { Number count; string label, group; };
+    std::vector<Counted> order;
+    for (std::size_t i = 0; i < catalog::rainbow.size(); ++i) {
+        const auto& x = catalog::rainbow[i];
+        if (!g.carries[i] && pet && !pet->flashPool.empty() && !Candidate(pet, x.id)) continue;
+        order.push_back({g.carries[i], Escape(x.zh), Escape(catalog::traitTypes[x.type])});
+    }
+    for (const auto& [id, m] : g.extra)
+        order.push_back({m, "因子 #" + to_string(id), "彩色词条"});
+    std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) {
+        return a.count > b.count;
+    });
+    out += "<div class=\"traits"s + (g.colored >= 1'000'000 ? " large-traits" : "") +
+           "\"><div class=trait-head><span>彩色词条</span><span>携带只数</span>"
+           "<span>占彩色词条</span><span>占已读奇波</span></div>";
+    for (const auto& x : order) {
+        auto m = x.count;
+        out += "<div class=trait><span><b>" + x.label + "</b><small>" + x.group + "</small></span>";
+        if (m < 0) {
+            out += "<strong class=suppressed>样本不足</strong>";
+        } else {
+            out += "<span data-head=携带只数>" + Format(m) + "</span><span data-head=占彩色词条><span class=track><i style=\"width:" +
+                Width(m, g.colored) + "\"></i></span><b>" + Ratio(m, g.colored) + "</b></span><span data-head=占已读奇波>" +
+                Ratio(m, g.read) + "</span>";
+        }
+        out += "</div>";
+    }
+    out += "</div><p class=note>每只最多一个闪光因子 · 两列分别按带彩色词条的只数和已读只数计算</p>";
+    return out;
+}
+
+string Traits(const Stats& s) {
+    const auto& f = s.filter;
+    const auto pet = f.region == "jp" ? Find(f.species) : nullptr;
+    const bool hatch = IsHatchSource(f.source);
+    string out = "<section class=\"panel prism\" id=rainbow>" + PanelTitle("闪光奇波的彩色词条",
+        hatch ? "按孵出后首次核实的闪光因子统计" : "按抓到后首次核实的闪光因子统计");
+    out += TraitCatalog(pet);
+    auto next = f;
+    next.page = 1;
+    if (!hatch && !CatchSource(f)) {
+        next.source = -2;
+        out += "<div class=unlock>" + Portrait(f, pet ? pet->id : 500185, 92, true) +
+            "<div><h3>抓到闪光奇波，才能核实词条</h3>"
+            "<p>查看闪光、异色闪光、星彩闪光各自的彩色词条和携带比例</p>"
+            "<a class=action href=\"" + Url(next, "rainbow") + "\">" +
+            (pet ? "查看" + Name(f, pet->id) : "查看全部物种"s) + "的词条 →</a></div></div>";
+        return out + "</section>";
+    }
+    out += "<div class=trait-scope><strong>" + Scope(f) + "</strong><span>" + Range(f) + "</span>";
+    if (f.species) {
+        next.species = 0;
+        next.q.clear();
+        out += "<a class=text-link href=\"" + Url(next, "rainbow") + "\">查看全部物种</a>";
+    }
+    out += "<a class=text-link href=\"#species\">选择其他物种 ↓</a></div>";
+    Rainbow total{};
+    std::map<int, Number> extra;
+    Number size = 0;
+    for (const auto& g : s.rainbow) {
+        size += s.total.counts[g.kind];
+        total.read = Combine(total.read, g.read);
+        total.colored = Combine(total.colored, g.colored);
+        for (std::size_t i = 0; i < total.carries.size(); ++i)
+            total.carries[i] = Combine(total.carries[i], g.carries[i]);
+        for (const auto& [id, count] : g.extra) extra[id] = Combine(extra[id], count);
+    }
+    total.extra.assign(extra.begin(), extra.end());
+    out += "<fieldset class=trait-tabs><legend class=sr>选择闪光类别</legend>";
+    auto tab = [&](const Rainbow& g, Number count, string_view label, bool first) {
+        auto id = "trait-" + to_string(g.kind);
+        return "<input type=radio name=trait id=\"" + id + "\"" + (first ? " checked" : "") +
+            "><label for=\"" + id + "\">" + Escape(label) + "</label><div class=trait-content>" +
+            TraitGroup(g, count, pet) + "</div>";
+    };
+    out += tab(total, size, "三类合计", true);
+    for (const auto& g : s.rainbow)
+        out += tab(g, s.total.counts[g.kind], kinds[g.kind], false);
+    out += "</fieldset></section>";
+    return out;
+}
+
+string Trend(const Stats& s) {
+    string out = "<section id=trend class=panel>" + PanelTitle("每日趋势", "截止日向前 30 天");
+    if (s.days.empty() || s.filter.day.empty())
+        return out + Empty("近 30 天没有可公开的记录", "可换个来源，或选择其他截止日期") + "</section>";
+    auto end = EndDay(s.filter);
+    const bool hatch = IsHatchSource(s.filter.source);
+    const bool all = hatch || s.filter.source == 10;
+    auto count = [all](const Counts& c) { return all ? Hatched(c) : Specials(c); };
+    const string total = hatch ? "孵出合计" : all ? "死亡合计" : "特殊合计";
+    const std::size_t first = all ? 0 : 1;
+    Number most = 0;
+    for (const auto& d : s.days) most = std::max(most, count(d.data));
+    out += "<div class=legend><span>" + Scope(s.filter) + "</span>";
+    for (std::size_t i = first; i < kinds.size(); ++i)
+        out += "<span><i style=\"background:"s + colors[i] + "\"></i>" + kinds[i] + "</span>";
+    out += "<span><i class=key-gap></i>无公开数据</span><b>单日最高 " + Format(most) + " 只</b></div>";
+    out += "<div class=chart aria-label=\"每日只数，选择日期查看单日详情\">";
+    string axis;
+    for (int back = 29; back >= 0; --back) {
+        const auto day = Day(end - std::chrono::days{back});
+        const auto found = std::find_if(s.days.begin(), s.days.end(), [&](const auto& x) { return x.day == day; });
+        if (!day.empty() && back % 7 == 0) axis += "<span>" + day.substr(5) + "</span>";
+        if (found == s.days.end()) {
+            out += "<div class=gap title=\"" + day + " 暂无公开数据\"></div>";
+            continue;
+        }
+        auto next = s.filter;
+        next.period = 1;
+        next.day = day;
+        next.page = 1;
+        const auto& c = found->data;
+        auto note = day + " · " + total + " " + Format(count(c)) + " 只";
+        string bars;
+        for (std::size_t i = first; i < kinds.size(); ++i) {
+            if (!c.counts[i]) continue;
+            note += "，"s + kinds[i] + " " + Format(c.counts[i]);
+            bars += "<i style=\"background:"s + colors[i] + ";height:" + Width(c.counts[i], most) + "\"></i>";
+        }
+        out += "<a href=\"" + Url(next, "view") + "\" aria-label=\"" + note + "\" title=\"" +
+               note + "\">" + bars + "</a>";
+    }
+    out += "</div><div class=axis aria-hidden=true>" + axis + "</div><details class=daily><summary>逐日查看各类只数和每百份日报的均值</summary>"
+           "<table><thead><tr><th>日期</th><th>" + total + "</th>";
+    for (std::size_t i = first; i < kinds.size(); ++i) out += "<th>"s + kinds[i] + "</th>";
+    out += "<th>日报份数</th><th>每百份只数</th></tr></thead><tbody>";
+    for (const auto& d : s.days) {
+        auto next = s.filter;
+        next.period = 1;
+        next.day = d.day;
+        next.page = 1;
+        const auto& c = d.data;
+        out += "<tr><th scope=row><a class=text-link href=\"" + Url(next, "view") + "\">" +
+            d.day + "</a></th><td data-head=" + total + ">" + Format(count(c)) + "</td>";
+        for (std::size_t i = first; i < kinds.size(); ++i)
+            out += "<td data-head="s + kinds[i] + ">" + Format(c.counts[i]) + "</td>";
+        out += "<td data-head=日报份数>" + Format(c.reports) + "</td><td data-head=每百份只数>" +
+               Decimal(Percent(count(c), c.reports), 1) + "</td></tr>";
+    }
+    return out + "</tbody></table></details></section>";
+}
+
+bool Matches(const Filter& f, int id, string_view q) {
+    while (!q.empty() && q.front() == ' ') q.remove_prefix(1);
+    while (!q.empty() && q.back() == ' ') q.remove_suffix(1);
+    if (q.empty() || to_string(id).find(q) != string::npos) return true;
+    if (q == "蝴蝶") return id == 500043 || id == 500044 || id == 500045 || id == 500185;
+    if (f.directory) {
+        if (auto added = f.directory->Lookup(id); added &&
+            (added->ja.find(q) != string::npos || added->zh.find(q) != string::npos)) return true;
+    }
+    auto r = Find(id);
+    if (!r) return false;
+    if (r->zh.find(q) != string_view::npos || r->tw.find(q) != string_view::npos ||
+        r->ja.find(q) != string_view::npos) return true;
+    if (q.front() == '#') q.remove_prefix(1);
+    return !q.empty() && q == r->number;
+}
+
+const Counts* PublicRow(const std::vector<Species>& rows, int id) {
+    const auto it = std::find_if(rows.begin(), rows.end(), [id](const auto& row) { return row.id == id; });
+    return it == rows.end() ? nullptr : &it->data;
+}
+
+string EggLabel(const catalog::Egg& egg) {
+    return string(egg.name) + " · " + to_string(egg.id);
+}
+
+string EggRule(const Filter& f, const catalog::Egg& egg) {
+    string result = egg.size == 1 ? "指定物种 · " + Name(f, egg.ids[0]) : to_string(egg.size) + " 种候选";
+    if (egg.guarantee) result += " · 六次内可得" + Name(f, egg.guarantee);
+    if (egg.noFlash) result += " · 无法孵出闪光";
+    if (egg.fixedAffix > 0) result += " · " + AffixName(1 << (egg.fixedAffix - 1));
+    return result;
+}
+
+string EggFilters(const Stats& s) {
+    const auto& f = s.filter;
+    string out = "<section class=\"panel breeder\"><form method=get action=\"/#view\" class=incubator>";
+    auto next = f;
+    next.egg = 0;
+    next.affix = -2;
+    next.page = 1;
+    next.eggQuery.clear();
+    out += FilterFields(next) + Hidden("region", f.region) + Hidden("day", f.day) + Hidden("rank", to_string(f.rank));
+    if (!f.q.empty()) out += Hidden("q", f.q);
+    out += "<label>哪种蛋<select name=egg>" + Option("0", "全部已确认的蛋", !f.egg);
+    for (const auto& item : catalog::eggs)
+        out += Option(to_string(item.id), EggLabel(item), item.id == f.egg);
+    if (f.egg && !catalog::FindEgg(f.egg))
+        out += Option(to_string(f.egg), EggName(f.egg), true);
+    out += "</select></label><label>原蛋词缀<select name=affix>";
+    for (int fixed : {-2, 0, -1})
+        out += Option(to_string(fixed), AffixName(fixed), fixed == f.affix);
+    for (const auto& r : s.affixes)
+        if (r.id > 0) out += Option(to_string(r.id), AffixName(r.id), r.id == f.affix);
+    if (f.affix > 0 && !PublicRow(s.affixes, f.affix))
+        out += Option(to_string(f.affix), AffixName(f.affix), true);
+    out += "</select></label><button>查看结果</button>";
+    if (f.egg || f.affix != -2 || f.species) {
+        next.species = 0;
+        next.aptitude = 0;
+        next.q.clear();
+        next.rank = -1;
+        out += "<a class=text-link href=\"" + Url(next, "view") + "\">清除筛选</a>";
+    }
+    out += "</form>";
+    if (f.region == "jp") {
+        if (const auto* egg = catalog::FindEgg(f.egg)) {
+            out += "<details class=brood><summary>日服配置 · " + EggRule(f, *egg) + "</summary><div class=match>";
+            for (int id : egg->Pool()) {
+                auto chosen = f;
+                chosen.species = id;
+                chosen.page = 1;
+                chosen.q.clear();
+                out += "<a href=\"" + Url(chosen, "view") + "\"" +
+                    (f.species == id ? " aria-current=true" : "") + ">" + Portrait(f, id, 39, true) + Name(f, id);
+                if (const auto* c = PublicRow(s.species, id)) out += "<small>本组选中 " + Format(Hatched(*c)) + " 只</small>";
+                out += "</a>";
+            }
+            out += "</div><p class=note>候选来自游戏配置，点物种看实测。未达公开门槛的物种不标只数</p></details>";
+        }
+    } else {
+        out += "<p class=note>当前只统计本服上传的结果，名称和插图按日服图鉴对照</p>";
+    }
+    return out + "</section>";
+}
+
+string AffixRows(const Stats& s) {
+    auto f = s.filter;
+    f.page = 1;
+    f.eggQuery.clear();
+    string out = "<section id=modifiers class=\"panel results\">" +
+        PanelTitle("哪些蛋更常孵出闪光？", "保持蛋种和物种不变，比较孵化前的词缀");
+    if (s.affixes.empty())
+        return out + Empty("还没有可比较的词缀", "试试全部蛋种或更长时间") + "</section>";
+    std::array<std::vector<const Species*>, 5> groups;
+    for (const auto& row : s.affixes) {
+        const auto m = row.id;
+        const int section = m < 0 ? 4 : m == 0 ? 0 : m & (1 << 5) ? 3 : m & (1 << 4) ? 2 : 1;
+        groups[section].push_back(&row);
+    }
+    const auto choice = f.affix;
+    f.affix = -2;
+    if (choice != -2)
+        out += "<a class=text-link href=\"" + Url(f, "view") + "\">查看全部词缀的孵化结果 →</a>";
+    out += "<div class=egg-head><span>完整组合</span><span>全部孵出</span><span>特殊</span><span>带闪光</span>"
+           "<span>闪光占比</span></div>";
+    constexpr std::array labels{"无词缀", "其他词缀", "闪光概率提高", "必出闪光", "词缀未读"};
+    for (std::size_t k = 0; k < groups.size(); ++k) {
+        auto& rows = groups[k];
+        if (rows.empty()) continue;
+        std::sort(rows.begin(), rows.end(), [](auto a, auto b) {
+            auto x = Hatched(a->data), y = Hatched(b->data);
+            return x != y ? x > y : a->id < b->id;
+        });
+        const bool many = rows.size() > 5;
+        if (many)
+            out += "<details"s + (std::any_of(rows.begin(), rows.end(), [&](auto row) { return row->id == choice; }) ?
+                " open" : "") + "><summary>" + labels[k] + " · " + to_string(rows.size()) + " 组</summary>";
+        for (auto row : rows) {
+            f.affix = row->id;
+            const auto& c = row->data;
+            out += "<a class=egg-row href=\"" + Url(f, "view") + "\"" + (f.affix == choice ? " aria-current=true" : "") + ">";
+            out += "<strong>" + AffixName(f.affix) + " ›</strong>";
+            out += "<span data-head=孵出>" + Format(Hatched(c)) + "</span>";
+            out += "<span data-head=特殊>" + Format(Specials(c)) + "</span>";
+            out += "<span data-head=带闪光>" + Format(Shiny(c)) + "</span>";
+            out += "<b data-head=闪光占比>" + Ratio(Shiny(c), Hatched(c)) + "</b></a>";
+        }
+        if (many) out += "</details>";
+    }
+    out += "<p class=note>按各组合的全部孵出计算。必出、概率提高、未知词缀不可互当对照，"
+           "组合达到公开门槛的日期可能不同</p></section>";
+    return out;
+}
+
+bool EggMatches(const Filter& f, const catalog::Egg& egg, string_view q, bool jp) {
+    if (q.empty() || egg.name.find(q) != string_view::npos || to_string(egg.id).find(q) != string::npos)
+        return true;
+    return jp && std::any_of(egg.Pool().begin(), egg.Pool().end(), [&](int id) { return Matches(f, id, q); });
+}
+
+string EggList(const Stats& s) {
+    const auto& f = s.filter;
+    const bool jp = f.region == "jp";
+    auto next = f;
+    next.eggQuery.clear();
+    next.page = 1;
+    string out = "<section class=\"panel eggbook\" id=eggs>" + PanelTitle("奇波蛋图鉴",
+        jp ? "输入物种名，反查哪些蛋能孵出它" : "按本服观测列出蛋种，名称参考日服");
+    out += "<form method=get action=\"/#eggs\" class=lookup>" + FilterFields(next) +
+        Hidden("region", f.region) + Hidden("rank", to_string(f.rank)) + Hidden("day", f.day);
+    if (!f.q.empty()) out += Hidden("q", f.q);
+    out += "<label>查蛋<input type=search name=e maxlength=20 placeholder=\""s +
+           (jp ? "比如小浮蝶、灼华、蛋编号" : "蛋名或蛋编号") + "\" value=\"" +
+           Escape(f.eggQuery) + "\"></label><button>查找</button>";
+    if (!f.eggQuery.empty()) out += "<a class=text-link href=\"" + Url(next, "eggs") + "\">清空搜索</a>";
+    out += "</form>";
+    std::vector<Species> rows = s.eggs;
+    if (jp) {
+        for (const auto& item : catalog::eggs)
+            if (!PublicRow(rows, item.id)) rows.push_back({item.id, {}});
+    }
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+        auto x = Hatched(a.data), y = Hatched(b.data);
+        return x != y ? x > y : a.id < b.id;
+    });
+    string tiles;
+    int shown = 0;
+    for (const auto& row : rows) {
+        const auto* egg = catalog::FindEgg(row.id);
+        if (egg ? !EggMatches(f, *egg, f.eggQuery, jp) : to_string(row.id).find(f.eggQuery) == string::npos) continue;
+        if (shown == 6) tiles += "</div><details class=more><summary>展开其余蛋种</summary><div class=egg-grid>";
+        next.egg = row.id;
+        next.eggQuery = f.eggQuery;
+        next.aptitude = 0;
+        next.species = 0;
+        next.q.clear();
+        next.rank = -1;
+        ++shown;
+        tiles += "<a href=\"" + Url(next, "view") + "\" class=egg-tile" + (f.egg == row.id ? " aria-current=true" : "") + ">";
+        tiles += "<strong>" + EggName(row.id) + "<small> #" + to_string(row.id) + "</small></strong>";
+        if (jp && egg) {
+            tiles += "<span class=fledglings>";
+            for (int j = 0; j < std::min(4, egg->size); ++j) {
+                const auto id = egg->ids[j];
+                if (!PortraitUrl(f, id).empty())
+                    tiles += "<span title=\"" + Name(f, id) + "\">" + Portrait(f, id, 32, true) + "</span>";
+                else if (egg->size > 1) tiles += "<small>" + Name(f, id) + "</small>";
+            }
+            if (egg->size > 4) tiles += "<small>+" + to_string(egg->size - 4) + "</small>";
+            tiles += "</span><span>" + EggRule(f, *egg) + "</span>";
+        }
+        const auto& c = row.data;
+        tiles += "<span class=yield>";
+        if (Hatched(c)) tiles += "孵出 " + Format(Hatched(c)) + " 只 · 特殊 " + Format(Specials(c)) + " · 闪光 " + Format(Shiny(c));
+        else tiles += "暂无公开样本";
+        tiles += "</span></a>";
+    }
+    if (!shown)
+        return out + Empty("没有匹配的蛋种", jp ? "试试蛋名、物种名或编号" : "试试蛋名或编号") + "</section>";
+    out += "<p class=note>共 " + to_string(shown) + " 种蛋 · " + (f.species ? Name(f, f.species) : "全部物种"s) +
+        " · " + AffixName(f.affix) + "。点选后查看该蛋的全部物种</p>";
+    out += "<div class=egg-grid>" + tiles + "</div>";
+    if (shown > 6) out += "</details>";
+    return out + "</section>";
+}
+
+Number Score(const Counts& c, int rank) {
+    if (rank == -3) return c.active;
+    if (rank == -2) return Specials(c);
+    if (rank == -1) return Hatched(c);
+    return c.counts[rank];
+}
+
+string RankTitle(const Filter& f, int rank) {
+    if (IsHatchSource(f.source) || f.source == 10) {
+        if (rank == -1) return f.source == 10 ? "死亡只数" : "孵出只数";
+        if (rank == -2) return "特殊合计";
+        if (rank == 0) return "普通";
+    }
+    return rankings[rank + 3];
+}
+
+string SpeciesTile(const Filter& f, const Species& species, std::size_t index) {
+    auto next = f;
+    next.species = species.id;
+    auto r = Find(species.id);
+    const auto& c = species.data;
+    string out = "<article class=tile><a class=pet href=\"" + Url(next, "view") + "\"" +
+        (species.id == f.species ? " aria-current=true" : "") + ">";
+    out += "<span class=avatar>" + Portrait(f, species.id, 76, true) +
+        (Ordinary(f) ? ""s : "<span class=rank>" + to_string(index) + "</span>") + "</span>";
+    out += "<span class=pet-name><strong>" + Name(f, species.id) + "</strong><span>";
+    if (r) {
+        out += Element(f, r->first) + Element(f, r->second);
+        if (!r->number.empty()) out += " #" + Escape(r->number);
+        out += " · " + to_string(species.id);
+    } else out += to_string(species.id);
+    if (Ordinary(f)) {
+        const auto n = Sum(c.grades);
+        out += "</span></span></a><div class=tile-facts>";
+        if (n) {
+            out += "<span>最常见资质 " + Common(c.grades, grades) + "</span><span>评级样本 " + Format(n) + " 只</span>";
+        } else out += c.maskedGrades ? "<span>评级样本不足</span>" : "<span>暂无总体评级</span>";
+        out += "</div><div class=tile-actions><a href=\"" + Url(next, "grades") + "\">看资质和皇冠</a>"
+               "<a href=\"" + Url(next, "axes") + "\">看六维 →</a></div></article>";
+        return out;
+    }
+    out += "</span></span><strong class=pet-n>" + Format(Score(c, f.rank)) +
+        "<small>" + (f.rank == -3 ? " 份" : " 只") + "</small></strong></a>";
+    out += "<div class=tile-facts>";
+    const bool hatch = IsHatchSource(f.source);
+    if (hatch) {
+        const auto n = Hatched(c);
+        if (f.rank >= 0) out += "<span>"s + kinds[f.rank] + "占该物种 " + Ratio(c.counts[f.rank], n) + "</span>";
+        else out += "<span>特殊 " + Format(Specials(c)) + " 只 · " + Ratio(Specials(c), n) + "</span>";
+        out += "<span>带闪光 " + Format(Shiny(c)) + " 只</span>";
+    } else if (f.source == 10) {
+        out += "<span>普通死亡 " + Format(c.counts[0]) + " 只</span><span>特殊死亡 " + Format(Specials(c)) + " 只</span>";
+    } else {
+        if (f.rank > 0) out += "<span>"s + kinds[f.rank] + "占该物种特殊 " + Ratio(c.counts[f.rank], Specials(c)) + "</span>";
+        else if (f.rank == -3) out += "<span>特殊 " + Format(Specials(c)) + " 只</span>";
+        else out += "<span>见于 " + Format(c.active) + " 份日报</span>";
+        out += "<span>覆盖公开日的日报 " + Ratio(c.active, c.reports) + "</span>";
+    }
+    out += "</div><div class=tile-actions><a href=\"" + Url(next, "types") + "\">看类型分布</a>";
+    if (!hatch && !CatchSource(next)) next.source = -2;
+    out += "<a href=\"" + Url(next, "grades") + "\">看资质</a>";
+    out += "<a href=\"" + Url(next, "rainbow") + "\">彩色词条 →</a></div></article>";
+    return out;
+}
+
+string SpeciesList(const Stats& s) {
+    const auto& f = s.filter;
+    string out = "<section class=\"panel atlas\" id=species>" + PanelTitle("物种图鉴", "按当前日期与来源，跨物种比较");
+    out += "<form class=lookup action=\"/#species\" method=get>" +
+        FilterFields(f) + Hidden("day", f.day) + Hidden("region", f.region) +
+        "<label>找物种<input name=q type=search maxlength=20 placeholder=\"名称、图鉴号或编号\" value=\"" +
+        Escape(f.q) + "\"></label>";
+    if (!Ordinary(f)) {
+        out += "<label>排序<select name=rank>";
+        for (int i : {-1, -3, -2, 0, 1, 2, 3, 4, 5}) {
+            if ((i == -2 || i == 0) && !IsHatchSource(f.source) && f.source != 10) continue;
+            out += Option(to_string(i), RankTitle(f, i), f.rank == i);
+        }
+        out += "</select></label>";
+    }
+    out += "<button>查找</button>";
+    if (!f.q.empty() || f.rank != -1) {
+        auto reset = f;
+        reset.q.clear();
+        reset.rank = -1;
+        reset.page = 1;
+        out += "<a class=text-link href=\"" + Url(reset, "species") + "\">重置列表</a>";
+    }
+    out += "</form>";
+    if (f.source == 3)
+        out += "<p class=note>只标了特殊类型的地点计入遇见总数，认出物种后才列入图鉴</p>";
+    std::vector<const Species*> list;
+    if (!Ordinary(f))
+        out += "<p class=note>每个物种只统计满足公开门槛的日期，各物种的有效天数可能不同</p>";
+    for (const auto& row : s.species) {
+        if (!Ordinary(f) && (f.rank >= 0 || f.rank == -2) && !Score(row.data, f.rank)) continue;
+        if (Matches(f, row.id, f.q)) list.push_back(&row);
+    }
+    std::sort(list.begin(), list.end(), [&](auto* a, auto* b) {
+        if (Ordinary(f)) return a->id < b->id;
+        auto x = Score(a->data, f.rank);
+        auto y = Score(b->data, f.rank);
+        return x != y ? x > y : a->id < b->id;
+    });
+    constexpr int perPage = 12;
+    int count = static_cast<int>(list.size());
+    int pages = (count + perPage - 1) / perPage;
+    int page = std::min(pages, f.page);
+    if (page) {
+        out += "<p class=note>" + SourceName(f) +
+            (Ordinary(f) ? " · 按物种编号排列，共 "s : " · 按“"s + RankTitle(f, f.rank) + "”从高到低排列，共 ") +
+            Format(count) + " 个物种有公开记录</p><div class=tiles>";
+        for (int i = (page - 1) * perPage; i < std::min(count, page * perPage); ++i)
+            out += SpeciesTile(f, *list[i], static_cast<std::size_t>(i + 1));
+        out += "</div>";
+    } else if (f.q.empty()) {
+        out += Empty("还没有物种达到公开门槛", "可换个类型或日期，物种每天至少要有 5 份匹配的日报");
+    } else {
+        out += Empty("没找到匹配的公开统计", "试试简称、编号或其他日期");
+    }
+    if (pages > 1) {
+        auto next = f;
+        out += "<nav class=pager aria-label=\"物种翻页\">";
+        auto link = [&](int p, const string& label) {
+            next.page = p;
+            return Choice(next, label, p == page, "species");
+        };
+        if (page > 1) out += link(page - 1, "上一页");
+        for (int p = 1; p <= pages; ++p) {
+            if (p == 1 || p == pages || (page - 1 <= p && p <= page + 1)) out += link(p, to_string(p));
+            else if (p == 2 || p == pages - 1) out += "<span>…</span>";
+        }
+        if (page < pages) out += link(page + 1, "下一页");
+        out += "</nav>";
+    }
+    if (!f.q.empty()) {
+        out += "<details class=more open><summary>也在奇波图鉴中查找</summary><div class=match>";
+        bool any = false;
+        auto match = [&](int id) {
+            if (!Matches(f, id, f.q)) return;
+            auto next = f;
+            next.species = id;
+            out += "<a href=\"" + Url(next, "view") + "\">" + Portrait(f, id, 36, true) +
+                Name(f, id) + "<small>" + to_string(id) + "</small></a>";
+            any = true;
+        };
+        for (const auto& row : catalog::names) match(row.id);
+        if (f.directory) {
+            for (const auto& [id, entry] : f.directory->rows) {
+                if (Find(id)) continue;
+                if ((f.region == "jp" && !entry.ja.empty()) || (f.region == "cn" && !entry.zh.empty())) match(id);
+            }
+        }
+        if (!any) out += "<p>奇波图鉴也没有匹配的物种</p>";
+        out += "</div></details>";
+    }
+    return out + "</section>";
+}
+
+string Notes(const Filter& f) {
+    string out = R"html(<section id=about class="panel about"><h2>怎么看这些数字</h2>
+<h3>哪一天算昨天？</h3><p>按游戏服区的 04:00 切日。例如 26 日包含 26 日 04:00 到 27 日 04:00 前。每份日报只含一个档案一个已结束游戏日的汇总，当天不报。重新开启或恢复联网会补交本机保留的未上传日报，因此历史数字可能增加。相同日报重试不重复计。7 天和 30 天按连续日期累计，同一玩家可以贡献多天。</p>
+<h3>为什么遇见、捕捉和目击死亡不能相加？</h3><p>同一只可以先被看见，再被抓到。遇见来自客户端已同步的地图和野外现场，同一轮重复遇见只记一次，当天能核实的新刷新另计。没抓也算。只认出类型的标记先计入遇见总数和对应类型，认出物种后再归入图鉴，不多算一只。击败需要目击死亡，消失、走远、放生都不算。</p>
+<p>新增按入仓单独计数，建立基线前已有的奇波不算。放生和消耗不回减。捕捉包含有回执的确认记录和依据入仓信息推定的记录，可以在细分来源分别看。遇见、捕捉和击败没有逐只配对，不能换算成捕捉成功率。</p>
+<h3>孵蛋分哪几组？</h3><p>只有孵化回执和原蛋能对上，才参与各蛋种的统计。原蛋没有认出的、缺回执只能推定的分别查看。原蛋词缀表示孵化前的条件，和孵出来的闪光彩色因子分开。未读到词缀不算无词缀。游戏写明的物种保底不代表保底闪光。</p>
+<h3>比例的分母是什么？</h3><p>野外类型占比只在五类特殊奇波里计算。全部死亡按普通和特殊分列。普通捕捉单独看资质、皇冠和六维。孵蛋的分母包含本组选中的普通和特殊，每只只归入一类。闪光、异色闪光、星彩闪光相加是带闪光总数。彩色词条比例分别按带彩色因子、读到因子的只数计算，未读不当作没有。</p>
+<p>总只数除以公开日报份数就是平均每份的只数。逐日表换算成每百份。居中的日报按从少到多排列，偶数份取中间靠前的一份。0 只仅表示该日报没有匹配记录。单日同组至少需 5 份日报才公开。物种只按达到门槛的日期计算，分母是这些日期的全部日报。不同组的日期可能不同，不要直接比较跨期覆盖率或相加小计。</p>
+<h3>能推断全服概率吗？</h3><p>这里能比较不同天、物种、蛋种和特殊类型的观测分布。未同步或来不及读取的刷新可能遗漏，多位玩家也可能看见同一只。游玩时长、捕捉选择、蛋的词缀和保底进度都会影响结果。样本再多也不能直接当作全服概率。</p>
+<details><summary>如何停止上传？</summary><p>在奇波日报的社区统计中关闭自动分享。已接入站点的版本默认勾选，首次发送前由玩家确认范围与去向。每份只上传按日随机编号、版本、日期、服区、分组数量、特征分布与刷新观察汇总，不上传账号、昵称、坐标或个体编号。停止后，已计入的匿名汇总会保留。</p></details>
+<details><summary>图鉴和图片来自哪里？</summary><p>游戏数据以本地已核对的版本为准。图鉴与图片参考
+<a href="https://wiki.biligame.com/ap/%E5%A5%87%E6%B3%A2%E4%B8%80%E8%A7%88" rel=noreferrer>中文 BWIKI</a>、
+<a href="https://promilia.ennead.cc/ja/kibo" rel=noreferrer>日服奇波图鉴</a>和
+<a href="https://azurpromiliawiki.net/ja/kibo/" rel=noreferrer>日服攻略 Wiki</a>。
+浏览器会向图源请求可见图片，社区统计接口只提供数据。新物种未匹配名称时保留编号，图鉴不会改变游戏内的统计。</p></details>
+</section></main><footer><div class=wrap><span>蓝色星原：旅谣 · 玩家社区统计 · 非官方</span>
+<span>游戏素材归原权利方所有</span><a href=")html" +
+           Url(f, {}, true) + "\">查看本页汇总数据</a><a href=\"#top\">回到顶部 ↑</a></div></footer></body></html>";
+    return out;
+}
+
+} // namespace
+
+std::string RenderPage(const Stats& stats) {
+    auto page = Opening(stats);
+    const auto& f = stats.filter;
+    const bool hatch = IsHatchSource(f.source);
+    if (f.source == -5) page += EggFilters(stats);
+    if (!Ordinary(f)) {
+        if (hatch) {
+            page += HatchOverview(stats);
+        } else {
+            page += Overview(stats);
+            page += Brief(stats);
+            page += FieldStudy(stats);
+        }
+        page += Types(stats);
+        if (f.source == -5) page += AffixRows(stats);
+        if (!hatch) page += Traits(stats);
+    }
+    page += GradeCard(stats);
+    if (hatch) page += Traits(stats);
+    if (!Ordinary(f)) page += Trend(stats);
+    if (f.source == -5) page += EggList(stats);
+    page += SpeciesList(stats);
+    page += Notes(f);
+    return page;
+}
+
+} // namespace kibo

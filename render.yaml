@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://render.com/schema/render.yaml.json
+# One Docker service only. An existing PostgreSQL service is required.
+# Enter the dedicated role's password and project CA in Render, not Git.
+services:
+  - type: web
+    name: kibo-daily
+    runtime: docker
+    plan: free
+    rootDir: services/kibo-daily
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeployTrigger: "off"
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_PASSWORD
+        sync: false
+      - key: DATABASE_CA_PEM
+        sync: false
+      - key: HTTP_WORKERS
+        value: "4"
+      - key: DB_WARN_MIB
+        value: "650"
+      - key: TRUST_PROXY_HOPS
+        value: "1"
