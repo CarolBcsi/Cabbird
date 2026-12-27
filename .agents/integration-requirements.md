@@ -411,6 +411,8 @@ v1.7.0 已正式发布，不能重新发布或覆盖。当前工作保留本地�
 
 - 18:45 已推个人 main 4803697c。上游独立提交 8e3cbc97 基于 5f76c904，宿主 cabbird_ported 构建通过，merge-tree 无冲突。已向 CabbirdAP/Cabbird 提交 #373，GitHub 确认可合并，单一提交 33 文件。最新复核 175 个 Git 头，与 18:32 比只新增自身 #373。#372 原生移植至 KiboSkillAuto 1.2.2，复用捕捉和光环服务及对应 Profile，仅处理目标弹窗，不全局盲点。构建、补齐及排班离线回归完成，两插件共 11 文件常用包 SHA 与 descriptor 一致，实际游戏待玩家验收。
 
+- 18:46 已普通推送个人 main 542e2254 及 annotated tag v1.7.2，远端 peeled 目标一致，upstream/main 为祖先且差异 0/431。按要求仅触发发布，不查询或等待远程发布构建，未确认发布资产。#373 复核 open、mergeable=true、仅 1 提交。七项用户排除不动。独立包位于同级 Cabbird-upstream-daily/.temp/SpecialKiboDaily-v1.3.7-upstream-win64.zip。个人预览位于 .temp/dec27/share-server/private-one/preview/index.html，仅限本机，禁止附到 PR 或公开发布。
+
 ## 2026-12-26 历史整合与全量复查（下方旧快照只作历史）
 
 **已发布 [v1.6.18](https://github.com/CarolBcsi/Cabbird/releases/tag/v1.6.18)**，源码 [c6a57f05](https://github.com/CarolBcsi/Cabbird/commit/c6a57f05fbee25f8d0026287f6f0b9543a3f0c64)。主线和标签工作流都成功，三份正式资产已下载核对。常用包已同步，游戏内效果由用户验证。下文先记整合过程，最终范围见[主体及全部插件复查索引](#主体及全部插件复查索引2026-12-26)，交付依据见[本轮交付核对](#本轮交付核对)。
