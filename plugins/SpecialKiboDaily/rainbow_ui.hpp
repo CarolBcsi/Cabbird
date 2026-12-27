@@ -155,7 +155,7 @@ void DrawRainbow(const CabbirdUiServiceV1* ui, Context& c) {
     }
     if (view.rows.empty()) {
         line(c.factorQuery[0] || c.factorSpecies ? c.text.Text("factor.no_match", "No matching species. Clear the search or change the flash type.") :
-                               c.text.Text("factor.empty", "No captures of this flash type recorded today."));
+                               c.text.Text("factor.empty", "No matching Flash catches today. Star or Color alone cannot have rainbow factors."));
         return;
     }
     const auto drawGroup = [&](const std::string& name, const FactorGroup& group) {
@@ -186,5 +186,5 @@ void DrawRainbow(const CabbirdUiServiceV1* ui, Context& c) {
         }
         drawGroup(name, group);
     }
-    line(c.text.Text("factor.scope", "Only confirmed and likely captures count. Later changes do not replace the first verified factor."));
+    line(c.text.Text("factor.scope", "Only confirmed catches count. Later changes do not replace the first verified factor."));
 }

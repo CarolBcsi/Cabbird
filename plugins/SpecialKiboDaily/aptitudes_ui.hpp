@@ -155,11 +155,9 @@ void DrawAptitudes(const CabbirdUiServiceV1* ui, Context& c) {
     for (const auto& [id, stats] : rows) {
         if (index++ / pageSize != c.aptitudePage) continue;
         const auto title = SpeciesTitle(c, id, stats.name), count = std::to_string(stats.total);
-        const auto confirmed = SourceShare(c, stats.confirmed, stats.total);
-        const auto likely = SourceShare(c, stats.total - stats.confirmed, stats.total);
-        const std::string_view header[]{title, count, confirmed, likely};
+        const std::string_view header[]{title, count};
         ui->separator(ui->user);
-        line(c.text.Format("apt.captured", "{0} · {1} captured · {2} confirmed · {3} likely", header));
+        line(c.text.Format("apt.captured", "{0} · {1} confirmed catches", header));
         DrawDistributions(ui, c, stats);
     }
 }
@@ -214,7 +212,7 @@ void DrawRoundCounts(const CabbirdUiServiceV1* ui, Context& c, const EncounterSt
     const auto later = std::to_string(row.rounds[2]), ordinary = std::to_string(row.ordinaryDefeats);
     const std::string_view values[]{first, again, later, ordinary};
     DailyLine(ui, StringView(c.text.Format("field.rounds",
-        "First scan {0} · confirmed respawns {1} · later sightings {2} · ordinary defeats {3}", values)));
+        "Initial sightings {0} · confirmed respawns {1} · unknown spawn time {2} · ordinary defeats {3}", values)));
 }
 
 void DrawStudySamples(const CabbirdUiServiceV1* ui, const Context& c, const auto& pairs,
@@ -298,13 +296,24 @@ void DrawEncounterRows(const CabbirdUiServiceV1* ui, Context& c, const Encounter
         const auto title = id ? SpeciesTitle(c, id, row.name) :
             c.text.Text("apt.unidentified", "Species not yet identified");
         const auto focus = id ? id : -1;
-        auto label = rowText(row, title);
+        const bool special = row.amounts != std::array<int, 3>{};
+        std::string label = special ? rowText(row, title) : title;
         if (row.ordinaryDefeats) {
             const auto amount = std::to_string(row.ordinaryDefeats);
             const std::string_view args[]{amount};
             label += " · " + c.text.Format("field.ordinary", "Ordinary defeats {0}", args);
         }
-        if (DailyButton(ui, label + "###skd-seen-" + std::to_string(id), c.focusedSpecies == focus))
+        // Ordinary-only rows have no variant breakdown to open.
+        if (!special) {
+            DailyLine(ui, StringView(label));
+            continue;
+        }
+        JournalRow layout(ui);
+        layout.Fits(label, true);
+        const bool split = !layout.used || layout.used > layout.width - 64.0f;
+        if (split) DailyLine(ui, StringView(label));
+        const auto button = split ? c.text.Text("field.details", "Variant details") : label;
+        if (DailyButton(ui, button + "###skd-seen-" + std::to_string(id), c.focusedSpecies == focus))
             c.focusedSpecies = c.focusedSpecies == focus ? 0 : focus;
         if (c.focusedSpecies != focus) continue;
         DrawRoundCounts(ui, c, row);

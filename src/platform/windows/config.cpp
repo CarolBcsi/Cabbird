@@ -63,6 +63,7 @@ AnalyzerConfig AnalyzerConfig::Load(const std::filesystem::path& path) {
     result.telemetry_enabled = ReadBool(path, L"Telemetry", L"Enabled", true);
     result.telemetry_endpoint = ReadWide(path, L"Telemetry", L"Endpoint", L"");
     result.platform_enabled = ReadBool(path, L"Platform", L"Enabled", true);
+    result.platform_software_rendering = ReadBool(path, L"Platform", L"SoftwareRendering", false);
     result.platform_visible = ReadBool(path, L"Platform", L"Visible", false);
     result.platform_embedded = ReadBool(path, L"Platform", L"Embedded", true);
     result.platform_attach_to_process_window =

@@ -74,6 +74,23 @@ public:
         }
     }
 
+    // Capture confirmations may follow the terminal state notification.
+    void UndoDefeat(int species) {
+        if (!deaths_) return;
+        --deaths_;
+        if (before_ > deaths_) before_ = deaths_;
+        if (!deaths_) after_ = 0;
+        if (!connected_) return;
+        const auto undo = [species](auto& sample, int& total) {
+            auto it = sample.find(species);
+            if (it == sample.end()) return;
+            if (!--it->second) sample.erase(it);
+            --total;
+        };
+        if (lastScan_ - start_ < half) undo(first_, hits_);
+        else if (carry_) undo(next_, carry_);
+    }
+
     std::optional<Row> Stats() const noexcept {
         if (!started_) return {};
         return Row{static_cast<int>(elapsed_ / minute), deaths_, before_, after_};

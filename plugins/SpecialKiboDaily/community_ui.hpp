@@ -4,13 +4,13 @@ struct CommunityView {
     std::uint64_t epoch{}, historyRevision{};
     std::size_t remaining{};
     bool ready{}, joined{}, busy{}, damaged{}, unsaved{}, conflict{}, overflow{};
-    bool first{}, synced{}, correctZone{};
+    bool synced{}, correctZone{};
     bool early{}, earlySent{}, earlyCleared{}, earlyConflict{}, earlyLimit{}, earlySiteChanged{};
     bool earlyBusy{}, earlyBlocked{};
     unsigned earlyStatus{};
     std::string today;
     std::int64_t earlyAt{}, earlyRetry{};
-    int pending{}, zone{};
+    int pending{}, zone{}, matchedCaptures{};
     std::int64_t now{}, next{};
     std::array<std::array<int, 2>, 10> counts{};
     std::array<int, 2> graded{}, crowned{}, axes{}, hatchGrades{}, hatchCrowns{}, hatchAxes{};
@@ -35,10 +35,8 @@ CommunityView ReadCommunity(Context& c) {
     if (!view.ready) return view;
     const auto& book = c.community;
     view.damaged = book.unreadable.has_value();
+    view.matchedCaptures = book.matchedCaptures;
     view.unsaved = c.storageError || c.settingsError;
-    // Previous versions kept the origin but cleared joined on opt-out.
-    view.first = !view.joined && !c.declined.contains(PlayerKey(c, c.account)) &&
-        (book.origin.empty() || !book.joined.empty());
     view.busy = c.sending || c.manual || c.earlyRequested;
     view.earlyBusy = c.earlyRequested || (c.sending && c.post && !c.post->earlyId.empty());
     view.earlyBlocked = c.deleteStatus == 1 || (c.clearSerial && book.totals.empty()) ||
@@ -157,6 +155,20 @@ bool DrawEarlyConfirm(const CabbirdUiServiceV1* ui, Context& c) {
     const auto client = ClientCaption(c);
     const std::string_view args[]{client, view.today};
     line(c.text.Format("early.title", "Close {0} · {1} early?", args));
+    const auto seen = std::to_string(view.counts[8][1] + view.counts[3][1] + view.counts[9][1]);
+    const auto caught = std::to_string(view.counts[5][1] + view.counts[1][1]);
+    const auto defeated = std::to_string(view.counts[7][1]);
+    const auto title = c.text.Text("field.special", "Overworld · special");
+    const std::string_view activity[]{title, seen, caught, defeated};
+    line(c.text.Format("status.day_totals", "{0} · seen {1} · captured {2} · seen defeated {3}", activity));
+    const auto ordinary = std::to_string(view.counts[7][0]);
+    const std::string_view ordinaryArgs[]{ordinary};
+    line(c.text.Format("field.ordinary", "Ordinary defeats {0}", ordinaryArgs));
+    if (view.matchedCaptures) {
+        const auto count = std::to_string(view.matchedCaptures);
+        const std::string_view values[]{count};
+        line(c.text.Format("early.matched", "{0} confirmed catches matched to map sightings. Check the count before sending.", values));
+    }
     line(c.text.Text("early.freeze", "Confirming stops today's count until 04:00. Later events cannot be added, even if you need to retry."));
     line(c.text.Text("early.once", "Send today's totals once. Your automatic sharing choice stays the same."));
     line(std::string(skd_share::Origin));
@@ -217,36 +229,6 @@ void DrawEarly(const CabbirdUiServiceV1* ui, Context& c, const CommunityView& vi
     }
 }
 
-// Show the first-use notice in the journal itself, before any upload can
-// become eligible. Closing or collapsing the window never acknowledges it.
-bool DrawShareNotice(const CabbirdUiServiceV1* ui, Context& c) {
-    if (!skd_share::KnownClient(c.client)) return false;
-    {
-        std::scoped_lock lock(c.mutex);
-        if (c.waiting || c.account.empty() || Sharing(c) || c.declined.contains(PlayerKey(c, c.account)) ||
-            (!c.community.origin.empty() && c.community.joined.empty())) return false;
-    }
-    const auto view = ReadCommunity(c);
-    if (!view.ready || !view.first || view.damaged || !view.synced || view.remaining) return false;
-    DailyLine(ui, StringView(c.text.Text("share.first", "Anonymous sharing is on by default. Nothing is sent before you confirm. Turn it off anytime in Community.")));
-    DailyLine(ui, StringView(skd_share::Origin));
-    ShareFields(ui, c, view);
-    if (view.unsaved) DailyLine(ui, StringView(c.text.Text("share.unsaved", "Could not save changes. Check available disk space and write access.")));
-    const auto keep = c.text.Text("share.keep", "Got it, keep sharing on");
-    if (DailyButton(ui, keep + "##skd-keep", true)) {
-        ChangeSharing(c, view, true);
-    } else {
-        const auto leave = c.text.Text("share.leave", "Stop sharing");
-        JournalRow row(ui);
-        row.Next(keep, true);
-        row.Next(leave, false);
-        if (DailyButton(ui, leave + "##skd-first-off", false))
-            ChangeSharing(c, view, false);
-    }
-    ui->separator(ui->user);
-    return true;
-}
-
 void DrawCommunity(const CabbirdUiServiceV1* ui, Context& c) {
     const auto view = ReadCommunity(c);
     const auto line = [&](const std::string& message) { DailyLine(ui, StringView(message)); };
@@ -291,7 +273,7 @@ void DrawCommunity(const CabbirdUiServiceV1* ui, Context& c) {
             const std::string_view pending[]{count};
             line(c.text.Format("past.reading", "Reading history · {0} days left", pending));
         }
-        if (!view.first) line(view.joined ? c.text.Format("share.on", "{0} · sharing for this character", clientArgs) :
+        line(view.joined ? c.text.Format("share.on", "{0} · sharing for this character", clientArgs) :
                            c.text.Format("share.off", "{0} · sharing off for this character", clientArgs));
         if (leave()) return;
         DrawEarly(ui, c, view);
@@ -335,7 +317,7 @@ void DrawCommunity(const CabbirdUiServiceV1* ui, Context& c) {
                 }
             }
             ShareFields(ui, c, view);
-        } else if (!view.first && !view.joined && !view.remaining && view.synced) {
+        } else if (!view.joined && !view.remaining && view.synced) {
             ShareFields(ui, c, view);
             if (DailyButton(ui, c.text.Text("share.join", "Agree and share") + "##skd-join", false)) {
                 ChangeSharing(c, view, true);
@@ -345,11 +327,11 @@ void DrawCommunity(const CabbirdUiServiceV1* ui, Context& c) {
     }
     ui->separator(ui->user);
     const std::array names{c.text.Text("source.unknown", "Unknown"), c.text.Text("source.wild", "Likely captured"),
-        c.text.Text("source.egg", "Likely hatched"), c.text.Text("share.wild", "Wild sightings"),
+        c.text.Text("source.egg", "Likely hatched"), c.text.Text("share.wild", "Unknown spawn time"),
         c.text.Text("source.other", "Other known source"), c.text.Text("source.caught", "Confirmed capture"),
         c.text.Text("source.hatched", "Confirmed hatch"), c.text.Text("share.defeats", "Seen defeated"),
-        c.text.Text("share.first_wave", "First scan"), c.text.Text("share.renewed", "Confirmed respawns")};
-    for (const int source : {8, 9, 3, 5, 1, 7, 6, 2, 4, 0}) {
+        c.text.Text("share.first_wave", "Initial sightings"), c.text.Text("share.renewed", "Confirmed respawns")};
+    for (const int source : {8, 9, 3, 5, 7, 6, 2, 4, 0}) {
         const auto ordinary = std::to_string(view.counts[source][0]), special = std::to_string(view.counts[source][1]);
         if (skd_share::Measured(source) || source == 7) {
             const std::string_view args[]{names[source], ordinary, special};

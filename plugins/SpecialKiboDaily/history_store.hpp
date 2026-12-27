@@ -78,6 +78,7 @@ void ClearToday(DailyRecords& day) {
     day.ledger.exact.fill(0);
     day.baselineCount = day.ledger.seen.size();
     book.observations.clear();
+    book.matchedCaptures = 0;
     book.totals.clear();
     book.ignoredWild = book.wild.size();
     book.ignoredDefeats = book.defeats.size();

@@ -1,5 +1,9 @@
 # 构建、验证与工具规则
 
+附属透明窗口兼容模式的仓库默认值为 0。本机常用包 Cabbird/cabbird.ini 的 [Platform] SoftwareRendering=1 要保留。重建 cabbird_core_image 后核五个导出、异常目录、空 TLS 和文件哈希；核心下次启动生效，不能作为插件热换。日志 cabbird-platform.log 检查 attached=1 和 renderer=warp。离线使用 .temp/ui350/linked.cmd warphost 与 pages，不要求用户重现整机停机。
+
+所有插件按热加载操作。构建后用 .temp/dec26-package.ps1 -Packages @("SpecialKiboDaily") 同步指定插件，追加 -VerifyOnly 复核。查常用包 plugins/.cache 对应会话实际加载文件、日志和角色日报读回。仅成功同步不能认定换代或实机验收。禁止通过修改角色档伪造插件结果。
+
 ## 2026-12-27 合并版与归档包核对
 
 - 清单以 cmake/CabbirdBuiltinPlugins.cmake 登记的 PACKAGE_NAME 为准。旧的 66 包同装及“保留 AutoMill、Capture、PlayerCoords”仅为当时状态。归档列表与新要求见 .agents/integration-requirements.md 顶部。构建、清洁安装、常用包和本地发布预演分开验证，同时反查多余包。用户设置、缓存与存储不在清理范围。
@@ -25,7 +29,7 @@
 - 离线本地验证可从 .temp/dec27/map-read/history.cmd 检查个人历史范围和选择，从 .temp/dec27/webcheck/check.cmd 生成虚构页面，matrixField.py 检查圆环和布局。已在本机起专用模拟库和网页时才运行 controls15.py、net14.py 标识、summary15.py，分开执行以尊重请求额度。测试不发公网，预览结束只停止对应 demo。
 - 日报 HTTPS 默认站点 https://kibo-daily-production.up.railway.app，曾缓存空地址的本机构建需显式传 '-DCABBIRD_KIBO_STATS_ORIGIN=https://kibo-daily-production.up.railway.app'；离线用 '-DCABBIRD_KIBO_STATS_ORIGIN='。上游及本机都不得在未确认时上传；测试数据只进离线夹具。新加坡 kibo-daily 容器服务 HTTP 10000 单卷 /var/lib/kibo，部署需保留原卷和 HTTPS 校验，HOME=/run/kibo。服务费用、额度、备份迁移与环境变量见 services/kibo-daily/CAPACITY.md。
 - 同一 Railway 服务为独立镜像 KIBO_SERVICE_IMAGE=standalone，保留现有持久卷，代码经固定远端 SHA 部署。临时演示按 services/kibo-daily/README.md 执行，仅送 /v2/daily?demo=1，先验证 API 中 demo 标志，普通查询不得有该标志。清理时仅限已标记的 kibo_demo，禁止覆盖正式数据或删除卷。
-- 先核对本地 main 与 origin/main、upstream/main 以及所有分支和 PR 头。仅在 main 上提交并普通推送 main，只有备份可新建分支。发布用未占用的新 tag 指向已推送的 main；本轮按用户要求触发即止，不等待远程结果。
+- 先核对本地 main 与 origin/main、upstream/main 以及所有分支和 PR 头。个人版本仅提交并普通推送 main。另允许按用户要求备份，或以 git worktree add --no-track -b pr/<插件名> <独立目录> upstream/main 创建上游插件适配分支。只适配插件和必要依赖，按上游预设构建，检查 git diff --stat upstream/main...HEAD 与 git merge-tree --write-tree upstream/main HEAD，普通推至 origin 对应分支后向上游 main 提 PR，复核 GitHub mergeable。发布用未占用的新 tag 指向已推送的 main；本轮按用户要求触发即止，不等待远程结果。
 - 本次用户追加授权清理退役插件的专属设置和状态。核实常用包绝对物理路径、无链接、对应 ID 与内容、组合版设置及无活动游戏缓存后移至回收站。仅移除对应启用键，保留全部在用配置、缓存、日志及第三方文件，不把本次授权延伸到其他安装。
 
 ## 2026-12-26 当前核验

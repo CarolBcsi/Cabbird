@@ -318,8 +318,14 @@ struct Book {
         Aptitudes aptitude;
         Place place{};
     };
-    struct Encounter { std::uint64_t world, uuid; int species, special; std::uint64_t spawn; int source; };
-    bool initialScanDone{};
+    struct Encounter { std::uint64_t world, uuid; int species, special; std::uint64_t spawn; int source; std::uint64_t actor{}; };
+    bool initialScanDone{}; // Survey readiness only, not a spawn boundary.
+    // Local to this account and game day. A map may arrive over many manual
+    // sweeps. Stop adding to its baseline only on observed field activity.
+    std::set<std::uint32_t> activeMaps;
+    bool legacyWaves{}, legacyDefeats{};
+    std::set<std::uint64_t> captureTargets;
+    int matchedCaptures{}; // Local provenance for the pre-1.3.1 journal.
     skd_wild::Survey survey;
     using EventId = std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>;
     using Index = std::map<EventId, std::size_t>;
@@ -376,6 +382,9 @@ struct Book {
             const bool newAxes = aptitude.Complete() && !old.aptitude.Complete() && species == old.group.species;
             const bool newEgg = egg.id && (!old.group.egg.id ||
                 (egg.id == old.group.egg.id && old.group.egg.mask < 0 && egg.mask >= 0));
+            // An unknown late receipt must not erase the verified inventory
+            // scene. Conversely, a repeated packet can fill a missing scene.
+            if (place == Place::Unverified && old.place != Place::Unverified) place.reset();
             const bool newPlace = place && *place != old.place;
             if (old.group.source == incoming.source && !newPlace && !newEgg && !newGrade && !newFactor && !newCrown && !newAxes) return false;
             Contribute(old, -1);
@@ -460,14 +469,137 @@ struct Book {
         return true;
     }
 
+    void RemoveDefeat(std::size_t i) {
+        const auto& row = defeats[i];
+        auto count = totals.find({row.species, 7, row.special});
+        if (--count->second.amount == 0) totals.erase(count);
+        survey.UndoDefeat(row.species);
+        defeatIndex->erase({row.world, row.uuid, row.spawn});
+        if (i + 1 < defeats.size()) {
+            auto& moved = defeats[i] = defeats.back();
+            (*defeatIndex)[{moved.world, moved.uuid, moved.spawn}] = i;
+        }
+        defeats.pop_back();
+    }
+
+    bool CapturedTarget(std::uint64_t target) {
+        if (!target || !captureTargets.insert(target).second) return false;
+        for (auto i = defeats.size(); i > ignoredDefeats; --i) {
+            const auto& row = defeats[i - 1];
+            if ((row.actor ? row.actor : row.uuid) == target) {
+                RemoveDefeat(i - 1);
+                break;
+            }
+        }
+        return true;
+    }
+
+    // Pre-target journals: only reconcile a complete one-to-one set of
+    // confirmed world catches and unique first-wave map points, before
+    // any renewal or completed observation pair. Never infer ordinary IDs.
+    bool ReconcileDefeats(const std::string& day) {
+        if (!legacyDefeats || unreadable || Early(day)) return false;
+        legacyDefeats = false;
+        const auto report = reports.find(day);
+        if (ignoredWild || ignoredDefeats || wild.empty() || !survey.Pairs().empty() ||
+            (report != reports.end() && (report->second.sent || report->second.conflict ||
+                                        report->second.rejected))) return false;
+        std::map<std::pair<int,int>, EventId> points;
+        for (const auto& w : wild) {
+            if (w.source != 8 || w.spawn != 1 || !w.species || !skd_wild::IsMapPoint(w.world,w.uuid,w.special) ||
+                !points.emplace(std::pair{w.species,w.special},EventId{w.world,w.uuid,w.spawn}).second) return false;
+        }
+        auto unmatched = points;
+        for (const auto& [_, a] : observations) {
+            if (a.group.special && a.group.source == 5 && a.place == Place::World &&
+                !unmatched.erase({a.group.species,a.group.special})) return false;
+        }
+        if (!unmatched.empty()) return false;
+        for (auto i = defeats.size(); i; --i) {
+            const auto& e = defeats[i - 1];
+            if (!e.special || e.actor) continue;
+            const auto it = points.find({e.species,e.special});
+            if (it != points.end() && it->second == EventId{e.world,e.uuid,e.spawn}) RemoveDefeat(i - 1);
+        }
+        return true;
+    }
+
+    // Old SCCatchPet receipts retained the species and variant, but not
+    // the scene. Require a complete one-to-one match to one overworld map,
+    // never just a name, a single candidate among many, or an inventory delta.
+    void MatchLegacyCaptures() {
+        if (ignoredWild || !defeats.empty() || wild.empty()) return;
+        const auto map = static_cast<std::uint32_t>(wild.front().world);
+        std::set<std::pair<int, int>> remaining;
+        std::set<std::uint64_t> points;
+        for (const auto& event : wild) {
+            if (static_cast<std::uint32_t>(event.world) != map || event.source != 8 || event.spawn != 1 ||
+                !event.species || !skd_wild::IsMapPoint(event.world, event.uuid, event.special) ||
+                !points.insert(skd_wild::MapObject(event.uuid)).second ||
+                !remaining.emplace(event.species, event.special).second) return;
+        }
+        std::vector<Acquisition*> matches;
+        for (auto& [guid, item] : observations) {
+            const auto& group = item.group;
+            if (!group.special || !Caught(group.source)) continue;
+            if (group.source != static_cast<int>(AcquisitionSource::ConfirmedCapture) ||
+                item.place == Place::Instance || !remaining.erase({group.species, group.special})) return;
+            if (item.place == Place::Unverified) matches.push_back(&item);
+        }
+        if (!remaining.empty()) return;
+        activeMaps.insert(map);
+        for (auto* item : matches) {
+            item->place = Place::World;
+            Contribute(*item, 1);
+            ++matchedCaptures;
+        }
+    }
+
+    // v1.3.0 closed every map after one poll, even an empty one. Reconcile
+    // only the current open day. Old captures have no map key, so do not
+    // assign one by species or by the map open when the plugin reloads.
+    bool ReconcileWaves(const std::string& today) {
+        if (!legacyWaves || unreadable || Early(today)) return false;
+        legacyWaves = false;
+        const auto report = reports.find(today);
+        if (report != reports.end() && (report->second.sent || report->second.rejected ||
+                                        report->second.conflict)) return false;
+        for (const auto& defeat : defeats) activeMaps.insert(static_cast<std::uint32_t>(defeat.world));
+        for (const auto& event : wild)
+            if (event.spawn > 1 || event.source == 9)
+                activeMaps.insert(static_cast<std::uint32_t>(event.world));
+        for (std::size_t i = ignoredWild; i < wild.size(); ++i) {
+            auto& event = wild[i];
+            if (event.source != 3 || event.spawn != 1 || activeMaps.contains(static_cast<std::uint32_t>(event.world)) ||
+                !skd_wild::IsMapPoint(event.world, event.uuid, event.special)) continue;
+            auto prev = totals.find({event.species, event.source, event.special});
+            if (--prev->second.amount == 0) totals.erase(prev);
+            event.source = 8;
+            ++totals[{event.species, event.source, event.special}].amount;
+        }
+        for (auto& [_, item] : observations) {
+            if (item.group.source != static_cast<int>(AcquisitionSource::Capture)) continue;
+            Contribute(item, -1);
+            item.group.source = static_cast<int>(AcquisitionSource::Unknown);
+            Contribute(item, 1);
+        }
+        MatchLegacyCaptures();
+        return true;
+    }
+
     void Roll(const std::string& today, std::string_view closing = {}, std::int64_t now = Now(), bool online = false) {
         observations.clear();
         initialScanDone = false;
+        activeMaps.clear();
+        matchedCaptures = 0;
+        legacyWaves = false;
         survey = {};
         ignoredWild = ignoredDefeats = 0;
         wild.clear();
         wildIndex.reset();
         defeats.clear();
+        captureTargets.clear();
+        legacyDefeats = false;
         defeatIndex.reset();
         totals.clear();
         // Schedule once, when this character's journal closes. Persist the
@@ -591,6 +723,7 @@ inline nlohmann::json LocalState(const Book& book) {
         for (const auto& seen : list) {
             // Construct all six columns together to avoid growing each row.
             rows.push_back({seen.world, seen.uuid, seen.species, seen.special, seen.spawn, seen.source});
+            if (seen.actor) rows.back().push_back(seen.actor);
         }
         return rows;
     };
@@ -608,11 +741,15 @@ inline nlohmann::json LocalState(const Book& book) {
                 {"status", r.earlyStatus}, {"cleared", r.earlyCleared}};
         }
     }
-    return {{"version", 2}, {"observations", std::move(observations)}, {"wild", events(book.wild)},
+    nlohmann::json state = {{"version", 2}, {"observations", std::move(observations)}, {"wild", events(book.wild)},
             {"ignoredWild", book.ignoredWild}, {"ignoredDefeats", book.ignoredDefeats},
             {"defeats", events(book.defeats)}, {"initialScanDone", book.initialScanDone}, {"survey", book.survey.Save()}, {"origin", book.origin},
             {"joined", book.joined}, {"reports", std::move(reports)}, {"lastAt", book.lastAt},
             {"lastDay", book.lastDay}, {"lastStatus", book.lastStatus}, {"limitedUntil", book.limitedUntil}};
+    if (!book.legacyDefeats) state["captureTargets"] = book.captureTargets;
+    if (!book.legacyWaves) state["activeMaps"] = book.activeMaps;
+    if (book.matchedCaptures) state["matchedCaptures"] = book.matchedCaptures;
+    return state;
 }
 
 inline Book Restore(const nlohmann::json& doc) {
@@ -634,6 +771,18 @@ inline Book Restore(const nlohmann::json& doc) {
         Book book;
         require(doc.at("version") == 2);
         book.initialScanDone = doc.value("initialScanDone", false);
+        book.legacyDefeats = !doc.contains("captureTargets");
+        if (!book.legacyDefeats) doc.at("captureTargets").get_to(book.captureTargets);
+        book.legacyWaves = !doc.contains("activeMaps");
+        if (doc.contains("matchedCaptures")) book.matchedCaptures = number(doc.at("matchedCaptures"));
+        if (!book.legacyWaves) {
+            const auto& maps = doc.at("activeMaps");
+            require(maps.is_array());
+            for (const auto& map : maps) {
+                require(map.is_number_unsigned() && map > 0 && map <= UINT32_MAX);
+                book.activeMaps.insert(map.get<std::uint32_t>());
+            }
+        }
         if (doc.contains("survey")) require(book.survey.Load(doc.at("survey")));
         doc.at("origin").get_to(book.origin);
         doc.at("joined").get_to(book.joined);
@@ -677,13 +826,14 @@ inline Book Restore(const nlohmann::json& doc) {
             require(events.is_array() && (defeated ? book.ignoredDefeats : book.ignoredWild) <= events.size());
             (defeated ? book.defeats : book.wild).reserve(events.size());
             for (const auto& row : events) {
-                require(row.is_array() && (row.size() >= 4 && row.size() <= 6) &&
+                require(row.is_array() && (row.size() >= 4 && row.size() <= (defeated ? 7 : 6)) &&
                     row[0].is_number_unsigned() && row[1].is_number_unsigned());
                 if (row.size() >= 5) require(row[4].is_number_unsigned());
                 require(book.Encountered(row[0].get<std::uint64_t>(), row[1].get<std::uint64_t>(),
                                         number(row[2]), number(row[3]), defeated,
                                         row.size() >= 5 ? row[4].get<std::uint64_t>() : 0,
-                                        row.size() == 6 ? number(row[5]) : 0));
+                                        row.size() >= 6 ? number(row[5]) : 0));
+                if (row.size() == 7) book.defeats.back().actor = row[6].get<std::uint64_t>();
             }
         }
         for (const auto& [date, entry] : doc.at("reports").items()) {

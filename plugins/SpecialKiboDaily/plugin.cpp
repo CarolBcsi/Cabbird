@@ -9,7 +9,6 @@
 #include <cabbird/sdk/cpp.hpp>
 #include <cabbird/sdk/localization.hpp>
 #include <cabbird/sdk/services/platform.h>
-#include <cabbird/sdk/services/plugin_state.h>
 #include <cabbird/sdk/services/profile.h>
 #include <cabbird/sdk/services/unity_method_hook.h>
 #include <nlohmann/json.hpp>
@@ -28,8 +27,6 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -95,12 +92,6 @@ std::string ReportDate(const SYSTEMTIME& local) {
     char text[32]{};
     std::snprintf(text, sizeof(text), "%04d-%02u-%02u", int(date.year()), unsigned(date.month()), unsigned(date.day()));
     return text;
-}
-
-std::string LocalDate() {
-    SYSTEMTIME now{};
-    GetLocalTime(&now);
-    return ReportDate(now);
 }
 
 struct GameClock {
@@ -251,7 +242,7 @@ bool Hatch(AcquisitionSource source) {
 
 AcquisitionSource CaptureSource(const CaptureEntry& entry) {
     if (entry.receipt != AcquisitionSource::Unknown) return entry.receipt;
-    if (entry.verifiedCard || entry.catchLevel.value_or(0)) return AcquisitionSource::Capture;
+    if (entry.verifiedCard || entry.catchLevel.value_or(0)) return AcquisitionSource::Unknown;
     if (!entry.catchLevel || entry.catchItem || entry.suppressMissing) return AcquisitionSource::Unknown;
     return AcquisitionSource::Hatch;
 }
@@ -317,7 +308,6 @@ struct DailyRecords {
 };
 
 struct AccountRecords : DailyRecords {
-    std::shared_ptr<const DailyRecords> priorJournal;
     skd_share::History history;
     Segments indexParts{};
     int deleteStatus{};
@@ -340,7 +330,6 @@ struct Context : AccountRecords {
     const CabbirdStorageServiceV1* storage{};
     const CabbirdSchedulerServiceV1* scheduler{};
     CabbirdUnityMethodHookInfoV1 deathHookInfo{sizeof(CabbirdUnityMethodHookInfoV1)};
-    CabbirdUnityMethodHookInfoV1 dyingHookInfo{sizeof(CabbirdUnityMethodHookInfoV1)};
     std::array<CabbirdUnityMethodHookInfoV1, 9> receiptHooks{};
     std::uint64_t nextReceiptTry{};
     std::uint64_t nextDeathHookTry{};
@@ -380,9 +369,6 @@ struct Context : AccountRecords {
     bool waiting{true};
     std::string account;
     PlayerRecords inactive;
-    std::optional<DailyRecords> legacy, upstreamLegacy;
-    std::weak_ptr<const DailyRecords> priorSelection;
-    int archive{};
     int skdPage{};
     std::array<std::size_t, 4> recordPage{};
     std::uint64_t selectedCapture{}, selectedNormal{}, selectedEgg{};
@@ -411,7 +397,6 @@ struct Context : AccountRecords {
     std::array<char, 128> aptitudeQuery{};
     cabbird::sdk::ConfigSaveQueue settings;
     std::mutex persistMutex;
-    std::string pendingLedger, pendingNormal, pendingEgg;
     std::set<std::string> loadPlayers, savePlayers;
     std::deque<std::pair<std::string, std::string>> readSummaries;
     CabbirdGenerationHandleV1 persistTask{};
@@ -425,9 +410,6 @@ std::string SerializeCaptures(const std::vector<CaptureEntry>& captures, bool eg
                               const std::set<std::uint64_t>* normalSeen = nullptr,
                               bool normalBaseline = false);
 
-constexpr std::string_view kLedgerPath = "daily-ledger.txt";
-constexpr std::string_view kNormalPath = "normal-captures.tsv";
-constexpr std::string_view kEggPath = "egg-captures.tsv";
 std::string PlayerPath(const std::string& id) { return "daily-" + id + ".json"; }
 std::string PlayerKey(const Context& c, const std::string& id) {
     return (c.client.empty() ? "local" : c.client) + "-" + id;
@@ -524,8 +506,7 @@ void LogPersistFailure(Context& c, std::string_view path, std::uint32_t code,
 }
 
 bool HasPendingWrites(const Context& c) noexcept {
-    return c.detailRequest || !c.readSummaries.empty() || !c.loadPlayers.empty() || !c.savePlayers.empty() ||
-        !c.pendingLedger.empty() || !c.pendingNormal.empty() || !c.pendingEgg.empty();
+    return c.detailRequest || !c.readSummaries.empty() || !c.loadPlayers.empty() || !c.savePlayers.empty();
 }
 
 // Called with persistMutex held, including when replacing a completed task.
@@ -581,7 +562,6 @@ void WakeCommunity(Context& c);
 
 bool FlushPersist(Context& c) {
     std::set<std::string> loadPlayers, savePlayers;
-    std::string ledger, normal, eggs;
     std::optional<std::pair<std::string, std::string>> requested;
     std::vector<std::pair<std::string, std::string>> summaries;
     {
@@ -595,22 +575,7 @@ bool FlushPersist(Context& c) {
         }
         loadPlayers.swap(c.loadPlayers);
         savePlayers.swap(c.savePlayers);
-        ledger.swap(c.pendingLedger);
-        normal.swap(c.pendingNormal);
-        eggs.swap(c.pendingEgg);
     }
-    // Copy the old config files to plugin-state once. Their content is
-    // immutable from this point, including after an account switch.
-    const auto migrate = [&](std::string_view path, std::string& bytes) {
-        if (bytes.empty()) return;
-        const auto status = c.storage->write_atomic(c.storage->user, StringView(path),
-            {reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()});
-        if (Succeeded(status)) bytes.clear();
-        else LogPersistFailure(c, path, status.code);
-    };
-    migrate(kLedgerPath, ledger);
-    migrate(kNormalPath, normal);
-    migrate(kEggPath, eggs);
     for (const auto& id : loadPlayers) {
         bool loaded{};
         try { loaded = ReadPlayer(c, id); } catch (...) {}
@@ -686,12 +651,9 @@ bool FlushPersist(Context& c) {
             ++it;
         }
     }
-    if (ledger.empty() && normal.empty() && eggs.empty() && savePlayers.empty()) return true;
+    if (savePlayers.empty()) return true;
     std::scoped_lock lock(c.persistMutex);
     c.savePlayers.merge(savePlayers);
-    if (c.pendingLedger.empty()) c.pendingLedger.swap(ledger);
-    if (c.pendingNormal.empty()) c.pendingNormal.swap(normal);
-    if (c.pendingEgg.empty()) c.pendingEgg.swap(eggs);
     return false;
 }
 
@@ -1036,7 +998,7 @@ bool LoadEggCaptures(DailyRecords& c, std::string_view bytes) noexcept {
     } catch (...) { return false; }
 }
 
-bool ReadJournal(Context& c, const std::string& key, DailyRecords& data, bool scoped) {
+bool ReadJournal(Context& c, const std::string& key, DailyRecords& data) {
     const auto path = PlayerPath(key);
     std::string bytes;
     const auto state = ReadState(c.storage, path, bytes);
@@ -1057,7 +1019,6 @@ bool ReadJournal(Context& c, const std::string& key, DailyRecords& data, bool sc
                 pending.normalDate != data.ledger.date) return false;
             data.unknownCaptures = std::move(pending.normalCaptures);
         }
-        if (!scoped) return true;
         if (player.contains("community") && player.at("community").value("version", 0) == 2) {
             if (player.value("client", "") != c.client) return false;
             data.community = skd_share::Restore(player.at("community"));
@@ -1077,20 +1038,10 @@ bool ReadJournal(Context& c, const std::string& key, DailyRecords& data, bool sc
     return true;
 }
 
-bool HasHistory(const DailyRecords& records);
-
 bool ReadPlayer(Context& c, const std::string& key) {
     AccountRecords data;
     const auto clientKey = PlayerKey(c, key);
-    if (!ReadJournal(c, clientKey, data, true) || !ReadHistory(c, clientKey, data)) return false;
-    // Older per-player files contain no client identity. Keep them available
-    // read-only for that role, separate from each client's journal and outbox.
-    try {
-        DailyRecords prior;
-        if (!ReadJournal(c, key, prior, false))
-            LogPersistFailure(c, "prior journal", CABBIRD_STATUS_V1_FAILED, "read");
-        else if (HasHistory(prior)) data.priorJournal = std::make_shared<DailyRecords>(std::move(prior));
-    } catch (...) { LogPersistFailure(c, "prior journal", CABBIRD_STATUS_V1_FAILED, "read"); }
+    if (!ReadJournal(c, clientKey, data) || !ReadHistory(c, clientKey, data)) return false;
     std::scoped_lock lock(c.mutex);
     if (c.account != key) {
         const auto [loaded, inserted] = c.inactive.try_emplace(key, std::move(data));
@@ -1815,8 +1766,11 @@ bool RecordSighting(Context& c, skd_wild::Seen& seen, bool polling) {
     const bool continuing = same && found->second.continuing;
     if (!seen.spawn && same) seen.spawn = found->second.spawn;
     if (polling) c.visible[key] = {seen.configId, seen.special, seen.spawn, continuing, now + scanFreshness};
-    return !continuing && c.community.Encountered(seen.world, seen.uuid, seen.configId, seen.special, false, seen.spawn,
-        skd_share::EncounterSource(seen.source) ? seen.source : 3);
+    if (continuing) return false;
+    const auto map = static_cast<std::uint32_t>(seen.world);
+    if (seen.source != 9)
+        seen.source = seen.spawn <= 1 && !c.community.activeMaps.contains(map) ? 8 : 3;
+    return c.community.Encountered(seen.world, seen.uuid, seen.configId, seen.special, false, seen.spawn, seen.source);
 }
 
 enum class KillKind { Normal, Elite, Boss, Unknown };
@@ -1829,23 +1783,27 @@ bool RecordDailyKill(Context& c, std::uint64_t uuid, KillKind kind, const std::s
         c.readyUntil <= std::chrono::steady_clock::now()) return false;
     const bool rolled = RollDailyRecords(c, today);
     if (c.community.Early(today)) return false;
+    const auto actor = sighting.actor ? sighting.actor : uuid;
+    if (c.community.captureTargets.contains(actor)) return false;
     // A death can be the first callback of the day. Its map identity was
     // resolved before the roll, using the previous day's serial.
     if (rolled && sighting.spawn && skd_wild::IsMapPoint(sighting.world, sighting.uuid, sighting.special))
         sighting.spawn = 1;
     const auto tick = GetTickCount64();
     const auto oldCount = c.community.wild.size();
-    if (sighting.special && sighting.source == 7) {
-        sighting.source = !c.community.initialScanDone ? 8 : sighting.spawn > 1 ? 9 : 3;
-    }
+    if (sighting.special && sighting.spawn > 1 && c.community.initialScanDone && c.clock.Synced())
+        sighting.source = 9;
     bool newWild = RecordSighting(c, sighting, false);
     if (c.clock.Synced() && sighting.source == 9 && c.community.wild.size() > oldCount)
         c.community.survey.Record(9, tick, sighting.configId);
     const auto before = c.community.defeats.size();
     newWild |= c.community.Encountered(sighting.world, sighting.uuid, sighting.configId,
                                        sighting.special, true, sighting.spawn, 7);
-    if (c.clock.Synced() && c.community.defeats.size() > before)
-        c.community.survey.Record(7, tick, sighting.configId);
+    if (c.community.defeats.size() > before) {
+        c.community.activeMaps.insert(static_cast<std::uint32_t>(sighting.world));
+        if (actor != sighting.uuid) c.community.defeats.back().actor = actor;
+        if (c.clock.Synced()) c.community.survey.Record(7, tick, sighting.configId);
+    }
     // The live UI reads the totals directly. ApplyScan and SealDay rebuild
     // the report once per batch, not once per enemy in the same frame.
     if (newWild) ++c.todayRevision;
@@ -1964,6 +1922,8 @@ struct ReceiptBatch {
     std::map<std::uint64_t, skd_share::Egg> eggs;
     std::map<std::uint64_t, skd_share::Place> places;
     std::set<std::uint64_t> added, missingSuppress, providedSuppress, mutated;
+    std::uint64_t captureTarget{};
+    std::uint64_t captureMap{}; // Scene at catch receipt or inventory addition.
 };
 
 void ApplyScan(Context& c, const std::string& key, const std::string& today,
@@ -1975,11 +1935,15 @@ void ApplyScan(Context& c, const std::string& key, const std::string& today,
     bool changed{}, newSightings{};
     if (batch) {
         if (!SessionReady(c)) return;
+        if (batch->captureTarget) changed |= c.community.CapturedTarget(batch->captureTarget);
         for (const auto& [guid, proof] : batch->sources) {
             if (!InventoryKnown(c) && proof != AcquisitionSource::ConfirmedCapture &&
                 proof != AcquisitionSource::ConfirmedHatch) continue;
             if (!guid || (!c.community.observations.contains(guid) &&
                 (c.ledger.seen.contains(guid) || c.normalSeen.contains(guid)))) continue;
+            if (proof == AcquisitionSource::ConfirmedCapture && batch->captureMap &&
+                batch->places.contains(guid) && batch->places.at(guid) == skd_share::Place::World)
+                changed |= c.community.activeMaps.insert(static_cast<std::uint32_t>(batch->captureMap)).second;
             bool enriched{};
             const auto found = c.community.observations.find(guid);
             if (proof == AcquisitionSource::ConfirmedHatch && batch->eggs.contains(guid)) {
@@ -1991,12 +1955,15 @@ void ApplyScan(Context& c, const std::string& key, const std::string& today,
                     changed = enriched = true;
                 }
             }
+            const auto location = batch->places.find(guid);
+            const bool hasPlace = location != batch->places.end() && location->second != skd_share::Place::Unverified;
             if (!enriched && found != c.community.observations.end() &&
-                found->second.group.source == static_cast<int>(proof)) continue;
+                found->second.group.source == static_cast<int>(proof) &&
+                !(proof == AcquisitionSource::ConfirmedCapture && hasPlace &&
+                  found->second.place == skd_share::Place::Unverified)) continue;
             changed |= c.pendingSources.try_emplace(guid, proof).second;
-            if (proof == AcquisitionSource::ConfirmedCapture && !c.pendingPlaces.contains(guid)) {
-                const auto place = batch->places.find(guid);
-                c.pendingPlaces[guid] = place == batch->places.end() ? skd_share::Place::Unverified : place->second;
+            if (proof == AcquisitionSource::ConfirmedCapture && hasPlace && !c.pendingPlaces.contains(guid)) {
+                c.pendingPlaces[guid] = location->second;
                 changed = true;
             }
         }
@@ -2018,9 +1985,14 @@ void ApplyScan(Context& c, const std::string& key, const std::string& today,
         const auto matched = c.pendingEggs.extract(entry.guid);
         const auto where = c.pendingPlaces.extract(entry.guid);
         std::optional<skd_share::Place> place;
-        if (!where.empty()) place = where.mapped();
-        else if (batch && entry.receipt == AcquisitionSource::Unknown &&
-                 batch->added.contains(entry.guid) && batch->places.contains(entry.guid)) place = batch->places.at(entry.guid);
+        if (!where.empty() && where.mapped() != skd_share::Place::Unverified) place = where.mapped();
+        else if (batch && !Hatch(entry.receipt) && batch->added.contains(entry.guid) &&
+                 batch->places.contains(entry.guid)) {
+            place = batch->places.at(entry.guid);
+            if (entry.receipt == AcquisitionSource::ConfirmedCapture && batch->captureMap &&
+                *place == skd_share::Place::World)
+                changed |= c.community.activeMaps.insert(static_cast<std::uint32_t>(batch->captureMap)).second;
+        }
         return std::pair{matched.empty() ? skd_share::Egg{} : matched.mapped(), place};
     };
     if (!batch) {
@@ -2030,9 +2002,30 @@ void ApplyScan(Context& c, const std::string& key, const std::string& today,
         const auto tick = GetTickCount64();
         const bool observing = c.wildCursor.initialScanDone && c.wildCursor.observing && c.clock.Synced();
         changed |= c.community.survey.Tick(tick, observing);
+        const bool synced = c.clock.Synced() && c.wildCursor.initialScanDone;
+        if (c.clock.Synced() && c.dayZone == c.clock.zone && c.community.ReconcileWaves(today)) {
+            // Old ordinary rows inferred from inventory may still receive a real receipt.
+            for (auto& entry : c.normalCaptures) {
+                if (entry.receipt == AcquisitionSource::ConfirmedCapture) continue;
+                c.normalSeen.erase(entry.guid);
+                c.unknownCaptures.push_back(std::move(entry));
+            }
+            std::erase_if(c.normalCaptures, [](const CaptureEntry& entry) {
+                return entry.receipt != AcquisitionSource::ConfirmedCapture;
+            });
+            changed = true;
+        }
+        if (c.clock.Synced() && c.dayZone == c.clock.zone) changed |= c.community.ReconcileDefeats(today);
+        // Resolve the entire poll first so list order cannot affect another
+        // point arriving in the same scan as a confirmed renewal.
+        if (synced) {
+            for (const auto& seen : sightings)
+                if (seen.source == 9)
+                    changed |= c.community.activeMaps.insert(static_cast<std::uint32_t>(seen.world)).second;
+        }
         for (auto seen : sightings) {
             const auto oldCount = c.community.wild.size();
-            if (seen.source == 9 && (!c.clock.Synced() || !c.wildCursor.initialScanDone)) seen.source = 3;
+            if (seen.source == 9 && !synced) seen.source = 3;
             newSightings |= RecordSighting(c, seen, true);
             if (seen.source == 9 && c.community.wild.size() > oldCount)
                 c.community.survey.Record(9, tick, seen.configId);
@@ -2121,6 +2114,21 @@ void ApplyScan(Context& c, const std::string& key, const std::string& today,
         changed = true;
     }
     if (!batch) c.readyUntil = std::chrono::steady_clock::now() + scanFreshness;
+    // A stored origin with an empty join date is an earlier opt-out.
+    if constexpr (skd_share::Configured) {
+        if (!batch && c.community.origin.empty() && c.community.joined.empty() &&
+            !c.community.unreadable && !c.storageError && !c.history.remaining &&
+            skd_share::KnownClient(c.client) && ShareReady(c) && c.dayZone == c.clock.zone) {
+            const auto player = PlayerKey(c, c.account);
+            if (!c.declined.contains(player)) {
+                c.grants.insert(player);
+                if (QueueSettings(c)) {
+                    c.community.Join(today);
+                    changed = true;
+                } else c.grants.erase(player);
+            }
+        }
+    }
     const bool reportChanged = (!c.clearSerial || !c.community.totals.empty()) &&
         InventoryKnown(c) && c.clock.Synced() && c.dayZone == c.clock.zone &&
         c.community.Refresh(today, c.clock.Now(), c.dayZone);
@@ -2191,14 +2199,16 @@ void RunScan(Context& c, const CabbirdIl2CppApiV2* api) noexcept {
                 captures.try_emplace(read.item.guid, ReadCapture(r, read.item, read.needsDescription));
             } catch (...) {}
         }
-        std::vector<skd_wild::Seen> sightings;
+        std::vector<skd_wild::Seen> sightings, deaths;
         try {
-            sightings = skd_wild::Observe(r, c.wildCursor);
+            sightings = skd_wild::Observe(r, c.wildCursor, deaths);
             if (c.wildCursor.partial) WildReadFailure(c);
         } catch (...) { WildReadFailure(c); }
         try { ResolveSpecies(c, r, sightings, captures); } catch (...) {}
         if (key != CurrentPlayer(r, mine) || today != clock.Day()) return PauseScan(c);
         ApplyScan(c, key, today, captures, sightings);
+        for (const auto& seen : deaths)
+            RecordDailyKill(c, seen.uuid, KillKind::Unknown, today, key, seen, true);
     } catch (...) {
         PauseScan(c);
     }
@@ -2213,7 +2223,7 @@ struct DailyCallback {
     std::atomic<bool> interpreted{};
 };
 
-DailyCallback deadCallback, dyingCallback;
+DailyCallback deadCallback;
 
 struct MethodHookLease {
     const CabbirdUnityMethodHookServiceV1* service{};
@@ -2238,7 +2248,7 @@ struct KillPayload {
     rt::Object* unit{};
     rt::Object* owner{};
     const CabbirdMethodInfoV1* method{};
-    bool dead{}, interpreted{};
+    bool interpreted{};
 };
 
 CabbirdStatusV1 CABBIRD_CALL RecordKillRuntime(void* raw, const CabbirdIl2CppApiV2* api) {
@@ -2247,27 +2257,21 @@ CabbirdStatusV1 CABBIRD_CALL RecordKillRuntime(void* raw, const CabbirdIl2CppApi
     try {
         if (!api || api->api_version != 2u || !payload.unit || !payload.owner) return Ok();
         rt::Runtime r(*api);
-        constexpr auto enemy = "Lens.Gameplay.Modules.Azur.EnemyUnit";
-        constexpr auto unit = "Lens.Gameplay.Modules.BigWorld.EntityHandle";
-        if (payload.interpreted && (!payload.method || payload.method != r.Method(enemy,
-                payload.dead ? "OnEntityDead" : "OnEntityDying", "System.Void", {unit}))) return Ok();
-        auto* handle = payload.unit;
-        if (!r.Value<bool>(r.Invoke(r.Method(unit, "IsValid", "System.Boolean"), handle))) return Ok();
-        auto* entity = r.GetProperty(handle, "entity", "Lens.Gameplay.Modules.BigWorld.Entity");
-        if (!entity) return Ok();
-        auto* data = r.Ref(entity, "data", "Lens.Gameplay.Modules.BigWorld.BaseData");
-        if (!data || !r.Is(data, r.Class("Lens.Gameplay.Modules.BigWorld.AliveData"))) return Ok();
-        // EnemyUnit subscribes to the shared death event. Match the same
-        // entity as its native handler before inspecting the monster.
-        const auto entityId = r.PropertyValue<std::int32_t>(data, "entityId");
-        if (!entityId || entityId != r.PropertyValue<std::int32_t>(payload.owner, "EntityID")) return Ok();
+        constexpr auto alive = "Lens.Gameplay.Modules.BigWorld.AliveData";
         constexpr auto state = "Lens.Gameplay.Modules.BigWorld.EEntityAliveState";
-        const bool dead = payload.dead && r.Value<std::int32_t>(r.Invoke(r.Method(
-            "Lens.Gameplay.Modules.BigWorld.AliveData", "get_aliveState", state), data), state) == r.Enum(state, "Dead");
-        if (!dead) return Ok();
+        constexpr auto unit = "Lens.Gameplay.Modules.BigWorld.EntityHandle";
+        if (payload.interpreted && payload.method != r.Method("Lens.Gameplay.Modules.Azur.EnemyUnit",
+                "OnEntityDead", "System.Void", {unit})) return Ok();
+        if (!r.Value<bool>(r.Invoke(r.Method(unit, "IsValid", "System.Boolean"), payload.unit))) return Ok();
+        auto* entity = r.GetProperty(payload.unit, "entity", "Lens.Gameplay.Modules.BigWorld.Entity");
+        auto* data = entity ? r.Ref(entity, "data", "Lens.Gameplay.Modules.BigWorld.BaseData") : nullptr;
+        if (!data || r.PropertyValue<std::int32_t>(data, "entityId") !=
+                     r.PropertyValue<std::int32_t>(payload.owner, "EntityID")) return Ok();
+        if (!r.Is(data, r.Class(skd_wild::monsterType))) return Ok();
+        const auto dead = r.Enum(state, "Dead");
+        if (r.Value<std::int32_t>(r.Invoke(r.Method(alive, "get_aliveState", state), data), state) != dead) return Ok();
         auto* dataClass = r.ClassOf(data);
-        auto* cfgMethod = r.TryMethod(dataClass, "get_config", "Azur.Gameplay.Table.TDEnemy");
-        auto* cfg = cfgMethod ? r.Invoke(cfgMethod, data) : nullptr;
+        auto* cfg = r.Invoke(r.Method(skd_wild::monsterType, "get_config", skd_wild::enemyType), data);
         if (!cfg) return Ok();
         int monsterType = -1;
         try {
@@ -2281,26 +2285,18 @@ CabbirdStatusV1 CABBIRD_CALL RecordKillRuntime(void* raw, const CabbirdIl2CppApi
         const bool boss = monsterType == 1 || bossData;
         const bool elite = !boss && monsterType == 2;
         const bool normal = !boss && !elite && monsterType == 3;
-        std::uint64_t uuid{};
-        try {
-            if (auto* um = r.TryMethod(r.ClassOf(entity), "get_UUID", "System.UInt64"))
-                uuid = r.Value<std::uint64_t>(r.Invoke(um, entity));
-        } catch (...) {}
-        if (uuid == 0u) {
-            try { uuid = r.Read<std::uint64_t>(data, "UUID", "System.UInt64"); } catch (...) {}
-        }
         rt::Object* mine{};
         const auto account = CurrentPlayer(r, mine);
         if (account.empty()) return Ok();
         skd_wild::Seen sighting;
         try {
-            sighting = skd_wild::Defeat(r, handle, data, cfg, &c.wildCursor);
+            sighting = skd_wild::Defeat(r, data, cfg, &c.wildCursor);
         } catch (...) { WildReadFailure(c); }
         // The legacy three-way breakdown is optional. Species and world
         // evidence come from Defeat even when EMonsterType is NONE.
         const auto kind = boss ? KillKind::Boss : elite ? KillKind::Elite :
                           normal ? KillKind::Normal : KillKind::Unknown;
-        static_cast<void>(RecordDailyKill(c, uuid, kind, c.clock.Day(), account, sighting, dead));
+        static_cast<void>(RecordDailyKill(c, sighting.uuid, kind, c.clock.Day(), account, sighting, true));
     } catch (...) {}
     return Ok();
 }
@@ -2317,7 +2313,7 @@ void DailyEvent(const DailyCallback& callback, void* self, void* entityHandle,
         auto* c = Context::active.load(std::memory_order_acquire);
         if (c && c->running.load(std::memory_order_acquire)) {
             KillPayload payload{c, reinterpret_cast<rt::Object*>(entityHandle), reinterpret_cast<rt::Object*>(self),
-                method, &callback == &deadCallback, callback.interpreted.load()};
+                method, callback.interpreted.load()};
             static_cast<void>(lease.service->with_runtime(lease.service->user, lease.lease, RecordKillRuntime, &payload));
         }
     }
@@ -2327,11 +2323,6 @@ void DailyEvent(const DailyCallback& callback, void* self, void* entityHandle,
 void CABBIRD_CALL DeathDetour(void* self, void* entityHandle,
                               const CabbirdMethodInfoV1* method) noexcept {
     DailyEvent(deadCallback, self, entityHandle, method);
-}
-
-void CABBIRD_CALL DyingDetour(void* self, void* entityHandle,
-                             const CabbirdMethodInfoV1* method) noexcept {
-    DailyEvent(dyingCallback, self, entityHandle, method);
 }
 
 #include "receipts.hpp"
@@ -2375,8 +2366,6 @@ void EnsureDeathHook(Context& c) noexcept {
     const auto unit = StringView("Lens.Gameplay.Modules.BigWorld.EntityHandle");
     install("OnEntityDead", "local.special-kibo-daily.kill", c.deathHookInfo, deadCallback,
             reinterpret_cast<void*>(&DeathDetour), enemy, "System.Void", {unit});
-    install("OnEntityDying", "local.special-kibo-daily.kill-dying", c.dyingHookInfo, dyingCallback,
-            reinterpret_cast<void*>(&DyingDetour), enemy, "System.Void", {unit});
     if (now >= c.nextReceiptTry) {
         c.nextReceiptTry = now + 30000;
         InstallReceipts(c, install);
@@ -2405,7 +2394,6 @@ bool ReleaseDeathHook(Context& c) noexcept {
     };
 
     release(c.deathHookInfo, deadCallback);
-    release(c.dyingHookInfo, dyingCallback);
     for (std::size_t i{}; i < c.receiptHooks.size(); ++i) release(c.receiptHooks[i], receiptCallbacks[i]);
     return released;
 }
@@ -2486,13 +2474,6 @@ CabbirdStatusV1 LoadFilter(Context& c, const CabbirdHostApiV1* host) {
     return Ok();
 }
 
-bool HasHistory(const DailyRecords& records) {
-    const auto& ledger = records.ledger;
-    return ledger.total || ledger.normalKills || ledger.eliteKills || ledger.bossKills ||
-        !ledger.captures.empty() || !records.normalCaptures.empty() || !records.eggCaptures.empty() ||
-        !records.unknownCaptures.empty();
-}
-
 CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
     if (!host || !output) return MakeStatus(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *output = nullptr;
@@ -2514,7 +2495,6 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         c->hooks = services.Query<CabbirdUnityMethodHookServiceV1>(CABBIRD_UNITY_METHOD_HOOK_SERVICE_V1_ID).get();
         c->storage = services.Query<CabbirdStorageServiceV1>(CABBIRD_STORAGE_SERVICE_V1_ID, CABBIRD_STORAGE_SERVICE_V1_VERSION).get();
         c->scheduler = services.Query<CabbirdSchedulerServiceV1>(CABBIRD_SCHEDULER_SERVICE_V1_ID, CABBIRD_SCHEDULER_SERVICE_V1_VERSION).get();
-        const auto state = services.Query<CabbirdPluginStateServiceV1>(CABBIRD_PLUGIN_STATE_SERVICE_V1_ID);
         if (!c->core || !c->core->log || !c->ui || !c->windows ||
             !c->windows->register_window || !c->windows->release_window || !c->windows->state ||
             !c->windows->begin || !c->windows->end || !c->il2cpp ||
@@ -2525,72 +2505,10 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         if (!c->storage || c->storage->struct_size < sizeof(CabbirdStorageServiceV1) ||
             !c->storage->read || !c->storage->write_atomic || !c->scheduler ||
             c->scheduler->struct_size < sizeof(CabbirdSchedulerServiceV1) ||
-            !c->scheduler->schedule || !c->scheduler->cancel ||
-            !state || state->struct_size < sizeof(CabbirdPluginStateServiceV1) || !state->directory)
+            !c->scheduler->schedule || !c->scheduler->cancel)
             return MakeStatus(CABBIRD_STATUS_V1_UNAVAILABLE);
 
-        std::size_t size{};
-        auto status = state->directory(state->user, nullptr, &size);
-        if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_BUFFER_TOO_SMALL)
-            return status;
-        if (size == 0u) return MakeStatus(CABBIRD_STATUS_V1_UNAVAILABLE);
-        std::string directory(size, '\0');
-        status = state->directory(state->user, directory.data(), &size);
-        if (!Succeeded(status)) return status;
-        while (!directory.empty() && directory.back() == '\0') directory.pop_back();
         if (auto result = LoadFilter(*c, host); !Succeeded(result)) return result;
-        const auto stateDir = std::filesystem::path(std::u8string_view(
-            reinterpret_cast<const char8_t*>(directory.data()), directory.size()));
-        // The legacy records live in config/plugins/<id> beside state/plugins/<id>.
-        const auto legacyDir = stateDir.parent_path().parent_path().parent_path() /
-            "config" / "plugins" / stateDir.filename();
-        const auto readOldFile = [](const std::filesystem::path& path, DailyRecords& records,
-                                    auto parse, std::string& bytes) {
-            std::error_code error;
-            if (!std::filesystem::exists(path, error))
-                return error ? StateRead::Failed : StateRead::Missing;
-            std::ifstream input(path, std::ios::binary);
-            if (input) bytes.assign(std::istreambuf_iterator<char>(input), {});
-            return input && !bytes.empty() && parse(records, bytes) ? StateRead::Present : StateRead::Failed;
-        };
-        const auto loadState = [&](std::string_view path, std::string_view legacyName, auto parse,
-                                   std::string Context::* pending) {
-            std::string bytes;
-            auto result = ReadState(c->storage, path, bytes);
-            if (result == StateRead::Missing) {
-                result = readOldFile(legacyDir / std::filesystem::path(legacyName), *c, parse, bytes);
-                if (result == StateRead::Present) (*c).*pending = std::move(bytes);
-            } else if (result == StateRead::Present && !parse(*c, bytes)) {
-                result = StateRead::Failed;
-            }
-            if (result == StateRead::Failed) LogPersistFailure(*c, path, CABBIRD_STATUS_V1_FAILED, "read");
-            return result != StateRead::Failed;
-        };
-        if (!loadState(kLedgerPath, "special-kibo-daily-state.txt", LoadLedger, &Context::pendingLedger) ||
-            !loadState(kNormalPath, kNormalPath, LoadNormalCaptures, &Context::pendingNormal) ||
-            !loadState(kEggPath, kEggPath, LoadEggCaptures, &Context::pendingEgg))
-            return MakeStatus(CABBIRD_STATUS_V1_FAILED);
-        const auto today = LocalDate();
-        if (today.empty()) return MakeStatus(CABBIRD_STATUS_V1_FAILED);
-        if (!c->ledger.baseline) c->ledger.date = today;
-        // Old normal and hatch formats had no date. Use the accompanying
-        // legacy ledger date, while new files keep their own atomic date.
-        if (c->normalDate.empty()) c->normalDate = c->ledger.date;
-        if (c->eggDate.empty()) c->eggDate = c->ledger.date;
-        // The previous local and upstream files do not contain a player ID.
-        // They remain separate read-only archives, even on another day.
-        if (HasHistory(*c)) c->legacy = static_cast<const DailyRecords&>(*c);
-        const auto upstreamDir = legacyDir.parent_path() / "cabbird.special-kibo-daily";
-        DailyRecords previous;
-        std::string bytes;
-        if (upstreamDir != legacyDir) {
-            if (readOldFile(upstreamDir / "special-kibo-daily-state.txt", previous, LoadLedger, bytes) == StateRead::Failed ||
-                readOldFile(upstreamDir / "normal-captures.tsv", previous, LoadNormalCaptures, bytes) == StateRead::Failed ||
-                readOldFile(upstreamDir / "egg-captures.tsv", previous, LoadEggCaptures, bytes) == StateRead::Failed)
-                LogPersistFailure(*c, "legacy history", CABBIRD_STATUS_V1_FAILED, "read");
-            else if (HasHistory(previous)) c->upstreamLegacy = std::move(previous);
-        }
-        static_cast<DailyRecords&>(*c) = {};
         *output = c.release();
         return Ok();
     } catch (...) { return MakeStatus(CABBIRD_STATUS_V1_FAILED); }
@@ -2726,7 +2644,7 @@ void DrawDetails(const CabbirdUiServiceV1* ui, Context& c, const CaptureEntry& e
     const std::string sourceArg = CaptureSourceText(c.text, entry);
     const std::string_view sourceArgs[]{sourceArg};
     DailyLine(ui, StringView(c.text.Format("capture.source", "Source: {0}", sourceArgs)));
-    if (CaptureSource(entry) == AcquisitionSource::Unknown && !c.archive)
+    if (CaptureSource(entry) == AcquisitionSource::Unknown)
         DailyLine(ui, StringView(c.text.Text("capture.pending", "If the game supplies the missing source later today, this entry will update automatically.")));
     if (skd_share::Measured(static_cast<int>(CaptureSource(entry)))) {
         DrawEntryOrigin(ui, c, entry);
@@ -2865,16 +2783,12 @@ CapturePage CaptureRows(const DailyRecords& day, int page, std::int32_t labor, s
     CapturePage result;
     const auto& source = page == 1 ? day.ledger.captures : page == 2 ? day.normalCaptures : day.eggCaptures;
     result.unfiltered = source.size();
-    const bool mixed = page == 2 && !day.unknownCaptures.empty();
     std::vector<const CaptureEntry*> order;
     if (page == 2) {
-        result.unfiltered += day.unknownCaptures.size();
-        for (const auto* list : {&source, &day.unknownCaptures}) {
-            for (const auto& entry : *list) {
-                for (std::size_t i{}; i < kLaborOptions.size(); ++i)
-                    if (LaborScore(entry, kLaborOptions[i]) >= 0) ++result.byJob[i];
-                if (labor ? LaborScore(entry, labor) >= 0 : mixed) order.push_back(&entry);
-            }
+        for (const auto& entry : source) {
+            for (std::size_t i{}; i < kLaborOptions.size(); ++i)
+                if (LaborScore(entry, kLaborOptions[i]) >= 0) ++result.byJob[i];
+            if (labor && LaborScore(entry, labor) >= 0) order.push_back(&entry);
         }
         if (labor)
             std::stable_sort(order.begin(), order.end(), [labor](const auto* a, const auto* b) {
@@ -2885,11 +2799,11 @@ CapturePage CaptureRows(const DailyRecords& day, int page, std::int32_t labor, s
         for (const auto& entry : day.ledger.captures)
             if (Hatch(CaptureSource(entry))) order.push_back(&entry);
     }
-    if (page == 3 || (mixed && !labor))
+    if (page == 3)
         std::stable_sort(order.begin(), order.end(), [](const auto* a, const auto* b) {
             return CaptureOrder(*a) < CaptureOrder(*b);
         });
-    const bool sorted = page == 3 || mixed || (page == 2 && labor);
+    const bool sorted = page == 3 || (page == 2 && labor);
     result.count = sorted ? order.size() : source.size();
     index = (std::min)(index, result.count ? (result.count - 1) / kPageSize : 0);
     const auto first = index * kPageSize;
@@ -2937,14 +2851,14 @@ void DrawCaptures(const CabbirdUiServiceV1* ui, Context& c, int page, const Capt
     if (page == 1)
         DailyLine(ui, StringView(c.text.Format("captures.title", "Special Kibos: {0}", countArgs)));
     else if (page == 2) {
-        const auto heading = labor ? LaborName(c.text, labor) : c.text.Text("normal.heading", "Ordinary captures, other and unconfirmed");
+        const auto heading = labor ? LaborName(c.text, labor) : c.text.Text("normal.heading", "Ordinary catches");
         const std::string_view args[]{heading, count};
         DailyLine(ui, StringView(c.text.Format("normal.heading.labor", "{0} · {1} Kibos", args)));
     }
     if (rows.entries.empty()) {
         if (page == 1) DailyLine(ui, StringView(c.text.Text("captures.empty", "No special Kibo details recorded.")));
         else if (page == 3) DailyLine(ui, StringView(c.text.Text("egg.empty", "No hatched Kibos recorded.")));
-        else if (!rows.unfiltered) DailyLine(ui, StringView(c.text.Text("normal.empty", "No ordinary captures or unconfirmed entries.")));
+        else if (!rows.unfiltered) DailyLine(ui, StringView(c.text.Text("normal.empty", "No confirmed ordinary catches today.")));
         else DailyLine(ui, StringView(c.text.Text("normal.empty_labor", "No recorded Kibos use this trade.")));
         return;
     }
@@ -2961,7 +2875,7 @@ void DrawCaptures(const CabbirdUiServiceV1* ui, Context& c, int page, const Capt
         std::string label;
         if (entry.special)
             label += CaptureSourceText(c.text, entry) + " · " + SpecialTypeText(c.text, entry.special) + " · ";
-        else if (!c.archive)
+        else
             label += CaptureSourceText(c.text, entry) + " · ";
         const std::string level = std::to_string(entry.lv);
         const std::string_view rowArgs[]{entry.name, level, entry.caughtAt};
@@ -3068,7 +2982,7 @@ bool DrawPreviousDay(const CabbirdUiServiceV1* ui, Context& c) {
         if (DailyButton(ui, label + "##skd-past-" + std::to_string(id), page == id)) page = id;
     };
     tab(1, c.text.Text("page.captures", "Special Kibos"));
-    tab(2, c.text.Text("page.normal", "Caught & other"));
+    tab(2, c.text.Text("page.normal", "Ordinary catches"));
     tab(3, c.text.Text("page.eggs", "Hatches"));
     std::uint64_t selected{};
     int labor{};
@@ -3102,15 +3016,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         // begin_window may return success with a collapsed/hidden window. Its
         // matching end_window must still run or Cabbird marks the UI stack unbalanced.
         if (visible == 0) return;
-        if (c.archive == 3) {
-            std::scoped_lock lock(c.mutex);
-            if (c.waiting || !c.priorJournal || c.priorJournal != c.priorSelection.lock()) {
-                c.archive = 0;
-                c.recordPage.fill(0);
-                c.selectedCapture = c.selectedNormal = c.selectedEgg = 0;
-            }
-        }
-        if (c.skdPage == 9 && !c.archive) {
+        if (c.skdPage == 9) {
             const auto home = c.text.Text("past.home", "Back to today's journal");
             if (!c.historyView.remove.open && DailyButton(ui, home + "##skd-page-summary", false)) {
                 std::scoped_lock lock(c.mutex);
@@ -3132,8 +3038,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         }
         if constexpr (skd_share::Configured) {
             if (DrawEarlyConfirm(ui, c)) return;
-            if (c.skdPage == 4 && !c.archive && c.queryOpen && DrawSummary(ui, c)) return;
-            if (!c.archive) DrawShareNotice(ui, c);
+            if (c.skdPage == 4 && c.queryOpen && DrawSummary(ui, c)) return;
         }
 
         const auto button = [&](std::string label, bool active) {
@@ -3146,21 +3051,17 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             if (button(label + "##skd-page-" + std::string(suffix), page == index)) page = index;
         };
         tab(0, c.text.Text("page.summary", "Summary"), "summary", true);
-        if (!c.archive) {
-            tab(9, c.text.Text("page.history", "History"), "history");
-            tab(8, c.text.Text("page.field", "Respawns"), "field");
-            tab(7, c.text.Text("page.study", "Egg results"), "study");
-            tab(4, c.text.Text("page.community", "Community"), "community");
-        } else if (page >= 4) page = 0;
-        tab(1, c.text.Text("page.captures", "Special Kibos"), "captures", !c.archive);
-        tab(2, c.text.Text("page.normal", "Caught & other"), "normal");
+        tab(9, c.text.Text("page.history", "History"), "history");
+        tab(8, c.text.Text("page.field", "Respawns"), "field");
+        tab(7, c.text.Text("page.study", "Egg results"), "study");
+        tab(4, c.text.Text("page.community", "Community"), "community");
+        tab(1, c.text.Text("page.captures", "Special Kibos"), "captures", true);
+        tab(2, c.text.Text("page.normal", "Ordinary catches"), "normal");
         tab(3, c.text.Text("page.eggs", "Hatches"), "eggs");
-        if (!c.archive) {
-            tab(6, c.text.Text("page.aptitudes", "Aptitudes"), "aptitudes");
-            tab(5, c.text.Text("page.rainbow", "Rainbow factors"), "rainbow");
-        }
+        tab(6, c.text.Text("page.aptitudes", "Aptitudes"), "aptitudes");
+        tab(5, c.text.Text("page.rainbow", "Rainbow factors"), "rainbow");
         ui->separator(ui->user);
-        if (!c.archive && page == 0) {
+        if (page == 0) {
             bool closed{}, sent{};
             {
                 std::scoped_lock lock(c.mutex);
@@ -3187,30 +3088,6 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             return DrawField(ui, c, stats);
         }
 
-        std::shared_ptr<const DailyRecords> prior;
-        {
-            std::scoped_lock lock(c.mutex);
-            if (!c.waiting) prior = c.priorJournal;
-        }
-        if (prior || c.legacy || c.upstreamLegacy) {
-            int archive = c.archive;
-            JournalRow journals(ui);
-            const auto journal = [&](int id, const std::string& title, const char* key) {
-                journals.Next(title, id == 0);
-                if (button(title + "##skd-" + key, archive == id)) archive = id;
-            };
-            journal(0, c.text.Text("history.current", "Current player"), "live");
-            if (prior) journal(3, c.text.Text("history.prior", "Old journal · client unknown"), "prior");
-            if (c.legacy) journal(1, c.text.Text("history.local", "Local records"), "local");
-            if (c.upstreamLegacy) journal(2, c.text.Text("history.imported", "Original plugin records"), "upstream");
-            if (archive != c.archive) {
-                std::scoped_lock lock(c.mutex);
-                c.archive = archive;
-                c.priorSelection = prior;
-                c.recordPage.fill(0);
-                c.selectedCapture = c.selectedNormal = c.selectedEgg = 0;
-            }
-        }
         const auto drawClock = [&] {
             GameClock server;
             {
@@ -3240,29 +3117,25 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         Ledger snapshot;
         CapturePage rows;
         std::array<std::uint64_t, 5> wildExact{}, eggExact{};
-        std::uint64_t wildSource{}, eggSource{}, unknownSource{}, otherSource{}, confirmedCaught{}, confirmedHatched{};
+        std::uint64_t wildSource{}, eggSource{}, unknownSource{}, otherSource{}, confirmedHatched{};
         std::uint64_t baselineCount{}, selected{};
         EncounterStats encounters;
         std::int32_t labor{};
         std::size_t ordinaryHatches{};
         {
             std::unique_lock lock(c.mutex);
-            if (!c.archive && c.waiting) {
+            if (c.waiting) {
                 lock.unlock();
                 DailyLine(ui, StringView(c.text.Text("status.login", "Log in and let the inventory load to see your daily journal.")));
                 return;
             }
-            if (c.archive == 3 && (c.waiting || !prior || prior != c.priorJournal ||
-                prior != c.priorSelection.lock())) return;
-            const auto& day = c.archive == 3 ? *prior :
-                              c.archive == 1 ? *c.legacy :
-                              c.archive == 2 ? *c.upstreamLegacy : static_cast<const DailyRecords&>(c);
+            const auto& day = static_cast<const DailyRecords&>(c);
             const auto& ledger = day.ledger;
             snapshot.date = ledger.date;
             snapshot.total = ledger.total;
             ordinaryHatches = day.eggCaptures.size();
             if (!page) {
-                if (!c.archive) encounters.Read(c);
+                encounters.Read(c);
                 snapshot.baseline = InventoryKnown(day);
                 snapshot.exact = ledger.exact;
                 snapshot.normalKills = ledger.normalKills;
@@ -3283,7 +3156,6 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                         if (entry.special >= 1u && entry.special <= 5u) ++eggExact[entry.special - 1u];
                     } else {
                         ++wildSource;
-                        if (source == AcquisitionSource::ConfirmedCapture) ++confirmedCaught;
                         if (entry.special >= 1u && entry.special <= 5u) ++wildExact[entry.special - 1u];
                     }
                 }
@@ -3294,13 +3166,6 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                 labor = c.selectedLabor;
                 rows = CaptureRows(day, page, labor, c.recordPage[page]);
             }
-        }
-        if (c.archive) {
-            const auto date = snapshot.date.empty() ? c.text.Text("history.no_date", "Undated") : snapshot.date;
-            const std::string_view args[]{date};
-            DailyLine(ui, StringView(c.archive == 3 ?
-                c.text.Format("history.prior_date", "Read-only · {0} · Client unknown", args) :
-                c.text.Format("history.date", "Archive · {0} · Player unknown", args)));
         }
         if (page) {
             if (page == 1 && snapshot.total > rows.count) {
@@ -3315,14 +3180,12 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             const std::string date = snapshot.date;
             const std::string_view dateArgs[]{date};
             const auto total = std::to_string(snapshot.total);
-            if (!c.archive) {
-                DrawEncounterRows(ui, c, encounters);
-                if (!snapshot.baseline)
-                    DailyLine(ui, StringView(c.text.Text("status.empty_store",
-                        "Sightings saved locally. Sharing starts after the inventory is verified.")));
-                DailyLine(ui, StringView(c.text.Format("status.date", "Journal for {0}", dateArgs)));
-                drawClock();
-            }
+            DrawEncounterRows(ui, c, encounters);
+            if (!snapshot.baseline)
+                DailyLine(ui, StringView(c.text.Text("status.empty_store",
+                    "Sightings saved locally. Sharing starts after the inventory is verified.")));
+            DailyLine(ui, StringView(c.text.Format("status.date", "Journal for {0}", dateArgs)));
+            drawClock();
             const std::string_view totalArgs[]{total};
             DailyLine(ui, StringView(c.text.Format("status.total", "Special Kibos acquired: {0}", totalArgs)));
             const std::string flash = std::to_string(snapshot.exact[1]),
@@ -3342,13 +3205,11 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                     "Color {2} / Flash {0} / Color Flash {4} / Star {1} / Star Flash {3}", args);
             };
             const std::string wildText = std::to_string(wildSource), eggText = std::to_string(eggSource);
-            const auto knownCaught = SourceShare(c, confirmedCaught, wildSource);
-            const auto likelyCaught = SourceShare(c, wildSource - confirmedCaught, wildSource);
             const auto knownHatched = SourceShare(c, confirmedHatched, eggSource);
             const auto likelyHatched = SourceShare(c, eggSource - confirmedHatched, eggSource);
-            const std::string_view wildArgs[]{wildText, knownCaught, likelyCaught}, eggArgs[]{eggText, knownHatched, likelyHatched};
+            const std::string_view wildArgs[]{wildText}, eggArgs[]{eggText, knownHatched, likelyHatched};
             DailyLine(ui, StringView(c.text.Format("status.captured_specials",
-                "Special captures {0} · {1} confirmed · {2} likely", wildArgs)));
+                "Confirmed special catches {0}", wildArgs)));
             DailyLine(ui, StringView(sourceBreakdown(wildExact)));
             DailyLine(ui, StringView(c.text.Format("status.hatched_specials",
                 "Special hatches {0} · {1} confirmed · {2} likely", eggArgs)));
@@ -3366,9 +3227,9 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             }
             if (snapshot.total == 0u && encounters.species.empty())
                 DailyLine(ui, StringView(c.text.Text("status.none", "No special Kibos recorded.")));
-            if (!c.archive && button(c.text.Text("field.legacy", "All recorded deaths · includes unverified areas") +
+            if (button(c.text.Text("field.legacy", "All recorded deaths · includes unverified areas") +
                                       "##skd-all-deaths", c.oldKills)) c.oldKills = !c.oldKills;
-            if (c.archive || c.oldKills) {
+            if (c.oldKills) {
                 const std::string normalKills = std::to_string(snapshot.normalKills),
                     eliteKills = std::to_string(snapshot.eliteKills),
                     bossKills = std::to_string(snapshot.bossKills);
@@ -3383,7 +3244,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                     "Boss Kibos defeated: {0}", bossArgs)));
             }
             DrawHatchTotal(ui, c, static_cast<std::size_t>(eggSource), ordinaryHatches);
-            if (!c.archive && snapshot.baseline) {
+            if (snapshot.baseline) {
                 const std::string baseline = std::to_string(baselineCount);
                 const std::string_view baselineArgs[]{baseline};
                 DailyLine(ui, StringView(c.text.Format("status.baseline",
@@ -3401,6 +3262,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return MakeStatus(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("local.special-kibo-daily"), StringView("Kibo Daily"),
-        StringView("z1364525045 / Stars426 / CarolBicsi"), StringView("1.3.0"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("z1364525045 / Stars426 / CarolBicsi"), StringView("1.3.7"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

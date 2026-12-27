@@ -88,6 +88,8 @@ struct HostWindow {
     // on it: a window that failed to become transparent must stay a small panel
     // rather than an opaque sheet over the whole game.
     bool alpha_composited{};
+    bool software_rendering{};
+    bool cleared{};
     bool region_applied{};
     // The panel rectangles the window region was last built from. Rebuilding it
     // every frame would be wasted work; this is what says when it changed.
@@ -303,6 +305,10 @@ bool PlaceAttachedWindow(HostWindow& host) {
         ? client_height : std::max(240, std::min(720, client_height - 32));
     const int left = full_client ? origin.x : origin.x + (client_width - width) / 2;
     const int top = full_client ? origin.y : origin.y + (client_height - height) / 2;
+    RECT current{};
+    if (IsWindowVisible(host.window) && GetWindowRect(host.window, &current) &&
+        current.left == left && current.top == top && current.right == left + width &&
+        current.bottom == top + height) return true;
     return SetWindowPos(
                host.window, HWND_TOP, left, top, width, height,
                SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW) != FALSE;
@@ -347,7 +353,9 @@ LRESULT WINAPI WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         ImGui_ImplWin32_WndProcHandler(window, message, wparam, lparam)) return TRUE;
     switch (message) {
     case WM_SIZE:
-        if (g_window != nullptr && g_window->device != nullptr && wparam != SIZE_MINIMIZED) {
+        if (g_window != nullptr && g_window->device != nullptr && wparam != SIZE_MINIMIZED &&
+            LOWORD(lparam) && HIWORD(lparam)) {
+            g_window->cleared = false;
             // ResizeBuffers requires every backbuffer reference to be unbound.
             // Leaving the RTV on the output-merger can expose the default white
             // client background while Windows resizes the standalone preview.
@@ -428,7 +436,8 @@ bool CreateDevice(HostWindow& host) {
         D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
     D3D_FEATURE_LEVEL selected{};
     const HRESULT result = D3D11CreateDeviceAndSwapChain(
-        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels.data(),
+        nullptr, host.software_rendering ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE,
+        nullptr, 0, levels.data(),
         static_cast<UINT>(levels.size()), D3D11_SDK_VERSION, &description, &host.swap_chain,
         &host.device, &selected, &host.context);
     if (FAILED(result) || !CreateRenderTarget(host)) {
@@ -9271,6 +9280,7 @@ void RunPlatform(
     host.window = CreateWindowExW(
         extended_style, window_class.lpszClassName, CABBIRD_TEXT(L"Cabbird Plugin Platform").c_str(), window_style,
         120, 100, 1080, 720, host.attached ? host.target : nullptr, nullptr, instance, nullptr);
+    host.software_rendering = host.attached && config.platform_software_rendering;
     if (host.window == nullptr || !CreateDevice(host)) {
         std::ofstream(root / CABBIRD_TEXT(L"cabbird-platform.log"), std::ios::app)
             << "platform window/device creation failed: " << GetLastError() << '\n';
@@ -9306,6 +9316,7 @@ void RunPlatform(
         std::ofstream log(root / CABBIRD_TEXT(L"cabbird-platform.log"), std::ios::app);
         log << "pid=" << GetCurrentProcessId() << " window=" << host.window
             << " attached=" << (host.attached ? 1 : 0) << " target=" << host.target
+            << " renderer=" << (host.software_rendering ? "warp" : "hardware")
             << " alphaComposited=" << (alpha_composited ? 1 : 0)
             << " inputSource=foreground-async-poll\n";
     }
@@ -9404,6 +9415,7 @@ void RunPlatform(
 
     auto previous = std::chrono::steady_clock::now();
     HRESULT present_error = S_OK;
+    auto next_frame = previous;
     bool running = true;
     while (running && !stop_token.stop_requested()) {
         MSG message{};
@@ -9490,6 +9502,13 @@ void RunPlatform(
         plugins.PersistUiWindowState();
         if (io.WantSaveIniSettings) SaveStandaloneImGuiSettings(root);
         if (host.attached && !IsWindow(host.target)) running = false;
+        if (!running) break;
+        // Keep polling input and dispatching actions independently of software rendering.
+        if (host.software_rendering && now < next_frame) {
+            Sleep(4);
+            continue;
+        }
+        if (host.software_rendering) next_frame = now + std::chrono::milliseconds(33);
         if (host.visible && host.attached && !IsIconic(host.target)) PlaceAttachedWindow(host);
         if (!host.visible || IsIconic(host.window) || (host.attached && IsIconic(host.target))) {
             Sleep(50);
@@ -9519,12 +9538,21 @@ void RunPlatform(
         }
         plugins.PublishUiCapture(CurrentPlatformUiCapture(host, menu_focus));
         ImGui::Render();
-        cabbird::glass::PrepareDrawData(ImGui::GetDrawData());
         UpdateHostWindowRegion(host);
+        // A collapsed menu may still have a HUD. Only an actually empty
+        // draw list can reuse the last transparent frame.
+        const bool empty = host.attached && ImGui::GetDrawData()->CmdListsCount == 0;
+        if (empty && host.cleared) {
+            FlushPlatformUiActions();
+            if (!host.software_rendering) Sleep(10);
+            continue;
+        }
+        cabbird::glass::PrepareDrawData(ImGui::GetDrawData());
         host.context->OMSetRenderTargets(1, &host.render_target, nullptr);
         host.context->ClearRenderTargetView(host.render_target, kHostClearColor);
         cabbird::glass::RenderDrawData(host.context, ImGui::GetDrawData());
         const HRESULT presented = host.swap_chain->Present(1, 0);
+        host.cleared = empty && presented == S_OK;
         if (FAILED(presented)) {
             present_error = presented;
             running = false;
@@ -9536,7 +9564,8 @@ void RunPlatform(
     if (FAILED(present_error)) {
         std::ofstream(root / CABBIRD_TEXT(L"cabbird-platform.log"), std::ios::app)
             << "standalone presentation failed; stopping UI: "
-            << static_cast<unsigned long>(present_error) << '\n';
+            << static_cast<unsigned long>(present_error) << " removedReason="
+            << static_cast<unsigned long>(host.device->GetDeviceRemovedReason()) << '\n';
     }
 
     // Stop the external tick source before draining lifecycle UI callbacks so

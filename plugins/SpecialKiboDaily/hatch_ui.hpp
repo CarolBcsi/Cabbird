@@ -43,7 +43,6 @@ std::string EggTitle(Context& c, int id, const std::string& name) {
 }
 
 void DrawEntryOrigin(const CabbirdUiServiceV1* ui, Context& c, const CaptureEntry& entry) {
-    if (c.archive) return;
     skd_share::Egg egg;
     skd_share::Place place{};
     std::string name;

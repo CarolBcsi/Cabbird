@@ -39,6 +39,7 @@ struct AnalyzerConfig {
     bool platform_visible{};
     bool platform_embedded{true};
     bool platform_attach_to_process_window{true};
+    bool platform_software_rendering{};
     unsigned platform_toggle_key{0x2d};
     unsigned platform_hide_all_key{0x2e};
     cabbird::LanguagePreference platform_language{cabbird::LanguagePreference::Auto};

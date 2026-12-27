@@ -161,7 +161,7 @@ struct HistoryPanel {
         const auto first = std::to_string(stats.rounds[0]), again = std::to_string(stats.rounds[1]);
         const auto later = std::to_string(stats.rounds[2]);
         const std::string_view args[]{first, again, later};
-        Line(c.text.Format("history.round", "First sweep {0} · respawns {1} · later sightings {2}", args));
+        Line(c.text.Format("history.round", "Initial sightings {0} · respawns {1} · unknown spawn time {2}", args));
         Rule();
         for (int i = 1; i <= 5; ++i) {
             const auto type = SpecialTypeText(c.text, i);
@@ -473,7 +473,7 @@ struct HistoryPanel {
         const auto initial = std::to_string(data.rounds[0]), renewed = std::to_string(data.rounds[1]);
         const auto late = std::to_string(data.rounds[2]);
         const std::string_view waves[]{initial, renewed, late};
-        Line(c.text.Format("history.round", "First sweep {0} · respawns {1} · later sightings {2}", waves));
+        Line(c.text.Format("history.round", "Initial sightings {0} · respawns {1} · unknown spawn time {2}", waves));
         for (int i = 1; i <= 5; ++i) {
             if (!data.seen[i] && !data.defeats[i] && !data.hatched[i] && !data.caught[i]) continue;
             const auto kind = SpecialTypeText(c.text, i);

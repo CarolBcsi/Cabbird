@@ -6,9 +6,9 @@ std::string SummarySource(Context& c, int source) {
         case -2: return c.text.Text("read.caught", "Special captures");
         case 10: return c.text.Text("read.deaths", "Witnessed defeats");
         case -5: return c.text.Text("read.matched", "Matched hatches");
-        case 8: return c.text.Text("read.first", "First scan");
+        case 8: return c.text.Text("read.first", "Initial sightings");
         case 9: return c.text.Text("read.renewed", "Confirmed respawns");
-        case 11: return c.text.Text("read.other", "Later first sightings");
+        case 11: return c.text.Text("read.other", "Unknown spawn time");
         case -6: return c.text.Text("read.unmatched", "Unmatched hatches");
         default: return c.text.Text("read.likely", "Likely hatches");
     }

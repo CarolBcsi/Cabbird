@@ -43,31 +43,16 @@ const CabbirdMethodInfoV1* ResolveReceipt(rt::Runtime& r, EventKind kind) {
     return nullptr;
 }
 
-// Only accept the current, verified overworld. A catch response can arrive
-// after removal of its target. When still present, check that exact monster
-// before the native battle parser consumes the receipt.
-skd_share::Place CapturePlace(rt::Runtime& r, rt::Object* response = nullptr) noexcept {
+// Both the successful catch packet and the inventory addition have a
+// verifiable scene. A target may already be despawning when SCCatchPet
+// arrives. Its lifetime cannot invalidate an independently verified map.
+skd_share::Place CapturePlace(rt::Runtime& r, std::uint64_t& map) noexcept {
     using skd_share::Place;
     try {
-        const auto world = skd_wild::IsOverworld(r);
-        if (!world) return Place::Unverified;
-        if (!*world) return Place::Instance;
-        if (!response) return Place::World;
-        auto uuid = r.PropertyValue<std::uint64_t>(response, "tarId");
-        if (!uuid) return Place::Unverified;
-        constexpr auto handle = "Lens.Gameplay.Modules.BigWorld.EntityHandle";
-        constexpr auto monster = "Lens.Gameplay.Modules.BigWorld.MonsterData";
-        auto* target = r.Invoke(r.Method("Lens.Gameplay.Modules.BigWorld.EntityManager",
-            "GetMonsterByUUID", handle, {"System.UInt64"}, true), nullptr, {&uuid});
-        if (!target || !r.Value<bool>(r.Invoke(r.Method(handle, "IsValid", "System.Boolean"), target)))
-            return Place::World;
-        auto* entity = r.GetProperty(target, "entity", "Lens.Gameplay.Modules.BigWorld.Entity");
-        auto* data = entity ? r.Ref(entity, "data", "Lens.Gameplay.Modules.BigWorld.BaseData") : nullptr;
-        if (!data || !r.Is(data, r.Class(monster)) ||
-            r.Read<std::uint64_t>(data, "UUID", "System.UInt64") != uuid) return Place::Unverified;
-        return r.Value<bool>(r.Invoke(r.Method(monster, "get_IsWorldMonster", "System.Boolean"), data)) ?
-            Place::World : Place::Unverified;
-    } catch (...) { return Place::Unverified; }
+        const auto world = skd_wild::IsOverworld(r, &map);
+        if (world) return *world ? Place::World : Place::Instance;
+    } catch (...) {}
+    return Place::Unverified;
 }
 
 // PetBagInfo contains updates as well as additions. Check the live own-pet
@@ -238,7 +223,7 @@ CabbirdStatusV1 CABBIRD_CALL ReceiptRuntime(void* raw, const CabbirdIl2CppApiV2*
             case EventKind::Inventory:
                 CheckInventoryEvent(r, *c, event, mine, batch, captures);
                 if (!batch.added.empty()) {
-                    const auto place = CapturePlace(r);
+                    const auto place = CapturePlace(r, batch.captureMap);
                     for (const auto id : batch.added) batch.places.emplace(id, place);
                 }
                 break;
@@ -246,7 +231,11 @@ CabbirdStatusV1 CABBIRD_CALL ReceiptRuntime(void* raw, const CabbirdIl2CppApiV2*
                 if (!event.reply || r.TypeName(event.reply) != catchPet ||
                     !r.PropertyValue<bool>(event.reply, "success")) return Ok();
                 guid = r.PropertyValue<std::uint64_t>(event.reply, "guid");
-                if (guid) batch.places.emplace(guid, CapturePlace(r, event.reply));
+                if (guid) {
+                    batch.places.emplace(guid, CapturePlace(r, batch.captureMap));
+                    try { batch.captureTarget = r.PropertyValue<std::uint64_t>(event.reply, "tarId"); }
+                    catch (...) {} // Missing target must not discard a successful catch.
+                }
                 break;
             case EventKind::EggFinish:
                 if (!event.self || r.TypeName(event.self) != hatchFinish) return Ok();

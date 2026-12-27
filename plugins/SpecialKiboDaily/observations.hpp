@@ -53,6 +53,9 @@ struct GroupSweep {
 struct Cursor {
     std::uint64_t world{}, nextPoint{};
     std::int32_t next{}, markers{};
+    // Only track live identities in this scene. A disappearing actor is never a death.
+    struct Live { std::uint64_t uuid{}; Seen seen; };
+    std::map<std::int32_t, Live> nextLiving;
     GroupSweep local;
     std::map<std::int32_t, GroupSweep> remote;
     std::map<std::uint64_t, Round> points;
@@ -159,20 +162,25 @@ inline std::optional<bool> IsOverworld(Runtime& r, std::uint64_t* world = nullpt
 
 // Called only from the Game-domain death observer. Damage type and killer
 // are irrelevant. A disappearance or an inactive group never calls this.
-inline Seen Defeat(Runtime& r, Object* handle, Object* data, Object* config, Cursor* cursor) {
+inline Seen Defeat(Runtime& r, Object* data, Object* config, Cursor* cursor) {
     constexpr auto specialType = "Lens.Gameplay.Modules.BigWorld.EMonsterSpecialType";
     std::uint64_t world{};
-    if (!handle || !config || !IsOverworld(r, &world).value_or(false) || !r.Is(data, r.Class(monsterType)) ||
-        !r.Value<bool>(r.Invoke(r.Method(monsterType, "get_IsWorldMonster", "System.Boolean"), data))) return {};
-    const auto id = r.Read<std::uint64_t>(data, r.Field(monsterType, "UUID", "System.UInt64"));
+    if (!config || !IsOverworld(r, &world).value_or(false) || !r.Is(data, r.Class(monsterType))) return {};
+    // Same scene contract as ExplorationTools' live monster list.
+    if (r.Value<std::int32_t>(r.Invoke(r.Method("Lens.Gameplay.Modules.BigWorld.WorldEntityData",
+            "get_worldId", "System.Int32"), data)) != static_cast<std::int32_t>(world)) return {};
+    const auto id = r.Read<std::uint64_t>(data, "UUID", "System.UInt64");
     const auto kind = r.Value<std::int32_t>(r.Invoke(r.Method(monsterType, "get_SpecialTypeParam", specialType),
                                                      data), specialType);
     if (!id || kind < 0 || kind > 5) return {};
-    const auto pet = r.Value<std::int32_t>(r.Invoke(r.Method(enemyType, "GetBasePetId", "System.Int32"), config));
+    // Match GlobalExtermination for ordinary monsters; variants use the base species.
+    auto pet = r.Value<std::int32_t>(r.Invoke(r.Method(enemyType, "get_petId", "System.Int32"), config));
+    if (kind || pet <= 0) pet = r.Value<std::int32_t>(r.Invoke(r.Method(enemyType, "GetBasePetId", "System.Int32"), config));
     if (pet <= 0) return {};
     if (!kind) return {world, id, pet, 0, 0, 7};
     auto seen = SeeActor(r, data, world, id, pet, static_cast<std::uint32_t>(kind), cursor);
     seen.source = 7;
+    seen.actor = id;
     return seen;
 }
 
@@ -447,7 +455,7 @@ inline void CachedGroups(Runtime& r, Cursor& cursor, MapScan& scan, std::vector<
     }
 }
 
-inline void Nearby(Runtime& r, Cursor& cursor, std::vector<Seen>& sightings) {
+inline void Nearby(Runtime& r, Cursor& cursor, std::vector<Seen>& sightings, std::vector<Seen>& deaths) {
     constexpr auto entities = "Lens.Gameplay.Modules.BigWorld.EntityManager";
     constexpr auto handleType = "Lens.Gameplay.Modules.BigWorld.EntityHandle";
     constexpr auto entityType = "Lens.Gameplay.Modules.BigWorld.Entity";
@@ -461,7 +469,7 @@ inline void Nearby(Runtime& r, Cursor& cursor, std::vector<Seen>& sightings) {
     if (!list) return;
     auto* listClass = r.Api().v1.il2cpp_object_get_class(list);
     const auto count = r.Value<std::int32_t>(r.Invoke(r.Method(listClass, "get_Count", "System.Int32"), list));
-    if (count <= 0 || count > 100000) return;
+    if (count < 0 || count > 100000) return;
 
     const auto* item = r.Method(listClass, "get_Item", handleType, {"System.Int32"});
     const auto* valid = r.Method(handleType, "IsValid", "System.Boolean");
@@ -474,6 +482,31 @@ inline void Nearby(Runtime& r, Cursor& cursor, std::vector<Seen>& sightings) {
     const auto* getPet = r.Method(configType, "GetBasePetId", "System.Int32");
     const auto* getSpecial = r.Method(monster, "get_SpecialTypeParam", specialType);
 
+    const auto* worldId = r.Method("Lens.Gameplay.Modules.BigWorld.WorldEntityData", "get_worldId", "System.Int32");
+    const auto* getOrdinary = r.Method(configType, "get_petId", "System.Int32");
+    const auto* isDead = r.TryMethod(entities, "IsEntityDead", "System.Boolean", {"System.Int32"}, true);
+    const auto* entityId = r.Method("Lens.Gameplay.Modules.BigWorld.BaseData", "get_entityId", "System.Int32");
+    // CombatTools' aura can finish an actor before GetAllMonsters runs
+    // again. Check the prior batch once, even if the new list is empty.
+    // A missing handle alone proves nothing. Reject reused entity IDs.
+    if (isDead && !cursor.nextLiving.empty()) {
+        const auto* find = r.Method(entities, "GetEntity", handleType, {"System.Int32"}, true);
+        auto previous = std::move(cursor.nextLiving);
+        cursor.nextLiving.clear();
+        for (const auto& [index, live] : previous) {
+            auto lookup = index;
+            if (!r.Value<bool>(r.Invoke(isDead, nullptr, {&lookup}))) continue;
+            auto* old = r.Invoke(find, nullptr, {&lookup});
+            if (old && r.Value<bool>(r.Invoke(valid, old))) {
+                auto* actor = r.Invoke(entity, old);
+                auto* row = actor ? r.Read<Object*>(actor, data) : nullptr;
+                if (!row || !r.Is(row, monster) || r.Read<std::uint64_t>(row, uuid) != live.uuid) continue;
+            }
+            auto event = live.seen;
+            event.actor = live.uuid;
+            deaths.push_back(event);
+        }
+    }
     constexpr std::int32_t batchLimit = 180;
     const auto batch = std::min(count, batchLimit);
     if (cursor.next >= count) cursor.next = 0;
@@ -485,30 +518,45 @@ inline void Nearby(Runtime& r, Cursor& cursor, std::vector<Seen>& sightings) {
         auto* actor = r.Invoke(entity, handle);
         if (!actor) continue;
         auto* row = r.Read<cabbird::plugins::native::Object*>(actor, data);
-        if (!r.Is(row, monster) || !r.Value<bool>(r.Invoke(inWorld, row))) continue;
-        const auto type = r.Value<std::int32_t>(r.Invoke(getSpecial, row), specialType);
-        if (type < 1 || type > 5) continue;
+        if (!r.Is(row, monster)) continue;
         const auto key = r.Read<std::uint64_t>(row, uuid);
         if (!key) continue;
+        const auto type = r.Value<std::int32_t>(r.Invoke(getSpecial, row), specialType);
+        if (type < 0 || type > 5) continue;
+        auto index = r.Value<std::int32_t>(r.Invoke(entityId, row));
+        if (index <= 0 || (isDead && r.Value<bool>(r.Invoke(isDead, nullptr, {&index})))) continue;
         auto* config = r.Invoke(getConfig, row);
         if (!config) continue;
-        const auto species = r.Value<std::int32_t>(r.Invoke(getPet, config));
+        const bool tracked = isDead && r.Value<std::int32_t>(r.Invoke(worldId, row)) == static_cast<std::int32_t>(id);
+        if (!type && !tracked) continue;
+        auto species = type ? 0 : r.Value<std::int32_t>(r.Invoke(getOrdinary, config));
+        if (species <= 0) species = r.Value<std::int32_t>(r.Invoke(getPet, config));
         if (species <= 0) continue;
-        sightings.push_back(SeeActor(r, row, id, key, species, static_cast<std::uint32_t>(type), &cursor));
+        auto seen = type ? SeeActor(r, row, id, key, species, static_cast<std::uint32_t>(type), &cursor)
+                         : Seen{id, key, species, 0};
+        if (type && r.Value<bool>(r.Invoke(inWorld, row))) sightings.push_back(seen);
+        if (tracked) {
+            seen.source = 7;
+            cursor.nextLiving[index] = {key, seen};
+        }
     }
 }
 
 // Game domain. A missing binding in one source cannot discard data already
 // obtained from the others. No map requests, object queries or movement.
-inline std::vector<Seen> Observe(Runtime& r, Cursor& cursor) {
+inline std::vector<Seen> Observe(Runtime& r, Cursor& cursor, std::vector<Seen>& deaths) {
     cursor.partial = false;
     cursor.observing = false;
     std::uint64_t world{};
-    if (!IsOverworld(r, &world).value_or(false)) return {};
+    if (!IsOverworld(r, &world).value_or(false)) {
+        cursor.nextLiving.clear();
+        return {};
+    }
     if (world != cursor.world) {
         cursor.world = world;
         cursor.next = 0;
         cursor.local = {};
+        cursor.nextLiving.clear();
         cursor.remote.clear();
     }
     std::vector<Seen> sightings;
@@ -520,7 +568,7 @@ inline std::vector<Seen> Observe(Runtime& r, Cursor& cursor) {
         try { CachedGroups(r, cursor, scan, sightings); } catch (...) { cursor.partial = true; }
         scan.CheckCleared();
     }
-    try { Nearby(r, cursor, sightings); } catch (...) { cursor.partial = true; }
+    try { Nearby(r, cursor, sightings, deaths); } catch (...) { cursor.partial = true; }
     // Each enemy group has one SpecialIndex. A map marker can lag behind
     // the current group, and a nearby entity is the most direct evidence.
     // Keep the last source for each point, leaving UUID-only actors separate.
@@ -539,8 +587,10 @@ inline std::vector<Seen> Observe(Runtime& r, Cursor& cursor) {
         sightings[used++] = seen;
     }
     sightings.resize(used);
+    // Only the point timeline proves a renewal. The journal resolves first
+    // sightings per map, after combining cached groups, markers and actors.
     for (auto& seen : sightings)
-        seen.source = !cursor.initialScanDone ? 8 : seen.spawn > 1 ? 9 : 3;
+        if (cursor.initialScanDone && seen.spawn > 1) seen.source = 9;
     cursor.observing = scan.service && !cursor.partial && scan.markersReady && cursor.markersRead && scan.groupsRead;
     if (cursor.observing) cursor.initialScanDone = true;
     return sightings;

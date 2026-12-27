@@ -492,7 +492,7 @@ cabbird_add_plugin(SpecialKiboDaily
     MANIFEST plugins/SpecialKiboDaily/manifest.json
     PACKAGE_NAME SpecialKiboDaily)
 target_link_libraries(SpecialKiboDaily PRIVATE nlohmann_json::nlohmann_json cabbird_miniz winhttp bcrypt)
-# Public site only. Sharing requires in-plugin confirmation for this origin.
+# Public site only. Sharing defaults on for new profiles and can be disabled in Community.
 # Distributors may explicitly set the cache entry to "" for an offline build.
 set(CABBIRD_KIBO_STATS_ORIGIN "https://kibo-daily-production.up.railway.app" CACHE STRING "Community Kibo Daily HTTPS origin, empty for offline only")
 if(NOT CABBIRD_KIBO_STATS_ORIGIN STREQUAL "" AND NOT

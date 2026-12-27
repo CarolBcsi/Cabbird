@@ -1,5 +1,7 @@
 # 日服游戏更新后的 metadata dump 指引
 
+奇波日报日服 35107086 复核见 .temp/dec27/share-client/verify_jp.py。dump.cs 第 202056 行 EnemyUnit.OnEntityDead，第 264517 行 AliveData.get_aliveState，第 323926 行 WorldEntityData.get_worldId，第 332410 行 EntityManager.IsEntityDead。第 264872 行 SetAliveState 虽有声明，1.3.3 已撤掉该回调。家园工坊 ReqProductFinishByPGuidList 对应 SCProductFinish，不能靠安排蛋推定孵化成功，另核第 2246747 行 BatchHatchResult 的蛋与个体配对，仍需用户验证实际领取路径。
+
 ## 2026-12-27 组合插件与 PR 复核
 
 沿用下节配对的 JP 35107086 输入。以下行号对应 `.temp/ap-metadata-output/current-jp-35107086-2026-12-17/dump.cs`，表名对应 `D:/AzurPro/AzurPromiliaData/JP/tables/`。未重新提取或操作游戏进程。
