@@ -7,7 +7,9 @@
 // under the plugin's state directory, named by a hash of the account so no account id is stored.
 // The window only reads published snapshots and hands commands back through atomics.
 #include "cabbird/plugin_support/automation.hpp"
+#include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
+#include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "cabbird/sdk/services/plugin_state.h"
@@ -53,21 +55,27 @@ struct Settings {
     double replyTimeout{8.0};
     int autoCapture{1};
     int nameLanguage{-1};   // 0 the game client's own names, 1 Simplified Chinese, 2 Traditional Chinese; -1 follows the UI
+    int filter{}; // All, SR and above, or SSR
+    std::string search;
     bool operator==(const Settings&) const = default;
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, pageDelay, replyTimeout, autoCapture, nameLanguage)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, pageDelay, replyTimeout, autoCapture, nameLanguage, filter, search)
 
 Json Schema() {
-    return ObjectSchema({
+    auto schema = ObjectSchema({
         {"pageDelay", NumberSchema(0.5, 10.0)},
         {"replyTimeout", NumberSchema(3.0, 30.0)},
         {"autoCapture", ToggleSchema()},
         {"nameLanguage", Json{{"type", "integer"}, {"minimum", -1}, {"maximum", 2}}},
     });
+    // A saved profile from before history search still contains the four original fields.
+    schema["properties"]["filter"] = Json{{"type", "integer"}, {"minimum", 0}, {"maximum", 2}};
+    schema["properties"]["search"] = Json{{"type", "string"}, {"maxLength", 95}};
+    return schema;
 }
 bool Valid(const Settings& s) {
     return Range(s.pageDelay, 0.5, 10.0) && Range(s.replyTimeout, 3.0, 30.0) && Toggle(s.autoCapture) &&
-        s.nameLanguage >= -1 && s.nameLanguage <= 2;
+        s.nameLanguage >= -1 && s.nameLanguage <= 2 && s.filter >= 0 && s.filter <= 2 && s.search.size() < 96;
 }
 
 // Why a sync ended early. Negative, so they never collide with anything the game reports.
@@ -189,7 +197,7 @@ struct Context {
     // Render domain.
     Settings draft;
     bool showSettings{};
-    int filter{};   // 0 every pull, 1 SR and SSR, 2 SSR
+    bool showPity{};
     std::uint32_t tab{};
     std::size_t page{};
     struct Cached {
@@ -197,6 +205,10 @@ struct Context {
         std::shared_ptr<const Records> records;
         std::shared_ptr<const Infos> infos;
         gachatracker::Stats stats;
+        std::size_t unknown{};
+        int filter{-1};
+        std::string search;
+        std::vector<std::size_t> shown;
     };
     std::map<std::uint32_t, Cached> stats;
     struct Shown {
@@ -650,25 +662,27 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
 
 // ---------------------------------------------------------------- Render domain
 
-std::string RarityName(int rarity) {
+std::string RarityName(Context& c, int rarity) {
     switch (rarity) {
     case 4: return "SSR";
     case 3: return "SR";
     case 2: return "R";
-    default: return "-";
+    default: return c.text.Text("history.unknown", "Unknown rarity");
     }
 }
-std::string TypeName(const Infos* infos, std::uint32_t type) {
+std::string TypeName(Context& c, const Infos* infos, std::uint32_t type) {
     if (infos) if (const auto found = infos->types.find(type); found != infos->types.end() && !found->second.empty()) return found->second;
-    return "#" + std::to_string(type);
+    return Format(c.text, "fallback.type", "Pool type {0}", {std::to_string(type)});
 }
-std::string ItemName(const Infos& infos, const gachatracker::Item& item) {
+std::string ItemName(Context& c, const Infos& infos, const gachatracker::Item& item) {
     const auto found = infos.items.find(gachatracker::Key(item.type, item.id));
-    return found != infos.items.end() && !found->second.name.empty() ? found->second.name : "#" + std::to_string(item.id);
+    return found != infos.items.end() && !found->second.name.empty() ? found->second.name :
+        Format(c.text, "fallback.reward", "Reward {0}", {std::to_string(item.id)});
 }
-std::string PoolName(const Infos& infos, std::uint32_t pool) {
+std::string PoolName(Context& c, const Infos& infos, std::uint32_t pool) {
     const auto found = infos.pools.find(pool);
-    return found != infos.pools.end() && !found->second.name.empty() ? found->second.name : "#" + std::to_string(pool);
+    return found != infos.pools.end() && !found->second.name.empty() ? found->second.name :
+        Format(c.text, "fallback.pool", "Pool {0}", {std::to_string(pool)});
 }
 std::string Decimal(double value) {
     char text[32]{};
@@ -678,7 +692,7 @@ std::string Decimal(double value) {
 
 std::string SyncText(Context& c, const View& view) {
     const auto& s = view.sync;
-    const auto type = TypeName(view.infos.get(), s.type);
+    const auto type = TypeName(c, view.infos.get(), s.type);
     const auto pages = std::to_string(s.pages), added = std::to_string(s.added);
     if (s.active) {
         if (s.paused) return c.text.Text("sync.paused", "Paused while the game's gacha history page is open");
@@ -712,30 +726,48 @@ void DrawSettings(Context& c, const CabbirdUiServiceV1* ui) {
 
 void DrawPity(Context& c, const CabbirdUiServiceV1* ui, const View& view, std::uint32_t type) {
     const auto& infos = *view.infos;
+    const auto line = [&](const std::string& text) { ui->text_wrapped(ui->user, StringView(text)); };
+    bool any{};
+    const bool visible = ui->begin_child(ui->user, StringView("gacha-pity"), 0, 300, 0) != 0;
+    struct End { const CabbirdUiServiceV1* ui; ~End() { ui->end_child(ui->user); } } end{ui};
+    if (!visible) return;
     for (const auto& pool : view.pools) {
         const auto info = infos.pools.find(pool.id);
         if (info == infos.pools.end() || info->second.gachaType != type) continue;
-        std::string line = PoolName(infos, pool.id);
+        if (any) ui->separator(ui->user);
+        any = true;
+        line(Format(c.text, "pity.pool", "{0} · {1} pulls", {PoolName(c, infos, pool.id), std::to_string(pool.draws)}));
         for (const auto& pity : pool.pities) {
             const auto guarantee = infos.guarantees.find(pity.id);
             if (guarantee == infos.guarantees.end() || guarantee->second.count <= 0) continue;
-            const auto count = std::to_string(pity.count), need = std::to_string(guarantee->second.count);
-            const auto desc = guarantee->second.desc.empty() ? "#" + std::to_string(pity.id)
+            const auto desc = guarantee->second.desc.empty()
+                ? Format(c.text, "pity.rule", "Guarantee {0}", {std::to_string(pity.id)})
                 : gachatracker::PityText(guarantee->second.desc, guarantee->second.count);
-            const std::string_view args[]{desc, count, need};
-            line += "    " + c.text.Format("pity.line", "{0}: {1}/{2}", args);
+            line(Format(c.text, "pity.line", "{0} · {1}/{2}",
+                {desc, std::to_string(pity.count), std::to_string(guarantee->second.count)}));
         }
-        ui->text_wrapped(ui->user, StringView(line));
     }
+    if (!any) line(c.text.Text("pity.empty", "No counters available for this pool type"));
 }
 
 void DrawType(Context& c, const CabbirdUiServiceV1* ui, const View& view, std::uint32_t type) {
+    const auto line = [&](const std::string& text) { ui->text_wrapped(ui->user, StringView(text)); };
     const auto found = view.store.find(type);
     const auto records = found == view.store.end() ? nullptr : found->second;
     const auto& infos = *view.infos;
-    DrawPity(c, ui, view, type);
+    const auto& settings = c.draft;
+    const auto panel = [&](bool pity, const std::string& label) {
+        if (ui->button_selected(ui->user, StringView(label), 0, 0, c.showPity == pity, 1)) c.showPity = pity;
+    };
+    panel(false, c.text.Text("tab.history", "Pull history"));
+    ui->same_line(ui->user, 0, 8);
+    panel(true, c.text.Text("tab.pity", "Pity counters"));
+    if (c.showPity) {
+        DrawPity(c, ui, view, type);
+        return;
+    }
     if (!records || records->empty()) {
-        ui->text(ui->user, StringView(c.text.Text("history.empty", "No records kept; press Sync")));
+        line(c.text.Text("history.empty", "No saved pulls. Select Sync to fetch your history"));
         return;
     }
     auto& cached = c.stats[type];
@@ -744,89 +776,110 @@ void DrawType(Context& c, const CabbirdUiServiceV1* ui, const View& view, std::u
         cached.version = view.version;
         cached.infos = view.infos;
         cached.stats = gachatracker::Compute(*records, infos);
+        cached.unknown = std::count_if(cached.stats.pulls.begin(), cached.stats.pulls.end(),
+            [](const auto& pull) { return pull.rarity < 2 || pull.rarity > gachatracker::kSsr; });
+        cached.filter = -1;
     }
     const auto& s = cached.stats;
-    {
-        const auto total = std::to_string(s.total), ssr = std::to_string(s.ssr), sr = std::to_string(s.sr);
-        const auto since = std::to_string(s.sinceSsr), sinceSr = std::to_string(s.sinceSr);
-        const std::string_view summary[]{total, ssr, sr};
-        ui->text(ui->user, StringView(c.text.Format("stats.summary", "{0} pulls, SSR {1}, SR {2}", summary)));
-        const std::string_view pity[]{since, sinceSr};
-        ui->text(ui->user, StringView(c.text.Format("stats.since", "{0} pulls since the last SSR, {1} since the last SR or better", pity)));
-        if (s.ssr) {
-            const auto per = Decimal(s.perSsr);
-            const auto rate = Decimal(100.0 * s.ssr / s.total);
-            const std::string_view args[]{per, rate};
-            ui->text(ui->user, StringView(c.text.Format("stats.rate", "{0} pulls per SSR, SSR rate {1}%", args)));
-        }
-        if (s.upPools) {
-            const auto lost = std::to_string(s.lost), all = std::to_string(s.upPools);
-            const std::string_view args[]{lost, all};
-            ui->text(ui->user, StringView(c.text.Format("stats.lost", "Off-banner SSR: {0} of {1}", args)));
-        }
+    line(Format(c.text, "stats.summary", "{0} pulls · SSR {1} · SR {2}",
+        {std::to_string(s.total), std::to_string(s.ssr), std::to_string(s.sr)}));
+    if (cached.unknown) {
+        line(Format(c.text, "stats.unknown", "Rarity missing for {0} pulls. Rates and gaps may be incomplete",
+            {std::to_string(cached.unknown)}));
     }
-    // Every SSR with the pulls it took, newest first.
-    std::string ssrLine;
-    for (auto pull = s.pulls.rbegin(); pull != s.pulls.rend(); ++pull) {
-        if (pull->rarity < gachatracker::kSsr) continue;
-        if (!ssrLine.empty()) ssrLine += "  ";
-        ssrLine += ItemName(infos, pull->item) + " (" + std::to_string(pull->gap) +
-            (pull->lost ? ", " + c.text.Text("stats.off", "off-banner") : std::string{}) + ")";
+    if (s.ssr) {
+        line(Format(c.text, "stats.since", "Pulls since SSR {0} · Since SR or better {1}",
+            {std::to_string(s.sinceSsr), std::to_string(s.sinceSr)}));
+        line(Format(c.text, "stats.rate", "Average {0} pulls per SSR · SSR rate {1}%",
+            {Decimal(s.perSsr), Decimal(100.0 * s.ssr / s.total)}));
+    } else {
+        line(Format(c.text, "stats.no_ssr", "Pulls without SSR {0} · Without SR or better {1}",
+            {std::to_string(s.sinceSsr), std::to_string(s.sinceSr)}));
     }
-    if (!ssrLine.empty()) ui->text_wrapped(ui->user, StringView(ssrLine));
-    ui->separator(ui->user);
-
-    const auto filterButton = [&](int value, const std::string& label) {
-        if (ui->button_selected(ui->user, StringView(label + "###filter-" + std::to_string(value)), 0, 0, c.filter == value, 1) && c.filter != value) {
-            c.filter = value;
+    if (s.upPools) line(Format(c.text, "stats.lost", "Off-banner SSR {0} of {1}",
+        {std::to_string(s.lost), std::to_string(s.upPools)}));
+    if (ui->input_text) {
+        std::array<char, 96> buffer{};
+        std::copy(settings.search.begin(), settings.search.end(), buffer.begin());
+        if (ui->input_text(ui->user, StringView(c.text.Text("filter.name", "Name or pool")),
+                           buffer.data(), buffer.size(), 0)) {
+            c.draft.search = buffer.data();
             c.page = 0;
         }
-        ui->same_line(ui->user, 0, 8);
+        if (!settings.search.empty()) {
+            ui->same_line(ui->user, 0, 6);
+            if (ui->button_enabled(ui->user, StringView(c.text.Text("filter.clear", "Clear")), 0, 0, 1)) {
+                c.draft.search.clear();
+                c.page = 0;
+            }
+        }
+    }
+    const auto filterButton = [&](int value, const std::string& label) {
+        if (value) ui->same_line(ui->user, 0, 6);
+        if (ui->button_selected(ui->user, StringView(label + "###filter-" + std::to_string(value)),
+                0, 0, settings.filter == value, 1) && settings.filter != value) {
+            c.draft.filter = value;
+            c.page = 0;
+        }
     };
     filterButton(0, c.text.Text("filter.all", "All"));
     filterButton(1, c.text.Text("filter.sr", "SR and SSR"));
-    filterButton(2, c.text.Text("filter.ssr", "SSR"));
-    // Newest first; the number is the pull's place in this gacha type's history.
-    std::vector<std::size_t> shown;
-    for (std::size_t n = s.pulls.size(); n-- > 0;) {
-        const auto rarity = s.pulls[n].rarity;
-        if (c.filter == 0 || (c.filter == 1 && rarity >= gachatracker::kSr) || (c.filter == 2 && rarity >= gachatracker::kSsr)) shown.push_back(n);
-    }
-    const auto pages = std::max<std::size_t>(1, (shown.size() + kPageRows - 1) / kPageRows);
-    c.page = std::min(c.page, pages - 1);
-    if (ui->button_enabled(ui->user, StringView("<##-"), 0, 0, c.page > 0)) --c.page;
-    ui->same_line(ui->user, 0, 8);
-    if (ui->button_enabled(ui->user, StringView(">##+"), 0, 0, c.page + 1 < pages)) ++c.page;
-    ui->same_line(ui->user, 0, 8);
-    ui->text(ui->user, StringView(std::to_string(c.page + 1) + "/" + std::to_string(pages)));
+    filterButton(2, c.text.Text("filter.ssr", "SSR only"));
 
-    static_cast<void>(ui->begin_child(ui->user, StringView("gacha-history"), 0, 0, 0));
-    struct EndChild final { const CabbirdUiServiceV1* ui; ~EndChild() { ui->end_child(ui->user); } } endChild{ui};
-    if (!ui->begin_table(ui->user, StringView("gacha-history-table"), 5, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) return;
-    struct EndTable final { const CabbirdUiServiceV1* ui; ~EndTable() { ui->end_table(ui->user); } } endTable{ui};
-    const auto cell = [&](const std::string& value) { ui->table_next_column(ui->user); ui->text(ui->user, StringView(value)); };
-    ui->table_next_row(ui->user);
-    cell(c.text.Text("col.number", "No."));
-    cell(c.text.Text("col.time", "Time"));
-    cell(c.text.Text("col.name", "Name"));
-    cell(c.text.Text("col.rarity", "Rarity"));
-    cell(c.text.Text("col.pool", "Pool"));
-    const auto off = c.text.Text("stats.off", "off-banner");
-    for (std::size_t i = c.page * kPageRows; i < shown.size() && i < (c.page + 1) * kPageRows; ++i) {
+    // Keep the original draw numbers and gaps. Changing a filter never changes the totals.
+    auto& shown = cached.shown;
+    if (cached.filter != settings.filter || cached.search != settings.search) {
+        shown.clear();
+        const auto match = [&](const std::string& name) {
+            return ui->filter_match ? ui->filter_match(ui->user, StringView(settings.search), StringView(name)) != 0
+                                    : name.find(settings.search) != std::string::npos;
+        };
+        for (std::size_t n = s.pulls.size(); n-- > 0;) {
+            const auto& pull = s.pulls[n];
+            if ((settings.filter == 1 && pull.rarity < gachatracker::kSr) ||
+                (settings.filter == 2 && pull.rarity < gachatracker::kSsr)) continue;
+            if (!settings.search.empty() && !match(ItemName(c, infos, pull.item)) &&
+                !match(PoolName(c, infos, pull.record->poolId))) continue;
+            shown.push_back(n);
+        }
+        cached.search = settings.search;
+        cached.filter = settings.filter;
+    }
+    if (shown.empty()) {
+        line(c.text.Text("filter.none", "No matching pulls. Clear the search or select All"));
+        return;
+    }
+    if (shown.size() <= kPageRows)
+        line(Format(c.text, "filter.count", "{0} matching pulls", {std::to_string(shown.size())}));
+    DrawPageControls(ui, c.text, shown.size(), kPageRows, c.page, "gacha-pulls");
+    const auto start = c.page * kPageRows;
+    const auto stop = std::min(shown.size(), start + kPageRows);
+    const auto child = "gacha-history-" + std::to_string(type) + "-" +
+        std::to_string(settings.filter) + "-" + std::to_string(c.page);
+    const bool scroll = stop - start > 3;
+    const bool visible = !scroll || ui->begin_child(ui->user, StringView(child), 0, 320, 0);
+    struct End { const CabbirdUiServiceV1* ui; ~End() { if (ui) ui->end_child(ui->user); } } end{scroll ? ui : nullptr};
+    if (!visible) return;
+    for (auto i = start; i < stop; ++i) {
+        if (i != start) ui->separator(ui->user);
         const auto& pull = s.pulls[shown[i]];
-        ui->table_next_row(ui->user);
-        cell(std::to_string(shown[i] + 1));
-        cell(gachatracker::TimeText(pull.record->time));
-        cell(ItemName(infos, pull.item));
-        cell(RarityName(pull.rarity) + (pull.rarity >= gachatracker::kSsr ? " (" + std::to_string(pull.gap) + (pull.lost ? ", " + off : std::string{}) + ")" : std::string{}));
-        cell(PoolName(infos, pull.record->poolId));
+        auto rarity = RarityName(c, pull.rarity);
+        if (pull.rarity >= gachatracker::kSsr) {
+            const auto gap = std::to_string(pull.gap);
+            rarity = pull.lost ? Format(c.text, "history.off", "Off-banner SSR in {0} pulls", {gap})
+                               : Format(c.text, "history.gap", "SSR in {0} pulls", {gap});
+        }
+        line(Format(c.text, "history.pull", "#{0} · {1} · {2}",
+            {std::to_string(shown[i] + 1), rarity, ItemName(c, infos, pull.item)}));
+        line(Format(c.text, "history.details", "{0} · {1}",
+            {gachatracker::TimeText(pull.record->time), PoolName(c, infos, pull.record->poolId)}));
     }
 }
 
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
-        if (!ui || ui->struct_size < sizeof(*ui) || !c.window.id) return;
+        if (!ui || ui->struct_size < cabbird::plugins::kUiPrefixBytes || !c.window.id) return;
         const automation::WindowFrame frame(c.windows, c.window);
         if (!frame) return;
         c.seenAt.store(GetTickCount64());
@@ -850,23 +903,25 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         if (ui->button_enabled(ui->user, StringView(c.text.Text("action.export", "Export JSON and CSV") + "###export"), 0, 0, ready))
             send(Command::Export);
         ui->same_line(ui->user, 0, 8);
-        if (ui->button_selected(ui->user, StringView(c.text.Text("action.settings", "Settings") + "###settings"), 0, 0, c.showSettings, 1))
+        if (ui->button_selected(ui->user, StringView(c.text.Text("action.settings", "Settings & names") + "###settings"), 0, 0, c.showSettings, 1))
             c.showSettings = !c.showSettings;
-        ui->same_line(ui->user, 0, 16);
         const int language = Language(c, c.draft.nameLanguage);
-        ui->text(ui->user, StringView(c.text.Text("lang.label", "Names")));
-        const std::array<std::pair<const char*, const char*>, 3> languages{{
-            {"lang.game", "Game"}, {"lang.cn", "Simplified Chinese"}, {"lang.tw", "Traditional Chinese"}}};
-        for (int value{}; value < static_cast<int>(languages.size()); ++value) {
-            ui->same_line(ui->user, 0, 8);
-            const auto& [key, fallback] = languages[static_cast<std::size_t>(value)];
-            if (ui->button_selected(ui->user, StringView(c.text.Text(key, fallback) + "###lang-" + std::to_string(value)), 0, 0, language == value, 1))
-                c.draft.nameLanguage = value;
+        if (c.showSettings) {
+            ui->text(ui->user, StringView(c.text.Text("lang.label", "Names")));
+            const std::array<std::pair<const char*, const char*>, 3> languages{{
+                {"lang.game", "Game"}, {"lang.cn", "Simplified Chinese"}, {"lang.tw", "Traditional Chinese"}}};
+            for (int value{}; value < static_cast<int>(languages.size()); ++value) {
+                ui->same_line(ui->user, 0, 8);
+                const auto& [key, fallback] = languages[static_cast<std::size_t>(value)];
+                if (ui->button_selected(ui->user, StringView(c.text.Text(key, fallback) + "###lang-" + std::to_string(value)), 0, 0, language == value, 1))
+                    c.draft.nameLanguage = value;
+            }
+            DrawSettings(c, ui);
+            ui->separator(ui->user);
         }
-        if (c.showSettings) { DrawSettings(c, ui); ui->separator(ui->user); }
 
         if (!view || view->state != View::Ready || !view->infos) {
-            ui->text(ui->user, StringView(view && view->state == View::Loading
+            ui->text_wrapped(ui->user, StringView(view && view->state == View::Loading
                 ? c.text.Text("status.loading", "Reading the saved history")
                 : c.text.Text("status.not-ready", "Gacha data is not available yet")));
         } else {
@@ -879,25 +934,37 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             }
             View named = *view;
             named.infos = shown.localized;
-            if (const auto line = SyncText(c, named); !line.empty()) ui->text(ui->user, StringView(line));
+            if (const auto line = SyncText(c, named); !line.empty()) ui->text_wrapped(ui->user, StringView(line));
             if (const auto exported = c.exported.load(); exported && exported->accountKey == view->accountKey) {
                 const std::string_view args[]{exported->files};
-                ui->text(ui->user, StringView(exported->ok
+                ui->text_wrapped(ui->user, StringView(exported->ok
                     ? c.text.Format("export.done", "Exported to the plugin state folder: {0}", args)
                     : c.text.Text("export.failed", "The export could not be written")));
             }
-            if (ui->begin_tab_bar(ui->user, StringView("gacha-tracker.tabs"), 0)) {
-                struct EndBar final { const CabbirdUiServiceV1* ui; ~EndBar() { ui->end_tab_bar(ui->user); } } bar{ui};
-                // Types the table lists, and any kept in the history that it no longer does.
-                std::set<std::uint32_t> types;
-                for (const auto& [type, name] : named.infos->types) types.insert(type);
-                for (const auto& [type, records] : named.store) if (records && !records->empty()) types.insert(type);
-                for (const auto type : types) {
-                    if (!ui->begin_tab_item(ui->user, StringView(TypeName(named.infos.get(), type) + "###type-" + std::to_string(type)), nullptr, 0, 1)) continue;
-                    struct EndItem final { const CabbirdUiServiceV1* ui; ~EndItem() { ui->end_tab_item(ui->user); } } item{ui};
-                    if (c.tab != type) { c.tab = type; c.page = 0; }
-                    DrawType(c, ui, named, type);
+            // Wrap long pool names instead of making players scroll a tab strip.
+            // Older histories can include a type the client no longer lists.
+            std::set<std::uint32_t> types;
+            for (const auto& [type, name] : named.infos->types) types.insert(type);
+            for (const auto& [type, records] : named.store) if (records && !records->empty()) types.insert(type);
+            if (types.empty()) {
+                ui->text_wrapped(ui->user, StringView(c.text.Text("history.no_pools", "No pools available. Try syncing again")));
+            } else {
+                if (!types.contains(c.tab)) { c.tab = *types.begin(); c.page = 0; }
+                float width{}, height{};
+                if (ui->get_window_size) ui->get_window_size(ui->user, &width, &height);
+                const int columns = std::min(static_cast<int>(types.size()), std::max(2, static_cast<int>(width / 110)));
+                if (ui->begin_table(ui->user, StringView("gacha-pools"), columns, 0, 0, 0)) {
+                    struct End { const CabbirdUiServiceV1* ui; ~End() { ui->end_table(ui->user); } } end{ui};
+                    for (const auto type : types) {
+                        ui->table_next_column(ui->user);
+                        const auto title = TypeName(c, named.infos.get(), type) + "###type-" + std::to_string(type);
+                        if (ui->button_selected(ui->user, StringView(title), -1.f, 0, c.tab == type, 1) && c.tab != type) {
+                            c.tab = type;
+                            c.page = 0;
+                        }
+                    }
                 }
+                DrawType(c, ui, named, c.tab);
             }
         }
         // Settings are handed to the Game domain, which persists them; the window does no I/O.
@@ -974,8 +1041,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         if (!c->core || !c->core->log || !c->core->plugin_directory ||
             !ui || !ui->button || !ui->button_enabled || !ui->button_selected || !ui->checkbox || !ui->slider_float ||
             !ui->text || !ui->text_wrapped || !ui->same_line || !ui->separator ||
-            !ui->begin_child || !ui->end_child || !ui->begin_table || !ui->table_next_row || !ui->table_next_column || !ui->end_table ||
-            !ui->begin_tab_bar || !ui->end_tab_bar || !ui->begin_tab_item || !ui->end_tab_item ||
+            !ui->begin_child || !ui->end_child || !ui->begin_table || !ui->table_next_column || !ui->end_table ||
             !c->windows || !c->windows->register_window || !c->windows->release_window || !c->windows->begin || !c->windows->end ||
             !c->il2cpp || !c->il2cpp->with_runtime_v2 ||
             !c->lifecycle || !c->lifecycle->register_stop_cleanup || !c->lifecycle->unregister_stop_cleanup ||
@@ -1012,7 +1078,7 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
         const auto title = c.text.Text("window.title", "Gacha Tracker");
         spec.title = StringView(title);
         spec.initial_width = 900; spec.initial_height = 620;
-        spec.minimum_width = 560; spec.minimum_height = 320;
+        spec.minimum_width = 320; spec.minimum_height = 320;
         return c.windows->register_window(c.windows->user, &spec, &c.window);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
@@ -1110,7 +1176,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     d->id = StringView(kId);
     d->name = StringView("Gacha Tracker");
     d->author = StringView("Sakuya / CarolBicsi");
-    d->version = StringView("0.1.1");
+    d->version = StringView("0.1.2");
     d->struct_size = sizeof(*d);
     d->api_minor = CABBIRD_PLUGIN_API_V1_MINOR;
     d->on_load = Load;

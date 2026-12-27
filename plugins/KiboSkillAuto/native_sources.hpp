@@ -83,11 +83,13 @@ class Inventory : public Backend {
         bool create{};
         return Call(r,PetManager(),"GetPetItem","Lens.Gameplay.UI.PetData",{ULong,Bool},{&guid,&create});
     }
-    int Stock(int item) {
-        auto* bag = Manager("get_BagMgr","Azur.Gameplay.PlayerModule.BagManager");
+    int Stock(int item,n::Object* bag=nullptr) {
+        if (!bag) bag = Manager("get_BagMgr","Azur.Gameplay.PlayerModule.BagManager");
         return r.Value<int>(Call(r,bag,"getItemNumByItemId",Int,{Int},{&item}));
     }
-    bool Eligible(Guid guid,const Rank& rule) {
+    bool Eligible(Guid guid,const Rank& rule,const std::vector<FormationSlot>& formation) {
+        if (formation.empty() || std::any_of(formation.begin(),formation.end(),
+                [guid](const auto& slot){return slot.pet==guid;})) return false;
         auto* data = PetData(guid);
         if (!data) return false;
         const auto pet = ReadPet(data);
@@ -117,8 +119,12 @@ public:
             return result;
         try {
             if (!book) book = std::make_unique<SourceBook>(ReadBook());
+            std::optional<std::vector<FormationSlot>> formation;
             result.acquisition = std::make_shared<const Acquisition>(Analyze(*book,result.entries,Eggs(),
-                [&](Guid guid,const Rank& rule){return Eligible(guid,rule);}));
+                [&](Guid guid,const Rank& rule){
+                    if (!formation) formation = Formation();
+                    return Eligible(guid,rule,*formation);
+                }));
         } catch (const std::exception& e) {
             // Failure of optional sources must leave the existing skill workflow usable.
             result.sourceError = e.what();
@@ -141,7 +147,7 @@ public:
     }
     void Evolve(Guid guid,int species) {
         n::Require(!Popup("pagePetEvo"),"Close the previous evolution result first");
-        n::Require(book && Eligible(guid,book->ranks.at(species)),"Evolution candidate changed");
+        n::Require(book && Eligible(guid,book->ranks.at(species),Formation()),"Evolution candidate changed");
         Call(r,PetManager(),"ReqRankUpPet",Void,{ULong,Callback},{&guid,nullptr});
     }
     bool CloseEvolution() {
@@ -172,6 +178,12 @@ public:
         }
         std::sort(result.begin(),result.end(),[](const auto& a,const auto& b){return a.guid < b.guid;});
         return result;
+    }
+    CardStock ReadCards() {
+        CardStock stock;
+        auto* bag = Manager("get_BagMgr","Azur.Gameplay.PlayerModule.BagManager");
+        for (std::size_t i=0;i<CardIds.size();++i) stock[i]=Stock(static_cast<int>(CardIds[i]),bag);
+        return stock;
     }
     bool HasCard(std::uint32_t id) { return id && id <= INT32_MAX && Stock(static_cast<int>(id)) > 0; }
     std::uint32_t FreeStake(const std::vector<Egg>& eggs) {

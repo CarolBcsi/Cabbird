@@ -5,7 +5,7 @@
   "description": "Sends favorability gifts to selected heroes with preference priority, max-level anti-overflow, and daily limit protection.",
   "author": "Cabbird / mowuwuwu / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "entry": "plugin.dll",
   "api": { "major": 1, "minMinor": 0, "maxMinor": 0 },
   "games": ["ap"],

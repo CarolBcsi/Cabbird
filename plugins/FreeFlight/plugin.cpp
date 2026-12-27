@@ -1,3 +1,4 @@
+#include "cabbird/plugin_support/hotkey_label.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "cabbird/sdk/services/player_motion.h"
@@ -178,22 +179,8 @@ CabbirdStatusV1 BindHotkey(Context& c, std::uint32_t key) {
     return Ok();
 }
 std::string HotkeyName(Context& c) {
-    const auto key = c.settings.hotkey;
-    if (!key) return c.text.Text("hotkey.none", "Unassigned");
-    const auto scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC_EX);
-    // Extended scan codes distinguish navigation keys from the numeric keypad.
-    const auto parameter = static_cast<LONG>(((scan & 0xffU) << 16U) | ((scan & 0xff00U) ? (1U << 24U) : 0U));
-    wchar_t name[64]{};
-    if (GetKeyNameTextW(parameter, name, static_cast<int>(std::size(name))) > 0) {
-        const auto size = WideCharToMultiByte(CP_UTF8, 0, name, -1, nullptr, 0, nullptr, nullptr);
-        if (size > 1) {
-            std::string result(size, '\0');
-            WideCharToMultiByte(CP_UTF8, 0, name, -1, result.data(), size, nullptr, nullptr);
-            result.pop_back();
-            return result;
-        }
-    }
-    return Format(c.text, "hotkey.key", "Key {0}", {std::to_string(key)});
+    if (!c.settings.hotkey) return c.text.Text("hotkey.none", "Unassigned");
+    return cabbird::plugins::KeyName(c.text, c.settings.hotkey);
 }
 bool ReleaseMotion(Context& c) noexcept {
     if (!c.motionLease.id) return true;
@@ -262,7 +249,7 @@ void DrawHotkey(Context& c) {
             c.captureInput = input;
         }
     }
-    auto label = c.capturingHotkey ? c.text.Text("hotkey.capture", "Press a key...") :
+    auto label = c.capturingHotkey ? c.text.Text("hotkey.capture", "Press a key (Esc cancels, Backspace unbinds)") :
         Format(c.text, "settings.hotkey", "Toggle hotkey: {0}", {HotkeyName(c)});
     label += "###free-flight.hotkey";
     if (c.ui->button(c.ui->user, StringView(label), 0, 0)) {
@@ -487,7 +474,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     descriptor->id = StringView("cabbird.free-flight"); descriptor->name = StringView("Free Flight");
-    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.0.1");
+    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.0.2");
     descriptor->on_load = Load; descriptor->on_start = Start; descriptor->on_stop = Stop;
     descriptor->on_unload = Unload; descriptor->on_update = Update; descriptor->on_draw = Draw;
     return Ok();

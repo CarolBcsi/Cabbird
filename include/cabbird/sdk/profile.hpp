@@ -175,7 +175,7 @@ private:
     try {
         const auto profiles = host.Query<CabbirdProfileServiceV1>(CABBIRD_PROFILE_SERVICE_V1_ID);
         const auto json = host.Query<CabbirdJsonServiceV1>(CABBIRD_JSON_SERVICE_V1_ID);
-        if (!profiles || profiles->struct_size < sizeof(CabbirdProfileServiceV1) ||
+        if (!profiles || profiles->struct_size < offsetof(CabbirdProfileServiceV1, client) ||
             profiles->load == nullptr || !json || json->struct_size < sizeof(CabbirdJsonServiceV1) ||
             json->release == nullptr || json->object_find == nullptr || json->array_item == nullptr ||
             json->array_size == nullptr || json->object_size == nullptr || json->object_key_at == nullptr ||

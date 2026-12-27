@@ -1,6 +1,7 @@
 #include <cctype>
 
 #include "cabbird/plugin_support/spatial.hpp"
+#include "cabbird/plugin_support/page_controls.hpp"
 
 namespace {
 using namespace cabbird::plugins;
@@ -41,6 +42,7 @@ struct Model {
     std::shared_ptr<const EntityFrame> entities;
     std::shared_ptr<const EntityIdentities> identities;
 };
+enum class Panel { List, Filters, Move };
 struct Context {
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
     cabbird::sdk::Localizer text;
@@ -51,6 +53,7 @@ struct Context {
     const CabbirdUnityEntitiesServiceV1* entities{};
     const CabbirdUnityTransformServiceV1* transforms{};
     Settings settings;
+    Panel panel{};
     std::optional<std::array<double, 3>> invalidPosition;
     std::atomic<MoveState> lastMove{MoveState::Idle};
     std::atomic_bool tracking{}, refresh{}, busy{};
@@ -206,144 +209,170 @@ void DrawContent(Context& c) {
     const auto model = c.model.load();
     const bool live = model && PlayerValid(model->player);
     const bool available = live && !c.busy.load() && c.transforms && c.entities && c.mover.Available();
-    ui->checkbox(ui->user, StringView(c.text.Text("settings.track", "Refresh entity list every second")),
-                 &s.track);
-    if (ui->button_enabled(ui->user, StringView(c.text.Text("action.refresh", "Refresh entity list")), 0, 0,
-                           live && c.entities)) {
-        c.lastMove.store(MoveState::Idle);
-        c.refresh.store(true);
-    }
-    auto check = [&](const char* key, const char* english, int& value) {
-        ui->checkbox(ui->user, StringView(c.text.Text(key, english)), &value);
+    const auto show = ui->text_wrapped ? ui->text_wrapped : ui->text;
+    const auto line = [&](const std::string& label) { show(ui->user, StringView(label)); };
+    const auto same = [&] { if (ui->same_line) ui->same_line(ui->user, 0, -1); };
+    const auto button = [&](const std::string& label, bool enabled = true) {
+        return ui->button_enabled(ui->user, StringView(label), 0, 0, enabled) != 0;
     };
-    check("kind.unknown", "Unclassified", s.categories[0]);
-    check("kind.player", "Players and roles", s.categories[1]);
-    check("kind.monster", "Monsters", s.categories[2]);
-    check("kind.npc", "NPCs", s.categories[3]);
-    check("kind.world", "World objects", s.categories[4]);
-    check("settings.search_enabled", "Filter by name", s.searchEnabled);
-    if (s.searchEnabled) {
+    const auto tab = [&](const std::string& label, Panel page) {
+        if (ui->button_selected ? ui->button_selected(ui->user, StringView(label), 0, 0, c.panel == page, 1)
+                                : button(label, c.panel != page)) c.panel = page;
+    };
+    tab(c.text.Text("panel.entities", "Targets"), Panel::List);
+    same();
+    tab(c.text.Text("panel.filters", "Filters"), Panel::Filters);
+    same();
+    tab(c.text.Text("panel.move", "Move to coordinates"), Panel::Move);
+    const auto moveState = c.lastMove.load();
+    if (moveState == MoveState::Held) line(c.text.Text("result.held", "Target position verified"));
+    else if (moveState == MoveState::Pending) line(c.text.Text("result.pending", "Checking target position"));
+    else if (const auto error = MoveFailure(c, moveState); !error.empty()) line(error);
+    if (c.panel == Panel::Filters) {
+        auto check = [&](const char* key, const char* english, int& value) {
+            if (ui->checkbox(ui->user, StringView(c.text.Text(key, english)), &value)) s.page = 0;
+        };
+        check("kind.unknown", "Unclassified", s.categories[0]);
+        same();
+        check("kind.player", "Players and roles", s.categories[1]);
+        same();
+        check("kind.monster", "Monsters", s.categories[2]);
+        same();
+        check("kind.npc", "NPCs", s.categories[3]);
+        same();
+        check("kind.world", "World objects", s.categories[4]);
+        if (ui->slider_float(ui->user, StringView(c.text.Text("settings.maximum_distance", "Distance from you (m), 0 = any")),
+                              &s.maximumDistance, 0, 10000)) s.page = 0;
+        ui->slider_float(ui->user, StringView(c.text.Text("settings.landing_height", "Height relative to you (m)")),
+                         &s.landingHeight, -2, 5);
+        if (ui->input_uint32(ui->user, StringView(c.text.Text("settings.page_size", "Rows per page (1-64)")),
+                             &s.pageSize, 1, 4)) {
+            s.pageSize = std::clamp(s.pageSize, 1u, 64u);
+            s.page = 0;
+        }
+        return;
+    }
+    if (c.panel == Panel::List) {
+        if (button(c.text.Text("action.refresh", "Refresh targets"), live && c.entities)) {
+            c.lastMove.store(MoveState::Idle);
+            c.refresh.store(true);
+        }
+        same();
+        ui->checkbox(ui->user, StringView(c.text.Text("settings.track", "Refresh every second")), &s.track);
         std::array<char, 256> input{};
         std::memcpy(input.data(), s.search.data(), s.search.size());
-        if (ui->input_text(ui->user, StringView(c.text.Text("settings.search", "Name contains")),
-                           input.data(), input.size(), 0))
+        if (ui->input_text(ui->user, StringView(c.text.Text("settings.search", "Find by name")), input.data(), input.size(), 0)) {
             s.search = input.data();
-    }
-    ui->slider_float(
-        ui->user,
-        StringView(c.text.Text("settings.maximum_distance", "Maximum player distance (0 = unlimited)")),
-        &s.maximumDistance, 0, 10000);
-    ui->slider_float(ui->user,
-                     StringView(c.text.Text("settings.landing_height", "Landing height above player (m)")),
-                     &s.landingHeight, -2, 5);
-    ui->input_uint32(ui->user, StringView(c.text.Text("settings.page_size", "Rows per page")), &s.pageSize, 1,
-                     4);
-    s.pageSize = std::clamp(s.pageSize, 1u, 64u);
-    const auto frame = model ? model->entities : nullptr;
-    if (!frame) c.selected = 0;
-    if (frame) {
-        if (c.selectedScene != model->player.generation) {
-            c.selected = 0;
-            c.selectedScene = model->player.generation;
+            s.searchEnabled = !s.search.empty();
+            s.page = 0;
         }
-        std::vector<const EntityRow*> rows;
-        rows.reserve(frame->rows.size());
-        for (const auto& row : frame->rows)
-            if (Matches(s, row, model->player))
-                rows.push_back(&row);
-        const auto movable = [&](const EntityRow& row) {
-            return available && model->identities && model->identities->contains(row.entity.entity_id);
-        };
-        const auto pages = std::max<std::size_t>(1, (rows.size() + s.pageSize - 1) / s.pageSize);
-        const auto page = std::min<std::size_t>(s.page, pages - 1);
-        ui->text(
-            ui->user,
-            StringView(Format(c.text, "table.summary", "{0} matching entities; page {1}/{2}",
-                              {std::to_string(rows.size()), std::to_string(page + 1), std::to_string(pages)})));
-        bool selectedPresent{};
-        for (const auto* row : rows)
-            if (row->entity.entity_id == c.selected && model->identities &&
-                model->identities->contains(c.selected) &&
-                model->identities->at(c.selected) == c.selectedIdentity)
-                selectedPresent = true;
-        if (!selectedPresent)
-            c.selected = 0;
-        for (std::size_t index = page * s.pageSize; index < std::min(rows.size(), (page + 1) * s.pageSize);
-             ++index) {
-            const auto& row = *rows[index];
-            const auto id = std::to_string(row.entity.entity_id);
-            const auto name = row.label.empty() ? c.text.Text("table.unnamed", "Unnamed entity") : row.label;
-            ui->text(ui->user, StringView(name));
-            ui->text(ui->user, StringView(Format(c.text, "table.bounds", "Bounds center: ({0}, {1}, {2})",
-                                                 {Number(row.entity.bounds_center[0], 1),
-                                                  Number(row.entity.bounds_center[1], 1),
-                                                  Number(row.entity.bounds_center[2], 1)})));
-            if (ui->button_enabled(ui->user,
-                                   StringView(c.text.Label("action.select", "Select entity", "select-" + id)),
-                                   0, 0, model->identities && model->identities->contains(row.entity.entity_id))) {
-                c.selected = row.entity.entity_id;
-                c.selectedIdentity = model->identities->at(c.selected);
-                c.lastMove.store(MoveState::Idle);
+        if (!s.search.empty()) {
+            if (ui->checkbox(ui->user, StringView(c.text.Text("settings.search_enabled", "Filter by this name")), &s.searchEnabled)) s.page = 0;
+            same();
+            if (button(c.text.Text("action.clear", "Clear search"))) {
+                s.search.clear();
+                s.searchEnabled = 0;
+                s.page = 0;
             }
-            if (ui->button_enabled(ui->user,
-                                   StringView(c.text.Label("action.bring", "Bring to player", "bring-" + id)),
-                                   0, 0, movable(row)))
-                Queue(c, *model, row.entity.entity_id, MoveKind::ToPlayer);
         }
-        if (ui->button_enabled(ui->user, StringView(c.text.Text("table.previous", "Previous page")), 0, 0,
-                               page > 0))
-            s.page = static_cast<std::uint32_t>(page - 1);
-        if (ui->button_enabled(ui->user, StringView(c.text.Text("table.next", "Next page")), 0, 0,
-                               page + 1 < pages))
-            s.page = static_cast<std::uint32_t>(page + 1);
-        if (ui->button_enabled(
-                ui->user,
-                StringView(c.text.Text("action.nearest", "Bring nearest matching entity to player")), 0, 0,
-                available && std::any_of(rows.begin(), rows.end(), [&](const auto* row) { return movable(*row); }))) {
-            const EntityRow* nearest{};
-            double best{};
-            for (const auto* row : rows)
-                if (movable(*row)) {
-                    const auto distance = Distance(row->entity.bounds_center, model->player.position);
-                    if (!nearest || distance < best) {
-                        nearest = row;
-                        best = distance;
-                    }
-                }
-            if (nearest)
-                Queue(c, *model, nearest->entity.entity_id, MoveKind::ToPlayer);
+    }
+    const auto frame = model ? model->entities : nullptr;
+    if (!frame || c.selectedScene != model->player.generation) {
+        c.selected = 0;
+        if (model) c.selectedScene = model->player.generation;
+    }
+    const auto known = [&](const EntityRow& row) {
+        return model->identities && model->identities->contains(row.entity.entity_id);
+    };
+    const auto name = [&](const EntityRow& row) {
+        return row.label.empty() ? c.text.Text("table.unnamed", "Unnamed target") : row.label;
+    };
+    const EntityRow* chosen{};
+    const EntityRow* nearest{};
+    double best{};
+    std::vector<const EntityRow*> rows;
+    if (frame) {
+        rows.reserve(frame->rows.size());
+        for (const auto& row : frame->rows) {
+            if (!Matches(s, row, model->player)) continue;
+            rows.push_back(&row);
+            if (!known(row)) continue;
+            if (row.entity.entity_id == c.selected && model->identities->at(c.selected) == c.selectedIdentity)
+                chosen = &row;
+            if (live) {
+                const auto distance = Distance(row.entity.bounds_center, model->player.position);
+                if (!nearest || distance < best) { nearest = &row; best = distance; }
+            }
         }
+    }
+    if (!chosen) c.selected = 0;
+    if (c.panel == Panel::Move) {
+        if (chosen) line(Format(c.text, "status.selected", "Target: {0}", {name(*chosen)}));
+        else if (button(c.text.Text("action.choose", "Choose a target first"))) c.panel = Panel::List;
+        ui->checkbox(ui->user, StringView(c.text.Text("settings.relative", "Offset from the target's position")), &s.relative);
+        auto position = c.invalidPosition.value_or(s.position);
+        ui->input_double(ui->user, StringView(c.text.Text("settings.x", "X")), &position[0], 0, 0);
+        ui->input_double(ui->user, StringView(c.text.Text("settings.y", "Y (up)")), &position[1], 0, 0);
+        ui->input_double(ui->user, StringView(c.text.Text("settings.z", "Z")), &position[2], 0, 0);
+        if (ValidVector(position.data())) {
+            s.position = position;
+            c.invalidPosition.reset();
+        } else {
+            c.invalidPosition = position;
+            line(MoveFailure(c, MoveState::Invalid));
+        }
+        const auto label = s.relative ? c.text.Text("action.offset", "Move by this offset") : c.text.Text("action.move", "Move to these coordinates");
+        if (button(label, available && !c.invalidPosition && chosen))
+            Queue(c, *model, c.selected, s.relative ? MoveKind::Relative : MoveKind::Absolute);
+        return;
+    }
+    if (!frame) {
+        line(c.text.Text("table.empty", "Enter the world and refresh targets"));
+        return;
+    }
+    if (rows.empty()) {
+        line(c.text.Text("table.no_match", "No targets. Check filters and refresh"));
+        return;
+    }
+    if (!live) line(c.text.Text("table.empty", "Enter the world and refresh targets"));
+    else if (!nearest) line(c.text.Text("table.unavailable", "Refresh targets to check which ones can move"));
+    if (nearest) {
+        if (button(c.text.Text("action.nearest", "Bring nearest to me"), available))
+            Queue(c, *model, nearest->entity.entity_id, MoveKind::ToPlayer);
+        same();
+        line(Format(c.text, "table.nearest", "{0} · {1} m", {name(*nearest), Number(best, 1)}));
     }
     ui->separator(ui->user);
-    std::string selectedName = c.text.Text("status.none", "None");
-    if (frame)
-        for (const auto& row : frame->rows)
-            if (row.entity.entity_id == c.selected) {
-                selectedName = row.label.empty() ? c.text.Text("table.unnamed", "Unnamed entity") : row.label;
-                break;
+    std::size_t page = s.page;
+    DrawPageControls(ui, c.text, rows.size(), s.pageSize, page, "entities");
+    s.page = static_cast<std::uint32_t>(page);
+    const auto first = page * s.pageSize;
+    const auto end = std::min(first + s.pageSize, rows.size());
+    const bool scroll = end - first > 3 && ui->begin_child && ui->end_child;
+    if (!scroll || ui->begin_child(ui->user, StringView("entity-targets"), 0, 320, 0)) {
+        for (auto index = first; index < end; ++index) {
+            const auto& row = *rows[index];
+            const auto id = std::to_string(row.entity.entity_id);
+            const auto* center = row.entity.bounds_center;
+            line(live ? Format(c.text, "table.nearest", "{0} · {1} m",
+                               {name(row), Number(Distance(center, model->player.position), 1)}) : name(row));
+            line(Format(c.text, "table.bounds", "Center: {0}, {1}, {2}",
+                        {Number(center[0], 1), Number(center[1], 1), Number(center[2], 1)}));
+            if (nearest && !known(row))
+                line(c.text.Text("table.cannot_move", "Cannot move this target. Try refreshing"));
+            if (button(c.text.Label("action.bring", "Bring to me", "bring-" + id), available && known(row)))
+                Queue(c, *model, row.entity.entity_id, MoveKind::ToPlayer);
+            same();
+            if (button(c.text.Label("action.select", "Set coordinates", "select-" + id), known(row))) {
+                c.selected = row.entity.entity_id;
+                c.selectedIdentity = model->identities->at(c.selected);
+                if (!c.busy.load()) c.lastMove.store(MoveState::Idle);
+                c.panel = Panel::Move;
             }
-    ui->text(ui->user, StringView(Format(
-                           c.text, "status.selected", "Selected entity: {0}",
-                           {selectedName})));
-    auto position = c.invalidPosition.value_or(s.position);
-    ui->input_double(ui->user, StringView(c.text.Text("settings.x", "X")), &position[0], 0, 0);
-    ui->input_double(ui->user, StringView(c.text.Text("settings.y", "Y (up)")), &position[1], 0, 0);
-    ui->input_double(ui->user, StringView(c.text.Text("settings.z", "Z")), &position[2], 0, 0);
-    if (ValidVector(position.data())) {
-        s.position = position;
-        c.invalidPosition.reset();
-    } else {
-        c.invalidPosition = position;
+            if (index + 1 != end) ui->separator(ui->user);
+        }
     }
-    ui->checkbox(ui->user,
-                 StringView(c.text.Text("settings.relative", "Relative to the entity's current world pivot")),
-                 &s.relative);
-    if (ui->button_enabled(ui->user, StringView(c.text.Text("action.move", "Move selected entity")), 0, 0,
-                           available && !c.invalidPosition && c.selected && model->identities &&
-                               model->identities->contains(c.selected)))
-        Queue(c, *model, c.selected, s.relative ? MoveKind::Relative : MoveKind::Absolute);
-    const auto message = MoveFailure(c, c.invalidPosition ? MoveState::Invalid : c.lastMove.load());
-    if (!message.empty()) ui->text(ui->user, StringView(message));
+    if (scroll) ui->end_child(ui->user);
 }
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
     try {
@@ -426,7 +455,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           cabbird::sdk::StringView("cabbird.entity-teleport"),
           cabbird::sdk::StringView("Entity Teleport"),
           cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-          cabbird::sdk::StringView("1.0.1"),
+          cabbird::sdk::StringView("1.0.2"),
           Load,
           Start,
           Stop,

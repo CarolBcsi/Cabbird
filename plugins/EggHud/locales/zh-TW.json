@@ -14,11 +14,11 @@
     "debug.short": "記錄",
     "settings.advanced": "進階篩選",
     "settings.advanced_short": "篩選",
-    "settings.lock": "只顯示最近目標",
-    "settings.lock_short": "最近",
+    "settings.lock": "鎖定單枚奇波蛋",
+    "settings.lock_short": "鎖定",
     "action.next": "下一枚",
     "action.all": "全部",
-    "action.group": "全選",
+    "action.group": "全選本組",
     "action.clear": "清空",
     "action.rare": "高稀有度",
     "egg.bloom": "灼華之蛋",
@@ -60,6 +60,15 @@
     "mark.live": "{0}m",
     "mark.map": "約 {0}m",
     "scan.empty": "目前地圖未發現已確認的奇波蛋",
-    "scan.unavailable": "本次未能完整核實目前地圖的奇波蛋"
+    "scan.unavailable": "本次未能完整核實目前地圖的奇波蛋",
+    "filter.search": "尋找蛋或物種",
+    "filter.reset": "清空搜尋",
+    "filter.none": "目前地圖沒有符合的名稱",
+    "action.clear_group": "清空本組",
+    "action.species_all": "全選所有物種",
+    "action.species_none": "清空所有物種",
+    "scan.compact": "有 {0} 個標記已簡化，查看詳情",
+    "scan.collapse": "收合標記詳情",
+    "filter.additional": "其他在場奇波蛋"
   }
 }

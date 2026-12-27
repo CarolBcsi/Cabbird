@@ -37,6 +37,10 @@
 `input_uint32` 按十进制读取整个输入框的内容, 范围为 `0` 到 `4294967295`. 输入负数或超出上限时, 控件返回 `0` 并保留上一个有效值.
 `step` 为 `0` 时隐藏加减按钮. 按住 Ctrl 时优先使用非零的 `step_fast`. 加减以插件本帧传入的值为准, 到达上下限时停止.
 
+输入框和滑杆会给标签留出空间，窄窗放不下时标签移到上方。开关和按钮的文字可以换行，前一个控件旁边放不下时会转到下一行。标签的隐藏标识保持不变。
+
+传入可关闭标记的模态框可按 Esc 关闭。正在编辑字段或选择下拉项时先退出当前操作。按 Esc 不触发确认，关闭时 `begin_popup_modal` 返回 0，调用方不再调用 `end_popup`。
+
 **容器**：`begin_table`、`table_next_row`、`table_next_column`、`end_table`、
 `begin_menu`、`end_menu`、`open_popup`、`begin_popup_modal`、`end_popup`、
 `close_current_popup`、`begin_tab_bar`、`begin_tab_item`、`end_tab_item`、`end_tab_bar`
@@ -53,6 +57,7 @@
 | `begin_child_auto_fit_y` | 子区域高度随内容增长，受父区域或 `max_height` 限制；与 `end_child` 配对 |
 | `slider_float_enabled` | 保留宿主滑块样式，`enabled == 0` 时禁用交互 |
 | `set_next_item_width` | 设置下一个输入控件或滑块的宽度，负值保留右侧空间 |
+| `overlay_behind_windows` | 在 `on_draw` 切换覆盖层，传 1 放在窗口下方、0 恢复前景，返回旧值或不可用时的 -1 |
 | `overlay_viewport_size` | 取得主视口像素尺寸 |
 | `overlay_glass` / `overlay_glass_ring_sector` | 绘制宿主玻璃材质，返回 1；材质不可用或减少透明效果开启时绘制实色回退并返回 0 |
 | `overlay_rect_filled` / `overlay_line` / `overlay_circle` / `overlay_ring_sector` | 绘制视口覆盖层几何图形 |
@@ -63,6 +68,7 @@
 | `item_hover_fraction` | 可选，在 on_draw 绘制控件或纹理后立即调用。鼠标悬停在该项时返回 1，并写入从左至右 0 到 1 的位置。调用前检查 struct_size 和函数指针 |
 | `draw_item_primitives` | 可选，紧跟控件绘制，在当前窗口内按上一控件左上角的相对像素坐标批量绘制，裁剪至控件和窗口的交集，图元格式同 `draw_screen_primitives` |
 | `item_pointer` | 可选，悬停时返回 1 并输出控件内相对像素坐标及鼠标左键本帧按下标记，仅在 `on_draw` 中使用，调用上述追加接口前检查各自的 `struct_size` 和函数指针 |
+| `get_window_rect` | 可选，仅在 `on_draw` 中宿主窗口的 begin 与 end 之间使用，成功时返回 1 并输出外窗左上角和宽高（含标题栏），与 `overlay_*` 使用相同的像素坐标。先按 `struct_size` 和函数指针检查此表尾扩展，旧宿主无此字段 |
 | `combo` | 下拉选择；选项数组和每个字符串视图仅借用至本次调用结束，`selected_index` 在合法选择变化时回写 |
 访问每个可选尾字段前，必须同时检查 `struct_size` 和函数指针，不能要求旧宿主提供新表的 `sizeof`：
 
@@ -73,7 +79,10 @@ if (ui->struct_size >= offsetof(CabbirdUiServiceV1, text_wrapped) + sizeof(ui->t
 }
 ```
 
-覆盖层坐标以主视口左上角为原点，单位为像素，无需先开窗口；通常绘制在所有窗口上方。
+覆盖层坐标以主视口左上角为原点，单位为像素，无需先开窗口；默认绘制在所有窗口上方。
+用 `struct_size` 和函数指针检查可选 `overlay_behind_windows` 后，非交互 HUD 可以把本段绘制放到设置窗口和确认框下方。
+实体标记、覆盖层图元、玻璃与 `texture.draw_overlay` 同步切换。传回旧值恢复，宿主在绘制回调返回或异常时收尾。
+现有窗口内控件和 `draw_screen_primitives` 仍使用各自的绘制顺序。
 角度使用弧度，零指向右侧，正方向顺时针。`overlay_glass_ring_sector` 的角跨度必须在 0 与 π 之间。
 `CabbirdUiGlassStyleV1` 必须设置 `struct_size`；`scale` 之后的 `opacity`、`refraction_scale`
 按其描述尺寸可选读取。`tint_rgba` 的 alpha 为 0 时保留材质自身的着色。
@@ -85,15 +94,20 @@ Unity overlay 产出回调运行在 Game 域，不能调用这一 UI 表的 Rend
 
 | 枚举 | 成员 |
 |---|---|
-| `CabbirdUiFrameStateV1` | `NONE`、`ITEM_HOVERED`、`WINDOW_FOCUSED`、`ITEM_ACTIVE`、`WANT_CAPTURE_MOUSE`、`WANT_CAPTURE_KEYBOARD`、`WANT_TEXT_INPUT` |
+| `CabbirdUiFrameStateV1` | `NONE`、`ITEM_HOVERED`、`WINDOW_FOCUSED`、`ITEM_ACTIVE`、`WANT_CAPTURE_MOUSE`、`WANT_CAPTURE_KEYBOARD`、`WANT_TEXT_INPUT`、`MODAL_OPEN` |
 | `CabbirdUiTextInputFlagsV1` | 见头文件；控制输入框的行为 |
 | `CabbirdUiChildFlagsV1` | `NONE`、`AUTO_RESIZE_Y` |
 | `CabbirdUiTableFlagsV1` / `CabbirdUiTabBarFlagsV1` / `CabbirdUiTabItemFlagsV1` | 容器行为 |
+
+默认标签栏在空间不足时保留完整标题，左侧下拉可直选分页，右侧箭头逐项切换。显式指定压缩或禁止滚动按钮时沿用调用方策略。
+
+`CABBIRD_UI_TABLE_V1_SCROLLABLE_DATA` 适用于第一行是标题、第一列是名称的数据表，单独使用，不能与两种列宽策略组合。宿主 UI 表长度至少到 `get_window_rect` 末尾时可用。放不下时按当前字号保留列宽，支持横纵滚动并固定标题，宽度足以同时显示两列时固定首列。
 | `CabbirdEspBoxFlagsV1` | `NONE`、`OUTLINE` |
 | `CabbirdWindowFlagsV1` | `NONE`、`NO_SAVED_SETTINGS`、`NO_COLLAPSE` |
 
 `frame_state` 是唯一能问「用户现在是在跟我交互，还是在跟游戏交互」的入口——
 需要吞输入时必须用它，而不是自己猜。
+有模态窗口时会设置 `CABBIRD_UI_FRAME_V1_MODAL_OPEN`。带点击操作的前景悬浮层须在此期间让出输入，并避免遮住确认操作。
 
 ## 4. 世界空间绘制与坐标约定
 

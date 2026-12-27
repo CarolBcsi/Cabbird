@@ -22,6 +22,10 @@ typedef struct CabbirdProfileServiceV1 {
     CabbirdStatusV1 (CABBIRD_CALL *load)(
         void* user, CabbirdStringViewV1 relative_path,
         CabbirdGenerationHandleV1* document);
+    // Optional v1 tail. Lifecycle/Worker only. Returns the verified host profile
+    // variant, never an inferred locale, account ID or server shard. The host
+    // owns the UTF-8 view. Copy within the callback. Unbound -> UNAVAILABLE.
+    CabbirdStatusV1 (CABBIRD_CALL *client)(void* user, CabbirdStringViewV1* value);
 } CabbirdProfileServiceV1;
 
 #ifdef __cplusplus

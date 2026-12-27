@@ -1,5 +1,31 @@
 # 构建、验证与工具规则
 
+## 2026-12-27 合并版与归档包核对
+
+- 清单以 cmake/CabbirdBuiltinPlugins.cmake 登记的 PACKAGE_NAME 为准。旧的 66 包同装及“保留 AutoMill、Capture、PlayerCoords”仅为当时状态。归档列表与新要求见 .agents/integration-requirements.md 顶部。构建、清洁安装、常用包和本地发布预演分开验证，同时反查多余包。用户设置、缓存与存储不在清理范围。
+- 构建树与预览由 cmake/RemoveRetiredPluginPackages.cmake 限定旧名、物理路径和插件 ID。不要把此脚本指向用户安装。常用包另核对安装内容，只清理已核实的十个旧插件目录及用户禁止的脚本控制台 LuaConsole。不要删其用户存储。
+- 组合插件回归只在 .temp/dec27 运行。kibo/test.cmd 检查规则与 ABI/UI，locate_test.py 检查定位，jp_contract.py 验配对 dump；layers.cmd 检查分层与配置，appearance_migration.py 检查五个配置域，five.exe 使用仓库当前构建的 AppearanceSuite DLL。新装验证不再依赖旧包。
+- 新装先用 cmake --install .build/windows-vs2022 --config RelWithDebInfo --component GameRuntime --prefix .temp/dec27/<空目录>，Tools 同样安装。常用包用 & .temp/dec26-package.ps1 -Packages @('ALL') -VerifyOnly，另以 CMake PACKAGE_NAME 对照一级目录反查多余包。Windows 下退出游戏后运行 python -B tools/import_kibo_settings.py <Cabbird根目录>，可指定 --source-root，预检后加 --apply 只创建缺少的配置。Tools 同时保留 import_legacy_settings.py 和 import_dorm_settings.py。后者从 AppearanceSuite 1.3.2 起无需五个旧 DLL。此次退休清理仅此一次，不得在后续任务重复回收用户目录。
+- 分支手动触发 `.github/workflows/windows.yml` 时从同次 GameRuntime 安装目录 `Cabbird/plugins/HomeAutomation` 校验并导出 `HomeAutomation-pr174`，包含 DLL、manifest、简繁目录、Profile 与 assets。不检出外部 PR 的可变代码，不使用第二构建树，不另设发布工作流。普通 push、PR、tag 不运行该独立导出。
+- 满定弦离线复核用 `.temp/dec27/grade/test.cmd plan` 和 `.temp/dec27/grade/test.cmd combat`，分别覆盖日服整表与本地游戏接口夹具。`.temp/dec27/suite.cmd` 载入真实插件测试界面和生命周期，`python -B .temp/dec27/appearance_migration.py` 核对五个配置域。运行时从每个角色的活动表读取数据，脚本只用于离线验证。
+- 启动器 MOD 的本地根目录为启动器同级 tools/AzurModManager/mods，菜单按需扫描。只导入文件夹、ZIP，启用写入 [mod]，导出到新建 Mods。检查本地原目录、同名保护、只读、键位来源及浏览器链接。检查目录接口可请求 GameBanana 的 apiv11/Mod/Index 与 Mod/<id>/ProfilePage，游戏编号 26516，勿把 GET 200 写成用户已下载、加载或实机通过。
+- 完整排版核验先确认 AGENTS.md 玩家视角规则。离线夹具在 .temp/dec27/layout 内，使用当前 package/<名称>/plugin.dll 的 on_draw 与 HostUiServiceTable、宿主字体及 ImGui。先做组件/页面清单，再用模拟数据走真实控件。首轮矩阵 1280×720、1920×1080、2560×1440、3840×2160，对应窄窗、原始窗口、125% 和 150% 文字，并另测缩放组合。截图使用内存 WARP，不在用户进程或配置上操作。
+- 排版验证要按实际依赖重建 cabbird_ported（包含 host_ui_service.cpp），连同 cabbird_ui 和插件重新链接离屏夹具。纹理用包内原始资源、DecodeUiImageRgba8、UiResourceRegistry 与 CreateStandaloneUiResourceRenderBackend，先 InvalidateDeviceResources / OnDeviceRebuilt，再核对 PrepareTexture 和 DrawTexture 的数量，只有资源请求成功不能算图标已画出。不同场景重置点击、输入焦点、滚动和弹窗，跨页操作用同一上下文。
+- 启动器用 .temp/dec27/render.cmd 分别编译运行 modui、launchall、launchtiny、launchclick。为后三项分别设置 PASS 作为 layout/launcher<名称>/ 输出标识，检查 screen.tsv 的 bad、列表滚动和原始 PNG；点击夹具只记录回调，未创建真实启动器窗口。
+- layout/rectprobe.cmd 直接链接宿主代理和窗口，核对旧表与新表。layout/hudclick.cmd 检查悬浮榜在弹窗打开时不响应、关闭后不误触和原位置恢复。重新构建 cabbird_ported、cabbird_plugin 或改动 UI 表后，重编 layout/runner.cmd、native.cmd 及纳入复测的原生夹具。
+- 标签与滚动表用 layout/tabs.cmd 和 grid.cmd。窄屏应可按箭头逐项查看和下拉直达，扩大后恢复完整标签。核对宽表最右和最下两轴、首列固定、表头及实际末条，不能只按统计窗口的总宽度判断行内内容是否读得全。
+- 离线录入与显示由 .temp/dec27/layout/runner.cmd 构建 scene.exe，场景 actions 使用 key 与 mods 传递快照和边沿；saved.json 是测试宿主停止后的输出，必须回传同一 DLL 复查。新建按键界面复用 windows_key_name.hpp、plugin_support/hotkey_label.hpp 和 hotkey_prompt.hpp，宿主/启动器用 host_key_name.hpp。测试不能只看 ID 或 F 键，逐项断言显示名、框内可见性、绑定保存与重载。
+- 玩家验证要实点开关、重置、取消与 Esc，核对操作后的请求、目标与原值。打开弹窗的 open_popup 与 begin_popup_modal 保持同一 ID 作用域，跨标签页时把打开请求转交外层。涉及查找需覆盖长名称被选中后的页面和无匹配、清空搜索后的已选项。
+- SpecialKiboDaily 的 CMake 缓存变量 CABBIRD_KIBO_STATS_ORIGIN 仅允许空或公开 HTTPS 主机地址，无端口、路径和凭据。正常未配置版本传 -DCABBIRD_KIBO_STATS_ORIGIN= 保持空值，不产生未经同意的共享。独立服务不进 Windows 包；数据库只在私有环境变量配置。
+- 日报容量离线验证在 .temp/dec27/share-server，独立 127.0.0.1 PostgreSQL 17.12 TLS 测试库，服务 HTTP_WORKERS=8、TRUST_PROXY_HOPS=1（本机模拟）。新库 REPORT_LIMIT=200000、PAYLOAD_LIMIT_MIB=1024 执行 python -B volume.py 100000 100，再用 350000/1536 重启相同测试库执行 python -B volume.py 300000 100 100000。不得指向任何真实库。每份 100 行（50 推定捕捉、25 推定孵化、25 观察），旧口径基线，后续扩大来源与新增词条后再单独跑。
+- 网页原生 C++ 布局验证 .temp/dec27/webcheck/check.cmd，MSVC /W4 /WX，输出 samples/*.html 的虚构样例。离线浏览器仅站内 localhost 测试地址和该样例，不启动游戏或桌面。小屋独立 .temp/dec27/house-ext/test.cmd 分别带 reader、filters 和 receipt 参数，JP 合同 python -B .temp/dec27/house-ext/jp.py。
+- 家园长列表的离屏验证见 .temp/dec27/house-ext/，HomeAutomation.exe HomeAutomation <结果根> zh-CN <场景.json>。verify-home.py home-final-s home-final-n home-final-base home-final-scaled home-final-tw 之外补 home-final-small。网页运行 .temp/dec27/webcheck/check.cmd 后用同目录 matrix.py，controls2.py 依赖 v2 本机模拟站。截图须标明模拟。
+- 日报最新回归用 .temp/dec27/map-read/test.cmd 和该目录 verify_jp.py，.temp/dec27/share-client/test.cmd tests、strict.cmd、wire_test.cmd，以及 .temp/dec27/webcheck/controls3.py。地图多源测试使用生产头文件和 C ABI 的离线数据，禁止接游戏。网页最新测试需正式 v2 页面配 55743 模拟库，端口只绑回环。
+- 改 host_ui_service.cpp 或 plugin_manager.cpp，先在 .build/windows-vs2022 的 *.vcxproj 定位实际 target。两者均属 cabbird_ported（不是 cabbird_ui 或 cabbird_plugin）。重建后重新链接离屏 runner、seed 和受影响 DLL，避免静态链接旧实现。
+- 离线本地验证可从 .temp/dec27/map-read/history.cmd 检查个人历史范围和选择，从 .temp/dec27/webcheck/check.cmd 生成虚构页面，matrixField.py 检查圆环和布局。已在本机起专用模拟库和网页时才运行 controls15.py、net14.py 标识、summary15.py，分开执行以尊重请求额度。测试不发公网，预览结束只停止对应 demo。
+- 日报 HTTPS 默认站点 https://kibo-daily-production.up.railway.app，曾缓存空地址的本机构建需显式传 '-DCABBIRD_KIBO_STATS_ORIGIN=https://kibo-daily-production.up.railway.app'；离线用 '-DCABBIRD_KIBO_STATS_ORIGIN='。上游及本机都不得在未确认时上传；测试数据只进离线夹具。新加坡 kibo-daily 容器服务 HTTP 10000 单卷 /var/lib/kibo，部署需保留原卷和 HTTPS 校验，HOME=/run/kibo。服务费用、额度、备份迁移与环境变量见 services/kibo-daily/CAPACITY.md。
+- 同一 Railway 服务为独立镜像 KIBO_SERVICE_IMAGE=standalone，保留现有持久卷，代码经固定远端 SHA 部署。临时演示按 services/kibo-daily/README.md 执行，仅送 /v2/daily?demo=1，先验证 API 中 demo 标志，普通查询不得有该标志。清理时仅限已标记的 kibo_demo，禁止覆盖正式数据或删除卷。
+
 ## 2026-12-26 当前核验
 
 当前 PowerShell 继续使用已核实的 CMAKE_COMMAND:INTERNAL 和 windows-relwithdebinfo 预设。

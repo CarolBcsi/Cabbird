@@ -107,9 +107,11 @@ public:
         }
         return result;
     }
-    void Capture(const n::CaptureCreature& target) {
+    void Capture(const n::CaptureCreature& target,const CaptureCards& cards) {
+        // Read again at the point of use. Never spend a substitute for a fixed or forbidden card.
         auto* manager = n::CaptureManager(r);
-        const auto card = Number<std::uint32_t>(r,manager,"GetCurrentCatchBallId");
+        const auto current = manager && !cards.fixed ? Number<std::uint32_t>(r,manager,"GetCurrentCatchBallId") : 0u;
+        const auto card = cards.Pick(current,ReadCards());
         n::Require(card,"Select a capture card");
         route.owner = Owner();
         n::Require(bool(route.owner),"No current capture account");

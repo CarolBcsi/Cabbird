@@ -1,3 +1,4 @@
+#include "cabbird/host_key_name.hpp"
 #include "platform_logo_embedded.hpp"
 
 #include "cabbird/obfuscated_literal.hpp"
@@ -5944,6 +5945,12 @@ private:
         return found->message.c_str();
     }
 
+    static void ContinueSettingLine(const float width) {
+        const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+        if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <= right)
+            ImGui::SameLine();
+    }
+
     template <typename DrawControl>
     bool DrawSettingRow(
         const char* id,
@@ -5961,24 +5968,29 @@ private:
             settings_section_heading_drawn_ = true;
         }
         ImGui::PushID(id);
-        if (ImGui::BeginTable("##setting-row", 2,
+        const bool stacked = ImGui::GetContentRegionAvail().x < Scaled(480.0f);
+        if (ImGui::BeginTable("##setting-row", stacked ? 1 : 2,
                 ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {
             ImGui::TableSetupColumn("##setting", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-            ImGui::TableSetupColumn(
-                "##control", ImGuiTableColumnFlags_WidthFixed, Scaled(250.0f));
+            if (!stacked)
+                ImGui::TableSetupColumn("##control", ImGuiTableColumnFlags_WidthFixed, Scaled(250.0f));
             ImGui::TableNextRow(ImGuiTableRowFlags_None, Scaled(58.0f));
             ImGui::TableNextColumn();
+            ImGui::PushTextWrapPos(0.0f);
             ImGui::TextUnformatted(label);
             if (badge != nullptr) {
-                ImGui::SameLine();
+                ContinueSettingLine(ImGui::CalcTextSize(badge).x);
                 ImGui::TextColored(InfoColor(), "%s", badge);
             }
             ImGui::TextDisabled("%s", consequence);
-            ImGui::TableNextColumn();
+            ImGui::PopTextWrapPos();
+            if (!stacked) ImGui::TableNextColumn();
             SetAvailableItemWidth(0.0f, 238.0f);
             draw_control();
             if (const char* error = SettingError(id)) {
+                ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextColored(ErrorColor(), "%s", error);
+                ImGui::PopTextWrapPos();
             }
             ImGui::EndTable();
         }
@@ -5987,25 +5999,7 @@ private:
     }
 
     std::string VirtualKeyName(const std::uint32_t key) const {
-        const auto fallback = [&] {
-            const std::string key_text = std::to_string(key);
-            const std::array<std::string_view, 1> arguments{key_text};
-            return Format(cabbird::MessageId::SettingsVirtualKey, arguments);
-        };
-        const UINT scan_code = MapVirtualKeyW(key, MAPVK_VK_TO_VSC);
-        wchar_t buffer[64]{};
-        const LONG parameter = static_cast<LONG>(scan_code << 16U);
-        if (GetKeyNameTextW(parameter, buffer, static_cast<int>(std::size(buffer))) <= 0) {
-            return fallback();
-        }
-        const int size = WideCharToMultiByte(
-            CP_UTF8, 0, buffer, -1, nullptr, 0, nullptr, nullptr);
-        if (size <= 1) return fallback();
-        std::string result(static_cast<std::size_t>(size), '\0');
-        static_cast<void>(WideCharToMultiByte(
-            CP_UTF8, 0, buffer, -1, result.data(), size, nullptr, nullptr));
-        result.pop_back();
-        return result;
+        return cabbird::HostKeyName(key, [&](cabbird::MessageId id) { return Text(id); });
     }
 
     [[nodiscard]] const char* LanguagePreferenceLabel(
@@ -6019,6 +6013,8 @@ private:
             return Text(cabbird::MessageId::SettingsSimplifiedChinese);
         case cabbird::LanguagePreference::ZhTw:
             return Text(cabbird::MessageId::SettingsTraditionalChinese);
+        case cabbird::LanguagePreference::JaJp:
+            return Text(cabbird::MessageId::SettingsJapanese);
         }
         return Text(cabbird::MessageId::CommonUnknown);
     }
@@ -6324,13 +6320,14 @@ private:
                 Text(cabbird::MessageId::SettingsLanguageHint), "locale language", [&] {
                     if (cabbird::glass::BeginCombo(
                             "##value", LanguagePreferenceLabel(values.interface_language))) {
-                        constexpr std::array<cabbird::LanguagePreference, 4> options{
+                        constexpr std::array<cabbird::LanguagePreference, 5> options{
                             cabbird::LanguagePreference::Auto,
                             cabbird::LanguagePreference::EnUs,
                             cabbird::LanguagePreference::ZhCn,
-                            cabbird::LanguagePreference::ZhTw};
-                        constexpr std::array<std::string_view, 4> ids{
-                            "language-auto", "language-en-us", "language-zh-cn", "language-zh-tw"};
+                            cabbird::LanguagePreference::ZhTw,
+                            cabbird::LanguagePreference::JaJp};
+                        constexpr std::array<std::string_view, 5> ids{
+                            "language-auto", "language-en-us", "language-zh-cn", "language-zh-tw", "language-ja-jp"};
                         for (std::size_t index = 0; index < options.size(); ++index) {
                             const std::string option = cabbird::StableDisplayLabel(
                                 LanguagePreferenceLabel(options[index]), ids[index]);
@@ -6412,7 +6409,6 @@ private:
                         ImGui::TextDisabled("%s", Text(cabbird::MessageId::SettingsThemeLayoutUnavailable));
                         return;
                     }
-                    const float line_start = ImGui::GetCursorPosX();
                     bool enabled = theme_layout_.background.mode != cabbird::PlatformUiBackgroundMode::Disabled;
                     if (cabbird::glass::Switch("##background-enabled", &enabled)) {
                         const int mode = static_cast<int>(enabled ? cabbird::PlatformUiBackgroundMode::Crop
@@ -6421,7 +6417,8 @@ private:
                         theme_layout_.background.mode = static_cast<cabbird::PlatformUiBackgroundMode>(mode);
                         theme_changed_.notify_all();
                     }
-                    ImGui::SameLine();
+                    ContinueSettingLine(ImGui::CalcTextSize(Text(cabbird::MessageId::SettingsBackgroundOpen)).x +
+                        ImGui::GetStyle().FramePadding.x * 2.0f);
                     bool picking;
                     { std::scoped_lock lock(theme_mutex_); picking = theme_pick_request_ || theme_picker_running_; }
                     ImGui::BeginDisabled(picking);
@@ -6430,12 +6427,14 @@ private:
                         theme_changed_.notify_all();
                     }
                     ImGui::EndDisabled();
-                    ImGui::SameLine();
-                    ImGui::SetNextItemWidth(std::max(Scaled(48.0f),
-                        Scaled(238.0f) - (ImGui::GetCursorPosX() - line_start)));
                     const std::array labels{Text(cabbird::MessageId::SettingsBackgroundModeCenter),
                         Text(cabbird::MessageId::SettingsBackgroundModeCrop),
                         Text(cabbird::MessageId::SettingsBackgroundModeStretch)};
+                    float widest{};
+                    for (const char* label : labels)
+                        widest = std::max(widest, ImGui::CalcTextSize(label).x);
+                    ContinueSettingLine(widest + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2.0f);
+                    SetAvailableItemWidth(0.0f, 238.0f);
                     int mode = std::clamp(static_cast<int>(theme_layout_.background.mode), 1, 3) - 1;
                     if (cabbird::glass::Combo("##background-mode", &mode, labels.data(), static_cast<int>(labels.size()))) {
                         { std::scoped_lock lock(theme_mutex_); theme_mode_request_ = mode + 1; }
@@ -6544,16 +6543,17 @@ private:
                             stable.c_str(), channel == cabbird::PlatformUpdateChannel::Stable)) {
                         values.updates_channel = cabbird::PlatformUpdateChannel::Stable;
                     }
-                    ImGui::SameLine();
                     const std::string preview = StableLabel(
                         cabbird::MessageId::SettingsPreview, "channel-preview");
+                    const float radio = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
+                    ContinueSettingLine(radio + ImGui::CalcTextSize(preview.c_str(), nullptr, true).x);
                     if (ImGui::RadioButton(
                             preview.c_str(), channel == cabbird::PlatformUpdateChannel::Preview)) {
                         values.updates_channel = cabbird::PlatformUpdateChannel::Preview;
                     }
-                    ImGui::SameLine();
                     const std::string nightly = StableLabel(
                         cabbird::MessageId::SettingsNightly, "channel-nightly");
+                    ContinueSettingLine(radio + ImGui::CalcTextSize(nightly.c_str(), nullptr, true).x);
                     if (ImGui::RadioButton(
                             nightly.c_str(), channel == cabbird::PlatformUpdateChannel::Nightly)) {
                         values.updates_channel = cabbird::PlatformUpdateChannel::Nightly;

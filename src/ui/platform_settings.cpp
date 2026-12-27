@@ -53,6 +53,7 @@ LanguagePreference ReadLanguagePreference(const std::filesystem::path& path) noe
     if (value == L"auto") return LanguagePreference::Auto;
     if (value == L"zh-CN") return LanguagePreference::ZhCn;
     if (value == L"zh-TW") return LanguagePreference::ZhTw;
+    if (value == L"ja-JP") return LanguagePreference::JaJp;
     return LanguagePreference::EnUs;
 }
 
@@ -62,6 +63,7 @@ const wchar_t* LanguagePreferenceWide(const LanguagePreference value) noexcept {
     case LanguagePreference::EnUs: return L"en-US";
     case LanguagePreference::ZhCn: return L"zh-CN";
     case LanguagePreference::ZhTw: return L"zh-TW";
+    case LanguagePreference::JaJp: return L"ja-JP";
     }
     return nullptr;
 }

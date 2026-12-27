@@ -1,4 +1,5 @@
 #include "collection_runtime.hpp"
+#include "cabbird/plugin_support/ui_prefix.hpp"
 #include "collection_hold.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "cabbird/sdk/config_save_queue.hpp"
@@ -440,6 +441,7 @@ struct Context {
     std::atomic<std::int32_t> manualTarget{0};
     CabbirdGenerationHandleV1 window{};
     Settings settings;
+    bool showSettings{};
     Collector collector;
     CollectionHold hold;
     const CabbirdGameLifecycleServiceV1* lifecycle{};
@@ -682,7 +684,7 @@ bool NormalizeCategoriesAfterScan(Context& c) {
 CabbirdStatusV1 Status(std::uint32_t code) noexcept { return {code, 0, {}}; }
 template<class T> const T* Query(const CabbirdHostApiV1* host, std::string_view id) {
     const auto service = Host(host).Query<T>(id);
-    return service && service->struct_size >= sizeof(T) ? service.get() : nullptr;
+    return service && service->struct_size >= cabbird::plugins::kRequiredServiceBytes<T> ? service.get() : nullptr;
 }
 bool PlayerValid(const CabbirdUnityPlayerSnapshotV1& player) {
     return (player.flags & CABBIRD_UNITY_PLAYER_V1_VALID) && player.entity_id;
@@ -900,7 +902,9 @@ bool ConsumeViewDirty(Context& c) {
 }
 void Publish(Context& c) {
     if (ConsumeViewDirty(c)) RebuildView(c);
-    if (const auto settings = c.options.load()) c.dirtyPages.insert(settings->page);
+    // RebuildView already published the empty reason. A blank page would erase it.
+    if (const auto settings = c.options.load(); settings && !c.resultView.empty())
+        c.dirtyPages.insert(settings->page);
     if (c.categoriesDirty && c.game.phase != Phase::Scanning) {
         RebuildCategories(c);
         c.categoriesDirty = false;
@@ -2060,88 +2064,13 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             sample->generationValid = c.playerSnapshotGenerationValid;
             c.latestPlayerSample.store(std::move(sample), std::memory_order_release);
         }
-        const std::string playerPosition = c.playerPositionValid
-            ? PositionText(c.playerPosition)
-            : c.text.Text("player.position_unavailable", "Current player coordinates unavailable");
-        const std::string_view playerPositionArgs[]{playerPosition};
-        c.ui->text(c.ui->user, StringView(c.text.Format("player.position",
-            "Current player world coordinates (X, Z height, Y): {0}", playerPositionArgs)));
+        const auto line = c.ui->text_wrapped ? c.ui->text_wrapped : c.ui->text;
+        const auto sameLine = [&] { if (c.ui->same_line) c.ui->same_line(c.ui->user, 0, -1); };
         const auto before = c.settings;
-        c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.chests", "Chests")), &c.settings.chests);
-        c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.collections", "Collectibles")), &c.settings.collections);
-        c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.settle", "Wait after teleport (seconds)")), &c.settings.settleSeconds, .2f, 10);
-        c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.ready", "Wait until the target is interactable (seconds)")), &c.settings.readySeconds, 4, 30);
-        // Only meaningful while chest scanning is on.
-        if (c.settings.chests != 0)
-            c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.skip_complete_chests", "Skip chests already marked complete")), &c.settings.skipCompleteChests);
-        c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.early_skip_empty", "Skip points that never appear (may skip on slow loads)")), &c.settings.earlySkipEmpty);
-        c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.unknown_names",
-            "Show unidentified names only (list filter; does not affect route)")), &c.settings.onlyUnknownNames);
-        c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.hide_eagle_bite_bean",
-            "Hide Ordinary Eagle Bite Bean (Spawner 11602)")), &c.settings.hideEagleBiteBean);
-        c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.hide_dust_stone",
-            "Hide Dust Stone (Spawner 10561)")), &c.settings.hideDustStone);
-        c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.hide_shrubs",
-            "Hide Shrubs")), &c.settings.hideShrubs);
-        if (!busy && c.ui->input_text) {
-            c.ui->input_text(c.ui->user, StringView(c.text.Text("settings.name_filter",
-                "Name filter (list and collection route)") + "##collectibles-name-filter"),
-                c.nameFilterInput.data(), c.nameFilterInput.size(), CABBIRD_UI_TEXT_INPUT_V1_NONE);
-            c.settings.nameFilter = c.nameFilterInput.data();
-            if (c.settings.nameFilter != before.nameFilter) c.settings.page = 0;
-        } else if (busy) {
-            c.ui->text(c.ui->user, StringView(c.text.Text("settings.name_filter_locked",
-                "Name filter is locked while collecting.")));
-        }
-        c.ui->input_uint32(c.ui->user, StringView(c.text.Text("settings.start_index", "Start at target number")), &c.settings.startIndex, 1, 10);
-        c.settings.startIndex = std::clamp(c.settings.startIndex, 1u, 1000000u);
-        if (!busy && model && model->scanValid && model->total && c.settings.startIndex > model->total)
-            c.ui->text(c.ui->user, StringView(c.text.Text("settings.start_outside",
-                "Choose a starting number within the filtered targets")));
-        if (model && !model->categories.empty()) {
-            c.ui->text(c.ui->user, StringView(c.text.Text("settings.categories",
-                "Collectible categories (all selected by default)")));
-            for (const auto& row : model->categories) {
-                const bool all = c.settings.categories.empty();
-                const bool on = all || std::find(c.settings.categories.begin(), c.settings.categories.end(), row.id) != c.settings.categories.end();
-                int checked = on ? 1 : 0;
-                const auto count = std::to_string(row.count);
-                const auto label = c.text.Format("label.count", "{0} ({1})", std::array<std::string_view, 2>{row.label, count});
-                c.ui->checkbox(c.ui->user, StringView(label), &checked);
-                if ((checked != 0) == on) continue;
-                // Leaving "all" makes the set explicit, so a single category can be switched off.
-                if (all)
-                    for (const auto& other : model->categories) c.settings.categories.push_back(other.id);
-                auto& ids = c.settings.categories;
-                if (checked != 0) {
-                    if (std::find(ids.begin(), ids.end(), row.id) == ids.end()) ids.push_back(row.id);
-                } else {
-                    ids.erase(std::remove(ids.begin(), ids.end(), row.id), ids.end());
-                }
-            }
-            if (c.ui->button_enabled(c.ui->user, StringView(c.text.Text("settings.categories_all", "Select all")), 0, 0,
-                    !c.settings.categories.empty()))
-                c.settings.categories.clear();
-        }
-        if (!busy) {
-            c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.distance_filter",
-                "Enable nearby distance filter (after categories)")), &c.settings.distanceFilter);
-        } else if (c.settings.distanceFilter) {
-            c.ui->text(c.ui->user, StringView(c.text.Text("settings.distance_locked",
-                "Distance filter settings are locked while collecting.")));
-        }
-        if (c.settings.distanceFilter) {
-            if (!busy)
-                c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.distance_radius",
-                    "Horizontal radius (meters)")), &c.settings.distanceMeters, 10.f, 5000.f);
-        }
-        if ((c.settings.distanceFilter || c.settings.sortColumn == kDistanceSortColumn) &&
-            !c.playerPositionValid)
-            c.ui->text(c.ui->user, StringView(c.text.Text("settings.distance_unavailable",
-                "Player coordinates are unavailable; distance filtering and sorting are unavailable.")));
         if (c.ui->button_enabled(c.ui->user, StringView(c.text.Text("action.scan", "Scan")), 0, 0,
                 !busy && (c.settings.chests || c.settings.collections)))
             c.command.store(Command::Scan);
+        sameLine();
         const bool resume = model && (model->phase == Phase::Stopped || model->phase == Phase::Unavailable);
         const auto startLabel = resume ? c.text.Text("action.resume", "Resume") : c.text.Text("action.start", "Start");
         if (c.ui->button_enabled(c.ui->user, StringView(startLabel), 0, 0,
@@ -2149,28 +2078,128 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 (!(c.settings.distanceFilter || c.settings.sortColumn == kDistanceSortColumn) ||
                     c.playerPositionValid) &&
                 (model->phase == Phase::Ready || resume))) c.command.store(Command::Start);
+        sameLine();
         if (c.ui->button_enabled(c.ui->user, StringView(c.text.Text("action.stop", "Stop")), 0, 0, busy))
             { c.hold.Cancel(); c.command.store(Command::Stop); }
+        sameLine();
+        const auto toggle = c.showSettings ? c.text.Text("action.collapse", "Hide settings")
+                                           : c.text.Text("action.settings", "Filters and settings");
+        if (c.ui->button_enabled(c.ui->user, StringView(toggle), 0, 0, true)) c.showSettings = !c.showSettings;
+        if (!busy && c.ui->input_text) {
+            c.ui->input_text(c.ui->user, StringView(c.text.Text("settings.name_filter",
+                "Name filter (list and collection route)") + "##collectibles-name-filter"),
+                c.nameFilterInput.data(), c.nameFilterInput.size(), CABBIRD_UI_TEXT_INPUT_V1_NONE);
+            c.settings.nameFilter = c.nameFilterInput.data();
+            if (c.settings.nameFilter != before.nameFilter) c.settings.page = 0;
+        } else if (busy) {
+            line(c.ui->user, StringView(c.text.Text("settings.name_filter_locked",
+                "Name filter is locked while collecting.")));
+        }
+        c.ui->input_uint32(c.ui->user, StringView(c.text.Text("settings.start_index", "Start at target number")), &c.settings.startIndex, 1, 10);
+        c.settings.startIndex = std::clamp(c.settings.startIndex, 1u, 1000000u);
+        if (!busy && model && model->scanValid && model->total && c.settings.startIndex > model->total)
+            line(c.ui->user, StringView(c.text.Text("settings.start_outside",
+                "Choose a starting number within the filtered targets")));
+        if (c.showSettings) {
+            c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.chests", "Chests")), &c.settings.chests);
+            c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.collections", "Collectibles")), &c.settings.collections);
+            c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.settle", "Wait after teleport (seconds)")), &c.settings.settleSeconds, .2f, 10);
+            c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.ready", "Wait until the target is interactable (seconds)")), &c.settings.readySeconds, 4, 30);
+            // Only meaningful while chest scanning is on.
+            if (c.settings.chests != 0)
+                c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.skip_complete_chests", "Skip chests already marked complete")), &c.settings.skipCompleteChests);
+            c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.early_skip_empty", "Skip points that never appear (may skip on slow loads)")), &c.settings.earlySkipEmpty);
+            c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.unknown_names",
+                "Show unidentified names only (list filter; does not affect route)")), &c.settings.onlyUnknownNames);
+            c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.hide_eagle_bite_bean",
+                "Hide Ordinary Eagle Bite Bean")), &c.settings.hideEagleBiteBean);
+            c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.hide_dust_stone",
+                "Hide Dust Stone")), &c.settings.hideDustStone);
+            c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.hide_shrubs",
+                "Hide Shrubs")), &c.settings.hideShrubs);
+            if (model && !model->categories.empty()) {
+                line(c.ui->user, StringView(c.text.Text("settings.categories",
+                    "Collectible categories (all selected by default)")));
+                if (c.ui->button_enabled(c.ui->user, StringView(c.text.Text("settings.categories_all", "Select all")), 0, 0,
+                        !c.settings.categories.empty()))
+                    c.settings.categories.clear();
+                const bool bounded = model->categories.size() > 6 && c.ui->begin_child && c.ui->end_child;
+                const bool draw = !bounded || c.ui->begin_child(c.ui->user,
+                    StringView("collectible-categories"), 0, 180, CABBIRD_UI_CHILD_V1_NONE);
+                if (draw) {
+                    for (const auto& row : model->categories) {
+                        const bool all = c.settings.categories.empty();
+                        const bool on = all || std::find(c.settings.categories.begin(), c.settings.categories.end(), row.id) != c.settings.categories.end();
+                        int checked = on ? 1 : 0;
+                        const auto count = std::to_string(row.count);
+                        const auto label = c.text.Format("label.count", "{0} ({1})", std::array<std::string_view, 2>{row.label, count}) +
+                            "###collectible-category-" + std::to_string(row.id);
+                        c.ui->checkbox(c.ui->user, StringView(label), &checked);
+                        if ((checked != 0) == on) continue;
+                        // Leaving "all" makes the set explicit, so a single category can be switched off.
+                        if (all)
+                            for (const auto& other : model->categories) c.settings.categories.push_back(other.id);
+                        auto& ids = c.settings.categories;
+                        if (checked != 0) {
+                            if (std::find(ids.begin(), ids.end(), row.id) == ids.end()) ids.push_back(row.id);
+                        } else {
+                            ids.erase(std::remove(ids.begin(), ids.end(), row.id), ids.end());
+                        }
+                    }
+                }
+                if (bounded) c.ui->end_child(c.ui->user);
+            }
+            if (!busy) {
+                c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.distance_filter",
+                    "Enable nearby distance filter (after categories)")), &c.settings.distanceFilter);
+            } else if (c.settings.distanceFilter) {
+                line(c.ui->user, StringView(c.text.Text("settings.distance_locked",
+                    "Distance filter settings are locked while collecting.")));
+            }
+            if (c.settings.distanceFilter) {
+                if (!busy)
+                    c.ui->slider_float(c.ui->user, StringView(c.text.Text("settings.distance_radius",
+                        "Horizontal radius (meters)")), &c.settings.distanceMeters, 10.f, 5000.f);
+            }
+        }
+        if (c.playerPositionValid || c.showSettings) {
+            const std::string playerPosition = c.playerPositionValid
+                ? PositionText(c.playerPosition)
+                : c.text.Text("player.position_unavailable", "Current player coordinates unavailable");
+            const std::string_view playerPositionArgs[]{playerPosition};
+            line(c.ui->user, StringView(c.text.Format("player.position",
+                "Current player world coordinates (X, Z height, Y): {0}", playerPositionArgs)));
+        }
+        if ((c.settings.distanceFilter || c.settings.sortColumn == kDistanceSortColumn) &&
+            !c.playerPositionValid)
+            line(c.ui->user, StringView(c.text.Text("settings.distance_unavailable",
+                "Player coordinates are unavailable; distance filtering and sorting are unavailable.")));
 
 
         if (model && (model->total || model->phase == Phase::Ready)) {
-            if (!model->scanValid) c.ui->text(c.ui->user, StringView(c.text.Text("queue.map_invalid", "The map changed or scanning did not finish. Scan again before continuing.")));
-            const auto visitedCount = model->visited > model->filtered ? model->visited - model->filtered : 0;
-            const std::string total = std::to_string(model->total), completed = std::to_string(model->completed),
-                skipped = std::to_string(model->skipped),
-                visited = std::to_string(visitedCount),
-                unknown = std::to_string(model->unknownSkipped),
-                // 1-based position in the list the user sees, so the run has a visible place.
-                current = std::to_string(std::min<std::uint32_t>(visitedCount + 1, model->total ? model->total : 1)),
-                done = std::to_string(model->skippedComplete), absent = std::to_string(model->skippedAbsent),
-                unsupported = std::to_string(model->skippedUnsupported), timedOut = std::to_string(model->skippedTimeout);
-            const std::string_view args[]{total, visited, completed, skipped, unknown, current};
-            c.ui->text(c.ui->user, StringView(c.text.Format("queue.progress",
-                "{0} targets; current #{5}; {1} visited; {2} rewards confirmed; {3} skipped ({4} unknown-state timeouts)", args)));
-            // Its own argument list: the placeholder contract only allows {0}..{7}.
-            const std::string_view skipArgs[]{done, absent, unsupported, timedOut};
-            c.ui->text(c.ui->user, StringView(c.text.Format("queue.skip_breakdown",
-                "skipped: {0} already complete, {1} never appeared, {2} unsupported, {3} timed out", skipArgs)));
+            if (!model->scanValid) line(c.ui->user, StringView(c.text.Text("queue.map_invalid", "The map changed or scanning did not finish. Scan again before continuing.")));
+            if (!model->total || (model->phase == Phase::Ready && !model->visited && !model->skipped && !model->completed)) {
+                const std::string total = std::to_string(model->total);
+                line(c.ui->user, StringView(c.text.Format("queue.targets", "Targets: {0}",
+                    std::array<std::string_view, 1>{total})));
+            } else {
+                const auto visitedCount = model->visited > model->filtered ? model->visited - model->filtered : 0;
+                const std::string total = std::to_string(model->total), completed = std::to_string(model->completed),
+                    skipped = std::to_string(model->skipped),
+                    visited = std::to_string(visitedCount),
+                    unknown = std::to_string(model->unknownSkipped),
+                    // 1-based position in the list the user sees, so the run has a visible place.
+                    current = std::to_string(std::min<std::uint32_t>(visitedCount + 1, model->total)),
+                    done = std::to_string(model->skippedComplete), absent = std::to_string(model->skippedAbsent),
+                    unsupported = std::to_string(model->skippedUnsupported), timedOut = std::to_string(model->skippedTimeout);
+                const std::string_view args[]{total, visited, completed, skipped, unknown, current};
+                line(c.ui->user, StringView(c.text.Format("queue.progress",
+                    "{0} targets; current #{5}; {1} visited; {2} rewards confirmed; {3} skipped ({4} unknown-state timeouts)", args)));
+                // Its own argument list: the placeholder contract only allows {0}..{7}.
+                const std::string_view skipArgs[]{done, absent, unsupported, timedOut};
+                line(c.ui->user, StringView(c.text.Format("queue.skip_breakdown",
+                    "skipped: {0} already complete, {1} never appeared, {2} unsupported, {3} timed out", skipArgs)));
+            }
         }
         const auto results = c.results.load();
         if (results && results->total && !results->pages.empty()) {
@@ -2179,25 +2208,32 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 c.settings.distanceFilter || c.settings.sortColumn == kDistanceSortColumn;
             const auto page = std::min<std::size_t>(c.settings.page, results->pages.size() - 1);
             c.settings.page = static_cast<std::uint32_t>(page);
-            const std::string pageNumber = std::to_string(page + 1), pageCount = std::to_string(results->pages.size());
-            const std::string_view pageArgs[]{pageNumber, pageCount};
-            c.ui->text(c.ui->user, StringView(c.text.Format("table.page", "Page {0}/{1}", pageArgs)));
+            if (results->pages.size() > 1) {
+                const std::string pageNumber = std::to_string(page + 1), pageCount = std::to_string(results->pages.size());
+                const std::string_view pageArgs[]{pageNumber, pageCount};
+                line(c.ui->user, StringView(c.text.Format("table.page", "Page {0}/{1}", pageArgs)));
+                std::uint32_t jump = static_cast<std::uint32_t>(page + 1);
+                if (c.ui->input_uint32(c.ui->user, StringView(c.text.Text("table.jump", "Go to page")), &jump, 0, 0))
+                    c.settings.page = std::clamp(jump, 1u, static_cast<std::uint32_t>(results->pages.size())) - 1;
+            }
             const auto pagination = [&](std::string_view location) {
+                if (results->pages.size() < 2) return;
                 const std::string previousLabel = std::string(c.text.Text("table.previous", "Previous page")) +
                     "##page-previous-" + std::string(location);
                 const std::string nextLabel = std::string(c.text.Text("table.next", "Next page")) +
                     "##page-next-" + std::string(location);
                 if (c.ui->button_enabled(c.ui->user, StringView(previousLabel), 0, 0, page > 0))
                     c.settings.page = static_cast<std::uint32_t>(page - 1);
+                sameLine();
                 if (c.ui->button_enabled(c.ui->user, StringView(nextLabel), 0, 0, page + 1 < results->pages.size()))
                     c.settings.page = static_cast<std::uint32_t>(page + 1);
             };
             pagination("top");
-            if (c.ui->begin_table(c.ui->user, StringView("collectibles-results"), 12, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) {
+            const auto flags = cabbird::plugins::DataTableFlags(*c.ui, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP);
+            if (c.ui->begin_table(c.ui->user, StringView("collectibles-results"), 12, flags, 0, 0)) {
                 const auto cell = [&](std::string_view text) {
                     c.ui->table_next_column(c.ui->user);
-                    if (c.ui->text_wrapped) c.ui->text_wrapped(c.ui->user, StringView(text));
-                    else c.ui->text(c.ui->user, StringView(text));
+                    line(c.ui->user, StringView(text));
                 };
                 const auto sortableHeader = [&](std::uint32_t column, std::string_view label) {
                     std::string buttonLabel(label);
@@ -2222,25 +2258,35 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                     }
                 };
                 c.ui->table_next_row(c.ui->user);
-                sortableHeader(0, c.text.Text("table.kind", "Category"));
                 sortableHeader(1, c.text.Text("table.name", "Name"));
+                cell(c.text.Text("table.action", "Action"));
+                sortableHeader(0, c.text.Text("table.kind", "Category"));
                 sortableHeader(2, c.text.Text("table.id", "Map ID"));
                 sortableHeader(3, c.text.Text("table.collection_id", "Collection ID"));
-                sortableHeader(4, c.text.Text("table.spawner_id", "Spawner ID"));
+                sortableHeader(4, c.text.Text("table.spawner_id", "Spawn point ID"));
                 sortableHeader(5, c.text.Text("table.identity", "Game identifiers"));
                 sortableHeader(6, c.text.Text("table.position", "World coordinates (X, Z height, Y)"));
                 sortableHeader(7, c.text.Text("table.distance", "Horizontal distance (m)"));
                 sortableHeader(8, c.text.Text("table.completion", "Completion"));
                 sortableHeader(9, c.text.Text("table.result", "Route result"));
                 sortableHeader(10, c.text.Text("table.source", "Source"));
-                cell(c.text.Text("table.action", "Action"));
                 const std::span<const Target> rows = results->pages[page]
                     ? std::span<const Target>(*results->pages[page])
                     : std::span<const Target>{};
                 for (const auto& target : rows) {
                     c.ui->table_next_row(c.ui->user);
                     // Result-page Targets share immutable text with the queue; drawing never translates target text.
-                    cell(target.displayText->category); cell(target.displayText->name);
+                    cell(target.displayText->name);
+                    c.ui->table_next_column(c.ui->user);
+                    // Each row needs its own widget id, otherwise the repeated label collapses to one id.
+                    const std::string teleportLabel = std::string(c.text.Text("action.teleport", "Teleport")) +
+                        "##teleport" + std::to_string(target.mapId);
+                    if (c.ui->button_enabled(c.ui->user, StringView(teleportLabel), 0, 0,
+                            model && model->scanValid && !model->waitingPlayer && target.mapId > 0)) {
+                        c.manualTarget.store(target.mapId);
+                    }
+
+                    cell(target.displayText->category);
                     cell(std::to_string(target.mapId));
                     cell(target.collectionId > 0 ? std::to_string(target.collectionId) : std::string{});
                     cell(target.spawnerId > 0 ? std::to_string(target.spawnerId) : std::string{});
@@ -2252,15 +2298,6 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                         c.playerPositionValid ? DistanceText(c.playerPosition, target) : "--");
                     cell(CompletionText(c, target.completion)); cell(RouteText(c, target.route));
                     cell(SourceText(c, target));
-                    c.ui->table_next_column(c.ui->user);
-                    // Each row needs its own widget id, otherwise the repeated label collapses to one id.
-                    const std::string teleportLabel = std::string(c.text.Text("action.teleport", "Teleport")) +
-                        "##teleport" + std::to_string(target.mapId);
-                    if (c.ui->button_enabled(c.ui->user, StringView(teleportLabel), 0, 0,
-                            model && model->scanValid && !model->waitingPlayer && target.mapId > 0)) {
-                        c.manualTarget.store(target.mapId);
-                    }
-
                 }
                 c.ui->end_table(c.ui->user);
             }
@@ -2268,19 +2305,19 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         } else if (model && model->scanValid && results) {
             switch (results->emptyReason) {
             case EmptyReason::Category:
-                c.ui->text(c.ui->user, StringView(c.text.Text("queue.filtered_all",
+                line(c.ui->user, StringView(c.text.Text("queue.filtered_all",
                     "All targets are hidden. Select more categories or turn off hide filters.")));
                 break;
             case EmptyReason::Name:
-                c.ui->text(c.ui->user, StringView(c.text.Text(
+                line(c.ui->user, StringView(c.text.Text(
                     "table.no_name_matches", "No collectibles match this name filter.")));
                 break;
             case EmptyReason::Distance:
-                c.ui->text(c.ui->user, StringView(c.text.Text(
+                line(c.ui->user, StringView(c.text.Text(
                     "table.no_distance_matches", "No targets match the selected categories and distance range.")));
                 break;
             case EmptyReason::Unknown:
-                c.ui->text(c.ui->user, StringView(c.text.Text(
+                line(c.ui->user, StringView(c.text.Text(
                     "table.no_unknown_names", "No unidentified names in this result set.")));
                 break;
             case EmptyReason::None: break;
@@ -2383,7 +2420,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** out) noex
         c->teleport = Query<CabbirdUnityPlayerTeleportServiceV1>(host, CABBIRD_UNITY_PLAYER_TELEPORT_SERVICE_V1_ID);
         c->lifecycle = Query<CabbirdGameLifecycleServiceV1>(host, CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID);
         const auto* scheduler = Query<CabbirdSchedulerServiceV1>(host, CABBIRD_SCHEDULER_SERVICE_V1_ID);
-        if (!c->ui || !c->ui->text || !c->ui->checkbox || !c->ui->slider_float || !c->ui->button_enabled ||
+        if (!c->ui || !c->ui->text || !c->ui->input_uint32 || !c->ui->checkbox || !c->ui->slider_float || !c->ui->button_enabled ||
             !c->ui->begin_table || !c->ui->table_next_row || !c->ui->table_next_column || !c->ui->end_table ||
             !c->windows || !c->windows->register_window || !c->windows->release_window || !c->windows->state ||
             !c->windows->begin || !c->windows->end || !c->config || !c->config->register_schema ||

@@ -619,6 +619,6 @@ void CABBIRD_CALL Unload(void* raw) noexcept { try { delete static_cast<Context*
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* d) {
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR, StringView("cabbird.combat-tools"),
-        StringView("Combat Tools"), StringView("Cabbird / Sakuya, CarolBicsi"), StringView("1.1.2"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("Combat Tools"), StringView("Cabbird / Sakuya, CarolBicsi"), StringView("1.1.3"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

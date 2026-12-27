@@ -7,6 +7,7 @@
 #include "../PartsHide/editor_runtime.hpp"
 #include "../PartsHide/preview.hpp"
 #include "parts_model.hpp"
+#include "list_ui.hpp"
 
 #include <array>
 #include <atomic>
@@ -109,12 +110,13 @@ public:
 };
 
 enum class UiAction {
-    None, ToggleEditor, Select, ToggleSelected, ResetEdits, PagePrev, PageNext, SetFilter, ToggleUvIslands, Exit
+    None, ToggleEditor, Select, ToggleSelected, ResetEdits, PagePrev, PageNext, SetFilter, ToggleUvIslands, Exit, PageJump
 };
 struct UiOps {
     UiAction action{UiAction::None};
     std::string key;
     std::string text;
+    int page{};
 };
 struct UiRow { std::string key, label; bool hidden{}; int category{1}; };
 struct UiSnap {
@@ -167,6 +169,9 @@ struct Context : AppearancePanel {
 
     // Render-thread scratch.
     int lastWindowOpen{-1};
+    appearance_ui::Lookup search;
+    bool resetPending{};
+    int lastFilter{-1};
     UiMailbox<UiOps> ops;
     UiMailbox<UiSnap> snap;
 };
@@ -395,20 +400,23 @@ void PublishSnapshot(Context& c, const partshide::Runtime* runtimeForSelected) {
     snap.filter = c.settings.categoryFilter;
     snap.uvIslands = c.settings.uvIslands;
     if (c.editor.active) {
+        // Number equal labels in model order before filtering, including an off-page selection.
+        std::map<std::string_view, std::pair<std::size_t, std::size_t>> names;
+        for (const auto& group : c.model.groups) ++names[group.display].second;
         snap.rows.reserve(c.model.groups.size());
         for (const auto& group : c.model.groups) {
+            auto& [index, count] = names[group.display];
+            auto label = appearance_ui::Variant(c.text, group.display, index++, count);
+            if (group.key == c.editor.selected) snap.selectedLabel = label;
             if (snap.filter >= 0 && group.category != snap.filter) continue;
             const auto found = c.cfg.find(group.key);
-            snap.rows.push_back({group.key, group.display, found != c.cfg.end() && found->second, group.category});
+            snap.rows.push_back({group.key, std::move(label), found != c.cfg.end() && found->second, group.category});
         }
         snap.pages = std::max(1, (static_cast<int>(snap.rows.size()) + 7) / 8);
         snap.page = std::clamp(c.editor.page, 1, snap.pages);
     }
     snap.hasSelection = !c.editor.selected.empty();
     snap.selectedKey = c.editor.selected;
-    for (const auto& group : c.model.groups) {
-        if (group.key == c.editor.selected) { snap.selectedLabel = group.display; break; }
-    }
     if (!c.editor.selected.empty()) {
         auto it = c.cfg.find(c.editor.selected);
         snap.selectedHidden = it != c.cfg.end() && it->second;
@@ -523,12 +531,14 @@ void HandleAction(partshide::Runtime& r, Context& c, const UiOps& op) {
             if (c.editor.active) { c.editor.page = std::max(1, c.editor.page - 1); c.snapDirty = true; }
             break;
         case UiAction::PageNext:
+        case UiAction::PageJump:
             if (c.editor.active) {
                 const auto count = std::count_if(c.model.groups.begin(), c.model.groups.end(), [&](const auto& group) {
                     return c.settings.categoryFilter < 0 || group.category == c.settings.categoryFilter;
                 });
                 const int pages = std::max(1, (static_cast<int>(count) + 7) / 8);
-                c.editor.page = std::min(pages, c.editor.page + 1);
+                const int page = op.action == UiAction::PageJump ? op.page : c.editor.page + 1;
+                c.editor.page = std::clamp(page, 1, pages);
                 c.snapDirty = true;
             }
             break;
@@ -652,11 +662,12 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
     } catch (...) {}
 }
 
-void SendOp(Context& c, UiAction action, std::string key = {}, std::string text = {}) {
+void SendOp(Context& c, UiAction action, std::string key = {}, int page = 0) {
     auto& op = c.ops.Write();
     op.action = action;
     op.key = std::move(key);
-    op.text = std::move(text);
+    op.page = page;
+    c.resetPending = false;
     c.ops.Publish();
     c.wake.store(true, std::memory_order_release);
 }
@@ -705,6 +716,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         auto separator = [&]() { ui->separator(ui->user); };
 
         if (!snap.editor) {
+            c.search = {};
+            c.resetPending = false;
             if (!snap.modelReady) text(c.text.Text("parts-hide.status.no_model", "No editable character model is ready yet"));
             else text(FormatText(c.text, "parts-hide.status.ready", "Editable part groups on this model: {0}", {std::to_string(snap.groupCount)}));
             if (button(c.text.Text("parts-hide.action.enter", "Enter part editor") + "###enter-editor", 260.f, snap.modelReady))
@@ -728,12 +741,21 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             selectionLine = c.text.Text("parts-hide.selected.none", "Nothing selected");
         }
         ui->text_wrapped(ui->user, StringView(selectionLine));
-        if (button(c.text.Text("parts-hide.action.toggle", "Hide / show selected part") + "###toggle-selected", 230.f, snap.hasSelection))
-            SendOp(c, UiAction::ToggleSelected);
+        const auto toggle = !snap.hasSelection ? c.text.Text("parts-hide.action.toggle", "Hide / show selected part")
+            : snap.selectedHidden ? c.text.Text("parts-hide.action.show", "Show selected part")
+                                  : c.text.Text("parts-hide.action.hide", "Hide selected part");
+        if (button(toggle + "###toggle-selected", 230.f, snap.hasSelection)) SendOp(c, UiAction::ToggleSelected);
         if (usable >= 378.f) sameLine(8.f);
         if (button(c.text.Text("parts-hide.action.exit", "Exit editor") + "###exit-editor", 140.f, true)) SendOp(c, UiAction::Exit);
         if (button(c.text.Text("parts-hide.action.reset", "Reset all edits") + "###reset-edits", 230.f, true))
-            SendOp(c, UiAction::ResetEdits);
+            c.resetPending = true;
+        if (c.resetPending) {
+            text(c.text.Text("parts-hide.reset.question", "Show all parts of this outfit, including parts outside this list?"));
+            if (button(c.text.Text("parts-hide.reset.confirm", "Show all parts"), 158.f, true)) SendOp(c, UiAction::ResetEdits);
+            if (usable >= 274.f) sameLine(8.f);
+            if (button(c.text.Text("confirm.cancel", "Cancel"), 108.f, true)) c.resetPending = false;
+        }
+        if (!snap.message.empty()) text(snap.message);
         separator();
 
         // Category filter buttons: click to show only that part group, click again to show all.
@@ -751,25 +773,47 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         }
         separator();
 
-        const int begin = (snap.page - 1) * 8;
-        const int end = std::min(begin + 8, static_cast<int>(snap.rows.size()));
-        if (snap.rows.empty()) text(c.text.Text("parts-hide.list.empty", "No editable accessories were recognized on this model"));
-        for (int i = begin; i < end; ++i) {
-            const auto& row = snap.rows[static_cast<std::size_t>(i)];
-            const std::string label = row.label + "###row-" + row.key;
-            if (selectedButton(label, 340.f, row.key == snap.selectedKey, true)) SendOp(c, UiAction::Select, row.key);
+        if (c.lastFilter != snap.filter) {
+            c.lastFilter = snap.filter;
+            c.search.page = 0;
+            c.resetPending = false;
         }
-        if (snap.pages > 1) {
-            if (button(c.text.Text("parts-hide.page.prev", "Previous page") + "###page-prev", 140.f, snap.page > 1)) SendOp(c, UiAction::PagePrev);
-            if (usable >= 288.f) sameLine(8.f);
-            if (button(c.text.Text("parts-hide.page.next", "Next page") + "###page-next", 140.f, snap.page < snap.pages)) SendOp(c, UiAction::PageNext);
-            if (usable >= 400.f) sameLine(8.f);
-            text(FormatText(c.text, "parts-hide.page.label", "{0} / {1}", {std::to_string(snap.page), std::to_string(snap.pages)}));
+        if (c.search.Search(ui, c.text, c.text.Text("parts-hide.find", "Find a part"), "##parts-search"))
+            c.resetPending = false;
+        const auto drawRow = [&](const UiRow& row) {
+            auto label = row.label;
+            if (row.hidden) label += " " + c.text.Text("parts-hide.state.hidden", "[hidden]");
+            if (selectedButton(label + "###row-" + row.key, usable, row.key == snap.selectedKey, true))
+                SendOp(c, UiAction::Select, row.key);
+        };
+        if (c.search.query[0]) {
+            std::vector<const UiRow*> matches;
+            for (const auto& row : snap.rows) if (c.search.Matches(row.label)) matches.push_back(&row);
+            if (matches.empty()) appearance_ui::NoMatch(ui, c.text);
+            appearance_ui::Page(ui, c.text, matches, c.search.page, "parts",
+                                [&](const auto* row) { drawRow(*row); });
+        } else {
+            // The unfiltered editor page follows Game-side selection. Search pages are Render-only.
+            if (snap.pages > 1) {
+                text(FormatText(c.text, "list.page", "Page {0}/{1} · {2} entries",
+                                {std::to_string(snap.page), std::to_string(snap.pages), std::to_string(snap.rows.size())}));
+                if (ui->input_uint32) {
+                    if (ui->set_next_item_width) ui->set_next_item_width(ui->user, 90.f);
+                    auto jump = static_cast<std::uint32_t>(snap.page);
+                    if (ui->input_uint32(ui->user, StringView(c.text.Text("list.jump", "Go to page")), &jump, 0, 0))
+                        SendOp(c, UiAction::PageJump, {}, static_cast<int>(std::clamp<std::uint32_t>(jump, 1, snap.pages)));
+                }
+                if (button(c.text.Text("parts-hide.page.prev", "Previous page") + "###page-prev", 140.f, snap.page > 1))
+                    SendOp(c, UiAction::PagePrev);
+                if (usable >= 288.f) sameLine(8.f);
+                if (button(c.text.Text("parts-hide.page.next", "Next page") + "###page-next", 140.f, snap.page < snap.pages))
+                    SendOp(c, UiAction::PageNext);
+            }
+            const int begin = (snap.page - 1) * 8;
+            const int end = std::min(begin + 8, static_cast<int>(snap.rows.size()));
+            if (snap.rows.empty()) text(c.text.Text("parts-hide.list.empty", "No editable accessories were recognized on this model"));
+            for (int i = begin; i < end; ++i) drawRow(snap.rows[static_cast<std::size_t>(i)]);
         }
-        separator();
-        if (!snap.message.empty()) ui->text_wrapped(ui->user, StringView(snap.message));
-        const std::string hint = c.text.Text("parts-hide.hint.editor", "Select a part in the list and toggle it with the button above; reset restores every part");
-        ui->text_wrapped(ui->user, StringView(hint));
         return;
     } catch (...) {
         return;

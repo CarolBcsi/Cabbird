@@ -582,6 +582,86 @@ class LiveReader {
     Root Get(const Runtime& r, Object* obj, const char* method, const char* type) {
         return Root(r, m.Invoke(r, m.Member(r, obj, method, type), obj));
     }
+    // Game thread only. A table can return a boxed default row on a miss;
+    // copy a definition only after both the row and the requested ID match.
+    Root DefinitionRow(const Runtime& r,const char* type,int id,const char* key) {
+        const auto table=std::string(type)+"Table";
+        const auto* get=m.Resolve(r,m.Find(r,table),"GetData",type,{"System.Int32","System.Boolean"},true);
+        bool printError{};
+        void* args[]{&id,&printError};
+        Root row(r,m.Invoke(r,get,nullptr,args));
+        managed::Require(row.get() && m.Field<int>(r,row.get(),"rowOffset","System.Int32")>0 &&
+            m.Value<int>(r,row.get(),key,"System.Int32")==id,"Kibo table row unavailable");
+        return row;
+    }
+    std::string DefinitionName(const Runtime& r,Object* row,const char* key) {
+        auto label=Get(r,row,key,"Lens.Gameplay.Modules.BigWorld.Config.LangString");
+        auto text=Get(r,label.get(),"get_value","System.String");
+        return text.get() ? r.ReadString(text.get(),256).value_or("") : "";
+    }
+    struct PetDefinition {
+        std::string name;
+        std::vector<unsigned> elements;
+        Clock::time_point nextLookup{};
+    };
+    std::map<int,PetDefinition> petDefinitions;
+    std::map<std::uint32_t,PetBuild::Definition> talentDefinitions,geneDefinitions;
+    const PetDefinition& Species(const Runtime& r,int id) {
+        auto& info=petDefinitions[id];
+        if ((info.name.empty() || info.elements.empty()) && Clock::now()>=info.nextLookup) try {
+            info.nextLookup=Clock::now()+std::chrono::seconds(1);
+            auto row=DefinitionRow(r,"Azur.Gameplay.Table.TDPet",id,"get_id");
+            if (info.name.empty()) info.name=DefinitionName(r,row.get(),"get_name");
+            if (info.elements.empty()) {
+                auto list=Get(r,row.get(),"get_element","System.Collections.Generic.List<System.Int32>");
+                for (const auto& item:m.List(r,list.get(),"System.Int32")) {
+                    const int element=m.Unbox<int>(r,item.get(),"System.Int32");
+                    if (element>0) info.elements.push_back(static_cast<unsigned>(element));
+                }
+            }
+        } catch (const std::exception&) {}
+        return info;
+    }
+    std::string PetName(const Runtime& r,Object* data,std::string label) {
+        if (!label.empty() || !data) return label;
+        try {
+            const int id=m.Value<int>(r,data,"get_configId","System.Int32");
+            if (id>0) {
+                const auto& species=Species(r,id);
+                return species.name.empty() ? "#"+std::to_string(id) : species.name;
+            }
+        } catch (const std::exception&) {}
+        return label;
+    }
+    bool DescribePet(const Runtime& r,int config,PetBuild& pet) {
+        pet.elements=Species(r,config).elements;
+        bool complete=!pet.elements.empty();
+        const auto add=[&](std::uint32_t id,bool talent) {
+            if (!id || id>INT32_MAX) return;
+            auto& cached=talent ? talentDefinitions : geneDefinitions;
+            auto& output=talent ? pet.talentDefinitions : pet.geneDefinitions;
+            if (auto it=cached.find(id);it!=cached.end()) {
+                output.emplace(id,it->second);
+                return;
+            }
+            try {
+                auto row=DefinitionRow(r,talent ? "Azur.Gameplay.Table.TDHomeTalent" : "Azur.Gameplay.Table.TDPetDna",
+                                       static_cast<int>(id),talent ? "get_talentId" : "get_id");
+                PetBuild::Definition item;
+                item.name=DefinitionName(r,row.get(),talent ? "get_talentName" : "get_name");
+                item.levelOrRarity=m.Value<int>(r,row.get(),talent ? "get_talentLevel" : "get_rarity","System.Int32");
+                if (!item.name.empty() && item.levelOrRarity>0) {
+                    output.emplace(id,item);
+                    cached.emplace(id,std::move(item));
+                    return;
+                }
+            } catch (const std::exception&) {}
+            complete=false;
+        };
+        for (auto id:pet.talents) add(id,true);
+        for (const auto& gene:pet.genes) add(gene.id,false);
+        return complete;
+    }
     struct ObservedUnit {
         Participant participant;
         Clock::time_point next{};
@@ -589,6 +669,7 @@ class LiveReader {
         Clock::time_point lastSkill{};
         bool described{};
         Clock::time_point nextDetails{};
+        unsigned definitionAttempts{};
     };
     // Keys are opaque snapshot identities. Re-read a current, valid row
     // before each observation. No managed references leave the Game domain.
@@ -654,7 +735,8 @@ class LiveReader {
                     try { pet.Merge(PetDetails(r,who.petGuid,config,member.rosterId,who.player,data)); }
                     catch (const std::exception&) { ++sampleErrors; }
                 }
-                if (pet.SixAxes() && !pet.talents.empty() && pet.crown>0)
+                const bool ready=!pet.identified || DescribePet(r,config,pet);
+                if (pet.SixAxes() && !pet.talents.empty() && pet.crown>0 && (ready || ++unit.definitionAttempts>=3))
                     unit.nextDetails=Clock::time_point::max();
                 meter.Describe(now,who,level,config,unit.described ? decltype(CombatStats(r,data)){} : CombatStats(r,data),std::move(pet));
                 if (auto it=roster.find(who.player);it!=roster.end() && !names[who.player].local)
@@ -723,8 +805,10 @@ class LiveReader {
                                 ? SourceKind::Pet : SourceKind::Unknown;
                             const auto pid=m.Value<int>(r,src.get(),"get_playerId","System.Int32");
                             auto name=Get(r,src.get(),"get_configName","System.String");
-                            if (pid>0 && name.get() && kind!=SourceKind::Unknown) {
-                                effect.from={pid,r.ReadString(name.get(),256).value_or(""),kind,
+                            if (pid>0 && (name.get() || kind==SourceKind::Pet) && kind!=SourceKind::Unknown) {
+                                auto title=name.get() ? r.ReadString(name.get(),256).value_or("") : "";
+                                if (kind==SourceKind::Pet) title=PetName(r,src.get(),std::move(title));
+                                effect.from={pid,std::move(title),kind,
                                     kind==SourceKind::Pet ? PetIdentity(r,src.get()) : 0};
                                 // A support Kibo may never score a hit. Read the
                                 // source snapshot, not its own effects recursively.
@@ -809,7 +893,8 @@ class LiveReader {
         if (owner>0 && owner!=player) return;
         auto& entry=observed[reinterpret_cast<std::uintptr_t>(data.get())];
         auto name=Get(r,data.get(),"get_configName","System.String");
-        const Participant pet{player,r.ReadString(name.get(),256).value_or(""),SourceKind::Pet,PetIdentity(r,data.get())};
+        const Participant pet{player,PetName(r,data.get(),name.get() ? r.ReadString(name.get(),256).value_or("") : ""),
+                              SourceKind::Pet,PetIdentity(r,data.get())};
         if (pet.name.empty()) return;
         if (entry.encounter!=meter.Number() || entry.participant!=pet)
             entry={pet,{},meter.Number()};
@@ -878,7 +963,7 @@ class LiveReader {
             try { label.name = PlayerName(r, player, label.local); }
             catch (const std::exception&) { ++sampleErrors; }
         }
-        const auto actorName = name.get() ? r.ReadString(name.get()).value_or("") : "";
+        auto actorName = name.get() ? r.ReadString(name.get()).value_or("") : "";
         std::optional<Root> data;
         if (kind!=SourceKind::Unknown) try {
             const auto dataType = kind == SourceKind::Hero ? "Lens.Gameplay.Modules.BigWorld.HeroData" :
@@ -886,6 +971,7 @@ class LiveReader {
                 "Lens.Gameplay.Modules.BigWorld.PetData";
             data.emplace(r,m.Field<Object*>(r,actor.get(),"data",dataType));
         } catch (const std::exception&) { ++sampleErrors; }
+        if (kind==SourceKind::Pet && data) actorName=PetName(r,data->get(),std::move(actorName));
         const auto petGuid=kind==SourceKind::Pet && data && data->get() ? PetIdentity(r,data->get()) : 0;
         meter.Record(now, player, actorName, m.Field<int>(r, rec, "dmgSkillId", "System.Int32"),
                      damage, target, kind, label.name, targetId, label.local,false,petGuid,Traits(r,rec));

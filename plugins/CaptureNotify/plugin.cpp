@@ -19,6 +19,7 @@
 
 #include "cabbird/plugin_support/native_capture.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
+#include "cabbird/plugin_support/world_hud_data.hpp"
 #include "cabbird/plugin_support/xlua_values.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/services/core.h"
@@ -241,15 +242,20 @@ struct HistoryEntry {
 struct PetInfo {
     std::string name;
     Clock::time_point nameSeen{};
+    Clock::time_point nextLookup{};
+    bool catalogRead{};
 };
 
 struct SpecialSighting {
     std::uint32_t petId{};
     Clock::time_point seen{};
+    bool waitingForCatalog{};
 };
 
 struct RouteFilterState {
     bool configFound{};
+    bool explicitList{};
+    capture_notify::ObservedFilter observed;
     std::set<std::uint32_t> allowedPetIds;
     std::set<std::string> allowedNames;
     std::vector<std::string> displayNames;
@@ -316,6 +322,9 @@ struct Context {
     std::string lastSuccess, lastError, monitorError;
     std::deque<HistoryEntry> history;
     RouteFilterState routeFilter;
+    // Game copies values here under lock. Neither Worker nor Render sees a
+    // managed object, and the packaged route tables remain immutable.
+    std::map<std::uint32_t, capture_notify::ObservedSpecies> observedSpecies;
 
     // Paths
     std::filesystem::path logPath, statePath;
@@ -370,6 +379,7 @@ struct Context {
     // UI thread state (Draw only)
     bool drawInit{};
     Settings drawSettings;
+    bool showRouteNames{}, confirmAll{};
     std::array<bool, 10> expanded{true, false, false, false, false, false, false, false, false, false};
     std::array<char, 256> bufSmtpHost{}, bufSender{}, bufAuth{}, bufRecipient{};
     std::array<char, 512> bufServerChanKey{};
@@ -607,6 +617,12 @@ void SyncRouteFilter(Context& c, bool force = false) {
             const std::string name = Trim(raw);
             if (name.empty()) return;
             next.allowedNames.insert(name);
+            std::string_view digits = name;
+            if (digits.starts_with('#')) digits.remove_prefix(1);
+            std::int32_t id{};
+            const auto [end, ecId] = std::from_chars(digits.data(), digits.data() + digits.size(), id);
+            if (ecId == std::errc{} && end == digits.data() + digits.size() && id > 0)
+                next.allowedPetIds.insert(static_cast<std::uint32_t>(id));
             if (auto it = c.speciesByName.find(name); it != c.speciesByName.end()) {
                 for (std::uint32_t pid : it->second) addPetId(pid);
             } else if (seenDisplay.insert(name).second) {
@@ -629,6 +645,7 @@ void SyncRouteFilter(Context& c, bool force = false) {
             }
         }
 
+        next.explicitList = hasExplicitList;
         if (!hasExplicitList) {
             const int routeMode = data.value("routeMode", 0);
             const int routeElement = data.value("routeElement", 1);
@@ -650,6 +667,7 @@ void SyncRouteFilter(Context& c, bool force = false) {
                 if (!selected) continue;
                 addPetId(pid);
             }
+            next.observed = {routeMode, routeElement, routeKinds, byLine, std::move(selectedFamilies)};
         }
 
         if (!ec) {
@@ -667,6 +685,14 @@ bool MatchesRouteList(Context& c, std::uint32_t petId, const std::string& name) 
     std::scoped_lock guard(c.lock);
     const auto& rf = c.routeFilter;
     if (petId > 0 && rf.allowedPetIds.contains(petId)) return true;
+    if (petId > 0) {
+        if (const auto it = c.observedSpecies.find(petId); it != c.observedSpecies.end()) {
+            if (rf.explicitList && rf.allowedNames.contains(it->second.name)) return true;
+            if (!c.speciesById.contains(petId) && rf.observed.Matches(it->second)) return true;
+        }
+        // A translated homonym must not bypass a different species' route.
+        if (!rf.explicitList) return false;
+    }
     const std::string trimmed = Trim(name);
     if (!trimmed.empty() && rf.allowedNames.contains(trimmed)) return true;
     return false;
@@ -701,7 +727,11 @@ void HandleLogLine(Context& c, const Json& entry, const Settings& s) {
         }
         if (type <= 0) return;
         auto label = event.value("name", std::string{});
-        if (label.empty()) label = "#" + std::to_string(pet);
+        if (label.empty()) {
+            std::scoped_lock guard(c.lock);
+            if (auto it = c.observedSpecies.find(pet); it != c.observedSpecies.end()) label = it->second.name;
+            if (label.empty()) label = "#" + std::to_string(pet);
+        }
         if (s.filterByRouteList && !MatchesRouteList(c, pet, label)) return;
         auto kind = SpecialLabel(c, type);
         if (kind.empty()) {
@@ -883,6 +913,26 @@ void PollLog(Context& c, const Settings& s) {
 // ---------------------------------------------------------------------------
 // Read-only game monitor (bestiary counts + nearby monster names / special types)
 // ---------------------------------------------------------------------------
+void ReadObservedSpecies(native::Runtime& r, Context& c, std::int32_t petId, PetInfo& info) {
+    using namespace cabbird::plugins::world_hud;
+    try {
+        auto* row = TableRow(r, "Azur.Gameplay.Table.TDPetTable", "Azur.Gameplay.Table.TDPet", petId);
+        if (!row || Get<std::int32_t>(r, row, "get_id") != petId) return;
+        capture_notify::ObservedSpecies observed;
+        try { observed.name = Trim(Name(r, row)); } catch (...) {}
+        if (info.name.empty()) info.name = observed.name;
+        if (observed.name.empty()) observed.name = info.name;
+        try {
+            observed.familyId = Get<std::int32_t>(r, row, "get_iconographyNum");
+            const auto elements = CopyIds(r, Ref(r, row, "get_element", kIds));
+            observed.elements.insert(elements.begin(), elements.end());
+            info.catalogRead = !observed.name.empty() && observed.familyId > 0 && !elements.empty();
+        } catch (...) {}
+        std::scoped_lock guard(c.lock);
+        c.observedSpecies.insert_or_assign(static_cast<std::uint32_t>(petId), std::move(observed));
+    } catch (...) {}
+}
+
 void ScanEntities(native::Runtime& r, Context& c, const Settings& s, Clock::time_point now) {
     try {
         auto* list = r.Invoke(r.Method(native::kCaptureEntities, "GetAllMonsters",
@@ -894,6 +944,7 @@ void ScanEntities(native::Runtime& r, Context& c, const Settings& s, Clock::time
         const std::size_t total = static_cast<std::size_t>(count);
         if (c.entityCursor >= total) c.entityCursor = 0;
         const std::size_t batch = std::min<std::size_t>(total, 180);
+        int remainingLookups = 16;
         for (std::size_t step = 0; step < batch; ++step) {
             int index = static_cast<int>((c.entityCursor + step) % total);
             try {
@@ -902,10 +953,15 @@ void ScanEntities(native::Runtime& r, Context& c, const Settings& s, Clock::time
                 if (!handle) continue;
                 const auto creature = native::ReadCaptureCreature(r, handle);
                 if (!creature || creature->petId <= 0) continue;
-                auto& info = c.pets[static_cast<std::uint32_t>(creature->petId)];
-                if (!creature->name.empty()) {
-                    info.name = creature->name;
-                    info.nameSeen = now;
+                const auto pet = static_cast<std::uint32_t>(creature->petId);
+                auto& info = c.pets[pet];
+                if (!creature->name.empty()) info.name = creature->name;
+                info.nameSeen = now;
+                if (!info.catalogRead && remainingLookups > 0 && now >= info.nextLookup &&
+                    (info.name.empty() || !c.speciesById.contains(pet))) {
+                    --remainingLookups;
+                    info.nextLookup = now + std::chrono::seconds(5);
+                    ReadObservedSpecies(r, c, creature->petId, info);
                 }
                 if (creature->specialType > 0 && creature->uuid != 0) {
                     const auto key = std::make_pair(static_cast<std::uint32_t>(creature->petId), creature->uuid);
@@ -913,15 +969,22 @@ void ScanEntities(native::Runtime& r, Context& c, const Settings& s, Clock::time
                     auto& sighting = c.specials[key];
                     sighting.petId = static_cast<std::uint32_t>(creature->petId);
                     sighting.seen = now;
-                    if (firstSeen && s.notifySpecial && !creature->name.empty() &&
-                        (!s.filterByRouteList || MatchesRouteList(c, static_cast<std::uint32_t>(creature->petId), creature->name))) {
+                    if (!firstSeen && !sighting.waitingForCatalog) continue;
+                    sighting.waitingForCatalog = false;
+                    if (!s.notifySpecial) continue;
+                    const auto label = info.name.empty() ? "#" + std::to_string(pet) : info.name;
+                    if (s.filterByRouteList && !MatchesRouteList(c, pet, label)) {
+                        sighting.waitingForCatalog = !info.catalogRead && !c.speciesById.contains(pet);
+                        continue;
+                    }
+                    {
                         auto kind = SpecialLabel(c, creature->specialType);
                         if (kind.empty()) {
                             const auto idText = std::to_string(creature->specialType);
                             std::string_view idArgs[]{idText};
                             kind = c.text.Format("rarity.unknown", "Special({0}) ", idArgs);
                         }
-                        std::string_view args[]{kind, creature->name};
+                        std::string_view args[]{kind, label};
                         EnqueueFresh(c, &Settings::notifySpecial, c.text.Format("push.found", "Found {0}{1}", args));
                     }
                 }
@@ -954,6 +1017,7 @@ void SetCatalogOwner(Context& c, std::uint64_t owner) {
     c.specials.clear();
     c.pets.clear();
     std::scoped_lock guard(c.lock);
+    c.observedSpecies.clear();
     c.receipts = {};
 }
 
@@ -1471,7 +1535,7 @@ template <std::size_t N>
 void LabeledInput(const CabbirdUiServiceV1* ui, const std::string& caption, const char* id,
                   std::array<char, N>& buf, std::string& out, uint32_t flags = CABBIRD_UI_TEXT_INPUT_V1_NONE) {
     Indent(ui, 18.0f);
-    ui->text(ui->user, StringView(caption));
+    TextWrapped(ui, caption);
     Indent(ui, 18.0f);
     NextFullWidth(ui);
     if (ui->input_text(ui->user, StringView(id), buf.data(), buf.size(), flags)) {
@@ -1531,7 +1595,7 @@ void DrawOverviewTab(Context& c, Settings& s, const std::vector<std::string>& en
     if (ui->checkbox(ui->user, StringView(enabledLabel), &enabled)) s.enabled = enabled;
 
     int vf = s.filterByRouteList;
-    const auto filterLabel = c.text.Text("settings.filter_route", "Filter rare by Route Capture target/kill list (Recommended)") + "###cn-filter-route";
+    const auto filterLabel = c.text.Text("settings.filter_route", "Notify only for Route Capture targets") + "###cn-filter-route";
     if (ui->checkbox(ui->user, StringView(filterLabel), &vf)) s.filterByRouteList = vf;
     if (s.filterByRouteList) {
         Indent(ui, 18.0f);
@@ -1540,43 +1604,41 @@ void DrawOverviewTab(Context& c, Settings& s, const std::vector<std::string>& en
         } else if (routeFilter.displayNames.empty()) {
             TextWrapped(ui, c.text.Text("filter.empty", "Synced list is empty (0 species); select targets in Route Capture"));
         } else {
-            const auto cnt = std::to_string(routeFilter.displayNames.size());
-            const auto names = JoinNames(routeFilter.displayNames, sep);
-            std::string_view args[]{cnt, names};
-            TextWrapped(ui, c.text.Format("filter.synced", "Synced targets ({0}): {1}", args));
+            const auto count = std::to_string(routeFilter.displayNames.size());
+            const std::string_view args[]{count};
+            const auto toggle = (c.showRouteNames ?
+                c.text.Format("filter.hide", "Hide list ({0} species)", args) :
+                c.text.Format("filter.show", "Show list ({0} species)", args)) + "###cn-route-names";
+            if (ui->button(ui->user, StringView(toggle), 0, 0)) c.showRouteNames = !c.showRouteNames;
+            if (c.showRouteNames) {
+                const bool scroll = routeFilter.displayNames.size() > 8 && ui->begin_child && ui->end_child;
+                if (!scroll || ui->begin_child(ui->user, StringView("cn-route-list"), 0, 155, 0))
+                    TextWrapped(ui, JoinNames(routeFilter.displayNames, sep));
+                if (scroll) ui->end_child(ui->user);
+            }
         }
     }
 
     ui->separator(ui->user);
 
-    // 2. Concise status summary table
-    if (ui->begin_table && ui->begin_table(ui->user, StringView("##cn-summary"), 2,
-            CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0.0f, 0.0f)) {
-        auto row = [&](const std::string& k, const std::string& v) {
-            ui->table_next_row(ui->user);
-            ui->table_next_column(ui->user);
-            ui->text(ui->user, StringView(k));
-            ui->table_next_column(ui->user);
-            ui->text(ui->user, StringView(v));
-        };
-        std::string chSummary;
-        if (enabledNames.empty()) {
-            chSummary = c.text.Text("status.channels_none", "0 (configure in Channels tab)");
-        } else {
-            const auto cnt = std::to_string(enabledNames.size());
-            const auto names = JoinNames(enabledNames, sep);
-            std::string_view args[]{cnt, names};
-            chSummary = c.text.Format("status.channels_some", "{0}: {1}", args);
-        }
-        row(c.text.Text("status.channels", "Active channels"), chSummary);
-        if (!c.logFound.load(std::memory_order_relaxed)) {
-            row(c.text.Text("status.log", "Runtime log"), c.text.Text("status.log_missing", "Log file not found"));
-        }
-        if (s.enabled && !monitorError.empty()) {
-            row(c.text.Text("status.monitor", "Bestiary monitor"), monitorError);
-        }
-        ui->end_table(ui->user);
+    std::string channels;
+    if (enabledNames.empty()) {
+        channels = c.text.Text("status.channels_none", "None, choose channels in the Channels tab");
+    } else {
+        const auto count = std::to_string(enabledNames.size());
+        const auto names = JoinNames(enabledNames, sep);
+        const std::string_view args[]{count, names};
+        channels = c.text.Format("status.channels_some", "{0}: {1}", args);
     }
+    const auto summary = [&](const std::string& label, const std::string& value) {
+        const std::string_view args[]{label, value};
+        TextWrapped(ui, c.text.Format("status.row", "{0}: {1}", args));
+    };
+    summary(c.text.Text("status.channels", "Active channels"), channels);
+    if (!c.logFound.load(std::memory_order_relaxed))
+        summary(c.text.Text("status.log", "Runtime log"), c.text.Text("status.log_missing", "Log file not found"));
+    if (s.enabled && !monitorError.empty())
+        summary(c.text.Text("status.monitor", "Bestiary monitor"), monitorError);
 
     ui->separator(ui->user);
     const auto evHeader = c.text.Text("settings.events", "Push events");
@@ -1592,10 +1654,20 @@ void DrawOverviewTab(Context& c, Settings& s, const std::vector<std::string>& en
     if (ui->checkbox(ui->user, StringView(evFail), &v3)) s.notifyFail = v3;
 
     ui->separator(ui->user);
-    const auto testAllLabel = c.text.Text("button.test_all", "Test all enabled channels") + "###cn-test-all";
-    if (ui->button_enabled(ui->user, StringView(testAllLabel), -1.0f, 0.0f, enabledNames.empty() ? 0 : 1)) {
-        const auto testBody = c.text.Text("push.test_all_body", "Test notification from Capture Notify");
-        Enqueue(c, Outgoing{testBody, true, {}});
+    if (enabledNames.empty()) c.confirmAll = false;
+    if (!c.confirmAll) {
+        const auto testAllLabel = c.text.Text("button.test_all", "Test all enabled channels") + "###cn-test-all";
+        if (ui->button_enabled(ui->user, StringView(testAllLabel), -1.0f, 0, enabledNames.empty() ? 0 : 1))
+            c.confirmAll = true;
+    } else {
+        const std::string_view args[]{channels};
+        TextWrapped(ui, c.text.Format("test.confirm", "Send a test notification to these channels? {0}", args));
+        if (ui->button(ui->user, StringView(c.text.Text("test.cancel", "Cancel") + "###cn-test-cancel"), 0, 0)) {
+            c.confirmAll = false;
+        } else if (ui->button(ui->user, StringView(c.text.Text("test.send", "Send test") + "###cn-test-send"), 0, 0)) {
+            Enqueue(c, Outgoing{c.text.Text("push.test_all_body", "Test notification from Capture Notify"), true, {}});
+            c.confirmAll = false;
+        }
     }
 
     if (!lastSuccess.empty() || !lastError.empty()) {
@@ -1848,7 +1920,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             Context& c;
             ~End() { static_cast<void>(c.windows->end(c.windows->user, c.window)); }
         } end{c};
-        if (!visible) return;
+        if (!visible) { c.confirmAll = false; return; }
 
         if (!c.drawInit) {
             {
@@ -1887,6 +1959,10 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             monitorError = c.monitorError;
             history = c.history;
             routeFilter = c.routeFilter;
+            for (const auto& [id, observed] : c.observedSpecies) {
+                if (c.speciesById.contains(id) || !routeFilter.observed.Matches(observed)) continue;
+                routeFilter.displayNames.push_back(observed.name.empty() ? "#" + std::to_string(id) : observed.name);
+            }
         }
         const auto enabledNames = EnabledChannelNames(c, s);
 
@@ -1898,6 +1974,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             if (c.ui->begin_tab_item(c.ui->user, StringView(tabOverview), nullptr, CABBIRD_UI_TAB_ITEM_V1_NONE, 1)) {
                 DrawOverviewTab(c, s, enabledNames, lastSuccess, lastError, monitorError, history, routeFilter);
                 c.ui->end_tab_item(c.ui->user);
+            } else {
+                c.confirmAll = false;
             }
             const auto tabChannels = c.text.Text("tab.channels", "Channels") + "###tab-channels";
             if (c.ui->begin_tab_item(c.ui->user, StringView(tabChannels), nullptr, CABBIRD_UI_TAB_ITEM_V1_NONE, 1)) {
@@ -2113,7 +2191,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     // Author UTF-8 bytes match manifest.json ("閾惰姳").
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("yinhua.capture-notify"), StringView("Capture Notify"),
-        StringView("\xE9\x93\xB6\xE8\x8A\xB1 / CarolBicsi"), StringView("1.0.3"),
+        StringView("\xE9\x93\xB6\xE8\x8A\xB1 / CarolBicsi"), StringView("1.0.5"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

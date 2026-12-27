@@ -91,7 +91,7 @@ public:
 
     // Only called from the current player's Game tick.
     void Release(Runtime& r, Clock::time_point now, const Rules& rules,
-                 const std::function<bool(int)>& rare, const Note& note, const Note& problem) {
+                 const std::function<std::optional<bool>(int)>& rare, const Note& note, const Note& problem) {
         if (inbox_.Active()) {
             if (const auto reply = inbox_.Poll(r)) Settle(r, reply->code, now, note, problem);
             else if (now >= sent_ + kReplyTimeout) {
@@ -180,7 +180,7 @@ public:
             if (!reason && !free) { kept_.insert(guid); continue; }
             if (!reason) { group.push_back(guid); names_[guid] = Name(r, pet); continue; }
             if (reason->empty()) { if (now - first < kUnread) { pending_ = true; continue; }
-                kept_.insert(guid); note(F("release.kept", "Kept {0}: {1}", {Name(r, pet), T("release.reason.unread", "aptitude not read")})); continue; }
+                kept_.insert(guid); note(F("release.kept", "Kept {0}: {1}", {Name(r, pet), T("release.reason.unread", "rarity or aptitude unavailable")})); continue; }
             kept_.insert(guid);
             Mark(guid, "protected", *reason);
             note(F("release.kept", "Kept {0}: {1}", {Name(r, pet), *reason}));
@@ -296,9 +296,9 @@ private:
         auto* name = Call(r, pet, "GetPetName", "System.String");
         return name ? r.View().ReadString(name).value_or(std::string{}) : std::string{};
     }
-    // nullopt: release; empty: aptitude not read yet; otherwise the reason to keep.
+    // nullopt: release; empty: protection data pending; otherwise the reason to keep.
     std::optional<std::string> KeepReason(Runtime& r, Object* store, Object* pet,
-                                          const std::function<bool(int)>& rare, const Rules& rules,
+                                          const std::function<std::optional<bool>(int)>& rare, const Rules& rules,
                                           bool workJudge) const {
         if (r.Read<bool>(pet, "canNotRelease", "System.Boolean") ||
             r.Read<std::uint32_t>(pet, "favorLv", "System.UInt32") >= 2)
@@ -320,14 +320,20 @@ private:
         const bool keepSpecial = !workJudge || rules.keepSpecial;
         const bool keepRare = !workJudge || rules.keepRare;
         const bool keepFruit = !workJudge || rules.keepFruit;
-        const int rankFloor = workJudge ? rules.keepRank : rules.releaseKeepRank;
+        const int requested = workJudge ? rules.keepRank : rules.releaseKeepRank;
+        // A malformed floor must never disable S protection at the final release decision.
+        const int rankFloor = requested >= 7 && requested <= 9 ? requested : static_cast<int>(kRankS);
         if (keepSpecial && (r.Read<std::int32_t>(pet, "special", "Protocal.Cs.PetSpecialType") > 0 ||
                             r.Read<std::uint32_t>(pet, "color", "System.UInt32") > 0 ||
                             flag("GetIsFlash") || flag("GetIsColor") || flag("GetIsSpecial")))
             return T("release.reason.special", "special individual");
         const auto species = r.Read<std::int32_t>(pet, "configId", "System.Int32");
         if (species <= 0) return std::string{};
-        if (keepRare && rare(species)) return T("release.reason.rare", "rare species");
+        if (keepRare) {
+            const auto isRare = rare(species);
+            if (!isRare) return std::string{};  // Same bounded wait as incomplete aptitude data.
+            if (*isRare) return T("release.reason.rare", "rare species");
+        }
         std::set<std::uint32_t> attributes;
         std::uint32_t best{};
         for (auto* item : r.Items(r.Ref(pet, "comprehension", "System.Collections.Generic.List<Protocal.Cs.Comprehension>"))) {

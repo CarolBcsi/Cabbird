@@ -2,6 +2,18 @@
   "schemaVersion": 1,
   "locale": "zh-CN",
   "messages": {
+    "hotkeys.mouse-left": "鼠标左键",
+    "hotkeys.mouse-right": "鼠标右键",
+    "hotkeys.mouse-middle": "鼠标中键",
+    "hotkeys.mouse-back": "鼠标侧键 1（后退）",
+    "hotkeys.mouse-forward": "鼠标侧键 2（前进）",
+    "hotkeys.left": "左方向键",
+    "hotkeys.right": "右方向键",
+    "hotkeys.up": "上方向键",
+    "hotkeys.down": "下方向键",
+    "hotkeys.space": "空格",
+    "hotkeys.numpad": "小键盘",
+    "hotkeys.unknown": "无法识别，请重新绑定",
     "plugin.description": "通过设置角色根节点的 UnityEngine.Transform.localScale 放大或缩小当前受控角色的模型，可用滑块、精确输入或方向键调整且无上限，可让相机随模型一起后退以保持屏幕上的大小；每个被缩放的模型各自记住原始尺寸，拍照模式与大世界互不叠加；窗口快捷键默认不绑定，关闭或停止插件时恢复原始尺寸",
     "window.title": "角色模型放大",
     "settings.enabled": "放大角色模型",
@@ -23,7 +35,7 @@
     "hotkey.toggle": "窗口快捷键：{0}",
     "hotkey.clear": "清除快捷键",
     "hotkey.none": "未绑定",
-    "hotkey.capture": "按下按键…",
+    "hotkey.capture": "按键录入 · Esc 取消",
     "hotkey.error": "无法绑定该快捷键，可能已被占用",
     "settings.arrows": "方向键可调整倍率"
   }

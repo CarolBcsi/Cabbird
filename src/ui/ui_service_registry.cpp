@@ -1,9 +1,11 @@
 #include "cabbird/ui_service_registry.hpp"
 
+#include <cstddef>
+
 namespace cabbird {
 
 bool UiServiceRegistry::Publish(const CabbirdUiServiceV1* service) noexcept {
-    if (service == nullptr || service->struct_size < sizeof(CabbirdUiServiceV1) ||
+    if (service == nullptr || service->struct_size < offsetof(CabbirdUiServiceV1, get_window_rect) ||
         service->service_version != CABBIRD_UI_SERVICE_V1_VERSION ||
         service->begin_window == nullptr ||
         service->end_window == nullptr || service->text == nullptr) {

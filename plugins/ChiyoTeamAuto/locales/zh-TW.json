@@ -8,7 +8,7 @@
     "window.title": "多隊伍智慧合軸",
     "plugin.description": "自動辨識隊伍與定弦，根據戰鬥情境自動調整破韌、爆發與循環輪轉",
     "range": "觸發距離（公尺）",
-    "reset": "立即重設 / 停止本輪",
+    "reset": "停止並關閉自動合軸",
     "off": "未啟用",
     "idle": "待命中，等待接敵",
     "step": "第 {0} 步",
@@ -17,7 +17,7 @@
     "details": "目前角色 / 目前目標 / 編隊欄位",
     "active": "自動合軸中",
     "coop": "連線安全鎖",
-    "telemetry": "角色 {0} / 目標 {1} ({2}) / 欄位 {3}",
+    "telemetry": "角色編號 {0} / 目標編號 {1}（{2}）/ 隊伍位置與角色編號 {3}",
     "phase.step": "{0} / 第 {1} 步",
     "phase.opener": "起手",
     "phase.build": "削韌",
@@ -27,6 +27,9 @@
     "phase.burst": "爆發",
     "error.native": "遊戲介面不可用，請查看執行日誌",
     "lulu.charge": "露露蓄力攻擊",
-    "burst.attack": "爆發階段自動攻擊"
+    "burst.attack": "爆發階段自動攻擊",
+    "detail.show": "查看隊伍和目標編號",
+    "detail.hide": "收起隊伍和目標編號",
+    "target.distance": "目標距離 {0}"
   }
 }

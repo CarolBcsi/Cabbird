@@ -180,6 +180,10 @@ inline constexpr std::array<std::uint32_t,6> kAptitudeAxes{1,3,5,7,229,230};
 struct PetBuild {
     struct Aptitude { std::uint32_t attribute, level, initial; std::int32_t value; };
     struct Skill { std::uint32_t id, level, slot; };
+    struct Definition {
+        std::string name;
+        int levelOrRarity{};
+    };
     std::vector<Aptitude> aptitudes;
     std::vector<std::uint32_t> talents;
     std::vector<Skill> genes, skills;
@@ -190,6 +194,8 @@ struct PetBuild {
     int crown{};
     std::optional<std::uint32_t> skin;
     std::uint64_t guid{}; // In-memory only, never exported.
+    std::map<std::uint32_t,Definition> talentDefinitions, geneDefinitions;
+    std::vector<unsigned> elements;
 
     bool SixAxes() const {
         return std::all_of(kAptitudeAxes.begin(),kAptitudeAxes.end(),[&](auto id) {
@@ -218,8 +224,15 @@ struct PetBuild {
         if (incoming.grade) grade=incoming.grade;
         if (incoming.skin) skin=incoming.skin;
         if (incoming.crown) crown=incoming.crown;
-        if (!incoming.talents.empty()) talents=std::move(incoming.talents);
-        if (!incoming.genes.empty()) genes=std::move(incoming.genes);
+        if (!incoming.talents.empty()) {
+            talents=std::move(incoming.talents);
+            talentDefinitions=std::move(incoming.talentDefinitions);
+        }
+        if (!incoming.genes.empty()) {
+            genes=std::move(incoming.genes);
+            geneDefinitions=std::move(incoming.geneDefinitions);
+        }
+        if (!incoming.elements.empty()) elements=std::move(incoming.elements);
         if (!incoming.skills.empty()) skills=std::move(incoming.skills);
         for (const auto& axis:incoming.aptitudes) {
             auto it=std::find_if(aptitudes.begin(),aptitudes.end(),[&](const auto& a){return a.attribute==axis.attribute;});

@@ -26,6 +26,29 @@ struct SpeciesMeta {
     std::vector<SpeciesRouteRow> routeRows;
 };
 
+// A live species row describes a pet, not a spawn point. Only the route
+// dataset can attest to a point type or the route's evolution-line grouping.
+struct ObservedSpecies {
+    std::string name;
+    int familyId{};
+    std::set<int> elements;
+};
+
+struct ObservedFilter {
+    int mode{-1};
+    int element{};
+    std::uint32_t kinds{};
+    bool byLine{};
+    std::set<int> groups;
+
+    bool Matches(const ObservedSpecies& pet) const {
+        if ((kinds & 15u) != 15u) return false;
+        if (mode == 0) return !byLine && pet.familyId > 0 && groups.contains(pet.familyId);
+        if (mode == 1) return element > 0 && pet.elements.contains(element);
+        return mode == 2;
+    }
+};
+
 inline void AddRouteRow(SpeciesMeta& species, SpeciesRouteRow row) {
     species.kindMask |= row.kindMask;
     species.elements.insert(row.elements.begin(), row.elements.end());

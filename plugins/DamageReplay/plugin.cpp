@@ -1,4 +1,5 @@
 #include "cabbird/sdk/il2cpp.hpp"
+#include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "cabbird/sdk/localization.hpp"
@@ -1398,7 +1399,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** context) 
         g_metadata = services.Query<CabbirdUnityMetadataServiceV1>(CABBIRD_UNITY_METADATA_SERVICE_V1_ID).get();
         g_player = services.Query<CabbirdUnityPlayerServiceV1>(CABBIRD_UNITY_PLAYER_SERVICE_V1_ID).get();
         if (!g_core || g_core->struct_size < sizeof(*g_core) || !g_core->log || !g_core->read_memory || !g_core->module_base ||
-            !g_ui || g_ui->struct_size < sizeof(*g_ui) || !g_ui->begin_window || !g_ui->end_window ||
+            !g_ui || g_ui->struct_size < cabbird::plugins::kUiPrefixBytes || !g_ui->begin_window || !g_ui->end_window ||
             !g_ui->checkbox || !g_ui->input_uint32 ||
             !g_hook || g_hook->struct_size < sizeof(*g_hook) || !g_hook->create || !g_hook->release ||
             !g_hook->begin_callback || !g_hook->end_callback ||
@@ -1604,6 +1605,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.damage-replay"), StringView("Damage Multiplier"), StringView("Cabbird, CarolBicsi"),
-        StringView("1.3.0"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("1.3.1"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

@@ -1,6 +1,13 @@
 // Imported managed appearance behavior: CabbirdAP/Kibo and CarolBcsi/Kibo,
 // AGPL-3.0-only. Game state is owned by Game; Render only edits native intents.
 #include "../shared/appearance_layout.hpp"
+#ifdef CABBIRD_COMBINED_APPEARANCE
+#include "cabbird/plugin_support/ui_prefix.hpp"
+#include "../AppearanceSuite/wardrobe_ui.hpp"
+inline constexpr auto kAppearanceUiBytes = cabbird::plugins::kUiPrefixBytes;
+#else
+inline constexpr auto kAppearanceUiBytes = sizeof(CabbirdUiServiceV1);
+#endif
 #include "runtime.hpp"
 #include "world.hpp"
 #include "appearance_settings.hpp"
@@ -27,6 +34,9 @@ using namespace appearance::settings;
 enum class Action{None,RestoreWardrobe,Refresh,Clear,Save,Load};
 struct Context : AppearancePanel {
     using AppearancePanel::AppearancePanel;
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    cabbird::plugins::appearance_ui::Wardrobe<Action> wardrobe;
+#endif
     const CabbirdCoreServiceV1* core{};
     const CabbirdUiServiceV1* ui{};
     const CabbirdIl2CppServiceV2* il2cpp{};
@@ -235,6 +245,9 @@ void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1*)noexcept{
                 if(!c.errors[i].empty())cabbird::plugins::appearance_ui::Wrapped(c.ui,StringView(c.errors[i]));
             }
             c.ui->separator(c.ui->user);
+#ifdef CABBIRD_COMBINED_APPEARANCE
+            c.wardrobe.Draw(c);
+#else
             for(const auto& row:appearance::world_dorm::ReadOptions()){
                 cabbird::plugins::appearance_ui::Wrapped(c.ui,StringView(row.label.empty()?std::to_string(row.hero):row.label));
                 for(const auto& option:row.options){
@@ -251,6 +264,7 @@ void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1*)noexcept{
             if(c.ui->input_text(c.ui->user,StringView(cabbird::plugins::appearance_ui::Field(c.ui,c.text.Text("record-file","Record file"),"##appearance-record-file")),c.record_file_input.data(),c.record_file_input.size(),0)&&c.record_file_input[0])c.settings.file=c.record_file_input.data();
             button("save","Export records",Action::Save);button("load","Import records",Action::Load);
             if(!c.action_error.empty())cabbird::plugins::appearance_ui::Wrapped(c.ui,StringView(c.action_error));
+#endif
             PersistLocked(c);
         });
     }catch(...){try{c.hotkeys.CancelCapture();}catch(...){}Log(c,"Appearance Render callback failed");}
@@ -267,7 +281,7 @@ CabbirdStatusV1 LoadInternal(const CabbirdHostApiV1* host,void** output,Appearan
             c->ipc=services.Query<CabbirdIpcServiceV1>(CABBIRD_IPC_SERVICE_V1_ID).get();
             if(!c->ipc||c->ipc->struct_size<sizeof(*c->ipc)||!c->ipc->register_endpoint||!c->ipc->unregister_endpoint)return Failure();
         }
-        if(!c->core||!c->ui||c->ui->struct_size<sizeof(*c->ui)||!c->ui->checkbox||!c->ui->button_enabled||!c->ui->input_uint32||!c->ui->input_text||!c->ui->separator||!c->ui->text||!c->ui->button||
+        if(!c->core||!c->ui||c->ui->struct_size<kAppearanceUiBytes||!c->ui->checkbox||!c->ui->button_enabled||!c->ui->input_uint32||!c->ui->input_text||!c->ui->separator||!c->ui->text||!c->ui->button||
            !c->windows||c->windows->struct_size<sizeof(*c->windows)||!c->windows->register_window||!c->windows->state||!c->windows->begin||!c->windows->end||!c->windows->release_window||
            !c->il2cpp||c->il2cpp->struct_size<sizeof(*c->il2cpp)||!c->il2cpp->with_runtime_v2||!c->il2cpp->release_handles||
            !c->hooks||c->hooks->struct_size<sizeof(*c->hooks)||!c->hooks->create||!c->hooks->release||!c->hooks->refresh||!c->hooks->begin_callback||!c->hooks->end_callback||!c->hooks->with_runtime||

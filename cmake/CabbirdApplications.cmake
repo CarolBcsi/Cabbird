@@ -67,6 +67,7 @@ add_executable(cabbird_launcher WIN32
     apps/launcher/main.cpp
     apps/launcher/CabbirdLauncher.manifest
     src/launcher/release_update.cpp
+    src/launcher/mod_library.cpp
     apps/launcher/desktop_surface.hpp
     "${CABBIRD_LAUNCHER_RESOURCES_RC}"
     ${CABBIRD_IMGUI_DX11_SOURCES}

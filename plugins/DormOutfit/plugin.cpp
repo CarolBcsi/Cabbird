@@ -3,6 +3,13 @@
 // of a chosen hero loads the dorm unit's prefab; the unit id, and with it the world animation timeline,
 // stays the game's own. Nothing is sent to the server, other players keep seeing the real outfit.
 #include "../shared/appearance_layout.hpp"
+#ifdef CABBIRD_COMBINED_APPEARANCE
+#include "cabbird/plugin_support/ui_prefix.hpp"
+#include "../AppearanceSuite/dorm_outfit_ui.hpp"
+inline constexpr auto kAppearanceUiBytes = cabbird::plugins::kUiPrefixBytes;
+#else
+inline constexpr auto kAppearanceUiBytes = sizeof(CabbirdUiServiceV1);
+#endif
 #include "../AppearanceTools/extra_components.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
@@ -53,6 +60,9 @@ using appearance::Swap;
 
 struct Context : AppearancePanel {
     using AppearancePanel::AppearancePanel;
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    cabbird::plugins::appearance_ui::Lookup heroes;
+#endif
     ConfigStore config;
     // Hero config id -> default dorm pajama unit, from the shipped table snapshot; the live
     // TDHomeDormScene table is only parsed while the home is loaded.
@@ -375,7 +385,7 @@ void Save(Context& c) {
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
-        if (!ui || ui->struct_size < sizeof(*ui) || !ui->checkbox || !ui->text) return;
+        if (!ui || ui->struct_size < kAppearanceUiBytes || !ui->checkbox || !ui->text) return;
         const WindowFrame frame(c.windows, c.window);
         if (!frame || !c.DrawNavigation(ui)) return;
         using cabbird::sdk::StringView;
@@ -399,6 +409,10 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             cabbird::plugins::appearance_ui::Wrapped(ui, StringView(c.text.Format("dorm-outfit.error", "Error: {0}", arguments)));
         }
         if (settings.enabled) {
+#ifdef CABBIRD_COMBINED_APPEARANCE
+            if (cabbird::plugins::appearance_ui::DrawDormOutfits(ui, c.text, c.heroes, rows, settings.heroes))
+                changed = true;
+#else
             auto& heroes = settings.heroes;
             for (const auto& row : rows) {
                 const auto at = std::find(heroes.begin(), heroes.end(), row.hero);
@@ -409,6 +423,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                     changed = true;
                 }
             }
+#endif
         }
         if (!changed) return;
         std::scoped_lock lock(c.mutex);

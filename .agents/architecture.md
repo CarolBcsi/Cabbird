@@ -1,5 +1,13 @@
 # 架构与所有权地图
 
+## 奇波日报的社区统计边界
+
+宿主只通过已启动适配器的 Profile 证据绑定客户端名。`cabbird.profile` v1 表尾可选的 client 在 Lifecycle 或 Worker 返回只读视图，不新增插件专用偏移或空 Profile。旧表仍接受原有 load。客户端名不标识具体区服或玩家。
+
+SpecialKiboDaily 独立于 telemetry.cabbird.com 的启动器及插件使用记录。社区报告以已告知、未关闭、已验证服区、游戏时钟同步及确定的站点为前提，游戏内的本地记录和个人标识不得进入上报载荷。按日和账号生成独立随机报告编号，常规上报在可修订期内以较新修订替换整份统计。手动提前结束的快照只认相同重试，按服区 04:00 后才进匿名汇总，不把同步次数计作玩家数。服务端与网页独立放在 services/kibo-daily，使用原生 C++、HTML/CSS、数据库，数据库密码只属于托管环境，游戏包不携带网站、数据库和敏感配置。
+
+日内累积地图与现场的特殊遇见、捕捉入仓、确认目击击败三条独立证据。Game 域读取客户端已有的地图表与现场实体，地点、个体和刷新身份仅本机去重。观察不能填入个体资质。只有捕捉或孵化完成才可加入原始资质、皇冠、六维和闪光彩色词条。普通捕捉只进单独的分物种资质统计。孵化按已配对原蛋、缺原蛋、推定分开，按实际原蛋词缀分析，同名不同编号不能合并。每服用同步时钟 04:00 换日。本机长期个人汇总与匿名上传分离。当前日只在本机统计。Worker 平时上报昨天，恢复开启或重连时合并补传全部已封且未成功的游戏日，在日期和体积上限内错峰分批，按日报幂等、成功不复送。界面只读已发布的历史快照，Worker 负责本机存取。压缩由 Worker 使用已有 miniz 输出 zlib 包装的 deflate，服务端限长解压后校验原合计与类型。网页和服务端口径同步，野外特殊占比不得混入普通。
+
 ## 运行时形态
 
 ```mermaid
@@ -29,6 +37,7 @@ Repository Worker 都是由 Runtime 服务声明的并列所有者，彼此不�
 | --- | --- | --- | --- |
 | `src/launcher/manual_map.cpp` | 手工映射和 Core 启动 | Win32 Loader、Bootstrap ABI | 游戏 Profile、Hook、插件、UI |
 | `src/launcher/configuration.cpp` | 启动器配置、游戏位置发现 | 文件与 Win32 配置接口 | 游戏对象、插件生命周期 |
+| `src/launcher/mod_library.cpp` | 启动器 Worker 管理 MOD 资源与按需读取目录，UI 只消费快照 | ReliableStorage、路径与 ZIP 校验、注入的元数据读取函数 | 执行包内容、第三方加载器、游戏进程或 Core 依赖 |
 | `src/runtime` | Session 状态、ServiceGraph、停止信号、Dispatcher | 平台抽象 | Unity / 游戏布局、渲染细节、插件实现 |
 | `src/services`、`src/platform/windows`、`src/diagnostics` | 日志、存储、内存、Pattern、Pipe、Crash | Win32 和 Runtime 合同 | 游戏策略、插件行为 |
 | `src/game/unity` | Profile 解析、服务注册、帧时钟、只读元数据解析 | 已验证的平台/Runtime 服务 | AzurPromilia 专用偏移、包管理策略 |

@@ -1,4 +1,5 @@
 #include "cabbird/plugin_support/automation.hpp"
+#include "cabbird/plugin_support/ui_prefix.hpp"
 #include "playable_units.hpp"
 #include "cabbird/plugin_support/exploration_status.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
@@ -731,12 +732,12 @@ void DrawUnits(Context& c, const CabbirdUiServiceV1* ui) {
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        if (!ui || ui->struct_size < sizeof(*ui) || !ui->checkbox || !c.window.id) return;
-        std::unique_lock settingsLock(c.settingsMutex);
-        const auto before = c.settings;
+        if (!ui || ui->struct_size < cabbird::plugins::kUiPrefixBytes || !ui->checkbox || !c.window.id) return;
         const WindowFrame window(c.windows, c.window);
         if (!window) { c.hotkeys.CancelCapture(); return; }
-        {
+        c.hotkeys.DrawTabbed(ui, c.text.Text("tab.features", "Features"), [&] {
+            std::scoped_lock settingsLock(c.settingsMutex);
+            const auto before = c.settings;
             ui->checkbox(ui->user, StringView(c.text.Text("settings.enabled", "Enable auto puzzle")), &c.settings.enabled);
             if (ui->slider_float)
                 ui->slider_float(ui->user, StringView(c.text.Text("settings.puzzle-distance", "Puzzle distance (m)")), &c.settings.puzzleDistance, 1.f, 200.f);
@@ -752,13 +753,11 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             c.settings.distance = std::clamp(c.settings.distance, 1.f, 20.f);
             c.settings.puzzleDistance = std::clamp(c.settings.puzzleDistance, 1.f, 200.f);
             DrawUnits(c, ui);
-        }
-        if (before != c.settings) {
-            c.options.store(std::make_shared<const Settings>(c.settings));
-            if (!c.config.Queue(Json(c.settings))) Failure(c, 7, "Settings could not be queued for saving");
-        }
-        settingsLock.unlock();
-        c.hotkeys.Draw(ui);
+            if (before != c.settings) {
+                c.options.store(std::make_shared<const Settings>(c.settings));
+                if (!c.config.Queue(Json(c.settings))) Failure(c, 7, "Settings could not be queued for saving");
+            }
+        });
     } catch (...) {}
 }
 } // namespace
@@ -766,6 +765,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView(kId), cabbird::sdk::StringView("Auto Puzzle"), cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-        cabbird::sdk::StringView("1.1.1"), Load, Start, Stop, Unload, Update, Draw};
+        cabbird::sdk::StringView("1.1.2"), Load, Start, Stop, Unload, Update, Draw};
     return cabbird::sdk::Ok();
 }

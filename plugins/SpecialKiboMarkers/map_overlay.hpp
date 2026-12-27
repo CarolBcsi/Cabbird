@@ -41,12 +41,21 @@ inline void AddTarget(std::vector<Target>& targets, std::int32_t id, Point p) {
     targets.push_back({id, p});
 }
 
-inline std::vector<Target> Targets(Runtime& r, std::int32_t scene) {
+inline constexpr std::int32_t kMaxOverlayTargets = 4096;
+inline float IconSize(float scale) {
+    return scale > 0.f && std::isfinite(scale) ? std::clamp(60.f / scale, 4.f, 256.f) : 0.f;
+}
+inline std::vector<Target> Targets(Runtime& r, std::int32_t scene, bool& limited) {
+    limited = false;
     std::vector<Target> result;
     auto* manager = Static(r, hud::kWorld, "get_SpecialMonsterHudManager", kHud);
     auto* dictionary = manager ? r.Ref(manager, "m_MainScreenTipsTargets", kTargets) : nullptr;
     if (dictionary) {
-        const auto ids = hud::CopyIds(r, Ref(r, dictionary, "get_Keys", "@ref"));
+        auto ids = hud::CopyIds(r, Ref(r, dictionary, "get_Keys", "@ref"));
+        if (ids.size() > kMaxOverlayTargets) {
+            limited = true;
+            ids.resize(kMaxOverlayTargets);
+        }
         const auto* lookup = r.Method(kHud, "TryGetMainScreenTipsTarget", kBool, {kInt, "UnityEngine.Vector3&",
             "System.Int32&", "Lens.Gameplay.Modules.Azur.WorldHud.SpecialMonsterHudManager.EMainScreenTipsState&"});
         const auto& api = r.Api();
@@ -68,7 +77,9 @@ inline std::vector<Target> Targets(Runtime& r, std::int32_t scene) {
     if (nodes) {
         const auto count = Get<std::int32_t>(r, nodes, "get_Count");
         native::Require(count >= 0 && count <= 30000, "Special Kibo node count is invalid");
-        for (std::int32_t i{}; i < count; ++i) {
+        if (count > kMaxOverlayTargets) limited = true;
+        const auto bound = std::min(count, kMaxOverlayTargets);
+        for (std::int32_t i{}; i < bound; ++i) {
             auto* node = Ref(r, nodes, "get_Item", "Lens.Gameplay.UI.MapNodeBase", {kInt}, {&i});
             if (!node) continue;
             const auto world = r.Read<std::int32_t>(node, "sceneId", kInt);
@@ -142,6 +153,7 @@ struct OverlayState {
     native::Cache cache;
     std::vector<Icon> icons;
     std::int32_t layerId{}, scene{};
+    bool limited{};
     std::chrono::steady_clock::time_point nextRefresh{};
 
     void Trim(Runtime& r, std::size_t count) {
@@ -153,6 +165,7 @@ struct OverlayState {
     void Clear(Runtime& r) {
         Trim(r, 0);
         layerId = scene = 0;
+        limited = false;
     }
     void Update(Runtime& r, player_teleport::MapRuntime& map, const player_teleport::Managed& m) {
         auto* page = map.OpenMap(m);
@@ -166,14 +179,14 @@ struct OverlayState {
             scene = world;
         }
         auto* data = r.Ref(page, "mapData", kMapData);
-        const auto scale = Get<float>(r, data, "get_imgScale");
-        if (!(scale > 0.f) || !std::isfinite(scale) || !std::isfinite(60.f / scale)) return Clear(r);
+        const float size = IconSize(Get<float>(r, data, "get_imgScale"));
+        if (!size) return Clear(r);
         std::size_t count{};
-        for (auto target : Targets(r, world)) {
+        for (auto target : Targets(r, world, limited)) {
             const auto local = Get<Point>(r, data, "WorldToLocal", kVector, {kVector}, {&target.point});
             if (!std::isfinite(local.x) || !std::isfinite(local.y)) continue;
             if (count == icons.size()) icons.emplace_back();
-            icons[count++].Place(r, layer, {local.x, local.y}, 60.f / scale);
+            icons[count++].Place(r, layer, {local.x, local.y}, size);
         }
         Trim(r, count);
     }

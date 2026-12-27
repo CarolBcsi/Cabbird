@@ -232,23 +232,23 @@ def inspect_packages(root):
 
 def check_target(found):
     combined = found.get(SUITE)
-    if not combined or combined[1] not in ("1.3.0", "1.3.1"):
-        raise ValueError("Expected Appearance Suite 1.3.0 or 1.3.1. No settings changed")
+    if not combined or combined[1] not in ("1.3.0", "1.3.1", "1.3.2", "1.4.0"):
+        raise ValueError("Expected Appearance Suite 1.3.0, 1.3.1, 1.3.2 or 1.4.0. No settings changed")
     conflicts = combined[2] if len(combined) > 2 else None
     if (not isinstance(conflicts, list) or len(conflicts) != len(LEGACY)
             or any(owner not in conflicts for owner in LEGACY)):
         raise ValueError("Appearance Suite conflicts must list all five original IDs exactly once; no settings changed")
     missing = [owner for owner in LEGACY if owner not in found]
-    if missing:
+    if missing and combined[1] not in ("1.3.2", "1.4.0"):
         raise ValueError(f"Missing standalone packages: {', '.join(missing)}; no settings changed")
     # Older combined drafts used the standalone main ID with version 1.3.0.
-    if found[PRIMARY][1] != "1.1.3":
+    if PRIMARY in found and found[PRIMARY][1] != "1.1.3":
         raise ValueError("Expected standalone Appearance Tools 1.1.3; no settings changed")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("root", type=Path, help="Cabbird root with all six packages installed; close game and launcher")
+    parser.add_argument("root", type=Path, help="Cabbird root with Appearance Suite installed; close game and launcher")
     parser.add_argument("--source-root", type=Path,
                         help="Read the five original config domains from another Cabbird root (default: same root)")
     parser.add_argument("--apply", action="store_true", help="Create missing files only; default is a dry run")

@@ -11,6 +11,7 @@
 #define NOMINMAX
 #endif
 
+#include "cabbird/plugin_support/hotkey_prompt.hpp"
 #include "kibo_care/care_engine.hpp"
 #include "kibo_care/settings.hpp"
 
@@ -119,6 +120,7 @@ struct Context {
     bool prevKeyDown{};
     std::uint64_t lastInputSequence{};
     std::uint64_t captureStartSequence{};
+    std::uint32_t reservedKey{};
 
     std::mutex logMutex;
     std::string lastWarning;
@@ -145,21 +147,8 @@ bool KeyDownInSnapshot(const CabbirdInputSnapshotV1& sample, std::uint32_t vk) n
 }
 
 std::string FormatKeyName(const cabbird::sdk::Localizer& text, std::uint32_t vk) {
-    if (vk == 0u) return text.Text("care.settings.key_unbound", "Unbound");
-    if (vk == 0x04u || vk == 0x05u || vk == 0x06u) {
-        const auto num = std::to_string(vk - 1u);
-        const std::string_view args[]{num};
-        return text.Format("care.key.mouse", "Mouse {0}", args);
-    }
-    if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) {
-        return std::string(1u, static_cast<char>(vk));
-    }
-    if (vk >= 0x70u && vk <= 0x87u) {
-        return "F" + std::to_string(vk - 0x70u + 1u);
-    }
-    const auto num = std::to_string(vk);
-    const std::string_view args[]{num};
-    return text.Format("care.key.code", "Key {0}", args);
+    if (!vk) return text.Text("care.settings.key_unbound", "Unbound");
+    return cabbird::plugins::KeyName(text, vk);
 }
 
 void CABBIRD_CALL OnCareHotkeyPressed(void* raw, CabbirdGenerationHandleV1,
@@ -507,6 +496,7 @@ void HandleKeyCapture(Context& c, Settings& settings) noexcept {
             c.capturingKey.store(false, std::memory_order_release);
             return;
         }
+        if (cabbird::plugins::IsLockKey(vk)) c.reservedKey = vk;
         if (IsValidBindKey(vk)) {
             settings.careKey = vk;
             c.hotkeysDirty.store(true, std::memory_order_release);
@@ -581,6 +571,9 @@ void DrawTab(Context& c, const CabbirdUiServiceV1* ui) noexcept {
         std::scoped_lock lock(c.settingsMutex);
         const Settings before = c.settings;
 
+        ui->checkbox(ui->user, StringView(c.text.Label("care.settings.enabled", "Enable Kibo Care", "kc.enabled")),
+                     &c.settings.enabled);
+
         // Live status summary.
         if (status.sweepActive) {
             const auto doneStr = std::to_string(status.completedCount);
@@ -619,19 +612,15 @@ void DrawTab(Context& c, const CabbirdUiServiceV1* ui) noexcept {
                 c.pendingStopRequest.store(true, std::memory_order_release);
             }
         } else {
-            if (ui->button(ui->user,
-                           StringView(c.text.Label("care.action.pet_now", "Pet all homestead Kibos now", "kc.petnow")),
-                           0.0f, 0.0f) != 0) {
-                if (c.settings.enabled != 0) {
-                    c.pendingManualTrigger.store(true, std::memory_order_release);
-                }
-            }
+            const auto label = c.text.Label("care.action.pet_now", "Pet selected Kibos now", "kc.petnow");
+            const bool enabled = c.settings.enabled != 0;
+            const bool pressed = HAS_UI_FIELD(ui, button_enabled)
+                ? ui->button_enabled(ui->user, StringView(label), 0, 0, enabled) != 0
+                : enabled && ui->button(ui->user, StringView(label), 0, 0) != 0;
+            if (pressed && enabled) c.pendingManualTrigger.store(true, std::memory_order_release);
         }
 
         ui->separator(ui->user);
-
-        ui->checkbox(ui->user, StringView(c.text.Label("care.settings.enabled", "Enable Kibo Care", "kc.enabled")),
-                     &c.settings.enabled);
 
         // Keybind row.
         ui->text(ui->user, StringView(c.text.Text("care.settings.care_key", "Care hotkey")));
@@ -650,6 +639,7 @@ void DrawTab(Context& c, const CabbirdUiServiceV1* ui) noexcept {
                 CabbirdInputSnapshotV1 sample{sizeof(sample)};
                 if (Succeeded(c.input->snapshot(c.input->user, &sample))) {
                     c.captureStartSequence = sample.sequence;
+                    c.reservedKey = 0;
                     c.capturingKey.store(true, std::memory_order_release);
                 }
             }
@@ -664,6 +654,8 @@ void DrawTab(Context& c, const CabbirdUiServiceV1* ui) noexcept {
             c.hotkeysDirty.store(true, std::memory_order_release);
         }
         HandleKeyCapture(c, c.settings);
+        if (c.capturingKey.load(std::memory_order_acquire) && c.reservedKey)
+            cabbird::plugins::ShowReservedKey(ui, c.text, c.reservedKey);
 
         if (c.settings.enabled != 0 && c.settings.careKey != 0u &&
             c.hotkeyConflict.load(std::memory_order_acquire)) {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include "cabbird/plugin_support/hud_layer.hpp"
 #include "encounter.hpp"
 #include "report_image.hpp"
 #include "report_motion.hpp"
@@ -530,9 +531,13 @@ bool Button(Context& c, std::string_view key, std::string_view english, bool ena
     return c.ui->button_enabled(c.ui->user, StringView(T(c, key, english)), 0, 0, enabled) != 0;
 }
 
+void Wrapped(Context& c, std::string_view value) {
+    c.ui->text_wrapped(c.ui->user, StringView(value));
+}
+
 void Cell(Context& c, std::string_view value) {
     c.ui->table_next_column(c.ui->user);
-    Text(c, value);
+    Wrapped(c, value);
 }
 
 void Header(Context& c, std::initializer_list<std::pair<std::string_view, std::string_view>> columns) {
@@ -541,7 +546,10 @@ void Header(Context& c, std::initializer_list<std::pair<std::string_view, std::s
 }
 
 bool Table(Context& c, std::string_view id, int columns) {
-    return c.ui->begin_table(c.ui->user, StringView(id), columns, 0, 0, 0) != 0;
+    const bool scrollable = columns >= 5 &&
+        c.ui->struct_size >= offsetof(CabbirdUiServiceV1, get_window_rect) + sizeof(c.ui->get_window_rect);
+    return c.ui->begin_table(c.ui->user, StringView(id), columns,
+                             scrollable ? CABBIRD_UI_TABLE_V1_SCROLLABLE_DATA : 0, 0, 0) != 0;
 }
 
 void Log(Context& c, std::string_view value) noexcept {
@@ -5330,13 +5338,72 @@ bool MeterEmblem(Context& c,float x,float y,float size) {
     return Succeeded(textures->draw_overlay(textures->user,c.meterIcon,x,y,size,size,0xffffffff));
 }
 
-void LiveOverlay(Context& c) {
+// Preserve the saved HUD anchor. While the report is open choose the nearest
+// free edge that fits, preferring the user's zoom to a smaller temporary size.
+bool FitMeterBesideReport(const CabbirdUiServiceV1& ui, float width, float height,
+                          float h, float& x, float& y, float& scale) {
+    float left{}, top{}, w{}, windowHeight{};
+    if (ui.struct_size < offsetof(CabbirdUiServiceV1, get_window_rect) + sizeof(ui.get_window_rect) ||
+        !ui.get_window_rect || !ui.get_window_rect(ui.user, &left, &top, &w, &windowHeight)) return true;
+
+    constexpr float gap = 8;
+    const float right = left + w + gap, bottom = top + windowHeight + gap;
+    left -= gap;
+    top -= gap;
+    if (x >= right || x + 380 * scale <= left || y >= bottom || y + h * scale <= top) return true;
+
+    float best{}, distance{}, targetX{}, targetY{};
+    const auto fit = [&](float x0, float y0, float x1, float y1) {
+        const float zoom = std::min({scale, (x1 - x0) / 380, (y1 - y0) / h});
+        if (zoom < std::min(scale, .6f) || zoom < best) return;
+        const float px = std::clamp(x, x0, std::max(x0, x1 - 380 * zoom));
+        const float py = std::clamp(y, y0, std::max(y0, y1 - h * zoom));
+        const float d = (px - x) * (px - x) + (py - y) * (py - y);
+        if (zoom == best && d >= distance) return;
+        best = zoom;
+        distance = d;
+        targetX = px;
+        targetY = py;
+    };
+    fit(0, 0, left, height);
+    fit(right, 0, width, height);
+    fit(0, 0, width, top);
+    fit(0, bottom, width, height);
+    if (!best) return false;
+    x = targetX;
+    y = targetY;
+    scale = best;
+    return true;
+}
+
+// Keep names readable on the narrow HUD. The full name remains on the player
+// button and the detail row in the report.
+std::string MeterName(const CabbirdUiServiceV1& ui, const std::string& name, float scale) {
+    const auto fits = [&](std::string_view text) {
+        float w{}, h{};
+        ui.overlay_measure_text(ui.user, StringView(text), scale * 14, &w, &h);
+        return w <= scale * 62;
+    };
+    if (fits(name)) return name;
+    std::string result;
+    for (std::size_t pos = 0; pos < name.size();) {
+        auto end = pos + 1;
+        while (end < name.size() && (static_cast<unsigned char>(name[end]) & 0xC0) == 0x80) ++end;
+        if (!fits(name.substr(0, end) + "…")) break;
+        result.append(name, pos, end - pos);
+        pos = end;
+    }
+    return result + "…";
+}
+
+void LiveOverlay(Context& c, bool reportVisible) {
     if (!c.enabled || !c.overlay) return;
     const auto history = c.ranking.load();
     const auto* latest = history && !history->empty() ? history->back().get() : nullptr;
     const auto* fight = latest && latest->VisibleOnMeter(std::chrono::steady_clock::now()) ? latest : nullptr;
     const auto& ui = *c.ui;
     if (!ui.overlay_viewport_size || !ui.overlay_rect_filled || !ui.overlay_text || !ui.overlay_measure_text) return;
+    const cabbird::plugins::HudLayer hudLayer(ui);
     float width{}, height{};
     ui.overlay_viewport_size(ui.user, &width, &height);
     if (width <= 0 || height <= 0) return;
@@ -5344,8 +5411,20 @@ void LiveOverlay(Context& c) {
     const auto* recent = fight ? LocalRow(*fight,c.live.selfLabel) : nullptr;
     const bool hasRecent = recent && recent->latestSkill > 0;
     const float h = 126 + 28 * static_cast<float>(count) + (hasRecent ? 21 : 0);
-    const float scale = std::min({c.zoom, width / 380, height / h});
-    const float x = (width - scale * 380) * c.x / 100, y = (height - scale * h) * c.y / 100;
+    CabbirdInputSnapshotV1 input{sizeof(input)};
+    const bool canClick = c.input && c.input->snapshot && c.windows->set_open &&
+        Succeeded(c.input->snapshot(c.input->user, &input));
+    const bool down = canClick && (input.mouse_buttons & 1);
+    float scale = std::min({c.zoom, width / 380, height / h});
+    float x = (width - scale * 380) * c.x / 100, y = (height - scale * h) * c.y / 100;
+    const bool modal = ui.frame_state && (ui.frame_state(ui.user) & CABBIRD_UI_FRAME_V1_MODAL_OPEN);
+    if (modal || (reportVisible && (!c.pendingRemoval.empty() ||
+                                   !FitMeterBesideReport(ui, width, height, h, x, y, scale)))) {
+        // Give a modal or a full-screen report the space and the click. Keep
+        // tracking the button edge so a drag cannot activate the returning HUD.
+        c.mouseDown = down;
+        return;
+    }
     const auto rect = [&](float left, float top, float w, float size, unsigned color, float radius) {
         ui.overlay_rect_filled(ui.user, x + scale * left, y + scale * top, scale * w, scale * size, color, radius * scale);
     };
@@ -5373,6 +5452,7 @@ void LiveOverlay(Context& c) {
         glass.opacity = 1;
         glass.refraction_scale = 0.85f;
         ui.overlay_glass(ui.user, x, y, 380 * scale, h * scale, &glass);
+        rect(0, 0, 380, h, 0xbffbf9f7, 18);
     } else {
         rect(-2, 3, 384, h + 2, 0x181d1108, 20);
         rect(0, 1, 380, h, 0x33231e14, 18);
@@ -5388,12 +5468,8 @@ void LiveOverlay(Context& c) {
     label(emblem?40.f:16.f, 8, T(c, "live.title", "Damage meter"), 17, ink);
     if (fight) label(285, 10, fight->number ? "#" + std::to_string(fight->number) :
         T(c, "live.last", "Last fight"), 14, accent, true);
-    CabbirdInputSnapshotV1 input{sizeof(input)};
-    const bool canClick = c.input && c.input->snapshot && c.windows->set_open &&
-        Succeeded(c.input->snapshot(c.input->user, &input));
     const bool hover = canClick && input.mouse_x >= x + scale * 295 && input.mouse_x <= x + scale * 370 &&
         input.mouse_y >= y + scale * 3 && input.mouse_y <= y + scale * 31;
-    const bool down = canClick && (input.mouse_buttons & 1);
     if (hover && down && !c.mouseDown) {
         if (!Succeeded(c.windows->set_open(c.windows->user, c.window, 1))) {
             Log(c, "DamageStats: report window request failed");
@@ -5439,7 +5515,7 @@ void LiveOverlay(Context& c) {
             rect(13 + (354 * share - sheen) * phase, top + 22, sheen, 2, 0x78ffffff, 1);
         }
         if (recent==&row && row.local && count>1) rect(13,top+5,3,15,0xff438b0b,1);
-        label(20, top + 4, PlayerLabel(c, *fight, row), 14, ink, false, 62);
+        label(20, top + 4, MeterName(ui, PlayerLabel(c, *fight, row), scale), 14, ink);
         const bool split = row.hero>0 || row.pet>0 || row.total==0;
         label(151, top + 4, split ? MeterRate(row.hero, fight->seconds) : "-", 14, ink, true, 64);
         label(226, top + 4, split ? MeterRate(row.pet, fight->seconds) : "-", 14, ink, true, 69);
@@ -5677,10 +5753,10 @@ void DrawMeter(Context& c) {
     auto selected = std::find_if(fight->rows.begin(), fight->rows.end(), [&](const auto& row) { return row.player == c.livePlayer; });
     const auto* person = selected == fight->rows.end() ? LocalRow(*fight,c.live.selfLabel) : &*selected;
     const auto& player = person ? *person : fight->rows.front();
-    Text(c, T(c, "tab.details", "Damage details") + "  ·  " + PlayerLabel(c, *fight, player));
+    Wrapped(c, T(c, "tab.details", "Damage details") + "  ·  " + PlayerLabel(c, *fight, player));
     if (player.latestSkill) {
         c.ui->same_line(c.ui->user, 0, -1);
-        Text(c, T(c, "live.recent", "Last skill") + "  " + CatalogLabel(c, "skill", std::to_string(player.latestSkill)));
+        Wrapped(c, T(c, "live.recent", "Last skill") + "  " + CatalogLabel(c, "skill", std::to_string(player.latestSkill)));
     }
     if (!Table(c, "live-damage", 5)) return;
     Header(c, {{"column.source", "Source"}, {"column.action", "Action"}, {"column.target", "Target"},
@@ -5693,7 +5769,7 @@ void DrawMeter(Context& c) {
         c.ui->table_next_column(c.ui->user);
         const auto skill=std::to_string(key.skill);
         if (c.icons.Draw(c.textures,"skill",skill,22)) c.ui->same_line(c.ui->user,0,4);
-        Text(c,CatalogLabel(c,"skill",skill));
+        Wrapped(c,CatalogLabel(c,"skill",skill));
         Cell(c,detail.target.empty() ? "-" : detail.target); Cell(c, Whole(detail.damage)); Cell(c, std::to_string(detail.hits));
     }
     c.ui->end_table(c.ui->user);
@@ -5751,51 +5827,102 @@ void DrawHistory(Context& c, bool busy) {
                 c.matches.push_back(i);
         }
     }
-    if (!c.pendingRemoval.empty()) {
-        const auto item = std::find(entries.begin(),entries.end(),c.pendingRemoval);
-        if (item == entries.end()) c.pendingRemoval.clear();
-        else {
-            const auto& info = c.disk_history->labels.at(item - entries.begin());
-            Text(c, c.Format("history.remove_question","Delete the recording from {0} ({1})?",
-                std::array<std::string_view,2>{info.date,info.players}));
-            if (Button(c,"history.cancel","Cancel")) c.pendingRemoval.clear();
-            c.ui->same_line(c.ui->user,0,8);
-            if (Button(c,"history.confirm_remove","Delete permanently",info.can_remove && !busy && !scanning &&
-                       !c.pendingRemoval.empty())) {
-                RequestHistory(c,folder,c.pendingRemoval);
-                return;
-            }
-        }
+    if (c.matches.empty()) {
+        Text(c,T(c,"history.no_match","No matching encounters"));
+        return;
     }
-    const auto [first, last] = Page(c, c.history_page, c.matches.size(), "saved-encounters");
-    if (!Table(c, "saved-encounters", 6)) return;
-    Header(c, {{"history.date", "Start time"}, {"history.map", "Map"}, {"column.damage","Damage"}, {"column.player", "Player"},
-               {"history.open", "Open"},{"history.remove","Delete"}});
+
+    constexpr std::size_t pageSize = 20;
+    const auto pages = (c.matches.size() - 1) / pageSize + 1;
+    if (pages > 2 && c.ui->input_uint32) {
+        auto jump = static_cast<std::uint32_t>(c.history_page + 1);
+        if (c.ui->set_next_item_width) c.ui->set_next_item_width(c.ui->user, 72);
+        if (c.ui->input_uint32(c.ui->user, StringView(T(c,"history.page","Page")), &jump, 0, 0))
+            c.history_page = std::clamp<std::size_t>(jump, 1, pages) - 1;
+        c.ui->same_line(c.ui->user, 0, -1);
+    }
+    const auto [first, last] = Page(c, c.history_page, c.matches.size(), "saved-encounters", pageSize);
+    float width{}, height{}, dateWidth{}, line{};
+    if (c.ui->get_window_size) c.ui->get_window_size(c.ui->user, &width, &height);
+    if (c.ui->overlay_measure_text)
+        c.ui->overlay_measure_text(c.ui->user, StringView("2026-12-27 23:59:59"), 0, &dateWidth, &line);
+    const bool compact = width < std::max(800.f, (dateWidth + 18) * 6 + 48);
+    if (!compact) {
+        if (!Table(c, "saved-encounters", 6)) return;
+        Header(c, {{"history.date", "Start time"}, {"history.map", "Map"}, {"column.damage","Damage"},
+                   {"column.player", "Player"}, {"history.open", "Open"},{"history.remove","Delete"}});
+    }
     const auto open = T(c, "history.open", "Open");
     const auto remove = T(c, "history.remove", "Delete");
+    bool asked{};
     for (auto index = first; index < last; ++index) {
         const auto i = c.matches[index];
         const auto& file = entries[i];
         const auto& info = c.disk_history->labels.at(i);
-        c.ui->table_next_row(c.ui->user);
-        Cell(c, info.date.empty() ? PathUtf8(file.filename()) : info.date);
-        Cell(c, info.map.empty() ? "-" : damage_stats::MapLabel(c.Names(),info.map));
-        Cell(c, info.damage ? Grouped(*info.damage) : "-");
-        Cell(c, info.interrupted || (info.partial && !info.local_observation)
-            ? info.players + "  " + T(c, "warning.partial", "Incomplete encounter") : info.players);
-        c.ui->table_next_column(c.ui->user);
+        const auto date = info.date.empty() ? PathUtf8(file.filename()) : info.date;
+        const auto map = info.map.empty() ? "-" : damage_stats::MapLabel(c.Names(),info.map);
+        const auto damage = info.damage ? Grouped(*info.damage) : "-";
+        const auto players = info.interrupted || (info.partial && !info.local_observation)
+            ? info.players + "  " + T(c, "warning.partial", "Incomplete encounter") : info.players;
+        if (compact) {
+            if (c.ui->separator) c.ui->separator(c.ui->user);
+            Wrapped(c, date + "   " + map + "   " + T(c,"column.damage","Damage") + " " + damage);
+            Wrapped(c, players);
+        } else {
+            c.ui->table_next_row(c.ui->user);
+            Cell(c, date);
+            Cell(c, map);
+            Cell(c, damage);
+            Cell(c, players);
+            c.ui->table_next_column(c.ui->user);
+        }
         const auto button = open + "###history-open-" + std::to_string(i);
         if (c.ui->button_enabled(c.ui->user, StringView(button), 0, 0, !busy)) {
             c.pendingRemoval.clear();
             RequestImport(c, PathUtf8(file));
         }
-        c.ui->table_next_column(c.ui->user);
+        if (!compact) c.ui->table_next_column(c.ui->user);
         if (!info.can_remove) continue;
+        if (compact) c.ui->same_line(c.ui->user, 0, 8);
         const auto erase = remove + "###history-remove-" + std::to_string(i);
-        if (c.ui->button_enabled(c.ui->user, StringView(erase), 0, 0, !busy && !scanning))
+        if (c.ui->button_enabled(c.ui->user, StringView(erase), 0, 0, !busy && !scanning)) {
             c.pendingRemoval = file;
+            asked = true;
+        }
     }
-    c.ui->end_table(c.ui->user);
+    if (!compact) c.ui->end_table(c.ui->user);
+    if (c.pendingRemoval.empty()) return;
+
+    const auto item = std::find(entries.begin(),entries.end(),c.pendingRemoval);
+    if (item == entries.end()) { c.pendingRemoval.clear(); return; }
+    const auto& info = c.disk_history->labels.at(item - entries.begin());
+    const auto title = remove + "###confirm-history-removal";
+    const bool modal = c.ui->open_popup && c.ui->begin_popup_modal && c.ui->end_popup && c.ui->close_current_popup;
+    if (modal) {
+        if (asked) c.ui->open_popup(c.ui->user, StringView(title));
+        if (c.ui->set_next_window_size && c.ui->overlay_viewport_size) {
+            float vw{}, vh{};
+            c.ui->overlay_viewport_size(c.ui->user,&vw,&vh);
+            c.ui->set_next_window_size(c.ui->user, std::min(520.f, vw * .9f), std::min(154.f, vh * .8f), 0);
+        }
+        int visible = 1;
+        if (!c.ui->begin_popup_modal(c.ui->user, StringView(title), &visible, 0)) {
+            c.pendingRemoval.clear();
+            return;
+        }
+    }
+    Wrapped(c, c.Format("history.remove_question","Delete the recording from {0} ({1})?",
+                        std::array<std::string_view,2>{info.date,info.players}));
+    const bool cancel = Button(c,"history.cancel","Cancel");
+    c.ui->same_line(c.ui->user,0,8);
+    const bool confirm = Button(c,"history.confirm_remove","Delete permanently",
+                                info.can_remove && !busy && !scanning && !cancel);
+    if (modal) {
+        if (cancel || confirm) c.ui->close_current_popup(c.ui->user);
+        c.ui->end_popup(c.ui->user);
+    }
+    if (cancel) c.pendingRemoval.clear();
+    if (confirm) RequestHistory(c,folder,c.pendingRemoval);
 }
 
 void RemoveExpiredDocuments(Context& c, const std::vector<std::filesystem::path>& expired) {
@@ -6522,7 +6649,6 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         ApplyFolderChoice(c);
         ApplyGameLanguage(c);
         c.icons.Frame(c.textures);
-        LiveOverlay(c);
         if (c.hasExpired.exchange(false)) {
             std::vector<std::filesystem::path> expired;
             {
@@ -6533,16 +6659,20 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         }
         CabbirdWindowStateV1 state{sizeof(state)};
         if (!c.window.id || !Succeeded(c.windows->state(c.windows->user, c.window, &state)) || !state.open) {
+            c.pendingRemoval.clear();
+            LiveOverlay(c, false);
             RefreshStream(c,false);
             c.reportWasOpen = false;
             return;
         }
         std::int32_t visible{};
         if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) {
+            LiveOverlay(c, false);
             RefreshStream(c,false);
             return;
         }
         struct End { Context& c; ~End() { static_cast<void>(c.windows->end(c.windows->user, c.window)); } } end{c};
+        LiveOverlay(c, visible != 0);
         if (!visible) { RefreshStream(c,false); return; }
         if (std::exchange(c.reportRequested, false) && c.core && c.core->log)
             c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView("DamageStats: report visible"));
@@ -6678,7 +6808,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             if (!document.previewStart && !document.encounter.interrupted &&
                 (!document.encounter.partial || document.encounter.local_observation))
                 heading += "    ·    "+T(c,"report.finished","Battle ended");
-            Text(c,heading);
+            Wrapped(c,heading);
         }
         if (c.fileTools && c.ui->input_text(c.ui->user, StringView(T(c, "export.path", "Output .azurfight path")),
                              c.destination.data(), c.destination.size(), 0)) SavePaths(c);
@@ -7089,7 +7219,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.74"),
+          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.76"),
           Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

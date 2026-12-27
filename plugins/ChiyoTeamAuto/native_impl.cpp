@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Adaptive Team Rotation by qingsiweisan, native adaptation by CarolBicsi.
 #include "cabbird/plugin_support/automation.hpp"
+#include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "game.hpp"
@@ -46,6 +47,7 @@ struct Context {
     a::Engine engine;
     std::mutex mutex;
     Settings settings;
+    bool showIds{};
     a::Phase phase{a::Phase::Idle};
     std::size_t step{};
     std::string team, failure, lastEvent;
@@ -172,7 +174,7 @@ void CABBIRD_CALL Update(void* raw,double) noexcept {
 void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1* ui) noexcept {
     auto& c=*static_cast<Context*>(raw);
     try {
-        if(!ui||ui->struct_size<sizeof(*ui)||!ui->checkbox||!ui->text)return;
+        if(!ui||ui->struct_size<cabbird::plugins::kUiPrefixBytes||!ui->checkbox||!ui->text)return;
         const automation::WindowFrame window(c.windows,c.window);if(!window)return;
         Settings s;bool coopLocked{}; a::Phase phase;std::size_t step;std::string team,failure;Telemetry telemetry;
         {std::scoped_lock lock(c.mutex);s=c.settings;coopLocked=c.coopLocked;phase=c.phase;step=c.step;team=c.team;failure=c.failure;telemetry=c.telemetry;}
@@ -185,10 +187,11 @@ void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1* ui) noexcept {
         toggle(s.verbose,"verbose","Verbose logging");
         float range=static_cast<float>(s.triggerRange);
         if(ui->slider_float&&ui->slider_float(ui->user,StringView(c.text.Text("range","Trigger range (m)")),&range,2,20)&&std::isfinite(range))s.triggerRange=std::clamp(range,2.f,20.f);
-        if(ui->button&&ui->button(ui->user,StringView(c.text.Text("reset","Reset / stop this round")),0,0))s.enabled=false;
+        if(ui->button&&ui->button(ui->user,StringView(c.text.Text("reset","Stop and turn off auto rotation")),0,0))s.enabled=false;
+        const auto line=ui->text_wrapped?ui->text_wrapped:ui->text;
         if(s.enabled&&phase==a::Phase::Running){
-            if(coopLocked)ui->text(ui->user,StringView(c.text.Text("coop","Co-op safety lock")));
-            if(!team.empty())ui->text(ui->user,StringView(team));
+            if(coopLocked)line(ui->user,StringView(c.text.Text("coop","Co-op safety lock")));
+            if(!telemetry.entity&&!team.empty())line(ui->user,StringView(team));
             const auto number=std::to_string(step+1);
             std::string stage;
             switch(telemetry.stage){
@@ -200,22 +203,29 @@ void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1* ui) noexcept {
             case a::BreakStage::Burst:stage=c.text.Text("phase.burst","Burst");break;
             default:break;
             }
-            if(stage.empty())ui->text(ui->user,StringView(c.text.Format("step","Step {0}",std::array<std::string_view,1>{number})));
-            else ui->text(ui->user,StringView(c.text.Format("phase.step","{0} / Step {1}",std::array<std::string_view,2>{stage,number})));
+            if(stage.empty())line(ui->user,StringView(c.text.Format("step","Step {0}",std::array<std::string_view,1>{number})));
+            else line(ui->user,StringView(c.text.Format("phase.step","{0} / Step {1}",std::array<std::string_view,2>{stage,number})));
         }
         if(s.enabled&&telemetry.entity) {
-            const auto hero=std::to_string(telemetry.hero);
             const auto distance=std::isfinite(telemetry.distance)?std::format("{:.1f} m",telemetry.distance):std::string("-");
-            std::string formation;
-            for(const auto& [slot,id]:telemetry.formation){if(!formation.empty())formation+=" / ";formation+=std::to_string(slot+1)+"="+std::to_string(id);}
-            if(formation.empty())formation="-";
-            const auto enemy=telemetry.target?std::to_string(telemetry.target):std::string("-");
-            const std::string_view values[]{hero,enemy,distance,formation};
-            ui->text(ui->user,StringView(c.text.Format("telemetry","Hero {0} / target {1} ({2}) / slots {3}",values)));
-        }
+            if(telemetry.target&&std::isfinite(telemetry.distance))
+                line(ui->user,StringView(c.text.Format("target.distance","Target distance {0}",std::array<std::string_view,1>{distance})));
+            if(ui->button&&ui->button(ui->user,StringView(c.showIds?
+                c.text.Text("detail.hide","Hide team and target IDs"):c.text.Text("detail.show","Show team and target IDs")),0,0))c.showIds=!c.showIds;
+            if(c.showIds||!ui->button) {
+                if(!team.empty())line(ui->user,StringView(team));
+                const auto hero=std::to_string(telemetry.hero);
+                std::string formation;
+                for(const auto& [slot,id]:telemetry.formation){if(!formation.empty())formation+=" / ";formation+=std::to_string(slot+1)+"="+std::to_string(id);}
+                if(formation.empty())formation="-";
+                const auto enemy=telemetry.target?std::to_string(telemetry.target):std::string("-");
+                const std::string_view values[]{hero,enemy,distance,formation};
+                line(ui->user,StringView(c.text.Format("telemetry","Hero ID {0} / target ID {1} ({2}) / party slots {3}",values)));
+            }
+        } else c.showIds=false;
         if(s.enabled&&phase==a::Phase::Done&&failure.empty())
-            ui->text(ui->user,StringView(c.text.Text("done","Paused or complete, resumes on idle or after battle")));
-        if(s.enabled&&!failure.empty())ui->text(ui->user,StringView(c.text.Text("error.native","Game interface unavailable, see the runtime log")));
+            line(ui->user,StringView(c.text.Text("done","Paused or complete, resumes on idle or after battle")));
+        if(s.enabled&&!failure.empty())line(ui->user,StringView(c.text.Text("error.native","Game interface unavailable, see the runtime log")));
         if(before!=Encode(s)){
             std::scoped_lock lock(c.mutex);
             const bool rearm=s.enabled&&!c.settings.enabled;
@@ -271,5 +281,5 @@ void CABBIRD_CALL Unload(void* raw) noexcept {try{delete static_cast<Context*>(r
 }
 extern "C" CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* d){
     if(!d||d->struct_size<sizeof(*d)||d->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
-    *d={sizeof(*d),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("local.chiyo-team-auto"),StringView("Adaptive Team Rotation"),StringView("qingsiweisan / CarolBicsi"),StringView("0.2.1"),Load,Start,Stop,Unload,Update,Draw};return Ok();
+    *d={sizeof(*d),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("local.chiyo-team-auto"),StringView("Adaptive Team Rotation"),StringView("qingsiweisan / CarolBicsi"),StringView("0.2.3"),Load,Start,Stop,Unload,Update,Draw};return Ok();
 }

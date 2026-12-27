@@ -1414,7 +1414,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     descriptor->id        = StringView("cabbird.camera-tools");
     descriptor->name      = StringView("Camera Tools");
     descriptor->author    = StringView("Cabbird / CarolBicsi");
-    descriptor->version   = StringView("1.0.1");
+    descriptor->version   = StringView("1.0.2");
     descriptor->on_load   = Load;
     descriptor->on_start  = Start;
     descriptor->on_stop   = Stop;

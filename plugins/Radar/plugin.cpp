@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include "cabbird/plugin_support/hud_layer.hpp"
 #include "radar_capture.hpp"
 #include "radar_view.hpp"
 #include "radar_picker.hpp"
@@ -6,6 +7,7 @@
 #include "game_map.hpp"
 
 #include "cabbird/plugin_support/spatial.hpp"
+#include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/sdk/plugin.h"
 #include "cabbird/sdk/services/ui_resources.h"
 
@@ -261,7 +263,7 @@ struct Context {
     unsigned map_frames{}, map_peak_us{}, map_peak_visible{};
     std::atomic<unsigned> game_peak_us{};
     std::string watch_summary;
-    bool show_filters{}, show_replay{}, select_self{};
+    bool show_filters{}, show_replay{}, select_self{}, reset_ranges{};
     std::optional<Selection> selected;
     const Target* highlighted{}; // Owned by filtered_source
     std::array<char, 128> search{};
@@ -271,6 +273,7 @@ struct Context {
     std::optional<std::set<std::uint32_t>> editing_species;
     radar::SpeciesPicker picker;
     std::string map_query;
+    std::shared_ptr<const std::vector<radar::Species>> map_catalog;
     std::set<std::uint32_t> matching_species;
     std::size_t category_page{};
     std::atomic<std::uint64_t> catalog_mask{};
@@ -512,7 +515,12 @@ CabbirdStatusV1 CABBIRD_CALL ReadSpeciesCatalog(void* raw, const CabbirdIl2CppAp
     auto& c = *static_cast<Context*>(raw);
     if (!api) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
     try {
-        if (auto catalog = c.species_reader.ReadCatalog(*api)) c.species_catalog.store(std::move(catalog));
+        if (auto catalog = c.species_reader.ReadCatalog(*api, c.text.Locale().starts_with("ja"))) {
+            c.species_catalog.store(std::move(catalog));
+            if (c.species_reader.Pending()) c.species_retry = Clock::now() + std::chrono::seconds(2);
+        } else if (!c.species_reader.Pending()) {
+            c.species_retry = Clock::now() + std::chrono::seconds(2);
+        }
         return sdk::Ok();
     } catch (const std::exception& error) {
         Log(c, error.what());
@@ -733,7 +741,8 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                 c.next_sample = c.next_map = c.next_world = {};
             }
             c.player_generation = player.generation;
-            if (c.load_species.load() && c.runtime && !c.replay.load() && !c.species_catalog.load() && now >= c.species_retry)
+            if (c.load_species.load() && c.runtime && !c.replay.load() &&
+                (!c.species_catalog.load() || c.species_reader.Pending()) && now >= c.species_retry)
                 c.runtime->with_runtime_v2(c.runtime->user, ReadSpeciesCatalog, &c);
         }
         if (c.runtime && now >= c.world_retry && now >= c.next_world) {
@@ -860,14 +869,18 @@ void UpdateMapQuery(Context& c) {
         else if (ascii.find(query.back()) != ascii.npos) query.remove_suffix(1);
         else break;
     }
-    if (c.map_query == query) return;
+    auto catalog = c.species_catalog.load();
+    if (!catalog || catalog->empty()) catalog = c.bundled_species;
+    if (c.map_query == query && c.map_catalog == catalog) return;
+    c.map_catalog = catalog;
     c.map_query = query;
     c.matching_species.clear();
-    if (query.empty() || !c.bundled_species) return;
+    c.load_species.store(!query.empty() || c.editing_species.has_value());
+    if (query.empty() || !catalog) return;
     // Apply the picker's bilingual and kana matching once per edit, never
     // once per map marker. Leave an open picker's selection and results alone.
     radar::SpeciesPicker matches;
-    matches.Filter(c.bundled_species, query, -1, false, {}, [](const auto&) { return false; });
+    matches.Filter(catalog, query, -1, false, {}, [](const auto&) { return false; });
     for (const auto* item : matches.results) c.matching_species.insert(item->id);
 }
 
@@ -971,6 +984,18 @@ void BuildMapLayer(Context& c, const CabbirdUiServiceV1& ui, const radar::GameMa
     using cabbird::plugins::world_hud::Rect;
     auto& captions = layer.captions;
     std::size_t captionCount{};
+    // Keep the glyph pass independent of captions. A later marker can be
+    // directly under a name chosen for an earlier marker.
+    struct Anchor { float x, y; const Target* target; };
+    std::vector<Anchor> anchors;
+    std::vector<Rect> obstacles;
+    const bool labelMap = c.settings.labels || (map.large && c.highlighted);
+    const auto padding = std::ceil(7.f * unit);
+    if (labelMap) {
+        const auto reserve = map.large ? c.full_targets.size() : kMarkers;
+        anchors.reserve(reserve);
+        obstacles.reserve(reserve);
+    }
     // One host call per layer instead of acquiring a UI lease for each
     // stroke. Keep text and hover details on top of the map symbols.
     auto& symbols = layer.symbols;
@@ -1001,6 +1026,7 @@ void BuildMapLayer(Context& c, const CabbirdUiServiceV1& ui, const radar::GameMa
         };
         if (p.edge) {
             ++rimCount;
+            if (labelMap) obstacles.push_back({x-padding, y-padding, padding*2, padding*2});
             const float dx = p.x / (map.radius - inset), dy = p.y / (map.radius - inset);
             stroke(3*dx,3*dy,-3*dx+3*dy,-3*dy-3*dx);
             stroke(3*dx,3*dy,-3*dx-3*dy,-3*dy+3*dx);
@@ -1082,27 +1108,10 @@ void BuildMapLayer(Context& c, const CabbirdUiServiceV1& ui, const radar::GameMa
             const float pulse = AnimationPhase(1.6);
             ring(x,y,(6.f + 2*pulse)*unit,0xffffffffu,1.5f*unit);
         }
-        if ((!p.edge || pinned) && (c.settings.labels || (pinned && map.large)) &&
-            !target.name.empty() && (pinned || captionCount < (map.large ? captions.size() - 1 : 8))) {
-            const auto name = StringView(target.name);
-            auto [entry, inserted] = c.label_sizes.try_emplace(target.name);
-            auto& [w, h] = entry->second;
-            if (inserted) ui.overlay_measure_text(ui.user, name, textSize, &w, &h);
-            const float dx = p.x > 0 ? -w-6*unit : 6*unit;
-            const float cx = map.center.x*sx, cy = map.center.y*sy;
-            const float maxX = std::max(std::abs(x+dx-cx),std::abs(x+dx+w-cx));
-            const float maxY = std::abs(y-cy)+h*.5f;
-            const bool fits = map.large ? maxX < map.half.x*sx && maxY < map.half.y*sy :
-                std::hypot(maxX,maxY) < map.radius*std::min(sx,sy) &&
-                (std::abs(y-cy) > h || x+dx > cx+8*unit || x+dx+w < cx-8*unit);
-            const Rect label{x+dx-2,y-h*.5f-1,w+4,h+2};
-            if (fits && (pinned || std::none_of(captions.begin(), captions.begin()+captionCount,
-                        [&](const MapLayer::Caption& box) { return Overlap(box.bounds, label); }))) {
-                auto& caption = captions[captionCount++];
-                caption.bounds = label;
-                caption.name = target.name;
-                caption.color = color;
-            }
+        if (labelMap) {
+            obstacles.push_back({x-padding, y-padding, padding*2, padding*2});
+            if (!target.name.empty() && (c.settings.labels || pinned))
+                anchors.push_back({x, y, &target});
         }
         return true;
     };
@@ -1132,6 +1141,49 @@ void BuildMapLayer(Context& c, const CabbirdUiServiceV1& ui, const radar::GameMa
         }
     }
     if (c.highlighted) draw(c.highlighted, true);
+    if (!anchors.empty()) {
+        // The selected point was painted last. Give it first choice of space.
+        if (anchors.back().target == c.highlighted) std::rotate(anchors.begin(), anchors.end()-1, anchors.end());
+        std::sort(obstacles.begin(), obstacles.end(), [](const Rect& a, const Rect& b) { return a.y < b.y; });
+        const float cx = map.center.x*sx, cy = map.center.y*sy, gap = padding + 2;
+        const auto fits = [&](const Rect& r) {
+            if (r.x < 0 || r.y < 0 || r.x+r.w > width || r.y+r.h > height) return false;
+            const auto maxX = std::abs(r.x+r.w*.5f-cx)+r.w*.5f;
+            const auto maxY = std::abs(r.y+r.h*.5f-cy)+r.h*.5f;
+            if (map.large) return maxX < map.half.x*sx && maxY < map.half.y*sy;
+            return std::hypot(maxX,maxY) < map.radius*std::min(sx,sy) &&
+                !Overlap(r, Rect{cx-gap,cy-gap,2*gap,2*gap});
+        };
+        const auto occupied = [&](const Rect& area) {
+            if (std::any_of(captions.begin(), captions.begin()+captionCount,
+                            [&](const MapLayer::Caption& box) { return Overlap(box.bounds, area); })) return true;
+            auto it = std::lower_bound(obstacles.begin(), obstacles.end(), area.y,
+                [](const Rect& icon, float top) { return icon.y+icon.h < top; });
+            for (; it != obstacles.end() && it->y < area.y+area.h; ++it)
+                if (Overlap(area, *it)) return true;
+            return false;
+        };
+        for (const auto& [x, y, target] : anchors) {
+            if (captionCount >= (map.large ? captions.size() : 8)) break;
+            auto [entry, inserted] = c.label_sizes.try_emplace(target->name);
+            auto& [w, h] = entry->second;
+            if (inserted) ui.overlay_measure_text(ui.user, StringView(target->name), textSize, &w, &h);
+            const float a = w+4, b = h+2;
+            const Rect right{x+gap,y-b*.5f,a,b}, left{x-gap-a,y-b*.5f,a,b};
+            const Rect above{x-a*.5f,y-gap-b,a,b}, below{x-a*.5f,y+gap,a,b};
+            std::optional<Rect> place;
+            for (const auto& box : {x > cx ? left : right, x > cx ? right : left, above, below}) {
+                if (!fits(box)) continue;
+                if (!occupied(box)) { place = box; break; }
+                if (!place && target == c.highlighted) place = box;
+            }
+            if (!place) continue;
+            auto& caption = captions[captionCount++];
+            caption.bounds = *place;
+            caption.name = target->name;
+            caption.color = kCategories[target->category].color;
+        }
+    }
     layer.drawn = drawn;
     layer.caption_count = captionCount;
     // Layers arrive asynchronously. Log each newly drawn category once,
@@ -1265,6 +1317,7 @@ void DrawMapMarks(Context& c, const CabbirdUiServiceV1& ui, const radar::GameMap
 }
 
 void DrawMinimap(Context& c, const CabbirdUiServiceV1& ui) {
+    const cabbird::plugins::HudLayer hudLayer(ui);
     auto& layer = c.layer;
     float width{}, height{};
     ui.overlay_viewport_size(ui.user, &width, &height);
@@ -1495,11 +1548,12 @@ std::string Element(const Context& c, int id) {
 }
 
 void DrawSpecies(Context& c, const CabbirdUiServiceV1& ui, const Snapshot* sample) {
-    const bool toggle = ui.button_enabled(ui.user, StringView(c.text.Text("watch.species", "Watch Kibo species")),
-        0, 0, ui.begin_menu && ui.end_menu) != 0;
+    const bool toggle = (!c.editing_species || !HasButtonSelected(ui)) &&
+        ui.button_enabled(ui.user, StringView(c.text.Text("watch.species", "Watch Kibo species")),
+                          0, 0, 1) != 0;
     auto& prefs = c.species_preferences;
     if (c.editing_species) {
-        ui.same_line(ui.user, 0, -1);
+        if (!HasButtonSelected(ui)) ui.same_line(ui.user, 0, -1);
         const bool apply = toggle || ui.button_enabled(ui.user, StringView(c.text.Text("watch.apply", "Apply")), 0, 0, 1);
         ui.same_line(ui.user, 0, -1);
         const bool cancel = ui.button_enabled(ui.user, StringView(c.text.Text("watch.cancel", "Cancel")), 0, 0, 1) != 0;
@@ -1509,7 +1563,7 @@ void DrawSpecies(Context& c, const CabbirdUiServiceV1& ui, const Snapshot* sampl
                 if (!c.species_config.Queue(Json(prefs))) Log(c, "Radar: could not save watch species");
             }
             c.editing_species.reset();
-            c.load_species.store(false);
+            c.load_species.store(!c.map_query.empty());
             if (!apply) PublishWatchlist(c);
             return;
         }
@@ -1525,18 +1579,27 @@ void DrawSpecies(Context& c, const CabbirdUiServiceV1& ui, const Snapshot* sampl
     if (!catalog || catalog->empty()) catalog = c.bundled_species;
     if (!catalog) return;
 
-    bool changed = ui.input_text(ui.user, StringView(c.text.Text("watch.search", "Chinese or Japanese name / ID")),
+    bool changed = ui.input_text(ui.user, StringView(c.text.Text("watch.search", "Chinese or Japanese name / number")),
         c.species_search.data(), c.species_search.size(), 0) != 0;
     if (changed) prefs.search = c.species_search.data();
-    const auto element_label = Element(c, prefs.element) + "###radar-kibo-element";
-    if (ui.begin_menu(ui.user, StringView(element_label), 1)) {
-        for (int id = -1; id < static_cast<int>(kElements.size()); ++id) {
-            if (ui.button_enabled(ui.user, StringView(Element(c, id)), 0, 0, id != prefs.element)) {
-                prefs.element = id;
-                changed = true;
-            }
+    if (!prefs.search.empty()) {
+        if (ui.button_enabled(ui.user, StringView(c.text.Text("list.reset", "Clear search")), 0, 0, 1)) {
+            c.species_search.fill(0);
+            prefs.search.clear();
+            changed = true;
         }
-        ui.end_menu(ui.user);
+    }
+    for (int id = -1; id < static_cast<int>(kElements.size()); ++id) {
+        // Keep the two groups stable when a shorter result removes the scrollbar.
+        if (id != -1 && id != 4) ui.same_line(ui.user, 0, 6);
+        const auto label = Element(c, id) + "###radar-element-" + std::to_string(id);
+        const bool active = id == prefs.element;
+        const bool clicked = HasButtonSelected(ui) ? ui.button_selected(ui.user, StringView(label), 0, 0, active, 1)
+                                                  : ui.button_enabled(ui.user, StringView(label), 0, 0, !active);
+        if (clicked && !active) {
+            prefs.element = id;
+            changed = true;
+        }
     }
     changed |= ui.checkbox(ui.user, StringView(c.text.Text("watch.selected", "Watched species only")), &prefs.selected_only) != 0;
     if (changed) c.species_page = 0;
@@ -1547,17 +1610,12 @@ void DrawSpecies(Context& c, const CabbirdUiServiceV1& ui, const Snapshot* sampl
     }
     const auto& filtered = c.picker.results;
     constexpr std::size_t rows_per_page = 12;
-    const auto pages = std::max<std::size_t>(1, (filtered.size() + rows_per_page - 1) / rows_per_page);
-    c.species_page = std::min(c.species_page, pages - 1);
-    if (pages > 1) {
-        const auto previous = c.text.Text("list.previous", "Previous") + "##radar-species";
-        const auto next = c.text.Text("list.next", "Next") + "##radar-species";
-        if (ui.button_enabled(ui.user, StringView(previous), 0, 0, c.species_page > 0)) --c.species_page;
-        ui.same_line(ui.user, 0, -1);
-        if (ui.button_enabled(ui.user, StringView(next), 0, 0, c.species_page + 1 < pages)) ++c.species_page;
-    }
-    ui.text(ui.user, StringView(Format(c.text, "watch.count", "{0} watched / Page {1} of {2}",
-        {std::to_string(ids.size()), std::to_string(c.species_page + 1), std::to_string(pages)})));
+    const auto line = [&](const std::string& value) {
+        (ui.text_wrapped ? ui.text_wrapped : ui.text)(ui.user, StringView(value));
+    };
+    if (filtered.empty()) line(c.text.Text("watch.none", "No matching species. Check the name, element and watch filter"));
+    line(Format(c.text, "watch.count", "Matches {0} · Watched {1}", {std::to_string(filtered.size()), std::to_string(ids.size())}));
+    DrawPageControls(&ui, c.text, filtered.size(), rows_per_page, c.species_page, "radar-species");
     const auto end = std::min(filtered.size(), (c.species_page + 1) * rows_per_page);
     bool selection_changed = false;
     if (ui.button_enabled(ui.user, StringView(c.text.Text("watch.add", "Watch filtered")), 0, 0, !filtered.empty()))
@@ -1566,20 +1624,12 @@ void DrawSpecies(Context& c, const CabbirdUiServiceV1& ui, const Snapshot* sampl
     if (ui.button_enabled(ui.user, StringView(c.text.Text("watch.remove", "Unwatch filtered")), 0, 0,
                           !ids.empty() && !filtered.empty()))
         for (const auto* row : filtered) selection_changed |= ids.erase(row->id) != 0;
-    if (!filtered.empty() && ui.begin_table(ui.user, StringView("radar-kibo-picker"), 3, 0, 0, 0)) {
-        ui.table_next_row(ui.user);
-        const auto cell = [&](std::string_view text) {
-            ui.table_next_column(ui.user);
-            ui.text(ui.user, StringView(text));
-        };
-        cell(c.text.Text("watch.name", "Kibo"));
-        cell(c.text.Text("watch.element", "Element"));
-        cell(c.text.Text("watch.detected", "Within 300 m"));
+    const bool scroll = filtered.size() > 4 && ui.begin_child && ui.end_child;
+    if (!filtered.empty() && (!scroll || ui.begin_child(ui.user, StringView("radar-species-list"), 0, 300, 0))) {
         for (auto index = c.species_page * rows_per_page; index < end; ++index) {
+            if (index != c.species_page * rows_per_page && ui.separator) ui.separator(ui.user);
             const auto& row = *filtered[index];
             std::int32_t watched = ids.contains(row.id);
-            ui.table_next_row(ui.user);
-            ui.table_next_column(ui.user);
             const auto label = row.name + "###radar-species-" + std::to_string(row.id);
             if (ui.checkbox(ui.user, StringView(label), &watched)) {
                 if (watched) ids.insert(row.id);
@@ -1592,14 +1642,16 @@ void DrawSpecies(Context& c, const CabbirdUiServiceV1& ui, const Snapshot* sampl
                 if (!elements.empty()) elements += " / ";
                 elements += Element(c, id);
             }
-            cell(elements.empty() ? "-" : elements);
+            if (elements.empty()) elements = c.text.Text("list.unknown", "Unknown");
+            auto nearby = c.text.Text("list.unknown", "Unknown");
             if (sample) {
                 const auto count = sample->species_counts.find(row.id);
-                cell(std::to_string(count == sample->species_counts.end() ? 0 : count->second));
-            } else cell("-");
+                nearby = std::to_string(count == sample->species_counts.end() ? 0 : count->second);
+            }
+            line(Format(c.text, "watch.details", "Element {0} · Within 300 m {1}", {elements, nearby}));
         }
-        ui.end_table(ui.user);
     }
+    if (scroll) ui.end_child(ui.user);
     if (selection_changed) {
         PublishWatchlist(c);
         c.picker.dirty = true;
@@ -1624,52 +1676,46 @@ bool DrawSettingsAndList(Context& c, const CabbirdUiServiceV1& ui, std::shared_p
     if (!visible) return false;
 
     auto& s = c.settings;
-    if (WatchedSpecies(c).size() > 5) {
-        ui.text(ui.user, StringView(Format(c.text, "watch.total", "Tracking {0} species",
-            {std::to_string(WatchedSpecies(c).size())})));
-    } else if (!c.watch_summary.empty()) {
-        const auto summary = Format(c.text, "watch.summary", "Tracking {0}", {c.watch_summary});
-        (ui.text_wrapped ? ui.text_wrapped : ui.text)(ui.user, StringView(summary));
-    }
-    if (ui.button_enabled(ui.user, StringView(c.text.Text("settings.filters", "Filters")), 0, 0, 1))
-        c.show_filters = !c.show_filters;
-    if (c.scheduler && !c.replay.load()) {
+    const auto line = [&](const std::string& value) {
+        (ui.text_wrapped ? ui.text_wrapped : ui.text)(ui.user, StringView(value));
+    };
+    const auto toggle = [&](const std::string& title, bool& enabled) {
+        const bool clicked = HasButtonSelected(ui)
+            ? ui.button_selected(ui.user, StringView(title), 0, 0, enabled, 1)
+            : ui.button_enabled(ui.user, StringView(title), 0, 0, 1);
+        if (clicked) enabled = !enabled;
+    };
+    if (!c.editing_species) {
+        toggle(c.text.Text("settings.pick", "Target list"), c.show_list);
         ui.same_line(ui.user, 0, -1);
-        if (ui.button_enabled(ui.user, StringView(c.text.Text("settings.replay", "Recordings")), 0, 0, 1))
-            c.show_replay = !c.show_replay;
+        toggle(c.text.Text("settings.filters", "Name filters"), c.show_filters);
+        if (c.scheduler && !c.replay.load()) {
+            ui.same_line(ui.user, 0, -1);
+            toggle(c.text.Text("settings.replay", "Recordings"), c.show_replay);
+        }
+        ui.same_line(ui.user, 0, -1);
     }
-    ui.same_line(ui.user, 0, -1);
     DrawSpecies(c, ui, snapshot && snapshot->origin_known ? snapshot.get() : nullptr);
+    if (c.editing_species) return true;
     if (c.show_replay || c.replay.load() || c.record_state.load() != RecordState::idle || c.replay_error.load())
         DrawReplayControls(c, ui, snapshot);
     bool changed = false, filter_changed = false;
-    if (c.replay.load()) {
-        changed |= ui.checkbox(ui.user, StringView(c.text.Text("settings.minimap", "Show replay minimap")), &s.minimap) != 0;
-        changed |= ui.slider_float(ui.user, StringView(c.text.Text("settings.range", "Replay radius (m)")),
-            &s.range, kMinRange, kMaxRange) != 0;
-    } else {
-        changed |= ui.checkbox(ui.user, StringView(c.text.Text("settings.follow_map", "Show on game minimap")), &s.follow_map) != 0;
-        ui.same_line(ui.user, 0, -1);
-        changed |= ui.checkbox(ui.user, StringView(c.text.Text("settings.rim", "Far targets on rim")), &s.rim) != 0;
-        filter_changed |= ui.slider_float(ui.user, StringView(c.text.Text("settings.radius", "Default range (m)")),
-            &s.radius_m, 10, kMaxDistance) != 0;
-        changed |= ui.checkbox(ui.user, StringView(c.text.Text("settings.big", "World map")), &s.big_map) != 0;
-        if (s.big_map) {
+    if (c.show_filters || c.show_list || !s.search.empty()) {
+        if (ui.input_text(ui.user, StringView(c.text.Text("settings.search", "Find targets")),
+                          c.search.data(), c.search.size(), 0)) {
+            s.search = c.search.data();
+            filter_changed = true;
+        }
+        if (!s.search.empty()) {
             ui.same_line(ui.user, 0, -1);
-            changed |= ui.checkbox(ui.user, StringView(c.text.Text("settings.all", "All distances")), &s.all_distances) != 0;
-            ui.same_line(ui.user, 0, -1);
-            changed |= ui.checkbox(ui.user, StringView(c.text.Text("settings.solo", "Pinned target only")), &s.only_pin) != 0;
-            changed |= ui.slider_float(ui.user, StringView(c.text.Text("settings.icon_percent", "World map icon size (%)")),
-                &s.icon_percent, 70, 200) != 0;
+            if (ui.button_enabled(ui.user, StringView(c.text.Text("list.reset", "Clear search")), 0, 0, 1)) {
+                c.search.fill(0);
+                s.search.clear();
+                filter_changed = true;
+            }
         }
     }
-    changed |= ui.checkbox(ui.user, StringView(c.text.Text("settings.labels", "Show names on minimap")), &s.labels) != 0;
-    ui.same_line(ui.user, 0, -1);
-    filter_changed |= ui.checkbox(ui.user, StringView(c.text.Text("category.interests", "Points of interest")), &s.interests) != 0;
     if (c.show_filters) {
-        filter_changed |= ui.input_text(ui.user, StringView(c.text.Text("settings.search", "Filter by game name")),
-            c.search.data(), c.search.size(), 0) != 0;
-        if (filter_changed) s.search = c.search.data();
         if (ui.input_text(ui.user, StringView(c.text.Text("settings.watch", "Watch exact names, separated by commas")),
                 c.watch.data(), c.watch.size(), 0)) {
             s.watch = c.watch.data();
@@ -1677,140 +1723,180 @@ bool DrawSettingsAndList(Context& c, const CabbirdUiServiceV1& ui, std::shared_p
             changed = true;
         }
     }
-    constexpr std::array<std::pair<const char*, const char*>,3> categoryPages{{
-        {"group.basic", "Exploration"}, {"group.map", "Places"},
-        {"group.creatures", "Kibos & bosses"},
-    }};
-    for (std::size_t i = 0; i < categoryPages.size(); ++i) {
-        if (i) ui.same_line(ui.user, 0, -1);
-        const auto label = c.text.Text(categoryPages[i].first, categoryPages[i].second);
-        if (HasButtonSelected(ui) ? ui.button_selected(ui.user, StringView(label), 0, 0, i == c.category_page, 1)
-                               : ui.button_enabled(ui.user, StringView(label), 0, 0, i != c.category_page))
-            c.category_page = i;
+    if (WatchedSpecies(c).size() > 5) {
+        line(Format(c.text, "watch.total", "Tracking {0} species", {std::to_string(WatchedSpecies(c).size())}));
+    } else if (!c.watch_summary.empty()) {
+        line(Format(c.text, "watch.summary", "Tracking {0}", {c.watch_summary}));
     }
-    if (ui.begin_table(ui.user, StringView("radar-categories"), 2, 0, 0, 0)) {
-        ui.table_next_row(ui.user);
-        ui.table_next_column(ui.user);
-        ui.text(ui.user, StringView(c.text.Text("settings.category", "Category / known")));
-        ui.table_next_column(ui.user);
-        ui.text(ui.user, StringView(c.text.Text("settings.override", "Range (m), 0 = default")));
-        constexpr std::array order{CategoryId::special, CategoryId::tracked, CategoryId::egg, CategoryId::daily,
-            CategoryId::book, CategoryId::chest, CategoryId::astraxiom, CategoryId::puzzle, CategoryId::repair,
-            CategoryId::wumi, CategoryId::challenge, CategoryId::player, CategoryId::monster, CategoryId::npc,
-            CategoryId::world, CategoryId::other,
-            CategoryId::transfer, CategoryId::subTransfer, CategoryId::rebornDoor, CategoryId::crossing,
-            CategoryId::areaLevel, CategoryId::buff, CategoryId::building, CategoryId::elite,
-            CategoryId::boss, CategoryId::monsterBoss, CategoryId::mythical, CategoryId::swarm,
-            CategoryId::habitat, CategoryId::duelGroup, CategoryId::duel, CategoryId::arena,
-            CategoryId::dungeon, CategoryId::dynamicDungeon, CategoryId::dungeonBoss, CategoryId::task,
-            CategoryId::taskNpc, CategoryId::entrust, CategoryId::journey, CategoryId::photo,
-            CategoryId::fishing, CategoryId::ownPin};
-        static_assert(order.size() + static_cast<unsigned>(CategoryId::gather) -
-                      static_cast<unsigned>(CategoryId::wood) + 1 == kCategories.size());
-        for (auto kind : order) {
-            const unsigned page = kind < CategoryId::transfer ? 0 :
-                kind >= CategoryId::elite && kind <= CategoryId::arena ? 2 : 1;
-            if (page != c.category_page) continue;
-            const auto slot = static_cast<std::size_t>(kind);
-            const auto& cat = kCategories[slot];
+    if (!c.show_list) {
+        if (c.replay.load()) {
+            changed |= ui.checkbox(ui.user, StringView(c.text.Text("settings.minimap", "Show replay minimap")), &s.minimap) != 0;
+            changed |= ui.slider_float(ui.user, StringView(c.text.Text("settings.range", "Replay radius (m)")),
+                &s.range, kMinRange, kMaxRange) != 0;
+        } else {
+            changed |= ui.checkbox(ui.user, StringView(c.text.Text("settings.follow_map", "Show on game minimap")), &s.follow_map) != 0;
+            ui.same_line(ui.user, 0, -1);
+            changed |= ui.checkbox(ui.user, StringView(c.text.Text("settings.rim", "Far targets on rim")), &s.rim) != 0;
+            filter_changed |= ui.slider_float(ui.user, StringView(c.text.Text("settings.radius", "Default range (m)")),
+                &s.radius_m, 10, kMaxDistance) != 0;
+            changed |= ui.checkbox(ui.user, StringView(c.text.Text("settings.big", "World map")), &s.big_map) != 0;
+            if (s.big_map) {
+                ui.same_line(ui.user, 0, -1);
+                changed |= ui.checkbox(ui.user, StringView(c.text.Text("settings.all", "All distances")), &s.all_distances) != 0;
+                ui.same_line(ui.user, 0, -1);
+                changed |= ui.checkbox(ui.user, StringView(c.text.Text("settings.solo", "Pinned target only")), &s.only_pin) != 0;
+                changed |= ui.slider_float(ui.user, StringView(c.text.Text("settings.icon_percent", "World map icon size (%)")),
+                    &s.icon_percent, 70, 200) != 0;
+            }
+        }
+        changed |= ui.checkbox(ui.user, StringView(c.text.Text("settings.labels", "Show names on minimap")), &s.labels) != 0;
+        ui.same_line(ui.user, 0, -1);
+        filter_changed |= ui.checkbox(ui.user, StringView(c.text.Text("category.interests", "Points of interest")), &s.interests) != 0;
+        constexpr std::array<std::pair<const char*, const char*>,3> categoryPages{{
+            {"group.basic", "Exploration"}, {"group.map", "Places"},
+            {"group.creatures", "Kibos & bosses"},
+        }};
+        for (std::size_t i = 0; i < categoryPages.size(); ++i) {
+            if (i) ui.same_line(ui.user, 0, -1);
+            const auto label = c.text.Text(categoryPages[i].first, categoryPages[i].second);
+            if (HasButtonSelected(ui) ? ui.button_selected(ui.user, StringView(label), 0, 0, i == c.category_page, 1)
+                                   : ui.button_enabled(ui.user, StringView(label), 0, 0, i != c.category_page))
+                c.category_page = i;
+        }
+        const bool scroll = ui.begin_child && ui.end_child;
+        if ((!scroll || ui.begin_child(ui.user, StringView("radar-ranges"), 0, 320, 0)) &&
+            ui.begin_table(ui.user, StringView("radar-categories"), 2, 0, 0, 0)) {
             ui.table_next_row(ui.user);
             ui.table_next_column(ui.user);
-            auto label = c.text.Text(cat.key, cat.name);
-            if (snapshot) label = Format(c.text, "settings.known", "{0}  ({1})", {label, std::to_string(snapshot->totals[slot])});
-            label += "###radar-category-" + std::to_string(slot);
-            filter_changed |= ui.checkbox(ui.user, StringView(label), &s.categories[slot]) != 0;
+            line(c.text.Text("settings.category", "Category / known"));
             ui.table_next_column(ui.user);
-            const auto id = "##radar-distance-" + std::to_string(slot);
-            filter_changed |= ui.slider_float(ui.user, StringView(id), &s.category_m[slot], 0, kMaxDistance) != 0;
+            line(c.text.Text("settings.override", "Range (m), 0 = default"));
+            constexpr std::array order{CategoryId::special, CategoryId::tracked, CategoryId::egg, CategoryId::daily,
+                CategoryId::book, CategoryId::chest, CategoryId::astraxiom, CategoryId::puzzle, CategoryId::repair,
+                CategoryId::wumi, CategoryId::challenge, CategoryId::player, CategoryId::monster, CategoryId::npc,
+                CategoryId::world, CategoryId::other,
+                CategoryId::transfer, CategoryId::subTransfer, CategoryId::rebornDoor, CategoryId::crossing,
+                CategoryId::areaLevel, CategoryId::buff, CategoryId::building, CategoryId::elite,
+                CategoryId::boss, CategoryId::monsterBoss, CategoryId::mythical, CategoryId::swarm,
+                CategoryId::habitat, CategoryId::duelGroup, CategoryId::duel, CategoryId::arena,
+                CategoryId::dungeon, CategoryId::dynamicDungeon, CategoryId::dungeonBoss, CategoryId::task,
+                CategoryId::taskNpc, CategoryId::entrust, CategoryId::journey, CategoryId::photo,
+                CategoryId::fishing, CategoryId::ownPin};
+            static_assert(order.size() + static_cast<unsigned>(CategoryId::gather) -
+                          static_cast<unsigned>(CategoryId::wood) + 1 == kCategories.size());
+            for (auto kind : order) {
+                const unsigned page = kind < CategoryId::transfer ? 0 :
+                    kind >= CategoryId::elite && kind <= CategoryId::arena ? 2 : 1;
+                if (page != c.category_page) continue;
+                const auto slot = static_cast<std::size_t>(kind);
+                const auto& cat = kCategories[slot];
+                ui.table_next_row(ui.user);
+                ui.table_next_column(ui.user);
+                auto label = c.text.Text(cat.key, cat.name);
+                if (snapshot) label = Format(c.text, "settings.known", "{0}  ({1})", {label, std::to_string(snapshot->totals[slot])});
+                label += "###radar-category-" + std::to_string(slot);
+                filter_changed |= ui.checkbox(ui.user, StringView(label), &s.categories[slot]) != 0;
+                ui.table_next_column(ui.user);
+                const auto id = "##radar-distance-" + std::to_string(slot);
+                filter_changed |= ui.slider_float(ui.user, StringView(id), &s.category_m[slot], 0, kMaxDistance) != 0;
+            }
+            ui.end_table(ui.user);
         }
-        ui.end_table(ui.user);
-    }
-    if (ui.button_enabled(ui.user, StringView(c.text.Text("settings.inherit", "Reset category ranges")), 0, 0, 1)) {
-        s.category_m.fill(0);
-        filter_changed = true;
-    }
-    ui.same_line(ui.user, 0, -1);
-    if (ui.button_enabled(ui.user, StringView(c.text.Text("settings.pick", "Select target")), 0, 0, 1))
-        c.show_list = !c.show_list;
-    if (c.show_list || c.replay.load()) {
-        ui.same_line(ui.user, 0, -1);
-        changed |= ui.checkbox(ui.user, StringView(c.text.Text("list.self", "You")), &s.self) != 0;
-    }
+        if (scroll) ui.end_child(ui.user);
+        if (!c.reset_ranges) {
+            const bool custom = std::any_of(s.category_m.begin(), s.category_m.end(), [](float range) { return range != 0; });
+            if (ui.button_enabled(ui.user, StringView(c.text.Text("settings.inherit", "Reset category ranges")), 0, 0, custom))
+                c.reset_ranges = true;
+        } else {
+            if (ui.button_enabled(ui.user, StringView(c.text.Text("settings.reset_all", "Reset ranges for all categories?")), 0, 0, 1)) {
+                s.category_m.fill(0);
+                filter_changed = true;
+                c.reset_ranges = false;
+            }
+            ui.same_line(ui.user, 0, -1);
+            if (ui.button_enabled(ui.user, StringView(c.text.Text("watch.cancel", "Cancel")), 0, 0, 1))
+                c.reset_ranges = false;
+        }
+    } else c.reset_ranges = false;
+    if (c.show_list || c.replay.load())
+        changed |= ui.checkbox(ui.user, StringView(c.text.Text("list.self", "Show my position")), &s.self) != 0;
     if (filter_changed) { c.catalog_mask.store(CatalogMask(s)); c.page = 0; c.reported_marks = {}; }
     RefreshFilter(c, ui, snapshot, filter_changed);
     if ((changed || filter_changed) && !c.config.Queue(Json(s))) Log(c, "Radar: could not queue settings save");
-    if (!snapshot || !c.show_list) return true;
-
-    if (const auto* t=c.highlighted) {
-        const auto label=Format(c.text,"chart.target","{0}    {1} m    Height {2} m",
-            {t->name, Number(t->distance,1),Number(t->world_y-snapshot->origin[1],1)});
-        ui.text(ui.user, StringView(label));
+    if (!c.show_list) return true;
+    if (!snapshot) {
+        line(c.text.Text("list.empty", "Enter the world or open a recording"));
+        return true;
+    }
+    const auto distanceLabel = [&](const Target& target) {
+        return !snapshot->origin_known ? c.text.Text("list.unknown", "Unknown") : target.estimated ?
+            Format(c.text, "list.approximate", "Approx. {0} m", {Number(target.distance, 1)}) :
+            Format(c.text, "list.distance", "{0} m", {Number(target.distance, 1)});
+    };
+    if (const auto* t = c.highlighted) {
+        if (ui.button_enabled(ui.user, StringView(c.text.Text("list.clear", "Unpin")), 0, 0, 1)) {
+            c.highlighted = nullptr;
+            c.selected.reset();
+        }
+        ui.same_line(ui.user, 0, -1);
+        const auto name = t->name.empty() ? c.text.Text("list.unnamed", "Unnamed") : t->name;
+        line(snapshot->origin_known ? Format(c.text, "chart.target", "{0} · {1} · Height difference {2} m",
+            {name, distanceLabel(*t), Number(t->world_y - snapshot->origin[1], 1)}) : name);
     }
     const auto& targets = c.settings.big_map && c.settings.all_distances ? c.full_targets : c.filtered_targets;
     const auto count = targets.size();
-    const auto pages = std::max<std::size_t>(1, (count + kPageSize - 1) / kPageSize);
-    c.page = std::min(c.page, pages - 1);
-    if (pages > 1) {
-        if (ui.button_enabled(ui.user, StringView(c.text.Text("list.previous", "Previous")), 0, 0, c.page > 0)) --c.page;
+    DrawPageControls(&ui, c.text, count, kPageSize, c.page, "radar-targets");
+    const auto row = [&](const std::string& name, const std::string& x, const std::string& y, const std::string& z,
+                         const Target* target = nullptr) {
+        const bool selected = target ? c.highlighted == target : c.select_self;
+        const auto action = selected ? c.text.Text("list.clear", "Unpin") : c.text.Text("list.mark", "Pin");
+        auto label = action + "###radar-row-" + (target ? std::to_string(target - snapshot->targets.data()) : "self");
+        const bool clicked = HasButtonSelected(ui)
+            ? ui.button_selected(ui.user, StringView(label), 0, 0, selected, 1)
+            : ui.button_enabled(ui.user, StringView(label), 0, 0, 1);
+        if (clicked) {
+            c.select_self = !target && !selected;
+            c.highlighted = selected ? nullptr : target;
+            c.selected = c.highlighted ? std::optional(c.highlighted->key) : std::nullopt;
+        }
         ui.same_line(ui.user, 0, -1);
-        if (ui.button_enabled(ui.user, StringView(c.text.Text("list.next", "Next")), 0, 0, c.page + 1 < pages)) ++c.page;
-    }
-    ui.text(ui.user, StringView(Format(c.text, "list.count", "{0} targets / Page {1} of {2}",
-        {std::to_string(count), std::to_string(c.page + 1), std::to_string(pages)})));
-    if (!ui.begin_table(ui.user, StringView("radar-targets"), 5, 0, 0, 0)) return true;
-    struct EndTable {
-        const CabbirdUiServiceV1& ui;
-        ~EndTable() { ui.end_table(ui.user); }
-    } table{ui};
-    const auto row = [&](std::string_view name, std::string_view x, std::string_view y, std::string_view z,
-                         std::string_view distance, const Target* target = nullptr, bool self = false) {
-        ui.table_next_row(ui.user);
-        ui.table_next_column(ui.user);
-        if ((target && !target->unplaced) || self) {
-            const bool selected = self ? c.select_self : c.highlighted == target;
-            auto label = std::string(name) + "###radar-row-" +
-                (self ? "self" : std::to_string(target - snapshot->targets.data()));
-            const bool clicked = HasButtonSelected(ui)
-                ? ui.button_selected(ui.user, StringView(label), 0, 0, selected, 1)
-                : ui.button_enabled(ui.user, StringView(label), 0, 0, 1);
-            if (clicked) {
-                c.select_self = self && !selected;
-                c.highlighted = selected ? nullptr : target;
-                c.selected = c.highlighted ? std::optional(c.highlighted->key) : std::nullopt;
-            }
-        } else ui.text(ui.user, StringView(name));
-        for (const auto value : {x, y, z, distance}) {
-            ui.table_next_column(ui.user);
-            ui.text(ui.user, StringView(value));
-        }
+        line(name);
+        line(Format(c.text, "list.position", "X {0} · Y {1} · Z {2}", {x, y, z}));
     };
-    row(c.text.Text("list.name", "Target"), "X", "Y", "Z", c.text.Text("list.range", "Distance"));
     if (snapshot->origin_known && s.self)
-        row(c.text.Text("list.self", "You"), Coordinate(snapshot->origin[0]), Coordinate(snapshot->origin[1]),
-            Coordinate(snapshot->origin[2]), "-", nullptr, true);
-    const auto page_end = std::min(count, (c.page + 1) * kPageSize);
-    for (auto index = c.page * kPageSize; index < page_end; ++index) {
-        const auto& target = *targets[index];
-        const auto name = target.name.empty() ? c.text.Text("list.unnamed", "Unnamed") : target.name;
-        const auto& category = kCategories[target.category];
-        const auto categoryKind = c.text.Text(category.key, category.name);
-        const auto trait = TraitLabel(c.text, target.trait);
-        const auto kind = trait.empty() ? categoryKind : Format(c.text, "list.special", "{0} · {1}",
-            {categoryKind, trait});
-        const auto title = name + "\n" + kind;
-        if (target.unplaced) {
-            row(title, "-", "-", "-", c.text.Text("list.unknown", "Unknown"));
-            continue;
-        }
-        auto distance = !snapshot->origin_known ? "-" : target.estimated ?
-            Format(c.text, "list.approximate", "Approx. {0} m", {Number(target.distance, 1)}) :
-            Format(c.text, "list.distance", "{0} m", {Number(target.distance, 1)});
-        const auto delta = radar::Elevation(target.world_y - snapshot->origin[1]);
-        if (snapshot->origin_known && delta)
-            distance = delta > 0 ? Format(c.text, "list.higher", "{0} up", {distance}) :
-                Format(c.text, "list.lower", "{0} down", {distance});
-        row(title, Coordinate(target.world_x), Coordinate(target.world_y), Coordinate(target.world_z), distance, &target);
+        row(c.text.Text("list.you", "You"), Coordinate(snapshot->origin[0]), Coordinate(snapshot->origin[1]),
+            Coordinate(snapshot->origin[2]));
+    if (!count) {
+        line(c.text.Text("list.none", "No matching targets. Check filters and ranges"));
+        return true;
     }
+    const auto first = c.page * kPageSize;
+    const auto endRow = std::min(count, first + kPageSize);
+    const bool scroll = endRow - first > 3 && ui.begin_child && ui.end_child;
+    if (!scroll || ui.begin_child(ui.user, StringView("radar-list"), 0, 320, 0)) {
+        for (auto index = first; index < endRow; ++index) {
+            if (index > first && ui.separator) ui.separator(ui.user);
+            const auto& target = *targets[index];
+            const auto name = target.name.empty() ? c.text.Text("list.unnamed", "Unnamed") : target.name;
+            const auto& category = kCategories[target.category];
+            const auto categoryKind = c.text.Text(category.key, category.name);
+            const auto trait = TraitLabel(c.text, target.trait);
+            const auto kind = trait.empty() ? categoryKind : Format(c.text, "list.special", "{0} · {1}",
+                {categoryKind, trait});
+            if (target.unplaced) {
+                line(Format(c.text, "list.unplaced", "{0} · {1} · Position unknown", {name, kind}));
+                continue;
+            }
+            auto distance = distanceLabel(target);
+            const auto delta = radar::Elevation(target.world_y - snapshot->origin[1]);
+            if (snapshot->origin_known && delta)
+                distance = delta > 0 ? Format(c.text, "list.higher", "{0} up", {distance}) :
+                    Format(c.text, "list.lower", "{0} down", {distance});
+            row(Format(c.text, "list.entry", "{0} · {1} · {2}", {name, kind, distance}),
+                Coordinate(target.world_x), Coordinate(target.world_y), Coordinate(target.world_z), &target);
+        }
+    }
+    if (scroll) ui.end_child(ui.user);
     return true;
 }
 
@@ -1972,7 +2058,7 @@ void CABBIRD_CALL Unload(void* raw) noexcept { delete static_cast<Context*>(raw)
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor) {
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor)) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("carolbicsi.radar"), StringView("Radar"), StringView("CarolBicsi"), StringView("1.0.7"),
+        StringView("carolbicsi.radar"), StringView("Radar"), StringView("CarolBicsi"), StringView("1.0.9"),
         Load, Start, Stop, Unload, Update, Draw};
     return cabbird::sdk::Ok();
 }

@@ -43,7 +43,7 @@ class CaptureBook final {
 public:
     static constexpr auto pluginId = "cabbird.capture-book";
     static constexpr auto title = "Capture Book";
-    static constexpr auto version = "1.0.4";
+    static constexpr auto version = "1.0.5";
     static constexpr std::array kinds{"FixedEnemies", "RandomEnemies", "AffixBoss", "ChestEnemies"};
     static constexpr auto interval = std::chrono::milliseconds(1200);
     static constexpr float defaultRange = 1500, maxRange = 6000;
@@ -56,6 +56,10 @@ public:
     static std::uint32_t Color(const Mark&) { return 0xfff0ffdbu; }
     static std::string NearestLabel(const cabbird::sdk::Localizer& text) {
         return text.Text("scan.nearest", "Only mark the nearest 8 species");
+    }
+    static std::string CompactLabel(const cabbird::sdk::Localizer& text, std::size_t count, bool expanded) {
+        return expanded ? text.Text("scan.collapse", "Hide marker details")
+                        : Format(text, "scan.compact", "Show full text for {0} crowded markers", {std::to_string(count)});
     }
     static std::string Summary(const cabbird::sdk::Localizer& text, const Display& display) {
         std::string result = Format(text, "scan.visible", "Marked: {0} / Incomplete species in range: {1}",

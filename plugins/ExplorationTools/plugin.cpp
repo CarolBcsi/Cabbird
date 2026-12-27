@@ -6,6 +6,8 @@
 #include "exploration_auto.hpp"
 #include "exploration_radar.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
+#include "cabbird/plugin_support/hud_layer.hpp"
+#include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "cabbird/sdk/services/player_motion.h"
 #include "farm.hpp"
@@ -641,7 +643,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         auto c = std::make_unique<Context>(host);
         c->core = Query<CabbirdCoreServiceV1>(host, CABBIRD_CORE_SERVICE_V1_ID);
         const auto ui = sdk::Host(host).Query<CabbirdUiServiceV1>(CABBIRD_UI_SERVICE_V1_ID);
-        // Only the prefix through button_selected is used here.
+        // Keep the existing v1 prefix. Optional HUD layers check their own tail.
         if (ui && ui->struct_size >= offsetof(CabbirdUiServiceV1, item_hover_fraction)) c->ui = ui.get();
         c->windows = Query<CabbirdWindowServiceV1>(host, CABBIRD_WINDOW_SERVICE_V1_ID);
         const auto extended = sdk::Host(host).Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID, 2);
@@ -759,20 +761,46 @@ EggProgress EggProgressLabel(const Context& c, const Model* model, const Json& m
     }
     return {c.text.Text("egg.unsynced", "Kibo eggs: progress not synced")};
 }
+// The host reports the outer window size. Leave room for its margins and
+// scroll bar, and wrap entire choices instead of cutting through labels.
+struct ActionRow {
+    const CabbirdUiServiceV1* ui;
+    float width{}, height{}, em{14}, used{};
+    explicit ActionRow(const CabbirdUiServiceV1* service) : ui(service) {
+        if (ui->get_window_size) ui->get_window_size(ui->user, &width, &height);
+        float w{}, h{};
+        if (ui->overlay_measure_text) ui->overlay_measure_text(ui->user, StringView("M"), 0, &w, &h);
+        if (h > 0) em = h;
+    }
+    void Next(std::string_view label, bool first = false) {
+        if (!ui->overlay_measure_text || !ui->same_line || !width) return;
+        float w{}, h{};
+        ui->overlay_measure_text(ui->user, StringView(label.substr(0, label.find("##"))), 0, &w, &h);
+        const auto size = w + em * 2.3f;
+        if (!first && used > 0 && used + size < width - 4 * em) ui->same_line(ui->user, 0, -1);
+        else used = 0;
+        used += size;
+    }
+};
+
 void DrawDetailFilters(Context& c, const CabbirdUiServiceV1* ui, const Model* model) {
     const auto metrics = c.settings.metrics;
     constexpr auto gatherables = MetricBit(ProgressMetric::Gatherables);
     constexpr auto eggs = MetricBit(ProgressMetric::KiboEggs);
+    const auto line = ui->text_wrapped ? ui->text_wrapped : ui->text;
     if (metrics & MetricBit(ProgressMetric::Starlinks)) {
-        ui->checkbox(ui->user, StringView(c.text.Text("filter.rare", "Rare kibo only")), &c.settings.rareOnly);
+        if (ui->checkbox(ui->user, StringView(c.text.Text("filter.rare", "Rare kibo only")), &c.settings.rareOnly))
+            c.settings.page = 0;
         if (ui->button(ui->user, StringView(c.text.Text("action.radar", "Refresh whole-map kibo radar")), 0, 0)) Queue(c, Command::Radar);
-        if (model && model->radarFailed) ui->text(ui->user, StringView(c.text.Text("error.radar", "Radar search failed; refresh to retry")));
+        if (model && model->radarFailed) line(ui->user, StringView(c.text.Text("error.radar", "Radar search failed; refresh to retry")));
     }
     if (metrics & eggs) {
         const std::string labels[]{c.text.Text("filter.all", "All"), c.text.Text("egg.shiny", "Shining eggs"),
             c.text.Text("egg.special", "Unusual eggs"), c.text.Text("egg.normal", "Normal eggs")};
+        ActionRow eggRow(ui);
         for (int tier{}; tier < 4; ++tier) {
             const auto label = labels[tier] + "##egg-filter-" + std::to_string(tier);
+            eggRow.Next(label);
             const bool clicked = ui->button_selected ? ui->button_selected(ui->user, StringView(label), 0, 0, c.settings.eggFilter == tier, 1) != 0 :
                 ui->button(ui->user, StringView(label), 0, 0) != 0;
             if (clicked) { c.settings.eggFilter = tier; c.settings.page = 0; }
@@ -780,10 +808,20 @@ void DrawDetailFilters(Context& c, const CabbirdUiServiceV1* ui, const Model* mo
     }
     if (!model || !ui->begin_menu || !ui->end_menu) return;
     const auto all = c.text.Text("filter.all", "All");
+    const auto openFilter = [&](const std::string& label, const std::string& change) {
+        ActionRow space(ui);
+        float w{}, h{};
+        if (ui->overlay_measure_text) ui->overlay_measure_text(ui->user, StringView(label), 0, &w, &h);
+        if (space.width && w + 6 * space.em > space.width) {
+            line(ui->user, StringView(label));
+            return ui->begin_menu(ui->user, StringView(change), 1);
+        }
+        return ui->begin_menu(ui->user, StringView(label), 1);
+    };
     if (metrics & gatherables) {
         const std::string_view args[]{c.settings.gatherName.empty() ? std::string_view(all) : std::string_view(c.settings.gatherName)};
         const auto label = c.text.Format("filter.resource", "Resource: {0}", args);
-        if (ui->begin_menu(ui->user, StringView(label), 1)) {
+        if (openFilter(label, c.text.Text("filter.choose-resource", "Choose resource"))) {
             if (ui->button(ui->user, StringView(all), 0, 0)) { c.settings.gatherName.clear(); c.settings.page = 0; }
             std::set<std::string> names;
             if (model->report.contains("details")) {
@@ -808,7 +846,7 @@ void DrawDetailFilters(Context& c, const CabbirdUiServiceV1* ui, const Model* mo
         }
         const std::string_view args[]{selected};
         const auto label = c.text.Format("filter.area", "Area: {0}", args);
-        if (!ui->begin_menu(ui->user, StringView(label), 1)) return;
+        if (!openFilter(label, c.text.Text("filter.choose-area", "Choose area"))) return;
         if (ui->button(ui->user, StringView(all), 0, 0)) { c.settings.area = 0; c.settings.page = 0; }
         for (const auto& area : model->report["areas"]) {
             const auto id = area.value("id", 0);
@@ -839,6 +877,7 @@ void DrawGuide(Context& c, const CabbirdUiServiceV1* ui, const Model& model) {
     if (length * scale > radius && length > 0) { px = x * radius / length; py = y * radius / length; }
     const float tx = model.mapX + px, ty = model.mapY + py;
     constexpr std::uint32_t accent = 0xffc99dff;
+    const cabbird::plugins::HudLayer layer(*ui);
     ui->overlay_line(ui->user, model.mapX, model.mapY, tx, ty, accent, 1.6f);
     ui->overlay_circle(ui->user, tx, ty, 6, accent, 2);
     if (length * scale > radius && length > 0) {
@@ -856,7 +895,7 @@ void DrawGuide(Context& c, const CabbirdUiServiceV1* ui, const Model& model) {
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        if (!ui || ui->struct_size < sizeof(*ui)) return;
+        if (!ui || ui->struct_size < offsetof(CabbirdUiServiceV1, item_hover_fraction)) return;
         std::unique_lock settingsLock(c.settingsMutex);
         const auto issue = c.viewIssue.load();
         const auto model = issue == ViewIssue::None ? c.model.load() : nullptr;
@@ -865,12 +904,13 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         const WindowFrame window(c.windows, c.window);
         if (!window) { c.visible.store(false); c.progressVisible.store(false); c.hotkeys.CancelCapture(); return; }
         c.visible.store(true);
-        if (issue == ViewIssue::Player) ui->text(ui->user, StringView(c.text.Text("error.player",
+        const auto line = ui->text_wrapped ? ui->text_wrapped : ui->text;
+        if (issue == ViewIssue::Player) line(ui->user, StringView(c.text.Text("error.player",
             "Regain control of your character. If transformed, finish or leave the challenge")));
-        if (issue == ViewIssue::Scene) ui->text(ui->user, StringView(c.text.Text("error.scene", "Enter a scene before using this action")));
-        if (issue == ViewIssue::Service) ui->text(ui->user, StringView(c.text.Text("error.service", "Exploration data is unavailable. Try again later")));
+        if (issue == ViewIssue::Scene) line(ui->user, StringView(c.text.Text("error.scene", "Enter a scene before using this action")));
+        if (issue == ViewIssue::Service) line(ui->user, StringView(c.text.Text("error.service", "Exploration data is unavailable. Try again later")));
         if (model && model->waitingForTip)
-            ui->text(ui->user, StringView(c.text.Text("progress.dialog", "Exploration paused. Dismiss the game dialog to resume")));
+            line(ui->user, StringView(c.text.Text("progress.dialog", "Exploration paused. Dismiss the game dialog to resume")));
         bool hotkeys_drawn{}, progress_drawn{};
         struct Capture {
             Context& c; bool& drawn; bool& progress;
@@ -880,7 +920,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             }
         } capture{c, hotkeys_drawn, progress_drawn};
         if (!ui->begin_tab_bar || !ui->end_tab_bar || !ui->begin_tab_item || !ui->end_tab_item ||
-            !ui->begin_tab_bar(ui->user, StringView("exploration.tabs"), 0)) return;
+            !ui->begin_tab_bar(ui->user, StringView("exploration.tabs"), CABBIRD_UI_TAB_BAR_V1_FITTING_POLICY_SCROLL)) return;
         struct EndBar { const CabbirdUiServiceV1* ui; ~EndBar() { ui->end_tab_bar(ui->user); } } bar{ui};
         const auto tab = [&](std::string label, const char* id, auto&& draw) {
             label += "###" + std::string(id);
@@ -890,6 +930,9 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             }
         };
         tab(c.text.Text("tab.explore", "Automatic exploration"), "exploration.auto", [&] {
+            const auto stopLabel = c.text.Text("action.stop", "Stop exploration");
+            const bool running = model && model->automatic;
+            if (running && ui->button(ui->user, StringView(stopLabel), 0, 0)) Queue(c, Command::Stop);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.waypoints", "Waypoints")), &c.settings.waypoints);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.oculi", "Star oculi and eggs")), &c.settings.oculi);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.chests", "Chests")), &c.settings.chests);
@@ -904,10 +947,15 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             const bool start = ui->button_selected ? ui->button_selected(ui->user, StringView(startLabel), 0, 0, model && model->automatic, 1) != 0 :
                 ui->button(ui->user, StringView(startLabel), 0, 0) != 0;
             if (start) Queue(c, Command::Start);
+            if (!running) {
+                ActionRow actions(ui);
+                actions.Next(startLabel);
+                actions.Next(stopLabel);
+                if (ui->button(ui->user, StringView(stopLabel), 0, 0)) Queue(c, Command::Stop);
+            }
             if (ui->button(ui->user, StringView(c.text.Text("action.waypoints", "Unlock waypoints")), 0, 0)) Queue(c, Command::Waypoints);
-            if (ui->button(ui->user, StringView(c.text.Text("action.stop", "Stop exploration")), 0, 0)) Queue(c, Command::Stop);
             if (ui->button(ui->user, StringView(c.text.Text("action.claim", "Claim available rewards")), 0, 0)) Queue(c, Command::Claim);
-            if (c.automaticFailed.load()) ui->text(ui->user, StringView(c.text.Text("error.automatic", "Exploration failed; check the log and retry")));
+            if (c.automaticFailed.load()) line(ui->user, StringView(c.text.Text("error.automatic", "Exploration failed; check the log and retry")));
             if (model && model->total > 0) {
                 const auto done = std::to_string(model->done), total = std::to_string(model->total), skipped = std::to_string(model->skipped);
                 if (model->manualSkipped > 0) {
@@ -922,9 +970,13 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         });
         tab(c.text.Text("tab.progress", "Exploration progress"), "exploration.progress", [&] {
             progress_drawn = true;
-            if (ui->button(ui->user, StringView(c.text.Text("action.refresh", "Refresh overview")), 0, 0)) Queue(c, Command::Refresh);
-            if (model && model->reportFailed) ui->text(ui->user, StringView(c.text.Text("error.overview", "Cannot read exploration progress; refresh to retry")));
+            ActionRow tools(ui);
+            if (model && model->reportFailed) line(ui->user, StringView(c.text.Text("error.overview", "Cannot read exploration progress; refresh to retry")));
+            const auto refresh = c.text.Text("action.refresh", "Refresh overview");
+            tools.Next(refresh);
+            if (ui->button(ui->user, StringView(refresh), 0, 0)) Queue(c, Command::Refresh);
             const auto selectScene = [&](int scene, std::string label) {
+                tools.Next(label);
                 label += "##scene-" + std::to_string(scene);
                 const bool clicked = ui->button_selected ? ui->button_selected(ui->user, StringView(label), 0, 0, c.settings.scene == scene, 1) != 0 :
                     ui->button(ui->user, StringView(label), 0, 0) != 0;
@@ -954,6 +1006,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                     const auto count = CountText(*counts, "count"), total = CountText(*counts, "total");
                     const std::string_view args[]{name, count, total}; label = c.text.Format("metric.count", "{0}: {1}/{2}", args);
                 } else label = name;
+                tools.Next(label, index == 0);
                 label += "##metric-" + std::to_string(index);
                 int selected = c.settings.collectionGroup < 0 && (c.settings.metrics & bit);
                 const bool clicked = ui->button_selected ? ui->button_selected(ui->user, StringView(label), 0, 0, selected, 1) != 0 :
@@ -976,6 +1029,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                     {"waypoints", "collection.waypoints", "Waypoints"}, {"facilities", "collection.facilities", "Fishing and field facilities"}};
                 for (int group{}; group < static_cast<int>(std::size(groups)); ++group) {
                     const auto label = c.text.Text(groups[group].key, groups[group].fallback) + "##collect-group-" + groups[group].id;
+                    tools.Next(label, group == 0);
                     const bool clicked = ui->button_selected ? ui->button_selected(ui->user, StringView(label), 0, 0, c.settings.collectionGroup == group, 1) != 0 :
                         ui->button(ui->user, StringView(label), 0, 0) != 0;
                     if (clicked) { c.settings.collectionGroup = group; c.settings.page = 0; }
@@ -984,11 +1038,18 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                     if (ui->button(ui->user, StringView(c.text.Text("action.radar", "Refresh whole-map kibo radar")), 0, 0)) Queue(c, Command::Radar);
                 }
             } else DrawDetailFilters(c, ui, model && model->selection == c.settings.Selection() ? model.get() : nullptr);
-            ui->checkbox(ui->user, StringView(c.text.Text("settings.hide-done", "Hide completed and inactive targets")), &c.settings.hideDone);
+            if (ui->checkbox(ui->user, StringView(c.text.Text("settings.hide-done", "Hide completed and inactive targets")), &c.settings.hideDone))
+                c.settings.page = 0;
             ui->checkbox(ui->user, StringView(c.text.Text("settings.available-only", "Next target: active and incomplete only")), &c.settings.availableOnly);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.guide", "Minimap guide to nearest target")), &c.settings.guide);
-            if (ui->input_text && ui->input_text(ui->user, StringView(c.text.Text("settings.filter", "Name filter")), c.filter.data(), c.filter.size(), 0)) {
+            if (ui->input_text && ui->input_text(ui->user, StringView(c.text.Text("settings.filter", "Name or ID")), c.filter.data(), c.filter.size(), 0)) {
                 c.settings.filter = c.filter.data(); c.settings.page = 0;
+            }
+            if (!c.settings.filter.empty() && ui->button(ui->user,
+                StringView(c.text.Text("action.clear-search", "Clear search") + "##explore-clear"), 0, 0)) {
+                c.settings.filter.clear();
+                c.filter.fill(0);
+                c.settings.page = 0;
             }
             const auto nextLabel = c.text.Text("action.next-target", "Teleport to next matching target");
             const auto selection = c.settings.Selection();
@@ -997,10 +1058,10 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                 ui->button(ui->user, StringView(nextLabel), 0, 0) != 0;
             if (next && targetsReady) Queue(c, Command::NextTarget);
             if (ui->button(ui->user, StringView(c.text.Text("action.reset-visited", "Reset visited targets")), 0, 0)) Queue(c, Command::ResetVisited);
-            if (targetsReady && c.noNextTarget.load()) ui->text(ui->user, StringView(c.text.Text("error.no-target", "No unvisited target matches the filters")));
+            if (targetsReady && c.noNextTarget.load()) line(ui->user, StringView(c.text.Text("error.no-target", "No unvisited target matches the filters")));
             if (targetsReady) {
                 const auto& detail = model->report["details"];
-                if (detail.contains("items") && detail["items"].is_array() && ui->begin_table && ui->table_next_row && ui->table_next_column && ui->end_table) {
+                if (detail.contains("items") && detail["items"].is_array()) {
                     const bool showCategory = std::popcount(selection.metrics) > 1;
                     std::vector<const Json*> rows;
                     const auto filter = Fold(c.settings.filter);
@@ -1016,56 +1077,87 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                     if (showEggMatches) {
                         const auto matched = std::to_string(eggMatches);
                         const std::string_view args[]{matched};
-                        ui->text(ui->user, StringView(c.text.Format("egg.filtered", "Kibo egg details: {0} matching filters", args)));
+                        line(ui->user, StringView(c.text.Format("egg.filtered", "Kibo egg details: {0} matching filters", args)));
                     }
-                    constexpr std::uint32_t pageSize = 40;
-                    const auto pages = std::max<std::uint32_t>(1, static_cast<std::uint32_t>((rows.size() + pageSize - 1) / pageSize));
-                    c.settings.page = std::min(c.settings.page, pages - 1);
-                    const auto first = static_cast<std::size_t>(c.settings.page) * pageSize;
+                    if (rows.empty()) {
+                        c.settings.page = 0;
+                        line(ui->user, StringView(!selection.metrics && selection.collectionGroup < 0 ?
+                            c.text.Text("target.choose", "Select at least one category or collection group.") :
+                            c.text.Text("target.none", "No matching targets. Change the filters or map.")));
+                        return;
+                    }
+                    constexpr std::size_t pageSize = 40;
+                    std::size_t page = c.settings.page;
+                    DrawPageControls(ui, c.text, rows.size(), pageSize, page, "explore-top");
+                    c.settings.page = static_cast<std::uint32_t>(page);
+                    const auto first = page * pageSize;
                     const auto end = std::min(rows.size(), first + pageSize);
-                    bool hasTeleport{};
-                    for (std::size_t index = first; index < end; ++index)
-                        if (CanMoveToTarget(*rows[index])) { hasTeleport = true; break; }
-                    if (ui->begin_table(ui->user, StringView("exploration.targets"), 4, 0, 0, 0)) {
+                    const bool child = end - first > 6 && ui->begin_child && ui->end_child && tools.height > 0;
+                    const auto list = "##explore-targets-" + std::to_string(page);
+                    const bool drawList = !child || ui->begin_child(ui->user, StringView(list), 0,
+                        std::min(tools.height * .65f, 24.f * tools.em), CABBIRD_UI_CHILD_V1_NONE);
+                    struct EndList {
+                        const CabbirdUiServiceV1* ui;
+                        bool child, table{};
+                        ~EndList() {
+                            if (table) ui->end_table(ui->user);
+                            if (child) ui->end_child(ui->user);
+                        }
+                    } scope{ui, child};
+                    if (!drawList) return;
+                    const bool table = tools.width >= 46 * tools.em + 64 && ui->begin_table && ui->table_next_row &&
+                                       ui->table_next_column && ui->end_table;
+                    if (table) {
+                        if (!ui->begin_table(ui->user, StringView("exploration.targets"), 4, 0, 0, 0)) return;
+                        scope.table = true;
                         ui->table_next_row(ui->user);
                         for (const auto& label : {c.text.Text("table.name", "Target"), c.text.Text("table.id", "ID"),
-                                 c.text.Text("table.state", "State"),
-                                 hasTeleport ? c.text.Text("table.action", "Action") : std::string{}}) {
-                            ui->table_next_column(ui->user); ui->text(ui->user, StringView(label));
-                        }
-                        for (std::size_t index = first; index < end; ++index) {
-                            const auto& row = *rows[index];
-                            const auto id = row.value<std::int64_t>("id", 0);
-                            const auto metric = RowMetric(row);
-                            auto name = RowName(c, row);
-                            if (showCategory && MetricBit(metric)) {
-                                const std::string_view args[]{name, metricNames[static_cast<unsigned>(metric) - 1]};
-                                name = c.text.Format("target.with-category", "{0} ({1})", args);
-                            }
-                            ui->table_next_row(ui->user);
-                            ui->table_next_column(ui->user); ui->text(ui->user, StringView(name));
-                            ui->table_next_column(ui->user); ui->text(ui->user, StringView(std::to_string(id)));
+                                 c.text.Text("table.state", "State"), c.text.Text("table.action", "Action")}) {
                             ui->table_next_column(ui->user);
-                            if (row.contains("completed") && row["completed"].is_boolean())
-                                ui->text(ui->user, StringView(Completed(row) ? c.text.Text("state.complete", "Completed") : c.text.Text("state.incomplete", "Incomplete")));
-                            ui->table_next_column(ui->user);
-                            // A borrowed position (live-pet) is a guess from a nearby wild group;
-                            // keep the arrow but leave the teleport button to real landmarks.
-                            if (CanMoveToTarget(row)) {
-                                const auto category = std::to_string(static_cast<unsigned>(metric));
-                                const auto label = c.text.Text("action.teleport", "Teleport") + "##explore-" + category + "-" + std::to_string(id);
-                                if (ui->button(ui->user, StringView(label), 0, 0)) {
-                                    auto intent = std::make_shared<Intent>(); intent->command = Command::Teleport;
-                                    intent->position[0] = row["x"].get<double>(); intent->position[1] = row["y"].get<double>(); intent->position[2] = row["z"].get<double>();
-                                    intent->generation = model->player.generation;
-                                    intent->scene = model->report.at("region").value("scene_id", 0); Queue(c, std::move(intent));
-                                }
-                            }
+                            line(ui->user, StringView(label));
                         }
-                        ui->end_table(ui->user);
                     }
-                    if (c.settings.page > 0 && ui->button(ui->user, StringView(c.text.Text("page.previous", "Previous page")), 0, 0)) --c.settings.page;
-                    if (c.settings.page + 1 < pages && ui->button(ui->user, StringView(c.text.Text("page.next", "Next page")), 0, 0)) ++c.settings.page;
+                    for (std::size_t index = first; index < end; ++index) {
+                        const auto& row = *rows[index];
+                        const auto id = std::to_string(row.value<std::int64_t>("id", 0));
+                        const auto metric = RowMetric(row);
+                        auto name = RowName(c, row);
+                        if (showCategory && MetricBit(metric)) {
+                            const std::string_view args[]{name, metricNames[static_cast<unsigned>(metric) - 1]};
+                            name = c.text.Format("target.with-category", "{0} ({1})", args);
+                        }
+                        const auto state = Completed(row) ? c.text.Text("state.complete", "Completed") :
+                            !Available(row) ? c.text.Text("state.inactive", "Inactive") :
+                            row.contains("completed") && row["completed"].is_boolean() ?
+                                c.text.Text("state.incomplete", "Incomplete") : c.text.Text("state.unknown", "Unverified");
+                        if (table) {
+                            ui->table_next_row(ui->user);
+                            for (const auto value : {std::string_view(name), std::string_view(id), std::string_view(state)}) {
+                                ui->table_next_column(ui->user);
+                                line(ui->user, StringView(value));
+                            }
+                            ui->table_next_column(ui->user);
+                        } else {
+                            if (index != first && ui->separator) ui->separator(ui->user);
+                            line(ui->user, StringView(name));
+                            const std::string_view args[]{id, state};
+                            line(ui->user, StringView(c.text.Format("target.caption", "ID {0} · {1}", args)));
+                        }
+                        // Live-pet positions are estimates for the guide only.
+                        if (!CanMoveToTarget(row)) {
+                            if (row.value("source", std::string{}) == "live-pet")
+                                line(ui->user, StringView(c.text.Text("target.approximate", "Approximate position · guide only")));
+                            continue;
+                        }
+                        const auto category = std::to_string(static_cast<unsigned>(metric));
+                        const auto label = c.text.Text("action.teleport", "Teleport") + "##explore-" + category + "-" + id;
+                        if (ui->button(ui->user, StringView(label), 0, 0)) {
+                            auto intent = std::make_shared<Intent>(); intent->command = Command::Teleport;
+                            intent->position[0] = row["x"].get<double>(); intent->position[1] = row["y"].get<double>(); intent->position[2] = row["z"].get<double>();
+                            intent->generation = model->player.generation;
+                            intent->scene = model->report.at("region").value("scene_id", 0); Queue(c, std::move(intent));
+                        }
+                    }
                 }
             }
         });
@@ -1095,6 +1187,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         sdk::StringView(kId), sdk::StringView("Exploration Tools"), sdk::StringView("Cabbird / sunxiaoshou / Sakuya / z1364525045 / CarolBicsi"),
-        sdk::StringView("1.2.1"), Load, Start, Stop, Unload, Update, Draw};
+        sdk::StringView("1.2.2"), Load, Start, Stop, Unload, Update, Draw};
     return sdk::Ok();
 }

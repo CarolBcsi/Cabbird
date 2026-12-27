@@ -8,7 +8,7 @@
     "window.title": "多队伍智能合轴",
     "plugin.description": "自动识别队伍与定弦，根据战斗场景自适应执行破韧、爆发与循环轮转",
     "range": "触发距离（米）",
-    "reset": "立即重置 / 停止本轮",
+    "reset": "停止并关闭自动合轴",
     "off": "未武装",
     "idle": "待机等待接敌",
     "step": "第 {0} 步",
@@ -17,7 +17,7 @@
     "details": "当前角色 / 当前目标 / 编队槽位",
     "active": "自动合轴中",
     "coop": "联机安全锁",
-    "telemetry": "角色 {0} / 目标 {1} ({2}) / 槽位 {3}",
+    "telemetry": "角色编号 {0} / 目标编号 {1}（{2}）/ 队伍位置与角色编号 {3}",
     "phase.step": "{0} / 第 {1} 步",
     "phase.opener": "起手",
     "phase.build": "削韧",
@@ -27,6 +27,9 @@
     "phase.burst": "爆发",
     "error.native": "游戏接口不可用，请查看运行日志",
     "lulu.charge": "露露蓄力攻击",
-    "burst.attack": "爆发阶段自动攻击"
+    "burst.attack": "爆发阶段自动攻击",
+    "detail.show": "查看队伍和目标编号",
+    "detail.hide": "收起队伍和目标编号",
+    "target.distance": "目标距离 {0}"
   }
 }

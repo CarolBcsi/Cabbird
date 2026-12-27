@@ -3,12 +3,15 @@
 
 #include "cabbird/plugin_support/world_hud.hpp"
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <map>
+#include <set>
 
 namespace egg_hud {
 struct Choices {
-    std::map<int, std::string> species;
+    std::map<int, std::string> species, additional;
+    bool operator==(const Choices&) const = default;
 };
 
 class Options {
@@ -41,10 +44,12 @@ class Options {
         float scale{-1}, width{};
         operator std::string_view() const noexcept { return text; }
     };
-    struct Group { std::string title; Control all; };
+    struct Group { std::string title; Control all, clear; };
+    Control search_, resetSearch_, noMatches_;
+    std::array<char, 96> speciesSearch_{}; // Render only, narrows the list without changing the selected eggs.
     Control range_, font_, icons_, iconsShort_, names_, namesShort_, debug_, debugShort_;
     Control advanced_, advancedShort_, lock_, lockShort_, nextEgg_, all_, clear_, high_;
-    Group specialGroup_, elementGroup_, regionGroup_, speciesGroup_;
+    Group specialGroup_, elementGroup_, regionGroup_, speciesGroup_, additionalGroup_;
     std::array<std::string, std::size(names)> eggNames_;
     std::array<std::string, std::size(elements)> elementNames_;
     std::array<std::string, std::size(regions)> regionNames_;
@@ -96,6 +101,14 @@ public:
         int advanced{}, lock{};
         int rare{allRare}, element{allElement}, region{allRegion};
         std::uint64_t species{allSpecies};
+        // New egg types are keyed by the verified spawner, never by a scan index.
+        // An all-selection includes future types, a cleared selection does not.
+        bool otherAll{true};
+        std::set<int> otherExceptions;
+        bool AllKnown() const {
+            return rare == allRare && element == allElement && region == allRegion && species == allSpecies;
+        }
+        bool Selected(int id) const { return otherAll != otherExceptions.contains(id); }
         bool operator==(const Settings&) const = default;
     };
 
@@ -115,17 +128,25 @@ public:
         debugShort_ = {text.Text("debug.short", "Log")};
         advanced_ = {text.Text("settings.advanced", "Advanced filters")};
         advancedShort_ = {text.Text("settings.advanced_short", "Filter")};
-        lock_ = {text.Text("settings.lock", "Show nearest only")};
-        lockShort_ = {text.Text("settings.lock_short", "Near")};
+        lock_ = {text.Text("settings.lock", "Lock onto one egg")};
+        lockShort_ = {text.Text("settings.lock_short", "Lock")};
         nextEgg_ = {text.Text("action.next", "Next egg")};
         all_ = {text.Text("action.all", "Select all")};
         clear_ = {text.Text("action.clear", "Clear")};
         high_ = {text.Text("action.rare", "High rarity")};
-        const auto all = text.Text("action.group", "All");
-        specialGroup_ = {text.Text("filter.rare", "Special eggs"), {all + "##rare"}};
-        elementGroup_ = {text.Text("filter.common", "Common eggs"), {all + "##element"}};
-        regionGroup_ = {text.Text("filter.region", "Regional eggs"), {all + "##region"}};
-        speciesGroup_ = {text.Text("filter.species", "Species eggs"), {all + "##species"}};
+        search_ = {text.Text("filter.search", "Egg or species")};
+        resetSearch_ = {text.Text("filter.reset", "Clear search")};
+        noMatches_ = {text.Text("filter.none", "No matching names on this map")};
+        const auto all = text.Text("action.group", "Select group");
+        const auto none = text.Text("action.clear_group", "Clear group");
+        specialGroup_ = {text.Text("filter.rare", "Special eggs"), {all + "##rare"}, {none + "##rare"}};
+        elementGroup_ = {text.Text("filter.common", "Common eggs"), {all + "##element"}, {none + "##element"}};
+        regionGroup_ = {text.Text("filter.region", "Regional eggs"), {all + "##region"}, {none + "##region"}};
+        speciesGroup_ = {text.Text("filter.species", "Species eggs"),
+                         {text.Text("action.species_all", "Select all species") + "##species"},
+                         {text.Text("action.species_none", "Clear all species") + "##species"}};
+        additionalGroup_ = {text.Text("filter.additional", "Other eggs on this map"),
+                            {all + "##additional"}, {none + "##additional"}};
         for (std::size_t i{}; i < std::size(names); ++i) {
             eggNames_[i] = text.Text(names[i].key, names[i].english);
             specialButtons_[i] = {text.Text(filters[i].key, filters[i].english)};
@@ -160,9 +181,16 @@ public:
         fields["region_mask"] = mask(7);
         fields["region_mask_v2"] = mask(15);
         fields["species_mask"] = mask(allSpecies);
+        fields["other_all"] = cabbird::plugins::ToggleSchema();
+        fields["other_spawners"] = Json{{"type", "array"}, {"uniqueItems", true}, {"items",
+            {{"type", "integer"}, {"minimum", 1}, {"maximum", std::numeric_limits<int>::max()}}}};
+        fields["species_search"] = Json{{"type", "string"}, {"maxLength", 95}};
     }
     void LoadSettings(const Json& value) {
         using cabbird::plugins::Toggle;
+        const auto query = value.value("species_search", std::string{});
+        speciesSearch_.fill(0);
+        if (query.size() < speciesSearch_.size()) std::copy(query.begin(), query.end(), speciesSearch_.begin());
         // Packed selections used bit 6 for every non-special egg before the two groups split out.
         const int legacy = value.value("egg_mask", 127);
         const int mask = value.value("egg_mask_v2", legacy & 64 ? legacy | 384 : legacy);
@@ -182,9 +210,14 @@ public:
             settings.region &= rareRegion;
             settings.species = 0;
         }
+        // Older partial masks excluded unrecognized eggs. Preserve that behavior.
+        settings.otherAll = value.value("other_all", static_cast<int>(settings.AllKnown())) == 1;
+        if (const auto it = value.find("other_spawners"); it != value.end())
+            settings.otherExceptions = it->get<std::set<int>>();
         if (Toggle(settings.advanced) && Toggle(settings.lock) &&
             !(settings.rare & ~allRare) && !(settings.element & ~allElement) &&
-            !(settings.region & ~allRegion) && !(settings.species & ~allSpecies)) settings_.store(settings);
+            !(settings.region & ~allRegion) && !(settings.species & ~allSpecies))
+            settings_.store(std::make_shared<const Settings>(std::move(settings)));
     }
     void SaveSettings(Json& value) const {
         const auto settings = Snapshot();
@@ -198,9 +231,12 @@ public:
         value["element_mask"] = settings.element;
         value["region_mask"] = settings.region;
         value["species_mask"] = settings.species;
+        value["other_all"] = static_cast<int>(settings.otherAll);
+        value["other_spawners"] = settings.otherExceptions;
+        value["species_search"] = speciesSearch_.data();
     }
 
-    Settings Snapshot() const noexcept { return settings_.load(); }
+    Settings Snapshot() const { return *settings_.load(); }
     bool TakeNext() noexcept { return next_.exchange(false); }
 
     bool DrawControls(const CabbirdUiServiceV1& ui, const Localizer&, bool hasIcons, float& range, float& font,
@@ -254,34 +290,34 @@ public:
                 if (ui.button_enabled ? ui.button_enabled(ui.user, StringView(nextEgg_), 0, 0, canAdvance)
                                       : ui.button(ui.user, StringView(nextEgg_), 0, 0)) next_.store(true);
             }
-            DrawGroups(layout, choices, settings);
+            changed |= DrawGroups(layout, choices, settings);
         }
         if (settings == before) return changed;
-        settings_.store(settings);
+        settings_.store(std::make_shared<const Settings>(std::move(settings)));
         return true;
     }
 
 private:
-    void DrawGroups(const Layout& layout, const Choices& choices, Settings& settings) {
+    bool DrawGroups(const Layout& layout, const Choices& choices, Settings& settings) {
         using cabbird::sdk::StringView;
         const auto& ui = layout.ui;
-        float used{};
+        float used{}, room = layout.room;
         const auto item = [&](auto& label, int selected = -1) {
             if (selected >= 0 && !layout.buttons) return ui.checkbox(ui.user, StringView(label), &selected);
             const float button = layout.ButtonWidth(label);
-            if (used > 0 && ui.same_line && used + layout.gap + button <= layout.room) {
+            if (used > 0 && ui.same_line && used + layout.gap + button <= room) {
                 ui.same_line(ui.user, 0, layout.gap);
                 used += layout.gap;
             } else used = 0;
             used += button;
-            const float size = button > layout.room ? -1.f : 0.f;
+            const float size = button > room ? -1.f : 0.f;
             if (selected < 0) return ui.button(ui.user, StringView(label), size, 0);
             return ui.button_selected(ui.user, StringView(label), size, 0, selected, 1);
         };
         if (ui.button) {
             if (item(all_)) settings = {settings.advanced, settings.lock};
-            if (item(clear_)) settings = {settings.advanced, settings.lock, 0, 0, 0, 0};
-            if (item(high_)) settings = {settings.advanced, settings.lock, allRare, 0, rareRegion, 0};
+            if (item(clear_)) settings = {settings.advanced, settings.lock, 0, 0, 0, 0, false};
+            if (item(high_)) settings = {settings.advanced, settings.lock, allRare, 0, rareRegion, 0, false};
         }
         const auto group = [&](Group& labels, auto& mask, auto full, auto visible) {
             if (ui.text_wrapped) ui.text_wrapped(ui.user, StringView(labels.title));
@@ -289,7 +325,8 @@ private:
             used = 0;
             // Select all includes species not present on this map.
             const bool checked = visible ? (mask & visible) == visible : mask == full;
-            if (item(labels.all, checked)) mask = checked ? 0 : full;
+            if (ui.button ? item(checked ? labels.clear : labels.all) : item(labels.all, checked))
+                mask = checked ? 0 : full;
         };
         const auto fixed = [&](Group& labels, auto& buttons, int& mask, int full) {
             group(labels, mask, full, full);
@@ -305,13 +342,61 @@ private:
         std::uint64_t visible{};
         for (const auto& entry : choices.species) visible |= 1ULL << entry.first;
         group(speciesGroup_, settings.species, allSpecies, visible);
+        bool changed{};
+        if (ui.input_text && (!choices.species.empty() || !choices.additional.empty() || speciesSearch_[0])) {
+            if (ui.set_next_item_width)
+                ui.set_next_item_width(ui.user, std::max(60.f, room - layout.Measure(search_) - 22.f * layout.scale));
+            changed = ui.input_text(ui.user, StringView(search_), speciesSearch_.data(), speciesSearch_.size(), 0) != 0;
+            if (speciesSearch_[0] && ui.button && ui.button(ui.user, StringView(resetSearch_), 0, 0)) {
+                speciesSearch_[0] = 0;
+                changed = true;
+            }
+        }
+        const auto matches = [&](const std::string& label) {
+            if (!speciesSearch_[0]) return true;
+            const auto name = std::string_view(label).substr(0, label.find("##"));
+            return ui.filter_match ? ui.filter_match(ui.user, StringView(speciesSearch_.data()), StringView(name)) != 0
+                                   : name.find(speciesSearch_.data()) != name.npos;
+        };
+        std::uint64_t listed{};
+        for (const auto& [index, label] : choices.species)
+            if (matches(label)) listed |= 1ULL << index;
+        const auto additional = std::count_if(choices.additional.begin(), choices.additional.end(),
+            [&](const auto& entry) { return matches(entry.second); });
+        const auto count = std::popcount(listed) + additional;
+        if (!count && speciesSearch_[0] && ui.text_wrapped) ui.text_wrapped(ui.user, StringView(noMatches_));
+        const bool child = count > 10 && ui.begin_child && ui.end_child;
+        const bool draw = !child || ui.begin_child(ui.user, StringView("egg-species"), 0, 215, 0);
+        struct End { const CabbirdUiServiceV1* ui; ~End() { if (ui) ui->end_child(ui->user); } } end{child ? &ui : nullptr};
+        if (!draw) return changed;
+        used = 0;
+        if (child) room -= 28.f * layout.scale;
         for (const auto& [index, label] : choices.species) {
             const auto bit = 1ULL << index;
+            if (!(listed & bit)) continue;
             if (item(label, (settings.species & bit) != 0)) settings.species ^= bit;
         }
+        if (additional) {
+            if (ui.text_wrapped) ui.text_wrapped(ui.user, StringView(additionalGroup_.title));
+            else if (ui.text) ui.text(ui.user, StringView(additionalGroup_.title));
+            used = 0;
+            const bool checked = std::all_of(choices.additional.begin(), choices.additional.end(),
+                [&](const auto& entry) { return settings.Selected(entry.first); });
+            if (ui.button ? item(checked ? additionalGroup_.clear : additionalGroup_.all)
+                          : item(additionalGroup_.all, checked)) {
+                settings.otherAll = !checked;
+                settings.otherExceptions.clear();
+            }
+            for (const auto& [id, label] : choices.additional) {
+                if (!matches(label)) continue;
+                if (item(label, settings.Selected(id)) && !settings.otherExceptions.erase(id))
+                    settings.otherExceptions.insert(id);
+            }
+        }
+        return changed;
     }
 
-    std::atomic<Settings> settings_{Settings{}};
+    std::atomic<std::shared_ptr<const Settings>> settings_{std::make_shared<const Settings>()};
     std::atomic_bool next_{};
 };
 } // namespace egg_hud

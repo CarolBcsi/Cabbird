@@ -766,7 +766,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(
         StringView("nekohiko.no-skill-cd"),
         StringView("No Skill Cooldown"),
         StringView("NEKONIKO / CarolBicsi"),
-        StringView("1.0.1"),
+        StringView("1.0.2"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

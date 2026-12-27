@@ -60,11 +60,16 @@ public:
         return index == static_cast<std::uint32_t>(position.box - 1) ? position : Position{};
     }
 
-    Position Location(std::uint64_t guid) {
-        if (!r.Value<bool>(Call(r, pets, "ContainsKey", "System.Boolean", {"System.UInt64"}, {&guid}))) return {};
+    Object* Owned(std::uint64_t guid) {
+        if (!r.Value<bool>(Call(r, pets, "ContainsKey", "System.Boolean", {"System.UInt64"}, {&guid}))) return nullptr;
         auto* pet = Call(r, pets, "get_Item", "Lens.Gameplay.UI.PetData", {"System.UInt64"}, {&guid});
         Require(pet && r.Read<std::uint64_t>(pet, "guid", "System.UInt64") == guid, "Kibo identity mismatch");
-        return Location(pet, guid);
+        return pet;
+    }
+
+    Position Location(std::uint64_t guid) {
+        auto* pet = Owned(guid);
+        return pet ? Location(pet, guid) : Position{};
     }
 
     std::vector<int> BoxNumbers() {

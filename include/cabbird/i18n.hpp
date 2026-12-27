@@ -20,12 +20,14 @@ enum class LanguagePreference : std::uint8_t {
     EnUs,
     ZhCn,
     ZhTw,
+    JaJp,
 };
 
 enum class Locale : std::uint8_t {
     EnUs,
     ZhCn,
     ZhTw,
+    JaJp,
 };
 
 struct LanguagePreferenceParseResult final {

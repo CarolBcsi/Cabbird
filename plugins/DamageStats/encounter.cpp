@@ -155,6 +155,7 @@ void ReadSkills(std::vector<BuildSkill>& skills, const Json& source, std::string
                         position <= UINT32_MAX ? static_cast<std::uint32_t>(position) : 0};
         // The same gene may occupy different positions. Preserve each slot.
         if (id_key == "gene_id") {
+            item.rarity=Number(skill,"rarity").value_or(0);
             skills.push_back(std::move(item));
             continue;
         }
@@ -357,6 +358,11 @@ BuildUnit ReadBuildUnit(const Json& row, std::size_t index, bool companion, cons
     unit.combined_attributes = combine;
     const auto& elements = Field(Field(catalog, companion ? "kibo_elements" : "hero_elements"), unit.config_id);
     if (elements.is_array()) unit.elements = elements.get<std::vector<unsigned>>();
+    if (companion && unit.elements.empty()) {
+        const auto& live=Field(row,"pet_elements");
+        if (live.is_array()) for (const auto& value:live)
+            if (value.is_number_unsigned() && value>0 && value<=INT32_MAX) unit.elements.push_back(value.get<unsigned>());
+    }
     if (!companion) unit.rarity = Number(Field(catalog, "hero_rarity"), unit.config_id).value_or(0);
     if (modules.is_object()) for (const auto& [key, group] : modules.items()) {
         std::uint32_t module{};
@@ -390,6 +396,8 @@ BuildUnit ReadBuildUnit(const Json& row, std::size_t index, bool companion, cons
         if (!base.empty()) unit.species=Text(Field(names,"pet"),base);
         for (auto& id : unit.talents) {
             auto label=Text(Field(names,"talent"),id);
+            const auto& live=Field(Field(row,"talent_info"),id);
+            if (label.empty()) label=Text(live,"name");
             if (label.empty()) {
                 if (id.empty() || id=="0") id.clear();
                 else if (id.find_first_not_of("0123456789")==std::string::npos)
@@ -397,6 +405,7 @@ BuildUnit ReadBuildUnit(const Json& row, std::size_t index, bool companion, cons
                 continue;
             }
             auto level=Text(Field(names,"talent_level"),id);
+            if (level.empty()) level=Text(live,"level");
             id=level.empty() ? label : label+"  Lv."+level;
         }
         std::erase(unit.talents,std::string{});
@@ -432,7 +441,7 @@ BuildUnit ReadBuildUnit(const Json& row, std::size_t index, bool companion, cons
     for (auto& gene : unit.genes) {
         if (auto label=Text(Field(names,"genes"),gene.id);!label.empty()) gene.name=std::move(label);
         if (gene.name.empty()) gene.name = Text(Field(names, "skill"), gene.id);
-        gene.rarity = Number(Field(catalog, "gene_rarity"), gene.id).value_or(0);
+        gene.rarity = Number(Field(catalog, "gene_rarity"), gene.id).value_or(gene.rarity);
     }
     std::set<std::string> presented;
     std::erase_if(unit.skills,[&](const auto& skill) {
@@ -2414,11 +2423,21 @@ static Archive RecordingArchive(const Recording& recording) {
                 if (colors.material) description["color_mat_id"]=colors.material;
             }
             description["talent_id"]=pet.talents;
+            if (!pet.elements.empty()) description["pet_elements"]=pet.elements;
+            for (auto id:pet.talents)
+                if (auto it=pet.talentDefinitions.find(id);it!=pet.talentDefinitions.end())
+                    description["talent_info"][std::to_string(id)]={{"name",it->second.name},{"level",it->second.levelOrRarity}};
             for (const auto& axis:pet.aptitudes)
                 description["comprehension"].push_back({{"attr_id",axis.attribute},{"level",axis.level},
                     {"init_level",axis.initial},{"value",axis.value}});
-            for (const auto& gene:pet.genes)
-                description["gene_infos"].push_back({{"gene_id",gene.id},{"gene_lv",gene.level},{"pos",gene.slot}});
+            for (const auto& gene:pet.genes) {
+                Json item{{"gene_id",gene.id},{"gene_lv",gene.level},{"pos",gene.slot}};
+                if (auto it=pet.geneDefinitions.find(gene.id);it!=pet.geneDefinitions.end()) {
+                    item["name"]=it->second.name;
+                    item["rarity"]=it->second.levelOrRarity;
+                }
+                description["gene_infos"].push_back(std::move(item));
+            }
             for (const auto& skill:pet.skills)
                 description["inherent_skills"].push_back({{"skill_id",skill.id},{"skill_lv",skill.level},{"pos",skill.slot}});
         }

@@ -1,6 +1,8 @@
 // Plugin origin: CarolBicsi.
 // Source: https://github.com/CarolBcsi/Cabbird/tree/8f31e29
 #include "cabbird/plugin_support/spatial.hpp"
+#include "cabbird/plugin_support/ui_prefix.hpp"
+#include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/sdk/il2cpp.hpp"
 #include "cabbird/sdk/profile.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
@@ -34,7 +36,7 @@ constexpr auto kElementReadBudget = std::chrono::milliseconds(4);
 CabbirdStatusV1 Status(std::uint32_t code) noexcept { return {code, 0, {}}; }
 template<class T> const T* Query(const CabbirdHostApiV1* host, std::string_view id) {
     const auto service = Host(host).Query<T>(id);
-    return service && service->struct_size >= sizeof(T) ? service.get() : nullptr;
+    return service && service->struct_size >= cabbird::plugins::kRequiredServiceBytes<T> ? service.get() : nullptr;
 }
 struct Identity {
     std::uintptr_t data{};
@@ -115,10 +117,10 @@ struct Context {
     ConfigStore config;
     Settings settings; // Render-owned after Load
     std::array<char, 128> search{};
-    std::size_t page{};
-    std::string filter;
+    std::size_t page{}, detailPage{};
+    bool inspect{}, clearing{}, rebuild{true};
     std::shared_ptr<const std::vector<Entry>> filteredCatalog;
-    std::vector<std::size_t> matches;
+    std::vector<std::int32_t> matches;
     const CabbirdCoreServiceV1* core{};
     const CabbirdUnityPlayerServiceV1* player{};
     const CabbirdIl2CppServiceV2* il2cpp{};
@@ -1127,17 +1129,17 @@ const Entry* FindEntry(const std::vector<Entry>* catalog, std::int32_t id) {
         [](const Entry& row, std::int32_t value) { return row.id < value; });
     return entry != catalog->end() && entry->id == id ? &*entry : nullptr;
 }
-std::string BuffName(Context& c, const std::vector<Entry>* catalog, std::int32_t id) {
+std::string BuffName(Context& c, const std::vector<Entry>* catalog, std::int32_t id, bool number = true) {
     const auto* entry = FindEntry(catalog, id);
-    if (entry && !entry->name.empty()) return entry->name;
-    const auto value = std::to_string(id);
-    return cabbird::plugins::Format(c.text, "buff.unnamed", "Unnamed Buff #{0}", {value});
+    if (entry && !entry->name.empty()) return number ? entry->name + "  #" + std::to_string(id) : entry->name;
+    return cabbird::plugins::Format(c.text, "buff.unnamed", "Unnamed effect #{0}", {std::to_string(id)});
 }
 void ToggleId(std::vector<std::int32_t>& ids, std::int32_t id) {
     if (Contains(ids, id)) std::erase(ids, id);
     else if (id > 0) { ids.push_back(id); NormalizeIds(ids); }
 }
 std::string RuleText(Context& c, std::string_view native) {
+    if (native.empty()) return c.text.Text("rule.unknown", "Not specified");
     struct Label { std::string_view value; const char *key, *english; };
     const Label labels[]{
         {"None", "rule.none", "None"}, {"0", "rule.none", "None"}, {"All", "rule.all", "All"},
@@ -1190,12 +1192,12 @@ void DrawRules(Context& c, const CabbirdUiServiceV1* ui, const Entry& entry) {
         target(entry.monsterAllowed, "target.monster", "Monster");
         if (targets.empty()) targets = c.text.Text("target.other", "Other entity types");
     }
-    line("details.targets", "Allowed type categories: {0}", {targets});
+    line("details.targets", "Applies to {0}", {targets});
     if (entry.displayType >= 1 && entry.displayType <= 5) {
         const char* keys[]{"nature.buff", "nature.debuff", "nature.stack_buff", "nature.stack_debuff", "nature.property"};
         const char* english[]{"Buff", "Debuff", "Stacking Buff", "Stacking Debuff", "Attribute skill"};
         const auto nature = c.text.Text(keys[entry.displayType - 1], english[entry.displayType - 1]);
-        line("details.nature", "Game display category: {0}", {nature});
+        line("details.nature", "Effect type {0}", {nature});
     }
     if (!entry.heroAllowed) ui->text_wrapped(ui->user, StringView(ResultText(c, Result::WrongTarget)));
     const auto riding = RuleText(c, entry.executeTarget), combine = RuleText(c, entry.combine);
@@ -1208,28 +1210,28 @@ void DrawRules(Context& c, const CabbirdUiServiceV1* ui, const Entry& entry) {
     const auto clear = RuleText(c, entry.clear);
     line("details.clear", "Clear events: {0}", {clear});
     ui->text_wrapped(ui->user, StringView(c.text.Text("details.context",
-        "Source: current hero; original skill, Kibo and team requirements still apply")));
+        "Your hero applies the effect. Skill, Kibo and team conditions still apply")));
     if (!c.settings.showRules) return;
     const auto layers = std::to_string(entry.combineNumber), limit = std::to_string(entry.maxCount);
-    line("details.limits", "combineNumber: {0}; maxCount: {1}", {layers, limit});
+    line("details.limits", "Combine {0} · Limit {1}", {layers, limit});
     const auto time = std::to_string(entry.time), mutual = std::to_string(entry.mutuallyExclusive);
-    line("details.time", "Configured time: {0} ms; exclusive group: {1}", {time, mutual});
+    line("details.time", "Duration {0} ms · Exclusive group {1}", {time, mutual});
     const auto conditions = std::to_string(entry.conditions), children = std::to_string(entry.children),
         base = std::to_string(entry.baseEffects), visuals = std::to_string(entry.visuals);
-    line("details.branches", "Conditions: {0}; child elements: {1}; base effects: {2}; visuals: {3}",
+    line("details.branches", "Conditions {0} · Linked effects {1} · Base effects {2} · Visuals {3}",
         {conditions, children, base, visuals});
     const auto chance = std::to_string(entry.chanceFormula), first = std::to_string(entry.function1), second = std::to_string(entry.function2);
-    line("details.formulas", "Chance formula reference: {0}; effect functions: {1} / {2}", {chance, first, second});
+    line("details.formulas", "Chance formula #{0} · Effect functions #{1} / #{2}", {chance, first, second});
     const auto frequency = std::to_string(entry.frequency), frequencyType = RuleText(c, entry.frequencyType), inherit = RuleText(c, entry.inheritType);
-    line("details.frequency", "Event counter: {0} / {1}; inheritance source: {2}", {frequencyType, frequency, inherit});
+    line("details.frequency", "Event count {0} / {1} · Inherited from {2}", {frequencyType, frequency, inherit});
     const auto yes = c.text.Text("rule.yes", "Yes"), no = c.text.Text("rule.no", "No");
-    line("details.flags", "Lasting: {0}; clear on leaving battle: {1}; pause when away: {2}",
+    line("details.flags", "Lasting {0} · Clear on leaving battle {1} · Pause when away {2}",
         {entry.lasting ? yes : no, entry.exitBattleClear ? yes : no, entry.pauseWhenAway ? yes : no});
-    line("details.inheritance", "Inheritance enabled: {0}; snapshot: {1}", {entry.inherit ? yes : no, entry.snapshot ? yes : no});
+    line("details.inheritance", "Inheritance {0} · Snapshot {1}", {entry.inherit ? yes : no, entry.snapshot ? yes : no});
     const auto mask = std::to_string(entry.targetMask), editor = std::to_string(entry.editorMask);
-    line("details.mask", "Effective type mask: {0}; editor type mask: {1}", {mask, editor});
+    line("details.mask", "Target type code {0} · Editor code {1}", {mask, editor});
     if (entry.nativeName != entry.name && !entry.nativeName.empty())
-        line("details.native", "Native config name: {0}", {entry.nativeName});
+        line("details.native", "Original name {0}", {entry.nativeName});
     if (entry.nativeDescription != entry.description && !entry.nativeDescription.empty())
         ui->text_wrapped(ui->user, StringView(entry.nativeDescription));
 }
@@ -1243,183 +1245,228 @@ void DrawContent(Context& c, const CabbirdUiServiceV1* ui) {
         const auto text = c.text.Text(key, english);
         return ui->button_enabled(ui->user, StringView(text), 0, 0, enabled) != 0;
     };
-    if (button("action.catalog", "Read Buff catalog", !c.scanning.load())) c.catalogRequested.store(true);
-    ui->same_line(ui->user, 0, -1);
-    if (button("action.refresh", "Refresh current Buffs", true)) c.refresh.store(true);
-    if (c.scanning.load()) {
-        const auto scanned = std::to_string(c.scanned.load()), total = std::to_string(c.total.load());
-        ui->text(ui->user, StringView(cabbird::plugins::Format(c.text, "catalog.progress", "Reading: {0}/{1}", {scanned, total})));
-    }
-    if (c.catalogFailed.load()) ui->text(ui->user, StringView(c.text.Text("catalog.failed", "Buff catalog read failed; retry reading")));
-    if (!reading || !reading->ready)
-        ui->text(ui->user, StringView(c.text.Text("player.missing", "Enter the world and control a hero")));
+    const auto line = [&](const std::string& text) { ui->text_wrapped(ui->user, StringView(text)); };
+    const auto same = [&] { ui->same_line(ui->user, 0, -1); };
+    const auto checked = [&](const char* key, const char* fallback, bool& option) {
+        int ticked = option;
+        if (ui->checkbox(ui->user, StringView(c.text.Text(key, fallback)), &ticked)) option = ticked != 0;
+    };
+    auto& settings = c.settings;
+    const auto& enabled = settings.enabled;
+    const auto state = [&](int id) {
+        if (reading && reading->ready) {
+            if (std::any_of(reading->rows.begin(), reading->rows.end(),
+                [=](const NativeBuff& row) { return row.config == id && row.paused; }))
+                return c.text.Text("state.paused", "Paused by game rules");
+            const auto it = std::find_if(reading->effects.begin(), reading->effects.end(),
+                                         [=](const EffectState& effect) { return effect.id == id; });
+            if (it != reading->effects.end() && it->result != Result::None) return ResultText(c, it->result);
+        }
+        return c.text.Text("state.waiting", "Not yet applied");
+    };
+    const auto open = [&](int id) {
+        settings.selected = static_cast<std::uint32_t>(id);
+        c.inspect = true;
+        c.detailPage = 0;
+    };
     if (reading && (reading->result == Result::Failed || reading->result == Result::Unavailable))
-        ui->text_wrapped(ui->user, StringView(ResultText(c, reading->result)));
-    ui->text(ui->user, StringView(c.text.Text("enabled.title", "Enabled Buffs")));
-    if (button("action.clear", "Disable all Buffs", !c.settings.enabled.empty())) c.settings.enabled.clear();
-    ui->same_line(ui->user, 0, -1);
-    if (button("action.retry", "Retry unapplied Buffs", !c.settings.enabled.empty())) c.retry.store(true);
-    if (!c.settings.enabled.empty()) {
-        std::int32_t disable{};
-        if (ui->begin_child(ui->user, StringView("enabled-buffs"), 0, 130, 0)) {
-            for (auto id : c.settings.enabled) {
-                auto state = Result::None;
-                if (reading && reading->ready) {
-                    const auto effect = std::find_if(reading->effects.begin(), reading->effects.end(),
-                        [&](const EffectState& row) { return row.id == id; });
-                    if (effect != reading->effects.end()) state = effect->result;
-                }
-                const auto name = BuffName(c, catalog.get(), id);
-                auto status = state == Result::None ? c.text.Text("state.waiting", "Awaiting application") : ResultText(c, state);
-                if (reading) {
-                    const auto observed = std::find_if(reading->rows.begin(), reading->rows.end(), [&](const NativeBuff& row) {
-                        return row.config == id && row.paused;
-                    });
-                    if (observed != reading->rows.end()) status = c.text.Text("state.paused", "Paused by game rules");
-                }
-                ui->text_wrapped(ui->user, StringView(cabbird::plugins::Format(c.text, "enabled.row", "{0} - {1}", {name, status})));
-                const auto label = c.text.Label("action.disable", "Disable", "disable-" + std::to_string(id));
-                if (ui->button_enabled(ui->user, StringView(label), 0, 0, 1)) disable = id;
-            }
-        }
-        ui->end_child(ui->user);
-        if (disable) std::erase(c.settings.enabled, disable);
-    }
-    if (reading) {
-        const auto remaining = std::count_if(reading->owned.begin(), reading->owned.end(),
-            [&](const OwnedElement& owned) { return !Contains(c.settings.enabled, owned.config); });
-        if (remaining) {
-            const auto count = std::to_string(remaining);
-            ui->text(ui->user, StringView(cabbird::plugins::Format(c.text, "enabled.removing", "Removing instances: {0}", {count})));
-        }
-    }
-    ui->separator(ui->user);
-    const auto view = [&](const char* key, const char* english, std::uint32_t value) {
-        const auto label = c.text.Text(key, english);
-        if (ui->button_selected(ui->user, StringView(label), 0, 0, c.settings.view == value, 1)) {
-            c.settings.view = value;
-        }
-    };
-    view("view.all", "All Buffs", 0); ui->same_line(ui->user, 0, -1);
-    view("view.favorites", "Favorites", 1); ui->same_line(ui->user, 0, -1);
-    view("view.enabled", "Enabled", 2);
-    const auto searchLabel = c.text.Label("settings.search", "Search name / description / ID", "buff-search");
-    ui->input_text(ui->user, StringView(searchLabel), c.search.data(), c.search.size(), 0);
-    c.settings.search = c.search.data();
-    const auto checkbox = [&](const char* key, const char* english, bool& value) {
-        int checked = value;
-        const auto label = c.text.Text(key, english);
-        if (ui->checkbox(ui->user, StringView(label), &checked)) {
-            value = checked != 0;
-        }
-    };
-    checkbox("settings.unnamed", "Include unnamed configurations", c.settings.showUnnamed);
-    checkbox("settings.targets", "Include other target types", c.settings.otherTargets);
-    const bool filterChanged = before.view != c.settings.view ||
-        (c.settings.view == 0 && (before.showUnnamed != c.settings.showUnnamed ||
-                                 before.otherTargets != c.settings.otherTargets));
-    if (catalog != c.filteredCatalog || c.settings.search != c.filter || filterChanged) {
-        c.filteredCatalog = catalog; c.filter = c.settings.search; c.page = 0; c.matches.clear();
-        if (catalog) for (std::size_t i = 0; i < catalog->size(); ++i) {
-            const auto& row = (*catalog)[i];
-            if (c.settings.view == 1 && !Contains(c.settings.favorites, row.id)) continue;
-            if (c.settings.view == 2 && !Contains(c.settings.enabled, row.id)) continue;
-            if (c.settings.view == 0 && !c.settings.otherTargets && !row.heroAllowed) continue;
-            if (!c.settings.showUnnamed && c.settings.view == 0 && row.name.empty()) continue;
-            if (Matches(row, c.filter)) c.matches.push_back(i);
-        }
-        if (catalog) std::sort(c.matches.begin(), c.matches.end(), [&](std::size_t a, std::size_t b) {
-            const auto& first = (*catalog)[a]; const auto& second = (*catalog)[b];
-            return first.name != second.name ? first.name < second.name : first.id < second.id;
-        });
-    }
-    if (catalog) {
-        const auto found = std::to_string(c.matches.size()), all = std::to_string(catalog->size());
-        ui->text(ui->user, StringView(cabbird::plugins::Format(c.text, "catalog.count", "Buffs: {0}/{1}", {found, all})));
-        if (c.matches.empty()) ui->text(ui->user, StringView(c.text.Text("catalog.empty", "No matches; change the search or view")));
-        constexpr std::size_t pageSize = 20;
-        const auto pages = std::max<std::size_t>(1, (c.matches.size() + pageSize - 1) / pageSize);
-        c.page = std::min(c.page, pages - 1);
-        if (button("page.previous", "Previous", c.page > 0)) --c.page;
-        ui->same_line(ui->user, 0, -1);
-        if (button("page.next", "Next", c.page + 1 < pages)) ++c.page;
-        ui->same_line(ui->user, 0, -1);
-        const auto page = std::to_string(c.page + 1), totalPages = std::to_string(pages);
-        ui->text(ui->user, StringView(cabbird::plugins::Format(c.text, "page.number", "Page {0}/{1}", {page, totalPages})));
-        if (ui->begin_child(ui->user, StringView("buff-catalog"), 0, 200, 0)) {
-            const auto end = std::min(c.matches.size(), (c.page + 1) * pageSize);
-            for (auto i = c.page * pageSize; i < end; ++i) {
-                const auto& row = (*catalog)[c.matches[i]];
-                const auto id = std::to_string(row.id);
-                // Config names are game data, not UI copy. Keep native text verbatim.
-                const auto name = BuffName(c, catalog.get(), row.id) + "  [" + id + "]##buff-" + id;
-                if (ui->button_selected(ui->user, StringView(name), -1, 0, c.settings.selected == static_cast<std::uint32_t>(row.id), 1))
-                    c.settings.selected = row.id;
-            }
-        }
-        ui->end_child(ui->user);
-    }
-    checkbox("settings.manual", "Enter an effect ID manually", c.settings.manualId);
-    if (c.settings.manualId) {
-        const auto label = c.text.Text("settings.id", "Buff element ID");
-        ui->input_uint32(ui->user, StringView(label), &c.settings.selected, 1, 100);
-        c.settings.selected = std::min(c.settings.selected, static_cast<std::uint32_t>(INT32_MAX));
-    }
-    if (c.settings.selected) {
-        const auto id = static_cast<std::int32_t>(c.settings.selected);
+        line(ResultText(c, reading->result));
+    if (c.inspect && settings.selected) {
+        const auto id = static_cast<std::int32_t>(settings.selected);
         const auto* entry = FindEntry(catalog.get(), id);
-        ui->text_wrapped(ui->user, StringView(BuffName(c, catalog.get(), id)));
-        if (entry && !entry->description.empty()) ui->text_wrapped(ui->user, StringView(entry->description));
-        else ui->text(ui->user, StringView(c.text.Text("buff.no_description", "No description in the game configuration")));
-        if (entry && entry->heroAllowed)
-            ui->text_wrapped(ui->user, StringView(c.text.Text("details.recipient", "Applied to: current controlled hero")));
+        if (button("action.back", "Back to list", true)) c.inspect = false;
+        same();
+        line(BuffName(c, catalog.get(), id));
+        if (Contains(enabled, id)) {
+            if (button("action.disable_selected", "Disable effect", true)) ToggleId(settings.enabled, id);
+        } else if (button("action.enable", "Enable effect", !entry || entry->heroAllowed)) ToggleId(settings.enabled, id);
+        same();
+        if (Contains(settings.favorites, id)) {
+            if (button("action.unfavorite", "Remove favorite", true)) ToggleId(settings.favorites, id);
+        } else if (button("action.favorite", "Add favorite", true)) ToggleId(settings.favorites, id);
+        if (Contains(enabled, id)) line(state(id));
+        if (entry && !entry->description.empty()) line(entry->description);
+        else line(c.text.Text("buff.no_description", "No description available"));
+        if (entry && entry->heroAllowed) line(c.text.Text("details.recipient", "Applies to your current hero"));
         const auto details = c.details.load();
         if ((!details || details->id != id) && c.detailRequested.load() != id) c.detailRequested.store(id);
         if (details && details->id == id) {
-            for (const auto& line : details->lines) ui->text_wrapped(ui->user, StringView(line));
-            if (details->partial) ui->text_wrapped(ui->user, StringView(c.text.Text("details.partial", "Some conditions or linked effects are not fully decoded; shown values do not imply unconditional effects")));
+            if (details->partial) line(c.text.Text("details.partial", "Some conditions are unavailable. Effects may require other triggers"));
+            constexpr std::size_t count = 12;
+            cabbird::plugins::DrawPageControls(ui, c.text, details->lines.size(), count, c.detailPage, "details");
+            const auto end = std::min((c.detailPage + 1) * count, details->lines.size());
+            const bool scroll = end - c.detailPage * count > 4;
+            if (!scroll || ui->begin_child(ui->user, StringView("buff-details"), 0, 180, 0))
+                for (auto i = c.detailPage * count; i < end; ++i) line(details->lines[i]);
+            if (scroll) ui->end_child(ui->user);
         }
         if (entry) {
-            checkbox("settings.rules", "Show detailed native rules", c.settings.showRules);
+            checked("settings.rules", "Show advanced rules", settings.showRules);
             DrawRules(c, ui, *entry);
         }
-        if (Contains(c.settings.enabled, id)) {
-            if (button("action.disable_selected", "Disable selected Buff", true)) ToggleId(c.settings.enabled, id);
-        } else if (button("action.enable", "Enable selected Buff", !entry || entry->heroAllowed)) ToggleId(c.settings.enabled, id);
-        ui->same_line(ui->user, 0, -1);
-        if (Contains(c.settings.favorites, id)) {
-            if (button("action.unfavorite", "Remove from favorites", true)) ToggleId(c.settings.favorites, id);
-        } else if (button("action.favorite", "Add to favorites", true)) ToggleId(c.settings.favorites, id);
-    }
-    ui->separator(ui->user);
-    checkbox("settings.current", "Show actual hero Buffs", c.settings.showCurrent);
-    if (c.settings.showCurrent && reading && reading->ready) {
-        if (reading->rows.empty()) ui->text(ui->user, StringView(c.text.Text("current.empty", "No registered Buff instances")));
-        if (ui->begin_child(ui->user, StringView("current-buffs"), 0, 180, 0)) {
-            for (const auto& row : reading->rows) {
-                const auto id = std::to_string(row.config), layers = std::to_string(row.layers);
-                const auto state = row.pending ? c.text.Text("state.pending", "Queued") : row.paused ?
-                    c.text.Text("state.paused", "Paused by game rules") : c.text.Text("state.active", "Registered");
-                const auto* entry = FindEntry(catalog.get(), row.config);
-                const auto name = entry && !entry->name.empty() ? entry->name : !row.name.empty() ? row.name : BuffName(c, catalog.get(), row.config);
-                ui->text_wrapped(ui->user, StringView(cabbird::plugins::Format(c.text, "current.row", "{0}  {1}  x{2}  {3}", {id, name, layers, state})));
-                if (!row.pending) {
-                    const auto time = row.forever ? c.text.Text("current.forever", "No native time limit") :
-                        cabbird::plugins::Format(c.text, "current.remaining", "Remaining: {0} s", {Seconds(std::max(0.f, row.totalTime - row.elapsed))});
-                    ui->text(ui->user, StringView(time));
+    } else {
+        const auto view = [&](const std::string& title, std::uint32_t number) {
+            const bool current = number == 3;
+            const bool selected = current ? settings.showCurrent : !settings.showCurrent && settings.view == number;
+            if (ui->button_selected(ui->user, StringView(title), 0, 0, selected, 1) && !selected) {
+                settings.showCurrent = current;
+                if (!current) settings.view = number;
+                c.clearing = false;
+                c.page = 0;
+            }
+        };
+        view(c.text.Text("view.all", "Catalog"), 0); same();
+        view(c.text.Text("view.favorites", "Favorites"), 1); same();
+        view(cabbird::plugins::Format(c.text, "view.enabled", "Enabled ({0})", {std::to_string(enabled.size())}), 2); same();
+        view(c.text.Text("settings.current", "On hero"), 3);
+        const bool managing = !settings.showCurrent && settings.view == 2;
+        if (settings.showCurrent) {
+            if (button("action.refresh", "Refresh hero effects", true)) c.refresh.store(true);
+        } else {
+            if (button("action.catalog", "Reload catalog", !c.scanning.load())) c.catalogRequested.store(true);
+            if (c.scanning.load()) {
+                line(cabbird::plugins::Format(c.text, "catalog.progress", "Reading {0}/{1}",
+                     {std::to_string(c.scanned.load()), std::to_string(c.total.load())}));
+            }
+            if (c.catalogFailed.load()) line(c.text.Text("catalog.failed", "Could not load effects. Reload the catalog"));
+        }
+        if (!reading || !reading->ready) line(c.text.Text("player.missing", "Enter the world and control a hero"));
+        if (managing) {
+            line(c.text.Text("enabled.title", "Enabled effects carry over when switching heroes"));
+            if (!c.clearing) {
+                if (button("action.clear", "Disable all", !enabled.empty())) c.clearing = true;
+                same();
+                if (button("action.retry", "Retry unapplied", !enabled.empty())) c.retry.store(true);
+            } else {
+                const auto title = cabbird::plugins::Format(c.text, "action.confirm", "Disable all {0} effects?", {std::to_string(enabled.size())});
+                if (ui->button_enabled(ui->user, StringView(title + "##clear"), 0, 0, 1)) {
+                    settings.enabled.clear();
+                    c.clearing = false;
                 }
+                same();
+                if (button("action.cancel", "Cancel", true)) c.clearing = false;
             }
         }
-        ui->end_child(ui->user);
+        if (reading) {
+            const auto remaining = std::count_if(reading->owned.begin(), reading->owned.end(),
+                [&](const OwnedElement& owned) { return !Contains(enabled, owned.config); });
+            if (remaining) line(cabbird::plugins::Format(c.text, "enabled.removing", "Removing: {0}", {std::to_string(remaining)}));
+        }
+        if (ui->struct_size >= offsetof(CabbirdUiServiceV1, set_next_item_width) + sizeof(ui->set_next_item_width) && ui->set_next_item_width)
+            ui->set_next_item_width(ui->user, 175);
+        const auto searchLabel = c.text.Label("settings.search", "Name, effect or number", "buff-search");
+        ui->input_text(ui->user, StringView(searchLabel), c.search.data(), c.search.size(), 0);
+        settings.search = c.search.data();
+        if (!settings.search.empty()) {
+            same();
+            if (button("action.reset_search", "Clear search", true)) {
+                settings.search.clear();
+                c.search.fill(0);
+            }
+        }
+        if (!settings.showCurrent && settings.view == 0) {
+            checked("settings.unnamed", "Include unnamed effects", settings.showUnnamed);
+            checked("settings.targets", "Include effects for other targets", settings.otherTargets);
+        }
+        if (!settings.showCurrent) {
+            checked("settings.manual", "Enter effect number", settings.manualId);
+            if (settings.manualId) {
+                const auto label = c.text.Text("settings.id", "Effect number");
+                ui->input_uint32(ui->user, StringView(label), &settings.selected, 1, 100);
+                settings.selected = std::min(settings.selected, static_cast<std::uint32_t>(INT32_MAX));
+            }
+            if (settings.selected) {
+                if (button("action.open", "View selection", true)) open(static_cast<int>(settings.selected));
+                same();
+                line(BuffName(c, catalog.get(), static_cast<int>(settings.selected), false));
+            }
+        }
+        ui->separator(ui->user);
+        const bool changed = before.view != settings.view || before.showCurrent != settings.showCurrent ||
+            before.showUnnamed != settings.showUnnamed || before.otherTargets != settings.otherTargets ||
+            settings.search != before.search;
+        if (changed) c.page = 0;
+        constexpr std::size_t pageSize = 12;
+        if (settings.showCurrent && reading && reading->ready) {
+            std::vector<const NativeBuff*> effects;
+            const auto query = Fold(settings.search);
+            for (const auto& row : reading->rows) {
+                const auto* entry = FindEntry(catalog.get(), row.config);
+                if (query.empty() || (entry && Matches(*entry, query)) || Fold(row.name).find(query) != std::string::npos ||
+                    std::to_string(row.config).find(query) != std::string::npos) effects.push_back(&row);
+            }
+            if (reading->rows.empty()) line(c.text.Text("current.empty", "No effects on this hero"));
+            else if (effects.empty()) line(c.text.Text("catalog.empty", "No matches. Check your search and filters"));
+            cabbird::plugins::DrawPageControls(ui, c.text, effects.size(), pageSize, c.page, "on-hero");
+            const auto end = std::min((c.page + 1) * pageSize, effects.size());
+            for (auto i = c.page * pageSize; i < end; ++i) {
+                const auto& row = *effects[i];
+                const auto status = row.pending ? c.text.Text("state.pending", "Queued") :
+                    row.paused ? c.text.Text("state.paused", "Paused by game rules") : c.text.Text("state.active", "Registered");
+                const auto* entry = FindEntry(catalog.get(), row.config);
+                const auto name = entry && !entry->name.empty() ? entry->name : !row.name.empty() ? row.name : c.text.Text("current.unnamed", "Unnamed effect");
+                const auto label = c.text.Label("action.details", "Details", "actual-" + std::to_string(row.unique));
+                if (ui->button_enabled(ui->user, StringView(label), 0, 0, row.config > 0)) open(row.config);
+                same();
+                line(cabbird::plugins::Format(c.text, "current.row", "{1} · #{0} · ×{2} · {3}",
+                     {std::to_string(row.config), name, std::to_string(row.layers), status}));
+                if (!row.pending) line(row.forever ? c.text.Text("current.forever", "No time limit") :
+                    cabbird::plugins::Format(c.text, "current.remaining", "Remaining: {0} s",
+                        {Seconds(std::max(0.f, row.totalTime - row.elapsed))}));
+            }
+        } else if (!settings.showCurrent) {
+            if (c.rebuild || changed || catalog != c.filteredCatalog) {
+                c.filteredCatalog = catalog;
+                c.rebuild = false;
+                c.matches.clear();
+                std::vector<std::pair<std::string_view, std::int32_t>> names;
+                if (settings.view == 0 && catalog) {
+                    for (const auto& row : *catalog)
+                        if ((settings.otherTargets || row.heroAllowed) && (settings.showUnnamed || !row.name.empty()) &&
+                            Matches(row, settings.search)) names.emplace_back(row.name, row.id);
+                } else if (settings.view != 0) {
+                    for (const auto id : managing ? enabled : settings.favorites) {
+                        const auto* row = FindEntry(catalog.get(), id);
+                        if (row ? Matches(*row, settings.search) : std::to_string(id).find(settings.search) != std::string::npos)
+                            names.emplace_back(row ? std::string_view(row->name) : std::string_view{}, id);
+                    }
+                }
+                std::sort(names.begin(), names.end());
+                for (const auto& row : names) c.matches.push_back(row.second);
+            }
+            if (catalog && !settings.view)
+                line(cabbird::plugins::Format(c.text, "catalog.count", "Matching effects: {0}/{1}",
+                     {std::to_string(c.matches.size()), std::to_string(catalog->size())}));
+            if (c.matches.empty() && (catalog || settings.view))
+                line(c.text.Text("catalog.empty", "No matches. Check your search and filters"));
+            cabbird::plugins::DrawPageControls(ui, c.text, c.matches.size(), pageSize, c.page, "buff-catalog");
+            const auto end = std::min((c.page + 1) * pageSize, c.matches.size());
+            const bool scroll = end - c.page * pageSize > 4;
+            if (!scroll || ui->begin_child(ui->user, StringView("buff-catalog"), 0, 280, 0)) {
+                for (auto i = c.page * pageSize; i < end; ++i) {
+                    const auto id = c.matches[i];
+                    const auto value = std::to_string(id);
+                    const auto label = c.text.Label("action.details", "Details", "buff-" + value);
+                    if (ui->button_selected(ui->user, StringView(label), 0, 0, settings.selected == static_cast<std::uint32_t>(id), 1))
+                        open(id);
+                    same();
+                    if (managing) {
+                        const auto remove = c.text.Label("action.disable", "Disable", "disable-" + value);
+                        if (ui->button_enabled(ui->user, StringView(remove), 0, 0, 1)) ToggleId(settings.enabled, id);
+                        same();
+                    }
+                    line(BuffName(c, catalog.get(), id));
+                    if (managing) line(state(id));
+                }
+            }
+            if (scroll) ui->end_child(ui->user);
+        }
     }
-    if (c.settings.enabled != before.enabled) PublishSelection(c);
-    if (c.settings != before) {
-        // Only edits that change membership in the visible list invalidate it.
-        // Selecting, expanding rules or editing another list must keep this page.
-        if ((c.settings.view == 1 && before.favorites != c.settings.favorites) ||
-            (c.settings.view == 2 && before.enabled != c.settings.enabled))
-            c.filteredCatalog.reset();
-        if (!c.config.Queue(Json(c.settings))) LogOnce(c, 32, "log.save", "Buff Tools: settings could not be queued for saving.");
+    if (c.inspect || settings.enabled != before.enabled) c.clearing = false;
+    if (settings.enabled != before.enabled) PublishSelection(c);
+    if (settings != before) {
+        if (before.favorites != settings.favorites || before.enabled != settings.enabled) c.rebuild = true;
+        if (!c.config.Queue(Json(settings))) LogOnce(c, 32, "log.save", "Buff Tools: settings could not be queued for saving.");
     }
 }
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
@@ -1534,7 +1581,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("carolbicsi.buff-tools"), StringView("Buff Tools"), StringView("CarolBicsi"), StringView("1.0.2"),
+        StringView("carolbicsi.buff-tools"), StringView("Buff Tools"), StringView("CarolBicsi"), StringView("1.0.3"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

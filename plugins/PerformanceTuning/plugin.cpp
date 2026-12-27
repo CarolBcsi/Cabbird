@@ -25,6 +25,7 @@
 // No compatibility profile: every method is resolved by name from live IL2CPP metadata.
 
 #include "cabbird/sdk/cpp.hpp"
+#include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/sdk/il2cpp.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/config_save_queue.hpp"
@@ -66,7 +67,7 @@ using Method = CabbirdMethodInfoV1;
 using Runtime = cabbird::sdk::il2cpp::Context;
 using Clock = std::chrono::steady_clock;
 
-constexpr const char* kPluginVersion = "1.0.3";
+constexpr const char* kPluginVersion = "1.0.4";
 
 constexpr float kMinimumDelta = 0.0340f;
 constexpr float kMaximumDelta = 0.3333f;
@@ -108,7 +109,7 @@ CabbirdStatusV1 Status(std::uint32_t code) noexcept { return {code, 0, {}}; }
 template <class Service>
 const Service* Query(const CabbirdHostApiV1* host, std::string_view id) noexcept {
     const auto service = cabbird::sdk::Host(host).Query<Service>(id);
-    return service && service->struct_size >= sizeof(Service) ? service.get() : nullptr;
+    return service && service->struct_size >= cabbird::plugins::kRequiredServiceBytes<Service> ? service.get() : nullptr;
 }
 
 struct Settings {
@@ -440,6 +441,11 @@ struct StallStats {
     double last_unity_ms{-1.0};
 };
 
+int CascadeCount(float value) noexcept {
+    const auto rounded = std::lround(value);
+    return rounded >= 4 ? 4 : (rounded >= 2 ? 2 : 1);
+}
+
 struct ShadowOriginals {
     float distance{};
     std::int32_t cascades{};
@@ -454,6 +460,8 @@ struct LogOriginals {
     std::array<std::int32_t, 5> stack_trace{-1, -1, -1, -1, -1};
     bool logger_enabled{true};
 };
+
+enum class ManualCleanup { None, Requested, Submitted, UnloadOnly, GcOnly, Failed };
 
 struct Context {
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
@@ -525,6 +533,7 @@ struct Context {
     std::atomic_bool reminder_shown{};
     std::atomic_bool reset_stats{};
     std::atomic_bool force_heap_clean{false};
+    std::atomic<ManualCleanup> cleanup_result{ManualCleanup::None};
 
     std::atomic_bool apply_failure_logged{}, save_failure_logged{}, draw_failure_logged{},
         restore_failure_logged{}, cleanup_failure_logged{};
@@ -636,8 +645,7 @@ bool ApplyShadows(Runtime& runtime, const CabbirdIl2CppApiV1* api, Context& c) n
     c.shadows_applied = true;
     bool ok = WriteFloat(runtime, c.methods.set_shadow_distance, std::clamp(s.shadow_distance, 0.0f, kMaximumShadowDistance));
     ok = WriteFloat(runtime, c.methods.set_lod_bias, std::clamp(s.lod_bias, kMinimumLodBias, kMaximumLodBias)) && ok;
-    const int cascades = static_cast<int>(std::lround(s.shadow_cascades));
-    ok = WriteInt(runtime, c.methods.set_cascades, cascades >= 4 ? 4 : (cascades >= 2 ? 2 : 1)) && ok;
+    ok = WriteInt(runtime, c.methods.set_cascades, CascadeCount(s.shadow_cascades)) && ok;
     ok = WriteInt(runtime, c.methods.set_shadow_resolution, static_cast<int>(std::lround(s.shadow_resolution))) && ok;
     ok = WriteInt(runtime, c.methods.set_shadows, s.disable_shadows ? 0 : c.shadow_originals.shadows) && ok;
     float shown{};
@@ -772,6 +780,10 @@ CabbirdStatusV1 CABBIRD_CALL Sync(void* raw, const CabbirdIl2CppApiV1* api) noex
             const auto requested_at = Clock::now();
             const bool collected = collect && resolved && CallVoid(runtime, c.methods.gc_collect);
             const auto end = Clock::now();
+            // The unload call returns an AsyncOperation, not a completion receipt.
+            if (forced) c.cleanup_result = unloaded
+                ? (collected ? ManualCleanup::Submitted : ManualCleanup::UnloadOnly)
+                : (collected ? ManualCleanup::GcOnly : ManualCleanup::Failed);
             ok = unloaded && (!collect || collected) && ok;
             c.next_heap_clean = NextHeapClean(c.sync_settings, c.sync_now);
             any = true;
@@ -1096,6 +1108,10 @@ std::string Formatted(Context& c, const char* key, const char* fallback, std::in
     return c.text.Format(key, fallback, std::span<const std::string_view>(views.data(), count));
 }
 
+void Line(Context& c, const std::string& value) {
+    (c.ui->text_wrapped ? c.ui->text_wrapped : c.ui->text)(c.ui->user, StringView(value));
+}
+
 void DrawCatchup(Context& c) {
     const auto* ui = c.ui;
     auto& s = c.settings;
@@ -1115,16 +1131,32 @@ void DrawShadows(Context& c) {
     ui->checkbox(ui->user, StringView(c.text.Text("settings.tune_shadows", "Enable shadow / LOD tuning")), &s.tune_shadows);
     ui->slider_float(ui->user, StringView(c.text.Text("settings.shadow_distance", "Shadow distance (m)")),
         &s.shadow_distance, kMinimumShadowDistance, kMaximumShadowDistance);
-    ui->slider_float(ui->user, StringView(c.text.Text("settings.shadow_cascades", "Shadow cascades (1/2/4)")),
-        &s.shadow_cascades, 1.0f, 4.0f);
-    ui->slider_float(ui->user, StringView(c.text.Text("settings.shadow_resolution", "Shadow resolution (0-3)")),
-        &s.shadow_resolution, 0.0f, 3.0f);
-    ui->slider_float(ui->user, StringView(c.text.Text("settings.lod_bias", "LOD bias")),
+    const auto cascades = c.text.Text("settings.shadow_cascades", "Shadow cascades");
+    const auto resolution = c.text.Text("settings.shadow_resolution", "Shadow resolution level");
+    if (ui->combo) {
+        const std::array counts{StringView("1"), StringView("2"), StringView("4")};
+        const std::array levels{StringView("0"), StringView("1"), StringView("2"), StringView("3")};
+        constexpr std::array values{1.0f, 2.0f, 4.0f};
+        const auto current = CascadeCount(s.shadow_cascades);
+        std::size_t count = current == 4 ? 2 : current == 2 ? 1 : 0;
+        std::size_t level = static_cast<std::size_t>(std::lround(s.shadow_resolution));
+        if (ui->combo(ui->user, StringView(cascades), counts.data(), counts.size(), &count))
+            s.shadow_cascades = values[count];
+        if (ui->combo(ui->user, StringView(resolution), levels.data(), levels.size(), &level))
+            s.shadow_resolution = static_cast<float>(level);
+    } else {
+        if (ui->slider_float(ui->user, StringView(cascades), &s.shadow_cascades, 1.0f, 4.0f))
+            s.shadow_cascades = static_cast<float>(CascadeCount(s.shadow_cascades));
+        if (ui->slider_float(ui->user, StringView(resolution), &s.shadow_resolution, 0.0f, 3.0f))
+            s.shadow_resolution = std::round(s.shadow_resolution);
+    }
+    ui->slider_float(ui->user, StringView(c.text.Text("settings.lod_bias", "Level of detail (LOD)")),
         &s.lod_bias, kMinimumLodBias, kMaximumLodBias);
     ui->checkbox(ui->user, StringView(c.text.Text("settings.disable_shadows", "Disable shadows entirely")), &s.disable_shadows);
-    ui->text(ui->user, StringView(Formatted(c, "text.shadow_now", "Engine now: {0} m, LOD {1}",
-        {c.shown_shadow_distance.load() < 0.0f ? std::string("--") : Milliseconds(c.shown_shadow_distance.load()),
-         c.shown_lod_bias.load() < 0.0f ? std::string("--") : Seconds(c.shown_lod_bias.load())})));
+    const auto distance = c.shown_shadow_distance.load(), bias = c.shown_lod_bias.load();
+    if (distance >= 0 || bias >= 0)
+        Line(c, Formatted(c, "text.shadow_now", "Engine now: {0} m, LOD {1}",
+            {Milliseconds(distance), bias < 0 ? std::string("--") : Seconds(bias)}));
 }
 
 void DrawLogs(Context& c) {
@@ -1139,32 +1171,48 @@ void DrawLogs(Context& c) {
             {enabled ? c.text.Text("text.active", "active") : c.text.Text("text.muted", "muted")})));
 }
 
+void Minutes(Context& c, const std::string& label, int& setting, std::uint32_t low, std::uint32_t high) {
+    const auto* ui = c.ui;
+    auto value = (std::max)(static_cast<std::uint32_t>(setting), low);
+    if (ui->input_uint32) {
+        if (ui->input_uint32(ui->user, StringView(label), &value, 1, 10))
+            setting = static_cast<int>(std::clamp(value, low, high));
+    } else {
+        float slider = static_cast<float>(value);
+        if (ui->slider_float(ui->user, StringView(label), &slider, static_cast<float>(low), static_cast<float>(high)))
+            setting = static_cast<int>(std::lround(slider));
+    }
+}
+
 void DrawMemory(Context& c) {
     const auto* ui = c.ui;
     auto& s = c.settings;
     ui->checkbox(ui->user, StringView(c.text.Text("settings.clean_heap", "Enable periodic cleanup")), &s.clean_heap);
     ui->checkbox(ui->user, StringView(c.text.Text("settings.periodic_gc", "Force GC during periodic cleanup")), &s.periodic_gc);
-    float interval = static_cast<float>(s.heap_interval_minutes);
-    if (ui->slider_float(ui->user, StringView(c.text.Text("settings.heap_interval", "Cleanup interval (minutes)")),
-            &interval, 1.0f, 120.0f)) {
-        s.heap_interval_minutes = static_cast<int>(std::lround(interval));
-    }
-    if (ui->button(ui->user, StringView(c.text.Text("settings.clean_now", "Clean up now (GC)")), 0.0f, 0.0f)) {
+    Minutes(c, c.text.Text("settings.heap_interval", "Cleanup interval (1–120 min)"), s.heap_interval_minutes, 1, 120);
+    const bool pending = c.cleanup_result.load() == ManualCleanup::Requested;
+    const auto clean = c.text.Text("settings.clean_now", "Clean up now (GC)");
+    if (ui->button_enabled ? ui->button_enabled(ui->user, StringView(clean), 0, 0, !pending)
+                           : ui->button(ui->user, StringView(clean), 0, 0) && !pending) {
+        c.cleanup_result = ManualCleanup::Requested;
         c.force_heap_clean.store(true);
         c.refresh.store(true);
     }
-    float reminder = static_cast<float>(s.reminder_minutes);
-    if (ui->slider_float(ui->user, StringView(c.text.Text("settings.reminder", "Restart reminder (minutes)")),
-            &reminder, 0.0f, 240.0f)) {
-        s.reminder_minutes = static_cast<int>(std::lround(reminder));
+    switch (c.cleanup_result.load()) {
+        case ManualCleanup::Requested: Line(c, c.text.Text("cleanup.requested", "Cleanup queued")); break;
+        case ManualCleanup::Submitted: Line(c, c.text.Text("cleanup.submitted", "Resource unload requested, GC finished")); break;
+        case ManualCleanup::UnloadOnly: Line(c, c.text.Text("cleanup.unload_only", "Resource unload requested, GC failed")); break;
+        case ManualCleanup::GcOnly: Line(c, c.text.Text("cleanup.gc_only", "GC finished, resource unload failed")); break;
+        case ManualCleanup::Failed: Line(c, c.text.Text("cleanup.failed", "Cleanup failed, try again in game")); break;
+        case ManualCleanup::None: break;
     }
+    Minutes(c, c.text.Text("settings.reminder", "Restart reminder (0–600 min, 0 off)"), s.reminder_minutes, 0, 600);
     if (s.reminder_minutes > 0) {
         const auto minutes = std::chrono::duration_cast<std::chrono::minutes>(Clock::now() - c.session_start).count();
         ui->text(ui->user, StringView(Formatted(c, "text.session", "Session length: {0} min", {std::to_string(minutes)})));
     }
-    if (c.reminder_shown) {
-        ui->text(ui->user, StringView(c.text.Text("text.restart_hint",
-            "Restart reminder reached; restart the client to release memory.")));
+    if (s.reminder_minutes && c.reminder_shown) {
+        Line(c, c.text.Text("text.restart_hint", "Restart the client to release memory"));
     }
 }
 
@@ -1176,20 +1224,22 @@ void DrawStats(Context& c) {
         stats = c.stats;
     }
     ui->text(ui->user, StringView(Formatted(c, "stats.frames", "Frames counted: {0}", {std::to_string(stats.frames)})));
-    ui->text(ui->user, StringView(Formatted(c, "stats.stalls", "Stalls over 50 ms: {0}  (over 100 ms {1} / over 200 ms {2})",
-        {std::to_string(stats.stalls), std::to_string(stats.stalls_100), std::to_string(stats.stalls_200)})));
-    ui->text(ui->user, StringView(Formatted(c, "stats.clamped", "Clamped by the engine: {0} frames, {1} ms swallowed",
-        {std::to_string(stats.clamped_frames), Milliseconds(stats.truncated_ms)})));
-    ui->text(ui->user, StringView(Formatted(c, "stats.last", "Last stall: wall {0} ms -> Unity {1} ms",
-        {Milliseconds(stats.last_wall_ms), Milliseconds(stats.last_unity_ms)})));
-    ui->text(ui->user, StringView(Formatted(c, "stats.max", "Longest stall: wall {0} ms -> Unity {1} ms",
-        {Milliseconds(stats.max_wall_ms), Milliseconds(stats.max_unity_ms)})));
+    Line(c, Formatted(c, "stats.stalls", "Stalls over 50 ms: {0}  (over 100 ms {1} / over 200 ms {2})",
+        {std::to_string(stats.stalls), std::to_string(stats.stalls_100), std::to_string(stats.stalls_200)}));
+    Line(c, Formatted(c, "stats.clamped", "Time limit applied to {0} frames, {1} ms skipped",
+        {std::to_string(stats.clamped_frames), Milliseconds(stats.truncated_ms)}));
+    if (stats.stalls) {
+        Line(c, Formatted(c, "stats.last", "Last stall: real time {0} ms, game time {1} ms",
+            {Milliseconds(stats.last_wall_ms), Milliseconds(stats.last_unity_ms)}));
+        Line(c, Formatted(c, "stats.max", "Longest stall: real time {0} ms, game time {1} ms",
+            {Milliseconds(stats.max_wall_ms), Milliseconds(stats.max_unity_ms)}));
+    }
     if (ui->button(ui->user, StringView(c.text.Text("stats.reset", "Reset stall counters")), 0.0f, 0.0f)) {
         c.reset_stats.store(true);
     }
-    ui->text(ui->user, StringView(c.log_name.empty()
-        ? c.text.Text("stats.logfile_missing", "Session log unavailable; lines go to the host log instead.")
-        : Formatted(c, "stats.logfile", "Log file: {0}", {c.log_name})));
+    Line(c, c.log_name.empty()
+        ? c.text.Text("stats.logfile_missing", "Statistics are in the host log")
+        : Formatted(c, "stats.logfile", "Log file: {0}", {c.log_name}));
 }
 
 void DrawContent(Context& c) {

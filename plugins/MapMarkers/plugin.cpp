@@ -20,6 +20,7 @@
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/plugin_support/native_reply.hpp"
 #include "cabbird/plugin_support/world_hud.hpp"
+#include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/plugin_support/xlua_values.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/config_save_queue.hpp"
@@ -669,6 +670,8 @@ struct KindState {
     std::uint32_t count{};
 };
 
+enum class MapPanel { Markers, Eggs, Traced, Filters };
+
 struct Settings {
     // Which kinds are shown.
     std::map<std::int32_t, int> enabled;
@@ -677,18 +680,23 @@ struct Settings {
     bool currentMapOnly{false};
     // Whether the goals that are finished are left out.
     bool hideDone{true};
-    bool valid() const { return page <= 1000000; }
+    std::array<std::string, 3> queries;
+    bool valid() const {
+        return page <= 1000000 && std::all_of(queries.begin(), queries.end(),
+            [](const auto& query) { return query.size() < 96; });
+    }
     Json to_json() const {
         Json kinds = Json::object();
         for (const auto& [id, on] : enabled) kinds[std::to_string(id)] = on;
         return {{"kinds", std::move(kinds)}, {"page", page}, {"currentMapOnly", currentMapOnly},
-            {"hideDone", hideDone}};
+            {"hideDone", hideDone}, {"markerSearch", queries[0]}, {"eggSearch", queries[1]}, {"tracedSearch", queries[2]}};
     }
     static Settings from_json(const Json& j) {
         Settings s;
         s.page = j.value("page", 0u);
         s.currentMapOnly = j.value("currentMapOnly", false);
         s.hideDone = j.value("hideDone", true);
+        s.queries = {j.value("markerSearch", ""), j.value("eggSearch", ""), j.value("tracedSearch", "")};
         if (const auto found = j.find("kinds"); found != j.end() && found->is_object())
             for (const auto& entry : found->items())
                 if (entry.value().is_number_integer())
@@ -698,7 +706,7 @@ struct Settings {
 };
 
 constexpr auto kConfig = "settings";
-constexpr auto kSchema = R"({"type":"object","required":["kinds"],"additionalProperties":false,"properties":{"kinds":{"type":"object"},"page":{"type":"integer","minimum":0,"maximum":1000000},"currentMapOnly":{"type":"boolean"},"hideDone":{"type":"boolean"}}})";
+constexpr auto kSchema = R"({"type":"object","required":["kinds"],"additionalProperties":false,"properties":{"kinds":{"type":"object"},"page":{"type":"integer","minimum":0,"maximum":1000000},"currentMapOnly":{"type":"boolean"},"hideDone":{"type":"boolean"},"markerSearch":{"type":"string","maxLength":95},"eggSearch":{"type":"string","maxLength":95},"tracedSearch":{"type":"string","maxLength":95}}})";
 
 enum class Phase { Stopped, Binding, Scanning, Ready, Unavailable };
 enum class Command { None, Scan, Walk };
@@ -802,6 +810,11 @@ struct Context {
     // settings and queues the save under the same lock.
     std::mutex settingsMutex_;
     Settings settings;
+    // Render-only navigation and previews. A closed window never resumes a pending route.
+    MapPanel panel{};
+    std::array<std::size_t, 3> listPage{};
+    struct PickupPreview { PickupSource source; std::int32_t map; std::uint32_t count; };
+    std::optional<PickupPreview> pendingPickup;
     Phase phase_{Phase::Stopped};
     std::string detail_;
     std::atomic<std::int32_t> command{static_cast<std::int32_t>(Command::None)};
@@ -6607,355 +6620,429 @@ void RequestPickup(Context& c, PickupSource source, std::int32_t map, std::int32
     c.pickupRunRequested.store(true);
 }
 
+bool HasSections(const Context& c) {
+    return c.ui->struct_size >= offsetof(CabbirdUiServiceV1, button_selected) + sizeof(c.ui->button_selected) &&
+        c.ui->button_selected;
+}
+
+void Line(Context& c, std::string_view value) {
+    const auto* ui = c.ui;
+    const auto wrapped = ui->struct_size >= offsetof(CabbirdUiServiceV1, text_wrapped) + sizeof(ui->text_wrapped) &&
+        ui->text_wrapped;
+    (wrapped ? ui->text_wrapped : ui->text)(ui->user, StringView(value));
+}
+
+std::string MapLabel(Context& c, std::int32_t map) {
+    if (map <= 0) return c.text.Text("map.unknown", "Map unknown");
+    auto name = MapName(c.text, map);
+    if (!name.empty()) return name;
+    const auto number = std::to_string(map);
+    const std::string_view args[]{number};
+    return c.text.Format("map.number", "Map {0}", args);
+}
+
+void Coordinates(Context& c, bool known, double x, double y, double z) {
+    if (!known) {
+        Line(c, c.text.Text("state.no_position", "Position unknown"));
+        return;
+    }
+    const auto coordinate = [](double value) {
+        auto s = std::to_string(value);
+        if (const auto dot = s.find('.'); dot != std::string::npos) {
+            s.resize(s.find_last_not_of('0') + 1);
+            if (s.back() == '.') s.pop_back();
+        }
+        return s;
+    };
+    const auto a = coordinate(x), b = coordinate(y), d = coordinate(z);
+    const std::string_view args[]{a, b, d};
+    Line(c, c.text.Format("state.coordinates", "X {0} · Y {1} · Z {2}", args));
+}
+
 void DrawPickupActions(Context& c, const Model& model) {
-    // Always keep the controls above the paged marker table, including during a
-    // refresh and while the last item of an in-progress run is disappearing.
+    const auto* ui = c.ui;
+    const bool sections = HasSections(c);
     const bool active = c.pickupRunActive.load();
     const bool idle = !active && !c.pickupRunRequested.load() && model.phase == Phase::Ready;
+    // Stop stays at the top, even if a refresh publishes an empty list.
+    if (active) {
+        const bool eggs = c.pickupSource.load() == PickupSource::Eggs;
+        const auto stop = eggs ? c.text.Text("action.stop_eggs", "Stop") + "##stop_eggs"
+            : c.text.Text("action.stop_chests", "Stop") + "##stop_chests";
+        if (ui->button_enabled(ui->user, StringView(stop), 0, 0, true)) {
+            c.pickupRunActive.store(false);
+            c.pickupRunRequested.store(false);
+        }
+        ui->same_line(ui->user, 0, 6);
+        const auto count = c.pickupRunTotal.load();
+        const auto index = std::to_string(std::min(count, c.pickupRunIndex.load() + 1));
+        const auto total = std::to_string(count);
+        const auto picked = std::to_string(c.pickupRunPicked.load());
+        const std::string_view args[]{index, total, picked};
+        Line(c, eggs ? c.text.Format("state.picking", "Eggs {0}/{1}, collected {2}", args) :
+            c.text.Format("state.picking_chests", "Chests {0}/{1}, opened {2}", args));
+    }
+    if (!idle) {
+        c.pendingPickup.reset();
+        return;
+    }
+    const bool showEggs = !sections || c.panel == MapPanel::Eggs;
+    const bool showChests = !sections || c.panel == MapPanel::Markers;
+    const auto picked = c.pickupRunPicked.load(), skipped = c.pickupRunSkipped.load();
+    if ((picked || skipped) && (c.pickupSource.load() == PickupSource::Eggs ? showEggs : showChests)) {
+        const auto a = std::to_string(picked), b = std::to_string(skipped);
+        const std::string_view args[]{a, b};
+        Line(c, c.text.Format("state.last_run", "Last run · Confirmed {0} · Skipped {1}", args));
+    }
     const auto action = [&](std::string label, PickupSource source, std::uint32_t count) {
-        if (c.ui->button_enabled(c.ui->user, StringView(label), 0, 0, idle && count != 0))
-            RequestPickup(c, source, model.worldId);
+        if (!ui->button_enabled(ui->user, StringView(label), 0, 0, count != 0)) return;
+        if (sections) c.pendingPickup = Context::PickupPreview{source, model.worldId, count};
+        else RequestPickup(c, source, model.worldId);
     };
-    action(c.text.Text("action.pick_eggs", "Pick up every egg") + "##pick_eggs",
-        PickupSource::Eggs, model.localEggs);
-    if (!model.eggs.empty()) {
-        c.ui->same_line(c.ui->user, 0, 6);
-        const auto visible = std::to_string(model.visibleEggs);
-        const auto recorded = std::to_string(model.recordedEggs);
-        const auto local = std::to_string(model.localEggs);
-        const std::array<std::string_view, 3> counts{visible, recorded, local};
-        c.ui->text(c.ui->user, StringView(c.text.Format("state.egg_counts",
-            "{0} nearby, {1} map records, {2} on this map", counts)));
+    if (showEggs) {
+        action(c.text.Text("action.pick_eggs", "Collect all on this map") + "##pick_eggs",
+            PickupSource::Eggs, model.localEggs);
+        if (!model.eggs.empty()) {
+            const auto visible = std::to_string(model.visibleEggs);
+            const auto recorded = std::to_string(model.recordedEggs);
+            const auto local = std::to_string(model.localEggs);
+            const std::string_view counts[]{visible, recorded, local};
+            Line(c, c.text.Format("state.egg_counts", "{0} nearby · {1} map records · {2} collectible here", counts));
+        }
     }
-    action(c.text.Text("action.pick_chests", "Open ordinary chests") + "##pick_chests",
-        PickupSource::Chests, model.ordinaryChests);
-    c.ui->same_line(c.ui->user, 0, 6);
-    action(c.text.Text("action.pick_daily_chests", "Open daily chests") + "##pick_daily",
-        PickupSource::Daily, model.dailyCandidates);
-    if (model.dailyCandidates) {
-        c.ui->same_line(c.ui->user, 0, 6);
-        const auto places = std::to_string(model.dailyCandidates);
-        const auto live = std::to_string(model.dailyLive);
-        const std::array<std::string_view, 2> counts{places, live};
-        c.ui->text(c.ui->user, StringView(c.text.Format("state.daily_chests",
-            "{0} targets, {1} active", counts)));
+    if (showChests) {
+        action(c.text.Text("action.pick_chests", "Open ordinary chests") + "##pick_chests",
+            PickupSource::Chests, model.ordinaryChests);
+        ui->same_line(ui->user, 0, 6);
+        action(c.text.Text("action.pick_daily_chests", "Open daily chests") + "##pick_daily",
+            PickupSource::Daily, model.dailyCandidates);
+        if (model.dailyCandidates) {
+            const auto places = std::to_string(model.dailyCandidates);
+            const auto live = std::to_string(model.dailyLive);
+            const std::string_view counts[]{places, live};
+            Line(c, c.text.Format("state.daily_chests", "Daily chests · {0} sites · {1} confirmed", counts));
+        }
     }
-    if (!active) return;
-    const bool eggs = c.pickupSource.load() == PickupSource::Eggs;
-    const auto stop = eggs ? c.text.Text("action.stop_eggs", "Stop") + "##stop_eggs"
-        : c.text.Text("action.stop_chests", "Stop") + "##stop_chests";
-    if (c.ui->button_enabled(c.ui->user, StringView(stop), 0, 0, true)) {
-        c.pickupRunActive.store(false);
-        c.pickupRunRequested.store(false);
+    if (!c.pendingPickup) return;
+    const auto pending = *c.pendingPickup;
+    const auto count = pending.source == PickupSource::Eggs ? model.localEggs :
+        pending.source == PickupSource::Daily ? model.dailyCandidates : model.ordinaryChests;
+    if (model.worldId != pending.map || count != pending.count) {
+        c.pendingPickup.reset();
+        return;
     }
-    c.ui->same_line(c.ui->user, 0, 6);
-    const auto count = c.pickupRunTotal.load();
-    const auto index = std::to_string(std::min(count, c.pickupRunIndex.load() + 1));
-    const auto total = std::to_string(count);
-    const auto picked = std::to_string(c.pickupRunPicked.load());
-    const std::array<std::string_view, 3> args{index, total, picked};
-    c.ui->text(c.ui->user, StringView(eggs ?
-        c.text.Format("state.picking", "Picking up the eggs {0}/{1}, {2} taken", args) :
-        c.text.Format("state.picking_chests", "Opening the chests {0}/{1}, {2} opened", args)));
+    const auto amount = std::to_string(count);
+    const std::string_view args[]{amount};
+    Line(c, pending.source == PickupSource::Eggs ?
+        c.text.Format("confirm.eggs", "Teleport to collect up to {0} eggs on this map, including those outside the search results?", args) :
+        pending.source == PickupSource::Daily ?
+        c.text.Format("confirm.daily", "Visit {0} possible sites and open daily chests? May switch maps. Search does not limit the route", args) :
+        c.text.Format("confirm.chests", "Teleport to open up to {0} ordinary chests? May switch maps. Search does not limit the route", args));
+    if (ui->button_enabled(ui->user, StringView(c.text.Text("action.confirm", "Start route")), 0, 0, true)) {
+        RequestPickup(c, pending.source, pending.map);
+        c.pendingPickup.reset();
+    }
+    ui->same_line(ui->user, 0, 6);
+    if (ui->button_enabled(ui->user, StringView(c.text.Text("action.cancel", "Cancel")), 0, 0, true))
+        c.pendingPickup.reset();
+}
+
+// Search only affects the rows shown in this window. The game-side route
+// uses the published model and the player's map and category settings.
+template<class Filter, class Show>
+void DrawRows(Context& c, MapPanel panel, const std::string& label, const std::string& scope,
+              std::size_t count, Filter filter, Show show) {
+    const auto* ui = c.ui;
+    const auto settings = Snapshot(c);
+    const bool markers = panel == MapPanel::Markers;
+    const auto field = static_cast<std::size_t>(panel);
+    auto query = settings.queries[field];
+    auto page = markers ? std::size_t(settings.page) : c.listPage[field];
+    if (ui->input_text) {
+        std::array<char, 96> buffer{};
+        std::copy(query.begin(), query.end(), buffer.begin());
+        if (ui->input_text(ui->user, StringView(label + "##search-" + scope), buffer.data(), buffer.size(), 0))
+            query = buffer.data();
+        if (!query.empty()) {
+            ui->same_line(ui->user, 0, 6);
+            if (ui->button_enabled(ui->user, StringView(c.text.Text("action.clear", "Clear") + "##clear-" + scope),
+                    0, 0, true)) query.clear();
+        }
+    }
+    const auto update = [&] {
+        if (query != settings.queries[field] || (markers && settings.page != page)) {
+            Change(c, [&](Settings& s) {
+                s.queries[field] = query;
+                if (markers) s.page = static_cast<std::uint32_t>(page);
+            });
+        }
+        if (!markers) c.listPage[field] = page;
+    };
+    if (query != settings.queries[field]) page = 0;
+    std::vector<std::size_t> hits;
+    if (!query.empty()) {
+        const auto match = [&](std::string_view value) {
+            return ui->filter_match ? ui->filter_match(ui->user, StringView(query), StringView(value)) != 0 :
+                value.find(query) != std::string_view::npos;
+        };
+        for (std::size_t i = 0; i < count; ++i)
+            if (filter(i, match)) hits.push_back(i);
+        count = hits.size();
+    }
+    if (!count) {
+        update();
+        if (!query.empty()) Line(c, c.text.Text("state.no_match", "No matches. Clear the search or change the filters"));
+        else if (panel == MapPanel::Traced)
+            Line(c, c.text.Text("state.no_trace", "Select a target in the game and refresh tracked targets"));
+        else Line(c, c.text.Text("state.no_rows", "No results. Check filters or refresh"));
+        return;
+    }
+    const std::size_t pageSize = markers ? 100 : 24;
+    if (markers && !HasSections(c)) {
+        const auto last = (count - 1) / pageSize;
+        page = std::min(page, last);
+        if (ui->button_enabled(ui->user, StringView(c.text.Text("action.previous_page", "Previous") + "##previous_page"),
+                0, 0, page > 0)) --page;
+        ui->same_line(ui->user, 0, 6);
+        if (ui->button_enabled(ui->user, StringView(c.text.Text("action.next_page", "Next") + "##next_page"),
+                0, 0, page < last)) ++page;
+        const auto current = std::to_string(page + 1), total = std::to_string(last + 1), entries = std::to_string(count);
+        const std::string_view args[]{current, total, entries};
+        Line(c, c.text.Format("state.page", "Page {0}/{1} ({2} markers)", args));
+    } else {
+        cabbird::plugins::DrawPageControls(ui, c.text, count, pageSize, page, scope);
+    }
+    update();
+    const auto first = page * pageSize, last = std::min(count, first + pageSize);
+    const bool scroll = last - first > 3 && ui->begin_child && ui->end_child;
+    const auto child = scope + "-rows-" + std::to_string(page);
+    if (!scroll || ui->begin_child(ui->user, StringView(child), 0, 320, 0)) {
+        for (auto i = first; i < last; ++i) {
+            if (i != first && ui->separator) ui->separator(ui->user);
+            show(query.empty() ? i : hits[i]);
+        }
+    }
+    if (scroll) ui->end_child(ui->user);
 }
 
 void DrawEggTable(Context& c, const Model& model) {
-    if (model.eggs.empty() || !c.ui->begin_table(c.ui->user, StringView("map-markers-eggs"), 5,
-            CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) return;
-    struct End { Context& c; ~End() { c.ui->end_table(c.ui->user); } } end{c};
-    const auto cell = [&](std::string_view value) {
-        c.ui->table_next_column(c.ui->user);
-        if (c.ui->struct_size >= offsetof(CabbirdUiServiceV1, text_wrapped) + sizeof(c.ui->text_wrapped) && c.ui->text_wrapped) c.ui->text_wrapped(c.ui->user, StringView(value));
-        else c.ui->text(c.ui->user, StringView(value));
-    };
-    c.ui->table_next_row(c.ui->user);
-    cell(c.text.Text("table.egg", "Egg"));
-    cell(c.text.Text("table.egg_state", "State"));
-    cell(c.text.Text("table.egg_map", "Map"));
-    cell(c.text.Text("table.position", "World coordinates"));
-    cell(c.text.Text("table.action", "Action"));
+    const auto* ui = c.ui;
     const bool idle = !c.pickupRunActive.load() && !c.pickupRunRequested.load();
-    for (const auto& egg : model.eggs) {
-        c.ui->table_next_row(c.ui->user);
-        cell(std::to_string(egg.id));
-        if (egg.complete) cell(c.text.Text("state.egg_done", "Taken"));
-        else if (egg.visible) cell(c.text.Text("state.egg_live", "Visible nearby"));
-        else cell(c.text.Text("state.egg_recorded", "Map record"));
-        cell(egg.mapName.empty() ? std::to_string(egg.mapId) : egg.mapName);
-        cell(std::to_string(egg.position.x) + ", " + std::to_string(egg.position.y) +
-            ", " + std::to_string(egg.position.z));
-        c.ui->table_next_column(c.ui->user);
-        const auto identity = std::to_string(egg.mapId) + "_" + std::to_string(egg.objectId);
-        const auto pick = c.text.Text("action.pick_egg", "Pick up") + "##egg_pick" + identity;
-        if (c.ui->button_enabled(c.ui->user, StringView(pick), 0, 0,
-                idle && CollectableEgg(egg, model.worldId)))
-            RequestPickup(c, PickupSource::Eggs, egg.mapId, egg.objectId);
-        c.ui->same_line(c.ui->user, 0, 6);
-        const auto teleport = c.text.Text("action.teleport_egg", "Teleport") + "##egg_teleport" + identity;
-        if (c.ui->button_enabled(c.ui->user, StringView(teleport), 0, 0,
-                idle && egg.hasPosition && !egg.complete)) {
-            std::scoped_lock lock(c.manualMutex_);
-            c.manualMove_ = {-1, egg.mapId, {egg.position.x, egg.position.y, egg.position.z}, true};
+    DrawRows(c, MapPanel::Eggs, c.text.Text("search.eggs", "Map or egg number"), "map-eggs", model.eggs.size(),
+        [&](std::size_t i, auto match) {
+            const auto& egg = model.eggs[i];
+            return match(egg.mapName.empty() ? MapLabel(c, egg.mapId) : egg.mapName) || match(std::to_string(egg.id));
+        }, [&](std::size_t i) {
+            const auto& egg = model.eggs[i];
+            const auto map = egg.mapName.empty() ? MapLabel(c, egg.mapId) : egg.mapName;
+            const auto number = std::to_string(egg.id);
+            const auto status = egg.complete ? c.text.Text("state.egg_done", "Taken") :
+                egg.visible ? c.text.Text("state.egg_live", "Visible nearby") :
+                c.text.Text("state.egg_recorded", "Map record, verify on arrival");
+            const std::string_view args[]{map, number, status};
+            Line(c, c.text.Format("state.egg_title", "{0} · Egg {1} · {2}", args));
+            Coordinates(c, egg.hasPosition, egg.position.x, egg.position.y, egg.position.z);
+            const auto id = std::to_string(egg.mapId) + "_" + std::to_string(egg.objectId);
+            const auto pick = c.text.Text("action.pick_egg", "Go and collect") + "##egg_pick" + id;
+            if (ui->button_enabled(ui->user, StringView(pick), 0, 0, idle && CollectableEgg(egg, model.worldId)))
+                RequestPickup(c, PickupSource::Eggs, egg.mapId, egg.objectId);
+            ui->same_line(ui->user, 0, 6);
+            const auto teleport = c.text.Text("action.teleport_egg", "Teleport") + "##egg_teleport" + id;
+            if (ui->button_enabled(ui->user, StringView(teleport), 0, 0, idle && egg.hasPosition && !egg.complete)) {
+                std::scoped_lock lock(c.manualMutex_);
+                c.manualMove_ = {-1, egg.mapId, {egg.position.x, egg.position.y, egg.position.z}, true};
+            }
+            if (egg.mapId != model.worldId && egg.hasPosition && !egg.complete)
+                Line(c, c.text.Text("state.other_map", "Travel to this map before collecting"));
+        });
+}
+
+void DrawTracked(Context& c, const Model& model) {
+    DrawRows(c, MapPanel::Traced, c.text.Text("search.traced", "Target name"), "map-tracked", model.traced.size(),
+        [&](std::size_t i, auto match) { return match(model.traced[i].name); },
+        [&](std::size_t i) {
+            const auto& target = model.traced[i];
+            const auto map = TracedMap(target, model.mapIds);
+            Line(c, target.name.empty() ? c.text.Text("state.unnamed", "Unnamed") : target.name);
+            const auto source = TracedSourceText(c.text, target.source);
+            if (!source.empty()) {
+                Line(c, source);
+                c.ui->same_line(c.ui->user, 0, 6);
+            }
+            Line(c, MapLabel(c, map));
+            Coordinates(c, target.hasPosition, target.position[0], target.position[1], target.position[2]);
+            const auto button = c.text.Text("action.teleport", "Teleport") + "##tracked" + std::to_string(i);
+            if (c.ui->button_enabled(c.ui->user, StringView(button), 0, 0, target.hasPosition)) {
+                {
+                    std::scoped_lock lock(c.manualMutex_);
+                    c.manualMove_ = {-1, map, {target.position[0], target.position[1], target.position[2]}};
+                }
+                if (c.core && c.core->log) {
+                    const std::string detail = "MapMarkers: a traced target of the map " +
+                        std::to_string(map) + " was asked for, the player is in the map " + std::to_string(c.worldId_.load());
+                    c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_TRACE, StringView(detail));
+                }
+            }
+        });
+}
+
+void DrawMarkerRows(Context& c, const Model& model) {
+    std::int32_t previousMap = -1, previousKind = -1;
+    std::string_view previousArea;
+    DrawRows(c, MapPanel::Markers, c.text.Text("search.markers", "Name or area"), "map-markers", model.markers.size(),
+        [&](std::size_t i, auto match) {
+            const auto& marker = model.markers[i];
+            return match(marker.name) || match(marker.area);
+        }, [&](std::size_t i) {
+            const auto& marker = model.markers[i];
+            if (marker.mapId != previousMap || marker.area != previousArea || marker.kind != previousKind) {
+                auto title = MapLabel(c, marker.mapId);
+                if (!marker.area.empty()) title += " · " + marker.area;
+                for (const auto& entry : kKinds) {
+                    if (entry.type != marker.kind) continue;
+                    title += " · " + c.text.Text(std::string("kind.") + entry.name, entry.label);
+                    break;
+                }
+                Line(c, title);
+                previousMap = marker.mapId;
+                previousArea = marker.area;
+                previousKind = marker.kind;
+            }
+            Line(c, marker.name.empty() ? (marker.area.empty() ? c.text.Text("state.unnamed", "Unnamed") : marker.area) :
+                marker.name);
+            Coordinates(c, marker.hasPosition, marker.position.x, marker.position.y, marker.position.z);
+            if (marker.hasProgress && marker.complete) {
+                Line(c, c.text.Text("state.done", "Done"));
+                return;
+            }
+            const auto id = std::to_string(marker.uid) + "_" + std::to_string(marker.kind);
+            const auto teleport = c.text.Text("action.teleport", "Teleport") + "##teleport" + id;
+            if (c.ui->button_enabled(c.ui->user, StringView(teleport), 0, 0, marker.hasPosition)) {
+                std::scoped_lock lock(c.manualMutex_);
+                c.manualMove_ = {marker.uid, marker.mapId, {marker.position.x, marker.position.y, marker.position.z}};
+            }
+            if (marker.kind == kChestKind && IsDailyChestObject(marker.objectType)) {
+                c.ui->same_line(c.ui->user, 0, 6);
+                const auto open = c.text.Text("action.open_chest", "Go and open") + "##open" + id;
+                // A zero object ID means "all" to RequestPickup, never a single chest.
+                if (c.ui->button_enabled(c.ui->user, StringView(open), 0, 0, marker.hasPosition && marker.id > 0 &&
+                        marker.mapId > 0 && !c.pickupRunActive.load() && !c.pickupRunRequested.load()))
+                    RequestPickup(c, marker.daily ? PickupSource::Daily : PickupSource::Chests, marker.mapId, marker.id);
+            }
+        });
+}
+
+void DrawFilters(Context& c, const Model& model) {
+    const auto saved = Snapshot(c);
+    const auto change = [&](auto apply) {
+        Change(c, [&](Settings& settings) {
+            apply(settings);
+            settings.page = 0;
+        });
+        c.listPage.fill(0);
+        c.publishRequested.store(true);
+    };
+    int current = saved.currentMapOnly ? 1 : 0;
+    if (c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.current_map", "Current map only")), &current))
+        change([&](Settings& s) { s.currentMapOnly = current != 0; });
+    int incomplete = saved.hideDone ? 1 : 0;
+    if (c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.hide_done", "Hide completed")), &incomplete))
+        change([&](Settings& s) { s.hideDone = incomplete != 0; });
+
+    const bool scroll = c.ui->begin_child && c.ui->end_child;
+    if (!scroll || c.ui->begin_child(c.ui->user, StringView("map-categories"), 0, 320, 0)) {
+        for (const auto& kind : kKinds) {
+            const auto found = model.kinds.find(kind.type);
+            const auto count = found != model.kinds.end() ? found->second.count : 0u;
+            const auto entry = saved.enabled.find(kind.type);
+            const bool enabled = entry == saved.enabled.end() || entry->second != 0;
+            const auto kindName = c.text.Text(std::string("kind.") + kind.name,
+                std::string(kind.label));
+            auto countText = std::to_string(count);
+            if (kind.type == kEggKind) {
+                if (!enabled) countText = c.text.Text("state.egg_disabled", "Filtered out");
+                else if (model.phase != Phase::Ready) countText = c.text.Text("state.egg_pending", "Not synced");
+                else if (!count && !model.eggsTaken && !model.eggsInactive && !model.eggsUnconfirmed &&
+                         !model.eggsFiltered && !model.eggsOffscreen)
+                    countText = c.text.Text("state.egg_missing", "No records, refresh");
+                else if (!count) {
+                    const auto taken = std::to_string(model.eggsTaken);
+                    const auto inactive = std::to_string(model.eggsInactive);
+                    const auto unknown = std::to_string(model.eggsUnconfirmed);
+                    const auto filtered = std::to_string(model.eggsFiltered);
+                    const auto offscreen = std::to_string(model.eggsOffscreen);
+                    const std::array<std::string_view, 5> totals{taken, inactive, unknown, filtered, offscreen};
+                    countText = c.text.Format("state.egg_empty",
+                        "0 visible, {0} taken, {1} inactive, {2} not synced, {3} filtered, {4} unverified", totals);
+                }
+            }
+            const bool details = kind.type == kEggKind && !count;
+            const std::string_view args[]{kindName, countText};
+            const auto label = (details ? kindName : c.text.Format("kind.label", "{0} ({1})", args)) +
+                "###kind" + std::to_string(kind.type);
+            int on = enabled ? 1 : 0;
+            if (c.ui->checkbox(c.ui->user, StringView(label), &on))
+                change([&](Settings& s) { s.enabled[kind.type] = on; });
+            if (details) Line(c, countText);
         }
     }
+    if (scroll) c.ui->end_child(c.ui->user);
 }
 
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        // The markers on the map. They are drawn over the game, under the
-        // windows of the plugins.
         CabbirdWindowStateV1 state{sizeof(state)};
-        if (!c.window.id || !Succeeded(c.windows->state(c.windows->user, c.window, &state)) || !state.open) return;
+        if (!c.window.id || !Succeeded(c.windows->state(c.windows->user, c.window, &state)) || !state.open) {
+            c.pendingPickup.reset();
+            return;
+        }
         int visible{};
         if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) return;
         struct End { Context& c; ~End() { c.windows->end(c.windows->user, c.window); } } end{c};
         if (!visible) return;
-
-        const auto model = c.model.load();
-
-        // The refresh, by hand and by itself.
-        {
-            const auto refresh = c.text.Text("action.refresh", "Refresh");
-            if (c.ui->button_enabled(c.ui->user, StringView(refresh), 0, 0, true)) {
+        const auto* ui = c.ui;
+        const bool sections = HasSections(c);
+        if (sections) {
+            const auto panel = [&](MapPanel destination, const std::string& label) {
+                if (ui->button_selected(ui->user, StringView(label), 0, 0, c.panel == destination, true)) {
+                    c.panel = destination;
+                    c.pendingPickup.reset();
+                }
+            };
+            panel(MapPanel::Markers, c.text.Text("panel.markers", "Markers"));
+            ui->same_line(ui->user, 0, 6);
+            panel(MapPanel::Eggs, c.text.Text("table.egg", "Eggs"));
+            ui->same_line(ui->user, 0, 6);
+            panel(MapPanel::Traced, c.text.Text("table.traced_name", "Tracked"));
+            ui->same_line(ui->user, 0, 6);
+            panel(MapPanel::Filters, c.text.Text("panel.filters", "Filters"));
+        }
+        if (!sections || c.panel != MapPanel::Traced) {
+            if (ui->button_enabled(ui->user, StringView(c.text.Text("action.refresh", "Refresh")), 0, 0, true)) {
+                c.pendingPickup.reset();
                 c.command.store(static_cast<std::int32_t>(Command::Scan));
             }
-            // The traced targets are read again, so a target the player has
-            // just traced shows up.
-            const auto refreshTraced = c.text.Text("action.refresh_traced",
-                "Refresh the traced targets");
-            if (c.ui->button_enabled(c.ui->user, StringView(refreshTraced), 0, 0, true)) {
-                c.tracedRequested.store(true);
-            }
         }
-
-        if (model) DrawPickupActions(c, *model);
-
-        // The kinds, each with a switch.
-        if (model) {
-            for (const auto& kind : kKinds) {
-                std::uint32_t count = 0;
-                bool enabled = true;
-                const auto found = model->kinds.find(kind.type);
-                if (found != model->kinds.end()) {
-                    count = found->second.count;
-                    enabled = found->second.enabled;
-                }
-                // The name of the kind, and the number of its markers. The
-                // number of the kind follows the name, and it is not part of
-                // the identity of the switch: the identity is the number of
-                // the kind alone, so two kinds with the same name still have
-                // their own switch.
-                const auto kindName = c.text.Text(std::string("kind.") + kind.name,
-                    std::string(kind.label));
-                auto countText = std::to_string(count);
-                if (kind.type == kEggKind) {
-                    if (!enabled) countText = c.text.Text("state.egg_disabled", "Filtered out");
-                    else if (model->phase != Phase::Ready) countText = c.text.Text("state.egg_pending", "Not synced");
-                    else if (!count && !model->eggsTaken && !model->eggsInactive && !model->eggsUnconfirmed &&
-                             !model->eggsFiltered && !model->eggsOffscreen)
-                        countText = c.text.Text("state.egg_missing", "No records, refresh");
-                    else if (!count) {
-                        const auto taken = std::to_string(model->eggsTaken);
-                        const auto inactive = std::to_string(model->eggsInactive);
-                        const auto unknown = std::to_string(model->eggsUnconfirmed);
-                        const auto filtered = std::to_string(model->eggsFiltered);
-                        const auto offscreen = std::to_string(model->eggsOffscreen);
-                        const std::array<std::string_view, 5> totals{taken, inactive, unknown, filtered, offscreen};
-                        countText = c.text.Format("state.egg_empty",
-                            "0 visible, {0} taken, {1} inactive, {2} not synced, {3} filtered, {4} unverified", totals);
-                    }
-                }
-                const std::array<std::string_view, 2> arguments{kindName, countText};
-                const auto label = c.text.Format("kind.label", "{0} ({1})", arguments) +
-                    "##kind" + std::to_string(kind.type);
-                int on = enabled ? 1 : 0;
-                if (c.ui->checkbox(c.ui->user, StringView(label), &on)) {
-                    const int value = on;
-                    Change(c, [type = kind.type, value](Settings& settings) {
-                        settings.enabled[type] = value;
-                        settings.page = 0;
-                    });
-                    c.publishRequested.store(true);
-                }
-            }
+        if (!sections || c.panel == MapPanel::Traced) {
+            if (ui->button_enabled(ui->user, StringView(c.text.Text("action.refresh_traced",
+                    "Refresh the traced targets")), 0, 0, true)) c.tracedRequested.store(true);
         }
-
-        // Whether only the map the player is in is listed.
-        {
-            int on = Snapshot(c).currentMapOnly ? 1 : 0;
-            if (c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.current_map",
-                    "Only the map I am in")), &on)) {
-                const int value = on;
-                Change(c, [value](Settings& settings) { settings.currentMapOnly = value != 0; settings.page = 0; });
-                c.publishRequested.store(true);
-            }
+        const auto model = c.model.load();
+        if (!model) return;
+        DrawPickupActions(c, *model);
+        if (!sections || c.panel == MapPanel::Filters) DrawFilters(c, *model);
+        if (model->phase != Phase::Ready) {
+            if (model->phase == Phase::Unavailable)
+                Line(c, c.text.Text("state.unavailable", "Map unavailable. Enter a map and refresh"));
+            else if (model->phase == Phase::Scanning)
+                Line(c, c.text.Text("state.scanning", "Refreshing map markers…"));
+            else Line(c, c.text.Text("state.enter", "Enter a map and refresh"));
+            return;
         }
-
-        // Whether the goals that are finished are left out.
-        {
-            int on = Snapshot(c).hideDone ? 1 : 0;
-            if (c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.hide_done",
-                    "Only what is not finished")), &on)) {
-                const int value = on;
-                Change(c, [value](Settings& settings) { settings.hideDone = value != 0; settings.page = 0; });
-                c.publishRequested.store(true);
-            }
-        }
-
-        if (model) DrawEggTable(c, *model);
-
-        // The targets the player traces in the game.
-        //
-        // The game keeps the traced targets in several places, and the plugin
-        // lists all of them, so every traced target can be reached.
-        if (model && !model->traced.empty()) {
-            const auto cell = [&](std::string_view text) {
-                c.ui->table_next_column(c.ui->user);
-                if (c.ui->struct_size >= offsetof(CabbirdUiServiceV1, text_wrapped) + sizeof(c.ui->text_wrapped) && c.ui->text_wrapped) c.ui->text_wrapped(c.ui->user, StringView(text));
-                else c.ui->text(c.ui->user, StringView(text));
-            };
-            if (c.ui->begin_table(c.ui->user, StringView("map-markers-traced"), 4,
-                    CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) {
-                c.ui->table_next_row(c.ui->user);
-                cell(c.text.Text("table.traced_name", "Traced target"));
-                cell(c.text.Text("table.traced_source", "Kind"));
-                cell(c.text.Text("table.position", "World coordinates"));
-                cell(c.text.Text("table.action", "Action"));
-                for (std::size_t index = 0; index < model->traced.size(); ++index) {
-                    const auto& target = model->traced[index];
-                    c.ui->table_next_row(c.ui->user);
-                    cell(target.name.empty() ? std::string("-") : target.name);
-                    cell(TracedSourceText(c.text, target.source));
-                    cell(std::to_string(target.position[0]) + ", " +
-                        std::to_string(target.position[1]) + ", " +
-                        std::to_string(target.position[2]));
-                    c.ui->table_next_column(c.ui->user);
-                    const auto button = std::string(c.text.Text("action.teleport", "Teleport")) +
-                        "##tracked" + std::to_string(index);
-                    if (c.ui->button_enabled(c.ui->user, StringView(button), 0, 0,
-                            target.hasPosition)) {
-                        {
-                            // A traced target is not a marker of the list.
-                            std::scoped_lock lock(c.manualMutex_);
-                            c.manualMove_ = {-1, TracedMap(target, model->mapIds),
-                                {target.position[0], target.position[1], target.position[2]}};
-                        }
-                        if (c.core && c.core->log) {
-                            const std::string detail = "MapMarkers: a traced target of the map " +
-                                std::to_string(TracedMap(target, model->mapIds)) + " was asked for, the player is in the map " +
-                                std::to_string(c.worldId_.load());
-                            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_TRACE, StringView(detail));
-                        }
-                    }
-                }
-                c.ui->end_table(c.ui->user);
-            }
-        }
-
-        // The markers, grouped by the map they stand in, and by the kind they
-        // belong to. The map the player is in comes first.
-        if (model && !model->markers.empty()) {
-            constexpr std::size_t pageSize = 100;
-            const auto pageCount = (model->markers.size() + pageSize - 1) / pageSize;
-            const auto oldPage = Snapshot(c).page;
-            auto page = static_cast<std::uint32_t>(std::min<std::size_t>(oldPage, pageCount - 1));
-            if (c.ui->button_enabled(c.ui->user,
-                    StringView(c.text.Text("action.previous_page", "Previous") + "##previous_page"),
-                    0, 0, page > 0)) --page;
-            c.ui->same_line(c.ui->user, 0, 6);
-            if (c.ui->button_enabled(c.ui->user,
-                    StringView(c.text.Text("action.next_page", "Next") + "##next_page"),
-                    0, 0, page + 1 < pageCount)) ++page;
-            c.ui->same_line(c.ui->user, 0, 6);
-            const auto pageText = std::to_string(page + 1);
-            const auto countText = std::to_string(pageCount);
-            const auto totalText = std::to_string(model->markers.size());
-            const std::string_view pageArgs[]{pageText, countText, totalText};
-            c.ui->text(c.ui->user, StringView(c.text.Format("state.page",
-                "Page {0}/{1} ({2} markers)", pageArgs)));
-            if (oldPage != page) Change(c, [page](Settings& settings) { settings.page = page; });
-            const auto pageBegin = page * pageSize;
-            const auto pageEnd = std::min(model->markers.size(), pageBegin + pageSize);
-            std::string previous;
-            std::string previousArea;
-            std::int32_t previousMap = -1;
-            const auto cell = [&](std::string_view text) {
-                c.ui->table_next_column(c.ui->user);
-                if (c.ui->struct_size >= offsetof(CabbirdUiServiceV1, text_wrapped) + sizeof(c.ui->text_wrapped) && c.ui->text_wrapped) c.ui->text_wrapped(c.ui->user, StringView(text));
-                else c.ui->text(c.ui->user, StringView(text));
-            };
-            if (c.ui->begin_table(c.ui->user, StringView("map-markers-results"), 3,
-                    CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) {
-                c.ui->table_next_row(c.ui->user);
-                cell(c.text.Text("table.name", "Name"));
-                cell(c.text.Text("table.position", "World coordinates"));
-                cell(c.text.Text("table.action", "Action"));
-                for (auto index = pageBegin; index < pageEnd; ++index) {
-                    const auto& marker = model->markers[index];
-                    // The map and the area the marker stands in. They are the
-                    // title of the rows that follow.
-                    if (marker.mapId != previousMap || marker.area != previousArea) {
-                        c.ui->table_next_row(c.ui->user);
-                        const auto mapName = MapName(c.text, marker.mapId);
-                        std::string title = mapName.empty() ? std::to_string(marker.mapId)
-                            : mapName;
-                        if (!marker.area.empty()) title += " · " + marker.area;
-                        cell(std::string(title));
-                        cell("");
-                        cell("");
-                        previousMap = marker.mapId;
-                        previousArea = marker.area;
-                        previous.clear();
-                    }
-                    const Kind* entry = nullptr;
-                    for (const auto& candidate : kKinds)
-                        if (candidate.type == marker.kind) { entry = &candidate; break; }
-                    const auto label = entry ? c.text.Text(std::string("kind.") + entry->name,
-                        std::string(entry->label)) : std::to_string(marker.kind);
-                    if (label != previous) {
-                        c.ui->table_next_row(c.ui->user);
-                        cell(label);
-                        cell("");
-                        cell("");
-                        previous = label;
-                    }
-                    c.ui->table_next_row(c.ui->user);
-                    cell(marker.name.empty() ? marker.area : marker.name);
-                    cell(std::to_string(marker.position.x) + ", " + std::to_string(marker.position.y) +
-                        ", " + std::to_string(marker.position.z));
-                    c.ui->table_next_column(c.ui->user);
-                    if (marker.hasProgress && marker.complete) {
-                        c.ui->text(c.ui->user, StringView(c.text.Text("state.done", "Done")));
-                    } else {
-                        const std::string button = std::string(c.text.Text("action.teleport", "Teleport")) +
-                            "##teleport" + std::to_string(marker.uid) + "_" + std::to_string(marker.kind);
-                        if (c.ui->button_enabled(c.ui->user, StringView(button), 0, 0, marker.hasPosition)) {
-                            // Whether the marker stands in another map is
-                            // decided when the player is moved.
-                            std::scoped_lock lock(c.manualMutex_);
-                            c.manualMove_ = {marker.uid, marker.mapId,
-                                {marker.position.x, marker.position.y, marker.position.z}};
-                        }
-                        // A chest that opens itself can also be opened by the
-                        // run, which takes the player to it and asks the game
-                        // to open it.
-                        if (marker.kind == kChestKind && IsDailyChestObject(marker.objectType) &&
-                            !c.pickupRunActive.load()) {
-                            c.ui->same_line(c.ui->user, 0.0f, 6.0f);
-                            const std::string open = std::string(c.text.Text("action.open_chest", "Open")) +
-                                "##open" + std::to_string(marker.uid) + "_" + std::to_string(marker.kind);
-                            if (c.ui->button_enabled(c.ui->user, StringView(open), 0, 0, marker.hasPosition)) {
-                                RequestPickup(c, marker.daily ? PickupSource::Daily :
-                                    PickupSource::Chests, marker.mapId, marker.id);
-                            }
-                        }
-                    }
-                }
-                c.ui->end_table(c.ui->user);
-            }
-        }
-
+        if (!sections || c.panel == MapPanel::Eggs) DrawEggTable(c, *model);
+        if (!sections || c.panel == MapPanel::Traced) DrawTracked(c, *model);
+        if (!sections || c.panel == MapPanel::Markers) DrawMarkerRows(c, *model);
     } catch (...) {}
 }
 
@@ -7228,7 +7315,7 @@ const CabbirdPluginDescriptorV1 kDescriptor = {
     cabbird::sdk::StringView("carolbicsi.map-markers"),
     cabbird::sdk::StringView("Map Markers"),
     cabbird::sdk::StringView("Cabbird, CarolBicsi"),
-    cabbird::sdk::StringView("1.4.6"),
+    cabbird::sdk::StringView("1.4.7"),
     Load,
     Start,
     Stop,

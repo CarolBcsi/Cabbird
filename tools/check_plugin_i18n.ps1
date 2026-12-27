@@ -74,9 +74,14 @@ foreach ($name in $Plugin) {
     }
     $sourceFiles = @(Get-ChildItem -Path $sourceDirs -Recurse -File -Include *.c,*.h,*.cpp,*.hpp |
         Where-Object { $_.Name -notmatch '_tests?\.cpp$|^tests?\.cpp$' })
-    # Header-only shared UI contributes keys to each package that uses it.
-    if ($sourceFiles | Select-String -Pattern '#\s*include\s*[<"]cabbird/plugin_support/feature_hotkeys\.hpp[>"]' -List) {
-        $sourceFiles += Get-Item (Join-Path (Split-Path $root -Parent) 'include/cabbird/plugin_support/feature_hotkeys.hpp')
+    # Follow the shared UI used by the actual package. AppearanceTools is a
+    # frozen source archive; its current hotkey UI only ships in AppearanceSuite.
+    if ($name -ne 'AppearanceTools') {
+        foreach ($header in 'feature_hotkeys','hotkey_prompt','hotkey_label','page_controls') {
+            if ($sourceFiles | Select-String -Pattern ('#\s*include\s*[<"]cabbird/plugin_support/' + $header + '\.hpp[>"]') -List) {
+                $sourceFiles += Get-Item (Join-Path (Split-Path $root -Parent) "include/cabbird/plugin_support/$header.hpp")
+            }
+        }
     }
     $sourceText = ($sourceFiles | ForEach-Object {
         (Get-Content -Encoding UTF8 $_.FullName | Where-Object { -not (Test-CommentOnlyLine $_) }) -join "`n"

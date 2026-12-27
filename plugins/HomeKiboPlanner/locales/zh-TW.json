@@ -7,7 +7,7 @@
     "action.refresh": "掃描奇波並刷新推薦",
     "mode.preserve-ranch": "保留現有放牧奇波",
     "action.dispatch": "執行推薦派駐",
-    "action.clear": "一鍵清空在崗奇波",
+    "action.clear": "撤回所有在崗奇波",
     "mode.lean": "排班模式：精簡常駐",
     "mode.full": "排班模式：全崗位",
     "mode.refund": "生產崗：優先返還",
@@ -74,6 +74,19 @@
     "error.scheduler": "背景工作無法排隊",
     "error.native-api": "IL2CPP 呼叫表不完整",
     "error.native-invoke": "原生遊戲呼叫失敗",
-    "error.native-exception": "掃描觸發原生異常"
+    "error.native-exception": "掃描觸發原生異常",
+    "list.page": "第 {0} / {1} 頁 · 共 {2} 項",
+    "list.previous": "上一頁",
+    "list.next": "下一頁",
+    "list.jump": "跳到頁",
+    "review.clear": "將重新核對並撤回所有在崗奇波，包括牧場中勾選保留的放牧奇波，確定清空嗎？",
+    "review.apply": "預覽包含 {0} 個崗位，將重新掃描並依最新推薦調整派駐，確定執行嗎？",
+    "review.cancel": "取消",
+    "review.withdraw": "確認全部撤回",
+    "review.dispatch": "確認調整派駐",
+    "row.station": "{0} / {1}",
+    "row.current": "在崗  {0}",
+    "row.best": "推薦  {0} · {1}",
+    "row.building": "設施 {0}"
   }
 }

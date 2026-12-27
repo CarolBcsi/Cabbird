@@ -173,7 +173,7 @@ def prepare(root, source_root=None, plugins=PLUGINS):
                 has_file(folder / "plugin.dll") and (folder / "plugin.dll").stat().st_size > 0, package)
         if name == "Capture":
             # Older builds can interpret a native per-run release as an external command.
-            require(meta.get("version") == "0.4.9", "RouteCapture 0.4.9 required")
+            require(meta.get("version") in ("0.4.9", "0.4.10"), "RouteCapture 0.4.9 or 0.4.10 required")
         doc = read_json(original)
         require(doc.keys() == {"schemaVersion", "data"} and integer(doc["schemaVersion"], 2, 2)
                 and isinstance(doc["data"], dict), original.name)

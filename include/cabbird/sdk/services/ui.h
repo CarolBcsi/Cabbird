@@ -72,7 +72,8 @@ typedef enum CabbirdUiFrameStateV1 {
     CABBIRD_UI_FRAME_V1_ITEM_ACTIVE = 1u << 2u,
     CABBIRD_UI_FRAME_V1_WANT_CAPTURE_MOUSE = 1u << 3u,
     CABBIRD_UI_FRAME_V1_WANT_CAPTURE_KEYBOARD = 1u << 4u,
-    CABBIRD_UI_FRAME_V1_WANT_TEXT_INPUT = 1u << 5u
+    CABBIRD_UI_FRAME_V1_WANT_TEXT_INPUT = 1u << 5u,
+    CABBIRD_UI_FRAME_V1_MODAL_OPEN = 1u << 6u
 } CabbirdUiFrameStateV1;
 
 typedef enum CabbirdUiTextInputFlagsV1 {
@@ -85,7 +86,10 @@ typedef enum CabbirdUiTextInputFlagsV1 {
 typedef enum CabbirdUiTableFlagsV1 {
     CABBIRD_UI_TABLE_V1_NONE = 0,
     CABBIRD_UI_TABLE_V1_SIZING_FIXED_FIT = 1u << 0u,
-    CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP = 1u << 1u
+    CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP = 1u << 1u,
+    // For tables with a header row and identifying first column. Available
+    // on hosts whose UI table extends through get_window_rect.
+    CABBIRD_UI_TABLE_V1_SCROLLABLE_DATA = 1u << 2u
 } CabbirdUiTableFlagsV1;
 
 // Child flags retain the native flag values accepted by begin_child.
@@ -247,8 +251,8 @@ typedef struct CabbirdUiServiceV1 {
     // Width for the next input/slider only; negative values reserve space at the right edge.
     // A width of -1 fills the remaining content width, leaving one pixel.
     void (CABBIRD_CALL *set_next_item_width)(void* user, float width);
-    // Optional append-only overlay API. Overlay calls draw on the foreground of the main
-    // viewport, above every window, in viewport pixels with the origin at its top left.
+    // Overlay calls default to the foreground of the main viewport above every
+    // window, in viewport pixels with the origin at its top left.
     // They are valid only during on_draw and need no window. Angles are radians, 0 points
     // right and positive angles turn clockwise (screen Y grows downward).
     void (CABBIRD_CALL *overlay_viewport_size)(void* user, float* width, float* height);
@@ -307,6 +311,13 @@ typedef struct CabbirdUiServiceV1 {
         void* user, const CabbirdUiScreenPrimitiveV1* primitives, size_t count);
     // Returns 1 only while hovered. pressed is the left-button down edge.
     int (CABBIRD_CALL *item_pointer)(void* user, float* x, float* y, int32_t* pressed);
+    // Optional on_draw query. Returns 1 inside a host window and reports its
+    // outer bounds in the same pixels as overlay_* (including the title bar).
+    int (CABBIRD_CALL *get_window_rect)(void* user, float* x, float* y, float* width, float* height);
+    // Optional on_draw switch for viewport overlays, entity primitives and
+    // texture.draw_overlay. Nonzero draws below windows. Returns the previous
+    // value (0/1), or -1 if unavailable. Reset at the end of this callback.
+    int (CABBIRD_CALL *overlay_behind_windows)(void* user, int behind);
 } CabbirdUiServiceV1;
 
 #ifdef __cplusplus

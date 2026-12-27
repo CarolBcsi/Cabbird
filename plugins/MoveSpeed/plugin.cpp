@@ -270,7 +270,7 @@ void CABBIRD_CALL Draw(void* user,const CabbirdUiServiceV1* ui) noexcept {
 } // namespace
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* d) {
     if(!d || d->struct_size<sizeof(*d) || d->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT,0,{}};
-    d->id=StringView("cabbird.move-speed");d->name=StringView("Move Speed");d->author=StringView("Cabbird / CarolBicsi");d->version=StringView("1.0.1");
+    d->id=StringView("cabbird.move-speed");d->name=StringView("Move Speed");d->author=StringView("Cabbird / CarolBicsi");d->version=StringView("1.0.2");
     d->on_load=Load;d->on_start=Start;d->on_stop=Stop;d->on_unload=Unload;d->on_update=Update;d->on_draw=Draw;
     return Ok();
 }

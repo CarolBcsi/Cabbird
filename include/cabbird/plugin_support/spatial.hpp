@@ -17,6 +17,7 @@
 #include "cabbird/sdk/config_save_queue.hpp"
 #include "cabbird/sdk/plugin_window.hpp"
 #include "cabbird/plugin_support/entity_position.hpp"
+#include "cabbird/plugin_support/ui_prefix.hpp"
 
 namespace cabbird::plugins {
 using Json = nlohmann::json;
@@ -30,7 +31,7 @@ inline CabbirdStatusV1 Status(std::uint32_t code) noexcept {
 template <class Service>
 const Service* Query(const CabbirdHostApiV1* host, std::string_view id) noexcept {
     const auto service = sdk::Host(host).Query<Service>(id);
-    return service && service->struct_size >= sizeof(Service) ? service.get() : nullptr;
+    return service && service->struct_size >= kRequiredServiceBytes<Service> ? service.get() : nullptr;
 }
 
 // Schema and reading use the host C ABI; durable writes use the shared Anomaly queue.

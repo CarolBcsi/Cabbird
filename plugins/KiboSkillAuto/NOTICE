@@ -3,6 +3,7 @@ Original implementation: mayuzumi, Cabbird PR 281
 Source revision: 3df263495c57d79182069b8b289dc97f6b630df6
 Acquisition workflow and capture_points.generated.hpp: z1364525045, Cabbird PR 353
 Source revision: ec5ede69dc1924ce24269a09815a0aa5814ac928
+Star-knot card selection and active-team exclusion: Stars426 (z1364525045), PR 353, 4835c60a5e3304e2461dc24bd7e1cf4b9ab1176a
 Capture transaction support: 1136665827, Sakuya, teki0815 and CarolBicsi
 Native C++ port: CarolBicsi
 License: AGPL-3.0-only, see repository LICENSE

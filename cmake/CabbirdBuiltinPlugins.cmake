@@ -75,14 +75,6 @@ target_link_libraries(BossKibo PRIVATE nlohmann_json::nlohmann_json advapi32)
 target_compile_options(BossKibo PRIVATE /utf-8)
 add_dependencies(BossKibo RouteCapture)
 
-cabbird_add_plugin(HomeInventory
-    SOURCES plugins/HomeInventory/plugin.cpp plugins/HomeInventory/release_assist.cpp
-        plugins/HomeInventory/release_scan.cpp
-    MANIFEST plugins/HomeInventory/manifest.json
-    PACKAGE_NAME HomeInventory
-    SHARED_ASSET plugins/TrialKibo/assets/pet_dna.json)
-target_link_libraries(HomeInventory PRIVATE nlohmann_json::nlohmann_json)
-target_compile_options(HomeInventory PRIVATE /utf-8)
 cabbird_add_plugin(HomeKiboPlanner
     SOURCES plugins/HomeKiboPlanner/plugin.cpp
             plugins/HomeKiboPlanner/home_plan.cpp
@@ -152,13 +144,6 @@ cabbird_add_plugin(ExplorationTools
     PACKAGE_NAME ExplorationTools)
 target_link_libraries(ExplorationTools PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(ExplorationTools PRIVATE /utf-8)
-
-cabbird_add_plugin(LuaConsole
-    SOURCES plugins/LuaConsole/plugin.cpp
-    MANIFEST plugins/LuaConsole/manifest.json
-    PACKAGE_NAME LuaConsole)
-target_link_libraries(LuaConsole PRIVATE nlohmann_json::nlohmann_json)
-target_compile_options(LuaConsole PRIVATE /utf-8)
 
 cabbird_add_plugin(TrialKibo
     SOURCES plugins/TrialKibo/plugin.cpp
@@ -330,13 +315,17 @@ cabbird_add_plugin(KiboEggScanner
 target_link_libraries(KiboEggScanner PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(KiboEggScanner PRIVATE /utf-8)
 
-cabbird_add_plugin(KiboRelease
-    SOURCES plugins/KiboRelease/plugin.cpp
-            plugins/KiboRelease/release_assist.cpp
-            plugins/KiboRelease/release_scan.cpp
-    MANIFEST plugins/KiboRelease/manifest.json
-    PACKAGE_NAME KiboRelease)
-target_link_libraries(KiboRelease PRIVATE nlohmann_json::nlohmann_json)
+# KiboRelease and HomeInventory remain source references only.
+cabbird_add_plugin(KiboReleaseSuite
+    SOURCES plugins/KiboReleaseSuite/plugin.cpp
+            plugins/KiboReleaseSuite/release_assist.cpp
+            plugins/KiboReleaseSuite/release_scan.cpp
+    MANIFEST plugins/KiboReleaseSuite/manifest.json
+    PACKAGE_NAME KiboReleaseSuite
+    SHARED_ASSET plugins/KiboRelease/assets/names.json plugins/TrialKibo/assets/pet_dna.json
+        plugins/KiboReleaseSuite/NOTICE)
+target_link_libraries(KiboReleaseSuite PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(KiboReleaseSuite PRIVATE /utf-8)
 cabbird_add_plugin(BetterPose
     SOURCES plugins/BetterPose/plugin.cpp plugins/BetterPose/mmd_retarget.cpp
     MANIFEST plugins/BetterPose/manifest.json
@@ -430,54 +419,27 @@ cabbird_add_plugin(EquipHelper
     PACKAGE_NAME EquipHelper)
 target_link_libraries(EquipHelper PRIVATE nlohmann_json::nlohmann_json)
 
-# Ship the five standalone comparison plugins and a sixth, independent suite.
+# Build the combined appearance plugin directly from source, without standalone DLLs.
 set(appearance_sources plugins/AppearanceTools/plugin.cpp plugins/AppearanceTools/runtime.cpp
     plugins/AppearanceTools/world.cpp plugins/AppearanceTools/world_dorm.cpp
     plugins/AppearanceTools/world_wardrobe.cpp)
-cabbird_add_plugin(AppearanceTools
-    SOURCES ${appearance_sources}
-    MANIFEST plugins/AppearanceTools/manifest.json
-    PACKAGE_NAME AppearanceTools)
-# Keep the standalone comparison DLL on its original hotkey recording behavior.
-target_compile_definitions(AppearanceTools PRIVATE CABBIRD_BASELINE_MODAL_HOTKEYS)
-cabbird_add_plugin(DormOutfit
-    SOURCES plugins/DormOutfit/plugin.cpp
-    MANIFEST plugins/DormOutfit/manifest.json
-    PACKAGE_NAME DormOutfit)
-cabbird_add_plugin(ModelSwap
-    SOURCES plugins/ModelSwap/plugin.cpp
-    MANIFEST plugins/ModelSwap/manifest.json
-    PACKAGE_NAME ModelSwap)
-cabbird_add_plugin(SpecialDormOutfit
-    SOURCES plugins/SpecialDormOutfit/plugin.cpp
-    MANIFEST plugins/SpecialDormOutfit/manifest.json
-    PACKAGE_NAME SpecialAppearanceandOpacity
-    SHARED_ASSET plugins/SpecialDormOutfit/NOTICE)
-cabbird_add_plugin(PartsHide
-    SOURCES plugins/PartsHide/plugin.cpp
-    MANIFEST plugins/PartsHide/manifest.json
-    PACKAGE_NAME PartsHide
-    SHARED_ASSET plugins/PartsHide/NOTICE)
-
-# Link the shared baseline as source, never by loading the five original DLLs.
-# Future feature changes belong to AppearanceSuite, not the comparison packages.
 file(GLOB appearance_assets CONFIGURE_DEPENDS LIST_DIRECTORIES false
     "${CMAKE_CURRENT_SOURCE_DIR}/plugins/SpecialDormOutfit/assets/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/plugins/DormOutfit/assets/*")
 configure_file(plugins/PartsHide/NOTICE "${CABBIRD_GENERATED_DIR}/PartsHide-NOTICE" COPYONLY)
+configure_file(plugins/AppearanceSuite/NOTICE "${CABBIRD_GENERATED_DIR}/AppearanceSuite-NOTICE" COPYONLY)
 cabbird_add_plugin(AppearanceSuite
     SOURCES plugins/AppearanceSuite/plugin.cpp ${appearance_sources}
-        plugins/SpecialDormOutfit/plugin.cpp plugins/DormOutfit/plugin.cpp
+        plugins/AppearanceSuite/special_dorm.cpp plugins/DormOutfit/plugin.cpp
         plugins/AppearanceSuite/model_swap.cpp plugins/AppearanceSuite/parts_hide.cpp
     MANIFEST plugins/AppearanceSuite/manifest.json
     PACKAGE_NAME AppearanceSuite
     SHARED_ASSET ${appearance_assets} plugins/SpecialDormOutfit/NOTICE
-        "${CABBIRD_GENERATED_DIR}/PartsHide-NOTICE")
+        "${CABBIRD_GENERATED_DIR}/PartsHide-NOTICE"
+        "${CABBIRD_GENERATED_DIR}/AppearanceSuite-NOTICE")
 target_compile_definitions(AppearanceSuite PRIVATE CABBIRD_COMBINED_APPEARANCE)
-foreach(component IN ITEMS AppearanceTools DormOutfit ModelSwap SpecialDormOutfit PartsHide AppearanceSuite)
-    target_link_libraries(${component} PRIVATE nlohmann_json::nlohmann_json)
-    target_compile_options(${component} PRIVATE /utf-8)
-endforeach()
+target_link_libraries(AppearanceSuite PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(AppearanceSuite PRIVATE /utf-8)
 
 cabbird_add_plugin(Radar
     SOURCES plugins/Radar/plugin.cpp
@@ -512,11 +474,43 @@ target_link_libraries(GachaTracker PRIVATE nlohmann_json::nlohmann_json bcrypt)
 
 cabbird_add_plugin(SpecialKiboDaily
     SOURCES plugins/SpecialKiboDaily/plugin.cpp plugins/SpecialKiboDaily/calendar_data.hpp
+        plugins/SpecialKiboDaily/observations.hpp plugins/SpecialKiboDaily/wild_identity.hpp
+        plugins/SpecialKiboDaily/wild_survey.hpp plugins/SpecialKiboDaily/community.hpp
+        plugins/SpecialKiboDaily/hatch_receipts.hpp plugins/SpecialKiboDaily/hatch_ui.hpp
+        plugins/SpecialKiboDaily/history.hpp plugins/SpecialKiboDaily/history_store.hpp
+        plugins/SpecialKiboDaily/history_view.hpp plugins/SpecialKiboDaily/history_ui.hpp
+        plugins/SpecialKiboDaily/community_http.hpp plugins/SpecialKiboDaily/community_worker.hpp
+        plugins/SpecialKiboDaily/community_query.hpp plugins/SpecialKiboDaily/community_summary.hpp
+        plugins/SpecialKiboDaily/community_ui.hpp plugins/SpecialKiboDaily/receipts.hpp
+        plugins/SpecialKiboDaily/rainbow_ui.hpp plugins/SpecialKiboDaily/aptitudes_ui.hpp
     MANIFEST plugins/SpecialKiboDaily/manifest.json
     PACKAGE_NAME SpecialKiboDaily)
-target_link_libraries(SpecialKiboDaily PRIVATE nlohmann_json::nlohmann_json)
-target_compile_definitions(SpecialKiboDaily PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(SpecialKiboDaily PRIVATE nlohmann_json::nlohmann_json cabbird_miniz winhttp bcrypt)
+# Public site only. Sharing requires in-plugin confirmation for this origin.
+# Distributors may explicitly set the cache entry to "" for an offline build.
+set(CABBIRD_KIBO_STATS_ORIGIN "https://kibo-daily-production.up.railway.app" CACHE STRING "Community Kibo Daily HTTPS origin, empty for offline only")
+if(NOT CABBIRD_KIBO_STATS_ORIGIN STREQUAL "" AND NOT
+        CABBIRD_KIBO_STATS_ORIGIN MATCHES "^https://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$")
+    message(FATAL_ERROR "CABBIRD_KIBO_STATS_ORIGIN must be empty or an HTTPS origin (https://host.domain)")
+endif()
+target_compile_definitions(SpecialKiboDaily PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
+    CABBIRD_KIBO_STATS_ORIGIN="${CABBIRD_KIBO_STATS_ORIGIN}")
 target_compile_options(SpecialKiboDaily PRIVATE /utf-8)
+
+# Only the bundled package gets an initial preference. A manifest in a
+# downloaded plugin cannot opt itself in. Derive both names from this target.
+get_target_property(_daily_manifest SpecialKiboDaily CABBIRD_PACKAGE_MANIFEST)
+get_target_property(_daily_package SpecialKiboDaily CABBIRD_PACKAGE_NAME)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_daily_manifest}")
+file(READ "${_daily_manifest}" _daily_json)
+string(JSON _daily_id GET "${_daily_json}" id)
+set_property(SOURCE src/plugin/plugin_enablement.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "CABBIRD_DEFAULT_PLUGIN_ID=\"${_daily_id}\""
+    "CABBIRD_DEFAULT_PLUGIN_PACKAGE=\"${_daily_package}\"")
+unset(_daily_id)
+unset(_daily_json)
+unset(_daily_manifest)
+unset(_daily_package)
 
 cabbird_add_plugin(CaptureNotify
     SOURCES plugins/CaptureNotify/plugin.cpp

@@ -619,7 +619,7 @@ inline PiggyPlan BuildPiggyPlan(const std::vector<Item>& items, int particleId,
 // element particles down before they overflow their cap. One piece raised 0 -> target spends the
 // particle's per-level cost summed over the steps that run (+3 -> 3 steps, +5 -> 5 steps), which is
 // identical across every green of the same particle. Crafting is purely to add pieces beyond what
-// the blank greens already in the bag can absorb.
+// the eligible white/green items already in the bag can afford to absorb.
 
 struct CraftSettings {
     int maxCount{10};               // most pieces to craft in one run
@@ -640,7 +640,7 @@ enum class CraftBlock : int {
     None = 0,
     NoSurplus,        // the particle is not above its floor, so nothing needs burning
     NoRecipe,         // no green recipe stores this particle
-    AbsorbedByBlanks, // the blank greens already in the bag cover the surplus
+    AbsorbedByBlanks, // existing accessories cover the surplus, including partially enhanced ones
     MaxCount,         // the per-run craft cap is used up
     Material,         // a material would drop below its reserve
     Essence,          // essence to enhance the new pieces would drop below its reserve
@@ -666,17 +666,17 @@ struct CraftPlan {
     int pieceCount{};                                  // == steps.size()
 };
 
-// Per-piece particle and essence a green of `accessory` spends raising level 0 -> internalTarget.
+// Particle and essence spent over the selected steps of a white or green accessory.
 struct CraftUnit {
     long long particle{};
     std::array<long long, kEssenceCount> essence{};
     bool ok{};
 };
-inline CraftUnit CraftUnitCost(const Costs& costs, int accessory, int particleId, int internalTarget) {
+inline CraftUnit CraftUnitCostRange(const Costs& costs, int accessory, int particleId, int fromLevel, int toLevel) {
     CraftUnit unit;
     const auto* ac = costs.Find(accessory);
     if (!ac) return unit;
-    for (int lv = 0; lv < internalTarget && lv < static_cast<int>(ac->cost.size()); ++lv)
+    for (int lv = std::max(0, fromLevel); lv < toLevel && lv < static_cast<int>(ac->cost.size()); ++lv)
         for (const auto& ci : ac->cost[static_cast<std::size_t>(lv)]) {
             if (ci[0] == 10 && ci[1] == particleId) unit.particle += ci[2];
             else if (ci[0] == 3 && IsEssence(ci[1])) unit.essence[static_cast<std::size_t>(ci[1] - kEssenceFirst)] += ci[2];
@@ -684,14 +684,17 @@ inline CraftUnit CraftUnitCost(const Costs& costs, int accessory, int particleId
     unit.ok = unit.particle > 0;
     return unit;
 }
+inline CraftUnit CraftUnitCost(const Costs& costs, int accessory, int particleId, int internalTarget) {
+    return CraftUnitCostRange(costs, accessory, particleId, 0, internalTarget);
+}
 
 // Builds the make-green plan. Candidates are the selected, green-usable particles (700..706); for
-// each, the surplus over its floor is reduced by what the blank level-0 greens already in the bag
+// each, the surplus over its floor is reduced by what eligible white/green items in the bag
 // will absorb, and the rest is rounded up into a per-particle piece demand. Allocation then runs one
 // unit at a time across all particles by simulated balance: each round serves the particle whose
 // simulated balance (current - already-reserved blank absorption - already-allocated * per-piece
 // particle) is highest (ties: smaller id), so the particle held most is burned down first. A unit is
-// either reserving the essence of one of that particle's blank greens (the following enhance pass
+// either reserving the essence of one of that particle's existing items (the following enhance pass
 // raises them, so their essence is charged first) or crafting one new piece; a particle reserves all
 // its blanks before it crafts, but the interleave across particles means a high-balance particle's new
 // pieces are served ahead of a lower-balance particle's blanks. Every new piece is checked against the
@@ -727,7 +730,7 @@ inline CraftPlan BuildCraftPlan(const std::vector<Item>& items, const Balances& 
     // Per-particle working state. Phase 1 sets it up in id order; phase 3 then interleaves blank
     // essence reservation and new-piece crafting across particles by simulated balance.
     struct Blank {
-        long long particle{};                      // particle this blank green absorbs to the target
+        long long particle{};                      // particle absorbed by affordable steps
         std::array<long long, kEssenceCount> essence{};   // essence the enhance pass will spend on it
     };
     struct ParticleState {
@@ -766,27 +769,29 @@ inline CraftPlan BuildCraftPlan(const std::vector<Item>& items, const Balances& 
             [](const CraftRecipe* a, const CraftRecipe* b) { return a->productId < b->productId; });
     }
 
-    // Phase 2 (id order; order no longer affects the result): collect each active particle's blank
-    // level-0 white/green accessories already in the bag. A blank absorbs its own table cost to the
-    // target when the following enhance pass raises it (0.2.0 enhances rarity 0-1), so it is counted
-    // before any new piece; the essence it will spend is reserved in phase 3, not here. The stop at the
-    // surplus keeps the remaining blanks' essence from wrongly starving other particles. Absorbing up to
-    // the surplus leaves nothing to craft (AbsorbedByBlanks) but the counted blanks still reserve essence.
-    for (int i = 0; i < kParticleCount; ++i) {
-        auto& ps = state[static_cast<std::size_t>(i)];
-        if (!ps.active) continue;
-        long long absorbed = 0;
-        for (const auto& item : items) {
-            if (!item.known || !WhiteOrGreen(item.rarity) || item.level != 0 || item.locked || item.equipped) continue;
-            const auto* ac = costs.Find(item.config);
-            if (!ac || ac->rarity != item.rarity || ac->particle != ps.particleId) continue;
-            const CraftUnit own = CraftUnitCost(costs, item.config, ps.particleId, internalTarget);
-            if (!own.ok) continue;
-            absorbed += own.particle;
+    // Phase 2: reuse the actual enhancement simulation, including per-particle floors and the
+    // shared material, uni and essence budgets. Steps for one item are contiguous (level DESC,
+    // guid ASC within each particle). Only affordable steps reserve essence in phase 3.
+    auto selected = enh;
+    for (std::size_t i = 0; i < state.size(); ++i) selected.particles[i] = state[i].active;
+    const auto existing = BuildEnhancePlan(items, balances, selected, costs);
+    for (std::size_t first = 0; first < existing.steps.size();) {
+        const auto& step = existing.steps[first];
+        const auto* ac = costs.Find(step.config);
+        auto& ps = state[static_cast<std::size_t>(ac->particle - kParticleFirst)];
+        std::size_t end = first + 1;
+        while (end < existing.steps.size() && existing.steps[end].guid == step.guid) ++end;
+        const auto own = CraftUnitCostRange(costs, step.config, ps.particleId, step.fromLevel,
+                                           existing.steps[end - 1].fromLevel + 1);
+        if (own.ok) {
+            ps.absorbed += own.particle;
             ps.blanks.push_back({own.particle, own.essence});
-            if (absorbed >= ps.surplus) break;
         }
-        ps.absorbed = absorbed;
+        first = end;
+    }
+    for (auto& ps : state) {
+        if (!ps.active) continue;
+        const auto absorbed = ps.absorbed;
         if (absorbed >= ps.surplus) { ps.active = false; plan.blocked.push_back({ps.particleId, CraftBlock::AbsorbedByBlanks, 0, 0}); continue; }
         const long long need = ps.surplus - absorbed;
         ps.wanted = static_cast<int>((need + ps.unit.particle - 1) / ps.unit.particle);   // round up

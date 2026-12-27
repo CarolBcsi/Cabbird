@@ -1,4 +1,5 @@
 #include "cabbird/plugin_support/automation.hpp"
+#include "cabbird/plugin_support/ui_prefix.hpp"
 #include "item_pickup.hpp"
 #include "mining.hpp"
 #include "cabbird/sdk/profile.hpp"
@@ -602,12 +603,12 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
-        if (!ui || ui->struct_size < sizeof(*ui) || !ui->checkbox || !c.window.id) return;
-        std::unique_lock settingsLock(c.settingsMutex);
-        const auto before = c.settings;
+        if (!ui || ui->struct_size < cabbird::plugins::kUiPrefixBytes || !ui->checkbox || !c.window.id) return;
         const WindowFrame window(c.windows, c.window);
         if (!window) { c.hotkeys.CancelCapture(); return; }
-        {
+        c.hotkeys.DrawTabbed(ui, c.text.Text("tab.features", "Features"), [&] {
+            std::scoped_lock settingsLock(c.settingsMutex);
+            const auto before = c.settings;
             ui->checkbox(ui->user, StringView(c.text.Text("settings.enabled", "Enable auto loot")), &c.settings.enabled);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.items", "Loose items")), &c.settings.items);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.breakable", "Breakable resources")), &c.settings.breakable);
@@ -631,7 +632,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             ui->checkbox(ui->user, StringView(c.text.Text("settings.chests", "World and enemy chests")), &c.settings.categories[0]);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.collections", "Collections")), &c.settings.categories[1]);
             if (ui->text && c.settings.instantMining && (!c.settings.breakable || !c.settings.categories[1]))
-                ui->text(ui->user, StringView(c.text.Text("settings.mining-required", "Enable Collections and Breakable resources to gather instantly")));
+                (ui->text_wrapped ? ui->text_wrapped : ui->text)(ui->user, StringView(c.text.Text("settings.mining-required", "Enable Collections and Breakable resources to gather instantly")));
             ui->checkbox(ui->user, StringView(c.text.Text("settings.astraxioms", "Astraxioms")), &c.settings.categories[2]);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.books", "Books and voice records")), &c.settings.books);
             ui->checkbox(ui->user, StringView(c.text.Text("items.material", "Materials and food")), &c.settings.itemCategories[0]);
@@ -644,13 +645,11 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             ui->checkbox(ui->user, StringView(c.text.Text("items.tool", "Gathering tools")), &c.settings.itemCategories[7]);
             ui->checkbox(ui->user, StringView(c.text.Text("settings.default-all", "All default interactions (may trigger other actions)")),
                          &c.settings.categories[3]);
-        }
-        if (before != c.settings) {
-            c.options.store(std::make_shared<const Settings>(c.settings));
-            if (!c.config.Queue(Json(c.settings))) Failure(c, "Settings could not be queued for saving");
-        }
-        settingsLock.unlock();
-        c.hotkeys.Draw(ui);
+            if (before != c.settings) {
+                c.options.store(std::make_shared<const Settings>(c.settings));
+                if (!c.config.Queue(Json(c.settings))) Failure(c, "Settings could not be queued for saving");
+            }
+        });
     } catch (...) {}
 }
 } // namespace
@@ -658,6 +657,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView(kId), cabbird::sdk::StringView("Auto Loot"), cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-        cabbird::sdk::StringView("1.0.3"), Load, Start, Stop, Unload, Update, Draw};
+        cabbird::sdk::StringView("1.0.4"), Load, Start, Stop, Unload, Update, Draw};
     return cabbird::sdk::Ok();
 }

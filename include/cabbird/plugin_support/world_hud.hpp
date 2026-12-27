@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cabbird/plugin_support/world_hud_data.hpp"
+#include "cabbird/plugin_support/hud_layer.hpp"
 #include "cabbird/plugin_support/camera_projection.hpp"
 #include "cabbird/plugin_support/world_hud_icons.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
@@ -24,6 +25,7 @@ struct Mark {
     std::string caption;
     std::int32_t spawner{};
     bool captionNamed{};
+    std::string distance;
 };
 
 struct Candidate { double square; Mark* mark; };
@@ -97,6 +99,7 @@ struct Projected {
     bool special{}, egg{};
     HudIcon icon;
     std::int32_t labelId{};
+    std::string distance;
 };
 using Overlay = std::vector<Projected>;
 struct Display {
@@ -206,21 +209,136 @@ struct MarkerLayout {
         std::string caption;
         float font{}, width{}, height{};
         std::int32_t aboveId{};
+        std::string distance;
+        float distanceWidth{};
     };
     struct Portrait {
         std::size_t index;
         float x, y;
     };
+    enum class Label { Full, Distance, Icon };
+    struct Marker {
+        float left{}, y{}, padding{}, angle{};
+        bool arrow{};
+        Label label{Label::Full};
+        float targetLeft{}, targetY{};
+        int slot{};
+        bool before{};
+    };
+    std::vector<Marker> markers;
+    std::vector<std::uint8_t> used;
+    std::size_t compact{};
     std::vector<Portrait> portraits;
     std::vector<Size> sizes;
     std::vector<Rect> occupied;
 };
 
+// The normal layout can run out of space after trying every column. Keep a
+// place close to each projection for the original icon and its direction
+// arrow. A distant label must never push a later icon across the screen.
+inline void ArrangeCrowdedMarkers(const CabbirdUiServiceV1& ui, const Overlay& rows, MarkerLayout& layout,
+                                   float width, float height, float scale) {
+    const float cell = std::ceil(21.f * scale + 5.f);
+    float pitch = std::ceil(21.f * scale + 4.f);
+    for (const auto& size : layout.sizes) pitch = std::max(pitch, std::ceil(size.height + 5.f));
+    const int columns = std::max(2, static_cast<int>((width - 4.f) / cell));
+    const int pairs = columns / 2;
+    const int lines = std::max(static_cast<int>((height - 4.f) / pitch),
+                               static_cast<int>((rows.size() + pairs - 1) / pairs));
+    pitch = std::min(pitch, std::floor((height - 4.f) / lines));
+    layout.used.assign(static_cast<std::size_t>(columns) * lines, false);
+    layout.occupied.clear();
+    const auto left = [&](int column) { return 3.f + column * cell; };
+    const auto middle = [&](int line) { return std::round(2.f + (line + .5f) * pitch); };
+    const auto use = [&](int start, int count, bool value) {
+        std::fill_n(layout.used.begin() + start, count, static_cast<std::uint8_t>(value));
+    };
+    // The nearest unoccupied span wins. Pairs are aligned while reserving
+    // arrows, so the next arrow cannot be left with two disconnected cells.
+    const auto find = [&](const auto& marker, int cells, bool reserve, float& best, int& slot, bool& before) {
+        const int iconCells = marker.arrow ? 2 : 1;
+        for (int y = 0; y < lines; ++y) {
+            const auto dy = middle(y) - marker.targetY;
+            if (dy * dy >= best) continue;
+            int run{};
+            for (int x = 0; x < columns; ++x) {
+                if (layout.used[y * columns + x]) { run = 0; continue; }
+                if (++run < cells) continue;
+                const int first = x + 1 - cells;
+                if (reserve && first % iconCells != 0) continue;
+                const auto a = left(first) - marker.targetLeft;
+                const auto b = left(x + 1 - iconCells) - marker.targetLeft;
+                const bool reverse = std::abs(b) < std::abs(a);
+                const auto dx = reverse ? b : a;
+                if (dx * dx + dy * dy >= best) continue;
+                best = dx * dx + dy * dy;
+                slot = y * columns + first;
+                before = reverse;
+            }
+        }
+    };
+    for (const bool arrow : {true, false}) {
+        for (auto& marker : layout.markers) {
+            if (marker.arrow != arrow) continue;
+            const int cells = arrow ? 2 : 1;
+            auto best = std::numeric_limits<float>::max();
+            find(marker, cells, true, best, marker.slot, marker.before);
+            use(marker.slot, cells, true);
+        }
+    }
+    const auto place = [&](std::size_t index) {
+        auto& marker = layout.markers[index];
+        auto& size = layout.sizes[index];
+        const int iconCells = marker.arrow ? 2 : 1;
+        int cells = iconCells;
+        use(marker.slot, cells, false);
+        const auto fit = [&](float textWidth) {
+            if (size.height + 4.f > pitch) return false;
+            const auto span = static_cast<int>(std::ceil((std::max(iconCells * cell, marker.padding) + textWidth + 8.f) / cell));
+            int slot = -1;
+            const float limit = pitch * (index < 8 || rows[index].special ? 2.5f : 1.5f);
+            float best = limit * limit;
+            find(marker, span, false, best, slot, marker.before);
+            if (slot < 0) return false;
+            marker.slot = slot;
+            cells = span;
+            return true;
+        };
+        if (!fit(size.width)) {
+            ++layout.compact;
+            const auto& distance = rows[index].distance;
+            if (size.distance != distance) {
+                size.distance = distance;
+                if (!distance.empty()) {
+                    float h{};
+                    ui.overlay_measure_text(ui.user, StringView(distance), size.font, &size.distanceWidth, &h);
+                }
+            }
+            marker.label = !distance.empty() && fit(size.distanceWidth) ?
+                MarkerLayout::Label::Distance : MarkerLayout::Label::Icon;
+        }
+        use(marker.slot, cells, true);
+        const int line = marker.slot / columns, column = marker.slot % columns;
+        marker.left = left(column + (marker.before ? cells - iconCells : 0));
+        marker.y = middle(line);
+        layout.occupied.push_back({left(column), 2.f + line * pitch, cells * cell, pitch});
+        size.aboveId = 0;
+    };
+    // Selection is already sorted by distance, or contains just the locked egg.
+    const auto nearest = std::min<std::size_t>(8, rows.size());
+    for (std::size_t i = 0; i < nearest; ++i) place(i);
+    for (const bool special : {true, false})
+        for (auto i = nearest; i < rows.size(); ++i)
+            if (rows[i].special == special) place(i);
+}
+
 inline std::size_t DrawMarkers(const CabbirdUiServiceV1& ui, const CabbirdTextureServiceV1* textures,
                                const Overlay& rows, MarkerLayout& layout, float fontPercent = 100.f) {
+    layout.compact = 0;
     float width{}, height{};
     ui.overlay_viewport_size(ui.user, &width, &height);
     if (width < 160 || height < 100) return 0;
+    const HudLayer layer(ui);
     std::size_t iconsDrawn{};
     const float scale = std::clamp(height / 1080.0f, 0.75f, 1.75f);
     auto& occupied = layout.occupied;
@@ -229,7 +347,10 @@ inline std::size_t DrawMarkers(const CabbirdUiServiceV1& ui, const CabbirdTextur
     layout.sizes.resize(rows.size());
     layout.portraits.clear();
     layout.portraits.reserve(rows.size());
-    for (const auto& row : rows) {
+    layout.markers.resize(rows.size());
+    bool crowded{};
+    for (std::size_t index{}; index < rows.size(); ++index) {
+        const auto& row = rows[index];
         auto dx = (row.viewport.x - 0.5f) * width;
         auto dy = (0.5f - row.viewport.y) * height;
         const bool behind = row.viewport.z <= 0;
@@ -249,12 +370,13 @@ inline std::size_t DrawMarkers(const CabbirdUiServiceV1& ui, const CabbirdTextur
             dy += (row.egg ? -22.f : 24.f) * scale * inside;
         }
         const float font = std::round(15 * scale * (row.egg ? fontPercent / 100.f : 1.f));
-        auto& size = layout.sizes[occupied.size()];
+        auto& size = layout.sizes[index];
         // Different eggs can share a distance label. A reused row must not
         // inherit its predecessor's side when the order or font changes.
         const bool wasAbove = row.labelId && size.aboveId == row.labelId && size.font == font;
         size.aboveId = 0;
         if (size.font != font || size.caption != row.caption) {
+            if (size.font != font) size.distance.clear();
             size.font = font;
             size.caption = row.caption;
             ui.overlay_measure_text(ui.user, StringView(row.caption), font, &size.width, &size.height);
@@ -274,6 +396,10 @@ inline std::size_t DrawMarkers(const CabbirdUiServiceV1& ui, const CabbirdTextur
         const float top = std::ceil(height / 2 - limit - gap / 2);
         const float bottom = std::floor(height / 2 + limit - gap / 2);
         bounds.y = std::clamp(std::round(height / 2 + dy - gap / 2), top, bottom);
+        auto& marker = layout.markers[index];
+        marker = {0, 0, padding, arrow ? std::atan2(dy, dx) : 0.f, arrow,
+                  MarkerLayout::Label::Full, width / 2 + dx - padding, height / 2 + dy};
+        if (crowded || tw + padding + 2 * panelPad > width) { crowded = true; continue; }
         // Work outwards from the target in both directions. Labels gathered
         // on a screen edge can easily fill more than five rows.
         const auto place = [&](float left) {
@@ -297,47 +423,73 @@ inline std::size_t DrawMarkers(const CabbirdUiServiceV1& ui, const CabbirdTextur
             } else return false;
             return true;
         };
-        if (!place(anchor)) {
-            // A full column must not cover a previous portrait and distance.
-            for (float shift = bounds.w; shift < width; shift += bounds.w) {
-                if (anchor - shift >= 2 && place(anchor - shift)) break;
-                if (anchor + shift <= rightLimit && place(anchor + shift)) break;
-            }
+        bool placed = place(anchor);
+        for (float shift = bounds.w; !placed && shift < width; shift += bounds.w)
+            placed = (anchor - shift >= 2 && place(anchor - shift)) ||
+                     (anchor + shift <= rightLimit && place(anchor + shift));
+        // Even a tall screen can fit every caption by moving a portrait
+        // hundreds of pixels from its target. Keep sparse sets unchanged.
+        if (!placed || (rows.size() > 8 && (std::abs(bounds.x - anchor) > 3 * gap ||
+                                           std::abs(bounds.y + gap / 2 - marker.targetY) > 3 * gap))) {
+            crowded = true;
+            continue;
         }
-        const auto left = bounds.x;
+        marker.left = bounds.x;
+        marker.y = std::round(bounds.y + gap / 2);
         occupied.insert(std::lower_bound(occupied.begin(), occupied.end(), bounds.y,
             [](const Rect& r, float y) { return r.y < y; }), bounds);
-        const float x = std::round(left + icon / 2), y = std::round(bounds.y + gap / 2);
-        const float tx = std::round(left + padding), ty = std::round(y - th / 2);
+    }
+    if (crowded) {
+        ArrangeCrowdedMarkers(ui, rows, layout, width, height, scale);
+    }
+    for (std::size_t index{}; index < rows.size(); ++index) {
+        const auto& row = rows[index];
+        const auto& size = layout.sizes[index];
+        const auto& marker = layout.markers[index];
+        const auto icon = (row.egg ? 20 : 21) * scale;
+        const float font = size.font;
+        const auto& caption = marker.label == MarkerLayout::Label::Distance ? row.distance : row.caption;
+        const bool iconOnly = marker.label == MarkerLayout::Label::Icon;
+        const float tw = marker.label == MarkerLayout::Label::Distance ? size.distanceWidth : size.width;
+        const float th = iconOnly ? 0.f : size.height;
+        const float panelHalf = std::ceil(std::max(icon, th) / 2 + 1);
+        const float left = marker.left, y = marker.y;
+        const float x = std::round(left + icon / 2);
+        const float tx = std::round(marker.before ? left - tw - 4 : left + marker.padding);
+        const float ty = std::round(y - th / 2);
         // A single dark surface also covers the glyph and icon bounds used by
         // the attached window's clipping region as the camera turns.
         if (ui.overlay_rect_filled) {
-            const float l = std::floor(x - icon / 2 - 1);
-            const auto background = row.egg && row.special ? 0xd0533828u : 0xb52b2118u;
-            ui.overlay_rect_filled(ui.user, l, y - panelHalf, std::ceil(tx + tw + panelPad) - l, 2 * panelHalf, background, 0);
+            const float l = marker.before ? tx - 4 : std::floor(x - icon / 2 - 1);
+            const auto background = row.egg && row.special ? 0xd0533828u : crowded ? 0xc618100au : 0xb52b2118u;
+            const float right = iconOnly || marker.before
+                ? std::ceil(marker.arrow ? left + 39.f * scale + 1 : x + icon / 2 + 1)
+                : std::ceil(tx + tw + 4);
+            ui.overlay_rect_filled(ui.user, l, y - panelHalf, right - l, 2 * panelHalf, background, 0);
         }
         // Keep all font-atlas primitives together instead of alternating
         // with one portrait texture for every marker.
         if (textures && row.icon.handle.id)
-            layout.portraits.push_back({occupied.size() - 1, x, y});
+            layout.portraits.push_back({index, x, y});
         else if (row.egg)
             DrawEgg(ui, x, y, row.ink);
         else
             ui.overlay_circle(ui.user, x, y, 4 * scale, row.ink, 2);
-        if (arrow) {
-            const float angle = std::atan2(dy, dx);
+        if (marker.arrow) {
+            const float angle = marker.angle;
             const float hx = left + (30 + 5 * std::cos(angle)) * scale, hy = y + 5 * scale * std::sin(angle);
             for (float branch : {angle + 2.45f, angle - 2.45f})
                 ui.overlay_line(ui.user, hx, hy, hx + 8 * scale * std::cos(branch), hy + 8 * scale * std::sin(branch), row.ink, 2);
         }
+        if (iconOnly) continue;
         const auto outline = row.special ? 0xfaf5579cu : row.egg ? 0xf2050d14u : 0xfa12140au;
         const float stroke = row.special ? 1.15f : 1.0f;
         if (row.special) {
             for (float ox : {-stroke, stroke})
                 for (float oy : {-stroke, stroke})
-                    ui.overlay_text(ui.user, tx + ox, ty + oy, StringView(row.caption), outline, font);
+                    ui.overlay_text(ui.user, tx + ox, ty + oy, StringView(caption), outline, font);
         }
-        ui.overlay_text(ui.user, tx, ty, StringView(row.caption), row.ink, font);
+        ui.overlay_text(ui.user, tx, ty, StringView(caption), row.ink, font);
     }
     for (const auto& [index, x, y] : layout.portraits) {
         const auto& row = rows[index];
@@ -375,6 +527,7 @@ struct Plugin {
         Scan scan;
         HudIcons icons;
         MarkerLayout layout;
+        bool showCompact{};
         std::atomic_bool portraits{true};
         int portraitSetting{1};
         std::atomic_bool showNames{};
@@ -531,13 +684,15 @@ struct Plugin {
                 const auto metres = static_cast<int>(std::sqrt(square) + 0.5);
                 if (metres != mark->captionMetres || mark->captionNamed != showNames) {
                     mark->caption = Scanner::Caption(c.text, *mark, metres);
-                    if constexpr (hasFilters)
+                    if constexpr (hasFilters) {
+                        mark->distance = showNames ? mark->caption : std::string{};
                         if (showNames) mark->caption = c.scanner.NamedCaption(c.text, *mark);
+                    }
                     mark->captionMetres = metres;
                     mark->captionNamed = showNames;
                 }
                 next.push_back({view, mark->caption, Scanner::Color(*mark),
-                    mark->special, !Scanner::uniqueSpecies, icon, mark->id});
+                    mark->special, !Scanner::uniqueSpecies, icon, mark->id, mark->distance});
                 if (debug && completed) {
                     paths += !mark->icon.empty();
                     uploaded += icon.handle.id != 0;
@@ -649,6 +804,19 @@ struct Plugin {
             }
             if (overlay && c.ui->text_wrapped)
                 c.ui->text_wrapped(c.ui->user, StringView(c.scanner.Summary(c.text, *overlay)));
+            if (!drawing || !c.layout.compact) c.showCompact = false;
+            else if (c.ui->button_enabled && c.ui->begin_child && c.ui->end_child && c.ui->text_wrapped) {
+                const auto label = Scanner::CompactLabel(c.text, c.layout.compact, c.showCompact);
+                if (c.ui->button_enabled(c.ui->user, StringView(label + "###crowded-marker-info"), 0, 0, 1))
+                    c.showCompact = !c.showCompact;
+                if (c.showCompact) {
+                    const bool details = c.ui->begin_child(c.ui->user, StringView("marker-details"), 0, 184, 0) != 0;
+                    if (details) for (std::size_t i{}; i < overlay->rows.size(); ++i)
+                        if (c.layout.markers[i].label != MarkerLayout::Label::Full)
+                            c.ui->text_wrapped(c.ui->user, StringView(overlay->rows[i].caption));
+                    c.ui->end_child(c.ui->user);
+                }
+            }
             if (!changed) return;
             c.range.store(c.rangeSetting);
             c.portraits.store(c.portraitSetting != 0);

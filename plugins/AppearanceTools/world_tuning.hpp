@@ -12,11 +12,24 @@ struct Bindings {
     void *hero_manager{}, *runes{}, *systems{}, *skills{}, *preview{}, *preview_config{}, *preview_systems{};
     const void *rank_rows{}, *rank_value{}, *rank_limit{}, *rank_items{}, *rank_properties{}, *rune_table{}, *rune_skills{}, *system_skills{}, *sync_skills{};
 } t;
+#ifdef CABBIRD_COMBINED_APPEARANCE
+using Deltas = grade::Attributes;
+#include "../AppearanceSuite/world_grade.hpp"
+// Invoke clears the diagnostic on entry. Keep a failed step of a local
+// projection from being masked by a subsequent setter or entity sync.
+constexpr auto InvokeManaged = Call;
+constexpr auto Call = [](const void* method, ManagedObject* object, void** args, std::string& error) {
+    return error.empty() ? InvokeManaged(method, object, args, error) : nullptr;
+};
+#endif
 struct Record {
     Root hero, original_combat, original_display, applied_combat, applied_display, entity, synced_combat;
     Root original_runes, applied_runes, original_systems, applied_systems, original_skills, applied_skills, synced_skills;
     std::uint32_t level{}, applied_level{}, rank{}, applied_rank{};
     bool dirty{true}, overlaid{}, max_rank{};
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    tuning::State tuning;
+#endif
 };
 std::vector<std::unique_ptr<Record>> records;
 MethodHook base_hook, attr_hook;
@@ -99,6 +112,9 @@ void Capture(Record& r) {
     auto* hero = Value(r.hero);
     r.level = Read32(hero, sb.hero_stats[0]);
     r.rank = Read32(hero, sb.hero_stats[1]);
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    r.tuning.original = Read32(hero, sb.hero_stats[3]);
+#endif
     r.original_combat = Keep(Read(hero, t.combat)); r.original_display = Keep(Read(hero, t.display));
     r.original_runes = Keep(Read(hero, t.runes)); r.original_systems = Keep(Read(hero, t.systems)); r.original_skills = Keep(Read(hero, t.skills));
     r.overlaid = false; r.dirty = true;
@@ -124,6 +140,9 @@ void Capture(Record& r) {
 void BeforePopulate(Record& r) {
     if (!r.overlaid) return;
     auto* hero = Value(r.hero);
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    tuning::RestoreField(r.tuning, hero);
+#endif
     const auto lv = Read32(hero, sb.hero_stats[0]);
     if (lv == r.applied_level) api->field_set_value(hero, sb.hero_stats[0], &r.level); else r.level = lv;
     const auto rank = Read32(hero, sb.hero_stats[1]);
@@ -174,7 +193,9 @@ ManagedObject* CopyMap(ManagedObject* source, std::string& error) {
     }, error)) return nullptr;
     return copy;
 }
+#ifndef CABBIRD_COMBINED_APPEARANCE
 using Deltas = std::unordered_map<std::uint32_t, std::int64_t>;
+#endif
 bool PropertyDelta(ManagedObject* properties, int sign, Deltas& delta, std::string& error) {
     ManagedRoot root(*api, properties);
     auto* special = ReadStatic(t.special); ManagedRoot special_root(*api, special);
@@ -224,6 +245,9 @@ bool BuildCollections(Record& r, const Deltas& delta, Root& combat, Root& displa
     auto* module = api->object_new(t.module); if (!module) { error = "Local attribute module allocation failed"; return false; }
     ManagedRoot module_root(*api, module);
     Call(Method(t.module, ".ctor", {"System.Int32"}, "System.Void"), module, key, error);
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    if (!error.empty()) return false;
+#endif
     auto* submodules = original ? CopyMap(Read(original, t.submodules), error) : Read(module, t.submodules);
     if (!submodules || !error.empty()) return false;
     ManagedRoot submodules_root(*api, submodules); api->field_set_value(module, t.submodules, submodules);
@@ -254,11 +278,17 @@ bool BuildCollections(Record& r, const Deltas& delta, Root& combat, Root& displa
     Call(Method(api->object_get_class(submodules), "Add", {"System.Int32", "@ref"}, "System.Void"), submodules, sub_args, error);
     void* module_args[]{&basic, module};
     Call(Method(mk, "set_Item", {"System.Int32", "@ref"}, "System.Void"), modules, module_args, error);
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    if (!error.empty()) return false;
+#endif
     auto* empty = virtual_heroes::New(t.attr_proto, error); if (!empty) return false;
     ManagedRoot empty_root(*api, empty);
     auto* local = api->object_new(t.module_info); if (!local) { error = "Local attribute container allocation failed"; return false; }
     ManagedRoot local_root(*api, local); void* ctor_args[]{empty};
     Call(Method(t.module_info, ".ctor", {"Protocal.Cs.HeroAttrInfo"}, "System.Void"), local, ctor_args, error);
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    if (!error.empty()) return false;
+#endif
     api->field_set_value(local, t.modules, modules);
     combat = Keep(virtual_heroes::New(t.collection, error)); display = Keep(virtual_heroes::New(t.collection, error));
     if (!Value(combat) || !Value(display) || !error.empty()) return false;
@@ -289,7 +319,11 @@ bool SyncEntity(Record& r, std::uint32_t level, ManagedObject* combat, ManagedOb
     if (!duel_manager || True(t.nest_coop, duel_manager, error)) { r.entity.reset(); return error.empty(); }
     if (!error.empty()) return false;
     auto guid = Read64(Value(r.hero), sb.hero_guid); void* args[]{&guid};
-    auto* handle = Call(t.hero_entity, nullptr, args, error); if (!handle || !error.empty()) return error.empty();
+    auto* handle = Call(t.hero_entity, nullptr, args, error);
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    if (!handle) r.entity.reset();
+#endif
+    if (!handle || !error.empty()) return error.empty();
     ManagedRoot handle_root(*api, handle);
     auto* entity = Call(sb.handle_entity, handle, nullptr, error); if (!entity || !error.empty()) { r.entity.reset(); return error.empty(); }
     ManagedRoot entity_root(*api, entity);
@@ -301,6 +335,9 @@ bool SyncEntity(Record& r, std::uint32_t level, ManagedObject* combat, ManagedOb
     if (!actual_class) return true;
     ManagedRoot data_root(*api, data);
     if (Read64(data, sb.alive_guid) != guid || virtual_heroes::Id(data, "configId", error) != Read32(Value(r.hero), sb.hero_config)) return error.empty();
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    if (!tuning::Accepts(r.tuning, data)) return true;
+#endif
     if (virtual_heroes::Id(data, "level", error) != level) { void* level_args[]{&level}; Call(t.set_level, data, level_args, error); }
     const bool changed_entity = entity != Value(r.entity);
     if (changed_entity || combat != Value(r.synced_combat) || r.dirty) {
@@ -309,6 +346,12 @@ bool SyncEntity(Record& r, std::uint32_t level, ManagedObject* combat, ManagedOb
         // ToList, rather than reinitializing the entity, preserves live actions,
         // skill levels, current HP and the dynamic buff/effect state.
         auto* list = Call(Method(t.collection, "ToList", {}, "@ref"), combat, nullptr, error);
+#ifdef CABBIRD_COMBINED_APPEARANCE
+        if (!list || !error.empty()) {
+            if (error.empty()) error = "Hero combat attribute list is unavailable";
+            return false;
+        }
+#endif
         ManagedRoot list_root(*api, list); void* sync_args[]{&id, list};
         Call(t.sync_attrs, nullptr, sync_args, error);
         if (!error.empty()) return false;
@@ -321,9 +364,15 @@ bool SyncEntity(Record& r, std::uint32_t level, ManagedObject* combat, ManagedOb
         if (!error.empty()) return false;
         r.synced_skills = r.max_rank ? Keep(skills) : Root{};
     }
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    return tuning::Sync(r.tuning, handle, entity, data, error);
+}
+bool Update(Record& r, std::string& error, std::uint32_t tuning_owner) {
+#else
     return true;
 }
 bool Update(Record& r, std::string& error) {
+#endif
     auto* hero = Value(r.hero);
     if (r.overlaid && Read32(hero, sb.hero_stats[0]) != r.applied_level) {
         r.level = Read32(hero, sb.hero_stats[0]);
@@ -339,7 +388,20 @@ bool Update(Record& r, std::string& error) {
         if (!r.dirty && r.max_rank && r.applied_level == level) rank = r.applied_rank;
         else if (!RankLimit(config, level, r.rank, rank, error)) return false;
     }
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    const auto guid = Read64(hero, sb.hero_guid);
+    const auto trial_entry = virtual_heroes::created.find(guid);
+    const bool trial_hero = trial_entry != virtual_heroes::created.end();
+    const auto grade = trial_hero ? virtual_heroes::options.grade : Read32(hero, sb.hero_stats[3]);
+    if (trial_hero || !r.tuning.plan.enabled || grade != settings::kMaxGrade) {
+        if (r.tuning.original != grade) r.dirty = true;
+        r.tuning.original = grade;
+    }
+    const bool rebuild = r.dirty || r.max_rank != hero_max_rank || r.applied_rank != rank || r.applied_level != level ||
+        r.tuning.plan.owner != tuning_owner || (tuning_owner && Read32(hero, sb.hero_stats[3]) != settings::kMaxGrade);
+#else
     const bool rebuild = r.dirty || r.max_rank != hero_max_rank || r.applied_rank != rank || r.applied_level != level;
+#endif
     if (rebuild) {
         Deltas delta;
         auto source_config = config, source_level = r.level, source_rank = r.rank;
@@ -365,6 +427,18 @@ bool Update(Record& r, std::string& error) {
                 !TalentProperties(config, rank, Value(runes), 1, delta, error) ||
                 !TalentSkills(r, config, rank, Value(runes), source_config, source_rank, source_runes, systems, skills, error)) return false;
         }
+#ifdef CABBIRD_COMBINED_APPEARANCE
+        tuning::Plan plan{tuning_owner != 0, tuning_owner};
+        if (plan.enabled) {
+            auto source_grade = r.tuning.original;
+            if (trial_hero) {
+                auto* source = Value(trial_entry->second.attribute_source);
+                auto* baseline = Find(source);
+                source_grade = baseline ? baseline->tuning.original : Read32(source, sb.hero_stats[3]);
+            }
+            if (!tuning::Prepare(config, r.tuning.original, source_config, source_grade, trial_hero, delta, plan, error)) return false;
+        }
+#endif
         Root combat, display;
         if (std::any_of(delta.begin(), delta.end(), [](const auto& entry) { return entry.second != 0; })) {
             if (!BuildCollections(r, delta, combat, display, error)) return false;
@@ -377,6 +451,14 @@ bool Update(Record& r, std::string& error) {
         r.applied_level = level; r.applied_rank = rank; r.max_rank = hero_max_rank;
         api->field_set_value(hero, sb.hero_stats[0], &r.applied_level);
         api->field_set_value(hero, sb.hero_stats[1], &r.applied_rank);
+#ifdef CABBIRD_COMBINED_APPEARANCE
+        if (plan.enabled) {
+            auto grade_value = settings::kMaxGrade;
+            api->field_set_value(hero, sb.hero_stats[3], &grade_value);
+        }
+        else tuning::RestoreField(r.tuning, hero);
+        r.tuning.plan = std::move(plan);
+#endif
         api->field_set_value(hero, t.combat, Value(r.applied_combat));
         api->field_set_value(hero, t.display, Value(r.applied_display));
         for (const auto& [field, value] : {std::pair{t.runes, Value(r.applied_runes)},
@@ -399,9 +481,18 @@ std::string RestoreRecords() {
     return first_error;
 }
 bool Tick(std::string& error) {
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    std::uint32_t tuning_owner{};
+    if (!tuning::LocalOwner(tuning_owner, error)) return false;
+    if (!hero_max_level && !hero_max_rank && !tuning_owner) {
+#else
     if (!hero_max_level && !hero_max_rank) {
+#endif
         error = RestoreRecords();
         if (!error.empty()) return false;
+#ifdef CABBIRD_COMBINED_APPEARANCE
+        if (tuning::AwaitingRestore(records)) return true;
+#endif
         records.clear(); return true;
     }
     if (!base_hook.Healthy() || !attr_hook.Healthy()) {
@@ -421,6 +512,29 @@ bool Tick(std::string& error) {
     for (auto it = records.begin(); it != records.end();) {
         if (present.contains(Value((*it)->hero))) { ++it; continue; }
         BeforePopulate(**it);
+#ifdef CABBIRD_COMBINED_APPEARANCE
+        auto& previous = **it;
+        if (Value(previous.tuning.live.data)) {
+            // A store rebuild may replace only HeroData, keeping the same
+            // entity. Retain ownership of our live effects until it is gone.
+            auto* old = Value(previous.hero);
+            const auto guid = Read64(old, sb.hero_guid);
+            const auto replacement = std::find_if(heroes.begin(), heroes.end(), [&](const auto& candidate) {
+                auto* next = Value(candidate.value);
+                return next && Read64(next, sb.hero_guid) == guid &&
+                    Read32(next, sb.hero_config) == Read32(old, sb.hero_config) &&
+                    IsLocalHero(guid, Read32(next, sb.hero_owner), previous.tuning.live.owner);
+            });
+            if (replacement != heroes.end()) {
+                previous.hero = Keep(Value(replacement->value));
+                previous.entity.reset();
+                Capture(previous);
+                ++it;
+                continue;
+            }
+            if (!SyncEntity(previous, previous.level, Value(previous.original_combat), Value(previous.original_skills), error)) return false;
+        }
+#endif
         it = records.erase(it);
     }
     for (auto& entry : heroes) {
@@ -430,16 +544,29 @@ bool Tick(std::string& error) {
         // until native attribute modules arrive, rather than publishing half a refresh.
         if (!Read(hero, t.hero_modules) || !Read(hero, t.combat) || !Read(hero, t.display)) continue;
         auto* r = Find(hero);
+#ifdef CABBIRD_COMBINED_APPEARANCE
+        const auto owner = tuning_owner && IsLocalHero(Read64(hero, sb.hero_guid), Read32(hero, sb.hero_owner), tuning_owner)
+            ? tuning_owner : 0;
+        if (!owner && !hero_max_level && !hero_max_rank && !r) continue;
+#endif
         if (!r) {
             auto created = std::make_unique<Record>(); created->hero = Keep(hero); Capture(*created);
             r = created.get(); records.push_back(std::move(created));
         }
+#ifdef CABBIRD_COMBINED_APPEARANCE
+        if (!Update(*r, error, owner)) return false;
+#else
         if (!Update(*r, error)) return false;
+#endif
     }
     return true;
 }
 bool Stop(std::string& error) {
     auto first_error = RestoreRecords();
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    if (!first_error.empty()) { error = first_error; return false; }
+    if (tuning::AwaitingRestore(records)) { error = "Hero tuning skill is still loading"; return false; }
+#endif
     records.clear();
     std::string base_error, attr_error;
     const bool base_removed = base_hook.Remove(base_error);
@@ -447,6 +574,9 @@ bool Stop(std::string& error) {
     if (first_error.empty()) first_error = !base_removed ? base_error : attr_error;
     // A failed drain still owns callbacks, so retain their bindings for Stop's retry.
     if (base_removed && attr_removed) { t = {}; original_base = original_attr = nullptr; }
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    if (base_removed && attr_removed) { tuning::g = {}; tuning::suspended = false; }
+#endif
     error = first_error;
     return base_removed && attr_removed && error.empty();
 }

@@ -20,6 +20,10 @@ constexpr CabbirdStatusV1 Status(std::uint32_t code) noexcept {return {code,0,{}
 template<class T> bool Service(const T* table,std::uint32_t version=1) {
     return table && table->struct_size>=sizeof(T) && table->service_version==version;
 }
+bool UiService(const CabbirdUiServiceV1* ui) {
+    return ui && ui->struct_size >= offsetof(CabbirdUiServiceV1, combo) + sizeof(ui->combo) &&
+           ui->service_version == 1;
+}
 struct Context {
     explicit Context(const CabbirdHostApiV1* host):text(host){}
     Localizer text; ConfigSaveQueue saves;
@@ -30,6 +34,8 @@ struct Context {
     const CabbirdGameLifecycleServiceV1* lifecycle{};
     CabbirdGenerationHandleV1 window{},cleanup{};
     CabbirdUnityMethodHookInfoV1 hook{sizeof(hook)}; Method syncMethod{};
+    std::atomic<bool> cardsRequested{};
+    double cardWait{};
     std::atomic<bool> active{}; bool installNeeded{true};
     std::mutex mutex; Settings settings; Engine engine,display; std::deque<Action> actions;
     enum class Import { Idle, Reading, Ready, Applied, Failed };
@@ -133,6 +139,15 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw,const CabbirdIl2CppApiV2* api) n
             const bool rescan=c.engine.options.excludeWorking!=settings.excludeWorking;
             c.engine.Configure(settings);if(rescan&&!c.engine.catalog.empty())c.engine.Scan(b,true);
         }
+        c.cardWait = std::max(0.,c.cardWait-w.dt);
+        if (owner && c.cardWait==0 && c.cardsRequested.exchange(false)) {
+            c.cardWait = 1;
+            try { c.engine.stock=b.ReadCards(); }
+            catch (const std::exception& e) {
+                c.engine.stock.reset();
+                if (c.lastFailure!=e.what()) { c.lastFailure=e.what(); Log(c,e.what()); }
+            }
+        }
         // The incremental preview is optional. A hook conflict must not
         // prevent direct, account-bound reads of the current store.
         if (owner && c.installNeeded) {
@@ -204,7 +219,7 @@ void Persist(Context& c,const Settings& settings){
 std::string Format(Context& c,const char* key,const char* english,std::initializer_list<std::string> args){
     std::vector<std::string_view> views;for(const auto& arg:args)views.push_back(arg);return c.text.Format(key,english,views);
 }
-void Print(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* english){ui->text(ui->user,StringView(c.text.Text(key,english)));}
+void Print(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* english){ui->text_wrapped(ui->user,StringView(c.text.Text(key,english)));}
 void Button(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* english,Action action,bool enabled=true){
     if(ui->button_enabled(ui->user,StringView(c.text.Text(key,english)),0,0,enabled))Enqueue(c,action);
 }
@@ -215,7 +230,7 @@ void Combo(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* e
     auto index=static_cast<std::size_t>(selected);if(ui->combo(ui->user,StringView(c.text.Text(key,english)),views.data(),views.size(),&index)){selected=static_cast<int>(index);changed=true;}
 }
 void Input(Context& c,const CabbirdUiServiceV1* ui,const char* key,const char* english,std::string& value,bool& changed){
-    std::array<char,512> buffer{};std::memcpy(buffer.data(),value.data(),std::min(value.size(),buffer.size()-1));
+    std::array<char,513> buffer{};std::memcpy(buffer.data(),value.data(),std::min(value.size(),buffer.size()-1));
     if(ui->input_text(ui->user,StringView(c.text.Text(key,english)),buffer.data(),buffer.size(),0)){value=buffer.data();changed=true;}
 }
 void DrawProgress(Context& c, const CabbirdUiServiceV1* ui, const Engine& d) {
@@ -237,14 +252,14 @@ void DrawProgress(Context& c, const CabbirdUiServiceV1* ui, const Engine& d) {
         const auto scene = d.scene.abyss ? c.text.Text("mode.abyss", "Abyss")
                          : d.scene.dungeon ? c.text.Text("mode.daily", "Daily")
                                            : c.text.Text("scene.world", "World");
-        ui->text(ui->user, StringView(Format(c, "stats.stage", "{0} / {1}", {scene,stage})));
+        ui->text_wrapped(ui->user, StringView(Format(c, "stats.stage", "{0} / {1}", {scene,stage})));
         if (d.batch) {
             std::string names;
             for (const auto& slot : d.batch->slots) {
                 if (!names.empty()) names += " / ";
                 names += slot.name.empty() ? std::to_string(slot.species) : slot.name;
             }
-            if (!names.empty()) ui->text(ui->user, StringView(Format(c, "stats.batch", "Current batch: {0}", {names})));
+            if (!names.empty()) ui->text_wrapped(ui->user, StringView(Format(c, "stats.batch", "Current batch: {0}", {names})));
         }
     }
     if (d.notices.empty()) return;
@@ -259,7 +274,7 @@ void DrawProgress(Context& c, const CabbirdUiServiceV1* ui, const Engine& d) {
     for (std::size_t i = 0; i < count; ++i) {
         const auto& notice = d.notices[d.notices.size() - 1 - i];
         const auto named = [&](const char* key,const char* english){
-            ui->text(ui->user,StringView(Format(c,key,english,{notice.name})));
+            ui->text_wrapped(ui->user,StringView(Format(c,key,english,{notice.name})));
         };
         switch (notice.event) {
         case Event::Evolving: named("event.evolving","Evolving to {0}"); break;
@@ -273,13 +288,13 @@ void DrawProgress(Context& c, const CabbirdUiServiceV1* ui, const Engine& d) {
         case Event::Full: Print(c,ui,"event.full","Hatcheries full, checking again in 30 seconds"); break;
         case Event::MissingCard: Print(c,ui,"event.card","Restock the selected hatching cards"); break;
         case Event::Remaining:
-            ui->text(ui->user,StringView(Format(c,"event.left","{0} unfinished species, see Acquisition",{std::to_string(notice.value)})));
+            ui->text_wrapped(ui->user,StringView(Format(c,"event.left","{0} unfinished species, see Acquisition",{std::to_string(notice.value)})));
             break;
         case Event::Nearby:
-            ui->text(ui->user,StringView(Format(c,"event.nearby","Nearby targets {0}  {1}",{std::to_string(notice.value),notice.name})));
+            ui->text_wrapped(ui->user,StringView(Format(c,"event.nearby","Nearby targets {0}  {1}",{std::to_string(notice.value),notice.name})));
             break;
-        case Event::Progress: ui->text(ui->user,StringView(Format(c,"event.progress","Catalog gain: {0}",{std::to_string(notice.value)}))); break;
-        case Event::Unconfirmed: ui->text(ui->user,StringView(Format(c,"event.missed","Slot {0}: cast unconfirmed",{std::to_string(notice.value)}))); break;
+        case Event::Progress: ui->text_wrapped(ui->user,StringView(Format(c,"event.progress","Catalog gain: {0}",{std::to_string(notice.value)}))); break;
+        case Event::Unconfirmed: ui->text_wrapped(ui->user,StringView(Format(c,"event.missed","Slot {0}: cast unconfirmed",{std::to_string(notice.value)}))); break;
         case Event::Complete: Print(c,ui,"event.complete","All active skill tasks completed"); break;
         case Event::SingleDone: Print(c,ui,"event.step","Step finished"); break;
         case Event::Swapped: Print(c,ui,"event.swapped","Formation confirmed"); break;
@@ -287,7 +302,7 @@ void DrawProgress(Context& c, const CabbirdUiServiceV1* ui, const Engine& d) {
         case Event::Cast: Print(c,ui,"event.cast","Cast confirmed"); break;
         case Event::Stopped: Print(c,ui,"event.stop","Stopped"); break;
         case Event::ModeChanged: Print(c,ui,"event.mode","Mode changed"); break;
-        case Event::Stalled: ui->text(ui->user,StringView(Format(c,"event.stall","No progress for {0} runs",{std::to_string(notice.value)}))); break;
+        case Event::Stalled: ui->text_wrapped(ui->user,StringView(Format(c,"event.stall","No progress for {0} runs",{std::to_string(notice.value)}))); break;
         }
     }
 }
@@ -296,66 +311,92 @@ struct UiEnd {
     void (CABBIRD_CALL *end)(void*);
     ~UiEnd() { end(ui->user); }
 };
+void Cards(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& s,bool& changed) {
+    c.cardsRequested.store(true);
+    auto& cards = s.cards;
+    if (ui->button_enabled(ui->user,StringView(c.text.Text("set.ball_auto","Follow current card, then highest stock")),
+                           0,0,cards.fixed!=0)) {
+        cards.fixed=0;
+        changed=true;
+    }
+    if (ui->input_uint32(ui->user,StringView(c.text.Text("set.ball_id","Fixed card ID (0 = auto)")),&cards.fixed,1,10)) {
+        cards.fixed=std::min(cards.fixed,99999999u);
+        changed=true;
+    }
+    Input(c,ui,"set.ball_list","Auto IDs (comma separated, overrides checkboxes)",cards.list,changed);
+    if (cards.fixed && std::find(CardIds.begin(),CardIds.end(),cards.fixed)==CardIds.end())
+        Print(c,ui,"error.card_id","Enter a listed card ID");
+    else if (!cards.fixed && !cards.Mask())
+        Print(c,ui,"error.card_list","Use listed IDs separated by commas or spaces");
+    else if (d.stock && !cards.Pick(0,*d.stock))
+        Print(c,ui,"error.card","Select a capture card with remaining stock");
+    const std::array<std::string,CardIds.size()> names{
+        c.text.Text("card.1000001","Ordinary card"),c.text.Text("card.1000002","Curious card"),
+        c.text.Text("card.1000003","Precious card"),c.text.Text("card.1000004","Shining card"),
+        c.text.Text("card.1000005","Gilded card"),c.text.Text("card.1000006","Superb card"),
+        c.text.Text("card.1000007","Exquisite card"),c.text.Text("card.1000008","Outstanding card"),
+        c.text.Text("card.1000009","Flawless card"),c.text.Text("card.1000091","Prismatic card")};
+    ui->text_wrapped(ui->user,StringView(c.text.Text("set.allowed","Click to fix a card, check to allow in auto mode (none = all)")));
+    if (!ui->begin_table(ui->user,StringView("##ksa_cards"),2,CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP,0,0)) return;
+    UiEnd table{ui,ui->end_table};
+    for (std::size_t i=0;i<CardIds.size();++i) {
+        ui->table_next_row(ui->user);
+        ui->table_next_column(ui->user);
+        const auto id=std::to_string(CardIds[i]);
+        const auto label=(d.stock ? Format(c,"card.stock","{0} x{1}",{names[i],std::to_string((*d.stock)[i])}) : names[i])+"###pick"+id;
+        const bool selectedCard = cards.fixed == CardIds[i];
+        if (ui->button_selected
+                ? ui->button_selected(ui->user,StringView(label),0,0,selectedCard,!selectedCard)
+                : ui->button_enabled(ui->user,StringView(label),0,0,!selectedCard)) {
+            cards.fixed=CardIds[i];
+            changed=true;
+        }
+        ui->table_next_column(ui->user);
+        const auto bit=1u<<i;
+        int selected=(cards.allowed & bit)!=0;
+        if (ui->checkbox(ui->user,StringView(id),&selected)) {
+            cards.allowed = selected ? cards.allowed|bit : cards.allowed&~bit;
+            changed=true;
+        }
+    }
+}
 void ShowCoverage(Context& c,const CabbirdUiServiceV1* ui,const Engine& d) {
     if (d.unverified) ui->text_wrapped(ui->user,StringView(Format(c,"stats.unverified",
         "No live task for {0} species. Open the catalog and rescan to verify remaining progress",
         {std::to_string(d.unverified)})));
 }
 void Controls(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& s,bool& changed){
+    if (s.FillEnabled()) {
+        std::string steps;
+        if (s.autoEvolve) steps = c.text.Text("spend.evolve", "Evolution materials");
+        if (s.autoCapture) {
+            if (!steps.empty()) steps += " / ";
+            steps += c.text.Text("spend.capture", "Capture cards");
+        }
+        if (s.autoHatch) {
+            if (!steps.empty()) steps += " / ";
+            steps += c.text.Text("spend.hatch", "Eggs and hatching cards");
+        }
+        ui->text_wrapped(ui->user,StringView(Format(c, "spend.summary", "Acquisitions can spend {0}", {steps})));
+    }
     if (ui->button_enabled(ui->user,StringView(c.text.Text("guide.title","Quick Start")),0,0,1)) {
         s.showGuide = !s.showGuide;
         changed = true;
-    }
-    if (s.showGuide) {
-        ui->text_wrapped(ui->user,StringView(c.text.Text("guide.step1",
-            "1. Scan the catalog and review the planned batches. Working Kibo are excluded by default")));
-        ui->text_wrapped(ui->user,StringView(c.text.Text("guide.step2",
-            "2. Daily Entrust swaps overworld Kibo and exits after each run. Abyss uses a separate formation and retries until the batch changes")));
-        ui->text_wrapped(ui->user,StringView(c.text.Text("guide.step3",
-            "3. Start the workflow. Each batch casts skills in up to three slots. Allow duplicates to train multiple Kibo of one species")));
-        ui->text_wrapped(ui->user,StringView(c.text.Text("guide.note",
-            "Optional acquisitions spend resources after the last batch. Stop cancels future actions and leaves submitted requests to settle")));
     }
     Button(c,ui,"action.scan","Scan Catalog & Kibo",Action::Scan,!d.running && !d.settling);
     ui->same_line(ui->user,0,8);
     if (s.FillEnabled()) Button(c,ui,"action.start_fill","Start with selected acquisitions",Action::Start,!d.running && !d.settling);
     else Button(c,ui,"action.start","Start Workflow",Action::Start,!d.running && !d.settling);
     ui->same_line(ui->user,0,8);Button(c,ui,"action.stop","Stop",Action::Stop,d.running);
-    Combo(c,ui,"cfg.farm_mode","Mode",s.farmMode,{{"mode.daily","Daily Entrust"},{"mode.abyss","Abyss"}},changed);
-    if(!s.farmMode){
-        Input(c,ui,"cfg.keyword","Dungeon Keyword",s.dungeonKeyword,changed);
-        changed|=ui->input_uint32(ui->user,StringView(c.text.Text("cfg.dungeon_id","Dungeon ID Override (0=auto)")),&s.dungeonIdOverride,1,100)!=0;
-        Combo(c,ui,"cfg.enter_mode","Entry Route",s.enterMode,{{"enter.auto","Auto"},{"enter.multi","MultiCampaign"},{"enter.entrust","EnterEntrust"},{"enter.campaign","CampaignCreate"}},changed);
-    }
-    auto check=[&](const char* key,const char* fallback,bool& flag){int value=flag; if(ui->checkbox(ui->user,StringView(c.text.Text(key,fallback)),&value)){flag=value!=0;changed=true;}};
-    check("cfg.exclude_working","Exclude Working Kibo",s.excludeWorking);
-    check("cfg.allow_dup","Allow Same Species in Multiple Slots",s.allowDuplicateSpecies);
-    check("cfg.evolve","Evolve eligible Kibo and spend evolution materials",s.autoEvolve);
-    check("cfg.capture","Move to spawns and spend the selected capture card",s.autoCapture);
-    check("cfg.hatch","Queue one unlocked egg and its card per missing species",s.autoHatch);
-    if (s.FillEnabled()) {
-        ui->text_wrapped(ui->user,StringView(c.text.Text("cfg.sequence",
-            "Repeat selected steps in the order shown, spending resources for each missing species")));
-        Button(c,ui,"action.acquire","Run selected acquisitions only",Action::Acquire,!d.running && !d.settling && !changed);
-    }
-    if (d.settling) Print(c,ui,"error.settling","Resolve the previous capture before starting another run");
-    auto number=[&](const char* key,const char* fallback,double& v,double lo,double hi){
-        if(ui->input_double(ui->user,StringView(c.text.Text(key,fallback)),&v,.05,.5)){v=std::isfinite(v)?std::clamp(v,lo,hi):lo;changed=true;}
-    };
-    number("cfg.swap_delay","Swap Delay (s)",s.swapDelay,.05,10);number("cfg.enter_wait","Entry Wait (s)",s.enterWait,.1,20);
-    number("cfg.cast_delay","Cast Delay (s)",s.castDelay,.02,10);number("cfg.exit_wait","Exit Wait (s)",s.exitWait,.2,20);
-    std::uint32_t stalls=static_cast<std::uint32_t>(s.stallLimit);
-    if(ui->input_uint32(ui->user,StringView(c.text.Text("cfg.stall_limit","No-progress Limit")),&stalls,1,5)){s.stallLimit=static_cast<int>(std::clamp(stalls,1u,20u));changed=true;}
-    check("cfg.show_debug_tab","Show Step Tests",s.showDebugTab);
-    ui->separator(ui->user);
-    ui->text(ui->user,StringView(Format(c,"stats.runs","Runs: {0} | Confirmed casts: {1} | Stalls: {2}",{std::to_string(d.runs),std::to_string(d.casts),std::to_string(d.stalls)})));
-    if(!s.farmMode && !d.resolvedName.empty())ui->text(ui->user,StringView(Format(c,"stats.dungeon","Dungeon: {0} [{1}]",{d.resolvedName,std::to_string(d.Target())})));
-    DrawProgress(c, ui, d);
+    if (d.running || !d.notices.empty() || d.runs || d.casts || d.stalls)
+        ui->text_wrapped(ui->user,StringView(Format(c,"stats.runs","Runs: {0} | Confirmed casts: {1} | Stalls: {2}",{std::to_string(d.runs),std::to_string(d.casts),std::to_string(d.stalls)})));
+    if(!s.farmMode && !d.resolvedName.empty())ui->text_wrapped(ui->user,StringView(Format(c,"stats.dungeon","Dungeon: {0} [{1}]",{d.resolvedName,std::to_string(d.Target())})));
     ShowCoverage(c,ui,d);
     if (d.observedOnly) Print(c,ui,"error.preview","Sync preview only; live catalog unavailable");
-    if (d.incomplete) ui->text(ui->user,StringView(Format(c,"error.incomplete",
+    if (d.incomplete) ui->text_wrapped(ui->user,StringView(Format(c,"error.incomplete",
         "Missing task chains for {0} eligible species; rescan",{std::to_string(d.incomplete)})));
     if (!d.sourceError.empty()) Print(c,ui,"error.sources","Acquisition data unavailable, rebind and scan again");
+    if (d.settling) Print(c,ui,"error.settling","Resolve the previous capture before starting another run");
     if(!d.error.empty()){
         const bool catalog=d.error.find("catalog")!=std::string::npos;
         if (d.error.find("stall limit") != std::string::npos) Print(c,ui,"error.stall","Stopped: no catalog progress");
@@ -374,6 +415,45 @@ void Controls(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& 
         else if (catalog) Print(c,ui,"error.catalog","Live skill catalog incomplete; rescan before continuing");
         else Print(c,ui,"error.action","Action failed; see plugin log");
     }
+    DrawProgress(c, ui, d);
+    if (s.showGuide) {
+        ui->text_wrapped(ui->user,StringView(c.text.Text("guide.step1",
+            "1. Scan the catalog and review the planned batches. Working Kibo are excluded by default")));
+        ui->text_wrapped(ui->user,StringView(c.text.Text("guide.step2",
+            "2. Daily Entrust swaps overworld Kibo and exits after each run. Abyss uses a separate formation and retries until the batch changes")));
+        ui->text_wrapped(ui->user,StringView(c.text.Text("guide.step3",
+            "3. Start the workflow. Each batch casts skills in up to three slots. Allow duplicates to train multiple Kibo of one species")));
+        ui->text_wrapped(ui->user,StringView(c.text.Text("guide.note",
+            "Optional acquisitions spend resources after the last batch. Stop cancels future actions and leaves submitted requests to settle")));
+    }
+    ui->separator(ui->user);
+    Combo(c,ui,"cfg.farm_mode","Mode",s.farmMode,{{"mode.daily","Daily Entrust"},{"mode.abyss","Abyss"}},changed);
+    if(!s.farmMode){
+        Input(c,ui,"cfg.keyword","Dungeon Keyword",s.dungeonKeyword,changed);
+        changed|=ui->input_uint32(ui->user,StringView(c.text.Text("cfg.dungeon_id","Dungeon ID Override (0=auto)")),&s.dungeonIdOverride,1,100)!=0;
+        Combo(c,ui,"cfg.enter_mode","Entry Route",s.enterMode,{{"enter.auto","Auto"},{"enter.multi","MultiCampaign"},{"enter.entrust","EnterEntrust"},{"enter.campaign","CampaignCreate"}},changed);
+    }
+    auto check=[&](const char* key,const char* fallback,bool& flag){int value=flag; if(ui->checkbox(ui->user,StringView(c.text.Text(key,fallback)),&value)){flag=value!=0;changed=true;}};
+    check("cfg.exclude_working","Exclude Working Kibo",s.excludeWorking);
+    check("cfg.allow_dup","Allow Same Species in Multiple Slots",s.allowDuplicateSpecies);
+    check("cfg.evolve","Evolve eligible Kibo (uses materials)",s.autoEvolve);
+    check("cfg.capture","Travel and catch (uses cards)",s.autoCapture);
+    check("cfg.hatch","Hatch missing Kibo (uses eggs and cards)",s.autoHatch);
+    if (s.autoHatch) Print(c,ui,"cfg.hatch_limit","Up to one unlocked egg and its card per missing species");
+    if (s.FillEnabled()) {
+        ui->text_wrapped(ui->user,StringView(c.text.Text("cfg.sequence",
+            "Repeat selected steps in the order shown, spending resources for each missing species")));
+        Button(c,ui,"action.acquire","Run selected acquisitions only",Action::Acquire,!d.running && !d.settling && !changed);
+    }
+    auto number=[&](const char* key,const char* fallback,double& v,double lo,double hi){
+        if(ui->input_double(ui->user,StringView(c.text.Text(key,fallback)),&v,.05,.5)){v=std::isfinite(v)?std::clamp(v,lo,hi):lo;changed=true;}
+    };
+    number("cfg.swap_delay","Swap Delay (s)",s.swapDelay,.05,10);number("cfg.enter_wait","Entry Wait (s)",s.enterWait,.1,20);
+    number("cfg.cast_delay","Cast Delay (s)",s.castDelay,.02,10);number("cfg.exit_wait","Exit Wait (s)",s.exitWait,.2,20);
+    std::uint32_t stalls=static_cast<std::uint32_t>(s.stallLimit);
+    if(ui->input_uint32(ui->user,StringView(c.text.Text("cfg.stall_limit","No-progress Limit")),&stalls,1,5)){s.stallLimit=static_cast<int>(std::clamp(stalls,1u,20u));changed=true;}
+    check("cfg.show_debug_tab","Show Step Tests",s.showDebugTab);
+
 }
 std::string SourceLabel(Context& c,const Gap& gap) {
     if (gap.kind == Source::Gift) return c.text.Text("source.gift","Story or affinity gift");
@@ -458,38 +538,92 @@ void AcquisitionLog(Context& c,const CabbirdUiServiceV1* ui,const Engine& d) {
 }
 void Workflow(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& s,bool& changed){
     Button(c,ui,"action.scan","Scan Catalog & Kibo",Action::Scan,!d.running && !d.settling);
+    if (d.running) { ui->same_line(ui->user,0,8); Button(c,ui,"action.stop","Stop",Action::Stop); }
     const auto working = std::count_if(d.pets.begin(),d.pets.end(),[](const Pet& p){ return p.working; });
-    ui->text(ui->user,StringView(Format(c,"stats.inventory","Owned: {0} | Idle: {1} | Working: {2}",
+    ui->text_wrapped(ui->user,StringView(Format(c,"stats.inventory","Owned: {0} | Idle: {1} | Working: {2}",
         {std::to_string(d.pets.size()),std::to_string(d.pets.size()-working),std::to_string(working)})));
     int done{},missing{},todo{};for(const auto& e:d.catalog){done+=e.done;missing+=!e.done&&e.available.empty();todo+=!e.done&&!e.available.empty();}
-    ui->text(ui->user,StringView(Format(c,"stats.catalog","Catalog: {0} | Ready: {1} | Missing: {2} | Done: {3}",{std::to_string(d.catalog.size()),std::to_string(todo),std::to_string(missing),std::to_string(done)})));
-    ui->text(ui->user,StringView(Format(c,"stats.plan","Batches: {0} | Planned runs: {1}",{std::to_string(d.plan.batches),std::to_string(d.plan.runs)})));
+    ui->text_wrapped(ui->user,StringView(Format(c,"stats.catalog","Catalog: {0} | Ready: {1} | Missing: {2} | Done: {3}",{std::to_string(d.catalog.size()),std::to_string(todo),std::to_string(missing),std::to_string(done)})));
     ShowCoverage(c,ui,d);
     if (d.acquisition) SummaryLine(c,ui,*d.acquisition);
-    if(ui->begin_table(ui->user,StringView("##ksa_plan"),5,CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP,0,180)){
-        UiEnd table{ui,ui->end_table};
-        ui->table_next_row(ui->user);
-        for(const auto& label:std::array<std::pair<const char*,const char*>,5>{{{"col.batch","Batch"},{"col.slot1","Slot 1"},{"col.slot2","Slot 2"},{"col.slot3","Slot 3"},{"col.runs","Runs"}}}){ui->table_next_column(ui->user);Print(c,ui,label.first,label.second);}
-        for(const auto& batch:d.plan.preview){
-            ui->table_next_row(ui->user);ui->table_next_column(ui->user);ui->text(ui->user,StringView(std::to_string(batch.index)));
-            for(std::size_t i{};i<3;++i){ui->table_next_column(ui->user);if(i<batch.slots.size()){const auto& sl=batch.slots[i];ui->text(ui->user,StringView(Format(c,"wf.slot","{0} ({1}/{2})",{sl.name,std::to_string(sl.count),std::to_string(sl.target)})));}}
-            ui->table_next_column(ui->user);ui->text(ui->user,StringView(std::to_string(batch.runs)));
-        }
-    }
     Combo(c,ui,"wf.view","Catalog View",s.view,{{"view.todo","Ready"},{"view.missing","Missing"},{"view.done","Done"},{"view.all","All"},{"view.unowned","Unowned"}},changed);
     Input(c,ui,"wf.filter","Filter by Name/ID",s.filter,changed);
-    if(ui->begin_table(ui->user,StringView("##ksa_catalog"),7,CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP,0,220)){
-        UiEnd table{ui,ui->end_table};
-        ui->table_next_row(ui->user);
-        for(const auto& label:std::array<std::pair<const char*,const char*>,7>{{{"col.kibo","Kibo"},{"col.id","ID"},{"col.progress","Progress"},{"col.remaining","Left"},{"col.idle","Idle"},{"col.working","Working"},{"col.source","Source"}}}){ui->table_next_column(ui->user);Print(c,ui,label.first,label.second);}
-        int shown{};for(const auto& e:d.catalog)if(Visible(e,s.view,s.filter)&&shown++<300){
-            ui->table_next_row(ui->user);
-            for(const auto& cell:std::array<std::string,6>{e.name,std::to_string(e.species),Format(c,"wf.progress","{0}/{1}",{std::to_string(e.count),std::to_string(e.target)}),std::to_string(e.remaining),std::to_string(e.available.size()),std::to_string(e.working)}){ui->table_next_column(ui->user);ui->text(ui->user,StringView(cell));}
-            ui->table_next_column(ui->user);
-            if (const auto* gap = d.acquisition ? d.acquisition->Find(e.species) : nullptr)
-                ui->text_wrapped(ui->user,StringView(SourceLabel(c,*gap)));
-        }
+    if (!s.filter.empty() && ui->button_enabled(ui->user,StringView(c.text.Text("wf.clear","Clear search")),0,0,1)) {
+        s.filter.clear();
+        changed = true;
     }
+    const bool matches = std::any_of(d.catalog.begin(), d.catalog.end(),
+        [&](const Entry& row){ return Visible(row,s.view,s.filter); });
+    if (!matches) {
+        if (d.catalog.empty()) Print(c,ui,"wf.empty","Scan the catalog to view tasks");
+        else Print(c,ui,"wf.no_match","No matching tasks, change the view or search");
+    }
+    float width = 0, height = 0;
+    if (ui->get_window_size) ui->get_window_size(ui->user,&width,&height);
+    const float listHeight = std::clamp(height * .43f, 184.0f, 480.0f);
+    const bool compact = width < 800;
+    const auto pane = [&](const char* id, const auto& draw) {
+        if (!ui->begin_child || !ui->end_child) { draw(); return; }
+        const auto visible = ui->begin_child(ui->user,StringView(id),0,listHeight,0);
+        UiEnd end{ui,ui->end_child};
+        if (visible) draw();
+    };
+    if (matches) pane("##ksa_catalog_rows", [&] {
+        if (compact) {
+            for (const auto& e : d.catalog) if (Visible(e,s.view,s.filter)) {
+                ui->separator(ui->user);
+                const auto* gap = d.acquisition ? d.acquisition->Find(e.species) : nullptr;
+                auto title = Format(c,"wf.species","{0}  #{1}",{e.name,std::to_string(e.species)});
+                if (gap) title += " / " + SourceLabel(c,*gap);
+                ui->text_wrapped(ui->user,StringView(title));
+                ui->text_wrapped(ui->user,StringView(Format(c,"wf.summary","Progress {0}/{1} · Left {2} · Idle {3} · Working {4}",
+                    {std::to_string(e.count),std::to_string(e.target),std::to_string(e.remaining),
+                     std::to_string(e.available.size()),std::to_string(e.working)})));
+            }
+            return;
+        }
+        if(ui->begin_table(ui->user,StringView("##ksa_catalog"),7,CABBIRD_UI_TABLE_V1_NONE,0,0)){
+            UiEnd table{ui,ui->end_table};
+            ui->table_next_row(ui->user);
+            for(const auto& label:std::array<std::pair<const char*,const char*>,7>{{{"col.kibo","Kibo"},{"col.id","ID"},{"col.progress","Progress"},{"col.remaining","Left"},{"col.idle","Idle"},{"col.working","Working"},{"col.source","Source"}}}){ui->table_next_column(ui->user);Print(c,ui,label.first,label.second);}
+            for(const auto& e:d.catalog)if(Visible(e,s.view,s.filter)){
+                ui->table_next_row(ui->user);
+                for(const auto& cell:std::array<std::string,6>{e.name,std::to_string(e.species),Format(c,"wf.progress","{0}/{1}",{std::to_string(e.count),std::to_string(e.target)}),std::to_string(e.remaining),std::to_string(e.available.size()),std::to_string(e.working)}){ui->table_next_column(ui->user);ui->text_wrapped(ui->user,StringView(cell));}
+                ui->table_next_column(ui->user);
+                if (const auto* gap = d.acquisition ? d.acquisition->Find(e.species) : nullptr)
+                    ui->text_wrapped(ui->user,StringView(SourceLabel(c,*gap)));
+            }
+        }
+    });
+    ui->separator(ui->user);
+    ui->text_wrapped(ui->user,StringView(Format(c,"stats.plan","Batches: {0} | Planned runs: {1}",{std::to_string(d.plan.batches),std::to_string(d.plan.runs)})));
+    if (d.plan.preview.empty()) return;
+    if (d.plan.batches > static_cast<int>(d.plan.preview.size()))
+        ui->text_wrapped(ui->user,StringView(Format(c,"wf.preview","Preview of the first {0} batches",{std::to_string(d.plan.preview.size())})));
+    pane("##ksa_plan_rows", [&] {
+        if (compact) {
+            for (const auto& batch : d.plan.preview) {
+                ui->separator(ui->user);
+                ui->text_wrapped(ui->user,StringView(Format(c,"wf.batch","Batch {0} · {1} runs",
+                    {std::to_string(batch.index),std::to_string(batch.runs)})));
+                int index{};
+                for (const auto& slot : batch.slots)
+                    ui->text_wrapped(ui->user,StringView(Format(c,"wf.position","Slot {0} · {1} ({2}/{3})",
+                        {std::to_string(++index),slot.name,std::to_string(slot.count),std::to_string(slot.target)})));
+            }
+            return;
+        }
+        if(ui->begin_table(ui->user,StringView("##ksa_plan"),5,CABBIRD_UI_TABLE_V1_NONE,0,0)){
+            UiEnd table{ui,ui->end_table};
+            ui->table_next_row(ui->user);
+            for(const auto& label:std::array<std::pair<const char*,const char*>,5>{{{"col.batch","Batch"},{"col.slot1","Slot 1"},{"col.slot2","Slot 2"},{"col.slot3","Slot 3"},{"col.runs","Runs"}}}){ui->table_next_column(ui->user);Print(c,ui,label.first,label.second);}
+            for(const auto& batch:d.plan.preview){
+                ui->table_next_row(ui->user);ui->table_next_column(ui->user);ui->text_wrapped(ui->user,StringView(std::to_string(batch.index)));
+                for(std::size_t i{};i<3;++i){ui->table_next_column(ui->user);if(i<batch.slots.size()){const auto& sl=batch.slots[i];ui->text_wrapped(ui->user,StringView(Format(c,"wf.slot","{0} ({1}/{2})",{sl.name,std::to_string(sl.count),std::to_string(sl.target)})));}}
+                ui->table_next_column(ui->user);ui->text_wrapped(ui->user,StringView(std::to_string(batch.runs)));
+            }
+        }
+    });
 }
 void CABBIRD_CALL ReadOverride(void* raw, CabbirdGenerationHandleV1) noexcept {
     auto& c = *static_cast<Context*>(raw);
@@ -505,7 +639,8 @@ void CABBIRD_CALL ReadOverride(void* raw, CabbirdGenerationHandleV1) noexcept {
         auto document = Document(Settings{});
         for (auto& [key, value] : patch.items()) {
             if (!document.contains(key) || key == "view" || key == "filter" || key == "showDebugTab" || key == "showGuide" ||
-                key == "autoEvolve" || key == "autoCapture" || key == "autoHatch")
+                key == "autoEvolve" || key == "autoCapture" || key == "autoHatch" ||
+                key == "captureBall" || key == "ballList" || key == "allowedBalls")
                 throw std::runtime_error("Unknown workflow setting");
             if (value.is_boolean() && (key == "excludeWorking" || key == "allowDuplicateSpecies"))
                 value = int(value.get<bool>());
@@ -555,13 +690,13 @@ void Debug(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,const Setting
     int result{};{std::scoped_lock lock(c.mutex);result=c.reportResult;}
     if (!d.notices.empty() && d.notices.back().event==Event::Nearby) {
         const auto& n = d.notices.back();
-        ui->text(ui->user,StringView(Format(c,"event.nearby","Nearby targets {0}  {1}",{std::to_string(n.value),n.name})));
+        ui->text_wrapped(ui->user,StringView(Format(c,"event.nearby","Nearby targets {0}  {1}",{std::to_string(n.value),n.name})));
     }
     if(result>0)Print(c,ui,"report.saved","Report saved: dungeon_scan.txt");else if(result<0)Print(c,ui,"report.failed","Report export failed; see plugin log");
 }
 void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1* ui) noexcept {
     auto& c=*static_cast<Context*>(raw);try{
-        if(!c.active.load()||!ui||ui->struct_size<sizeof(*ui)||!c.window.id)return;
+        if(!c.active.load()||!UiService(ui)||!c.window.id)return;
         CabbirdWindowStateV1 state{sizeof(state)};if(!Succeeded(c.windows->state(c.windows->user,c.window,&state))||!state.open)return;
         int visible{};if(!Succeeded(c.windows->begin(c.windows->user,c.window,0,&visible)))return;
         struct End{Context& c;~End(){c.windows->end(c.windows->user,c.window);}}end{c};if(!visible)return;
@@ -583,7 +718,7 @@ void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1* ui) noexcept {
                 c.pendingOverride.clear();
             }
         }
-        if(ui->begin_tab_bar(ui->user,StringView("##ksa_tabs"),0)){
+        if(ui->begin_tab_bar(ui->user,StringView("##ksa_tabs"),CABBIRD_UI_TAB_BAR_V1_FITTING_POLICY_SCROLL)){
             UiEnd bar{ui,ui->end_tab_bar};
             const auto tab = [&](const std::string& label, auto render) {
                 if (!ui->begin_tab_item(ui->user,StringView(label),nullptr,0,1)) return;
@@ -592,6 +727,7 @@ void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1* ui) noexcept {
             };
             tab(c.text.Text("tab.control","Overview & Control"),[&]{Controls(c,ui,d,s,changed);});
             tab(c.text.Text("tab.workflow","Catalog & Workflow"),[&]{Workflow(c,ui,d,s,changed);});
+            tab(c.text.Text("tab.cards","Star-knot cards"),[&]{Cards(c,ui,d,s,changed);});
             tab(c.text.Text("tab.acquisition","Acquisition"),[&]{AcquisitionLog(c,ui,d);});
             if (s.showDebugTab) tab(c.text.Text("tab.debug","Step Tests"),[&]{Debug(c,ui,d,s);});
         }if(changed)Persist(c,ParseSettings(Document(s).dump()));
@@ -636,7 +772,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host,void** output) no
         c->il2cpp=h.Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID,CABBIRD_IL2CPP_SERVICE_V2_VERSION).get();
         c->hooks=h.Query<CabbirdUnityMethodHookServiceV1>(CABBIRD_UNITY_METHOD_HOOK_SERVICE_V1_ID).get();
         c->lifecycle=h.Query<CabbirdGameLifecycleServiceV1>(CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID).get();
-        if(!Service(c->core)||!Service(c->ui)||!Service(c->windows)||!Service(c->config)||!Service(c->storage)||
+        if(!Service(c->core)||!UiService(c->ui)||!Service(c->windows)||!Service(c->config)||!Service(c->storage)||
             !Service(c->scheduler)||!Service(c->il2cpp,2)||!Service(c->hooks)||!Service(c->lifecycle))return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         if(!c->core->log||!c->windows->state||!c->windows->begin||!c->windows->end||!c->windows->register_window||!c->windows->release_window||
             !c->config->register_schema||!c->config->read||!c->config->write_atomic||!c->storage->read||!c->storage->write_atomic||!c->scheduler->schedule||
@@ -657,7 +793,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host,void** output) no
 CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
     auto& c=*static_cast<Context*>(raw);try{
         const auto title=c.text.Text("window.title","Kibo Skill Auto");CabbirdWindowSpecV1 spec{sizeof(spec)};
-        spec.id=StringView("kibo-skill-auto");spec.title=StringView(title);spec.initial_width=640;spec.initial_height=560;
+        spec.id=StringView("kibo-skill-auto");spec.title=StringView(title);spec.initial_width=740;spec.initial_height=620;
         spec.minimum_width=420;spec.minimum_height=360;spec.maximum_width=8192;spec.maximum_height=8192;spec.default_open=1;
         auto result=c.windows->register_window(c.windows->user,&spec,&c.window);if(!Succeeded(result))return result;
         result=c.lifecycle->register_stop_cleanup(c.lifecycle->user,Cleanup,&c,&c.cleanup);
@@ -679,5 +815,5 @@ void CABBIRD_CALL Unload(void* raw) noexcept {try{delete static_cast<Context*>(r
 }
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor){
     if(!descriptor||descriptor->struct_size<sizeof(*descriptor)||descriptor->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
-    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / z1364525045 / CarolBicsi"),StringView("1.1.1"),Load,Start,Stop,Unload,Update,Draw};return Ok();
+    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / z1364525045 / Stars426 / CarolBicsi"),StringView("1.2.1"),Load,Start,Stop,Unload,Update,Draw};return Ok();
 }

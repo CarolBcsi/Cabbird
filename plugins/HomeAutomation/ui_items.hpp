@@ -3,6 +3,7 @@
 // Shared item art and responsive card grid for the workshop, cooking and mill tabs.
 // Icons are package PNGs drawn at 64 px with the rarity stroke already baked into the file; a
 // missing file is remembered as failed so a card without art never re-requests it every frame.
+#include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/sdk/services/ui.h"
 #include "cabbird/sdk/services/ui_resources.h"
@@ -13,6 +14,8 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <span>
+#include <vector>
 #include <string>
 
 namespace cabbird::plugins::ui_items {
@@ -122,10 +125,19 @@ inline bool NumberField(const CabbirdUiServiceV1* ui, const std::string& id, int
     return true;
 }
 
+template<class T>
+std::span<const T> Page(const CabbirdUiServiceV1* ui, const sdk::Localizer& text,
+                        const std::vector<T>& entries, std::size_t size, std::size_t& index,
+                        std::string_view scope) {
+    DrawPageControls(ui, text, entries.size(), size, index, scope);
+    const auto first = index * size;
+    return std::span<const T>(entries).subspan(first, std::min(size, entries.size() - first));
+}
+
 template<class Body>
 void Grid(const CabbirdUiServiceV1* ui, const char* id, float card_width, std::size_t count, Body&& body) {
     const auto columns = static_cast<std::size_t>(Columns(ui, card_width));
-    if (!ui->begin_table(ui->user, StringView(id), static_cast<int>(columns), CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0))
+    if (!ui->begin_table(ui->user, StringView(id), static_cast<int>(columns), 0, 0, 0))
         return;
     for (std::size_t start = 0; start < count; start += columns) {
         ui->table_next_row(ui->user);

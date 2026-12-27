@@ -1,4 +1,5 @@
 // Original Cabbird PR #287: CCYellowStar2. Branch integration: CarolBicsi.
+#include "cabbird/plugin_support/hud_layer.hpp"
 #include "math_gizmo.hpp"
 #include "unity_runtime.hpp"
 #include "hook_monitor.hpp"
@@ -113,6 +114,13 @@ struct ChildScope final {
     bool active{};
     ChildScope(const CabbirdUiServiceV1* u, std::string_view id, float w = 0.f, float h = 0.f, uint32_t flags = 0) : ui(u) {
         if (HAS_UI(ui, begin_child) && HAS_UI(ui, end_child)) {
+            if (h == 0.f) {
+                // Wrapped object tabs can leave less than one row of remaining space.
+                // Let the outer window scroll so every result pane stays usable.
+                float width{}, height{};
+                if (HAS_UI(ui, get_window_size)) ui->get_window_size(ui->user, &width, &height);
+                h = std::max({180.f, height * 0.55f, height - 410.f});
+            }
             active = ui->begin_child(ui->user, StringView(id), w, h, flags) != 0;
         }
     }
@@ -2257,6 +2265,7 @@ void DrawGizmoAndBoundsOverlay(Context& c, const CabbirdUiServiceV1* ui, const S
     const bool hasUiOverlay = (pickSnap && pickSnap->isUiMode && !pickSnap->hits.empty()) ||
                               (c.pickActive && c.pickUiMode);
     if (!gSnap.camera.valid && !hasUiOverlay) return;
+    const cabbird::plugins::HudLayer hudLayer(*ui);
     c.drawPrims.clear();
 
     auto pushLine = [&](Vec2 a, Vec2 b, uint32_t col, float thick) {
@@ -5615,7 +5624,7 @@ extern "C" CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(
         descriptor->id = cabbird::sdk::StringView("cabbird.object-inspector");
         descriptor->name = cabbird::sdk::StringView("Object Inspector");
         descriptor->author = cabbird::sdk::StringView("Cabbird / CCYellowStar2 / CarolBicsi");
-        descriptor->version = cabbird::sdk::StringView("1.0.1");
+        descriptor->version = cabbird::sdk::StringView("1.0.2");
         descriptor->on_load = OnLoad;
         descriptor->on_start = OnStart;
         descriptor->on_stop = OnStop;

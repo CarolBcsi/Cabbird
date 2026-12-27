@@ -5,6 +5,7 @@
 #include "home_mcp.hpp"
 #include "home_scan.hpp"
 
+#include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/sdk/il2cpp.hpp"
 #include "cabbird/sdk/services/plugin_state.h"
@@ -84,6 +85,10 @@ struct Context {
     home_kibo::DispatchStep dispatch_current;
     std::string dispatch_error;
     std::atomic<std::shared_ptr<const Snapshot>> snapshot;
+    // Render-only. A rescan invalidates the preview, including any pending confirmation.
+    std::weak_ptr<const Snapshot> preview;
+    Action review{Action::None};
+    std::size_t page{};
     std::mutex raw_mutex;
     std::string raw;
     std::filesystem::path directory;
@@ -1454,18 +1459,24 @@ void DrawContent(Context& c) {
         }
         if (next != options && SetPlanOptions(c, next)) return;
     } else {
-        ui->text(ui->user, StringView(mode));
-        ui->text(ui->user, StringView(production));
+        ui->text_wrapped(ui->user, StringView(mode));
+        ui->text_wrapped(ui->user, StringView(production));
     }
     if (canAct && ui->button(ui->user, StringView(refresh), 0.0F, 0.0F))
         RequestAction(c, Action::Refresh);
     const auto snapshot = c.snapshot.load();
+    if (!canAct) c.review = Action::None;
+    if (c.preview.lock() != snapshot) {
+        c.review = Action::None;
+        c.preview = snapshot;
+        c.page = 0;
+    }
     if (phase == kScanning) {
-        ui->text(ui->user, StringView(c.text.Text("status.scanning", "Reading homestead data...")));
+        ui->text_wrapped(ui->user, StringView(c.text.Text("status.scanning", "Reading homestead data...")));
         return;
     }
     if (phase == kParsing) {
-        ui->text(ui->user, StringView(c.text.Text("status.parsing", "Ranking workers...")));
+        ui->text_wrapped(ui->user, StringView(c.text.Text("status.parsing", "Ranking workers...")));
         return;
     }
     if (phase == kFailed) {
@@ -1478,14 +1489,14 @@ void DrawContent(Context& c) {
     if (phase != kReady || !snapshot || !snapshot->ok) return;
     const auto visibleRows = std::count_if(snapshot->rows.begin(), snapshot->rows.end(),
                                            [](const auto& row) { return !row.preserved; });
-    ui->text(ui->user,
+    ui->text_wrapped(ui->user,
              StringView(Format(c.text, "status.summary", "Kibo {0} · buildings {1} · stations {2}",
                                {Number(static_cast<double>(snapshot->pets.size()), 0),
                                 Number(static_cast<double>(snapshot->matchedBuilds), 0),
                                 Number(static_cast<double>(visibleRows), 0)})));
     const int dispatch = c.dispatch_state.load();
     if (dispatch != 2 && snapshot->stationed >= 0 && snapshot->limit > 0) {
-        ui->text(ui->user,
+        ui->text_wrapped(ui->user,
                  StringView(Format(c.text, "status.stationed", "Stationed {0} / {1}",
                                    {Number(static_cast<double>(snapshot->stationed), 0),
                                     Number(static_cast<double>(snapshot->limit), 0)})));
@@ -1500,45 +1511,61 @@ void DrawContent(Context& c) {
             if (next != options && SetPlanOptions(c, next)) return;
         }
         if ((visibleRows > 0 || !snapshot->withdrawals.empty()) && snapshot->limit > 0 &&
-            ui->button(ui->user, StringView(c.text.Text("action.dispatch", "Apply recommendations")), 0.0F,
-                       0.0F))
-            RequestAction(c, Action::Apply);
-        if (ui->button(ui->user, StringView(c.text.Text("action.clear", "Withdraw all stationed Kibo")), 0.0F,
-                       0.0F))
-            RequestAction(c, Action::Clear);
+            ui->button(ui->user, StringView(c.text.Text("action.dispatch", "Apply recommendations")), 0, 0))
+            c.review = Action::Apply;
+        if (ui->button(ui->user, StringView(c.text.Text("action.clear", "Withdraw all stationed Kibo")), 0, 0))
+            c.review = Action::Clear;
+        if (c.review != Action::None) {
+            const bool clear = c.review == Action::Clear;
+            const auto prompt = clear
+                ? c.text.Text("review.clear", "Recheck and withdraw all workers, including ranch workers even if grazing is protected?")
+                : Format(c.text, "review.apply", "Preview covers {0} stations, recheck the roster and apply the latest recommendations?",
+                         {std::to_string(visibleRows)});
+            ui->text_wrapped(ui->user, StringView(prompt));
+            if (ui->button(ui->user, StringView(c.text.Text("review.cancel", "Cancel")), 0, 0)) {
+                c.review = Action::None;
+            } else {
+                const auto accept = clear ? c.text.Text("review.withdraw", "Confirm withdrawal")
+                                          : c.text.Text("review.dispatch", "Confirm placement");
+                if (ui->button(ui->user, StringView(accept), 0, 0)) {
+                    RequestAction(c, c.review);
+                    c.review = Action::None;
+                }
+            }
+        }
     }
     if (dispatch != 1) {
         if (clearing && (dispatch == 2 || dispatch == 3)) {
             if (c.dispatch_reconcile_pending.load()) {
-                ui->text(ui->user, StringView(c.text.Text("status.clear-checking", "Checking remaining assignments")));
+                ui->text_wrapped(ui->user, StringView(c.text.Text("status.clear-checking", "Checking remaining assignments")));
             } else {
                 const int remaining = c.clear_remaining.load();
                 if (remaining == 0)
-                    ui->text(ui->user, StringView(c.text.Text("status.clear-done", "No Kibo remain stationed")));
+                    ui->text_wrapped(ui->user, StringView(c.text.Text("status.clear-done", "No Kibo remain stationed")));
                 else if (remaining > 0)
-                    ui->text(ui->user, StringView(Format(c.text, "status.clear-remaining",
+                    ui->text_wrapped(ui->user, StringView(Format(c.text, "status.clear-remaining",
                                                         "{0} home assignments remain",
                                                         {Number(static_cast<double>(remaining), 0)})));
                 else
-                    ui->text(ui->user, StringView(c.text.Text("status.clear-unavailable",
+                    ui->text_wrapped(ui->user, StringView(c.text.Text("status.clear-unavailable",
                                                              "Could not verify all home assignments")));
             }
         } else {
             if (dispatch == 4) {
-                ui->text(ui->user,
+                ui->text_wrapped(ui->user,
                          StringView(c.text.Text("status.up-to-date", "All current recommendations are in place")));
             }
             if (dispatch == 5) {
-                ui->text(ui->user,
+                ui->text_wrapped(ui->user,
                          StringView(c.text.Text("status.manual", "Remaining recommendations require manual placement")));
             }
             if ((dispatch == 2 || dispatch == 3) && c.dispatch_reconcile_pending.load()) {
-                ui->text(ui->user,
+                ui->text_wrapped(ui->user,
                          StringView(c.text.Text("status.dispatch-reconciling",
                                                 "Checking the final homestead assignments")));
             }
             if ((dispatch == 2 || dispatch == 3) && !c.dispatch_reconcile_pending.load()) {
-                ui->text(ui->user,
+                ui->text_wrapped(ui->user,
                          StringView(Format(c.text, "status.dispatch-done",
                                            "Checked {0}, in place {1}, unconfirmed {2}; home capacity {3}/{4}",
                                            {Number(static_cast<double>(c.dispatch_reconciled_total.load()), 0),
@@ -1569,57 +1596,80 @@ void DrawContent(Context& c) {
         const auto progress = clearing
             ? Format(c.text, "status.clear-progress", "Withdrawing {0}/{1}", {current, count})
             : Format(c.text, "status.dispatch-progress", "Dispatching {0}/{1}", {current, count});
-        ui->text(ui->user, StringView(progress));
+        ui->text_wrapped(ui->user, StringView(progress));
     }
     if (snapshot->rows.empty()) {
-        ui->text(ui->user, StringView(c.text.Text("status.empty", "No station could be ranked")));
+        ui->text_wrapped(ui->user, StringView(c.text.Text("status.empty", "No station could be ranked")));
         return;
     }
     if (visibleRows == 0) return;
-    if (!ui->begin_table || !ui->end_table || !ui->table_next_row || !ui->table_next_column) return;
-    if (!ui->begin_table(ui->user, StringView("home-kibo-planner-table"), 5,
-                         CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0.0F, 0.0F)) return;
+    constexpr std::size_t pageSize = 20;
+    DrawPageControls(ui, c.text, static_cast<std::size_t>(visibleRows), pageSize, c.page, "home-plan");
+    const auto begin = c.page * pageSize;
+    const auto end = begin + pageSize;
+    const bool scroll = visibleRows > 3 && ui->begin_child && ui->end_child;
+    const auto panel = "home-plan-rows-" + std::to_string(c.page);
+    const bool visible = !scroll || ui->begin_child(ui->user, StringView(panel), 0, 285, 0);
+    struct EndChild {
+        const CabbirdUiServiceV1* ui;
+        ~EndChild() { if (ui) ui->end_child(ui->user); }
+    } child{scroll ? ui : nullptr};
+    if (!visible) return;
+
+    float width{}, height{};
+    if (ui->get_window_size) ui->get_window_size(ui->user, &width, &height);
+    const bool table = width >= 780 && ui->begin_table && ui->end_table &&
+        ui->table_next_row && ui->table_next_column &&
+        ui->begin_table(ui->user, StringView("home-kibo-planner-table"), 5, CABBIRD_UI_TABLE_V1_NONE, 0, 0);
     struct EndTable {
-        const CabbirdUiServiceV1* service;
-        ~EndTable() { service->end_table(service->user); }
-    } end{ui};
-    // Every cell, including the first, needs its own table_next_column call.
-    const auto cell = [&](std::string_view value) {
-        ui->table_next_column(ui->user);
-        ui->text(ui->user, StringView(value));
+        const CabbirdUiServiceV1* ui;
+        ~EndTable() { if (ui) ui->end_table(ui->user); }
+    } grid{table ? ui : nullptr};
+    const auto line = [&](std::string_view text) {
+        if (table) ui->table_next_column(ui->user);
+        ui->text_wrapped(ui->user, StringView(text));
     };
-    ui->table_next_row(ui->user);
-    cell(c.text.Text("column.building", "Building"));
-    cell(c.text.Text("column.slot", "Station"));
-    cell(c.text.Text("column.current", "Current"));
-    cell(c.text.Text("column.best", "Best"));
-    cell(c.text.Text("column.gain", "Gain"));
+    if (table) {
+        ui->table_next_row(ui->user);
+        line(c.text.Text("column.building", "Building"));
+        line(c.text.Text("column.slot", "Station"));
+        line(c.text.Text("column.current", "Current"));
+        line(c.text.Text("column.best", "Best"));
+        line(c.text.Text("column.gain", "Gain"));
+    }
+    std::size_t index{};
     for (const auto& row : snapshot->rows) {
         if (row.preserved) continue;
-        ui->table_next_row(ui->user);
+        if (index++ < begin) continue;
+        if (index > end) break;
         std::string label;
         if (!row.buildName.empty())
             label = row.buildName;
         else if (row.buildId > 0)
-            label = "#" + std::to_string(row.buildId);
+            label = Format(c.text, "row.building", "Building {0}", {std::to_string(row.buildId)});
         else
             label = c.text.Text("cell.ranch", "Ranch");
-        cell(label);
-        cell(c.text.Text(SlotKey(row.slot), SlotEnglish(row.slot)));
-        cell(row.currentNames.empty() ? c.text.Text("cell.empty", "empty") : row.currentNames);
-        if (row.refundPriority && row.bestRefundPercent > 0.0)
-            cell(Format(c.text, "cell.refund", "{0} ({1}% refund)",
-                        {row.bestName, Number(row.bestRefundPercent, 1)}));
-        else
-            cell(row.bestName);
+        const auto slot = c.text.Text(SlotKey(row.slot), SlotEnglish(row.slot));
+        const auto current = row.currentNames.empty() ? c.text.Text("cell.empty", "empty") : row.currentNames;
+        const auto best = row.refundPriority && row.bestRefundPercent > 0.0
+            ? Format(c.text, "cell.refund", "{0} ({1}% refund)", {row.bestName, Number(row.bestRefundPercent, 1)})
+            : row.bestName;
         const double currentEfficiency = row.currentNames.empty() ? 0.0 : row.currentEfficiency;
-        const double gain = (1.0 + row.bestEfficiency) /
-                            (1.0 + currentEfficiency) - 1.0;
-        if (home_kibo::IsOptimal(row)) {
-            cell(c.text.Text("cell.optimal", "already best"));
+        const double gain = (1.0 + row.bestEfficiency) / (1.0 + currentEfficiency) - 1.0;
+        const auto benefit = home_kibo::IsOptimal(row) ? c.text.Text("cell.optimal", "already best")
+            : (gain >= 0.0 ? "+" : "") + Number(gain * 100.0, 1) + "%";
+        if (table) {
+            ui->table_next_row(ui->user);
+            line(label);
+            line(slot);
+            line(current);
+            line(best);
+            line(benefit);
         } else {
-            const auto gainText = (gain >= 0.0 ? "+" : "") + Number(gain * 100.0, 1) + "%";
-            cell(gainText);
+            if (index > begin + 1 && ui->separator) ui->separator(ui->user);
+            line(Format(c.text, "row.station", "{0} / {1}", {label, slot}));
+            line(Format(c.text, "row.current", "Current: {0}", {current}));
+            line(Format(c.text, "row.best", "Recommended: {0} · {1}", {best, benefit}));
         }
     }
 }
@@ -1628,8 +1678,10 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
         CabbirdWindowStateV1 state{sizeof(state)};
-        if (!c.window.id || !Succeeded(c.windows->state(c.windows->user, c.window, &state)) || !state.open)
+        if (!c.window.id || !Succeeded(c.windows->state(c.windows->user, c.window, &state)) || !state.open) {
+            c.review = Action::None;
             return;
+        }
         std::int32_t visible{};
         if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) return;
         struct EndWindow {
@@ -1819,7 +1871,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           cabbird::sdk::StringView("cabbird.home-kibo-planner"),
           cabbird::sdk::StringView("Home Kibo Planner"),
           cabbird::sdk::StringView("\u5E15\u9C81 / CarolBicsi"),
-          cabbird::sdk::StringView("1.1.2"),
+          cabbird::sdk::StringView("1.1.3"),
           Load,
           Start,
           Stop,

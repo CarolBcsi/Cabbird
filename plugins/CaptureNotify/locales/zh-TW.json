@@ -9,14 +9,13 @@
     "tab.channels": "渠道設定",
     "tab.history": "紀錄",
     "settings.enabled": "啟用捕捉推送（總開關）",
-    "settings.filter_route": "按殺戮 / 捕捉名單推送稀有（建議開啟）",
+    "settings.filter_route": "只推送路線捕捉名單中的奇波",
     "settings.events": "推送事件",
     "settings.notify_special": "發現特殊個體（異色 / 閃光 / 星彩）",
     "settings.notify_capture": "捕捉成功（僅特殊個體，普通奇波不推送）",
     "settings.notify_fail": "捕捉失敗提醒",
     "filter.no_config": "未偵測到路線捕捉設定檔，請先在路線捕捉中設定名單",
     "filter.empty": "目前同步名單為空（0 種），請先在路線捕捉中勾選殺戮或捕捉名單",
-    "filter.synced": "目前同步名單（{0} 種）：{1}",
     "status.channels": "已啟用渠道",
     "status.channels_none": "0 個（請前往渠道設定）",
     "status.channels_some": "{0} 個：{1}",
@@ -36,7 +35,7 @@
     "status.all_fail": "全部渠道失敗：{0}",
     "history.ok": "[成功]",
     "history.fail": "[失敗]",
-    "button.test_all": "一鍵測試全部已啟用渠道",
+    "button.test_all": "測試全部已啟用管道",
     "button.test_channel": "測試此渠道",
     "channels.none_hint": "目前未開啟任何渠道，展開下方平台並勾選啟用即可（支援多渠道同時推送）",
     "channels.active_list": "目前已開啟：{0}",
@@ -110,6 +109,12 @@
     "error.monitor_failed": "通知監視執行緒失敗",
     "error.no_channel": "尚未開啟任何推送渠道，請先到渠道設定頁啟用",
     "log.save_failed": "捕捉推送：設定儲存失敗",
-    "log.worker_failed": "捕捉推送：背景發送執行緒建立失敗"
+    "log.worker_failed": "捕捉推送：背景發送執行緒建立失敗",
+    "filter.show": "查看名單（{0} 種）",
+    "filter.hide": "收起名單（{0} 種）",
+    "status.row": "{0}  {1}",
+    "test.confirm": "向這些管道各傳送一則測試通知嗎？ {0}",
+    "test.cancel": "取消",
+    "test.send": "傳送測試通知"
   }
 }

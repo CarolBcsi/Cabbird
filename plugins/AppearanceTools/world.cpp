@@ -5,6 +5,9 @@
 #include "runtime.hpp"
 #include "appearance_unlock_policy.hpp"
 #include "appearance_settings.hpp"
+#ifdef CABBIRD_COMBINED_APPEARANCE
+#include "../AppearanceSuite/grade_plan.hpp"
+#endif
 #include "skin_cutin_mapping.hpp"
 #include <optional>
 #include <atomic>
@@ -1144,7 +1147,7 @@ bool Build(std::string& error) {
     if(!Integer(Call(build_stamp.count_method,hero_map,nullptr,error),map_count)||!error.empty())return false;
     if(build_stamp.version_field)api->field_get_value(hero_map,build_stamp.version_field,&map_version);
     // Maxima are a separate overlay. Construct trial records at their configured
-    // baseline so toggling tuning cannot write rank/star or emit a grade event.
+    // baseline independently of the active combat modifiers.
     const std::array<std::uint32_t,3> stats{options.level,options.rank,options.grade};
     if(build_stamp.complete&&build_stamp.version_field&&map_count==build_stamp.count&&map_version==build_stamp.version){
         if(stats!=build_stamp.stats)for(auto& [guid,record]:created){
@@ -1427,7 +1430,9 @@ void Bind() {
 } // namespace virtual_heroes
 
 #include "world_tuning.hpp"
+#ifndef CABBIRD_COMBINED_APPEARANCE
 #include "world_tuning_visual.hpp"
+#endif
 
 std::uint32_t SelectedPetSkin(ManagedObject* pet) {
     const auto guid = Read64(pet, sb.pet_guid);
@@ -1766,7 +1771,11 @@ void InitializeSkins() {
         &HeroSkillBindings::skills, &HeroSkillBindings::no_slot_skills, &HeroSkillBindings::skin_forward, &HeroSkillBindings::skin_reverse,
         &HeroSkillBindings::grade_reverse, &HeroSkillBindings::skill_id, &HeroSkillBindings::skill_priority);
     local_tuning::Bind();
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    local_tuning::tuning::Bind();
+#else
     visual_tuning::Bind();
+#endif
 }
 bool Game(std::string& error) {
     if (!api || !api->IsGameThread()) { error = "Appearance access requires the Game domain"; return false; }
@@ -2009,7 +2018,11 @@ bool Available(std::string_view key) {
     if (key == "unlockAllHeroes" || key == "heroLevel" || key == "heroRank" || key == "heroGrade") return virtual_heroes::ready && TrialHookCoverage().empty();
     if (key == "heroMaxLevel") return TuningAvailable() && local_tuning::Ready();
     if (key == "heroMaxRank") return TuningAvailable() && local_tuning::RankReady();
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    if (key == "heroMaxTuning") return TuningAvailable() && local_tuning::Ready() && local_tuning::tuning::Ready();
+#else
     if (key == "heroMaxTuning") return visual_tuning::Ready();
+#endif
     if (key == "unlockHeroSkins") return SkinAvailable(false);
     if (key == "unlockPetSkins") return SkinAvailable(true);
 
@@ -2031,7 +2044,14 @@ std::string Reason(std::string_view key) {
     if (world_wardrobe::Owns(key)) return world_wardrobe::Reason(key);
     if (key == "unlockAllHeroes" || key == "heroLevel" || key == "heroRank" || key == "heroGrade") return virtual_heroes::reason;
     if (key == "heroMaxLevel" || key == "heroMaxRank") return Available(key) ? tuning_error : "Hero growth metadata is unavailable";
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    if (key == "heroMaxTuning") {
+        if (!Available(key)) return "Hero tuning combat metadata is unavailable";
+        return tuning_error.empty() ? local_tuning::tuning::Reason(local_tuning::records) : tuning_error;
+    }
+#else
     if (key == "heroMaxTuning") return Available(key) ? visual_tuning::last_error : "Grade UI Lua metadata is unavailable";
+#endif
     if (key == "unlockHeroSkins" && hero_enabled.load()) {
         if (auto detail = local_cutin::Reason(); !detail.empty()) return detail;
     }
@@ -2090,10 +2110,16 @@ bool Set(std::string_view key, double value, std::string& error) {
         }
         virtual_heroes::reason.clear();return true;
     }
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    if (key == "heroMaxLevel" || key == "heroMaxRank" || key == "heroMaxTuning") {
+        if (value != 0 && !local_tuning::Install(error)) return false;
+        auto& flag = key == "heroMaxTuning" ? hero_max_tuning : (key == "heroMaxLevel" ? hero_max_level : hero_max_rank);
+#else
     if (key == "heroMaxTuning") return visual_tuning::Set(value != 0, error);
     if (key == "heroMaxLevel" || key == "heroMaxRank") {
         if (value != 0 && !local_tuning::Install(error)) return false;
         auto& flag = key == "heroMaxLevel" ? hero_max_level : hero_max_rank;
+#endif
         const bool previous = flag;
         flag = value != 0;
         next_tuning_tick = 0;
@@ -2178,7 +2204,11 @@ void Tick() {
         next_binding_retry = GetTickCount64() + 1000;
         // Metadata may appear after the initial frame. Fill only missing
         // pointers, preserving active hooks, selections and restoration journals.
+#ifdef CABBIRD_COMBINED_APPEARANCE
+        if (!TuningAvailable() || !local_tuning::Ready() || !local_tuning::RankReady() || !local_tuning::tuning::Ready() || !SkinMetadataAvailable(false) || !SkinMetadataAvailable(true)) InitializeSkins();
+#else
         if (!TuningAvailable() || !local_tuning::Ready() || !local_tuning::RankReady() || !visual_tuning::Ready() || !SkinMetadataAvailable(false) || !SkinMetadataAvailable(true)) InitializeSkins();
+#endif
         if (!virtual_heroes::ready) virtual_heroes::Bind();
         std::string dependency_error;
         world_dorm::Initialize(*api, dependency_error);
@@ -2186,8 +2216,12 @@ void Tick() {
     }
     world_dorm::Tick();
     world_wardrobe::Tick();
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    if ((hero_max_level || hero_max_rank || hero_max_tuning || virtual_heroes::options.enabled || local_tuning::HasChanges()) && GetTickCount64() >= next_tuning_tick) {
+#else
     visual_tuning::Tick();
     if ((hero_max_level || hero_max_rank || virtual_heroes::options.enabled || local_tuning::HasChanges()) && GetTickCount64() >= next_tuning_tick) {
+#endif
         next_tuning_tick = GetTickCount64() + 250;
         try {
             std::string detail;
@@ -2222,8 +2256,12 @@ bool Stop(std::string& error) {
     if (!Game(error)) return false;
     hero_max_level = hero_max_rank = hero_max_tuning = false;
     // Independent cleanup must still run if one subsystem cannot restore its state.
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    std::string local_error, cutin_error;
+#else
     std::string visual_error, local_error, cutin_error;
     const bool visual_stopped = visual_tuning::Stop(visual_error);
+#endif
     const bool local_stopped = local_tuning::Stop(local_error);
     const bool cutin_stopped = local_cutin::Stop(cutin_error);
     virtual_heroes::options.enabled = false;
@@ -2246,10 +2284,15 @@ bool Stop(std::string& error) {
         !pet_normal_hook.Remove(error) || !pet_trial_hook.Remove(error)) return false;
     for (auto& hook : skill_hooks) if (!hook.Remove(error)) return false;
     if (!virtual_heroes::formation_hook.Remove(error)) return false;
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    if (!local_stopped || !cutin_stopped) {
+        error = local_error;
+#else
     if (!visual_stopped || !local_stopped || !cutin_stopped) {
         error = visual_stopped ? local_error : visual_error;
         if (!visual_stopped && !local_stopped && !local_error.empty())
             error += (error.empty() ? "" : " / ") + local_error;
+#endif
         if (!cutin_stopped && !cutin_error.empty())
             error += (error.empty() ? "" : " / ") + cutin_error;
         if (error.empty()) error = "Appearance cleanup is incomplete";

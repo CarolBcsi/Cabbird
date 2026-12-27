@@ -20,6 +20,7 @@
 // and so do any colliders attached to that same node. Position is untouched, so the pivot stays
 // put. Nothing here compensates collider size, because that would mean guessing this game's
 // component layout -- the kind of fact that belongs in a Profile, not in a plugin.
+#include "cabbird/plugin_support/hotkey_label.hpp"
 #include "camera_follow.hpp"
 #include "scale_records.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
@@ -695,16 +696,8 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
 }
 
 std::string KeyName(Context& c, std::uint32_t key) {
-    if (key == 0) return c.text.Text("hotkey.none", "Unassigned");
-    const auto scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC_EX);
-    const LONG parameter = static_cast<LONG>((scan & 0xffu) << 16u) |
-                           ((scan & 0xff00u) ? (1L << 24u) : 0);
-    wchar_t name[64]{};
-    const int count = GetKeyNameTextW(parameter, name, static_cast<int>(std::size(name)));
-    char utf8[256]{};
-    const int bytes = count > 0 ? WideCharToMultiByte(CP_UTF8, 0, name, count, utf8,
-                                                     sizeof(utf8), nullptr, nullptr) : 0;
-    return bytes > 0 ? std::string(utf8, bytes) : std::to_string(key);
+    if (!key) return c.text.Text("hotkey.none", "Unassigned");
+    return cabbird::plugins::KeyName(c.text, key);
 }
 
 void DrawContent(Context& c, Settings& s) {
@@ -741,7 +734,7 @@ void DrawContent(Context& c, Settings& s) {
     // exposes.
     const bool capturing = c.capture_active.load();
     {
-        std::string label = capturing ? c.text.Text("hotkey.capture", "Press a key...")
+        std::string label = capturing ? c.text.Text("hotkey.capture", "Press a key (Esc cancels)")
                                       : Format(c.text, "hotkey.toggle", "Window toggle key: {0}",
                                                {KeyName(c, s.toggle_key)});
         label += "###character-scale.toggle-key";
@@ -982,7 +975,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           StringView("cabbird.character-scale"),
           StringView("Character Scale"),
           StringView("Cabbird / CarolBicsi"),
-          StringView("1.4.2"),
+          StringView("1.4.3"),
           Load,
           Start,
           Stop,

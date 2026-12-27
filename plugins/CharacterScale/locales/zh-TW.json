@@ -2,6 +2,18 @@
   "schemaVersion": 1,
   "locale": "zh-TW",
   "messages": {
+    "hotkeys.mouse-left": "滑鼠左鍵",
+    "hotkeys.mouse-right": "滑鼠右鍵",
+    "hotkeys.mouse-middle": "滑鼠中鍵",
+    "hotkeys.mouse-back": "滑鼠側鍵 1（上一頁）",
+    "hotkeys.mouse-forward": "滑鼠側鍵 2（下一頁）",
+    "hotkeys.left": "左方向鍵",
+    "hotkeys.right": "右方向鍵",
+    "hotkeys.up": "上方向鍵",
+    "hotkeys.down": "下方向鍵",
+    "hotkeys.space": "空白鍵",
+    "hotkeys.numpad": "數字鍵盤",
+    "hotkeys.unknown": "無法辨識，請重新綁定",
     "plugin.description": "調整目前操控角色的模型大小，支援滑桿、精確輸入與方向鍵，倍率不設上限；可讓相機隨模型後移，各模型分別記住原始大小，拍照模式和大世界分開套用；視窗快捷鍵預設未綁定，停用時還原原始大小",
     "window.title": "角色模型放大",
     "settings.enabled": "放大角色模型",
@@ -23,7 +35,7 @@
     "hotkey.toggle": "視窗快捷鍵：{0}",
     "hotkey.clear": "清除快捷鍵",
     "hotkey.none": "未綁定",
-    "hotkey.capture": "請按下快捷鍵…",
+    "hotkey.capture": "按鍵錄入 · Esc 取消",
     "hotkey.error": "無法綁定該快捷鍵，可能已被佔用",
     "settings.arrows": "方向鍵可調整倍率"
   }

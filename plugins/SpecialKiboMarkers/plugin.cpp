@@ -344,8 +344,12 @@ void UpdateMap(Context& c, const CabbirdIl2CppApiV2& api) {
     c.mapOverlay.nextRefresh = now + std::chrono::milliseconds(250);
     try {
         cabbird::plugins::native::Runtime r(api, &c.mapOverlay.cache);
+        const bool wasLimited = c.mapOverlay.limited;
         try { c.mapOverlay.Update(r, c.map, managed); }
         catch (...) { c.mapOverlay.Clear(r); throw; }
+        if (c.mapOverlay.limited && !wasLimited)
+            LogMapIssue(c, "log.overlay-limit", "Special Kibo map input limited to {0} entries per source",
+                        std::to_string(special_kibo_map::kMaxOverlayTargets));
         c.overlayFailure.clear();
     } catch (const std::exception& error) {
         if (c.overlayFailure != error.what()) {
@@ -606,7 +610,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     descriptor->id = StringView("cabbird.special-kibo-markers");
     descriptor->name = StringView("Special Kibo Markers");
-    descriptor->author = StringView("Cabbird / DayDreamerDD / z1364525045 / CarolBicsi"); descriptor->version = StringView("1.1.10");
+    descriptor->author = StringView("Cabbird / DayDreamerDD / z1364525045 / CarolBicsi"); descriptor->version = StringView("1.1.11");
     descriptor->on_load = Load; descriptor->on_start = Start; descriptor->on_stop = Stop;
     descriptor->on_unload = Unload; descriptor->on_update = Update; descriptor->on_draw = Draw;
     return Ok();

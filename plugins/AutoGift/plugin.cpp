@@ -3,7 +3,9 @@
 // State & sending: AzurWorld.get_heroMgr(), get_BagMgr(), get_giftMgr().reqSendgift(CSSendHeroGift).
 // Game objects are touched only inside the Game runtime callback; Render reads a locked snapshot.
 #include "cabbird/plugin_support/native_runtime.hpp"
+#include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
+#include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/sdk/cpp.hpp"
 
 #include <algorithm>
@@ -13,6 +15,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -51,15 +54,18 @@ struct Settings final {
     std::uint32_t reserve_per_gift{0};
     std::uint32_t manual_daily_limit{kDefaultManualDailyLimit};
     std::vector<std::int32_t> heroes;
+    std::string search;
+    bool chosen_only{};
     bool operator==(const Settings&) const = default;
 };
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-    Settings, strategy, anti_overflow, allow_last_overflow, reserve_per_gift, manual_daily_limit, heroes)
+    Settings, strategy, anti_overflow, allow_last_overflow, reserve_per_gift, manual_daily_limit, heroes, search, chosen_only)
 
 Json Schema() {
     return ObjectSchema({
         {"strategy", {{"type", "integer"}, {"minimum", 0}, {"maximum", 2}}},
+        {"search", {{"type", "string"}, {"maxLength", 95}}}, {"chosen_only", {{"type", "boolean"}}},
         {"anti_overflow", {{"type", "boolean"}}},
         {"allow_last_overflow", {{"type", "boolean"}}},
         {"reserve_per_gift", {{"type", "integer"}, {"minimum", 0}, {"maximum", kMaxReserve}}},
@@ -135,6 +141,10 @@ struct Context final {
     std::int32_t max_level{};
     std::optional<std::uint32_t> detected_daily_limit;
     bool sending{};
+    std::optional<std::uint32_t> shown_limit, shown_sent;
+    std::array<char, 96> search{};
+    std::size_t page{}, reviewPage{};
+    bool review{}, options{};
     Counters counters;
     // Game thread only.
     RunState run;
@@ -309,7 +319,7 @@ void EnsureGiftCatalog(native::Runtime& r, Context& c) {
             auto* item_cls = r.Api().v1.il2cpp_object_get_class(item_row);
             g.item_type = r.Value<std::int32_t>(r.Invoke(r.Method(item_cls, "get_type", "System.Int32"), item_row));
         }
-        if (g.name.empty()) g.name = "Gift #" + std::to_string(id);
+        if (g.name.empty()) g.name = Format(c.text, "gift.unnamed", "Gift #{0}", {std::to_string(id)});
         out.push_back(std::move(g));
     }
     c.gift_catalog_cache = std::move(out);
@@ -322,7 +332,7 @@ void RefreshGiftStocks(native::Runtime& r, Object* bag_mgr, Context& c) {
     }
 }
 
-std::vector<HeroSnapshot> LoadHeroes(native::Runtime& r, Object* hero_mgr, std::int32_t max_level) {
+std::vector<HeroSnapshot> LoadHeroes(native::Runtime& r, Object* hero_mgr, std::int32_t max_level, const Localizer& text) {
     auto* mgr_cls = r.Api().v1.il2cpp_object_get_class(hero_mgr);
     auto* dict = r.Invoke(r.Method(mgr_cls, "GetHero", "@ref"), hero_mgr);
     if (!dict) return {};
@@ -366,7 +376,7 @@ std::vector<HeroSnapshot> LoadHeroes(native::Runtime& r, Object* hero_mgr, std::
             name_obj = r.Invoke(name_fallback, hero_mgr, {&guid_arg});
         }
         h.name = name_obj ? r.View().ReadString(name_obj).value_or(std::string{}) : std::string{};
-        if (h.name.empty()) h.name = std::to_string(h.config_id);
+        if (h.name.empty()) h.name = Format(text, "hero.unnamed", "Unnamed hero #{0}", {std::to_string(h.config_id)});
         heroes.push_back(std::move(h));
     }
     std::sort(heroes.begin(), heroes.end(), [](const HeroSnapshot& a, const HeroSnapshot& b) {
@@ -395,7 +405,7 @@ std::optional<HeroSnapshot> ReadSingleHero(native::Runtime& r, Object* hero_mgr,
     return h;
 }
 
-void RefreshSnapshot(native::Runtime& r, Context& c) {
+void RefreshSnapshot(native::Runtime& r, Context& c, const PlayerGiftState* known = nullptr) {
     const auto m = GetManagers(r);
     if (!m.hero || !m.bag || !m.gift) return;
     ProbeDailyLimitFromGameTable(r, c);
@@ -404,8 +414,17 @@ void RefreshSnapshot(native::Runtime& r, Context& c) {
             "Azur.Gameplay.Table.TDHeroFavorabilityExpTable", "getMaxFavorabilityLevel", "System.Int32", {}, true)));
     }
     RefreshGiftStocks(r, m.bag, c);
-    auto heroes = LoadHeroes(r, m.hero, c.cached_max_level);
+    auto heroes = LoadHeroes(r, m.hero, c.cached_max_level, c.text);
+    std::optional<std::uint32_t> sent;
+    if (known) sent = known->sent;
+    else if (c.account_daily_limit) {
+        // An unavailable account counter must not prevent the regular recipient snapshot.
+        try { sent = ReadPlayerGiftState(r).sent; }
+        catch (const std::exception& e) { Diagnostic(c, e.what()); }
+    }
     std::scoped_lock lock(c.mutex);
+    c.shown_limit = c.account_daily_limit;
+    c.shown_sent = sent;
     c.max_level = c.cached_max_level;
     c.gifts = c.gift_catalog_cache;
     c.heroes = std::move(heroes);
@@ -591,7 +610,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
         }
         if (!sending && c.start.load()) {
             c.start.store(false);
-            RefreshSnapshot(r, c);
+            RefreshSnapshot(r, c, &player);
             refreshed_this_tick = true;
             BeginRun(c, player.account);
             std::scoped_lock lock(c.mutex);
@@ -629,7 +648,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
                 }
                 c.run.pending.reset();
                 c.run.next_send = now + kStepDelay;
-                RefreshSnapshot(r, c);
+                RefreshSnapshot(r, c, &player);
                 return Ok();
             }
             if (now >= inflight.deadline) {
@@ -643,7 +662,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
                     c.run.hero_queue.pop_front();
                 c.run.pending.reset();
                 c.run.next_send = now + kStepDelay;
-                RefreshSnapshot(r, c);
+                RefreshSnapshot(r, c, &player);
             }
             return Ok();
         }
@@ -696,7 +715,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
             return Ok();
         }
 
-        RefreshSnapshot(r, c);
+        RefreshSnapshot(r, c, &player);
         FinishRun(c, "completed");
         return Ok();
     } catch (const std::exception& e) {
@@ -723,9 +742,45 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
     } catch (...) {}
 }
 
+// Preview consumes a private copy in the same hero order and with the same picker as the Game loop.
+// The bag and daily counters are checked again in Game before each real request.
+struct GiftReview {
+    struct Line { std::string hero, gift; std::uint32_t quantity; };
+    std::vector<Line> lines;
+    std::uint32_t quantity{}, recipients{};
+    std::size_t missing{};
+};
+
+GiftReview PreviewGifts(const Settings& settings, const std::vector<HeroSnapshot>& heroes, std::vector<GiftInfo> gifts,
+                        std::uint32_t daily, std::optional<std::uint32_t> remaining) {
+    GiftReview review;
+    std::map<std::int32_t, const HeroSnapshot*> byId;
+    for (const auto& hero : heroes) byId.emplace(hero.config_id, &hero);
+    review.missing = std::count_if(settings.heroes.begin(), settings.heroes.end(), [&](auto id) { return !byId.contains(id); });
+    for (const auto id : settings.heroes) {
+        if (remaining && !*remaining) break;
+        const auto found = byId.find(id);
+        if (found == byId.end() || !found->second->guid) continue;
+        auto hero = *found->second;
+        const auto before = review.quantity;
+        while (auto plan = PickNextGift(hero, gifts, settings, daily, remaining.value_or(kMaxDailyLimit))) {
+            auto& gift = *std::find_if(gifts.begin(), gifts.end(), [&](const auto& g) { return g.id == plan->gift_id; });
+            review.lines.push_back({hero.name, gift.name, plan->count});
+            review.quantity += plan->count;
+            gift.stock -= static_cast<std::int32_t>(plan->count);
+            hero.daily_sent += plan->count;
+            if (remaining) *remaining -= plan->count;
+            const auto gain = static_cast<std::int64_t>(plan->count) * plan->value_each;
+            hero.remaining_exp = static_cast<std::int32_t>(std::max<std::int64_t>(0, hero.remaining_exp - gain));
+        }
+        if (before != review.quantity) ++review.recipients;
+    }
+    return review;
+}
+
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     auto& c = *static_cast<Context*>(raw);
-    if (!ui || ui->struct_size < sizeof(*ui) || !c.window.id) return;
+    if (!ui || ui->struct_size < cabbird::plugins::kUiPrefixBytes || !c.window.id) return;
     try {
         std::int32_t visible{};
         if (!Succeeded(c.windows->begin(c.windows->user, c.window, 0, &visible))) return;
@@ -742,7 +797,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             std::uint32_t gift_types{};
             std::uint64_t gift_total{};
             std::int32_t max_level{};
-            std::optional<std::uint32_t> detected_daily_limit;
+            std::optional<std::uint32_t> detected_daily_limit, account_limit, account_sent;
+            std::vector<GiftInfo> gifts;
             Settings settings;
             std::vector<HeroSnapshot> heroes;
         };
@@ -759,6 +815,9 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             }
             snap.max_level = c.max_level;
             snap.detected_daily_limit = c.detected_daily_limit;
+            snap.account_limit = c.shown_limit;
+            snap.account_sent = c.shown_sent;
+            if (c.review) snap.gifts = c.gifts;
             snap.settings = c.settings;
             snap.heroes = c.heroes;
         }
@@ -771,164 +830,226 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             SaveSettings(c);
         };
 
-        // Top action bar
-        if (ui->button_enabled(ui->user, StringView(c.text.Text("action.start", "Start")), 0, 0,
-                !snap.busy && !c.start.load() && !snap.settings.heroes.empty() && !snap.heroes.empty())) {
-            c.start.store(true);
-        }
-        ui->same_line(ui->user, 0, -1);
-        if (ui->button_enabled(ui->user, StringView(c.text.Text("action.stop", "Stop")), 0, 0, snap.busy || c.start.load())) {
-            c.stop.store(true);
-        }
-        ui->same_line(ui->user, 0, -1);
-        if (ui->button_enabled(ui->user, StringView(c.text.Text("action.scan", "Refresh")), 0, 0, !snap.busy)) {
-            c.scan.store(true);
-        }
-
-        // Counters & bag summary
-        {
-            const std::string s0 = std::to_string(snap.counters.items_sent);
-            const std::string s1 = std::to_string(snap.counters.requests_confirmed);
-            const std::string s2 = std::to_string(snap.counters.skipped);
-            const std::array<std::string_view, 3> args{s0, s1, s2};
-            ui->text(ui->user, StringView(c.text.Format("run.counters", "Sent {0}  Confirmed {1}  Skipped {2}", args)));
-        }
-        {
-            const std::string a0 = std::to_string(snap.gift_types);
-            const std::string a1 = std::to_string(snap.gift_total);
-            const std::array<std::string_view, 2> args{a0, a1};
-            ui->text(ui->user, StringView(c.text.Format("summary.bag", "Bag gifts: {0} types / {1} total", args)));
-        }
-        ui->separator(ui->user);
-
-        // Strategy selector
-        ui->text(ui->user, StringView(c.text.Text("strategy.label", "Strategy")));
-        auto strat_btn = [&](Strategy value, const char* key, const char* english) {
-            const auto label = c.text.Text(key, english);
-            if (ui->button_selected(ui->user, StringView(label), 0, 0, snap.settings.strategy == value, 1) &&
-                snap.settings.strategy != value) {
-                snap.settings.strategy = value;
-                settings_changed = true;
-            }
+        const auto show = ui->text_wrapped ? ui->text_wrapped : ui->text;
+        const auto line = [&](const std::string& text) { show(ui->user, StringView(text)); };
+        const auto same = [&] { ui->same_line(ui->user, 0, -1); };
+        const auto button = [&](const std::string& text, bool enabled = true) {
+            return ui->button_enabled(ui->user, StringView(text), 0, 0, enabled) != 0;
         };
-        strat_btn(PreferredOnly, "strategy.preferred_only", "Preferred only");
-        ui->same_line(ui->user, 0, -1);
-        strat_btn(PreferredFirst, "strategy.preferred_first", "Preferred first");
-        ui->same_line(ui->user, 0, -1);
-        strat_btn(HighestValue, "strategy.highest_value", "Highest value");
-
-        // Anti-overflow & reserve & daily limit settings
-        int anti_overflow = snap.settings.anti_overflow ? 1 : 0;
-        if (ui->checkbox(ui->user, StringView(c.text.Text("settings.anti_overflow", "Anti-overflow at max level")), &anti_overflow)) {
-            snap.settings.anti_overflow = anti_overflow != 0;
-            settings_changed = true;
-        }
-        if (snap.settings.anti_overflow) {
-            int allow_last = snap.settings.allow_last_overflow ? 1 : 0;
-            if (ui->checkbox(ui->user, StringView(c.text.Text("settings.allow_last_overflow", "Allow final 1 gift to finish max level")), &allow_last)) {
-                snap.settings.allow_last_overflow = allow_last != 0;
-                settings_changed = true;
+        const auto limit = snap.detected_daily_limit.value_or(snap.settings.manual_daily_limit);
+        std::optional<std::uint32_t> available;
+        if (snap.account_limit && snap.account_sent)
+            available = *snap.account_sent >= *snap.account_limit ? 0 : *snap.account_limit - *snap.account_sent;
+        const bool busy = snap.busy || c.start.load();
+        auto& selected = snap.settings.heroes;
+        if (busy) c.review = false;
+        if (c.review) {
+            const auto review = PreviewGifts(snap.settings, snap.heroes, snap.gifts, limit, available);
+            if (button(c.text.Text("action.back", "Back to selection"))) { c.review = false; return; }
+            same();
+            if (button(c.text.Text("action.start", "Confirm and send"), review.quantity && !c.stop.load())) {
+                c.review = false;
+                c.start.store(true);
+                return;
             }
-        }
-
-        ui->text(ui->user, StringView(c.text.Text("settings.reserve", "Reserve per gift")));
-        ui->same_line(ui->user, 0, -1);
-        ui->set_next_item_width(ui->user, 110);
-        if (ui->input_uint32(ui->user, StringView("##reserve"), &snap.settings.reserve_per_gift, 1, 10)) {
-            snap.settings.reserve_per_gift = std::min(snap.settings.reserve_per_gift, kMaxReserve);
-            settings_changed = true;
-        }
-
-        if (snap.detected_daily_limit) {
-            const std::string lim = std::to_string(*snap.detected_daily_limit);
-            const std::array<std::string_view, 1> args{lim};
-            ui->text(ui->user, StringView(c.text.Format("summary.daily_auto", "Daily limit: {0} (table)", args)));
-        } else {
-            ui->text(ui->user, StringView(c.text.Text("settings.daily_limit", "Daily limit per hero")));
-            ui->same_line(ui->user, 0, -1);
-            ui->set_next_item_width(ui->user, 110);
-            if (ui->input_uint32(ui->user, StringView("##daily-limit"), &snap.settings.manual_daily_limit, 1, 5)) {
-                snap.settings.manual_daily_limit = std::min(snap.settings.manual_daily_limit, kMaxDailyLimit);
-                settings_changed = true;
+            line(Format(c.text, "review.total", "Selected {0} · Recipients {1} · Estimated gifts {2}",
+                        {std::to_string(selected.size()), std::to_string(review.recipients), std::to_string(review.quantity)}));
+            if (!available) line(c.text.Text("review.unknown", "Account allowance unavailable. Estimates use bag and hero limits only"));
+            else line(Format(c.text, "review.account", "Account allowance left today: {0}", {std::to_string(*available)}));
+            if (review.missing)
+                line(Format(c.text, "review.missing", "Missing heroes: {0}. Refresh the list or change your selection",
+                            {std::to_string(review.missing)}));
+            if (review.lines.empty()) {
+                if ((!available || *available) && review.missing < selected.size())
+                    line(c.text.Text("review.none", "No eligible gifts. Check levels, reserves and daily limits"));
+                return;
             }
-            ui->same_line(ui->user, 0, -1);
-            if (snap.settings.manual_daily_limit == 0) {
-                ui->text(ui->user, StringView(c.text.Text("summary.daily_unlimited", "Daily limit: unlimited (manual)")));
-            } else {
-                const std::string lim = std::to_string(snap.settings.manual_daily_limit);
-                const std::array<std::string_view, 1> args{lim};
-                ui->text(ui->user, StringView(c.text.Format("summary.daily_manual", "Daily limit: {0} (manual)", args)));
+            line(c.text.Text("review.cost", "Sending uses these gifts. The game rechecks availability before each send"));
+            constexpr std::size_t size = 12;
+            DrawPageControls(ui, c.text, review.lines.size(), size, c.reviewPage, "send");
+            const auto reviewEnd = std::min((c.reviewPage + 1) * size, review.lines.size());
+            for (auto i = c.reviewPage * size; i < reviewEnd; ++i) {
+                const auto& entry = review.lines[i];
+                line(Format(c.text, "review.line", "{0} · {1} × {2}",
+                     {entry.hero, entry.gift, std::to_string(entry.quantity)}));
             }
+            return;
         }
-
+        if (busy) {
+            if (button(c.text.Text("action.stop", "Stop"), !c.stop.load())) c.stop.store(true);
+        } else if (button(Format(c.text, "action.review", "Review gifts ({0})", {std::to_string(selected.size())}),
+                          !selected.empty() && !snap.heroes.empty() && !c.stop.load())) {
+            c.review = true;
+            c.reviewPage = 0;
+            return;
+        }
+        same();
+        if (button(c.text.Text("action.scan", "Refresh"), !busy)) c.scan.store(true);
+        if (snap.busy || snap.counters.items_sent || snap.counters.skipped)
+            line(Format(c.text, "run.counters", "Sent {0}  Confirmed {1}  Skipped {2}",
+                        {std::to_string(snap.counters.items_sent), std::to_string(snap.counters.requests_confirmed),
+                         std::to_string(snap.counters.skipped)}));
+        line(Format(c.text, "summary.bag", "Bag: {0} gift types, {1} gifts",
+                    {std::to_string(snap.gift_types), std::to_string(snap.gift_total)}));
+        if (available) line(Format(c.text, "review.account", "Account allowance left today: {0}", {std::to_string(*available)}));
+        if (ui->button_selected(ui->user, StringView(c.text.Text("page.heroes", "Recipients")), 0, 0, !c.options, 1)) c.options = false;
+        same();
+        if (ui->button_selected(ui->user, StringView(c.text.Text("page.policy", "Strategy and reserves")), 0, 0, c.options, 1)) c.options = true;
         ui->separator(ui->user);
+        if (c.options) {
+            // Strategy selector
+            line(c.text.Text("strategy.label", "Strategy"));
+            auto strat_btn = [&](Strategy value, const char* key, const char* english) {
+                const auto label = c.text.Text(key, english);
+                if (ui->button_selected(ui->user, StringView(label), 0, 0, snap.settings.strategy == value, 1) &&
+                    snap.settings.strategy != value) {
+                    snap.settings.strategy = value;
+                    settings_changed = true;
+                }
+            };
+            strat_btn(PreferredOnly, "strategy.preferred_only", "Preferred only");
+            ui->same_line(ui->user, 0, -1);
+            strat_btn(PreferredFirst, "strategy.preferred_first", "Preferred first");
+            ui->same_line(ui->user, 0, -1);
+            strat_btn(HighestValue, "strategy.highest_value", "Highest value");
 
-        // Quick selection buttons
-        if (ui->button(ui->user, StringView(c.text.Text("action.select_unfinished", "Select unfinished")), 0, 0)) {
-            snap.settings.heroes.clear();
-            for (const auto& h : snap.heroes) {
-                if (!h.is_max && snap.settings.heroes.size() < kMaxSelectedHeroes)
-                    snap.settings.heroes.push_back(h.config_id);
+            // Anti-overflow & reserve & daily limit settings
+            int anti_overflow = snap.settings.anti_overflow ? 1 : 0;
+            if (ui->checkbox(ui->user, StringView(c.text.Text("settings.anti_overflow", "Anti-overflow at max level")), &anti_overflow)) {
+                snap.settings.anti_overflow = anti_overflow != 0;
+                settings_changed = true;
             }
-            settings_changed = true;
-        }
-        ui->same_line(ui->user, 0, -1);
-        if (ui->button(ui->user, StringView(c.text.Text("action.clear_selection", "Clear")), 0, 0)) {
-            snap.settings.heroes.clear();
-            settings_changed = true;
-        }
+            if (snap.settings.anti_overflow) {
+                int allow_last = snap.settings.allow_last_overflow ? 1 : 0;
+                if (ui->checkbox(ui->user, StringView(c.text.Text("settings.allow_last_overflow", "Allow final 1 gift to finish max level")), &allow_last)) {
+                    snap.settings.allow_last_overflow = allow_last != 0;
+                    settings_changed = true;
+                }
+            }
 
-        // Hero list
-        if (!ui->begin_child(ui->user, StringView("auto-gift.heroes"), 0, 0, 0)) {
-            ui->end_child(ui->user);
+            line(c.text.Text("settings.reserve", "Reserve per gift"));
+            ui->same_line(ui->user, 0, -1);
+            ui->set_next_item_width(ui->user, 185);
+            if (ui->input_uint32(ui->user, StringView("##reserve"), &snap.settings.reserve_per_gift, 1, 10)) {
+                snap.settings.reserve_per_gift = std::min(snap.settings.reserve_per_gift, kMaxReserve);
+                settings_changed = true;
+            }
+
+            if (snap.detected_daily_limit) {
+                const std::string lim = std::to_string(*snap.detected_daily_limit);
+                const std::array<std::string_view, 1> args{lim};
+                line(c.text.Format("summary.daily_auto", "Game limit per hero: {0} a day", args));
+            } else {
+                line(c.text.Text("settings.daily_limit", "Daily limit per hero"));
+                ui->same_line(ui->user, 0, -1);
+                ui->set_next_item_width(ui->user, 185);
+                if (ui->input_uint32(ui->user, StringView("##daily-limit"), &snap.settings.manual_daily_limit, 1, 5)) {
+                    snap.settings.manual_daily_limit = std::min(snap.settings.manual_daily_limit, kMaxDailyLimit);
+                    settings_changed = true;
+                }
+                ui->same_line(ui->user, 0, -1);
+                if (snap.settings.manual_daily_limit == 0) {
+                    line(c.text.Text("summary.daily_unlimited", "No extra limit"));
+                } else {
+                    const std::string lim = std::to_string(snap.settings.manual_daily_limit);
+                    const std::array<std::string_view, 1> args{lim};
+                    line(c.text.Format("summary.daily_manual", "Your limit: {0}", args));
+                }
+            }
             persist_settings();
             return;
         }
         if (snap.heroes.empty()) {
-            ui->text(ui->user, StringView(c.text.Text("hero.empty", "No heroes loaded yet; click Refresh in game")));
-        } else if (ui->begin_table(ui->user, StringView("##auto-gift-heroes"), 2,
-                       CABBIRD_UI_TABLE_V1_SIZING_FIXED_FIT, 0, 0)) {
-            const std::uint32_t lim = snap.detected_daily_limit
-                ? *snap.detected_daily_limit : snap.settings.manual_daily_limit;
-            for (const auto& h : snap.heroes) {
-                ui->table_next_row(ui->user);
-                ui->table_next_column(ui->user);
-                const std::string lv = std::to_string(h.level);
-                const std::string max_lv = std::to_string(snap.max_level);
-                const std::string daily = std::to_string(h.daily_sent);
-                std::string label;
-                if (lim > 0) {
-                    const std::string lim_s = std::to_string(lim);
-                    const std::array<std::string_view, 5> args{h.name, lv, max_lv, daily, lim_s};
-                    label = c.text.Format("hero.row", "{0}  Lv.{1}/{2}  Today {3}/{4}", args);
-                } else {
-                    const std::array<std::string_view, 4> args{h.name, lv, max_lv, daily};
-                    label = c.text.Format("hero.row_unlimited", "{0}  Lv.{1}/{2}  Today {3}", args);
-                }
-                if (h.is_max) {
-                    label += "  [" + c.text.Text("hero.max", "Max") + "]";
-                } else {
-                    const std::string rem = std::to_string(h.remaining_exp);
-                    const std::array<std::string_view, 1> rem_args{rem};
-                    label += "  (" + c.text.Format("hero.need_exp", "Need {0}", rem_args) + ")";
-                }
-                ui->text(ui->user, StringView(label));
+            line(c.text.Text("hero.empty", "Enter the open world and refresh to load your heroes"));
+            return;
+        }
+        if (ui->input_text) {
+            ui->set_next_item_width(ui->user, 160);
+            if (ui->input_text(ui->user, StringView(c.text.Text("action.search", "Find hero") + "##search"),
+                               c.search.data(), c.search.size(), 0)) {
+                snap.settings.search = c.search.data();
+                c.page = 0;
+                settings_changed = true;
+            }
+        }
+        if (!snap.settings.search.empty()) {
+            if (ui->input_text) same();
+            if (button(c.text.Text("action.reset_search", "Clear search"))) {
+                c.search.fill(0);
+                snap.settings.search.clear();
+                c.page = 0;
+                settings_changed = true;
+            }
+        }
+        int only = snap.settings.chosen_only;
+        if (ui->checkbox(ui->user, StringView(c.text.Text("settings.selected", "Selected only")), &only)) {
+            snap.settings.chosen_only = only != 0;
+            c.page = 0;
+            settings_changed = true;
+        }
+        if (button(c.text.Text("action.select_unfinished", "Select all below max"))) {
+            selected.clear();
+            for (const auto& hero : snap.heroes)
+                if (!hero.is_max && selected.size() < kMaxSelectedHeroes) selected.push_back(hero.config_id);
+            settings_changed = true;
+            c.page = 0;
+        }
+        same();
+        if (button(c.text.Text("action.clear_selection", "Clear all selections"), !selected.empty())) {
+            selected.clear();
+            settings_changed = true;
+        }
+        if (selected.size() >= kMaxSelectedHeroes)
+            line(Format(c.text, "hero.limit", "Selection limit: {0}. Deselect a hero to add another", {std::to_string(kMaxSelectedHeroes)}));
 
-                ui->table_next_column(ui->user);
-                auto& selected = snap.settings.heroes;
-                const auto found = std::find(selected.begin(), selected.end(), h.config_id);
-                int checked = found != selected.end() ? 1 : 0;
-                if (ui->checkbox(ui->user, StringView("##hero-" + std::to_string(h.config_id)), &checked)) {
-                    if (checked && found == selected.end() && selected.size() < kMaxSelectedHeroes)
-                        selected.push_back(h.config_id);
-                    else if (!checked && found != selected.end())
-                        selected.erase(found);
+        const std::set<std::int32_t> chosen(selected.begin(), selected.end());
+        std::vector<const HeroSnapshot*> matches;
+        for (const auto& hero : snap.heroes) {
+            if (snap.settings.chosen_only && !chosen.contains(hero.config_id)) continue;
+            if (!snap.settings.search.empty() && hero.name.find(snap.settings.search) == std::string::npos &&
+                std::to_string(hero.config_id).find(snap.settings.search) == std::string::npos) continue;
+            matches.push_back(&hero);
+        }
+        if (matches.empty()) line(c.text.Text("hero.no_match", "No matching heroes. Check the name and filter"));
+        else if (!snap.settings.search.empty() && !snap.settings.chosen_only) {
+            const auto count = std::count_if(matches.begin(), matches.end(), [&](const HeroSnapshot* hero) {
+                return !hero->is_max && !chosen.contains(hero->config_id);
+            });
+            const auto room = kMaxSelectedHeroes - selected.size();
+            const auto add = std::min(room, static_cast<std::size_t>(count));
+            if (add && button(Format(c.text, "action.add_matches", "Add matches below max ({0})", {std::to_string(add)}))) {
+                for (const auto* hero : matches) {
+                    if (selected.size() == kMaxSelectedHeroes) break;
+                    if (!hero->is_max && !chosen.contains(hero->config_id)) selected.push_back(hero->config_id);
+                }
+                settings_changed = true;
+            }
+        }
+        constexpr std::size_t pageSize = 12;
+        DrawPageControls(ui, c.text, matches.size(), pageSize, c.page, "heroes");
+        const auto first = c.page * pageSize;
+        const auto last = std::min(first + pageSize, matches.size());
+        const bool scroll = last - first > 3;
+        if (!scroll || ui->begin_child(ui->user, StringView("auto-gift.heroes"), 0, 260, 0)) {
+            for (auto i = first; i < last; ++i) {
+                const auto& hero = *matches[i];
+                int checked = chosen.contains(hero.config_id);
+                if (ui->checkbox(ui->user, StringView(hero.name + "##hero-" + std::to_string(hero.config_id)), &checked)) {
+                    if (checked && selected.size() < kMaxSelectedHeroes) selected.push_back(hero.config_id);
+                    else if (!checked) std::erase(selected, hero.config_id);
                     settings_changed = true;
                 }
+                const auto level = std::to_string(hero.level), sent = std::to_string(hero.daily_sent);
+                const auto maximum = snap.max_level > 0 ? std::to_string(snap.max_level) : c.text.Text("hero.unknown", "Unknown");
+                auto details = limit ? Format(c.text, "hero.row", "Lv.{0}/{1}  Today {2}/{3}", {level, maximum, sent, std::to_string(limit)})
+                                     : Format(c.text, "hero.row_unlimited", "Lv.{0}/{1}  Today {2}", {level, maximum, sent});
+                if (hero.is_max) details += " · " + c.text.Text("hero.max", "Max");
+                else if (hero.remaining_exp > 0)
+                    details += " · " + Format(c.text, "hero.need_exp", "Need {0} to reach max", {std::to_string(hero.remaining_exp)});
+                line(details);
             }
-            ui->end_table(ui->user);
         }
-        ui->end_child(ui->user);
+        if (scroll) ui->end_child(ui->user);
         persist_settings();
     } catch (...) {}
 }
@@ -945,8 +1066,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         if (runtime && runtime->struct_size >= sizeof(CabbirdIl2CppServiceV2)) c->il2cpp = runtime.get();
         if (!c->core || !c->ui || !c->ui->text || !c->ui->button || !c->ui->button_enabled || !c->ui->button_selected ||
             !c->ui->checkbox || !c->ui->input_uint32 || !c->ui->set_next_item_width || !c->ui->same_line ||
-            !c->ui->separator || !c->ui->begin_child || !c->ui->end_child || !c->ui->begin_table ||
-            !c->ui->table_next_row || !c->ui->table_next_column || !c->ui->end_table ||
+            !c->ui->separator || !c->ui->begin_child || !c->ui->end_child ||
             !c->windows || !c->windows->register_window || !c->windows->release_window || !c->windows->begin ||
             !c->windows->end || !c->windows->state || !c->il2cpp || !c->il2cpp->with_runtime_v2) {
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
@@ -961,8 +1081,9 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
                 saved.heroes.erase(std::unique(saved.heroes.begin(), saved.heroes.end()), saved.heroes.end());
                 if (saved.strategy >= PreferredOnly && saved.strategy <= HighestValue &&
                     saved.reserve_per_gift <= kMaxReserve && saved.manual_daily_limit <= kMaxDailyLimit &&
-                    saved.heroes.size() <= kMaxSelectedHeroes) {
+                    saved.heroes.size() <= kMaxSelectedHeroes && saved.search.size() < c->search.size()) {
                     c->settings = std::move(saved);
+                    std::copy(c->settings.search.begin(), c->settings.search.end(), c->search.begin());
                 }
             }
         } catch (const std::exception& error) {
@@ -1038,7 +1159,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.auto-gift"), StringView("Auto Gift"),
-        StringView("Cabbird / mowuwuwu / CarolBicsi"), StringView("1.0.1"),
+        StringView("Cabbird / mowuwuwu / CarolBicsi"), StringView("1.0.2"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

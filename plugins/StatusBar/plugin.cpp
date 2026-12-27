@@ -11,6 +11,7 @@
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
+#include "cabbird/plugin_support/hud_layer.hpp"
 
 #include <Windows.h>
 #include <pdh.h>
@@ -354,6 +355,7 @@ struct Texts final {
     std::string position;
     std::array<std::string, kPositionCount> positions;
     std::string items;
+    std::string show_all, hide_all;
     std::string spacing;
     std::array<std::string, kToggleCount> toggles;
     std::string draw_failed;
@@ -399,6 +401,8 @@ void BuildTexts(Texts& texts, const cabbird::sdk::Localizer& localizer) {
     texts.positions[4] = localizer.Label("position.bottom_center", "Bottom center", "position-4");
     texts.positions[5] = localizer.Label("position.bottom_right", "Bottom right", "position-5");
     texts.items = localizer.Text("settings.items", "Show");
+    texts.show_all = localizer.Label("settings.all", "Show all", "show-all");
+    texts.hide_all = localizer.Label("settings.none", "Hide all", "hide-all");
     texts.spacing = localizer.Label("settings.spacing", "Spacing (%)", "spacing");
     texts.toggles[kFps] = localizer.Label("item.fps", "Frame rate", "fps");
     texts.toggles[kLow] = localizer.Label("item.low", "1% low", "low");
@@ -585,7 +589,7 @@ struct Size final {
     float height{};
 };
 
-Size Measure(const CabbirdUiServiceV1& ui, const std::string& text) {
+Size Measure(const CabbirdUiServiceV1& ui, std::string_view text) {
     Size size;
     ui.overlay_measure_text(ui.user, StringView(text), 0.0F, &size.width, &size.height);
     return size;
@@ -655,7 +659,7 @@ void DrawBar(Context& context, const CabbirdUiServiceV1& ui, const Readings& rea
         localizer.Format("bar.cpu", "{0}% CPU",
             std::array<std::string_view, 1>{Number(localizer, readings.cpu_percent, "%.0f")}), text);
     if (shown[kFrequency]) add(kIconFrequency,
-        localizer.Format("bar.cpu_clock", "{0} GHz",
+        localizer.Format("bar.cpu_clock", "{0} GHz CPU",
             std::array<std::string_view, 1>{Number(localizer, readings.cpu_ghz, "%.2f")}), text);
     if (shown[kCpuPower]) add(kIconPower,
         localizer.Format("bar.cpu_power", "{0} W CPU",
@@ -810,6 +814,7 @@ void CABBIRD_CALL Draw(void* plugin_context, const CabbirdUiServiceV1* ui) noexc
                 std::scoped_lock lock(context->mutex);
                 readings = context->readings;
             }
+            const cabbird::plugins::HudLayer layer(*ui);
             DrawBar(*context, *ui, readings);
         }
 
@@ -819,28 +824,56 @@ void CABBIRD_CALL Draw(void* plugin_context, const CabbirdUiServiceV1* ui) noexc
         if (!window) return;
         bool changed = false;
         ui->text(ui->user, StringView(context->texts.position));
-        // Two rows of three, laid out like the screen corners they stand for.
+        // Keep the top and bottom rows aligned even when translated labels wrap.
+        const bool tables = STATUS_HAS_FIELD(ui, CabbirdUiServiceV1, begin_table) &&
+            STATUS_HAS_FIELD(ui, CabbirdUiServiceV1, table_next_column) && STATUS_HAS_FIELD(ui, CabbirdUiServiceV1, end_table);
+        const bool grid = tables && ui->begin_table(ui->user, StringView("status-position"), 3, 0, 0, 0);
         for (int index = 0; index < kPositionCount; ++index) {
-            if (index % 3 != 0) ui->same_line(ui->user, 0.0F, 6.0F);
+            if (grid) ui->table_next_column(ui->user);
+            else if (index % 3 != 0) ui->same_line(ui->user, 0.0F, 6.0F);
             const bool current = static_cast<int>(context->settings.position) == index;
-            // The current choice is shown disabled, so the rows read as a segmented control.
-            if (ui->button_enabled(ui->user,
-                                   StringView(context->texts.positions[static_cast<std::size_t>(index)]),
-                                   0.0F, 0.0F, current ? 0 : 1) != 0) {
+            const auto label = StringView(context->texts.positions[static_cast<std::size_t>(index)]);
+            const float width = grid ? -1.0F : 0.0F;
+            const bool pressed = STATUS_HAS_FIELD(ui, CabbirdUiServiceV1, button_selected)
+                ? ui->button_selected(ui->user, label, width, 0, current, 1) != 0
+                : ui->button_enabled(ui->user, label, width, 0, !current) != 0;
+            if (pressed && !current) {
                 context->settings.position = static_cast<Position>(index);
                 changed = true;
             }
         }
+        if (grid) ui->end_table(ui->user);
         ui->separator(ui->user);
         ui->text(ui->user, StringView(context->texts.items));
+        auto& shown = context->settings.shown;
+        for (const bool value : {true, false}) {
+            ui->same_line(ui->user, 0, 8);
+            const auto label = StringView(value ? context->texts.show_all : context->texts.hide_all);
+            if (ui->button_enabled(ui->user, label, 0, 0, std::find(shown.begin(), shown.end(), !value) != shown.end())) {
+                shown.fill(value);
+                changed = true;
+            }
+        }
+        float width{}, height{};
+        if (STATUS_HAS_FIELD(ui, CabbirdUiServiceV1, get_window_size)) ui->get_window_size(ui->user, &width, &height);
+        float needed{};
+        if (tables && STATUS_HAS_FIELD(ui, CabbirdUiServiceV1, overlay_measure_text)) {
+            for (const auto& label : context->texts.toggles) {
+                const auto size = Measure(*ui, std::string_view(label).substr(0, label.find("##")));
+                needed = std::max(needed, size.width + size.height * 4.5F);
+            }
+        }
+        const bool paired = needed > 0 && width >= 2 * needed + 32 &&
+            ui->begin_table(ui->user, StringView("status-items"), 2, 0, 0, 0);
         for (std::size_t index = 0; index < kToggleCount; ++index) {
-            if (index % 2 != 0) ui->same_line(ui->user, 180.0F, -1.0F);
+            if (paired) ui->table_next_column(ui->user);
             int value = context->settings.shown[index] ? 1 : 0;
             if (ui->checkbox(ui->user, StringView(context->texts.toggles[index]), &value) != 0) {
                 context->settings.shown[index] = value != 0;
                 changed = true;
             }
         }
+        if (paired) ui->end_table(ui->user);
         ui->separator(ui->user);
         float spacing = static_cast<float>(context->settings.spacing);
         if (ui->slider_float(ui->user, StringView(context->texts.spacing), &spacing,
@@ -992,7 +1025,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(
     *descriptor = {
         sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("b1ank.status-bar"), StringView("Status Bar"),
-        StringView("b1ank / 1pineappleduck / CarolBicsi"), StringView("1.0.1"),
+        StringView("b1ank / 1pineappleduck / CarolBicsi"), StringView("1.0.2"),
         Load, Start, Stop, Unload, nullptr, Draw};
     return cabbird::sdk::Ok();
 }

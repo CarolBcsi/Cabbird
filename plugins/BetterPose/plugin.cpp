@@ -1,4 +1,6 @@
+#include "cabbird/plugin_support/hud_layer.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
+#include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "cabbird/sdk/services/interop.h"
 #include "cabbird/sdk/services/plugin_state.h"
@@ -90,7 +92,7 @@ struct Settings {
     std::string poseFilePath{"pose.json"};
     std::string skeletonFilePath{"skeleton.json"};
     int boneCategory{};
-    std::string boneSearch;
+    std::string boneSearch, targetSearch;
 
     // Persisted MMD import, playback, camera, and music settings.
     std::string mmdMotionPath{};
@@ -124,7 +126,7 @@ struct Settings {
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings,
     showSkeleton, bodyOnly, showFaceBones, showGizmo, showTooltip,
     enableLimbIk, lockLegPlane, enableJointLimits, jointRadius,
-    pauseAnim, animSpeed, orbitFov, poseFilePath, skeletonFilePath, boneCategory, boneSearch,
+    pauseAnim, animSpeed, orbitFov, poseFilePath, skeletonFilePath, boneCategory, boneSearch, targetSearch,
     mmdMotionPath, mmdCameraPath, mmdMusicPath, mmdMusicVolume, mmdMusicMuted, mmdMusicOffset,
     mmdReferenceMode, mmdIkMode, mmdLoop,
     mmdSpeed, mmdHipOnPelvis, mmdFeetAnchor, mmdTargetLegIk, mmdApplyRoot,
@@ -152,6 +154,7 @@ Json SettingsSchema() {
         {"mmdCameraPath", {{"type", "string"}, {"maxLength", 520}}},
         {"mmdMusicPath", {{"type", "string"}, {"maxLength", 520}}},
         {"boneCategory", {{"type", "integer"}, {"minimum", 0}, {"maximum", static_cast<int>(BoneCategoryFilter::Face)}}},
+        {"targetSearch", {{"type", "string"}, {"maxLength", 127}}},
         {"boneSearch", {{"type", "string"}, {"maxLength", 127}}},
         {"mmdMusicVolume", {{"type", "integer"}, {"minimum", 0}, {"maximum", 100}}},
         {"mmdMusicMuted", ToggleSchema()},
@@ -195,7 +198,7 @@ bool ValidSettings(const Settings& s) {
            s.mmdMotionPath.size() <= 520 && s.mmdCameraPath.size() <= 520 &&
            s.mmdMusicPath.size() <= 520 &&
            s.boneCategory >= 0 && s.boneCategory <= static_cast<int>(BoneCategoryFilter::Face) &&
-           s.boneSearch.size() <= 127 && Toggle(s.mmdMusicMuted) &&
+           s.targetSearch.size() <= 127 && s.boneSearch.size() <= 127 && Toggle(s.mmdMusicMuted) &&
            s.mmdMusicVolume >= 0 && s.mmdMusicVolume <= 100 &&
            Range(s.mmdMusicOffset, -5.0, 5.0) &&
            s.mmdReferenceMode >= 0 && s.mmdReferenceMode <= 2 &&
@@ -230,6 +233,8 @@ struct PoseImport {
     PoseImportStats stats{};
 };
 
+enum class PoseReset { None, Pose, Animation };
+
 // Commands queued from UI / Render thread and consumed on the Game thread.
 struct PendingCommands {
     bool refreshTargets{};
@@ -238,8 +243,8 @@ struct PendingCommands {
     bool hasSelectTarget{};
     uint64_t selectTargetId{};
     bool reloadBones{};
-    bool resetAll{};
-    bool refreshAnim{};
+    PoseReset reset{};
+    uint64_t resetTargetId{};
     bool toggleBindBase{};
     bool wantBindBase{};
 
@@ -584,6 +589,7 @@ struct Context {
     int hoveredRootAxis{kGizmoAxisNone};
     size_t targetPage{};
     size_t bonePage{};
+    char targetSearchBuf[128]{};
     char boneSearchBuf[128]{};
     char posePathBuf[261]{};
     char skeletonPathBuf[261]{};
@@ -591,7 +597,9 @@ struct Context {
     char mmdCameraPathBuf[521]{};
     char mmdMusicPathBuf[521]{};
     bool pathBufsInitialized{};
-    bool showResetConfirm{};
+    PoseReset confirmReset{};
+    uint64_t confirmTargetId{};
+    bool confirmHadTarget{};
     DragState drag;
     PoseHistory history;
     uint64_t historyTargetId{};
@@ -2834,15 +2842,17 @@ CabbirdStatusV1 CABBIRD_CALL GameUpdateCallback(void* raw, const CabbirdIl2CppAp
         if (cmd.hasSpeedEdit) {
             c.animSpeed = std::clamp(cmd.wantSpeed, 0.f, 3.f);
         }
-        if (cmd.resetAll) {
-            for (auto& b : c.bones) b.offsetEuler = {};
-            c.rootOffset = {};
-            c.useBindBase = false;
+        const bool sameTarget = cmd.resetTargetId == c.activeTargetId;
+        if (cmd.reset != PoseReset::None) {
+            if (sameTarget) {
+                for (auto& b : c.bones) b.offsetEuler = {};
+                c.rootOffset = {};
+                c.useBindBase = false;
+            } else {
+                SetNotice(c, c.text.Text("notice.reset-canceled", "Target changed. Reset canceled."));
+            }
         }
-        if (cmd.refreshAnim) {
-            for (auto& b : c.bones) b.offsetEuler = {};
-            c.rootOffset = {};
-            c.useBindBase = false;
+        if (cmd.reset == PoseReset::Animation && sameTarget) {
             c.pauseAnim = false;
             c.animSpeed = 1.f;
             {
@@ -4141,6 +4151,7 @@ void DrawSkeletonAndGizmoOverlay(Context& c, const CabbirdUiServiceV1* ui, const
         !c.renderSnap.camera.valid) {
         return;
     }
+    const cabbird::plugins::HudLayer hudLayer(*ui);
     const auto& cam = c.renderSnap.camera;
     const auto& bones = c.renderSnap.bones;
     c.drawPrims.clear();
@@ -4320,10 +4331,35 @@ std::string TargetKindLabel(const Context& c, TargetKind kind) {
     }
 }
 
-void DrawTargetAndSettingsTab(Context& c, const CabbirdUiServiceV1* ui, Settings& s, bool& settingsChanged) {
+// The editable path scrolls horizontally. Keep its final component visible on narrow windows.
+void DrawFileName(const CabbirdUiServiceV1* ui, std::string_view path) {
+    const auto slash = path.find_last_of("/\\");
+    if (slash != std::string_view::npos && slash + 1 < path.size())
+        UiTextWrapped(ui, std::string(path.substr(slash + 1)));
+}
+
+void SearchList(Context& c, const CabbirdUiServiceV1* ui, const std::string& label, char (&buffer)[128],
+                std::string& saved, size_t& page, bool& settingsChanged) {
+    bool modified = ui->input_text(ui->user, StringView(label), buffer, sizeof(buffer), CABBIRD_UI_TEXT_INPUT_V1_NONE) != 0;
+    if (buffer[0]) {
+        ui->same_line(ui->user, 0, 6);
+        if (ui->button(ui->user, StringView(c.text.Text("filter.clear", "Clear search")), 0, 0)) {
+            buffer[0] = 0;
+            modified = true;
+        }
+    }
+    if (modified) {
+        saved = buffer;
+        page = 0;
+        settingsChanged = true;
+    }
+}
+
+void DrawTargetAndSettingsTab(Context& c, const CabbirdUiServiceV1* ui, Settings& s,
+                              bool& settingsChanged, PoseReset& request) {
     const auto u = ui->user;
 
-    if (ui->button(u, StringView(c.text.Text("btn.refresh-targets", "Refresh Entities")), 0.f, 0.f)) {
+    if (ui->button(u, StringView(c.text.Text("btn.refresh-targets", "Refresh List")), 0.f, 0.f)) {
         std::scoped_lock lock(c.commandMutex);
         c.pending.refreshTargets = true;
     }
@@ -4339,60 +4375,39 @@ void DrawTargetAndSettingsTab(Context& c, const CabbirdUiServiceV1* ui, Settings
     }
 
     if (c.renderSnap.targets.empty()) {
-        UiTextWrapped(ui, c.text.Text("target.empty", "No selectable entities found"));
+        UiTextWrapped(ui, c.text.Text("target.empty", "No characters or objects found"));
     } else {
-        const size_t totalTargets = c.renderSnap.targets.size();
-        const size_t targetPages = std::max<size_t>(1, (totalTargets + kTargetsPerPage - 1) / kTargetsPerPage);
-        c.targetPage = std::min(c.targetPage, targetPages - 1);
-        const size_t beginIdx = c.targetPage * kTargetsPerPage;
-        const size_t endIdx = std::min(totalTargets, beginIdx + kTargetsPerPage);
-
-        if (ui->begin_table(u, StringView("##bp_targets_tbl"), 4, CABBIRD_UI_TABLE_V1_SIZING_FIXED_FIT, 0.f, 0.f)) {
-            ui->table_next_row(u);
-            ui->table_next_column(u); ui->text(u, StringView(c.text.Text("target.col-action", "Action")));
-            ui->table_next_column(u); ui->text(u, StringView(c.text.Text("target.col-name", "Entity")));
-            ui->table_next_column(u); ui->text(u, StringView(c.text.Text("target.col-kind", "Type")));
-            ui->table_next_column(u); ui->text(u, StringView(c.text.Text("target.col-bones", "Bones")));
-
-            const std::string selectText = c.text.Text("btn.select", "Select");
-            const std::string selectedText = c.text.Text("btn.selected", "Active");
-            for (size_t i = beginIdx; i < endIdx; ++i) {
-                const auto& t = c.renderSnap.targets[i];
-                const bool active = (t.id == c.renderSnap.activeTargetId);
-                ui->table_next_row(u);
-                ui->table_next_column(u);
-                const std::string btnLbl = (active ? selectedText : selectText) + "##bp_tgt_" + std::to_string(i);
-                if (UiButtonSelectable(ui, btnLbl, 0.f, active)) {
-                    std::scoped_lock lock(c.commandMutex);
-                    c.pending.hasSelectTarget = true;
-                    c.pending.selectTargetId = t.id;
-                }
-                ui->table_next_column(u);
-                ui->text(u, StringView(t.rawName));
-                ui->table_next_column(u);
-                ui->text(u, StringView(TargetKindLabel(c, t.kind)));
-                ui->table_next_column(u);
-                ui->text(u, StringView(std::to_string(t.boneCount)));
-            }
-            ui->end_table(u);
+        SearchList(c, ui, c.text.Text("filter.target", "Search targets") + "##bp_tsearch",
+                   c.targetSearchBuf, s.targetSearch, c.targetPage, settingsChanged);
+        const auto query = ToLowerAscii(s.targetSearch);
+        std::vector<const TargetEntry*> matches;
+        for (const auto& target : c.renderSnap.targets) {
+            if (query.empty() || ContainsAscii(ToLowerAscii(target.rawName), query))
+                matches.push_back(&target);
         }
-
-        if (targetPages > 1) {
-            if (ui->button_enabled(u, StringView(c.text.Text("btn.prev-page", "Prev") + "##bp_tprev"), 0.f, 0.f,
-                                   c.targetPage > 0 ? 1 : 0)) {
-                --c.targetPage;
+        if (matches.empty()) UiTextWrapped(ui, c.text.Text("target.no-match", "No matching characters"));
+        cabbird::plugins::DrawPageControls(ui, c.text, matches.size(), kTargetsPerPage, c.targetPage);
+        const auto first = c.targetPage * kTargetsPerPage;
+        const auto end = std::min(first + kTargetsPerPage, matches.size());
+        for (size_t i = first; i < end; ++i) {
+            const auto& target = *matches[i];
+            const auto type = TargetKindLabel(c, target.kind);
+            const auto bones = std::to_string(target.boneCount);
+            const std::string_view args[]{target.rawName, type, bones};
+            auto label = c.text.Format("target.row", "{0} · {1} · {2} bones", args);
+            if (target.distanceMeters > 0 && std::isfinite(target.distanceMeters) &&
+                target.kind != TargetKind::SceneRig && target.kind != TargetKind::LocalPlayer) {
+                char distance[48]{};
+                std::snprintf(distance, sizeof(distance), "%.1f", target.distanceMeters);
+                const std::string_view value[]{distance};
+                label += " · " + c.text.Format("target.distance", "{0} m", value);
             }
-            ui->same_line(u, 0.f, 6.f);
-            if (ui->button_enabled(u, StringView(c.text.Text("btn.next-page", "Next") + "##bp_tnext"), 0.f, 0.f,
-                                   c.targetPage + 1 < targetPages ? 1 : 0)) {
-                ++c.targetPage;
+            if (UiButtonSelectable(ui, label + "###bp_tgt_" + std::to_string(target.id), -1,
+                                   target.id == c.renderSnap.activeTargetId)) {
+                std::scoped_lock lock(c.commandMutex);
+                c.pending.hasSelectTarget = true;
+                c.pending.selectTargetId = target.id;
             }
-            ui->same_line(u, 0.f, 8.f);
-            const std::string curPageStr = std::to_string(c.targetPage + 1);
-            const std::string totPageStr = std::to_string(targetPages);
-            const std::string totItemsStr = std::to_string(totalTargets);
-            const std::string_view args[]{curPageStr, totPageStr, totItemsStr};
-            ui->text(u, StringView(c.text.Format("page.summary", "Page {0}/{1} ({2})", args)));
         }
     }
 
@@ -4427,16 +4442,12 @@ void DrawTargetAndSettingsTab(Context& c, const CabbirdUiServiceV1* ui, Settings
         c.pending.wantSpeed = s.animSpeed;
     }
 
-    if (ui->button(u, StringView(c.text.Text("btn.refresh-anim", "Refresh Anim")), 0.f, 0.f)) {
-        std::scoped_lock lock(c.commandMutex);
-        c.pending.refreshAnim = true;
-    }
+    if (ui->button_enabled(u, StringView(c.text.Text("btn.reset-all", "Reset Pose Only")), 0.f, 0.f,
+                           c.renderSnap.targetAlive ? 1 : 0))
+        request = PoseReset::Pose;
     ui->same_line(u, 0.f, 8.f);
-    if (ui->button_enabled(u, StringView(c.text.Text("btn.reset-all", "Reset All")), 0.f, 0.f,
-                           c.renderSnap.targetAlive ? 1 : 0)) {
-        c.showResetConfirm = true;
-        ui->open_popup(u, StringView("##bp_reset_confirm"));
-    }
+    if (ui->button(u, StringView(c.text.Text("btn.refresh-anim", "Reset Pose and Animation")), 0.f, 0.f))
+        request = PoseReset::Animation;
 
     ui->separator(u);
 
@@ -4526,6 +4537,7 @@ void DrawTargetAndSettingsTab(Context& c, const CabbirdUiServiceV1* ui, Settings
             settingsChanged = true;
         }
     }
+    DrawFileName(ui, c.posePathBuf);
     const int canUsePose = c.renderSnap.targetAlive && c.posePathBuf[0] != '\0';
     if (ui->button_enabled(u, StringView(c.text.Text("file.export-pose", "Export Pose")), 0.f, 0.f, canUsePose)) {
         std::vector<std::string> names;
@@ -4553,6 +4565,7 @@ void DrawTargetAndSettingsTab(Context& c, const CabbirdUiServiceV1* ui, Settings
         s.skeletonFilePath = c.skeletonPathBuf;
         settingsChanged = true;
     }
+    DrawFileName(ui, c.skeletonPathBuf);
     const int canExportSkeleton = c.renderSnap.targetAlive && c.skeletonPathBuf[0] != '\0';
     if (ui->button_enabled(u, StringView(c.text.Text("file.export-skeleton", "Export Skeleton")), 0.f, 0.f, canExportSkeleton)) {
         std::vector<SkeletonExportBone> out;
@@ -4584,6 +4597,7 @@ void DrawMmdTab(Context& c, const CabbirdUiServiceV1* ui, Settings& s, bool& set
         s.mmdMotionPath = c.mmdMotionPathBuf;
         settingsChanged = true;
     }
+    DrawFileName(ui, c.mmdMotionPathBuf);
 
     const int canBrowse = (!ms.fileDialogBusy && !ms.busyLoading) ? 1 : 0;
     const int canLoad = (c.renderSnap.targetAlive && !ms.busyLoading && c.mmdMotionPathBuf[0] != '\0') ? 1 : 0;
@@ -4758,6 +4772,7 @@ void DrawMmdTab(Context& c, const CabbirdUiServiceV1* ui, Settings& s, bool& set
         s.mmdCameraPath = c.mmdCameraPathBuf;
         settingsChanged = true;
     }
+    DrawFileName(ui, c.mmdCameraPathBuf);
     if (ui->button_enabled(u, StringView(c.text.Text("mmd.browse", "Choose file") + "##bp_cam_brw"), 0.f, 0.f, canBrowse)) {
         const std::string initDir = (c.mmdCameraPathBuf[0] != '\0') ? c.mmdCameraPathBuf : c.mmdMotionPathBuf;
         QueueWorkerIo(c, {WorkerJobKind::BrowseMmdCamera, initDir, {}, 0, {}});
@@ -4842,6 +4857,7 @@ void DrawMmdTab(Context& c, const CabbirdUiServiceV1* ui, Settings& s, bool& set
         s.mmdMusicPath = c.mmdMusicPathBuf;
         settingsChanged = true;
     }
+    DrawFileName(ui, c.mmdMusicPathBuf);
     if (ui->button_enabled(u, StringView(c.text.Text("mmd.music-pick", "Choose music") + "##bp_mus_brw"), 0.f, 0.f, canBrowse)) {
         const std::string initDir = (c.mmdMusicPathBuf[0] != '\0') ? c.mmdMusicPathBuf : c.mmdMotionPathBuf;
         QueueWorkerIo(c, {WorkerJobKind::BrowseMmdMusic, initDir, {}, 0, {}});
@@ -4916,7 +4932,7 @@ void DrawJointPoseTab(Context& c, const CabbirdUiServiceV1* ui, Settings& s, boo
         auto& b = c.renderSnap.bones[static_cast<size_t>(c.selectedBone)];
         const std::string idxStr = std::to_string(c.selectedBone);
         const std::string_view args[]{b.name, idxStr};
-        ui->text(u, StringView(c.text.Format("pose.selected-bone", "Bone: {0} (#{1})", args)));
+        UiTextWrapped(ui, c.text.Format("pose.selected-bone", "Joint: {0} (#{1})", args));
         ui->same_line(u, 0.f, 10.f);
         if (ui->button(u, StringView(c.text.Text("pose.reset-bone", "Reset Bone")), 0.f, 0.f)) {
             QueueBoneOffsetEdit(c, c.selectedBone, {});
@@ -5030,12 +5046,8 @@ void DrawJointPoseTab(Context& c, const CabbirdUiServiceV1* ui, Settings& s, boo
         c.pending.reloadBones = true;
     }
     ui->same_line(u, 0.f, 6.f);
-    if (ui->input_text(u, StringView(c.text.Text("filter.search", "Filter") + "##bp_bsearch"),
-                       c.boneSearchBuf, sizeof(c.boneSearchBuf), CABBIRD_UI_TEXT_INPUT_V1_NONE)) {
-        s.boneSearch = c.boneSearchBuf;
-        settingsChanged = true;
-        c.bonePage = 0;
-    }
+    SearchList(c, ui, c.text.Text("filter.search", "Search bones") + "##bp_bsearch",
+               c.boneSearchBuf, s.boneSearch, c.bonePage, settingsChanged);
 
     const std::string searchLower = ToLowerAscii(c.boneSearchBuf);
     std::vector<size_t> filtered;
@@ -5061,74 +5073,27 @@ void DrawJointPoseTab(Context& c, const CabbirdUiServiceV1* ui, Settings& s, boo
         return;
     }
 
-    const size_t totalPages = std::max<size_t>(1, (filtered.size() + kBonesPerPage - 1) / kBonesPerPage);
-    c.bonePage = std::min(c.bonePage, totalPages - 1);
-
-    if (ui->button_enabled(u, StringView(c.text.Text("btn.prev-page", "Prev") + "##bp_bprev"), 0.f, 0.f,
-                           c.bonePage > 0 ? 1 : 0)) {
-        --c.bonePage;
-    }
-    ui->same_line(u, 0.f, 4.f);
-    if (ui->button_enabled(u, StringView(c.text.Text("btn.next-page", "Next") + "##bp_bnext"), 0.f, 0.f,
-                           c.bonePage + 1 < totalPages ? 1 : 0)) {
-        ++c.bonePage;
-    }
-    ui->same_line(u, 0.f, 4.f);
+    cabbird::plugins::DrawPageControls(ui, c.text, filtered.size(), kBonesPerPage, c.bonePage);
+    if (filtered.size() > kBonesPerPage) ui->same_line(u, 0, 6);
     if (ui->button_enabled(u, StringView(c.text.Text("btn.locate-selected", "Locate") + "##bp_bloc"), 0.f, 0.f,
                            selectedFilteredPos.has_value() ? 1 : 0)) {
         c.bonePage = *selectedFilteredPos / kBonesPerPage;
     }
-    ui->same_line(u, 0.f, 8.f);
-    {
-        const std::string curStr = std::to_string(c.bonePage + 1);
-        const std::string totStr = std::to_string(totalPages);
-        const std::string cntStr = std::to_string(filtered.size());
-        const std::string_view args[]{curStr, totStr, cntStr};
-        ui->text(u, StringView(c.text.Format("page.summary", "Page {0}/{1} ({2})", args)));
-    }
-
     const size_t startRow = c.bonePage * kBonesPerPage;
     const size_t endRow = std::min(filtered.size(), startRow + kBonesPerPage);
-    if (ui->begin_table(u, StringView("##bp_bones_tbl"), 4, CABBIRD_UI_TABLE_V1_SIZING_FIXED_FIT, 0.f, 0.f)) {
-        ui->table_next_row(u);
-        ui->table_next_column(u); ui->text(u, StringView(c.text.Text("bone.col-action", "Action")));
-        ui->table_next_column(u); ui->text(u, StringView(c.text.Text("bone.col-index", "#")));
-        ui->table_next_column(u); ui->text(u, StringView(c.text.Text("bone.col-name", "Bone")));
-        ui->table_next_column(u); ui->text(u, StringView(c.text.Text("bone.col-tag", "Tag")));
-
-        const std::string selectText = c.text.Text("btn.select", "Select");
-        const std::string selectedText = c.text.Text("btn.selected", "Active");
-        const std::string ikText = c.text.Text("bone.tag.ik", "IK");
-        const std::string editedText = c.text.Text("bone.tag.edited", "Edited");
-        const std::string ikEditedText = c.text.Text("bone.tag.ik-edited", "IK / Edited");
-
-        for (size_t row = startRow; row < endRow; ++row) {
-            const size_t i = filtered[row];
-            const auto& b = c.renderSnap.bones[i];
-            const bool sel = (static_cast<int>(i) == c.selectedBone);
-            const bool mod = !b.offsetEuler.IsNearZero();
-            const bool isIk = (s.enableLimbIk != 0 && b.ikChain.IsValid());
-
-            ui->table_next_row(u);
-            ui->table_next_column(u);
-            const std::string btnLbl = (sel ? selectedText : selectText) + "##bp_bone_" + std::to_string(i);
-            if (UiButtonSelectable(ui, btnLbl, 0.f, sel)) {
-                c.selectedBone = static_cast<int>(i);
-            }
-            ui->table_next_column(u);
-            ui->text(u, StringView(std::to_string(i)));
-            ui->table_next_column(u);
-            ui->text(u, StringView(b.name));
-            ui->table_next_column(u);
-            if (isIk && mod) {
-                ui->text(u, StringView(ikEditedText));
-            } else if (isIk) {
-                ui->text(u, StringView(ikText));
-            } else if (mod) {
-                ui->text(u, StringView(editedText));
-            }
-        }
-        ui->end_table(u);
+    for (size_t row = startRow; row < endRow; ++row) {
+        const size_t i = filtered[row];
+        const auto& bone = c.renderSnap.bones[i];
+        const auto index = std::to_string(i);
+        const std::string_view args[]{index, bone.name};
+        auto label = c.text.Format("bone.row", "#{0} · {1}", args);
+        const bool modified = !bone.offsetEuler.IsNearZero();
+        const bool ik = s.enableLimbIk && bone.ikChain.IsValid();
+        if (ik && modified) label += " · " + c.text.Text("bone.tag.ik-edited", "IK / Edited");
+        else if (ik) label += " · " + c.text.Text("bone.tag.ik", "IK");
+        else if (modified) label += " · " + c.text.Text("bone.tag.edited", "Edited");
+        if (UiButtonSelectable(ui, label + "###bp_bone_" + index, -1, static_cast<int>(i) == c.selectedBone))
+            c.selectedBone = static_cast<int>(i);
     }
 }
 
@@ -5144,6 +5109,70 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
     } catch (...) {
         LogOnceText(c, 1U << 2U, c.text.Text("log.update-failed", "BetterPose: Game-domain update failed."));
     }
+}
+
+// Open and draw at the window's ID level, outside the originating tab.
+void DrawResetConfirmation(Context& c, const CabbirdUiServiceV1* ui, PoseReset request) {
+    const auto u = ui->user;
+    if (request != PoseReset::None) {
+        c.confirmReset = request;
+        c.confirmTargetId = c.renderSnap.activeTargetId;
+        c.confirmHadTarget = c.renderSnap.targetAlive;
+    }
+    if (c.confirmReset == PoseReset::None) return;
+
+    const bool animation = c.confirmReset == PoseReset::Animation;
+    auto title = animation ? c.text.Text("btn.refresh-anim", "Reset Pose and Animation")
+                           : c.text.Text("modal.reset-title", "Reset current pose");
+    title += "###bp_reset_confirm";
+    if (request != PoseReset::None) ui->open_popup(u, StringView(title));
+    if (ui->set_next_window_size) {
+        constexpr uint32_t appearing = 1u << 3;
+        ui->set_next_window_size(u, 460.f, 0.f, appearing);
+    }
+    int open = 1;
+    if (!ui->begin_popup_modal(u, StringView(title), &open, 0)) {
+        c.confirmReset = PoseReset::None;
+        return;
+    }
+    if (c.confirmTargetId != c.renderSnap.activeTargetId ||
+        c.confirmHadTarget != c.renderSnap.targetAlive) {
+        SetNotice(c, c.text.Text("notice.reset-canceled", "Target changed. Reset canceled."));
+        c.confirmReset = PoseReset::None;
+        ui->close_current_popup(u);
+        ui->end_popup(u);
+        return;
+    }
+    if (c.renderSnap.targetAlive) {
+        const std::string_view args[]{c.renderSnap.activeTargetName};
+        UiTextWrapped(ui, c.text.Format("modal.target", "Character: {0}", args));
+        UiTextWrapped(ui, c.text.Text("modal.reset-body",
+            "Clear all joint rotations and body offsets and turn off the A/T bind pose."));
+    }
+    if (animation)
+        UiTextWrapped(ui, c.text.Text("modal.restart", "Resume animation at normal speed (1x)."));
+    else
+        UiTextWrapped(ui, c.text.Text("modal.keep", "Keep the current pause and speed settings."));
+
+    if (ui->button(u, StringView(c.text.Text("modal.cancel", "Cancel")), 0.f, 0.f)) {
+        c.confirmReset = PoseReset::None;
+        ui->close_current_popup(u);
+    }
+    ui->same_line(u, 0.f, 8.f);
+    if (ui->button(u, StringView(c.text.Text("modal.confirm", "Reset")), 0.f, 0.f)) {
+        c.history.CommitNow(CaptureLiveSnapshot(c.renderSnap));
+        for (auto& b : c.renderSnap.bones) b.offsetEuler = {};
+        c.renderSnap.rootOffset = {};
+        c.history.CommitNow(CaptureLiveSnapshot(c.renderSnap));
+        {
+            std::scoped_lock lock(c.commandMutex);
+            c.pending.reset = c.confirmReset;
+            c.pending.resetTargetId = c.confirmTargetId;
+        }
+        c.confirmReset = PoseReset::None;
+        ui->close_current_popup(u);
+    }
+    ui->end_popup(u);
 }
 
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* frameUi) noexcept {
@@ -5192,6 +5221,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* frameUi) noexcept {
             s = c.settings;
         }
         if (!c.pathBufsInitialized) {
+            std::snprintf(c.targetSearchBuf, sizeof(c.targetSearchBuf), "%s", s.targetSearch.c_str());
             std::snprintf(c.boneSearchBuf, sizeof(c.boneSearchBuf), "%s", s.boneSearch.c_str());
             std::snprintf(c.posePathBuf, sizeof(c.posePathBuf), "%s", s.poseFilePath.c_str());
             std::snprintf(c.skeletonPathBuf, sizeof(c.skeletonPathBuf), "%s", s.skeletonFilePath.c_str());
@@ -5291,10 +5321,9 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* frameUi) noexcept {
             }
         }
         ui->same_line(u, 0.f, 6.f);
-        if (ui->button_enabled(u, StringView(c.text.Text("pose.move-body", "Move Body")), 0.f, 0.f,
-                               c.renderSnap.targetAlive && c.renderSnap.rootBoneIndex >= 0 ? 1 : 0)) {
-            c.selectedBone = c.renderSnap.rootBoneIndex;
-        }
+        const bool moveBody = ui->button_enabled(u, StringView(c.text.Text("pose.move-body", "Move Body")),
+            0.f, 0.f, c.renderSnap.targetAlive && c.renderSnap.rootBoneIndex >= 0 ? 1 : 0) != 0;
+        if (moveBody) c.selectedBone = c.renderSnap.rootBoneIndex;
         {
             std::string noticeCopy;
             {
@@ -5310,10 +5339,11 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* frameUi) noexcept {
 
         bool settingsChanged = false;
         bool mmdRuntimeChanged = false;
+        PoseReset request{};
         if (ui->begin_tab_bar && ui->begin_tab_bar(u, StringView("##bp_tabs"), CABBIRD_UI_TAB_BAR_V1_NONE)) {
             if (ui->begin_tab_item(u, StringView(c.text.Text("tab.skeleton", "Characters")), nullptr,
                                    CABBIRD_UI_TAB_ITEM_V1_NONE, 1)) {
-                DrawTargetAndSettingsTab(c, ui, s, settingsChanged);
+                DrawTargetAndSettingsTab(c, ui, s, settingsChanged, request);
                 ui->end_tab_item(u);
             }
             if (ui->begin_tab_item(u, StringView(c.text.Text("tab.mmd", "MMD Motion")), nullptr,
@@ -5322,37 +5352,14 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* frameUi) noexcept {
                 ui->end_tab_item(u);
             }
             if (ui->begin_tab_item(u, StringView(c.text.Text("tab.pose", "Joint Pose")), nullptr,
-                                   CABBIRD_UI_TAB_ITEM_V1_NONE, 1)) {
+                                   moveBody ? CABBIRD_UI_TAB_ITEM_V1_SET_SELECTED : CABBIRD_UI_TAB_ITEM_V1_NONE, 1)) {
                 DrawJointPoseTab(c, ui, s, settingsChanged);
                 ui->end_tab_item(u);
             }
             ui->end_tab_bar(u);
         }
 
-        int modalOpen = c.showResetConfirm ? 1 : 0;
-        if (ui->begin_popup_modal && ui->begin_popup_modal(u, StringView("##bp_reset_confirm"), &modalOpen, 0)) {
-            UiTextWrapped(ui, c.text.Text("modal.reset-body",
-                "Reset all joint rotations and body offset for the current character?"));
-            if (ui->button(u, StringView(c.text.Text("modal.confirm", "Confirm")), 0.f, 0.f)) {
-                c.history.CommitNow(CaptureLiveSnapshot(c.renderSnap));
-                for (auto& b : c.renderSnap.bones) b.offsetEuler = {};
-                c.renderSnap.rootOffset = {};
-                {
-                    std::scoped_lock lock(c.commandMutex);
-                    c.pending.resetAll = true;
-                }
-                c.history.CommitNow(CaptureLiveSnapshot(c.renderSnap));
-                c.showResetConfirm = false;
-                ui->close_current_popup(u);
-            }
-            ui->same_line(u, 0.f, 8.f);
-            if (ui->button(u, StringView(c.text.Text("modal.cancel", "Cancel")), 0.f, 0.f)) {
-                c.showResetConfirm = false;
-                ui->close_current_popup(u);
-            }
-            ui->end_popup(u);
-        }
-
+        DrawResetConfirmation(c, ui, request);
         if (settingsChanged) {
             {
                 std::scoped_lock lock(c.settingsMutex);
@@ -5551,7 +5558,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     descriptor->id = StringView("cabbird.better-pose");
     descriptor->name = StringView("Better Pose");
     descriptor->author = StringView("Cabbird / CarolBicsi");
-    descriptor->version = StringView("1.0.2");
+    descriptor->version = StringView("1.0.3");
     descriptor->on_load = Load;
     descriptor->on_start = Start;
     descriptor->on_stop = Stop;

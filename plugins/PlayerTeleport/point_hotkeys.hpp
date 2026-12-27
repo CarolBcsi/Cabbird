@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cabbird/plugin_support/hotkey_prompt.hpp"
 #include "saved_points.hpp"
 
 #include <chrono>
@@ -52,7 +53,7 @@ public:
         std::scoped_lock lock(mutex_);
         if (stopped_) return;
         const auto key = point.hotkey;
-        const auto label = key.virtual_key ? KeyName(key) : text_->Text("points.hotkey", "Hotkey");
+        const auto label = key.virtual_key ? KeyName(key) : text_->Text("points.hotkey", "Set hotkey");
         float width{}, height{};
         if (ui->get_window_size) ui->get_window_size(ui->user, &width, &height);
         if (ui->same_line && width >= (label.size() > 15 ? 510.f : 370.f)) ui->same_line(ui->user, 0, 8);
@@ -61,6 +62,7 @@ public:
             if (cabbird::sdk::Succeeded(input_->snapshot(input_->user, &sample))) {
                 pending_ = {};
                 recording_ = point;
+                reserved_ = 0;
                 sequence_ = sample.sequence;
                 captureSeen_ = false;
                 open_ = true;
@@ -70,7 +72,7 @@ public:
         }
         if (key.virtual_key) {
             if (ui->same_line && width >= 300.f) ui->same_line(ui->user, 0, 8);
-            if (ui->button(ui->user, StringView(text_->Label("hotkeys.clear", "Clear", id + "-clear")), 0, 0))
+            if (ui->button(ui->user, StringView(text_->Label("hotkeys.clear", "Unbind", id + "-clear")), 0, 0))
                 clear_ = point;
         }
         if (error_ && SamePoint(*error_, point)) {
@@ -92,12 +94,15 @@ public:
         if (!recording_ && !close_) return;
         const auto title = text_->Label("hotkeys.listening", "Press a key", "point-hotkey-recording");
         if (std::exchange(open_, false)) ui->open_popup(ui->user, StringView(title));
+        cabbird::plugins::SizeHotkeyPrompt(ui);
         int open = 1;
         if (ui->begin_popup_modal(ui->user, StringView(title), &open, 0)) {
             struct End { const CabbirdUiServiceV1* ui; ~End() { ui->end_popup(ui->user); } } end{ui};
             if (open && recording_) {
-                ui->text(ui->user, StringView(recording_->name));
+                const auto line = ui->text_wrapped ? ui->text_wrapped : ui->text;
+                line(ui->user, StringView(recording_->name));
                 Capture(points);
+                cabbird::plugins::DrawHotkeyHelp(ui, *text_, reserved_);
             }
             if (!recording_ || !open) {
                 ui->close_current_popup(ui->user);
@@ -231,9 +236,12 @@ private:
             if (!(sample.capture_flags & CaptureMask(vk))) continue;
             const bool clear = vk == 8 || vk == 0x2e;
             const PointKey binding = clear ? PointKey{} : PointKey{vk, sample.modifiers};
-            if (vk != 0x1b && !cabbird::plugins::FeatureHotkeys::ValidBinding(binding, false)) continue;
             int pressed{};
             if (!cabbird::sdk::Succeeded(input_->was_pressed(input_->user, vk, &pressed)) || !pressed) continue;
+            if (vk != 0x1b && !cabbird::plugins::FeatureHotkeys::ValidBinding(binding, false)) {
+                if (cabbird::plugins::IsLockKey(vk)) reserved_ = vk;
+                continue;
+            }
             CabbirdInputSnapshotV1 confirmed{sizeof(confirmed)};
             if (!cabbird::sdk::Succeeded(input_->snapshot(input_->user, &confirmed)) || confirmed.sequence != sample.sequence)
                 return;
@@ -253,18 +261,11 @@ private:
 public:
     std::string KeyName(PointKey binding) const {
         std::string label;
-        if (binding.modifiers & CABBIRD_INPUT_MODIFIER_V1_CONTROL) label += text_->Text("hotkeys.control", "Ctrl") + "+";
-        if (binding.modifiers & CABBIRD_INPUT_MODIFIER_V1_SHIFT) label += text_->Text("hotkeys.shift", "Shift") + "+";
-        if (binding.modifiers & CABBIRD_INPUT_MODIFIER_V1_ALT) label += text_->Text("hotkeys.alt", "Alt") + "+";
-        if (binding.modifiers & CABBIRD_INPUT_MODIFIER_V1_SUPER) label += text_->Text("hotkeys.super", "Win") + "+";
-        const auto vk = binding.virtual_key;
-        if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) return label + static_cast<char>(vk);
-        if (vk >= 0x70 && vk <= 0x87) return label + "F" + std::to_string(vk - 0x70 + 1);
-        const bool mouse = vk >= 4 && vk <= 6;
-        const auto number = std::to_string(mouse ? vk - 1 : vk);
-        const std::string_view args[]{number};
-        return label + (mouse ? text_->Format("hotkeys.mouse", "Mouse {0}", args)
-                              : text_->Format("hotkeys.key-code", "Key {0}", args));
+        if (binding.modifiers & CABBIRD_INPUT_MODIFIER_V1_CONTROL) label += text_->Text("hotkeys.control", "Ctrl") + " + ";
+        if (binding.modifiers & CABBIRD_INPUT_MODIFIER_V1_SHIFT) label += text_->Text("hotkeys.shift", "Shift") + " + ";
+        if (binding.modifiers & CABBIRD_INPUT_MODIFIER_V1_ALT) label += text_->Text("hotkeys.alt", "Alt") + " + ";
+        if (binding.modifiers & CABBIRD_INPUT_MODIFIER_V1_SUPER) label += text_->Text("hotkeys.super", "Win") + " + ";
+        return label + cabbird::plugins::KeyName(*text_, binding.virtual_key);
     }
 
 private:
@@ -276,7 +277,7 @@ private:
     std::map<std::uint32_t, Slot> slots_;
     CabbirdGenerationHandleV1 pending_{};
     std::optional<SavedPoint> recording_, clear_, error_;
-    std::uint32_t errorCode_{};
+    std::uint32_t errorCode_{}, reserved_{};
     std::uint64_t sequence_{};
     bool stopped_{}, open_{}, close_{}, captureSeen_{};
 };

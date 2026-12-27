@@ -10,6 +10,8 @@
     "scan.nearest": "只标记最近的 8 种奇波",
     "scan.visible": "标记 {0} 种 / 范围内未集满 {1} 种",
     "mark.live": "{0} {1}/{2} · {3}m",
-    "mark.estimated": "{0} {1}/{2} · 约{3}m"
+    "mark.estimated": "{0} {1}/{2} · 约{3}m",
+    "scan.compact": "有 {0} 个标记已简化，查看详情",
+    "scan.collapse": "收起标记详情"
   }
 }

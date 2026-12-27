@@ -2054,8 +2054,8 @@ void DrawDuel(Graphics& g,const Sheet& sheet,const auto& text) {
         Panel(g,x+15,128,102,27,13,dark[j]);
         text(x+17,127,98,28,14,side.label,0xffffffff,true,StringAlignmentCenter);
         text(x+125,126,w-140,31,17,side.map,kInk,true,StringAlignmentFar);
-        text(x+15,155,w/2-3,45,sheet.compact?26:30,side.score,dark[j],true,StringAlignmentNear,true);
-        text(x+w/2,159,w/2-15,35,19,side.dps+" DPS",kInk,true,StringAlignmentFar,true);
+        text(x+15,155,w/2-22,45,sheet.compact?26:30,side.score,dark[j],true,StringAlignmentNear,true);
+        text(x+w/2+6,159,w/2-21,35,19,side.dps+" DPS",kInk,true,StringAlignmentFar,true);
         text(x+16,196,w-125,28,15,side.date,kMuted,false,StringAlignmentNear,true);
         text(x+w-116,196,101,28,16,side.duration,kMuted,true,StringAlignmentFar,true);
     }

@@ -44,7 +44,7 @@ class Engine final {
     // How old a finished scan may be for the route precheck to trust it instead of teleporting.
     static constexpr int kFreshSettle = 20;  // seconds a new map's first stop waits for kibo to load
     static constexpr auto kRowsFresh = std::chrono::seconds(5);
-    struct Row : Creature { int dex{-1}; double distance{}; bool rare{}; std::optional<float> hpPercent; };
+    struct Row : Creature { int dex{-1}; double distance{}; std::optional<bool> rare; std::optional<float> hpPercent; };
     struct Point {
         Vec3 position{}; std::string name; int pet{}, id{}; bool live{};
         std::uint64_t uuid{};
@@ -126,7 +126,7 @@ public:
     }
     void Bind(const cabbird::sdk::Localizer& text) noexcept { text_ = &text; upkeep_.Bind(text); }
     void Configure(cabbird::plugins::native_aura::Compatibility value, std::uint32_t rareRarity) {
-        aura_.Configure(value); compatibility_ = value; rare_rarity_ = rareRarity;
+        aura_.Configure(value); compatibility_ = value; rare_rarity_ = rareRarity; rare_.clear();
     }
     void Catalog(const azur::KiboCatalog& catalog) {
         aliases_.clear(); localized_species_.clear(); localized_index_ = 0;
@@ -289,12 +289,12 @@ public:
             bool capture{};
             if (mode_ == 1) {
                 capture = named || (s.mapUnfilled && row.dex >= 0 && !full && row.distance <= std::max<double>(radius, 60));
-                if (named && s.killNonSpecial && row.hostile && !row.rare) return StartKill(row, s, now);
-                if (!capture && s.killOthers && row.hostile && !row.rare && row.distance <= s.killRadius && (!s.killSkipUnfilled || full) && !other_victim)
+                if (named && s.killNonSpecial && row.hostile && row.rare == false) return StartKill(row, s, now);
+                if (!capture && s.killOthers && row.hostile && row.rare == false && row.distance <= s.killRadius && (!s.killSkipUnfilled || full) && !other_victim)
                     other_victim = &row;
             } else if (mode_ == 4) capture = named;
             else {
-                if (s.killDexFull && full && row.hostile && !row.rare && row.distance <= s.killRadius) return StartKill(row, s, now);
+                if (s.killDexFull && full && row.hostile && row.rare == false && row.distance <= s.killRadius) return StartKill(row, s, now);
                 capture = !full && row.distance <= (mode_ == 2 ? std::min<double>(radius*2,120) : radius);
             }
             if (!capture || !DexEligible(row, s)) continue;
@@ -536,18 +536,23 @@ private:
         return route_capture::kWorkKibo?route_capture::WorkPicked(s,row.petId):Named(s.targets,row.name,row.petId);
     }
     // Specials and rare species (TDPet.petrare from the profile's rarePetRarity) are never killed.
-    static bool Protected(const Row& row){return row.specialType||row.rare;}
+    static bool Protected(const Row& row){return row.specialType||row.rare.value_or(false);}
     // What a stop never kills: the boss build kills rare bosses (阿玛尔蒂亚, 柯瑞夏) too and spares only specials.
     static bool Spared(const Row& row){return route_capture::kBossKibo?row.specialType!=0:Protected(row);}
-    bool Rare(Runtime& r,int pet){
-        if(pet<=0||!rare_rarity_||rare_rarity_>INT32_MAX)return false;
+    // No pet ID denotes a non-kibo enemy. For a positive ID, a missing table
+    // row is retried on the next scan. A confirmed rarity of zero is valid.
+    std::optional<bool> Rare(Runtime& r,int pet){
+        if(pet<=0)return false;
+        if(!rare_rarity_||rare_rarity_>INT32_MAX)return std::nullopt;
         if(const auto found=rare_.find(pet);found!=rare_.end())return found->second;
         bool silent=false;
         auto* row=r.Invoke(r.Method("Azur.Gameplay.Table.TDPetTable","GetData","Azur.Gameplay.Table.TDPet",
             {"System.Int32","System.Boolean"},true),nullptr,{&pet,&silent});
-        const bool rare=row&&r.Value<int>(r.Invoke(r.Method("Azur.Gameplay.Table.TDPet","get_id","System.Int32"),row))==pet&&
-            r.Value<std::int32_t>(r.Invoke(r.Method("Azur.Gameplay.Table.TDPet","get_petrare","System.Int32"),row))>=static_cast<std::int32_t>(rare_rarity_);
-        return rare_[pet]=rare;
+        if(!row||r.Read<int>(row,"rowOffset","System.Int32")<=0||
+           r.Value<int>(r.Invoke(r.Method("Azur.Gameplay.Table.TDPet","get_id","System.Int32"),row))!=pet)return std::nullopt;
+        const auto rarity=r.Value<std::int32_t>(r.Invoke(r.Method("Azur.Gameplay.Table.TDPet","get_petrare","System.Int32"),row));
+        if(rarity<0)return std::nullopt;
+        return rare_[pet]=rarity>=static_cast<std::int32_t>(rare_rarity_);
     }
     bool ReleaseCaught(const Settings& s) const {
         return s.releaseCaught && (!s.releaseAtThreshold || (mode_ != 6 && !s.killOnFull));
@@ -599,7 +604,7 @@ private:
     }
     bool KillListed(const Row& row,const Settings& s)const{
         if constexpr(route_capture::kBossKibo)return BossRow(row,s)&&s.bossKill&&!row.specialType;
-        return !route_capture::kWorkKibo&& Named(mode_==6&&s.killTargets.empty()?s.targets:s.killTargets,row.name,row.petId)&&(mode_==6||!CaptureListed(row,s));}
+        return !route_capture::kWorkKibo&&row.rare==false&&Named(mode_==6&&s.killTargets.empty()?s.targets:s.killTargets,row.name,row.petId)&&(mode_==6||!CaptureListed(row,s));}
     bool Blocked(const Row& row,const Settings& s)const{return visited_.contains(row.uuid)||(row.boss&&s.skipBoss)||
         (compatibility_.blockedPetId&&row.petId==static_cast<int>(compatibility_.blockedPetId))||
         (compatibility_.blockedConfigId&&row.configId==static_cast<int>(compatibility_.blockedConfigId));}
@@ -920,7 +925,7 @@ private:
         const bool locked=route_capture::kBossKibo&&job.weaken;
         const auto hits=job.weaken&&!locked?1:std::clamp(mode_==5||mode_==6?s.spotKillHits:s.killHits,1,64);
         // The aura leaves rare species alone unless told; the boss build kills its rare bosses (a special stopped the kill above).
-        const bool rare=job.weaken||(route_capture::kBossKibo&&job.row.rare);
+        const bool rare=job.weaken||(route_capture::kBossKibo&&job.row.rare.value_or(false));
         const auto result=aura_.HitTarget(r.Api(),job.row.entityId,job.row.uuid,rare,static_cast<std::uint32_t>(hits),locked);
         cabbird::plugins::native::Require(result.error.empty(),result.error);
         job.Issued(result.hits,current->hp,now);

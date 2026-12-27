@@ -932,6 +932,9 @@ void PrepareDrawData(ImDrawData* data, const bool retain_desktop_layer) noexcept
                 options.scale = ImGui::GetIO().FontGlobalScale > 0.0f
                     ? ImGui::GetIO().FontGlobalScale : 1.0f;
                 options.clip = false;
+                // A dialog may be over the scene rather than a tinted window.
+                // Keep its controls readable on both dark and bright backdrops.
+                options.tint_strength = DarkAppearance() ? 0.76f : 0.72f;
             } else {
                 continue;
             }
@@ -1315,9 +1318,12 @@ bool Switch(const char* label, bool* value) noexcept {
     if (window == nullptr || window->SkipItems || value == nullptr) return false;
     const ImGuiStyle& style = ImGui::GetStyle();
     const ImGuiID id = window->GetID(label);
-    const ImVec2 label_size = ImGui::CalcTextSize(label, nullptr, true);
     const ImVec2 size = SwitchSize();
-    const float height = (std::max)(ImGui::GetFrameHeight(), size.y);
+    const char* const end = ImGui::FindRenderedTextEnd(label);
+    const float width = (std::max)(1.0f,
+        ImGui::GetContentRegionAvail().x - size.x - style.ItemInnerSpacing.x);
+    const ImVec2 label_size = ImGui::CalcTextSize(label, end, false, width);
+    const float height = (std::max)({ImGui::GetFrameHeight(), size.y, label_size.y});
     const ImVec2 position = window->DC.CursorPos;
     const ImRect bounds(position, ImVec2(position.x + size.x +
         (label_size.x > 0.0f ? style.ItemInnerSpacing.x + label_size.x : 0.0f),
@@ -1339,8 +1345,8 @@ bool Switch(const char* label, bool* value) noexcept {
     const float scale = ImGui::GetIO().FontGlobalScale > 0.0f ? ImGui::GetIO().FontGlobalScale : 1.0f;
     DrawSwitch(window->DrawList, track.Min, track.Max, on, press, hovered, scale);
     if (label_size.x > 0.0f) {
-        ImGui::RenderText(ImVec2(track.Max.x + style.ItemInnerSpacing.x,
-            position.y + (height - label_size.y) * 0.5f), label);
+        ImGui::RenderTextWrapped(ImVec2(track.Max.x + style.ItemInnerSpacing.x,
+            position.y + (height - label_size.y) * 0.5f), label, end, width);
     }
     return pressed;
 }
@@ -1492,8 +1498,11 @@ bool BeginTabBar(const char* id, const ImGuiTabBarFlags flags) noexcept {
     const ImGuiTabBar* const previous = GImGui->TabBars.GetByKey(bar_id);
     const ImVec2 origin = window->DC.CursorPos;
     const float height = ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.y * 2.0f;
+    const float available = window->WorkRect.Max.x - origin.x;
+    const bool show_list = previous && previous->WidthAllTabsIdeal > available &&
+        (flags & ImGuiTabBarFlags_FittingPolicyScroll) && !(flags & ImGuiTabBarFlags_NoTabListScrollingButtons);
+    const auto bar_flags = show_list ? flags | ImGuiTabBarFlags_TabListPopupButton : flags;
     if (previous != nullptr && previous->WidthAllTabs > 0.0f) {
-        const float available = window->WorkRect.Max.x - origin.x;
         const float width = (std::min)(previous->WidthAllTabs, available);
         // Plugin windows have their own glass body, so the track refracts that.
         CaptureBackdrop(window->DrawList);
@@ -1507,11 +1516,15 @@ bool BeginTabBar(const char* id, const ImGuiTabBarFlags flags) noexcept {
             ImVec2(origin.x + width + inset, origin.y + height + inset), track);
         for (const ImGuiTabItem& tab : previous->Tabs) {
             if (tab.ID != previous->SelectedTabId || tab.Width <= 0.0f) continue;
-            const float left = origin.x + tab.Offset - previous->ScrollingAnim;
+            // TabBarLayout reserves a leading popup and trailing scroll buttons.
+            // Keep the glass selection aligned and out of their hit areas.
+            const float start = origin.x + (show_list ? ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.y : 0.0f);
+            const float end = show_list ? start + previous->BarRect.GetWidth() : origin.x + width + inset;
+            const float left = start + tab.Offset - previous->ScrollingAnim;
             const ImRect target(ImVec2(left, origin.y), ImVec2(left + tab.Width, origin.y + height));
             const ImRect thumb = AnimateThumb(bar_id ^ 0x7f4a7c15U, target, origin);
-            window->DrawList->PushClipRect(ImVec2(origin.x - inset, origin.y - inset),
-                ImVec2(origin.x + width + inset, origin.y + height + inset), true);
+            window->DrawList->PushClipRect(ImVec2(show_list ? start : origin.x - inset, origin.y - inset),
+                ImVec2(end, origin.y + height + inset), true);
             DrawThumb(window->DrawList, thumb.Min, thumb.Max, height * kSegmentRounding,
                 scale, true);
             window->DrawList->PopClipRect();
@@ -1519,7 +1532,7 @@ bool BeginTabBar(const char* id, const ImGuiTabBarFlags flags) noexcept {
         }
     }
     PushTabBarStyle();
-    if (!ImGui::BeginTabBar(id, flags)) {
+    if (!ImGui::BeginTabBar(id, bar_flags)) {
         PopTabBarStyle();
         return false;
     }

@@ -215,8 +215,8 @@ typedef struct CabbirdTextureServiceV1 {
     CabbirdStatusV1 (CABBIRD_CALL *draw)(
         void* user, CabbirdGenerationHandleV1 handle, float width, float height,
         uint32_t tint_rgba);
-    // Optional append-only: draws the texture on the foreground of the main viewport at
-    // (x, y) in viewport pixels, above every window, like the cabbird.ui overlay calls.
+    // Draw at (x, y) in viewport pixels on the current cabbird.ui overlay
+    // layer (foreground unless overlay_behind_windows was selected).
     // Valid only during on_draw.
     CabbirdStatusV1 (CABBIRD_CALL *draw_overlay)(
         void* user, CabbirdGenerationHandleV1 handle, float x, float y, float width,

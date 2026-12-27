@@ -146,6 +146,8 @@
     "timeline.reset": "全期間",
     "timeline.zoom": "時間軸の拡大",
     "timeline.pan": "時間軸の移動",
+    "history.page": "ページ",
+    "history.no_match": "該当する戦闘記録がありません",
     "history.search": "日付、マップ、プレイヤー",
     "history.date": "戦闘開始時刻",
     "history.map": "マップ",

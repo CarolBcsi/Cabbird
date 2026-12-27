@@ -30,7 +30,7 @@
     "bar.frames": "{0}  {1}",
     "bar.memory": "内存 {0}%",
     "bar.cpu": "CPU {0}%",
-    "bar.cpu_clock": "{0} GHz",
+    "bar.cpu_clock": "CPU {0} GHz",
     "bar.cpu_power": "CPU {0} W",
     "bar.gpu": "GPU {0}%",
     "bar.gpu_clock": "GPU {0} MHz",
@@ -40,6 +40,8 @@
     "reading.unavailable": "--",
     "log.draw_failed": "状态条绘制失败",
     "log.sampler_failed": "状态条硬件采样失败",
-    "log.save_failed": "状态条设置无法加入保存队列"
+    "log.save_failed": "状态条设置无法加入保存队列",
+    "settings.all": "全部显示",
+    "settings.none": "全部隐藏"
   }
 }

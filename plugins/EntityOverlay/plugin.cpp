@@ -1,6 +1,8 @@
+#include "cabbird/plugin_support/hud_layer.hpp"
 #include <limits>
 
 #include "cabbird/plugin_support/spatial.hpp"
+#include "cabbird/plugin_support/world_hud_data.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "entity_details.hpp"
@@ -97,8 +99,35 @@ struct Snapshot {
     bool cameraValid{};
 };
 struct LabelMeasure {
-    std::string text;
-    float fontSize{}, width{}, height{};
+    std::string text, wrapped;
+    float fontSize{}, viewport{}, width{}, height{};
+    void Update(const CabbirdUiServiceV1& ui, const std::string& caption, float font, float limit) {
+        if (text == caption && fontSize == font && viewport == limit) return;
+        text = caption;
+        fontSize = font;
+        viewport = limit;
+        wrapped.clear();
+        ui.overlay_measure_text(ui.user, StringView(text), font, &width, &height);
+        if (width <= limit) return;
+        // Keep every glyph, including trailing distance and health, on very long names.
+        std::string_view rest(text);
+        float lineWidth{};
+        while (!rest.empty()) {
+            auto end = std::size_t{1};
+            while (end < rest.size() && (static_cast<unsigned char>(rest[end]) & 0xc0) == 0x80) ++end;
+            const auto glyph = rest.substr(0, end);
+            float advance{}, glyphHeight{};
+            ui.overlay_measure_text(ui.user, StringView(glyph), font, &advance, &glyphHeight);
+            if (lineWidth > 0 && lineWidth + advance > limit) {
+                wrapped.push_back('\n');
+                lineWidth = 0;
+            }
+            wrapped.append(glyph);
+            lineWidth = glyph == "\n" ? 0 : lineWidth + advance;
+            rest.remove_prefix(end);
+        }
+        ui.overlay_measure_text(ui.user, StringView(wrapped), font, &width, &height);
+    }
 };
 struct Context {
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
@@ -133,6 +162,8 @@ struct Context {
     std::string radarFilter;
     std::chrono::steady_clock::time_point radarRefreshed{};
     std::size_t radarPage{};
+    std::uint32_t section{};
+    std::vector<world_hud::Rect> occupied;
     std::array<char, 128> radarSearch{};
     bool radarRequested{};
     std::uint32_t readFailure{};
@@ -218,11 +249,11 @@ std::string Caption(Context& c, const Settings& s, const Row& row, bool radar = 
         caption += value;
     };
     if ((s.labels || radar) && row.entity.label_size) caption.assign(row.label.data(), row.entity.label_size);
-    if (s.shiny && row.detail.shiny) append("*");
+    if (s.shiny && row.detail.shiny) append(c.text.Text("label.flash", "Shiny"));
     if (s.health && row.detail.hasHp)
         append(Format(c.text, "label.hp", "HP {0}", {Rounded(row.detail.hp)}));
     if (s.toughness && row.detail.hasWeakness)
-        append(Format(c.text, "label.weakness", "W {0}", {Rounded(row.detail.weakness)}));
+        append(Format(c.text, "label.weakness", "Toughness {0}", {Rounded(row.detail.weakness)}));
     if ((s.distance || radar) && std::isfinite(row.entity.distance_meters))
         append(Format(c.text, "label.distance", "{0} m", {Rounded(row.entity.distance_meters)}));
     return caption;
@@ -340,6 +371,9 @@ void DrawOverlay(Context& c) noexcept {
         float viewportWidth{}, viewportHeight{};
         ui->overlay_viewport_size(ui->user, &viewportWidth, &viewportHeight);
         if (viewportWidth <= 0 || viewportHeight <= 0) return;
+        const cabbird::plugins::HudLayer hudLayer(*ui);
+        auto& occupied = c.occupied;
+        occupied.clear();
         float fontSize{};
         std::array<std::uint32_t, 5> colors{};
         if (s.boxes || s.lines)
@@ -380,17 +414,45 @@ void DrawOverlay(Context& c) noexcept {
                     fontSize = fontHeight * s.labelScale;
                 }
                 auto& measure = c.measurements[index];
-                if (measure.fontSize != fontSize || measure.text != row.caption) {
-                    ui->overlay_measure_text(ui->user, StringView(row.caption), fontSize,
-                                             &measure.width, &measure.height);
-                    measure.text = row.caption;
-                    measure.fontSize = fontSize;
+                measure.Update(*ui, row.caption, fontSize, std::max(1.f, viewportWidth - 6));
+                const float anchor = (left + right) * 0.5f;
+                const float w = std::ceil(measure.width) + 4, h = std::ceil(measure.height) + 2;
+                const auto maxX = std::max(0.f, viewportWidth - w);
+                const auto maxY = std::max(0.f, viewportHeight - h);
+                world_hud::Rect label{std::clamp(std::round(anchor - w * .5f), 0.f, maxX),
+                                      std::clamp(std::round(top - h - 1), 0.f, maxY), w, h};
+                const auto original = label;
+                // Search the nearest free line in either direction. Occupied rows stay sorted by y.
+                const auto place = [&](float x) {
+                    auto above = original, below = original;
+                    above.x = below.x = x;
+                    for (const auto& prior : occupied)
+                        if (Overlap(below, prior)) below.y = prior.y + prior.h;
+                    if (below.y > original.y && below.y < bottom + 2) {
+                        below.y = std::ceil(bottom + 2);
+                        for (const auto& prior : occupied)
+                            if (Overlap(below, prior)) below.y = prior.y + prior.h;
+                    }
+                    if (below.y == original.y) { label = below; return true; }
+                    for (auto it = occupied.rbegin(); it != occupied.rend(); ++it)
+                        if (Overlap(above, *it)) above.y = it->y - h;
+                    if (above.y >= 0 && (below.y > maxY || original.y - above.y < below.y - original.y)) label = above;
+                    else if (below.y <= maxY) label = below;
+                    else return false;
+                    return true;
+                };
+                if (!place(original.x) && !place(anchor < viewportWidth * .5f ? 0.f : maxX))
+                    place(anchor < viewportWidth * .5f ? maxX : 0.f);
+                occupied.insert(std::lower_bound(occupied.begin(), occupied.end(), label.y,
+                    [](const auto& rect, float y) { return rect.y < y; }), label);
+                const auto ink = s.shiny && row.detail.shiny ? CABBIRD_RGBA_V1(255, 210, 70, 255) : labelColor;
+                if (label.x != original.x || label.y != original.y) {
+                    const auto x = std::clamp(anchor, label.x, label.x + label.w);
+                    const auto y = label.y < top ? label.y + h : label.y;
+                    ui->overlay_line(ui->user, anchor, y >= bottom ? bottom : top, x, y, ink, 1);
                 }
-                const float x = std::clamp((left + right - measure.width) * 0.5f, 0.f, std::max(0.f, viewportWidth - measure.width));
-                const float y = std::clamp(top - measure.height - 2, 0.f, std::max(0.f, viewportHeight - measure.height));
-                ui->overlay_text(ui->user, x, y,
-                                 StringView(row.caption), s.shiny && row.detail.shiny ?
-                                     CABBIRD_RGBA_V1(255, 210, 70, 255) : labelColor, fontSize);
+                ui->overlay_text(ui->user, label.x + 2, label.y + 1,
+                    StringView(measure.wrapped.empty() ? measure.text : measure.wrapped), ink, fontSize);
             }
         }
     } catch (...) {
@@ -494,60 +556,83 @@ void DrawContent(Context& c) {
         c.hotkeys.CancelCapture();
         return;
     }
-    auto check = [&](const char* key, const char* english, int& value) {
-        ui->checkbox(ui->user, StringView(c.text.Text(key, english)), &value);
-    };
-    check("settings.enabled", "Enable overlay", s.enabled);
-    check("settings.boxes", "Draw boxes", s.boxes);
-    check("settings.labels", "Draw names", s.labels);
-    check("settings.distance", "Draw distances", s.distance);
-    check("settings.lines", "Draw direction lines", s.lines);
-    check("settings.health", "Draw health", s.health);
-    check("settings.toughness", "Draw toughness", s.toughness);
-    check("settings.shiny", "Highlight shiny kibo", s.shiny);
-    check("settings.map", "Draw map objects", s.mapMarkers);
-    const int oldRadar = s.radar;
-    check("settings.radar", "Show radar list", s.radar);
-    if (s.radar != oldRadar && c.radarWindow.id)
-        static_cast<void>(c.windows->set_open(c.windows->user, c.radarWindow, s.radar));
-    check("settings.hide_unnamed", "Hide unnamed entities", s.hideUnnamed);
-    check("settings.show_local", "Show controlled player", s.showLocal);
-    ui->separator(ui->user);
-    check("kind.unknown", "Unclassified", s.categories[0]);
-    check("kind.player", "Players and roles", s.categories[1]);
-    check("kind.monster", "Monsters", s.categories[2]);
-    check("kind.npc", "NPCs", s.categories[3]);
-    check("kind.world", "World objects", s.categories[4]);
-    check("kind.chest", "Chests", s.worldKinds[0]);
-    check("kind.puzzle", "Puzzles", s.puzzles);
-    check("kind.oculus", "Star laws", s.oculi);
-    check("kind.egg", "Kibo eggs", s.eggs);
-    check("kind.collectible", "Collectibles", s.worldKinds[1]);
-    check("kind.teleport", "Teleport points", s.worldKinds[2]);
-    ui->slider_float(ui->user,
-                     StringView(c.text.Text("settings.minimum_distance", "Minimum camera distance (m)")),
-                     &s.minimumDistance, 0, 10000);
-    ui->slider_float(
-        ui->user,
-        StringView(c.text.Text("settings.maximum_distance", "Maximum camera distance (0 = unlimited)")),
-        &s.maximumDistance, 0, 10000);
-    ui->slider_float(ui->user, StringView(c.text.Text("settings.thickness", "Box thickness")), &s.thickness,
-                     1, 6);
-    ui->slider_float(ui->user, StringView(c.text.Text("settings.label_scale", "Name scale")), &s.labelScale,
-                     0.6f, 2);
-    if (ui->color_edit4) {
-        ui->color_edit4(ui->user, StringView(c.text.Text("color.unknown", "Unclassified color")),
-                        s.colors[0].data());
-        ui->color_edit4(ui->user, StringView(c.text.Text("color.player", "Player and role color")),
-                        s.colors[1].data());
-        ui->color_edit4(ui->user, StringView(c.text.Text("color.monster", "Monster color")),
-                        s.colors[2].data());
-        ui->color_edit4(ui->user, StringView(c.text.Text("color.npc", "NPC color")), s.colors[3].data());
-        ui->color_edit4(ui->user, StringView(c.text.Text("color.world", "World object color")),
-                        s.colors[4].data());
-        ui->color_edit4(ui->user, StringView(c.text.Text("color.label", "Name color")), s.labelColor.data());
-    }
-    c.hotkeys.Draw(ui);
+    c.hotkeys.DrawTabbed(ui, c.text.Text("tab.features", "Features"), [&] {
+        auto check = [&](const char* key, const char* english, int& value) {
+            ui->checkbox(ui->user, StringView(c.text.Text(key, english)), &value);
+        };
+        const auto same = [&] { if (ui->same_line) ui->same_line(ui->user, 0, -1); };
+        const auto tab = [&](const std::string& label, std::uint32_t section) {
+            if (ui->button_selected ? ui->button_selected(ui->user, StringView(label), 0, 0, c.section == section, 1)
+                                    : ui->button_enabled(ui->user, StringView(label), 0, 0, c.section != section))
+                c.section = section;
+        };
+        tab(c.text.Text("section.view", "Display"), 0);
+        same();
+        tab(c.text.Text("section.filter", "Targets"), 1);
+        same();
+        tab(c.text.Text("section.style", "Style"), 2);
+        ui->separator(ui->user);
+        if (c.section == 0) {
+            check("settings.enabled", "Enable overlay", s.enabled);
+            const int oldRadar = s.radar;
+            check("settings.radar", "Show radar list", s.radar);
+            if (s.radar != oldRadar && c.radarWindow.id)
+                static_cast<void>(c.windows->set_open(c.windows->user, c.radarWindow, s.radar));
+            check("settings.boxes", "Draw boxes", s.boxes);
+            check("settings.labels", "Draw names", s.labels);
+            check("settings.distance", "Draw distances", s.distance);
+            check("settings.lines", "Draw direction lines", s.lines);
+            check("settings.health", "Draw health", s.health);
+            check("settings.toughness", "Draw toughness", s.toughness);
+            check("settings.shiny", "Highlight shiny kibo", s.shiny);
+            check("settings.map", "Draw map objects", s.mapMarkers);
+            return;
+        }
+        if (c.section == 1) {
+            check("settings.hide_unnamed", "Hide unnamed entities", s.hideUnnamed);
+            check("settings.show_local", "Show controlled player", s.showLocal);
+            ui->separator(ui->user);
+            check("kind.unknown", "Unclassified", s.categories[0]);
+            check("kind.player", "Players and roles", s.categories[1]);
+            check("kind.monster", "Monsters", s.categories[2]);
+            check("kind.npc", "NPCs", s.categories[3]);
+            check("kind.world", "World objects", s.categories[4]);
+            check("kind.chest", "Chests", s.worldKinds[0]);
+            check("kind.puzzle", "Puzzles", s.puzzles);
+            check("kind.oculus", "Star laws", s.oculi);
+            check("kind.egg", "Kibo eggs", s.eggs);
+            check("kind.collectible", "Collectibles", s.worldKinds[1]);
+            check("kind.teleport", "Teleport points", s.worldKinds[2]);
+            ui->slider_float(ui->user,
+                             StringView(c.text.Text("settings.minimum_distance", "Minimum camera distance (m)")),
+                             &s.minimumDistance, 0, 10000);
+            ui->slider_float(
+                ui->user,
+                StringView(c.text.Text("settings.maximum_distance", "Maximum camera distance (0 = unlimited)")),
+                &s.maximumDistance, 0, 10000);
+            if (s.maximumDistance > 0 && s.minimumDistance > s.maximumDistance) {
+                const auto line = ui->text_wrapped ? ui->text_wrapped : ui->text;
+                line(ui->user, StringView(c.text.Text("filter.distance", "Minimum distance exceeds maximum. Increase the maximum or set it to 0")));
+            }
+            return;
+        }
+        ui->slider_float(ui->user, StringView(c.text.Text("settings.thickness", "Box thickness")), &s.thickness,
+                         1, 6);
+        ui->slider_float(ui->user, StringView(c.text.Text("settings.label_scale", "Name scale")), &s.labelScale,
+                         0.6f, 2);
+        if (ui->color_edit4) {
+            ui->color_edit4(ui->user, StringView(c.text.Text("color.unknown", "Unclassified color")),
+                            s.colors[0].data());
+            ui->color_edit4(ui->user, StringView(c.text.Text("color.player", "Player and role color")),
+                            s.colors[1].data());
+            ui->color_edit4(ui->user, StringView(c.text.Text("color.monster", "Monster color")),
+                            s.colors[2].data());
+            ui->color_edit4(ui->user, StringView(c.text.Text("color.npc", "NPC color")), s.colors[3].data());
+            ui->color_edit4(ui->user, StringView(c.text.Text("color.world", "World object color")),
+                            s.colors[4].data());
+            ui->color_edit4(ui->user, StringView(c.text.Text("color.label", "Name color")), s.labelColor.data());
+        }
+    });
 }
 void ClearRadarRows(Context& c) {
     c.radarRows.clear();
@@ -610,9 +695,20 @@ void DrawRadar(Context& c) {
         s.radarSearch = c.radarSearch.data();
         c.radarPage = 0;
     }
+    if (!s.radarSearch.empty() && ui->button_enabled) {
+        if (ui->same_line) ui->same_line(ui->user, 0, -1);
+        if (ui->button_enabled(ui->user, StringView(c.text.Text("radar.clear", "Clear search")), 0, 0, 1)) {
+            s.radarSearch.clear();
+            c.radarSearch.fill(0);
+            c.radarPage = 0;
+        }
+    }
     const auto snapshot = c.snapshot.load();
     if (!snapshot) {
         ClearRadarRows(c);
+        const auto line = ui->text_wrapped ? ui->text_wrapped : ui->text;
+        line(ui->user, StringView(effective->enabled ? c.text.Text("radar.empty", "Enter the world to find targets")
+                                                   : c.text.Text("radar.disabled", "Enable the overlay to see nearby targets")));
         return;
     }
     RefreshRadarRows(c, snapshot, effective);
@@ -620,15 +716,31 @@ void DrawRadar(Context& c) {
     constexpr std::size_t pageSize = 64;
     const auto pages = std::max<std::size_t>(1, (rows.size() + pageSize - 1) / pageSize);
     c.radarPage = std::min(c.radarPage, pages - 1);
-    if (pages > 1 && ui->button_enabled) {
+    if (pages > 1) {
+        auto page = static_cast<std::uint32_t>(c.radarPage + 1);
+        if (ui->set_next_item_width) ui->set_next_item_width(ui->user, 90);
+        if (ui->input_uint32(ui->user, StringView(c.text.Text("radar.jump", "Go to page") + "##entity-radar"), &page, 0, 0))
+            c.radarPage = std::clamp<std::size_t>(page, 1, pages) - 1;
+        if (ui->same_line) ui->same_line(ui->user, 0, -1);
         if (ui->button_enabled(ui->user, StringView(c.text.Text("radar.previous", "Previous")), 0, 0, c.radarPage > 0)) --c.radarPage;
+        if (ui->same_line) ui->same_line(ui->user, 0, -1);
         if (ui->button_enabled(ui->user, StringView(c.text.Text("radar.next", "Next")), 0, 0, c.radarPage + 1 < pages)) ++c.radarPage;
+    }
+    if (rows.empty()) {
+        const auto line = ui->text_wrapped ? ui->text_wrapped : ui->text;
+        line(ui->user, StringView(c.text.Text("radar.none", "No targets. Check search and filters")));
+        return;
     }
     ui->text(ui->user, StringView(Format(c.text, "radar.count", "{0} targets / Page {1} of {2}",
         {std::to_string(rows.size()), std::to_string(c.radarPage + 1), std::to_string(pages)})));
     const auto end = std::min(rows.size(), (c.radarPage + 1) * pageSize);
-    for (auto index = c.radarPage * pageSize; index < end; ++index)
-        ui->text(ui->user, StringView(rows[index]->radarText));
+    const bool scroll = end - c.radarPage * pageSize > 4 && ui->begin_child && ui->end_child;
+    if (!scroll || ui->begin_child(ui->user, StringView("radar-results"), 0, 360, 0)) {
+        const auto line = ui->text_wrapped ? ui->text_wrapped : ui->text;
+        for (auto index = c.radarPage * pageSize; index < end; ++index)
+            line(ui->user, StringView(rows[index]->radarText));
+    }
+    if (scroll) ui->end_child(ui->user);
 }
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
     try {
@@ -772,7 +884,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
                    cabbird::sdk::StringView("cabbird.entity-overlay"),
                    cabbird::sdk::StringView("Entity Overlay"),
                    cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-                   cabbird::sdk::StringView("1.1.1"),
+                   cabbird::sdk::StringView("1.1.3"),
                    Load,
                    Start,
                    Stop,

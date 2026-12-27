@@ -541,6 +541,7 @@ struct PluginUiProxyContext {
     // begin_window opens nothing and the matching end_window draws nothing.
     bool overlay_only{};
     bool persistent_only{};
+    bool overlay_behind_windows{};
     cabbird::UiResourceHandle presented{}, focus_next{};
     UiStackEntryKind window_begin_kind{UiStackEntryKind::Window};
     UiStackEntryKind window_end_kind{UiStackEntryKind::Window};
@@ -1184,6 +1185,16 @@ void CABBIRD_CALL ProxySetNextWindowSizeConstraints(
     }
 }
 
+int CABBIRD_CALL ProxyGetWindowRect(void* user, float* x, float* y, float* width, float* height) {
+    const auto* context = UiProxyContext(user);
+    auto callback = AcquireUiCallback(context);
+    if (!context || (context->scope && !callback) ||
+        !HasUiField<decltype(CabbirdUiServiceV1::get_window_rect)>(
+            context->service, offsetof(CabbirdUiServiceV1, get_window_rect)) ||
+        !context->service->get_window_rect) return 0;
+    return context->service->get_window_rect(context->service->user, x, y, width, height);
+}
+
 void CABBIRD_CALL ProxyGetWindowSize(void* user, float* width, float* height) {
     const auto* context = UiProxyContext(user);
     auto callback = AcquireUiCallback(context);
@@ -1377,6 +1388,19 @@ const CabbirdUiServiceV1* OverlayService(const PluginUiProxyContext* context) no
         : nullptr;
 }
 
+int CABBIRD_CALL ProxyOverlayBehindWindows(void* user, int behind) {
+    auto* context = UiProxyContext(user);
+    auto callback = AcquireUiCallback(context);
+    const auto* service = OverlayService(context);
+    if (!context || (context->scope && !callback) ||
+        !HasUiField<decltype(CabbirdUiServiceV1::overlay_behind_windows)>(
+            service, offsetof(CabbirdUiServiceV1, overlay_behind_windows)) ||
+        !service->overlay_behind_windows) return -1;
+    const int previous = service->overlay_behind_windows(service->user, behind);
+    if (previous >= 0) context->overlay_behind_windows = behind != 0;
+    return previous;
+}
+
 void CABBIRD_CALL ProxyOverlayViewportSize(void* user, float* width, float* height) {
     const auto* context = UiProxyContext(user);
     if (width != nullptr) *width = 0.0F;
@@ -1520,6 +1544,8 @@ CabbirdUiServiceV1 MakeUiProxy(PluginUiProxyContext* context) noexcept {
     proxy.item_hover_fraction = ProxyItemHoverFraction;
     proxy.draw_item_primitives = ProxyDrawItemPrimitives;
     proxy.item_pointer = ProxyItemPointer;
+    proxy.get_window_rect = ProxyGetWindowRect;
+    proxy.overlay_behind_windows = ProxyOverlayBehindWindows;
     proxy.combo = ProxyCombo;
 
     if (context == nullptr || context->service == nullptr) {
@@ -1670,6 +1696,16 @@ CabbirdUiServiceV1 MakeUiProxy(PluginUiProxyContext* context) noexcept {
             context->service, offsetof(CabbirdUiServiceV1, combo)) ||
         context->service->combo == nullptr) {
         advertised_size = (std::min)(advertised_size, offsetof(CabbirdUiServiceV1, combo));
+    }
+    if (!HasUiField<decltype(CabbirdUiServiceV1::get_window_rect)>(
+            context->service, offsetof(CabbirdUiServiceV1, get_window_rect)) ||
+        !context->service->get_window_rect) {
+        advertised_size = (std::min)(advertised_size, offsetof(CabbirdUiServiceV1, get_window_rect));
+    }
+    if (!HasUiField<decltype(CabbirdUiServiceV1::overlay_behind_windows)>(
+            context->service, offsetof(CabbirdUiServiceV1, overlay_behind_windows)) ||
+        !context->service->overlay_behind_windows) {
+        advertised_size = (std::min)(advertised_size, offsetof(CabbirdUiServiceV1, overlay_behind_windows));
     }
     proxy.struct_size = static_cast<std::uint32_t>(advertised_size);
     return proxy;
@@ -3721,7 +3757,9 @@ CabbirdStatusV1 CABBIRD_CALL DrawTextureOverlayV1(
         request.width = width;
         request.height = height;
         request.tint_rgba = tint_rgba;
-        request.on_top = true;
+        const auto* proxy = context.ui ? UiProxyContext(context.ui->user) : nullptr;
+        request.behind = proxy && proxy->overlay_behind_windows;
+        request.on_top = !request.behind;
         request.viewport_relative = true;
         if (!context.manager->DrawUiTextureEx(context.scope, UiHandle(handle), request)) {
             return StatusV1(CABBIRD_STATUS_V1_UNAVAILABLE, "texture render backend is not ready");
@@ -3949,6 +3987,20 @@ CabbirdStatusV1 CABBIRD_CALL JsonReleaseV1(
         return context.scope->Release(handle.id)
             ? StatusV1(CABBIRD_STATUS_V1_OK)
             : StatusV1(CABBIRD_STATUS_V1_NOT_FOUND, "JSON handle is not live");
+    });
+}
+
+CabbirdStatusV1 CABBIRD_CALL ProfileClientV1(void* user, CabbirdStringViewV1* value) {
+    if (value == nullptr)
+        return StatusV1(CABBIRD_STATUS_V1_INVALID_ARGUMENT, "profile client output is null");
+    *value = {};
+    return InvokeJsonService(user, [&](PluginServiceContext& context) {
+        if (!IsLifecycleOrWorkerCallback(context))
+            return StatusV1(CABBIRD_STATUS_V1_UNAVAILABLE, "profile client requires Lifecycle or Worker");
+        if (context.profile_variant.empty())
+            return StatusV1(CABBIRD_STATUS_V1_UNAVAILABLE, "no verified profile client");
+        *value = {context.profile_variant.data(), context.profile_variant.size()};
+        return StatusV1(CABBIRD_STATUS_V1_OK);
     });
 }
 
@@ -5061,7 +5113,7 @@ bool PluginManager::Activate(LoadedPlugin& plugin) {
         JsonObjectKeyAtV1, JsonObjectFindV1, JsonSerializeV1};
     plugin.service_context.profile = {
         sizeof(CabbirdProfileServiceV1), CABBIRD_PROFILE_SERVICE_V1_VERSION,
-        &plugin.service_context, LoadProfileV1};
+        &plugin.service_context, LoadProfileV1, ProfileClientV1};
     plugin.service_context.runtime_info = {
         sizeof(CabbirdRuntimeInfoServiceV1), CABBIRD_RUNTIME_INFO_SERVICE_V1_VERSION,
         &plugin.service_context, RuntimeInfoV1, RuntimeVersionV1};
@@ -6619,6 +6671,12 @@ void PluginManager::Draw(void* imgui_context, const bool persistent_overlays_onl
                 plugin->faulted = true;
                 plugin->view.status_reason = "Draw callback raised an exception";
             }
+            // A plugin may leave its HUD layer selected, even on exception.
+            // Never let that choice affect the next plugin in the same frame.
+            if (proxy.overlay_behind_windows) {
+                proxy.service->overlay_behind_windows(proxy.service->user, 0);
+                proxy.overlay_behind_windows = false;
+            }
             const bool ui_stack_fault = RecoverPluginUiStack(
                 plugin->ui_proxy_context, plugin->service_context);
             plugin->ui_proxy_context.overlay_only = false;
@@ -6663,7 +6721,7 @@ void PluginManager::SetImGuiContext(void* imgui_context) noexcept {
 void PluginManager::SetUiService(const CabbirdUiServiceV1* service) {
     ui_service_ = service != nullptr &&
             service->service_version == CABBIRD_UI_SERVICE_V1_VERSION &&
-            service->struct_size >= sizeof(CabbirdUiServiceV1)
+            service->struct_size >= offsetof(CabbirdUiServiceV1, get_window_rect)
         ? service
         : nullptr;
     for (const auto& plugin : plugins_) {

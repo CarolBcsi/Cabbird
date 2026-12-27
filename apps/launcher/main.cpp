@@ -1,3 +1,4 @@
+#include "cabbird/host_key_name.hpp"
 #include "cabbird/unitymem_compat.hpp"
 #include "cabbird/obfuscated_literal.hpp"
 #include "cabbird/process_identity.hpp"
@@ -12,6 +13,7 @@
 #include "cabbird/config.hpp"
 #include "desktop_surface.hpp"
 #include "cabbird/launcher/release_update.hpp"
+#include "cabbird/launcher/mod_library.hpp"
 #include "cabbird/platform_notice.hpp"
 #include "cabbird/telemetry.hpp"
 #include "cabbird/safe_zip.hpp"
@@ -91,7 +93,8 @@ ImVec4 ThemeColorWithAlpha(
     return {color.red, color.green, color.blue, alpha};
 }
 
-enum class LauncherMode : std::uint8_t { Launch, Settings };
+namespace modlib = cabbird::launcher::mods;
+enum class LauncherMode : std::uint8_t { Launch, Settings, Mods };
 
 enum class MessageKind : std::uint8_t { Neutral, Success, Error };
 enum class ProcessAnnounce : std::uint8_t { Always, Never, OnChange };
@@ -189,6 +192,7 @@ struct LauncherSnapshot final {
     bool core_available{};
     bool restart_pending{};
     LauncherUpdateStatus update;
+    std::shared_ptr<const modlib::Library> mods;
     std::string runtime_version;
     std::string runtime_message;
     std::uint32_t toggle_key{VK_INSERT};
@@ -303,22 +307,8 @@ std::string PathUtf8(const std::filesystem::path& path) {
     return WideUtf8(native.native());
 }
 
-std::string VirtualKeyName(const std::uint32_t key) {
-    const std::string fallback = "Key " + std::to_string(key);
-    const UINT scan_code = MapVirtualKeyW(key, MAPVK_VK_TO_VSC);
-    wchar_t buffer[64]{};
-    const LONG parameter = static_cast<LONG>(scan_code << 16U);
-    if (GetKeyNameTextW(parameter, buffer, static_cast<int>(std::size(buffer))) <= 0) {
-        return fallback;
-    }
-    const int size = WideCharToMultiByte(
-        CP_UTF8, 0, buffer, -1, nullptr, 0, nullptr, nullptr);
-    if (size <= 1) return fallback;
-    std::string result(static_cast<std::size_t>(size), '\0');
-    static_cast<void>(WideCharToMultiByte(
-        CP_UTF8, 0, buffer, -1, result.data(), size, nullptr, nullptr));
-    result.pop_back();
-    return result;
+std::string VirtualKeyName(const cabbird::Translator& translator, const std::uint32_t key) {
+    return cabbird::HostKeyName(key, [&](cabbird::MessageId id) { return translator.Text(id); });
 }
 
 bool PathsEqual(
@@ -556,7 +546,7 @@ std::string LauncherHttpGetRequest(const std::wstring& host, const std::wstring&
                 DWORD size = sizeof(status);
                 WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                     WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
-                LauncherUpdateLog("get " + std::string(path.begin(), path.end()) +
+                LauncherUpdateLog("get " + WideUtf8(path) +
                     " empty; status=" + std::to_string(status) +
                     " error=" + std::to_string(GetLastError()));
             }
@@ -655,7 +645,7 @@ bool LauncherDownloadUrl(const std::string& url, const std::filesystem::path& de
     HINTERNET connection = WinHttpConnect(session, host.c_str(), port, 0);
     if (connection == nullptr) {
         LauncherUpdateLog("url dl: connect failed " + std::to_string(GetLastError()) +
-            " host=" + std::string(host.begin(), host.end()));
+            " host=" + WideUtf8(host));
     }
     if (connection != nullptr) {
         HINTERNET request = WinHttpOpenRequest(connection, L"GET", path.c_str(), nullptr,
@@ -1129,6 +1119,22 @@ public:
             state_.settings_error.clear();
             state_.message = {};
             state_.message_kind = MessageKind::Neutral;
+        });
+    }
+
+    void ManageMods(modlib::Request request) {
+        Queue(cabbird::MessageId::LauncherModeMods, [this, request=std::move(request)] {
+            const auto current = Snapshot().mods;
+            auto next = current ? std::make_shared<modlib::Library>(*current) : std::make_shared<modlib::Library>();
+            modlib::Apply(*next, payload_root_, request, [](const std::string& url) {
+                int status{};
+                auto body = LauncherHttpGetUrl(url, false, &status, 5000);
+                if (body.empty() && !status) body = LauncherHttpGetUrl(url, true, &status, 5000);
+                return status == 200 ? std::move(body) : std::string{};
+            });
+            std::scoped_lock lock(state_mutex_);
+            state_.mods = std::move(next);
+            state_.message = {};
         });
     }
 
@@ -1800,7 +1806,18 @@ private:
     std::jthread worker_;
 };
 
+struct ModView final {
+    ImGuiTextFilter query, catalog_query, control_query;
+    std::filesystem::path control_folder;
+    int local_page{1}, file_page{1};
+    std::uint64_t displayed_page{};
+    int filter{};
+    std::string category;
+    bool online{}, collapsed{};
+};
+
 struct Graphics final {
+    ModView mods;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IDXGISwapChain1> swap_chain;
@@ -2243,8 +2260,8 @@ LRESULT WINAPI WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpara
         auto* limits = reinterpret_cast<MINMAXINFO*>(lparam);
         cabbird::launcher::ConstrainMaximizedToWorkArea(window, *limits);
         limits->ptMinTrackSize = {
-            static_cast<LONG>(Scale(720.0f)),
-            static_cast<LONG>(Scale(560.0f) + Scale(kLauncherBandTop))};
+            std::min(limits->ptMaxSize.x, static_cast<LONG>(Scale(720.0f))),
+            std::min(limits->ptMaxSize.y, static_cast<LONG>(Scale(560.0f) + Scale(kLauncherBandTop)))};
         return 0;
     }
     case WM_SYSCOMMAND:
@@ -2273,9 +2290,8 @@ std::string Format(const cabbird::Translator& translator, cabbird::MessageId id,
     return translator.Format(id, std::span<const std::string_view>(arguments.begin(), arguments.size()));
 }
 
-std::optional<std::filesystem::path> ChooseGameDirectory(
-    HWND owner, const std::filesystem::path& current,
-    const cabbird::launcher::AzurPromiliaClient client, const cabbird::Translator& translator) {
+std::optional<std::filesystem::path> ChooseDataPath(
+    HWND owner, const std::filesystem::path& current, const std::wstring& title, bool zip = false) {
     ComPtr<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(
             CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
@@ -2283,12 +2299,12 @@ std::optional<std::filesystem::path> ChooseGameDirectory(
         return std::nullopt;
     }
     DWORD options{};
-    if (SUCCEEDED(dialog->GetOptions(&options))) {
-        dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    if (FAILED(dialog->GetOptions(&options)) || FAILED(dialog->SetOptions(options | FOS_FORCEFILESYSTEM |
+        FOS_PATHMUSTEXIST | (zip ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS)))) return std::nullopt;
+    if (zip) {
+        const COMDLG_FILTERSPEC archive{L"ZIP", L"*.zip"};
+        if (FAILED(dialog->SetFileTypes(1, &archive))) return std::nullopt;
     }
-    const std::wstring title = Utf8Wide(Format(translator,
-        cabbird::MessageId::LauncherDialogGameDirectory,
-        {WideUtf8(cabbird::launcher::GameExecutableName(client))}));
     dialog->SetTitle(title.c_str());
     if (!current.empty()) {
         ComPtr<IShellItem> folder;
@@ -2307,6 +2323,14 @@ std::optional<std::filesystem::path> ChooseGameDirectory(
     const std::filesystem::path result(raw);
     CoTaskMemFree(raw);
     return result;
+}
+
+std::optional<std::filesystem::path> ChooseGameDirectory(
+    HWND owner, const std::filesystem::path& current,
+    const cabbird::launcher::AzurPromiliaClient client, const cabbird::Translator& translator) {
+    return ChooseDataPath(owner, current, Utf8Wide(Format(translator,
+        cabbird::MessageId::LauncherDialogGameDirectory,
+        {WideUtf8(cabbird::launcher::GameExecutableName(client))})));
 }
 
 std::optional<std::filesystem::path> ChooseLauncherExecutable(
@@ -2496,6 +2520,7 @@ struct LauncherActions final {
     std::function<void(const std::string&, int)> set_background;
     std::function<void(std::filesystem::path)> import_background;
     std::function<void(float)> set_surface_opacity;
+    std::function<void(modlib::Request)> manage_mods;
 };
 
 LauncherActions ActionsFor(LauncherController& controller) {
@@ -2520,7 +2545,8 @@ LauncherActions ActionsFor(LauncherController& controller) {
         [&controller](int limit) { controller.SetFrameRateLimit(limit); },
         [&controller](const std::string& path, int mode) { controller.SetBackground(path, mode); },
         [&controller](std::filesystem::path path) { controller.ImportBackground(std::move(path)); },
-        [&controller](float opacity) { controller.SetSurfaceOpacity(opacity); }};
+        [&controller](float opacity) { controller.SetSurfaceOpacity(opacity); },
+        [&controller](modlib::Request request) { controller.ManageMods(std::move(request)); }};
 }
 
 void DrawLauncherTitleBar(HWND window, Graphics& graphics) {
@@ -2600,15 +2626,9 @@ void DrawLauncherModes(LauncherMode& mode, const LauncherActions& actions,
     ImGui::BeginChild("LauncherModes", {0.0f, Scale(kModeHeight)},
         ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
     const std::array labels{Text(translator, cabbird::MessageId::LauncherModeLaunch),
-        Text(translator, cabbird::MessageId::LauncherModeSettings)};
+        Text(translator, cabbird::MessageId::LauncherModeSettings), Text(translator, cabbird::MessageId::LauncherModeMods)};
     cabbird::glass::SegmentedOptions options;
-    options.height = 54.0f; options.padding_x = 32.0f; options.scale = g_launcher_dpi_scale;
-    int selected = static_cast<int>(mode);
-    if (cabbird::glass::SegmentedControl("launcher-modes", labels, selected, options)) {
-        mode = static_cast<LauncherMode>(selected);
-        g_launcher_hotkey_capture = false;
-    }
-    ImGui::SameLine(0.0f, Scale(12.0f));
+    options.height = 54.0f; options.padding_x = 20.0f; options.scale = g_launcher_dpi_scale;
     const std::array clients{Text(translator, cabbird::MessageId::LauncherClientMainlandChina),
         Text(translator, cabbird::MessageId::LauncherClientJapan),
         Text(translator, cabbird::MessageId::LauncherClientGlobal)};
@@ -2617,13 +2637,31 @@ void DrawLauncherModes(LauncherMode& mode, const LauncherActions& actions,
     client_options.padding_x = 26.0f;
     client_options.scale = g_launcher_dpi_scale;
     client_options.disabled_mask = snapshot.busy ? 0b111U : 0U;
+    const bool show_update = snapshot.update.phase == LauncherUpdatePhase::Available &&
+        !snapshot.update.remote_version.empty();
+    const char* short_update = Text(translator, cabbird::MessageId::LauncherSectionUpdates);
+    const float reserve = show_update ? ImGui::CalcTextSize(short_update).x + Scale(46.0f) : 0.0f;
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float row = cabbird::glass::SegmentedControlWidth(labels, options) +
+        cabbird::glass::SegmentedControlWidth(clients, client_options) + Scale(12.0f);
+    if (row + reserve > available) {
+        const float reduction = (row + reserve - available + Scale(2.0f)) / Scale(12.0f);
+        options.padding_x = std::max(5.0f, options.padding_x - reduction);
+        client_options.padding_x = std::max(5.0f, client_options.padding_x - reduction);
+    }
+    int selected = static_cast<int>(mode);
+    if (cabbird::glass::SegmentedControl("launcher-modes", labels, selected, options)) {
+        mode = static_cast<LauncherMode>(selected);
+        if (mode == LauncherMode::Mods && !snapshot.busy) actions.manage_mods({modlib::Action::Refresh});
+        g_launcher_hotkey_capture = false;
+    }
+    ImGui::SameLine(0.0f, Scale(12.0f));
     int client = ClientIndex(snapshot.selected_client);
     if (cabbird::glass::SegmentedControl("launcher-client", clients, client, client_options)) {
         actions.select_client(kClientOrder[static_cast<std::size_t>(client)]);
         g_launcher_hotkey_capture = false;
     }
-    if (snapshot.update.phase == LauncherUpdatePhase::Available &&
-        !snapshot.update.remote_version.empty()) {
+    if (show_update) {
         ImGui::SameLine(0.0f, Scale(12.0f));
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() +
             (options.height * g_launcher_dpi_scale - ButtonHeight(38.0f)) * 0.5f);
@@ -2631,11 +2669,14 @@ void DrawLauncherModes(LauncherMode& mode, const LauncherActions& actions,
         style.tint = ImVec4(1.0f, 0.639f, 0.102f, 1.0f);
         style.tint_strength = 0.86f;
         style.ink = ThemeColor(unitymem::CabbirdUiTheme().inverse_text);
-        if (LauncherChip(Format(translator, cabbird::MessageId::LauncherUpdateAvailable,
-                {snapshot.update.remote_version}).c_str(),
-                ImVec2(0.0f, ButtonHeight(38.0f)), true, style)) {
+        const auto title = Format(translator, cabbird::MessageId::LauncherUpdateAvailable,
+            {snapshot.update.remote_version});
+        const auto room = ImGui::GetContentRegionAvail().x;
+        const bool compact = ImGui::CalcTextSize(title.c_str()).x + Scale(32.0f) > room;
+        if (LauncherChip(compact ? short_update : title.c_str(),
+                ImVec2(0.0f, ButtonHeight(38.0f)), true, style))
             g_update_prompt_requested = true;
-        }
+        if (compact && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", title.c_str());
     }
     ImGui::EndChild();
     ImGui::PopStyleVar();
@@ -2682,7 +2723,7 @@ void DrawStartupSettings(const LauncherSnapshot& snapshot,
     ImGui::TextUnformatted(Text(translator, cabbird::MessageId::LauncherSettingMenuToggle));
     ImGui::SameLine(ImGui::GetContentRegionMax().x - Scale(190.0f));
     const auto label = (g_launcher_hotkey_capture ? std::string(Text(translator,
-        cabbird::MessageId::LauncherSettingPressKey)) : VirtualKeyName(snapshot.toggle_key)) + "###menu-toggle-binding";
+        cabbird::MessageId::LauncherSettingPressKey)) : VirtualKeyName(translator, snapshot.toggle_key)) + "###menu-toggle-binding";
     if (LauncherChip(label.c_str(), Scale(180.0f, 38.0f), !snapshot.busy)) BeginLauncherHotkeyCapture();
     if (g_launcher_hotkey_capture) ImGui::TextColored(LauncherMutedInk(), "%s",
         Text(translator, cabbird::MessageId::LauncherSettingEscapeHint));
@@ -2724,7 +2765,8 @@ void DrawProcessOverview(const LauncherActions& actions, const LauncherSnapshot&
     const auto extent = ImGui::GetWindowSize();
     const bool status_changed = previous_status != status;
     const bool extent_changed = extent.x != previous_extent.x || extent.y != previous_extent.y;
-    if (status_changed || extent_changed || ImGui::IsWindowAppearing()) {
+    if ((status_changed || extent_changed || ImGui::IsWindowAppearing()) &&
+        (snapshot.message_kind != MessageKind::Neutral || LauncherMessageVisible(snapshot))) {
         const auto* pane = ImGui::GetCurrentWindow();
         const float top = pane->Pos.y + status_anchor - pane->Scroll.y;
         const float bottom = ImGui::GetCursorScreenPos().y;
@@ -2801,6 +2843,25 @@ void DrawLaunchMode(HWND window, const LauncherActions& actions, const LauncherS
     }
 }
 
+bool LauncherChoice(const char* id, std::span<const char* const> labels, int& selected, float padding, bool busy) {
+    cabbird::glass::SegmentedOptions options;
+    options.height = 46.0f;
+    options.scale = g_launcher_dpi_scale;
+    options.padding_x = padding;
+    const float excess = cabbird::glass::SegmentedControlWidth(labels, options) - ImGui::GetContentRegionAvail().x;
+    if (excess > 0.0f)
+        options.padding_x -= (excess + 1.0f) / (2.0f * static_cast<float>(labels.size()) * options.scale);
+    if (options.padding_x >= 10.0f) {
+        if (busy) options.disabled_mask = (1U << labels.size()) - 1U;
+        return cabbird::glass::SegmentedControl(id, labels, selected, options);
+    }
+    ImGui::BeginDisabled(busy);
+    ImGui::SetNextItemWidth(-1.0f);
+    const bool changed = ImGui::Combo((std::string("##") + id).c_str(), &selected, labels.data(), static_cast<int>(labels.size()));
+    ImGui::EndDisabled();
+    return changed;
+}
+
 void DrawAppearanceSettings(const LauncherActions& actions, const LauncherSnapshot& snapshot,
     const cabbird::Translator& translator) {
     ImGui::TextColored(LauncherMutedInk(), "%s", Text(translator, cabbird::MessageId::LauncherAppearance));
@@ -2816,10 +2877,7 @@ void DrawAppearanceSettings(const LauncherActions& actions, const LauncherSnapsh
     constexpr std::array<std::string_view, 7> themes{"naiwa", "moss", "aurora", "ember", "paper", "cabbirdhub", "custom"};
     const auto found = std::ranges::find(themes, snapshot.theme);
     int selected = found == themes.end() ? 0 : static_cast<int>(found - themes.begin());
-    cabbird::glass::SegmentedOptions options;
-    options.height = 46.0f; options.padding_x = 20.0f; options.scale = g_launcher_dpi_scale;
-    if (snapshot.busy) options.disabled_mask = (1U << themes.size()) - 1U;
-    if (cabbird::glass::SegmentedControl("launcher-theme", labels, selected, options))
+    if (LauncherChoice("launcher-theme", labels, selected, 20.0f, snapshot.busy))
         actions.set_theme(std::string(themes[static_cast<std::size_t>(selected)]));
     if (snapshot.theme == "custom") {
         auto colors = snapshot.custom_colors;
@@ -2858,17 +2916,15 @@ void DrawLanguageSettings(const LauncherActions& actions, const LauncherSnapshot
     ImGui::TextUnformatted(Text(translator, cabbird::MessageId::SettingsLanguage));
     constexpr std::array languages{cabbird::LanguagePreference::Auto,
         cabbird::LanguagePreference::ZhCn, cabbird::LanguagePreference::ZhTw,
-        cabbird::LanguagePreference::EnUs};
+        cabbird::LanguagePreference::EnUs, cabbird::LanguagePreference::JaJp};
     const std::array labels{Text(translator, cabbird::MessageId::SettingsAutomatic),
         Text(translator, cabbird::MessageId::SettingsSimplifiedChinese),
         Text(translator, cabbird::MessageId::SettingsTraditionalChinese),
-        Text(translator, cabbird::MessageId::SettingsEnglish)};
+        Text(translator, cabbird::MessageId::SettingsEnglish),
+        Text(translator, cabbird::MessageId::SettingsJapanese)};
     const auto preference = cabbird::ParseLanguagePreference(snapshot.language).preference;
     int selected = static_cast<int>(std::ranges::find(languages, preference) - languages.begin());
-    cabbird::glass::SegmentedOptions options;
-    options.height = 46.0f; options.padding_x = 26.0f; options.scale = g_launcher_dpi_scale;
-    if (snapshot.busy) options.disabled_mask = 0xf;
-    if (cabbird::glass::SegmentedControl("launcher-language", labels, selected, options))
+    if (LauncherChoice("launcher-language", labels, selected, 26.0f, snapshot.busy))
         actions.set_language(languages[static_cast<std::size_t>(selected)]);
 }
 
@@ -3127,21 +3183,19 @@ void DrawUpdateSettings(
             : cabbird::MessageId::LauncherUpdateCheck), {}, !busy)) {
         actions.check_for_updates();
     }
-    // The update command exists only while there is a release to install, so the row never offers
-    // something the launcher has no version for.
+    const float right = ImGui::GetWindowPos().x + ImGui::GetContentRegionMax().x;
+    const auto next = [&](const char* label) {
+        const float width = ImGui::CalcTextSize(label).x + Scale(32.0f);
+        if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <= right)
+            ImGui::SameLine();
+        return std::min(width, ImGui::GetContentRegionAvail().x);
+    };
     if (update.CanInstall()) {
-        ImGui::SameLine();
-        if (LauncherChip(Format(translator, cabbird::MessageId::LauncherUpdateInstall,
-                {update.remote_version}).c_str(), {}, !busy)) {
-            actions.install_update();
-        }
+        const auto install = Format(translator, cabbird::MessageId::LauncherUpdateInstall, {update.remote_version});
+        if (LauncherChip(install.c_str(), {next(install.c_str()), 0.0f}, !busy)) actions.install_update();
     }
-    ImGui::SameLine();
-    // The release page is the only place that says what a new version changes, and it is where a
-    // user goes when they would rather read about it before installing.
-    if (LauncherChip(Text(translator, cabbird::MessageId::LauncherUpdateOpenPage), {})) {
-        LauncherOpenReleasePage(update);
-    }
+    const auto* release = Text(translator, cabbird::MessageId::LauncherUpdateOpenPage);
+    if (LauncherChip(release, {next(release), 0.0f})) LauncherOpenReleasePage(update);
     const std::string status = UpdatePhaseText(translator, update);
     if (update.phase == LauncherUpdatePhase::Downloading) {
         LauncherDrawDownloadProgress(translator);
@@ -3338,6 +3392,10 @@ void DrawUpdatePrompt(
     // band above it -- and held there: a question is not a window the user should have to put back.
     const ImVec2 canvas_min = ImGui::GetWindowPos();
     const ImVec2 canvas_size = ImGui::GetWindowSize();
+    const bool compact = canvas_size.y < Scale(312.0f);
+    const float dialog_width = std::min(Scale(760.0f) + dialog_style.FramePadding.x * 2.0f,
+        canvas_size.x - Scale(36.0f));
+    ImGui::SetNextWindowSize({dialog_width, 0.0f}, ImGuiCond_Always);
     ImGui::SetNextWindowPos(
         ImVec2(canvas_min.x + canvas_size.x * 0.5f, canvas_min.y + canvas_size.y * 0.5f),
         ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -3359,23 +3417,26 @@ void DrawUpdatePrompt(
             origin.y + ImGui::GetFontSize() + dialog_style.FramePadding.y * 2.0f);
         ImDrawList* const draw = ImGui::GetWindowDrawList();
         draw->PushClipRect(origin, corner, false);
+        const auto caption = Ellipsize(title, ImGui::GetContentRegionAvail().x);
         draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
             ImVec2(origin.x + dialog_style.FramePadding.x,
                 origin.y + dialog_style.FramePadding.y + Scale(4.0f)),
-            ImGui::GetColorU32(LauncherInk()), title.c_str());
+            ImGui::GetColorU32(LauncherInk()), caption.c_str());
         draw->PopClipRect();
     }
     // The version being left behind, under the title that names the one being installed.
     ImGui::TextDisabled("%s", Format(translator, cabbird::MessageId::LauncherUpdateCurrent,
         {CABBIRD_SDK_VERSION_STRING}).c_str());
-    ImGui::Spacing();
+    if (!compact) ImGui::Spacing();
 
     // The notes sit in a pane of their own, on the same material as the page's cards but quieter: it
     // is a recess inside the dialog, not another object floating over it.
-    const float pane_width = Scale(760.0f);
+    const float pane_width = ImGui::GetContentRegionAvail().x;
     const bool has_notes = !update.notes.empty();
     if (has_notes) {
-        const float pane_height = Scale(380.0f);
+        // Leave room for the version and both action rows even on short work areas.
+        const float pane_height = compact ? std::max(Scale(50.0f), canvas_size.y - Scale(208.0f))
+            : std::clamp(canvas_size.y - Scale(254.0f), Scale(68.0f), Scale(380.0f));
         const ImVec2 pane_min = ImGui::GetCursorScreenPos();
         const ImVec2 pane_max(pane_min.x + pane_width, pane_min.y + pane_height);
         // A plain recess, not a second pane of glass: the material belongs to the surface a window is
@@ -3393,7 +3454,7 @@ void DrawUpdatePrompt(
         // A child without a border ignores style.WindowPadding unless it is asked to use it, which is
         // how the notes ended up written against the pane's edges. AlwaysUseWindowPadding gives the
         // text the inset it needs, and the wrap position follows that inset instead of the window edge.
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Scale(18.0f, 14.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Scale(18.0f, compact ? 4.0f : 14.0f));
         ImGui::BeginChild("##update-notes", ImVec2(pane_width, pane_height),
             ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_None);
         // The release publishes markdown; the shell's own parser turns it into blocks, and the blocks
@@ -3402,7 +3463,7 @@ void DrawUpdatePrompt(
         ImGui::EndChild();
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
-        ImGui::Spacing();
+        if (!compact) ImGui::Spacing();
     }
 
     const bool busy = snapshot.busy || update.Busy();
@@ -3425,8 +3486,9 @@ void DrawUpdatePrompt(
     // Both widths are measured the way the two controls size themselves -- the chip from its caption,
     // the command from its mark and label -- so the pair stays centred in every language.
     const float skip_width = ImGui::CalcTextSize(skip_label).x + Scale(30.0f);
-    const float update_width = ImGui::CalcTextSize(Glyph(0xe8b7)).x +
-        ImGui::CalcTextSize(update_label.c_str()).x + Scale(46.0f);
+    const float update_width = std::min(ImGui::CalcTextSize(Glyph(0xe8b7)).x +
+        ImGui::CalcTextSize(update_label.c_str()).x + Scale(46.0f),
+        ImGui::GetContentRegionAvail().x - skip_width - Scale(16.0f));
     const float pair_width = skip_width + update_width + Scale(16.0f);
     const float pair_left = ImGui::GetCursorPosX() +
         (std::max)(0.0f, (ImGui::GetContentRegionAvail().x - pair_width) * 0.5f);
@@ -3439,24 +3501,28 @@ void DrawUpdatePrompt(
     ImGui::EndDisabled();
     ImGui::SameLine(0.0f, Scale(16.0f));
     ImGui::BeginDisabled(busy);
-    if (CommandButton("update-install", 0xe8b7, update_label.c_str(), true, true,
+    if (CommandButton("update-install", 0xe8b7, update_label.c_str(), true, update.CanInstall(),
             ImVec2(update_width / g_launcher_dpi_scale, 44.0f))) {
         actions.install_update();
     }
     ImGui::EndDisabled();
     {
         const char* const page_label = Text(translator, cabbird::MessageId::LauncherUpdateOpenPage);
-        const float links_width = ImGui::CalcTextSize(page_label).x + Scale(30.0f);
+        const char* const close_label = Text(translator, cabbird::MessageId::CommonClose);
+        const float page_width = ImGui::CalcTextSize(page_label).x + Scale(30.0f);
+        const float close_width = ImGui::CalcTextSize(close_label).x + Scale(30.0f);
+        const float links_width = page_width + Scale(16.0f) + close_width;
         const float links_left = ImGui::GetCursorPosX() +
             (std::max)(0.0f, (ImGui::GetContentRegionAvail().x - links_width) * 0.5f);
         ImGui::SetCursorPosX(links_left);
-        if (LauncherChip(page_label, ImVec2(links_width, row_height))) {
-            LauncherOpenReleasePage(update);
-        }
+        if (LauncherChip(page_label, ImVec2(page_width, row_height))) LauncherOpenReleasePage(update);
+        ImGui::SameLine(0.0f, Scale(16.0f));
+        if (LauncherChip(close_label, ImVec2(close_width, row_height)) ||
+                ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
     }
     // The padding no longer gives the bottom the room the top does not need, so the last row keeps a
     // reserve of its own instead of sitting on the window's edge.
-    ImGui::Dummy(ImVec2(0.0f, Scale(10.0f)));
+    if (!compact) ImGui::Dummy(ImVec2(0.0f, Scale(10.0f)));
     ImGui::EndPopup();
     ImGui::PopStyleVar();
 }
@@ -3487,6 +3553,399 @@ void DrawAboutSettings(const cabbird::Translator& translator) {
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("%.*s", static_cast<int>(address.url.size()), address.url.data());
         }
+    }
+}
+
+std::string ModKeyLabel(const cabbird::Translator& translator, std::string token) {
+    const auto original = token;
+    for (auto& ch : token) if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+    if (token.starts_with("VK_")) token.erase(0, 3);
+    if (token.size() == 1) return token;
+    if (token == "CTRL" || token == "CONTROL") return "Ctrl";
+    if (token == "ALT" || token == "MENU") return "Alt";
+    if (token == "SHIFT") return "Shift";
+    if (token == "WIN") return "Win";
+    if (token.size() >= 2 && token.size() <= 3 && token[0] == 'F' && token.find_first_not_of("0123456789", 1) == token.npos)
+        return token;
+    if (token.size() == 7 && token.starts_with("NUMPAD") && token.back() >= '0' && token.back() <= '9')
+        return VirtualKeyName(translator, VK_NUMPAD0 + token.back() - '0');
+    // MOD INI input uses Win32 identifiers. Leave other engine tokens intact.
+    constexpr std::pair<std::string_view, unsigned> named[]{
+        {"LBUTTON", VK_LBUTTON}, {"RBUTTON", VK_RBUTTON}, {"MBUTTON", VK_MBUTTON},
+        {"XBUTTON1", VK_XBUTTON1}, {"XBUTTON2", VK_XBUTTON2}, {"BACK", VK_BACK},
+        {"TAB", VK_TAB}, {"RETURN", VK_RETURN}, {"ESCAPE", VK_ESCAPE}, {"SPACE", VK_SPACE},
+        {"CAPITAL", VK_CAPITAL}, {"PRIOR", VK_PRIOR}, {"NEXT", VK_NEXT}, {"HOME", VK_HOME},
+        {"END", VK_END}, {"LEFT", VK_LEFT}, {"UP", VK_UP}, {"RIGHT", VK_RIGHT}, {"DOWN", VK_DOWN},
+        {"INSERT", VK_INSERT}, {"DELETE", VK_DELETE}, {"MULTIPLY", VK_MULTIPLY}, {"ADD", VK_ADD},
+        {"SUBTRACT", VK_SUBTRACT}, {"DECIMAL", VK_DECIMAL}, {"DIVIDE", VK_DIVIDE},
+        {"OEM_PLUS", VK_OEM_PLUS}, {"OEM_MINUS", VK_OEM_MINUS}, {"OEM_COMMA", VK_OEM_COMMA},
+        {"OEM_PERIOD", VK_OEM_PERIOD}, {"OEM_1", VK_OEM_1}, {"OEM_2", VK_OEM_2}, {"OEM_3", VK_OEM_3},
+        {"OEM_4", VK_OEM_4}, {"OEM_5", VK_OEM_5}, {"OEM_6", VK_OEM_6}, {"OEM_7", VK_OEM_7}};
+    for (const auto& [name, vk] : named)
+        if (token == name) return VirtualKeyName(translator, vk);
+    return original;
+}
+
+std::string ModBindingLabel(const cabbird::Translator& translator, std::string_view bindings) {
+    using Id = cabbird::MessageId;
+    std::string out;
+    while (!bindings.empty()) {
+        const auto end = bindings.find(" / ");
+        auto chord = bindings.substr(0, end);
+        std::string label;
+        bool alone{};
+        while (!chord.empty()) {
+            const auto start = chord.find_first_not_of(" \t");
+            if (start == chord.npos) break;
+            chord.remove_prefix(start);
+            const auto next = chord.find_first_of(" \t");
+            const auto token = chord.substr(0, next);
+            if (token == "no_modifiers" || token == "NO_MODIFIERS") alone = true;
+            else {
+                if (!label.empty()) label += " + ";
+                label += ModKeyLabel(translator, std::string(token));
+            }
+            if (next == chord.npos) break;
+            chord.remove_prefix(next);
+        }
+        if (!out.empty()) out += std::string(" ") + Text(translator, Id::LauncherModKeysOr) + " ";
+        out += alone && !label.empty() ? Format(translator, Id::LauncherModKeysAlone, {label}) : label;
+        if (end == bindings.npos) break;
+        bindings.remove_prefix(end + 3);
+    }
+    return out;
+}
+
+void DrawModControls(ModView& view, const modlib::Entry& entry, const cabbird::Translator& translator) {
+    using Id = cabbird::MessageId;
+    const auto label = [&](Id id) { return Text(translator, id); };
+    const auto title = std::string(label(Id::LauncherModControls)) + "###mod-bindings";
+    const auto size = ImGui::GetIO().DisplaySize;
+    const float band = Scale(kLauncherBandTop);
+    ImGui::SetNextWindowSize({std::min(size.x - Scale(28.f), Scale(620.f)),
+                              std::min(size.y - band - Scale(28.f), Scale(520.f))}, ImGuiCond_Always);
+    ImGui::SetNextWindowPos({size.x * .5f, (band + size.y) * .5f}, ImGuiCond_Always, {.5f, .5f});
+    bool open = true;
+    if (!ImGui::BeginPopupModal(title.c_str(), &open, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+        view.control_folder.clear();
+        return;
+    }
+    auto& filter = view.control_query;
+    ImGui::SetNextItemWidth(-1);
+    const bool changed = ImGui::InputTextWithHint("##mod-binding-filter", label(Id::LauncherModKeysFind),
+                                                filter.InputBuf, sizeof(filter.InputBuf));
+    const bool editing = ImGui::IsItemActive() || ImGui::IsItemDeactivated();
+    if (changed) {
+        filter.Build();
+        ImGui::SetNextWindowScroll({0, 0});
+    }
+    if (ImGui::BeginChild("##mod-binding-rows", {0, -ImGui::GetFrameHeightWithSpacing()})) {
+        ImGui::TextWrapped("%s", entry.name.c_str());
+        int shown{};
+        for (const auto& control : entry.controls) {
+            const auto keys = ModBindingLabel(translator, control.keys);
+            const auto reverse = ModBindingLabel(translator, control.reverse);
+            if (!filter.PassFilter((control.label + " " + keys + " " + reverse + " " +
+                                    control.keys + " " + control.reverse).c_str())) continue;
+            ++shown;
+            ImGui::PushID(&control);
+            ImGui::Separator();
+            const auto type = control.type == "cycle" ? label(Id::LauncherModKeysCycle)
+                : control.type == "hold" ? label(Id::LauncherModKeysHold)
+                : control.type == "toggle" ? label(Id::LauncherModKeysToggle) : control.type.c_str();
+            ImGui::TextWrapped("%s  %s", control.label.c_str(), type);
+            if (!keys.empty()) ImGui::TextWrapped("%s", keys.c_str());
+            if (!reverse.empty()) ImGui::TextWrapped("%s  %s", label(Id::LauncherModReverse), reverse.c_str());
+            if (ImGui::TreeNodeEx("##source", ImGuiTreeNodeFlags_NoTreePushOnOpen, "%s", label(Id::LauncherModKeysRaw))) {
+                if (!control.keys.empty()) ImGui::TextWrapped("%s", control.keys.c_str());
+                if (!control.reverse.empty())
+                    ImGui::TextWrapped("%s  %s", label(Id::LauncherModReverse), control.reverse.c_str());
+                if (!control.condition.empty())
+                    ImGui::TextWrapped("%s  %s", label(Id::LauncherModCondition), control.condition.c_str());
+                if (!control.values.empty()) ImGui::TextWrapped("%s", control.values.c_str());
+                ImGui::TextWrapped("%s", control.source.c_str());
+            }
+            ImGui::PopID();
+        }
+        if (!shown) ImGui::TextWrapped("%s", label(Id::LauncherModKeysNone));
+    }
+    ImGui::EndChild();
+    if (ImGui::Button(label(Id::CommonClose)) ||
+        (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemActive() && !editing)) {
+        ImGui::CloseCurrentPopup();
+        open = false;
+    }
+    ImGui::EndPopup();
+    if (!open) view.control_folder.clear();
+}
+
+void DrawMods(HWND window, ModView& view, const LauncherActions& actions,
+    const LauncherSnapshot& snapshot, const cabbird::Translator& translator) {
+    using Id = cabbird::MessageId;
+    using Action = modlib::Action;
+    using Error = modlib::Error;
+    const auto label = [&](Id id) { return Text(translator, id); };
+    const modlib::Library empty;
+    const auto& library = snapshot.mods ? *snapshot.mods : empty;
+    const auto button = [&](Id id, bool enabled = true) {
+        return LauncherChip(label(id), {}, !snapshot.busy && enabled);
+    };
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    const auto continue_row = [&](float width) {
+        if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <= right) ImGui::SameLine();
+    };
+    const auto next_button = [&](Id id) { continue_row(ImGui::CalcTextSize(label(id)).x + Scale(32.0f)); };
+    const auto browse = [&](std::uint64_t page) {
+        view.category.clear();
+        actions.manage_mods({Action::Catalog, {}, page});
+    };
+    const auto choose = [&](Id id, Action action, bool zip = false) {
+        if (const auto path = ChooseDataPath(window, {}, Utf8Wide(label(id)), zip))
+            actions.manage_mods({action, *path});
+    };
+    const std::array sources{label(Id::LauncherModLocal), label(Id::LauncherModCatalog)};
+    cabbird::glass::SegmentedOptions options;
+    options.height = 38.0f;
+    options.padding_x = 16.0f;
+    options.scale = g_launcher_dpi_scale;
+    options.disabled_mask = snapshot.busy ? 0b11U : 0U;
+    int source = view.online ? 1 : 0;
+    if (cabbird::glass::SegmentedControl("launcher-mod-source", sources, source, options)) {
+        view.online = source == 1;
+        if (view.online && !library.page) browse(1);
+        if (!view.online && !library.scanned) actions.manage_mods({Action::Refresh});
+    }
+    next_button(Id::LauncherModRefresh);
+    if (button(Id::LauncherModRefresh)) {
+        if (view.online) browse(library.page ? library.page : 1);
+        else actions.manage_mods({Action::Refresh});
+    }
+    continue_row(Scale(210.0f));
+    ImGui::SetNextItemWidth(-1);
+    auto& query = view.online ? view.catalog_query : view.query;
+    bool restart = false;
+    if (ImGui::InputTextWithHint(view.online ? "##catalog-query" : "##mod-query", label(Id::LauncherModSearch),
+            query.InputBuf, sizeof(query.InputBuf))) {
+        query.Build();
+        restart = true;
+    }
+    // Keep navigation reachable even with a large library or long author descriptions.
+    const auto page_controls = [&](int& page, std::size_t count, int per_page) {
+        const int last = count ? static_cast<int>((count - 1) / per_page) + 1 : 1;
+        page = std::clamp(page, 1, last);
+        if (last > 1) {
+            if (button(Id::LauncherModPrevious, page > 1)) --page;
+            const auto total = " / " + std::to_string(last);
+            continue_row(Scale(74.0f) + ImGui::CalcTextSize(total.c_str()).x);
+            ImGui::SetNextItemWidth(Scale(64.0f));
+            int jump = page;
+            if (ImGui::InputInt("##mod-page", &jump, 0, 0, ImGuiInputTextFlags_EnterReturnsTrue))
+                page = std::clamp(jump, 1, last);
+            ImGui::SetItemTooltip("%s", Format(translator, Id::LauncherModPage, {std::to_string(page)}).c_str());
+            ImGui::SameLine(0.0f, Scale(4.0f));
+            ImGui::TextUnformatted(total.c_str());
+            next_button(Id::LauncherModNext);
+            if (button(Id::LauncherModNext, page < last)) ++page;
+        }
+        return static_cast<std::size_t>(page - 1) * per_page;
+    };
+    constexpr int local_page_size = 25;
+    std::vector<const modlib::Entry*> matches;
+    std::size_t first{};
+
+
+    if (!view.online) {
+        if (button(Id::LauncherModFolder)) choose(Id::LauncherModFolder, Action::Import);
+        next_button(Id::LauncherModArchive);
+        if (button(Id::LauncherModArchive)) choose(Id::LauncherModArchive, Action::Import, true);
+        next_button(Id::LauncherModOpen);
+        if (button(Id::LauncherModOpen)) actions.manage_mods({Action::OpenFolder});
+        next_button(Id::LauncherModExport);
+        if (button(Id::LauncherModExport)) choose(Id::LauncherModDestination, Action::Export);
+        const char* filters[]{label(Id::LauncherModAll), label(Id::LauncherModEnabled),
+            label(Id::LauncherModDisabled), label(Id::LauncherModReadOnly)};
+        continue_row(Scale(168.0f));
+        ImGui::SetNextItemWidth(Scale(168.0f));
+        if (ImGui::Combo("##mod-filter", &view.filter, filters, IM_ARRAYSIZE(filters))) restart = true;
+        for (const auto& entry : library.local) {
+            if ((view.filter == 1 && (!entry.editable || !entry.enabled)) ||
+                (view.filter == 2 && (!entry.editable || entry.enabled)) ||
+                (view.filter == 3 && entry.editable)) continue;
+            if (query.IsActive() && !query.PassFilter(
+                    (entry.name + " " + entry.author + " " + PathUtf8(entry.folder)).c_str())) continue;
+            matches.push_back(&entry);
+        }
+        const auto previous = view.local_page;
+        if (restart) view.local_page = 1;
+        if (matches.size() > local_page_size) continue_row(Scale(360.0f));
+        first = page_controls(view.local_page, matches.size(), local_page_size);
+        restart |= view.local_page != previous;
+    } else {
+        if (view.displayed_page != library.page) {
+            view.displayed_page = library.page;
+            restart = true;
+        }
+        if (button(Id::LauncherModPrevious, library.page > 1)) browse(library.page - 1);
+        next_button(Id::LauncherModNext);
+        if (button(Id::LauncherModNext, library.has_next)) browse(library.page + 1);
+        if (library.page) {
+            const auto page = Format(translator, Id::LauncherModPage, {std::to_string(library.page)});
+            continue_row(ImGui::CalcTextSize(page.c_str()).x);
+            ImGui::TextUnformatted(page.c_str());
+            continue_row(Scale(222.0f));
+            ImGui::SetNextItemWidth(Scale(222.0f));
+            if (ImGui::BeginCombo("##mod-category", view.category.empty() ? label(Id::LauncherModCategory) : view.category.c_str())) {
+                if (ImGui::Selectable(label(Id::LauncherModCategory), view.category.empty())) {
+                    view.category.clear();
+                    restart = true;
+                }
+                std::vector<std::string_view> categories;
+                for (const auto& item : library.online) {
+                    if (item.category.empty() || std::ranges::find(categories, item.category) != categories.end()) continue;
+                    categories.push_back(item.category);
+                    ImGui::PushID(static_cast<int>(categories.size()));
+                    if (ImGui::Selectable(item.category.c_str(), view.category == item.category)) {
+                        view.category = item.category;
+                        restart = true;
+                    }
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", item.category.c_str());
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+        }
+    }
+    const bool online_result = library.last == Action::Catalog || library.last == Action::Detail;
+    if (!snapshot.busy && online_result == view.online) {
+        if (library.error != Error::None) {
+            const auto error = library.error == Error::Duplicate ? Id::LauncherModDuplicate :
+                library.error == Error::Unsupported ? Id::LauncherModUnsupported :
+                library.error == Error::Empty ? Id::LauncherModEmpty :
+                library.error == Error::Archive ? Id::LauncherModZipError :
+                library.error == Error::Network ? Id::LauncherModNetworkError : Id::LauncherModFileError;
+            ImGui::PushStyleColor(ImGuiCol_Text, ThemeColor(unitymem::CabbirdUiTheme().danger));
+            ImGui::TextWrapped("%s", label(error));
+            ImGui::PopStyleColor();
+        } else if (library.last == Action::Import || library.last == Action::Export) {
+            ImGui::TextUnformatted(label(library.last == Action::Import ? Id::LauncherModImported : Id::LauncherModExported));
+        }
+    }
+    ImGui::Separator();
+    if (restart) ImGui::SetNextWindowScroll({0.0f, 0.0f});
+    const float list_height = std::max(Scale(154.0f), ImGui::GetContentRegionAvail().y);
+    if (!ImGui::BeginChild(view.online ? "##catalog-results" : "##mod-results",
+                           {0.0f, list_height}, 0, ImGuiWindowFlags_NoBackground)) {
+        ImGui::EndChild();
+        return;
+    }
+    bool shown{}, show_controls{};
+    if (!view.online) {
+        if (ImGui::BeginTable("##mod-list", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn(label(Id::LauncherModEnabled), ImGuiTableColumnFlags_WidthFixed, Scale(105.f));
+            ImGui::TableSetupColumn(label(Id::LauncherModHeader), ImGuiTableColumnFlags_WidthStretch, 3.f);
+            ImGui::TableSetupColumn(label(Id::LauncherModAuthor), ImGuiTableColumnFlags_WidthStretch, 1.6f);
+            ImGui::TableSetupColumn(label(Id::LauncherModVersion), ImGuiTableColumnFlags_WidthStretch, 1.f);
+            ImGui::TableHeadersRow();
+            const auto end = std::min(matches.size(), first + local_page_size);
+            for (auto i = first; i < end; ++i) {
+                const auto& entry = *matches[i];
+                const auto folder = PathUtf8(entry.folder);
+                shown = true;
+                ImGui::PushID(folder.c_str());
+                ImGui::TableNextColumn();
+                if (entry.editable) {
+                    ImGui::BeginDisabled(snapshot.busy);
+                    bool enabled = entry.enabled;
+                    if (ImGui::Checkbox("##mod-enabled", &enabled))
+                        actions.manage_mods({enabled ? Action::Enable : Action::Disable, entry.folder});
+                    ImGui::EndDisabled();
+                } else ImGui::TextUnformatted(label(Id::LauncherModReadOnly));
+                ImGui::TableNextColumn();
+                ImGui::TextWrapped("%s", entry.name.c_str());
+                if (entry.name != folder) {
+                    ImGui::PushTextWrapPos(0.0f);
+                    ImGui::TextDisabled("%s", folder.c_str());
+                    ImGui::PopTextWrapPos();
+                }
+                if (!entry.controls.empty()) {
+                    const auto title = std::string(label(Id::LauncherModControls)) +
+                        " (" + std::to_string(entry.controls.size()) + ")###mod-keys";
+                    if (ImGui::Button(title.c_str())) {
+                        view.control_folder = entry.folder;
+                        view.control_query.Clear();
+                        show_controls = true;
+                    }
+                }
+                ImGui::TableNextColumn(); ImGui::TextWrapped("%s", entry.author.c_str());
+                ImGui::TableNextColumn(); ImGui::TextWrapped("%s", entry.version.c_str());
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+    } else {
+        const auto open = [window](std::wstring_view type, std::uint64_t id) {
+            const auto url = std::wstring(L"https://gamebanana.com/") + std::wstring(type) + std::to_wstring(id);
+            ShellExecuteW(window, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        };
+        for (const auto& item : library.online) {
+            if (!view.category.empty() && item.category != view.category) continue;
+            if (!query.PassFilter((item.name + " " + item.author + " " + item.category).c_str())) continue;
+            shown = true;
+            ImGui::PushID(std::to_string(item.id).c_str());
+            ImGui::TextWrapped("%s", item.name.c_str());
+            if (item.obsolete) ImGui::TextDisabled("%s", label(Id::LauncherModObsolete));
+            const bool selected = library.detail == item.id;
+            if (button(selected && !view.collapsed ? Id::LauncherModCollapse : Id::LauncherModDetail)) {
+                if (selected) view.collapsed = !view.collapsed;
+                else {
+                    view.file_page = 1;
+                    view.collapsed = false;
+                    actions.manage_mods({Action::Detail, {}, item.id});
+                }
+            }
+            next_button(Id::LauncherModWebsite);
+            if (button(Id::LauncherModWebsite)) open(L"mods/", item.id);
+            continue_row(Scale(220.0f));
+            ImGui::TextWrapped("%s  %s  %s", item.author.c_str(), item.version.c_str(), item.category.c_str());
+            if (selected && !view.collapsed) {
+                const bool notes = !library.description.empty() || !library.requirements.empty();
+                if (notes) {
+                    ImGui::SetNextWindowSizeConstraints({0, 0}, {FLT_MAX, Scale(156.0f)});
+                    ImGui::BeginChild("##mod-notes", {0, 0}, ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Borders);
+                }
+                if (!library.requirements.empty()) {
+                    ImGui::TextUnformatted(label(Id::LauncherModRequires));
+                    for (const auto& name : library.requirements) ImGui::TextWrapped("• %s", name.c_str());
+                }
+                if (!library.description.empty()) ImGui::TextWrapped("%s", library.description.c_str());
+                if (notes) ImGui::EndChild();
+                constexpr int files_per_page = 10;
+                const auto begin = page_controls(view.file_page, library.variants.size(), files_per_page);
+                const auto end = std::min(library.variants.size(), begin + files_per_page);
+                for (auto i = begin; i < end; ++i) {
+                    const auto& file = library.variants[i];
+                    ImGui::PushID(std::to_string(file.id).c_str());
+                    if (button(Id::LauncherModBrowser, file.downloadable)) open(L"dl/", file.id);
+                    continue_row(Scale(220.0f));
+                    const auto size = Format(translator, Id::LauncherModSize, {std::to_string(file.size)});
+                    ImGui::TextWrapped("%s  %s", file.name.c_str(), size.c_str());
+                    if (!file.description.empty()) ImGui::TextWrapped("%s", file.description.c_str());
+                    ImGui::PopID();
+                }
+            }
+            ImGui::Separator();
+            ImGui::PopID();
+        }
+    }
+    if (!shown && !snapshot.busy && library.error == Error::None && (view.online ? library.page != 0 : library.scanned))
+        ImGui::TextWrapped("%s", label(Id::LauncherModNoResults));
+    ImGui::EndChild();
+    if (show_controls) ImGui::OpenPopup("###mod-bindings");
+    if (!view.control_folder.empty()) {
+        const auto entry = std::find_if(library.local.begin(), library.local.end(),
+            [&](const auto& item) { return item.folder == view.control_folder; });
+        if (entry != library.local.end()) DrawModControls(view, *entry, translator);
+        else view.control_folder.clear();
     }
 }
 
@@ -3556,12 +4015,15 @@ void DrawLauncher(HWND window, Graphics& graphics, const LauncherSnapshot& snaps
     cabbird::glass::DrawSurface(ImGui::GetWindowDrawList(), card_min, card_max, card);
     ImGui::SetCursorScreenPos(card_min);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Scale(20.0f, 18.0f));
+    ImGui::PushID(static_cast<int>(mode));
     ImGui::BeginChild("LauncherBody", {size.x - Scale(28.0f), -Scale(14.0f)},
         ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground);
     if (mode == LauncherMode::Launch) {
         DrawLaunchMode(window, actions, snapshot, translator);
+    } else if (mode == LauncherMode::Mods) {
+        DrawMods(window, graphics.mods, actions, snapshot, translator);
     } else DrawSettingsMode(window, actions, snapshot, translator);
-    ImGui::EndChild(); ImGui::PopStyleVar();
+    ImGui::EndChild(); ImGui::PopID(); ImGui::PopStyleVar();
     DrawLauncherThemeImages(graphics, snapshot.theme_layout, origin, size, true);
     DrawUpdatePrompt(actions, snapshot, translator);
     ImGui::End(); ImGui::PopStyleVar();

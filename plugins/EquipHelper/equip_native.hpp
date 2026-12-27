@@ -930,6 +930,7 @@ struct CraftPace {
     double order{5.0};    // seconds to see the materials deducted after an order is sent
     double finish{60.0};  // seconds to see the finished item arrive in the bag
     double delay{1.0};    // seconds between two pieces
+    std::function<void()> beforeSend;
 };
 
 // Makes the planned green pieces one at a time through ReqSimpleProductStart. Per piece: it rechecks
@@ -985,6 +986,9 @@ public:
     bool TakeFinished() noexcept { const bool f = finished_; finished_ = false; return f; }
     int Total() const noexcept { return total_; }
     int Done() const noexcept { return done_; }
+    bool OrderPending() const noexcept {
+        return active_ && (state_ == State::Confirming || state_ == State::Finishing);
+    }
     int Skipped() const noexcept { return skipped_; }
     std::int32_t Code() const noexcept { return code_; }
     int CurrentProduct() const noexcept { return cur_ ? cur_->productId : 0; }
@@ -1095,6 +1099,7 @@ private:
             state_ = State::Confirming;
             deadline_ = now + static_cast<std::uint64_t>(pace.order * 1000.0);
             nextPoll_ = now;
+            if (pace.beforeSend) pace.beforeSend();
             SendCraft(r, module, step.productId);
             return;
         }

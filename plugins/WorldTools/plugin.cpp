@@ -8,6 +8,7 @@
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -52,6 +53,7 @@ struct Context final {
     std::mutex mutex;
     Settings settings;
     std::string action_error, environment_error, fishing_error;
+    Action failed_action{Action::None};
     std::uint32_t caught{};
     std::atomic<bool> running{}, ready{};
     std::atomic<Action> action{Action::None};
@@ -182,6 +184,7 @@ CabbirdStatusV1 CABBIRD_CALL GameTick(void* raw, const CabbirdIl2CppApiV2* api) 
             } catch (const std::exception& error) { detail = error.what(); Diagnostic(c, detail); }
             std::scoped_lock lock(c.mutex);
             c.action_error = detail.empty() ? std::string{} : ErrorText(c, detail);
+            c.failed_action = detail.empty() ? Action::None : action;
         }
         return Ok();
     } catch (const std::exception& error) {
@@ -249,17 +252,25 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, GameTick, &c);
         if (!Succeeded(status)) {
             c.ready.store(false);
-            if (c.action.exchange(Action::None) != Action::None) {
+            if (const auto failed = c.action.exchange(Action::None); failed != Action::None) {
                 std::scoped_lock lock(c.mutex);
                 c.action_error = ErrorText(c, {});
+                c.failed_action = failed;
             }
         }
     } catch (...) {}
 }
 
-void Button(Context& c, const std::string& label, Action action) {
-    const bool enabled = c.ready.load() && c.action.load() == Action::None;
-    if (c.ui->button_enabled(c.ui->user, StringView(label), 0, 0, enabled)) QueueAction(c, action);
+void TimeOfDay(Context& c, Settings& s) {
+    auto hours = s.time_minutes / 60u, minutes = s.time_minutes % 60u;
+    const auto digits = [](unsigned n) { return (n < 10 ? "0" : "") + std::to_string(n); };
+    const auto hour = digits(hours), minute = digits(minutes);
+    const std::array<std::string_view, 2> args{hour, minute};
+    const auto label = c.text.Format("settings.clock", "Lock time at {0}:{1}", args) + "###world-lock-time";
+    c.ui->checkbox(c.ui->user, StringView(label), &s.lock_time);
+    c.ui->input_uint32(c.ui->user, StringView(c.text.Text("settings.hours", "Hour (0–23)")), &hours, 1, 6);
+    c.ui->input_uint32(c.ui->user, StringView(c.text.Text("settings.time_minutes", "Minute (0–59)")), &minutes, 1, 10);
+    s.time_minutes = std::min(hours, 23u) * 60u + std::min(minutes, 59u);
 }
 
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
@@ -275,39 +286,54 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             Settings s, before;
             std::string action_error, environment_error, fishing_error;
             std::uint32_t caught{};
+            Action failed{};
             { std::scoped_lock lock(c.mutex);
               s = before = c.settings; action_error = c.action_error;
+              failed = c.failed_action;
               environment_error = c.environment_error; fishing_error = c.fishing_error; caught = c.caught; }
+            const auto line = c.ui->text_wrapped ? c.ui->text_wrapped : c.ui->text;
             c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.fishing", "Automatic fishing")), &s.auto_fish);
             if (s.auto_fish && caught != 0) {
                 const auto count = std::to_string(caught);
                 const std::array<std::string_view, 1> args{count};
                 c.ui->text(c.ui->user, StringView(c.text.Format("fishing.caught", "Caught: {0}", args)));
             }
-            if (s.auto_fish && !fishing_error.empty()) c.ui->text(c.ui->user, StringView(fishing_error));
-            c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.lock_time", "Lock time of day")), &s.lock_time);
-            c.ui->input_uint32(c.ui->user, StringView(c.text.Text("settings.time_minutes", "Minutes after midnight")), &s.time_minutes, 1, 60);
-            s.time_minutes = std::min(s.time_minutes, 1439u);
+            if (s.auto_fish && !fishing_error.empty()) line(c.ui->user, StringView(fishing_error));
+            TimeOfDay(c, s);
             c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.no_camera", "Disable combat camera changes")), &s.no_camera);
             c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.hide_damage", "Hide damage numbers")), &s.hide_damage);
             c.ui->checkbox(c.ui->user, StringView(c.text.Text("settings.hide_ui", "Hide game interface")), &s.hide_ui);
-            if (!environment_error.empty()) c.ui->text(c.ui->user, StringView(environment_error));
+            if (!environment_error.empty()) line(c.ui->user, StringView(environment_error));
             c.ui->separator(c.ui->user);
-            Button(c, c.text.Text("action.weather", "Next weather"), Action::Weather);
-            Button(c, c.text.Text("action.heal", "Star healing"), Action::Heal);
-            Button(c, c.text.Text("action.fog", "Reveal map fog"), Action::Fog);
-            Button(c, c.text.Text("action.outline", "Toggle gathering outlines"), Action::Outline);
-            if (!action_error.empty()) c.ui->text(c.ui->user, StringView(action_error));
+            const bool ready = c.ready.load();
+            if (!ready) line(c.ui->user, StringView(c.text.Text("action.enter_world", "Enter the world to use these actions")));
+            bool join{};
+            const auto button = [&](const std::string& label, Action action) {
+                if (join) c.ui->same_line(c.ui->user, 0, -1);
+                const bool enabled = ready && c.action.load() == Action::None;
+                if (c.ui->button_enabled(c.ui->user, StringView(label), 0, 0, enabled)) QueueAction(c, action);
+                join = true;
+                if (action == failed && !action_error.empty()) {
+                    const std::array<std::string_view, 2> args{label, action_error};
+                    line(c.ui->user, StringView(c.text.Format("action.failed", "{0} — {1}", args)));
+                    join = false;
+                }
+            };
+            button(c.text.Text("action.weather", "Next weather"), Action::Weather);
+            button(c.text.Text("action.heal", "Star healing"), Action::Heal);
+            button(c.text.Text("action.fog", "Reveal map fog"), Action::Fog);
+            button(c.text.Text("action.outline", "Toggle gathering outlines"), Action::Outline);
             c.ui->separator(c.ui->user);
-            Button(c, c.text.Text("page.shop", "Shop"), Action::Shop);
-            Button(c, c.text.Text("page.entrust_shop", "Entrust shop"), Action::EntrustShop);
-            Button(c, c.text.Text("page.cook", "Cooking"), Action::Cook);
-            Button(c, c.text.Text("page.mail", "Mail"), Action::Mail);
-            Button(c, c.text.Text("page.formation", "Formation"), Action::Formation);
-            Button(c, c.text.Text("page.pet_box", "Kibo box"), Action::PetBox);
-            Button(c, c.text.Text("page.home_center", "Home center"), Action::HomeCenter);
-            Button(c, c.text.Text("page.home_science", "Home research"), Action::HomeScience);
-            Button(c, c.text.Text("page.quick_product", "Quick crafting"), Action::QuickProduct);
+            join = false;
+            button(c.text.Text("page.shop", "Shop"), Action::Shop);
+            button(c.text.Text("page.entrust_shop", "Entrust shop"), Action::EntrustShop);
+            button(c.text.Text("page.cook", "Cooking"), Action::Cook);
+            button(c.text.Text("page.mail", "Mail"), Action::Mail);
+            button(c.text.Text("page.formation", "Formation"), Action::Formation);
+            button(c.text.Text("page.pet_box", "Kibo box"), Action::PetBox);
+            button(c.text.Text("page.home_center", "Home center"), Action::HomeCenter);
+            button(c.text.Text("page.home_science", "Home research"), Action::HomeScience);
+            button(c.text.Text("page.quick_product", "Quick crafting"), Action::QuickProduct);
             if (s != before && Valid(s)) {
                 std::scoped_lock lock(c.mutex);
                 // Merge only controls edited by this Render frame; a concurrent
@@ -366,7 +392,7 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
         CabbirdWindowSpecV1 spec{};
         spec.struct_size = sizeof(spec); spec.id = StringView("world-tools"); spec.title = StringView(title);
         spec.initial_width = 410; spec.initial_height = 610;
-        spec.minimum_width = 100; spec.minimum_height = 100;
+        spec.minimum_width = 300; spec.minimum_height = 230;
         spec.maximum_width = 8192; spec.maximum_height = 8192; spec.default_open = 1;
         const auto status = c.windows->register_window(c.windows->user, &spec, &c.window);
         if (Succeeded(status)) c.running.store(true);
@@ -401,6 +427,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.world-tools"), StringView("World Tools"), StringView("Cabbird / CarolBicsi"),
-        StringView("1.0.1"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("1.0.3"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

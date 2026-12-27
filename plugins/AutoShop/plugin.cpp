@@ -4,6 +4,7 @@
 // (CSProtoShopBuyItems with one goods line per request). Game objects are only
 // touched inside the Game runtime callback; Render reads a locked snapshot.
 #include "cabbird/plugin_support/automation.hpp"
+#include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/plugin_support/xlua_values.hpp"
 #include "cabbird/sdk/cpp.hpp"
 
@@ -68,12 +69,15 @@ struct Settings final {
     std::vector<std::int32_t> goods;
     std::uint32_t keep_home{kDefaultKeep}, keep_uni{kDefaultKeep};  // currency reserve per tab
     bool buy_on_login{};
+    std::string search;
+    bool chosen_only{};
     bool operator==(const Settings&) const = default;
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, tab, goods, keep_home, keep_uni, buy_on_login)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, tab, goods, keep_home, keep_uni, buy_on_login, search, chosen_only)
 Json Schema() {
     return ObjectSchema({{"tab", {{"type", "integer"}, {"minimum", 0}, {"maximum", 2}}},
         {"buy_on_login", {{"type", "boolean"}}},
+        {"search", {{"type", "string"}, {"maxLength", 95}}}, {"chosen_only", {{"type", "boolean"}}},
         {"goods", {{"type", "array"}, {"maxItems", kMaxSelected}, {"uniqueItems", true},
             {"items", {{"type", "integer"}, {"minimum", 1}}}}},
         {"keep_home", {{"type", "integer"}, {"minimum", 0}, {"maximum", kMaxKeep}}},
@@ -112,6 +116,9 @@ struct Context final {
     std::mutex mutex;  // guards everything below
     Settings settings;
     std::vector<Shop> catalog;
+    std::array<char, 96> search{};
+    std::size_t page{}, reviewPage{};
+    bool review{}, clearMissing{};
     bool buying{};
     bool login_handled{};
     Clock::time_point next_login_check{};
@@ -579,111 +586,199 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         c.drawn_at.store(Clock::now().time_since_epoch().count());
         const auto* ui = c.ui;
         std::scoped_lock lock(c.mutex);
-        // Start / stop with run counters.
-        if (c.buying || c.start.load()) {
-            if (ui->button(ui->user, StringView(c.text.Text("action.stop", "Stop")), 0, 0)) c.stop.store(true);
-            if (c.buying) {
-                ui->same_line(ui->user, 0, -1);
-                const auto purchased = std::to_string(c.counters.purchased), pending = std::to_string(c.counters.pending),
-                    skipped = std::to_string(c.counters.skipped);
-                const std::array<std::string_view, 3> args{purchased, pending, skipped};
-                ui->text(ui->user, StringView(c.text.Format("run.counters", "Purchased {0}  Pending {1}  Skipped {2}", args)));
-            }
-        } else {
-            if (ui->button_enabled(ui->user, StringView(c.text.Text("action.start", "Start")), 0, 0,
-                    !c.catalog.empty() && !c.settings.goods.empty() && !c.stop.load()))
-                c.start.store(true);
-            // Rescan when the shop tables could not be read.
-            if (c.catalog.empty()) {
-                ui->same_line(ui->user, 0, -1);
-                if (ui->button_enabled(ui->user, StringView(c.text.Text("action.scan", "Scan")), 0, 0, !c.scan.load()))
-                    c.scan.store(true);
-            }
-        }
-        int buy_on_login = c.settings.buy_on_login;
-        if (ui->checkbox(ui->user, StringView(c.text.Text("settings.buy_on_login", "Buy on login")), &buy_on_login)) {
-            c.settings.buy_on_login = buy_on_login != 0;
-            c.login_handled = true;  // enabling in game takes effect on the next login
-            SaveSettings(c);
-        }
-        // Shop tab switch.
-        const auto tab_button = [&](Tab tab, std::string label) {
-            if (ui->button_selected(ui->user, StringView(label), 0, 0, c.settings.tab == tab, 1) && c.settings.tab != tab) {
-                c.settings.tab = tab; SaveSettings(c);
-            }
+        const auto show = ui->text_wrapped ? ui->text_wrapped : ui->text;
+        const auto line = [&](const std::string& s) { show(ui->user, StringView(s)); };
+        const auto button = [&](const std::string& label, bool enabled = true) {
+            return ui->button_enabled(ui->user, StringView(label), 0, 0, enabled) != 0;
         };
-        tab_button(Home, c.text.Text("tab.home", "Home"));
-        ui->same_line(ui->user, 0, -1);
-        tab_button(Uni, c.text.Text("tab.uni", "Uni shops"));
-        ui->same_line(ui->user, 0, -1);
-        tab_button(Treasure, c.text.Text("tab.treasure", "Shining Treasures"));
-        // Currency reserve of the active tab.
-        auto& keep = c.settings.tab == Uni ? c.settings.keep_uni : c.settings.keep_home;
-        ui->text(ui->user, StringView(c.text.Text("settings.keep", "Keep at least")));
-        ui->same_line(ui->user, 0, -1);
-        ui->set_next_item_width(ui->user, 140);
-        if (ui->input_uint32(ui->user, StringView("##keep"), &keep, 1000, 10000)) {
-            keep = std::min(keep, kMaxKeep);
-            SaveSettings(c);
-        }
-        ui->same_line(ui->user, 0, -1);
-        const auto& balance = c.balances[c.settings.tab];
-        const auto amount = balance ? std::to_string(static_cast<std::int64_t>(*balance)) : std::string("-");
-        const auto& currency = c.currency_names[c.settings.tab];
-        if (currency.empty()) {  // currency table unread: show the balance alone
-            const std::array<std::string_view, 1> balance_args{amount};
-            ui->text(ui->user, StringView(c.text.Format("settings.balance_only", "balance {0}", balance_args)));
-        } else {
-            const std::array<std::string_view, 2> keep_args{currency, amount};
-            ui->text(ui->user, StringView(c.text.Format("settings.balance", "{0}, balance {1}", keep_args)));
-        }
-        // Goods list grouped by shop.
-        if (!ui->begin_child(ui->user, StringView("auto-shop.goods"), 0, 0, 0)) { ui->end_child(ui->user); return; }
-        bool first = true;
+        const auto same = [&] { ui->same_line(ui->user, 0, -1); };
+        auto& settings = c.settings;
+        auto& selected = settings.goods;
+        const bool busy = c.buying || c.start.load();
+        if (busy) c.review = false;
+        std::map<std::int32_t, bool> chosen;
+        for (const auto id : selected) chosen.emplace(id, false);
+        const auto tabName = [&](Tab tab) {
+            return tab == Uni ? c.text.Text("tab.uni", "Uni shops") :
+                   tab == Treasure ? c.text.Text("tab.treasure", "Shining Treasures") : c.text.Text("tab.home", "Home");
+        };
+        std::size_t matched{};
+        auto missing = chosen.size();
         for (const auto& shop : c.catalog) {
-            if (shop.tab != c.settings.tab) continue;
-            if (!first) ui->separator(ui->user);
-            first = false;
-            ui->text(ui->user, StringView(shop.name));  // game data
-            if (!ui->begin_table(ui->user, StringView("##shop-" + std::to_string(shop.id) + '-' + std::to_string(shop.tab)), 2,
-                    CABBIRD_UI_TABLE_V1_SIZING_FIXED_FIT, 0, 0)) continue;
             for (const auto& goods : shop.goods) {
-                ui->table_next_row(ui->user);
-                ui->table_next_column(ui->user);
-                std::string label = goods.name;  // game data
-                if (goods.price == 0) {
-                    label += " [" + c.text.Text("goods.free", "Free");
-                } else {
-                    const auto price = std::to_string(goods.price);
-                    const std::array<std::string_view, 1> price_args{price};
-                    label += " [" + c.text.Format("goods.price", "Price {0}", price_args);
-                }
-                if (goods.discount) {
-                    const auto percent = std::to_string(goods.discount);
-                    const std::array<std::string_view, 1> args{percent};
-                    label += "  " + c.text.Format("goods.discount", "-{0}%", args);
-                }
-                if (goods.reference) {
-                    const auto reference = std::to_string(goods.reference);
-                    const std::array<std::string_view, 1> args{reference};
-                    label += "  " + c.text.Format("goods.reference", "Implied original {0}", args);
-                }
-                if (!goods.limit_label.empty()) label += "  " + goods.limit_label;
-                label += "]";
-                ui->text(ui->user, StringView(label));
-                ui->table_next_column(ui->user);
-                auto& selected = c.settings.goods;
-                const auto found = std::find(selected.begin(), selected.end(), goods.id);
-                int value = found != selected.end();
-                if (ui->checkbox(ui->user, StringView("##goods-" + std::to_string(goods.id)), &value)) {
-                    if (value && found == selected.end() && selected.size() < kMaxSelected) selected.push_back(goods.id);
-                    else if (!value && found != selected.end()) selected.erase(found);
+                const auto it = chosen.find(goods.id);
+                if (it == chosen.end()) continue;
+                ++matched;  // Each shop has its own stock, but selection is by goods ID.
+                if (!it->second) { it->second = true; --missing; }
+            }
+        }
+        if (busy || c.review || !missing) c.clearMissing = false;
+        if (c.review) {
+            if (button(c.text.Text("action.back", "Back to selection"))) { c.review = false; return; }
+            same();
+            if (button(Format(c.text, "action.confirm", "Buy selected offers ({0})", {std::to_string(matched)}),
+                       matched && !c.stop.load())) {
+                c.start.store(true);
+                c.review = false;
+                return;
+            }
+        } else {
+            if (busy) {
+                if (button(c.text.Text("action.stop", "Stop"), !c.stop.load())) c.stop.store(true);
+            } else if (button(Format(c.text, "action.review", "Review purchases ({0})", {std::to_string(matched)}),
+                              matched && !c.stop.load())) {
+                c.review = true;
+                c.reviewPage = 0;
+                return;
+            }
+            if (c.catalog.empty()) {
+                same();
+                if (button(c.text.Text("action.scan", "Rescan"), !c.scan.load())) c.scan.store(true);
+                line(c.text.Text("scan.empty", "Enter the open world and rescan for shops"));
+            }
+            if (c.buying || c.counters.purchased || c.counters.skipped)
+                line(Format(c.text, "run.counters", "Purchased {0}  Pending {1}  Skipped {2}",
+                            {std::to_string(c.counters.purchased), std::to_string(c.counters.pending),
+                             std::to_string(c.counters.skipped)}));
+            int login = settings.buy_on_login;
+            if (ui->checkbox(ui->user, StringView(c.text.Text("settings.buy_on_login", "Buy selected offers on every login")), &login)) {
+                settings.buy_on_login = login != 0;
+                c.login_handled = true;
+                SaveSettings(c);
+            }
+            for (const auto tab : {Home, Uni, Treasure}) {
+                if (tab != Home) same();
+                if (ui->button_selected(ui->user, StringView(tabName(tab)), 0, 0, settings.tab == tab, 1) && settings.tab != tab) {
+                    settings.tab = tab;
+                    c.page = 0;
                     SaveSettings(c);
                 }
             }
-            ui->end_table(ui->user);
+            auto& keep = settings.tab == Uni ? settings.keep_uni : settings.keep_home;
+            const auto keepLabel = settings.tab == Uni ? c.text.Text("settings.keep", "Keep at least")
+                : c.text.Text("settings.keep_shared", "Keep for Home and Treasures");
+            line(keepLabel);
+            same();
+            ui->set_next_item_width(ui->user, 222);
+            if (ui->input_uint32(ui->user, StringView("##keep"), &keep, 1000, 10000)) {
+                keep = std::min(keep, kMaxKeep);
+                SaveSettings(c);
+            }
+            const auto& balance = c.balances[settings.tab];
+            const auto amount = balance ? std::to_string(static_cast<std::int64_t>(*balance)) : c.text.Text("balance.unknown", "Unknown");
+            const auto& currency = c.currency_names[settings.tab];
+            line(currency.empty() ? Format(c.text, "settings.balance_only", "Balance {0}", {amount})
+                                  : Format(c.text, "settings.balance", "{0}, balance {1}", {currency, amount}));
+            if (c.catalog.empty()) return;
+            if (ui->input_text) {
+                ui->set_next_item_width(ui->user, 165);
+                if (ui->input_text(ui->user, StringView(c.text.Text("action.search", "Find shop or item") + "##search"),
+                                   c.search.data(), c.search.size(), 0)) {
+                    settings.search = c.search.data();
+                    c.page = 0;
+                    SaveSettings(c);
+                }
+            }
+            if (!settings.search.empty()) {
+                if (ui->input_text) same();
+                if (button(c.text.Text("action.reset_search", "Clear search"))) {
+                    c.search.fill(0); settings.search.clear(); c.page = 0; SaveSettings(c);
+                }
+            }
+            int only = settings.chosen_only;
+            if (ui->checkbox(ui->user, StringView(c.text.Text("settings.selected", "Only selected in this tab")), &only)) {
+                settings.chosen_only = only != 0;
+                c.page = 0;
+                SaveSettings(c);
+            }
         }
-        ui->end_child(ui->user);
+
+        // A manual run spans every tab, regardless of search and selection filters. Stock is read only at purchase time.
+        struct Offer { const Shop* shop; const Goods* goods; };
+        std::vector<Offer> offers;
+        for (const auto& shop : c.catalog) {
+            if (!c.review && shop.tab != settings.tab) continue;
+            for (const auto& goods : shop.goods) {
+                if ((c.review || settings.chosen_only) && !chosen.contains(goods.id)) continue;
+                if (!c.review && !settings.search.empty() && goods.name.find(settings.search) == std::string::npos &&
+                    shop.name.find(settings.search) == std::string::npos) continue;
+                offers.push_back({&shop, &goods});
+            }
+        }
+        if (c.review) {
+            line(c.text.Text("review.scope", "All shops included. Each offer buys as many as stock, limit and funds permit"));
+            for (const auto tab : {Home, Uni}) {
+                const auto paid = std::find_if(offers.begin(), offers.end(), [&](const Offer& o) {
+                    return o.goods->currency == Currency(tab) && o.goods->price > 0;
+                });
+                if (paid == offers.end()) continue;
+                const auto source = paid->shop->tab;
+                const auto& balance = c.balances[source];
+                const auto keep = tab == Uni ? settings.keep_uni : settings.keep_home;
+                const auto funds = balance ? std::to_string(std::max<std::int64_t>(0, static_cast<std::int64_t>(*balance) - keep))
+                                           : c.text.Text("balance.unknown", "Unknown");
+                const auto& currency = c.currency_names[source];
+                line(Format(c.text, "review.budget", "{0}: keep {1}, available {2}",
+                            {currency.empty() ? tabName(source) : currency, std::to_string(keep), funds}));
+            }
+        }
+        if (missing) {
+            line(Format(c.text, "goods.missing", "Unavailable selections to skip: {0}",
+                        {std::to_string(missing)}));
+            if (!c.review && !busy) {
+                if (!c.clearMissing) {
+                    if (button(c.text.Text("action.clear_missing", "Remove unavailable selections"))) c.clearMissing = true;
+                } else {
+                    if (button(Format(c.text, "action.drop", "Remove unavailable selections ({0})?", {std::to_string(missing)}))) {
+                        std::erase_if(selected, [&](auto id) { return !chosen.at(id); });
+                        c.clearMissing = false;
+                        SaveSettings(c);
+                    }
+                    same();
+                    if (button(c.text.Text("action.cancel", "Cancel"))) c.clearMissing = false;
+                }
+            }
+        }
+        if (offers.empty()) {
+            line(c.text.Text("goods.empty", "No matching offers. Check the shop and filters"));
+            return;
+        }
+        auto& page = c.review ? c.reviewPage : c.page;
+        constexpr std::size_t pageSize = 12;
+        DrawPageControls(ui, c.text, offers.size(), pageSize, page, c.review ? "buy" : "offers");
+        const auto first = page * pageSize, end = std::min(first + pageSize, offers.size());
+        const bool scroll = end - first > 3;
+        if (!scroll || ui->begin_child(ui->user, StringView(c.review ? "auto-shop.review" : "auto-shop.goods"), 0, 260, 0)) {
+            const Shop* group{};
+            for (auto i = first; i < end; ++i) {
+                const auto& [shop, item] = offers[i];
+                if (shop != group) {
+                    if (group) ui->separator(ui->user);
+                    group = shop;
+                    line(tabName(shop->tab) + " · " + shop->name);
+                }
+                const auto& goods = *item;
+                const auto id = std::to_string(goods.id);
+                const auto name = goods.name.empty() ? Format(c.text, "goods.unnamed", "Unnamed offer {0}", {id}) : goods.name;
+                if (c.review) line(name);
+                else {
+                    int on = chosen.contains(goods.id);
+                    if (ui->checkbox(ui->user, StringView(name + "##goods-" + std::to_string(shop->id) + "-" + id), &on)) {
+                        if (on && selected.size() < kMaxSelected) selected.push_back(goods.id);
+                        else if (!on) std::erase(selected, goods.id);
+                        SaveSettings(c);
+                    }
+                }
+                auto price = !goods.price ? c.text.Text("goods.free", "Free")
+                    : Format(c.text, "goods.price", "Unit price {0}", {std::to_string(goods.price)});
+                if (goods.discount) price += "  " + Format(c.text, "goods.discount", "-{0}%", {std::to_string(goods.discount)});
+                if (goods.reference) price += "  " + Format(c.text, "goods.reference", "Implied original {0}", {std::to_string(goods.reference)});
+                price += "  " + (goods.limit_label.empty() ? Format(c.text, "goods.limit", "Up to {0}", {std::to_string(goods.limit)}) : goods.limit_label);
+                line(price);
+            }
+        }
+        if (scroll) ui->end_child(ui->user);
+        if (!c.review && selected.size() >= kMaxSelected) line(c.text.Text("goods.full", "Selection full. Deselect an item to add another"));
     } catch (...) {}
 }
 
@@ -699,7 +794,6 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         if (runtime && runtime->struct_size >= sizeof(CabbirdIl2CppServiceV2)) c->il2cpp = runtime.get();
         if (!c->core || !c->ui || !c->ui->text || !c->ui->button || !c->ui->button_enabled || !c->ui->button_selected ||
             !c->ui->checkbox || !c->ui->input_uint32 || !c->ui->set_next_item_width || !c->ui->same_line || !c->ui->separator || !c->ui->begin_child || !c->ui->end_child ||
-            !c->ui->begin_table || !c->ui->table_next_row || !c->ui->table_next_column || !c->ui->end_table ||
             !c->windows || !c->windows->register_window || !c->windows->release_window || !c->windows->begin ||
             !c->windows->end || !c->windows->state || !c->il2cpp || !c->il2cpp->with_runtime_v2)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
@@ -713,8 +807,10 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
                 std::sort(saved.goods.begin(), saved.goods.end());
                 saved.goods.erase(std::unique(saved.goods.begin(), saved.goods.end()), saved.goods.end());
                 if ((saved.tab == Home || saved.tab == Uni || saved.tab == Treasure) && saved.goods.size() <= kMaxSelected && saved.keep_home <= kMaxKeep &&
-                    saved.keep_uni <= kMaxKeep)
+                    saved.keep_uni <= kMaxKeep && saved.search.size() < c->search.size()) {
                     c->settings = std::move(saved);
+                    std::copy(c->settings.search.begin(), c->settings.search.end(), c->search.begin());
+                }
             }
         } catch (const std::exception& error) {
             Log(*c, std::string("stored settings are unreadable, using defaults: ") + error.what());
@@ -766,6 +862,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.auto-shop"), StringView("Auto Shop"), StringView("Cabbird / Compeador / Stars426 / CarolBicsi"),
-        StringView("1.2.4"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("1.2.5"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

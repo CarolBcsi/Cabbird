@@ -129,3 +129,5 @@ typedef CabbirdStatusV1 (CABBIRD_CALL *CabbirdConfigMigrationV1)(
 `cabbird.profile` 是独立的 v1 服务，和 `cabbird.json` 共用 `json` capability。
 它从当前 generation 的不可变包快照加载、校验 `profile/`，返回作用域内 JSON 句柄。
 路径、格式与 C++ 快照助手见 [兼容资料与元数据](compatibility-profiles.md)。
+
+v1 表尾的可选接口 `client(user, &value)` 在 Lifecycle 或 Worker 返回宿主已验证的客户端 Profile 标识，例如 `jp`。调用方需先检查 `struct_size >= offsetof(CabbirdProfileServiceV1, client) + sizeof(service->client)` 且函数非空。UTF-8 字符串由宿主持有，需在当前回调内复制。尚未绑定或调用域错误返回 `UNAVAILABLE` 并清空输出。旧宿主仍可使用原有的 `load`。客户端标识只区分数据版本，不提供具体区服或账号信息，不能根据语言、系统时区或目录猜测。

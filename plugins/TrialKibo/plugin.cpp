@@ -3,6 +3,7 @@
 // Local trial kibo. Species, feature and genes come from the live process.
 // Classes, fields and methods use runtime metadata; dictionary layouts use the package profile.
 #include "cabbird/sdk/il2cpp.hpp"
+#include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/profile.hpp"
@@ -4166,11 +4167,11 @@ void Queue(Plugin& plugin, int kind, bool from_picker = true, uint32_t equip_slo
     plugin.pending = job;
 }
 
-bool PickButton(const CabbirdUiServiceV1* ui, const std::string& label, float width, bool selected) {
+bool PickButton(const CabbirdUiServiceV1* ui, const std::string& label, float width, bool selected, bool enabled = true) {
     if (ui == nullptr) return false;
     if (Has(ui, offsetof(CabbirdUiServiceV1, button_selected), sizeof(ui->button_selected)) && ui->button_selected != nullptr)
-        return ui->button_selected(ui->user, StringView(label), width, 0.0f, selected ? 1 : 0, 1) != 0;
-    return ui->button != nullptr && ui->button(ui->user, StringView(label), width, 0.0f) != 0;
+        return ui->button_selected(ui->user, StringView(label), width, 0.0f, selected ? 1 : 0, enabled ? 1 : 0) != 0;
+    return ui->button != nullptr && ui->button(ui->user, StringView(label), width, 0.0f) != 0 && enabled;
 }
 
 void SameLine(const CabbirdUiServiceV1* ui) {
@@ -4392,6 +4393,7 @@ struct EndChild {
 void DrawPicker(Plugin& plugin) {
     const auto* ui = plugin.ui;
     auto& form = plugin.ui_state;
+    const auto line = ui->text_wrapped ? ui->text_wrapped : ui->text;
     const bool numbers = ui->input_uint32 != nullptr;
     const bool text = ui->input_text != nullptr;
     const bool child = ui->begin_child && ui->end_child;
@@ -4399,14 +4401,14 @@ void DrawPicker(Plugin& plugin) {
     if (form.wear_skin_id && std::none_of(plugin.skin_catalog.begin(), plugin.skin_catalog.end(), [&](const SkinEntry& skin) {
         return skin.kibo_id == form.species_id && static_cast<uint32_t>(skin.id) == form.wear_skin_id;
     })) {
-        ui->text(ui->user, StringView(LocalizedStatus("catalog.missing_skin",
+        line(ui->user, StringView(LocalizedStatus("catalog.missing_skin",
             "Saved skin {0} is unavailable for this Kibo", {std::to_string(form.wear_skin_id)})));
         if (PickButton(ui, Tr("catalog.reset_skin", "Use default skin"), 0, false)) form.wear_skin_id = 0;
     }
     const auto species_name = form.species_id > 0 ? CatalogLabel(plugin.pet_catalog, form.species_id, Tr("trial.text-164", "Not selected")) : Tr("trial.text-164", "Not selected");
-    ui->text(ui->user, StringView(species_name));
+    line(ui->user, StringView(LocalizedStatus("picker.chosen", "Selected Kibo: {0}", {species_name})));
     if (plugin.pet_catalog.empty())
-        ui->text(ui->user, StringView(Tr("trial.text-173", "The list is empty; export and refresh the tables in Presets")));
+        line(ui->user, StringView(Tr("trial.text-173", "The list is empty; export and refresh the tables in Presets")));
     if (!ui->begin_tab_bar(ui->user, StringView("trial-kibo.picker"), 0)) return;
     {
     EndTabBar bar{ui};
@@ -4423,7 +4425,14 @@ void DrawPicker(Plugin& plugin) {
     };
     tab("picker.species", "Kibo", [&] {
         if (text) ui->input_text(ui->user, StringView(Tr("trial.text-197", "Search kibo")), form.species_filter, sizeof(form.species_filter), 0);
-        if (PickButton(ui, Tr("trial.text-198", "All##mflt"), 0.0f, form.species_mount_filter == 0)) form.species_mount_filter = 0;
+        if (form.species_filter[0] || form.species_mount_filter || form.species_elem_filter || form.species_role_filter) {
+            SameLine(ui);
+            if (PickButton(ui, Tr("picker.clear", "Clear filters"), 0, false)) {
+                form.species_filter[0] = 0;
+                form.species_mount_filter = form.species_elem_filter = form.species_role_filter = 0;
+            }
+        }
+        if (PickButton(ui, Tr("trial.text-198", "All mounts##mflt"), 0.0f, form.species_mount_filter == 0)) form.species_mount_filter = 0;
         SameLine(ui);
         if (PickButton(ui, Tr("trial.text-199", "Flying##mflt"), 0.0f, form.species_mount_filter == 2)) form.species_mount_filter = 2;
         SameLine(ui);
@@ -4478,7 +4487,7 @@ void DrawPicker(Plugin& plugin) {
                     CopyText(form.species, sizeof(form.species), entry.name);
                 }
             }
-            if (shown == 0) ui->text(ui->user, StringView(Tr("trial.text-206", "No matching kibo")));
+            if (shown == 0) line(ui->user, StringView(Tr("trial.text-206", "No matching kibo")));
         });
     });
     tab("picker.attributes", "Attributes", [&] {
@@ -4495,7 +4504,7 @@ void DrawPicker(Plugin& plugin) {
             SameLine(ui);
             if (ui->button(ui->user, StringView(Tr("trial.text-186", "Max favor (10)##favor")), 0.0f, 0.0f) != 0) form.favor_lv = 10;
             SameLine(ui);
-            ui->text(ui->user, StringView(LocalizedStatus("settings.favor-value", "Favor value {0}", {std::to_string(FavorValForLevel(form.favor_lv))})));
+            line(ui->user, StringView(LocalizedStatus("settings.favor-value", "Favor value {0}", {std::to_string(FavorValForLevel(form.favor_lv))})));
             ui->input_uint32(ui->user, StringView(Tr("trial.text-188", "Star soul stage (1-5 evolution, 6 max)")), &form.star_soul_stage, 1, 1);
             if (form.star_soul_stage < 1) form.star_soul_stage = 1;
             if (form.star_soul_stage > 6) form.star_soul_stage = 6;
@@ -4518,14 +4527,14 @@ void DrawPicker(Plugin& plugin) {
                 form.star_soul_node = 1;
             }
             SameLine(ui);
-            ui->text(ui->user, StringView(LocalizedStatus("settings.skill-bonus", "Skill+{0}", {std::to_string(StarSoulSkillBonus(form.star_soul_stage, form.star_soul_node))})));
+            line(ui->user, StringView(LocalizedStatus("settings.skill-bonus", "Skill+{0}", {std::to_string(StarSoulSkillBonus(form.star_soul_stage, form.star_soul_node))})));
             ui->input_uint32(ui->user, StringView(Tr("trial.text-194", "Box (0=last, 1-20)")), &form.target_box, 1, 1);
             if (form.target_box > 20) form.target_box = 20;
             ui->input_uint32(ui->user, StringView(Tr("trial.text-195", "Slot (0=free, 1-30)")), &form.target_slot, 1, 1);
             if (form.target_slot > 30) form.target_slot = 30;
         }
         ui->separator(ui->user);
-        ui->text(ui->user, StringView(Tr("trial.text-221", "Aptitudes")));
+        line(ui->user, StringView(Tr("trial.text-221", "Aptitudes")));
         if (ui->button(ui->user, StringView(Tr("trial.text-222", "All A (6)##dim")), 0.0f, 0.0f) != 0) { for (int i = 0; i < 6; ++i) form.dim_lv[i] = 6; }
         SameLine(ui);
         if (ui->button(ui->user, StringView(Tr("trial.text-223", "All S (7)##dim")), 0.0f, 0.0f) != 0) { for (int i = 0; i < 6; ++i) form.dim_lv[i] = 7; }
@@ -4545,7 +4554,7 @@ void DrawPicker(Plugin& plugin) {
             }
         }
         ui->separator(ui->user);
-        ui->text(ui->user, StringView(Tr("trial.text-207", "Feature")));
+        line(ui->user, StringView(Tr("trial.text-207", "Feature")));
         {
             int col = 0;
             auto feature_button = [&](const std::string& label, int32_t id, bool selected) {
@@ -4567,7 +4576,14 @@ void DrawPicker(Plugin& plugin) {
     });
     tab("picker.genes", "Genes", [&] {
         if (text) ui->input_text(ui->user, StringView(Tr("trial.text-210", "Search genes")), form.dna_filter, sizeof(form.dna_filter), 0);
-        if (PickButton(ui, Tr("trial.text-211", "All##rflt"), 0.0f, form.dna_rarity_filter == 0)) form.dna_rarity_filter = 0;
+        if (form.dna_filter[0] || form.dna_rarity_filter) {
+            SameLine(ui);
+            if (PickButton(ui, Tr("picker.clear", "Clear filters"), 0, false)) {
+                form.dna_filter[0] = 0;
+                form.dna_rarity_filter = 0;
+            }
+        }
+        if (PickButton(ui, Tr("trial.text-211", "All rarities##rflt"), 0.0f, form.dna_rarity_filter == 0)) form.dna_rarity_filter = 0;
         SameLine(ui);
         if (PickButton(ui, Tr("trial.text-212", "Rainbow 6##rflt"), 0.0f, form.dna_rarity_filter == 6)) form.dna_rarity_filter = 6;
         SameLine(ui);
@@ -4578,6 +4594,11 @@ void DrawPicker(Plugin& plugin) {
         if (PickButton(ui, Tr("trial.text-215", "Blue 3##rflt"), 0.0f, form.dna_rarity_filter == 3)) form.dna_rarity_filter = 3;
         SameLine(ui);
         if (PickButton(ui, Tr("trial.text-216", "Negative##rflt"), 0.0f, form.dna_rarity_filter == -1)) form.dna_rarity_filter = -1;
+        if (form.selected_genes.size() == 12)
+            line(ui->user, StringView(Tr("picker.genes.full", "12/12 genes. Remove one to choose another.")));
+        else
+            line(ui->user, StringView(LocalizedStatus("picker.genes.count", "Selected genes: {0}/12",
+                                                   {std::to_string(form.selected_genes.size())})));
         draw_list("trial-kibo.dna-list", 220.0f, [&] {
             int shown = 0;
             for (const auto& entry : plugin.dna_catalog) {
@@ -4590,7 +4611,7 @@ void DrawPicker(Plugin& plugin) {
                 std::string label = DnaRarityTag(entry.rarity);
                 if (!label.empty()) label += " ";
                 label += entry.name + " (" + std::to_string(entry.id) + ")";
-                if (PickButton(ui, label, -1.0f, selected)) {
+                if (PickButton(ui, label, -1.0f, selected, selected || form.selected_genes.size() < 12)) {
                     const auto it = std::find_if(form.selected_genes.begin(), form.selected_genes.end(),
                                                  [&](const SelectedGeneState& gene) { return gene.id == entry.id; });
                     if (it != form.selected_genes.end())
@@ -4599,7 +4620,7 @@ void DrawPicker(Plugin& plugin) {
                         form.selected_genes.push_back(SelectedGeneState{entry.id, 0});
                 }
             }
-            if (shown == 0) ui->text(ui->user, StringView(Tr("trial.text-217", "No matching genes")));
+            if (shown == 0) line(ui->user, StringView(Tr("trial.text-217", "No matching genes")));
         });
         if (!form.selected_genes.empty()) {
             int remove_index = -1;
@@ -4608,11 +4629,11 @@ void DrawPicker(Plugin& plugin) {
                 auto& gene = form.selected_genes[i];
                 const auto name = CatalogLabel(plugin.dna_catalog, gene.id, std::to_string(gene.id).c_str());
                 const auto tag = "##gene_" + std::to_string(i);
-                ui->text(ui->user, StringView(LocalizedStatus("settings.gene", "{0}. {1} ({2}) Lv{3}",
+                line(ui->user, StringView(LocalizedStatus("settings.gene", "{0}. {1} ({2}) Lv{3}",
                     {std::to_string(positions[i]), name, std::to_string(gene.id), std::to_string(gene.level)})));
-                if (ui->button(ui->user, StringView(Tr("settings.gene-down", "Lv-") + tag), 0.0f, 0.0f) != 0 && gene.level > 0) --gene.level;
+                if (PickButton(ui, Tr("settings.gene-down", "Lv-") + tag, 0, false, gene.level > 0)) --gene.level;
                 SameLine(ui);
-                if (ui->button(ui->user, StringView(Tr("settings.gene-up", "Lv+") + tag), 0.0f, 0.0f) != 0 && gene.level < 10) ++gene.level;
+                if (PickButton(ui, Tr("settings.gene-up", "Lv+") + tag, 0, false, gene.level < 10)) ++gene.level;
                 SameLine(ui);
                 if (ui->button(ui->user, StringView(Tr("trial.text-219", "Remove") + tag), 0.0f, 0.0f) != 0) remove_index = static_cast<int>(i);
             }
@@ -4633,7 +4654,7 @@ void DrawPicker(Plugin& plugin) {
                 }
             }
             if (!matching.empty()) {
-                ui->text(ui->user, StringView(Tr("trial.text-182", "Kibo skin")));
+                line(ui->user, StringView(Tr("trial.text-182", "Kibo skin")));
                 if (PickButton(ui, Tr("trial.text-183", "Default##skin0"), 0.0f, form.wear_skin_id == 0)) form.wear_skin_id = 0;
                 for (const auto* sk : matching) {
                     if (PickButton(ui, sk->name + "##sk" + std::to_string(sk->id), 0.0f,
@@ -4656,7 +4677,7 @@ void DrawPicker(Plugin& plugin) {
             }
         }
         ui->separator(ui->user);
-        ui->text(ui->user, StringView(LocalizedStatus("settings.star-material", "Star color material: {0} ({1})", {StarColorName(form.star_color_id), std::to_string(form.star_color_id)})));
+        line(ui->user, StringView(LocalizedStatus("settings.star-material", "Star color material: {0} ({1})", {StarColorName(form.star_color_id), std::to_string(form.star_color_id)})));
         {
             int col = 0;
             auto star_btn = [&](uint32_t id, const std::string& label) {
@@ -4672,50 +4693,47 @@ void DrawPicker(Plugin& plugin) {
         }
     });
     tab("picker.talents", "Home talents", [&] {
-        if (!plugin.talent_catalog.empty()) {
-            std::string tsum;
-            for (int i = 0; i < 3; ++i) {
-                if (form.talent_ids[i] == 0) continue;
-                if (!tsum.empty()) tsum += " / ";
-                std::string nm = std::to_string(form.talent_ids[i]);
-                for (const auto& te : plugin.talent_catalog) {
-                    if (static_cast<uint32_t>(te.id) == form.talent_ids[i]) {
-                        nm = LocalizedStatus("settings.talent-level", "{0} Lv{1}", {te.name, std::to_string(te.lv)});
-                        break;
-                    }
-                }
-                tsum += nm;
-            }
-            ui->text(ui->user, StringView(LocalizedStatus("settings.talents", "Home talents (up to 3): {0}", {tsum.empty() ? Tr("trial.text-235", "None") : tsum})));
-            if (text) ui->input_text(ui->user, StringView(Tr("trial.text-236", "Search home talents")), form.talent_filter, sizeof(form.talent_filter), 0);
-            SameLine(ui);
-            if (ui->button(ui->user, StringView(Tr("trial.text-237", "Clear talents##tclr")), 0.0f, 0.0f) != 0)
-                form.talent_ids[0] = form.talent_ids[1] = form.talent_ids[2] = 0;
-            const bool in_tchild = child && ui->begin_child(ui->user, StringView("##talent_list"), 0.0f, 230.0f, 1) != 0;
-            EndChild end{child ? ui : nullptr};
-            if (!child || in_tchild) {
-                int tcol = 0;
-                for (const auto& te : plugin.talent_catalog) {
-                    if (!FilterHit(CatalogEntry{te.id, te.name}, form.talent_filter)) continue;
-                    bool sel = false;
-                    int sel_idx = -1;
-                    for (int i = 0; i < 3; ++i) {
-                        if (form.talent_ids[i] == static_cast<uint32_t>(te.id)) { sel = true; sel_idx = i; break; }
-                    }
-                    if (tcol != 0) SameLine(ui);
-                    if (PickButton(ui, LocalizedStatus("settings.talent-level", "{0} Lv{1}", {te.name, std::to_string(te.lv)}) + "##tal" + std::to_string(te.id), 0.0f, sel)) {
-                        if (sel && sel_idx >= 0) {
-                            form.talent_ids[sel_idx] = 0;
-                        } else {
-                            for (int i = 0; i < 3; ++i) {
-                                if (form.talent_ids[i] == 0) { form.talent_ids[i] = static_cast<uint32_t>(te.id); break; }
-                            }
-                        }
-                    }
-                    tcol = (tcol + 1) % 2;
-                }
-            }
+        if (plugin.talent_catalog.empty()) {
+            line(ui->user, StringView(Tr("picker.talents.empty", "No home talents available. Refresh the list in Presets.")));
+            return;
         }
+        auto& ids = form.talent_ids;
+        const auto talentLabel = [&](const TalentEntry& talent) {
+            return LocalizedStatus("settings.talent-level", "{0} Lv{1}", {talent.name, std::to_string(talent.lv)});
+        };
+        const auto count = std::ranges::count_if(ids, [](auto id) { return id != 0; });
+        if (count == 3)
+            line(ui->user, StringView(Tr("picker.talents.full", "3/3 talents. Remove one to choose another.")));
+        else
+            line(ui->user, StringView(LocalizedStatus("settings.talents", "Selected home talents: {0}/3", {std::to_string(count)})));
+        for (auto& id : ids) {
+            if (!id) continue;
+            const auto it = std::ranges::find(plugin.talent_catalog, static_cast<int32_t>(id), &TalentEntry::id);
+            const auto name = it == plugin.talent_catalog.end() ? std::to_string(id) : talentLabel(*it);
+            const auto label = LocalizedStatus("picker.talents.remove", "Remove {0}", {name});
+            if (PickButton(ui, label + "##remove-talent-" + std::to_string(&id - ids), 0, false)) id = 0;
+        }
+        if (count > 1 && PickButton(ui, Tr("trial.text-237", "Clear talents##tclr"), 0, false))
+            std::ranges::fill(ids, 0);
+        if (text) ui->input_text(ui->user, StringView(Tr("trial.text-236", "Search home talents")), form.talent_filter, sizeof(form.talent_filter), 0);
+        if (form.talent_filter[0]) {
+            SameLine(ui);
+            if (PickButton(ui, Tr("picker.clear", "Clear filters"), 0, false)) form.talent_filter[0] = 0;
+        }
+        draw_list("##talent_list", 230.0f, [&] {
+            int shown = 0;
+            for (const auto& talent : plugin.talent_catalog) {
+                if (!FilterHit(CatalogEntry{talent.id, talent.name}, form.talent_filter)) continue;
+                const auto id = static_cast<uint32_t>(talent.id);
+                const auto match = std::ranges::find(ids, id);
+                const bool selected = match != std::end(ids);
+                const auto slot = selected ? match : std::ranges::find(ids, 0u);
+                if (shown++ % 2) SameLine(ui);
+                if (PickButton(ui, talentLabel(talent) + "##tal" + std::to_string(id), 0, selected, slot != std::end(ids)))
+                    *slot = selected ? 0 : id;
+            }
+            if (!shown) line(ui->user, StringView(Tr("picker.talents.none", "No matching home talents")));
+        });
     });
     tab("picker.use", "Use", [&] {
         const auto action = [&](const char* key, const char* label, int kind, uint32_t slot = 0) {
@@ -4842,15 +4860,17 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             Plugin& plugin; bool& drawn;
             ~Capture() { if (!drawn) plugin.hotkeys.CancelCapture(); }
         } capture{plugin, hotkeys_drawn};
-        for (const auto& line : plugin.lines) {
-            if (ui->text_wrapped) ui->text_wrapped(ui->user, StringView(line));
-            else ui->text(ui->user, StringView(line));
-        }
-        ui->separator(ui->user);
         EnsureCatalog(plugin);
-        if (!plugin.catalog_warning.empty()) {
-            if (ui->text_wrapped) ui->text_wrapped(ui->user, StringView(plugin.catalog_warning));
-            else ui->text(ui->user, StringView(plugin.catalog_warning));
+        if (!plugin.lines.empty() || !plugin.catalog_warning.empty()) {
+            const auto line = ui->text_wrapped ? ui->text_wrapped : ui->text;
+            const bool scroll = Has(ui, offsetof(CabbirdUiServiceV1, begin_child_auto_fit_y),
+                                    sizeof(ui->begin_child_auto_fit_y)) && ui->begin_child_auto_fit_y && ui->end_child;
+            if (!scroll || ui->begin_child_auto_fit_y(ui->user, StringView("##trial-results"), 0, 104.0f)) {
+                for (const auto& message : plugin.lines) line(ui->user, StringView(message));
+                if (!plugin.catalog_warning.empty()) line(ui->user, StringView(plugin.catalog_warning));
+            }
+            if (scroll) ui->end_child(ui->user);
+            ui->separator(ui->user);
         }
         const bool tabs = Has(ui, offsetof(CabbirdUiServiceV1, begin_tab_bar), sizeof(ui->begin_tab_bar)) && ui->begin_tab_bar != nullptr &&
                           Has(ui, offsetof(CabbirdUiServiceV1, begin_tab_item), sizeof(ui->begin_tab_item)) && ui->begin_tab_item != nullptr &&
@@ -4897,7 +4917,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         plugin->il2cpp = services.Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V1_ID, 2).get();
         plugin->lifecycle = services.Query<CabbirdGameLifecycleServiceV1>(CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID).get();
         native_trial::guard.hooks=services.Query<CabbirdUnityMethodHookServiceV1>(CABBIRD_UNITY_METHOD_HOOK_SERVICE_V1_ID).get();
-        if (plugin->ui == nullptr || plugin->ui->struct_size < sizeof(*plugin->ui) ||
+        if (plugin->ui == nullptr || plugin->ui->struct_size < cabbird::plugins::kUiPrefixBytes ||
             !plugin->ui->begin_tab_bar || !plugin->ui->end_tab_bar || !plugin->ui->begin_tab_item || !plugin->ui->end_tab_item ||
             plugin->ui->text == nullptr || plugin->ui->button == nullptr || plugin->ui->separator == nullptr ||
             plugin->windows == nullptr || plugin->windows->register_window == nullptr || plugin->windows->begin == nullptr ||
@@ -4948,8 +4968,8 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
         spec.title = StringView(title);
         spec.initial_width = 800;
         spec.initial_height = 720;
-        spec.minimum_width = 640;
-        spec.minimum_height = 420;
+        spec.minimum_width = 310;
+        spec.minimum_height = 280;
         spec.maximum_width = 1200;
         spec.maximum_height = 900;
         spec.default_open = 1;
@@ -5000,7 +5020,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Fail(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {
         sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("wz.trial-kibo"), StringView("Trial Kibo"), StringView("W//Z / CarolBicsi"), StringView("1.1.0"),
+        StringView("wz.trial-kibo"), StringView("Trial Kibo"), StringView("W//Z / CarolBicsi"), StringView("1.1.1"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

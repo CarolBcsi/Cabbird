@@ -7,7 +7,7 @@
     "action.refresh": "扫描奇波并刷新推荐",
     "action.dispatch": "执行推荐派驻",
     "mode.preserve-ranch": "保留现有放牧奇波",
-    "action.clear": "一键清空在岗奇波",
+    "action.clear": "撤回所有在岗奇波",
     "mode.lean": "排班模式：精简常驻",
     "mode.full": "排班模式：全岗位",
     "mode.refund": "生产岗：优先返还",
@@ -74,6 +74,19 @@
     "error.scheduler": "后台任务无法排队",
     "error.native-api": "IL2CPP 调用表不完整",
     "error.native-invoke": "原生游戏调用失败",
-    "error.native-exception": "扫描触发原生异常"
+    "error.native-exception": "扫描触发原生异常",
+    "list.page": "第 {0} / {1} 页 · 共 {2} 项",
+    "list.previous": "上一页",
+    "list.next": "下一页",
+    "list.jump": "跳到页",
+    "review.clear": "将重新核对并撤回所有在岗奇波，包括牧场中勾选保留的放牧奇波，确定清空吗？",
+    "review.apply": "预览包含 {0} 个岗位，将重新扫描并按最新推荐调整派驻，确定执行吗？",
+    "review.cancel": "取消",
+    "review.withdraw": "确认全部撤回",
+    "review.dispatch": "确认调整派驻",
+    "row.station": "{0} / {1}",
+    "row.current": "在岗  {0}",
+    "row.best": "推荐  {0} · {1}",
+    "row.building": "设施 {0}"
   }
 }

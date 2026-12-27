@@ -668,36 +668,70 @@ public:
         return {static_cast<std::uint32_t>(id), trait};
     }
 
-    std::shared_ptr<const std::vector<Species>> ReadCatalog(const CabbirdIl2CppApiV2& api) {
+    bool Pending() const { return !ids_.empty(); }
+
+    std::shared_ptr<const std::vector<Species>> ReadCatalog(const CabbirdIl2CppApiV2& api, bool japanese) {
         using namespace managed;
         Runtime r(api, &metadata_);
         if (ids_.empty()) {
+            pass_ = 0;
+            rows_.clear();
             ids_ = TableIds(r, kPetTable);
             std::erase_if(ids_, [](std::int32_t id) { return id <= 0; });
             if (ids_.empty()) return {};
             std::sort(ids_.begin(), ids_.end());
+            ids_.erase(std::unique(ids_.begin(), ids_.end()), ids_.end());
             rows_.reserve(ids_.size());
             return {};
         }
         const auto deadline = Clock::now() + std::chrono::microseconds(650);
         for (unsigned n{}; n < 16 && cursor_ < ids_.size() && (n == 0 || Clock::now() < deadline); ++n) {
             const auto id = ids_[cursor_++];
-            auto* row = TableRow(r, kPetTable, kPet, id);
-            if (!row || Get<std::int32_t>(r, row, "get_id") != id) continue;
-            auto name = Name(r, row);
-            if (name.empty()) continue;
-            auto elements = CopyIds(r, Ref(r, row, "get_element", kIds));
-            rows_.push_back({static_cast<std::uint32_t>(id), std::move(name), std::move(elements)});
+            const auto key = static_cast<std::uint32_t>(id);
+            // The live enumerator already establishes the ID. A missing row
+            // or untranslated name must not remove that ID from the picker.
+            auto& item = pass_ == 0 ? rows_.emplace_back(Species{key, {}, {}}) :
+                *std::lower_bound(rows_.begin(), rows_.end(), key,
+                    [](const Species& x, auto value) { return x.id < value; });
+            bool complete = false;
+            try {
+                auto* row = TableRow(r, kPetTable, kPet, id);
+                if (row && Get<std::int32_t>(r, row, "get_id") == id) {
+                    auto name = Name(r, row);
+                    if (!name.empty()) item.name = name;
+                    item.elements = CopyIds(r, Ref(r, row, "get_element", kIds));
+                    complete = !name.empty();
+                }
+            } catch (const std::exception&) {
+                // A single delayed translation must not abandon the remaining rows.
+            }
+            if (!complete && pass_ < 2) retry_.push_back(id);
+            if (item.name.empty()) {
+                if (const auto* alias = Aliases(key)) {
+                    item.name = japanese && !alias->japanese.empty() ? alias->japanese : alias->chinese;
+                    if (item.elements.empty()) {
+                        item.elements.push_back(alias->first);
+                        if (alias->second >= 0) item.elements.push_back(alias->second);
+                    }
+                }
+                if (item.name.empty()) item.name = "#" + std::to_string(id);
+            }
         }
         if (cursor_ < ids_.size()) return {};
+        ids_.clear();
+        ids_.swap(retry_);
+        cursor_ = 0;
+        ++pass_;
+        if (Pending()) return std::make_shared<const std::vector<Species>>(rows_);
         return std::make_shared<const std::vector<Species>>(std::move(rows_));
     }
 
 private:
     cabbird::plugins::native::Cache metadata_;
     std::optional<std::array<std::int32_t, 5>> special_values_;
-    std::vector<std::int32_t> ids_;
+    std::vector<std::int32_t> ids_, retry_;
     std::vector<Species> rows_;
     std::size_t cursor_{};
+    unsigned pass_{};
 };
 }  // namespace radar

@@ -43,7 +43,7 @@ constexpr EggKind EggCategory(std::int32_t spawner) {
     case 550019: return {EggGroup::region, 3};
     case 552012: return {EggGroup::species, 6};
     case 552013: return {EggGroup::species, 12};
-    default: return {EggGroup::unknown, 0};
+    default: return {EggGroup::unknown, spawner};
     }
 }
 
@@ -56,9 +56,7 @@ constexpr bool MatchesResource(std::int32_t spawner, std::int32_t resource) {
 }
 
 bool AllEggs(const egg_hud::Options::Settings& settings) {
-    using egg_hud::Options;
-    return settings.rare == Options::allRare && settings.element == Options::allElement &&
-           settings.region == Options::allRegion && settings.species == Options::allSpecies;
+    return settings.AllKnown() && settings.otherAll && settings.otherExceptions.empty();
 }
 
 bool MatchesEgg(const egg_hud::Options::Settings& settings, EggKind kind) {
@@ -68,8 +66,9 @@ bool MatchesEgg(const egg_hud::Options::Settings& settings, EggKind kind) {
     // Both regions share the ordinary/rare selection, but keep their own inventory names.
     case EggGroup::region: return (settings.region & (1 << (kind.index & 1))) != 0;
     case EggGroup::species: return (settings.species & (std::uint64_t{1} << kind.index)) != 0;
-    default: return false;
+    case EggGroup::unknown: return kind.index > 0 && settings.Selected(kind.index);
     }
+    return false;
 }
 
 struct Style { std::string name; int quality{}; bool special{}; std::string icon; std::int32_t spawner{}; };
@@ -115,7 +114,7 @@ class EggHud final {
 public:
     static constexpr auto pluginId = "cabbird.egg-hud";
     static constexpr auto title = "Wild Egg HUD";
-    static constexpr auto version = "1.0.4";
+    static constexpr auto version = "1.0.6";
     static constexpr std::array kinds{"KiboEgg"};
     static constexpr auto interval = std::chrono::milliseconds(900);
     static constexpr float defaultRange = 5000, maxRange = egg_hud::Options::maxRange;
@@ -130,12 +129,14 @@ public:
         egg_hud::Choices choices;
         for (const auto& mark : marks) {
             const auto kind = EggCategory(mark.spawner);
+            if (kind.group == EggGroup::unknown && mark.spawner > 0 && !mark.name.empty())
+                choices.additional.try_emplace(mark.spawner, mark.name + "##other_" + std::to_string(mark.spawner));
             if (kind.group != EggGroup::species || choices.species.contains(kind.index)) continue;
             const auto name = SpeciesLabel(mark.name);
             if (!name.empty()) choices.species.emplace(kind.index,
                 egg_hud::Options::SpeciesName(text, name) + "##species_" + std::to_string(kind.index));
         }
-        if (choices_.load()->species != choices.species)
+        if (*choices_.load() != choices)
             choices_.store(std::make_shared<const egg_hud::Choices>(std::move(choices)));
     }
     bool DrawControls(const CabbirdUiServiceV1& ui, const cabbird::sdk::Localizer& text, bool hasIcons,
@@ -143,6 +144,10 @@ public:
         return options_.DrawControls(ui, text, hasIcons, range, font, icons, names, debug, canAdvance, *choices_.load());
     }
     void SaveSettings(Json& config) const { options_.SaveSettings(config); }
+    static std::string CompactLabel(const cabbird::sdk::Localizer& text, std::size_t count, bool expanded) {
+        return expanded ? text.Text("scan.collapse", "Hide marker details")
+                        : Format(text, "scan.compact", "Show full text for {0} crowded markers", {std::to_string(count)});
+    }
     static std::string Summary(const cabbird::sdk::Localizer& text, const Display& display) {
         if (!display.records)
             return display.partial ? text.Text("scan.unavailable", "Could not verify all eggs on this map")
@@ -259,7 +264,8 @@ public:
                 if (!pet || Get<int>(r, pet, "get_id") != id) continue;
                 const auto name = Name(r, pet);
                 const auto icon = IconPath(r, pet, "get_petIcon", "UI/Icon/Pet/");
-                if (name.empty() || icon.empty()) continue;
+                // An empty icon must not let a namesake donate its portrait.
+                if (name.empty()) continue;
                 auto [found, inserted] = portraits_.try_emplace(name, icon);
                 if (!inserted && found->second != icon) found->second.clear();
                 continue;
@@ -277,7 +283,7 @@ public:
             const auto rarity = Get<int>(r, row, "get_rarity");
             EggTemplate next{rarity >= 1 && rarity <= 6 ? rarity : 0, Get<int>(r, row, "get_element"), pet,
                 IconPath(r, row, "get_eggImg", "UI/Icon/PetEgg/")};
-            if (SpeciesItem(item)) next.name = Name(r, row);
+            next.name = Name(r, row);
             // Enzan and Fertile each have ordinary and rare templates. The JP
             // pet_egg table uses world item 550001 for all four and other eggs.
             if (item == 550001) {
@@ -338,7 +344,10 @@ private:
                     next.name = Name(r, row);
                     next.special = IsSpecialEgg(next.name);
                     resourceId = Get<std::int32_t>(r, row, "get_resourceId");
-                    if (MatchesResource(spawnerId, resourceId)) next.spawner = spawnerId;
+                    // ReadWorldEgg already verified egg membership. Preserve a new
+                    // spawner ID even when its bag resource has a different ID.
+                    if (EggCategory(spawnerId).group == EggGroup::unknown || MatchesResource(spawnerId, resourceId))
+                        next.spawner = spawnerId;
                 }
             }
             const auto label = ParseEggLabel(next.name);
@@ -355,16 +364,31 @@ private:
                 next.icon = exact.icon;
             } else if (const auto found = templates_.find(resourceId); found != templates_.end()) {
                 const auto& item = found->second;
-                if (kind.group == EggGroup::species && !item.name.empty()) next.name = item.name;
+                if ((kind.group == EggGroup::species || next.name.empty()) && !item.name.empty())
+                    next.name = item.name;
                 next.quality = item.quality;
-                if (label.suffix.empty() && item.pet > 0) {
+                if (kind.group != EggGroup::unknown && label.suffix.empty() && item.pet > 0) {
                     auto* pet = TableRow(r, "Azur.Gameplay.Table.TDPetTable", kPetRow, item.pet);
                     if (pet && Get<std::int32_t>(r, pet, "get_id") == item.pet)
                         next.icon = IconPath(r, pet, "get_petIcon", "UI/Icon/Pet/");
                 }
-                if (next.icon.empty() && item.element > 0) next.icon = item.icon;
-                if (const auto element = elementIcons_.find(item.element); next.icon.empty() && element != elementIcons_.end())
+                if (next.icon.empty() && (item.element > 0 || kind.group == EggGroup::unknown)) next.icon = item.icon;
+                if (const auto element = elementIcons_.find(item.element);
+                    kind.group != EggGroup::unknown && next.icon.empty() && element != elementIcons_.end())
                     next.icon = element->second.icon;
+            }
+            if (kind.group == EggGroup::unknown && next.spawner > 0 && label.suffix.empty() && portraitsReady_) {
+                // Some verified spawners use the inventory form "Name Egg"
+                // instead of the usual prefixed species label.
+                using namespace std::string_view_literals;
+                auto name = WithoutNote(next.name);
+                for (const auto suffix : {"\u7684\u86cb"sv, "\u86cb"sv, "\u306e\u30bf\u30de\u30b4"sv, " Egg"sv}) {
+                    if (!name.ends_with(suffix)) continue;
+                    name.remove_suffix(suffix.size());
+                    const auto found = portraits_.find(name);
+                    if (found != portraits_.end() && !found->second.empty()) next.icon = found->second;
+                    break;
+                }
             }
             style = styles_.emplace(spawnerId, std::move(next)).first;
         }

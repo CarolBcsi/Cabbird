@@ -17,7 +17,11 @@ inline constexpr std::array<const char*, 11> kLabelKeys{
 inline constexpr std::array<const char*, 11> kLabels{
     "Player wardrobe", "Character skins", "Kibo skins", "Dorm backgrounds", "Trial all characters",
     "Level", "Talent rank", "Tuning", "Max character level (affects attributes; safety not guaranteed)",
+#ifdef CABBIRD_COMBINED_APPEARANCE
+    "Max character talent rank", "Max character tuning (local combat)"};
+#else
     "Max character talent rank", "Max character tuning (visual only, no effects)"};
+#endif
 inline constexpr std::array<std::uint32_t, 11> kMinimum{0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0};
 inline constexpr std::array<std::uint32_t, 11> kMaximum{1, 1, 1, 1, 1, kMaxLevel, kMaxRank, kMaxGrade, 1, 1, 1};
 inline constexpr const char* kConfigId = "appearance-settings-v1";

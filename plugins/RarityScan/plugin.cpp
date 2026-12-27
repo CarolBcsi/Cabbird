@@ -15,6 +15,7 @@
 // keeps the candidate set, matches the rarity keywords against the localized
 // category name and the localized item name, and only then keeps the target.
 
+#include "cabbird/plugin_support/hotkey_label.hpp"
 #include "cabbird/sdk/plugin.h"
 #include "pet_catch.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
@@ -2026,7 +2027,7 @@ struct Context {
     Settings uiPublishedSettings;
     std::array<char, 256> keywordBuffer{};
     // The name the player searches for.
-    std::array<char, 128> nameBuffer{};
+    std::array<char, 129> nameBuffer{};
     std::atomic<std::shared_ptr<const Settings>> options;
     std::atomic<std::shared_ptr<const Model>> model;
     CatalogueView catalogueView;
@@ -2183,6 +2184,8 @@ struct Context {
     // The filter popup the window wants to open. It is set and read in the
     // Render domain only.
     std::string filterWanted_;
+    bool showOptions_{};
+    std::uint32_t namePage_{};
     // When the codex of the game was read the last time. The count of the
     // catches follows the game, and the game is asked now and then.
     Clock::time_point lastCatalogRead_{};
@@ -8624,13 +8627,21 @@ template <class T, class Label>
 void FilterPopup(Context& c, const char* id, std::string_view title,
     const std::vector<T>& values, std::vector<T>& chosen, Label label) {
     int open = 1;
-    if (!c.ui->begin_popup_modal(c.ui->user, StringView(id), &open, 0)) return;
-    c.ui->text(c.ui->user, StringView(title));
+    const auto popup = std::string(title) + "###" + id;
+    if (c.ui->set_next_window_size_constraints) {
+        const auto rows = static_cast<float>(std::min<std::size_t>(values.size(), 7));
+        c.ui->set_next_window_size_constraints(c.ui->user, 320, 144 + 42 * rows, 620, 460);
+    }
+    if (!c.ui->begin_popup_modal(c.ui->user, StringView(popup), &open, 0)) return;
+    const bool list = c.ui->begin_child && c.ui->end_child;
+    if (list) c.ui->begin_child(c.ui->user, StringView("##choices"), 0, -56, 0);
+    std::size_t index{};
     for (const auto& value : values) {
         int state = chosen.empty() ||
             std::find(chosen.begin(), chosen.end(), value) != chosen.end() ? 1 : 0;
-        const std::string text = label(value);
+        const std::string text = label(value) + "##choice" + std::to_string(index++);
         if (c.ui->checkbox(c.ui->user, StringView(text), &state)) {
+            c.uiSettings.page = 0;
             if (chosen.empty()) {
                 // Every value is on, so turning one off leaves the rest.
                 chosen = values;
@@ -8644,8 +8655,12 @@ void FilterPopup(Context& c, const char* id, std::string_view title,
             }
         }
     }
-    if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("filter.all", "All")), 0, 0, true))
+    if (list) c.ui->end_child(c.ui->user);
+    if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("filter.all", "All")), 0, 0, true)) {
         chosen.clear();
+        c.uiSettings.page = 0;
+    }
+    if (c.ui->same_line) c.ui->same_line(c.ui->user, 0, 6);
     if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("filter.close", "Close")), 0, 0, true))
         c.ui->close_current_popup(c.ui->user);
     c.ui->end_popup(c.ui->user);
@@ -8680,22 +8695,8 @@ bool KeyDown(const CabbirdInputSnapshotV1& snap, unsigned vk) noexcept {
 // The word is returned by value: the name of a key is made here, and a view
 // of it would be a view of a string that is gone when the function returns.
 std::string FormatVirtualKey(Context& c, std::uint32_t key) {
-    if (key == 0) return c.words.Text("hotkey.none", "Unassigned");
-    const auto scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC_EX);
-    const auto parameter = static_cast<LONG>(((scan & 0xFFU) << 16U) | ((scan & 0xFF00U) ? (1U << 24U) : 0U));
-    wchar_t name[64]{};
-    if (GetKeyNameTextW(parameter, name, static_cast<int>(std::size(name))) > 0) {
-        const int size = WideCharToMultiByte(CP_UTF8, 0, name, -1, nullptr, 0, nullptr, nullptr);
-        if (size > 1) {
-            std::string result(static_cast<std::size_t>(size), '\0');
-            WideCharToMultiByte(CP_UTF8, 0, name, -1, result.data(), size, nullptr, nullptr);
-            result.pop_back();
-            return result;
-        }
-    }
-    const std::string keyText = std::to_string(key);
-    const std::array<std::string_view, 1> args{keyText};
-    return std::string(c.words.Format("hotkey.key", "Key {0}", args));
+    if (!key) return c.words.Text("hotkey.none", "Unassigned");
+    return cabbird::plugins::KeyName(c.text, key);
 }
 
 // The key does what the scan button does.
@@ -8802,7 +8803,7 @@ void DrawScanKeyButton(Context& c) {
     std::string keyName;
     std::array<std::string_view, 1> args{};
     if (capturing) {
-        label = &c.words.Format("hotkey.capture", "Press a key...", {}, "###rarity-scan.scan-key");
+        label = &c.words.Format("hotkey.capture", "Press a key (Esc cancels, Backspace unbinds)", {}, "###rarity-scan.scan-key");
     } else {
         keyName = FormatVirtualKey(c, c.uiSettings.scanKey);
         args[0] = keyName;
@@ -8830,6 +8831,86 @@ void DrawScanKeyButton(Context& c) {
     }
 }
 
+std::size_t DrawPage(Context& c, std::uint32_t& current, std::size_t pages, float width, float em) {
+    const auto same = [&] { if (c.ui->same_line) c.ui->same_line(c.ui->user, 0, 6); };
+    const auto wrap = c.ui->text_wrapped ? c.ui->text_wrapped : c.ui->text;
+    auto page = std::min<std::size_t>(current, pages - 1);
+    if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("table.previous", "Previous page")), 0, 0, page > 0))
+        --page;
+    same();
+    if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("table.next", "Next page")), 0, 0, page + 1 < pages))
+        ++page;
+    if (pages > 1 && c.ui->input_uint32) {
+        same();
+        if (c.ui->set_next_item_width) c.ui->set_next_item_width(c.ui->user, 64.0f);
+        auto jump = static_cast<std::uint32_t>(page + 1);
+        if (c.ui->input_uint32(c.ui->user, StringView(c.words.Text("table.goto", "Go to page")), &jump, 0, 0)
+                && jump > 0 && jump <= pages) page = jump - 1;
+    }
+    if (width > 32 * em) same();
+    current = static_cast<std::uint32_t>(page);
+    const std::string pageNumber = std::to_string(page + 1), pageCount = std::to_string(pages);
+    const std::string_view pageArgs[]{pageNumber, pageCount};
+    wrap(c.ui->user, StringView(c.words.Format("table.page", "Page {0}/{1}", pageArgs)));
+    return page;
+}
+
+void DrawNamePicker(Context& c, const Model& model, float em) {
+    const auto& title = c.words.Text("settings.name_picker", "Choose name");
+    if (c.ui->same_line) c.ui->same_line(c.ui->user, 0, 6);
+    if (c.ui->button_enabled(c.ui->user, StringView(title), 0, 0, true))
+        c.ui->open_popup(c.ui->user, StringView(title));
+    if (c.ui->set_next_window_size_constraints)
+        c.ui->set_next_window_size_constraints(c.ui->user, 460, 380, 880, 580);
+    int open = 1;
+    if (!c.ui->begin_popup_modal(c.ui->user, StringView(title), &open, 0)) return;
+
+    float width = 460, height = 380;
+    if (c.ui->get_window_size) c.ui->get_window_size(c.ui->user, &width, &height);
+    const auto& filter = c.uiSettings.nameFilter;
+    // Do not repeat pinyin matching or submit thousands of buttons when the
+    // picker is closed. The empty search can index the catalogue directly.
+    std::vector<std::size_t> matches;
+    if (!filter.empty()) {
+        for (std::size_t i = 0; i < model.names.size(); ++i)
+            if (NameMatches(filter, model.names[i].label)) matches.push_back(i);
+    }
+    const auto count = filter.empty() ? model.names.size() : matches.size();
+    constexpr std::size_t perPage = 24;
+    const auto pages = (count + perPage - 1) / perPage;
+    const auto first = pages > 1 ? DrawPage(c, c.namePage_, pages, width, em) * perPage : 0;
+    const auto columns = std::clamp(static_cast<int>((width - 52.0f) / (em * 10.0f)), 1, 4);
+    if (!count) c.ui->text(c.ui->user, StringView(c.words.Text("table.filtered_empty", "No matches")));
+    bool picked{};
+    if (c.ui->begin_child(c.ui->user, StringView("rarity-scan-names"), 0, -56, CABBIRD_UI_CHILD_V1_NONE)) {
+        if (c.ui->begin_table(c.ui->user, StringView("rarity-scan-names-grid"),
+                columns, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) {
+            for (auto i = first; i < std::min(count, first + perPage); ++i) {
+                if ((i - first) % columns == 0) c.ui->table_next_row(c.ui->user);
+                c.ui->table_next_column(c.ui->user);
+                const auto& row = model.names[filter.empty() ? i : matches[i]];
+                if (!c.ui->button_enabled(c.ui->user, StringView(row.text), 0, 0, true)) continue;
+                // The name filter is a 128-byte setting. A long nickname must
+                // not leave the final UTF-8 code point half written.
+                auto length = filter == row.label ? std::size_t{} :
+                    std::min(c.nameBuffer.size() - 1, row.label.size());
+                while (length && length < row.label.size() &&
+                       (static_cast<unsigned char>(row.label[length]) & 0xc0) == 0x80) --length;
+                c.uiSettings.nameFilter.assign(row.label, 0, length);
+                std::memcpy(c.nameBuffer.data(), c.uiSettings.nameFilter.c_str(), length + 1);
+                c.uiSettings.page = c.namePage_ = 0;
+                picked = true;
+                break;
+            }
+            c.ui->end_table(c.ui->user);
+        }
+    }
+    c.ui->end_child(c.ui->user);
+    if (picked || c.ui->button_enabled(c.ui->user, StringView(c.words.Text("filter.close", "Close")), 0, 0, true))
+        c.ui->close_current_popup(c.ui->user);
+    c.ui->end_popup(c.ui->user);
+}
+
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
@@ -8853,22 +8934,17 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             model->phase == Phase::Scanning)) || c.sweepRunning_.load() ||
             c.sweepStartRequested_.load() || c.sweepStopRequested_.load();
 
-        c.ui->text(c.ui->user, StringView(c.words.Text("settings.keywords_label", "Rarity keywords")));
-        c.ui->input_text(c.ui->user, StringView(c.words.Text("settings.keywords", "Keywords")),
-            c.keywordBuffer.data(), c.keywordBuffer.size(), 0);
-        // Clearing a search must still yield a valid settings document.
-        const std::string_view keywords = c.keywordBuffer[0] ? c.keywordBuffer.data() : kDefaultKeywords;
-        if (keywords != c.uiSettings.keywords) c.uiSettings.keywords = keywords;
-        c.ui->checkbox(c.ui->user, StringView(c.words.Text("settings.collectibles", "Also scan the collectible catalogue (slow, off by default)")), &c.uiSettings.collectibles);
-
-        c.ui->checkbox(c.ui->user, StringView(c.words.Text("settings.show_taken", "Also show the pets that were already taken")), &c.uiSettings.showTaken);
-        // The game has several big maps. They share one set of coordinates,
-        // so a pet of another map can be walked to as well.
-        c.ui->checkbox(c.ui->user, StringView(c.words.Text("settings.current_map", "Only the pets of this map")), &c.uiSettings.currentMapOnly);
-        c.ui->checkbox(c.ui->user, StringView(c.words.Text("settings.other_maps", "Also show the pets of the other maps")), &c.uiSettings.showOtherMaps);
-        // The pets the player does not have yet are the ones to look for.
-        c.ui->checkbox(c.ui->user, StringView(c.words.Text("settings.prefer_unowned", "Show the pets that are not in the collection first")), &c.uiSettings.preferUnowned);
-
+        float width = 860.0f, height = 480.0f;
+        if (c.ui->get_window_size) c.ui->get_window_size(c.ui->user, &width, &height);
+        float em = 13.0f;
+        if (c.ui->struct_size >= offsetof(CabbirdUiServiceV1, overlay_measure_text) +
+                sizeof(c.ui->overlay_measure_text) && c.ui->overlay_measure_text) {
+            float pixels{}, line{};
+            c.ui->overlay_measure_text(c.ui->user, StringView("M"), 0, &pixels, &line);
+            if (line > 0) em = line;
+        }
+        const auto wrap = c.ui->text_wrapped ? c.ui->text_wrapped : c.ui->text;
+        const auto same = [&] { if (c.ui->same_line) c.ui->same_line(c.ui->user, 0, 6); };
         if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("action.scan", "Scan")), 0, 0, !busy))
             c.command.store(Command::Scan);
         // The key that starts a scan sits right next to the scan button. A host
@@ -8878,29 +8954,53 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             DrawScanKeyButton(c);
         }
         if (c.capturingScanKey) {
-            c.ui->text(c.ui->user, StringView(c.words.Text("hotkey.hint", "Backspace clears; Esc cancels.")));
+            wrap(c.ui->user, StringView(c.words.Text("hotkey.hint", "Backspace clears; Esc cancels.")));
         }
 
-        const auto exportPhase = c.exportPhase.load();
-        const bool canExport = !busy && model && model->phase == Phase::Ready && !model->targets.empty()
-            && exportPhase != ExportPhase::Writing;
-        if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("action.export", "Export catalogue (all categories)")),
-                0, 0, canExport)) {
-            QueueCatalogueExport(c, model);
-        } else if (exportPhase == ExportPhase::Saved) {
-            c.ui->text(c.ui->user, StringView(c.words.Text("status.exported",
-                "Saved rarity-scan-dump.json in the plugin state directory")));
-        } else if (exportPhase == ExportPhase::Failed) {
-            c.ui->text(c.ui->user, StringView(c.words.Text("status.export_failed",
-                "Export failed. Check the plugin state directory and retry.")));
+        same();
+        const auto& options = c.showOptions_
+            ? c.words.Text("settings.collapse", "Close filters")
+            : c.words.Text("settings.expand", "Filters & export");
+        if (c.ui->button_enabled(c.ui->user, StringView(options), 0, 0, true))
+            c.showOptions_ = !c.showOptions_;
+        if (c.showOptions_) {
+            wrap(c.ui->user, StringView(c.words.Text("settings.keywords_label", "Rarity keywords")));
+            c.ui->input_text(c.ui->user, StringView(c.words.Text("settings.keywords", "Keywords")),
+                c.keywordBuffer.data(), c.keywordBuffer.size(), 0);
+            // Clearing a search must still yield a valid settings document.
+            const std::string_view keywords = c.keywordBuffer[0] ? c.keywordBuffer.data() : kDefaultKeywords;
+            if (keywords != c.uiSettings.keywords) c.uiSettings.keywords = keywords;
+            c.ui->checkbox(c.ui->user, StringView(c.words.Text("settings.collectibles", "Also scan the collectible catalogue (slow, off by default)")), &c.uiSettings.collectibles);
+
+            c.ui->checkbox(c.ui->user, StringView(c.words.Text("settings.show_taken", "Also show the pets that were already taken")), &c.uiSettings.showTaken);
+            // The game has several big maps. They share one set of coordinates,
+            // so a pet of another map can be walked to as well.
+            c.ui->checkbox(c.ui->user, StringView(c.words.Text("settings.current_map", "Only the pets of this map")), &c.uiSettings.currentMapOnly);
+            c.ui->checkbox(c.ui->user, StringView(c.words.Text("settings.other_maps", "Also show the pets of the other maps")), &c.uiSettings.showOtherMaps);
+            // The pets the player does not have yet are the ones to look for.
+            c.ui->checkbox(c.ui->user, StringView(c.words.Text("settings.prefer_unowned", "Show the pets that are not in the collection first")), &c.uiSettings.preferUnowned);
+
+            const auto exportPhase = c.exportPhase.load();
+            const bool canExport = !busy && model && model->phase == Phase::Ready && !model->targets.empty()
+                && exportPhase != ExportPhase::Writing;
+            if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("action.export", "Export catalogue (all categories)")),
+                    0, 0, canExport)) {
+                QueueCatalogueExport(c, model);
+            } else if (exportPhase == ExportPhase::Saved) {
+                wrap(c.ui->user, StringView(c.words.Text("status.exported",
+                    "Saved rarity-scan-dump.json in the plugin state directory")));
+            } else if (exportPhase == ExportPhase::Failed) {
+                wrap(c.ui->user, StringView(c.words.Text("status.export_failed",
+                    "Export failed. Check the plugin state directory and retry.")));
+            }
+            const auto probePhase = c.probeExportPhase.load();
+            if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("action.export_probe", "Export diagnostics")),
+                    0, 0, !busy && probePhase != ExportPhase::Writing))
+                c.probeExportRequested.store(true);
+            if (probePhase == ExportPhase::Failed)
+                wrap(c.ui->user, StringView(c.words.Text("status.probe_export_failed",
+                    "Diagnostic export failed. Check the log and retry.")));
         }
-        const auto probePhase = c.probeExportPhase.load();
-        if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("action.export_probe", "Export diagnostics")),
-                0, 0, !busy && probePhase != ExportPhase::Writing))
-            c.probeExportRequested.store(true);
-        if (probePhase == ExportPhase::Failed)
-            c.ui->text(c.ui->user, StringView(c.words.Text("status.probe_export_failed",
-                "Diagnostic export failed. Check the log and retry.")));
 
         // A scan that is running says so through the scan button, which is
         // switched off until it is over. The numbers of the scan are written
@@ -8914,7 +9014,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 // player is the one who has to deal with it (a profile that
                 // does not fit the game, a game build that is not supported).
                 const std::string_view reason[]{model->failure};
-                c.ui->text(c.ui->user, StringView(c.words.Format("state.unavailable",
+                wrap(c.ui->user, StringView(c.words.Format("state.unavailable",
                     "The scan cannot run: {0}", reason)));
             }
             if (model && model->phase == Phase::Ready) {
@@ -8923,21 +9023,21 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 // the window does not take a lock to read it.
                 if (model->catchStage == "done") {
                     const std::string_view caught[]{model->catchName};
-                    c.ui->text(c.ui->user, StringView(c.words.Format("status.caught",
+                    wrap(c.ui->user, StringView(c.words.Format("status.caught",
                         "Recently caught: {0}", caught)));
                 } else if (model->catchStage == "failed") {
                     // The bag of the pets is full: that is not a fault
                     // of the catch, and the player has to make room
                     // before another one is caught.
                     if (model->catchError.find("PetBagFull") != std::string::npos) {
-                        c.ui->text(c.ui->user, StringView(c.words.Text("status.bag_full", "The pet bag is full: make room before catching more")));
+                        wrap(c.ui->user, StringView(c.words.Text("status.bag_full", "The pet bag is full: make room before catching more")));
                     } else {
                         // The reason is a diagnostic string and stays in the
                         // log; the window only says that the catch failed.
-                        c.ui->text(c.ui->user, StringView(c.words.Text("status.catchfailed", "The catch failed")));
+                        wrap(c.ui->user, StringView(c.words.Text("status.catchfailed", "The catch failed")));
                     }
                 } else if (model->catchStage != "idle" && model->catchStage != "travelling") {
-                    c.ui->text(c.ui->user, StringView(c.words.Text("status.catching", "The catch is being made")));
+                    wrap(c.ui->user, StringView(c.words.Text("status.catching", "The catch is being made")));
                 }
             }
         }
@@ -8950,13 +9050,13 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             taken = std::to_string(takenCount),
             left = std::to_string(totalCount - std::min(totalCount, takenCount));
         const std::string_view rareArgs[]{total, left, taken};
-        c.ui->text(c.ui->user, StringView(c.words.Format("state.rare",
+        wrap(c.ui->user, StringView(c.words.Format("state.rare",
             "rare pets: {0} in total, {1} still there, {2} taken", rareArgs)));
 
-        if (model && !model->categories.empty()) {
+        if (c.showOptions_ && model && !model->categories.empty()) {
             // The rarity categories, the way the collectible plugin shows its
             // own: a checkbox per category with its count.
-            c.ui->text(c.ui->user, StringView(c.words.Text("settings.rarity_categories", "Rarity categories (all selected by default)")));
+            wrap(c.ui->user, StringView(c.words.Text("settings.rarity_categories", "Rarity categories (all selected by default)")));
             for (const auto& row : model->categories) {
                 const bool all = c.uiSettings.categories.empty();
                 const bool on = all || std::find(c.uiSettings.categories.begin(), c.uiSettings.categories.end(), row.id) !=
@@ -8998,74 +9098,28 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 c.uiSettings.maps.clear();
                 c.uiSettings.progress.clear();
                 c.uiSettings.nameFilter.clear();
-                c.uiSettings.page = 0;
+                c.uiSettings.page = c.namePage_ = 0;
                 c.nameBuffer[0] = '\0';
             }
         }
 
-        // The name search. It runs over the pets' own names, so typing part of
-        // a name lists every pet that carries it.
-        c.ui->text(c.ui->user, StringView(c.words.Text("settings.name_filter", "Search by pet name (Chinese works, leave empty for every pet)")));
-        c.ui->input_text(c.ui->user, StringView(c.words.Text("settings.name_filter_short", "Name")),
-            c.nameBuffer.data(), c.nameBuffer.size(), 0);
-        if (std::string(c.nameBuffer.data()) != c.uiSettings.nameFilter)
+        if (c.ui->set_next_item_width) c.ui->set_next_item_width(c.ui->user, std::min(width * 0.45f, 360.0f));
+        if (c.ui->input_text(c.ui->user, StringView(c.words.Text("settings.name_filter_short", "Search name")),
+                c.nameBuffer.data(), c.nameBuffer.size(), 0)) {
             c.uiSettings.nameFilter = c.nameBuffer.data();
-
-        // The names of the map as a list of buttons. The overlay does not
-        // always take Chinese input, so the name can be picked instead of
-        // typed. Clicking a name searches for it; clicking it again clears it.
-        if (model && !model->names.empty()) {
-            c.ui->text(c.ui->user, StringView(c.words.Text("settings.name_picker", "Pet names (click one to search for it)")));
-            // The list follows the search: with a name in the box only the
-            // names that carry it are listed, so the list stays short.
-            const auto& filter = c.uiSettings.nameFilter;
-            constexpr std::size_t kNameColumns = 4;
-            constexpr float kNameBoxHeight = 180.0f;
-            std::size_t shown = 0;
-            // The names sit in a box of their own, so the panel does not grow
-            // with them and the list can be scrolled through. A child is
-            // always closed, even when it does not open: the host checks the
-            // balance of its own stack.
-            const bool opened = c.ui->begin_child(c.ui->user, StringView("rarity-scan-names"),
-                0.0f, kNameBoxHeight, CABBIRD_UI_CHILD_V1_NONE);
-            if (opened) {
-                if (c.ui->begin_table(c.ui->user, StringView("rarity-scan-names-grid"),
-                        static_cast<int>(kNameColumns), CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) {
-                    std::size_t column = 0;
-                    for (const auto& row : model->names) {
-                        if (!filter.empty() && !NameMatches(filter, row.label)) continue;
-                        if (column == 0) c.ui->table_next_row(c.ui->user);
-                        column = (column + 1) % kNameColumns;
-                        c.ui->table_next_column(c.ui->user);
-                        // The label carries the count, so a pet the map holds
-                        // only once still stands out.
-                        const bool active = filter == row.label;
-                        if (c.ui->button_enabled(c.ui->user, StringView(row.text), 0, 0, true)) {
-                            if (active) {
-                                c.uiSettings.nameFilter.clear();
-                                c.nameBuffer[0] = '\0';
-                            } else {
-                                c.uiSettings.nameFilter = row.label;
-                                std::snprintf(c.nameBuffer.data(), c.nameBuffer.size(), "%s", row.label.c_str());
-                            }
-                            c.publishRequested.store(true);
-                        }
-                        ++shown;
-                    }
-                    c.ui->end_table(c.ui->user);
-                }
-            }
-            c.ui->end_child(c.ui->user);
-            if (!filter.empty()) {
-                if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("settings.name_clear", "Clear the name search")), 0, 0, true)) {
-                    c.uiSettings.nameFilter.clear();
-                    c.nameBuffer[0] = '\0';
-                    c.publishRequested.store(true);
-                }
+            c.uiSettings.page = c.namePage_ = 0;
+        }
+        if (model && !model->names.empty()) DrawNamePicker(c, *model, em);
+        if (!c.uiSettings.nameFilter.empty()) {
+            same();
+            if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("settings.name_clear", "Clear search")), 0, 0, true)) {
+                c.uiSettings.page = c.namePage_ = 0;
+                c.uiSettings.nameFilter.clear();
+                c.nameBuffer[0] = '\0';
             }
         }
 
-        if (sweepFailure) c.ui->text(c.ui->user, StringView(*sweepFailure));
+        if (sweepFailure) wrap(c.ui->user, StringView(*sweepFailure));
         if ((model && !model->areas.empty()) || c.sweepRunning_.load()) {
             // The automatic sweep walks the map on its own.
             const bool sweeping = c.sweepRunning_.load();
@@ -9100,12 +9154,12 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 }
             }
             if (returning) {
-                c.ui->text(c.ui->user, StringView(c.words.Text("state.returning", "Returning to the starting point")));
+                wrap(c.ui->user, StringView(c.words.Text("state.returning", "Returning to the starting point")));
             } else if (sweeping) {
                 const std::string done = std::to_string(c.sweepIndex_.load(std::memory_order_acquire)),
                     count = std::to_string(c.sweepTotal_.load());
                 const std::string_view sweepArgs[]{done, count};
-                c.ui->text(c.ui->user, StringView(c.words.Format("state.sweep",
+                wrap(c.ui->user, StringView(c.words.Format("state.sweep",
                     "sweeping: {0}/{1} areas", sweepArgs)));
             }
         }
@@ -9117,7 +9171,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             const auto view = c.catalogueView.Rows(model, c.uiSettings);
             constexpr std::size_t kRowsPerPage = 10;
             if (view.empty()) {
-                c.ui->text(c.ui->user, StringView(c.words.Text("table.filtered_empty", "No target in the selected categories")));
+                wrap(c.ui->user, StringView(c.words.Text("table.filtered_empty", "No target in the selected categories")));
             }
             // The table is drawn even when no row is left: the titles of the
             // columns open the lists of their values, so they are the way back
@@ -9125,27 +9179,26 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             {
             const std::size_t pages = std::max<std::size_t>(1,
                 (view.size() + kRowsPerPage - 1) / kRowsPerPage);
-            const auto page = std::min<std::size_t>(c.uiSettings.page, pages - 1);
-            c.uiSettings.page = static_cast<std::uint32_t>(page);
-            const std::string pageNumber = std::to_string(page + 1), pageCount = std::to_string(pages);
-            const std::string_view pageArgs[]{pageNumber, pageCount};
-            c.ui->text(c.ui->user, StringView(c.words.Format("table.page", "Page {0}/{1}", pageArgs)));
-            if (c.ui->begin_table(c.ui->user, StringView("rarity-scan-results"), 10, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) {
+            const auto page = DrawPage(c, c.uiSettings.page, pages, width, em);
+            const bool wide = width - 52.0f >= 78.0f * em;
+            if (!wide || c.ui->begin_table(c.ui->user, StringView("rarity-scan-results"), 10,
+                    CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) {
                 const auto cell = [&](std::string_view text) {
+                    if (!wide) return;
                     c.ui->table_next_column(c.ui->user);
-                    if (c.ui->text_wrapped) c.ui->text_wrapped(c.ui->user, StringView(text));
-                    else c.ui->text(c.ui->user, StringView(text));
+                    wrap(c.ui->user, StringView(text));
                 };
-                // A column that can be cut down has a button for its title:
-                // the button opens the list of the values of the column.
+                bool firstFilter = true;
                 const auto filterCell = [&](std::string_view key, std::string_view fallback,
                                             const char* popup) {
-                    c.ui->table_next_column(c.ui->user);
-                    const auto& shown = c.words.Format(key, fallback, {}, "  v");
+                    if (wide) c.ui->table_next_column(c.ui->user);
+                    else if (firstFilter) firstFilter = false;
+                    else same();
+                    const auto& shown = c.words.Format(key, fallback, {}, "...");
                     if (c.ui->button_enabled(c.ui->user, StringView(shown), 0, 0, true))
-                        c.filterWanted_ = popup;
+                        c.filterWanted_ = std::string("###") + popup;
                 };
-                c.ui->table_next_row(c.ui->user);
+                if (wide) c.ui->table_next_row(c.ui->user);
                 filterCell("table.kind", "Category", "filter.kind");
                 cell(c.words.Text("table.name", "Name"));
                 filterCell("table.caught", "Caught", "filter.progress");
@@ -9158,38 +9211,37 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 const auto first = page * kRowsPerPage;
                 for (std::size_t index = first; index < std::min(view.size(), first + kRowsPerPage); ++index) {
                     const auto& target = model->targets[view[index]];
-                    c.ui->table_next_row(c.ui->user);
-                    cell(target.category);
-                    // The name of the pet, with the number of the codex in
-                    // front of it. A row whose pet has neither shows no name:
-                    // the ids of the object are in the log and not in the list.
-                    cell(target.name);
-                    // How many of the kind of this pet the player has, and
-                    // how many of them give experience.
-                    if (target.caught >= 0) {
-                        const auto count = std::min(target.caught, target.caughtLimit);
-                        cell(std::to_string(count) + "/" + std::to_string(target.caughtLimit));
-                    } else {
-                        cell(std::string());
-                    }
-                    cell(std::to_string(target.mapId)); cell(target.positionText);
-                    cell(target.completion);
-                    cell(SourceLabel(c, target.kind));
-                    // The map the pet stands in. The maps share one set of
-                    // coordinates, so a pet of another map can be walked to
-                    // as well: the game loads the area that is there.
-                    // The map the player is in comes from the snapshot of the
-                    // Game domain; the window does not read the field itself.
-                    const auto hereWorld = model ? model->worldId : 0;
+                    const auto hereWorld = model->worldId;
                     const bool here = !hereWorld || !target.worldId || target.worldId == hereWorld;
-                    if (here) {
-                        const auto name = WorldName(c, hereWorld);
-                        cell(name.empty() ? c.words.Text("table.map_here", "Here") : name);
+                    const auto world = WorldName(c, here ? hereWorld : target.worldId);
+                    const std::string map = !world.empty() ? std::string(world)
+                        : here ? c.words.Text("table.map_here", "Here") : std::to_string(target.worldId);
+                    const auto caught = target.caught < 0 ? std::string{} :
+                        std::to_string(std::min(target.caught, target.caughtLimit)) + "/" +
+                        std::to_string(target.caughtLimit);
+                    const auto& source = SourceLabel(c, target.kind);
+                    if (wide) {
+                        c.ui->table_next_row(c.ui->user);
+                        cell(target.category);
+                        cell(target.name);
+                        cell(caught);
+                        cell(std::to_string(target.mapId));
+                        cell(target.positionText);
+                        cell(target.completion);
+                        cell(source);
+                        cell(map);
+                        c.ui->table_next_column(c.ui->user);
                     } else {
-                        const auto name = WorldName(c, target.worldId);
-                        cell(name.empty() ? std::to_string(target.worldId) : name);
+                        if (c.ui->separator) c.ui->separator(c.ui->user);
+                        std::string heading = target.category;
+                        if (!target.name.empty()) heading += "  " + target.name;
+                        if (!caught.empty()) heading += "  " + caught;
+                        wrap(c.ui->user, StringView(heading));
+                        const auto info = target.completion + "  " + std::string(source) + "  " + map;
+                        wrap(c.ui->user, StringView(info));
+                        const auto position = "#" + std::to_string(target.mapId) + "  " + target.positionText;
+                        wrap(c.ui->user, StringView(position));
                     }
-                    c.ui->table_next_column(c.ui->user);
                     // Only the pets of the map the player is in can be walked
                     // to: the game keeps one map loaded at a time.
                     //
@@ -9208,11 +9260,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                             std::make_shared<const PendingRow>(PendingFromTarget(target)),
                             std::memory_order_release);
                     }
-                    // The catch of the pet of this row.  The player is sent
-                    // to it and the pet that stands there is caught.  It has a
-                    // column of its own, for a cell of a table holds one
-                    // button only.
-                    c.ui->table_next_column(c.ui->user);
+                    if (wide) c.ui->table_next_column(c.ui->user);
+                    else same();
                     auto& catchWord = c.catchWords_[slot];
                     if (catchWord.id != target.mapId) {
                         catchWord.id = target.mapId;
@@ -9225,7 +9274,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                             std::memory_order_release);
                     }
                 }
-                c.ui->end_table(c.ui->user);
+                if (wide) c.ui->end_table(c.ui->user);
             }
             // The filters of the columns, each a list of the values of its
             // column with a box for every one of them.
@@ -9278,10 +9327,6 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                         return name.empty() ? std::to_string(value) : std::string(name);
                     });
             }
-            if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("table.previous", "Previous page")), 0, 0, page > 0))
-                c.uiSettings.page = static_cast<std::uint32_t>(page - 1);
-            if (c.ui->button_enabled(c.ui->user, StringView(c.words.Text("table.next", "Next page")), 0, 0, page + 1 < pages))
-                c.uiSettings.page = static_cast<std::uint32_t>(page + 1);
             }
         }
         // The settings the player has changed are given to the host, so they
@@ -9503,8 +9548,8 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
         spec.title = StringView(title);
         spec.initial_width = 860;
         spec.initial_height = 480;
-        spec.minimum_width = 100;
-        spec.minimum_height = 100;
+        spec.minimum_width = 290;
+        spec.minimum_height = 240;
         spec.maximum_width = 8192;
         spec.maximum_height = 8192;
         spec.default_open = 1;
@@ -9691,6 +9736,12 @@ void EndSweep(Context& c, std::string failure = {}) {
         c.sweepFailure_.store(std::make_shared<const std::string>(std::move(failure)));
 }
 
+void StartSweepTravel(Context& c, Sweep direction) {
+    c.sweep_ = direction;
+    c.sweepNextRead_ = {};
+    c.sweepDeadline_ = Clock::now() + std::chrono::seconds(15);
+}
+
 void BeginSweep(Context& c, bool night, bool captureBusy) {
     c.sweepFailure_.store(nullptr);
     c.sweepIndex_.store(0);
@@ -9726,7 +9777,7 @@ void BeginSweep(Context& c, bool night, bool captureBusy) {
     c.sweepIdle_ = 0;
     c.recheckPending_ = false;
     c.recheckUsed_ = true;
-    c.sweep_ = Sweep::Teleport;
+    StartSweepTravel(c, Sweep::Teleport);
     if (c.core && c.core->log) {
         const std::string detail = "RarityScan: the sweep begins with " +
             std::to_string(c.sweepPoints_.size()) + " places to walk to" +
@@ -9746,6 +9797,9 @@ void UpdateSweepTravel(Context& c) {
         else if (refused) EndSweep(c, c.text.Text("sweep.error.teleport", "Move refused. Sweep stopped"));
         else EndSweep(c, c.text.Text("sweep.error.arrival", "Could not reach the area. Sweep stopped"));
     };
+    const auto now = Clock::now();
+    if (!waiting && now >= c.sweepDeadline_) { fail(false); return; }
+    if (!waiting && now < c.sweepNextRead_) return;
     if (!c.sweepHasOrigin_ || !c.teleport || !c.teleport->state || !c.teleport->teleport ||
         (!returning && index >= c.sweepPoints_.size())) {
         fail(true);
@@ -9774,7 +9828,12 @@ void UpdateSweepTravel(Context& c) {
         request.entity_id = player.entity_id;
         std::copy_n(destination, 3, request.position);
         const auto queued = c.teleport->teleport(c.teleport->user, &request);
-        if (queued.code == CABBIRD_STATUS_V1_CONFLICT) return;
+        if (queued.code == CABBIRD_STATUS_V1_CONFLICT) {
+            // The host already has a queued move or is verifying one. A busy
+            // request has no sequence to wait for and does not count as a visit.
+            c.sweepNextRead_ = now + std::chrono::milliseconds(250);
+            return;
+        }
         if (!Succeeded(queued)) {
             fail(true);
             return;
@@ -9789,7 +9848,7 @@ void UpdateSweepTravel(Context& c) {
             [](double a, double b) { return std::abs(a - b) < 0.01; });
     if (match && result.result_code == CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_OK) {
         if (returning) { EndSweep(c); return; }
-        if (c.sweepGoBack_.load()) { c.sweep_ = Sweep::Return; return; }
+        if (c.sweepGoBack_.load()) { StartSweepTravel(c, Sweep::Return); return; }
         auto& point = c.sweepPoints_[index];
         ++point.visits;
         c.sweepWaitStarted_ = Clock::now();
@@ -10104,7 +10163,8 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             c.sweepNightRequested_.store(false);
             if (c.sweepHasOrigin_) {
                 c.sweepGoBack_ = true;
-                if (c.sweep_ != Sweep::Arrival && c.sweep_ != Sweep::ReturnArrival) c.sweep_ = Sweep::Return;
+                if (c.sweep_ != Sweep::Arrival && c.sweep_ != Sweep::ReturnArrival && c.sweep_ != Sweep::Return)
+                    StartSweepTravel(c, Sweep::Return);
             }
         }
         const bool scanPreparing = c.phase_ == Phase::Binding || c.phase_ == Phase::Catalogue ||
@@ -10266,11 +10326,11 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                                 static_cast<std::uint32_t>(c.sweepRareIds_.size()));
                             c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(buffer));
                         }
-                        c.sweep_ = Sweep::Return;
+                        StartSweepTravel(c, Sweep::Return);
                         break;
                     }
                     // Cached coverage may describe yesterday's map; visit every planned point.
-                    c.sweep_ = Sweep::Teleport;
+                    StartSweepTravel(c, Sweep::Teleport);
                     break;
                 }
                 default: break;
@@ -10297,6 +10357,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView("carolbicsi.rarity-scan"), cabbird::sdk::StringView("Rarity Scan"),
-        cabbird::sdk::StringView("CarolBicsi"), cabbird::sdk::StringView("1.3.8"), Load, Start, Stop, Unload, Update, Draw};
+        cabbird::sdk::StringView("CarolBicsi"), cabbird::sdk::StringView("1.3.9"), Load, Start, Stop, Unload, Update, Draw};
     return {CABBIRD_STATUS_V1_OK, 0, {nullptr, 0}};
 }

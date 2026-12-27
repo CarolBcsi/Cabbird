@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "model.hpp"
+#include "cabbird/plugin_support/page_controls.hpp"
+#include <array>
 #include <chrono>
 #include <utility>
 namespace {
@@ -229,6 +231,10 @@ struct Context {
     std::atomic<Result> result{Result::None};
     // Render domain, transient list controls.
     DisplayCache display;
+    ConfigStore config;
+    std::array<char, 96> search{};
+    int liveOnly{};
+    std::size_t page{};
     // Update and synchronous Game callback only.
     Identity owner{};
     uint64_t epoch{};
@@ -935,6 +941,7 @@ void prepareDisplay(Context &c, const std::shared_ptr<const View> &view) {
     if (d.view == view)
         return;
     auto &t = c.text;
+    if (!d.view || d.view->map != view->map) c.page = 0;
     d.view.reset();
     d.rows.clear();
     auto teleport = t.Text("teleport", "Teleport"), unknown = t.Text("unknown", "Unknown");
@@ -949,33 +956,41 @@ void prepareDisplay(Context &c, const std::shared_ptr<const View> &view) {
         auto title = row.label.empty() ? row.info.name : row.label;
         if (title.empty())
             title = unknown;
+        if (c.liveOnly && !seen)
+            continue;
+        if (c.search[0] && title.find(c.search.data()) == std::string::npos &&
+            std::to_string(row.key.id).find(c.search.data()) == std::string::npos)
+            continue;
         if (row.nativeOnly)
-            title += " " + t.Text("native.extra", "[Native only]");
-        d.rows.push_back({i, title + "\n#" + std::to_string(row.key.id),
+            title += " " + t.Text("native.extra", "[Map marker only]");
+        d.rows.push_back({i, std::move(title),
                           row.info.rarity > 0 ? std::to_string(row.info.rarity) : unknown,
                           seen                                  ? onsite
                           : row.evidence == Evidence::Candidate ? t.Text("candidate", "Possible egg")
                           : row.evidence == Evidence::Cache     ? cache
                                                                 : mapped,
-                          std::string(seen ? "" : "~") + Number(row.distance, 0) + " m\n" + Number(row.x, 1) + ", " +
+                          std::string(seen ? "" : "~") + Number(row.distance, 0) + " m  ·  " + Number(row.x, 1) + ", " +
                               Number(row.y, 1) + ", " + Number(row.z, 1),
                           teleport + "##egg-" + std::to_string(view->map) + "-" + std::to_string(row.key.id)});
     }
     std::sort(d.rows.begin(), d.rows.end(),
               [&](const auto &a, const auto &b) { return before(view->rows[a.index], view->rows[b.index]); });
-    d.summary = Format(
-        t, "summary", "Map {0}   Entries {1}   Live {2}   Cached {3}",
-        {std::to_string(view->map), std::to_string(d.rows.size()), std::to_string(live), std::to_string(cached)});
-    d.summary +=
-        "   " + Format(t, "native.summary", "Native IDs {0}   Added {1}",
-                       {view->nativeCount < 0 ? "-" : std::to_string(view->nativeCount), std::to_string(extra)});
+    const auto mapName = view->map == 100 ? t.Text("map.sprout", "Sprout Valley")
+                       : view->map == 101 ? t.Text("map.flis", "Flis City")
+                       : view->map == 200 ? t.Text("map.halo", "Halo Village")
+                       : Format(t, "map.number", "Map {0}", {std::to_string(view->map)});
+    d.summary = Format(t, "summary", "{0} · {1} entries · {2} seen · {3} cached",
+                       {mapName, std::to_string(view->rows.size()), std::to_string(live), std::to_string(cached)});
+    d.summary += "  " + Format(t, "native.summary", "Map markers {0} · {1} marker-only",
+                              {view->nativeCount < 0 ? unknown : std::to_string(view->nativeCount), std::to_string(extra)});
     d.view = view;
 }
 void render(Context &c) {
     const auto &u = *c.ui;
-    auto line = [&](std::string_view s) { u.text(u.user, StringView(s)); };
+    const auto show = u.text_wrapped ? u.text_wrapped : u.text;
+    auto line = [&](std::string_view s) { show(u.user, StringView(s)); };
     auto &t = c.text;
-    if (u.button(u.user, StringView(t.Text("refresh", "Rescan")), 0, 0)) {
+    if (u.button_enabled(u.user, StringView(t.Text("refresh", "Rescan")), 0, 0, c.result.load() != Result::Reading)) {
         c.result = Result::None;
         c.refresh = true;
     }
@@ -1000,6 +1015,29 @@ void render(Context &c) {
                                      : t.Text("waiting", "Return to the open world to scan"));
         return;
     }
+    bool changed{};
+    if (u.input_text) {
+        if (u.struct_size >= offsetof(CabbirdUiServiceV1, set_next_item_width) + sizeof(u.set_next_item_width) && u.set_next_item_width)
+            u.set_next_item_width(u.user, 168);
+        changed = u.input_text(u.user, StringView(t.Text("search", "Find egg or number") + "##egg-search"),
+                               c.search.data(), c.search.size(), 0) != 0;
+        if (u.same_line && u.checkbox) u.same_line(u.user, 0, -1);
+    }
+    if (u.checkbox && u.checkbox(u.user, StringView(t.Text("only.live", "Seen nearby only")), &c.liveOnly))
+        changed = true;
+    if (c.liveOnly || c.search[0]) {
+        if (u.same_line && u.checkbox) u.same_line(u.user, 0, -1);
+        if (u.button(u.user, StringView(t.Text("reset", "Clear filters")), 0, 0)) {
+            c.search.fill(0);
+            c.liveOnly = 0;
+            changed = true;
+        }
+    }
+    if (changed) {
+        c.display.view.reset();
+        if (!c.config.Queue(Json{{"search", c.search.data()}, {"live", c.liveOnly != 0}}) && c.core && c.core->log)
+            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView("Egg filters could not be queued"));
+    }
     prepareDisplay(c, view);
     line(c.display.summary);
     if (view->partial)
@@ -1009,39 +1047,27 @@ void render(Context &c) {
         return;
     }
     u.separator(u.user);
-    if (!u.begin_table(u.user, StringView("egg-list"), 5, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0))
-        return;
-    struct Finish {
-        const CabbirdUiServiceV1 &ui;
-        ~Finish() { ui.end_table(ui.user); }
-    } finish{u};
-    auto cell = [&](std::string_view s) {
-        u.table_next_column(u.user);
-        if (u.text_wrapped)
-            u.text_wrapped(u.user, StringView(s));
-        else
-            line(s);
-    };
-    u.table_next_row(u.user);
-    cell(t.Text("name", "Egg / ID"));
-    cell(t.Text("rarity", "Rarity"));
-    cell(t.Text("source", "Evidence"));
-    cell(t.Text("location", "Distance / XYZ"));
-    cell(t.Text("action", "Action"));
-    for (const auto &item : c.display.rows) {
-        const auto &row = view->rows[item.index];
-        u.table_next_row(u.user);
-        cell(item.title);
-        cell(item.rarity);
-        cell(item.source);
-        cell(item.location);
-        u.table_next_column(u.user);
-        if (u.button_enabled(u.user, StringView(item.action), 0, 0, c.result.load() != Result::Reading)) {
-            auto click = std::make_shared<Click>(Click{row, Clock::now()});
-            c.result = Result::Reading;
-            c.request.store(std::move(click));
+    constexpr std::size_t pageSize = 10;
+    DrawPageControls(c.ui, t, c.display.rows.size(), pageSize, c.page, "egg-list");
+    const auto first = c.page * pageSize;
+    const auto last = std::min(first + pageSize, c.display.rows.size());
+    const bool scroll = last - first > 3 && u.begin_child && u.end_child;
+    if (!scroll || u.begin_child(u.user, StringView("egg-results"), 0, 245, 0)) {
+        for (auto i = first; i < last; ++i) {
+            const auto &item = c.display.rows[i];
+            const auto &row = view->rows[item.index];
+            if (u.button_enabled(u.user, StringView(item.action), 0, 0, c.result.load() != Result::Reading)) {
+                auto click = std::make_shared<Click>(Click{row, Clock::now()});
+                c.result = Result::Reading;
+                c.request.store(std::move(click));
+            }
+            if (u.same_line) u.same_line(u.user, 0, -1);
+            line(Format(t, "egg.line", "{0} · Rarity {1} · {2}", {item.title, item.rarity, item.source}));
+            line(Format(t, "egg.place", "{0} · #{1}", {item.location, std::to_string(row.key.id)}));
+            if (i + 1 != last) u.separator(u.user);
         }
     }
+    if (scroll) u.end_child(u.user);
 }
 void CABBIRD_CALL draw(void *raw, const CabbirdUiServiceV1 *) noexcept {
     auto &c = *static_cast<Context *>(raw);
@@ -1088,9 +1114,19 @@ CabbirdStatusV1 CABBIRD_CALL load(const CabbirdHostApiV1 *host, void **output) n
         if (!c->runtime || c->runtime->struct_size < sizeof(*c->runtime) || !c->runtime->with_runtime_v2 ||
             !c->player || !c->player->snapshot || !c->teleport || !c->teleport->teleport || !c->windows ||
             !c->windows->state || !c->windows->begin || !c->windows->end || !c->windows->register_window ||
-            !c->windows->release_window || !c->ui->button_enabled || !c->ui->begin_table || !c->ui->table_next_column ||
-            !c->ui->table_next_row || !c->ui->end_table || !c->ui->text || !c->ui->button || !c->ui->separator)
+            !c->windows->release_window || !c->ui->button_enabled || !c->ui->text || !c->ui->button || !c->ui->separator)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        const auto status = c->config.Bind(host, "egg-list", ObjectSchema({
+            {"search", {{"type", "string"}, {"maxLength", 95}}}, {"live", {{"type", "boolean"}}}}));
+        if (!Succeeded(status)) return status;
+        if (const auto settings = c->config.Read(); settings && settings->is_object()) {
+            const auto name = settings->find("search"), live = settings->find("live");
+            if (name != settings->end() && name->is_string()) {
+                const auto &query = name->get_ref<const std::string &>();
+                if (query.size() < c->search.size()) std::copy(query.begin(), query.end(), c->search.begin());
+            }
+            c->liveOnly = live != settings->end() && live->is_boolean() && live->get<bool>();
+        }
         *output = c.release();
         return sdk::Ok();
     } catch (...) {
@@ -1124,13 +1160,14 @@ CabbirdStatusV1 CABBIRD_CALL stop(void *raw, uint32_t) noexcept {
     c.clear();
     c.display = {};
     c.result = Result::None;
+    const auto saved = c.config.Stop();
     if (!c.window.id)
-        return sdk::Ok();
+        return saved ? sdk::Ok() : Status(CABBIRD_STATUS_V1_FAILED);
     const auto status = c.windows->release_window(c.windows->user, c.window);
     if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND)
         return status;
     c.window = {};
-    return sdk::Ok();
+    return saved ? sdk::Ok() : Status(CABBIRD_STATUS_V1_FAILED);
 }
 void CABBIRD_CALL unload(void *raw) noexcept { delete static_cast<Context *>(raw); }
 } // namespace
@@ -1143,7 +1180,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           StringView(Id),
           StringView("Kibo Egg Scanner"),
           StringView("mowuwuwu / CarolBicsi"),
-          StringView("1.6.1"),
+          StringView("1.6.2"),
           load,
           start,
           stop,

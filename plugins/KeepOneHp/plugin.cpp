@@ -10,6 +10,7 @@
 // beaten down to one unit and no further.
 
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
+#include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
 
 #include "cabbird/sdk/config_save_queue.hpp"
@@ -520,7 +521,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** context) 
         const auto il2cpp = Host(host).Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID, 2);
         g_il2cpp = il2cpp && il2cpp->struct_size >= sizeof(CabbirdIl2CppServiceV2) ? il2cpp.get() : nullptr;
         if (!g_core || g_core->struct_size < sizeof(*g_core) || !g_core->log ||
-            !g_ui || g_ui->struct_size < sizeof(*g_ui) || !g_ui->begin_window || !g_ui->end_window ||
+            !g_ui || g_ui->struct_size < cabbird::plugins::kUiPrefixBytes || !g_ui->begin_window || !g_ui->end_window ||
             !g_ui->checkbox || !g_ui->text || !g_ui->input_uint32 ||
             !g_config || g_config->struct_size < sizeof(*g_config) || !g_config->register_schema ||
             !g_config->read || !g_config->write_atomic ||
@@ -704,6 +705,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("laoyb114514.keep-one-hp"), StringView("Keep One HP"), StringView("laoyb114514 / CarolBicsi"),
-        StringView("1.0.1"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("1.0.2"), Load, Start, Stop, Unload, Update, Draw};
     return Success();
 }

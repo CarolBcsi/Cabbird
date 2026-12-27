@@ -264,7 +264,8 @@ std::map<std::filesystem::path, std::unique_ptr<std::vector<unsigned char>>> g_f
 ImVector<ImWchar> g_chinese_host_ranges;
 ImVector<ImWchar> g_chinese_own_ranges;
 ImVector<ImWchar> g_icon_glyph_ranges;
-constexpr ImWchar kGeneralPunctuation[] = {0x2000, 0x206F, 0};
+// Keep the four directional keycaps even in the launcher's compact atlas.
+constexpr ImWchar kGeneralPunctuation[] = {0x2000, 0x206F, 0x2190, 0x2193, 0};
 
 constexpr float kFontSizePixels = 13.0f;
 constexpr std::array kFontBakeScales{1.00f, 1.25f, 1.50f, 1.75f, 2.00f};

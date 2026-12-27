@@ -2,6 +2,7 @@
 // Original: mayuzumi (#281, 3df2634) | Native C++ port: CarolBicsi
 #pragma once
 #include "acquisition.hpp"
+#include "capture_cards.hpp"
 #include <deque>
 #include <stdexcept>
 namespace ksa {
@@ -10,6 +11,7 @@ struct Options {
     std::uint32_t dungeonIdOverride{};
     bool excludeWorking{true}, allowDuplicateSpecies{};
     bool autoCapture{}, autoEvolve{}, autoHatch{};
+    CaptureCards cards;
     bool FillEnabled() const { return autoCapture || autoEvolve || autoHatch; }
     double swapDelay{.35}, enterWait{.8}, castDelay{.15}, exitWait{1};
     // Game table text, not UI copy; matches upstream's default search term
@@ -32,6 +34,7 @@ enum class Event { Stopped, Complete, Swapped, Entered, Cast, Unconfirmed, Progr
 struct Notice { Event event{}; int value{}; std::string name; };
 class Engine {
 public:
+    std::optional<CardStock> stock;
     Options options; Phase phase{Phase::Idle}; Action single{Action::None};
     Scene scene; Skill beforeSkill; Plan plan; std::vector<Entry> catalog; std::vector<Pet> pets;
     std::vector<Dungeon> dungeons; std::optional<Batch> batch;

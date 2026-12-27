@@ -461,7 +461,7 @@ private:
         outbox_.clear();
         if (status_.version != shown_.version) shown_ = status_;
     }
-    void Text(const std::string& text) { ui_->text(ui_->user, StringView(text)); }
+    void Text(const std::string& text) { Wrapped(text); }
     void Wrapped(const std::string& text) { ui_->text_wrapped(ui_->user, StringView(text)); }
     void SameLine() { ui_->same_line(ui_->user, 0, -1); }
     bool Button(const std::string& label, bool enabled = true) {
@@ -527,14 +527,51 @@ private:
         return recipe.per > 0 ? std::max(0, (crop.have - s.reserve) / recipe.per) : 0;
     }
 
+    void DrawStart() {
+        const auto& s = settings_;
+        if (review_ && (*review_ != s || shown_.recipes.empty() || shown_.running)) review_.reset();
+        if (shown_.running) {
+            if (Button(T("mill.action.stop", "Stop"))) Send(Kind::Stop);
+        } else if (!review_) {
+            if (Button(T("mill.action.start", "Review milling"), !shown_.recipes.empty())) review_ = s;
+        } else {
+            std::int64_t orders{}, crops{};
+            for (const auto& recipe : shown_.recipes) {
+                if (recipe.locked) continue;
+                for (const auto& crop : recipe.crops) {
+                    if (s.mode && Listed(s, crop.crop) != (s.listMode == 1)) continue;
+                    const auto available = Possible(s, recipe, crop);
+                    const auto n = s.mode ? available : std::min(available, Target(s, crop.crop));
+                    orders += n;
+                    crops += static_cast<std::int64_t>(n) * recipe.per;
+                }
+            }
+            if (s.mode == 0) {
+                std::int64_t total{};
+                for (const auto& row : s.queue) total += row.units;
+                Text(F("mill.review.target", "Target: {0} portions", {std::to_string(total)}));
+            } else {
+                if (!s.listMode && s.listed.empty()) Text(T("mill.review.all", "Process all eligible crops"));
+                else Text(s.listMode ? T("mill.list.white", "Process only checked crops")
+                                     : T("mill.list.black", "Skip checked crops"));
+                if (s.keepWatching) Text(T("mill.review.repeat", "Also processes future harvests until stopped"));
+            }
+            Text(F("mill.review.stock", "Current stock covers up to {0} portions using {1} crops, keeping {2} of each",
+                   {std::to_string(orders), std::to_string(crops), std::to_string(s.reserve)}));
+            if (s.autoCollect) Text(T("mill.option.collect", "Collect finished products"));
+            if (Button(T("mill.action.confirm", "Start milling"))) {
+                Send(Kind::Start);
+                review_.reset();
+            }
+            SameLine();
+            if (Button(T("action.cancel", "Cancel") + "##mill")) review_.reset();
+        }
+    }
+
     void DrawHeader() {
         auto& s = settings_;
         const bool running = shown_.running;
-        if (running) {
-            if (Button(T("mill.action.stop", "Stop"))) Send(Kind::Stop);
-        } else if (Button(T("mill.action.start", "Start"), !shown_.recipes.empty())) {
-            Send(Kind::Start);
-        }
+        DrawStart();
         if (running) {
             SameLine();
             Text(F("mill.status.running", "Running, {0} ordered, collected {1} times",
@@ -544,6 +581,7 @@ private:
             SameLine();
             Text(T("mill.status.resuming", "Picking up the run of the last session"));
         }
+        if (!running && !review_) SameLine();
         int resume = resumeEnabled_.load() ? 1 : 0;
         if (ui_->checkbox(ui_->user, StringView(T("mill.option.resume", "Continue a running task after the next login")), &resume)) {
             resumeEnabled_.store(resume != 0);
@@ -551,10 +589,11 @@ private:
             Exchange();
         }
         if (shown_.noMill) Text(T("mill.status.no_mill", "No stone mill in the home"));
-        for (const auto& mill : shown_.mills)
+        const auto mills = ui_items::Page(ui_, *text_, shown_.mills, 3, millPage_, "mill-queues");
+        for (const auto& mill : mills)
             Text(F("mill.status.mill", "Mill queue {0}/{1}, {2} in production, {3} ready",
                    {std::to_string(mill.queued), std::to_string(mill.max), std::to_string(mill.left), std::to_string(mill.done)}));
-        if (!shown_.error.empty()) Wrapped(F("mill.status.error", "Error: {0}", {shown_.error}));
+        if (!shown_.error.empty()) Wrapped(T("mill.unavailable", "Mill unavailable. Check your home or the log"));
         if (running) return;  // the run keeps the settings it started with
 
         if (Selected(T("mill.mode.queue", "Manual targets"), s.mode == 0)) s.mode = 0;
@@ -569,7 +608,10 @@ private:
     void DrawRecipes() {
         auto& s = settings_;
         const bool editable = !shown_.running;
-        if (shown_.recipes.empty()) return;
+        if (shown_.recipes.empty()) {
+            Text(T("mill.empty", "No mill recipes found. Enter your home to load them"));
+            return;
+        }
         if (editable) {
             if (s.mode == 0) {
                 if (Button(T("mill.action.fill", "Fill from stock"))) {
@@ -584,11 +626,11 @@ private:
             }
         }
         const bool manual = s.mode == 0;
-        // One card per product: the product image on the left, a row per star grade on the right.
-        // Each row carries the target for the crop of that grade; grades the recipe does not have stay empty.
-        Text(T("mill.card.legend", "Crop · stock/possible"));
-        ui_items::Grid(ui_, "mill-recipes", 340.f, shown_.recipes.size(), [&](std::size_t index) {
-            const auto& recipe = shown_.recipes[index];
+        Text(manual ? T("mill.card.legend", "Target portions · crop · stock / possible portions")
+                    : T("mill.card.list", "Crop · stock / possible portions"));
+        const auto recipes = ui_items::Page(ui_, *text_, shown_.recipes, 6, recipePage_, "mill-recipes");
+        ui_items::Grid(ui_, "mill-recipes", 360.f, recipes.size(), [&](std::size_t index) {
+            const auto& recipe = recipes[index];
             int icon{};
             int lowest = 6;
             for (const auto& crop : recipe.crops)
@@ -596,17 +638,10 @@ private:
                     lowest = crop.quality;
                     icon = crop.out;
                 }
-            const auto child = "mill-card-" + std::to_string(recipe.id);
-            if (icon > 0) icons_->Draw(icon);
-            SameLine();
-            if (!ui_->begin_child(ui_->user, StringView(child), 250.f, 260, 0)) {
-                ui_->end_child(ui_->user);
-                return;
-            }
+            if (icon > 0 && icons_->Draw(icon)) SameLine();
             Text(Label(icon, recipe.name));
             if (recipe.locked) {
                 Text(T("mill.locked", "Locked"));
-                ui_->end_child(ui_->user);
                 return;
             }
             for (int quality = 1; quality <= 5; ++quality) {
@@ -648,7 +683,6 @@ private:
                        {Label(crop->crop, crop->cropName), std::to_string(crop->have),
                         std::to_string(Possible(s, recipe, *crop))}));
             }
-            ui_->end_child(ui_->user);
         });
     }
     void DrawOptions() {
@@ -668,38 +702,59 @@ private:
             Send(Kind::Items);
             nextItems_ = Clock::now() + 5s;
         }
-        SameLine();
+        if (filter_[0]) {
+            SameLine();
+            if (Button(T("mill.search.clear", "Clear search"))) {
+                filter_[0] = 0;
+                itemPage_ = 0;
+            }
+        }
+        Text(T("mill.search", "Search by name, type or item number"));
         ui_->set_next_item_width(ui_->user, -1);
-        ui_->input_text(ui_->user, StringView("##mill-filter"), filter_.data(), filter_.size(), 0);
+        if (ui_->input_text(ui_->user, StringView("##mill-filter"), filter_.data(), filter_.size(), 0)) itemPage_ = 0;
         const std::string_view filter(filter_.data());
-        if (!ui_->begin_child(ui_->user, StringView("mill-items"), 0, 0, 0)) {
+        std::vector<const Item*> entries;
+        entries.reserve(shown_.items.size());
+        for (const auto& item : shown_.items) {
+            if (!filter.empty()) {
+                const auto search = std::to_string(item.id) + " " + Label(item.id, item.name) + " " + TypeName(item.type);
+                if (!ui_->filter_match(ui_->user, StringView(filter), StringView(search))) continue;
+            }
+            entries.push_back(&item);
+        }
+        if (entries.empty()) {
+            Text(filter.empty() ? T("mill.items.empty", "No home items found. Try Refresh in your home")
+                                : T("mill.items.none", "No matching items"));
+            return;
+        }
+        const auto page = ui_items::Page(ui_, *text_, entries, 32, itemPage_, "mill-items");
+        if (!ui_->begin_child(ui_->user, StringView("mill-items"), 0, 300, 0)) {
             ui_->end_child(ui_->user);
             return;
         }
-        if (ui_->begin_table(ui_->user, StringView("mill-item-table"), 4, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) {
+        if (ui_->begin_table(ui_->user, StringView("mill-item-table"), 4, 0, 0, 0)) {
             ui_->table_next_row(ui_->user);
             if (Column()) Text(T("mill.col.id", "ID"));
             if (Column()) Text(T("mill.col.name", "Name"));
             if (Column()) Text(T("mill.col.type", "Type"));
             if (Column()) Text(T("mill.col.count", "Count"));
-            for (const auto& item : shown_.items) {
-                const auto id = std::to_string(item.id);
-                const auto name = Label(item.id, item.name);
-                const auto type = TypeName(item.type);
-                if (!filter.empty() && !ui_->filter_match(ui_->user, StringView(filter), StringView(id + " " + name + " " + type)))
-                    continue;
+            for (const auto* item : page) {
                 ui_->table_next_row(ui_->user);
-                if (Column()) Text(id);
-                if (Column()) Text(name);
-                if (Column()) Text(type);
-                if (Column()) Text(std::to_string(item.count));
+                if (Column()) Text(std::to_string(item->id));
+                if (Column()) Text(Label(item->id, item->name));
+                if (Column()) Text(TypeName(item->type));
+                if (Column()) Text(std::to_string(item->count));
             }
             ui_->end_table(ui_->user);
         }
         ui_->end_child(ui_->user);
     }
     void DrawLog() {
-        if (!ui_->begin_child(ui_->user, StringView("mill-log"), 0, 0, 0)) {
+        if (shown_.log.empty()) {
+            Text(T("log.empty", "No recent actions"));
+            return;
+        }
+        if (!ui_->begin_child(ui_->user, StringView("mill-log"), 0, 260, 0)) {
             ui_->end_child(ui_->user);
             return;
         }
@@ -749,6 +804,8 @@ private:
 
     // Render-owned.
     Settings settings_;
+    std::optional<Settings> review_;
+    std::size_t millPage_{}, recipePage_{}, itemPage_{};
     std::array<char, kFilterCapacity> filter_{};
     std::vector<Command> outbox_;
     Shared shown_;

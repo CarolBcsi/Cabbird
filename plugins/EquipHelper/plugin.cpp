@@ -6,10 +6,13 @@
 // manager methods, each item is checked again right before its request, and a smelt counts only
 // once its items have left the bag.
 #include "cabbird/plugin_support/automation.hpp"
+#include "cabbird/plugin_support/ui_prefix.hpp"
+#include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "equip_native.hpp"
+#include "craft_popup_mute.hpp"
 
 #include <algorithm>
 #include <array>
@@ -48,7 +51,7 @@ using sdk::Succeeded;
 constexpr std::string_view kId = "sakuya.equip-helper";
 constexpr std::string_view kSettingsId = "equip-helper-settings";
 constexpr std::size_t kScanStep = 150;     // items read per Game frame while scanning
-constexpr std::size_t kShownRows = 500;    // rows drawn per list; a smelt covers only these, a lock every match
+constexpr std::size_t kBatchLimit = 500;    // Only the first batch is eligible for smelting or decomposition.
 
 // Default particle selection: 700..706 on (white/green), 707/708 off (gold-only light/dark).
 constexpr std::array<bool, equiphelper::kParticleCount> kDefaultParticles{true, true, true, true, true, true, true, false, false};
@@ -84,6 +87,7 @@ struct Settings {
     double craftFinishTimeout{60.0}; // seconds to wait for a made piece to reach the bag
     double craftDelay{1.0};          // seconds between two pieces
     bool craftOnly{false};           // make green only; do not enhance afterwards
+    bool craftMutePopup{true};
     bool overflowWatch{false};       // background auto one-key overflow guard
     double overflowCheckInterval{60.0};
     int overflowTriggerPercent{90};  // auto-trigger when a selected particle reaches this % of its live cap
@@ -106,6 +110,7 @@ void to_json(Json& j, const Settings& s) {
         {"craftFiberReserve", s.craftFiberReserve}, {"craftType1Reserve", s.craftType1Reserve},
         {"craftOrderTimeout", s.craftOrderTimeout}, {"craftFinishTimeout", s.craftFinishTimeout},
         {"craftDelay", s.craftDelay}, {"craftOnly", s.craftOnly},
+        {"craftMutePopup", s.craftMutePopup},
         {"overflowWatch", s.overflowWatch}, {"overflowCheckInterval", s.overflowCheckInterval},
         {"overflowTriggerPercent", s.overflowTriggerPercent}, {"overflowScanTimeout", s.overflowScanTimeout},
         {"overflowRetryDelay", s.overflowRetryDelay},
@@ -152,6 +157,7 @@ void from_json(const Json& j, Settings& s) {
     s.craftFinishTimeout = j.value("craftFinishTimeout", def.craftFinishTimeout);
     s.craftDelay = j.value("craftDelay", def.craftDelay);
     s.craftOnly = j.value("craftOnly", def.craftOnly);
+    s.craftMutePopup = j.value("craftMutePopup", def.craftMutePopup);
     s.overflowWatch = j.value("overflowWatch", def.overflowWatch);
     s.overflowCheckInterval = j.value("overflowCheckInterval", def.overflowCheckInterval);
     s.overflowTriggerPercent = number("overflowTriggerPercent", def.overflowTriggerPercent);
@@ -232,6 +238,7 @@ Json Schema() {
     // Optional in settings written before the selection was saved.
     schema["properties"]["piggyChoice"] = {{"type", "integer"}, {"minimum", 0}, {"maximum", equiphelper::kParticleCount - 1}};
     schema["properties"]["showSettings"] = {{"type", "boolean"}};
+    schema["properties"]["craftMutePopup"] = {{"type", "boolean"}};
     return schema;
 }
 bool ValidRule(const Rule& rule) {
@@ -315,6 +322,7 @@ struct View {
     equiphelper::Balances balances;     // particle/essence/material/uni snapshot from this scan
     bool balancesRead{};                // the balances above were actually read
     int accessoryListed{};              // accessory guids this scan listed (the idle-cache key)
+    std::map<int, std::string> craftNames;  // Client names when a localized product name is unavailable.
 };
 struct OpView {
     bool active{};
@@ -383,6 +391,46 @@ struct Selection {
     std::vector<std::int32_t> lockIds, unlockIds, smeltIds;
 };
 
+struct Layout {
+    float scale{1}, digit{9}, available{}, lineHeight{13};
+
+    void Measure(const CabbirdUiServiceV1* ui) {
+        *this = {};
+        if (ui->overlay_measure_text) {
+            float w{}, h{};
+            ui->overlay_measure_text(ui->user, StringView("0"), 0.0f, &w, &h);
+            if (h > 0) {
+                lineHeight = h;
+                scale = std::clamp(h / 13.0f, 1.0f, 4.0f);  // Cabbird base text is 13 px.
+            }
+            digit = std::max(w, 9.0f * scale);
+        }
+        float width{}, height{};
+        if (ui->get_window_size) ui->get_window_size(ui->user, &width, &height);
+        available = std::max(120.0f, (width > 0 ? width : 640.0f) - 48.0f * scale); // padding and scrollbar
+    }
+    float TextWidth(const CabbirdUiServiceV1* ui, std::string_view label) const {
+        label = label.substr(0, label.find("##"));
+        float w{}, h{};
+        if (ui->overlay_measure_text) ui->overlay_measure_text(ui->user, StringView(label), 0, &w, &h);
+        return w > 0 ? w : digit * static_cast<float>(label.size());
+    }
+    float Input(float base = 150, int digits = 10) const {
+        const float frame = 16.0f * scale * 1.6f;
+        return std::max(base * scale, digit * static_cast<float>(digits) + 2.5f * frame + 12 * scale);
+    }
+    int Columns(float item, float gap) const {
+        return std::clamp(static_cast<int>((available + gap * scale) / (item + gap * scale)), 1, 3);
+    }
+    std::string Field(const CabbirdUiServiceV1* ui, const std::string& label, float width) const {
+        const bool stack = width + TextWidth(ui, label) + 8 * scale > available;
+        if (stack) (ui->text_wrapped ? ui->text_wrapped : ui->text)(ui->user, StringView(label.substr(0, label.find("##"))));
+        ui->set_next_item_width(ui->user, std::min(available, width));
+        if (label.find("##") == std::string::npos) return (stack ? "" : label) + "###" + label;
+        return stack ? "##" + label : label;
+    }
+};
+
 struct Context {
     const CabbirdCoreServiceV1* core{};
     const CabbirdWindowServiceV1* windows{};
@@ -401,6 +449,7 @@ struct Context {
     equiphelper::game::Runner runner;
     equiphelper::game::UpgradeRunner upgradeRunner;
     equiphelper::game::CraftRunner craftRunner;
+    equiphelper::popup::UiOpenMute craftMute;
     bool enhanceFatal{};        // an enhance run latched fatally; refuse new runs until reload
     // T26 one-key overflow guard orchestration (all written in the Game domain).
     bool chainEnhance{};                        // craft succeeded -> enhance after the next rescan
@@ -468,6 +517,9 @@ struct Context {
     std::array<std::uint64_t, 4> excludedVersion{};
     std::array<Derived, 2> derived;
     std::array<Selection, 2> selections;
+    std::array<std::size_t, 4> page{};
+    bool balancesOpen{};  // Temporary expansion of the current inventory snapshot.
+    Layout layout;
     bool armed{};                // the first click of a two-click action
     Action armedAction{};
     std::uint64_t armedGeneration{};
@@ -497,7 +549,7 @@ struct Context {
         equiphelper::EnhanceSettings enhance;
         equiphelper::CraftSettings craft;
         equiphelper::CraftPlan plan;
-        bool hasEnhanceWork{};   // the enhance plan over the current items has at least one step
+        std::map<std::pair<int, int>, int> pieces;
     } craftCache;
     equiphelper::EnhanceSettings armedEnhance;
     bool armedCraftChain{};                          // the armed one-key run will enhance after crafting
@@ -588,6 +640,7 @@ void Publish(Context& c, bool unavailable = false) {
         view->rows = old->rows; view->ready = old->ready; view->owner = old->owner;
         view->balances = old->balances; view->balancesRead = old->balancesRead;
         view->accessoryListed = old->accessoryListed;
+        view->craftNames = old->craftNames;
     }
     view->generation = c.generation;
     view->scanning = c.scan.active;
@@ -727,6 +780,13 @@ void ScanStep(Context& c, native::Runtime& r, ULONGLONG now) {
     // failure (world not fully ready) leaves balances zeroed and marks them unread.
     try { view->balancesRead = equiphelper::game::ReadBalances(r, c.costs, view->balances); }
     catch (...) { view->balancesRead = false; }
+    for (const auto& [product, recipe] : c.costs.Craft()) {
+        if (c.names.Find(Names::Accessory, recipe.accessory)) continue;
+        try {
+            const auto& info = c.tables.Get(r, Kind::Accessory, recipe.accessory);
+            if (!info.name.empty()) view->craftNames.emplace(recipe.accessory, info.name);
+        } catch (...) { /* A missing display name cannot invalidate a finished scan. */ }
+    }
     scan = {};
     c.rescan = false;
     c.failures = 0;
@@ -1067,8 +1127,11 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
     bool answered = false;   // the Run command was started or refused
     try {
         native::Runtime r(*api, &c.cache);
+        if (!c.craftRunner.Active() && c.craftMute.Active() && cabbird::plugins::inventory::Owner(r) != c.chainOwner)
+            c.craftMute.Clear();
         if (const auto& command = input.command) {
             if (command->type == Command::Cancel) {
+                c.craftMute.Clear();
                 if (c.craftRunner.Active()) {
                     // A sent order may still finish server-side later; the runner does not resend or
                     // cancel it. Stopping craft also drops the chained enhance. The wrap-up (log, auto
@@ -1201,12 +1264,21 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
             pace.order = c.settings.craftOrderTimeout;
             pace.finish = c.settings.craftFinishTimeout;
             pace.delay = c.settings.craftDelay;
+            if (c.settings.craftMutePopup) {
+                pace.beforeSend = [&] {
+                    if (!c.craftMute.Begin(r))
+                        Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "Cannot hook UIManager.Open");
+                };
+            }
+            const int doneBefore = c.craftRunner.Done();
             // the Tick may rethrow; catch it locally and log once, so the TakeFinished() wrap-up
             // below still runs on the frame a throw (after Finish) ended the run.
             try { c.craftRunner.Tick(r, input.now, pace); }
             catch (const std::exception& error) {
                 if (c.lastError != error.what()) { c.lastError = error.what(); Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, c.lastError); }
             } catch (...) {}
+            if (c.settings.craftMutePopup && (c.craftRunner.OrderPending() || c.craftRunner.Done() > doneBefore))
+                c.craftMute.Extend();
             if (c.craftRunner.Active()) PublishCraftOp(c);   // progress while the run continues
         }
         // one unconditional settlement for craft, reached whether the run ended normally, by a
@@ -1215,6 +1287,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
             PublishCraftOp(c);
             LogFinishedCraft(c);
             const bool ok = c.craftRunner.Code() == 0;
+            if (!ok) c.craftMute.Clear();
             // a real manual craft (made >=1 piece) re-arms auto now, whether or not a chain follows.
             // A manual run that made nothing relies on the chained enhance to re-arm (if it does a step).
             if (!c.autoRun && ok && c.craftRunner.Done() >= 1) { c.overflowAutoFailed = false; ResetOverflowRetry(c); }
@@ -1311,6 +1384,8 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
         if (auto settings = c.pendingSettings.exchange(nullptr)) {
+            if (c.settings.craftMutePopup && !settings->craftMutePopup && !c.craftMute.Disable())
+                Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "Cannot release UIManager.Open hook; muting disabled until teardown");
             c.settings = *settings;
             c.watchIdle.reset();
             if (!c.settings.overflowWatch) c.pendingWatchEval = false;
@@ -1334,7 +1409,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         // interval.
         // A chained enhance or a pending watch eval owed after a craft must keep ticking even with the
         // window closed and idle.
-        if (!command && !autoScan && !autoWatch && !c.pendingEnhanceAfterScan && !c.pendingWatchEval && !c.scan.active && !Busy(c)) return;
+        if (!command && !autoScan && !autoWatch && !c.pendingEnhanceAfterScan && !c.pendingWatchEval && !c.scan.active && !Busy(c) && !c.craftMute.Active()) return;
         if (!command && !c.scan.active && now < c.nextTick) return;
         c.nextTick = now + 150;
         TickInput input{&c, std::move(command), autoScan, autoWatch, now};
@@ -1422,7 +1497,7 @@ void DrawSection(Context& c, const CabbirdUiServiceV1* ui, const std::string& id
     if (!open) return;
     constexpr int kPage = 8;
     if (ui->button(ui->user, StringView(c.text.Text("filter.all", "Select all") + "###all-" + id), 0, 0)) chosen = values;
-    ui->same_line(ui->user, 0, 8);
+    ui->same_line(ui->user, 0, 8 * c.layout.scale);
     if (ui->button(ui->user, StringView(c.text.Text("filter.none", "Clear") + "###none-" + id), 0, 0)) chosen.clear();
     const int pages = std::max(1, static_cast<int>((values.size() + kPage - 1) / kPage));
     int& page = c.sectionPage[id];
@@ -1437,9 +1512,9 @@ void DrawSection(Context& c, const CabbirdUiServiceV1* ui, const std::string& id
     }
     if (pages > 1) {
         if (ui->button(ui->user, StringView("<##-" + id), 0, 0) && page > 0) --page;
-        ui->same_line(ui->user, 0, 8);
+        ui->same_line(ui->user, 0, 8 * c.layout.scale);
         if (ui->button(ui->user, StringView(">##+" + id), 0, 0) && page < pages - 1) ++page;
-        ui->same_line(ui->user, 0, 8);
+        ui->same_line(ui->user, 0, 8 * c.layout.scale);
         ui->text(ui->user, StringView(std::to_string(page + 1) + "/" + std::to_string(pages)));
     }
 }
@@ -1551,7 +1626,7 @@ void Select(Context& c, const Rows& rows, std::uint64_t generation, Kind kind, i
         if (!candidate.ticked) continue;
         const auto& item = list[candidate.index].item;
         // A smelt sends only rows the player can see and untick.
-        if (smeltMode) { if (candidate.block == Block::None && n < kShownRows) s.smeltIds.push_back(item.guid); }
+        if (smeltMode) { if (candidate.block == Block::None && n < kBatchLimit) s.smeltIds.push_back(item.guid); }
         else if (item.locked) s.unlockIds.push_back(item.guid);
         else s.lockIds.push_back(item.guid);
     }
@@ -1562,18 +1637,20 @@ void DrawFilters(Context& c, const CabbirdUiServiceV1* ui, const Derived& derive
     for (const auto& section : derived.sections) {
         DrawSection(c, ui, prefix + section.rule, section.title, section.values, section.labels, RuleList(rule, section.rule));
         // An unfolded section ends with its own rows; the next button starts a new line below them.
-        if (c.openSection != prefix + section.rule) ui->same_line(ui->user, 0, 8);
+        if (c.openSection != prefix + section.rule) ui->same_line(ui->user, 0, 8 * c.layout.scale);
     }
     ui->text(ui->user, StringView(""));
     if (kind == Kind::Accessory) {
-        ui->set_next_item_width(ui->user, 120);
+        const auto minLabel = c.text.Text("filter.score-min", "Min score") + "###smin-" + prefix;
+        const auto maxLabel = c.text.Text("filter.score-max", "Max score") + "###smax-" + prefix;
+        const float width = c.layout.Input(120, 3);
         auto low = static_cast<std::uint32_t>(rule.scoreMin);
-        if (ui->input_uint32(ui->user, StringView(c.text.Text("filter.score-min", "Min score") + "###smin-" + prefix), &low, 1, 10))
+        if (ui->input_uint32(ui->user, StringView(c.layout.Field(ui, minLabel, width)), &low, 1, 10))
             rule.scoreMin = static_cast<int>(std::min<std::uint32_t>(low, static_cast<std::uint32_t>(rule.scoreMax)));
-        ui->same_line(ui->user, 0, 16);
-        ui->set_next_item_width(ui->user, 120);
+        if (2 * width + c.layout.TextWidth(ui, minLabel) + c.layout.TextWidth(ui, maxLabel) +
+            32 * c.layout.scale <= c.layout.available) ui->same_line(ui->user, 0, 16 * c.layout.scale);
         auto high = static_cast<std::uint32_t>(rule.scoreMax);
-        if (ui->input_uint32(ui->user, StringView(c.text.Text("filter.score-max", "Max score") + "###smax-" + prefix), &high, 1, 10))
+        if (ui->input_uint32(ui->user, StringView(c.layout.Field(ui, maxLabel, width)), &high, 1, 10))
             rule.scoreMax = static_cast<int>(std::clamp<std::uint32_t>(high, static_cast<std::uint32_t>(rule.scoreMin), 999));
         // Category (all / blank white-green / piggy) and particle-type filters restrict the list.
         const auto cat = [&](const char* key, const char* fallback, int value) {
@@ -1582,18 +1659,18 @@ void DrawFilters(Context& c, const CabbirdUiServiceV1* ui, const Derived& derive
             }
         };
         ui->text(ui->user, StringView(c.text.Text("filter.category", "Category")));
-        ui->same_line(ui->user, 0, 10);
-        cat("filter.cat-all", "All", 0); ui->same_line(ui->user, 0, 6);
-        cat("filter.cat-blank", "Blank white/green", 1); ui->same_line(ui->user, 0, 6);
+        ui->same_line(ui->user, 0, 10 * c.layout.scale);
+        cat("filter.cat-all", "All", 0); ui->same_line(ui->user, 0, 6 * c.layout.scale);
+        cat("filter.cat-blank", "Blank white/green", 1); ui->same_line(ui->user, 0, 6 * c.layout.scale);
         cat("filter.cat-piggy", "Piggy (enhanced white/green)", 2);
-        ui->text(ui->user, StringView(c.text.Text("filter.particle-type", "Particle type (none = all)")));
+        (ui->text_wrapped ? ui->text_wrapped : ui->text)(ui->user, StringView(c.text.Text("filter.particle-type", "Particle type (none = all)")));
         for (int i = 0; i < equiphelper::kParticleCount; ++i) {
             int checked = (c.draft.listParticleMask & (1ull << i)) ? 1 : 0;
             if (ui->checkbox(ui->user, StringView(ParticleName(c.text, 700 + i) + "###lpm-" + std::to_string(i)), &checked)) {
                 if (checked) c.draft.listParticleMask |= (1ull << i); else c.draft.listParticleMask &= ~(1ull << i);
                 c.armed = false;
             }
-            if (i % 3 != 2 && i != equiphelper::kParticleCount - 1) ui->same_line(ui->user, 0, 12);
+            if (i % 3 != 2 && i != equiphelper::kParticleCount - 1) ui->same_line(ui->user, 0, 12 * c.layout.scale);
         }
     }
 }
@@ -1612,14 +1689,14 @@ void DrawSettings(Context& c, const CabbirdUiServiceV1* ui, Kind kind) {
     }
     const auto slider = [&](const char* key, const char* fallback, double& value, float low, float high) {
         auto current = static_cast<float>(value);
-        if (ui->slider_float(ui->user, StringView(c.text.Text(key, fallback)), &current, low, high))
+        if (ui->slider_float(ui->user, StringView(c.layout.Field(ui, c.text.Text(key, fallback), 180 * c.layout.scale)), &current, low, high))
             value = std::clamp(static_cast<double>(current), static_cast<double>(low), static_cast<double>(high));
     };
     slider("cfg.lock-delay", "Lock interval (s)", s.lockDelay, 0.2f, 10.f);
     slider("cfg.smelt-delay", "Smelt/decompose interval (s)", s.smeltDelay, 0.5f, 30.f);
     slider("cfg.timeout", "Reply timeout (s)", s.replyTimeout, 3.f, 60.f);
     auto batch = static_cast<std::uint32_t>(s.smeltBatch);
-    if (ui->input_uint32(ui->user, StringView(c.text.Text("cfg.batch", "Items per smelt/decompose request")), &batch, 1, 10))
+    if (ui->input_uint32(ui->user, StringView(c.layout.Field(ui, c.text.Text("cfg.batch", "Items per smelt/decompose request"), c.layout.Input())), &batch, 1, 10))
         s.smeltBatch = static_cast<int>(std::clamp<std::uint32_t>(batch, 1, 500));
 }
 
@@ -1632,8 +1709,9 @@ void DrawOp(Context& c, const CabbirdUiServiceV1* ui, const OpView* op, Kind kin
     auto name = ActionName(c.text, op->kind, op->action);
     if (!here) name = (op->kind == Kind::Accessory ? c.text.Text("tab.accessory", "Accessories") : c.text.Text("tab.soul", "Soul essences")) + " / " + name;
     const auto done = std::to_string(op->done), total = std::to_string(op->total), skipped = std::to_string(op->skipped);
+    const auto wrapped = ui->text_wrapped ? ui->text_wrapped : ui->text;
     if (op->changed) {
-        ui->text(ui->user, StringView(c.text.Text("error.changed", "The list changed; check it and try again")));
+        wrapped(ui->user, StringView(c.text.Text("error.changed", "The list changed; check it and try again")));
         return;
     }
     if (op->action == Action::SmeltPiggy) {
@@ -1644,23 +1722,23 @@ void DrawOp(Context& c, const CabbirdUiServiceV1* ui, const OpView* op, Kind kin
             const std::string_view stopped[]{message, reason};
             message = c.text.Format("m4.stopped", "{0}; stopped: {1}", stopped);
         }
-        (ui->text_wrapped ? ui->text_wrapped : ui->text)(ui->user, StringView(message));
+        wrapped(ui->user, StringView(message));
     } else if (op->active) {
         const std::string_view args[]{name, done, total, skipped};
-        ui->text(ui->user, StringView(c.text.Format("op.progress", "{0}: {1}/{2} done, {3} skipped", args)));
+        wrapped(ui->user, StringView(c.text.Format("op.progress", "{0}: {1}/{2} done, {3} skipped", args)));
     } else if (op->code == 0) {
         const std::string_view args[]{name, done, skipped};
-        ui->text(ui->user, StringView(c.text.Format("op.done", "{0} finished: {1} done, {2} skipped", args)));
+        wrapped(ui->user, StringView(c.text.Format("op.done", "{0} finished: {1} done, {2} skipped", args)));
     } else {
         const auto reason = CodeText(c.text, op->code);
         const std::string_view args[]{name, done, reason};
         const auto message = op->action == Action::Upgrade
-            ? c.text.Format("op.failed-step", "{0} stopped after {1} steps: {2}", args)
-            : c.text.Format("op.failed", "{0} stopped after {1} items: {2}", args);
-        (ui->text_wrapped ? ui->text_wrapped : ui->text)(ui->user, StringView(message));
+            ? c.text.Format("op.failed-step", "{0} stopped · Steps completed {1} · {2}", args)
+            : c.text.Format("op.failed", "{0} stopped · Items processed {1} · {2}", args);
+        wrapped(ui->user, StringView(message));
     }
     if (op->active) {
-        ui->same_line(ui->user, 0, 12);
+        ui->same_line(ui->user, 0, 12 * c.layout.scale);
         if (ui->button(ui->user, StringView(c.text.Text("action.stop", "Stop") + "###stop"), 0, 0)) {
             auto command = std::make_shared<Command>();
             command->type = Command::Cancel;
@@ -1670,35 +1748,36 @@ void DrawOp(Context& c, const CabbirdUiServiceV1* ui, const OpView* op, Kind kin
 }
 
 void DrawKind(Context& c, const CabbirdUiServiceV1* ui, const View* view, const OpView* op, Kind kind, const std::string& locale) {
+    const auto wrap = ui->text_wrapped ? ui->text_wrapped : ui->text;
     const auto k = static_cast<std::size_t>(kind);
     // Refresh stays available while the list is only marked out of date; actions wait for the new list.
     const bool reading = c.command.load() || (op && op->active) || (view && view->scanning);
     const bool busy = reading || (view && view->stale);
     int& mode = c.mode[k];
     if (ui->button_selected(ui->user, StringView(c.text.Text("mode.lock", "Lock rule") + "###mode-lock-" + std::to_string(k)), 0, 0, mode == 0, 1)) { mode = 0; c.armed = false; }
-    ui->same_line(ui->user, 0, 8);
+    ui->same_line(ui->user, 0, 8 * c.layout.scale);
     const auto smeltLabel = kind == Kind::Accessory ? c.text.Text("mode.smelt", "Smelt rule") : c.text.Text("mode.decompose", "Decompose rule");
     if (ui->button_selected(ui->user, StringView(smeltLabel + "###mode-smelt-" + std::to_string(k)), 0, 0, mode == 1, 1)) { mode = 1; c.armed = false; }
-    ui->same_line(ui->user, 0, 16);
+    ui->same_line(ui->user, 0, 16 * c.layout.scale);
     if (ui->button_enabled(ui->user, StringView(c.text.Text("action.refresh", "Refresh") + "###refresh-" + std::to_string(k)), 0, 0, !reading)) {
         auto command = std::make_shared<Command>();
         command->type = Command::Scan;
         c.command.store(std::move(command));
         c.armed = false;
     }
-    ui->same_line(ui->user, 0, 8);
+    ui->same_line(ui->user, 0, 8 * c.layout.scale);
     if (ui->button_selected(ui->user, StringView(c.text.Text("action.settings", "Settings") + "###settings-" + std::to_string(k)), 0, 0, c.draft.showSettings, 1))
         c.draft.showSettings = !c.draft.showSettings;
     if (c.draft.showSettings) { DrawSettings(c, ui, kind); ui->separator(ui->user); }
 
     DrawOp(c, ui, op, kind);
     if (!view || !view->ready || !view->rows) {
-        ui->text(ui->user, StringView(view && view->unavailable
+        wrap(ui->user, StringView(view && view->unavailable
             ? c.text.Text("status.not-ready", "Item data is not available yet")
             : c.text.Text("status.scanning", "Reading the bag")));
         return;
     }
-    if (view->scanning || view->stale) ui->text(ui->user, StringView(c.text.Text("status.scanning", "Reading the bag")));
+    if (view->scanning || view->stale) wrap(ui->user, StringView(c.text.Text("status.scanning", "Reading the bag")));
 
     const auto& rows = *view->rows;
     auto& derived = c.derived[k];
@@ -1706,12 +1785,18 @@ void DrawKind(Context& c, const CabbirdUiServiceV1* ui, const View* view, const 
     const bool smeltMode = mode == 1;
     Rule& rule = smeltMode ? SmeltRule(c.draft, kind) : LockRule(c.draft, kind);
     const auto ruleBefore = rule;
+    const auto categoryBefore = c.draft.listCategory;
+    const auto maskBefore = c.draft.listParticleMask;
     DrawFilters(c, ui, derived, kind, rule);
-    if (!(rule == ruleBefore)) c.armed = false;
+    const auto slot = k * 2 + static_cast<std::size_t>(mode);
+    auto& page = c.page[slot];
+    if (!(rule == ruleBefore) || categoryBefore != c.draft.listCategory || maskBefore != c.draft.listParticleMask) {
+        c.armed = false;
+        page = 0;
+    }
     auto& selection = c.selections[k];
     Select(c, rows, view->generation, kind, mode, rule, selection);
     const auto& list = selection.list;
-    const auto slot = k * 2 + static_cast<std::size_t>(mode);
     auto& excluded = c.excluded[slot];
     const auto untick = [&](std::int32_t guid, bool ticked) {
         if (ticked) excluded.erase(guid); else excluded.insert(guid);
@@ -1719,18 +1804,33 @@ void DrawKind(Context& c, const CabbirdUiServiceV1* ui, const View* view, const 
         c.armed = false;
     };
 
-    {
-        const auto matched = Count(list.size());
-        const auto ticked = Count(smeltMode ? selection.smeltIds.size() : selection.lockIds.size() + selection.unlockIds.size());
-        const std::string_view args[]{matched, ticked};
-        ui->text(ui->user, StringView(c.text.Format("status.matched", "{0} matched, {1} ticked for this action", args)));
+    if (list.empty()) {
+        wrap(ui->user, StringView(rows[k].empty()
+            ? c.text.Text("list.empty", "No items in this bag")
+            : c.text.Text("list.no-match", "No matches. Change the rule or filters.")));
+        c.armed = false;
+        return;
     }
-    if (ui->button(ui->user, StringView(c.text.Text("list.tick-all", "Tick all") + "###tick-all-" + std::to_string(k)), 0, 0))
-        for (const auto& candidate : list) untick(rows[k][candidate.index].item.guid, true);
-    ui->same_line(ui->user, 0, 8);
-    if (ui->button(ui->user, StringView(c.text.Text("list.untick-all", "Untick all") + "###untick-all-" + std::to_string(k)), 0, 0))
-        for (const auto& candidate : list) untick(rows[k][candidate.index].item.guid, false);
-    ui->same_line(ui->user, 0, 16);
+    const std::size_t limit = smeltMode ? std::min(list.size(), kBatchLimit) : list.size();
+    const auto matched = Count(list.size());
+    const auto selected = Count(smeltMode ? selection.smeltIds.size() : selection.lockIds.size() + selection.unlockIds.size());
+    const std::string_view summary[]{matched, selected};
+    wrap(ui->user, StringView(c.text.Format("status.matched", "{0} matched, {1} selected across pages", summary)));
+    if (limit < list.size()) {
+        const auto maximum = Count(limit);
+        const std::string_view args[]{maximum};
+        wrap(ui->user, StringView(c.text.Format("list.first-batch", "Only the first {0} items can be processed in this batch", args)));
+    }
+    const auto toggleAll = [&](bool ticked) {
+        for (std::size_t i = 0; i < limit; ++i)
+            if (!smeltMode || list[i].block == Block::None) untick(rows[k][list[i].index].item.guid, ticked);
+    };
+    if (ui->button(ui->user, StringView(c.text.Text("list.tick-all", "Select all pages") + "###tick-all-" + std::to_string(k)), 0, 0))
+        toggleAll(true);
+    ui->same_line(ui->user, 0, 8 * c.layout.scale);
+    if (ui->button(ui->user, StringView(c.text.Text("list.untick-all", "Deselect all pages") + "###untick-all-" + std::to_string(k)), 0, 0))
+        toggleAll(false);
+    ui->same_line(ui->user, 0, 16 * c.layout.scale);
 
     const auto run = [&](Action action, const std::vector<std::int32_t>& guids) {
         auto command = std::make_shared<Command>();
@@ -1752,7 +1852,7 @@ void DrawKind(Context& c, const CabbirdUiServiceV1* ui, const View* view, const 
     const auto twoClicks = [&](Action action, const std::vector<std::int32_t>& ids, const std::string& arm, const std::string& confirm) {
         if (c.armed && c.armedAction == action) {
             if (ui->button_enabled(ui->user, StringView(confirm + "###fire-" + std::to_string(k)), 0, 0, !busy)) run(action, ids);
-            ui->same_line(ui->user, 0, 8);
+            ui->same_line(ui->user, 0, 8 * c.layout.scale);
             if (ui->button(ui->user, StringView(c.text.Text("action.cancel", "Cancel") + "###cancel-" + std::to_string(k)), 0, 0)) c.armed = false;
             return true;
         }
@@ -1767,17 +1867,17 @@ void DrawKind(Context& c, const CabbirdUiServiceV1* ui, const View* view, const 
         const std::string_view unlockArgs[]{unlockCount};
         if (ui->button_enabled(ui->user, StringView(c.text.Format("action.lock", "Lock {0}", lockArgs) + "###lock-" + std::to_string(k)), 0, 0, !busy && !selection.lockIds.empty()))
             run(Action::Lock, selection.lockIds);
-        ui->same_line(ui->user, 0, 8);
+        ui->same_line(ui->user, 0, 8 * c.layout.scale);
         twoClicks(Action::Unlock, selection.unlockIds, c.text.Format("action.unlock", "Unlock {0}", unlockArgs),
-            c.text.Format("action.confirm-unlock", "Confirm: unlock {0} items", unlockArgs));
+            c.text.Format("action.confirm-unlock", "Confirm unlocking ({0})", unlockArgs));
     } else {
         const auto count = Count(selection.smeltIds.size());
         const std::string_view args[]{count};
         const bool armed = kind == Kind::Accessory
             ? twoClicks(Action::Smelt, selection.smeltIds, c.text.Format("action.smelt", "Smelt {0}", args),
-                c.text.Format("action.confirm-smelt", "Confirm: smelt {0} items", args))
+                c.text.Format("action.confirm-smelt", "Confirm smelting ({0})", args))
             : twoClicks(Action::Smelt, selection.smeltIds, c.text.Format("action.decompose", "Decompose {0}", args),
-                c.text.Format("action.confirm-decompose", "Confirm: decompose {0} items", args));
+                c.text.Format("action.confirm-decompose", "Confirm decomposition ({0})", args));
         if (armed && kind == Kind::Accessory) {
             std::string off;
             const auto add = [&](int guard, Block block) { if (!guard) off += (off.empty() ? "" : ", ") + derived.blocks[static_cast<std::size_t>(block)]; };
@@ -1787,63 +1887,91 @@ void DrawKind(Context& c, const CabbirdUiServiceV1* ui, const View* view, const 
             add(c.draft.guards.legend, Block::Legend);
             if (!off.empty()) {
                 const std::string_view offArgs[]{off};
-                ui->text(ui->user, StringView(c.text.Format("status.guards-off", "Protection off: {0}", offArgs)));
+                wrap(ui->user, StringView(c.text.Format("status.guards-off", "Protection off: {0}", offArgs)));
             }
         }
         if (MatchesAll(LockRule(c.draft, kind), kind))
-            ui->text(ui->user, StringView(c.text.Text("status.keep-all", "The lock rule has no condition and keeps every item; narrow it first")));
+            wrap(ui->user, StringView(c.text.Text("status.keep-all", "The lock rule has no condition and keeps every item; narrow it first")));
     }
 
-    if (list.size() > kShownRows) {
-        const auto shown = Count(kShownRows), total = Count(list.size());
-        const std::string_view args[]{shown, total};
-        ui->text(ui->user, StringView(smeltMode
-            ? c.text.Format("status.shown-smelt", "Showing the first {0} of {1}; only the rows shown are sent", args)
-            : c.text.Format("status.shown-lock", "Showing the first {0} of {1}; lock and unlock still cover every match", args)));
+    constexpr std::size_t perPage = 16;
+    if (cabbird::plugins::DrawPageControls(ui, c.text, list.size(), perPage, page)) {
+        c.armed = false;
+        return;
     }
-    static_cast<void>(ui->begin_child(ui->user, StringView("equip-list-" + std::to_string(k)), 0, 0, 0));
-    struct EndChild final { const CabbirdUiServiceV1* ui; ~EndChild() { ui->end_child(ui->user); } } endChild{ui};
-    const int columns = kind == Kind::Accessory ? 11 : 6;
-    if (!ui->begin_table(ui->user, StringView("equip-table-" + std::to_string(k)), columns, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) return;
-    struct EndTable final { const CabbirdUiServiceV1* ui; ~EndTable() { ui->end_table(ui->user); } } endTable{ui};
-    const auto cell = [&](const std::string& value) { ui->table_next_column(ui->user); ui->text(ui->user, StringView(value)); };
-    ui->table_next_row(ui->user);
-    cell({});
-    cell(c.text.Text("col.name", "Name"));
-    if (kind == Kind::Accessory) { cell(c.text.Text("col.slot", "Slot")); cell(c.text.Text("col.set", "Set")); }
-    cell(c.text.Text("col.rarity", "Rarity"));
-    if (kind == Kind::Accessory) { cell(c.text.Text("col.quality", "Quality")); cell(c.text.Text("col.score", "Score")); }
-    cell(c.text.Text("col.star", "Star"));
-    cell(c.text.Text("col.level", "Lv"));
-    if (kind == Kind::Accessory) cell(c.text.Text("col.particle", "Particle"));
-    cell(c.text.Text("col.state", "State"));
-    const std::string none = "-";
-    for (std::size_t n{}; n < list.size() && n < kShownRows; ++n) {
+    const bool accessory = kind == Kind::Accessory;
+    const int columns = accessory ? 10 : 5;
+    // Include both sides of each cell so a nearly fitting table stays in card mode.
+    const bool compact = c.layout.available < (std::round(c.layout.lineHeight) * 10 + 16 * c.layout.scale) * columns;
+    const auto cell = [&](const std::string& value) {
+        ui->table_next_column(ui->user);
+        wrap(ui->user, StringView(value));
+    };
+    if (!compact && !ui->begin_table(ui->user, StringView("equip-table-" + std::to_string(k)), columns,
+                                     cabbird::plugins::DataTableFlags(*ui), 0, 0)) return;
+    struct EndTable final {
+        const CabbirdUiServiceV1* ui;
+        ~EndTable() { if (ui) ui->end_table(ui->user); }
+    } endTable{compact ? nullptr : ui};
+    const auto star = c.text.Text("col.star", "Star"), level = c.text.Text("col.level", "Level");
+    const auto score = c.text.Text("col.score", "Score");
+    if (!compact) {
+        ui->table_next_row(ui->user);
+        cell(c.text.Text("col.name", "Name"));
+        cell(c.text.Text("col.state", "State"));
+        if (accessory) { cell(c.text.Text("col.slot", "Slot")); cell(c.text.Text("col.set", "Set")); }
+        cell(c.text.Text("col.rarity", "Rarity"));
+        if (accessory) { cell(c.text.Text("col.quality", "Quality")); cell(score); }
+        cell(star);
+        cell(level);
+        if (accessory) cell(c.text.Text("col.particle", "Particle"));
+    }
+    const auto first = page * perPage;
+    const auto end = std::min(first + perPage, list.size());
+    for (auto n = first; n < end; ++n) {
         const auto& candidate = list[n];
         const auto& row = rows[k][candidate.index];
         const auto& item = row.item;
         const auto& text = derived.cells[candidate.index];
-        ui->table_next_row(ui->user);
-        ui->table_next_column(ui->user);
-        int checked = candidate.ticked ? 1 : 0;
-        if (ui->checkbox_square(ui->user, StringView("##tick-" + std::to_string(item.guid)), &checked)) untick(item.guid, checked != 0);
-        cell(row.name);
-        if (kind == Kind::Accessory) {
-            cell(text[0]);
-            cell(item.set > 0 ? row.setName : none);
+        if (compact) ui->separator(ui->user);
+        else {
+            ui->table_next_row(ui->user);
+            ui->table_next_column(ui->user);
         }
-        cell(text[1]);
-        if (kind == Kind::Accessory) { cell(text[2]); cell(std::to_string(item.score)); }
-        cell(std::to_string(item.star));
-        cell(std::to_string(item.level));
-        if (kind == Kind::Accessory) {
-            const auto* cost = c.costs.Find(item.config);
-            cell(cost && cost->particle >= equiphelper::kParticleFirst && cost->particle <= equiphelper::kParticleLast
-                ? ParticleName(c.text, cost->particle) : none);
+        std::string state;
+        if (smeltMode && candidate.block != Block::None) state = derived.blocks[static_cast<std::size_t>(candidate.block)];
+        else if (n >= limit) state = c.text.Text("list.outside", "Outside this batch");
+        else if (item.equipped) state = item.locked ? derived.equippedLocked : derived.equipped;
+        else if (item.locked) state = derived.locked;
+        if (!smeltMode || (candidate.block == Block::None && n < limit)) {
+            int checked = candidate.ticked ? 1 : 0;
+            if (ui->checkbox_square(ui->user, StringView("##tick-" + std::to_string(item.guid)), &checked))
+                untick(item.guid, checked != 0);
+            ui->same_line(ui->user, 0, 6 * c.layout.scale);
         }
-        if (smeltMode) cell(derived.blocks[static_cast<std::size_t>(candidate.block)]);
-        else if (item.equipped) cell(item.locked ? derived.equippedLocked : derived.equipped);
-        else cell(item.locked ? derived.locked : none);
+        wrap(ui->user, StringView(row.name));
+        const auto* cost = accessory ? c.costs.Find(item.config) : nullptr;
+        const auto particle = cost && equiphelper::IsParticle(cost->particle) ? ParticleName(c.text, cost->particle) : "";
+        if (compact) {
+            if (!state.empty()) wrap(ui->user, StringView(state));
+            std::string stats = text[1] + " · " + star + " " + std::to_string(item.star) + " · " + level + " " + std::to_string(item.level);
+            if (accessory) {
+                stats += " · " + text[2] + " · " + score + " " + std::to_string(item.score);
+                std::string family = text[0];
+                if (item.set > 0) family += " · " + row.setName;
+                if (!particle.empty()) family += " · " + particle;
+                wrap(ui->user, StringView(family));
+            }
+            wrap(ui->user, StringView(stats));
+        } else {
+            cell(state.empty() ? "-" : state);
+            if (accessory) { cell(text[0]); cell(item.set > 0 ? row.setName : "-"); }
+            cell(text[1]);
+            if (accessory) { cell(text[2]); cell(std::to_string(item.score)); }
+            cell(std::to_string(item.star));
+            cell(std::to_string(item.level));
+            if (accessory) cell(particle.empty() ? "-" : particle);
+        }
     }
 }
 
@@ -1877,14 +2005,27 @@ std::string EnhanceBlockName(const sdk::Localizer& text, equiphelper::EnhanceBlo
 }
 // M1: the nine particle currencies as current / cap, with a marker at >= 90% of the cap.
 void DrawParticleBar(Context& c, const CabbirdUiServiceV1* ui, const View* view) {
-    ui->text(ui->user, StringView(c.text.Text("m1.particles", "Element particles (current / cap)")));
-    if (!view || !view->balancesRead) {
-        ui->text(ui->user, StringView(c.text.Text("m1.no-balance", "balances not read yet; scan the bag")));
-        ui->separator(ui->user);
-        return;
-    }
+    const auto wrap = ui->text_wrapped ? ui->text_wrapped : ui->text;
+    if (!view || !view->balancesRead) return;
     const auto& b = view->balances;
-    std::string line;
+    std::string title = c.balancesOpen ? c.text.Text("m1.hide", "Hide particle balances")
+                                       : c.text.Text("m1.show", "Show particle balances");
+    if (!c.balancesOpen) {
+        std::string nearLimit;
+        for (int i = 0; i < equiphelper::kParticleCount; ++i) {
+            const auto cap = b.particleCap[i];
+            if (cap <= 0 || b.particle[i] < cap - cap / 10) continue;
+            if (!nearLimit.empty()) nearLimit += " · ";
+            nearLimit += ParticleName(c.text, equiphelper::kParticleFirst + i);
+        }
+        if (!nearLimit.empty()) title += "  " + c.text.Text("m1.near-cap", "[near cap]") + " " + nearLimit;
+    }
+    if (ui->button(ui->user, StringView(title + "###equip-balances"), 0, 0))
+        c.balancesOpen = !c.balancesOpen;
+    if (!c.balancesOpen) return;
+    wrap(ui->user, StringView(c.text.Text("m1.particles", "Element particles (current / cap)")));
+    std::array<std::string, equiphelper::kParticleCount> entries;
+    float widest{};
     for (int i = 0; i < equiphelper::kParticleCount; ++i) {
         const long long cur = b.particle[static_cast<std::size_t>(i)], cap = b.particleCap[static_cast<std::size_t>(i)];
         const std::string capText = cap > 0 ? std::to_string(cap) : "?";
@@ -1893,12 +2034,14 @@ void DrawParticleBar(Context& c, const CabbirdUiServiceV1* ui, const View* view)
         const auto name = ParticleName(c.text, equiphelper::kParticleFirst + i);
         const auto amount = std::to_string(cur);
         const std::string_view args[]{name, amount, capText, warn};
-        if (!line.empty()) line += "    ";
-        line += c.text.Format("m1.balance", "{0}: {1} / {2}{3}", args);
-        if (i % 3 == 2 || i == equiphelper::kParticleCount - 1) {
-            (ui->text_wrapped ? ui->text_wrapped : ui->text)(ui->user, StringView(line));
-            line.clear();
-        }
+        auto& entry = entries[static_cast<std::size_t>(i)];
+        entry = c.text.Format("m1.balance", "{0}: {1} / {2}{3}", args);
+        widest = std::max(widest, c.layout.TextWidth(ui, entry));
+    }
+    const int columns = c.layout.Columns(widest, 18);
+    for (int i = 0; i < equiphelper::kParticleCount; ++i) {
+        wrap(ui->user, StringView(entries[static_cast<std::size_t>(i)]));
+        if ((i + 1) % columns != 0 && i != equiphelper::kParticleCount - 1) ui->same_line(ui->user, 0, 18 * c.layout.scale);
     }
     ui->separator(ui->user);
 }
@@ -1906,15 +2049,14 @@ void DrawParticleBar(Context& c, const CabbirdUiServiceV1* ui, const View* view)
 // Clamped unsigned input helper shared by the enhance settings.
 void IntField(Context& c, const CabbirdUiServiceV1* ui, const std::string& label, int& value, int hi) {
     auto v = static_cast<std::uint32_t>(value);
-    ui->set_next_item_width(ui->user, 150);
-    if (ui->input_uint32(ui->user, StringView(label), &v, 1, 100)) {
+    if (ui->input_uint32(ui->user, StringView(c.layout.Field(ui, label, c.layout.Input())), &v, 1, 100)) {
         value = static_cast<int>(std::min<std::uint32_t>(v, static_cast<std::uint32_t>(hi)));
         c.armed = false;
     }
 }
 void SliderField(Context& c, const CabbirdUiServiceV1* ui, const std::string& label, double& value, float lo, float hi) {
     auto current = static_cast<float>(value);
-    if (ui->slider_float(ui->user, StringView(label), &current, lo, hi)) {
+    if (ui->slider_float(ui->user, StringView(c.layout.Field(ui, label, 180 * c.layout.scale)), &current, lo, hi)) {
         value = std::clamp(static_cast<double>(current), static_cast<double>(lo), static_cast<double>(hi));
         c.armed = false;
     }
@@ -1936,7 +2078,7 @@ void ConfirmEnhance(Context& c, const CabbirdUiServiceV1* ui, bool canStart) {
             c.command.store(std::move(command));
             c.armed = false;
         }
-        ui->same_line(ui->user, 0, 8);
+        ui->same_line(ui->user, 0, 8 * c.layout.scale);
         if (ui->button(ui->user, StringView(c.text.Text("action.cancel", "Cancel") + "###enh-cancel"), 0, 0)) c.armed = false;
     } else if (ui->button_enabled(ui->user, StringView(c.text.Text("m2.start", "Start enhancing") + "###enh-arm"), 0, 0, canStart)) {
         c.armed = true;
@@ -1947,35 +2089,131 @@ void ConfirmEnhance(Context& c, const CabbirdUiServiceV1* ui, bool canStart) {
 }
 
 // M2: white/green bulk enhance. Target level, particle selection, reserves/floors, preview and start.
+// English fallbacks for the material IDs used by equip-costs.json and the protected essence check.
+std::string MaterialName(const sdk::Localizer& text, int id) {
+    switch (id) {
+    case 302011: return text.Text("material.302011", "Star essence solution");
+    case 302012: return text.Text("material.302012", "Fine fleece");
+    case 302013: return text.Text("material.302013", "Iridescent feather");
+    case 302014: return text.Text("material.302014", "Glowing scale");
+    case 302015: return text.Text("material.302015", "Shifting shell");
+    case 302018: return text.Text("material.302018", "Silky fat");
+    case 302019: return text.Text("material.302019", "Beast horn");
+    case 302020: return text.Text("material.302020", "Sharp beak");
+    case 302021: return text.Text("material.302021", "Gleaming membrane");
+    case 302022: return text.Text("material.302022", "Shed skin");
+    case 302023: return text.Text("material.302023", "Primal sand");
+    case 302024: return text.Text("material.302024", "Crystal core");
+    case 302025: return text.Text("material.302025", "Cipher wheel");
+    case 302026: return text.Text("material.302026", "Elemental matter");
+    case 313001: return text.Text("material.313001", "Rough leather");
+    case 313013: return text.Text("material.313013", "Moon linen");
+    case 353000: return text.Text("material.353000", "Wind copper ingot");
+    case 1600031: return text.Text("material.1600031", "White essence");
+    case 1600032: return text.Text("material.1600032", "Green essence");
+    case 1600033: return text.Text("material.1600033", "Surging essence");
+    case 1600034: return text.Text("material.1600034", "Luminous essence");
+    case 1600035: return text.Text("material.1600035", "Prismatic essence");
+    default: {
+        const auto number = std::to_string(id);
+        const std::string_view args[]{number};
+        return text.Format("material.unknown", "Unknown material ({0})", args);
+    }
+    }
+}
+
+std::string Quantity(const sdk::Localizer& text, std::string_view name, long long count) {
+    const auto amount = std::to_string(count);
+    const std::string_view args[]{name, amount};
+    return text.Format("m2.quantity", "{0} x{1}", args);
+}
+
+struct CostLine {
+    Context& c;
+    const CabbirdUiServiceV1* ui;
+    std::string line;
+
+    void Add(const std::string& name, long long count) {
+        const auto entry = Quantity(c.text, name, count);
+        if (c.layout.TextWidth(ui, line + " " + entry) > c.layout.available) {
+            Show();
+            line = entry;
+        } else line += " " + entry;
+    }
+    void Show() const { (ui->text_wrapped ? ui->text_wrapped : ui->text)(ui->user, StringView(line)); }
+};
+
+void DrawMaterials(Context& c, const CabbirdUiServiceV1* ui, const std::map<int, long long>& materials) {
+    if (materials.empty()) return;
+    CostLine line{c, ui, c.text.Text("m2.cost-material", "Material") + ":"};
+    for (const auto& [id, count] : materials) line.Add(MaterialName(c.text, id), count);
+    line.Show();
+}
+
+void DrawEssences(Context& c, const CabbirdUiServiceV1* ui, std::string label,
+                  const std::array<long long, equiphelper::kEssenceCount>& amounts) {
+    CostLine line{c, ui, label + ":"};
+    line.Add(MaterialName(c.text, 1600031), amounts[0]);
+    line.Add(MaterialName(c.text, 1600032), amounts[1]);
+    line.Show();
+}
+
+const equiphelper::EnhancePlan& EnhancePreview(Context& c, const View& view, const equiphelper::EnhanceSettings& es) {
+    auto& cache = c.enhanceCache;
+    if (!cache.plan || cache.generation != view.generation || !(cache.settings == es)) {
+        cache.plan = std::make_shared<const equiphelper::EnhancePlan>(
+            equiphelper::BuildEnhancePlan(AccessoryItems(view), view.balances, es, c.costs));
+        cache.settings = es;
+        cache.generation = view.generation;
+    }
+    return *cache.plan;
+}
+
+void DrawEnhanceCosts(Context& c, const CabbirdUiServiceV1* ui, const equiphelper::EnhancePlan& plan) {
+    // Several elements can contribute materials to the same plan. Keep every debit visible.
+    DrawEssences(c, ui, c.text.Text("m2.cost-essence", "Essence"), plan.essenceTotal);
+    {
+        CostLine line{c, ui, c.text.Text("m2.cost-particle", "Particles") + ":"};
+        for (int i = 0; i < equiphelper::kParticleCount; ++i) {
+            const auto count = plan.particleTotal[static_cast<std::size_t>(i)];
+            if (count > 0) line.Add(ParticleName(c.text, 700 + i), count);
+        }
+        line.Add(c.text.Text("m2.cost-uni", "Uni"), plan.uniTotal);
+        line.Show();
+    }
+    DrawMaterials(c, ui, plan.materialTotal);
+}
+
 void DrawEnhance(Context& c, const CabbirdUiServiceV1* ui, const View* view, const OpView* op, const FatalLatch* fatal) {
+    const auto wrapped = ui->text_wrapped ? ui->text_wrapped : ui->text;
     if (!c.costs.Loaded()) {
-        ui->text(ui->user, StringView(c.text.Text("m2.disabled", "Enhancement unavailable: check assets/equip-costs.json")));
+        wrapped(ui->user, StringView(c.text.Text("m2.disabled", "Enhancement unavailable: check assets/equip-costs.json")));
         return;
     }
     const bool busy = c.command.load() || (op && op->active) || (view && (view->scanning || view->stale));
     if (fatal) {
         // L4: {2} is the item guid, matching the "item {2}" wording in both locales.
-        const auto ess = std::to_string(fatal->essence), amt = std::to_string(fatal->amount), id = std::to_string(fatal->guid);
+        const auto ess = MaterialName(c.text, fatal->essence), amt = std::to_string(fatal->amount), id = std::to_string(fatal->guid);
         const std::string_view args[]{ess, amt, id};
-        ui->text(ui->user, StringView(c.text.Format("m2.fatal",
-            "!! FATAL: essence {0} dropped by {1} on item {2}; enhance is locked until the plugin reloads", args)));
+        wrapped(ui->user, StringView(c.text.Format("m2.fatal",
+            "Item {2} unexpectedly used {0} ×{1}. Reload the plugin to resume enhancement", args)));
         ui->separator(ui->user);
     }
     DrawOp(c, ui, op, Kind::Accessory);
 
     auto& s = c.draft;
     if (busy) {
-        ui->text(ui->user, StringView(c.text.Text("m2.running", "A run is in progress; settings are locked")));
+        wrapped(ui->user, StringView(c.text.Text("m2.running", "A run is in progress; settings are locked")));
     } else {
         ui->text(ui->user, StringView(c.text.Text("m2.target", "Target level")));
-        ui->same_line(ui->user, 0, 12);
+        ui->same_line(ui->user, 0, 12 * c.layout.scale);
         if (ui->button_selected(ui->user, StringView("+3###enh-lv3"), 0, 0, s.enhanceTarget == 3, 1)) { s.enhanceTarget = 3; c.armed = false; }
-        ui->same_line(ui->user, 0, 8);
+        ui->same_line(ui->user, 0, 8 * c.layout.scale);
         if (ui->button_selected(ui->user, StringView(c.text.Text("m2.target-max", "+5 (max)") + "###enh-lv5"), 0, 0, s.enhanceTarget == 5, 1)) { s.enhanceTarget = 5; c.armed = false; }
         if (s.enhanceTarget == 5)
-            ui->text(ui->user, StringView(c.text.Text("m2.max-hint", "+5 also spends crystal (green) essence 1600032")));
+            wrapped(ui->user, StringView(c.text.Text("m2.max-hint", "+5 also spends green essence")));
 
-        ui->text(ui->user, StringView(c.text.Text("m2.particles", "Particles to enhance")));
+        wrapped(ui->user, StringView(c.text.Text("m2.particles", "Particles to enhance")));
         for (int i = 0; i < equiphelper::kParticleCount; ++i) {
             if (i <= 6) {
                 int checked = s.enhanceParticles[static_cast<std::size_t>(i)] ? 1 : 0;
@@ -1984,18 +2222,22 @@ void DrawEnhance(Context& c, const CabbirdUiServiceV1* ui, const View* view, con
                 }
             } else {
                 s.enhanceParticles[static_cast<std::size_t>(i)] = false;   // 707/708 are gold-only
-                ui->text(ui->user, StringView(ParticleName(c.text, 700 + i) + " (" + c.text.Text("m2.gold-only", "gold only") + ")"));
+                wrapped(ui->user, StringView(ParticleName(c.text, 700 + i) + " (" + c.text.Text("m2.gold-only", "gold only") + ")"));
             }
-            if (i % 3 != 2 && i != equiphelper::kParticleCount - 1) ui->same_line(ui->user, 0, 14);
+            if (i < 6 && i % 3 != 2) ui->same_line(ui->user, 0, 14 * c.layout.scale);
         }
 
-        IntField(c, ui, c.text.Text("m2.white-reserve", "White essence reserve (1600031)"), s.whiteReserve, kReserveMax);
-        if (s.enhanceTarget == 5) IntField(c, ui, c.text.Text("m2.green-reserve", "Green essence reserve (1600032)"), s.greenReserve, kReserveMax);
+        IntField(c, ui, c.text.Text("m2.white-reserve", "White essence reserve"), s.whiteReserve, kReserveMax);
+        if (s.enhanceTarget == 5) IntField(c, ui, c.text.Text("m2.green-reserve", "Green essence reserve"), s.greenReserve, kReserveMax);
         IntField(c, ui, c.text.Text("m2.uni-reserve", "Uni reserve"), s.uniReserve, kReserveMax);
-        ui->text(ui->user, StringView(c.text.Text("m2.floors", "Particle floors (keep at least)")));
+        wrapped(ui->user, StringView(c.text.Text("m2.floors", "Particle floors (keep at least)")));
+        float longest{};
+        for (int i = 0; i <= 6; ++i)
+            longest = std::max(longest, c.layout.TextWidth(ui, ParticleName(c.text, 700 + i)));
+        const int columns = c.layout.Columns(c.layout.Input() + longest + 8 * c.layout.scale, 10);
         for (int i = 0; i <= 6; ++i) {   // 700..706; only green-usable particles
             IntField(c, ui, ParticleName(c.text, 700 + i) + "###enh-floor-" + std::to_string(i), s.particleFloor[static_cast<std::size_t>(i)], 1000000);
-            if (i % 3 != 2 && i != 6) ui->same_line(ui->user, 0, 10);
+            if ((i + 1) % columns != 0 && i != 6) ui->same_line(ui->user, 0, 10 * c.layout.scale);
         }
         SliderField(c, ui, c.text.Text("m2.delay", "Enhance interval (s)"), s.upgradeDelay, 0.3f, 10.f);
         SliderField(c, ui, c.text.Text("m2.timeout", "Enhance reply timeout (s)"), s.upgradeTimeout, 2.f, 60.f);
@@ -2003,60 +2245,25 @@ void DrawEnhance(Context& c, const CabbirdUiServiceV1* ui, const View* view, con
     ui->separator(ui->user);
 
     if (!view || !view->ready || !view->rows || !view->balancesRead) {
-        ui->text(ui->user, StringView(c.text.Text("m2.need-scan", "Scan the bag first (particle balances required)")));
+        wrapped(ui->user, StringView(c.text.Text("m2.need-scan", "Scan the bag first (particle balances required)")));
         return;
     }
-    // M5: rebuild the plan only when the scan or the enhance settings change.
-    const auto es = EnhanceOf(s);
-    auto& cache = c.enhanceCache;
-    if (!cache.plan || cache.generation != view->generation || !(cache.settings == es)) {
-        cache.plan = std::make_shared<const equiphelper::EnhancePlan>(
-            equiphelper::BuildEnhancePlan(AccessoryItems(*view), view->balances, es, c.costs));
-        cache.settings = es;
-        cache.generation = view->generation;
-    }
-    const auto& plan = *cache.plan;
+    const auto& plan = EnhancePreview(c, *view, EnhanceOf(s));
     {
         const auto itemCount = Count(static_cast<std::size_t>(plan.itemCount));
         const auto steps = Count(plan.steps.size());
         const std::string_view args[]{itemCount, steps};
-        ui->text(ui->user, StringView(c.text.Format("m2.preview", "Plan: {0} items, {1} steps", args)));
+        wrapped(ui->user, StringView(c.text.Format("m2.preview", "Planned enhancements · Items {0} · Steps {1}", args)));
     }
-    // Several elements can contribute materials to the same plan. Keep every debit visible.
-    const auto wrapped = ui->text_wrapped ? ui->text_wrapped : ui->text;
-    const auto quantity = [&](std::string_view resource, long long amount) {
-        const auto value = std::to_string(amount);
-        const std::string_view args[]{resource, value};
-        return c.text.Format("m2.quantity", "{0} x{1}", args);
-    };
-    {
-        const auto white = std::to_string(plan.essenceTotal[0]), green = std::to_string(plan.essenceTotal[1]);
-        const std::string_view args[]{white, green};
-        wrapped(ui->user, StringView(c.text.Format("m2.cost-essence", "Essence: 1600031 x{0}, 1600032 x{1}", args)));
-    }
-    {
-        std::string line = c.text.Text("m2.cost-particle", "Particles");
-        line += ":";
-        for (int i = 0; i < equiphelper::kParticleCount; ++i)
-            if (plan.particleTotal[static_cast<std::size_t>(i)] > 0)
-                line += " " + quantity(std::to_string(equiphelper::kParticleFirst + i), plan.particleTotal[static_cast<std::size_t>(i)]);
-        line += "  " + quantity(c.text.Text("m2.cost-uni", "Uni"), plan.uniTotal);
-        wrapped(ui->user, StringView(line));
-    }
-    if (!plan.materialTotal.empty()) {
-        std::string line = c.text.Text("m2.cost-material", "Material");
-        line += ":";
-        for (const auto& [id, count] : plan.materialTotal) line += " " + quantity(std::to_string(id), count);
-        wrapped(ui->user, StringView(line));
-    }
+    DrawEnhanceCosts(c, ui, plan);
     if (!plan.blocked.empty()) {
         const auto n = Count(plan.blocked.size());
         const std::string_view args[]{n};
-        ui->text(ui->user, StringView(c.text.Format("m2.blocked", "{0} items blocked:", args)));
+        wrapped(ui->user, StringView(c.text.Format("m2.blocked", "Blocked items ({0})", args)));
         std::map<int, int> byReason;
         for (const auto& b : plan.blocked) ++byReason[static_cast<int>(b.reason)];
         for (const auto& [reason, count] : byReason)
-            wrapped(ui->user, StringView(quantity(EnhanceBlockName(c.text, static_cast<equiphelper::EnhanceBlock>(reason)), count)));
+            wrapped(ui->user, StringView(Quantity(c.text, EnhanceBlockName(c.text, static_cast<equiphelper::EnhanceBlock>(reason)), count)));
     }
 
     // M1: the Render thread relies only on the atomically published fatal pointer, never the Game
@@ -2066,9 +2273,10 @@ void DrawEnhance(Context& c, const CabbirdUiServiceV1* ui, const View* view, con
 
 // M4: confirmation binds to the exact preview, never a newly generated list of GUIDs.
 void DrawPiggy(Context& c, const CabbirdUiServiceV1* ui, const View* view, const OpView* op) {
+    const auto wrapped = ui->text_wrapped ? ui->text_wrapped : ui->text;
     if (!c.costs.Loaded()) {
         c.armed = false;
-        ui->text(ui->user, StringView(c.text.Text("m4.disabled", "Return preview unavailable: check assets/equip-costs.json")));
+        wrapped(ui->user, StringView(c.text.Text("m4.disabled", "Return preview unavailable: check assets/equip-costs.json")));
         return;
     }
     DrawOp(c, ui, op, Kind::Accessory);
@@ -2077,12 +2285,12 @@ void DrawPiggy(Context& c, const CabbirdUiServiceV1* ui, const View* view, const
         if (ui->button_selected(ui->user, StringView(ParticleName(c.text, 700 + i) + "###pig-p" + std::to_string(i)), 0, 0, c.draft.piggyChoice == i, 1)) {
             if (c.draft.piggyChoice != i) { c.draft.piggyChoice = i; c.armed = false; }
         }
-        if (i % 3 != 2 && i != equiphelper::kParticleCount - 1) ui->same_line(ui->user, 0, 8);
+        if (i % 3 != 2 && i != equiphelper::kParticleCount - 1) ui->same_line(ui->user, 0, 8 * c.layout.scale);
     }
     ui->separator(ui->user);
     if (!view || !view->ready || !view->rows || !view->balancesRead) {
         c.armed = false;
-        ui->text(ui->user, StringView(c.text.Text("m4.need-scan", "Scan the bag first (particle balances required)")));
+        wrapped(ui->user, StringView(c.text.Text("m4.need-scan", "Scan the bag first (particle balances required)")));
         return;
     }
     const int pid = 700 + c.draft.piggyChoice;
@@ -2090,7 +2298,7 @@ void DrawPiggy(Context& c, const CabbirdUiServiceV1* ui, const View* view, const
     const long long cur = view->balances.particle[idx], cap = view->balances.particleCap[idx];
     if (cap <= 0) {
         c.armed = false;
-        ui->text(ui->user, StringView(c.text.Text("m4.no-cap", "This particle's cap is unknown; smelt refused")));
+        wrapped(ui->user, StringView(c.text.Text("m4.no-cap", "This particle's cap is unknown; smelt refused")));
         return;
     }
     // M4/M5: the piggy plan excludes lock-rule and guard-protected items (enhanced exempt) and is
@@ -2108,12 +2316,12 @@ void DrawPiggy(Context& c, const CabbirdUiServiceV1* ui, const View* view, const
     {
         const auto sel = Count(plan.selected.size()), over = Count(plan.overflow.size());
         const std::string_view args[]{sel, over};
-        ui->text(ui->user, StringView(c.text.Format("m4.preview", "Within cap: {0}; would overflow: {1}", args)));
+        wrapped(ui->user, StringView(c.text.Format("m4.preview", "Within cap: {0}; would overflow: {1}", args)));
     }
     {
         const auto ret = std::to_string(plan.retTotal), after = std::to_string(plan.resultBalance), capText = std::to_string(cap);
         const std::string_view args[]{ret, after, capText};
-        ui->text(ui->user, StringView(c.text.Format("m4.return", "Estimated return: {0} particles -> {1} / {2}", args)));
+        wrapped(ui->user, StringView(c.text.Format("m4.return", "Particles returned {0} · New balance {1} / {2}", args)));
     }
     const bool canStart = !plan.selected.empty() && view->owner && !view->stale && !view->scanning &&
         !view->unavailable && !(op && op->active) && !c.command.load();
@@ -2121,7 +2329,7 @@ void DrawPiggy(Context& c, const CabbirdUiServiceV1* ui, const View* view, const
     if (c.armed && c.armedAction == Action::SmeltPiggy) {
         const auto count = Count(plan.selected.size());
         const std::string_view args[]{count};
-        if (ui->button_enabled(ui->user, StringView(c.text.Format("m4.confirm", "Confirm: smelt {0} enhanced accessories", args) +
+        if (ui->button_enabled(ui->user, StringView(c.text.Format("m4.confirm", "Confirm smelting enhanced gear ({0})", args) +
                                                    "###pig-fire"), 0, 0, canStart)) {
             auto command = std::make_shared<Command>();
             command->type = Command::Run;
@@ -2132,7 +2340,7 @@ void DrawPiggy(Context& c, const CabbirdUiServiceV1* ui, const View* view, const
             c.command.store(std::move(command));
             c.armed = false;
         }
-        ui->same_line(ui->user, 0, 8);
+        ui->same_line(ui->user, 0, 8 * c.layout.scale);
         if (ui->button(ui->user, StringView(c.text.Text("action.cancel", "Cancel") + "###pig-cancel"), 0, 0)) c.armed = false;
     } else if (ui->button_enabled(ui->user, StringView(c.text.Text("m4.start", "Smelt enhanced accessories") +
                                                      "###pig-arm"), 0, 0, canStart)) {
@@ -2146,7 +2354,7 @@ std::string CraftBlockName(const sdk::Localizer& text, equiphelper::CraftBlock b
     switch (block) {
     case B::NoSurplus: return text.Text("m6.block.no-surplus", "no surplus above the floor");
     case B::NoRecipe: return text.Text("m6.block.no-recipe", "no green recipe stores this particle");
-    case B::AbsorbedByBlanks: return text.Text("m6.block.absorbed", "existing blanks already absorb it");
+    case B::AbsorbedByBlanks: return text.Text("m6.block.absorbed", "existing white and green items already absorb it");
     case B::MaxCount: return text.Text("m6.block.max", "per-run craft cap reached");
     case B::Material: return text.Text("m6.block.material", "material reserve reached");
     case B::Essence: return text.Text("m6.block.essence", "essence reserve reached");
@@ -2178,11 +2386,18 @@ void DrawOverflow(Context& c, const CabbirdUiServiceV1* ui, const View* view, co
     } else {
         int only = s.craftOnly ? 1 : 0;
         if (ui->checkbox(ui->user, StringView(c.text.Text("m6.craft-only", "Make green only (do not enhance afterwards)")), &only)) { s.craftOnly = only != 0; c.armed = false; }
+        int mute = s.craftMutePopup ? 1 : 0;
+        if (ui->checkbox(ui->user, StringView(c.text.Text("m6.mute-popup", "Mute craft reward popups")), &mute)) {
+            s.craftMutePopup = mute != 0;
+            c.armed = false;
+        }
+        if (s.craftMutePopup && c.craftMute.Unavailable())
+            wrapped(ui->user, StringView(c.text.Text("m6.mute-unavailable", "Reward windows will still open on this client")));
         IntField(c, ui, c.text.Text("m6.max-count", "Max pieces per run"), s.craftMaxCount, 500);
         if (s.craftMaxCount < 1) s.craftMaxCount = 1;   // Valid() requires >= 1; input_uint32's low bound is 1 but clamp defensively
-        IntField(c, ui, c.text.Text("m6.shard-reserve", "Keep material 313001 (shard)"), s.craftShardReserve, kReserveMax);
-        IntField(c, ui, c.text.Text("m6.fiber-reserve", "Keep material 353000"), s.craftFiberReserve, kReserveMax);
-        IntField(c, ui, c.text.Text("m6.type1-reserve", "Keep material 313013"), s.craftType1Reserve, kReserveMax);
+        IntField(c, ui, c.text.Text("m6.shard-reserve", "Keep rough leather"), s.craftShardReserve, kReserveMax);
+        IntField(c, ui, c.text.Text("m6.fiber-reserve", "Keep wind copper ingots"), s.craftFiberReserve, kReserveMax);
+        IntField(c, ui, c.text.Text("m6.type1-reserve", "Keep moon linen"), s.craftType1Reserve, kReserveMax);
         SliderField(c, ui, c.text.Text("m6.order-timeout", "Order confirm timeout (s)"), s.craftOrderTimeout, 2.f, 30.f);
         SliderField(c, ui, c.text.Text("m6.finish-timeout", "Finish wait timeout (s)"), s.craftFinishTimeout, 10.f, 600.f);
         SliderField(c, ui, c.text.Text("m6.delay", "Interval between pieces (s)"), s.craftDelay, 0.3f, 10.f);
@@ -2212,48 +2427,83 @@ void DrawOverflow(Context& c, const CabbirdUiServiceV1* ui, const View* view, co
     if (!cache.valid || cache.generation != view->generation || !(cache.enhance == es) || !(cache.craft == cs)) {
         const auto items = AccessoryItems(*view);
         cache.plan = equiphelper::BuildCraftPlan(items, view->balances, es, cs, c.costs);
-        // whether the chained enhance pass would do anything (used to gate the Run button).
-        cache.hasEnhanceWork = !equiphelper::BuildEnhancePlan(items, view->balances, es, c.costs).steps.empty();
+        cache.pieces.clear();
+        for (const auto& step : cache.plan.steps) ++cache.pieces[{step.particle, step.accessory}];
         cache.enhance = es; cache.craft = cs; cache.generation = view->generation; cache.valid = true;
     }
     const auto& plan = cache.plan;
     {
         const auto pieces = Count(static_cast<std::size_t>(plan.pieceCount));
-        const std::string_view args[]{pieces};
-        wrapped(ui->user, StringView(c.text.Format("m6.preview", "Plan: make {0} green pieces", args)));
+        const auto target = std::to_string(s.enhanceTarget);
+        const std::string_view args[]{pieces, target};
+        wrapped(ui->user, StringView(c.text.Format("m6.preview", "Target +{1} · Green gear to craft ×{0}", args)));
     }
-    if (!plan.materialTotal.empty()) {
-        std::string line = c.text.Text("m2.cost-material", "Material");
-        line += ":";
-        for (const auto& [id, count] : plan.materialTotal) line += " " + std::to_string(id) + " x" + std::to_string(count);
-        wrapped(ui->user, StringView(line));
+    if (!plan.steps.empty()) {
+        for (const auto& [key, count] : cache.pieces) {
+            const auto [particle, accessory] = key;
+            const auto* name = c.names.Find(Names::Accessory, accessory);
+            if (!name) {
+                const auto found = view->craftNames.find(accessory);
+                if (found != view->craftNames.end()) name = &found->second;
+            }
+            const auto code = std::to_string(accessory);
+            const std::string_view fallback[]{code};
+            const auto item = name ? *name : c.text.Format("m6.piece-unknown", "Green accessory ({0})", fallback);
+            const auto element = ParticleName(c.text, particle);
+            const auto quantity = std::to_string(count);
+            const std::string_view args[]{item, element, quantity};
+            wrapped(ui->user, StringView(c.text.Format("m6.piece", "{0} ({1}) x{2}", args)));
+        }
     }
-    if (plan.essenceTotal[0] > 0 || plan.essenceTotal[1] > 0) {
-        std::string line = c.text.Text("m6.cost-essence", "Essence to enhance the new pieces");
-        line += ": 1600031 x" + std::to_string(plan.essenceTotal[0]) + ", 1600032 x" + std::to_string(plan.essenceTotal[1]);
-        wrapped(ui->user, StringView(line));
-    }
+    DrawMaterials(c, ui, plan.materialTotal);
+    if (plan.essenceTotal[0] > 0 || plan.essenceTotal[1] > 0)
+        DrawEssences(c, ui, c.text.Text("m6.cost-essence", "Essence to enhance the new pieces"), plan.essenceTotal);
+    std::map<equiphelper::CraftBlock, std::string> blocked;
     for (const auto& b : plan.blocked) {
-        const auto pid = std::to_string(b.particle);
-        const auto reason = CraftBlockName(c.text, b.reason);
-        if (b.reason == equiphelper::CraftBlock::NoSurplus || b.reason == equiphelper::CraftBlock::AbsorbedByBlanks) continue;
-        const std::string_view args[]{pid, reason};
-        wrapped(ui->user, StringView(c.text.Format("m6.blocked", "particle {0}: {1}", args)));
+        if (b.reason == equiphelper::CraftBlock::NoSurplus) continue;
+        auto& names = blocked[b.reason];
+        if (!names.empty()) names += " · ";
+        names += ParticleName(c.text, b.particle);
+    }
+    for (const auto& [block, names] : blocked) {
+        const auto reason = CraftBlockName(c.text, block);
+        const std::string_view args[]{names, reason};
+        wrapped(ui->user, StringView(c.text.Format("m6.blocked", "{0}: {1}", args)));
     }
 
-    // "run" needs real work — pieces to craft, or (when chaining) an enhance plan that is non-empty.
-    // A non-craft-only run with neither is an empty run, so it stays disabled and cannot clear the latch.
-    const bool hasWork = !plan.steps.empty() || (!s.craftOnly && cache.hasEnhanceWork);
+    // A green accessory may already be partly enhanced. Show what the current inventory
+    // can afford before the player confirms, even if no new piece needs to be made.
+    const bool chain = !s.craftOnly;
+    const auto* existing = chain ? &EnhancePreview(c, *view, es) : nullptr;
+    const bool hasExisting = existing && !existing->steps.empty();
+    const bool hasWork = !plan.steps.empty() || hasExisting;
+    if (hasExisting) {
+        const auto items = Count(static_cast<std::size_t>(existing->itemCount)), steps = Count(existing->steps.size());
+        const std::string_view args[]{items, steps};
+        wrapped(ui->user, StringView(c.text.Format("m6.current", "Current bag estimate · Items {0} · Steps {1}", args)));
+        DrawEnhanceCosts(c, ui, *existing);
+    }
+    if (chain && !plan.steps.empty())
+        wrapped(ui->user, StringView(c.text.Text("m6.rescan", "After crafting, enhancement costs are recalculated from the updated bag")));
+    if (!hasWork && blocked.empty()) {
+        const bool selected = std::any_of(es.particles.begin(), es.particles.end(), [](bool on) { return on; });
+        const auto reason = selected ? c.text.Text("m6.block.no-surplus", "No particles above the reserve")
+                                     : c.text.Text("m6.select", "Select particles on the White/green enhance tab");
+        wrapped(ui->user, StringView(reason));
+    }
     const bool canStart = !busy && fatal == nullptr && hasWork;
     // Two-click confirm dedicated to craft: disarm on any change of the plan, the craft settings, the
     // enhance snapshot or the chain choice, so the run fires only with exactly the previewed plan.
-    const bool chain = !s.craftOnly;
+    const bool enhanceOnly = chain && plan.steps.empty() && hasExisting;
     if (c.armed && c.armedAction == Action::Craft) {
         if (!canStart || c.armedGeneration != view->generation || c.armedCraftSteps != plan.steps ||
             c.armedCraftChain != chain || !(c.armedCraftSet == cs) || !(c.armedEnhance == es)) c.armed = false;
     }
     if (c.armed && c.armedAction == Action::Craft) {
-        if (ui->button_enabled(ui->user, StringView(c.text.Text("m6.confirm", "Confirm: run overflow guard") + "###ovf-fire"), 0, 0, canStart)) {
+        const auto confirm = enhanceOnly ? c.text.Text("m6.confirm-existing", "Confirm enhancement")
+                           : chain ? c.text.Text("m6.confirm", "Confirm: run overflow guard")
+                                   : c.text.Text("m6.confirm-only", "Confirm crafting only");
+        if (ui->button_enabled(ui->user, StringView(confirm + "###ovf-fire"), 0, 0, canStart)) {
             auto command = std::make_shared<Command>();
             command->type = Command::Run;
             command->kind = Kind::Accessory;
@@ -2266,10 +2516,11 @@ void DrawOverflow(Context& c, const CabbirdUiServiceV1* ui, const View* view, co
             c.command.store(std::move(command));
             c.armed = false;
         }
-        ui->same_line(ui->user, 0, 8);
+        ui->same_line(ui->user, 0, 8 * c.layout.scale);
         if (ui->button(ui->user, StringView(c.text.Text("action.cancel", "Cancel") + "###ovf-cancel"), 0, 0)) c.armed = false;
     } else {
-        const auto label = chain ? c.text.Text("m6.start", "Run overflow guard (make + enhance)")
+        const auto label = enhanceOnly ? c.text.Text("m6.start-existing", "Rescan and enhance without crafting")
+                         : chain ? c.text.Text("m6.start", "Run overflow guard (make + enhance)")
                                  : c.text.Text("m6.start-only", "Make green only");
         if (ui->button_enabled(ui->user, StringView(label + "###ovf-arm"), 0, 0, canStart)) {
             c.armed = true; c.armedAction = Action::Craft; c.armedGeneration = view->generation;
@@ -2281,7 +2532,7 @@ void DrawOverflow(Context& c, const CabbirdUiServiceV1* ui, const View* view, co
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
-        if (!ui || ui->struct_size < sizeof(*ui) || !c.window.id) return;
+        if (!ui || ui->struct_size < cabbird::plugins::kUiPrefixBytes || !c.window.id) return;
         // A first click is forgotten once the window was out of sight: closed or the overlay hidden
         // (on_draw is not called then), or folded (no frame).
         const auto now = GetTickCount64();
@@ -2289,11 +2540,13 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         c.lastDrawAt = now;
         const automation::WindowFrame frame(c.windows, c.window);
         if (!frame) { c.armed = false; return; }
+        c.layout.Measure(ui);
         c.seenAt.store(now);
         const auto view = c.view.load();
         if (view && view->ready && view->owner != c.ticksOwner) {
             // Unticked guids belong to one account; another account starts with every row ticked.
             c.excluded = {};
+            c.page = {};
             for (auto& version : c.excludedVersion) ++version;
             c.ticksOwner = view->owner;
             c.armed = false;
@@ -2302,7 +2555,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         const auto fatal = c.fatal.load();
         const auto locale = c.text.Locale();
         const auto before = c.draft;
-        // M1 particle overview, always on top of the window.
+        // Surface capped currencies even with the full balances folded.
         DrawParticleBar(c, ui, view.get());
         if (ui->begin_tab_bar(ui->user, StringView("equip-helper.tabs"), 0)) {
             struct EndBar final { const CabbirdUiServiceV1* ui; ~EndBar() { ui->end_tab_bar(ui->user); } } bar{ui};
@@ -2345,21 +2598,21 @@ CabbirdStatusV1 CABBIRD_CALL CleanupRuntime(void* raw, const CabbirdIl2CppApiV2*
         return Ok();
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
-// Nothing in the game needs restoring: a run only waits for replies. Only the reply inbox's GC
-// handles are released here, and an idle plugin skips the runtime so a stop while the game cannot
-// be entered (logged out, loading) does not fail the cleanup.
+// Release the optional craft popup hook even if there are no pending replies.
+// Skip runtime access when no reply handles are left, including during logout.
 CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
         c.scan = {};
+        const auto hookStatus = c.craftMute.Stop() ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
         if (!c.runner.HasHandles() && !c.upgradeRunner.HasHandles() && !c.craftRunner.HasHandles()) {
-            c.runner.Clear(); c.upgradeRunner.Clear(); c.craftRunner.Clear(); return Ok();
+            c.runner.Clear(); c.upgradeRunner.Clear(); c.craftRunner.Clear(); return hookStatus;
         }
         const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, CleanupRuntime, &c);
-        if (Succeeded(status)) return status;
+        if (Succeeded(status)) return hookStatus;
         const bool released = c.runner.ReleaseHandles(c.il2cpp) & c.upgradeRunner.ReleaseHandles(c.il2cpp) &
             c.craftRunner.ReleaseHandles(c.il2cpp);
-        return released ? Ok() : status;
+        return released ? hookStatus : status;
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 CabbirdStatusV1 RegisterCleanup(Context& c) {
@@ -2379,6 +2632,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         const auto extended = sdk::Host(host).Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID, 2);
         c->il2cpp = extended && extended->struct_size >= sizeof(*extended.get()) ? extended.get() : nullptr;
         c->lifecycle = Query<CabbirdGameLifecycleServiceV1>(host, CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID);
+        c->craftMute.service = Query<CabbirdUnityMethodHookServiceV1>(host, CABBIRD_UNITY_METHOD_HOOK_SERVICE_V1_ID);
         if (!c->core || !c->core->log || !c->core->plugin_directory ||
             !ui || !ui->button || !ui->button_enabled || !ui->button_selected || !ui->checkbox || !ui->checkbox_square ||
             !ui->slider_float || !ui->input_uint32 || !ui->text || !ui->same_line || !ui->separator || !ui->set_next_item_width ||
@@ -2437,7 +2691,7 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
         const auto title = c.text.Text("window.title", "Equip Helper");
         spec.title = StringView(title);
         spec.initial_width = 1040; spec.initial_height = 640;
-        spec.minimum_width = 640; spec.minimum_height = 320;
+        spec.minimum_width = 310; spec.minimum_height = 320;
         return c.windows->register_window(c.windows->user, &spec, &c.window);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
@@ -2445,7 +2699,7 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
 // Every step runs even when an earlier one fails; the first failure is returned.
 CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
     auto& c = *static_cast<Context*>(raw);
-    CabbirdStatusV1 result = Ok();
+    CabbirdStatusV1 result = c.craftMute.Stop() ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
     const auto keep = [&](const CabbirdStatusV1& status) {
         if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND && Succeeded(result)) result = status;
     };
@@ -2514,6 +2768,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         c.ticksOwner = 0;
         c.lastDrawAt = 0;
         c.excluded = {};
+        c.page = {};
         c.excludedVersion = {};
         c.derived = {};
         c.selections = {};
@@ -2537,7 +2792,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     d->name = StringView("Equip Helper");
     // Original EquipHelper, #283 and #291: Sakuya (GitHub: LA-Sakuya).
     d->author = StringView("Sakuya / CarolBicsi");
-    d->version = StringView("0.3.3");
+    d->version = StringView("0.3.5");
     d->struct_size = sizeof(*d);
     d->api_minor = CABBIRD_PLUGIN_API_V1_MINOR;
     d->on_load = Load;

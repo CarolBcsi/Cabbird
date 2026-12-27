@@ -103,11 +103,11 @@ cmake --build .build/windows-vs2022 --config RelWithDebInfo --target cabbird_pla
 预览使用普通窗口运行宿主管理界面，不附加游戏；`--frames=N` 使它绘制指定帧数后退出，
 `--palette=<name>` 选择主题。预览所需的字体、本地化、配置与内建插件由构建自动准备。
 
-### 外观插件同包对照
+### 组合插件与归档源码
 
-一次标准构建和安装即包含六个不同 ID 的外观插件。五个原版是独立的对照基线；`AppearanceSuite` 从这五套原生组件编译出单独的 DLL，有自己的 manifest、目录、Profile、设置和窗口状态，不需要先加载原版。新插件清单中的 `conflicts` 列出五个独立 ID。允许同包安装，不允许混合启用，切换及设置导入见[五合一与原版对照](../user-guide/built-in-plugins.md#五合一与原版对照)。
+构建、预览和安装只出两个组合入口。AppearanceSuite 从衣柜、宿舍外穿、特殊外观、模型替换和部件显隐的原生组件编译。KiboReleaseSuite 以放生为主，复用锁定和入库详情，随包带两份名称数据。两者独立注册，均不加载旧插件 DLL。manifest 的 conflicts 保留原 ID，防止升级时同时启用旧插件。迁移方法见[外观工具](../user-guide/built-in-plugins.md#外观工具五合一)和[奇波放生与家园](../user-guide/built-in-plugins.md#奇波放生与家园二合一)。
 
-后续外观 PR 与本地功能更新只进入 `plugins/AppearanceSuite`。若需改动原版共用的实现或资源，在五合一目录中分离相应实现或资源，并只替换五合一的构建输入，不反向修改对照版。
+新增外观实现只进 plugins/AppearanceSuite，放生和家园库存更新只进 plugins/KiboReleaseSuite。原七个组件的源码保留在 plugins 下，PlayerCoords 也仅留源码。归档目录 `archive/plugins` 保存 AutoMill、Capture 和旧版 Capture 引用的 C++ 实现及配置。完整原始源码可在提交 `e7fc244246789b13b6e4b69baf4d7b53a80753c0` 的 `plugins/` 下查阅。历史脚本只保留 Git 记录。归档和开发者 LuaConsole 不参与生产编译或打包。石磨、自动捕捉和坐标显示分别由 HomeAutomation、RouteCapture 和 PlayerTeleport 提供。
 
 ## 本机验证
 

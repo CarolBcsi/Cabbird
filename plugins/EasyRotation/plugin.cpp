@@ -2,6 +2,7 @@
 // Easy Rotation by Cabbird / Compeador (#155, #226). Native C++ port by CarolBicsi.
 // Chiyo S0: CabbirdAP/Cabbird #288 by GitHub qingsiweisan (6c98fa3, Git: qisiweisan).
 #include "cabbird/plugin_support/automation.hpp"
+#include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "cabbird/sdk/services/unity_method_hook.h"
@@ -1992,7 +1993,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
-        if (!ui || ui->struct_size < sizeof(*ui) || !ui->checkbox || !ui->text) return;
+        if (!ui || ui->struct_size < cabbird::plugins::kUiPrefixBytes || !ui->checkbox || !ui->text) return;
         const bool developer = ui->developer_mode_enabled && ui->developer_mode_enabled(ui->user) != 0;
         const WindowFrame frame(c.windows, c.window);
         if (!frame) return;
@@ -2270,6 +2271,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.easy-rotation"), StringView("Easy Rotation"), StringView("Cabbird / Compeador / ken1882 / qingsiweisan / CarolBicsi"),
-        StringView("1.2.2"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("1.2.3"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

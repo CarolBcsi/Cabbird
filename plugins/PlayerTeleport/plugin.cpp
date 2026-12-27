@@ -1,4 +1,5 @@
 #include "cabbird/plugin_support/spatial.hpp"
+#include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "cabbird/sdk/services/player_motion.h"
@@ -33,7 +34,7 @@ struct Settings {
     int snapGround{}, closeMap{1}, mapGround{1};
     std::uint32_t mapKey{}, pointPage{};
     std::string pointFile{"teleport-points.json"};
-    std::string pointFilter;
+    std::string pointFilter, roleFilter, markFilter;
     std::array<double, 3> position{}, rotation{};
     std::uint32_t page{}, pageSize{8}, trackedKey{}, tracedKey{}, sideKey{};
     float width{600}, height{670};
@@ -42,6 +43,7 @@ struct Settings {
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, relative, setRotation, trackRoles, crossMap,
                                                 snapGround, closeMap, mapGround, mapKey, pointFile, pointFilter, pointPage,
+                                                roleFilter, markFilter,
                                                 position, rotation, page, pageSize, trackedKey, tracedKey, sideKey,
                                                 width, height, watchCoordinates)
 Json Schema() {
@@ -65,6 +67,8 @@ Json Schema() {
                          {"width", NumberSchema(100, 8192)},
                          {"height", NumberSchema(100, 8192)}});
     // Existing version-2 documents predate the new optional settings.
+    for (const auto* key : {"roleFilter", "markFilter"})
+        schema["properties"][key] = Json{{"type", "string"}, {"maxLength", 160}};
     auto& required = schema["required"];
     for (const auto* key : {"watchCoordinates", "snapGround", "closeMap", "mapGround", "mapKey", "pointFile", "pointFilter", "pointPage"})
         std::erase_if(required.get_ref<Json::array_t&>(), [&](const auto& value) { return value == key; });
@@ -74,6 +78,7 @@ bool Valid(const Settings& s) {
     return Toggle(s.relative) && Toggle(s.setRotation) && Toggle(s.trackRoles) && Toggle(s.watchCoordinates) &&
            Toggle(s.crossMap) && Toggle(s.snapGround) && Toggle(s.closeMap) && Toggle(s.mapGround) && s.mapKey <= 255 &&
            !s.pointFile.empty() && s.pointFile.size() <= 240 && s.pointFilter.size() <= 160 && s.pointPage <= 10000 &&
+           s.roleFilter.size() <= 160 && s.markFilter.size() <= 160 &&
            InRange(s.position, -1e6, 1e6) && InRange(s.rotation, -1e6, 1e6) && s.page <= 1000000 &&
            s.pageSize >= 1 && s.pageSize <= 64 && Range(s.width, 100, 8192) && Range(s.height, 100, 8192) &&
            s.trackedKey <= 255 && s.tracedKey <= 255 && s.sideKey <= 255;
@@ -116,13 +121,17 @@ struct MarkRows {
     std::weak_ptr<const List> source;
     std::array<double, 3> origin{};
     std::uint32_t scene{};
-    std::array<Row, 12> rows{};
+    std::vector<Row> rows;
+    std::string filter;
+    std::size_t sortedCount{};
 
     std::span<const Row> Select(const std::shared_ptr<const List>& marks, std::uint32_t currentScene,
-                                const std::array<double, 3>& position) {
-        const auto shown = std::min(rows.size(), marks->size());
-        if (scene == currentScene && origin == position && source.lock() == marks)
-            return {rows.data(), shown};
+                                const std::array<double, 3>& position, std::size_t limit = 12,
+                                std::string_view query = {}) {
+        const auto shown = std::min(limit, marks->size());
+        if (scene == currentScene && origin == position && source.lock() == marks &&
+            filter == query && sortedCount == shown) return rows;
+        rows.resize(shown);
 
         // Scene 101 can also be stored as map 101000. Keep the old fallback
         // when no marker matches the current scene in either format.
@@ -131,6 +140,9 @@ struct MarkRows {
         };
         const bool separate = currentScene != 0 && std::any_of(marks->begin(), marks->end(), here);
         auto candidates = std::views::iota(std::size_t{}, marks->size()) |
+            std::views::filter([&](std::size_t i) {
+                return query.empty() || (*marks)[i].notes.find(query) != std::string::npos;
+            }) |
             std::views::transform([&](std::size_t i) -> Row {
                 const auto& m = (*marks)[i];
                 if (separate && !here(m)) return {-1.0, i};
@@ -139,16 +151,19 @@ struct MarkRows {
                 const auto dz = m.position[2] - position[2];
                 return {dx * dx + dy * dy + dz * dz, i};
             });
-        std::ranges::partial_sort_copy(candidates, rows, [](const Row& a, const Row& b) {
+        const auto sorted = std::ranges::partial_sort_copy(candidates, rows, [](const Row& a, const Row& b) {
             if ((a.first < 0) != (b.first < 0)) return a.first >= 0;
             return a < b;
         });
-        for (std::size_t i{}; i < shown; ++i)
+        rows.erase(sorted.out, rows.end());
+        filter = query;
+        sortedCount = shown;
+        for (std::size_t i{}; i < rows.size(); ++i)
             if (rows[i].first >= 0) rows[i].first = std::sqrt(rows[i].first);
         source = marks;
         scene = currentScene;
         origin = position;
-        return {rows.data(), shown};
+        return rows;
     }
 };
 enum class PointFileOperation { Import, Export, OpenDirectory };
@@ -176,6 +191,8 @@ struct Context {
     const CabbirdStorageServiceV1* storage{};
     const CabbirdSchedulerServiceV1* scheduler{};
     player_teleport::SavedPoints savedPoints;
+    std::optional<player_teleport::SavedPoint> removingPoint;
+    std::size_t markPage{};
     player_teleport::PointHotkeys pointKeys;
     const CabbirdInputServiceV1* input{};
     player_teleport::MapClick mapClick; // Game domain only
@@ -205,6 +222,10 @@ struct Context {
     int cursorPollFrames{};
     std::mutex settingsMutex;
     Settings settings, effective;
+    // Invalid edits stay visible without replacing usable coordinates in the saved profile.
+    std::optional<std::array<double, 3>> invalidPosition, invalidRotation;
+    int selectedTab{};
+    bool compactTabs{}, showTargetDetails{};
     // Cabbird's archived PlayerCoords reading. Protected by settingsMutex,
     // independent of the live Model used for targeting and movement.
     CabbirdUnityPlayerSnapshotV1 coordinateReading{sizeof(coordinateReading)};
@@ -405,6 +426,7 @@ void ReportMoveFailure(Context& c, MoveState state) {
     LogFailure(c, message);
 }
 void Queue(Context& c, const Model& model, std::uint64_t entity, bool controlled) {
+    if (c.invalidPosition || (c.effective.setRotation && c.invalidRotation)) return;
     if (!controlled && (!model.identities || !model.identities->contains(entity)))
         return;
     bool expected = false;
@@ -710,7 +732,9 @@ bool UpdateExtras(Context& c, const CabbirdUnityPlayerSnapshotV1& player, double
                   std::optional<player_teleport::MapClick::Pixel> ctrlClick) {
     const bool live = PlayerValid(player);
     if (const auto name = c.savePointName.exchange({})) {
-        if (live) {
+        if (name->find_first_not_of(" \t\r\n") == name->npos)
+            ExtraFailure(c, c.text.Text("points.enter_name", "Enter a point name before saving"));
+        else if (live) {
             MapCall world{c, MapOperation::CurrentWorld};
             if (CallMap(world)) {
                 try {
@@ -833,6 +857,10 @@ void CABBIRD_CALL PointFileTask(void* raw, CabbirdGenerationHandleV1) noexcept {
     c.fileBusy.store(false);
 }
 void QueuePointFile(Context& c, PointFileOperation operation) {
+    if (operation != PointFileOperation::OpenDirectory && !c.pointFile[0]) {
+        ExtraFailure(c, c.text.Text("points.enter_file", "Enter a file name before importing or exporting"));
+        return;
+    }
     bool expected = false;
     if (!c.scheduler || !c.scheduler->schedule || !c.storage ||
         !c.fileBusy.compare_exchange_strong(expected, true)) return;
@@ -860,14 +888,14 @@ CabbirdStatusV1 BindFeatureHotkeys(Context& c, const CabbirdHostApiV1* host) {
         return FeatureHotkeys::Entry{id,key,english,{},{},std::move(run),binding};
     };
     return c.hotkeys.Bind(host,c.text,{
-        toggle("relative","settings.relative","Relative to the current world pivot",&Settings::relative),
-        toggle("rotation","settings.set_rotation","Also set world rotation",&Settings::setRotation),
+        toggle("relative","settings.relative","Move relative to the current position",&Settings::relative),
+        toggle("rotation","settings.set_rotation","Set rotation as well",&Settings::setRotation),
         toggle("track-roles","settings.track_roles","Track roles every 5 seconds",&Settings::trackRoles),
-        toggle("cross-map","settings.cross_map","Let the game take the player to another map",&Settings::crossMap),
+        toggle("cross-map","settings.cross_map","Auto-confirm map changes for main tasks",&Settings::crossMap),
         toggle("snap-ground","settings.snap-ground","Snap to ground",&Settings::snapGround),
         toggle("close-map","settings.close-map","Close map after teleport",&Settings::closeMap),
         action("read-position","action.use_current","Use current world position",[&c]{c.readPositionRequested.store(true);}),
-        action("teleport","action.teleport","Teleport controlled player",[&c]{c.coordinateTeleportRequested.store(true);}),
+        action("teleport","action.teleport","Teleport my character",[&c]{c.coordinateTeleportRequested.store(true);}),
         action("refresh-roles","roles.rescan","Refresh role list",[&c]{c.rescan.store(true);}),
         action("read-tracked","tracked.read","Read tracked target position",[&c]{c.readTracked.store(true);}),
         action("tracked","hotkeys.action-tracked","Read and teleport to tracked target",[&c]{c.hotkeyTeleport.store(true);},c.settings.trackedKey),
@@ -1961,6 +1989,7 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
             if (live) {
                 std::scoped_lock lock(c.settingsMutex);
                 c.settings.relative = c.effective.relative = 0;
+                c.invalidPosition.reset();
                 std::copy(player.position,player.position+3,c.settings.position.begin());
                 SaveSettingsLocked(c);
             } else LogFailure(c,c.text.Text("error.no_player","A controlled player is required"));
@@ -2364,6 +2393,42 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
     } catch (...) {
     }
 }
+void DrawPlayerText(const CabbirdUiServiceV1* ui, CabbirdStringViewV1 value) {
+    if (ui->struct_size >= offsetof(CabbirdUiServiceV1, text_wrapped) + sizeof(ui->text_wrapped) && ui->text_wrapped)
+        ui->text_wrapped(ui->user, value);
+    else ui->text(ui->user, value);
+}
+
+bool DrawSearch(Context& c, const std::string& label, std::string& query, std::string_view scope) {
+    const auto* ui = c.ui;
+    if (!ui->input_text) return false;
+    std::array<char, 161> edit{};
+    std::copy(query.begin(), query.end(), edit.begin());
+    bool changed = ui->input_text(ui->user, StringView(label), edit.data(), edit.size(), 0) != 0;
+    if (changed) query = edit.data();
+    if (!query.empty()) {
+        if (ui->same_line) ui->same_line(ui->user, 0, 8);
+        if (ui->button_enabled(ui->user, StringView(c.text.Label("points.clear_filter", "Clear filter", scope)), 0, 0, 1)) {
+            query.clear();
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+class PlayerList {
+public:
+    PlayerList(const CabbirdUiServiceV1* ui, const std::string& id, std::size_t count)
+        : ui_(count > 3 && ui->begin_child && ui->end_child ? ui : nullptr) {
+        visible_ = !ui_ || ui_->begin_child(ui_->user, StringView(id), 0, 315, 0);
+    }
+    ~PlayerList() { if (ui_) ui_->end_child(ui_->user); }
+    explicit operator bool() const { return visible_; }
+private:
+    const CabbirdUiServiceV1* ui_;
+    bool visible_;
+};
+
 void DrawManualTab(Context& c, const Model* model, bool live, bool available) {
     auto& s = c.settings;
     const auto* ui = c.ui;
@@ -2376,78 +2441,94 @@ void DrawManualTab(Context& c, const Model* model, bool live, bool available) {
         const auto x = Number(reading.position[0]);
         const auto y = Number(reading.position[1]);
         const auto z = Number(reading.position[2]);
-        ui->text(ui->user, StringView(s.watchCoordinates
-            ? Format(c.text, "snapshot.current", "Current world pivot: ({0}, {1}, {2})", {x,y,z})
-            : Format(c.text, "snapshot.held", "Held world pivot: ({0}, {1}, {2})", {x,y,z})));
+        DrawPlayerText(ui, StringView(s.watchCoordinates
+            ? Format(c.text, "snapshot.current", "Current position ({0}, {1}, {2})", {x,y,z})
+            : Format(c.text, "snapshot.held", "Last reading ({0}, {1}, {2})", {x,y,z})));
         if ((reading.flags & CABBIRD_UNITY_PLAYER_V1_HAS_BOUNDS) && ValidVector(reading.bounds_center))
-            ui->text(ui->user, StringView(Format(c.text, "snapshot.bounds", "Box center: ({0}, {1}, {2})",
+            DrawPlayerText(ui, StringView(Format(c.text, "snapshot.bounds", "Character center ({0}, {1}, {2})",
                 {Number(reading.bounds_center[0]), Number(reading.bounds_center[1]), Number(reading.bounds_center[2])})));
     } else {
-        ui->text(ui->user, StringView(c.text.Text("snapshot.empty", "World pivot: --")));
+        DrawPlayerText(ui, StringView(c.text.Text("snapshot.empty", "Current position unavailable")));
     }
-    DrawToggle(c,"settings.relative","Relative to the current world pivot",&Settings::relative);
-    ui->input_double(ui->user, StringView(c.text.Text("settings.x", "X")), &s.position[0], 0, 0);
-    ui->input_double(ui->user, StringView(c.text.Text("settings.y", "Y (up)")), &s.position[1], 0, 0);
-    ui->input_double(ui->user, StringView(c.text.Text("settings.z", "Z")), &s.position[2], 0, 0);
+    DrawToggle(c,"settings.relative","Move relative to the current position",&Settings::relative);
+    auto position = c.invalidPosition.value_or(s.position);
+    ui->input_double(ui->user, StringView(c.text.Text("settings.x", "X")), &position[0], 0, 0);
+    ui->input_double(ui->user, StringView(c.text.Text("settings.y", "Y (up)")), &position[1], 0, 0);
+    ui->input_double(ui->user, StringView(c.text.Text("settings.z", "Z")), &position[2], 0, 0);
     if (ui->button_enabled(ui->user,
-                           StringView(c.text.Text("action.use_current", "Use current world position")), 0, 0,
-                           live)) {
+                           StringView(c.text.Text("action.use_current", "Use current world position")), 0, 0, live)) {
         s.relative = 0;
         c.effective.relative = 0;
-        std::copy(model->player.position, model->player.position + 3, s.position.begin());
+        std::copy_n(model->player.position, 3, position.begin());
     }
+    if (InRange(position, -1e6, 1e6)) {
+        s.position = position;
+        c.invalidPosition.reset();
+    } else c.invalidPosition = position;
     DrawToggle(c,"settings.snap-ground","Snap to ground",&Settings::snapGround);
-    DrawToggle(c,"settings.set_rotation","Also set world rotation",&Settings::setRotation);
+    DrawToggle(c,"settings.set_rotation","Set rotation as well",&Settings::setRotation);
     if (s.setRotation) {
-        ui->input_double(ui->user, StringView(c.text.Text("settings.rx", "Euler X (degrees)")),
-                         &s.rotation[0], 0, 0);
-        ui->input_double(ui->user, StringView(c.text.Text("settings.ry", "Euler Y (degrees)")),
-                         &s.rotation[1], 0, 0);
-        ui->input_double(ui->user, StringView(c.text.Text("settings.rz", "Euler Z (degrees)")),
-                         &s.rotation[2], 0, 0);
+        auto rotation = c.invalidRotation.value_or(s.rotation);
+        ui->input_double(ui->user, StringView(c.text.Text("settings.rx", "X rotation (degrees)")), &rotation[0], 0, 0);
+        ui->input_double(ui->user, StringView(c.text.Text("settings.ry", "Y rotation (degrees)")), &rotation[1], 0, 0);
+        ui->input_double(ui->user, StringView(c.text.Text("settings.rz", "Z rotation (degrees)")), &rotation[2], 0, 0);
+        if (InRange(rotation, -1e6, 1e6)) {
+            s.rotation = rotation;
+            c.invalidRotation.reset();
+        } else c.invalidRotation = rotation;
+    } else c.invalidRotation.reset();
+    if (c.invalidPosition || c.invalidRotation) {
+        available = false;
+        DrawPlayerText(ui, StringView(c.text.Text("settings.invalid", "Use values from -1,000,000 to 1,000,000 for each coordinate and rotation")));
     }
-    if (ui->button_enabled(ui->user, StringView(c.text.Text("action.teleport", "Teleport controlled player")),
+    if (ui->button_enabled(ui->user, StringView(c.text.Text("action.teleport", "Teleport my character")),
                            0, 0, available && c.teleport))
         Queue(c, *model, model->player.entity_id, true);
     ui->separator(ui->user);
-    ui->text(ui->user, StringView(c.text.Text("roles.title", "Other player and role entities")));
+    DrawPlayerText(ui, StringView(c.text.Text("roles.title", "Other characters")));
     DrawToggle(c,"settings.track_roles","Track roles every 5 seconds",&Settings::trackRoles);
     if (ui->button_enabled(ui->user, StringView(c.text.Text("roles.rescan", "Refresh role list")), 0, 0,
                            live && c.entities))
         c.rescan.store(true);
-    ui->input_uint32(ui->user, StringView(c.text.Text("settings.page_size", "Rows per page")), &s.pageSize, 1,
-                     4);
+    if (ui->input_uint32(ui->user, StringView(c.text.Text("settings.page_size", "Rows per page (1-64)")), &s.pageSize, 1, 4))
+        s.page = 0;
     s.pageSize = std::clamp(s.pageSize, 1u, 64u);
     const auto roles = model ? model->roles : nullptr;
-    if (roles) {
-        const auto count = roles->rows.size();
-        const auto pages = std::max<std::size_t>(1, (count + s.pageSize - 1) / s.pageSize);
-        const auto page = std::min<std::size_t>(s.page, pages - 1);
-        ui->text(ui->user, StringView(Format(
-                               c.text, "roles.page", "Page {0}/{1}; {2} role entities",
-                               {std::to_string(page + 1), std::to_string(pages), std::to_string(count)})));
-        for (std::size_t index = page * s.pageSize; index < std::min(count, (page + 1) * s.pageSize);
-             ++index) {
-            const auto& row = roles->rows[index];
-            if (live && row.entity.entity_id == model->player.entity_id)
-                continue;
-            const auto id = std::to_string(row.entity.entity_id);
-            const auto label = row.label.empty() ? c.text.Text("roles.unnamed", "Unnamed role") : row.label;
-            ui->text(ui->user, StringView(label));
-            const auto button = c.text.Label("roles.move", "Move this role", "role-" + id);
-            const bool valid = (row.entity.flags & CABBIRD_UNITY_ENTITY_V1_VALID) &&
-                               !(row.entity.flags & CABBIRD_UNITY_ENTITY_V1_STALE) && row.entity.entity_data;
-            if (ui->button_enabled(ui->user, StringView(button), 0, 0,
-                                   available && c.transforms && c.mover.Available() && valid &&
-                                       model->identities && model->identities->contains(row.entity.entity_id)))
-                Queue(c, *model, row.entity.entity_id, false);
-        }
-        if (ui->button_enabled(ui->user, StringView(c.text.Text("table.previous", "Previous page")), 0, 0,
-                               page > 0))
-            s.page = static_cast<std::uint32_t>(page - 1);
-        if (ui->button_enabled(ui->user, StringView(c.text.Text("table.next", "Next page")), 0, 0,
-                               page + 1 < pages))
-            s.page = static_cast<std::uint32_t>(page + 1);
+    if (!roles) return;
+    if (DrawSearch(c, c.text.Text("roles.search", "Find character"), s.roleFilter, "role-filter")) s.page = 0;
+    const auto unnamed = c.text.Text("roles.unnamed", "Unnamed role");
+    std::vector<const EntityRow*> shown;
+    shown.reserve(roles->rows.size());
+    for (const auto& row : roles->rows) {
+        if (row.entity.entity_id == model->player.entity_id) continue;
+        const auto& name = row.label.empty() ? unnamed : row.label;
+        if (s.roleFilter.empty() || name.find(s.roleFilter) != name.npos) shown.push_back(&row);
+    }
+    if (shown.empty()) {
+        DrawPlayerText(ui, StringView(s.roleFilter.empty()
+            ? c.text.Text("roles.empty", "No other characters nearby. Try refreshing")
+            : c.text.Text("roles.no_matches", "No matching characters")));
+        s.page = 0;
+        return;
+    }
+    std::size_t page = s.page;
+    DrawPageControls(ui, c.text, shown.size(), s.pageSize, page, "player-roles-page");
+    s.page = static_cast<std::uint32_t>(page);
+    const auto first = page * s.pageSize;
+    const auto stop = std::min(shown.size(), first + s.pageSize);
+    const PlayerList list(ui, "player-roles-" + std::to_string(page), stop - first);
+    if (!list) return;
+    for (auto index = first; index < stop; ++index) {
+        const auto& row = *shown[index];
+        if (index != first) ui->separator(ui->user);
+        DrawPlayerText(ui, StringView(row.label.empty() ? unnamed : row.label));
+        const auto button = c.text.Label("roles.move", "Move using the coordinates above", "role-" + std::to_string(row.entity.entity_id));
+        const bool valid = (row.entity.flags & CABBIRD_UNITY_ENTITY_V1_VALID) &&
+                           !(row.entity.flags & CABBIRD_UNITY_ENTITY_V1_STALE) && row.entity.entity_data;
+        if (ui->button_enabled(ui->user, StringView(button), 0, 0,
+                               available && c.transforms && c.mover.Available() && valid &&
+                                   model->identities && model->identities->contains(row.entity.entity_id)))
+            Queue(c, *model, row.entity.entity_id, false);
     }
 }
 std::string TrackedStateText(Context& c, TrackedTarget::Status status) {
@@ -2526,7 +2607,7 @@ void DrawTrackedTab(Context& c, const Model* model, bool live, bool available) {
     const bool can_read = live && c.mapIl2cpp;
     const bool can_teleport = available && c.teleport != nullptr && model != nullptr;
     const auto section = [&](const char* key, const char* fallback) {
-        ui->text(ui->user, StringView(c.text.Text(key, fallback)));
+        DrawPlayerText(ui, StringView(c.text.Text(key, fallback)));
     };
 
     // Built-in traced object: whatever the game itself is tracking as a node.
@@ -2535,25 +2616,30 @@ void DrawTrackedTab(Context& c, const Model* model, bool live, bool available) {
                            StringView(c.text.Text("tracked.read", "Read tracked target position")), 0, 0,
                            can_read))
         c.readTracked.store(true);
-    ui->text(ui->user, StringView(Format(c.text, "tracked.name", "Name: {0}",
-                                         {target && !target->name.empty() ? target->name : empty})));
-    const auto position = tracking
-                              ? Format(c.text, "tracked.position_value", "({0}, {1}, {2})",
-                                       {Number(target->position[0]), Number(target->position[1]),
-                                        Number(target->position[2])})
-                              : empty;
-    ui->text(ui->user, StringView(Format(c.text, "tracked.position", "Position: {0}", {position})));
-    const auto node = tracking
-                          ? Format(c.text, "tracked.node", "Node: id {0} / type {1} / map {2} / scene {3}",
-                                   {std::to_string(target->id), std::to_string(target->node_type),
-                                    std::to_string(target->world_map_id), std::to_string(target->scene_id)})
-                          : Format(c.text, "tracked.node_none", "Node: {0}", {empty});
-    ui->text(ui->user, StringView(node));
-    ui->text(ui->user,
-             StringView(Format(c.text, "tracked.state", "State: {0}",
-                               {TrackedStateText(c, target ? target->status : TrackedTarget::Status::NotRead)})));
-    const bool target_ready = tracking && model != nullptr && TrackedPositionReady(*target) &&
+    const bool target_ready = tracking && model && TrackedPositionReady(*target) &&
                               target->generation == model->player.generation;
+    if (tracking) {
+        if (!target->name.empty())
+            DrawPlayerText(ui, StringView(Format(c.text, "tracked.name", "Name: {0}", {target->name})));
+        if (target_ready) {
+            const auto position = Format(c.text, "tracked.position_value", "({0}, {1}, {2})",
+                                        {Number(target->position[0]), Number(target->position[1]), Number(target->position[2])});
+            DrawPlayerText(ui, StringView(Format(c.text, "tracked.position", "Position: {0}", {position})));
+        } else {
+            DrawPlayerText(ui, StringView(c.text.Text("tracked.stale", "Read the target again to update its position")));
+        }
+        if (ui->button_enabled(ui->user, StringView(c.showTargetDetails
+            ? c.text.Text("tracked.collapse", "Hide target details")
+            : c.text.Text("tracked.details", "Show target details")), 0, 0, 1))
+            c.showTargetDetails = !c.showTargetDetails;
+        if (c.showTargetDetails) {
+            DrawPlayerText(ui, StringView(Format(c.text, "tracked.node", "Target {0} · Type {1} · Map {2} · Scene {3}",
+                {std::to_string(target->id), std::to_string(target->node_type),
+                 std::to_string(target->world_map_id), std::to_string(target->scene_id)})));
+        }
+    }
+    if (target && (!target_ready || c.showTargetDetails))
+        DrawPlayerText(ui, StringView(Format(c.text, "tracked.state", "State: {0}", {TrackedStateText(c, target->status)})));
     if (ui->button_enabled(
             ui->user,
             StringView(c.text.Text("tracked.teleport", "Teleport controlled player to tracked target")), 0, 0,
@@ -2568,23 +2654,23 @@ void DrawTrackedTab(Context& c, const Model* model, bool live, bool available) {
         const bool valid = side ? c.sideTargetValid.load() : c.tracedTargetValid.load();
         const auto name = side ? c.sideTargetName.load() : c.tracedTargetName.load();
         const auto label = name && !name->empty() ? *name : std::string();
-        if (!label.empty()) ui->text(ui->user, StringView(label));
+        if (!label.empty()) DrawPlayerText(ui, StringView(label));
         if (valid) {
-            ui->text(ui->user, StringView(Format(c.text, "tracked.target_line", "Task #{0}   X {1}   Y {2}   Z {3}",
+            DrawPlayerText(ui, StringView(Format(c.text, "tracked.target_line", "Task #{0}   X {1}   Y {2}   Z {3}",
                 {std::to_string(task), Number(side ? c.sideTargetX.load() : c.tracedTargetX.load()),
                  Number(side ? c.sideTargetY.load() : c.tracedTargetY.load()),
                  Number(side ? c.sideTargetZ.load() : c.tracedTargetZ.load())})));
         } else if (task > 0) {
-            ui->text(ui->user, StringView(Format(c.text, "tracked.target_line_only",
+            DrawPlayerText(ui, StringView(Format(c.text, "tracked.target_line_only",
                 "Task #{0} has no available position", {std::to_string(task)})));
         } else {
-            ui->text(ui->user, StringView(c.text.Text("tracked.target_none", "No target read yet")));
+            DrawPlayerText(ui, StringView(c.text.Text("tracked.target_none", "No target read yet")));
         }
         // The task stands in another map, so the game has to take the player
         // there. The game asks the player first; the plugin answers that
         // question by itself.
         if (!side && c.tracedTargetCrossMap.load() && valid)
-            ui->text(ui->user, StringView(c.text.Text("tracked.other_map", "The task stands in another map")));
+            DrawPlayerText(ui, StringView(c.text.Text("tracked.other_map", "The task stands in another map")));
         if (ui->button_enabled(
                 ui->user,
                 StringView(side ? c.text.Text("tracked.teleport_side", "Teleport to side task")
@@ -2594,7 +2680,7 @@ void DrawTrackedTab(Context& c, const Model* model, bool live, bool available) {
     };
 
     // Whether the game is asked to take the player to another map.
-    DrawToggle(c,"settings.cross_map","Let the game take the player to another map",&Settings::crossMap);
+    DrawToggle(c,"settings.cross_map","Auto-confirm map changes for main tasks",&Settings::crossMap);
 
     section("tracked.section_main_task", "Main task target");
     if (ui->button_enabled(ui->user, StringView(c.text.Text("tracked.read_main_task", "Read main task")), 0, 0,
@@ -2619,26 +2705,35 @@ void DrawTrackedTab(Context& c, const Model* model, bool live, bool available) {
     ui->separator(ui->user);
     // Player-placed map markers live in MapStore.m_markInfoDic, which the node reader never sees.
     section("tracked.section_marks", "Map markers");
-    {
-        const auto hereMap = c.currentMapId.load();
-        ui->text(ui->user,
-                 StringView(Format(c.text, "tracked.current_map", "Current map: {0}",
-                                   {hereMap != 0 ? std::to_string(hereMap) : empty})));
-    }
+    if (const auto hereMap = c.currentMapId.load())
+        DrawPlayerText(ui, StringView(Format(c.text, "tracked.current_map", "Current map {0}", {std::to_string(hereMap)})));
     if (ui->button_enabled(ui->user, StringView(c.text.Text("tracked.read_marks", "Read map markers")), 0, 0,
                            can_read))
         c.readMarks.store(true);
     const auto marks = c.marks.load();
     if (marks && !marks->empty()) {
-        ui->text(ui->user, StringView(Format(c.text, "tracked.marks_count", "Map markers: {0}",
+        DrawPlayerText(ui, StringView(Format(c.text, "tracked.marks_count", "Map markers: {0}",
                                              {std::to_string(marks->size())})));
         CabbirdUnityPlayerSnapshotV1 here = model != nullptr ? model->player : ReadPlayer(c.player);
         if (!PlayerValid(here)) here = ReadPlayer(c.player);
         const bool has_player = PlayerValid(here);
         std::array<double, 3> origin{};
         if (has_player) std::copy_n(here.position, 3, origin.begin());
-        const auto ordered = c.markRows.Select(marks, c.currentMapId.load(), origin);
-        for (std::size_t index{}; index < ordered.size(); ++index) {
+        if (DrawSearch(c, c.text.Text("tracked.filter", "Find marker"), c.settings.markFilter, "mark-filter")) c.markPage = 0;
+        const auto ordered = c.markRows.Select(marks, c.currentMapId.load(), origin, marks->size(), c.settings.markFilter);
+        if (ordered.empty()) {
+            DrawPlayerText(ui, StringView(c.text.Text("tracked.no_matches", "No matching markers")));
+            c.markPage = 0;
+            return;
+        }
+        constexpr std::size_t perPage = 12;
+        DrawPageControls(ui, c.text, ordered.size(), perPage, c.markPage, "player-marks");
+        const auto first = c.markPage * perPage;
+        const auto stop = std::min(first + perPage, ordered.size());
+        const PlayerList list(ui, "player-markers-" + std::to_string(c.markPage), stop - first);
+        if (!list) return;
+        for (auto index = first; index < stop; ++index) {
+            if (index != first) ui->separator(ui->user);
             const auto [distance, row] = ordered[index];
             const std::pair<double, const MapMark&> entry{distance, (*marks)[row]};
             auto label = Format(c.text, "tracked.mark_entry", "{0}. [map {1}] {2} ({3}, {4}, {5})",
@@ -2650,9 +2745,7 @@ void DrawTrackedTab(Context& c, const Model* model, bool live, bool available) {
                 label += " " + Format(c.text, "tracked.mark_distance", "{0} m", {Number(entry.first)});
             else if (entry.first < 0.0)
                 label += " " + c.text.Text("tracked.mark_other_map", "(another map)");
-            ui->text(ui->user, StringView(label));
-            if (ui->same_line)
-                ui->same_line(ui->user, 0.0f, 8.0f);
+            DrawPlayerText(ui, StringView(label));
             std::string button = c.text.Text("tracked.teleport_mark", "Teleport");
             button += "###player-teleport.mark." + std::to_string(entry.second.map_id) + "." +
                 std::to_string(entry.second.mark_id);
@@ -2665,6 +2758,8 @@ void DrawTrackedTab(Context& c, const Model* model, bool live, bool available) {
                 c.markTeleport.store(true);
             }
         }
+    } else if (marks) {
+        DrawPlayerText(ui, StringView(c.text.Text("tracked.no_marks", "No markers found. Add one on the map and read again")));
     }
 }
 void DrawMapKey(Context& c, bool selected) {
@@ -2673,16 +2768,16 @@ void DrawMapKey(Context& c, bool selected) {
     if (binding && binding->virtual_key) {
         const auto key = c.pointKeys.KeyName(*binding);
         if (!active) {
-            c.ui->text(c.ui->user, StringView(Format(c.text, "map.key-unavailable",
+            DrawPlayerText(c.ui, StringView(Format(c.text, "map.key-unavailable",
                 "{0} is inactive. Check for a conflict in Hotkeys or saved points", {key})));
             return;
         }
         const auto hint = selected
             ? Format(c.text, "map.click-key", "Click the world map, then press {0}", {key})
             : Format(c.text, "map.cursor-key", "Hover over the map and press {0}", {key});
-        c.ui->text(c.ui->user, StringView(hint));
+        DrawPlayerText(c.ui, StringView(hint));
     } else {
-        c.ui->text(c.ui->user, StringView(c.text.Text("map.bind", "Choose a key in Hotkeys")));
+        DrawPlayerText(c.ui, StringView(c.text.Text("map.bind", "Choose a key in Hotkeys")));
     }
 }
 
@@ -2692,7 +2787,7 @@ void DrawSelectedTab(Context& c, bool available) {
     DrawToggle(c,"settings.map-ground","Snap map teleports to ground",&Settings::mapGround);
     DrawToggle(c,"settings.close-map","Close map after teleport",&Settings::closeMap);
     if (const auto point = c.selectedMapPoint.load()) {
-        ui->text(ui->user, StringView(Format(c.text, "map.picked", "Selected  X {0}   Z {1}",
+        DrawPlayerText(ui, StringView(Format(c.text, "map.picked", "Selected  X {0}   Z {1}",
             {Number(point->position[0]), Number(point->position[2])})));
     }
     if (ui->button_enabled(ui->user, StringView(c.text.Text("action.map-selected", "Teleport to selected map point")),
@@ -2706,7 +2801,7 @@ void DrawMapTab(Context& c, bool available) {
         const auto hint = c.ctrlClick.Bound()
             ? c.text.Text("map.ctrl-click", "Ctrl + left click on the map to teleport")
             : c.text.Text("map.ctrl-conflict", "Ctrl + left click is unavailable, check for hotkey conflicts");
-        ui->text(ui->user, StringView(hint));
+        DrawPlayerText(ui, StringView(hint));
     }
     DrawMapKey(c, false);
     DrawToggle(c,"settings.map-ground","Snap map teleports to ground",&Settings::mapGround);
@@ -2720,20 +2815,26 @@ void DrawPointsTab(Context& c, bool live, bool available) {
     if (!ui->input_text) return;
     ui->input_text(ui->user, StringView(c.text.Text("points.name", "Point name")),
                    c.pointName.data(), c.pointName.size(), 0);
+    const auto points = c.savedPoints.Snapshot();
+    const std::string_view name(c.pointName.data());
+    const bool named = name.find_first_not_of(" \t\r\n") != name.npos;
+    if (named && std::any_of(points->begin(), points->end(), [&](const auto& point) { return point.name == name; }))
+        DrawPlayerText(ui, StringView(c.text.Text("points.duplicate", "Saving updates a point with the same name on this map")));
     if (ui->button_enabled(ui->user, StringView(c.text.Text("points.save", "Save current position")),
-                           0, 0, live))
-        c.savePointName.store(std::make_shared<const std::string>(c.pointName.data()));
+                           0, 0, live && named))
+        c.savePointName.store(std::make_shared<const std::string>(name));
     ui->separator(ui->user);
-    ui->input_text(ui->user, StringView(c.text.Text("points.file", "Relative point file (.json / .tp)")),
+    ui->input_text(ui->user, StringView(c.text.Text("points.file", "File (.json / .tp)")),
                    c.pointFile.data(), c.pointFile.size(), 0);
-    c.settings.pointFile = c.pointFile.data();
+    if (c.pointFile[0]) c.settings.pointFile = c.pointFile.data();
+    else DrawPlayerText(ui, StringView(c.text.Text("points.enter_file", "Enter a file name before importing or exporting")));
     const bool file_available = !c.fileBusy.load() && c.storage && c.scheduler;
     if (ui->button_enabled(ui->user, StringView(c.text.Text("points.import", "Import points")),
-                           0, 0, file_available)) QueuePointFile(c, PointFileOperation::Import);
+                           0, 0, file_available && c.pointFile[0])) QueuePointFile(c, PointFileOperation::Import);
     if (ui->same_line) ui->same_line(ui->user, 0, 8);
-    const auto points = c.savedPoints.Snapshot();
     if (ui->button_enabled(ui->user, StringView(c.text.Text("points.export", "Export points")),
-                           0, 0, file_available && !points->empty())) QueuePointFile(c, PointFileOperation::Export);
+                           0, 0, file_available && c.pointFile[0] && !points->empty()))
+        QueuePointFile(c, PointFileOperation::Export);
     if (ui->button_enabled(ui->user, StringView(c.text.Text("points.directory", "Open point directory")),
                            0, 0, file_available && !c.stateDirectory.empty()))
         QueuePointFile(c, PointFileOperation::OpenDirectory);
@@ -2741,31 +2842,72 @@ void DrawPointsTab(Context& c, bool live, bool available) {
     if (ui->input_text(ui->user, StringView(c.text.Text("points.filter", "Filter points")),
                         c.pointFilter.data(), c.pointFilter.size(), 0)) c.settings.pointPage = 0;
     c.settings.pointFilter = c.pointFilter.data();
+    if (!c.settings.pointFilter.empty()) {
+        if (ui->same_line) ui->same_line(ui->user, 0, -1);
+        if (ui->button_enabled(ui->user, StringView(c.text.Text("points.clear_filter", "Clear filter")), 0, 0, true)) {
+            c.settings.pointFilter.clear();
+            c.pointFilter.fill(0);
+            c.settings.pointPage = 0;
+        }
+    }
     const auto& matches = c.savedPoints.Matches(points, c.settings.pointFilter);
-    const auto pages = std::max<std::size_t>(1, (matches.size() + 7) / 8);
-    c.settings.pointPage = static_cast<std::uint32_t>(std::min<std::size_t>(c.settings.pointPage, pages - 1));
-    const auto begin = static_cast<std::size_t>(c.settings.pointPage) * 8;
-    for (auto i = begin; i < std::min(matches.size(), begin + 8); ++i) {
-        const auto& point = (*points)[matches[i]];
-        ui->text(ui->user, StringView(Format(c.text, "points.row", "{0} [map {1}] ({2}, {3}, {4})",
+    if (matches.empty()) {
+        DrawPlayerText(ui, StringView(points->empty()
+            ? c.text.Text("points.none", "Save your current position or import a point file")
+            : c.text.Text("points.no_matches", "No matching points")));
+    }
+    constexpr std::size_t perPage = 8;
+    std::size_t page = c.settings.pointPage;
+    cabbird::plugins::DrawPageControls(ui, c.text, matches.size(), perPage, page);
+    c.settings.pointPage = static_cast<std::uint32_t>(page);
+    const auto begin = page * perPage;
+    const auto drawPoint = [&](const player_teleport::SavedPoint& point) {
+        DrawPlayerText(ui, StringView(Format(c.text, "points.row", "{0} [map {1}]\nX {2}   Y {3}   Z {4}",
             {point.name, std::to_string(point.scene), Number(point.position[0]), Number(point.position[1]),
              Number(point.position[2])})));
-        const auto id = "point-" + std::to_string(matches[i]);
-        if (ui->button_enabled(ui->user, StringView(c.text.Label("points.teleport", "Teleport", id)),
-                               0, 0, available)) c.savedTeleport.store(std::make_shared<const player_teleport::SavedPoint>(point));
-        if (ui->same_line) ui->same_line(ui->user, 0, 8);
-        if (ui->button_enabled(ui->user, StringView(c.text.Label("points.delete", "Delete", id + "-delete")), 0, 0, 1)) {
-            try { c.savedPoints.Remove(point); c.extraError.store({}); }
-            catch (const std::exception& error) { ExtraFailure(c, error.what()); }
+    };
+    const auto title = c.text.Label("points.remove_title", "Delete this point?", "remove-saved-point");
+    bool requestDelete{};
+    {
+        const auto stop = std::min(matches.size(), begin + perPage);
+        const PlayerList list(ui, "player-points-" + std::to_string(page), stop - begin);
+        if (list) for (auto i = begin; i < stop; ++i) {
+            const auto& point = (*points)[matches[i]];
+            ui->separator(ui->user);
+            drawPoint(point);
+            const auto id = "point-" + std::to_string(matches[i]);
+            if (ui->button_enabled(ui->user, StringView(c.text.Label("points.teleport", "Teleport", id)),
+                                   0, 0, available)) c.savedTeleport.store(std::make_shared<const player_teleport::SavedPoint>(point));
+            c.pointKeys.Draw(ui, point, id);
+            if (ui->same_line) ui->same_line(ui->user, 0, 8);
+            if (ui->button_enabled(ui->user, StringView(c.text.Label("points.delete", "Delete", id + "-delete")), 0, 0, 1)) {
+                c.removingPoint = point;
+                requestDelete = true;
+            }
         }
-        c.pointKeys.Draw(ui, point, id);
     }
+    // Popup IDs must belong to the parent, even if the row scrolls out of view.
+    if (requestDelete) ui->open_popup(ui->user, StringView(title));
     c.pointKeys.DrawCapture(ui, c.savedPoints);
-    if (ui->button_enabled(ui->user, StringView(c.text.Text("table.previous", "Previous page")),
-                           0, 0, c.settings.pointPage > 0)) --c.settings.pointPage;
-    if (ui->same_line) ui->same_line(ui->user, 0, 8);
-    if (ui->button_enabled(ui->user, StringView(c.text.Text("table.next", "Next page")),
-                           0, 0, c.settings.pointPage + 1 < pages)) ++c.settings.pointPage;
+    if (!c.removingPoint) return;
+    ui->set_next_window_size(ui->user, 380, 0, 0);
+    int open = 1;
+    if (ui->begin_popup_modal(ui->user, StringView(title), &open, 0)) {
+        struct EndPopup { const CabbirdUiServiceV1* ui; ~EndPopup() { ui->end_popup(ui->user); } } end{ui};
+        drawPoint(*c.removingPoint);
+        const auto cancel = c.text.Text("points.remove_cancel", "Cancel");
+        if (ui->button_enabled(ui->user, StringView(cancel), 0, 0, 1)) open = 0;
+        if (ui->same_line) ui->same_line(ui->user, 0, 8);
+        const auto confirm = c.text.Text("points.remove_confirm", "Confirm deletion");
+        if (ui->button_enabled(ui->user, StringView(confirm), 0, 0, open)) {
+            try { c.savedPoints.Remove(*c.removingPoint); c.extraError.store({}); }
+            catch (const std::exception& error) { ExtraFailure(c, error.what()); }
+            open = 0;
+        }
+        if (open) return;
+        ui->close_current_popup(ui->user);
+    }
+    c.removingPoint.reset();
 }
 void DrawContent(Context& c) {
     auto& s = c.settings;
@@ -2774,47 +2916,58 @@ void DrawContent(Context& c) {
                   c.windowInitialized);
     if (!window) { c.hotkeys.CancelCapture(); c.pointKeys.CancelCapture(); return; }
     if (const auto error = c.extraError.load())
-        ui->text(ui->user, StringView(Format(c.text, "error.operation", "Operation failed: {0}", {*error})));
+        DrawPlayerText(ui, StringView(Format(c.text, "error.operation", "Operation failed: {0}", {*error})));
     const auto model = c.model.load();
     const bool live = model && PlayerValid(model->player);
     const bool available = live && !c.busy.load();
     const bool tabs = ui->begin_tab_bar && ui->begin_tab_item && ui->end_tab_item && ui->end_tab_bar;
     if (tabs) {
-        bool hotkeysDrawn{}, pointsDrawn{};
-        const int bar = ui->begin_tab_bar(ui->user, StringView("player-teleport.tabs"), 0);
-        if (bar != 0) {
-            if (ui->begin_tab_item(ui->user, StringView(c.text.Text("tab.manual", "Manual teleport")),
-                                   nullptr, 0, 1) != 0) {
-                DrawManualTab(c, model.get(), live, available);
-                ui->end_tab_item(ui->user);
+        const std::array labels{
+            c.text.Text("tab.manual", "Manual teleport"), c.text.Text("tab.tracked", "Tracked target"),
+            c.text.Text("tab.selected", "World map"), c.text.Text("tab.map", "Map cursor"),
+            c.text.Text("tab.points", "Saved points"), c.text.Text("tab.hotkeys", "Hotkeys")};
+        const auto draw = [&](int tab) {
+            c.selectedTab = tab;
+            switch (tab) {
+            case 0: DrawManualTab(c, model.get(), live, available); break;
+            case 1: DrawTrackedTab(c, model.get(), live, available); break;
+            case 2: DrawSelectedTab(c, available && c.teleport); break;
+            case 3: DrawMapTab(c, available && c.teleport); break;
+            case 4: DrawPointsTab(c, live, available && c.teleport); break;
+            case 5: c.hotkeys.Draw(ui, false); break;
             }
-            if (ui->begin_tab_item(ui->user, StringView(c.text.Text("tab.tracked", "Tracked target")),
-                                   nullptr, 0, 1) != 0) {
-                DrawTrackedTab(c, model.get(), live, available);
-                ui->end_tab_item(ui->user);
+        };
+        const bool grid = s.width < 700.f &&
+            ui->struct_size >= offsetof(CabbirdUiServiceV1, button_selected) + sizeof(ui->button_selected) &&
+            ui->button_selected && ui->begin_table && ui->table_next_column && ui->end_table;
+        int active = -1;
+        if (grid) {
+            if (ui->begin_table(ui->user, StringView("player-panels"), 3, 0, 0, 0)) {
+                for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
+                    ui->table_next_column(ui->user);
+                    const auto label = labels[i] + "###player-panel-" + std::to_string(i);
+                    if (ui->button_selected(ui->user, StringView(label), -1.f, 0, c.selectedTab == i, 1))
+                        c.selectedTab = i;
+                }
+                ui->end_table(ui->user);
             }
-            if (ui->begin_tab_item(ui->user, StringView(c.text.Text("tab.selected", "World map")), nullptr, 0, 1)) {
-                DrawSelectedTab(c, available && c.teleport);
-                ui->end_tab_item(ui->user);
-            }
-            if (ui->begin_tab_item(ui->user, StringView(c.text.Text("tab.map", "Map cursor")), nullptr, 0, 1)) {
-                DrawMapTab(c, available && c.teleport);
-                ui->end_tab_item(ui->user);
-            }
-            if (ui->begin_tab_item(ui->user, StringView(c.text.Text("tab.points", "Saved points")), nullptr, 0, 1)) {
-                pointsDrawn = true;
-                DrawPointsTab(c, live, available && c.teleport);
-                ui->end_tab_item(ui->user);
-            }
-            if (ui->begin_tab_item(ui->user,StringView(c.text.Text("tab.hotkeys","Hotkeys")),nullptr,0,1)) {
-                hotkeysDrawn = true;
-                c.hotkeys.Draw(ui);
+            active = c.selectedTab;
+            draw(active);
+            c.compactTabs = true;
+        } else if (ui->begin_tab_bar(ui->user, StringView("player-teleport.tabs"), 0)) {
+            const auto restore = c.compactTabs ? c.selectedTab : -1;
+            for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
+                const auto flags = i == restore ? CABBIRD_UI_TAB_ITEM_V1_SET_SELECTED : 0;
+                if (!ui->begin_tab_item(ui->user, StringView(labels[i]), nullptr, flags, 1)) continue;
+                active = i;
+                draw(i);
                 ui->end_tab_item(ui->user);
             }
             ui->end_tab_bar(ui->user);
+            c.compactTabs = false;
         }
-        if (!hotkeysDrawn) c.hotkeys.CancelCapture();
-        if (!pointsDrawn) c.pointKeys.CancelCapture();
+        if (active != 5) c.hotkeys.CancelCapture();
+        if (active != 4) c.pointKeys.CancelCapture();
         return;
     }
     DrawManualTab(c, model.get(), live, available);
@@ -2847,7 +3000,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         auto c = std::make_unique<Context>(host);
         c->core = Query<CabbirdCoreServiceV1>(host, CABBIRD_CORE_SERVICE_V1_ID);
         c->ui = Query<CabbirdUiServiceV1>(host, CABBIRD_UI_SERVICE_V1_ID);
-        if (!UiAvailable(c->ui))
+        if (!UiAvailable(c->ui) || !c->ui->open_popup || !c->ui->begin_popup_modal || !c->ui->close_current_popup || !c->ui->end_popup)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         const auto status = c->config.Bind(host, "player-teleport-settings", Schema());
         if (!Succeeded(status))
@@ -2978,7 +3131,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           cabbird::sdk::StringView("cabbird.player-teleport"),
           cabbird::sdk::StringView("Player Teleport"),
           cabbird::sdk::StringView("Cabbird / Yumouqianxia / CarolBicsi"),
-          cabbird::sdk::StringView("1.4.14"),
+          cabbird::sdk::StringView("1.4.16"),
           Load,
           Start,
           Stop,

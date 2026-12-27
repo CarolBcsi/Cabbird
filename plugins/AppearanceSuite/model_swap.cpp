@@ -1,7 +1,7 @@
 // ModelSwap: replace a hero's local model with another game-owned unit model.
 // The target keeps its own unit, animation, skills and gameplay identity. Only the
 // local TDUnit model path is changed; no request is sent to the server.
-#include "../shared/appearance_layout.hpp"
+#include "list_ui.hpp"
 #include "../AppearanceTools/extra_components.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
@@ -68,7 +68,8 @@ struct Context : AppearancePanel {
     std::atomic_bool restoreRequested{};
     std::mutex mutex;
     Settings settings;
-    std::array<char, 128> sourceSearch{}, targetSearch{};
+    appearance_ui::Lookup sourceSearch, targetSearch;
+    bool pickingTarget{}, restorePending{};
     std::vector<ModelRow> rows;
     std::string error;
     UnitMap applied;
@@ -115,13 +116,6 @@ std::string LocalizedName(native::Runtime& r, Object* row) {
         }
     }
     return {};
-}
-
-bool ContainsText(std::string_view value, std::string_view query) {
-    if (query.empty()) return true;
-    return std::search(value.begin(), value.end(), query.begin(), query.end(), [](unsigned char left, unsigned char right) {
-        return std::tolower(left) == std::tolower(right);
-    }) != value.end();
 }
 
 std::vector<ModelRow> ReadModels(native::Runtime& r, ModelHook& hook, std::string_view select_label, std::string_view unnamed_label) {
@@ -237,7 +231,7 @@ std::vector<ModelRow> ReadModels(native::Runtime& r, ModelHook& hook, std::strin
     });
     std::sort(rows.begin(), rows.end(), [](const ModelRow& a, const ModelRow& b) {
         if (a.category != b.category) return a.category < b.category;
-        return a.name < b.name;
+        return a.name == b.name ? a.unit < b.unit : a.name < b.name;
     });
     native::Require(!rows.empty(), "TDUnitTable has no model-backed rows");
     rows.insert(rows.begin(), ModelRow{0, std::string(select_label), ModelCategory::Other});
@@ -448,83 +442,115 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             settings.enabled = enabled != 0;
             changed = true;
         }
-        if (ui->button(ui->user, StringView(c.text.Text("model-swap.restore", "Restore original models")), 0, 0)) {
-            settings.enabled = false;
-            settings.sourceUnit = 0;
-            settings.targetUnit = 0;
-            c.restoreRequested.store(true);
-            changed = true;
-        }
+        namespace picker = cabbird::plugins::appearance_ui;
+        if (changed) c.restorePending = false;
         if (!error.empty()) {
             const std::string_view arguments[]{error};
-            cabbird::plugins::appearance_ui::Wrapped(ui, StringView(c.text.Format("model-swap.error", "Error: {0}", arguments)));
+            picker::Wrapped(ui, StringView(c.text.Format("model-swap.error", "Error: {0}", arguments)));
         }
-        if (rows.empty()) {
-            cabbird::plugins::appearance_ui::Wrapped(ui, StringView(c.text.Text("model-swap.empty", "No game models are available")));
+        if (ui->button(ui->user, StringView(c.text.Text("model-swap.restore", "Restore original models")), 0, 0))
+            c.restorePending = true;
+        if (c.restorePending) {
+            const auto answer = picker::Confirm(ui, c.text,
+                c.text.Text("model-swap.reset", "Turn off replacement and clear both model choices?"),
+                c.text.Text("model-swap.confirm", "Restore models"));
+            if (answer == picker::Decision::Confirm) {
+                settings.enabled = false;
+                settings.sourceUnit = settings.targetUnit = 0;
+                c.restoreRequested.store(true);
+                c.pickingTarget = false;
+                c.sourceSearch = c.targetSearch = {};
+                changed = true;
+            }
+            c.restorePending = answer == picker::Decision::Pending;
+        }
+
+        std::vector<const ModelRow*> sources, targets;
+        for (const auto& row : rows) {
+            if (!row.unit) continue;
+            if (static_cast<int>(row.category) == settings.sourceCategory) sources.push_back(&row);
+            if (row.category == ModelCategory::Character) targets.push_back(&row);
+        }
+        if (sources.empty() && targets.empty() && std::none_of(rows.begin(), rows.end(),
+                [](const auto& row) { return row.unit > 0; })) {
+            picker::Wrapped(ui, StringView(c.text.Text("model-swap.empty", "No game models are available")));
         } else {
-            const auto none = c.text.Text("model-swap.select.none", "Select model");
-            std::vector<std::string> category_labels{
-                c.text.Text("model-swap.category.character", "Character"),
-                c.text.Text("model-swap.category.kibo", "Kibo"),
-                c.text.Text("model-swap.category.npc", "NPC"),
-                c.text.Text("model-swap.category.other", "Other")};
-            std::vector<CabbirdStringViewV1> category_items;
-            for (const auto& label : category_labels) category_items.push_back(StringView(label));
-            std::size_t category = static_cast<std::size_t>(std::clamp(settings.sourceCategory, 0, 3));
-            if (ui->combo(ui->user, StringView(cabbird::plugins::appearance_ui::Field(ui, c.text.Text("model-swap.source.category", "Source category"), "##model-swap.source.category")),
-                    category_items.data(), category_items.size(), &category) &&
-                static_cast<int>(category) != settings.sourceCategory) {
-                settings.sourceCategory = static_cast<int>(category);
-                settings.sourceUnit = 0;
-                changed = true;
-            }
-            ui->input_text(ui->user, StringView(cabbird::plugins::appearance_ui::Field(ui, c.text.Text("model-swap.source.search", "Search source models"), "##model-swap.source.search")),
-                c.sourceSearch.data(), c.sourceSearch.size(), 0);
-
-            std::vector<ModelRow> source_rows{{0, none, ModelCategory::Other}};
-            std::vector<std::string> source_labels{none};
-            for (const auto& row : rows) {
-                if (row.unit == 0 || static_cast<int>(row.category) != settings.sourceCategory ||
-                    !ContainsText(row.name, c.sourceSearch.data())) continue;
-                source_rows.push_back(row);
-                source_labels.push_back(row.name);
-            }
-            std::vector<CabbirdStringViewV1> source_items;
-            for (const auto& label : source_labels) source_items.push_back(StringView(label));
-            std::size_t source{};
-            const auto source_found = std::find_if(source_rows.begin(), source_rows.end(),
-                [&](const ModelRow& row) { return row.unit == settings.sourceUnit; });
-            if (source_found != source_rows.end()) source = static_cast<std::size_t>(source_found - source_rows.begin());
-            if (ui->combo(ui->user, StringView(cabbird::plugins::appearance_ui::Field(ui, c.text.Text("model-swap.source", "Source model"), "##model-swap.source")),
-                    source_items.data(), source_items.size(), &source)) {
-                settings.sourceUnit = source_rows[source].unit;
-                changed = true;
-            }
-            ui->input_text(ui->user, StringView(cabbird::plugins::appearance_ui::Field(ui, c.text.Text("model-swap.target.search", "Search target characters"), "##model-swap.target.search")),
-                c.targetSearch.data(), c.targetSearch.size(), 0);
-
-            std::vector<ModelRow> target_rows{{0, none, ModelCategory::Other}};
-            std::vector<std::string> target_labels{none};
-            for (const auto& row : rows) {
-                if (row.unit == 0 || row.category != ModelCategory::Character ||
-                    !ContainsText(row.name, c.targetSearch.data())) continue;
-                target_rows.push_back(row);
-                target_labels.push_back(row.name);
-            }
-            std::vector<CabbirdStringViewV1> target_items;
-            for (const auto& label : target_labels) target_items.push_back(StringView(label));
-            std::size_t target{};
-            const auto target_found = std::find_if(target_rows.begin(), target_rows.end(),
-                [&](const ModelRow& row) { return row.unit == settings.targetUnit; });
-            if (target_found != target_rows.end())
-                target = static_cast<std::size_t>(target_found - target_rows.begin());
-            if (ui->combo(ui->user, StringView(cabbird::plugins::appearance_ui::Field(ui, c.text.Text("model-swap.target", "Target character"), "##model-swap.target")),
-                    target_items.data(), target_items.size(), &target)) {
-                settings.targetUnit = target_rows[target].unit;
-                changed = true;
-            }
+            const auto name = [&](const auto& choices, const ModelRow* row) {
+                return picker::Distinguish(c.text, choices, row,
+                    [](const auto* item) -> std::string_view { return item->name; },
+                    [](const auto* item) { return item->unit; });
+            };
+            const auto switchList = [&](bool target, const auto& choices, int unit) {
+                const auto at = std::find_if(choices.begin(), choices.end(),
+                    [&](const auto* row) { return row->unit == unit; });
+                const auto current = !unit ? c.text.Text("model-swap.select.none", "Select model")
+                    : at == choices.end() ? c.text.Text("model-swap.missing", "Selection unavailable") : name(choices, *at);
+                const std::string_view args[]{current};
+                const auto label = target
+                    ? c.text.Format("model-swap.current.target", "Character to change · {0}", args) + "###model-swap.target"
+                    : c.text.Format("model-swap.current.source", "Use this model · {0}", args) + "###model-swap.source";
+                if (picker::Choose(ui, label, c.pickingTarget == target)) {
+                    c.pickingTarget = target;
+                    c.restorePending = false;
+                    auto& search = target ? c.targetSearch : c.sourceSearch;
+                    search = {};
+                    if (at != choices.end()) search.page = static_cast<std::size_t>(at - choices.begin()) / picker::pageSize;
+                }
+            };
+            switchList(false, sources, settings.sourceUnit);
+            switchList(true, targets, settings.targetUnit);
             if (settings.sourceUnit == settings.targetUnit && settings.sourceUnit != 0)
-                cabbird::plugins::appearance_ui::Wrapped(ui, StringView(c.text.Text("model-swap.same", "Source and target must be different")));
+                picker::Wrapped(ui, StringView(c.text.Text("model-swap.same", "Source and target must be different")));
+
+            if (!c.pickingTarget) {
+                const std::array categories{
+                    c.text.Text("model-swap.category.character", "Character"),
+                    c.text.Text("model-swap.category.kibo", "Kibo"),
+                    c.text.Text("model-swap.category.npc", "NPC"),
+                    c.text.Text("model-swap.category.other", "Other")};
+                std::array<CabbirdStringViewV1, 4> items{};
+                for (std::size_t i = 0; i < categories.size(); ++i) items[i] = StringView(categories[i]);
+                auto category = static_cast<std::size_t>(std::clamp(settings.sourceCategory, 0, 3));
+                if (ui->combo(ui->user, StringView(picker::Field(ui,
+                        c.text.Text("model-swap.source.category", "Source category"), "##model-swap.source.category")),
+                        items.data(), items.size(), &category) && static_cast<int>(category) != settings.sourceCategory) {
+                    settings.sourceCategory = static_cast<int>(category);
+                    settings.sourceUnit = 0;
+                    c.sourceSearch = {};
+                    c.restorePending = false;
+                    sources.clear();
+                    for (const auto& row : rows)
+                        if (row.unit && static_cast<int>(row.category) == settings.sourceCategory) sources.push_back(&row);
+                    changed = true;
+                }
+            }
+            const bool target = c.pickingTarget;
+            auto& search = target ? c.targetSearch : c.sourceSearch;
+            auto& selected = target ? settings.targetUnit : settings.sourceUnit;
+            const auto& choices = target ? targets : sources;
+            const auto caption = target ? c.text.Text("model-swap.target.search", "Search target characters")
+                                        : c.text.Text("model-swap.source.search", "Search source models");
+            if (search.Search(ui, c.text, caption, target ? "##model-swap.target.search" : "##model-swap.source.search"))
+                c.restorePending = false;
+            const auto clear = target ? c.text.Text("model-swap.clear.target", "Clear target")
+                                      : c.text.Text("model-swap.clear.source", "Clear source");
+            if (selected && ui->button(ui->user, StringView(clear), 0, 0)) {
+                selected = 0;
+                c.restorePending = false;
+                changed = true;
+            }
+            std::vector<const ModelRow*> matches;
+            for (const auto* row : choices) if (search.Matches(row->name)) matches.push_back(row);
+            if (choices.empty()) picker::Wrapped(ui, StringView(c.text.Text("model-swap.category.empty", "No models in this category")));
+            else if (matches.empty()) picker::NoMatch(ui, c.text);
+            picker::Page(ui, c.text, matches, search.page, target ? "target" : "source", [&](const auto* row) {
+                const auto label = name(choices, row) + (target ? "###target-" : "###source-") + std::to_string(row->unit);
+                if (picker::Choose(ui, label, row->unit == selected)) {
+                    selected = row->unit;
+                    c.restorePending = false;
+                    changed = true;
+                }
+            });
         }
         if (!changed) return;
         std::scoped_lock lock(c.mutex);

@@ -29,7 +29,7 @@ class Fill {
         Target(*e.acquisition->Find(target->petId));
         if (!b.MissingNow(species)) { Advance(Stage::Rescan); return true; }
         e.Notify(Event::Catching,0,name);
-        b.Capture(*target);
+        b.Capture(*target,e.options.cards);
         Advance(Stage::Capture);
         return true;
     }

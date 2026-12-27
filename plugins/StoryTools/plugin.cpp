@@ -28,7 +28,7 @@ namespace {
 using namespace cabbird::sdk;
 
 constexpr auto kId = "cabbird.story-tools";
-constexpr auto kVersion = "1.1.6";
+constexpr auto kVersion = "1.1.7";
 constexpr auto kConfigId = "settings";
 // Keep optional legacy "safeGuard" accepted so v1.5.0 configs still validate on load.
 constexpr std::string_view kSchema = R"({"type":"object","required":["enabled","unlockSkip","autoPlay","speedEnabled","playbackSpeed"],"additionalProperties":false,"properties":{"enabled":{"type":"boolean"},"unlockSkip":{"type":"boolean"},"autoPlay":{"type":"boolean"},"autoSkip":{"type":"boolean"},"autoPick":{"type":"boolean"},"skipAnimation":{"type":"boolean"},"closeTutorial":{"type":"boolean"},"skipGuide":{"type":"boolean"},"safeGuard":{"type":"boolean"},"speedEnabled":{"type":"boolean"},"playbackSpeed":{"type":"number","minimum":1,"maximum":9}}})";
@@ -949,7 +949,7 @@ void DrawStorySettings(Context& ctx, const CabbirdUiServiceV1* ui) {
 }
 
 void DrawContents(Context& ctx, const CabbirdUiServiceV1* ui) {
-    if (!ui->begin_tab_bar(ui->user, StringView("story-tools.tabs"), CABBIRD_UI_TAB_BAR_V1_NONE)) return;
+    if (!ui->begin_tab_bar(ui->user, StringView("story-tools.tabs"), CABBIRD_UI_TAB_BAR_V1_NONE)) { ctx.hotkeys.CancelCapture(); return; }
     if (ui->begin_tab_item(ui->user, StringView(ctx.localizer.Text("tab.story", "Story")), nullptr, CABBIRD_UI_TAB_ITEM_V1_NONE, 1)) {
         DrawStorySettings(ctx, ui);
         ui->end_tab_item(ui->user);
@@ -962,6 +962,10 @@ void DrawContents(Context& ctx, const CabbirdUiServiceV1* ui) {
         ctx.extension.DrawRewards(ui, ctx.localizer);
         ui->end_tab_item(ui->user);
     }
+    if (ui->begin_tab_item(ui->user, StringView(ctx.localizer.Text("hotkeys.title", "Hotkeys")), nullptr, 0, 1)) {
+        ctx.hotkeys.Draw(ui, false);
+        ui->end_tab_item(ui->user);
+    } else ctx.hotkeys.CancelCapture();
     ui->end_tab_bar(ui->user);
 }
 
@@ -980,7 +984,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             Context& ctx;
             ~EndWindow() { static_cast<void>(ctx.windows->end(ctx.windows->user, ctx.window)); }
         } end{ctx};
-        if (visible) { DrawContents(ctx, ui); ctx.hotkeys.Draw(ui); }
+        if (visible) DrawContents(ctx, ui);
         else ctx.hotkeys.CancelCapture();
     } catch (...) {}
 }

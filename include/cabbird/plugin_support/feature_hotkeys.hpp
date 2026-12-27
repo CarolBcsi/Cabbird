@@ -1,6 +1,8 @@
 #pragma once
 
+#include "cabbird/plugin_support/hotkey_prompt.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
+#include <array>
 #include <chrono>
 #include <functional>
 #include <limits>
@@ -60,11 +62,16 @@ public:
             {"key", {{"type", "integer"}, {"minimum", 0}, {"maximum", 254}}},
             {"modifiers", {{"type", "integer"}, {"minimum", 0}, {"maximum", 15}}},
             {"mode", {{"type", "integer"}, {"minimum", 0}, {"maximum", 1}}}});
-        const auto status = config_.Bind(host, "feature-hotkeys", ObjectSchema({
-            {"bindings", {{"type", "array"}, {"maxItems", 256}, {"items", item_schema}}}}));
+        auto schema = ObjectSchema({
+            {"bindings", {{"type", "array"}, {"maxItems", 256}, {"items", item_schema}}}});
+        // Optional so that existing bindings remain valid when a filter is added.
+        schema["properties"]["search"] = {{"type", "string"}, {"maxLength", 127}};
+        const auto status = config_.Bind(host, "feature-hotkeys", schema);
         if (!Succeeded(status)) return status;
         try {
             if (const auto saved = config_.Read()) {
+                if (const auto search = saved->value("search", std::string{}); search.size() < search_.size())
+                    std::copy(search.begin(), search.end(), search_.begin());
                 auto bindings = Bindings();
                 for (const auto& item : saved->at("bindings")) {
                     const auto id = item.at("id").get<std::string>();
@@ -252,7 +259,7 @@ public:
             FeatureHotkeys& owner; bool& drawn;
             ~Capture() { if (!drawn) owner.CancelCapture(); }
         } capture{*this, drawn};
-        if (!text_ || !ui || ui->struct_size < sizeof(*ui) || !ui->begin_tab_bar || !ui->end_tab_bar ||
+        if (!text_ || !ui || ui->struct_size < offsetof(CabbirdUiServiceV1, checkbox_square) + sizeof(ui->checkbox_square) || !ui->begin_tab_bar || !ui->end_tab_bar ||
             !ui->begin_tab_item || !ui->end_tab_item) return;
         if (!ui->begin_tab_bar(ui->user, StringView("feature-hotkeys.tabs"), 0)) return;
         struct EndBar { const CabbirdUiServiceV1* ui; ~EndBar() { ui->end_tab_bar(ui->user); } } bar{ui};
@@ -283,41 +290,69 @@ public:
     }
 
     void Draw(const CabbirdUiServiceV1* ui, bool show_title = true) {
-        if (!text_ || !ui || ui->struct_size < sizeof(*ui) || !ui->text || !ui->button || !ui->checkbox || !ui->same_line ||
+        if (!text_ || !ui || ui->struct_size < offsetof(CabbirdUiServiceV1, checkbox_square) + sizeof(ui->checkbox_square) || !ui->text || !ui->button || !ui->checkbox || !ui->same_line ||
             !ui->open_popup || !ui->begin_popup_modal || !ui->end_popup || !ui->close_current_popup) return;
         std::scoped_lock lock(mutex_);
         if (!bound_ || stopped_) return;
-        if (show_title) ui->text(ui->user, StringView(text_->Text("hotkeys.title", "Hotkeys")));
-        for (std::size_t i{}; i < rows_.size(); ++i) {
-            auto& row = rows_[i]; auto binding = row.binding;
-            ui->text(ui->user, StringView(text_->Text(row.entry.label_key, row.entry.english)));
-            const auto key = recording_ == i ? text_->Text("hotkeys.listening", "Press a key") : BindingName(binding);
-            if (ui->button(ui->user, StringView(key + "###hotkey-bind-" + row.entry.id), 0, 0)) {
-                if (recording_ == i) CancelCaptureLocked();
-                else {
-                    CabbirdInputSnapshotV1 sample{sizeof(sample)};
-                    if (Succeeded(input_->snapshot(input_->user, &sample))) {
-                        recording_sequence_ = sample.sequence; recording_ = i;
-                        recording_capture_ = kTrackMenuCapture ? sample.capture_flags : 0;
-                        suppress_sequence_ = sample.sequence; popup_open_ = true; popup_close_ = false;
-                    }
+        const auto line = ui->text_wrapped ? ui->text_wrapped : ui->text;
+        if (show_title) line(ui->user, StringView(text_->Text("hotkeys.title", "Hotkeys")));
+        const bool searchable = rows_.size() > 6 && ui->input_text;
+        if (searchable) {
+            if (ui->input_text(ui->user, StringView(text_->Text("hotkeys.search", "Find action or key")),
+                    search_.data(), search_.size(), CABBIRD_UI_TEXT_INPUT_V1_NONE))
+                dirty_ = true;
+            if (search_[0]) {
+                ui->same_line(ui->user, 0, -1);
+                if (ui->button(ui->user, StringView(text_->Label("hotkeys.clear_search", "Clear search", "hotkey-search-clear")), 0, 0)) {
+                    search_.fill(0);
+                    dirty_ = true;
                 }
             }
-            ui->same_line(ui->user, 0, -1);
-            if (ui->button(ui->user, StringView(text_->Label("hotkeys.clear", "Clear", "hotkey-clear-" + row.entry.id)), 0, 0)) {
-                binding.virtual_key = 0; binding.modifiers = 0;
-                if (recording_ == i) CancelCaptureLocked();
-            }
-            if (row.entry.get) {
-                ui->same_line(ui->user, 0, -1); int hold = binding.mode == Mode::Hold;
-                const auto checkbox = ui->checkbox_square ? ui->checkbox_square : ui->checkbox;
-                if (checkbox(ui->user, StringView(text_->Label("hotkeys.hold", "Hold", "hotkey-mode-" + row.entry.id)), &hold))
-                    binding.mode = hold ? Mode::Hold : Mode::Press;
-            }
-            if (row.binding != binding) { row.binding = binding; bindings_dirty_ = dirty_ = true; }
-            if (row.registration_error && row.binding == row.registered_binding)
-                ui->text(ui->user, StringView(text_->Text("hotkeys.unavailable", "Choose another hotkey binding")));
         }
+        const bool bounded = searchable && ui->begin_child && ui->end_child;
+        const bool draw = !bounded || ui->begin_child(ui->user, StringView("feature-hotkeys.rows"), 0, -12, 0);
+        if (draw) {
+            const std::string_view query = searchable ? search_.data() : "";
+            bool found{};
+            for (std::size_t i{}; i < rows_.size(); ++i) {
+                auto& row = rows_[i]; auto binding = row.binding;
+                const auto label = text_->Text(row.entry.label_key, row.entry.english);
+                const auto key = recording_ == i ? text_->Text("hotkeys.listening", "Press a key") : BindingName(binding);
+                if (!query.empty() && recording_ != i && !Matches(label, query) && !Matches(key, query)) continue;
+                found = true;
+                line(ui->user, StringView(label));
+                if (ui->button(ui->user, StringView(key + "###hotkey-bind-" + row.entry.id), 0, 0)) {
+                    if (recording_ == i) CancelCaptureLocked();
+                    else {
+                        CabbirdInputSnapshotV1 sample{sizeof(sample)};
+                        if (Succeeded(input_->snapshot(input_->user, &sample))) {
+                            recording_sequence_ = sample.sequence; recording_ = i; reserved_ = 0;
+                            recording_capture_ = kTrackMenuCapture ? sample.capture_flags : 0;
+                            suppress_sequence_ = sample.sequence; popup_open_ = true; popup_close_ = false;
+                        }
+                    }
+                }
+                ui->same_line(ui->user, 0, -1);
+                const auto clear = text_->Label("hotkeys.clear", "Unbind", "hotkey-clear-" + row.entry.id);
+                const bool canClear = binding.virtual_key != 0;
+                if (ui->button_enabled ? ui->button_enabled(ui->user, StringView(clear), 0, 0, canClear)
+                                       : ui->button(ui->user, StringView(clear), 0, 0) && canClear) {
+                    binding.virtual_key = 0; binding.modifiers = 0;
+                    if (recording_ == i) CancelCaptureLocked();
+                }
+                if (row.entry.get) {
+                    ui->same_line(ui->user, 0, -1); int hold = binding.mode == Mode::Hold;
+                    const auto checkbox = ui->checkbox_square ? ui->checkbox_square : ui->checkbox;
+                    if (checkbox(ui->user, StringView(text_->Label("hotkeys.hold", "Hold to use", "hotkey-mode-" + row.entry.id)), &hold))
+                        binding.mode = hold ? Mode::Hold : Mode::Press;
+                }
+                if (row.binding != binding) { row.binding = binding; bindings_dirty_ = dirty_ = true; }
+                if (row.registration_error && row.binding == row.registered_binding)
+                    line(ui->user, StringView(text_->Text("hotkeys.unavailable", "Choose another hotkey binding")));
+            }
+            if (!found) line(ui->user, StringView(text_->Text("hotkeys.no_matches", "No matching hotkeys")));
+        }
+        if (bounded) ui->end_child(ui->user);
         DrawCaptureLocked(ui);
         PersistLocked();
     }
@@ -433,12 +468,19 @@ private:
         for (const auto& row : rows_) result.push_back(row.binding);
         return result;
     }
+    static bool Matches(std::string_view value, std::string_view query) {
+        const auto fold = [](char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : int(c); };
+        return std::search(value.begin(), value.end(), query.begin(), query.end(),
+            [&](char a, char b) { return fold(a) == fold(b); }) != value.end();
+    }
     bool PersistLocked() {
         if (!dirty_) return true;
         Json values = Json::array();
         for (const auto& row : rows_) values.push_back({{"id", row.entry.id}, {"key", row.binding.virtual_key},
             {"modifiers", row.binding.modifiers}, {"mode", static_cast<std::uint32_t>(row.binding.mode)}});
-        if (!config_.Queue({{"bindings", std::move(values)}})) return false;
+        Json settings{{"bindings", std::move(values)}};
+        if (search_[0]) settings["search"] = search_.data();
+        if (!config_.Queue(std::move(settings))) return false;
         dirty_ = false; return true;
     }
     void CancelCaptureLocked() {
@@ -449,13 +491,16 @@ private:
         if (recording_ == kNone && !popup_close_) return;
         const auto title = text_->Label("hotkeys.listening", "Press a key", "feature-hotkeys-recording");
         if (popup_open_) { ui->open_popup(ui->user, StringView(title)); popup_open_ = false; }
+        SizeHotkeyPrompt(ui);
         int open = 1;
         if (ui->begin_popup_modal(ui->user, StringView(title), &open, 0)) {
             struct End { const CabbirdUiServiceV1* ui; ~End() { ui->end_popup(ui->user); } } end{ui};
             if (recording_ != kNone) {
                 const auto& entry = rows_[recording_].entry;
-                ui->text(ui->user, StringView(text_->Text(entry.label_key, entry.english)));
+                const auto line = ui->text_wrapped ? ui->text_wrapped : ui->text;
+                line(ui->user, StringView(text_->Text(entry.label_key, entry.english)));
                 CaptureLocked();
+                DrawHotkeyHelp(ui, *text_, reserved_);
             }
             if (popup_close_ || recording_ == kNone) { ui->close_current_popup(ui->user); popup_close_ = false; }
         } else {
@@ -471,7 +516,11 @@ private:
         if (!Succeeded(input_->snapshot(input_->user, &sample))) return;
         if (sample.sequence == recording_sequence_) return;
         for (std::uint32_t key = 4; key <= 254; ++key) {
-            if (key == 7 || Modifier(key) || !Pressed(key)) continue;
+            if (key == 7 || !Pressed(key)) continue;
+            if (Modifier(key)) {
+                if (IsLockKey(key)) reserved_ = key;
+                continue;
+            }
             CabbirdInputSnapshotV1 confirmed{sizeof(confirmed)};
             if (!Succeeded(input_->snapshot(input_->user, &confirmed)) || confirmed.sequence != sample.sequence) return;
             suppress_sequence_ = sample.sequence;
@@ -499,15 +548,8 @@ private:
         return name + KeyName(binding.virtual_key);
     }
     std::string KeyName(std::uint32_t key) const {
-        if (!key) return text_->Text("hotkeys.unbound", "Unbound");
-        if (key == 4 || key == 5 || key == 6) {
-            const auto number = std::to_string(key - 1); const std::string_view args[]{number};
-            return text_->Format("hotkeys.mouse", "Mouse {0}", args);
-        }
-        if ((key >= '0' && key <= '9') || (key >= 'A' && key <= 'Z')) return std::string(1, static_cast<char>(key)); // Public key identifiers
-        if (key >= 0x70 && key <= 0x87) return "F" + std::to_string(key - 0x70 + 1); // Function-key identifiers
-        const auto number = std::to_string(key); const std::string_view args[]{number};
-        return text_->Format("hotkeys.key-code", "Key {0}", args);
+        if (!key) return text_->Text("hotkeys.unbound", "Set key");
+        return cabbird::plugins::KeyName(*text_, key);
     }
     void Log(std::string_view message) const noexcept {
         try { if (core_ && core_->log) core_->log(core_->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(message)); } catch (...) {}
@@ -516,6 +558,7 @@ private:
     const CabbirdInputServiceV1* input_{};
     const CabbirdCoreServiceV1* core_{};
     ConfigStore config_;
+    std::array<char, 128> search_{};
     mutable std::mutex mutex_;
     std::vector<Row> rows_;
     // Game owns the frame snapshot. Bind fixes the row count for this generation.
@@ -527,6 +570,6 @@ private:
     bool bindings_dirty_{true};
     std::optional<std::chrono::steady_clock::time_point> retry_conflicts_;
     bool sampled_{}, bound_{}, stopped_{}, dirty_{}, popup_open_{}, popup_close_{};
-    std::uint32_t recording_capture_{};
+    std::uint32_t recording_capture_{}, reserved_{};
 };
 } // namespace cabbird::plugins

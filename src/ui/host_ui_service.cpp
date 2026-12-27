@@ -36,6 +36,7 @@ std::atomic<PlatformInputCapturePolicy> g_input_capture_policy{
     PlatformInputCapturePolicy::Automatic};
 std::mutex g_external_url_mutex;
 std::optional<std::string> g_pending_external_url;
+ThreadLocalScalar<bool> g_draw_behind_windows;
 ThreadLocalScalar<bool> g_apply_menu_state;
 ThreadLocalScalar<bool> g_frame_menus_collapsed;
 std::atomic<bool> g_plugin_draw_suppressed{};
@@ -509,7 +510,8 @@ int CABBIRD_CALL BeginWindow(
         body.face_blur = management_shell ? 1.0f : 2.0f;
         // A deep face needs a soft shoulder so the bevel remains one pane.
         if (!management_shell) body.rim_blur = 1.7F;
-        body.tint_strength = cabbird::glass::DarkAppearance() ? 0.62f : 0.52f;
+        // Keep the text legible over both sunlit and near-black scenes.
+        body.tint_strength = cabbird::glass::DarkAppearance() ? 0.72f : 0.74f;
         cabbird::glass::RegisterWindowSurface(body);
     }
     g_host_ui_window_scopes.Get().emplace_back();
@@ -626,28 +628,113 @@ void CABBIRD_CALL Text(void*, CabbirdStringViewV1 value) {
     ImGui::TextUnformatted(text.data(), text.data() + text.size());
 }
 
-ImVec2 PluginButtonSize(
-    const std::string& text, const float width, const float height) {
-    if (!(width > 0.0F)) return ImVec2(width, height);
-    const ImVec2 label_size = ImGui::CalcTextSize(text.c_str(), nullptr, true);
-    const float required = label_size.x + ImGui::GetStyle().FramePadding.x * 2.0F;
-    return ImVec2(width > required ? width : required, height);
+// A plugin can place the next control on this line. Once the two controls no
+// longer fit, start a new row instead of leaving the second control clipped.
+float PluginRowWidth(const float required) {
+    auto& line = ImGui::GetCurrentWindow()->DC;
+    if (line.IsSameLine && required > ImGui::GetContentRegionAvail().x) {
+        // NewLine submits a zero-width item at SameLine's cursor, which
+        // includes the unused gap. Keep the actual prior item's right edge.
+        const float right = line.CursorMaxPos.x;
+        ImGui::NewLine();
+        line.CursorMaxPos.x = right;
+    }
+    return (std::max)(1.0F, ImGui::GetContentRegionAvail().x);
+}
+
+// Retain the requested edit width when possible, then reserve room for the
+// caption. A long caption gets its own line. The empty widget label under
+// PushID(label) hashes to the original ID, so a resize keeps editing focus.
+class PluginField {
+public:
+    explicit PluginField(const std::string& text, float minimum_em = 7.0F)
+        : label_(text.c_str()) {
+        const float requested = ImGui::CalcItemWidth();
+        const char* const end = ImGui::FindRenderedTextEnd(label_);
+        const float caption = end == label_ ? 0.0F :
+            ImGui::CalcTextSize(label_, end).x + ImGui::GetStyle().ItemInnerSpacing.x;
+        const float minimum = (std::min)(requested, minimum_em * ImGui::GetFontSize());
+        const float width = PluginRowWidth(minimum + caption);
+        if (caption > 0.0F && width < minimum + caption) {
+            ImGui::PushTextWrapPos(0.0F);
+            ImGui::TextUnformatted(label_, end);
+            ImGui::PopTextWrapPos();
+            ImGui::PushID(label_);
+            label_ = nullptr;
+            ImGui::SetNextItemWidth((std::min)(requested, width));
+        } else {
+            ImGui::SetNextItemWidth((std::min)(requested, width - caption));
+        }
+    }
+    PluginField(const PluginField&) = delete;
+    PluginField& operator=(const PluginField&) = delete;
+    ~PluginField() { if (!label_) ImGui::PopID(); }
+    const char* Label() const { return label_ ? label_ : ""; }
+
+private:
+    const char* label_;
+};
+
+int DrawPluginButton(CabbirdStringViewV1 label, float width, float height,
+    int selected, int enabled, bool fit_label) {
+    const std::string text = Copy(label);
+    const char* const visible_end = ImGui::FindRenderedTextEnd(text.c_str());
+    const auto& style = ImGui::GetStyle();
+    const float padding = style.FramePadding.x * 2.0F;
+    const float natural_width = ImGui::CalcTextSize(text.c_str(), visible_end).x + padding;
+    if (fit_label && width > 0.0F) width = (std::max)(width, natural_width);
+    const float available = PluginRowWidth(width > 0.0F ? width : natural_width);
+    const float resolved_width = (std::min)(available, ImGui::CalcItemSize(
+        ImVec2(width, height), natural_width, ImGui::GetFrameHeight()).x);
+    if (selected != 0) {
+        const auto& theme = CabbirdUiTheme();
+        ImGui::PushStyleColor(ImGuiCol_Button,ThemeColor(theme.accent));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ThemeColor(theme.accent_hovered));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,ThemeColor(theme.accent_active));
+        ImGui::PushStyleColor(ImGuiCol_Text,ThemeColor(theme.inverse_text));
+    }
+    ImGui::BeginDisabled(enabled == 0);
+    bool pressed{};
+    if (natural_width <= resolved_width) {
+        pressed = ImGui::Button(text.c_str(), ImVec2(resolved_width, height));
+    } else {
+        const float wrap = (std::max)(1.0F, resolved_width - padding);
+        const auto size = ImGui::CalcTextSize(text.c_str(), visible_end, false, wrap);
+        const float rows = size.y + style.FramePadding.y * 2.0F;
+        const float resolved_height = height < 0.0F ? height : (std::max)(height, rows);
+        ImGui::PushID(text.c_str());
+        pressed = ImGui::Button("", ImVec2(resolved_width, resolved_height));
+        ImGui::PopID();
+        if (ImGui::IsItemVisible()) {
+            const auto min = ImGui::GetItemRectMin();
+            const auto max = ImGui::GetItemRectMax();
+            ImGui::PushClipRect(min, max, true);
+            ImGui::RenderTextWrapped(ImVec2(
+                min.x + (max.x - min.x - size.x) * style.ButtonTextAlign.x,
+                min.y + (max.y - min.y - size.y) * style.ButtonTextAlign.y),
+                text.c_str(), visible_end, wrap);
+            ImGui::PopClipRect();
+        }
+    }
+    ImGui::EndDisabled();
+    if (selected != 0) ImGui::PopStyleColor(4);
+    return enabled != 0 && pressed ? 1 : 0;
+}
+
+int CABBIRD_CALL ButtonSelected(
+    void*, CabbirdStringViewV1 label, float width, float height,
+    int selected, int enabled) {
+    return DrawPluginButton(label, width, height, selected, enabled, false);
 }
 
 int CABBIRD_CALL Button(
     void*, CabbirdStringViewV1 label, float width, float height) {
-    const std::string text = Copy(label);
-    return ImGui::Button(text.c_str(), PluginButtonSize(text, width, height)) ? 1 : 0;
+    return DrawPluginButton(label, width, height, 0, 1, true);
 }
 
 int CABBIRD_CALL ButtonEnabled(
     void*, CabbirdStringViewV1 label, float width, float height, int enabled) {
-    const std::string text = Copy(label);
-    ImGui::BeginDisabled(enabled == 0);
-    const bool pressed =
-        ImGui::Button(text.c_str(), PluginButtonSize(text, width, height));
-    ImGui::EndDisabled();
-    return enabled != 0 && pressed ? 1 : 0;
+    return DrawPluginButton(label, width, height, 0, enabled, true);
 }
 
 void CABBIRD_CALL SameLine(
@@ -689,7 +776,8 @@ ImGuiTabBarFlags ToImGuiTabBarFlags(const std::uint32_t flags) noexcept {
     }
     if ((flags & CABBIRD_UI_TAB_BAR_V1_FITTING_POLICY_RESIZE_DOWN) != 0) {
         result |= ImGuiTabBarFlags_FittingPolicyResizeDown;
-    } else if ((flags & CABBIRD_UI_TAB_BAR_V1_FITTING_POLICY_SCROLL) != 0) {
+    } else if ((flags & CABBIRD_UI_TAB_BAR_V1_FITTING_POLICY_SCROLL) != 0 ||
+               (flags & CABBIRD_UI_TAB_BAR_V1_NO_TAB_LIST_SCROLLING_BUTTONS) == 0) {
         result |= ImGuiTabBarFlags_FittingPolicyScroll;
     }
     return result;
@@ -726,9 +814,18 @@ int CABBIRD_CALL BeginTabItem(
     const int enabled) {
     const std::string text = Copy(label);
     bool visible = open == nullptr || *open != 0;
+    // ImGui lays out the whole scrollable strip on the first tab submission.
+    // Its hidden tabs must not widen the enclosing plugin's scroll area.
+    auto* const bar = GImGui->CurrentTabBar;
+    const bool lays_out_strip = bar && bar->WantLayout && (bar->Flags & ImGuiTabBarFlags_FittingPolicyScroll);
+    auto& window = *ImGui::GetCurrentWindow();
+    const float before = window.DC.CursorMaxPos.x;
     if (enabled == 0) ImGui::BeginDisabled();
     const bool result = ImGui::BeginTabItem(
         text.c_str(), open == nullptr ? nullptr : &visible, ToImGuiTabItemFlags(flags));
+    if (lays_out_strip) {
+        window.DC.CursorMaxPos.x = (std::min)(window.DC.CursorMaxPos.x, (std::max)(before, window.WorkRect.Max.x));
+    }
     if (enabled == 0) {
         ImGui::EndDisabled();
         if (result) ImGui::EndTabItem();
@@ -746,6 +843,8 @@ void CABBIRD_CALL EndTabBar(void*) { cabbird::glass::EndTabBar(); }
 int CABBIRD_CALL Checkbox(void*, CabbirdStringViewV1 label, int* value) {
     if (value == nullptr) return 0;
     const std::string text = Copy(label);
+    PluginRowWidth(glass::SwitchSize().x + ImGui::GetStyle().ItemInnerSpacing.x +
+        ImGui::CalcTextSize(text.c_str(), nullptr, true).x);
     bool checked = *value != 0;
     const bool changed = cabbird::glass::Switch(text.c_str(), &checked);
     *value = checked ? 1 : 0;
@@ -757,7 +856,8 @@ int CABBIRD_CALL SliderFloat(
     if (value == nullptr || !std::isfinite(minimum) || !std::isfinite(maximum) ||
         minimum >= maximum) return 0;
     const std::string text = Copy(label);
-    return glass::SliderFloat(text.c_str(), value, minimum, maximum,
+    const PluginField field(text);
+    return glass::SliderFloat(field.Label(), value, minimum, maximum,
         "%.3f", ImGuiSliderFlags_ClampOnInput) ? 1 : 0;
 }
 
@@ -783,13 +883,14 @@ int CABBIRD_CALL InputUInt32(
     std::uint32_t step, std::uint32_t step_fast) {
     if (value == nullptr) return 0;
     const std::string text = Copy(label);
-    if (step == 0U) return EditUInt32(text.c_str(), *value) ? 1 : 0;
+    const PluginField field(text, step ? 10.0F : 6.0F);
+    if (step == 0U) return EditUInt32(field.Label(), *value) ? 1 : 0;
 
     const auto& style = ImGui::GetStyle();
     const float size = ImGui::GetFrameHeight();
     const float gap = style.ItemInnerSpacing.x;
     ImGui::BeginGroup();
-    ImGui::PushID(text.c_str());
+    ImGui::PushID(field.Label());
     ImGui::SetNextItemWidth((std::max)(1.0F, ImGui::CalcItemWidth() - 2.0F * (size + gap)));
     // InputText can replay an edit the plugin rejected when a step button takes focus.
     const ImU32 step_base = *value;
@@ -807,10 +908,10 @@ int CABBIRD_CALL InputUInt32(
     }
     ImGui::PopItemFlag();
     ImGui::PopStyleVar();
-    const char* const visible_end = ImGui::FindRenderedTextEnd(text.c_str());
-    if (visible_end != text.c_str()) {
+    const char* const visible_end = ImGui::FindRenderedTextEnd(field.Label());
+    if (visible_end != field.Label()) {
         ImGui::SameLine(0.0F, gap);
-        ImGui::TextUnformatted(text.c_str(), visible_end);
+        ImGui::TextUnformatted(field.Label(), visible_end);
     }
     ImGui::PopID();
     ImGui::EndGroup();
@@ -822,7 +923,17 @@ int CABBIRD_CALL InputDouble(
     void*, CabbirdStringViewV1 label, double* value, double step, double step_fast) {
     if (value == nullptr) return 0;
     const std::string text = Copy(label);
-    return ImGui::InputDouble(text.c_str(), value, step, step_fast, "%.17g") ? 1 : 0;
+    const PluginField field(text, step > 0.0 ? 12.0F : 8.0F);
+    // Fixed 17-digit formatting exposes binary tails (e.g. 103.1 becomes
+    // 103.09999999999999). Keep extra digits only when needed to round-trip.
+    char digits[32]{};
+    const auto converted = std::to_chars(digits, digits + sizeof(digits), std::abs(*value),
+                                         std::chars_format::scientific);
+    const auto exponent = std::find(digits, converted.ptr, 'e');
+    // Scientific notation has one leading digit, then a decimal point if needed.
+    const auto length = exponent - digits;
+    const char* format = length > 17 ? "%.17g" : length == 17 ? "%.16g" : "%.15g";
+    return ImGui::InputDouble(field.Label(), value, step, step_fast, format) ? 1 : 0;
 }
 
 int DigitInputFilter(ImGuiInputTextCallbackData* data) {
@@ -843,6 +954,7 @@ int CABBIRD_CALL InputText(
         return 0;
     }
     const std::string text = Copy(label);
+    const PluginField field(text);
     ImGuiInputTextFlags imgui_flags = ImGuiInputTextFlags_None;
     ImGuiInputTextCallback callback{};
     if ((flags & CABBIRD_UI_TEXT_INPUT_V1_DIGITS) != 0) {
@@ -853,7 +965,7 @@ int CABBIRD_CALL InputText(
         imgui_flags |= ImGuiInputTextFlags_Password;
     }
     return ImGui::InputText(
-        text.c_str(), buffer, buffer_capacity, imgui_flags, callback) ? 1 : 0;
+        field.Label(), buffer, buffer_capacity, imgui_flags, callback) ? 1 : 0;
 }
 
 int CABBIRD_CALL DeveloperModeEnabled(void*) {
@@ -863,7 +975,8 @@ int CABBIRD_CALL DeveloperModeEnabled(void*) {
 int CABBIRD_CALL ColorEdit4(void*, CabbirdStringViewV1 label, float rgba[4]) {
     if (rgba == nullptr) return 0;
     const std::string text = Copy(label);
-    return ImGui::ColorEdit4(text.c_str(), rgba) ? 1 : 0;
+    const PluginField field(text, 14.0F);
+    return ImGui::ColorEdit4(field.Label(), rgba) ? 1 : 0;
 }
 
 void CABBIRD_CALL Separator(void*) { ImGui::Separator(); }
@@ -880,12 +993,29 @@ void CABBIRD_CALL EndChild(void*) { ImGui::EndChild(); }
 int CABBIRD_CALL BeginTable(
     void*, CabbirdStringViewV1 id, std::int32_t columns, std::uint32_t flags,
     float outer_width, float outer_height) {
-    constexpr std::uint32_t kKnownFlags =
-        CABBIRD_UI_TABLE_V1_SIZING_FIXED_FIT |
-        CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP;
-    if (columns <= 0 || (flags & ~kKnownFlags) != 0 ||
-        (flags & kKnownFlags) == kKnownFlags) return 0;
+    constexpr auto sizing = CABBIRD_UI_TABLE_V1_SIZING_FIXED_FIT | CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP;
+    constexpr auto data = CABBIRD_UI_TABLE_V1_SCROLLABLE_DATA;
+    if (columns <= 0 || (flags & ~(sizing | data)) != 0 || (flags & sizing) == sizing ||
+        ((flags & data) && (flags & sizing))) return 0;
     const std::string text = Copy(id);
+    if (flags & data) {
+        const float available = outer_width > 0 ? outer_width : ImGui::GetContentRegionAvail().x;
+        const float em = ImGui::GetFontSize();
+        const float cell = std::round(em) * 10 + 2 * ImGui::GetStyle().CellPadding.x;
+        const float content = cell * static_cast<float>(columns);
+        if (content > available) {
+            const float height = outer_height > 0 ? outer_height :
+                (std::min)(ImGui::GetCurrentWindow()->InnerRect.GetHeight() * .8f, ImGui::GetFrameHeight() * 18);
+            constexpr auto scroll = ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY |
+                ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV;
+            if (!ImGui::BeginTable(text.c_str(), columns, scroll, {outer_width, height}, content)) return 0;
+            // ImGui truncates line ends towards zero. A fractional font height
+            // otherwise adds a pixel to every row that scrolls above y = 0.
+            ImGui::SetWindowFontScale(std::round(em) / em);
+            ImGui::TableSetupScrollFreeze(available > cell * 2 ? 1 : 0, 1);
+            return 1;
+        }
+    }
     ImGuiTableFlags imgui_flags = ImGuiTableFlags_None;
     if ((flags & CABBIRD_UI_TABLE_V1_SIZING_FIXED_FIT) != 0) {
         imgui_flags |= ImGuiTableFlags_SizingFixedFit;
@@ -922,6 +1052,17 @@ int CABBIRD_CALL BeginPopupModal(
     bool visible = open == nullptr || *open != 0;
     const int result = ImGui::BeginPopupModal(
         text.c_str(), open == nullptr ? nullptr : &visible, static_cast<ImGuiWindowFlags>(flags)) ? 1 : 0;
+    // Respect the caller's close affordance. Escape belongs to an active edit
+    // or nested picker first, and must never trigger the primary action.
+    if (result && open && ImGui::IsKeyPressed(ImGuiKey_Escape, false) &&
+        !ImGui::IsAnyItemActive() && !GImGui->ActiveIdPreviousFrame &&
+        GImGui->BeginPopupStack.Size == GImGui->OpenPopupStack.Size &&
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+        *open = 0;
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return 0;
+    }
     if (open != nullptr) *open = visible ? 1 : 0;
     return result;
 }
@@ -960,6 +1101,7 @@ std::uint32_t CABBIRD_CALL FrameState(void*) {
     if (io.WantCaptureMouse) state |= CABBIRD_UI_FRAME_V1_WANT_CAPTURE_MOUSE;
     if (io.WantCaptureKeyboard) state |= CABBIRD_UI_FRAME_V1_WANT_CAPTURE_KEYBOARD;
     if (io.WantTextInput) state |= CABBIRD_UI_FRAME_V1_WANT_TEXT_INPUT;
+    if (ImGui::GetTopMostPopupModal()) state |= CABBIRD_UI_FRAME_V1_MODAL_OPEN;
     return state;
 }
 
@@ -971,6 +1113,17 @@ void CABBIRD_CALL SetNextWindowSizeConstraints(
         maximum_width > 0.0F ? maximum_width : FLT_MAX,
         maximum_height > 0.0F ? maximum_height : FLT_MAX);
     ImGui::SetNextWindowSizeConstraints(minimum, maximum);
+}
+
+int CABBIRD_CALL GetWindowRect(void*, float* x, float* y, float* width, float* height) {
+    if (!x || !y || !width || !height || g_host_ui_window_scopes.Get().empty()) return 0;
+    const auto* window = CurrentHostWindow();
+    if (!window) return 0;
+    *x = window->Pos.x;
+    *y = window->Pos.y;
+    *width = window->Size.x;
+    *height = window->Size.y;
+    return 1;
 }
 
 void CABBIRD_CALL GetWindowSize(void*, float* width, float* height) {
@@ -1179,6 +1332,17 @@ float OutlineThickness(const CabbirdEspBoxStyleV1* style) noexcept {
         ? style->outline_thickness : 1.0F;
 }
 
+int CABBIRD_CALL OverlayBehindWindows(void*, int behind) {
+    if (!ImGui::GetCurrentContext()) return -1;
+    const bool previous = g_draw_behind_windows.Get();
+    g_draw_behind_windows.Set(behind != 0);
+    return previous ? 1 : 0;
+}
+
+ImDrawList* OverlayDrawList() {
+    return g_draw_behind_windows.Get() ? ImGui::GetBackgroundDrawList() : ImGui::GetForegroundDrawList();
+}
+
 int CABBIRD_CALL DrawEntityBbox(
     void*, const CabbirdEspCameraV1* camera,
     const CabbirdEspEntityBoundsV1* bounds, const CabbirdEspBoxStyleV1* style) {
@@ -1191,7 +1355,7 @@ int CABBIRD_CALL DrawEntityBbox(
     const float thickness = LineThickness(style);
     const ImVec2 minimum(projected->minimum_x, projected->minimum_y);
     const ImVec2 maximum(projected->maximum_x, projected->maximum_y);
-    ImDrawList* draw_list = ImGui::GetForegroundDrawList();
+    ImDrawList* draw_list = OverlayDrawList();
     if (style != nullptr && (style->flags & CABBIRD_ESP_BOX_V1_OUTLINE) != 0) {
         const float outline = OutlineThickness(style);
         draw_list->AddRect(
@@ -1214,7 +1378,7 @@ int CABBIRD_CALL DrawEntityBox3d(
     const std::uint32_t color = style == nullptr
         ? CABBIRD_RGBA_V1(80, 220, 120, 255) : style->color_rgba;
     const float thickness = LineThickness(style);
-    ImDrawList* draw_list = ImGui::GetForegroundDrawList();
+    ImDrawList* draw_list = OverlayDrawList();
     if (style != nullptr && (style->flags & CABBIRD_ESP_BOX_V1_OUTLINE) != 0) {
         const float outline_thickness = thickness + OutlineThickness(style) * 2.0F;
         for (const auto& edge : edges) {
@@ -1241,7 +1405,7 @@ int CABBIRD_CALL DrawEntityLabel(
     const ImVec2 position(
         (projected->minimum_x + projected->maximum_x - size.x) * 0.5F,
         projected->minimum_y - size.y - 4.0F);
-    ImDrawList* draw_list = ImGui::GetForegroundDrawList();
+    ImDrawList* draw_list = OverlayDrawList();
     draw_list->AddRectFilled(
         ImVec2(position.x - 3.0F, position.y - 2.0F),
         ImVec2(position.x + size.x + 3.0F, position.y + size.y + 2.0F),
@@ -1252,52 +1416,18 @@ int CABBIRD_CALL DrawEntityLabel(
 
 void CABBIRD_CALL TextWrapped(void*, CabbirdStringViewV1 value) {
     const std::string text = Copy(value);
+    if (ImGui::GetCurrentWindow()->DC.IsSameLine) {
+        PluginRowWidth((std::min)(ImGui::GetFontSize() * 7.0F,
+            ImGui::CalcTextSize(text.c_str()).x));
+    }
     ImGui::TextWrapped("%s", text.c_str());
-}
-
-int CABBIRD_CALL ButtonSelected(
-    void*, CabbirdStringViewV1 label, float width, float height,
-    int selected, int enabled) {
-    const std::string text = Copy(label);
-    const char* const visible_end = ImGui::FindRenderedTextEnd(text.c_str());
-    const auto& style = ImGui::GetStyle();
-    const float natural_width = ImGui::CalcTextSize(text.c_str(),visible_end).x + style.FramePadding.x*2;
-    const float resolved_width = ImGui::CalcItemSize(ImVec2(width,height),natural_width,ImGui::GetFrameHeight()).x;
-    const float wrap_width = (std::max)(1.0F,resolved_width-style.FramePadding.x*2);
-    std::string wrapped;
-    for (const char* cursor = text.c_str(); cursor < visible_end;) {
-        const char* end = ImGui::GetFont()->CalcWordWrapPositionA(
-            ImGui::GetFontSize()/ImGui::GetFont()->FontSize,cursor,visible_end,wrap_width);
-        if (end == cursor) {
-            unsigned int character{};
-            end += (std::max)(1,ImTextCharFromUtf8(&character,cursor,visible_end));
-        }
-        wrapped.append(cursor,end);
-        cursor = end;
-        while (cursor < visible_end && (*cursor == ' ' || *cursor == '\t')) ++cursor;
-        if (cursor < visible_end && *cursor == '\n') ++cursor;
-        if (cursor < visible_end) wrapped.push_back('\n');
-    }
-    // Preserve the original ID when wrapping or changing selection state.
-    wrapped += "###";
-    wrapped += text;
-    if (selected != 0) {
-        const auto& theme = CabbirdUiTheme();
-        ImGui::PushStyleColor(ImGuiCol_Button,ThemeColor(theme.accent));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ThemeColor(theme.accent_hovered));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive,ThemeColor(theme.accent_active));
-        ImGui::PushStyleColor(ImGuiCol_Text,ThemeColor(theme.inverse_text));
-    }
-    ImGui::BeginDisabled(enabled == 0);
-    const bool pressed = ImGui::Button(wrapped.c_str(),ImVec2(resolved_width,height));
-    ImGui::EndDisabled();
-    if (selected != 0) ImGui::PopStyleColor(4);
-    return enabled != 0 && pressed ? 1 : 0;
 }
 
 int CABBIRD_CALL CheckboxSquare(void*, CabbirdStringViewV1 label, int* value) {
     if (value == nullptr) return 0;
     const std::string text = Copy(label);
+    PluginRowWidth(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x +
+        ImGui::CalcTextSize(text.c_str(), nullptr, true).x);
     bool checked = *value != 0;
     const bool changed = ImGui::Checkbox(text.c_str(), &checked);
     *value = checked ? 1 : 0;
@@ -1310,8 +1440,9 @@ int CABBIRD_CALL SliderFloatEnabled(
     if (value == nullptr || !std::isfinite(minimum) || !std::isfinite(maximum) ||
         minimum >= maximum) return 0;
     const std::string text = Copy(label);
+    const PluginField field(text);
     ImGui::BeginDisabled(enabled == 0);
-    const bool changed = glass::SliderFloat(text.c_str(), value, minimum, maximum,
+    const bool changed = glass::SliderFloat(field.Label(), value, minimum, maximum,
         "%.3f", ImGuiSliderFlags_ClampOnInput);
     ImGui::EndDisabled();
     return enabled != 0 && changed ? 1 : 0;
@@ -1338,7 +1469,7 @@ int CABBIRD_CALL BeginChildAutoFitY(
         ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY) ? 1 : 0;
 }
 
-// Overlay calls draw on the foreground list of the main viewport in viewport-local pixels.
+// Overlay coordinates are local to the main viewport on either layer.
 ImVec2 OverlayPoint(const float x, const float y) noexcept {
     const ImVec2 origin = ImGui::GetMainViewport()->Pos;
     return ImVec2(origin.x + x, origin.y + y);
@@ -1392,7 +1523,7 @@ bool OverlayGlassOptions(const CabbirdUiGlassStyleV1* style, glass::SurfaceOptio
 // The thumb only needs the sharp copy. Opacity rides on the style alpha the material reads.
 template <typename DrawFn>
 int DrawOverlayGlass(const glass::SurfaceOptions& options, const float opacity, DrawFn draw) {
-    ImDrawList* const list = ImGui::GetForegroundDrawList();
+    ImDrawList* const list = OverlayDrawList();
     glass::CaptureBackdrop(list, options.variant != glass::Variant::Thumb);
     float& alpha = ImGui::GetStyle().Alpha;
     const float saved = alpha;
@@ -1429,19 +1560,19 @@ int CABBIRD_CALL OverlayGlassRingSector(void*, float center_x, float center_y,
 
 void CABBIRD_CALL OverlayRectFilled(void*, float x, float y, float width, float height,
     std::uint32_t color, float rounding) {
-    ImGui::GetForegroundDrawList()->AddRectFilled(
+    OverlayDrawList()->AddRectFilled(
         OverlayPoint(x, y), OverlayPoint(x + width, y + height), color, rounding);
 }
 
 void CABBIRD_CALL OverlayLine(void*, float x0, float y0, float x1, float y1,
     std::uint32_t color, float thickness) {
-    ImGui::GetForegroundDrawList()->AddLine(
+    OverlayDrawList()->AddLine(
         OverlayPoint(x0, y0), OverlayPoint(x1, y1), color, thickness);
 }
 
 void CABBIRD_CALL OverlayCircle(void*, float center_x, float center_y, float radius,
     std::uint32_t color, float thickness) {
-    ImGui::GetForegroundDrawList()->AddCircle(
+    OverlayDrawList()->AddCircle(
         OverlayPoint(center_x, center_y), radius, color, 0, thickness);
 }
 
@@ -1452,7 +1583,7 @@ void CABBIRD_CALL OverlayRingSector(void*, float center_x, float center_y,
         !(angle_end > angle_start)) {
         return;
     }
-    ImDrawList* const list = ImGui::GetForegroundDrawList();
+    ImDrawList* const list = OverlayDrawList();
     const ImVec2 center = OverlayPoint(center_x, center_y);
     const int segments = (std::max)(
         4, static_cast<int>((angle_end - angle_start) * outer_radius / 6.0F));
@@ -1476,7 +1607,7 @@ void CABBIRD_CALL OverlayMeasureText(
 void CABBIRD_CALL OverlayText(void*, float x, float y, CabbirdStringViewV1 value,
     std::uint32_t color, float font_size) {
     if (value.data == nullptr || value.size == 0) return;
-    ImGui::GetForegroundDrawList()->AddText(ImGui::GetFont(),
+    OverlayDrawList()->AddText(ImGui::GetFont(),
         font_size > 0.0F ? font_size : ImGui::GetFontSize(), OverlayPoint(x, y), color,
         value.data, value.data + value.size);
 }
@@ -1564,8 +1695,9 @@ int CABBIRD_CALL Combo(void*, CabbirdStringViewV1 label,
             *selected_index >= item_count) return 0;
         const std::string label_text = Copy(label);
         const std::string preview = Copy(items[*selected_index]);
+        const PluginField field(label_text);
         bool changed{};
-        if (ImGui::BeginCombo(label_text.c_str(), preview.c_str())) {
+        if (ImGui::BeginCombo(field.Label(), preview.c_str())) {
             struct EndCombo {
                 ~EndCombo() { ImGui::EndCombo(); }
             } end_combo;
@@ -1609,7 +1741,8 @@ const CabbirdUiServiceV1 kUiService{
     TextWrapped, BeginChildAutoFitY, SliderFloatEnabled, SetNextItemWidth,
     OverlayViewportSize, OverlayGlass, OverlayRectFilled, OverlayLine, OverlayCircle,
     OverlayRingSector, OverlayMeasureText, OverlayText, OverlayGlassRingSector,
-    DrawScreenPrimitives, CheckboxSquare, ButtonSelected, Combo, ItemHoverFraction, DrawItemPrimitives, ItemPointer};
+    DrawScreenPrimitives, CheckboxSquare, ButtonSelected, Combo, ItemHoverFraction, DrawItemPrimitives, ItemPointer,
+    GetWindowRect, OverlayBehindWindows};
 
 }  // namespace
 

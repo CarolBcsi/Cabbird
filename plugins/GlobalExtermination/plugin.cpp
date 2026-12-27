@@ -8258,16 +8258,27 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         }
         ui->separator(ui->user);
         // Status on the left, shared/AOI settings in the upper-right panel.
-        if (ui->begin_table(ui->user, StringView("global-extermination.top"), 2,
-                CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0.f, 0.f)) {
-            ui->table_next_row(ui->user);
-            ui->table_next_column(ui->user);
-            ui->text(ui->user, StringView(
+        float width{}, height{}, em{}, line{};
+        if (ui->get_window_size) ui->get_window_size(ui->user, &width, &height);
+        if (ui->struct_size >= offsetof(CabbirdUiServiceV1, overlay_measure_text) + sizeof(ui->overlay_measure_text) &&
+            ui->overlay_measure_text)
+            ui->overlay_measure_text(ui->user, StringView("M"), 0, &em, &line);
+        const auto unit = std::max(13.f, line);
+        const bool wide = width >= 53 * unit;
+        const bool single = width < 30 * unit;
+        const bool columns = wide && ui->begin_table(ui->user, StringView("global-extermination.top"), 2,
+                0, 0.f, 0.f);
+        {
+            if (columns) {
+                ui->table_next_row(ui->user);
+                ui->table_next_column(ui->user);
+            }
+            ui->text_wrapped(ui->user, StringView(
                 Format(c, "status.phase", "Phase: {0}", {PhaseName(c, snapshot.phase)})));
             {
                 const auto scene = snapshot.routeScene != 0
                     ? snapshot.routeScene : snapshot.currentScene;
-                ui->text(ui->user, StringView(
+                ui->text_wrapped(ui->user, StringView(
                     Format(c, "status.map", "Map: {0}", {SceneName(c, scene)})));
             }
             if (snapshot.hasRoute) {
@@ -8275,16 +8286,16 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                     std::to_string(std::min(snapshot.cursor + 1, snapshot.routeSize));
                 const auto total = std::to_string(snapshot.routeSize);
                 const auto done = std::to_string(c.groupsDone.load(std::memory_order_relaxed));
-                ui->text(ui->user, StringView(Format(c, "status.route",
+                ui->text_wrapped(ui->user, StringView(Format(c, "status.route",
                     "Spot {0}/{1}, groups cleared {2}", {cursor, total, done})));
                 if (snapshot.phase != Phase::Wait) {
-                    ui->text(ui->user, StringView(Format(c, "status.stage", "Stage: {0}",
+                    ui->text_wrapped(ui->user, StringView(Format(c, "status.stage", "Stage: {0}",
                         {StageName(c, snapshot.routeStage)})));
                 }
             }
-            ui->text(ui->user, StringView(Format(c, "status.kills", "Kills: {0}",
+            ui->text_wrapped(ui->user, StringView(Format(c, "status.kills", "Kills: {0}",
                 {std::to_string(c.kills.load(std::memory_order_relaxed))})));
-            ui->text(ui->user, StringView(Format(c, "status.boss_kills", "Chief kills: {0}",
+            ui->text_wrapped(ui->user, StringView(Format(c, "status.boss_kills", "Chief kills: {0}",
                 {std::to_string(c.bossKills.load(std::memory_order_relaxed))})));
             {
                 const auto source = snapshot.lastSource == 1
@@ -8293,26 +8304,27 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                 const auto groups = std::to_string(snapshot.hasRoute ? snapshot.routeSize : 0);
                 const auto entities = std::to_string(snapshot.lastEntities);
                 const auto targets = std::to_string(snapshot.lastTargets);
-                ui->text(ui->user, StringView(Format(c, "status.scan",
+                ui->text_wrapped(ui->user, StringView(Format(c, "status.scan",
                     "Scan: {0}, {1} groups, {2} entities, {3} targets",
                     {source, groups, entities, targets})));
             }
             if (snapshot.phase == Phase::Wait) {
                 const auto wait = std::chrono::duration_cast<std::chrono::seconds>(
                     snapshot.waitUntil - Clock::now());
-                ui->text(ui->user, StringView(Format(c, "status.wait", "Rescan in {0} s",
+                ui->text_wrapped(ui->user, StringView(Format(c, "status.wait", "Rescan in {0} s",
                     {std::to_string(std::max<long long>(0, wait.count()))})));
             }
             if (snapshot.phase == Phase::Switch) {
-                ui->text(ui->user, StringView(Format(c, "status.switching", "Switching to {0}",
+                ui->text_wrapped(ui->user, StringView(Format(c, "status.switching", "Switching to {0}",
                     {SceneName(c, snapshot.switchTarget)})));
             }
             if (!snapshot.current.empty())
-                ui->text(ui->user, StringView(snapshot.current));
+                ui->text_wrapped(ui->user, StringView(snapshot.current));
             ui->text_wrapped(ui->user, StringView(c.text.Text("notice.text",
-                "Note: the game is poorly optimized and has memory leaks. After stopping the loop, restart the game before special Kibo can appear again; long killing sessions can cause client Kibo generation failures. In testing, up to 15 special Kibo per day after 04:00.")));
+                "Long sessions may prevent special Kibo from spawning. Restart the game after stopping the loop.")));
 
-            ui->table_next_column(ui->user);
+            if (columns) ui->table_next_column(ui->user);
+            else ui->separator(ui->user);
             std::uint32_t aoiScale = static_cast<std::uint32_t>(
                 std::clamp(std::lround(settings.aoiScale), 1L, 18L));
             if (ui->input_uint32(ui->user,
@@ -8335,10 +8347,10 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             ui->slider_float(ui->user,
                 StringView(c.text.Text("settings.rescan_interval", "Rescan interval (s)")),
                 &settings.rescanInterval, 5.f, 120.f);
-            ui->end_table(ui->user);
+            if (columns) ui->end_table(ui->user);
         }
         ui->separator(ui->user);
-        ui->text(ui->user, StringView(c.text.Text("settings.route", "Route")));
+        ui->text_wrapped(ui->user, StringView(c.text.Text("settings.route", "Route")));
         {
             const std::string fullLabel =
                 c.text.Text("settings.route_full", "Whole-map route") + "##route-full";
@@ -8357,16 +8369,16 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             if (selectTab(quickLabel, settings.routeMode == 1)) settings.routeMode = 1;
         }
         if (settings.routeMode == 1) {
-            ui->text(ui->user, StringView(Format(c, "status.species",
+            ui->text_wrapped(ui->user, StringView(Format(c, "status.species",
                 "Butterfly {0} | bat {1} | other {2}",
                 {std::to_string(c.butterflyKills.load(std::memory_order_relaxed)),
                     std::to_string(c.batKills.load(std::memory_order_relaxed)),
                     std::to_string(c.otherKills.load(std::memory_order_relaxed))})));
         }
         if (settings.routeMode == 0) {
-            ui->text(ui->user, StringView(c.text.Text("settings.maps", "Maps")));
-            if (ui->begin_table(ui->user, StringView("global-extermination.maps"), 2,
-                    CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0.f, 0.f)) {
+            ui->text_wrapped(ui->user, StringView(c.text.Text("settings.maps", "Maps")));
+            if (ui->begin_table(ui->user, StringView("global-extermination.maps"), single ? 1 : 2,
+                    0, 0.f, 0.f)) {
                 ui->table_next_row(ui->user);
                 ui->table_next_column(ui->user);
                 ui->checkbox(ui->user,
@@ -8379,8 +8391,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         }
         ui->separator(ui->user);
         if (settings.routeMode == 0) {
-            if (ui->begin_table(ui->user, StringView("global-extermination.targets"), 3,
-                    CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0.f, 0.f)) {
+            if (ui->begin_table(ui->user, StringView("global-extermination.targets"), single ? 1 : wide ? 3 : 2, 0, 0.f, 0.f)) {
                 ui->table_next_row(ui->user);
                 ui->table_next_column(ui->user);
                 ui->checkbox(ui->user,
@@ -8392,7 +8403,6 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                 ui->table_next_column(ui->user);
                 ui->checkbox(ui->user,
                     StringView(c.text.Text("settings.boss", "Kill chiefs")), &settings.boss);
-                ui->table_next_row(ui->user);
                 ui->table_next_column(ui->user);
                 ui->checkbox(ui->user,
                     StringView(c.text.Text("settings.weekly", "Kill weekly chiefs")),
@@ -8617,6 +8627,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("yandifei.global-extermination"), StringView("Global Extermination"),
-        StringView("yandifei / CarolBicsi"), StringView("0.41.6"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("yandifei / CarolBicsi"), StringView("0.41.7"), Load, Start, Stop, Unload, Update, Draw};
     return {CABBIRD_STATUS_V1_OK, 0, {}};
 }

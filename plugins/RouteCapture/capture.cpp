@@ -1,8 +1,10 @@
 // Kibo capture and route features executed through verified native SDK metadata.
+#include "cabbird/plugin_support/hud_layer.hpp"
 #include "azur/kibo_points.hpp"
 #include "azur/teleport.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
+#include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/sdk/profile.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "cabbird/sdk/services/il2cpp.h"
@@ -68,7 +70,7 @@ constexpr bool kRoute = false;
 constexpr std::string_view kContract = "sakuya.capture.v1", kId = "sakuya.capture", kName = "Capture",
                            kConfigId = "capture-settings", kWindowId = "azur-capture";
 #endif
-constexpr std::string_view kVersion = route_capture::kWorkKibo || route_capture::kBossKibo ? "0.1.3" : "0.4.9";
+constexpr std::string_view kVersion = route_capture::kWorkKibo || route_capture::kBossKibo ? "0.1.6" : "0.4.12";
 // The builds whose stops come from a fixed choice instead of the route planner and the name lists.
 constexpr bool kFixedRoute = route_capture::kWorkKibo || route_capture::kBossKibo;
 constexpr std::string_view kAuthor = route_capture::kWorkKibo ? "Sakuya, Lienchu / KaynXu / Stars426 / CarolBicsi" : route_capture::kBossKibo
@@ -443,6 +445,9 @@ struct Context {
     std::int32_t collision_mask{-1};
     azur::KiboCatalog catalog;                              // immutable after Load
     std::unordered_map<std::string, std::string> zh_of_ja;  // immutable after Load
+    std::map<std::uint32_t, std::string> catalog_names;  // same species IDs as LookupDex
+    bool choosing_species{};
+    std::array<char, kNameBytes> species_input{};
 #if defined(AZUR_WORK_KIBO)
     std::vector<route_capture::WorkKibo> work;              // immutable after Load
 #endif
@@ -456,6 +461,9 @@ struct Context {
     View shown;
     bool enabled_ui{};
     bool settings_dirty{}, hotkeys_drawn{};
+    std::map<std::string, std::size_t> pages; // Render-only navigation for independent lists.
+    std::string confirming;
+    bool confirm_drawn{};
     std::array<char, kNameBytes> manual{};
     bool add_kill{};  // the targets tab adds to the kill list
     std::array<char, kNameBytes> filter{};
@@ -465,7 +473,7 @@ struct Context {
     std::vector<azur::KiboFamily> route_families;
     std::int32_t route_families_world{-1};
     int route_families_kinds{-1}, route_families_line{-1};
-    std::string route_message;
+    std::string route_message, plan_message, last_added;
     std::vector<Command> outbox;
 
     // Shared; render only try_locks.
@@ -623,15 +631,15 @@ CabbirdStatusV1 BindFeatureHotkeys(Context& c, const CabbirdHostApiV1* host) {
         {"probe", "action.probe", "Diagnose dex and cards", Kind::Probe},
         {"probe-ui", "action.probe_ui", "Diagnose game interface", Kind::ProbeUi},
         {"probe-release", "action.probe_release", "Diagnose release interface", Kind::ProbeRelease},
-        {"release", "automation.run_release", "Release now", Kind::Release},
-        {"craft", "automation.run_craft", "Craft now", Kind::Craft},
+        {"release", "automation.run_release", "Run external release command", Kind::Release},
+        {"craft", "automation.run_craft", "Run external crafting command", Kind::Craft},
         {"mine", "mining.next", "Mine next deposit", Kind::Mine},
-        {"clear-special", "records.clear_specials", "Clear", Kind::ClearSpecial},
+        {"clear-special", "records.clear_specials", "Clear special records", Kind::ClearSpecial},
         {"export-special", "records.export_specials", "Export special records", Kind::ExportSpecial},
         {"lookup-dex", "catalog.lookup", "Query captures", Kind::LookupDex},
         {"clear-spots", "spots.clear", "Clear this map", Kind::ClearSpots},
         {"clear-wait", "routes.wait_clear", "Clear standby point", Kind::ClearWait},
-        {"clear-targets", "hotkeys.clear_targets", "Clear target lists", Kind::ClearTargets}};
+        {"clear-targets", "hotkeys.clear_targets", "Clear capture and kill lists", Kind::ClearTargets}};
     for (const auto& command : commands) {
         action(command.id, command.key, command.english, [&c, kind = command.kind] {
             std::scoped_lock guard(c.lock);
@@ -2085,8 +2093,7 @@ std::string CardName(const Context& c, std::uint32_t id) {
     return std::to_string(id);
 }
 
-void Text(Context& c, const std::string& text) { c.ui->text(c.ui->user, StringView(text)); }
-void Wrapped(Context& c, const std::string& text) { c.ui->text_wrapped(c.ui->user, StringView(text)); }
+void Text(Context& c, const std::string& text) { c.ui->text_wrapped(c.ui->user, StringView(text)); }
 bool Button(Context& c, const std::string& label, bool enabled = true) {
     return c.ui->button_enabled(c.ui->user, StringView(label), 0, 0, enabled ? 1 : 0) != 0;
 }
@@ -2096,6 +2103,29 @@ bool Selected(Context& c, const std::string& label, bool selected) {
                                : ui->button(ui->user, StringView((selected ? "> " : "") + label), 0, 0) != 0;
 }
 void SameLine(Context& c) { c.ui->same_line(c.ui->user, 0, -1); }
+struct PageRange { std::size_t first{}, end{}; };
+PageRange Page(Context& c, const char* id, std::size_t count, std::size_t pageSize) {
+    auto& index = c.pages[id];
+    DrawPageControls(c.ui, c.text, count, pageSize, index, id);
+    const auto first = index * pageSize;
+    return {first, std::min(first + pageSize, count)};
+}
+
+bool Confirm(Context& c, const std::string& action, const std::string& id, bool enabled = true) {
+    if (c.confirming != id || !enabled) {
+        if (Button(c, action + "##" + id, enabled)) {
+            c.confirming = id;
+            c.confirm_drawn = true;
+        }
+        return false;
+    }
+    c.confirm_drawn = true;
+    const bool yes = Button(c, c.w.Format("confirm.action", "Confirm: {0}", {action}) + "##yes-" + id);
+    SameLine(c);
+    if (Button(c, c.w.Text("action.restore_cancel", "Cancel") + "##no-" + id) || yes) c.confirming.clear();
+    return yes;
+}
+
 void DrawKeepRank(Context& c, int& value) {
     constexpr const char* ranks[] = {"S##keep7", "SS##keep8", "SSS##keep9"};
     for (int rank = 7; rank <= 9; ++rank) {
@@ -2109,20 +2139,23 @@ void Slider(Context& c, const std::string& label, float& value, float low, float
     c.ui->slider_float(c.ui->user, StringView(label), &value, low, high);
     value = std::clamp(value, low, high);
 }
-void SliderInt(Context& c, const std::string& label, int& value, int low, int high) {
-    float temporary = static_cast<float>(value);
-    Slider(c, label, temporary, static_cast<float>(low), static_cast<float>(high));
-    value = static_cast<int>(std::lround(temporary));
+void NumberField(Context& c, const std::string& label, int& value, int low, int high) {
+    auto number = static_cast<std::uint32_t>(value);
+    c.ui->set_next_item_width(c.ui->user, 152);
+    const auto caption = c.w.Format("value.range", "{0} ({1}-{2})", {label, std::to_string(low), std::to_string(high)});
+    c.ui->input_uint32(c.ui->user, StringView(caption), &number, 1, 10);
+    value = static_cast<int>(std::clamp(number, static_cast<std::uint32_t>(low), static_cast<std::uint32_t>(high)));
 }
-void Cell(Context& c, const std::string& text) {
-    c.ui->table_next_column(c.ui->user);
-    Text(c, text);
+
+std::string_view TargetName(std::string_view name) {
+    const auto begin = name.find_first_not_of(" \t");
+    if (begin == std::string_view::npos) return {};
+    return name.substr(begin, name.find_last_not_of(" \t") - begin + 1);
 }
 
 // Adds to the capture or the kill list; a name lives in one list only.
-bool AddTarget(Context& c, std::string name, bool kill) {
-    while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) name.pop_back();
-    while (!name.empty() && (name.front() == ' ' || name.front() == '\t')) name.erase(name.begin());
+bool AddTarget(Context& c, std::string_view input, bool kill) {
+    std::string name(TargetName(input));
     if (name.empty() || name.size() > kNameBytes) return false;
     auto& targets = kill ? c.settings.killTargets : c.settings.targets;
     auto& other = kill ? c.settings.targets : c.settings.killTargets;
@@ -2150,7 +2183,7 @@ void DrawRotation(Context& c) {
     const auto first = StopCount(s, kRotation[0]), second = StopCount(s, kRotation[1]);
     Text(c, c.w.Format("dual.stops", "Two maps: {0} {1} stops, {2} {3} stops",
         {MapName(c, kRotation[0]), std::to_string(first), MapName(c, kRotation[1]), std::to_string(second)}));
-    if (!first || !second) Wrapped(c, c.w.Text("dual.need_stops", "Both maps need stops; until then there is no rotation"));
+    if (!first || !second) Text(c, c.w.Text("dual.need_stops", "Both maps need stops; until then there is no rotation"));
 }
 
 #if defined(AZUR_WORK_KIBO)
@@ -2176,10 +2209,10 @@ void DrawHeader(Context& c, const Json& snap) {
 #else
     else if (spotMode && stops == 0 && !v.waiting && !(s.dualMap && Transferable(v.world) &&
              std::any_of(kRotation.begin(), kRotation.end(), [&](auto map) { return StopCount(s, map) > 0; })))
-        blocked = c.w.Text("route.no_stops", "▲ This map has no stops yet: plan them in the Route tab");
+        blocked = c.w.Text("route.no_stops", "Plan stops for this map in the Route tab");
     else if (spotMode && s.purpose == 1 && s.killTargets.empty())
         blocked = c.w.Text("targets.no_kill", "Add kibo to the kill list before starting this mode");
-    else if (spotMode && s.targets.empty() && s.killTargets.empty()) blocked = c.w.Text("targets.none", "▲ Add kibo to capture or kill in the Targets tab");
+    else if (spotMode && s.targets.empty() && s.killTargets.empty()) blocked = c.w.Text("targets.none", "Add kibo to capture or kill in the Targets tab");
 #endif
     if (c.enabled_ui) {
         if (Button(c, c.w.Text("button.stop", "Stop") + "##run")) c.enabled_ui = false;
@@ -2189,35 +2222,31 @@ void DrawHeader(Context& c, const Json& snap) {
     // BossKibo: the status of the last pass stays after the run ends; a stop clears it.
     if ((v.running || route_capture::kBossKibo) && !v.status.empty()) {
         if (width >= 460) SameLine(c);
-        Wrapped(c, v.status);
+        Text(c, v.status);
     }
     if constexpr (!kFixedRoute) {
-    // Traversal: nearby / whole map / dex unfinished / route (recorded points).
-    const std::array<std::string, 5> names{c.w.Text("mode.near", "Nearby"), c.w.Text("mode.map", "Whole map"),
-        c.w.Text("mode.dex", "Dex unfinished"), c.w.Text("mode.list", "List"), c.w.Text("mode.route", "Route")};
-    constexpr std::array<int, 5> modes{0, 1, 2, 4, 5};
-    if (c.ui->begin_table(c.ui->user, StringView("modes"), 5, 0, 0, 0)) {
-        c.ui->table_next_row(c.ui->user);
+        // Traversal: nearby / whole map / dex unfinished / route (recorded points).
+        const std::array<std::string, 5> names{c.w.Text("mode.near", "Nearby"), c.w.Text("mode.map", "Whole map"),
+            c.w.Text("mode.dex", "Dex unfinished"), c.w.Text("mode.list", "List"), c.w.Text("mode.route", "Route")};
+        constexpr std::array<int, 5> modes{0, 1, 2, 4, 5};
         for (std::size_t i = 0; i < modes.size(); ++i) {
-            c.ui->table_next_column(c.ui->user);
+            if (i) SameLine(c);
             if (Selected(c, names[i] + "##mode" + std::to_string(i), Traversal(s.mode) == modes[i])) s.mode = modes[i];
         }
-        c.ui->end_table(c.ui->user);
-    }
     }
 #if defined(AZUR_BOSS_KIBO)
     DrawBossSummary(c);
 #else
     if (spotMode && s.dualMap) DrawRotation(c);
-    else if (spotMode)
-        Text(c, c.w.Format("route.summary", "Route on map {0}: {1} stops", {std::to_string(v.world), std::to_string(stops)}));
+    else if (spotMode && v.world_ready)
+        Text(c, c.w.Format("route.summary", "Route on map {0}: {1} stops", {MapName(c, v.world), std::to_string(stops)}));
 #endif
     if (spotMode && !kFixedRoute) {
         if (Selected(c, c.w.Text("mode.spot_capture", "Capture at stops") + "##purpose0", s.purpose == 0)) s.purpose = 0;
         SameLine(c);
         if (Selected(c, c.w.Text("mode.spot_kill", "Kill at stops") + "##purpose1", s.purpose == 1)) s.purpose = 1;
     }
-    if (!blocked.empty() && !c.enabled_ui) Wrapped(c, blocked);
+    if (!blocked.empty() && !c.enabled_ui) Text(c, blocked);
 #if defined(AZUR_WORK_KIBO)
     DrawWorkCounts(c, snap);
 #endif
@@ -2229,65 +2258,104 @@ void DrawHeader(Context& c, const Json& snap) {
     const auto ball = static_cast<std::uint32_t>(Num(snap, "ball"));
     if (ball) Text(c, c.w.Format("header.card", "Card: {0} x{1}",
         {CardName(c, ball), std::to_string(static_cast<int>(Num(snap, "ballCount")))}));
-    // Counters: attempts / ok / failed / kills, 4 columns or 2x2 in a narrow window.
+    // Keep the counters together when they fit and allow the summary to wrap.
     const auto& stats = snap.contains("stats") && snap["stats"].is_object() ? snap["stats"] : Empty();
     const std::array<std::string, 4> cells{
         c.w.Format("stat.attempt", "Attempts {0}", {std::to_string(static_cast<int>(Num(stats, "attempt")))}),
         c.w.Format("stat.ok", "Caught {0}", {std::to_string(static_cast<int>(Num(stats, "ok")))}),
         c.w.Format("stat.fail", "Failed {0}", {std::to_string(static_cast<int>(Num(stats, "fail")))}),
         c.w.Format("stat.kill", "Killed {0}", {std::to_string(static_cast<int>(Num(snap, "killCount")))})};
-    const int columns = width >= 440 ? 4 : 2;
-    if ((Num(stats, "attempt") > 0 || Num(snap, "killCount") > 0) &&
-        c.ui->begin_table(c.ui->user, StringView("header-stats"), columns, 0, 0, 0)) {
-        for (std::size_t i = 0; i < cells.size(); ++i) {
-            if (i % static_cast<std::size_t>(columns) == 0) c.ui->table_next_row(c.ui->user);
-            c.ui->table_next_column(c.ui->user);
-            Text(c, cells[i]);
+    if (Num(stats, "attempt") > 0 || Num(snap, "killCount") > 0) {
+        std::string summary;
+        for (const auto& cell : cells) {
+            if (!summary.empty()) summary += " · ";
+            summary += cell;
         }
-        c.ui->end_table(c.ui->user);
+        Text(c, summary);
     }
     if (const auto upkeep = snap.find("upkeep"); upkeep != snap.end() && upkeep->is_object()) {
         const auto released = upkeep->value("released", std::uint64_t{});
         const auto requested = upkeep->value("craftRequested", std::uint64_t{});
         const auto observed = upkeep->value("bagIncrease", std::uint64_t{});
         if (released || requested)
-            Wrapped(c, c.w.Format("stat.upkeep", "Released {0} | Cards requested {1} | Observed bag increase {2}",
+            Text(c, c.w.Format("stat.upkeep", "Released {0} | Cards requested {1} | Observed bag increase {2}",
                                   {std::to_string(released), std::to_string(requested), std::to_string(observed)}));
     }
-    if (!v.error.empty()) Wrapped(c, "! " + v.error);
-    if (!c.route_message.empty()) Wrapped(c, c.route_message);
+    if (!v.error.empty()) Text(c, "! " + v.error);
+    if (!c.route_message.empty()) Text(c, c.route_message);
     c.ui->separator(c.ui->user);
 }
 
-void DrawOverview(Context& c, const Json& snap) {
-    const bool files_ready = !c.route_files.Busy();
+void DrawCatalog(Context& c) {
     auto& pet_id = c.settings.catalogPetId;
-    c.ui->input_uint32(c.ui->user, StringView(c.w.Text("catalog.pet_id", "Kibo ID")), &pet_id, 1, 10);
+    const auto label = [&](std::uint32_t id) {
+        const auto entry = c.catalog_names.find(id);
+        return entry == c.catalog_names.end() ? std::to_string(id) : entry->second;
+    };
+    const auto choose = c.w.Text("catalog.choose", "Choose kibo by name");
+    if (Selected(c, choose + "##choose-species", c.choosing_species)) {
+        c.choosing_species = !c.choosing_species;
+        c.species_input.fill(0);
+        c.pages["species"] = 0;
+    }
+    if (pet_id) {
+        SameLine(c);
+        Text(c, label(pet_id));
+    }
+    if (c.choosing_species) {
+        c.ui->set_next_item_width(c.ui->user, 200);
+        if (c.ui->input_text(c.ui->user, StringView(c.w.Text("catalog.search", "Kibo name") + "##species-input"),
+                              c.species_input.data(), c.species_input.size(), 0)) c.pages["species"] = 0;
+        const auto query = TargetName(c.species_input.data());
+        std::vector<std::uint32_t> matches;
+        for (const auto& [id, name] : c.catalog_names)
+            if (name.find(query) != std::string::npos) matches.push_back(id);
+        if (matches.empty()) Text(c, c.w.Text("catalog.no_match", "No matching kibo. Try a shorter name or enter a number"));
+        const auto page = Page(c, "species", matches.size(), 8);
+        for (auto i = page.first; i < page.end; ++i) {
+            const auto id = matches[i];
+            if (Selected(c, label(id) + " · " + std::to_string(id) + "##species" + std::to_string(id), id == pet_id)) {
+                pet_id = id;
+                c.choosing_species = false;
+            }
+        }
+    }
+    c.ui->set_next_item_width(c.ui->user, 157);
+    c.ui->input_uint32(c.ui->user, StringView(c.w.Text("catalog.pet_id", "Kibo number")), &pet_id, 1, 10);
     pet_id = std::min(pet_id, 2147483647u);
     SameLine(c);
     if (Button(c, c.w.Text("catalog.lookup", "Query captures"), pet_id != 0 && c.shown.world_ready))
         c.outbox.push_back({Kind::LookupDex, {}, pet_id});
     if (c.shown.catalog_id) {
-        if (c.shown.catalog_count >= 0)
-            Text(c, c.w.Format("catalog.count", "Kibo {0}: {1} captures",
-                {std::to_string(c.shown.catalog_id), std::to_string(c.shown.catalog_count)}));
-        else Text(c, c.w.Format("catalog.unknown", "No catalog count for Kibo {0}", {std::to_string(c.shown.catalog_id)}));
+        const auto name = label(c.shown.catalog_id);
+        const auto result = c.shown.catalog_count >= 0
+            ? c.w.Format("catalog.count", "{0} · {1} captures", {name, std::to_string(c.shown.catalog_count)})
+            : c.w.Format("catalog.unknown", "No catalog count for {0}", {name});
+        Text(c, pet_id == c.shown.catalog_id ? result : c.w.Format("catalog.last", "Last query: {0}", {result}));
     }
-    if (!Str(snap, "capError").empty()) Wrapped(c, "! " + Str(snap, "capError"));
+}
+
+void DrawOverview(Context& c, const Json& snap) {
+    const bool files_ready = !c.route_files.Busy();
+    DrawCatalog(c);
+    if (!Str(snap, "capError").empty()) Text(c, "! " + Str(snap, "capError"));
     if (snap.contains("killNames") && snap["killNames"].is_object() && !snap["killNames"].empty()) {
         // Kills per kibo since the last counter reset, most first.
         std::vector<std::pair<int, std::string>> kills;
         for (const auto& [name, count] : snap["killNames"].items()) kills.emplace_back(count.get<int>(), name);
         std::stable_sort(kills.begin(), kills.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
         std::string text;
-        for (const auto& [count, name] : kills) text += (text.empty() ? "" : "  ") + name + " x" + std::to_string(count);
-        Wrapped(c, c.w.Format("overview.kill_names", "Kills by kibo: {0}", {text}));
+        const auto page = Page(c, "kills", kills.size(), 10);
+        for (auto i = page.first; i < page.end; ++i)
+            text += (text.empty() ? "" : "  ") + Display(c, kills[i].second) + " x" + std::to_string(kills[i].first);
+        Text(c, c.w.Format("overview.kill_names", "Kills by kibo: {0}", {text}));
     }
-    Text(c, c.w.Format("overview.points", "Map {0}: {1} spawn points, {2} loaded kibo",
-                       {std::to_string(c.shown.world), std::to_string(static_cast<int>(Num(snap, "staticPoints"))),
-                        std::to_string(static_cast<int>(Num(snap, "livePoints")))}));
-    if (!Str(snap, "pointsError").empty()) Wrapped(c, "! " + Str(snap, "pointsError"));
-    if (!Str(snap, "scanError").empty()) Wrapped(c, "! " + Str(snap, "scanError"));
+    if (c.shown.world_ready)
+        Text(c, c.w.Format("overview.points", "{0} · {1} spawn points, {2} loaded kibo",
+                           {MapName(c, c.shown.world), std::to_string(static_cast<int>(Num(snap, "staticPoints"))),
+                            std::to_string(static_cast<int>(Num(snap, "livePoints")))}));
+    if (!Str(snap, "pointsError").empty()) Text(c, "! " + Str(snap, "pointsError"));
+    if (!Str(snap, "scanError").empty()) Text(c, "! " + Str(snap, "scanError"));
     c.ui->separator(c.ui->user);
     if (Button(c, c.w.Text("action.scan", "Refresh nearby"))) c.outbox.push_back({Kind::Scan});
     SameLine(c);
@@ -2303,42 +2371,38 @@ void DrawOverview(Context& c, const Json& snap) {
 
 void DrawTargets(Context& c) {
     auto& s = c.settings;
-    const bool files_ready = !c.route_files.Busy();
-    if (Button(c, c.w.Text("targets.export", "Export target lists"), files_ready))
-        static_cast<void>(c.route_files.Queue(false,
-            Json{{"targets", s.targets}, {"killTargets", s.killTargets}}.dump(2), "catch-targets.json"));
-    SameLine(c);
-    if (Button(c, c.w.Text("targets.import", "Import target lists"), !c.enabled_ui && files_ready))
-        static_cast<void>(c.route_files.Queue(true, {}, "catch-targets.json"));
-    // One table per list: name, move to the other list, remove.
     const auto list = [&](std::vector<std::string>& names, bool kill) {
         Text(c, kill ? c.w.Format("targets.kill_count", "Kill list ({0}/{1})",
                                   {std::to_string(names.size()), std::to_string(kMaximumTargets)})
                      : c.w.Format("targets.capture_count", "Capture list ({0}/{1})",
                                   {std::to_string(names.size()), std::to_string(kMaximumTargets)}));
+        if (names.empty()) return;
         SameLine(c);
         const std::string tag = kill ? "k" : "c";
-        if (Button(c, c.w.Text("targets.clear", "Clear") + "##clear" + tag, !names.empty())) names.clear();
-        if (names.empty() || !c.ui->begin_table(c.ui->user, StringView("targets-" + tag), 3, 0, 0, 0)) return;
-        for (std::size_t i = 0; i < names.size(); ++i) {
-            c.ui->table_next_row(c.ui->user);
-            Cell(c, Display(c, names[i]));
-            c.ui->table_next_column(c.ui->user);
-            const auto move = kill ? c.w.Text("targets.to_capture", "To capture") : c.w.Text("targets.to_kill", "To kill");
-            if (Button(c, move + "##m" + tag + std::to_string(i))) {
-                const auto name = names[i];
-                if (AddTarget(c, name, !kill)) break;
-            }
-            c.ui->table_next_column(c.ui->user);
-            if (Button(c, c.w.Text("targets.remove", "Remove") + "##r" + tag + std::to_string(i))) {
-                names.erase(names.begin() + static_cast<std::ptrdiff_t>(i));
-                break;
+        if (Confirm(c, c.w.Text("targets.clear", "Clear"), "clear" + tag)) {
+            names.clear();
+            return;
+        }
+        const auto page = Page(c, kill ? "kill-list" : "capture-list", names.size(), 8);
+        const bool full = (kill ? s.targets : s.killTargets).size() >= kMaximumTargets;
+        const auto move = kill ? c.w.Text("targets.to_capture", "To capture") : c.w.Text("targets.to_kill", "To kill");
+        const bool child = names.size() > 3;
+        if (!child || c.ui->begin_child(c.ui->user, StringView("targets-" + tag), 0, 200, 0)) {
+            for (auto i = page.first; i < page.end; ++i) {
+                Text(c, Display(c, names[i]));
+                if (Button(c, move + "##m" + tag + std::to_string(i), !full)) {
+                    const auto name = names[i];
+                    if (AddTarget(c, name, !kill)) break;
+                }
+                SameLine(c);
+                if (Button(c, c.w.Text("targets.remove", "Remove") + "##r" + tag + std::to_string(i))) {
+                    names.erase(names.begin() + static_cast<std::ptrdiff_t>(i));
+                    break;
+                }
             }
         }
-        c.ui->end_table(c.ui->user);
+        if (child) c.ui->end_child(c.ui->user);
     };
-    list(s.targets, false);
-    list(s.killTargets, true);
     c.ui->separator(c.ui->user);
     Text(c, c.w.Text("targets.add_to", "Add to"));
     SameLine(c);
@@ -2351,8 +2415,28 @@ void DrawTargets(Context& c) {
     c.ui->input_text(c.ui->user, StringView(c.w.Text("targets.manual", "Name") + "##manual"), c.manual.data(),
                      c.manual.size(), 0);
     SameLine(c);
-    if (Button(c, c.w.Text("targets.add", "Add") + "##manual") && AddTarget(c, c.manual.data(), c.add_kill))
+    const auto manual = TargetName(c.manual.data());
+    const bool duplicate = std::find(targets.begin(), targets.end(), manual) != targets.end();
+    const bool full = targets.size() >= kMaximumTargets;
+    const auto manualAction = !manual.empty() && !duplicate && Listed(c, std::string(manual))
+        ? (c.add_kill ? c.w.Text("targets.to_kill", "To kill") : c.w.Text("targets.to_capture", "To capture"))
+        : c.w.Text("targets.add", "Add");
+    if (Button(c, manualAction + "##manual", !full && !duplicate && !manual.empty()) && AddTarget(c, manual, c.add_kill)) {
+        c.last_added = manual;
         c.manual.fill(0);
+    }
+    if (full) Text(c, c.w.Text("targets.full", "This list is full. Remove an entry before adding another"));
+    else if (duplicate) Text(c, c.w.Text("targets.duplicate", "Already on this list"));
+    else if (!c.manual[0] && !c.last_added.empty() && std::find(targets.begin(), targets.end(), c.last_added) != targets.end())
+        Text(c, c.w.Format("targets.added", "Added {0}", {Display(c, c.last_added)}));
+    c.ui->separator(c.ui->user);
+    const bool files_ready = !c.route_files.Busy();
+    if (Button(c, c.w.Text("targets.export", "Export target lists"), files_ready))
+        static_cast<void>(c.route_files.Queue(false,
+            Json{{"targets", s.targets}, {"killTargets", s.killTargets}}.dump(2), "catch-targets.json"));
+    SameLine(c);
+    if (Button(c, c.w.Text("targets.import", "Import target lists"), !c.enabled_ui && files_ready))
+        static_cast<void>(c.route_files.Queue(true, {}, "catch-targets.json"));
     c.ui->separator(c.ui->user);
     Text(c, c.w.Text("targets.catalog", "Kibo of this map"));
     if (c.families_world != c.shown.world) {
@@ -2361,74 +2445,87 @@ void DrawTargets(Context& c) {
         c.families_world = c.shown.world;
     }
     c.ui->set_next_item_width(c.ui->user, 200);
-    c.ui->input_text(c.ui->user, StringView(c.w.Text("targets.filter", "Search") + "##filter"), c.filter.data(),
-                     c.filter.size(), 0);
+    if (c.ui->input_text(c.ui->user, StringView(c.w.Text("targets.filter", "Search") + "##filter"), c.filter.data(),
+                         c.filter.size(), 0)) c.pages["families"] = 0;
     const std::string_view filter = c.filter.data();
-    if (c.ui->begin_child(c.ui->user, StringView("families"), 0, 220, 0)) {
-        for (const auto& row : c.families) {
+    std::vector<const azur::KiboFamily*> visible;
+    for (const auto& row : c.families) {
+        if (!filter.empty() && row.name_zh.find(filter) == std::string::npos &&
+            row.name_ja.find(filter) == std::string::npos && std::to_string(row.family).find(filter) == std::string::npos)
+            continue;
+        visible.push_back(&row);
+    }
+    if (visible.empty() && c.shown.world_ready) Text(c, c.w.Text("targets.no_match", "No matching kibo on this map"));
+    const auto page = Page(c, "families", visible.size(), 24);
+    const bool scroll = page.end - page.first > 3;
+    if (!scroll || c.ui->begin_child(c.ui->user, StringView("families"), 0, 220, 0)) {
+        for (auto i = page.first; i < page.end; ++i) {
+            const auto& row = *visible[i];
             const auto name = row.name_zh + (row.name_ja.empty() ? "" : " (" + row.name_ja + ")");
-            if (!filter.empty() && name.find(filter) == std::string::npos) continue;
-            const auto key = row.name_ja.empty() ? row.name_zh : row.name_ja;
+            const auto& key = row.name_ja.empty() ? row.name_zh : row.name_ja;
             const bool chosen = std::find(targets.begin(), targets.end(), key) != targets.end();
-            if (Button(c, c.w.Text("targets.add", "Add") + "##f" + std::to_string(row.family), !chosen)) AddTarget(c, key, c.add_kill);
+            const auto action = chosen ? c.w.Text("targets.selected", "Added") :
+                Listed(c, key) ? (c.add_kill ? c.w.Text("targets.to_kill", "To kill") : c.w.Text("targets.to_capture", "To capture"))
+                               : c.w.Text("targets.add", "Add");
+            if (Button(c, action + "##f" + std::to_string(row.family), !chosen && targets.size() < kMaximumTargets))
+                AddTarget(c, key, c.add_kill);
             SameLine(c);
-            Text(c, "#" + std::to_string(row.family) + " " + name + "  x" + std::to_string(row.count));
+            Text(c, c.w.Format("targets.points", "{0} · {1} points · family {2}",
+                                   {name, std::to_string(row.count), std::to_string(row.family)}));
         }
     }
-    c.ui->end_child(c.ui->user);
+    if (scroll) c.ui->end_child(c.ui->user);
+    c.ui->separator(c.ui->user);
+    list(s.targets, false);
+    list(s.killTargets, true);
 }
 
 void DrawNearby(Context& c, const Json& snap) {
     if (Button(c, c.w.Text("action.scan", "Refresh nearby"))) c.outbox.push_back({Kind::Scan});
     const auto& nearby = Array(snap, "near");
     if (nearby.empty()) Text(c, c.w.Text("near.empty", "No kibo nearby"));
-    else if (c.ui->begin_table(c.ui->user, StringView("near"), 7, 0, 0, 0)) {
-        c.ui->table_next_row(c.ui->user);
-        Cell(c, c.w.Text("near.name", "Name"));
-        Cell(c, c.w.Text("near.distance", "Distance"));
-        Cell(c, c.w.Text("near.dex", "Dex"));
-        Cell(c, c.w.Text("near.hp", "HP"));
-        Cell(c, c.w.Text("near.flags", "Flags"));
-        Cell(c, c.w.Text("near.done", "Done"));
-        Cell(c, "");
-        int index = 0;
-        for (const auto& row : nearby) {
-            if (!row.is_object()) continue;
-            c.ui->table_next_row(c.ui->user);
-            const auto name = Str(row, "name");
-            Cell(c, Display(c, name));
-            Cell(c, Fixed(Num(row, "dist"), 0) + "m");
-            Cell(c, row.contains("dex") && row["dex"].is_number() ? std::to_string(row["dex"].get<int>()) : "?");
-            const auto hp = row.find("hpPercent");
-            Cell(c, hp != row.end() && hp->is_number() ? Fixed(hp->get<double>(), 0) + "%" : "-");
-            std::string flags;
-            if (Flag(row, "boss")) flags += c.w.Text("near.boss", "Boss") + " ";
-            if (!Flag(row, "catchable")) flags += c.w.Text("near.not_catchable", "Not catchable");
-            Cell(c, flags);
-            Cell(c, Flag(row, "visited") ? c.w.Text("yes", "Yes") : "");
-            c.ui->table_next_column(c.ui->user);
-            if (Button(c, c.w.Text("near.add_capture", "Capture") + "##nc" + std::to_string(index),
-                       !Listed(c, name) && !name.empty()))
+    else if (c.settings.targets.size() >= kMaximumTargets || c.settings.killTargets.size() >= kMaximumTargets)
+        Text(c, c.w.Text("near.full", "A full list cannot accept new names. Remove entries in Lists"));
+    const auto page = Page(c, "near", nearby.size(), 8);
+    for (auto index = page.first; index < page.end; ++index) {
+        const auto& row = nearby[index];
+        if (!row.is_object()) continue;
+        const auto name = Str(row, "name");
+        const auto dex = row.find("dex"), hp = row.find("hpPercent");
+        const auto known = dex != row.end() && dex->is_number() && dex->get<int>() >= 0;
+        Text(c, c.w.Format("near.details", "{0} · {1} m · Dex {2} · HP {3}",
+            {Display(c, name), Fixed(Num(row, "dist"), 0), known ? std::to_string(dex->get<int>()) : "?",
+             hp != row.end() && hp->is_number() ? Fixed(hp->get<double>(), 0) + "%" : "?"}));
+        std::string flags;
+        if (Flag(row, "boss")) flags += c.w.Text("near.boss", "Boss") + " ";
+        if (row.contains("catchable") && !Flag(row, "catchable")) flags += c.w.Text("near.not_catchable", "Not catchable") + " ";
+        if (Flag(row, "visited")) flags += c.w.Text("near.done", "Visited");
+        if (!flags.empty()) Text(c, flags);
+        const auto& s = c.settings;
+        if (Listed(c, name)) {
+            Text(c, std::find(s.targets.begin(), s.targets.end(), name) != s.targets.end()
+                ? c.w.Text("near.on_capture", "On capture list") : c.w.Text("near.on_kill", "On kill list"));
+        } else {
+            if (Button(c, c.w.Text("near.add_capture", "Add to capture list") + "##nc" + std::to_string(index),
+                       !name.empty() && s.targets.size() < kMaximumTargets))
                 AddTarget(c, name, false);
             SameLine(c);
-            if (Button(c, c.w.Text("near.add_kill", "Kill") + "##nk" + std::to_string(index++),
-                       !Listed(c, name) && !name.empty()))
+            if (Button(c, c.w.Text("near.add_kill", "Add to kill list") + "##nk" + std::to_string(index),
+                       !name.empty() && s.killTargets.size() < kMaximumTargets))
                 AddTarget(c, name, true);
         }
-        c.ui->end_table(c.ui->user);
+        c.ui->separator(c.ui->user);
     }
-    c.ui->separator(c.ui->user);
-    Text(c, c.w.Text("points.title", "Nearest spawn points"));
     const auto& points = Array(snap, "pointList");
-    if (!points.empty() && c.ui->begin_table(c.ui->user, StringView("points"), 3, 0, 0, 0)) {
-        for (const auto& row : points) {
-            if (!row.is_object()) continue;
-            c.ui->table_next_row(c.ui->user);
-            Cell(c, Display(c, Str(row, "name")));
-            Cell(c, Fixed(Num(row, "dist"), 0) + "m");
-            Cell(c, Flag(row, "visited") ? c.w.Text("points.visited", "Visited") : "");
-        }
-        c.ui->end_table(c.ui->user);
+    if (points.empty()) return;
+    Text(c, c.w.Text("points.title", "Nearest spawn points"));
+    const auto stops = Page(c, "near-points", points.size(), 10);
+    for (auto index = stops.first; index < stops.end; ++index) {
+        const auto& row = points[index];
+        if (!row.is_object()) continue;
+        Text(c, c.w.Format("points.entry", "{0} · {1} m {2}",
+            {Display(c, Str(row, "name")), Fixed(Num(row, "dist"), 0),
+             Flag(row, "visited") ? c.w.Text("points.visited", "Visited") : ""}));
     }
 }
 
@@ -2484,8 +2581,9 @@ void DrawRoutePlanner(Context& c) {
             c.route_families_kinds = s.routeKinds;
             c.route_families_line = s.routeLine;
         }
-        ui->set_next_item_width(ui->user, -1);
-        ui->input_text(ui->user, StringView("##route-filter"), c.route_filter.data(), c.route_filter.size(), 0);
+        ui->set_next_item_width(ui->user, 175);
+        if (ui->input_text(ui->user, StringView(c.w.Text("route.filter", "Search by name or family number") + "##route-filter"),
+                           c.route_filter.data(), c.route_filter.size(), 0)) c.pages["route-families"] = 0;
         const std::string_view filter = c.route_filter.data();
         // Several families / evolution lines can be ticked; the ones on this map count.
         std::size_t ticked = 0;
@@ -2498,16 +2596,24 @@ void DrawRoutePlanner(Context& c) {
         SameLine(c);
         if (Button(c, c.w.Text("route.pick_clear", "Clear picks") + "##route-clear", !s.routeFamilies.empty()))
             s.routeFamilies.clear();
-        if (ui->begin_child(ui->user, StringView("route-families"), 0, 180, 0)) {
-            for (const auto& row : c.route_families) {
+        std::vector<const azur::KiboFamily*> visible;
+        for (const auto& row : c.route_families) {
+            if (!filter.empty() && row.name_zh.find(filter) == std::string::npos &&
+                row.name_ja.find(filter) == std::string::npos && std::to_string(row.family).find(filter) == std::string::npos)
+                continue;
+            visible.push_back(&row);
+        }
+        if (visible.empty() && v.world_ready) Text(c, c.w.Text("targets.no_match", "No matching kibo on this map"));
+        const auto page = Page(c, "route-families", visible.size(), 24);
+        const bool scroll = page.end - page.first > 3;
+        if (!scroll || ui->begin_child(ui->user, StringView("route-families"), 0, 200, 0)) {
+            for (auto i = page.first; i < page.end; ++i) {
+                const auto& row = *visible[i];
                 const auto name = row.name_zh + (row.name_ja.empty() ? "" : " (" + row.name_ja + ")");
-                if (!filter.empty() && name.find(filter) == std::string::npos &&
-                    std::to_string(row.family).find(filter) == std::string::npos)
-                    continue;
                 const auto found = std::find(s.routeFamilies.begin(), s.routeFamilies.end(), row.family);
                 int on = found != s.routeFamilies.end();
-                const auto label = "#" + std::to_string(row.family) + " " + name + "  x" + std::to_string(row.count) +
-                                   "##rf" + std::to_string(row.family);
+                const auto label = c.w.Format("targets.points", "{0} · {1} points · family {2}",
+                    {name, std::to_string(row.count), std::to_string(row.family)}) + "##rf" + std::to_string(row.family);
                 Check(c, label, on);
                 if (on && found == s.routeFamilies.end() && s.routeFamilies.size() < kMaximumRouteFamilies)
                     s.routeFamilies.push_back(row.family);
@@ -2515,24 +2621,18 @@ void DrawRoutePlanner(Context& c) {
                     s.routeFamilies.erase(found);
             }
         }
-        ui->end_child(ui->user);
+        if (scroll) ui->end_child(ui->user);
     } else if (s.routeMode == 1) {
         const std::array<std::string, 10> names{
             c.w.Text("element.0", "None"),  c.w.Text("element.1", "Fire"),    c.w.Text("element.2", "Wind"),
             c.w.Text("element.3", "Earth"), c.w.Text("element.4", "Wood"),    c.w.Text("element.5", "Ice"),
             c.w.Text("element.6", "Water"), c.w.Text("element.7", "Thunder"), c.w.Text("element.8", "Light"),
             c.w.Text("element.9", "Dark")};
-        if (ui->begin_table(ui->user, StringView("route-elements"), 5, 0, 0, 0)) {
-            for (int index = 0; index < 10; ++index) {
-                if (index % 5 == 0) ui->table_next_row(ui->user);
-                ui->table_next_column(ui->user);
-                if (Selected(c, names[static_cast<std::size_t>(index)] + "##element" + std::to_string(index),
-                             s.routeElement == index))
-                    s.routeElement = index;
-            }
-            ui->end_table(ui->user);
+        for (int index = 0; index < 10; ++index) {
+            if (index) SameLine(c);
+            if (Selected(c, names[static_cast<std::size_t>(index)] + "##element" + std::to_string(index), s.routeElement == index))
+                s.routeElement = index;
         }
-    } else {
     }
     std::vector<std::size_t> selected;
     if (v.has_position && v.world_ready) {
@@ -2551,20 +2651,23 @@ void DrawRoutePlanner(Context& c) {
     Text(c, c.w.Format("route.matches", "{0} points on this map", {std::to_string(selected.size())}));
     ui->separator(ui->user);
 
-    Check(c, c.w.Text("route.set_targets", "Also put these kibo on a list (40 names at most)"), s.routeTargets);
+    Check(c, c.w.Text("route.set_targets", "Update the chosen list too (unchanged above 40 names)"), s.routeTargets);
     if (s.routeTargets) {
-        Text(c, c.w.Text("route.action", "Put them on"));
+        Text(c, c.w.Text("route.action", "Update"));
         SameLine(c);
         if (Selected(c, c.w.Text("targets.add_capture", "Capture list") + "##ra0", s.routeAction == 0)) s.routeAction = 0;
         SameLine(c);
         if (Selected(c, c.w.Text("targets.add_kill", "Kill list") + "##ra1", s.routeAction == 1)) s.routeAction = 1;
     }
     const bool running = c.enabled_ui;
-    if (running) Wrapped(c, c.w.Text("route.stop_first", "Stop capturing before planning the stops again"));
+    if (running) Text(c, c.w.Text("route.stop_first", "Stop capturing before planning the stops again"));
     else if (selected.empty() && v.world_ready)
-        Wrapped(c, c.w.Text("route.no_points", "The current choice has no spawn points on this map"));
-    ui->set_next_item_width(ui->user, -1);
-    if (Button(c, c.w.Text("route.plan", "Plan from here (replaces this map's stops)"), !selected.empty() && !running)) {
+        Text(c, c.w.Text("route.no_points", "The current choice has no spawn points on this map"));
+    if (c.confirming == "plan-route" && s.routeTargets) {
+        const auto listName = s.routeAction == 1 ? c.w.Text("targets.add_kill", "Kill list") : c.w.Text("targets.add_capture", "Capture list");
+        Text(c, c.w.Format("route.replace_list", "Rebuild {0} from the route. Matching kibo leave the other list", {listName}));
+    }
+    if (Confirm(c, c.w.Text("route.plan", "Plan route and replace this map's stops"), "plan-route", !selected.empty() && !running)) {
         auto& spots = s.spots;
         std::erase_if(spots, [&](const Spot& spot) { return spot.scene == v.world; });
         std::vector<std::string> names;
@@ -2598,37 +2701,35 @@ void DrawRoutePlanner(Context& c) {
             }
         }
         if (!s.routeTargets) {
-            c.route_message = c.w.Format("route.result_unchanged", "Planned {0} stops; the lists are unchanged", {planned});
+            c.plan_message = c.w.Format("route.result_unchanged", "Planned {0} stops; the lists are unchanged", {planned});
         } else if (names.size() > kMaximumTargets) {
-            c.route_message = c.w.Format("route.result_too_many",
+            c.plan_message = c.w.Format("route.result_too_many",
                                          "Planned {0} stops; over 40 kibo, so the lists are unchanged", {planned});
         } else {
             // The planned kibo replace the chosen list and leave the other one.
             chosen = names;
             for (const auto& name : names) std::erase(other, name);
-            c.route_message = s.routeAction == 1
+            c.plan_message = s.routeAction == 1
                 ? c.w.Format("route.result_kill", "Planned {0} stops; the kill list now has {1} kibo",
                              {planned, std::to_string(names.size())})
                 : c.w.Format("route.result_synced", "Planned {0} stops; the capture list now has {1} kibo",
                              {planned, std::to_string(names.size())});
         }
     }
-
-    ui->separator(ui->user);
-
-    ui->separator(ui->user);
+    if (!c.plan_message.empty()) Text(c, c.plan_message);
 }
 
 void DrawSpots(Context& c) {
     const auto& v = c.shown;
     auto& spots = c.settings.spots;
     const auto count = std::count_if(spots.begin(), spots.end(), [&](const Spot& s) { return s.scene == v.world; });
-    Text(c, c.w.Format("spots.count", "Map {0}: {1} recorded points", {std::to_string(v.world), std::to_string(count)}));
+    if (v.world_ready)
+        Text(c, c.w.Format("spots.count", "{0} · {1} recorded points", {MapName(c, v.world), std::to_string(count)}));
     if (Button(c, c.w.Text("spots.record", "Record current position"), v.has_position && v.world_ready &&
                                                                            spots.size() < kMaximumSpots))
         spots.push_back({v.world, v.position.x, v.position.y, v.position.z});
     SameLine(c);
-    if (Button(c, c.w.Text("spots.clear", "Clear this map"), count > 0 && !c.enabled_ui))
+    if (Confirm(c, c.w.Text("spots.clear", "Clear this map"), "clear-stops", count > 0 && !c.enabled_ui))
         std::erase_if(spots, [&](const Spot& s) { return s.scene == v.world; });
     const bool files_ready = !c.route_files.Busy();
     if (Button(c, c.w.Text("routes.export", "Export routes"), !spots.empty() && files_ready))
@@ -2646,36 +2747,30 @@ void DrawSpots(Context& c) {
         std::erase_if(c.settings.waitPoints, [&](const Spot& p) { return p.scene == v.world; });
     else if (standby) {
         if (Traversal(c.settings.mode) == 5 && c.settings.idleMine)
-            Wrapped(c, c.w.Text("routes.wait_mining", "Turn off mining while waiting in the Mining tab to use the standby point"));
+            Text(c, c.w.Text("routes.wait_mining", "Turn off mining while waiting in the Mining tab to use the standby point"));
         else
-            Wrapped(c, c.w.Format("routes.wait_position", "Standby point on this map: {0}, {1}, {2}",
+            Text(c, c.w.Format("routes.wait_position", "Standby point on this map: {0}, {1}, {2}",
                                   {Fixed(standby->x, 1), Fixed(standby->y, 1), Fixed(standby->z, 1)}));
     }
     if (count == 0) return;
-    // Design 04: the stop list scrolls inside a fixed-height child so the buttons stay in view.
-    const bool child = c.ui->begin_child(c.ui->user, StringView("spots-child"), 0, 180, 0);
-    if (!child || !c.ui->begin_table(c.ui->user, StringView("spots"), 4, 0, 0, 0)) {
-        c.ui->end_child(c.ui->user);
-        return;
-    }
-    int number = 0;
-    for (std::size_t i = 0; i < spots.size(); ++i) {
-        const auto& spot = spots[i];
-        if (spot.scene != v.world) continue;
-        c.ui->table_next_row(c.ui->user);
-        Cell(c, std::to_string(++number));
-        Cell(c, Fixed(spot.x, 1) + ", " + Fixed(spot.y, 1) + ", " + Fixed(spot.z, 1));
-        c.ui->table_next_column(c.ui->user);
-        if (Button(c, c.w.Text("spots.go", "Teleport") + "##sg" + std::to_string(i)))
-            c.outbox.push_back({Kind::Teleport, {static_cast<float>(spot.x), static_cast<float>(spot.y), static_cast<float>(spot.z)},
-                                static_cast<std::uint32_t>(spot.scene)});
-        c.ui->table_next_column(c.ui->user);
-        if (Button(c, c.w.Text("spots.delete", "Delete") + "##sd" + std::to_string(i))) {
-            spots.erase(spots.begin() + static_cast<std::ptrdiff_t>(i));
-            break;
+    const auto range = Page(c, "spots", static_cast<std::size_t>(count), 16);
+    if (c.ui->begin_child(c.ui->user, StringView("spots-child"), 0, 260, 0)) {
+        std::size_t number{};
+        for (std::size_t i{}; i < spots.size() && number < range.end; ++i) {
+            const auto& spot = spots[i];
+            if (spot.scene != v.world || ++number <= range.first) continue;
+            Text(c, c.w.Format("spots.entry", "Stop {0} · {1}, {2}, {3}",
+                {std::to_string(number), Fixed(spot.x, 1), Fixed(spot.y, 1), Fixed(spot.z, 1)}));
+            if (Button(c, c.w.Text("spots.go", "Teleport") + "##sg" + std::to_string(i)))
+                c.outbox.push_back({Kind::Teleport, {static_cast<float>(spot.x), static_cast<float>(spot.y),
+                                     static_cast<float>(spot.z)}, static_cast<std::uint32_t>(spot.scene)});
+            SameLine(c);
+            if (Button(c, c.w.Text("spots.delete", "Delete") + "##sd" + std::to_string(i))) {
+                spots.erase(spots.begin() + static_cast<std::ptrdiff_t>(i));
+                break;
+            }
         }
     }
-    c.ui->end_table(c.ui->user);
     c.ui->end_child(c.ui->user);
 }
 
@@ -2712,28 +2807,39 @@ void DrawCards(Context& c, const Json& snap) {
     if (Selected(c, c.w.Text("set.ball_auto", "Automatic") + "##ball", s.ball == 0)) s.ball = 0;
     c.ui->input_uint32(c.ui->user, StringView(c.w.Text("set.ball_id", "Manual card ID (0 is automatic)")), &s.ball, 1, 10);
     s.ball = std::min<std::uint32_t>(s.ball, 99999999);
-    if (c.ui->begin_table(c.ui->user, StringView("card-choices"), 4, 0, 0, 0)) {
+    std::array<std::string, kCardIds.size()> labels;
+    float cellWidth = 112.0f;
+    for (std::size_t i = 0; i < kCardIds.size(); ++i) {
+        labels[i] = label(i);
+        if (c.ui->struct_size >= offsetof(CabbirdUiServiceV1, overlay_measure_text) +
+                sizeof(c.ui->overlay_measure_text) && c.ui->overlay_measure_text) {
+            float width{}, height{};
+            c.ui->overlay_measure_text(c.ui->user, StringView(labels[i]), 0, &width, &height);
+            cellWidth = std::max(cellWidth, width + 2.5f * height);
+        }
+        labels[i] += "##ball" + std::to_string(i);
+    }
+    const int columns = std::clamp(static_cast<int>((WindowWidth(c) - 48.0f) / cellWidth), 1, 4);
+    if (c.ui->begin_table(c.ui->user, StringView("card-choices"), columns, 0, 0, 0)) {
         for (std::size_t i = 0; i < kCardIds.size(); ++i) {
-            if (i % 4 == 0) c.ui->table_next_row(c.ui->user);
+            if (i % columns == 0) c.ui->table_next_row(c.ui->user);
             c.ui->table_next_column(c.ui->user);
             if (c.textures && c.cards[i].id) {
                 static_cast<void>(c.textures->draw(c.textures->user, c.cards[i], 64, 64, 0xffffffffu));
             }
-            if (Selected(c, label(i) + "##ball" + std::to_string(i), s.ball == kCardIds[i])) s.ball = kCardIds[i];
+            if (Selected(c, labels[i], s.ball == kCardIds[i])) s.ball = kCardIds[i];
         }
         c.ui->end_table(c.ui->user);
     }
     Text(c, c.w.Text("set.allowed", "Cards automatic choice may use (none ticked = all)"));
     EditText(c, c.w.Text("set.ball_list", "Allowed card IDs (empty uses checkboxes)"), s.ballList);
     for (std::size_t i = 0; i < kCardIds.size(); ++i) {
-        if (i % 3) SameLine(c);
+        if (i % std::min(columns, 3)) SameLine(c);
         int on = (s.allowedBalls >> i) & 1u;
         Check(c, CardName(c, kCardIds[i]) + "##allow" + std::to_string(i), on);
         s.allowedBalls = on ? (s.allowedBalls | (1u << i)) : (s.allowedBalls & ~(1u << i));
     }
-    Check(c, c.w.Text("set.shiny_prismatic",
-                      "Use the prismatic card first on plain shiny kibo (experimental: untested, the developer never "
-                      "meets shinies; no responsibility for any loss)"),
+    Check(c, c.w.Text("set.shiny_prismatic", "Try a prismatic card first for plain shiny kibo (experimental)"),
           s.shinyPrismatic);
     if constexpr (kFixedRoute) {
         c.ui->separator(c.ui->user);
@@ -2743,19 +2849,19 @@ void DrawCards(Context& c, const Json& snap) {
 
 // How a change of map is done. Mining and the two-map rotation each have their own.
 void DrawTravel(Context& c, int& settle, int& timeout, int& arrive) {
-    SliderInt(c, c.w.Text("set.map_settle", "Wait on the new map (s)"), settle, 1, 30);
-    SliderInt(c, c.w.Text("set.map_timeout", "Stop when a change of map takes longer than (s)"), timeout, 30, 300);
+    NumberField(c, c.w.Text("set.map_settle", "Wait on the new map (s)"), settle, 1, 30);
+    NumberField(c, c.w.Text("set.map_timeout", "Stop when a change of map takes longer than (s)"), timeout, 30, 300);
     Check(c, c.w.Text("set.map_arrive", "After a change of map, make sure the first stop is reached"), arrive);
     if (arrive)
-        Wrapped(c, c.w.Text("map.arrive_hint", "It keeps teleporting until it is there (up to the time above), waits longer for kibo to load and does not count an empty look"));
+        Text(c, c.w.Text("map.arrive_hint", "It keeps teleporting until it is there (up to the time above), waits longer for kibo to load and does not count an empty look"));
 }
 
 void DrawMining(Context& c) {
     auto& s = c.settings;
     Check(c, c.w.Text("set.idle_mine", "Mine while waiting for respawn"), s.idleMine);
     if (s.idleMine) {
-        SliderInt(c, c.w.Text("set.idle_mine_return", "Return before respawn (s)"), s.idleMineReturn, 5, 120);
-        SliderInt(c, c.w.Text("set.mine_pause", "Stay after each deposit, for its drops (s)"), s.minePause, 0, 10);
+        NumberField(c, c.w.Text("set.idle_mine_return", "Return before respawn (s)"), s.idleMineReturn, 5, 120);
+        NumberField(c, c.w.Text("set.mine_pause", "Stay after each deposit, for its drops (s)"), s.minePause, 0, 10);
         Text(c, c.w.Text("set.mine_map", "Mine on"));
         SameLine(c);
         if (Selected(c, c.w.Text("mining.map_current", "Current map") + "##mine-map", s.mineMap == 0)) s.mineMap = 0;
@@ -2763,8 +2869,8 @@ void DrawMining(Context& c) {
             SameLine(c);
             if (Selected(c, MapName(c, map) + "##mine-map", s.mineMap == map)) s.mineMap = map;
         }
-        Wrapped(c, c.w.Text("mining.map_hint", "With too little time left for the way there and back it waits instead"));
-        Wrapped(c, c.w.Text("mining.reset_hint", "Deposits come back once a day, at 4:00 server time. With none left the other large map is mined, and with none there either it waits"));
+        Text(c, c.w.Text("mining.map_hint", "With too little time left for the way there and back it waits instead"));
+        Text(c, c.w.Text("mining.reset_hint", "Deposits come back once a day, at 4:00 server time. With none left the other large map is mined, and with none there either it waits"));
         Text(c, c.w.Text("set.mine_ores", "Deposits to mine"));
         SameLine(c);
         if (Button(c, c.w.Text("mining.ores_all", "All") + "##ores-all")) s.mineOres = route_capture::kAllOres;
@@ -2787,12 +2893,12 @@ void DrawMining(Context& c) {
         ores(MapName(c, kRotation[0]), {0, 1});
         ores(MapName(c, kRotation[1]), {3, 4, 5, 6, 7});
         ores(c.w.Text("mining.ores_both", "Both maps"), {2, 8, 9, kOther});
-        if (!s.mineOres) Wrapped(c, c.w.Text("mining.ores_empty", "No deposit is ticked, so nothing is mined"));
+        if (!s.mineOres) Text(c, c.w.Text("mining.ores_empty", "No deposit is ticked, so nothing is mined"));
     }
     if (!s.idleMine) return;
     c.ui->separator(c.ui->user);
     Text(c, c.w.Text("group.mine_travel", "Change of map"));
-    SliderInt(c, c.w.Text("set.map_trip", "Time set aside per change of map (s)"), s.mapTrip, 10, 120);
+    NumberField(c, c.w.Text("set.map_trip", "Time set aside per change of map (s)"), s.mapTrip, 10, 120);
     if (c.shown.trip_seconds)
         Text(c, c.w.Format("map.last_trip", "The last change of map took {0} s", {std::to_string(c.shown.trip_seconds)}));
     DrawTravel(c, s.mineSettle, s.mineTimeout, s.mineArrive);
@@ -2810,8 +2916,9 @@ void DrawRestoreDefaults(Context& c) {
         const CabbirdUiServiceV1* ui;
         ~EndPopup() { ui->end_popup(ui->user); }
     } end{ui};
-    Text(c, c.w.Text("action.restore_scope",
-        "Keep both target lists, route and standby points,\nthe selected card, allowed cards, commands and hotkeys.\nReset all other settings to their defaults?"));
+    // Modal auto-sizing needs the natural width of each line before wrapped content can be laid out.
+    ui->text(ui->user, StringView(c.w.Text("action.restore_scope",
+        "Keep both lists, routes and standby points,\nselected and allowed cards, commands and hotkeys.\nRestore all other settings to defaults?")));
     if (Button(c, c.w.Text("action.restore_confirm", "Restore"), stopped)) {
         auto& s = c.settings;
         Settings defaults;
@@ -2844,18 +2951,18 @@ void DrawSettings(Context& c) {
         c.ui->input_uint32(c.ui->user, StringView(c.w.Text("set.respawn_seconds", "Round interval from the first stop (s)")),
                            &respawn, 30, 60);
         s.respawnSeconds = static_cast<int>(std::min<std::uint32_t>(respawn, 7200));
-        SliderInt(c, c.w.Text("set.spot_settle_seconds", "Wait for kibo to load (s)"), s.spotSettleSeconds, 2, 60);
+        NumberField(c, c.w.Text("set.spot_settle_seconds", "Wait for kibo to load (s)"), s.spotSettleSeconds, 2, 60);
         Slider(c, c.w.Text("set.spot_land_seconds", "Landing time before killing (s)"), s.spotLandSeconds, 0, 15);
-        SliderInt(c, c.w.Text("set.spot_radius", "Point scan radius (m)"), s.spotRadius, 5, 500);
+        NumberField(c, c.w.Text("set.spot_radius", "Point scan radius (m)"), s.spotRadius, 5, 500);
         Check(c, c.w.Text("set.resume_timer", "Keep the round countdown when stopped"), s.resumeTimer);
         Check(c, c.w.Text("set.dual_map", "Two-map rotation (Sprout Valley and Flis City)"), s.dualMap);
         if (s.dualMap) {
             DrawRotation(c);
-            Wrapped(c, c.w.Text("dual.hint", "In the Route tab plan the stops on each map; the kibo of the other map stay on the list. Only for the stop modes"));
+            Text(c, c.w.Text("dual.hint", "In the Route tab plan the stops on each map; the kibo of the other map stay on the list. Only for the stop modes"));
             DrawTravel(c, s.mapSettle, s.mapTimeout, s.mapArrive);
         }
         Slider(c, c.w.Text("set.spot_stagger", "Delay between batch throws (s)"), s.spotStagger, 0.1f, 10);
-        SliderInt(c, c.w.Text("set.spot_attempts", "Attempts per target"), s.spotAttempts, 1, 100);
+        NumberField(c, c.w.Text("set.spot_attempts", "Attempts per target"), s.spotAttempts, 1, 100);
         Check(c, c.w.Text("set.spot_batch", "Batch capture at stops"), s.spotBatch);
         Check(c, c.w.Text("set.verify_capture", "Confirm the capture result"), s.verifyCapture);
         c.ui->separator(c.ui->user);
@@ -2867,16 +2974,16 @@ void DrawSettings(Context& c) {
     Slider(c, c.w.Text("set.radius", "Search radius (m)"), radius, 5, 120);
     Slider(c, c.w.Text("set.tp_delay", "Wait after teleport (s)"), s.tpDelay, 0, 15);
     Slider(c, c.w.Text("set.tp_load_seconds", "Longest wait for the target area to load (s)"), s.tpLoadSeconds, 2, 30);
-    SliderInt(c, c.w.Text("set.tp_retries", "Teleports per route stop until arrived"), s.tpRetries, 1, 100);
+    NumberField(c, c.w.Text("set.tp_retries", "Teleports per route stop until arrived"), s.tpRetries, 1, 100);
     Slider(c, c.w.Text("set.tp_retry_gap", "Wait before teleporting again (s)"), s.tpRetryGap, 0, 15);
     Check(c, c.w.Text("set.small_window", "Windowed 800 x 600 while capturing"), s.smallWindow);
     Slider(c, c.w.Text("set.cap_delay", "Delay between captures (s)"), s.capDelay, 0, 60);
-    SliderInt(c, c.w.Text("set.wait_seconds", "Protocol reply timeout (s)"), timeout, 1, 30);
+    NumberField(c, c.w.Text("set.wait_seconds", "Protocol reply timeout (s)"), timeout, 1, 30);
     Check(c, c.w.Text("set.skip_air", "Skip airborne kibo (height difference over 12 m)"), s.skipAir);
     Check(c, c.w.Text("set.point_once", "Mark a point visited as soon as it is reached"), s.pointOnce);
     Check(c, c.w.Text("set.live_points", "Also use loaded kibo as points"), s.livePoints);
     Slider(c, c.w.Text("set.scan_gap", "Pause between scans (s)"), s.scanGapSeconds, 0.2f, 10);
-    SliderInt(c, c.w.Text("set.scan_batch", "Kibo read per frame while scanning"), s.scanBatch, 1, 32);
+    NumberField(c, c.w.Text("set.scan_batch", "Kibo read per frame while scanning"), s.scanBatch, 1, 32);
     Slider(c, c.w.Text("set.scan_budget_ms", "Scan time per frame (ms)"), s.scanBudgetMs, 0.5f, 10);
     std::uint32_t limit = static_cast<std::uint32_t>(s.captureLimit);
     c.ui->set_next_item_width(c.ui->user, 160);
@@ -2902,23 +3009,23 @@ void DrawSettings(Context& c) {
         }
     }
     Check(c, c.w.Text("set.map_unfilled", "Whole map: also capture unfinished dex entries"), s.mapUnfilled);
-    SliderInt(c, c.w.Text("set.dex_limit", "Dex capture limit"), s.dexLimit, 1, 20);
+    NumberField(c, c.w.Text("set.dex_limit", "Dex capture limit"), s.dexLimit, 1, 20);
     Check(c, c.w.Text("set.weaken_boss", "Weaken bosses first"), s.weakenBoss);
     Text(c, c.w.Text("set.hp_percent", "Weaken to HP (%)"));
     c.ui->set_next_item_width(c.ui->user, -1);
     c.ui->slider_float(c.ui->user, StringView("##hp-percent"), &s.hpPercent, 5, 60);
     s.hpPercent = std::clamp(s.hpPercent, 5.f, 60.f);
     c.ui->separator(c.ui->user);
-    Text(c, c.w.Text("group.kill", "▲ Kill (destructive)"));
+    Text(c, c.w.Text("group.kill", "Kill targets (permanent)"));
     Check(c, c.w.Text("set.kill_others", "Whole map: kill non-target, dex-full or non-special kibo"), s.killOthers);
     if (s.killOthers)
         Check(c, c.w.Text("set.kill_skip_unfilled", "Kill only kibo whose dex entry is full"), s.killSkipUnfilled);
-    SliderInt(c, c.w.Text("set.kill_hits", "Hits per kill"), s.killHits, 1, 64);
+    NumberField(c, c.w.Text("set.kill_hits", "Hits per kill"), s.killHits, 1, 64);
     Check(c, c.w.Text("set.kill_non_special", "Kill non-special kibo"), s.killNonSpecial);
     Check(c, c.w.Text("set.kill_dex_full", "Kill dex-full kibo"), s.killDexFull);
     Check(c, c.w.Text("set.group_kill", "Kill all listed targets at the stop"), s.groupKill);
     Slider(c, c.w.Text("set.kill_radius", "Kill radius (m)"), s.killRadius, 5, 60);
-    SliderInt(c, c.w.Text("set.spot_kill_hits", "Hits per kill at stops"), s.spotKillHits, 1, 64);
+    NumberField(c, c.w.Text("set.spot_kill_hits", "Hits per kill at stops"), s.spotKillHits, 1, 64);
     Slider(c, c.w.Text("set.spot_kill_radius", "Kill radius at stops (m)"), s.spotKillRadius, 5, 120);
     Check(c, c.w.Text("set.kill_on_full", "Switch to killing when storage is full"), s.killOnFull);
 }
@@ -2934,11 +3041,11 @@ void DrawOther(Context& c) {
         Text(c, c.w.Text("set.release_keep_rank", "Aptitude kept when releasing"));
         DrawKeepRank(c, s.releaseKeepRank);
     }
-    Check(c, c.w.Text("set.upkeep_preview", "Preview native release and card crafting"), s.upkeepPreview);
+    Check(c, c.w.Text("set.upkeep_preview", "Preview release and crafting only (external commands still run)"), s.upkeepPreview);
     Check(c, c.w.Text("set.auto_enter", "Enter the game automatically"), s.autoEnter);
     Check(c, c.w.Text("set.auto_release", "Run the external release command at the storage threshold"), s.autoRelease);
     if (s.autoRelease || s.killOnFull || (s.releaseCaught && s.releaseAtThreshold))
-        SliderInt(c, c.w.Text("set.release_threshold", "Storage threshold"), s.releaseThreshold, 0, 600);
+        NumberField(c, c.w.Text("set.release_threshold", "Storage threshold"), s.releaseThreshold, 0, 600);
     if (s.autoRelease) {
         EditText(c, c.w.Text("set.release_talents", "Talents to release"), s.releaseTalents, 32);
     }
@@ -2955,106 +3062,123 @@ void DrawOther(Context& c) {
                     s.craftItem = kCardIds[i];
             }
             c.ui->set_next_item_width(c.ui->user, 160);
-            c.ui->input_uint32(c.ui->user, StringView(c.w.Text("set.craft_item", "Card ID to make (0 is the card in use)")), &s.craftItem, 1, 10);
+            c.ui->input_uint32(c.ui->user, StringView(c.w.Text("set.craft_item", "Card number to make (0 for the card in use)")), &s.craftItem, 1, 10);
             s.craftItem = std::min<std::uint32_t>(s.craftItem, 99999999);
         }
     }
     EditText(c, c.w.Text("set.craft_command", "External crafting command"), s.craftCommand);
-    if (Button(c, c.w.Text("automation.run_release", "Release now"), !c.enabled_ui && !s.releaseCommand.empty())) c.outbox.push_back({Kind::Release});
+    if (Confirm(c, c.w.Text("automation.run_release", "Run external release command"), "manual-release",
+                !c.enabled_ui && !s.releaseCommand.empty())) c.outbox.push_back({Kind::Release});
     SameLine(c);
-    if (Button(c, c.w.Text("automation.run_craft", "Craft now"), !c.enabled_ui && !s.craftCommand.empty())) c.outbox.push_back({Kind::Craft});
+    if (Confirm(c, c.w.Text("automation.run_craft", "Run external crafting command"), "manual-craft",
+                !c.enabled_ui && !s.craftCommand.empty())) c.outbox.push_back({Kind::Craft});
     SameLine(c);
     if (Button(c, c.w.Text("automation.cancel", "Cancel automation"))) c.cancel_task.store(true);
     if (Button(c, c.w.Text("mining.next", "Mine next deposit"), !c.enabled_ui && !c.shown.running && !c.shown.automation_active))
         c.outbox.push_back({Kind::Mine});
 }
 
-void DrawRecords(Context& c, const Json& snap) {
+void DrawHistory(Context& c, const Json& snap) {
     const auto& history = Array(snap, "history");
-    Text(c, c.w.Text("records.history", "Capture history"));
-    if (!history.empty() && c.ui->begin_child(c.ui->user, StringView("history"), 0, 180, 0)) {
-        if (c.ui->begin_table(c.ui->user, StringView("history-table"), 5, 0, 0, 0)) {
-            for (const auto& row : history) {
-                c.ui->table_next_row(c.ui->user);
-                if (!row.is_object()) {
-                    Cell(c, row.is_string() ? row.get<std::string>() : "");
-                    continue;
-                }
-                Cell(c, Str(row, "t"));
-                Cell(c, Display(c, Str(row, "name")));
-                Cell(c, std::to_string(static_cast<int>(Num(row, "before"))) + " -> " +
-                            std::to_string(static_cast<int>(Num(row, "after"))));
-                Cell(c, Flag(row, "ok") ? c.w.Text("records.ok", "OK") : c.w.Text("records.failed", "Failed"));
-                Cell(c, Str(row, "ballName") + " " + Str(row, "special"));
-            }
-            c.ui->end_table(c.ui->user);
+    if (history.empty()) return Text(c, c.w.Text("records.empty", "No records yet"));
+    const auto page = Page(c, "history", history.size(), 12);
+    for (auto index = page.first; index < page.end; ++index) {
+        const auto& row = history[index];
+        if (!row.is_object()) {
+            if (row.is_string()) Text(c, row.get<std::string>());
+            continue;
         }
+        const auto outcome = Flag(row, "ok") ? c.w.Text("records.ok", "Caught") : c.w.Text("records.failed", "Failed");
+        Text(c, c.w.Format("records.result", "{0} · {1} · {2}",
+                              {Str(row, "t"), Display(c, Str(row, "name")), outcome}));
+        const auto number = [&](const char* key) {
+            const auto it = row.find(key);
+            return it != row.end() && it->is_number() ? std::to_string(it->get<int>()) : std::string{"?"};
+        };
+        Text(c, c.w.Format("records.detail", "Dex {0} → {1} · {2} {3}",
+                              {number("before"), number("after"), Str(row, "ballName"), Str(row, "special")}));
+        if (index + 1 < page.end) c.ui->separator(c.ui->user);
     }
-    if (!history.empty()) c.ui->end_child(c.ui->user);
-    c.ui->separator(c.ui->user);
+}
 
+void DrawSpecials(Context& c, const Json& snap) {
     const auto& specials = Array(snap, "specialRecords");
-    Text(c, c.w.Format("records.specials", "Recorded specials ({0})", {std::to_string(specials.size())}));
-    if (Button(c, c.w.Text("records.clear_specials", "Clear"), !specials.empty())) c.outbox.push_back({Kind::ClearSpecial});
-    SameLine(c);
-    if (Button(c, c.w.Text("records.export_specials", "Export special records"), !specials.empty() && !c.route_files.Busy()))
+    if (specials.empty()) return Text(c, c.w.Text("records.empty", "No records yet"));
+    if (Button(c, c.w.Text("records.export_specials", "Export specials"), !c.route_files.Busy()))
         c.outbox.push_back({Kind::ExportSpecial});
-    if (!specials.empty() && c.ui->begin_table(c.ui->user, StringView("specials"), 4, 0, 0, 0)) {
-        int index = 0;
-        for (const auto& row : specials) {
-            c.ui->table_next_row(c.ui->user);
-            Cell(c, Display(c, Str(row, "name")));
-            Cell(c, Str(row, "kind"));
-            const azur::Vec3 p{static_cast<float>(Num(row, "x")), static_cast<float>(Num(row, "y")),
-                               static_cast<float>(Num(row, "z"))};
-            const auto world = static_cast<std::int32_t>(Num(row, "world"));
-            Cell(c, MapName(c, world) + "  " + Fixed(p.x, 0) + ", " + Fixed(p.y, 0) + ", " + Fixed(p.z, 0));
-            c.ui->table_next_column(c.ui->user);
-            if (Button(c, c.w.Text("spots.go", "Teleport") + "##sp" + std::to_string(index++),
-                       world > 0 && c.shown.world_ready && world == c.shown.world))
-                c.outbox.push_back({Kind::Teleport, p, static_cast<std::uint32_t>(world)});
-        }
-        c.ui->end_table(c.ui->user);
+    SameLine(c);
+    const auto count = std::to_string(specials.size());
+    if (Confirm(c, c.w.Format("records.clear_count", "Clear {0} records", {count}), "clear-specials"))
+        c.outbox.push_back({Kind::ClearSpecial});
+    const auto page = Page(c, "specials", specials.size(), 12);
+    for (auto index = page.first; index < page.end; ++index) {
+        const auto& row = specials[index];
+        const azur::Vec3 p{static_cast<float>(Num(row, "x")), static_cast<float>(Num(row, "y")),
+                           static_cast<float>(Num(row, "z"))};
+        const auto world = static_cast<std::int32_t>(Num(row, "world"));
+        Text(c, c.w.Format("records.special_name", "{0} · {1} · {2}",
+                              {Display(c, Str(row, "name")), Str(row, "kind"), MapName(c, world)}));
+        if (Button(c, c.w.Text("spots.go", "Teleport") + "##sp" + std::to_string(index),
+                   world > 0 && c.shown.world_ready && world == c.shown.world))
+            c.outbox.push_back({Kind::Teleport, p, static_cast<std::uint32_t>(world)});
+        SameLine(c);
+        Text(c, Fixed(p.x, 0) + ", " + Fixed(p.y, 0) + ", " + Fixed(p.z, 0));
+        if (index + 1 < page.end) c.ui->separator(c.ui->user);
     }
-    c.ui->separator(c.ui->user);
+}
 
-    Text(c, c.w.Text("records.log", "Capture log"));
-    if (c.ui->begin_child(c.ui->user, StringView("log"), 0, 160, 0)) {
-        for (const auto& line : Array(snap, "log"))
-            if (line.is_string()) Wrapped(c, line.get<std::string>());
-        for (const auto& line : Array(snap, "tpLog"))
-            if (line.is_string()) Wrapped(c, line.get<std::string>());
-    }
-    c.ui->end_child(c.ui->user);
-    if constexpr (!kFixedRoute) {
-        c.ui->separator(c.ui->user);
-        Text(c, c.w.Text("records.mine_log", "Mining log"));
-        if (c.ui->begin_child(c.ui->user, StringView("mine-log"), 0, 160, 0)) {
-            for (const auto& line : Array(snap, "mineLog"))
-                if (line.is_string()) Wrapped(c, line.get<std::string>());
+void DrawLogs(Context& c, const Json& snap) {
+    const auto log = [&](const char* key, const std::string& label) {
+        const auto& rows = Array(snap, key);
+        if (rows.empty()) return false;
+        Text(c, label);
+        const auto page = Page(c, key, rows.size(), 30);
+        if (c.ui->begin_child(c.ui->user, StringView(key), 0, 200, 0)) {
+            for (auto i = page.first; i < page.end; ++i)
+                if (rows[i].is_string()) Text(c, rows[i].get<std::string>());
         }
         c.ui->end_child(c.ui->user);
-    }
+        return true;
+    };
+    bool any = log("log", c.w.Text("records.log", "Capture log"));
+    any |= log("tpLog", c.w.Text("records.travel", "Travel log"));
+    if constexpr (!kFixedRoute) any |= log("mineLog", c.w.Text("records.mine_log", "Mining log"));
+    if (!any) Text(c, c.w.Text("records.empty", "No records yet"));
+}
 
-    c.ui->separator(c.ui->user);
+void DrawProblems(Context& c) {
     std::vector<Context::Problem> problems;
     {
         std::scoped_lock guard(c.problem_lock);
         problems = c.problems;
     }
-    Text(c, c.w.Format("records.problems", "Error log ({0})", {std::to_string(problems.size())}));
-    if (problems.empty()) return Wrapped(c, c.w.Text("records.no_problems", "No errors since the game started"));
-    if (Button(c, c.w.Text("records.clear_specials", "Clear") + "##problems")) {
+    if (problems.empty()) return Text(c, c.w.Text("records.no_problems", "No errors since the game started"));
+    if (Confirm(c, c.w.Format("records.clear_count", "Clear {0} records", {std::to_string(problems.size())}), "problems")) {
         std::scoped_lock guard(c.problem_lock);
         c.problems.clear();
+        return;
     }
-    if (c.ui->begin_child(c.ui->user, StringView("problems"), 0, 160, 0)) {
-        for (const auto& problem : problems) {
-            Wrapped(c, problem.time + " " + problem.text + (problem.count > 1 ? " x" + std::to_string(problem.count) : ""));
-            if (!problem.detail.empty()) Wrapped(c, c.w.Format("records.problem_detail", "Original message: {0}", {problem.detail}));
-        }
+    const auto page = Page(c, "problems", problems.size(), 12);
+    for (auto i = page.first; i < page.end; ++i) {
+        const auto& problem = problems[i];
+        Text(c, problem.time + " " + problem.text + (problem.count > 1 ? " x" + std::to_string(problem.count) : ""));
+        if (!problem.detail.empty()) Text(c, c.w.Format("records.problem_detail", "Original message: {0}", {problem.detail}));
     }
-    c.ui->end_child(c.ui->user);
+}
+
+template <class Tab, class SettingsPage>
+void DrawOptions(Context& c, const Json& snap, Tab&& tab, SettingsPage&& options) {
+    tab(c.w.Text("tab.settings", "Settings"), [&] {
+        if (!c.ui->begin_tab_bar(c.ui->user, StringView("capture-settings"), 0)) return;
+        tab(c.w.Text("tab.capture", "Capture"), options);
+        tab(c.w.Text("group.cards", "Cards"), [&] { DrawCards(c, snap); });
+        if constexpr (!kFixedRoute) tab(c.w.Text("group.other", "Other"), [&] { DrawOther(c); });
+        tab(c.w.Text("hotkeys.title", "Hotkeys"), [&] {
+            c.hotkeys_drawn = true;
+            c.feature_hotkeys.Draw(c.ui, false);
+        });
+        c.ui->end_tab_bar(c.ui->user);
+    });
 }
 
 #if defined(AZUR_WORK_KIBO)
@@ -3081,20 +3205,27 @@ void DrawContent(Context& c) {
 #else
     tab(c.w.Text("tab.overview", "Overview"), [&] { DrawOverview(c, snap); });
     tab(c.w.Text("tab.route", "Route"), [&] {
-        DrawRoutePlanner(c);
-        DrawSpots(c);
+        if (!c.ui->begin_tab_bar(c.ui->user, StringView("capture-route"), 0)) return;
+        tab(c.w.Text("tab.plan", "Plan"), [&] { DrawRoutePlanner(c); });
+        tab(c.w.Text("tab.stops", "Stops"), [&] { DrawSpots(c); });
+        tab(c.w.Text("tab.mining", "Mining"), [&] { DrawMining(c); });
+        c.ui->end_tab_bar(c.ui->user);
     });
-    tab(c.w.Text("tab.targets", "Targets"), [&] { DrawTargets(c); });
-    tab(c.w.Text("tab.nearby", "Nearby"), [&] { DrawNearby(c, snap); });
-    tab(c.w.Text("tab.mining", "Mining"), [&] { DrawMining(c); });
-    tab(c.w.Text("group.cards", "Star knot cards"), [&] { DrawCards(c, snap); });
-    tab(c.w.Text("tab.settings", "Settings"), [&] { DrawSettings(c); });
-    tab(c.w.Text("group.other", "Other"), [&] { DrawOther(c); });
+    tab(c.w.Text("tab.targets", "Targets"), [&] {
+        if (!c.ui->begin_tab_bar(c.ui->user, StringView("capture-targets"), 0)) return;
+        tab(c.w.Text("tab.lists", "Lists"), [&] { DrawTargets(c); });
+        tab(c.w.Text("tab.nearby", "Nearby"), [&] { DrawNearby(c, snap); });
+        c.ui->end_tab_bar(c.ui->user);
+    });
+    DrawOptions(c, snap, tab, [&] { DrawSettings(c); });
 #endif
-    tab(c.w.Text("tab.records", "Records"), [&] { DrawRecords(c, snap); });
-    tab(c.w.Text("hotkeys.title", "Hotkeys"), [&] {
-        c.hotkeys_drawn = true;
-        c.feature_hotkeys.Draw(c.ui, false);
+    tab(c.w.Text("tab.records", "Records"), [&] {
+        if (!c.ui->begin_tab_bar(c.ui->user, StringView("capture-records"), 0)) return;
+        tab(c.w.Text("records.history", "History"), [&] { DrawHistory(c, snap); });
+        tab(c.w.Text("tab.specials", "Specials"), [&] { DrawSpecials(c, snap); });
+        tab(c.w.Text("tab.logs", "Logs"), [&] { DrawLogs(c, snap); });
+        tab(c.w.Text("tab.errors", "Errors"), [&] { DrawProblems(c); });
+        c.ui->end_tab_bar(c.ui->user);
     });
     c.ui->end_tab_bar(c.ui->user);
 }
@@ -3225,11 +3356,15 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
     try {
         SynchronizeDesired(c);
         c.hotkeys_drawn = false;
+        c.confirm_drawn = false;
         const auto before = c.settings;
         struct Publish {
             Context& c;
             const Settings& before;
-            ~Publish() { try { PublishRenderChanges(c, before); if (!c.hotkeys_drawn) c.feature_hotkeys.CancelCapture(); } catch (...) {} }
+            ~Publish() {
+                if (!c.confirm_drawn) c.confirming.clear();
+                try { PublishRenderChanges(c, before); if (!c.hotkeys_drawn) c.feature_hotkeys.CancelCapture(); } catch (...) {}
+            }
         } publish{c, before};
         c.enabled_ui = c.desired_enabled.load();
         const bool enabled_before = c.enabled_ui;
@@ -3238,6 +3373,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             if (guard) c.shown = c.view;
         }
         if (c.shown.automation_waiting && c.ui->overlay_text && c.ui->overlay_viewport_size) {
+            const cabbird::plugins::HudLayer hudLayer(*c.ui);
             float width{}, height{};
             c.ui->overlay_viewport_size(c.ui->user, &width, &height);
             c.ui->overlay_text(c.ui->user, 20, std::max(20.f, height - 40), StringView(c.shown.status), 0xffffffffu, 0);
@@ -3358,8 +3494,13 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         c->registry_ball.store(ReadRegistryBall());
         if (!c->catalog.Load()) Log(*c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "sakuya.capture kibo point table is empty");
         c->engine.Catalog(c->catalog);
-        for (const auto& p : c->catalog.Points())
+        for (const auto& p : c->catalog.Points()) {
             if (!p.name_ja.empty()) c->zh_of_ja.emplace(p.name_ja, p.name_zh);
+            if constexpr (!kFixedRoute) {
+                if (p.species > 0 && !c->catalog_names.contains(p.species) && (!p.name_ja.empty() || !p.name_zh.empty()))
+                    c->catalog_names.emplace(p.species, p.name_ja.empty() ? p.name_zh : Display(*c, p.name_ja));
+            }
+        }
 #if defined(AZUR_WORK_KIBO)
         c->work = route_capture::LoadWorkKibo(c->catalog);
 #endif

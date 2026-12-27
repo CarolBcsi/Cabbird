@@ -146,6 +146,8 @@
     "timeline.reset": "完整时段",
     "timeline.zoom": "时间缩放",
     "timeline.pan": "移动时段",
+    "history.page": "页码",
+    "history.no_match": "没有匹配的战斗",
     "history.search": "日期、地图或玩家",
     "history.date": "开战时间",
     "history.map": "地图",

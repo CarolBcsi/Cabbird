@@ -105,7 +105,32 @@ jobs:
         shell: pwsh
         run: |
           cmake --install .build/windows-vs2022 --config RelWithDebInfo --prefix .build/ci-artifacts/runtime --component GameRuntime
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --install .build/windows-vs2022 --config RelWithDebInfo --prefix .build/ci-artifacts/tools --component Tools
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # PR 284: export the integrated HomeAutomation package from this same build.
+      - name: Check HomeAutomation artifact
+        if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
+        shell: pwsh
+        run: |
+          $root = '.build/ci-artifacts/runtime/Cabbird/plugins/HomeAutomation'
+          $manifest = Get-Content -LiteralPath "$root/manifest.json" -Raw | ConvertFrom-Json
+          if ($manifest.id -cne 'cabbird.home-automation' -or $manifest.entry -cne 'plugin.dll') {
+            throw 'Unexpected HomeAutomation package'
+          }
+          foreach ($path in 'plugin.dll', 'locales/zh-CN.json', 'locales/zh-TW.json', 'profile/compatibility.profile.json') {
+            if (!(Test-Path -LiteralPath "$root/$path" -PathType Leaf)) { throw "Missing $path" }
+          }
+          if (!(Get-ChildItem -LiteralPath "$root/assets" -File -Recurse | Select-Object -First 1)) {
+            throw 'Missing HomeAutomation assets'
+          }
+      - name: Upload HomeAutomation plugin
+        if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: HomeAutomation-pr174
+          path: .build/ci-artifacts/runtime/Cabbird/plugins/HomeAutomation
+          if-no-files-found: error
       - name: Upload CI runtime
         if: github.ref_type != 'tag'
         uses: actions/upload-artifact@v4
