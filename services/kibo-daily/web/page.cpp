@@ -245,13 +245,17 @@ string Scope(const Filter& f) {
     return label + " · " + (f.species ? Name(f, f.species) : "全部物种");
 }
 
+string Realm(const Filter& f) {
+    return f.region == "jp" ? "日服" : f.region == "cn" ? "国服" : "国际服";
+}
+
 string Opening(const Stats& stats) {
     const auto& f = stats.filter;
     string out = R"html(<!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light"><meta name="referrer" content="no-referrer">
-<title>)html" + Scope(f) + " | 奇波日报 · 蓝色星原：旅谣</title>";
+<title>)html" + Realm(f) + " · " + Scope(f) + " | 奇波日报 · 蓝色星原：旅谣</title>";
     if (f.demo) out += "<meta name=robots content=\"noindex,nofollow\">";
     if (auto icon = PortraitUrl(f, 500023); !icon.empty()) out += "<link rel=icon href=\"" + icon + "\">";
     out += "<link rel=stylesheet href=\"/assets/kibo.css?v=" + web::StyleRevision() + "\"></head><body id=top";
@@ -291,9 +295,12 @@ string Opening(const Stats& stats) {
     }
     out += "</div></header><main class=wrap>";
     if (f.demo) out += "<div class=demo-label>模拟数据 · 不计入玩家统计</div>";
-    out += R"html(<div class=hero><div class=hero-copy><p class=eyebrow>蓝色星原：旅谣　/　玩家观测</p>
+    out += R"html(<div class=hero><div class=orbit aria-hidden=true><i></i><i></i></div>
+<div class=night aria-hidden=true><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<div class=hero-copy><p class=eyebrow>蓝色星原：旅谣　/　玩家观测</p>
 <h1>奇波日报</h1><p class=origin>)html" + (f.demo ? "模拟日报"s : "玩家匿名日报"s) +
-           R"html(<span>每天 04:00 换日 · 汇总已结束的游戏日</span></p></div></div>
+           R"html(<span>每天 04:00 换日 · 汇总已结束的游戏日</span></p>
+<a class=jump href="#view">)html" + Realm(f) + "　" + Range(f) + R"html( <b aria-hidden=true>↓</b></a></div></div>
 <section id=view class=filters aria-label="选择统计范围">)html";
     const bool hatch = IsHatchSource(f.source);
     auto target = [&](int source) {
@@ -311,12 +318,18 @@ string Opening(const Stats& stats) {
     };
     out += "<div class=modes role=group aria-label=\"选择研究方向\">";
     out += Choice(target(3), "野外与捕捉", !hatch) + Choice(target(-5), "孵蛋", hatch);
+    out += "</div><div class=\"segment realms\" role=group aria-label=\"服区\">";
+    for (const char* code : {"jp", "cn", "global"}) {
+        auto next = f;
+        next.region = code;
+        next.page = 1;
+        if (f.day == stats.lastClosedDay) next.day.clear();
+        out += Choice(next, Realm(next), f.region == code);
+    }
     out += "</div><form action=\"/#view\" method=get class=cal>";
-    out += FilterFields(f) + Hidden("rank", to_string(f.rank));
+    out += FilterFields(f) + Hidden("rank", to_string(f.rank)) + Hidden("region", f.region);
     if (!f.q.empty()) out += Hidden("q", f.q);
-    out += "<label>服区<select name=region>" +
-           Option("jp", "日服", f.region == "jp") + Option("cn", "国服", f.region == "cn") +
-           Option("global", "国际服", f.region == "global") + "</select></label><label>" +
+    out += "<label>"s +
            (f.period == 1 ? "日期" : "截至") +
            "<input type=date name=day min=0001-01-01" + (stats.lastClosedDay.empty() ? ""s :
             " max=" + Escape(stats.lastClosedDay)) + " value=\"" + Escape(f.day) +
@@ -350,7 +363,8 @@ string Opening(const Stats& stats) {
             out += Choice(target(source), SourceName(target(source)), f.source == source);
         out += "</div></details>";
     }
-    out += "</div></section><div class=scope><h2>" + SourceName(f) + "</h2>";
+    out += "</div></section><div class=scope><strong class=\"region " + f.region + "\">" +
+           Realm(f) + "</strong><h2>" + SourceName(f) + "</h2>";
     if (f.species) {
         auto reset = f;
         reset.species = 0;
@@ -395,16 +409,16 @@ string HatchOverview(const Stats& s) {
     const auto& f = s.filter;
     string out = "<section class=\""s + (n >= 10'000'000 ? "overview big" : "overview") +
         "\" aria-label=\"孵化结果概况\">";
-    auto stat = [&](string_view label, string_view color, Number count, string_view subtitle) {
+    auto stat = [&](string_view label, string_view color, int pet, Number count, string_view subtitle) {
         return "<div class=\"metric " + string(color) + "\"><h3>" + string(label) +
-            "</h3><p>" + (c.reports ? Format(count) : "—"s) + "<small> 只</small></p><span>" +
+            "</h3>" + Portrait(f, pet, 75) + "<p>" + (c.reports ? Format(count) : "—"s) + "<small> 只</small></p><span>" +
             (c.reports ? string(subtitle) : "还没有可公开的样本"s) + "</span></div>";
     };
     const auto share = [&](Number count) { return "占本组 " + Ratio(count, n); };
-    out += stat(f.source == -7 ? "推定孵出" : "本组孵出", "blue", n, "来自 " + Format(c.active) + " 份日报");
-    out += stat("普通奇波", "aqua", c.counts[0], share(c.counts[0]));
-    out += stat("特殊奇波", "lilac", Specials(c), share(Specials(c)));
-    out += stat("其中带闪光", "amber", Shiny(c), share(Shiny(c)) + " · 合计三种闪光");
+    out += stat(f.source == -7 ? "推定孵出" : "本组孵出", "blue", 500023, n, "来自 " + Format(c.active) + " 份日报");
+    out += stat("普通奇波", "aqua", 500147, c.counts[0], share(c.counts[0]));
+    out += stat("特殊奇波", "lilac", 500185, Specials(c), share(Specials(c)));
+    out += stat("其中带闪光", "amber", 500005, Shiny(c), share(Shiny(c)) + " · 合计三种闪光");
     out += "</section><p class=note>";
     if (f.source == -5) {
         if (f.affix == -2)
@@ -445,8 +459,8 @@ string Overview(const Stats& s) {
     out += card("遇见特殊奇波", s.observed, 3, 500020, "blue");
     out += card("捕捉特殊奇波", s.caught, -2, 500002, "aqua");
     out += card("目击特殊死亡", s.defeated, 7, 500185, "lilac");
-    out += "<div class=\"metric amber\"><h3>" + SourceName(f) + " · 日报占比</h3><p>" +
-        Ratio(c.active, c.reports) + "</p><span>" +
+    out += "<div class=\"metric amber\"><h3>" + SourceName(f) + " · 日报占比</h3>" +
+        Portrait(f, 500005, 75) + "<p>" + Ratio(c.active, c.reports) + "</p><span>" +
         (c.reports ? Format(c.active) + " / " + Format(c.reports) + " 份日报有记录" :
          "还没有可公开的样本"s) + "</span></div></section>";
     if (c.reports) {

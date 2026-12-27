@@ -324,7 +324,8 @@ int Run() {
     auto dashboard = [&](const Request& req, Response& res) {
         auto f = ParseFilter(req.params, req.path == "/");
         if (f.demo && !preview) {
-            res.status = 404;
+            if (req.path == "/") res.set_redirect("/", 303);
+            else res.status = 404;
             res.set_header("Cache-Control", "no-store");
             return;
         }
