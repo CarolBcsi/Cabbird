@@ -154,9 +154,20 @@ int Serve(Account pg) {
                             "-d", "postgres", "-t", "1"})) == 0) break;
         ::usleep(250000);
     }
+    const auto* view = std::getenv("KIBO_DEMO");
+    const std::string mode = view ? view : "off";
+    const bool demo = mode == "load" || mode == "show";
+    Check(demo || mode == "off" || mode == "remove", "invalid KIBO_DEMO setting");
     Run(pg, {"psql", "-X", "-w", "-q", "-h", socketDir, "-U", "postgres", "-d", "postgres",
-             "-v", "ON_ERROR_STOP=1", "-f", "/app/standalone.sql"});
-    Check(!::setenv("KIBO_GUIDE_CACHE", "/var/lib/kibo/labels/catalog.json", 1) &&
+             "-v", "ON_ERROR_STOP=1", "-v", demo ? "demo=true" : "demo=false",
+             "-v", mode == "remove" ? "remove_demo=true" : "remove_demo=false", "-f", "/app/standalone.sql"});
+    if (demo)
+        Check(!::setenv("KIBO_DEMO_URL", "postgresql://kibo_service@127.0.0.1:5432/kibo_demo", 1),
+              "cannot configure the preview database");
+    // libpq also looks for a client certificate under HOME. After the UID
+    // change it must not try to inspect the root account's private directory.
+    Check(!::setenv("HOME", clientDir, 1) &&
+          !::setenv("KIBO_GUIDE_CACHE", "/var/lib/kibo/labels/catalog.json", 1) &&
           !::setenv("DATABASE_URL", "postgresql://kibo_service@127.0.0.1:5432/kibo", 1) &&
           !::setenv("DATABASE_PASSWORD_FILE", "/run/kibo/password", 1) &&
           !::setenv("PGSSLROOTCERT", "/run/kibo/root.crt", 1), "cannot configure loopback connection");

@@ -82,6 +82,7 @@ public:
 };
 
 class Connection {
+    bool demo_{};
     std::unique_ptr<PGconn, decltype(&PQfinish)> db_{nullptr, &PQfinish};
     struct Prepared {
         const char* statement;
@@ -96,7 +97,7 @@ class Connection {
     }};
 
     void Connect() {
-        const auto url = Environment("DATABASE_URL");
+        const auto url = Environment(demo_ ? "KIBO_DEMO_URL" : "DATABASE_URL");
         const RootCertificate ca;
         if (url.empty()) throw DatabaseError{};
         std::string password = Environment("DATABASE_PASSWORD");
@@ -111,7 +112,8 @@ class Connection {
                              password.empty() ? nullptr : password.c_str(), nullptr};
         db_.reset(PQconnectdbParams(keys, values, 1));
         for (auto& command : prepared_) command.ready = false;
-        if (!db_ || PQstatus(db_.get()) != CONNECTION_OK || !PQsslInUse(db_.get())) {
+        if (!db_ || PQstatus(db_.get()) != CONNECTION_OK || !PQsslInUse(db_.get()) ||
+            (std::string_view(PQdb(db_.get())) == "kibo_demo") != demo_) {
             db_.reset();
             throw DatabaseError{};
         }
@@ -119,9 +121,19 @@ class Connection {
         Query("SET search_path = pg_catalog; SET datestyle = 'ISO, YMD'; "
               "SET statement_timeout = '30s'; SET lock_timeout = '5s'");
         if (ReadOnlyMode()) Query("SET default_transaction_read_only=on");
+        if (demo_) {
+            auto allowed = Query("SELECT 1 FROM pg_database WHERE datname = current_database() "
+                                 "AND shobj_description(oid,'pg_database') = 'cabbird.synthetic.v1'");
+            if (PQntuples(allowed.get()) != 1) {
+                db_.reset();
+                throw DatabaseError{};
+            }
+        }
     }
 
 public:
+    explicit Connection(bool demo = false) : demo_(demo) {}
+
     Result Query(const char* sql, const std::vector<std::string>& args = {}) {
         if (!db_) Connect();
         if (PQstatus(db_.get()) != CONNECTION_OK) {
@@ -165,13 +177,18 @@ public:
 
 // This is a standalone web process. Each bounded HTTP worker owns its libpq
 // session. No plugin, game or Core entry point links this translation unit.
-inline Connection& WorkerConnection() {
-    thread_local Connection connection;
+inline Connection& WorkerConnection(bool demo) {
+    struct Session {
+        Connection connection;
+        std::chrono::steady_clock::time_point lastUsed{};
+    };
+    thread_local Session live, examples;
+    auto& [connection, lastUsed] = demo ? examples : live;
     // A managed database can suspend an idle backend. Discard a stale
     // HTTP worker session before the first request after inactivity.
-    thread_local std::chrono::steady_clock::time_point lastUsed{};
     const auto now = std::chrono::steady_clock::now();
-    if (now - lastUsed >= std::chrono::minutes(4)) connection = Connection{};
+    if (lastUsed == std::chrono::steady_clock::time_point{} || now - lastUsed >= std::chrono::minutes(4))
+        connection = Connection{demo};
     lastUsed = now;
     return connection;
 }
@@ -350,7 +367,8 @@ class Store {
         Environment("PAYLOAD_LIMIT_MIB", "64"), 1, 1048576));
     const std::string maxHatches_ = std::to_string(ParseNumber(
         Environment("HATCH_KEY_LIMIT", "4096"), 1, 10000000));
-    const std::string firstDay_ = Environment("FIRST_GAME_DAY", "2026-11-26");
+    const bool demo_;
+    const std::string firstDay_ = Environment(demo_ ? "KIBO_DEMO_FIRST_DAY" : "FIRST_GAME_DAY", "2026-11-26");
     StorageBudget storage_;
     const std::chrono::minutes idleCheck_{ParseNumber(
         Environment("KIBO_IDLE_CHECK_MINUTES", "0"), 0, 1440)};
@@ -473,7 +491,7 @@ class Store {
 
     void LoadHatches(Stats& s) {
         auto& f = s.filter;
-        auto result = WorkerConnection().Query(sql::readHatches.c_str(), {
+        auto result = WorkerConnection(demo_).Query(sql::readHatches.c_str(), {
             f.region, std::to_string(f.source), f.day, std::to_string(f.species), std::to_string(f.period),
             minimum_, std::to_string(f.egg), std::to_string(f.affix), std::to_string(Offset(f.region))});
         for (int i = 0; i < PQntuples(result.get()); ++i) {
@@ -511,7 +529,7 @@ class Store {
         // The private 31..35, 21..25 and 51..55 groups are never HTTP
         // sources. They only provide the selected species' capture panels.
         const int panelBase = HasKindPanels(f) ? (f.source == -2 ? 20 : f.source == 1 ? 30 : 50) : 0;
-        auto result = WorkerConnection().Query(sql::read.c_str(), {f.region, std::to_string(f.source), f.day,
+        auto result = WorkerConnection(demo_).Query(sql::read.c_str(), {f.region, std::to_string(f.source), f.day,
             std::to_string(f.species), std::to_string(f.period), minimum_, std::to_string(panelBase),
             includeList ? "true" : "false", std::to_string(Offset(f.region))});
         for (int i = 0; i < PQntuples(result.get()); ++i) {
@@ -553,9 +571,9 @@ class Store {
     }
 
 public:
-    explicit Store(bool readOnly) {
+    explicit Store(bool readOnly, bool demo = false) : demo_(demo) {
         ParseDay(firstDay_);
-        Connection db;
+        Connection db{demo_};
         if (readOnly || !storage_.Available(db)) {
             // Migration and cut-over checks must not consume queued reports,
             // alter the schema or update even a single anonymous receipt.
@@ -576,7 +594,7 @@ public:
     }
 
     std::int64_t Compact() {
-        Connection db;
+        Connection db{demo_};
         storage_.Require(db);
         auto lock = db.Query("SELECT pg_try_advisory_lock(1729584091, 2)");
         if (PQgetvalue(lock.get(), 0, 0)[0] != 't') throw DatabaseError{};
@@ -616,7 +634,7 @@ public:
             begin += std::to_string(reports[i].dayNumber);
         }
         begin += "]) AS days(d) ORDER BY d";
-        auto& db = WorkerConnection();
+        auto& db = WorkerConnection(demo_);
         storage_.Require(db, s.rows.size() + extra.size());
         int status{};
         try {
@@ -629,7 +647,7 @@ public:
         } catch (...) {
             // Closing a failed transaction releases its locks and rolls the
             // entire bundle back, including quota failures in the last day.
-            db = Connection{};
+            db = Connection{demo_};
             throw;
         }
         if (status == 204) {
@@ -665,7 +683,7 @@ public:
             // Start the lifetime before reading the date to avoid caching
             // yesterday's clock across the region's 04:00 reset.
             const auto ttl = CacheDuration(f.region, std::chrono::seconds{300});
-            auto result = WorkerConnection().Query(sql::summary, {
+            auto result = WorkerConnection(demo_).Query(sql::summary, {
                 f.region, std::to_string(Offset(f.region)), minimum_});
             if (PQntuples(result.get()) < 1) throw DatabaseError{};
             cache.through = PQgetvalue(result.get(), 0, 0);
@@ -698,12 +716,9 @@ public:
             if (it != cache_.end() && it->second.expires > now) {
                 it->second.accessed = now;
                 Stats s = it->second.stats;
-                s.filter.q = f.q;
-                s.filter.eggQuery = f.eggQuery;
-                s.filter.directory = f.directory;
-                s.filter.rank = f.rank;
-                s.filter.page = f.page;
-                s.filter.aptitude = f.aptitude;
+                auto through = std::move(s.filter.day);
+                s.filter = f;
+                s.filter.day = std::move(through);
                 return s;
             }
             // Selecting one species leaves the date, source and complete
@@ -754,7 +769,7 @@ public:
 
     void Run(std::stop_token stop) {
         using namespace std::chrono_literals;
-        Connection db;
+        Connection db{demo_};
         Clock::time_point nextCompact{};
         auto retry = 5s;
         while (!stop.stop_requested()) {
@@ -778,12 +793,12 @@ public:
                 retry = 5s;
             } catch (const QuotaReached&) {
                 // Drop advisory locks and leave every pending revision intact.
-                db = Connection{};
+                db = Connection{demo_};
                 std::unique_lock guard(signalMutex_);
                 signal_.wait_for(guard, stop, 5min, [this] { return requests_ != 0; });
                 continue;
             } catch (...) {
-                db = Connection{};
+                db = Connection{demo_};
                 std::cerr << "Daily publication deferred for " << retry.count()
                           << "s. Pending revisions stay queued.\n";
                 std::unique_lock guard(signalMutex_);
@@ -797,7 +812,7 @@ public:
                 // new delivery. Replicas may also check for work left by a
                 // peer which exited between committing and publishing.
                 guard.unlock();
-                db = Connection{};
+                db = Connection{demo_};
                 guard.lock();
                 if (idleCheck_.count()) maintenance = std::min(maintenance, Clock::now() + idleCheck_);
                 signal_.wait_until(guard, stop, maintenance, [this] { return requests_ != 0; });

@@ -39,6 +39,19 @@ header { background:#ffffffde; border-bottom:1px solid #d5e3f3 }
 .topbar,.brand,nav,footer>.wrap,.legend,.scope,.panel-title,.context,.readings,.tile-actions,
 .trait-scope,.grade-link,.pool,.match,.unlock { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
 .topbar { min-height:64px; justify-content:space-between }
+.demo-link { display:inline-flex; align-items:center; justify-content:center; min-height:42px; padding:8px 15px;
+  background:#e8f4ff; border:1px solid #b8d8f3; border-radius:24px; font-size:.9rem; font-weight:650; color:#1c5587 }
+.demo-link:hover { color:#fff; background:#225b97; text-decoration:none }
+.demo-label { position:sticky; top:0; z-index:9; box-shadow:0 3px 16px #cf920d1a;
+  justify-self:center; max-width:100%; padding:6px 18px; text-align:center; border-radius:0 0 15px 15px;
+  font-weight:650; color:#754109; font-size:.87rem; background:#fff0cd; border:1px solid #e7c890 }
+.example :target { scroll-margin-top:56px }
+.example .hero { margin-top:0 }
+@media(max-width:780px) {
+  .topbar nav { order:3; flex-basis:100% }
+  .topbar { padding-block:9px; gap:4px }
+  .demo-link { font-size:.83rem; padding-inline:10px }
+}
 .elem-tag { display:inline-block; border-radius:5px; background:#e9f3ff; color:#234e7d; padding:0 4px }
 .guide-pet { display:inline-block; width:var(--size); height:var(--size); background:center/contain no-repeat }
 .brand { font-size:1.15rem; font-weight:750; gap:9px; letter-spacing:.06em }

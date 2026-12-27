@@ -31,6 +31,9 @@ struct Filter {
     int affix = -2;   // -2 all masks, -1 unread, 0 none, 1..4095 exact combination
     std::string eggQuery; // display-only egg or candidate species search
     std::shared_ptr<const web::Directory> directory{}; // optional display labels, never persisted with reports
+    bool demo{}; // an independently provisioned, synthetic catalog
+    bool hasDemo{};
+    std::string language{"zh-CN"};
 };
 
 inline bool IsHatchSource(int source) {

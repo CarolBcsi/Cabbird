@@ -8,6 +8,9 @@
 #ifdef KIBO_WITH_GUIDES
 #include "web/index.hpp"
 #endif
+#ifdef KIBO_SAMPLE_IMPORT
+#include <openssl/sha.h>
+#endif
 
 #include <filesystem>
 #include <functional>
@@ -23,6 +26,33 @@ using httplib::Server;
 namespace fs = std::filesystem;
 constexpr std::size_t bodyLimit = 256 * 1024;
 struct BodyTooLarge {};
+
+// Allow an operator to preload an exact, finite set of compressed example
+// packets into a different database. No credentials are shipped to browsers.
+// Live packets cannot become examples, or examples become live submissions.
+bool ApprovedExample(std::string_view allow, const std::string& packet) {
+#ifdef KIBO_SAMPLE_IMPORT
+    if (allow.empty()) return false;
+    constexpr char digits[] = "0123456789abcdef";
+    unsigned char hash[SHA256_DIGEST_LENGTH]{};
+    if (!SHA256(reinterpret_cast<const unsigned char*>(packet.data()), packet.size(), hash)) return false;
+    std::string hex;
+    for (auto b : hash) {
+        hex += digits[b >> 4];
+        hex += digits[b & 15];
+    }
+    while (!allow.empty()) {
+        auto end = allow.find(',');
+        if (allow.substr(0, end) == hex) return true;
+        if (end == allow.npos) break;
+        allow.remove_prefix(end + 1);
+    }
+#else
+    (void)allow;
+    (void)packet;
+#endif
+    return false;
+}
 
 std::string ArtOrigin() {
     auto url = Environment("KIBO_ART_ORIGIN");
@@ -191,6 +221,18 @@ int Run() {
     Store store(readOnly);
     std::jthread publisher;
     if (!readOnly) publisher = std::jthread([&](std::stop_token stop) { store.Run(stop); });
+    const auto mode = Environment("KIBO_DEMO", "off");
+    const bool loading = mode == "load" && !readOnly;
+    const auto allowed = loading ? Environment("KIBO_DEMO_DIGESTS") : std::string{};
+    const auto through = Environment("KIBO_DEMO_THROUGH");
+    std::unique_ptr<Store> preview;
+    std::jthread examplePublisher;
+    if (loading || mode == "show") {
+        ParseDay(through);
+        preview = std::make_unique<Store>(!loading, true);
+        if (loading)
+            examplePublisher = std::jthread([&](std::stop_token stop) { preview->Run(stop); });
+    }
     Server server;
     server.new_task_queue = [workers] { return new httplib::ThreadPool(workers, workers, 256); };
     server.set_payload_max_length(bodyLimit);
@@ -224,7 +266,8 @@ int Run() {
         } else if (req.path == "/v1/daily" || req.path == "/v1/stats") {
             res.status = 410;
             res.set_header("Cache-Control", "no-store");
-        } else if (req.method == "POST" && req.target != "/v2/daily") {
+        } else if (req.method == "POST" && req.target != "/v2/daily" &&
+                   !(loading && req.target == "/v2/daily?demo=1")) {
             res.status = 400;
         } else if (req.method == "POST" && readOnly) {
             res.status = 503;
@@ -261,17 +304,32 @@ int Run() {
             if (res.status < 400) res.status = 400;
             return;
         }
+        const bool example = req.target == "/v2/daily?demo=1";
+        if (example && (!loading || !deflated || !ApprovedExample(allowed, body))) {
+            res.status = 403;
+            return;
+        }
         if (deflated) body = InflateReport(body);
-        res.status = store.Save(ParseSubmission(body));
+        auto reports = ParseSubmission(body);
+        res.status = (example ? *preview : store).Save(reports);
     });
     auto dashboard = [&](const Request& req, Response& res) {
         auto f = ParseFilter(req.params, req.path == "/");
+        if (f.demo && !preview) {
+            res.status = 404;
+            res.set_header("Cache-Control", "no-store");
+            return;
+        }
+        f.hasDemo = mode == "show";
+        if (f.demo && (f.day.empty() || f.day > through)) f.day = through;
         f.artOrigin = origin;
         f.hasArt = hasArt;
-        auto stats = store.Read(f);
-        const bool cacheable = f.q.empty() && f.eggQuery.empty();
+        auto& dataset = f.demo ? *preview : store;
+        auto stats = dataset.Read(f);
+        if (f.demo) stats.lastClosedDay = through;
+        const bool cacheable = f.q.empty() && f.eggQuery.empty() && !(f.demo && loading);
         res.set_header("Cache-Control", cacheable ?
-                       "public, max-age=" + std::to_string(store.CacheDuration(f.region).count()) :
+                       "public, max-age=" + std::to_string(dataset.CacheDuration(f.region).count()) :
                        "private, no-store");
         if (req.path == "/") {
 #ifdef KIBO_WITH_GUIDES

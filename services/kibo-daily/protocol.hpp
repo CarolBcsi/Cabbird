@@ -359,7 +359,12 @@ Filter ParseFilter(const Params& params, bool page) {
     Filter f;
     for (const auto& [key, value] : params) {
         if (params.count(key) != 1) throw InvalidRequest{};
-        if (key == "region") {
+        if (key == "demo" && value == "1") {
+            f.demo = true;
+        } else if (page && key == "lang") {
+            if (value != "zh-CN" && value != "zh-TW" && value != "ja-JP") throw InvalidRequest{};
+            f.language = value;
+        } else if (key == "region") {
             CheckRegion(value);
             f.region = value;
         } else if (key == "source") {
@@ -469,6 +474,7 @@ inline std::string Describe(const Stats& s) {
                 {"day", s.filter.day}, {"lastClosedDay", s.lastClosedDay}, {"period", s.filter.period},
                 {"total", Describe(s.total, source)}, {"days", std::move(days)},
                 {"species", std::move(species)}};
+    if (s.filter.demo) result["demo"] = true;
     if (source == -4) return result.dump();
     if (hatch) {
         result["egg"] = s.filter.egg;

@@ -6,7 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssl \
 
 FROM debian:trixie-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl g++ libcurl4-openssl-dev libpq-dev zlib1g-dev \
+        ca-certificates curl g++ libcurl4-openssl-dev libssl-dev libpq-dev zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 RUN mkdir -p include/nlohmann notices \
@@ -20,8 +20,8 @@ RUN mkdir -p include/nlohmann notices \
     && echo '46a65cffd1ea955132d95a8dd921640714a8d6b537d2e4e482d31145ae95b603  notices/json.LICENSE' | sha256sum -c -
 COPY main.cpp *.hpp ./
 COPY web/page.cpp web/*.hpp ./web/
-RUN mkdir -p web/art && g++ -std=c++20 -O2 -pthread -DKIBO_WITH_GUIDES=1 -Iinclude -I/usr/include/postgresql \
-    main.cpp web/page.cpp -lpq -lcurl -lz -o /kibo-daily
+RUN mkdir -p web/art && g++ -std=c++20 -O2 -pthread -DKIBO_WITH_GUIDES=1 -DKIBO_SAMPLE_IMPORT=1 -Iinclude -I/usr/include/postgresql \
+    main.cpp web/page.cpp -lpq -lcurl -lcrypto -lz -o /kibo-daily
 
 FROM debian:trixie-slim AS server
 RUN apt-get update && apt-get install -y --no-install-recommends \

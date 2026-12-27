@@ -71,11 +71,13 @@ string Url(const Filter& f, string_view section = {}, bool json = false) {
     string u = json ? "/v2/stats?" : "/?";
     u += "region=" + Encode(f.region) + "&amp;period=" + to_string(f.period) +
          "&amp;source=" + to_string(f.source);
+    if (f.demo) u += "&amp;demo=1";
     if (!f.day.empty()) u += "&amp;day=" + Encode(f.day);
     if (f.species) u += "&amp;species=" + to_string(f.species);
     if (f.egg) u += "&amp;egg=" + to_string(f.egg);
     if (f.affix != -2) u += "&amp;affix=" + to_string(f.affix);
     if (!json) {
+        if (f.language != "zh-CN") u += "&amp;lang=" + Encode(f.language);
         if (f.source == -5 && !f.eggQuery.empty()) u += "&amp;e=" + Encode(f.eggQuery);
         if (f.aptitude && HasKindPanels(f))
             u += "&amp;apt=" + to_string(f.aptitude);
@@ -94,8 +96,13 @@ string Hidden(string_view name, string_view value) {
     return "<input type=hidden name=\"" + string(name) + "\" value=\"" + Escape(value) + "\">";
 }
 
+string ViewFields(const Filter& f) {
+    return (f.demo ? Hidden("demo", "1") : ""s) +
+           (f.language == "zh-CN" ? ""s : Hidden("lang", f.language));
+}
+
 string FilterFields(const Filter& f) {
-    return Hidden("species", to_string(f.species)) + Hidden("source", to_string(f.source)) +
+    return ViewFields(f) + Hidden("species", to_string(f.species)) + Hidden("source", to_string(f.source)) +
            (f.egg ? Hidden("egg", to_string(f.egg)) : ""s) +
            (f.affix == -2 ? ""s : Hidden("affix", to_string(f.affix))) +
            (f.eggQuery.empty() ? ""s : Hidden("e", f.eggQuery)) +
@@ -258,6 +265,7 @@ string Opening(const Stats& stats) {
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light"><meta name="referrer" content="no-referrer">
 <title>)html" + Scope(f) + " | 奇波日报 · 蓝色星原：旅谣</title>";
+    if (f.demo) out += "<meta name=robots content=\"noindex,nofollow\">";
     if (auto icon = PortraitUrl(f, 500023); !icon.empty()) out += "<link rel=icon href=\"" + icon + "\">";
     out += "<link rel=stylesheet href=\"/assets/kibo.css?v=" + web::StyleRevision() + "\"></head><body id=top";
     if (f.hasArt) {
@@ -267,7 +275,7 @@ string Opening(const Stats& stats) {
     } else if (f.directory) {
         out += " style=\"--winter:url('" + string(web::artworkHost) + "/img/kv/main.webp')\"";
     }
-    out += ">";
+    out += f.demo ? " class=example>" : ">";
     out += R"html(<a class=skip href="#view">跳到统计</a>
 <header><div class="wrap topbar"><a class=brand href="#top">)html" +
         Portrait(f, 500023, 42) + R"html(<span>奇波日报</span></a>
@@ -284,10 +292,21 @@ string Opening(const Stats& stats) {
         out += R"html(<a href="#rainbow">彩色词条</a><a href="#grades">资质</a><a href="#trend">每日趋势</a>)html";
     }
     out += R"html(
-<a href="#species">物种图鉴</a><a href="#about">统计说明</a></nav></div></header>
-<main class=wrap>
-<div class=hero><div><p class=eyebrow>蓝色星原：旅谣　/　玩家观测</p>
-<h1>奇波日报</h1><p class=origin>玩家匿名日报<span>每天 04:00 换日 · 汇总已结束的游戏日</span></p></div></div>
+<a href="#species">物种图鉴</a><a href="#about">统计说明</a></nav>)html";
+    if (f.demo || f.hasDemo) {
+        auto switchTo = f;
+        switchTo.demo = !f.demo;
+        switchTo.day.clear();
+        switchTo.page = 1;
+        if (!f.demo && f.period == 1) switchTo.period = 30;
+        out += "<a class=demo-link href=\"" + Url(switchTo) + "\">" +
+            (f.demo ? "返回正式统计" : "体验 40 天演示") + "</a>";
+    }
+    out += "</div></header><main class=wrap>";
+    if (f.demo) out += "<div class=demo-label>模拟数据 · 不计入玩家统计</div>";
+    out += R"html(<div class=hero><div class=hero-copy><p class=eyebrow>蓝色星原：旅谣　/　玩家观测</p>
+<h1>奇波日报</h1><p class=origin>)html" + (f.demo ? "模拟日报"s : "玩家匿名日报"s) +
+           R"html(<span>每天 04:00 换日 · 汇总已结束的游戏日</span></p></div></div>
 <section id=view class=filters aria-label="选择统计范围">)html";
     const bool hatch = IsHatchSource(f.source);
     auto target = [&](int source) {
@@ -547,7 +566,7 @@ string TargetComparison(const Stats& s) {
     auto target = f;
     target.q.clear();
     target.page = 1;
-    out += "<form class=lookup action=\"/#focus\" method=get>" + Hidden("source", "9") +
+    out += "<form class=lookup action=\"/#focus\" method=get>" + ViewFields(f) + Hidden("source", "9") +
         Hidden("region", f.region) + Hidden("period", to_string(f.period)) + Hidden("day", f.day) +
         "<label>要比较的物种<select name=species>";
     if (!contributions.contains(selected)) out += Option(to_string(selected), Name(f, selected), true);
