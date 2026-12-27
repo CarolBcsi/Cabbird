@@ -268,14 +268,15 @@ int Run() {
         } else if (req.path == "/v1/daily" || req.path == "/v1/stats") {
             res.status = 410;
             res.set_header("Cache-Control", "no-store");
-        } else if (req.method == "POST" && req.target != "/v2/daily" &&
+        } else if (req.method == "POST" && req.target != "/v2/daily" && req.target != "/v2/daily/early" &&
                    !(loading && req.target == "/v2/daily?demo=1")) {
             res.status = 400;
         } else if (req.method == "POST" && readOnly) {
             res.status = 503;
             res.set_header("Retry-After", "60");
             res.set_header("Cache-Control", "no-store");
-        } else if (req.method == "POST" && !JsonContent(req)) {
+        } else if (req.method == "POST" && (!JsonContent(req) ||
+                   (req.target == "/v2/daily/early" && !req.has_header("Content-Encoding")))) {
             res.status = 415;
         } else {
             return Server::HandlerResponse::Unhandled;
@@ -293,7 +294,7 @@ int Run() {
         });
 #endif
     server.Get("/art/.*", [&](const Request& req, Response& res) { artwork.Serve(req, res); });
-    server.Post("/v2/daily", [&](const Request& req, Response& res, const httplib::ContentReader& read) {
+    const auto upload = [&](const Request& req, Response& res, const httplib::ContentReader& read) {
         res.set_header("Cache-Control", "no-store");
         // cpp-httplib v0.73 passes its mutable Request to this callback as
         // const. Its server reader forces automatic decoding (or 415 if
@@ -318,9 +319,14 @@ int Run() {
             return;
         }
         if (deflated) body = InflateReport(body);
-        auto reports = ParseSubmission(body);
-        res.status = (example ? *preview : store).Save(reports);
-    });
+        const bool early = req.target == "/v2/daily/early";
+        auto reports = ParseSubmission(body, early);
+        res.status = (example ? *preview : store).Save(reports, early);
+        // Acknowledge the commit to this caller only. No public receipt lookup.
+        if (early && res.status == 204) res.set_header("X-Kibo-Receipt", "stored");
+    };
+    server.Post("/v2/daily", upload);
+    server.Post("/v2/daily/early", upload);
     auto dashboard = [&](const Request& req, Response& res) {
         auto f = ParseFilter(req.params, req.path == "/");
         if (f.demo && !preview) {

@@ -316,7 +316,7 @@ inline Snapshot ParseReport(const Json& root, const std::string& region, bool bu
     return out;
 }
 
-inline std::vector<Snapshot> ParseSubmission(std::string_view body) {
+inline std::vector<Snapshot> ParseSubmission(std::string_view body, bool early = false) {
     // A raw NUL makes the reader silently ignore the rest of the request.
     if (body.find('\0') != std::string_view::npos) throw InvalidRequest{};
     using Event = Json::parse_event_t;
@@ -341,6 +341,7 @@ inline std::vector<Snapshot> ParseSubmission(std::string_view body) {
     if (!root.contains("days")) {
         reports.push_back(ParseReport(root, region, false));
     } else {
+        if (early) throw InvalidRequest{};
         const auto& days = root["days"];
         if (root.size() != 3 || !days.is_array() || days.size() < 2 || days.size() > 60)
             throw InvalidRequest{};

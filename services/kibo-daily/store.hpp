@@ -610,7 +610,8 @@ public:
         return PackCold(db, {}, true);
     }
 
-    int Save(const std::vector<Snapshot>& reports) {
+    int Save(const std::vector<Snapshot>& reports, bool early = false) {
+        if (early && (demo_ || reports.size() != 1)) throw InvalidRequest{};
         const auto& s = reports.front();
         const bool bundled = reports.size() > 1;
         std::string extra;
@@ -641,7 +642,7 @@ public:
             db.Query(begin.c_str());
             auto result = db.Query(sql::save, {s.day, s.region, s.report,
                 std::to_string(s.revision), s.rows, maxReports_, maxBytes_, s.hatchKeys, maxHatches_,
-                std::to_string(Offset(s.region)), firstDay_, extra});
+                std::to_string(Offset(s.region)), firstDay_, extra, early ? "true" : "false"});
             status = std::stoi(PQgetvalue(result.get(), 0, 0));
             db.Query(status == 204 ? "COMMIT" : "ROLLBACK");
         } catch (...) {
@@ -818,8 +819,12 @@ public:
                 signal_.wait_until(guard, stop, maintenance, [this] { return requests_ != 0; });
                 if (!requests_) continue;
             }
-            signal_.wait_for(guard, stop, 5s, [] { return false; });
-            signal_.wait_for(guard, stop, 55s, [this] { return requests_ >= static_cast<unsigned>(minReports); });
+            // Coalesce bursts without sleeping past a regional day boundary.
+            const auto now = Clock::now();
+            if (maintenance == Clock::time_point{}) maintenance = now + 60s;
+            signal_.wait_until(guard, stop, std::min(maintenance, now + 5s), [] { return false; });
+            signal_.wait_until(guard, stop, std::min(maintenance, now + 60s),
+                [this] { return requests_ >= static_cast<unsigned>(minReports); });
         }
     }
 };
