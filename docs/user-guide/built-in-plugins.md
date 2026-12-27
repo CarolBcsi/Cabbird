@@ -38,7 +38,7 @@
 | IL2CPP 导出（IL2CPP Dump） | `cabbird.unity-dump` | Cabbird / CarolBicsi | IL2CPP 类型、方法、元数据与资源清单导出，仅开发者模式显示 |
 | 状态条（Status Bar） | `b1ank.status-bar` | b1ank / 1pineappleduck / CarolBicsi | 玻璃状态条、帧率与 1% Low、时间及 CPU/GPU/内存指标 |
 | 自定义 UID（FakeUID） | `cabbird.fake-uid` | Cabbird / CarolBicsi | 替换本地 UID 水印文本 |
-| 玩家传送（Player Teleport） | `cabbird.player-teleport` | Cabbird / Yumouqianxia / CarolBicsi | 主线与支线分开追踪，大地图点选、Ctrl 点击、光标和自定义点位传送 |
+| 玩家传送（Player Teleport） | `cabbird.player-teleport` | Cabbird / Yumouqianxia / CarolBicsi | 主线与支线分开追踪，大地图点选、可选 Ctrl 点击、光标和自定义点位传送 |
 | 倍攻（Damage Multiplier） | `cabbird.damage-replay` | Cabbird, CarolBicsi | 分别设置自己与两名联机队友的伤害倍率或零伤害，调整怪物伤害并选择作用对象 |
 | 伤害回放（Damage Replay Viewer） | `carolbcsi.damage-stats` | CarolBicsi | 实时观测伤害，导入、恢复和对比战斗档案，查看增益覆盖和官方结算 |
 | 移动速度（Move Speed） | `cabbird.move-speed` | Cabbird / CarolBicsi | 角色及坐骑移动倍率、飞行坐骑升降倍率 |
@@ -469,7 +469,7 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一�
   - 「复查试炼入口」分别读取漩涡状态、副本成功记录和支线目标。漩涡被标记为已完成时，支线可能仍未计入通关。复查仅重新读取游戏当前提供的记录，不会重置入口或推进任务。
   - 若提示服务器记录中漩涡未激活，重复传送或刷新物件无法开启入口。可在「大冒険家 → 開拓の道・1」和「マップレベル → 智慧の星泉」核对进度。切换世界难度还需要完成「芽吹の谷との出会い」中的星脉节点共鸣。
 - **大地图传送** 打开游戏大地图，在目标处单击左键，再按 `T`。点选后可移动鼠标，拖动地图不算选点。切图、关闭地图或完成传送后需要重新选点。在「快捷键」页找到「传送到大地图选点」可以改键。
-- **直接传送** 在当前大地图的可见区域按住 Ctrl 单击左键。弹窗遮挡、其他地图和拖动不会当作普通选点。Alt 点击由特殊奇波标记的独立开关控制。
+- **直接传送** 在「地图光标」页开启「大地图 Ctrl + 左键传送」（默认关闭），再在当前大地图的可见区域按住 Ctrl 单击左键。弹窗遮挡、其他地图和拖动不会当作普通选点。Alt 点击由特殊奇波标记的独立开关控制。
 - **地图光标** 先在「快捷键」页绑定「传送到地图光标」。打开地图，将鼠标停在目标处再按绑定键，无需事先点击。
 - 这两种地图传送共用「地图传送贴地」和「传送后关闭地图」。关闭贴地时使用角色当前高度。
 - **自定义点位** 输入名称，点击「保存当前位置」，再点该点位旁的「快捷键」录入按键或组合键。按 `Esc` 取消录入。「清除」只解除按键。点位可以筛选、删除，也能导入导出 `.json` 或 `.tp` 文件。按键保存在本机，不随点位文件交换。传送前会核对点位所属地图。
