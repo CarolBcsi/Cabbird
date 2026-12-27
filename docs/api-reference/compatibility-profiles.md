@@ -24,7 +24,14 @@ Cabbird 分开保存兼容数据和执行合同。插件包中的 Profile 记录
 ## `cabbird.profile` v1
 
 头文件：[services/profile.h](../../include/cabbird/sdk/services/profile.h)。
-manifest 同时声明 `cabbird.profile`、`cabbird.json` v1 与 `json` capability。
+仅需读取当前客户端标识时，manifest 可将 `cabbird.profile` v1 声明为可选服务并申请 `json` capability。
+查询返回 `CabbirdProfileServiceV1` 前缀，原 v1 表的布局和大小保持不变。先检查 `service_version` 和
+`struct_size >= sizeof(CabbirdProfileServiceWithClientV1)`，再将指针转换为扩展表，检查 `client` 非空。
+在 Lifecycle 或 Worker 回调中调用 `client(base.user, &value)`，成功时须在回调结束前复制宿主持有的 UTF-8 视图。
+旧宿主可能只有原表。未绑定时返回 `UNAVAILABLE`。该标识来自当前 generation 已验证的客户端资料，
+不能用来识别玩家或具体服务器。仅查询该标识不需要包内 Profile 或 `cabbird.json` 服务。
+
+读取兼容文档时，manifest 同时声明 `cabbird.profile`、`cabbird.json` v1 与 `json` capability。
 `load(user, relative_path, *document)` 读取当前包快照的 `profile/<relative_path>`，插件兼容资料传入 `compatibility.profile.json`，
 宿主优先读取已验证客户端对应的子目录；该子目录不存在时才尝试客户端无关的规范文件，
 变体存在但读取或校验失败时不会回退。选择结果与不可变包快照一起绑定到当前 generation，

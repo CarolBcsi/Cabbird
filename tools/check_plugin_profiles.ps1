@@ -62,10 +62,20 @@ foreach ($name in $Plugin) {
         if ($source -match '"\s*(?:[A-Fa-f0-9]{2}|\?\?)(?:\s+(?:[A-Fa-f0-9]{2}|\?\?)){3,}\s*"') {
             throw 'Inline signature/entry bytes belong in compatibility.profile.json'
         }
-        $usesProfiles = $manifest.services.id -contains 'cabbird.profile' -or
-            $source -match '\bLoadProfile\s*\(|\bProfileSnapshot\b|CabbirdProfileServiceV1'
+        $profileService = @($manifest.services | Where-Object { $_.id -ceq 'cabbird.profile' })
+        $usesProfiles = $profileService.Count -gt 0 -or
+            $source -match '\bLoadProfile\s*\(|\bProfileSnapshot\b|CabbirdProfileService(?:WithClient)?V1|compatibility\.profile\.json'
         if ($usesProfiles -and $existingProfiles.Count -eq 0) {
-            throw 'Profile consumers must provide profile/compatibility.profile.json'
+            # An optional, size-checked v1 client() query reads the verified host
+            # binding. It needs no package document and must not mask a load().
+            $clientOnly = $profileService.Count -eq 1 -and $profileService[0].minVersion -ge 1 -and
+                $profileService[0].optional -eq $true -and $manifest.capabilities -contains 'json' -and
+                $source -match '->\s*struct_size\s*>=\s*sizeof\s*\(\s*CabbirdProfileServiceWithClientV1\s*\)' -and
+                $source -match '->\s*client\s*\(' -and
+                $source -notmatch '\bLoadProfile\s*\(|\bProfileSnapshot\b|compatibility\.profile\.json|->\s*load\b'
+            if (!$clientOnly) {
+                throw 'Profile consumers must provide profile/compatibility.profile.json'
+            }
         }
         if ($existingProfiles.Count -ne 0) {
             foreach ($service in 'cabbird.profile', 'cabbird.json') {

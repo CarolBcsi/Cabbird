@@ -24,6 +24,16 @@ typedef struct CabbirdProfileServiceV1 {
         CabbirdGenerationHandleV1* document);
 } CabbirdProfileServiceV1;
 
+// Optional tail of the same service. The original v1 type and its size stay
+// unchanged for existing consumers. Check base.struct_size before accessing
+// the tail. The verified client binding belongs to this generation, not to
+// a player's language preference or account. Lifecycle/Worker only. Returns
+// UNAVAILABLE before binding. Copy the host-owned UTF-8 view in the callback.
+typedef struct CabbirdProfileServiceWithClientV1 {
+    CabbirdProfileServiceV1 base;
+    CabbirdStatusV1 (CABBIRD_CALL *client)(void* user, CabbirdStringViewV1* value);
+} CabbirdProfileServiceWithClientV1;
+
 #ifdef __cplusplus
 }
 #endif

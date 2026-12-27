@@ -1795,7 +1795,7 @@ struct PluginServiceContext {
     CabbirdConfigServiceV1 config{};
     CabbirdStorageServiceV1 storage{};
     CabbirdJsonServiceV1 json{};
-    CabbirdProfileServiceV1 profile{};
+    CabbirdProfileServiceWithClientV1 profile{};
     CabbirdRuntimeInfoServiceV1 runtime_info{};
     CabbirdLocalizationServiceV1 localization{};
     CabbirdDiagnosticsServiceV1 diagnostics{};
@@ -3929,6 +3929,20 @@ CabbirdStatusV1 CABBIRD_CALL JsonReleaseV1(
     });
 }
 
+CabbirdStatusV1 CABBIRD_CALL ProfileClientV1(void* user, CabbirdStringViewV1* value) {
+    if (value == nullptr)
+        return StatusV1(CABBIRD_STATUS_V1_INVALID_ARGUMENT, "profile client output is null");
+    *value = {};
+    return InvokeJsonService(user, [&](PluginServiceContext& context) {
+        if (!IsLifecycleOrWorkerCallback(context))
+            return StatusV1(CABBIRD_STATUS_V1_UNAVAILABLE, "profile client requires Lifecycle or Worker");
+        if (context.profile_variant.empty())
+            return StatusV1(CABBIRD_STATUS_V1_UNAVAILABLE, "no verified profile client");
+        *value = {context.profile_variant.data(), context.profile_variant.size()};
+        return StatusV1(CABBIRD_STATUS_V1_OK);
+    });
+}
+
 CabbirdStatusV1 CABBIRD_CALL LoadProfileV1(
     void* user, const CabbirdStringViewV1 relative_path,
     CabbirdGenerationHandleV1* document) {
@@ -4183,8 +4197,8 @@ CabbirdStatusV1 CABBIRD_CALL QueryServiceV1(
         return StatusV1(CABBIRD_STATUS_V1_OK);
     }
     if (id == CABBIRD_PROFILE_SERVICE_V1_ID &&
-        minimum_version <= context->profile.service_version) {
-        *service = &context->profile;
+        minimum_version <= context->profile.base.service_version) {
+        *service = &context->profile.base;
         return StatusV1(CABBIRD_STATUS_V1_OK);
     }
     if (id == CABBIRD_RUNTIME_INFO_SERVICE_V1_ID &&
@@ -5008,8 +5022,9 @@ bool PluginManager::Activate(LoadedPlugin& plugin) {
         JsonStringV1, JsonArraySizeV1, JsonArrayItemV1, JsonObjectSizeV1,
         JsonObjectKeyAtV1, JsonObjectFindV1, JsonSerializeV1};
     plugin.service_context.profile = {
-        sizeof(CabbirdProfileServiceV1), CABBIRD_PROFILE_SERVICE_V1_VERSION,
-        &plugin.service_context, LoadProfileV1};
+        {sizeof(CabbirdProfileServiceWithClientV1), CABBIRD_PROFILE_SERVICE_V1_VERSION,
+         &plugin.service_context, LoadProfileV1},
+        ProfileClientV1};
     plugin.service_context.runtime_info = {
         sizeof(CabbirdRuntimeInfoServiceV1), CABBIRD_RUNTIME_INFO_SERVICE_V1_VERSION,
         &plugin.service_context, RuntimeInfoV1, RuntimeVersionV1};
@@ -7108,7 +7123,7 @@ PluginRuntimeDiagnosticsSnapshot PluginManager::DiagnosticsSnapshot() const {
                 ServiceCandidate{CABBIRD_JSON_SERVICE_V1_ID,
                     plugin.service_context.json.service_version, true},
                 ServiceCandidate{CABBIRD_PROFILE_SERVICE_V1_ID,
-                    plugin.service_context.profile.service_version, true},
+                    plugin.service_context.profile.base.service_version, true},
                 ServiceCandidate{CABBIRD_RUNTIME_INFO_SERVICE_V1_ID,
                     plugin.service_context.runtime_info.service_version, true},
                 ServiceCandidate{CABBIRD_LOCALIZATION_SERVICE_V1_ID,

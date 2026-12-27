@@ -128,4 +128,5 @@ typedef CabbirdStatusV1 (CABBIRD_CALL *CabbirdConfigMigrationV1)(
 
 `cabbird.profile` 是独立的 v1 服务，和 `cabbird.json` 共用 `json` capability。
 它从当前 generation 的不可变包快照加载、校验 `profile/`，返回作用域内 JSON 句柄。
+可选扩展还可在 Lifecycle 或 Worker 中读取已验证的客户端标识，无须加载包内文件。
 路径、格式与 C++ 快照助手见 [兼容资料与元数据](compatibility-profiles.md)。
