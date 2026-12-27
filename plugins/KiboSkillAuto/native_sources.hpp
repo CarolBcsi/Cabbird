@@ -150,12 +150,13 @@ public:
         n::Require(book && Eligible(guid,book->ranks.at(species),Formation()),"Evolution candidate changed");
         Call(r,PetManager(),"ReqRankUpPet",Void,{ULong,Callback},{&guid,nullptr});
     }
-    bool CloseEvolution() {
-        if (!Popup("pagePetEvo")) return false;
+    bool CloseEvolution() { return CloseResult("pagePetEvo"); }
+    bool CloseResult(const char* page) {
+        if (!Popup(page)) return false;
         bool immediate = true;
         r.Invoke(r.Method("Azur.Gameplay.UI.UIManager","Close",Void,
             {String,"Azur.Gameplay.UI.UIOptions","System.Action",Bool},true),
-            nullptr,{r.String("pagePetEvo"),nullptr,nullptr,&immediate});
+            nullptr,{r.String(page),nullptr,nullptr,&immediate});
         return true;
     }
     std::vector<Egg> Eggs() {

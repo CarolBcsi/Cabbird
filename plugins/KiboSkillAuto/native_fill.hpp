@@ -4,6 +4,7 @@
 #include "fill.hpp"
 #include "native_sources.hpp"
 #include "cabbird/plugin_support/native_capture.hpp"
+#include "cabbird/plugin_support/native_aura.hpp"
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/sdk/services/player_motion.h"
 #include "cabbird/sdk/services/unity.h"
@@ -19,6 +20,7 @@ struct Route {
     std::array<double,3> destination{};
     Account owner{};
     n::NativeCapture capture;
+    cabbird::plugins::native_aura::Aura aura;
 
     bool Release() {
         if (!hold.id) return true;
@@ -27,9 +29,10 @@ struct Route {
         hold = {};
         return true;
     }
-    bool Active() const { return hold.id || capture.Owned(); }
+    bool Active() const { return hold.id || capture.Owned() || aura.Owned(); }
     bool Cancel(n::Runtime& r,Account current) {
         const bool released = Release();
+        if (aura.Owned()) aura.Stop(r.Api());
         // A new login must never settle or refund an old account's card.
         if (capture.Owned() && (!current || owner != current || !capture.Stop(r))) return false;
         return released;
@@ -96,7 +99,7 @@ public:
         double closest = 25.*25.;
         for (auto* handle : r.Items(monsters)) {
             auto row = n::ReadCaptureCreature(r,handle);
-            if (!row || !row->catchable || row->boss || !(row->hp>0) || attempted.contains(row->petId)) continue;
+            if (!row || (!row->catchable && (!row->boss || row->specialType != 0)) || !(row->hp>0) || attempted.contains(row->petId)) continue;
             const auto* target = targets.Find(row->petId);
             if (!target || !target->world) continue;
             const double x = row->position.x-pos[0], y = row->position.y-pos[1], z = row->position.z-pos[2];
@@ -107,12 +110,36 @@ public:
         }
         return result;
     }
-    void Capture(const n::CaptureCreature& target,const CaptureCards& cards) {
+    std::uint32_t ChooseCard(const CaptureCards& cards) {
         // Read again at the point of use. Never spend a substitute for a fixed or forbidden card.
         auto* manager = n::CaptureManager(r);
         const auto current = manager && !cards.fixed ? Number<std::uint32_t>(r,manager,"GetCurrentCatchBallId") : 0u;
         const auto card = cards.Pick(current,ReadCards());
         n::Require(card,"Select a capture card");
+        return card;
+    }
+    bool Weaken(int entity,std::uint64_t uuid,int species,const std::array<float,3>& pos,const CaptureCards& cards) {
+        auto* handle = n::CaptureHandleOf(r,entity);
+        const auto row = n::ReadCaptureCreature(r,handle);
+        n::Require(row && row->uuid == uuid && uuid && row->petId == species && row->boss &&
+            row->specialType == 0 && row->hp > 0,"Capture target changed");
+        const double x = row->position.x-pos[0], y = row->position.y-pos[1], z = row->position.z-pos[2];
+        n::Require(x*x+y*y+z*z <= 25.*25.,"Capture target moved away");
+        if (row->catchable) {
+            route.aura.Stop(r.Api());
+            n::Require(MissingNow(species),"Capture target already acquired");
+            Capture(*row,cards);
+            return true;
+        }
+        const auto health = cabbird::plugins::native_aura::Aura::RemainingPercent(r,n::CaptureData(r,handle));
+        n::Require(health && *health > 15.f,"Boss health is unknown or too low to weaken");
+        ChooseCard(cards);
+        const auto result = route.aura.HitTarget(r.Api(),entity,uuid,true,1,false);
+        n::Require(result.error.empty(),result.error);
+        return false;
+    }
+    void Capture(const n::CaptureCreature& target,const CaptureCards& cards) {
+        const auto card = ChooseCard(cards);
         route.owner = Owner();
         n::Require(bool(route.owner),"No current capture account");
         route.capture.Begin(r,{++route.token,target.petId,target.specialType,WorldId(),target.entityId,target.uuid,

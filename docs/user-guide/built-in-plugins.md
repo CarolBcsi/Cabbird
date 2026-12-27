@@ -10,7 +10,7 @@
 | 奇波日报（Kibo Daily） | `local.special-kibo-daily` | z1364525045 / Stars426 / CarolBicsi | 大地图遇见、捕捉、目击死亡与孵蛋分开统计，支持个人历史、匿名分享和提前结算 |
 | 抓工作奇波（WorkKibo） | `lienchu.work-kibo` | Sakuya, Lienchu / KaynXu / Stars426 / CarolBicsi | 按工种勾选奇波并规划路线捕捉，检查工种评分，可选放生未达标的个体 |
 | 首领巡回（BossKibo） | `sakuya.boss-kibo` | Sakuya / KaynXu / CarolBicsi | 两张大地图的首领点轮流传送，捕捉勾选的特殊个体首领，击杀其余首领，按轮数重复 |
-| 奇波技能图鉴自动机（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi / z1364525045 / Stars426 / CarolBicsi | 按图鉴进度组队运行日常委托或日渡尘影，可选进化、捕捉、孵化补齐缺少的奇波。星结卡页可固定卡种或限制自动选卡范围，固定卡缺货时停止捕捉，自动模式优先使用范围内有库存的当前卡，其次用库存最多的卡 |
+| 奇波技能图鉴自动机（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi / z1364525045 / Stars426 / CarolBicsi | 按剩余次数从多到少安排日常委托或日渡尘影，可选同种编队。可通过进化、捕捉或孵化补齐奇波。自动捕捉可削弱符合条件的普通首领，血量未知或不高于 15% 时停止削弱。星结卡页可固定卡种或限制自动选卡范围，固定卡缺货时停止捕捉，自动模式优先使用范围内有库存的当前卡，其次用库存最多的卡 |
 | 奇波小屋整理（Kibo Organize） | `sixkn.kibo-organize` | sixkn / CarolBicsi | 筛选、预览和批量搬移仓库奇波 |
 | 装备助手（Equip Helper） | `sakuya.equip-helper` | Sakuya / CarolBicsi | 按规则锁定饰品与灵子，确认后熔炼或分解其余物品；支持绿装强化、熔炼回收微粒、随身制作绿装和微粒防溢出 |
 | 抽卡记录（Gacha Tracker） | `sakuya.gacha-tracker` | Sakuya / CarolBicsi | 按卡池记录历史、保底、出率与歪卡，自动补记并导出 JSON/CSV |
@@ -84,7 +84,7 @@
 | PartsHide（AzurLua 模组移植） | AzurLua PartsHide 贡献者、horizon8964（原始 Lua 模组）；Cabbird 移植：Nemophila | AzurLua `parts.hide` 0.8.4（MIT，见 `plugins/PartsHide/NOTICE`） |
 | EasyRotation | Cabbird / Compeador（ken1882）、qingsiweisan；CarolBicsi 原生移植 | [基础追击 #155](https://github.com/CabbirdAP/Cabbird/pull/155)、[防御与简化操作 #226](https://github.com/CabbirdAP/Cabbird/pull/226)、[源千代 #288](https://github.com/CabbirdAP/Cabbird/pull/288)、[技能就绪判定 #308](https://github.com/CabbirdAP/Cabbird/pull/308) |
 | 外观工具与宿舍外观 | Cabbird、DayDreamerDD、Sakuya、Lazarites、1pineappleduck、Nemophila（Seikai005）、LeiACcccc；CarolBicsi 整合与日服适配 | [特殊造型 #144](https://github.com/CabbirdAP/Cabbird/pull/144)、[拥有状态 #255](https://github.com/CabbirdAP/Cabbird/pull/255)、[部件 #267](https://github.com/CabbirdAP/Cabbird/pull/267)、[材质 #273](https://github.com/CabbirdAP/Cabbird/pull/273)、[源千代商城服装分层 #365](https://github.com/CabbirdAP/Cabbird/pull/365) |
-| KiboSkillAuto | mayuzumi（mayuzumi-git）、z1364525045（Stars426）、CarolBicsi 原生移植 | [图鉴技能任务 #281](https://github.com/CabbirdAP/Cabbird/pull/281)、[自动补齐 #353](https://github.com/CabbirdAP/Cabbird/pull/353) |
+| KiboSkillAuto | mayuzumi（mayuzumi-git）、z1364525045（Stars426）、CarolBicsi 原生移植 | [图鉴技能任务 #281](https://github.com/CabbirdAP/Cabbird/pull/281)、[自动补齐 #353](https://github.com/CabbirdAP/Cabbird/pull/353)、[排班与首领捕捉 #372](https://github.com/CabbirdAP/Cabbird/pull/372) |
 | 装备助手、巡回名单更新、对象检查器 | 原作者分别为 Sakuya（LA-Sakuya）、KaynXu、CCYellowStar2；CarolBicsi 本地整合 | [#283](https://github.com/CabbirdAP/Cabbird/pull/283)、[#286](https://github.com/CabbirdAP/Cabbird/pull/286)、[#287](https://github.com/CabbirdAP/Cabbird/pull/287) |
 | RouteCapture、探索工具中的 AutoCollect 移植 | Sakuya | [LA-Sakuya/Cabbird `5b90939` 的 AzurPlugins](https://github.com/LA-Sakuya/Cabbird/tree/5b90939/AzurPlugins) |
 | 探索页改版、官方探索进度与资源分类 | sunxiaoshou | [CarolBcsi/Kibo `db74441`](https://github.com/CarolBcsi/Kibo/commit/db74441) |

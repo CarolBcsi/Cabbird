@@ -7,11 +7,12 @@ namespace ksa {
 // One run starts at the user's Start button. A return to farming does not
 // clear the set of spent targets or turn an unconfirmed request into a retry.
 class Fill {
-    enum class Stage { Choose, Evolution, Travel, Spawn, Capture, Inventory, Hatch, Capacity, Rescan };
+    enum class Stage { Choose, Evolution, Travel, Spawn, Weaken, Capture, Inventory, Hatch, Capacity, Rescan };
     Stage stage{Stage::Choose};
     std::set<int> attempted, visited;
     std::set<std::uint32_t> submitted;
-    int species{}, misses{}, world{};
+    int species{}, misses{}, world{}, entity{};
+    std::uint64_t uuid{};
     bool closeRequested{};
     std::string name;
     Guid guid{};
@@ -29,6 +30,13 @@ class Fill {
         Target(*e.acquisition->Find(target->petId));
         if (!b.MissingNow(species)) { Advance(Stage::Rescan); return true; }
         e.Notify(Event::Catching,0,name);
+        if (!target->catchable) {
+            world = b.WorldId();
+            entity = target->entityId;
+            uuid = target->uuid;
+            Advance(Stage::Weaken);
+            return true;
+        }
         b.Capture(*target,e.options.cards);
         Advance(Stage::Capture);
         return true;
@@ -99,7 +107,8 @@ class Fill {
                 return;
             }
         }
-        if (e.options.autoHatch && plan.withEggs) HatchNext(e,b);
+        if (e.single != Action::Acquire && !e.plan.preview.empty()) e.Resume(b);
+        else if (e.options.autoHatch && plan.withEggs) HatchNext(e,b);
         else e.Finish();
     }
 public:
@@ -136,9 +145,14 @@ public:
             b.Release();
             if (world != b.WorldId()) throw std::runtime_error("Capture scene changed");
             if (!CaptureNearby(e,b)) {
+                if (misses == 0 || misses == 3) b.CloseResult("pageGetPet");
                 e.Notify(Event::NoSpawn,++misses,name);
                 Advance(Stage::Choose);
             }
+            break;
+        case Stage::Weaken:
+            if (world != b.WorldId() || elapsed >= 20) throw std::runtime_error("Boss capture timed out or scene changed");
+            if (b.Weaken(entity,uuid,species,e.scene.position,e.options.cards)) Advance(Stage::Capture);
             break;
         case Stage::Capture:
             guid = b.CaptureResult();
@@ -163,7 +177,8 @@ public:
         case Stage::Rescan:
             e.Scan(b);
             Advance(Stage::Choose);
-            if (e.single != Action::Acquire && !e.plan.preview.empty()) e.Resume(b);
+            if (e.single != Action::Acquire && !e.plan.preview.empty() &&
+                (!e.acquisition || e.acquisition->missing.empty())) e.Resume(b);
             else if (!e.acquisition || e.acquisition->missing.empty()) e.Finish();
             break;
         }

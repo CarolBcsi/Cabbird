@@ -134,10 +134,6 @@ inline Plan BuildPlan(const std::vector<Entry>& entries, bool duplicate) {
         for (auto* e : pool) if (remaining[e->species] > 0) active.push_back(e);
         if (active.empty()) break;
         std::sort(active.begin(), active.end(), [&](const Entry* a, const Entry* b) {
-            // PR #353 keeps three different species in catalog order. The
-            // existing multi-copy mode still optimizes the longest task first.
-            if (!duplicate && (a->codex || b->codex))
-                return a->codex != b->codex ? a->codex < b->codex : a->species < b->species;
             return remaining[a->species] != remaining[b->species] ? remaining[a->species] > remaining[b->species] : a->species < b->species;
         });
         Batch batch; std::map<int, int> copies; std::set<Guid> used;

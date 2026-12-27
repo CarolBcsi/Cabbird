@@ -5,6 +5,7 @@ Acquisition workflow and capture_points.generated.hpp: z1364525045, Cabbird PR 3
 Source revision: ec5ede69dc1924ce24269a09815a0aa5814ac928
 Star-knot card selection and active-team exclusion: Stars426 (z1364525045), PR 353, 4835c60a5e3304e2461dc24bd7e1cf4b9ab1176a
 Capture transaction support: 1136665827, Sakuya, teki0815 and CarolBicsi
+Workflow scheduling and boss capture improvements: Stars426, PR 372, b8ed309fa1e441bf67ec1231ea7388c3e6c2f91e
 Native C++ port: CarolBicsi
 License: AGPL-3.0-only, see repository LICENSE
 The native port retains the original task scheduling and dungeon workflows

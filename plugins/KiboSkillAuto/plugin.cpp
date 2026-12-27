@@ -4,6 +4,7 @@
 #include "native_fill.hpp"
 #include "cabbird/sdk/plugin.h"
 #include "cabbird/sdk/cpp.hpp"
+#include "cabbird/sdk/profile.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/config_save_queue.hpp"
 #include "cabbird/sdk/services/unity_method_hook.h"
@@ -35,7 +36,8 @@ struct Context {
     CabbirdGenerationHandleV1 window{},cleanup{};
     CabbirdUnityMethodHookInfoV1 hook{sizeof(hook)}; Method syncMethod{};
     std::atomic<bool> cardsRequested{};
-    double cardWait{};
+    double cardWait{}, refreshWait{};
+    std::atomic<bool> refreshRequested{};
     std::atomic<bool> active{}; bool installNeeded{true};
     std::mutex mutex; Settings settings; Engine engine,display; std::deque<Action> actions;
     enum class Import { Idle, Reading, Ready, Applied, Failed };
@@ -139,6 +141,13 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw,const CabbirdIl2CppApiV2* api) n
             const bool rescan=c.engine.options.excludeWorking!=settings.excludeWorking;
             c.engine.Configure(settings);if(rescan&&!c.engine.catalog.empty())c.engine.Scan(b,true);
         }
+        c.refreshWait = std::max(0., c.refreshWait-w.dt);
+        // Running batches already rescan at their own transaction boundaries.
+        if (owner && !c.engine.running && !c.route.Active() && actions.empty() &&
+            !c.engine.catalog.empty() && c.refreshWait == 0 && c.refreshRequested.exchange(false)) {
+            c.refreshWait = 30;
+            c.engine.Scan(b,true);
+        }
         c.cardWait = std::max(0.,c.cardWait-w.dt);
         if (owner && c.cardWait==0 && c.cardsRequested.exchange(false)) {
             c.cardWait = 1;
@@ -156,6 +165,7 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw,const CabbirdIl2CppApiV2* api) n
         }
         if (c.route.Active() && c.engine.phase != Phase::Fill) actions.clear();
         for(auto action:actions){
+            if (action == Action::Scan || action == Action::Probe) c.refreshWait = 30;
             if ((action == Action::Start || action == Action::Acquire) && !c.engine.running) c.fill = {};
             if(action==Action::Rebind){
                 const auto status=ReleaseHook(c);if(!Succeeded(status))throw std::runtime_error("Catalog hook could not be released");
@@ -437,7 +447,7 @@ void Controls(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& 
     check("cfg.exclude_working","Exclude Working Kibo",s.excludeWorking);
     check("cfg.allow_dup","Allow Same Species in Multiple Slots",s.allowDuplicateSpecies);
     check("cfg.evolve","Evolve eligible Kibo (uses materials)",s.autoEvolve);
-    check("cfg.capture","Travel and catch (uses cards)",s.autoCapture);
+    check("cfg.capture","Travel and catch, weaken bosses if needed (uses cards)",s.autoCapture);
     check("cfg.hatch","Hatch missing Kibo (uses eggs and cards)",s.autoHatch);
     if (s.autoHatch) Print(c,ui,"cfg.hatch_limit","Up to one unlocked egg and its card per missing species");
     if (s.FillEnabled()) {
@@ -458,7 +468,7 @@ void Controls(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& 
 std::string SourceLabel(Context& c,const Gap& gap) {
     if (gap.kind == Source::Gift) return c.text.Text("source.gift","Story or affinity gift");
     if (gap.kind == Source::Weekly) return c.text.Text("source.weekly","Weekly boss");
-    if (gap.kind == Source::Periodic) return c.text.Text("source.periodic","Monday / Thursday boss");
+    if (gap.kind == Source::Periodic) return c.text.Text("source.periodic","Monday / Thursday Kibo");
     if (!gap.sources.empty()) return c.text.Text("source.evolve","Evolve");
     if (gap.world && !gap.hints.empty()) return c.text.Text("source.both","Catch or hatch");
     if (gap.world) return c.text.Text("source.catch","Catch");
@@ -512,7 +522,7 @@ void AcquisitionLog(Context& c,const CabbirdUiServiceV1* ui,const Engine& d) {
         switch (category) {
         case Source::Gift: line(Format(c,"hint.gift","Story or affinity gifts | {0}",{names})); break;
         case Source::Weekly: line(Format(c,"hint.weekly","Special bosses, one capture per week | {0}",{names})); break;
-        case Source::Periodic: line(Format(c,"hint.periodic","Bosses refreshed on Mondays and Thursdays | {0}",{names})); break;
+        case Source::Periodic: line(Format(c,"hint.periodic","Kibo refreshed on Mondays and Thursdays, also hatchable | {0}",{names})); break;
         default: break;
         }
     }
@@ -703,6 +713,7 @@ void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1* ui) noexcept {
         Engine d; Settings s; bool changed{};
         {
             std::scoped_lock lock(c.mutex);
+            c.refreshRequested = true;
             d = c.display;
             s = c.settings;
             if (c.importState == Context::Import::Ready) {
@@ -778,6 +789,15 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host,void** output) no
             !c->config->register_schema||!c->config->read||!c->config->write_atomic||!c->storage->read||!c->storage->write_atomic||!c->scheduler->schedule||
             !c->il2cpp->with_runtime_v2||!c->hooks->create||!c->hooks->release||!c->hooks->refresh||!c->hooks->begin_callback||
             !c->hooks->end_callback||!c->hooks->with_runtime||!c->lifecycle->register_stop_cleanup||!c->lifecycle->unregister_stop_cleanup)return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        const auto profile = LoadProfile(h,"compatibility.profile.json",
+            {"ap","GameAssembly.dll","il2cpp","mayuzumi.kibo-skill-auto.v1"});
+        if (!profile) { Log(*c,profile.error()); return Status(CABBIRD_STATUS_V1_UNAVAILABLE); }
+        try {
+            const auto& layout = profile.value();
+            c->route.aura.Configure({layout.Value("elementId",INT32_MAX),layout.Value("formulaId",INT32_MAX),
+                layout.Value("blockedPetId",INT32_MAX),layout.Value("blockedConfigId",INT32_MAX),
+                layout.Value("rarePetRarity",INT32_MAX)});
+        } catch (const std::exception& e) { Log(*c,e.what()); return Status(CABBIRD_STATUS_V1_UNAVAILABLE); }
         const auto* u=c->ui;
         if(!u->combo||!u->input_text||!u->input_uint32||!u->input_double||!u->checkbox||!u->button_enabled||!u->text||!u->text_wrapped||!u->same_line||!u->separator||!u->begin_table||!u->end_table||!u->table_next_row||!u->table_next_column||!u->begin_tab_bar||!u->end_tab_bar||!u->begin_tab_item||!u->end_tab_item)return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         const auto schema=SettingsSchema();CabbirdGenerationHandleV1 handle{};
@@ -815,5 +835,5 @@ void CABBIRD_CALL Unload(void* raw) noexcept {try{delete static_cast<Context*>(r
 }
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor){
     if(!descriptor||descriptor->struct_size<sizeof(*descriptor)||descriptor->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
-    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / z1364525045 / Stars426 / CarolBicsi"),StringView("1.2.1"),Load,Start,Stop,Unload,Update,Draw};return Ok();
+    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / z1364525045 / Stars426 / CarolBicsi"),StringView("1.2.2"),Load,Start,Stop,Unload,Update,Draw};return Ok();
 }
