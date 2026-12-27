@@ -173,7 +173,7 @@ CMake 文件、构建产物或正在运行的游戏文件来掩盖源码问题�
 
 - 所有服装、衣柜、宿舍外观、模型替换、部件显隐、材质和透明度的上游代码、PR、修复与适配只移植到 `plugins/AppearanceSuite/` 五合一。保留 AppearanceTools、SpecialDormOutfit、DormOutfit、ModelSwap、PartsHide 源码与署名作为对照，独立原版不再构建、安装或发布。可以复用未改动的基线源码和资源，新增实现归 Suite。
 - 所有奇波放生、仓库保护、奇波家园库存、定位、锁定和导出改进只进 `plugins/KiboReleaseSuite/` 二合一。保留 KiboRelease 和 HomeInventory 源码，停发原包。不要误归档 HomeKiboPlanner、HomeAutomation 或其他独立功能。
-- SS_AutoMill、SS_Capture 和 PlayerCoords 也只留源码，分别由 HomeAutomation、RouteCapture 和 PlayerTeleport 接续。常用包、预览和后续发布包均不得带上述十个旧包。原开发者插件 LuaConsole 同样只留源码，不再登记或交付脚本执行入口。只清理核对过名称、ID、路径和内容的旧插件包，保留用户设置、存储、缓存和其他文件。整合主线和 PR 时不得让原版复活。清单和验证见 `.agents/integration-requirements.md`。
+- SS_AutoMill、SS_Capture 和 PlayerCoords 也只留源码，分别由 HomeAutomation、RouteCapture 和 PlayerTeleport 接续。常用包、预览和后续发布包均不得带上述十个旧包。原开发者插件 LuaConsole 同样只留源码，不再登记或交付脚本执行入口。只清理核对过名称、ID、路径和内容的旧插件包。按本次明确授权可清理这些退役插件在常用包的专属旧数据及启用记录，保留组合版、在用设置、个人日报、缓存、日志和其他文件。整合主线和 PR 时不得让原版复活。清单和验证见 `.agents/integration-requirements.md`。
 
 内建插件构建信息统一写在 `cmake/CabbirdBuiltinPlugins.cmake` 的
 `if(CABBIRD_BUILD_BUILTIN_PLUGINS)` 块内，由根 `CMakeLists.txt` 编排。

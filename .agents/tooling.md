@@ -3,7 +3,7 @@
 ## 2026-12-27 合并版与归档包核对
 
 - 清单以 cmake/CabbirdBuiltinPlugins.cmake 登记的 PACKAGE_NAME 为准。旧的 66 包同装及“保留 AutoMill、Capture、PlayerCoords”仅为当时状态。归档列表与新要求见 .agents/integration-requirements.md 顶部。构建、清洁安装、常用包和本地发布预演分开验证，同时反查多余包。用户设置、缓存与存储不在清理范围。
-- 构建树与预览由 cmake/RemoveRetiredPluginPackages.cmake 限定旧名、物理路径和插件 ID。不要把此脚本指向用户安装。常用包另核对安装内容，只清理已核实的十个旧插件目录及用户禁止的脚本控制台 LuaConsole。不要删其用户存储。
+- 构建树与预览由 cmake/RemoveRetiredPluginPackages.cmake 限定旧名、物理路径和插件 ID。不要把此脚本指向用户安装。常用包另核对安装内容，只清理已核实的十个旧插件目录及用户禁止的脚本控制台 LuaConsole。本次用户明确授权的常用包退役数据按本节下方限定处理。
 - 组合插件回归只在 .temp/dec27 运行。kibo/test.cmd 检查规则与 ABI/UI，locate_test.py 检查定位，jp_contract.py 验配对 dump；layers.cmd 检查分层与配置，appearance_migration.py 检查五个配置域，five.exe 使用仓库当前构建的 AppearanceSuite DLL。新装验证不再依赖旧包。
 - 新装先用 cmake --install .build/windows-vs2022 --config RelWithDebInfo --component GameRuntime --prefix .temp/dec27/<空目录>，Tools 同样安装。常用包用 & .temp/dec26-package.ps1 -Packages @('ALL') -VerifyOnly，另以 CMake PACKAGE_NAME 对照一级目录反查多余包。Windows 下退出游戏后运行 python -B tools/import_kibo_settings.py <Cabbird根目录>，可指定 --source-root，预检后加 --apply 只创建缺少的配置。Tools 同时保留 import_legacy_settings.py 和 import_dorm_settings.py。后者从 AppearanceSuite 1.3.2 起无需五个旧 DLL。此次退休清理仅此一次，不得在后续任务重复回收用户目录。
 - 分支手动触发 `.github/workflows/windows.yml` 时从同次 GameRuntime 安装目录 `Cabbird/plugins/HomeAutomation` 校验并导出 `HomeAutomation-pr174`，包含 DLL、manifest、简繁目录、Profile 与 assets。不检出外部 PR 的可变代码，不使用第二构建树，不另设发布工作流。普通 push、PR、tag 不运行该独立导出。
@@ -26,6 +26,7 @@
 - 日报 HTTPS 默认站点 https://kibo-daily-production.up.railway.app，曾缓存空地址的本机构建需显式传 '-DCABBIRD_KIBO_STATS_ORIGIN=https://kibo-daily-production.up.railway.app'；离线用 '-DCABBIRD_KIBO_STATS_ORIGIN='。上游及本机都不得在未确认时上传；测试数据只进离线夹具。新加坡 kibo-daily 容器服务 HTTP 10000 单卷 /var/lib/kibo，部署需保留原卷和 HTTPS 校验，HOME=/run/kibo。服务费用、额度、备份迁移与环境变量见 services/kibo-daily/CAPACITY.md。
 - 同一 Railway 服务为独立镜像 KIBO_SERVICE_IMAGE=standalone，保留现有持久卷，代码经固定远端 SHA 部署。临时演示按 services/kibo-daily/README.md 执行，仅送 /v2/daily?demo=1，先验证 API 中 demo 标志，普通查询不得有该标志。清理时仅限已标记的 kibo_demo，禁止覆盖正式数据或删除卷。
 - 先核对本地 main 与 origin/main、upstream/main 以及所有分支和 PR 头。仅在 main 上提交并普通推送 main，只有备份可新建分支。发布用未占用的新 tag 指向已推送的 main；本轮按用户要求触发即止，不等待远程结果。
+- 本次用户追加授权清理退役插件的专属设置和状态。核实常用包绝对物理路径、无链接、对应 ID 与内容、组合版设置及无活动游戏缓存后移至回收站。仅移除对应启用键，保留全部在用配置、缓存、日志及第三方文件，不把本次授权延伸到其他安装。
 
 ## 2026-12-26 当前核验
 
