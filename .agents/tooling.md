@@ -25,6 +25,7 @@
 - 离线本地验证可从 .temp/dec27/map-read/history.cmd 检查个人历史范围和选择，从 .temp/dec27/webcheck/check.cmd 生成虚构页面，matrixField.py 检查圆环和布局。已在本机起专用模拟库和网页时才运行 controls15.py、net14.py 标识、summary15.py，分开执行以尊重请求额度。测试不发公网，预览结束只停止对应 demo。
 - 日报 HTTPS 默认站点 https://kibo-daily-production.up.railway.app，曾缓存空地址的本机构建需显式传 '-DCABBIRD_KIBO_STATS_ORIGIN=https://kibo-daily-production.up.railway.app'；离线用 '-DCABBIRD_KIBO_STATS_ORIGIN='。上游及本机都不得在未确认时上传；测试数据只进离线夹具。新加坡 kibo-daily 容器服务 HTTP 10000 单卷 /var/lib/kibo，部署需保留原卷和 HTTPS 校验，HOME=/run/kibo。服务费用、额度、备份迁移与环境变量见 services/kibo-daily/CAPACITY.md。
 - 同一 Railway 服务为独立镜像 KIBO_SERVICE_IMAGE=standalone，保留现有持久卷，代码经固定远端 SHA 部署。临时演示按 services/kibo-daily/README.md 执行，仅送 /v2/daily?demo=1，先验证 API 中 demo 标志，普通查询不得有该标志。清理时仅限已标记的 kibo_demo，禁止覆盖正式数据或删除卷。
+- 先核对本地 main 与 origin/main、upstream/main 以及所有分支和 PR 头。仅在 main 上提交并普通推送 main，只有备份可新建分支。发布用未占用的新 tag 指向已推送的 main；本轮按用户要求触发即止，不等待远程结果。
 
 ## 2026-12-26 当前核验
 
