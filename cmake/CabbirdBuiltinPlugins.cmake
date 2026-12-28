@@ -502,6 +502,10 @@ target_compile_definitions(SpecialKiboDaily PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
     CABBIRD_KIBO_STATS_ORIGIN="${CABBIRD_KIBO_STATS_ORIGIN}")
 target_compile_options(SpecialKiboDaily PRIVATE /utf-8 /bigobj)
 
+# Both the catalog and the validator compile this parser.
+set_property(SOURCE src/plugin/plugin_manifest.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "CABBIRD_BUILTIN_CONFLICTS_HEADER=\"${CMAKE_CURRENT_SOURCE_DIR}/src/app/builtin_plugin_conflicts.hpp\"")
+
 # Only the bundled package gets an initial preference. A manifest in a
 # downloaded plugin cannot opt itself in. Derive both names from this target.
 get_target_property(_daily_manifest SpecialKiboDaily CABBIRD_PACKAGE_MANIFEST)

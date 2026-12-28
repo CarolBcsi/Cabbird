@@ -105,7 +105,7 @@ cmake --build .build/windows-vs2022 --config RelWithDebInfo --target cabbird_pla
 
 ### 组合插件与归档源码
 
-构建、预览和安装只出两个组合入口。AppearanceSuite 从衣柜、宿舍外穿、特殊外观、模型替换和部件显隐的原生组件编译。KiboReleaseSuite 以放生为主，复用锁定和入库详情，随包带两份名称数据。两者独立注册，均不加载旧插件 DLL。manifest 的 conflicts 保留原 ID，防止升级时同时启用旧插件。迁移方法见[外观工具](../user-guide/built-in-plugins.md#外观工具五合一)和[奇波放生与家园](../user-guide/built-in-plugins.md#奇波放生与家园二合一)。
+构建、预览和安装只出两个组合入口。AppearanceSuite 从衣柜、宿舍外穿、特殊外观、模型替换和部件显隐的原生组件编译。KiboReleaseSuite 以放生为主，复用锁定和入库详情，随包带两份名称数据。两者独立注册，均不加载旧插件 DLL。两套宿主共用的清单不写上游不支持的 conflicts 字段。个人宿主编译时登记原有互斥关系，两个组合插件在加载时也识别旧包入口，三种捕捉插件共用进程内互斥保护。迁移方法见[外观工具](../user-guide/built-in-plugins.md#外观工具五合一)和[奇波放生与家园](../user-guide/built-in-plugins.md#奇波放生与家园二合一)。
 
 新增外观实现只进 plugins/AppearanceSuite，放生和家园库存更新只进 plugins/KiboReleaseSuite。原七个组件的源码保留在 plugins 下，PlayerCoords 也仅留源码。归档目录 `archive/plugins` 保存 AutoMill、Capture 和旧版 Capture 引用的 C++ 实现及配置。完整原始源码可在提交 `e7fc244246789b13b6e4b69baf4d7b53a80753c0` 的 `plugins/` 下查阅。历史脚本只保留 Git 记录。归档和开发者 LuaConsole 不参与生产编译或打包。石磨、自动捕捉和坐标显示分别由 HomeAutomation、RouteCapture 和 PlayerTeleport 提供。
 

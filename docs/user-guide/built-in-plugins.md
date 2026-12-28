@@ -64,6 +64,15 @@
 | 保留一滴血（Keep One HP） | `laoyb114514.keep-one-hp` | laoyb114514 / CarolBicsi | 用游戏自带血量锁把敌对怪物压在一滴血，含快捷键、刷新间隔与 BOSS/变体筛选 |
 | 性能调整（Performance Tuning） | `laoyb114514.performance-tuning` | laoyb114514 / CarolBicsi | 追帧、阴影、LOD、日志与内存清理选项，记录卡顿统计 |
 
+## 在不同版本的 Cabbird 里使用同一份插件
+
+同一个插件文件夹可用于个人版和上游版。关闭游戏后，把要用的文件夹放进安装目录的 `Cabbird/plugins`，同名文件选择覆盖。保留原有配置和存档。在另一份安装里使用同一插件不会自动迁移数据。
+
+- 使用服装五合一前，将 AppearanceTools、SpecialDormOutfit、DormOutfit、ModelSwap、PartsHide 的旧包移出 plugins。使用奇波放生二合一前，移出 KiboRelease 和 HomeInventory。只有设置、没有插件 DLL 的目录可以保留。
+- RouteCapture、WorkKibo 和 BossKibo 从同一版一起更新，每次只启用一个。切换前先停用原来的插件。
+- 要在蓝源日报同步抽卡，先将独立 GachaTracker 移出 plugins，再重新加载日报。上游宿主若未自动启用日报，在插件管理中手动启用一次。
+- 使用新版整包时，SS_AutoMill、SS_Capture、PlayerCoords 的功能分别由 HomeAutomation、RouteCapture、PlayerTeleport 接续，原插件可移出 plugins。不要删除玩家存档。
+
 ## 作者与移植来源
 
 署名按 Cabbird、Kibo 的 fork 中的原始 manifest、源码署名与提交历史核对。独立移植插件使用原作者命名空间；

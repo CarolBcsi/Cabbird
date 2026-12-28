@@ -5,7 +5,7 @@
   "description": "Wardrobe, hero and kibo appearances, dorm outfits, materials and opacity, model swaps, part visibility and local trial heroes",
   "author": "Cabbird / DayDreamerDD / Lazarites / 1pineappleduck / Sakuya / Nemophila / LeiACcccc / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "entry": "plugin.dll",
   "api": {
     "major": 1,
@@ -19,13 +19,6 @@
     "ap-*"
   ],
   "loadPhase": "game-ready",
-  "conflicts": [
-    "cabbird.appearance-tools",
-    "cabbird.special-dorm-outfit",
-    "cabbird.dorm-outfit",
-    "cabbird.model-swap",
-    "cabbird.parts-hide"
-  ],
   "services": [
     {
       "id": "cabbird.core",

@@ -1,3 +1,4 @@
+#include "../shared/suite_packages.hpp"
 // Native warehouse scanning, release rules and inventory export.
 // Game publishes immutable snapshots; Render sends typed requests. All file
 // writes run on Worker, and no plugin source is evaluated in the game VM.
@@ -3508,6 +3509,9 @@ CabbirdStatusV1 Load(const CabbirdHostApiV1* host, void** output) noexcept {
     try {
         auto c = std::make_unique<Context>(host);
         c->core = Host(host).Query<CabbirdCoreServiceV1>(CABBIRD_CORE_SERVICE_V1_ID).get();
+        std::filesystem::path package;
+        auto check = cabbird::plugins::CheckSuitePackages(c->core, {"KiboRelease", "HomeInventory"}, package);
+        if (!Succeeded(check)) return check;
         c->il2cpp = Host(host).Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V1_ID, 2).get();
         c->windows = Host(host).Query<CabbirdWindowServiceV1>(CABBIRD_WINDOW_SERVICE_V1_ID).get();
         c->config = Host(host).Query<CabbirdConfigServiceV1>(CABBIRD_CONFIG_SERVICE_V1_ID).get();
@@ -3568,18 +3572,9 @@ CabbirdStatusV1 Load(const CabbirdHostApiV1* host, void** output) noexcept {
         c->releaseNameLanguage = c->settings.nameLanguage;
         // The names of the tables of the game in Chinese, beside the plugin.
         {
-            std::size_t size{};
-            auto found = c->core->plugin_directory ? c->core->plugin_directory(c->core->user, nullptr, &size)
-                                                   : CabbirdStatusV1{CABBIRD_STATUS_V1_UNAVAILABLE, 0, {}};
-            std::string directory(size, '\0');
-            if (Succeeded(found) || found.code == CABBIRD_STATUS_V1_BUFFER_TOO_SMALL)
-                found = c->core->plugin_directory(c->core->user, directory.data(), &size);
-            while (!directory.empty() && directory.back() == '\0') directory.pop_back();
-            const auto path = std::filesystem::path(std::u8string_view(
-                reinterpret_cast<const char8_t*>(directory.data()), directory.size())) / "assets" / "names.json";
-            if (Succeeded(found) && !directory.empty())
-                c->factorNames = ::homeinventory::owned::LoadNames(path.parent_path() / "pet_dna.json");
-            if (!Succeeded(found) || directory.empty() || !c->names.Load(path))
+            const auto path = package / "assets" / "names.json";
+            c->factorNames = ::homeinventory::owned::LoadNames(path.parent_path() / "pet_dna.json");
+            if (!c->names.Load(path))
                 c->core->log(c->core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
                     StringView("KiboReleaseSuite: the name table could not be read; the names of the game are shown"));
         }
@@ -4388,7 +4383,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {nullptr, 0}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-                   StringView(kId), StringView(kName), StringView("Cabbird / Sakuya / tiankongmax / CarolBicsi"), StringView("1.0.3"),
+                   StringView(kId), StringView(kName), StringView("Cabbird / Sakuya / tiankongmax / CarolBicsi"), StringView("1.0.4"),
                    Load, Start, Stop, Unload, Update, Draw};
     return Success();
 }

@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <exception>
 #include <map>
 #include <memory>
@@ -71,7 +72,7 @@ constexpr bool kRoute = false;
 constexpr std::string_view kContract = "sakuya.capture.v1", kId = "sakuya.capture", kName = "Capture",
                            kConfigId = "capture-settings", kWindowId = "azur-capture";
 #endif
-constexpr std::string_view kVersion = route_capture::kWorkKibo ? "0.1.7" : route_capture::kBossKibo ? "0.1.6" : "0.4.14";
+constexpr std::string_view kVersion = route_capture::kWorkKibo ? "0.1.8" : route_capture::kBossKibo ? "0.1.7" : "0.4.15";
 // The builds whose stops come from a fixed choice instead of the route planner and the name lists.
 constexpr bool kFixedRoute = route_capture::kWorkKibo || route_capture::kBossKibo;
 constexpr std::string_view kAuthor = route_capture::kWorkKibo ? "Sakuya, Lienchu / KaynXu / Stars426 / CarolBicsi" : route_capture::kBossKibo
@@ -424,6 +425,20 @@ struct View {
 };
 
 struct Context {
+    // Hold the same process-local slot across all three DLLs until unload.
+    struct CaptureSlot {
+        HANDLE event{};
+        ~CaptureSlot() { if (event) CloseHandle(event); }
+        CabbirdStatusV1 Acquire() noexcept {
+            wchar_t name[80]{};
+            std::swprintf(name, std::size(name), L"Local\\Cabbird.CaptureDriver.%lu", GetCurrentProcessId());
+            event = CreateEventW(nullptr, TRUE, FALSE, name);
+            if (!event) return {CABBIRD_STATUS_V1_UNAVAILABLE, 0, {}};
+            if (GetLastError() == ERROR_ALREADY_EXISTS)
+                return {CABBIRD_STATUS_V1_CONFLICT, 0, StringView("Unload RouteCapture, WorkKibo or BossKibo first")};
+            return Ok();
+        }
+    } slot;
     explicit Context(const CabbirdHostApiV1* host) : text(host) { w.t = &text; engine.Bind(text); }
     Localizer text;
     Words w;
@@ -3449,6 +3464,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
     *output = nullptr;
     try {
         auto c = std::make_unique<Context>(host);
+        if (auto status = c->slot.Acquire(); !Succeeded(status)) return status;
         c->ui = Query<CabbirdUiServiceV1>(host, CABBIRD_UI_SERVICE_V1_ID);
         c->core = Query<CabbirdCoreServiceV1>(host, CABBIRD_CORE_SERVICE_V1_ID);
         c->il2cpp = Host(host).Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID, 2).get();

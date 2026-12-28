@@ -4,7 +4,7 @@
   "name": "WorkKibo",
   "author": "Sakuya, Lienchu / KaynXu / Stars426 / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Catches the kibo with the best home work scores: tick them by job, the stops are planned from the spawn catalog, and the work score of every capture is checked.",
   "entry": "plugin.dll",
   "api": {
@@ -17,10 +17,6 @@
   ],
   "builds": [
     "ap-*"
-  ],
-  "conflicts": [
-    "sakuya.route-capture",
-    "sakuya.boss-kibo"
   ],
   "loadPhase": "game-ready",
   "services": [

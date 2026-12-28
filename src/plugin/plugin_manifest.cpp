@@ -2,6 +2,10 @@
 
 #include "plugin_manifest_schema.hpp"
 
+#ifdef CABBIRD_BUILTIN_CONFLICTS_HEADER
+#include CABBIRD_BUILTIN_CONFLICTS_HEADER
+#endif
+
 #include <nlohmann/json-schema.hpp>
 #include <nlohmann/json.hpp>
 
@@ -430,6 +434,10 @@ void MaterializeManifest(
                           "plugin cannot conflict with itself");
         }
     }
+
+#ifdef CABBIRD_BUILTIN_CONFLICTS_HEADER
+    if (!document.contains("conflicts")) ApplyBuiltinConflicts(manifest);
+#endif
 
     std::unordered_set<std::string> dependency_ids;
     const auto dependencies = document.find("dependencies");

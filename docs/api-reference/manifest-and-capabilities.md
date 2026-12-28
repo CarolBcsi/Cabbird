@@ -10,6 +10,8 @@
 ## 1. 字段
 
 必需 9 个：`schemaVersion` `id` `name` `version` `entry` `api` `games` `builds` `loadPhase`。
+两套宿主共用的内建插件清单须省略个人宿主扩展字段 `conflicts`，上游 v2 校验器会拒绝未知字段。个人宿主从内建规则补齐互斥关系，第三方清单显式声明的规则仍按下表处理。
+
 可选：`description` `author` `license` `audience` `dependencies` `conflicts` `services` `capabilities`。
 Schema 是 `additionalProperties: false`——多写一个字段就是 `SchemaViolation`。
 

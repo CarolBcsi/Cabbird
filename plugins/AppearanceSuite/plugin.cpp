@@ -1,3 +1,4 @@
+#include "../shared/suite_packages.hpp"
 #include "../AppearanceTools/combined_components.hpp"
 #include "../AppearanceTools/extra_components.hpp"
 #include "cabbird/sdk/cpp.hpp"
@@ -161,6 +162,11 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host,void** output) no
     if (!host || !output) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *output = nullptr;
     try {
+        auto* core = cabbird::sdk::Host(host).Query<CabbirdCoreServiceV1>(CABBIRD_CORE_SERVICE_V1_ID).get();
+        std::filesystem::path package;
+        auto check = cabbird::plugins::CheckSuitePackages(core, {
+            "AppearanceTools", "SpecialDormOutfit", "DormOutfit", "ModelSwap", "PartsHide"}, package);
+        if (!Succeeded(check)) return check;
         auto c = std::make_unique<Combined>(host);
         for (std::size_t i = 0; i < factories.size(); ++i) {
             const auto status = factories[i].entry(&c->components[i].descriptor);
@@ -268,7 +274,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView("carolbicsi.appearance-suite"),cabbird::sdk::StringView("Appearance Suite (5-in-1)"),
-        cabbird::sdk::StringView("Cabbird / DayDreamerDD / Lazarites / 1pineappleduck / Sakuya / Nemophila / LeiACcccc / CarolBicsi"),cabbird::sdk::StringView("1.4.1"),
+        cabbird::sdk::StringView("Cabbird / DayDreamerDD / Lazarites / 1pineappleduck / Sakuya / Nemophila / LeiACcccc / CarolBicsi"),cabbird::sdk::StringView("1.4.2"),
         Load,Start,Stop,Unload,Update,Draw};
     return cabbird::sdk::Ok();
 }

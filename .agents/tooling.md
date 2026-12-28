@@ -1,5 +1,12 @@
 # 构建、验证与工具规则
 
+## 同一插件包的双宿主验证（2026-12-28）
+
+- 先检查所有内建插件及其共享代码的 API 前缀、可选字段和 Profile 路径，再对 GameRuntime 新安装目录的同一份包分别执行两边 RelWithDebInfo 下的 cabbird-plugin.exe validate。清单的未知属性在进入 DLL 之前就会失败。个人版支持的 conflicts 不写进共用清单，内建关系由 src/app/builtin_plugin_conflicts.hpp 在启用内建插件时提供。清单、DLL、资源逐文件与常用包比对。
+- 本轮夹具在 .temp/dec28/dual，使用各自 SDK 与 UI 库编译 stock、personal 两个隔离宿主。run2.py 参数为宿主名，依次选 jp、cn、global。检查真实入口、加载、启动、每个已登记主窗口首帧、停止和卸载，再跑两边的 peer.exe 验证三种捕捉驱动切换。组合包分别放入旧包入口和只有清单的测试目录，对照拒载、放行。无游戏模块时的入口缺失用配对日服文件静态核对，jp-host.exe 复测。夹具不能接触个人配置、账号数据或提交统计。
+- 游戏内行为由玩家验证。发给玩家的 ZIP 只取生产安装目录白名单，附安装说明、许可、署名和对应源码地址，不能打入配置、日志、存档或另一份宿主。上游 PR 只隔离源码提交范围，不能再给两种宿主分发不同的 ZIP。
+
+
 - 2026-12-28 上游蓝源日报 #373 使用现有独立工作树 D:/AzurPro/Cabbird-upstream-daily，分支 pr/kibo-daily-community-20261227。后续获准更新同一 PR 时核实远端 head、最新 upstream/main 并保留现有审查历史。上游 SDK 仅通过 Profile.load 选区，离线用 .temp/dec28/matrix/build373.cmd，分别对 local373、legacy373 与 legacy142 运行解压包。独立抽卡构建选项 CABBIRD_BUILD_STANDALONE_GACHA_TRACKER 开启时核验两个目标，最后恢复 OFF 并核对 cmake_install.cmake，避免旧构建输出混入默认发行包。
 
 - 2026-12-28 游戏外验证由 Agent 负责。离屏测试使用临时宿主的隔离状态目录，兼容旧版读写的插件还要隔离可写的插件包目录。测试前后对照构建包、安装预演和常用包，检查预设、测试导出、日志有无误入。TrialKibo 1.1.3 起 preset_1.cfg 至 preset_4.cfg 在宿主插件状态 out 下，安装目录仅用作旧预设读取来源。不得用测试文件覆盖玩家数据。
