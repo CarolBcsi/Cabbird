@@ -595,6 +595,8 @@ v1.7.0 已正式发布，不能重新发布或覆盖。当前工作保留本地�
 
 - 08:48 服装五合一 1.4.2、放生二合一 1.0.4、路线捕捉 0.4.15、WorkKibo 0.1.8、BossKibo 0.1.7 同步常用包 10 文件。两个组合插件在两宿主对 7 个旧包入口均拒绝加载、移走 DLL 均放行。全新安装、常用包、离线验证包和下载目录 Cabbird-Plugins-v1.7.5-win64.zip 的 58 包 1233 文件一致，ZIP SHA256 ec4f663f9b04e65dbce16c6f1099396867c270751cb87451bc2981797bb4c4a6。日报沿用 SpecialKiboDaily-v1.4.4-win64.zip，逐文件相同。两端 validate、descriptor、58×2×3 生命周期和 372 个窗口/绘制样本完成，CN/global 仅模拟 Profile。空环境中 Collectibles、DamageReplay 的入口缺失在补入真实日服文件静态样本后消失，FreeFlight 同测，7 包 99 入口、6 个调用点匹配。保留常用包核心 8ECC69E3… 与 SoftwareRendering=1，现有宿主采用插件加载时保护，新版个人核心另有启用前互斥。未验证游戏内操作、在线回调或新热加载。最新上游 0/453，176 PR 引用无再变更。
 
+- 08:49 个人 main 已推 866315d1，fetch 后 upstream/main...origin/main 为 0/454。v1.7.5 已推送并解引用到同一提交，标签任务 52259971614 已启动，按要求不等待远程构建结果。上游日报 #373 保持 7173dbbe，CI 成功，GitHub OPEN / CLEAN / MERGEABLE，没有合并上游 PR。
+
 ## 2026-12-26 历史整合与全量复查（下方旧快照只作历史）
 
 **已发布 [v1.6.18](https://github.com/CarolBcsi/Cabbird/releases/tag/v1.6.18)**，源码 [c6a57f05](https://github.com/CarolBcsi/Cabbird/commit/c6a57f05fbee25f8d0026287f6f0b9543a3f0c64)。主线和标签工作流都成功，三份正式资产已下载核对。常用包已同步，游戏内效果由用户验证。下文先记整合过程，最终范围见[主体及全部插件复查索引](#主体及全部插件复查索引2026-12-26)，交付依据见[本轮交付核对](#本轮交付核对)。
