@@ -646,7 +646,7 @@ clock AS (
     WHERE p.metrics[2] >= $6::int OR (p.species=0 AND d.source<>-4 AND p.metrics[2]=0)
     UNION ALL
     -- Private by-kind capture groups have no all-species row. A group
-    -- with five contributing reports also has five reports that day.
+    -- with a contributing report also has a report that day.
     SELECT game_day, source, species, metrics || attributes, 0::bigint
     FROM kibo_special.all_wild
     WHERE $7::int<>0 AND region=$1 AND species=$4::int
@@ -857,7 +857,7 @@ inline std::string FrontQuery(bool hasDraws) {
     if (hasDraws) sql += R"sql(
     UNION ALL
     SELECT game_day, CASE gacha WHEN 0 THEN 12 ELSE 13 END,
-           metrics[1], metrics[2], metrics[7], NULL
+           metrics[1], metrics[2], metrics[7], array_to_json(metrics[3:7] || ARRAY[0::bigint])
     FROM kibo_special.draws, wall
     WHERE region=$1 AND gacha IN (0,32765) AND pool=0 AND category=0 AND item=0
       AND hour=-1 AND metrics[1]>=$3::int AND game_day>closed-30 AND game_day<=closed

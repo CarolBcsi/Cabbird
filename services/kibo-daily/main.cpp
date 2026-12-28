@@ -149,6 +149,7 @@ class RateLimit {
     }
 
 public:
+    std::size_t NoticePeer(const Request& req) const { return Peer(req); }
     bool Admit(const Request& req) {
         using namespace std::chrono_literals;
         auto id = Peer(req);
@@ -214,7 +215,7 @@ int Run() {
             directory = std::make_unique<web::guide::Index>(Environment("KIBO_GUIDE_CACHE"));
             guides = " " + std::string(web::guideHost) + " " + std::string(web::artworkHost) +
                      " " + std::string(web::thumbHost) +
-                     " https://img2-tc.tapimg.com https://img-tc.tapimg.com https://webusstatic.yo-star.com https://i.ytimg.com https://azurpromilia.jp";
+                     " https://img2-tc.tapimg.com https://img-tc.tapimg.com https://webstatic.manjuu.com https://webusstatic.yo-star.com https://i.ytimg.com https://azurpromilia.jp";
         } else std::cerr << "Public Kibo directory disabled: HTTPS client unavailable.\n";
     }
 #endif
@@ -271,6 +272,7 @@ int Run() {
             res.status = 410;
             res.set_header("Cache-Control", "no-store");
         } else if (req.method == "POST" && req.target != "/v2/daily" && req.target != "/v2/daily/early" &&
+                   req.target != "/v2/notices" &&
                    !(loading && req.target == "/v2/daily?demo=1")) {
             res.status = 400;
         } else if (req.method == "POST" && readOnly) {
@@ -278,7 +280,7 @@ int Run() {
             res.set_header("Retry-After", "60");
             res.set_header("Cache-Control", "no-store");
         } else if (req.method == "POST" && (!JsonContent(req) ||
-                   (req.target == "/v2/daily/early" && !req.has_header("Content-Encoding")))) {
+                   ((req.target == "/v2/daily/early" || req.target == "/v2/notices") && !req.has_header("Content-Encoding")))) {
             res.status = 415;
         } else {
             return Server::HandlerResponse::Unhandled;
@@ -348,14 +350,44 @@ int Run() {
             return;
         }
         if (deflated) body = InflateReport(body);
+        if (req.target == "/v2/notices") {
+            res.status=store.ReportNotice(notices::Parse(body),limit.NoticePeer(req));
+            if (res.status==204) res.set_header("X-Kibo-Receipt","stored");
+            return;
+        }
         const bool early = req.target == "/v2/daily/early";
         auto reports = ParseSubmission(body, early);
         res.status = (example ? *preview : store).Save(reports, early);
         // Acknowledge the commit to this caller only. No public receipt lookup.
         if (early && res.status == 204) res.set_header("X-Kibo-Receipt", "stored");
     };
+    server.Post("/v2/notices",upload);
     server.Post("/v2/daily", upload);
     server.Post("/v2/daily/early", upload);
+    const auto noticePage = [&](const Request& req,Response& res) {
+        const bool page=req.path=="/notices";
+        for (const auto& [name,_]:req.params)
+            if (name!="period" && name!="region" && (!page || (name!="theme" && name!="lang"))) throw InvalidRequest{};
+        auto f=ParseFilter(req.params,page);
+        if (!req.params.count("period")) f.period=7;
+        if (!f.period || (!page && req.params.size()!=2)) throw InvalidRequest{};
+        const auto data=store.Notices(f);
+        res.set_header("Cache-Control","no-store");
+        if (page) {
+            res.set_header("Content-Security-Policy",pagePolicy);
+            res.set_header("Referrer-Policy","no-referrer");
+#ifdef KIBO_WITH_GUIDES
+            if (directory) f.directory=directory->ForPage();
+#endif
+            f.hasArt=hasArt;
+            f.artOrigin=origin;
+            web::Report(req,res,false,RenderNotices(f,data),"text/html; charset=utf-8");
+        } else {
+            res.set_content(notices::Describe(f,data),"application/json; charset=utf-8");
+        }
+    };
+    server.Get("/notices",noticePage);
+    server.Get("/v2/notices",noticePage);
     auto dashboard = [&](const Request& req, Response& res) {
         const bool page = req.path != "/v2/stats";
         const bool news = req.path == "/news";
@@ -427,7 +459,7 @@ int Run() {
         if (req.params.size() != 3 || !req.params.count("region") ||
             !req.params.count("period") || !req.params.count("source")) throw InvalidRequest{};
         const auto f = ParseFilter(req.params, false);
-        if (!f.period || !(IsHatchSource(f.source) || f.source == -2 || f.source == 3 ||
+        if (!f.period || !(IsRewardSource(f.source) || IsHatchSource(f.source) || f.source == -2 || f.source == 3 ||
                            (f.source >= 8 && f.source <= 11))) throw InvalidRequest{};
         auto data = store.Summary(f);
         res.set_header("Cache-Control", "public, max-age=" + std::to_string(store.CacheDuration(f.region).count()));

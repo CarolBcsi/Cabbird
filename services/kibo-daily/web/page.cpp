@@ -412,6 +412,15 @@ string TopicCaption(const Words& say, int source) {
         "查看特殊奇波的遇見、捕捉和再刷紀錄","特殊キボの遭遇・捕獲・再出現を確認");
 }
 
+string NoticesUrl(Filter f) {
+    f.demo=false;
+    return "/notices"+FrontUrl(f).substr(1);
+}
+
+string NoticeTitle(const Words& say) {
+    return say("封禁观察","封禁觀察","利用停止の報告");
+}
+
 string NewsUrl(const Filter& f) {
     return "/news"+FrontUrl(f).substr(1);
 }
@@ -689,15 +698,17 @@ string Landscape(const Filter& f) {
 // (everfu, Apache-2.0). Original templates: layout/index.pug, post.pug and
 // includes/widgets. The C++ renderer substitutes verified local statistics.
 const char* Illustration(int source) {
+    if (source==14) return "https://azurpromilia.jp/world-note/fishing-pier.webp";
     if (IsHatchSource(source)) return "https://azurpromilia.jp/world-note/wolf-god.webp";
-    if (source==12) return "https://img-tc.tapimg.com/market/images/40ebd04abbea3683468e0e4556d60e5a.jpg/_tap_banner.jpg";
-    if (source==13) return "https://img-tc.tapimg.com/video-recthumb/tid-6b069860f6d91e745e5273af/FnIS5TKnnIlvHMzumuIlojUHMzUR.png/_tap_banner.jpg";
+    if (source==12) return "https://azurpromiliawiki.net/img/deco/kv_light.webp";
+    if (source==13) return "https://webstatic.manjuu.com/web/static/azurpromilia.manjuu.com/assets/chiyo-spirit-bg-BUp_-7XW.jpg";
     if (source==0) return "https://azurpromilia.jp/world-note/fleece-city-scenery.webp";
     if (source==9) return "https://azurpromilia.jp/world-note/fishing-pier.webp";
     return "https://azurpromilia.jp/world-note/nono-wriggle.webp";
 }
 
 string Palette(int source) {
+    if (source==14) return "#33587a";
     if (IsHatchSource(source)) return "#965323";
     if (source==12) return "#754ca8";
     if (source==13) return "#8b476a";
@@ -707,6 +718,7 @@ string Palette(int source) {
 }
 
 string Headline(const Words& say, int source) {
+    if (source==14) return NoticeTitle(say);
     if (source==0) return BulletinTitle(say);
     if (source==9) return say("特殊奇波的首批与再刷对照","特殊奇波的首批與再刷對照","特殊キボの初回発見と再出現");
     if (IsHatchSource(source)) return say("每一种蛋都孵出了什么？","每一種蛋都孵出了什麼？","どの卵から何が生まれた？");
@@ -721,7 +733,7 @@ string EditionUrl(const Filter& f, int page) {
 
 string NavBar(const Filter& f, bool home, bool news) {
     const Words say{f};
-    auto self=[&](const Filter& next) { return news ? NewsUrl(next) : home ? EditionUrl(next,f.page) : Url(next); };
+    auto self=[&](const Filter& next) { return f.notices ? NoticesUrl(next) : news ? NewsUrl(next) : home ? EditionUrl(next,f.page) : Url(next); };
     auto link=[](const string& url,const string& label,bool current=false) {
         return "<a href=\""+url+"\""+(current ? " aria-current=page" : "")+">"+label+"</a>";
     };
@@ -733,7 +745,8 @@ string NavBar(const Filter& f, bool home, bool news) {
         "<div id=menus><div class=\"editions menus_items\" role=group aria-label=\""+
         say("栏目","欄目","カテゴリー")+"\">";
     auto menu=[&](const string& url, const string& text, Glyph icon, bool current) {
-        const auto art=icon==Glyph::House ? "home" : icon==Glyph::PawPrint ? "pet" : "";
+        const auto art=icon==Glyph::House ? "home" : icon==Glyph::PawPrint ? "pet" :
+            icon==Glyph::Gem ? "soulessence" : icon==Glyph::Sparkles ? "herolist" : "";
         const string image=f.directory && *art ?
             "<img class=\"game-menu ico\" alt=\"\" width=20 height=20 src=\""+string(web::guideHost)+
             "/images/ui/atlas/mainuiicon/tex_mainui_icon_"+art+".webp\">" : Icon(icon);
@@ -742,7 +755,7 @@ string NavBar(const Filter& f, bool home, bool news) {
     };
     out+=menu(home ? "#view"s : FrontUrl(f),say("首页","首頁","ホーム"),Glyph::House,home);
     for (int source : {3,-5,12,13}) {
-        const bool active=!home && !news && string_view(TopicPath(f.source))==TopicPath(source);
+        const bool active=!home && !news && !f.notices && string_view(TopicPath(f.source))==TopicPath(source);
         auto next=TopicFilter(f,source);
         if (home) next.day.clear();
         const auto label=source==3 ? say("野外奇波","野外奇波","野外") :
@@ -752,6 +765,7 @@ string NavBar(const Filter& f, bool home, bool news) {
                   source==12 ? Glyph::Sparkles : Glyph::Gem,active);
     }
     out+=menu(NewsUrl(f),BulletinTitle(say),Glyph::Megaphone,news);
+    if (!f.demo) out+=menu(NoticesUrl(f),NoticeTitle(say),Glyph::Radio,f.notices);
     out+="</div></div><div id=nav-right class=utilities><details class=language><summary aria-label=\""+
         say("界面语言","介面語言","表示言語")+"\">"+Icon(Glyph::Languages)+
         "<span>"+say("简中","繁中","日本語")+"</span></summary><div>";
@@ -785,7 +799,7 @@ string NavBar(const Filter& f, bool home, bool news) {
 
 string Masthead(const Filter& f, bool home, bool news = false) {
     const Words say{f};
-    const string section = news ? BulletinTitle(say) : home ? say("总览","總覽","ホーム") : Scope(f);
+    const string section = f.notices ? NoticeTitle(say) : news ? BulletinTitle(say) : home ? say("总览","總覽","ホーム") : Scope(f);
     string out = R"html(<!doctype html>
 <html lang=")html" + f.language + "\" data-theme=\""+(f.theme.empty() ? "auto"s : f.theme)+R"html("><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -812,7 +826,7 @@ string Masthead(const Filter& f, bool home, bool news = false) {
             "nono-wriggle.webp');--valley:url('"+root+"sprout-valley-scenery.webp');";
         out+="\"";
     }
-    out += " class=\"" + string(f.directory ? "illustrated " : "") + (news ? "articles"s : home ? (f.page==2 ? "front second"s : "front"s) : "article "s+string(TopicPath(f.source)+1)) +
+    out += " class=\"" + string(f.directory ? "illustrated " : "") + (news ? "articles"s : home ? (f.page==2 ? "front second"s : "front"s) : f.notices ? "article notices"s : "article "s+string(TopicPath(f.source)+1)) +
            (f.demo ? " example" : "") + "\">";
     out+="<a class=skip href=#view>"+say("跳到内容","跳到內容","本文へ")+"</a>"
         "<input id=wide class=sr type=checkbox aria-label=\""+say("宽屏阅读","寬螢幕閱讀","ワイド表示")+
@@ -840,14 +854,15 @@ string Masthead(const Filter& f, bool home, bool news = false) {
             Realm(f)+"</span></div><h1>"+say("观测日历","觀測日曆","観測カレンダー")+"</h1></div>"+Tide()+"</section>";
         return out;
     }
-    const int source=news ? 0 : f.source;
-    const auto name=news ? BulletinTitle(say) : TopicTitle(say,source);
-    const auto title=news ? say("版本动态、活动与开发报告","版本動態、活動與開發報告","アップデート・イベント・開発便り") :
+    const int source=f.notices ? 14 : news ? 0 : f.source;
+    const auto name=f.notices ? NoticeTitle(say) : news ? BulletinTitle(say) : TopicTitle(say,source);
+    const auto title=f.notices ? say("社区封禁报告","社群封禁報告","アカウント利用停止の集計") :
+        news ? say("版本动态、活动与开发报告","版本動態、活動與開發報告","アップデート・イベント・開発便り") :
         source==3 || source==-5 || source==9 || IsRewardSource(source) ? Headline(say,source) : Scope(f);
     const auto scene=f.directory ? ";--chapter-image:url('"+string(Illustration(source))+"')" : ""s;
     out+="<div id=body-wrap class=post style=\"--efu-main:"+Palette(source)+scene+
         "\"><header id=page-header class=post-bg>"+NavBar(f,false,news);
-    const auto glyph=news ? Glyph::Megaphone : IsHatchSource(source) ? Glyph::Egg :
+    const auto glyph=f.notices ? Glyph::Radio : news ? Glyph::Megaphone : IsHatchSource(source) ? Glyph::Egg :
         source==12 ? Glyph::Sparkles : source==13 ? Glyph::Gem : Glyph::PawPrint;
     out+="<div class=chapter-art aria-hidden=true>";
     if (f.directory) out+="<img id=post-cover alt=\"\" fetchpriority=high src=\""+string(Illustration(source))+"\">";
@@ -897,6 +912,7 @@ string Footer(const Filter& f, bool data) {
     group(SiteName(say));
     item(FrontUrl(f)+"#view",say("全部专题","全部專題","テーマ一覧"));
     item(EditionUrl(f,2)+"#archive",say("观测日历","觀測日曆","観測カレンダー"));
+    if (!f.demo) item(NoticesUrl(f),NoticeTitle(say));
     item(FrontUrl(f)+"#about",say("统计说明","統計說明","集計方法"));
     out+="</div>";
     group(BulletinTitle(say));
@@ -936,6 +952,12 @@ string Contents(const Filter& f, bool news, bool hasResults) {
     string out;
     out += "<nav class=chapters aria-label=\""+say("本页目录","本頁目錄","目次")+
            "\"><a href=#view>"+(news ? BulletinTitle(say) : say("筛选","篩選","絞り込み"))+"</a>";
+    if (f.notices) {
+        if (hasResults) out+="<a href=#timing>"+say("收到通知","收到通知","通知の時間帯")+
+            "</a><a href=#duration>"+say("期限与理由","期限與理由","期間と理由")+
+            "</a><a href=#features>"+say("功能记录","功能記錄","機能の記録")+"</a>";
+        return out+"<a href=#about>"+say("统计说明","統計說明","集計方法")+"</a></nav>";
+    }
     if (news) {
         out+="<a href=#films>"+say("官方影像","官方影片","公式動画")+"</a><a href=#resources>"+
              say("图鉴与友链","圖鑑與友站","図鑑・リンク")+"</a></nav>";
@@ -970,13 +992,14 @@ string Contents(const Filter& f, bool news, bool hasResults) {
 
 string ArticleEnd(const Filter& f, bool news=false, bool hasResults=false) {
     const Words say{f};
-    const int topics[]={3,-5,12,13,0};
-    int index=4;
-    if (!news) for (int i=0;i<4;++i)
+    const int topics[]={3,-5,12,13,0,14};
+    const int total=f.demo ? 5 : 6;
+    int index=f.notices ? 5 : 4;
+    if (!news && !f.notices) for (int i=0;i<4;++i)
         if (string_view(TopicPath(f.source))==TopicPath(topics[i])) index=i;
     auto advance=[&](int step) {
-        const int target=topics[(index+step+5)%5];
-        const auto url=target ? Url(TopicFilter(f,target)) : NewsUrl(f);
+        const int target=topics[(index+step+total)%total];
+        const auto url=target==14 ? NoticesUrl(f) : target ? Url(TopicFilter(f,target)) : NewsUrl(f);
         const auto label=step>0 ? say("下一篇","下一篇","次の記事") : say("上一篇","上一篇","前の記事");
         auto image=f.directory ? "<img class=cover alt=\"\" loading=lazy src=\""+string(Illustration(target))+"\">" : ""s;
         return "<div class="+string(step>0 ? "next-post" : "prev-post")+"><a href=\""+url+"\">"+
@@ -987,7 +1010,7 @@ string ArticleEnd(const Filter& f, bool news=false, bool hasResults=false) {
         "</nav></div><aside id=aside-content class=aside-content>"+ProfileCard(f)+
         "<div class=sticky_layout><div class=card-widget id=card-toc><div class=item-headline>"+
         Icon(Glyph::BookOpen)+"<span>"+say("目录","目錄","目次")+"</span></div><div class=toc-content>"+
-        Contents(f,news,hasResults)+"</div></div></div></aside></main>"+Footer(f,!news);
+        Contents(f,news,hasResults)+"</div></div></div></aside></main>"+Footer(f,!news && !f.notices);
 }
 
 string Opening(const Stats& stats) {
@@ -1341,7 +1364,7 @@ string TargetComparison(const Stats& s) {
             say("前 15 分钟至少目击 10 只死亡，且一种奇波占一半以上，才记为集中清理。对照组选同一天、同一死亡数量档里集中清理其他物种的观察段。","前 15 分鐘至少目擊 10 隻死亡，且一種奇波佔一半以上，才記爲集中清理。對照組選同一天、同一死亡數量檔裏集中清理其他物種的觀察段。","最初の 15 分で 10 匹以上の死亡を確認し、その半数以上が同じ種の区間を対象にします。同じ日、同じ死亡数帯で別の種に集中した区間と比較します。") +
             "</p>");
     if (list.empty())
-        return out + Empty(say("暂无可比较的样本","暫無可比較的樣本","比較できるサンプルがありません"), say("同一天两组各需至少 5 份有效日报，或换个日期再看","同一天兩組各需至少 5 份有效日報，或換個日期再看","同じ日に両グループでそれぞれ 5 件以上の日報が必要です。別の日付もお試しください")) + "</section>";
+        return out + Empty(say("暂无可比较的样本","暫無可比較的樣本","比較できるサンプルがありません"), say("同一天两组各需至少 1 份有效日报，或换个日期再看","同一天兩組各需至少 1 份有效日報，或換個日期再看","同じ日に両グループでそれぞれ 1 件以上の日報が必要です。別の日付もお試しください")) + "</section>";
     std::map<int, Number> contributions;
     for (const auto& group : list) contributions[group.species] += group.pairs;
     std::vector<std::pair<int, Number>> byCount(contributions.begin(), contributions.end());
@@ -1408,7 +1431,7 @@ string FieldStudy(const Stats& s) {
     out = "<section id=field class=\"panel study field-intro\">" +
         PanelTitle(say("野外刷新对照","野外刷新對照","フィールドの再出現比較"), (say("同服全部物种 ·","同服全部物種 ·","同じサーバーの全種 ・") + " ") + Range(f));
     if (!x.published || !x.reports) {
-        return out + Empty(say("没有足够的完整首扫记录","沒有足夠的完整首掃紀錄","初回スキャンの完了記録が不足しています"), say("单日同组至少 5 份日报才公开，试试更长的时间范围","單日同組至少 5 份日報才公開，試試更長的時間範圍","1 日、1 グループにつき 5 件以上の日報が必要です。期間を延ばしてみてください")) + "</section>";
+        return out + Empty(say("没有足够的完整首扫记录","沒有足夠的完整首掃紀錄","初回スキャンの完了記録が不足しています"), say("单日同组1 份起展示，试试更长的时间范围","單日同組1 份起展示，試試更長的時間範圍","1 日、1 グループにつき 1 件以上の日報が必要です。期間を延ばしてみてください")) + "</section>";
     }
     out += ("<p class=note>" + say("取完成首轮扫描的","取完成首輪掃描的","初回スキャンを完了した日報") + " ") + Format(x.reports) + (" " + say("份日报，共观察","份日報，共觀察","件、総観測時間") + " ") +
         Format(x.minutes) + (" " +
@@ -1435,6 +1458,7 @@ struct OrbitPart {
     string label, ink;
     Number count{};
     string note, action, link, example;
+    int series{};
 };
 
 string Orbit(const Words& say, const std::vector<OrbitPart>& parts, Number total, const string& title,
@@ -1453,7 +1477,7 @@ string Orbit(const Words& say, const std::vector<OrbitPart>& parts, Number total
         const auto amount=Format(p.count)+unit;
         const auto share=Ratio(p.count,total);
         const auto position=web::figures::Coord(Percent(p.count,total));
-        out+="<div class=orbit-part style=\"--ink:"+p.ink+";--position:"+position+"%;--offset:"+to_string(28+i*10)+"%\">"
+        out+="<div class=orbit-part data-series="+to_string(p.series)+" style=\"--ink:"+p.ink+";--position:"+position+"%;--offset:"+to_string(28+i*10)+"%\">"
             "<input class=sr type=radio id="+id+" name=sector aria-label=\""+p.label+" "+amount+" · "+
             share+"\""+(i ? ""s : " checked"s)+">"
             "<div class=leaf><div class=folio aria-hidden=true>0"+to_string(i+1)+"  /  0"+count+"</div>"+p.example+
@@ -1562,7 +1586,7 @@ string Types(const Stats& s) {
         out += Empty(say("这组没有特殊奇波死亡","這組沒有特殊奇波死亡","このグループでは特殊キボの死亡なし"), say("普通死亡单独统计，不参与特殊类型的占比","普通死亡單獨統計，不參與特殊類型的占比","通常の死亡数は別に集計し、特殊タイプの割合から除きます"));
     } else if (!c.active) {
         out += Empty(c.reports ? say("这些日报没有匹配的记录","這些日報沒有匹配的紀錄","条件に合う記録がありません") : say("暂无可公开的统计","暫無可公開的統計","公開できる集計はまだありません"),
-            c.reports ? say("试试其他来源或物种","試試其他來源或物種","他の入手経路や種をお試しください") : say("单日同组需至少 5 份日报，试试其他日期或扩大范围","單日同組需至少 5 份日報，試試其他日期或擴大範圍","同じ日に同じグループで日報 5 件以上が必要です。他の日付やより長い期間もお試しください"));
+            c.reports ? say("试试其他来源或物种","試試其他來源或物種","他の入手経路や種をお試しください") : say("单日同组有 1 份日报即可展示，试试其他日期或扩大范围","單日同組有 1 份日報即可展示，試試其他日期或擴大範圍","同じ日に同じグループで日報 1 件以上が必要です。他の日付やより長い期間もお試しください"));
     } else {
         std::vector<OrbitPart> parts;
         for (std::size_t i=hatch ? 0 : 1; i<kinds.size(); ++i) {
@@ -1572,7 +1596,7 @@ string Types(const Stats& s) {
             next.q.clear();
             parts.push_back({say.Kind(i),colors[i],c.counts[i],
                 Format(c.players[i])+say(" 份日报"," 份日報"," 件の日報"),
-                say("查看","查看","表示する")+say.Kind(i)+say("的物种排名","的物種排名","の種別ランキング"),Url(next,"species"),{}});
+                say("查看","查看","表示する")+say.Kind(i)+say("的物种排名","的物種排名","の種別ランキング"),Url(next,"species"),{},static_cast<int>(i)});
             if (c.counts[i] && !s.filter.species) {
                 parts.back().example=FieldNote(say,s.species,[i](const Species& r){ return r.data.counts[i]; },
                     [&](const Species& r,const string& badge,const string& amount) {
@@ -2518,7 +2542,7 @@ string SpeciesList(const Stats& s) {
     std::vector<const Species*> list;
     if (!Ordinary(f))
         out += ("<p class=note>" +
-            say("每个物种只统计满足公开门槛的日期，各物种的有效天数可能不同","每個物種只統計滿足公開門檻的日期，各物種的有效天數可能不同","種ごとに公開条件を満たした日のみ集計するため、有効日数は種によって異なります") +
+            say("各物种按有记录的日期统计，有效天数可能不同","各物種按有紀錄的日期統計，有效天數可能不同","記録のある日のみ集計するため、有効日数は種によって異なります") +
             "</p>");
     for (const auto& row : s.species) {
         if (!Ordinary(f) && (f.rank >= 0 || f.rank == -2) && !Score(row.data, f.rank)) continue;
@@ -2542,7 +2566,7 @@ string SpeciesList(const Stats& s) {
             out += SpeciesTile(f, *list[i], static_cast<std::size_t>(i + 1));
         out += "</div>";
     } else if (f.q.empty()) {
-        out += Empty(say("还没有物种达到公开门槛","還沒有物種達到公開門檻","公開条件を満たした種はまだありません"), say("可换个类型或日期，物种每天至少要有 5 份匹配的日报","可換個類型或日期，物種每天至少要有 5 份匹配的日報","タイプまたは日付を変更してください。1 種につき 1 日 5 件以上の日報が必要です"));
+        out += Empty(say("暂无匹配的物种记录","暫無符合的物種記錄","該当する種の記録がありません"), say("可换个类型或日期，物种每天至少要有 1 份匹配的日报","可換個類型或日期，物種每天至少要有 1 份匹配的日報","タイプまたは日付を変更してください。1 種につき 1 日 1 件以上の日報が必要です"));
     } else {
         out += Empty(say("没找到匹配的公开统计","沒找到匹配的公開統計","条件に合う公開記録はありません"), say("试试简称、编号或其他日期","試試簡稱、編號或其他日期","略称・番号・別の日付をお試しください"));
     }
@@ -2560,6 +2584,23 @@ string SpeciesList(const Stats& s) {
         }
         if (page < pages) out += link(page + 1, say("下一页","下一頁","次へ"));
         out += "</nav>";
+    }
+    if (!page && f.q.empty() && f.directory) {
+        string plates;
+        int used=0;
+        for (const auto& row : catalog::names) {
+            if (row.id==f.species || row.number.empty() || PortraitUrl(f,row.id).empty()) continue;
+            auto next=f;
+            next.species=row.id;
+            next.page=1;
+            plates+="<a href=\""+Url(next,"view")+"\"><small>#"+Escape(row.number)+"</small>"+
+                Portrait(f,row.id,88,true)+"<b>"+Name(f,row.id)+"</b><span>"+
+                Element(f,row.first)+Element(f,row.second)+"</span></a>";
+            if (++used==6) break;
+        }
+        if (used) out+="<div class=plates><h3>"+say("翻阅奇波图鉴","翻閱奇波圖鑑","キボ図鑑を見る")+
+            "</h3><p>"+say("图鉴资料，与当前统计无关","圖鑑資料，與目前統計無關","図鑑の情報です。集計には含まれません")+
+            "</p><div>"+plates+"</div></div>";
     }
     if (!f.q.empty()) {
         out += ("<details class=more open><summary>" + say("也在奇波图鉴中查找","也在奇波圖鑑中查找","キボ図鑑でも検索") +
@@ -2675,8 +2716,8 @@ string ClockStudy(const Stats& s) {
     }
     if (s.hours.empty() && s.watch.empty()) {
         return out+Empty(say("暂无可公开时段","暫無可公開時段","公開できる時間帯がありません"),
-          say("单日同组需 5 份带时间的日报。旧版未记录的时间不补算。","單日同組需 5 份帶時間的日報。舊版未記錄的時間不補算。",
-              "同日同区分で時刻付き日報 5 件が必要です。旧版の未記録分は含みません。"))+"</section>";
+          say("单日同组需 1 份带时间的日报。旧版未记录的时间不补算。","單日同組需 1 份帶時間的日報。舊版未記錄的時間不補算。",
+              "同日同区分で時刻付き日報 1 件が必要です。旧版の未記録分は含みません。"))+"</section>";
     }
     out+="<p class=note>"+(hatch ?
         say("游戏记录、领取时间和推算完成时间分开看。离线后登录看到的结果可能早已孵出。",
@@ -2703,9 +2744,9 @@ string ClockStudy(const Stats& s) {
         if (world!=-1) out+="</details>";
     }
     return out+"<p class=note>"+say(
-      "空格表示缺记录或样本不足。每个游戏日按组满 5 份才公开，地图、类型和观察覆盖各自计算，小计可能不等于总数。",
-      "空格表示缺記錄或樣本不足。每個遊戲日按組滿 5 份才公開，地圖、類型和觀察覆蓋各自計算，小計可能不等於總數。",
-      "空欄は未記録または少数サンプルです。日ごとに各区分 5 件から公開。マップ別・タイプ別の合計と一致しない場合があります。")+"</p></section>";
+      "空格表示缺记录或样本不足。每个游戏日按组有 1 份就公开，地图、类型和观察覆盖各自计算，小计可能不等于总数。",
+      "空格表示缺記錄或樣本不足。每個遊戲日按組有 1 份就公開，地圖、類型和觀察覆蓋各自計算，小計可能不等於總數。",
+      "空欄は未記録または少数サンプルです。日ごとに各区分 1 件から公開。マップ別・タイプ別の合計と一致しない場合があります。")+"</p></section>";
 }
 
 // Each list releases only its own dimension. Selecting a row must keep
@@ -2839,7 +2880,7 @@ string RarityWheel(const Words& say,const DrawStudy& study) {
     std::vector<OrbitPart> parts;
     for (int i:{4,3,2,1,0}) if (i>=2 || row.rarity[i] || (!memory && !i)) {
         const auto label=memory && i>=2 ? to_string(i+1)+"★" : DrawRarity(say,i);
-        parts.push_back({label,rewardInk[i],row.rarity[i],{},{},{},{}});
+        parts.push_back({label,rewardInk[i],row.rarity[i],{},{},{},{},i});
         if (!row.rarity[i] || say.f.item) continue;
         parts.back().example=FieldNote(say,study.items,[i](const DrawGroup& r){ return r.rarity[i]; },
             [&](const DrawGroup& r,const string& badge,const string& amount) {
@@ -2933,8 +2974,8 @@ string MemoryStudy(const Stats& s) {
     out+="</div></section><section id=draws class=\"panel draw-results\">"+
         PanelTitle(MemoryName(say,f.pool)+(f.item ? " · "+DrawName(say,9,f.item) : ""s),Range(f));
     if (!total.pulls) return out+Empty(say("暂无可公开的拆封记录","暫無可公開的拆封記錄","公開できる開封記録はありません"),
-        say("同一天每组需至少 5 份日报，可切换日期或记忆种类。","同一天每組需至少 5 份日報，可切換日期或記憶種類。",
-            "同日・同一グループの日報が 5 件以上必要です。日付または記憶の種類を変更してください。"))+"</section>";
+        say("同一天每组需至少 1 份日报，可切换日期或记忆种类。","同一天每組需至少 1 份日報，可切換日期或記憶種類。",
+            "同日・同一グループの日報が 1 件以上必要です。日付または記憶の種類を変更してください。"))+"</section>";
     out+=RarityWheel(say,s.draws)+"<div class=\"draw-lists sample-base\"><div><h3>"+say("已公开结果","已公開結果","公開された結果")+"</h3><ul>";
     out+="<li><span>"+say("拆封总数","拆封總數","開封総数")+"</span><strong>"+Format(total.denominator)+"</strong></li>";
     out+="<li><span>"+say("参与日报","參與日報","日報数")+"</span><strong>"+Format(total.reports)+"</strong></li>";
@@ -3016,8 +3057,8 @@ string DrawOverview(const Stats& s) {
     string out="<section id=draws class=\"panel draw-results\">"+PanelTitle(label,Range(f));
     if (!row.pulls) {
         return out+Empty(say("暂无可公开的抽卡记录","暫無可公開的抽卡記錄","公開できる記録はありません"),
-            say("同组单日至少需要 5 份日报。可尝试其他日期、卡池或物品。","同組單日至少需要 5 份日報。可嘗試其他日期、卡池或物品。",
-                "同日・同じ区分の日報が 5 件以上必要です。日付・ガチャ・報酬を変更してください。"))+"</section>";
+            say("同组单日至少需要 1 份日报。可尝试其他日期、卡池或物品。","同組單日至少需要 1 份日報。可嘗試其他日期、卡池或物品。",
+                "同日・同じ区分の日報が 1 件以上必要です。日付・ガチャ・報酬を変更してください。"))+"</section>";
     }
     const auto ssr=row.rarity[4],known=ssr-row.intervals[0],classified=row.featured[1]+row.featured[2];
     const auto card=[](const string& name,const string& stat,const string& note) {
@@ -3084,12 +3125,12 @@ string DrawItems(const Stats& s) {
         }
     }
     if (f.source==13) return out+"<p class=note>"+say(
-        "按同类记忆的公开拆封总数计算。灵子记录不足 5 份的日期不纳入分子，占比可能偏低。",
-        "按同類記憶的公開拆封總數計算。靈子記錄不足 5 份的日期不納入分子，佔比可能偏低。",
-        "同じ種類の記憶の公開開封総数が分母です。アニマ別で日報 5 件未満の日は分子から除外されるため、割合が低くなることがあります。")+"</p></section>";
-    out+="<p class=note>"+say("只展示同服、同日、同组至少 5 份的记录。分母是所选期间同池总抽数。未公开的小样本不计入物品数，占比可能偏低。",
-        "只展示同服、同日、同組至少 5 份的記錄。分母是所選期間同池總抽數。未公開的小樣本不計入物品數，佔比可能偏低。",
-        "同じサーバー・日・区分の日報 5 件から表示。分母は同じガチャの期間内総回数です。少数の非公開分を除くため、割合が低くなることがあります。")+
+        "按同类记忆的公开拆封总数计算。单份报告也计入。",
+        "按同類記憶的公開拆封總數計算。單份報告也計入。",
+        "同じ種類の記憶の公開開封総数が分母です。日報 1 件から集計します。")+"</p></section>";
+    out+="<p class=note>"+say("按所选期间同池总抽数计算占比。单份报告也计入。",
+        "按所選期間同池總抽數計算佔比。單份報告也計入。",
+        "同じガチャの期間内総回数を分母とし、日報 1 件から集計します。")+
         "</p></section>";
     return out;
 }
@@ -3185,9 +3226,9 @@ string DrawPage(const Stats& s) {
     out+=Related(f);
     out+="<section id=about class=\"panel about\"><h2>"+say("统计说明","統計說明","集計方法")+"</h2><p>";
     if (memory) {
-        out+=say("按本服 04:00 换日。只计确认拆封后获得的灵子，制作或持有未开封的记忆不计。每服每日各组满 5 份日报才公开。候选灵子数量不能推断获得概率。",
-            "按本服 04:00 換日。只計確認拆封後獲得的靈子，製作或持有未開封的記憶不計。每服每日各組滿 5 份日報才公開。候選靈子數量不能推斷獲得機率。",
-            "サーバーの 04:00 に日付を切り替えます。開封結果のアニマのみを集計し、未開封の記憶の製作・所持は除外します。同日・同一サーバー・同一グループの日報 5 件から公開します。候補数だけでは排出率は分かりません。");
+        out+=say("按本服 04:00 换日。只计确认拆封后获得的灵子，制作或持有未开封的记忆不计。每服每日各组有 1 份日报就公开。候选灵子数量不能推断获得概率。",
+            "按本服 04:00 換日。只計確認拆封後獲得的靈子，製作或持有未開封的記憶不計。每服每日各組有 1 份日報就公開。候選靈子數量不能推斷獲得機率。",
+            "サーバーの 04:00 に日付を切り替えます。開封結果のアニマのみを集計し、未開封の記憶の製作・所持は除外します。同日・同一サーバー・同一グループの日報 1 件から公開します。候補数だけでは排出率は分かりません。");
     } else out+=say("按游戏服务器 04:00 换日。活动日期按已核实的本服公告。每个卡池按编号区分，未知名称仍保留编号。实际抽取的记录才计入抽数，附赠物品不计入。",
         "按遊戲伺服器 04:00 換日。活動日期按已核實的本服公告。每個卡池按編號區分，未知名稱仍保留編號。實際抽取的記錄才計入抽數，附贈物品不計入。",
         "サーバーの 04:00 に日付を切り替えます。確認済みの開催日だけ表示。ガチャは ID ごとに集計し、おまけは除外します。")+
@@ -3216,8 +3257,8 @@ string Notes(const Filter& f) {
             say("", "各蛋種只計能配對原蛋的孵化，推定和蛋種未明的紀錄另列。蛋的詞綴和閃光的彩色詞條分開。野外占比只比較五類特殊奇波，普通捕捉另看資質。彩色詞條只以讀到對應資料的樣本計算，未讀不當作沒有。",
             "卵別の集計には元の卵と対応する孵化だけを使い、推定と卵不明は別に表示します。卵の効果と虹色特性は別です。野外の比率は特殊 5 分類で計算し、通常捕獲の資質とは分けます。虹色特性は判明した分のみを対象とし、未取得は特性なしとみなしません。"));
         text += section(say("样本","樣本數與分母","標本数と分母"),
-            say("", "每個伺服器每日同組滿 5 份日報才公開。每份平均為總數除以日報份數，逐日表換算為每百份。各物種只計達標日期，分母為當日所有日報，不能跨組直接相加。觀察時間、捕捉偏好和保底可能影響分布，結果不代表官方機率。",
-            "同じサーバー・日・区分で 5 件以上の場合のみ公開します。平均は総数を日報数で割り、日別表は 100 件当たりで表示します。種類別には公開条件を満たす日の全日報だけを分母にするため、別の区分とは合算できません。観測時間や捕獲の偏り、確定枠の影響があり、公式確率ではありません。"));
+            say("", "每個伺服器每日同組有 1 份日報就公開。每份平均為總數除以日報份數，逐日表換算為每百份。各物種只計達標日期，分母為當日所有日報，不能跨組直接相加。觀察時間、捕捉偏好和保底可能影響分布，結果不代表官方機率。",
+            "同じサーバー・日・区分で 1 件以上の場合のみ公開します。平均は総数を日報数で割り、日別表は 100 件当たりで表示します。種類別には公開条件を満たす日の全日報だけを分母にするため、別の区分とは合算できません。観測時間や捕獲の偏り、確定枠の影響があり、公式確率ではありません。"));
         return text+SharingNote(f)+"<p>"+say("", "圖片來自公開攻略站，瀏覽器會連線至圖源。","画像は公開攻略サイトからブラウザーが読み込みます。")+
             "</p></section>";
     }
@@ -3227,7 +3268,7 @@ string Notes(const Filter& f) {
 <p>新增按入仓单独计数，建立基线前已有的奇波不算。放生和消耗不回减。新版捕捉只统计有成功回执的记录，历史版本可能包含推定记录，可以在细分来源分别看。遇见、捕捉和击败没有逐只配对，不能换算成捕捉成功率。</p>
 <h3>孵蛋分哪几组？</h3><p>只有孵化回执和原蛋能对上，才参与各蛋种的统计。原蛋没有认出的、缺回执只能推定的分别查看。原蛋词缀表示孵化前的条件，和孵出来的闪光彩色因子分开。未读到词缀不算无词缀。游戏写明的物种保底不代表保底闪光。</p>
 <h3>比例的分母是什么？</h3><p>野外类型占比只在五类特殊奇波里计算。全部死亡按普通和特殊分列。普通捕捉单独看资质、皇冠和六维。孵蛋的分母包含本组选中的普通和特殊，每只只归入一类。闪光、异色闪光、星彩闪光相加是带闪光总数。彩色词条比例分别按带彩色因子、读到因子的只数计算，未读不当作没有。</p>
-<p>总只数除以公开日报份数就是平均每份的只数。逐日表换算成每百份。居中的日报按从少到多排列，偶数份取中间靠前的一份。0 只仅表示该日报没有匹配记录。单日同组至少需 5 份日报才公开。物种只按达到门槛的日期计算，分母是这些日期的全部日报。不同组的日期可能不同，不要直接比较跨期覆盖率或相加小计。</p>
+<p>总只数除以公开日报份数就是平均每份的只数。逐日表换算成每百份。居中的日报按从少到多排列，偶数份取中间靠前的一份。0 只仅表示该日报没有匹配记录。单日同组1 份起展示。物种只按达到门槛的日期计算，分母是这些日期的全部日报。不同组的日期可能不同，不要直接比较跨期覆盖率或相加小计。</p>
 <h3>能推断全服概率吗？</h3><p>这里能比较不同天、物种、蛋种和特殊类型的观测分布。未同步或来不及读取的刷新可能遗漏，多位玩家也可能看见同一只。游玩时长、捕捉选择、蛋的词缀和保底进度都会影响结果。样本再多也不能直接当作全服概率。</p>
 )html" + SharingNote(f) + R"html(<details><summary>如何停止上传？</summary><p>在蓝源日报的社区统计中关闭自动分享。已接入站点的版本默认开启。新版按服区、角色、游戏日和类别在本机生成当日去重码，随每日分组统计上传，换天换码。不上传账号、昵称、坐标或个体编号。停止后，已计入的汇总会保留。</p></details>
 <details><summary>图鉴和图片来自哪里？</summary><p>游戏数据以本地已核对的版本为准。图鉴与图片参考
@@ -3533,6 +3574,126 @@ string JournalAside(const Filter& f) {
 
 } // namespace
 
+std::string RenderNotices(const Filter& filter,const NoticeStats& data) {
+    Filter f=filter;
+    f.day=data.through;
+    f.notices=true;
+    const Words say{f};
+    const auto unit=say(" 份"," 份"," 件");
+    string out=Masthead(f,false)+"<div class=control-sheet><details class=contents-mobile><summary>"+
+        Icon(Glyph::BookOpen)+say("本页目录","本頁目錄","目次")+"</summary>"+
+        Contents(f,false,data.reports>0)+"</details><section id=view class=front-filters><div class=\"segment realms\">";
+    const auto option=[&](const Filter& next,const string& label,bool active) {
+        return "<a href=\""+NoticesUrl(next)+"#view\""+(active ? " aria-current=true"s : ""s)+">"+label+"</a>";
+    };
+    for (const char* region:{"jp","cn","global"}) {
+        auto next=f;
+        next.region=region;
+        out+=option(next,Realm(next),next.region==f.region);
+    }
+    out+="</div><div class=segment>";
+    for (int days:{1,7,30}) {
+        auto next=f;
+        next.period=days;
+        out+=option(next,days==1 ? say("今天","今天","今日") :
+            days==7 ? say("近 7 天","近 7 天","7 日間") : say("近 30 天","近 30 天","30 日間"),days==f.period);
+    }
+    out+="</div></section></div>";
+    const auto stamp=Realm(f)+" · "+Range(f);
+    out+="<section class=\"notice-lead"+string(data.advisoryUntil ? " concentrated" : "")+"\"><div><small>"+
+        Icon(Glyph::Radio)+stamp+"</small><h2>"+(data.reports ?
+            say("已公开 ","已公開 ","公開済み ")+Format(data.reports)+unit :
+            say("暂无可公开的报告","暫無可公開的報告","公開できる報告がありません"))+"</h2><p>"+
+        (data.advisoryUntil ? say("社区短时收到多份报告。账号状态请以游戏内官方通知为准。",
+            "社群短時間收到多份報告。帳號狀態請以遊戲內官方通知為準。",
+            "短時間に複数の報告が届きました。アカウントの状態はゲーム内の公式通知をご確認ください。") :
+        data.reports ? say("按收到通知的游戏日统计。一次处罚重登多次仍算一份。","按收到通知的遊戲日統計。一次處罰重新登入多次仍算一份。",
+            "通知を受けたゲーム日で集計。同じ処分の再表示は一度だけ数えます。") :
+        say("同服同日有 1 份就展示。没有报告不代表没有封禁。","同服同日有 1 份就展示。沒有報告不代表沒有封禁。",
+            "同じサーバーで 1 日 1 件から公開。非公開は 0 件を意味しません。"))+"</p></div></section>";
+    if (data.reports) {
+        const auto cell=[&](Number n) { return n<0 ? "—"s : Format(n); };
+        const auto portion=[&](Number n) { return n<0 ? "—"s : Ratio(n,data.reports); };
+        const auto title=say("通知时段","通知時段","通知の時間帯");
+        const auto start=say("官方起始时段","官方起始時段","公式の開始時間帯");
+        const auto arrival=say("收到通知","收到通知","受信");
+        const auto unknown=say("未说明","未說明","記載なし");
+        out+="<section class=panel id=timing>"+PanelTitle(title,say("服务器时间","伺服器時間","サーバー時刻"));
+        if (data.days.size()>1) {
+            FlowFigure flow;
+            Number peak=0;
+            for (const auto& d:data.days) peak=std::max(peak,d.second);
+            for (int i=f.period-1;i>=0;--i) {
+                auto day=Day(EndDay(f)-std::chrono::days{i});
+                const auto it=std::find_if(data.days.begin(),data.days.end(),[&](const auto& d){return d.first==day;});
+                const auto n=it==data.days.end() ? 0 : it->second;
+                flow.Add(i==f.period-1 || (f.period==7 ? i%2==0 : i<28 && i%7==0) ? day.substr(5) : ""s,
+                    n,peak,n ? day+" · "+Format(n)+unit : ""s);
+            }
+            out+="<div class=\"hour-plot notice-days\"><div class=hour-key><strong>"+
+                say("各日公开报告","各日公開報告","日別の公開件数")+"</strong><span>"+Format(peak)+
+                say(" 份为单日最高"," 份為單日最高"," 件が最多")+"</span></div>"+flow.Print()+
+                "<details><summary>"+say("逐日明细","逐日明細","日別の明細")+"</summary>";
+            for (const auto& [day,n]:data.days) out+="<p>"+day+" · "+Format(n)+unit+"</p>";
+            out+="</details></div>";
+        }
+        out+="<table class=notice-grid><thead><tr><th scope=col>"+title+"</th><th scope=col>"+arrival+
+            "</th><th scope=col>"+start+"</th></tr></thead><tbody>";
+        for (int i=0;i<8;++i) {
+            const int h=4+3*i;
+            out+="<tr><th scope=row>"+ClockHour(h%24)+" – "+ClockHour((h+3)%24)+"</th><td>"+
+                cell(data.times[i])+"</td><td>"+cell(data.starts[i+1])+"</td></tr>";
+        }
+        out+="<tr><th scope=row>"+unknown+"</th><td>—</td><td>"+cell(data.starts[0])+"</td></tr></tbody></table></section>";
+        const auto groups=[&](const string& name,const auto& counts,const std::vector<string>& labels) {
+            string table="<table class=notice-grid><thead><tr><th scope=col>"+name+"</th><th scope=col>"+
+                say("报告数","報告數","件数")+"</th><th scope=col>"+say("占比","佔比","割合")+"</th></tr></thead><tbody>";
+            for (std::size_t i=0;i<counts.size();++i) {
+                if (!counts[i]) continue;
+                table+="<tr><th scope=row>"+labels[i]+"</th><td>"+cell(counts[i])+"</td><td>"+portion(counts[i])+"</td></tr>";
+            }
+            return table+"</tbody></table>";
+        };
+        out+="<section class=panel id=duration>"+PanelTitle(say("期限与理由","期限與理由","期間と理由"),
+            say("仅按通知明示内容归类","僅按通知明示內容歸類","通知に明記された情報のみ"));
+        const auto minute=say(" 分钟"," 分鐘"," 分"),hour=say(" 小时"," 小時"," 時間"),day=say(" 天"," 天"," 日"),year=say(" 年"," 年"," 年");
+        out+=groups(say("完整期限","完整期限","処分期間"),data.terms,{unknown,"≤ 5"+minute,"5"+minute+" – 1"+hour,
+            "1 – 24"+hour,"1 – 3"+day,"3 – 7"+day,"7 – 31"+day,"31 – 366"+day,"366"+day+" – < 10"+year,
+            "10 – < 20"+year,"≥ 20"+year,say("永久","永久","無期限")});
+        out+=groups(say("理由类别","理由類別","理由"),data.reasons,{unknown,say("游戏规则","遊戲規則","ゲーム規約"),
+            say("交易与支付","交易與支付","取引・決済"),say("交流与言论","交流與言論","コミュニケーション"),
+            say("账号安全","帳號安全","アカウント保護"),say("其他","其他","その他")});
+        out+=groups(say("首次确认","首次確認","初回確認"),data.contexts,{unknown,
+            say("游戏中","遊戲中","プレイ中"),say("登录时","登入時","ログイン時")})+"</section>";
+        out+="<section class=panel id=features>"+PanelTitle(say("功能记录","功能記錄","機能の記録"),
+            say("首次收到通知前 24 小时","首次收到通知前 24 小時","初回通知までの 24 時間"));
+        if (data.participation>=minReports) {
+            out+="<p>"+Format(data.participation)+unit+say("附带功能分类汇总。同一份可包含多类。",
+                "附帶功能分類彙總。同一份可包含多類。","に機能別の集計が含まれます。複数選択あり。")+"</p>";
+            const std::array labels{say("日报","日報","日報"),say("地图","地圖","マップ"),say("奇波","奇波","キボ"),
+                say("孵化","孵化","孵化"),say("抽卡与拆封","抽卡與拆封","ガチャ・開封"),
+                say("家园","家園","ホーム"),say("战斗","戰鬥","戦闘"),say("外观","外觀","外見")};
+            out+="<table class=notice-grid><thead><tr><th scope=col>"+say("功能分类","功能分類","機能")+
+                "</th><th scope=col>"+say("曾启用","曾啟用","有効")+"</th><th scope=col>"+
+                say("有使用记录","有使用記錄","操作あり")+"</th></tr></thead><tbody>";
+            for (std::size_t i=0;i<labels.size();++i)
+                out+="<tr><th scope=row>"+labels[i]+"</th><td>"+cell(data.enabled[i])+"</td><td>"+cell(data.used[i])+"</td></tr>";
+            out+="</tbody></table>";
+        } else out+="<p>"+say("可公开的功能记录不足。","可公開的功能記錄不足。","公開できる機能記録が不足しています。")+"</p>";
+        out+="<p>"+say("只统计已提供的记录。没有未受处罚的对照组，不能据此判断封禁原因或风险。",
+            "只統計已提供的記錄。沒有未受處罰的對照組，不能據此判斷封禁原因或風險。",
+            "提供された記録のみの集計です。比較対象がないため、処分の原因やリスクは判断できません。")+"</p></section>";
+    }
+    out+="<section class=\"panel about\" id=about><h2>"+say("统计说明","統計說明","集計方法")+"</h2><p>"+
+        say("这里统计玩家授权分享的账号封禁通知，非官方名单。份数不等于人数。日界为本服 04:00，含今天。1 份起展示，少量记录不代表趋势。只有截止时间时，不倒推期限。",
+            "這裡統計玩家授權分享的帳號封禁通知，非官方名單。份數不等於人數。日界為本服 04:00，含今天。1 份起展示，少量記錄不代表趨勢。只有截止時間時，不倒推期限。",
+            "同意のあるコミュニティ報告で、公式の一覧ではありません。件数は人数と異なります。毎日 04:00 更新、当日を含みます。1 件から公開します。少数の例は傾向を示しません。終了日時だけでは期間を推定しません。")+
+        "</p><p>"+say("30 分钟内有至少 5 个不同网络来源的新报告时提示，提醒有效 30 分钟。补传、相同回执和重复登录不触发。可在蓝源日报中分别关闭分享与提醒。",
+            "30 分鐘內有至少 5 個不同網路來源的新報告時提示，提醒有效 30 分鐘。補傳、相同回執及重複登入不觸發。可在藍源日報中分別關閉分享與提醒。",
+            "30 分以内に 5 つ以上の異なる接続元から新規報告が届くと、30 分間お知らせします。遅延分や重複、再ログインは対象外です。共有と通知は個別に停止できます。")+"</p></section>";
+    return out+ArticleEnd(f,false,data.reports>0);
+}
+
 std::string RenderNews(const Filter& f) {
     const Words say{f};
     string out=Masthead(f,false,true)+"<div class=control-sheet><details class=contents-mobile><summary>"+
@@ -3569,9 +3730,9 @@ std::string RenderFront(Filter f, const FrontPage& data) {
         for (int source : {3,-5,12,13,9}) out+=FrontCard(f,source,groups[source]);
     }
     out+=Pages(f)+"</div></div>"+JournalAside(f)+"</div><div class=\"report-data extras\">";
-    out+="<p class=threshold>"+say("同服、同日、同组满 5 份日报才公开。各组不能相加或换算成捕捉率。",
-        "同服、同日、同組滿 5 份日報才公開。各組不能相加或換算成捕捉率。",
-        "同一サーバー・日・区分で日報が 5 件以上の場合に公開します。区分間の合算や捕獲率の計算はできません。")+"</p>";
+    out+="<p class=threshold>"+say("同服、同日、同组 1 份起展示，注意样本量。各组不能相加或换算成捕捉率。",
+        "同服、同日、同組 1 份起展示，注意樣本量。各組不能相加或換算成捕捉率。",
+        "同一サーバー・日・区分で日報が 1 件以上の場合に公開します。区分間の合算や捕獲率の計算はできません。")+"</p>";
     out += Cinema(f,false)+"<section id=about class=editor-note><h2>"+say("关于这些数据","關於這些資料","データについて")+"</h2><p>"+
         say("各服在本地时间 04:00 换日，补传按原游戏日计入。野外只展示特殊奇波的遇见次数，孵化只计算能配对原蛋的结果。观测样本来自参与分享的玩家，分布不代表官方概率。",
             "各服在當地時間 04:00 換日，補傳按原遊戲日計入。野外只顯示特殊奇波的遇見次數，孵化只計算能配對原蛋的結果。觀測樣本來自參與分享的玩家，分佈不代表官方機率。",

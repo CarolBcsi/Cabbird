@@ -1,6 +1,7 @@
 #pragma once
 
 #include "protocol.hpp"
+#include "notices.hpp"
 #include "queries.hpp"
 #include "hatches.hpp"
 #include "timeline.hpp"
@@ -604,7 +605,16 @@ class Store {
             timeline::Read(WorkerConnection(demo_), stats, minimum_);
         return stats;
     }
-    bool hasTimeline_{true}, hasDraws_{true};
+    static int RegionIndex(const std::string& name) { return name=="jp" ? 0 : name=="cn" ? 1 : 2; }
+    struct NoticeCache {
+        notices::Pulse pulse;
+        std::mutex mutex;
+        std::chrono::sys_days cleaned{};
+        Clock::time_point expires{};
+        std::array<NoticeStats,3> stats{};
+    };
+    std::array<NoticeCache,3> notices_;
+    bool hasTimeline_{true}, hasDraws_{true}, hasNotices_{true};
 
 public:
     explicit Store(bool readOnly, bool demo = false) : demo_(demo) {
@@ -614,7 +624,9 @@ public:
             // Migration and cut-over checks must not consume queued reports,
             // alter the schema or update even a single anonymous receipt.
             // During read-only migration an older volume may predate hourly data.
-            auto table = db.Query("SELECT to_regclass('kibo_special.hourly'),to_regclass('kibo_special.draws')");
+            auto table = db.Query("SELECT to_regclass('kibo_special.hourly'),to_regclass('kibo_special.draws'),"
+                                  "to_regclass('kibo_special.notice_totals')");
+            hasNotices_ = !PQgetisnull(table.get(), 0, 2);
             hasDraws_ = !PQgetisnull(table.get(), 0, 1);
             hasTimeline_ = !PQgetisnull(table.get(), 0, 0);
             db.Query("SELECT receipt FROM kibo_special.snapshots LIMIT 0; "
@@ -630,6 +642,7 @@ public:
         if (PQgetisnull(existing.get(), 0, 0)) db.Query("CREATE SCHEMA kibo_special");
         db.Query(sql::schema);
         db.Query(sql::archiveSchema);
+        if (!demo_) db.Query(notices::schema);
         db.Query("COMMIT");
     }
 
@@ -648,6 +661,74 @@ public:
             }
         }
         return PackCold(db, {}, true);
+    }
+
+    int ReportNotice(const notices::Submission& s,std::size_t peer) {
+        using namespace std::chrono;
+        if (demo_ || !hasNotices_) throw InvalidRequest{};
+        const auto now=floor<seconds>(system_clock::now());
+        const auto local=now+minutes(Offset(s.region)-240);
+        const auto today=floor<days>(local);
+        const auto day=ParseDay(s.day);
+        const auto bucket=day+hours(3*s.slot);
+        if (day<today-days{29} || s.day<firstDay_ || bucket>local) throw InvalidRequest{};
+        auto& db=WorkerConnection(false);
+        storage_.Require(db,512,1);
+        auto& region=notices_[RegionIndex(s.region)];
+        try {
+            db.Query("BEGIN");
+            auto result=db.Query(notices::save,{s.region,s.receipt,s.day,s.metrics,maxReports_});
+            const bool inserted=PQgetvalue(result.get(),0,0)[0]=='t';
+            if (inserted && PQgetvalue(result.get(),0,1)[0]!='t') throw QuotaReached{};
+            db.Query("COMMIT");
+            if (inserted) {
+                if (s.recent && local-bucket<hours{3}+minutes{5})
+                    region.pulse.Observe(peer,Clock::now(),now);
+                std::lock_guard lock(region.mutex);
+                region.expires={};
+                if (region.cleaned<today) {
+                    db.Query("DELETE FROM kibo_special.notice_receipts WHERE region=$1 AND game_day<$2::date-29",
+                             {s.region,notices::Day(today)});
+                    region.cleaned=today;
+                }
+            }
+        } catch (...) {
+            db=Connection{};
+            throw;
+        }
+        return 204;
+    }
+
+    NoticeStats Notices(const Filter& f) {
+        using namespace std::chrono;
+        const auto now=floor<seconds>(system_clock::now());
+        const auto day=notices::Day(floor<days>(now+minutes(Offset(f.region)-240)));
+        if (demo_ || !hasNotices_) {
+            NoticeStats empty;
+            empty.through=day;
+            return empty;
+        }
+        auto& region=notices_[RegionIndex(f.region)];
+        std::lock_guard lock(region.mutex);
+        const auto tick=Clock::now();
+        if (region.expires<=tick || region.stats[0].through!=day) {
+            auto result=WorkerConnection(false).Query(notices::read,{f.region,day,"30",minimum_});
+            std::array<NoticeStats,3> data{};
+            for (auto& item:data) item.through=day;
+            for (int i=0;i<PQntuples(result.get());++i) {
+                const std::string date=PQgetvalue(result.get(),i,0);
+                const auto age=ParseDay(day)-ParseDay(date);
+                const auto counts=Json::parse(PQgetvalue(result.get(),i,1));
+                notices::Add(data[2],date,counts);
+                if (age<days{7}) notices::Add(data[1],date,counts);
+                if (date==day) notices::Add(data[0],date,counts);
+            }
+            region.stats=std::move(data);
+            region.expires=tick+seconds{60};
+        }
+        auto answer=region.stats[f.period==1 ? 0 : f.period==7 ? 1 : 2];
+        answer.advisoryUntil=region.pulse.Until(now);
+        return answer;
     }
 
     int Save(const std::vector<Snapshot>& reports, bool early = false) {
@@ -718,6 +799,16 @@ public:
                         {"source", source}, {"reports", reports}, {"active", active},
                         {"published", reports != 0}, {"counts", counts}}.dump();
         };
+        if (IsRewardSource(f.source)) {
+            const auto page=Front(f);
+            std::array<std::int64_t,6> counts{};
+            std::int64_t reports{};
+            for (const auto& d:page->days) if (d.source==f.source && d.age<f.period) {
+                reports+=d.reports;
+                for (std::size_t i=0;i<counts.size();++i) counts[i]+=d.kinds[i];
+            }
+            return encode(page->through,f.source,f.period,reports,reports,counts);
+        }
         auto& cache = summaries_[f.region == "jp" ? 0 : f.region == "cn" ? 1 : 2];
         std::lock_guard lock(cache.mutex);
         const auto now = Clock::now();

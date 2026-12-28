@@ -47,6 +47,12 @@
 
 首页切换头图借鉴动廊的[百叶窗](https://donglang.linter.top/effects/blinds-swap/)，文章封面借鉴[局部放大](https://donglang.linter.top/effects/lens/)，取原图局部，保留原链接和键盘操作。
 
+## 日报图鉴与封禁观察
+
+孵化页采用 [图鉴中的奇波](https://azurpromiliawiki.net/img/deco/k_downybrinny.webp) 和[场景插画](https://azurpromiliawiki.net/img/deco/sc_chen.webp)。[阅读物](https://promilia.ennead.cc/images/ui/icon/readings/tex_icon_readings_charlulu03.webp)用于资料页和社区报告。[国服场景素材](https://webstatic.manjuu.com/web/static/azurpromilia.manjuu.com/assets/tree-bg-C1hFPXjp.png)、[地图向导](https://webstatic.manjuu.com/web/static/azurpromilia.manjuu.com/assets/map-mascot-B-yLW-1M.png)与[背景点缀](https://webstatic.manjuu.com/web/static/azurpromilia.manjuu.com/assets/decoration-DOhy1SVA.png)取自游戏官方网站。图片权利归原权利人。未收到分享时，物种图鉴仍可查询，图鉴展示与玩家统计分开。
+
+分布页的线束连接项目与共同百分比刻度。选择项目后，图鉴、线束和逐日名次以同一类别联动。投影使用浏览器画布，仅在入屏、尺寸变化或选择变化时重绘。无脚本时仍保留原生控件、准确读数和原始时间曲线。切换日表时移动下划线，展开明细时从折页处展开。减弱动态时停用过渡。
+
 ## 核验
 
 比对相同 ID 的中文名、日文名、图片和游戏记录，检查同名异种、来源间名称差异、只有编号的新品以及失效图片。确认网络异常时仍能使用搜索、聚合和读数。公开报表不提供玩家姓名、坐标或单人身份。页面中的演示数据仅用于本机验证，不能进入公开库。

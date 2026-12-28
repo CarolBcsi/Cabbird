@@ -94,7 +94,200 @@
   });
   all('.panel-title h2,.press-heading h2,.study-heading h2,.footer-title').forEach(el => reveal.observe(el));
 
-  const surface = '.daily table,.ledger table,table.cohorts,.calendar table,.hour-table,.draw-scroll,' +
+
+  // Curves use the same server-projected positions as the native HTML.
+  // Paint only on entry, resize, and deliberate changes of selection.
+  function brush(canvas) {
+    const g=canvas.getContext('2d');
+    const w=canvas.clientWidth,h=canvas.clientHeight;
+    if (!w || !h || !g) return;
+    const d=Math.min(2,devicePixelRatio || 1);
+    canvas.width=Math.round(w*d);
+    canvas.height=Math.round(h*d);
+    g.scale(d,d);
+    g.lineCap='round';
+    g.lineJoin='round';
+    return {g,w,h};
+  }
+  function pigment(g,w,h,stops) {
+    const fill=g.createLinearGradient(0,0,w,h);
+    stops.forEach((c,i)=>fill.addColorStop(i/(stops.length-1),c));
+    return fill;
+  }
+  // Each band begins at its row, then terminates on the common percentage axis.
+  function strands(map,canvas) {
+    const draw=brush(canvas);
+    if (!draw) return;
+    const {g,w,h}=draw,right=w-34;
+    const edge=canvas.getBoundingClientRect().top;
+    const text=getComputedStyle(map).color;
+    g.strokeStyle=g.fillStyle=text;
+    g.lineWidth=.7;
+    g.font='500 10px system-ui';
+    g.textBaseline='middle';
+    for(let k=0;k<=4;k++) {
+      const y=10+(h-20)*k/4;
+      g.globalAlpha=.13;
+      g.beginPath();g.moveTo(10,y);g.lineTo(right+4,y);g.stroke();
+      g.globalAlpha=.82;g.fillText((100-k*25)+'%',right+7,y);
+    }
+    g.globalAlpha=.4;
+    g.beginPath();g.moveTo(right,10);g.lineTo(right,h-10);g.stroke();
+    const parts=[...map.querySelectorAll('.orbit-part')].reverse();
+    const selected=map.querySelector('.orbit-part:has(:checked)');
+    for(const part of [...parts.filter(p=>p!==selected),selected]) {
+      if (!part) continue;
+      const ratio=parseFloat(part.style.getPropertyValue('--position'))/100;
+      const hue=part.style.getPropertyValue('--ink');
+      const row=part.querySelector('.key-row b').getBoundingClientRect();
+      const a=row.top-edge+row.height/2,b=10+(1-ratio)*(h-20);
+      const active=part===selected;
+      const x0=3,x1=right*.39,x2=right*.64;
+      const trace=(z,s)=>g.bezierCurveTo(x1,a+z-s,x2,b+z+s,right,b+z);
+      g.globalAlpha=active ? 1 : .76;
+      g.beginPath();g.moveTo(x0,a);
+      trace(0,5);
+      g.bezierCurveTo(x2,b+7,x1,a+14,x0,a+1);
+      g.closePath();
+      g.fillStyle=pigment(g,right,0,[hue,hue+'91',hue+'12',hue+'d5']);g.fill();
+      g.strokeStyle=hue;g.lineWidth=active ? 2.2 : 1.1;
+      g.beginPath();g.moveTo(x0,a);trace(0,5);g.stroke();
+      g.lineWidth=.7;g.strokeStyle='#ffffffb0';g.beginPath();g.moveTo(x0,a+1);trace(1,4);g.stroke();
+      g.fillStyle=hue;g.beginPath();g.arc(right,b,active ? 3.3 : 2,0,Math.PI*2);g.fill();
+      if (active) {
+        g.strokeStyle=hue;g.lineWidth=1;
+        g.beginPath();g.arc(right,b,6,0,Math.PI*2);g.stroke();
+      }
+    }
+  }
+  // The top is a projected strip of the measured edge, not a second series.
+  // Start a new path at every gap. Isolated points remain ordinary HTML dots.
+  function relief(plot,canvas) {
+    const draw=brush(canvas);
+    if (!draw) return;
+    const {g,w,h}=draw,css=getComputedStyle(plot);
+    const get=k=>css.getPropertyValue(k).trim();
+    const sea=get('--crest'),sky=get('--skyline'),deep=get('--deep-water');
+    const steps=[...plot.querySelectorAll('.water em')];
+    const stride=w/Number(get('--slots')),depth=Math.min(21,stride*.75);
+    const shift=depth*.49;
+    const stroke=pigment(g,w,h,[sea,deep,sky,sea]);
+    const air=pigment(g,0,h,[sea+'c9',deep+'82',sky+'30',deep+'00']);
+    const silk=pigment(g,w,0,[sea+'ab',sky+'cc','#fcf2ccbd',sea+'a9',deep+'c2']);
+    let i=0;
+    const x=step=>(Number(step.style.getPropertyValue('--slot'))+.5)*stride;
+    const y=(step,k)=>parseFloat(step.style.getPropertyValue(k))*h/100;
+    while(i<steps.length) {
+      const begin=i++;
+      while(i<steps.length && x(steps[i])-x(steps[i-1])<stride*1.1) i++;
+      const end=i-1;
+      const trace=(back=0)=>{
+        const dx=shift*back,dy=-depth*back;
+        for(let j=begin;j<=end;j++) {
+          const a=steps[j],mid=x(a)+stride*.5+dx;
+          g.bezierCurveTo(mid,y(a,'--a')+dy,mid,y(a,'--b')+dy,x(a)+stride+dx,y(a,'--b')+dy);
+        }
+      };
+      const outline=()=>{
+        g.beginPath();g.moveTo(x(steps[begin]),y(steps[begin],'--a'));trace();
+      };
+      outline();g.lineTo(x(steps[end])+stride,h);g.lineTo(x(steps[begin]),h);g.closePath();
+      g.fillStyle=air;g.fill();
+      g.save();g.clip();
+      for(let k=1;k<14;k++) {
+        g.setTransform(canvas.width/w,0,0,canvas.height/h,0,k*h/15*canvas.height/h);
+        outline();g.strokeStyle=sea+'58';g.lineWidth=.55;g.stroke();
+      }
+      g.restore();
+      outline();g.lineTo(x(steps[end])+stride+shift,y(steps[end],'--b')-depth);
+      for(let j=end;j>=begin;j--) {
+        const a=steps[j],mid=x(a)+stride*.5+shift;
+        g.bezierCurveTo(mid,y(a,'--b')-depth,mid,y(a,'--a')-depth,x(a)+shift,y(a,'--a')-depth);
+      }
+      g.closePath();g.fillStyle=silk;g.fill();
+      for(const fraction of [.16,.36,.61,.83,1]) {
+        g.beginPath();g.moveTo(x(steps[begin])+shift*fraction,y(steps[begin],'--a')-depth*fraction);
+        trace(fraction);g.strokeStyle=fraction===1 ? sea : '#fff9';g.lineWidth=.72;g.stroke();
+      }
+      outline();g.strokeStyle=stroke;g.lineWidth=2.2;g.stroke();
+    }
+  }
+  function illustrate(node,painter) {
+    const canvas=document.createElement('canvas');
+    canvas.setAttribute('aria-hidden','true');
+    canvas.className='projection';
+    if (!canvas.getContext('2d')) return;
+    (node.querySelector('.water') || node).append(canvas);
+    let near=false,frame=0;
+    const draw=()=>{
+      if (!near || frame || document.hidden) return;
+      frame=requestAnimationFrame(()=>{
+        frame=0;
+        if (!near) return;
+        painter(node,canvas);
+        node.classList.add('painted');
+      });
+    };
+    new IntersectionObserver(([entry])=>{
+      near=entry.isIntersecting;
+      if (near) draw();
+    },{rootMargin:'120px'}).observe(node);
+    new ResizeObserver(draw).observe(canvas);
+    node.addEventListener('change',draw);
+    document.addEventListener('visibilitychange',draw);
+    matchMedia('(prefers-color-scheme:dark)').addEventListener('change',draw);
+    document.fonts.ready.then(draw);
+  }
+  all('.orbit .sky-map').forEach(el=>illustrate(el,strands));
+  all('.current:has(.water em)').forEach(el=>illustrate(el,relief));
+
+  // Use the same series identifier across the composition and the daily
+  // replay. Rank order and the order of the key can differ every day.
+  for (const map of all('.sky-map')) {
+    const replay=document.querySelector('.replay');
+    if (!replay) break;
+    const guide=()=>{
+      const key=map.querySelector('.orbit-part:has(:checked)').dataset.series;
+      for (const el of replay.querySelectorAll('.thread,.lane'))
+        el.classList.toggle('guided',el.matches('.thread-'+key+',.series-'+key));
+    };
+    map.addEventListener('change',guide);
+    guide();
+  }
+
+  // The radios own tab state. Paint a travelling stroke only while changing
+  // between labels; no layout or keyboard behaviour depends on this layer.
+  for (const tabs of all('.book-tabs')) {
+    let last=tabs.querySelector('input[type=radio]:checked')?.nextElementSibling;
+    tabs.addEventListener('change',e=>{
+      if (e.target.type!=='radio') return;
+      const from=last,to=last=e.target.nextElementSibling;
+      if (!from || calm.matches) return;
+      const ink=document.createElement('span');
+      ink.className='tab-ink';
+      ink.setAttribute('aria-hidden','true');
+      tabs.querySelector('.tab-ink')?.remove();
+      const mark=label=>({left:label.offsetLeft+'px',width:label.offsetWidth+'px',
+        top:label.offsetTop+label.offsetHeight-2+'px'});
+      tabs.prepend(ink);
+      const move=ink.animate([mark(from),mark(to)],{duration:390,easing:'cubic-bezier(.18,.85,.24,1)'});
+      move.onfinish=move.oncancel=()=>ink.remove();
+    });
+  }
+
+  // Details reveal their contents from the fold without intercepting the
+  // native summary, changing its target size or delaying an anchor jump.
+  for (const panel of all('.report-data details.more,.report-data details.daily,.report-data details:has(>.draw-scroll)')) {
+    panel.addEventListener('toggle',()=>{
+      if (calm.matches || !panel.open) return;
+      for (const el of panel.children) if (el.tagName!=='SUMMARY')
+        el.animate([{opacity:.5,transform:'perspective(820px) rotateX(-8deg)',transformOrigin:'top'},
+                    {opacity:1,transform:'none',transformOrigin:'top'}],
+                   {duration:380,easing:'cubic-bezier(.2,.76,.32,1)'});
+    });
+  }
+
+  const surface = '.daily table,.ledger table,table.cohorts,table.notice-grid,.calendar table,.hour-table,.draw-scroll,' +
     '.orbit,.current,.hour-plot,.tile,.reel,.recent-post-item,.site-page,#page-header.post-bg,.archive-cover,.slide,.home-center-left';
   let active, column, cells = [], frame = 0, x, y;
 
@@ -125,7 +318,7 @@
 
   function highlight(target) {
     const cell = target?.closest('td,th');
-    const table = cell?.closest('.daily table,.ledger table,table.cohorts,.calendar table');
+    const table = cell?.closest('.daily table,.ledger table,table.cohorts,table.notice-grid,.calendar table');
     const header = table?.rows[0].cells[cell.cellIndex];
     if (column === header) return;
     column = header;

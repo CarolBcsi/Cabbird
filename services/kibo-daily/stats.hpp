@@ -11,7 +11,7 @@
 
 namespace kibo {
 
-inline constexpr int minReports = 5;
+inline constexpr int minReports = 1;
 // Separate reporting family in the existing nine-column envelope.
 // Memory openings are never included in the all-gacha rollup.
 inline constexpr int memoryType = 32765;
@@ -38,6 +38,7 @@ struct Filter {
     std::shared_ptr<const web::Directory> directory{}; // optional display labels, never persisted with reports
     bool demo{}; // an independently provisioned, synthetic catalog
     bool hasDemo{};
+    bool notices{}; // Community bulletin page, never an observation source.
     std::string language{"zh-CN"};
     std::string theme; // Presentation only, empty follows the system.
     std::string from; // optional inclusive first game day of a banner comparison
@@ -195,6 +196,21 @@ struct FrontPage {
     std::vector<PublicDay> days;
 };
 
+// A single anonymous contribution is sufficient. Do not send receipt keys to the renderer.
+struct NoticeStats {
+    std::string through;
+    std::int64_t reports{}, participation{};
+    std::array<std::int64_t,12> terms{};
+    std::array<std::int64_t,6> reasons{};
+    std::array<std::int64_t,3> contexts{};
+    std::array<std::int64_t,8> times{};
+    std::array<std::int64_t,9> starts{};
+    std::array<std::int64_t,8> enabled{}, used{};
+    std::vector<std::pair<std::string,std::int64_t>> days;
+    std::int64_t advisoryUntil{};
+};
+
+std::string RenderNotices(const Filter& f,const NoticeStats& data);
 std::string RenderFront(Filter filter, const FrontPage& data);
 std::string RenderNews(const Filter& f);
 

@@ -56,7 +56,9 @@ inline void CheckRegion(std::string_view value) {
 }
 
 inline int Integer(const Json& value, int min, int max) {
-    if (!value.is_number_integer() || value < min || value > max) throw InvalidRequest{};
+    if (!value.is_number_integer() || (value.is_number_unsigned() && value.get<Json::number_unsigned_t>() >
+        static_cast<Json::number_unsigned_t>(std::numeric_limits<int>::max())) ||
+        value < min || value > max) throw InvalidRequest{};
     return value.get<int>();
 }
 
@@ -424,7 +426,7 @@ inline Snapshot ParseReport(const Json& root, const std::string& region, bool bu
     return out;
 }
 
-inline std::vector<Snapshot> ParseSubmission(std::string_view body, bool early = false) {
+inline Json ParseDocument(std::string_view body) {
     // A raw NUL makes the reader silently ignore the rest of the request.
     if (body.find('\0') != std::string_view::npos) throw InvalidRequest{};
     using Event = Json::parse_event_t;
@@ -439,7 +441,11 @@ inline std::vector<Snapshot> ParseSubmission(std::string_view body, bool early =
             throw InvalidRequest{};
         return true;
     };
-    auto root = Json::parse(body, validate, false);
+    return Json::parse(body, validate, false);
+}
+
+inline std::vector<Snapshot> ParseSubmission(std::string_view body, bool early = false) {
+    auto root = ParseDocument(body);
     if (!root.contains("v") || !root.contains("region") || !root["region"].is_string())
         throw InvalidRequest{};
     Integer(root["v"], 2, 2);
