@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "id": "cabbird.special-kibo-daily",
   "name": "Azur Daily",
-  "description": "Tracks wild Kibos, hatches and draw history. Kibo summaries use daily deduplication codes and are shared by default at the 04:00 server cutoff. Draw sharing is optional.",
-  "author": "z1364525045 / Stars426 / Sakuya / CarolBicsi",
+  "description": "Scan the current map, locate special Kibos and track encounters, hatches and draws. Kibo summaries with daily deduplication codes are shared by default after the server resets at 04:00. Draw sharing is optional.",
+  "author": "z1364525045 / Stars426 / Sakuya / Cabbird / DayDreamerDD / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.4.4",
+  "version": "1.5.0",
   "entry": "plugin.dll",
   "api": {
     "major": 1,
@@ -72,6 +72,36 @@
     {
       "id": "cabbird.json",
       "minVersion": 1
+    },
+    {
+      "id": "cabbird.unity.player",
+      "minVersion": 1,
+      "optional": true
+    },
+    {
+      "id": "cabbird.unity.player-teleport",
+      "minVersion": 1,
+      "optional": true
+    },
+    {
+      "id": "cabbird.unity.player-motion",
+      "minVersion": 1,
+      "optional": true
+    },
+    {
+      "id": "cabbird.unity.metadata",
+      "minVersion": 1,
+      "optional": true
+    },
+    {
+      "id": "cabbird.input",
+      "minVersion": 1,
+      "optional": true
+    },
+    {
+      "id": "cabbird.interop.hook",
+      "minVersion": 1,
+      "optional": true
     }
   ],
   "capabilities": [
@@ -82,6 +112,13 @@
     "storage",
     "scheduler",
     "configuration",
-    "json"
+    "json",
+    "input",
+    "memory-read",
+    "memory-write",
+    "unity-player-snapshot",
+    "unity-player-teleport",
+    "unity-player-motion",
+    "unity-metadata"
   ]
 }

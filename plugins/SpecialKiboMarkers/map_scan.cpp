@@ -53,6 +53,7 @@ struct MapScan::Impl {
     Position origin;
     std::size_t cursor{}, index{}, unresolved{};
     ScanSnapshot outcome{};
+    std::int32_t visibleMap{};
     bool mapReady{}; // Game only, for the published display state
     ScanPhase pendingPhase{};
     Clock::time_point pausedAt{};
@@ -80,7 +81,7 @@ struct MapScan::Impl {
         const auto service = host.Query<T>(id);
         return service && service->struct_size >= sizeof(T) ? service.get() : nullptr;
     }
-    Impl(const Host& host, const Localizer& localizer) : text(localizer) {
+    Impl(const Host& host, const Localizer& localizer, const Profile& p) : text(localizer) {
         core = Query<CabbirdCoreServiceV1>(host, CABBIRD_CORE_SERVICE_V1_ID);
         metadata = Query<CabbirdUnityMetadataServiceV1>(host, CABBIRD_UNITY_METADATA_SERVICE_V1_ID);
         hooks = Query<CabbirdHookServiceV1>(host, CABBIRD_HOOK_SERVICE_V1_ID);
@@ -89,10 +90,6 @@ struct MapScan::Impl {
                 !metadata || !metadata->resolve_method || !metadata->resolve_instance_field ||
                 !hooks || !hooks->create || !hooks->release || !hooks->begin_callback || !hooks->end_callback)
                 throw std::runtime_error("cabbird.interop.hook");
-            auto profile = LoadProfile(host, "compatibility.profile.json",
-                {"ap", "GameAssembly.dll", "il2cpp", "special-kibo-map-scan-v1"});
-            if (!profile) throw std::runtime_error(profile.error());
-            const auto& p = profile.value();
             packet.objectClass = p.Value("objectClass", 64, alignof(void*));
             packet.listCount = p.Value("listCount", 256, alignof(std::int32_t));
             packet.listItems = p.Value("listItems", 256, alignof(void*));
@@ -528,6 +525,8 @@ struct MapScan::Impl {
         Bind(r);
         bindingError.clear();
         const auto currentMap = CurrentMap(r);
+        visibleMap = currentMap;
+        if (!scanning && outcome.map && outcome.map != currentMap) outcome = {};
         mapReady = currentMap != 0;
         if (!currentMap) {
             if (scanning) End(r, ScanPhase::MapChanged, true);
@@ -608,7 +607,8 @@ struct MapScan::Impl {
 };
 
 std::atomic<MapScan::Impl*> MapScan::Impl::active{};
-MapScan::MapScan(const Host& host, const Localizer& text) : impl_(std::make_unique<Impl>(host, text)) {}
+MapScan::MapScan(const Host& host, const Localizer& text, const Profile& profile)
+    : impl_(std::make_unique<Impl>(host, text, profile)) {}
 MapScan::~MapScan() = default;
 void MapScan::Tick(const Runtime& r, bool automatic, bool manual, bool markersReady) noexcept {
     try { impl_->Tick(r, automatic, manual, markersReady); }
@@ -655,5 +655,6 @@ CabbirdStatusV1 MapScan::Cleanup(const Runtime& r) noexcept {
 }
 bool MapScan::Stopped() const noexcept { return !impl_->hook.id && !impl_->network && !impl_->worldMap && !impl_->stateService; }
 bool MapScan::InProgress() const noexcept { return impl_->scanning; }
+std::int32_t MapScan::Map() const noexcept { return impl_->mapReady ? impl_->visibleMap : 0; }
 bool MapScan::MapReady() const noexcept { return impl_->mapReady; }
 } // namespace special_kibo

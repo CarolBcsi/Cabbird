@@ -1,5 +1,6 @@
 #pragma once
 #include "cabbird/sdk/il2cpp.hpp"
+#include "cabbird/sdk/profile.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include <array>
 #include <cstdint>
@@ -10,6 +11,17 @@ namespace special_kibo {
 enum class ScanPhase { Idle, Loading, Preparing, Scanning, Suspended, Complete, NoPoints, MapChanged,
                        Failed, CleanupPending, Unavailable, Partial, Cancelled, ControlTimeout,
                        Queued, RequestFailed };
+
+// Reuse the journal's labels. Unknown maps retain a usable label instead of an internal ID.
+inline std::string MapTitle(const cabbird::sdk::Localizer& text, int id, bool current = true) {
+    switch (id) {
+    case 100: return text.Text("hour.valley", "Verdant Valley");
+    case 101: return text.Text("hour.city", "Flis City");
+    case 200: return text.Text("hour.village", "Xialulu Village");
+    default: return current ? text.Text("map.current", "Current map") :
+                              text.Text("hour.world", "Overworld · map unconfirmed");
+    }
+}
 
 // Only value data crosses from the Game callback to the window.
 struct ScanSnapshot {
@@ -51,26 +63,26 @@ struct ScanSnapshot {
         case ScanPhase::Partial:
         case ScanPhase::Complete: break;
         }
-        const auto scene = std::to_string(map);
+        const auto scene = MapTitle(text, map);
         const auto done = std::to_string(completed);
         const auto count = std::to_string(total);
         const std::array<std::string_view, 3> progress{scene, done, count};
         if (phase == ScanPhase::Cancelled) {
             const auto stopped = text.Text("scan.cancelled", "Scan stopped");
-            return total ? stopped + "  " + text.Format("scan.progress", "Map {0} - {1}/{2} areas scanned", progress) : stopped;
+            return total ? stopped + "  " + text.Format("scan.progress", "{0} - {1}/{2} areas scanned", progress) : stopped;
         }
         if (phase == ScanPhase::Scanning)
-            return text.Format("scan.progress", "Map {0} - {1}/{2} areas scanned", progress);
-        if (!missing) return text.Format("scan.complete", "Map {0} - completed {1}/{2} areas", progress);
+            return text.Format("scan.progress", "{0} - {1}/{2} areas scanned", progress);
+        if (!missing) return text.Format("scan.complete", "{0} - completed {1}/{2} areas", progress);
         const auto omitted = std::to_string(missing);
         const std::array<std::string_view, 4> partial{scene, done, count, omitted};
-        return text.Format("scan.partial", "Map {0} - {1}/{2} areas, {3} points without coordinates", partial);
+        return text.Format("scan.partial", "{0} - {1}/{2} areas, {3} points without coordinates", partial);
     }
 };
 
 class MapScan final {
 public:
-    MapScan(const cabbird::sdk::Host&, const cabbird::sdk::Localizer&);
+    MapScan(const cabbird::sdk::Host&, const cabbird::sdk::Localizer&, const cabbird::sdk::Profile&);
     ~MapScan();
     // Automatic waits 1s after a new map is ready; manual bypasses the delay and map latch.
     void Tick(const cabbird::sdk::il2cpp::Context&, bool automatic, bool manual = false,
@@ -81,6 +93,7 @@ public:
     CabbirdStatusV1 Cleanup(const cabbird::sdk::il2cpp::Context&) noexcept;
     [[nodiscard]] bool Stopped() const noexcept;
     [[nodiscard]] bool InProgress() const noexcept;
+    [[nodiscard]] std::int32_t Map() const noexcept;
     [[nodiscard]] bool MapReady() const noexcept; // Game only, for display readiness
     [[nodiscard]] ScanSnapshot Snapshot() const noexcept; // Game only
 private:

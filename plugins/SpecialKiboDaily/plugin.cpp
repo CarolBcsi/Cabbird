@@ -6,6 +6,8 @@
 #include "history.hpp"
 #include "observations.hpp"
 #include "draw_tracker.hpp"
+#include "../SpecialKiboMarkers/marker_module.hpp"
+#include "../shared/suite_packages.hpp"
 #include "draw_summary.hpp"
 #include "reward_upload.hpp"
 
@@ -348,11 +350,23 @@ using PlayerRecords = std::map<std::string, AccountRecords>;
 
 #include "history_view.hpp"
 
+struct MapPage {
+    struct Row { int species{}, special{}; std::string name; unsigned count{}; };
+    bool settings{};
+    std::uint32_t world{};
+    std::uint64_t revision{};
+    std::size_t page{}, capacity{}, total{};
+    std::vector<Row> rows;
+};
+
 struct Context : AccountRecords {
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
 
     cabbird::sdk::Localizer text;
     std::unique_ptr<skd_draw::Context> draws;
+    special_kibo::markers::Module markers;
+    bool legacyMarkers{}, markersBound{};
+    MapPage mapPage; // Render only. The journal revision covers day and account changes.
     std::set<std::string> drawGrants;
     std::weak_ptr<const gachatracker::Infos> drawInfos;
     std::string drawDay, drawAccount;
@@ -1323,9 +1337,14 @@ void ResolveSpecies(Context& c, rt::Runtime& r, const std::vector<skd_wild::Seen
         "Azur.Gameplay.Table.TDPet", {"System.Int32", "System.Boolean"}, true);
     std::map<int, std::string> names;
     for (int id : pending)
-        if (auto* row = SpeciesData(r, id, get)) names.emplace(id, TableName(r, row));
+        if (auto* row = SpeciesData(r, id, get)) {
+            auto label = TableName(r, row);
+            if (!label.empty()) names.emplace(id, std::move(label));
+        }
     std::scoped_lock lock(c.mutex);
+    const auto previous = c.speciesNames.size();
     c.speciesNames.merge(names);
+    if (c.speciesNames.size() != previous) ++c.todayRevision;
 }
 
 // "level" can reflect training. Only use it for an absent initLevel when
@@ -2720,6 +2739,17 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
     try {
         auto c = std::make_unique<Context>(host);
         const cabbird::sdk::Host services(host);
+        // The active per-client document supplies both the stock host's region
+        // and the scanner layout. Never select a different region on failure.
+        const auto binding = cabbird::sdk::LoadProfile(services, "compatibility.profile.json",
+            {"ap", "GameAssembly.dll", ".text", "kibo-daily-region-v1"});
+        std::string_view boundClient;
+        if (binding) {
+            constexpr std::string_view clients[] = {"", "cn", "global", "jp"};
+            const auto& layout = binding.value().layout;
+            if (const auto it = layout.find("client"); it != layout.end() && it->second < std::size(clients))
+                boundClient = clients[it->second];
+        }
         const auto profile = services.Query<CabbirdProfileServiceV1>(CABBIRD_PROFILE_SERVICE_V1_ID);
         if (profile && profile->struct_size >= offsetof(CabbirdProfileServiceV1, client) + sizeof(profile->client) &&
             profile->service_version == CABBIRD_PROFILE_SERVICE_V1_VERSION && profile->client) {
@@ -2728,16 +2758,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
                 skd_share::KnownClient(std::string_view(client.data, client.size)))
                 c->client.assign(client.data, client.size);
         } else {
-            // Pre-client() hosts select a region-specific document using
-            // the verified game profile. Never infer a region from language.
-            const auto binding = cabbird::sdk::LoadProfile(services, "compatibility.profile.json",
-                {"ap", "GameAssembly.dll", ".text", "kibo-daily-region-v1"});
-            if (binding) {
-                constexpr std::string_view clients[] = {"", "cn", "global", "jp"};
-                const auto& layout = binding.value().layout;
-                if (const auto it = layout.find("client"); it != layout.end() && it->second < std::size(clients))
-                    c->client = clients[it->second];
-            }
+            c->client = boundClient;
         }
         c->core = services.Query<CabbirdCoreServiceV1>(CABBIRD_CORE_SERVICE_V1_ID).get();
         c->ui = services.Query<CabbirdUiServiceV1>(CABBIRD_UI_SERVICE_V1_ID).get();
@@ -2761,6 +2782,13 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
 
         if (auto result = LoadFilter(*c, host); !Succeeded(result)) return result;
         if (auto result = skd_draw::Load(host, c->text, c->client, c->draws); !Succeeded(result)) return result;
+        // Stock hosts expose no active-plugin list. A legacy entry owns the
+        // same hotkey, HUD and hooks. Keep the journal usable beside it.
+        std::filesystem::path package;
+        const auto check = cabbird::plugins::CheckSuitePackages(c->core, {"SpecialKiboMarkers"}, package);
+        c->legacyMarkers = check.code == CABBIRD_STATUS_V1_CONFLICT;
+        if (Succeeded(check) && binding && !boundClient.empty() && boundClient == c->client)
+            c->markersBound = Succeeded(c->markers.Bind(host, c->text, binding.value()));
         *output = c.release();
         return Ok();
     } catch (...) { return MakeStatus(CABBIRD_STATUS_V1_FAILED); }
@@ -2785,6 +2813,8 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
             c.window = {};
             return result;
         }
+        if (c.markersBound && !Succeeded(c.markers.Start()))
+            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView("Azur Daily: marker startup failed"));
         c.running.store(true, std::memory_order_release);
         {
             std::scoped_lock lock(c.persistMutex);
@@ -2801,6 +2831,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         c.running.store(false, std::memory_order_release);
         c.community.survey.Tick(GetTickCount64(), false);
         c.community.lastWall = 0;
+        const bool markersStopped = Succeeded(c.markers.Stop());
         const bool drawStopped = Succeeded(skd_draw::Stop(c.draws.get()));
         const bool hooksReleased = ReleaseDeathHook(c);
         const bool networkReleased = StopCommunity(c);
@@ -2820,7 +2851,7 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         }
         const bool filterSaved = c.settings.Flush();
         const bool persisted = FlushPersist(c) && filterSaved;
-        CabbirdStatusV1 result = drawStopped && hooksReleased && networkReleased && persisted ? Ok() : MakeStatus(CABBIRD_STATUS_V1_FAILED);
+        CabbirdStatusV1 result = markersStopped && drawStopped && hooksReleased && networkReleased && persisted ? Ok() : MakeStatus(CABBIRD_STATUS_V1_FAILED);
         if (c.window.id != 0u) {
             const auto released = c.windows->release_window(c.windows->user, c.window);
             if (Succeeded(released) || released.code == CABBIRD_STATUS_V1_NOT_FOUND) c.window = {};
@@ -2876,7 +2907,10 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         if (!c.running.load(std::memory_order_acquire)) return;
         const auto now = std::chrono::steady_clock::now();
         skd_draw::Update(c.draws.get());
-        if (now < c.nextPoll) return;
+        // Keep scan progress independent of the journal's two-second cadence.
+        // A completed sweep advances the next normal poll, never adds a second one.
+        const bool swept = c.markers.Update();
+        if (!swept && now < c.nextPoll) return;
         c.nextPoll = now + std::chrono::seconds(2);
         if (!Succeeded(c.il2cpp->with_runtime_v2(c.il2cpp->user, ScanGame, &c))) PauseScan(c);
         else RefreshDrawDays(c);
@@ -3351,6 +3385,7 @@ bool DrawPreviousDay(const CabbirdUiServiceV1* ui, Context& c) {
 }
 
 #include "history_ui.hpp"
+#include "map_page.hpp"
 
 // These are views of the same journal, not independent tools. Keep only
 // the four destinations at the top and expose Kibo filters in their own view.
@@ -3369,16 +3404,17 @@ void DrawJournalNavigation(const CabbirdUiServiceV1* ui, Context& c) {
     if (page >= 1 && page <= 3) c.recordTab = page;
     if (page >= 5 && page <= 8) c.analysisTab = page;
     const bool single = HAS_UI_FIELD(ui, combo) && em > 0 && row.width > 0 &&
-        (row.width < 20 * em || row.height < 14 * em + 44);
+        (row.width < 23 * em || row.height < 14 * em + 44);
     if (single) {
         // At the minimum window size with enlarged type, even four short
         // labels would wrap. One picker keeps all destinations reachable.
         const auto prefix = c.text.Text("nav.kibo", "Kibos") + " · ";
         const std::array options{prefix + c.text.Text("nav.overview", "Today at a glance"),
+            prefix + c.text.Text("nav.map", "Map scan"),
             prefix + c.text.Text("nav.records", "Kibo records"), prefix + c.text.Text("nav.analysis", "Statistics"),
             prefix + c.text.Text("page.history", "History"), c.text.Text("page.draw", "Draws"),
             c.text.Text("history.memory", "Memory openings"), c.text.Text("nav.full_community", "Community")};
-        const std::array targets{0, c.recordTab, c.analysisTab, 9, 10, 11, 4};
+        const std::array targets{0, 12, c.recordTab, c.analysisTab, 9, 10, 11, 4};
         auto index = static_cast<std::size_t>(std::ranges::find(targets, page) - targets.begin());
         if (JournalChoice(ui, "##skd-destination", options, index)) page = targets[index];
     } else {
@@ -3412,6 +3448,7 @@ void DrawJournalNavigation(const CabbirdUiServiceV1* ui, Context& c) {
         };
         tab(0, compact ? c.text.Text("nav.today", "Today") :
                          c.text.Text("nav.overview", "Today at a glance"), "summary", true);
+        tab(12, compact ? c.text.Text("nav.scan", "Scan") : c.text.Text("nav.map", "Map scan"), "scan");
         tab(c.recordTab, compact ? c.text.Text("nav.details", "Records") :
                                    c.text.Text("nav.records", "Kibo records"), "records");
         tab(c.analysisTab, compact ? c.text.Text("nav.stats", "Stats") :
@@ -3429,6 +3466,11 @@ void DrawJournalNavigation(const CabbirdUiServiceV1* ui, Context& c) {
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
+        struct CaptureGuard {
+            Context& c;
+            bool editing{};
+            ~CaptureGuard() { if (!editing) c.markers.CancelCapture(); }
+        } hotkeys{c};
         if (!ui || !HAS_UI_FIELD(ui, text) || !HAS_UI_FIELD(ui, separator) ||
             !HAS_UI_FIELD(ui, button) || c.window.id == 0u) return;
         CabbirdWindowStateV1 state{sizeof(state)};
@@ -3450,6 +3492,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         }
         if (page == 9 && c.historyView.remove.open) return DrawHistory(ui, c);
         DrawJournalNavigation(ui, c);
+        const bool pinned = page == 12 && PinMapActions(ui, c);
 
         // The content scrolls independently. Keep navigation reachable after
         // paging through long records, without carrying a scroll offset to another page.
@@ -3459,8 +3502,14 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         } content;
         if (HAS_UI_FIELD(ui, begin_child) && HAS_UI_FIELD(ui, end_child)) {
             content.ui = ui;
-            const auto id = "##journal-content-" + std::to_string(page);
+            const auto id = page == 12 && c.mapPage.settings ? "##journal-map-settings" :
+                "##journal-content-" + std::to_string(page);
             if (!ui->begin_child(ui->user, StringView(id), 0, 0, 0)) return;
+        }
+        if (page == 12) {
+            DrawMapPage(ui, c, pinned);
+            hotkeys.editing = c.mapPage.settings;
+            return;
         }
         if (page >= 1 && page <= 3) {
             const std::array options{c.text.Text("page.captures", "Special Kibos"),
@@ -3701,6 +3750,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return MakeStatus(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView(CABBIRD_DAILY_ID), StringView("Azur Daily"),
-        StringView("z1364525045 / Stars426 / Sakuya / CarolBicsi"), StringView("1.4.4"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("z1364525045 / Stars426 / Sakuya / Cabbird / DayDreamerDD / CarolBicsi"), StringView("1.5.0"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

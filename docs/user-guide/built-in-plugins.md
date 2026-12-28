@@ -7,7 +7,7 @@
 | --- | --- | --- | --- |
 | 路线捕捉（RouteCapture） | `sakuya.route-capture` | Sakuya / KaynXu / Stars426 / CarolBicsi | 附近、全图、补图鉴、记录点捕捉与击杀任务 |
 | 捕捉推送（CaptureNotify） | `yinhua.capture-notify` | 银花 / CarolBicsi | 配合路线捕捉只读监视日志与图鉴数量，推送特殊个体发现、确认捕捉成功与失败，提供十种通知渠道 |
-| 蓝源日报（Azur Daily） | `cabbird.special-kibo-daily` | z1364525045 / Stars426 / Sakuya / CarolBicsi | 奇波野外与孵化、抽卡历史和保底、记忆拆封及匿名社区统计 |
+| 蓝源日报（Azur Daily） | `cabbird.special-kibo-daily` | z1364525045 / Stars426 / Sakuya / Cabbird / DayDreamerDD / CarolBicsi | 本图扫描与特殊奇波标记、野外与孵化、抽卡和保底、记忆拆封及社区统计 |
 | 抓工作奇波（WorkKibo） | `lienchu.work-kibo` | Sakuya, Lienchu / KaynXu / Stars426 / CarolBicsi | 按工种勾选奇波并规划路线捕捉，检查工种评分，可选放生未达标的个体 |
 | 首领巡回（BossKibo） | `sakuya.boss-kibo` | Sakuya / KaynXu / CarolBicsi | 两张大地图的首领点轮流传送，捕捉勾选的特殊个体首领，击杀其余首领，按轮数重复 |
 | 奇波技能图鉴自动机（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi / z1364525045 / Stars426 / CarolBicsi | 按剩余次数从多到少安排日常委托或日渡尘影，可选同种编队。可通过进化、捕捉或孵化补齐奇波。自动捕捉可削弱符合条件的普通首领，血量未知或不高于 15% 时停止削弱。星结卡页可固定卡种或限制自动选卡范围，固定卡缺货时停止捕捉，自动模式优先使用范围内有库存的当前卡，其次用库存最多的卡 |
@@ -48,7 +48,6 @@
 | Buff 管理（Buff Tools） | `carolbicsi.buff-tools` | CarolBicsi | 按名称、目标与类别选择原生 Buff，查看效果及数值、收藏并在切换角色后继续应用 |
 | 后台静音（Background Mute） | `cabbird.background-mute` | Cabbird; CarolBicsi | 后台静音本进程音频，回到前台或停用插件时恢复 |
 | 反虚化（No Camera Fade） | `initcool.no-camera-fade` | initcool / CarolBicsi | 近距离相机下保持角色模型可见 |
-| 特殊奇波标记（Special Kibo Markers） | `cabbird.special-kibo-markers` | Cabbird / DayDreamerDD / z1364525045 / CarolBicsi | 大世界和大地图标记、临时显示、自定义距离、刷新及可选的 Alt 点击传送 |
 | 稀有度扫描（Rarity Scan） | `carolbicsi.rarity-scan` | CarolBicsi | 全地图分块扫描与巡回，普通／稀有筛选、去重及按条件捕捉 |
 | 收集物（Collectibles） | `cabbird.collectibles` | Cabbird, CarolBicsi | 扫描当前大地图，逐个传送并交互收集 |
 | 角色姿势与动作（Better Pose） | `cabbird.better-pose` | Cabbird / CarolBicsi | 可视化 3D 骨骼姿态编辑、双骨 IK、镜像与姿态导入导出 |
@@ -70,7 +69,7 @@
 
 - 使用服装五合一前，将 AppearanceTools、SpecialDormOutfit、DormOutfit、ModelSwap、PartsHide 的旧包移出 plugins。使用奇波放生二合一前，移出 KiboRelease 和 HomeInventory。只有设置、没有插件 DLL 的目录可以保留。
 - RouteCapture、WorkKibo 和 BossKibo 从同一版一起更新，每次只启用一个。切换前先停用原来的插件。
-- 要在蓝源日报同步抽卡，先将独立 GachaTracker 移出 plugins，再重新加载日报。上游宿主若未自动启用日报，在插件管理中手动启用一次。
+- 蓝源日报已合并独立的 SpecialKiboMarkers 和 GachaTracker。升级时将这两个旧插件文件夹移出 plugins 后重载日报。保留 config 和 state。上游宿主若未自动启用日报，在插件管理中手动启用一次。
 - 使用新版整包时，SS_AutoMill、SS_Capture、PlayerCoords 的功能分别由 HomeAutomation、RouteCapture、PlayerTeleport 接续，原插件可移出 plugins。不要删除玩家存档。
 
 ## 作者与移植来源
@@ -255,15 +254,6 @@ python -B tools/import_kibo_settings.py "D:\示例\Cabbird" --apply
 生产岗可以优先效率或优先材料返还。伐木、采矿、投食与耕作保持效率优先。推荐会考虑家园人数上限和已占岗位，放牧单独计算。派驻后会核对回执与实际岗位，遇到无法确认的结果请先重新扫描。模式、磨坊、孵化和生产岗优先级都会保存。
 
 开发者模式下，从插件窗口打开「MCP 连接页」获取本次运行的客户端连接配置。连接凭据随插件重新加载更新。
-
-## Special Kibo Markers
-
-启用后分批扫描当前地图，为特殊奇波补齐原生引导图标和距离。自动扫描控制进入和切换地图时的扫描，可以单独关闭。
-按 **F9** 或点击 **扫描一次** 可以手动扫描，关闭自动扫描后仍可使用。窗口支持停止扫描和清理失败后重试，并显示扫描进度与原生目标数。
-默认在当前地图常驻显示。开启 **自定义标记显示** 后，可以调节距离、单次显示时长，选择进大世界时显示 3 秒或常驻显示，也能为临时显示和常驻开关分别绑定按键。
-打开大地图后可查看当前地图的特殊奇波标记，标记跟随缩放更新。需要点击传送时先勾选「大地图点击传送（Alt + 左键）」，此选项默认关闭。按住 Alt 单击当前地图中的目标位置，贴地超时会尝试返回原位。
-
-关闭窗口不停止标记，停用插件时清理扫描并恢复原生显示范围。
 
 ## 捕捉图鉴（Capture Book）
 
@@ -975,6 +965,17 @@ python -B tools/import_dorm_settings.py "D:\游戏工具\Cabbird" --apply
 事件开关、名单筛选和渠道配置保存在 `Cabbird/config/plugins/yinhua.capture-notify/config-capture-notify-settings.json`。推送记录和最近发送状态可在插件窗口查看。
 
 ## 蓝源日报（Azur Daily）
+
+### 扫描地图与特殊奇波标记
+
+1. 打开 **奇波 → 地图扫描**。进入大世界或切换地图后，默认在地图准备好时扫描一次。关掉自动扫描后仍能点击 **扫描全图** 或按 **F9** 扫描当前地图。扫描中可点 **停止**，清理未完成时可重试。
+2. 打开游戏大地图查看位置，图标会随缩放更新。扫描进度是已检查的区域数。**当前画面标记** 显示原生引导数量，**今日累计遇见** 按当前地图、物种和特殊类型统计，捕捉后仍保留当天遇见记录。反复扫描同一批不会重复计数，标记消失也不会计作死亡。
+3. 在 **标记设置** 可关闭自动扫描、开启自定义距离、调整临时显示时长与常驻显示，或分别设置临时显示和常驻开关的快捷键。可选的 **Alt + 左键** 大地图点击传送默认关闭，只对当前地图生效，贴地超时会尝试返回原位。点 **查看本图** 返回列表。
+4. 关闭窗口不停止标记。停用日报会一起停止扫描并恢复原生显示范围。旧独立标记包仍在 plugins 中时，日报会让原插件继续负责标记，避免重复扫描。需要保留旧设置时，先退出宿主，按[配置说明](configuration.md#迁移特殊奇波标记设置)迁移。
+
+### 记录与分享
+
+奇波、抽卡、记忆拆封和补传都使用压缩传输。上传失败保留待传状态，不会记作成功。
 
 **升级和分享**　从 1.4.3 起，蓝源日报只有一个插件包。把 ZIP 解压到 `Cabbird/plugins/`，覆盖 `SpecialKiboDaily` 文件夹，保留 `state` 和 `config`。分享时只发插件文件夹或原 ZIP。
 

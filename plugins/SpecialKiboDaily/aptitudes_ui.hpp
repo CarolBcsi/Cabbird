@@ -259,14 +259,7 @@ std::string ClockLabel(int minute) {
     return buf;
 }
 
-std::string WorldLabel(Context& c, int map) {
-    switch (map) {
-    case 100: return c.text.Text("hour.valley", "Verdant Valley");
-    case 101: return c.text.Text("hour.city", "Flis City");
-    case 200: return c.text.Text("hour.village", "Xialulu Village");
-    default: return c.text.Text("hour.world", "Overworld · map unconfirmed");
-    }
-}
+std::string WorldLabel(Context& c, int map) { return special_kibo::MapTitle(c.text, map, false); }
 
 std::string MomentLabel(Context& c, int source, int basis) {
     switch (source) {

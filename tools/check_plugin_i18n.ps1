@@ -72,8 +72,15 @@ foreach ($name in $Plugin) {
             $sourceDirs += Join-Path $root $component
         }
     }
+    if ($name -eq 'SpecialKiboDaily') {
+        $sourceDirs += Join-Path $root 'SpecialKiboMarkers'
+    }
     $sourceFiles = @(Get-ChildItem -Path $sourceDirs -Recurse -File -Include *.c,*.h,*.cpp,*.hpp |
-        Where-Object { $_.Name -notmatch '_tests?\.cpp$|^tests?\.cpp$' })
+        Where-Object { $_.Name -notmatch '_tests?\.cpp$|^tests?\.cpp$' -and
+            !($name -eq 'SpecialKiboDaily' -and $_.Directory.Name -eq 'SpecialKiboMarkers' -and $_.Name -eq 'plugin.cpp') })
+    if ($name -eq 'SpecialKiboDaily') {
+        $sourceFiles += Get-Item (Join-Path $root 'GachaTracker/tracker.hpp')
+    }
     # Follow the shared UI used by the actual package. AppearanceTools is a
     # frozen source archive; its current hotkey UI only ships in AppearanceSuite.
     if ($name -ne 'AppearanceTools') {

@@ -1,5 +1,11 @@
 # 构建、验证与工具规则
 
+## 蓝源日报地图合并交付（2026-12-28）
+
+- 特殊奇波标记只编入 SpecialKiboDaily，个人包与上游宿主测试共用同一 DLL。先在无活动宿主的安装目录执行 `pwsh -NoProfile -File tools/migrate_daily_identity.ps1 -CabbirdRoot .build/windows-vs2022/game-package/Cabbird -MarkersOnly -CheckOnly`，核对后去掉 `-CheckOnly`。只迁移旧标记专属设置，已有目标优先。核实目录、链接、ID 和内容后仅移出旧 SpecialKiboMarkers 包，保留 config、state 和手动禁用选择。
+- 新装与回归使用 .temp/dec28/markers/ 下的隔离安装、run2.py、examine.py、settings.py 和 wire/。显式预建 package 根再复制各插件。核对丢帧或重复扫描、分地图汇总、旧包冲突、自动开关、自定义快捷键与下次加载，使用隔离数据，绝不向生产提交。旧 current_waves 依赖已不存在的个人快照，改用 wire/maps.cpp 的双地图虚构输入。
+- 交付前检查全体在用插件的双宿主、JP/CN/global、i18n、Profile、声明和包内容。蓝源日报的出站 POST 都必须携带 deflate 头，压缩失败不能记为成功。
+
 ## 转向、战斗与后台负载验证（2026-12-28）
 
 - 按同一输入比较转向时实体快照发布、技能密集时战斗快照、家园任务依赖读取和宿主绘制准备。2026-12-28 现场的 .temp/dec28/fps 夹具用 run.cmd 加用例名，覆盖 caps、quality、frames、sensors、ticks、carepost、workpost、fightpost、indexpost。walkpost 和 leases 直接链接生产库。所有夹具只在本机使用，改动依赖后重新编译。不要把独立工作段耗时相加当作整帧提升。最终宿主检查使用 walkfinal、warpfinal、embedfinal、leasevalid 和 corefinal.py，分别核对资源查找、两种 DX11 后端、并发撤销和核心 TLS。

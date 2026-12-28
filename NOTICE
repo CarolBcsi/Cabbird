@@ -82,8 +82,8 @@ z1364525045's #353, with scheduling and capture improvements from Stars426's
 Kibo Release & Home (2-in-1) retains Cabbird and Sakuya's Kibo Release,
 filtering, protection and history by tiankongmax (#348), and Home Inventory,
 integration and JP adaptation by CarolBicsi. See plugins/KiboReleaseSuite/NOTICE.
-Special Kibo Markers retains Cabbird, DayDreamerDD and z1364525045's
-contributions (#330, #352). Player Teleport includes Yumouqianxia's Ctrl
+Special Kibo Markers, now part of Azur Daily, retains contributions from
+Cabbird, DayDreamerDD and z1364525045 (#330, #352). Player Teleport includes Yumouqianxia's Ctrl
 click gesture (#359). Native integration and JP adaptation by CarolBicsi.
 
 Butterfly/Bat Extermination Plan retains yandifei's #336 implementation.
@@ -198,7 +198,7 @@ in the packaged plugin for the full attribution.
 
 SpecialKiboDaily is based on Kibo Daily by z1364525045 with further
 updates by Stars426. Azur Daily includes Sakuya's Gacha Tracker
-(history, data, names and native synchronization).
+(history, data, names and native synchronization) and the Special Kibo Markers module credited above.
 Local adaptation, statistics, integration and persistence by CarolBicsi.
 The per-shop login switches in Auto Shop are based on Kayn Xu's
 contribution at https://github.com/CabbirdAP/Cabbird/pull/374.

@@ -261,12 +261,6 @@ cabbird_add_plugin(NoCameraFade
 target_link_libraries(NoCameraFade PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(NoCameraFade PRIVATE /utf-8)
 
-cabbird_add_plugin(SpecialKiboMarkers
-    SOURCES plugins/SpecialKiboMarkers/plugin.cpp plugins/SpecialKiboMarkers/map_scan.cpp
-    MANIFEST plugins/SpecialKiboMarkers/manifest.json
-    PACKAGE_NAME SpecialKiboMarkers)
-target_link_libraries(SpecialKiboMarkers PRIVATE nlohmann_json::nlohmann_json)
-
 cabbird_add_plugin(MapMarkers
     SOURCES plugins/MapMarkers/plugin.cpp
     MANIFEST plugins/MapMarkers/manifest.json
@@ -472,10 +466,14 @@ cabbird_add_plugin(PerformanceTuning
     MANIFEST plugins/PerformanceTuning/manifest.json
     PACKAGE_NAME PerformanceTuning)
 
-# GachaTracker now runs inside Azur Daily. Never run two clients against
-# the game's single history reply slot.
+# Azur Daily owns the map scanner, special markers and draw history.
+# Only one owner may register each set of callbacks and shortcuts.
 cabbird_add_plugin(SpecialKiboDaily
     SOURCES plugins/SpecialKiboDaily/plugin.cpp plugins/SpecialKiboDaily/calendar_data.hpp
+        plugins/SpecialKiboDaily/map_page.hpp plugins/SpecialKiboMarkers/marker_module.cpp
+        plugins/SpecialKiboMarkers/marker_module.hpp plugins/SpecialKiboMarkers/marker_controls.hpp
+        plugins/SpecialKiboMarkers/map_scan.cpp plugins/SpecialKiboMarkers/map_scan.hpp
+        plugins/SpecialKiboMarkers/map_teleport.hpp plugins/SpecialKiboMarkers/map_overlay.hpp
         plugins/SpecialKiboDaily/observations.hpp plugins/SpecialKiboDaily/wild_identity.hpp
         plugins/SpecialKiboDaily/wild_survey.hpp plugins/SpecialKiboDaily/community.hpp
         plugins/SpecialKiboDaily/hatch_receipts.hpp plugins/SpecialKiboDaily/hatch_ui.hpp

@@ -5,10 +5,13 @@
 .DESCRIPTION
     Run once with the host stopped. Retains the old identity's files. Never merges
     two active histories or overwrites a destination file. No player IDs in output.
+    Use -MarkersOnly to transfer only the retired marker display/scan settings
+    into an existing Azur Daily installation without touching journal data.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $CabbirdRoot,
+    [switch] $MarkersOnly,
     [switch] $CheckOnly
 )
 Set-StrictMode -Version Latest
@@ -36,6 +39,34 @@ $manifest = 'plugins/SpecialKiboDaily/manifest.json'
 if (!(Test-DailyPath $manifest) -or
     (Get-Content -LiteralPath "$root/$manifest" -Raw | ConvertFrom-Json).id -notin @($oldId,$newId)) {
     throw 'Unexpected plugin identity.'
+}
+
+if ($MarkersOnly) {
+    if ((Get-Content -LiteralPath "$root/$manifest" -Raw | ConvertFrom-Json).id -ne $newId) {
+        throw 'Install the current Azur Daily identity first.'
+    }
+    $name = 'config-special-kibo-markers-settings.json'
+    $from = "config/plugins/cabbird.special-kibo-markers/$name"
+    $into = "config/plugins/$newId/$name"
+    $present = Test-DailyPath $into
+    $pending = !$present -and (Test-DailyPath $from)
+    if ($pending) {
+        $doc = Get-Content -LiteralPath "$root/$from" -Raw | ConvertFrom-Json -AsHashtable
+        if ($doc.schemaVersion -ne 2 -or $doc.data -isnot [Collections.IDictionary]) {
+            throw 'Unexpected marker settings document.'
+        }
+        if (!$CheckOnly) {
+            $hash = (Get-FileHash -LiteralPath "$root/$from").Hash
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName("$root/$into"))
+            [IO.File]::Copy("$root/$from", "$root/$into", $false)
+            if ((Get-FileHash -LiteralPath "$root/$into").Hash -ne $hash -or
+                (Get-FileHash -LiteralPath "$root/$from").Hash -ne $hash) {
+                throw 'Marker settings changed during migration.'
+            }
+        }
+    }
+    [pscustomobject]@{ CheckOnly=[bool]$CheckOnly; Existing=$present; NewFiles=[int]$pending }
+    return
 }
 
 $setting = 'config/plugin-enablement.json'

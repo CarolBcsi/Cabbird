@@ -195,3 +195,17 @@ Profile 没有绑定成功时，依赖它的 Unity 服务会按 `UNAVAILABLE` �
 界面缩放（100–200，步长 5）、窗口不透明度（10–100，步长 5）、减少动效、降低透明效果、记住上次页面、
 手柄导航、最低日志级别、缓冲日志记录数（1000–100000，步长 1000）、开发者模式、
 详细性能诊断。校验规则见 `locales/host/zh-CN.json` 的 `settings.validation.*`。
+
+## 迁移特殊奇波标记设置
+
+蓝源日报 1.5.0 起内置标记。关闭宿主后，将旧版配置目录
+`config/plugins/cabbird.special-kibo-markers/` 中的 `config-special-kibo-markers-settings.json`
+复制到 `config/plugins/cabbird.special-kibo-daily/`，保留原件。如果目标已有此文件，保留目标设置。
+无需移动日报历史、上传回执或其他配置。移出 `plugins/SpecialKiboMarkers` 后启用蓝源日报。
+
+使用源码工具时，在仓库根目录通过 PowerShell 7.2 或更高版本执行以下命令。将路径替换成含 `plugins` 的目录。
+
+```powershell
+pwsh -NoProfile -File tools/migrate_daily_identity.ps1 -CabbirdRoot 'D:/Games/Cabbird' -MarkersOnly -CheckOnly
+pwsh -NoProfile -File tools/migrate_daily_identity.ps1 -CabbirdRoot 'D:/Games/Cabbird' -MarkersOnly
+```
