@@ -33,7 +33,7 @@ using Number = std::int64_t;
 using namespace std::string_literals;
 
 constexpr std::array kinds{"普通", "异色", "闪光", "异色闪光", "星彩", "星彩闪光"};
-constexpr std::array colors{"#8799af", "#168a82", "#f1a029", "#a06bda", "#387ad4", "#e1638e"};
+constexpr std::array colors{"#8191a7", "#248578", "#d39b44", "#886dad", "#426cb0", "#bc6077"};
 constexpr std::array grades{"F", "E", "D", "C", "B", "A", "S", "SS", "SSS"};
 string Escape(string_view text) {
     string out;
@@ -1447,16 +1447,14 @@ string Orbit(const Words& say, const std::vector<OrbitPart>& parts, Number total
         const auto id="orbit-"+to_string(i);
         const auto amount=Format(p.count)+unit;
         const auto share=Ratio(p.count,total);
-        const auto from=web::figures::Coord((i+.5)*400/parts.size());
-        const auto to=web::figures::Coord(380-3.6*Percent(p.count,total));
-        const auto underside=web::figures::Coord((i+.5)*400/parts.size()+14);
-        const auto path="M0 "+from+" C176 "+from+" 222 "+to+" 400 "+to;
+        const auto from=(i+.5)*400/parts.size();
+        const auto level=380-3.6*Percent(p.count,total);
+        const auto to=web::figures::Coord(level);
         out+="<div class=orbit-part style=\"--ink:"+p.ink+";--level:"+to+"\">"
             "<input class=sr type=radio id="+id+" name=sector aria-label=\""+p.label+" "+amount+" · "+
             share+"\""+(i ? ""s : " checked"s)+">"
-            "<label class=stream for="+id+" aria-hidden=true><svg viewBox=\"0 0 400 400\" preserveAspectRatio=none>"
-            "<path d=\""+path+" C222 "+to+" 176 "+underside+" 0 "+from+"Z\"/>"
-            "<path d=\""+path+"\"/><path d=\""+path+"\" pathLength=\"100\"/></svg></label><i class=prism aria-hidden=true></i>"
+            "<label class=stream for="+id+" aria-hidden=true>"+web::figures::Ribbon(id,from,level)+
+            "</label><i class=prism aria-hidden=true></i>"
             "<div class=key-row><label for="+id+"><span>"+p.label+"</span><b>"+share+"</b><small>"+amount+
             (p.note.empty() ? ""s : " · "+p.note)+"</small></label>";
         if (!p.link.empty()) out+="<a href=\""+p.link+"\" aria-label=\""+p.action+"\" title=\""+p.action+
@@ -1852,7 +1850,7 @@ string Traits(const Stats& s) {
     return out;
 }
 
-constexpr std::array rewardInk{"#8e99b6","#769aab","#3274cf","#9562d4","#e48b33"};
+constexpr std::array rewardInk{"#8895ac","#679094","#466eb4","#8668ad","#cb903a"};
 
 struct Frame {
     string day;
@@ -1973,9 +1971,10 @@ string Replay(const Words& say,std::vector<Frame> frames,bool rewards) {
 // horizontal control points, so they cannot cross or overshoot the endpoints.
 // An unpublished slot breaks the entire surface, including its light trail.
 struct FlowFigure {
-    string stroke,shade,ticks;
+    string stroke,shade,ticks,surface,joins;
     int start{-1},last{},slots{};
     string prior;
+    double prevY{};
     void Close() {
         if (start<0) return;
         shade+="L"+to_string(last)+" 105H"+to_string(start)+"Z";
@@ -1983,7 +1982,8 @@ struct FlowFigure {
     }
     void Add(string_view label,Number value,Number peak,const string& detail,const string& href={}) {
         const int x=slots++*40+20;
-        const auto y=web::figures::Coord(105.-.92*Percent(value,peak));
+        const double level=105.-.92*Percent(value,peak);
+        const auto y=web::figures::Coord(level);
         ticks+=href.empty() ? "<span" : "<a href=\""+href+"\"";
         if (detail.empty()) {
             Close();
@@ -1994,10 +1994,16 @@ struct FlowFigure {
                 start=x;
                 p="M"+to_string(x)+" "+y;
             } else {
+                // Extrude each measured interval into the page. Reversing
+                // its cubic closes the far edge without spanning a missing day.
                 p="C"+to_string(last+17)+" "+prior+" "+to_string(x-17)+" "+y+" "+to_string(x)+" "+y;
+                const auto delta=web::figures::Coord(prevY-level);
+                surface+="M"+to_string(last)+" "+prior+p+"l16 -11c-17 0 -23 "+delta+" -40 "+delta+"Z";
             }
+            joins+="M"+to_string(x)+" "+y+"l16 -11";
             last=x;
             prior=y;
+            prevY=level;
             stroke+=p;
             shade+=p;
             ticks+=" data-point=\""+detail+"\" style=\"--level:"+y+"\"";
@@ -2018,9 +2024,11 @@ struct FlowFigure {
           "<linearGradient id="+key+"-ice><stop stop-color=\"var(--crest)\"/><stop offset=\".5\" stop-color=\"var(--skyline)\"/>"
           "<stop offset=\"1\" stop-color=\"var(--crest)\"/></linearGradient>"
           "<path id="+key+"-face d=\""+shade+"\"/><path id="+key+"-edge d=\""+stroke+"\" pathLength=\"1000\"/></defs>"
-          "<use href=\"#"+key+"-face\" x=9 y=-6 fill="+url("-sea")+" opacity=\".6\"/>"
-          "<use href=\"#"+key+"-edge\" x=9 y=-6 stroke="+url("-ice")+" fill=none stroke-width=\"1\" vector-effect=non-scaling-stroke />"
-          "<use href=\"#"+key+"-edge\" x=5 y=-3 stroke="+url("-ice")+" class=wave-glass fill=none stroke-width=\"7\" opacity=\".52\"/>"
+          "<use href=\"#"+key+"-face\" x=16 y=-11 fill="+url("-sea")+" opacity=\".36\"/>"
+          "<use href=\"#"+key+"-edge\" x=16 y=-11 stroke="+url("-ice")+" fill=none stroke-width=\"1\"/>"
+          "<path d=\""+surface+"\" fill="+url("-ice")+" opacity=\".76\"/>"
+          "<path class=depth-grid d=\""+joins+"\" fill=none stroke=\"var(--pearl)\"/>"
+          "<use href=\"#"+key+"-edge\" x=11 y=-7.56 stroke=\"var(--pearl)\" class=wave-glass fill=none stroke-width=\"1.1\"/>"
           "<use href=\"#"+key+"-face\" fill="+url("-sea")+"/>"
           "<use href=\"#"+key+"-edge\" stroke="+url("-ice")+" class=wave-edge fill=none stroke-width=\"2.7\"/>"
           "<use href=\"#"+key+"-edge\" class=flow-light fill=none stroke-width=\"2.2\"/>"
@@ -2144,7 +2152,7 @@ string Trend(const Stats& s) {
             d.day + "</a></th><td data-head=" + total + ">" + Format(count(c)) + "</td>";
         for (std::size_t i = first; i < kinds.size(); ++i)
             out += "<td data-head="s + say.Kind(i) + ">" + Format(c.counts[i]) + "</td>";
-        out += ("<td data-head=" + say("日报份数","日報份數","日報数") + ">") + Format(c.reports) + ("</td><td data-head=" + say("每百份只数","每百份隻數","100 件あたり") + ">") +
+        out += ("<td data-head=" + say("日报份数","日報份數","日報数") + ">") + Format(c.reports) + ("</td><td data-head=\"" + say("每百份只数","每百份隻數","100 件あたり") + "\">") +
                Decimal(Percent(count(c), c.reports), 1) + "</td></tr>";
     }
     return out + "</tbody></table></details></section>";

@@ -2354,8 +2354,8 @@ R"css(
 .braid svg>g { filter:drop-shadow(0 5px 4px #142b5038) }
 .braid path { vector-effect:non-scaling-stroke }
 .braid use { stroke:currentColor; stroke-linecap:round }
-.braid .shadow { stroke-width:8; opacity:.44; filter:brightness(.58) }
-.braid .silk { stroke-width:10; opacity:.84 }
+.braid .shadow { stroke-width:8; stroke:color-mix(in srgb,currentColor 65%,#07283b); opacity:.85 }
+.braid .silk { stroke-width:9; opacity:.9 }
 .braid .sheen { stroke:white; stroke-width:1; opacity:.58 }
 .braid .glide { stroke:#fffee2; stroke-width:1.8; stroke-dasharray:1 2 6 91 }
 .braid .knots { fill:currentColor; stroke:var(--efu-card-bg); stroke-width:1.6 }
@@ -2402,25 +2402,25 @@ R"css(
 #body-wrap #post .replay #follow:checked~.filmstrip button { background:var(--efu-main); color:white }
 .replay #follow:focus-visible~.filmstrip button,.replay #hold:focus-visible~.filmstrip label[for=hold] { outline:2px solid var(--accent-ink); outline-offset:2px }
 #post .replay #still-0:checked~.play-field .date-0 { visibility:visible; opacity:1 }
-#post .replay #still-0:checked~.filmstrip [for=still-0] { background:var(--efu-main); color:white }
+#body-wrap #post .replay #still-0:checked~.filmstrip [for=still-0] { background:#395597; color:#fff }
 #post .replay #still-0:focus-visible~.filmstrip [for=still-0] { outline:2px solid var(--accent-ink) }
 #post .replay #still-1:checked~.play-field .date-1 { visibility:visible; opacity:1 }
-#post .replay #still-1:checked~.filmstrip [for=still-1] { background:var(--efu-main); color:white }
+#body-wrap #post .replay #still-1:checked~.filmstrip [for=still-1] { background:#395597; color:#fff }
 #post .replay #still-1:focus-visible~.filmstrip [for=still-1] { outline:2px solid var(--accent-ink) }
 #post .replay #still-2:checked~.play-field .date-2 { visibility:visible; opacity:1 }
-#post .replay #still-2:checked~.filmstrip [for=still-2] { background:var(--efu-main); color:white }
+#body-wrap #post .replay #still-2:checked~.filmstrip [for=still-2] { background:#395597; color:#fff }
 #post .replay #still-2:focus-visible~.filmstrip [for=still-2] { outline:2px solid var(--accent-ink) }
 #post .replay #still-3:checked~.play-field .date-3 { visibility:visible; opacity:1 }
-#post .replay #still-3:checked~.filmstrip [for=still-3] { background:var(--efu-main); color:white }
+#body-wrap #post .replay #still-3:checked~.filmstrip [for=still-3] { background:#395597; color:#fff }
 #post .replay #still-3:focus-visible~.filmstrip [for=still-3] { outline:2px solid var(--accent-ink) }
 #post .replay #still-4:checked~.play-field .date-4 { visibility:visible; opacity:1 }
-#post .replay #still-4:checked~.filmstrip [for=still-4] { background:var(--efu-main); color:white }
+#body-wrap #post .replay #still-4:checked~.filmstrip [for=still-4] { background:#395597; color:#fff }
 #post .replay #still-4:focus-visible~.filmstrip [for=still-4] { outline:2px solid var(--accent-ink) }
 #post .replay #still-5:checked~.play-field .date-5 { visibility:visible; opacity:1 }
-#post .replay #still-5:checked~.filmstrip [for=still-5] { background:var(--efu-main); color:white }
+#body-wrap #post .replay #still-5:checked~.filmstrip [for=still-5] { background:#395597; color:#fff }
 #post .replay #still-5:focus-visible~.filmstrip [for=still-5] { outline:2px solid var(--accent-ink) }
 #post .replay #still-6:checked~.play-field .date-6 { visibility:visible; opacity:1 }
-#post .replay #still-6:checked~.filmstrip [for=still-6] { background:var(--efu-main); color:white }
+#body-wrap #post .replay #still-6:checked~.filmstrip [for=still-6] { background:#395597; color:#fff }
 #post .replay #still-6:focus-visible~.filmstrip [for=still-6] { outline:2px solid var(--accent-ink) }
 
 @media(prefers-reduced-motion:no-preference) {
@@ -2665,7 +2665,7 @@ R"css(
 }
 #body-wrap #post .report-data .orbit::after {
   --paper:var(--efu-card-bg);
-  background:radial-gradient(ellipse at var(--mx,50%) var(--my,46%),#fff8,transparent 45%),
+  background:radial-gradient(ellipse at var(--mx,50%) var(--my,46%),light-dark(#fff8,#bbdeff21),transparent 45%),
     linear-gradient(to top,var(--paper) 0%,transparent 24%),
     linear-gradient(90deg,color-mix(in srgb,var(--paper) 89%,transparent),transparent 48%,color-mix(in srgb,var(--paper) 89%,transparent)),
     linear-gradient(164deg,color-mix(in srgb,var(--paper) 90%,transparent),color-mix(in srgb,var(--sky) 40%,transparent))
@@ -2686,10 +2686,21 @@ R"css(
 .orbit .scale span { white-space:nowrap }
 .orbit .scale span::before { content:""; display:inline-block; width:10px }
 .orbit .stream { position:absolute; inset:0 var(--tick) 0 var(--key); pointer-events:none; color:var(--ink); overflow:clip; overflow-clip-margin:8px }
-.orbit .stream svg { display:block; width:100%; height:100%; overflow:hidden; filter:drop-shadow(0 4px 3px #12264542) }
-.orbit .stream path { fill:none; stroke:currentColor; stroke-width:2; vector-effect:non-scaling-stroke; pointer-events:stroke; cursor:pointer }
-.orbit .stream path:first-child { fill:currentColor; opacity:.35; stroke-width:6 }
-.orbit .stream path:last-child { stroke:#fff; stroke-width:1; stroke-dasharray:5 95 }
+.orbit .stream svg { display:block; width:100%; height:100%; overflow:visible }
+.orbit .stream {
+  --shade:color-mix(in srgb,currentColor 58%,#09203e);
+  --lit-edge:color-mix(in srgb,currentColor 58%,#eefbff);
+  --glint:color-mix(in srgb,currentColor 25%,#fff);
+
+  filter:drop-shadow(0 5px 3px #10234136)
+}
+.orbit .stream path { pointer-events:visiblePainted; cursor:pointer }
+.orbit .stream .keel { fill:var(--shade); opacity:.84 }
+.orbit .stream :is(.lip,.ridge-line,.beam,.hit) { fill:none; vector-effect:non-scaling-stroke }
+.orbit .stream .ridge-line { stroke:var(--glint); stroke-width:1.2 }
+.orbit .stream .lip { stroke:currentColor; stroke-width:.8 }
+.orbit .stream .hit { stroke:transparent; stroke-width:13 }
+.orbit .stream .beam { stroke:white; stroke-linecap:round; stroke-width:2.4; stroke-dasharray:.4 1 5 93.6; opacity:0 }
 .orbit .prism { position:absolute; z-index:3; pointer-events:none; color:var(--ink); right:var(--tick); top:calc(var(--level)*.25%); translate:50% -50%; width:13px; height:17px;
   background:conic-gradient(from 45deg,#fff,currentColor 25%,#223557 45%,currentColor 60%,#fff);
   clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%) }
@@ -2701,9 +2712,20 @@ R"css(
 .orbit .key-row small { grid-column:1/-1; font-weight:500; font-size:13px }
 .orbit .key-row a { padding:6px; color:var(--accent-ink) }
 .orbit .key-row a .ico { width:17px; height:17px }
-.orbit input:focus-visible~.key-row { outline:2px solid var(--accent-ink) }
+.orbit input:focus-visible~.key-row label { outline:2px solid var(--accent-ink); outline-offset:3px; border-radius:6px }
 .orbit .orbit-part:is(:hover,:has(:checked)) .stream { z-index:2 }
-.orbit .orbit-part:is(:hover,:has(:checked)) .stream path:first-child { opacity:.83; stroke-width:10 }
+.orbit .orbit-part:is(:hover,:has(:checked)) .stream {
+  filter:drop-shadow(0 9px 5px #10234149) saturate(1.15)
+}
+.orbit .orbit-part:is(:hover,:has(:checked)) .prism { z-index:4; scale:1.24 }
+.orbit .orbit-part:has(:checked) .stream { z-index:3 }
+.orbit .orbit-part:has(:checked) .prism { z-index:5 }
+.orbit .orbit-part:has(:checked) .key-row b {
+  text-decoration:underline; text-decoration-color:var(--ink); text-underline-offset:.19em; text-decoration-thickness:2px
+}
+.orbit .orbit-part:not(:hover,:has(:checked)) :is(.stream,.prism) { opacity:.74 }
+.orbit:focus-within .orbit-part:not(:hover,:has(:checked)) :is(.stream,.prism) { opacity:.46 }
+.orbit .orbit-part:has(:checked) .prism::before { content:""; position:absolute; inset:20%; background:#fffc; clip-path:inherit }
 .orbit .orbit-part:is(:hover,:has(:checked)) b { color:var(--accent-ink) }
 @container (max-width:640px) {
   .orbit .sky-map { --key:54%; --tick:45px; margin-inline:0 }
@@ -2716,18 +2738,20 @@ R"css(
   #body-wrap #post .orbit .pick-note { display:none }
 }
 @media(prefers-reduced-motion:no-preference) {
-  .orbit:not(.resting) .stream path:last-child { animation:river-light 4s linear infinite }
-  .orbit .stream path:first-child { transition:opacity .35s,stroke-width .35s }
+  .orbit .stream,.orbit .prism { transition:filter .3s,scale .3s,opacity .35s }
+  .orbit .orbit-part:is(:hover,:has(:checked)) .beam { animation:beam-cross 3s cubic-bezier(.45,0,.55,1) infinite }
+  .orbit .orbit-part:is(:hover,:has(:checked)) .prism { animation:beam-arrive 3s ease-out infinite }
+  @keyframes beam-cross {
+    0% { opacity:0; stroke-dashoffset:6 }
+    9%,50% { opacity:1 }
+    57%,100% { opacity:0; stroke-dashoffset:-95 }
+  }
+  @keyframes beam-arrive { 0%,48%,78%,100% { filter:brightness(1) } 56% { filter:brightness(1.55) } }
+  .orbit.resting :is(.beam,.prism) { animation-play-state:paused!important }
   @keyframes river-light { to { stroke-dashoffset:-100 } }
 }
 )css"
 R"css(
-/* Adventure journal | constellation */
-.comet {
-  display:block; position:fixed; pointer-events:none; z-index:999; width:720px; height:480px; max-width:none;
-  left:0; top:0; user-select:none; contain:strict
-}
-.comet[hidden] { display:none }
 @media (prefers-reduced-motion:no-preference) {
   #body-wrap .resting .braid label::before,#body-wrap .resting .filmstrip label::after,
   #body-wrap .resting :is(.moment,.spark,.streak,.shooting-star,.flow-light,.wave-glass,.glimmer) {
@@ -2741,7 +2765,7 @@ R"css(
     background-image:radial-gradient(ellipse 70% 110% at var(--mx) var(--my),color-mix(in srgb,var(--accent-ink) 10%,transparent),transparent)
   }
 }
-@media print, (prefers-reduced-motion:reduce) { .comet { display:none } }
+
 )css"
 R"css(
 /* Adventure journal | tide chart */
@@ -2799,11 +2823,138 @@ R"css(
   @keyframes signal-echo { from { opacity:.96; scale:.62 } to { opacity:0; scale:2.12 } }
   .current .flow-light { animation:tidal-foam 7s linear infinite }
   .current .wave-glass { animation:tidal-shimmer 4s ease-in-out infinite }
+  .current .depth-grid { stroke-width:.7; stroke-dasharray:2 2; animation:depth-current 3.6s linear infinite }
+  @keyframes depth-current { to { stroke-dashoffset:20 } }
+  .current.resting .depth-grid { animation-play-state:paused }
+  .current.lit .wave-glass { filter:drop-shadow(0 0 2px var(--pearl)) }
   .current .peak i::before,.current [data-point]:hover i::before { animation:signal-echo 2.2s ease-out infinite }
   .current.lit .flow-light { animation-duration:4.5s }
   .current [data-point] i { transition:scale .35s,box-shadow .24s }
   #body-wrap .resting .peak i::before { animation-play-state:paused }
 }
+)css"
+R"css(
+
+/* Only data surfaces receive depth. Keep row content in the reading plane. */
+#body-wrap :is(.report-data .daily,.report-data .cohorts,.journal-log .calendar,.hour-table,.draw-scroll) {
+  --facet-color:var(--accent-ink,var(--efu-theme));
+  --glaze:color-mix(in srgb,var(--facet-color) 9%,var(--efu-card-bg));
+  --cut:color-mix(in srgb,var(--facet-color) 24%,var(--efu-card-bg))
+}
+#body-wrap #post .report-data :is(.daily table,table.cohorts,.hour-table,.draw-scroll),
+#home .journal-log .calendar table {
+  border-radius:12px; font-variant-numeric:tabular-nums;
+  background:linear-gradient(122deg,var(--glaze),var(--efu-card-bg) 36%,var(--glaze) 145%);
+  box-shadow:inset 0 1px 0 #ffffff59,0 1px var(--cut),0 3px var(--glaze),0 4px var(--cut),0 11px 19px -10px #11284845
+}
+#body-wrap :is(.daily table,table.cohorts,.calendar table) tbody :is(th,td) {
+  font-variant-numeric:tabular-nums
+}
+#body-wrap :is(.daily table,table.cohorts,.calendar table) tbody tr:is(:hover,:focus-within)>*,
+#body-wrap #post .report-data :is(.hour-table,.draw-history)>li:is(:hover,:focus-within) {
+  background-color:var(--glaze); box-shadow:inset 0 1px #ffffff57,0 2px var(--cut),0 7px 9px -6px #132e5540
+}
+#body-wrap :is(.daily table,table.cohorts,.calendar table) tbody td:is(:hover,:focus-within) {
+  color:var(--facet-color); background:linear-gradient(130deg,var(--glaze),var(--efu-card-bg));
+  box-shadow:inset 0 1px #fff6,0 1px var(--cut),0 3px var(--glaze),0 4px var(--cut),0 9px 12px -5px #19305a47
+}
+#body-wrap .report-data .locator>* {
+  background:conic-gradient(from 45deg,var(--efu-card-bg),var(--ink,var(--accent-ink)) 25%,#244369 50%,var(--ink,var(--accent-ink)) 75%,#dcfdff);
+  box-shadow:2px 2px 0 #10254a54,4px 4px 6px #14294448
+}
+@media(prefers-reduced-motion:no-preference) {
+  #body-wrap :is(.daily table,table.cohorts,.calendar table) tbody td { transition:box-shadow .25s,background-color .25s }
+  .orbit .facets { transform-box:view-box; transform-origin:100% calc(var(--level)*.25%); transition:transform .65s cubic-bezier(.22,1,.36,1) }
+  .orbit.lit .orbit-part:is(:hover,:has(:checked)) .facets { transform:perspective(850px) rotateX(calc(var(--rx,0deg)*.45)) rotateY(calc(var(--ry,0deg)*.45)) }
+  #body-wrap .report-data .locator>* { transition:scale .3s }
+  #body-wrap .report-data .locator:hover>* { scale:1.3 }
+  #body-wrap #post .report-data :is(.daily table,table.cohorts,.hour-table,.draw-scroll).lit,#home .journal-log .calendar table.lit {
+    background-image:radial-gradient(circle 130px at var(--mx) var(--my),color-mix(in srgb,var(--facet-color) 14%,transparent),transparent),
+      linear-gradient(122deg,var(--glaze),var(--efu-card-bg) 36%,var(--glaze) 145%)
+  }
+}
+
+)css"
+R"css(
+
+/* The light plane projects behind the text so numeric columns stay aligned. */
+#body-wrap #post .report-data :is(.daily tbody tr,.draw-history li,.hour-table li),
+#home .journal-log .calendar tbody tr {
+  position:relative; isolation:isolate
+}
+#body-wrap #post .report-data :is(.draw-history li,.hour-table li)::after {
+  content:""; pointer-events:none; position:absolute; inset:1px 0 4px; z-index:-1; border-radius:8px;
+  background:linear-gradient(115deg,var(--glaze),var(--efu-card-bg) 42%,var(--glaze));
+  box-shadow:inset 0 1px #fff4,0 1px var(--cut),0 3px var(--glaze),0 4px var(--cut);
+  opacity:.68
+}
+#body-wrap #post .report-data :is(.draw-history li,.hour-table li):is(:hover,:focus-within)::after { opacity:1 }
+#body-wrap :is(.daily table,table.cohorts,.calendar table) .lit-col {
+  background-color:var(--glaze); box-shadow:inset 0 -2px var(--cut)
+}
+@container(max-width:950px) {
+  #body-wrap #post .report-data .daily tbody tr {
+    border:0; gap:3px 6px; padding:4px 7px 9px; border-radius:10px;
+    background:linear-gradient(138deg,var(--glaze),var(--efu-card-bg) 52%);
+    box-shadow:inset 0 1px #fff5,0 1px var(--cut),0 3px var(--glaze),0 4px var(--cut),0 9px 12px -6px #1d345330
+  }
+  #body-wrap #post .report-data .daily tbody td { border:0; position:relative; isolation:isolate; font-variant-numeric:tabular-nums }
+  #body-wrap #post .report-data .daily tbody td::after {
+    position:absolute; content:""; inset:0; border-radius:7px; z-index:-1; pointer-events:none;
+    background:linear-gradient(135deg,var(--efu-card-bg),var(--glaze)); box-shadow:inset 0 1px #fff4,0 1px var(--cut)
+  }
+  #body-wrap #post .report-data .daily tbody td:is(:hover,:focus-within)::after {
+    background:linear-gradient(117deg,var(--glaze),var(--efu-card-bg) 68%,var(--glaze));
+    box-shadow:inset 0 1px #fff6,0 2px var(--cut),0 6px 9px -4px #19305a55
+  }
+}
+@media(prefers-reduced-motion:no-preference) {
+  #body-wrap #post .report-data :is(.daily tbody td,.draw-history li,.hour-table li)::after {
+    transition:transform .45s cubic-bezier(.22,1,.36,1),opacity .3s,box-shadow .3s
+  }
+  #body-wrap #post .report-data :is(.daily tbody td,.draw-history li,.hour-table li):is(:hover,:focus-within)::after {
+    transform:perspective(1000px) rotateX(5deg) rotateY(calc(var(--ry,0deg)*.12)) translateZ(6px)
+  }
+}
+
+)css"
+R"css(
+
+/* Keep hit areas and the scale fixed. Only the artwork and emphasis move. */
+@media (prefers-reduced-motion:no-preference) {
+  #nav .site-page .ico,#page-header #post-cover,.archive-cover .chapter-art,.slide img,.home-center-banner-item img {
+    transition:translate .38s cubic-bezier(.22,1,.36,1),scale .6s var(--ease)
+  }
+  #nav .site-page.lit .ico,#page-header.lit #post-cover,.archive-cover.lit .chapter-art,
+  .slide.lit img,.home-center-left.lit .home-center-banner-item img {
+    translate:var(--pull-x) var(--pull-y)
+  }
+  #nav .site-page:not([aria-current]) {
+    background-image:linear-gradient(currentColor,currentColor);
+    background-repeat:no-repeat; background-position:50% 93%; background-size:0 1px;
+    transition:background-size .32s cubic-bezier(.22,1,.36,1),color .25s,background-color .25s
+  }
+  #nav .site-page:not([aria-current]):is(:hover,:focus-visible) { background-size:65% 1px }
+  #body-wrap :is(.site-page,button,.filmstrip label,summary):active { scale:.98 }
+  #body-wrap .report-data details[open]>:not(summary) { animation:unfold-sheet .34s cubic-bezier(.22,1,.36,1) }
+  @keyframes unfold-sheet { from { opacity:.25; translate:0 -6px } }
+  .report-data details[open] :is(.draw-history,.hour-table)>li:nth-child(-n+6) {
+    animation:place-sheet .42s cubic-bezier(.22,1,.36,1) backwards
+  }
+  @keyframes place-sheet { from { opacity:.45; transform:perspective(900px) translateY(8px) rotateX(-9deg) } }
+  .report-data details[open] :is(.draw-history,.hour-table)>li:nth-child(2) { animation-delay:35ms }
+  .report-data details[open] :is(.draw-history,.hour-table)>li:nth-child(3) { animation-delay:70ms }
+  .report-data details[open] :is(.draw-history,.hour-table)>li:nth-child(4) { animation-delay:105ms }
+  .report-data details[open] :is(.draw-history,.hour-table)>li:nth-child(5) { animation-delay:140ms }
+  .report-data details[open] :is(.draw-history,.hour-table)>li:nth-child(6) { animation-delay:175ms }
+  @supports (animation-timeline:view()) {
+    @keyframes open-landscape { from { clip-path:inset(0 12% 0 0 round 14px) } to { clip-path:inset(0 round 0) } }
+    .recent-post-item .post_cover img,.report-data .still img {
+      animation:open-landscape linear both; animation-timeline:view(); animation-range:entry 0% entry 75%
+    }
+  }
+}
+
 )css";
 
 inline const std::string styles = std::string(solitude).append(reportStyles);
