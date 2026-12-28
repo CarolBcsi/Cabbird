@@ -1,5 +1,7 @@
 # 构建、验证与工具规则
 
+- 2026-12-28 上游蓝源日报 #373 使用现有独立工作树 D:/AzurPro/Cabbird-upstream-daily，分支 pr/kibo-daily-community-20261227。后续获准更新同一 PR 时核实远端 head、最新 upstream/main 并保留现有审查历史。上游 SDK 仅通过 Profile.load 选区，离线用 .temp/dec28/matrix/build373.cmd，分别对 local373、legacy373 与 legacy142 运行解压包。独立抽卡构建选项 CABBIRD_BUILD_STANDALONE_GACHA_TRACKER 开启时核验两个目标，最后恢复 OFF 并核对 cmake_install.cmake，避免旧构建输出混入默认发行包。
+
 - 2026-12-28 游戏外验证由 Agent 负责。离屏测试使用临时宿主的隔离状态目录，兼容旧版读写的插件还要隔离可写的插件包目录。测试前后对照构建包、安装预演和常用包，检查预设、测试导出、日志有无误入。TrialKibo 1.1.3 起 preset_1.cfg 至 preset_4.cfg 在宿主插件状态 out 下，安装目录仅用作旧预设读取来源。不得用测试文件覆盖玩家数据。
 - 补充离线验证位于 .temp/dec28home/rest/safe145/，modal.py 对照 DamageStats 删除确认、取消、Esc 和打开命令及 StoryTools 奖励种类。历史文件生命周期仅使用该目录临时生成的独立战报。TrialKibo 请从当前源码重编 slot.cmd，不运行旧版会写插件目录的缓存夹具。文件对话框分支可模拟选择结果，单独注明系统窗口与游戏内行为的验收范围。
 
