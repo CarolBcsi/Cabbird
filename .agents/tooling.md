@@ -4,7 +4,7 @@
 
 1.4.3 起统一运行 cmake --preset windows-vs2022 和 cmake --build --preset windows-relwithdebinfo --target SpecialKiboDaily。只取 .build/windows-vs2022/package/SpecialKiboDaily，manifest 与 descriptor 同为 cabbird.special-kibo-daily。ZIP 唯一根目录 SpecialKiboDaily，仅交付 DLL、清单、三语、三份区域 Profile 和 gacha-names.json，逐文件对照常用包。沿用宿主 profile.client，旧服务无回调才用 LoadProfile 读取宿主匹配的区域数据，未知不猜测。在 .temp/dec28/matrix 用 build142.cmd 构建 local142.exe 和 legacy142.exe（v1.7.0 头），分别实载同一份解压 DLL。禁止并装或打包 state/config，独立测试不触发上游和 Release。旧个人安装先执行宿主外的身份迁移，下文此前的双 ID 路径仅用于定位历史数据。
 
-用 .temp/dec28/migrate-test.ps1 测预检、冲突、重复、联接点和开关。用 .temp/dec27/share-client/combo.cmd 运行 recover143（误删、损坏、重启及日切）和 legacy143（模拟旧档、迟到回执和击败排除）。personal143 仅在用户要求核对本机现有日服记录时，以 PERSONAL_DAY 和 PERSONAL_INDEX 两个环境变量传入同一角色路径，只读核对。不得打印或提交个人路径、角色或记录。原件不在时不得用模拟记录冒充原件。三语缺档和击败入口用 .temp/dec28/draw-matrix/loss_ui.py 离屏复查。
+用 .temp/dec28/migrate-test.ps1 测预检、冲突、重复、联接点和开关。用 .temp/dec27/share-client/combo.cmd 运行 recover143（误删、损坏、重启及日切）、lost_rewards143（误删后抽卡历史及记忆拆封去重）和 legacy143（模拟旧档、迟到回执和击败排除）。personal143 仅在用户要求核对本机现有日服记录时，以 PERSONAL_DAY 和 PERSONAL_INDEX 两个环境变量传入同一角色路径，只读核对。不得打印或提交个人路径、角色或记录。原件不在时不得用模拟记录冒充原件。三语缺档和击败入口用 .temp/dec28/draw-matrix/loss_ui.py 离屏复查。
 
 在 .temp/dec28/tabs/ 用 suite.cmd 检查外观五合一实际 DLL，interact.py a d 做子窗口往返及伤害统计多场选人，lang.py 检查三语切换、自动识别和保存重载。伤害榜有异步绘制时必须让模拟 Worker 执行完成，空调度器不能证明能切语言。ki.py 与 preview.py 测放生筛选、批选、锁定和取消预览。弹窗连续操作必须保留窗口和弹窗状态。cards.py、route.py 只用离线图鉴卡片和路线快照。检查标题、控件值和请求队列，数值输入含步进键时还需核对焦点和最终保存值。关联夹具在对应 .cmd 中重建。所有脚本只在 .temp 使用。
 
