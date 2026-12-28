@@ -2028,89 +2028,36 @@ struct FlowFigure {
     }
 };
 
-// The IMDb Explorer, episode view (Chris Westlake, Iron Viz 2024).
-// A season becomes six consecutive calendar days. Preserve empty positions.
+// Date, count and publication status are rendered by the server. The glow
+// never represents an extra sample; a missing day is not an observed zero.
 template<class Days,class ReadCount>
 string DailyFlow(const Words& say,const Days& days,ReadCount read) {
     if (days.size()<2 || say.f.day.empty()) return {};
-    using web::figures::Coord;
     const auto end=EndDay(say.f);
     const auto unit=say.f.source==12 ? say(" 抽"," 抽"," 回") :
         say.f.source==13 ? say(" 次"," 次"," 回") : say(" 只"," 隻"," 匹");
-    std::array<Number,30> values;
-    values.fill(-1);
-    Number peak{};
+    Number maximum{};
+    string date;
+    int active=0;
     for (const auto& row:days) {
-        auto back=(end-ParseDate(row.day)).count();
-        if (back<0 || back>=30) continue;
-        values[29-back]=read(row);
-        peak=std::max(peak,read(row));
+        if (row.day>say.f.day || row.day<Day(end-std::chrono::days{29})) continue;
+        if (date.empty() || read(row)>maximum) { maximum=read(row); date=row.day; }
+        ++active;
     }
-    if (!peak) return {};
-    Number step=1;
-    while (step*50<peak) step*=10;
-    step*=1+(peak-1)/(5*step);
-    auto radius=[&](double v){return 90.+66.*v/step;};
-    auto angle=[](double slot){return (slot-15.)*2.4*std::acos(-1.)/180.;};
-    auto point=[&](double i,double r) {
-        return Coord(520+r*std::sin(angle(i)))+" "+Coord(444-r*std::cos(angle(i)));
-    };
-    auto arc=[&](double a,double b,double r,const string& css) {
-        return "<path class="+css+" d=\"M"+point(a,r)+"A"+Coord(r)+" "+Coord(r)+" 0 0 1 "+point(b,r)+"\"/>";
-    };
-    string grid,means,marks;
-    for (int i=0;i<=5;++i) {
-        double r=radius(static_cast<double>(i*step));
-        grid+=arc(0,30,r,"guide")+"<path class=spoke d=\"M"+point(i*6,90)+"L"+point(i*6,420)+"\"/>";
-        for(int side:{-1,1}) {
-            const auto x=520+side*(r*std::sin(angle(30))+10);
-            grid+="<text x=\""+Coord(x)+"\" y=\""+Coord(449-r*std::cos(angle(30)))+
-                "\" text-anchor="+(side<0?"end"s:"start"s)+">"+Format(i*step)+"</text>";
-        }
+    if (active<2 || !maximum) return {};
+    FlowFigure flow;
+    for (int i=29;i>=0;--i) {
+        const auto day=Day(end-std::chrono::days{i});
+        auto entry=std::find_if(days.begin(),days.end(),[&](const auto& row) { return row.day==day; });
+        const auto value=entry==days.end() ? 0 : read(*entry);
+        const auto note=entry==days.end() ? ""s : day+" · "+Format(value)+unit;
+        flow.Add(i==29 || (i<28 && i%7==0) ? day.substr(5) : ""s,value,maximum,note);
     }
-    Number total{};
-    int active{};
-    for(int i=0;i<30;i+=6) {
-        double sum=0;
-        int n=0;
-        for(int j=i;j<i+6;++j) if(values[j]>=0) { sum+=static_cast<double>(values[j]); ++n; total+=values[j]; }
-        if (!n) continue;
-        active+=n;
-        const double avg=sum/n;
-        means+=arc(i+.12,i+5.88,radius(avg),"segment-mean");
-        for(int j=i;j<i+6;++j) {
-            if(values[j]<0) continue;
-            const auto day=Day(end-std::chrono::days{29-j});
-            auto next=say.f;
-            next.period=1;
-            next.day=day;
-            next.from.clear();
-            next.page=1;
-            const auto desc=day+" · "+Format(values[j])+unit+" · "+say("分组均值","分組均值","区間平均")+" "+Decimal(avg,1);
-            marks+="<a href=\""+Url(next,"view")+"\" aria-label=\""+desc+"\" transform=\"translate("+
-                point(j+.5,radius(static_cast<double>(values[j])))+")\"><title>"+desc+"</title><circle r=\"10\" fill=\"transparent\"/>"
-                "<circle class=sample r=\"4\"/></a>";
-        }
-    }
-    if (active<2) return {};
-    auto mean=static_cast<double>(total)/active;
-    auto key=[](int level,const string& label) {
-        string glyph="<svg viewBox=\"0 0 42 42\" aria-hidden=true><path d=\"M2 29Q7 13 30 3L40 36Q33 36 32 41Z\" fill=\"#f5f5f5\" stroke=\"#ddd\"/>";
-        if(level>=2) glyph+="<path class=segment-mean d=\"M9 31Q18 19 33 15\"/>";
-        if(level>=3) glyph+="<path class=overall-mean d=\"M5 30Q16 15 32 10\"/>";
-        if(level>=1) for(int x:{14,23,32}) glyph+="<circle class=sample cx=\""+to_string(x)+"\" cy=\""+to_string(34-x/4)+"\" r=\"2.5\"/>";
-        return "<li>"+glyph+"</svg><span>"+label+"</span></li>";
-    };
-    return "<figure class=episodes><figcaption><b>KIBO <em>EXPLORER</em></b> | "+say("每日记录","每日記錄","日別記録")+
-        " | "+Day(end-std::chrono::days{29})+" – "+say.f.day+"</figcaption><div class=episode-sheet><div class=episode-info>"+
-        to_string(active)+say(" 个公开日"," 個公開日"," 日分")+" <br> "+say("单日最高","單日最高","1 日の最高値")+" "+Format(peak)+unit+
-        " <br> "+say("公开日均值","公開日均值","公開日の平均")+" "+Decimal(mean,1)+unit+"</div>"
-        "<svg class=fan viewBox=\"0 0 900 460\">"+grid+arc(0,30,radius(mean),"overall-mean")+means+marks+"</svg><ul>"+
-        key(0,say("每扇区六天，从左至右","每扇區六天，從左至右","左から各区間 6 日間"))+
-        key(1,say("一点一天，缺测留白","一點一天，缺測留白","各点は 1 日、欠測は空白"))+
-        key(2,say("实线为区间内公开日均值","實線為區間內公開日均值","実線は区間内の公開日の平均"))+
-        key(3,say("虚线为全部公开日均值","虛線為全部公開日均值","破線は全公開日の平均"))+
-        "</ul></div><small>"+say("选中圆点查看当天记录","選中圓點查看當天記錄","点を選んで日別記録へ")+" →</small></figure>";
+    return "<article class=\"hour-plot daily-swell\"><div class=hour-key><strong>"+
+        say("近 30 天的公开记录","近 30 天的公開記錄","直近 30 日の公開データ")+"</strong><span>"+
+        to_string(active)+say(" 个公开日"," 個公開日"," 日分")+"</span><b>"+
+        say("单日最高","單日最高","1 日の最高値")+" · "+date.substr(5)+" · "+Format(maximum)+unit+
+        "</b></div>"+flow.Print("day")+"</article>";
 }
 
 string Trend(const Stats& s) {
@@ -2235,33 +2182,6 @@ string EggRule(const Filter& f, const catalog::Egg& egg) {
     return result;
 }
 
-// 探物志 · 知识星图. The only edges shown are confirmed JP pool membership.
-// Positions are presentation slots, independent of counts and probability.
-string BroodMap(const Filter& f,const catalog::Egg& egg) {
-    if (egg.size<2) return {};
-    const Words say{f};
-    struct Slot { int x,y,depth; };
-    constexpr std::array<Slot,10> slots{{{13,29,63},{28,40,76},{44,28,56},{64,33,62},{83,41,70},
-                                       {15,55,76},{32,64,96},{49,70,100},{66,65,96},{83,58,82}}};
-    string out="<div class=brood-map><header><strong>"+EggName(f,egg.id)+"</strong><span>"+
-        say("日服候选物种 · 位置和大小不表示概率","日服候選物種 · 位置和大小不表示機率",
-            "日本版の候補・位置と大きさは確率と無関係")+"</span></header><div class=constellations>";
-    for(int i=0;i<egg.size;++i) {
-        if (i%10==0) out+="<div class=sky-sheet tabindex=0>";
-        const auto& slot=slots[i%10];
-        const int id=egg.ids[i];
-        auto next=f;
-        next.q.clear();
-        next.species=id;
-        next.page=1;
-        out+="<a style=\"--x:"+to_string(slot.x)+"%;--y:"+to_string(slot.y)+"%;--depth:"+to_string(slot.depth)+
-            "\" href=\""+Url(next,"view")+"\""+(id==f.species ? " aria-current=true"s : ""s)+"><span>"+
-            Name(f,id)+"</span></a>";
-        if(i%10==9 || i+1==egg.size) out+="<small>"+to_string(i/10+1)+" / "+to_string((egg.size+9)/10)+"</small></div>";
-    }
-    return out+"</div></div>";
-}
-
 string EggFilters(const Stats& s) {
     const Words say{s.filter};
     const auto& f = s.filter;
@@ -2299,7 +2219,7 @@ string EggFilters(const Stats& s) {
     out += "</form>";
     if (f.region == "jp") {
         if (const auto* egg = catalog::FindEgg(f.egg)) {
-            out += ("<details class=brood><summary>" + say("日服配置 ·","日服配置 ·","日本版の設定 ・") + " ") + EggRule(f, *egg) + "</summary>"+BroodMap(f,*egg)+"<div class=match>";
+            out += ("<details class=brood><summary>" + say("日服配置 ·","日服配置 ·","日本版の設定 ・") + " ") + EggRule(f, *egg) + "</summary><div class=match>";
             for (int id : egg->Pool()) {
                 auto chosen = f;
                 chosen.species = id;
@@ -2519,65 +2439,6 @@ string SpeciesTile(const Filter& f, const Species& species, std::size_t index) {
     return out;
 }
 
-// Iron Viz 2024 · The IMDb Explorer, opening dashboard. Use only the
-// published species denominators. Do not displace coincident observations.
-string Explorer(const Words& say,const std::vector<const Species*>& list) {
-    const auto& f=say.f;
-    if (Ordinary(f)) return {};
-    Number reports{},events{};
-    double high{};
-    std::vector<const Species*> rows;
-    for (auto* row:list) {
-        const auto& c=row->data;
-        if (!c.reports) continue;
-        const auto n=Hatched(c);
-        events=std::max(events,n);
-        reports=std::max(reports,c.reports);
-        high=std::max(high,static_cast<double>(n)/c.reports);
-        rows.push_back(row);
-        if (rows.size()==250) break;
-    }
-    if(rows.size()<2 || !events) return {};
-    if (std::all_of(rows.begin(),rows.end(),[&](const auto* row) {
-        return row->data.reports==reports && Hatched(row->data)==events;
-    })) return "<p class=note>"+Format(rows.size())+say(" 个物种记录相同，每种"," 個物種記錄相同，每種"," 種の記録が同じです。各種 ")+
-        Format(events)+say(" 只 / "," 隻 / "," 匹 / ")+Format(reports)+say(" 份日报"," 份日報"," 件の日報")+"</p>";
-    const auto scale=std::ceil(high*2)/2;
-    auto amount=say("只数","隻數","個体数");
-    auto papers=say("日报数","日報數","日報数");
-    auto ratio=say("每份日报的只数","每份日報的隻數","日報あたりの個体数");
-    string plot;
-    for (auto* row:rows) {
-        const auto& c=row->data;
-        const auto n=Hatched(c);
-        auto next=f;
-        next.species=row->id;
-        next.page=1;
-        const auto avg=static_cast<double>(n)/c.reports;
-        auto title=Name(f,row->id)+" · "+Format(n)+" / "+Format(c.reports)+" = "+Decimal(avg,2);
-        plot+="<a href=\""+Url(next,"trend")+"\" aria-label=\""+title+"\" style=\"left:"+
-            Decimal(100*avg/scale,4)+"%;--papers:"+Width(c.reports,reports)+";--events:"+Width(n,events)+
-            ";--p:"+Decimal(std::sqrt(Percent(c.reports,reports)),3)+";--e:"+Decimal(std::sqrt(Percent(n,events)),3)+
-            "\"><i></i><span style=\""+(avg>scale*.55?"right:0"s:"left:0"s)+";"+
-            (c.reports>reports/2 || n>events/2 ? "top:100%"s : "bottom:100%"s)+"\">"+title+"</span></a>";
-    }
-    string ticks;
-    for (int i=0;i<=5;++i) ticks+="<span>"+Decimal(scale*i/5,1)+"</span>";
-    return "<div class=explorer><div class=explore-copy><div class=explore-title>KIBO<em>EXPLORER</em></div>"+
-        say("物种图鉴","物種圖鑑","キボ図鑑")+" · "+Format(rows.size())+
-        say(" 个物种"," 個物種"," 種")+"<p>"+
-        say("每个点代表一个物种。越靠右，每份日报中记录的只数越多。选中一个点，查看这个物种的每日变化。",
-            "每個點代表一個物種。越靠右，每份日報中記錄的隻數越多。選中一個點，查看這個物種的每日變化。",
-            "点は種を表し、右ほど日報あたりの個体数が多くなります。点を選ぶとその種の日別推移に移ります。")+
-        "</p><div class=explore-controls><label><input type=checkbox class=vertical>"+say("纵轴","縱軸","縦軸")+
-        "<span>"+papers+"</span><span>"+amount+"</span></label><label><input type=checkbox class=diameter>"+
-        say("点大小","點大小","点の大きさ")+"<span>"+papers+"</span><span>"+amount+"</span></label></div><small>"+
-        say("按下方顺序最多显示 250 种。相同坐标会重合，可在列表里按名称查找。","按下方順序最多顯示 250 種。相同座標會重合，可在清單裡按名稱尋找。",
-            "下の順に最大 250 種。同じ座標の点は重なります。下の一覧で名前を検索できます。")+
-        "</small></div><div class=explore-plot><div class=ordinate><span>"+papers+"</span><span>"+amount+
-        "</span></div>"+plot+"<div class=abscissa>"+ticks+"</div><div class=x-title>"+ratio+"</div></div></div>";
-}
-
 string SpeciesList(const Stats& s) {
     const Words say{s.filter};
     const auto& f = s.filter;
@@ -2623,7 +2484,6 @@ string SpeciesList(const Stats& s) {
         auto y = Score(b->data, f.rank);
         return x != y ? x > y : a->id < b->id;
     });
-    out+=Explorer(say,list);
     constexpr int perPage = 12;
     int count = static_cast<int>(list.size());
     int pages = (count + perPage - 1) / perPage;
