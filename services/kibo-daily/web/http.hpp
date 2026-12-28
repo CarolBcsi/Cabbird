@@ -87,19 +87,29 @@ inline bool Unmodified(const httplib::Request& req, httplib::Response& res, cons
     return false;
 }
 
-inline void Stylesheet(const httplib::Request& req, httplib::Response& res) {
-    static const auto compressed = Gzip(styles, Z_BEST_COMPRESSION);
+inline void Asset(const httplib::Request& req, httplib::Response& res, const std::string& revision,
+                  std::string_view content, const std::string& compressed, const char* mime) {
     res.set_header("Vary", "Accept-Encoding");
-    // Old tabs can request an older stylesheet during a deployment.
-    res.set_header("Cache-Control", req.get_param_value("v") == StyleRevision() ?
+    // Old tabs can request an older revision during a deployment.
+    res.set_header("Cache-Control", req.get_param_value("v")==revision ?
                    "public, max-age=31536000, immutable" : "public, max-age=0, must-revalidate");
-    if (Unmodified(req, res, "W/\"css-" + StyleRevision() + "\"")) return;
-    std::string_view content = styles;
+    if (Unmodified(req,res,"W/\"asset-"+revision+"\"")) return;
     if (!compressed.empty() && AcceptsGzip(req)) {
         res.set_header("Content-Encoding", "gzip");
-        content = compressed;
+        content=compressed;
     }
-    res.set_content(content.data(), content.size(), "text/css; charset=utf-8");
+    res.set_content(content.data(),content.size(),mime);
+}
+
+inline void Stylesheet(const httplib::Request& req, httplib::Response& res) {
+    static const auto compressed=Gzip(styles,Z_BEST_COMPRESSION);
+    Asset(req,res,StyleRevision(),styles,compressed,"text/css; charset=utf-8");
+}
+
+inline void Motion(const httplib::Request& req, httplib::Response& res) {
+    if (MotionAsset().empty()) { res.status=404; return; }
+    static const auto compressed=Gzip(MotionAsset(),Z_BEST_COMPRESSION);
+    Asset(req,res,MotionRevision(),MotionAsset(),compressed,"text/javascript; charset=utf-8");
 }
 
 inline void Report(const httplib::Request& req, httplib::Response& res, bool cacheable,

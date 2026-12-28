@@ -244,7 +244,7 @@ int Run() {
     server.set_write_timeout(15);
     server.set_keep_alive_timeout(5);
     server.set_default_headers({{"X-Content-Type-Options", "nosniff"}});
-    const auto pagePolicy = "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'" +
+    const auto pagePolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'" +
         (origin.empty() ? std::string{} : " " + origin) + guides +
         "; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
     server.set_exception_handler([](const Request&, Response& res, std::exception_ptr error) {
@@ -294,6 +294,7 @@ int Run() {
     });
 
     server.Get("/assets/kibo.css", web::Stylesheet);
+    server.Get("/assets/motion.js", web::Motion);
 #ifdef KIBO_WITH_GUIDES
     if (directory) {
         server.Get(R"(/covers/([0-9]+)-([0-9]+-[0-9]+)\.webp)", [&](const Request& req, Response& res) {

@@ -64,6 +64,7 @@ struct Directory {
     bool japaneseIndex{};
     std::map<int,PoolLabel> jpPools, cnPools;
     std::map<std::pair<Subject,int>,LabelPair> names;
+    std::map<int,std::string> animaIcons; // numeric art keys only, never remote URLs
     std::vector<NewsItem> jpNews, cnNews;
     std::array<std::vector<Film>, channels.size()> films;
 

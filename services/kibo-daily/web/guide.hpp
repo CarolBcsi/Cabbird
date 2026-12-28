@@ -52,13 +52,37 @@ inline bool UpdatePools(Directory& d, std::string_view region, std::string_view 
     return true;
 }
 
+inline bool AnimaKey(std::string_view key) {
+    auto sep=key.find('_');
+    return sep>0 && sep<=8 && sep+1<key.size() && key.size()<=18 &&
+        key.substr(0,sep).find_first_not_of("0123456789")==key.npos &&
+        key.substr(sep+1).find_first_not_of("0123456789")==key.npos;
+}
+
+inline std::string AnimaIcon(const Value& entry) {
+    auto icon=entry.find("icon");
+    if (icon==entry.end() || !icon->is_string()) return {};
+    std::string_view names=icon->get_ref<const std::string&>();
+    constexpr std::string_view prefix="UI/Icon/SoulEssenceB/tex_icon_soulessenceb_";
+    for (;;) {
+        auto end=names.find(',');
+        auto path=names.substr(0,end);
+        if (path.starts_with(prefix) && path.ends_with(".png") && path.size()>prefix.size()+4) {
+            auto key=path.substr(prefix.size(),path.size()-prefix.size()-4);
+            if (AnimaKey(key)) return std::string(key);
+        }
+        if (end==names.npos) return {};
+        names.remove_prefix(end+1);
+    }
+}
+
 // Join each table's numeric ID to its own localized text key. A character
-// and an Anima can use the same number. This index supplies labels only.
+// and an Anima can use the same number. Only the Anima table supplies icon keys.
 inline bool UpdateSubjects(Directory& d, Subject subject, std::string_view table,
                            bool japanese, std::string_view body) {
     if (body.empty()) return false;
     const auto doc=Value::parse(body,nullptr,false);
-    std::map<int,std::string> rows;
+    std::map<int,std::string> rows,icons;
     try {
         if (!doc.is_object() || doc.at("name").get<std::string>()!=table) return false;
         const auto& entries=doc.at("rows");
@@ -74,9 +98,15 @@ inline bool UpdateSubjects(Directory& d, Subject subject, std::string_view table
             auto title=text->get<std::string>();
             if (!Label(title) || title=="0") continue;
             if (!rows.emplace(id,std::move(title)).second) return false;
+            if (subject==Subject::Anima) {
+                auto key=AnimaIcon(entry);
+                if (!key.empty()) icons.emplace(id,std::move(key));
+            }
         }
     } catch (const Value::exception&) { return false; }
     if (rows.empty()) return false;
+    for (const auto& [id,key] : icons)
+        if (japanese || !d.animaIcons.contains(id)) d.animaIcons[id]=key;
     for (auto& [id,title] : rows) {
         auto& pair = d.names[{subject,id}];
         (japanese ? pair.ja : pair.zh)=std::move(title);

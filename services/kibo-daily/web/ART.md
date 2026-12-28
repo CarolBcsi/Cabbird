@@ -29,6 +29,12 @@
 - 插画取自[日服冒险笔记](https://azurpromilia.jp/world/adventure-note)和官方公开的 TapTap 内容。公告核对[日服官网](https://azurpromilia.jp/news/list)与[国服官方动态](https://www.taptap.cn/app/593829/topic?type=official)。日服最多缓存三张压缩预览，最长边 672 像素，单张不超过 96 KiB，缓存在进程内。国际服保留[繁中官网](https://azurpromilia.jimi-global.com/home/)和[韩服公告](https://azurpromilia.nexon.com/news/notice)各自的入口。
 - 影像栏读取日服、繁中、韩服的官方频道公开目录，国服取自官方动态。页面只延迟加载缩略图，点击后再前往来源站播放。语言切换不会改写原文标题。图鉴与卡池在现有数据契约内按编号更新，缺资料时保留可核对的名称或编号。来源改变结构时复核解析器和图源白名单。
 
+## 图形和动效
+
+分类曲线左侧列出各项数量和占比，右侧共用百分比刻度。选中标签可在重叠处突出对应的曲线。时间图按公开日或小时绘制，断点表示没有可公开的值。逐日回放只比较有公开数据的日期。数据和坐标由 C++ 生成，SVG 与 CSS 在浏览器内绘制。图形参考[动廊](https://donglang.linter.top/library/)和 [SVGAnimate](https://svganimate.ai/zh/tools/data-visualization-animation) 的运动表现，自行实现，不加载第三方组件。
+
+同源 [motion.js](motion.js) 负责星尘、光照和离屏休眠。页面安全策略仅允许同源脚本。指针位置只在当前页面短暂参与绘制，不写入存储或发送。关闭脚本后仍可选日期、切换分类、展开明细。减少动态效果时保留静态读数。
+
 ## 核验
 
 比对相同 ID 的中文名、日文名、图片和游戏记录，检查同名异种、来源间名称差异、只有编号的新品以及失效图片。确认网络异常时仍能使用搜索、聚合和读数。公开报表不提供玩家姓名、坐标或单人身份。页面中的演示数据仅用于本机验证，不能进入公开库。

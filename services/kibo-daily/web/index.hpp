@@ -161,6 +161,14 @@ class Index {
                     d->names[{static_cast<Subject>(type),id}]={zh,ja};
                 }
             }
+            if (cache.contains("animaIcons")) {
+                for (const auto& row : cache.at("animaIcons")) {
+                    int id=Id(row.at(0));
+                    auto key=row.at(1).get<std::string>();
+                    if (d->names.contains({Subject::Anima,id}) && AnimaKey(key))
+                        d->animaIcons.emplace(id,std::move(key));
+                }
+            }
             if (cache.contains("news")) {
                 const auto& listNews=cache.at("news");
                 if (!listNews.is_array() || listNews.size()>60) return;
@@ -192,7 +200,7 @@ class Index {
 
             checked_ = Clock::from_time_t(cache.at("checked").get<std::time_t>());
             current_ = std::move(d);
-            if (checked_<=Clock::now() && cache.contains("subjects")) next_=checked_+Hours{24};
+            if (checked_<=Clock::now() && cache.contains("subjects") && cache.contains("animaIcons")) next_=checked_+Hours{24};
         } catch (const Value::exception&) {}
     }
 
@@ -203,6 +211,8 @@ class Index {
         auto& subjects=data["subjects"]=Value::array();
         for (const auto& [key,n] : d.names)
             subjects.push_back(Value::array({static_cast<int>(key.first),key.second,n.zh,n.ja}));
+        auto& icons=data["animaIcons"]=Value::array();
+        for (const auto& [id,key] : d.animaIcons) icons.push_back(Value::array({id,key}));
         auto& news=data["news"]=Value::array();
         for (bool jp : {true,false}) {
             for (const auto& item : jp ? d.jpNews : d.cnNews) {

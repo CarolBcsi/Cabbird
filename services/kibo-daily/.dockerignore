@@ -5,6 +5,7 @@
 !web/
 web/*
 !web/page.cpp
+!web/motion.js
 !web/*.hpp
 !web/lucide.LICENSE
 !web/solitude.LICENSE
