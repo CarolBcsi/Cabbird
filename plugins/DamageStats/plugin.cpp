@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "cabbird/plugin_support/hud_layer.hpp"
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "encounter.hpp"
 #include "report_image.hpp"
 #include "report_motion.hpp"
@@ -46,6 +47,9 @@ using Json = nlohmann::json;
 constexpr std::size_t kRowsPerPage = 100;
 constexpr std::size_t kAllUnits = 6;
 
+enum class ReportLanguage { Simplified, Traditional, Japanese };
+constexpr std::array<const char*,4> kLanguageOptions{"auto","zh-CN","zh-TW","ja-JP"};
+
 struct Document {
     damage_stats::ReportArt::View background{};
     unsigned artwork{},images{},portraits{};
@@ -58,7 +62,7 @@ struct Document {
     std::int64_t previewStart{};
     std::size_t backgroundSeed{};
     std::shared_ptr<const damage_stats::Recording> preview;
-    bool japanese{};
+    ReportLanguage locale{};
     std::optional<damage_stats::AccountHero> portraitAccount;
 };
 
@@ -365,21 +369,30 @@ struct Context {
     int overlay{1}, livePlayer{};
     unsigned fightNumber{};
     float x{3}, y{45}, zoom{1};
-    Json names, japaneseNames;
+    Json names, traditionalNames, japaneseNames;
     std::string hostLocale;
     std::string language{"auto"};
-    std::atomic_bool gameJapanese{}, japanese{};
-    bool UseJapanese() const { return language=="auto" ? gameJapanese.load() : language=="ja-JP"; }
+    std::atomic<ReportLanguage> gameLanguage{}, activeLanguage{};
+    ReportLanguage PreferredLanguage() const {
+        if (language=="auto") return gameLanguage.load();
+        if (language=="ja-JP") return ReportLanguage::Japanese;
+        return language=="zh-TW" ? ReportLanguage::Traditional : ReportLanguage::Simplified;
+    }
     std::atomic<damage_stats::AccountHero> accountHero{};
     std::chrono::steady_clock::time_point nextGameInfo{};
-    const Json& Names() const { return japanese ? japaneseNames : names; }
+    const Json& Catalog(ReportLanguage locale) const {
+        if (locale==ReportLanguage::Japanese) return japaneseNames;
+        return locale==ReportLanguage::Traditional ? traditionalNames : names;
+    }
+    const Json& Names() const { return Catalog(activeLanguage.load()); }
     std::string Format(std::string_view key, std::string_view english,
                        std::span<const std::string_view> args={}) const {
         // The host locale is fixed for this process. For a different in-game
         // locale use the matching package template and the same SDK formatter.
-        const std::string_view locale=japanese ? "ja-JP" : "zh-CN";
+        const auto displayLanguage=activeLanguage.load();
+        const std::string_view locale=kLanguageOptions[1+static_cast<std::size_t>(displayLanguage)];
         if (!hostLocale.empty() && hostLocale!=locale) {
-            const auto& active=Names();
+            const auto& active=Catalog(displayLanguage);
             if (const auto messages=active.find("messages"); messages!=active.end()) {
                 const auto it=messages->find(key);
                 if (it!=messages->end() && it->is_string())
@@ -906,7 +919,7 @@ void CABBIRD_CALL Import(void* raw, CabbirdGenerationHandleV1) noexcept {
         if (result.error == damage_stats::Error::None) {
             document = std::make_shared<Document>();
             document->path = path;
-            document->japanese = c.japanese;
+            document->locale = c.activeLanguage.load();
             document->preview = preview;
             if (preview) {
                 document->previewStart = preview->hits.front().time;
@@ -4904,8 +4917,13 @@ void SetGameLanguage(Context& c,std::string tag) {
         if (ch=='_') ch='-';
         if (ch>='A' && ch<='Z') ch=static_cast<char>(ch+'a'-'A');
     }
-    if (tag=="ja" || tag=="jajp" || tag.starts_with("ja-") || tag=="jp" || tag=="japanese") c.gameJapanese=true;
-    else if (tag=="zh" || tag=="zhcn" || tag=="zhhans" || tag.starts_with("zh-") || tag=="cn" || tag=="chinese") c.gameJapanese=false;
+    if (tag=="ja" || tag=="jajp" || tag.starts_with("ja-") || tag=="jp" || tag=="japanese")
+        c.gameLanguage=ReportLanguage::Japanese;
+    else if (tag=="zhtw" || tag=="zhhant" || tag.starts_with("zh-tw") || tag.starts_with("zh-hk") ||
+             tag.starts_with("zh-hant"))
+        c.gameLanguage=ReportLanguage::Traditional;
+    else if (tag=="zh" || tag=="zhcn" || tag=="zhhans" || tag.starts_with("zh-") || tag=="cn" || tag=="chinese")
+        c.gameLanguage=c.hostLocale=="zh-TW" ? ReportLanguage::Traditional : ReportLanguage::Simplified;
 }
 
 CabbirdStatusV1 CABBIRD_CALL ReadGameInfo(void* raw,const CabbirdIl2CppApiV1* api) noexcept {
@@ -5713,13 +5731,15 @@ void DrawMeter(Context& c) {
         const auto it = std::find_if(history->begin(), history->end(), [&](const auto& f) { return f->number == c.fightNumber; });
         if (it != history->end()) index = static_cast<std::size_t>(it - history->begin());
     }
-    if (Button(c, "history.previous", "Previous encounter", index > 0)) --index;
-    c.ui->same_line(c.ui->user, 0, -1);
-    if (Button(c, "history.next", "Next encounter", index + 1 < count)) ++index;
+    if (count > 1) {
+        if (Button(c, "history.previous", "Previous encounter", index > 0)) --index;
+        c.ui->same_line(c.ui->user, 0, -1);
+        if (Button(c, "history.next", "Next encounter", index + 1 < count)) ++index;
+    }
     const auto* fight = count ? (*history)[index].get() : nullptr;
     c.fightNumber = index + 1 < count ? fight->number : 0;
     if (fight) {
-        c.ui->same_line(c.ui->user, 0, -1);
+        if (count > 1) c.ui->same_line(c.ui->user, 0, -1);
         Text(c, fight->number ? "#" + std::to_string(fight->number) : T(c, "live.last", "Last fight"));
         c.ui->same_line(c.ui->user, 0, -1);
         if (Button(c, "report.open", "Full report")) OpenFightReport(c, fight);
@@ -5736,43 +5756,97 @@ void DrawMeter(Context& c) {
         Cell(c, fight ? Whole(fight->total) : "0");
         c.ui->end_table(c.ui->user);
     }
-    if (Table(c, "live-rank", 5)) {
-        Header(c, {{"column.player", "Player"}, {"column.dps", "DPS"}, {"column.damage", "Damage"},
-                   {"column.share", "Share %"}, {"column.hits", "Hits"}});
-        if (fight) for (const auto& row : fight->rows) {
-            c.ui->table_next_row(c.ui->user);
-            c.ui->table_next_column(c.ui->user);
-            const auto label = PlayerLabel(c, *fight, row) + "###live-person-" + std::to_string(row.player);
-            if (c.ui->button(c.ui->user, StringView(label), 0, 0)) c.livePlayer = row.player;
-            Cell(c, MeterRate(row.total, fight->seconds));
-            Cell(c, Whole(row.total)); Cell(c, Number(100 * row.total / fight->total)); Cell(c, std::to_string(row.hits));
-        }
-        c.ui->end_table(c.ui->user);
-    }
     if (!fight || fight->rows.empty()) return;
-    auto selected = std::find_if(fight->rows.begin(), fight->rows.end(), [&](const auto& row) { return row.player == c.livePlayer; });
-    const auto* person = selected == fight->rows.end() ? LocalRow(*fight,c.live.selfLabel) : &*selected;
-    const auto& player = person ? *person : fight->rows.front();
+    // The host scrolls five-column data tables horizontally below ten em per
+    // column plus padding. Keep the player's damage and share together instead.
+    float width{}, height{}, glyph{}, em{};
+    if (c.ui->get_window_size) c.ui->get_window_size(c.ui->user, &width, &height);
+    if (c.ui->overlay_measure_text)
+        c.ui->overlay_measure_text(c.ui->user, StringView("Ag"), 0, &glyph, &em);
+    const bool stacked = width && width < (em > 0 ? em * 58 + 48 : 800.f);
+    const auto damage = T(c, "column.damage", "Damage");
+    const auto hits = T(c, "column.hits", "Hits");
+    const auto rate = T(c, "column.dps", "DPS");
+    const auto selected = std::find_if(fight->rows.begin(), fight->rows.end(), [&](const auto& row) {
+        return row.player == c.livePlayer;
+    });
+    const auto* person = selected == fight->rows.end() ? LocalRow(*fight, c.live.selfLabel) : &*selected;
+    if (!person) person = &fight->rows.front();
+    if (stacked || Table(c, "live-rank", 5)) {
+        if (!stacked)
+            Header(c, {{"column.player", "Player"}, {"column.dps", "DPS"}, {"column.damage", "Damage"},
+                       {"column.share", "Share %"}, {"column.hits", "Hits"}});
+        for (const auto& row : fight->rows) {
+            if (!stacked) {
+                c.ui->table_next_row(c.ui->user);
+                c.ui->table_next_column(c.ui->user);
+            }
+            const auto label = PlayerLabel(c, *fight, row) + "###live-person-" + std::to_string(row.player);
+            const bool clicked = c.ui->button_selected
+                ? c.ui->button_selected(c.ui->user, StringView(label), 0, 0, &row == person, 1) != 0
+                : c.ui->button(c.ui->user, StringView(label), 0, 0) != 0;
+            if (clicked) {
+                c.livePlayer = row.player;
+                person = &row;
+            }
+            const auto dps = MeterRate(row.total, fight->seconds);
+            const auto share = fight->total > 0 ? Number(100 * row.total / fight->total) : "-";
+            if (stacked) {
+                Wrapped(c, rate + " " + dps + " · " + damage + " " + Whole(row.total) +
+                    (fight->total > 0 ? " (" + share + "%)" : "") + " · " + hits + " " + std::to_string(row.hits));
+            } else {
+                Cell(c, dps);
+                Cell(c, Whole(row.total)); Cell(c, share); Cell(c, std::to_string(row.hits));
+            }
+        }
+        if (!stacked) c.ui->end_table(c.ui->user);
+    }
+    const auto& player = *person;
     Wrapped(c, T(c, "tab.details", "Damage details") + "  ·  " + PlayerLabel(c, *fight, player));
     if (player.latestSkill) {
         c.ui->same_line(c.ui->user, 0, -1);
         Wrapped(c, T(c, "live.recent", "Last skill") + "  " + CatalogLabel(c, "skill", std::to_string(player.latestSkill)));
     }
-    if (!Table(c, "live-damage", 5)) return;
-    Header(c, {{"column.source", "Source"}, {"column.action", "Action"}, {"column.target", "Target"},
-               {"column.damage", "Damage"}, {"column.hits", "Hits"}});
-    for (const auto& [key, detail] : LiveDetails(c,player)) {
-        c.ui->table_next_row(c.ui->user);
-        const auto kind=key.kind==damage_stats::SourceKind::Pet ? "pet" :
-            key.kind==damage_stats::SourceKind::Hero ? "hero" : "";
-        Cell(c,damage_stats::GameName(c.Names(),kind,key.actor));
-        c.ui->table_next_column(c.ui->user);
-        const auto skill=std::to_string(key.skill);
-        if (c.icons.Draw(c.textures,"skill",skill,22)) c.ui->same_line(c.ui->user,0,4);
-        Wrapped(c,CatalogLabel(c,"skill",skill));
-        Cell(c,detail.target.empty() ? "-" : detail.target); Cell(c, Whole(detail.damage)); Cell(c, std::to_string(detail.hits));
+    const auto details = LiveDetails(c, player);
+    if (details.empty()) return;
+    if (!stacked) {
+        if (!Table(c, "live-damage", 5)) return;
+        Header(c, {{"column.source", "Source"}, {"column.action", "Action"}, {"column.target", "Target"},
+                   {"column.damage", "Damage"}, {"column.hits", "Hits"}});
     }
-    c.ui->end_table(c.ui->user);
+    const bool child = stacked && details.size() > 4 && c.ui->begin_child && c.ui->end_child;
+    const bool visible = !child || cabbird::plugins::BeginResponsiveList(c.ui, "live-damage-list", 1);
+    struct EndDetails {
+        const CabbirdUiServiceV1* ui;
+        bool table, child;
+        ~EndDetails() {
+            if (child) ui->end_child(ui->user);
+            if (table) ui->end_table(ui->user);
+        }
+    } end{c.ui, !stacked, child};
+    if (!visible) return;
+    for (const auto& [key, detail] : details) {
+        const auto kind = key.kind == damage_stats::SourceKind::Pet ? "pet" :
+            key.kind == damage_stats::SourceKind::Hero ? "hero" : "";
+        const auto actor = damage_stats::GameName(c.Names(), kind, key.actor);
+        const auto skill = std::to_string(key.skill);
+        const auto target = detail.target.empty() ? "-" : detail.target;
+        if (stacked) c.ui->separator(c.ui->user);
+        else {
+            c.ui->table_next_row(c.ui->user);
+            Cell(c, actor);
+            c.ui->table_next_column(c.ui->user);
+        }
+        if (c.icons.Draw(c.textures, "skill", skill, 22)) c.ui->same_line(c.ui->user, 0, 4);
+        const auto action = CatalogLabel(c, "skill", skill);
+        if (stacked) {
+            Wrapped(c, actor + " · " + action + " · " + T(c, "column.target", "Target") + " " + target);
+            Wrapped(c, damage + " " + Whole(detail.damage) + " · " + hits + " " + std::to_string(detail.hits));
+        } else {
+            Wrapped(c, action);
+            Cell(c, target); Cell(c, Whole(detail.damage)); Cell(c, std::to_string(detail.hits));
+        }
+    }
 }
 void DrawHistory(Context& c, bool busy) {
     const bool opened = c.ui->checkbox(c.ui->user, StringView(T(c, "history.show", "Saved encounters")),
@@ -5950,8 +6024,8 @@ void RemoveExpiredDocuments(Context& c, const std::vector<std::filesystem::path>
 }
 
 void ApplyGameLanguage(Context& c) {
-    const bool requested=c.UseJapanese();
-    if (requested==c.japanese || (requested ? c.japaneseNames : c.names).empty()) return;
+    const auto requested=c.PreferredLanguage();
+    if (requested==c.activeLanguage.load() || c.Catalog(requested).empty()) return;
     // Render is the sole writer of the active labels. Worker jobs that
     // consume them must finish before old textures and sections are retired.
     if (c.painting || (c.nextLive && !c.nextLive->ready)) return;
@@ -5962,7 +6036,7 @@ void ApplyGameLanguage(Context& c) {
     ReleaseBoard(c,c.nextLive);
     ReleaseBoard(c,c.liveBoard);
     ResetSelection(c);
-    c.japanese=requested;
+    c.activeLanguage=requested;
     c.labels=ReportText(c);
     c.live.selfLabel=T(c,"live.self","You");
     c.refreshMatches=true;
@@ -6626,21 +6700,39 @@ void BackgroundMenu(Context& c) {
 }
 
 void LanguageSwitch(Context& c) {
-    Text(c,T(c,"language.title","Language"));
-    const auto option=[&](const char* mode,const std::string& label) {
-        c.ui->same_line(c.ui->user,0,-1);
-        const bool selected=c.language==mode;
-        const bool pressed=c.ui->button_selected
-            ? c.ui->button_selected(c.ui->user,StringView(label),0,0,selected,1)!=0
-            : c.ui->button_enabled(c.ui->user,StringView(label),0,0,!selected)!=0;
-        if (pressed && !selected) {
-            c.language=mode;
+    const std::array<std::string,4> labels{
+        T(c,"language.auto","Auto"), T(c,"language.chinese","Simplified Chinese"),
+        T(c,"language.traditional","Traditional Chinese"), T(c,"language.japanese","Japanese")};
+    if (c.ui->combo) {
+        std::array<CabbirdStringViewV1,4> options{};
+        std::size_t choice{};
+        for (std::size_t i=0;i<labels.size();++i) {
+            options[i]=StringView(labels[i]);
+            if (c.language==kLanguageOptions[i]) choice=i;
+        }
+        float width{}, em{};
+        if (c.ui->overlay_measure_text)
+            c.ui->overlay_measure_text(c.ui->user,StringView("Ag"),0,&width,&em);
+        if (c.ui->set_next_item_width && em>0) c.ui->set_next_item_width(c.ui->user,10*em);
+        if (c.ui->combo(c.ui->user,StringView(T(c,"language.title","Language")+"###stats-language"),
+                        options.data(),options.size(),&choice)) {
+            c.language=kLanguageOptions[choice];
             SavePaths(c);
         }
-    };
-    option("auto",T(c,"language.auto","Auto"));
-    option("zh-CN",T(c,"language.chinese","Chinese"));
-    option("ja-JP",T(c,"language.japanese","Japanese"));
+        return;
+    }
+    Text(c,T(c,"language.title","Language"));
+    for (std::size_t i=0;i<labels.size();++i) {
+        if (i%2) c.ui->same_line(c.ui->user,0,-1);
+        const bool selected=c.language==kLanguageOptions[i];
+        const bool pressed=c.ui->button_selected
+            ? c.ui->button_selected(c.ui->user,StringView(labels[i]),0,0,selected,1)!=0
+            : c.ui->button_enabled(c.ui->user,StringView(labels[i]),0,0,!selected)!=0;
+        if (pressed && !selected) {
+            c.language=kLanguageOptions[i];
+            SavePaths(c);
+        }
+    }
 }
 
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
@@ -6760,7 +6852,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             const auto label=loadingArt ? T(c,"report.loading_art","Loading artwork…") : T(c,"report.save","Export image");
             const bool hasPage=c.activeTab=="tab.overview" ||
                 std::any_of(c.sheets.begin(),c.sheets.end(),[](const auto& page){return page.presented;});
-            const bool ready=!busy && !loadingArt && current.japanese==c.japanese &&
+            const bool ready=!busy && !loadingArt && current.locale==c.activeLanguage.load() &&
                 (!current.portraitAccount || *current.portraitAccount==c.accountHero.load());
             if (c.ui->button_selected ? c.ui->button_selected(c.ui->user,StringView(label),0,0,1,ready && hasPage) :
                 c.ui->button_enabled(c.ui->user,StringView(label),0,0,ready && hasPage))
@@ -6792,7 +6884,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         if (Button(c, "history.next", "Next encounter", !busy && c.selected + 1 < c.history.size())) { CancelReportFollow(c); ++c.selected; ResetSelection(c); }
         const auto& document = *c.history[c.selected];
         const bool accountChanged=document.portraitAccount && *document.portraitAccount!=c.accountHero.load();
-        if ((document.japanese!=c.japanese || accountChanged) && error==damage_stats::Error::None) {
+        if ((document.locale!=c.activeLanguage.load() || accountChanged) && error==damage_stats::Error::None) {
             if (!busy) RequestImport(c,PathUtf8(document.path),document.preview);
             return;
         }
@@ -6866,7 +6958,7 @@ CabbirdStatusV1 BindConfig(Context& c, const CabbirdHostApiV1* host) {
     auto sceneSlots=Json::array({0});
     for (const auto& scene:damage_stats::menuScenes) sceneSlots.push_back(scene.slot);
     const auto schema = Json{{"type", "object"}, {"properties", {{"path", path_schema}, {"destination", path_schema},
-                                                                  {"language", {{"type", "string"}, {"enum", {"auto","zh-CN","ja-JP"}}}},
+                                                                  {"language", {{"type", "string"}, {"enum", kLanguageOptions}}},
                                                                   {"recorder", {{"type", "string"}, {"maxLength", 32}}},
                                                                   {"history_folder", path_schema}, {"image_folder",path_schema}, {"film",path_schema},
                                                                   {"scene_slot",{{"type","integer"},{"enum",sceneSlots}}},
@@ -6978,7 +7070,7 @@ CabbirdStatusV1 BindConfig(Context& c, const CabbirdHostApiV1* host) {
                 }
                 if (json.contains("ambient") && json["ambient"].is_boolean())
                     c.icons.art.ambient=json["ambient"].get<bool>();
-                if (const auto mode=json.find("language"); mode!=json.end() && (*mode=="zh-CN" || *mode=="ja-JP"))
+                if (const auto mode=json.find("language"); mode!=json.end() && (*mode=="zh-CN" || *mode=="zh-TW" || *mode=="ja-JP"))
                     c.language=mode->get<std::string>();
                 if (json.contains("recorder") && json["recorder"].is_string())
                     c.recorder = json["recorder"].get<std::string>();
@@ -7023,7 +7115,8 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
                     c->hostLocale=c->text.Locale();
                     c->names=damage_stats::LoadNames(package / "assets","zh-CN");
                     c->japaneseNames=damage_stats::LoadNames(package / "assets","ja-JP");
-                    c->gameJapanese=c->hostLocale=="ja-JP";
+                    c->traditionalNames=damage_stats::LoadNames(package / "assets","zh-TW");
+                    SetGameLanguage(*c,c->hostLocale);
                     try {
                         c->icons.LoadReportArt(package,c->names);
                     }
@@ -7044,7 +7137,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             !c->scheduler || !c->scheduler->schedule) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         const auto status = BindConfig(*c, host);
         if (!Succeeded(status)) return status;
-        c->japanese=c->UseJapanese();
+        c->activeLanguage=c->PreferredLanguage();
         c->live.selfLabel = T(*c, "live.self", "You");
         c->labels = ReportText(*c);
         if (!damage_stats::IsRecordingId(c->recorder)) {
@@ -7219,7 +7312,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.76"),
+          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.77"),
           Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

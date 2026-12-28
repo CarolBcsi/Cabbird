@@ -37,6 +37,7 @@ struct Context {
     CabbirdGenerationHandleV1 window{},cleanup{};
     CabbirdUnityMethodHookInfoV1 hook{sizeof(hook)}; Method syncMethod{};
     std::atomic<bool> cardsRequested{};
+    bool cardIdsOpen{};
     double cardWait{}, refreshWait{};
     std::atomic<bool> refreshRequested{};
     std::atomic<bool> active{}; bool installNeeded{true};
@@ -325,20 +326,33 @@ struct UiEnd {
     void (CABBIRD_CALL *end)(void*);
     ~UiEnd() { end(ui->user); }
 };
+bool UnknownCard(const CaptureCards& cards) {
+    return cards.fixed && std::find(CardIds.begin(),CardIds.end(),cards.fixed)==CardIds.end();
+}
 void Cards(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& s,bool& changed) {
     c.cardsRequested.store(true);
     auto& cards = s.cards;
-    if (ui->button_enabled(ui->user,StringView(c.text.Text("set.ball_auto","Follow current card, then highest stock")),
-                           0,0,cards.fixed!=0)) {
-        cards.fixed=0;
-        changed=true;
+    const auto automatic=c.text.Text("set.ball_auto","Auto (current card, then highest stock)");
+    if (ui->button_selected
+            ? ui->button_selected(ui->user,StringView(automatic),0,0,!cards.fixed,1)
+            : ui->button_enabled(ui->user,StringView(automatic),0,0,cards.fixed!=0)) {
+        if (cards.fixed) { cards.fixed=0; changed=true; }
     }
-    if (ui->input_uint32(ui->user,StringView(c.text.Text("set.ball_id","Fixed card ID (0 = auto)")),&cards.fixed,1,10)) {
-        cards.fixed=std::min(cards.fixed,99999999u);
-        changed=true;
+    ui->same_line(ui->user,0,6);
+    const auto ids=c.text.Text("card.numbers","Card IDs");
+    if (ui->button_selected
+            ? ui->button_selected(ui->user,StringView(ids),0,0,c.cardIdsOpen,1)
+            : ui->button_enabled(ui->user,StringView(ids),0,0,1))
+        c.cardIdsOpen=!c.cardIdsOpen;
+    if (c.cardIdsOpen) {
+        if (ui->input_uint32(ui->user,StringView(c.text.Text("set.ball_id","Fixed card ID (0 = auto)")),&cards.fixed,1,10)) {
+            cards.fixed=std::min(cards.fixed,99999999u);
+            changed=true;
+        }
+        Input(c,ui,"set.ball_list","Auto card IDs (comma separated)",cards.list,changed);
     }
-    Input(c,ui,"set.ball_list","Auto IDs (comma separated, overrides checkboxes)",cards.list,changed);
-    if (cards.fixed && std::find(CardIds.begin(),CardIds.end(),cards.fixed)==CardIds.end())
+    const auto fixed=std::find(CardIds.begin(),CardIds.end(),cards.fixed);
+    if (cards.fixed && fixed==CardIds.end())
         Print(c,ui,"error.card_id","Enter a listed card ID");
     else if (!cards.fixed && !cards.Mask())
         Print(c,ui,"error.card_list","Use listed IDs separated by commas or spaces");
@@ -350,7 +364,14 @@ void Cards(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& s,b
         c.text.Text("card.1000005","Gilded card"),c.text.Text("card.1000006","Superb card"),
         c.text.Text("card.1000007","Exquisite card"),c.text.Text("card.1000008","Outstanding card"),
         c.text.Text("card.1000009","Flawless card"),c.text.Text("card.1000091","Prismatic card")};
-    ui->text_wrapped(ui->user,StringView(c.text.Text("set.allowed","Click to fix a card, check to allow in auto mode (none = all)")));
+    if (fixed!=CardIds.end()) {
+        const auto slot=fixed-CardIds.begin();
+        ui->text_wrapped(ui->user,StringView(Format(c,"card.fixed","Fixed: {0}. Auto filters apply in auto mode only",{names[slot]})));
+    } else if (cards.list.empty())
+        Print(c,ui,"set.allowed","Pick a name to fix that card. Auto can use all cards if none are checked");
+    else
+        Print(c,ui,"card.override","The ID list controls auto selection. Clear it to use the checkboxes");
+    const auto mask=cards.Mask();
     if (!ui->begin_table(ui->user,StringView("##ksa_cards"),2,CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP,0,0)) return;
     UiEnd table{ui,ui->end_table};
     for (std::size_t i=0;i<CardIds.size();++i) {
@@ -359,16 +380,23 @@ void Cards(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& s,b
         const auto id=std::to_string(CardIds[i]);
         const auto label=(d.stock ? Format(c,"card.stock","{0} x{1}",{names[i],std::to_string((*d.stock)[i])}) : names[i])+"###pick"+id;
         const bool selectedCard = cards.fixed == CardIds[i];
-        if (ui->button_selected
-                ? ui->button_selected(ui->user,StringView(label),0,0,selectedCard,!selectedCard)
-                : ui->button_enabled(ui->user,StringView(label),0,0,!selectedCard)) {
+        const auto pressed=ui->button_selected
+            ? ui->button_selected(ui->user,StringView(label),0,0,selectedCard,1)
+            : ui->button_enabled(ui->user,StringView(label),0,0,!selectedCard);
+        if (pressed && !selectedCard) {
             cards.fixed=CardIds[i];
             changed=true;
         }
         ui->table_next_column(ui->user);
         const auto bit=1u<<i;
+        if (!cards.list.empty()) {
+            const auto state=(mask & bit) ? c.text.Text("card.in_list","In list") : c.text.Text("card.not_listed","Not listed");
+            ui->text_wrapped(ui->user,StringView(c.cardIdsOpen ? state+"  "+id : state));
+            continue;
+        }
+        const auto allow=c.text.Text("card.allow","Allow in auto")+(c.cardIdsOpen ? "  "+id : "")+"###allow-card-"+id;
         int selected=(cards.allowed & bit)!=0;
-        if (ui->checkbox(ui->user,StringView(id),&selected)) {
+        if (ui->checkbox(ui->user,StringView(allow),&selected)) {
             cards.allowed = selected ? cards.allowed|bit : cards.allowed&~bit;
             changed=true;
         }
@@ -728,6 +756,7 @@ void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1* ui) noexcept {
                     auto document = Document(s);
                     document.update(c.pendingOverride);
                     s = ParseSettings(document.dump());
+                    c.cardIdsOpen=!s.cards.list.empty() || UnknownCard(s.cards);
                     changed = true;
                     c.importState = Context::Import::Applied;
                 }
@@ -811,6 +840,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host,void** output) no
         if((Succeeded(result)||result.code==CABBIRD_STATUS_V1_BUFFER_TOO_SMALL)&&size&&size<=16384&&version==ConfigVersion){
             std::string document(size,'\0');result=c->config->read(c->config->user,StringView(ConfigId),&version,{reinterpret_cast<std::uint8_t*>(document.data()),document.size()},&size);
             if(!Succeeded(result)||size>document.size()||version!=ConfigVersion)return Status(CABBIRD_STATUS_V1_FAILED);document.resize(size);c->settings=ParseSettings(document);
+            c->cardIdsOpen=!c->settings.cards.list.empty() || UnknownCard(c->settings.cards);
         }else if(result.code!=CABBIRD_STATUS_V1_NOT_FOUND)return Status(CABBIRD_STATUS_V1_FAILED);
         c->saves.Bind(host,c->config,ConfigId,ConfigVersion);*output=c.release();return Ok();
     }catch(...){return Status(CABBIRD_STATUS_V1_FAILED);}
@@ -840,5 +870,5 @@ void CABBIRD_CALL Unload(void* raw) noexcept {try{delete static_cast<Context*>(r
 }
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor){
     if(!descriptor||descriptor->struct_size<sizeof(*descriptor)||descriptor->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
-    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / z1364525045 / Stars426 / CarolBicsi"),StringView("1.2.3"),Load,Start,Stop,Unload,Update,Draw};return Ok();
+    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / z1364525045 / Stars426 / CarolBicsi"),StringView("1.2.4"),Load,Start,Stop,Unload,Update,Draw};return Ok();
 }

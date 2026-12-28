@@ -2754,7 +2754,32 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui, bool protection = fal
         return ui->button_selected(ui->user, StringView(label), cell, 0.0f, selected, 1) != 0;
     };
 
+    const bool measure = ui->struct_size >= offsetof(CabbirdUiServiceV1, overlay_measure_text)
+        + sizeof(ui->overlay_measure_text) && ui->overlay_measure_text;
+    float glyph{}, em{};
+    if (measure) ui->overlay_measure_text(ui->user, StringView("Ag"), 0, &glyph, &em);
+    const auto labelWidth = [&](const std::string& value) {
+        float size{}, line{};
+        if (measure) ui->overlay_measure_text(ui->user, StringView(value), 0, &size, &line);
+        return size;
+    };
+    const bool compact = width < (em > 0 ? 66 * em : 860.f);
+    const auto lockDelay = [&] {
+        if (ui->input_uint32) {
+            // The pause is read by the batch on every step, so it may be
+            // changed while the batch runs.
+            auto delay = c.uiLockDelayMs;
+            if (ui->set_next_item_width) ui->set_next_item_width(ui->user, width * 0.45f);
+            if (ui->input_uint32(ui->user, StringView(c.labelLockDelay), &delay, 100, 1000)) {
+                if (delay >= 300 && delay <= 10000) {
+                    c.uiLockDelayMs = delay;
+                    PublishAsk(c);
+                }
+            }
+        }
+    };
     if (protection) {
+        lockDelay();
         DrawProtection(c, ui, *view, width, groupButton);
         return;
     }
@@ -2806,8 +2831,16 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui, bool protection = fal
         c.releasePage = 0;
         c.releaseScanRequested.store(true, std::memory_order_release);
     }
-    if (!view->status.empty()) wrap(ui->user, StringView(view->status));
+    if (!view->status.empty()) {
+        if (ui->same_line && em > 0 && stage != "locking" &&
+            labelWidth(c.labelScanPets) + labelWidth(view->status) + 3 * em < width - 56.f)
+            ui->same_line(ui->user, 0, 8);
+        wrap(ui->user, StringView(view->status));
+    }
     if (c.releaseRules.safetyOnly) wrap(ui->user, StringView(c.labelSafetyOnlyActive));
+    // Before the first scan there is nothing to select. Keep active batch
+    // controls, warnings and the preview available while the view updates.
+    if (view->rows.empty() && canScan && !c.unlockArmed && !c.releasePreview.open) return;
     if (stage == "locking") {
         if (ui->same_line) ui->same_line(ui->user, 0.0f, 6.0f);
         if (ui->button(ui->user, StringView(c.labelLockStop), 0.0f, 0.0f))
@@ -2848,11 +2881,7 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui, bool protection = fal
                     "{0} pets that are already kept are not given away", arguments);
             }
         }
-        if (c.releaseLockFilter == 0 && !c.releaseBlockedLabel.empty()) {
-            wrap(ui->user, StringView(c.releaseBlockedLabel));
-        }
         const auto& label = c.releaseLabel;
-        if (ui->same_line && view->status.empty() && stage != "locking") ui->same_line(ui->user, 0.0f, 6.0f);
         const bool previewPressed = ui->button_enabled
             ? ui->button_enabled(ui->user, StringView(label), 0.0f, 0.0f, canRelease) != 0
             : canRelease && ui->button(ui->user, StringView(label), 0.0f, 0.0f);
@@ -3013,7 +3042,10 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui, bool protection = fal
             if (ui->button_enabled) return ui->button_enabled(ui->user, StringView(label), 0.0f, 0.0f, enabled) != 0;
             return enabled && ui->button(ui->user, StringView(label), 0.0f, 0.0f) != 0;
         };
-        if (ui->same_line && width >= 520 && !c.releaseRules.safetyOnly)
+        const bool fitActions = em > 0
+            ? labelWidth(c.releaseLabel) + labelWidth(c.lockLabel) + labelWidth(c.unlockLabel) + 6 * em < width - 48.f
+            : width >= 520;
+        if (ui->same_line && fitActions && !c.releaseRules.safetyOnly)
             ui->same_line(ui->user, 0.0f, 6.0f);
         if (button(c.lockLabel, ready && toLock != 0)) send(true);
         if (ui->same_line) ui->same_line(ui->user, 0.0f, 6.0f);
@@ -3034,18 +3066,9 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui, bool protection = fal
                 }
             }
         }
-        if (ui->input_uint32) {
-            // The pause is read by the batch on every step, so it may be
-            // changed while the batch runs.
-            auto delay = c.uiLockDelayMs;
-            if (ui->set_next_item_width) ui->set_next_item_width(ui->user, width * 0.45f);
-            if (ui->input_uint32(ui->user, StringView(c.labelLockDelay), &delay, 100, 1000)) {
-                if (delay >= 300 && delay <= 10000) {
-                    c.uiLockDelayMs = delay;
-                    PublishAsk(c);
-                }
-            }
-        }
+        if (!c.releaseRules.safetyOnly && c.releaseLockFilter == 0 && !c.releaseBlockedLabel.empty())
+            wrap(ui->user, StringView(c.releaseBlockedLabel));
+        if (!compact || stage == "locking") lockDelay();
         if (c.unlockArmed) {
             wrap(ui->user, StringView(c.labelUnlockWarning));
             if (c.unlockKeepCount != keep) {
@@ -3071,15 +3094,46 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui, bool protection = fal
         int filter = c.releaseTierFilter;
         int lockFilter = c.releaseLockFilter;
         bool changed = false;
-        if (ui->button_selected) {
-            // The buttons of the filter, one for the whole list and one for
-            // every tier of it.  Every one of them says how many there are.
-            // The words come from the picture, for the window must not make
-            // a word of its own every frame.
+        const bool picker = ui->struct_size >= offsetof(CabbirdUiServiceV1, combo) + sizeof(ui->combo) && ui->combo;
+        const bool canHover = ui->struct_size >= offsetof(CabbirdUiServiceV1, item_hover_fraction) +
+            sizeof(ui->item_hover_fraction) && ui->item_hover_fraction;
+        const HelpEntry* hovered{};
+        if (picker && compact) {
+            std::array<CabbirdStringViewV1, 6> groups{};
+            std::array<CabbirdStringViewV1, 3> locks{};
+            for (std::size_t i = 0; i < groups.size(); ++i) groups[i] = StringView(view->filterLabels[i]);
+            auto slot = static_cast<std::size_t>(filter + 1);
+            auto state = static_cast<std::size_t>(lockFilter);
+            // In a small window the two current values are self-describing
+            // (for example "Safe 12" and "Unlocked 8"). Keep them beside
+            // each other only if the longest option also fits.
+            const float fieldWidth = (width - 62.f) * .5f;
+            const auto fits = [&](const std::string& option) {
+                return labelWidth(option) + 3 * em <= fieldWidth;
+            };
+            const bool pair = em > 0 && ui->set_next_item_width && ui->same_line &&
+                std::ranges::all_of(view->filterLabels, fits) && std::ranges::all_of(view->lockFilterLabels[slot], fits);
+            const auto groupLabel = pair ? "###release-group" : c.text.Text("release.group", "Category") + "###release-group";
+            const auto lockLabel = pair ? "###release-lock" : c.text.Text("release.lock_filter", "Lock status") + "###release-lock";
+            if (pair) ui->set_next_item_width(ui->user, fieldWidth);
+            if (ui->combo(ui->user, StringView(groupLabel), groups.data(), groups.size(), &slot)) {
+                filter = static_cast<int>(slot) - 1;
+                changed = true;
+            }
+            float fraction{};
+            if (canHover && ui->item_hover_fraction(ui->user, &fraction))
+                hovered = &c.helps[static_cast<std::size_t>(HelpSlot::filterAll) + slot];
+            for (std::size_t i = 0; i < locks.size(); ++i) locks[i] = StringView(view->lockFilterLabels[slot][i]);
+            if (pair) {
+                ui->same_line(ui->user, 0, 6);
+                ui->set_next_item_width(ui->user, fieldWidth);
+            }
+            if (ui->combo(ui->user, StringView(lockLabel), locks.data(), locks.size(), &state)) {
+                lockFilter = static_cast<int>(state);
+                changed = true;
+            }
+        } else if (ui->button_selected) {
             const int columns = width >= 860 ? 6 : width >= 490 ? 3 : 2;
-            const bool canHover = ui->struct_size >= offsetof(CabbirdUiServiceV1, item_hover_fraction) +
-                sizeof(ui->item_hover_fraction) && ui->item_hover_fraction;
-            const HelpEntry* hovered{};
             for (int slot = 0; slot < 6; ++slot) {
                 const int value = slot - 1;
                 if (groupButton(view->filterLabels[slot], slot, columns, filter == value) && filter != value) {
@@ -3090,7 +3144,6 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui, bool protection = fal
                 if (canHover && ui->item_hover_fraction(ui->user, &fraction))
                     hovered = &c.helps[static_cast<std::size_t>(HelpSlot::filterAll) + slot];
             }
-            if (hovered) wrap(ui->user, StringView(hovered->text));
             for (int value = 0; value < 3; ++value) {
                 if (groupButton(view->lockFilterLabels[filter + 1][value], value, 3, lockFilter == value) &&
                     lockFilter != value) {
@@ -3099,6 +3152,7 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui, bool protection = fal
                 }
             }
         }
+        if (hovered) wrap(ui->user, StringView(hovered->text));
         // The button that chooses every pet of the list that is shown, and
         // the one that takes the choice away again.
         //
@@ -3200,11 +3254,14 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui, bool protection = fal
             if (ui->same_line) ui->same_line(ui->user, 0, 6);
             if (ui->set_next_item_width) ui->set_next_item_width(ui->user, 60);
             auto page = static_cast<std::uint32_t>(c.releasePage + 1);
-            if (ui->input_uint32(ui->user, StringView(c.pageJump), &page, 0, 0)
+            const auto label = compact ? "/ " + std::to_string(pages) + "###release-page" : c.pageJump;
+            if (ui->input_uint32(ui->user, StringView(label), &page, 0, 0)
                     && page > 0 && page <= pages) c.releasePage = page - 1;
         }
-        if (ui->same_line && width >= 420) ui->same_line(ui->user, 0, 6);
-        wrap(ui->user, StringView(std::to_string(c.releasePage + 1) + " / " + std::to_string(pages)));
+        if (!compact || !ui->input_uint32) {
+            if (ui->same_line && width >= 420) ui->same_line(ui->user, 0, 6);
+            wrap(ui->user, StringView(std::to_string(c.releasePage + 1) + " / " + std::to_string(pages)));
+        }
     } else if (!count && !view->rows.empty()) {
         wrap(ui->user, StringView(c.noMatches));
     }
@@ -3265,7 +3322,7 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui, bool protection = fal
             }
             for (const auto* cell : {&row.name, &row.gradeText, &row.lockText, &row.tierText, &row.laborText}) {
                 if (table) ui->table_next_column(ui->user);
-                else if (cell->empty()) continue;
+                else if (cell->empty() || (cell == &row.laborText && *cell == "-")) continue;
                 else if ((cell == &row.gradeText || cell == &row.lockText) && ui->same_line)
                     ui->same_line(ui->user, 0.0f, 6.0f);
                 wrap(ui->user, StringView(*cell));
@@ -4331,7 +4388,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {nullptr, 0}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-                   StringView(kId), StringView(kName), StringView("Cabbird / Sakuya / tiankongmax / CarolBicsi"), StringView("1.0.2"),
+                   StringView(kId), StringView(kName), StringView("Cabbird / Sakuya / tiankongmax / CarolBicsi"), StringView("1.0.3"),
                    Load, Start, Stop, Unload, Update, Draw};
     return Success();
 }

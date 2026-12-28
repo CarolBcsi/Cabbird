@@ -278,6 +278,8 @@
     "export.waiting": "遊戲資料載入完成後將繼續匯出",
     "export.read_goods": "物品資料讀取失敗，請重新匯出",
     "export.read_pets": "奇波資料讀取失敗，請重新匯出",
-    "export.directory": "匯出目錄無法使用，請檢查路徑和目錄權限"
+    "export.directory": "匯出目錄無法使用，請檢查路徑和目錄權限",
+    "release.group": "奇波分類",
+    "release.lock_filter": "鎖定狀態"
   }
 }

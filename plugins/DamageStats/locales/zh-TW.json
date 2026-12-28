@@ -4,7 +4,8 @@
   "messages": {
     "language.title": "語言",
     "language.auto": "自動",
-    "language.chinese": "中文",
+    "language.chinese": "简体中文",
+    "language.traditional": "繁體中文",
     "language.japanese": "日本語",
     "report.preview": "戰鬥快照",
     "report.open": "完整戰報",

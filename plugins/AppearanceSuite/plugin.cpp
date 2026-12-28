@@ -1,6 +1,7 @@
 #include "../AppearanceTools/combined_components.hpp"
 #include "../AppearanceTools/extra_components.hpp"
 #include "cabbird/sdk/cpp.hpp"
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -83,11 +84,26 @@ bool AppearanceNavigation::Header(const CabbirdUiServiceV1* ui) {
     } else {
         float width{}, height{};
         if (ui->get_window_size) ui->get_window_size(ui->user, &width, &height);
-        // button_selected wraps translated labels; leave padding and scrollbar room.
-        const bool pairs = width >= 420.f && ui->same_line && ui->button_selected;
+        // Reserve space for the window padding and scroll bar. Size the
+        // links using the translated titles, not their hidden widget IDs.
+        float cell = 172.f;
+        if (ui->struct_size >= offsetof(CabbirdUiServiceV1, overlay_measure_text) + sizeof(ui->overlay_measure_text) &&
+            ui->overlay_measure_text) {
+            cell = 0;
+            for (std::size_t i = 1; i < count; ++i) {
+                const auto label = std::string_view(links[i]).substr(0, links[i].find("###"));
+                float labelWidth{}, em{};
+                ui->overlay_measure_text(ui->user, StringView(label), 0, &labelWidth, &em);
+                cell = (std::max)(cell, labelWidth + 2 * em);
+            }
+        }
+        const auto available = width - 56.f;
+        const auto columns = !ui->same_line || !ui->button_selected ? 1 :
+            available >= 4 * cell + 24 ? 4 : available >= 2 * cell + 8 ? 2 : 1;
+        const float size = columns == 1 ? -1.f : (available - 8.f * (columns - 1)) / columns;
         for (std::size_t i = 1; i < count; ++i) {
-            if (pairs && i % 2 == 0) ui->same_line(ui->user, 0, 8.f);
-            if (button(i, pairs ? (width - 56.f) * .5f : -1.f)) return false;
+            if ((i - 1) % columns) ui->same_line(ui->user, 0, 8.f);
+            if (button(i, size)) return false;
         }
     }
     ui->separator(ui->user);
@@ -252,7 +268,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView("carolbicsi.appearance-suite"),cabbird::sdk::StringView("Appearance Suite (5-in-1)"),
-        cabbird::sdk::StringView("Cabbird / DayDreamerDD / Lazarites / 1pineappleduck / Sakuya / Nemophila / LeiACcccc / CarolBicsi"),cabbird::sdk::StringView("1.4.0"),
+        cabbird::sdk::StringView("Cabbird / DayDreamerDD / Lazarites / 1pineappleduck / Sakuya / Nemophila / LeiACcccc / CarolBicsi"),cabbird::sdk::StringView("1.4.1"),
         Load,Start,Stop,Unload,Update,Draw};
     return cabbird::sdk::Ok();
 }

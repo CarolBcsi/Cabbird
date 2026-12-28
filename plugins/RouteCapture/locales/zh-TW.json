@@ -467,6 +467,9 @@
     "near.full": "名單已滿，在「名單」中移除後才能繼續新增",
     "targets.added": "已新增 {0}",
     "catalog.last": "上次查詢為 {0}",
-    "route.replace_list": "將按路線重建{0}，同名奇波會從另一份名單移除"
+    "route.replace_list": "將按路線重建{0}，同名奇波會從另一份名單移除",
+    "mode.title": "模式",
+    "header.details": "本輪詳情",
+    "header.counts": "捕捉成功 {0} · 擊殺 {1}"
   }
 }

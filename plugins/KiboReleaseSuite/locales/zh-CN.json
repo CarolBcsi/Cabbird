@@ -278,6 +278,8 @@
     "export.waiting": "游戏数据加载完成后将继续导出",
     "export.read_goods": "物品数据读取失败，请重新导出",
     "export.read_pets": "奇波数据读取失败，请重新导出",
-    "export.directory": "导出目录不可用，请检查路径和目录权限"
+    "export.directory": "导出目录不可用，请检查路径和目录权限",
+    "release.group": "奇波分类",
+    "release.lock_filter": "锁定状态"
   }
 }

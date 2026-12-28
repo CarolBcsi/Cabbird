@@ -71,7 +71,7 @@ constexpr bool kRoute = false;
 constexpr std::string_view kContract = "sakuya.capture.v1", kId = "sakuya.capture", kName = "Capture",
                            kConfigId = "capture-settings", kWindowId = "azur-capture";
 #endif
-constexpr std::string_view kVersion = route_capture::kWorkKibo ? "0.1.7" : route_capture::kBossKibo ? "0.1.6" : "0.4.13";
+constexpr std::string_view kVersion = route_capture::kWorkKibo ? "0.1.7" : route_capture::kBossKibo ? "0.1.6" : "0.4.14";
 // The builds whose stops come from a fixed choice instead of the route planner and the name lists.
 constexpr bool kFixedRoute = route_capture::kWorkKibo || route_capture::kBossKibo;
 constexpr std::string_view kAuthor = route_capture::kWorkKibo ? "Sakuya, Lienchu / KaynXu / Stars426 / CarolBicsi" : route_capture::kBossKibo
@@ -447,7 +447,7 @@ struct Context {
     azur::KiboCatalog catalog;                              // immutable after Load
     std::unordered_map<std::string, std::string> zh_of_ja;  // immutable after Load
     std::map<std::uint32_t, std::string> catalog_names;  // same species IDs as LookupDex
-    bool choosing_species{};
+    bool choosing_species{}, runDetails{};
     std::array<char, kNameBytes> species_input{};
 #if defined(AZUR_WORK_KIBO)
     std::vector<route_capture::WorkKibo> work;              // immutable after Load
@@ -2227,8 +2227,20 @@ void DrawHeader(Context& c, const Json& snap) {
     } else if (Button(c, c.w.Text("button.start", "Start") + "##run", blocked.empty())) {
         c.enabled_ui = true;
     }
+    float glyph{}, em{};
+    if constexpr (!kFixedRoute) {
+        if (c.ui->struct_size >= offsetof(CabbirdUiServiceV1, combo) + sizeof(c.ui->combo) &&
+            c.ui->combo && c.ui->set_next_item_width && c.ui->overlay_measure_text)
+            c.ui->overlay_measure_text(c.ui->user, StringView("Ag"), 0, &glyph, &em);
+    }
+    const bool compact = em > 0 && width < 54 * em;
+    const auto& stats = snap.contains("stats") && snap["stats"].is_object() ? snap["stats"] : Empty();
+    const bool counted = Num(stats, "attempt") > 0 || Num(snap, "killCount") > 0;
+    const auto& upkeep = snap.contains("upkeep") && snap["upkeep"].is_object() ? snap["upkeep"] : Empty();
+    const bool hasUpkeep = Num(upkeep, "released") > 0 || Num(upkeep, "craftRequested") > 0;
+    const auto ball = static_cast<std::uint32_t>(Num(snap, "ball"));
     // BossKibo: the status of the last pass stays after the run ends; a stop clears it.
-    if ((v.running || route_capture::kBossKibo) && !v.status.empty()) {
+    if (!compact && (v.running || route_capture::kBossKibo) && !v.status.empty()) {
         if (width >= 460) SameLine(c);
         Text(c, v.status);
     }
@@ -2237,9 +2249,29 @@ void DrawHeader(Context& c, const Json& snap) {
         const std::array<std::string, 5> names{c.w.Text("mode.near", "Nearby"), c.w.Text("mode.map", "Whole map"),
             c.w.Text("mode.dex", "Dex unfinished"), c.w.Text("mode.list", "List"), c.w.Text("mode.route", "Route")};
         constexpr std::array<int, 5> modes{0, 1, 2, 4, 5};
-        for (std::size_t i = 0; i < modes.size(); ++i) {
-            if (i) SameLine(c);
-            if (Selected(c, names[i] + "##mode" + std::to_string(i), Traversal(s.mode) == modes[i])) s.mode = modes[i];
+        if (compact) {
+            std::array<CabbirdStringViewV1, modes.size()> choices{};
+            std::size_t choice{};
+            for (std::size_t i = 0; i < modes.size(); ++i) {
+                choices[i] = StringView(names[i]);
+                if (Traversal(s.mode) == modes[i]) choice = i;
+            }
+            SameLine(c);
+            c.ui->set_next_item_width(c.ui->user, 9 * em);
+            const auto label = c.w.Text("mode.title", "Mode") + "###route-mode";
+            if (c.ui->combo(c.ui->user, StringView(label), choices.data(), choices.size(), &choice))
+                s.mode = modes[choice];
+            if (counted || hasUpkeep || (ball && !v.running)) {
+                if (width > 21 * em + 48) SameLine(c);
+                if (Selected(c, c.w.Text("header.details", "Run details") + "###route-details", c.runDetails))
+                    c.runDetails = !c.runDetails;
+            }
+            if (v.running && !v.status.empty()) Text(c, v.status);
+        } else {
+            for (std::size_t i = 0; i < modes.size(); ++i) {
+                if (i) SameLine(c);
+                if (Selected(c, names[i] + "##mode" + std::to_string(i), Traversal(s.mode) == modes[i])) s.mode = modes[i];
+            }
         }
     }
 #if defined(AZUR_BOSS_KIBO)
@@ -2263,17 +2295,19 @@ void DrawHeader(Context& c, const Json& snap) {
         Text(c, c.w.Format("overview.target", "Target: {0}  dex {1}",
             {Display(c, Str(target, "name")), target.contains("dex") && target["dex"].is_number()
                 ? std::to_string(target["dex"].get<int>()) : std::string("?")}));
-    const auto ball = static_cast<std::uint32_t>(Num(snap, "ball"));
-    if (ball) Text(c, c.w.Format("header.card", "Card: {0} x{1}",
+    const bool details = !compact || c.runDetails;
+    if (ball && (v.running || details)) Text(c, c.w.Format("header.card", "Card: {0} x{1}",
         {CardName(c, ball), std::to_string(static_cast<int>(Num(snap, "ballCount")))}));
     // Keep the counters together when they fit and allow the summary to wrap.
-    const auto& stats = snap.contains("stats") && snap["stats"].is_object() ? snap["stats"] : Empty();
-    const std::array<std::string, 4> cells{
-        c.w.Format("stat.attempt", "Attempts {0}", {std::to_string(static_cast<int>(Num(stats, "attempt")))}),
-        c.w.Format("stat.ok", "Caught {0}", {std::to_string(static_cast<int>(Num(stats, "ok")))}),
-        c.w.Format("stat.fail", "Failed {0}", {std::to_string(static_cast<int>(Num(stats, "fail")))}),
-        c.w.Format("stat.kill", "Killed {0}", {std::to_string(static_cast<int>(Num(snap, "killCount")))})};
-    if (Num(stats, "attempt") > 0 || Num(snap, "killCount") > 0) {
+    if (counted && !details) {
+        Text(c, c.w.Format("header.counts", "Caught {0} · Killed {1}",
+            {std::to_string(static_cast<int>(Num(stats, "ok"))), std::to_string(static_cast<int>(Num(snap, "killCount")))}));
+    } else if (counted) {
+        const std::array<std::string, 4> cells{
+            c.w.Format("stat.attempt", "Attempts {0}", {std::to_string(static_cast<int>(Num(stats, "attempt")))}),
+            c.w.Format("stat.ok", "Caught {0}", {std::to_string(static_cast<int>(Num(stats, "ok")))}),
+            c.w.Format("stat.fail", "Failed {0}", {std::to_string(static_cast<int>(Num(stats, "fail")))}),
+            c.w.Format("stat.kill", "Killed {0}", {std::to_string(static_cast<int>(Num(snap, "killCount")))})};
         std::string summary;
         for (const auto& cell : cells) {
             if (!summary.empty()) summary += " · ";
@@ -2281,13 +2315,12 @@ void DrawHeader(Context& c, const Json& snap) {
         }
         Text(c, summary);
     }
-    if (const auto upkeep = snap.find("upkeep"); upkeep != snap.end() && upkeep->is_object()) {
-        const auto released = upkeep->value("released", std::uint64_t{});
-        const auto requested = upkeep->value("craftRequested", std::uint64_t{});
-        const auto observed = upkeep->value("bagIncrease", std::uint64_t{});
-        if (released || requested)
-            Text(c, c.w.Format("stat.upkeep", "Released {0} | Cards requested {1} | Observed bag increase {2}",
-                                  {std::to_string(released), std::to_string(requested), std::to_string(observed)}));
+    if (details && hasUpkeep) {
+        const auto released = upkeep.value("released", std::uint64_t{});
+        const auto requested = upkeep.value("craftRequested", std::uint64_t{});
+        const auto observed = upkeep.value("bagIncrease", std::uint64_t{});
+        Text(c, c.w.Format("stat.upkeep", "Released {0} | Cards requested {1} | Observed bag increase {2}",
+                           {std::to_string(released), std::to_string(requested), std::to_string(observed)}));
     }
     if (!v.error.empty()) Text(c, "! " + v.error);
     if (!c.route_message.empty()) Text(c, c.route_message);

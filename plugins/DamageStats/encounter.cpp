@@ -2094,7 +2094,10 @@ Json LoadNames(const std::filesystem::path& assets, std::string_view locale) {
     if (!stream) return {};
     auto names = Json::parse(stream, nullptr, false);
     if (!names.is_object()) return {};
-    std::ifstream uiFile(assets.parent_path() / "locales" / (locale=="ja-JP" ? "ja-JP.json" : "zh-CN.json"));
+    // Traditional UI strings have their own catalog. Game data names use
+    // the shared Chinese asset set where only one official name is available.
+    const auto messages=locale=="ja-JP" ? "ja-JP.json" : locale=="zh-TW" ? "zh-TW.json" : "zh-CN.json";
+    std::ifstream uiFile(assets.parent_path() / "locales" / messages);
     if (uiFile) {
         const auto catalog=Json::parse(uiFile,nullptr,false);
         if (Text(catalog,"locale")==locale && Field(catalog,"messages").is_object())
@@ -2431,12 +2434,12 @@ static Archive RecordingArchive(const Recording& recording) {
                 description["comprehension"].push_back({{"attr_id",axis.attribute},{"level",axis.level},
                     {"init_level",axis.initial},{"value",axis.value}});
             for (const auto& gene:pet.genes) {
-                Json item{{"gene_id",gene.id},{"gene_lv",gene.level},{"pos",gene.slot}};
+                Json geneEntry{{"gene_id",gene.id},{"gene_lv",gene.level},{"pos",gene.slot}};
                 if (auto it=pet.geneDefinitions.find(gene.id);it!=pet.geneDefinitions.end()) {
-                    item["name"]=it->second.name;
-                    item["rarity"]=it->second.levelOrRarity;
+                    geneEntry["name"]=it->second.name;
+                    geneEntry["rarity"]=it->second.levelOrRarity;
                 }
-                description["gene_infos"].push_back(std::move(item));
+                description["gene_infos"].push_back(std::move(geneEntry));
             }
             for (const auto& skill:pet.skills)
                 description["inherent_skills"].push_back({{"skill_id",skill.id},{"skill_lv",skill.level},{"pos",skill.slot}});
