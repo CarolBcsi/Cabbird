@@ -456,6 +456,12 @@ int Run() {
             web::Report(req, res, cacheable, Describe(stats), "application/json; charset=utf-8");
         }
     };
+    server.Get("/v2/brief", [&](const Request& req, Response& res) {
+        if (req.params.size()!=1 || !req.params.count("region")) throw InvalidRequest{};
+        auto f=ParseFilter(req.params,false);
+        res.set_header("Cache-Control","public, max-age="+std::to_string(store.CacheDuration(f.region).count()));
+        web::Report(req,res,true,store.Brief(f),"application/json; charset=utf-8");
+    });
     server.Get("/v2/summary", [&](const Request& req, Response& res) {
         if (req.params.size() != 3 || !req.params.count("region") ||
             !req.params.count("period") || !req.params.count("source")) throw InvalidRequest{};

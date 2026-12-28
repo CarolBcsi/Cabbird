@@ -4,17 +4,19 @@
 
 namespace kibo::draw {
 
-// Fold a report before adding it to the day. A report pulling N times on
-// several banners still contributes just once to each relevant group.
+// Preserve the original 04:00 receipt and its -1 subtotal for retries and
+// compatibility. Each hour belongs to exactly one civil date. -2 is the
+// civil subtotal, -3 is mapped to -2 on the following date when writing.
+// Deduplicate contributions independently for both sides of midnight.
 using Key = std::array<int,5>; // type, pool, category, item, hour (-1 all)
 using Metrics = std::array<std::int64_t,22>;
 
 inline constexpr char save[] = R"sql(
 INSERT INTO kibo_special.draws AS old (region,gacha,pool,category,item,game_day,hour,metrics)
-SELECT $2,t,p,c,i,$1::date,h,m
+SELECT $2,t,p,c,i,$1::date+(h=-3)::int,greatest(h,-2),m
 FROM json_to_recordset($3::json) AS entry(t smallint,p int,c smallint,i int,h smallint,m bigint[])
 ON CONFLICT (region,gacha,pool,category,item,game_day,hour) DO UPDATE SET
-    metrics=ARRAY(SELECT old.metrics[n]+EXCLUDED.metrics[n] FROM generate_subscripts(old.metrics,1) AS n)
+    metrics=ARRAY(SELECT old.metrics[n]+coalesce(EXCLUDED.metrics[n],0) FROM generate_subscripts(old.metrics,1) AS n)
 )sql";
 
 template<class Database>
@@ -44,7 +46,7 @@ void Apply(Database& db,const std::string& day,const std::string& region,const P
             const int featured=r[5],gap=r[6],hour=r[7],count=r[8];
             const std::int64_t n=sign*count;
             const auto add=[&](int t,int p,int c,int id) {
-                for (int h:{-1,hour}) {
+                for (int h:{-1,hour,hour<4 ? -3 : -2}) {
                     const Key key{t,p,c,id,h};
                     auto& m=batch[key];
                     if (seen.insert(key).second) m[0]+=sign;
@@ -69,19 +71,81 @@ void Apply(Database& db,const std::string& day,const std::string& region,const P
     if (!batch.empty()) flush();
 }
 
+// Reconstruct existing civil subtotals only from published hours. Do not
+// replay payloads, change receipts or assume every hour came from a new
+// report. A legacy split with indeterminate overlap is a lower bound.
+inline const std::string legacyDates=[] {
+    std::string q=R"sql(
+WITH sides AS (
+    SELECT h.region,h.gacha,h.pool,h.category,h.item,h.game_day,
+           h.hour<4 AS early, max(h.metrics[1]) AS supporters,
+           count(*) AS slots, ARRAY[
+)sql";
+    for (std::size_t i=2;i<=Metrics{}.size();++i) {
+        if (i>2) q+=',';
+        q+="sum(h.metrics["+std::to_string(i)+"])::bigint";
+    }
+    q+=R"sql(] AS volumes
+    FROM kibo_special.draws h
+    WHERE h.hour>=0 AND h.metrics[2]>0
+    GROUP BY h.region,h.gacha,h.pool,h.category,h.item,h.game_day,h.hour<4
+), pieces AS (
+    SELECT h.region,h.gacha,h.pool,h.category,h.item,h.game_day+h.early::int AS date,
+           CASE WHEN h.volumes[1]=t.metrics[2] THEN t.metrics[1] ELSE h.supporters END AS reports,
+           h.volumes, (h.volumes[1]<>t.metrics[2] AND h.supporters<t.metrics[1] AND h.slots>1)::int AS uncertain
+    FROM sides h JOIN kibo_special.draws t USING(region,gacha,pool,category,item,game_day)
+    WHERE t.hour=-1
+)
+SELECT region,gacha,pool,category,item,date AS game_day, -2::smallint AS hour,
+       ARRAY[sum(reports)::bigint)sql";
+    for (std::size_t i=1;i<Metrics{}.size();++i)
+        q+=",sum(volumes["+std::to_string(i)+"])::bigint";
+    return q+R"sql(,max(uncertain)::bigint] AS metrics
+FROM pieces GROUP BY region,gacha,pool,category,item,date
+)sql";
+}();
+
+template<class Database>
+bool HasDates(Database& db) {
+    auto r=db.Query("SELECT EXISTS(SELECT 1 FROM kibo_special.draws WHERE hour=-2) "
+                    "OR NOT EXISTS(SELECT 1 FROM kibo_special.draws WHERE hour>=0)");
+    return PQgetvalue(r.get(),0,0)[0]=='t';
+}
+
+template<class Database>
+void MigrateDates(Database& db) {
+    if (HasDates(db)) return;
+    db.Query("LOCK TABLE kibo_special.draws IN SHARE ROW EXCLUSIVE MODE");
+    db.Query(("INSERT INTO kibo_special.draws (region,gacha,pool,category,item,game_day,hour,metrics) "+
+              legacyDates).c_str());
+}
+
+// A read-only inspection of an older database uses the same calculation
+// without migrating anything. For normal reads this is an indexed scan.
+inline std::string Dates(bool ready) {
+    return ready ? "SELECT * FROM kibo_special.draws WHERE hour=-2" : legacyDates;
+}
+
 // Require independent support at the selected day/hour/subject before
 // combining periods. Always use the banner's full published volume as
 // denominator, including days that did not produce this particular item.
-inline const std::string read=[] {
+inline std::string ReadQuery(bool ready) {
     std::string q=R"sql(
 WITH clock AS (
     SELECT ((statement_timestamp() AT TIME ZONE 'UTC') +
-           ($9::int-240) * interval '1 minute')::date-1 AS closed
+           $9::int * interval '1 minute')::date-1 AS closed
 ), boundary AS (
-    SELECT coalesce(NULLIF($2,'')::date,closed) AS until, closed FROM clock
+    SELECT least(coalesce(NULLIF($2,'')::date,closed),closed) AS until, closed FROM clock
+), dates AS NOT MATERIALIZED (
+)sql"+Dates(ready)+R"sql(
+), calendar AS NOT MATERIALIZED (
+    SELECT region,gacha,pool,category,item,game_day,-1 AS hour,metrics FROM dates
+    UNION ALL
+    SELECT region,gacha,pool,category,item,game_day+(hour<4)::int,hour,metrics
+    FROM kibo_special.draws WHERE region=$1 AND hour>=0
 ), totals AS (
     SELECT d.gacha,d.pool,d.hour,sum(d.metrics[2]) AS volume
-    FROM kibo_special.draws d CROSS JOIN boundary
+    FROM calendar d CROSS JOIN boundary
     WHERE d.region=$1 AND (d.gacha=32765)=($4::smallint=32765) AND d.category=0 AND d.item=0 AND d.metrics[1]>=$8::int
       AND d.game_day<=until AND ($3::int=0 OR d.game_day>until-$3::int)
       AND d.game_day>=coalesce(NULLIF($10,'')::date,'-infinity'::date)
@@ -91,8 +155,8 @@ WITH clock AS (
     SELECT d.*,ref.metrics[2] AS denominator,
            d.gacha=$4::smallint AND d.pool=$5::int AS banner,
            d.category=$6::smallint AND d.item=$7::int AS subject
-    FROM kibo_special.draws d
-    JOIN kibo_special.draws ref ON ref.region=d.region AND ref.game_day=d.game_day
+    FROM calendar d
+    JOIN calendar ref ON ref.region=d.region AND ref.game_day=d.game_day
       AND ref.gacha=d.gacha AND ref.pool=d.pool AND ref.hour=d.hour AND ref.category=0 AND ref.item=0
     CROSS JOIN boundary
     WHERE d.region=$1 AND (d.gacha=32765)=($4::smallint=32765) AND d.game_day<=until AND ($3::int=0 OR d.game_day>until-$3::int)
@@ -105,6 +169,7 @@ WITH clock AS (
             AND (d.pool=0 OR $4::smallint=0 OR d.gacha=$4::smallint)))
 ), grouped AS (
     SELECT family,gacha,pool,category,item,hour,date,min(game_day) AS first_seen,max(game_day) AS last_seen,
+           bool_or(coalesce(metrics[23],0)>0) AS lower_bound,
            sum(denominator) AS denominator,ARRAY[
 )sql";
     for (std::size_t i=1;i<=Metrics{}.size();++i) {
@@ -129,18 +194,19 @@ WITH clock AS (
     FROM grouped
 )
 SELECT until::text,closed::text,family,gacha,pool,category,item,hour,date::text,
-       CASE WHEN family=5 THEN denominator ELSE volume END,array_to_json(m),first_seen::text,last_seen::text
+       CASE WHEN family=5 THEN denominator ELSE volume END,array_to_json(m),first_seen::text,last_seen::text,lower_bound
 FROM boundary LEFT JOIN ranked ON (family>=5 OR ordinal<=512)
 LEFT JOIN totals USING(gacha,pool,hour)
-ORDER BY family,date DESC,(hour+20)%24,m[2] DESC,gacha,pool,category,item
+ORDER BY family,date DESC,hour,m[2] DESC,gacha,pool,category,item
 )sql";
     return q;
-}();
+}
+inline const auto read=ReadQuery(true);
 
 template<class Database>
-void Read(Database& db,Stats& stats,const std::string& minimum,int offset) {
+void Read(Database& db,Stats& stats,const std::string& minimum,int offset,bool ready) {
     auto& f=stats.filter;
-    auto result=db.Query(read.c_str(),{f.region,f.day,std::to_string(f.period),std::to_string(f.gachaType),
+    auto result=db.Query(ready ? read.c_str() : ReadQuery(false).c_str(),{f.region,f.day,std::to_string(f.period),std::to_string(f.gachaType),
         std::to_string(f.pool),std::to_string(f.category),std::to_string(f.item),minimum,std::to_string(offset),f.from});
     auto& s=stats.draws;
     for (int i=0;i<PQntuples(result.get());++i) {
@@ -158,6 +224,7 @@ void Read(Database& db,Stats& stats,const std::string& minimum,int offset) {
         row.denominator=std::stoll(get(9));
         const auto m=Json::parse(get(10)).template get<Metrics>();
         row.reports=m[0];
+        row.reportsLowerBound=get(13)[0]=='t';
         row.pulls=m[1];
         std::copy_n(m.begin()+2,5,row.rarity.begin());
         std::copy_n(m.begin()+7,3,row.featured.begin());

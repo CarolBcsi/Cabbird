@@ -44,6 +44,7 @@ struct Filter {
     std::string language{"zh-CN"};
     std::string theme; // Presentation only, empty follows the system.
     std::string from; // optional inclusive first game day of a banner comparison
+    bool explicitDay{};
     int gachaType{}, pool{}, category{}, item{}; // sources 12/13, zero selects all
 };
 
@@ -154,6 +155,7 @@ struct DrawGroup {
     std::string day;
     std::string firstObserved, lastObserved; // selected, published days only, not an event schedule
     std::int64_t reports{}, pulls{}, denominator{};
+    bool reportsLowerBound{};
     std::array<std::int64_t,5> rarity{}; // unknown, 1, R (3★), SR (4★), SSR (5★)
     std::array<std::int64_t,3> featured{}; // not classified, lost, featured
     std::array<std::int64_t,11> intervals{}; // unknown, 1..10, ..., 81..90, 91+
@@ -204,7 +206,7 @@ inline Distribution PerReport(const Stats& stats,std::size_t k) {
     const bool total=k==6;
     const auto active=total ? c.active : c.players.at(k);
     auto qty=total ? std::accumulate(c.counts.begin(),c.counts.end(),std::int64_t{}) : c.counts.at(k);
-    out.exact[0]=c.reports-active;
+    if (c.reports>active) out.exact[0]=c.reports-active;
     if (total) {
         for (int n=1;n<5;++n) if (c.frequency[n]) out.exact[n]=c.frequency[n];
         out.ranges=c.tail;
@@ -248,11 +250,14 @@ struct PublicDay {
     int source{}, age{};
     std::int64_t reports{}, events{}, highRarity{};
     std::array<std::int64_t, 6> kinds{};
+    bool reportsLowerBound{};
+    std::int64_t active{};
 };
 
 struct FrontPage {
     std::string through;
     std::vector<PublicDay> days;
+    std::string rewardsThrough;
 };
 
 // A single anonymous contribution is sufficient. Do not send receipt keys to the renderer.

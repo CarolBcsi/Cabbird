@@ -916,7 +916,7 @@ R"css(:where(.report-data) .kind-strip { border-radius:10px; display:flex; heigh
 :where(.report-data) .calendar tbody td { color:light-dark(#71849b,#9fc4fd) }
 :where(.report-data) .calendar tbody tr:hover { background:light-dark(#f6f9ff,#212229) }
 :where(.report-data) .calendar a { display:block; min-width:48px; font-weight:680; padding:8px; border-radius:8px; color:light-dark(#215aab,#9fc4fd);
-  background:radial-gradient(circle at var(--amount) 90%,currentColor 2px,transparent 3px) }
+  background:radial-gradient(circle at clamp(6px,var(--amount),100% - 6px) 82%,currentColor 2px,transparent 3px) }
 :where(.report-data) .calendar a:hover { background:#245db5; color:white; text-decoration:none }
 :where(.report-data) .editor-note details { color:light-dark(#285985,#9fc4fd); margin-top:10px }
 :where(.report-data) .related>div { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; margin-top:14px }
@@ -1675,7 +1675,7 @@ R"css(
 #home .journal-log .calendar { background:var(--efu-card-bg) }
 #home .journal-log .calendar thead th { background:var(--efu-secondbg); color:var(--efu-fontcolor) }
 #home .journal-log .calendar td,#home .journal-log .calendar th { border-bottom:var(--style-border-always) }
-#home .journal-log .calendar a { color:var(--efu-fontcolor); background:radial-gradient(circle at var(--amount) 90%,currentColor 2px,transparent 3px) }
+#home .journal-log .calendar a { color:var(--efu-fontcolor); background:radial-gradient(circle at clamp(6px,var(--amount),100% - 6px) 82%,currentColor 2px,transparent 3px) }
 #home .journal-log .calendar a:hover { background:var(--efu-main) }
 #home .journal-log .calendar tbody tr:hover { background:var(--efu-secondbg) }
 #body-wrap #post #pagination.pagination-post>div { display:block; flex:none; width:100%; margin:0 }
@@ -3235,6 +3235,9 @@ R"css(
 R"css(
 
 #home .recent-post-item .post_cover { overflow:hidden }
+#body-wrap #home .recent-post-item .post_cover:not(:has(img)) { display:none }
+#body-wrap #home .recent-post-item:has(.post_cover:not(:has(img))) { height:auto; min-height:0 }
+#body-wrap #home .recent-post-item .post_cover:not(:has(img))+.recent-post-info { width:100%; min-height:0; padding:20px }
 #body-wrap #home .recent-post-item .post_cover img.lens {
   position:absolute; inset:0; z-index:1; pointer-events:none; animation:none; transition:none;
   transform-origin:var(--focus); transform:scale(1.42); scale:1.055; translate:var(--pull-x) var(--pull-y);
@@ -3629,10 +3632,7 @@ R"css(
 }
 .quantity .q-dots i:hover { outline:2px solid currentColor; outline-offset:3px; z-index:2 }
 .quantity input:focus-visible+label { outline:2px solid var(--accent-ink); outline-offset:2px }
-#body-wrap #post .quantity #q-used+label { display:flex; align-items:center; margin:12px 0; padding:6px 0; gap:8px; color:var(--accent-ink); width:fit-content; font-size:14px }
-#q-used+label::before { content:""; width:16px; height:16px; border:1px solid var(--accent-ink); border-radius:5px }
-#q-used:checked+label::before { background:var(--accent-ink); box-shadow:inset 0 0 0 3px var(--efu-card-bg) }
-.quantity .q-detail,.quantity #q-used:checked~.q-detail .q-empty { display:none }
+.quantity .q-detail { display:none; margin-top:12px }
 .quantity #q-kind-0:checked~.q-detail[data-kind="0"],
 .quantity #q-kind-1:checked~.q-detail[data-kind="1"],
 .quantity #q-kind-2:checked~.q-detail[data-kind="2"],
@@ -3644,12 +3644,10 @@ R"css(
 .quantity .q-title strong { font-weight:700; font-size:17px }
 #body-wrap #post .quantity dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr)); margin:0; padding:0; gap:0 20px; max-height:430px; overflow:auto }
 #body-wrap #post .quantity dl>div { align-items:baseline; justify-content:space-between; gap:2px 8px; padding:9px 0; border-bottom:1px solid var(--cut) }
-#body-wrap #post .quantity dl>div:not(.q-empty),#body-wrap #post .quantity #q-used:not(:checked)~.q-detail .q-empty { display:flex; flex-wrap:wrap }
+#body-wrap #post .quantity dl>div { display:flex; flex-wrap:wrap }
 #body-wrap #post .quantity :is(dt,dd) { padding:0; margin:0; font:500 14px/1.5 var(--round); color:inherit }
 #body-wrap #post .quantity dd { display:flex; flex:1; justify-content:flex-end; gap:10px }
 #body-wrap #post .quantity dd span { font-size:13px; min-width:4.15em; text-align:right; color:var(--efu-secondtext) }
-.quantity .q-empty { color:var(--efu-secondtext) }
-.quantity .q-empty b { font-weight:400 }
 @container(max-width:580px) {
   #body-wrap #post .report-data .quantity { --q-cols:70px minmax(0,1fr) 62px; font-size:13px }
   #body-wrap #post .quantity input[type=radio]+label,.quantity .q-axes { gap:9px; padding-inline:2px }
@@ -3670,9 +3668,6 @@ R"css(
 
 #body-wrap #post .quantity .q-scale { display:block; color:var(--efu-secondtext); margin:6px 0 9px; font-size:13px; text-align:center }
 .quantity:has(.q-scale) .q-dots::before { content:""; position:absolute; left:54%; top:-22px; height:45px; border-left:1px dashed var(--efu-card-border) }
-#body-wrap #post .quantity label[for=q-used] { display:flex; align-items:center; gap:9px; color:var(--accent-ink) }
-#body-wrap #post .quantity label[for=q-used]::before { content:""; display:block; width:14px; height:14px; border:1px solid currentColor; border-radius:4px }
-#body-wrap #post .quantity #q-used:checked+label::before { background:var(--accent-ink); box-shadow:inset 0 0 0 3px var(--efu-card-bg) }
 #body-wrap #post .quantity .q-detail dl { scrollbar-gutter:stable; grid-template-columns:repeat(auto-fit,minmax(min(100%,178px),1fr)) }
 @container(max-width:570px) {
   .quantity .q-minor { display:none }

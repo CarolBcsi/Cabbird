@@ -1,6 +1,7 @@
 #pragma once
 
 #include "archives.hpp"
+#include "draws.hpp"
 #include "web/catalog.hpp"
 
 #include <string>
@@ -276,13 +277,18 @@ WITH clocks AS MATERIALIZED (
            (minutes-240) * interval '1 minute' AS shifted
     FROM unnest(ARRAY['jp','cn','global'],$1::integer[]) AS c(region,minutes)
 ), boundary AS (
-    SELECT ceil(min(extract(epoch FROM (date_trunc('day', shifted)+interval '1 day'-shifted))))::int AS wake
+    SELECT ceil(min(extract(epoch FROM least(
+        date_trunc('day',shifted)+interval '1 day'-shifted,
+        date_trunc('day',shifted+interval '4 hours')+interval '20 hours'-shifted))))::int AS wake
     FROM clocks
 ), work AS (
     SELECT game_day, region, game_day < shifted::date-1 AS expired,
            count(*) FILTER (WHERE changed OR awaiting_close) AS n
     FROM kibo_special.snapshots JOIN clocks USING (region)
-    WHERE game_day < shifted::date AND (changed OR
+    WHERE (game_day < shifted::date OR
+          (game_day < (shifted+interval '4 hours')::date AND
+           payload::jsonb ? 'draws' AND payload::jsonb->'rows'='[]'::jsonb
+           AND NOT payload::jsonb ?| ARRAY['watch','field'])) AND (changed OR
           (payload IS NOT NULL AND NOT changed AND (awaiting_close OR (NOT revisable AND game_day < shifted::date-1))))
     GROUP BY game_day, region, shifted
 ), dates AS (
@@ -296,8 +302,9 @@ WITH clocks AS MATERIALIZED (
     WHERE NOT packed AND game_day < shifted::date-1
       AND NOT EXISTS (SELECT 1 FROM work w WHERE w.game_day=r.game_day AND w.region=r.region)
 )
-SELECT game_day::text, region, expired, n, wake, packed
-FROM boundary LEFT JOIN dates ON true ORDER BY expired, game_day DESC, region
+SELECT game_day::text, dates.region, expired, n, wake, packed, game_day>=shifted::date AS rewards_only
+FROM boundary LEFT JOIN dates ON true LEFT JOIN clocks ON dates.region=clocks.region
+ORDER BY expired, game_day DESC, dates.region
 )sql";
 
 // Fold only changed reports. A correction subtracts the last accounted
@@ -309,6 +316,9 @@ WITH locked AS MATERIALIZED (
     FROM kibo_special.snapshots
     WHERE game_day = $1::date AND region = $2 AND
           (changed OR (payload IS NOT NULL AND NOT changed AND awaiting_close))
+          AND (NOT $5::boolean OR
+               (payload::jsonb ? 'draws' AND payload::jsonb->'rows'='[]'::jsonb
+                AND NOT payload::jsonb ?| ARRAY['watch','field']))
     ORDER BY token LIMIT $3::int FOR UPDATE
 ), picked AS MATERIALIZED (
     -- Bound raw bytes as well as report count. Compressed, many-row
@@ -845,7 +855,9 @@ GROUP BY kind,quantity HAVING sum(reports)>0
 inline constexpr char publicRoots[] = R"sql(
 WITH wall AS (
     SELECT coalesce(nullif($4,'')::date, ((statement_timestamp() AT TIME ZONE 'UTC') +
-            ($2::int-240) * interval '1 minute')::date-1) AS closed
+            ($2::int-240) * interval '1 minute')::date-1) AS closed,
+           coalesce(nullif($4,'')::date, ((statement_timestamp() AT TIME ZONE 'UTC') +
+            $2::int * interval '1 minute')::date-1) AS civil
 ), roots AS (
     SELECT game_day, source, metrics[1:9] AS m
     FROM kibo_special.published, wall
@@ -876,26 +888,27 @@ SELECT closed::text, source, n, reports, active, counts FROM wall LEFT JOIN tota
 // The home page never reads player records, item lists or per-hour data.
 // Reuse the game summary's eligibility check. Rewards have their own roots
 // and support rule (draw::read), including a separate rollup for openings.
-inline std::string FrontQuery(bool hasDraws) {
+inline std::string FrontQuery(bool hasDraws,bool ready) {
     std::string sql = publicRoots;
     sql += R"sql(
 , cards AS (
     SELECT game_day, source, m[1] AS reports,
-           (CASE WHEN source=-5 THEN m[4] ELSE 0 END)+m[5]+m[6]+m[7]+m[8]+m[9] AS volume, 0 AS top_rarity,
-           array_to_json(m[4:9]) AS kinds
-    FROM visible WHERE source IN (3,-2,8,9,11,-5)
+           (CASE WHEN source IN (-5,-6,-7,10) THEN m[4] ELSE 0 END)+m[5]+m[6]+m[7]+m[8]+m[9] AS volume, 0 AS top_rarity,
+           array_to_json(m[4:9]) AS kinds, false AS lower_bound, m[2] AS active
+    FROM visible
 )sql";
     if (hasDraws) sql += R"sql(
     UNION ALL
     SELECT game_day, CASE gacha WHEN 0 THEN 12 ELSE 13 END,
-           metrics[1], metrics[2], metrics[7], array_to_json(metrics[3:7] || ARRAY[0::bigint])
-    FROM kibo_special.draws, wall
+           metrics[1], metrics[2], metrics[7], array_to_json(metrics[3:7] || ARRAY[0::bigint]), coalesce(metrics[23],0)>0, metrics[1]
+    FROM ()sql"+draw::Dates(ready)+R"sql() d, wall
     WHERE region=$1 AND gacha IN (0,32765) AND pool=0 AND category=0 AND item=0
-      AND hour=-1 AND metrics[1]>=$3::int AND game_day>closed-30 AND game_day<=closed
+      AND metrics[1]>=$3::int AND game_day>civil-30 AND game_day<=civil
 )sql";
     return sql + R"sql(
 )
-SELECT closed::text, source, closed-game_day, reports, volume, top_rarity, kinds
+SELECT closed::text, source, (CASE WHEN source IN (12,13) THEN civil ELSE closed END)-game_day,
+       reports, volume, top_rarity, kinds, civil::text, lower_bound, active
 FROM wall LEFT JOIN cards ON true ORDER BY source, game_day
 )sql";
 }

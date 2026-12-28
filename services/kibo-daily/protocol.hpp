@@ -518,6 +518,7 @@ Filter ParseFilter(const Params& params, bool page) {
         } else if (key == "day") {
             if (!value.empty()) ParseDay(value);
             f.day = value;
+            f.explicitDay=true;
         } else if (page && key == "rank") {
             f.rank = ParseNumber(value, -3, 5);
         } else if (page && key == "page") {
@@ -623,6 +624,7 @@ inline void to_json(Json& j,const DrawGroup& g) {
         j={{"pool",g.pool},{"itemType",9},{"item",g.item},{"reports",g.reports},
            {"opened",g.pulls},{"denominator",g.denominator},{"rarity",g.rarity}};
     }
+    if (g.reportsLowerBound) j["reportsLowerBound"]=true;
     if (g.hour>=0) j["hour"]=g.hour;
     if (!g.day.empty()) j["day"]=g.day;
     if (!g.firstObserved.empty()) {

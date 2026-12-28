@@ -324,8 +324,7 @@ string AffixName(const Filter& f, int mask) {
 }
 
 
-// These labels follow server-local wall hours. Data for 00:00–03:59
-// appears after 23:00 in the same game day.
+// Labels use server wall hours. The caller chooses the topic’s day boundary.
 string ClockHour(int hour) {
     return (hour<10 ? "0"s : ""s)+to_string(hour)+":00";
 }
@@ -388,7 +387,9 @@ Filter TopicFilter(const Filter& current, int source) {
     next.language = current.language;
     next.theme = current.theme;
     next.period = current.period;
-    next.day = current.day;
+    next.explicitDay=current.explicitDay;
+    if (current.explicitDay || current.demo || (!current.notices &&
+        IsRewardSource(current.source)==IsRewardSource(source))) next.day = current.day;
     next.demo = current.demo;
     next.source = source;
     return next;
@@ -1190,7 +1191,7 @@ string KiboFrequency(const Stats& s) {
             "特殊キボの記録だけが分母です。通常出現の総数がなく、特殊キボの出現確率は算出できません。閃光ありは種類別と重複します。"))+"</p>";
     string rows=FrequencyRow(say,say("含闪光","含閃光","閃光あり")+basis,Shiny(c),n);
     if (paired) rows=FrequencyRow(say,say("特殊","特殊","特殊")+basis,Specials(c),n)+rows;
-    for (int i:{1,4,2,3,5}) rows+=FrequencyRow(say,say.Kind(i)+basis,c.counts[i],n);
+    for (int i:{1,4,2,3,5}) if (c.counts[i]) rows+=FrequencyRow(say,say.Kind(i)+basis,c.counts[i],n);
     return out+FrequencyGuide(say,rows);
 }
 
@@ -1534,51 +1535,57 @@ string PerReportFigure(const Words& say,const Stats& s) {
     const auto report=say(" 份"," 份"," 件");
     const auto total=say("合计","合計","合計");
     std::array<Distribution,7> sets;
-    Number maximum{}, peak{};
+    Number maximum{},peak{},observations{};
+    QuantityBins occupied;
     for (int k=ordinary ? 0 : 1;k<=6;++k) {
+        if (k!=6 && !c.players[k]) continue;
         sets[k]=PerReport(s,k);
         for (const auto& [n,count]:sets[k].exact) if (count) {
+            if (n) { occupied[n]+=count; observations+=count; }
             maximum=std::max(maximum,n);
             peak=std::max(peak,count);
         }
     }
-    const bool field=!IsHatchSource(s.filter.source) && s.filter.source!=10;
-    const auto limit=std::max<Number>(field ? 15 : 1,maximum);
-    // Preserve an evenly spaced 0–15 scale. Give the outlying values their
-    // own labelled logarithmic segment instead of compressing all small
-    // counts into the zero point when deaths run into the thousands.
-    const bool split=limit>24;
-    const auto at=[&](Number n) {
-        if (!split) return Width(n,limit);
-        const auto x=n<=15 ? n*3.6 : 54.+46.*std::log(n/15.)/std::log(limit/15.);
-        return Decimal(x,5)+"%";
+    // Only plotted values influence the axis. A wide tail gets a separate
+    // scale starting at an observed quantity near the centre of the sample.
+    Number pivot{},seen{};
+    for (auto [n,count]:occupied) {
+        pivot=n;
+        if ((seen+=count)*2>=observations) break;
+    }
+    const bool split=pivot>0 && maximum>24 && maximum>=3*pivot;
+    const auto position=[&](Number n) {
+        if (!split) return maximum ? Percent(n,maximum) : 0.;
+        return n<=pivot ? 54.*n/pivot : 54.+46.*std::log(double(n)/pivot)/std::log(double(maximum)/pivot);
     };
+    const auto at=[&](Number n) { return Decimal(position(n),5)+"%"; };
     string out="<figure class=quantity id=per-report><figcaption><b>"+Format(c.reports)+report+
         say("日报","日報","の日報")+"</b><span>"+
         say("横向看只数，点越大，日报越多。选一行看明细。","橫向看隻數，點越大，日報越多。選一列看明細。","横軸は匹数。大きい点ほど日報が多く、各行で内訳を確認できます。")+
         "</span></figcaption><div class=q-axes><span>"+say("类别","類別","種類")+"</span><div>";
     const auto tick=[&](Number value,bool minor=false) {
         out+="<small"+(minor ? " class=q-minor"s : ""s)+" style=\"left:"+at(value)+"\">"+
-            Format(value)+(value==limit && limit<1000 ? unit : ""s)+"</small>";
+            Format(value)+(value==maximum && maximum<1000 ? unit : ""s)+"</small>";
     };
-    if (split) {
-        tick(0); tick(5,true); tick(10,true); tick(15);
-        if (limit>40) tick(static_cast<Number>(std::sqrt(limit*15.)),true);
-        tick(limit);
-    } else {
-        const int steps=limit==15 ? 3 : static_cast<int>(std::min<Number>(limit,4));
-        for (int i=0;i<=steps;++i) tick((i*limit+steps/2)/steps,steps==4 && i%2);
+    tick(0);
+    double last{};
+    for (auto& entry:occupied) {
+        const auto n=entry.first;
+        if (n==maximum) break;
+        const auto pos=position(n);
+        if (split && n==pivot) { tick(n); last=pos; continue; }
+        if (pos-last<15. || pos>82. || (split && std::abs(pos-54.)<15.)) continue;
+        tick(n,true);
+        last=pos;
     }
+    if (maximum) tick(maximum);
     out+="</div><span>"+say("有记录","有紀錄","1 匹以上")+"</span></div>";
-    if (split) out+="<small class=q-scale>"+say("0–15 只等距，超过 15 只用对数刻度","0–15 隻等距，超過 15 隻用對數刻度",
-        "15 匹までは等間隔、それ以上は対数目盛")+"</small>";
+    if (split) out+="<small class=q-scale>"+Format(pivot)+say(" 只以内等距，以上用对数刻度",
+        " 隻以內等距，以上用對數刻度"," 匹までは等間隔、それ以上は対数目盛")+"</small>";
     string tables;
     for (int k:{6,0,1,4,2,3,5}) {
-        if (!k && !ordinary) continue;
-        auto& d=sets[k];
-        const bool known=d.unsplit==0 && std::none_of(d.ranges.begin(),d.ranges.end(),[](auto n){return n!=0;});
-        if (known && (field || (k!=6 && k!=0)))
-            for (int n=0;n<=15;++n) d.exact.try_emplace(n,0);
+        if (k!=6 && ((!k && !ordinary) || !c.players[k])) continue;
+        const auto& d=sets[k];
         const auto id="q-kind-"+to_string(k);
         const auto label=k==6 ? total : say.Kind(k);
         const auto ink=k==6 ? "var(--accent-ink)" : colors[k];
@@ -1589,7 +1596,7 @@ string PerReportFigure(const Words& say,const Stats& s) {
             Format(k==6 ? std::accumulate(c.counts.begin(),c.counts.end(),Number{}) : c.counts[k])+unit+
             "</strong><span>"+say("每份只数 / 日报份数 / 占比","每份隻數 / 日報份數 / 佔比","匹数 / 日報数 / 割合")+"</span></div><dl>";
         const auto cell=[&](const string& text,Number count) {
-            tables+=string(count ? "<div>" : "<div class=q-empty>")+"<dt>"+text+"</dt><dd><b>"+Format(count)+report+"</b><span>"+Ratio(count,c.reports)+"</span></dd></div>";
+            tables+="<div><dt>"+text+"</dt><dd><b>"+Format(count)+report+"</b><span>"+Ratio(count,c.reports)+"</span></dd></div>";
         };
         for (const auto& [n,count]:d.exact) {
             if (count) {
@@ -1606,8 +1613,6 @@ string PerReportFigure(const Words& say,const Stats& s) {
         if (d.unsplit>0) cell(say("有记录 · 未细分","有紀錄 · 未細分","記録あり・内訳不明"),d.unsplit);
         tables+="</dl></div>";
     }
-    out+="<input type=checkbox class=sr id=q-used><label for=q-used>"+
-        say("仅看有日报的只数","僅看有日報的隻數","日報がある匹数のみ")+"</label>";
     return out+tables+"</figure><p class=note>"+
         say("同一份日报可以有多种类型。0 只表示该份日报没有这类记录。旧档只在能确定只数时拆分。",
             "同一份日報可以有多種類型。0 隻表示該份日報沒有此類紀錄。舊檔僅在能確定隻數時拆分。",
@@ -1682,6 +1687,7 @@ string Types(const Stats& s) {
     } else {
         std::vector<OrbitPart> parts;
         for (std::size_t i=hatch ? 0 : 1; i<kinds.size(); ++i) {
+            if (!c.counts[i]) continue;
             auto next=s.filter;
             next.rank=static_cast<int>(i);
             next.page=1;
@@ -1689,7 +1695,7 @@ string Types(const Stats& s) {
             parts.push_back({say.Kind(i),colors[i],c.counts[i],
                 Format(c.players[i])+say(" 份日报"," 份日報"," 件の日報"),
                 say("查看","查看","表示する")+say.Kind(i)+say("的物种排名","的物種排名","の種別ランキング"),Url(next,"species"),{},static_cast<int>(i)});
-            if (c.counts[i] && !s.filter.species) {
+            if (!s.filter.species) {
                 parts.back().example=FieldNote(say,s.species,[i](const Species& r){ return r.data.counts[i]; },
                     [&](const Species& r,const string& badge,const string& amount) {
                         auto pick=next;
@@ -1997,6 +2003,7 @@ struct Frame {
     string day;
     Number reports{};
     std::array<Number,6> series{};
+    bool reportsLowerBound{};
 };
 
 // Vertical position is competition rank. Ties share a coordinate. Separate
@@ -2080,7 +2087,7 @@ string Replay(const Words& say,std::vector<Frame> frames,bool rewards) {
         captions+="<label for=still-"+slot+" style=\"--slot:"+slot+"\">"+day.day.substr(5)+"</label>";
         stage+="<div class=\"moment date-"+slot+"\" style=\"--slot:"+slot+"\"><div class=dateline><time>"+day.day+
             "</time><strong>"+Format(total)+(rewards ? (say.f.source==13 ? say(" 次"," 次"," 回") : say(" 抽"," 抽"," 回")) :
-            say(" 只"," 隻"," 匹"))+"</strong><small>"+Format(day.reports)+say(" 份日报"," 份日報"," 件の日報")+
+            say(" 只"," 隻"," 匹"))+"</strong><small>"+(day.reportsLowerBound ? "≥ "s : ""s)+Format(day.reports)+say(" 份日报"," 份日報"," 件の日報")+
             "</small></div><div class=lanes>";
         for (auto k:types) {
             const auto color=rewards ? rewardInk.at(k) : colors[k];
@@ -2164,6 +2171,7 @@ struct LedgerRow {
     string day;
     Number total{},reports{},denominator{};
     std::array<Number,6> levels{};
+    bool reportsLowerBound{};
 };
 
 string DayBook(const Words& say,std::vector<LedgerRow> rows,const string& unit,
@@ -2224,7 +2232,7 @@ string DayBook(const Words& say,std::vector<LedgerRow> rows,const string& unit,
             "<b></b></div></td><td class=amount>"+Format(row.total)+"</td><td class=\"change "+direction+"\">"+delta+"</td>";
         for (std::size_t j=0;j<labels.size();++j)
             out+="<td class=category>"+Format(row.levels[j])+"</td>";
-        out+="<td class=base>"+Format(row.reports)+"</td>";
+        out+="<td class=base>"+(row.reportsLowerBound ? "≥ "s : ""s)+Format(row.reports)+"</td>";
         if (subset) out+="<td class=base>"+Format(row.denominator)+"</td>";
         out+="<td class=rate>"+(subset ? Ratio(row.total,row.denominator) :
             rewards ? Ratio(row.levels[0],row.total) :
@@ -2954,6 +2962,7 @@ string DrawThumb(const Words& say,int category,int id) {
 }
 
 string DrawPoint(string label,Number n,Number base,string_view color="#397ad3") {
+    if (!n) return {};
     return "<li><span>"+label+"</span><span class=locator><span style=\"--share:"+Width(n,base)+
            ";--ink:"+string(color)+"\"></span></span><b>"+Format(n)+"</b><small>"+Ratio(n,base)+"</small></li>";
 }
@@ -2963,10 +2972,10 @@ string RarityWheel(const Words& say,const DrawStudy& study) {
     const auto& row=study.total;
     const bool memory=say.f.source==13;
     std::vector<OrbitPart> parts;
-    for (int i:{4,3,2,1,0}) if (i>=2 || row.rarity[i] || (!memory && !i)) {
+    for (int i:{4,3,2,1,0}) if (row.rarity[i]) {
         const auto label=memory && i>=2 ? to_string(i+1)+"★" : DrawRarity(say,i);
         parts.push_back({label,rewardInk[i],row.rarity[i],{},{},{},{},i});
-        if (!row.rarity[i] || say.f.item) continue;
+        if (say.f.item) continue;
         parts.back().example=FieldNote(say,study.items,[i](const DrawGroup& r){ return r.rarity[i]; },
             [&](const DrawGroup& r,const string& badge,const string& amount) {
                 auto pick=say.f;
@@ -3031,8 +3040,8 @@ string MemoryStudy(const Stats& s) {
         out+=Choice(next,DrawName(say,9,f.item)+" ×",false,"banners");
     }
     out+="</div>"+DrawDates(s)+"<div class=banner-grid>";
-    for (int id:{1810001,1810002,1810003}) {
-        const auto it=std::find_if(d.pools.begin(),d.pools.end(),[=](const DrawGroup& r){return r.pool==id;});
+    for (const auto& row:d.pools) {
+        const int id=row.pool;
         next=f;
         next.pool=id;
         const auto image=f.directory ? "<img width=84 height=84 loading=lazy alt=\"\" src=\""+
@@ -3041,16 +3050,13 @@ string MemoryStudy(const Stats& s) {
         out+="<article"+(f.pool==id ? " class=chosen"s : ""s)+"><a href=\""+Url(next,"draws")+
             "\"><span class=memory-title>"+image+"<strong>"+MemoryName(say,id)+"</strong>"+
             Icon(Glyph::ArrowRight)+"</span>";
-        if (it==d.pools.end()) {
-            out+="<small>"+say("暂无可公开结果","暫無可公開結果","公開できる結果はありません")+"</small>";
-        } else {
-            const auto& row=*it;
+        {
             out+="<span>"+(f.item ? DrawName(say,9,f.item)+" "+Format(row.pulls)+" / "+Format(row.denominator)+
                 " · "+Ratio(row.pulls,row.denominator) : Format(row.pulls)+say(" 次拆封"," 次拆封"," 回の開封"))+"</span>";
-            out+="<small>"+Format(row.reports)+say(" 份日报"," 份日報"," 件の日報")+"</small>";
+            out+="<small>"+(row.reportsLowerBound ? "≥ "s : ""s)+Format(row.reports)+say(" 份日报"," 份日報"," 件の日報")+"</small>";
             if (!f.item) {
                 out+="<ul>";
-                for (int k:{4,3,2}) out+=DrawPoint(to_string(k+1)+"★",row.rarity[k],row.pulls,rewardInk[k]);
+                for (int k:{4,3,2,1,0}) out+=DrawPoint(k>=2 ? to_string(k+1)+"★" : DrawRarity(say,k),row.rarity[k],row.pulls,rewardInk[k]);
                 out+="</ul>";
             }
         }
@@ -3063,7 +3069,7 @@ string MemoryStudy(const Stats& s) {
             "同日・同一グループの日報が 1 件以上必要です。日付または記憶の種類を変更してください。"))+"</section>";
     out+=RarityWheel(say,s.draws)+"<div class=\"draw-lists sample-base\"><div><h3>"+say("已公开结果","已公開結果","公開された結果")+"</h3><ul>";
     out+="<li><span>"+say("拆封总数","拆封總數","開封総数")+"</span><strong>"+Format(total.denominator)+"</strong></li>";
-    out+="<li><span>"+say("参与日报","參與日報","日報数")+"</span><strong>"+Format(total.reports)+"</strong></li>";
+    out+="<li><span>"+say("参与日报","參與日報","日報数")+"</span><strong>"+(total.reportsLowerBound ? "≥ "s : ""s)+Format(total.reports)+"</strong></li>";
     if (f.item) out+=DrawPoint(say("灵子占比","靈子佔比","アニマの割合"),total.pulls,total.denominator);
     out+="</ul></div></div></section>";
     return out;
@@ -3109,7 +3115,7 @@ string DrawSelection(const Stats& s) {
                 "<a href=\""+Url(next,"draws")+"\"><small>"+DrawName(say,-2,row.type)+"</small><strong>"+
                 DrawName(say,-1,row.pool,row.type)+" ›</strong><span>"+Format(row.pulls)+
                 (f.category ? " / "+Format(row.denominator)+say(" 抽"," 抽"," 回")+" · "+Ratio(row.pulls,row.denominator) :
-                 say(" 抽 · "," 抽 · "," 回・")+Format(row.reports)+say(" 份日报"," 份日報"," 件の日報"))+"</span><span>SSR "+
+                 say(" 抽 · "," 抽 · "," 回・")+(row.reportsLowerBound ? "≥ "s : ""s)+Format(row.reports)+say(" 份日报"," 份日報"," 件の日報"))+"</span><span>SSR "+
                 Format(row.rarity[4])+" · "+Ratio(row.rarity[4],row.pulls)+"</span></a>";
             const auto* label=DrawLabel(-1,row.pool);
             if (f.region=="jp" && label && !label->start.empty() && !label->end.empty()) {
@@ -3150,7 +3156,7 @@ string DrawOverview(const Stats& s) {
         return "<div><span>"+name+"</span><strong>"+stat+"</strong><small>"+note+"</small></div>";
     };
     out+="<div class=draw-metrics>"+card(say("公开抽数","公開抽數","公開回数"),Format(row.pulls),
-        Format(row.reports)+say(" 份日报"," 份日報"," 件の日報"))+
+        (row.reportsLowerBound ? "≥ "s : ""s)+Format(row.reports)+say(" 份日报"," 份日報"," 件の日報"))+
         card(f.category ? say("占同池总抽数","佔同池總抽數","全体に対する割合") : say("SSR 占比","SSR 佔比","SSR の割合"),
             Ratio(f.category ? row.pulls:ssr,row.denominator),
             Format(f.category ? row.pulls:ssr)+" / "+Format(row.denominator))+
@@ -3160,19 +3166,23 @@ string DrawOverview(const Stats& s) {
             known ? Decimal(double(row.gapSum)/double(known),2) : "—"s,
             Format(known)+say(" 次已知间隔"," 次已知間隔"," 件の判明分"))+"</div>";
     out+=RarityWheel(say,s.draws);
-    out+="<div class=\"draw-lists sample-base\"><div><h3>"+say("SSR 结果","SSR 結果","SSR 内訳")+"</h3><ul>"+
+    if (ssr) out+="<div class=\"draw-lists sample-base\"><div><h3>"+say("SSR 结果","SSR 結果","SSR 内訳")+"</h3><ul>"+
         DrawPoint("UP",row.featured[2],ssr,"#168882")+
         DrawPoint(say("歪","歪","すり抜け"),row.featured[1],ssr,"#d77848")+
         DrawPoint(say("不适用或未知","不適用或未知","対象外・不明"),row.featured[0],ssr,"#8a99b6")+"</ul></div></div>";
-    if (ssr) {
+    if (known) {
         out+="<details><summary>"+say("查看相邻 SSR 间隔","查看相鄰 SSR 間隔","SSR 間の回数分布")+
             "</summary><div class=draw-lists><div><ul>";
+        int displayed{};
         for (int i=1;i<=10;++i) {
-            if (i==6) out+="</ul></div><div><ul>";
+            if (!row.intervals[i]) continue;
+            if (++displayed==6) out+="</ul></div><div><ul>";
             out+=DrawPoint(i==10 ? "91+"s : to_string(i*10-9)+"–"+to_string(i*10),row.intervals[i],known);
         }
-        out+="</ul></div></div><p class=note>"+say("间隔未知，未计入分布","間隔未知，未計入分布","間隔不明のため分布対象外")+
-            " "+Format(row.intervals[0])+"</p></details>";
+        out+="</ul></div></div>";
+        if (row.intervals[0]) out+="<p class=note>"+say("间隔未知，未计入分布","間隔未知，未計入分布","間隔不明のため分布対象外")+
+            " "+Format(row.intervals[0])+"</p>";
+        out+="</details>";
     }
     return out+"</section>";
 }
@@ -3226,7 +3236,7 @@ string DrawTime(const Stats& s) {
     const auto& d=s.draws;
     string out="<section id=draw-clock class=\"panel draw-clock\">"+PanelTitle(
         f.source==13 ? say("拆封时段","拆封時段","開封の時間帯") : say("抽卡时段","抽卡時段","ガチャの時間帯"),
-        say("服务器时间 · 04:00 至次日 04:00","伺服器時間 · 04:00 至次日 04:00","サーバー時刻・04:00 から翌日 04:00"));
+        say("服务器时间 · 00:00 至 24:00","伺服器時間 · 00:00 至 24:00","サーバー時刻・00:00 から 24:00"));
     const auto table=[&](const std::vector<DrawGroup>& data) {
         string list="<ol class=draw-history>";
         for (const auto& r:data) {
@@ -3251,8 +3261,7 @@ string DrawTime(const Stats& s) {
             say("最高","最高","最多")+" "+ClockHour(peak->hour)+" · "+Format(peak->pulls)+
             "</b></div>";
         FlowFigure figure;
-        for (int i=0;i<24;++i) {
-            const int hour=(4+i)%24;
+        for (int hour=0;hour<24;++hour) {
             const auto* row=rows[hour];
             const string label=ClockHour(hour);
             figure.Add(label.substr(0,2),row ? row->pulls : 0,peak->pulls,
@@ -3271,13 +3280,13 @@ string DrawTime(const Stats& s) {
     std::vector<Frame> days;
     for (const auto& r : d.days) {
         if (std::accumulate(r.rarity.begin(),r.rarity.end(),Number{})!=r.pulls) continue;
-        Frame entry{r.day,r.reports,{}};
+        Frame entry{r.day,r.reports,{},r.reportsLowerBound};
         std::copy(r.rarity.begin(),r.rarity.end(),entry.series.begin());
         days.push_back(std::move(entry));
     }
     std::vector<LedgerRow> records;
     for (const auto& drow:d.days) {
-        LedgerRow row{drow.day,drow.pulls,drow.reports,drow.denominator};
+        LedgerRow row{drow.day,drow.pulls,drow.reports,drow.denominator,{},drow.reportsLowerBound};
         std::reverse_copy(drow.rarity.begin(),drow.rarity.end(),row.levels.begin());
         records.push_back(row);
     }
@@ -3308,15 +3317,19 @@ string DrawPage(const Stats& s) {
     const bool memory=f.source==13;
     string out=memory ? MemoryStudy(s) : DrawSelection(s)+DrawOverview(s);
     if (s.draws.total.pulls) out+=RewardFrequency(s)+DrawItems(s)+DrawTime(s);
+    if (s.draws.total.pulls) out+="<p class=note>"+say(
+        "按本服自然日统计。跨零点的日报按实际发生日期分别计入，份数不能当作人数。旧档份数只能确定下限时标 ≥。",
+        "按本服自然日統計。跨零點的日報按實際發生日期分別計入，份數不能當作人數。舊檔份數僅能確定下限時標 ≥。",
+        "サーバーの暦日ごとに集計。日付をまたぐ日報は該当する両日に計上し、件数は人数とは異なります。過去の件数の下限は ≥ で示します。")+"</p>";
     out+=Related(f);
     out+="<section id=about class=\"panel about\"><h2>"+say("统计说明","統計說明","集計方法")+"</h2><p>";
     if (memory) {
-        out+=say("按本服 04:00 换日。只计确认拆封后获得的灵子，制作或持有未开封的记忆不计。每服每日各组有 1 份日报就公开。候选灵子数量不能推断获得概率。",
-            "按本服 04:00 換日。只計確認拆封後獲得的靈子，製作或持有未開封的記憶不計。每服每日各組有 1 份日報就公開。候選靈子數量不能推斷獲得機率。",
-            "サーバーの 04:00 に日付を切り替えます。開封結果のアニマのみを集計し、未開封の記憶の製作・所持は除外します。同日・同一サーバー・同一グループの日報 1 件から公開します。候補数だけでは排出率は分かりません。");
-    } else out+=say("按游戏服务器 04:00 换日。活动日期按已核实的本服公告。每个卡池按编号区分，未知名称仍保留编号。实际抽取的记录才计入抽数，附赠物品不计入。",
-        "按遊戲伺服器 04:00 換日。活動日期按已核實的本服公告。每個卡池按編號區分，未知名稱仍保留編號。實際抽取的記錄才計入抽數，附贈物品不計入。",
-        "サーバーの 04:00 に日付を切り替えます。確認済みの開催日だけ表示。ガチャは ID ごとに集計し、おまけは除外します。")+
+        out+=say("按本服 00:00 换日。只计确认拆封后获得的灵子，制作或持有未开封的记忆不计。每服每日各组有 1 份日报就公开。候选灵子数量不能推断获得概率。",
+            "按本服 00:00 換日。只計確認拆封後獲得的靈子，製作或持有未開封的記憶不計。每服每日各組有 1 份日報就公開。候選靈子數量不能推斷獲得機率。",
+            "サーバーの 00:00 に日付を切り替えます。開封結果のアニマのみを集計し、未開封の記憶の製作・所持は除外します。同日・同一サーバー・同一グループの日報 1 件から公開します。候補数だけでは排出率は分かりません。");
+    } else out+=say("按游戏服务器 00:00 换日。活动日期按已核实的本服公告。每个卡池按编号区分，未知名称仍保留编号。实际抽取的记录才计入抽数，附赠物品不计入。",
+        "按遊戲伺服器 00:00 換日。活動日期按已核實的本服公告。每個卡池按編號區分，未知名稱仍保留編號。實際抽取的記錄才計入抽數，附贈物品不計入。",
+        "サーバーの 00:00 に日付を切り替えます。確認済みの開催日だけ表示。ガチャは ID ごとに集計し、おまけは除外します。")+
         "</p><p>"+say("UP 与歪只看能核实的 SSR。间隔包含本次 SSR，首次记录、前序缺失或无法配对时不推算。只统计参与分享的日报，结果不代表官方概率。",
         "UP 與歪只看能核實的 SSR。間隔包含本次 SSR，首次記錄、前序缺失或無法配對時不推算。只統計參與分享的日報，結果不代表官方機率。",
         "ピックアップ判定は確認済みの SSR のみ。間隔は今回の SSR を含み、前回が不明の場合は推定しません。参加者の集計であり公式確率とは異なります。");
@@ -3593,31 +3606,38 @@ string LeadStory(const Filter& f, std::map<int, TopicTotals>& groups) {
     return out+"</div></article>";
 }
 
-string Archive(const Filter& f, const std::map<int, TopicTotals>& groups) {
+string Archive(const Filter& f, const std::map<int, TopicTotals>& groups,const string& rewardDate) {
     const Words say{f};
     const int sources[]{3,-5,12,13};
     string out = "<section class=archive id=archive><h2>"+
         say("观测日历","觀測日曆","観測カレンダー")+"</h2><p>"+
-        say("点数字查看当天详情。横线表示没有可公开的数据，0 表示已经公开但没有记录到。",
-            "點數字查看當天詳情。橫線表示沒有可公開的資料，0 表示已經公開但沒有記錄到。",
-            "数値からその日の詳細へ。横線は公開データなし、0 は公開された日報で該当なしを表します。")+
+        say("野外和孵化 04:00 换日，抽卡和拆封 00:00 换日。点数字查看当天详情。横线表示没有可公开的数据，0 表示已经公开但没有记录到。",
+            "野外及孵化 04:00 換日，抽卡及拆封 00:00 換日。點數字查看當天詳情。橫線表示沒有可公開的資料，0 表示已經公開但沒有記錄到。",
+            "野外・孵化は 04:00、ガチャ・開封は 00:00 更新。数値からその日の詳細へ。横線は公開データなし、0 は公開された日報で該当なしを表します。")+
         "</p><div class=calendar><table><thead><tr><th scope=col>"+say("日期","日期","日付")+"</th>";
     const std::array<string,4> columns{say("遇见特殊","遇見特殊","特殊遭遇"),say("配对孵化","配對孵化","卵判明"),
                                        say("抽卡","抽卡","ガチャ"),say("拆封","拆封","開封")};
     for (const auto& label : columns) out += "<th scope=col>"+label+"</th>";
     out += "</tr></thead><tbody>";
-    const auto end = EndDay(f);
+    const auto end=EndDay(f);
+    const auto civil=ParseDate(rewardDate);
+    const auto first=std::min(end,civil)-std::chrono::days{f.period-1};
     std::array<Number,4> peaks{};
     for (int k=0; k<4; ++k) {
         const auto& group = groups.at(sources[k]);
         for (auto day : group.daily) if (day) peaks[k] = std::max(peaks[k],day->events);
     }
-    for (int age=0; age<f.period; ++age) {
-        const auto day = Day(end-std::chrono::days{age});
+    for (auto date=std::max(end,civil);date>=first;date-=std::chrono::days{1}) {
+        const auto day=Day(date);
         out += "<tr><th scope=row><time datetime="+day+">"+day.substr(5)+"</time></th>";
         for (int k=0; k<4; ++k) {
-            auto row = groups.at(sources[k]).daily[age];
+            const auto age=((k>=2 ? civil : end)-date).count();
             out += "<td data-head=\"" + columns[k] + "\">";
+            if (age<0 || age>=f.period) {
+                out+=(age<0 ? say("未结算","未結算","集計中") : say("期外","期外","期間外"))+"</td>";
+                continue;
+            }
+            auto row=groups.at(sources[k]).daily[age];
             if (!row) {
                 out += "—</td>";
                 continue;
@@ -3626,7 +3646,7 @@ string Archive(const Filter& f, const std::map<int, TopicTotals>& groups) {
             next.period=1;
             next.day=day;
             out += "<a href=\""+Url(next,"view")+"\" style=\"--amount:"+
-                   Width(row->events,peaks[k])+"\" title=\""+Format(row->reports)+
+                   Width(row->events,peaks[k])+"\" title=\""+(row->reportsLowerBound ? "≥ "s : ""s)+Format(row->reports)+
                    say(" 份日报"," 份日報"," 件の日報")+"\">"+Format(row->events)+"</a></td>";
         }
         out += "</tr>";
@@ -3675,7 +3695,7 @@ string JournalAside(const Filter& f) {
         tag(13,"banners",say("记忆种类","記憶種類","記憶の種類"));
     return out+"</div><hr><div class=webinfo><div class=webinfo-item><span>"+Realm(f)+"</span><span>"+
         Range(f)+"</span></div><a class=webinfo-item href=\""+calendar+"\">"+
-        say("每天 04:00 换日","每天 04:00 換日","毎日 04:00 更新")+Icon(Glyph::CalendarDays)+
+        say("查看各栏目换日时间","查看各欄目換日時間","項目別の集計時刻")+Icon(Glyph::CalendarDays)+
         "</a></div></div></div></aside>";
 }
 
@@ -3714,8 +3734,8 @@ std::string RenderNotices(const Filter& filter,const NoticeStats& data) {
         (data.advisoryUntil ? say("社区短时收到多份报告。账号状态请以游戏内官方通知为准。",
             "社群短時間收到多份報告。帳號狀態請以遊戲內官方通知為準。",
             "短時間に複数の報告が届きました。アカウントの状態はゲーム内の公式通知をご確認ください。") :
-        data.reports ? say("按收到通知的游戏日统计。一次处罚重登多次仍算一份。","按收到通知的遊戲日統計。一次處罰重新登入多次仍算一份。",
-            "通知を受けたゲーム日で集計。同じ処分の再表示は一度だけ数えます。") :
+        data.reports ? say("按收到通知的自然日统计。一次处罚重登多次仍算一份。","按收到通知的自然日統計。一次處罰重新登入多次仍算一份。",
+            "通知を受けた日付で集計。同じ処分の再表示は一度だけ数えます。") :
         say("同服同日有 1 份就展示。没有报告不代表没有封禁。","同服同日有 1 份就展示。沒有報告不代表沒有封禁。",
             "同じサーバーで 1 日 1 件から公開。非公開は 0 件を意味しません。"))+"</p></div></section>";
     if (data.reports) {
@@ -3756,7 +3776,7 @@ std::string RenderNotices(const Filter& filter,const NoticeStats& data) {
         out+="<table class=notice-grid><thead><tr><th scope=col>"+title+"</th>"+scale+"<th scope=col>"+arrival+
             "</th><th scope=col>"+start+"</th></tr></thead><tbody>";
         for (int i=0;i<8;++i) {
-            const int h=4+3*i;
+            const int h=3*i;
             out+="<tr><th scope=row>"+ClockHour(h%24)+" – "+ClockHour((h+3)%24)+"</th>"+plot(data.times[i],data.reports,data.starts[i+1])+"<td>"+
                 cell(data.times[i])+"</td><td>"+cell(data.starts[i+1])+"</td></tr>";
         }
@@ -3801,9 +3821,9 @@ std::string RenderNotices(const Filter& filter,const NoticeStats& data) {
             "提供された記録のみの集計です。比較対象がないため、処分の原因やリスクは判断できません。")+"</p></section>";
     }
     out+="<section class=\"panel about\" id=about><h2>"+say("统计说明","統計說明","集計方法")+"</h2><p>"+
-        say("这里统计玩家授权分享的账号封禁通知，非官方名单。份数不等于人数。日界为本服 04:00，含今天。1 份起展示，少量记录不代表趋势。只有截止时间时，不倒推期限。",
-            "這裡統計玩家授權分享的帳號封禁通知，非官方名單。份數不等於人數。日界為本服 04:00，含今天。1 份起展示，少量記錄不代表趨勢。只有截止時間時，不倒推期限。",
-            "同意のあるコミュニティ報告で、公式の一覧ではありません。件数は人数と異なります。毎日 04:00 更新、当日を含みます。1 件から公開します。少数の例は傾向を示しません。終了日時だけでは期間を推定しません。")+
+        say("这里统计玩家授权分享的账号封禁通知，非官方名单。份数不等于人数。日界为本服 00:00，含今天。1 份起展示，少量记录不代表趋势。只有截止时间时，不倒推期限。",
+            "這裡統計玩家授權分享的帳號封禁通知，非官方名單。份數不等於人數。日界為本服 00:00，含今天。1 份起展示，少量記錄不代表趨勢。只有截止時間時，不倒推期限。",
+            "同意のあるコミュニティ報告で、公式の一覧ではありません。件数は人数と異なります。毎日 00:00 更新、当日を含みます。1 件から公開します。少数の例は傾向を示しません。終了日時だけでは期間を推定しません。")+
         "</p><p>"+say("30 分钟内有至少 5 个不同网络来源的新报告时提示，提醒有效 30 分钟。补传、相同回执和重复登录不触发。可在蓝源日报中分别关闭分享与提醒。",
             "30 分鐘內有至少 5 個不同網路來源的新報告時提示，提醒有效 30 分鐘。補傳、相同回執及重複登入不觸發。可在藍源日報中分別關閉分享與提醒。",
             "30 分以内に 5 つ以上の異なる接続元から新規報告が届くと、30 分間お知らせします。遅延分や重複、再ログインは対象外です。共有と通知は個別に停止できます。")+"</p></section>";
@@ -3830,6 +3850,7 @@ std::string RenderNews(const Filter& f) {
 
 std::string RenderFront(Filter f, const FrontPage& data) {
     f.day = data.through;
+    const auto& rewardDate=data.rewardsThrough.empty() ? data.through : data.rewardsThrough;
     const Words say{f};
     std::map<int, TopicTotals> groups;
     for (const auto& day : data.days) {
@@ -3841,18 +3862,22 @@ std::string RenderFront(Filter f, const FrontPage& data) {
         "<div class=home-layout-row><div id=home><div class=recent-posts id=recent-posts>";
     if (f.page==2) {
         for (int source : {3,-5,12,13}) groups.try_emplace(source);
-        out+="<div class=\"report-data journal-log\">"+LeadStory(f,groups)+Archive(f,groups)+"</div>";
+        out+="<div class=\"report-data journal-log\">"+LeadStory(f,groups)+Archive(f,groups,rewardDate)+"</div>";
     } else {
-        for (int source : {3,-5,12,13,9}) out+=FrontCard(f,source,groups[source]);
+        for (int source : {3,-5,12,13,9}) {
+            auto card=f;
+            if (IsRewardSource(source)) card.day=rewardDate;
+            out+=FrontCard(card,source,groups[source]);
+        }
     }
     out+=Pages(f)+"</div></div>"+JournalAside(f)+"</div><div class=\"report-data extras\">";
     out+="<p class=threshold>"+say("同服、同日、同组 1 份起展示，注意样本量。各组不能相加或换算成捕捉率。",
         "同服、同日、同組 1 份起展示，注意樣本量。各組不能相加或換算成捕捉率。",
         "同一サーバー・日・区分で日報が 1 件以上の場合に公開します。区分間の合算や捕獲率の計算はできません。")+"</p>";
     out += Cinema(f,false)+"<section id=about class=editor-note><h2>"+say("关于这些数据","關於這些資料","データについて")+"</h2><p>"+
-        say("各服在本地时间 04:00 换日，补传按原游戏日计入。野外只展示特殊奇波的遇见次数，孵化只计算能配对原蛋的结果。观测样本来自参与分享的玩家，分布不代表官方概率。",
-            "各服在當地時間 04:00 換日，補傳按原遊戲日計入。野外只顯示特殊奇波的遇見次數，孵化只計算能配對原蛋的結果。觀測樣本來自參與分享的玩家，分佈不代表官方機率。",
-            "サーバー時刻 04:00 に日付が変わります。再送分は元の日付に計上されます。ここでは特殊キボとの遭遇、元の卵が判明した孵化のみを表示します。共有された観測値で、公式の確率ではありません。")+
+        say("奇波和孵化按本服 04:00 换日，抽卡、记忆拆封和封禁按 00:00 换日。补传按原日期计入。野外只展示特殊奇波的遇见次数，孵化只计算能配对原蛋的结果。观测样本来自参与分享的玩家，分布不代表官方概率。",
+            "奇波和孵化按本服 04:00 換日，抽卡、記憶拆封和封禁按 00:00 換日。補傳按原日期計入。野外只顯示特殊奇波的遇見次數，孵化只計算能配對原蛋的結果。觀測樣本來自參與分享的玩家，分佈不代表官方機率。",
+            "野外・孵化はサーバー時刻 04:00、ガチャ・開封・利用停止は 00:00 に更新。再送分は元の日付に計上されます。ここでは特殊キボとの遭遇、元の卵が判明した孵化のみを表示します。共有された観測値で、公式の確率ではありません。")+
         "</p>"+SharingNote(f)+"</section></div></main>"+Footer(f,false);
     return out;
 }

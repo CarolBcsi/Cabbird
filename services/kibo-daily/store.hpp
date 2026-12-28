@@ -454,6 +454,7 @@ class Store {
             const std::string day = PQgetvalue(days.get(), i, 0);
             const std::string region = PQgetvalue(days.get(), i, 1);
             const bool expired = PQgetvalue(days.get(), i, 2)[0] == 't';
+            const bool rewardsOnly = PQgetvalue(days.get(), i, 6)[0]=='t';
             const bool packed = PQgetvalue(days.get(), i, 5)[0] == 't';
             int remaining = std::stoi(PQgetvalue(days.get(), i, 3));
             if (expired && remaining >= receiptThreshold) compact = true;
@@ -462,7 +463,8 @@ class Store {
                 const int n = remaining < 500 + minReports ? remaining : 500;
                 storage_.Require(db, 0, n);
                 db.Query("BEGIN");
-                auto done = db.Query(sql::publish, {day, region, std::to_string(n), expired ? "true" : "false"});
+                auto done = db.Query(sql::publish, {day, region, std::to_string(n), expired ? "true" : "false",
+                                                   rewardsOnly ? "true" : "false"});
                 int applied = std::stoi(PQgetvalue(done.get(), 0, 0));
                 if (applied) {
                     hatch::Apply(db, day, region, done.get());
@@ -590,13 +592,12 @@ class Store {
         if (IsRewardSource(f.source)) {
             Stats s;
             s.filter = f;
-            if (hasDraws_) draw::Read(WorkerConnection(demo_), s, minimum_, Offset(f.region));
+            if (hasDraws_) draw::Read(WorkerConnection(demo_), s, minimum_, Offset(f.region),hasDates_);
             else {
-                auto clock = f;
-                clock.source = 3;
-                auto base = LoadGroups(clock, false);
-                s.filter.day = base.filter.day;
-                s.lastClosedDay = base.lastClosedDay;
+                using namespace std::chrono;
+                const auto now=system_clock::now()+minutes(Offset(f.region));
+                s.lastClosedDay=notices::Day(floor<days>(now)-days{1});
+                if (f.day.empty() || f.day>s.lastClosedDay) s.filter.day=s.lastClosedDay;
             }
             return s;
         }
@@ -632,6 +633,7 @@ class Store {
         std::array<NoticeStats,3> stats{};
     };
     std::array<NoticeCache,3> notices_;
+    bool hasDates_{true};
     bool hasTimeline_{true}, hasDraws_{true}, hasNotices_{true}, hasQuantities_{true};
 
 public:
@@ -647,6 +649,7 @@ public:
             hasQuantities_ = !PQgetisnull(table.get(), 0, 3);
             hasNotices_ = !PQgetisnull(table.get(), 0, 2);
             hasDraws_ = !PQgetisnull(table.get(), 0, 1);
+            if (hasDraws_) hasDates_=draw::HasDates(db);
             hasTimeline_ = !PQgetisnull(table.get(), 0, 0);
             db.Query("SELECT receipt FROM kibo_special.snapshots LIMIT 0; "
                      "SELECT packed FROM kibo_special.rosters LIMIT 0; "
@@ -661,6 +664,7 @@ public:
         if (PQgetisnull(existing.get(), 0, 0)) db.Query("CREATE SCHEMA kibo_special");
         db.Query(sql::schema);
         db.Query(sql::archiveSchema);
+        draw::MigrateDates(db);
         if (!demo_) db.Query(notices::schema);
         db.Query("COMMIT");
     }
@@ -686,7 +690,7 @@ public:
         using namespace std::chrono;
         if (demo_ || !hasNotices_) throw InvalidRequest{};
         const auto now=floor<seconds>(system_clock::now());
-        const auto local=now+minutes(Offset(s.region)-240);
+        const auto local=now+minutes(Offset(s.region));
         const auto today=floor<days>(local);
         const auto day=ParseDay(s.day);
         const auto bucket=day+hours(3*s.slot);
@@ -721,7 +725,7 @@ public:
     NoticeStats Notices(const Filter& f) {
         using namespace std::chrono;
         const auto now=floor<seconds>(system_clock::now());
-        const auto day=notices::Day(floor<days>(now+minutes(Offset(f.region)-240)));
+        const auto day=notices::Day(floor<days>(now+minutes(Offset(f.region))));
         if (demo_ || !hasNotices_) {
             NoticeStats empty;
             empty.through=day;
@@ -804,8 +808,9 @@ public:
     std::chrono::seconds CacheDuration(const std::string& region,
                                       std::chrono::seconds maximum = std::chrono::seconds{60}) const {
         using namespace std::chrono;
-        const auto time = system_clock::now() + minutes(Offset(region) - 240);
-        return std::min(maximum, duration_cast<seconds>(floor<days>(time) + days(1) - time));
+        const auto local=system_clock::now()+minutes(Offset(region));
+        const auto remaining=[](auto t) { return duration_cast<seconds>(floor<days>(t)+days{1}-t); };
+        return std::min({maximum,remaining(local),remaining(local-hours{4})});
     }
 
     // Cache anonymous public totals separately from the live dashboard.
@@ -813,20 +818,25 @@ public:
     std::string Summary(const Filter& f) {
         const auto encode = [&](const std::string& day, int source, int period,
                                 std::int64_t reports, std::int64_t active,
-                                std::array<std::int64_t, 6> counts) {
-            return Json{{"v", 1}, {"region", f.region}, {"through", day}, {"period", period},
-                        {"source", source}, {"reports", reports}, {"active", active},
-                        {"published", reports != 0}, {"counts", counts}}.dump();
+                                std::array<std::int64_t, 6> counts,bool lowerBound=false) {
+            Json result={{"v", 1}, {"region", f.region}, {"through", day}, {"period", period},
+                         {"source", source}, {"reports", reports}, {"active", active},
+                         {"published", reports != 0}, {"counts", counts}};
+            // Earlier clients require exactly nine fields on Kibo queries.
+            if (lowerBound) result["reportsLowerBound"]=true;
+            return result.dump();
         };
         if (IsRewardSource(f.source)) {
             const auto page=Front(f);
             std::array<std::int64_t,6> counts{};
             std::int64_t reports{};
+            bool lowerBound{};
             for (const auto& d:page->days) if (d.source==f.source && d.age<f.period) {
                 reports+=d.reports;
+                lowerBound|=d.reportsLowerBound;
                 for (std::size_t i=0;i<counts.size();++i) counts[i]+=d.kinds[i];
             }
-            return encode(page->through,f.source,f.period,reports,reports,counts);
+            return encode(page->rewardsThrough,f.source,f.period,reports,reports,counts,lowerBound);
         }
         auto& cache = summaries_[f.region == "jp" ? 0 : f.region == "cn" ? 1 : 2];
         std::lock_guard lock(cache.mutex);
@@ -862,12 +872,13 @@ public:
         const auto now = Clock::now();
         if (cache.page && now < cache.expires) return cache.page;
         const auto ttl = CacheDuration(f.region);
-        auto result = WorkerConnection(demo_).Query(sql::FrontQuery(hasDraws_).c_str(), {
+        auto result = WorkerConnection(demo_).Query(sql::FrontQuery(hasDraws_,hasDates_).c_str(), {
             f.region, std::to_string(Offset(f.region)), minimum_, demo_ ? f.day : ""});
         const auto rows = PQntuples(result.get());
         if (!rows) throw DatabaseError{};
         auto page = std::make_shared<FrontPage>();
         page->through = PQgetvalue(result.get(), 0, 0);
+        page->rewardsThrough = PQgetvalue(result.get(), 0, 7);
         page->days.reserve(rows);
         for (int i = 0; i < rows; ++i) {
             if (PQgetisnull(result.get(), i, 1)) continue;
@@ -878,11 +889,35 @@ public:
             d.reports = std::stoll(cell(3));
             d.events = std::stoll(cell(4));
             d.highRarity = std::stoll(cell(5));
+            d.reportsLowerBound=cell(8)[0]=='t';
+            d.active=std::stoll(cell(9));
             if (!PQgetisnull(result.get(), i, 6))
                 d.kinds = Json::parse(cell(6)).get<decltype(d.kinds)>();
         }
         cache.expires = now + ttl;
         return cache.page = std::move(page);
+    }
+
+    // The plugin reads one server at a time. Send only published daily
+    // aggregates and derive all three windows locally. No player key,
+    // selected filter, device ID, images or per-session state is required.
+    std::string Brief(Filter f) {
+        auto page=Front(f);
+        Json rows=Json::array();
+        for (const auto& r:page->days)
+            rows.push_back({r.source,r.age,r.reports,r.active,r.kinds,r.reportsLowerBound});
+        f.period=30;
+        const auto bulletin=Notices(f);
+        Json noticesByPeriod=Json::array();
+        for (int days:{1,7,30}) {
+            f.period=days;
+            const auto n=days==30 ? bulletin : Notices(f);
+            if (n.reports) noticesByPeriod.push_back({days,n.reports,n.terms,n.reasons,n.contexts,n.times,
+                n.starts,n.participation,n.enabled,n.used});
+        }
+        return Json{{"v",1},{"region",f.region},{"game",page->through},{"civil",page->rewardsThrough},
+                    {"days",std::move(rows)},{"today",bulletin.through},{"notices",bulletin.days},
+                    {"detail",std::move(noticesByPeriod)},{"until",bulletin.advisoryUntil}}.dump();
     }
 
     Stats Read(const Filter& f) {
