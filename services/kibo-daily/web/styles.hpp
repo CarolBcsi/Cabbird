@@ -10,7 +10,9 @@
 
 namespace kibo::web {
 
-inline constexpr std::string_view reportStyles = R"css(:where(.report-data) h2,:where(.report-data) h3,:where(.report-data) p,:where(.report-data) fieldset,:where(.report-data) legend { margin:0 }
+// Use the array extent. Computing the string length in a C++20 constant
+// expression can exceed GCC's default constexpr iteration limit.
+inline constexpr char reportStyles[] = R"css(:where(.report-data) h2,:where(.report-data) h3,:where(.report-data) p,:where(.report-data) fieldset,:where(.report-data) legend { margin:0 }
 :where(.report-data) :is(img,.guide-pet) { object-fit:contain; vertical-align:middle; max-width:100% }
 :where(.report-data) a { color:inherit; text-decoration:none }
 :where(.report-data) button,:where(.report-data) a,:where(.report-data) summary,:where(.report-data) select,:where(.report-data) label[for] { touch-action:manipulation; cursor:pointer }
@@ -3503,7 +3505,7 @@ R"css(
 
 )css";
 
-inline const std::string styles = std::string(solitude).append(reportStyles);
+inline const std::string styles = std::string(solitude).append(reportStyles,sizeof(reportStyles)-1);
 
 // Public cache revision only. URLs remain local when illustration hosting changes.
 inline std::string Revision(std::string_view data) {
