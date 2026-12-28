@@ -147,6 +147,11 @@ const catalog::Name* Find(int id) { return web::FindName(id); }
 
 string Name(const Filter& f, int id) {
     const auto* extra = f.directory ? f.directory->Lookup(id) : nullptr;
+    if (const auto row=Find(id)) {
+        if (f.language=="ja-JP" && !row->ja.empty()) return Escape(row->ja);
+        if (f.language=="zh-TW" && !row->tw.empty()) return Escape(row->tw);
+    }
+    if (extra && f.language=="ja-JP" && !extra->ja.empty()) return Escape(extra->ja);
     if (extra && f.region == "cn" && !extra->zh.empty()) return Escape(extra->zh);
     if (auto row = Find(id)) return Escape(row->zh);
     if (extra && f.region == "jp" && !extra->ja.empty())
@@ -232,6 +237,53 @@ string AffixName(int mask) {
     return result;
 }
 
+bool CatchSource(const Filter& f);
+
+// These labels follow server-local wall hours. Data for 00:00–03:59
+// appears after 23:00 in the same game day.
+string ClockHour(int hour) {
+    return (hour<10 ? "0"s : ""s)+to_string(hour)+":00";
+}
+
+struct Words {
+    const Filter& f;
+    string operator()(string_view cn,string_view tw,string_view ja) const {
+        return string(f.language=="ja-JP" ? ja : f.language=="zh-TW" ? tw : cn);
+    }
+    string Source(int source) const {
+        switch (source) {
+            case 3: return (*this)("全部遇见","全部遇見","全遭遇");
+            case 8: return (*this)("首批遇见","首批遇見","初回発見");
+            case 11: return (*this)("后续初见","後續初見","追加発見");
+            case 9: return (*this)("确认再刷","確認再刷","再出現");
+            case 5: case -2: return (*this)("确认捕捉","確認捕捉","捕獲確定");
+            default: return (*this)("确认孵化","確認孵化","孵化確定");
+        }
+    }
+    string World(int world) const {
+        switch (world) {
+            case -1: return (*this)("全部地图","全部地圖","全マップ");
+            case 100: return (*this)("新芽山谷","新芽山谷","新芽山谷");
+            case 101: return (*this)("弗利斯城邦","弗利斯城邦","弗利斯城邦");
+            case 200: return (*this)("夏露露村","夏露露村","夏露露村");
+            default: return (*this)("地图未核实","地圖未核實","マップ不明");
+        }
+    }
+    string Basis(int basis) const {
+        if (basis==0) return (*this)("游戏时间记录","遊戲時間記錄","ゲームの記録時刻");
+        if (basis==2) return (*this)("推算完成时间","推算完成時間","完了推定時刻");
+        if (IsHatchSource(f.source)) return (*this)("领取或首次读到","領取或首次讀到","受取・初回確認");
+        if (CatchSource(f)) return (*this)("收到捕捉回执","收到捕捉回執","捕獲通知の受信");
+        return (*this)("首次观察到","首次觀察到","初回観測");
+    }
+    string Kind(int k) const {
+        constexpr std::array ja{"通常","色違い","閃光","色違い閃光","星彩","星彩閃光"};
+        constexpr std::array tw{"普通","異色","閃光","異色閃光","星彩","星彩閃光"};
+        return (*this)(kinds[k],tw[k],ja[k]);
+    }
+};
+
+
 string SourceName(const Filter& f) {
     if (f.source == -5) return "已配对原蛋";
     if (f.source == -6) return "已孵出 · 蛋种未确认";
@@ -251,8 +303,9 @@ string Realm(const Filter& f) {
 
 string Opening(const Stats& stats) {
     const auto& f = stats.filter;
+    const Words say{f};
     string out = R"html(<!doctype html>
-<html lang="zh-CN"><head>
+<html lang=")html" + f.language + R"html("><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light"><meta name="referrer" content="no-referrer">
 <title>)html" + Realm(f) + " · " + Scope(f) + " | 奇波日报 · 蓝色星原：旅谣</title>";
@@ -282,8 +335,17 @@ string Opening(const Stats& stats) {
         if (f.source == 9) out += "<a href=\"#field\">刷新对照</a>";
         out += R"html(<a href="#rainbow">彩色词条</a><a href="#grades">资质</a><a href="#trend">每日趋势</a>)html";
     }
+    if (HasTimeline(f.source)) out += "<a href=\"#clock\">"+say("分时对比","分時對比","時間帯別")+"</a>";
     out += R"html(
 <a href="#species">物种图鉴</a><a href="#about">统计说明</a></nav>)html";
+    out += "<div class=\"segment language\">";
+    for (const char* lang:{"zh-CN","zh-TW","ja-JP"}) {
+        auto next=f;
+        next.language=lang;
+        out+=Choice(next,next.language=="ja-JP" ? "日本語" : next.language=="zh-TW" ? "繁體" : "简体",
+                    next.language==f.language,"top");
+    }
+    out+="</div>";
     if (f.demo || f.hasDemo) {
         auto switchTo = f;
         switchTo.demo = !f.demo;
@@ -317,7 +379,7 @@ string Opening(const Stats& stats) {
         return next;
     };
     out += "<div class=modes role=group aria-label=\"选择研究方向\">";
-    out += Choice(target(3), "野外与捕捉", !hatch) + Choice(target(-5), "孵蛋", hatch);
+    out += Choice(target(3), say("野外与捕捉","野外與捕捉","野外と捕獲"), !hatch) + Choice(target(-5), say("孵蛋","孵蛋","孵化"), hatch);
     out += "</div><div class=\"segment realms\" role=group aria-label=\"服区\">";
     for (const char* code : {"jp", "cn", "global"}) {
         auto next = f;
@@ -1453,6 +1515,182 @@ string SpeciesList(const Stats& s) {
     return out + "</section>";
 }
 
+using ClockBlock = std::array<const Hourly*,24>;
+using WatchBlock = std::array<const Coverage*,24>;
+
+string ClockPlot(const Words& say,const ClockBlock& points,int basis) {
+    const Hourly* peak{};
+    int ties{};
+    Number sum{};
+    for (int i=0;i<24;++i) {
+        const auto* row=points[(i+4)%24];
+        if (!row) continue;
+        sum+=row->quantity;
+        if (!peak || row->quantity>peak->quantity) { peak=row; ties=0; }
+        else if (row->quantity==peak->quantity) ++ties;
+    }
+    if (!peak) return {};
+    string out="<article class=hour-plot><div class=hour-key><strong>"+say.Basis(basis)+"</strong><span>"+
+        say("已公开","已公開","公開分")+" "+Format(sum)+say(" 只"," 隻"," 匹")+"</span><b>"+
+        (ties ? say("并列最多","並列最多","最多・同数") : say("记录最多","記錄最多","最多"))+
+        " "+ClockHour(peak->hour)+" · "+Format(peak->quantity)+"</b></div><div class=hour-chart>";
+    string details;
+    for (int i=0;i<24;++i) {
+        const int h=(i+4)%24;
+        const auto* row=points[h];
+        const string label=ClockHour(h);
+        out+="<span";
+        if (row) out+=" title=\""+label+" · "+Format(row->quantity)+"\"";
+        out+="><i>";
+        if (row) {
+            out+="<b style=\"height:"+Width(row->quantity,peak->quantity)+"\""+
+                (row->quantity==peak->quantity?" class=top-hour"s:""s)+"></b>";
+            details+="<li><strong>"+label+"</strong><span>"+Format(row->quantity)+say(" 只"," 隻"," 匹")+
+                     " · "+Format(row->reports)+say(" 份"," 份"," 件")+"</span><span class=hour-mix>";
+            for (int k=0;k<6;++k) {
+                const auto n=row->kinds[k];
+                if (n<=0) continue;
+                details+="<span style=\"--dot:"+string(colors[k])+"\">"+say.Kind(k)+" "+Format(n)+"</span>";
+            }
+            if (std::none_of(row->kinds.begin(),row->kinds.end(),[](Number n){return n>0;})) details+="—";
+            details+="</span></li>";
+        }
+        out+="</i><small>"+label.substr(0,2)+"</small></span>";
+    }
+    out+="</div><details><summary>"+say("按小时查看只数、日报与类型","按小時查看隻數、日報與類型","時刻別の個体数・日報数・タイプ")+
+         "</summary><ol class=hour-table>"+details+"</ol></details></article>";
+    return out;
+}
+
+string ClockRates(const Words& say,const WatchBlock& watch) {
+    string rows;
+    for (int i=0;i<24;++i) {
+        const auto* c=watch[(i+4)%24];
+        if (!c || !c->matchedSeconds) continue;
+        const auto seconds=c->matchedSeconds;
+        const auto rate=360000.0*static_cast<double>(c->renewed)/static_cast<double>(seconds);
+        rows+="<li><strong>"+ClockHour(c->hour)+"</strong><span>"+Format(c->renewed)+say(" 只"," 隻"," 匹")+" / "+
+            (seconds>=3600 ? Decimal(static_cast<double>(seconds)/3600.0,2)+" h" :
+             seconds>=60 ? Decimal(static_cast<double>(seconds)/60.0,1)+" min" : Format(seconds)+" s")+
+            "</span><b>"+(seconds<3600?"—"s:Decimal(rate,2))+"</b></li>";
+    }
+    if (rows.empty()) return {};
+    return "<details class=hour-rates><summary>"+say("每 100 个观察小时确认再刷多少只？","每 100 個觀察小時確認再刷多少隻？",
+        "観測 100 時間あたりの再出現数")+"</summary><p class=note>"+
+        say("按同份日报、同地图、同小时配对。只数 / 观察时间，右侧为每百小时只数。观察不足 1 小时不换算。",
+            "按同份日報、同地圖、同小時配對。隻數 / 觀察時間，右側為每百小時隻數。觀察不足 1 小時不換算。",
+            "同じ日報・マップ・時間帯の再出現数と観測時間を照合。右端は 100 時間換算。合計 1 時間未満は算出しません。")+
+        "</p><ol class=hour-table>"+rows+"</ol></details>";
+}
+
+string ClockStudy(const Stats& s) {
+    const auto& f=s.filter;
+    if (!HasTimeline(f.source)) return {};
+    const Words say{f};
+    const bool hatch=IsHatchSource(f.source);
+    string out="<section id=clock class=\"panel clock-study\">"+
+        PanelTitle(say.Source(f.source)+say(" · 分时对比"," · 分時對比","・時間帯別"),
+                   say("服务器时间 · 04:00 至次日 04:00","伺服器時間 · 04:00 至次日 04:00","サーバー時刻・04:00 から翌日 04:00"));
+    if (!hatch) {
+        out+="<div class=\"segment hour-picks\">";
+        for (int source : {3,8,11,9,5}) {
+            auto next=f;
+            next.source=source;
+            next.page=1;
+            next.aptitude=0;
+            out+=Choice(next,say.Source(source),source==f.source || (source==5 && f.source==-2),"clock");
+        }
+        out+="</div>";
+    }
+    if (s.hours.empty() && s.watch.empty()) {
+        return out+Empty(say("暂无可公开时段","暫無可公開時段","公開できる時間帯がありません"),
+          say("单日同组需 5 份带时间的日报。旧版未记录的时间不补算。","單日同組需 5 份帶時間的日報。舊版未記錄的時間不補算。",
+              "同日同区分で時刻付き日報 5 件が必要です。旧版の未記録分は含みません。"))+"</section>";
+    }
+    out+="<p class=note>"+(hatch ?
+        say("游戏记录、领取时间和推算完成时间分开看。离线后登录看到的结果可能早已孵出。",
+            "遊戲記錄、領取時間和推算完成時間分開看。離線後登入看到的結果可能早已孵出。",
+            "記録時刻・受取時刻・推定時刻は別集計です。ログイン前に孵化済みの場合があります。") :
+        CatchSource(f) ? say("仅统计已确认的特殊捕捉，捕捉时间受玩家选择影响。","僅統計已確認的特殊捕捉，捕捉時間受玩家選擇影響。","捕獲が確定した特殊個体のみ。捕獲時刻はプレイヤーの行動にも左右されます。") :
+        say("首次看见的时刻会受登录、分批扫描影响，无法据此推断实际生成时间。","首次看見的時刻會受登入、分批掃描影響，無法據此推斷實際生成時間。","初回観測時刻はログインとスキャンの影響を受けます。実際の出現時刻は特定できません。"))+"</p>";
+    for (int world : {-1,100,101,200,0}) {
+        std::array<ClockBlock,3> blocks{};
+        WatchBlock watch{};
+        Number count{};
+        for (const auto& row:s.hours) if (row.world==world) {
+            blocks[row.basis][row.hour]=&row;
+            count+=row.quantity;
+        }
+        for (const auto& row:s.watch) if (row.world==world) watch[row.hour]=&row;
+        const string rates=ClockRates(say,watch);
+        if (!count && rates.empty()) continue;
+        if (world!=-1)
+            out+="<details class=world-time><summary>"+say.World(world)+"<span>"+
+                  (count ? Format(count)+say(" 只"," 隻"," 匹") : "—"s)+"</span></summary>";
+        for (int b=0;b<3;++b) out+=ClockPlot(say,blocks[b],b);
+        out+=rates;
+        if (world!=-1) out+="</details>";
+    }
+    return out+"<p class=note>"+say(
+      "空格表示缺记录或样本不足。每个游戏日按组满 5 份才公开，地图、类型和观察覆盖各自计算，小计可能不等于总数。",
+      "空格表示缺記錄或樣本不足。每個遊戲日按組滿 5 份才公開，地圖、類型和觀察覆蓋各自計算，小計可能不等於總數。",
+      "空欄は未記録または少数サンプルです。日ごとに各区分 5 件から公開。マップ別・タイプ別の合計と一致しない場合があります。")+"</p></section>";
+}
+
+// Each list releases only its own dimension. Selecting a row must keep
+// the opposite dimension, the affix and the server day unchanged.
+string OutcomeStudy(const Stats& s) {
+    const auto& f=s.filter;
+    if (f.source!=-5 || (s.eggs.empty() && s.species.empty())) return {};
+    const Words say{f};
+    string out="<section id=outcomes class=\"panel outcome-study\">"+
+        PanelTitle(say("原蛋与产出对比","原蛋與產出對比","卵と孵化結果の比較"),
+                   say("只看已配对的孵化 · 每组按孵出数列前五","只看已配對的孵化 · 每組按孵出數列前五",
+                       "判明した卵のみ・孵化数の多い上位 5 件"));
+    const auto list=[&](bool eggs,const std::vector<Species>& options) {
+        if (options.empty()) return;
+        out+="<h3>"+(eggs ? say("按原蛋比较","按原蛋比較","卵別") : say("按孵出物种比较","按孵出物種比較","孵化種別"))+
+            "<small>"+(eggs ? (f.species ? Name(f,f.species) : say("全部物种","全部物種","全種")) :
+                               (f.egg ? EggName(f.egg) : say("全部原蛋","全部原蛋","すべての卵")))+"</small></h3>";
+        int shown{};
+        for (const auto& row:options) {
+            const auto& c=row.data;
+            const auto n=Hatched(c);
+            if (!n) continue;
+            auto next=f;
+            if (eggs) { next.egg=row.id; next.eggQuery.clear(); }
+            else { next.species=row.id; next.q.clear(); }
+            next.aptitude=0;
+            next.page=1;
+            const auto title=eggs ? EggName(row.id)+" #"+to_string(row.id) : Name(f,row.id);
+            out+="<div class=outcome-row><a href=\""+Url(next,"outcomes")+"\""+
+                ((eggs?f.egg:f.species)==row.id ? " aria-current=true"s : ""s)+">"+title+"</a>"+
+                "<span>"+Format(n)+say(" 只"," 隻"," 匹")+" · "+Format(c.active)+say(" 份"," 份"," 件")+"</span>"+
+                "<span>"+say("特殊","特殊","特殊")+" <b>"+Ratio(Specials(c),n)+"</b></span>"+
+                "<span>"+say("含闪光","含閃光","閃光あり")+" <b>"+Ratio(Shiny(c),n)+"</b></span>"+
+                "<div><a href=\""+Url(next,"clock")+"\">"+say("时段","時段","時間帯")+"</a>"+
+                "<a href=\""+Url(next,"grades")+"\">"+say("资质","資質","資質")+"</a>"+
+                "<a href=\""+Url(next,"rainbow")+"\">"+say("彩色词条","彩色詞條","虹色特性")+"</a></div></div>";
+            if (++shown==5) break;
+        }
+    };
+    list(true,s.eggs);
+    list(false,s.species);
+    out+="<p class=note>"+say("每行以该组全部孵出为分母，含闪光是特殊的一部分。点名称可交叉筛选，样本不足的分组不展示。",
+      "每行以該組全部孵出為分母，含閃光是特殊的一部分。點名稱可交叉篩選，樣本不足的分組不展示。",
+      "割合は行ごとの孵化総数に対する値。閃光は特殊に含まれます。名前で絞り込みができます。少数の区分は非公開。")+"</p>";
+    if (f.egg || f.species) {
+        auto reset=f;
+        reset.page=1;
+        reset.species=reset.egg=reset.aptitude=0;
+        reset.q.clear();
+        reset.eggQuery.clear();
+        out+="<a class=text-link href=\""+Url(reset,"outcomes")+"\">"+
+            say("清除蛋种和物种筛选","清除蛋種和物種篩選","卵と種類の絞り込みを解除")+"</a>";
+    }
+    return out+"</section>";
+}
+
 string Notes(const Filter& f) {
     string out = R"html(<section id=about class="panel about"><h2>怎么看这些数字</h2>
 <h3>哪一天算昨天？</h3><p>按游戏服区的 04:00 切日。例如 26 日包含 26 日 04:00 到 27 日 04:00 前。每份日报只含一个档案一个已结束游戏日的汇总，当天不报。重新开启或恢复联网会补交本机保留的未上传日报，因此历史数字可能增加。相同日报重试不重复计。7 天和 30 天按连续日期累计，同一玩家可以贡献多天。</p>
@@ -1462,7 +1700,7 @@ string Notes(const Filter& f) {
 <h3>比例的分母是什么？</h3><p>野外类型占比只在五类特殊奇波里计算。全部死亡按普通和特殊分列。普通捕捉单独看资质、皇冠和六维。孵蛋的分母包含本组选中的普通和特殊，每只只归入一类。闪光、异色闪光、星彩闪光相加是带闪光总数。彩色词条比例分别按带彩色因子、读到因子的只数计算，未读不当作没有。</p>
 <p>总只数除以公开日报份数就是平均每份的只数。逐日表换算成每百份。居中的日报按从少到多排列，偶数份取中间靠前的一份。0 只仅表示该日报没有匹配记录。单日同组至少需 5 份日报才公开。物种只按达到门槛的日期计算，分母是这些日期的全部日报。不同组的日期可能不同，不要直接比较跨期覆盖率或相加小计。</p>
 <h3>能推断全服概率吗？</h3><p>这里能比较不同天、物种、蛋种和特殊类型的观测分布。未同步或来不及读取的刷新可能遗漏，多位玩家也可能看见同一只。游玩时长、捕捉选择、蛋的词缀和保底进度都会影响结果。样本再多也不能直接当作全服概率。</p>
-<details><summary>如何停止上传？</summary><p>在奇波日报的社区统计中关闭自动分享。已接入站点的版本默认勾选，首次发送前由玩家确认范围与去向。每份只上传按日随机编号、版本、日期、服区、分组数量、特征分布与刷新观察汇总，不上传账号、昵称、坐标或个体编号。停止后，已计入的匿名汇总会保留。</p></details>
+<details><summary>如何停止上传？</summary><p>在奇波日报的社区统计中关闭自动分享。已接入站点的版本默认开启。每份只上传按日随机编号、版本、日期、服区、分组数量、特征分布、按小时和大世界地图分组的时段数据与刷新观察汇总，不上传账号、昵称、坐标或个体编号。停止后，已计入的匿名汇总会保留。</p></details>
 <details><summary>图鉴和图片来自哪里？</summary><p>游戏数据以本地已核对的版本为准。图鉴与图片参考
 <a href="https://wiki.biligame.com/ap/%E5%A5%87%E6%B3%A2%E4%B8%80%E8%A7%88" rel=noreferrer>中文 BWIKI</a>、
 <a href="https://promilia.ennead.cc/ja/kibo" rel=noreferrer>日服奇波图鉴</a>和
@@ -1489,6 +1727,8 @@ std::string RenderPage(const Stats& stats) {
             page += Brief(stats);
             page += FieldStudy(stats);
         }
+        page += ClockStudy(stats);
+        page += OutcomeStudy(stats);
         page += Types(stats);
         if (f.source == -5) page += AffixRows(stats);
         if (!hatch) page += Traits(stats);

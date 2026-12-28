@@ -209,11 +209,69 @@ inline Json AttachField(const Json& root, Json rows, const std::array<int, 10>& 
     return result;
 }
 
+// Approved overworld configuration IDs only. Zero means no public map was known.
+inline int PublicWorld(const Json& v) {
+    const int id = Integer(v, 0, 200);
+    if (id && id != 100 && id != 101 && id != 200) throw InvalidRequest{};
+    return id;
+}
+
+inline void AttachTime(const Json& root, Json& data, std::map<std::array<int, 5>, int>& available) {
+    const auto attach = [&](const char* name, Json values) {
+        if (values.empty()) return;
+        if (data.is_array()) {
+            Json rows = std::move(data);
+            data = {{"rows", std::move(rows)}};
+        }
+        std::sort(values.begin(), values.end());
+        data[name] = std::move(values);
+    };
+    if (root.contains("hours")) {
+        const auto& values = root["hours"];
+        if (!values.is_array() || values.size() > 4096) throw InvalidRequest{};
+        std::set<std::array<int, 8>> keys;
+        for (const auto& item : values) {
+            if (!item.is_array() || item.size() != 9) throw InvalidRequest{};
+            const int species = Integer(item[0], 0, std::numeric_limits<int>::max());
+            const int source = Integer(item[1], 3, 9);
+            const int kind = Integer(item[2], source == 6 ? 0 : 1, 5);
+            const int egg = Integer(item[3], 0, std::numeric_limits<int>::max());
+            const int affix = Integer(item[4], -1, 4095);
+            const int world = PublicWorld(item[5]);
+            const int hour = Integer(item[6], 0, 23);
+            const int basis = Integer(item[7], 0, source == 6 ? 2 : 1);
+            if ((source != 3 && source != 5 && source != 6 && source != 8 && source != 9) ||
+                (source == 6 && world) ||
+                !keys.insert({species,source,kind,egg,affix,world,hour,basis}).second)
+                throw InvalidRequest{};
+            auto it = available.find({species,source,kind,egg,affix});
+            if (it == available.end()) throw InvalidRequest{};
+            it->second -= Integer(item[8], 1, it->second);
+        }
+        attach("hours", values);
+    }
+    if (root.contains("watch")) {
+        const auto& values = root["watch"];
+        if (!values.is_array() || values.size() > 512) throw InvalidRequest{};
+        std::set<std::pair<int, int>> keys;
+        std::array<int, 24> seconds{};
+        for (const auto& item : values) {
+            if (!item.is_array() || item.size() != 3) throw InvalidRequest{};
+            const int world = PublicWorld(item[0]);
+            const int hour = Integer(item[1], 0, 23);
+            if (!keys.emplace(world, hour).second) throw InvalidRequest{};
+            seconds[hour] += Integer(item[2], 1, 3600 - seconds[hour]);
+        }
+        attach("watch", values);
+    }
+}
+
 inline Snapshot ParseReport(const Json& root, const std::string& region, bool bundled) {
     const bool hasField = root.contains("field");
     const bool hasPairs = root.contains("pairs");
     const bool hasFocus = root.contains("focus");
-    if (root.size() != (bundled ? 4u : 6u) + hasField + hasPairs + hasFocus ||
+    if (root.size() != (bundled ? 4u : 6u) + hasField + hasPairs + hasFocus +
+            root.contains("hours") + root.contains("watch") ||
         (hasPairs && !hasField) || (hasFocus && !hasPairs) ||
         !root.contains("rows") ||
         !root.contains("day") || !root.contains("report") ||
@@ -291,9 +349,11 @@ inline Snapshot ParseReport(const Json& root, const std::string& region, bool bu
     }
     std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.key < b.key; });
     Json canonical = Json::array();
+    std::map<std::array<int, 5>, int> timed;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const auto& row = rows[i];
         if (i && rows[i - 1].key == row.key) throw InvalidRequest{};
+        if (root.contains("hours")) timed.emplace(row.key, row.count);
         Json r = {row.key[0], row.key[1], row.key[2], row.count};
         if (std::any_of(row.grades.begin(), row.grades.end(), [](int n) { return n != 0; }))
             r.push_back(row.grades);
@@ -311,7 +371,9 @@ inline Snapshot ParseReport(const Json& root, const std::string& region, bool bu
         }
         canonical.push_back(std::move(r));
     }
-    out.rows = hasField ? AttachField(root, std::move(canonical), totals).dump() : canonical.dump();
+    if (hasField) canonical = AttachField(root, std::move(canonical), totals);
+    AttachTime(root, canonical, timed);
+    out.rows = canonical.dump();
     out.hatchKeys = Json(hatchKeys).dump();
     return out;
 }
@@ -476,6 +538,16 @@ inline std::string Describe(const Stats& s) {
                 {"total", Describe(s.total, source)}, {"days", std::move(days)},
                 {"species", std::move(species)}};
     if (s.filter.demo) result["demo"] = true;
+    if (HasTimeline(source)) {
+        auto& hours = result["hours"] = Json::array();
+        for (const auto& h : s.hours) hours.push_back({{"world",h.world},{"hour",h.hour},{"basis",h.basis},
+            {"count",h.quantity},{"reports",h.reports},{"types",h.kinds}});
+        if (source==9) {
+            auto& watch = result["watch"] = Json::array();
+            for (const auto& t : s.watch) watch.push_back({{"world",t.world},{"hour",t.hour},{"seconds",t.seconds},
+                {"reports",t.reports},{"matched",t.renewed},{"matchedSeconds",t.matchedSeconds}});
+        }
+    }
     if (source == -4) return result.dump();
     if (hatch) {
         result["egg"] = s.filter.egg;

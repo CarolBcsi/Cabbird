@@ -136,6 +136,19 @@ CREATE TABLE IF NOT EXISTS kibo_special.field_daily (
     metrics bigint[] NOT NULL CHECK (cardinality(metrics)=CASE WHEN duration=-2 THEN 4 ELSE 10 END),
     PRIMARY KEY (region, game_day, duration, deaths)
 );
+-- One sparse block per day and query slice. Empty hours and missing species
+-- cost no rows. No timestamps or report tokens are retained in this table.
+CREATE TABLE IF NOT EXISTS kibo_special.hourly (
+    region text NOT NULL,
+    source smallint NOT NULL,
+    species integer NOT NULL,
+    egg integer NOT NULL,
+    affix smallint NOT NULL,
+    game_day date NOT NULL,
+    world smallint NOT NULL,
+    cells bigint[] NOT NULL CHECK (cardinality(cells)%3=0),
+    PRIMARY KEY (region,source,species,egg,affix,game_day,world)
+);
 CREATE TABLE IF NOT EXISTS kibo_special.focus_daily (
     game_day date NOT NULL,
     region text NOT NULL,
@@ -274,7 +287,8 @@ WITH locked AS MATERIALIZED (
     SELECT token, previous_payload::jsonb, -1 FROM picked WHERE previous_payload IS NOT NULL
 ), inputs AS (
     SELECT token, coalesce(payload->'rows',payload) AS payload,
-           payload->'field' AS field, payload->'pairs' AS pairs, payload->'focus' AS focus, sign FROM bodies
+           payload->'field' AS field, payload->'pairs' AS pairs, payload->'focus' AS focus,
+           payload->'hours' AS hours, payload->'watch' AS watch, sign FROM bodies
 ), per_report AS (
     SELECT sign, cells.*, n1+n2+n3+n4+n5 AS specials, n0+n1+n2+n3+n4+n5 AS matched
     FROM inputs CROSS JOIN LATERAL (
@@ -461,12 +475,14 @@ WITH locked AS MATERIALIZED (
     WHERE s.game_day = $1::date AND s.region = $2 AND s.token = ANY(ARRAY(SELECT token FROM picked))
     RETURNING 1
 )
-SELECT (SELECT count(*) FROM cleared), (SELECT sum(sign) FROM inputs), h.sign, h.rows
+SELECT (SELECT count(*) FROM cleared), (SELECT sum(sign) FROM inputs), h.sign, h.rows, h.hours, h.watch
 FROM (SELECT 1) AS root LEFT JOIN (
-    SELECT sign, json_agg(item) AS rows
-    FROM inputs CROSS JOIN LATERAL jsonb_array_elements(payload) AS item
-    WHERE item->>1 IN ('2','6')
-    GROUP BY token, sign
+    SELECT sign, eggs.rows, hours, watch
+    FROM inputs CROSS JOIN LATERAL (
+        SELECT json_agg(item) AS rows FROM jsonb_array_elements(payload) AS item
+        WHERE item->>1 IN ('2','6')
+    ) AS eggs
+    WHERE eggs.rows IS NOT NULL OR hours IS NOT NULL OR watch IS NOT NULL
 ) AS h ON true
 )sql";
 

@@ -114,6 +114,22 @@ struct FieldStats {
     std::vector<FocusCounts> focus;         // both cohorts met the daily disclosure threshold
 };
 
+struct Hourly {
+    int world{}, hour{}, basis{};
+    std::int64_t quantity{}, reports{};
+    // Suppressed types stay distinct from observed zeroes.
+    std::array<std::int64_t, 6> kinds{};
+};
+struct Coverage {
+    int world{}, hour{};
+    std::int64_t seconds{}, reports{}, renewed{}, matchedSeconds{};
+};
+
+inline bool HasTimeline(int source) {
+    return source == 3 || source == 8 || source == 9 || source == 11 ||
+           source == -2 || source == 5 || source == -5 || source == -6;
+}
+
 struct Stats {
     Filter filter;
     Counts total;                 // selected period, source and species
@@ -129,6 +145,8 @@ struct Stats {
     Counts ordinary;                // aptitude panels for ordinary hatches
     std::string lastClosedDay;      // region's most recent completed game day, even on historical pages
     FieldStats field;               // whole overworld, independent of selected species
+    std::vector<Hourly> hours;       // only selected source, species, egg and affix
+    std::vector<Coverage> watch;     // matched denominator available for confirmed renewals
 };
 
 std::string RenderPage(const Stats& stats);

@@ -169,7 +169,7 @@ void Apply(Database& db, const std::string& day, const std::string& region, cons
         batch.clear();
     };
     for (int i = 0; i < PQntuples(input); ++i) {
-        if (PQgetisnull(input, i, 2)) continue;
+        if (PQgetisnull(input, i, 3)) continue;
         const int sign = std::stoi(PQgetvalue(input, i, 2));
         std::map<Key, Group> report;
         for (const auto& row : Json::parse(PQgetvalue(input, i, 3))) FoldRow(report, row);

@@ -941,6 +941,62 @@ R"css(
   }
 }
 
+.clock-study .note { margin-top:12px }
+.hour-picks,.hour-key,.hour-mix,.language { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px }
+.hour-picks { margin-top:12px }
+.hour-key { justify-content:space-between; padding:0 2px 14px }
+.hour-key span { color:var(--muted); margin-right:auto; font-size:.91em }
+.hour-key b { font-size:.92em; color:#155da2 }
+.hour-plot { margin:16px 0; padding:16px; border-radius:19px; background:linear-gradient(125deg,#f5faff,#eef6ff 65%,#f8f3ff); border:1px solid #d3e5f9 }
+.hour-chart { display:grid; grid-template-columns:repeat(24,minmax(0,1fr)); gap:10px clamp(3px,.6vw,10px); text-align:center }
+.hour-chart i { display:flex; align-items:end; width:100%; height:clamp(72px,9vw,136px); overflow:hidden; border-radius:9px 9px 4px 4px; background:#dce8f570 }
+.hour-chart b { width:100%; min-height:3px; background:linear-gradient(#42c7c5,#387ad4); border-radius:9px 9px 4px 4px; transform-origin:bottom }
+.hour-chart .top-hour { background:linear-gradient(#ffce6c,#fa8562) }
+.hour-chart span:hover b { filter:saturate(1.6) }
+.hour-chart small { display:block; color:var(--muted); margin:5px 0; font-size:.84rem }
+.hour-table { padding:0; margin:10px 0; list-style:none }
+.hour-table li { display:grid; grid-template-columns:4em minmax(120px,.55fr) minmax(0,1fr); gap:4px 16px; align-items:baseline; border-top:1px solid var(--line); padding:9px 0; overflow-wrap:anywhere }
+.hour-mix span::before { content:""; display:inline-block; margin-right:6px; width:.6em; height:.6em; border-radius:50%; background:var(--dot) }
+.hour-rates li b,.hour-plot summary,.world-time>summary,.hour-rates summary { color:var(--link) }
+.world-time,.hour-rates { margin-top:8px; padding:0 12px; border:1px solid var(--line); border-radius:16px }
+.world-time>summary,.hour-rates summary,.hour-plot summary { padding:10px 0; cursor:pointer; font-weight:600 }
+.world-time>summary span { float:right; color:var(--muted); font-size:.95rem }
+.world-time .hour-rates { margin-bottom:12px }
+@keyframes hour-rise { from { transform:scaleY(.04); opacity:.2 } }
+@media (prefers-reduced-motion:no-preference) {
+  .hour-chart b { animation:hour-rise .8s cubic-bezier(.17,.67,.19,1) backwards }
+  @supports (animation-timeline:view()) {
+    .hour-chart b { animation-timeline:view(block); animation-range:entry 0% cover 27% }
+  }
+}
+@media(max-width:750px) {
+  .hour-plot { padding:12px 9px }
+  .hour-chart { grid-template-columns:repeat(12,minmax(0,1fr)) }
+  .hour-chart small { font-size:.77rem }
+  .hour-table li { grid-template-columns:minmax(0,auto) minmax(0,1fr); gap:4px 10px }
+  .hour-mix,.hour-table li b { grid-column:1/-1 }
+  .hour-rates li b::after { content:" / 100 h" }
+}
+
+.hour-picks a[aria-current],.language a[aria-current] { background:#1d61bd; color:white }
+.language { gap:2px; margin-left:auto }
+.language a { padding:8px 10px; font-size:.88rem }
+.outcome-study h3 { display:flex; gap:6px 18px; flex-wrap:wrap; align-items:baseline; margin:22px 0 10px; font-size:1.03rem }
+.outcome-study small { color:var(--muted); font-weight:500 }
+.outcome-row { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(0,1.1fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.45fr); align-items:center; gap:5px 12px; padding:8px 12px; border-top:1px solid var(--line); overflow-wrap:anywhere }
+.outcome-row:nth-of-type(even) { background:#f4f9ff }
+.outcome-row>a { font-weight:650 }
+.outcome-row a[aria-current] { text-decoration:underline; text-underline-offset:5px }
+.outcome-row>div { display:flex; flex-wrap:wrap; gap:0 12px; justify-content:flex-end }
+.outcome-row a { display:inline-flex; align-items:center; min-height:36px }
+.outcome-row b { color:#136b76 }
+@media(max-width:980px) {
+  .outcome-row { grid-template-columns:repeat(2,minmax(0,1fr)); font-size:.92rem; padding:10px 5px }
+  .outcome-row>div { grid-column:1/-1; justify-content:flex-start; gap:0 24px }
+  .outcome-row a { min-height:40px }
+}
+@media(max-width:550px) { .language { margin:0 auto } }
+
 @media print {
   body { background:white }
   .filters,.topbar nav,.lookup,.tile-actions,.pager,footer a,.grade-link { display:none }

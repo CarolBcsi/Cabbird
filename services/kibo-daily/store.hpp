@@ -3,6 +3,7 @@
 #include "protocol.hpp"
 #include "queries.hpp"
 #include "hatches.hpp"
+#include "timeline.hpp"
 
 #include <libpq-fe.h>
 
@@ -91,7 +92,8 @@ class Connection {
     };
     // Only these fixed, process-lifetime SQL strings use named statements.
     // Switching day, region or species then transmits the new parameters only.
-    std::array<Prepared, 4> prepared_{{
+    std::array<Prepared, 6> prepared_{{
+        {timeline::save, "daily_time_save"}, {timeline::read, "daily_time_read"},
         {sql::save, "daily_save"}, {sql::archiveDay, "daily_archive"},
         {sql::read.c_str(), "daily_wild"}, {sql::readHatches.c_str(), "daily_eggs"}
     }};
@@ -452,7 +454,10 @@ class Store {
                 db.Query("BEGIN");
                 auto done = db.Query(sql::publish, {day, region, std::to_string(n), expired ? "true" : "false"});
                 int applied = std::stoi(PQgetvalue(done.get(), 0, 0));
-                if (applied) hatch::Apply(db, day, region, done.get());
+                if (applied) {
+                    hatch::Apply(db, day, region, done.get());
+                    timeline::Apply(db, day, region, done.get());
+                }
                 // Existing history and this batch must be merged before the
                 // privacy thresholds are evaluated by a concurrent reader.
                 if (applied && packed) db.Query(sql::archiveDay, {day, region});
@@ -517,7 +522,7 @@ class Store {
         SortByCount(s.affixes);
     }
 
-    Stats Load(const Filter& f, bool includeList) {
+    Stats LoadGroups(const Filter& f, bool includeList) {
         Stats s;
         s.filter = f;
         s.filter.q.clear();
@@ -570,6 +575,14 @@ class Store {
         return s;
     }
 
+    Stats Load(const Filter& f, bool includeList) {
+        auto stats = LoadGroups(f, includeList);
+        if (hasTimeline_ && HasTimeline(f.source))
+            timeline::Read(WorkerConnection(demo_), stats, minimum_);
+        return stats;
+    }
+    bool hasTimeline_{true};
+
 public:
     explicit Store(bool readOnly, bool demo = false) : demo_(demo) {
         ParseDay(firstDay_);
@@ -577,6 +590,9 @@ public:
         if (readOnly || !storage_.Available(db)) {
             // Migration and cut-over checks must not consume queued reports,
             // alter the schema or update even a single anonymous receipt.
+            // During read-only migration an older volume may predate hourly data.
+            auto table = db.Query("SELECT to_regclass('kibo_special.hourly')");
+            hasTimeline_ = !PQgetisnull(table.get(), 0, 0);
             db.Query("SELECT receipt FROM kibo_special.snapshots LIMIT 0; "
                      "SELECT packed FROM kibo_special.rosters LIMIT 0; "
                      "SELECT 1 FROM kibo_special.all_wild LIMIT 0; "
