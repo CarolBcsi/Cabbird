@@ -2722,26 +2722,23 @@ R"css(
 }
 )css"
 R"css(
-/* Adventure journal | constellation */
-.comet {
-  display:block; position:fixed; pointer-events:none; z-index:999; width:720px; height:480px; max-width:none;
-  left:0; top:0; user-select:none; contain:strict
+/* Donglang · cursor follower / image trail */
+.comet,.journal-stamp {
+  position:fixed; pointer-events:none; z-index:999; left:0; top:0; width:36px; height:36px; margin:-18px 0 0 -18px;
+  user-select:none; box-sizing:border-box
 }
+.comet { color:var(--efu-theme,#3086b7); border:2px solid currentColor; border-radius:50%;
+  transition:translate 180ms ease-out,scale 150ms ease-out,opacity 150ms }
+.journal-stamp { width:56px; height:56px; margin:-28px 0 0 -28px; z-index:998; opacity:0 }
 .comet[hidden] { display:none }
 @media (prefers-reduced-motion:no-preference) {
   #body-wrap .resting .braid label::before,#body-wrap .resting .filmstrip label::after,
   #body-wrap .resting :is(.moment,.spark,.streak,.shooting-star,.flow-light,.wave-glass,.glimmer) {
     animation-play-state:paused!important
   }
-  #body-wrap .reel.lit .still img,#body-wrap .tile.lit .portrait {
-    transform:perspective(680px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg)) scale(1.07)
-  }
   #body-wrap .reel.lit .still b .ico,#body-wrap #post .report-data .reels .still b .ico,#body-wrap .reels .reel .still b .ico { color:white; stroke:white; fill:white }
-  #body-wrap .tile.lit,#body-wrap .recent-post-item.lit {
-    background-image:radial-gradient(ellipse 70% 110% at var(--mx) var(--my),color-mix(in srgb,var(--accent-ink) 10%,transparent),transparent)
-  }
 }
-@media print, (prefers-reduced-motion:reduce) { .comet { display:none } }
+@media print, (prefers-reduced-motion:reduce) { .comet,.journal-stamp { display:none } }
 )css"
 R"css(
 /* Adventure journal | tide chart */
@@ -2804,6 +2801,110 @@ R"css(
   .current [data-point] i { transition:scale .35s,box-shadow .24s }
   #body-wrap .resting .peak i::before { animation-play-state:paused }
 }
+)css"
+R"css(
+
+/* Chris Westlake, The IMDb Explorer · second dashboard, 900 × 460 plot. */
+#body-wrap #post .episodes { margin:16px 0 32px; color:var(--efu-fontcolor); font:500 14px/1.45 var(--book) }
+#body-wrap #post .episodes figcaption { font:500 clamp(15px,2.35cqi,23px)/1.55 var(--book); border-bottom:1px solid var(--efu-secondtext); padding:6px 0; text-align:left }
+.episodes em,.explore-title em { font-style:normal; color:light-dark(#00528a,#8acaff) }
+.episode-sheet { position:relative }
+.episode-info { position:absolute; left:0; top:5%; max-width:30% }
+.episodes .fan { display:block; width:100%; height:auto; overflow:visible }
+.episodes text { font:14px var(--book); fill:currentColor }
+.episodes path { fill:none; stroke:var(--efu-card-border); stroke-width:1.5 }
+.episodes .guide { stroke:color-mix(in srgb,currentColor 15%,transparent); stroke-width:2 }
+.episodes .spoke { stroke-width:1 }
+.episodes .segment-mean,.episodes .overall-mean { stroke:color-mix(in srgb,currentColor 42%,transparent); stroke-width:4 }
+.episodes .overall-mean { stroke-dasharray:6 5 }
+.episodes .sample { fill:#82add5; stroke:#015698; stroke-width:1.5 }
+.episodes .fan:has(a:is(:hover,:focus-visible)) a:not(:hover,:focus-visible) { opacity:.24 }
+.episodes .fan a:is(:hover,:focus-visible) .sample { fill:#09355c; r:7px }
+#body-wrap #post .episode-sheet ul { list-style:none; position:absolute; left:0; bottom:0; padding:0; margin:0; width:37% }
+#body-wrap #post .episode-sheet li { list-style:none; display:flex; gap:9px; align-items:center; margin:4px 0; padding:0; font-size:clamp(12px,1.55cqi,15px) }
+.episode-sheet li svg { flex:none; width:10%; height:auto }
+.episode-sheet li path:first-child { fill:var(--efu-secondbg) }
+#body-wrap #post .episodes small { display:block; font-size:14px; text-align:right }
+@container(max-width:690px) {
+  .episode-info { position:static; max-width:none; margin-block:10px; font-size:13px }
+  .episode-info br { display:none }
+  .episode-sheet { overflow:clip }
+  .episodes .fan { width:135%; margin-left:-28%; max-width:none }
+  .episodes text { font-size:21px }
+  #body-wrap #post .episode-sheet ul { position:static; width:auto; margin:8px 0 }
+  .episode-sheet li svg { width:24px }
+}
+
+)css"
+R"css(
+
+/* The IMDb Explorer · opening dashboard. */
+#body-wrap #post .explorer { display:grid; grid-template-columns:39% 54%; gap:7%; margin:32px 16px 48px 0;
+  color:var(--efu-fontcolor); font:500 clamp(13px,1.62cqi,17px)/1.42 var(--book) }
+.explore-title { font:1000 6.1cqi/.99 Arial Black,Arial,sans-serif; letter-spacing:-.035em;
+  text-shadow:1px 2px 3px #f5be318c; margin-bottom:5px }
+.explore-title em { display:block }
+#body-wrap #post .explore-copy p { margin:20px 0; font:inherit }
+#body-wrap #post .explore-copy small { display:block; margin-top:18px; font:500 13px/1.5 var(--book); color:var(--efu-secondtext) }
+.explore-controls { display:flex; gap:9px; flex-wrap:wrap }
+.explore-controls label { min-width:40%; cursor:pointer; font-size:13px }
+#body-wrap #post .explore-controls input { display:inline-block; width:15px; height:15px; margin:0 6px 0 0; vertical-align:middle; accent-color:#00528a }
+.explore-controls span { display:block; border:1px solid var(--efu-secondtext); padding:4px 8px }
+.explore-controls input:checked+span,.explore-controls input:not(:checked)~span:last-child,
+.explorer:has(.vertical:checked) .ordinate span:first-child,.explorer:not(:has(.vertical:checked)) .ordinate span:last-child { display:none }
+.explore-plot { position:relative; margin:16px 8px 54px 12px; min-height:300px }
+#body-wrap #post .explore-plot>a { position:absolute; bottom:var(--papers); translate:-50% 50%; width:22px; height:22px;
+  display:grid; place-items:center; border:0; background:none; padding:0; --radius:var(--p) }
+#body-wrap #post .explorer:has(.vertical:checked) .explore-plot>a { bottom:var(--events) }
+#body-wrap #post .explorer:has(.diameter:checked) .explore-plot>a { --radius:var(--e) }
+.explore-plot i { width:calc(5px + var(--radius)*1.4px); aspect-ratio:1; border-radius:50%;
+  background:#f8d962a1; border:1.5px solid #eec12a }
+.explore-plot a span { display:none; position:absolute; padding:10px; width:max-content; max-width:min(240px,40cqi);
+  font-size:13px; color:var(--efu-fontcolor); background:var(--efu-card-bg); border:1px solid var(--efu-card-border) }
+.explore-plot:has(a:is(:hover,:focus)) a:not(:hover,:focus) i { opacity:.18 }
+.explore-plot a:is(:hover,:focus) { z-index:2 }
+.explore-plot a:is(:hover,:focus) span { display:block; pointer-events:none }
+.explore-plot a:is(:hover,:focus) i { background:#16476e; border-color:#0a3256 }
+.ordinate,.abscissa,.x-title { position:absolute; font-size:12px }
+.ordinate { writing-mode:vertical-rl; rotate:180deg; left:-32px; top:43% }
+.abscissa { inset:calc(100% + 17px) 0 auto; display:flex; justify-content:space-between }
+.x-title { top:calc(100% + 39px); width:100%; text-align:center }
+@container(max-width:660px) {
+  #body-wrap #post .explorer { grid-template-columns:1fr; gap:22px; margin:16px 0 }
+  .explore-title { font-size:12cqi }
+  .explore-plot { margin-inline:32px 12px; min-height:220px }
+}
+
+)css"
+R"css(
+
+/* 探物志 · 知识星图, static perspective with candidate links */
+.brood-map { position:relative; isolation:isolate; background:radial-gradient(ellipse at center,#a4ae9e,#62796d);
+  color:#fff7dc; margin:18px 0; overflow:hidden }
+.brood-map::before { content:""; position:absolute; inset:0; z-index:-1; background:var(--lake) center/cover; opacity:.12; mix-blend-mode:luminosity }
+.brood-map header { position:absolute; top:5%; left:4%; right:3%; pointer-events:none; display:grid; gap:4px }
+#body-wrap #post .brood-map header strong { color:#fff7dc; text-shadow:0 1px 4px #263c2a; font:550 clamp(18px,3cqi,30px)/1.4 serif; letter-spacing:.08em }
+.brood-map header span { font-size:13px; text-shadow:0 1px 4px #22372a }
+.constellations { display:flex; overflow-x:auto; scroll-snap-type:x mandatory; overscroll-behavior-x:contain }
+.sky-sheet { position:relative; flex:none; width:100%; aspect-ratio:1.6; min-height:390px; scroll-snap-align:start }
+#body-wrap #post .sky-sheet a { position:absolute; left:var(--x); top:var(--y); translate:-50% -50%; display:grid;
+  place-items:center; background:radial-gradient(circle at 36% 28%,#faf9e873,#eae8d839 65%,#f3f1de69);
+  width:calc(.099cqi * var(--depth)); aspect-ratio:1; border-radius:50%; color:#3b4239; border:none; padding:0 }
+.sky-sheet a::before { content:""; position:absolute; inset:18% -25%; border:1px solid #ebe7ce63; border-radius:50%; rotate:-6deg }
+.sky-sheet a span { position:absolute; width:max-content; max-width:14cqi; background:#f1e8d6; border-radius:20px;
+  padding:4px 9px; font-size:clamp(12px,1.5cqi,16px); text-align:center; line-height:1.3 }
+#body-wrap #post .sky-sheet a:is(:hover,:focus,[aria-current]) { scale:1.18; z-index:1 }
+.sky-sheet a:is(:hover,:focus,[aria-current]) span { background:#fff }
+#body-wrap #post .sky-sheet small { position:absolute; bottom:8%; left:50%; translate:-50%; color:#fff; font-size:14px }
+@media(prefers-reduced-motion:no-preference) { .sky-sheet a { transition:scale .35s ease-out } }
+@container(max-width:650px) {
+  .sky-sheet { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-rows:repeat(5,84px);
+    padding:100px 0 58px; aspect-ratio:auto; place-items:center }
+  #body-wrap #post .sky-sheet a { position:relative; inset:auto; translate:0; width:66px }
+  .sky-sheet a span { max-width:39cqi }
+  #body-wrap #post .sky-sheet small { bottom:3% }
+}
+
 )css";
 
 inline const std::string styles = std::string(solitude).append(reportStyles);

@@ -33,7 +33,11 @@
 
 分类曲线左侧列出各项数量和占比，右侧共用百分比刻度。选中标签可在重叠处突出对应的曲线。时间图按公开日或小时绘制，断点表示没有可公开的值。逐日回放只比较有公开数据的日期。数据和坐标由 C++ 生成，SVG 与 CSS 在浏览器内绘制。图形参考[动廊](https://donglang.linter.top/library/)和 [SVGAnimate](https://svganimate.ai/zh/tools/data-visualization-animation) 的运动表现，自行实现，不加载第三方组件。
 
-同源 [motion.js](motion.js) 负责星尘、光照和离屏休眠。页面安全策略仅允许同源脚本。指针位置只在当前页面短暂参与绘制，不写入存储或发送。关闭脚本后仍可选日期、切换分类、展开明细。减少动态效果时保留静态读数。
+物种比较和逐日扇形图按 Chris Westlake 的 [The IMDb Explorer](https://public.tableau.com/app/profile/westlake.cjw/viz/TheIMDbExplorer/TheIMDbExplorer) 两个视图重新实现。[Iron Viz 2024 决赛记录](https://www.tableau.com/blog/2024-iron-viz-championship) 与[作者讲解](https://www.tableau.com/learn/webinars/behind-build-chris-westlake)提供构图和交互背景。散点横轴使用各物种公开只数除以其对应日报份数。扇形按六天分组，以公开日计算均值，保留缺测。未嵌入工作簿、原站图片或样本数据。
+
+日服蛋候选参考[《探物志》知识星图](https://www.calsp.cn/2026/10/22/bulletin-202610-02/#:~:text=探物志)，按游戏配置分组显示，保留原有列表和公开门槛。投影位置、远近不编码出率。小屏改为双列。
+
+同源 [motion.js](motion.js) 按动廊的[跟随光圈](https://donglang.linter.top/effects/cursor-follower/)与[图片轨迹](https://donglang.linter.top/effects/image-trail/)公开示例参数实现光标反馈，图像取自页面已加载的游戏图像。页面安全策略仅允许同源脚本。指针位置只在当前页面短暂参与绘制，不写入存储或发送。关闭脚本后仍可选日期、切换分类、展开明细。减少动态效果时保留静态读数。
 
 ## 核验
 
