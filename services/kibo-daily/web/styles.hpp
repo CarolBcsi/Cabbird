@@ -997,11 +997,18 @@ R"css(
 }
 @media(max-width:550px) { .language { margin:0 auto } }
 
-.modes { grid-template-columns:1.1fr 1fr 1fr }
-.modes a:last-child:before { content:"✦"; width:auto; height:auto; border:0; transform:none }
+.modes { grid-template-columns:repeat(4,minmax(0,1fr)) }
+.memory-study .banner-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,268px),1fr)) }
+.memory-study ul { padding:0; margin:8px 0; list-style:none }
+.memory-study li { display:grid; grid-template-columns:2em minmax(0,1fr) minmax(3em,auto) 4.3em; gap:6px; align-items:center; padding:4px 0 }
+.memory-study li b,.memory-study li small { text-align:right }
+.memory-study .track { margin:0 }
+@media(max-width:780px) { .modes { grid-template-columns:repeat(2,minmax(0,1fr)) } }
+.modes a:last-child:before { content:"◇"; width:auto; height:auto; border:0; transform:none }
 .modes a:nth-child(2):before { content:""; width:.73em; height:.93em; border:2px solid currentColor; border-radius:50% 50% 52% 52% / 62% 62% 42% 42%; transform:rotate(20deg) }
 .modes a:nth-child(2)[aria-current] { background:linear-gradient(116deg,#5243aa,#7f57c6,#ad6ec6) }
-.modes a:last-child[aria-current] { background:linear-gradient(115deg,#954987,#b45c67,#be6b37) }
+.modes a:nth-child(3)[aria-current] { background:linear-gradient(115deg,#954987,#b45c67,#be6b37) }
+.modes a:last-child[aria-current] { background:linear-gradient(115deg,#135a86,#1c7779,#268a76) }
 .banners .hour-picks { gap:4px }
 .draw-dates { margin:16px 0; border-block:1px solid var(--line); padding:14px 0 }
 .banner-grid,.draw-atlas { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,234px),1fr)); gap:12px; margin:14px 0 }
@@ -1046,7 +1053,7 @@ R"css(
   .draw-history li { grid-template-columns:1fr 1fr }
 }
 @media(max-width:580px) {
-  .modes { grid-template-columns:1.3fr 1fr 1fr }
+  .modes { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .modes a { font-size:.88rem; padding:6px 3px }
   .modes a::before { display:none }
   .draw-metrics>div { padding:10px; font-size:.85rem }

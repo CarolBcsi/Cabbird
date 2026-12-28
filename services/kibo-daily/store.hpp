@@ -579,7 +579,7 @@ class Store {
     }
 
     Stats Load(const Filter& f, bool includeList) {
-        if (f.source == 12) {
+        if (IsRewardSource(f.source)) {
             Stats s;
             s.filter = f;
             if (hasDraws_) draw::Read(WorkerConnection(demo_), s, minimum_, Offset(f.region));
@@ -760,7 +760,7 @@ public:
             // list unchanged. A capped list can depend on the selected ID,
             // so only reuse lists strictly below the 511-row cutoff.
             for (const auto& [other, item] : cache_) {
-                if (IsHatchSource(f.source) || f.source==12) break; // egg and mask lists also depend on species
+                if (IsHatchSource(f.source) || IsRewardSource(f.source)) break; // egg and mask lists also depend on species
                 const auto& [region, source, day, period, species, egg, affix, type, pool, category, itemId, from] = other;
                 if (region != f.region || source != f.source || day != f.day || period != f.period ||
                     item.expires <= now || item.stats.species.empty() || item.stats.species.size() >= 511)

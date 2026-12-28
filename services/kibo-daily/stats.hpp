@@ -12,6 +12,11 @@
 namespace kibo {
 
 inline constexpr int minReports = 5;
+// Separate reporting family in the existing nine-column envelope.
+// Memory openings are never included in the all-gacha rollup.
+inline constexpr int memoryType = 32765;
+inline bool IsMemory(int id) { return id>=1810001 && id<=1810003; }
+inline bool IsRewardSource(int source) { return source==12 || source==13; }
 
 namespace web { struct Directory; }
 
@@ -35,7 +40,7 @@ struct Filter {
     bool hasDemo{};
     std::string language{"zh-CN"};
     std::string from; // optional inclusive first game day of a banner comparison
-    int gachaType{}, pool{}, category{}, item{}; // source 12 only, zero selects all
+    int gachaType{}, pool{}, category{}, item{}; // sources 12/13, zero selects all
 };
 
 inline bool IsHatchSource(int source) {

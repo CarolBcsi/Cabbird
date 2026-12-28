@@ -277,12 +277,13 @@ inline void AttachDraws(const Json& root, Json& data, std::set<std::array<int,3>
     std::set<std::array<int,8>> keys;
     for (const auto& r:rows) {
         if (!r.is_array() || r.size()!=9) throw InvalidRequest{};
-        const int type=Integer(r[0],1,32765), pool=Integer(r[1],1,std::numeric_limits<int>::max());
+        const int type=Integer(r[0],1,memoryType), pool=Integer(r[1],1,std::numeric_limits<int>::max());
         const int category=Integer(r[2],1,9), item=Integer(r[3],1,std::numeric_limits<int>::max());
         const int rarity=Integer(r[4],0,4), featured=Integer(r[5],-1,rarity==4 ? 1 : -1);
         const int gap=Integer(r[6],0,rarity==4 ? 10000 : 0), hour=Integer(r[7],0,23);
         remaining-=Integer(r[8],1,remaining);
-        if ((category!=1 && category!=9) ||
+        if ((type==memoryType && (!IsMemory(pool) || category!=9 || featured!=-1 || gap!=0)) ||
+            (category!=1 && category!=9) ||
             !keys.insert({type,pool,category,item,rarity,featured,gap,hour}).second) throw InvalidRequest{};
         // The existing dimensional budget is atomic with intake. Tags below
         // -2 are disjoint from egg, unknown species and rainbow-factor keys.
@@ -462,12 +463,12 @@ Filter ParseFilter(const Params& params, bool page) {
             CheckRegion(value);
             f.region = value;
         } else if (key == "source") {
-            f.source = ParseNumber(value, -7, 12);
+            f.source = ParseNumber(value, -7, 13);
         } else if (key == "from") {
             if (!value.empty()) ParseDay(value);
             f.from = value;
         } else if (key == "type") {
-            f.gachaType = ParseNumber(value, 0, 32765);
+            f.gachaType = ParseNumber(value, 0, memoryType);
         } else if (key == "pool") {
             f.pool = ParseNumber(value, 0, std::numeric_limits<int>::max());
         } else if (key == "itemType") {
@@ -506,7 +507,13 @@ Filter ParseFilter(const Params& params, bool page) {
             throw InvalidRequest{};
         }
     }
-    if (f.source == 12) {
+    if (IsRewardSource(f.source)) {
+        if (f.source==13) {
+            if ((f.gachaType && f.gachaType!=memoryType) || (f.pool && !IsMemory(f.pool)) ||
+                (f.category && f.category!=9)) throw InvalidRequest{};
+            f.gachaType=memoryType;
+            if (f.item) f.category=9;
+        } else if (f.gachaType==memoryType) throw InvalidRequest{};
         if (!f.from.empty()) {
             if (!f.day.empty() && f.from>f.day) throw InvalidRequest{};
             f.period=0;
@@ -582,6 +589,10 @@ inline void to_json(Json& j,const DrawGroup& g) {
     j={{"type",g.type},{"pool",g.pool},{"itemType",g.category},{"item",g.item},
        {"reports",g.reports},{"pulls",g.pulls},{"denominator",g.denominator},
        {"rarity",g.rarity},{"featured",g.featured},{"intervals",g.intervals},{"gapSum",g.gapSum}};
+    if (g.type==memoryType) {
+        j={{"pool",g.pool},{"itemType",9},{"item",g.item},{"reports",g.reports},
+           {"opened",g.pulls},{"denominator",g.denominator},{"rarity",g.rarity}};
+    }
     if (g.hour>=0) j["hour"]=g.hour;
     if (!g.day.empty()) j["day"]=g.day;
     if (!g.firstObserved.empty()) {
@@ -598,12 +609,18 @@ inline std::string DescribeDraws(const Stats& s) {
         {"from",f.from},{"type",f.gachaType},{"pool",f.pool},{"itemType",f.category},{"item",f.item},
         {"total",d.total},{"types",d.types},{"pools",d.pools},{"categories",d.categories},
         {"items",d.items},{"hours",d.hours},{"days",d.days}};
+    if (f.source==13) {
+        j.erase("types");
+        j.erase("categories");
+        j["itemType"]=9;
+        if (!d.total.pulls) j["total"]=nullptr;
+    }
     if (f.demo) j["demo"]=true;
     return j.dump();
 }
 
 inline std::string Describe(const Stats& s) {
-    if (s.filter.source==12) return DescribeDraws(s);
+    if (IsRewardSource(s.filter.source)) return DescribeDraws(s);
     const int source = s.filter.source;
     Json days = Json::array(), species = Json::array();
     for (const auto& d : s.days) days.push_back({{"day", d.day}, {"data", Describe(d.data, source)}});

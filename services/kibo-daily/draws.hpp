@@ -50,7 +50,7 @@ void Apply(Database& db,const std::string& day,const std::string& region,const P
                     if (seen.insert(key).second) m[0]+=sign;
                     m[1]+=n;
                     m[2+rarity]+=n;
-                    if (rarity==4) {
+                    if (rarity==4 && type!=memoryType) {
                         m[8+featured]+=n;
                         m[10+std::min(10,(gap+9)/10)]+=n;
                         m[21]+=n*gap;
@@ -58,6 +58,7 @@ void Apply(Database& db,const std::string& day,const std::string& region,const P
                 }
             };
             for (const auto [t,p]:{std::pair{type,pool},std::pair{type,0},std::pair{0,0}}) {
+                if (!t && type==memoryType) continue;
                 add(t,p,0,0);
                 add(t,p,category,0);
                 add(t,p,category,item);
@@ -81,7 +82,7 @@ WITH clock AS (
 ), totals AS (
     SELECT d.gacha,d.pool,d.hour,sum(d.metrics[2]) AS volume
     FROM kibo_special.draws d CROSS JOIN boundary
-    WHERE d.region=$1 AND d.category=0 AND d.item=0 AND d.metrics[1]>=$8::int
+    WHERE d.region=$1 AND (d.gacha=32765)=($4::smallint=32765) AND d.category=0 AND d.item=0 AND d.metrics[1]>=$8::int
       AND d.game_day<=until AND ($3::int=0 OR d.game_day>until-$3::int)
       AND d.game_day>=coalesce(NULLIF($10,'')::date,'-infinity'::date)
       AND (d.hour=-1 OR (d.gacha=$4::smallint AND d.pool=$5::int))
@@ -94,7 +95,7 @@ WITH clock AS (
     JOIN kibo_special.draws ref ON ref.region=d.region AND ref.game_day=d.game_day
       AND ref.gacha=d.gacha AND ref.pool=d.pool AND ref.hour=d.hour AND ref.category=0 AND ref.item=0
     CROSS JOIN boundary
-    WHERE d.region=$1 AND d.game_day<=until AND ($3::int=0 OR d.game_day>until-$3::int)
+    WHERE d.region=$1 AND (d.gacha=32765)=($4::smallint=32765) AND d.game_day<=until AND ($3::int=0 OR d.game_day>until-$3::int)
       AND d.game_day>=coalesce(NULLIF($10,'')::date,'-infinity'::date)
       AND d.metrics[1]>=$8::int
       AND ((d.gacha=$4::smallint AND d.pool=$5::int AND

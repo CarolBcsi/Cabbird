@@ -108,7 +108,7 @@ string ViewFields(const Filter& f) {
 }
 
 string FilterFields(const Filter& f) {
-    if (f.source==12) return ViewFields(f)+Hidden("source","12")+Hidden("type",to_string(f.gachaType))+
+    if (IsRewardSource(f.source)) return ViewFields(f)+Hidden("source",to_string(f.source))+Hidden("type",to_string(f.gachaType))+
         Hidden("pool",to_string(f.pool))+Hidden("itemType",to_string(f.category))+Hidden("item",to_string(f.item))+
         Hidden("period",to_string(f.period))+(f.from.empty() ? ""s : Hidden("from",f.from));
     return ViewFields(f) + Hidden("species", to_string(f.species)) + Hidden("source", to_string(f.source)) +
@@ -295,6 +295,7 @@ struct Words {
 
 
 string SourceName(const Filter& f) {
+    if (f.source==13) return Words{f}("记忆拆封","記憶拆封","記憶の開封");
     if (f.source==12) return Words{f}("抽卡统计","抽卡統計","ガチャ統計");
     if (f.source == -5) return "已配对原蛋";
     if (f.source == -6) return "已孵出 · 蛋种未确认";
@@ -303,7 +304,7 @@ string SourceName(const Filter& f) {
 }
 
 string Scope(const Filter& f) {
-    if (f.source==12) return SourceName(f);
+    if (IsRewardSource(f.source)) return SourceName(f);
     auto label = f.egg ? EggName(f.egg) + " #" + to_string(f.egg) : SourceName(f);
     if (f.affix != -2) label += " · " + AffixName(f.affix);
     return label + " · " + (f.species ? Name(f, f.species) : "全部物种");
@@ -319,7 +320,8 @@ string Opening(const Stats& stats) {
     const auto& f = stats.filter;
     const Words say{f};
     const auto brand=say("蓝源日报","藍源日報","藍源日報");
-    const bool draws=f.source==12;
+    const bool draws=IsRewardSource(f.source);
+    const bool memory=f.source==13;
     string out = R"html(<!doctype html>
 <html lang=")html" + f.language + R"html("><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -341,9 +343,11 @@ string Opening(const Stats& stats) {
         Portrait(f, 500023, 42) + R"html(<span>)html"+brand+R"html(</span></a>
 <nav aria-label="本页目录"><a href="#view">总览</a>)html";
     if (draws) {
-        out+="<a href=#banners>"+say("卡池对比","卡池對比","ガチャ別")+"</a><a href=#draws>"+
-             say("抽卡结果","抽卡結果","結果")+"</a>";
-        if (stats.draws.total.pulls) out+="<a href=#items>"+say("角色与灵子","角色與靈子","キャラ・アニマ")+
+        out+="<a href=#banners>"+(memory ? say("记忆种类","記憶種類","記憶の種類") :
+             say("卡池对比","卡池對比","ガチャ別"))+"</a><a href=#draws>"+
+             (memory ? say("拆封结果","拆封結果","開封結果") : say("抽卡结果","抽卡結果","結果"))+"</a>";
+        if (stats.draws.total.pulls) out+="<a href=#items>"+(memory ? say("灵子","靈子","アニマ") :
+             say("角色与灵子","角色與靈子","キャラ・アニマ"))+
              "</a><a href=#draw-clock>"+say("分时对比","分時對比","時間帯別")+"</a><a href=#draw-days>"+
              say("每日变化","每日變化","日別")+"</a>";
     } else if (f.source == -4) {
@@ -394,7 +398,7 @@ string Opening(const Stats& stats) {
         next.aptitude = 0;
         next.gachaType=next.pool=next.category=next.item=0;
         next.from.clear();
-        if (source==12) { next.species=0; next.q.clear(); next.rank=-1; }
+        if (IsRewardSource(source)) { next.species=0; next.q.clear(); next.rank=-1; }
         if (source == -4 || (!IsHatchSource(source) && source != 10 && (f.rank == -2 || f.rank == 0))) next.rank = -1;
         if (source != -5) {
             next.egg = 0;
@@ -405,7 +409,8 @@ string Opening(const Stats& stats) {
     };
     out += "<div class=modes role=group aria-label=\"选择研究方向\">";
     out += Choice(target(3), say("野外与捕捉","野外與捕捉","野外と捕獲"), !hatch && !draws) + Choice(target(-5), say("孵蛋","孵蛋","孵化"), hatch);
-    out += Choice(target(12),say("抽卡","抽卡","ガチャ"),draws);
+    out += Choice(target(12),say("抽卡","抽卡","ガチャ"),f.source==12);
+    out += Choice(target(13),say("记忆拆封","記憶拆封","記憶の開封"),memory);
     out += "</div><div class=\"segment realms\" role=group aria-label=\"服区\">";
     for (const char* code : {"jp", "cn", "global"}) {
         auto next = f;
@@ -1776,6 +1781,87 @@ string DrawBar(string label,Number n,Number base,string_view color="#397ad3") {
            ";background:"+string(color)+"\"></span></span><b>"+Format(n)+"</b><small>"+Ratio(n,base)+"</small></li>";
 }
 
+string DrawDates(const Stats& s) {
+    const auto& f=s.filter;
+    const Words say{f};
+    string out="<form class=draw-dates action=\"/#banners\" method=get>"+
+        ViewFields(f)+Hidden("source",to_string(f.source))+Hidden("type",to_string(f.gachaType))+Hidden("pool",to_string(f.pool))+
+        Hidden("itemType",to_string(f.category))+Hidden("item",to_string(f.item));
+    const string max=s.lastClosedDay.empty() ? ""s : " max="+Escape(s.lastClosedDay);
+    const auto start=f.from.empty() && f.period && !f.day.empty() ?
+        Day(EndDay(f)-std::chrono::days{f.period-1}) : f.from;
+    out+="<label>"+say("从","從","開始日")+"<input type=date name=from required"+max+" value=\""+
+        Escape(start)+"\"></label><label>"+say("到","到","終了日")+
+        "<input type=date name=day required"+max+" value=\""+Escape(f.day)+"\"></label><button>"+
+        say("比较这段时间","比較這段時間","期間を指定")+"</button></form>";
+    return out;
+}
+
+
+string MemoryName(const Words& say,int id) {
+    switch (id) {
+        case 1810001: return say("未开封的平凡记忆","未開封的平凡記憶","未開封のありふれた記憶");
+        case 1810002: return say("未开封的特别记忆","未開封的特別記憶","未開封の特別な記憶");
+        case 1810003: return say("未开封的珍贵记忆","未開封的珍貴記憶","未開封の貴重な記憶");
+        default: return say("全部记忆","全部記憶","すべての記憶");
+    }
+}
+
+string MemoryStudy(const Stats& s) {
+    const auto& f=s.filter;
+    const Words say{f};
+    const auto& d=s.draws;
+    const auto& total=d.total;
+    auto next=f;
+    string out="<section id=banners class=\"panel banners memory-study\">"+PanelTitle(
+        say("记忆种类对比","記憶種類比較","記憶の種類別"),
+        say("选择记忆查看灵子、星级和时段","選擇記憶查看靈子、星級和時段","記憶を選択してアニマ・レア度・時間帯を確認"));
+    next.pool=0;
+    out+="<div class=\"segment hour-picks\">"+Choice(next,MemoryName(say,0),!f.pool,"draws");
+    if (f.pool) out+=Choice(f,MemoryName(say,f.pool),true,"draws");
+    if (f.item) {
+        next=f;
+        next.item=next.category=0;
+        out+=Choice(next,DrawName(say,9,f.item)+" ×",false,"banners");
+    }
+    out+="</div>"+DrawDates(s)+"<div class=banner-grid>";
+    for (int id:{1810001,1810002,1810003}) {
+        const auto it=std::find_if(d.pools.begin(),d.pools.end(),[=](const DrawGroup& r){return r.pool==id;});
+        next=f;
+        next.pool=id;
+        out+="<article"+(f.pool==id ? " class=chosen"s : ""s)+"><a href=\""+Url(next,"draws")+
+            "\"><strong>"+MemoryName(say,id)+" ›</strong>";
+        if (it==d.pools.end()) {
+            out+="<small>"+say("暂无可公开结果","暫無可公開結果","公開できる結果はありません")+"</small>";
+        } else {
+            const auto& row=*it;
+            out+="<span>"+(f.item ? DrawName(say,9,f.item)+" "+Format(row.pulls)+" / "+Format(row.denominator)+
+                " · "+Ratio(row.pulls,row.denominator) : Format(row.pulls)+say(" 次拆封"," 次拆封"," 回の開封"))+"</span>";
+            out+="<small>"+Format(row.reports)+say(" 份日报"," 份日報"," 件の日報")+"</small>";
+            if (!f.item) {
+                out+="<ul>";
+                for (int k:{4,3,2}) out+=DrawBar(to_string(k+1)+"★",row.rarity[k],row.pulls,colors[6-k]);
+                out+="</ul>";
+            }
+        }
+        out+="</a></article>";
+    }
+    out+="</div></section><section id=draws class=\"panel draw-results\">"+
+        PanelTitle(MemoryName(say,f.pool)+(f.item ? " · "+DrawName(say,9,f.item) : ""s),Range(f));
+    if (!total.pulls) return out+Empty(say("暂无可公开的拆封记录","暫無可公開的拆封記錄","公開できる開封記録はありません"),
+        say("同一天每组需至少 5 份日报，可切换日期或记忆种类。","同一天每組需至少 5 份日報，可切換日期或記憶種類。",
+            "同日・同一グループの日報が 5 件以上必要です。日付または記憶の種類を変更してください。"))+"</section>";
+    out+="<div class=draw-lists><div><h3>"+say("已公开结果","已公開結果","公開された結果")+"</h3><ul>";
+    out+="<li><span>"+say("拆封总数","拆封總數","開封総数")+"</span><strong>"+Format(total.denominator)+"</strong></li>";
+    out+="<li><span>"+say("参与日报","參與日報","日報数")+"</span><strong>"+Format(total.reports)+"</strong></li>";
+    if (f.item) out+=DrawBar(say("灵子占比","靈子佔比","アニマの割合"),total.pulls,total.denominator);
+    out+="</ul></div><div><h3>"+say("星级分布","星級分佈","レア度別")+"</h3><ul>";
+    for (int k:{4,3,2,1,0}) if (k>=2 || total.rarity[k])
+        out+=DrawBar(k>=2 ? to_string(k+1)+"★" : DrawRarity(say,k),total.rarity[k],total.pulls,colors[5-k]);
+    out+="</ul></div></div></section>";
+    return out;
+}
+
 string DrawSelection(const Stats& s) {
     const auto& f=s.filter;
     const auto& d=s.draws;
@@ -1799,16 +1885,7 @@ string DrawSelection(const Stats& s) {
         out+=Choice(next,DrawName(say,category,0),f.category==category && !f.item,"banners");
     }
     if (f.item) out+=Choice(f,DrawName(say,f.category,f.item),true,"banners");
-    out+="</div><form class=draw-dates action=\"/#banners\" method=get>"+
-        ViewFields(f)+Hidden("source","12")+Hidden("type",to_string(f.gachaType))+Hidden("pool",to_string(f.pool))+
-        Hidden("itemType",to_string(f.category))+Hidden("item",to_string(f.item));
-    const string max=s.lastClosedDay.empty() ? ""s : " max="+Escape(s.lastClosedDay);
-    const auto start=f.from.empty() && f.period && !f.day.empty() ?
-        Day(EndDay(f)-std::chrono::days{f.period-1}) : f.from;
-    out+="<label>"+say("从","從","開始日")+"<input type=date name=from required"+max+" value=\""+
-        Escape(start)+"\"></label><label>"+say("到","到","終了日")+
-        "<input type=date name=day required"+max+" value=\""+Escape(f.day)+"\"></label><button>"+
-        say("比较这段时间","比較這段時間","期間を指定")+"</button></form>";
+    out+="</div>"+DrawDates(s);
     if (f.pool) {
         next=f;
         next.pool=0;
@@ -1901,7 +1978,7 @@ string DrawItems(const Stats& s) {
     const Words say{f};
     const auto& d=s.draws;
     string out="<section id=items class=\"panel draw-items\">"+PanelTitle(
-        say("角色与灵子","角色與靈子","キャラ・アニマ"),
+        f.source==13 ? say("灵子分布","靈子分佈","アニマ分布") : say("角色与灵子","角色與靈子","キャラ・アニマ"),
         say("点名称查看每小时和每日分布","點名稱查看每小時和每日分佈","名前から時間帯別・日別の内訳へ"));
     for (const auto& group:d.categories) {
         if (f.category && f.category!=group.category) continue;
@@ -1928,6 +2005,10 @@ string DrawItems(const Stats& s) {
             out+="</div></details>";
         }
     }
+    if (f.source==13) return out+"<p class=note>"+say(
+        "按同类记忆的公开拆封总数计算。灵子记录不足 5 份的日期不纳入分子，占比可能偏低。",
+        "按同類記憶的公開拆封總數計算。靈子記錄不足 5 份的日期不納入分子，佔比可能偏低。",
+        "同じ種類の記憶の公開開封総数が分母です。アニマ別で日報 5 件未満の日は分子から除外されるため、割合が低くなることがあります。")+"</p></section>";
     out+="<p class=note>"+say("只展示同服、同日、同组至少 5 份的记录。分母是所选期间同池总抽数。未公开的小样本不计入物品数，占比可能偏低。",
         "只展示同服、同日、同組至少 5 份的記錄。分母是所選期間同池總抽數。未公開的小樣本不計入物品數，佔比可能偏低。",
         "同じサーバー・日・区分の日報 5 件から表示。分母は同じガチャの期間内総回数です。少数の非公開分を除くため、割合が低くなることがあります。")+
@@ -1940,7 +2021,7 @@ string DrawTime(const Stats& s) {
     const Words say{f};
     const auto& d=s.draws;
     string out="<section id=draw-clock class=\"panel draw-clock\">"+PanelTitle(
-        say("抽卡时段","抽卡時段","ガチャの時間帯"),
+        f.source==13 ? say("拆封时段","拆封時段","開封の時間帯") : say("抽卡时段","抽卡時段","ガチャの時間帯"),
         say("服务器时间 · 04:00 至次日 04:00","伺服器時間 · 04:00 至次日 04:00","サーバー時刻・04:00 から翌日 04:00"));
     const auto table=[&](const std::vector<DrawGroup>& data) {
         string list="<ol class=draw-history>";
@@ -1954,10 +2035,10 @@ string DrawTime(const Stats& s) {
                 key="<a href=\""+Url(next,"draw-clock")+"\">"+Escape(r.day)+" ›</a>";
             }
             list+="<li><strong>"+key+"</strong><span>"+Format(r.pulls)+
-                (f.category ? " / "+Format(r.denominator)+" · "+Ratio(r.pulls,r.denominator) :
-                 say(" 抽 · SSR "," 抽 · SSR "," 回・SSR ")+Ratio(r.rarity[4],r.pulls))+
-                "</span><span>SSR "+Format(r.rarity[4])+" · SR "+Format(r.rarity[3])+
-                " · R "+Format(r.rarity[2])+"</span><span>"+Format(r.reports)+say(" 份"," 份"," 件")+"</span></li>";
+                (f.item || (f.category && f.source!=13) ? " / "+Format(r.denominator)+" · "+Ratio(r.pulls,r.denominator) :
+                 (f.source==13 ? say(" 次 · 5★ "," 次 · 5★ "," 回・5★ ") : say(" 抽 · SSR "," 抽 · SSR "," 回・SSR "))+Ratio(r.rarity[4],r.pulls))+
+                "</span><span>5★ "+Format(r.rarity[4])+" · 4★ "+Format(r.rarity[3])+
+                " · 3★ "+Format(r.rarity[2])+"</span><span>"+Format(r.reports)+say(" 份"," 份"," 件")+"</span></li>";
         }
         return list+"</ol>";
     };
@@ -1969,7 +2050,7 @@ string DrawTime(const Stats& s) {
             if (!peak || peak->pulls<r.pulls) peak=&r;
         }
         out+="<article class=hour-plot><div class=hour-key><strong>"+
-            say("按所选抽数","按所選抽數","選択した報酬の回数")+"</strong><b>"+
+            (f.source==13 ? say("拆封记录","拆封記錄","開封記録") : say("按所选抽数","按所選抽數","選択した報酬の回数"))+"</strong><b>"+
             say("最高","最高","最多")+" "+ClockHour(peak->hour)+" · "+Format(peak->pulls)+
             "</b></div><div class=hour-chart>";
         for (int i=0;i<24;++i) {
@@ -1983,14 +2064,16 @@ string DrawTime(const Stats& s) {
                 (row->pulls==peak->pulls ? " class=top-hour"s : ""s)+"></b>";
             out+="</i><small>"+label.substr(0,2)+"</small></span>";
         }
-        out+="</div><details><summary>"+(f.category ?
+        out+="</div><details><summary>"+(f.source==13 ? say("每小时拆封次数与星级","每小時拆封次數與星級","時間帯別の開封数・レア度") : f.category ?
             say("每小时抽数 / 同池总抽数","每小時抽數 / 同池總抽數","時間別の回数 / 総回数"):
             say("每小时抽数与稀有度","每小時抽數與稀有度","時間別の回数とレア度"))+
             "</summary>"+table(d.hours)+"</details></article>";
     }
-    out+="<p class=note>"+say("空白时段缺记录或未达门槛。高峰反映玩家抽卡时间，不能据此断言哪个时段更容易出货。",
+    out+="<p class=note>"+(f.source==13 ? say("空白时段缺记录或样本不足。拆封高峰不代表高星概率更高。",
+        "空白時段缺記錄或樣本不足。拆封高峰不代表高星機率更高。","空欄は未記録またはサンプル不足です。開封回数の多さは高レアの出やすさを意味しません。") :
+        say("空白时段缺记录或未达门槛。高峰反映玩家抽卡时间，不能据此断言哪个时段更容易出货。",
         "空白時段缺記錄或未達門檻。高峰反映玩家抽卡時間，不能據此斷言哪個時段更容易出貨。",
-        "空欄は記録なし、または公開基準未満。回数のピークは当たりやすさを意味しません。")+"</p></section>";
+        "空欄は記録なし、または公開基準未満。回数のピークは当たりやすさを意味しません。"))+"</p></section>";
     out+="<section id=draw-days class=\"panel draw-clock\">"+PanelTitle(
         say("每日变化","每日變化","日ごとの変化"),say("点日期查看当天时段","點日期查看當天時段","日付からその日の時間帯へ"))+
         "<div class=draw-scroll tabindex=0>"+table(d.days)+"</div></section>";
@@ -2000,16 +2083,21 @@ string DrawTime(const Stats& s) {
 string DrawPage(const Stats& s) {
     const auto& f=s.filter;
     const Words say{f};
-    string out=DrawSelection(s)+DrawOverview(s);
+    const bool memory=f.source==13;
+    string out=memory ? MemoryStudy(s) : DrawSelection(s)+DrawOverview(s);
     if (s.draws.total.pulls) out+=DrawItems(s)+DrawTime(s);
-    out+="<section id=about class=\"panel about\"><h2>"+say("统计说明","統計說明","集計方法")+"</h2><p>"+
-        say("按游戏服务器 04:00 换日。活动日期按已核实的本服公告。每个卡池按编号区分，未知名称仍保留编号。实际抽取的记录才计入抽数，附赠物品不计入。",
+    out+="<section id=about class=\"panel about\"><h2>"+say("统计说明","統計說明","集計方法")+"</h2><p>";
+    if (memory) {
+        out+=say("按本服 04:00 换日。只计确认拆封后获得的灵子，制作或持有未开封的记忆不计。每服每日各组满 5 份日报才公开。候选灵子数量不能推断获得概率。",
+            "按本服 04:00 換日。只計確認拆封後獲得的靈子，製作或持有未開封的記憶不計。每服每日各組滿 5 份日報才公開。候選靈子數量不能推斷獲得機率。",
+            "サーバーの 04:00 に日付を切り替えます。開封結果のアニマのみを集計し、未開封の記憶の製作・所持は除外します。同日・同一サーバー・同一グループの日報 5 件から公開します。候補数だけでは排出率は分かりません。");
+    } else out+=say("按游戏服务器 04:00 换日。活动日期按已核实的本服公告。每个卡池按编号区分，未知名称仍保留编号。实际抽取的记录才计入抽数，附赠物品不计入。",
         "按遊戲伺服器 04:00 換日。活動日期按已核實的本服公告。每個卡池按編號區分，未知名稱仍保留編號。實際抽取的記錄才計入抽數，附贈物品不計入。",
         "サーバーの 04:00 に日付を切り替えます。確認済みの開催日だけ表示。ガチャは ID ごとに集計し、おまけは除外します。")+
         "</p><p>"+say("UP 与歪只看能核实的 SSR。间隔包含本次 SSR，首次记录、前序缺失或无法配对时不推算。只统计参与分享的日报，结果不代表官方概率。",
         "UP 與歪只看能核實的 SSR。間隔包含本次 SSR，首次記錄、前序缺失或無法配對時不推算。只統計參與分享的日報，結果不代表官方機率。",
-        "ピックアップ判定は確認済みの SSR のみ。間隔は今回の SSR を含み、前回が不明の場合は推定しません。参加者の集計であり公式確率とは異なります。")+
-        "</p><p>"+say("可在蓝源日报中关闭自动分享。头像来自公开攻略站，加载时浏览器会连接图源。",
+        "ピックアップ判定は確認済みの SSR のみ。間隔は今回の SSR を含み、前回が不明の場合は推定しません。参加者の集計であり公式確率とは異なります。");
+    out+="</p><p>"+say("可在蓝源日报中关闭自动分享。头像来自公开攻略站，加载时浏览器会连接图源。",
                        "可在藍源日報中關閉自動分享。頭像來自公開攻略站，載入時瀏覽器會連線至圖源。",
                        "藍源日報で自動共有を停止できます。アイコンを読み込む際、攻略サイトに接続します。")+
         "</p></section></main><footer><div class=wrap><span>"+say("蓝源日报 · 非官方","藍源日報 · 非官方","藍源日報・非公式")+
@@ -2027,7 +2115,7 @@ string Notes(const Filter& f) {
 <h3>比例的分母是什么？</h3><p>野外类型占比只在五类特殊奇波里计算。全部死亡按普通和特殊分列。普通捕捉单独看资质、皇冠和六维。孵蛋的分母包含本组选中的普通和特殊，每只只归入一类。闪光、异色闪光、星彩闪光相加是带闪光总数。彩色词条比例分别按带彩色因子、读到因子的只数计算，未读不当作没有。</p>
 <p>总只数除以公开日报份数就是平均每份的只数。逐日表换算成每百份。居中的日报按从少到多排列，偶数份取中间靠前的一份。0 只仅表示该日报没有匹配记录。单日同组至少需 5 份日报才公开。物种只按达到门槛的日期计算，分母是这些日期的全部日报。不同组的日期可能不同，不要直接比较跨期覆盖率或相加小计。</p>
 <h3>能推断全服概率吗？</h3><p>这里能比较不同天、物种、蛋种和特殊类型的观测分布。未同步或来不及读取的刷新可能遗漏，多位玩家也可能看见同一只。游玩时长、捕捉选择、蛋的词缀和保底进度都会影响结果。样本再多也不能直接当作全服概率。</p>
-<details><summary>如何停止上传？</summary><p>在蓝源日报的社区统计中关闭自动分享。已接入站点的版本默认开启。每份只上传按日随机编号、版本、日期、服区、分组数量、特征分布、按小时和大世界地图分组的时段数据、刷新观察汇总与按卡池和小时分组的抽卡汇总，不上传账号、昵称、坐标或个体编号。停止后，已计入的匿名汇总会保留。</p></details>
+<details><summary>如何停止上传？</summary><p>在蓝源日报的社区统计中关闭自动分享。已接入站点的版本默认开启。每份只上传按日随机编号、版本、日期、服区、分组数量、特征分布、按小时和大世界地图分组的时段数据、刷新观察汇总与按小时分组的抽卡与记忆拆封汇总，不上传账号、昵称、坐标或个体编号。停止后，已计入的匿名汇总会保留。</p></details>
 <details><summary>图鉴和图片来自哪里？</summary><p>游戏数据以本地已核对的版本为准。图鉴与图片参考
 <a href="https://wiki.biligame.com/ap/%E5%A5%87%E6%B3%A2%E4%B8%80%E8%A7%88" rel=noreferrer>中文 BWIKI</a>、
 <a href="https://promilia.ennead.cc/ja/kibo" rel=noreferrer>日服奇波图鉴</a>和
@@ -2043,7 +2131,7 @@ string Notes(const Filter& f) {
 
 std::string RenderPage(const Stats& stats) {
     auto page = Opening(stats);
-    if (stats.filter.source==12) return page+DrawPage(stats);
+    if (IsRewardSource(stats.filter.source)) return page+DrawPage(stats);
     const auto& f = stats.filter;
     const bool hatch = IsHatchSource(f.source);
     if (f.source == -5) page += EggFilters(stats);
