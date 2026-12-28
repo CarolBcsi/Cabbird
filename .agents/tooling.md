@@ -3,6 +3,7 @@
 ## 转向、战斗与后台负载验证（2026-12-28）
 
 - 按同一输入比较转向时实体快照发布、技能密集时战斗快照、家园任务依赖读取和宿主绘制准备。2026-12-28 现场的 .temp/dec28/fps 夹具用 run.cmd 加用例名，覆盖 caps、quality、frames、sensors、ticks、carepost、workpost、fightpost、indexpost。walkpost 和 leases 直接链接生产库。所有夹具只在本机使用，改动依赖后重新编译。不要把独立工作段耗时相加当作整帧提升。最终宿主检查使用 walkfinal、warpfinal、embedfinal、leasevalid 和 corefinal.py，分别核对资源查找、两种 DX11 后端、并发撤销和核心 TLS。
+- 联合压力测试在 .temp/dec28/fps 用 joint.cmd 编译 jointpre、jointpost，以相同新版 WARP 后端持续准备 2500 个纹理，另一线程每轮发布四次相机及 277 行实体快照，首帧追加一次命中并刷新战斗浮窗总览。仅计游戏线程这些工作，不计屏障等待。两边交错各 5 次，分别对每次的 99 分位耗时取中位数。离屏测试不能直接折算玩家帧率或整帧时间。
 - 同轮 #372 的本地夹具 .temp/dec28/fps/pr372final.cmd 需要重新编译并运行。模拟两图共 8 个点位全未命中、切图不可用与中断、等待、停止、许可与血量边界。界面用 .temp/dec28/dual/personal/ksaui.py 5 KiboSkillAuto 另测简繁两种目录。
 - 组合构建使用 cmake --build --preset windows-relwithdebinfo --target cabbird_core_image FpsUnlock PerformanceTuning StatusBar HomeAutomation DamageStats ExplorationTools KiboSkillAuto。全新安装目录按下节验证。.temp/dec28/dual/personal/perf_ui.py 的首个参数是场景批次，后接五个界面插件名（不含 ExplorationTools 和 KiboSkillAuto 的后台改动），使用隔离的虚构数据检查简繁日文及四种窗口。核对核心导出、异常目录与 TLS，保留现有 cabbird.ini。插件可热更新，核心下次启动生效。
 - 既有详细性能诊断开启时，可在运行日志核对 platform.game_tick_stall 的回调到达间隔和实际执行用时，以及 platform.ui_stall 的等待和持锁时间。同步查看性能调整的 update_gap 与长间隔分档。加载、切后台及回调跳过都会影响间隔，单凭间隔或状态条显示不能判断 GPU 帧率或卡顿原因。
