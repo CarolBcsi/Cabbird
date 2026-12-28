@@ -2786,8 +2786,8 @@ R"css(
 #body-wrap #post .current [data-point]:hover::after { background:#112944; color:#fff; box-shadow:0 4px 14px #12305635 }
 #body-wrap #post .current.by-day>span:nth-of-type(1) small { left:0; translate:0 }
 #body-wrap #post .current.by-day>span:last-child small { right:0; left:auto; translate:0 }
-#body-wrap #post .report-data .current.by-day small { display:block; white-space:nowrap }
-#body-wrap #post .report-data .current small { margin:0 }
+#body-wrap #post .report-data .current.by-day small { display:block }
+#body-wrap #post .report-data .current small { margin:0; white-space:nowrap; width:max-content }
 @container(max-width:570px) {
   #body-wrap #post .report-data .hour-plot { padding:14px 11px }
   #body-wrap #post .report-data .hour-key b { margin-left:0 }
