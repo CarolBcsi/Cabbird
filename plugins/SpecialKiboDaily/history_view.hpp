@@ -157,7 +157,7 @@ struct HistoryView {
         return buffer;
     }
 
-    void Select(int days) {
+    void Select(int days, bool memoryOnly = false) {
         range = {};
         lastDays = days;
         const auto current = skd_share::Date(today);
@@ -179,7 +179,8 @@ struct HistoryView {
             if (entry.status == Receipt::Unreadable) { ++range.unreadable; continue; }
             if (entry.status == Receipt::Sent) ++range.sent;
             if (entry.status == Receipt::Blocked || entry.status == Receipt::Pending) ++range.pending;
-            range.Add(i, entry.closed ? entry.closed->report : live);
+            if (memoryOnly) range.trend.emplace_back(i, Volume{});
+            else range.Add(i, entry.closed ? entry.closed->report : live);
             for (const auto& [key, count] : entry.closed ? entry.closed->memories : liveMemories)
                 if (count > 0) range.memories[key] += count;
         }

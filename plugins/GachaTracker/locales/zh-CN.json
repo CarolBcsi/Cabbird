@@ -13,7 +13,7 @@
     "draw.action.full-sync": "全部重新同步",
     "draw.action.stop": "停止",
     "draw.action.export": "导出 JSON 和 CSV",
-    "draw.action.settings": "同步与名称设置",
+    "draw.action.settings": "设置与导出",
     "draw.cfg.page-delay": "同步翻页间隔（秒）",
     "draw.cfg.timeout": "等待服务器回复（秒）",
     "draw.cfg.auto-capture": "抽卡后自动补记",
@@ -67,6 +67,8 @@
     "draw.period.unavailable": "暂未提供卡池时间",
     "draw.time.zone": "服务器时间（UTC{0}）",
     "draw.time.local": "电脑本地时间",
-    "draw.import": "导入旧抽卡记录时，请将当前角色的原始 JSON 文件按原文件名放入日报数据目录下的 {0}，然后重新登录"
+    "draw.import": "导入旧抽卡记录时，请将当前角色的原始 JSON 文件按原文件名放入日报数据目录下的 {0}，然后重新登录",
+    "draw.pool.pick": "{0} · 切换卡池",
+    "draw.pool.close": "{0} · 收起卡池"
   }
 }

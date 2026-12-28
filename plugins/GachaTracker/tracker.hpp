@@ -221,7 +221,7 @@ struct Context {
 
     // Render domain.
     Settings draft;
-    bool showSettings{};
+    bool showSettings{}, choosingPool{};
     bool showPity{};
     std::uint32_t tab{};
     std::size_t page{};
@@ -1082,18 +1082,19 @@ void Draw(Context* raw, const CabbirdUiServiceV1* ui, std::string_view account =
             if (ui->button(ui->user, StringView(c.text.Text("draw.action.stop", "Stop") + "###stop"), 0, 0)) send(Command::Cancel);
         } else {
             if (ui->button_enabled(ui->user, StringView(c.text.Text("draw.action.sync", "Sync") + "###sync"), 0, 0, canSync)) send(Command::Sync);
-            ui->same_line(ui->user, 0, 8);
-            if (ui->button_enabled(ui->user, StringView(c.text.Text("draw.action.full-sync", "Sync everything again") + "###full"), 0, 0, canSync))
-                send(Command::FullSync);
         }
-        ui->same_line(ui->user, 0, 8);
-        if (ui->button_enabled(ui->user, StringView(c.text.Text("draw.action.export", "Export JSON and CSV") + "###export"), 0, 0, ready))
-            send(Command::Export);
         ui->same_line(ui->user, 0, 8);
         if (ui->button_selected(ui->user, StringView(c.text.Text("draw.action.settings", "Settings & names") + "###settings"), 0, 0, c.showSettings, 1))
             c.showSettings = !c.showSettings;
         const int language = Language(c, c.draft.nameLanguage);
         if (c.showSettings) {
+            if (!syncing) {
+                if (ui->button_enabled(ui->user, StringView(c.text.Text("draw.action.full-sync", "Sync everything again") + "###full"), 0, 0, canSync))
+                    send(Command::FullSync);
+                ui->same_line(ui->user, 0, 8);
+            }
+            if (ui->button_enabled(ui->user, StringView(c.text.Text("draw.action.export", "Export JSON and CSV") + "###export"), 0, 0, ready))
+                send(Command::Export);
             ui->text(ui->user, StringView(c.text.Text("draw.lang.label", "Names")));
             const std::array<std::pair<const char*, const char*>, 3> languages{{
                 {"draw.lang.game", "Game"}, {"draw.lang.cn", "Simplified Chinese"}, {"draw.lang.tw", "Traditional Chinese"}}};
@@ -1143,17 +1144,26 @@ void Draw(Context* raw, const CabbirdUiServiceV1* ui, std::string_view account =
                 ui->text_wrapped(ui->user, StringView(c.text.Text("draw.history.no_pools", "No pools available. Try syncing again")));
             } else {
                 if (!types.contains(c.tab)) { c.tab = *types.begin(); c.page = 0; }
+                const auto pool = TypeName(c, named.infos.get(), c.tab);
+                if (types.size() > 1) {
+                    const auto caption = (c.choosingPool ?
+                        Format(c.text, "draw.pool.close", "{0} · Close list", {pool}) :
+                        Format(c.text, "draw.pool.pick", "{0} · Change pool", {pool})) + "###choose-pool";
+                    if (ui->button_selected(ui->user, StringView(caption), 0, 0, c.choosingPool, 1))
+                        c.choosingPool = !c.choosingPool;
+                } else ui->text_wrapped(ui->user, StringView(pool));
                 float width{}, height{};
                 if (ui->get_window_size) ui->get_window_size(ui->user, &width, &height);
                 const int columns = std::min(static_cast<int>(types.size()), std::max(2, static_cast<int>(width / 110)));
-                if (ui->begin_table(ui->user, StringView("gacha-pools"), columns, 0, 0, 0)) {
+                if (c.choosingPool && types.size() > 1 && ui->begin_table(ui->user, StringView("gacha-pools"), columns, 0, 0, 0)) {
                     struct End { const CabbirdUiServiceV1* ui; ~End() { ui->end_table(ui->user); } } end{ui};
                     for (const auto type : types) {
                         ui->table_next_column(ui->user);
                         const auto title = TypeName(c, named.infos.get(), type) + "###type-" + std::to_string(type);
-                        if (ui->button_selected(ui->user, StringView(title), -1.f, 0, c.tab == type, 1) && c.tab != type) {
+                        if (ui->button_selected(ui->user, StringView(title), -1.f, 0, c.tab == type, 1)) {
+                            c.choosingPool = false;
+                            if (c.tab != type) c.page = 0;
                             c.tab = type;
-                            c.page = 0;
                         }
                     }
                 }

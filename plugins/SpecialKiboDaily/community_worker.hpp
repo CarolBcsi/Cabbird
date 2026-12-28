@@ -6,6 +6,7 @@ bool QueueSettings(Context& c) {
     nlohmann::json state{{"labor", c.selectedLabor}};
     if (c.queryDays != 7) state["queryDays"] = c.queryDays;
     if (c.querySource != 3) state["querySource"] = c.querySource;
+    if (c.memoryDays != -1) state["memoryDays"] = c.memoryDays;
     if (c.historyDays != 7) state["historyDays"] = c.historyDays;
     if (c.historySection) state["historySection"] = c.historySection;
     if (c.historyKind != -1) state["historyKind"] = c.historyKind;

@@ -399,7 +399,8 @@ struct Context : AccountRecords {
     bool waiting{true};
     std::string account;
     PlayerRecords inactive;
-    int skdPage{};
+    int skdPage{}, kiboPage{}, recordTab{1}, analysisTab{8};
+    bool showSources{};
     std::size_t sightingsPage{};
     std::array<std::size_t, 4> recordPage{};
     std::uint64_t selectedCapture{}, selectedNormal{}, selectedEgg{};
@@ -409,7 +410,8 @@ struct Context : AccountRecords {
     std::size_t factorPage{};
     std::uint64_t todayRevision{};
     int historyDays{7}, historySection{}, historyKind{-1}, historySource{}, historySort{};
-    HistoryView historyView;
+    HistoryView historyView, memoryView;
+    int memoryDays{-1};
     std::string detailDate;
     std::shared_ptr<const DailyRecords> detailRows;
     bool detailError{};
@@ -433,7 +435,7 @@ struct Context : AccountRecords {
     bool chooseMask{}, oldKills{};
     std::size_t hatchPage{}, hatchSpeciesPage{};
     int aptitudeFilter{-1}, focusedSpecies{};
-    std::size_t aptitudePage{}, summaryPage{}, fieldPage{};
+    std::size_t aptitudePage{}, summaryPage{}, summaryCapacity{}, fieldPage{};
     std::array<char, 128> aptitudeQuery{};
     cabbird::sdk::ConfigSaveQueue settings;
     std::mutex persistMutex;
@@ -2611,7 +2613,7 @@ CabbirdStatusV1 LoadFilter(Context& c, const CabbirdHostApiV1* host) {
     constexpr std::string_view id = "filter";
     constexpr std::uint32_t version = 1;
     constexpr std::string_view schema =
-        R"({"type":"object","properties":{"queryDays":{"type":"integer"},"querySource":{"type":"integer"},"historyKind":{"type":"integer","minimum":-1,"maximum":5},"historySource":{"type":"integer","minimum":0,"maximum":1},"historySort":{"type":"integer","minimum":0,"maximum":3},"historyDays":{"type":"integer","minimum":-1,"maximum":36500},"historySection":{"type":"integer","minimum":0,"maximum":63},"labor":{"type":"integer","minimum":0,"maximum":11},"hatchEgg":{"type":"integer","minimum":-2},"hatchMask":{"type":"integer","minimum":-2,"maximum":4095},"hatchSpecial":{"type":"integer","minimum":-1,"maximum":5},"hatchQuery":{"type":"string"},"eggQuery":{"type":"string"},"shareDraws":{"type":"array","items":{"type":"string"}},"sharingScope":{"type":"integer"},"declined":{"type":"array","items":{"type":"string"}},"destination":{"type":"string"},"sharing":{"type":"array","items":{"type":"string"}},"factorFilter":{"type":"integer"},"factorQuery":{"type":"string"},"factorSpecies":{"type":"integer","minimum":0},"aptitudeFilter":{"type":"integer","minimum":-1,"maximum":5},"aptitudeQuery":{"type":"string"}},"required":["labor"],"additionalProperties":false})";
+        R"({"type":"object","properties":{"queryDays":{"type":"integer"},"querySource":{"type":"integer"},"historyKind":{"type":"integer","minimum":-1,"maximum":5},"historySource":{"type":"integer","minimum":0,"maximum":1},"historySort":{"type":"integer","minimum":0,"maximum":3},"memoryDays":{"type":"integer","minimum":-1,"maximum":36500},"historyDays":{"type":"integer","minimum":-1,"maximum":36500},"historySection":{"type":"integer","minimum":0,"maximum":63},"labor":{"type":"integer","minimum":0,"maximum":11},"hatchEgg":{"type":"integer","minimum":-2},"hatchMask":{"type":"integer","minimum":-2,"maximum":4095},"hatchSpecial":{"type":"integer","minimum":-1,"maximum":5},"hatchQuery":{"type":"string"},"eggQuery":{"type":"string"},"shareDraws":{"type":"array","items":{"type":"string"}},"sharingScope":{"type":"integer"},"declined":{"type":"array","items":{"type":"string"}},"destination":{"type":"string"},"sharing":{"type":"array","items":{"type":"string"}},"factorFilter":{"type":"integer"},"factorQuery":{"type":"string"},"factorSpecies":{"type":"integer","minimum":0},"aptitudeFilter":{"type":"integer","minimum":-1,"maximum":5},"aptitudeQuery":{"type":"string"}},"required":["labor"],"additionalProperties":false})";
     CabbirdGenerationHandleV1 handle{};
     auto status = config->register_schema(config->user, StringView(id), version,
         {reinterpret_cast<const std::uint8_t*>(schema.data()), schema.size()}, &handle);
@@ -2640,7 +2642,9 @@ CabbirdStatusV1 LoadFilter(Context& c, const CabbirdHostApiV1* host) {
     c.historySource = std::clamp(saved.value("historySource", 0), 0, 1);
     c.historySort = std::clamp(saved.value("historySort", 0), 0, 3);
     c.historyDays = std::clamp(saved.value("historyDays", 7), -1, 36500);
-    c.historySection = std::clamp(saved.value("historySection", 0), 0, 63);
+    c.memoryDays = std::clamp(saved.value("memoryDays", -1), -1, 36500);
+    const auto section = saved.value("historySection", 0);
+    c.historySection = section >= 0 && section <= 7 ? section : 0;
     c.hatchEgg = saved.value("hatchEgg", 0);
     c.hatchMask = saved.value("hatchMask", -2);
     c.hatchSpecial = saved.value("hatchSpecial", -1);
@@ -2838,17 +2842,16 @@ void DailyLine(const CabbirdUiServiceV1* ui, CabbirdStringViewV1 text) {
 // reports the outer window size, including margins and the scroll bar.
 struct JournalRow {
     const CabbirdUiServiceV1* ui;
-    float width{}, used{};
+    float width{}, height{}, used{};
     explicit JournalRow(const CabbirdUiServiceV1* service) : ui(service) {
-        float height{};
         if (HAS_UI_FIELD(ui, get_window_size)) ui->get_window_size(ui->user, &width, &height);
     }
     bool Fits(std::string_view caption, bool button) {
         if (!width || !HAS_UI_FIELD(ui, overlay_measure_text)) return true;
-        float size{}, height{};
-        ui->overlay_measure_text(ui->user, StringView(caption), 0, &size, &height);
-        const auto extent = size + (button ? 2.2f : 1.6f) * height;
-        const bool fits = !used || used + extent < width - 4 * height;
+        float size{}, line{};
+        ui->overlay_measure_text(ui->user, StringView(caption), 0, &size, &line);
+        const auto extent = size + (button ? 2.2f : 1.6f) * line;
+        const bool fits = !used || used + extent < width - 4 * line;
         used = (fits ? used : 0) + extent;
         return fits;
     }
@@ -2862,6 +2865,41 @@ bool DailyButton(const CabbirdUiServiceV1* ui, const std::string& label, bool ac
     if (HAS_UI_FIELD(ui, button_selected))
         return ui->button_selected(ui->user, StringView(label), 0, 0, active, true) != 0;
     return ui->button(ui->user, StringView(active ? "[x] " + label : label), 0, 0) != 0;
+}
+
+// Use the same native picker for long or localized filter lists. SDKs
+// without a combo can still reach every option with wrapping buttons.
+template<std::size_t N>
+bool JournalChoice(const CabbirdUiServiceV1* ui, const std::string& caption,
+                   const std::array<std::string, N>& options, std::size_t& current) {
+    if (HAS_UI_FIELD(ui, combo)) {
+        std::array<CabbirdStringViewV1, N> items{};
+        for (std::size_t i = 0; i < N; ++i) items[i] = StringView(options[i]);
+        if (HAS_UI_FIELD(ui, set_next_item_width) && HAS_UI_FIELD(ui, overlay_measure_text)) {
+            float glyph{}, em{};
+            ui->overlay_measure_text(ui->user, StringView("Ag"), 0, &glyph, &em);
+            if (em > 0) ui->set_next_item_width(ui->user, 18 * em);
+        }
+        return ui->combo(ui->user, StringView(caption), items.data(), N, &current) != 0;
+    }
+    JournalRow row(ui);
+    for (std::size_t i = 0; i < N; ++i) {
+        row.Next(options[i], i == 0);
+        if (DailyButton(ui, options[i] + "##" + caption + "-" + std::to_string(i), i == current)) {
+            current = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool JournalVariant(const CabbirdUiServiceV1* ui, Context& c, int& type, const std::string& all) {
+    std::array<std::string, 7> options{all, c.text.Text("apt.ordinary", "Ordinary")};
+    for (int i = 1; i <= 5; ++i) options[i + 1] = SpecialTypeText(c.text, i);
+    auto selected = static_cast<std::size_t>(type + 1);
+    if (!JournalChoice(ui, c.text.Text("nav.variant", "Variant") + "###skd-variant", options, selected)) return false;
+    type = static_cast<int>(selected) - 1;
+    return true;
 }
 
 #include "rainbow_ui.hpp"
@@ -3078,28 +3116,24 @@ void DrawCaptures(const CabbirdUiServiceV1* ui, Context& c, int page, const Capt
         if (DailyButton(ui, label + "##skd-detail-filters", c.detailTrades)) c.detailTrades = !c.detailTrades;
     }
     if (page == 2 && (!historic || c.detailTrades)) {
-        JournalRow jobs(ui);
-        for (std::size_t i{}; i <= kLaborOptions.size(); ++i) {
+        std::array<std::string, kLaborOptions.size() + 1> jobs;
+        std::size_t selectedJob{};
+        for (std::size_t i = 0; i < jobs.size(); ++i) {
             const auto id = i ? kLaborOptions[i - 1] : 0;
-            const auto count = i ? rows.byJob[i - 1] : rows.unfiltered;
+            if (id == labor) selectedJob = i;
             const auto name = id ? LaborName(c.text, id) : c.text.Text("normal.all", "All trades");
-            const auto amount = std::to_string(count);
+            const auto amount = std::to_string(i ? rows.byJob[i - 1] : rows.unfiltered);
             const std::string_view args[]{name, amount};
-            const auto label = c.text.Format("normal.labor_filter", "{0} ({1})", args);
-            jobs.Next(label, !i);
-            if (DailyButton(ui, label + "###skd-labor-" + std::to_string(id), labor == id)) {
-                labor = labor == id ? 0 : id;
-                selected = 0;
-                {
-                    std::scoped_lock lock(c.mutex);
-                    c.selectedLabor = labor;
-                    c.selectedNormal = 0;
-                    QueueSettings(c);
-                }
-                c.recordPage[page] = 0;
-                if (historic) c.detailTrades = false;
-                return;
-            }
+            jobs[i] = c.text.Format("normal.labor_filter", "{0} ({1})", args);
+        }
+        if (JournalChoice(ui, c.text.Text("past.filter", "Filter by trade") + "###skd-labor", jobs, selectedJob)) {
+            std::scoped_lock lock(c.mutex);
+            c.selectedLabor = selectedJob ? kLaborOptions[selectedJob - 1] : 0;
+            c.selectedNormal = 0;
+            c.recordPage[page] = 0;
+            if (historic) c.detailTrades = false;
+            QueueSettings(c);
+            return;
         }
     }
     const auto count = std::to_string(rows.count);
@@ -3255,6 +3289,80 @@ bool DrawPreviousDay(const CabbirdUiServiceV1* ui, Context& c) {
 
 #include "history_ui.hpp"
 
+// These are views of the same journal, not independent tools. Keep only
+// the four destinations at the top and expose Kibo filters in their own view.
+void DrawJournalNavigation(const CabbirdUiServiceV1* ui, Context& c) {
+    auto& page = c.skdPage;
+    const auto inKibo = [](int p) { return p != 4 && p != 10 && p != 11; };
+    const auto previous = page;
+    JournalRow row(ui);
+    float em{}, unused{};
+    if (HAS_UI_FIELD(ui, overlay_measure_text))
+        ui->overlay_measure_text(ui->user, StringView("Ag"), 0, &unused, &em);
+    const bool compact = em && row.width && row.width < 31 * em;
+    const bool grid = HAS_UI_FIELD(ui, begin_table) && HAS_UI_FIELD(ui, end_table) &&
+        HAS_UI_FIELD(ui, table_next_column) && HAS_UI_FIELD(ui, button_selected);
+    if (inKibo(page)) c.kiboPage = page;
+    if (page >= 1 && page <= 3) c.recordTab = page;
+    if (page >= 5 && page <= 8) c.analysisTab = page;
+    const bool single = HAS_UI_FIELD(ui, combo) && em > 0 && row.width > 0 &&
+        (row.width < 20 * em || row.height < 14 * em + 44);
+    if (single) {
+        // At the minimum window size with enlarged type, even four short
+        // labels would wrap. One picker keeps all destinations reachable.
+        const auto prefix = c.text.Text("nav.kibo", "Kibos") + " · ";
+        const std::array options{prefix + c.text.Text("nav.overview", "Today at a glance"),
+            prefix + c.text.Text("nav.records", "Kibo records"), prefix + c.text.Text("nav.analysis", "Statistics"),
+            prefix + c.text.Text("page.history", "History"), c.text.Text("page.draw", "Draws"),
+            c.text.Text("history.memory", "Memory openings"), c.text.Text("nav.full_community", "Community")};
+        const std::array targets{0, c.recordTab, c.analysisTab, 9, 10, 11, 4};
+        auto index = static_cast<std::size_t>(std::ranges::find(targets, page) - targets.begin());
+        if (JournalChoice(ui, "##skd-destination", options, index)) page = targets[index];
+    } else {
+        const bool table = grid && ui->begin_table(ui->user, StringView("##journal-main"), 4, 0,
+            em && row.width > 44 * em ? 40 * em : 0, 0);
+        struct EndNav {
+            const CabbirdUiServiceV1* ui;
+            ~EndNav() { if (ui) ui->end_table(ui->user); }
+        } end{table ? ui : nullptr};
+        const auto main = [&](int target, const std::string& label, const char* id) {
+            const auto title = label + "##skd-page-" + id;
+            if (table) {
+                ui->table_next_column(ui->user);
+                if (ui->button_selected(ui->user, StringView(title), -1, 0, previous == target, 1)) page = target;
+            } else {
+                row.Next(label, target == c.kiboPage);
+                if (DailyButton(ui, title, previous == target)) page = target;
+            }
+        };
+        main(c.kiboPage, c.text.Text("nav.kibo", "Kibos"), "kibo");
+        main(10, c.text.Text("page.draw", "Draws"), "draw");
+        main(11, compact ? c.text.Text("nav.memory", "Openings") :
+                           c.text.Text("history.memory", "Memory openings"), "memory");
+        main(4, compact ? c.text.Text("nav.community", "Share") :
+                          c.text.Text("nav.full_community", "Community"), "community");
+    }
+    if (!single && inKibo(page)) {
+        const auto tab = [&](int target, const std::string& label, const char* suffix, bool first = false) {
+            row.Next(label, first);
+            if (DailyButton(ui, label + "##skd-page-" + suffix, page == target)) page = target;
+        };
+        tab(0, compact ? c.text.Text("nav.today", "Today") :
+                         c.text.Text("nav.overview", "Today at a glance"), "summary", true);
+        tab(c.recordTab, compact ? c.text.Text("nav.details", "Records") :
+                                   c.text.Text("nav.records", "Kibo records"), "records");
+        tab(c.analysisTab, compact ? c.text.Text("nav.stats", "Stats") :
+                                     c.text.Text("nav.analysis", "Statistics"), "analysis");
+        tab(9, compact ? c.text.Text("nav.history", "History") :
+                         c.text.Text("page.history", "History"), "history");
+    }
+    if (previous == 9 && page != 9) {
+        std::scoped_lock lock(c.mutex);
+        if (!c.detailDate.empty()) CloseHistoryDetail(c);
+    }
+    ui->separator(ui->user);
+}
+
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
@@ -3272,14 +3380,39 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         // begin_window may return success with a collapsed/hidden window. Its
         // matching end_window must still run or Cabbird marks the UI stack unbalanced.
         if (visible == 0) return;
-        if (c.skdPage == 9) {
-            const auto home = c.text.Text("past.home", "Back to today's journal");
-            if (!c.historyView.remove.open && DailyButton(ui, home + "##skd-page-summary", false)) {
-                std::scoped_lock lock(c.mutex);
-                if (!c.detailDate.empty()) CloseHistoryDetail(c);
-                c.skdPage = 0;
-                return;
-            }
+        auto& page = c.skdPage;
+        if constexpr (skd_share::Configured) {
+            if (DrawEarlyConfirm(ui, c)) return;
+            if (page == 4 && c.queryOpen && DrawSummary(ui, c)) return;
+        }
+        if (page == 9 && c.historyView.remove.open) return DrawHistory(ui, c);
+        DrawJournalNavigation(ui, c);
+
+        // The content scrolls independently. Keep navigation reachable after
+        // paging through long records, without carrying a scroll offset to another page.
+        struct EndContent {
+            const CabbirdUiServiceV1* ui{};
+            ~EndContent() { if (ui) ui->end_child(ui->user); }
+        } content;
+        if (HAS_UI_FIELD(ui, begin_child) && HAS_UI_FIELD(ui, end_child)) {
+            content.ui = ui;
+            const auto id = "##journal-content-" + std::to_string(page);
+            if (!ui->begin_child(ui->user, StringView(id), 0, 0, 0)) return;
+        }
+        if (page >= 1 && page <= 3) {
+            const std::array options{c.text.Text("page.captures", "Special Kibos"),
+                c.text.Text("page.normal", "Ordinary catches"), c.text.Text("page.eggs", "Hatches")};
+            auto selected = static_cast<std::size_t>(page - 1);
+            if (JournalChoice(ui, c.text.Text("nav.view", "View") + "###skd-record-type", options, selected))
+                page = 1 + static_cast<int>(selected);
+        } else if (page >= 5 && page <= 8) {
+            const std::array options{c.text.Text("page.field", "Respawns"), c.text.Text("page.study", "Egg results"),
+                c.text.Text("page.aptitudes", "Aptitudes"), c.text.Text("page.rainbow", "Rainbow factors")};
+            auto selected = static_cast<std::size_t>(8 - page);
+            if (JournalChoice(ui, c.text.Text("nav.view", "View") + "###skd-analysis-type", options, selected))
+                page = 8 - static_cast<int>(selected);
+        }
+        if (page == 9 || page == 11) {
             std::size_t pending{};
             {
                 std::scoped_lock lock(c.mutex);
@@ -3289,36 +3422,10 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                 const auto count = std::to_string(pending);
                 const std::string_view args[]{count};
                 DailyLine(ui, StringView(c.text.Format("past.reading", "Reading history · {0} days left", args)));
-            } else if (!DrawPreviousDay(ui, c)) DrawHistory(ui, c);
+            } else if (page == 11) HistoryPanel{ui, c, c.memoryView, true}.Draw();
+            else if (!DrawPreviousDay(ui, c)) DrawHistory(ui, c);
             return;
         }
-        if constexpr (skd_share::Configured) {
-            if (DrawEarlyConfirm(ui, c)) return;
-            if (c.skdPage == 4 && c.queryOpen && DrawSummary(ui, c)) return;
-        }
-
-        const auto button = [&](std::string label, bool active) {
-            return DailyButton(ui, label, active);
-        };
-        auto& page = c.skdPage;
-        JournalRow tabs(ui);
-        const auto tab = [&](int index, const std::string& label, std::string_view suffix, bool first = false) {
-            tabs.Next(label, first);
-            if (button(label + "##skd-page-" + std::string(suffix), page == index)) page = index;
-        };
-        tab(0, c.text.Text("page.summary", "Summary"), "summary", true);
-        tab(9, c.text.Text("page.history", "History"), "history");
-        tab(8, c.text.Text("page.field", "Respawns"), "field");
-        tab(7, c.text.Text("page.study", "Egg results"), "study");
-        tab(1, c.text.Text("page.captures", "Special Kibos"), "captures", true);
-        tab(2, c.text.Text("page.normal", "Ordinary catches"), "normal");
-        tab(3, c.text.Text("page.eggs", "Hatches"), "eggs");
-        tab(6, c.text.Text("page.aptitudes", "Aptitudes"), "aptitudes");
-        tab(5, c.text.Text("page.rainbow", "Rainbow factors"), "rainbow");
-        tab(10, c.text.Text("page.draw", "Draws"), "draw", true);
-        tab(11, c.text.Text("history.memory", "Memory openings"), "memory");
-        tab(4, c.text.Text("page.community", "Community"), "community");
-        ui->separator(ui->user);
         if (page == 0) {
             bool closed{}, sent{};
             {
@@ -3332,17 +3439,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                 c.text.Text("early.done", "Kibo snapshot received · counting continues") :
                 c.text.Text("early.frozen", "Counting continues · see Community for the last upload")));
         }
-        if (page == 9) return;
-        if (page == 11) {
-            c.historyView.until.clear();
-            c.skdPage = 9;
-            { std::scoped_lock lock(c.mutex); c.historyDays = -1; }
-            HistoryPanel{ui, c, c.historyView}.Section(8);
-            return;
-        }
         if (page == 10) {
-            DrawSharingToggle(ui, c);
-            DrawRewardUpload(ui, c, RewardSource::Pulls);
             std::string account;
             {
                 std::scoped_lock lock(c.mutex);
@@ -3455,76 +3552,77 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             const std::string date = snapshot.date;
             const std::string_view dateArgs[]{date};
             const auto total = std::to_string(snapshot.total);
-            DrawEncounterRows(ui, c, encounters);
+            const std::string_view totalArgs[]{total};
+            DailyLine(ui, StringView(c.text.Format("status.date", "Journal for {0}", dateArgs) + "  ·  " +
+                c.text.Format("status.total", "Special Kibos acquired: {0}", totalArgs)));
+            DailyLine(ui, StringView(EncounterText(c, encounters.all, c.text.Text("field.special", "Overworld · special"))));
+            DrawRoundCounts(ui, c, encounters.all);
+            DrawHatchTotal(ui, c, static_cast<std::size_t>(eggSource), ordinaryHatches);
             if (!snapshot.baseline)
                 DailyLine(ui, StringView(c.text.Text("status.empty_store",
                     "Sightings saved locally. Sharing starts after the inventory is verified.")));
-            DailyLine(ui, StringView(c.text.Format("status.date", "Journal for {0}", dateArgs)));
-            drawClock();
-            const std::string_view totalArgs[]{total};
-            DailyLine(ui, StringView(c.text.Format("status.total", "Special Kibos acquired: {0}", totalArgs)));
-            const std::string flash = std::to_string(snapshot.exact[1]),
-                star = std::to_string(snapshot.exact[3]),
-                color = std::to_string(snapshot.exact[0]),
-                flashStar = std::to_string(snapshot.exact[4]),
-                flashColor = std::to_string(snapshot.exact[2]);
-            const std::string_view breakdownArgs[]{flash, star, color, flashStar, flashColor};
-            DailyLine(ui, StringView(c.text.Format("status.breakdown",
-                "Color {2} / Flash {0} / Color Flash {4} / Star {1} / Star Flash {3}", breakdownArgs)));
-            const auto sourceBreakdown = [&](const std::array<std::uint64_t, 5>& counts) {
-                const std::string sourceFlash = std::to_string(counts[1]),
-                    sourceStar = std::to_string(counts[3]), sourceColor = std::to_string(counts[0]),
-                    sourceFlashStar = std::to_string(counts[4]), sourceFlashColor = std::to_string(counts[2]);
-                const std::string_view args[]{sourceFlash, sourceStar, sourceColor, sourceFlashStar, sourceFlashColor};
-                return c.text.Format("status.breakdown",
-                    "Color {2} / Flash {0} / Color Flash {4} / Star {1} / Star Flash {3}", args);
-            };
-            const std::string wildText = std::to_string(wildSource), eggText = std::to_string(eggSource);
-            const auto knownHatched = SourceShare(c, confirmedHatched, eggSource);
-            const auto likelyHatched = SourceShare(c, eggSource - confirmedHatched, eggSource);
-            const std::string_view wildArgs[]{wildText}, eggArgs[]{eggText, knownHatched, likelyHatched};
-            DailyLine(ui, StringView(c.text.Format("status.captured_specials",
-                "Confirmed special catches {0}", wildArgs)));
-            DailyLine(ui, StringView(sourceBreakdown(wildExact)));
-            DailyLine(ui, StringView(c.text.Format("status.hatched_specials",
-                "Special hatches {0} · {1} confirmed · {2} likely", eggArgs)));
-            DailyLine(ui, StringView(sourceBreakdown(eggExact)));
-            if (otherSource) {
-                const auto count = std::to_string(otherSource);
-                const std::string_view args[]{count};
-                DailyLine(ui, StringView(c.text.Format("status.other_specials", "Other known sources: {0}", args)));
-            }
-            if (unknownSource != 0u) {
-                const std::string unknownText = std::to_string(unknownSource);
-                const std::string_view unknownArgs[]{unknownText};
-                DailyLine(ui, StringView(c.text.Format("status.unknown_specials",
-                    "Source unknown: {0}", unknownArgs)));
-            }
-            if (snapshot.total == 0u && encounters.species.empty())
+            if (!snapshot.total && encounters.species.empty() && snapshot.baseline)
                 DailyLine(ui, StringView(c.text.Text("status.none", "No special Kibos recorded.")));
-            if (button(c.text.Text("field.legacy", "All recorded deaths · includes unverified areas") +
-                                      "##skd-all-deaths", c.oldKills)) c.oldKills = !c.oldKills;
-            if (c.oldKills) {
-                const std::string normalKills = std::to_string(snapshot.normalKills),
-                    eliteKills = std::to_string(snapshot.eliteKills),
-                    bossKills = std::to_string(snapshot.bossKills);
-                const std::string_view normalArgs[]{normalKills};
-                DailyLine(ui, StringView(c.text.Format("status.normal_kills",
-                    "Normal Kibos defeated: {0}", normalArgs)));
-                const std::string_view eliteArgs[]{eliteKills};
-                DailyLine(ui, StringView(c.text.Format("status.elite_kills",
-                    "Elite Kibos defeated: {0}", eliteArgs)));
-                const std::string_view bossArgs[]{bossKills};
-                DailyLine(ui, StringView(c.text.Format("status.boss_kills",
-                    "Boss Kibos defeated: {0}", bossArgs)));
+            const auto sources = c.showSources ? c.text.Text("nav.less", "Hide breakdown") :
+                                                 c.text.Text("nav.sources", "Sources and types");
+            if (DailyButton(ui, sources + "###skd-sources", c.showSources)) c.showSources = !c.showSources;
+            if (c.showSources) {
+                const auto sourceBreakdown = [&](const std::array<std::uint64_t, 5>& counts) {
+                    const std::string sourceFlash = std::to_string(counts[1]),
+                        sourceStar = std::to_string(counts[3]), sourceColor = std::to_string(counts[0]),
+                        sourceFlashStar = std::to_string(counts[4]), sourceFlashColor = std::to_string(counts[2]);
+                    const std::string_view args[]{sourceFlash, sourceStar, sourceColor, sourceFlashStar, sourceFlashColor};
+                    return c.text.Format("status.breakdown",
+                        "Color {2} / Flash {0} / Color Flash {4} / Star {1} / Star Flash {3}", args);
+                };
+                DailyLine(ui, StringView(sourceBreakdown(snapshot.exact)));
+                const std::string wildText = std::to_string(wildSource), eggText = std::to_string(eggSource);
+                const auto knownHatched = SourceShare(c, confirmedHatched, eggSource);
+                const auto likelyHatched = SourceShare(c, eggSource - confirmedHatched, eggSource);
+                const std::string_view wildArgs[]{wildText}, eggArgs[]{eggText, knownHatched, likelyHatched};
+                DailyLine(ui, StringView(c.text.Format("status.captured_specials",
+                    "Confirmed special catches {0}", wildArgs)));
+                DailyLine(ui, StringView(sourceBreakdown(wildExact)));
+                DailyLine(ui, StringView(c.text.Format("status.hatched_specials",
+                    "Special hatches {0} · {1} confirmed · {2} likely", eggArgs)));
+                DailyLine(ui, StringView(sourceBreakdown(eggExact)));
+                if (otherSource) {
+                    const auto count = std::to_string(otherSource);
+                    const std::string_view args[]{count};
+                    DailyLine(ui, StringView(c.text.Format("status.other_specials", "Other known sources: {0}", args)));
+                }
+                if (unknownSource != 0u) {
+                    const std::string unknownText = std::to_string(unknownSource);
+                    const std::string_view unknownArgs[]{unknownText};
+                    DailyLine(ui, StringView(c.text.Format("status.unknown_specials",
+                        "Source unknown: {0}", unknownArgs)));
+                }
+                if (DailyButton(ui, c.text.Text("field.legacy", "All recorded deaths · includes unverified areas") +
+                                          "##skd-all-deaths", c.oldKills)) c.oldKills = !c.oldKills;
+                if (c.oldKills) {
+                    const std::string normalKills = std::to_string(snapshot.normalKills),
+                        eliteKills = std::to_string(snapshot.eliteKills),
+                        bossKills = std::to_string(snapshot.bossKills);
+                    const std::string_view normalArgs[]{normalKills};
+                    DailyLine(ui, StringView(c.text.Format("status.normal_kills",
+                        "Normal Kibos defeated: {0}", normalArgs)));
+                    const std::string_view eliteArgs[]{eliteKills};
+                    DailyLine(ui, StringView(c.text.Format("status.elite_kills",
+                        "Elite Kibos defeated: {0}", eliteArgs)));
+                    const std::string_view bossArgs[]{bossKills};
+                    DailyLine(ui, StringView(c.text.Format("status.boss_kills",
+                        "Boss Kibos defeated: {0}", bossArgs)));
+                }
+                if (snapshot.baseline) {
+                    const std::string baseline = std::to_string(baselineCount);
+                    const std::string_view baselineArgs[]{baseline};
+                    DailyLine(ui, StringView(c.text.Format("status.baseline",
+                        "Baseline: {0} existing special Kibos are not counted today.", baselineArgs)));
+                }
             }
-            DrawHatchTotal(ui, c, static_cast<std::size_t>(eggSource), ordinaryHatches);
-            if (snapshot.baseline) {
-                const std::string baseline = std::to_string(baselineCount);
-                const std::string_view baselineArgs[]{baseline};
-                DailyLine(ui, StringView(c.text.Format("status.baseline",
-                    "Baseline: {0} existing special Kibos are not counted today.", baselineArgs)));
-            }
+            ui->separator(ui->user);
+            DrawEncounterRows(ui, c, encounters);
+            drawClock();
         }
     } catch (...) {}
 }
@@ -3537,6 +3635,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return MakeStatus(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("local.special-kibo-daily"), StringView("Azur Daily"),
-        StringView("z1364525045 / Stars426 / Sakuya / CarolBicsi"), StringView("1.4.0"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("z1364525045 / Stars426 / Sakuya / CarolBicsi"), StringView("1.4.1"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

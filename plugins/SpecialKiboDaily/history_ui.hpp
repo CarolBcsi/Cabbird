@@ -2,8 +2,7 @@
 
 // Dates and report pointers are copied under the player lock. Rendering and
 // all multi-day arithmetic run after releasing it, with no storage access.
-bool RefreshHistory(Context& c) {
-    auto& v = c.historyView;
+bool RefreshHistory(Context& c, HistoryView& v, bool memoryOnly) {
     int days{};
     {
         std::scoped_lock lock(c.mutex);
@@ -16,7 +15,7 @@ bool RefreshHistory(Context& c) {
             v.source = c.historySource;
             v.kind = c.historyKind;
         }
-        days = c.historyDays;
+        days = memoryOnly ? c.memoryDays : c.historyDays;
         const bool rolled = v.today != c.ledger.date;
         const bool changed = rolled || v.revision != c.history.revision;
         const bool live = changed || (days == -1 && (v.lastDays != days || v.liveRevision != c.todayRevision));
@@ -48,8 +47,7 @@ bool RefreshHistory(Context& c) {
                 v.dates.push_back({date, entry->unreadable ? Status::Unreadable : status, entry});
             }
         }
-        if (live) {
-            v.souls = c.soulNames;
+        if (live && !memoryOnly) {
             v.species = c.speciesNames;
             v.factors = c.factorNames;
             v.eggs = c.eggNames;
@@ -59,10 +57,13 @@ bool RefreshHistory(Context& c) {
             v.live.pairs = c.community.survey.Pairs();
             v.live.focus = c.community.survey.Focus();
             v.live.timing = c.community.Hours();
+        } else if (live) {
+            v.liveRevision = c.todayRevision;
+            v.souls = c.soulNames;
             v.liveMemories = c.memories;
         }
     }
-    v.Select(days);
+    v.Select(days, memoryOnly);
     return true;
 }
 
@@ -70,6 +71,7 @@ struct HistoryPanel {
     const CabbirdUiServiceV1* ui;
     Context& c;
     HistoryView& v;
+    bool memoryOnly{};
     using Volume = HistoryView::Volume;
 
     void Line(const std::string& text) const { DailyLine(ui, StringView(text)); }
@@ -94,8 +96,9 @@ struct HistoryPanel {
         v.page = 0;
         {
             std::scoped_lock lock(c.mutex);
-            if (c.historyDays != days) {
-                c.historyDays = days;
+            auto& duration = memoryOnly ? c.memoryDays : c.historyDays;
+            if (duration != days) {
+                duration = days;
                 QueueSettings(c);
             }
         }
@@ -117,6 +120,7 @@ struct HistoryPanel {
         const auto pick = c.text.Text("history.pick", "Pick a date");
         row.Next(pick, false);
         if (Button(pick, "calendar", v.calendar || !v.until.empty())) v.calendar = !v.calendar;
+        if (memoryOnly) return false;
         const auto manage = c.text.Text("history.manage", "Manage local data");
         row.Next(manage, false);
         if (Button(manage, "manage")) {
@@ -139,6 +143,7 @@ struct HistoryPanel {
                 else Browse(-1);
                 return;
             }
+            if (memoryOnly) continue;
             if (row.Fits(label, false) && HAS_UI_FIELD(ui, same_line)) ui->same_line(ui->user, 0, -1);
             Line(label);
         }
@@ -358,14 +363,10 @@ struct HistoryPanel {
             c.text.Text("history.rainbow", "Rainbow"),
             c.text.Text("history.research", "Respawns"),
             c.text.Text("history.daily", "By day"),
-            c.text.Text("history.hourly", "By hour"),
-            c.text.Text("history.memory", "Memory openings")};
-        JournalRow row(ui);
-        for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
-            row.Next(labels[i], !i);
-            if (Button(labels[i], "tab-" + std::to_string(i), i == section) && section != i) return Section(i);
-        }
-        return false;
+            c.text.Text("history.hourly", "By hour")};
+        auto selected = static_cast<std::size_t>(section);
+        return JournalChoice(ui, c.text.Text("nav.view", "View") + "###skd-log-view", labels, selected) &&
+               Section(static_cast<int>(selected));
     }
 
     static std::string Name(const std::map<int, std::string>& names, int id) {
@@ -408,7 +409,6 @@ struct HistoryPanel {
 
     void Memories() const {
         const auto& rows = v.range.memories;
-        DrawRewardUpload(ui, c, RewardSource::Memories);
         if (rows.empty()) return Line(c.text.Text("memory.empty", "No confirmed memory openings in this period"));
         const std::array labels{
             c.text.Text("memory.common", "Common memory"), c.text.Text("memory.special", "Special memory"),
@@ -795,15 +795,15 @@ struct HistoryPanel {
         DrawStudySamples(ui, c, data.pairs, data.focus | std::views::values, [&](int id) { return Pet(id); }, v.page);
     }
     void Draw() const {
-        if (!RefreshHistory(c)) {
+        if (!RefreshHistory(c, v, memoryOnly)) {
             Line(c.text.Text("history.need", "Select a character to view local reports"));
             return;
         }
-        if (DeleteStatus() || RangeButtons()) return;
+        if ((!memoryOnly && DeleteStatus()) || RangeButtons()) return;
         if (v.calendar) return Dates();
         const auto& data = v.range;
         if (data.start == data.end) {
-            if (data.trend.empty()) Line(data.end);
+            if (memoryOnly || data.trend.empty()) Line(data.end);
             else {
                 const auto& day = v.dates[data.trend.front().first];
                 Line(day.day + " · " + Status(day.status));
@@ -834,6 +834,7 @@ struct HistoryPanel {
             return;
         }
         Rule();
+        if (memoryOnly) return Memories();
         const int section = c.historySection;
         if (Tabs(section)) return;
         switch (section) {
@@ -844,7 +845,6 @@ struct HistoryPanel {
         case 5: return Research();
         case 6: return DailyTrend();
         case 7: return Hours();
-        case 8: return Memories();
         default: return Overview();
         }
     }

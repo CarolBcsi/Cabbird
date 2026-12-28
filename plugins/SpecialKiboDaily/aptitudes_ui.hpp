@@ -113,15 +113,7 @@ void DrawAptitudes(const CabbirdUiServiceV1* ui, Context& c) {
         std::scoped_lock lock(c.mutex);
         QueueSettings(c);
     };
-    for (int type : {-1, 0, 1, 2, 3, 4, 5}) {
-        if (type != -1 && HAS_UI_FIELD(ui, same_line)) ui->same_line(ui->user, 0, -1);
-        const auto name = type == -1 ? c.text.Text("apt.special", "All special") :
-            type == 0 ? c.text.Text("apt.ordinary", "Ordinary") : SpecialTypeText(c.text, type);
-        if (DailyButton(ui, name + "###skd-apt-" + std::to_string(type), c.aptitudeFilter == type)) {
-            c.aptitudeFilter = type;
-            changed();
-        }
-    }
+    if (JournalVariant(ui, c, c.aptitudeFilter, c.text.Text("apt.special", "All special"))) changed();
     if (HAS_UI_FIELD(ui, input_text) && ui->input_text(ui->user,
         StringView(c.text.Text("factor.search", "Name or ID") + "###skd-apt-query"),
         c.aptitudeQuery.data(), c.aptitudeQuery.size(), 0)) changed();
@@ -346,26 +338,44 @@ void DrawField(const CabbirdUiServiceV1* ui, Context& c, const EncounterStats& s
     }, c.fieldPage);
 }
 
+std::string EncounterText(Context& c, const EncounterStats::Row& row, const std::string& title) {
+    const auto seen = std::to_string(row.amounts[0]), caught = std::to_string(row.amounts[1]);
+    const auto defeats = std::to_string(row.amounts[2]);
+    const std::string_view args[]{title, seen, caught, defeats};
+    return c.text.Format("status.day_totals", "{0} · seen {1} · captured {2} · seen defeated {3}", args);
+}
+
 void DrawEncounterRows(const CabbirdUiServiceV1* ui, Context& c, const EncounterStats& stats) {
-    const auto rowText = [&](const EncounterStats::Row& row, const std::string& title) {
-        const auto seen = std::to_string(row.amounts[0]), caught = std::to_string(row.amounts[1]);
-        const auto defeats = std::to_string(row.amounts[2]);
-        const std::string_view args[]{title, seen, caught, defeats};
-        return c.text.Format("status.day_totals", "{0} · seen {1} · captured {2} · seen defeated {3}", args);
-    };
-    DailyLine(ui, StringView(rowText(stats.all, c.text.Text("field.special", "Overworld · special"))));
-    DrawRoundCounts(ui, c, stats.all);
     if (stats.species.empty()) return;
-    constexpr std::size_t pageSize = 6;
+    float width{}, height{}, unused{}, em{};
+    if (HAS_UI_FIELD(ui, get_window_size)) ui->get_window_size(ui->user, &width, &height);
+    if (HAS_UI_FIELD(ui, overlay_measure_text))
+        ui->overlay_measure_text(ui->user, StringView("Ag"), 0, &unused, &em);
+    // Reserve the totals and pagination, then fill tall windows with more
+    // species. Keep the former first species on the page after a resize.
+    const bool columns = em > 0 && width >= 76 * em && HAS_UI_FIELD(ui, begin_table) &&
+        HAS_UI_FIELD(ui, table_next_column) && HAS_UI_FIELD(ui, end_table);
+    const auto rows = em > 0 && width >= 32 * em ?
+        static_cast<std::size_t>((std::max)(6.f, (height / em - 14.f) / 2.8f)) : 6u;
+    const auto pageSize = columns ? 2 * rows : rows;
+    if (c.summaryCapacity && c.summaryCapacity != pageSize)
+        c.summaryPage = c.summaryPage * c.summaryCapacity / pageSize;
+    c.summaryCapacity = pageSize;
     if (cabbird::plugins::DrawPageControls(ui, c.text, stats.species.size(), pageSize, c.summaryPage)) return;
+    const bool grid = columns && ui->begin_table(ui->user, StringView("##skd-species"), 2, 0, 0, 0);
+    struct EndSpecies {
+        const CabbirdUiServiceV1* ui;
+        ~EndSpecies() { if (ui) ui->end_table(ui->user); }
+    } end{grid ? ui : nullptr};
     std::size_t index{};
     for (const auto& [id, row] : stats.species) {
         if (index++ / pageSize != c.summaryPage) continue;
+        if (grid) ui->table_next_column(ui->user);
         const auto title = id ? SpeciesTitle(c, id, row.name) :
             c.text.Text("apt.unidentified", "Species not yet identified");
         const auto focus = id ? id : -1;
         const bool special = row.amounts != std::array<int, 3>{};
-        std::string label = special ? rowText(row, title) : title;
+        std::string label = special ? EncounterText(c, row, title) : title;
         if (row.ordinaryDefeats) {
             const auto amount = std::to_string(row.ordinaryDefeats);
             const std::string_view args[]{amount};
@@ -378,7 +388,7 @@ void DrawEncounterRows(const CabbirdUiServiceV1* ui, Context& c, const Encounter
         }
         JournalRow layout(ui);
         layout.Fits(label, true);
-        const bool split = !layout.used || layout.used > layout.width - 64.0f;
+        const bool split = !layout.used || layout.used > layout.width / (grid ? 2.f : 1.f) - 64.0f;
         if (split) DailyLine(ui, StringView(label));
         const auto button = split ? c.text.Text("field.details", "Variant details") : label;
         if (DailyButton(ui, button + "###skd-seen-" + std::to_string(id), c.focusedSpecies == focus))
@@ -389,7 +399,7 @@ void DrawEncounterRows(const CabbirdUiServiceV1* ui, Context& c, const Encounter
             if (!row.special[0][i] && !row.special[1][i] && !row.special[2][i]) continue;
             EncounterStats::Row single;
             single.amounts = {row.special[0][i], row.special[1][i], row.special[2][i]};
-            DailyLine(ui, StringView(rowText(single, SpecialTypeText(c.text, i + 1))));
+            DailyLine(ui, StringView(EncounterText(c, single, SpecialTypeText(c.text, i + 1))));
         }
     }
 }

@@ -328,10 +328,9 @@ void DrawCommunity(const CabbirdUiServiceV1* ui, Context& c) {
     const auto line = [&](const std::string& message) { DailyLine(ui, StringView(message)); };
     if constexpr (skd_share::Configured) {
         const auto url = std::string(skd_share::Origin) + (c.client.empty() ? "/" : "/?region=" + c.client);
-        line(url);
         if (HAS_UI_FIELD(ui, text_link)) {
             ui->text_link(ui->user, StringView(c.text.Text("share.open", "Open community statistics")), StringView(url));
-        }
+        } else line(url);
     } else line(c.text.Text("share.no_site", "Local only. This build has no community website configured."));
     const auto leave = [&] {
         if (!view.joined || !DailyButton(ui, c.text.Text("share.leave", "Stop sharing") + "##skd-leave", false))
@@ -390,6 +389,7 @@ void DrawCommunity(const CabbirdUiServiceV1* ui, Context& c) {
             const std::string_view args[]{when, view.lastDay, result};
             line(c.text.Format("share.last", "Last attempt {0} · {1} report · {2}", args));
         }
+        if (HAS_UI_FIELD(ui, text_link)) line(std::string(skd_share::Origin));
         if (view.joined && !view.remaining && view.synced) {
             const auto days = std::to_string(view.pending);
             const std::string_view args[]{days};

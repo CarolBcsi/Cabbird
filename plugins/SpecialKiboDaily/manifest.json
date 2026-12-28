@@ -5,7 +5,7 @@
   "description": "Tracks wild Kibos, hatches and draw history. Kibo summaries are shared anonymously by default at the 04:00 server cutoff. Draw sharing is optional.",
   "author": "z1364525045 / Stars426 / Sakuya / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "entry": "plugin.dll",
   "api": {
     "major": 1,
