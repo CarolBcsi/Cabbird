@@ -6,8 +6,8 @@
 // Ported from Anomaly StatusBar by b1ank (AGPL-3.0-only).
 // Threads: a sampler thread reads the system counters once a second, because a PDH
 // collection can take long enough to show up as a hitch on the game or render thread.
-// on_draw (Render) times frames and draws the bar. Readings are guarded by
-// Context::mutex; frame timing is owned by on_draw alone.
+// Game submits frame deltas. Render consumes them, calculates the display
+// figures and draws the bar. Hardware readings are guarded by Context::mutex.
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
@@ -19,6 +19,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <optional>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -90,6 +92,22 @@ struct Settings final {
     bool operator==(const Settings&) const = default;
 };
 
+// Only these toggles require system calls. Spacing, position and FPS
+// changes leave the sampler and its rate-counter history alone.
+struct Sensors {
+    bool memory{}, cpu{}, frequency{}, cpu_power{}, gpu{}, clock{}, temperature{}, power{};
+    bool operator==(const Sensors&) const = default;
+    bool Pdh() const { return cpu || frequency || cpu_power || gpu; }
+    bool Nvidia() const { return clock || temperature || power; }
+    bool Any() const { return memory || Pdh() || Nvidia(); }
+};
+
+Sensors SelectedSensors(const Settings& settings) {
+    const auto& s = settings.shown;
+    return {s[kMemory], s[kCpu], s[kFrequency], s[kCpuPower], s[kGpu],
+            s[kGpuClock], s[kGpuTemperature], s[kGpuPower]};
+}
+
 // System readings; a negative value means the counter is unavailable.
 struct Readings final {
     float cpu_percent{-1.0F};
@@ -134,16 +152,16 @@ public:
     NvidiaSensors(const NvidiaSensors&) = delete;
     NvidiaSensors& operator=(const NvidiaSensors&) = delete;
 
-    void Read(Readings& readings) const noexcept {
+    void Read(Readings& readings, const Sensors& selected) const noexcept {
         if (device_ == nullptr) return;
         unsigned int value{};
-        if (clock_ != nullptr && clock_(device_, kGraphicsClock, &value) == kSuccess) {
+        if (selected.clock && clock_ != nullptr && clock_(device_, kGraphicsClock, &value) == kSuccess) {
             readings.gpu_mhz = static_cast<float>(value);
         }
-        if (temperature_ != nullptr && temperature_(device_, kGpuSensor, &value) == kSuccess) {
+        if (selected.temperature && temperature_ != nullptr && temperature_(device_, kGpuSensor, &value) == kSuccess) {
             readings.gpu_celsius = static_cast<float>(value);
         }
-        if (power_ != nullptr && power_(device_, &value) == kSuccess) {
+        if (selected.power && power_ != nullptr && power_(device_, &value) == kSuccess) {
             readings.gpu_watts = static_cast<float>(value) / 1000.0F;  // milliwatts
         }
     }
@@ -180,21 +198,24 @@ private:
 // PDH counters, added by their English names so a localized Windows resolves them too.
 class SystemCounters final {
 public:
-    SystemCounters() noexcept {
+    explicit SystemCounters(const Sensors& selected) noexcept {
+        if (!selected.Pdh()) return;
         if (PdhOpenQueryW(nullptr, 0, &query_) != ERROR_SUCCESS) {
             query_ = nullptr;
             return;
         }
         // "% Processor Utility" is what Task Manager shows; older systems only have
         // "% Processor Time".
-        if (!Add(L"\\Processor Information(_Total)\\% Processor Utility", cpu_)) {
+        if (selected.cpu && !Add(L"\\Processor Information(_Total)\\% Processor Utility", cpu_)) {
             Add(L"\\Processor Information(_Total)\\% Processor Time", cpu_);
         }
-        Add(L"\\Processor Information(_Total)\\% Processor Performance", performance_);
-        Add(L"\\Processor Information(_Total)\\Processor Frequency", base_frequency_);
-        Add(L"\\GPU Engine(*engtype_3D)\\Utilization Percentage", gpu_);
+        if (selected.frequency) {
+            Add(L"\\Processor Information(_Total)\\% Processor Performance", performance_);
+            Add(L"\\Processor Information(_Total)\\Processor Frequency", base_frequency_);
+        }
+        if (selected.gpu) Add(L"\\GPU Engine(*engtype_3D)\\Utilization Percentage", gpu_);
         // The CPU package's RAPL meter, in milliwatts; present on recent AMD and Intel CPUs.
-        Add(L"\\Energy Meter(RAPL_Package0_PKG)\\Power", cpu_power_);
+        if (selected.cpu_power) Add(L"\\Energy Meter(RAPL_Package0_PKG)\\Power", cpu_power_);
         // Rate counters report a value only from the second collection on.
         PdhCollectQueryData(query_);
     }
@@ -206,10 +227,10 @@ public:
     SystemCounters(const SystemCounters&) = delete;
     SystemCounters& operator=(const SystemCounters&) = delete;
 
-    Readings Read() {
+    Readings Read(const Sensors& selected) {
         Readings readings;
         MEMORYSTATUSEX memory{sizeof(memory)};
-        if (GlobalMemoryStatusEx(&memory) != FALSE) {
+        if (selected.memory && GlobalMemoryStatusEx(&memory) != FALSE) {
             readings.memory_percent = static_cast<float>(memory.dwMemoryLoad);
         }
         if (query_ == nullptr || PdhCollectQueryData(query_) != ERROR_SUCCESS) return readings;
@@ -291,30 +312,49 @@ private:
     std::unordered_map<std::wstring, double> engines_;
 };
 
-// Frame timing from successive on_draw calls. The average and the 1% low are published
-// twice a second so the figures stay readable instead of flickering every frame.
+// The attached overlay can run at a different rate from the game. Its
+// render cadence must never be counted as game FPS. One Game producer,
+// one Render consumer. Keep sorting and formatting out of the game loop.
 class FrameStats final {
 public:
-    void Tick(const std::chrono::steady_clock::time_point now) noexcept {
-        if (last_frame_.time_since_epoch().count() != 0) {
-            const float seconds = std::chrono::duration<float>(now - last_frame_).count();
-            // A pause (alt-tab, a loading screen with the overlay idle) is not a frame.
-            if (seconds > 0.0F && seconds < 1.0F) {
-                times_[next_] = seconds;
-                next_ = (next_ + 1) % times_.size();
-                count_ = (std::min)(count_ + 1, times_.size());
-                window_seconds_ += seconds;
-                ++window_frames_;
-            }
-        } else {
+    void Sample(double seconds) noexcept {
+        if (!(seconds > 0.0 && seconds < 1.0)) return;
+        const auto write = write_.load(std::memory_order_relaxed);
+        if (write - read_.load(std::memory_order_acquire) >= pending_.size()) {
+            overflow_.store(true, std::memory_order_release);
+            return;
+        }
+        pending_[write % pending_.size()] = static_cast<float>(seconds);
+        write_.store(write + 1, std::memory_order_release);
+    }
+
+    void Tick(std::chrono::steady_clock::time_point now) noexcept {
+        auto read = read_.load(std::memory_order_relaxed);
+        const auto write = write_.load(std::memory_order_acquire);
+        // Discard a partial window after a long pause or a hidden overlay.
+        if (overflow_.exchange(false, std::memory_order_acq_rel) ||
+            (read == write && now - last_sample_ >= std::chrono::seconds(1))) {
+            read_.store(write, std::memory_order_release);
+            next_ = count_ = window_frames_ = 0;
+            window_seconds_ = 0.0;
+            fps_ = low_ = -1.0F;
             last_publish_ = now;
+            return;
         }
-        last_frame_ = now;
-        if (now - last_publish_ < kPublishInterval) return;
+        if (read != write) last_sample_ = now;
+        while (read != write) {
+            const float seconds = pending_[read++ % pending_.size()];
+            times_[next_] = seconds;
+            next_ = (next_ + 1) % times_.size();
+            count_ = (std::min)(count_ + 1, times_.size());
+            window_seconds_ += seconds;
+            ++window_frames_;
+        }
+        read_.store(read, std::memory_order_release);
+        if (last_publish_ == std::chrono::steady_clock::time_point{}) last_publish_ = now;
+        if (now - last_publish_ < kPublishInterval || window_frames_ == 0) return;
         last_publish_ = now;
-        if (window_frames_ != 0 && window_seconds_ > 0.0) {
-            fps_ = static_cast<float>(window_frames_ / window_seconds_);
-        }
+        fps_ = static_cast<float>(window_frames_ / window_seconds_);
         window_seconds_ = 0.0;
         window_frames_ = 0;
         low_ = OnePercentLow();
@@ -341,7 +381,10 @@ private:
     std::array<float, 3000> sorted_{};
     std::size_t next_{};
     std::size_t count_{};
-    std::chrono::steady_clock::time_point last_frame_{};
+    std::array<float, 512> pending_{};
+    std::atomic<std::uint32_t> read_{}, write_{};
+    std::atomic<bool> overflow_{};
+    std::chrono::steady_clock::time_point last_sample_{};
     std::chrono::steady_clock::time_point last_publish_{};
     double window_seconds_{};
     std::uint32_t window_frames_{};
@@ -376,8 +419,8 @@ struct Context final {
     CabbirdGenerationHandleV1 icon_font{};
     CabbirdGenerationHandleV1 logo{};
 
-    // Owned by on_draw (Render thread) only.
     FrameStats frames;
+    // Owned by on_draw (Render thread) only.
     Settings settings;
     int window_open{1};
 
@@ -385,6 +428,7 @@ struct Context final {
     std::mutex mutex;
     std::condition_variable wake;
     bool stopping{};
+    Sensors sensors;
     Readings readings;
     bool draw_failure_logged{};
     bool save_failure_logged{};
@@ -496,24 +540,42 @@ void QueueSave(Context& context) {
     context.save_failure_logged = !saved;
 }
 
+void UpdateSensors(Context& context) {
+    const auto selected = SelectedSensors(context.settings);
+    {
+        std::scoped_lock lock(context.mutex);
+        if (context.sensors == selected) return;
+        context.sensors = selected;
+    }
+    context.wake.notify_one();
+}
+
 void SamplerLoop(Context* context) noexcept {
     try {
-        SystemCounters counters;
-        const NvidiaSensors nvidia;
+        std::optional<SystemCounters> counters;
+        std::optional<NvidiaSensors> nvidia;
+        Sensors previous{};
         std::unique_lock lock(context->mutex);
-        auto next_sample = std::chrono::steady_clock::now();
         while (!context->stopping) {
-            if (std::chrono::steady_clock::now() >= next_sample) {
-                lock.unlock();
-                Readings readings = counters.Read();
-                nvidia.Read(readings);
-                lock.lock();
-                context->readings = readings;
-                next_sample = std::chrono::steady_clock::now() + kSampleInterval;
-            }
-            context->wake.wait_until(lock, next_sample, [context] {
-                return context->stopping;
-            });
+            const auto selected = context->sensors;
+            lock.unlock();
+            // Opening, sampling and releasing driver handles must never hold
+            // the mutex used by the HUD. Disabled sensors issue no queries.
+            if (!selected.Any()) counters.reset();
+            else if (!counters || previous.cpu != selected.cpu || previous.frequency != selected.frequency ||
+                     previous.cpu_power != selected.cpu_power || previous.gpu != selected.gpu)
+                counters.emplace(selected);
+            if (!selected.Nvidia()) nvidia.reset();
+            else if (!nvidia) nvidia.emplace();
+            previous = selected;
+            auto readings = counters ? counters->Read(selected) : Readings{};
+            if (nvidia) nvidia->Read(readings, selected);
+            lock.lock();
+            if (context->sensors != selected) continue;
+            context->readings = readings;
+            const auto changed = [&] { return context->stopping || context->sensors != selected; };
+            if (selected.Any()) context->wake.wait_for(lock, kSampleInterval, changed);
+            else context->wake.wait(lock, changed);
         }
     } catch (...) {
         Log(*context, context->texts.sampler_failed);
@@ -801,6 +863,11 @@ void DrawBar(Context& context, const CabbirdUiServiceV1& ui, const Readings& rea
     }
 }
 
+void CABBIRD_CALL Update(void* plugin_context, double delta_seconds) noexcept {
+    if (auto* context = static_cast<Context*>(plugin_context))
+        context->frames.Sample(delta_seconds);
+}
+
 void CABBIRD_CALL Draw(void* plugin_context, const CabbirdUiServiceV1* ui) noexcept {
     auto* context = static_cast<Context*>(plugin_context);
     if (context == nullptr) return;
@@ -881,7 +948,10 @@ void CABBIRD_CALL Draw(void* plugin_context, const CabbirdUiServiceV1* ui) noexc
             context->settings.spacing = static_cast<int>(std::lround(spacing));
             changed = true;
         }
-        if (changed) QueueSave(*context);
+        if (changed) {
+            UpdateSensors(*context);
+            QueueSave(*context);
+        }
     } catch (...) {
         if (!context->draw_failure_logged) {
             context->draw_failure_logged = true;
@@ -982,6 +1052,7 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* plugin_context) noexcept {
         {
             std::scoped_lock lock(context->mutex);
             context->stopping = false;
+            context->sensors = SelectedSensors(context->settings);
             context->readings = {};
         }
         context->sampler = std::thread(SamplerLoop, context);
@@ -1025,7 +1096,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(
     *descriptor = {
         sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("b1ank.status-bar"), StringView("Status Bar"),
-        StringView("b1ank / 1pineappleduck / CarolBicsi"), StringView("1.0.2"),
-        Load, Start, Stop, Unload, nullptr, Draw};
+        StringView("b1ank / 1pineappleduck / CarolBicsi"), StringView("1.0.3"),
+        Load, Start, Stop, Unload, Update, Draw};
     return cabbird::sdk::Ok();
 }

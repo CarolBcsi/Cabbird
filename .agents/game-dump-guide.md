@@ -1,5 +1,16 @@
 # 日服游戏更新后的 metadata dump 指引
 
+## 2026-12-28 图鉴自动补齐 #372
+
+同一日服 dump 第 266967、266983、267021、267024 行确认生命条数量及总量与单条上限，267289、267292 行确认保护与解除入口。第 1127933 行确认按页面名称关闭接口。复用 RouteCapture 的原生读取和保护，并沿用 KiboSkillAuto Profile 及确认捕捉事务。15% 是 #372 的策略阈值，不代表游戏保证可捕捉。只关闭识别出的结果页。客户端、实体与回执仍待用户实测。
+
+跨图沿用 RouteCapture/native_transfer.hpp 原生入口，核对同一日服 dump 第 962319、1037214 行，结合当前场景 ID、场景加载、角色控制状态与代理就绪共同判断到达。仅下发请求不能作为切图成功。插件在 Game 回调分次推进，抵达后等待连续 10 秒就绪再重扫，不在回调内阻塞。
+
+## 2026-12-28 探索工具地图编号读取
+
+- 配对的 .temp/ap-metadata-output/current-jp-35107086-2026-12-17/dump.cs 第 1041134 行为按地图和类型读取编号的 GetObjectsIdByType(int, EWorldObjectType)，返回 List<int>。第 1916239–1916244 行核对 List<T>、_items 与 _size。这里只确认名称和类型，不使用 dump 的字段地址。
+- 复用 AutoLoot 的整数列表读取方式，ExplorationTools 只在 Game 回调按运行时元数据验证字段、活动长度和数组容量。数据起点来自 SDK ArrayElementBase，不引入固定偏移。没有该接口或字段时仍用原生枚举，读数越界拒绝发布。地图切换清理索引，不能复用物品状态。离线夹具不能替代游戏实测。
+
 ## 2026-12-28 蓝源日报取证
 
 日服 current-jp-35107086-2026-12-17/dump.cs 的 TDGacha.get_gachaName / get_timelimit 约 979916 / 979925 行。后者是时间表键，经 CommonTimeManager.TryGetCommonTime（约 686403 行）求开放范围。抽取时刻取 GachaHistoryItem.get_gachaTime（约 2234316 行）。新卡池按真实编号及名称分开，未读到起止不得用观察首末冒充开放期。孵化参考 690421–434、691607、691700、693709、2239278、2239347、2246747、2247021、2262203、2262496 的队列、CSProductsOps、SCProductFinish 和 CSBatchHatchOut / SCBatchHatchOutRsp，区分预计完成和实际领取。

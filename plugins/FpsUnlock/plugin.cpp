@@ -13,11 +13,13 @@
 
 #include <windows.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -83,8 +85,14 @@ struct Methods {
     const Method* get_vsync{};
 };
 
+constexpr std::array kFrameRates{30, 45, 60, 75, 90, 120, 144, 165, 180, 240, 360};
+
 struct Context {
-    explicit Context(const CabbirdHostApiV1* host) : text(host) {}
+    explicit Context(const CabbirdHostApiV1* host) : text(host) {
+        for (std::size_t i = 0; i < kFrameRates.size(); ++i)
+            rate_labels[i] = std::to_string(kFrameRates[i]);
+    }
+    std::array<std::string, kFrameRates.size()> rate_labels;
     cabbird::sdk::Localizer text;
     ConfigStore config;
     FeatureHotkeys hotkeys;
@@ -96,6 +104,7 @@ struct Context {
     const CabbirdGameLifecycleServiceV1* lifecycle{};
     CabbirdGenerationHandleV1 window{}, cleanup{};
     Settings settings;
+    bool editing_custom{}; // Render only. The selected FPS itself is persisted.
     Methods methods;
     std::atomic_bool enabled{false}; // Effective, never serialized.
     bool previous_enabled{}; // Game domain only.
@@ -161,13 +170,15 @@ CabbirdStatusV1 CABBIRD_CALL Apply(void* raw, const CabbirdIl2CppApiV1* api) noe
         if (!api || api->struct_size < sizeof(*api) || api->api_version != 1) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         Runtime runtime(*api);
         if (!Resolve(runtime, c.methods)) return Status(CABBIRD_STATUS_V1_NOT_FOUND);
+        // A scene or quality change can reset just one of the two settings.
+        // Read the engine state, not our last request, on every scheduled check.
+        std::int32_t current_target{}, current_vsync{};
+        if (!ReadProperty(runtime, api, c.methods.get_target, current_target) ||
+            !ReadProperty(runtime, api, c.methods.get_vsync, current_vsync))
+            return Status(CABBIRD_STATUS_V1_FAILED);
         if (!c.originals_known.load(std::memory_order_acquire)) {
-            std::int32_t target{}, vsync{};
-            if (!ReadProperty(runtime, api, c.methods.get_target, target) ||
-                !ReadProperty(runtime, api, c.methods.get_vsync, vsync))
-                return Status(CABBIRD_STATUS_V1_FAILED);
-            c.original_target.store(target);
-            c.original_vsync.store(vsync);
+            c.original_target.store(current_target);
+            c.original_vsync.store(current_vsync);
         }
         // Unity treats 0 as "use the platform default" and -1 as unlimited; anything below one
         // frame must not round down to 0 and silently re-enable the cap.
@@ -178,10 +189,12 @@ CabbirdStatusV1 CABBIRD_CALL Apply(void* raw, const CabbirdIl2CppApiV1* api) noe
             if (!c.enabled.load()) target = c.original_target.load();
             target = target > 0 ? std::min(target, c.background_cap) : c.background_cap;
         }
-        if (!WriteProperty(runtime, c.methods.set_target, target)) return Status(CABBIRD_STATUS_V1_FAILED);
+        if (current_target != target && !WriteProperty(runtime, c.methods.set_target, target))
+            return Status(CABBIRD_STATUS_V1_FAILED);
         c.originals_known.store(true, std::memory_order_release);
         c.applied.store(true, std::memory_order_release);
-        if (!WriteProperty(runtime, c.methods.set_vsync, 0)) return Status(CABBIRD_STATUS_V1_FAILED);
+        if (current_vsync != 0 && !WriteProperty(runtime, c.methods.set_vsync, 0))
+            return Status(CABBIRD_STATUS_V1_FAILED);
         return Ok();
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
@@ -288,6 +301,45 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
     } catch (...) { auto& c = *static_cast<Context*>(raw); LogOnce(c, c.apply_failure_logged, "log.apply_failed", "FPS unlock could not set the target frame rate."); }
 }
 
+bool DrawLimit(const CabbirdUiServiceV1& ui, const std::string& label, float& fps, unsigned lower, unsigned upper) {
+    if (ui.input_uint32) {
+        auto value = static_cast<std::uint32_t>(std::lround(fps));
+        if (!ui.input_uint32(ui.user, StringView(label), &value, 1, 10)) return false;
+        fps = static_cast<float>(std::clamp(value, lower, upper));
+    } else {
+        if (!ui.slider_float(ui.user, StringView(label), &fps, static_cast<float>(lower), static_cast<float>(upper)))
+            return false;
+        fps = std::round(fps);
+    }
+    return true;
+}
+
+void DrawTarget(Context& c) {
+    const auto& ui = *c.ui;
+    auto& s = c.settings;
+    const auto rounded = static_cast<std::uint32_t>(std::lround(s.fps));
+    if (ui.combo) {
+        const auto custom = c.text.Text("settings.custom", "Custom");
+        std::array<CabbirdStringViewV1, kFrameRates.size() + 1> labels{};
+        std::size_t index = kFrameRates.size();
+        for (std::size_t i = 0; i < kFrameRates.size(); ++i) {
+            labels[i] = StringView(c.rate_labels[i]);
+            if (!c.editing_custom && kFrameRates[i] == static_cast<int>(rounded)) index = i;
+        }
+        labels.back() = StringView(custom);
+        if (ui.combo(ui.user, StringView(c.text.Text("settings.preset", "FPS limit")),
+                     labels.data(), labels.size(), &index)) {
+            c.editing_custom = index == kFrameRates.size();
+            if (index < kFrameRates.size()) s.fps = s.limitedFps = static_cast<float>(kFrameRates[index]);
+        }
+        if (index < kFrameRates.size()) return;
+        c.editing_custom = true;
+    }
+    if (DrawLimit(ui, c.text.Text("settings.fps", "Custom FPS (1-1000)"),
+                  s.fps, 1, static_cast<unsigned>(kMaximumFps)))
+        s.limitedFps = s.fps;
+}
+
 void DrawContent(Context& c) {
     const auto* ui = c.ui;
     auto& s = c.settings;
@@ -297,17 +349,25 @@ void DrawContent(Context& c) {
         if (s.fps >= 1.f) s.limitedFps = s.fps;
         s.fps = unlimited ? 0.f : s.limitedFps;
     }
-    if (ui->slider_float(ui->user, StringView(c.text.Text("settings.fps", "Target FPS (0 = unlimited)")), &s.fps, kMinimumFps, kMaximumFps) && s.fps >= 1.f)
-        s.limitedFps = s.fps;
+    if (s.fps >= 1.f) DrawTarget(c);
     ui->checkbox(ui->user, StringView(c.text.Text("settings.background", "Limit background FPS")), &s.limitBackground);
     if (s.limitBackground) {
-        if (ui->slider_float(ui->user, StringView(c.text.Text("settings.background_fps", "Background FPS")),
-                             &s.backgroundFps, kMinBackgroundFps, kMaxBackgroundFps))
-            s.backgroundFps = std::round(s.backgroundFps);
+        DrawLimit(*ui, c.text.Text("settings.background_fps", "Background FPS (10-60)"),
+                  s.backgroundFps, static_cast<unsigned>(kMinBackgroundFps), static_cast<unsigned>(kMaxBackgroundFps));
         ui->checkbox(ui->user, StringView(c.text.Text("settings.foreground_too", "Also limit foreground FPS")), &s.limitForegroundToo);
+        if (s.limitForegroundToo && s.enabled &&
+            (s.fps < 1.f || std::lround(s.fps) > std::lround(s.backgroundFps))) {
+            const auto limit = std::to_string(std::lround(s.backgroundFps));
+            const auto hint = c.text.Format("settings.foreground_cap",
+                "Background limit also caps the game at {0} FPS", std::array<std::string_view, 1>{limit});
+            if (ui->text_wrapped) ui->text_wrapped(ui->user, StringView(hint));
+            else ui->text(ui->user, StringView(hint));
+        }
     }
-    if (ui->button(ui->user, StringView(c.text.Text("settings.reset", "Reset to normal")), 0.0f, 0.0f))
+    if (ui->button(ui->user, StringView(c.text.Text("settings.reset", "Restore defaults")), 0.0f, 0.0f)) {
         s = Settings{};
+        c.editing_custom = false;
+    }
 }
 
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
@@ -369,7 +429,7 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
         spec.id = StringView("fps-unlock");
         spec.title = StringView(title);
         spec.initial_width = 380; spec.initial_height = 290;
-        spec.minimum_width = 100; spec.minimum_height = 100;
+        spec.minimum_width = 260; spec.minimum_height = 150;
         spec.maximum_width = 8192; spec.maximum_height = 8192;
         spec.default_open = 1;
         return c.windows->register_window(c.windows->user, &spec, &c.window);
@@ -402,7 +462,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("uiharu.fps-unlock"), StringView("FPS Unlock"), StringView("Uiharu, yzcjdxmx, CarolBicsi"), StringView("1.1.1"),
+          StringView("uiharu.fps-unlock"), StringView("FPS Unlock"), StringView("Uiharu, yzcjdxmx, CarolBicsi"), StringView("1.1.2"),
           Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

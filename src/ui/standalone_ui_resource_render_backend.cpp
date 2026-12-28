@@ -142,7 +142,7 @@ public:
         const UiResourceHandle handle) noexcept override {
         try {
             if (scope == nullptr || !handle || !CanTouchDevice()) return;
-            const auto resource = registry.ResourceState(scope, handle);
+            const auto resource = registry.RenderBinding(scope, handle);
             if (!resource || resource->kind != UiResourceKind::Texture || resource->resource_id == 0) {
                 return;
             }
@@ -151,7 +151,7 @@ public:
             if (existing != textures_.end()) TrackLease(existing->second.leases, scope, handle);
             if (resource->state == UiResourceState::Failed) return;
 
-            const std::uint64_t generation = registry.DeviceGeneration();
+            const std::uint64_t generation = resource->current_device_generation;
             if (resource->state == UiResourceState::Ready &&
                 resource->device_generation == generation && existing != textures_.end() &&
                 existing->second.device_generation == generation && existing->second.view != nullptr) {
@@ -236,7 +236,7 @@ private:
         UiResourceRegistry& registry, const std::shared_ptr<PluginScope>& scope,
         const UiResourceHandle handle) noexcept {
         if (scope == nullptr || !handle || !CanTouchDevice()) return nullptr;
-        const auto resource = registry.ResourceState(scope, handle);
+        const auto resource = registry.RenderBinding(scope, handle);
         if (!resource || resource->kind != UiResourceKind::Texture || resource->resource_id == 0 ||
             resource->state != UiResourceState::Ready ||
             resource->device_generation != device_generation_) {
@@ -268,7 +268,7 @@ private:
             [&registry, resource_id](const LeaseReference& lease) {
                 const auto scope = lease.scope.lock();
                 if (scope == nullptr) return true;
-                const auto resource = registry.ResourceState(scope, lease.handle);
+                const auto resource = registry.RenderBinding(scope, lease.handle);
                 return !(resource && resource->kind == UiResourceKind::Texture &&
                     resource->resource_id == resource_id);
             });

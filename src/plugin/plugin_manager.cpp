@@ -6818,15 +6818,14 @@ void PluginManager::PrepareUiResources() noexcept {
         }
         if (backend == nullptr) return;
         backend->CollectGarbage(*ui_resources_);
+        std::vector<cabbird::UiRenderResource> resources;
         for (const auto& plugin : plugins_) {
             if (plugin == nullptr || plugin->scope == nullptr) continue;
-            for (const cabbird::UiResourceSnapshot& resource :
-                 ui_resources_->Resources(plugin->scope)) {
-                if (resource.kind == cabbird::UiResourceKind::Font &&
-                    resource.state != cabbird::UiResourceState::Failed) {
+            ui_resources_->CollectRenderResources(plugin->scope, resources);
+            for (const auto& resource : resources) {
+                if (resource.kind == cabbird::UiResourceKind::Font) {
                     backend->PrepareFont(*ui_resources_, plugin->scope, resource.handle);
-                } else if (resource.kind == cabbird::UiResourceKind::Texture &&
-                           resource.state != cabbird::UiResourceState::Failed) {
+                } else if (resource.kind == cabbird::UiResourceKind::Texture) {
                     backend->PrepareTexture(*ui_resources_, plugin->scope, resource.handle);
                 }
             }
@@ -6846,7 +6845,7 @@ void PluginManager::PrepareUiTexture(
             backend = ui_resource_render_backend_;
         }
         if (backend == nullptr) return;
-        const auto resource = ui_resources_->ResourceState(scope, handle);
+        const auto resource = ui_resources_->RenderBinding(scope, handle);
         if (!resource || resource->kind != cabbird::UiResourceKind::Texture ||
             resource->state == cabbird::UiResourceState::Failed ||
             resource->state == cabbird::UiResourceState::Revoked) {

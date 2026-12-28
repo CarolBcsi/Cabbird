@@ -101,6 +101,7 @@ struct Context {
 
     std::atomic<bool> running{};
     std::atomic<bool> capturingKey{};
+    std::atomic<bool> countsRequested{};
     std::atomic<DWORD> gameThreadId{};
 
     std::atomic<std::uint32_t> pendingHotkeyPresses{};
@@ -408,7 +409,7 @@ CabbirdStatusV1 CABBIRD_CALL RunGameTick(void* raw, const CabbirdIl2CppApiV2* ap
 
         std::string warning;
         c.engine.Tick(*api, payload.player, payload.settings, payload.hotkeyPressed, payload.manualTrigger,
-                      payload.stopRequested, payload.intercepted, warning);
+                      payload.stopRequested, payload.intercepted, c.countsRequested.exchange(false), warning);
         if (!warning.empty()) LogWarningOnce(c, warning);
         return Ok();
     } catch (const std::exception& e) {
@@ -567,6 +568,8 @@ void DrawTab(Context& c, const CabbirdUiServiceV1* ui) noexcept {
         }
 
         const EngineStatus status = c.engine.SnapshotStatus();
+        // Ask for one refresh opportunity. A collapsed host need not deliver a tab-close callback.
+        if (!status.sweepActive) c.countsRequested.store(true);
 
         std::scoped_lock lock(c.settingsMutex);
         const Settings before = c.settings;
@@ -740,6 +743,7 @@ void DrawTab(Context& c, const CabbirdUiServiceV1* ui) noexcept {
 }
 
 inline void WindowHidden(Context& c) noexcept {
+    c.countsRequested.store(false);
     c.capturingKey.store(false, std::memory_order_release);
 }
 

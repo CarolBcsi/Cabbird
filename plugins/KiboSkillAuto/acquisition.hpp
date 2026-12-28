@@ -168,14 +168,17 @@ inline Acquisition Analyze(const SourceBook& book,const std::vector<Entry>& entr
 }
 
 inline const CapturePoint* NextPoint(const Acquisition& plan,int scene,const std::array<float,3>& pos,
-                                     const std::set<int>& attempted,const std::set<int>& visited) {
+                                     const std::set<int>& attempted,const std::set<int>& visited,
+                                     bool otherMap = false) {
     const CapturePoint* best{};
     double closest{};
     for (int i = 0; i < kCapturePointCount; ++i) {
         const auto& p = kCapturePoints[i];
-        if (p.scene != scene || !ValidPoint(p) || visited.contains(i) || attempted.contains(p.petId)) continue;
+        if ((otherMap ? p.scene == scene : p.scene != scene) || !ValidPoint(p) ||
+            visited.contains(i) || attempted.contains(p.petId)) continue;
         const auto* gap = plan.Find(p.petId);
         if (!gap || !gap->world) continue;
+        if (otherMap) return &p; // Distances do not compare across maps. Re-scan after arrival.
         const double x = p.x - pos[0], z = p.z - pos[2], squared = x*x + z*z;
         if (!best || p.hasAppear < best->hasAppear || (p.hasAppear == best->hasAppear && squared < closest)) {
             best = &p;

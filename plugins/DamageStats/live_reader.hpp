@@ -1142,7 +1142,7 @@ public:
     unsigned Names() const {
         return static_cast<unsigned>(std::count_if(names.begin(), names.end(), [](const auto& row){return !row.second.name.empty();}));
     }
-    auto Snapshot() const { return meter.History(); }
+    auto Snapshot(bool details = true) const { return meter.History(details); }
     auto Preview(std::int64_t start) const { return meter.Preview(start); }
     bool DiscardExpired() { return meter.DiscardExpired(std::chrono::system_clock::now()); }
     bool Forget(std::int64_t start) { return meter.Forget(start); }

@@ -3,6 +3,7 @@
 #pragma once
 #include "fill.hpp"
 #include "native_sources.hpp"
+#include "../RouteCapture/native_transfer.hpp"
 #include "cabbird/plugin_support/native_capture.hpp"
 #include "cabbird/plugin_support/native_aura.hpp"
 #include "cabbird/sdk/cpp.hpp"
@@ -10,6 +11,16 @@
 #include "cabbird/sdk/services/unity.h"
 
 namespace ksa {
+// PR #372. Catchability can be true while the target still has high HP.
+// Stop weakening at the threshold even if the catch flag arrives later.
+enum class CaptureStep { Weaken, Wait, Capture };
+inline CaptureStep NextCaptureStep(bool catchable,std::optional<float> health) {
+    if (health && *health > 15.f && *health <= 100.f) return CaptureStep::Weaken;
+    if (catchable) return CaptureStep::Capture;
+    n::Require(health && *health >= 0.f && *health <= 15.f,"Capture health unavailable");
+    return CaptureStep::Wait;
+}
+
 struct Route {
     const CabbirdUnityPlayerServiceV1* player{};
     const CabbirdUnityPlayerTeleportServiceV1* teleport{};
@@ -54,6 +65,7 @@ public:
         : Inventory(runtime,catalog,taskRows,lastPopup,sourceBook),route(state) {}
 
     int WorldId() { return n::CaptureWorldId(r); }
+    void RequestMap(int city) { route_capture::RequestMap(r,city); }
     void Move(const CapturePoint& point) {
         const auto player = PlayerSnapshot();
         CabbirdUnityPlayerWriteResultV1 previous{sizeof(previous)};
@@ -118,23 +130,27 @@ public:
         n::Require(card,"Select a capture card");
         return card;
     }
-    bool Weaken(int entity,std::uint64_t uuid,int species,const std::array<float,3>& pos,const CaptureCards& cards) {
+    bool TryCapture(int entity,std::uint64_t uuid,int species,const std::array<float,3>& pos,
+                    const CaptureCards& cards,bool first) {
         auto* handle = n::CaptureHandleOf(r,entity);
         const auto row = n::ReadCaptureCreature(r,handle);
-        n::Require(row && row->uuid == uuid && uuid && row->petId == species && row->boss &&
-            row->specialType == 0 && row->hp > 0,"Capture target changed");
+        n::Require(row && row->entityId == entity && row->uuid == uuid && uuid && row->petId == species &&
+            (row->catchable || (row->boss && row->specialType == 0)) && row->hp > 0,"Capture target changed");
         const double x = row->position.x-pos[0], y = row->position.y-pos[1], z = row->position.z-pos[2];
         n::Require(x*x+y*y+z*z <= 25.*25.,"Capture target moved away");
-        if (row->catchable) {
+        const auto health = cabbird::plugins::native_aura::Aura::RemainingPercent(r,n::CaptureData(r,handle));
+        const auto step = NextCaptureStep(row->catchable,health);
+        if (step == CaptureStep::Wait) return false;
+        if (step == CaptureStep::Capture) {
             route.aura.Stop(r.Api());
-            n::Require(MissingNow(species),"Capture target already acquired");
+            // CaptureNearby already checked the inventory on the first pass.
+            if (!first) n::Require(MissingNow(species),"Capture target already acquired");
             Capture(*row,cards);
             return true;
         }
-        const auto health = cabbird::plugins::native_aura::Aura::RemainingPercent(r,n::CaptureData(r,handle));
-        n::Require(health && *health > 15.f,"Boss health is unknown or too low to weaken");
         ChooseCard(cards);
-        const auto result = route.aura.HitTarget(r.Api(),entity,uuid,true,1,false);
+        // Reuse the protected single-target path and release it on capture or cancellation.
+        const auto result = route.aura.HitTarget(r.Api(),entity,uuid,true,1,true);
         n::Require(result.error.empty(),result.error);
         return false;
     }

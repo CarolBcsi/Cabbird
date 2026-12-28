@@ -12,6 +12,8 @@
 #include "cabbird/platform_ui_layout.hpp"
 #include "cabbird/platform_ui_input_policy.hpp"
 #include "platform_window_region.hpp"
+#include "platform_tick_timing.hpp"
+#include "cabbird/structured_logger.hpp"
 #include "standalone_ui_resource_render_backend.hpp"
 #include "cabbird/cabbird_ui_theme.hpp"
 #include "cabbird/liquid_glass.hpp"
@@ -9248,13 +9250,18 @@ void RunPlatform(
     host.toggle_key = config.platform_toggle_key;
     host.hide_all_key = config.platform_hide_all_key;
     const auto settings_snapshot = diagnostics.settings_snapshot;
-    if (settings_snapshot) {
+    const auto sync_settings = [&] {
+        if (!settings_snapshot) return;
         const auto settings = settings_snapshot();
+        const bool measure = settings.ready && settings.values.advanced_detailed_performance_diagnostics;
+        if (measure != plugins.PerformanceDiagnosticsEnabled())
+            plugins.SetPerformanceDiagnosticsEnabled(measure);
         if (settings.ready) {
             host.toggle_key = settings.values.input_menu_toggle;
             host.hide_all_key = settings.values.input_hide_all_toggle;
         }
-    }
+    };
+    sync_settings();
     if (config.platform_attach_to_process_window) {
         for (int attempt = 0;
              attempt < 100 && host.target == nullptr && !stop_token.stop_requested();
@@ -9374,12 +9381,40 @@ void RunPlatform(
     };
     if (adapter != nullptr) {
         tick_callback_installed = true;
-        adapter->SetTickCallback([plugin_mutex, &plugins](double delta_seconds) {
+        adapter->SetTickCallback([plugin_mutex, &plugins, logger = diagnostics.logger,
+                                  timing = PlatformTickTiming{}](double delta_seconds) mutable {
+            using Clock = std::chrono::steady_clock;
+            const bool measure = logger && plugins.PerformanceDiagnosticsEnabled();
+            const auto arrival = measure ? Clock::now() : Clock::time_point{};
             std::unique_lock lock(*plugin_mutex, std::try_to_lock);
-            if (!lock.owns_lock()) return;
-            plugins.GameUpdate(delta_seconds);
+            if (!lock.owns_lock()) {
+                if (measure) timing.Skipped(arrival);
+                return;
+            }
+            if (!measure) {
+                timing = {};
+                plugins.GameUpdate(delta_seconds);
+                return;
+            }
+            PluginUpdateTiming update;
+            plugins.GameUpdate(delta_seconds, &update);
+            if (const auto stall = timing.Finished(arrival, Clock::now())) {
+                LogDetails details;
+                details.thread_domain = LogThreadDomain::Game;
+                details.event_id = "platform.game_tick_stall";
+                std::string message =
+                    "Game tick: idle_ms=" + std::to_string(stall->idle_ms) +
+                    " max_arrival_gap_ms=" + std::to_string(stall->arrival_gap_ms) +
+                    " skipped_manager_locks=" + std::to_string(stall->skipped) +
+                    " update_ms=" + std::to_string(stall->update_ms) +
+                    " slowest_update=" + std::string(update.slowest_plugin) +
+                    " slowest_us=" + std::to_string(static_cast<std::uint64_t>(update.slowest_ms * 1000.0));
+                lock.unlock();
+                static_cast<void>(logger->Log(LogLevel::Info, "platform", std::move(message), std::move(details)));
+            }
         });
     }
+    const auto ui_logger = diagnostics.logger;
     diagnostics.standalone_window = !host.attached;
     ui_initialized = InitializePlatformUi(plugins, std::move(diagnostics), plugin_owner);
     if (!ui_initialized) {
@@ -9416,6 +9451,31 @@ void RunPlatform(
     auto previous = std::chrono::steady_clock::now();
     HRESULT present_error = S_OK;
     auto next_frame = previous;
+    // A skipped game update does not imply a slow plugin. Record where
+    // the UI thread waited and how long it actually held the shared lock.
+    using UiClock = std::chrono::steady_clock;
+    auto next_ui_report = UiClock::time_point{};
+    const auto with_plugins = [&](const char* stage, auto&& operation) {
+        const bool measure = ui_logger && plugins.PerformanceDiagnosticsEnabled();
+        const auto start = measure ? UiClock::now() : UiClock::time_point{};
+        std::unique_lock lock(*plugin_mutex);
+        const auto acquired = measure ? UiClock::now() : UiClock::time_point{};
+        operation();
+        lock.unlock();
+        if (!measure) return;
+        const auto end = UiClock::now();
+        if (end < next_ui_report || end - start < std::chrono::milliseconds(50)) return;
+        next_ui_report = end + std::chrono::seconds(3);
+        using namespace std::chrono;
+        LogDetails details;
+        details.thread_domain = LogThreadDomain::Render;
+        details.event_id = "platform.ui_stall";
+        const auto wait = duration_cast<microseconds>(acquired - start).count();
+        const auto work = duration_cast<microseconds>(end - acquired).count();
+        static_cast<void>(ui_logger->Log(LogLevel::Info, "platform",
+            std::string("UI stage=") + stage + " wait_us=" + std::to_string(wait) +
+                " held_us=" + std::to_string(work), std::move(details)));
+    };
     bool running = true;
     while (running && !stop_token.stop_requested()) {
         MSG message{};
@@ -9424,13 +9484,7 @@ void RunPlatform(
             DispatchMessageW(&message);
             if (message.message == WM_QUIT) running = false;
         }
-        if (settings_snapshot) {
-            const auto settings = settings_snapshot();
-            if (settings.ready) {
-                host.toggle_key = settings.values.input_menu_toggle;
-                host.hide_all_key = settings.values.input_hide_all_toggle;
-            }
-        }
+        sync_settings();
         // The menu hotkey must only react while the game (or, in attached mode,
         // the overlay host itself) owns focus, not while the user is typing in
         // an unrelated application.
@@ -9492,13 +9546,12 @@ void RunPlatform(
         previous = now;
         // Input is independent of menu visibility, including Hide All. Otherwise
         // movement plugins see a permanent zero direction in standalone mode.
-        {
-            std::scoped_lock lock(*plugin_mutex);
+        with_plugins("maintenance", [&] {
             if (!plugins.PluginLoadStepInProgress()) {
                 static_cast<void>(plugins.MaintenancePluginState());
                 if (adapter == nullptr) plugins.GameUpdate(delta);
             }
-        }
+        });
         plugins.PersistUiWindowState();
         if (io.WantSaveIniSettings) SaveStandaloneImGuiSettings(root);
         if (host.attached && !IsWindow(host.target)) running = false;
@@ -9521,21 +9574,19 @@ void RunPlatform(
 
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
-        {
-            std::scoped_lock lock(*plugin_mutex);
+        with_plugins("resources", [&] {
             if (plugin_texture_backend != nullptr) plugins.PrepareUiResources();
             PreparePlatformUiResources();
-        }
+        });
         ImGui::NewFrame();
         cabbird::PrepareHostUiFrame();
         plugins.PublishUiCapture(CurrentPlatformUiCapture(host, menu_focus));
-        {
-            std::scoped_lock lock(*plugin_mutex);
+        with_plugins("draw", [&] {
             DrawPlatformUi();
             if (!cabbird::HostUiPluginDrawSuppressed()) {
                 plugins.Draw(ImGui::GetCurrentContext(), cabbird::HostUiAllHidden());
             }
-        }
+        });
         plugins.PublishUiCapture(CurrentPlatformUiCapture(host, menu_focus));
         ImGui::Render();
         UpdateHostWindowRegion(host);

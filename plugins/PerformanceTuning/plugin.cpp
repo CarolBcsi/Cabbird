@@ -67,7 +67,7 @@ using Method = CabbirdMethodInfoV1;
 using Runtime = cabbird::sdk::il2cpp::Context;
 using Clock = std::chrono::steady_clock;
 
-constexpr const char* kPluginVersion = "1.0.4";
+constexpr const char* kPluginVersion = "1.0.5";
 
 constexpr float kMinimumDelta = 0.0340f;
 constexpr float kMaximumDelta = 0.3333f;
@@ -433,6 +433,11 @@ struct StallStats {
     std::uint64_t stalls{};
     std::uint64_t stalls_100{};
     std::uint64_t stalls_200{};
+    std::uint64_t pauses_1_to_2{};
+    std::uint64_t pauses_2_to_3{};
+    std::uint64_t pauses_3_plus{};
+    std::time_t last_pause_end{};
+    double last_pause_ms{};
     std::uint64_t clamped_frames{};
     double truncated_ms{};
     double max_wall_ms{};
@@ -626,31 +631,36 @@ CabbirdStatusV1 CABBIRD_CALL SampleDelta(void* raw, const CabbirdIl2CppApiV1* ap
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
 
-bool CaptureShadowOriginals(Runtime& runtime, const CabbirdIl2CppApiV1* api, Context& c) noexcept {
-    ShadowOriginals originals;
-    if (!ReadFloat(runtime, api, c.methods.get_shadow_distance, originals.distance) ||
-        !ReadFloat(runtime, api, c.methods.get_lod_bias, originals.lod_bias) ||
-        !ReadInt(runtime, api, c.methods.get_cascades, originals.cascades) ||
-        !ReadInt(runtime, api, c.methods.get_shadow_resolution, originals.resolution) ||
-        !ReadInt(runtime, api, c.methods.get_shadows, originals.shadows)) return false;
-    c.shadow_originals = originals;
-    c.shadows_known = true;
-    return true;
-}
-
 bool ApplyShadows(Runtime& runtime, const CabbirdIl2CppApiV1* api, Context& c) noexcept {
-    const auto& s = c.sync_settings;
-    if (!c.shadows_known && !CaptureShadowOriginals(runtime, api, c)) return false;
+    ShadowOriginals current;
+    if (!ReadFloat(runtime, api, c.methods.get_shadow_distance, current.distance) ||
+        !ReadFloat(runtime, api, c.methods.get_lod_bias, current.lod_bias) ||
+        !ReadInt(runtime, api, c.methods.get_cascades, current.cascades) ||
+        !ReadInt(runtime, api, c.methods.get_shadow_resolution, current.resolution) ||
+        !ReadInt(runtime, api, c.methods.get_shadows, current.shadows)) return false;
+    if (!c.shadows_known) {
+        c.shadow_originals = current;
+        c.shadows_known = true;
+    }
     // Keep restoration ownership even when one of several setters fails.
     c.shadows_applied = true;
-    bool ok = WriteFloat(runtime, c.methods.set_shadow_distance, std::clamp(s.shadow_distance, 0.0f, kMaximumShadowDistance));
-    ok = WriteFloat(runtime, c.methods.set_lod_bias, std::clamp(s.lod_bias, kMinimumLodBias, kMaximumLodBias)) && ok;
-    ok = WriteInt(runtime, c.methods.set_cascades, CascadeCount(s.shadow_cascades)) && ok;
-    ok = WriteInt(runtime, c.methods.set_shadow_resolution, static_cast<int>(std::lround(s.shadow_resolution))) && ok;
-    ok = WriteInt(runtime, c.methods.set_shadows, s.disable_shadows ? 0 : c.shadow_originals.shadows) && ok;
-    float shown{};
-    if (ReadFloat(runtime, api, c.methods.get_shadow_distance, shown)) c.shown_shadow_distance.store(shown);
-    if (ReadFloat(runtime, api, c.methods.get_lod_bias, shown)) c.shown_lod_bias.store(shown);
+    const auto& s = c.sync_settings;
+    const float distance = std::clamp(s.shadow_distance, 0.0f, kMaximumShadowDistance);
+    const float lod = std::clamp(s.lod_bias, kMinimumLodBias, kMaximumLodBias);
+    const auto cascades = CascadeCount(s.shadow_cascades);
+    const auto resolution = static_cast<int>(std::lround(s.shadow_resolution));
+    const auto shadows = s.disable_shadows ? 0 : c.shadow_originals.shadows;
+    // Recheck on scene changes without rebuilding unchanged quality settings.
+    bool ok = true;
+    if (current.distance != distance) ok = WriteFloat(runtime, c.methods.set_shadow_distance, distance);
+    if (current.lod_bias != lod) ok = WriteFloat(runtime, c.methods.set_lod_bias, lod) && ok;
+    if (current.cascades != cascades) ok = WriteInt(runtime, c.methods.set_cascades, cascades) && ok;
+    if (current.resolution != resolution) ok = WriteInt(runtime, c.methods.set_shadow_resolution, resolution) && ok;
+    if (current.shadows != shadows) ok = WriteInt(runtime, c.methods.set_shadows, shadows) && ok;
+    if (current.distance == distance || ReadFloat(runtime, api, c.methods.get_shadow_distance, current.distance))
+        c.shown_shadow_distance.store(current.distance);
+    if (current.lod_bias == lod || ReadFloat(runtime, api, c.methods.get_lod_bias, current.lod_bias))
+        c.shown_lod_bias.store(current.lod_bias);
     return ok;
 }
 
@@ -838,6 +848,13 @@ void RecordStall(Context& c, double wall_seconds) noexcept {
     ++s.stalls;
     if (wall_seconds >= 0.100) ++s.stalls_100;
     if (wall_seconds >= 0.200) ++s.stalls_200;
+    if (wall_seconds >= 1.0) {
+        if (wall_seconds >= 3.0) ++s.pauses_3_plus;
+        else if (wall_seconds >= 2.0) ++s.pauses_2_to_3;
+        else ++s.pauses_1_to_2;
+        s.last_pause_end = std::time(nullptr);
+        s.last_pause_ms = wall_ms;
+    }
     s.last_wall_ms = wall_ms;
     s.last_unity_ms = unity_ms;
     if (wall_ms > s.max_wall_ms) {
@@ -905,9 +922,10 @@ void LogStats(Context& c, const char* phase) noexcept {
         std::scoped_lock lock(c.stats_mutex);
         stats = c.stats;
     }
-    char fields[640];
+    char fields[768];
     std::snprintf(fields, sizeof fields,
         "tuning phase=%s frames=%llu stalls=%llu over100=%llu over200=%llu clamped=%llu "
+        "pause1to2=%llu pause2to3=%llu pause3plus=%llu "
         "swallowed_ms=%.0f max_wall_ms=%.0f max_unity_ms=%.0f last_wall_ms=%.0f last_unity_ms=%.0f "
         "clamp=%.4f original=%.4f fixed=%.4f shadows=%d shadow_dist=%.0f lod=%.2f logs=%d mute=%d heap=%d",
         phase,
@@ -916,6 +934,9 @@ void LogStats(Context& c, const char* phase) noexcept {
         static_cast<unsigned long long>(stats.stalls_100),
         static_cast<unsigned long long>(stats.stalls_200),
         static_cast<unsigned long long>(stats.clamped_frames),
+        static_cast<unsigned long long>(stats.pauses_1_to_2),
+        static_cast<unsigned long long>(stats.pauses_2_to_3),
+        static_cast<unsigned long long>(stats.pauses_3_plus),
         stats.truncated_ms, stats.max_wall_ms, stats.max_unity_ms, stats.last_wall_ms, stats.last_unity_ms,
         static_cast<double>(c.current.load()), static_cast<double>(c.original.load()),
         static_cast<double>(c.fixed.load()), c.sync_settings.tune_shadows, static_cast<double>(c.shown_shadow_distance.load()),
@@ -997,6 +1018,11 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             c.stall_delta_ok.store(false, std::memory_order_release);
             static_cast<void>(c.il2cpp->with_runtime(c.il2cpp->user, SampleDelta, &c));
             RecordStall(c, wall);
+            if (wall >= 1.0) {
+                char event[80];
+                std::snprintf(event, sizeof event, "update_gap wall_ms=%.1f", wall * 1000.0);
+                QueueSessionLine(c, event);
+            }
         }
         if (now >= c.next_stats_log) {
             std::uint64_t stalls{};
@@ -1223,15 +1249,21 @@ void DrawStats(Context& c) {
         std::scoped_lock lock(c.stats_mutex);
         stats = c.stats;
     }
-    ui->text(ui->user, StringView(Formatted(c, "stats.frames", "Frames counted: {0}", {std::to_string(stats.frames)})));
-    Line(c, Formatted(c, "stats.stalls", "Stalls over 50 ms: {0}  (over 100 ms {1} / over 200 ms {2})",
+    Line(c, Formatted(c, "stats.frames", "Game updates: {0}", {std::to_string(stats.frames)}));
+    Line(c, Formatted(c, "stats.stalls", "Gaps >50 ms: {0}  (>=100 ms {1} / >=200 ms {2})",
         {std::to_string(stats.stalls), std::to_string(stats.stalls_100), std::to_string(stats.stalls_200)}));
-    Line(c, Formatted(c, "stats.clamped", "Time limit applied to {0} frames, {1} ms skipped",
+    Line(c, Formatted(c, "stats.pauses", "Gaps by duration: 1 to <2 s {0} / 2 to <3 s {1} / 3 s or more {2}",
+        {std::to_string(stats.pauses_1_to_2), std::to_string(stats.pauses_2_to_3), std::to_string(stats.pauses_3_plus)}));
+    if (stats.last_pause_ms > 0.0) {
+        Line(c, Formatted(c, "stats.last_pause", "Last long gap ended at {0} ({1} ms)",
+            {FormatLocalTime(stats.last_pause_end, "%H:%M:%S"), Milliseconds(stats.last_pause_ms)}));
+    }
+    Line(c, Formatted(c, "stats.clamped", "Real time exceeded game time {0} times, by {1} ms total",
         {std::to_string(stats.clamped_frames), Milliseconds(stats.truncated_ms)}));
     if (stats.stalls) {
-        Line(c, Formatted(c, "stats.last", "Last stall: real time {0} ms, game time {1} ms",
+        Line(c, Formatted(c, "stats.last", "Last gap: real time {0} ms, game time {1} ms",
             {Milliseconds(stats.last_wall_ms), Milliseconds(stats.last_unity_ms)}));
-        Line(c, Formatted(c, "stats.max", "Longest stall: real time {0} ms, game time {1} ms",
+        Line(c, Formatted(c, "stats.max", "Longest gap: real time {0} ms, game time {1} ms",
             {Milliseconds(stats.max_wall_ms), Milliseconds(stats.max_unity_ms)}));
     }
     if (ui->button(ui->user, StringView(c.text.Text("stats.reset", "Reset stall counters")), 0.0f, 0.0f)) {

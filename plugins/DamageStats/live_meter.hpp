@@ -65,7 +65,7 @@ struct LiveSource {
     std::uint64_t petGuid{};
     auto operator<=>(const LiveSource&) const = default;
 };
-struct LiveRow {
+struct LiveTotals {
     int player{};
     std::string name;
     double hero{}, pet{};
@@ -81,6 +81,8 @@ struct LiveRow {
     double total{};
     double observedDamage{}, teamDamage{};
     unsigned hits{};
+};
+struct LiveRow : LiveTotals {
     std::map<LiveSource, LiveDetail> sources;
 };
 
@@ -113,6 +115,7 @@ struct Fight {
         int player{};
     };
     std::array<Portrait,18> lineup{};
+    bool hasDetails{true};
     bool VisibleOnMeter(std::chrono::steady_clock::time_point now) const {
         return !from_archive && now - lastDamage < kIdleTimeout;
     }
@@ -598,11 +601,17 @@ public:
             it->second.local |= local;
         }
     }
-    std::vector<LiveRow> Snapshot() const {
+    std::vector<LiveRow> Snapshot(bool details = true) const {
         std::vector<LiveRow> rows;
+        rows.reserve(players.size());
         for (const auto& pair : players) {
             if (Unresolved(pair.first)) continue;
-            auto& row = rows.emplace_back(pair.second);
+            // The HUD uses totals and latest skill only. Leave the per-target
+            // breakdown in the meter until the report is visible or finalized.
+            auto& row = rows.emplace_back();
+            static_cast<LiveTotals&>(row) = pair.second;
+            if (!details) continue;
+            row.sources = pair.second.sources;
             for (auto& [key, detail] : row.sources)
                 detail.target = key.targetId ? TargetLabel(key.targetId) : key.target;
         }
@@ -611,9 +620,9 @@ public:
         });
         return rows;
     }
-    Fights History() const {
+    Fights History(bool details = true) const {
         auto result = history;
-        if (!players.empty()) result.push_back(Current());
+        if (!players.empty()) result.push_back(Current(details));
         return result;
     }
 private:
@@ -762,10 +771,11 @@ private:
             if (!Unresolved(pet.player) && pet.kind==SourceKind::Pet && hero.kind==SourceKind::Hero && partners.at(hero)==pet)
                 recording.partners.emplace(pet,hero);
     }
-    std::shared_ptr<const Fight> Current() const {
+    std::shared_ptr<const Fight> Current(bool details = true) const {
         // Keep DPS and the curve aligned with the log, independently of the HUD timeout.
         const auto duration=hits.empty() ? 0 : hits.back().time-started;
-        Fight fight{number, static_cast<double>(duration) / 1e9, 0, Snapshot()};
+        Fight fight{number, static_cast<double>(duration) / 1e9, 0, Snapshot(details)};
+        fight.hasDetails = details;
         fight.started = started;
         fight.map = world;
         fight.dungeon = dungeon;

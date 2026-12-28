@@ -2,12 +2,14 @@
 // PR #353: z1364525045 | Native C++ port: CarolBicsi
 #pragma once
 #include "engine.hpp"
+#include <chrono>
 
 namespace ksa {
 // One run starts at the user's Start button. A return to farming does not
 // clear the set of spent targets or turn an unconfirmed request into a retry.
 class Fill {
-    enum class Stage { Choose, Evolution, Travel, Spawn, Weaken, Capture, Inventory, Hatch, Capacity, Rescan };
+    using Clock = std::chrono::steady_clock;
+    enum class Stage { Choose, Evolution, Transfer, Travel, Spawn, Weaken, Capture, Inventory, Hatch, Capacity, Rescan };
     Stage stage{Stage::Choose};
     std::set<int> attempted, visited;
     std::set<std::uint32_t> submitted;
@@ -18,6 +20,8 @@ class Fill {
     Guid guid{};
     std::uint32_t stake{}, egg{};
     double elapsed{}, poll{};
+    int destination{}, requests{};
+    Clock::time_point nextRequest{}, deadline{}, readyAt{};
     void Advance(Stage next) { stage = next; elapsed = poll = 0; }
     void Target(const Gap& gap) {
         species = gap.species;
@@ -30,15 +34,11 @@ class Fill {
         Target(*e.acquisition->Find(target->petId));
         if (!b.MissingNow(species)) { Advance(Stage::Rescan); return true; }
         e.Notify(Event::Catching,0,name);
-        if (!target->catchable) {
-            world = b.WorldId();
-            entity = target->entityId;
-            uuid = target->uuid;
-            Advance(Stage::Weaken);
-            return true;
-        }
-        b.Capture(*target,e.options.cards);
-        Advance(Stage::Capture);
+        world = b.WorldId();
+        entity = target->entityId;
+        uuid = target->uuid;
+        Advance(b.TryCapture(entity,uuid,species,e.scene.position,e.options.cards,true)
+            ? Stage::Capture : Stage::Weaken);
         return true;
     }
     template<class Game> void HatchNext(Engine& e,Game& b) {
@@ -80,7 +80,40 @@ class Fill {
         b.Hatch(stake,egg);
         Advance(Stage::Hatch);
     }
-    template<class Game> void Choose(Engine& e,Game& b) {
+    template<class Game> void Transfer(Engine& e,Game& b,Clock::time_point now) {
+        using namespace std::chrono_literals;
+        if (!e.options.autoCapture) { Advance(Stage::Choose); return; }
+        int here{};
+        try {
+            e.scene = b.SceneStatus();
+            if (e.scene.controlled && e.scene.loaded && e.scene.proxyReady &&
+                !e.scene.dungeon && !e.scene.abyss) here = b.WorldId();
+        } catch (const std::runtime_error&) {
+            // A map transition can temporarily remove the world and controller.
+            if (now >= deadline) throw;
+        }
+        if (here == destination) {
+            if (readyAt == Clock::time_point{}) {
+                readyAt = now + 10s;
+                e.Notify(Event::Arrived);
+            }
+            if (now >= readyAt) {
+                misses = 0;
+                Advance(Stage::Rescan);
+            }
+            return;
+        }
+        readyAt = {};
+        if (now >= deadline) throw std::runtime_error("Capture map transfer timed out");
+        if (!here) return;
+        if (here != world) throw std::runtime_error("Capture map changed unexpectedly");
+        if (requests >= 3 || now < nextRequest) return;
+        ++requests;
+        nextRequest = now + 15s;
+        try { b.RequestMap(destination); }
+        catch (const std::runtime_error&) { if (requests >= 3) throw; }
+    }
+    template<class Game> void Choose(Engine& e,Game& b,Clock::time_point now) {
         const auto& plan = *e.acquisition;
         if (e.options.autoEvolve) {
             for (const auto& [id,gap] : plan.missing) {
@@ -106,25 +139,38 @@ class Fill {
                 Advance(Stage::Travel);
                 return;
             }
+            if (world > 0) {
+                if (const auto* other = NextPoint(plan,world,e.scene.position,attempted,visited,true)) {
+                    destination = other->scene;
+                    requests = 0;
+                    nextRequest = readyAt = {};
+                    deadline = now + std::chrono::seconds(90);
+                    e.Notify(Event::Transfer,0,plan.Find(other->petId)->name);
+                    Advance(Stage::Transfer);
+                    return;
+                }
+            }
         }
         if (e.single != Action::Acquire && !e.plan.preview.empty()) e.Resume(b);
         else if (e.options.autoHatch && plan.withEggs) HatchNext(e,b);
         else e.Finish();
     }
 public:
-    template<class Game> void Tick(Engine& e,Game& b,double dt) {
+    template<class Game> void Tick(Engine& e,Game& b,double dt,Clock::time_point now = Clock::now()) {
         if (!e.running || e.phase != Phase::Fill) return;
         dt = std::isfinite(dt) ? std::clamp(dt,0.,.5) : 0;
         elapsed += dt;
         e.clock += dt;
         if (elapsed < poll) return;
         poll = elapsed + .2;
+        if (stage == Stage::Transfer) { Transfer(e,b,now); return; }
         e.scene = b.SceneStatus();
         if (e.scene.dungeon || e.scene.abyss || !e.scene.controlled || !e.scene.loaded || !e.scene.proxyReady)
             throw std::runtime_error("Acquisition needs a loaded overworld");
         switch (stage) {
+        case Stage::Transfer: break; // Handled before the loaded-scene gate above.
         case Stage::Choose:
-            Choose(e,b);
+            Choose(e,b,now);
             break;
         case Stage::Evolution:
             if (b.Owns(guid,species)) {
@@ -151,8 +197,8 @@ public:
             }
             break;
         case Stage::Weaken:
-            if (world != b.WorldId() || elapsed >= 20) throw std::runtime_error("Boss capture timed out or scene changed");
-            if (b.Weaken(entity,uuid,species,e.scene.position,e.options.cards)) Advance(Stage::Capture);
+            if (world != b.WorldId() || elapsed >= 20) throw std::runtime_error("Capture timed out or scene changed");
+            if (b.TryCapture(entity,uuid,species,e.scene.position,e.options.cards,false)) Advance(Stage::Capture);
             break;
         case Stage::Capture:
             guid = b.CaptureResult();

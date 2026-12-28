@@ -30,7 +30,7 @@ enum class Phase { Idle, Swap, Enter, WaitDungeon, Cast, Exit, WaitWorld, AbyssE
     Activate, Check, Retry, WaitRetry, Quit, AbyssWorld, Fill };
 enum class Action { None, Scan, Search, Start, Stop, StepSwap, StepEnter, StepCast, StepExit, StepActivate, StepRetry, Rebind, Probe, Acquire };
 enum class Event { Stopped, Complete, Swapped, Entered, Cast, Unconfirmed, Progress, Stalled, SingleDone, ModeChanged,
-    Evolving, Evolved, Moving, NoSpawn, Catching, Caught, Hatch, Queued, Full, MissingCard, Remaining, Nearby };
+    Evolving, Evolved, Moving, Transfer, Arrived, NoSpawn, Catching, Caught, Hatch, Queued, Full, MissingCard, Remaining, Nearby };
 struct Notice { Event event{}; int value{}; std::string name; };
 class Engine {
 public:

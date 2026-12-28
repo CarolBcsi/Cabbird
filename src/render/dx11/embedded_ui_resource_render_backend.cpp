@@ -106,7 +106,7 @@ public:
         const cabbird::UiResourceHandle handle) noexcept override {
         try {
             if (scope == nullptr || !handle || ImGui::GetCurrentContext() == nullptr) return false;
-            const auto resource = registry.ResourceState(scope, handle);
+            const auto resource = registry.RenderBinding(scope, handle);
             if (!resource || resource->kind != cabbird::UiResourceKind::Font ||
                 resource->resource_id == 0 || resource->state != cabbird::UiResourceState::Ready ||
                 resource->device_generation != device_generation_) {
@@ -145,7 +145,7 @@ public:
         const std::uint32_t tint_rgba) noexcept override {
         try {
             if (scope == nullptr || !handle || ImGui::GetCurrentContext() == nullptr) return false;
-            const auto resource = registry.ResourceState(scope, handle);
+            const auto resource = registry.RenderBinding(scope, handle);
             if (!resource || resource->kind != cabbird::UiResourceKind::Texture ||
                 resource->resource_id == 0 || resource->state != cabbird::UiResourceState::Ready ||
                 resource->device_generation != device_generation_) {
@@ -190,7 +190,7 @@ public:
             if (scope == nullptr || !handle || ImGui::GetCurrentContext() == nullptr) return false;
             const ImVec2 size(request.width, request.height);
             if (!IsUsableDimension(size.x) || !IsUsableDimension(size.y)) return false;
-            const auto resource = registry.ResourceState(scope, handle);
+            const auto resource = registry.RenderBinding(scope, handle);
             if (!resource || resource->kind != cabbird::UiResourceKind::Texture ||
                 resource->resource_id == 0 || resource->state != cabbird::UiResourceState::Ready ||
                 resource->device_generation != device_generation_) {
@@ -253,7 +253,7 @@ public:
         const cabbird::UiResourceHandle handle) noexcept override {
         try {
             if (scope == nullptr || !handle || !CanTouchImGui()) return;
-            const auto resource = registry.ResourceState(scope, handle);
+            const auto resource = registry.RenderBinding(scope, handle);
             if (!resource || resource->kind != cabbird::UiResourceKind::Font ||
                 resource->resource_id == 0) {
                 return;
@@ -322,7 +322,7 @@ public:
             if (scope == nullptr || !handle || !CanUploadTexture()) {
                 return;
             }
-            const auto resource = registry.ResourceState(scope, handle);
+            const auto resource = registry.RenderBinding(scope, handle);
             if (!resource || resource->kind != cabbird::UiResourceKind::Texture ||
                 resource->resource_id == 0) {
                 return;
@@ -334,7 +334,7 @@ public:
                 return;
             }
 
-            const std::uint64_t generation = registry.DeviceGeneration();
+            const std::uint64_t generation = resource->current_device_generation;
             if (resource->state == cabbird::UiResourceState::Ready &&
                 resource->device_generation == generation && existing != textures_.end() &&
                 existing->second.device_generation == generation &&
@@ -505,7 +505,7 @@ private:
         return PruneLeases(entry.leases, [&registry, resource_id](const LeaseReference& lease) {
             const auto scope = lease.scope.lock();
             if (scope == nullptr) return false;
-            const auto resource = registry.ResourceState(scope, lease.handle);
+            const auto resource = registry.RenderBinding(scope, lease.handle);
             return resource && resource->kind == cabbird::UiResourceKind::Font &&
                 resource->resource_id == resource_id;
         });
@@ -518,7 +518,7 @@ private:
         return PruneLeases(entry.leases, [&registry, resource_id](const LeaseReference& lease) {
             const auto scope = lease.scope.lock();
             if (scope == nullptr) return false;
-            const auto resource = registry.ResourceState(scope, lease.handle);
+            const auto resource = registry.RenderBinding(scope, lease.handle);
             return resource && resource->kind == cabbird::UiResourceKind::Texture &&
                 resource->resource_id == resource_id;
         });

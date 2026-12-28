@@ -1812,6 +1812,11 @@ struct LiveBinding {
 struct ServiceState {
     std::mutex mutex;
     std::vector<EntityRecord> entities;
+    // Game builds into a separate buffer. Neither growth nor the walk holds the
+    // publication lock and steady scenes reuse the previous frame's storage.
+    std::vector<EntityRecord> next_entities;
+    CameraBinding camera_work;
+    WalkProfile published_profile{};
     // ================= STABLE STORAGE FOR THE PUBLISHED LABEL =================
     //
     // WHY THIS EXISTS: `entity_at` used to hand the consumer `record.label`, a pointer INTO
@@ -1851,12 +1856,7 @@ struct ServiceState {
     bool camera_check_ok{};
     double camera_check_error_pixels{};
     CameraBinding camera;
-    // The raw camera samples, as a pre-formatted string.
-    //
-    // This exists because the derived numbers alone were not enough to diagnose a wrong
-    // projection: "half-angle tangent came out non-positive" says the samples were bad but not
-    // WHICH one or HOW.  Formatting here rather than in the status builder keeps the render
-    // path free of allocation and keeps the JSON builder's job to a copy.
+    // The following strings are formatted only by the status reader under mutex.
     std::string camera_raw;
     // `game=(x,y) matrix=(x,y) delta=n` for a few entities, in ONE string, for the same
     // reason `camera_raw` exists: the derived verdict ("the boxes are in the wrong place") is
@@ -6317,9 +6317,9 @@ void PublishCameraStateLocked(ServiceState& state, const CameraBinding& camera, 
     state.camera_check_ok = camera.view_projection_valid;
     state.camera_check_error_pixels = 0.0;
     state.camera_reason = camera_reason.empty() ? std::string("ok") : std::move(camera_reason);
-    // The raw inputs, formatted here so the status command can show them without the JSON
-    // builder having to know what a view-projection matrix is.
-    state.camera_raw = FormatCameraRaw(camera);
+    // Publish a coherent copy. Game can start the next camera read while status
+    // and overlay clients are still using the previous frame.
+    state.camera = camera;
     // `state.generation` is NOT bumped here.  It means "the published snapshot changed", and only
     // the caller knows when its publication is complete -- the full walk still has to install the
     // entity list after this returns.
@@ -6327,10 +6327,6 @@ void PublishCameraStateLocked(ServiceState& state, const CameraBinding& camera, 
 
 // The first few records' centres and masks as one string, for the status document.
 //
-// One implementation, called by the walk (with the records it just built) and by the per-tick
-// re-projection (with the published ones), because the masks and corners it prints are precisely
-// what the re-projection rewrites: two copies of this formatting would let the diagnostic print
-// the last walk's masks next to boxes drawn from fresh ones.
 std::string EntitySampleString(const std::vector<EntityRecord>& entities) {
     std::string samples;
     const std::size_t limit = entities.size() < 3 ? entities.size() : 3;
@@ -6370,10 +6366,8 @@ std::string EntitySampleString(const std::vector<EntityRecord>& entities) {
 // the reason a tick is slow (it allocates nothing and invokes nothing) and which is contained by
 // SEH if an object it is handed has been torn down.
 //
-// `state.projected_entities`/`full_mask_entities` are recounted rather than left at their previous
-// values, because the masks are exactly what changed: a corner can cross the near plane between
-// two walks, and a status document claiming "83 of 83 projected" while the plugin drops boxes for
-// partial masks would be the wrong number at the moment it is needed.
+// The status reader recounts masks from the latest published records, so a
+// corner crossing the near plane between full walks is reflected immediately.
 //
 // AND IT RE-READS THE POSITIONS, when the direct call was adopted.
 //
@@ -6389,12 +6383,8 @@ std::string EntitySampleString(const std::vector<EntityRecord>& entities) {
 // re-implements no offset chain.  A record whose transform is gone (a despawn the walk has not
 // noticed yet) is left alone rather than blanked: it keeps its last known position until the next
 // walk removes it, which is the same behaviour the divisor already had.
-void ReprojectPublishedEntityCorners(const CameraBinding& camera) {
-    auto& state = State();
+void ReprojectPublishedEntityCornersLocked(ServiceState& state, const CameraBinding& camera) {
     const bool refresh_positions = DirectPositionAvailable();
-    std::scoped_lock lock(state.mutex);
-    std::size_t projected = 0;
-    std::size_t full_mask = 0;
     for (EntityRecord& record : state.entities) {
         if (refresh_positions && record.transform != 0) {
             Vector3Out position;
@@ -6406,14 +6396,7 @@ void ReprojectPublishedEntityCorners(const CameraBinding& camera) {
             }
         }
         ProjectRecordCorners(&camera, &record);
-        if (record.screen_mask != 0) ++projected;
-        if (record.screen_mask == 0xFFu) ++full_mask;
     }
-    state.projected_entities = projected;
-    state.full_mask_entities = full_mask;
-    // The same string the walk publishes, from the records that were just re-projected: see
-    // `EntitySampleString` for why this cannot be left to the walk.
-    state.camera_cross_check = EntitySampleString(state.entities);
 }
 
 } }  // namespace (adapter internals)
@@ -6511,6 +6494,8 @@ void InvalidateUnityEntityState() noexcept {
     auto& state = ComponentState();
     std::scoped_lock lock(state.mutex);
     state.entities.clear();
+    state.next_entities.clear();
+    state.published_profile = {};
     std::memset(state.published_label, 0, sizeof(state.published_label));
     std::fill(std::begin(state.label_cache), std::end(state.label_cache), LabelCacheEntry{});
     std::fill(std::begin(state.position_cache), std::end(state.position_cache), PositionCacheEntry{});
@@ -6532,6 +6517,7 @@ void InvalidateUnityEntityState() noexcept {
     state.camera_matrix_valid = false;
     state.camera_check_ok = false;
     state.camera = {};
+    state.camera_work = {};
     state.consumer_active = false;
 }
 
@@ -6596,7 +6582,7 @@ void RefreshUnityEntityEsp() {
     // pointers out of managed memory and any of them can be stale; holding the lock across
     // it would make one unreadable pointer block the render domain's `entity_count`, which
     // is the difference between "this frame has no boxes" and "the overlay stopped
-    // drawing".  A local vector plus one short lock is the whole point.
+    // drawing". Only the final buffer swap holds the publication lock.
     //
     // TIMED, because this runs on the GAME thread and the game's own tick rate is what pays
     // for it.  Unthrottled, the tick rate fell to 7.6 Hz.  A frame-rate complaint is not
@@ -6608,13 +6594,8 @@ void RefreshUnityEntityEsp() {
     // rewrites.
     const auto tick_started = std::chrono::steady_clock::now();
     auto& state = State();
-    std::vector<EntityRecord> entities;
     std::string reason;
     bool class_resolved = true;
-    // How many entities the game actually answered a screen position for.  Published because
-    // "80 entities found" and "0 of them projected" is a camera failure while "80 of them
-    // projected" is a drawing failure, and the two need different fixes.
-    std::size_t projected_entities = 0;
     std::int64_t camera_micros = 0;
     std::int64_t walk_micros = 0;
 
@@ -6684,11 +6665,11 @@ void RefreshUnityEntityEsp() {
     std::uint64_t camera_native = 0;
     bool camera_ok = false;
     std::uintptr_t camera = 0;
-    if (!state.camera.resolved && !ResolveCamera(&state.camera, &camera_reason)) {
+    if (!state.camera_work.resolved && !ResolveCamera(&state.camera_work, &camera_reason)) {
         // Left unresolved so the next tick retries: the camera classes exist from the start,
         // so this only fails while the runtime is still coming up.
-    } else if (state.camera.resolved) {
-        camera = ReadMainCamera(state.camera, &camera_reason);
+    } else if (state.camera_work.resolved) {
+        camera = ReadMainCamera(state.camera_work, &camera_reason);
         if (camera != 0) {
             camera_object = static_cast<std::uint64_t>(camera);
             camera_native = static_cast<std::uint64_t>(ReadCameraNative(camera));
@@ -6698,7 +6679,7 @@ void RefreshUnityEntityEsp() {
             // rather than cached, because the field of view moves with aiming, sprinting and
             // cutscenes -- and a matrix kept from a previous fov puts every box at the wrong
             // scale, which reads as "slightly off" rather than as a bug.
-            if (!ReadViewProjection(il2cpp::Functions(), &state.camera, camera, &camera_reason)) {
+            if (!ReadViewProjection(il2cpp::Functions(), &state.camera_work, camera, &camera_reason)) {
                 camera_ok = false;
             } else {
                 camera_reason.clear();
@@ -6712,14 +6693,14 @@ void RefreshUnityEntityEsp() {
     // ================= THE CHEAP PATH: A TICK THAT IS NOT A WALK TICK =================
     //
     // The walk is skipped; the POSITIONS and the BOXES are not.  See
-    // `ReprojectPublishedEntityCorners` for what it re-reads and why that is now more than
+    // `ReprojectPublishedEntityCornersLocked` for what it re-reads and why that is now more than
     // arithmetic, and `PublishCameraStateLocked` for why the camera's diagnostics are refreshed
     // here as well rather than waiting for the next walk.
     if (!full_walk) {
-        ReprojectPublishedEntityCorners(state.camera);
         {
             std::scoped_lock lock(state.mutex);
-            PublishCameraStateLocked(state, state.camera, camera_ok, camera_object, camera_native,
+            ReprojectPublishedEntityCornersLocked(state, state.camera_work);
+            PublishCameraStateLocked(state, state.camera_work, camera_ok, camera_object, camera_native,
                                      std::move(camera_reason));
             // The corners and the camera are both new, so the snapshot the render domain reads
             // has changed: consumers that key off `generation` must see that.
@@ -6738,10 +6719,11 @@ void RefreshUnityEntityEsp() {
         return;
     }
 
+    auto& entities = state.next_entities;
+    entities.clear();
     if (class_resolved && state.binding.resolved) {
-        entities.clear();
         std::string walk_reason;
-        if (!WalkEntities(state.binding, &state.camera, &entities, &walk_reason)) {
+        if (!WalkEntities(state.binding, &state.camera_work, &entities, &walk_reason)) {
             // An empty set WITH the reason.  This is the honest state: the plugin shows
             // "0 entities" and says why, instead of a number that came from an unverified
             // pointer chase -- and "not in a battle yet" is now distinguishable from "the
@@ -6781,6 +6763,55 @@ void RefreshUnityEntityEsp() {
         ResolveLabelBinding(il2cpp::Functions(), &ComponentState().label_binding, &label_reason);
         ComponentState().label_binding.reason = label_reason;
     }
+    // Whether the name chain resolved, and why not when it did not.  Reported separately from
+    // `unavailable_reason` because names are decoration: "44 boxes, no names" is a working ESP
+    // with a broken label chain, and reporting it as unavailable would be a lie about the part
+    // that works.
+    state.camps_known = state.binding.camps_known;
+    state.camp_monster = state.binding.camp_monster;
+    state.camp_player = state.binding.camp_player;
+    state.labels_resolved = ComponentState().label_binding.resolved;
+    // The RESOLVED table goes into the status verbatim, not the word "ok".
+    //
+    // Reporting a bare `"ok"` whenever the binding resolved would throw away the one piece of
+    // information that matters: WHICH classes it bound.  The binding already computes the
+    // answer; not publishing it would be a self-inflicted blindness, not a limitation.
+    state.label_reason = ComponentState().label_binding.reason;
+    state.camp_stage = state.binding.camp_stage;
+
+    // The tick cost, averaged over the last 64 ticks so the number is stable enough to read
+    // from a status dump.  `tickMicros` is what the game's frame budget pays per tick; the two
+    // halves say which one to optimise, which is the whole question behind "it is running at
+    // single-digit fps".
+    state.tick_micros = (state.tick_micros * 63 + (camera_micros + walk_micros)) / 64;
+    state.camera_micros = (state.camera_micros * 63 + camera_micros) / 64;
+    state.walk_micros = (state.walk_micros * 63 + walk_micros) / 64;
+    state.ticks_measured = state.ticks_measured < 1000000 ? state.ticks_measured + 1
+                                                         : state.ticks_measured;
+
+    std::scoped_lock lock(state.mutex);
+    state.class_resolved = class_resolved && state.binding.resolved;
+    state.entities.swap(entities);
+    state.published_profile = ComponentState().walk_profile;
+    if (!reason.empty()) {
+        state.unavailable_reason = std::move(reason);
+    } else {
+        state.unavailable_reason = "live";
+    }
+    // The camera half of the snapshot, through the SAME function the cheap path calls, so the two
+    // paths cannot disagree about what a published camera looks like.
+    PublishCameraStateLocked(state, state.camera_work, camera_ok, camera_object, camera_native,
+                             std::move(camera_reason));
+    ++state.generation;
+}
+
+namespace { namespace unity_adapter_entities_detail {
+// Only the diagnostics endpoint consumes these strings and counts. Both kinds
+// of game update publish the inputs without formatting them on the game thread.
+void BuildEntityDiagnosticsLocked(ServiceState& state) {
+    const auto& entities = state.entities;
+    state.camera_raw = FormatCameraRaw(state.camera);
+    state.camera_cross_check = EntitySampleString(entities);
     // Counted rather than assumed: a box is drawable only when the game actually answered for
     // it, and "the camera is resolved" is not the same statement as "the entities are on
     // screen".  This is the number that separates a broken camera from a broken entity chain.
@@ -6791,7 +6822,6 @@ void RefreshUnityEntityEsp() {
             if (record.screen_mask != 0) ++projected;
             if (record.screen_mask == 0xFFu) ++full_mask;
         }
-        projected_entities = projected;
         state.projected_entities = projected;
         state.full_mask_entities = full_mask;
         // A HISTOGRAM OF `kind`, because "every box is blue" has exactly two possible causes
@@ -6885,11 +6915,11 @@ void RefreshUnityEntityEsp() {
             // localisation keys.  MSVC's C4473 warning had been pointing at it all along.
             std::snprintf(stages, sizeof(stages),
                           "unmatched=%lld noConfig=%lld noName=%lld noGroup=%lld keyOnly=%lld",
-                          static_cast<long long>(ComponentState().walk_profile.label_unmatched),
-                          static_cast<long long>(ComponentState().walk_profile.label_no_config),
-                          static_cast<long long>(ComponentState().walk_profile.label_no_name),
-                          static_cast<long long>(ComponentState().walk_profile.label_no_group),
-                          static_cast<long long>(ComponentState().walk_profile.label_key_only));
+                          static_cast<long long>(state.published_profile.label_unmatched),
+                          static_cast<long long>(state.published_profile.label_no_config),
+                          static_cast<long long>(state.published_profile.label_no_name),
+                          static_cast<long long>(state.published_profile.label_no_group),
+                          static_cast<long long>(state.published_profile.label_key_only));
             state.label_stage_summary = stages;
 
             // ONE SAMPLE PER DATA CLASS, UP TO `kMaximumLabelSamples` CLASSES.
@@ -6909,7 +6939,7 @@ void RefreshUnityEntityEsp() {
             constexpr std::size_t kMaximumLabelSamples = 8;
             const char* sampled_classes[kMaximumLabelSamples]{};
             for (const EntityRecord& record : entities) {
-                if (record.label_size == 0 || record.label == nullptr) continue;
+                if (record.label_size == 0) continue;
                 const char* const klass = record.data_class[0] != 0 ? record.data_class : "?";
                 bool already = false;
                 for (std::size_t index = 0; index < sampled_class_count; ++index) {
@@ -6931,56 +6961,8 @@ void RefreshUnityEntityEsp() {
         }
     }
     state.total_entities = entities.size();
-    // Whether the name chain resolved, and why not when it did not.  Reported separately from
-    // `unavailable_reason` because names are decoration: "44 boxes, no names" is a working ESP
-    // with a broken label chain, and reporting it as unavailable would be a lie about the part
-    // that works.
-    state.camps_known = state.binding.camps_known;
-    state.camp_monster = state.binding.camp_monster;
-    state.camp_player = state.binding.camp_player;
-    state.labels_resolved = ComponentState().label_binding.resolved;
-    // The RESOLVED table goes into the status verbatim, not the word "ok".
-    //
-    // Reporting a bare `"ok"` whenever the binding resolved would throw away the one piece of
-    // information that matters: WHICH classes it bound.  The binding already computes the
-    // answer; not publishing it would be a self-inflicted blindness, not a limitation.
-    state.label_reason = ComponentState().label_binding.reason;
-    state.camp_stage = state.binding.camp_stage;
-
-    // The tick cost, averaged over the last 64 ticks so the number is stable enough to read
-    // from a status dump.  `tickMicros` is what the game's frame budget pays per tick; the two
-    // halves say which one to optimise, which is the whole question behind "it is running at
-    // single-digit fps".
-    state.tick_micros = (state.tick_micros * 63 + (camera_micros + walk_micros)) / 64;
-    state.camera_micros = (state.camera_micros * 63 + camera_micros) / 64;
-    state.walk_micros = (state.walk_micros * 63 + walk_micros) / 64;
-    state.ticks_measured = state.ticks_measured < 1000000 ? state.ticks_measured + 1
-                                                         : state.ticks_measured;
-
-    // The first few entities' centres and masks, so "no boxes" can be told apart from "no
-    // projection".  A mask of 0x00 means the matrix rejected every corner; a PARTIAL mask means
-    // the plugin's all-eight requirement is what drops the box -- and those two need opposite
-    // fixes, which is exactly the distinction a bare box count cannot make.
-    //
-    // Built by the SAME function the cheap path calls, because the masks and corners in this string
-    // are exactly what the cheap path rewrites every tick: a copy of this formatting left here
-    // would print the last walk's masks beside boxes drawn from fresh ones.
-    state.camera_cross_check = EntitySampleString(entities);
-
-    std::scoped_lock lock(state.mutex);
-    state.class_resolved = class_resolved && state.binding.resolved;
-    state.entities = std::move(entities);
-    if (!reason.empty()) {
-        state.unavailable_reason = std::move(reason);
-    } else {
-        state.unavailable_reason = "live";
-    }
-    // The camera half of the snapshot, through the SAME function the cheap path calls, so the two
-    // paths cannot disagree about what a published camera looks like.
-    PublishCameraStateLocked(state, state.camera, camera_ok, camera_object, camera_native,
-                             std::move(camera_reason));
-    ++state.generation;
 }
+} }  // namespace (adapter internals)
 
 // ============================================================================
 // THE ENTITY SOURCE, AS A SOURCE OF LIVE TRANSFORMS
@@ -7164,6 +7146,7 @@ HostEntityStats SnapshotHostEntities() {
     auto& state = State();
     std::scoped_lock lock(state.mutex);
     HostEntityStats stats{};
+    BuildEntityDiagnosticsLocked(state);
     stats.entities = state.entities.size();
     stats.generation = state.generation;
     stats.class_resolved = state.class_resolved;

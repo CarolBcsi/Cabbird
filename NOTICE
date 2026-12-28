@@ -76,7 +76,8 @@ their original source and author fields. See plugins/ChiyoTeamAuto/NOTICE.
 
 Kibo Skill Auto is a native C++ port by CarolBicsi of mayuzumi's
 (mayuzumi-git) #281 and the acquisition workflow and capture points from
-z1364525045's #353. See plugins/KiboSkillAuto/NOTICE.
+z1364525045's #353, with scheduling and capture improvements from Stars426's
+#372. See plugins/KiboSkillAuto/NOTICE.
 
 Kibo Release & Home (2-in-1) retains Cabbird and Sakuya's Kibo Release,
 filtering, protection and history by tiankongmax (#348), and Home Inventory,

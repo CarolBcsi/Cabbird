@@ -40,9 +40,14 @@ public:
         const bool slow = update >= milliseconds(50);
         const bool report_gap = gap && (!last_gap_ || end - *last_gap_ >= seconds(3));
         const bool report_slow = slow && (!last_slow_ || end - *last_slow_ >= seconds(3));
-        if (!report_gap && !report_slow) return {};
-        if (report_gap) last_gap_ = end;
-        if (report_slow) last_slow_ = end;
+        // Keep an isolated multi-second freeze visible even if a short
+        // hitch has just consumed the normal reporting interval.
+        const bool severe = (idle >= seconds(1) || update >= seconds(1)) &&
+            (!last_severe_ || end - *last_severe_ >= seconds(3));
+        if (!report_gap && !report_slow && !severe) return {};
+        if (severe) last_severe_ = end;
+        if (gap) last_gap_ = end;
+        if (slow) last_slow_ = end;
         return Stall{duration_cast<milliseconds>(idle).count(),
                      duration_cast<milliseconds>(longest).count(),
                      duration_cast<milliseconds>(update).count(), skips};
@@ -54,7 +59,7 @@ private:
         last_seen_ = now;
     }
 
-    std::optional<Time> last_end_, last_seen_, last_gap_, last_slow_;
+    std::optional<Time> last_end_, last_seen_, last_gap_, last_slow_, last_severe_;
     Duration longest_{};
     std::uint64_t skipped_{};
 };

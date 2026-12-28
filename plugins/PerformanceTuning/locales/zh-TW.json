@@ -39,17 +39,19 @@
     "settings.reminder": "重啟提醒（0–600 分鐘，0 關）",
     "text.session": "本次已執行：{0} 分鐘",
     "text.restart_hint": "已到提醒時間，可重新啟動客戶端以釋放記憶體",
-    "stats.frames": "已統計幀數：{0}",
-    "stats.stalls": "超過 50ms 的卡頓：{0} 次（>100ms {1} 次，>200ms {2} 次）",
-    "stats.clamped": "被幀間隔上限截斷：{0} 幀，合計 {1} ms",
-    "stats.last": "最近一次卡頓：實際 {0} ms，遊戲內 {1} ms",
-    "stats.max": "最長一次卡頓：實際 {0} ms，遊戲內 {1} ms",
+    "stats.frames": "遊戲更新次數 {0}",
+    "stats.stalls": "超過 50 ms 共 {0} 次，其中至少 100 ms 有 {1} 次，至少 200 ms 有 {2} 次",
+    "stats.clamped": "實際間隔長於遊戲計時 {0} 次，共相差 {1} ms",
+    "stats.last": "上次間隔　實際 {0} ms，遊戲 {1} ms",
+    "stats.max": "最長間隔　實際 {0} ms，遊戲 {1} ms",
     "stats.reset": "重設統計",
     "stats.logfile": "日誌：{0}",
     "stats.logfile_missing": "統計已寫入宿主日誌",
     "log.apply_failed": "效能調整：所選設定未能全部生效，詳見日誌",
     "log.restore_failed": "效能調整：未能將原始設定全部寫回",
     "log.save_failed": "效能調整：設定無法排入儲存佇列",
-    "log.draw_failed": "效能調整：視窗更新失敗"
+    "log.draw_failed": "效能調整：視窗更新失敗",
+    "stats.pauses": "1 到未滿 2 秒 {0} 次，2 到未滿 3 秒 {1} 次，3 秒以上 {2} 次",
+    "stats.last_pause": "上次長間隔於 {0} 結束，持續 {1} ms"
   }
 }

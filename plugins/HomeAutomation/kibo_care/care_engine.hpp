@@ -142,7 +142,7 @@ public:
     // Per-frame Game tick: polls replies, dispatches queued caresses, handles triggers and status refresh.
     void Tick(const CabbirdIl2CppApiV2& api, const CabbirdUnityPlayerSnapshotV1& player, const Settings& settings,
               bool hotkeyPressed, bool manualTrigger, bool stopRequested,
-              const std::vector<InterceptedCaress>& intercepted, std::string& outWarning) {
+              const std::vector<InterceptedCaress>& intercepted, bool countsRequested, std::string& outWarning) {
         if (!PlayerValid(player)) {
             PublishWorldNotReady();
             return;
@@ -181,12 +181,6 @@ public:
 
         auto* homeMgr = TryGetHomeMgr(r);
         const bool inHome = homeMgr ? IsInHome(r, homeMgr) : false;
-        auto* petModule = homeMgr ? TryGetPetModule(r, homeMgr) : nullptr;
-        auto* caressModule = homeMgr ? TryGetCaressModule(r, homeMgr) : nullptr;
-        auto* showPetModule = homeMgr ? TryGetShowPetModule(r, homeMgr) : nullptr;
-        auto* homeStore = TryGetHomeStore(r, homeMgr);
-        auto* petStore = TryGetPetStore(r, homeMgr, petModule);
-
         // Track home entry/exit transitions for optional auto-care on entering homestead.
         if (inHome && !wasInHome_) {
             homeEnterPending_ = true;
@@ -210,11 +204,28 @@ public:
         }
 
         // Poll any active in-flight CSProtoPetCaress reply.
+        // Preserve entry/exit, queued commands and pending replies. The inventory count
+        // belongs to the care tab and is not used to dispatch an automatic sweep.
+        const bool canRunHere = inHome || settings.onlyInHome == 0;
+        const bool refreshCounts = countsRequested &&
+            (now >= nextStatusRefreshAt_ || HasScopeSettingsChanged(settings));
+        if ((!settings.enabled || !canRunHere) && !inFlight_ && !sweepActive_ &&
+            (!canRunHere || !refreshCounts)) {
+            if (!canRunHere) cachedEligibleCount_ = cachedTotalScopeCount_ = 0u;
+            PublishStatus(true, inHome);
+            return;
+        }
+
+        auto* petModule = homeMgr ? TryGetPetModule(r, homeMgr) : nullptr;
+        auto* caressModule = homeMgr ? TryGetCaressModule(r, homeMgr) : nullptr;
+        auto* showPetModule = homeMgr ? TryGetShowPetModule(r, homeMgr) : nullptr;
+        auto* homeStore = TryGetHomeStore(r, homeMgr);
+        auto* petStore = TryGetPetStore(r, homeMgr, petModule);
+
         PollInFlight(r, homeMgr, petModule, caressModule, settings, inHome, now);
 
         // Handle intercepted native F StartCaress requests.
         if (!intercepted.empty() && settings.enabled != 0) {
-            const bool canRunHere = inHome || settings.onlyInHome == 0;
             if (canRunHere && petStore) {
                 HandleInterceptedCaresses(r, petStore, homeStore, petModule, caressModule, showPetModule, settings,
                                           intercepted, now, outWarning);
@@ -222,7 +233,6 @@ public:
         }
 
         // Determine if a new sweep should be triggered.
-        const bool canRunHere = inHome || settings.onlyInHome == 0;
         if (settings.enabled != 0 && canRunHere && petStore) {
             const bool uiBlocked = IsBlockBattleByUI(r);
             bool triggerManual = manualTrigger;
@@ -258,8 +268,7 @@ public:
         }
 
         // Periodic live count refresh for UI display.
-        const bool scopeChanged = HasScopeSettingsChanged(settings);
-        if (scopeChanged || now >= nextStatusRefreshAt_) {
+        if (refreshCounts && !sweepActive_) {
             lastScopeSettings_ = settings;
             hasLastScopeSettings_ = true;
             nextStatusRefreshAt_ = now + kStatusRefreshIntervalSeconds;
@@ -882,8 +891,9 @@ private:
     std::vector<std::uint64_t> CollectScopeTargets(rt::Runtime& r, rt::Object* petStore, rt::Object* homeStore,
                                                    rt::Object* petModule, rt::Object* caressModule,
                                                    rt::Object* showPetModule, const Settings& settings,
-                                                   std::uint32_t& outEligibleCount, double now) {
+                                                   std::uint32_t& outEligibleCount, double now, bool countsOnly) {
         outEligibleCount = 0u;
+        cachedTotalScopeCount_ = 0u;
         auto* ownDic = TryGetOwnPetDic(r, petStore);
         if (!ownDic) return {};
 
@@ -899,6 +909,7 @@ private:
             (settings.includeHomeStationed != 0)
                 ? CollectHomeStationedGuids(r, homeStore, petModule)
                 : std::unordered_set<std::uint64_t>{};
+        // Proximity also contributes to scope membership, even for the display-only count.
         const auto nearbyGuids = CollectNearbyInteractGuids(r, caressModule);
 
         const bool caressLimitsReady = EnsureCaressLimitsInitialized(r, caressModule);
@@ -958,6 +969,7 @@ private:
 
                 if (IsPetEligible(r, petData, caressModule, caressLimitsReady, maxFavorLv, settings, guid, now)) {
                     ++outEligibleCount;
+                    if (countsOnly) continue;
                     if (nearbyGuids.contains(guid)) {
                         nearbyEligible.push_back(guid);
                     } else if (inHomeScope) {
@@ -986,7 +998,7 @@ private:
                               double now) {
         std::uint32_t eligible = 0u;
         static_cast<void>(
-            CollectScopeTargets(r, petStore, homeStore, petModule, caressModule, showPetModule, settings, eligible, now));
+            CollectScopeTargets(r, petStore, homeStore, petModule, caressModule, showPetModule, settings, eligible, now, true));
         return {eligible, cachedTotalScopeCount_};
     }
 
@@ -1075,7 +1087,7 @@ private:
 
         std::uint32_t eligible = 0u;
         auto targets = CollectScopeTargets(r, petStore, homeStore, petModule, caressModule, showPetModule, settings,
-                                           eligible, now);
+                                           eligible, now, false);
         cachedEligibleCount_ = eligible;
 
         std::vector<QueueItem> items;

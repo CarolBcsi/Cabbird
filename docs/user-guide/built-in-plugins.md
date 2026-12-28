@@ -92,7 +92,7 @@
 | PartsHide（AzurLua 模组移植） | AzurLua PartsHide 贡献者、horizon8964（原始 Lua 模组）；Cabbird 移植：Nemophila | AzurLua `parts.hide` 0.8.4（MIT，见 `plugins/PartsHide/NOTICE`） |
 | EasyRotation | Cabbird / Compeador（ken1882）、qingsiweisan；CarolBicsi 原生移植 | [基础追击 #155](https://github.com/CabbirdAP/Cabbird/pull/155)、[防御与简化操作 #226](https://github.com/CabbirdAP/Cabbird/pull/226)、[源千代 #288](https://github.com/CabbirdAP/Cabbird/pull/288)、[技能就绪判定 #308](https://github.com/CabbirdAP/Cabbird/pull/308) |
 | 外观工具与宿舍外观 | Cabbird、DayDreamerDD、Sakuya、Lazarites、1pineappleduck、Nemophila（Seikai005）、LeiACcccc；CarolBicsi 整合与日服适配 | [特殊造型 #144](https://github.com/CabbirdAP/Cabbird/pull/144)、[拥有状态 #255](https://github.com/CabbirdAP/Cabbird/pull/255)、[部件 #267](https://github.com/CabbirdAP/Cabbird/pull/267)、[材质 #273](https://github.com/CabbirdAP/Cabbird/pull/273)、[源千代商城服装分层 #365](https://github.com/CabbirdAP/Cabbird/pull/365) |
-| KiboSkillAuto | mayuzumi（mayuzumi-git）、z1364525045（Stars426）、CarolBicsi 原生移植 | [图鉴技能任务 #281](https://github.com/CabbirdAP/Cabbird/pull/281)、[自动补齐 #353](https://github.com/CabbirdAP/Cabbird/pull/353)、[排班与首领捕捉 #372](https://github.com/CabbirdAP/Cabbird/pull/372) |
+| KiboSkillAuto | mayuzumi（mayuzumi-git）、z1364525045（Stars426）、CarolBicsi 原生移植 | [图鉴技能任务 #281](https://github.com/CabbirdAP/Cabbird/pull/281)、[自动补齐 #353](https://github.com/CabbirdAP/Cabbird/pull/353)、[排班与捕捉 #372](https://github.com/CabbirdAP/Cabbird/pull/372) |
 | 装备助手、巡回名单更新、对象检查器 | 原作者分别为 Sakuya（LA-Sakuya）、KaynXu、CCYellowStar2；CarolBicsi 本地整合 | [#283](https://github.com/CabbirdAP/Cabbird/pull/283)、[#286](https://github.com/CabbirdAP/Cabbird/pull/286)、[#287](https://github.com/CabbirdAP/Cabbird/pull/287) |
 | RouteCapture、探索工具中的 AutoCollect 移植 | Sakuya | [LA-Sakuya/Cabbird `5b90939` 的 AzurPlugins](https://github.com/LA-Sakuya/Cabbird/tree/5b90939/AzurPlugins) |
 | 探索页改版、官方探索进度与资源分类 | sunxiaoshou | [CarolBcsi/Kibo `db74441`](https://github.com/CarolBcsi/Kibo/commit/db74441) |
@@ -200,6 +200,10 @@ Story Tools、FakeUID、IL2CPP Dump、Move Speed、Free Flight、Collectibles、
 
 「补齐清单」列出缺少的奇波、可用来源和蛋的基础概率。使用「查看附近可补齐的奇波」可以先查看目标。自动进化、捕捉、孵化默认都关，开启后分别会消耗材料、捕捉卡或蛋。按需勾选后点「开始工作流并按勾选补齐」，依次尝试已勾选的进化、捕捉、孵化，确认入库后继续任务。只想补齐时，点「仅执行勾选的补齐操作」。孵化位已满时隔 30 秒检查，无法确认上次结果时停止，先核对仓库再重新开始。
 
+仅在勾选自动捕捉后，工作流才会处理图鉴缺少的目标。已确认剩余生命值高于 15% 时，先对选定目标尝试削弱，到 15% 或以下就停止削弱，游戏允许捕捉后才用卡。无法读取生命值时不继续削弱，已允许捕捉的目标仍可直接捕捉。工作流只关闭相应的捕捉结果页，不移动系统鼠标。
+
+自动捕捉优先寻找当前地图的目标。本图没有可用的剩余点位时，如果另一张地图仍有目标，会自动换图。到达后等待场景稳定 10 秒，再检查背包与剩余目标。切图请求至少相隔 15 秒，最多发出 3 次，90 秒内未到达会报错。要取消后续操作，点“停止”。
+
 在「星结卡」点卡名可固定使用这张卡。卡名旁会显示已读到的库存。点「自动」后，只从勾选的卡里选择。全不勾选时可用全部卡种。展开「按编号设置」可输入固定卡号或自动选卡清单。清单优先于勾选，清空清单会恢复原来的勾选。自动模式优先使用允许范围内可用的当前卡，否则选择库存最多的一种。没有可用卡片时停止消耗。进化时会排除已上锁、正在工作、当前编队和受保护的特殊个体。
 
 ## 奇波放生与家园（二合一）
@@ -239,6 +243,10 @@ python -B tools/import_kibo_settings.py "D:\示例\Cabbird" --apply
 
 默认从原奇波放生和奇波家园读取。其他目录的配置可用 --source-root 指定。优先保留放生窗口的筛选和语言设置，保护名单取并集，同类门槛采用保护范围较大的值。若两边分别按完整名称和关键词保护小屋，工具会停止并提示核对。原配置、账号数据和历史文件保持原位。
 
+
+## 家园自动化
+
+关闭窗口后，已开启的自动任务仍会运行。只启用孵蛋时，后台继续查看孵蛋桩并按设置领取和续排，打开工坊后再刷新其他工位的资料。照料页在打开时刷新可照料数量，收起窗口不影响快捷键或已发出的照料指令。
 
 ## 家园奇波排班（Home Kibo Planner）
 
@@ -351,7 +359,8 @@ Lua 清单列出 `Lua/<架构>/src/` 下的 `.lua.bytes` 模块及其模块名�
 显示玻璃状态条，可选择屏幕上方或下方的左侧、居中、右侧六个位置，调整项目间距，并独立开关帧率、
 1% Low、时间、内存占用、CPU 占用/频率/功耗、GPU 占用/频率/温度/功耗及 Cabbird 徽标。
 宽度不足时自动按项目换行，保持所选位置和对齐方式。
-帧率每半秒刷新，1% Low 在累计至少 100 帧后显示；硬件指标每秒后台采样，系统或驱动不支持的读数显示 `--`。
+帧率每半秒刷新，1% Low 在累计至少 100 帧后显示。两项按游戏更新间隔计算，浮窗刷新较慢时也能跟随游戏更新频率。它们反映游戏更新的流畅度，不能用于测量显卡实际输出帧数。采样中断时暂示 `--`，恢复后重新累计。
+硬件读数只采集勾选的项目，每秒在后台更新。系统或驱动不支持的读数显示 `--`。
 GPU 频率、温度和功耗沿用 NVIDIA NVML，其他显卡的这些项目显示 `--`。
 
 保存项：六个屏幕位置、间距和各显示项开关。关闭设置窗口后状态条继续显示，从插件管理器重新打开设置；停用插件会停止状态条与硬件采样。
@@ -382,7 +391,8 @@ GPU 频率、温度和功耗沿用 NVIDIA NVML，其他显卡的这些项目显�
 
 在“插件 → 已安装”启用“帧率解锁”插件后，窗口里的两个开关可以独立使用。
 
-首次应用时先读出游戏原有的目标帧率与垂直同步设置，两者都读成功后才会写入；取消启用、点“重置为正常”或停止插件时写回原值。
+开启「解锁帧率」后，可选常用帧率上限、输入 1–1000 的整数或勾选「无限帧率」。如果同时启用了「前台也应用此上限」，请留意窗口里的后台上限提示。
+首次应用时先读出游戏原有的目标帧率与垂直同步设置，两者都读成功后才会调整有差异的值。关闭相应开关、点「恢复默认设置」或停止插件时恢复原值。
 恢复失败会在下一帧重试，不会因为一次失败就留在解锁状态。窗口状态由宿主保存。
 
 「后台限帧」默认关闭，可单独启用。失焦或最小化时限制为 10–60 FPS，默认 30 FPS，切回前台后恢复。勾选「前台也应用此上限」会让该上限一直生效。插件会保存两组开关和帧率设置。
@@ -526,6 +536,8 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一�
 中断的 `.partial` 档案可以恢复已写入的记录，回放中会标明数据不完整。需要另存时，填写新的 `.azurfight` 路径后点“导出档案”，不会覆盖已有文件。
 
 在“伤害统计”页可单独开关“实时观测伤害”和“显示悬浮榜”。悬浮榜按玩家分列角色和奇波 DPS，显示总伤害、占比和自己的最近命中技能。无法识别来源类型的伤害只计入总数。旧记录缺少来源类型或统计时长为零时，分项显示短横线。
+
+只看悬浮榜时仍记录每次命中。打开详细统计会补齐当前战斗的技能明细。明细较多时每页显示 20 行，可翻页或直接输入页码，切换玩家后回到第一页。
 
 首次启用时自动显示悬浮榜，进入地图后自动开始统计。切图期间读取中断会自动重试，保留上一场记录。手动关闭实时统计或悬浮榜后，插件会记住选择。
 
@@ -1062,7 +1074,7 @@ BOSS 按 `EEntityType.KiBoBoss` 判定，变体读取 `MonsterData.SpecialTypePa
 代价是长卡顿时游戏内时间比墙钟慢，战斗节奏会显得迟滞。
 
 **阴影/LOD**：`QualitySettings` 的 `shadowDistance`、`shadowCascades`、`shadowResolution`、`lodBias` 与 `shadows`。
-面板里的“引擎当前”显示每轮读回的参数；实际画面效果取决于游戏渲染管线。
+面板里的“引擎当前”显示每轮读回的参数。插件只调整与目标不同的项，实际画面效果取决于游戏渲染管线。
 
 **日志**：`Application.SetStackTraceLogType` 关闭五种 `LogType` 的调用栈采集，`Debug.unityLogger.logEnabled` 可整体静音。
 静音同时去掉日志的格式化、抓栈与落盘，但不会阻止异常继续抛出，也不影响游戏自身的崩溃上报。
@@ -1074,7 +1086,8 @@ BOSS 按 `EEntityType.KiBoBoss` 判定，变体读取 `MonsterData.SpecialTypePa
 重新开启定时清理、修改间隔或手动清理后，会从当前时间重新计满一个周期。重启提醒可以单独设置。
 
 **统计**：每帧用墙钟计时，超过 50 ms 的卡顿帧另外读一次 `Time.deltaTime`，面板把同一帧的墙钟与 Unity 实际推进并排显示，
-差值用于观察游戏时间推进与实际耗时的差异，游戏速度调整也会影响这项统计。统计行写入插件状态目录下的 `logs\performance-<启动时间>.log`，
+差值用于观察游戏时间推进与实际耗时的差异，游戏速度调整也会影响这项统计。至少一秒的更新间隔按 1 到不足 2 秒、2 到不足 3 秒及 3 秒以上分别计数，同时显示最近一次长间隔的结束时间。切后台和场景加载也可能计入。
+统计行写入插件状态目录下的 `logs\performance-<启动时间>.log`，
 每次启动一个文件，只保留最近三次，写盘在 Worker 线程完成，停止插件时同步补写最后一行。
 
 保存项：四组开关与各自的数值。设置文件为宿主配置目录中的 `config-performance-tuning-settings.json`；

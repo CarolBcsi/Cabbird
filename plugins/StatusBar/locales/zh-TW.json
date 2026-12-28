@@ -12,7 +12,7 @@
     "position.bottom_center": "底端置中",
     "position.bottom_right": "右下",
     "settings.items": "顯示內容",
-    "item.fps": "影格率",
+    "item.fps": "遊戲幀率（估算）",
     "item.low": "1% Low",
     "item.clock": "時間",
     "item.memory": "記憶體使用量",

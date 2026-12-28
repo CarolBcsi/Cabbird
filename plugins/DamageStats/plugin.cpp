@@ -33,6 +33,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -356,6 +357,7 @@ struct Context {
     std::chrono::steady_clock::time_point nextCleanup{}, nextSampleAttempt{};
     std::atomic_bool enabled{true}, clear{}, unavailable{};
     std::atomic<std::shared_ptr<const damage_stats::Fights>> ranking;
+    std::atomic_bool meterVisible{};
     const CabbirdInputServiceV1* input{};
     bool mouseDown{}, openReport{}, openLive{}, reportRequested{};
     std::optional<std::int64_t> requestedFight;
@@ -368,6 +370,14 @@ struct Context {
     std::string savedPath;
     int overlay{1}, livePlayer{};
     unsigned fightNumber{};
+    struct MeterDetails {
+        std::weak_ptr<const damage_stats::Fight> source;
+        std::int64_t started{};
+        int player{};
+        ReportLanguage language{};
+        std::size_t page{};
+        std::map<damage_stats::LiveSource, damage_stats::LiveDetail> rows;
+    } meterDetails;
     float x{3}, y{45}, zoom{1};
     Json names, traditionalNames, japaneseNames;
     std::string hostLocale;
@@ -4856,6 +4866,14 @@ void QueueFights(Context& c) {
     }
 }
 
+// Game owns the mutable meter. A newly opened report must receive all its
+// details even if combat has stopped producing hits.
+void PublishRanking(Context& c, bool details) {
+    auto rows = c.live.Snapshot(details);
+    if (!rows.empty()) c.ranking.store(std::make_shared<const damage_stats::Fights>(std::move(rows)));
+    c.live.dirty = false;
+}
+
 CabbirdStatusV1 CABBIRD_CALL Sample(void* raw, const CabbirdIl2CppApiV1* api) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
@@ -4885,11 +4903,7 @@ CabbirdStatusV1 CABBIRD_CALL Sample(void* raw, const CabbirdIl2CppApiV1* api) no
                           peer[11],peer[12],peer[13]);
             c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(msg));
         }
-        if (c.live.dirty) {
-            auto rows = c.live.Snapshot();
-            if (!rows.empty()) c.ranking.store(std::make_shared<const damage_stats::Fights>(std::move(rows)));
-            c.live.dirty = false;
-        }
+        if (c.live.dirty) PublishRanking(c, c.meterVisible.load());
         return Ok();
     } catch (const std::exception& e) { if (!c.unavailable) Log(c, e.what()); }
     catch (...) { if (!c.unavailable) Log(c, "DamageStats: live sampling failed"); }
@@ -5188,8 +5202,14 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             QueueFights(c);
             c.live.Reset(clear);
             if (clear) c.ranking.store(nullptr);
+            else PublishRanking(c, true);
             c.unavailable = false;
             c.nextSampleAttempt = {};
+        }
+        if (c.meterVisible.load()) {
+            const auto view = c.ranking.load();
+            if (view && !view->empty() && !view->back()->hasDetails)
+                PublishRanking(c, true);
         }
         if (c.artCleanup.id && (c.movie.Pending() || c.stream.Needed() || c.petSampler.Pending() ||
             (PetQueue(c) && (c.live.stats.world || c.accountHero.load().player))))
@@ -5709,6 +5729,22 @@ void SelectForFight(Context& c,std::size_t seed) {
     }
 }
 
+std::pair<std::size_t, std::size_t> PagedList(Context& c, std::size_t& page, std::size_t count,
+                                              std::string_view id, bool inlineButtons) {
+    constexpr std::size_t pageSize = 20;
+    const auto pages = count ? (count - 1) / pageSize + 1 : 1;
+    page = (std::min)(page, pages - 1);
+    if (pages > 2 && c.ui->input_uint32) {
+        auto jump = static_cast<std::uint32_t>(page + 1);
+        if (c.ui->set_next_item_width) c.ui->set_next_item_width(c.ui->user, 72);
+        const auto label = T(c, "history.page", "Page") + "###jump-" + std::string(id);
+        if (c.ui->input_uint32(c.ui->user, StringView(label), &jump, 0, 0))
+            page = std::clamp<std::size_t>(jump, 1, pages) - 1;
+        if (inlineButtons) c.ui->same_line(c.ui->user, 0, -1);
+    }
+    return Page(c, page, count, id, pageSize);
+}
+
 void DrawMeter(Context& c) {
     int enabled = c.enabled ? 1 : 0;
     if (c.ui->checkbox(c.ui->user, StringView(T(c, "live.enabled", "Live observed damage")), &enabled)) {
@@ -5745,7 +5781,7 @@ void DrawMeter(Context& c) {
         if (Button(c, "report.open", "Full report")) OpenFightReport(c, fight);
     }
     if (fight && c.shufflePerFight) SelectForFight(c,fight->started);
-    const bool chart = fight && DrawLiveBoard(c, (*history)[index]);
+    const bool chart = fight && fight->hasDetails && DrawLiveBoard(c, (*history)[index]);
     // While a new texture is pending, show its predecessor's numbers alongside it.
     if (chart) fight = c.liveBoard->fight.get();
     if (!chart && Table(c, "live-summary", 3)) {
@@ -5807,14 +5843,27 @@ void DrawMeter(Context& c) {
         c.ui->same_line(c.ui->user, 0, -1);
         Wrapped(c, T(c, "live.recent", "Last skill") + "  " + CatalogLabel(c, "skill", std::to_string(player.latestSkill)));
     }
-    const auto details = LiveDetails(c, player);
-    if (details.empty()) return;
+    if (!fight->hasDetails) return;
+    // The immutable snapshot changes only on a new sample. Avoid regrouping
+    // every hit and resolving every skill on each repaint of the same board.
+    auto& details = c.meterDetails;
+    const auto language = c.activeLanguage.load();
+    if (details.source.lock().get() != fight || details.player != player.player || details.language != language) {
+        if (details.started != fight->started || details.player != player.player) details.page = 0;
+        details.rows = LiveDetails(c, player);
+        details.source = chart ? c.liveBoard->fight : (*history)[index];
+        details.player = player.player;
+        details.started = fight->started;
+        details.language = language;
+    }
+    if (details.rows.empty()) return;
+    const auto [first, last] = PagedList(c, details.page, details.rows.size(), "meter-details", !stacked);
     if (!stacked) {
         if (!Table(c, "live-damage", 5)) return;
         Header(c, {{"column.source", "Source"}, {"column.action", "Action"}, {"column.target", "Target"},
                    {"column.damage", "Damage"}, {"column.hits", "Hits"}});
     }
-    const bool child = stacked && details.size() > 4 && c.ui->begin_child && c.ui->end_child;
+    const bool child = stacked && details.rows.size() > 4 && c.ui->begin_child && c.ui->end_child;
     const bool visible = !child || cabbird::plugins::BeginResponsiveList(c.ui, "live-damage-list", 1);
     struct EndDetails {
         const CabbirdUiServiceV1* ui;
@@ -5825,7 +5874,10 @@ void DrawMeter(Context& c) {
         }
     } end{c.ui, !stacked, child};
     if (!visible) return;
-    for (const auto& [key, detail] : details) {
+    auto it = details.rows.begin();
+    std::advance(it, first);
+    for (auto i = first; i < last; ++i, ++it) {
+        const auto& [key, detail] = *it;
         const auto kind = key.kind == damage_stats::SourceKind::Pet ? "pet" :
             key.kind == damage_stats::SourceKind::Hero ? "hero" : "";
         const auto actor = damage_stats::GameName(c.Names(), kind, key.actor);
@@ -5906,16 +5958,7 @@ void DrawHistory(Context& c, bool busy) {
         return;
     }
 
-    constexpr std::size_t pageSize = 20;
-    const auto pages = (c.matches.size() - 1) / pageSize + 1;
-    if (pages > 2 && c.ui->input_uint32) {
-        auto jump = static_cast<std::uint32_t>(c.history_page + 1);
-        if (c.ui->set_next_item_width) c.ui->set_next_item_width(c.ui->user, 72);
-        if (c.ui->input_uint32(c.ui->user, StringView(T(c,"history.page","Page")), &jump, 0, 0))
-            c.history_page = std::clamp<std::size_t>(jump, 1, pages) - 1;
-        c.ui->same_line(c.ui->user, 0, -1);
-    }
-    const auto [first, last] = Page(c, c.history_page, c.matches.size(), "saved-encounters", pageSize);
+    const auto [first, last] = PagedList(c, c.history_page, c.matches.size(), "saved-encounters", true);
     float width{}, height{}, dateWidth{}, line{};
     if (c.ui->get_window_size) c.ui->get_window_size(c.ui->user, &width, &height);
     if (c.ui->overlay_measure_text)
@@ -6740,6 +6783,16 @@ void LanguageSwitch(Context& c) {
 
 void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
     auto& c = *static_cast<Context*>(raw);
+    struct MeterVisibility {
+        Context& c;
+        bool active{};
+        ~MeterVisibility() {
+            if (c.meterVisible.exchange(active) && !active) {
+                c.meterDetails.source.reset();
+                c.meterDetails.rows.clear();
+            }
+        }
+    } meter{c};
     try {
         ApplyFolderChoice(c);
         ApplyGameLanguage(c);
@@ -6794,6 +6847,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         if (c.ui->begin_tab_item(c.ui->user, StringView(T(c, "live.title", "Damage meter")+"###stats-meter"), nullptr,
                 c.openLive ? CABBIRD_UI_TAB_ITEM_V1_SET_SELECTED : 0, 1)) {
             c.openLive = false;
+            meter.active = true;
             DrawMeter(c);
             c.ui->end_tab_item(c.ui->user);
         }
@@ -7315,7 +7369,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.78"),
+          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.79"),
           Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

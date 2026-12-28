@@ -143,6 +143,23 @@ struct UiTextureRequest final {
     std::uint32_t height{};
 };
 
+// Host-only work item. The render backend checks scope and state again
+// before using the handle, after the registry mutex has been released.
+struct UiRenderResource final {
+    UiResourceHandle handle;
+    UiResourceKind kind;
+};
+
+// Only for renderer lookups after validating a font/texture lease. Captures
+// both generations under the same lock without copying the owner's name.
+struct UiRenderBinding final {
+    std::uint64_t resource_id;
+    UiResourceKind kind;
+    UiResourceState state;
+    std::uint64_t device_generation;
+    std::uint64_t current_device_generation;
+};
+
 struct UiResourceSnapshot final {
     UiResourceHandle handle;
     // Canonical logical resource identity shared by duplicate font/texture
@@ -265,6 +282,11 @@ public:
         const std::shared_ptr<PluginScope>& scope, UiResourceHandle handle) const;
     [[nodiscard]] std::vector<UiResourceSnapshot> Resources(
         const std::shared_ptr<PluginScope>& scope) const;
+    [[nodiscard]] std::optional<UiRenderBinding> RenderBinding(
+        const std::shared_ptr<PluginScope>& scope, UiResourceHandle handle) const;
+    // Replaces the caller's scratch list, including for an empty/expired scope.
+    void CollectRenderResources(
+        const std::shared_ptr<PluginScope>& scope, std::vector<UiRenderResource>& result) const;
     // Host diagnostics use this to verify that scope revocation left no live
     // Window/Font/Texture leases behind after a plugin generation stops.
     [[nodiscard]] std::size_t ResourceLeaseCount() const noexcept;

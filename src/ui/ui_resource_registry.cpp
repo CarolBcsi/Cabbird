@@ -456,6 +456,13 @@ public:
                 }
             }
         }
+        const auto owner = scope_handles.find(lease.scope);
+        if (owner != scope_handles.end()) {
+            auto& handles = owner->second;
+            const auto pos = std::lower_bound(handles.begin(), handles.end(), handle);
+            if (pos != handles.end() && *pos == handle) handles.erase(pos);
+            if (handles.empty()) scope_handles.erase(owner);
+        }
         leases.erase(found);
         return true;
     }
@@ -466,6 +473,9 @@ public:
         std::string label,
         const std::uint64_t handle) {
         const std::weak_ptr<Impl> weak = shared_from_this();
+        // IDs grow under mutex. The same rollback path removes this entry
+        // on allocation failure, refused registration and normal revocation.
+        scope_handles[scope].push_back(handle);
         return scope->Register(kind, std::move(label), [weak, handle] {
             const auto state = weak.lock();
             if (state) state->RevokeFromLedger(handle);
@@ -724,8 +734,10 @@ public:
         UiWindowGroupState state;
         if (!scope) return state;
         std::scoped_lock lock(mutex);
-        for (const auto& [handle, lease] : leases) {
-            static_cast<void>(handle);
+        const auto owner = scope_handles.find(scope);
+        if (owner == scope_handles.end()) return state;
+        for (const auto handle : owner->second) {
+            const auto& lease = leases.at(handle);
             if (lease.kind != UiResourceKind::Window || !MatchesScope(lease, scope)) continue;
             ++state.window_count;
             if (lease.window.open) ++state.open_window_count;
@@ -1012,15 +1024,44 @@ public:
         const std::shared_ptr<PluginScope>& scope) const {
         std::scoped_lock lock(mutex);
         std::vector<UiResourceSnapshot> result;
-        for (const auto& [handle, lease] : leases) {
+        const auto owner = scope_handles.find(scope);
+        if (owner == scope_handles.end()) return result;
+        result.reserve(owner->second.size());
+        for (const auto handle : owner->second) {
+            const auto& lease = leases.at(handle);
             if (!MatchesScope(lease, scope)) continue;
-            const auto snapshot = SnapshotLocked(lease, {handle});
-            if (snapshot) result.push_back(*snapshot);
+            if (auto snapshot = SnapshotLocked(lease, {handle}))
+                result.push_back(std::move(*snapshot));
         }
-        std::sort(result.begin(), result.end(), [](const auto& left, const auto& right) {
-            return left.handle.id < right.handle.id;
-        });
         return result;
+    }
+
+    [[nodiscard]] std::optional<UiRenderBinding> RenderBinding(
+        const std::shared_ptr<PluginScope>& scope, const UiResourceHandle handle) const {
+        std::scoped_lock lock(mutex);
+        const auto lease = leases.find(handle.id);
+        if (lease == leases.end() || lease->second.kind == UiResourceKind::Window ||
+            !MatchesScope(lease->second, scope)) return std::nullopt;
+        const auto resource = resources.find(lease->second.resource_id);
+        if (resource == resources.end()) return std::nullopt;
+        return UiRenderBinding{lease->second.resource_id, lease->second.kind,
+            resource->second.state, resource->second.device_generation, device_generation};
+    }
+
+    void CollectRenderResources(
+        const std::shared_ptr<PluginScope>& scope, std::vector<UiRenderResource>& result) const {
+        result.clear();
+        std::scoped_lock lock(mutex);
+        const auto owner = scope_handles.find(scope);
+        if (owner == scope_handles.end()) return;
+        for (const auto handle : owner->second) {
+            const auto& lease = leases.at(handle);
+            if (lease.kind == UiResourceKind::Window || !MatchesScope(lease, scope)) continue;
+            const auto resource = resources.find(lease.resource_id);
+            if (resource == resources.end() || resource->second.state == UiResourceState::Failed) continue;
+            if (result.empty()) result.reserve(owner->second.size());
+            result.push_back({{handle}, lease.kind});
+        }
     }
 
     [[nodiscard]] std::size_t ResourceLeaseCount() const noexcept {
@@ -1106,6 +1147,8 @@ public:
     std::size_t staging_byte_budget{};
     std::size_t staging_bytes_in_use{};
     std::unordered_map<std::uint64_t, Lease> leases;
+    // Index by scope lifetime, never by a reusable plugin ID or raw address.
+    std::map<std::weak_ptr<PluginScope>, std::vector<std::uint64_t>, std::owner_less<>> scope_handles;
     std::unordered_map<std::uint64_t, std::size_t> unbound_staging;
     std::unordered_map<std::string, std::uint64_t> windows;
     std::map<std::string, UiWindowPersistentState, std::less<>> persistent_windows;
@@ -1259,6 +1302,16 @@ std::optional<UiResourceSnapshot> UiResourceRegistry::ResourceState(
 std::vector<UiResourceSnapshot> UiResourceRegistry::Resources(
     const std::shared_ptr<PluginScope>& scope) const {
     return impl_->Resources(scope);
+}
+
+std::optional<UiRenderBinding> UiResourceRegistry::RenderBinding(
+    const std::shared_ptr<PluginScope>& scope, const UiResourceHandle handle) const {
+    return impl_->RenderBinding(scope, handle);
+}
+
+void UiResourceRegistry::CollectRenderResources(
+    const std::shared_ptr<PluginScope>& scope, std::vector<UiRenderResource>& result) const {
+    impl_->CollectRenderResources(scope, result);
 }
 
 std::size_t UiResourceRegistry::ResourceLeaseCount() const noexcept {

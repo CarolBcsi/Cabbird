@@ -480,6 +480,7 @@ public:
             !ui->separator || !ui->set_next_item_width || !ui->slider_float || !ui->text || !ui->text_wrapped)
             return;
         ui_ = ui;
+        panelDrawn_.store(true);
         Exchange();
         const auto before = settings_;
         MigrateLegacyChoices();
@@ -905,8 +906,24 @@ private:
                     if (!known.empty() && name.find(known) != std::string::npos) return rule.region;
         return 0;
     }
-    void Refresh(Runtime& r, int detail, int produceDetail, const Settings& settings) {
-        Discover(r);
+    void Refresh(Runtime& r, int detail, int produceDetail, const Settings& settings, bool display) {
+        // A background task needs only its own sites and inputs. In particular,
+        // checking eggs must not enumerate recipes or production buildings.
+        if (display || producing_) Discover(r);
+        if (display || hatching_) RefreshHatch(r, settings);
+        if (display || cooking_) RefreshKitchen(r);
+        if (display || producing_) {
+            if (producing_ || produceTabSeen_)
+                local_.produce = Catalog(r, layout_, productionGroups_, regionByGroup_, materialGroups_, productSites_);
+            local_.benches = produce_.Sites(r, ProductionBuildings(r));
+        }
+        if (display) {
+            RefreshMaterials(r, detail, settings);
+            RefreshProduce(produceDetail, settings);
+        }
+    }
+
+    void RefreshHatch(Runtime& r, const Settings& settings) {
         local_.stakes = hatchery_.Stakes(r);
         // While the home loads, a missing stake is not evidence of a withdrawal.
         local_.kinds = hatchery_.Kinds(r, hatching_ && !local_.stakes.empty(), local_.stakes, local_.hatch, hatchDetails_.load());
@@ -920,6 +937,9 @@ private:
             try { local_.savedAffixLabels.emplace(id, hatchery_.AffixLabel(r, id)); }
             catch (...) { /* Keep the filter editable with its ID until the table is available. */ }
         }
+    }
+
+    void RefreshKitchen(Runtime& r) {
         local_.recipes = CookRecipes(r, layout_, cookSites_);
         // The dish item of each quality only changes with a game update; read it once per recipe.
         for (auto& recipe : local_.recipes) {
@@ -934,9 +954,9 @@ private:
             recipe.products = found->second;
         }
         local_.pots = cook_.Sites(r, CookBuildings(r, layout_));
-        // The product catalogue is only read while a production run needs it or its tab is open.
-        if (producing_ || produceTabSeen_) local_.produce = Catalog(r, layout_, productionGroups_, regionByGroup_, materialGroups_, productSites_);
-        local_.benches = produce_.Sites(r, ProductionBuildings(r));
+    }
+
+    void RefreshMaterials(Runtime& r, int detail, const Settings& settings) {
         local_.cookPossible.clear();
         local_.cookQuality.clear();
         local_.detail = detail;
@@ -953,7 +973,6 @@ private:
                 if (key == detail) local_.detailMaterials = selected.materials;
             }
         }
-        RefreshProduce(produceDetail, settings);
     }
     // The production table: what the stock makes through every step and the step table of the
     // picked product. ProduceLeft belongs to the running task and is not touched here.
@@ -1335,7 +1354,7 @@ private:
         case Kind::Refresh:
             settingsSeen_ = command.settings;
             produceTabSeen_ = command.produceTab;
-            Refresh(r, command.detail, command.produceDetail, command.settings);
+            Refresh(r, command.detail, command.produceDetail, command.settings, true);
             break;
         case Kind::Options:
             settingsSeen_ = command.settings;
@@ -1371,7 +1390,10 @@ private:
                 if (p.Running() && now >= p.nextTick_) {
                     // Collect toggles, interval and confirm wait follow the latest settings; targets stay as started.
                     p.nextTick_ = now + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(p.settingsSeen_.interval));
-                    p.Refresh(runtime, p.local_.detail, p.local_.produceDetail, p.settingsSeen_);
+                    const bool display = p.panelDrawn_.exchange(false);
+                    // A final explicit refresh already read these exact inputs.
+                    if (p.work_.empty() || p.work_.back().kind != Kind::Refresh)
+                        p.Refresh(runtime, p.local_.detail, p.local_.produceDetail, p.settingsSeen_, display);
                     double pause = std::numeric_limits<double>::infinity();
                     const auto observe = [&](const std::optional<home_schedule::Wake>& wake) {
                         if (wake) pause = std::min(pause, home_schedule::PauseSeconds(*wake, p.settingsSeen_.interval));
@@ -2282,6 +2304,7 @@ private:
     std::map<std::pair<bool, int>, int> deductions_;
     std::vector<EggPick> eggDeductions_;
     std::atomic_bool hatchDetails_{};
+    std::atomic_bool panelDrawn_{};
     bool shinyOpen_{}, affixOpen_{true}, kindsOpen_{true};
 
     // Game-owned.

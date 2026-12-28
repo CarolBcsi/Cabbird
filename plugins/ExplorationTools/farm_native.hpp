@@ -10,6 +10,8 @@
 #include "visible_eggs.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstring>
 #include <exception>
 #include <map>
 #include <memory>
@@ -292,16 +294,51 @@ private:
         if(r.TryField(interact,"TransferToDungeon",interact,true))transferType_=r.Enum(interact,"TransferToDungeon");
         enumsReady_=true;
     }
+    // GetObjectsIdByType returns List<Int32>. Like AutoLoot, copy its active
+    // prefix once instead of boxing every ID and retaining two results per step.
+    // All managed values stay inside this Game callback.
+    static bool CopyIds(const void* source,std::int32_t* output,std::size_t count) noexcept {
+        __try {
+            std::memcpy(output,source,count*sizeof(*output));
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+    static std::vector<std::int32_t> MapIds(Runtime& r,Object* list) {
+        if(!list)return {};
+        const auto& api=r.Api().v1;
+        const auto header=api.il2cpp_array_object_header_size?r.View().ArrayElementBase():0;
+        if(!header||!api.il2cpp_array_length)return r.Ints(list);
+        auto* cls=ClassOf(r,list);
+        auto* sizeField=r.TryField(cls,"_size","System.Int32");
+        auto* itemsField=r.TryField(cls,"_items","System.Int32[]");
+        if(!sizeField||!itemsField)return r.Ints(list);
+        const auto count=r.Read<std::int32_t>(list,sizeField);
+        Require(count>=0&&count<=100000,"Invalid map object count");
+        if(!count)return {};
+        auto* items=r.Read<Object*>(list,itemsField);
+        Require(items&&static_cast<std::uint32_t>(count)<=api.il2cpp_array_length(items),
+                "Map object list exceeds its array");
+        std::vector<std::int32_t> ids(static_cast<std::size_t>(count));
+        Require(CopyIds(reinterpret_cast<const std::byte*>(items)+header,ids.data(),ids.size()),
+                "Cannot read map object list");
+        return ids;
+    }
     void Build(Runtime& r,Object* map,std::int32_t city,double now) {
         BindEnums(r);
         std::vector<Node> items,breaks,chests,oculi;
+        items.reserve(items_.size());
+        breaks.reserve(breaks_.size());
+        chests.reserve(chests_.size());
+        oculi.reserve(oculi_.size());
         std::set<std::int32_t> chestSeen;
         const auto scan=[&](const char* name,std::vector<Node>& output,bool needActive=false,bool resource=false){
             const auto known=objectTypes_.find(name);
             if(known==objectTypes_.end())return;
             auto type=known->second;
             auto* ids=r.Invoke(r.Method(kMap,"GetObjectsIdByType","System.Collections.Generic.List<System.Int32>",{"System.Int32",kObjectType}),map,{&city,&type});
-            for(const auto id:r.Ints(ids)){
+            for(const auto id:MapIds(r,ids)){
                 if(id<=0)continue;
                 const auto entry = geometry_.Lookup(city, id, [&]() -> std::optional<exploration::MapGeometry::Entry> {
                     auto current = id;
@@ -347,9 +384,19 @@ private:
             }
         }
         scan("Oculus",oculi);
-        std::map<std::pair<int,int>,std::vector<std::size_t>> grid;
-        for(std::size_t i{};i<items.size();++i)grid[{Cell(items[i].position.x),Cell(items[i].position.z)}].push_back(i);
-        items_=std::move(items);breaks_=std::move(breaks);chests_=std::move(chests);oculi_=std::move(oculi);grid_=std::move(grid);
+        // The grid contains indices, never availability or per-object state.
+        // Reuse it only when each entry still belongs at the same index.
+        const bool sameGrid=std::equal(items.begin(),items.end(),items_.begin(),items_.end(),
+            [](const Node& a,const Node& b){
+                return a.id==b.id&&a.position.x==b.position.x&&a.position.z==b.position.z;
+            });
+        if(!sameGrid){
+            decltype(grid_) grid;
+            for(std::size_t i{};i<items.size();++i)
+                grid[{Cell(items[i].position.x),Cell(items[i].position.z)}].push_back(i);
+            grid_.swap(grid);
+        }
+        items_=std::move(items);breaks_=std::move(breaks);chests_=std::move(chests);oculi_=std::move(oculi);
         cacheAt_=now;cacheReady_=true;
     }
     void RefreshEggs(Runtime& r,Object* map,hud::Clock::time_point clock) {

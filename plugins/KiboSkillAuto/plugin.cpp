@@ -295,6 +295,8 @@ void DrawNotices(Context& c, const CabbirdUiServiceV1* ui, const Engine& d) {
         case Event::Evolving: named("event.evolving","Evolving to {0}"); break;
         case Event::Evolved: named("event.evolved","Evolution confirmed for {0}"); break;
         case Event::Moving: named("event.move","Moving to a spawn for {0}"); break;
+        case Event::Transfer: named("event.transfer","Switching maps to find {0}"); break;
+        case Event::Arrived: Print(c,ui,"event.arrived","Map loaded, resuming in 10 seconds"); break;
         case Event::NoSpawn: named("event.empty","No eligible {0} at this point"); break;
         case Event::Catching: named("event.catch","Catching {0}"); break;
         case Event::Caught: named("event.caught","Confirmed {0} in inventory"); break;
@@ -479,7 +481,7 @@ void Controls(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& 
     check("cfg.exclude_working","Exclude Working Kibo",s.excludeWorking);
     check("cfg.allow_dup","Allow Same Species in Multiple Slots",s.allowDuplicateSpecies);
     check("cfg.evolve","Evolve eligible Kibo (uses materials)",s.autoEvolve);
-    check("cfg.capture","Travel and catch, weaken bosses if needed (uses cards)",s.autoCapture);
+    check("cfg.capture","Travel between maps, weaken and catch (uses cards)",s.autoCapture);
     check("cfg.hatch","Hatch missing Kibo (uses eggs and cards)",s.autoHatch);
     if (s.autoHatch) Print(c,ui,"cfg.hatch_limit","Up to one unlocked egg and its card per missing species");
     if (s.FillEnabled()) {
@@ -870,5 +872,5 @@ void CABBIRD_CALL Unload(void* raw) noexcept {try{delete static_cast<Context*>(r
 }
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor){
     if(!descriptor||descriptor->struct_size<sizeof(*descriptor)||descriptor->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
-    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / z1364525045 / Stars426 / CarolBicsi"),StringView("1.2.4"),Load,Start,Stop,Unload,Update,Draw};return Ok();
+    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / z1364525045 / Stars426 / CarolBicsi"),StringView("1.2.6"),Load,Start,Stop,Unload,Update,Draw};return Ok();
 }
