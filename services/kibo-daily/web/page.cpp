@@ -240,6 +240,11 @@ string Element(const Filter& f, int index) {
     constexpr std::array ja{"無","火","風","地","木","氷","水","雷","光","闇"};
     constexpr std::array tw{"無","火","風","地","木","冰","水","雷","光","暗"};
     const auto name = Words{f}(catalog::elements[index],tw[index],ja[index]);
+    if (!f.hasArt && f.directory) {
+        constexpr std::array ids{"wu","fire","wind","earth","wood","ice","water","thunder","light","dark"};
+        return "<img class=element width=18 height=18 alt=\""+name+"\" title=\""+name+"\" src=\""+
+            string(web::guideHost)+"/images/ui/icon/petelem/tex_icon_petelem_"+ids.at(index)+".webp\" loading=lazy> ";
+    }
     if (!f.hasArt) return "<span class=elem-tag>" + name + "</span> ";
     const auto src = f.artOrigin + "/art/e" + to_string(index) + ".webp";
     return "<img class=element width=18 height=18 alt=\"" + name + "\" title=\"" + name +
@@ -648,10 +653,7 @@ string SkyLights() {
 
 // The same three wave fronts connect the cover and the reading area on every route.
 string Tide() {
-    return R"html(<svg class=tide viewBox="0 0 1400 68" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-<path opacity=".28" d="M-700 30Q-525 -2 -350 30T0 30T350 30T700 30T1050 30T1400 30T1750 30T2100 30V70H-700Z"/>
-<path opacity=".55" d="M-700 40Q-525 8 -350 40T0 40T350 40T700 40T1050 40T1400 40T1750 40T2100 40V70H-700Z"/>
-<path d="M-700 49Q-525 20 -350 49T0 49T350 49T700 49T1050 49T1400 49T1750 49T2100 49V70H-700Z"/></svg>)html";
+    return "<div class=tide aria-hidden=true><i></i><i></i><i></i></div>";
 }
 
 string Landscape(const Filter& f) {
@@ -669,7 +671,7 @@ string Landscape(const Filter& f) {
     out+="<div class=scenery aria-hidden=true><div class=painting></div><div class=mist></div>"+SkyLights()+"</div>";
     const auto greeting=say("在蓝色星原，记录每一次相遇","在藍色星原，記錄每一次相遇","星原での出会いを、ひとつずつ");
     const auto next=say("探索今日内容","探索今日內容","新着を見る");
-    out+="<div class=cover-copy><p class=imprint lang=en>AZUR PROMILIA</p>"
+    out+="<div class=cover-copy><p class=imprint lang=en><span>AZUR PROMILIA</span></p>"
          "<h1>"+title+"</h1><p class=type-line><span>"+greeting+"</span></p></div>"
          "<div class=cover-foot><a class=film-link href=#films><span>"+Icon(Glyph::Play)+"</span>"+
          say("官方影像","官方影片","公式動画")+"</a><a class=descend href=#view aria-label=\""+next+
@@ -731,8 +733,12 @@ string NavBar(const Filter& f, bool home, bool news) {
         "<div id=menus><div class=\"editions menus_items\" role=group aria-label=\""+
         say("栏目","欄目","カテゴリー")+"\">";
     auto menu=[&](const string& url, const string& text, Glyph icon, bool current) {
+        const auto art=icon==Glyph::House ? "home" : icon==Glyph::PawPrint ? "pet" : "";
+        const string image=f.directory && *art ?
+            "<img class=\"game-menu ico\" alt=\"\" width=20 height=20 src=\""+string(web::guideHost)+
+            "/images/ui/atlas/mainuiicon/tex_mainui_icon_"+art+".webp\">" : Icon(icon);
         return "<div class=menus_item><a class=site-page href=\""+url+"\""+
-            (current ? " aria-current=page" : "")+">"+Icon(icon)+"<span>"+text+"</span></a></div>";
+            (current ? " aria-current=page" : "")+">"+image+"<span>"+text+"</span></a></div>";
     };
     out+=menu(home ? "#view"s : FrontUrl(f),say("首页","首頁","ホーム"),Glyph::House,home);
     for (int source : {3,-5,12,13}) {
@@ -806,7 +812,7 @@ string Masthead(const Filter& f, bool home, bool news = false) {
             "nono-wriggle.webp');--valley:url('"+root+"sprout-valley-scenery.webp');";
         out+="\"";
     }
-    out += " class=\"" + (news ? "articles"s : home ? (f.page==2 ? "front second"s : "front"s) : "article "s+string(TopicPath(f.source)+1)) +
+    out += " class=\"" + string(f.directory ? "illustrated " : "") + (news ? "articles"s : home ? (f.page==2 ? "front second"s : "front"s) : "article "s+string(TopicPath(f.source)+1)) +
            (f.demo ? " example" : "") + "\">";
     out+="<a class=skip href=#view>"+say("跳到内容","跳到內容","本文へ")+"</a>"
         "<input id=wide class=sr type=checkbox aria-label=\""+say("宽屏阅读","寬螢幕閱讀","ワイド表示")+
@@ -1428,7 +1434,7 @@ string FieldStudy(const Stats& s) {
 struct OrbitPart {
     string label, ink;
     Number count{};
-    string note, action, link;
+    string note, action, link, example;
 };
 
 string Orbit(const Words& say, const std::vector<OrbitPart>& parts, Number total, const string& title,
@@ -1440,21 +1446,20 @@ string Orbit(const Words& say, const std::vector<OrbitPart>& parts, Number total
     const auto count=to_string(parts.size());
     string out="<figure class=orbit style=\"--slots:"+count+"\"><figcaption>"+Icon(mark)+"<span>"+title+
         "</span><strong>"+Format(total)+"</strong>"+unit+"<span class=pick-note>"+
-        say("选一项看占比","選一項看占比","項目ごとの割合")+"</span></figcaption><div class=sky-map>"
-        "<div class=scale aria-hidden=true><span>100%</span><span>75%</span><span>50%</span><span>25%</span><span>0%</span></div>";
+        say("选一项看占比","選一項看占比","項目ごとの割合")+"</span></figcaption><div class=sky-map>";
     for (std::size_t i=0;i<parts.size();++i) {
         const auto& p=parts[i];
         const auto id="orbit-"+to_string(i);
         const auto amount=Format(p.count)+unit;
         const auto share=Ratio(p.count,total);
-        const auto from=(i+.5)*400/parts.size();
-        const auto level=380-3.6*Percent(p.count,total);
-        const auto to=web::figures::Coord(level);
-        out+="<div class=orbit-part style=\"--ink:"+p.ink+";--level:"+to+"\">"
+        const auto position=web::figures::Coord(Percent(p.count,total));
+        out+="<div class=orbit-part style=\"--ink:"+p.ink+";--position:"+position+"%;--offset:"+to_string(28+i*10)+"%\">"
             "<input class=sr type=radio id="+id+" name=sector aria-label=\""+p.label+" "+amount+" · "+
             share+"\""+(i ? ""s : " checked"s)+">"
-            "<label class=stream for="+id+" aria-hidden=true>"+web::figures::Ribbon(id,from,level)+
-            "</label><i class=prism aria-hidden=true></i>"
+            "<div class=leaf><div class=folio aria-hidden=true>0"+to_string(i+1)+"  /  0"+count+"</div>"+p.example+
+            "<div class=inscription aria-hidden=true><span>"+p.label+"</span><strong>"+share+"</strong>"
+            "<small>"+amount+" / "+Format(total)+unit+"</small></div>"
+            "<div class=graduation aria-hidden=true><span>0</span><span>50</span><span>100%</span></div></div>"
             "<div class=key-row><label for="+id+"><span>"+p.label+"</span><b>"+share+"</b><small>"+amount+
             (p.note.empty() ? ""s : " · "+p.note)+"</small></label>";
         if (!p.link.empty()) out+="<a href=\""+p.link+"\" aria-label=\""+p.action+"\" title=\""+p.action+
@@ -1529,6 +1534,23 @@ string Brief(const Stats& s) {
     return out + "</section>";
 }
 
+// Only compare published rows within the selected kind. A tie must not
+// portray the first catalogue entry as the sole leader.
+template<class Rows,class Count,class Render>
+string FieldNote(const Words& say,const Rows& rows,Count count,Render render) {
+    auto best=rows.end();
+    Number high{};
+    bool tied=false;
+    for (auto it=rows.begin();it!=rows.end();++it) {
+        const auto n=count(*it);
+        if (n>high) { best=it; high=n; tied=false; }
+        else if (n==high) tied=true;
+    }
+    if (!high) return {};
+    const string badge=tied ? say("并列最多","並列最多","同率最多") : say("公开记录最多","公開記錄最多","公開数最多");
+    return render(*best,badge,Format(high));
+}
+
 string Types(const Stats& s) {
     const Words say{s.filter};
     const auto& c = s.total;
@@ -1550,7 +1572,17 @@ string Types(const Stats& s) {
             next.q.clear();
             parts.push_back({say.Kind(i),colors[i],c.counts[i],
                 Format(c.players[i])+say(" 份日报"," 份日報"," 件の日報"),
-                say("查看","查看","表示する")+say.Kind(i)+say("的物种排名","的物種排名","の種別ランキング"),Url(next,"species")});
+                say("查看","查看","表示する")+say.Kind(i)+say("的物种排名","的物種排名","の種別ランキング"),Url(next,"species"),{}});
+            if (c.counts[i] && !s.filter.species) {
+                parts.back().example=FieldNote(say,s.species,[i](const Species& r){ return r.data.counts[i]; },
+                    [&](const Species& r,const string& badge,const string& amount) {
+                        auto pick=next;
+                        pick.species=r.id;
+                        return "<a class=specimen href=\""+Url(pick,"view")+"\">"+Portrait(pick,r.id,82,true)+
+                            "<span><small>"+badge+"</small><b>"+Name(pick,r.id)+" · "+amount+
+                            say(" 只"," 隻"," 匹")+"</b></span></a>";
+                    });
+            }
         }
         std::stable_sort(parts.begin(),parts.end(),[](const auto& a,const auto& b) { return a.count>b.count; });
         out+=Orbit(say,parts,n,hatch ? say("孵出合计","孵出合計","孵化合計") : say("特殊合计","特殊合計","特殊合計"),
@@ -1863,10 +1895,7 @@ struct Frame {
 string RankStream(const Words& say,const std::vector<Frame>& days,
                   const std::vector<std::size_t>& types,bool rewards) {
     if (types.size()<2) return {};
-    const auto width=to_string(days.size()*100);
-    const auto height=to_string(types.size()*60);
-    string graph="<div class=braid><svg viewBox=\"0 0 "+width+" "+height+
-        "\" preserveAspectRatio=none aria-hidden=true>";
+    string graph="<div class=braid>";
     string selectors;
     for (std::size_t j=0;j<days.size();++j) {
         const auto slot=to_string(j);
@@ -1874,35 +1903,26 @@ string RankStream(const Words& say,const std::vector<Frame>& days,
             "\"><span>"+days[j].day.substr(5)+"</span></label>";
     }
     for (auto k:types) {
-        string curve,knots;
-        int previous=0;
+        const string ink=rewards ? rewardInk.at(k) : colors[k];
+        graph+="<div class=\"thread thread-"+to_string(k)+"\" aria-hidden=true style=\"color:"+ink+"\">";
+        double previous=0;
         for (std::size_t j=0;j<days.size();++j) {
             const auto& day=days[j];
             if (!day.series[k]) continue;
-            const int x=static_cast<int>(j)*100+50;
-            int y=30;
-            for (auto other:types) if (day.series[other]>day.series[k]) y+=60;
-            if (j && days[j-1].series[k] && ParseDate(day.day)-ParseDate(days[j-1].day)==std::chrono::days{1}) {
-                curve+="C"+to_string(x-48)+" "+to_string(previous)+" "+to_string(x-52)+" "+to_string(y)+" ";
-            } else curve+="M";
-            curve+=to_string(x)+" "+to_string(y);
-            previous=y;
-            knots+="<path d=\"M"+to_string(x)+" "+to_string(y-8)+"l6 8-6 8-6-8Z\"/>";
+            int rank=0;
+            for (auto other:types) if (day.series[other]>day.series[k]) ++rank;
+            const double level=100.*(rank+.5)/types.size();
+            if (j && days[j-1].series[k] && ParseDate(day.day)-ParseDate(days[j-1].day)==std::chrono::days{1})
+                graph+=web::figures::Interval(static_cast<int>(j)-1,previous,level);
+            graph+="<b style=\"--slot:"+to_string(j)+";top:"+web::figures::Coord(level)+"%\"></b>";
+            previous=level;
         }
-        const string ink=rewards ? rewardInk.at(k) : colors[k];
-        const auto key="silk-"+to_string(k);
-        graph+="<g class=thread-"+to_string(k)+" style=\"color:"+ink+"\">"
-            "<path id="+key+" d=\""+curve+"\" pathLength=\"100\" fill=none />"
-            "<use href=\"#"+key+"\" y=4 class=shadow />"
-            "<use href=\"#"+key+"\" class=silk />"
-            "<use href=\"#"+key+"\" y=-3 class=sheen />"
-            "<use href=\"#"+key+"\" class=glide />"
-            "<g class=knots>"+knots+"</g></g>";
+        graph+="</div>";
     }
     return "<p class=rank-key>"+say("每日排名 · 越靠上数量越多，等量并列。零值和缺日断开。",
         "每日排名 · 越靠上數量越多，等量並列。零值和缺日斷開。",
         "日別順位 · 上ほど多く、同数は同順位。ゼロと欠測日は線を切ります。")+"</p>"+
-        graph+"</svg>"+selectors+"</div>";
+        graph+selectors+"</div>";
 }
 
 // Seven published days, oldest to newest. Only the supplied observations
@@ -1967,72 +1987,33 @@ string Replay(const Words& say,std::vector<Frame> frames,bool rewards) {
     return out+RankStream(say,frames,types,rewards)+stage+"</div>"+captions+"</div></form></figure>";
 }
 
-// The front edge is the measured series. Cumulative layers use the same
-// horizontal control points, so they cannot cross or overshoot the endpoints.
-// An unpublished slot breaks the entire surface, including its light trail.
+// Each interval starts at the previous published point.
 struct FlowFigure {
-    string stroke,shade,ticks,surface,joins;
-    int start{-1},last{},slots{};
-    string prior;
-    double prevY{};
-    void Close() {
-        if (start<0) return;
-        shade+="L"+to_string(last)+" 105H"+to_string(start)+"Z";
-        start=-1;
-    }
+    string intervals,ticks;
+    int slots{};
+    double previous{};
+    bool linked{};
     void Add(string_view label,Number value,Number peak,const string& detail,const string& href={}) {
-        const int x=slots++*40+20;
+        ++slots;
         const double level=105.-.92*Percent(value,peak);
         const auto y=web::figures::Coord(level);
         ticks+=href.empty() ? "<span" : "<a href=\""+href+"\"";
         if (detail.empty()) {
-            Close();
+            linked=false;
             ticks+=" class=unpublished";
         } else {
-            string p;
-            if (start<0) {
-                start=x;
-                p="M"+to_string(x)+" "+y;
-            } else {
-                // Extrude each measured interval into the page. Reversing
-                // its cubic closes the far edge without spanning a missing day.
-                p="C"+to_string(last+17)+" "+prior+" "+to_string(x-17)+" "+y+" "+to_string(x)+" "+y;
-                const auto delta=web::figures::Coord(prevY-level);
-                surface+="M"+to_string(last)+" "+prior+p+"l16 -11c-17 0 -23 "+delta+" -40 "+delta+"Z";
-            }
-            joins+="M"+to_string(x)+" "+y+"l16 -11";
-            last=x;
-            prior=y;
-            prevY=level;
-            stroke+=p;
-            shade+=p;
+            if (linked) intervals+=web::figures::Interval(slots-2,previous,level*100/112);
+            previous=level*100/112;
+            linked=true;
             ticks+=" data-point=\""+detail+"\" style=\"--level:"+y+"\"";
             if (peak && value==peak) ticks+=" class=peak";
         }
         ticks+="><i></i><small>"+string(label)+"</small>"+(href.empty() ? "</span>" : "</a>");
     }
-    string Print(const string& key) {
-        Close();
-        const auto width=to_string(slots*40);
-        auto url=[&](const string& kind) { return "\"url(#"+key+kind+")\""; };
+    string Print() const {
         return "<div class=\"hour-chart current"+string(slots==30 ? " by-day" : "")+
-          "\" style=\"--slots:"+to_string(slots)+"\" aria-hidden=true><svg viewBox=\"0 0 "+width+" 112\" preserveAspectRatio=none>"
-          "<defs><linearGradient id="+key+"-sea x2=\"0%\" y2=\"100%\">"
-          "<stop stop-color=\"var(--crest)\"/><stop offset=\".32\" stop-color=\"var(--deep-water)\" stop-opacity=\".75\"/>"
-          "<stop offset=\".84\" stop-color=\"var(--deep-water)\" stop-opacity=\".14\"/>"
-          "<stop offset=\"1\" stop-color=\"var(--crest)\" stop-opacity=\".035\"/></linearGradient>"
-          "<linearGradient id="+key+"-ice><stop stop-color=\"var(--crest)\"/><stop offset=\".5\" stop-color=\"var(--skyline)\"/>"
-          "<stop offset=\"1\" stop-color=\"var(--crest)\"/></linearGradient>"
-          "<path id="+key+"-face d=\""+shade+"\"/><path id="+key+"-edge d=\""+stroke+"\" pathLength=\"1000\"/></defs>"
-          "<use href=\"#"+key+"-face\" x=16 y=-11 fill="+url("-sea")+" opacity=\".36\"/>"
-          "<use href=\"#"+key+"-edge\" x=16 y=-11 stroke="+url("-ice")+" fill=none stroke-width=\"1\"/>"
-          "<path d=\""+surface+"\" fill="+url("-ice")+" opacity=\".76\"/>"
-          "<path class=depth-grid d=\""+joins+"\" fill=none stroke=\"var(--pearl)\"/>"
-          "<use href=\"#"+key+"-edge\" x=11 y=-7.56 stroke=\"var(--pearl)\" class=wave-glass fill=none stroke-width=\"1.1\"/>"
-          "<use href=\"#"+key+"-face\" fill="+url("-sea")+"/>"
-          "<use href=\"#"+key+"-edge\" stroke="+url("-ice")+" class=wave-edge fill=none stroke-width=\"2.7\"/>"
-          "<use href=\"#"+key+"-edge\" class=flow-light fill=none stroke-width=\"2.2\"/>"
-          "</svg>"+ticks+"</div>";
+          "\" style=\"--slots:"+to_string(slots)+"\" aria-hidden=true><div class=water>"+
+          intervals+"</div>"+ticks+"</div>";
     }
 };
 
@@ -2065,7 +2046,7 @@ string DailyFlow(const Words& say,const Days& days,ReadCount read) {
         say("近 30 天的公开记录","近 30 天的公開記錄","直近 30 日の公開データ")+"</strong><span>"+
         to_string(active)+say(" 个公开日"," 個公開日"," 日分")+"</span><b>"+
         say("单日最高","單日最高","1 日の最高値")+" · "+date.substr(5)+" · "+Format(maximum)+unit+
-        "</b></div>"+flow.Print("day")+"</article>";
+        "</b></div>"+flow.Print()+"</article>";
 }
 
 string Trend(const Stats& s) {
@@ -2590,7 +2571,7 @@ string ClockPlot(const Words& say,const ClockBlock& points,int basis) {
             details+="</span></li>";
         }
     }
-    out+=figure.Print("clock"+to_string(peak->world)+"-"+to_string(basis))+"<details><summary>"+say("按小时查看只数、日报与类型","按小時查看隻數、日報與類型","時刻別の個体数・日報数・タイプ")+
+    out+=figure.Print()+"<details><summary>"+say("按小时查看只数、日报与类型","按小時查看隻數、日報與類型","時刻別の個体数・日報数・タイプ")+
          "</summary><ol class=hour-table>"+details+"</ol></details></article>";
     return out;
 }
@@ -2795,12 +2776,23 @@ string DrawPoint(string label,Number n,Number base,string_view color="#397ad3") 
 }
 
 // One consistent rarity palette for the result, the pool list and the daily replay.
-string RarityWheel(const Words& say,const DrawGroup& row) {
+string RarityWheel(const Words& say,const DrawStudy& study) {
+    const auto& row=study.total;
     const bool memory=say.f.source==13;
     std::vector<OrbitPart> parts;
     for (int i:{4,3,2,1,0}) if (i>=2 || row.rarity[i] || (!memory && !i)) {
         const auto label=memory && i>=2 ? to_string(i+1)+"★" : DrawRarity(say,i);
-        parts.push_back({label,rewardInk[i],row.rarity[i],{},{},{}});
+        parts.push_back({label,rewardInk[i],row.rarity[i],{},{},{},{}});
+        if (!row.rarity[i] || say.f.item) continue;
+        parts.back().example=FieldNote(say,study.items,[i](const DrawGroup& r){ return r.rarity[i]; },
+            [&](const DrawGroup& r,const string& badge,const string& amount) {
+                auto pick=say.f;
+                pick.category=r.category;
+                pick.item=r.item;
+                return "<a class=specimen href=\""+Url(pick,"draws")+"\">"+DrawThumb(say,r.category,r.item)+
+                    "<span><small>"+badge+"</small><b>"+DrawName(say,r.category,r.item)+" · "+amount+
+                    say(" 次"," 次"," 回")+"</b></span></a>";
+            });
     }
     std::stable_sort(parts.begin(),parts.end(),[](const auto& a,const auto& b) { return a.count>b.count; });
     auto wheel=Orbit(say,parts,row.pulls,
@@ -2886,7 +2878,7 @@ string MemoryStudy(const Stats& s) {
     if (!total.pulls) return out+Empty(say("暂无可公开的拆封记录","暫無可公開的拆封記錄","公開できる開封記録はありません"),
         say("同一天每组需至少 5 份日报，可切换日期或记忆种类。","同一天每組需至少 5 份日報，可切換日期或記憶種類。",
             "同日・同一グループの日報が 5 件以上必要です。日付または記憶の種類を変更してください。"))+"</section>";
-    out+=RarityWheel(say,total)+"<div class=\"draw-lists sample-base\"><div><h3>"+say("已公开结果","已公開結果","公開された結果")+"</h3><ul>";
+    out+=RarityWheel(say,s.draws)+"<div class=\"draw-lists sample-base\"><div><h3>"+say("已公开结果","已公開結果","公開された結果")+"</h3><ul>";
     out+="<li><span>"+say("拆封总数","拆封總數","開封総数")+"</span><strong>"+Format(total.denominator)+"</strong></li>";
     out+="<li><span>"+say("参与日报","參與日報","日報数")+"</span><strong>"+Format(total.reports)+"</strong></li>";
     if (f.item) out+=DrawPoint(say("灵子占比","靈子佔比","アニマの割合"),total.pulls,total.denominator);
@@ -2984,7 +2976,7 @@ string DrawOverview(const Stats& s) {
         card(say("平均 SSR 间隔","平均 SSR 間隔","SSR の平均間隔"),
             known ? Decimal(double(row.gapSum)/double(known),2) : "—"s,
             Format(known)+say(" 次已知间隔"," 次已知間隔"," 件の判明分"))+"</div>";
-    out+=RarityWheel(say,row);
+    out+=RarityWheel(say,s.draws);
     out+="<div class=\"draw-lists sample-base\"><div><h3>"+say("SSR 结果","SSR 結果","SSR 内訳")+"</h3><ul>"+
         DrawPoint("UP",row.featured[2],ssr,"#168882")+
         DrawPoint(say("歪","歪","すり抜け"),row.featured[1],ssr,"#d77848")+
@@ -3090,7 +3082,7 @@ string DrawTime(const Stats& s) {
             figure.Add(label.substr(0,2),row ? row->pulls : 0,peak->pulls,
                        row ? label+" · "+Format(row->pulls)+" / "+Format(row->denominator) : ""s);
         }
-        out+=figure.Print("draw")+"<details><summary>"+(f.source==13 ? say("每小时拆封次数与星级","每小時拆封次數與星級","時間帯別の開封数・レア度") : f.category ?
+        out+=figure.Print()+"<details><summary>"+(f.source==13 ? say("每小时拆封次数与星级","每小時拆封次數與星級","時間帯別の開封数・レア度") : f.category ?
             say("每小时抽数 / 同池总抽数","每小時抽數 / 同池總抽數","時間別の回数 / 総回数"):
             say("每小时抽数与稀有度","每小時抽數與稀有度","時間別の回数とレア度"))+
             "</summary>"+table(d.hours)+"</details></article>";

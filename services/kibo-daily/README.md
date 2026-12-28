@@ -415,7 +415,7 @@ export KIBO_PUBLIC_ART=/srv/kibo/approved-art
 docker compose -f compose.yaml -f compose.art.yaml --profile https up -d --build
 ```
 
-服务启动时只登记普通非空图片文件，扩展名限 `.webp`、`.png`、`.jpg`、`.svg`，不接受上传。目录中所有符合条件的图片均能按路径访问。若无外部图片源且未找到完整的头像、属性和背景清单，页面自动使用无图布局。修改图片后重启应用更新清单。
+服务启动时只登记普通非空图片文件，扩展名限 `.webp`、`.png`、`.jpg`，不接受上传。目录中所有符合条件的图片均能按路径访问。若无外部图片源且未找到完整的头像、属性和背景清单，页面自动使用无图布局。修改图片后重启应用更新清单。
 
 ## 仅本机开发
 

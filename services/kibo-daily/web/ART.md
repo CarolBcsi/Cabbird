@@ -31,7 +31,11 @@
 
 ## 图形和动效
 
-分类曲线左侧列出各项数量和占比，右侧共用百分比刻度。选中标签可在重叠处突出对应的曲线。时间图按公开日或小时绘制，断点表示没有可公开的值。逐日回放只比较有公开数据的日期。数据和坐标由 C++ 生成，SVG 与 CSS 在浏览器内绘制。图形参考[动廊](https://donglang.linter.top/library/)和 [SVGAnimate](https://svganimate.ai/zh/tools/data-visualization-animation) 的运动表现，自行实现，不加载第三方组件。参照[动廊学习区](https://donglang.linter.top/library/?view=learn)的交互对比，导航只移动图标，图像的倾斜与曲线的高光均限制在内容内部。读数和点击区域固定，使用系统指针。
+翻页图鉴显示本组数量和分母，书页上的星形游标按真实百分比定位。选中类别可查看该类公开行中记录最多的一项，并列时标明并列，只展示一项。各物种有效天数可不同。物种、角色和灵子沿用图鉴 ID 匹配，缺少对应图像时只使用文字或类别符号。时间图按公开日或小时绘制，缺失值断开，排名相等的点重合。几何坐标由 C++ 输出，浏览器用 CSS 投影，关闭脚本仍可阅读和翻页。
+
+插画版从[日服官网](https://azurpromilia.jp/)公开资源加载星纹和纸纹，从[攻略 Wiki](https://azurpromiliawiki.net/zh-cn/kibo/)使用叶狐、看板角色和林地插图，从[日文图鉴](https://promilia.ennead.cc/ja/kibo)加载游戏菜单与元素徽记。装饰角色不代表统计样本。其余功能图标沿用 Lucide Static 1.96.0 字体的 23 个字形子集，见 [Lucide 许可](lucide.LICENSE)。站外图源可能随版本调整。
+
+用[动廊动效库](https://donglang.linter.top/library/)和[学习对比](https://donglang.linter.top/library/?view=learn)检验动作的用途。首页题签用字符解码，副题逐字显示，文章标题用遮罩与扫光。分类页借鉴[立体书](https://donglang.linter.top/effects/book-3d/)，正文用滚动揭示、目录联动与行列高亮。导航、搜索、按钮、图像和页尾分别用局部反馈。没有嵌入外站运行代码。
 
 同源 [motion.js](motion.js) 负责图内光照、导航图标吸附、指针与焦点所在列的联动和离屏休眠。页面安全策略仅允许同源脚本。指针位置只在当前页面短暂参与绘制，不写入存储或发送。关闭脚本后仍可选日期、切换分类、展开明细。减少动态效果时保留静态读数。
 

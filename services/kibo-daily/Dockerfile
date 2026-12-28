@@ -21,7 +21,7 @@ RUN mkdir -p include/nlohmann notices \
 COPY main.cpp *.hpp ./
 COPY web/page.cpp web/*.hpp ./web/
 COPY web/lucide.LICENSE web/solitude.LICENSE web/journal.LICENSE ./notices/
-COPY web/journal-v1.woff2 web/motion.js ./web/
+COPY web/journal-v1.woff2 web/lucide-v1.woff2 web/motion.js ./web/
 RUN mkdir -p web/art && g++ -std=c++20 -O2 -pthread -DKIBO_WITH_GUIDES=1 -DKIBO_SAMPLE_IMPORT=1 -Iinclude -I/usr/include/postgresql \
     main.cpp web/page.cpp -lpq -lcurl -lcrypto -lpng -lwebp -lz -o /kibo-daily
 
@@ -32,7 +32,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY --from=build /kibo-daily /app/kibo-daily
 COPY --from=build /src/notices /usr/share/doc/kibo-daily
-COPY --from=build /src/web/journal-v1.woff2 /src/web/motion.js /app/web/
+COPY --from=build /src/web/journal-v1.woff2 /src/web/lucide-v1.woff2 /src/web/motion.js /app/web/
 COPY --from=build /src/web/art /app/web/art
 ENV BIND_ADDRESS=0.0.0.0 PORT=10000
 USER 65532:65532
@@ -52,7 +52,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY --from=standalone-build /kibo-standalone /kibo-daily /app/
 COPY --from=build /src/notices /usr/share/doc/kibo-daily
-COPY --from=build /src/web/journal-v1.woff2 /src/web/motion.js /app/web/
+COPY --from=build /src/web/journal-v1.woff2 /src/web/lucide-v1.woff2 /src/web/motion.js /app/web/
 COPY deploy/standalone.conf deploy/standalone.sql deploy/init.sql deploy/pg_hba.conf /app/
 ENV BIND_ADDRESS=0.0.0.0 PORT=10000 HTTP_WORKERS=3 DB_WARN_MIB=246 KIBO_VOLUME_PATH=/var/lib/kibo KIBO_MIN_FREE_MIB=96 KIBO_DB_LIMIT_MIB=260
 USER 0

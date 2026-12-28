@@ -81,7 +81,7 @@ public:
         const fs::path root{"web/art"};
         if (!fs::is_directory(root) || fs::is_symlink(root)) return;
         const std::map<std::string, std::string> types{{".webp", "image/webp"}, {".png", "image/png"},
-                                                      {".jpg", "image/jpeg"}, {".svg", "image/svg+xml"}};
+                                                      {".jpg", "image/jpeg"}};
         for (const auto& item : fs::recursive_directory_iterator(root)) {
             if (item.is_symlink() || !item.is_regular_file() || !item.file_size()) continue;
             auto type = types.find(item.path().extension().string());
@@ -291,6 +291,11 @@ int Run() {
     server.Get(R"(/assets/journal-v1\.woff2)", [](const Request&, Response& res) {
         res.set_header("Cache-Control","public, max-age=31536000, immutable");
         res.set_file_content("web/journal-v1.woff2","font/woff2");
+    });
+
+    server.Get(R"(/assets/lucide-v1\.woff2)", [](const Request&, Response& res) {
+        res.set_header("Cache-Control","public, max-age=31536000, immutable");
+        res.set_file_content("web/lucide-v1.woff2","font/woff2");
     });
 
     server.Get("/assets/kibo.css", web::Stylesheet);

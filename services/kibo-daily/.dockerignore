@@ -11,6 +11,7 @@ web/*
 !web/solitude.LICENSE
 !web/journal.LICENSE
 !web/journal-v1.woff2
+!web/lucide-v1.woff2
 web/art/
 !deploy/
 deploy/*
