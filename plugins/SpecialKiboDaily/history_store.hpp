@@ -19,12 +19,14 @@ void SealDay(Context& c, const std::string& today, bool online) {
         c.ledger.total || c.ledger.normalKills || c.ledger.eliteKills || c.ledger.bossKills;
     const bool seal = recorded && skd_share::EligibleDay(date, today) && !c.history.days.contains(date);
     if (seal) {
-        const bool verified = baseline && c.dayZone != 99 && skd_share::KnownClient(c.client) && !book.unreadable;
+        const bool verified = baseline && !c.LocalOnly(date) && c.dayZone != 99 &&
+            skd_share::KnownClient(c.client) && !book.unreadable;
         book.Refresh(date, c.clock.Now(), verified ? c.dayZone : 99, true);
         if (const auto* early = book.Early(date); early && early->earlyOrigin != skd_share::Origin)
             book.reports.at(date).rejected = true;
         if (!verified && book.reports.contains(date)) book.reports.at(date).zone = 99;
     }
+    const auto excluded = book.excludedCounts;
     book.Roll(today, date, c.clock.Now(), online);
     auto closed = book.reports.extract(date);
     c.openings.Plan(skd_share::RewardSource::Memories, today);
@@ -32,6 +34,7 @@ void SealDay(Context& c, const std::string& today, bool online) {
 
     auto summary = std::make_shared<skd_share::DaySummary>();
     summary->memories.swap(c.memories);
+    summary->excluded = excluded;
     summary->baseline = baseline;
     summary->exact = c.ledger.exact;
     summary->ordinary = {c.normalCaptures.size(), c.eggCaptures.size(), c.unknownCaptures.size()};
@@ -90,6 +93,8 @@ void ClearToday(DailyRecords& day) {
     book.totals.clear();
     book.ignoredWild = book.wild.size();
     book.ignoredDefeats = book.defeats.size();
+    book.excluded.reset();
+    book.excludedCounts = {};
     book.survey = {};
     if (book.Early(day.ledger.date)) {
         auto& report = book.reports.at(day.ledger.date);
@@ -249,7 +254,7 @@ struct HistoryWrite {
         return true;
     }
 
-    CabbirdStatusV1 Save(Context& c, const std::string& key, const skd_share::Book& book) {
+    CabbirdStatusV1 Save(Context& c, const std::string& key, DailyRecords& journal) {
         if (!snapshot.revision) return Ok();
         for (const auto& [date, rows] : details) {
             DailyRecords::Segments parts{};
@@ -265,7 +270,8 @@ struct HistoryWrite {
             const auto status = WritePlayer(c, HistoryPath(key, date), parts, ArchiveBytes(skd_share::SerializeDay(date, *day)));
             if (!Succeeded(status)) return status;
         }
-        const auto status = WritePlayer(c, HistoryPath(key), indexParts, snapshot.Index(c.client, book));
+        journal.archiveIndex = std::make_shared<const std::string>(snapshot.Index(c.client, journal.community));
+        const auto status = WritePlayer(c, HistoryPath(key), indexParts, *journal.archiveIndex);
         published = Succeeded(status);
         return status;
     }
@@ -322,9 +328,12 @@ bool ReadHistory(Context& c, const std::string& key, AccountRecords& records) {
     const auto path = HistoryPath(key);
     const auto state = ReadState(c.storage, path, buffer);
     if (state == StateRead::Failed) return false;
-    if (state == StateRead::Present) {
+    const bool recover = state == StateRead::Missing && records.archiveIndex;
+    if (state == StateRead::Present || recover) {
+        // The separately published index always wins, including pending
+        // deletions. A missing index can be rebuilt from the last journal.
         DailyRecords page;
-        auto index = nlohmann::json::parse(buffer);
+        auto index = nlohmann::json::parse(recover ? *records.archiveIndex : buffer);
         if (!ReadSegments(c, path, page, index) || index.at("version") != 1 ||
             index.at("client") != c.client || !index.at("dates").is_object()) return false;
         records.indexParts = page.segments;
@@ -342,6 +351,8 @@ bool ReadHistory(Context& c, const std::string& key, AccountRecords& records) {
             index.at("limitedUntil").get_to(book.limitedUntil);
         }
         history.saved = history.revision = 1;
+        if (recover) ++history.revision;
+        else records.archiveIndex = std::make_shared<const std::string>(index.dump());
         if (index.contains("drawExcluded")) index.at("drawExcluded").get_to(history.drawExcluded);
         if (index.contains("sentDates")) index.at("sentDates").get_to(history.sentDates);
         if (index.contains("removing")) index.at("removing").get_to(history.removing);

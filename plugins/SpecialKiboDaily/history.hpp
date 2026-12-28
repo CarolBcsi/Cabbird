@@ -9,6 +9,7 @@ struct DaySummary {
     Report report;
     std::array<std::uint64_t, 5> exact{};
     std::array<std::uint64_t, 3> ordinary{}, kills{};
+    std::array<std::uint64_t, 2> excluded{};
     bool baseline{}, details{}, unreadable{};
 };
 
@@ -75,7 +76,7 @@ inline std::string SerializeDay(std::string_view date, const DaySummary& day) {
     if (!report.pairs.empty()) snapshot["pairs"] = report.pairs;
     if (!report.focus.empty()) snapshot["focus"] = report.focus;
     return nlohmann::json{{"version", 1}, {"day", date}, {"summary", std::move(snapshot)},
-        {"memories", day.memories}, {"exact", day.exact}, {"ordinary", day.ordinary}, {"kills", day.kills},
+        {"memories", day.memories}, {"exact", day.exact}, {"ordinary", day.ordinary}, {"kills", day.kills}, {"excluded", day.excluded},
         {"baseline", day.baseline}, {"details", day.details}}.dump();
 }
 
@@ -96,6 +97,7 @@ inline std::shared_ptr<const DaySummary> ParseDay(const std::string& date, nlohm
     doc.at("exact").get_to(result->exact);
     doc.at("ordinary").get_to(result->ordinary);
     doc.at("kills").get_to(result->kills);
+    if (doc.contains("excluded")) doc.at("excluded").get_to(result->excluded);
     doc.at("baseline").get_to(result->baseline);
     doc.at("details").get_to(result->details);
     return result;

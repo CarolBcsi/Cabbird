@@ -549,6 +549,8 @@
     "draw.pool.pick": "{0} · 切换卡池",
     "draw.pool.close": "{0} · 收起卡池",
     "nav.variant": "奇波类型",
-    "nav.full_community": "社区分享"
+    "nav.full_community": "社区分享",
+    "history.excluded": "旧记录中有 {0} 只特殊、{1} 只普通无法确认死亡，已从统计和上传中排除",
+    "history.missing_today": "未找到原存档，为避免重复上传，新记录仅保存在本地，直至服务器时间次日 04:00"
   }
 }

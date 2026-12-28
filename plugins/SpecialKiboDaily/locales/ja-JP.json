@@ -549,6 +549,8 @@
     "draw.pool.pick": "{0} · ガチャ切替",
     "draw.pool.close": "{0} · 閉じる",
     "nav.variant": "キボの種類",
-    "nav.full_community": "コミュニティ"
+    "nav.full_community": "コミュニティ",
+    "history.excluded": "旧記録の特殊 {0} 体、通常 {1} 体は死亡を確認できないため、集計と送信から除外",
+    "history.missing_today": "元の記録が見つかりません · 二重送信を防ぐため、次のサーバー時刻 04:00 までは端末内にのみ保存します"
   }
 }

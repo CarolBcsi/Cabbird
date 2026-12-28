@@ -74,6 +74,7 @@ struct HistoryView {
     } remove;
     struct Range {
         Volume all;
+        std::array<std::uint64_t, 2> excluded{};
         std::map<int, Volume> species;
 
         std::vector<std::pair<std::size_t, Volume>> trend;
@@ -144,6 +145,7 @@ struct HistoryView {
     std::map<int, std::string> species, eggs, factors, souls;
     skd_share::Memories liveMemories;
     skd_share::Report live;
+    std::array<std::uint64_t, 2> liveExcluded{};
     Range range;
     int lastDays{-2}, kind{-1}, pet{}, egg{}, mask{-2}, source{}, sort{};
     std::size_t page{}, datePage{}, hourCapacity{};
@@ -180,7 +182,12 @@ struct HistoryView {
             if (entry.status == Receipt::Sent) ++range.sent;
             if (entry.status == Receipt::Blocked || entry.status == Receipt::Pending) ++range.pending;
             if (memoryOnly) range.trend.emplace_back(i, Volume{});
-            else range.Add(i, entry.closed ? entry.closed->report : live);
+            else {
+                range.Add(i, entry.closed ? entry.closed->report : live);
+                const auto& excluded = entry.closed ? entry.closed->excluded : liveExcluded;
+                range.excluded[0] += excluded[0];
+                range.excluded[1] += excluded[1];
+            }
             for (const auto& [key, count] : entry.closed ? entry.closed->memories : liveMemories)
                 if (count > 0) range.memories[key] += count;
         }

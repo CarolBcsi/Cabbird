@@ -6,13 +6,14 @@ struct CommunityView {
     bool ready{}, joined{}, busy{}, damaged{}, unsaved{}, conflict{}, overflow{};
     bool synced{}, correctZone{};
     bool early{}, earlySent{}, earlyCleared{}, earlyConflict{}, earlyLimit{}, earlySiteChanged{};
-    bool earlyBusy{}, earlyBlocked{};
+    bool earlyBusy{}, earlyBlocked{}, localOnly{};
     unsigned earlyStatus{};
     std::string today;
     std::int64_t earlyAt{}, earlyRetry{};
     int pending{}, zone{}, matchedCaptures{};
     std::int64_t now{}, next{};
     std::array<std::array<int, 2>, 10> counts{};
+    std::array<std::uint64_t, 2> excluded{};
     std::array<int, 2> graded{}, crowned{}, axes{}, hatchGrades{}, hatchCrowns{}, hatchAxes{};
     std::string lastDay;
     std::int64_t lastAt{}, limitedUntil{};
@@ -36,10 +37,12 @@ CommunityView ReadCommunity(Context& c) {
     const auto& book = c.community;
     view.damaged = book.unreadable.has_value();
     view.matchedCaptures = book.matchedCaptures;
+    view.excluded = book.excludedCounts;
     view.unsaved = c.storageError || c.settingsError;
     view.busy = c.sending || c.manual || c.earlyRequested || c.rewardRequest.has_value();
     view.earlyBusy = c.earlyRequested || (c.sending && !c.rewardPost && c.post && !c.post->earlyId.empty());
-    view.earlyBlocked = c.deleteStatus == 1 || book.totals.empty() ||
+    view.localOnly = c.LocalOnly(view.today);
+    view.earlyBlocked = view.localOnly || c.deleteStatus == 1 || book.totals.empty() ||
         c.history.days.contains(view.today) || c.history.sentDates.contains(view.today) ||
         !skd_share::ValidTotals(book.totals);
     view.earlyRetry = book.limitedUntil;
@@ -165,6 +168,7 @@ bool DrawEarlyConfirm(const CabbirdUiServiceV1* ui, Context& c) {
     const auto ordinary = std::to_string(view.counts[7][0]);
     const std::string_view ordinaryArgs[]{ordinary};
     line(c.text.Format("field.ordinary", "Ordinary defeats {0}", ordinaryArgs));
+    DrawExcludedDeaths(ui, c, view.excluded);
     if (view.matchedCaptures) {
         const auto count = std::to_string(view.matchedCaptures);
         const std::string_view values[]{count};
@@ -343,6 +347,7 @@ void DrawCommunity(const CabbirdUiServiceV1* ui, Context& c) {
         line(c.text.Text("share.login", "Log in and let the inventory load before sharing."));
         return;
     }
+    if (view.localOnly) DrawMissingJournal(ui, c);
     if (view.damaged) {
         line(c.text.Text("share.damaged", "Sharing paused. The saved summary could not be read. Your journal is intact."));
         return;

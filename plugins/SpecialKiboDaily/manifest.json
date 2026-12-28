@@ -1,11 +1,11 @@
 {
   "schemaVersion": 2,
-  "id": "local.special-kibo-daily",
+  "id": "cabbird.special-kibo-daily",
   "name": "Azur Daily",
   "description": "Tracks wild Kibos, hatches and draw history. Kibo summaries are shared anonymously by default at the 04:00 server cutoff. Draw sharing is optional.",
   "author": "z1364525045 / Stars426 / Sakuya / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.4.1",
+  "version": "1.4.3",
   "entry": "plugin.dll",
   "api": {
     "major": 1,
@@ -68,6 +68,10 @@
       "id": "cabbird.profile",
       "minVersion": 1,
       "optional": true
+    },
+    {
+      "id": "cabbird.json",
+      "minVersion": 1
     }
   ],
   "capabilities": [

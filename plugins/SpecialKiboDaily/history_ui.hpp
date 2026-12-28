@@ -53,6 +53,7 @@ bool RefreshHistory(Context& c, HistoryView& v, bool memoryOnly) {
             v.eggs = c.eggNames;
             v.liveRevision = c.todayRevision;
             v.live.totals = c.community.totals;
+            v.liveExcluded = c.community.excludedCounts;
             v.live.field = c.community.survey.Stats();
             v.live.pairs = c.community.survey.Pairs();
             v.live.focus = c.community.survey.Focus();
@@ -161,6 +162,7 @@ struct HistoryPanel {
     void Overview() const {
         const auto& stats = v.range.all;
         Summary(stats);
+        DrawExcludedDeaths(ui, c, v.range.excluded);
         if (v.range.trend.size() > 1) {
             const auto sent = std::to_string(v.range.sent), pending = std::to_string(v.range.pending);
             const std::string_view receipts[]{sent, pending};

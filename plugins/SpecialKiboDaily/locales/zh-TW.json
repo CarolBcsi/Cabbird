@@ -549,6 +549,8 @@
     "draw.pool.pick": "{0} · 切換卡池",
     "draw.pool.close": "{0} · 收起卡池",
     "nav.variant": "奇波類型",
-    "nav.full_community": "社群分享"
+    "nav.full_community": "社群分享",
+    "history.excluded": "舊紀錄中有 {0} 隻特殊、{1} 隻普通無法確認死亡，已從統計和上傳中排除",
+    "history.missing_today": "找不到原存檔，為避免重複上傳，新紀錄僅存於本機，直到伺服器時間次日 04:00"
   }
 }

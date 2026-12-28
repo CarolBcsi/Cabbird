@@ -167,7 +167,7 @@ bool RequestEarly(Context& c, const std::string& today, std::uint64_t epoch, boo
     if (!skd_share::KnownClient(c.client) || epoch != c.shareEpoch ||
         !ShareReady(c) || c.ledger.date != today || c.dayZone != c.clock.zone ||
         c.earlyRequested || c.manual || c.sending || c.storageError || c.deleteStatus == 1 ||
-        c.community.unreadable || c.history.days.contains(today) || c.history.sentDates.contains(today) ||
+        c.LocalOnly(today) || c.community.unreadable || c.history.days.contains(today) || c.history.sentDates.contains(today) ||
         c.community.limitedUntil > c.clock.Now()) return false;
     auto& book = c.community;
     const auto* previous = book.Early(today);

@@ -166,6 +166,7 @@ struct EncounterStats {
         }
     };
     Row all;
+    std::array<std::uint64_t, 2> excluded{};
     bool scanned{};
     std::optional<std::array<int, 4>> field;
     std::vector<std::array<int, 4>> pairs;
@@ -173,6 +174,7 @@ struct EncounterStats {
     std::map<int, Row> species;
     void Read(const Context& c) {
         scanned = c.community.initialScanDone;
+        excluded = c.community.excludedCounts;
         field = c.community.survey.Stats();
         pairs = c.community.survey.Pairs();
         focus = c.community.survey.Focus();
@@ -282,6 +284,7 @@ std::string MomentLabel(Context& c, int source, int basis) {
 void DrawField(const CabbirdUiServiceV1* ui, Context& c, const EncounterStats& stats) {
     const auto line = [&](const std::string& value) { DailyLine(ui, StringView(value)); };
     DrawRoundCounts(ui, c, stats.all);
+    DrawExcludedDeaths(ui, c, stats.excluded);
     if (DailyButton(ui, c.text.Text("hour.today", "Compare today's hours") + "##skd-today-hours", false)) {
         auto& view = c.historyView;
         view.pet = 0;

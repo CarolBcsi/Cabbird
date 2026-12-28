@@ -393,6 +393,9 @@ inline std::int64_t Now() {
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
+// Kept in the local journal so a late catch can also undo its grade counter.
+enum class KillKind : char { Legacy = '-', Normal = 'N', Elite = 'E', Boss = 'B', Unknown = 'C', Poll = 'P' };
+
 struct Book {
     // Only current-day, post-baseline acquisitions, independent of the UI
     // filters. GUIDs stay in the local account document for deduplication.
@@ -403,7 +406,15 @@ struct Book {
         Aptitudes aptitude;
         Place place{};
     };
-    struct Encounter { std::uint64_t world, uuid; int species, special; std::uint64_t spawn; int source; std::uint64_t actor{}; int minute{-1}; };
+    struct Encounter {
+        std::uint64_t world, uuid;
+        int species, special;
+        std::uint64_t spawn;
+        int source;
+        std::uint64_t actor{};
+        int minute{-1};
+        KillKind proof{KillKind::Legacy};
+    };
     struct Moment { int world, minute, basis; };
     std::map<std::uint64_t, Moment> moments;
     std::map<std::pair<int, int>, int> watched;
@@ -491,6 +502,10 @@ struct Book {
     using Index = std::map<EventId, std::size_t>;
     std::map<std::uint64_t, Acquisition> observations;
     std::vector<Encounter> wild, defeats;
+    // Pre-check journals mixed unloading with real deaths. Retain their
+    // evidence locally until rollover, outside live indexes and wire rows.
+    std::shared_ptr<const nlohmann::json> excluded;
+    std::array<std::uint64_t, 2> excludedCounts{};
     // A clear keeps the identity prefix only through the next 04:00.
     std::size_t ignoredWild{}, ignoredDefeats{};
     // Only the live book touches its index. Worker copies the linear event
@@ -642,11 +657,12 @@ struct Book {
         defeats.pop_back();
     }
 
-    bool CapturedTarget(std::uint64_t target) {
+    bool CapturedTarget(std::uint64_t target, KillKind* removed = nullptr) {
         if (!target || !captureTargets.insert(target).second) return false;
         for (auto i = defeats.size(); i > ignoredDefeats; --i) {
             const auto& row = defeats[i - 1];
             if ((row.actor ? row.actor : row.uuid) == target) {
+                if (removed) *removed = row.proof;
                 RemoveDefeat(i - 1);
                 break;
             }
@@ -759,6 +775,8 @@ struct Book {
         wild.clear();
         wildIndex.reset();
         defeats.clear();
+        excluded.reset();
+        excludedCounts = {};
         captureTargets.clear();
         legacyDefeats = false;
         defeatIndex.reset();
@@ -932,6 +950,11 @@ inline nlohmann::json LocalState(const Book& book) {
             {"defeats", events(book.defeats)}, {"initialScanDone", book.initialScanDone}, {"survey", book.survey.Save()}, {"origin", book.origin},
             {"joined", book.joined}, {"reports", std::move(reports)}, {"lastAt", book.lastAt},
             {"lastDay", book.lastDay}, {"lastStatus", book.lastStatus}, {"limitedUntil", book.limitedUntil}};
+    std::string checks;
+    checks.reserve(book.defeats.size());
+    for (const auto& e : book.defeats) checks.push_back(static_cast<char>(e.proof));
+    state["defeatChecks"] = std::move(checks);
+    if (book.excluded) state["excluded"] = *book.excluded;
     if (!book.legacyDefeats) state["captureTargets"] = book.captureTargets;
     if (!book.legacyWaves) state["activeMaps"] = book.activeMaps;
     if (!book.moments.empty()) {
@@ -946,7 +969,7 @@ inline nlohmann::json LocalState(const Book& book) {
     return state;
 }
 
-inline Book Restore(const nlohmann::json& doc) {
+inline Book Restore(const nlohmann::json& doc, const std::string& activeDay = {}) {
     try {
         const auto require = [](bool valid) {
             if (!valid) throw std::runtime_error("Invalid local daily sharing data");
@@ -1029,6 +1052,11 @@ inline Book Restore(const nlohmann::json& doc) {
                                         row.size() >= 6 ? number(row[5]) : 0));
                 if (row.size() == 7) book.defeats.back().actor = row[6].get<std::uint64_t>();
             }
+        }
+        if (doc.contains("defeatChecks")) {
+            const auto& checks = doc.at("defeatChecks").get_ref<const std::string&>();
+            require(checks.size() == book.defeats.size() && checks.find_first_not_of("NEBCP-") == std::string::npos);
+            for (std::size_t i{}; i < checks.size(); ++i) book.defeats[i].proof = static_cast<KillKind>(checks[i]);
         }
         if (doc.contains("moments")) for (const auto& row : doc.at("moments")) {
             require(row.size() == 4 && row.at(0).is_number_unsigned());
@@ -1114,6 +1142,47 @@ inline Book Restore(const nlohmann::json& doc) {
             report.drawsOnly = entry.value("drawsOnly", false);
             require(!report.drawsOnly || !report.draws.empty());
             report.durable = !report.id.empty();
+        }
+        if (doc.contains("excluded")) {
+            book.excluded = std::make_shared<const nlohmann::json>(doc.at("excluded"));
+        } else if (!activeDay.empty() && !doc.contains("defeatChecks") && !book.legacyDefeats &&
+                   book.defeats.size() > book.ignoredDefeats) {
+            // Only the still-open journal can be rebuilt. Never rewrite a
+            // receipt or treat the deliberately cleared prefix as evidence.
+            const auto found = book.reports.find(activeDay);
+            if (found == book.reports.end() || (!found->second.sent && !found->second.conflict)) {
+                const auto& rows = doc.at("defeats");
+                auto keep = std::make_shared<nlohmann::json>();
+                (*keep)["defeats"] = nlohmann::json(rows.begin() + book.ignoredDefeats, rows.end());
+                if (doc.contains("survey")) (*keep)["survey"] = doc.at("survey");
+                book.excluded = std::move(keep);
+                for (std::size_t i = book.ignoredDefeats; i < book.defeats.size(); ++i) {
+                    const auto& e = book.defeats[i];
+                    book.defeatIndex->erase({e.world, e.uuid, e.spawn});
+                }
+                book.defeats.resize(book.ignoredDefeats);
+                std::erase_if(book.totals, [](const auto& item) { return DefeatSource(item.first.source); });
+                // Pairs and focus cannot be corrected by subtracting a total.
+                book.survey = {};
+                if (found != book.reports.end()) {
+                    auto& pending = found->second;
+                    require(pending.revision < MaxRevision);
+                    ++pending.revision;
+                    pending.totals = book.totals;
+                    pending.field.reset();
+                    pending.pairs.clear();
+                    pending.focus.clear();
+                    pending.durable = false;
+                }
+            }
+        }
+        if (book.excluded) {
+            const auto& rows = book.excluded->at("defeats");
+            require(rows.is_array());
+            for (const auto& e : rows) {
+                require(e.is_array() && e.size() >= 4 && number(e[3]) <= 5);
+                ++book.excludedCounts[e[3] != 0];
+            }
         }
         return book;
     } catch (...) {

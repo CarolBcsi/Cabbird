@@ -456,23 +456,23 @@ void CABBIRD_CALL HatchResponse(rt::Object* self, rt::Object* msg, const Cabbird
 
 template<class Install>
 void InstallReceipts(Context& c, const Install& install) {
-    install("OnSocket_10714", "local.special-kibo-daily.capture", c.receiptHooks[0], receiptCallbacks[0],
+    install("OnSocket_10714", CABBIRD_DAILY_ID ".capture", c.receiptHooks[0], receiptCallbacks[0],
         reinterpret_cast<void*>(&CaptureReceipt), battleParser, "System.Void",
         {StringView("System.Int32"), StringView(catchPet)});
-    install("get_petGuid", "local.special-kibo-daily.hatch", c.receiptHooks[1], receiptCallbacks[1],
+    install("get_petGuid", CABBIRD_DAILY_ID ".hatch", c.receiptHooks[1], receiptCallbacks[1],
         reinterpret_cast<void*>(&EggReceipt<EventKind::EggFinish>), hatchFinish, "System.UInt64", {});
-    install("get_petGuid", "local.special-kibo-daily.batch-hatch", c.receiptHooks[2], receiptCallbacks[2],
+    install("get_petGuid", CABBIRD_DAILY_ID ".batch-hatch", c.receiptHooks[2], receiptCallbacks[2],
         reinterpret_cast<void*>(&EggReceipt<EventKind::EggBatch>), batchResult, "System.UInt64", {});
-    install("get_pet", "local.special-kibo-daily.egg-out", c.receiptHooks[3], receiptCallbacks[3],
+    install("get_pet", CABBIRD_DAILY_ID ".egg-out", c.receiptHooks[3], receiptCallbacks[3],
         reinterpret_cast<void*>(&EggOutReceipt<EventKind::EggOut>), hatchOut, petBaseInfo, {});
-    install("SyncPetBaseInfo", "local.special-kibo-daily.inventory", c.receiptHooks[4], receiptCallbacks[4],
+    install("SyncPetBaseInfo", CABBIRD_DAILY_ID ".inventory", c.receiptHooks[4], receiptCallbacks[4],
         reinterpret_cast<void*>(&InventoryReceipt<EventKind::Inventory>), petStore, "System.Void", {StringView(petBagInfo)});
-    install("SyncPetEggBaseInfo", "local.special-kibo-daily.eggs", c.receiptHooks[5], receiptCallbacks[5],
+    install("SyncPetEggBaseInfo", CABBIRD_DAILY_ID ".eggs", c.receiptHooks[5], receiptCallbacks[5],
         reinterpret_cast<void*>(&InventoryReceipt<EventKind::EggInventory>), petStore, "System.Void", {StringView(eggBag)});
-    install("get_incubationInfos", "local.special-kibo-daily.pools", c.receiptHooks[6], receiptCallbacks[6],
+    install("get_incubationInfos", CABBIRD_DAILY_ID ".pools", c.receiptHooks[6], receiptCallbacks[6],
         reinterpret_cast<void*>(&EggOutReceipt<EventKind::Pools>), poolSync, poolsInfo, {});
-    install("AddListenerOnce", "local.special-kibo-daily.egg-request", c.receiptHooks[7], receiptCallbacks[7],
+    install("AddListenerOnce", CABBIRD_DAILY_ID ".egg-request", c.receiptHooks[7], receiptCallbacks[7],
         reinterpret_cast<void*>(&HatchRequest), netCallbacks, "System.Void", {StringView(netEvent), StringView(netCallback)});
-    install("ReceiveNetMsg", "local.special-kibo-daily.egg-result", c.receiptHooks[8], receiptCallbacks[8],
+    install("ReceiveNetMsg", CABBIRD_DAILY_ID ".egg-result", c.receiptHooks[8], receiptCallbacks[8],
         reinterpret_cast<void*>(&HatchResponse), netCallbacks, "System.Void", {StringView(netEvent)});
 }

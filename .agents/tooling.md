@@ -2,7 +2,13 @@
 
 ## 2026-12-28 日报与界面离线复核
 
-用 .temp/dec27/share-client/combo.cmd 分别运行 progress28、history28、memory_open、timeline、login_hatches、real_batch。progress28 对应上传后继续采集，旧 comboautoearly 冻结预期已退役。只允许隔离 HTTPS 替身。抽卡来源检验用 .temp/suite352/gacha_verified.cmd。三语离屏回放用 .temp/dec28/draw-matrix/daily.cmd 和该目录的 final_run.py，分服区生命周期用 .temp/dec28/matrix/ 下 local.exe、stock.exe 配自己的包。最新 UI 覆盖数据在 .temp/dec28home/rest/coverage.tsv。禁止真实抽卡、交易、真实上传或写玩家状态。常用包 GachaTracker 仅移除已核实的独立运行目录，保留私有记录。
+1.4.3 起统一运行 cmake --preset windows-vs2022 和 cmake --build --preset windows-relwithdebinfo --target SpecialKiboDaily。只取 .build/windows-vs2022/package/SpecialKiboDaily，manifest 与 descriptor 同为 cabbird.special-kibo-daily。ZIP 唯一根目录 SpecialKiboDaily，仅交付 DLL、清单、三语、三份区域 Profile 和 gacha-names.json，逐文件对照常用包。沿用宿主 profile.client，旧服务无回调才用 LoadProfile 读取宿主匹配的区域数据，未知不猜测。在 .temp/dec28/matrix 用 build142.cmd 构建 local142.exe 和 legacy142.exe（v1.7.0 头），分别实载同一份解压 DLL。禁止并装或打包 state/config，独立测试不触发上游和 Release。旧个人安装先执行宿主外的身份迁移，下文此前的双 ID 路径仅用于定位历史数据。
+
+用 .temp/dec28/migrate-test.ps1 测预检、冲突、重复、联接点和开关。用 .temp/dec27/share-client/combo.cmd 运行 recover143（误删、损坏、重启及日切）和 legacy143（模拟旧档、迟到回执和击败排除）。personal143 仅在用户要求核对本机现有日服记录时，以 PERSONAL_DAY 和 PERSONAL_INDEX 两个环境变量传入同一角色路径，只读核对。不得打印或提交个人路径、角色或记录。原件不在时不得用模拟记录冒充原件。三语缺档和击败入口用 .temp/dec28/draw-matrix/loss_ui.py 离屏复查。
+
+在 .temp/dec28/tabs/ 用 suite.cmd 检查外观五合一实际 DLL，interact.py a d 做子窗口往返及伤害统计多场选人，lang.py 检查三语切换、自动识别和保存重载。伤害榜有异步绘制时必须让模拟 Worker 执行完成，空调度器不能证明能切语言。ki.py 与 preview.py 测放生筛选、批选、锁定和取消预览。弹窗连续操作必须保留窗口和弹窗状态。cards.py、route.py 只用离线图鉴卡片和路线快照。检查标题、控件值和请求队列，数值输入含步进键时还需核对焦点和最终保存值。关联夹具在对应 .cmd 中重建。所有脚本只在 .temp 使用。
+
+用 .temp/dec27/share-client/combo.cmd 分别运行 nav_progress、nav_history、memory_resume、timeline、hatch28、real_batch、exclusion 和 burst28。progress28、history28 使用已替换的导航，旧 comboautoearly、login_hatches 的提前冻结预期及 memory_open 共用队列预期已退役。用 .temp/dec27/map-read/recheck.cmd 复核轮询真假死亡，用 combo.cmd replay28 和只读授权样本的环境变量 DAILY_SAMPLE 回放含不确定死亡的 Global 当日记录。不可将玩家文件复制进仓库。只允许隔离 HTTPS 替身。抽卡来源检验用 .temp/suite352/gacha_verified.cmd。三语离屏回放用 .temp/dec28/draw-matrix/daily.cmd 和该目录的 nav_run.py 及 death_ui.py，分服区生命周期用 .temp/dec28/matrix/ 下 local.exe、stock.exe 配自己的包。最新 UI 覆盖数据在 .temp/dec28home/rest/coverage.tsv。禁止真实抽卡、交易、真实上传或写玩家状态。常用包 GachaTracker 仅移除已核实的独立运行目录，保留私有记录。
 
 附属透明窗口兼容模式的仓库默认值为 0。本机常用包 Cabbird/cabbird.ini 的 [Platform] SoftwareRendering=1 要保留。重建 cabbird_core_image 后核五个导出、异常目录、空 TLS 和文件哈希；核心下次启动生效，不能作为插件热换。日志 cabbird-platform.log 检查 attached=1 和 renderer=warp。离线使用 .temp/ui350/linked.cmd warphost 与 pages，不要求用户重现整机停机。
 
@@ -34,7 +40,7 @@
 - 离线本地验证可从 .temp/dec27/map-read/history.cmd 检查个人历史范围和选择，从 .temp/dec27/webcheck/check.cmd 生成虚构页面，matrixField.py 检查圆环和布局。已在本机起专用模拟库和网页时才运行 controls15.py、net14.py 标识、summary15.py，分开执行以尊重请求额度。测试不发公网，预览结束只停止对应 demo。
 - 日报 HTTPS 默认站点 https://kibo-daily-production.up.railway.app，曾缓存空地址的本机构建需显式传 '-DCABBIRD_KIBO_STATS_ORIGIN=https://kibo-daily-production.up.railway.app'；离线用 '-DCABBIRD_KIBO_STATS_ORIGIN='。上游及本机都不得在未确认时上传；测试数据只进离线夹具。新加坡 kibo-daily 容器服务 HTTP 10000 单卷 /var/lib/kibo，部署需保留原卷和 HTTPS 校验，HOME=/run/kibo。服务费用、额度、备份迁移与环境变量见 services/kibo-daily/CAPACITY.md。
 - 同一 Railway 服务为独立镜像 KIBO_SERVICE_IMAGE=standalone，保留现有持久卷，代码经固定远端 SHA 部署。临时演示按 services/kibo-daily/README.md 执行，仅送 /v2/daily?demo=1，先验证 API 中 demo 标志，普通查询不得有该标志。清理时仅限已标记的 kibo_demo，禁止覆盖正式数据或删除卷。
-- 奇波日报双宿主分发时，核对 manifest/descriptor 的 ID 和宿主接口。上游独立包 cabbird.special-kibo-daily 需携带 cn/global/jp 三份 Profile，使用上游与个人两套 SDK 分别实载解压后的 DLL。个人 v1.7.1、v1.7.2 内建包 local.special-kibo-daily 使用 profile.client，保留该 ID 才能继续使用已有设置与回执。两种包不可并装，换 ID 不会带走原存档。仅使用对应构建目录中的发布文件，排除调试符号和个人数据。
+- v1.7.1、v1.7.2 个人整包使用的 local.special-kibo-daily 仅是迁移来源。对已有个人安装，在宿主停止时，先从仓库根执行 pwsh -NoProfile -File tools/migrate_daily_identity.ps1 -CabbirdRoot "实际的 Cabbird 目录" -CheckOnly。确认后去掉 -CheckOnly 执行，复查 NewFiles 为 0、CopyEnablement 为 False。只复制该 ID 的分服区日报、历史、分段、抽卡缓存和 config-filter.json，保留旧件与显式启停设置。遇到冲突或目录联接停止，不覆盖或合并两份历史。对 cabbird.special-kibo-daily 的原独立版不运行迁移工具。
 - 先核对本地 main 与 origin/main、upstream/main 以及所有分支和 PR 头。个人版本仅提交并普通推送 main。另允许按用户要求备份，或以 git worktree add --no-track -b pr/<插件名> <独立目录> upstream/main 创建上游插件适配分支。只适配插件和必要依赖，按上游预设构建，检查 git diff --stat upstream/main...HEAD 与 git merge-tree --write-tree upstream/main HEAD，普通推至 origin 对应分支后向上游 main 提 PR，复核 GitHub mergeable。发布用未占用的新 tag 指向已推送的 main；本轮按用户要求触发即止，不等待远程结果。
 - 本次用户追加授权清理退役插件的专属设置和状态。核实常用包绝对物理路径、无链接、对应 ID 与内容、组合版设置及无活动游戏缓存后移至回收站。仅移除对应启用键，保留全部在用配置、缓存、日志及第三方文件，不把本次授权延伸到其他安装。
 

@@ -12,7 +12,7 @@
 #include <cabbird/sdk/cpp.hpp>
 #include <cabbird/sdk/localization.hpp>
 #include <cabbird/sdk/services/platform.h>
-#include <cabbird/sdk/services/profile.h>
+#include <cabbird/sdk/profile.hpp>
 #include <cabbird/sdk/services/unity_method_hook.h>
 #include <nlohmann/json.hpp>
 
@@ -41,6 +41,9 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+// The built-in and standalone distributions share the host storage identity.
+#define CABBIRD_DAILY_ID "cabbird.special-kibo-daily"
 
 namespace {
 
@@ -326,11 +329,17 @@ struct DailyRecords {
     bool normalBaseline{};
     bool importedBaseline{};
     unsigned clearSerial{};
+    // Retain only the archive directory and receipts, never a second copy
+    // of the daily reports or their individual records.
+    std::shared_ptr<const std::string> archiveIndex;
+    std::string lostThrough;
+    bool LocalOnly(std::string_view date) const { return !lostThrough.empty() && date <= lostThrough; }
 };
 
 struct AccountRecords : DailyRecords {
     skd_share::History history;
     Segments indexParts{};
+    bool missingJournal{};
     int deleteStatus{};
     std::map<std::string, std::shared_ptr<const DailyRecords>> closing;
 };
@@ -582,6 +591,8 @@ std::string SerializePlayer(const DailyRecords& day, std::string_view client = {
     return nlohmann::json{
         {"version", 1}, {"baseline", day.ledger.baseline}, {"baselineCount", day.baselineCount},
         {"needsBaseline", day.importedBaseline}, {"dayZone", day.dayZone}, {"clearSerial", day.clearSerial},
+        {"lostThrough", day.lostThrough},
+        {"archiveIndex", day.archiveIndex ? *day.archiveIndex : std::string{}},
         {"pullQueue", day.pulls.State()}, {"openingQueue", day.openings.State()},
         {"memories", day.memories}, {"souls", day.soulNames}, {"client", client}, {"community", skd_share::LocalState(day.community)},
         {"species", day.speciesNames}, {"eggNames", day.eggNames}, {"factors", day.factorNames},
@@ -653,7 +664,7 @@ bool FlushPersist(Context& c) {
             // Publish the closed day and its receipt first. A failed close
             // leaves the old active file intact for recovery on next launch.
             const auto key = PlayerKey(c, *it);
-            status = prepared ? history.Save(c, key, day.community) : MakeStatus(CABBIRD_STATUS_V1_FAILED);
+            status = prepared ? history.Save(c, key, day) : MakeStatus(CABBIRD_STATUS_V1_FAILED);
             if (Succeeded(status)) {
                 auto bytes = SerializePlayer(day, c.client);
                 // Frequent updates use fast compression. Keep the existing
@@ -666,7 +677,10 @@ bool FlushPersist(Context& c) {
             if (dayWritten) status = history.Purge(c, key, day.community);
             std::scoped_lock lock(c.mutex);
             history.Done(records(), Succeeded(status));
-            if (dayWritten) records().segments = day.segments;
+            if (dayWritten) {
+                records().segments = day.segments;
+                records().archiveIndex = day.archiveIndex;
+            }
             if (*it == c.account) c.storageError = !Succeeded(status);
             if (Succeeded(status)) {
                 records().pulls.Saved(day.pulls);
@@ -730,7 +744,8 @@ void SavePlayer(Context& c, std::uint32_t delay = 0) {
 // contributes to the 50-pull threshold.
 void RefreshRewards(Context& c) {
     ++c.todayRevision;
-    if (c.memories.empty() || c.clearSerial || c.history.drawExcluded.contains(c.ledger.date)) return;
+    if (c.memories.empty() || c.clearSerial || c.LocalOnly(c.ledger.date) ||
+        c.history.drawExcluded.contains(c.ledger.date)) return;
     skd_share::DrawRows rows;
     skd_share::AppendMemories(rows, c.memories);
     c.openings.Put(c.ledger.date, rows, c.dayZone);
@@ -1085,7 +1100,11 @@ bool ReadJournal(Context& c, const std::string& key, DailyRecords& data) {
         }
         if (player.contains("community") && player.at("community").value("version", 0) == 2) {
             if (player.value("client", "") != c.client) return false;
-            data.community = skd_share::Restore(player.at("community"));
+            data.community = skd_share::Restore(player.at("community"), data.ledger.date);
+            data.lostThrough = player.value("lostThrough", "");
+            if (!data.lostThrough.empty() && !skd_share::Date(data.lostThrough)) return false;
+            if (auto index = player.value("archiveIndex", ""); !index.empty())
+                data.archiveIndex = std::make_shared<const std::string>(std::move(index));
             if (player.contains("pullQueue") && !data.pulls.Read(player.at("pullQueue"), skd_share::RewardSource::Pulls)) return false;
             if (player.contains("openingQueue") && !data.openings.Read(player.at("openingQueue"), skd_share::RewardSource::Memories)) return false;
             if (player.contains("souls")) player.at("souls").get_to(data.soulNames);
@@ -1113,6 +1132,10 @@ bool ReadPlayer(Context& c, const std::string& key) {
     if (!ReadJournal(c, clientKey, data) || !ReadHistory(c, clientKey, data)) return false;
     std::scoped_lock lock(c.mutex);
     if (c.account != key) {
+        // An empty storage slot is normal on first login. A surviving index
+        // or a decision scoped to this same character proves prior use.
+        data.missingJournal = data.ledger.date.empty() && (data.history.saved ||
+            c.grants.contains(clientKey) || c.declined.contains(clientKey) || c.drawGrants.contains(clientKey));
         const auto [loaded, inserted] = c.inactive.try_emplace(key, std::move(data));
         const auto& history = loaded->second.history;
         if (inserted && (history.remaining || history.revision != history.saved)) {
@@ -1789,6 +1812,14 @@ bool RollDailyRecords(Context& c, const std::string& today) {
         before && after && *after - *before == std::chrono::days(1);
     const bool keepInventory = online && InventoryKnown(c);
     PauseSharing(c);
+    if (c.missingJournal) {
+        // The original upload keys cannot be inferred from inventory.
+        // Keep this day local and never backfill old pulls with fresh keys.
+        c.lostThrough = today;
+        c.missingJournal = false;
+        c.loginHatches.clear();
+    }
+    if (!c.history.revision) ++c.history.revision;
     SealDay(c, today, online);
     ++c.todayRevision;
     c.dayZone = c.clock.zone;
@@ -1868,10 +1899,10 @@ bool RecordSighting(Context& c, skd_wild::Seen& seen, bool polling) {
     return changed;
 }
 
-enum class KillKind { Normal, Elite, Boss, Unknown };
+using skd_share::KillKind;
 
 bool RecordDailyKill(Context& c, std::uint64_t uuid, KillKind kind, const std::string& today,
-                     std::string_view account, skd_wild::Seen sighting = {}, bool defeated = false) {
+                     std::string_view account, skd_wild::Seen sighting, bool defeated) {
     if (!uuid || !defeated || !sighting.world || !sighting.uuid || sighting.configId <= 0 || today.empty()) return false;
     std::scoped_lock lock(c.mutex);
     if (account.empty() || account != c.account || c.waiting ||
@@ -1896,6 +1927,7 @@ bool RecordDailyKill(Context& c, std::uint64_t uuid, KillKind kind, const std::s
                                        sighting.special, true, sighting.spawn, 7);
     if (c.community.defeats.size() > before) {
         c.community.activeMaps.insert(static_cast<std::uint32_t>(sighting.world));
+        c.community.defeats.back().proof = kind;
         if (actor != sighting.uuid) c.community.defeats.back().actor = actor;
         if (c.clock.Synced()) c.community.survey.Record(7, tick, sighting.configId);
     }
@@ -1910,6 +1942,8 @@ bool RecordDailyKill(Context& c, std::uint64_t uuid, KillKind kind, const std::s
         case KillKind::Boss: ++c.ledger.bossKills; break;
         case KillKind::Elite: ++c.ledger.eliteKills; break;
         case KillKind::Normal: ++c.ledger.normalKills; break;
+        case KillKind::Legacy:
+        case KillKind::Poll:
         case KillKind::Unknown: break;
     }
     return true;
@@ -2094,7 +2128,13 @@ void ApplyScan(Context& c, const std::string& key, const std::string& today,
     bool changed{}, newSightings{};
     if (batch) {
         if (!SessionReady(c)) return;
-        if (batch->captureTarget) changed |= c.community.CapturedTarget(batch->captureTarget);
+        if (batch->captureTarget) {
+            KillKind removed{KillKind::Legacy};
+            changed |= c.community.CapturedTarget(batch->captureTarget, &removed);
+            if (removed == KillKind::Normal && c.ledger.normalKills) --c.ledger.normalKills;
+            if (removed == KillKind::Elite && c.ledger.eliteKills) --c.ledger.eliteKills;
+            if (removed == KillKind::Boss && c.ledger.bossKills) --c.ledger.bossKills;
+        }
         for (const auto& [guid, proof] : batch->sources) {
             if (!InventoryKnown(c) && proof != AcquisitionSource::ConfirmedCapture &&
                 proof != AcquisitionSource::ConfirmedHatch) continue;
@@ -2376,7 +2416,7 @@ void RunScan(Context& c, const CabbirdIl2CppApiV2* api) noexcept {
             std::scoped_lock lock(c.mutex);
             // Never move a known server day back to the computer's zone
             // during a reconnect or before the new login's first sync.
-            if (!clock.Synced() && (c.dayZone != 99 || !c.loginHatches.empty())) {
+            if (!clock.Synced() && (c.missingJournal || c.dayZone != 99 || !c.loginHatches.empty())) {
                 c.waiting = true;
                 ResetHatchSession(c, key);
                 PauseSharing(c);
@@ -2406,7 +2446,7 @@ void RunScan(Context& c, const CabbirdIl2CppApiV2* api) noexcept {
         if (key != CurrentPlayer(r, mine) || today != clock.Day()) return PauseScan(c);
         ApplyScan(c, key, today, captures, sightings);
         for (const auto& seen : deaths)
-            RecordDailyKill(c, seen.uuid, KillKind::Unknown, today, key, seen, true);
+            RecordDailyKill(c, seen.uuid, KillKind::Poll, today, key, seen, true);
     } catch (...) {
         PauseScan(c);
     }
@@ -2455,19 +2495,16 @@ CabbirdStatusV1 CABBIRD_CALL RecordKillRuntime(void* raw, const CabbirdIl2CppApi
     try {
         if (!api || api->api_version != 2u || !payload.unit || !payload.owner) return Ok();
         rt::Runtime r(*api);
-        constexpr auto alive = "Lens.Gameplay.Modules.BigWorld.AliveData";
-        constexpr auto state = "Lens.Gameplay.Modules.BigWorld.EEntityAliveState";
         constexpr auto unit = "Lens.Gameplay.Modules.BigWorld.EntityHandle";
         if (payload.interpreted && payload.method != r.Method("Lens.Gameplay.Modules.Azur.EnemyUnit",
                 "OnEntityDead", "System.Void", {unit})) return Ok();
         if (!r.Value<bool>(r.Invoke(r.Method(unit, "IsValid", "System.Boolean"), payload.unit))) return Ok();
         auto* entity = r.GetProperty(payload.unit, "entity", "Lens.Gameplay.Modules.BigWorld.Entity");
         auto* data = entity ? r.Ref(entity, "data", "Lens.Gameplay.Modules.BigWorld.BaseData") : nullptr;
-        if (!data || r.PropertyValue<std::int32_t>(data, "entityId") !=
-                     r.PropertyValue<std::int32_t>(payload.owner, "EntityID")) return Ok();
-        if (!r.Is(data, r.Class(skd_wild::monsterType))) return Ok();
-        const auto dead = r.Enum(state, "Dead");
-        if (r.Value<std::int32_t>(r.Invoke(r.Method(alive, "get_aliveState", state), data), state) != dead) return Ok();
+        if (!data || !r.Is(data, r.Class(skd_wild::monsterType))) return Ok();
+        const auto id = r.PropertyValue<std::int32_t>(data, "entityId");
+        if (id <= 0 || id != r.PropertyValue<std::int32_t>(payload.owner, "EntityID")) return Ok();
+        if (!skd_wild::ConfirmedDead(r, data)) return Ok();
         auto* dataClass = r.ClassOf(data);
         auto* cfg = r.Invoke(r.Method(skd_wild::monsterType, "get_config", skd_wild::enemyType), data);
         if (!cfg) return Ok();
@@ -2562,7 +2599,7 @@ void EnsureDeathHook(Context& c) noexcept {
     };
     constexpr auto enemy = "Lens.Gameplay.Modules.Azur.EnemyUnit";
     const auto unit = StringView("Lens.Gameplay.Modules.BigWorld.EntityHandle");
-    install("OnEntityDead", "local.special-kibo-daily.kill", c.deathHookInfo, deadCallback,
+    install("OnEntityDead", CABBIRD_DAILY_ID ".kill", c.deathHookInfo, deadCallback,
             reinterpret_cast<void*>(&DeathDetour), enemy, "System.Void", {unit});
     if (now >= c.nextReceiptTry) {
         c.nextReceiptTry = now + 30000;
@@ -2688,6 +2725,17 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             if (Succeeded(profile->client(profile->user, &client)) && client.data &&
                 skd_share::KnownClient(std::string_view(client.data, client.size)))
                 c->client.assign(client.data, client.size);
+        } else {
+            // Pre-client() hosts select a region-specific document using
+            // the verified game profile. Never infer a region from language.
+            const auto binding = cabbird::sdk::LoadProfile(services, "compatibility.profile.json",
+                {"ap", "GameAssembly.dll", ".text", "kibo-daily-region-v1"});
+            if (binding) {
+                constexpr std::string_view clients[] = {"", "cn", "global", "jp"};
+                const auto& layout = binding.value().layout;
+                if (const auto it = layout.find("client"); it != layout.end() && it->second < std::size(clients))
+                    c->client = clients[it->second];
+            }
         }
         c->core = services.Query<CabbirdCoreServiceV1>(CABBIRD_CORE_SERVICE_V1_ID).get();
         c->ui = services.Query<CabbirdUiServiceV1>(CABBIRD_UI_SERVICE_V1_ID).get();
@@ -2721,7 +2769,7 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
         auto& c = *static_cast<Context*>(raw);
         const auto title = c.text.Text("window.title", "Azur Daily");
         CabbirdWindowSpecV1 spec{sizeof(spec)};
-        spec.id = StringView("local.special-kibo-daily");
+        spec.id = StringView(CABBIRD_DAILY_ID);
         spec.title = StringView(title);
         spec.initial_width = 540.0f;
         spec.initial_height = 460.0f;
@@ -2809,7 +2857,7 @@ void RefreshDrawDays(Context& c) {
         c.ledger.date != today || c.history.remaining || c.deleteStatus == 1) return;
     bool changed = false;
     for (const auto& [date, rows] : days) {
-        if (date > today || c.history.drawExcluded.contains(date)) continue;
+        if (date > today || c.LocalOnly(date) || c.history.drawExcluded.contains(date)) continue;
         changed |= c.pulls.Put(date, rows, zone);
     }
     changed |= c.pulls.Plan(skd_share::RewardSource::Pulls, today);
@@ -2836,6 +2884,19 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
 void DailyLine(const CabbirdUiServiceV1* ui, CabbirdStringViewV1 text) {
     if (HAS_UI_FIELD(ui, text_wrapped)) ui->text_wrapped(ui->user, text);
     else ui->text(ui->user, text);
+}
+
+void DrawMissingJournal(const CabbirdUiServiceV1* ui, Context& c) {
+    DailyLine(ui, StringView(c.text.Text("history.missing_today",
+        "Journal missing. New records stay local until 04:00 server time to prevent duplicate uploads.")));
+}
+
+void DrawExcludedDeaths(const CabbirdUiServiceV1* ui, Context& c, const std::array<std::uint64_t, 2>& counts) {
+    if (!counts[0] && !counts[1]) return;
+    const auto common = std::to_string(counts[0]), rare = std::to_string(counts[1]);
+    const std::string_view values[]{rare, common};
+    DailyLine(ui, StringView(c.text.Format("history.excluded",
+        "Unverified old deaths excluded from counts and uploads: {0} special, {1} ordinary", values)));
 }
 
 // Keep a complete chip or statistic on one line where possible. The host
@@ -3427,14 +3488,16 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             return;
         }
         if (page == 0) {
-            bool closed{}, sent{};
+            bool closed{}, sent{}, localOnly{};
             {
                 std::scoped_lock lock(c.mutex);
+                localOnly = !c.waiting && c.LocalOnly(c.ledger.date);
                 if (const auto* early = c.community.Early(c.ledger.date); early && !c.waiting) {
                     closed = true;
                     sent = early->sent;
                 }
             }
+            if (localOnly) DrawMissingJournal(ui, c);
             if (closed) DailyLine(ui, StringView(sent ?
                 c.text.Text("early.done", "Kibo snapshot received · counting continues") :
                 c.text.Text("early.frozen", "Counting continues · see Community for the last upload")));
@@ -3557,6 +3620,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                 c.text.Format("status.total", "Special Kibos acquired: {0}", totalArgs)));
             DailyLine(ui, StringView(EncounterText(c, encounters.all, c.text.Text("field.special", "Overworld · special"))));
             DrawRoundCounts(ui, c, encounters.all);
+            DrawExcludedDeaths(ui, c, encounters.excluded);
             DrawHatchTotal(ui, c, static_cast<std::size_t>(eggSource), ordinaryHatches);
             if (!snapshot.baseline)
                 DailyLine(ui, StringView(c.text.Text("status.empty_store",
@@ -3634,7 +3698,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return MakeStatus(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("local.special-kibo-daily"), StringView("Azur Daily"),
-        StringView("z1364525045 / Stars426 / Sakuya / CarolBicsi"), StringView("1.4.1"), Load, Start, Stop, Unload, Update, Draw};
+        StringView(CABBIRD_DAILY_ID), StringView("Azur Daily"),
+        StringView("z1364525045 / Stars426 / Sakuya / CarolBicsi"), StringView("1.4.3"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }
