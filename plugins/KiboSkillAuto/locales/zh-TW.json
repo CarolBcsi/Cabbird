@@ -189,6 +189,9 @@
     "card.in_list": "自動可用",
     "card.not_listed": "自動不選",
     "card.override": "自動選卡使用編號清單，清空後恢復下方勾選",
-    "card.fixed": "固定使用{0}，切回自動後才按篩選選卡"
+    "card.fixed": "固定使用{0}，切回自動後才按篩選選卡",
+    "cfg.spot_wait": "到點等待刷新（秒）",
+    "action.reset_points": "重設本角色已到訪的捕捉點",
+    "event.failed_capture": "捕捉 {0} 失敗，本輪兩次失敗後跳過該物種"
   }
 }

@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "id": "cabbird.special-kibo-daily",
   "name": "Azur Daily",
-  "description": "Scan the current map, locate special Kibos and track encounters, hatches and draws. Kibo summaries with daily deduplication codes are shared by default after the server resets at 04:00. Draw sharing is optional.",
+  "description": "Scan the map, record Kibos, hatches and draws. New characters share anonymous totals and verified restriction categories by default. Review or turn off sharing in Community. Detailed usage stays local.",
   "author": "z1364525045 / Stars426 / Sakuya / Cabbird / DayDreamerDD / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "entry": "plugin.dll",
   "api": {
     "major": 1,
@@ -20,6 +20,11 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {
+      "id": "cabbird.ipc",
+      "minVersion": 1,
+      "optional": true
+    },
     {
       "id": "cabbird.core",
       "minVersion": 1
@@ -105,6 +110,7 @@
     }
   ],
   "capabilities": [
+    "ipc",
     "ui",
     "ui-window",
     "unity-il2cpp",

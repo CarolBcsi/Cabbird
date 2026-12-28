@@ -817,15 +817,10 @@ struct Book {
         if (output.sent || output.conflict || output.failures || output.rejected) return;
         const auto start = std::chrono::duration_cast<std::chrono::seconds>(
             Date(today)->time_since_epoch()).count() + (4 - output.zone) * 3600LL;
-        // Spread online players across the morning. A late login or a
-        // login after a gap only needs a short stagger.
-        const auto slot = start + 90 + output.Spread(4 * 3600);
-        const auto remaining = start + 86400 - now;
-        if (remaining > 0) {
-            const auto spread = now - start <= 600 ? 480LL : 90LL;
-            const auto jitter = static_cast<unsigned>((std::min)(remaining, spread));
-            output.next = online && slot > now ? slot : now + output.Spread(jitter);
-        }
+        // Keep a bounded jitter to avoid a single rollover burst, but
+        // let an online player finish before leaving after the reset.
+        const auto slot=start+2+output.Spread(45);
+        output.next=online && slot>now ? slot : now+output.Spread(12);
         output.durable = false;
     }
 

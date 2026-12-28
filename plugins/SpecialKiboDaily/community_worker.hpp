@@ -22,6 +22,10 @@ bool QueueSettings(Context& c) {
     if (c.hatchSpecial != -1) state["hatchSpecial"] = c.hatchSpecial;
     if (c.eggQuery[0]) state["eggQuery"] = c.eggQuery.data();
     if (c.hatchQuery[0]) state["hatchQuery"] = c.hatchQuery.data();
+    if (c.wishlistText[0]) state["wishlist"] = c.wishlistText.data();
+    if (c.summaryQuery[0]) state["summaryQuery"] = c.summaryQuery.data();
+    if (c.summarySort) state["summarySort"] = true;
+
     if (!c.declined.empty()) state["declined"] = c.declined;
     if (!c.grants.empty() || !c.drawGrants.empty()) {
         state["sharingScope"] = 3;
@@ -82,6 +86,7 @@ void RequestSummary(Context& c, const skd_share::SummaryKey& selected, std::uint
     std::erase_if(query.cache, [&](const auto& item) {
         return item.second.expires <= now || item.first.today != selected.today;
     });
+    if (query.civilDay!=c.clock.CivilDay()) query.cache.clear();
     if (query.cache.contains(selected) || now < query.retry) return;
     query.armed = epoch;
     query.pending = selected;
@@ -93,7 +98,7 @@ void RequestSummary(Context& c, const skd_share::SummaryKey& selected, std::uint
 void CABBIRD_CALL SummaryTask(void* raw, CabbirdGenerationHandleV1 task) noexcept {
     auto& c = *static_cast<Context*>(raw);
     auto& query = c.query;
-    std::optional<skd_share::Summary> result;
+    std::optional<skd_share::Bulletin> result;
     try {
         bool start{};
         {
@@ -116,7 +121,7 @@ void CABBIRD_CALL SummaryTask(void* raw, CabbirdGenerationHandleV1 task) noexcep
     try {
         const bool done = query.completed && (!query.request || query.request->Close(0));
         if (done && *query.completed == 200 && query.request)
-            result = skd_share::ParseSummary(*query.pending, query.request->Reply());
+            result = skd_share::ParseBrief(*query.pending, query.request->Reply());
         std::scoped_lock lock(c.mutex);
         query.task = {};
         if (!done) {
@@ -124,7 +129,11 @@ void CABBIRD_CALL SummaryTask(void* raw, CabbirdGenerationHandleV1 task) noexcep
             return;
         }
         if (query.armed == query.epoch && SummaryAllowed(c) && query.pending->today == c.ledger.date) {
-            if (result) query.cache.insert_or_assign(*query.pending, std::move(*result));
+            if (result) {
+                query.civilDay=c.clock.CivilDay();
+                query.cache=std::move(result->cache);
+                query.advisoryUntil=result->advisoryUntil;
+            }
             else {
                 query.failed = query.pending;
                 const auto delay = *query.completed == 429 && query.request ?
@@ -351,10 +360,9 @@ void CABBIRD_CALL NetworkTask(void* raw, CabbirdGenerationHandleV1 task) noexcep
                 }
                 epoch = c.shareEpoch.load();
                 today = c.ledger.date;
-            } else if (c.rewardPost) {
-                if (c.post->epoch != c.shareEpoch || c.rewardOwner != c.account) c.completed = 0;
-            } else if (c.post->earlyId.empty() &&
-                       (c.post->epoch != c.shareEpoch || !ShareReady(c) || !Sharing(c))) c.completed = 0;
+            }
+            // Begin() guards the permission epoch. Once bytes are on the
+            // wire, finish reading the receipt even if the player switches.
         }
         if (rewards) {
             auto& batch = *rewards;
@@ -424,6 +432,8 @@ void CABBIRD_CALL NetworkTask(void* raw, CabbirdGenerationHandleV1 task) noexcep
                     return;
                 }
                 c.post = std::make_unique<skd_share::Exchange>(epoch, upload.dates.back());
+                c.reportOwner=c.account;
+                c.postedDates=history.batch;
                 history.reserved = false;
                 c.sending = true;
                 c.manual = false;
@@ -455,13 +465,24 @@ void CABBIRD_CALL NetworkTask(void* raw, CabbirdGenerationHandleV1 task) noexcep
                 FinishRewards(c, status, finished->retryAfter);
             } else if (!finished->earlyId.empty()) {
                 FinishEarly(c, *finished, status);
-            } else if (finished->epoch == c.shareEpoch && Sharing(c)) {
-                c.history.Finish(c.community, status, c.clock.Now(), finished->retryAfter);
-                if (status == 204) c.settingsError = false;
-                SavePlayer(c);
+            } else {
+                // An account switch invalidates future sends. Route the
+                // terminal state of a submitted batch to its original archive.
+                const auto key=std::exchange(c.reportOwner,{});
+                const auto posted=std::exchange(c.postedDates,{});
+                const auto old=c.inactive.find(key);
+                auto* owner=key==c.account ? static_cast<AccountRecords*>(&c) :
+                    old!=c.inactive.end() ? &old->second : nullptr;
+                if (owner && !posted.empty() && owner->history.batch==posted) {
+                    owner->history.Finish(owner->community,status,c.clock.Now(),finished->retryAfter);
+                    if (key==c.account && status==204) c.settingsError=false;
+                    std::scoped_lock persist(c.persistMutex);
+                    c.savePlayers.insert(key);
+                    SchedulePersistLocked(c,0);
+                }
             }
         }
-        if (c.sending) WakeCommunity(c);
+        WakeCommunity(c);
     } catch (...) {}
 }
 

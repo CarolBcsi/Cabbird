@@ -113,7 +113,7 @@ public:
             auto row = n::ReadCaptureCreature(r,handle);
             if (!row || (!row->catchable && (!row->boss || row->specialType != 0)) || !(row->hp>0) || attempted.contains(row->petId)) continue;
             const auto* target = targets.Find(row->petId);
-            if (!target || !target->world) continue;
+            if (!target || !target->world || Manual(target->kind)) continue;
             const double x = row->position.x-pos[0], y = row->position.y-pos[1], z = row->position.z-pos[2];
             const double d = x*x+y*y+z*z;
             if (d > 25.*25.) continue;
@@ -168,6 +168,7 @@ public:
             return 0;
         }
         n::Require(route.capture.Forget(r,route.token),"Capture settlement pending");
+        if (!result.success && !result.cancelled && !result.timedOut) throw RejectedCapture{};
         n::Require(result.success && result.guid && !result.cancelled && !result.timedOut,
                    "Capture failed: "+result.error);
         return result.guid;

@@ -7,11 +7,15 @@
 namespace ksa {
 // One run starts at the user's Start button. A return to farming does not
 // clear the set of spent targets or turn an unconfirmed request into a retry.
+struct RejectedCapture {};
 class Fill {
     using Clock = std::chrono::steady_clock;
     enum class Stage { Choose, Evolution, Transfer, Travel, Settle, Spawn, Weaken, Capture, Inventory, Hatch, Capacity, Rescan };
     Stage stage{Stage::Choose};
     std::set<int> attempted, visited;
+    std::map<int,int> failures;
+    int travelPoint{-1};
+    double noControl{};
     std::set<std::uint32_t> submitted;
     int species{}, misses{}, world{}, entity{};
     std::uint64_t uuid{};
@@ -29,6 +33,7 @@ class Fill {
         attempted.insert(species);
     }
     template<class Game> bool CaptureNearby(Engine& e,Game& b) {
+        if (b.WorldId()==200) return false;
         const auto target = b.Nearby(*e.acquisition,e.scene.position,attempted);
         if (!target) return false;
         Target(*e.acquisition->Find(target->petId));
@@ -134,7 +139,7 @@ class Fill {
             if (CaptureNearby(e,b)) return;
             world = b.WorldId();
             if (auto* next = NextPoint(plan,world,e.scene.position,attempted,visited)) {
-                visited.insert(static_cast<int>(next - kCapturePoints));
+                travelPoint=static_cast<int>(next-kCapturePoints);
                 name = plan.Find(next->petId)->name;
                 e.Notify(Event::Moving,0,name);
                 b.Move(*next);
@@ -158,6 +163,8 @@ class Fill {
         else e.Finish();
     }
 public:
+    const std::set<int>& Visited() const { return visited; }
+    void ResumePoints(const std::set<int>& points) { visited=points; }
     template<class Game> void Tick(Engine& e,Game& b,double dt,Clock::time_point now = Clock::now()) {
         if (!e.running || e.phase != Phase::Fill) return;
         dt = std::isfinite(dt) ? std::clamp(dt,0.,.5) : 0;
@@ -167,8 +174,15 @@ public:
         poll = elapsed + .2;
         if (stage == Stage::Transfer) { Transfer(e,b,now); return; }
         e.scene = b.SceneStatus();
-        if (e.scene.dungeon || e.scene.abyss || !e.scene.controlled || !e.scene.loaded || !e.scene.proxyReady)
-            throw std::runtime_error("Acquisition needs a loaded overworld");
+        if (e.scene.dungeon || e.scene.abyss) throw std::runtime_error("Acquisition needs the overworld");
+        if (!e.scene.controlled || !e.scene.loaded || !e.scene.proxyReady) {
+            noControl+=dt;
+            if (noControl>=15.) throw std::runtime_error("Acquisition player unavailable");
+            elapsed-=dt;
+            poll=elapsed;
+            return;
+        }
+        noControl=0;
         switch (stage) {
         case Stage::Transfer: break; // Handled before the loaded-scene gate above.
         case Stage::Choose:
@@ -193,10 +207,11 @@ public:
             b.Release();
             // Preserve the original movement hold. The extra load time must
             // not prevent the player from moving or stopping the workflow.
-            stage = Stage::Spawn;
-            [[fallthrough]];
+            Advance(Stage::Spawn);
+            break;
         case Stage::Spawn:
-            if (elapsed < 8) return;
+            if (elapsed < e.options.spotWaitSeconds) return;
+            if (travelPoint>=0) visited.insert(travelPoint);
             if (world != b.WorldId()) throw std::runtime_error("Capture scene changed");
             if (!CaptureNearby(e,b)) {
                 if (misses == 0 || misses == 3) b.CloseResult("pageGetPet");
@@ -209,8 +224,17 @@ public:
             if (b.TryCapture(entity,uuid,species,e.scene.position,e.options.cards,false)) Advance(Stage::Capture);
             break;
         case Stage::Capture:
-            guid = b.CaptureResult();
-            if (guid) Advance(Stage::Inventory);
+            try {
+                guid = b.CaptureResult();
+                if (guid) Advance(Stage::Inventory);
+            } catch (const RejectedCapture&) {
+                // Only a settled negative result permits a new attempt.
+                // Unknown, cancelled and timed-out submissions still stop.
+                const auto count=++failures[species];
+                if (count<2) attempted.erase(species);
+                e.Notify(Event::CaptureSkipped,count,name);
+                Advance(Stage::Rescan);
+            }
             break;
         case Stage::Inventory:
             if (b.Owns(guid,species)) {

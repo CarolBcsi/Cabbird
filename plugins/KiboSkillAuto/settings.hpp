@@ -16,7 +16,7 @@ inline nlohmann::json Document(const Settings& s) {
         {"dungeonIdOverride",s.dungeonIdOverride},{"excludeWorking",int(s.excludeWorking)},
         {"autoCapture",int(s.autoCapture)},{"autoEvolve",int(s.autoEvolve)},{"autoHatch",int(s.autoHatch)},
         {"captureBall",s.cards.fixed},{"allowedBalls",s.cards.allowed},{"ballList",s.cards.list},
-        {"allowDuplicateSpecies",int(s.allowDuplicateSpecies)},{"swapDelay",s.swapDelay},
+        {"allowDuplicateSpecies",int(s.allowDuplicateSpecies)},{"swapDelay",s.swapDelay},{"spotWaitSeconds",s.spotWaitSeconds},
         {"enterWait",s.enterWait},{"castDelay",s.castDelay},{"exitWait",s.exitWait},
         {"stallLimit",s.stallLimit},{"showDebugTab",int(s.showDebugTab)},{"showGuide",int(s.showGuide)},{"view",s.view},{"filter",s.filter}};
 }
@@ -47,6 +47,7 @@ inline Settings ParseSettings(std::string_view text) {
     s.cards.allowed = cardNumber("allowedBalls",AllCards);
     if (j.contains("ballList")) s.cards.list = j.at("ballList").get<std::string>();
     if (s.cards.list.size()>512) throw std::runtime_error("Capture card list is too long");
+    number("spotWaitSeconds",s.spotWaitSeconds,1,60);
     number("swapDelay",s.swapDelay,.05,10); number("enterWait",s.enterWait,.1,20);
     number("castDelay",s.castDelay,.02,10); number("exitWait",s.exitWait,.2,20);
     number("stallLimit",s.stallLimit,1,20); number("showDebugTab",s.showDebugTab,0,1); number("showGuide",s.showGuide,0,1); number("view",s.view,0,4);
@@ -63,6 +64,7 @@ inline std::string SettingsSchema() {
         p[key] = {{"type","integer"},{"minimum",0},{"maximum",1}};
     for (const auto* key : {"swapDelay","enterWait","castDelay","exitWait"}) p[key] = {{"type","number"},{"minimum",0},{"maximum",20}};
     for (const auto* key : {"dungeonKeyword","filter"}) p[key] = {{"type","string"},{"maxLength",480}};
+    p["spotWaitSeconds"] = {{"type","number"},{"minimum",1},{"maximum",60}};
     p["captureBall"] = {{"type","integer"},{"minimum",0},{"maximum",99999999}};
     p["allowedBalls"] = {{"type","integer"},{"minimum",0},{"maximum",AllCards}};
     p["ballList"] = {{"type","string"},{"maxLength",512}};

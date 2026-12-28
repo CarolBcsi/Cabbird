@@ -222,6 +222,12 @@ void DrawHatchStudy(const CabbirdUiServiceV1* ui, Context& c) {
     }
     if (!view.sample.count) return line(c.text.Text("egg.no_match", "No matches. Clear the search or change the filter."));
     variants(view.sample);
+    if (view.sample.count < 10) {
+        const auto n = std::to_string(view.sample.count);
+        const std::string_view args[]{n};
+        line(c.text.Format("egg.small_sample",
+            "Only {0} hatches recorded; these percentages are not stable yet", args));
+    }
     line(c.text.Text("egg.sample", "Species and variant shares use all hatches in this group. They are observed results, not game odds."));
     if (JournalVariant(ui, c, c.hatchSpecial, c.text.Text("egg.all", "All types"))) return changed();
     search(c.hatchQuery, c.text.Text("factor.search", "Name or ID") + "###skd-hatch-query");
@@ -244,4 +250,53 @@ void DrawHatchStudy(const CabbirdUiServiceV1* ui, Context& c) {
             DrawFactorBins(ui, c, row.factors, view.factors);
         }
     }
+}
+
+// Count each carrier once per talent. A missing read contributes to neither
+// the talent denominator nor the six-axis result. Older journals retain their
+// verified name and level even when the numeric ID was not stored.
+struct TalentStudy {
+    std::map<std::string,int> names;
+    int read{};
+    CaptureStats stats;
+    explicit TalentStudy(const DailyRecords& day) {
+        const auto add=[&](const CaptureEntry& entry) {
+            skd_share::Counts values;
+            const auto rank=std::ranges::find(skd_share::Letters,entry.initialGrade);
+            values.Add(rank==skd_share::Letters.end() ? 0 : int(rank-skd_share::Letters.begin())+1,1,{},entry.initialAptitude);
+            stats.Add(values,CaptureSource(entry)==AcquisitionSource::ConfirmedHatch);
+            std::set<std::string_view> observed;
+            for (const auto& talent:entry.talentNames)
+                if (!talent.empty() && observed.insert(talent).second) ++names[talent];
+            if (!observed.empty()) ++read;
+        };
+        for (const auto& entry:day.eggCaptures) add(entry);
+        for (const auto& entry:day.ledger.captures) if (Hatch(CaptureSource(entry))) add(entry);
+    }
+};
+
+bool DrawHatchTalents(const CabbirdUiServiceV1* ui,Context& c,const DailyRecords* archived) {
+    const auto label=c.talentOpen ? c.text.Text("egg.return","Back to hatches") :
+        c.text.Text("egg.talents","Talents and initial aptitudes");
+    if (DailyButton(ui,label+"##hatch-study",c.talentOpen)) {
+        c.talentOpen=!c.talentOpen;
+        c.talentPage=0;
+    }
+    if (!c.talentOpen) return false;
+    const auto study=[&] {
+        if (archived) return TalentStudy(*archived);
+        std::scoped_lock lock(c.mutex);
+        return TalentStudy(c);
+    }();
+    const auto known=std::to_string(study.read),all=std::to_string(study.stats.total);
+    const std::string_view args[]{known,all};
+    DailyLine(ui,StringView(c.text.Format("egg.carriers","Talents read · {0}/{1} hatches. Multiple talents per Kibo.",args)));
+    std::vector<std::pair<std::string,int>> rows(study.names.begin(),study.names.end());
+    std::stable_sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){return a.second>b.second;});
+    constexpr std::size_t size=6;
+    if (cabbird::plugins::DrawPageControls(ui,c.text,rows.size(),size,c.talentPage,"skd-hatch-talents")) return true;
+    for (auto i=c.talentPage*size;i<(std::min)(rows.size(),(c.talentPage+1)*size);++i)
+        DailyLine(ui,StringView(rows[i].first+"   "+SourceShare(c,rows[i].second,study.read)));
+    DrawDistributions(ui,c,study.stats);
+    return true;
 }

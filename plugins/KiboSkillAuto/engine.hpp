@@ -13,7 +13,7 @@ struct Options {
     bool autoCapture{}, autoEvolve{}, autoHatch{};
     CaptureCards cards;
     bool FillEnabled() const { return autoCapture || autoEvolve || autoHatch; }
-    double swapDelay{.35}, enterWait{.8}, castDelay{.15}, exitWait{1};
+    double spotWaitSeconds{15}, swapDelay{.35}, enterWait{.8}, castDelay{.15}, exitWait{1};
     // Game table text, not UI copy; matches upstream's default search term
     std::string dungeonKeyword{"\u94f6\u5149\u95ea\u95ea"};
 };
@@ -28,9 +28,9 @@ struct ScanResult {
 };
 enum class Phase { Idle, Swap, Enter, WaitDungeon, Cast, Exit, WaitWorld, AbyssEnter, AbyssReady,
     Activate, Check, Retry, WaitRetry, Quit, AbyssWorld, Fill };
-enum class Action { None, Scan, Search, Start, Stop, StepSwap, StepEnter, StepCast, StepExit, StepActivate, StepRetry, Rebind, Probe, Acquire };
+enum class Action { None, Scan, Search, Start, Stop, StepSwap, StepEnter, StepCast, StepExit, StepActivate, StepRetry, Rebind, Probe, Acquire, ResetPoints };
 enum class Event { Stopped, Complete, Swapped, Entered, Cast, Unconfirmed, Progress, Stalled, SingleDone, ModeChanged,
-    Evolving, Evolved, Moving, Transfer, Arrived, NoSpawn, Catching, Caught, Hatch, Queued, Full, MissingCard, Remaining, Nearby };
+    Evolving, Evolved, Moving, Transfer, Arrived, NoSpawn, CaptureSkipped, Catching, Caught, Hatch, Queued, Full, MissingCard, Remaining, Nearby };
 struct Notice { Event event{}; int value{}; std::string name; };
 class Engine {
 public:
@@ -48,7 +48,12 @@ public:
     int resolvedId{}, resolvedEntrust{}, resolvedMode{1}; std::string resolvedName, resolvedKind;
 
     void SetPhase(Phase value) { phase = value; timer = nextPoll = 0; sent = fallback = false; activation = 0; triggerGone = -1; }
+    bool usedSkill{},usedCapture{},usedEvolve{},usedIncubation{};
     void Notify(Event e, int n = 0, std::string name = {}) {
+        usedSkill |= e==Event::Cast;
+        usedCapture |= e==Event::Caught || e==Event::CaptureSkipped;
+        usedEvolve |= e==Event::Evolved;
+        usedIncubation |= e==Event::Queued;
         if (notices.size() == 80) notices.pop_front();
         notices.push_back({e,n,std::move(name)});
     }

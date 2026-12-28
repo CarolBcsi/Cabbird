@@ -250,6 +250,21 @@ void DrawStudySamples(const CabbirdUiServiceV1* ui, const Context& c, const auto
         const std::string_view cells[]{name, labels[band], count, own, other};
         line(c.text.Format("field.focus", "{0} · {1} defeats · {2} samples · same-species respawns {3} · comparison {4}", cells));
     }
+    const std::array<int, 6>* best{};
+    for (const auto& item : focus) {
+        const auto [id, band, n, following, same, seen] = item;
+        if (!n || !following || !same) continue;
+        if (!best || 1LL * same * (*best)[3] > 1LL * (*best)[4] * following) best = &item;
+    }
+    if (best) {
+        const auto [id, band, n, following, same, seen] = *best;
+        const auto name = species(id), count = std::to_string(following);
+        const auto pct = CarrierShare(same, following);
+        const std::string_view cells[]{name, count, pct};
+        line(c.text.Format("field.predict",
+            "Watch {0} · same species in {2} of {1} observed respawns", cells));
+    }
+
     line(c.text.Text("field.caution", "Includes witnessed overworld deaths regardless of attacker. Timing alone cannot establish a cause."));
 }
 
@@ -343,6 +358,48 @@ std::string EncounterText(Context& c, const EncounterStats::Row& row, const std:
 
 void DrawEncounterRows(const CabbirdUiServiceV1* ui, Context& c, const EncounterStats& stats) {
     if (stats.species.empty()) return;
+    const auto changed = [&] {
+        c.summaryPage = 0;
+        c.focusedSpecies = 0;
+        std::scoped_lock lock(c.mutex);
+        QueueSettings(c);
+    };
+    if (HAS_UI_FIELD(ui, input_text) && ui->input_text(ui->user,
+        StringView(c.text.Text("summary.search", "Search species or ID") + "###skd-summary-search"),
+        c.summaryQuery.data(), c.summaryQuery.size(), 0)) changed();
+    JournalRow tools(ui);
+    auto action = c.text.Text("summary.sort_count", "Sort by count");
+    tools.Next(action, true);
+    if (DailyButton(ui, action + "##skd-summary-sort", c.summarySort)) {
+        c.summarySort = !c.summarySort;
+        changed();
+    }
+    if (c.summaryQuery[0]) {
+        action = c.text.Text("factor.clear", "Clear search");
+        tools.Next(action, false);
+        if (DailyButton(ui, action + "##skd-summary-clear", false)) {
+            c.summaryQuery.fill(0);
+            changed();
+        }
+    }
+    // Preserve the responsive paginator and the original row drill-down.
+    using Item = decltype(stats.species)::value_type;
+    std::vector<const Item*> list;
+    list.reserve(stats.species.size());
+    for (const auto& item : stats.species) {
+        if (!c.summaryQuery[0] || MatchSpecies(c.summaryQuery.data(), item.second.name, item.first))
+            list.push_back(&item);
+    }
+    if (list.empty())
+        return DailyLine(ui, StringView(c.text.Text("summary.no_match", "No matching species")));
+    if (c.summarySort) {
+        const auto count = [](const auto& row) {
+            return row.amounts[0] + row.amounts[1] + row.amounts[2] + row.ordinaryDefeats;
+        };
+        std::stable_sort(list.begin(), list.end(), [&](const Item* a, const Item* b) {
+            return count(a->second) > count(b->second);
+        });
+    }
     float width{}, height{}, unused{}, em{};
     if (HAS_UI_FIELD(ui, get_window_size)) ui->get_window_size(ui->user, &width, &height);
     if (HAS_UI_FIELD(ui, overlay_measure_text))
@@ -357,15 +414,15 @@ void DrawEncounterRows(const CabbirdUiServiceV1* ui, Context& c, const Encounter
     if (c.summaryCapacity && c.summaryCapacity != pageSize)
         c.summaryPage = c.summaryPage * c.summaryCapacity / pageSize;
     c.summaryCapacity = pageSize;
-    if (cabbird::plugins::DrawPageControls(ui, c.text, stats.species.size(), pageSize, c.summaryPage)) return;
+    if (cabbird::plugins::DrawPageControls(ui, c.text, list.size(), pageSize, c.summaryPage)) return;
     const bool grid = columns && ui->begin_table(ui->user, StringView("##skd-species"), 2, 0, 0, 0);
     struct EndSpecies {
         const CabbirdUiServiceV1* ui;
         ~EndSpecies() { if (ui) ui->end_table(ui->user); }
     } end{grid ? ui : nullptr};
-    std::size_t index{};
-    for (const auto& [id, row] : stats.species) {
-        if (index++ / pageSize != c.summaryPage) continue;
+    const auto first = pageSize * c.summaryPage;
+    for (auto index=first; index < (std::min)(first+pageSize, list.size()); ++index) {
+        const auto& [id, row] = *list[index];
         if (grid) ui->table_next_column(ui->user);
         const auto title = id ? SpeciesTitle(c, id, row.name) :
             c.text.Text("apt.unidentified", "Species not yet identified");

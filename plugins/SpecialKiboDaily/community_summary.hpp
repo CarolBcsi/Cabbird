@@ -1,7 +1,16 @@
 #pragma once
 
+std::string ActivityName(Context& c,std::size_t i) {
+    const char* names[]{"Journal","Map","Kibos","Hatching","Draws","Home","Combat","Appearance",
+        "Kibo Skill Auto","Skill Auto · capture","Skill Auto · evolution","Skill Auto · hatch"};
+    return c.text.Text(("activity."+std::to_string(i)).c_str(),names[i]);
+}
+
 std::string SummarySource(Context& c, int source) {
     switch (source) {
+        case 12: return c.text.Text("read.draws","Draws");
+        case 13: return c.text.Text("read.openings","Memory openings");
+        case 14: return c.text.Text("read.notices","Account restrictions");
         case 3: return c.text.Text("read.seen", "Special sightings");
         case -2: return c.text.Text("read.caught", "Special captures");
         case 10: return c.text.Text("read.deaths", "Witnessed defeats");
@@ -26,7 +35,72 @@ void DrawSummaryNumbers(const CabbirdUiServiceV1* ui, Context& c, const skd_shar
         line(c.text.Text("read.hidden", "Not enough public reports for this selection."));
         return;
     }
-    const auto reports = std::to_string(answer.reports), active = std::to_string(answer.active);
+    const auto reports = (answer.lowerBound ? ">=" : "")+std::to_string(answer.reports), active = std::to_string(answer.active);
+    if (key.period>1) {
+        const auto n=std::to_string(key.period);
+        const std::string_view interval[]{n};
+        line(c.text.Format("read.timeline","{0} days · oldest first · — no report",interval));
+        std::string trend;
+        for (int i=key.period-1;i>=0;--i) {
+            if (!trend.empty()) trend+="  ·  ";
+            trend+=answer.trend[i] ? std::to_string(*answer.trend[i]) : "—";
+            if (i==0 || i%7==0) { line(trend); trend.clear(); }
+        }
+    }
+    if (key.source==14) {
+        const std::string_view args[]{answer.through,reports};
+        line(c.text.Format("read.cases","Through {0} · {1} reports",args));
+        const auto grouped=[&](const auto& values,const std::string& label,const auto& name) {
+            JournalRow row(ui);
+            bool first=true;
+            for (std::size_t i=0;i<values.size();++i) if (values[i]) {
+                const auto text=(first ? label+"  " : "")+name(i)+" · "+std::to_string(values[i]);
+                row.Next(text,first);
+                line(text);
+                first=false;
+            }
+        };
+        grouped(answer.terms,c.text.Text("case.term","Duration"),[&](auto i) {
+            const char* values[]{"Unknown","<=5min","5min–1h","1–24h","1–3d","3–7d","7–31d","31–366d","1–10y","10–20y","20y+","Permanent"};
+            return c.text.Text(("term."+std::to_string(i)).c_str(),values[i]);
+        });
+        grouped(answer.reasons,c.text.Text("case.reason","Reason"),[&](auto i) {
+            const char* values[]{"?","Rules","Trading","Chat","Security","Other"};
+            return c.text.Text(("reason."+std::to_string(i)).c_str(),values[i]);
+        });
+        grouped(answer.contexts,c.text.Text("case.context","Observed"),[&](auto i) {
+            return i==1 ? c.text.Text("case.game","In session") : i==2 ? c.text.Text("case.login","At login") : std::string("?");
+        });
+        const auto slot=[](auto i){return std::to_string(i*3)+"–"+std::to_string(i*3+3)+"h";};
+        grouped(answer.received,c.text.Text("case.received","Notice"),slot);
+        grouped(answer.starts,c.text.Text("case.start","Start"),[&](auto i){return i ? slot(i-1) : std::string("?");});
+        if (answer.participation) {
+            const auto amount=std::to_string(answer.participation);
+            const std::string_view samples[]{amount};
+            line(c.text.Format("case.opted","{0} voluntarily shared categories · enabled / used",samples));
+            for (std::size_t i=0;i<8;++i) if (answer.enabled[i] || answer.used[i])
+                line(ActivityName(c,i)+"   "+std::to_string(answer.enabled[i])+" / "+std::to_string(answer.used[i]));
+        }
+        line(c.text.Text("case.limit","Self-reported samples cannot establish cause or risk."));
+        return;
+    }
+    if (key.source>=12) {
+        std::uint64_t total{};
+        for (auto n:answer.counts) total+=n;
+        const auto count=std::to_string(total);
+        const std::string_view args[]{answer.through,reports,count};
+        line(c.text.Format("read.rewards","Through {0} · {1} reports · {2} results",args));
+        JournalRow row(ui);
+        bool first=true;
+        for (int i=4;i>=0;--i) if (answer.counts[i]) {
+            const char* rarity[]{"?","1★","3★ R","4★ SR","5★ SSR"};
+            const auto value=std::string(rarity[i])+"  "+SourceShare(c,answer.counts[i],total);
+            row.Next(value,first);
+            first=false;
+            line(value);
+        }
+        return;
+    }
     const std::string_view samples[]{answer.through, reports, active};
     line(c.text.Format("read.reports", "Through {0} · {1} reports · {2} with results", samples));
     std::uint64_t rare{};
@@ -74,6 +148,7 @@ bool DrawSummary(const CabbirdUiServiceV1* ui, Context& c) {
         busy = query.pending.has_value();
         failed = query.failed == key;
         retry = query.retry;
+        if (query.civilDay!=c.clock.CivilDay()) query.cache.clear();
         const auto hit = query.cache.find(key);
         if (hit != query.cache.end() && hit->second.expires > now) answer = hit->second;
     }
@@ -147,6 +222,13 @@ bool DrawSummary(const CabbirdUiServiceV1* ui, Context& c) {
     }
     if (answer) {
         DrawSummaryNumbers(ui, c, key, *answer);
+        if (HAS_UI_FIELD(ui,text_link)) {
+            const auto path=key.source==14 ? "/notices" : key.source==13 ? "/memory" :
+                key.source==12 ? "/draws" : key.source<=-5 ? "/hatch" : "/wild";
+            const auto url=std::string(skd_share::Origin)+path+"?region="+key.region+"&period="+
+                std::to_string(key.period)+(key.source<12 ? "&source="+std::to_string(key.source) : "");
+            ui->text_link(ui->user,StringView(c.text.Text("read.link","Open details on the website")),StringView(url));
+        }
         const auto minutes = std::to_string((answer->expires - now + 59999) / 60000);
         const std::string_view reuse[]{minutes};
         line(c.text.Format("read.cache", "New request available in {0} min", reuse));

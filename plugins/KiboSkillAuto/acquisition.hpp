@@ -26,6 +26,7 @@ inline bool Manual(Source kind) {
     return kind == Source::Gift || kind == Source::Weekly || kind == Source::Periodic;
 }
 inline bool ValidPoint(const CapturePoint& point) {
+    if (point.scene==200) return false;
     if (point.kind == 'f' && !point.hasAppear) return true;
     return (point.petId == 500304 || point.petId == 500211) && (point.kind == 'w' || point.kind == 'f');
 }
@@ -184,7 +185,7 @@ inline const CapturePoint* NextPoint(const Acquisition& plan,int scene,const std
         if ((otherMap ? p.scene == scene : p.scene != scene) || !ValidPoint(p) ||
             visited.contains(i) || attempted.contains(p.petId)) continue;
         const auto* gap = plan.Find(p.petId);
-        if (!gap || !gap->world) continue;
+        if (!gap || !gap->world || Manual(gap->kind)) continue;
         if (otherMap) return &p; // Distances do not compare across maps. Re-scan after arrival.
         const double x = p.x - pos[0], z = p.z - pos[2], squared = x*x + z*z;
         if (!best || p.hasAppear < best->hasAppear || (p.hasAppear == best->hasAppear && squared < closest)) {

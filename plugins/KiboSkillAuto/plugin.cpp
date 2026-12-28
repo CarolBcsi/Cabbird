@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Original: mayuzumi (#281, 3df2634) | Native C++ port: CarolBicsi
 #include "settings.hpp"
+#include "../shared/daily_activity.hpp"
 #include "native_fill.hpp"
 #include "cabbird/sdk/plugin.h"
 #include "cabbird/sdk/cpp.hpp"
@@ -49,6 +50,15 @@ struct Context {
     std::unique_ptr<const SourceBook> sourceBook;
     Route route;
     Fill fill;
+    const CabbirdIpcServiceV1* journal{};
+    Account currentOwner{};
+    int lastEnabled{-1};
+    double nextStatus{};
+    // Journeys are local, separate from the exportable settings.
+    std::string region, traveler;
+    std::map<std::string,std::set<int>> pointHistory;
+    bool historyDamaged{}, pointsScheduled{};
+    std::uint64_t pointRevision{}, writtenRevision{};
     CatalogSync catalog; n::Cache metadata; std::map<int,TaskRow> taskRows;
     double elapsed{},popupAt{-1}; bool changed{true}; std::string lastFailure;
 };
@@ -123,6 +133,69 @@ void QueueReport(Context& c) {
     const auto result=c.scheduler->schedule(c.scheduler->user,0,ExportReport,&c,&task);
     c.reportScheduled=Succeeded(result)&&task.id; if(!c.reportScheduled){c.reportResult=-1;Log(c,"Could not schedule dungeon report export");}
 }
+constexpr auto pointFile="capture-points-v1.json";
+void ReadPoints(Context& c) noexcept {
+    try {
+        std::size_t size{};
+        auto status=c.storage->read(c.storage->user,StringView(pointFile),{},&size);
+        if (status.code==CABBIRD_STATUS_V1_NOT_FOUND) return;
+        if ((Succeeded(status) || status.code==CABBIRD_STATUS_V1_BUFFER_TOO_SMALL) && size && size<=4194304) {
+            std::string body(size,'\0');
+            status=c.storage->read(c.storage->user,StringView(pointFile),
+                {reinterpret_cast<std::uint8_t*>(body.data()),body.size()},&size);
+            if (Succeeded(status) && size==body.size()) {
+                auto doc=nlohmann::json::parse(body);
+                auto seen=doc.at("visited").get<decltype(c.pointHistory)>();
+                if (doc.at("points")==kCapturePointCount) {
+                    for (const auto& [id,indices]:seen) for (int index:indices)
+                        if (index<0 || index>=kCapturePointCount) throw std::runtime_error("Visit index");
+                    c.pointHistory=std::move(seen);
+                    return;
+                }
+            }
+        }
+    } catch (...) {}
+    c.historyDamaged=true;
+    Log(c,"Capture point history unavailable. Existing file preserved.");
+}
+bool FlushPoints(Context& c) noexcept {
+    try {
+        for (;;) {
+            std::uint64_t revision{};
+            decltype(c.pointHistory) snapshot;
+            {
+                std::scoped_lock lock(c.mutex);
+                if (c.pointRevision==c.writtenRevision || c.historyDamaged) {c.pointsScheduled=false;return true;}
+                revision=c.pointRevision;
+                snapshot=c.pointHistory;
+            }
+            const auto body=nlohmann::json{{"points",kCapturePointCount},{"visited",snapshot}}.dump();
+            const auto status=c.storage->write_atomic(c.storage->user,StringView(pointFile),
+                {reinterpret_cast<const std::uint8_t*>(body.data()),body.size()});
+            if (!Succeeded(status)) break;
+            std::scoped_lock lock(c.mutex);
+            c.writtenRevision=revision;
+        }
+    } catch (...) {}
+    std::scoped_lock lock(c.mutex);
+    c.pointsScheduled=false;
+    return false;
+}
+void CABBIRD_CALL WritePoints(void* raw,CabbirdGenerationHandleV1) noexcept {
+    auto& c=*static_cast<Context*>(raw);
+    if (!FlushPoints(c)) Log(c,"Capture point history write failed");
+}
+void StorePoints(Context& c) {
+    if (c.traveler.empty()) return;
+    std::scoped_lock lock(c.mutex);
+    auto& current=c.pointHistory[c.traveler];
+    if (current==c.fill.Visited()) return;
+    current=c.fill.Visited();
+    ++c.pointRevision;
+    if (c.pointsScheduled || c.historyDamaged || c.region.empty()) return;
+    CabbirdGenerationHandleV1 handle{};
+    c.pointsScheduled=Succeeded(c.scheduler->schedule(c.scheduler->user,0,WritePoints,&c,&handle)) && handle.id;
+}
 struct TickWork {Context& c;double dt;};
 CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw,const CabbirdIl2CppApiV2* api) noexcept {
     auto& w=*static_cast<TickWork*>(raw);auto& c=w.c;
@@ -133,6 +206,9 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw,const CabbirdIl2CppApiV2* api) n
         Settings settings;std::deque<Action> actions;bool changed{};
         {std::scoped_lock lock(c.mutex);settings=c.settings;actions.swap(c.actions);changed=std::exchange(c.changed,false);}
         if (ownerChanged || !owner) {
+            c.currentOwner=owner;
+            c.lastEnabled=-1;
+            c.traveler=owner ? c.region+"-"+std::to_string(owner.player)+"-"+std::to_string(owner.display) : "";
             c.engine = Engine{};
             c.fill = {};
             c.engine.Configure(settings);
@@ -168,7 +244,16 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw,const CabbirdIl2CppApiV2* api) n
         if (c.route.Active() && c.engine.phase != Phase::Fill) actions.clear();
         for(auto action:actions){
             if (action == Action::Scan || action == Action::Probe) c.refreshWait = 30;
-            if ((action == Action::Start || action == Action::Acquire) && !c.engine.running) c.fill = {};
+            if (action==Action::ResetPoints) {
+                if (!c.engine.running && !c.route.Active()) { c.fill={}; StorePoints(c); }
+                continue;
+            }
+            if ((action == Action::Start || action == Action::Acquire) && !c.engine.running) {
+                c.fill={};
+                std::scoped_lock lock(c.mutex);
+                const auto it=c.pointHistory.find(c.traveler);
+                if (it!=c.pointHistory.end()) c.fill.ResumePoints(it->second);
+            }
             if(action==Action::Rebind){
                 const auto status=ReleaseHook(c);if(!Succeeded(status))throw std::runtime_error("Catalog hook could not be released");
                 c.engine=Engine{};c.engine.Configure(settings);c.metadata={};c.taskRows.clear();c.sourceBook.reset();c.installNeeded=true;
@@ -181,8 +266,27 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw,const CabbirdIl2CppApiV2* api) n
                 }
             }else {c.engine.Command(action,b);if(action==Action::Search)QueueReport(c);}
         }
-        if (c.engine.phase == Phase::Fill) c.fill.Tick(c.engine,b,w.dt);
+        if (c.engine.phase == Phase::Fill) {
+            const auto visited=c.fill.Visited().size();
+            c.fill.Tick(c.engine,b,w.dt);
+            if (visited!=c.fill.Visited().size()) StorePoints(c);
+        }
         else c.engine.Tick(w.dt,b);
+        if (c.journal && owner) {
+            using namespace cabbird::plugins::activity;
+            auto& run=c.engine;
+            const auto enabled=std::uint16_t(Feature::Skill | (settings.autoCapture ? Capture : 0) |
+                (settings.autoEvolve ? Evolve : 0) | (settings.autoHatch ? Incubate : 0));
+            const auto used=std::uint16_t((run.usedSkill ? Feature::Skill : 0) | (run.usedCapture ? Capture : 0) |
+                (run.usedEvolve ? Evolve : 0) | (run.usedIncubation ? Incubate : 0));
+            c.nextStatus-=w.dt;
+            if (used || enabled!=c.lastEnabled || c.nextStatus<=0) {
+                Notify(c.journal,{owner.display,owner.player,enabled,used});
+                c.lastEnabled=enabled;
+                c.nextStatus=60;
+                run.usedSkill=run.usedCapture=run.usedEvolve=run.usedIncubation=false;
+            }
+        }
         if (!c.engine.sourceError.empty() && c.engine.sourceError != c.lastFailure) {
             Log(c,c.engine.sourceError);
             c.lastFailure = c.engine.sourceError;
@@ -297,6 +401,7 @@ void DrawNotices(Context& c, const CabbirdUiServiceV1* ui, const Engine& d) {
         case Event::Moving: named("event.move","Moving to a spawn for {0}"); break;
         case Event::Transfer: named("event.transfer","Switching maps to find {0}"); break;
         case Event::Arrived: Print(c,ui,"event.arrived","Map loaded, resuming in 10 seconds"); break;
+        case Event::CaptureSkipped: named("event.failed_capture","Capture of {0} failed. Two confirmed failures skip this species."); break;
         case Event::NoSpawn: named("event.empty","No eligible {0} at this point"); break;
         case Event::Catching: named("event.catch","Catching {0}"); break;
         case Event::Caught: named("event.caught","Confirmed {0} in inventory"); break;
@@ -492,6 +597,10 @@ void Controls(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& 
     auto number=[&](const char* key,const char* fallback,double& v,double lo,double hi){
         if(ui->input_double(ui->user,StringView(c.text.Text(key,fallback)),&v,.05,.5)){v=std::isfinite(v)?std::clamp(v,lo,hi):lo;changed=true;}
     };
+    if (s.autoCapture) {
+        number("cfg.spot_wait","Wait for a spawn (s)",s.spotWaitSeconds,1,60);
+        Button(c,ui,"action.reset_points","Allow revisiting this character's capture points",Action::ResetPoints,!d.running && !d.settling);
+    }
     number("cfg.swap_delay","Swap Delay (s)",s.swapDelay,.05,10);number("cfg.enter_wait","Entry Wait (s)",s.enterWait,.1,20);
     number("cfg.cast_delay","Cast Delay (s)",s.castDelay,.02,10);number("cfg.exit_wait","Exit Wait (s)",s.exitWait,.2,20);
     std::uint32_t stalls=static_cast<std::uint32_t>(s.stallLimit);
@@ -810,6 +919,8 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host,void** output) no
             !Service(c->route.teleport) || !c->route.teleport->teleport || !c->route.teleport->state ||
             !Service(c->route.motion) || !c->route.motion->acquire || !c->route.motion->release)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        const auto ipc=h.Query<CabbirdIpcServiceV1>(CABBIRD_IPC_SERVICE_V1_ID);
+        if (ipc && ipc->struct_size>=sizeof(CabbirdIpcServiceV1) && ipc->invoke) c->journal=ipc.get();
         c->core=h.Query<CabbirdCoreServiceV1>(CABBIRD_CORE_SERVICE_V1_ID).get();
         c->ui=h.Query<CabbirdUiServiceV1>(CABBIRD_UI_SERVICE_V1_ID).get();
         c->windows=h.Query<CabbirdWindowServiceV1>(CABBIRD_WINDOW_SERVICE_V1_ID).get();
@@ -844,6 +955,13 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host,void** output) no
             if(!Succeeded(result)||size>document.size()||version!=ConfigVersion)return Status(CABBIRD_STATUS_V1_FAILED);document.resize(size);c->settings=ParseSettings(document);
             c->cardIdsOpen=!c->settings.cards.list.empty() || UnknownCard(c->settings.cards);
         }else if(result.code!=CABBIRD_STATUS_V1_NOT_FOUND)return Status(CABBIRD_STATUS_V1_FAILED);
+        const auto region=h.Query<CabbirdProfileServiceV1>(CABBIRD_PROFILE_SERVICE_V1_ID);
+        if (region && region->struct_size>=offsetof(CabbirdProfileServiceV1,client)+sizeof(region->client) && region->client) {
+            CabbirdStringViewV1 name{};
+            if (Succeeded(region->client(region->user,&name)) && name.data)
+                c->region.assign(name.data,name.size);
+        }
+        if (!c->region.empty()) ReadPoints(*c);
         c->saves.Bind(host,c->config,ConfigId,ConfigVersion);*output=c.release();return Ok();
     }catch(...){return Status(CABBIRD_STATUS_V1_FAILED);}
 }
@@ -860,9 +978,12 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
 }
 CabbirdStatusV1 CABBIRD_CALL Stop(void* raw,std::uint32_t) noexcept {
     auto& c=*static_cast<Context*>(raw);try{
-        c.active.store(false);auto result=ReleaseHook(c);
+        c.active.store(false);
+        cabbird::plugins::activity::Notify(c.journal,{c.currentOwner.display,c.currentOwner.player,0,0});
+        auto result=ReleaseHook(c);
         if ((!c.route.Release() || c.route.capture.Owned()) && Succeeded(result)) result=Status(CABBIRD_STATUS_V1_FAILED);
         if(c.cleanup.id){auto status=c.lifecycle->unregister_stop_cleanup(c.lifecycle->user,c.cleanup);if(Succeeded(status)||status.code==CABBIRD_STATUS_V1_NOT_FOUND)c.cleanup={};else if(Succeeded(result))result=status;}
+        if(!c.region.empty() && !FlushPoints(c) && Succeeded(result)) result=Status(CABBIRD_STATUS_V1_FAILED);
         if(!c.saves.Flush()&&Succeeded(result))result=Status(CABBIRD_STATUS_V1_FAILED);
         if(c.window.id){auto status=c.windows->release_window(c.windows->user,c.window);if(Succeeded(status)||status.code==CABBIRD_STATUS_V1_NOT_FOUND)c.window={};else if(Succeeded(result))result=status;}
         return result;
@@ -872,5 +993,5 @@ void CABBIRD_CALL Unload(void* raw) noexcept {try{delete static_cast<Context*>(r
 }
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor){
     if(!descriptor||descriptor->struct_size<sizeof(*descriptor)||descriptor->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
-    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / z1364525045 / Stars426 / CarolBicsi"),StringView("1.2.7"),Load,Start,Stop,Unload,Update,Draw};return Ok();
+    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / z1364525045 / Stars426 / CarolBicsi"),StringView("1.2.8"),Load,Start,Stop,Unload,Update,Draw};return Ok();
 }
