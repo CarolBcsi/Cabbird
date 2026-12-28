@@ -94,7 +94,7 @@
   });
   all('.panel-title h2,.press-heading h2,.study-heading h2,.footer-title').forEach(el => reveal.observe(el));
 
-  const surface = '.daily table,table.cohorts,.calendar table,.hour-table,.draw-scroll,' +
+  const surface = '.daily table,.ledger table,table.cohorts,.calendar table,.hour-table,.draw-scroll,' +
     '.orbit,.current,.hour-plot,.tile,.reel,.recent-post-item,.site-page,#page-header.post-bg,.archive-cover,.slide,.home-center-left';
   let active, column, cells = [], frame = 0, x, y;
 
@@ -125,7 +125,7 @@
 
   function highlight(target) {
     const cell = target?.closest('td,th');
-    const table = cell?.closest('.daily table,table.cohorts,.calendar table');
+    const table = cell?.closest('.daily table,.ledger table,table.cohorts,.calendar table');
     const header = table?.rows[0].cells[cell.cellIndex];
     if (column === header) return;
     column = header;
@@ -141,6 +141,41 @@
     }
   }
 
+  // Reveal the selected artwork in strips without replacing the link or
+  // delaying the radio's native selection. Only animate the painted layer.
+  const blinds = size => 'polygon('+Array.from({length:6},(_,i)=>{
+    const l=100*i/6, r=l+size*100/6;
+    return l+'% 0,'+l+'% 100%,'+r+'% 100%,'+r+'% 0';
+  }).join(',')+')';
+  for (const dot of all('.home-center-indicators input[id^="select-"]')) {
+    dot.addEventListener('change', () => {
+      if (calm.matches) return;
+      const edition = dot.closest('.home-center-left');
+      const story = '.story-'+dot.id.slice(7);
+      edition.querySelector('.home-center-banner-item'+story+' img')?.animate(
+        [{clipPath:blinds(.08)},{clipPath:blinds(1)}],
+        {duration:490,easing:'cubic-bezier(.22,1,.36,1)'});
+    });
+  }
+
+  // The magnified crop is the very same image, clipped to its original frame.
+  let lens;
+  function magnify(image) {
+    if (lens?.previousElementSibling !== image) {
+      lens?.remove();
+      lens = null;
+      if (!image) return;
+      lens = image.cloneNode(false);
+      lens.alt = '';
+      lens.setAttribute('aria-hidden','true');
+      lens.classList.add('lens');
+      image.after(lens);
+    }
+    if (!lens) return;
+    const r = image.getBoundingClientRect();
+    lens.style.setProperty('--focus', (x-r.left)/r.width*100+'% '+(y-r.top)/r.height*100+'%');
+  }
+
   function paint() {
     frame = 0;
     const r = active.getBoundingClientRect();
@@ -154,11 +189,14 @@
     style.setProperty('--pull-x',(u-0.5)*7+'px');
     style.setProperty('--pull-y',(v-0.5)*5+'px');
     active.classList.add('lit');
+    if (active.matches('.recent-post-item'))
+      magnify(active.querySelector('.post_cover:hover .post_bg:not(.lens)'));
   }
   function reset() {
     cancelAnimationFrame(frame);
     frame = 0;
     if (!active) return;
+    magnify(null);
     active.classList.remove('lit');
     for (const k of ['--mx','--my','--rx','--ry','--pull-x','--pull-y'])
       active.style.removeProperty(k);

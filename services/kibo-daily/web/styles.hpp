@@ -2352,9 +2352,6 @@ R"css(
 .braid label:hover span { color:var(--accent-ink) }
 .braid label:hover { background:linear-gradient(90deg,transparent 49%,var(--efu-theme-op) 49% 51%,transparent) }
 #body-wrap #post .replay .rank-key { color:var(--efu-secondtext); font:500 14px/1.6 var(--book); margin:8px 0 }
-.day-ledger>a,.day-ledger>a>span { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:14px }
-.day-ledger>a { padding:10px 0; border-bottom:var(--rule); justify-content:space-between }
-.day-ledger>a>span span::before { content:"✦"; color:var(--tone); margin-right:4px }
 .replay:has(.lane:hover) .braid .thread { opacity:.19 }
 #post .replay:has(.series-0:hover) .thread-0 { opacity:1 }
 #post .replay #still-0:checked~.braid [for=still-0]::before { visibility:visible; opacity:1 }
@@ -2667,14 +2664,13 @@ R"css(
 .orbit .sky-map {
   --hinge:44%; position:relative; margin:18px 7px 24px; padding:18px 2% 18px calc(var(--hinge) + 3%);
   background:linear-gradient(90deg,var(--efu-card-bg) 43%,var(--cut) 44%,var(--glaze) 46%,var(--efu-card-bg) 52%,var(--glaze));
-  border-radius:5px 19px 18px 6px; box-shadow:0 1px 0 var(--cut),0 3px 0 var(--efu-card-bg),0 4px var(--cut),
-    0 6px var(--efu-card-bg),0 8px var(--cut),0 11px #203454,0 22px 22px -10px #14224566;
+  border-radius:2px; box-shadow:0 13px 22px -18px #10213960;
   perspective:1500px; isolation:isolate
 }
 .orbit .leaf {
   position:absolute; inset:0 auto 0 0; width:var(--hinge); overflow:hidden; isolation:isolate;
   padding:clamp(15px,3cqi,32px); background:#11213d; color:white; display:flex; flex-direction:column; justify-content:space-between;
-  transform-origin:right center; border-radius:6px 2px 2px 6px; box-shadow:inset -10px 0 20px #0b15275c;
+  transform-origin:right center; border-radius:2px; box-shadow:inset -8px 0 16px #0b152735;
   opacity:0; pointer-events:none; backface-visibility:hidden
 }
 .orbit .leaf::before,.orbit .leaf::after { content:""; position:absolute; inset:0; pointer-events:none; z-index:-1 }
@@ -2817,83 +2813,17 @@ R"css(
   --glaze:color-mix(in srgb,var(--facet-color) 9%,var(--efu-card-bg));
   --cut:color-mix(in srgb,var(--facet-color) 24%,var(--efu-card-bg))
 }
-#body-wrap #post .report-data :is(.daily table,table.cohorts,.hour-table,.draw-scroll),
-#home .journal-log .calendar table {
-  border-radius:12px; font-variant-numeric:tabular-nums;
-  background:linear-gradient(122deg,var(--glaze),var(--efu-card-bg) 36%,var(--glaze) 145%);
-  box-shadow:inset 0 1px 0 #ffffff59,0 1px var(--cut),0 3px var(--glaze),0 4px var(--cut),0 11px 19px -10px #11284845
+#body-wrap :is(.daily table,table.cohorts,.calendar table,.hour-table,.draw-history) {
+  font-variant-numeric:tabular-nums; font-feature-settings:"tnum"
 }
-#body-wrap :is(.daily table,table.cohorts,.calendar table) tbody :is(th,td) {
-  font-variant-numeric:tabular-nums
+#body-wrap :is(.daily table,table.cohorts,.calendar table) .lit-col { background-color:var(--glaze) }
+#body-wrap #post .report-data :is(.draw-history li,.hour-table li) {
+  background:none; border-bottom:var(--rule); border-radius:0; box-shadow:none
 }
-#body-wrap :is(.daily table,table.cohorts,.calendar table) tbody tr:is(:hover,:focus-within)>*,
-#body-wrap #post .report-data :is(.hour-table,.draw-history)>li:is(:hover,:focus-within) {
-  background-color:var(--glaze); box-shadow:inset 0 1px #ffffff57,0 2px var(--cut),0 7px 9px -6px #132e5540
-}
-#body-wrap :is(.daily table,table.cohorts,.calendar table) tbody td:is(:hover,:focus-within) {
-  color:var(--facet-color); background:linear-gradient(130deg,var(--glaze),var(--efu-card-bg));
-  box-shadow:inset 0 1px #fff6,0 1px var(--cut),0 3px var(--glaze),0 4px var(--cut),0 9px 12px -5px #19305a47
-}
-#body-wrap .report-data .locator>* {
-  background:conic-gradient(from 45deg,var(--efu-card-bg),var(--ink,var(--accent-ink)) 25%,#244369 50%,var(--ink,var(--accent-ink)) 75%,#dcfdff);
-  box-shadow:2px 2px 0 #10254a54,4px 4px 6px #14294448
-}
-@media(prefers-reduced-motion:no-preference) {
-  #body-wrap :is(.daily table,table.cohorts,.calendar table) tbody td { transition:box-shadow .25s,background-color .25s }
-  #body-wrap .report-data .locator>* { transition:scale .3s }
-  #body-wrap .report-data .locator:hover>* { scale:1.3 }
-  #body-wrap #post .report-data :is(.daily table,table.cohorts,.hour-table,.draw-scroll).lit,#home .journal-log .calendar table.lit {
-    background-image:radial-gradient(circle 130px at var(--mx) var(--my),color-mix(in srgb,var(--facet-color) 14%,transparent),transparent),
-      linear-gradient(122deg,var(--glaze),var(--efu-card-bg) 36%,var(--glaze) 145%)
-  }
-}
-
+#body-wrap #post .report-data :is(.draw-history li,.hour-table li):is(:hover,:focus-within) { background:var(--glaze) }
+#body-wrap .report-data .locator>* { box-shadow:none; background:var(--ink,var(--accent-ink)) }
 )css"
 R"css(
-
-/* The light plane projects behind the text so numeric columns stay aligned. */
-#body-wrap #post .report-data :is(.daily tbody tr,.draw-history li,.hour-table li),
-#home .journal-log .calendar tbody tr {
-  position:relative; isolation:isolate
-}
-#body-wrap #post .report-data :is(.draw-history li,.hour-table li)::after {
-  content:""; pointer-events:none; position:absolute; inset:1px 0 4px; z-index:-1; border-radius:8px;
-  background:linear-gradient(115deg,var(--glaze),var(--efu-card-bg) 42%,var(--glaze));
-  box-shadow:inset 0 1px #fff4,0 1px var(--cut),0 3px var(--glaze),0 4px var(--cut);
-  opacity:.68
-}
-#body-wrap #post .report-data :is(.draw-history li,.hour-table li):is(:hover,:focus-within)::after { opacity:1 }
-#body-wrap :is(.daily table,table.cohorts,.calendar table) .lit-col {
-  background-color:var(--glaze); box-shadow:inset 0 -2px var(--cut)
-}
-@container(max-width:950px) {
-  #body-wrap #post .report-data .daily tbody tr {
-    border:0; gap:3px 6px; padding:4px 7px 9px; border-radius:10px;
-    background:linear-gradient(138deg,var(--glaze),var(--efu-card-bg) 52%);
-    box-shadow:inset 0 1px #fff5,0 1px var(--cut),0 3px var(--glaze),0 4px var(--cut),0 9px 12px -6px #1d345330
-  }
-  #body-wrap #post .report-data .daily tbody td { border:0; position:relative; isolation:isolate; font-variant-numeric:tabular-nums }
-  #body-wrap #post .report-data .daily tbody td::after {
-    position:absolute; content:""; inset:0; border-radius:7px; z-index:-1; pointer-events:none;
-    background:linear-gradient(135deg,var(--efu-card-bg),var(--glaze)); box-shadow:inset 0 1px #fff4,0 1px var(--cut)
-  }
-  #body-wrap #post .report-data .daily tbody td:is(:hover,:focus-within)::after {
-    background:linear-gradient(117deg,var(--glaze),var(--efu-card-bg) 68%,var(--glaze));
-    box-shadow:inset 0 1px #fff6,0 2px var(--cut),0 6px 9px -4px #19305a55
-  }
-}
-@media(prefers-reduced-motion:no-preference) {
-  #body-wrap #post .report-data :is(.daily tbody td,.draw-history li,.hour-table li)::after {
-    transition:transform .45s cubic-bezier(.22,1,.36,1),opacity .3s,box-shadow .3s
-  }
-  #body-wrap #post .report-data :is(.daily tbody td,.draw-history li,.hour-table li):is(:hover,:focus-within)::after {
-    transform:perspective(1000px) rotateX(5deg) rotateY(calc(var(--ry,0deg)*.12)) translateZ(6px)
-  }
-}
-
-)css"
-R"css(
-
 /* Keep hit areas and the scale fixed. Only the artwork and emphasis move. */
 @media (prefers-reduced-motion:no-preference) {
   #nav .site-page .ico,#page-header #post-cover,.archive-cover .chapter-art,.slide img,.home-center-banner-item img {
@@ -3095,7 +3025,7 @@ R"css(
 #body-wrap #post .orbit .specimen {
   display:flex; align-items:center; gap:8px; pointer-events:auto; position:relative; color:white;
   margin:8px 0; text-align:left; text-decoration:none; line-height:1.35; text-shadow:0 1px 4px #0a1836;
-  border-radius:9px; background:linear-gradient(100deg,#0c1f3fa6,#0c1f3f96); padding:6px
+  border-radius:0; background:linear-gradient(90deg,#0c1f3f9c,#0c1f3f88 62%,transparent); padding:5px
 }
 #body-wrap #post .orbit .specimen>img,#body-wrap #post .orbit .specimen>.draw-thumb {
   flex:none; width:clamp(50px,8cqi,80px); height:auto; aspect-ratio:1; object-fit:contain; margin:0; border-radius:12px;
@@ -3203,6 +3133,154 @@ R"css(
   @keyframes land-star { from { translate:-50% -103%; scale:.45 } }
   .illustrated #footer_deal:has(a:hover) a:not(:hover) { opacity:.78 }
 }
+
+)css"
+R"css(
+/* Dates remain anchored while readers compare columns and switch measures. */
+#body-wrap #post .report-data .daily:has(.ledger) { overflow:visible }
+.ledger {
+  --stroke:color-mix(in srgb,var(--efu-fontcolor) 14%,transparent);
+  --wash:color-mix(in srgb,var(--accent-ink) 7%,var(--efu-card-bg));
+  --rise:light-dark(#16645e,#8cd3c4); --fall:light-dark(#914c37,#f8b691);
+  margin:14px 0 0; font-variant-numeric:tabular-nums
+}
+.ledger .book-tabs { display:flex; gap:6px 18px; align-items:center; flex-wrap:wrap; margin-bottom:7px }
+#body-wrap #post .ledger .book-tabs label {
+  cursor:pointer; color:var(--efu-secondtext); font:600 14px/2.6 var(--round); position:relative; min-width:0
+}
+.ledger .book-tabs label::after {
+  content:""; position:absolute; inset:auto 0 0; height:2px; background:var(--accent-ink); scale:0 1; transform-origin:left
+}
+#body-wrap #post .ledger .book-tabs :checked+label { color:var(--accent-ink) }
+.ledger .book-tabs :checked+label::after { scale:1 }
+.ledger .book-tabs :focus-visible+label { outline:2px solid var(--accent-ink); outline-offset:3px }
+.ledger .book-tabs label:last-child { margin-left:auto }
+.ledger:not(:has(tbody input:checked,#bookmarks:checked)) .book-tabs :is(#bookmarks,label:last-child) { display:none }
+#body-wrap #post .ledger .ledger-scroll {
+  overflow:auto; max-height:min(62svh,540px); border-block:1px solid var(--stroke);
+  background:var(--efu-card-bg); scroll-padding:46px 0 0 112px; outline-offset:3px
+}
+#body-wrap #post .ledger table { display:table; table-layout:auto; width:100%; max-width:none; border-spacing:0; border:0; border-collapse:separate; margin:0 }
+#body-wrap #post .ledger table thead { position:static; display:table-header-group; clip-path:none; width:auto; overflow:visible }
+#body-wrap #post .ledger table tbody { display:table-row-group }
+#body-wrap #post .ledger table tr { display:table-row; background:none; border:0; padding:0 }
+#body-wrap #post .ledger table :is(td,th) {
+  display:table-cell; box-sizing:border-box; width:auto; min-width:0; padding:0 10px; height:43px; text-align:right;
+  font:500 14px/1.4 var(--book); font-variant-numeric:tabular-nums; white-space:nowrap;
+  color:var(--efu-fontcolor); background:var(--efu-card-bg); border:0; border-bottom:1px solid var(--stroke);
+  vertical-align:middle; overflow:visible; transition:background-color .16s
+}
+#body-wrap #post .ledger table td::before { content:none }
+#body-wrap #post .ledger table tr>:first-child { position:sticky; left:0; z-index:2; text-align:left; padding-left:0 }
+#body-wrap #post .ledger table thead th { position:sticky; top:0; z-index:3; font-size:13px; color:var(--efu-secondtext); font-weight:600; white-space:nowrap }
+#body-wrap #post .ledger table thead th:first-child { z-index:4; padding-left:12px }
+#body-wrap #post .ledger table tbody tr:is(:hover,:focus-within,:has(:checked))>*,#body-wrap #post .ledger table .lit-col { background:var(--wash) }
+#body-wrap #post .ledger table tbody td:hover { color:var(--accent-ink); background:color-mix(in srgb,var(--accent-ink) 13%,var(--efu-card-bg)) }
+#body-wrap #post .ledger table .amount { font-weight:700 }
+#body-wrap #post .ledger table .gain { color:var(--rise) }
+#body-wrap #post .ledger table .loss { color:var(--fall) }
+#body-wrap #post .ledger table .unknown { color:var(--efu-secondtext) }
+#body-wrap #post .ledger th a { color:inherit; text-decoration:none; font-weight:500; display:inline-flex; align-items:center }
+#body-wrap #post .ledger th a:hover { color:var(--accent-ink); text-decoration:underline }
+#body-wrap #post .ledger th label {
+  display:inline-grid; place-items:center; position:relative; width:34px; height:40px; color:var(--efu-secondtext); cursor:pointer; margin:0
+}
+#body-wrap #post .ledger th label input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; margin:0 }
+.ledger th label span { pointer-events:none; opacity:.58; font-size:16px }
+.ledger th :checked+span { opacity:1; color:var(--accent-ink); scale:1.23 }
+.ledger th :focus-visible+span { outline:2px solid currentColor }
+#body-wrap #post .ledger table .plot { width:33%; padding:0 12px; min-width:90px; font-size:12px }
+.ledger .plot>span { float:left; margin-right:4px }
+.ledger .plot>div { position:relative; height:100%; pointer-events:none }
+.ledger .plot b {
+  position:absolute; z-index:1; left:var(--point); top:50%; width:7px; height:7px; translate:-50% -50%;
+  rotate:45deg; background:var(--accent-ink); outline:2px solid var(--efu-card-bg)
+}
+.ledger .plot em {
+  position:absolute; inset:50% 0 -50%; z-index:1; background:var(--accent-ink); opacity:.52;
+  clip-path:polygon(calc(var(--point) - 1px) 0,calc(var(--point) + 1px) 0,calc(var(--prior) + 1px) 100%,calc(var(--prior) - 1px) 100%)
+}
+.ledger .plot div b { z-index:1 }
+#body-wrap #post .ledger:not(:has(#composition:checked)) table .category,
+#body-wrap #post .ledger:not(:has(#volume:checked)) table :is(.change,.plot),
+#body-wrap #post .ledger:has(#composition:checked) table :is(.base,.rate),
+#body-wrap #post .ledger:has(#bookmarks:checked):has(tbody :checked) tbody tr:not(:has(:checked)),
+.ledger:has(#bookmarks:checked):has(tbody :checked) .plot em { display:none }
+#body-wrap #post .ledger table th.category { color:var(--efu-fontcolor); box-shadow:inset 0 -2px var(--tone) }
+#body-wrap #post .ledger .ledger-hint { color:var(--efu-secondtext); font-size:13px; margin:10px 0; line-height:1.65 }
+@container(max-width:730px) {
+  #body-wrap #post .ledger:has(#volume:checked) table :is(.base,.rate) { display:none }
+  #body-wrap #post .ledger table :is(th,td) { padding-inline:7px; font-size:13px }
+  #body-wrap #post .ledger table thead th { font-size:12px }
+  .ledger time span { display:none }
+}
+@container(max-width:430px) {
+  #body-wrap #post .ledger table .plot { min-width:43px; width:25%; padding-inline:5px }
+  #body-wrap #post .ledger table thead .plot { font-size:11px; white-space:nowrap }
+  #body-wrap #post .ledger table :is(th,td) { padding-inline:5px }
+  #body-wrap #post .ledger th label { width:27px }
+  .ledger .book-tabs { gap:2px 11px }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .ledger .book-tabs label::after,.ledger th label span,.ledger .plot b { transition:scale .35s cubic-bezier(.22,.84,.34,1.36) }
+  .ledger th label:hover span,.ledger tr:is(:hover,:focus-within) .plot b { scale:1.42 }
+  .ledger :is(.change,.category,.base,.rate,.plot) { animation:register .34s ease-out }
+  @keyframes register { from { opacity:.45; translate:3px 0 } }
+}
+
+)css"
+R"css(
+
+#home .recent-post-item .post_cover { overflow:hidden }
+#body-wrap #home .recent-post-item .post_cover img.lens {
+  position:absolute; inset:0; z-index:1; pointer-events:none; animation:none; transition:none;
+  transform-origin:var(--focus); transform:scale(1.42); scale:1.055; translate:var(--pull-x) var(--pull-y);
+  clip-path:circle(44px at var(--focus)); filter:contrast(1.04)
+}
+#body-wrap #home :is(.report-wild,.report-hatch) .post_cover img.lens { left:-18%; top:-9% }
+#body-wrap #post .ledger .ledger-scroll { scrollbar-width:thin; scrollbar-color:var(--cut) transparent }
+#body-wrap #post .ledger table thead th { background:var(--efu-card-bg); border-bottom-color:var(--cut,var(--stroke)) }
+#body-wrap #post .ledger table thead .plot { font-size:11px }
+#body-wrap #post .ledger table th:first-child { box-shadow:1px 0 var(--stroke) }
+#body-wrap #post .ledger table .gain { color:var(--rise) }
+#body-wrap #post .ledger table .loss { color:var(--fall) }
+#body-wrap #post .ledger table tbody tr:has(:checked) th { color:var(--accent-ink) }
+#body-wrap #post .ledger table tbody tr:has(:checked) th::after {
+  content:""; position:absolute; inset:auto 0 0; height:1px; background:var(--accent-ink); transform-origin:left
+}
+
+.ledger .plot div::before { content:""; position:absolute; inset:0; background:repeating-linear-gradient(90deg,var(--stroke) 0 1px,transparent 1px 50%); opacity:.48 }
+.ledger .plot div::after { content:""; position:absolute; top:50%; left:var(--point); translate:-50% -50%; width:13px; height:13px; border-radius:100%; border:1px solid var(--accent-ink); opacity:0 }
+.ledger tbody tr:is(:hover,:focus-within,:has(:checked)) .plot div::after { opacity:.66 }
+#body-wrap #post .report-data .orbit::before { opacity:.14 }
+#body-wrap #post .orbit .sky-map { background:var(--efu-card-bg); border-block:1px solid var(--cut); box-shadow:none }
+.orbit .leaf::after { inset:0; border:0; border-radius:0; background:linear-gradient(90deg,transparent 95%,#0c1a3340) }
+.orbit .folio { background:none; text-shadow:0 1px 6px #11213d; padding-inline:0 }
+.orbit .key-row { border-bottom-color:color-mix(in srgb,var(--efu-fontcolor) 14%,transparent) }
+.orbit .key-row span { display:flex; align-items:center; gap:5px }
+.orbit .key-row span::after { content:""; flex:1; margin-inline:5px 10px; border-bottom:1px dotted var(--cut) }
+.orbit input:checked~.key-row span::after { border-color:var(--ink) }
+#body-wrap #post .report-data .orbit .specimen { border:0; box-shadow:none; background:linear-gradient(90deg,#0b203a96,#0b203a74 62%,transparent) }
+#body-wrap .report-data .locator>* { border-radius:0; box-shadow:none }
+@media(prefers-reduced-motion:no-preference) {
+  @keyframes pencil { from { scale:0 1 } }
+  .ledger tbody tr:has(:checked) th::after,.orbit input:checked~.key-row span::after {
+    animation:pencil .48s cubic-bezier(.2,.66,.26,1); transform-origin:left
+  }
+  .ledger .plot div::after { transition:opacity .25s }
+  .ledger .plot em { animation:trace-in .45s ease-out backwards }
+  @keyframes trace-in { from { opacity:0; transform:scaleY(.08); transform-origin:top } to { transform-origin:top } }
+  .ledger .plot b { transition:scale .35s,rotate .4s }
+  .ledger tr:has(:checked) .plot b { rotate:135deg }
+  .ledger tbody tr:has(:checked) th label span { animation:star-mark .55s cubic-bezier(.26,.64,.24,1.2) }
+  @keyframes star-mark { from { rotate:-135deg; scale:.26 } }
+  #body-wrap .tile.lit .avatar img { transform-origin:50% 85% }
+  .tiles .tile:has(+.lit) .avatar img,.tiles .tile.lit+.tile .avatar img { transform:translateY(-2px) scale(1.045) }
+  .home-center-indicators input:checked+label { animation:tick-settle .46s ease-out }
+  @keyframes tick-settle { 35% { scale:1.26 .88 } }
+  #body-wrap .report-data .orbit .specimen:is(:focus-visible,:hover) b { animation:ink-in .35s }
+}
+@media(prefers-reduced-motion:reduce) { .lens { display:none } }
 
 )css";
 

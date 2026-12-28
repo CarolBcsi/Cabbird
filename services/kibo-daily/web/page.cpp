@@ -2049,6 +2049,85 @@ string DailyFlow(const Words& say,const Days& days,ReadCount read) {
         "</b></div>"+flow.Print()+"</article>";
 }
 
+// Each coordinate uses the same zero and peak across all published days.
+// Filtering the visible rows never changes a date's calendar-day difference.
+struct LedgerRow {
+    string day;
+    Number total{},reports{},denominator{};
+    std::array<Number,6> levels{};
+};
+
+string DayBook(const Words& say,std::vector<LedgerRow> rows,const string& unit,
+               const std::vector<std::pair<string,string>>& labels) {
+    if (rows.empty()) return {};
+    const auto& f=say.f;
+    const bool rewards=IsRewardSource(f.source);
+    const bool subset=rewards && (f.item || (f.category && f.source!=13));
+    std::sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){return a.day>b.day;});
+    Number peak{};
+    for (const auto& row:rows) peak=std::max(peak,row.total);
+    const auto mark=say("标记","標記","選択");
+    const auto trend=say("数量","數量","数量");
+    const auto details=rewards ? say("按星级","按星級","レア度別") : say("按类型","按類型","タイプ別");
+    const auto sample=say("样本","樣本","集計");
+    const auto compare=say("只看标记日","只看標記日","選択日のみ");
+    const auto date=say("日期","日期","日付");
+    const auto diff=say("较前日","較前日","前日差");
+    const auto heading=say("逐日对照","逐日對照","日別比較");
+    string out="<div class=ledger><div class=book-tabs>";
+    auto tab=[&](string id,const string& name,bool active=false) {
+        out+="<input class=sr type=radio id="+id+" name=ledger-view"+(active ? " checked"s : ""s)+
+            "><label for="+id+">"+name+"</label>";
+    };
+    tab("volume",trend,true);
+    tab("composition",details);
+    tab("sampling",sample);
+    out+="<input class=sr type=checkbox id=bookmarks><label for=bookmarks>"+compare+"</label></div>"
+        "<div class=\"ledger-scroll draw-scroll\" role=region tabindex=0 aria-label=\""+heading+"\">"
+        "<table><thead><tr><th scope=col>"+date+"</th><th scope=col class=plot><span>0</span>"+
+        Format(peak)+"</th><th scope=col class=amount>"+unit+"</th><th class=change scope=col>"+diff+"</th>";
+    for (const auto& [label,ink]:labels)
+        out+="<th class=category scope=col style=\"--tone:"+ink+"\">"+label+"</th>";
+    out+="<th class=base scope=col>"+say("日报份数","日報份數","日報数")+"</th>";
+    if (subset) out+="<th class=base scope=col>"+say("同池总数","同池總數","総回数")+"</th>";
+    out+="<th class=rate scope=col>"+(subset ? say("占比","佔比","割合") :
+        rewards ? (f.source==13 ? "5★ %"s : "SSR %"s) : say("每百份只数","每百份隻數","100 件あたり"))+
+        "</th></tr></thead><tbody>";
+    for (std::size_t i=0;i<rows.size();++i) {
+        const auto& row=rows[i];
+        auto next=f;
+        next.day=row.day;
+        next.period=next.page=1;
+        next.from.clear();
+        const auto point=web::figures::Coord(Percent(row.total,peak));
+        string delta="—",direction="unknown",join;
+        if (i+1<rows.size() && ParseDate(row.day)-ParseDate(rows[i+1].day)==std::chrono::days{1}) {
+            const auto prior=rows[i+1].total;
+            const auto n=row.total-prior;
+            delta=(n>0 ? "+"s : n<0 ? "−"s : ""s)+Format(std::abs(n));
+            direction=n>0 ? "gain" : n<0 ? "loss" : "same";
+            join="<em style=\"--prior:"+web::figures::Coord(Percent(prior,peak))+"%\"></em>";
+        }
+        out+="<tr><th scope=row><label><input type=checkbox aria-label=\""+mark+" "+row.day+
+            "\"><span aria-hidden=true>✦</span></label><a href=\""+Url(next,rewards ? "draw-clock" : "view")+
+            "\"><time datetime="+row.day+"><span>"+row.day.substr(0,5)+"</span>"+row.day.substr(5)+
+            "</time></a></th><td class=plot aria-hidden=true><div style=\"--point:"+point+"%\">"+join+
+            "<b></b></div></td><td class=amount>"+Format(row.total)+"</td><td class=\"change "+direction+"\">"+delta+"</td>";
+        for (std::size_t j=0;j<labels.size();++j)
+            out+="<td class=category>"+Format(row.levels[j])+"</td>";
+        out+="<td class=base>"+Format(row.reports)+"</td>";
+        if (subset) out+="<td class=base>"+Format(row.denominator)+"</td>";
+        out+="<td class=rate>"+(subset ? Ratio(row.total,row.denominator) :
+            rewards ? Ratio(row.levels[0],row.total) :
+            row.reports ? Decimal(Percent(row.total,row.reports),1) : "—"s)+"</td></tr>";
+    }
+    return out+"</tbody></table></div><p class=ledger-hint>"+
+        say("点日期看当天，选 ✦ 标记对照。前一天缺记录时不计算差值。",
+            "點日期看當天，選 ✦ 標記對照。前一天缺記錄時不計算差值。",
+            "日付で詳細を開き、✦ で比較日を選択。前日の記録がない日は差を表示しません。")+
+        "</p></div>";
+}
+
 string Trend(const Stats& s) {
     const Words say{s.filter};
     string out = "<section id=trend class=panel>" + PanelTitle(say("每日趋势","每日趨勢","日ごとの推移"), say("截止日向前 30 天","截止日向前 30 天","終了日までの 30 日間"));
@@ -2068,17 +2147,12 @@ string Trend(const Stats& s) {
     }
     out+=DailyFlow(say,s.days,[&](const auto& row) { return count(row.data); });
     out+=Replay(say,std::move(dates),false);
-    out+="<details class=day-ledger><summary>"+say("逐日数据与单日详情","逐日資料與單日詳情","日別の記録と詳細")+"</summary>";
     struct Week { Number events{}, reports{}; int published{}; };
     Week weeks[2];
     for (int back = 0; back < 30; ++back) {
         const auto day = Day(end - std::chrono::days{back});
         const auto found = std::find_if(s.days.begin(), s.days.end(), [&](const auto& x) { return x.day == day; });
         if (found == s.days.end()) continue;
-        auto next = s.filter;
-        next.period = 1;
-        next.day = day;
-        next.page = 1;
         const auto& c = found->data;
         if (back < 14 && c.reports) {
             auto& week = weeks[back / 7];
@@ -2086,14 +2160,7 @@ string Trend(const Stats& s) {
             week.reports += c.reports;
             ++week.published;
         }
-        auto note = day + " · " + total + " " + Format(count(c)) + (" " + say("只","隻","匹"));
-        out+="<a href=\""+Url(next,"view")+"\"><b>"+note+"</b><span>";
-        for (std::size_t i=first;i<kinds.size();++i) {
-            out+="<span style=\"--tone:"s+colors[i]+"\">"+say.Kind(i)+" "+Format(c.counts[i])+"</span>";
-        }
-        out+="</span></a>";
     }
-    out+="</details>";
     if (weeks[0].reports || weeks[1].reports) {
         out += "<div class=week-compare>";
         for (int i=0; i<2; ++i) {
@@ -2117,26 +2184,16 @@ string Trend(const Stats& s) {
         }
         out += "</div>";
     }
-    out += ("<details class=daily><summary>" +
-            say("逐日查看各类只数和每百份日报的均值","逐日查看各類隻數和每百份日報的均值","タイプ別の匹数と日報 100 件あたりの平均を日別に見る") +
-            "</summary><table><thead><tr><th>" + say("日期","日期","日付") + "</th><th>") + total + "</th>";
-    for (std::size_t i = first; i < kinds.size(); ++i) out += "<th>"s + say.Kind(i) + "</th>";
-    out += ("<th>" + say("日报份数","日報份數","日報数") + "</th><th>" + say("每百份只数","每百份隻數","100 件あたり") +
-            "</th></tr></thead><tbody>");
-    for (const auto& d : s.days) {
-        auto next = s.filter;
-        next.period = 1;
-        next.day = d.day;
-        next.page = 1;
-        const auto& c = d.data;
-        out += "<tr><th scope=row><a class=text-link href=\"" + Url(next, "view") + "\">" +
-            d.day + "</a></th><td data-head=" + total + ">" + Format(count(c)) + "</td>";
-        for (std::size_t i = first; i < kinds.size(); ++i)
-            out += "<td data-head="s + say.Kind(i) + ">" + Format(c.counts[i]) + "</td>";
-        out += ("<td data-head=" + say("日报份数","日報份數","日報数") + ">") + Format(c.reports) + ("</td><td data-head=\"" + say("每百份只数","每百份隻數","100 件あたり") + "\">") +
-               Decimal(Percent(count(c), c.reports), 1) + "</td></tr>";
+    std::vector<std::pair<string,string>> labels;
+    for (auto i=first;i<kinds.size();++i) labels.emplace_back(say.Kind(i),colors[i]);
+    std::vector<LedgerRow> rows;
+    for (const auto& d:s.days) {
+        LedgerRow row{d.day,count(d.data),d.data.reports};
+        std::copy(d.data.counts.begin()+first,d.data.counts.end(),row.levels.begin());
+        rows.push_back(row);
     }
-    return out + "</tbody></table></details></section>";
+    return out+"<details class=daily open><summary>"+say("逐日对照","逐日對照","日別比較")+
+        "</summary>"+DayBook(say,std::move(rows),total,labels)+"</details></section>";
 }
 
 bool Matches(const Filter& f, int id, string_view q) {
@@ -3047,14 +3104,7 @@ string DrawTime(const Stats& s) {
     const auto table=[&](const std::vector<DrawGroup>& data) {
         string list="<ol class=draw-history>";
         for (const auto& r:data) {
-            string key=ClockHour(r.hour);
-            if (r.hour<0) {
-                auto next=f;
-                next.day=r.day;
-                next.period=1;
-                next.from.clear();
-                key="<a href=\""+Url(next,"draw-clock")+"\">"+Escape(r.day)+" ›</a>";
-            }
+            const string key=ClockHour(r.hour);
             list+="<li><strong>"+key+"</strong><span>"+Format(r.pulls)+
                 (f.item || (f.category && f.source!=13) ? " / "+Format(r.denominator)+" · "+Ratio(r.pulls,r.denominator) :
                  (f.source==13 ? say(" 次 · 5★ "," 次 · 5★ "," 回・5★ ") : say(" 抽 · SSR "," 抽 · SSR "," 回・SSR "))+Ratio(r.rarity[4],r.pulls))+
@@ -3099,10 +3149,20 @@ string DrawTime(const Stats& s) {
         std::copy(r.rarity.begin(),r.rarity.end(),entry.series.begin());
         days.push_back(std::move(entry));
     }
+    std::vector<LedgerRow> records;
+    for (const auto& drow:d.days) {
+        LedgerRow row{drow.day,drow.pulls,drow.reports,drow.denominator};
+        std::reverse_copy(drow.rarity.begin(),drow.rarity.end(),row.levels.begin());
+        records.push_back(row);
+    }
+    std::vector<std::pair<string,string>> labels;
+    for (int i=4;i>=0;--i) labels.emplace_back(f.source==13 && i>=2 ?
+        to_string(i+1)+"★" : DrawRarity(say,i),rewardInk[i]);
     out+="<section id=draw-days class=\"panel draw-clock\">"+PanelTitle(
         say("每日变化","每日變化","日ごとの変化"),say("点日期查看当天时段","點日期查看當天時段","日付からその日の時間帯へ"))+
         DailyFlow(say,d.days,[](const auto& row){return row.pulls;})+
-        Replay(say,std::move(days),true)+"<div class=draw-scroll tabindex=0>"+table(d.days)+"</div></section>";
+        Replay(say,std::move(days),true)+DayBook(say,std::move(records),
+            f.source==13 ? say("拆封数","拆封數","開封数") : say("抽数","抽數","回数"),labels)+"</section>";
     return out;
 }
 
