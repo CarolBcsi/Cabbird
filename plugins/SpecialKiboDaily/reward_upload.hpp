@@ -4,7 +4,7 @@
 
 namespace skd_share {
 
-// Each source has its own per-day random receipt. A successful revision
+// Each source has its own per-day receipt. A successful revision
 // acknowledges only the pulls in that request, even when new pulls arrive
 // while the Worker is waiting for an HTTP response.
 enum class RewardSource { Pulls, Memories };
@@ -72,8 +72,16 @@ struct RewardQueue {
         }
         return changed;
     }
-    bool Prepare() {
-        for (auto& [_, entry] : days) if (!entry.receipt.Prepare()) return false;
+    bool Prepare(std::string_view scope, Channel channel) {
+        for (auto& [date, entry] : days) {
+            auto& receipt = entry.receipt;
+            if (receipt.durable) continue;
+            // A complete draw history has a reproducible monotonic revision.
+            // The same pulls read on a new install must get the same revision.
+            if (channel == Channel::Pulls && (receipt.id.empty() || receipt.id == DailyId(scope, date, channel)))
+                receipt.revision = entry.total;
+            if (!receipt.Prepare(scope, date, channel)) return false;
+        }
         return true;
     }
     void Saved(const RewardQueue& written) {

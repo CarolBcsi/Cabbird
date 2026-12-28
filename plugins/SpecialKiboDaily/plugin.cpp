@@ -652,18 +652,20 @@ bool FlushPersist(Context& c) {
             const auto records = [&]() -> AccountRecords& {
                 return *it == c.account ? static_cast<AccountRecords&>(c) : c.inactive.at(*it);
             };
+            const auto key = PlayerKey(c, *it);
             bool prepared = true;
             {
                 std::scoped_lock lock(c.mutex);
                 auto& current = records();
-                for (auto& [date, report] : current.community.reports) prepared &= report.Prepare();
-                prepared &= current.pulls.Prepare() && current.openings.Prepare();
-                prepared &= history.Take(current);
+                for (auto& [date, report] : current.community.reports)
+                    prepared &= report.Prepare(key, date, skd_share::Channel::Kibo);
+                prepared &= current.pulls.Prepare(key, skd_share::Channel::Pulls) &&
+                    current.openings.Prepare(key, skd_share::Channel::Memories);
+                prepared &= history.Take(current, key);
                 day = current;
             }
             // Publish the closed day and its receipt first. A failed close
             // leaves the old active file intact for recovery on next launch.
-            const auto key = PlayerKey(c, *it);
             status = prepared ? history.Save(c, key, day) : MakeStatus(CABBIRD_STATUS_V1_FAILED);
             if (Succeeded(status)) {
                 auto bytes = SerializePlayer(day, c.client);
@@ -3699,6 +3701,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return MakeStatus(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView(CABBIRD_DAILY_ID), StringView("Azur Daily"),
-        StringView("z1364525045 / Stars426 / Sakuya / CarolBicsi"), StringView("1.4.3"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("z1364525045 / Stars426 / Sakuya / CarolBicsi"), StringView("1.4.4"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

@@ -1980,6 +1980,11 @@ private:
             SameLine();
             Text(F("produce.run.running", "Running, {0} crafted", {std::to_string(shown_.produced)}));
         }
+        if (produceDetail_ > 0 && std::any_of(products.begin(), products.end(),
+                [&](const Product* row) { return row->item == produceDetail_; })) {
+            DrawProduceSteps();
+            return;
+        }
         if (!shown_.producing) {
             if (Selected(T("produce.mode.manual", "Manual targets"), s.produceMode == 0)) s.produceMode = 0;
             SameLine();
@@ -2058,8 +2063,6 @@ private:
         if (products.empty()) {
             Text(T("workshop.star.none", "No favorites here. Turn off Favorites only to show all"));
         } else {
-            if (std::any_of(products.begin(), products.end(), [&](const Product* row) { return row->item == produceDetail_; }))
-                DrawProduceSteps();
             const auto child = "workshop-produce-" + std::to_string(region);
             const auto page = ui_items::WindowPage(ui_, *text_, products, 12, pageIndex, child, 185, 340.f);
             if (BeginResponsiveList(ui_, child, 3)) {
@@ -2143,11 +2146,20 @@ private:
             Text(F("workshop.material", "  {0} x{1} (have {2})",
                    {Label(material.item, material.name), std::to_string(material.per), std::to_string(material.have)}));
         if (shown_.produceDetail != produceDetail_ || shown_.produceSteps.empty()) return;
-        if (!ui_->begin_child(ui_->user, StringView("produce-steps"), 0, 160, 0)) {
+        if (!BeginResponsiveList(ui_, "produce-steps", 3)) {
             ui_->end_child(ui_->user);
             return;
         }
-        if (ui_->begin_table(ui_->user, StringView("produce-steps-table"), 4, 0, 0, 0)) {
+        if (ui_items::Columns(ui_, 290.f) < 2) {
+            for (const auto& line : shown_.produceSteps) {
+                Text(std::string(static_cast<std::size_t>(std::max(0, line.depth)) * 2, ' ') + Label(line.item, line.name));
+                auto summary = F("produce.detail.amounts", "Need {0} / Stock {1}",
+                                 {std::to_string(line.need), std::to_string(line.have)});
+                if (!line.craftable && line.need > line.have)
+                    summary += F("produce.detail.missing", " / Short {0}", {std::to_string(line.need - line.have)});
+                Text(summary);
+            }
+        } else if (ui_->begin_table(ui_->user, StringView("produce-steps-table"), 4, 0, 0, 0)) {
             ui_->table_next_row(ui_->user);
             if (Column()) Text(T("produce.detail.material", "Material"));
             if (Column()) Text(T("produce.detail.need", "Needed"));

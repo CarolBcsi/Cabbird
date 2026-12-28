@@ -26,8 +26,8 @@ struct Envelope {
     std::vector<std::string> dates;
 };
 
-// Only pass immutable summaries and random per-day keys to this Worker
-// encoder. The single-day representation remains byte-for-byte compatible.
+// The worker receives immutable summaries and per-day tokens only.
+// The local character key never enters the wire format.
 inline Envelope Pack(std::string_view client, std::string_view today,
                      const std::vector<OutgoingDay>& candidates) {
     Envelope out;
@@ -60,7 +60,7 @@ inline Envelope Pack(std::string_view client, std::string_view today,
 }
 
 inline nlohmann::json Receipt(const Delivery& r) {
-    return {{"id", r.id}, {"revision", r.revision}, {"sent", r.sent}, {"conflict", r.conflict},
+    return {{"id", r.id}, {"series", r.series}, {"revision", r.revision}, {"sent", r.sent}, {"conflict", r.conflict},
             {"tooLarge", r.tooLarge}, {"rejected", r.rejected}, {"zone", r.zone},
             {"next", r.next}, {"failures", r.failures}};
 }
@@ -92,7 +92,7 @@ inline std::shared_ptr<const DaySummary> ParseDay(const std::string& date, nlohm
     if (book.unreadable || book.reports.size() != 1) return {};
     result->report = std::move(book.reports.begin()->second);
     const auto& r = result->report;
-    if (receipt.at("id") != r.id || receipt.at("zone") != r.zone ||
+    if (receipt.at("id") != r.id || receipt.value("series", "") != r.series || receipt.at("zone") != r.zone ||
         receipt.at("revision") != r.revision) return {};
     doc.at("exact").get_to(result->exact);
     doc.at("ordinary").get_to(result->ordinary);
@@ -130,11 +130,11 @@ struct History {
         ++revision;
     }
 
-    bool Prepare() {
+    bool Prepare(std::string_view scope) {
         for (const auto& date : additions) {
             auto& delivery = deliveries.at(date);
             if (!delivery.id.empty()) continue;
-            if (!delivery.Prepare()) return false;
+            if (!delivery.Prepare(scope, date, Channel::Kibo)) return false;
             auto copy = std::make_shared<DaySummary>(*days.at(date));
             static_cast<Delivery&>(copy->report) = delivery;
             days[date] = std::move(copy);
@@ -155,6 +155,8 @@ struct History {
     bool RestoreDelivery(const std::string& date, const nlohmann::json& value) {
         Delivery delivery;
         value.at("id").get_to(delivery.id);
+        delivery.series = value.value("series", "");
+        if (!delivery.series.empty() && !ValidId(delivery.series)) return false;
         value.at("revision").get_to(delivery.revision);
         value.at("zone").get_to(delivery.zone);
         value.at("sent").get_to(delivery.sent);

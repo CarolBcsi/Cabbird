@@ -383,6 +383,8 @@
     "produce.material.lightning": "雷元素の微粒子",
     "produce.material.wood": "木元素の微粒子",
     "produce.material.light": "光元素の微粒子",
-    "produce.material.dark": "闇元素の微粒子"
+    "produce.material.dark": "闇元素の微粒子",
+    "produce.detail.amounts": "必要 {0} / 所持 {1}",
+    "produce.detail.missing": " / 不足 {0}"
   }
 }

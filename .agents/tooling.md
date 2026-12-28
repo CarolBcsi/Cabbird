@@ -1,5 +1,7 @@
 # 构建、验证与工具规则
 
+- 2026-12-28 蓝源日报 1.4.4 起必须先更新原 Railway 服务，再分发客户端。新协议允许当日随机 series，数据库复用现有唯一键和汇总正文，无需重建库或换卷。先在隔离 TLS PostgreSQL 用 .temp/dec28/web/deduprun.py 验证重复、并发、冲突、更正、结算、网页/API，再核对原项目 main 部署 SHA 和线上只读健康、统计查询。不得向生产站写测试数据。客户端 .temp/dec27/share-client/reinstall144.cpp、earlygrant144.cpp 覆盖整包删除后重装和先后授权，自动发送另有 60 秒间隔，手动操作与自动调度分别验证。
+
 ## 2026-12-28 日报与界面离线复核
 
 1.4.3 起统一运行 cmake --preset windows-vs2022 和 cmake --build --preset windows-relwithdebinfo --target SpecialKiboDaily。只取 .build/windows-vs2022/package/SpecialKiboDaily，manifest 与 descriptor 同为 cabbird.special-kibo-daily。ZIP 唯一根目录 SpecialKiboDaily，仅交付 DLL、清单、三语、三份区域 Profile 和 gacha-names.json，逐文件对照常用包。沿用宿主 profile.client，旧服务无回调才用 LoadProfile 读取宿主匹配的区域数据，未知不猜测。在 .temp/dec28/matrix 用 build142.cmd 构建 local142.exe 和 legacy142.exe（v1.7.0 头），分别实载同一份解压 DLL。禁止并装或打包 state/config，独立测试不触发上游和 Release。旧个人安装先执行宿主外的身份迁移，下文此前的双 ID 路径仅用于定位历史数据。

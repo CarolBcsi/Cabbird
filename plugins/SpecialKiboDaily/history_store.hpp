@@ -235,10 +235,10 @@ struct HistoryWrite {
     std::map<std::string, std::shared_ptr<const DailyRecords>> details;
     bool published{};
 
-    bool Take(AccountRecords& records) {
+    bool Take(AccountRecords& records, std::string_view scope) {
         auto& live = records.history;
         if (live.revision == live.saved) return true;
-        if (!live.Prepare()) return false;
+        if (!live.Prepare(scope)) return false;
         snapshot.revision = live.revision;
         snapshot.deliveries = live.deliveries;
         snapshot.batch = live.batch;

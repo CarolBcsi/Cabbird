@@ -75,19 +75,38 @@ inline bool ValidId(std::string_view id) {
     return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == id.npos;
 }
 
-// No input from the player, machine, installation, or existing telemetry.
-inline std::string NewId() {
-    std::array<UCHAR, 16> bytes{};
-    if (BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()),
-                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return {};
+inline std::string HexId(const UCHAR* bytes) {
     constexpr char hex[] = "0123456789abcdef";
     std::string result;
     result.reserve(32);
-    for (const auto value : bytes) {
-        result.push_back(hex[value >> 4]);
-        result.push_back(hex[value & 15]);
+    for (std::size_t i = 0; i < 16; ++i) {
+        result.push_back(hex[bytes[i] >> 4]);
+        result.push_back(hex[bytes[i] & 15]);
     }
     return result;
+}
+
+// Worker only. The scope already includes the verified client and both
+// local character keys. Neither the scope nor a reusable player ID goes on
+// the wire. These are daily pseudonyms, not authentication credentials.
+enum class Channel { Kibo, Pulls, Memories };
+
+inline std::string DailyId(std::string_view scope, std::string_view date, Channel channel) {
+    if (scope.empty() || !Date(date)) return {};
+    const auto source = channel == Channel::Kibo ? "kibo" : channel == Channel::Pulls ? "pulls" : "memories";
+    auto input = std::string("cabbird/daily/v1/") + source + "/" + std::string(date) + "/" + std::string(scope);
+    std::array<UCHAR, 32> digest{};
+    if (!BCRYPT_SUCCESS(BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
+        reinterpret_cast<PUCHAR>(input.data()), static_cast<ULONG>(input.size()),
+        digest.data(), static_cast<ULONG>(digest.size())))) return {};
+    return HexId(digest.data());
+}
+
+inline std::string NewId() {
+    std::array<UCHAR, 16> bytes{};
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()),
+                                       BCRYPT_USE_SYSTEM_PREFERRED_RNG))) return {};
+    return HexId(bytes.data());
 }
 
 // Source is the local journal's inference. PetData.catchLevel is populated
@@ -244,7 +263,7 @@ inline nlohmann::json Rows(const Totals& totals) {
 }
 
 struct Delivery {
-    std::string id;
+    std::string id, series;
     int revision{1};
     bool sent{}, conflict{}, tooLarge{}, rejected{};
     int zone{99}; // Local only. An unknown/legacy day must not be sent.
@@ -259,10 +278,18 @@ struct Delivery {
         return salt % window;
     }
 
-    bool Prepare() {
+    bool Prepare(std::string_view scope, std::string_view date, Channel channel) {
+        // Preserve old random receipts and any in-flight retries verbatim.
         if (!id.empty()) return true;
-        id = NewId();
-        if (id.empty()) return false;
+        auto token = DailyId(scope, date, channel);
+        if (token.empty()) return false;
+        // A reinstall cannot replay incremental observations. Keep a separate
+        // per-report nonce so a partial day cannot overwrite the first copy.
+        if (channel != Channel::Pulls) {
+            series = NewId();
+            if (series.empty()) return false;
+        }
+        id = std::move(token);
         if (next) next += Spread(900);
         return true;
     }
@@ -369,6 +396,7 @@ inline std::string Payload(std::string_view region, std::string_view day, const 
     document["day"] = day;
     if (!member) document["region"] = region;
     document["report"] = id.id;
+    if (!id.series.empty()) document["series"] = id.series;
     document["revision"] = id.revision;
     document["rows"] = report.drawsOnly ? nlohmann::json::array() : Rows(report.totals);
     if (!report.draws.empty()) document["draws"] = report.draws;
@@ -934,6 +962,7 @@ inline nlohmann::json LocalState(const Book& book) {
                          {"sent", r.sent}, {"conflict", r.conflict}, {"next", r.next},
                          {"failures", r.failures}, {"tooLarge", r.tooLarge},
                          {"rejected", r.rejected}, {"zone", r.zone}};
+        if (!r.series.empty()) reports[date]["series"] = r.series;
         r.timing.Write(reports[date]);
         if (!r.draws.empty()) reports[date]["draws"] = r.draws;
         if (r.drawsOnly) reports[date]["drawsOnly"] = true;
@@ -1078,6 +1107,8 @@ inline Book Restore(const nlohmann::json& doc, const std::string& activeDay = {}
             require(Date(date).has_value() && entry.at("rows").is_array());
             auto& report = book.reports[date];
             entry.at("id").get_to(report.id);
+            report.series = entry.value("series", "");
+            require(report.series.empty() || ValidId(report.series));
             report.revision = number(entry.at("revision"));
             require((report.id.empty() || ValidId(report.id)) && report.revision > 0);
             entry.at("sent").get_to(report.sent);

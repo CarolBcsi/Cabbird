@@ -140,7 +140,7 @@ void ShareFields(const CabbirdUiServiceV1* ui, Context& c, const CommunityView& 
         DailyLine(ui, StringView(c.text.Format("share.backlog", "Confirming sends {0} unsent days.", args)));
     }
     if (!early) DailyLine(ui, StringView(c.text.Text("share.scope", "Kibo reports are grouped at 04:00 server time. Only days with new records are sent.")));
-    DailyLine(ui, StringView(c.text.Text("share.fields", "Sends day, client, random daily ID, revision, species, source and variant counts, plus hourly counts and watch time by map. No account, nickname, Kibo ID, exact time or coordinates.")));
+    DailyLine(ui, StringView(c.text.Text("share.fields", "Daily codes are derived locally from the region, character, game day and category. Only grouped counts and times are shared, without character numbers, names or coordinates.")));
     DailyLine(ui, StringView(c.text.Text("share.overworld", "Overworld totals include special sightings, respawns, all Kibo defeats seen and observation intervals.")));
     DailyLine(ui, StringView(c.text.Text("share.measurements", "Captures and hatches include initial grades, crowns, six aptitudes and rainbow factors. Hatches can include egg type and modifiers.")));
 }
@@ -200,7 +200,7 @@ void DrawEarly(const CabbirdUiServiceV1* ui, Context& c, const CommunityView& vi
         const auto time = ShareTime(view.earlyAt, view.zone);
         const std::string_view args[]{view.today, time};
         line(c.text.Format("early.received", "Kibo totals for {0} confirmed at {1}. Counting continues.", args));
-        line(c.text.Text("early.public", "Only totals from at least 5 anonymous reports can be made public."));
+        line(c.text.Text("early.public", "Only totals from at least 5 reports can be made public."));
         if (DailyButton(ui, c.text.Text("early.result", "View my results") + "##skd-early-result", false))
             c.skdPage = 0;
         return;
@@ -247,10 +247,10 @@ void DrawSharingToggle(const CabbirdUiServiceV1* ui, Context& c) {
         joined = Sharing(c);
     }
     if (!ui->checkbox) return;
-    const auto label = c.text.Text("sharing.draw", "Share anonymous draws and memory openings for this character");
+    const auto label = c.text.Text("sharing.draw", "Share draws and memory openings for this character");
     const bool changed = ui->checkbox(ui->user, StringView(label), &enabled);
     DailyLine(ui, StringView(c.text.Text("sharing.draw_scope",
-        "Includes synced history by server day, hour, banner or box, rewards and SSR intervals. No account, pull ID or exact time.")));
+        "First sync sends verified history, then every 50 new pulls. Openings are sent the next day. Includes grouped times, rewards and SSR intervals, without account or pull IDs.")));
     if (enabled && !joined)
         DailyLine(ui, StringView(c.text.Text("sharing.draw_off", "Automatic uploads are paused in Community.")));
     if (!changed) return;

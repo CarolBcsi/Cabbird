@@ -383,6 +383,8 @@
     "produce.material.lightning": "雷元素微粒",
     "produce.material.wood": "木元素微粒",
     "produce.material.light": "光元素微粒",
-    "produce.material.dark": "暗元素微粒"
+    "produce.material.dark": "暗元素微粒",
+    "produce.detail.amounts": "需要 {0} / 庫存 {1}",
+    "produce.detail.missing": " / 缺 {0}"
   }
 }
