@@ -12,6 +12,7 @@
 #include <openssl/sha.h>
 #endif
 
+#include <algorithm>
 #include <filesystem>
 #include <functional>
 #include <thread>
@@ -212,7 +213,8 @@ int Run() {
         if (curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK) {
             directory = std::make_unique<web::guide::Index>(Environment("KIBO_GUIDE_CACHE"));
             guides = " " + std::string(web::guideHost) + " " + std::string(web::artworkHost) +
-                     " " + std::string(web::thumbHost);
+                     " " + std::string(web::thumbHost) +
+                     " https://img2-tc.tapimg.com https://img-tc.tapimg.com https://webusstatic.yo-star.com https://i.ytimg.com https://azurpromilia.jp";
         } else std::cerr << "Public Kibo directory disabled: HTTPS client unavailable.\n";
     }
 #endif
@@ -244,7 +246,7 @@ int Run() {
     server.set_default_headers({{"X-Content-Type-Options", "nosniff"}});
     const auto pagePolicy = "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'" +
         (origin.empty() ? std::string{} : " " + origin) + guides +
-        "; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+        "; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
     server.set_exception_handler([](const Request&, Response& res, std::exception_ptr error) {
         try {
             std::rethrow_exception(error);
@@ -286,8 +288,29 @@ int Run() {
     server.Get("/healthz", [](const Request&, Response& res) {
         res.set_content("ok\n", "text/plain");
     });
+    server.Get(R"(/assets/journal-v1\.woff2)", [](const Request&, Response& res) {
+        res.set_header("Cache-Control","public, max-age=31536000, immutable");
+        res.set_file_content("web/journal-v1.woff2","font/woff2");
+    });
+
     server.Get("/assets/kibo.css", web::Stylesheet);
 #ifdef KIBO_WITH_GUIDES
+    if (directory) {
+        server.Get(R"(/covers/([0-9]+)-([0-9]+-[0-9]+)\.webp)", [&](const Request& req, Response& res) {
+            const auto index = directory->ForPage();
+            for (const auto& story : index->jpNews) {
+                if (!story.preview || story.id != req.matches[1].str() ||
+                    web::Revision(story.cover) != req.matches[2].str() ||
+                    (story.expires && story.expires<=web::guide::NewsTime())) continue;
+                res.set_header("Cache-Control","public, max-age=2592000, immutable");
+                if (web::Unmodified(req,res,"W/\"cover-"+web::Revision(*story.preview)+"\"")) return;
+                res.set_content(*story.preview,"image/webp");
+                return;
+            }
+            res.status=404;
+        });
+    }
+
     if (directory)
         server.Get(R"(/icons/([1-9][0-9]{0,9})\.webp)", [&](const Request& req, Response& res) {
             portraits.Serve(*directory->ForPage(), req, res);
@@ -328,9 +351,36 @@ int Run() {
     server.Post("/v2/daily", upload);
     server.Post("/v2/daily/early", upload);
     auto dashboard = [&](const Request& req, Response& res) {
-        auto f = ParseFilter(req.params, req.path == "/");
+        const bool page = req.path != "/v2/stats";
+        const bool news = req.path == "/news";
+        const bool topic = page && !news && req.path != "/";
+        auto params = req.params;
+        if (topic && !params.count("source")) {
+            params.emplace("source", req.path == "/draws" ? "12" :
+                req.path == "/memory" ? "13" : req.path == "/hatch" ? "-5" : "3");
+        }
+        // The journal has two editions. Keep the existing page parameter for
+        // searches in species and egg catalogs, including their old root URLs.
+        const auto issue=params.find("issue");
+        const bool second=issue!=params.end();
+        if (second) {
+            if (req.path!="/" || issue->second!="2" || params.count("issue")!=1) throw InvalidRequest{};
+            params.erase(issue);
+        }
+        auto f = ParseFilter(params, page);
+        if (topic && req.path != TopicPath(f.source)) throw InvalidRequest{};
+        // Links saved before the section split still select the full detail view.
+        const bool simple = f.period && std::all_of(params.begin(), params.end(),
+            [](const auto& pair) {
+                const auto& key = pair.first;
+                return key == "region" || key == "period" || key == "lang" || key == "theme" || key == "demo";
+            });
+        const bool home = req.path == "/" && simple;
+        if ((news || second) && !simple) throw InvalidRequest{};
+        if (second) f.page=2;
+        if ((home || news) && !params.count("period")) f.period = 7;
         if (f.demo && !preview) {
-            if (req.path == "/") res.set_redirect("/", 303);
+            if (page) res.set_redirect("/", 303);
             else res.status = 404;
             res.set_header("Cache-Control", "no-store");
             return;
@@ -340,18 +390,28 @@ int Run() {
         f.artOrigin = origin;
         f.hasArt = hasArt;
         auto& dataset = f.demo ? *preview : store;
-        auto stats = dataset.Read(f);
-        if (f.demo) stats.lastClosedDay = through;
         const bool cacheable = f.q.empty() && f.eggQuery.empty() && !(f.demo && loading);
         res.set_header("Cache-Control", cacheable ?
                        "public, max-age=" + std::to_string(dataset.CacheDuration(f.region).count()) :
                        "private, no-store");
-        if (req.path == "/") {
+        if (page) {
+            res.set_header("Content-Security-Policy", pagePolicy);
+            res.set_header("Referrer-Policy", "no-referrer");
+        }
+        if (home || news) {
+#ifdef KIBO_WITH_GUIDES
+            if (directory) f.directory = directory->ForPage(true);
+#endif
+            auto body = news ? RenderNews(f) : RenderFront(f, *dataset.Front(f));
+            web::Report(req, res, cacheable, std::move(body), "text/html; charset=utf-8");
+            return;
+        }
+        auto stats = dataset.Read(f);
+        if (f.demo) stats.lastClosedDay = through;
+        if (page) {
 #ifdef KIBO_WITH_GUIDES
             if (directory) stats.filter.directory = directory->ForPage();
 #endif
-            res.set_header("Content-Security-Policy", pagePolicy);
-            res.set_header("Referrer-Policy", "no-referrer");
             web::Report(req, res, cacheable, RenderPage(stats), "text/html; charset=utf-8");
         } else {
             web::Report(req, res, cacheable, Describe(stats), "application/json; charset=utf-8");
@@ -368,7 +428,7 @@ int Run() {
         // Payload is a fixed set of integers below the compression threshold.
         res.set_content(std::move(data), "application/json; charset=utf-8");
     });
-    server.Get("/", dashboard);
+    for (auto path : {"/", "/wild", "/hatch", "/draws", "/memory", "/news"}) server.Get(path, dashboard);
     server.Get("/v2/stats", dashboard);
     return server.listen(host, port) ? 0 : 1;
 }

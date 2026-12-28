@@ -1,8 +1,10 @@
 #pragma once
 
-#include "guide.hpp"
+#include "publications.hpp"
 
 #include <curl/curl.h>
+#include <png.h>
+#include <webp/encode.h>
 
 #include <chrono>
 #include <condition_variable>
@@ -14,9 +16,10 @@
 
 namespace kibo::web::guide {
 
-// Only fixed public catalogs are fetched. A visitor's query, region,
-// report and request headers never participate in a fetch.
-inline std::string Fetch(const char* url, long timeout = 6000) {
+// Only fixed public lists and validated CDN paths are fetched. No user
+// queries, player data, caller headers or arbitrary URLs reach this worker.
+inline std::string Fetch(const char* url, long timeout = 6000,
+                         std::size_t limit = 3 * 1024 * 1024) {
     using Client = std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>;
     // This worker owns its connection pool. Reuse the same TLS connection
     // across same-origin thumbnails, without retaining a visitor's headers.
@@ -30,13 +33,14 @@ inline std::string Fetch(const char* url, long timeout = 6000) {
     curl_easy_setopt(client.get(), CURLOPT_CONNECTTIMEOUT_MS, std::min(timeout, 2500L));
     curl_easy_setopt(client.get(), CURLOPT_TIMEOUT_MS, timeout);
     curl_easy_setopt(client.get(), CURLOPT_ACCEPT_ENCODING, "");
-    curl_easy_setopt(client.get(), CURLOPT_WRITEDATA, &body);
+    struct Sink { std::string& body; std::size_t limit; } sink{body,limit};
+    curl_easy_setopt(client.get(), CURLOPT_WRITEDATA, &sink);
     curl_easy_setopt(client.get(), CURLOPT_WRITEFUNCTION,
         +[](char* data, size_t size, size_t count, void* dest) noexcept -> size_t {
-            auto& output = *static_cast<std::string*>(dest);
+            auto& target = *static_cast<Sink*>(dest);
             const auto bytes = size * count;
-            if (bytes > 3 * 1024 * 1024 - output.size()) return 0;
-            try { output.append(data, bytes); } catch (...) { return 0; }
+            if (bytes > target.limit - target.body.size()) return 0;
+            try { target.body.append(data, bytes); } catch (...) { return 0; }
             return bytes;
         });
     long status{};
@@ -46,8 +50,61 @@ inline std::string Fetch(const char* url, long timeout = 6000) {
     return body;
 }
 
-// A single reader wakes on an actual web visit, at most once per 24 hours.
-// The single-volume image saves only the ID/label index between cold starts.
+// The JP feed calls its 2–4 MiB originals "smallImage". Decode at most
+// one bounded still at a time in the catalog worker, then keep only WebP.
+inline std::string NewsPreview(std::string_view bytes) {
+    if (!bytes.starts_with("\x89PNG\r\n\x1a\n") || bytes.size()>6*1024*1024) return {};
+    png_image image{};
+    image.version=PNG_IMAGE_VERSION;
+    struct Release {
+        png_image& image;
+        ~Release() { png_image_free(&image); }
+    } release{image};
+    if (!png_image_begin_read_from_memory(&image,bytes.data(),bytes.size()) ||
+        !image.width || !image.height || image.width>3000 || image.height>2200 ||
+        image.width*image.height>4500000) return {};
+    image.format=PNG_FORMAT_RGBA;
+    std::vector<std::uint8_t> pixels(PNG_IMAGE_SIZE(image));
+    if (!png_image_finish_read(&image,nullptr,pixels.data(),0,nullptr)) return {};
+    const auto scale=(std::max(image.width,image.height)+671u)/672u;
+    const int width=static_cast<int>(image.width/scale);
+    const int height=static_cast<int>(image.height/scale);
+    if (!width || !height) return {};
+    // Shrink each box into the start of the same buffer.
+    for (int y=0; y<height; ++y) for (int x=0; x<width; ++x) {
+        unsigned sums[4]{};
+        for (unsigned dy=0; dy<scale; ++dy) {
+            auto at=((y*scale+dy)*image.width+x*scale)*4;
+            for (unsigned dx=0; dx<scale; ++dx)
+                for (auto& channel:sums) channel+=pixels[at++];
+        }
+        auto dst=(y*width+x)*4;
+        for (auto sum:sums) pixels[dst++]=static_cast<std::uint8_t>(sum/(scale*scale));
+    }
+    std::uint8_t* webp{};
+    const auto length=WebPEncodeRGBA(pixels.data(),width,height,width*4,70.f,&webp);
+    std::unique_ptr<std::uint8_t,decltype(&WebPFree)> owner(webp,&WebPFree);
+    if (!length || length>96*1024) return {};
+    return {reinterpret_cast<const char*>(webp),length};
+}
+
+inline void RefreshCovers(Directory& next, const Directory& old, std::stop_token stop) {
+    int slots=3;
+    for (auto& story : next.jpNews) {
+        if (stop.stop_requested() || !slots) return;
+        if (!story.cover.ends_with(".png") || !PublicCover(true,story.cover)) continue;
+        --slots;
+        for (const auto& prior : old.jpNews) {
+            if (prior.cover==story.cover) story.preview=prior.preview;
+        }
+        if (story.preview) continue;
+        auto webp=NewsPreview(Fetch(story.cover.c_str(),9000,6*1024*1024));
+        if (!webp.empty()) story.preview=std::make_shared<const std::string>(std::move(webp));
+    }
+}
+
+// One on-demand worker. Catalogs refresh daily, headlines at most hourly.
+// Uploads and the in-game summary do not request either resource.
 // A failed or partial response cannot erase the last successful entries.
 class Index {
     using Clock = std::chrono::system_clock;
@@ -56,8 +113,8 @@ class Index {
     std::mutex mutex_;
     std::condition_variable_any event_;
     std::shared_ptr<const Directory> current_ = std::make_shared<Directory>();
-    Clock::time_point next_{};
-    bool requested_{};
+    Clock::time_point next_{}, newsNext_{}, checked_{}, newsChecked_{};
+    bool requested_{}, newsRequested_{};
     std::jthread worker_;
 
     void Read() {
@@ -93,15 +150,71 @@ class Index {
                     labels.emplace(id,PoolLabel{type,std::move(name)});
                 }
             }
-            const auto time = Clock::from_time_t(cache.at("checked").get<std::time_t>());
+            if (cache.contains("subjects")) {
+                const auto& rows=cache.at("subjects");
+                if (!rows.is_array() || rows.size()>16384) return;
+                for (const auto& row : rows) {
+                    const int type=row.at(0).get<int>(), id=Id(row.at(1));
+                    const auto zh=row.at(2).get<std::string>(), ja=row.at(3).get<std::string>();
+                    if (type<0 || type>static_cast<int>(Subject::Anima) || !id ||
+                        (!zh.empty() && !Label(zh)) || (!ja.empty() && !Label(ja))) continue;
+                    d->names[{static_cast<Subject>(type),id}]={zh,ja};
+                }
+            }
+            if (cache.contains("news")) {
+                const auto& listNews=cache.at("news");
+                if (!listNews.is_array() || listNews.size()>60) return;
+                for (const auto& row : listNews) {
+                    const bool jp=row.at(0).get<bool>();
+                    const int kind=row.at(1).get<int>();
+                    NewsItem item{NewsKind::News,row.at(2).get<std::string>(),row.at(3).get<std::string>(),
+                        row.at(4).get<std::string>(),row.at(5).get<std::int64_t>(),row.at(6).get<std::int64_t>()};
+                    if (!Digits(item.id) || item.title.empty() || item.title.size()>300 ||
+                        kind<0 || kind>static_cast<int>(NewsKind::Report) ||
+                        item.published<0 || item.published>NewsTime()) continue;
+                    item.kind=static_cast<NewsKind>(kind);
+                    item.video=row.size()>7 && row.at(7)==true;
+                    if (!PublicCover(jp,item.cover)) item.cover.clear();
+                    (jp ? d->jpNews : d->cnNews).push_back(std::move(item));
+                }
+                newsChecked_=Clock::from_time_t(cache.value("newsChecked",std::time_t{}));
+                // Previews are memory-only. Refill them after a process restart.
+                if (newsChecked_<=Clock::now() && d->jpNews.empty()) newsNext_=newsChecked_+Hours{1};
+            }
+            if (cache.contains("films") && cache.at("films").is_array()) {
+                for (const auto& row : cache.at("films")) {
+                    const auto i=row.at(0).get<std::size_t>();
+                    if (i>=channels.size() || d->films[i].size()>=6) continue;
+                    Film film{row.at(1).get<std::string>(),row.at(2).get<std::string>(),row.at(3).get<std::string>()};
+                    if (ValidFilm(film)) d->films[i].push_back(std::move(film));
+                }
+            }
+
+            checked_ = Clock::from_time_t(cache.at("checked").get<std::time_t>());
             current_ = std::move(d);
-            if (time <= Clock::now()) next_ = time + Hours{24};
+            if (checked_<=Clock::now() && cache.contains("subjects")) next_=checked_+Hours{24};
         } catch (const Value::exception&) {}
     }
 
     void Save(const Directory& d) const {
         if (path_.empty()) return;
-        Value data{{"checked", Clock::to_time_t(Clock::now())}, {"hasJP", d.japaneseIndex}};
+        Value data{{"checked", Clock::to_time_t(checked_)}, {"hasJP", d.japaneseIndex},
+                   {"newsChecked",Clock::to_time_t(newsChecked_)}};
+        auto& subjects=data["subjects"]=Value::array();
+        for (const auto& [key,n] : d.names)
+            subjects.push_back(Value::array({static_cast<int>(key.first),key.second,n.zh,n.ja}));
+        auto& news=data["news"]=Value::array();
+        for (bool jp : {true,false}) {
+            for (const auto& item : jp ? d.jpNews : d.cnNews) {
+                news.push_back(Value::array({jp,static_cast<int>(item.kind),item.id,item.title,
+                    item.cover,item.published,item.expires,item.video}));
+            }
+        }
+        auto& films=data["films"]=Value::array();
+        for (std::size_t i=0;i<channels.size();++i)
+            for (const auto& film : d.films[i])
+                films.push_back(Value::array({i,film.id,film.title,film.day}));
+
         auto& rows = data["names"] = Value::array();
         for (auto& [id, row] : d.rows)
             rows.push_back(Value::array({id, row.zh, row.ja, row.portrait, row.thumb, row.wiki}));
@@ -117,35 +230,72 @@ class Index {
         if (output) std::filesystem::rename(tmp, path_, ec);
     }
 
+    void RefreshCatalog(Directory& next, std::stop_token stop) {
+        const bool zhWiki = UpdateWiki(next, Fetch("https://azurpromiliawiki.net/zh-cn/kibo/"), false);
+        if (stop.stop_requested()) return;
+        const bool jaWiki = UpdateWiki(next, Fetch("https://azurpromiliawiki.net/ja/kibo/"), true);
+        if (stop.stop_requested()) return;
+        const bool jp = UpdateJapanese(next, Fetch("https://promilia.ennead.cc/ja/kibo"));
+        if (stop.stop_requested()) return;
+        const bool cn = UpdateChinese(next, Fetch(
+            "https://wiki.biligame.com/ap/%E5%A5%87%E6%B3%A2%E4%B8%80%E8%A7%88"));
+        if (stop.stop_requested()) return;
+        const bool jpPools=UpdatePools(next,"jp",Fetch(
+            "https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/JP/tables/gacha.json"));
+        if (stop.stop_requested()) return;
+        const bool cnPools=UpdatePools(next,"cn",Fetch(
+            "https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/CN/tables/gacha.json"));
+        if (!jp || !cn || !zhWiki || !jaWiki || !jpPools || !cnPools)
+            std::cerr << "Kibo directory: retaining previous labels for unavailable sources.\n";
+        constexpr std::pair<Subject,const char*> sources[]{
+            {Subject::Hero,"hero"},{Subject::Anima,"soulessence"},
+            {Subject::Egg,"pet_egg"},{Subject::Kibo,"pet"}
+        };
+        for (const auto& [type,table] : sources) {
+            for (bool jpTable : {true,false}) {
+                if (stop.stop_requested()) return;
+                auto url=std::string("https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/")+
+                         (jpTable ? "JP" : "CN")+"/tables/"+table+".json";
+                if (!UpdateSubjects(next,type,table,jpTable,Fetch(url.c_str())))
+                    std::cerr<<"Catalog: retaining previous "<<(jpTable ? "JP " : "CN ")<<table<<" labels.\\n";
+            }
+        }
+        checked_=Clock::now();
+    }
+
     void Update(std::stop_token stop) {
         std::unique_lock lock(mutex_);
-        while (event_.wait(lock, stop, [&] { return requested_; })) {
-            requested_ = false;
+        while (event_.wait(lock, stop, [&] { return requested_ || newsRequested_; })) {
+            const bool news=newsRequested_;
+            if (news) newsRequested_=false;
+            else requested_=false;
             auto previous = current_;
             lock.unlock();
             try {
                 auto next = std::make_shared<Directory>(*previous);
-                const bool zhWiki = UpdateWiki(*next, Fetch("https://azurpromiliawiki.net/zh-cn/kibo/"), false);
+                if (news) {
+                    const bool jp=UpdateNewsJP(*next,Fetch(jpNewsList));
+                    if (stop.stop_requested()) return;
+                    const bool cn=UpdateNewsCN(*next,Fetch(cnNewsList));
+                    if (!jp || !cn)
+                        std::cerr<<"News: retaining the previous list for unavailable channels.\\n";
+                    newsChecked_=Clock::now();
+                    for (std::size_t i=0;i<channels.size();++i) {
+                        if (stop.stop_requested()) return;
+                        const auto url="https://www.youtube.com/feeds/videos.xml?channel_id="+std::string(channels[i]);
+                        if (!UpdateFilms(*next,i,Fetch(url.c_str(),4000,256*1024)))
+                            std::cerr << "Film feed unavailable for channel " << i << ".\n";
+                    }
+                    RefreshCovers(*next,*previous,stop);
+                } else {
+                    RefreshCatalog(*next,stop);
+                }
                 if (stop.stop_requested()) return;
-                const bool jaWiki = UpdateWiki(*next, Fetch("https://azurpromiliawiki.net/ja/kibo/"), true);
-                if (stop.stop_requested()) return;
-                const bool jp = UpdateJapanese(*next, Fetch("https://promilia.ennead.cc/ja/kibo"));
-                if (stop.stop_requested()) return;
-                const bool cn = UpdateChinese(*next, Fetch(
-                    "https://wiki.biligame.com/ap/%E5%A5%87%E6%B3%A2%E4%B8%80%E8%A7%88"));
-                if (stop.stop_requested()) return;
-                const bool jpPools=UpdatePools(*next,"jp",Fetch(
-                    "https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/JP/tables/gacha.json"));
-                if (stop.stop_requested()) return;
-                const bool cnPools=UpdatePools(*next,"cn",Fetch(
-                    "https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/CN/tables/gacha.json"));
-                if (!jp || !cn || !zhWiki || !jaWiki || !jpPools || !cnPools)
-                    std::cerr << "Kibo directory: retaining previous labels for unavailable sources.\n";
                 Save(*next);
                 std::lock_guard guard(mutex_);
                 current_ = std::move(next);
             } catch (const std::exception&) {
-                std::cerr << "Kibo directory refresh unavailable.\n";
+                std::cerr << "Public directory refresh unavailable.\\n";
             }
             lock.lock();
         }
@@ -154,12 +304,23 @@ class Index {
 public:
     explicit Index(std::string path) : path_(std::move(path)) {
         Read();
+        // Warm the journal in the existing, non-blocking worker on launch.
+        // After that, only page visits can schedule a refresh.
+        if (Clock::now()>=newsNext_) {
+            newsNext_=Clock::now()+Hours{1};
+            newsRequested_=true;
+        }
         worker_ = std::jthread([this](std::stop_token stop) { Update(stop); });
     }
 
-    std::shared_ptr<const Directory> ForPage() {
+    std::shared_ptr<const Directory> ForPage(bool news = false) {
         std::lock_guard lock(mutex_);
         const auto now = Clock::now();
+        if (news && now>=newsNext_) {
+            newsNext_=now+Hours{1};
+            newsRequested_=true;
+            event_.notify_one();
+        }
         if (now >= next_) {
             next_ = now + Hours{24};
             requested_ = true;

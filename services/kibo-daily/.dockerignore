@@ -6,6 +6,10 @@
 web/*
 !web/page.cpp
 !web/*.hpp
+!web/lucide.LICENSE
+!web/solitude.LICENSE
+!web/journal.LICENSE
+!web/journal-v1.woff2
 web/art/
 !deploy/
 deploy/*

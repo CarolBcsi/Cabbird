@@ -52,6 +52,38 @@ inline bool UpdatePools(Directory& d, std::string_view region, std::string_view 
     return true;
 }
 
+// Join each table's numeric ID to its own localized text key. A character
+// and an Anima can use the same number. This index supplies labels only.
+inline bool UpdateSubjects(Directory& d, Subject subject, std::string_view table,
+                           bool japanese, std::string_view body) {
+    if (body.empty()) return false;
+    const auto doc=Value::parse(body,nullptr,false);
+    std::map<int,std::string> rows;
+    try {
+        if (!doc.is_object() || doc.at("name").get<std::string>()!=table) return false;
+        const auto& entries=doc.at("rows");
+        const auto& names=doc.at("texts").at(japanese ? "ja-JP" : "zh-CN");
+        if (!entries.is_array() || !names.is_object() || entries.size()>8192) return false;
+        for (const auto& entry : entries) {
+            const auto id=Id(entry.at("id"));
+            const auto key=entry.at("name").get<std::string>();
+            if (!id || key.empty() || key.size()>20 ||
+                key.find_first_not_of("0123456789")!=key.npos) continue;
+            const auto text=names.find(key);
+            if (text==names.end() || !text->is_string()) continue;
+            auto title=text->get<std::string>();
+            if (!Label(title) || title=="0") continue;
+            if (!rows.emplace(id,std::move(title)).second) return false;
+        }
+    } catch (const Value::exception&) { return false; }
+    if (rows.empty()) return false;
+    for (auto& [id,title] : rows) {
+        auto& pair = d.names[{subject,id}];
+        (japanese ? pair.ja : pair.zh)=std::move(title);
+    }
+    return true;
+}
+
 inline bool UpdateJapanese(Directory& d, std::string_view html) {
     const auto begin = html.find("{&quot;kibo&quot;:[1,");
     if (begin == html.npos) return false;

@@ -480,6 +480,9 @@ Filter ParseFilter(const Params& params, bool page) {
         } else if (page && key == "lang") {
             if (value != "zh-CN" && value != "zh-TW" && value != "ja-JP") throw InvalidRequest{};
             f.language = value;
+        } else if (page && key == "theme") {
+            if (value != "light" && value != "dark") throw InvalidRequest{};
+            f.theme = value;
         } else if (key == "region") {
             CheckRegion(value);
             f.region = value;

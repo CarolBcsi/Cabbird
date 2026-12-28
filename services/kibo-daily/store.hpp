@@ -394,6 +394,13 @@ class Store {
         std::string through;
         std::map<std::pair<int, int>, std::string> reports;
     };
+    struct FrontCache {
+        std::mutex mutex;
+        Clock::time_point expires{};
+        std::shared_ptr<const FrontPage> page;
+    };
+    std::array<FrontCache, 3> fronts_;
+
     std::array<SummaryCache, 3> summaries_;
     std::mutex cacheMutex_;
     std::map<Key, Cached> cache_;
@@ -718,8 +725,8 @@ public:
             // Start the lifetime before reading the date to avoid caching
             // yesterday's clock across the region's 04:00 reset.
             const auto ttl = CacheDuration(f.region, std::chrono::seconds{300});
-            auto result = WorkerConnection(demo_).Query(sql::summary, {
-                f.region, std::to_string(Offset(f.region)), minimum_});
+            auto result = WorkerConnection(demo_).Query(sql::summary.c_str(), {
+                f.region, std::to_string(Offset(f.region)), minimum_, ""});
             if (PQntuples(result.get()) < 1) throw DatabaseError{};
             cache.through = PQgetvalue(result.get(), 0, 0);
             cache.reports.clear();
@@ -735,6 +742,37 @@ public:
         }
         const auto it = cache.reports.find({f.source, f.period});
         return it == cache.reports.end() ? encode(cache.through, f.source, f.period, 0, 0, {}) : it->second;
+    }
+
+    // One bounded snapshot per server, shared by all languages and periods.
+    // Each store has either a real server clock or a fixed demonstration day.
+    std::shared_ptr<const FrontPage> Front(const Filter& f) {
+        auto& cache = fronts_[f.region == "jp" ? 0 : f.region == "cn" ? 1 : 2];
+        std::lock_guard lock(cache.mutex);
+        const auto now = Clock::now();
+        if (cache.page && now < cache.expires) return cache.page;
+        const auto ttl = CacheDuration(f.region);
+        auto result = WorkerConnection(demo_).Query(sql::FrontQuery(hasDraws_).c_str(), {
+            f.region, std::to_string(Offset(f.region)), minimum_, demo_ ? f.day : ""});
+        const auto rows = PQntuples(result.get());
+        if (!rows) throw DatabaseError{};
+        auto page = std::make_shared<FrontPage>();
+        page->through = PQgetvalue(result.get(), 0, 0);
+        page->days.reserve(rows);
+        for (int i = 0; i < rows; ++i) {
+            if (PQgetisnull(result.get(), i, 1)) continue;
+            auto cell = [&](int col) { return PQgetvalue(result.get(), i, col); };
+            auto& d = page->days.emplace_back();
+            d.source = std::stoi(cell(1));
+            d.age = std::stoi(cell(2));
+            d.reports = std::stoll(cell(3));
+            d.events = std::stoll(cell(4));
+            d.highRarity = std::stoll(cell(5));
+            if (!PQgetisnull(result.get(), i, 6))
+                d.kinds = Json::parse(cell(6)).get<decltype(d.kinds)>();
+        }
+        cache.expires = now + ttl;
+        return cache.page = std::move(page);
     }
 
     Stats Read(const Filter& f) {

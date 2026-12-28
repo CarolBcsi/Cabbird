@@ -811,10 +811,10 @@ FROM boundary LEFT JOIN results ON true ORDER BY date DESC
 // The in-game numeric view needs only the public day roots. Project the
 // same report and active-day thresholds as read/readHatches before summing.
 // A single round trip serves all period and source buttons for this region.
-inline constexpr char summary[] = R"sql(
+inline constexpr char publicRoots[] = R"sql(
 WITH wall AS (
-    SELECT ((statement_timestamp() AT TIME ZONE 'UTC') +
-            ($2::int-240) * interval '1 minute')::date-1 AS closed
+    SELECT coalesce(nullif($4,'')::date, ((statement_timestamp() AT TIME ZONE 'UTC') +
+            ($2::int-240) * interval '1 minute')::date-1) AS closed
 ), roots AS (
     SELECT game_day, source, metrics[1:9] AS m
     FROM kibo_special.published, wall
@@ -825,14 +825,48 @@ WITH wall AS (
     FROM kibo_special.hatches, wall
     WHERE region=$1 AND species=0 AND source IN (-5,-6,-7) AND egg=0 AND affix=-2 AND panel=-1
       AND game_day>closed-30 AND game_day<=closed
-), totals AS (
+), visible AS (
+    SELECT game_day, source, m FROM roots
+    WHERE m[1]>=$3::int AND (m[2]=0 OR m[2]>=$3::int)
+)
+)sql";
+
+inline const std::string summary = std::string(publicRoots) + R"sql(
+, totals AS (
     SELECT source, n, sum(m[1]) AS reports, sum(m[2]) AS active,
            array_to_json(ARRAY[sum(m[4]),sum(m[5]),sum(m[6]),sum(m[7]),sum(m[8]),sum(m[9])]) AS counts
-    FROM roots CROSS JOIN wall CROSS JOIN (VALUES (1),(7),(30)) AS windows(n)
-    WHERE game_day>closed-n AND m[1]>=$3::int AND (m[2]=0 OR m[2]>=$3::int)
+    FROM visible CROSS JOIN wall CROSS JOIN (VALUES (1),(7),(30)) AS windows(n)
+    WHERE game_day>closed-n
     GROUP BY source, n
 )
 SELECT closed::text, source, n, reports, active, counts FROM wall LEFT JOIN totals ON true
 )sql";
+
+// The home page never reads player records, item lists or per-hour data.
+// Reuse the game summary's eligibility check. Rewards have their own roots
+// and support rule (draw::read), including a separate rollup for openings.
+inline std::string FrontQuery(bool hasDraws) {
+    std::string sql = publicRoots;
+    sql += R"sql(
+, cards AS (
+    SELECT game_day, source, m[1] AS reports,
+           (CASE WHEN source=-5 THEN m[4] ELSE 0 END)+m[5]+m[6]+m[7]+m[8]+m[9] AS volume, 0 AS top_rarity,
+           array_to_json(m[4:9]) AS kinds
+    FROM visible WHERE source IN (3,-2,8,9,11,-5)
+)sql";
+    if (hasDraws) sql += R"sql(
+    UNION ALL
+    SELECT game_day, CASE gacha WHEN 0 THEN 12 ELSE 13 END,
+           metrics[1], metrics[2], metrics[7], NULL
+    FROM kibo_special.draws, wall
+    WHERE region=$1 AND gacha IN (0,32765) AND pool=0 AND category=0 AND item=0
+      AND hour=-1 AND metrics[1]>=$3::int AND game_day>closed-30 AND game_day<=closed
+)sql";
+    return sql + R"sql(
+)
+SELECT closed::text, source, closed-game_day, reports, volume, top_rarity, kinds
+FROM wall LEFT JOIN cards ON true ORDER BY source, game_day
+)sql";
+}
 
 } // namespace kibo::sql

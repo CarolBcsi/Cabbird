@@ -39,12 +39,19 @@ struct Filter {
     bool demo{}; // an independently provisioned, synthetic catalog
     bool hasDemo{};
     std::string language{"zh-CN"};
+    std::string theme; // Presentation only, empty follows the system.
     std::string from; // optional inclusive first game day of a banner comparison
     int gachaType{}, pool{}, category{}, item{}; // sources 12/13, zero selects all
 };
 
 inline bool IsHatchSource(int source) {
     return source == -5 || source == -6 || source == -7;
+}
+
+inline const char* TopicPath(int source) {
+    if (source == 12) return "/draws";
+    if (source == 13) return "/memory";
+    return IsHatchSource(source) ? "/hatch" : "/wild";
 }
 
 inline bool HasKindPanels(const Filter& filter) {
@@ -174,6 +181,22 @@ struct Stats {
     std::vector<Hourly> hours;       // only selected source, species, egg and affix
     std::vector<Coverage> watch;     // matched denominator available for confirmed renewals
 };
+
+// Published observations only, indexed by age (0 = last closed game day).
+// Keep missing groups distinct from a published day with zero events.
+struct PublicDay {
+    int source{}, age{};
+    std::int64_t reports{}, events{}, highRarity{};
+    std::array<std::int64_t, 6> kinds{};
+};
+
+struct FrontPage {
+    std::string through;
+    std::vector<PublicDay> days;
+};
+
+std::string RenderFront(Filter filter, const FrontPage& data);
+std::string RenderNews(const Filter& f);
 
 std::string RenderPage(const Stats& stats);
 

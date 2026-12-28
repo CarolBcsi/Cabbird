@@ -1,5 +1,11 @@
 # 构建、验证与工具规则
 
+## 蓝源日报网站交互和上线（2026-12-28）
+
+- 用户要求“整个的结构、动效等等之类的这些东西，翻页”。逐页检查首图、五条推荐、分类、列表翻页、月份、正文目录、前后篇、阅读宽度、主题、服区、资料和视频。特别验证手机展开菜单后每个选项实际可点，自动播放能恢复，不能只查控件尺寸。用三语、三服、低样本和高数据量，检查明暗色与系统减弱动态。主题修改注明来源并携带许可。分发 [975 圆体的子集](../services/kibo-daily/web/ART.md)，不依赖开发者机器的私人字库。
+- 本地 `.temp/dec28/web/build.cmd` 不带参数完整编译，CSS 由 main.cpp 和 web/page.cpp 同时包含，改公共头后不能只编译页面。Docker 的实际 Linux 宏在 `.temp/dec28/site2/syntax.ps1` 核对。按顺序执行 `.temp/dec28/site2/views.cmd`、`.temp/dec28/site2/matrix.py`、`.temp/dec28/web/webtest-local.py` 和 `.temp/dec28/web/multi.py`。后两个只用隔离端口、临时 TLS PostgreSQL 和虚构数据，不能同时占用同一对端口。检查缓存、重复、公开门槛、跨日和正文统计一致性。运行目录下的 web/journal-v1.woff2 对应 Docker 构建复制的同名文件。
+- 站点与 Windows 插件分开验证。部署现有 Railway 服务时保留项目、分支、根目录、卷、镜像类型、环境及地址，仅把源版本设到已核实的个人远端提交。查实际生效 SHA、健康页、按服聚合、图鉴、缩略图、字体和各页响应，线上只读。不得用测试上传验证正式库。
+
 ## 蓝源日报地图合并交付（2026-12-28）
 
 - 特殊奇波标记只编入 SpecialKiboDaily，个人包与上游宿主测试共用同一 DLL。先在无活动宿主的安装目录执行 `pwsh -NoProfile -File tools/migrate_daily_identity.ps1 -CabbirdRoot .build/windows-vs2022/game-package/Cabbird -MarkersOnly -CheckOnly`，核对后去掉 `-CheckOnly`。只迁移旧标记专属设置，已有目标优先。核实目录、链接、ID 和内容后仅移出旧 SpecialKiboMarkers 包，保留 config、state 和手动禁用选择。

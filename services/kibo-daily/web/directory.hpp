@@ -3,7 +3,10 @@
 #include "catalog.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
 #include <map>
+#include <memory>
 #include <vector>
 #include <string>
 #include <string_view>
@@ -23,12 +26,52 @@ struct PoolLabel {
     std::string name;
 };
 
+enum class NewsKind { News, Notice, Event, Version, Report };
+
+struct NewsItem {
+    NewsKind kind{NewsKind::News};
+    std::string id, title, cover;
+    std::int64_t published{}, expires{};
+    std::shared_ptr<const std::string> preview{};
+    bool video{};
+};
+
+struct Film {
+    std::string id, title, day;
+};
+
+inline constexpr std::array<std::string_view,3> channels{
+    "UC8Y1ecushe-u55Ggte9NS-w", "UClvx9tI9765ChDFcpB4eIYA", "UC-oeDuoqDPpQ_OmgVP2Rh2Q"
+};
+
+inline bool ValidFilm(const Film& film) {
+    auto& date=film.day;
+    return film.id.size()==11 && film.id.find_first_not_of(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-0123456789")==film.id.npos &&
+        !film.title.empty() && film.title.size()<=400 &&
+        film.title.find_first_of("\r\n")==film.title.npos && date.size()==10 &&
+        date[4]=='-' && date[7]=='-' && date.find_first_not_of("0123456789-")==date.npos;
+}
+
+enum class Subject { Kibo, Egg, Hero, Anima };
+
+struct LabelPair { std::string zh, ja; };
+
 // An independent, optional label index. It has no authority over the protocol,
 // species classification, loot tables, statistics or the client's Profile.
 struct Directory {
     std::map<int, Entry> rows;
     bool japaneseIndex{};
     std::map<int,PoolLabel> jpPools, cnPools;
+    std::map<std::pair<Subject,int>,LabelPair> names;
+    std::vector<NewsItem> jpNews, cnNews;
+    std::array<std::vector<Film>, channels.size()> films;
+
+    std::string_view Title(Subject kind, int id, bool japanese) const {
+        const auto it=names.find({kind,id});
+        if (it==names.end()) return {};
+        return japanese ? it->second.ja : it->second.zh;
+    }
 
     std::string_view PoolName(std::string_view region, int type, int id) const {
         if (region!="jp" && region!="cn") return {};
