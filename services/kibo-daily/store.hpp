@@ -381,7 +381,7 @@ class Store {
     // Defaults mirror RarityScan's per-client reset profiles. These are
     // deployment clocks, never an offset or zone received from a player.
     const std::array<int, 3> offsets_{
-        ParseNumber(Environment("JP_UTC_MINUTES", "540"), -720, 840),
+        ParseNumber(Environment("JP_UTC_MINUTES", "480"), -720, 840),
         ParseNumber(Environment("CN_UTC_MINUTES", "480"), -720, 840),
         ParseNumber(Environment("GLOBAL_UTC_MINUTES", "480"), -720, 840)};
     const std::string clockList_ = "{" + std::to_string(offsets_[0]) + "," +
