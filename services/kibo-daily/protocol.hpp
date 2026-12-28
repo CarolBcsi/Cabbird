@@ -662,6 +662,16 @@ inline std::string Describe(const Stats& s) {
                 {"day", s.filter.day}, {"lastClosedDay", s.lastClosedDay}, {"period", s.filter.period},
                 {"total", Describe(s.total, source)}, {"days", std::move(days)},
                 {"species", std::move(species)}};
+    if (s.total.reports && source!=-4) {
+        auto& distributions=result["perReport"]=Json::array();
+        for (std::size_t k=0;k<7;++k) {
+            if (!k && !hatch && source!=10) continue;
+            const auto d=PerReport(s,k);
+            auto bins=Json::array();
+            for (const auto& [n,count]:d.exact) bins.push_back({n,count});
+            distributions.push_back({{"kind",k},{"exact",std::move(bins)},{"ranges",d.ranges},{"unsplit",d.unsplit}});
+        }
+    }
     if (s.filter.demo) result["demo"] = true;
     if (HasTimeline(source)) {
         auto& hours = result["hours"] = Json::array();

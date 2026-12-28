@@ -4,7 +4,9 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
@@ -163,6 +165,8 @@ struct DrawStudy {
     std::vector<DrawGroup> types, pools, categories, items, days, hours;
 };
 
+using QuantityBins=std::map<std::int64_t,std::int64_t>;
+
 struct Stats {
     Filter filter;
     Counts total;                 // selected period, source and species
@@ -181,7 +185,62 @@ struct Stats {
     FieldStats field;               // whole overworld, independent of selected species
     std::vector<Hourly> hours;       // only selected source, species, egg and affix
     std::vector<Coverage> watch;     // matched denominator available for confirmed renewals
+    std::array<QuantityBins,7> quantities; // 0..5 individual kinds, 6 all matches
 };
+
+struct Distribution {
+    QuantityBins exact;
+    // Older published days cannot always be split. Keep each unresolved
+    // range separate from exact cells, with no invented midpoint.
+    std::array<std::int64_t,7> ranges{};
+    std::int64_t unsplit{};
+};
+
+inline Distribution PerReport(const Stats& stats,std::size_t k) {
+    const auto& c=stats.total;
+    Distribution out;
+    if (!c.reports) return out;
+    out.exact=stats.quantities.at(k);
+    const bool total=k==6;
+    const auto active=total ? c.active : c.players.at(k);
+    auto qty=total ? std::accumulate(c.counts.begin(),c.counts.end(),std::int64_t{}) : c.counts.at(k);
+    out.exact[0]=c.reports-active;
+    if (total) {
+        for (int n=1;n<5;++n) if (c.frequency[n]) out.exact[n]=c.frequency[n];
+        out.ranges=c.tail;
+    }
+    auto left=active;
+    constexpr std::array<int,7> edges{5,10,15,20,30,50,100};
+    for (const auto& [n,count]:out.exact) {
+        if (!n) continue;
+        left-=count;
+        qty-=n*count;
+        if (total && n>=5) {
+            std::size_t i=0;
+            while (i+1<edges.size() && n>=edges[i+1]) ++i;
+            out.ranges[i]-=count;
+        }
+    }
+    // The sum and the number of reports can uniquely determine the missing
+    // values, for example a single report with 13 observations.
+    if (left==1 && qty>0) {
+        ++out.exact[qty];
+        out.ranges={};
+    } else if (!total && left==qty) {
+        if (left>0) out.exact[1]=left;
+    } else if (total) {
+        std::int64_t minimum{},known{};
+        for (std::size_t i=0;i<edges.size();++i) {
+            minimum+=edges[i]*out.ranges[i];
+            known+=out.ranges[i];
+        }
+        if (known==left && qty==minimum) {
+            for (std::size_t i=0;i<edges.size();++i) if (out.ranges[i]) out.exact[edges[i]]+=out.ranges[i];
+            out.ranges={};
+        } else out.unsplit=left-known;
+    } else out.unsplit=left;
+    return out;
+}
 
 // Published observations only, indexed by age (0 = last closed game day).
 // Keep missing groups distinct from a published day with zero events.

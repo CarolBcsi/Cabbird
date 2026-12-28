@@ -26,6 +26,15 @@ CREATE TABLE IF NOT EXISTS kibo_special.snapshots (
 ALTER TABLE kibo_special.snapshots ADD COLUMN IF NOT EXISTS receipt bytea, ALTER COLUMN payload DROP NOT NULL;
 ALTER TABLE kibo_special.snapshots ADD COLUMN IF NOT EXISTS awaiting_close boolean NOT NULL DEFAULT false;
 ALTER TABLE kibo_special.snapshots ADD COLUMN IF NOT EXISTS revisable boolean NOT NULL DEFAULT false;
+-- An older folded revision did not contribute to the exact distribution.
+-- On replacement only subtract a predecessor that was actually counted.
+ALTER TABLE kibo_special.snapshots ADD COLUMN IF NOT EXISTS detailed boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS kibo_special.quantities (
+    region text NOT NULL, source smallint NOT NULL, species integer NOT NULL,
+    egg integer NOT NULL, affix smallint NOT NULL, game_day date NOT NULL,
+    kind smallint NOT NULL, quantity bigint NOT NULL, reports bigint NOT NULL,
+    PRIMARY KEY (region,source,species,egg,affix,game_day,kind,quantity)
+) WITH (fillfactor=85);
 CREATE INDEX IF NOT EXISTS live_payloads ON kibo_special.snapshots(region, game_day, token)
     WHERE payload IS NOT NULL AND NOT changed;
 CREATE INDEX IF NOT EXISTS pending ON kibo_special.snapshots(game_day, region, token) WHERE changed;
@@ -296,7 +305,7 @@ FROM boundary LEFT JOIN dates ON true ORDER BY expired, game_day DESC, region
 // in this same transaction before committing the queue acknowledgement.
 inline constexpr char publish[] = R"sql(
 WITH locked AS MATERIALIZED (
-    SELECT token, payload, previous_payload
+    SELECT token, payload, previous_payload, detailed
     FROM kibo_special.snapshots
     WHERE game_day = $1::date AND region = $2 AND
           (changed OR (payload IS NOT NULL AND NOT changed AND awaiting_close))
@@ -304,15 +313,15 @@ WITH locked AS MATERIALIZED (
 ), picked AS MATERIALIZED (
     -- Bound raw bytes as well as report count. Compressed, many-row
     -- corrections can otherwise exceed the statement timeout as a batch.
-    SELECT token, payload, previous_payload
+    SELECT token, payload, previous_payload, detailed
     FROM (
         SELECT *, sum(octet_length(payload) + coalesce(octet_length(previous_payload), 0))
                      OVER (ORDER BY token) AS bytes FROM locked
     ) sized WHERE bytes <= 2097152
 ), bodies AS (
-    SELECT token, payload::jsonb AS payload, 1 AS sign FROM picked
+    SELECT token, payload::jsonb AS payload, 1 AS sign, true AS detailed FROM picked
     UNION ALL
-    SELECT token, previous_payload::jsonb, -1 FROM picked WHERE previous_payload IS NOT NULL
+    SELECT token, previous_payload::jsonb, -1, detailed FROM picked WHERE previous_payload IS NOT NULL
 ), inputs AS (
     SELECT token, coalesce(payload->'rows',payload) AS payload,
            payload->'field' AS field, payload->'pairs' AS pairs, payload->'focus' AS focus,
@@ -320,9 +329,9 @@ WITH locked AS MATERIALIZED (
            -- A draws-only report is not a zero Kibo report. Existing reports
            -- without draws keep their old denominator, including explicit zeros.
            (payload->'draws' IS NULL OR payload->'rows' <> '[]'::jsonb
-             OR payload ? 'field' OR payload ? 'watch') AS kibo, sign FROM bodies
+             OR payload ? 'field' OR payload ? 'watch') AS kibo, sign, detailed FROM bodies
 ), per_report AS (
-    SELECT sign, cells.*, n1+n2+n3+n4+n5 AS specials, n0+n1+n2+n3+n4+n5 AS matched
+    SELECT sign, detailed, cells.*, n1+n2+n3+n4+n5 AS specials, n0+n1+n2+n3+n4+n5 AS matched
     FROM inputs CROSS JOIN LATERAL (
         SELECT scope AS source, coalesce(species, 0) AS species,
                coalesce(sum(qty) FILTER (WHERE kind=0 AND scope=10), 0) AS n0,
@@ -362,6 +371,20 @@ WITH locked AS MATERIALIZED (
         -- never as a detail row at the same key as the ROLLUP subtotal.
         HAVING GROUPING(species)=1 OR species<>0
     ) AS cells
+), exact_distribution AS (
+    -- One input per report / source / species, after ROLLUP. The legacy
+    -- frequency vector already contains totals 0..4. For single types,
+    -- zeros and ones follow from the active and positive report counts.
+    INSERT INTO kibo_special.quantities AS q (region,source,species,egg,affix,game_day,kind,quantity,reports)
+    SELECT $2, source, species, 0, -2, $1::date, kind, qty, sum(sign)
+    FROM per_report CROSS JOIN LATERAL (VALUES
+        (6,matched),(0,n0),(1,n1),(2,n2),(3,n3),(4,n4),(5,n5)
+    ) AS amounts(kind,qty)
+    WHERE detailed AND source BETWEEN -3 AND 11 AND qty>=CASE WHEN kind=6 THEN 5 ELSE 2 END
+    GROUP BY source, species, kind, qty HAVING sum(sign)<>0
+    ORDER BY source, species, kind, qty
+    ON CONFLICT (region,source,species,egg,affix,game_day,kind,quantity) DO UPDATE
+        SET reports=q.reports+EXCLUDED.reports
 ), buckets AS (
     SELECT source, species,
            ARRAY[sum(sign), sum(sign * (specials>0)::int),
@@ -501,16 +524,16 @@ WITH locked AS MATERIALIZED (
     ON CONFLICT (region,game_day,band,species) DO UPDATE SET
         metrics=ARRAY(SELECT f.metrics[i]+EXCLUDED.metrics[i] FROM generate_subscripts(f.metrics,1) AS i)
 ), cleared AS (
-    UPDATE kibo_special.snapshots AS s SET changed=false, awaiting_close=false, previous_payload=NULL, previous_size=NULL,
+    UPDATE kibo_special.snapshots AS s SET detailed=true, changed=false, awaiting_close=false, previous_payload=NULL, previous_size=NULL,
         receipt=CASE WHEN NOT s.revisable AND ($4::boolean OR s.awaiting_close)
                      THEN sha256(uuid_send(s.token)||convert_to(s.payload,'UTF8')) END,
         payload=CASE WHEN s.revisable OR (NOT $4::boolean AND NOT s.awaiting_close) THEN s.payload END
     WHERE s.game_day = $1::date AND s.region = $2 AND s.token = ANY(ARRAY(SELECT token FROM picked))
     RETURNING 1
 )
-SELECT (SELECT count(*) FROM cleared), (SELECT coalesce(sum(sign),0) FROM inputs WHERE kibo), h.sign, h.rows, h.hours, h.watch, h.draws
+SELECT (SELECT count(*) FROM cleared), (SELECT coalesce(sum(sign),0) FROM inputs WHERE kibo), h.sign, h.rows, h.hours, h.watch, h.draws, h.detailed
 FROM (SELECT 1) AS root LEFT JOIN (
-    SELECT sign, eggs.rows, hours, watch, draws
+    SELECT sign, eggs.rows, hours, watch, draws, detailed
     FROM inputs CROSS JOIN LATERAL (
         SELECT json_agg(item) AS rows FROM jsonb_array_elements(payload) AS item
         WHERE item->>1 IN ('2','6')
@@ -811,6 +834,14 @@ FROM boundary LEFT JOIN results ON true ORDER BY date DESC
 // The in-game numeric view needs only the public day roots. Project the
 // same report and active-day thresholds as read/readHatches before summing.
 // A single round trip serves all period and source buttons for this region.
+inline constexpr char distribution[] = R"sql(
+SELECT kind,quantity,sum(reports)
+FROM kibo_special.quantities
+WHERE region=$1 AND source=$2::smallint AND species=$3::int AND egg=$4::int AND affix=$5::smallint
+    AND game_day<=$6::date AND ($7::int=0 OR game_day>$6::date-$7::int)
+GROUP BY kind,quantity HAVING sum(reports)>0
+)sql";
+
 inline constexpr char publicRoots[] = R"sql(
 WITH wall AS (
     SELECT coalesce(nullif($4,'')::date, ((statement_timestamp() AT TIME ZONE 'UTC') +

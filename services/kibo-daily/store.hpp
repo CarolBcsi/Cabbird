@@ -94,10 +94,10 @@ class Connection {
     };
     // Only these fixed, process-lifetime SQL strings use named statements.
     // Switching day, region or species then transmits the new parameters only.
-    std::array<Prepared, 8> prepared_{{
+    std::array<Prepared, 9> prepared_{{
         {draw::save, "daily_draw_save"}, {draw::read.c_str(), "daily_draw_read"},
         {timeline::save, "daily_time_save"}, {timeline::read, "daily_time_read"},
-        {sql::save, "daily_save"}, {sql::archiveDay, "daily_archive"},
+        {sql::distribution, "daily_distribution"}, {sql::save, "daily_save"}, {sql::archiveDay, "daily_archive"},
         {sql::read.c_str(), "daily_wild"}, {sql::readHatches.c_str(), "daily_eggs"}
     }};
 
@@ -600,10 +600,28 @@ class Store {
             }
             return s;
         }
-        auto stats = LoadGroups(f, includeList);
-        if (hasTimeline_ && HasTimeline(f.source))
-            timeline::Read(WorkerConnection(demo_), stats, minimum_);
-        return stats;
+        // Counts, per-report quantities and the hourly breakdown must
+        // describe the same revision, even during an early correction.
+        auto& db=WorkerConnection(demo_);
+        db.Query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+        try {
+            auto stats = LoadGroups(f, includeList);
+            if (hasQuantities_ && stats.total.active>1 && f.source!=-4) {
+                auto bins=db.Query(sql::distribution,{f.region,std::to_string(f.source),
+                    std::to_string(f.species),std::to_string(f.egg),std::to_string(f.affix),
+                    stats.filter.day,std::to_string(f.period)});
+                for (int i=0;i<PQntuples(bins.get());++i)
+                    stats.quantities.at(std::stoi(PQgetvalue(bins.get(),i,0)))
+                        .emplace(std::stoll(PQgetvalue(bins.get(),i,1)),std::stoll(PQgetvalue(bins.get(),i,2)));
+            }
+            if (hasTimeline_ && HasTimeline(f.source))
+                timeline::Read(db, stats, minimum_);
+            db.Query("COMMIT");
+            return stats;
+        } catch (...) {
+            db=Connection{demo_};
+            throw;
+        }
     }
     static int RegionIndex(const std::string& name) { return name=="jp" ? 0 : name=="cn" ? 1 : 2; }
     struct NoticeCache {
@@ -614,7 +632,7 @@ class Store {
         std::array<NoticeStats,3> stats{};
     };
     std::array<NoticeCache,3> notices_;
-    bool hasTimeline_{true}, hasDraws_{true}, hasNotices_{true};
+    bool hasTimeline_{true}, hasDraws_{true}, hasNotices_{true}, hasQuantities_{true};
 
 public:
     explicit Store(bool readOnly, bool demo = false) : demo_(demo) {
@@ -625,7 +643,8 @@ public:
             // alter the schema or update even a single anonymous receipt.
             // During read-only migration an older volume may predate hourly data.
             auto table = db.Query("SELECT to_regclass('kibo_special.hourly'),to_regclass('kibo_special.draws'),"
-                                  "to_regclass('kibo_special.notice_totals')");
+                                  "to_regclass('kibo_special.notice_totals'),to_regclass('kibo_special.quantities')");
+            hasQuantities_ = !PQgetisnull(table.get(), 0, 3);
             hasNotices_ = !PQgetisnull(table.get(), 0, 2);
             hasDraws_ = !PQgetisnull(table.get(), 0, 1);
             hasTimeline_ = !PQgetisnull(table.get(), 0, 0);

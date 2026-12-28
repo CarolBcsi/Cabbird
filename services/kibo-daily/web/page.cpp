@@ -1173,17 +1173,25 @@ string KiboFrequency(const Stats& s) {
     const Words say{s.filter};
     const int source=s.filter.source;
     const auto& c=s.total;
-    if (source==-5) {
-        const auto n=Hatched(c);
-        return FrequencyGuide(say,
-            FrequencyRow(say,say("特殊 / 已配对孵化","特殊 / 已配對孵化","特殊 / 卵判明分"),Specials(c),n)+
-            FrequencyRow(say,say("含闪光 / 已配对孵化","含閃光 / 已配對孵化","閃光あり / 卵判明分"),Shiny(c),n));
-    }
-    if (source!=3 && source!=8 && source!=9 && source!=11 && source!=5) return {};
-    const auto n=Specials(c);
-    return FrequencyGuide(say,
-        FrequencyRow(say,say("含闪光 / 本组特殊","含閃光 / 本組特殊","閃光あり / 特殊全体"),Shiny(c),n)+
-        FrequencyRow(say,say("星彩闪光 / 本组特殊","星彩閃光 / 本組特殊","星彩閃光 / 特殊全体"),c.counts[5],n));
+    const bool paired=source==-5;
+    if (!paired && source!=3 && source!=8 && source!=9 && source!=11 && source!=5) return {};
+    const auto n=paired ? Hatched(c) : Specials(c);
+    if (!n) return {};
+    const auto basis=paired ? say(" / 已配对孵化"," / 已配對孵化"," / 卵判明分") :
+        say(" / 本组特殊"," / 本組特殊"," / 特殊全体");
+    const auto title=paired ? say("按蛋看孵化结果","按蛋看孵化結果","卵ごとの孵化結果") :
+        say("本组特殊奇波的构成","本組特殊奇波的構成","特殊キボの内訳");
+    string out="<div class=study-heading><h2>"+title+"</h2></div><p class=note>"+
+        (paired ? say("分母为能配对原蛋的全部孵出结果。比较蛋种或词缀时，请分别筛选。含闪光与各类型有重叠。",
+            "分母為能配對原蛋的全部孵出結果。比較蛋種或詞綴時，請分別篩選。含閃光與各類型有重疊。",
+            "元の卵が判明した全孵化が分母です。卵や特性は個別に絞り込めます。閃光ありは種類別と重複します。") :
+            say("只统计这一组特殊记录。没有全部普通刷新数，不能由此计算野外刷新出特殊奇波的概率。含闪光与各类型有重叠。",
+            "只統計這一組特殊紀錄。沒有全部普通刷新數，不能由此計算野外刷新出特殊奇波的機率。含閃光與各類型有重疊。",
+            "特殊キボの記録だけが分母です。通常出現の総数がなく、特殊キボの出現確率は算出できません。閃光ありは種類別と重複します。"))+"</p>";
+    string rows=FrequencyRow(say,say("含闪光","含閃光","閃光あり")+basis,Shiny(c),n);
+    if (paired) rows=FrequencyRow(say,say("特殊","特殊","特殊")+basis,Specials(c),n)+rows;
+    for (int i:{1,4,2,3,5}) rows+=FrequencyRow(say,say.Kind(i)+basis,c.counts[i],n);
+    return out+FrequencyGuide(say,rows);
 }
 
 string RewardFrequency(const Stats& s) {
@@ -1503,33 +1511,107 @@ string Orbit(const Words& say, const std::vector<OrbitPart>& parts, Number total
     return out+"</div></figure>";
 }
 
-struct Band { string label; Number value; };
-
-std::vector<Band> Bands(const Words& say, const Counts& c) {
-    std::vector<Band> result;
-    result.reserve(12);
-    for (int i = 0; i <= 4; ++i) result.push_back({to_string(i) + (" " + say("只","隻","匹")), c.frequency[i]});
-    if (!c.frequency[5] || !std::any_of(c.tail.begin() + 1, c.tail.end(), [](auto n) { return n > 0; })) {
-        result.push_back({say("至少 5 只","至少 5 隻","5 匹以上"), c.frequency[5]});
-    } else {
-        const std::array names{say("5–9 只","5–9 隻","5～9 匹"), say("10–14 只","10–14 隻","10～14 匹"), say("15–19 只","15–19 隻","15～19 匹"), say("20–29 只","20–29 隻","20～29 匹"), say("30–49 只","30–49 隻","30～49 匹"), say("50–99 只","50–99 隻","50～99 匹"), say("至少 100 只","至少 100 隻","100 匹以上")};
-        for (std::size_t i = 0; i < names.size(); ++i) result.push_back({names[i], c.tail[i]});
-    }
-    return result;
+string MiddleBand(const Words& say, const Stats& s) {
+    const auto d=PerReport(s,6);
+    if (d.unsplit || std::any_of(d.ranges.begin(),d.ranges.end(),[](auto n) { return n; })) return {};
+    const auto at=[&](Number rank) {
+        for (const auto& [n,count]:d.exact) if ((rank-=count)<=0) return n;
+        return Number{};
+    };
+    const auto n=s.total.reports;
+    const auto a=at((n+1)/2), b=at((n+2)/2);
+    const auto label=a==b ? Format(a) : Format(a)+" / "+Format(b);
+    return "<a href=\"#per-report\"><small>"+say("每份日报的中间值","每份日報的中間值","日報ごとの中央の値")+
+        "</small><b>"+label+say(" 只"," 隻"," 匹")+"</b>"+
+        (a==b ? say("按只数排序，查看完整分布","按隻數排序，查看完整分佈","匹数順の分布を見る") :
+            say("按只数排序，居中两份的记录","按隻數排序，居中兩份的紀錄","匹数順で中央に並ぶ 2 件"))+"</a>";
 }
 
-// Report an observed band. Unequal bin widths make "the most common count"
-// misleading, and the grouped data do not identify a mean within the band.
-string MiddleBand(const Words& say, const Counts& c) {
-    Number through = 0;
-    for (const auto& band : Bands(say, c)) {
-        through += band.value;
-        if (through >= (c.reports + 1) / 2) {
-            return ("<a href=\"#types\"><small>" + say("每份日报通常有几只？","每份日報通常有幾隻？","日報 1 件あたり何匹？") + "</small><b>") + band.label +
-                ("</b>" + say("按只数排序，居中的日报落在这一档","按隻數排序，居中的日報落在這一檔","匹数順に並べた日報の中央値が入る範囲") + "</a>");
+string PerReportFigure(const Words& say,const Stats& s) {
+    const auto& c=s.total;
+    const bool ordinary=IsHatchSource(s.filter.source) || s.filter.source==10;
+    const auto unit=say(" 只"," 隻"," 匹");
+    const auto report=say(" 份"," 份"," 件");
+    const auto total=say("合计","合計","合計");
+    std::array<Distribution,7> sets;
+    Number maximum{}, peak{};
+    for (int k=ordinary ? 0 : 1;k<=6;++k) {
+        sets[k]=PerReport(s,k);
+        for (const auto& [n,count]:sets[k].exact) if (count) {
+            maximum=std::max(maximum,n);
+            peak=std::max(peak,count);
         }
     }
-    return {};
+    const bool field=!IsHatchSource(s.filter.source) && s.filter.source!=10;
+    const auto limit=std::max<Number>(field ? 15 : 1,maximum);
+    // Preserve an evenly spaced 0–15 scale. Give the outlying values their
+    // own labelled logarithmic segment instead of compressing all small
+    // counts into the zero point when deaths run into the thousands.
+    const bool split=limit>24;
+    const auto at=[&](Number n) {
+        if (!split) return Width(n,limit);
+        const auto x=n<=15 ? n*3.6 : 54.+46.*std::log(n/15.)/std::log(limit/15.);
+        return Decimal(x,5)+"%";
+    };
+    string out="<figure class=quantity id=per-report><figcaption><b>"+Format(c.reports)+report+
+        say("日报","日報","の日報")+"</b><span>"+
+        say("横向看只数，点越大，日报越多。选一行看明细。","橫向看隻數，點越大，日報越多。選一列看明細。","横軸は匹数。大きい点ほど日報が多く、各行で内訳を確認できます。")+
+        "</span></figcaption><div class=q-axes><span>"+say("类别","類別","種類")+"</span><div>";
+    const auto tick=[&](Number value,bool minor=false) {
+        out+="<small"+(minor ? " class=q-minor"s : ""s)+" style=\"left:"+at(value)+"\">"+
+            Format(value)+(value==limit && limit<1000 ? unit : ""s)+"</small>";
+    };
+    if (split) {
+        tick(0); tick(5,true); tick(10,true); tick(15);
+        if (limit>40) tick(static_cast<Number>(std::sqrt(limit*15.)),true);
+        tick(limit);
+    } else {
+        const int steps=limit==15 ? 3 : static_cast<int>(std::min<Number>(limit,4));
+        for (int i=0;i<=steps;++i) tick((i*limit+steps/2)/steps,steps==4 && i%2);
+    }
+    out+="</div><span>"+say("有记录","有紀錄","1 匹以上")+"</span></div>";
+    if (split) out+="<small class=q-scale>"+say("0–15 只等距，超过 15 只用对数刻度","0–15 隻等距，超過 15 隻用對數刻度",
+        "15 匹までは等間隔、それ以上は対数目盛")+"</small>";
+    string tables;
+    for (int k:{6,0,1,4,2,3,5}) {
+        if (!k && !ordinary) continue;
+        auto& d=sets[k];
+        const bool known=d.unsplit==0 && std::none_of(d.ranges.begin(),d.ranges.end(),[](auto n){return n!=0;});
+        if (known && (field || (k!=6 && k!=0)))
+            for (int n=0;n<=15;++n) d.exact.try_emplace(n,0);
+        const auto id="q-kind-"+to_string(k);
+        const auto label=k==6 ? total : say.Kind(k);
+        const auto ink=k==6 ? "var(--accent-ink)" : colors[k];
+        out+="<input class=sr id="+id+" name=quantities type=radio"+(k==6 ? " checked"s : ""s)+
+            "><label for="+id+" style=\"--ink:"+ink+"\"><span>"+label+"</span><span class=q-dots aria-hidden=true>";
+        const auto active=k==6 ? c.active : c.players[k];
+        tables+="<div class=q-detail data-kind="+to_string(k)+"><div class=q-title><strong>"+label+" · "+
+            Format(k==6 ? std::accumulate(c.counts.begin(),c.counts.end(),Number{}) : c.counts[k])+unit+
+            "</strong><span>"+say("每份只数 / 日报份数 / 占比","每份隻數 / 日報份數 / 佔比","匹数 / 日報数 / 割合")+"</span></div><dl>";
+        const auto cell=[&](const string& text,Number count) {
+            tables+=string(count ? "<div>" : "<div class=q-empty>")+"<dt>"+text+"</dt><dd><b>"+Format(count)+report+"</b><span>"+Ratio(count,c.reports)+"</span></dd></div>";
+        };
+        for (const auto& [n,count]:d.exact) {
+            if (count) {
+                const auto size=5+17*std::sqrt(double(count)/peak);
+                out+="<i style=\"left:"+at(n)+";--diameter:"+Decimal(size,2)+"px\" title=\""+
+                    Format(n)+unit+" · "+Format(count)+report+" · "+Ratio(count,c.reports)+"\"></i>";
+            }
+            cell(Format(n)+unit,count);
+        }
+        out+="</span><b>"+Format(active)+report+"</b></label>";
+        constexpr std::array ranges{"5–9","10–14","15–19","20–29","30–49","50–99","100+"};
+        for (std::size_t i=0;i<ranges.size();++i) if (d.ranges[i]>0)
+            cell(say("旧档 ","舊檔 ","旧集計 ")+ranges[i]+unit,d.ranges[i]);
+        if (d.unsplit>0) cell(say("有记录 · 未细分","有紀錄 · 未細分","記録あり・内訳不明"),d.unsplit);
+        tables+="</dl></div>";
+    }
+    out+="<input type=checkbox class=sr id=q-used><label for=q-used>"+
+        say("仅看有日报的只数","僅看有日報的隻數","日報がある匹数のみ")+"</label>";
+    return out+tables+"</figure><p class=note>"+
+        say("同一份日报可以有多种类型。0 只表示该份日报没有这类记录。旧档只在能确定只数时拆分。",
+            "同一份日報可以有多種類型。0 隻表示該份日報沒有此類紀錄。舊檔僅在能確定隻數時拆分。",
+            "同じ日報に複数の種類を含みます。0 匹は該当記録なし。過去の集計は確定できる匹数のみ分けて表示します。")+"</p>";
 }
 
 string Brief(const Stats& s) {
@@ -1550,7 +1632,7 @@ string Brief(const Stats& s) {
             (std::count(first, end, peak) > 1 ? (" " + say("等并列","等並列","ほか同率")) : "") +
             ("</b>" + say("占特殊","占特殊","特殊のうち") + " ") + Ratio(peak, Specials(c)) + "</a>";
     }
-    out += MiddleBand(say, c);
+    out += MiddleBand(say, s);
     if (!s.filter.species && !s.species.empty()) {
         auto it = std::max_element(s.species.begin(), s.species.end(),
             [](const Species& a, const Species& b) { return a.data.active < b.data.active; });
@@ -1631,14 +1713,7 @@ string Types(const Stats& s) {
     if (!c.reports) {
         out += Empty(say("还算不出分布","還算不出分佈","まだ分布を計算できません"), say("选个有公开日报的日期或物种","選個有公開日報的日期或物種","公開日報のある日付または種を選んでください"));
     } else {
-        const auto bands = Bands(say, c);
-        out += bands.size() > 6 ? "<div class=\"bands wide-bands\">" : "<div class=bands>";
-        for (const auto& [label, value] : bands) {
-            out += "<div><span>" + label + "</span>"
-                "<div class=locator><div style=\"--share:" + Width(value, c.reports) + "\"></div></div><b>" +
-                Format(value) + (" " + say("份","份","件") + "</b><span>") + Ratio(value, c.reports) + "</span></div>";
-        }
-        out += ("</div><p class=note>" + say("0 只指日报里没有这项记录","0 隻指日報裏沒有這項紀錄","0 匹は日報に該当記録がないことを示します") + "</p>");
+        out+=PerReportFigure(say,s);
     }
     out += "</section></div>";
     return out;

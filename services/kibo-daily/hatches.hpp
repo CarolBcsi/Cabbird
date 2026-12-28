@@ -10,6 +10,7 @@
 #include <map>
 #include <numeric>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -29,6 +30,14 @@ ON CONFLICT (region, source, game_day, egg, affix, species, panel) DO UPDATE SET
         WHEN EXCLUDED.attributes IS NULL THEN h.attributes
         ELSE ARRAY(SELECT h.attributes[i] + EXCLUDED.attributes[i] FROM generate_series(1,60) AS i)
     END
+)sql";
+
+inline constexpr char saveQuantities[] = R"sql(
+INSERT INTO kibo_special.quantities AS old(region,source,species,egg,affix,game_day,kind,quantity,reports)
+SELECT $2,s,p,e,a,$1::date,k,n,r
+FROM json_to_recordset($3::json) AS rows(s smallint,p int,e int,a smallint,k smallint,n bigint,r bigint)
+ON CONFLICT (region,source,species,egg,affix,game_day,kind,quantity) DO UPDATE
+    SET reports=old.reports+EXCLUDED.reports
 )sql";
 
 inline constexpr char saveTerms[] = R"sql(
@@ -136,6 +145,7 @@ inline void FoldRow(std::map<Key, Group>& report, const Json& row) {
 template <class Database>
 void Apply(Database& db, const std::string& day, const std::string& region, const PGresult* input) {
     std::map<Key, Group> batch;
+    std::map<std::tuple<int,int,int,int,int,std::int64_t>,int> quantities;
     const int added = std::stoi(PQgetvalue(input, 0, 1));
     for (int source : {-5, -6, -7}) batch[{source, 0, -2, 0, -1}].m[0] = added;
     auto flush = [&] {
@@ -166,6 +176,14 @@ void Apply(Database& db, const std::string& day, const std::string& region, cons
         }
         send(groups, saveGroups);
         send(terms, saveTerms);
+        Json bins=Json::array();
+        for (const auto& [key,n]:quantities) if (n) {
+            const auto& [s,e,a,p,k,count]=key;
+            bins.push_back({{"s",s},{"e",e},{"a",a},{"p",p},{"k",k},{"n",count},{"r",n}});
+            if (bins.size()>=512) send(bins,saveQuantities);
+        }
+        send(bins,saveQuantities);
+        quantities.clear();
         batch.clear();
     };
     for (int i = 0; i < PQntuples(input); ++i) {
@@ -173,7 +191,19 @@ void Apply(Database& db, const std::string& day, const std::string& region, cons
         const int sign = std::stoi(PQgetvalue(input, i, 2));
         std::map<Key, Group> report;
         for (const auto& row : Json::parse(PQgetvalue(input, i, 3))) FoldRow(report, row);
-        for (const auto& [key, group] : report) batch[key].MergeReport(group, sign);
+        const bool detailed=PQgetvalue(input,i,7)[0]=='t';
+        for (const auto& [key, group] : report) {
+            batch[key].MergeReport(group, sign);
+            const auto [s,e,a,p,panel]=key;
+            if (panel!=-1 || !detailed) continue;
+            std::int64_t total{};
+            for (int k=0;k<6;++k) {
+                const auto n=group.m[3+k];
+                total+=n;
+                if (n>=2) quantities[{s,e,a,p,k,n}]+=sign;
+            }
+            if (total>=5) quantities[{s,e,a,p,6,total}]+=sign;
+        }
         if (batch.size() >= 8192) flush(); // bound memory, still inside the same transaction
     }
     flush();
