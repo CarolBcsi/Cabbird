@@ -37,8 +37,7 @@ class Inventory : public Backend {
             }
             n::Require(data.ranks.emplace(next,std::move(rank)).second,"Ambiguous Kibo evolution parent");
         }
-        for (const auto& point : kCapturePoints)
-            if (ValidPoint(point) && data.species.contains(point.petId)) data.species.at(point.petId).world = true;
+        data.IndexWorldSpecies();
 
         // Some pool records are templates, not hatching items. Only join
         // records actually reachable from a TDPetEgg row.

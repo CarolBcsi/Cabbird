@@ -50,6 +50,13 @@ struct SourceBook {
     std::map<int,std::string> choices;
     std::map<int,std::vector<EggRate>> rates;
 
+    // A conditional spawn can already be nearby. Only NextPoint requires a
+    // fixed destination. Analyze still excludes manual and hatch-only species.
+    void IndexWorldSpecies() {
+        for (const auto& point : kCapturePoints)
+            if (auto it = species.find(point.petId); it != species.end()) it->second.world = true;
+    }
+
     // JP egg_prob_list selects the pool. egg_pooltype then weights the
     // possible species within it. Pity and other account modifiers are not base odds.
     void AddPool(int egg,int basisPoints,const std::vector<std::vector<int>>& weights) {

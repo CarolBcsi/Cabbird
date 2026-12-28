@@ -9,7 +9,7 @@ namespace ksa {
 // clear the set of spent targets or turn an unconfirmed request into a retry.
 class Fill {
     using Clock = std::chrono::steady_clock;
-    enum class Stage { Choose, Evolution, Transfer, Travel, Spawn, Weaken, Capture, Inventory, Hatch, Capacity, Rescan };
+    enum class Stage { Choose, Evolution, Transfer, Travel, Settle, Spawn, Weaken, Capture, Inventory, Hatch, Capacity, Rescan };
     Stage stage{Stage::Choose};
     std::set<int> attempted, visited;
     std::set<std::uint32_t> submitted;
@@ -128,7 +128,9 @@ class Fill {
                 return;
             }
         }
-        if (e.options.autoCapture && plan.capturable && misses < 20) {
+        // Each valid point is visited at most once, even on a cross-map run.
+        // A successful move is progress, not a failed capture attempt.
+        if (e.options.autoCapture && plan.capturable) {
             if (CaptureNearby(e,b)) return;
             world = b.WorldId();
             if (auto* next = NextPoint(plan,world,e.scene.position,attempted,visited)) {
@@ -183,12 +185,18 @@ public:
             break;
         case Stage::Travel:
             if (world != b.WorldId()) throw std::runtime_error("Capture scene changed");
-            if (b.Arrived()) Advance(Stage::Spawn);
+            if (b.Arrived()) Advance(Stage::Settle);
             else if (elapsed >= 5) throw std::runtime_error("Capture movement timed out");
             break;
-        case Stage::Spawn:
+        case Stage::Settle:
             if (elapsed < 3) return;
             b.Release();
+            // Preserve the original movement hold. The extra load time must
+            // not prevent the player from moving or stopping the workflow.
+            stage = Stage::Spawn;
+            [[fallthrough]];
+        case Stage::Spawn:
+            if (elapsed < 8) return;
             if (world != b.WorldId()) throw std::runtime_error("Capture scene changed");
             if (!CaptureNearby(e,b)) {
                 if (misses == 0 || misses == 3) b.CloseResult("pageGetPet");
