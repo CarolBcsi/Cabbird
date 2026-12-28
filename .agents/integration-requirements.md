@@ -555,6 +555,8 @@ v1.7.0 已正式发布，不能重新发布或覆盖。当前工作保留本地�
 
 - 07:47 服务端部署核验后已热加载方式同步常用包 HomeAutomation 1.6.26 和 SpecialKiboDaily 1.4.4。最终单包 SpecialKiboDaily-v1.4.4-win64.zip 共 9 文件，SHA-256 649582828607a7fbc31c559bf5b5ea4200a89f24eadf83dec94dccdd4defeedb。解压后两版 SDK 隔离宿主共 8 次启停卸载通过。现有日志无新换代证据，游戏实测待玩家。再次 fetch upstream/main 5f76c904 为祖先，PR 与旧实验分支无变化，v1.7.3 本地远端标签和发布均未占用。
 
+- 07:48 个人 main 909dd3f3 及 v1.7.3 已推送，远端标签解引用一致，upstream/main...HEAD 为 0/449。Windows 标签任务 52250902973 与 main 任务 52250869391 已启动。按用户要求不等 CI 结束，未声称 Release 资产已上线。不改上游 PR。Railway 正式服务保持 a82bf65，后续提交只改插件与文档。
+
 ## 2026-12-26 历史整合与全量复查（下方旧快照只作历史）
 
 **已发布 [v1.6.18](https://github.com/CarolBcsi/Cabbird/releases/tag/v1.6.18)**，源码 [c6a57f05](https://github.com/CarolBcsi/Cabbird/commit/c6a57f05fbee25f8d0026287f6f0b9543a3f0c64)。主线和标签工作流都成功，三份正式资产已下载核对。常用包已同步，游戏内效果由用户验证。下文先记整合过程，最终范围见[主体及全部插件复查索引](#主体及全部插件复查索引2026-12-26)，交付依据见[本轮交付核对](#本轮交付核对)。
