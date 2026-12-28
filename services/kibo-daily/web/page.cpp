@@ -750,8 +750,18 @@ string NavBar(const Filter& f, bool home, bool news) {
         const string image=f.directory && *art ?
             "<img class=\"game-menu ico\" alt=\"\" width=20 height=20 src=\""+string(web::guideHost)+
             "/images/ui/atlas/mainuiicon/tex_mainui_icon_"+art+".webp\">" : Icon(icon);
+        const auto source=icon==Glyph::PawPrint ? 3 : icon==Glyph::Egg ? -5 : icon==Glyph::Sparkles ? 12 :
+            icon==Glyph::Gem ? 13 : icon==Glyph::Radio ? 14 : 0;
+        string preview;
+        if (!current && f.directory) {
+            auto caption=icon==Glyph::House ? say("观测日历与本期日报","觀測日曆與本期日報","観測カレンダーと日報") :
+                icon==Glyph::Megaphone ? say("活动、影像与版本动态","活動、影片與版本動態","イベント・動画・更新情報") :
+                source==14 ? say("社区报告与通知时段","社群報告與通知時段","コミュニティ報告と通知時間帯") : Headline(say,source);
+            preview="<i class=nav-proof aria-hidden=true style=\"--proof:url('"+string(Illustration(source))+"')\">"+
+                caption+"</i>";
+        }
         return "<div class=menus_item><a class=site-page href=\""+url+"\""+
-            (current ? " aria-current=page" : "")+">"+image+"<span>"+text+"</span></a></div>";
+            (current ? " aria-current=page" : "")+">"+image+"<span>"+text+"</span>"+preview+"</a></div>";
     };
     out+=menu(home ? "#view"s : FrontUrl(f),say("首页","首頁","ホーム"),Glyph::House,home);
     for (int source : {3,-5,12,13}) {
@@ -3407,6 +3417,28 @@ string FrontCard(const Filter& f, int source, const TopicTotals& data) {
     } else {
         text=say("暂无公开样本","暫無公開樣本","公開データなし");
     }
+    // Use one marker per published day. A missing day leaves its place
+    // vacant, so a short series cannot be mistaken for a continuous week.
+    string trace;
+    if (data.days && f.period>1) {
+        Number peak{};
+        for (const auto* d:data.daily) if (d) peak=std::max(peak,d->events);
+        const auto unit=TopicUnits(say,source);
+        trace="<div class=post-trace style=\"--c:"+Palette(source)+"\"><small>"+
+            say("逐日","逐日","日別")+"</small><div>";
+        for (int i=f.period-1;i>=0;--i) {
+            const auto* d=data.daily[i];
+            if (!d) { trace+="<span></span>"; continue; }
+            auto next=topic;
+            next.day=Day(EndDay(f)-std::chrono::days{i});
+            next.period=1;
+            auto titleDay=next.day+" · "+Format(d->events)+" "+unit;
+            trace+="<a data-date=\""+next.day.substr(8)+"\" aria-label=\""+titleDay+"\" title=\""+titleDay+"\" href=\""+Url(next,"view")+
+                "\" style=\"--v:"+web::figures::Coord(peak ? Percent(d->events,peak) : 0.)+
+                "%;--turn:"+to_string(f.period-1-i)+"\"></a>";
+        }
+        trace+="</div><small>"+say("峰值","峰值","最多")+"<br>"+Format(peak)+unit+"</small></div>";
+    }
     auto date=Day(EndDay(f));
     string out="<div class=\"recent-post-item report-"+string(TopicPath(source)+1)+"\">"
         "<div class=post_cover><a href=\""+url+"\" aria-label=\""+title+"\">";
@@ -3416,7 +3448,7 @@ string FrontCard(const Filter& f, int source, const TopicTotals& data) {
         "<span class=original>"+TopicTitle(say,source)+"</span><span class=original>"+Realm(f)+"</span>";
     if (data.days) out+="<span class=original>"+say("公开 ","公開 ","公開 ")+to_string(data.days)+" / "+
         to_string(f.period)+say(" 天"," 天"," 日")+"</span>";
-    return out+"</div><a class=article-title href=\""+url+"\">"+title+"</a></div><div class=article-meta-wrap>"
+    return out+"</div><a class=article-title href=\""+url+"\">"+title+"</a></div>"+trace+"<div class=article-meta-wrap>"
         "<span class=\"article-meta tags\"><a class=article-meta__tags href=\""+url+
         "\"><span class=tags-punctuation>#</span>"+name+" <span class=\"figure\">"+
         (data.days ? Format(data.events) : "—")+"<small>"+(data.days ? TopicUnits(say,source) : ""s)+
@@ -3614,6 +3646,15 @@ std::string RenderNotices(const Filter& filter,const NoticeStats& data) {
     if (data.reports) {
         const auto cell=[&](Number n) { return n<0 ? "—"s : Format(n); };
         const auto portion=[&](Number n) { return n<0 ? "—"s : Ratio(n,data.reports); };
+        // Two independent marginals. Avoid connecting dots as though a
+        // notification could be paired with one specific starting time.
+        const auto plot=[](Number n,Number base,Number second=-1) {
+            if (n<0 || !base) return "<td class=positions></td>"s;
+            string dots="<td class=positions aria-hidden=true><div><i style=\"--x:"+Width(n,base)+"\"></i>";
+            if (second>=0) dots+="<i style=\"--x:"+Width(second,base)+"\"></i>";
+            return dots+"</div></td>";
+        };
+        const auto scale="<th class=positions aria-hidden=true><div>0<span>100%</span></div></th>"s;
         const auto title=say("通知时段","通知時段","通知の時間帯");
         const auto start=say("官方起始时段","官方起始時段","公式の開始時間帯");
         const auto arrival=say("收到通知","收到通知","受信");
@@ -3637,20 +3678,20 @@ std::string RenderNotices(const Filter& filter,const NoticeStats& data) {
             for (const auto& [day,n]:data.days) out+="<p>"+day+" · "+Format(n)+unit+"</p>";
             out+="</details></div>";
         }
-        out+="<table class=notice-grid><thead><tr><th scope=col>"+title+"</th><th scope=col>"+arrival+
+        out+="<table class=notice-grid><thead><tr><th scope=col>"+title+"</th>"+scale+"<th scope=col>"+arrival+
             "</th><th scope=col>"+start+"</th></tr></thead><tbody>";
         for (int i=0;i<8;++i) {
             const int h=4+3*i;
-            out+="<tr><th scope=row>"+ClockHour(h%24)+" – "+ClockHour((h+3)%24)+"</th><td>"+
+            out+="<tr><th scope=row>"+ClockHour(h%24)+" – "+ClockHour((h+3)%24)+"</th>"+plot(data.times[i],data.reports,data.starts[i+1])+"<td>"+
                 cell(data.times[i])+"</td><td>"+cell(data.starts[i+1])+"</td></tr>";
         }
-        out+="<tr><th scope=row>"+unknown+"</th><td>—</td><td>"+cell(data.starts[0])+"</td></tr></tbody></table></section>";
+        out+="<tr><th scope=row>"+unknown+"</th>"+plot(-1,0)+"<td>—</td><td>"+cell(data.starts[0])+"</td></tr></tbody></table></section>";
         const auto groups=[&](const string& name,const auto& counts,const std::vector<string>& labels) {
-            string table="<table class=notice-grid><thead><tr><th scope=col>"+name+"</th><th scope=col>"+
+            string table="<table class=notice-grid><thead><tr><th scope=col>"+name+"</th>"+scale+"<th scope=col>"+
                 say("报告数","報告數","件数")+"</th><th scope=col>"+say("占比","佔比","割合")+"</th></tr></thead><tbody>";
             for (std::size_t i=0;i<counts.size();++i) {
                 if (!counts[i]) continue;
-                table+="<tr><th scope=row>"+labels[i]+"</th><td>"+cell(counts[i])+"</td><td>"+portion(counts[i])+"</td></tr>";
+                table+="<tr><th scope=row>"+labels[i]+"</th>"+plot(counts[i],data.reports)+"<td>"+cell(counts[i])+"</td><td>"+portion(counts[i])+"</td></tr>";
             }
             return table+"</tbody></table>";
         };
@@ -3674,10 +3715,10 @@ std::string RenderNotices(const Filter& filter,const NoticeStats& data) {
                 say("孵化","孵化","孵化"),say("抽卡与拆封","抽卡與拆封","ガチャ・開封"),
                 say("家园","家園","ホーム"),say("战斗","戰鬥","戦闘"),say("外观","外觀","外見")};
             out+="<table class=notice-grid><thead><tr><th scope=col>"+say("功能分类","功能分類","機能")+
-                "</th><th scope=col>"+say("曾启用","曾啟用","有効")+"</th><th scope=col>"+
+                "</th>"+scale+"<th scope=col>"+say("曾启用","曾啟用","有効")+"</th><th scope=col>"+
                 say("有使用记录","有使用記錄","操作あり")+"</th></tr></thead><tbody>";
             for (std::size_t i=0;i<labels.size();++i)
-                out+="<tr><th scope=row>"+labels[i]+"</th><td>"+cell(data.enabled[i])+"</td><td>"+cell(data.used[i])+"</td></tr>";
+                out+="<tr><th scope=row>"+labels[i]+"</th>"+plot(data.enabled[i],data.participation,data.used[i])+"<td>"+cell(data.enabled[i])+"</td><td>"+cell(data.used[i])+"</td></tr>";
             out+="</tbody></table>";
         } else out+="<p>"+say("可公开的功能记录不足。","可公開的功能記錄不足。","公開できる機能記録が不足しています。")+"</p>";
         out+="<p>"+say("只统计已提供的记录。没有未受处罚的对照组，不能据此判断封禁原因或风险。",

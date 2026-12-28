@@ -416,7 +416,8 @@ int Run() {
         const bool home = req.path == "/" && simple;
         if ((news || second) && !simple) throw InvalidRequest{};
         if (second) f.page=2;
-        if ((home || news) && !params.count("period")) f.period = 7;
+        if (page && !params.count("period") && !params.count("day") &&
+            !params.count("from")) f.period = 7;
         if (f.demo && !preview) {
             if (page) res.set_redirect("/", 303);
             else res.status = 404;

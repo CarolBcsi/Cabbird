@@ -9,6 +9,43 @@
   }, {rootMargin: '80px'});
   all('.orbit,.replay,.hour-plot,.current,.slides,.chapter-art,.landscape,.ridge').forEach(node => visible.observe(node));
 
+  // Keep the game scene and the link available when an external site
+  // declines a thumbnail. No retry, cross-origin canvas or substitute URL.
+  all('.still img').forEach(img=>{
+    const fallback=()=>img.classList.add('missing');
+    img.addEventListener('error',fallback,{once:true});
+    if (img.complete && !img.naturalWidth) fallback();
+  });
+
+  // Flip the actual printed digits in place. There is no intermediate
+  // invented count. The original accessible text remains in the layout.
+  const counters=new IntersectionObserver(entries=>{
+    for(const {target,isIntersecting} of entries) {
+      if(!isIntersecting) continue;
+      counters.unobserve(target);
+      if(calm.matches) continue;
+      const node=[...target.childNodes].find(n=>n.nodeType===3&&/\d/.test(n.data));
+      if(!node) continue;
+      const print=document.createElement('span');
+      print.className='digit-roll';
+      const text=node.data;
+      const content=[...text].map(ch=>{
+        const el=document.createElement('span');
+        el.textContent=ch;
+        return el;
+      });
+      print.replaceChildren(...content);
+      node.replaceWith(print);
+      const runs=content.map((el,k)=>el.animate([
+        {transform:'translateY(.84em) rotateX(-78deg)',opacity:.12},
+        {transform:'translateY(-.06em) rotateX(8deg)',opacity:1,offset:.75},
+        {transform:'none',opacity:1}
+      ],{duration:440,delay:Math.min(410,k*42),easing:'cubic-bezier(.24,.65,.32,1)',fill:'backwards'}));
+      Promise.allSettled(runs.map(a=>a.finished)).then(()=>print.replaceWith(node));
+    }
+  },{threshold:.55});
+  all('.overview .metric p,.orbit figcaption strong,.draw-metrics strong,.article-meta .figure').forEach(n=>counters.observe(n));
+
   // The original letters keep their widths and accessible names. Scrambled
   // symbols are painted over them for the duration of the entrance only.
   function decode(node, duration) {
