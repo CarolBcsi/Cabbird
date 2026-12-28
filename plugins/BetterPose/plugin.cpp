@@ -3355,15 +3355,19 @@ void ExecuteLoadMmdMotionWorker(Context& c, const std::string& pathUtf8,
                              ? mmd::ParseVpdFile(filePath, doc, err)
                              : mmd::ParseVmdFile(filePath, doc, err);
     if (!okParse) {
-        const std::string_view args[]{err};
-        SetNotice(c, c.text.Format("notice.mmd-failed", "Failed to load motion: {0}", args));
+        if (c.core && c.core->log && !err.empty())
+            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(err));
+        const std::string_view args[]{displayName};
+        SetNotice(c, c.text.Format("notice.mmd-failed", "Cannot read {0}. Choose a valid VMD motion or VPD pose file.", args));
         return;
     }
 
     auto built = std::make_shared<mmd::LoadedMotion>();
     if (!mmd::BuildUnityMotion(doc, refSkel, targetSkel, opts, *built, err)) {
-        const std::string_view args[]{err};
-        SetNotice(c, c.text.Format("notice.mmd-failed", "Failed to load motion: {0}", args));
+        if (c.core && c.core->log && !err.empty())
+            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(err));
+        const std::string_view args[]{displayName};
+        SetNotice(c, c.text.Format("notice.mmd-incompatible", "Cannot apply {0}. Check the selected character and reference skeleton.", args));
         return;
     }
     built->sourcePath = pathUtf8;
@@ -3410,8 +3414,10 @@ void ExecuteLoadMmdCameraWorker(Context& c, const std::string& pathUtf8) {
     mmd::VmdDocument doc;
     std::string err;
     if (!mmd::ParseVmdFile(filePath, doc, err)) {
-        const std::string_view args[]{err};
-        SetNotice(c, c.text.Format("notice.mmd-failed", "Failed to load motion: {0}", args));
+        if (c.core && c.core->log && !err.empty())
+            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(err));
+        const std::string_view args[]{displayName};
+        SetNotice(c, c.text.Format("notice.mmd-cam-failed", "Cannot read {0}. Choose a valid VMD camera file.", args));
         return;
     }
     if (doc.cameraKeys.empty()) {
@@ -5558,7 +5564,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     descriptor->id = StringView("cabbird.better-pose");
     descriptor->name = StringView("Better Pose");
     descriptor->author = StringView("Cabbird / CarolBicsi");
-    descriptor->version = StringView("1.0.3");
+    descriptor->version = StringView("1.0.4");
     descriptor->on_load = Load;
     descriptor->on_start = Start;
     descriptor->on_stop = Stop;

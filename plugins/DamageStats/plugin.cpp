@@ -5977,7 +5977,10 @@ void DrawHistory(Context& c, bool busy) {
         if (c.ui->set_next_window_size && c.ui->overlay_viewport_size) {
             float vw{}, vh{};
             c.ui->overlay_viewport_size(c.ui->user,&vw,&vh);
-            c.ui->set_next_window_size(c.ui->user, std::min(520.f, vw * .9f), std::min(154.f, vh * .8f), 0);
+            const float modalWidth = std::min(std::max(520.f, line * 32.f), vw * .9f);
+            if (c.ui->set_next_window_size_constraints)
+                c.ui->set_next_window_size_constraints(c.ui->user, modalWidth, 0.f, modalWidth, vh * .8f);
+            c.ui->set_next_window_size(c.ui->user, modalWidth, 0.f, 0);
         }
         int visible = 1;
         if (!c.ui->begin_popup_modal(c.ui->user, StringView(title), &visible, 0)) {
@@ -7312,7 +7315,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.77"),
+          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.78"),
           Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

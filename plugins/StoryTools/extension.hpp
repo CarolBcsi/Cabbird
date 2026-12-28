@@ -37,7 +37,7 @@ inline constexpr Reward kRewards[]{
     {"achievements", "reward.achievements", "Achievements"}, {"exploration", "reward.exploration", "Exploration"},
     {"duel", "reward.duel", "Kibo duel"}, {"reading", "reward.reading", "Reading"},
     {"first-clear", "reward.first-clear", "First-clear chests"}, {"affinity", "reward.affinity", "Affinity"},
-    {"entrust", "reward.entrust", "Entrust"}, {"share", "reward.share", "Share"},
+    {"entrust", "reward.entrust", "Entrust"}, {"share", "reward.share", "Claim share rewards"},
     {"events", "reward.events", "Sign-in / events"}, {"celebration", "reward.celebration", "Celebration"},
     {"rank", "reward.rank", "Rank milestones"}, {"free-packs", "reward.free-packs", "Free packs"},
     {"tower", "reward.tower", "Tower"}

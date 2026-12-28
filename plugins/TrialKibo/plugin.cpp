@@ -602,7 +602,15 @@ bool LoadCfgFromPath(const std::string& path, UiState& state) {
 }
 
 std::string PresetPath(size_t slot) {
-    return PluginDir() + "\\preset_" + std::to_string(slot + 1) + ".cfg";
+    return OutDir() + "\\preset_" + std::to_string(slot + 1) + ".cfg";
+}
+
+bool ReadPreset(size_t slot, UiState& preset, bool stored) {
+    const auto path = PresetPath(slot);
+    if (g_files.Pending(path)) return false;
+    if (LoadCfgFromPath(path, preset)) return true;
+    // Never replace a saved host preset with a stale copy from an older package.
+    return !stored && LoadCfgFromPath(PluginDir() + "\\preset_" + std::to_string(slot + 1) + ".cfg", preset);
 }
 
 std::string EncodeLegacyPreset(const UiState& state) {
@@ -802,7 +810,7 @@ bool LoadSettings(Plugin& plugin, const CabbirdHostApiV1* host) {
         if (imported) SyncLegacyPreset(plugin, plugin.ui_state);
         for (size_t i = 0; i < plugin.presets.size(); ++i) {
             UiState preset;
-            if (LoadCfgFromPath(PresetPath(i), preset)) {
+            if (ReadPreset(i, preset, false)) {
                 SyncLegacyPreset(plugin, preset);
                 plugin.presets[i] = EncodeState(preset);
             }
@@ -4351,10 +4359,7 @@ void CABBIRD_CALL LoadPreset(void* raw, CabbirdGenerationHandleV1 task) noexcept
             stored = !plugin.presets[slot].is_null();
             if (stored) preset = DecodeState(plugin.presets[slot]);
         }
-        // A save may be queued on the same Worker. Its in-memory preset
-        // takes priority until the legacy file has actually been replaced.
-        const auto path = PresetPath(slot);
-        const bool imported = !g_files.Pending(path) && LoadCfgFromPath(path, preset);
+        const bool imported = ReadPreset(slot, preset, stored);
         std::lock_guard lock(plugin.gate);
         if (plugin.preset_load.id != task.id) return;
         plugin.preset_load = {};
@@ -5024,7 +5029,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Fail(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {
         sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("wz.trial-kibo"), StringView("Trial Kibo"), StringView("W//Z / CarolBicsi"), StringView("1.1.2"),
+        StringView("wz.trial-kibo"), StringView("Trial Kibo"), StringView("W//Z / CarolBicsi"), StringView("1.1.3"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }
