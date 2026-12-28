@@ -34,6 +34,8 @@ struct Filter {
     bool demo{}; // an independently provisioned, synthetic catalog
     bool hasDemo{};
     std::string language{"zh-CN"};
+    std::string from; // optional inclusive first game day of a banner comparison
+    int gachaType{}, pool{}, category{}, item{}; // source 12 only, zero selects all
 };
 
 inline bool IsHatchSource(int source) {
@@ -130,6 +132,23 @@ inline bool HasTimeline(int source) {
            source == -2 || source == 5 || source == -5 || source == -6;
 }
 
+// A day/pool/item/hour group contributes at most one report per daily token.
+// Counts are independent of Kibo participation even in mixed submissions.
+struct DrawGroup {
+    int type{}, pool{}, category{}, item{}, hour{-1};
+    std::string day;
+    std::int64_t reports{}, pulls{}, denominator{};
+    std::array<std::int64_t,5> rarity{}; // unknown, 1, R (3★), SR (4★), SSR (5★)
+    std::array<std::int64_t,3> featured{}; // not classified, lost, featured
+    std::array<std::int64_t,11> intervals{}; // unknown, 1..10, ..., 81..90, 91+
+    std::int64_t gapSum{};
+};
+
+struct DrawStudy {
+    DrawGroup total;
+    std::vector<DrawGroup> types, pools, categories, items, days, hours;
+};
+
 struct Stats {
     Filter filter;
     Counts total;                 // selected period, source and species
@@ -144,6 +163,7 @@ struct Stats {
     std::vector<Species> affixes;   // observed masks at selected species, egg and time
     Counts ordinary;                // aptitude panels for ordinary hatches
     std::string lastClosedDay;      // region's most recent completed game day, even on historical pages
+    DrawStudy draws;
     FieldStats field;               // whole overworld, independent of selected species
     std::vector<Hourly> hours;       // only selected source, species, egg and affix
     std::vector<Coverage> watch;     // matched denominator available for confirmed renewals

@@ -4,6 +4,7 @@
 #include "queries.hpp"
 #include "hatches.hpp"
 #include "timeline.hpp"
+#include "draws.hpp"
 
 #include <libpq-fe.h>
 
@@ -92,7 +93,8 @@ class Connection {
     };
     // Only these fixed, process-lifetime SQL strings use named statements.
     // Switching day, region or species then transmits the new parameters only.
-    std::array<Prepared, 6> prepared_{{
+    std::array<Prepared, 8> prepared_{{
+        {draw::save, "daily_draw_save"}, {draw::read.c_str(), "daily_draw_read"},
         {timeline::save, "daily_time_save"}, {timeline::read, "daily_time_read"},
         {sql::save, "daily_save"}, {sql::archiveDay, "daily_archive"},
         {sql::read.c_str(), "daily_wild"}, {sql::readHatches.c_str(), "daily_eggs"}
@@ -357,7 +359,7 @@ inline void DecodeRainbow(Stats& stats, const char* data) {
 
 class Store {
     using Clock = std::chrono::steady_clock;
-    using Key = std::tuple<std::string, int, std::string, int, int, int, int>;
+    using Key = std::tuple<std::string, int, std::string, int, int, int, int, int, int, int, int, std::string>;
     struct Cached {
         Clock::time_point expires, accessed;
         Stats stats;
@@ -457,6 +459,7 @@ class Store {
                 if (applied) {
                     hatch::Apply(db, day, region, done.get());
                     timeline::Apply(db, day, region, done.get());
+                    draw::Apply(db, day, region, done.get());
                 }
                 // Existing history and this batch must be merged before the
                 // privacy thresholds are evaluated by a concurrent reader.
@@ -576,12 +579,25 @@ class Store {
     }
 
     Stats Load(const Filter& f, bool includeList) {
+        if (f.source == 12) {
+            Stats s;
+            s.filter = f;
+            if (hasDraws_) draw::Read(WorkerConnection(demo_), s, minimum_, Offset(f.region));
+            else {
+                auto clock = f;
+                clock.source = 3;
+                auto base = LoadGroups(clock, false);
+                s.filter.day = base.filter.day;
+                s.lastClosedDay = base.lastClosedDay;
+            }
+            return s;
+        }
         auto stats = LoadGroups(f, includeList);
         if (hasTimeline_ && HasTimeline(f.source))
             timeline::Read(WorkerConnection(demo_), stats, minimum_);
         return stats;
     }
-    bool hasTimeline_{true};
+    bool hasTimeline_{true}, hasDraws_{true};
 
 public:
     explicit Store(bool readOnly, bool demo = false) : demo_(demo) {
@@ -591,7 +607,8 @@ public:
             // Migration and cut-over checks must not consume queued reports,
             // alter the schema or update even a single anonymous receipt.
             // During read-only migration an older volume may predate hourly data.
-            auto table = db.Query("SELECT to_regclass('kibo_special.hourly')");
+            auto table = db.Query("SELECT to_regclass('kibo_special.hourly'),to_regclass('kibo_special.draws')");
+            hasDraws_ = !PQgetisnull(table.get(), 0, 1);
             hasTimeline_ = !PQgetisnull(table.get(), 0, 0);
             db.Query("SELECT receipt FROM kibo_special.snapshots LIMIT 0; "
                      "SELECT packed FROM kibo_special.rosters LIMIT 0; "
@@ -720,7 +737,8 @@ public:
     }
 
     Stats Read(const Filter& f) {
-        const Key key{f.region, f.source, f.day, f.period, f.species, f.egg, f.affix};
+        const Key key{f.region, f.source, f.day, f.period, f.species, f.egg, f.affix,
+                      f.gachaType, f.pool, f.category, f.item, f.from};
         std::uint64_t generation;
         std::vector<Species> list;
         std::string listDay;
@@ -742,8 +760,8 @@ public:
             // list unchanged. A capped list can depend on the selected ID,
             // so only reuse lists strictly below the 511-row cutoff.
             for (const auto& [other, item] : cache_) {
-                if (IsHatchSource(f.source)) break; // egg and mask lists also depend on species
-                const auto& [region, source, day, period, species, egg, affix] = other;
+                if (IsHatchSource(f.source) || f.source==12) break; // egg and mask lists also depend on species
+                const auto& [region, source, day, period, species, egg, affix, type, pool, category, itemId, from] = other;
                 if (region != f.region || source != f.source || day != f.day || period != f.period ||
                     item.expires <= now || item.stats.species.empty() || item.stats.species.size() >= 511)
                     continue;

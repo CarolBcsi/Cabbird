@@ -158,6 +158,17 @@ CREATE TABLE IF NOT EXISTS kibo_special.focus_daily (
     metrics bigint[] NOT NULL CHECK (cardinality(metrics)=6),
     PRIMARY KEY (region, game_day, band, species)
 );
+CREATE TABLE IF NOT EXISTS kibo_special.draws (
+    region text NOT NULL,
+    gacha smallint NOT NULL,
+    pool int NOT NULL,
+    category smallint NOT NULL,
+    item int NOT NULL,
+    game_day date NOT NULL,
+    hour smallint NOT NULL,
+    metrics bigint[] NOT NULL,
+    PRIMARY KEY (region, gacha, pool, category, item, game_day, hour)
+);
 REVOKE ALL ON ALL TABLES IN SCHEMA kibo_special FROM PUBLIC;
 )sql";
 
@@ -288,7 +299,11 @@ WITH locked AS MATERIALIZED (
 ), inputs AS (
     SELECT token, coalesce(payload->'rows',payload) AS payload,
            payload->'field' AS field, payload->'pairs' AS pairs, payload->'focus' AS focus,
-           payload->'hours' AS hours, payload->'watch' AS watch, sign FROM bodies
+           payload->'hours' AS hours, payload->'watch' AS watch, payload->'draws' AS draws,
+           -- A draws-only report is not a zero Kibo report. Existing reports
+           -- without draws keep their old denominator, including explicit zeros.
+           (payload->'draws' IS NULL OR payload->'rows' <> '[]'::jsonb
+             OR payload ? 'field' OR payload ? 'watch') AS kibo, sign FROM bodies
 ), per_report AS (
     SELECT sign, cells.*, n1+n2+n3+n4+n5 AS specials, n0+n1+n2+n3+n4+n5 AS matched
     FROM inputs CROSS JOIN LATERAL (
@@ -360,7 +375,7 @@ WITH locked AS MATERIALIZED (
     FROM buckets WHERE species<>0
     UNION ALL
     SELECT s, 0, ARRAY[n] || coalesce(measures, array_fill(0::bigint, ARRAY[39]))
-    FROM (SELECT sum(sign) AS n FROM inputs) AS size CROSS JOIN generate_series(-4,11) AS s
+    FROM (SELECT sum(sign) AS n FROM inputs WHERE kibo) AS size CROSS JOIN generate_series(-4,11) AS s
     LEFT JOIN buckets ON source = s AND species = 0 WHERE n IS NOT NULL
 ), bins AS (
     -- Histograms are additive like quantities. Keep their sparse payload
@@ -475,14 +490,14 @@ WITH locked AS MATERIALIZED (
     WHERE s.game_day = $1::date AND s.region = $2 AND s.token = ANY(ARRAY(SELECT token FROM picked))
     RETURNING 1
 )
-SELECT (SELECT count(*) FROM cleared), (SELECT sum(sign) FROM inputs), h.sign, h.rows, h.hours, h.watch
+SELECT (SELECT count(*) FROM cleared), (SELECT coalesce(sum(sign),0) FROM inputs WHERE kibo), h.sign, h.rows, h.hours, h.watch, h.draws
 FROM (SELECT 1) AS root LEFT JOIN (
-    SELECT sign, eggs.rows, hours, watch
+    SELECT sign, eggs.rows, hours, watch, draws
     FROM inputs CROSS JOIN LATERAL (
         SELECT json_agg(item) AS rows FROM jsonb_array_elements(payload) AS item
         WHERE item->>1 IN ('2','6')
     ) AS eggs
-    WHERE eggs.rows IS NOT NULL OR hours IS NOT NULL OR watch IS NOT NULL
+    WHERE eggs.rows IS NOT NULL OR hours IS NOT NULL OR watch IS NOT NULL OR draws IS NOT NULL
 ) AS h ON true
 )sql";
 

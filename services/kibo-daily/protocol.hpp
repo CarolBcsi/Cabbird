@@ -266,12 +266,42 @@ inline void AttachTime(const Json& root, Json& data, std::map<std::array<int, 5>
     }
 }
 
+// A daily draw row has no account, receipt, event timestamp or record ID.
+// The previous SSR interval is only known if the client observed both ends.
+inline void AttachDraws(const Json& root, Json& data, std::set<std::array<int,3>>& reserved) {
+    if (!root.contains("draws")) return;
+    auto rows=root["draws"];
+    if (!rows.is_array() || rows.size()>4096) throw InvalidRequest{};
+    if (rows.empty()) return;
+    int remaining=100000;
+    std::set<std::array<int,8>> keys;
+    for (const auto& r:rows) {
+        if (!r.is_array() || r.size()!=9) throw InvalidRequest{};
+        const int type=Integer(r[0],1,32765), pool=Integer(r[1],1,std::numeric_limits<int>::max());
+        const int category=Integer(r[2],1,9), item=Integer(r[3],1,std::numeric_limits<int>::max());
+        const int rarity=Integer(r[4],0,4), featured=Integer(r[5],-1,rarity==4 ? 1 : -1);
+        const int gap=Integer(r[6],0,rarity==4 ? 10000 : 0), hour=Integer(r[7],0,23);
+        remaining-=Integer(r[8],1,remaining);
+        if ((category!=1 && category!=9) ||
+            !keys.insert({type,pool,category,item,rarity,featured,gap,hour}).second) throw InvalidRequest{};
+        // The existing dimensional budget is atomic with intake. Tags below
+        // -2 are disjoint from egg, unknown species and rainbow-factor keys.
+        reserved.insert({category==1 ? pool : -pool,-2-type,item});
+    }
+    std::sort(rows.begin(),rows.end());
+    if (data.is_array()) {
+        Json wild=std::move(data);
+        data={{"rows",std::move(wild)}};
+    }
+    data["draws"]=std::move(rows);
+}
+
 inline Snapshot ParseReport(const Json& root, const std::string& region, bool bundled) {
     const bool hasField = root.contains("field");
     const bool hasPairs = root.contains("pairs");
     const bool hasFocus = root.contains("focus");
     if (root.size() != (bundled ? 4u : 6u) + hasField + hasPairs + hasFocus +
-            root.contains("hours") + root.contains("watch") ||
+            root.contains("hours") + root.contains("watch") + root.contains("draws") ||
         (hasPairs && !hasField) || (hasFocus && !hasPairs) ||
         !root.contains("rows") ||
         !root.contains("day") || !root.contains("report") ||
@@ -373,6 +403,7 @@ inline Snapshot ParseReport(const Json& root, const std::string& region, bool bu
     }
     if (hasField) canonical = AttachField(root, std::move(canonical), totals);
     AttachTime(root, canonical, timed);
+    AttachDraws(root, canonical, hatchKeys);
     out.rows = canonical.dump();
     out.hatchKeys = Json(hatchKeys).dump();
     return out;
@@ -431,7 +462,18 @@ Filter ParseFilter(const Params& params, bool page) {
             CheckRegion(value);
             f.region = value;
         } else if (key == "source") {
-            f.source = ParseNumber(value, -7, 11);
+            f.source = ParseNumber(value, -7, 12);
+        } else if (key == "from") {
+            if (!value.empty()) ParseDay(value);
+            f.from = value;
+        } else if (key == "type") {
+            f.gachaType = ParseNumber(value, 0, 32765);
+        } else if (key == "pool") {
+            f.pool = ParseNumber(value, 0, std::numeric_limits<int>::max());
+        } else if (key == "itemType") {
+            f.category = ParseNumber(value, 0, 9);
+        } else if (key == "item") {
+            f.item = ParseNumber(value, 0, std::numeric_limits<int>::max());
         } else if (key == "egg") {
             f.egg = ParseNumber(value, 0, std::numeric_limits<int>::max());
         } else if (key == "affix") {
@@ -463,6 +505,17 @@ Filter ParseFilter(const Params& params, bool page) {
         } else {
             throw InvalidRequest{};
         }
+    }
+    if (f.source == 12) {
+        if (!f.from.empty()) {
+            if (!f.day.empty() && f.from>f.day) throw InvalidRequest{};
+            f.period=0;
+        }
+        if ((f.pool && !f.gachaType) || (f.item && !f.category) ||
+            (f.category && f.category != 1 && f.category != 9) || f.species || f.aptitude)
+            throw InvalidRequest{};
+    } else if (params.count("from") || params.count("type") || params.count("pool") || params.count("itemType") || params.count("item")) {
+        throw InvalidRequest{};
     }
     if (f.source != -5 && (f.egg || f.affix != -2 || params.count("e"))) throw InvalidRequest{};
     if (!IsHatchSource(f.source)) {
@@ -525,7 +578,28 @@ inline void to_json(Json& j, const FieldDay& day) {
     j = {{"day", day.day}, {"data", day.data}};
 }
 
+inline void to_json(Json& j,const DrawGroup& g) {
+    j={{"type",g.type},{"pool",g.pool},{"itemType",g.category},{"item",g.item},
+       {"reports",g.reports},{"pulls",g.pulls},{"denominator",g.denominator},
+       {"rarity",g.rarity},{"featured",g.featured},{"intervals",g.intervals},{"gapSum",g.gapSum}};
+    if (g.hour>=0) j["hour"]=g.hour;
+    if (!g.day.empty()) j["day"]=g.day;
+}
+
+inline std::string DescribeDraws(const Stats& s) {
+    const auto& f=s.filter;
+    const auto& d=s.draws;
+    Json j={{"v",2},{"region",f.region},{"source",f.source},{"minReports",minReports},
+        {"day",f.day},{"lastClosedDay",s.lastClosedDay},{"period",f.period},
+        {"from",f.from},{"type",f.gachaType},{"pool",f.pool},{"itemType",f.category},{"item",f.item},
+        {"total",d.total},{"types",d.types},{"pools",d.pools},{"categories",d.categories},
+        {"items",d.items},{"hours",d.hours},{"days",d.days}};
+    if (f.demo) j["demo"]=true;
+    return j.dump();
+}
+
 inline std::string Describe(const Stats& s) {
+    if (s.filter.source==12) return DescribeDraws(s);
     const int source = s.filter.source;
     Json days = Json::array(), species = Json::array();
     for (const auto& d : s.days) days.push_back({{"day", d.day}, {"data", Describe(d.data, source)}});

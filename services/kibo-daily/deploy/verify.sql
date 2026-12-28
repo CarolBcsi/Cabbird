@@ -6,6 +6,8 @@ SET LOCAL search_path = pg_catalog;
 SET LOCAL bytea_output = 'hex';
 SET LOCAL datestyle = 'ISO, YMD';
 
+SELECT to_regclass('kibo_special.hourly') IS NOT NULL AS has_hourly,
+       to_regclass('kibo_special.draws') IS NOT NULL AS has_draws \gset
 WITH entries(name, item) AS (
     SELECT 'budget', to_jsonb(t) FROM kibo_special.budget t
     UNION ALL SELECT 'cold_hatches', to_jsonb(t) FROM kibo_special.cold_hatches t
@@ -13,6 +15,12 @@ WITH entries(name, item) AS (
     UNION ALL SELECT 'cold_receipts', to_jsonb(t) FROM kibo_special.cold_receipts t
     UNION ALL SELECT 'cold_terms', to_jsonb(t) FROM kibo_special.cold_terms t
     UNION ALL SELECT 'cold_wild', to_jsonb(t) FROM kibo_special.cold_wild t
+\if :has_hourly
+    UNION ALL SELECT 'hourly', to_jsonb(t) FROM kibo_special.hourly t
+\endif
+\if :has_draws
+    UNION ALL SELECT 'draws', to_jsonb(t) FROM kibo_special.draws t
+\endif
     UNION ALL SELECT 'field_daily', to_jsonb(t) FROM kibo_special.field_daily t
     UNION ALL SELECT 'focus_daily', to_jsonb(t) FROM kibo_special.focus_daily t
     UNION ALL SELECT 'hatch_budget', to_jsonb(t) FROM kibo_special.hatch_budget t
