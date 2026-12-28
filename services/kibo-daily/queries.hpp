@@ -223,6 +223,10 @@ WITH boundary AS MATERIALIZED (
         payload = CASE WHEN old.payload IS NOT NULL THEN EXCLUDED.payload END
     WHERE (NOT EXCLUDED.awaiting_close OR old.revisable=EXCLUDED.revisable) AND (
            (old.payload IS NOT NULL AND old.revision < EXCLUDED.revision
+            -- Only the original incremental journal can replace its own
+            -- snapshot. Complete draw histories and legacy clients omit
+            -- series. An omitted nonce cannot replace an existing one.
+            AND (old.payload::jsonb->>'series') IS NOT DISTINCT FROM (EXCLUDED.payload::jsonb->>'series')
             AND (old.revisable OR (NOT old.awaiting_close AND old.game_day=(SELECT closed FROM boundary))))
         OR (old.revision = EXCLUDED.revision AND
             (old.payload = EXCLUDED.payload OR

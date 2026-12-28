@@ -303,7 +303,7 @@ inline Snapshot ParseReport(const Json& root, const std::string& region, bool bu
     const bool hasPairs = root.contains("pairs");
     const bool hasFocus = root.contains("focus");
     if (root.size() != (bundled ? 4u : 6u) + hasField + hasPairs + hasFocus +
-            root.contains("hours") + root.contains("watch") + root.contains("draws") ||
+            root.contains("hours") + root.contains("watch") + root.contains("draws") + root.contains("series") ||
         (hasPairs && !hasField) || (hasFocus && !hasPairs) ||
         !root.contains("rows") ||
         !root.contains("day") || !root.contains("report") ||
@@ -406,6 +406,19 @@ inline Snapshot ParseReport(const Json& root, const std::string& region, bool bu
     if (hasField) canonical = AttachField(root, std::move(canonical), totals);
     AttachTime(root, canonical, timed);
     AttachDraws(root, canonical, hatchKeys);
+    if (root.contains("series")) {
+        // A fresh installation has a different observation series even when
+        // it resolves to the same daily token. Never publish the nonce.
+        const auto& series = root.at("series");
+        if (!series.is_string() || series.get_ref<const std::string&>().size() != 32 ||
+            series.get_ref<const std::string&>().find_first_not_of("0123456789abcdef") != std::string::npos)
+            throw InvalidRequest{};
+        if (canonical.is_array()) {
+            auto rows = std::move(canonical);
+            canonical = Json{{"rows", std::move(rows)}};
+        }
+        canonical["series"] = series;
+    }
     out.rows = canonical.dump();
     out.hatchKeys = Json(hatchKeys).dump();
     return out;
