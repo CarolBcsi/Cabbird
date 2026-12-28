@@ -9,6 +9,7 @@
 #include "cabbird/plugin_support/xlua_values.hpp"
 #include "cabbird/sdk/cabbird_sdk.h"
 #include "cabbird/sdk/cpp.hpp"
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/config_save_queue.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
@@ -3209,13 +3210,9 @@ void DrawRelease(Context& c, const CabbirdUiServiceV1* ui, bool protection = fal
     }
     // A clipped list must not suppress the confirmation dialog below it.
     const auto drawRows = [&] {
-        // The list is in a child of its own, for it is long and it must be able
-        // to be read without moving the rest of the window.  The height is a
-        // number of its own, for a child that fills the rest of a window that is
-        // already full is a child of nothing.
+        // This list is the last inline child of the page. Confirmation is modal.
         const bool child = ui->begin_child && ui->end_child;
-        if (child && !ui->begin_child(ui->user, StringView("kibo-release-list"),
-                0.0f, std::max(220.0f, height - 320.0f), 0)) {
+        if (child && !cabbird::plugins::BeginResponsiveList(ui, "kibo-release-list", 0)) {
             ui->end_child(ui->user);
             return;
         }
@@ -4317,7 +4314,7 @@ void Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             const auto page = StringView(c.pageLabels[i]);
             if (!ui->begin_tab_item(ui->user, page, nullptr, 0, 1)) continue;
             const bool child = ui->begin_child && ui->end_child;
-            if (!child || ui->begin_child(ui->user, page, 0, -12.0f, 0)) {
+            if (!child || ui->begin_child(ui->user, page, 0, -15.0f, 0)) {
                 if (i == 2) DrawExport(c, ui);
                 else DrawRelease(c, ui, i == 1);
             }
@@ -4334,7 +4331,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {nullptr, 0}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-                   StringView(kId), StringView(kName), StringView("Cabbird / Sakuya / tiankongmax / CarolBicsi"), StringView("1.0.1"),
+                   StringView(kId), StringView(kName), StringView("Cabbird / Sakuya / tiankongmax / CarolBicsi"), StringView("1.0.2"),
                    Load, Start, Stop, Unload, Update, Draw};
     return Success();
 }

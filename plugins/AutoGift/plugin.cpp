@@ -6,6 +6,7 @@
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/plugin_support/page_controls.hpp"
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/sdk/cpp.hpp"
 
 #include <algorithm>
@@ -1030,7 +1031,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         const auto first = c.page * pageSize;
         const auto last = std::min(first + pageSize, matches.size());
         const bool scroll = last - first > 3;
-        if (!scroll || ui->begin_child(ui->user, StringView("auto-gift.heroes"), 0, 260, 0)) {
+        if (!scroll || BeginResponsiveList(ui, "auto-gift.heroes", 0)) {
             for (auto i = first; i < last; ++i) {
                 const auto& hero = *matches[i];
                 int checked = chosen.contains(hero.config_id);
@@ -1159,7 +1160,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.auto-gift"), StringView("Auto Gift"),
-        StringView("Cabbird / mowuwuwu / CarolBicsi"), StringView("1.0.2"),
+        StringView("Cabbird / mowuwuwu / CarolBicsi"), StringView("1.0.3"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

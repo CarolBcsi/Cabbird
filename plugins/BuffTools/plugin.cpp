@@ -3,6 +3,7 @@
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/page_controls.hpp"
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/sdk/il2cpp.hpp"
 #include "cabbird/sdk/profile.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
@@ -1290,20 +1291,23 @@ void DrawContent(Context& c, const CabbirdUiServiceV1* ui) {
         if (entry && entry->heroAllowed) line(c.text.Text("details.recipient", "Applies to your current hero"));
         const auto details = c.details.load();
         if ((!details || details->id != id) && c.detailRequested.load() != id) c.detailRequested.store(id);
-        if (details && details->id == id) {
+        const bool ready = details && details->id == id;
+        constexpr std::size_t count = 12;
+        if (ready) {
             if (details->partial) line(c.text.Text("details.partial", "Some conditions are unavailable. Effects may require other triggers"));
-            constexpr std::size_t count = 12;
             cabbird::plugins::DrawPageControls(ui, c.text, details->lines.size(), count, c.detailPage, "details");
-            const auto end = std::min((c.detailPage + 1) * count, details->lines.size());
-            const bool scroll = end - c.detailPage * count > 4;
-            if (!scroll || ui->begin_child(ui->user, StringView("buff-details"), 0, 180, 0))
+        }
+        if (cabbird::plugins::BeginResponsiveList(ui, "buff-details", 0)) {
+            if (ready) {
+                const auto end = std::min((c.detailPage + 1) * count, details->lines.size());
                 for (auto i = c.detailPage * count; i < end; ++i) line(details->lines[i]);
-            if (scroll) ui->end_child(ui->user);
+            }
+            if (entry) {
+                checked("settings.rules", "Show advanced rules", settings.showRules);
+                DrawRules(c, ui, *entry);
+            }
         }
-        if (entry) {
-            checked("settings.rules", "Show advanced rules", settings.showRules);
-            DrawRules(c, ui, *entry);
-        }
+        ui->end_child(ui->user);
     } else {
         const auto view = [&](const std::string& title, std::uint32_t number) {
             const bool current = number == 3;
@@ -1442,7 +1446,7 @@ void DrawContent(Context& c, const CabbirdUiServiceV1* ui) {
             cabbird::plugins::DrawPageControls(ui, c.text, c.matches.size(), pageSize, c.page, "buff-catalog");
             const auto end = std::min((c.page + 1) * pageSize, c.matches.size());
             const bool scroll = end - c.page * pageSize > 4;
-            if (!scroll || ui->begin_child(ui->user, StringView("buff-catalog"), 0, 280, 0)) {
+            if (!scroll || cabbird::plugins::BeginResponsiveList(ui, "buff-catalog", 0)) {
                 for (auto i = c.page * pageSize; i < end; ++i) {
                     const auto id = c.matches[i];
                     const auto value = std::to_string(id);
@@ -1581,7 +1585,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("carolbicsi.buff-tools"), StringView("Buff Tools"), StringView("CarolBicsi"), StringView("1.0.3"),
+        StringView("carolbicsi.buff-tools"), StringView("Buff Tools"), StringView("CarolBicsi"), StringView("1.0.4"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

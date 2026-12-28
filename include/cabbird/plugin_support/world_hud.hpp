@@ -789,8 +789,12 @@ struct Plugin {
             bool changed{};
             if constexpr (hasFilters) {
                 const bool canAdvance = overlay && overlay->advanced && overlay->matched > 1 && !overlay->rows.empty();
+                // Keep the result count and crowded-marker controls below the filter list.
+                float footerHeight = overlay && c.ui->text_wrapped ? 36.f : 0.f;
+                if (drawing && c.layout.compact && c.ui->button_enabled && c.ui->text_wrapped)
+                    footerHeight += 50.f + (c.showCompact ? 196.f : 0.f);
                 changed = c.scanner.DrawControls(*c.ui, c.text, c.textures != nullptr, c.rangeSetting, c.fontPercent,
-                    c.portraitSetting, c.namesSetting, c.debugSetting, canAdvance);
+                    c.portraitSetting, c.namesSetting, c.debugSetting, canAdvance, footerHeight);
             } else {
                 const auto rangeChanged = c.ui->slider_float(c.ui->user, StringView(Scanner::RangeLabel(c.text)), &c.rangeSetting,
                     50, Scanner::maxRange);
@@ -933,8 +937,10 @@ struct Plugin {
             spec.initial_height = Scanner::uniqueSpecies ? 282 : 224;
             spec.minimum_width = 220;
             spec.minimum_height = 100;
-            spec.maximum_width = 1200;
-            spec.maximum_height = 800;
+            if constexpr (!hasFilters) {
+                spec.maximum_width = 1200;
+                spec.maximum_height = 800;
+            }
             spec.default_open = 1;
             const auto status = c.windows->register_window(c.windows->user, &spec, &c.window);
             if (!Succeeded(status) && c.cleanup.id) {

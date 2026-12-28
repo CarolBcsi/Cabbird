@@ -15,26 +15,31 @@ void SealDay(Context& c, const std::string& today, bool online) {
     const bool baseline = c.ledger.baseline && c.normalBaseline && !c.importedBaseline;
     const bool details = !c.ledger.captures.empty() || !c.normalCaptures.empty() ||
         !c.eggCaptures.empty() || !c.unknownCaptures.empty();
-    const bool recorded = (baseline && !c.clearSerial) || details || !book.totals.empty() ||
+    const bool recorded = !c.memories.empty() || (baseline && !c.clearSerial) || details || !book.totals.empty() ||
         c.ledger.total || c.ledger.normalKills || c.ledger.eliteKills || c.ledger.bossKills;
     const bool seal = recorded && skd_share::EligibleDay(date, today) && !c.history.days.contains(date);
     if (seal) {
         const bool verified = baseline && c.dayZone != 99 && skd_share::KnownClient(c.client) && !book.unreadable;
-        book.Refresh(date, c.clock.Now(), verified ? c.dayZone : 99);
+        book.Refresh(date, c.clock.Now(), verified ? c.dayZone : 99, true);
         if (const auto* early = book.Early(date); early && early->earlyOrigin != skd_share::Origin)
             book.reports.at(date).rejected = true;
         if (!verified && book.reports.contains(date)) book.reports.at(date).zone = 99;
     }
     book.Roll(today, date, c.clock.Now(), online);
     auto closed = book.reports.extract(date);
-    if (!seal) return;
+    c.openings.Plan(skd_share::RewardSource::Memories, today);
+    if (!seal) { c.memories.clear(); return; }
 
     auto summary = std::make_shared<skd_share::DaySummary>();
+    summary->memories.swap(c.memories);
     summary->baseline = baseline;
     summary->exact = c.ledger.exact;
     summary->ordinary = {c.normalCaptures.size(), c.eggCaptures.size(), c.unknownCaptures.size()};
     summary->kills = {c.ledger.normalKills, c.ledger.eliteKills, c.ledger.bossKills};
     if (!closed.empty()) summary->report = std::move(closed.mapped());
+    // Keep an empty personal day local. Login alone is not a wild sample.
+    if (summary->report.totals.empty() && summary->report.draws.empty() &&
+        !summary->report.sent) summary->report.zone = 99;
     summary->details = details;
     if (details) {
         auto snapshot = std::make_shared<DailyRecords>();
@@ -66,8 +71,10 @@ void ClearToday(DailyRecords& day) {
     auto& book = day.community;
     for (const auto& entry : day.unknownCaptures) day.normalSeen.insert(entry.guid);
     for (const auto& [guid, source] : day.pendingSources) day.normalSeen.insert(guid);
+    day.memories.clear();
     day.pendingSources.clear();
     day.pendingEggs.clear();
+    day.pendingHatchTimes.clear();
     day.pendingPlaces.clear();
     day.carried.clear();
     day.ledger.captures.clear();
@@ -78,6 +85,7 @@ void ClearToday(DailyRecords& day) {
     day.ledger.exact.fill(0);
     day.baselineCount = day.ledger.seen.size();
     book.observations.clear();
+    book.ClearTimes();
     book.matchedCaptures = 0;
     book.totals.clear();
     book.ignoredWild = book.wild.size();
@@ -88,6 +96,8 @@ void ClearToday(DailyRecords& day) {
         report.earlyCleared = report.rejected = true;
         report.totals.clear();
         report.field.reset();
+        report.timing = {};
+        report.draws.clear();
         report.focus.clear();
         report.pairs.clear();
     } else book.reports.erase(day.ledger.date);
@@ -114,6 +124,10 @@ bool DeleteHistory(Context& c, const std::string& player, const std::set<std::st
         history.limit = skd_share::MaxDays;
     }
     for (const auto& date : dates) {
+        history.drawExcluded.insert(date);
+        c.pulls.days.erase(date);
+        c.openings.days.erase(date);
+        c.rewardRequest.reset();
         if (date == c.ledger.date) {
             if (const auto* early = c.community.Early(date)) {
                 if (early->sent) history.sentDates.insert(date);
@@ -225,6 +239,7 @@ struct HistoryWrite {
         snapshot.batch = live.batch;
         snapshot.removing = live.removing;
         snapshot.sentDates = live.sentDates;
+        snapshot.drawExcluded = live.drawExcluded;
         snapshot.clearDate = live.clearDate;
         snapshot.clearSerial = live.clearSerial;
         snapshot.limit = live.limit;
@@ -327,6 +342,7 @@ bool ReadHistory(Context& c, const std::string& key, AccountRecords& records) {
             index.at("limitedUntil").get_to(book.limitedUntil);
         }
         history.saved = history.revision = 1;
+        if (index.contains("drawExcluded")) index.at("drawExcluded").get_to(history.drawExcluded);
         if (index.contains("sentDates")) index.at("sentDates").get_to(history.sentDates);
         if (index.contains("removing")) index.at("removing").get_to(history.removing);
         for (const auto& date : history.removing)

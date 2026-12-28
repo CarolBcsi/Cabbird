@@ -1854,8 +1854,8 @@ private:
                                     : T("workshop.cook.locked", "No recipes unlocked"));
         } else {
             if (!running) Text(T("workshop.cook.targets", "Target portions by quality"));
-            const auto page = ui_items::Page(ui_, *text_, visible, 10, cookPage_, "cook-recipes");
-            if (ui_->begin_child(ui_->user, StringView("workshop-cook"), 0, 320, 0))
+            const auto page = ui_items::WindowPage(ui_, *text_, visible, 10, cookPage_, "cook-recipes", 175, 570.f);
+            if (BeginResponsiveList(ui_, "workshop-cook"))
                 ui_items::Grid(ui_, "cook-grid", 570.f, page.size(),
                                [&](std::size_t index) { CookCard(*page[index], running); });
             ui_->end_child(ui_->user);
@@ -2061,8 +2061,8 @@ private:
             if (std::any_of(products.begin(), products.end(), [&](const Product* row) { return row->item == produceDetail_; }))
                 DrawProduceSteps();
             const auto child = "workshop-produce-" + std::to_string(region);
-            const auto page = ui_items::Page(ui_, *text_, products, 12, pageIndex, child);
-            if (ui_->begin_child(ui_->user, StringView(child), 0, 320, 0)) {
+            const auto page = ui_items::WindowPage(ui_, *text_, products, 12, pageIndex, child, 185, 340.f);
+            if (BeginResponsiveList(ui_, child, 3)) {
                 const auto grid = "produce-grid-" + std::to_string(region);
                 ui_items::Grid(ui_, grid.c_str(), 340.f, page.size(),
                                [&](std::size_t index) { ProductCard(*page[index], running); });
@@ -2181,7 +2181,7 @@ private:
             Text(T("log.empty", "No recent actions"));
             return;
         }
-        if (!ui_->begin_child(ui_->user, StringView("workshop-log"), 0, 260, 0)) {
+        if (!BeginResponsiveList(ui_, "workshop-log")) {
             ui_->end_child(ui_->user);
             return;
         }

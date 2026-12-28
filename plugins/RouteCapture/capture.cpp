@@ -1,5 +1,6 @@
 // Kibo capture and route features executed through verified native SDK metadata.
 #include "cabbird/plugin_support/hud_layer.hpp"
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "azur/kibo_points.hpp"
 #include "azur/teleport.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
@@ -70,7 +71,7 @@ constexpr bool kRoute = false;
 constexpr std::string_view kContract = "sakuya.capture.v1", kId = "sakuya.capture", kName = "Capture",
                            kConfigId = "capture-settings", kWindowId = "azur-capture";
 #endif
-constexpr std::string_view kVersion = route_capture::kWorkKibo || route_capture::kBossKibo ? "0.1.6" : "0.4.12";
+constexpr std::string_view kVersion = route_capture::kWorkKibo ? "0.1.7" : route_capture::kBossKibo ? "0.1.6" : "0.4.13";
 // The builds whose stops come from a fixed choice instead of the route planner and the name lists.
 constexpr bool kFixedRoute = route_capture::kWorkKibo || route_capture::kBossKibo;
 constexpr std::string_view kAuthor = route_capture::kWorkKibo ? "Sakuya, Lienchu / KaynXu / Stars426 / CarolBicsi" : route_capture::kBossKibo
@@ -2171,6 +2172,13 @@ bool Listed(const Context& c, const std::string& name) {
            std::find(s.killTargets.begin(), s.killTargets.end(), name) != s.killTargets.end();
 }
 
+// Share additional room between the stacked lists on this page.
+float ListHeight(Context& c, float base, float fraction) {
+    float width{}, height{};
+    if (c.ui->get_window_size) c.ui->get_window_size(c.ui->user, &width, &height);
+    return base + (std::max)(0.f, height - 600.f) * fraction;
+}
+
 float WindowWidth(Context& c) {
     float width{}, height{};
     if (c.ui->get_window_size) c.ui->get_window_size(c.ui->user, &width, &height);
@@ -2387,7 +2395,7 @@ void DrawTargets(Context& c) {
         const bool full = (kill ? s.targets : s.killTargets).size() >= kMaximumTargets;
         const auto move = kill ? c.w.Text("targets.to_capture", "To capture") : c.w.Text("targets.to_kill", "To kill");
         const bool child = names.size() > 3;
-        if (!child || c.ui->begin_child(c.ui->user, StringView("targets-" + tag), 0, 200, 0)) {
+        if (!child || c.ui->begin_child(c.ui->user, StringView("targets-" + tag), 0, ListHeight(c, 200.f, .3f), 0)) {
             for (auto i = page.first; i < page.end; ++i) {
                 Text(c, Display(c, names[i]));
                 if (Button(c, move + "##m" + tag + std::to_string(i), !full)) {
@@ -2458,7 +2466,7 @@ void DrawTargets(Context& c) {
     if (visible.empty() && c.shown.world_ready) Text(c, c.w.Text("targets.no_match", "No matching kibo on this map"));
     const auto page = Page(c, "families", visible.size(), 24);
     const bool scroll = page.end - page.first > 3;
-    if (!scroll || c.ui->begin_child(c.ui->user, StringView("families"), 0, 220, 0)) {
+    if (!scroll || c.ui->begin_child(c.ui->user, StringView("families"), 0, ListHeight(c, 220.f, .4f), 0)) {
         for (auto i = page.first; i < page.end; ++i) {
             const auto& row = *visible[i];
             const auto name = row.name_zh + (row.name_ja.empty() ? "" : " (" + row.name_ja + ")");
@@ -2606,7 +2614,7 @@ void DrawRoutePlanner(Context& c) {
         if (visible.empty() && v.world_ready) Text(c, c.w.Text("targets.no_match", "No matching kibo on this map"));
         const auto page = Page(c, "route-families", visible.size(), 24);
         const bool scroll = page.end - page.first > 3;
-        if (!scroll || ui->begin_child(ui->user, StringView("route-families"), 0, 200, 0)) {
+        if (!scroll || ui->begin_child(ui->user, StringView("route-families"), 0, ListHeight(c, 200.f, .5f), 0)) {
             for (auto i = page.first; i < page.end; ++i) {
                 const auto& row = *visible[i];
                 const auto name = row.name_zh + (row.name_ja.empty() ? "" : " (" + row.name_ja + ")");
@@ -2754,7 +2762,7 @@ void DrawSpots(Context& c) {
     }
     if (count == 0) return;
     const auto range = Page(c, "spots", static_cast<std::size_t>(count), 16);
-    if (c.ui->begin_child(c.ui->user, StringView("spots-child"), 0, 260, 0)) {
+    if (cabbird::plugins::BeginResponsiveList(c.ui, "spots-child", 2)) {
         std::size_t number{};
         for (std::size_t i{}; i < spots.size() && number < range.end; ++i) {
             const auto& spot = spots[i];
@@ -2911,13 +2919,18 @@ void DrawRestoreDefaults(Context& c) {
     const auto title = c.w.Text("action.restore_defaults", "Restore defaults");
     if (Button(c, title, stopped)) ui->open_popup(ui->user, StringView(title));
     int open = 1;
+    if (ui->set_next_window_size) {
+        float viewport = 1280.f, height = 720.f;
+        if (ui->struct_size >= offsetof(CabbirdUiServiceV1, overlay_viewport_size) + sizeof(ui->overlay_viewport_size)
+            && ui->overlay_viewport_size) ui->overlay_viewport_size(ui->user, &viewport, &height);
+        ui->set_next_window_size(ui->user, (std::min)(480.f, viewport - 32.f), 0, 0);
+    }
     if (!ui->begin_popup_modal(ui->user, StringView(title), &open, 0)) return;
     struct EndPopup {
         const CabbirdUiServiceV1* ui;
         ~EndPopup() { ui->end_popup(ui->user); }
     } end{ui};
-    // Modal auto-sizing needs the natural width of each line before wrapped content can be laid out.
-    ui->text(ui->user, StringView(c.w.Text("action.restore_scope",
+    ui->text_wrapped(ui->user, StringView(c.w.Text("action.restore_scope",
         "Keep both lists, routes and standby points,\nselected and allowed cards, commands and hotkeys.\nRestore all other settings to defaults?")));
     if (Button(c, c.w.Text("action.restore_confirm", "Restore"), stopped)) {
         auto& s = c.settings;
@@ -3133,7 +3146,7 @@ void DrawLogs(Context& c, const Json& snap) {
         if (rows.empty()) return false;
         Text(c, label);
         const auto page = Page(c, key, rows.size(), 30);
-        if (c.ui->begin_child(c.ui->user, StringView(key), 0, 200, 0)) {
+        if (c.ui->begin_child(c.ui->user, StringView(key), 0, ListHeight(c, 200.f, .33f), 0)) {
             for (auto i = page.first; i < page.end; ++i)
                 if (rows[i].is_string()) Text(c, rows[i].get<std::string>());
         }

@@ -472,17 +472,16 @@ cabbird_add_plugin(PerformanceTuning
     MANIFEST plugins/PerformanceTuning/manifest.json
     PACKAGE_NAME PerformanceTuning)
 
-cabbird_add_plugin(GachaTracker
-    SOURCES plugins/GachaTracker/plugin.cpp
-    MANIFEST plugins/GachaTracker/manifest.json
-    PACKAGE_NAME GachaTracker)
-target_link_libraries(GachaTracker PRIVATE nlohmann_json::nlohmann_json bcrypt)
-
+# GachaTracker now runs inside Azur Daily. Never run two clients against
+# the game's single history reply slot.
 cabbird_add_plugin(SpecialKiboDaily
     SOURCES plugins/SpecialKiboDaily/plugin.cpp plugins/SpecialKiboDaily/calendar_data.hpp
         plugins/SpecialKiboDaily/observations.hpp plugins/SpecialKiboDaily/wild_identity.hpp
         plugins/SpecialKiboDaily/wild_survey.hpp plugins/SpecialKiboDaily/community.hpp
         plugins/SpecialKiboDaily/hatch_receipts.hpp plugins/SpecialKiboDaily/hatch_ui.hpp
+        plugins/GachaTracker/tracker.hpp plugins/GachaTracker/gacha_data.hpp plugins/GachaTracker/gacha_native.hpp
+        plugins/SpecialKiboDaily/draw_tracker.hpp plugins/SpecialKiboDaily/draw_summary.hpp
+        plugins/SpecialKiboDaily/reward_upload.hpp plugins/SpecialKiboDaily/memory_receipts.hpp
         plugins/SpecialKiboDaily/history.hpp plugins/SpecialKiboDaily/history_store.hpp
         plugins/SpecialKiboDaily/history_view.hpp plugins/SpecialKiboDaily/history_ui.hpp
         plugins/SpecialKiboDaily/community_http.hpp plugins/SpecialKiboDaily/community_worker.hpp
@@ -501,7 +500,7 @@ if(NOT CABBIRD_KIBO_STATS_ORIGIN STREQUAL "" AND NOT
 endif()
 target_compile_definitions(SpecialKiboDaily PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
     CABBIRD_KIBO_STATS_ORIGIN="${CABBIRD_KIBO_STATS_ORIGIN}")
-target_compile_options(SpecialKiboDaily PRIVATE /utf-8)
+target_compile_options(SpecialKiboDaily PRIVATE /utf-8 /bigobj)
 
 # Only the bundled package gets an initial preference. A manifest in a
 # downloaded plugin cannot opt itself in. Derive both names from this target.

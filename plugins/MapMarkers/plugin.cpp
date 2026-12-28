@@ -17,6 +17,7 @@
 #include "cabbird/sdk/plugin.h"
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/sdk/il2cpp.hpp"
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/plugin_support/native_reply.hpp"
 #include "cabbird/plugin_support/world_hud.hpp"
@@ -6816,7 +6817,7 @@ void DrawRows(Context& c, MapPanel panel, const std::string& label, const std::s
     const auto first = page * pageSize, last = std::min(count, first + pageSize);
     const bool scroll = last - first > 3 && ui->begin_child && ui->end_child;
     const auto child = scope + "-rows-" + std::to_string(page);
-    if (!scroll || ui->begin_child(ui->user, StringView(child), 0, 320, 0)) {
+    if (!scroll || cabbird::plugins::BeginResponsiveList(ui, child, 0)) {
         for (auto i = first; i < last; ++i) {
             if (i != first && ui->separator) ui->separator(ui->user);
             show(query.empty() ? i : hits[i]);
@@ -6950,7 +6951,8 @@ void DrawFilters(Context& c, const Model& model) {
         change([&](Settings& s) { s.hideDone = incomplete != 0; });
 
     const bool scroll = c.ui->begin_child && c.ui->end_child;
-    if (!scroll || c.ui->begin_child(c.ui->user, StringView("map-categories"), 0, 320, 0)) {
+    if (!scroll || cabbird::plugins::BeginResponsiveList(c.ui, "map-categories", 0,
+            model.phase == Phase::Ready ? 0.f : 60.f)) {
         for (const auto& kind : kKinds) {
             const auto found = model.kinds.find(kind.type);
             const auto count = found != model.kinds.end() ? found->second.count : 0u;
@@ -7315,7 +7317,7 @@ const CabbirdPluginDescriptorV1 kDescriptor = {
     cabbird::sdk::StringView("carolbicsi.map-markers"),
     cabbird::sdk::StringView("Map Markers"),
     cabbird::sdk::StringView("Cabbird, CarolBicsi"),
-    cabbird::sdk::StringView("1.4.7"),
+    cabbird::sdk::StringView("1.4.8"),
     Load,
     Start,
     Stop,

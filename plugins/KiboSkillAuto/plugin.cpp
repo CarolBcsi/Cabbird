@@ -4,6 +4,7 @@
 #include "native_fill.hpp"
 #include "cabbird/sdk/plugin.h"
 #include "cabbird/sdk/cpp.hpp"
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/sdk/profile.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/config_save_queue.hpp"
@@ -272,9 +273,12 @@ void DrawProgress(Context& c, const CabbirdUiServiceV1* ui, const Engine& d) {
             if (!names.empty()) ui->text_wrapped(ui->user, StringView(Format(c, "stats.batch", "Current batch: {0}", {names})));
         }
     }
+}
+
+void DrawNotices(Context& c, const CabbirdUiServiceV1* ui, const Engine& d) {
     if (d.notices.empty()) return;
     const bool child = ui->begin_child && ui->end_child;
-    const bool visible = !child || ui->begin_child(ui->user, StringView("##ksa_logs"), 0, 160, 0);
+    const bool visible = !child || cabbird::plugins::BeginResponsiveList(ui, "##ksa_logs", 1);
     struct EndChild {
         const CabbirdUiServiceV1* ui;
         ~EndChild() { if (ui) ui->end_child(ui->user); }
@@ -463,6 +467,7 @@ void Controls(Context& c,const CabbirdUiServiceV1* ui,const Engine& d,Settings& 
     std::uint32_t stalls=static_cast<std::uint32_t>(s.stallLimit);
     if(ui->input_uint32(ui->user,StringView(c.text.Text("cfg.stall_limit","No-progress Limit")),&stalls,1,5)){s.stallLimit=static_cast<int>(std::clamp(stalls,1u,20u));changed=true;}
     check("cfg.show_debug_tab","Show Step Tests",s.showDebugTab);
+    DrawNotices(c,ui,d);
 
 }
 std::string SourceLabel(Context& c,const Gap& gap) {
@@ -835,5 +840,5 @@ void CABBIRD_CALL Unload(void* raw) noexcept {try{delete static_cast<Context*>(r
 }
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor){
     if(!descriptor||descriptor->struct_size<sizeof(*descriptor)||descriptor->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
-    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / z1364525045 / Stars426 / CarolBicsi"),StringView("1.2.2"),Load,Start,Stop,Unload,Update,Draw};return Ok();
+    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / z1364525045 / Stars426 / CarolBicsi"),StringView("1.2.3"),Load,Start,Stop,Unload,Update,Draw};return Ok();
 }

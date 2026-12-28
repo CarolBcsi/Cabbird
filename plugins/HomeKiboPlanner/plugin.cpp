@@ -6,6 +6,7 @@
 #include "home_scan.hpp"
 
 #include "cabbird/plugin_support/page_controls.hpp"
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/sdk/il2cpp.hpp"
 #include "cabbird/sdk/services/plugin_state.h"
@@ -1609,7 +1610,7 @@ void DrawContent(Context& c) {
     const auto end = begin + pageSize;
     const bool scroll = visibleRows > 3 && ui->begin_child && ui->end_child;
     const auto panel = "home-plan-rows-" + std::to_string(c.page);
-    const bool visible = !scroll || ui->begin_child(ui->user, StringView(panel), 0, 285, 0);
+    const bool visible = !scroll || cabbird::plugins::BeginResponsiveList(ui, panel, 0);
     struct EndChild {
         const CabbirdUiServiceV1* ui;
         ~EndChild() { if (ui) ui->end_child(ui->user); }
@@ -1871,7 +1872,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           cabbird::sdk::StringView("cabbird.home-kibo-planner"),
           cabbird::sdk::StringView("Home Kibo Planner"),
           cabbird::sdk::StringView("\u5E15\u9C81 / CarolBicsi"),
-          cabbird::sdk::StringView("1.1.3"),
+          cabbird::sdk::StringView("1.1.4"),
           Load,
           Start,
           Stop,

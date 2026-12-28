@@ -37,13 +37,13 @@ CommunityView ReadCommunity(Context& c) {
     view.damaged = book.unreadable.has_value();
     view.matchedCaptures = book.matchedCaptures;
     view.unsaved = c.storageError || c.settingsError;
-    view.busy = c.sending || c.manual || c.earlyRequested;
-    view.earlyBusy = c.earlyRequested || (c.sending && c.post && !c.post->earlyId.empty());
-    view.earlyBlocked = c.deleteStatus == 1 || (c.clearSerial && book.totals.empty()) ||
+    view.busy = c.sending || c.manual || c.earlyRequested || c.rewardRequest.has_value();
+    view.earlyBusy = c.earlyRequested || (c.sending && !c.rewardPost && c.post && !c.post->earlyId.empty());
+    view.earlyBlocked = c.deleteStatus == 1 || book.totals.empty() ||
         c.history.days.contains(view.today) || c.history.sentDates.contains(view.today) ||
         !skd_share::ValidTotals(book.totals);
     view.earlyRetry = book.limitedUntil;
-    if (const auto* report = book.Early(view.today)) {
+    if (const auto* report = book.Early(view.today); report && !book.HasNewActivity(*report)) {
         view.early = true;
         view.earlySent = report->sent;
         view.earlyCleared = report->earlyCleared;
@@ -91,6 +91,7 @@ void ChangeSharing(Context& c, const CommunityView& view, bool join) {
         ++c.shareEpoch;
         c.manual = false;
         c.earlyRequested = false;
+        c.rewardRequest.reset();
         if (join) {
             c.grants.insert(key);
             const bool wasOff = c.declined.erase(key) != 0;
@@ -135,8 +136,8 @@ void ShareFields(const CabbirdUiServiceV1* ui, Context& c, const CommunityView& 
         const std::string_view args[]{count};
         DailyLine(ui, StringView(c.text.Format("share.backlog", "Confirming sends {0} unsent days.", args)));
     }
-    if (!early) DailyLine(ui, StringView(c.text.Text("share.scope", "Automatic sharing only sends completed days, grouped after 04:00 server time.")));
-    DailyLine(ui, StringView(c.text.Text("share.fields", "Sends day, client, random daily ID, revision and counts by species, source and variant. No account, nickname, Kibo ID or coordinates.")));
+    if (!early) DailyLine(ui, StringView(c.text.Text("share.scope", "Kibo reports are grouped at 04:00 server time. Only days with new records are sent.")));
+    DailyLine(ui, StringView(c.text.Text("share.fields", "Sends day, client, random daily ID, revision, species, source and variant counts, plus hourly counts and watch time by map. No account, nickname, Kibo ID, exact time or coordinates.")));
     DailyLine(ui, StringView(c.text.Text("share.overworld", "Overworld totals include special sightings, respawns, all Kibo defeats seen and observation intervals.")));
     DailyLine(ui, StringView(c.text.Text("share.measurements", "Captures and hatches include initial grades, crowns, six aptitudes and rainbow factors. Hatches can include egg type and modifiers.")));
 }
@@ -154,7 +155,7 @@ bool DrawEarlyConfirm(const CabbirdUiServiceV1* ui, Context& c) {
     const auto line = [&](const std::string& label) { DailyLine(ui, StringView(label)); };
     const auto client = ClientCaption(c);
     const std::string_view args[]{client, view.today};
-    line(c.text.Format("early.title", "Close {0} · {1} early?", args));
+    line(c.text.Format("early.title", "Send current Kibo counts for {0} · {1}?", args));
     const auto seen = std::to_string(view.counts[8][1] + view.counts[3][1] + view.counts[9][1]);
     const auto caught = std::to_string(view.counts[5][1] + view.counts[1][1]);
     const auto defeated = std::to_string(view.counts[7][1]);
@@ -169,15 +170,15 @@ bool DrawEarlyConfirm(const CabbirdUiServiceV1* ui, Context& c) {
         const std::string_view values[]{count};
         line(c.text.Format("early.matched", "{0} confirmed catches matched to map sightings. Check the count before sending.", values));
     }
-    line(c.text.Text("early.freeze", "Confirming stops today's count until 04:00. Later events cannot be added, even if you need to retry."));
-    line(c.text.Text("early.once", "Send today's totals once. Your automatic sharing choice stays the same."));
+    line(c.text.Text("early.freeze", "Counting continues. With automatic sharing on, new activity updates this report after 04:00."));
+    line(c.text.Text("early.once", "Only the Kibo totals will be sent. This does not change automatic sharing."));
     line(std::string(skd_share::Origin));
     ShareFields(ui, c, view, true);
     if (DailyButton(ui, c.text.Text("early.cancel", "Cancel and keep counting") + "##skd-early-cancel", false))
         c.earlyPrompt.clear();
     else if (view.busy) line(c.text.Text("share.sending", "Sending summary…"));
     else if (view.unsaved) line(c.text.Text("share.unsaved", "Could not save changes. Check available disk space and write access."));
-    else if (DailyButton(ui, c.text.Text("early.confirm", "Confirm close and send today") + "##skd-early-confirm", false)) {
+    else if (DailyButton(ui, c.text.Text("early.confirm", "Send current Kibo totals") + "##skd-early-confirm", false)) {
         std::scoped_lock lock(c.mutex);
         if (RequestEarly(c, view.today, view.epoch, false)) c.earlyPrompt.clear();
     }
@@ -188,44 +189,137 @@ void DrawEarly(const CabbirdUiServiceV1* ui, Context& c, const CommunityView& vi
     if (!view.synced || !view.correctZone) return;
     const auto line = [&](const std::string& label) { DailyLine(ui, StringView(label)); };
     if (view.earlyCleared) {
-        line(c.text.Text("early.deleted", "Today's closed journal was deleted. Counting resumes at 04:00."));
+        line(c.text.Text("early.deleted", "This shared day was deleted locally. Counting resumes at 04:00."));
         return;
     }
     if (view.earlySent) {
         const auto time = ShareTime(view.earlyAt, view.zone);
         const std::string_view args[]{view.today, time};
-        line(c.text.Format("early.received", "Server confirmed {0} at {1}. Counting resumes at 04:00.", args));
+        line(c.text.Format("early.received", "Kibo totals for {0} confirmed at {1}. Counting continues.", args));
         line(c.text.Text("early.public", "Only totals from at least 5 anonymous reports can be made public."));
         if (DailyButton(ui, c.text.Text("early.result", "View my results") + "##skd-early-result", false))
             c.skdPage = 0;
         return;
     }
     if (view.earlyBusy) {
-        line(c.text.Text("early.wait", "Today's count is closed. Waiting for server confirmation…"));
+        line(c.text.Text("early.wait", "Sending Kibo totals. Counting continues…"));
         return;
     }
     if (view.earlyConflict || view.earlyLimit || view.earlySiteChanged) {
-        line(view.earlyConflict ? c.text.Text("early.conflict", "A different report already exists. Today's count is closed.") :
+        line(view.earlyConflict ? c.text.Text("early.conflict", "A different report already exists. New records stay local.") :
             view.earlyLimit ? c.text.Text("early.large", "Today's report exceeds the upload limit. Kept locally.") :
-                              c.text.Text("early.changed", "The site changed. Today's closed report stays local."));
+                              c.text.Text("early.changed", "The site changed. This report stays local."));
         return;
     }
     if (view.early)
         line(view.earlyStatus == 422 ? c.text.Text("early.date", "The server declined this game day. Verify the date before retrying.") :
-             c.text.Text("early.failed", "No receipt yet. Today's count is closed. Retry sends the same report."));
+             c.text.Text("early.failed", "No receipt yet. Retry without duplicating counts."));
     if (view.busy || view.earlyBlocked || view.unsaved) return;
     if (view.earlyRetry > view.now) {
         const auto time = ShareTime(view.earlyRetry, view.zone);
         const std::string_view args[]{time};
         line(c.text.Format("share.retry", "Updates resume at {0}", args));
     } else if (!view.early) {
-        if (DailyButton(ui, c.text.Text("early.open", "Close and send today early…") + "##skd-early", false)) {
+        if (DailyButton(ui, c.text.Text("early.open", "Send current Kibo totals…") + "##skd-early", false)) {
             c.earlyPrompt = view.today;
             c.earlyPromptEpoch = view.epoch;
         }
     } else if (DailyButton(ui, c.text.Text("early.retry", "Retry today's report") + "##skd-early-retry", false)) {
         std::scoped_lock lock(c.mutex);
         RequestEarly(c, view.today, view.epoch, true);
+    }
+}
+
+void DrawSharingToggle(const CabbirdUiServiceV1* ui, Context& c) {
+    if constexpr (!skd_share::Configured) return;
+    std::string account;
+    int enabled{};
+    bool joined{};
+    {
+        std::scoped_lock lock(c.mutex);
+        if (!SessionReady(c) || !skd_share::KnownClient(c.client)) return;
+        account = c.account;
+        enabled = ShareDraws(c);
+        joined = Sharing(c);
+    }
+    if (!ui->checkbox) return;
+    const auto label = c.text.Text("sharing.draw", "Share anonymous draws and memory openings for this character");
+    const bool changed = ui->checkbox(ui->user, StringView(label), &enabled);
+    DailyLine(ui, StringView(c.text.Text("sharing.draw_scope",
+        "Includes synced history by server day, hour, banner or box, rewards and SSR intervals. No account, pull ID or exact time.")));
+    if (enabled && !joined)
+        DailyLine(ui, StringView(c.text.Text("sharing.draw_off", "Automatic uploads are paused in Community.")));
+    if (!changed) return;
+
+    std::scoped_lock lock(c.mutex);
+    if (account != c.account || !SessionReady(c)) return;
+    const auto key = PlayerKey(c, account);
+    if (enabled) c.drawGrants.insert(key);
+    else c.drawGrants.erase(key);
+    if (!QueueSettings(c) && enabled) {
+        c.drawGrants.erase(key);
+        return;
+    }
+    c.drawDay.clear();
+    ++c.shareEpoch;
+    c.earlyRequested = false;
+    c.manual = false;
+    c.rewardRequest.reset();
+    SavePlayer(c);
+}
+
+void DrawRewardUpload(const CabbirdUiServiceV1* ui, Context& c, RewardSource source) {
+    if constexpr (!skd_share::Configured) return;
+    const bool pulls = source == RewardSource::Pulls;
+    std::uint64_t waiting{}, epoch{};
+    bool started{}, busy{}, confirmed{}, error{}, sending{}, enabled{};
+    unsigned status{};
+    {
+        std::scoped_lock lock(c.mutex);
+        if (!ShareReady(c) || !skd_share::KnownClient(c.client) || c.dayZone != c.clock.zone) return;
+        const auto& queue = c.Queue(source);
+        epoch = c.shareEpoch;
+        waiting = queue.Waiting();
+        started = queue.started;
+        enabled = Sharing(c) && ShareDraws(c);
+        status = queue.lastStatus;
+        busy = c.sending || c.earlyRequested || c.manual || c.rewardRequest || c.history.remaining ||
+               c.settingsError || c.storageError || c.deleteStatus == 1 || c.community.limitedUntil > c.clock.Now();
+        sending = c.rewardRequest == source || (c.rewardPost && c.rewardPost->source == source);
+        error = std::ranges::any_of(queue.days, [](const auto& pair) {
+            const auto& r = pair.second.receipt;
+            return r.conflict || r.rejected || r.tooLarge;
+        });
+        confirmed = !waiting && started && !error;
+    }
+    const auto line = [&](const std::string& message) { DailyLine(ui, StringView(message)); };
+    const auto value = std::to_string(waiting);
+    const std::string_view args[]{value};
+    if (!waiting && !started && !error) return;
+    if (!enabled) line(pulls ?
+        c.text.Format("reward.pull_manual", "Draws · {0} pending · automatic uploads off", args) :
+        c.text.Format("reward.box_manual", "Memory openings · {0} pending · automatic uploads off", args));
+    else if (pulls) line(started ?
+        c.text.Format("reward.pull_count", "Draws · {0} new pulls · automatic batches from 50", args) :
+        c.text.Format("reward.pull_first", "Draws · {0} verified pulls ready for the first upload", args));
+    else line(c.text.Format("reward.box_count", "Memory openings · {0} pending · automatic after 04:00", args));
+    if (sending) return line(c.text.Text("share.sending", "Sending summary…"));
+    if (error) line(c.text.Text("reward.error", "Some records were rejected and kept locally"));
+    if (confirmed) return line(c.text.Text("reward.sent", "All synced results received"));
+    if (!waiting || busy) return;
+    if (status && status != 204) line(c.text.Text("reward.retry", "No confirmation yet. Retry uses the same report ID."));
+    const auto button = pulls ? c.text.Text("reward.pull_send", "Upload pending draws now") :
+                                c.text.Text("reward.box_send", "Upload pending memory openings now");
+    if (DailyButton(ui, button + (pulls ? "##skd-pull-send" : "##skd-box-send"), false)) {
+        std::scoped_lock lock(c.mutex);
+        if (epoch != c.shareEpoch || !ShareReady(c) || c.sending || c.earlyRequested || c.rewardRequest) return;
+        auto& queue = c.Queue(source);
+        queue.Plan(source, c.ledger.date, true);
+        for (auto& [_, entry] : queue.days)
+            if (entry.Pending() && entry.receipt.failures && queue.lastStatus != 429)
+                entry.receipt.next = 0;
+        c.rewardRequest = source;
+        SavePlayer(c);
     }
 }
 
@@ -277,6 +371,11 @@ void DrawCommunity(const CabbirdUiServiceV1* ui, Context& c) {
                            c.text.Format("share.off", "{0} · sharing off for this character", clientArgs));
         if (leave()) return;
         DrawEarly(ui, c, view);
+        ui->separator(ui->user);
+        DrawSharingToggle(ui, c);
+        DrawRewardUpload(ui, c, RewardSource::Pulls);
+        DrawRewardUpload(ui, c, RewardSource::Memories);
+        ui->separator(ui->user);
         if (DrawSummary(ui, c)) return;
         if (view.joined) {
             line(c.text.Text("share.stop_info", "Pausing keeps your local journal. Resuming sends missed days. Received statistics remain online."));

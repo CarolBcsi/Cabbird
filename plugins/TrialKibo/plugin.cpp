@@ -4,6 +4,7 @@
 // Classes, fields and methods use runtime metadata; dictionary layouts use the package profile.
 #include "cabbird/sdk/il2cpp.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/profile.hpp"
@@ -4417,9 +4418,14 @@ void DrawPicker(Plugin& plugin) {
         EndTabItem item{ui};
         body();
     };
-    const auto draw_list = [&](const char* id, float height, auto&& body) {
+    const auto draw_list = [&](const char* id, std::size_t editors, auto&& body) {
         if (!child) { body(); return; }
-        const bool visible = ui->begin_child(ui->user, StringView(id), 0.0f, height, 0) != 0;
+        // Keep the generate/clear row and selected gene editors below the list.
+        float width{}, em{};
+        if (ui->overlay_measure_text) ui->overlay_measure_text(ui->user, StringView("M"), 0, &width, &em);
+        const float row = 2.0f * (em > 0 ? em : 14.0f);
+        const auto footer = 18.0f + row * (1.0f + 2.0f * static_cast<float>(editors));
+        const bool visible = cabbird::plugins::BeginResponsiveList(ui, id, 2, footer);
         EndChild end{ui};
         if (visible) body();
     };
@@ -4459,7 +4465,7 @@ void DrawPicker(Plugin& plugin) {
                     form.species_role_filter = kRoles[i];
             }
         }
-        draw_list("trial-kibo.pet-list", 260.0f, [&] {
+        draw_list("trial-kibo.pet-list", 0, [&] {
             int shown = 0;
             for (const auto& entry : plugin.pet_catalog) {
                 if (form.species_mount_filter == 2 && entry.mount_tag != 2) continue;
@@ -4599,7 +4605,7 @@ void DrawPicker(Plugin& plugin) {
         else
             line(ui->user, StringView(LocalizedStatus("picker.genes.count", "Selected genes: {0}/12",
                                                    {std::to_string(form.selected_genes.size())})));
-        draw_list("trial-kibo.dna-list", 220.0f, [&] {
+        draw_list("trial-kibo.dna-list", form.selected_genes.size(), [&] {
             int shown = 0;
             for (const auto& entry : plugin.dna_catalog) {
                 if (form.dna_rarity_filter > 0 && entry.rarity != form.dna_rarity_filter) continue;
@@ -4720,7 +4726,7 @@ void DrawPicker(Plugin& plugin) {
             SameLine(ui);
             if (PickButton(ui, Tr("picker.clear", "Clear filters"), 0, false)) form.talent_filter[0] = 0;
         }
-        draw_list("##talent_list", 230.0f, [&] {
+        draw_list("##talent_list", 0, [&] {
             int shown = 0;
             for (const auto& talent : plugin.talent_catalog) {
                 if (!FilterHit(CatalogEntry{talent.id, talent.name}, form.talent_filter)) continue;
@@ -4970,8 +4976,6 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
         spec.initial_height = 720;
         spec.minimum_width = 310;
         spec.minimum_height = 280;
-        spec.maximum_width = 1200;
-        spec.maximum_height = 900;
         spec.default_open = 1;
         const auto status = plugin.windows->register_window(plugin.windows->user, &spec, &plugin.window);
         if (!Succeeded(status)) {
@@ -5020,7 +5024,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Fail(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {
         sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("wz.trial-kibo"), StringView("Trial Kibo"), StringView("W//Z / CarolBicsi"), StringView("1.1.1"),
+        StringView("wz.trial-kibo"), StringView("Trial Kibo"), StringView("W//Z / CarolBicsi"), StringView("1.1.2"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

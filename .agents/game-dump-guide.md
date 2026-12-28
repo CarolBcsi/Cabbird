@@ -1,5 +1,11 @@
 # 日服游戏更新后的 metadata dump 指引
 
+## 2026-12-28 蓝源日报取证
+
+日服 current-jp-35107086-2026-12-17/dump.cs 的 TDGacha.get_gachaName / get_timelimit 约 979916 / 979925 行。后者是时间表键，经 CommonTimeManager.TryGetCommonTime（约 686403 行）求开放范围。抽取时刻取 GachaHistoryItem.get_gachaTime（约 2234316 行）。新卡池按真实编号及名称分开，未读到起止不得用观察首末冒充开放期。孵化参考 690421–434、691607、691700、693709、2239278、2239347、2246747、2247021、2262203、2262496 的队列、CSProductsOps、SCProductFinish 和 CSBatchHatchOut / SCBatchHatchOutRsp，区分预计完成和实际领取。
+
+JP/tables/products.json 的 502001–3 产出 1810001–3。common_item.json 的 useFunction 对应 drop.json 的 930001–3，灵子类型 9，星级核对 soulessence.json。各有 36 个候选，不能按候选数量算概率。ReqUseItem / ReqBatchUseItem 回调约 1060322/5 行，CSUseItem / SCUseItem / CSBatchUseItem 约 2224366/2224435/2224474 行。SCUseItem 只有状态码，只有同一请求可关联 Rewards 和实际等量灵子才计。CSComposeSoulEssence 约 2223304 行对应升级，不作为拆封。是否存在可用实际奖励回调由玩家实测验证。
+
 奇波日报日服 35107086 复核见 .temp/dec27/share-client/verify_jp.py。dump.cs 第 202056 行 EnemyUnit.OnEntityDead，第 264517 行 AliveData.get_aliveState，第 323926 行 WorldEntityData.get_worldId，第 332410 行 EntityManager.IsEntityDead。第 264872 行 SetAliveState 虽有声明，1.3.3 已撤掉该回调。家园工坊 ReqProductFinishByPGuidList 对应 SCProductFinish，不能靠安排蛋推定孵化成功，另核第 2246747 行 BatchHatchResult 的蛋与个体配对，仍需用户验证实际领取路径。
 
 ## 2026-12-27 组合插件与 PR 复核

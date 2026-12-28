@@ -268,38 +268,123 @@ struct Delivery {
     }
 };
 
+// Keep minutes, individual IDs and marker identities in the local journal.
+// Only the four public world labels and server clock hours reach the wire.
+inline int PublicWorld(std::uint32_t world) {
+    return world == 100 || world == 101 || world == 200 ? static_cast<int>(world) : 0;
+}
+
+struct Hourly {
+    // species, source, variant, egg, affix mask, map, clock hour, evidence, count
+    using Row = std::array<int, 9>;
+    using Watch = std::array<int, 3>;
+    std::vector<Row> hours;
+    std::vector<Watch> watch;
+    bool operator==(const Hourly&) const = default;
+
+    template<class Json> void Write(Json& doc) const {
+        if (!hours.empty()) doc["hours"] = hours;
+        if (!watch.empty()) doc["watch"] = watch;
+    }
+    bool Read(const nlohmann::json& doc, const Totals& totals) {
+        if (doc.contains("hours")) doc.at("hours").get_to(hours);
+        if (doc.contains("watch")) doc.at("watch").get_to(watch);
+        if (hours.size() > MaxRows || watch.size() > 512) return false;
+        std::map<Group, int> amounts;
+        for (const auto& [id, src, type, egg, mask, world, hour, basis, count] : hours) {
+            const Group key{id, src, type, {egg, mask}};
+            const auto found = totals.find(key);
+            if (found == totals.end() || !(EncounterSource(src) || (src == 5 && type) || src == 6) ||
+                world != PublicWorld(world) || (src == 6 && world) || hour < 0 || hour >= 24 ||
+                basis < 0 || basis > (src == 6 ? 2 : 1) || count <= 0 ||
+                count > found->second.amount - amounts[key]) return false;
+            amounts[key] += count;
+        }
+        std::array<int, 24> seconds{};
+        for (const auto& [world, hour, duration] : watch) {
+            if (world != PublicWorld(world) || hour < 0 || hour >= 24 ||
+                duration <= 0 || duration > 3600 - seconds[hour]) return false;
+            seconds[hour] += duration;
+        }
+        return true;
+    }
+};
+
+using DrawRow = std::array<int, 9>; // type, pool, item kind, item, rarity, featured, gap, server hour, count
+using DrawRows = std::vector<DrawRow>;
+inline constexpr int MemoryType = 32765;
+using Memories = std::map<std::array<int, 4>, int>; // box, soul, rarity, server hour
+
+inline void AppendMemories(DrawRows& rows, const Memories& memories) {
+    for (const auto& [key, count] : memories) {
+        const auto [box, soul, rarity, hour] = key;
+        rows.push_back({MemoryType, box, 9, soul, rarity, -1, 0, hour, count});
+    }
+}
+
+inline bool ValidDraws(const DrawRows& rows) {
+    if (rows.size() > MaxRows) return false;
+    int remaining = 100000;
+    for (const auto& [type, pool, kind, item, rank, featured, gap, hour, count] : rows) {
+        if (type <= 0 || type > MemoryType ||
+            (type == MemoryType && (pool < 1810001 || pool > 1810003 || kind != 9 || rank == 1 ||
+                                     featured != -1 || gap)) ||
+            pool <= 0 || (kind != 1 && kind != 9) || item <= 0 ||
+            rank < 0 || rank > 4 || featured < -1 || featured > 1 || gap < 0 || gap > 10000 ||
+            (rank != 4 && (featured != -1 || gap)) || hour < 0 || hour > 23 ||
+            count <= 0 || count > remaining) return false;
+        remaining -= count;
+    }
+    return true;
+}
+
 struct Report : Delivery {
+    DrawRows draws;
+    // A player can share draws after an unrelated Kibo report was accepted.
+    // Only the new category can go on the wire for that day.
+    bool drawsOnly{};
+    Hourly timing;
     Totals totals;
     std::optional<std::array<int, 4>> field;
     std::vector<std::array<int, 4>> pairs;
     std::vector<std::array<int, 6>> focus;
-    // Active local journal only. The daily wire format is unchanged.
+    // Early settlement metadata stays on this device.
     std::string earlyOrigin;
     std::int64_t earlyAt{};
     unsigned earlyStatus{};
-    bool earlyCleared{};
+    bool earlyCleared{}, revisable{};
 };
 
 // The sole wire encoder deliberately cannot see an account, observation,
 // journal, nickname, local path, GUID, or a previous server response.
 inline std::string Payload(std::string_view region, std::string_view day, const Report& report,
-                           const Delivery* delivery = nullptr, bool member = false) {
+                           const Delivery* delivery = nullptr, bool member = false, bool progress = false) {
     const auto& id = delivery ? *delivery : static_cast<const Delivery&>(report);
     if (!KnownClient(region) || !Date(day) || !ValidId(id.id) ||
-        id.revision < 1 || !ValidTotals(report.totals)) return {};
+        id.revision < 1 || !ValidTotals(report.totals) || !ValidDraws(report.draws) ||
+        (report.drawsOnly && report.draws.empty())) return {};
     auto document = nlohmann::ordered_json::object();
     if (!member) document["v"] = 2;
+    if (progress) document["mode"] = 1;
     document["day"] = day;
     if (!member) document["region"] = region;
     document["report"] = id.id;
     document["revision"] = id.revision;
-    document["rows"] = Rows(report.totals);
-    if (report.field) {
+    document["rows"] = report.drawsOnly ? nlohmann::json::array() : Rows(report.totals);
+    if (!report.draws.empty()) document["draws"] = report.draws;
+    if (!report.drawsOnly && report.field) {
         document["field"] = *report.field;
         if (!report.pairs.empty()) document["pairs"] = report.pairs;
         if (!report.focus.empty()) document["focus"] = report.focus;
     }
+    if (!report.drawsOnly) report.timing.Write(document);
     auto body = document.dump();
+    // A very large journal can still deliver its original daily counts.
+    if (body.size() > 256u * 1024u && !report.timing.hours.empty()) {
+        document.erase("hours");
+        document.erase("watch");
+        body = document.dump();
+    }
     return body.size() <= 256u * 1024u ? body : std::string{};
 }
 
@@ -318,7 +403,82 @@ struct Book {
         Aptitudes aptitude;
         Place place{};
     };
-    struct Encounter { std::uint64_t world, uuid; int species, special; std::uint64_t spawn; int source; std::uint64_t actor{}; };
+    struct Encounter { std::uint64_t world, uuid; int species, special; std::uint64_t spawn; int source; std::uint64_t actor{}; int minute{-1}; };
+    struct Moment { int world, minute, basis; };
+    std::map<std::uint64_t, Moment> moments;
+    std::map<std::pair<int, int>, int> watched;
+    std::int64_t lastWall{};
+    std::uint64_t lastTick{};
+    int lastWorld{};
+    bool timeChanged{};
+
+    // Capture and acquisition packets may arrive in either order. The first
+    // receipt fixes the time. Never move a catch to a later inventory poll.
+    bool Stamp(std::uint64_t guid, int world, int minute, int basis) {
+        if (!guid || minute < 0 || minute >= 1440 || basis < 0 || basis > 2) return false;
+        const Moment mark{PublicWorld(world), minute, basis};
+        auto [it, inserted] = moments.try_emplace(guid, mark);
+        if (!inserted) {
+            auto& old = it->second;
+            if ((basis == 0 && old.basis != 0) || (basis == 2 && old.basis == 1)) old = mark;
+            else if (!old.world && mark.world) old.world = mark.world;
+            else return false;
+        }
+        timeChanged = true;
+        return true;
+    }
+
+    // Only complete seconds bracketed by two successful scans of this map.
+    // A scene change, pause, clock correction or reload breaks continuity.
+    void Watch(std::uint64_t tick, std::int64_t wall, int world, bool observing) {
+        if (observing && lastWall && lastWorld == world && tick >= lastTick &&
+            tick - lastTick <= 10000 && wall > lastWall && wall - lastWall <= 10 &&
+            std::abs((wall - lastWall) * 1000 - static_cast<std::int64_t>(tick - lastTick)) <= 1000) {
+            for (auto t = lastWall; t < wall; ++t) {
+                int hour = static_cast<int>((t / 3600) % 24);
+                int used{};
+                for (const auto& [key, seconds] : watched) if (key.second == hour) used += seconds;
+                if (used < 3600) ++watched[{PublicWorld(world), hour}];
+            }
+        }
+        lastWorld = world;
+        lastWall = observing ? wall : 0;
+        lastTick = tick;
+    }
+
+    Hourly Hours() const {
+        Hourly result;
+        std::map<Hourly::Row, int> grouped;
+        for (auto n = ignoredWild; n < wild.size(); ++n) {
+            const auto& e = wild[n];
+            if (e.minute >= 0)
+                ++grouped[{e.species, e.source, e.special, 0, -1,
+                    PublicWorld(static_cast<std::uint32_t>(e.world)), e.minute / 60, 1, 0}];
+        }
+        for (const auto& [guid, moment] : moments) {
+            const auto item = observations.find(guid);
+            if (item == observations.end()) continue;
+            const auto& g = item->second.group;
+            if (g.source != 6 && !(g.source == 5 && g.special && item->second.place == Place::World)) continue;
+            ++grouped[{g.species, g.source, g.special, g.egg.id, g.egg.mask,
+                g.source == 6 ? 0 : moment.world, moment.minute / 60, moment.basis, 0}];
+        }
+        if (grouped.size() <= MaxRows) for (const auto& [key, n] : grouped) {
+            result.hours.push_back(key);
+            result.hours.back().back() = n;
+        }
+        for (const auto& [key, seconds] : watched)
+            result.watch.push_back({key.first, key.second, seconds});
+        return result;
+    }
+
+    void ClearTimes() {
+        moments.clear();
+        watched.clear();
+        lastWall = 0;
+        timeChanged = false;
+    }
+
     bool initialScanDone{}; // Survey readiness only, not a spawn boundary.
     // Local to this account and game day. A map may arrive over many manual
     // sweeps. Stop adding to its baseline only on observed field activity.
@@ -589,6 +749,7 @@ struct Book {
 
     void Roll(const std::string& today, std::string_view closing = {}, std::int64_t now = Now(), bool online = false) {
         observations.clear();
+        ClearTimes();
         initialScanDone = false;
         activeMaps.clear();
         matchedCaptures = 0;
@@ -643,15 +804,35 @@ struct Book {
         return it != reports.end() && !it->second.earlyOrigin.empty() ? &it->second : nullptr;
     }
 
-    bool Refresh(const std::string& today, std::int64_t now, int zone = 99) {
+    bool Cleared(const std::string& date) const {
+        const auto* report = Early(date);
+        return report && report->earlyCleared;
+    }
+
+    bool HasNewActivity(const Report& report) const {
+        return report.revisable && !report.earlyCleared && report.earlyOrigin == Origin &&
+               (report.totals != totals || report.timing.hours != Hours().hours ||
+                report.pairs != survey.Pairs() || report.focus != survey.Focus());
+    }
+
+    bool Refresh(const std::string& today, std::int64_t now, int zone = 99, bool closing = false) {
         if (unreadable) return false;
         auto [pos, fresh] = reports.try_emplace(today);
         auto& report = pos->second;
         const auto stats = survey.Stats();
         const auto pairs = survey.Pairs();
         const auto focus = survey.Focus();
-        if (!fresh && (report.sent || report.rejected || !report.earlyOrigin.empty() ||
-            (report.field == stats && report.pairs == pairs && report.focus == focus && report.totals == totals))) return false;
+        // Keep the last manual snapshot immutable during play. Only a new
+        // manual request or day rollover may replace it with a newer revision.
+        if (!fresh && !report.earlyOrigin.empty()) {
+            if (!closing || !HasNewActivity(report) || report.revision == MaxRevision || report.conflict) return false;
+            report.earlyOrigin.clear();
+            report.earlyAt = report.earlyStatus = 0;
+            report.sent = report.rejected = report.revisable = false;
+        }
+        if (!fresh && (report.sent || report.rejected ||
+            (!timeChanged && report.field == stats && report.pairs == pairs && report.focus == focus &&
+             report.totals == totals && (!closing || report.timing == Hours())))) return false;
         if (!fresh) {
             if (report.revision == MaxRevision) return false;
             ++report.revision;
@@ -659,6 +840,8 @@ struct Book {
             report.zone = zone;
             report.next = now + 90;
         }
+        report.timing = Hours();
+        timeChanged = false;
         report.totals = totals;
         report.field = stats;
         report.pairs = pairs;
@@ -733,12 +916,15 @@ inline nlohmann::json LocalState(const Book& book) {
                          {"sent", r.sent}, {"conflict", r.conflict}, {"next", r.next},
                          {"failures", r.failures}, {"tooLarge", r.tooLarge},
                          {"rejected", r.rejected}, {"zone", r.zone}};
+        r.timing.Write(reports[date]);
+        if (!r.draws.empty()) reports[date]["draws"] = r.draws;
+        if (r.drawsOnly) reports[date]["drawsOnly"] = true;
         if (r.field) reports[date]["field"] = *r.field;
         if (!r.pairs.empty()) reports[date]["pairs"] = r.pairs;
         if (!r.focus.empty()) reports[date]["focus"] = r.focus;
         if (!r.earlyOrigin.empty()) {
             reports[date]["early"] = {{"site", r.earlyOrigin}, {"time", r.earlyAt},
-                {"status", r.earlyStatus}, {"cleared", r.earlyCleared}};
+                {"status", r.earlyStatus}, {"cleared", r.earlyCleared}, {"revisable", r.revisable}};
         }
     }
     nlohmann::json state = {{"version", 2}, {"observations", std::move(observations)}, {"wild", events(book.wild)},
@@ -748,6 +934,14 @@ inline nlohmann::json LocalState(const Book& book) {
             {"lastDay", book.lastDay}, {"lastStatus", book.lastStatus}, {"limitedUntil", book.limitedUntil}};
     if (!book.legacyDefeats) state["captureTargets"] = book.captureTargets;
     if (!book.legacyWaves) state["activeMaps"] = book.activeMaps;
+    if (!book.moments.empty()) {
+        for (const auto& [id, m] : book.moments)
+            state["moments"].push_back({id, m.world, m.minute, m.basis});
+    }
+    for (auto i = book.ignoredWild; i < book.wild.size(); ++i)
+        if (book.wild[i].minute >= 0) state["seenAt"].push_back({i, book.wild[i].minute});
+    for (const auto& [key, seconds] : book.watched)
+        state["watched"].push_back({key.first, key.second, seconds});
     if (book.matchedCaptures) state["matchedCaptures"] = book.matchedCaptures;
     return state;
 }
@@ -836,6 +1030,22 @@ inline Book Restore(const nlohmann::json& doc) {
                 if (row.size() == 7) book.defeats.back().actor = row[6].get<std::uint64_t>();
             }
         }
+        if (doc.contains("moments")) for (const auto& row : doc.at("moments")) {
+            require(row.size() == 4 && row.at(0).is_number_unsigned());
+            require(book.Stamp(row.at(0).get<std::uint64_t>(), number(row.at(1)), number(row.at(2)), number(row.at(3))));
+        }
+        book.timeChanged = false;
+        if (doc.contains("seenAt")) for (const auto& row : doc.at("seenAt")) {
+            require(row.size() == 2 && number(row.at(1)) < 1440);
+            book.wild.at(number(row.at(0))).minute = number(row.at(1));
+        }
+        std::array<int, 24> elapsed{};
+        if (doc.contains("watched")) for (const auto& row : doc.at("watched")) {
+            const int map = number(row.at(0)), hour = number(row.at(1)), duration = number(row.at(2));
+            require(map == PublicWorld(map) && hour < 24 && duration > 0 && duration <= 3600 - elapsed.at(hour));
+            elapsed.at(hour) += duration;
+            require(book.watched.emplace(std::pair{map, hour}, duration).second);
+        }
         for (const auto& [date, entry] : doc.at("reports").items()) {
             require(Date(date).has_value() && entry.at("rows").is_array());
             auto& report = book.reports[date];
@@ -855,6 +1065,7 @@ inline Book Restore(const nlohmann::json& doc) {
                 early.at("time").get_to(report.earlyAt);
                 early.at("status").get_to(report.earlyStatus);
                 early.at("cleared").get_to(report.earlyCleared);
+                report.revisable = early.value("revisable", false);
                 require(!report.earlyOrigin.empty() && !report.id.empty());
             }
             report.zone = entry.value("zone", 99);
@@ -893,6 +1104,15 @@ inline Book Restore(const nlohmann::json& doc) {
                 }
                 require(group.Valid() && group.Included() && count.amount > 0 && report.totals.emplace(group, count).second);
             }
+            require(report.timing.Read(entry, report.totals));
+            if (entry.contains("draws")) {
+                require(entry.at("draws").is_array() && entry.at("draws").size() <= MaxRows);
+                for (const auto& row : entry.at("draws")) require(row.is_array() && row.size() == 9);
+                entry.at("draws").get_to(report.draws);
+                require(ValidDraws(report.draws));
+            }
+            report.drawsOnly = entry.value("drawsOnly", false);
+            require(!report.drawsOnly || !report.draws.empty());
             report.durable = !report.id.empty();
         }
         return book;

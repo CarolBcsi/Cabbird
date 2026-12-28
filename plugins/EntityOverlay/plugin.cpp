@@ -1,3 +1,4 @@
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/plugin_support/hud_layer.hpp"
 #include <limits>
 
@@ -735,7 +736,7 @@ void DrawRadar(Context& c) {
         {std::to_string(rows.size()), std::to_string(c.radarPage + 1), std::to_string(pages)})));
     const auto end = std::min(rows.size(), (c.radarPage + 1) * pageSize);
     const bool scroll = end - c.radarPage * pageSize > 4 && ui->begin_child && ui->end_child;
-    if (!scroll || ui->begin_child(ui->user, StringView("radar-results"), 0, 360, 0)) {
+    if (!scroll || BeginResponsiveList(ui, "radar-results", 0)) {
         const auto line = ui->text_wrapped ? ui->text_wrapped : ui->text;
         for (auto index = c.radarPage * pageSize; index < end; ++index)
             line(ui->user, StringView(rows[index]->radarText));
@@ -884,7 +885,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
                    cabbird::sdk::StringView("cabbird.entity-overlay"),
                    cabbird::sdk::StringView("Entity Overlay"),
                    cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-                   cabbird::sdk::StringView("1.1.3"),
+                   cabbird::sdk::StringView("1.1.4"),
                    Load,
                    Start,
                    Stop,

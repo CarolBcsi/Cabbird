@@ -259,9 +259,77 @@ void DrawStudySamples(const CabbirdUiServiceV1* ui, const Context& c, const auto
     line(c.text.Text("field.caution", "Includes witnessed overworld deaths regardless of attacker. Timing alone cannot establish a cause."));
 }
 
+std::string ClockLabel(int minute) {
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "%02d:%02d", minute / 60, minute % 60);
+    return buf;
+}
+
+std::string WorldLabel(Context& c, int map) {
+    switch (map) {
+    case 100: return c.text.Text("hour.valley", "Verdant Valley");
+    case 101: return c.text.Text("hour.city", "Flis City");
+    case 200: return c.text.Text("hour.village", "Xialulu Village");
+    default: return c.text.Text("hour.world", "Overworld · map unconfirmed");
+    }
+}
+
+std::string MomentLabel(Context& c, int source, int basis) {
+    switch (source) {
+    case 5: return c.text.Text("hour.caught", "Caught");
+    case 6:
+        if (basis == 2) return c.text.Text("hour.estimated", "Estimated hatch");
+        if (basis == 1) return c.text.Text("hour.received", "Hatch reward observed");
+        return c.text.Text("hour.hatched", "Hatched");
+    case 8: return c.text.Text("hour.initial", "Initial scan");
+    case 9: return c.text.Text("hour.respawn", "Respawn observed");
+    default: return c.text.Text("hour.later", "Seen later · spawn time unknown");
+    }
+}
+
 void DrawField(const CabbirdUiServiceV1* ui, Context& c, const EncounterStats& stats) {
     const auto line = [&](const std::string& value) { DailyLine(ui, StringView(value)); };
     DrawRoundCounts(ui, c, stats.all);
+    if (DailyButton(ui, c.text.Text("hour.today", "Compare today's hours") + "##skd-today-hours", false)) {
+        auto& view = c.historyView;
+        view.pet = 0;
+        view.page = 0;
+        view.until.clear();
+        view.lastDays = -2;
+        view.calendar = view.pickSpecies = false;
+        std::scoped_lock lock(c.mutex);
+        c.skdPage = 9;
+        c.historyDays = -1;
+        c.historySection = 7;
+        QueueSettings(c);
+        return;
+    }
+    constexpr std::size_t pageSize = 8;
+    std::vector<skd_share::Book::Encounter> sightings;
+    std::size_t count{};
+    {
+        std::scoped_lock lock(c.mutex);
+        const auto& book = c.community;
+        if (!c.waiting && book.wild.size() > book.ignoredWild) {
+            count = book.wild.size() - book.ignoredWild;
+            c.sightingsPage = (std::min)(c.sightingsPage, (count - 1) / pageSize);
+            const auto end = book.wild.size() - c.sightingsPage * pageSize;
+            for (auto i = end; i > book.ignoredWild && sightings.size() < pageSize; --i)
+                sightings.push_back(book.wild[i - 1]);
+        }
+    }
+    if (count) {
+        line(c.text.Text("hour.seen", "First seen · server time, newest first"));
+        if (cabbird::plugins::DrawPageControls(ui, c.text, count, pageSize, c.sightingsPage, "skd-encounters")) return;
+        for (const auto& e : sightings) {
+            const auto it = stats.species.find(e.species);
+            const auto name = SpeciesTitle(c, e.species, it == stats.species.end() ? "" : it->second.name);
+            line((e.minute < 0 ? std::string("–") : ClockLabel(e.minute)) + " · " +
+                WorldLabel(c, skd_share::PublicWorld(static_cast<std::uint32_t>(e.world))) +
+                " · " + name + " · " + SpecialTypeText(c.text, e.special) + " · " + MomentLabel(c, e.source, 1));
+        }
+        ui->separator(ui->user);
+    }
     if (!stats.scanned || !stats.field)
         return line(c.text.Text("field.no_scan", "A complete map scan in the overworld starts the observation period."));
     const auto [minutes, deaths, before, after] = *stats.field;

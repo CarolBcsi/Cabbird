@@ -1,5 +1,6 @@
 #include <cctype>
 
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/plugin_support/page_controls.hpp"
 
@@ -349,7 +350,7 @@ void DrawContent(Context& c) {
     const auto first = page * s.pageSize;
     const auto end = std::min(first + s.pageSize, rows.size());
     const bool scroll = end - first > 3 && ui->begin_child && ui->end_child;
-    if (!scroll || ui->begin_child(ui->user, StringView("entity-targets"), 0, 320, 0)) {
+    if (!scroll || BeginResponsiveList(ui, "entity-targets", 0)) {
         for (auto index = first; index < end; ++index) {
             const auto& row = *rows[index];
             const auto id = std::to_string(row.entity.entity_id);
@@ -455,7 +456,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           cabbird::sdk::StringView("cabbird.entity-teleport"),
           cabbird::sdk::StringView("Entity Teleport"),
           cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-          cabbird::sdk::StringView("1.0.2"),
+          cabbird::sdk::StringView("1.0.3"),
           Load,
           Start,
           Stop,

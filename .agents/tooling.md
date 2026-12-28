@@ -1,5 +1,9 @@
 # 构建、验证与工具规则
 
+## 2026-12-28 日报与界面离线复核
+
+用 .temp/dec27/share-client/combo.cmd 分别运行 progress28、history28、memory_open、timeline、login_hatches、real_batch。progress28 对应上传后继续采集，旧 comboautoearly 冻结预期已退役。只允许隔离 HTTPS 替身。抽卡来源检验用 .temp/suite352/gacha_verified.cmd。三语离屏回放用 .temp/dec28/draw-matrix/daily.cmd 和该目录的 final_run.py，分服区生命周期用 .temp/dec28/matrix/ 下 local.exe、stock.exe 配自己的包。最新 UI 覆盖数据在 .temp/dec28home/rest/coverage.tsv。禁止真实抽卡、交易、真实上传或写玩家状态。常用包 GachaTracker 仅移除已核实的独立运行目录，保留私有记录。
+
 附属透明窗口兼容模式的仓库默认值为 0。本机常用包 Cabbird/cabbird.ini 的 [Platform] SoftwareRendering=1 要保留。重建 cabbird_core_image 后核五个导出、异常目录、空 TLS 和文件哈希；核心下次启动生效，不能作为插件热换。日志 cabbird-platform.log 检查 attached=1 和 renderer=warp。离线使用 .temp/ui350/linked.cmd warphost 与 pages，不要求用户重现整机停机。
 
 所有插件按热加载操作。构建后用 .temp/dec26-package.ps1 -Packages @("SpecialKiboDaily") 同步指定插件，追加 -VerifyOnly 复核。查常用包 plugins/.cache 对应会话实际加载文件、日志和角色日报读回。仅成功同步不能认定换代或实机验收。禁止通过修改角色档伪造插件结果。

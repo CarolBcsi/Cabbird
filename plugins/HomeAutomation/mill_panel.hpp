@@ -628,7 +628,7 @@ private:
         const bool manual = s.mode == 0;
         Text(manual ? T("mill.card.legend", "Target portions · crop · stock / possible portions")
                     : T("mill.card.list", "Crop · stock / possible portions"));
-        const auto recipes = ui_items::Page(ui_, *text_, shown_.recipes, 6, recipePage_, "mill-recipes");
+        const auto recipes = ui_items::WindowPage(ui_, *text_, shown_.recipes, 6, recipePage_, "mill-recipes", 210, 360.f);
         ui_items::Grid(ui_, "mill-recipes", 360.f, recipes.size(), [&](std::size_t index) {
             const auto& recipe = recipes[index];
             int icon{};
@@ -727,8 +727,8 @@ private:
                                 : T("mill.items.none", "No matching items"));
             return;
         }
-        const auto page = ui_items::Page(ui_, *text_, entries, 32, itemPage_, "mill-items");
-        if (!ui_->begin_child(ui_->user, StringView("mill-items"), 0, 300, 0)) {
+        const auto page = ui_items::WindowPage(ui_, *text_, entries, 32, itemPage_, "mill-items", 22);
+        if (!BeginResponsiveList(ui_, "mill-items")) {
             ui_->end_child(ui_->user);
             return;
         }
@@ -754,7 +754,7 @@ private:
             Text(T("log.empty", "No recent actions"));
             return;
         }
-        if (!ui_->begin_child(ui_->user, StringView("mill-log"), 0, 260, 0)) {
+        if (!BeginResponsiveList(ui_, "mill-log")) {
             ui_->end_child(ui_->user);
             return;
         }

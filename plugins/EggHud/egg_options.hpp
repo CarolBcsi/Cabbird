@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/plugin_support/world_hud.hpp"
 #include <atomic>
 #include <bit>
@@ -240,7 +241,7 @@ public:
     bool TakeNext() noexcept { return next_.exchange(false); }
 
     bool DrawControls(const CabbirdUiServiceV1& ui, const Localizer&, bool hasIcons, float& range, float& font,
-                      int& icons, int& showNames, int& debug, bool canAdvance, const Choices& choices) {
+                      int& icons, int& showNames, int& debug, bool canAdvance, const Choices& choices, float footerHeight) {
         using cabbird::sdk::StringView;
         const Layout layout(ui);
         const auto slider = [&](Control& label, std::string_view id, float& value, float low, float high) {
@@ -290,7 +291,7 @@ public:
                 if (ui.button_enabled ? ui.button_enabled(ui.user, StringView(nextEgg_), 0, 0, canAdvance)
                                       : ui.button(ui.user, StringView(nextEgg_), 0, 0)) next_.store(true);
             }
-            changed |= DrawGroups(layout, choices, settings);
+            changed |= DrawGroups(layout, choices, settings, footerHeight);
         }
         if (settings == before) return changed;
         settings_.store(std::make_shared<const Settings>(std::move(settings)));
@@ -298,14 +299,17 @@ public:
     }
 
 private:
-    bool DrawGroups(const Layout& layout, const Choices& choices, Settings& settings) {
+    bool DrawGroups(const Layout& layout, const Choices& choices, Settings& settings, float footerHeight) {
         using cabbird::sdk::StringView;
         const auto& ui = layout.ui;
         float used{}, room = layout.room;
+        const auto fits = [&](float occupied, float button) {
+            return occupied > 0 && ui.same_line && occupied + layout.gap + button <= room;
+        };
         const auto item = [&](auto& label, int selected = -1) {
             if (selected >= 0 && !layout.buttons) return ui.checkbox(ui.user, StringView(label), &selected);
             const float button = layout.ButtonWidth(label);
-            if (used > 0 && ui.same_line && used + layout.gap + button <= room) {
+            if (fits(used, button)) {
                 ui.same_line(ui.user, 0, layout.gap);
                 used += layout.gap;
             } else used = 0;
@@ -365,8 +369,25 @@ private:
             [&](const auto& entry) { return matches(entry.second); });
         const auto count = std::popcount(listed) + additional;
         if (!count && speciesSearch_[0] && ui.text_wrapped) ui.text_wrapped(ui.user, StringView(noMatches_));
-        const bool child = count > 10 && ui.begin_child && ui.end_child;
-        const bool draw = !child || ui.begin_child(ui.user, StringView("egg-species"), 0, 215, 0);
+        // A wide panel can fit dozens of species on a few lines. Keep the
+        // result count next to those buttons instead of at the window bottom.
+        bool child = count > 10 && ui.begin_child && ui.end_child;
+        if (child && layout.buttons && !additional) {
+            constexpr int inlineRows = 6;
+            int rows{};
+            float occupied{};
+            for (const auto& [index, label] : choices.species) {
+                if (!(listed & (1ULL << index))) continue;
+                const auto width = layout.ButtonWidth(label);
+                if (fits(occupied, width)) occupied += layout.gap + width;
+                else {
+                    if (++rows > inlineRows) break;
+                    occupied = width;
+                }
+            }
+            child = rows > inlineRows;
+        }
+        const bool draw = !child || cabbird::plugins::BeginResponsiveList(&ui, "egg-species", 0, footerHeight);
         struct End { const CabbirdUiServiceV1* ui; ~End() { if (ui) ui->end_child(ui->user); } } end{child ? &ui : nullptr};
         if (!draw) return changed;
         used = 0;

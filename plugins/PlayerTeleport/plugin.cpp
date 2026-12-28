@@ -1,3 +1,4 @@
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
@@ -2434,7 +2435,7 @@ class PlayerList {
 public:
     PlayerList(const CabbirdUiServiceV1* ui, const std::string& id, std::size_t count)
         : ui_(count > 3 && ui->begin_child && ui->end_child ? ui : nullptr) {
-        visible_ = !ui_ || ui_->begin_child(ui_->user, StringView(id), 0, 315, 0);
+        visible_ = !ui_ || BeginResponsiveList(ui_, id, 1);
     }
     ~PlayerList() { if (ui_) ui_->end_child(ui_->user); }
     explicit operator bool() const { return visible_; }
@@ -3143,7 +3144,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           cabbird::sdk::StringView("cabbird.player-teleport"),
           cabbird::sdk::StringView("Player Teleport"),
           cabbird::sdk::StringView("Cabbird / Yumouqianxia / CarolBicsi"),
-          cabbird::sdk::StringView("1.4.17"),
+          cabbird::sdk::StringView("1.4.18"),
           Load,
           Start,
           Stop,

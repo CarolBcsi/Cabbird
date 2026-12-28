@@ -11,6 +11,7 @@
 #define NOMINMAX
 #endif
 #include <winsock2.h>
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include <windows.h>
 
 #include "smtp.hpp"
@@ -1612,7 +1613,7 @@ void DrawOverviewTab(Context& c, Settings& s, const std::vector<std::string>& en
             if (ui->button(ui->user, StringView(toggle), 0, 0)) c.showRouteNames = !c.showRouteNames;
             if (c.showRouteNames) {
                 const bool scroll = routeFilter.displayNames.size() > 8 && ui->begin_child && ui->end_child;
-                if (!scroll || ui->begin_child(ui->user, StringView("cn-route-list"), 0, 155, 0))
+                if (!scroll || cabbird::plugins::BeginResponsiveList(ui, "cn-route-list", 1, 160.f))
                     TextWrapped(ui, JoinNames(routeFilter.displayNames, sep));
                 if (scroll) ui->end_child(ui->user);
             }
@@ -2191,7 +2192,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     // Author UTF-8 bytes match manifest.json ("閾惰姳").
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("yinhua.capture-notify"), StringView("Capture Notify"),
-        StringView("\xE9\x93\xB6\xE8\x8A\xB1 / CarolBicsi"), StringView("1.0.5"),
+        StringView("\xE9\x93\xB6\xE8\x8A\xB1 / CarolBicsi"), StringView("1.0.6"),
         Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

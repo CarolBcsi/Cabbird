@@ -49,6 +49,7 @@ bool RefreshHistory(Context& c) {
             }
         }
         if (live) {
+            v.souls = c.soulNames;
             v.species = c.speciesNames;
             v.factors = c.factorNames;
             v.eggs = c.eggNames;
@@ -57,6 +58,8 @@ bool RefreshHistory(Context& c) {
             v.live.field = c.community.survey.Stats();
             v.live.pairs = c.community.survey.Pairs();
             v.live.focus = c.community.survey.Focus();
+            v.live.timing = c.community.Hours();
+            v.liveMemories = c.memories;
         }
     }
     v.Select(days);
@@ -228,7 +231,7 @@ struct HistoryPanel {
                 }
                 Line(c.text.Text("history.warning", "Delete these reports, details and pending uploads from this device? This cannot undo data already sent."));
                 if (dates.contains(v.today))
-                    Line(c.text.Text("history.reset_today", "Includes today. Counting restarts unless you already closed today early."));
+                    Line(c.text.Text("history.reset_today", "Includes today. Previously shared days will not be shared again after deletion."));
                 if (Button(c.text.Text("history.cancel", "Cancel"), "cancel")) {
                     remove.confirming = false;
                     remove.page = 0;
@@ -354,7 +357,9 @@ struct HistoryPanel {
             c.text.Text("history.apt", "Aptitudes"),
             c.text.Text("history.rainbow", "Rainbow"),
             c.text.Text("history.research", "Respawns"),
-            c.text.Text("history.daily", "By day")};
+            c.text.Text("history.daily", "By day"),
+            c.text.Text("history.hourly", "By hour"),
+            c.text.Text("history.memory", "Memory openings")};
         JournalRow row(ui);
         for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
             row.Next(labels[i], !i);
@@ -385,6 +390,100 @@ struct HistoryPanel {
     }
     void Empty() const { Line(c.text.Text("history.empty", "No matches in these dates and filters")); }
 
+    std::size_t TimedPageSize() const {
+        // Narrow text wraps into two or more lines. On tall, wide windows
+        // use the room for extra hours and keep the first visible row in view.
+        std::size_t size = 12;
+        if (HAS_UI_FIELD(ui, get_window_size) && HAS_UI_FIELD(ui, overlay_measure_text)) {
+            float width{}, height{}, glyph{}, line{};
+            ui->get_window_size(ui->user, &width, &height);
+            ui->overlay_measure_text(ui->user, StringView("04:00"), 0, &glyph, &line);
+            if (line > 0 && width >= line * 34.f && height > line * 32.f)
+                size += static_cast<std::size_t>((height - line * 32.f) / (line + 6.f));
+        }
+        if (v.hourCapacity && v.hourCapacity != size) v.page = v.page * v.hourCapacity / size;
+        v.hourCapacity = size;
+        return size;
+    }
+
+    void Memories() const {
+        const auto& rows = v.range.memories;
+        DrawRewardUpload(ui, c, RewardSource::Memories);
+        if (rows.empty()) return Line(c.text.Text("memory.empty", "No confirmed memory openings in this period"));
+        const std::array labels{
+            c.text.Text("memory.common", "Common memory"), c.text.Text("memory.special", "Special memory"),
+            c.text.Text("memory.precious", "Precious memory")};
+        std::array<std::uint64_t, 3> totals{};
+        for (const auto& [key, n] : rows)
+            if (key[0] >= 1810001 && key[0] <= 1810003) totals[key[0] - 1810001] += n;
+        for (std::size_t i = 0; i < totals.size(); ++i)
+            if (totals[i]) Line(labels[i] + " × " + std::to_string(totals[i]));
+        const auto size = TimedPageSize();
+        if (cabbird::plugins::DrawPageControls(ui, c.text, rows.size(), size, v.page, "skd-log-boxes")) return;
+        const auto draws = skd_draw::Snapshot(c.draws.get(), v.account);
+        const auto* tracker = c.draws.get();
+        const int language = tracker ? skd_draw::Language(*tracker, tracker->draft.nameLanguage) : 0;
+        std::size_t index{};
+        for (const auto& [key, count] : rows) {
+            if (index++ < v.page * size) continue;
+            if (index > (v.page + 1) * size) break;
+            const auto [box, soul, rank, hour] = key;
+            if (box < 1810001 || box > 1810003) continue;
+            std::string name;
+            if (language > 0) {
+                const auto& names = tracker->books[language].sections[gachatracker::NameBook::Soul];
+                if (const auto it = names.find(soul); it != names.end()) name = it->second;
+            }
+            if (name.empty()) {
+                if (const auto it = v.souls.find(soul); it != v.souls.end()) name = it->second;
+            }
+            if (name.empty() && draws) {
+                const auto& items = draws->infos->items;
+                const auto it = items.find(gachatracker::Key(gachatracker::kSoul, soul));
+                if (it != items.end()) name = it->second.name;
+            }
+            if (name.empty()) {
+                const auto id = std::to_string(soul);
+                const std::string_view args[]{id};
+                name = c.text.Format("memory.soul", "Soul {0}", args);
+            }
+            Line(ClockLabel(hour * 60) + "–" + ClockLabel((hour + 1) * 60 % 1440) + " · " +
+                 labels[box - 1810001] + " · " + (rank ? std::to_string(rank + 1) + "★ " : "") +
+                 name + " × " + std::to_string(count));
+        }
+    }
+
+    void Hours() const {
+        if (FilterPet()) return;
+        Line(c.text.Text("hour.scope", "Server time from 04:00 · first seen is not the spawn time. Watch time starts after a full scan."));
+        const auto matches = [&](const auto& row) {
+            return !v.pet || row.first[3] == v.pet;
+        };
+        const auto count = static_cast<std::size_t>(std::count_if(v.range.hours.begin(), v.range.hours.end(), matches));
+        if (!count) return Line(c.text.Text("hour.empty", "No timed observations in this selection. Earlier reports have no hourly data."));
+        const auto size = TimedPageSize();
+        if (cabbird::plugins::DrawPageControls(ui, c.text, count, size, v.page, "skd-log-time")) return;
+        std::size_t skipped = 0, shown = 0;
+        for (const auto& row : v.range.hours) {
+            if (!matches(row) || skipped++ < v.page * size) continue;
+            if (shown++ == size) break;
+            const auto& [offset, map, source, id, kind, basis, egg] = row.first;
+            const int hour = (offset + 4) % 24;
+            const auto amount = std::to_string(row.second);
+            std::string label = ClockLabel(hour * 60) + "–" + ClockLabel((hour + 1) * 60 % 1440);
+            if (source != 6) label += " · " + WorldLabel(c, map);
+            if (source == 0) {
+                const auto minutes = std::to_string(row.second / 60), seconds = std::to_string(row.second % 60);
+                const std::string_view args[]{minutes, seconds};
+                Line(label + " · " + c.text.Format("hour.observed", "Watched {0}m {1}s", args));
+                continue;
+            }
+            label += " · " + MomentLabel(c, source, basis);
+            if (source == 6 && egg) label += " · " + Egg(egg);
+            Line(label + " · " + Pet(id) + " · " + (kind ? SpecialTypeText(c.text, kind) :
+                c.text.Text("apt.ordinary", "Ordinary")) + " × " + amount);
+        }
+    }
     void DailyTrend() const {
         constexpr std::size_t size = 6;
         const auto& list = v.range.trend;
@@ -744,6 +843,8 @@ struct HistoryPanel {
         case 4: return Measures(true);
         case 5: return Research();
         case 6: return DailyTrend();
+        case 7: return Hours();
+        case 8: return Memories();
         default: return Overview();
         }
     }

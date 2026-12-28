@@ -5,7 +5,7 @@
   "description": "Choose species by name, combine appearance, talent, aptitude and other filters, then preview and move Kibo into homes with free slots.",
   "author": "sixkn / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "entry": "plugin.dll",
   "api": {
     "major": 1,

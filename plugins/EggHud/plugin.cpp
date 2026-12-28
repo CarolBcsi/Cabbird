@@ -114,7 +114,7 @@ class EggHud final {
 public:
     static constexpr auto pluginId = "cabbird.egg-hud";
     static constexpr auto title = "Wild Egg HUD";
-    static constexpr auto version = "1.0.6";
+    static constexpr auto version = "1.0.7";
     static constexpr std::array kinds{"KiboEgg"};
     static constexpr auto interval = std::chrono::milliseconds(900);
     static constexpr float defaultRange = 5000, maxRange = egg_hud::Options::maxRange;
@@ -140,8 +140,9 @@ public:
             choices_.store(std::make_shared<const egg_hud::Choices>(std::move(choices)));
     }
     bool DrawControls(const CabbirdUiServiceV1& ui, const cabbird::sdk::Localizer& text, bool hasIcons,
-                      float& range, float& font, int& icons, int& names, int& debug, bool canAdvance) {
-        return options_.DrawControls(ui, text, hasIcons, range, font, icons, names, debug, canAdvance, *choices_.load());
+                      float& range, float& font, int& icons, int& names, int& debug, bool canAdvance, float footerHeight) {
+        return options_.DrawControls(ui, text, hasIcons, range, font, icons, names, debug, canAdvance,
+                                     *choices_.load(), footerHeight);
     }
     void SaveSettings(Json& config) const { options_.SaveSettings(config); }
     static std::string CompactLabel(const cabbird::sdk::Localizer& text, std::size_t count, bool expanded) {

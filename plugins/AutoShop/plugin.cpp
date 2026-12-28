@@ -5,6 +5,7 @@
 // touched inside the Game runtime callback; Render reads a locked snapshot.
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/page_controls.hpp"
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/plugin_support/xlua_values.hpp"
 #include "cabbird/sdk/cpp.hpp"
 
@@ -68,15 +69,16 @@ struct Settings final {
     int tab{Home};
     std::vector<std::int32_t> goods;
     std::uint32_t keep_home{kDefaultKeep}, keep_uni{kDefaultKeep};  // currency reserve per tab
-    bool buy_on_login{};
+    std::array<bool, 3> login_shops{};
+    bool BuyOnLogin() const { return std::ranges::any_of(login_shops, [](bool on) { return on; }); }
     std::string search;
     bool chosen_only{};
     bool operator==(const Settings&) const = default;
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, tab, goods, keep_home, keep_uni, buy_on_login, search, chosen_only)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, tab, goods, keep_home, keep_uni, login_shops, search, chosen_only)
 Json Schema() {
     return ObjectSchema({{"tab", {{"type", "integer"}, {"minimum", 0}, {"maximum", 2}}},
-        {"buy_on_login", {{"type", "boolean"}}},
+        {"login_shops", {{"type", "array"}, {"minItems", 3}, {"maxItems", 3}, {"items", {{"type", "boolean"}}}}},
         {"search", {{"type", "string"}, {"maxLength", 95}}}, {"chosen_only", {{"type", "boolean"}}},
         {"goods", {{"type", "array"}, {"maxItems", kMaxSelected}, {"uniqueItems", true},
             {"items", {{"type", "integer"}, {"minimum", 1}}}}},
@@ -88,6 +90,7 @@ struct Job final { std::int32_t shop{}, goods{}, price{}, currency{}, limit{}; T
 
 // Game-thread run state.
 struct Run final {
+    bool automatic{};
     std::deque<Job> jobs;
     std::set<std::int32_t> listed;
     enum class Wait { None, List, Purchase } wait{Wait::None};
@@ -340,7 +343,7 @@ void Finish(Context& c, std::string_view reason) {
 }
 
 bool LoginCheckDue(const Context& c, Clock::time_point now) {
-    return c.settings.buy_on_login && !c.buying && !c.start.load() && now >= c.settle_until &&
+    return c.settings.BuyOnLogin() && !c.buying && !c.start.load() && now >= c.settle_until &&
         now >= c.next_login_check;
 }
 
@@ -363,7 +366,7 @@ bool ShouldStartOnLogin(Context& c, PlayerState state) {
     if (state == PlayerState::Offline) c.login_handled = false;
     if (state != PlayerState::Ready) return false;
     if (c.settings.goods.empty()) c.login_handled = true;
-    return c.settings.buy_on_login && !c.login_handled && !c.catalog.empty();
+    return c.settings.BuyOnLogin() && !c.login_handled && !c.catalog.empty();
 }
 
 void BeginRun(Context& c, bool automatic = false) {
@@ -373,17 +376,18 @@ void BeginRun(Context& c, bool automatic = false) {
         // Consume the queued start and publish the active run under the same UI lock.
         if (!automatic) c.start.store(false);
         if (c.stop.load() || c.buying) return;
-        if (automatic && (!c.settings.buy_on_login || c.login_handled || c.start.load())) return;
+        if (automatic && (!c.settings.BuyOnLogin() || c.login_handled || c.start.load())) return;
         c.login_handled = true;
         const std::set<std::int32_t> selected(c.settings.goods.begin(), c.settings.goods.end());
         for (const auto& shop : c.catalog)
             for (const auto& goods : shop.goods)
-                if (selected.contains(goods.id))
+                if ((!automatic || c.settings.login_shops[shop.tab]) && selected.contains(goods.id))
                     jobs.push_back({shop.id, goods.id, goods.price, goods.currency, goods.limit, shop.tab});
         c.counters = {0, static_cast<std::uint32_t>(jobs.size()), 0};
         c.buying = !jobs.empty();
     }
     c.run = {};
+    c.run.automatic = automatic;
     c.run.jobs.assign(jobs.begin(), jobs.end());
     if (!jobs.empty()) c.run.began_at = Clock::now();
     std::uint32_t keep_home{}, keep_uni{};
@@ -440,7 +444,8 @@ void Step(Context& c, Store& store, Clock::time_point now) {
     bool selected{};
     {
         std::scoped_lock lock(c.mutex);  // edits made during the run apply from the next goods
-        selected = std::find(c.settings.goods.begin(), c.settings.goods.end(), job.goods) != c.settings.goods.end();
+        selected = (!run.automatic || c.settings.login_shops[job.tab]) &&
+            std::find(c.settings.goods.begin(), c.settings.goods.end(), job.goods) != c.settings.goods.end();
         keep = static_cast<double>(job.tab == Uni ? c.settings.keep_uni : c.settings.keep_home);
     }
     if (!selected) { run.jobs.pop_front(); Skip(c, job, "unticked during the run"); return; }
@@ -640,12 +645,6 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                 line(Format(c.text, "run.counters", "Purchased {0}  Pending {1}  Skipped {2}",
                             {std::to_string(c.counters.purchased), std::to_string(c.counters.pending),
                              std::to_string(c.counters.skipped)}));
-            int login = settings.buy_on_login;
-            if (ui->checkbox(ui->user, StringView(c.text.Text("settings.buy_on_login", "Buy selected offers on every login")), &login)) {
-                settings.buy_on_login = login != 0;
-                c.login_handled = true;
-                SaveSettings(c);
-            }
             for (const auto tab : {Home, Uni, Treasure}) {
                 if (tab != Home) same();
                 if (ui->button_selected(ui->user, StringView(tabName(tab)), 0, 0, settings.tab == tab, 1) && settings.tab != tab) {
@@ -653,6 +652,12 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                     c.page = 0;
                     SaveSettings(c);
                 }
+            }
+            int login = settings.login_shops[settings.tab];
+            if (ui->checkbox(ui->user, StringView(c.text.Text("settings.buy_on_login", "Buy selected items from this shop on login")), &login)) {
+                settings.login_shops[settings.tab] = login != 0;
+                c.login_handled = true;
+                SaveSettings(c);
             }
             auto& keep = settings.tab == Uni ? settings.keep_uni : settings.keep_home;
             const auto keepLabel = settings.tab == Uni ? c.text.Text("settings.keep", "Keep at least")
@@ -748,7 +753,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         DrawPageControls(ui, c.text, offers.size(), pageSize, page, c.review ? "buy" : "offers");
         const auto first = page * pageSize, end = std::min(first + pageSize, offers.size());
         const bool scroll = end - first > 3;
-        if (!scroll || ui->begin_child(ui->user, StringView(c.review ? "auto-shop.review" : "auto-shop.goods"), 0, 260, 0)) {
+        if (!scroll || cabbird::plugins::BeginResponsiveList(ui, c.review ? "auto-shop.review" : "auto-shop.goods", 0,
+            !c.review && selected.size() >= kMaxSelected ? 52.f : 0.f)) {
             const Shop* group{};
             for (auto i = first; i < end; ++i) {
                 const auto& [shop, item] = offers[i];
@@ -803,6 +809,8 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         try {
             if (const auto value = c->config.Read()) {
                 auto saved = value->get<Settings>();
+                if (!value->contains("login_shops")) saved.login_shops.fill(value->value("buy_on_login", false));
+                else if (value->at("login_shops").size() != saved.login_shops.size()) saved.login_shops.fill(false);
                 std::erase_if(saved.goods, [](std::int32_t id) { return id <= 0; });
                 std::sort(saved.goods.begin(), saved.goods.end());
                 saved.goods.erase(std::unique(saved.goods.begin(), saved.goods.end()), saved.goods.end());
@@ -861,7 +869,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("cabbird.auto-shop"), StringView("Auto Shop"), StringView("Cabbird / Compeador / Stars426 / CarolBicsi"),
-        StringView("1.2.5"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("cabbird.auto-shop"), StringView("Auto Shop"), StringView("Cabbird / Compeador / Stars426 / Kayn Xu / CarolBicsi"),
+        StringView("1.2.6"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

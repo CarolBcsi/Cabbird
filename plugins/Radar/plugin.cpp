@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/plugin_support/hud_layer.hpp"
 #include "radar_capture.hpp"
 #include "radar_view.hpp"
@@ -1625,7 +1626,7 @@ void DrawSpecies(Context& c, const CabbirdUiServiceV1& ui, const Snapshot* sampl
                           !ids.empty() && !filtered.empty()))
         for (const auto* row : filtered) selection_changed |= ids.erase(row->id) != 0;
     const bool scroll = filtered.size() > 4 && ui.begin_child && ui.end_child;
-    if (!filtered.empty() && (!scroll || ui.begin_child(ui.user, StringView("radar-species-list"), 0, 300, 0))) {
+    if (!filtered.empty() && (!scroll || BeginResponsiveList(&ui, "radar-species-list", 0))) {
         for (auto index = c.species_page * rows_per_page; index < end; ++index) {
             if (index != c.species_page * rows_per_page && ui.separator) ui.separator(ui.user);
             const auto& row = *filtered[index];
@@ -1764,7 +1765,7 @@ bool DrawSettingsAndList(Context& c, const CabbirdUiServiceV1& ui, std::shared_p
                 c.category_page = i;
         }
         const bool scroll = ui.begin_child && ui.end_child;
-        if ((!scroll || ui.begin_child(ui.user, StringView("radar-ranges"), 0, 320, 0)) &&
+        if ((!scroll || BeginResponsiveList(&ui, "radar-ranges", 0, c.replay.load() ? 100.f : 55.f)) &&
             ui.begin_table(ui.user, StringView("radar-categories"), 2, 0, 0, 0)) {
             ui.table_next_row(ui.user);
             ui.table_next_column(ui.user);
@@ -1873,7 +1874,7 @@ bool DrawSettingsAndList(Context& c, const CabbirdUiServiceV1& ui, std::shared_p
     const auto first = c.page * kPageSize;
     const auto endRow = std::min(count, first + kPageSize);
     const bool scroll = endRow - first > 3 && ui.begin_child && ui.end_child;
-    if (!scroll || ui.begin_child(ui.user, StringView("radar-list"), 0, 320, 0)) {
+    if (!scroll || BeginResponsiveList(&ui, "radar-list", 0)) {
         for (auto index = first; index < endRow; ++index) {
             if (index > first && ui.separator) ui.separator(ui.user);
             const auto& target = *targets[index];
@@ -2058,7 +2059,7 @@ void CABBIRD_CALL Unload(void* raw) noexcept { delete static_cast<Context*>(raw)
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor) {
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor)) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("carolbicsi.radar"), StringView("Radar"), StringView("CarolBicsi"), StringView("1.0.9"),
+        StringView("carolbicsi.radar"), StringView("Radar"), StringView("CarolBicsi"), StringView("1.0.10"),
         Load, Start, Stop, Unload, Update, Draw};
     return cabbird::sdk::Ok();
 }

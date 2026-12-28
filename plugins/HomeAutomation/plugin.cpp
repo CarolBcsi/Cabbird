@@ -1358,9 +1358,9 @@ void DrawSales(Context& c, const CabbirdUiServiceV1* ui, Settings& settings) {
         if (revision && notice.empty()) write(ui->user, StringView(c.text.Text("sell.empty", "No sellable goods found")));
         return;
     }
-    const auto page = ui_items::Page(ui, c.text, sellItems, 20, c.salePage_, "home-sale");
+    const auto page = ui_items::WindowPage(ui, c.text, sellItems, 20, c.salePage_, "home-sale", 30);
     const bool child = !sellItems.empty() && ui->begin_child && ui->end_child;
-    const bool open = !child || ui->begin_child(ui->user, StringView("home-sale-list"), 0, 260, 0);
+    const bool open = !child || BeginResponsiveList(ui, "home-sale-list");
     struct EndSellList {
         const CabbirdUiServiceV1* ui;
         ~EndSellList() { if (ui) ui->end_child(ui->user); }
@@ -1461,7 +1461,7 @@ void DrawProgress(Context& c, const CabbirdUiServiceV1* ui, const Reading& readi
         write(ui->user, StringView(c.text.Text("production.empty", "No active production found")));
         return;
     }
-    for (const auto& product : ui_items::Page(ui, c.text, reading.production, 16, c.productionPage_, "home-progress")) {
+    for (const auto& product : ui_items::WindowPage(ui, c.text, reading.production, 16, c.productionPage_, "home-progress", 19)) {
         const auto amount = std::to_string(product.amount), total = std::to_string(product.total);
         const auto status = product.claimable || (product.finish && product.finish <= static_cast<std::uint64_t>(now))
             ? c.text.Text("production.claimable", "Ready to collect") : product.finish
@@ -1663,6 +1663,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.home-automation"), StringView("Home Automation"),
-        StringView("Cabbird / Sakuya / Compeador / doughnutbean / laoyb / Stars426 / subsharp / YuFermion / CarolBicsi"), StringView("1.6.24"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("Cabbird / Sakuya / Compeador / doughnutbean / laoyb / Stars426 / subsharp / YuFermion / CarolBicsi"), StringView("1.6.25"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

@@ -9,7 +9,7 @@
     "run.counters": "已購買 {0}  待購買 {1}  跳過 {2}",
     "tab.home": "家園",
     "tab.uni": "尤尼商店",
-    "settings.buy_on_login": "每次登入時自動購買已選商品",
+    "settings.buy_on_login": "登入時自動購買本店已選商品",
     "settings.keep": "至少保留",
     "settings.balance": "{0}，剩餘 {1}",
     "settings.balance_only": "剩餘 {0}",

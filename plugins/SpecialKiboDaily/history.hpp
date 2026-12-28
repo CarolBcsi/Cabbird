@@ -5,6 +5,7 @@
 namespace skd_share {
 
 struct DaySummary {
+    Memories memories;
     Report report;
     std::array<std::uint64_t, 5> exact{};
     std::array<std::uint64_t, 3> ordinary{}, kills{};
@@ -67,11 +68,14 @@ inline std::string SerializeDay(std::string_view date, const DaySummary& day) {
     const auto& report = day.report;
     auto snapshot = Receipt(report);
     snapshot["rows"] = Rows(report.totals);
+    report.timing.Write(snapshot);
+    if (!report.draws.empty()) snapshot["draws"] = report.draws;
+    if (report.drawsOnly) snapshot["drawsOnly"] = true;
     if (report.field) snapshot["field"] = *report.field;
     if (!report.pairs.empty()) snapshot["pairs"] = report.pairs;
     if (!report.focus.empty()) snapshot["focus"] = report.focus;
     return nlohmann::json{{"version", 1}, {"day", date}, {"summary", std::move(snapshot)},
-        {"exact", day.exact}, {"ordinary", day.ordinary}, {"kills", day.kills},
+        {"memories", day.memories}, {"exact", day.exact}, {"ordinary", day.ordinary}, {"kills", day.kills},
         {"baseline", day.baseline}, {"details", day.details}}.dump();
 }
 
@@ -79,6 +83,7 @@ inline std::shared_ptr<const DaySummary> ParseDay(const std::string& date, nlohm
                                                    const nlohmann::json& receipt) {
     if (doc.at("version") != 1 || doc.at("day") != date || !Date(date)) return {};
     auto result = std::make_shared<DaySummary>();
+    if (doc.contains("memories")) doc.at("memories").get_to(result->memories);
     auto state = LocalState(Book{});
     state["reports"][date] = std::move(doc.at("summary"));
     // Use exactly the same row and range checks as the active journal.
@@ -106,7 +111,7 @@ struct History {
     unsigned limit{MaxDays};
     // Deletion intent remains indexed until both the live day and the
     // physical files have been updated. Sent tombstones contain dates only.
-    std::set<std::string> removing, sentDates;
+    std::set<std::string> removing, sentDates, drawExcluded;
     std::string clearDate;
     unsigned clearSerial{};
     std::uint64_t revision{}, saved{};
@@ -140,7 +145,7 @@ struct History {
         for (const auto& [date, r] : deliveries) dates[date] = Receipt(r);
         return nlohmann::json{{"version", 1}, {"client", client}, {"dates", std::move(dates)},
             {"batch", batch}, {"limit", limit}, {"lastDay", book.lastDay},
-            {"removing", removing}, {"sentDates", sentDates}, {"clearDate", clearDate}, {"clearSerial", clearSerial},
+            {"removing", removing}, {"sentDates", sentDates}, {"drawExcluded", drawExcluded}, {"clearDate", clearDate}, {"clearSerial", clearSerial},
             {"lastAt", book.lastAt}, {"lastStatus", book.lastStatus},
             {"limitedUntil", book.limitedUntil}, {"origin", book.origin}}.dump();
     }

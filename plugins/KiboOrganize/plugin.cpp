@@ -7,6 +7,7 @@
 // moves themselves, sent through PetManager.ReqSetPetBox exactly as the box UI does.
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
@@ -1711,8 +1712,16 @@ void DrawOrganizePage(Context& c, const CabbirdUiServiceV1* ui, const Model* mod
     if (ui->overlay_measure_text) ui->overlay_measure_text(ui->user, StringView("M"), 0, &pixels, &em);
     const bool table = width >= 90 * (em > 0 ? em : 14.0f) + 64 && ui->begin_table && ui->table_next_row &&
                        ui->table_next_column && ui->end_table;
-    if (table && !ui->begin_table(ui->user, StringView("kibo-organize-filter"), 9,
-                                  cabbird::plugins::DataTableFlags(*ui), 0, 0)) return;
+    // The narrow layout already stacks each pet. Use one vertical scroller for
+    // either layout so the page and selection controls stay within reach.
+    const bool child = ui->begin_child && ui->end_child;
+    const bool visible = !child || cabbird::plugins::BeginResponsiveList(ui, "kibo-organize-results", 1);
+    struct EndList final {
+        const CabbirdUiServiceV1* ui;
+        ~EndList() { if (ui) ui->end_child(ui->user); }
+    } endList{child ? ui : nullptr};
+    if (!visible) return;
+    if (table && !ui->begin_table(ui->user, StringView("kibo-organize-filter"), 9, 0, 0, 0)) return;
     struct EndTable final {
         const CabbirdUiServiceV1* ui;
         ~EndTable() { if (ui) ui->end_table(ui->user); }
@@ -2017,7 +2026,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     d->id = StringView(kId);
     d->name = StringView("Kibo Organize");
     d->author = StringView("sixkn / CarolBicsi");
-    d->version = StringView("1.1.0");
+    d->version = StringView("1.1.1");
     d->struct_size = sizeof(*d);
     d->api_minor = CABBIRD_PLUGIN_API_V1_MINOR;
     d->on_load = Load;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "model.hpp"
 #include "cabbird/plugin_support/page_controls.hpp"
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include <array>
 #include <chrono>
 #include <utility>
@@ -1052,7 +1053,7 @@ void render(Context &c) {
     const auto first = c.page * pageSize;
     const auto last = std::min(first + pageSize, c.display.rows.size());
     const bool scroll = last - first > 3 && u.begin_child && u.end_child;
-    if (!scroll || u.begin_child(u.user, StringView("egg-results"), 0, 245, 0)) {
+    if (!scroll || BeginResponsiveList(&u, "egg-results", 0)) {
         for (auto i = first; i < last; ++i) {
             const auto &item = c.display.rows[i];
             const auto &row = view->rows[item.index];
@@ -1180,7 +1181,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           StringView(Id),
           StringView("Kibo Egg Scanner"),
           StringView("mowuwuwu / CarolBicsi"),
-          StringView("1.6.2"),
+          StringView("1.6.3"),
           load,
           start,
           stop,

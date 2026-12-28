@@ -4,6 +4,7 @@
 // Icons are package PNGs drawn at 64 px with the rarity stroke already baked into the file; a
 // missing file is remembered as failed so a card without art never re-requests it every frame.
 #include "cabbird/plugin_support/page_controls.hpp"
+#include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/sdk/services/ui.h"
 #include "cabbird/sdk/services/ui_resources.h"
@@ -17,6 +18,7 @@
 #include <span>
 #include <vector>
 #include <string>
+#include <string_view>
 
 namespace cabbird::plugins::ui_items {
 // A target is seven digits wide whatever the window is: the field no longer stretches.
@@ -101,11 +103,14 @@ private:
 };
 
 // As many columns as the window has room for, never one long list on a wide window.
+inline int Columns(float width, float card_width) {
+    if (!(width > 0.f)) width = 760.f;
+    return std::max(1, static_cast<int>((width - 48.f) / std::max(160.f, card_width)));
+}
 inline int Columns(const CabbirdUiServiceV1* ui, float card_width) {
     float width = 760.f, height = 0.f;
     if (ui->get_window_size) ui->get_window_size(ui->user, &width, &height);
-    if (!(width > 0.f)) width = 760.f;
-    return std::max(1, static_cast<int>((width - 48.f) / std::max(160.f, card_width)));
+    return Columns(width, card_width);
 }
 // A plain digit-only field, seven digits wide, without the step buttons of input_uint32 so the
 // number itself stays visible in a narrow card.
@@ -132,6 +137,23 @@ std::span<const T> Page(const CabbirdUiServiceV1* ui, const sdk::Localizer& text
     DrawPageControls(ui, text, entries.size(), size, index, scope);
     const auto first = index * size;
     return std::span<const T>(entries).subspan(first, std::min(size, entries.size() - first));
+}
+
+// Grow the page as well as the viewport on large displays. Keep a record
+// offset so resizing on a later page keeps that record on the current page.
+template<class T>
+std::span<const T> WindowPage(const CabbirdUiServiceV1* ui, const sdk::Localizer& text,
+                              const std::vector<T>& entries, std::size_t minimum, std::size_t& offset,
+                              std::string_view scope, int rowHeight, float cardWidth = 0.f) {
+    float width{}, height{};
+    if (ui->get_window_size) ui->get_window_size(ui->user, &width, &height);
+    const int columns = cardWidth > 0.f ? Columns(width, cardWidth) : 1;
+    const int rows = 1 + std::max(0, static_cast<int>(height) - 240) / rowHeight;
+    const auto size = std::clamp<std::size_t>(rows * columns, minimum, 64);
+    auto page = offset / size;
+    const auto result = Page(ui, text, entries, size, page, scope);
+    if (page != offset / size || offset >= entries.size()) offset = page * size;
+    return result;
 }
 
 template<class Body>

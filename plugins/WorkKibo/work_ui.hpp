@@ -175,7 +175,7 @@ void DrawWork(Context& c, const Json& snap) {
     };
     // The best few fit the page; every kibo of a job scrolls.
     const bool scroll = c.work_all != 0;
-    if (!scroll || c.ui->begin_child(c.ui->user, StringView("work-list"), 0, 300, 0)) {
+    if (!scroll || cabbird::plugins::BeginResponsiveList(c.ui, "work-list", 1, s.skipBoss ? 100.f : 70.f)) {
         if (on_map) {
             const auto count = std::to_string(mine.size());
             Text(c, maps.size() > 1 ? c.w.Format("work.on_both", "On the two maps ({0})", {count})

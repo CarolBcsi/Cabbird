@@ -1143,13 +1143,15 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         const Settings before = c.settings;
         const auto* ui = c.ui;
 
-        // Stack controls when the reset buttons cannot fit alongside the input fields.
+        // The host wraps fields to the available column width. Fixed-fit sizing
+        // can therefore collapse to just the two step buttons. Give each column
+        // a share of the row and keep reset close to its field on wide windows.
         float width{}, height{};
         if (HAS_UI_FIELD(ui, get_window_size)) ui->get_window_size(ui->user, &width, &height);
         const bool table = (width <= 0.f || width >= 460.f) && ui->begin_table && ui->table_next_row &&
                            ui->table_next_column && ui->end_table &&
                            ui->begin_table(ui->user, StringView("camera-tools.metrics"), 2,
-                                           CABBIRD_UI_TABLE_V1_SIZING_FIXED_FIT, 0.f, 0.f);
+                                           CABBIRD_UI_TABLE_V1_NONE, width > 0.f ? (std::min)(620.f, width - 48.f) : 0.f, 0.f);
         const auto field = [&](std::string_view label, float size) {
             if (!table) {
                 const auto id = label.rfind("###"); // All three labels use Localizer::Label.
@@ -1414,7 +1416,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     descriptor->id        = StringView("cabbird.camera-tools");
     descriptor->name      = StringView("Camera Tools");
     descriptor->author    = StringView("Cabbird / CarolBicsi");
-    descriptor->version   = StringView("1.0.2");
+    descriptor->version   = StringView("1.0.3");
     descriptor->on_load   = Load;
     descriptor->on_start  = Start;
     descriptor->on_stop   = Stop;
