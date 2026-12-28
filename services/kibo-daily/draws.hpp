@@ -103,7 +103,8 @@ WITH clock AS (
         OR (d.hour=-1 AND d.category=$6::smallint AND d.item=$7::int AND d.gacha>0
             AND (d.pool=0 OR $4::smallint=0 OR d.gacha=$4::smallint)))
 ), grouped AS (
-    SELECT family,gacha,pool,category,item,hour,date,sum(denominator) AS denominator,ARRAY[
+    SELECT family,gacha,pool,category,item,hour,date,min(game_day) AS first_seen,max(game_day) AS last_seen,
+           sum(denominator) AS denominator,ARRAY[
 )sql";
     for (std::size_t i=1;i<=Metrics{}.size();++i) {
         if (i>1) q+=',';
@@ -127,7 +128,7 @@ WITH clock AS (
     FROM grouped
 )
 SELECT until::text,closed::text,family,gacha,pool,category,item,hour,date::text,
-       CASE WHEN family=5 THEN denominator ELSE volume END,array_to_json(m)
+       CASE WHEN family=5 THEN denominator ELSE volume END,array_to_json(m),first_seen::text,last_seen::text
 FROM boundary LEFT JOIN ranked ON (family>=5 OR ordinal<=512)
 LEFT JOIN totals USING(gacha,pool,hour)
 ORDER BY family,date DESC,(hour+20)%24,m[2] DESC,gacha,pool,category,item
@@ -154,7 +155,7 @@ void Read(Database& db,Stats& stats,const std::string& minimum,int offset) {
         row.hour=std::stoi(get(7));
         row.day=get(8);
         row.denominator=std::stoll(get(9));
-        const auto m=Json::parse(get(10)).get<Metrics>();
+        const auto m=Json::parse(get(10)).template get<Metrics>();
         row.reports=m[0];
         row.pulls=m[1];
         std::copy_n(m.begin()+2,5,row.rarity.begin());
@@ -164,7 +165,11 @@ void Read(Database& db,Stats& stats,const std::string& minimum,int offset) {
         switch (std::stoi(get(2))) {
             case 0:s.total=row;break;
             case 1:s.types.push_back(row);break;
-            case 2:s.pools.push_back(row);break;
+            case 2:
+                row.firstObserved=get(11);
+                row.lastObserved=get(12);
+                s.pools.push_back(row);
+                break;
             case 3:s.categories.push_back(row);break;
             case 4:s.items.push_back(row);break;
             case 5:s.days.push_back(row);break;
