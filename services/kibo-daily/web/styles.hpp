@@ -997,17 +997,31 @@ R"css(
 }
 @media(max-width:550px) { .language { margin:0 auto } }
 
-.modes { grid-template-columns:repeat(4,minmax(0,1fr)) }
+.modes { grid-template-columns:repeat(3,minmax(0,1fr)) }
+.modes a span { text-align:center; line-height:1.25 }
+.modes a small { display:block; color:inherit; font-size:.72rem; font-weight:600; margin-top:2px }
+.kibo-modes { padding:3px; background:#edf3fc; border-radius:12px }
+.kibo-modes a { color:#38577b; text-align:center }
+.kibo-modes a[aria-current] { background:#fff; color:#17489b; box-shadow:0 1px 5px #36558229 }
+.frequency-guide { margin:12px 0 22px; color:#355577; font-variant-numeric:tabular-nums }
+.frequency-guide>div { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); gap:10px }
+.frequency-guide>div>div { display:flex; flex-wrap:wrap; align-items:baseline; gap:5px 12px; padding:12px 15px;
+  border-radius:16px; background:linear-gradient(120deg,#edf6ff,#f1f1fc); border:1px solid #d6e5f7 }
+.frequency-guide strong { color:#1c4067; flex:auto }
+.frequency-guide b { color:#1456a7 }
+.frequency-guide small { width:100%; font-size:.86rem }
+.frequency-guide details { margin-top:8px; font-size:.88rem }
+.frequency-guide summary { cursor:pointer; color:#275d92; padding:4px 0 }
+.frequency-guide p { margin-top:5px }
 .memory-study .banner-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,268px),1fr)) }
 .memory-study ul { padding:0; margin:8px 0; list-style:none }
 .memory-study li { display:grid; grid-template-columns:2em minmax(0,1fr) minmax(3em,auto) 4.3em; gap:6px; align-items:center; padding:4px 0 }
 .memory-study li b,.memory-study li small { text-align:right }
 .memory-study .track { margin:0 }
-@media(max-width:780px) { .modes { grid-template-columns:repeat(2,minmax(0,1fr)) } }
+@media(max-width:780px) { .modes { grid-template-columns:1fr 1fr 1.4fr } }
 .modes a:last-child:before { content:"◇"; width:auto; height:auto; border:0; transform:none }
-.modes a:nth-child(2):before { content:""; width:.73em; height:.93em; border:2px solid currentColor; border-radius:50% 50% 52% 52% / 62% 62% 42% 42%; transform:rotate(20deg) }
-.modes a:nth-child(2)[aria-current] { background:linear-gradient(116deg,#5243aa,#7f57c6,#ad6ec6) }
-.modes a:nth-child(3)[aria-current] { background:linear-gradient(115deg,#954987,#b45c67,#be6b37) }
+.modes a:nth-child(2):before { content:"☆" }
+.modes a:nth-child(2)[aria-current] { background:linear-gradient(115deg,#954987,#b45c67,#be6b37) }
 .modes a:last-child[aria-current] { background:linear-gradient(115deg,#135a86,#1c7779,#268a76) }
 .banners .hour-picks { gap:4px }
 .draw-dates { margin:16px 0; border-block:1px solid var(--line); padding:14px 0 }
@@ -1053,7 +1067,8 @@ R"css(
   .draw-history li { grid-template-columns:1fr 1fr }
 }
 @media(max-width:580px) {
-  .modes { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .kibo-modes { width:100% }
+  .kibo-modes a { flex:auto }
   .modes a { font-size:.88rem; padding:6px 3px }
   .modes a::before { display:none }
   .draw-metrics>div { padding:10px; font-size:.85rem }

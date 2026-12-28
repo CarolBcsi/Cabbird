@@ -675,7 +675,8 @@ public:
             db.Query(begin.c_str());
             auto result = db.Query(sql::save, {s.day, s.region, s.report,
                 std::to_string(s.revision), s.rows, maxReports_, maxBytes_, s.hatchKeys, maxHatches_,
-                std::to_string(Offset(s.region)), firstDay_, extra, early ? "true" : "false"});
+                std::to_string(Offset(s.region)), firstDay_, extra, early ? "true" : "false",
+                s.draft ? "true" : "false"});
             status = std::stoi(PQgetvalue(result.get(), 0, 0));
             db.Query(status == 204 ? "COMMIT" : "ROLLBACK");
         } catch (...) {

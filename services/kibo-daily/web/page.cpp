@@ -11,6 +11,7 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <numeric>
 #include <string>
@@ -30,9 +31,6 @@ using namespace std::string_literals;
 constexpr std::array kinds{"普通", "异色", "闪光", "异色闪光", "星彩", "星彩闪光"};
 constexpr std::array colors{"#8799af", "#168a82", "#f1a029", "#a06bda", "#387ad4", "#e1638e"};
 constexpr std::array grades{"F", "E", "D", "C", "B", "A", "S", "SS", "SSS"};
-constexpr std::array sources{"普通资质", "孵化合计", "捕捉特殊", "特殊新增", "来源待核实", "推定捕捉",
-                             "推定孵化", "遇见特殊", "其他已知获得", "确认捕捉", "确认孵化", "特殊死亡",
-                             "首批遇见", "确认再刷", "全部死亡", "后续初见"};
 constexpr std::array rankings{"有记录的日报", "特殊只数", "特殊只数", "特殊只数", "异色", "闪光",
                               "异色闪光", "星彩", "星彩闪光"};
 
@@ -295,12 +293,26 @@ struct Words {
 
 
 string SourceName(const Filter& f) {
-    if (f.source==13) return Words{f}("记忆拆封","記憶拆封","記憶の開封");
-    if (f.source==12) return Words{f}("抽卡统计","抽卡統計","ガチャ統計");
-    if (f.source == -5) return "已配对原蛋";
-    if (f.source == -6) return "已孵出 · 蛋种未确认";
-    if (f.source == -7) return "推定孵化";
-    return sources[f.source + 4];
+    const Words say{f};
+    switch (f.source) {
+        case 13: return say("记忆拆封","記憶拆封","記憶の開封");
+        case 12: return say("抽卡统计","抽卡統計","ガチャ統計");
+        case -7: return say("推定孵化","推定孵化","孵化推定");
+        case -6: return say("已孵出 · 蛋种未确认","已孵出 · 蛋種未確認","孵化済み・卵不明");
+        case -5: return say("已配对原蛋","已配對原蛋","卵の種類判明");
+        case -4: return say("普通资质","普通資質","通常の資質");
+        case -3: return say("孵化合计","孵化合計","孵化合計");
+        case -2: return say("捕捉特殊","捕捉特殊","特殊の捕獲");
+        case -1: return say("特殊新增","特殊新增","特殊の新規入手");
+        case 0: return say("来源待核实","來源待核實","入手経路未確認");
+        case 1: return say("推定捕捉","推定捕捉","捕獲推定");
+        case 2: return say("推定孵化","推定孵化","孵化推定");
+        case 3: return say("遇见特殊","遇見特殊","特殊との遭遇");
+        case 4: return say("其他已知获得","其他已知獲得","その他の入手");
+        case 7: return say("特殊死亡","特殊死亡","特殊の死亡");
+        case 10: return say("全部死亡","全部死亡","すべての死亡");
+        default: return say.Source(f.source);
+    }
 }
 
 string Scope(const Filter& f) {
@@ -338,10 +350,10 @@ string Opening(const Stats& stats) {
         out += " style=\"--winter:url('" + string(web::artworkHost) + "/img/kv/main.webp')\"";
     }
     out += f.demo ? " class=example>" : ">";
-    out += R"html(<a class=skip href="#view">跳到统计</a>
+    out += R"html(<a class=skip href="#view">)html"+say("跳到统计","跳到統計","集計へ")+R"html(</a>
 <header><div class="wrap topbar"><a class=brand href="#top">)html" +
         Portrait(f, 500023, 42) + R"html(<span>)html"+brand+R"html(</span></a>
-<nav aria-label="本页目录"><a href="#view">总览</a>)html";
+<nav aria-label="本页目录"><a href="#view">)html"+say("总览","總覽","概要")+"</a>";
     if (draws) {
         out+="<a href=#banners>"+(memory ? say("记忆种类","記憶種類","記憶の種類") :
              say("卡池对比","卡池對比","ガチャ別"))+"</a><a href=#draws>"+
@@ -351,18 +363,20 @@ string Opening(const Stats& stats) {
              "</a><a href=#draw-clock>"+say("分时对比","分時對比","時間帯別")+"</a><a href=#draw-days>"+
              say("每日变化","每日變化","日別")+"</a>";
     } else if (f.source == -4) {
-        out += R"html(<a href="#grades">资质</a><a href="#crowns">皇冠</a><a href="#axes">六维</a>)html";
-    } else if (IsHatchSource(f.source)) {
-        out += R"html(<a href="#types">孵化分布</a><a href="#grades">资质</a><a href="#rainbow">彩色词条</a>)html";
-        if (f.source == -5) out += R"html(<a href="#eggs">查蛋</a>)html";
-        out += R"html(<a href="#trend">每日趋势</a>)html";
+        out += "<a href=#grades>"+say("资质","資質","資質")+"</a><a href=#crowns>"+say("皇冠","皇冠","王冠")+
+               "</a><a href=#axes>"+say("六维","六維","6 能力")+"</a>";
     } else {
-        out += R"html(<a href="#types">特殊分布</a>)html";
-        if (f.source == 9) out += "<a href=\"#field\">刷新对照</a>";
-        out += R"html(<a href="#rainbow">彩色词条</a><a href="#grades">资质</a><a href="#trend">每日趋势</a>)html";
+        const bool hatch=IsHatchSource(f.source);
+        out += "<a href=#types>"+(hatch ? say("孵化分布","孵化分佈","孵化の内訳") :
+            say("特殊分布","特殊分佈","特殊の内訳"))+"</a>";
+        if (f.source==9) out+="<a href=#field>"+say("刷新对照","刷新對照","再出現比較")+"</a>";
+        out+="<a href=#grades>"+say("资质","資質","資質")+"</a><a href=#rainbow>"+
+            say("彩色词条","彩色詞條","虹色因子")+"</a>";
+        if (f.source==-5) out+="<a href=#eggs>"+say("查蛋","查蛋","卵の検索")+"</a>";
+        out+="<a href=#trend>"+say("每日趋势","每日趨勢","日別")+"</a>";
     }
     if (HasTimeline(f.source)) out += "<a href=\"#clock\">"+say("分时对比","分時對比","時間帯別")+"</a>";
-    if (!draws) out+=R"html(<a href="#species">物种图鉴</a>)html";
+    if (!draws) out+="<a href=#species>"+say("物种图鉴","物種圖鑑","キボ図鑑")+"</a>";
     out+="<a href=#about>"+say("统计说明","統計說明","集計方法")+"</a></nav>";
     out += "<div class=\"segment language\">";
     for (const char* lang:{"zh-CN","zh-TW","ja-JP"}) {
@@ -386,8 +400,8 @@ string Opening(const Stats& stats) {
     out += R"html(<div class=hero><div class=orbit aria-hidden=true><i></i><i></i></div>
 <div class=night aria-hidden=true><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
 <div class=hero-copy><p class=eyebrow>蓝色星原：旅谣　/　玩家观测</p>
-<h1>)html"+brand+R"html(</h1><p class=origin>)html" + (f.demo ? "模拟日报"s : "玩家匿名日报"s) +
-           R"html(<span>每天 04:00 换日 · 汇总已结束的游戏日</span></p>
+<h1>)html"+brand+R"html(</h1><p class=origin>)html" + (f.demo ? say("模拟日报","模擬日報","サンプル") : say("玩家匿名日报","玩家匿名日報","プレイヤーの匿名集計")) +
+           R"html(<span>)html"+say("每天 04:00 换日 · 汇总已结束的游戏日","每天 04:00 換日 · 彙總已結束的遊戲日","毎日 04:00 更新・前日までの集計")+R"html(</span></p>
 <a class=jump href="#view">)html" + Realm(f) + "　" + Range(f) + R"html( <b aria-hidden=true>↓</b></a></div></div>
 <section id=view class=filters aria-label="选择统计范围">)html";
     const bool hatch = IsHatchSource(f.source);
@@ -407,11 +421,19 @@ string Opening(const Stats& stats) {
         }
         return next;
     };
-    out += "<div class=modes role=group aria-label=\"选择研究方向\">";
-    out += Choice(target(3), say("野外与捕捉","野外與捕捉","野外と捕獲"), !hatch && !draws) + Choice(target(-5), say("孵蛋","孵蛋","孵化"), hatch);
-    out += Choice(target(12),say("抽卡","抽卡","ガチャ"),f.source==12);
-    out += Choice(target(13),say("记忆拆封","記憶拆封","記憶の開封"),memory);
-    out += "</div><div class=\"segment realms\" role=group aria-label=\"服区\">";
+    out += "<div class=modes role=group aria-label=\""+say("选择研究方向","選擇統計類別","統計の種類")+"\">";
+    out += Choice(draws ? target(3) : f,say("奇波","奇波","キボ"),!draws);
+    out += Choice(f.source==12 ? f : target(12),say("抽卡","抽卡","ガチャ"),f.source==12);
+    out += "<a href=\""+Url(memory ? f : target(13),"view")+"\""+(memory ? " aria-current=true"s : ""s)+
+        "><span>"+say("记忆拆封","記憶拆封","記憶の開封")+"<small>"+
+        say("随机获得灵子","隨機獲得靈子","ランダムなアニマ")+"</small></span></a></div>";
+    if (!draws) {
+        out+="<div class=\"segment kibo-modes\" role=group aria-label=\""+
+            say("奇波来源","奇波來源","キボの入手方法")+"\">";
+        out+=Choice(hatch ? target(3) : f,say("野外与捕捉","野外與捕捉","野外と捕獲"),!hatch);
+        out+=Choice(hatch ? f : target(-5),say("孵化","孵化","孵化"),hatch)+"</div>";
+    }
+    out += "<div class=\"segment realms\" role=group aria-label=\""+say("服区","服區","サーバー")+"\">";
     for (const char* code : {"jp", "cn", "global"}) {
         auto next = f;
         next.region = code;
@@ -431,7 +453,7 @@ string Opening(const Stats& stats) {
     latest.day.clear();
     latest.page = 1;
     out += "<a class=text-link href=\"" + Url(latest, "view") + "\">"+say("看最新","看最新","最新")+"</a></form>";
-    out += "<div class=\"segment period\" role=group aria-label=\"统计时长\">";
+    out += "<div class=\"segment period\" role=group aria-label=\""+say("统计时长","統計時長","集計期間")+"\">";
     for (int p : {1, 7, 30, 0}) {
         auto next = f;
         next.period = p;
@@ -442,19 +464,19 @@ string Opening(const Stats& stats) {
     }
     if (draws) return out+"</div></section><div class=scope><strong class=\"region "+f.region+"\">"+
         Realm(f)+"</strong><h2>"+SourceName(f)+"</h2><span class=range>"+Range(f)+"</span></div>";
-    out += "</div><div class=\"segment source\" role=group aria-label=\"来源\">";
+    out += "</div><div class=\"segment source\" role=group aria-label=\""+say("来源","來源","入手経路")+"\">";
     if (hatch) {
         for (int source : {-5, -6, -7})
             out += Choice(target(source), SourceName(target(source)), f.source == source);
         if (f.source == -5)
-            out += "<a href=\"#eggs\" class=text-link>查蛋与物种 ↓</a>";
+            out += "<a href=\"#eggs\" class=text-link>"+say("查蛋与物种","查蛋與物種","卵・キボの検索")+" ↓</a>";
     } else {
         for (int source : {3, -2, 10, -4})
             out += Choice(target(source), SourceName(target(source)), f.source == source);
-        out += Choice(target(9), "刷新对照", f.source == 9, "field");
+        out += Choice(target(9), say("刷新对照","刷新對照","再出現比較"), f.source == 9, "field");
         out += "<details class=precise";
         if (f.source != 3 && f.source != 10 && f.source != 9 && f.source != -2 && f.source != -4) out += " open";
-        out += "><summary>细分来源</summary><div class=segment>";
+        out += "><summary>"+say("细分来源","細分來源","詳細な入手経路")+"</summary><div class=segment>";
         for (int source : {8, 9, 11, 7, 5, 1, 4, 0, -1})
             out += Choice(target(source), SourceName(target(source)), f.source == source);
         out += "</div></details>";
@@ -469,7 +491,7 @@ string Opening(const Stats& stats) {
         out += "<a class=selected href=\"" + Url(reset, "view") + "\" aria-label=\"清除物种筛选，查看全部\">" +
             Portrait(f, f.species, 34) + Name(f, f.species) + (Find(f.species) ? " · " + to_string(f.species) : "") + "　×</a>";
     } else {
-        out += "<a class=text-link href=\"#species\">选物种 ↓</a>";
+        out += "<a class=text-link href=\"#species\">"+say("选物种","選物種","キボを選ぶ")+" ↓</a>";
     }
     out += "<span class=range>" + Range(f) + "</span></div>";
     return out;
@@ -497,6 +519,68 @@ Number Hatched(const Counts& c) {
 
 Number Shiny(const Counts& c) {
     return c.counts[2] + c.counts[3] + c.counts[5];
+}
+
+
+// Wilson score limits for a binomial proportion. They are an uncertainty
+// reference, not a model of soft pity, guarantees or repeated player actions.
+string FrequencyRow(const Words& say,string label,Number hits,Number n) {
+    if (n<=0 || hits<0 || hits>n) return {};
+    constexpr double z=1.959963984540054;
+    const double size=static_cast<double>(n), p=static_cast<double>(hits)/size;
+    const double scale=1+z*z/size;
+    const double center=(p+z*z/(2*size))/scale;
+    const double half=z*std::sqrt((p*(1-p)+z*z/(4*size))/size)/scale;
+    const auto endpoint=[](double x) {
+        if (x>0 && x<0.0001) return "&lt;0.01%"s;
+        if (x<1 && x>0.9999) return "&gt;99.99%"s;
+        return Decimal(std::clamp(x,0.0,1.0)*100,2)+"%";
+    };
+    return "<div><strong>"+label+"</strong><span>"+Format(hits)+" / "+Format(n)+
+        "</span><b>"+Ratio(hits,n)+"</b><small>"+say("95% 参考范围","95% 參考範圍","95% 参考範囲")+
+        " <b>"+endpoint(hits==0 ? 0 : center-half)+" – "+endpoint(hits==n ? 1 : center+half)+"</b></small></div>";
+}
+
+string FrequencyGuide(const Words& say,string rows) {
+    if (rows.empty()) return {};
+    return "<div class=frequency-guide><div>"+rows+"</div><details><summary>"+
+        say("怎样看样本量和参考范围？","怎樣看樣本量和參考範圍？","サンプル数と参考範囲の見方")+
+        "</summary><p class=note>"+say(
+        "命中数 / 有效样本数是参与计算的次数，非独立玩家数。Wilson 95% 参考区间按独立试验估算。同一玩家的多次操作、保底、必出与选择偏差都可能让实际不确定性更大。观测频率不代表官方概率，某时段记录集中也可能因为参与人数更多。",
+        "命中數 / 有效樣本數為參與計算的次數，非獨立玩家數。Wilson 95% 參考區間按獨立試驗估算。同一玩家的多次操作、保底、必出與選擇偏差都可能讓實際不確定性更大。觀測頻率不代表官方機率，某時段記錄集中也可能因參與人數更多。",
+        "分子は該当数、分母は集計対象の回数です。プレイヤー数ではありません。Wilson 法の 95% 区間は独立な試行を仮定します。同じ人の複数回の行動や天井、確定枠、選択の偏りによって不確かさは増します。公式の確率ではありません。特定の時間帯に記録が多いのは、参加者数の違いでも起こります。")+
+        "</p></details></div>";
+}
+
+string KiboFrequency(const Stats& s) {
+    const Words say{s.filter};
+    const int source=s.filter.source;
+    const auto& c=s.total;
+    if (source==-5) {
+        const auto n=Hatched(c);
+        return FrequencyGuide(say,
+            FrequencyRow(say,say("特殊 / 已配对孵化","特殊 / 已配對孵化","特殊 / 卵判明分"),Specials(c),n)+
+            FrequencyRow(say,say("含闪光 / 已配对孵化","含閃光 / 已配對孵化","閃光あり / 卵判明分"),Shiny(c),n));
+    }
+    if (source!=3 && source!=8 && source!=9 && source!=11 && source!=5) return {};
+    const auto n=Specials(c);
+    return FrequencyGuide(say,
+        FrequencyRow(say,say("含闪光 / 本组特殊","含閃光 / 本組特殊","閃光あり / 特殊全体"),Shiny(c),n)+
+        FrequencyRow(say,say("星彩闪光 / 本组特殊","星彩閃光 / 本組特殊","星彩閃光 / 特殊全体"),c.counts[5],n));
+}
+
+string RewardFrequency(const Stats& s) {
+    const auto& f=s.filter;
+    // Selected item counts can omit a suppressed item-day while the banner
+    // denominator still includes it. Never fit an interval to that ratio.
+    if (f.item) return {};
+    const auto& row=s.draws.total;
+    const Words say{f};
+    auto rows=FrequencyRow(say,say("五星 / 已知星级","五星 / 已知星級","★5 / レア度判明分"),
+        row.rarity[4],row.rarity[2]+row.rarity[3]+row.rarity[4]);
+    if (f.source==12) rows+=FrequencyRow(say,
+        say("UP / 可判定的五星","UP / 可判定的五星","PU / 判定可能な★5"),row.featured[2],row.featured[1]+row.featured[2]);
+    return FrequencyGuide(say,std::move(rows));
 }
 
 string HatchOverview(const Stats& s) {
@@ -2085,7 +2169,7 @@ string DrawPage(const Stats& s) {
     const Words say{f};
     const bool memory=f.source==13;
     string out=memory ? MemoryStudy(s) : DrawSelection(s)+DrawOverview(s);
-    if (s.draws.total.pulls) out+=DrawItems(s)+DrawTime(s);
+    if (s.draws.total.pulls) out+=RewardFrequency(s)+DrawItems(s)+DrawTime(s);
     out+="<section id=about class=\"panel about\"><h2>"+say("统计说明","統計說明","集計方法")+"</h2><p>";
     if (memory) {
         out+=say("按本服 04:00 换日。只计确认拆封后获得的灵子，制作或持有未开封的记忆不计。每服每日各组满 5 份日报才公开。候选灵子数量不能推断获得概率。",
@@ -2108,14 +2192,14 @@ string DrawPage(const Stats& s) {
 
 string Notes(const Filter& f) {
     string out = R"html(<section id=about class="panel about"><h2>怎么看这些数字</h2>
-<h3>哪一天算昨天？</h3><p>按游戏服区的 04:00 切日。例如 26 日包含 26 日 04:00 到 27 日 04:00 前。每份日报只含一个档案一个游戏日的汇总。提前结算的日报也要到换日后才计入公开统计。重新开启或恢复联网会补交本机保留的未上传日报，因此历史数字可能增加。相同日报重试不重复计。7 天和 30 天按连续日期累计，同一玩家可以贡献多天。</p>
+<h3>哪一天算昨天？</h3><p>按游戏服区的 04:00 切日。例如 26 日包含 26 日 04:00 到 27 日 04:00 前。每份日报只含一个档案一个游戏日的汇总。当天上传后仍可继续统计。换日后公开最新稿，之后补传的修订会替换同一份日报。重新开启或恢复联网会补交本机保留的未上传日报，因此历史数字可能增加。相同日报重试不重复计。7 天和 30 天按连续日期累计，同一玩家可以贡献多天。</p>
 <h3>为什么遇见、捕捉和目击死亡不能相加？</h3><p>同一只可以先被看见，再被抓到。遇见来自客户端已同步的地图和野外现场，同一轮重复遇见只记一次，当天能核实的新刷新另计。没抓也算。只认出类型的标记先计入遇见总数和对应类型，认出物种后再归入图鉴，不多算一只。击败需要目击死亡，消失、走远、放生都不算。</p>
 <p>新增按入仓单独计数，建立基线前已有的奇波不算。放生和消耗不回减。捕捉包含有回执的确认记录和依据入仓信息推定的记录，可以在细分来源分别看。遇见、捕捉和击败没有逐只配对，不能换算成捕捉成功率。</p>
 <h3>孵蛋分哪几组？</h3><p>只有孵化回执和原蛋能对上，才参与各蛋种的统计。原蛋没有认出的、缺回执只能推定的分别查看。原蛋词缀表示孵化前的条件，和孵出来的闪光彩色因子分开。未读到词缀不算无词缀。游戏写明的物种保底不代表保底闪光。</p>
 <h3>比例的分母是什么？</h3><p>野外类型占比只在五类特殊奇波里计算。全部死亡按普通和特殊分列。普通捕捉单独看资质、皇冠和六维。孵蛋的分母包含本组选中的普通和特殊，每只只归入一类。闪光、异色闪光、星彩闪光相加是带闪光总数。彩色词条比例分别按带彩色因子、读到因子的只数计算，未读不当作没有。</p>
 <p>总只数除以公开日报份数就是平均每份的只数。逐日表换算成每百份。居中的日报按从少到多排列，偶数份取中间靠前的一份。0 只仅表示该日报没有匹配记录。单日同组至少需 5 份日报才公开。物种只按达到门槛的日期计算，分母是这些日期的全部日报。不同组的日期可能不同，不要直接比较跨期覆盖率或相加小计。</p>
 <h3>能推断全服概率吗？</h3><p>这里能比较不同天、物种、蛋种和特殊类型的观测分布。未同步或来不及读取的刷新可能遗漏，多位玩家也可能看见同一只。游玩时长、捕捉选择、蛋的词缀和保底进度都会影响结果。样本再多也不能直接当作全服概率。</p>
-<details><summary>如何停止上传？</summary><p>在蓝源日报的社区统计中关闭自动分享。已接入站点的版本默认开启。每份只上传按日随机编号、版本、日期、服区、分组数量、特征分布、按小时和大世界地图分组的时段数据、刷新观察汇总与按小时分组的抽卡与记忆拆封汇总，不上传账号、昵称、坐标或个体编号。停止后，已计入的匿名汇总会保留。</p></details>
+<details><summary>如何停止上传？</summary><p>在蓝源日报的社区统计中关闭自动分享。已接入站点的版本默认开启。每份只上传按日随机编号、版本、日期、服区、分组数量、特征分布、按小时和大世界地图分组的时段数据、刷新观察汇总、按小时分组的抽卡和记忆拆封汇总，不上传账号、昵称、坐标或个体编号。停止后，已计入的匿名汇总会保留。</p></details>
 <details><summary>图鉴和图片来自哪里？</summary><p>游戏数据以本地已核对的版本为准。图鉴与图片参考
 <a href="https://wiki.biligame.com/ap/%E5%A5%87%E6%B3%A2%E4%B8%80%E8%A7%88" rel=noreferrer>中文 BWIKI</a>、
 <a href="https://promilia.ennead.cc/ja/kibo" rel=noreferrer>日服奇波图鉴</a>和
@@ -2146,6 +2230,7 @@ std::string RenderPage(const Stats& stats) {
         page += ClockStudy(stats);
         page += OutcomeStudy(stats);
         page += Types(stats);
+        page += KiboFrequency(stats);
         if (f.source == -5) page += AffixRows(stats);
         if (!hatch) page += Traits(stats);
     }

@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS kibo_special.snapshots (
 ) WITH (toast_tuple_target = 512, fillfactor = 80);
 ALTER TABLE kibo_special.snapshots ADD COLUMN IF NOT EXISTS receipt bytea, ALTER COLUMN payload DROP NOT NULL;
 ALTER TABLE kibo_special.snapshots ADD COLUMN IF NOT EXISTS awaiting_close boolean NOT NULL DEFAULT false;
+ALTER TABLE kibo_special.snapshots ADD COLUMN IF NOT EXISTS revisable boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS live_payloads ON kibo_special.snapshots(region, game_day, token)
     WHERE payload IS NOT NULL AND NOT changed;
 CREATE INDEX IF NOT EXISTS pending ON kibo_special.snapshots(game_day, region, token) WHERE changed;
@@ -199,21 +200,33 @@ WITH boundary AS MATERIALIZED (
     WHERE p IS NOT NULL
 ), written AS (
     -- An early snapshot stays out of the normal changed queue until rollover.
-    INSERT INTO kibo_special.snapshots AS old (game_day, region, token, revision, payload, changed, awaiting_close)
-    SELECT game_day, $2, token, revision, payload, NOT $13::boolean, $13::boolean FROM admitted
+    INSERT INTO kibo_special.snapshots AS old
+        (game_day, region, token, revision, payload, changed, awaiting_close, revisable)
+    SELECT game_day, $2, token, revision, payload, NOT $13::boolean, $13::boolean, $14::boolean FROM admitted
     WHERE game_day NOT IN (SELECT game_day FROM archived) ORDER BY game_day
     ON CONFLICT (game_day, region, token) DO UPDATE SET
         previous_size = octet_length(old.payload),
+        -- An unpublished draft has contributed nothing. Only a published
+        -- version can be subtracted. Never debit an intermediate revision.
         previous_payload = CASE WHEN old.changed THEN old.previous_payload
-                                WHEN old.payload <> EXCLUDED.payload THEN old.payload END,
-        changed = old.changed OR (old.payload IS NOT NULL AND old.payload <> EXCLUDED.payload),
+                                WHEN old.awaiting_close THEN NULL
+                                WHEN old.payload <> EXCLUDED.payload OR (old.revisable AND NOT EXCLUDED.awaiting_close)
+                                    THEN old.payload END,
+        changed = old.changed OR (NOT old.awaiting_close AND old.payload IS NOT NULL
+                                  AND (old.payload <> EXCLUDED.payload OR
+                                       (old.revisable AND NOT EXCLUDED.awaiting_close))),
+        -- A final post seals the draft once it is published, including a
+        -- replay after a lost 204 (the identical signed pair sums to zero).
+        awaiting_close = old.awaiting_close OR (old.revisable AND NOT EXCLUDED.awaiting_close),
+        revisable = old.revisable AND EXCLUDED.awaiting_close,
         revision = EXCLUDED.revision,
         payload = CASE WHEN old.payload IS NOT NULL THEN EXCLUDED.payload END
-    WHERE (NOT old.awaiting_close AND old.payload IS NOT NULL AND old.revision < EXCLUDED.revision
-           AND old.game_day=(SELECT closed FROM boundary))
-       OR (old.revision = EXCLUDED.revision AND
-           (old.payload = EXCLUDED.payload OR
-            (old.payload IS NULL AND old.receipt = sha256(uuid_send(old.token)||convert_to(EXCLUDED.payload,'UTF8')))))
+    WHERE (NOT EXCLUDED.awaiting_close OR old.revisable=EXCLUDED.revisable) AND (
+           (old.payload IS NOT NULL AND old.revision < EXCLUDED.revision
+            AND (old.revisable OR (NOT old.awaiting_close AND old.game_day=(SELECT closed FROM boundary))))
+        OR (old.revision = EXCLUDED.revision AND
+            (old.payload = EXCLUDED.payload OR
+             (old.payload IS NULL AND old.receipt = sha256(uuid_send(old.token)||convert_to(EXCLUDED.payload,'UTF8'))))))
     RETURNING game_day, previous_size, octet_length(payload) AS bytes
 ), status AS (
     SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM admitted) THEN 422
@@ -257,7 +270,7 @@ WITH clocks AS MATERIALIZED (
            count(*) FILTER (WHERE changed OR awaiting_close) AS n
     FROM kibo_special.snapshots JOIN clocks USING (region)
     WHERE game_day < shifted::date AND (changed OR
-          (payload IS NOT NULL AND NOT changed AND (awaiting_close OR game_day < shifted::date-1)))
+          (payload IS NOT NULL AND NOT changed AND (awaiting_close OR (NOT revisable AND game_day < shifted::date-1))))
     GROUP BY game_day, region, shifted
 ), dates AS (
     SELECT w.*, coalesce(r.packed,false) AS packed
@@ -485,8 +498,9 @@ WITH locked AS MATERIALIZED (
         metrics=ARRAY(SELECT f.metrics[i]+EXCLUDED.metrics[i] FROM generate_subscripts(f.metrics,1) AS i)
 ), cleared AS (
     UPDATE kibo_special.snapshots AS s SET changed=false, awaiting_close=false, previous_payload=NULL, previous_size=NULL,
-        receipt=CASE WHEN $4::boolean OR s.awaiting_close THEN sha256(uuid_send(s.token)||convert_to(s.payload,'UTF8')) END,
-        payload=CASE WHEN NOT $4::boolean AND NOT s.awaiting_close THEN s.payload END
+        receipt=CASE WHEN NOT s.revisable AND ($4::boolean OR s.awaiting_close)
+                     THEN sha256(uuid_send(s.token)||convert_to(s.payload,'UTF8')) END,
+        payload=CASE WHEN s.revisable OR (NOT $4::boolean AND NOT s.awaiting_close) THEN s.payload END
     WHERE s.game_day = $1::date AND s.region = $2 AND s.token = ANY(ARRAY(SELECT token FROM picked))
     RETURNING 1
 )
@@ -507,7 +521,7 @@ FROM (SELECT 1) AS root LEFT JOIN (
 inline constexpr char expire[] = R"sql(
 WITH folded AS (
     SELECT ctid AS row_id FROM kibo_special.snapshots
-    WHERE game_day=$1::date AND region=$2 AND payload IS NOT NULL AND NOT changed AND NOT awaiting_close
+    WHERE game_day=$1::date AND region=$2 AND payload IS NOT NULL AND NOT changed AND NOT awaiting_close AND NOT revisable
     ORDER BY token LIMIT 4096 FOR UPDATE
 )
 UPDATE kibo_special.snapshots s SET

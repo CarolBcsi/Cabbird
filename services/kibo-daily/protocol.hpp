@@ -29,6 +29,7 @@ struct Snapshot {
     std::string rows;
     std::string hatchKeys;
     std::int64_t dayNumber{};
+    bool draft{}; // /early mode=1, may be revised after rollover
 };
 
 inline int ParseNumber(std::string_view value, int min, int max) {
@@ -425,7 +426,7 @@ inline std::vector<Snapshot> ParseSubmission(std::string_view body, bool early =
             throw InvalidRequest{};
         return true;
     };
-    const auto root = Json::parse(body, validate, false);
+    auto root = Json::parse(body, validate, false);
     if (!root.contains("v") || !root.contains("region") || !root["region"].is_string())
         throw InvalidRequest{};
     Integer(root["v"], 2, 2);
@@ -433,7 +434,14 @@ inline std::vector<Snapshot> ParseSubmission(std::string_view body, bool early =
     CheckRegion(region);
     std::vector<Snapshot> reports;
     if (!root.contains("days")) {
+        const bool draft=root.contains("mode");
+        if (draft) {
+            if (!early) throw InvalidRequest{};
+            Integer(root["mode"],1,1);
+            root.erase("mode");
+        }
         reports.push_back(ParseReport(root, region, false));
+        reports.back().draft=draft;
     } else {
         if (early) throw InvalidRequest{};
         const auto& days = root["days"];
