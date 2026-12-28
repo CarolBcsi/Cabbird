@@ -26,6 +26,32 @@ inline int Id(const Value& v) {
     return v.get<int>();
 }
 
+// The repository publishes gachaName as a text key, not as a user-visible
+// name. A timelimit is another table's numeric key, not a Unix timestamp.
+inline bool UpdatePools(Directory& d, std::string_view region, std::string_view body) {
+    if ((region!="jp" && region!="cn") || body.empty() || body.size()>1024*1024) return false;
+    const auto doc=Value::parse(body,nullptr,false);
+    if (!doc.is_object()) return false;
+    std::map<int,PoolLabel> fresh;
+    try {
+        if (doc.at("name")!="gacha") return false;
+        const auto& names=doc.at("texts").at(region=="jp" ? "ja-JP" : "zh-CN");
+        const auto& rows=doc.at("rows");
+        if (!names.is_object() || !rows.is_array() || rows.empty() || rows.size()>1024) return false;
+        for (const auto& row:rows) {
+            const int id=Id(row.at("gachaId")), type=Id(row.at("gachaType"));
+            const auto key=row.at("gachaName").get<std::string>();
+            if (!id || !type || type>32765 || key.empty() || key.size()>20 ||
+                key.find_first_not_of("0123456789")!=std::string::npos) return false;
+            auto name=names.at(key).get<std::string>();
+            if (!Label(name) || !fresh.emplace(id,PoolLabel{type,std::move(name)}).second) return false;
+        }
+    } catch (const Value::exception&) { return false; }
+    auto& target=region=="jp" ? d.jpPools : d.cnPools;
+    for (auto& [id,row]:fresh) target.insert_or_assign(id,std::move(row));
+    return true;
+}
+
 inline bool UpdateJapanese(Directory& d, std::string_view html) {
     const auto begin = html.find("{&quot;kibo&quot;:[1,");
     if (begin == html.npos) return false;

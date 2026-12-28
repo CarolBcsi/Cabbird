@@ -1727,13 +1727,19 @@ const catalog::DrawName* DrawLabel(int kind,int id) {
     return nullptr;
 }
 
-string DrawName(const Words& say,int kind,int id) {
+string DrawName(const Words& say,int kind,int id,int poolType=0) {
     if (!id) {
         if (kind==-2) return say("全部类型","全部類型","すべての種類");
         if (kind==-1) return say("全部卡池","全部卡池","すべてのガチャ");
         if (kind==1) return say("角色","角色","キャラ");
         if (kind==9) return say("灵子","靈子","アニマ");
         return say("全部物品","全部物品","すべての報酬");
+    }
+    if (kind==-1 && say.f.directory) {
+        const int type=poolType ? poolType : say.f.gachaType;
+        const auto live=say.f.directory->PoolName(say.f.region,type,id);
+        if (!live.empty() && (!DrawLabel(kind,id) ||
+                (say.f.region=="cn" && say.f.language=="zh-CN"))) return Escape(live);
     }
     if (const auto* label=DrawLabel(kind,id)) {
         const auto name=say.f.language=="ja-JP" ? label->ja : say.f.language=="zh-TW" ? label->tw : label->zh;
@@ -1817,7 +1823,7 @@ string DrawSelection(const Stats& s) {
             next.pool=row.pool;
             out+="<article"+(f.pool==row.pool && f.gachaType==row.type?" class=chosen"s:""s)+">"+
                 "<a href=\""+Url(next,"draws")+"\"><small>"+DrawName(say,-2,row.type)+"</small><strong>"+
-                DrawName(say,-1,row.pool)+" ›</strong><span>"+Format(row.pulls)+
+                DrawName(say,-1,row.pool,row.type)+" ›</strong><span>"+Format(row.pulls)+
                 (f.category ? " / "+Format(row.denominator)+say(" 抽"," 抽"," 回")+" · "+Ratio(row.pulls,row.denominator) :
                  say(" 抽 · "," 抽 · "," 回・")+Format(row.reports)+say(" 份日报"," 份日報"," 件の日報"))+"</span><span>SSR "+
                 Format(row.rarity[4])+" · "+Ratio(row.rarity[4],row.pulls)+"</span></a>";
@@ -1826,10 +1832,14 @@ string DrawSelection(const Stats& s) {
                 next.from=string(label->start.substr(0,10));
                 next.day=std::min(string(label->end.substr(0,10)),s.lastClosedDay);
                 next.period=0;
-                out+="<small>"+Escape(label->start)+" – "+Escape(label->end)+"</small>";
+                out+="<small>"+say("活动期","活動期","開催期間")+" "+Escape(label->start)+" – "+Escape(label->end)+"</small>";
                 if (next.from<=next.day)
                     out+="<a class=text-link href=\""+Url(next,"draws")+"\">"+
                         say("看活动期间","看活動期間","開催期間で見る")+"</a>";
+            } else if (!row.firstObserved.empty()) {
+                out+="<small>"+say("本次公开记录","本次公開記錄","集計対象日")+" "+Escape(row.firstObserved);
+                if (row.lastObserved!=row.firstObserved) out+=" – "+Escape(row.lastObserved);
+                out+="</small>";
             }
             out+="</article>";
         }

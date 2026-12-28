@@ -81,6 +81,18 @@ class Index {
                                            std::move(thumb), row.at(5).get<bool>()});
             }
             d->japaneseIndex = cache.at("hasJP").get<bool>();
+            if (cache.contains("pools")) {
+                const auto& pools=cache.at("pools");
+                if (!pools.is_array() || pools.size()>2048) return;
+                for (const auto& p:pools) {
+                    const auto region=p.at(0).get<std::string>();
+                    const int id=Id(p.at(1)), type=Id(p.at(2));
+                    auto name=p.at(3).get<std::string>();
+                    if ((region!="jp" && region!="cn") || !type || type>32765 || !id || !Label(name)) return;
+                    auto& labels=region=="jp" ? d->jpPools : d->cnPools;
+                    labels.emplace(id,PoolLabel{type,std::move(name)});
+                }
+            }
             const auto time = Clock::from_time_t(cache.at("checked").get<std::time_t>());
             current_ = std::move(d);
             if (time <= Clock::now()) next_ = time + Hours{24};
@@ -93,6 +105,9 @@ class Index {
         auto& rows = data["names"] = Value::array();
         for (auto& [id, row] : d.rows)
             rows.push_back(Value::array({id, row.zh, row.ja, row.portrait, row.thumb, row.wiki}));
+        auto& pools=data["pools"]=Value::array();
+        for (const auto& [id,p]:d.jpPools) pools.push_back(Value::array({"jp",id,p.type,p.name}));
+        for (const auto& [id,p]:d.cnPools) pools.push_back(Value::array({"cn",id,p.type,p.name}));
         auto tmp = path_;
         tmp += ".new";
         std::ofstream output(tmp, std::ios::trunc);
@@ -118,7 +133,13 @@ class Index {
                 if (stop.stop_requested()) return;
                 const bool cn = UpdateChinese(*next, Fetch(
                     "https://wiki.biligame.com/ap/%E5%A5%87%E6%B3%A2%E4%B8%80%E8%A7%88"));
-                if (!jp || !cn || !zhWiki || !jaWiki)
+                if (stop.stop_requested()) return;
+                const bool jpPools=UpdatePools(*next,"jp",Fetch(
+                    "https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/JP/tables/gacha.json"));
+                if (stop.stop_requested()) return;
+                const bool cnPools=UpdatePools(*next,"cn",Fetch(
+                    "https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/CN/tables/gacha.json"));
+                if (!jp || !cn || !zhWiki || !jaWiki || !jpPools || !cnPools)
                     std::cerr << "Kibo directory: retaining previous labels for unavailable sources.\n";
                 Save(*next);
                 std::lock_guard guard(mutex_);

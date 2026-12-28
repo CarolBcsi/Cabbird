@@ -18,11 +18,24 @@ struct Entry {
     bool wiki{};
 };
 
+struct PoolLabel {
+    int type{};
+    std::string name;
+};
+
 // An independent, optional label index. It has no authority over the protocol,
 // species classification, loot tables, statistics or the client's Profile.
 struct Directory {
     std::map<int, Entry> rows;
     bool japaneseIndex{};
+    std::map<int,PoolLabel> jpPools, cnPools;
+
+    std::string_view PoolName(std::string_view region, int type, int id) const {
+        if (region!="jp" && region!="cn") return {};
+        const auto& labels=region=="jp" ? jpPools : cnPools;
+        const auto it=labels.find(id);
+        return it!=labels.end() && it->second.type==type ? std::string_view(it->second.name) : std::string_view{};
+    }
 
     const Entry* Lookup(int id) const {
         const auto found = rows.find(id);

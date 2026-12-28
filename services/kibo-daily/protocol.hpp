@@ -584,6 +584,10 @@ inline void to_json(Json& j,const DrawGroup& g) {
        {"rarity",g.rarity},{"featured",g.featured},{"intervals",g.intervals},{"gapSum",g.gapSum}};
     if (g.hour>=0) j["hour"]=g.hour;
     if (!g.day.empty()) j["day"]=g.day;
+    if (!g.firstObserved.empty()) {
+        j["firstObserved"]=g.firstObserved;
+        j["lastObserved"]=g.lastObserved;
+    }
 }
 
 inline std::string DescribeDraws(const Stats& s) {

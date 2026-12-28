@@ -137,6 +137,7 @@ inline bool HasTimeline(int source) {
 struct DrawGroup {
     int type{}, pool{}, category{}, item{}, hour{-1};
     std::string day;
+    std::string firstObserved, lastObserved; // selected, published days only, not an event schedule
     std::int64_t reports{}, pulls{}, denominator{};
     std::array<std::int64_t,5> rarity{}; // unknown, 1, R (3★), SR (4★), SSR (5★)
     std::array<std::int64_t,3> featured{}; // not classified, lost, featured
