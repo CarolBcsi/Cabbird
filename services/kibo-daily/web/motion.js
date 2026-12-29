@@ -238,9 +238,69 @@
     project(root,frames,root.querySelector('#auto-focus'),6000);
   }
 
+  // Keep the native navigation and submit buttons intact. Only paint a
+  // wait state if the request outlasts a tap. A returned page clears it.
+  const search='form:is(.atlas-search,.cal,.lookup,.incubator,.draw-dates),.atlas-finder form';
+  let pending,late,stale;
+  function idle() {
+    clearTimeout(late);
+    clearTimeout(stale);
+    pending?.remove();
+    pending=null;
+  }
+  document.addEventListener('submit',e=>{
+    idle();
+    if (!e.target.matches(search) || calm.matches) return;
+    const b=e.submitter||e.target.querySelector('button:not([type=button])');
+    if (!b) return;
+    late=setTimeout(()=>{
+      if (e.defaultPrevented || calm.matches || document.hidden) return;
+      pending=document.createElement('i');
+      pending.className='turning-page';
+      pending.setAttribute('aria-hidden','true');
+      b.append(pending);
+      stale=setTimeout(idle,9000);
+    },160);
+  });
+  window.addEventListener('pageshow',idle);
+  window.addEventListener('pagehide',idle);
+  window.addEventListener('focus',idle);
+  document.addEventListener('input',idle);
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')idle();});
+
+  // A single-column stack, only while the entire illustration, credits and
+  // actions fit. Long translations, enlarged text and keyboard navigation
+  // retain the ordinary document flow.
+  for (const pile of all('.plans.team,.plans.build')) {
+    const cards=Array.from(pile.children);
+    if (cards.length<2 || !window.ResizeObserver || !CSS.supports('overflow','clip')) continue;
+    for (const card of cards) {
+      const frame=document.createElement('div');
+      frame.className='page-track';
+      card.before(frame);
+      frame.append(card);
+    }
+    const measure=()=>{
+      const fits=!calm.matches && cards.every(card=>
+        card.offsetWidth>pile.clientWidth*.94 && card.offsetHeight<innerHeight-230);
+      pile.classList.toggle('layered',fits);
+    };
+    const sizes=new ResizeObserver(measure);
+    for(const card of cards)sizes.observe(card);
+    window.addEventListener('resize',measure,{passive:true});
+    calm.addEventListener('change',measure);
+    measure();
+  }
+
   // Keep the game scene and the link available when an external site
   // declines a thumbnail. Only use the server-paired second photo.
-  all('.still img,.atlas img').forEach(img=>{
+  all('.still img,.atlas img,.egg-tile img,.breeder img,.recent-post-item img').forEach(img=>{
+    if (!img.complete && !calm.matches) {
+      const done=()=>img.classList.remove('unfolding-image');
+      img.addEventListener('load',done,{once:true});
+      img.addEventListener('error',done,{once:true});
+      img.classList.add('unfolding-image');
+    }
     const fallback=()=>{
       const url=img.dataset.altSrc;
       if(!url) return img.classList.add('missing');
@@ -768,7 +828,7 @@
   }
 
   const surface = '.orbit,.hour-chart,.tile,.reel,.recent-post-item,.site-page,#page-header.post-bg,' +
-    '.archive-cover,.slide,.home-center-left,.landscape,.metric,.notice-lead,.plates a,.egg-tile,.atlas-card,.atlas-focus';
+    '.archive-cover,.slide,.home-center-left,.landscape,.metric,.notice-lead,.plates a,.egg-tile,.atlas-card,.atlas-focus,.dock details>div,.atlas-finder,.forge-face';
   let active, column, cells = [], frame = 0, x, y;
 
 

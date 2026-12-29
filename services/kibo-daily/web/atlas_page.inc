@@ -263,6 +263,7 @@ struct AtlasView {
 #include "atlas_strategy.inc"
 #include "atlas_field_view.inc"
 #include "atlas_pet_view.inc"
+#include "atlas_workshop_view.inc"
 #include "atlas_library_view.inc"
 #include "atlas_journey_view.inc"
 #include "atlas_reading.inc"

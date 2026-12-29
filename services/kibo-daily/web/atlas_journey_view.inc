@@ -361,6 +361,20 @@
             }
         }
         if (all) return Cards(book,cards);
+        if (!f.reference.empty() && cards.empty()) {
+            const bool tier=f.reference.starts_with("rank-");
+            if (tier && book=="stage") {
+                const auto feed=lang==3?journey::TierEN:journey::TierJP;
+                if (!data.journey.shelf[feed])
+                    return "<p class=atlas-meta>"+say(
+                        "分档掉落还没有同步到本站。可先查关卡列表或来源站，稍后再试。",
+                        "分檔掉落還沒有同步到本站。可先查關卡列表或來源站，稍後再試。",
+                        "難易度別の報酬はまだ同期されていません。先に一覧か出典をご覧ください。")+
+                        "</p><nav class=atlas-links>"+Choice(AtlasUrl(f,book),Label(book),false)+
+                        Outbound(string(journey::sources[feed].url),"Ennead ↗")+
+                        Choice(AtlasUrl(f,book,0,true),say("重新查看","重新檢視","再表示"),false)+"</nav>";
+            }
+        }
         if (!found) {
             string links;
             for (std::size_t i=0;i<journey::Count;++i) {

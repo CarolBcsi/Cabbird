@@ -405,9 +405,10 @@ int Run() {
             field ? collection=="kibo" || collection=="item" || collection=="egg" || collection=="place" :
             book=="team" ? collection=="lead" || collection=="full" || collection=="partner" :
             book=="home" ? collection=="staff" || collection=="job" || collection=="priority" :
-            book=="build" ? false : collection=="wiki" || collection=="guide" || collection=="table";
+            book=="build" ? false : collection=="wiki" || collection=="guide" || collection=="table" ||
+            (collection=="hub" && (book=="gear" || book=="item"));
         if ((!collection.empty() && !validList) ||
-            (!reference.empty() && (entry || (collection!="wiki" && collection!="guide"))) ||
+            (!reference.empty() && (entry || (collection!="wiki" && collection!="guide" && collection!="hub"))) ||
             reference.size()>160 || std::any_of(reference.begin(),reference.end(),
                 [](unsigned char c){return c<32 || c==127 || c=='<' || c=='>'; })) throw InvalidRequest{};
         if (!reference.empty()) {

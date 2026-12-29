@@ -220,7 +220,8 @@
             auto name=p.fields[j];
             if (name.empty() || name=="—") continue;
             auto content=Escape(name);
-            if (j) for (auto source:{"table","guide","wiki"}) {
+            if (!j) content=SetChoice(name);
+            if (j) for (auto source:{"table","guide","wiki","hub"}) {
                 auto& sheet=Sheet(source)[library::Gear];
                 if (!sheet) continue;
                 int target=0;

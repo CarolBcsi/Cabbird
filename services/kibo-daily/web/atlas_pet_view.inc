@@ -41,11 +41,13 @@
     }
     bool Japanese() const { return lang==2 || (lang==3 && f.region=="jp"); }
     const library::Shelf& Sheet(string_view name) const {
+        if (name=="hub") return data.workshop.pages;
         if (name=="guide") return data.library.guide[lang==2];
         if (name=="wiki") return data.library.wiki[lang];
         return data.library.game[Japanese()];
     }
     string SheetName(string_view name) const {
+        if (name=="hub") return "AzuPro Hub · 简中";
         if (name=="guide") return lang==2 ? "Ennead · 日本語" : "Ennead · EN";
         if (name=="wiki") return "Wiki · "+language;
         return Japanese() ? "JP · 日本語" : lang==1 ? "CN · 繁體轉寫" : "CN · 简中";
@@ -58,7 +60,7 @@
     }
     string SheetMenu(library::Kind k,const string& which) const {
         string out;
-        for (auto name:{"table","guide","wiki"}) {
+        for (auto name:{"table","guide","wiki","hub"}) {
             const auto& source=Sheet(name)[k];
             if (!source && name!=which) continue;
             auto next=f;
@@ -97,8 +99,11 @@
     }
     string IconPath(library::Kind k,int id,const library::Row& row) const {
         if (!f.directory) return {};
+        if (journey::KitchenPhoto(row.icon)) return string(web::workshop::media)+row.icon;
         if (auto* r=library::Find(Sheet("guide"),k,id);r && !r->icon.empty())
             return string(web::guideHost)+r->icon;
+        if (auto* alt=library::Find(Sheet("hub"),k,id);alt && !alt->icon.empty())
+            return string(web::workshop::media)+alt->icon;
         if (!row.slug.empty() && !row.icon.empty()) return string(web::guideHost)+row.icon;
         return {};
     }

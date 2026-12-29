@@ -18,7 +18,7 @@
         auto which=f.collection.empty() || f.book=="all" ? Primary(k) : f.collection;
         if (f.collection.empty() && (!Sheet(which)[k] ||
                 (f.entry && !library::Find(Sheet(which),k,f.entry)))) {
-            for (auto other:{"table","guide","wiki"}) {
+            for (auto other:{"table","guide","wiki","hub"}) {
                 if (Sheet(other)[k] && (!f.entry || library::Find(Sheet(other),k,f.entry))) {
                     which=other;
                     break;
@@ -39,7 +39,7 @@
             }
             if (!row) return lead+Empty();
             library::Row translated;
-            if (lang==1 && which=="table") {
+            if (lang==1 && (which=="table" || which=="hub")) {
                 translated=*row;
                 translated.name=TitleFor(k,id,*row);
                 translated.category=Ink(row->category);
@@ -136,30 +136,48 @@
             if (!originals.empty()) out+="<details class=atlas-skill><summary>"+
                 say("对照各站原文","對照各站原文","各サイトの原文と比較")+
                 "</summary><div class=atlas-aliases>"+originals+"</div></details>";
-            if (k==library::Item || k==library::Gear) out+=JourneyRelations(key,id,row->name);
+            if (k==library::Item || k==library::Gear) {
+                out+=Workshop(k,id,*row,which);
+                out+=JourneyRelations(key,id,row->name);
+            }
             if (k==library::Factor) out+=BreedingGuide();
             if (k==library::Talent) out+=WorkLinks(row->category);
             return out;
         }
         std::vector<Card> list;
+        const bool byTag=which=="hub" && !f.q.empty() && Categories(k).contains(f.q);
         auto card=[&](const library::Row& row,int id,string_view ref) {
-            auto name=lang==1 && which=="table" ? TitleFor(k,id,row) : row.name;
+            if (byTag && !InTag(row,f.q)) return;
+            auto name=lang==1 && (which=="table" || which=="hub") ? TitleFor(k,id,row) : row.name;
             if (!Match(name) && !Match(row.name) && !Match(row.category) && !Match(row.effect) && !Match(ref) &&
                 (!id || !Match(to_string(id)))) {
                 bool found=false;
                 for (const auto* records:{&data.library.game,&data.library.guide})
                     for (const auto& shelf:*records)
                         if (auto* r=library::Find(shelf,k,id);r && Match(r->name)) found=true;
-                if (!found) return;
+                if (!found && !HubMatch(k,id)) return;
             }
             auto meta=which=="table" ? Ink(row.category) : row.category;
             if (k==library::Talent) meta+=" · Lv."+to_string(row.rank);
             else if (id) meta+=(meta.empty() ? "" : " · "s)+"#"+to_string(id);
+            if (which=="hub") meta=to_string(row.rank)+"★ · "+Ink(meta);
             if (meta.empty()) meta=SheetName(which);
             list.push_back({Link(key,id,which,ref),name,meta,Photo(IconPath(k,id,row))});
         };
         for (const auto& [id,row]:sheet->rows) card(row,id,{});
         for (const auto& [ref,row]:sheet->notes) card(row,0,ref);
+        if (f.book=="all" && !query.empty() && (k==library::Item || k==library::Gear)) {
+            const auto& hub=Sheet("hub")[k];
+            if (hub) {
+                auto primary=which;
+                which="hub";
+                for (const auto& [id,row]:hub->rows) if (!sheet->rows.contains(id)) card(row,id,{});
+                for (const auto& [ref,row]:hub->notes) card(row,0,ref);
+                which=primary;
+            }
+        }
+        if (f.book!="all" && which=="hub") lead+=HubTopics(k);
+        if (f.book!="all" && k==library::Gear && which!="hub") lead+=SetPicker();
         if (f.book!="all" && k==library::Factor) lead+=BreedingGuide();
         if (f.book!="all" && k==library::Talent) lead+=WorkLinks();
         return lead+Cards(key,list);
