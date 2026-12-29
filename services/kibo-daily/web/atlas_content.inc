@@ -1,6 +1,7 @@
 
     string Content() const {
         if (Strategy()) return Strategies();
+        if (journey::Supports(f.book)) return Journeys(f.book);
         if (f.book=="field") return Fields();
         if (f.book=="codes") return web::codes::Render(data.codes,f.region,language,f.q);
         if (f.book=="guides") return ReadRoom();
@@ -13,12 +14,14 @@
         auto out=Pets()+Heroes(false)+Heroes(true);
         for (auto topic : {library::Egg,library::Talent,library::Factor,library::Item,library::Gear})
             out+=BookRows(topic);
+        for (auto book:{"stage","food","reading","trade","ranch","blessing"}) out+=Journeys(book);
         out+=Badges()+SearchPlans()+ReadRoom(true);
         return out.empty() ? Empty() : out;
     }
     string ReturnPath() const {
         auto list=f;
         list.reference.clear();
+        if (journey::Supports(f.book)) list.collection.clear();
         list.entry=0;
         list.atlasPick=0;
         if (f.atlasPick<0) {

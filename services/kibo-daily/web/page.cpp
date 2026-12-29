@@ -794,6 +794,20 @@ void TranslateAtlas(Filter& next, string_view edition) {
     next.edition=edition;
     if (edition!="en-US") next.language=edition;
     if (previous==edition) return;
+    if (web::journey::Supports(next.book)) {
+        // Keep a detail only if the destination actually publishes its key.
+        bool found=false;
+        if (next.directory) for (std::size_t i=0;i<web::journey::Count;++i) {
+            if (!web::journey::Available(i,edition) || web::journey::sources[i].book!=next.book ||
+                (next.collection=="wiki")!=(i<=web::journey::StageEN)) continue;
+            if (const auto& chapter=next.directory->journey.shelf[i])
+                for (const auto& row:chapter->rows) if (row.key==next.reference) found=true;
+        }
+        if (!found && !next.reference.empty()) {
+            next.reference.clear();next.collection.clear();next.page=1;next.q.clear();
+        }
+        next.atlasPick=0;
+    }
     if (next.collection=="guide" && next.reference.empty()) next.collection.clear();
     if (next.collection=="wiki" && next.book=="factor" && !next.reference.empty()) {
         auto reference=std::exchange(next.reference,{});

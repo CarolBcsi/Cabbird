@@ -1,0 +1,138 @@
+#pragma once
+
+#include "atlas_tactics.hpp"
+
+namespace kibo::web::journey {
+using library::Json;
+using library::Text;
+using library::View;
+using library::detail::Plain;
+
+// Public reference pages, in the language in which their names are printed.
+// Indexes are cache keys. Append a feed instead of renumbering a saved feed.
+enum Feed { StageCN,StageTW,StageJP,StageEN,Routes,FoodCN,FoodJP,FoodEN,
+            LibraryJP,LibraryEN,StarsJP,StarsEN,GoodsJP,GoodsEN,RanchJP,RanchEN,FoodBW,Count };
+struct Source {
+    View book,locale,url;
+    std::size_t minimum;
+};
+inline constexpr std::array<Source,Count> sources{{
+    {"stage","zh-CN","https://azurpromiliawiki.net/zh-cn/stages/",95},
+    {"stage","zh-TW","https://azurpromiliawiki.net/zh-tw/stages/",95},
+    {"stage","ja-JP","https://azurpromiliawiki.net/ja/stages/",95},
+    {"stage","en-US","https://azurpromiliawiki.net/en/stages/",95},
+    {"stage","zh-CN","https://azuprohub.com/zh-cn/stages/",9},
+    {"food","zh-CN","https://azuprohub.com/zh-cn/cuisine/",60},
+    {"food","ja-JP","https://promilia.ennead.cc/ja/food",68},
+    {"food","en-US","https://promilia.ennead.cc/food",68},
+    {"reading","ja-JP","https://promilia.ennead.cc/ja/library",80},
+    {"reading","en-US","https://promilia.ennead.cc/library",80},
+    {"blessing","ja-JP","https://promilia.ennead.cc/ja/star-blessings",66},
+    {"blessing","en-US","https://promilia.ennead.cc/star-blessings",66},
+    {"trade","ja-JP","https://promilia.ennead.cc/ja/sell-goods",360},
+    {"trade","en-US","https://promilia.ennead.cc/sell-goods",360},
+    {"ranch","ja-JP","https://promilia.ennead.cc/ja/ranch",18},
+    {"ranch","en-US","https://promilia.ennead.cc/ranch",18},
+    {"food","zh-CN","https://wiki.biligame.com/ap/%E6%96%99%E7%90%86%E5%9B%BE%E9%89%B4",65}
+}};
+
+inline bool Available(std::size_t i,View edition) {
+    return sources.at(i).locale==edition || (edition=="zh-TW" && (i==Routes || i==FoodCN || i==FoodBW));
+}
+inline bool Supports(View book) {
+    return std::any_of(sources.begin(),sources.end(),[&](const auto& f){return f.book==book;});
+}
+
+// No external markup, open-ended URLs, client identifiers or private game
+// inputs are stored here. A reference is a public article key, never a UID.
+enum Role { Note,Material,Equipment,Enemy,Partner,Character,Meal,Volume,Stock };
+struct Detail {
+    Text section,label,value;
+    int role{},id{};
+};
+struct Entry {
+    Text key,title,group,tag,icon,slug;
+    std::vector<Detail> details;
+};
+struct Chapter {
+    std::vector<Entry> rows;
+    std::int64_t checked{};
+};
+using Part=std::shared_ptr<const Chapter>;
+struct Book { std::array<Part,Count> shelf; };
+inline bool KitchenPhoto(View icon) {
+    return icon.starts_with("/s_") && icon.find("/reference-")!=icon.npos && icon.ends_with(".webp") &&
+        icon.size()<=130 && icon.find("..")==icon.npos && std::count(icon.begin(),icon.end(),'/')==2 &&
+        icon.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789/_-.")==icon.npos;
+}
+inline bool WikiPhoto(View s) {
+    return s.starts_with("/images/ap/") && s.ends_with(".png") && s.size()<100 &&
+        s.find("..")==s.npos && std::count(s.begin(),s.end(),'/')==5 &&
+        s.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789/_.-")==s.npos;
+}
+inline bool Safe(const Entry& e) {
+    if (e.key.empty() || e.title.empty() || !Plain(e.key,150) || !Plain(e.title,220) ||
+        !Plain(e.group,210) || !Plain(e.tag,320) || (!library::detail::Icon(e.icon) && !KitchenPhoto(e.icon) && !WikiPhoto(e.icon)) ||
+        (!e.slug.empty() && !library::detail::Slug(e.slug)) || e.details.empty() || e.details.size()>256) return false;
+    for (const auto& r:e.details)
+        if (!Plain(r.section,180) || !Plain(r.label,320) || !Plain(r.value,620) ||
+            (r.label.empty() && r.value.empty()) || r.role<Note || r.role>Stock ||
+            r.id<0 || r.id>999999999) return false;
+    return true;
+}
+inline bool Complete(std::size_t i,const Chapter& c,const Part& previous={}) {
+    if (c.rows.size()<sources.at(i).minimum || c.rows.size()>4096 || c.checked<=0 ||
+        (previous && c.rows.size()*10<previous->rows.size()*9)) return false;
+    std::set<View> unique;
+    for (const auto& e:c.rows)
+        if (!Safe(e) || !unique.insert(e.key).second) return false;
+    return true;
+}
+inline Text ReadLink(std::size_t i,const Entry& e) {
+    Text url(sources.at(i).url);
+    if (e.slug.empty()) return url;
+    if (i==Routes) return url+"#"+e.slug;
+    if (i==FoodCN) return url+"#catalog-"+e.slug;
+    if (i==LibraryJP || i==LibraryEN || i==StarsJP || i==StarsEN) return url+"/"+e.slug;
+    if (i==GoodsJP || i==GoodsEN || i==FoodJP || i==FoodEN) {
+        url.erase(url.rfind('/'));
+        return url+"/items/"+e.slug;
+    }
+    return url;
+}
+
+inline void to_json(Json& j,const Detail& r) {
+    j=Json::array({r.section,r.label,r.value,r.role,r.id});
+}
+inline void from_json(const Json& j,Detail& r) {
+    j.at(0).get_to(r.section);j.at(1).get_to(r.label);j.at(2).get_to(r.value);
+    j.at(3).get_to(r.role);j.at(4).get_to(r.id);
+}
+inline void to_json(Json& j,const Entry& e) {
+    j=Json::array({e.key,e.title,e.group,e.tag,e.icon,e.slug,e.details});
+}
+inline void from_json(const Json& j,Entry& e) {
+    j.at(0).get_to(e.key);j.at(1).get_to(e.title);j.at(2).get_to(e.group);
+    j.at(3).get_to(e.tag);j.at(4).get_to(e.icon);j.at(5).get_to(e.slug);
+    j.at(6).get_to(e.details);
+}
+inline Json Save(const Book& book) {
+    Json out=Json::array();
+    for (const auto& s:book.shelf)
+        out.push_back(s ? Json::array({s->checked,s->rows}) : Json(nullptr));
+    return out;
+}
+inline bool Restore(Book& book,const Json& data,std::int64_t now) {
+    if (!data.is_array()) return false;
+    bool fresh=true;
+    for (std::size_t i=0;i<Count;++i) try {
+        const auto& section=data.at(i);
+        auto part=std::make_shared<Chapter>();
+        section.at(0).get_to(part->checked);
+        section.at(1).get_to(part->rows);
+        if (part->checked>now || !Complete(i,*part)) {fresh=false;continue;}
+        book.shelf[i]=std::move(part);
+    } catch (const Json::exception&) {fresh=false;}
+    return fresh;
+}
+} // namespace kibo::web::journey

@@ -200,11 +200,17 @@
   }
 
   // Keep the game scene and the link available when an external site
-  // declines a thumbnail. No retry, cross-origin canvas or substitute URL.
-  all('.still img').forEach(img=>{
-    const fallback=()=>img.classList.add('missing');
-    img.addEventListener('error',fallback,{once:true});
+  // declines a thumbnail. Only use the server-paired second photo.
+  all('.still img,.atlas img').forEach(img=>{
+    const fallback=()=>{
+      const url=img.dataset.altSrc;
+      if(!url) return img.classList.add('missing');
+      delete img.dataset.altSrc;
+      img.addEventListener('error',()=>img.classList.add('missing'),{once:true});
+      img.src=url;
+    };
     if (img.complete && !img.naturalWidth) fallback();
+    else img.addEventListener('error',fallback,{once:true});
   });
 
   // Flip the actual printed digits in place. There is no intermediate

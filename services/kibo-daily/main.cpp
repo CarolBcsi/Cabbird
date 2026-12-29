@@ -209,7 +209,7 @@ int Run() {
             directory = std::make_unique<web::guide::Index>(Environment("KIBO_GUIDE_CACHE"));
             guides = " " + std::string(web::guideHost) + " " + std::string(web::artworkHost) +
                      " " + std::string(web::thumbHost) +
-                     " https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/apc/map_textures/ https://img2-tc.tapimg.com https://img-tc.tapimg.com https://webstatic.manjuu.com https://webusstatic.yo-star.com https://i.ytimg.com https://azurpromilia.jp";
+                     " https://patchwiki.biligame.com/images/ap/ https://img.azuprohub.com https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/apc/map_textures/ https://img2-tc.tapimg.com https://img-tc.tapimg.com https://webstatic.manjuu.com https://webusstatic.yo-star.com https://i.ytimg.com https://azurpromilia.jp";
         } else std::cerr << "Public Kibo directory disabled: HTTPS client unavailable.\n";
     }
 #endif
@@ -395,12 +395,14 @@ int Run() {
         const auto reference = req.get_param_value("ref");
         const auto entry = params.count("entry") ? ParseNumber(req.get_param_value("entry"), 1, 999999999) : 0;
         static constexpr std::array books{"kibo","hero","anima","egg","talent","factor","item","gear",
-                                          "codes","guides","all","achieve","field","team","build","home"};
+                                          "codes","guides","all","achieve","field","team","build","home",
+                                          "stage","food","reading","blessing","trade","ranch"};
         if (std::find(books.begin(), books.end(), book) == books.end() ||
             (!edition.empty() && edition != "zh-CN" && edition != "zh-TW" &&
              edition != "ja-JP" && edition != "en-US")) throw InvalidRequest{};
         const bool field=book=="field";
-        const bool validList=field ? collection=="kibo" || collection=="item" || collection=="egg" || collection=="place" :
+        const bool validList=web::journey::Supports(book) ? collection=="wiki" || collection=="guide" :
+            field ? collection=="kibo" || collection=="item" || collection=="egg" || collection=="place" :
             book=="team" ? collection=="lead" || collection=="full" || collection=="partner" :
             book=="home" ? collection=="staff" || collection=="job" || collection=="priority" :
             book=="build" ? false : collection=="wiki" || collection=="guide" || collection=="table";

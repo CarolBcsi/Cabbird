@@ -239,7 +239,7 @@
                     }
                 if (!choices.empty()) out+="<h3>"+say("可孵出的原蛋","可孵出的原蛋","孵化候補のタマゴ")+"</h3><p>"+choices+"</p>";
             }
-            return out+SourceEntity(f.entry)+PartnerNote(f.entry)+Original(f.entry);
+            return out+JourneyRelations("kibo",f.entry)+SourceEntity(f.entry)+PartnerNote(f.entry)+Original(f.entry);
         }
         std::vector<Card> list;
         const auto pets=atlas::All(data.pets,f.region);

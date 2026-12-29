@@ -136,6 +136,7 @@
             if (!originals.empty()) out+="<details class=atlas-skill><summary>"+
                 say("对照各站原文","對照各站原文","各サイトの原文と比較")+
                 "</summary><div class=atlas-aliases>"+originals+"</div></details>";
+            if (k==library::Item || k==library::Gear) out+=JourneyRelations(key,id,row->name);
             if (k==library::Factor) out+=BreedingGuide();
             if (k==library::Talent) out+=WorkLinks(row->category);
             return out;
@@ -191,7 +192,7 @@
                     out+="</div></details>";
                 }
             }
-            return stats+(anima ? ""s : RelatedPlans(f.entry))+"</nav>"+out+(anima ? ""s : SourceEntity(f.entry)+PartnerNote(f.entry));
+            return stats+(anima ? ""s : RelatedPlans(f.entry))+"</nav>"+out+(anima ? ""s : SourceEntity(f.entry)+PartnerNote(f.entry)+JourneyRelations("hero",f.entry));
         }
         std::vector<Card> list;
         for (const auto& item:web::heroes::List(data.heroes,anima,language,f.q,region))

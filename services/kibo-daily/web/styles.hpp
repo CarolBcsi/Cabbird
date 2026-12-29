@@ -1861,6 +1861,8 @@ html:root[data-theme=dark] {
   color:white; background:linear-gradient(125deg,#172d55,color-mix(in srgb,var(--efu-main),#72b2e8 37%) 70%,#9faedc);
   overflow:visible; border-radius:0; z-index:2
 }
+/* The fixed nav belongs to this stacking context, above the side column. */
+#body-wrap.post #page-header.post-bg { z-index:20 }
 .front.second #page-header.not-top-img { position:absolute; inset:0 0 auto; height:61px; z-index:9; background:none }
 .front.second #page-header #nav { background:none; box-shadow:none }
 .front.second #page-header #nav :is(#site-name,.site-page,.utilities) { color:white }

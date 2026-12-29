@@ -5,6 +5,7 @@
 #include "atlas_honors.hpp"
 #include "atlas_world.hpp"
 #include "atlas_tactics.hpp"
+#include "atlas_journey.hpp"
 #include "codes.hpp"
 
 #include <algorithm>
@@ -80,6 +81,7 @@ struct Directory {
     world::Book world;
     honors::Book honors;
     tactics::Book tactics;
+    journey::Book journey;
     // Only a fully installed regional set advances its version.
     struct Revision { std::int64_t version{}, downloaded{}; };
     std::array<Revision,2> revisions{};

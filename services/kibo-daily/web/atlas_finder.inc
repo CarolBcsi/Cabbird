@@ -23,6 +23,10 @@
             }
         };
         include(library::Egg);include(library::Talent);
+        for (std::size_t i=0;i<journey::Count;++i)
+            if (auto& p=data.journey.shelf[i];p && journey::Available(i,language))
+                for (std::size_t j=0;j<std::min<std::size_t>(3,p->rows.size());++j)
+                    option(p->rows[j].title,journey::sources[i].book);
         return out+"</datalist>";
     }
     string Finder() const {

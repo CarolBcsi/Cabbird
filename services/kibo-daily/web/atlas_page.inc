@@ -3,6 +3,7 @@
 namespace {
 namespace library=web::library;
 namespace strategy=web::tactics;
+namespace journey=web::journey;
 using web::Directory;
 
 struct AtlasView {
@@ -35,6 +36,12 @@ struct AtlasView {
         if (key=="gear") return say("装备","裝備","装備");
         if (key=="field") return say("地图","地圖","マップ");
         if (key=="codes") return say("兑换码","兌換碼","シリアルコード");
+        if (key=="stage") return say("关卡","關卡","ステージ");
+        if (key=="food") return say("料理","料理","料理");
+        if (key=="trade") return say("交易","交易","売却品");
+        if (key=="reading") return say("书籍","書籍","書籍");
+        if (key=="blessing") return say("星祝","星祝","星祝");
+        if (key=="ranch") return say("牧场","牧場","牧場");
         if (key=="achieve") return say("成就","成就","実績");
         if (key=="team") return say("配队","組隊","編成");
         if (key=="build") return say("配装","配裝","装備例");
@@ -59,8 +66,9 @@ struct AtlasView {
         return "<a href=\""+url+"\""+(current ? " aria-current=page" : "")+">"+name+"</a>";
     }
 #include "atlas_finder.inc"
-    static constexpr std::array sections{"kibo","hero","team","build","egg","talent","factor","home",
-                                          "anima","gear","item","field","achieve","codes","guides","all"};
+    static constexpr std::array sections{"kibo","hero","team","build","anima","blessing",
+                                          "egg","factor","gear","talent","home","food","trade","ranch",
+                                          "field","item","stage","achieve","reading","codes","guides","all"};
     Bookmarks Neighbors() const {
         const auto index=std::find(sections.begin(),sections.end(),f.book)-sections.begin();
         auto page=[&](std::size_t position) {
@@ -76,15 +84,34 @@ struct AtlasView {
     }
     string Menu() const {
         string out="<nav class=atlas-nav aria-label=\""+AtlasTitle(say)+"\">";
-        for (auto name:sections) {
-            auto next=f;
-            next.q.clear();
-            next.page=1;
-            next.book=name;
-            next.reference.clear();
-            next.collection.clear();
-            out+=Choice(AtlasUrl(next,name),Label(name),f.book==name);
+        // Keep native links and the same reading order in the page footer.
+        // Radio groups let the player switch shelves with the arrow keys,
+        // including when scripts are off or the browser restores a tab.
+        const std::array names{say("伙伴","夥伴","仲間"),say("养成","養成","育成"),
+            say("探索","探索","探索"),say("攻略","攻略","攻略"),say("全部","全部","一覧")};
+        constexpr std::array<std::size_t,5> begin{0,6,14,19,sections.size()};
+        string shelves;
+        for (std::size_t i=0;i<names.size();++i) {
+            auto id="shelf-"+to_string(i);
+            const bool all=i+1==names.size();
+            bool active=false;
+            if (!all) {
+                shelves+="<div class=\"shelf "+id+"\" id=\"items-"+id+"\">";
+                for (auto n=begin[i];n<begin[i+1];++n) {
+                    auto name=sections[n];
+                    auto next=f;
+                    next.q.clear();next.page=1;next.book=name;next.entry=next.atlasPick=0;
+                    next.reference.clear();next.collection.clear();
+                    shelves+=Choice(AtlasUrl(next,name),Label(name),f.book==name);
+                    active|=f.book==name;
+                }
+                shelves+="</div>";
+            }
+            out+="<input type=radio name=atlas-shelf id="+id+(active?" checked"s:""s)+
+                (all?""s:" aria-controls=\"items-"+id+"\"")+"><label for="+id+
+                "><span>"+names[i]+"</span></label>";
         }
+        out+=shelves;
         out+="</nav><div class=atlas-locale><div role=group aria-label=\""+say("服区","伺服器","サーバー")+"\">";
         for (auto region:{"jp","cn","global"}) {
             auto next=f;
@@ -106,6 +133,8 @@ struct AtlasView {
         }
         auto hint=Strategy() ? say("角色、奇波或作者","角色、奇波或作者","キャラ・キボ・出典") :
             f.book=="guides" ? say("主题、作者或资料站","主題、作者或資料站","テーマ・作者・サイト") :
+            f.book=="stage" ? say("按关卡、掉落物或敌人查找","依關卡、掉落物或敵人查詢","ステージ・報酬・出現敵") :
+            journey::Supports(f.book) ? say("按名称、材料或用途查找","依名稱、素材或用途查詢","名前・素材・用途で検索") :
             f.book=="codes" ? say("搜索兑换码或渠道","搜尋兌換碼或通路","コード・ストアを検索") :
             say("搜索名称、编号或技能","搜尋名稱、編號或技能","名前・番号・スキルを検索");
         out+="</div></div><form class=atlas-search method=get action=\"/atlas#entries\">"+
@@ -173,10 +202,11 @@ struct AtlasView {
     string Summary(const string& label,const string& value) const {
         return value.empty() ? ""s : "<div><dt>"+label+"</dt><dd>"+value+"</dd></div>";
     }
-    string Photo(const string& src,int size=68) const {
+    string Photo(const string& src,int size=68,const string& alternate={}) const {
         if (src.empty()) return {};
         return "<img alt=\"\" decoding=async loading=lazy referrerpolicy=no-referrer width="+to_string(size)+
-            " height="+to_string(size)+" src=\""+Escape(src)+"\">";
+            " height="+to_string(size)+(alternate.empty()?""s:" data-alt-src=\""+Escape(alternate)+"\"")+
+            " src=\""+Escape(src)+"\">";
     }
     string Heading(string_view book,std::size_t count) const {
         return "<h2 class=atlas-heading>"+Label(book)+" <small>"+to_string(count)+"</small></h2>";
@@ -234,5 +264,6 @@ struct AtlasView {
 #include "atlas_field_view.inc"
 #include "atlas_pet_view.inc"
 #include "atlas_library_view.inc"
+#include "atlas_journey_view.inc"
 #include "atlas_reading.inc"
 #include "atlas_content.inc"

@@ -1,0 +1,351 @@
+
+    static string Publisher(std::size_t i) {
+        return i<=journey::StageEN ? "Azur Promilia Wiki" :
+            i==journey::FoodBW ? "BWIKI" :
+            i==journey::Routes || i==journey::FoodCN ? "AzuPro Hub" : "Ennead";
+    }
+    string LocalText(std::size_t i,const string& s) const {
+        if (i==journey::Routes || i==journey::FoodCN || i==journey::FoodBW) return Ink(s);
+        return s;
+    }
+    string JourneyLabel(string_view key) const {
+        if (key=="@tier") return say("解锁 → 推荐","解鎖 → 推薦","解放 → 推奨");
+        if (key=="@cost") return say("进入条件","進入條件","挑戦条件");
+        if (key=="@goal") return say("目标与限制","目標與限制","目標と制限");
+        if (key=="@multi") return say("组队挑战","組隊挑戰","マルチプレイ");
+        if (key=="@work") return say("制作设施","製作設施","生産施設");
+        if (key=="@recipe") return say("所需材料","所需材料","必要素材");
+        if (key=="@unlock") return say("解锁途径","解鎖途徑","解放方法");
+        if (key=="@full") return say("奇波饱腹值","奇波飽腹值","キボの満腹度");
+        if (key=="@theme") return say("题材","題材","分類");
+        if (key=="@volume") return say("收集进度","收集進度","収集単位");
+        if (key=="@parts") return say("分卷数","分冊數","巻数");
+        if (key=="@place") return say("获取地点","取得地點","入手場所");
+        if (key=="@cast") return say("适用角色","適用角色","対象キャラ");
+        if (key=="@stats") return say("属性","屬性","能力値");
+        if (key=="@skill") return say("技能","技能","スキル");
+        if (key=="@price") return say("基础售价","基礎售價","基本売値");
+        if (key=="@pasture") return say("放牧奇波 · 间隔与数量","放牧奇波 · 間隔與數量","放牧キボ · 生産間隔と個数");
+        return string(key);
+    }
+    static string JourneySite(std::size_t i) {return i<=journey::StageEN ? "wiki" : "guide";}
+    string TravelLink(std::size_t i,const journey::Entry& row) const {
+        return Link(journey::sources[i].book,0,JourneySite(i),row.key);
+    }
+    const journey::Entry* OtherMeal(std::size_t i,const journey::Entry& row) const {
+        if (i!=journey::FoodCN && i!=journey::FoodBW) return nullptr;
+        auto& shelf=data.journey.shelf[i==journey::FoodCN?journey::FoodBW:journey::FoodCN];
+        if (!shelf) return nullptr;
+        auto it=std::find_if(shelf->rows.begin(),shelf->rows.end(),[&](const auto& e){return e.title==row.title;});
+        return it==shelf->rows.end()?nullptr:&*it;
+    }
+    string JourneyImage(std::size_t i,const journey::Entry& row) const {
+        if (!row.icon.empty()) {
+            if (i==journey::FoodBW && journey::WikiPhoto(row.icon)) return "https://patchwiki.biligame.com"+row.icon;
+            if (i==journey::FoodCN && journey::KitchenPhoto(row.icon)) return "https://img.azuprohub.com"+row.icon;
+            if (library::detail::Icon(row.icon)) return string(web::guideHost)+row.icon;
+        }
+        return {};
+    }
+    string JourneyPhoto(std::size_t i,const journey::Entry& row,int width) const {
+        auto src=JourneyImage(i,row);
+        if (i==journey::FoodCN) {
+            if (auto* other=OtherMeal(i,row)) {
+                auto wiki=JourneyImage(journey::FoodBW,*other);
+                if (!wiki.empty()) return Photo(wiki,width,src);
+            }
+        }
+        if (!src.empty()) return Photo(src,width);
+        // A pictured encounter or a listed reward, never a generic mascot.
+        for (const auto& v:row.details) if (v.role==journey::Enemy && v.id && atlas::Find(data.pets,v.id,f.region))
+            return Portrait(f,v.id,width,true);
+        for (const auto& v:row.details) if (v.role==journey::Equipment && v.id)
+            if (auto* r=Linked(library::Gear,v.id)) {
+                auto gear=IconPath(library::Gear,v.id,*r);
+                if (!gear.empty()) return Photo(gear,width);
+            }
+        return {};
+    }
+    string SearchFor(string_view key,string_view word) const {
+        auto next=f;
+        next.entry=0;
+        next.atlasPick=0;
+        next.reference.clear();
+        next.collection.clear();
+        next.page=1;
+        next.book=key;
+        next.q=word;
+        auto link=AtlasUrl(next,key,0,true);
+        link.replace(link.rfind('#'),string::npos,"#entries");
+        return link;
+    }
+    // Use the publisher's unambiguous IDs first. For Wiki pages without
+    // IDs keep the exact reference. Never infer an ID from a sprite index.
+    struct Reference {string href,image;};
+    Reference MaterialRef(library::Kind k,int id,const string& name) const {
+        auto target=library::paths[k];
+        if (id) {
+            for (auto which:{"guide","wiki","table"}) {
+                const auto* r=library::Find(Sheet(which),k,id);
+                if (!r) continue;
+                if (string_view(which)=="guide" && lang<2 && library::Find(Sheet("table"),k,id)) continue;
+                return {Link(target,id,which),IconPath(k,id,*r)};
+            }
+        }
+        if (name.empty()) return {};
+        for (auto which:{"wiki","guide","table"}) {
+            auto& source=Sheet(which)[k];
+            if (!source) continue;
+            auto hit=source->notes.find(name);
+            if (hit!=source->notes.end()) return {Link(target,0,which,hit->first),IconPath(k,0,hit->second)};
+            Reference match;
+            for (const auto& [key,r]:source->notes) if (r.name==name) {
+                if (!match.href.empty()) return {SearchFor("all",name),{}};
+                match={Link(target,0,which,key),IconPath(k,0,r)};
+            }
+            for (const auto& [key,r]:source->rows) if (r.name==name) {
+                if (!match.href.empty()) return {SearchFor("all",name),{}};
+                match={Link(target,key,which),IconPath(k,key,r)};
+            }
+            if (!match.href.empty()) return match;
+        }
+        return {};
+    }
+    string JourneyEntity(std::size_t i,const journey::Detail& v) const {
+        using namespace journey;
+        auto title=Escape(JourneyLabel(LocalText(i,v.label)));
+        if (v.role==Note) return title;
+        if (v.role==Enemy || v.role==Partner) {
+            if (v.id && atlas::Find(data.pets,v.id,f.region)) {
+                if (title.empty() || v.role==Partner) return PetAnchor(v.id);
+                return "<a href=\""+AtlasUrl(f,"kibo",v.id)+"\">"+Portrait(f,v.id,44,true)+"<span>"+title+"</span></a>";
+            }
+            return title;
+        }
+        if (v.role==Character) {
+            if (v.id) for (const auto& h:web::heroes::List(data.heroes,false,language,{},f.region))
+                if (h.id==v.id) return Member(h.id);
+            return title;
+        }
+        const auto kind=v.role==Equipment ? library::Gear : library::Item;
+        auto ref=MaterialRef(kind,v.id,LocalText(i,v.label));
+        string body=ref.href.empty() ? title : Choice(ref.href,Photo(ref.image,36)+title,false);
+        if (kind==library::Item && v.id && lang>=2) {
+            const auto channel=lang==2?GoodsJP:GoodsEN;
+            if (auto& market=data.journey.shelf[channel];market && i!=static_cast<std::size_t>(channel))
+                for (const auto& product:market->rows) if (product.key==to_string(v.id)) {
+                    body+=Choice(TravelLink(channel,product),Label("trade")+" →",false);
+                    break;
+                }
+        }
+        return body;
+    }
+    static bool BackMatch(string_view book,int id,string_view name,const journey::Detail& v) {
+        if (book=="kibo") return id && (v.role==journey::Enemy || v.role==journey::Partner) && v.id==id;
+        if (book=="hero") return id && v.role==journey::Character && v.id==id;
+        if (book=="gear" && v.role!=journey::Equipment) return false;
+        if (book=="item" && v.role!=journey::Material && v.role!=journey::Meal && v.role!=journey::Stock) return false;
+        if (v.id && id) return v.id==id;
+        return !name.empty() && name==v.label;
+    }
+    string JourneyRelations(string_view key,int id,const string& name={}) const {
+        std::map<string,string> rows;
+        std::map<string,std::size_t> totals;
+        for (std::size_t i=0;i<journey::Count;++i) {
+            auto& p=data.journey.shelf[i];
+            if (!p || !journey::Available(i,language)) continue;
+            auto chapter=string(journey::sources[i].book);
+            for (const auto& entry:p->rows) {
+                if (i==journey::FoodBW && OtherMeal(i,entry)) continue;
+                auto hit=std::find_if(entry.details.begin(),entry.details.end(),
+                    [&](const auto& v){return BackMatch(key,id,name,v);});
+                const bool named=key=="item" && !name.empty() && (chapter=="food" || chapter=="ranch") && name==entry.title;
+                if (hit==entry.details.end() && !named) continue;
+                auto suffix=entry.tag;
+                if (chapter!="stage") suffix.clear();
+                if (hit!=entry.details.end() && !hit->value.empty() && hit->value.size()<62) {
+                    if (!suffix.empty()) suffix+=" · ";
+                    suffix+=hit->value;
+                }
+                rows[chapter]+=Choice(TravelLink(i,entry),"<b>"+Escape(LocalText(i,entry.title))+
+                    "</b><small>"+Escape(suffix)+"</small>",false);
+                ++totals[chapter];
+            }
+        }
+        string out;
+        for (auto& [key1,block]:rows) {
+            auto heading=Label(key1);
+            if (key1=="stage") heading=key=="kibo" ? say("登场关卡","登場關卡","出現ステージ") :
+                say("关联关卡与掉落","關聯關卡與掉落","関連ステージと報酬");
+            out+="<details class=\"atlas-skill related-journeys\""+(totals[key1]<=3?" open"s:""s)+
+                "><summary>"+heading+" · "+to_string(totals[key1])+
+                "</summary><nav class=journey-neighbors>"+block+"</nav></details>";
+        }
+        return out;
+    }
+
+    string JourneyMore(std::size_t i,const journey::Entry& row) const {
+        if (i!=journey::Routes) return {};
+        auto channel=lang==1?journey::StageTW:journey::StageCN;
+        const auto& ref=data.journey.shelf[channel];
+        if (!ref) return {};
+        for (const auto& other:ref->rows) {
+            if (!row.title.starts_with(other.key+" ")) continue;
+            return "<nav class=\"journey-more atlas-links\">"+Choice(TravelLink(channel,other),
+                "← "+Escape(LocalText(channel,other.title))+" · "+say("全部难度","全部難度","難易度一覧"),false)+"</nav>";
+        }
+        return {};
+    }
+    string JourneyOpen(std::size_t i,const journey::Entry& r) const {
+        const auto& source=journey::sources[i];
+        const auto isStage=source.book=="stage";
+        auto checked=std::chrono::sys_seconds{std::chrono::seconds{data.journey.shelf[i]->checked}};
+        auto local=[&](const string& s){return Escape(LocalText(i,s));};
+        auto meta=local(r.group);
+        if (isStage && !r.tag.empty()) meta+=(meta.empty()?"":" · "s)+local(r.tag);
+        auto photo=JourneyPhoto(i,r,116);
+        const auto* meal=OtherMeal(i,r);
+        auto other=i==journey::FoodCN?journey::FoodBW:journey::FoodCN;
+        string out="<section class=\"atlas-focus journey-title\">"+
+            (photo.empty()?"":"<figure class=atlas-media>"+photo+"</figure>")+
+            "<div><p class=atlas-meta>"+meta+"</p><h2>"+local(r.title)+"</h2>"+
+            "<nav class=atlas-links>"+Outbound(journey::ReadLink(i,r),Publisher(i)+" ↗")+
+            (meal?Choice(TravelLink(other,*meal),Publisher(other)+" · "+say("对照","對照","比較"),false):""s)+
+            "<small>"+string(source.locale)+" · "+Day(std::chrono::floor<std::chrono::days>(checked))+" UTC</small></nav>";
+        if ((i==journey::FoodCN || i==journey::FoodBW || i==journey::Routes) && lang==1)
+            out+="<small>來源為簡中，繁體轉寫</small>";
+        out+="</div></section>";
+        if (i<=journey::StageEN && !r.details.empty() && r.details.front().section=="@tier") {
+            out+="<p class=atlas-meta>"+say("以下掉落与敌人为当前公开页面所选难度","以下掉落與敵人為目前公開頁面所選難度",
+                "報酬と出現敵は公開ページで選択中の難易度")+" <strong>"+local(r.tag)+"</strong></p>";
+        }
+        out+=JourneyMore(i,r);
+        if (source.book=="food" || source.book=="trade" || source.book=="ranch") {
+            const int id=i==journey::FoodCN || i==journey::FoodBW ? 0 : library::detail::Positive(r.key);
+            auto ref=MaterialRef(library::Item,id,r.title);
+            if (!ref.href.empty()) out+="<nav class=atlas-links>"+Choice(ref.href,Label("item")+" →",false)+
+                (id ? Locate("item",id):""s)+"</nav>";
+        }
+        if (source.book=="trade")
+            out+="<p class=atlas-meta>"+say("基础售价未计活动加成。用量为一次制作所需。","基礎售價未計活動加成。用量為一次製作所需。",
+                "イベントの上乗せを含まない基本売値です。材料は生産 1 回分です。")+"</p>";
+        bool chances=false;
+        string section;
+        for (const auto& v:r.details) {
+            if (section!=v.section) {
+                if (!section.empty()) out+="</dl></section>";
+                section=v.section;
+                out+="<section class=\"journey-page"+(section=="@tier"?" journey-tiers"s:""s)+
+                    "\"><h3>"+Escape(JourneyLabel(LocalText(i,section)))+"</h3><dl>";
+                if (i==journey::FoodCN && meal) {
+                    auto quality=section.substr(0,section.find(" · "));
+                    auto name=quality==r.title?quality:quality+r.title;
+                    for (const auto& line:meal->details) if (line.label=="@full" && line.section.starts_with(name+" · ")) {
+                        out+="<div><dt>"+JourneyLabel("@full")+" <small>BWIKI</small></dt><dd>"+local(line.value)+"</dd></div>";
+                        break;
+                    }
+                }
+            }
+            auto text=JourneyEntity(i,v);
+            if (section=="@tier" && (i==journey::StageCN || i==journey::StageTW)) {
+                const auto& routes=data.journey.shelf[journey::Routes];
+                if (routes) for (const auto& target:routes->rows) if (target.title==r.key+" "+v.label) {
+                    text=Choice(TravelLink(journey::Routes,target),text+" ↗",false);
+                    break;
+                }
+            }
+            if (v.role==journey::Equipment && v.value.find('%')!=string::npos) chances=true;
+            out+="<div"+(v.role==journey::Enemy || v.role==journey::Partner?" class=journey-pet"s:""s)+
+                "><dt>"+text+"</dt><dd>"+local(v.value)+"</dd></div>";
+        }
+        if (!section.empty()) out+="</dl></section>";
+        if (chances) out+="<p class=atlas-meta>"+say(
+            "斜线分开各掉落位的概率。来源页取整显示，0% 也可能是很小的概率。各位置不能直接相加。",
+            "斜線分隔各掉落欄位的機率。來源頁取整顯示，0% 也可能是很小的機率。各欄位不能直接相加。",
+            "スラッシュはドロップ枠の区切りです。出典の丸めで 0% に見える場合があり、枠ごとの値は合算できません。")+"</p>";
+        return out;
+    }
+    string Journeys(string_view book) const {
+        const bool all=f.book=="all";
+        std::vector<Card> cards;
+        std::vector<string> groups;
+        if (!all && f.reference.empty()) for (std::size_t i=0;i<journey::Count;++i) {
+            if (journey::sources[i].book!=book || !journey::Available(i,language)) continue;
+            const auto& p=data.journey.shelf[i];
+            if (!p) continue;
+            for (const auto& r:p->rows) {
+                auto tag=LocalText(i,r.group);
+                if (tag.empty() || tag.size()>75 || std::find(groups.begin(),groups.end(),tag)!=groups.end()) continue;
+                groups.push_back(std::move(tag));
+            }
+        }
+        auto chosen=std::find(groups.begin(),groups.end(),f.q);
+        bool exact=chosen!=groups.end();
+        string credit;
+        bool found=false;
+        for (std::size_t i=0;i<journey::Count;++i) {
+            auto& src=journey::sources[i];
+            if (src.book!=book || !journey::Available(i,language)) continue;
+            auto& p=data.journey.shelf[i];
+            if (!p) continue;
+            found=true;
+            credit+=Outbound(string(src.url),Publisher(i)+" · "+string(src.locale)+" ↗");
+            for (const auto& row:p->rows) {
+                if (!all && !f.reference.empty()) {
+                    if (f.collection==JourneySite(i) && f.reference==row.key) return JourneyOpen(i,row);
+                    continue;
+                }
+                const auto* meal=OtherMeal(i,row);
+                if (i==journey::FoodBW && meal) continue;
+                auto group=LocalText(i,row.group);
+                if (exact && group!=*chosen) continue;
+                auto title=LocalText(i,row.title);
+                if (!Match(title) && !Match(row.title) && !Match(group) && !Match(row.key) &&
+                    !Match(row.tag) && !Match(Publisher(i))) {
+                    auto match=[&](const journey::Detail& d) {
+                        return Match(LocalText(i,d.label)) || Match(LocalText(i,d.value)) ||
+                               (!d.section.starts_with('@') && Match(LocalText(i,d.section))) ||
+                               (d.id && Match(to_string(d.id)));
+                    };
+                    if (std::none_of(row.details.begin(),row.details.end(),match) &&
+                        (!meal || (!Match("BWIKI") && !Match(meal->key) &&
+                         std::none_of(meal->details.begin(),meal->details.end(),match)))) continue;
+                }
+                auto meta=group;
+                auto append=[&](const string& t) { if (!t.empty()) meta+=(meta.empty()?"":" · "s)+t; };
+                if (book=="food") append(row.tag+say(" 档"," 檔"," 種類"));
+                else if (book=="trade") append(say("售价 ","售價 ","売値 ")+row.tag);
+                else if (book=="ranch") append(row.tag+say(" 种奇波"," 種奇波"," 種のキボ"));
+                else if (book=="stage") {
+                    const auto tiers=std::count_if(row.details.begin(),row.details.end(),[](auto& d){return d.section=="@tier";});
+                    append(tiers>1 ? to_string(tiers)+say(" 档"," 檔"," 段階"):LocalText(i,row.tag));
+                    if (i==journey::Routes) append(Publisher(i));
+                } else append(LocalText(i,row.tag));
+                cards.push_back({TravelLink(i,row),title,meta,JourneyPhoto(i,row,58)});
+            }
+        }
+        if (all) return Cards(book,cards);
+        if (!found) {
+            string links;
+            for (std::size_t i=0;i<journey::Count;++i) {
+                auto& source=journey::sources[i];
+                if (source.book!=book || !data.journey.shelf[i]) continue;
+                auto next=f;
+                TranslateAtlas(next,source.locale);
+                next.q.clear();next.reference.clear();next.collection.clear();next.page=1;next.atlasPick=0;
+                links+=Choice(AtlasUrl(next,book),Publisher(i)+" · "+string(source.locale),false);
+            }
+            if (links.empty()) return Empty();
+            return "<p class=atlas-meta>"+say("这一栏还没有本语言的可核实来源，可查看以下原文。","這一欄尚無這個語言的可核對來源，可查看以下原文。",
+                "この言語では未掲載です。ほかの言語の原文を開けます。")+"</p><nav class=atlas-links>"+links+"</nav>";
+        }
+        string lead;
+        bool many=groups.size()>4;
+        if (many) lead="<details class=\"atlas-skill journey-filter\"><summary>"+
+            (exact?Escape(*chosen):say("按分类筛选","依分類篩選","分類で絞り込む"))+" · "+to_string(groups.size())+"</summary>";
+        lead+="<nav class=\"atlas-links journey-jump\">";
+        if (!groups.empty()) lead+=Choice(AtlasUrl(f,book),say("全部","全部","すべて"),f.q.empty());
+        for (auto& tag:groups) lead+=Choice(SearchFor(book,tag),Escape(tag),tag==f.q);
+        lead+=many?"</nav></details>":"</nav>";
+        return lead+Cards(book,cards)+"<nav class=\"atlas-links journey-sources\">"+credit+"</nav>";
+    }
