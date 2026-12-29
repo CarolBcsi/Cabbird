@@ -91,8 +91,15 @@
                         "<span>"+Escape(Ink(effect))+"</span></li>";
                 }
                 out+="</ul>";
-                if (k==library::Talent) out+="<nav class=atlas-links>"+Choice(Url(TopicFilter(f,-5),"talents"),
-                    say("孵化天赋分布","孵化天賦分布","孵化才能の内訳"),false)+"</nav>";
+                if (k==library::Talent) {
+                    out+="<details class=atlas-skill><summary>"+
+                        say("查看获取时的家园天赋分布","查看取得時的家園天賦分佈","入手時の才能の内訳")+
+                        "</summary>"+LaborRoutes(f,0,0,true)+"</details>";
+                    for (const auto& job:workTitles) if (job.id==row->extra)
+                        out+="<details class=atlas-skill><summary>"+say(job.cn,job.tw,job.ja)+
+                            say(" · 捕捉和孵化评分"," · 捕捉和孵化評分"," · 捕獲・孵化時の作業評価")+
+                            "</summary>"+LaborRoutes(f,0,job.id)+"</details>";
+                }
             }
             if (k==library::Factor && row->extra>0 && which=="table")
                 out+="<p>"+say("突变目标","突變目標","変異先")+" · "+Labelled(k,row->extra)+"</p>";
@@ -150,6 +157,7 @@
             if (byTag && !InTag(row,f.q)) return;
             auto name=lang==1 && (which=="table" || which=="hub") ? TitleFor(k,id,row) : row.name;
             if (!Match(name) && !Match(row.name) && !Match(row.category) && !Match(row.effect) && !Match(ref) &&
+                (lang!=1 || (!Match(Ink(row.category)) && !Match(Ink(row.effect)))) &&
                 (!id || !Match(to_string(id)))) {
                 bool found=false;
                 for (const auto* records:{&data.library.game,&data.library.guide})

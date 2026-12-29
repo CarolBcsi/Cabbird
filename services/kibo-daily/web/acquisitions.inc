@@ -11,11 +11,10 @@ string TalentPanel(const Stats& s) {
         for (const auto& [id, n] : s.talents[k].bins) all.bins[id] += n;
     }
     if (!all.read) {
-        if (!s.total.published || (!IsHatchSource(f.source) && f.source != -2 && f.source != -4 &&
-            f.source != 5 && f.source != 1)) return {};
+        if (!HasAcquisition(f.source)) return {};
         return "<section class=panel id=talents><h2>" + say("家园天赋","家園天賦","ホームの才能") +
-            "</h2><p class=note>" + say("这组还没有读全的天赋记录。旧版只在本机保存名称",
-            "這組還沒有讀全的天賦紀錄。舊版只在本機保存名稱",
+            "</h2><p class=note>" + say("这组还没有读全编号的天赋样本。旧版保留在本机的名称不计入汇总。",
+            "這組還沒有讀全編號的天賦樣本。舊版存於本機的名稱不計入彙總。",
             "この条件で才能の読み取り記録はありません。旧版は名前を端末にのみ保存します") + "</p></section>";
     }
     std::vector<std::pair<int, Number>> bins(all.bins.begin(), all.bins.end());
@@ -34,13 +33,14 @@ string TalentPanel(const Stats& s) {
         if (i == 6) out += "</ol><details class=more><summary>" + say("其余天赋","其餘天賦","ほかの才能") +
             " · " + Format(bins.size() - i) + "</summary><ol class=talent-lines start=7>";
         const auto [id, n] = bins[i];
-        const auto* info = catalog::FindTalent(id);
-        const int level = info ? info->level : 0;
+        const auto info = catalog::ResolveTalent(f.directory.get(), id, lang);
+        const int level = std::clamp(info.level, 0, 3);
+        auto name = "<b>" + Escape(info.Title(id, false)) + "</b>";
+        if (info.linked) name = "<a href=\"" + AtlasUrl(f,"talent",id) + "\">" + name + "</a>";
+        auto note = info.name.empty() ? say("名称待补","名稱待補","名称未登録") :
+            (info.trade.empty() ? "" : Escape(info.trade) + " · ") + "#" + to_string(id);
         out += "<li style=\"--trait-tint:" + string(colors[level]) + ";--trait-p:" + Width(n, all.read) + "\">"
-            "<span><a href=\"" + AtlasUrl(f,"talent",id) + "\"><b>" +
-            Escape(catalog::TalentName(id, lang, false)) + "</b></a><small>" +
-            (info ? Escape(info->trades.at(lang)) + " · #" + to_string(id) :
-            say("名称待补","名稱待補","名称未登録")) + "</small></span>"
+            "<span>" + name + "<small>" + note + "</small></span>"
             "<i class=talent-axis aria-hidden=true></i><span class=talent-score><b>" + Ratio(n, all.read) +
             "</b><small>" + Format(n) + " / " + Format(all.read) + "</small></span></li>";
     }

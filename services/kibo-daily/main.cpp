@@ -539,6 +539,9 @@ int Run() {
         if (req.params.size()!=1 || !req.params.count("region")) throw InvalidRequest{};
         auto f=ParseFilter(req.params,false);
         res.set_header("Cache-Control","public, max-age="+std::to_string(store.CacheDuration(f.region).count()));
+#ifdef KIBO_WITH_GUIDES
+        if (directory) f.directory=directory->ForPage();
+#endif
         web::Report(req,res,true,store.Brief(f),"application/json; charset=utf-8");
     });
     server.Get("/v2/summary", [&](const Request& req, Response& res) {

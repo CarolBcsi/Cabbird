@@ -32,6 +32,7 @@ struct Filter {
     std::string artOrigin; // deployment setting, never a query parameter
     int rank = -1;   // -3 active reports, -2 specials, -1 all, 0..5 individual types
     int page = 1;
+    int workJob{}, workPage{1}; // presentation only, independent of the species pager
     bool hasArt = true; // computed from the server's asset inventory or CDN
     int aptitude = 0; // 0 all, 1..5 by special type, 6 ordinary hatches
     int egg = 0;      // 0 all matched eggs
@@ -175,6 +176,11 @@ struct DrawStudy {
 
 using QuantityBins=std::map<std::int64_t,std::int64_t>;
 
+struct LaborCounts {
+    std::int64_t read{};
+    std::map<int,QuantityBins> scores;  // job, original score, individual count
+};
+
 struct TalentCounts {
     std::int64_t read{};
     std::map<int, std::int64_t> bins;
@@ -184,6 +190,7 @@ struct Stats {
     Filter filter;
     Counts total;                 // selected period, source and species
     std::array<TalentCounts, 6> talents{};
+    std::array<LaborCounts,6> labor{};
     std::map<int, std::array<std::int64_t, 6>> weekly{};
     std::vector<Daily> days;      // published days within the last 30 calendar days, newest first
     std::vector<Species> species; // selected period and source, before display-only filtering
@@ -272,6 +279,7 @@ struct FrontPage {
     std::vector<PublicDay> days;
     std::string rewardsThrough;
     std::vector<std::array<std::int64_t,4>> talents{};
+    std::vector<std::array<std::int64_t,7>> labor{};
     std::vector<std::array<std::int64_t,3>> weekly{};
 };
 

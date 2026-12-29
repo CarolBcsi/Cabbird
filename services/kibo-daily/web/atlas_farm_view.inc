@@ -210,6 +210,8 @@
                     "<td>"+to_string(w.baseMin)+"–"+to_string(w.baseMax)+"</td><td>"+to_string(w.size)+"</td></tr>";
             }
             out+="</tbody></table></div>";
+            out+="<details class=atlas-skill><summary>"+say("查看捕获和孵化的实际评分","查看捕獲和孵化的實際評分",
+                "捕獲・孵化時の評価集計")+"</summary>"+LaborRoutes(f,0,kind)+"</details>";
         }
         return out+"<div class=staff-restore hidden><span role=status>"+say("已移出对照","已移出對照","比較から外しました")+
             "</span> <button type=button>"+say("撤销","復原","元に戻す")+"</button></div></fieldset>";

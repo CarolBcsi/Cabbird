@@ -22,6 +22,10 @@ namespace kibo::web {
 // Japanese characters, keys, links and player statistics are untouched.
 inline std::string Traditional(std::string_view text) {
     if (text.empty()) return {};
+    // The platform fallback maps 采礦 and 採礦 differently. Keep the job
+    // name used by the Traditional guide, its search form and the digest.
+    if (text=="采矿") return "採礦";
+    if (text=="采矿先锋") return "採礦先鋒";
 #ifdef KIBO_OPENCC
     struct Converter {
         std::mutex mutex;

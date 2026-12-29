@@ -93,6 +93,8 @@ string Url(const Filter& f, string_view section = {}, bool json = false) {
         if (f.rank != -1) u += "&amp;rank=" + to_string(f.rank);
         if (!f.q.empty()) u += "&amp;q=" + Encode(f.q);
         if (f.page > 1) u += "&amp;page=" + to_string(f.page);
+        if (f.workJob && section.starts_with("work-"))
+            u += "&amp;workJob="+to_string(f.workJob)+"&amp;workPage="+to_string(f.workPage);
     }
     if (!section.empty()) {
         u += '#';
@@ -438,6 +440,9 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
     if (keep && f.page > 1) url += "&amp;page=" + to_string(f.page);
     return url + (id || (keep && !f.reference.empty()) ? "#entries" : "#view");
 }
+
+string PanelTitle(string_view title,string_view caption);
+#include "labor.inc"
 
 string AtlasTitle(const Words& say) {
     return say("攻略图鉴","攻略圖鑑","攻略図鑑");
@@ -1103,6 +1108,9 @@ string Contents(const Filter& f, bool news, bool hasResults) {
         if (f.source==-5) out+="<a href=#eggs>"+say("查蛋","查蛋","卵の検索")+"</a>";
         out+="<a href=#trend>"+say("每日趋势","每日趨勢","日別")+"</a>";
     }
+    if (HasAcquisition(f.source)) out+="<a href=#talents>"+say("家园天赋","家園天賦","ホーム才能")+"</a>";
+    if (HasAcquisition(f.source) || f.source==3)
+        out+="<a href=#labor>"+say("工种评分","工種評分","作業評価")+"</a>";
     if (HasTimeline(f.source)) out += "<a href=\"#clock\">"+say("分时对比","分時對比","時間帯別")+"</a>";
     if (!draws) out+="<a href=#species>"+say("物种图鉴","物種圖鑑","キボ図鑑")+"</a>";
     out+="<a href=#about>"+say("统计说明","統計說明","集計方法")+"</a></nav>";
@@ -4094,6 +4102,7 @@ std::string RenderPage(const Stats& stats) {
     page += WeeklyPanel(stats);
     page += GradeCard(stats);
     page += TalentPanel(stats);
+    page += LaborPanel(stats);
     if (hatch) page += Traits(stats);
     if (!Ordinary(f)) page += Trend(stats);
     if (f.source == -5) page += EggList(stats);

@@ -625,6 +625,21 @@ class Store {
                     entry.at(std::stoi(PQgetvalue(bins.get(), i, 1))) = std::stoll(PQgetvalue(bins.get(), i, 2));
                 }
             }
+            if (hasLabor_ && stats.total.published && (IsHatchSource(f.source) ||
+                f.source == -4 || f.source == -3 || f.source == -2 || f.source == 1 ||
+                f.source == 2 || f.source == 5 || f.source == 6)) {
+                auto rows=db.Query(sql::laborTotals, {f.region,std::to_string(f.source),
+                    std::to_string(f.species),std::to_string(f.egg),std::to_string(f.affix),
+                    stats.filter.day,std::to_string(f.period)});
+                for (int i=0;i<PQntuples(rows.get());++i) {
+                    auto& group=stats.labor.at(std::stoi(PQgetvalue(rows.get(),i,0)));
+                    const auto job=std::stoi(PQgetvalue(rows.get(),i,1));
+                    const auto score=std::stoi(PQgetvalue(rows.get(),i,2));
+                    const auto n=std::stoll(PQgetvalue(rows.get(),i,3));
+                    if (!job) group.read=n;
+                    else group.scores[job].emplace(score,n);
+                }
+            }
             if (hasTalents_ && stats.total.published && (IsHatchSource(f.source) ||
                 f.source == -4 || f.source == -3 || f.source == -2 || f.source == 1 ||
                 f.source == 2 || f.source == 5 || f.source == 6)) {
@@ -657,7 +672,7 @@ class Store {
         std::array<NoticeStats,3> stats{};
     };
     std::array<NoticeCache,3> notices_;
-    bool hasDates_{true}, hasTalents_{true}, hasWeekly_{true};
+    bool hasDates_{true}, hasTalents_{true}, hasWeekly_{true}, hasLabor_{true};
     bool hasTimeline_{true}, hasDraws_{true}, hasNotices_{true}, hasSignals_{true}, hasQuantities_{true};
 
 public:
@@ -671,7 +686,8 @@ public:
             auto table = db.Query("SELECT to_regclass('kibo_special.hourly'),to_regclass('kibo_special.draws'),"
                                   "to_regclass('kibo_special.notice_totals'),to_regclass('kibo_special.quantities'),"
                                   "to_regclass('kibo_special.talents'),to_regclass('kibo_special.weekly_species'),"
-                                  "to_regclass('kibo_special.notice_signals')");
+                                  "to_regclass('kibo_special.notice_signals'),to_regclass('kibo_special.labor')");
+            hasLabor_ = !PQgetisnull(table.get(), 0, 7);
             hasSignals_ = !PQgetisnull(table.get(), 0, 6);
             hasWeekly_ = !PQgetisnull(table.get(), 0, 5);
             hasTalents_ = !PQgetisnull(table.get(), 0, 4);
@@ -951,6 +967,13 @@ public:
                 for (int k = 0; k < 3; ++k) row[k] = std::stoll(PQgetvalue(bins.get(), i, k));
             }
         }
+        if (hasLabor_ && !page->through.empty()) {
+            auto jobs=WorkerConnection(demo_).Query(sql::laborHighlights,{f.region,page->through});
+            for (int i=0;i<PQntuples(jobs.get());++i) {
+                auto& row=page->labor.emplace_back();
+                for (int k=0;k<7;++k) row[k]=std::stoll(PQgetvalue(jobs.get(),i,k));
+            }
+        }
         if (hasTalents_ && !page->through.empty()) {
             auto bins = WorkerConnection(demo_).Query(sql::talentHighlights, {f.region, page->through});
             for (int i = 0; i < PQntuples(bins.get()); ++i) {
@@ -995,14 +1018,25 @@ public:
                     {"detail",std::move(noticesByPeriod)},{"until",bulletin.advisoryUntil}};
         if (!features.empty()) digest["moduleHighlights"]=std::move(features);
         if (!page->weekly.empty()) digest["weekly"] = page->weekly;
+        if (!page->labor.empty()) digest["labor"]=page->labor;
         if (!page->talents.empty()) {
             digest["talents"] = page->talents;
             std::set<int> named;
             for (const auto& row : page->talents) {
                 const int id = static_cast<int>(row[2]);
-                if (id && named.insert(id).second && catalog::FindTalent(id))
-                    digest["talentNames"].push_back({id, catalog::TalentName(id, 0),
-                        catalog::TalentName(id, 1), catalog::TalentName(id, 2)});
+                if (!id || !named.insert(id).second) continue;
+                const auto cn = catalog::ResolveTalent(f.directory.get(), id, 0);
+                const auto jp = catalog::ResolveTalent(f.directory.get(), id, 2);
+                if (cn.name.empty() || jp.name.empty()) continue;
+                const auto tw = catalog::ResolveTalent(f.directory.get(), id, 1);
+                const std::array labels{cn.Title(id,true), tw.Title(id,true), jp.Title(id,true)};
+                // Clients reject the entire digest on an invalid label. Skip a
+                // partial or unsafe translation, keeping its numeric readings.
+                if (std::any_of(labels.begin(),labels.end(),[](const auto& label) {
+                        return label.empty() || label.size()>144 || label.find_first_of("<>{}%#")!=std::string::npos ||
+                            std::any_of(label.begin(),label.end(),[](unsigned char c){ return c<32 || c==127; });
+                    })) continue;
+                digest["talentNames"].push_back({id,labels[0],labels[1],labels[2]});
             }
         }
         auto text = digest.dump();

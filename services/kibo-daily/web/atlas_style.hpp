@@ -1129,6 +1129,69 @@ R"atlas(
  @keyframes restore-rise{from{opacity:0;transform:translateY(80px)}}
 }
 
+)atlas"
+R"atlas(
+/* Initial homestead proficiency. Common score axis, local share per job. */
+#body-wrap #post .labor-links{display:flex;align-items:center;flex-wrap:wrap;gap:0 1.2em;margin:.5rem 0}
+#body-wrap #post .labor-links a{position:relative;display:inline-flex;align-items:center;min-height:42px;
+ color:var(--accent-ink);font:650 15px/1.5 var(--round);text-decoration-color:transparent}
+#body-wrap #post .labor-links a:is(:focus-visible,:hover){text-decoration:underline;text-underline-offset:5px}
+#body-wrap #post .labor-study .labor-legend{display:flex;flex-wrap:wrap;justify-content:space-between;gap:5px;
+ color:var(--efu-secondtext);font-size:14px;margin:12px 0}
+#body-wrap #post .labor-study .job-result{--job:var(--accent-ink);margin:0;border-radius:0;border:0;
+ padding:0;background:none;border-top:1px solid var(--rule);font-variant-numeric:tabular-nums;scroll-margin-top:120px}
+#body-wrap #post .labor-study .job-result:nth-of-type(3n+2){--job:#526fbb}
+#body-wrap #post .labor-study .job-result:nth-of-type(3n){--job:#bb7c34}
+#body-wrap #post .labor-study .job-result>summary{display:grid;align-items:center;position:relative;
+ grid-template-columns:46px minmax(72px,1.15fr) minmax(80px,5fr) minmax(100px,1fr) 25px;
+ gap:9px;padding:14px 0;line-height:1.45;border-radius:8px;font-size:16px;color:var(--efu-fontcolor)}
+#body-wrap #post .labor-study summary:before{display:none}
+#body-wrap #post .labor-study summary:after{content:"＋";display:grid;place-items:center;width:25px;height:30px;
+ grid-column:5;color:var(--accent-ink);font:550 18px/1 var(--round);background:none;position:static;transform:none}
+#body-wrap #post .labor-study [open]>summary:after{content:"−"}
+#body-wrap #post .labor-study summary img{box-shadow:none;border:none;margin:0;width:42px;height:42px;object-fit:contain}
+#body-wrap #post .labor-study .job-caption{grid-column:2}
+#body-wrap #post .labor-study summary:not(:has(img)) .job-caption{grid-column:1/3}
+#body-wrap #post .job-caption small,#body-wrap #post .job-mean small{display:block;color:var(--efu-secondtext);font-size:13px}
+#body-wrap #post .job-mean{text-align:right;font-size:22px;line-height:1.3}
+#body-wrap #post .job-mean b{color:var(--accent-ink)}
+#body-wrap #post .job-points{height:50px;margin-inline:12px;position:relative;display:block;isolation:isolate;
+ background:linear-gradient(var(--rule),var(--rule)) center/100% 1px no-repeat}
+#body-wrap #post .job-points:before{content:"";position:absolute;inset:10px -15px;
+ background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--job) 8%,transparent),transparent);
+ transform:perspective(180px) rotateX(39deg);z-index:-1}
+#body-wrap #post .job-points i{position:absolute;left:var(--at);top:calc(50% + (var(--rank) - 1)*8px);
+ translate:-50% -50%;width:var(--size);height:var(--size);border-radius:50%;
+ background:radial-gradient(at 29% 20%,color-mix(in srgb,var(--job) 46%,white),var(--job) 58%,color-mix(in srgb,var(--job) 80%,#26364a));
+ box-shadow:inset 0 0 0 .65px #ffffff7d,0 4px 5px color-mix(in srgb,var(--job) 24%,transparent)}
+#body-wrap #post .job-points i:only-child{top:50%}
+#body-wrap #post .job-result:is([open],:hover,:focus-within)>summary{background:linear-gradient(90deg,transparent,var(--tint),transparent)}
+#body-wrap #post .job-detail{padding:0 12px 13px}
+#body-wrap #post .job-detail .job-exact{list-style:none;padding:0;margin:.35em 0;display:grid;
+ grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:0 26px}
+#body-wrap #post .job-exact li{display:flex;align-items:baseline;gap:.45em;flex-wrap:wrap;position:relative;
+ padding:8px 0;margin:0;border-top:1px dashed var(--rule);font-size:15px}
+#body-wrap #post .job-exact li:before{content:none}
+#body-wrap #post .job-exact li b{margin-right:auto}
+#body-wrap #post .job-exact li small{min-width:4.85em;text-align:right;color:var(--accent-ink);font-size:14px;font-weight:700}
+@media(max-width:570px){
+ #body-wrap #post .labor-study .job-result>summary{grid-template-columns:42px minmax(58px,1fr) auto 20px;
+  padding:10px 0 0;gap:5px 8px}
+ #body-wrap #post .labor-study summary:after{grid-column:4}
+ #body-wrap #post .job-points{grid-row:2;grid-column:1/-1;height:42px}
+ #body-wrap #post .job-mean b{font-size:21px}
+ #body-wrap #post .job-detail{padding:0 0 10px}
+}
+@media(prefers-reduced-motion:no-preference){
+ #body-wrap #post .job-result:is(:hover,:focus-within,[open]) .job-points i{
+   animation:job-float .47s var(--wait) cubic-bezier(.25,.8,.35,1.08) both}
+ @keyframes job-float{0%{transform:translateY(0)}50%{transform:translateY(-5px) scale(1.13)}100%{transform:translateY(-1px)}}
+}
+
+#body-wrap #post .job-absent{scroll-margin-top:110px;color:var(--accent-ink);font-weight:650}
+#body-wrap #post .job-absent:not(:target){display:none}
+#body-wrap #post .job-result:target>summary{outline:1px solid color-mix(in srgb,var(--job) 36%,transparent);outline-offset:4px}
+
 )atlas";
 
 } // namespace kibo::web

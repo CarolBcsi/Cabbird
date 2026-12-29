@@ -107,6 +107,14 @@ CREATE TABLE IF NOT EXISTS kibo_special.talents (
     kind smallint NOT NULL, talent integer NOT NULL, quantity bigint NOT NULL,
     PRIMARY KEY (region, source, game_day, species, egg, affix, kind, talent)
 );
+-- The zero job is the distinct count of complete initial readings in this
+-- source group. No identifier or per-player history exists in this table.
+CREATE TABLE IF NOT EXISTS kibo_special.labor (
+    region text NOT NULL, source smallint NOT NULL, game_day date NOT NULL,
+    species integer NOT NULL, egg integer NOT NULL, affix smallint NOT NULL,
+    kind smallint NOT NULL, job smallint NOT NULL, score smallint NOT NULL, quantity bigint NOT NULL,
+    PRIMARY KEY (region, source, game_day, species, egg, affix, kind, job, score)
+);
 CREATE TABLE IF NOT EXISTS kibo_special.hatch_keys (
     game_day date NOT NULL,
     region text NOT NULL,
@@ -336,6 +344,26 @@ WHERE region=$1 AND game_day<=$2::date AND game_day>$2::date-30 AND game_day>$2:
 GROUP BY days,species ORDER BY days,species
 )sql";
 
+inline constexpr char laborTotals[] = R"sql(
+SELECT kind,job,score,sum(quantity) FROM kibo_special.labor
+WHERE region=$1 AND (source=$2::int OR ($2::int=-2 AND source IN (1,5))
+                     OR ($2::int=-3 AND source IN (-5,-6,-7) AND kind<>0)
+                     OR ($2::int IN (2,6) AND kind<>0 AND
+                         (($2::int=2 AND source=-7) OR ($2::int=6 AND source IN (-5,-6)))))
+  AND ($3::int=0 OR species=$3::int) AND ($4::int=0 OR egg=$4::int) AND ($5::int=-2 OR affix=$5::int)
+  AND game_day<=$6::date AND ($7::int=0 OR game_day>$6::date-$7::int) AND quantity>0
+GROUP BY kind,job,score ORDER BY kind,job,score
+)sql";
+
+inline constexpr char laborHighlights[] = R"sql(
+SELECT CASE WHEN source IN (1,5) THEN -2 ELSE source END AS topic,
+       days,job,sum(quantity),sum(quantity*score),min(score),max(score)
+FROM kibo_special.labor CROSS JOIN (VALUES (1),(7),(30)) p(days)
+WHERE region=$1 AND game_day<=$2::date AND game_day>$2::date-30
+      AND game_day>$2::date-days AND quantity>0 AND job>0
+GROUP BY topic,days,job ORDER BY topic,days,job
+)sql";
+
 inline constexpr char talentTotals[] = R"sql(
 SELECT kind,talent,sum(quantity) FROM kibo_special.talents
 WHERE region=$1 AND (source=$2::int OR ($2::int=-2 AND source IN (1,5))
@@ -389,7 +417,7 @@ WITH locked AS MATERIALIZED (
     SELECT token, coalesce(payload->'rows',payload) AS payload,
            payload->'field' AS field, payload->'pairs' AS pairs, payload->'focus' AS focus,
            payload->'hours' AS hours, payload->'watch' AS watch, payload->'draws' AS draws,
-           payload->'talents' AS talents,
+           payload->'talents' AS talents, payload->'labor' AS labor,
            -- A draws-only report is not a zero Kibo report. Existing reports
            -- without draws keep their old denominator, including explicit zeros.
            (payload->'draws' IS NULL OR payload->'rows' <> '[]'::jsonb
@@ -572,6 +600,23 @@ WITH locked AS MATERIALIZED (
     FROM talent_values GROUP BY source, species, egg, affix, kind, id HAVING sum(n)<>0
     ORDER BY source, species, egg, affix, kind, id
     ON CONFLICT (region, source, game_day, species, egg, affix, kind, talent)
+    DO UPDATE SET quantity = dest.quantity + EXCLUDED.quantity
+), labor_values AS (
+    SELECT CASE WHEN g->>1='6' THEN CASE WHEN g->>3='0' THEN -6 ELSE -5 END
+                WHEN g->>1='2' THEN -7 WHEN g->>2='0' THEN -4 ELSE (g->>1)::int END AS source,
+           (g->>0)::int AS species,(g->>3)::int AS egg,(g->>4)::int AS affix,
+           (g->>2)::int AS kind, t.job, t.score, sign * t.qty AS n
+    FROM inputs CROSS JOIN LATERAL jsonb_array_elements(labor) g
+    CROSS JOIN LATERAL (
+        SELECT 0 AS job, 0 AS score, (g->>5)::int AS qty
+        UNION ALL SELECT (v->>0)::int, (v->>1)::int, (v->>2)::int FROM jsonb_array_elements(g->6) v
+    ) t
+), labor_written AS (
+    INSERT INTO kibo_special.labor AS dest (region,source,game_day,species,egg,affix,kind,job,score,quantity)
+    SELECT $2, source, $1::date, species, egg, affix, kind, job, score, sum(n)
+    FROM labor_values GROUP BY source, species, egg, affix, kind, job, score HAVING sum(n)<>0
+    ORDER BY source, species, egg, affix, kind, job, score
+    ON CONFLICT (region, source, game_day, species, egg, affix, kind, job, score)
     DO UPDATE SET quantity = dest.quantity + EXCLUDED.quantity
 ), field_samples AS (
     SELECT sign, (field->>0)::int AS minutes, (field->>1)::int AS deaths,

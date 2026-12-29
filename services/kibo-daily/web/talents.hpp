@@ -1,5 +1,8 @@
 #pragma once
 
+#include "atlas_text.hpp"
+#include "directory.hpp"
+
 #include <algorithm>
 #include <array>
 #include <string>
@@ -7,8 +10,9 @@
 
 namespace kibo::catalog {
 
-// TDHomeTalentTable, keyed by talentId. Several different trades share a
-// name. The level belongs to that ID, independently of grade and crown.
+// Cold start fallback verified against the public X-Zero-L/AzurPromiliaData
+// CN/JP home_talent and home_labor_type catalogs. Match by talentId only.
+// Keep grade, crown, labor scores and the talent's own level independent.
 struct Talent {
     int id, level;
     std::array<std::string_view, 3> names, trades;
@@ -95,9 +99,9 @@ inline constexpr std::array<Talent, 102> talents{{
     {30060110, 1, {"磨制天性", "磨製天性", "製粉の天性"}, {"手工", "手工", "手作業"}},
     {30060120, 2, {"磨制天性", "磨製天性", "製粉の天性"}, {"手工", "手工", "手作業"}},
     {30060130, 3, {"磨制天性", "磨製天性", "製粉の天性"}, {"手工", "手工", "手作業"}},
-    {30060210, 1, {"磨制先锋", "磨製先鋒", "研磨パイオニア"}, {"手工", "手工", "手作業"}},
-    {30060220, 2, {"磨制先锋", "磨製先鋒", "研磨パイオニア"}, {"手工", "手工", "手作業"}},
-    {30060230, 3, {"磨制先锋", "磨製先鋒", "研磨パイオニア"}, {"手工", "手工", "手作業"}},
+    {30060210, 1, {"磨制先锋", "磨製先鋒", "製粉パイオニア"}, {"手工", "手工", "手作業"}},
+    {30060220, 2, {"磨制先锋", "磨製先鋒", "製粉パイオニア"}, {"手工", "手工", "手作業"}},
+    {30060230, 3, {"磨制先锋", "磨製先鋒", "製粉パイオニア"}, {"手工", "手工", "手作業"}},
     {30070110, 1, {"纺织天性", "紡織天性", "紡績の天性"}, {"手工", "手工", "手作業"}},
     {30070120, 2, {"纺织天性", "紡織天性", "紡績の天性"}, {"手工", "手工", "手作業"}},
     {30070130, 3, {"纺织天性", "紡織天性", "紡績の天性"}, {"手工", "手工", "手作業"}},
@@ -124,13 +128,37 @@ inline const Talent* FindTalent(int id) {
     return it != talents.end() && it->id == id ? &*it : nullptr;
 }
 
-inline std::string TalentName(int id, std::size_t lang, bool trade = true) {
-    const auto* row = FindTalent(id);
-    if (!row) return "#" + std::to_string(id);
-    static constexpr std::array levels{"", "I", "II", "III"};
-    auto name = std::string(row->names.at(lang)) + " " + levels.at(row->level);
-    if (trade) name.append(" · ").append(row->trades.at(lang));
-    return name;
+struct TalentLabel {
+    std::string name, trade;
+    int level{};
+    bool linked{};
+
+    std::string Title(int id, bool showTrade) const {
+        if (name.empty()) return "#" + std::to_string(id);
+        static constexpr std::array levels{"", " I", " II", " III"};
+        auto text = name;
+        if (level > 0)
+            text += level <= 3 ? levels.at(level) : " Lv." + std::to_string(level);
+        if (showTrade && !trade.empty()) text += " · " + trade;
+        return text;
+    }
+};
+
+// Both the community digest and the HTML use the same published snapshot.
+// An unknown key can be counted without pretending a guide already exists.
+inline TalentLabel ResolveTalent(const web::Directory* directory, int id, std::size_t lang) {
+    if (directory) {
+        const auto& shelf = directory->library.game[lang == 2];
+        if (const auto* row = web::library::Find(shelf, web::library::Talent, id)) {
+            auto label = [lang](const std::string& raw) {
+                return lang == 1 ? web::Traditional(raw) : raw;
+            };
+            return {label(row->name), label(row->category), row->rank, true};
+        }
+    }
+    if (const auto* row = FindTalent(id))
+        return {std::string(row->names.at(lang)), std::string(row->trades.at(lang)), row->level, false};
+    return {};
 }
 
 } // namespace kibo::catalog

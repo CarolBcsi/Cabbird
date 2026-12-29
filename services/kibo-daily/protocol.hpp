@@ -305,7 +305,7 @@ inline Snapshot ParseReport(const Json& root, const std::string& region, bool bu
     const bool hasPairs = root.contains("pairs");
     const bool hasFocus = root.contains("focus");
     if (root.size() != (bundled ? 4u : 6u) + hasField + hasPairs + hasFocus +
-            root.contains("hours") + root.contains("watch") + root.contains("draws") + root.contains("series") + root.contains("talents") ||
+            root.contains("hours") + root.contains("watch") + root.contains("draws") + root.contains("series") + root.contains("talents") + root.contains("labor") ||
         (hasPairs && !hasField) || (hasFocus && !hasPairs) ||
         !root.contains("rows") ||
         !root.contains("day") || !root.contains("report") ||
@@ -445,6 +445,49 @@ inline Snapshot ParseReport(const Json& root, const std::string& region, bool bu
         }
         canonical["talents"] = std::move(samples);
     }
+    // A job can occur once per Kibo. Only the score histogram (and the
+    // number of Kibo with a complete reading) crosses the network. No rows
+    // pair a score with an individual, other jobs or an upgrade timeline.
+    if (root.contains("labor")) {
+        const auto& groups=root.at("labor");
+        if (!groups.is_array() || groups.empty() || groups.size()>rows.size()) throw InvalidRequest{};
+        std::set<std::array<int,5>> seen;
+        auto samples=Json::array();
+        for (const auto& group:groups) {
+            if (!group.is_array() || group.size()!=7 || !group[6].is_array()) throw InvalidRequest{};
+            const std::array key{Integer(group[0],1,std::numeric_limits<int>::max()),Integer(group[1],1,6),
+                Integer(group[2],0,5),Integer(group[3],0,std::numeric_limits<int>::max()),Integer(group[4],-1,4095)};
+            const auto pos=std::lower_bound(rows.begin(),rows.end(),key,[](const Row& r,const auto& k){return r.key<k;});
+            if ((key[1]!=1 && key[1]!=2 && key[1]!=5 && key[1]!=6) ||
+                pos==rows.end() || pos->key!=key || !seen.insert(key).second) throw InvalidRequest{};
+            const int read=Integer(group[5],1,pos->count);
+            int allocated=0;
+            std::array<int,12> perJob{};
+            std::map<std::pair<int,int>,int> sorted;
+            for (const auto& v:group[6]) {
+                if (!v.is_array() || v.size()!=3) throw InvalidRequest{};
+                const int job=Integer(v[0],1,11),score=Integer(v[1],1,10000);
+                if (job==8 || job==10) throw InvalidRequest{};
+                const int count=Integer(v[2],1,read-perJob[job]);
+                if (!sorted.emplace(std::pair{job,score},count).second) throw InvalidRequest{};
+                perJob[job]+=count;
+                allocated+=count;
+                // Draw keys use positive item IDs. Limit distinct job/score
+                // pairs per day without charging each species a second time.
+                hatchKeys.insert({-job,-3,-score});
+            }
+            if (allocated<read) throw InvalidRequest{};
+            auto bins=Json::array();
+            for (const auto& [entry,n]:sorted) bins.push_back({entry.first,entry.second,n});
+            samples.push_back({key[0],key[1],key[2],key[3],key[4],read,std::move(bins)});
+        }
+        std::sort(samples.begin(),samples.end());
+        if (canonical.is_array()) {
+            Json original=std::move(canonical);
+            canonical={{"rows",std::move(original)}};
+        }
+        canonical["labor"]=std::move(samples);
+    }
     if (root.contains("series")) {
         // A fresh installation has a different observation series even when
         // it resolves to the same daily token. Never publish the nonce.
@@ -560,6 +603,11 @@ Filter ParseFilter(const Params& params, bool page) {
             f.rank = ParseNumber(value, -3, 5);
         } else if (page && key == "page") {
             f.page = ParseNumber(value, 1, 9999);
+        } else if (page && key == "workJob") {
+            f.workJob = ParseNumber(value, 1, 11);
+            if (f.workJob==8 || f.workJob==10) throw InvalidRequest{};
+        } else if (page && key == "workPage") {
+            f.workPage = ParseNumber(value, 1, 9999);
         } else if (page && key == "apt") {
             f.aptitude = ParseNumber(value, 0, 6);
         } else if (page && (key == "q" || key == "e")) {
@@ -575,6 +623,7 @@ Filter ParseFilter(const Params& params, bool page) {
             throw InvalidRequest{};
         }
     }
+    if (params.count("workJob") != params.count("workPage")) throw InvalidRequest{};
     if (IsRewardSource(f.source)) {
         if (f.source==13) {
             if ((f.gachaType && f.gachaType!=memoryType) || (f.pool && !IsMemory(f.pool)) ||
@@ -709,6 +758,14 @@ inline std::string Describe(const Stats& s) {
         auto bins = Json::array();
         for (const auto& [id, n] : group.bins) bins.push_back({id, n});
         result["talents"].push_back({{"kind", i}, {"read", group.read}, {"counts", std::move(bins)}});
+    }
+    for (std::size_t i=0;i<s.labor.size();++i) {
+        const auto& group=s.labor[i];
+        if (!group.read) continue;
+        auto bins=Json::array();
+        for (const auto& [job,values]:group.scores) for (const auto& [score,n]:values)
+            bins.push_back({job,score,n});
+        result["labor"].push_back({{"kind",i},{"read",group.read},{"counts",std::move(bins)}});
     }
     if (s.total.reports && source!=-4) {
         auto& distributions=result["perReport"]=Json::array();
