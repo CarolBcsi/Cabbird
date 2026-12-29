@@ -85,7 +85,7 @@
         if (key=="wikiru") return say("料理、农场研究与属性相性","料理、農場研究與屬性相性","料理・農園研究・属性相性");
         if (key=="archive") return say("支线、工种天赋与因子","支線、工作天賦與因子","サブクエスト・ホーム才能・因子");
         if (key=="ali") return say("角色图鉴","角色圖鑑","キャラ図鑑");
-        if (key=="d3" || key=="ghzs" || key=="hohzuki")
+        if (key=="ghzs" || key=="hohzuki")
             return say("奇波养成与资质","奇波養成與資質","キボの育成と個体値");
         if (key=="vgtip" || key=="oslink") return say("奇波收集","奇波收集","キボ収集");
         if (key=="gamers") return say("开服与家园入门","開服與家園入門","序盤とホームの基本");
