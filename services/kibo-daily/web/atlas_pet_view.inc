@@ -251,7 +251,7 @@
                 if (!choices.empty()) out+="<h3>"+say("可孵出的原蛋","可孵出的原蛋","孵化候補のタマゴ")+"</h3><p>"+choices+"</p><nav class=atlas-links>"+
                     Choice(EggPlannerURL(0,f.entry),say("比较原蛋与孵化机会","比較原蛋與孵化機會","タマゴと孵化確率を比較")+" →",false)+"</nav>";
             }
-            return out+LevelsJump(true)+JourneyRelations("kibo",f.entry)+SourceEntity(f.entry)+PartnerNote(f.entry)+Original(f.entry);
+            return out+LevelsJump(true)+EncounterLinks(f.entry)+JourneyRelations("kibo",f.entry)+SourceEntity(f.entry)+PartnerNote(f.entry)+Original(f.entry);
         }
         std::vector<Card> list;
         const auto pets=atlas::All(data.pets,f.region);

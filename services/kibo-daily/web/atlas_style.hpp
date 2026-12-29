@@ -1882,6 +1882,25 @@ R"atlas(
  @keyframes medal-tick {0%{transform:scale(.84)}60%{transform:scale(1.17)}100%{transform:none}}
  @keyframes medal-burst {0%{transform:scale(.32) rotate(-25deg);opacity:0}35%{opacity:.96}85%,100%{transform:scale(1.38) rotate(18deg);opacity:0}}
 }
+)atlas"
+R"atlas(
+.manual-entry{max-width:48rem;margin:1rem auto;line-height:1.86;overflow-wrap:anywhere}
+.manual-art{margin:1.1em 0}.manual-art img{display:block;margin:auto;max-width:100%;max-height:55vh;object-fit:contain;border-radius:1em}
+.manual-emblem{display:flex;align-items:center;justify-content:center;min-width:2.8em}
+.manual-controls{display:flex;align-items:center;gap:.45em;flex-wrap:wrap}
+.manual-controls label{cursor:pointer;font-weight:650;border-radius:1.25em;padding:.42em 1em;transition:background .25s}
+.manual-controls :checked+label{background:color-mix(in srgb,currentColor 12%,transparent)}
+.manual-controls :focus-visible+label{outline:2px solid currentColor}
+.manual-controls p{display:none;flex-basis:100%;order:2;margin:.5em 0}
+.manual-controls :checked+label+p{display:block}
+)atlas"
+R"atlas(
+.encounter-pool{padding:0;margin:.5rem 0;list-style:none}
+.encounter-pool>li{display:grid;grid-template-columns:minmax(3.65em,auto) minmax(0,1fr);padding:.4rem;gap:.45em}
+.encounter-pool>li>div{display:flex;align-items:center;gap:.55em;flex-wrap:wrap;grid-column:2;overflow-wrap:anywhere}
+.encounter-pool a,.encounter-pool b{display:inline-flex;align-items:center;gap:.4em}.encounter-pool small{opacity:.78;margin-left:auto}
+#spoils,#drop-sources{scroll-margin-top:6em}
+@media(max-width:480px){.encounter-pool>li,.encounter-pool>li>div{display:block}.encounter-pool small{display:block}}
 )atlas";
 
 } // namespace kibo::web

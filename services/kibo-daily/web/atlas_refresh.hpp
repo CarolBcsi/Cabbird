@@ -8,6 +8,7 @@
 #include "atlas_journey_read.hpp"
 #include "atlas_fieldbook_read.hpp"
 #include "atlas_workshop_read.hpp"
+#include "atlas_handbook_read.hpp"
 
 #include <chrono>
 #include <iostream>
@@ -20,6 +21,7 @@ inline void SaveCatalog(Value& cache,const Directory& d) {
     cache["cast"]=heroes::Save(d.heroes);
     cache["library"]=library::Save(d.library);
     cache["growth"]=growth::Save(d.growth);
+    cache["handbooks"]=handbook::Save(d.handbooks);
     cache["field"]=world::Save(d.world);
     cache["maps"]=explore::Save(d.maps);
     cache["honors"]=honors::Save(d.honors);
@@ -37,6 +39,7 @@ inline bool RestoreCatalog(Directory& d,const Value& cache) {
     const bool cast=cache.contains("cast") && heroes::Restore(d.heroes,cache.at("cast"));
     const bool books=cache.contains("library") && library::Restore(d.library,cache.at("library"));
     const bool growths=cache.contains("growth") && growth::Restore(d.growth,cache.at("growth"));
+    if (cache.contains("handbooks")) handbook::Restore(d.handbooks,cache.at("handbooks"));
     if (cache.contains("honors")) honors::Restore(d.honors,cache.at("honors"));
     if (cache.contains("battles")) battle::Restore(d.battles,cache.at("battles"));
     if (cache.contains("fieldbooks")) fieldbook::Restore(d.fieldbooks,cache.at("fieldbooks"));
@@ -86,7 +89,7 @@ inline bool MissingDetails(const Directory& d,bool jp) {
     const auto& eggs=d.library.game[jp][library::Egg];
     const auto& growths=d.growth.volumes[jp];
     return !eggs || !eggs->hatch || eggs->hatch->rules.empty() || !growths || growths->prizes.empty() ||
-        !growth::HasMedals(*growths) || !d.battles[jp];
+        !growth::HasMedals(*growths) || !d.battles[jp] || !d.handbooks[jp];
 }
 
 // Add newly supported details to a still-current volume without repeating
@@ -130,7 +133,9 @@ inline bool ExtendDetails(Directory& d,bool jp,Load& load) {
             growths=std::move(copy);
         }
     } catch (const Value::exception&) { return false; }
-    return d.battles[jp] || battle::Update(d.battles,jp,load);
+    const bool battleReady=d.battles[jp] || battle::Update(d.battles,jp,load);
+    const bool guideReady=d.handbooks[jp] || handbook::Update(d.handbooks,jp,load);
+    return battleReady && guideReady;
 }
 
 // Tables form one coherent revision per region. Keep cold-start labels even
@@ -196,13 +201,16 @@ inline void RefreshTables(Directory& d,bool japanese,Fetcher& fetch,std::stop_to
     const bool growths=growth::Update(next.growth,japanese,table,stop);
     if (stop.stop_requested()) return;
     const bool fighters=battle::Update(next.battles,japanese,table);
+    if (stop.stop_requested()) return;
+    const bool manuals=handbook::Update(next.handbooks,japanese,table);
     if (stop.stop_requested() || TableVersion(fetch((base+"version.json").c_str(),4000L,4096),dir)!=version)
         return;
-    if (labels && pets && cast && books && growths && (fighters || !d.battles[japanese])) {
+    if (labels && pets && cast && books && growths && (fighters || !d.battles[japanese]) &&
+        (manuals || !d.handbooks[japanese])) {
         next.revisions[japanese]={version,now};
     } else {
         std::cerr<<"Catalog "<<dir<<": incomplete update (labels="<<labels<<", kibo="<<pets
-                 <<", heroes="<<cast<<", books="<<books<<", growth="<<growths<<", battle="<<fighters<<", version="<<version<<").\n";
+                 <<", heroes="<<cast<<", books="<<books<<", growth="<<growths<<", battle="<<fighters<<", guides="<<manuals<<", version="<<version<<").\n";
         if (revision.version) return;
     }
     d=std::move(next);

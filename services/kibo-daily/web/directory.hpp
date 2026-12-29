@@ -12,6 +12,7 @@
 #include "atlas_workshop.hpp"
 #include "codes.hpp"
 #include "atlas_sources.hpp"
+#include "atlas_handbook.hpp"
 
 #include <algorithm>
 #include <array>
@@ -84,6 +85,8 @@ struct Directory {
     heroes::Book heroes;
     codes::Book codes;
     sources::Book sources;
+    handbook::Editions handbooks;
+    std::shared_ptr<const handbook::Gallery> gallery;
     std::shared_ptr<const sources::Matches> matches;
     library::Book library;
     growth::Book growth;

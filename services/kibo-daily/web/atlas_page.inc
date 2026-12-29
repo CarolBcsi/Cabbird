@@ -41,6 +41,9 @@ struct AtlasView {
         if (key=="gear") return say("装备","裝備","装備");
         if (key=="farm") return say("生产","生產","生産");
         if (key=="work") return say("派驻","派駐","配置");
+        if (key=="tutorial") return say("玩法教程","玩法教學","チュートリアル");
+        if (key=="enemy") return say("敌人","敵人","敵");
+        if (key=="vehicle") return say("载具","載具","乗り物");
         if (key=="study") return say("升级","升級","経験値");
         if (key=="field") return say("地图","地圖","マップ");
         if (key=="codes") return say("兑换码","兌換碼","シリアルコード");
@@ -83,7 +86,7 @@ struct AtlasView {
     static constexpr std::array sections{"kibo","hero","team","build","anima","blessing",
                                           "egg","factor","gear","study","talent",
                                           "home","work","farm","food","trade","ranch",
-                                          "field","item","stage","achieve","reading","codes","map","tools","guides","sources","all"};
+                                          "field","item","vehicle","enemy","stage","achieve","reading","tutorial","codes","map","tools","guides","sources","all"};
     Bookmarks Neighbors() const {
         const auto index=std::find(sections.begin(),sections.end(),f.book)-sections.begin();
         auto page=[&](std::size_t position) {
@@ -104,7 +107,7 @@ struct AtlasView {
         // including when scripts are off or the browser restores a tab.
         const std::array names{say("伙伴","夥伴","仲間"),say("养成","養成","育成"),
             say("家园","家園","農園"),say("探索","探索","探索"),say("攻略","攻略","攻略"),say("全部","全部","一覧")};
-        constexpr std::array<std::size_t,6> begin{0,6,11,17,22,sections.size()};
+        constexpr std::array<std::size_t,6> begin{0,6,11,17,24,sections.size()};
         string shelves;
         for (std::size_t i=0;i<names.size();++i) {
             auto id="shelf-"+to_string(i);
@@ -150,6 +153,9 @@ struct AtlasView {
         auto hint=Strategy() ? say("角色、奇波或作者","角色、奇波或作者","キャラ・キボ・出典") :
             f.book=="sources" ? say("资料站、名称、编号或原文关键词","資料站、名稱、編號或原文關鍵字","サイト・名前・番号・キーワード") :
             f.book=="guides" ? say("主题、作者或资料站","主題、作者或資料站","テーマ・作者・サイト") :
+            f.book=="tutorial" ? say("搜索教程、操作或角色","搜尋教學、操作或角色","内容・操作・キャラで検索") :
+            f.book=="enemy" ? say("搜敌人、技能、属性或掉落物","搜尋敵人、技能、屬性或掉落物","敵・スキル・属性・ドロップで検索") :
+            f.book=="vehicle" ? say("搜索移动方式或特性","搜尋移動方式或特性","移動タイプ・特徴で検索") :
             f.book=="stage" ? say("按关卡、掉落物或敌人查找","依關卡、掉落物或敵人查詢","ステージ・報酬・出現敵") :
             journey::Supports(f.book) ? say("按名称、材料或用途查找","依名稱、素材或用途查詢","名前・素材・用途で検索") :
             f.book=="codes" ? say("搜索兑换码或渠道","搜尋兌換碼或通路","コード・ストアを検索") :
@@ -358,4 +364,5 @@ struct AtlasView {
 #include "atlas_tools.inc"
 #include "atlas_explore_view.inc"
 #include "atlas_sources_view.inc"
+#include "atlas_handbook_view.inc"
 #include "atlas_content.inc"

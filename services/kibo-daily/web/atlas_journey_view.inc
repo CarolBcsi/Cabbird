@@ -135,6 +135,8 @@
             if (v.section=="@work") return SaleStation(v.label,true);
             if (v.id) title=Escape(SaleName(v.id,v.label));
         }
+        if (v.role==Boss && v.id && Handbook() && Handbook()->enemies.contains(v.id))
+            return Choice(ManualPath("enemy",v.id),title,false);
         if (v.role==Note || v.role==Ticket || v.role==Boss) return title;
         if (v.role==Prerequisite) {
             if (auto& p=data.journey.shelf[i]) for (const auto& t:p->rows)
@@ -169,6 +171,7 @@
         return body;
     }
     static bool BackMatch(string_view book,int id,string_view name,const journey::Detail& v) {
+        if (book=="enemy") return id && v.role==journey::Boss && v.id==id;
         if (book=="kibo") return id && (v.role==journey::Enemy || v.role==journey::Partner) && v.id==id;
         if (book=="hero") return id && v.role==journey::Character && v.id==id;
         if (book=="gear" && v.role!=journey::Equipment) return false;

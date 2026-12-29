@@ -209,7 +209,7 @@ int Run() {
             directory = std::make_unique<web::guide::Index>(Environment("KIBO_GUIDE_CACHE"));
             guides = " " + std::string(web::guideHost) + " " + std::string(web::artworkHost) +
                      " " + std::string(web::thumbHost) +
-                     " https://patchwiki.biligame.com/images/ap/ https://img.azuprohub.com https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/apc/map_textures/ https://img2-tc.tapimg.com https://img-tc.tapimg.com https://webstatic.manjuu.com https://webusstatic.yo-star.com https://i.ytimg.com https://azurpromilia.jp";
+                     " https://promilia.wiki/media/ https://promilia.wiki/api/media/v1/ https://patchwiki.biligame.com/images/ap/ https://img.azuprohub.com https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/apc/map_textures/ https://img2-tc.tapimg.com https://img-tc.tapimg.com https://webstatic.manjuu.com https://webusstatic.yo-star.com https://i.ytimg.com https://azurpromilia.jp";
         } else std::cerr << "Public Kibo directory disabled: HTTPS client unavailable.\n";
     }
 #endif
@@ -463,7 +463,8 @@ int Run() {
         const auto entry = params.count("entry") ? ParseNumber(req.get_param_value("entry"), 1, 999999999) : 0;
         static constexpr std::array books{"kibo","hero","anima","egg","talent","factor","item","gear",
                                           "codes","guides","sources","tools","all","achieve","field","map","team","build","home",
-                                          "stage","food","reading","blessing","trade","ranch","farm","work","study"};
+                                          "stage","food","reading","blessing","trade","ranch","farm","work","study",
+                                          "tutorial","enemy","vehicle"};
         if (std::find(books.begin(), books.end(), book) == books.end() ||
             (!edition.empty() && edition != "zh-CN" && edition != "zh-TW" &&
              edition != "ja-JP" && edition != "en-US")) throw InvalidRequest{};
@@ -486,7 +487,7 @@ int Run() {
             book=="team" ? collection=="lead" || collection=="full" || collection=="partner" :
             book=="home" ? collection=="staff" || collection=="job" || collection=="priority" :
             book=="achieve" && collection=="journal" ? !entry && reference.empty() :
-            book=="build" ? false : collection=="wiki" || collection=="guide" || collection=="table" ||
+            (book=="tutorial" || book=="vehicle" || book=="enemy" || book=="build") ? false : collection=="wiki" || collection=="guide" || collection=="table" ||
             (collection=="hub" && (book=="gear" || book=="item"));
         if ((!collection.empty() && !validList) ||
             (!reference.empty() && (entry || (book!="sources" && collection!="wiki" && collection!="guide" && collection!="hub"))) ||

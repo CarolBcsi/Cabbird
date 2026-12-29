@@ -137,6 +137,7 @@
                 "</summary><div class=atlas-aliases>"+originals+"</div></details>";
             if (k==library::Item || k==library::Gear) {
                 if (k==library::Item) if (auto trade=SaleFrom(id);!trade.empty()) out+="<nav class=atlas-links>"+trade+"</nav>";
+                if (k==library::Item) out+=DropSources(id);
                 out+=Workshop(k,id,*row,which);
                 out+=JourneyRelations(key,id,row->name);
             }
@@ -213,7 +214,7 @@
                     out+="</div></details>";
                 }
             }
-            return stats+BattleJump(f.entry)+(anima ? ""s : RelatedPlans(f.entry))+"</nav>"+BattleDetails(f.entry)+out+(anima ? ""s : SourceEntity(f.entry)+PartnerNote(f.entry)+LevelsJump(false)+JourneyRelations("hero",f.entry));
+            return stats+BattleJump(f.entry)+(anima ? ""s : RelatedPlans(f.entry))+"</nav>"+BattleDetails(f.entry)+out+(anima ? ""s : SourceEntity(f.entry)+PartnerNote(f.entry)+LevelsJump(false)+CharacterTraining(f.entry)+JourneyRelations("hero",f.entry));
         }
         std::vector<Card> list;
         for (const auto& item:web::heroes::List(data.heroes,anima,language,f.q,region))

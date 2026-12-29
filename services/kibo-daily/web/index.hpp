@@ -2,6 +2,7 @@
 
 #include "publications.hpp"
 #include "atlas_refresh.hpp"
+#include "atlas_gallery.hpp"
 #include "atlas_sources_sync.hpp"
 #include "atlas_sources_match.hpp"
 
@@ -360,7 +361,32 @@ class Index {
         return std::max(Clock::now()+std::chrono::seconds{90},Clock::from_time_t(sources::Next(next.sources)));
     }
 
+    // Give news, account-independent game data and new source indexes
+    // priority. Resolve at most one public illustration per tick, without
+    // holding the directory lock or using any visitor-provided parameter.
+    Clock::time_point Illustration(Directory& next,std::stop_token stop) {
+        const auto now=Clock::to_time_t(Clock::now());
+        const auto& cn=next.handbooks[0];
+        if (!cn) return Clock::now()+std::chrono::minutes{3};
+        if (next.gallery && next.gallery->resume>now) return Clock::from_time_t(next.gallery->resume);
+        const handbook::Gallery empty;
+        auto pick=handbook::Oldest(next.gallery?*next.gallery:empty,*cn);
+        if (!pick.id || pick.due>now) return Clock::now()+std::chrono::minutes{30};
+        auto& allowed=sourceAfter_["archive"];
+        if (allowed>std::chrono::steady_clock::now()) return Clock::now()+std::chrono::seconds{8};
+        auto address=handbook::SourcePath(pick.book,pick.id);
+        auto response=Request(address.c_str(),5000,384*1024);
+        if (stop.stop_requested()) return {};
+        allowed=std::chrono::steady_clock::now()+std::chrono::seconds{4};
+        auto updated=std::make_shared<handbook::Gallery>(next.gallery?*next.gallery:empty);
+        handbook::Record(*updated,pick,response.code,response.body,now);
+        if (!handbook::SaveGallery(path_,*updated)) std::cerr<<"Illustration cache unavailable.\n";
+        next.gallery=std::move(updated);
+        return Clock::now()+std::chrono::seconds{9};
+    }
+
     void Update(std::stop_token stop) {
+        auto art=Clock::now()+std::chrono::seconds{12};
         auto reading=Clock::from_time_t(sources::Next(current_->sources));
         auto revisions=Clock::now()+std::chrono::minutes{30};
         std::array<Clock::time_point,2> atlasDue{};
@@ -370,7 +396,7 @@ class Index {
         while (!stop.stop_requested()) {
             auto ready=[&]{return requested_ || newsRequested_ || codesRequested_ || fieldRequested_ || detailsRequested_;};
             if (!ready()) {
-                event_.wait_until(lock,stop,std::min({reading,revisions,next_,newsNext_,codesNext_,atlasDue[0],atlasDue[1]}),ready);
+                event_.wait_until(lock,stop,std::min({art,reading,revisions,next_,newsNext_,codesNext_,atlasDue[0],atlasDue[1]}),ready);
                 if (stop.stop_requested()) break;
             }
             const auto now=Clock::now();
@@ -379,7 +405,22 @@ class Index {
             const bool maps=!ready() && now>=atlasDue[lang];
             const bool links=!ready() && !maps && now>=reading;
             const bool tables=!ready() && !links && !maps && now>=revisions;
-            if (!ready() && !links && !tables && !maps) continue;
+            if (!ready() && !links && !tables && !maps) {
+                if (now<art) continue;
+                auto base=current_;
+                lock.unlock();
+                art=now+std::chrono::minutes{10};
+                try {
+                    auto copy=std::make_shared<Directory>(*base);
+                    art=Illustration(*copy,stop);
+                    std::lock_guard guard(mutex_);
+                    if (copy->gallery!=base->gallery) current_=std::move(copy);
+                } catch (const std::exception&) {
+                    std::cerr<<"Public illustration unavailable.\n";
+                }
+                lock.lock();
+                continue;
+            }
             const bool news=newsRequested_;
             const bool gifts=codesRequested_;
             codesRequested_=false;
@@ -476,7 +517,7 @@ class Index {
                 if (full || details || journeyChanged || (tables && next->revisions!=previous->revisions))
                     sources::Connect(*next);
                 if (!links && (!maps || next->maps.editions!=previous->maps.editions) && (!tables || next->revisions!=previous->revisions ||
-                    journeyChanged || next->fieldbooks!=previous->fieldbooks ||
+                    journeyChanged || next->handbooks!=previous->handbooks || next->fieldbooks!=previous->fieldbooks ||
                     MissingDetails(*next,false)!=MissingDetails(*previous,false) ||
                     MissingDetails(*next,true)!=MissingDetails(*previous,true))) Save(*next);
                 std::lock_guard guard(mutex_);
@@ -493,6 +534,9 @@ public:
     explicit Index(std::string path) : path_(std::move(path)) {
         Read();
         auto shared=std::make_shared<Directory>(*current_);
+        auto art=std::make_shared<handbook::Gallery>();
+        handbook::LoadGallery(path_,*art,Clock::to_time_t(Clock::now()));
+        shared->gallery=std::move(art);
         sources::LoadFiles(path_,shared->sources,Clock::to_time_t(Clock::now()));
         sources::Connect(*shared);
         current_=std::move(shared);

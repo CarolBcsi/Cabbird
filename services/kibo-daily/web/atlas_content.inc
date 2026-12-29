@@ -2,12 +2,15 @@
     string Content() const {
         if (Strategy()) return Strategies();
         if (journey::Supports(f.book)) return Journeys(f.book);
+        if (f.book=="tutorial") return Tutorials();
+        if (f.book=="enemy") return Foes();
+        if (f.book=="vehicle") return Vehicles();
         if (f.book=="field") return Fields();
         if (f.book=="map") return Explore();
         if (f.book=="codes") return web::codes::Render(data.codes,f.region,language,f.q);
         if (f.book=="sources") return SourceRoom();
         if (f.book=="tools") return Tools();
-        if (f.book=="guides") return SourceEntry()+ReadRoom();
+        if (f.book=="guides") return "<nav class=atlas-links>"+Choice(AtlasUrl(f,"tutorial"),Label("tutorial")+" →",false)+"</nav>"+SourceEntry()+ReadRoom();
         if (f.book=="kibo") return Pets();
         if (f.book=="hero" || f.book=="anima") return Heroes(f.book=="anima");
         if (f.book=="achieve") return Badges();
@@ -18,7 +21,7 @@
         for (auto topic : {library::Egg,library::Talent,library::Factor,library::Item,library::Gear})
             out+=BookRows(topic);
         for (auto book:{"stage","food","reading","trade","ranch","blessing","farm","work","study"}) out+=Journeys(book);
-        out+=Badges()+SearchPlans()+ReadRoom(true);
+        out+=Badges()+Tutorials()+Foes()+Vehicles()+SearchPlans()+ReadRoom(true);
         if (!query.empty()) out+=SourceEntry();
         return out.empty() ? Empty() : out;
     }
