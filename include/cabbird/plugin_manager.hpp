@@ -235,6 +235,9 @@ public:
     [[nodiscard]] std::unordered_set<std::string> FavoriteAuthors() const;
     // Must be called only from the validated game-thread anchor.
     void GameUpdate(double delta_seconds, PluginUpdateTiming* timing = nullptr);
+    void SetUpdateAdmission(std::function<bool(std::string_view)> admit) {
+        update_admission_ = std::move(admit);
+    }
     void Draw(void* imgui_context, bool persistent_overlays_only = false);
     [[nodiscard]] bool HasHiddenRenderWork() const noexcept;
     void SetImGuiContext(void* imgui_context) noexcept;
@@ -404,6 +407,7 @@ private:
     std::unordered_map<std::string, std::chrono::system_clock::time_point> pending_usage_;
     std::chrono::steady_clock::time_point last_usage_observation_{};
     std::function<bool(std::string_view, std::uint64_t)> generation_initializer_;
+    std::function<bool(std::string_view)> update_admission_;
     std::string profile_variant_;
     mutable std::mutex stop_diagnostics_mutex_;
     std::vector<PluginStopDiagnostic> stop_diagnostics_;

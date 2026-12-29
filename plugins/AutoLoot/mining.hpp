@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../shared/activity_provider.hpp"
+
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/plugin_support/xlua_values.hpp"
 #include <algorithm>
@@ -163,8 +165,12 @@ class Mining final {
             }
             if (pending.nextAt > now) { ++it; continue; }
             const auto state = ServerState(r, map, it->first);
+            // The pending resource reached its terminal state. This is not a
+            // receipt for the subsequent pickup or any of the items sent.
+            const bool depleted = state.present && state.step >= static_cast<std::uint32_t>(pending.steps) && state.hp == 0;
+            if (state.complete || depleted) cabbird::plugins::usage::Used(1 | 4 | 64 | 128);
             if (state.complete) { due_[it->first] = now + 60000; it = pending_.erase(it); continue; }
-            if (state.present && state.step >= static_cast<std::uint32_t>(pending.steps) && state.hp == 0) {
+            if (depleted) {
                 Interact(r, map, pending);
                 ++sent;
                 due_[it->first] = now + 12000;

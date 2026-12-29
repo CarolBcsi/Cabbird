@@ -1,4 +1,5 @@
 #pragma once
+#include "../shared/activity_provider.hpp"
 
 // Workshop tab: hatches eggs of the chosen kinds, cooks dishes and runs production across every
 // processing building of the home.
@@ -1069,7 +1070,10 @@ private:
             hatchCardWarned_ = true;
             Log("catch cards unreadable, skipping prismatic picks and using unchecked defaults for others: " + cardError);
         }
-        if (confirmed) ++local_.hatched;
+        if (confirmed) {
+            ++local_.hatched;
+            cabbird::plugins::usage::Used(512);
+        }
         local_.collected += static_cast<std::uint64_t>(collected);
         if (confirmed) Note(F("workshop.log.hatch_sent", "Queued {0} eggs", {"1"}));
         if (collected > 0) Note(F("workshop.log.hatch_collected", "Collected {0} hatches", {std::to_string(collected)}));
@@ -1207,6 +1211,7 @@ private:
         produceHome_ = {true, false};
         if (const int key = result.confirmedKey; key > 0) {
             const int units = produce::SaturatingMul(result.confirmedUnits, ProduceCount(key));
+            if (result.confirmedUnits > 0) cabbird::plugins::usage::Used(2048);
             Note(F("produce.log.crafted", "Crafted {0} x{1}", {ProduceName(key), std::to_string(units)}));
             // Only the targets count on the running line; intermediates are only logged.
             if (auto it = local_.produceLeft.find(key); it != local_.produceLeft.end()) {
@@ -1249,6 +1254,7 @@ private:
         home = {true, false};
         if (const int key = result.confirmedKey; key > 0) {
             ConfirmTarget(true, key, result.confirmedUnits);
+            if (result.confirmedUnits > 0) cabbird::plugins::usage::Used(1024);
             ordered += static_cast<std::uint64_t>(std::max(0, result.confirmedUnits));
             if (auto it = left.find(key); it != left.end() && (it->second -= result.confirmedUnits) <= 0) left.erase(it);
             Note(F(m.sentKey, m.sent, {name(key), std::to_string(result.confirmedUnits)}));
@@ -1419,6 +1425,8 @@ private:
             p.local_.hatching = p.hatching_;
             p.local_.cooking = p.cooking_;
             p.local_.producing = p.producing_;
+            cabbird::plugins::usage::EnabledMask(3584, static_cast<std::uint16_t>(
+                (p.hatching_ ? 512 : 0) | (p.cooking_ ? 1024 : 0) | (p.producing_ ? 2048 : 0)));
             p.local_.produceRegions = 0;
             p.local_.produceRegions = ProduceRegionMask(p.activeProduceRegions_);
             p.SaveResume();

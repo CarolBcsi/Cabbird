@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/world_hud.hpp"
 #include "egg_guide.hpp"
 #include "egg_options.hpp"
@@ -114,7 +115,7 @@ class EggHud final {
 public:
     static constexpr auto pluginId = "cabbird.egg-hud";
     static constexpr auto title = "Wild Egg HUD";
-    static constexpr auto version = "1.0.7";
+    static constexpr auto version = "1.0.8";
     static constexpr std::array kinds{"KiboEgg"};
     static constexpr auto interval = std::chrono::milliseconds(900);
     static constexpr float defaultRange = 5000, maxRange = egg_hud::Options::maxRange;
@@ -192,6 +193,7 @@ public:
     std::span<const Candidate> Select(std::span<const Candidate> candidates, Display& display, std::int32_t scene,
                                       const CabbirdUnityPlayerSnapshotV1& player) {
         const auto settings = options_.Snapshot();
+        cabbird::plugins::usage::EnabledMask(6, settings.advanced ? (settings.lock ? 6 : 2) : 0);
         display.advanced = settings.advanced != 0;
         if (settings != previous_) {
             previous_ = settings;
@@ -205,15 +207,21 @@ public:
             for (const auto& candidate : candidates)
                 if (MatchesEgg(settings, EggCategory(candidate.mark->spawner))) matches_.push_back(candidate);
             candidates = matches_;
+            if (!matches_.empty()) cabbird::plugins::usage::Used(2);
         }
         display.matched = candidates.size();
-        if (settings.lock) return guide_.Select(candidates, scene, player, options_.TakeNext());
+        if (settings.lock) {
+            auto selection = guide_.Select(candidates, scene, player, options_.TakeNext());
+            if (!selection.empty()) cabbird::plugins::usage::Used(4);
+            return selection;
+        }
         return candidates;
     }
 
     void OnSceneChange() { nextUnits_ = {}; loaded_.clear(); current_ = last_ = {}; choices_.store(emptyChoices_); }
     void OnScanComplete() {
         last_ = std::exchange(current_, {});
+        if (last_ != 0) cabbird::plugins::usage::Used();
         // A lookup made while the spawner table is loading must not remain
         // cached as an unnamed, unfilterable egg for the rest of the session.
         std::erase_if(styles_, [](const auto& row) { return row.second.name.empty(); });
@@ -410,5 +418,7 @@ private:
 } // namespace
 
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor) {
-    return Plugin<EggHud>::Entry(descriptor);
+    const auto status = Plugin<EggHud>::Entry(descriptor);
+    if (cabbird::sdk::Succeeded(status)) cabbird::plugins::usage::Attach(*descriptor);
+    return status;
 }

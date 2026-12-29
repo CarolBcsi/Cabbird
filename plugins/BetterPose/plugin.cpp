@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/hud_layer.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/plugin_support/page_controls.hpp"
@@ -1822,6 +1823,7 @@ void AdvanceMmdPlayback(Context& c) noexcept {
                                 : 0.0;
         if (maxF > 0.0) {
             c.mmd.currentFrame += dt * c.mmd.motion->fps * speed;
+            if (dt > 0 && c.mmd.motion->fps > 0) cabbird::plugins::usage::Used(256);
             if (c.mmd.currentFrame >= maxF) {
                 if (c.mmd.loop) {
                     c.mmd.currentFrame = std::fmod(c.mmd.currentFrame, maxF);
@@ -1845,6 +1847,7 @@ void AdvanceMmdPlayback(Context& c) noexcept {
         const double maxF = static_cast<double>(c.mmd.cameraKeys.back().frame);
         if (maxF > 0.0) {
             c.mmd.camOnlyFrame += dt * 30.0 * speed;
+            if (dt > 0) cabbird::plugins::usage::Used(256);
             if (c.mmd.camOnlyFrame >= maxF) {
                 if (c.mmd.loop) {
                     c.mmd.camOnlyFrame = std::fmod(c.mmd.camOnlyFrame, maxF);
@@ -2004,6 +2007,7 @@ void ApplyPoseAndPublishNative(Context& c) {
                     if (seh::CallSmrSetBlend(setBlend, smr, bs.shapeIndex, c.mmd.morphWeightsBuf[i],
                                              c.unity.nativeSmrSetBlend.method)) {
                         bs.modified = true;
+                        cabbird::plugins::usage::Used(128);
                     }
                 }
             }
@@ -2055,8 +2059,9 @@ void ApplyPoseAndPublishNative(Context& c) {
             UnityQuat rot = ToUnity(camPose.worldRot);
             seh::CallTransformVec3(reinterpret_cast<NativeTransformVec3Fn>(c.unity.nativeSetPos.address),
                                    c.frameCameraTfPtr, &pos, c.unity.nativeSetPos.method);
-            seh::CallTransformQuat(reinterpret_cast<NativeTransformQuatFn>(c.unity.nativeSetRot.address),
-                                   c.frameCameraTfPtr, &rot, c.unity.nativeSetRot.method);
+            if (seh::CallTransformQuat(reinterpret_cast<NativeTransformQuatFn>(c.unity.nativeSetRot.address),
+                                       c.frameCameraTfPtr, &rot, c.unity.nativeSetRot.method))
+                cabbird::plugins::usage::Used(64);
             if (c.canSetCameraFov) {
                 seh::CallCameraSetFov(reinterpret_cast<NativeCameraSetFovFn>(c.unity.nativeCamSetFov.address),
                                       c.frameCameraPtr, camPose.verticalFovDeg, c.unity.nativeCamSetFov.method);
@@ -2069,8 +2074,9 @@ void ApplyPoseAndPublishNative(Context& c) {
         UnityQuat rot = ToUnity(c.orbit.Rotation());
         seh::CallTransformVec3(reinterpret_cast<NativeTransformVec3Fn>(c.unity.nativeSetPos.address),
                                c.frameCameraTfPtr, &pos, c.unity.nativeSetPos.method);
-        seh::CallTransformQuat(reinterpret_cast<NativeTransformQuatFn>(c.unity.nativeSetRot.address),
-                               c.frameCameraTfPtr, &rot, c.unity.nativeSetRot.method);
+        if (seh::CallTransformQuat(reinterpret_cast<NativeTransformQuatFn>(c.unity.nativeSetRot.address),
+                                   c.frameCameraTfPtr, &rot, c.unity.nativeSetRot.method))
+            cabbird::plugins::usage::Used(16);
         if (c.canSetCameraFov) {
             seh::CallCameraSetFov(reinterpret_cast<NativeCameraSetFovFn>(c.unity.nativeCamSetFov.address),
                                   c.frameCameraPtr, c.orbit.fovDeg, c.unity.nativeCamSetFov.method);
@@ -2234,6 +2240,7 @@ void ApplyPoseAndPublishReflection(Context& c, const Runtime& rt, Object* cam) {
                     void* args[]{&sIdx, &w};
                     if (rt.Invoke(c.unity.smrSetBlendShapeWeight, smr, args, &ret)) {
                         bs.modified = true;
+                        cabbird::plugins::usage::Used(128);
                     }
                 }
             }
@@ -2295,7 +2302,7 @@ void ApplyPoseAndPublishReflection(Context& c, const Runtime& rt, Object* cam) {
                 void* rArgs[]{&rot};
                 Object* ret = nullptr;
                 rt.Invoke(c.unity.tfSetPosition, camTf, pArgs, &ret);
-                rt.Invoke(c.unity.tfSetRotation, camTf, rArgs, &ret);
+                if (rt.Invoke(c.unity.tfSetRotation, camTf, rArgs, &ret)) cabbird::plugins::usage::Used(64);
             }
             if (c.canSetCameraFov && c.unity.camSetFov) {
                 float fov = camPose.verticalFovDeg;
@@ -2313,7 +2320,7 @@ void ApplyPoseAndPublishReflection(Context& c, const Runtime& rt, Object* cam) {
             void* rArgs[]{&rot};
             Object* ret = nullptr;
             rt.Invoke(c.unity.tfSetPosition, camTf, pArgs, &ret);
-            rt.Invoke(c.unity.tfSetRotation, camTf, rArgs, &ret);
+            if (rt.Invoke(c.unity.tfSetRotation, camTf, rArgs, &ret)) cabbird::plugins::usage::Used(16);
         }
         if (c.canSetCameraFov && c.unity.camSetFov) {
             float fov = c.orbit.fovDeg;
@@ -2610,7 +2617,10 @@ void ApplyAnimationSpeedControl(Context& c, const Runtime& rt) {
             float speed = desiredSpeed;
             void* args[]{&speed};
             Object* ret{};
-            if (rt.Invoke(set, target, args, &ret)) saved = true;
+            if (rt.Invoke(set, target, args, &ret)) {
+                saved = true;
+                if (speed != original) cabbird::plugins::usage::Used(8);
+            }
         };
         apply(c.activePlayableAnimHandle, c.unity.playableAnimGetSpeed, c.unity.playableAnimSetSpeed,
               c.hasSavedPlayableSpeed, c.savedPlayableSpeed);
@@ -2720,6 +2730,7 @@ CabbirdStatusV1 CABBIRD_CALL GameUpdateCallback(void* raw, const CabbirdIl2CppAp
                 incomingMotion->builtForBoneCount == c.bones.size()) {
                 RestoreBlendShapes(c, rt);
                 c.mmd.motion = std::move(incomingMotion->motion);
+                cabbird::plugins::usage::Used(32);
                 c.mmd.morphBindings = std::move(incomingMotion->morphBindings);
                 c.mmd.morphWeightsBuf.assign(c.blendShapes.size(), 0.f);
                 c.mmd.morphTouchedBuf.assign(c.blendShapes.size(), 0U);
@@ -2877,6 +2888,7 @@ CabbirdStatusV1 CABBIRD_CALL GameUpdateCallback(void* raw, const CabbirdIl2CppAp
                            [](const std::string& name, const GameBone& bone) { return name == bone.name; })) {
                 for (size_t i = 0; i < c.bones.size(); ++i) c.bones[i].offsetEuler = pose.offsets[i];
                 c.rootOffset = pose.root;
+                if (pose.stats.matchedByName || pose.stats.matchedByIndex) cabbird::plugins::usage::Used(4);
                 const auto names = std::to_string(pose.stats.matchedByName);
                 const auto indices = std::to_string(pose.stats.matchedByIndex);
                 const auto skipped = std::to_string(pose.stats.skipped);
@@ -2894,11 +2906,13 @@ CabbirdStatusV1 CABBIRD_CALL GameUpdateCallback(void* raw, const CabbirdIl2CppAp
             for (const auto& [idx, euler] : cmd.boneEdits) {
                 if (idx >= 0 && static_cast<size_t>(idx) < c.bones.size()) {
                     c.bones[static_cast<size_t>(idx)].offsetEuler = euler;
+                    cabbird::plugins::usage::Used(1);
                 }
             }
         }
         if (cmd.hasRootOffsetEdit) {
             c.rootOffset = cmd.rootOffsetEdit;
+            if (c.frameTargetAlive) cabbird::plugins::usage::Used(1);
         }
         if (cmd.hasMirror && !c.bones.empty()) {
             std::vector<MirrorBoneInput> inputs;
@@ -2913,6 +2927,7 @@ CabbirdStatusV1 CABBIRD_CALL GameUpdateCallback(void* raw, const CabbirdIl2CppAp
             std::vector<EulerAngles> mirrored;
             const int changed = ApplyPoseMirror(inputs, c.rootBoneIndex, cmd.mirrorMode, mirrored, c.rootOffset);
             for (size_t i = 0; i < c.bones.size(); ++i) c.bones[i].offsetEuler = mirrored[i];
+            if (changed > 0) cabbird::plugins::usage::Used(2);
             const std::string countStr = std::to_string(changed);
             const std::string_view args[]{countStr};
             SetNotice(c, c.text.Format("notice.mirrored", "Mirrored {0} bones.", args));
@@ -3087,6 +3102,9 @@ CabbirdStatusV1 CABBIRD_CALL GameUpdateCallback(void* raw, const CabbirdIl2CppAp
         if (!c.orbitEnabled && !c.mmd.camSettings.enabled && (c.hasSavedCameraFov || c.disabledBrainActive))
             RestoreSavedCamera(c, rt);
         StepMmdMusic(c);
+        cabbird::plugins::usage::EnabledMask(472, (c.pauseAnim || std::fabs(c.animSpeed - 1.f) > 1e-3f ? 8 : 0) |
+            (c.orbitEnabled ? 16 : 0) | (c.mmd.camSettings.enabled && !c.mmd.cameraKeys.empty() ? 64 : 0) |
+            (c.mmd.motion && c.mmd.playExpressions ? 128 : 0) | (c.mmd.playing ? 256 : 0));
 
         Object* activeGo = c.activeGoHandle ? api->il2cpp_gchandle_get_target(c.activeGoHandle) : nullptr;
         if (c.activeGoHandle && (!activeGo || !c.unity.IsUnityObjectAlive(rt, activeGo))) {
@@ -3125,6 +3143,7 @@ CabbirdStatusV1 CABBIRD_CALL GameUpdateCallback(void* raw, const CabbirdIl2CppAp
                     void* args[]{&sIdx, &w};
                     if (rt.Invoke(c.unity.smrSetBlendShapeWeight, smr, args, &ret)) {
                         bs.modified = true;
+                        cabbird::plugins::usage::Used(128);
                     }
                 }
             }
@@ -5564,12 +5583,13 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     descriptor->id = StringView("cabbird.better-pose");
     descriptor->name = StringView("Better Pose");
     descriptor->author = StringView("Cabbird / CarolBicsi");
-    descriptor->version = StringView("1.0.4");
+    descriptor->version = StringView("1.0.5");
     descriptor->on_load = Load;
     descriptor->on_start = Start;
     descriptor->on_stop = Stop;
     descriptor->on_unload = Unload;
     descriptor->on_update = Update;
     descriptor->on_draw = Draw;
+    cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

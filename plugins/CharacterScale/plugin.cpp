@@ -20,6 +20,7 @@
 // and so do any colliders attached to that same node. Position is untouched, so the pivot stays
 // put. Nothing here compensates collider size, because that would mean guessing this game's
 // component layout -- the kind of fact that belongs in a Profile, not in a plugin.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/hotkey_label.hpp"
 #include "camera_follow.hpp"
 #include "scale_records.hpp"
@@ -366,6 +367,7 @@ bool ScaleTo(Runtime& runtime, const CabbirdIl2CppApiV1* api, Context& c, const 
     if (charscale::SameVec(observed, target)) return true;
     const float target_array[3]{target.x, target.y, target.z};
     if (!WriteScale(runtime, c.set_scale, transform, target_array)) return false;
+    cabbird::plugins::usage::Used(1);
     record.applied = target;
     return true;
 }
@@ -556,6 +558,7 @@ void StepFromArrows(Context& c) {
     const double requested = c.settings.factor * step;
     const double clamped = requested < kMinimumFactor ? kMinimumFactor : requested;
     if (!std::isfinite(clamped)) return;
+    if (c.settings.factor != clamped) cabbird::plugins::usage::Used(4);
     c.factor.store(clamped);
     // Persisted through the same path the window uses: the slider is a view of this value, so a
     // arrow-key change must survive a restart exactly like a drag does.
@@ -836,6 +839,8 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             c.enabled.store(c.settings.enabled != 0);
             c.factor.store(c.settings.factor);
             c.follow_camera.store(c.settings.camera != 0);
+            cabbird::plugins::usage::EnabledMask(7, c.settings.enabled ?
+                1 | (c.settings.camera ? 2 : 0) | (c.settings.arrows ? 4 : 0) : 0);
             c.refresh.store(true);
             if (!c.config.Queue(Json(c.settings)))
                 LogOnce(c, c.save_failure_logged, "log.save_failed",
@@ -893,6 +898,8 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         c->enabled.store(c->settings.enabled);
         c->factor.store(c->settings.factor);
         c->follow_camera.store(c->settings.camera != 0);
+        cabbird::plugins::usage::EnabledMask(7, c->settings.enabled ?
+            1 | (c->settings.camera ? 2 : 0) | (c->settings.arrows ? 4 : 0) : 0);
         const auto cleanup = c->lifecycle->register_stop_cleanup(c->lifecycle->user, Cleanup, c.get(),
                                                                  &c->cleanup);
         if (!Succeeded(cleanup)) return cleanup;
@@ -975,12 +982,13 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           StringView("cabbird.character-scale"),
           StringView("Character Scale"),
           StringView("Cabbird / CarolBicsi"),
-          StringView("1.4.3"),
+          StringView("1.4.4"),
           Load,
           Start,
           Stop,
           Unload,
           Update,
           Draw};
+    cabbird::plugins::usage::Attach(*d);
     return Ok();
 }

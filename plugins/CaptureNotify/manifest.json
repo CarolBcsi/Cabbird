@@ -4,8 +4,8 @@
   "name": "Capture Notify",
   "author": "银花 / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.6",
-  "description": "Enable together with Route Capture. Read-only multi-platform capture push companion supporting SMTP Mail, ServerChan, PushPlus, Bark, WeCom, DingTalk, Feishu, Discord, Telegram, and custom webhooks.",
+  "version": "1.0.7",
+  "description": "Read-only Route Capture alerts for special sightings, catches, failures and 30 minutes without progress. Supports SMTP Mail, ServerChan, PushPlus, Bark, WeCom, DingTalk, Feishu, Discord, Telegram, and custom webhooks.",
   "entry": "plugin.dll",
   "api": {
     "major": 1,
@@ -20,6 +20,7 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     {
       "id": "cabbird.core",
       "minVersion": 1
@@ -62,6 +63,7 @@
     }
   ],
   "capabilities": [
+    "ipc",
     "ui",
     "ui-window",
     "configuration",

@@ -6393,6 +6393,8 @@ void PluginManager::GameUpdate(double delta_seconds, PluginUpdateTiming* timing)
 
     for (const auto& plugin : plugins_) {
         if (plugin->faulted) continue;
+        if (plugin->started && plugin->descriptor_v1.on_update && update_admission_ &&
+            !update_admission_(plugin->view.id)) continue;
         auto callback = plugin->scope != nullptr
             ? plugin->scope->AcquireCallback(plugin->view.generation)
             : cabbird::PluginScope::CallbackLease{};

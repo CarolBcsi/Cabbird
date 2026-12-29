@@ -1,6 +1,7 @@
 /* Scale verified per-frame locomotion inputs, before the game adds skill,
  * impulse and gravity velocity. Never alter cached attributes or global time.
  */
+#include "../shared/activity_provider.hpp"
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
@@ -232,6 +233,7 @@ void CABBIRD_CALL Update(void* user,double delta) noexcept {
     try {
         c.effective_enabled.store(c.requested_enabled.load());
         static_cast<void>(c.hotkeys.Update());
+        cabbird::plugins::usage::Enabled(c.effective_enabled.load());
         c.game_thread.store(GetCurrentThreadId(),std::memory_order_release);
         // Always renew player demand. An early NOT_FOUND is normal before the
         // world's next sample and must not prevent this generation from starting.
@@ -270,7 +272,8 @@ void CABBIRD_CALL Draw(void* user,const CabbirdUiServiceV1* ui) noexcept {
 } // namespace
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* d) {
     if(!d || d->struct_size<sizeof(*d) || d->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT,0,{}};
-    d->id=StringView("cabbird.move-speed");d->name=StringView("Move Speed");d->author=StringView("Cabbird / CarolBicsi");d->version=StringView("1.0.2");
+    d->id=StringView("cabbird.move-speed");d->name=StringView("Move Speed");d->author=StringView("Cabbird / CarolBicsi");d->version=StringView("1.0.3");
     d->on_load=Load;d->on_start=Start;d->on_stop=Stop;d->on_unload=Unload;d->on_update=Update;d->on_draw=Draw;
+    cabbird::plugins::usage::Attach(*d);
     return Ok();
 }

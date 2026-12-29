@@ -4,7 +4,7 @@
   "name": "Story Tools",
   "author": "Cabbird / KaynXu / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.1.8",
+  "version": "1.1.9",
   "description": "Story skipping and playback controls, dialogue options, tutorial and guide handling, story recovery, task tools, and eligible reward claims",
   "entry": "plugin.dll",
   "api": {
@@ -20,6 +20,7 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     {
       "id": "cabbird.core",
       "minVersion": 1
@@ -82,6 +83,7 @@
     }
   ],
   "capabilities": [
+    "ipc",
     "ui",
     "ui-window",
     "unity-metadata",

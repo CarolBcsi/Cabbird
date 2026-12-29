@@ -9,6 +9,7 @@
 // the smallest unit the game accepts and is never zero, so a locked target can be
 // beaten down to one unit and no further.
 
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
@@ -314,6 +315,8 @@ CabbirdStatusV1 CABBIRD_CALL LockPass(void* raw, const CabbirdIl2CppApiV2* api) 
                         {kInt, kInt, "System.Boolean"}),
                     property, {&lower, &upper, &lock_total}));
                 live[entity] = {entity, version, lock, total, now};
+                if (lock > 0)
+                    cabbird::plugins::usage::Used(boss_target ? 1 : special == state.rarity.normal ? 4 : 2);
             } catch (...) {
                 // One malformed target must not drop the whole pass.
             }
@@ -619,6 +622,8 @@ void CABBIRD_CALL Update(void*, double) {
             std::scoped_lock guard(g_lock);
             effective = g_effective;
         }
+        cabbird::plugins::usage::EnabledMask(7, effective.enabled ?
+            ((effective.boss ? 1 : 0) | (effective.rare ? 2 : 0) | (effective.normal ? 4 : 0)) : 0);
         // Report every switch change once, whichever input produced it.
         if (effective.enabled != (g_reported_enabled ? 1 : 0)) {
             g_reported_enabled = effective.enabled != 0;
@@ -705,6 +710,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("laoyb114514.keep-one-hp"), StringView("Keep One HP"), StringView("laoyb114514 / CarolBicsi"),
-        StringView("1.0.2"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("1.0.3"), Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return Success();
 }

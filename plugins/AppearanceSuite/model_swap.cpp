@@ -2,6 +2,7 @@
 // The target keeps its own unit, animation, skills and gameplay identity. Only the
 // local TDUnit model path is changed; no request is sent to the server.
 #include "list_ui.hpp"
+#include "../shared/activity_provider.hpp"
 #include "../AppearanceTools/extra_components.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
@@ -380,7 +381,10 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noex
         // Reclaim the hook after the other plugin unloads, even with unchanged settings.
         if (!c.applied.empty()) c.hook.Install(r, Row(r, c.applied.begin()->first));
         if (c.hook.CompositionChanged()) c.reload = true;
-        if (c.reload && ReloadFormation(r)) c.reload = false;
+        if (c.reload && ReloadFormation(r)) {
+            c.reload = false;
+            if (!c.applied.empty()) cabbird::plugins::usage::Used(1);
+        }
         c.settledIdle = c.applied.empty() && !c.reload;
         return Ok();
     } catch (const std::exception& e) {
@@ -555,6 +559,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         if (!changed) return;
         std::scoped_lock lock(c.mutex);
         c.settings = std::move(settings);
+        cabbird::plugins::usage::Enabled(c.settings.enabled, 1);
         Save(c);
     } catch (...) {}
 }
@@ -610,6 +615,7 @@ CabbirdStatusV1 LoadInternal(const CabbirdHostApiV1* host, void** output, Appear
             {"targetUnit", Json{{"type", "integer"}, {"minimum", 0}}}}));
         if (!Succeeded(status)) return status;
         try { if (const auto saved = c->config.Read()) c->settings = saved->get<Settings>(); } catch (...) {}
+        cabbird::plugins::usage::Enabled(c->settings.enabled, 1);
         status = c->lifecycle->register_stop_cleanup(c->lifecycle->user, Cleanup, c.get(), &c->cleanup);
         if (!Succeeded(status)) return status;
         *output = c.release();

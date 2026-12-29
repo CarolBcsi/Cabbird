@@ -4,7 +4,7 @@
   "name": "Damage Replay Viewer",
   "author": "CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "0.3.79",
+  "version": "0.3.80",
   "description": "Show live damage rankings, save local observations and review Azur Fight history, events, buffs and builds.",
   "entry": "plugin.dll",
   "api": { "major": 1, "minMinor": 0, "maxMinor": 0 },
@@ -12,6 +12,7 @@
   "builds": ["ap-*"],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     { "id": "cabbird.input", "minVersion": 1, "optional": true },
     { "id": "cabbird.unity.entities", "minVersion": 1, "optional": true },
     { "id": "cabbird.unity.il2cpp", "minVersion": 2, "optional": true },
@@ -24,5 +25,5 @@
     { "id": "cabbird.texture", "minVersion": 1, "optional": true },
     { "id": "cabbird.localization", "minVersion": 1 }
   ],
-  "capabilities": ["input", "ui", "ui-window", "ui-overlay", "ui-overlay-persistent", "ui-texture", "configuration", "scheduler", "unity-entities", "unity-il2cpp"]
+  "capabilities": ["ipc", "input", "ui", "ui-window", "ui-overlay", "ui-overlay-persistent", "ui-texture", "configuration", "scheduler", "unity-entities", "unity-il2cpp"]
 }

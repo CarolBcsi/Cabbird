@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/native_aura.hpp"
 #include "cabbird/plugin_support/native_reply.hpp"
@@ -123,6 +124,7 @@ public:
         const bool pickup=options.pick&&(traversalRunning||options.pickIdle)&&
             (options.pickItems||options.pickChests||options.pickOculus||options.pickBreakable||options.pickDungeonRewards);
         const bool aura=options.aura&&(traversalRunning||options.auraIdle);
+        cabbird::plugins::usage::EnabledMask(160, std::uint16_t((pickup ? 32 : 0) | (aura ? 128 : 0)));
         Runtime r(api,&cache_);
         if(!options.pickDungeonRewards)dungeonReward_.reset();
         if(pickup&&options.pickDungeonRewards&&rewardMultipliers_.empty()){
@@ -183,6 +185,7 @@ public:
                 static_cast<std::uint32_t>(std::clamp(options.auraHits,1,64)),
                 options.auraFlash!=0,options.auraColorful!=0,true});
             stats_.auraHits+=result.hits;stats_.auraKills+=result.kills;
+            if (result.kills) cabbird::plugins::usage::Used(128);
             Require(result.error.empty(),result.error);
         });
         if(failure)std::rethrow_exception(failure);
@@ -473,6 +476,7 @@ private:
             auto& request=**it;
             const auto reply=request.reply.Poll(r);
             if(reply){
+                if (reply->code == 0) cabbird::plugins::usage::Used(32);
                 notes_[request.id]=reply->code!=0?"server replied code "+std::to_string(reply->code):std::string("server accepted the interaction");
                 if(request.egg)Log("Exploration egg: "+notes_[request.id]);
                 if(reply->code!=0&&core_){

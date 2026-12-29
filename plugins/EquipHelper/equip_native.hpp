@@ -3,6 +3,7 @@
 // Game access for EquipHelper. Every function runs inside one Game with_runtime_v2 callback;
 // only plain values and the reply inbox's GC handles outlive it. Requests go through the
 // game's own AccessoryManager and SoulEssenceManager methods, the same ones its bag pages use.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/inventory_native.hpp"
 #include "cabbird/plugin_support/native_reply.hpp"
 #include "equip_rules.hpp"
@@ -573,6 +574,10 @@ private:
         return remaining;
     }
     void Settle(Runtime& r, std::uint64_t now, const Pace& pace) {
+        // Only the acknowledged settlement path. Timeout reconciliations also
+        // change done_, and must not create usage evidence.
+        if (!flight_.empty()) cabbird::plugins::usage::Used(action_ == Action::Lock ? 1 :
+            action_ == Action::Unlock ? 2 : action_ == Action::SmeltPiggy ? 8 : 4);
         done_ += static_cast<int>(flight_.size());
         flight_.clear(); busy_ = 0;
         if (next_ >= (piggy_ ? piggy_->selected.size() : guids_.size())) { Finish(r, 0); return; }

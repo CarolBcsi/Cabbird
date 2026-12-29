@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "item_pickup.hpp"
@@ -85,6 +86,17 @@ bool Valid(const Settings& s) {
 constexpr auto kCollectionAction = "Azur.Gameplay.World.WorldInteract.SimpleCollectionAction";
 constexpr auto kAstraxiomAction = "Azur.Gameplay.World.WorldInteract.PickupAstraxiomAction";
 constexpr auto kDefaultAction = "Azur.Gameplay.World.WorldInteract.DefaultWorldInteractAction";
+void ReportLootOptions(const Settings& s) noexcept {
+    const bool breakable = s.categories[1] && s.breakable;
+    unsigned bits = 1 | (s.categories[0] ? 2 : 0) | (s.categories[1] ? 4 : 0) |
+        (s.categories[2] ? 8 : 0) | (s.categories[3] ? 16 : 0) | (s.books ? 32 : 0) |
+        (breakable ? 64 : 0) | (breakable && s.instantMining ? 128 : 0);
+    if (s.items)
+        for (std::size_t i = 0; i < s.itemCategories.size(); ++i)
+            if (s.itemCategories[i]) bits |= 256u << i;
+    cabbird::plugins::usage::EnabledMask(0xffff, s.enabled ? static_cast<std::uint16_t>(bits) : 0);
+}
+
 bool EndsWith(std::string_view text, std::string_view suffix) {
     return text.size() >= suffix.size() && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
@@ -525,6 +537,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             }
         } catch (...) { Failure(*c, "Saved settings could not be restored"); }
         c->options.store(std::make_shared<const Settings>(c->settings));
+        ReportLootOptions(c->settings);
         c->effective = c->settings;
         c->exploration.Bind(host);
         const auto hotkeys = BindHotkeys(*c, host);
@@ -580,6 +593,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         if (!c.running.load()) return;
         if (const auto desired = c.options.load()) c.effective = *desired;
         if (!c.hotkeys.Update()) Failure(c, "Feature hotkeys could not be applied");
+        ReportLootOptions(c.effective);
         const auto* options = &c.effective;
         if (!options->enabled) {
             if (c.next) {
@@ -657,6 +671,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView(kId), cabbird::sdk::StringView("Auto Loot"), cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-        cabbird::sdk::StringView("1.0.4"), Load, Start, Stop, Unload, Update, Draw};
+        cabbird::sdk::StringView("1.0.5"), Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*d);
     return cabbird::sdk::Ok();
 }

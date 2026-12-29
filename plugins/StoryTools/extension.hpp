@@ -90,6 +90,7 @@ public:
 
     void Update() {
         wants_skip_ = false;
+        animation_intent_ = false;
         auto_skip_ready_ = false;
         const auto status = il2cpp_->with_runtime_v2(il2cpp_->user, Tick, this);
         if (!Succeeded(status)) Report("error.runtime", "Story extension Game callback is unavailable", false);
@@ -103,6 +104,7 @@ public:
     void AfterSkip(bool skipped) noexcept {
         dialog_fallback_ = !skipped && (skip_once_until_ != 0 || (bulk_.load() && auto_skip_ready_));
         if (!skipped) return;
+        if (animation_intent_) cabbird::plugins::usage::Used(32);
         skip_once_until_ = 0;
         animation_attempted_ = true;
         if (bulk_.load()) ++bulk_count_;
@@ -191,7 +193,7 @@ private:
     std::atomic_bool bulk_{}, task_pending_{}, auto_skip_intent_{};
     std::atomic<const char*> task_hint_{}; // String literals only, no game objects on the UI thread.
     PlaybackTiming timing_;
-    bool guide_pending_{}, guide_manual_{}, tutorial_manual_{}, wants_skip_{}, auto_skip_ready_{}, was_playing_{}, animation_attempted_{}, dialog_fallback_{};
+    bool guide_pending_{}, guide_manual_{}, tutorial_manual_{}, wants_skip_{}, animation_intent_{}, auto_skip_ready_{}, was_playing_{}, animation_attempted_{}, dialog_fallback_{};
     ULONGLONG next_native_{}, next_guide_{}, bulk_started_{}, bulk_idle_{}, skip_once_until_{}, fragment_since_{}, section_ready_since_{}, story_ended_at_{}, branch_since_{}, last_recovery_{}, next_dialog_{};
     unsigned bulk_count_{};
     CabbirdIl2CppGCHandleV1 last_branch_{}, last_fragment_{}, last_section_{};
@@ -324,6 +326,7 @@ private:
         if (selected < 0) return;
         void* args[]{&selected};
         Call(r, branch.get(), "OnInteractClick", "System.Void", {"System.Int32"}, args);
+        cabbird::plugins::usage::Used(16);
         branch_since_ = 0; // Do not choose twice while the same options await dismissal.
     }
     bool AdvanceDialogue(const Runtime& r) {
@@ -657,6 +660,7 @@ private:
             Report("error.action", "Current story could not be skipped", true);
         }
         wants_skip_ = animation || skip_once_until_ != 0;
+        animation_intent_ = animation;
         CheckTeleport(now);
         if ((commands & AcceptSideQuests) || tasks::SideQuestBatch::Busy(acceptance_.Status())) {
             const bool interrupt = tasks_.Pending() || teleport_pending_ || bulk_.load() || reward_requests ||
@@ -726,6 +730,7 @@ private:
             }
             if ((selected & CloseTutorial) || bulk_.load() || tutorial_manual_) {
                 const auto tutorial = guides_.Tutorial(values);
+                if (tutorial == guides::Controls::Closed) cabbird::plugins::usage::Used(64);
                 if (tutorial != guides::Controls::Closing) tutorial_manual_ = false;
                 if (bulk_.load() && tutorial != guides::Controls::None) { bulk_idle_ = 0; if (tutorial == guides::Controls::Closed) ++bulk_count_; }
             }

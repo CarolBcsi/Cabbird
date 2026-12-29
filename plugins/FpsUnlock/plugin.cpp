@@ -3,6 +3,7 @@
 // Unlocks the Unity frame rate by setting Application.targetFrameRate and
 // disabling QualitySettings.vSyncCount while enabled. No compatibility profile
 // is needed: the methods are resolved by name from the live IL2CPP metadata.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
 #include "cabbird/sdk/cpp.hpp"
@@ -184,9 +185,11 @@ CabbirdStatusV1 CABBIRD_CALL Apply(void* raw, const CabbirdIl2CppApiV1* api) noe
         // frame must not round down to 0 and silently re-enable the cap.
         const auto requested = c.fps.load();
         std::int32_t target = requested < 1.0f ? -1 : static_cast<std::int32_t>(std::lround(requested));
+        bool limited{};
         if (c.background_cap) {
             // When only the background limit is enabled, respect a lower in-game target.
             if (!c.enabled.load()) target = c.original_target.load();
+            limited = target <= 0 || target > c.background_cap;
             target = target > 0 ? std::min(target, c.background_cap) : c.background_cap;
         }
         if (current_target != target && !WriteProperty(runtime, c.methods.set_target, target))
@@ -195,6 +198,9 @@ CabbirdStatusV1 CABBIRD_CALL Apply(void* raw, const CabbirdIl2CppApiV1* api) noe
         c.applied.store(true, std::memory_order_release);
         if (current_vsync != 0 && !WriteProperty(runtime, c.methods.set_vsync, 0))
             return Status(CABBIRD_STATUS_V1_FAILED);
+        if (current_target != target && limited) cabbird::plugins::usage::Used(2);
+        if (c.enabled.load() && ((!limited && current_target != target) || current_vsync != 0))
+            cabbird::plugins::usage::Used();
         return Ok();
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }
@@ -280,6 +286,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             ? static_cast<int>(std::lround(settings.backgroundFps)) : 0;
         if (cap != c.background_cap) { c.background_cap = cap; c.refresh.store(true); }
         const bool effective = c.enabled.load();
+        cabbird::plugins::usage::EnabledMask(3, std::uint16_t((effective ? 1 : 0) | (settings.limitBackground ? 2 : 0)));
         if (effective != c.previous_enabled) { c.previous_enabled = effective; c.refresh.store(true); }
         const float effective_fps = c.fps.load();
         if (effective_fps != c.previous_fps) { c.previous_fps = effective_fps; c.refresh.store(true); }
@@ -462,7 +469,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("uiharu.fps-unlock"), StringView("FPS Unlock"), StringView("Uiharu, yzcjdxmx, CarolBicsi"), StringView("1.1.2"),
+          StringView("uiharu.fps-unlock"), StringView("FPS Unlock"), StringView("Uiharu, yzcjdxmx, CarolBicsi"), StringView("1.1.3"),
           Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*d);
     return Ok();
 }

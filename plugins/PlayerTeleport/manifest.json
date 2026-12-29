@@ -4,7 +4,7 @@
   "name": "Player Teleport",
   "author": "Cabbird / Yumouqianxia / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.4.18",
+  "version": "1.4.19",
   "description": "Teleport the controlled player, tracked targets, selected map point, cursor or saved named points. Supports ground snapping, streamed ground landing, point import/export, cross-map task transfers and configurable hotkeys.",
   "entry": "plugin.dll",
   "api": {
@@ -20,6 +20,7 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     {
       "id": "cabbird.core",
       "minVersion": 1
@@ -103,6 +104,7 @@
     }
   ],
   "capabilities": [
+    "ipc",
     "ui",
     "unity-player-snapshot",
     "unity-player-teleport",

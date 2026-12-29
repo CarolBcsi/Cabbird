@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
 #include "cabbird/sdk/services/platform.h"
@@ -261,6 +262,7 @@ void CABBIRD_CALL Update(void*, double) {
     }
     static_cast<void>(g_hotkeys->Update());
     request.enabled=g_effective_enabled;
+    cabbird::plugins::usage::EnabledMask(3, request.enabled ? (request.hide_prefix ? 3 : 1) : 0);
     std::string error;
     if (!fake_uid::Configure(request,error)) fake_uid::LogFailure(error);
     // Tick owns all managed objects. Do not hold the UI mutex over engine calls.
@@ -288,7 +290,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("cabbird.fake-uid"), StringView("FakeUID"), StringView("Cabbird / CarolBicsi"), StringView("1.0.2"),
+        StringView("cabbird.fake-uid"), StringView("FakeUID"), StringView("Cabbird / CarolBicsi"), StringView("1.0.3"),
         SafeLoad, SafeStart, SafeStop, SafeUnload, SafeUpdate, SafeDraw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

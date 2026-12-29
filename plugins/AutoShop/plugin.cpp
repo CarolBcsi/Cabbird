@@ -3,6 +3,7 @@
 // Purchasing: the game's own Lua shop store, exactly as the shop page sends it
 // (CSProtoShopBuyItems with one goods line per request). Game objects are only
 // touched inside the Game runtime callback; Render reads a locked snapshot.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/plugin_support/responsive_list.hpp"
@@ -307,6 +308,12 @@ private:
     Object* player_{};
 };
 
+void ReportLoginOptions(const Settings& settings) noexcept {
+    cabbird::plugins::usage::EnabledMask(14,
+        (settings.login_shops[Home] ? 2 : 0) | (settings.login_shops[Uni] ? 4 : 0) |
+        (settings.login_shops[Treasure] ? 8 : 0));
+}
+
 void Resolve(Context& c, bool purchased) {
     std::scoped_lock lock(c.mutex);
     if (purchased) ++c.counters.purchased; else ++c.counters.skipped;
@@ -407,6 +414,7 @@ void Step(Context& c, Store& store, Clock::time_point now) {
                 Num(run.stock_before) + " -> " + Num(*after) + " after " + Ms(now - run.sent_at));
             LowerCap(run, job.currency);
             c.settle_until = {};
+            cabbird::plugins::usage::Used(run.automatic ? static_cast<std::uint16_t>(2u << job.tab) : 1);
             run.wait = Run::Wait::None; run.jobs.pop_front(); Resolve(c, true);
             return;
         }
@@ -656,6 +664,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
             int login = settings.login_shops[settings.tab];
             if (ui->checkbox(ui->user, StringView(c.text.Text("settings.buy_on_login", "Buy selected items from this shop on login")), &login)) {
                 settings.login_shops[settings.tab] = login != 0;
+                ReportLoginOptions(settings);
                 c.login_handled = true;
                 SaveSettings(c);
             }
@@ -823,6 +832,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         } catch (const std::exception& error) {
             Log(*c, std::string("stored settings are unreadable, using defaults: ") + error.what());
         }
+        ReportLoginOptions(c->settings);
         *output = c.release();
         return Ok();
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
@@ -870,6 +880,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.auto-shop"), StringView("Auto Shop"), StringView("Cabbird / Compeador / Stars426 / Kayn Xu / CarolBicsi"),
-        StringView("1.2.6"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("1.2.7"), Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*d);
     return Ok();
 }

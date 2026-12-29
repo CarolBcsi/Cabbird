@@ -14,6 +14,7 @@
 // which kind is found by reading the lists themselves, so the list can be
 // matched to the name the player sees on the map.
 
+#include "../shared/activity_provider.hpp"
 #include "cabbird/sdk/plugin.h"
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/sdk/il2cpp.hpp"
@@ -4069,6 +4070,8 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
             if (wasComplete) {
                 if (c.pickupDailyAsks_ || c.pickupReplyObjectId == pickup.objectId) {
                     c.pickupRunPicked.fetch_add(1);
+                    if (c.pickupDailyAsks_ || c.pickupReplyObjectId != 0)
+                        cabbird::plugins::usage::Used(pickup.isEgg ? 32 : pickup.isDaily ? 16 : 8);
                     say("the previous pickup was confirmed");
                 } else {
                     c.pickupRunSkipped.fetch_add(1);
@@ -4214,6 +4217,7 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
                                         : std::string("bag change unavailable");
                 if (known && serverComplete) {
                     c.pickupRunPicked.fetch_add(1);
+                    if (c.pickupDailyAsks_) cabbird::plugins::usage::Used(16);
                     say("the server confirmed the chest, " + bag);
                     NextPickup(c);
                     return;
@@ -4285,6 +4289,7 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
                     return;
                 case PickupOutcome::Confirmed:
                     c.pickupRunPicked.fetch_add(1);
+                    cabbird::plugins::usage::Used(pickup.isEgg ? 32 : 8);
                     if (!detail.empty()) say("the server gave: " + detail);
                     else if (change) say("the chest reward increased the bag by " + std::to_string(*change));
                     else say(pickup.isEgg ? "the egg was taken" : "the chest was opened");
@@ -5975,6 +5980,7 @@ void TickCrossMap(const Runtime& runtime, Context& c) {
         const Vector3 place{static_cast<float>(move.to.position[0]), static_cast<float>(move.to.position[1]),
             static_cast<float>(move.to.position[2])};
         if (PlayerAt(c, place)) {
+            cabbird::plugins::usage::Used(64);
             stop(CABBIRD_CORE_LOG_LEVEL_V1_INFO, "the player is at the marker of the map " +
                 std::to_string(move.to.map));
             return;
@@ -6496,6 +6502,10 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* raw, const CabbirdIl2CppApiV2* ap
             // done: a half-read map would show markers that are not there and
             // the eggs of the scan before.
             if (c.phase_ != Phase::Scanning) Publish(c);
+            if (c.phase_ == Phase::Ready) {
+                if (!c.markers_.empty()) cabbird::plugins::usage::Used();
+                if (!c.eggs_.empty()) cabbird::plugins::usage::Used(2);
+            }
             }
         }
         // A marker of another map. The game takes the player there.
@@ -6505,6 +6515,7 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* raw, const CabbirdIl2CppApiV2* ap
         if (c.tracedRequested.exchange(false)) {
             ReadTracedTargets(runtime, c);
             Publish(c);
+            if (!c.traced_.empty()) cabbird::plugins::usage::Used(4);
             if (c.core && c.core->log) {
                 const std::string detail = "MapMarkers: " + std::to_string(c.traced_.size()) +
                     " traced targets were read";
@@ -7317,7 +7328,7 @@ const CabbirdPluginDescriptorV1 kDescriptor = {
     cabbird::sdk::StringView("carolbicsi.map-markers"),
     cabbird::sdk::StringView("Map Markers"),
     cabbird::sdk::StringView("Cabbird, CarolBicsi"),
-    cabbird::sdk::StringView("1.4.8"),
+    cabbird::sdk::StringView("1.4.9"),
     Load,
     Start,
     Stop,
@@ -7332,5 +7343,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor))
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = kDescriptor;
+    cabbird::plugins::usage::Attach(*descriptor);
     return {CABBIRD_STATUS_V1_OK, 0, {nullptr, 0}};
 }

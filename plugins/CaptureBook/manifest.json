@@ -5,7 +5,7 @@
   "description": "Displays nearby uncaptured Kibo species and their catalog progress.",
   "author": "CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "entry": "plugin.dll",
   "api": {
     "major": 1,
@@ -20,6 +20,7 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     {
       "id": "cabbird.core",
       "minVersion": 1
@@ -56,6 +57,7 @@
     }
   ],
   "capabilities": [
+    "ipc",
     "ui",
     "ui-window",
     "ui-texture",

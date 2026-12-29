@@ -5,13 +5,14 @@
   "description": "Automatic fishing, time and camera settings, game interface controls, star healing and portable pages.",
   "author": "Cabbird / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "entry": "plugin.dll",
   "api": { "major": 1, "minMinor": 0, "maxMinor": 0 },
   "games": ["ap"],
   "builds": ["ap-*"],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     { "id": "cabbird.ui", "minVersion": 1 },
     { "id": "cabbird.localization", "minVersion": 1 },
     { "id": "cabbird.window", "minVersion": 1 },
@@ -23,5 +24,5 @@
     { "id": "cabbird.unity.method-hook", "minVersion": 1 },
     { "id": "cabbird.game-lifecycle", "minVersion": 1 }
   ],
-  "capabilities": ["ui", "ui-window", "configuration", "scheduler", "input", "unity-il2cpp", "interop-hook"]
+  "capabilities": ["ipc", "ui", "ui-window", "configuration", "scheduler", "input", "unity-il2cpp", "interop-hook"]
 }

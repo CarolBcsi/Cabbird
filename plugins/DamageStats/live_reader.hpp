@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
+#include "../shared/activity_provider.hpp"
 #include "live_meter.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 
@@ -227,6 +228,7 @@ class LiveReader {
             if (damage>0) try { boss=m.Value<int>(r,row.get(),"get_BossDamage","System.Int32"); }
             catch (const std::exception&) { ++sampleErrors; }
             if (meter.TeamTotal(now,player,damage,label.name,label.local,boss)) {
+                cabbird::plugins::usage::Used();
                 if (!teamUpdates++) report={};
                 dirty=true;
             }
@@ -976,6 +978,7 @@ class LiveReader {
         meter.Record(now, player, actorName, m.Field<int>(r, rec, "dmgSkillId", "System.Int32"),
                      damage, target, kind, label.name, targetId, label.local,false,petGuid,Traits(r,rec));
         if (!meter.Active() || kind == SourceKind::Unknown) return;
+        if (damage >= 0.5f && player > 0) cabbird::plugins::usage::Used();
         // A second pet of the same species can land its first hit inside the
         // previous deployment's throttle window. Recheck the actual handles
         // once for a new individual; a delayed hit is not itself a pairing.

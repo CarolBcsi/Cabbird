@@ -1,4 +1,5 @@
 #pragma once
+#include "../shared/activity_provider.hpp"
 #include "action_pacing.hpp"
 // Keeps the home reward windows and home-level experience flymsgs closed for a moment after
 // the plugin claimed something. Progression, items and currencies are untouched.
@@ -27,9 +28,9 @@ public:
     static void Claim() noexcept { Open(kClaim); }
     // Runs out by itself, so a plugin that stops ticking never leaves the windows muted.
     static bool Active() noexcept { return Now() < until_.load(); }
-    static void Count() noexcept { blocked_.fetch_add(1); }
+    static void Count() noexcept { blocked_.fetch_add(1); cabbird::plugins::usage::Used(64); }
     static std::uint64_t Blocked() noexcept { return blocked_.load(); }
-    static void CountExperience() noexcept { experienceBlocked_.fetch_add(1); }
+    static void CountExperience() noexcept { experienceBlocked_.fetch_add(1); cabbird::plugins::usage::Used(64); }
     static std::uint64_t ExperienceBlocked() noexcept { return experienceBlocked_.load(); }
 private:
     static constexpr std::chrono::seconds kClaim{6};  // the reply, and the drops flying out of a harvested crop

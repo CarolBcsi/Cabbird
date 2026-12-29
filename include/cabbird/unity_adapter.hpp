@@ -148,6 +148,7 @@ public:
     bool ClearTickCallback(
         std::chrono::milliseconds timeout = std::chrono::milliseconds::max()) noexcept;
     void OnGameTick(double delta_seconds) noexcept;
+    bool AdmitPluginUpdate(std::string_view id) noexcept;
 
     [[nodiscard]] bool Started() const noexcept;
     [[nodiscard]] DWORD GameThreadId() const noexcept;

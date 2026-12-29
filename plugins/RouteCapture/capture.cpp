@@ -1,4 +1,5 @@
 // Kibo capture and route features executed through verified native SDK metadata.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/hud_layer.hpp"
 #include "cabbird/plugin_support/responsive_list.hpp"
 #include "azur/kibo_points.hpp"
@@ -72,7 +73,7 @@ constexpr bool kRoute = false;
 constexpr std::string_view kContract = "sakuya.capture.v1", kId = "sakuya.capture", kName = "Capture",
                            kConfigId = "capture-settings", kWindowId = "azur-capture";
 #endif
-constexpr std::string_view kVersion = route_capture::kWorkKibo ? "0.1.8" : route_capture::kBossKibo ? "0.1.7" : "0.4.15";
+constexpr std::string_view kVersion = route_capture::kWorkKibo ? "0.1.9" : route_capture::kBossKibo ? "0.1.8" : "0.4.16";
 // The builds whose stops come from a fixed choice instead of the route planner and the name lists.
 constexpr bool kFixedRoute = route_capture::kWorkKibo || route_capture::kBossKibo;
 constexpr std::string_view kAuthor = route_capture::kWorkKibo ? "Sakuya, Lienchu / KaynXu / Stars426 / CarolBicsi" : route_capture::kBossKibo
@@ -532,6 +533,13 @@ struct Context {
     std::uint64_t seen_revision{};
     View local;
     bool running{}, stop_pending{};
+#if defined(AZUR_ROUTE_CAPTURE)
+    struct RunSignal {
+        enum State { Stopped, Paused, Active } state{Stopped};
+        Clock::time_point next{}, progress{};
+        std::uint64_t results{};
+    } signal;
+#endif
     bool task_active{}, task_craft{}, task_retry{}, task_waiting{};
     Clock::time_point task_started{}, task_retry_at{}, next_enter{};
     bool mining_active{}, mining_target{}, mining_returning{}, mining_exhausted{}, wait_position_valid{}, mining_manual{};
@@ -837,6 +845,44 @@ int Mode(const Context& c) {
 }
 bool SpotLike(int mode) { return mode == 5 || mode == 6; }
 
+#if defined(AZUR_ROUTE_CAPTURE)
+// Local contract with CaptureNotify. Publish only transitions and a 30 s
+// active heartbeat. No actor, position, map, target or player is included.
+void PublishCaptureRun(Context& c, Clock::time_point now) noexcept {
+    using State = Context::RunSignal;
+    auto& run = c.signal;
+    const bool running = c.running && c.enabled.load() && !c.stop_pending && !c.cancel_task.load();
+    const int mode = Mode(c);
+    const bool needsTargets = (mode == 4 && c.s.targets.empty()) ||
+        ((mode == 1 || mode == 5) && c.s.targets.empty() && c.s.killTargets.empty());
+    const bool paused = !c.local.world_ready || !c.local.has_position || !c.engine.Owner() ||
+        c.plan.home || c.journey.target || c.task_active || c.mining_active || c.mining_manual ||
+        c.manual_jump || needsTargets || (SpotLike(mode) && c.s.spots.empty());
+    const auto state = !running ? State::Stopped : paused ? State::Paused : State::Active;
+    const bool changed = run.state != state;
+    run.state = state;
+    if (state != State::Active) {
+        if (changed) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, state == State::Paused
+            ? "RouteCapture: capture.run.v1 paused" : "RouteCapture: capture.run.v1 stopped");
+        return;
+    }
+    const auto results = c.engine.CompletedResults();
+    if (changed || results != run.results) {
+        run.results = results;
+        run.progress = now;
+    }
+    if (!changed && now < run.next) return;
+    run.next = now + 30s;
+    const auto millis = [](Clock::time_point t) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count();
+    };
+    char message[128]{};
+    std::snprintf(message, sizeof(message), "RouteCapture: capture.run.v1 active %lld %lld",
+                  static_cast<long long>(millis(now)), static_cast<long long>(millis(run.progress)));
+    Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, message);
+}
+#endif
+
 void SetError(Context& c, std::string text, Clock::time_point now) {
     c.local.error = std::move(text);
     c.next_retry = now + 1s;
@@ -986,6 +1032,10 @@ void Invincible(Context& c, native::Runtime& r, bool on);  // BossKibo/boss_plan
 void StopCapture(Context& c, const azur::Managed& m, native::Runtime& r) {
     c.stop_pending = true;
     c.running = false;
+    cabbird::plugins::usage::EnabledMask(7, 0);
+#if defined(AZUR_ROUTE_CAPTURE)
+    PublishCaptureRun(c, Clock::now());
+#endif
     std::exception_ptr failure;
     const auto attempt = [&](auto&& operation) {
         try { operation(); } catch (...) { if (!failure) failure = std::current_exception(); }
@@ -1287,7 +1337,7 @@ void TickMining(Context& c, const azur::Managed& m, native::Runtime& r, Clock::t
         const auto state = c.mining.Complete(r, c.local.world, origin);
         if (state != State::Waiting || now >= c.mine_timeout) {
             if (state == State::Waiting) { c.mining.Fail(); ++c.unmined; }
-            else if (state == State::Mined) ++c.mined;
+            else if (state == State::Mined) { ++c.mined; cabbird::plugins::usage::Used(4); }
             c.mining_target = false;
             if (state == State::Gone) return;  // nothing was mined here
             if (state == State::Mined && c.s.minePause) {
@@ -1833,6 +1883,9 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noex
         if (!owner) {
             c.local.has_position = false;
             c.local.snapshot.reset();
+#if defined(AZUR_ROUTE_CAPTURE)
+            PublishCaptureRun(c, now);
+#endif
             return Ok();
         }
         if (owner != c.engine.Owner()) {
@@ -1908,6 +1961,12 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noex
         const bool want = c.enabled.load();
         if (want && !c.running) {
             c.running = true;
+            cabbird::plugins::usage::Enabled(true);
+#if defined(AZUR_BOSS_KIBO)
+            cabbird::plugins::usage::Enabled(c.s.bossKill != 0, 2);
+#elif defined(AZUR_ROUTE_CAPTURE)
+            cabbird::plugins::usage::Enabled(!c.s.killTargets.empty() || c.s.purpose == 1, 2);
+#endif
             c.next_tick = now;
             c.slow_ticks = 0;
             c.local.error.clear();
@@ -1934,6 +1993,9 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noex
         else if (c.mining_manual) TickMining(c, m, r, now);
         for (const auto& line : c.engine.TakeNotes())
             Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, std::string(kName) + ": " + line);
+#if defined(AZUR_ROUTE_CAPTURE)
+        PublishCaptureRun(c, now);
+#endif
         for (auto& [text, detail] : c.engine.TakeProblems()) AddProblem(c, std::move(text), detail);
         const bool visible = NowMs() - c.drawn_at.load() < 1000;
         if (visible && now >= c.next_snapshot) {
@@ -3684,5 +3746,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
           StringView(kId), StringView(kName), StringView(kAuthor), StringView(kVersion),
           Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*d);
     return Ok();
 }

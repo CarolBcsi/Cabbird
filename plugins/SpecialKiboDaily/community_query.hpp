@@ -28,6 +28,16 @@ struct SummaryKey {
     bool HasOrdinary() const { return source == 10 || source == -5 || source == -6 || source == -7; }
 };
 
+struct TalentShare {
+    struct Entry {
+        int id{};
+        std::uint64_t count{};
+        std::array<std::string, 3> names;
+    };
+    std::uint64_t read{};
+    std::vector<Entry> top;
+};
+
 struct Summary {
     std::string through;
     std::uint64_t reports{}, active{};
@@ -42,6 +52,11 @@ struct Summary {
     std::array<std::uint64_t,3> contexts{};
     std::array<std::uint64_t,9> starts{};
     std::uint64_t participation{};
+    TalentShare talents, unmarked;
+    std::map<int, std::uint64_t> weekly;
+    std::uint64_t named{};
+    std::vector<std::array<std::uint64_t,3>> features;
+    bool moreFeatures{};
 };
 
 inline std::optional<Summary> ParseSummary(const SummaryKey& key, std::string_view body) noexcept {
@@ -138,6 +153,57 @@ inline std::optional<Bulletin> ParseBrief(const SummaryKey& key,std::string_view
                 a.trend[age]=sum;
             }
         }
+        // Optional sections are also understood by older servers' clients.
+        // Never treat public text as a format string or an interactive label.
+        std::map<int, std::array<std::string, 3>> labels;
+        if (j.contains("talentNames")) {
+            const auto& names = j.at("talentNames");
+            if (!names.is_array() || names.size() > 45) return {};
+            for (const auto& row : names) {
+                if (!row.is_array() || row.size() != 4 || number(row.at(0)) > 99999999) return {};
+                const int id = row.at(0).get<int>();
+                if (!TalentId(id) || labels.contains(id)) return {};
+                for (int i = 0; i < 3; ++i) {
+                    auto text = row.at(i + 1).get<std::string>();
+                    if (text.empty() || text.size() > 144 || text.find_first_of("<>{}%#") != text.npos ||
+                        std::ranges::any_of(text, [](unsigned char ch) { return ch < 32 || ch == 127; })) return {};
+                    labels[id][i] = std::move(text);
+                }
+            }
+        }
+        if (j.contains("talents")) {
+            const auto& groups = j.at("talents");
+            if (!groups.is_array() || groups.size() > 60) return {};
+            for (const auto& row : groups) {
+                if (!row.is_array() || row.size() != 4 || !row.at(0).is_number_integer() ||
+                    row.at(0) < -7 || row.at(0) > -2 || row.at(0) == -3 ||
+                    number(row.at(1)) > 30 || number(row.at(2)) > 99999999) return {};
+                const int s = row.at(0).get<int>(), p = row.at(1).get<int>(), id = row.at(2).get<int>();
+                auto& summary = result.cache.at({key.region, key.today, p, s == -4 ? -2 : s});
+                auto& top = s == -4 ? summary.unmarked : summary.talents;
+                const auto n = number(row.at(3));
+                if (!n) return {};
+                if (!id) {
+                    if (top.read) return {};
+                    top.read = n;
+                } else {
+                    if (!TalentId(id) || n > top.read || top.top.size() >= 3 ||
+                        std::ranges::any_of(top.top, [id](const auto& item) { return item.id == id; })) return {};
+                    top.top.push_back({id, n, labels[id]});
+                }
+            }
+        }
+        if (j.contains("weekly")) {
+            const auto& groups = j.at("weekly");
+            if (!groups.is_array() || groups.size() > 96) return {};
+            for (const auto& row : groups) {
+                if (!row.is_array() || row.size() != 3 || number(row.at(0)) > 30 ||
+                    number(row.at(1)) > 999999 || !number(row.at(2))) return {};
+                auto& summary = result.cache.at({key.region, key.today, row.at(0).get<int>(), -2});
+                const int id = row.at(1).get<int>();
+                if (id < 1 || !summary.weekly.emplace(id, number(row.at(2))).second) return {};
+            }
+        }
         for (const auto& r:j.at("notices")) {
             const auto date=Date(r.at(0).get<std::string>());
             if (!date) return {};
@@ -161,6 +227,30 @@ inline std::optional<Bulletin> ParseBrief(const SummaryKey& key,std::string_view
             };
             read(2,a.terms); read(3,a.reasons); read(4,a.contexts); read(5,a.received); read(6,a.starts);
             a.participation=number(r.at(7)); read(8,a.enabled); read(9,a.used);
+            if (a.participation>a.reports) return {};
+        }
+        if (j.contains("moduleHighlights")) {
+            const auto& groups=j.at("moduleHighlights");
+            if (!groups.is_array() || groups.size()>3) return {};
+            for (const auto& r:groups) {
+                if (!r.is_array() || r.size()!=4 || !r.at(3).is_array() || r.at(3).size()>10) return {};
+                auto& a=result.cache.at({key.region,key.today,r.at(0).get<int>(),14});
+                if (a.named) return {};
+                a.named=number(r.at(1));
+                if (!a.named || a.named>a.participation || number(r.at(2))<r.at(3).size()) return {};
+                a.moreFeatures=number(r.at(2))>r.at(3).size();
+                std::set<int> codes;
+                for (const auto& row:r.at(3)) {
+                    if (!row.is_array() || row.size()!=3) return {};
+                    const auto code=number(row[0]), on=number(row[1]), used=number(row[2]);
+                    if (code>4096 || on>a.named || used>a.named || !(on||used)) return {};
+                    const auto id=static_cast<int>(code);
+                    if (!codes.insert(id).second) return {};
+                    // A newer service may know additional feature codes.
+                    if (skd_notice::KnownSignal(id)) a.features.push_back({code,on,used});
+                    else a.moreFeatures=true;
+                }
+            }
         }
         return result;
     } catch (...) { return {}; }

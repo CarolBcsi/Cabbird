@@ -3,12 +3,14 @@
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "../AppearanceTools/extra_components.hpp"
+#include "../shared/activity_provider.hpp"
 
 #include "../PartsHide/editor_runtime.hpp"
 #include "../PartsHide/preview.hpp"
 #include "parts_model.hpp"
 #include "list_ui.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -382,6 +384,8 @@ void ToggleSelected(partshide::Runtime& r, Context& c) {
     c.editor.feedback = next ? "hidden" : "shown";
     StoreWork(c, c.model, c.cfg);
     RefreshEditorPreview(c, r);
+    cabbird::plugins::usage::Used(4);
+    cabbird::plugins::usage::Enabled(HasHiddenParts(c.settings), 2);
     c.editor.message = next ? c.text.Text("parts-hide.message.hidden_saved", "Hidden (orange) and saved")
                             : c.text.Text("parts-hide.message.shown_saved", "Shown (green) and saved");
     c.snapDirty = true;
@@ -478,7 +482,11 @@ void EnsureModel(partshide::Runtime& r, Context& c) {
         bool workSaved = false;
         c.cfg = EffectiveConfig(c, c.model, workSaved);
         c.modelValid = true;
-        if (workSaved) partshide::ApplyHiddenConfig(r, c.model, c.cfg);
+        if (workSaved) {
+            partshide::ApplyHiddenConfig(r, c.model, c.cfg);
+            if (std::any_of(c.cfg.begin(), c.cfg.end(), [](const auto& part) { return part.second; }))
+                cabbird::plugins::usage::Used(2);
+        }
         c.snapDirty = true;
     } catch (const std::exception& e) {
         Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, std::string("PartsHide: model grouping unavailable: ") + e.what());
@@ -651,7 +659,9 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             // with the panel closed. Without a selection only an open panel
             // needs mesh data, for its live group count and editor.
             CabbirdWindowStateV1 window{sizeof(window)};
-            c.modelNeeded = HasHiddenParts(c.settings) ||
+            const bool hidden = HasHiddenParts(c.settings);
+            cabbird::plugins::usage::Enabled(hidden, 2);
+            c.modelNeeded = hidden ||
                 (Succeeded(c.windows->state(c.windows->user, c.window, &window)) && window.open);
             if (!c.modelNeeded && !wake && !c.modelValid && !c.model.model) {
                 c.nextModelCheck = now + std::chrono::milliseconds(250);

@@ -2,6 +2,7 @@
 // Native charge discovery from Compeador's #226; auto-refill budget from qingsiweisan's #288.
 #pragma once
 
+#include "../shared/activity_provider.hpp"
 #include "rotation.hpp"
 #include "skill_config.hpp"
 #include <chrono>
@@ -143,6 +144,7 @@ public:
         cabbird::plugins::native::Require(result == AdvanceResult::Reached || result == AdvanceResult::Handoff,
             result == AdvanceResult::Stalled ? "Chiyo charge stalled" :
             result == AdvanceResult::Rewind ? "Chiyo charge rewound" : "Charge update stopped before its authored stage");
+        if (result == AdvanceResult::Reached) cabbird::plugins::usage::Used(8);
         return true;
     }
     void ResetRun() noexcept { run_.reset(); }

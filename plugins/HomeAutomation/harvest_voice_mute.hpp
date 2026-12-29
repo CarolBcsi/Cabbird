@@ -1,4 +1,5 @@
 #pragma once
+#include "../shared/activity_provider.hpp"
 #include "action_pacing.hpp"
 
 // Silences the harvest sounds of requests sent by HomeAutomation without changing their results.
@@ -158,6 +159,7 @@ private:
             (!interpreted || method == owner->method_) &&
             voice_detail::IsString(owner->service_, lease, eventName, kEvent)) {
             if (result) std::memset(result, 0, 16);
+            cabbird::plugins::usage::Used(128);
             return result;
         }
         return original(result, eventName, target, callback, loadAsync, flag, method);
@@ -241,6 +243,7 @@ private:
             (!interpreted || method == owner->method_) &&
             (voice_detail::IsString(owner->service_, lease, voiceKey, kVoice) ||
              voice_detail::IsString(owner->service_, lease, voiceKey, kCollectVoice))) {
+            cabbird::plugins::usage::Used(128);
             return false;
         }
         return original(voiceKey, timerControl, method);

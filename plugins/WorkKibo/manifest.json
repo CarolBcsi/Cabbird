@@ -4,7 +4,7 @@
   "name": "WorkKibo",
   "author": "Sakuya, Lienchu / KaynXu / Stars426 / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Catches the kibo with the best home work scores: tick them by job, the stops are planned from the spawn catalog, and the work score of every capture is checked.",
   "entry": "plugin.dll",
   "api": {
@@ -20,6 +20,7 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     {
       "id": "cabbird.ui",
       "minVersion": 1
@@ -91,6 +92,7 @@
     }
   ],
   "capabilities": [
+    "ipc",
     "ui",
     "ui-window",
     "configuration",

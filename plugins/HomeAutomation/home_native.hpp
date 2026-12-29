@@ -1,4 +1,5 @@
 #pragma once
+#include "../shared/activity_provider.hpp"
 
 // Native home requests and snapshots from CarolBcsi/Kibo world.cpp
 // BindHomeMetadata, Farm, Ranch, Collect and Snapshot, AGPL-3.0-only
@@ -77,6 +78,30 @@ struct State {
     home_pacing::WaveTimer harvestWave, ranchWave;
     std::vector<int> replantPlanSeeds, replantPlanCounts;
     std::map<int, int> replantUsed;
+
+    // Void requests have no acknowledgement. Only consume evidence when an
+    // existing read sees the same plot or reward change before the deadline.
+    // A slot collision can discard a pending observation, never match another ID.
+    struct Pending {
+        std::uint64_t until{};
+        std::uint32_t id{};
+        std::uint16_t bit{};
+
+        void Observe(std::uint32_t key, std::uint64_t now, std::uint16_t confirmed) noexcept {
+            if (!bit || id != key) return;
+            if (now <= until && !(bit & confirmed)) return;
+            if (now <= until) cabbird::plugins::usage::Used(bit);
+            bit = 0;
+        }
+    };
+    std::array<Pending, 64> plots{};
+    std::array<Pending, 16> stores{};
+    Pending centerReward{}, workshopReward{};
+
+    static bool HasReward(Pending& pending, std::uint32_t key, std::uint64_t now, bool ready) noexcept {
+        pending.Observe(key, now, ready ? 0 : 24);
+        return ready;
+    }
 
     void Clear() { *this = {}; }
 };
@@ -332,6 +357,7 @@ bool CollectAwaitingReplies(Runtime& r, Object* module, State& state, std::uint6
         // A throwing invocation may already have reached the game.
         if (force) state.manual.buildings.insert(guid);
         r.Invoke(collect, module, {&guid, nullptr, &showRewards});
+        state.workshopReward = {now + 12000, 0, 16};
         ++sent;
     }
     return true;
@@ -426,16 +452,22 @@ inline Reading Tick(Runtime& r, State& state, Settings settings, std::uint64_t n
             if (finish && (!result.nextCrop || finish < result.nextCrop)) result.nextCrop = finish;
         }
         const auto id = r.Read<std::uint32_t>(build, "guid", "System.UInt32");
+        auto& pending = state.plots[id % state.plots.size()];
+        const bool growing = current >= 1 && current <= 3;
+        pending.Observe(id, now, static_cast<std::uint16_t>(
+            (growing && !thirsty ? 1 : 0) | (current == 0 ? 2 : 0) | (growing ? 4 : 0)));
         bool quiet = false;
         if (settings.harvest && harvestWaveOpen && current == 4 && Due(state.harvest, id, now)) {
             if (harvestSent >= home_pacing::kAutoHarvestWave) { harvestOverflow = true; continue; }
             state.harvest[id] = now + 5000;
             claiming();
             Call(r, crop, "Req_Harvest", "System.Void", {"Azur.Gameplay.Core.Net.OnNetMsgCallback", "System.Boolean"}, {nullptr, &quiet}); ++harvestSent;
+            pending = {now + 10000, id, 2};
         } else if (settings.water && thirsty && Due(state.water, id, now)) {
             if (careSent >= careLimit) continue;
             state.water[id] = now + 5000;
             Call(r, crop, "Req_Water", "System.Void", {"System.Boolean"}, {&quiet}); ++careSent;
+            pending = {now + 10000, id, 1};
         } else if (settings.replant && current == 0 && Due(state.plant, id, now)) {
             if (careSent >= careLimit) continue;
             if (inventoryPlanted) continue;
@@ -452,6 +484,7 @@ inline Reading Tick(Runtime& r, State& state, Settings settings, std::uint64_t n
                         {"System.UInt32", "System.Boolean", "System.Collections.Generic.List<System.UInt32>"},
                         {&config, &quiet, nullptr});
                     ++state.replantUsed[item];
+                    pending = {now + 10000, id, 4};
                     ++careSent;
                     break;
                 }
@@ -473,6 +506,7 @@ inline Reading Tick(Runtime& r, State& state, Settings settings, std::uint64_t n
             if (seed) {
                 state.plant[id] = now + 6000;
                 Call(r, crop, "Req_Plant", "System.Void", {"System.UInt32", "System.Boolean", "System.Collections.Generic.List<System.UInt32>"}, {&seed, &quiet, nullptr}); ++careSent;
+                pending = {now + 10000, id, 4};
             }
         }
     }
@@ -487,14 +521,16 @@ inline Reading Tick(Runtime& r, State& state, Settings settings, std::uint64_t n
         for (auto* ranch : ranches) {
             if (!ranch) continue;
             auto id = r.Read<std::uint32_t>(ranch, "blockId", "System.UInt32");
+            auto& stored = state.stores[id % state.stores.size()];
             if (ranchWaveOpen && !(force && state.manual.ranches.contains(id)) &&
-                Due(state.ranch, id, now) && Predicate(r, ranch, "CanReward")) {
+                Due(state.ranch, id, now) && State::HasReward(stored, id, now, Predicate(r, ranch, "CanReward"))) {
                 if (ranchSent >= home_pacing::kAutoRanchWave) ranchOverflow = true;
                 else {
                     state.ranch[id] = now + 6000;
                     if (force) state.manual.ranches.insert(id);
                     claiming();
                     Call(r, store, "ReqRanchStoredRewards", "System.Void", {"System.UInt32", "Azur.Gameplay.Core.Net.OnNetMsgCallback"}, {&id, nullptr}); ++ranchSent;
+                    stored = {now + home_pacing::kAutoRanchPeriodMs + 10000, id, 8};
                 }
             }
             for (bool egg : {false, true}) {
@@ -522,17 +558,19 @@ inline Reading Tick(Runtime& r, State& state, Settings settings, std::uint64_t n
     }
     if (settings.collect || force) {
         if (!(force && state.manual.centerSent) && (force || now >= state.buildings) &&
-            Predicate(r, store, "QueryCanReceiveAnyRewardInHomeCenter")) {
+            State::HasReward(state.centerReward, 0, now, Predicate(r, store, "QueryCanReceiveAnyRewardInHomeCenter"))) {
             state.buildings = now + 8000;
             claiming();
             if (force) state.manual.centerSent = true;
             Call(r, store, "ReqReceiveAllBuildingDataInHomeCenter", "System.Void", {"System.Action"}, {nullptr});
+            state.centerReward = {now + 12000, 0, 16};
             // Let the reply arrive first, so the same building is not asked for twice.
             if (muteRewards && !force) state.collect = std::max(state.collect, now + 3000);
         }
         auto* module = Call(r, store, "get_HomeCollectModule", "Lens.Gameplay.UI.Home.HomeStoreModule_HomeCollect");
         if (module && !(force && state.manual.allSent) &&
-            (force || now >= state.collect) && Predicate(r, module, "OnHadCanReceiveReward")) {
+            (force || now >= state.collect) && State::HasReward(state.workshopReward, 0, now,
+                Predicate(r, module, "OnHadCanReceiveReward"))) {
             state.collect = now + 8000;
             // Finish a partial manual batch per building even if both mute settings changed.
             const bool perBuilding = (muteRewards || muteVoice || (force && !state.manual.buildings.empty())) && !state.loudCollect;
@@ -559,6 +597,7 @@ inline Reading Tick(Runtime& r, State& state, Settings settings, std::uint64_t n
             if (!perBuilding || state.loudCollect) {
                 claiming();
                 Call(r, module, "ReqCollectAll", "System.Void");
+                state.workshopReward = {now + 12000, 0, 16};
                 if (force) state.manual.allSent = true;
             }
         }

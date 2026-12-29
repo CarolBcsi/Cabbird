@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/services/platform.h"
 #include "cabbird/sdk/services/core.h"
@@ -130,6 +131,9 @@ void ReportResult(Context& ctx, CabbirdStatusV1 status) {
         LogStatus(ctx, "Requested dump", {static_cast<std::uint32_t>(code), 0, status.message});
         return;
     }
+    cabbird::plugins::usage::Used(1);
+    if (ctx.output_requested && ctx.result.bytes_written) cabbird::plugins::usage::Used(2);
+    if (ctx.metadata_file_requested && ctx.result.metadata_written) cabbird::plugins::usage::Used(4);
     // A completed walk does not guarantee either requested file was written.
     // The editor can have changed while the request was in flight.
     const auto report = [&](const std::string& line) {
@@ -358,6 +362,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("cabbird.unity-dump"), StringView("IL2CPP Dump"), StringView("Cabbird / CarolBicsi"), StringView("1.1.4"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("cabbird.unity-dump"), StringView("IL2CPP Dump"), StringView("Cabbird / CarolBicsi"), StringView("1.1.5"), Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

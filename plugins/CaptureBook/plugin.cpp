@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/world_hud.hpp"
 
 namespace {
@@ -43,7 +44,7 @@ class CaptureBook final {
 public:
     static constexpr auto pluginId = "cabbird.capture-book";
     static constexpr auto title = "Capture Book";
-    static constexpr auto version = "1.0.5";
+    static constexpr auto version = "1.0.6";
     static constexpr std::array kinds{"FixedEnemies", "RandomEnemies", "AffixBoss", "ChestEnemies"};
     static constexpr auto interval = std::chrono::milliseconds(1200);
     static constexpr float defaultRange = 1500, maxRange = 6000;
@@ -77,7 +78,12 @@ public:
     }
 
     void OnSceneChange() { progress_.clear(); catalog_.EndScan(); current_ = last_ = {}; }
-    void OnScanComplete() { progress_.clear(); catalog_.EndScan(); last_ = std::exchange(current_, {}); }
+    void OnScanComplete() {
+        if (!progress_.empty()) cabbird::plugins::usage::Used(current_.incomplete ? 3 : 1);
+        progress_.clear();
+        catalog_.EndScan();
+        last_ = std::exchange(current_, {});
+    }
     std::string Statistics() const {
         return " resolved=" + std::to_string(last_.resolved) + " live_groups=" + std::to_string(last_.live);
     }
@@ -94,7 +100,7 @@ public:
     }
 
 private:
-    struct ScanCounts { int resolved{}, live{}; } current_, last_;
+    struct ScanCounts { int resolved{}, live{}; bool incomplete{}; } current_, last_;
 
     // EnemyGroupUnit.AddEnemyUnit takes a pack ID. Even when it happens
     // to equal the enemy ID, the pack has separate capture restrictions.
@@ -226,6 +232,7 @@ private:
         }
         pending.push_back({petId, p, pet->second.name, have->second.have, have->second.limit, 0, estimated, false,
             pet->second.icon});
+        current_.incomplete = true;
     }
 
     Catalog catalog_;
@@ -234,5 +241,7 @@ private:
 } // namespace
 
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor) {
-    return Plugin<CaptureBook>::Entry(descriptor);
+    const auto status = Plugin<CaptureBook>::Entry(descriptor);
+    if (cabbird::sdk::Succeeded(status)) cabbird::plugins::usage::Attach(*descriptor);
+    return status;
 }

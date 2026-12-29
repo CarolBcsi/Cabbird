@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/profile.hpp"
@@ -28,7 +29,7 @@ namespace {
 using namespace cabbird::sdk;
 
 constexpr auto kId = "cabbird.story-tools";
-constexpr auto kVersion = "1.1.8";
+constexpr auto kVersion = "1.1.9";
 constexpr auto kConfigId = "settings";
 // Keep optional legacy "safeGuard" accepted so v1.5.0 configs still validate on load.
 constexpr std::string_view kSchema = R"({"type":"object","required":["enabled","unlockSkip","autoPlay","speedEnabled","playbackSpeed"],"additionalProperties":false,"properties":{"enabled":{"type":"boolean"},"unlockSkip":{"type":"boolean"},"autoPlay":{"type":"boolean"},"autoSkip":{"type":"boolean"},"autoPick":{"type":"boolean"},"skipAnimation":{"type":"boolean"},"closeTutorial":{"type":"boolean"},"skipGuide":{"type":"boolean"},"safeGuard":{"type":"boolean"},"speedEnabled":{"type":"boolean"},"playbackSpeed":{"type":"number","minimum":1,"maximum":9}}})";
@@ -266,6 +267,11 @@ void QueueSettings(Context& ctx, const Settings& settings) {
 }
 
 void PublishIntent(Context& ctx, const Settings& settings) noexcept {
+    cabbird::plugins::usage::EnabledMask(255, static_cast<std::uint16_t>(settings.enabled ?
+        (settings.unlock_skip ? 1 : 0) | (settings.auto_play ? 2 : 0) |
+        (settings.speed_enabled ? 4 : 0) | (settings.auto_skip ? 8 : 0) |
+        (settings.auto_pick ? 16 : 0) | (settings.skip_animation ? 32 : 0) |
+        (settings.close_tutorial ? 64 : 0) | (settings.skip_guide ? 128 : 0) : 0));
     ctx.unlock_requested.store(settings.enabled && settings.unlock_skip, std::memory_order_release);
     ctx.auto_requested.store(settings.enabled && settings.auto_play, std::memory_order_release);
     ctx.skip_requested.store(settings.enabled && settings.auto_skip, std::memory_order_release);
@@ -657,6 +663,7 @@ bool CABBIRD_CALL SkipPermissionDetour(std::uintptr_t method_info) noexcept {
         const bool requested = ctx->running.load(std::memory_order_acquire) &&
             (ctx->unlock_requested.load(std::memory_order_acquire) || ctx->transient_skip_requested.load(std::memory_order_acquire)) &&
             ctx->game_thread.load(std::memory_order_relaxed) == GetCurrentThreadId();
+        if (!base && requested) cabbird::plugins::usage::Used(1);
         return base || requested;
     } catch (...) { return false; }
 }
@@ -673,6 +680,7 @@ bool CABBIRD_CALL AutoPlayDetour(std::uintptr_t self, std::uintptr_t method_info
         const bool requested = ctx->running.load(std::memory_order_acquire) &&
             ctx->auto_requested.load(std::memory_order_acquire) &&
             ctx->game_thread.load(std::memory_order_relaxed) == GetCurrentThreadId();
+        if (!base && requested) cabbird::plugins::usage::Used(2);
         return base || requested;
     } catch (...) { return false; }
 }
@@ -690,6 +698,7 @@ float CABBIRD_CALL StorySpeedDetour(std::uintptr_t self, std::uintptr_t method_i
             ctx->speed_requested.load(std::memory_order_acquire) &&
             ctx->game_thread.load(std::memory_order_relaxed) == GetCurrentThreadId();
         if (requested) ctx->speed.applied = true;
+        if (requested) cabbird::plugins::usage::Used(4);
         return requested ? ctx->playback_speed.load(std::memory_order_relaxed) : base;
     } catch (...) { return 1; }
 }
@@ -879,6 +888,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         }
         const bool skip_enabled = ctx.skip_requested.load(std::memory_order_acquire) || forced_skip || bulk_skip;
         const bool skipped = SyncAutomaticSkip(ctx, skip_enabled, skip_ready);
+        if (skipped) cabbird::plugins::usage::Used(8);
         ctx.extension.AfterSkip(skipped);
         ctx.transient_skip_requested = false;
         ReportFailures(ctx);
@@ -995,5 +1005,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView(kId), StringView("Story Tools"), StringView("Cabbird / KaynXu / CarolBicsi"), StringView(kVersion),
         Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

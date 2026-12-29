@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/hotkey_label.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
@@ -320,6 +321,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                 (c.captureInput.capture_flags && !(sample.capture_flags & c.captureInput.capture_flags)))
                 c.capturingHotkey = false;
         }
+        cabbird::plugins::usage::EnabledMask(3, c.enabled.load() ? (c.noClip.load() ? 3 : 1) : 0);
         if (!c.running.load() || !c.enabled.load()) { static_cast<void>(ReleaseMotion(c)); return; }
         CabbirdUnityPlayerSnapshotV1 player{sizeof(player)};
         if (!Succeeded(c.player->snapshot(c.player->user, &player)) ||
@@ -348,7 +350,11 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         request.velocity[0] = work.velocity.x; request.velocity[1] = work.velocity.y; request.velocity[2] = work.velocity.z;
         const auto status = c.motionLease.id ? c.motion->update(c.motion->user, c.motionLease, &request)
             : c.motion->acquire(c.motion->user, &request, &c.motionLease);
-        if (Succeeded(status)) c.motionEntity = player.entity_id;
+        if (Succeeded(status)) {
+            c.motionEntity = player.entity_id;
+            if (work.velocity.x != 0 || work.velocity.y != 0 || work.velocity.z != 0)
+                cabbird::plugins::usage::Used(noClip ? 3 : 1);
+        }
         else {
             static_cast<void>(ReleaseMotion(c));
             LogOnce(c, 16, "log.motion", "Free Flight: shared movement control is unavailable.");
@@ -474,8 +480,9 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     descriptor->id = StringView("cabbird.free-flight"); descriptor->name = StringView("Free Flight");
-    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.0.2");
+    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.0.3");
     descriptor->on_load = Load; descriptor->on_start = Start; descriptor->on_stop = Stop;
     descriptor->on_unload = Unload; descriptor->on_update = Update; descriptor->on_draw = Draw;
+    cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

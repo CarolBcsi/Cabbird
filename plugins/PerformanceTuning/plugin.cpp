@@ -24,6 +24,7 @@
 //
 // No compatibility profile: every method is resolved by name from live IL2CPP metadata.
 
+#include "../shared/activity_provider.hpp"
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/sdk/il2cpp.hpp"
@@ -67,7 +68,7 @@ using Method = CabbirdMethodInfoV1;
 using Runtime = cabbird::sdk::il2cpp::Context;
 using Clock = std::chrono::steady_clock;
 
-constexpr const char* kPluginVersion = "1.0.5";
+constexpr const char* kPluginVersion = "1.0.6";
 
 constexpr float kMinimumDelta = 0.0340f;
 constexpr float kMaximumDelta = 0.3333f;
@@ -587,6 +588,7 @@ CabbirdStatusV1 CABBIRD_CALL Apply(void* raw, const CabbirdIl2CppApiV1* api) noe
         if (!WriteFloat(runtime, c.methods.set_maximum, requested)) return Status(CABBIRD_STATUS_V1_FAILED);
         c.originals_known.store(true, std::memory_order_release);
         c.applied.store(true, std::memory_order_release);
+        cabbird::plugins::usage::Used(1);
         float sample{};
         if (ReadFloat(runtime, api, c.methods.get_maximum, sample)) c.current.store(sample, std::memory_order_relaxed);
         if (ReadFloat(runtime, api, c.methods.get_delta, sample)) c.delta.store(sample, std::memory_order_relaxed);
@@ -661,6 +663,7 @@ bool ApplyShadows(Runtime& runtime, const CabbirdIl2CppApiV1* api, Context& c) n
         c.shown_shadow_distance.store(current.distance);
     if (current.lod_bias == lod || ReadFloat(runtime, api, c.methods.get_lod_bias, current.lod_bias))
         c.shown_lod_bias.store(current.lod_bias);
+    if (ok) cabbird::plugins::usage::Used(2);
     return ok;
 }
 
@@ -736,6 +739,7 @@ bool ApplyLogs(Runtime& runtime, const CabbirdIl2CppApiV1* api, Context& c) noex
     c.logs_applied = true;
     const auto& s = c.sync_settings;
     if (!WriteLogSettings(runtime, c, logger, s.strip_stack != 0, s.mute_logs != 0)) return false;
+    cabbird::plugins::usage::Used(4);
     // A logger may already have been muted before this group took ownership.
     bool enabled{};
     if (ReadLoggerEnabled(runtime, c.methods, logger, enabled))
@@ -789,6 +793,7 @@ CabbirdStatusV1 CABBIRD_CALL Sync(void* raw, const CabbirdIl2CppApiV1* api) noex
                 runtime.Invoke(c.methods.unload_unused, nullptr, nullptr, &operation) && operation;
             const auto requested_at = Clock::now();
             const bool collected = collect && resolved && CallVoid(runtime, c.methods.gc_collect);
+            if (unloaded || collected) cabbird::plugins::usage::Used(8);
             const auto end = Clock::now();
             // The unload call returns an AsyncOperation, not a completion receipt.
             if (forced) c.cleanup_result = unloaded
@@ -1049,6 +1054,9 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             c.sync_settings = c.settings;
         }
         const bool effective = c.enabled.load();
+        cabbird::plugins::usage::EnabledMask(15, static_cast<std::uint16_t>((effective ? 1 : 0) |
+            (c.sync_settings.tune_shadows ? 2 : 0) | (c.sync_settings.tune_logs ? 4 : 0) |
+            (c.sync_settings.clean_heap ? 8 : 0)));
         if (effective != c.previous_enabled) {
             LogStats(c, c.previous_enabled ? "on" : "off");
             {
@@ -1444,5 +1452,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
           StringView("laoyb114514.performance-tuning"), StringView("Performance Tuning"), StringView("laoyb114514 / CarolBicsi"),
           StringView(kPluginVersion), Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*d);
     return Ok();
 }

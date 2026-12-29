@@ -8,6 +8,7 @@
 // collection can take long enough to show up as a hitch on the game or render thread.
 // Game submits frame deltas. Render consumes them, calculates the display
 // figures and draws the bar. Hardware readings are guarded by Context::mutex.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
@@ -546,6 +547,7 @@ void UpdateSensors(Context& context) {
         std::scoped_lock lock(context.mutex);
         if (context.sensors == selected) return;
         context.sensors = selected;
+    cabbird::plugins::usage::Enabled(context.sensors.Any(), 2);
     }
     context.wake.notify_one();
 }
@@ -572,6 +574,9 @@ void SamplerLoop(Context* context) noexcept {
             if (nvidia) nvidia->Read(readings, selected);
             lock.lock();
             if (context->sensors != selected) continue;
+            if (readings.cpu_percent >= 0 || readings.cpu_ghz >= 0 || readings.memory_percent >= 0 ||
+                readings.gpu_percent >= 0 || readings.cpu_watts >= 0 || readings.gpu_mhz >= 0 ||
+                readings.gpu_celsius >= 0 || readings.gpu_watts >= 0) cabbird::plugins::usage::Used(2);
             context->readings = readings;
             const auto changed = [&] { return context->stopping || context->sensors != selected; };
             if (selected.Any()) context->wake.wait_for(lock, kSampleInterval, changed);
@@ -705,9 +710,11 @@ void DrawBar(Context& context, const CabbirdUiServiceV1& ui, const Readings& rea
     const auto add = [&](const char32_t icon, std::string label, const std::uint32_t color) {
         items[count++] = {Utf8(icon), std::move(label), color};
     };
+    cabbird::plugins::usage::Enabled(shown[kFps] || shown[kLow], 1);
     if (shown[kFps] || shown[kLow]) {
         const float fps = context.frames.fps();
         const float low = context.frames.low();
+        if (fps > 0 || low > 0) cabbird::plugins::usage::Used(1);
         add(kIconFps, FrameText(localizer, fps, low, shown[kFps], shown[kLow]),
             FrameColor(shown[kFps] ? fps : low));
     }
@@ -1053,6 +1060,7 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* plugin_context) noexcept {
             std::scoped_lock lock(context->mutex);
             context->stopping = false;
             context->sensors = SelectedSensors(context->settings);
+            cabbird::plugins::usage::Enabled(context->sensors.Any(), 2);
             context->readings = {};
         }
         context->sampler = std::thread(SamplerLoop, context);
@@ -1096,7 +1104,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(
     *descriptor = {
         sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("b1ank.status-bar"), StringView("Status Bar"),
-        StringView("b1ank / 1pineappleduck / CarolBicsi"), StringView("1.0.3"),
+        StringView("b1ank / 1pineappleduck / CarolBicsi"), StringView("1.0.4"),
         Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return cabbird::sdk::Ok();
 }

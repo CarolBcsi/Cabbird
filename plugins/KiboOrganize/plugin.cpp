@@ -5,6 +5,7 @@
 // it would run, and then asks the game to move them one by one with a pause between moves so the
 // server sees a human pace. Every read is local; the only calls that leave the process are the
 // moves themselves, sent through PetManager.ReqSetPetBox exactly as the box UI does.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/responsive_list.hpp"
@@ -833,6 +834,7 @@ void PrepareMoves(Context& c, const Request& request, std::vector<Move> plan) {
     if (request.command == Command::Preview) {
         c.preview = std::move(plan);
         c.previewed = true;
+        cabbird::plugins::usage::Used(2);
         c.moveTotal.store(0);
         c.moveConfirmed.store(0);
         c.moveFailed.store(0);
@@ -902,6 +904,7 @@ void AdvanceQueue(Context& c, Access& a, ULONGLONG now) {
     native::Require(state != TransferState::TimedOut, "Kibo move confirmation timed out");
     c.reply.Reset(a.r);
     c.moveConfirmed.fetch_add(1);
+    cabbird::plugins::usage::Used(4);
     if (++c.moveIndex == c.moveQueue.size()) ResetQueue(c);
 }
 
@@ -941,6 +944,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
             if (!model) return Ok();
             c.nextScan = now + 1500;
             c.model.store(model);
+            if (!model->pets.empty()) cabbird::plugins::usage::Used();
             if (build) {
                 std::map<int, Slots> occupied;
                 for (const auto box : request->settings.boxTos)
@@ -2026,7 +2030,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     d->id = StringView(kId);
     d->name = StringView("Kibo Organize");
     d->author = StringView("sixkn / CarolBicsi");
-    d->version = StringView("1.1.1");
+    d->version = StringView("1.1.2");
     d->struct_size = sizeof(*d);
     d->api_minor = CABBIRD_PLUGIN_API_V1_MINOR;
     d->on_load = Load;
@@ -2035,5 +2039,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     d->on_unload = Unload;
     d->on_update = Update;
     d->on_draw = Draw;
+    cabbird::plugins::usage::Attach(*d);
     return Ok();
 }

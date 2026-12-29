@@ -871,6 +871,9 @@ DWORD PreparePluginHost(
         if (profile_adapter && profile_adapter->Started()) {
             const auto evidence = context->profile_runtime->Evidence();
             plugins->SetProfileVariant(evidence.unity_profile_path.parent_path().filename().string());
+            plugins->SetUpdateAdmission([profile_adapter](std::string_view id) {
+                return profile_adapter->AdmitPluginUpdate(id);
+            });
         }
         if (context->telemetry) {
             plugins->SetUsageObserver([session = context->session, telemetry = context->telemetry](

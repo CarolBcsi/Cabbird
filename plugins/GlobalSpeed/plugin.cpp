@@ -3,6 +3,7 @@
 // Scales global game speed by setting UnityEngine.Time.timeScale while enabled.
 // The factor and enabled state persist across restarts. No compatibility profile
 // is needed: the method is resolved by name from the live IL2CPP metadata.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
 #include "cabbird/sdk/cpp.hpp"
@@ -127,6 +128,7 @@ CabbirdStatusV1 CABBIRD_CALL Apply(void* raw, const CabbirdIl2CppApiV1* api) noe
             const float original = c.scale_override ? c.scale_override->original : scale;
             if (!WriteScale(runtime, c.set_scale, requested)) return Status(CABBIRD_STATUS_V1_FAILED);
             c.scale_override = ScaleOverride{original, requested};
+            cabbird::plugins::usage::Used();
         }
         c.apply_requested = false;
         return Ok();
@@ -182,6 +184,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         { std::scoped_lock lock(c.settings_mutex); c.enabled.store(c.settings.enabled != 0); }
         static_cast<void>(c.hotkeys.Update());
         const bool effective = c.enabled.load();
+        cabbird::plugins::usage::Enabled(effective);
         if (effective != c.previous_enabled) { c.previous_enabled = effective; c.refresh.store(true); }
         if (c.refresh.exchange(false)) {
             c.apply_requested = true;
@@ -310,7 +313,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("uiharu.global-speed"), StringView("Global Speed"), StringView("Uiharu"), StringView("1.0.1"),
+          StringView("uiharu.global-speed"), StringView("Global Speed"), StringView("Uiharu / CarolBicsi"), StringView("1.0.2"),
           Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*d);
     return Ok();
 }

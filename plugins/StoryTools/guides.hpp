@@ -92,6 +92,7 @@ public:
             }
             if (!ended_ || now - step_ >= 1000) {
                 v.Call(manager, "clearAllControl"); v.Call(manager, "forceEndGuide", {v.Box(token.id)}); CloseSkip(v, manager, token.id);
+                cabbird::plugins::usage::Used(128);
                 if (ended_) { Next(v.r, now); continue; } ended_ = true; step_ = now;
             }
             return true;

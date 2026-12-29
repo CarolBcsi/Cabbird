@@ -50,7 +50,10 @@ Owner EligibleOwner(Context& c,std::uintptr_t self,std::uint32_t owner_offset) n
     owner.state=self;
     return owner;
 }
-void MultiplyHorizontal(Vector3& v,float factor) noexcept {v.x*=factor;v.z*=factor;}
+void MultiplyHorizontal(Vector3& v,float factor) noexcept {
+    if (factor != 1 && (v.x != 0 || v.z != 0)) cabbird::plugins::usage::Used();
+    v.x*=factor;v.z*=factor;
+}
 template<std::size_t N>
 bool IsState(Context& c,std::uintptr_t self,const std::array<std::uint32_t,N>& allowed) noexcept {
     std::uintptr_t data{};std::uint32_t type{};
@@ -159,6 +162,7 @@ void CABBIRD_CALL WorldDetour(std::uintptr_t self,std::uintptr_t state,std::uint
         // The following pipeline consumes it with native acceleration/deceleration.
         const float base=reinterpret_cast<FloatFn>(c->methods[TargetSpeed].target)(state,0);
         reinterpret_cast<SetFloatFn>(c->methods[SetTargetSpeed].target)(state,base*owner.factor,0);
+        if (base != 0 && owner.factor != 1) cabbird::plugins::usage::Used();
     } catch (...) {}
 }
 void* Detour(Native id) noexcept {

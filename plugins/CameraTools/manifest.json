@@ -5,7 +5,7 @@
   "description": "Adjusts extra view distance and field of view, provides a free camera with optional scene streaming, and teleports to the camera position in developer mode.",
   "author": "Cabbird / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "entry": "plugin.dll",
   "api": {
     "major": 1,
@@ -20,6 +20,7 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     {
       "id": "cabbird.core",
       "minVersion": 1
@@ -82,6 +83,7 @@
     }
   ],
   "capabilities": [
+    "ipc",
     "ui",
     "ui-window",
     "input",

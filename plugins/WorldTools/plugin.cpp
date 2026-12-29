@@ -1,6 +1,7 @@
 // World utilities and automatic fishing migrated from CabbirdAP/Kibo and
 // CarolBcsi/Kibo (AGPL-3.0-only). Only the public Cabbird SDK crosses the host
 // boundary. All feature behavior and reversible state are owned by C++ on Game.
+#include "../shared/activity_provider.hpp"
 #include "world_fishing.hpp"
 #include "world_actions.hpp"
 #include "world_fog.hpp"
@@ -148,6 +149,9 @@ CabbirdStatusV1 CABBIRD_CALL GameTick(void* raw, const CabbirdIl2CppApiV2* api) 
         if (!c.fog.RefreshHooks()) Diagnostic(c, "Map fog hook dispatch coverage was lost");
         c.ready.store(true);
         const Settings s = c.effective;
+        const auto environment = static_cast<std::uint16_t>((s.lock_time ? 1 : 0) |
+            (s.no_camera ? 2 : 0) | (s.hide_damage ? 4 : 0) | (s.hide_ui ? 8 : 0));
+        cabbird::plugins::usage::EnabledMask(31, static_cast<std::uint16_t>(environment | (s.auto_fish ? 16 : 0)));
         const auto now = std::chrono::steady_clock::now();
         if (s != c.applied || now >= c.next_environment) {
             c.next_environment = now + std::chrono::milliseconds(1500);
@@ -155,6 +159,7 @@ CabbirdStatusV1 CABBIRD_CALL GameTick(void* raw, const CabbirdIl2CppApiV2* api) 
                 s.no_camera != 0, s.hide_damage != 0, s.hide_ui != 0);
             if (!detail.empty()) Diagnostic(c, detail);
             { std::scoped_lock lock(c.mutex);
+              if (detail.empty()) cabbird::plugins::usage::Used(environment);
               c.environment_error = detail.empty() ? std::string{} : ErrorText(c, detail); }
             c.applied = s;
         }
@@ -166,6 +171,7 @@ CabbirdStatusV1 CABBIRD_CALL GameTick(void* raw, const CabbirdIl2CppApiV2* api) 
                 detail = c.fishing.note;
             } catch (const std::exception& error) { detail = error.what(); Diagnostic(c, detail); }
             std::scoped_lock lock(c.mutex);
+            if (c.fishing.caught > c.caught) cabbird::plugins::usage::Used(16);
             c.caught = c.fishing.caught;
             c.fishing_error = detail.empty() ? std::string{} : ErrorText(c, detail);
         }
@@ -181,6 +187,8 @@ CabbirdStatusV1 CABBIRD_CALL GameTick(void* raw, const CabbirdIl2CppApiV2* api) 
                     else if (action == Action::Outline) values.CallMethod(values.GetGlobal("L_PlayerManager"), "switchCollectGizmos");
                     else c.pages.Open(runtime, values, action);
                 }
+                cabbird::plugins::usage::Used(action == Action::Weather ? 32 : action == Action::Fog ? 64 :
+                    action == Action::Heal ? 128 : action == Action::Outline ? 256 : 512);
             } catch (const std::exception& error) { detail = error.what(); Diagnostic(c, detail); }
             std::scoped_lock lock(c.mutex);
             c.action_error = detail.empty() ? std::string{} : ErrorText(c, detail);
@@ -427,6 +435,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.world-tools"), StringView("World Tools"), StringView("Cabbird / CarolBicsi"),
-        StringView("1.0.3"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("1.0.4"), Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*d);
     return Ok();
 }

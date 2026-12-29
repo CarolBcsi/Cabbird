@@ -4,6 +4,7 @@
 // our own process: no window-to-process lookup and no game metadata are involved.
 // The plugin owns no window and no saved setting; enabling it starts the watcher
 // and disabling it restores the audio.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/sdk/localization.hpp"
 
 #include <windows.h>
@@ -125,7 +126,10 @@ bool MuteSessions(SavedSessions& saved, bool clear_inherited) {
             // Allocate before muting so a failed allocation cannot lose restoration state.
             existing = saved.emplace(id.get(), SavedSession{volume, before}).first;
         }
-        if (SUCCEEDED(volume->SetMute(TRUE, nullptr))) return true;
+        if (SUCCEEDED(volume->SetMute(TRUE, nullptr))) {
+            if (added && !existing->second.muted_before) cabbird::plugins::usage::Used();
+            return true;
+        }
         if (added) saved.erase(existing); // No write means this session is not ours to restore.
         return false;
     });
@@ -164,6 +168,7 @@ void WorkerLoop(Context* context) noexcept {
     // adopting the leftover mute and restoring it forever.
     bool baseline_ready = false;
     SavedSessions saved;
+    cabbird::plugins::usage::Enabled(true);
     try {
         for (;;) {
             {
@@ -189,6 +194,7 @@ void WorkerLoop(Context* context) noexcept {
         context->worker_failed.store(true);
         LogOnce(*context, context->restore_logged, context->texts.mute_failed);
     }
+    cabbird::plugins::usage::Enabled(false);
     // A stop that exceeds the host deadline is quarantined and is not called
     // again. Keep the original apartment and failed sessions alive until they
     // recover instead of discarding the only restoration state on worker exit.
@@ -281,7 +287,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
                    StringView("cabbird.background-mute"), StringView("Background Mute"),
-                   StringView("Cabbird; CarolBicsi"), StringView("1.0.1"),
+                   StringView("Cabbird; CarolBicsi"), StringView("1.0.2"),
                    Load, Start, Stop, Unload, nullptr, nullptr};
+    cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

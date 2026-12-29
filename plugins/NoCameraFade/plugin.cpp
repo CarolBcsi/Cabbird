@@ -2,6 +2,7 @@
 // Source: https://github.com/CarolBcsi/Cabbird/tree/9352402
 // Local camera fade thresholds, resolved from metadata without fixed game offsets.
 // Each instance is rooted while its original values belong to this generation.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "cabbird/sdk/services/il2cpp.h"
@@ -179,6 +180,7 @@ bool ApplyOwned(PluginState& c,const CabbirdIl2CppApiV2& api,bool& stale) {
                 value.original[i]=current;
                 value.changed[i]=true;
                 float zero{};api.il2cpp_field_set_value(object,c.fields[i],&zero);
+                cabbird::plugins::usage::Used();
             }
         }
         ++index;
@@ -256,6 +258,7 @@ void CABBIRD_CALL Update(void* raw,double) noexcept {
     try {
         {std::scoped_lock lock(c.settings_mutex);c.effective=c.desired!=0;}
         static_cast<void>(c.hotkeys.Update());
+        cabbird::plugins::usage::Enabled(c.effective);
         if (!c.effective) {
             c.next_scan={}; // A new toggle or hold must apply on its first tick.
             if (c.owned.empty()) return;
@@ -347,7 +350,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if(!descriptor||descriptor->struct_size<sizeof(*descriptor)||descriptor->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("initcool.no-camera-fade"),StringView("No Camera Fade"),StringView("initcool / CarolBicsi"),StringView("1.1.2"),
+        StringView("initcool.no-camera-fade"),StringView("No Camera Fade"),StringView("initcool / CarolBicsi"),StringView("1.1.3"),
         Load,Start,Stop,Unload,Update,Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

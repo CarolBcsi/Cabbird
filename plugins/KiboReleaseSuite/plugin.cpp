@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "../shared/suite_packages.hpp"
 // Native warehouse scanning, release rules and inventory export.
 // Game publishes immutable snapshots; Render sends typed requests. All file
@@ -509,6 +510,7 @@ struct Context final {
     std::wstring stateDirectory{};
     // The step of the export that runs now.
     int step{4};
+    bool timedExport{};
     // The time the last export ended, for the timer of the refresh.
     // When the last attempt at the export was made, and not when it
     // succeeded, for the game is not ready at the beginning and the write
@@ -990,6 +992,7 @@ void CollectExportResult(Context& c) {
         c.lastPets = std::move(job->data);
         c.report.warehouse = std::move(job->warehouse);
         ++c.report.exports;
+        cabbird::plugins::usage::Used(c.timedExport ? 3 : 1);
         c.report.stage = "done";
         c.report.error.clear();
         c.step = 4;
@@ -1160,6 +1163,7 @@ CabbirdStatusV1 ReleaseScanStep(void* user, const CabbirdIl2CppApiV2* api) noexc
         const auto count = std::to_string(c.releasePets.size());
         const std::array<std::string_view, 1> values{count};
         SayRelease(c, "ready", c.text.Format("release.status.warehouse", "the warehouse holds {0} pets", values));
+        if (!c.releasePets.empty()) cabbird::plugins::usage::Used(4);
         return Success();
     } catch (const std::exception& e) {
         c.scanData.Clear(); c.scanActive = false;
@@ -1411,6 +1415,7 @@ nlohmann::json PetRecordJson(const ::cabbird::plugins::kibo_release::Pet& pet) {
 
 void RecordConfirmedRelease(Context& c, const std::vector<std::uint64_t>& gone) {
     if (gone.empty()) return;
+    cabbird::plugins::usage::Used(8);
     try {
         SYSTEMTIME now{};
         ::GetLocalTime(&now);
@@ -1535,6 +1540,7 @@ void FinishLock(Context& c, NativeRuntime& runtime) {
     const auto lock = c.lockBatch.Lock();
     const auto code = c.lockBatch.Code();
     const std::unordered_set<std::uint64_t> settled(c.lockBatch.Settled().begin(), c.lockBatch.Settled().end());
+    if (!settled.empty()) cabbird::plugins::usage::Used(lock ? 16 : 32);
     for (auto& pet : c.releasePets)
         if (settled.count(pet.guid) != 0) pet.isLock = lock;
     c.releaseVerdicts = ::cabbird::plugins::kibo_release::JudgeAll(c.releaseConfig, c.releaseTables, c.releasePets);
@@ -2111,6 +2117,7 @@ CabbirdStatusV1 CABBIRD_CALL LocateStep(void* raw, const CabbirdIl2CppApiV2* api
         }
         native::Require(values.IsTable(box), "Pet house cell list unavailable");
         if (values.Integer(values.Get(box, "_lastSelectGuid")) == c.locateGuid) {
+            cabbird::plugins::usage::Used(64);
             LogLocate(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "KiboReleaseSuite: located pet " +
                 std::to_string(c.locateGuid) + " in box " + std::to_string(c.locateBox));
             c.locatePhase = LocatePhase::none;
@@ -4019,9 +4026,11 @@ void Update(void* raw, double) noexcept {
             const auto refreshSeconds = ask != nullptr ? ask->refreshSeconds : 0u;
             if (c.requested.exchange(false)) {
                 c.step = 0;
+                c.timedExport = false;
             } else if (autoRefresh && refreshSeconds != 0 &&
                        GetTickCount64() - c.lastAttempt >= refreshSeconds * 1000) {
                 c.step = 0;
+                c.timedExport = true;
                 c.lastGoods.clear();
                 c.lastPets.clear();
             } else {
@@ -4057,6 +4066,7 @@ void UpdateRelease(void* raw) noexcept {
         // warehouse again, and the picture of the warehouse is published
         // anew.
         if (const auto ask = c.windowAsk.load(std::memory_order_acquire)) {
+            cabbird::plugins::usage::Enabled(ask->autoRefresh && ask->refreshSeconds != 0, 2);
             bool changed = false;
             if (ask->autoRefresh != c.settings.autoRefresh) {
                 c.settings.autoRefresh = ask->autoRefresh;
@@ -4383,7 +4393,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {nullptr, 0}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-                   StringView(kId), StringView(kName), StringView("Cabbird / Sakuya / tiankongmax / CarolBicsi"), StringView("1.0.4"),
+                   StringView(kId), StringView(kName), StringView("Cabbird / Sakuya / tiankongmax / CarolBicsi"), StringView("1.0.5"),
                    Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return Success();
 }

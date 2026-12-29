@@ -5,6 +5,7 @@
 // reads that view and hands commands back through atomics. Requests go through the game's own
 // manager methods, each item is checked again right before its request, and a smelt counts only
 // once its items have left the bag.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/page_controls.hpp"
@@ -407,7 +408,8 @@ struct Layout {
         }
         float width{}, height{};
         if (ui->get_window_size) ui->get_window_size(ui->user, &width, &height);
-        available = std::max(120.0f, (width > 0 ? width : 640.0f) - 48.0f * scale); // padding and scrollbar
+        // Keep a positive width since ImGui treats zero as its default item width.
+        available = std::max(1.0f, (width > 0 ? width : 640.0f) - 48.0f * scale);
     }
     float TextWidth(const CabbirdUiServiceV1* ui, std::string_view label) const {
         label = label.substr(0, label.find("##"));
@@ -1277,6 +1279,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
             catch (const std::exception& error) {
                 if (c.lastError != error.what()) { c.lastError = error.what(); Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, c.lastError); }
             } catch (...) {}
+            if (c.craftRunner.Done() > doneBefore) cabbird::plugins::usage::Used(c.autoRun ? 96 : 32);
             if (c.settings.craftMutePopup && (c.craftRunner.OrderPending() || c.craftRunner.Done() > doneBefore))
                 c.craftMute.Extend();
             if (c.craftRunner.Active()) PublishCraftOp(c);   // progress while the run continues
@@ -1324,7 +1327,9 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
             equiphelper::game::Pace pace;
             pace.delay = c.settings.upgradeDelay;
             pace.timeout = c.settings.upgradeTimeout;
+            const int doneBefore = c.upgradeRunner.Done();
             c.upgradeRunner.Tick(r, input.now, pace);
+            if (c.upgradeRunner.Done() > doneBefore) cabbird::plugins::usage::Used(c.autoRun ? 80 : 16);
             if (c.upgradeRunner.Active()) PublishUpgradeOp(c);
         }
         SettleUpgrade(c, input.now);
@@ -1391,6 +1396,8 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             if (!c.settings.overflowWatch) c.pendingWatchEval = false;
             if (!c.config.Queue(Json(c.settings))) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "settings could not be queued");
         }
+        cabbird::plugins::usage::EnabledMask(192, std::uint16_t((c.settings.overflowWatch ? 64 : 0) |
+            (c.settings.craftMutePopup ? 128 : 0)));
         const auto now = GetTickCount64();
         if (now < c.heldUntil) return;
         auto command = c.command.exchange(nullptr);
@@ -2792,7 +2799,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     d->name = StringView("Equip Helper");
     // Original EquipHelper, #283 and #291: Sakuya (GitHub: LA-Sakuya).
     d->author = StringView("Sakuya / CarolBicsi");
-    d->version = StringView("0.3.5");
+    d->version = StringView("0.3.6");
     d->struct_size = sizeof(*d);
     d->api_minor = CABBIRD_PLUGIN_API_V1_MINOR;
     d->on_load = Load;
@@ -2801,5 +2808,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     d->on_unload = Unload;
     d->on_update = Update;
     d->on_draw = Draw;
+    cabbird::plugins::usage::Attach(*d);
     return Ok();
 }

@@ -4,7 +4,7 @@
   "name": "BossKibo",
   "author": "Sakuya / KaynXu / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Boss patrol: teleports to every boss spawn point of the two large maps in turn, captures shiny, color variant and astral bosses and kills the others, for a chosen number of passes.",
   "entry": "plugin.dll",
   "api": {
@@ -20,6 +20,7 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     {
       "id": "cabbird.ui",
       "minVersion": 1
@@ -91,6 +92,7 @@
     }
   ],
   "capabilities": [
+    "ipc",
     "ui",
     "ui-window",
     "configuration",

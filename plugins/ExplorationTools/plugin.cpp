@@ -1,6 +1,7 @@
 // Kibo feature base by 1pineappleduck; exploration redesign by sunxiaoshou
 // (CarolBcsi/Kibo db74441), AutoCollect port by Sakuya (LA-Sakuya/Cabbird),
 // and maintenance/JP fixes by CarolBicsi, AGPL-3.0-only
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/exploration_status.hpp"
 #include "exploration_auto.hpp"
@@ -728,6 +729,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         if (!c.hotkeys.Update()) Failure(c, "Exploration feature hotkeys could not be applied");
         ViewUpdate update{c};
         const auto status = c.il2cpp2->with_runtime_v2(c.il2cpp2->user, TickV2, &update);
+        cabbird::plugins::usage::Enabled(c.farm.Running(), 16);
         if (Succeeded(status)) c.viewIssue.store(ViewIssue::None);
         else {
             c.model.store(nullptr);
@@ -1187,6 +1189,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         sdk::StringView(kId), sdk::StringView("Exploration Tools"), sdk::StringView("Cabbird / sunxiaoshou / Sakuya / z1364525045 / CarolBicsi"),
-        sdk::StringView("1.2.3"), Load, Start, Stop, Unload, Update, Draw};
+        sdk::StringView("1.2.4"), Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*d);
     return sdk::Ok();
 }

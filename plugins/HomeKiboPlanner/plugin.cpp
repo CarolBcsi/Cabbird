@@ -1,5 +1,6 @@
 // Read homestead state and apply verified assignments in Game, solve the
 // global Kibo schedule in Worker, and expose the plan through the UI and MCP.
+#include "../shared/activity_provider.hpp"
 #include "home_data.hpp"
 #include "home_dispatch.hpp"
 #include "home_mcp.hpp"
@@ -53,6 +54,7 @@ struct Context {
     CabbirdGenerationHandleV1 task{};
     CabbirdGenerationHandleV1 web_app{};
     std::atomic_bool requested{false};
+    std::atomic_bool requestedPlan{};
     std::atomic<Action> action{Action::None};
     bool dispatch_after_scan{};
     std::uint32_t dispatch_owner{};
@@ -229,6 +231,8 @@ void ParseScan(Context& c) {
         c.dispatch_skipped.store(notConfirmed);
         c.dispatch_reconciled_total.store(static_cast<std::size_t>(reconciled));
     }
+    if (c.requestedPlan.exchange(false) && snapshot->ok && !snapshot->rows.empty())
+        cabbird::plugins::usage::Used();
     c.snapshot.store(snapshot);
     if (snapshot->ok)
         c.phase.store(kReady);
@@ -998,6 +1002,7 @@ void UpdatePlanner(Context& c) {
             }
             if (c.dispatch_current.exitHubOnly) {
                 if (c.dispatch_status_released) {
+                    cabbird::plugins::usage::Used(32);
                     AdvanceDispatch(c, stamp, true);
                 } else if (++c.dispatch_verify_attempts >= 8) {
                     {
@@ -1018,6 +1023,7 @@ void UpdatePlanner(Context& c) {
                     return;
                 }
                 if (c.dispatch_status_released && c.dispatch_verified) {
+                    cabbird::plugins::usage::Used(32);
                     AppendLog(c, "{\"step\":" + std::to_string(c.dispatch_index.load()) +
                                      ",\"phase\":\"release-confirmed\",\"pet\":\"" +
                                      c.dispatch_current.petGuid + "\"}");
@@ -1118,6 +1124,7 @@ void UpdatePlanner(Context& c) {
                 return;
             }
             if (step.hubOnly) {
+                if (c.dispatch_hub_requested && c.dispatch_status_confirmed) cabbird::plugins::usage::Used(16);
                 AppendLog(c, "{\"step\":" + std::to_string(c.dispatch_index.load()) +
                                  ",\"phase\":\"hub-only\",\"slot\":\"" + step.slot +
                                  "\",\"pet\":\"" + step.petGuid + "\"}");
@@ -1149,6 +1156,9 @@ void UpdatePlanner(Context& c) {
             return;
         }
         if (c.dispatch_verified && !c.native.reply.Active()) {
+            const auto& verified = c.dispatch_current;
+            cabbird::plugins::usage::Used(verified.ranchReleaseOnly || verified.releaseCurrentOnly ? 32 :
+                verified.ranch ? 8 : verified.crop ? 4 : 2);
             AdvanceDispatch(c, stamp, true);
         } else if (++c.dispatch_verify_attempts >= 8) {
             {
@@ -1167,6 +1177,7 @@ void UpdatePlanner(Context& c) {
                          now >= c.next_auto_scan;
     if (phase == kParsing || (!c.requested.exchange(false) && !startup)) return;
     if (startup) c.initial_scan_requested = true;
+    c.requestedPlan.store(action == Action::Refresh);
     c.phase.store(kScanning);
     const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, ScanTask, &c);
     if (!Succeeded(status) && c.phase.load() == kScanning) FailScan(c, "native-api");
@@ -1872,12 +1883,13 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           cabbird::sdk::StringView("cabbird.home-kibo-planner"),
           cabbird::sdk::StringView("Home Kibo Planner"),
           cabbird::sdk::StringView("\u5E15\u9C81 / CarolBicsi"),
-          cabbird::sdk::StringView("1.1.4"),
+          cabbird::sdk::StringView("1.1.5"),
           Load,
           Start,
           Stop,
           Unload,
           Update,
           Draw};
+    cabbird::plugins::usage::Attach(*d);
     return cabbird::sdk::Ok();
 }

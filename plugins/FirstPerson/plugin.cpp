@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "camera_runtime.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
@@ -123,6 +124,7 @@ CabbirdStatusV1 CABBIRD_CALL ApplyAfterCameraState(void* raw, const CabbirdIl2Cp
         }
         if (result == firstperson::ApplyResult::Applied) {
             ++c.applied_frames;
+            cabbird::plugins::usage::Used();
             c.issue.store(Issue::None);
             if (!c.applied_logged.exchange(true) && c.core && c.core->log) {
                 const auto message = c.text.Text("log.applied", "First Person: main camera override applied after native camera state submission");
@@ -414,6 +416,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             c.enabled.store(c.settings.enabled != 0);
         }
         static_cast<void>(c.hotkeys.Update());
+        cabbird::plugins::usage::EnabledMask(3, c.enabled.load() ? (c.game_settings.hide_model ? 3 : 1) : 0);
         const bool released = c.enabled.load() || Succeeded(ReleaseHook(c));
         const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, Frame, &c);
         if (!released) c.issue.store(Issue::Hook);
@@ -567,7 +570,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("cabbird.first-person"), StringView("First Person"), StringView("Cabbird / CarolBicsi"), StringView("1.0.2"),
+        StringView("cabbird.first-person"), StringView("First Person"), StringView("Cabbird / CarolBicsi"), StringView("1.0.3"),
         Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

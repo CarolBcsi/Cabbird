@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../shared/activity_provider.hpp"
+
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include <nlohmann/json.hpp>
 #include <cmath>
@@ -66,7 +68,10 @@ public:
                 p = {}; lastAuto_ = now;
                 return;
             }
-            if (f.Finished(unit)) { p.phase = 2; p.due = now + 300; return; }
+            if (f.Finished(unit)) {
+                cabbird::plugins::usage::Used(p.manual ? 1024 : (1 | 256));
+                p.phase = 2; p.due = now + 300; return;
+            }
             if (now >= p.due && f.Running(manager, p.id)) {
                 p.phase = 2; p.due = now + 650; p.started = now; lastAuto_ = now;
                 f.Finish(unit, p.result); return;
@@ -187,6 +192,9 @@ private:
                 if (waiting) *waiting = true;
                 return false;
             }
+            // Only the pending unit passes a wait flag. Other claims may
+            // concern puzzles finished before this plugin was active.
+            if (waiting) cabbird::plugins::usage::Used(s.pending_.manual ? 1024 : (1 | 256));
             if (Bool(b.claimed, nullptr, {unit})) return false;
             auto* rewards = Call(b.rewards, Call(b.config, unit));
             const auto count = std::min(r.Items(rewards).size(), std::size_t(32)); if (!count) return false;
@@ -194,6 +202,7 @@ private:
             auto* indices = r.New(cls); const auto* add = r.Method(cls, "Add", "System.Void", {"System.Int32"});
             for (int i{}; i < static_cast<int>(count); ++i) Call(add, indices, {&i});
             int all = -1; const bool accepted = Bool(b.claim, nullptr, {unit, indices, &all, nullptr});
+            if (accepted) cabbird::plugins::usage::Used(512);
             s.lastClaim_ = now; return accepted;
         }
         void Finish(Object* unit, std::uint32_t result) { int step{}; Call(s.b_.finish, nullptr, {unit, &step, nullptr, &result}); }

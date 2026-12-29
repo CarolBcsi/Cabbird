@@ -1,4 +1,5 @@
 #pragma once
+#include "../shared/activity_provider.hpp"
 
 // Stone mill tab: turns crops into the mill's (製粉所) flours, pastes and sauces.
 // Recipes come from the game's own production list of the mill (multi-quality recipes only, so the
@@ -331,6 +332,7 @@ private:
         local_.collects += static_cast<std::uint64_t>(std::max(0, result.collected));
         if (const int crop = result.confirmedCrop; crop > 0) {
             const int units = result.confirmedUnits;
+            if (units > 0) cabbird::plugins::usage::Used(256);
             local_.ordered += static_cast<std::uint64_t>(std::max(0, units));
             if (run_.mode == 0) {
                 auto it = local_.remaining.find(crop);
@@ -440,6 +442,7 @@ private:
             }
             p.work_.clear();
             p.local_.running = p.running_;
+            cabbird::plugins::usage::Enabled(p.running_, 256);
             p.local_.resuming = p.resumeRun_.has_value();
             p.SaveResume();
             ++p.local_.version;

@@ -1,4 +1,5 @@
 #pragma once
+#include "../shared/activity_provider.hpp"
 
 #include "home_native.hpp"
 
@@ -83,6 +84,7 @@ public:
                 display.added.push_back({pending.item, pending.count, plan.target[cursor].count});
                 ++cursor;
             }
+            cabbird::plugins::usage::Used(8192);
             before = current;
             waiting = false;
         } else if (cells != before.cells) {

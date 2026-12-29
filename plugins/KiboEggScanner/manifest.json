@@ -4,7 +4,7 @@
   "name": "Kibo Egg Scanner",
   "author": "mowuwuwu / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "description": "Browse active Kibo eggs on the current map and teleport to a chosen egg without picking it up.",
   "entry": "plugin.dll",
   "api": {
@@ -20,6 +20,7 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     {
       "id": "cabbird.core",
       "minVersion": 1
@@ -58,6 +59,7 @@
     }
   ],
   "capabilities": [
+    "ipc",
     "ui",
     "ui-window",
     "configuration",

@@ -36,6 +36,7 @@
 // The hook callback takes a `begin_callback` lease for its whole duration. Without one the host
 // cannot know this code is still on the stack and will report a drained unload while it runs.
 #pragma once
+#include "../shared/activity_provider.hpp"
 
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/sdk/il2cpp.hpp"
@@ -354,6 +355,7 @@ inline void CABBIRD_CALL Detour(const Method* method, State* state,
     state->has_write = true;
     state->written_transform = transform;
     state->applied_frames.fetch_add(1, std::memory_order_relaxed);
+    cabbird::plugins::usage::Used(2);
 }
 
 // The one static the detour needs. A hook body has no user pointer, so the active instance is

@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/plugin_support/hud_layer.hpp"
 #include <limits>
@@ -472,6 +473,9 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                 c.display.store(settings);
             }
         }
+        if (settings) cabbird::plugins::usage::EnabledMask(63, !settings->enabled ? 0 : std::uint16_t(
+            1 | (settings->radar ? 2 : 0) | (settings->mapMarkers ? 4 : 0) | (settings->health ? 8 : 0) |
+            (settings->toughness ? 16 : 0) | (settings->shiny ? 32 : 0)));
         if (!settings || !c.entities)
             return;
         std::uint32_t failure{};
@@ -530,6 +534,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             c.detailCache.clear();
             c.details.ResetMap();
         }
+        std::uint16_t recognized{};
         for (auto& row : next->rows) {
             // The Render snapshot owns plain text and numbers only
             row.entity.entity_data = 0;
@@ -539,11 +544,18 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             if (settings->radar)
                 row.radarText = projected && settings->labels && settings->distance
                     ? row.caption : Caption(c, *settings, row, true);
+            recognized |= 1;
+            if (settings->radar && !row.radarText.empty()) recognized |= 2;
+            if (settings->mapMarkers && row.point) recognized |= 4;
+            if (settings->health && row.detail.hasHp) recognized |= 8;
+            if (settings->toughness && row.detail.hasWeakness) recognized |= 16;
+            if (settings->shiny && row.detail.shiny) recognized |= 32;
         }
         if (failure && failure != c.readFailure)
             LogFailure(c, Format(c.text, "error.snapshot", "Entity snapshot failed (status {0})", {std::to_string(failure)}));
         c.readFailure = failure;
         c.snapshot.store(std::move(next));
+        if (recognized) cabbird::plugins::usage::Used(recognized);
     } catch (...) {
     }
 }
@@ -885,12 +897,13 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
                    cabbird::sdk::StringView("cabbird.entity-overlay"),
                    cabbird::sdk::StringView("Entity Overlay"),
                    cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-                   cabbird::sdk::StringView("1.1.4"),
+                   cabbird::sdk::StringView("1.1.5"),
                    Load,
                    Start,
                    Stop,
                    Unload,
                    Update,
                    Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return cabbird::sdk::Ok();
 }

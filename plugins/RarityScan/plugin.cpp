@@ -15,6 +15,7 @@
 // keeps the candidate set, matches the rarity keywords against the localized
 // category name and the localized item name, and only then keeps the target.
 
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/hotkey_label.hpp"
 #include "cabbird/sdk/plugin.h"
 #include "pet_catch.hpp"
@@ -7443,6 +7444,7 @@ void ScanStepBody(void* raw) {
                     if (++c.tick_ % 15 == 0) Publish(c);
                     break;
                 }
+                if (!c.seen_.empty()) cabbird::plugins::usage::Used(2);
             }
             c.phase_ = Phase::Ready;
             // The state of every object the server has told about. It is
@@ -7469,6 +7471,8 @@ void ScanStepBody(void* raw) {
                 c.objectCompletion_[std::make_pair(target.worldId, target.objectId)] = target.completion;
             }
             Publish(c);
+            if (c.petTotal_ || !c.liveTargets_.empty() || !c.aliveTargets_.empty())
+                cabbird::plugins::usage::Used();
             // The numbers of the scan are written to the log as well, for the
             // log is where the details of a run belong. The window shows the
             // ones the player reads while the game runs.
@@ -7736,6 +7740,7 @@ void RecordConfirmedCatch(Context& c) {
     const auto pet = c.catchPetId_.exchange(0);
     const auto slot = c.catchMemberIndex_.exchange(0);
     const auto boss = c.catchBoss_.exchange(false);
+    cabbird::plugins::usage::Used(boss ? 16 : 8);
     const auto rarity = c.catchRarity_.load();
     const auto entity = c.catchEntityId_.exchange(0);
     c.publishRequested.store(true);
@@ -7801,6 +7806,7 @@ CabbirdStatusV1 CABBIRD_CALL CatchPollWork(void* user, const CabbirdIl2CppApiV2*
                     result.result_code == CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_REVERTED)
                     throw std::runtime_error("The capture teleport was refused or reverted");
                 if (result.result_code != CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_OK) return Ok();
+                cabbird::plugins::usage::Used(4);
                 c.catchTravelAwaiting_ = false;
                 c.catchTravelPending_.store(false);
                 c.catchAsked_.store(false);
@@ -8015,6 +8021,7 @@ void CABBIRD_CALL WriteCatalogue(void* raw, CabbirdGenerationHandleV1) noexcept 
             {reinterpret_cast<const std::uint8_t*>(document.data()), document.size()}));
     } catch (...) {}
     c.exportPhase.store(saved ? ExportPhase::Saved : ExportPhase::Failed);
+    if (saved) cabbird::plugins::usage::Used(32);
 }
 
 void QueueCatalogueExport(Context& c, const std::shared_ptr<const Model>& snapshot) {
@@ -9886,6 +9893,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             c.keywords_ = SplitKeywords(settings.keywords);
         }
         c.collectiblesOn_.store(settings.collectibles != 0);
+        cabbird::plugins::usage::Enabled(settings.collectibles != 0, 2);
         // The window leaves the notices of the scan key here, for the log is
         // written in the game domain.
         if (const auto notice = c.captureNotice_.exchange(nullptr, std::memory_order_acq_rel)) {
@@ -10284,6 +10292,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                 case Sweep::Scan: {
                     if (c.phase_ != Phase::Ready) break;
                     ++c.sweepIndex_;
+                    cabbird::plugins::usage::Used(c.sweepNight_ ? 128 : 64);
                     // The server never sends every object, so the coverage can
                     // not reach a hundred percent. The sweep is done when a few
                     // visits in a row bring nothing new.
@@ -10357,6 +10366,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView("carolbicsi.rarity-scan"), cabbird::sdk::StringView("Rarity Scan"),
-        cabbird::sdk::StringView("CarolBicsi"), cabbird::sdk::StringView("1.3.9"), Load, Start, Stop, Unload, Update, Draw};
+        cabbird::sdk::StringView("CarolBicsi"), cabbird::sdk::StringView("1.3.10"), Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return {CABBIRD_STATUS_V1_OK, 0, {nullptr, 0}};
 }

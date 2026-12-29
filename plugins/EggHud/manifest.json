@@ -5,7 +5,7 @@
   "description": "Shows active wild Kibo eggs on the current map, distance and known quality.",
   "author": "CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "entry": "plugin.dll",
   "api": {
     "major": 1,
@@ -20,6 +20,7 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     {
       "id": "cabbird.core",
       "minVersion": 1
@@ -56,6 +57,7 @@
     }
   ],
   "capabilities": [
+    "ipc",
     "ui",
     "ui-window",
     "ui-texture",

@@ -4,7 +4,7 @@
   "name": "No Camera Fade",
   "author": "initcool / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "description": "Zeros every camera-to-character fade threshold, including the NPC and mount groups, so the model stays visible on foot and while riding.",
   "entry": "plugin.dll",
   "api": {
@@ -20,6 +20,7 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     {
       "id": "cabbird.ui",
       "minVersion": 1
@@ -62,6 +63,7 @@
     }
   ],
   "capabilities": [
+    "ipc",
     "ui",
     "ui-window",
     "unity-metadata",

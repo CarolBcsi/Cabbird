@@ -4,7 +4,7 @@
   "name": "Collectibles",
   "author": "Cabbird, CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "2.0.6",
+  "version": "2.0.7",
   "description": "Scans collectible locations on the prepared map, teleports and invokes supported native collection interactions. Confirms collection only after a matching native server reward response.",
   "entry": "plugin.dll",
   "api": {
@@ -20,6 +20,7 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     {
       "id": "cabbird.core",
       "minVersion": 1
@@ -86,6 +87,7 @@
     }
   ],
   "capabilities": [
+    "ipc",
     "ui",
     "ui-window",
     "configuration",

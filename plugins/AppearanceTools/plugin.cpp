@@ -1,6 +1,7 @@
 // Imported managed appearance behavior: CabbirdAP/Kibo and CarolBcsi/Kibo,
 // AGPL-3.0-only. Game state is owned by Game; Render only edits native intents.
 #include "../shared/appearance_layout.hpp"
+#include "../shared/activity_provider.hpp"
 #ifdef CABBIRD_COMBINED_APPEARANCE
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "../AppearanceSuite/wardrobe_ui.hpp"
@@ -111,6 +112,7 @@ void CABBIRD_CALL RecordIo(void* raw,CabbirdGenerationHandleV1)noexcept{
             }else if(Succeeded(status))status=Failure(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
         }
         if(!Succeeded(status)){if(status.message.data)Log(c,{status.message.data,status.message.size});RecordError(c);}
+        else if(!output.empty())cabbird::plugins::usage::Used(4096);
     }catch(...){Log(c,"Appearance record file operation failed");RecordError(c);}
     c.busy.store(false);
 }
@@ -154,6 +156,7 @@ CabbirdStatusV1 CABBIRD_CALL GameTick(void* raw,const CabbirdIl2CppApiV2* api)no
                 std::scoped_lock lock(c.mutex);
                 c.settings.values[0]=flags.at("playerDress").get<bool>();c.settings.values[1]=flags.at("heroSkins").get<bool>();c.settings.values[2]=flags.at("petSkins").get<bool>();c.settings.values[3]=flags.at("dormSkins").get<bool>();
                 c.next_tick=0;c.action_error.clear();
+                cabbird::plugins::usage::Used(8192);
             }
         }
         // Configure trial attributes before enabling local records.
@@ -222,6 +225,9 @@ void CABBIRD_CALL Update(void* raw,double)noexcept{
         {std::scoped_lock lock(c.mutex);c.effective=c.settings.values;}
         // Input runs every Game callback, including when all feature toggles are off.
         static_cast<void>(c.hotkeys.Update());
+        std::uint16_t active{};
+        for(std::size_t i=0;i<5;++i)if(c.effective[i])active|=static_cast<std::uint16_t>(128u<<i);
+        cabbird::plugins::usage::EnabledMask(3968,active);
         const auto now=GetTickCount64();if(now<c.next_tick)return;c.next_tick=now+150;
         static_cast<void>(c.il2cpp->with_runtime_v2(c.il2cpp->user,GameTick,&c));
     }catch(...){Log(c,"Appearance update callback failed");}

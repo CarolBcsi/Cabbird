@@ -5,13 +5,14 @@
   "description": "Sends favorability gifts to selected heroes with preference priority, max-level anti-overflow, and daily limit protection.",
   "author": "Cabbird / mowuwuwu / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "entry": "plugin.dll",
   "api": { "major": 1, "minMinor": 0, "maxMinor": 0 },
   "games": ["ap"],
   "builds": ["ap-*"],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     { "id": "cabbird.core", "minVersion": 1 },
     { "id": "cabbird.ui", "minVersion": 1 },
     { "id": "cabbird.window", "minVersion": 1 },
@@ -20,5 +21,5 @@
     { "id": "cabbird.scheduler", "minVersion": 1 },
     { "id": "cabbird.unity.il2cpp", "minVersion": 2 }
   ],
-  "capabilities": ["ui", "ui-window", "configuration", "scheduler", "unity-il2cpp"]
+  "capabilities": ["ipc", "ui", "ui-window", "configuration", "scheduler", "unity-il2cpp"]
 }

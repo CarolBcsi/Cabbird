@@ -8,6 +8,7 @@
 // per-client profile and re-checked against live metadata before the hook is installed. The
 // detour only acts on damage whose attacker or source is the controlled player, so monsters
 // and bosses keep the game's own roll.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
@@ -107,8 +108,9 @@ void CABBIRD_CALL CritDetour(std::uintptr_t self, std::uintptr_t method) noexcep
     if (!read_id(c->layout.attacker_entity, attacker) || !read_id(c->layout.source_entity, source)) return;
     if (attacker != controlled && source != controlled) return;
     std::int32_t zero{};
-    static_cast<void>(c->core->write_memory(c->core->user, self + c->layout.critical_random,
-        CabbirdByteSpanV1{reinterpret_cast<const std::uint8_t*>(&zero), sizeof(zero)}));
+    const auto result = c->core->write_memory(c->core->user, self + c->layout.critical_random,
+        CabbirdByteSpanV1{reinterpret_cast<const std::uint8_t*>(&zero), sizeof(zero)});
+    if (Succeeded(result)) cabbird::plugins::usage::Used();
 }
 
 CabbirdStatusV1 FieldsMatch(Context& c) noexcept {
@@ -248,6 +250,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         if (!c.running.load()) return;
         {std::scoped_lock lock(c.settings_mutex);c.enabled.store(c.settings.enabled!=0);}
         static_cast<void>(c.hotkeys.Update());
+        cabbird::plugins::usage::Enabled(c.enabled.load());
         EnsureHook(c);
         if (c.hook.id) RefreshControlled(c);
     } catch (...) {}
@@ -333,6 +336,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         try { if (const auto json = c->config.Read()) { const auto loadedSettings = json->get<Settings>(); if (Valid(loadedSettings)) c->settings = loadedSettings; } }
         catch (...) {}
         c->enabled.store(c->settings.enabled != 0);
+        cabbird::plugins::usage::Enabled(c->enabled.load());
         const auto hotkeys = BindFeatureHotkeys(*c,host);
         if (!Succeeded(hotkeys)) return hotkeys;
         const auto cleanup = c->lifecycle->register_stop_cleanup(c->lifecycle->user, Cleanup, c.get(), &c->cleanup);
@@ -392,7 +396,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("uiharu.always-crit"), StringView("Always Crit"), StringView("Uiharu / CarolBicsi"), StringView("1.0.2"),
+          StringView("uiharu.always-crit"), StringView("Always Crit"), StringView("Uiharu / CarolBicsi"), StringView("1.0.3"),
           Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*d);
     return Ok();
 }

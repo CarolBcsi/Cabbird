@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/plugin_support/hud_layer.hpp"
 #include "radar_capture.hpp"
@@ -293,6 +294,7 @@ struct Context {
     radar::GameMapReader map_reader;
     Clock::time_point next_map{};
     std::atomic_bool follow_map{true};
+    std::atomic<std::uint16_t> projectedMaps{};
     std::atomic<std::shared_ptr<const radar::GameMap>> map;
     std::string map_status;
     std::string world_error;
@@ -458,6 +460,10 @@ void ReadGameMap(Context& c, const CabbirdIl2CppApiV2& api) {
         c.next_map = now + std::chrono::seconds(2);
     }
     c.map.store(available ? std::make_shared<const radar::GameMap>(frame) : nullptr);
+    if (available) {
+        const std::uint16_t layer = frame.large ? 4 : 2;
+        if (c.projectedMaps.load() & layer) cabbird::plugins::usage::Used(layer);
+    }
     const auto& status = c.map_reader.state;
     if (c.map_status != status && !status.empty()) {
         c.map_status = status;
@@ -557,7 +563,10 @@ bool WriteRecording(Context& c, const radar::Recording& recording) noexcept {
     try {
         const auto bytes = recording.Encode();
         if (Succeeded(c.storage->write_atomic(c.storage->user, StringView(kRecordPath),
-                {reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()}))) return true;
+                {reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()}))) {
+            if (!recording.frames.empty()) cabbird::plugins::usage::Used(16);
+            return true;
+        }
     } catch (...) {}
     c.replay_error.store(2);
     Log(c, "Radar could not save replay");
@@ -615,6 +624,8 @@ void CABBIRD_CALL LoadReplay(void* raw, CabbirdGenerationHandleV1) noexcept {
             if (!Succeeded(status) || length != bytes.size()) throw std::runtime_error("Radar replay not read");
             c.replay.store(std::make_shared<radar::Recording>(radar::Recording::Parse(bytes)));
         }
+        if (const auto data = c.replay.load(); data && !data->frames.empty())
+            cabbird::plugins::usage::Used(importing ? 64 : 32);
         c.replay_error.store(0);
     } catch (const std::exception& e) { c.replay_error.store(importing ? 3 : 1); Log(c, e.what()); }
     catch (...) { c.replay_error.store(importing ? 3 : 1); }
@@ -678,6 +689,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         const auto gap = previous_tick == Clock::time_point{} ? Clock::duration{} : now - previous_tick;
         const auto state = c.record_state.load();
         const bool recording = state == RecordState::recording;
+        cabbird::plugins::usage::Enabled(recording, 16);
         if (state == RecordState::stop) FinishRecording(c);
         if (recording && c.record_origin != Clock::time_point{} && now - c.record_origin > std::chrono::minutes(10)) {
             FinishRecording(c);
@@ -843,6 +855,11 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             liveIds.resize(kept);
         }
         const auto& catalog = c.world.catalog;
+        if (!frame.targets.empty()) cabbird::plugins::usage::Used();
+        if (watchlist && (!watchlist->legacy_names.empty() || !watchlist->species.empty()) &&
+            std::any_of(frame.targets.begin(),frame.targets.end(),[](const auto& target){
+                return target.category == CategoryId::tracked;
+            })) cabbird::plugins::usage::Used(8);
         const bool capture = recording && now >= c.next_frame;
         PublishSample(c,frame,now,std::move(species_counts),std::move(liveIds),capture);
         if (capture) {
@@ -1522,6 +1539,7 @@ const std::set<std::uint32_t>& WatchedSpecies(const Context& c) {
 void PublishWatchlist(Context& c) {
     const auto& ids = WatchedSpecies(c);
     c.watchlist.store(std::make_shared<const radar::Watchlist>(c.settings.watch, ids));
+    cabbird::plugins::usage::Enabled(!c.settings.watch.empty() || !ids.empty(), 8);
     c.watch_summary = c.settings.watch;
     const bool japanese = c.text.Locale().starts_with("ja");
     const auto count = ids.size();
@@ -1927,6 +1945,10 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         const bool attached = (c.settings.follow_map || c.settings.big_map) && !c.replay.load();
         const bool draw_map = attached || (c.replay.load() && c.settings.minimap);
         c.follow_map.store(attached);
+        const std::uint16_t maps = attached ?
+            ((c.settings.follow_map ? 2 : 0) | (c.settings.big_map ? 4 : 0)) : 0;
+        c.projectedMaps.store(maps);
+        cabbird::plugins::usage::EnabledMask(6, maps);
         c.want_labels.store(visible || (draw_map && (c.settings.labels || !c.settings.search.empty() || !c.settings.watch.empty())),
             std::memory_order_relaxed);
         if (visible || draw_map) c.last_draw.store(now, std::memory_order_relaxed);
@@ -2059,7 +2081,8 @@ void CABBIRD_CALL Unload(void* raw) noexcept { delete static_cast<Context*>(raw)
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor) {
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor)) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("carolbicsi.radar"), StringView("Radar"), StringView("CarolBicsi"), StringView("1.0.10"),
+        StringView("carolbicsi.radar"), StringView("Radar"), StringView("CarolBicsi"), StringView("1.0.11"),
         Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return cabbird::sdk::Ok();
 }

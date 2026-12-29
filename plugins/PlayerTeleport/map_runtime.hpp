@@ -361,12 +361,18 @@ public:
         map_bound_ = true;
     }
 
-    Object* OpenMap(const Managed& m) {
+    Object* ShownMap(const Managed& m) {
         BindMap(m);
         auto* name = m.NewString("pageBigMap"); // Game page identifier, not UI copy.
         if (!m.Call<bool>(shown_, "System.Boolean", nullptr, {name})) return nullptr;
         auto* page = m.Call(page_, nullptr, {name});
         Require(page && m.Api().il2cpp_object_get_class(page) == page_class_, "Map page class does not match");
+        return page;
+    }
+
+    Object* OpenMap(const Managed& m) {
+        auto* page = ShownMap(m);
+        if (!page) return nullptr;
         // Ignore a map hidden under another page, particularly a pending transfer dialog.
         bool visible{};
         for (std::int32_t group{}; group < 2; ++group) {

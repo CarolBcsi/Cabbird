@@ -10,6 +10,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "../shared/activity_provider.hpp"
 #include <winsock2.h>
 #include "cabbird/plugin_support/responsive_list.hpp"
 #include <windows.h>
@@ -98,6 +99,7 @@ struct Settings {
     int enabled{};
     int notifySpecial{1};
     int notifyCapture{1};
+    int notifyStall{1};
     int notifyFail{};
     int filterByRouteList{};
 
@@ -155,7 +157,7 @@ struct Settings {
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
     Settings,
-    enabled, notifySpecial, notifyCapture, notifyFail, filterByRouteList,
+    enabled, notifySpecial, notifyCapture, notifyStall, notifyFail, filterByRouteList,
     smtpEnabled, smtpHost, smtpPort, sender, authCode, recipient,
     serverChanEnabled, serverChanKey,
     pushPlusEnabled, pushPlusToken, pushPlusTopic,
@@ -171,7 +173,7 @@ Json Schema() {
     const Json shortText{{"type", "string"}, {"maxLength", 255}};
     const Json longText{{"type", "string"}, {"maxLength", 511}};
     const Json portSchema{{"type", "integer"}, {"minimum", 1}, {"maximum", 65535}};
-    return ObjectSchema({
+    auto schema = ObjectSchema({
         {"enabled", ToggleSchema()},
         {"notifySpecial", ToggleSchema()},
         {"notifyCapture", ToggleSchema()},
@@ -207,10 +209,13 @@ Json Schema() {
         {"customEnabled", ToggleSchema()},
         {"customWebhook", longText},
     });
+    // Saved v2 documents predate this switch. Do not make them unreadable.
+    schema["properties"]["notifyStall"] = ToggleSchema();
+    return schema;
 }
 
 bool Valid(const Settings& s) {
-    return Toggle(s.enabled) && Toggle(s.notifySpecial) && Toggle(s.notifyCapture) && Toggle(s.notifyFail) &&
+    return Toggle(s.enabled) && Toggle(s.notifySpecial) && Toggle(s.notifyCapture) && Toggle(s.notifyStall) && Toggle(s.notifyFail) &&
            Toggle(s.filterByRouteList) &&
            Toggle(s.smtpEnabled) && Toggle(s.serverChanEnabled) && Toggle(s.pushPlusEnabled) &&
            Toggle(s.barkEnabled) && Toggle(s.weComEnabled) && Toggle(s.dingTalkEnabled) &&
@@ -227,11 +232,17 @@ bool Valid(const Settings& s) {
            s.customWebhook.size() <= 511;
 }
 
+void ReportNotifyOptions(const Settings& s) noexcept {
+    cabbird::plugins::usage::EnabledMask(31, s.enabled ? 1 | (s.notifySpecial ? 2 : 0) |
+        (s.notifyCapture ? 4 : 0) | (s.notifyStall ? 8 : 0) | (s.notifyFail ? 16 : 0) : 0);
+}
+
 struct Outgoing {
     std::string text;
     bool test{};
     std::string targetChannel;
     int Settings::*toggle{};
+    std::uint64_t stallRevision{};
 };
 
 struct HistoryEntry {
@@ -305,6 +316,50 @@ struct CaptureReceipts {
     }
 };
 
+// Only the running RouteCapture instance can attest to a live interval.
+// Its monotonic clock is in this process. Never interpret wall time, translated
+// text or a silent log as evidence that a capture run is still active.
+struct StallWatch {
+    using Time = Clock::time_point;
+    std::string session;
+    std::uint64_t generation{}, revision{};
+    Time pulse{}, progress{}, since{};
+    bool notified{};
+
+    void Reset() noexcept {
+        if (generation) ++revision;
+        generation = 0;
+        session.clear();
+        notified = false;
+    }
+
+    void Activity(Time at) noexcept {
+        if (!generation) return;
+        since = at;
+        notified = false;
+        ++revision;
+    }
+
+    void Active(const std::string& source, std::uint64_t version, Time sent, Time latest) {
+        if (generation == version && session == source && sent <= pulse) return;
+        if (generation != version || session != source || sent - pulse > std::chrono::seconds(45) ||
+            progress != latest) {
+            session = source;
+            generation = version;
+            Activity(sent);
+        }
+        pulse = sent;
+        progress = latest;
+    }
+
+    // A new, complete bestiary read after the pulse is required. A late
+    // incremental read can cancel the alert before any channel is contacted.
+    bool Due(Time now) const noexcept {
+        return generation && now >= pulse && now - pulse <= std::chrono::seconds(8) &&
+               pulse - since >= std::chrono::minutes(30);
+    }
+};
+
 struct Context {
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
     Localizer text;
@@ -356,6 +411,7 @@ struct Context {
     std::map<std::pair<std::uint32_t, std::uint64_t>, SpecialSighting> specials;
     std::unordered_map<std::uint32_t, int> dex;
     CaptureReceipts receipts;  // protected by lock
+    StallWatch stall;  // protected by lock, shared by Game, monitor and sender
     bool dexBaseline{};
     std::uint64_t catalogOwner{};
     std::size_t entityCursor{};
@@ -702,7 +758,37 @@ bool MatchesRouteList(Context& c, std::uint32_t petId, const std::string& name) 
 // ---------------------------------------------------------------------------
 // Runtime log monitor: logs/cabbird-runtime.jsonl
 // ---------------------------------------------------------------------------
-void HandleLogLine(Context& c, const Json& entry, const Settings& s) {
+void RunSignal(Context& c, const Json& entry, std::string_view signal, Clock::time_point now) {
+    const auto actor = entry.find("plugin_id");
+    if (actor == entry.end() || *actor != "sakuya.route-capture" ||
+        entry.value("pid", std::uint64_t{}) != GetCurrentProcessId() ||
+        !entry.value("sequence", std::uint64_t{})) return;
+    const auto owner = entry.value("plugin_generation", std::uint64_t{});
+    const auto origin = entry.find("session_id");
+    if (!owner || origin == entry.end() || !origin->is_string()) return;
+    const auto& session = origin->get_ref<const std::string&>();
+    if (session.empty() || session.size() > 256) return;
+    std::scoped_lock guard(c.lock);
+    if (!c.running || !c.settings.enabled || !c.settings.notifyStall) return;
+    if (signal == "stopped" || signal == "paused") {
+        c.stall.Reset();
+        return;
+    }
+    if (!signal.starts_with("active ")) return;
+    signal.remove_prefix(7);
+    const char* end = signal.data() + signal.size();
+    std::int64_t sent{}, progress{};
+    auto t = std::from_chars(signal.data(), end, sent);
+    if (t.ec != std::errc{} || t.ptr == end || *t.ptr != ' ') return;
+    auto p = std::from_chars(t.ptr + 1, end, progress);
+    const auto current = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+    if (p.ec != std::errc{} || p.ptr != end || progress <= 0 || progress > sent ||
+        sent > current || current - sent > 5000) return;
+    c.stall.Active(session, owner, Clock::time_point{std::chrono::milliseconds(sent)},
+                   Clock::time_point{std::chrono::milliseconds(progress)});
+}
+
+void HandleLogLine(Context& c, const Json& entry, const Settings& s, Clock::time_point now = Clock::now()) {
     if (!s.enabled || !entry.is_object()) return;
     // Legacy hosts omitted this field. Never settle a receipt from a different plugin.
     if (const auto owner = entry.find("plugin_id"); owner != entry.end() && owner->is_string()) {
@@ -712,6 +798,11 @@ void HandleLogLine(Context& c, const Json& entry, const Settings& s) {
     const auto messageIt = entry.find("message");
     if (messageIt == entry.end() || !messageIt->is_string()) return;
     const std::string& message = messageIt->get_ref<const std::string&>();
+    constexpr std::string_view run = "RouteCapture: capture.run.v1 ";
+    if (message.starts_with(run)) {
+        if (s.notifyStall) RunSignal(c, entry, std::string_view(message).substr(run.size()), now);
+        return;
+    }
     constexpr std::string_view marker = "capture.result.v1 ";
     const auto pos = message.find(marker);
     if (pos != std::string::npos) {
@@ -806,7 +897,7 @@ void LoadLogState(Context& c) {
     }
 }
 
-void PollLog(Context& c, const Settings& s) {
+void PollLog(Context& c, const Settings& s, Clock::time_point now = Clock::now()) {
     try {
         HANDLE file = CreateFileW(c.logPath.c_str(), GENERIC_READ,
                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
@@ -900,7 +991,7 @@ void PollLog(Context& c, const Settings& s) {
                     if (seq <= c.logSeq) continue;
                     c.logSeq = seq;
                 }
-                HandleLogLine(c, entry, s);
+                HandleLogLine(c, entry, s, now);
             } catch (...) {}
         }
         if (start < data.size()) {
@@ -1020,6 +1111,7 @@ void SetCatalogOwner(Context& c, std::uint64_t owner) {
     std::scoped_lock guard(c.lock);
     c.observedSpecies.clear();
     c.receipts = {};
+    c.stall.Reset();
 }
 
 void ObserveCatalog(Context& c, const Settings& s, Clock::time_point now,
@@ -1031,9 +1123,11 @@ void ObserveCatalog(Context& c, const Settings& s, Clock::time_point now,
     }
     // A transient missing row must not turn an old lifetime total into
     // fresh captures when that species is readable again.
+    bool grew{};
     for (const auto& [pet, count] : next) {
         auto& observed = c.dex[pet];
         if (count <= observed) continue;
+        grew = true;
         const int previous = std::exchange(observed, count);
         if (!s.enabled || !s.notifyCapture) continue;
         std::string name = "#" + std::to_string(pet);
@@ -1045,6 +1139,22 @@ void ObserveCatalog(Context& c, const Settings& s, Clock::time_point now,
         });
         std::scoped_lock guard(c.lock);
         c.receipts.Increase(pet, count - previous, nearby ? name : std::string{}, now);
+    }
+    std::uint64_t alert{};
+    {
+        std::scoped_lock guard(c.lock);
+        if (!c.running || !c.catalogOwner || !c.settings.enabled || !c.settings.notifyStall) c.stall.Reset();
+        else if (grew) c.stall.Activity(now);
+        else if (!c.stall.notified && c.stall.Due(now)) {
+            c.stall.notified = true;
+            alert = c.stall.revision;
+        }
+    }
+    if (alert) {
+        Enqueue(c, {c.text.Text("push.stall", "Route Capture has made no progress for 30 minutes. Please check your game."),
+                    false, {}, &Settings::notifyStall, alert});
+        Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, c.text.Text("log.stall_triggered",
+            "CaptureNotify: queued one alert after 30 minutes without Route Capture progress"));
     }
 }
 
@@ -1099,19 +1209,25 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
         if (!api || api->struct_size < sizeof(*api) || api->api_version != 2)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         Settings s;
-        { std::scoped_lock guard(c.lock); s = c.settings; }
+        bool watching{};
+        {
+            std::scoped_lock guard(c.lock);
+            s = c.settings;
+            watching = s.notifyStall && c.stall.generation;
+        }
         const auto now = Clock::now();
         native::Runtime r(*api, &c.cache);
         ++c.pollTick;
-        if (s.notifyCapture || s.notifySpecial) {
+        if (s.notifyCapture || s.notifySpecial || s.notifyStall) {
             constexpr auto managerType = "Azur.Gameplay.PlayerModule.PlayerManager";
             auto* manager = r.Invoke(r.Method(native::kCaptureWorld, "get_playerMgr", managerType, {}, true));
             const auto owner = manager ? r.Value<std::uint64_t>(
                 r.Invoke(r.Method(managerType, "get_myDisplayPlayerId", "System.UInt64"), manager)) : 0;
             SetCatalogOwner(c, owner);
             if (owner) {
-                ScanEntities(r, c, s, now);
-                if (s.notifyCapture && (!c.dexBaseline || (c.pollTick % 2) == 0)) ReadDex(r, c, s, now);
+                if (s.notifySpecial || s.notifyCapture) ScanEntities(r, c, s, now);
+                if ((s.notifyCapture || watching) && (!c.dexBaseline || (c.pollTick % 2) == 0))
+                    ReadDex(r, c, s, now);
             }
         }
         {
@@ -1278,12 +1394,22 @@ void WorkerBody(Context* ctx) {
         std::vector<Outgoing> singleTests;
         std::vector<std::string> broadcastLines;
         bool broadcastHasTest = false;
+        std::uint16_t events{};
         for (auto& item : batch) {
             if (item.toggle && (!s.enabled || !(s.*item.toggle))) continue;
+            if (item.stallRevision) {
+                std::scoped_lock guard(c.lock);
+                if (!c.running || !c.settings.enabled || !c.settings.notifyStall ||
+                    item.stallRevision != c.stall.revision || !c.stall.Due(Clock::now())) continue;
+            }
             if (!item.targetChannel.empty()) {
                 singleTests.push_back(std::move(item));
             } else {
                 if (item.test) broadcastHasTest = true;
+                else if (item.toggle == &Settings::notifySpecial) events |= 2;
+                else if (item.toggle == &Settings::notifyCapture) events |= 4;
+                else if (item.toggle == &Settings::notifyStall) events |= 8;
+                else if (item.toggle == &Settings::notifyFail) events |= 16;
                 broadcastLines.push_back(std::move(item.text));
             }
         }
@@ -1374,6 +1500,8 @@ void WorkerBody(Context* ctx) {
         }
 
         if (!okChannels.empty()) {
+            // Do not count channel tests, queued messages or failed sends.
+            if (events) cabbird::plugins::usage::Used(1 | events);
             const auto lineCount = std::to_string(broadcastLines.size());
             const auto okList = JoinNames(okChannels, sep);
             const auto okCount = std::to_string(okChannels.size());
@@ -1572,13 +1700,15 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
             std::scoped_lock guard(c.lock);
             if (!s.enabled || !s.notifyCapture) c.receipts = {};
             else uncertain = c.receipts.Expire(now);
+            if (!s.enabled || !s.notifyStall ||
+                (c.stall.generation && now - c.stall.pulse > std::chrono::seconds(45))) c.stall.Reset();
+            if (!s.enabled || !c.catalogOwner || (!s.notifyCapture && !c.stall.generation)) c.dexBaseline = false;
         }
         for (const auto& event : uncertain) {
             if (s.filterByRouteList && !MatchesRouteList(c, event.pet, event.name)) continue;
             std::string_view args[]{event.name};
             EnqueueFresh(c, &Settings::notifyCapture, c.text.Format("push.dex_only", "Catalog count increased for {0}, individual unconfirmed", args));
         }
-        if (!s.enabled || !s.notifyCapture) c.dexBaseline = false;
         if (!s.enabled) c.specials.clear();
     } catch (...) {}
 }
@@ -1650,6 +1780,11 @@ void DrawOverviewTab(Context& c, Settings& s, const std::vector<std::string>& en
     int v2 = s.notifyCapture;
     const auto evCapture = c.text.Text("settings.notify_capture", "Special captured (ordinary captures ignored)") + "###cn-ev-capture";
     if (ui->checkbox(ui->user, StringView(evCapture), &v2)) s.notifyCapture = v2;
+    int stall = s.notifyStall;
+    const auto stallLabel = c.text.Text("settings.notify_stall", "Alert after 30 min without progress") + "###cn-ev-stall";
+    if (ui->checkbox(ui->user, StringView(stallLabel), &stall)) s.notifyStall = stall;
+    if (s.notifyStall)
+        TextWrapped(ui, c.text.Text("settings.stall_hint", "One alert after 30 min without kills, successful captures or catalog growth. Progress or a pause resets the timer."));
     int v3 = s.notifyFail;
     const auto evFail = c.text.Text("settings.notify_fail", "Capture failed") + "###cn-ev-fail";
     if (ui->checkbox(ui->user, StringView(evFail), &v3)) s.notifyFail = v3;
@@ -1998,7 +2133,9 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         if (Valid(s)) {
             std::scoped_lock guard(c.lock);
             if (!(c.settings == s)) {
+                if (c.settings.enabled != s.enabled || c.settings.notifyStall != s.notifyStall) c.stall.Reset();
                 c.settings = s;
+                ReportNotifyOptions(c.settings);
                 if (!c.config.Queue(Json(c.settings))) {
                     Log(c, CABBIRD_CORE_LOG_LEVEL_V1_ERROR, c.text.Text("log.save_failed", "CaptureNotify: failed to save settings"));
                 }
@@ -2013,6 +2150,7 @@ void StopMonitoring(Context& c) {
     StopMonitor(c);
     StopWorker(c);
     SetCatalogOwner(c, 0);
+    c.stall.Reset();
     c.receipts = {};
     c.dexBaseline = false;
     c.specials.clear();
@@ -2078,6 +2216,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         try {
             if (auto saved = c->config.Read()) {
                 auto loaded = saved->get<Settings>();
+                if (!saved->contains("notifyStall")) loaded.notifyStall = 0;
                 if (!saved->contains("smtpEnabled") && !loaded.sender.empty() && !loaded.authCode.empty()) {
                     loaded.smtpEnabled = 1;
                 }
@@ -2088,6 +2227,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             }
         } catch (...) {}
         LoadLogState(*c);
+        ReportNotifyOptions(c->settings);
         status = c->lifecycle->register_stop_cleanup(c->lifecycle->user, Cleanup, c.get(), &c->cleanup);
         if (!Succeeded(status)) return status;
         *output = c.release();
@@ -2189,10 +2329,11 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) ||
         descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
-    // Author UTF-8 bytes match manifest.json ("閾惰姳").
+    // Author UTF-8 bytes match manifest.json.
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("yinhua.capture-notify"), StringView("Capture Notify"),
-        StringView("\xE9\x93\xB6\xE8\x8A\xB1 / CarolBicsi"), StringView("1.0.6"),
+        StringView("\xE9\x93\xB6\xE8\x8A\xB1 / CarolBicsi"), StringView("1.0.7"),
         Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

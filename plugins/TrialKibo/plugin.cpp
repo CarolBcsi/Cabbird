@@ -2,6 +2,7 @@
 // Source: https://github.com/CarolBcsi/Cabbird/tree/8664560
 // Local trial kibo. Species, feature and genes come from the live process.
 // Classes, fields and methods use runtime metadata; dictionary layouts use the package profile.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/sdk/il2cpp.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/responsive_list.hpp"
@@ -3627,6 +3628,7 @@ std::vector<std::string> SpawnNative(Context& runtime, const Job& job, std::vect
     operation = "retain local publication";
     native_trial::BeginLocalPet(access,guid,all,own,ui_store,list);
     spawned_guids.push_back(guid);native_trial::local_guids.push_back(guid);
+    cabbird::plugins::usage::Used(1);
     SpawnNote("guid="+std::to_string(guid)+" cfg="+std::to_string(species_id));
     const auto favor=job.favor_lv>=1&&job.favor_lv<=10?job.favor_lv:1U;
     const auto stage=job.star_soul_stage>=1&&job.star_soul_stage<=6?job.star_soul_stage:1U;
@@ -3882,6 +3884,7 @@ CabbirdStatusV1 CABBIRD_CALL OnRuntime(void* raw, const CabbirdIl2CppApiV2* api)
                 SetLines(plugin, {Tr("status.clear-failed", "Trial kibo cleanup failed. See logs")});
                 return Ok();
             }
+            if (n) cabbird::plugins::usage::Used(4);
             SetLines(plugin, {LocalizedStatus("status.formation-cleared", "Cleared {0} trial kibo and restored the original kibo", {std::to_string(n)})});
         } else if (job.kind == 4) {
             SetLines(plugin, ProbePetData(runtime));
@@ -3898,6 +3901,7 @@ CabbirdStatusV1 CABBIRD_CALL OnRuntime(void* raw, const CabbirdIl2CppApiV2* api)
                                                   &rescue_valid));
             std::lock_guard<std::recursive_mutex> lock(plugin.gate);
             if (started_ride) {
+                cabbird::plugins::usage::Used(2);
                 if (rescue_valid) {
                     plugin.mount_rescue_valid = true;
                     for (int i = 0; i < 3; ++i) plugin.mount_rescue_pos[i] = rescue_pos[i];
@@ -5029,7 +5033,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Fail(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {
         sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("wz.trial-kibo"), StringView("Trial Kibo"), StringView("W//Z / CarolBicsi"), StringView("1.1.3"),
+        StringView("wz.trial-kibo"), StringView("Trial Kibo"), StringView("W//Z / CarolBicsi"), StringView("1.1.4"),
         Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

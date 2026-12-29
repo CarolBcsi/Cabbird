@@ -206,3 +206,14 @@ The per-shop login switches in Auto Shop are based on Kayn Xu's
 contribution at https://github.com/CabbirdAP/Cabbird/pull/374.
 Source: https://github.com/CabbirdAP/Cabbird/pull/328
 License: AGPL-3.0-only.
+
+Native Equip Helper (Sakuya) includes selected planning, localized item
+names, responsive controls and scoped crafting popup handling adapted
+from mayuzumi-git's work and the contributors credited in the source.
+https://github.com/CabbirdAP/Cabbird/pull/370
+Capture Notify (银花 / Florargent) and Route Capture include native
+run-progress reporting and stall notifications adapted from
+https://github.com/CabbirdAP/Cabbird/pull/317
+The native optional activity endpoints, account-local history, consent
+controls and aggregate reporting were integrated by CarolBicsi.
+License: AGPL-3.0-only.

@@ -113,6 +113,10 @@ public:
         return account;
     }
     Account Owner() const noexcept { return owner_; }
+#if defined(AZUR_ROUTE_CAPTURE)
+    // Only CountKill and the successful branch of ResolveFlights advance these.
+    std::uint64_t CompletedResults() const noexcept { return kill_total_ + caught_total_; }
+#endif
     void BindAccount(Account owner) {
         if (owner_) {
             ClearRun();
@@ -496,6 +500,7 @@ private:
     }
     void CountKill(const std::string& name){
         ++kill_total_;const auto species=++kill_names_[name];
+        cabbird::plugins::usage::Used(2);
         if(round_){++round_->kills;++round_->killed[name];}
         Note(F("log.killed","Killed {0} ({1} of this kibo, {2} in all)",{name,std::to_string(species),std::to_string(kill_total_)}));
     }
@@ -816,6 +821,7 @@ private:
             const auto row=it->row;const auto after=LookupDex(r,row.petId,true);
             if(success){
                 ++caught_total_;++run_caught_;visited_.insert(row.uuid);attempts_.erase(row.uuid);
+                cabbird::plugins::usage::Used(1);
                 upkeep_.Confirm(it->guid,row.petId,now);
                 // Only a completed, non-cancelled transaction reaches this branch.
                 // Include normal catches so a nearby rare of the same species cannot claim the dex increment.

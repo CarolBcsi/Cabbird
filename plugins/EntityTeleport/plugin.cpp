@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include <cctype>
 
 #include "cabbird/plugin_support/responsive_list.hpp"
@@ -63,6 +64,7 @@ struct Context {
     std::shared_ptr<const EntityFrame> gameEntities;
     std::shared_ptr<const EntityIdentities> gameIdentities;
     EntityMover mover;
+    MoveKind activeKind{};  // Game thread, paired with the mover's delayed verification.
     std::uint64_t scene{}, selected{}, selectedScene{};
     EntityIdentity selectedIdentity;
     double scanRemaining{}, scanStep{}, trackingElapsed{};
@@ -90,6 +92,8 @@ std::string MoveFailure(Context& c, MoveState state) {
 }
 void FinishMove(Context& c) {
     const auto state = c.mover.Result().state;
+    if (state == MoveState::Held)
+        cabbird::plugins::usage::Used(c.activeKind == MoveKind::ToPlayer ? 4 : c.activeKind == MoveKind::Relative ? 2 : 1);
     if (state == MoveState::Expired) c.refresh.store(true);
     c.lastMove.store(state);
     c.busy.store(false);
@@ -157,6 +161,7 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
             if (!c.mover.Busy()) FinishMove(c);
         }
         if (const auto intent = c.intent.exchange({})) {
+            c.activeKind = intent->kind;
             c.mover.Apply(*intent, player, c.entities, c.transforms);
             if (!c.mover.Busy()) FinishMove(c);
         }
@@ -456,12 +461,13 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           cabbird::sdk::StringView("cabbird.entity-teleport"),
           cabbird::sdk::StringView("Entity Teleport"),
           cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-          cabbird::sdk::StringView("1.0.3"),
+          cabbird::sdk::StringView("1.0.4"),
           Load,
           Start,
           Stop,
           Unload,
           Update,
           Draw};
+    cabbird::plugins::usage::Attach(*d);
     return cabbird::sdk::Ok();
 }

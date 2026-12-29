@@ -1,6 +1,7 @@
 #pragma once
 
-// Adapted from EquipHelper PR #370 (Sakuya). JP integration: CarolBicsi.
+// EquipHelper by Sakuya. PR #370 commits by mayuzumi and wave luna. JP integration by CarolBicsi.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/sdk/services/unity_method_hook.h"
 
@@ -55,6 +56,8 @@ class UiOpenMute final {
     static constexpr const char* kLabel = "sakuya.equip-helper.craft-ui-open";
 public:
     const CabbirdUnityMethodHookServiceV1* service{};
+    // Failed teardown can leave a published owner. Never clear a later generation.
+    ~UiOpenMute() noexcept { Unpublish(); }
     // Return false only on the first failure so the caller logs it once.
     bool Begin(native::Runtime& r) noexcept {
         if (!service || unavailable_ || releaseFailed_) return true;
@@ -83,13 +86,17 @@ public:
                 const auto status = service->release(service->user, info_.handle);
                 if (!sdk::Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND) return false;
             } catch (...) { return false; }
-            active_.store(nullptr, std::memory_order_release);
+            Unpublish();
             info_ = {sizeof(info_)};
         }
         unavailable_ = releaseFailed_ = false;
         return true;
     }
 private:
+    void Unpublish() noexcept {
+        auto* expected = this;
+        active_.compare_exchange_strong(expected, nullptr, std::memory_order_release, std::memory_order_relaxed);
+    }
     static std::int64_t Now() noexcept {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -112,7 +119,7 @@ private:
         if (!sdk::Succeeded(status)) {
             if (status.code != CABBIRD_STATUS_V1_FAILED || !info_.handle.id) {
                 info_ = {sizeof(info_)};
-                active_.store(nullptr, std::memory_order_release);
+                Unpublish();
             }
             throw std::runtime_error("Cannot hook UIManager.Open");
         }
@@ -138,6 +145,7 @@ private:
                     detail::PageNameProbe probe{pageName};
                     if (sdk::Succeeded(lease.service->with_runtime(lease.service->user, lease.handle,
                                                                   detail::ReadPageName, &probe)) && probe.reward) {
+                        cabbird::plugins::usage::Used(128);
                         return;
                     }
                 }

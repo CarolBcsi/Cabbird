@@ -4,7 +4,7 @@
   "name": "FPS Unlock",
   "author": "Uiharu, yzcjdxmx, CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "description": "Adjust foreground FPS or cap FPS when the game loses focus or is minimized. Restore the previous settings on return.",
   "entry": "plugin.dll",
   "api": {
@@ -20,6 +20,7 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     {
       "id": "cabbird.ui",
       "minVersion": 1
@@ -59,6 +60,7 @@
     }
   ],
   "capabilities": [
+    "ipc",
     "ui",
     "configuration",
     "scheduler",

@@ -2,6 +2,7 @@
 #include <cabbird/plugin_support/native_runtime.hpp>
 #include <cabbird/sdk/config_save_queue.hpp>
 #include "calendar_data.hpp"
+#include "activity_modules.hpp"
 #include "community_query.hpp"
 #include "history.hpp"
 #include "observations.hpp"
@@ -24,6 +25,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include "../shared/daily_activity.hpp"
+#include "../shared/activity_provider.hpp"
 #include "notice.hpp"
 
 #include <algorithm>
@@ -507,7 +509,9 @@ struct Context : AccountRecords {
     std::deque<std::pair<std::string, std::string>> readSummaries;
     CabbirdGenerationHandleV1 persistTask{};
     bool persistStopping{};
-    std::chrono::steady_clock::time_point nextPoll{};
+    std::chrono::steady_clock::time_point nextPoll{}, nextWorldProbe{};
+    cabbird::plugins::native::Cache loginMetadata;
+    bool worldCreated{};
 };
 
 void CABBIRD_CALL PersistTask(void* raw, CabbirdGenerationHandleV1 task) noexcept;
@@ -812,7 +816,7 @@ void RefreshRewards(Context& c) {
         c.history.drawExcluded.contains(c.ledger.date)) return;
     skd_share::DrawRows rows;
     skd_share::AppendMemories(rows, c.memories);
-    c.openings.Put(c.ledger.date, rows, c.dayZone);
+    if (c.openings.Put(c.ledger.date, rows, c.dayZone)) RecordDailyUse(c, 6);
 }
 
 std::string EncodeCaptureDetails(const CaptureEntry& entry) {
@@ -1608,10 +1612,12 @@ void ReadPetExtras(rt::Runtime& r, rt::Object* pet, rt::Object* species, Capture
                 auto* text = getValue ? r.Invoke(getValue, value) : nullptr;
                 return text ? r.ReadString(text).value_or("") : std::string{};
             };
-            for (auto* item : r.Items(talentList, 16u)) {
+            const auto items = r.Items(talentList, 17u);
+            bool complete = items.size() <= 16;
+            for (auto* item : items) {
                 if (!item) continue;
                 const int id = static_cast<int>(r.Value<std::uint32_t>(item));
-                if (!id || !getData) continue;
+                if (!skd_share::TalentId(id) || !getData) { complete = false; continue; }
                 int key = id; bool show = false;
                 auto* row = r.Invoke(getData, nullptr, {&key, &show});
                 if (!row) continue;
@@ -1634,7 +1640,10 @@ void ReadPetExtras(rt::Runtime& r, rt::Object* pet, rt::Object* species, Capture
                 entry.talentIds.push_back(id);
                 entry.talentDescriptions.push_back(textValue(read("get_talentDescription")));
             }
-        } catch (...) {}
+            // An incomplete lookup may still display known local names. Do
+            // not treat its missing entries as negative community evidence.
+            if (!complete || entry.talentIds.size() != items.size()) entry.talentIds.clear();
+        } catch (...) { entry.talentIds.clear(); }
         entry.gradeLetter = ReadPetGradeLetter(r, entry.guid);
         if (atAddition) entry.initialGrade = entry.gradeLetter;
         try { ReadAptitudes(r, pet, entry, atAddition); } catch (...) {}
@@ -2005,6 +2014,7 @@ bool RecordDailyKill(Context& c, std::uint64_t uuid, KillKind kind, const std::s
     newWild |= c.community.Encountered(sighting.world, sighting.uuid, sighting.configId,
                                        sighting.special, true, sighting.spawn, 7);
     if (c.community.defeats.size() > before) {
+        RecordDailyUse(c, 1);
         c.community.activeMaps.insert(static_cast<std::uint32_t>(sighting.world));
         c.community.defeats.back().proof = kind;
         if (actor != sighting.uuid) c.community.defeats.back().actor = actor;
@@ -2392,7 +2402,7 @@ void ApplyScan(Context& c, const std::string& key, const std::string& today,
                 const auto source = CaptureSource(*it);
                 RememberNames(c, *it);
                 changed |= c.community.Observe(it->guid, it->configId, it->special, source,
-                                               it->initialGrade, false, it->initialFactor, it->initialAptitude, egg, place);
+                                               it->initialGrade, false, it->initialFactor, it->initialAptitude, egg, place, it->talentIds);
                 changed |= StampHatch(c, *it);
                 if (!it->special && &ordinary(source) != list) {
                     corrected.push_back(std::move(*it));
@@ -2427,7 +2437,9 @@ void ApplyScan(Context& c, const std::string& key, const std::string& today,
         const auto source = CaptureSource(entry);
         RememberNames(c, entry);
         changed |= c.community.Observe(guid, entry.configId, entry.special, source, entry.initialGrade, true,
-                                       entry.initialFactor, entry.initialAptitude, egg, place);
+                                       entry.initialFactor, entry.initialAptitude, egg, place, entry.talentIds);
+        if (source == AcquisitionSource::ConfirmedCapture || source == AcquisitionSource::ConfirmedHatch)
+            RecordDailyUse(c, source == AcquisitionSource::ConfirmedHatch ? 4 : 3);
         changed |= StampHatch(c, entry);
         entry.caughtAt = CaptureTime(c.clock);
         if (entry.special) {
@@ -2727,6 +2739,28 @@ bool ReleaseDeathHook(Context& c) noexcept {
     return released;
 }
 
+// Pre-login can show an official notice without a world or player. Keep
+// map, inventory and draw work dormant on both hosts until world creation.
+CabbirdStatusV1 CABBIRD_CALL ProbeLogin(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
+    auto& c = *static_cast<Context*>(raw);
+    c.worldCreated = false;
+    if (!api || api->api_version != 2 || api->struct_size < sizeof(*api))
+        return MakeStatus(CABBIRD_STATUS_V1_UNAVAILABLE);
+    try {
+        auto view = *api;
+        view.il2cpp_image_get_class_count = nullptr;
+        view.il2cpp_image_get_class = nullptr;
+        rt::Runtime r(view, &c.loginMetadata);
+        try {
+            const auto* created = r.TryMethod("Lens.Gameplay.Modules.Azur.AzurWorld",
+                "get_WorldCreated", "System.Boolean", {}, true);
+            c.worldCreated = !created || r.Value<bool>(r.Invoke(created));
+        } catch (...) {}
+        if (!c.worldCreated) ObserveNotice(c, r, {}, {});
+        return Ok();
+    } catch (...) { return MakeStatus(CABBIRD_STATUS_V1_UNAVAILABLE); }
+}
+
 CabbirdStatusV1 CABBIRD_CALL ScanGame(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
     auto& c = *static_cast<Context*>(raw);
     EnsureDeathHook(c);
@@ -2865,7 +2899,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         if (auto result = LoadFilter(*c, host); !Succeeded(result)) return result;
         ReadNoticeStore(*c);
         const auto ipc=services.Query<CabbirdIpcServiceV1>(CABBIRD_IPC_SERVICE_V1_ID);
-        if (ipc && ipc->struct_size>=sizeof(CabbirdIpcServiceV1) && ipc->register_endpoint && ipc->unregister_endpoint)
+        if (ipc && ipc->struct_size>=sizeof(CabbirdIpcServiceV1) && ipc->register_endpoint && ipc->unregister_endpoint && ipc->invoke)
             c->notices.ipc=ipc.get();
         if (auto result = skd_draw::Load(host, c->text, c->client, c->draws); !Succeeded(result)) return result;
         // Stock hosts expose no active-plugin list. A legacy entry owns the
@@ -2883,6 +2917,9 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
 CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
+        c.nextPoll = c.nextWorldProbe = {};
+        c.loginMetadata.Clear();
+        c.worldCreated = false;
         const auto title = c.text.Text("window.title", "Azur Daily");
         CabbirdWindowSpecV1 spec{sizeof(spec)};
         spec.id = StringView(CABBIRD_DAILY_ID);
@@ -2989,6 +3026,7 @@ void RefreshDrawDays(Context& c) {
         if (date > today || c.LocalOnly(date) || c.history.drawExcluded.contains(date)) continue;
         changed |= c.pulls.Put(date, rows, zone);
     }
+    if (changed) RecordDailyUse(c, 5);
     changed |= c.pulls.Plan(skd_share::RewardSource::Pulls, today);
     c.drawAccount = view->account;
     c.drawVersion = view->version;
@@ -3002,6 +3040,19 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         auto& c = *static_cast<Context*>(raw);
         if (!c.running.load(std::memory_order_acquire)) return;
         const auto now = std::chrono::steady_clock::now();
+        if (now >= c.nextWorldProbe) {
+            const bool wasLive = c.worldCreated;
+            c.nextWorldProbe = now + std::chrono::milliseconds(250);
+            if (!Succeeded(c.il2cpp->with_runtime_v2(c.il2cpp->user, ProbeLogin, &c))) c.worldCreated = false;
+            if (!c.worldCreated && wasLive) {
+                PauseScan(c);
+                std::scoped_lock lock(c.mutex);
+                EndActivity(c);
+                c.loginHatches.clear();
+            }
+            if (c.worldCreated && !wasLive) c.nextPoll = {};
+        }
+        if (!c.worldCreated) return;
         skd_draw::Update(c.draws.get());
         // Keep scan progress independent of the journal's two-second cadence.
         // A completed sweep advances the next normal poll, never adds a second one.
@@ -3100,10 +3151,20 @@ bool JournalVariant(const CabbirdUiServiceV1* ui, Context& c, int& type, const s
 #include "aptitudes_ui.hpp"
 #include "hatch_ui.hpp"
 
+// World filter 9910 resolves to these species in adventure maps 100 and
+// 101. The species schedule and an individual's PetSpecialType are separate.
+bool WeeklySpecies(int id) { return id == 500313 || id == 500220; }
+
 void DrawDetails(const CabbirdUiServiceV1* ui, Context& c, const CaptureEntry& entry) {
     const std::string nameArg = entry.name;
     const std::string_view nameArgs[]{nameArg};
     DailyLine(ui, StringView(c.text.Format("capture.name", "Name: {0}", nameArgs)));
+    if (WeeklySpecies(entry.configId)) {
+        DailyLine(ui, StringView(c.text.Text("weekly.schedule",
+            "Weekly species · wild spawns refresh on Mondays and Thursdays")));
+        if (!entry.special) DailyLine(ui, StringView(c.text.Text("weekly.unmarked",
+            "No individual variant was recorded")));
+    }
     if (entry.special) {
         const std::string typeArg = SpecialTypeText(c.text, entry.special);
         const std::string_view typeArgs[]{typeArg};
@@ -3334,7 +3395,7 @@ void DrawCaptures(const CabbirdUiServiceV1* ui, Context& c, int page, const Capt
     if (page == 1)
         DailyLine(ui, StringView(c.text.Format("captures.title", "Special Kibos: {0}", countArgs)));
     else if (page == 2) {
-        const auto heading = labor ? LaborName(c.text, labor) : c.text.Text("normal.heading", "Ordinary catches");
+        const auto heading = labor ? LaborName(c.text, labor) : c.text.Text("normal.heading", "Unmarked catches");
         const std::string_view args[]{heading, count};
         DailyLine(ui, StringView(c.text.Format("normal.heading.labor", "{0} · {1} Kibos", args)));
     }
@@ -3356,6 +3417,7 @@ void DrawCaptures(const CabbirdUiServiceV1* ui, Context& c, int page, const Capt
     };
     for (const auto& entry : rows.entries) {
         std::string label;
+        if (WeeklySpecies(entry.configId)) label = c.text.Text("weekly.label", "Weekly") + " · ";
         if (entry.special)
             label += CaptureSourceText(c.text, entry) + " · " + SpecialTypeText(c.text, entry.special) + " · ";
         else
@@ -3465,7 +3527,7 @@ bool DrawPreviousDay(const CabbirdUiServiceV1* ui, Context& c) {
         if (DailyButton(ui, label + "##skd-past-" + std::to_string(id), page == id)) page = id;
     };
     tab(1, c.text.Text("page.captures", "Special Kibos"));
-    tab(2, c.text.Text("page.normal", "Ordinary catches"));
+    tab(2, c.text.Text("page.normal", "Unmarked catches"));
     tab(3, c.text.Text("page.eggs", "Hatches"));
     std::uint64_t selected{};
     int labor{};
@@ -3636,7 +3698,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         }
         if (page >= 1 && page <= 3) {
             const std::array options{c.text.Text("page.captures", "Special Kibos"),
-                c.text.Text("page.normal", "Ordinary catches"), c.text.Text("page.eggs", "Hatches")};
+                c.text.Text("page.normal", "Unmarked catches"), c.text.Text("page.eggs", "Hatches")};
             auto selected = static_cast<std::size_t>(page - 1);
             if (JournalChoice(ui, "##skd-record-type", options, selected))
                 page = 1 + static_cast<int>(selected);
@@ -3887,6 +3949,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return MakeStatus(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView(CABBIRD_DAILY_ID), StringView("Azur Daily"),
-        StringView("z1364525045 / Stars426 / Sakuya / Cabbird / DayDreamerDD / CarolBicsi"), StringView("1.6.0"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("z1364525045 / Stars426 / Sakuya / Cabbird / DayDreamerDD / CarolBicsi"), StringView("1.7.0"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

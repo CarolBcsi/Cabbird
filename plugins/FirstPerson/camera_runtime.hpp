@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 
@@ -399,7 +400,10 @@ private:
         for (auto& renderer : hidden_renderers_) {
             auto* object = Target(r, renderer.handle);
             if (Alive(r, object)) renderer.hidden.Apply(r.Value<bool>(r.Invoke(hidden_, object)), true,
-                [&](bool value) { r.Invoke(set_hidden_, object, {&value}); });
+                [&](bool value) {
+                    r.Invoke(set_hidden_, object, {&value});
+                    if (value) cabbird::plugins::usage::Used(2);
+                });
         }
     }
 

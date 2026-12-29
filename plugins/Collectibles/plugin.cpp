@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "collection_runtime.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "collection_hold.hpp"
@@ -902,6 +903,10 @@ bool ConsumeViewDirty(Context& c) {
 }
 void Publish(Context& c) {
     if (ConsumeViewDirty(c)) RebuildView(c);
+    if (const auto options = c.options.load())
+        cabbird::plugins::usage::EnabledMask(14,
+            (Executing(c.game.phase) && c.game.phase != Phase::Scanning ? 2 : 0) |
+            (options->chests ? 4 : 0) | (options->collections ? 8 : 0));
     // RebuildView already published the empty reason. A blank page would erase it.
     if (const auto settings = c.options.load(); settings && !c.resultView.empty())
         c.dirtyPages.insert(settings->page);
@@ -1166,7 +1171,10 @@ void Advance(Context& c, bool completed, bool unknown = false, RouteState result
     const auto index = RouteQueueIndex(c);
     c.queue[index].route = completed ? RouteState::Complete : unknown ? RouteState::UnknownTimeout : result;
     Changed(c, index);
-    if (completed) ++c.game.completed;
+    if (completed) {
+        ++c.game.completed;
+        cabbird::plugins::usage::Used(c.queue[index].chest ? 6 : 10);
+    }
     else if (result == RouteState::Filtered || result == RouteState::FilteredByName ||
              result == RouteState::FilteredByDistance) ++c.game.filtered;
     else {
@@ -1289,6 +1297,7 @@ CabbirdStatusV1 Execute(Work& work, const CabbirdIl2CppApiV1& api) {
         c.game.total = static_cast<std::uint32_t>(c.queue.size());
         if (result == ScanState::Complete) {
             c.game.phase = Phase::Ready; c.game.scanValid = true;
+            cabbird::plugins::usage::Used(1);
             c.viewDirty.store(true, std::memory_order_release);
             static_cast<void>(NormalizeCategoriesAfterScan(c));
         }
@@ -1530,6 +1539,7 @@ CabbirdStatusV1 Execute(Work& work, const CabbirdIl2CppApiV1& api) {
             c.observedSequence = result.request_sequence;
             c.sequenceObserved = true;
             if (result.result_code == CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_OK) {
+                cabbird::plugins::usage::Used(2);
                 if (!c.collector.RefreshArrival(runtime, target))
                     LogInteractionSkip(c, "arrival AOI refresh failed; settling anyway");
                 c.game.phase = Phase::Settling;
@@ -2513,5 +2523,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView("cabbird.collectibles"), cabbird::sdk::StringView("Collectibles"),
         cabbird::sdk::StringView("Cabbird, CarolBicsi"), cabbird::sdk::StringView(kPluginVersion), Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return cabbird::sdk::Ok();
 }

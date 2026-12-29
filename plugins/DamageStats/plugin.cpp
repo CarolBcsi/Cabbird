@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/hud_layer.hpp"
 #include "cabbird/plugin_support/responsive_list.hpp"
 #include "encounter.hpp"
@@ -987,6 +988,7 @@ void CABBIRD_CALL Import(void* raw, CabbirdGenerationHandleV1) noexcept {
         c.error = result.error;
         c.importing = false;
         c.imported = std::move(document);
+        if (c.imported) cabbird::plugins::usage::Used(preview ? 4 : 8);
     } catch (...) {
         {
             std::scoped_lock lock(c.mutex);
@@ -1199,6 +1201,7 @@ void CABBIRD_CALL Export(void* raw, CabbirdGenerationHandleV1) noexcept {
     std::scoped_lock lock(c.mutex);
     c.exporting = false;
     c.exported = !cancelled && !chooseOnly && error == damage_stats::Error::None;
+    if (c.exported) cabbird::plugins::usage::Used(image ? (pngSaved.ends_with(".apng") ? 64 : 32) : 16);
     c.imageError=image && error!=damage_stats::Error::None;
     if (!picked.empty() && error==damage_stats::Error::None) c.pickedFolder=std::move(picked);
     c.pngSaved = std::move(pngSaved);
@@ -4827,6 +4830,7 @@ void CABBIRD_CALL WriteFights(void* raw, CabbirdGenerationHandleV1) noexcept {
                         while (c.savedReports.size() > 32) c.savedReports.erase(c.savedReports.begin());
                     }
                     c.refreshHistory = true;
+                    cabbird::plugins::usage::Used(2);
                     if (c.core && c.core->log) {
                         c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView("DamageStats: live encounter saved"));
                         for (const auto& unit:recording.units) {
@@ -5177,6 +5181,7 @@ CabbirdStatusV1 CABBIRD_CALL CleanupReportArt(void* raw) noexcept {
 void CABBIRD_CALL Update(void* raw, double) noexcept {
     auto& c = *static_cast<Context*>(raw);
     if (c.stopping.load()) return;
+    cabbird::plugins::usage::Enabled(c.enabled.load());
     try {
         // These services are optional so archive viewing can still load before
         // the game adapter is ready. Re-query them after startup instead of
@@ -7369,7 +7374,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.79"),
+          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.80"),
           Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*d);
     return Ok();
 }

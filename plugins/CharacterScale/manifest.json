@@ -4,7 +4,7 @@
   "name": "Character Scale",
   "author": "Cabbird / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "description": "Enlarges or shrinks the controlled character's model through UnityEngine.Transform.localScale, with a slider, an exact numeric field, arrow keys and no upper limit. An optional camera follow moves the camera back so the model keeps its on-screen size. Each model keeps its own original size, so photo mode and the world character do not compound. A configurable hotkey toggles the window and is unbound by default. Restores the original size when disabled or stopped.",
   "entry": "plugin.dll",
   "api": {
@@ -20,6 +20,7 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     {
       "id": "cabbird.ui",
       "minVersion": 1
@@ -80,6 +81,7 @@
     }
   ],
   "capabilities": [
+    "ipc",
     "ui",
     "ui-window",
     "input",

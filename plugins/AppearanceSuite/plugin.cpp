@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "../shared/suite_packages.hpp"
 #include "../AppearanceTools/combined_components.hpp"
 #include "../AppearanceTools/extra_components.hpp"
@@ -274,7 +275,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView("carolbicsi.appearance-suite"),cabbird::sdk::StringView("Appearance Suite (5-in-1)"),
-        cabbird::sdk::StringView("Cabbird / DayDreamerDD / Lazarites / 1pineappleduck / Sakuya / Nemophila / LeiACcccc / CarolBicsi"),cabbird::sdk::StringView("1.4.2"),
+        cabbird::sdk::StringView("Cabbird / DayDreamerDD / Lazarites / 1pineappleduck / Sakuya / Nemophila / LeiACcccc / CarolBicsi"),cabbird::sdk::StringView("1.4.3"),
         Load,Start,Stop,Unload,Update,Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return cabbird::sdk::Ok();
 }

@@ -54,6 +54,9 @@ struct Frame {
 class Port {
 public:
     virtual ~Port()=default;
+    // Game is scoped to one update. Only existing post-action confirmations
+    // set these flags. No command, timeout or plan selection is evidence.
+    struct Confirmed { bool rotation{}, luluCharge{}, burstPet{}; } confirmed;
     // The selected schema 1/2 plan owns this policy for the current Game callback.
     void SetCoopLock(bool enabled)noexcept{coopLock_=enabled;}
 protected:
@@ -257,7 +260,7 @@ public:
         if(a.slot=="Q"){
             s.pending->petCooldown=skill.coolTime;
             if(!port.Pet()){Finish(f.now,port,f,true,"Pet command rejected");return;}
-            if(PetStarted(*s.pending,port.Skill(a.hero,"Q"))){idle_={};Finish(f.now,port,f,false,"Pet cooldown confirmed");}
+            if(PetStarted(*s.pending,port.Skill(a.hero,"Q"))){port.confirmed.rotation=true;idle_={};Finish(f.now,port,f,false,"Pet cooldown confirmed");}
             else if(a.wait!="pet")Finish(f.now,port,f,false,"Pet command submitted");
             return;
         }
@@ -333,7 +336,10 @@ private:
     bool ObserveControl(const Frame& f,Port& port) {
         const int previous=observed_;
         observed_=f.hero;
-        if(switchTarget_==f.hero)switchTarget_=0;
+        if(switchTarget_==f.hero){
+            if(switchTarget_ && switchFrom_!=f.hero)port.confirmed.rotation=true;
+            switchTarget_=0;
+        }
         else if(previous&&f.hero!=previous){
             const bool drift=f.hero==switchFrom_&&f.now-switchAt_<.4&&!(state_.pending&&state_.pending->started);
             const auto hp=port.Health(previous);
@@ -508,6 +514,7 @@ private:
     void Wait(const Frame& f,const Settings& cfg,Port& port,float range){auto& s=state_;auto& a=s.action;auto& p=*s.pending;const auto cur=f.currentSkill;
         if(a.slot=="Q"&&a.wait=="pet"){
             if(!p.started&&(cur==p.id||PetStarted(p,port.Skill(a.hero,"Q")))){
+                port.confirmed.rotation=true;
                 p.started=f.now;idle_={};
             }
             if(p.started&&f.now-*p.started>=4./60)Finish(f.now,port,f,false,"Pet skill confirmed");
@@ -524,6 +531,7 @@ private:
             if(!confirmed){if(f.now-p.sent>=((p.direct||p.repeatCast)?.35:.65)){Failed(f,port,"Skill did not start before the confirmation deadline");return;}
                 if(f.distance<=range&&!a.quickCharge&&a.commitFrame<0)Retry(f,port);return;}
             idle_={};p.confirmedId=cur;p.started=f.now;
+            port.confirmed.rotation=true;
         }
         const auto elapsed=f.now-*p.started;
         if(a.quickCharge&&plan_->options.coopLock&&f.coopLocked){if(cur!=p.confirmedId){if(cur!=a.confirmSkillId){Finish(f.now,port,f,false,"Co-op tap ended");return;}p.confirmedId=cur;}if(elapsed>=std::min(2.2,(a.timeout>0?a.timeout:6)*.8))Finish(f.now,port,f,false,"Co-op tap duration completed");return;}

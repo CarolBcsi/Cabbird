@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
@@ -419,6 +420,7 @@ void RenderCameraWithOverrides(Context* c, HookSlot& slot, std::uintptr_t render
                         camTf, &desired, c->bindings.nativeSetPos.method)) {
                     posModified = true;
                     visiblePos = c->freeCamPos;
+                    cabbird::plugins::usage::Used(1);
                 }
             } else {
                 c->freeCamInitialized = false;
@@ -431,6 +433,7 @@ void RenderCameraWithOverrides(Context* c, HookSlot& slot, std::uintptr_t render
                             camTf, &desired, c->bindings.nativeSetPos.method)) {
                         posModified = true;
                         visiblePos = offsetPos;
+                        cabbird::plugins::usage::Used(2);
                     }
                 }
             }
@@ -441,6 +444,7 @@ void RenderCameraWithOverrides(Context* c, HookSlot& slot, std::uintptr_t render
                     reinterpret_cast<NativeCameraSetFovFn>(c->bindings.nativeSetFov.address),
                     cam, static_cast<float>(fovOverride), c->bindings.nativeSetFov.method)) {
                 fovModified = true;
+                if (origFov != static_cast<float>(fovOverride)) cabbird::plugins::usage::Used(4);
             }
         }
 
@@ -530,6 +534,7 @@ void StreamSceneWithCamera(Context* c, HookSlot& slot, const Method* expected,
     // URP rendering. Keep the override local to their update, including unwinding.
     CameraPositionOverride position(c->bindings, camTf, c->freeCamPos);
     orig(self, mi);
+    if (position.applied) cabbird::plugins::usage::Used(8);
 }
 
 void CABBIRD_CALL DetourSceneUpdate(Object* self, const Method* mi) {
@@ -852,6 +857,7 @@ CabbirdStatusV1 CABBIRD_CALL GameTickRuntime(void* raw, const CabbirdIl2CppApiV1
                 }
                 if (fovOverride >= kMinFov && fovOverride <= kMaxFov) {
                     if (c.bindings.WriteManagedFov(rt, cam, static_cast<float>(fovOverride))) {
+                        if (liveFov != static_cast<float>(fovOverride)) cabbird::plugins::usage::Used(4);
                         c.fallbackFovModified = true;
                     }
                 } else if (c.fallbackFovModified) {
@@ -876,7 +882,8 @@ CabbirdStatusV1 CABBIRD_CALL GameTickRuntime(void* raw, const CabbirdIl2CppApiV1
                             c.freeCamPos = c.freeCamPos + step;
                         }
                     }
-                    c.bindings.WriteManagedPos(rt, camTf, ToUnity(c.freeCamPos));
+                    if (c.bindings.WriteManagedPos(rt, camTf, ToUnity(c.freeCamPos)))
+                        cabbird::plugins::usage::Used(1);
                     visiblePos = c.freeCamPos;
                 } else {
                     c.freeCamInitialized = false;
@@ -952,7 +959,7 @@ void PollTeleportState(Context& c, const CabbirdUnityPlayerSnapshotV1& player) {
         const std::array<std::string_view, 1> args{codeText};
         LogWarning(c, c.text.Format("log.teleport_result",
                                     "Camera Tools: teleport did not hold (result {0}).", args));
-    }
+    } else cabbird::plugins::usage::Used(16);
     c.teleportPending = false;
     c.teleportBusy.store(false, std::memory_order_relaxed);
 }
@@ -1015,6 +1022,8 @@ void CABBIRD_CALL Update(void* raw, double deltaSeconds) noexcept {
         {std::scoped_lock lock(c.settingsMutex);SyncAtomicSettings(c);}
         static_cast<void>(c.hotkeys.Update());
         const bool free=c.freeCamera.load();
+        cabbird::plugins::usage::EnabledMask(15, (free ? 1 : 0) | (c.distance.load() > 1e-4 ? 2 : 0) |
+            (c.fov.load() >= kMinFov ? 4 : 0) | (free && c.lodFollow.load() ? 8 : 0));
         if (!c.previousFreeCamera && free) c.allowMoveCancelPass.store(true);
         else if (!free) c.allowMoveCancelPass.store(false);
         c.previousFreeCamera=free;
@@ -1416,12 +1425,13 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     descriptor->id        = StringView("cabbird.camera-tools");
     descriptor->name      = StringView("Camera Tools");
     descriptor->author    = StringView("Cabbird / CarolBicsi");
-    descriptor->version   = StringView("1.0.3");
+    descriptor->version   = StringView("1.0.4");
     descriptor->on_load   = Load;
     descriptor->on_start  = Start;
     descriptor->on_stop   = Stop;
     descriptor->on_unload = Unload;
     descriptor->on_update = Update;
     descriptor->on_draw   = Draw;
+    cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

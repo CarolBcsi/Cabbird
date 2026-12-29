@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Original: mayuzumi (#281, 3df2634) | Native C++ port: CarolBicsi
 #include "settings.hpp"
-#include "../shared/daily_activity.hpp"
+#include "../shared/activity_provider.hpp"
 #include "native_fill.hpp"
 #include "cabbird/sdk/plugin.h"
 #include "cabbird/sdk/cpp.hpp"
@@ -50,10 +50,7 @@ struct Context {
     std::unique_ptr<const SourceBook> sourceBook;
     Route route;
     Fill fill;
-    const CabbirdIpcServiceV1* journal{};
     Account currentOwner{};
-    int lastEnabled{-1};
-    double nextStatus{};
     // Journeys are local, separate from the exportable settings.
     std::string region, traveler;
     std::map<std::string,std::set<int>> pointHistory;
@@ -207,7 +204,7 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw,const CabbirdIl2CppApiV2* api) n
         {std::scoped_lock lock(c.mutex);settings=c.settings;actions.swap(c.actions);changed=std::exchange(c.changed,false);}
         if (ownerChanged || !owner) {
             c.currentOwner=owner;
-            c.lastEnabled=-1;
+            cabbird::plugins::usage::EnabledMask(15, 0);
             c.traveler=owner ? c.region+"-"+std::to_string(owner.player)+"-"+std::to_string(owner.display) : "";
             c.engine = Engine{};
             c.fill = {};
@@ -272,20 +269,13 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw,const CabbirdIl2CppApiV2* api) n
             if (visited!=c.fill.Visited().size()) StorePoints(c);
         }
         else c.engine.Tick(w.dt,b);
-        if (c.journal && owner) {
-            using namespace cabbird::plugins::activity;
-            auto& run=c.engine;
-            const auto enabled=std::uint16_t(Feature::Skill | (settings.autoCapture ? Capture : 0) |
-                (settings.autoEvolve ? Evolve : 0) | (settings.autoHatch ? Incubate : 0));
-            const auto used=std::uint16_t((run.usedSkill ? Feature::Skill : 0) | (run.usedCapture ? Capture : 0) |
-                (run.usedEvolve ? Evolve : 0) | (run.usedIncubation ? Incubate : 0));
-            c.nextStatus-=w.dt;
-            if (used || enabled!=c.lastEnabled || c.nextStatus<=0) {
-                Notify(c.journal,{owner.display,owner.player,enabled,used});
-                c.lastEnabled=enabled;
-                c.nextStatus=60;
-                run.usedSkill=run.usedCapture=run.usedEvolve=run.usedIncubation=false;
-            }
+        if (owner) {
+            auto& run = c.engine;
+            cabbird::plugins::usage::EnabledMask(15, std::uint16_t((run.running ? 1 : 0) |
+                (settings.autoCapture ? 2 : 0) | (settings.autoEvolve ? 4 : 0) | (settings.autoHatch ? 8 : 0)));
+            cabbird::plugins::usage::Used(std::uint16_t((run.usedSkill ? 1 : 0) | (run.usedCapture ? 2 : 0) |
+                (run.usedEvolve ? 4 : 0) | (run.usedIncubation ? 8 : 0)));
+            run.usedSkill = run.usedCapture = run.usedEvolve = run.usedIncubation = false;
         }
         if (!c.engine.sourceError.empty() && c.engine.sourceError != c.lastFailure) {
             Log(c,c.engine.sourceError);
@@ -919,8 +909,6 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host,void** output) no
             !Service(c->route.teleport) || !c->route.teleport->teleport || !c->route.teleport->state ||
             !Service(c->route.motion) || !c->route.motion->acquire || !c->route.motion->release)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
-        const auto ipc=h.Query<CabbirdIpcServiceV1>(CABBIRD_IPC_SERVICE_V1_ID);
-        if (ipc && ipc->struct_size>=sizeof(CabbirdIpcServiceV1) && ipc->invoke) c->journal=ipc.get();
         c->core=h.Query<CabbirdCoreServiceV1>(CABBIRD_CORE_SERVICE_V1_ID).get();
         c->ui=h.Query<CabbirdUiServiceV1>(CABBIRD_UI_SERVICE_V1_ID).get();
         c->windows=h.Query<CabbirdWindowServiceV1>(CABBIRD_WINDOW_SERVICE_V1_ID).get();
@@ -979,7 +967,6 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
 CabbirdStatusV1 CABBIRD_CALL Stop(void* raw,std::uint32_t) noexcept {
     auto& c=*static_cast<Context*>(raw);try{
         c.active.store(false);
-        cabbird::plugins::activity::Notify(c.journal,{c.currentOwner.display,c.currentOwner.player,0,0});
         auto result=ReleaseHook(c);
         if ((!c.route.Release() || c.route.capture.Owned()) && Succeeded(result)) result=Status(CABBIRD_STATUS_V1_FAILED);
         if(c.cleanup.id){auto status=c.lifecycle->unregister_stop_cleanup(c.lifecycle->user,c.cleanup);if(Succeeded(status)||status.code==CABBIRD_STATUS_V1_NOT_FOUND)c.cleanup={};else if(Succeeded(result))result=status;}
@@ -993,5 +980,7 @@ void CABBIRD_CALL Unload(void* raw) noexcept {try{delete static_cast<Context*>(r
 }
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor){
     if(!descriptor||descriptor->struct_size<sizeof(*descriptor)||descriptor->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
-    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / z1364525045 / Stars426 / CarolBicsi"),StringView("1.2.8"),Load,Start,Stop,Unload,Update,Draw};return Ok();
+    *descriptor={sizeof(*descriptor),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("mayuzumi.kibo-skill-auto"),StringView("Kibo Skill Auto"),StringView("mayuzumi / z1364525045 / Stars426 / CarolBicsi"),StringView("1.2.9"),Load,Start,Stop,Unload,Update,Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
+    return Ok();
 }

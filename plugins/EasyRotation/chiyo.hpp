@@ -334,9 +334,14 @@ private:
         if (*action == ChiyoCancel::Action::BackDodge) {
             const auto back = port.ReadSlot(Slot::EvadeBack);
             if (step && back.Status(Slot::EvadeBack) == Readiness::Ready &&
-                Submit(f, port, Back, step->next) == Result::Sent) opener_.Requested(Back, tick_, *step);
+                Submit(f, port, Back, step->next) == Result::Sent) {
+                    opener_.Requested(Back, tick_, *step);
+                    if constexpr (requires { port.ObserveCancel(Back); }) port.ObserveCancel(Back);
+                }
         } else if (port.ReadSlot(Slot::EvadeAttack).id == DodgeAttack) {
-            Submit(f, port, DodgeAttack);
+            if (Submit(f, port, DodgeAttack) == Result::Sent) {
+                if constexpr (requires { port.ObserveCancel(DodgeAttack); }) port.ObserveCancel(DodgeAttack);
+            }
         }
     }
 

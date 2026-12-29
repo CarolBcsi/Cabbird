@@ -96,6 +96,11 @@ struct Context {
     bool clickEnabled{}, scanDue{};
     std::optional<player_teleport::MapClick::Pixel> click;
     std::string overlayFailure;
+    std::chrono::steady_clock::time_point nextGuideCheck{};
+    std::string guideStatus;
+    std::string guideKey;
+    int lastOverlayScene{}, lastOverlayTargets{-1};
+    std::size_t lastOverlayIcons{};
     std::atomic_bool shortcutUnavailable{};
     CabbirdIl2CppGCHandleV1 owner{};
     float appliedRange{};
@@ -222,7 +227,23 @@ bool Restore(Context& c, const Runtime& runtime, Object* current) {
 }
 bool Apply(Context& c, const Runtime& runtime, Object* manager, float range) {
     const auto& api = runtime.Functions();
-    if (c.appliedRange == range && c.owner && api.il2cpp_gchandle_get_target(c.owner) == manager) return true;
+    const std::array distances{range, -1.f};
+    if (manager && c.appliedRange == range && c.owner && api.il2cpp_gchandle_get_target(c.owner) == manager) {
+        // Remember the world's latest defaults before writing either field.
+        auto current = distances;
+        for (std::size_t i{}; i < kFields.size(); ++i)
+            if (!Read(c, manager, c.offsets[i], current[i])) return false;
+        if (current == distances) return true;
+        for (std::size_t i{}; i < kFields.size(); ++i)
+            if (current[i] != distances[i]) c.original[i] = current[i];
+        // A failed partial write or refresh must re-enter Restore next poll.
+        c.appliedRange = 0.f;
+        for (std::size_t i{}; i < kFields.size(); ++i)
+            if (current[i] != distances[i] && !Write(c, manager, c.offsets[i], distances[i])) return false;
+        if (!Refresh(c, runtime, manager)) return false;
+        c.appliedRange = range;
+        return true;
+    }
     if (!Restore(c, runtime, manager)) return false;
     if (!manager) return true; // The world is entering or leaving.
     if (!api.il2cpp_class_is_assignable_from(c.managerClass, api.il2cpp_object_get_class(manager))) return false;
@@ -231,7 +252,6 @@ bool Apply(Context& c, const Runtime& runtime, Object* manager, float range) {
     c.owner = api.il2cpp_gchandle_new(manager, false);
     if (!c.owner) return false;
     // A negative inner threshold keeps nearby targets in the native guide list.
-    const std::array distances{range, -1.f};
     // Capture ownership before the first write so a partial failure is restorable.
     for (std::size_t i{}; i < kFields.size(); ++i) {
         if (!Write(c, manager, c.offsets[i], distances[i])) {
@@ -333,7 +353,88 @@ void LogMapIssue(Context& c, std::string_view key, std::string_view fallback, st
     const std::array args{detail};
     c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(c.text.Format(key, fallback, args)));
 }
-void UpdateMap(Context& c, const CabbirdIl2CppApiV2& api) {
+std::string RefreshWorldGuides(Context& c, const CabbirdIl2CppApiV2& api) {
+    using namespace special_kibo_map;
+    native::Runtime r(api, &c.mapOverlay.cache);
+    constexpr auto group = "Azur.Gameplay.EUIGroup";
+    auto stack = r.Enum(group, "Stack");
+    auto* page = Static(r, "Azur.Gameplay.UI.UIManager", "GetShowedTopPage", "Azur.Gameplay.UI.Page", {group}, {&stack});
+    if (!page || r.TypeName(page) != "Lens.Gameplay.UI.PageMainCity") return {};
+    auto* ctrl = r.Ref(page, "moduleCtrl", "Azur.Gameplay.UI.UIModulesCtrl");
+    auto* modules = ctrl ? r.Ref(ctrl, "curModules") : nullptr;
+    auto lookup = [&](native::Object* key) -> native::Object* {
+        auto* sub = Ref(r, modules, "get_Item", "Azur.Gameplay.UI.UISubModule", {kString}, {key});
+        auto* script = sub ? r.Ref(sub, "script", "Azur.Gameplay.UI.UIModule") : nullptr;
+        return script && r.TypeName(script) == "Lens.Gameplay.UI.ModuleScreenGuide" ? script : nullptr;
+    };
+    native::Object* module{};
+    if (modules && !c.guideKey.empty()) {
+        auto* key = r.String(c.guideKey);
+        if (Get<bool>(r, modules, "ContainsKey", kBool, {kString}, {key})) module = lookup(key);
+    }
+    if (modules && !module) for (auto* key : r.Keys(modules)) {
+        if ((module = lookup(key))) {
+            c.guideKey = r.View().ReadString(key, 256).value_or("");
+            break;
+        }
+    }
+    auto* points = module ? r.Ref(module, "m_SpecialKiboGuidePoints") : nullptr;
+    auto* range = module ? r.Ref(module, "m_SpecialKiboMainScreenRangeIds") : nullptr;
+    auto* manager = Static(r, kWorld, "get_SpecialMonsterHudManager", kManager);
+    if (!manager) return "guide data unavailable";
+    auto* targets = r.Ref(manager, "m_MainScreenTipsTargets", kTargets);
+    if (!targets) return "no target list";
+    const bool clearing = module && r.Read<bool>(module, "m_IsWorldClearing", kBool);
+    auto* handle = Static(r, "Lens.Gameplay.Modules.BigWorld.EntityManager",
+        "get_ControllingHeroEntity", "Lens.Gameplay.Modules.BigWorld.EntityHandle");
+    auto* hero = handle ? Ref(r, handle, "get_entity", "Lens.Gameplay.Modules.BigWorld.Entity") : nullptr;
+    if (!hero || !range || !points || clearing) return {};
+    auto* transform = Ref(r, hero, "get_transform", "Lens.Gameplay.Modules.BigWorld.RelativeTransform");
+    if (!transform) return {};
+    auto player = Get<Point>(r, transform, "get_worldPosition", kVector);
+    if (!hud::Valid(player)) return {};
+    const double origin[]{player.x, player.y, player.z};
+    constexpr auto stateType = "Lens.Gameplay.Modules.Azur.WorldHud.SpecialMonsterHudManager.EMainScreenTipsState";
+    constexpr auto targetType = "Lens.Gameplay.Modules.Azur.WorldHud.SpecialMonsterHudManager.MainScreenTipsTarget";
+    int states[3]{}, active{}, positioned{}, corrected{}, entered{};
+    for (auto id : hud::CopyIds(r, Ref(r, targets, "get_Keys", "@ref"))) {
+        auto* target = Ref(r, targets, "get_Item", "@ref", {kInt}, {&id});
+        auto state = r.Read<int>(target, "State", "@enum32");
+        const bool located = r.Read<bool>(target, "HasRefreshPosition", kBool);
+        const bool registered = Get<bool>(r, range, "Contains", kBool, {kInt}, {&id});
+        if (located && (state == 2 || (state == 1 && !registered))) {
+            auto pos = r.Read<Point>(target, "RefreshPosition", kVector);
+            const double distance = hud::SquareDistance(pos, origin);
+            if (hud::Valid(pos) && distance > c.original[1] && distance <= c.appliedRange) {
+                // Late arrivals can start in HeadHud without a range-enter event.
+                // Use the game's own event to populate the current HUD, never a past scan.
+                if (!registered) {
+                    Ref(r, manager, "DispatchEnterMainScreenRange", kVoid, {targetType}, {target});
+                    ++entered;
+                }
+                if (state == 2) {
+                    std::int32_t screen = 1; // JP EMainScreenTipsState.ScreenUI
+                    Ref(r, manager, "ChangeMainScreenTipsState", kVoid, {targetType, stateType}, {target, &screen});
+                    state = r.Read<int>(target, "State", "@enum32");
+                    ++corrected;
+                }
+            }
+        }
+        if (state >= 0 && state <= 2) ++states[state];
+        positioned += located;
+        if (!Get<bool>(r, points, "ContainsKey", kBool, {kInt}, {&id})) continue;
+        auto* item = Ref(r, points, "get_Item", "@ref", {kInt}, {&id});
+        if (Alive(r, item) && Get<bool>(r, item, "get_isActiveAndEnabled")) ++active;
+    }
+    return "world=" + std::to_string(c.mapId.load()) + " outside=" + std::to_string(states[0]) +
+        " screen=" + std::to_string(states[1]) + " head=" + std::to_string(states[2]) +
+        " positions=" + std::to_string(positioned) + " range=" + std::to_string(Get<int>(r, range, "get_Count")) +
+        " points=" + std::to_string(Get<int>(r, points, "get_Count")) + " active=" + std::to_string(active) +
+        " battle=" + std::to_string(r.Read<bool>(manager, "m_MainScreenTipsInBattle", kBool)) +
+        " corrected=" + std::to_string(corrected) + " entered=" + std::to_string(entered) +
+        " outerSq=" + std::to_string(r.Read<float>(manager, kFields[0], "System.Single"));
+}
+void UpdateMap(Context& c, const CabbirdIl2CppApiV2& api, bool allowGuideRefresh) {
     const Runtime runtime(api.v1);
     const player_teleport::Managed managed(runtime, api);
     if (c.click || c.mapTeleport.Active()) {
@@ -363,12 +464,34 @@ void UpdateMap(Context& c, const CabbirdIl2CppApiV2& api) {
     }
     const auto now = std::chrono::steady_clock::now();
     if (now < c.mapOverlay.nextRefresh || !c.bound) return;
+    if (allowGuideRefresh && c.appliedRange > 0 && now >= c.nextGuideCheck) {
+        c.nextGuideCheck = now + std::chrono::seconds(1);
+        std::string status;
+        try { status = RefreshWorldGuides(c, api); }
+        catch (const std::exception& ex) { status = ex.what(); }
+        if (!status.empty() && status != c.guideStatus) {
+            c.guideStatus = status;
+            const auto text = "Special Kibo HUD: " + status;
+            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(text));
+        }
+    }
     c.mapOverlay.nextRefresh = now + std::chrono::milliseconds(250);
     try {
         cabbird::plugins::native::Runtime r(api, &c.mapOverlay.cache);
         const bool wasLimited = c.mapOverlay.limited;
         try { c.mapOverlay.Update(r, c.map, managed); }
         catch (...) { c.mapOverlay.Clear(r); throw; }
+        const int targets = c.targets.load();
+        if (c.lastOverlayScene != c.mapOverlay.scene || c.lastOverlayTargets != targets ||
+            c.lastOverlayIcons != c.mapOverlay.icons.size()) {
+            c.lastOverlayScene = c.mapOverlay.scene;
+            c.lastOverlayTargets = targets;
+            c.lastOverlayIcons = c.mapOverlay.icons.size();
+            const auto message = "Special Kibo map: world=" + std::to_string(c.mapId.load()) +
+                " page=" + std::to_string(c.lastOverlayScene) + " hud=" + std::to_string(targets) +
+                " icons=" + std::to_string(c.lastOverlayIcons);
+            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(message));
+        }
         if (c.mapOverlay.limited && !wasLimited)
             LogMapIssue(c, "log.overlay-limit", "Special Kibo map input limited to {0} entries per source",
                         std::to_string(special_kibo_map::kMaxOverlayTargets));
@@ -387,7 +510,7 @@ CabbirdStatusV1 CABBIRD_CALL GameWorkV2(void* user, const CabbirdIl2CppApiV2* ap
     const bool running = c.running.load();
     const auto status = !running || c.scanDue ? GameWork(user, &api->v1) : Ok();
     try {
-        if (running) UpdateMap(c, *api);
+        if (running) UpdateMap(c, *api, Succeeded(status));
         else if (!c.mapOverlay.icons.empty()) {
             cabbird::plugins::native::Runtime r(*api, &c.mapOverlay.cache);
             c.mapOverlay.Clear(r);

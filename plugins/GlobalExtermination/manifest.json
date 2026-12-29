@@ -5,7 +5,7 @@
   "description": "Cycles Kibo spawn groups across Newbud Valley and Ferris City-State, clears loaded ordinary Kibo through the game's damage pipeline, never kills special Kibo (Nebula Eo, Fluffy Brini, shiny, color variant, astral), and leaves bosses off by default. Routes: whole map or butterfly/bat.",
   "author": "yandifei / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "0.41.7",
+  "version": "0.41.8",
   "entry": "plugin.dll",
   "api": {
     "major": 1,
@@ -20,6 +20,7 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     {
       "id": "cabbird.scheduler",
       "minVersion": 1
@@ -83,6 +84,7 @@
     }
   ],
   "capabilities": [
+    "ipc",
     "ui",
     "ui-window",
     "configuration",

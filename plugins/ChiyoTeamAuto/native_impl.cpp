@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Adaptive Team Rotation by qingsiweisan, native adaptation by CarolBicsi.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
@@ -134,6 +135,8 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw,const CabbirdIl2CppApiV2* api) n
                 [&](const a::Frame& f){return c.engine.AllowsOpenWorld(f);});
             telemetry={frame.entity,frame.hero,frame.dungeon,frame.distance,frame.formation};
             c.engine.Tick(frame,tick.settings,game);
+            if(game.confirmed.rotation) cabbird::plugins::usage::Used(
+                1 | (game.confirmed.luluCharge ? 2 : 0) | (game.confirmed.burstPet ? 4 : 0));
             telemetry.target=frame.target;
             telemetry.stage=c.engine.Stage();
             coopLocked=game.CoopActionsBlocked();
@@ -167,6 +170,8 @@ void CABBIRD_CALL Update(void* raw,double) noexcept {
         if(!c.running.load())return;
         Settings settings;
         {std::scoped_lock lock(c.mutex);if(c.plansReloading)return;settings=c.settings;}
+        cabbird::plugins::usage::EnabledMask(7, settings.enabled ?
+            1 | (settings.luluChargeZ ? 2 : 0) | (settings.autoBurstAttack ? 4 : 0) : 0);
         Tick tick{c,settings};
         static_cast<void>(c.il2cpp->with_runtime_v2(c.il2cpp->user,GameWork,&tick));
     }catch(...){Log(c,"Rotation update failed");}
@@ -281,5 +286,7 @@ void CABBIRD_CALL Unload(void* raw) noexcept {try{delete static_cast<Context*>(r
 }
 extern "C" CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* d){
     if(!d||d->struct_size<sizeof(*d)||d->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
-    *d={sizeof(*d),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("local.chiyo-team-auto"),StringView("Adaptive Team Rotation"),StringView("qingsiweisan / CarolBicsi"),StringView("0.2.3"),Load,Start,Stop,Unload,Update,Draw};return Ok();
+    *d={sizeof(*d),CABBIRD_PLUGIN_API_V1_MAJOR,CABBIRD_PLUGIN_API_V1_MINOR,StringView("local.chiyo-team-auto"),StringView("Adaptive Team Rotation"),StringView("qingsiweisan / CarolBicsi"),StringView("0.2.4"),Load,Start,Stop,Unload,Update,Draw};
+    cabbird::plugins::usage::Attach(*d);
+    return Ok();
 }

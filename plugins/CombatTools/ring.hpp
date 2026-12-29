@@ -1,4 +1,5 @@
 #pragma once
+#include "../shared/activity_provider.hpp"
 // Kibo ring against an NPC: ClientKiboDuelType.KiboRing_PVE only, never a mode with a real opponent.
 // The server settles the ring by knock-outs, so there is no finish request to send: knocking out
 // every enemy fighter wins the match, and the game's own HP lock keeps our fighters standing.
@@ -35,6 +36,7 @@ public:
         const auto enemies = r.Ints(r.Invoke(r.Method(kArena, "GetEnemyListEnitityId",
             "System.Collections.Generic.List<System.Int32>"), manager));
         const auto result = aura.Strike(api, enemies, maxHits);
+        if (result.kills > 0) cabbird::plugins::usage::Used(64);
         native::Require(result.error.empty(), result.error);
     }
     void Release(const CabbirdIl2CppApiV2& api) {
@@ -75,6 +77,7 @@ private:
             bool total{};
             guards_[key] = r.Value<std::int32_t>(r.Invoke(r.Method("Lens.Gameplay.Modules.BigWorld.AliveProperty", "AddLockHpData",
                 "System.Int32", {"System.Int32", "System.Int32", "System.Boolean"}), property, {&lower, &upper, &total}));
+            if (guards_.at(key) > 0) cabbird::plugins::usage::Used(128);
         }
     }
     // Every guard is removed even when one pet fails; the first failure is reported.

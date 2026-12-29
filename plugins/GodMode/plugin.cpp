@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "cabbird/sdk/il2cpp.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/sdk/localization.hpp"
@@ -398,7 +399,10 @@ bool Apply(Context& c, const Runtime& runtime, const Identity& identity) {
         return false;
     }
     c.owned = {identity, unique};
-    if (invoked && FindConfirmedElement(c, runtime, data, unique)) return true;
+    if (invoked && FindConfirmedElement(c, runtime, data, unique)) {
+        cabbird::plugins::usage::Used();
+        return true;
+    }
     static_cast<void>(Restore(c, runtime));
     return false;
 }
@@ -456,6 +460,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         if (!c.running.load()) return;
         { std::scoped_lock lock(c.settingsMutex); c.enabled.store(c.desired != 0); }
         c.hotkeys.Update();
+        cabbird::plugins::usage::Enabled(c.enabled.load());
         if (!c.enabled.load() && !c.owned.unique) return;
         c.playerFrame = {sizeof(c.playerFrame)};
         // Player demand follows the effective feature state, including temporary holds.
@@ -563,8 +568,9 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     descriptor->id = StringView("cabbird.god-mode"); descriptor->name = StringView("God Mode");
-    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.1.2");
+    descriptor->author = StringView("Cabbird / CarolBicsi"); descriptor->version = StringView("1.1.3");
     descriptor->on_load = Load; descriptor->on_start = Start; descriptor->on_stop = Stop;
     descriptor->on_unload = Unload; descriptor->on_update = Update; descriptor->on_draw = Draw;
+    cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

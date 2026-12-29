@@ -1,5 +1,6 @@
 // Home actions ported from CabbirdAP/Kibo and the CarolBcsi maintenance branch
 // The host owns scheduling, configuration, windows and the game-thread runtime
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
@@ -155,6 +156,8 @@ struct Context {
     home::SellRewardPage sellReward{"pageReward"}, sellTip{"pageCommonRewardsTip"};
     std::chrono::steady_clock::time_point sellNext{}, sellScanNext{}, sellDeadline{};
     std::chrono::steady_clock::time_point next, startupRetry, nextTimingLog;
+    bool enteredScene{};
+    std::chrono::steady_clock::time_point nextSceneCheck{};
     std::chrono::steady_clock::duration muteTime{}, rewardMuteTime{}, voiceMuteTime{};
     bool initialized{};
     std::string lastError, muteError, voiceError, muteDiag;
@@ -720,6 +723,7 @@ void ProcessSell(cabbird::plugins::native::Runtime& r, Context& c, const Setting
             return;
         }
         c.sellCallback.Release(r.Api().v1);
+        cabbird::plugins::usage::Used(32);
         c.sellBatch.clear();
         c.sellIndex = 0;
         c.sellRequest.store(nullptr);
@@ -878,11 +882,42 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw, const CabbirdIl2CppApiV2* api) 
     }
 }
 
+// Restoring mill and hatch jobs can create HomeStore before its tables exist.
+// Wait for the first playable scene before dispatching any home subsystem.
+CabbirdStatusV1 CABBIRD_CALL CheckFirstScene(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
+    auto& c = *static_cast<Context*>(raw);
+    try {
+        if (!api || api->struct_size < sizeof(*api) || api->api_version != 2)
+            return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        const auto view = home::LookupApi(*api, c.metadata);
+        native::Runtime r(view, &c.metadata);
+        if (r.Value<bool>(home::Static(r, "Azur.Gameplay.Flows.GameFlow", "get_inLoading", "System.Boolean")))
+            return Ok();
+        auto* world = home::Static(r, home::World, "get_Instance", home::World);
+        if (!world || !home::Predicate(r, world, "get_inGame")) return Ok();
+        auto* scene = home::Static(r, home::World, "get_service", "Azur.Gameplay.World.Service.SceneService");
+        c.enteredScene = scene && home::Predicate(r, scene, "get_inScene") && home::Owner(r) != 0;
+        return Ok();
+    } catch (...) {
+        return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+    }
+}
+
 void CABBIRD_CALL Update(void* raw, double) noexcept {
     auto& c = *static_cast<Context*>(raw);
     try {
         if (!c.running.load()) return;
         const auto started = std::chrono::steady_clock::now();
+        if (started >= c.nextSceneCheck) {
+            const bool wasReady = c.enteredScene;
+            c.enteredScene = false;
+            c.nextSceneCheck = started + std::chrono::milliseconds(500);
+            c.il2cpp->with_runtime_v2(c.il2cpp->user, CheckFirstScene, &c);
+            if (c.enteredScene && !wasReady)
+                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO,
+                    StringView("HomeAutomation: player scene ready, starting home updates"));
+        }
+        if (!c.enteredScene) return;
         c.mill.Update(c.il2cpp);
         const auto afterMill = std::chrono::steady_clock::now();
         c.workshop.Update(c.il2cpp);
@@ -902,7 +937,15 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         if (!c.voiceSetting.load()) c.voiceMute.Disable();
         c.hotkeys.Update();
         bool active;
-        { std::scoped_lock lock(c.mutex); active = c.effective.Active(); }
+        {
+            std::scoped_lock lock(c.mutex);
+            const auto& s = c.effective;
+            active = s.Active();
+            const auto mask = (s.water ? 1 : 0) | (s.harvest ? 2 : 0) | (s.replant ? 4 : 0) |
+                (s.ranch ? 8 : 0) | (s.collect ? 16 : 0) | (s.autoSell ? 32 : 0) |
+                (c.muteRewards.load() ? 64 : 0) | (c.harvestVoice.load() ? 128 : 0);
+            cabbird::plugins::usage::EnabledMask(255, static_cast<std::uint16_t>(mask));
+        }
         const auto now = std::chrono::steady_clock::now();
         c.warehouseTime = {};
         if (c.cabinRequest.load() || c.cabinCancel.load() || ((c.cabinBusy.load() || c.cabinVisible.load()) && now >= c.cabinNext)) {
@@ -1000,6 +1043,8 @@ CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
         const bool voiceHooks = c.voiceMute.Stop();
         c.muteCheck = c.voiceCheck = {};
         c.next = c.startupRetry = c.nextTimingLog = {};
+        c.enteredScene = false;
+        c.nextSceneCheck = {};
         c.harvestVoice.store(false);
         bool parts = true;
         const auto clean = [&](auto&& step) { try { step(); } catch (...) { parts = false; } };
@@ -1663,6 +1708,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.home-automation"), StringView("Home Automation"),
-        StringView("Cabbird / Sakuya / Compeador / doughnutbean / laoyb / Stars426 / subsharp / YuFermion / CarolBicsi"), StringView("1.6.27"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("Cabbird / Sakuya / Compeador / doughnutbean / laoyb / Stars426 / subsharp / YuFermion / CarolBicsi"), StringView("1.6.28"), Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

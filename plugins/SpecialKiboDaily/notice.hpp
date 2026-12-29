@@ -93,31 +93,39 @@ struct Incident {
     int slot{}, start{-1}, term{}, reason{}, context{}, attempts{};
     std::array<unsigned,8> categories{};
     bool include{}, pending{}, sent{};
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE(Incident,deadline,receipt,day,seen,retry,slot,start,term,reason,
-        context,attempts,categories,include,pending,sent)
+    std::vector<std::array<int, 2>> signals;
+    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(Incident,deadline,receipt,day,seen,retry,slot,start,term,reason,
+        context,attempts,categories,include,pending,sent,signals)
     std::string Body(const std::string& region,std::int64_t now) const {
         nlohmann::json payload{{"v",1},{"region",region},{"receipt",receipt},{"day",day},{"slot",slot},
             {"start",start},{"term",term},{"reason",reason},{"context",context},
             {"recent",context==1 && now>=seen && now-seen<=300},{"activity",nullptr}};
         if (include) payload["activity"]=categories;
+        if (include && !signals.empty()) payload["signals"]=signals;
         return payload.dump();
     }
 };
 
 // Local session changes use server wall minutes. Only coarse category bits
-// can leave this file, separately enabled and only with a verified notice.
+// and optionally daily feature bits may accompany a verified report.
+// The event sequence and local timestamps never leave this file.
 struct Activity {
     int first{}, last{};
     std::array<unsigned,8> flags{};
     std::vector<std::array<int,3>> events;
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE(Activity,first,last,flags,events)
+    // Indexes are local accelerators, reconstructed on first append after a restart.
+    std::map<int, std::array<int, 2>> latest;
+    std::map<int, int> signals;
+    bool truncated{};
+    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(Activity,first,last,flags,events,signals,truncated)
 };
 struct Profile {
     bool notices{true}, alerts{true}, categories{}, log{true}, informed{};
     int zone{99};
     std::map<std::string,Activity> activity;
     std::vector<Incident> cases;
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE(Profile,notices,alerts,categories,log,informed,zone,activity,cases)
+    bool named{}, reviewed{};
+    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(Profile,notices,alerts,categories,log,informed,zone,activity,cases,named,reviewed)
 };
 struct Store {
     std::map<std::string,Profile> profiles;
@@ -140,8 +148,16 @@ struct Service {
     std::optional<unsigned> response;
     std::unique_ptr<skd_share::Exchange> post;
     CabbirdGenerationHandleV1 task{};
-    bool showSettings{}, showActivity{};
-    std::size_t activityPage{}, eventPage{};
+    struct Live {
+        bool present{};
+        std::uint16_t enabled{};
+    };
+    std::array<Live, modules.size()> modulesLive{};
+    std::uint64_t session{};
+    bool pollDue{};
+    bool showSettings{}, showActivity{}, showModules{};
+    std::size_t activityPage{}, eventPage{}, modulePage{}, casePage{};
+    int selectedModule{};
     std::int64_t showing{};
 };
 } // namespace skd_notice

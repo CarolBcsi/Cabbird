@@ -6,6 +6,7 @@
 #include "cabbird/dispatch_tick_hook.hpp"
 #include "cabbird/unity_build_profile.hpp"
 #include "cabbird/azur_player_binding.hpp"
+#include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/unity_metadata.hpp"
 #include "cabbird/unity_method_hook.hpp"
 #include <filesystem>
@@ -170,6 +171,11 @@ private:
 }  // namespace (adapter ownership)
 
 struct UnityAdapter::State final {
+    // Game domain only. Keep metadata, never a borrowed scene or player.
+    plugins::native::Cache scene_metadata;
+    std::chrono::steady_clock::time_point next_scene_probe{};
+    std::uint64_t scene_tick{};
+    bool scene_ready{};
     struct CallbackEndpoint;
     ~State();
 
@@ -931,6 +937,10 @@ bool UnityAdapter::Start(TickCallback update, std::chrono::milliseconds frame_cl
 
     state->game_thread_id.store(0, std::memory_order_release);
     state->tick_sequence.store(0, std::memory_order_release);
+    state->scene_metadata.Clear();
+    state->next_scene_probe = {};
+    state->scene_tick = 0;
+    state->scene_ready = false;
     state->rejected_thread_ticks.store(0, std::memory_order_release);
     state->last_delta_seconds.store(0.0, std::memory_order_relaxed);
     state->stopping.store(false, std::memory_order_release);
@@ -7713,6 +7723,54 @@ CabbirdStatusV1 InvokeUnityMethodHookRuntime(CabbirdIl2CppCallbackV2 callback, v
     if (!endpoint) return {CABBIRD_STATUS_V1_UNAVAILABLE, 0, {}};
     return ServiceEntry<&unity_adapter_il2cpp_detail::WithHookRuntimeV2>(endpoint.get(), callback, user);
 }
+bool UnityAdapter::AdmitPluginUpdate(std::string_view id) noexcept {
+    // Unity settings and diagnostics do not require a world.
+    if (id == "cabbird.background-mute" || id == "uiharu.fps-unlock" ||
+        id == "laoyb114514.performance-tuning" || id == "cabbird.unity-dump") return true;
+    // Daily inspects login notices independently of the world on both hosts.
+    if (id == "cabbird.special-kibo-daily") return true;
+    auto& s = *state_;
+    // Only gate initial admission. Once a world has run, plugins need their
+    // exit callbacks to release controls and invalidate player-specific state.
+    if (s.scene_ready) return true;
+    const auto tick = TickSequence();
+    if (s.scene_tick == tick) return s.scene_ready;
+    s.scene_tick = tick;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < s.next_scene_probe) return s.scene_ready;
+    const auto endpoint = g_service_endpoint.load(std::memory_order_acquire);
+    if (!endpoint) return false;
+    ServiceEntry<&unity_adapter_il2cpp_detail::WithRuntimeV2>(endpoint.get(),
+        [](void* raw, const CabbirdIl2CppApiV2* api) -> CabbirdStatusV1 {
+            auto& state = *static_cast<State*>(raw);
+            auto view = *api;
+            view.il2cpp_image_get_class_count = nullptr;
+            view.il2cpp_image_get_class = nullptr;
+            plugins::native::Runtime r(view, &state.scene_metadata);
+            constexpr auto world = "Lens.Gameplay.Modules.Azur.AzurWorld";
+            const auto read = [&](auto* obj, const char* name, const char* type) {
+                return r.Invoke(r.Method(view.v1.il2cpp_object_get_class(obj), name, type), obj);
+            };
+            const auto get = [&](const char* name, const char* type) {
+                return r.Invoke(r.Method(world, name, type, {}, true), nullptr);
+            };
+            const CabbirdStatusV1 ok{CABBIRD_STATUS_V1_OK, 0, {}};
+            const auto* created = r.TryMethod(world, "get_WorldCreated", "System.Boolean", {}, true);
+            if (created && !r.Value<bool>(r.Invoke(created))) return ok;
+            if (r.Value<bool>(r.Invoke(r.Method("Azur.Gameplay.Flows.GameFlow",
+                    "get_inLoading", "System.Boolean", {}, true), nullptr))) return ok;
+            auto* instance = get("get_Instance", world);
+            if (!instance || !r.Value<bool>(read(instance, "get_inGame", "System.Boolean"))) return ok;
+            auto* scene = get("get_service", "Azur.Gameplay.World.Service.SceneService");
+            if (!scene || !r.Value<bool>(read(scene, "get_inScene", "System.Boolean"))) return ok;
+            auto* players = get("get_playerMgr", "Azur.Gameplay.PlayerModule.PlayerManager");
+            state.scene_ready = players && r.Value<std::uint32_t>(read(players, "get_myPlayerId", "System.UInt32")) != 0;
+            return ok;
+        }, &s);
+    s.next_scene_probe = now + std::chrono::milliseconds(s.scene_metadata.classes.empty() ? 400 : 100);
+    return s.scene_ready;
+}
+
 static void InitializeUnityIl2CppState() {
     using namespace unity_adapter_il2cpp_detail;
     g_game_thread.store(0);

@@ -1,4 +1,5 @@
 #pragma once
+#include "../shared/activity_provider.hpp"
 #include "exploration_popups.hpp"
 #include "exploration_report.hpp"
 #include "cabbird/plugin_support/native_aura.hpp"
@@ -71,9 +72,14 @@ public:
         running_ = true;
         try { Filter(a, true); }
         catch (...) { try { Stop(a); } catch (...) {} throw; }
+        cabbird::plugins::usage::EnabledMask(15, std::uint16_t((options_.waypoints ? 1 : 0) |
+            (!options_.waypointsOnly && options_.oculi ? 2 : 0) |
+            (!options_.waypointsOnly && options_.chests ? 4 : 0) |
+            (!options_.waypointsOnly && options_.puzzles ? 8 : 0)));
         try { UnlockFog(a); } catch (const std::exception& exception) { error_ = exception.what(); }
     }
     void Stop(Access& a, bool releasePages = false) {
+        cabbird::plugins::usage::EnabledMask(15, 0);
         running_ = pendingMove_ = false; state_ = State::Idle; current_.reset();
         tipName_ = {}; submittedClaims_.clear(); claimReadyAt_.clear();
         popupPages_.Reset();
@@ -297,6 +303,13 @@ private:
         // Quit first: if that throws, the retry finishes this target again instead of from a half-updated state
         if (!success) Leave(a);
         claimReadyAt_.clear();
+        // The initial route can contain completed points. Count only a later
+        // completion of a target that this run actually interacted with.
+        if (success && current_ && attempts_ > 0) {
+            const auto& kind = current_->target.kind;
+            const bool item = kind == "Oculus" || kind == "Wumi" || kind == "KiboEgg";
+            cabbird::plugins::usage::Used(phase_ == 1 ? 1 : phase_ == 3 ? 8 : item ? 2 : 4);
+        }
         if (success) { ++done_; error_.clear(); } else { ++skipped_; error_ = reason; }
         finished_ = true; reply_.Reset(a.r); attackPending_ = false;
         state_ = State::Cool; waitAt_ = now + static_cast<ULONGLONG>(options_.delay * 1000);

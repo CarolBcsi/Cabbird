@@ -2,6 +2,7 @@
 // Catalog: TDHeroFavorabilityGiftTable, TDHeroFavorabilityExpTable, TDCommonItemTable, TDGameTable.
 // State & sending: AzurWorld.get_heroMgr(), get_BagMgr(), get_giftMgr().reqSendgift(CSSendHeroGift).
 // Game objects are touched only inside the Game runtime callback; Render reads a locked snapshot.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
@@ -642,6 +643,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
             const auto hero_now = ReadSingleHero(r, m.hero, inflight.hero_id, max_level);
             const std::int32_t bag_now = ReadBagNum(r, m.bag, inflight.gift_id);
             if (GiftConfirmed(inflight, hero_now, bag_now)) {
+                cabbird::plugins::usage::Used();
                 {
                     std::scoped_lock lock(c.mutex);
                     c.counters.items_sent += inflight.sent_num;
@@ -1160,7 +1162,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.auto-gift"), StringView("Auto Gift"),
-        StringView("Cabbird / mowuwuwu / CarolBicsi"), StringView("1.0.3"),
+        StringView("Cabbird / mowuwuwu / CarolBicsi"), StringView("1.0.4"),
         Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*d);
     return Ok();
 }

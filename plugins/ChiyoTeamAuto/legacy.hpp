@@ -53,7 +53,15 @@ public:
                 if(f.currentSkill==11200110){if(!(l.coopLock&&f.coopLocked)&&!p.assisted){p.assisted=true;Action a;a.hero=112001;a.skillId=11200110;a.skillIndex=1;a.confirmSkillId=11200141;a.commitFrame=4;a.quickCharge=true;port.AdvanceCharge(a);}p.started=f.now;return;}
                 if(p.started||f.currentSkill==11200114||f.currentSkill==11200115||f.now-p.sent>=.65){pending_.reset();if(retries_>=2){if(finishAt_)Enter(step_+1,f.now);else Advance(f.now);return;}++retries_;retryZ_=true;}return;
             }
-            if(!p.started){if(f.currentSkill==p.id)p.started=f.now;else if(f.now-p.sent>=(action=='Q'?.25:.65)){Advance(f.now);return;}else return;}
+            if(!p.started){
+                if(f.currentSkill==p.id){
+                    p.started=f.now;
+                    if(p.id>0){
+                        port.confirmed.rotation=true;
+                        if(hero==108002&&action=='Z')port.confirmed.luluCharge=true;
+                    }
+                }else if(f.now-p.sent>=(action=='Q'?.25:.65)){Advance(f.now);return;}else return;
+            }
             const double frames=(f.now-*p.started)*60;
             if(hero!=104001&&(action=='E'||action=='R')){if(f.currentSkill!=p.id){Advance(f.now);return;}const auto t=port.Timing(p.id,f.sub);if((f.frame>=0?f.frame:frames)>=std::max(action=='E'?45:180,t.last>=0?t.last+1:0))Advance(f.now);return;}
             const bool gained=fire&&p.fire&&*fire>*p.fire;int guard=action=='Z'?45:4;if(hero==104001)guard=gained?(action=='Z'?18:6):(action=='E'?25:45);
@@ -123,7 +131,10 @@ private:
         if(!request.started) {
             const auto skill=port.Skill(104001,"Q");
             if(f.currentSkill==request.id||skill.Cooling()||
-               (skill.coolTime&&request.cooldown&&*skill.coolTime>=0&&std::abs(*skill.coolTime-*request.cooldown)>.01))request.started=f.now;
+               (skill.coolTime&&request.cooldown&&*skill.coolTime>=0&&std::abs(*skill.coolTime-*request.cooldown)>.01)){
+                request.started=f.now;
+                port.confirmed.rotation=port.confirmed.burstPet=true;
+            }
             else if(f.now-request.sent<.25)return true;
         }
         if(request.started&&f.now-*request.started<4./60)return true;

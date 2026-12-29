@@ -5,6 +5,7 @@
 // The damage path uses the host cabbird/plugin_support/native_aura.hpp.
 // Target selection is this plugin's own: variants and protected species are
 // filtered before any entity id reaches the aura.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/extermination_profile.hpp"
 
 #include "cabbird/sdk/config_save_queue.hpp"
@@ -672,6 +673,7 @@ void TickTravel(Context& c, const Settings& s, const CabbirdUnityPlayerSnapshotV
     ReleaseHold(c);
     const auto index = c.route[c.cursor];
     if (poll == 1) {
+        cabbird::plugins::usage::Used(1);
         c.phase = Phase::Settle;
         c.settleAt = now + std::chrono::milliseconds(300);
         c.settleDeadline = now + std::chrono::milliseconds(2500);
@@ -758,6 +760,7 @@ void TickKill(Context& c, const CabbirdIl2CppApiV2& api, Runtime& runtime, const
     const auto before = access.ReadHp(firstId);
     const auto result = c.aura.Strike(api, ids, static_cast<std::uint32_t>(s.maxHits));
     c.kills.fetch_add(result.kills, std::memory_order_relaxed);
+    if (result.kills > 0) cabbird::plugins::usage::Used(s.allKibo ? 6 : 2);
     if (!result.error.empty()) ReportError(c, result.error);
     if ((result.hits == 0 || result.kills == 0) && now >= c.nextStrikeLog) {
         c.nextStrikeLog = now + std::chrono::seconds(5);
@@ -946,6 +949,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
             ~Publish() { PublishUi(c); }
         } publish{c};
         if (!c.running.load(std::memory_order_acquire)) {
+            cabbird::plugins::usage::Enabled(false, 7);
             if (c.aura.Owned()) c.aura.Stop(*api);
             return Ok();
         }
@@ -961,6 +965,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
         }
         Settings settings;
         { std::scoped_lock guard(c.lock); settings = c.settings; }
+        cabbird::plugins::usage::EnabledMask(7, settings.allKibo ? 7 : 3);
         const auto player = ReadPlayer(c.player);
         if (!PlayerValid(player)) {
             ReleaseHold(c);
@@ -1261,7 +1266,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("research.butterfly-loop"), StringView("Butterfly/Bat Extermination Plan"),
-        StringView("yandifei / CarolBicsi"), StringView("0.1.9"), Load, Start, Stop, Unload, Update,
+        StringView("yandifei / CarolBicsi"), StringView("0.1.10"), Load, Start, Stop, Unload, Update,
         Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return {CABBIRD_STATUS_V1_OK, 0, {}};
 }

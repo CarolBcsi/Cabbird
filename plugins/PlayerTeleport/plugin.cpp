@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/responsive_list.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/plugin_support/page_controls.hpp"
@@ -223,6 +224,7 @@ struct Context {
     std::string groundProfileError;
     double groundRemaining{}, groundPoll{};
     bool cursorMove{};
+    std::uint16_t controlledUsage{}; // Carried across the streaming hold until the final write receipt.
     int cursorPollFrames{};
     std::mutex settingsMutex;
     Settings settings, effective;
@@ -335,6 +337,7 @@ void PublishEffectiveLocked(Context& c) noexcept {
     c.ctrlMapClick.store(c.effective.ctrlMapClick != 0);
     c.mapGround.store(c.effective.mapGround != 0);
     c.crossMapEnabled.store(c.effective.crossMap != 0);
+    cabbird::plugins::usage::Enabled(c.effective.watchCoordinates != 0, 32);
 }
 void SaveSettingsLocked(Context& c) {
     if (!c.config.Queue(Json(c.settings)))
@@ -413,6 +416,9 @@ bool BeginMotionHold(Context& c, const CabbirdUnityPlayerSnapshotV1& player) {
 void ReportMoveFailure(Context& c, MoveState state) {
     std::string message;
     switch (state) {
+        case MoveState::Held:
+            cabbird::plugins::usage::Used(2048);
+            return;
         case MoveState::Reverted:
             message = c.text.Text("result.reverted", "The game moved the entity away from the target");
             break;
@@ -568,6 +574,8 @@ void PollControlled(Context& c, const CabbirdUnityPlayerSnapshotV1& player) {
     CabbirdUnityPlayerWriteResultV1 result{sizeof(result)};
     const auto verdict = c.receipt.Poll(*c.teleport, result);
     if (verdict == player_teleport::TeleportReceipt::Verdict::Waiting) return;
+    if (verdict == player_teleport::TeleportReceipt::Verdict::Applied && !c.groundMove)
+        cabbird::plugins::usage::Used(c.controlledUsage);
     if (verdict == player_teleport::TeleportReceipt::Verdict::Failed) {
         if (result.result_code == CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_REFUSED ||
             result.result_code == CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_REVERTED)
@@ -668,6 +676,7 @@ void StartExtraMove(Context& c, EntityMove move, const CabbirdUnityPlayerSnapsho
         }
     }
     ApplyControlled(c, move, player);
+    if (c.controlled) c.controlledUsage = ground ? (1 | 32768) : 1;
     if (!c.controlled) {
         c.groundMove.reset();
         ReleaseMotionHold(c);
@@ -691,6 +700,7 @@ void MoveOnMap(Context& c, const CabbirdUnityPlayerSnapshotV1& player,
     position[1] = player.position[1];
     move.position = position;
     StartExtraMove(c, move, player, c.mapGround.load(), searchHeight);
+    if (c.controlled) c.controlledUsage |= 2;
 }
 
 void UpdateMapSelection(Context& c, const CabbirdUnityPlayerSnapshotV1& player, double delta) {
@@ -744,6 +754,7 @@ bool UpdateExtras(Context& c, const CabbirdUnityPlayerSnapshotV1& player, double
             if (CallMap(world)) {
                 try {
                     c.savedPoints.Merge({{*name, {player.position[0], player.position[1], player.position[2]}, world.world}});
+                    cabbird::plugins::usage::Used(4096);
                     c.extraError.store({});
                 } catch (const std::exception& e) { ExtraFailure(c, e.what()); }
             } else ExtraFailure(c, world.error);
@@ -781,6 +792,7 @@ bool UpdateExtras(Context& c, const CabbirdUnityPlayerSnapshotV1& player, double
                                              : sample.error);
                 }
                 ApplyControlled(c, move, player);
+                if (!resolved || !sample.found) c.controlledUsage = 0; // Returning to the origin is not a landing.
                 if (!c.controlled) {
                     c.cursorMove = false;
                     ReleaseMotionHold(c);
@@ -802,6 +814,7 @@ bool UpdateExtras(Context& c, const CabbirdUnityPlayerSnapshotV1& player, double
                 move.kind = MoveKind::Absolute;
                 move.position = saved->position;
                 StartExtraMove(c, move, player, c.groundEnabled.load());
+                if (c.controlled) c.controlledUsage |= 4;
             }
         }
     }
@@ -815,6 +828,7 @@ bool UpdateExtras(Context& c, const CabbirdUnityPlayerSnapshotV1& player, double
             if (cursor.found) {
                 c.selectedMapPoint.store({});
                 MoveOnMap(c, player, cursor.position, cursor.searchHeight);
+                if (ctrlClick && c.controlled) c.controlledUsage |= 8;
                 return true;
             }
         } else ExtraFailure(c, cursor.error);
@@ -843,6 +857,7 @@ void CABBIRD_CALL PointFileTask(void* raw, CabbirdGenerationHandleV1) noexcept {
                 if (!Succeeded(c.storage->write_atomic(c.storage->user, StringView(request->file),
                     {reinterpret_cast<const std::uint8_t*>(document.data()), document.size()})))
                     throw std::runtime_error("Could not export the relative point file");
+                cabbird::plugins::usage::Used(8192);
             } else {
                 std::size_t size{};
                 const auto query = c.storage->read(c.storage->user, StringView(request->file), {nullptr, 0}, &size);
@@ -856,6 +871,7 @@ void CABBIRD_CALL PointFileTask(void* raw, CabbirdGenerationHandleV1) noexcept {
                 auto name = request->file.substr(request->file.find_last_of("/\\") + 1);
                 if (const auto dot = name.rfind('.'); dot != std::string::npos) name.resize(dot);
                 c.savedPoints.Merge(player_teleport::ParsePoints(std::move(text), name));
+                cabbird::plugins::usage::Used(16384);
             }
             c.extraError.store({});
         }
@@ -1087,6 +1103,7 @@ class TrackedReader final {
         }
         ReadCurrentMap();
         LogInfo(context_, "manual marks: " + std::to_string(list->size()));
+        if (!list->empty()) cabbird::plugins::usage::Used(64);
         context_.marks.store(std::move(list));
     }
 
@@ -1753,6 +1770,7 @@ class TrackedReader final {
                     context_.trial.store(std::make_shared<const player_teleport::TrialEntrance>(trial));
                 }
                 context_.sideTargetValid.store(true);
+                cabbird::plugins::usage::Used(256);
             } else {
                 context_.tracedTargetX.store(found.x);
                 context_.tracedTargetY.store(found.y);
@@ -1760,6 +1778,7 @@ class TrackedReader final {
                 context_.tracedTargetTask.store(task);
                 context_.tracedScene = chosenScene;
                 context_.tracedTargetValid.store(true);
+                cabbird::plugins::usage::Used(128);
             }
             LogInfo(context_, std::string(side ? "side target: task=" : "traced target: task=") +
                 std::to_string(task) + " named=" + (name->empty() ? "no" : "yes") + " source=" + source + " scene=" + std::to_string(chosenScene) +
@@ -1853,6 +1872,8 @@ CabbirdStatusV1 CABBIRD_CALL ReadTrackedCallback(void* raw, const CabbirdIl2CppA
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     try {
         TrackedReader(c, api).Run(c.readGeneration);
+        if (const auto target = c.tracked.load(); target && TrackedPositionReady(*target) &&
+            target->generation == c.readGeneration) cabbird::plugins::usage::Used(512);
     } catch (const std::exception& e) {
         c.tracked.store({});
         return TrackedUnavailable(c,e.what());
@@ -1984,11 +2005,16 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
             auto& reading = c.coordinateReading;
             if (c.settings.watchCoordinates || c.refreshCoordinates || !live || !PlayerValid(reading) ||
                 reading.entity_id != player.entity_id || reading.generation != player.generation) {
+                if (live && c.refreshCoordinates) cabbird::plugins::usage::Used(32);
                 reading = player;
                 c.refreshCoordinates = false;
             }
         }
         c.hotkeys.Update();
+        // Held hotkeys override the saved settings for this tick.
+        cabbird::plugins::usage::EnabledMask(8 | 16 | 1024 | 32768,
+            (c.ctrlMapClick.load() ? 8 : 0) | (c.crossMapEnabled.load() ? 16 : 0) |
+            (c.tracking.load() ? 1024 : 0) | (c.groundEnabled.load() || c.mapGround.load() ? 32768 : 0));
         const bool enableCtrl = c.ctrlMapClick.load() && c.mapIl2cpp && c.teleport;
         if (enableCtrl != c.ctrlShortcutRequested) {
             c.ctrlShortcutRequested = enableCtrl;
@@ -2007,6 +2033,7 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
                 c.invalidPosition.reset();
                 std::copy(player.position,player.position+3,c.settings.position.begin());
                 SaveSettingsLocked(c);
+                cabbird::plugins::usage::Used(32);
             } else LogFailure(c,c.text.Text("error.no_player","A controlled player is required"));
         }
         if (c.coordinateTeleportRequested.exchange(false)) {
@@ -2283,6 +2310,7 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
                     c.transfer = {};
                     LogFailure(c, c.text.Text("error.transfer-target", "The task or map changed during transfer"));
                 } else if (now && now == static_cast<std::uint32_t>(c.transfer.destination)) {
+                    if (now != static_cast<std::uint32_t>(before)) cabbird::plugins::usage::Used(16);
                     c.awaitingArrival.store(false);
                     c.confirmTransfer.store(false);
                     c.awaitingRead.store(true);
@@ -2396,6 +2424,7 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
                     frame->player = player;
                     ReadEntities(c.entities, *frame, 128, true);
                     c.gameIdentities = std::make_shared<EntityIdentities>(c.mover.Capture(*frame));
+                    if (c.tracking.load() && !frame->rows.empty()) cabbird::plugins::usage::Used(1024);
                     c.gameRoles = std::move(frame);
                 }
             }
@@ -3144,12 +3173,13 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           cabbird::sdk::StringView("cabbird.player-teleport"),
           cabbird::sdk::StringView("Player Teleport"),
           cabbird::sdk::StringView("Cabbird / Yumouqianxia / CarolBicsi"),
-          cabbird::sdk::StringView("1.4.18"),
+          cabbird::sdk::StringView("1.4.19"),
           Load,
           Start,
           Stop,
           Unload,
           Update,
           Draw};
+    cabbird::plugins::usage::Attach(*d);
     return cabbird::sdk::Ok();
 }

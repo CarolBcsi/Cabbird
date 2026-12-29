@@ -1,4 +1,5 @@
 #pragma once
+#include "../../shared/activity_provider.hpp"
 
 #include "il2cpp_runtime.hpp"
 #include "settings.hpp"
@@ -1303,6 +1304,7 @@ private:
 
             if (favorExpAdd > 0u || favorLvAdd > 0u) {
                 ++sessionPetCount_;
+                cabbird::plugins::usage::Used(4096);
                 sessionFavorExp_ += favorExpAdd;
                 sessionFavorLv_ += favorLvAdd;
 

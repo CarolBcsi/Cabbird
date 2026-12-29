@@ -3,6 +3,7 @@
 // of a chosen hero loads the dorm unit's prefab; the unit id, and with it the world animation timeline,
 // stays the game's own. Nothing is sent to the server, other players keep seeing the real outfit.
 #include "../shared/appearance_layout.hpp"
+#include "../shared/activity_provider.hpp"
 #ifdef CABBIRD_COMBINED_APPEARANCE
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "../AppearanceSuite/dorm_outfit_ui.hpp"
@@ -343,7 +344,10 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noex
         // Reclaim the hook after the other plugin unloads, even with unchanged settings.
         if (!c.applied.empty()) c.hook.Install(r, Row(r, "TDUnit", c.applied.begin()->first));
         if (c.hook.CompositionChanged()) c.reload = true;
-        if (c.reload && ReloadFormation(r)) c.reload = false;
+        if (c.reload && ReloadFormation(r)) {
+            c.reload = false;
+            if (!c.applied.empty()) cabbird::plugins::usage::Used(64);
+        }
         if (settings.enabled && !c.reload) {
             try { InspectModels(c, r); }
             catch (const std::exception& e) {
@@ -428,6 +432,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         if (!changed) return;
         std::scoped_lock lock(c.mutex);
         c.settings = std::move(settings);
+        cabbird::plugins::usage::Enabled(c.settings.enabled, 64);
         Save(c);
     } catch (...) {}
 }
@@ -491,6 +496,7 @@ CabbirdStatusV1 LoadInternal(const CabbirdHostApiV1* host, void** output, Appear
             {"heroes", Json{{"type", "array"}, {"maxItems", 256}, {"items", Json{{"type", "integer"}}}}}}));
         if (!Succeeded(status)) return status;
         try { if (const auto saved = c->config.Read()) c->settings = saved->get<Settings>(); } catch (...) {}
+        cabbird::plugins::usage::Enabled(c->settings.enabled, 64);
         status = c->lifecycle->register_stop_cleanup(c->lifecycle->user, Cleanup, c.get(), &c->cleanup);
         if (!Succeeded(status)) return status;
         *output = c.release();

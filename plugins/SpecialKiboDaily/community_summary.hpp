@@ -1,6 +1,16 @@
 #pragma once
 
 std::string ActivityName(Context& c,std::size_t i) {
+    if (i <= 4096 && skd_notice::KnownSignal(static_cast<int>(i))) {
+        const auto code = static_cast<int>(i);
+        const auto id = skd_notice::ModuleId(code);
+        const auto& endpoint = skd_notice::modules[id - 1].endpoint;
+        auto name = c.text.Text("module." + std::to_string(id), endpoint.substr(0, endpoint.size() - 6));
+        if (code % 32) name += " · " + c.text.Text("feature." + std::to_string(code),
+                                                  "#" + std::to_string(code % 32));
+        return name;
+    }
+    if (i > 11) return "?";
     const char* names[]{"Journal","Map","Kibos","Hatching","Draws","Home","Combat","Appearance",
         "Kibo Skill Auto","Skill Auto · capture","Skill Auto · evolution","Skill Auto · hatch"};
     return c.text.Text(("activity."+std::to_string(i)).c_str(),names[i]);
@@ -31,6 +41,30 @@ std::string SummaryPeriod(Context& c, int days) {
 void DrawSummaryNumbers(const CabbirdUiServiceV1* ui, Context& c, const skd_share::SummaryKey& key,
                         const skd_share::Summary& answer) {
     const auto line = [&](const std::string& message) { DailyLine(ui, StringView(message)); };
+    const auto displayTalents = [&](const skd_share::TalentShare& group, bool plain) {
+        if (!group.read || group.top.empty()) return;
+        const auto total = std::to_string(group.read);
+        const std::string_view args[]{total};
+        line(plain ? c.text.Format("read.talents.plain", "Unmarked catches · talents read on {0}", args) :
+                     c.text.Format("read.talents", "Most frequent talents · {0} complete reads", args));
+        const auto locale = c.text.Locale();
+        for (const auto& row : group.top) {
+            const auto& label = row.names[locale == "ja-JP" ? 2 : locale == "zh-TW" ? 1 : 0];
+            line((label.empty() ? "#" + std::to_string(row.id) : label) + "   " +
+                 SourceShare(c, row.count, group.read));
+        }
+    };
+    if (key.source == -2) {
+        for (const auto& [id, count] : answer.weekly) {
+            const auto name = id == 500313 ? c.text.Text("weekly.brinny", "Downy Brinny") :
+                id == 500220 ? c.text.Text("weekly.io", "Nebula Io") : "#" + std::to_string(id);
+            const auto n = std::to_string(count);
+            const std::string_view args[]{name, n};
+            line(c.text.Format("read.weekly", "Weekly species · {0} · {1} catches across all variants", args));
+        }
+    }
+    displayTalents(answer.talents, false);
+    displayTalents(answer.unmarked, true);
     if (!answer.published) {
         line(c.text.Text("read.hidden", "Not enough public reports for this selection."));
         return;
@@ -80,6 +114,14 @@ void DrawSummaryNumbers(const CabbirdUiServiceV1* ui, Context& c, const skd_shar
             line(c.text.Format("case.opted","{0} voluntarily shared categories · enabled / used",samples));
             for (std::size_t i=0;i<8;++i) if (answer.enabled[i] || answer.used[i])
                 line(ActivityName(c,i)+"   "+std::to_string(answer.enabled[i])+" / "+std::to_string(answer.used[i]));
+        }
+        if (answer.named) {
+            const auto amount=std::to_string(answer.named);
+            const std::string_view samples[]{amount};
+            line(c.text.Format("case.modules_opted","{0} shared feature counts · enabled / used",samples));
+            for (const auto& row:answer.features)
+                line(ActivityName(c,static_cast<std::size_t>(row[0]))+"   "+std::to_string(row[1])+" / "+std::to_string(row[2]));
+            if (answer.moreFeatures) line(c.text.Text("case.also","More on the website"));
         }
         line(c.text.Text("case.limit","Self-reported samples cannot establish cause or risk."));
         return;

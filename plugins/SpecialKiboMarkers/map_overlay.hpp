@@ -137,6 +137,11 @@ struct Icon {
             *this = {};
             object = nullptr;
         }
+        if (object && !Get<bool>(r, object, "get_activeSelf")) {
+            bool active = true;
+            Ref(r, object, "SetActive", kVoid, {kBool}, {&active});
+            size = 0;
+        }
         if (object && size == nextSize && previous.x == point.x && previous.y == point.y) return;
         auto* rect = object ? Ref(r, object, "get_transform", "UnityEngine.Transform") : Create(r, layer);
         if (size != nextSize) {
@@ -168,7 +173,8 @@ struct OverlayState {
         limited = false;
     }
     void Update(Runtime& r, player_teleport::MapRuntime& map, const player_teleport::Managed& m) {
-        auto* page = map.OpenMap(m);
+        // Dialogs block map input, but do not invalidate the map's icon layer.
+        auto* page = map.ShownMap(m);
         const auto world = map.OpenWorld(m, page);
         auto* layer = world ? r.Ref(page, "m_entityNode", kRect) : nullptr;
         if (!Alive(r, layer)) return Clear(r);

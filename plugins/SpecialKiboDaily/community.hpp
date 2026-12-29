@@ -177,6 +177,16 @@ struct Aptitudes {
     }
 };
 
+// A blank or partial read never contributes a sample. A repeated talent
+// on one acquisition contributes once, even when it has multiple work roles.
+inline bool TalentId(int id) { return id >= 10000000 && id <= 99999999; }
+inline std::vector<int> TalentSet(std::vector<int> ids) {
+    if (ids.size() > 16 || !std::ranges::all_of(ids, TalentId)) return {};
+    std::ranges::sort(ids);
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    return ids;
+}
+
 struct Counts {
     int amount{};
     std::array<int, 9> grades{};
@@ -184,6 +194,8 @@ struct Counts {
     std::map<int, int> factors;
     std::array<int, 6> crowns{};
     std::array<std::array<int, 9>, 6> axes{};
+    int talentReads{};
+    std::map<int, int> talents;
     bool operator==(const Counts&) const = default;
     void Add(int grade, int amountChange = 1, std::optional<int> factor = {}, const Aptitudes& aptitude = {}) {
         amount += amountChange;
@@ -226,6 +238,13 @@ inline bool ValidTotals(const Totals& totals) {
         const int complete = samples(count.axes.front());
         if (samples(count.grades) < 0 || samples(count.crowns) < 0 || complete < 0) return false;
         for (const auto& bins : count.axes) if (samples(bins) != complete) return false;
+        if (count.talentReads < 0 || count.talentReads > measured) return false;
+        int slots = 16 * count.talentReads;
+        for (const auto& [id, n] : count.talents) {
+            if (!TalentId(id) || n < 1 || n > count.talentReads || n > slots) return false;
+            slots -= n;
+        }
+        if (slots > 15 * count.talentReads) return false;
         const int eligible = Flash(group.special) ? measured : 0;
         if (count.colored < 0 || count.classified < count.colored || count.classified > eligible) return false;
         int remaining = count.colored;
@@ -236,6 +255,17 @@ inline bool ValidTotals(const Totals& totals) {
         if (remaining) return false;
     }
     return true;
+}
+
+// Keep the historical row layout and report hash when no talents were read.
+inline void WriteTalents(auto& document, const Totals& totals) {
+    for (const auto& [g, c] : totals) {
+        if (!c.talentReads) continue;
+        auto bins = nlohmann::json::array();
+        for (const auto& [id, n] : c.talents) bins.push_back({id, n});
+        document["talents"].push_back({g.species, g.source, g.special, g.egg.id, g.egg.mask,
+                                       c.talentReads, std::move(bins)});
+    }
 }
 
 inline nlohmann::json Rows(const Totals& totals) {
@@ -405,7 +435,10 @@ inline std::string Payload(std::string_view region, std::string_view day, const 
         if (!report.pairs.empty()) document["pairs"] = report.pairs;
         if (!report.focus.empty()) document["focus"] = report.focus;
     }
-    if (!report.drawsOnly) report.timing.Write(document);
+    if (!report.drawsOnly) {
+        report.timing.Write(document);
+        WriteTalents(document, report.totals);
+    }
     auto body = document.dump();
     // A very large journal can still deliver its original daily counts.
     if (body.size() > 256u * 1024u && !report.timing.hours.empty()) {
@@ -413,6 +446,7 @@ inline std::string Payload(std::string_view region, std::string_view day, const 
         document.erase("watch");
         body = document.dump();
     }
+    if (body.size() > 256u * 1024u && document.erase("talents")) body = document.dump();
     return body.size() <= 256u * 1024u ? body : std::string{};
 }
 
@@ -433,6 +467,7 @@ struct Book {
         std::optional<int> factor;
         Aptitudes aptitude;
         Place place{};
+        std::vector<int> talents;
     };
     struct Encounter {
         std::uint64_t world, uuid;
@@ -554,14 +589,22 @@ struct Book {
         const auto& group = item.group;
         if (!group.Included() || (Caught(group.source) && item.place != Place::World)) return;
         auto& counts = totals[group];
-        if (Measured(group.source)) counts.Add(item.grade, delta, item.factor, item.aptitude);
-        else counts.amount += delta;
+        if (Measured(group.source)) {
+            counts.Add(item.grade, delta, item.factor, item.aptitude);
+            if (!item.talents.empty()) {
+                counts.talentReads += delta;
+                for (int id : item.talents)
+                    if (!(counts.talents[id] += delta)) counts.talents.erase(id);
+            }
+        } else counts.amount += delta;
         if (!counts.amount) totals.erase(group);
     }
 
     bool Observe(std::uint64_t guid, int species, unsigned special,
                  AcquisitionSource source, std::string_view grade, bool isNew,
-                 std::optional<int> factor = {}, Aptitudes aptitude = {}, Egg egg = {}, std::optional<Place> place = {}) {
+                 std::optional<int> factor = {}, Aptitudes aptitude = {}, Egg egg = {}, std::optional<Place> place = {},
+                 std::vector<int> talentIds = {}) {
+        auto talents = TalentSet(std::move(talentIds));
         if (!guid || special > 5 || species < 1) return false;
         if (!aptitude.Valid()) aptitude = {};
         if (!Flash(special) || (factor && *factor < 0)) factor.reset();
@@ -572,7 +615,7 @@ struct Book {
         auto found = observations.find(guid);
         if (found == observations.end()) {
             if (!isNew) return false;
-            auto pos = observations.emplace(guid, Acquisition{incoming, rank, factor, aptitude, place.value_or(Place::Unverified)}).first;
+            auto pos = observations.emplace(guid, Acquisition{incoming, rank, factor, aptitude, place.value_or(Place::Unverified), std::move(talents)}).first;
             Contribute(pos->second, 1);
         } else {
             // A later evolution, rename or release does not change the species
@@ -589,13 +632,15 @@ struct Book {
             // scene. Conversely, a repeated packet can fill a missing scene.
             if (place == Place::Unverified && old.place != Place::Unverified) place.reset();
             const bool newPlace = place && *place != old.place;
-            if (old.group.source == incoming.source && !newPlace && !newEgg && !newGrade && !newFactor && !newCrown && !newAxes) return false;
+            const bool newTalents = !talents.empty() && old.talents.empty() && species == old.group.species;
+            if (old.group.source == incoming.source && !newTalents && !newPlace && !newEgg && !newGrade && !newFactor && !newCrown && !newAxes) return false;
             Contribute(old, -1);
             old.group.source = incoming.source;
             if (place) old.place = *place;
             if (newEgg || source != AcquisitionSource::ConfirmedHatch) old.group.egg = egg;
             if (newGrade) old.grade = rank;
             if (newFactor) old.factor = factor;
+            if (newTalents) old.talents = std::move(talents);
             if (newCrown) old.aptitude.crown = aptitude.crown;
             if (newAxes) old.aptitude.levels = aptitude.levels;
             Contribute(old, 1);
@@ -959,6 +1004,7 @@ inline nlohmann::json LocalState(const Book& book) {
                          {"rejected", r.rejected}, {"zone", r.zone}};
         if (!r.series.empty()) reports[date]["series"] = r.series;
         r.timing.Write(reports[date]);
+        WriteTalents(reports[date], r.totals);
         if (!r.draws.empty()) reports[date]["draws"] = r.draws;
         if (r.drawsOnly) reports[date]["drawsOnly"] = true;
         if (r.field) reports[date]["field"] = *r.field;
@@ -974,6 +1020,8 @@ inline nlohmann::json LocalState(const Book& book) {
             {"defeats", events(book.defeats)}, {"initialScanDone", book.initialScanDone}, {"survey", book.survey.Save()}, {"origin", book.origin},
             {"joined", book.joined}, {"reports", std::move(reports)}, {"lastAt", book.lastAt},
             {"lastDay", book.lastDay}, {"lastStatus", book.lastStatus}, {"limitedUntil", book.limitedUntil}};
+    for (const auto& [guid, item] : book.observations)
+        if (!item.talents.empty()) state["observedTalents"].push_back({guid, item.talents});
     std::string checks;
     checks.reserve(book.defeats.size());
     for (const auto& e : book.defeats) checks.push_back(static_cast<char>(e.proof));
@@ -1034,6 +1082,18 @@ inline Book Restore(const nlohmann::json& doc, const std::string& activeDay = {}
         require(book.joined.empty() || Date(book.joined).has_value());
         require(book.lastDay.empty() || Date(book.lastDay).has_value());
         require(doc.at("observations").is_array() && doc.at("reports").is_object());
+        std::map<std::uint64_t, std::vector<int>> talents;
+        if (doc.contains("observedTalents")) {
+            const auto& entries = doc.at("observedTalents");
+            require(entries.is_array() && entries.size() <= doc.at("observations").size());
+            for (const auto& row : entries) {
+                require(row.is_array() && row.size() == 2 && row[0].is_number_unsigned() &&
+                        row[1].is_array() && row[1].size() <= 16 && !row[1].empty());
+                std::vector<int> ids;
+                for (const auto& id : row[1]) ids.push_back(number(id));
+                require(ids == TalentSet(ids) && talents.emplace(row[0].get<std::uint64_t>(), std::move(ids)).second);
+            }
+        }
         for (const auto& row : doc.at("observations")) {
             require(row.is_array() && row.size() >= 5 && row.size() <= 9 && row[0].is_number_unsigned());
             const auto guid = row[0].get<std::uint64_t>();
@@ -1058,8 +1118,10 @@ inline Book Restore(const nlohmann::json& doc, const std::string& activeDay = {}
             const auto [pos, fresh] = book.observations.emplace(guid,
                 Book::Acquisition{group, grade, factor, aptitude, static_cast<Place>(place)});
             require(fresh);
+            if (auto ids = talents.extract(guid)) pos->second.talents = std::move(ids.mapped());
             book.Contribute(pos->second, 1);
         }
+        require(talents.empty());
         book.ignoredWild = doc.value("ignoredWild", std::size_t{});
         book.ignoredDefeats = doc.value("ignoredDefeats", std::size_t{});
         for (const bool defeated : {false, true}) {
@@ -1157,6 +1219,23 @@ inline Book Restore(const nlohmann::json& doc, const std::string& activeDay = {}
                     for (std::size_t i{}; i < count.axes.size(); ++i) bins(detail[i + 1], count.axes[i]);
                 }
                 require(group.Valid() && group.Included() && count.amount > 0 && report.totals.emplace(group, count).second);
+            }
+            if (entry.contains("talents")) {
+                const auto& entries = entry.at("talents");
+                require(entries.is_array() && !entries.empty() && entries.size() <= report.totals.size());
+                for (const auto& row : entries) {
+                    require(row.is_array() && row.size() == 7 && row[4].is_number_integer() && row[6].is_array());
+                    const Group g{number(row[0]), number(row[1]), number(row[2]),
+                                  {number(row[3]), row[4] == -1 ? -1 : number(row[4])}};
+                    auto& c = report.totals.at(g);
+                    require(!c.talentReads && number(row[5]) > 0);
+                    c.talentReads = number(row[5]);
+                    for (const auto& bin : row[6]) {
+                        require(bin.is_array() && bin.size() == 2);
+                        require(c.talents.emplace(number(bin[0]), number(bin[1])).second);
+                    }
+                }
+                require(ValidTotals(report.totals));
             }
             require(report.timing.Read(entry, report.totals));
             if (entry.contains("draws")) {

@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "playable_units.hpp"
@@ -56,6 +57,13 @@ bool Valid(const Settings& s) {
         std::all_of(s.features.begin(), s.features.end(), Toggle) && Toggle(s.unitAuto) && Toggle(s.unitClaim) &&
         Range(s.unitDelay, 0.2, 8) && s.selectedPlayable >= 0 && s.selectedWorldmap >= 0;
 }
+void ReportPuzzleOptions(const Settings& s) noexcept {
+    unsigned bits = 1 | (s.repairs ? 128 : 0) | (s.unitAuto ? 256 : 0) | (s.unitClaim ? 512 : 0);
+    for (std::size_t i = 0; i < s.features.size(); ++i)
+        if (s.features[i]) bits |= 2u << i;
+    cabbird::plugins::usage::EnabledMask(1023, s.enabled ? static_cast<std::uint16_t>(bits) : 0);
+}
+
 bool RepairAction(std::string_view name) {
     return name == "Azur.Gameplay.World.WorldInteract.RepairWorldItemAction" ||
         name == "Azur.Gameplay.World.WorldInteract.ChangeUnitStateAction";
@@ -304,8 +312,10 @@ void Altars(Context& c, const Runtime& r, Object* node) {
     bool deferred = true;
     void* args[]{r.Functions().il2cpp_object_unbox(flow.get()), &deferred};
     c.methods.Invoke(r, finish, node, args);
-    if (c.methods.Field<bool>(r, node, "m_HasCompleted", "System.Boolean"))
+    if (c.methods.Field<bool>(r, node, "m_HasCompleted", "System.Boolean")) {
+        cabbird::plugins::usage::Used(1 | 4);
         Log(c, "fire altars native completion accepted");
+    }
 }
 void Turntable(Context& c, const Runtime& r, Object* node) {
     if (!c.methods.Field<bool>(r, node, "m_IsTriggerListen", "System.Boolean") ||
@@ -320,6 +330,7 @@ void Turntable(Context& c, const Runtime& r, Object* node) {
         Require(std::isfinite(angle), "Turntable condition angle is not finite");
         void* args[]{&angle};
         if (c.methods.Unbox<bool>(r, c.methods.Invoke(r, fire, node, args), "System.Boolean")) {
+            cabbird::plugins::usage::Used(1 | 8);
             Log(c, "turntable native condition matched angle=" + std::to_string(angle));
             return;
         }
@@ -331,7 +342,10 @@ void Guarantee(Context& c, const Runtime& r, Object* node) {
         const auto before = c.methods.Field<std::int32_t>(r, node, "m_State", type);
         c.methods.Invoke(r, c.methods.Member(r, node, "TryFire", "System.Void"), node);
         const auto after = c.methods.Field<std::int32_t>(r, node, "m_State", type);
-        if (before != after) Log(c, "guarantee native state changed from=" + std::to_string(before) + " to=" + std::to_string(after));
+        if (before != after) {
+            cabbird::plugins::usage::Used(1 | 16);
+            Log(c, "guarantee native state changed from=" + std::to_string(before) + " to=" + std::to_string(after));
+        }
     }
 }
 bool Graphs(Context& c, const Runtime& r, const Settings& s) {
@@ -597,6 +611,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             }
         } catch (...) { Failure(*c, 7, "Saved settings could not be restored"); }
         c->options.store(std::make_shared<const Settings>(c->settings));
+        ReportPuzzleOptions(c->settings);
         c->effective = c->settings;
         const auto hotkeys = BindHotkeys(*c, host);
         if (!Succeeded(hotkeys)) return hotkeys;
@@ -658,6 +673,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         if (!c.running.load()) return;
         if (const auto desired = c.options.load()) c.effective = *desired;
         if (!c.hotkeys.Update()) Failure(c, 7, "Puzzle feature hotkeys could not be applied");
+        ReportPuzzleOptions(c.effective);
         c.gameThread.store(GetCurrentThreadId(), std::memory_order_release);
         if (GetTickCount64() < c.next) return;
         c.next = GetTickCount64() + 350;
@@ -765,6 +781,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d)) return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         cabbird::sdk::StringView(kId), cabbird::sdk::StringView("Auto Puzzle"), cabbird::sdk::StringView("Cabbird / CarolBicsi"),
-        cabbird::sdk::StringView("1.1.2"), Load, Start, Stop, Unload, Update, Draw};
+        cabbird::sdk::StringView("1.1.3"), Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*d);
     return cabbird::sdk::Ok();
 }

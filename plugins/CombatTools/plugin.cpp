@@ -1,5 +1,6 @@
 // Feature base by 1pineappleduck; Sakuya's combat/aura port from
 // https://github.com/LA-Sakuya/Cabbird/tree/5b90939/AzurPlugins
+#include "../shared/activity_provider.hpp"
 #include "runtime.hpp"
 #include "cabbird/plugin_support/native_aura.hpp"
 #include "ring.hpp"
@@ -273,6 +274,7 @@ void Monster(Context& c, Runtime& r, Object* data, const Settings& settings) {
         r.Write(ai, "behaviorTreeTargetEntityId", "System.Int32", 0);
         r.Write<Object*>(ai, "<targetEntity>k__BackingField", HandleType, nullptr);
         r.Write<Object*>(ai, "<moveTargetEntity>k__BackingField", HandleType, nullptr);
+        cabbird::plugins::usage::Used(8);
     }
 }
 void Monsters(Context& c, Runtime& r, const Settings& settings) {
@@ -318,6 +320,7 @@ void Stealth(Context& c, Runtime& r, Object* data) {
             controlRoot = r.Keep(control);
             r.Call(r.Function(control, "AddStealthCounter", {}, "System.Void"), control);
             c.stealthOwner = ownerRoot; c.stealthControl = controlRoot; c.stealthIdentity = identity;
+            cabbird::plugins::usage::Used(2);
         } catch (...) { r.Drop(ownerRoot); r.Drop(controlRoot); throw; }
     } else if (r.Read<std::int32_t>(control, "m_stealthCounter", "System.Int32") <= 0)
         r.Call(r.Function(control, "AddStealthCounter", {}, "System.Void"), control);
@@ -330,6 +333,7 @@ void Energy(Runtime& r, Object* data) {
         // SetSp(value, false) can return before updating m_sp in server-driven
         // gameplay. Match Kibo's local refill through the validated backing field.
         r.Write(alive, "m_sp", "System.Single", value);
+        cabbird::plugins::usage::Used(1);
     }
 }
 void CaptureCooldown(Runtime& r) {
@@ -341,6 +345,7 @@ void CaptureCooldown(Runtime& r) {
         float elapsed = std::max(time, cooldown) + 100.0f;
         r.Call(r.Function(data, "UpdateCatchCoolDown", {"System.Single"}, "System.Void"), data, {&elapsed});
         r.Write(data, "<catchCdTime>k__BackingField", "System.Single", 0.0f);
+        cabbird::plugins::usage::Used(4);
     }
 }
 void ResetCooldown(Runtime& r, Object* cd) {
@@ -354,6 +359,7 @@ void ResetCooldown(Runtime& r, Object* cd) {
     alignas(16) std::array<std::byte, 64> zero{};
     r.Call(r.Function(cd, "SetCurrentCoolTime", {"Lens.Gameplay.Modules.BigWorld.MyFloat"}, "System.Void"), cd, {zero.data()});
     r.Call(r.Function(cd, "NotifySkillCooldownChanged", {}, "System.Void"), cd);
+    cabbird::plugins::usage::Used(16);
 }
 void Sprint(Context& c, Runtime& r, Object* data) {
     auto* skill = Property(r, data, "skillProperty", "Lens.Gameplay.Modules.BigWorld.SkillProperty");
@@ -400,6 +406,7 @@ void Aura(Context& c, Runtime& r, const Settings& s) {
     c.auraActive = true;
     const native_aura::Options options{s.auraRadius,s.auraTargets,8,s.auraFlash != 0,s.auraColorful != 0,false,s.auraKeepHp != 0};
     const auto result = c.nativeAura.Pass(r.api2,options);
+    if (result.kills > 0) cabbird::plugins::usage::Used(32);
     Require(result.error.empty(),result.error);
 }
 CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
@@ -411,6 +418,10 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
         Settings settings;
         { std::scoped_lock guard(c.lock); settings = c.effective; }
         if (!c.running.load()) settings = {};
+        cabbird::plugins::usage::EnabledMask(255, (settings.infiniteEnergy ? 1 : 0) |
+            (settings.stealth ? 2 : 0) | (settings.captureNoCooldown ? 4 : 0) |
+            (settings.passiveMonsters ? 8 : 0) | (settings.infiniteSprint ? 16 : 0) |
+            (settings.aura ? 32 : 0) | (settings.ringKill ? 64 : 0) | (settings.ringGuard ? 128 : 0));
         const auto now = Clock::now();
         if (!settings.infiniteSprint) c.sprintEnabled.store(false, std::memory_order_release);
         if (!settings.stealth && c.stealthControl) Run(c, "stealth restore", [&]{ RestoreStealth(c, r); });
@@ -619,6 +630,7 @@ void CABBIRD_CALL Unload(void* raw) noexcept { try { delete static_cast<Context*
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* d) {
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR, StringView("cabbird.combat-tools"),
-        StringView("Combat Tools"), StringView("Cabbird / Sakuya, CarolBicsi"), StringView("1.1.3"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("Combat Tools"), StringView("Cabbird / Sakuya, CarolBicsi"), StringView("1.1.4"), Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*d);
     return Ok();
 }

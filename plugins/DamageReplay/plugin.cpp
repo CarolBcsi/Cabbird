@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "cabbird/sdk/il2cpp.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
@@ -790,12 +791,17 @@ void RefreshRoster(std::chrono::steady_clock::time_point now) {
     if (player_ready) status = g_il2cpp->with_runtime(g_il2cpp->user, ReadRoster, &job);
     bool changed{};
     const auto peer_count = job.value.count;
+    bool peerReplay{}, monsterReplay = g_self_monster_target.load();
+    const auto settings = g_effective_settings.load();
     std::string entities;
     {
         std::scoped_lock lock(g_selection_mutex);
         changed = g_roster.count != job.value.count || g_roster_owner != controlled.player;
         for (std::size_t i{}; i < job.value.count; ++i) {
             const auto& row = job.value.peers[i];
+            peerReplay |= PeerSettingsLocked(row.id, settings).enabled;
+            for (const auto& choice : g_selections)
+                if (choice.id == row.id && choice.monster_target_enabled) monsterReplay = true;
             const auto& old = g_roster.peers[i];
             changed = changed || row.id != old.id || row.player_entity != old.player_entity || row.controlled_entity != old.controlled_entity;
             if (!entities.empty()) entities += ", ";
@@ -805,6 +811,7 @@ void RefreshRoster(std::chrono::steady_clock::time_point now) {
         g_roster_generation = controlled.generation;
         g_roster_owner = controlled.player;
     }
+    cabbird::plugins::usage::EnabledMask(6, Enabled(settings) ? std::uint16_t((peerReplay ? 2 : 0) | (monsterReplay ? 4 : 0)) : 0);
     if (changed && status.code == CABBIRD_STATUS_V1_OK) {
         const auto peers = std::to_string(peer_count);
         const std::string_view values[]{peers, entities};
@@ -1208,6 +1215,7 @@ void CABBIRD_CALL DamageDetour(std::uintptr_t receiver, std::uintptr_t element, 
                     original_called = true; original(receiver, element, method_info); return;
                 }
                 original_called = true;
+                cabbird::plugins::usage::Used(monster ? 4 : other_player ? 2 : 1);  // Confirmed zero-repeat suppression.
                 return;
             }
 
@@ -1305,6 +1313,7 @@ void CABBIRD_CALL DamageDetour(std::uintptr_t receiver, std::uintptr_t element, 
                     else original(receiver, pending.Release(), method_info);
                 }
                 ++extra_calls;
+                if (extra_calls == 1) cabbird::plugins::usage::Used(monster ? 4 : other_player ? 2 : 1);
                 if (copy_failed) { Refuse(refusal, source, after, controlled, "before_repeat", repeat + 1); break; }
                 pending = std::move(next); pending_lifetime = next_lifetime;
             }
@@ -1502,6 +1511,8 @@ void CABBIRD_CALL Update(void*, double) {
         g_effective_settings.store(g_settings.load());
         static_cast<void>(g_hotkeys->Update());
         const bool enabled=Enabled(g_effective_settings.load());
+        cabbird::plugins::usage::Enabled(enabled && SelfEnabled(g_effective_settings.load()));
+        if (!enabled) cabbird::plugins::usage::EnabledMask(6, 0);
         if (enabled!=g_previous_enabled) {g_previous_enabled=enabled;g_intent.store(enabled?1:2);}
         if (g_compatibility.ready) RefreshRoster(std::chrono::steady_clock::now());
         const auto intent = g_intent.exchange(0);
@@ -1605,6 +1616,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.damage-replay"), StringView("Damage Multiplier"), StringView("Cabbird, CarolBicsi"),
-        StringView("1.3.1"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("1.3.2"), Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

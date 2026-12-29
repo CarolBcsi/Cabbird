@@ -1,4 +1,5 @@
 #pragma once
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
 #include "exploration_popups.hpp"
@@ -556,7 +557,7 @@ private:
             else{
                 if(!ours||state.result_code>CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_OK){SkipTarget("teleport was refused, reverted or superseded");return;}
                 sequence_=state.request_sequence;observed_=true;
-                if(state.result_code==CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_OK){pending_=false;if(landing_){++done_;travelFailures_=0;phase_=Phase::Settle;phaseUntil_=now+static_cast<ULONGLONG>(effective_.settle*1000);ReleaseHold();}return;}
+                if(state.result_code==CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_OK){pending_=false;if(landing_){++done_;cabbird::plugins::usage::Used(16);travelFailures_=0;phase_=Phase::Settle;phaseUntil_=now+static_cast<ULONGLONG>(effective_.settle*1000);ReleaseHold();}return;}
             }
         }
         if(now>=deadline_)SkipTarget("teleport verification timed out");

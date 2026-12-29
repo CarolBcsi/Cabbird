@@ -1,4 +1,5 @@
 // Original Cabbird PR #287: CCYellowStar2. Branch integration: CarolBicsi.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/hud_layer.hpp"
 #include "math_gizmo.hpp"
 #include "unity_runtime.hpp"
@@ -2605,6 +2606,7 @@ std::vector<uint64_t> ResetPickTabForObject(OpenTabUiState& tab, uint64_t newObj
 OpenTabUiState* OpenOrFocusPickTab(Context& c, uint64_t objId, bool setGizmo = false) {
     if (!objId) return nullptr;
     OpenTabUiState* pickTab = nullptr;
+    cabbird::plugins::usage::Used(1);
     for (auto& t : c.tabs) {
         if (t.isPickTab || t.tabId == kPickSlotTabId) {
             pickTab = &t;
@@ -2637,6 +2639,7 @@ OpenTabUiState* OpenOrFocusPickTab(Context& c, uint64_t objId, bool setGizmo = f
 
 OpenTabUiState* OpenOrFocusObjectTab(Context& c, uint64_t objId, bool setGizmo = false) {
     if (!objId) return nullptr;
+    cabbird::plugins::usage::Used(2);
     for (auto& t : c.tabs) {
         if (!t.isStatic && t.objId == objId) {
             c.activeView = MainView::Inspector;
@@ -2669,6 +2672,7 @@ OpenTabUiState* OpenOrFocusObjectTab(Context& c, uint64_t objId, bool setGizmo =
 
 OpenTabUiState* OpenNewSeparateTab(Context& c, uint64_t objId, uintptr_t classPtr, bool isStatic, std::string title = {}) {
     if (!objId && !classPtr) return nullptr;
+    cabbird::plugins::usage::Used(isStatic ? 4 : 2);
     OpenTabUiState tab{};
     tab.tabId = c.nextTabId++;
     tab.objId = isStatic ? 0 : objId;
@@ -2774,6 +2778,7 @@ void NavigateTabInPlace(Context& c, OpenTabUiState& tab, uint64_t newObjId, uint
 
 OpenTabUiState* OpenOrFocusStaticTab(Context& c, uintptr_t classPtr) {
     if (!classPtr) return nullptr;
+    cabbird::plugins::usage::Used(4);
     for (auto& t : c.tabs) {
         if (t.isStatic && t.staticClassPtr == classPtr) {
             c.activeView = MainView::Inspector;
@@ -5624,13 +5629,14 @@ extern "C" CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(
         descriptor->id = cabbird::sdk::StringView("cabbird.object-inspector");
         descriptor->name = cabbird::sdk::StringView("Object Inspector");
         descriptor->author = cabbird::sdk::StringView("Cabbird / CCYellowStar2 / CarolBicsi");
-        descriptor->version = cabbird::sdk::StringView("1.0.2");
+        descriptor->version = cabbird::sdk::StringView("1.0.3");
         descriptor->on_load = OnLoad;
         descriptor->on_start = OnStart;
         descriptor->on_stop = OnStop;
         descriptor->on_unload = OnUnload;
         descriptor->on_update = OnUpdate;
         descriptor->on_draw = OnDraw;
+        cabbird::plugins::usage::Attach(*descriptor);
         return cabbird::sdk::Ok();
     } catch (...) {
         return {CABBIRD_STATUS_V1_FAILED, 0, {}};

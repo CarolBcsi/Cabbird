@@ -10,6 +10,7 @@
 // (upstream origin/main, CombatTools 1.1.0) and only depends on the public
 // CabbirdSDK. Target selection is this plugin's own: variants and protected
 // species are filtered before any entity id reaches the aura.
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/extermination_profile.hpp"
 
 #include "cabbird/sdk/config_save_queue.hpp"
@@ -788,6 +789,7 @@ struct StruckEntity {
     std::int32_t petId{};
     bool boss{};
     int hits{};
+    std::uint16_t usageMask{};
 };
 
 struct Context {
@@ -1036,6 +1038,7 @@ void __fastcall DeathDetour(std::int32_t id, bool server, const Method* method) 
                 ? c->struck.find(id) : c->struck.end();
             if (found != c->struck.end() && c->deathCounted.insert(id).second) {
                 c->kills.fetch_add(1, std::memory_order_relaxed);
+                cabbird::plugins::usage::Used(found->second.usageMask);
                 if (std::find(kButterflyPets.begin(), kButterflyPets.end(), found->second.petId) !=
                     kButterflyPets.end()) {
                     c->butterflyKills.fetch_add(1, std::memory_order_relaxed);
@@ -6925,6 +6928,7 @@ void SettleStruck(Context& c, Runtime& runtime, Clock::time_point now) {
             // an entity that merely left the loaded area does not.
             if (EntityDead(runtime, it->first)) {
                 c.kills.fetch_add(1, std::memory_order_relaxed);
+                cabbird::plugins::usage::Used(it->second.usageMask);
                 classify(it->second.petId);
                 if (!c.passKilled) {
                     c.passStarted = now;
@@ -6992,6 +6996,7 @@ void TickKill(Context& c, Runtime& runtime, const CabbirdIl2CppApiV2& api, const
         std::int32_t state{};
         std::int32_t petId{};
         int hits{};
+        std::uint16_t usageMask{};
     };
     std::vector<Target> targets;
     targets.reserve(infos.size());
@@ -7017,7 +7022,10 @@ void TickKill(Context& c, Runtime& runtime, const CabbirdIl2CppApiV2& api, const
         }
         const auto struck = c.struck.find(info.id);
         const int hits = struck != c.struck.end() ? struck->second.hits : 0;
-        targets.push_back(Target{squared, info.id, info.uuid, info.aliveState, info.petId, hits});
+        const auto mask = s.routeMode == 1 ? 16u : (info.category == Category::Protected
+            ? 0u : 1u << static_cast<unsigned>(info.category));
+        targets.push_back(Target{squared, info.id, info.uuid, info.aliveState, info.petId, hits,
+                                 static_cast<std::uint16_t>(mask)});
     }
     c.lastEntities = static_cast<int>(infos.size());
     c.lastTargets = static_cast<int>(targets.size());
@@ -7092,6 +7100,7 @@ void TickKill(Context& c, Runtime& runtime, const CabbirdIl2CppApiV2& api, const
             entry = StruckEntity{target.uuid, target.state, target.petId,
                 c.bossTable.Of(target.petId) != Category::Ordinary, 0};
         }
+        entry.usageMask = target.usageMask;
         ++entry.hits;
     }
     std::uint32_t hits = static_cast<std::uint32_t>(s.maxHits);
@@ -7914,6 +7923,10 @@ void PublishUiSnapshot(Context& c) {
     snapshot.switchTarget = c.switching.target;
     snapshot.current = c.current;
     std::scoped_lock guard(c.lock);
+    const auto& s = c.settings;
+    const auto enabled = !c.running.load(std::memory_order_acquire) ? 0 : s.routeMode == 1 ? 16 :
+        (s.ordinary ? 1 : 0) | (s.elite ? 2 : 0) | (s.boss ? 4 : 0) | (s.weekly ? 8 : 0);
+    cabbird::plugins::usage::EnabledMask(31, static_cast<std::uint16_t>(enabled));
     c.uiSnapshot = std::move(snapshot);
 }
 
@@ -8627,6 +8640,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("yandifei.global-extermination"), StringView("Global Extermination"),
-        StringView("yandifei / CarolBicsi"), StringView("0.41.7"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("yandifei / CarolBicsi"), StringView("0.41.8"), Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return {CABBIRD_STATUS_V1_OK, 0, {}};
 }

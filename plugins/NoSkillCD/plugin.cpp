@@ -15,6 +15,7 @@
 // DOMAIN: every IL2CPP call below runs inside on_update's with_runtime callback
 // (Game domain). Render edits settings and hotkey bindings only.
 
+#include "../shared/activity_provider.hpp"
 #include "cabbird/sdk/cabbird_sdk.h"
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/sdk/il2cpp.hpp"
@@ -635,7 +636,7 @@ void fill_all_entities(const CabbirdIl2CppApiV1* api, Ctx* ctx) {
     for (const auto data : ctx->targets) {
         if (!ptr_ok(data)) continue;
         ++ctx->filled;
-        if (clear_one(api, ctx, data)) ++ctx->cleared;
+        if (clear_one(api, ctx, data)) { ++ctx->cleared; cabbird::plugins::usage::Used(); }
         fill_charge(api, ctx, data);
         clear_pet_joint_strike(api, ctx, data);
         clear_mount_dodge(api, ctx, data);
@@ -723,6 +724,7 @@ void CABBIRD_CALL Update(void* context, double) noexcept {
         if (!c.running.load()) return;
         { std::scoped_lock lock(c.settingsMutex); c.enabled.store(c.desired != 0); }
         c.hotkeys.Update();
+        cabbird::plugins::usage::Enabled(c.enabled.load());
         if (!c.enabled.load()) return;
         const auto status = c.il2cpp->with_runtime(c.il2cpp->user,runtime_tick,&c);
         if (!Succeeded(status) && c.logged_error != 100 + static_cast<int>(status.code)) {
@@ -766,7 +768,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(
         StringView("nekohiko.no-skill-cd"),
         StringView("No Skill Cooldown"),
         StringView("NEKONIKO / CarolBicsi"),
-        StringView("1.0.2"),
+        StringView("1.0.3"),
         Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

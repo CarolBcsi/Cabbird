@@ -20,7 +20,44 @@ void ReadNoticeStore(Context& c) noexcept {
             return;
         }
         c.noticeParts=page.segments;
-        service.data=doc.at("local").get<skd_notice::Store>();
+        // Profiles from v1 lack the optional feature fields. All original
+        // fields are still required. Never write defaults over a partial file.
+        const auto& local = doc.at("local");
+        for (const auto& raw : local.at("profiles")) {
+            for (const auto* name : {"notices","alerts","categories","log","informed","zone","activity","cases"})
+                if (!raw.contains(name)) throw std::invalid_argument("Incomplete activity profile");
+            for (const auto& day : raw.at("activity"))
+                for (const auto* name : {"first","last","flags","events"})
+                    if (!day.contains(name)) throw std::invalid_argument("Incomplete activity day");
+            for (const auto& item : raw.at("cases"))
+                for (const auto* name : {"deadline","receipt","day","seen","retry","slot","start","term",
+                                         "reason","context","attempts","categories","include","pending","sent"})
+                    if (!item.contains(name)) throw std::invalid_argument("Incomplete notice");
+        }
+        auto verified=local.get<skd_notice::Store>();
+        for (const auto& [owner,p] : verified.profiles) {
+            if (owner.empty() || !owner.starts_with(c.client+"-")) throw std::invalid_argument("Invalid profile scope");
+            for (const auto& [date,day] : p.activity) {
+                if (!skd_share::Date(date) || day.first<0 || day.first>=1440 || day.last<0 || day.last>=1440)
+                    throw std::invalid_argument("Invalid activity interval");
+                for (auto [m,k,a] : day.events)
+                    if (m<0 || m>=1440 || k<0 || (k>11 && !skd_notice::KnownSignal(k)) || a<1 || a>8)
+                        throw std::invalid_argument("Invalid activity");
+                for (auto [k,bits] : day.signals)
+                    if (!skd_notice::KnownSignal(k) || bits<1 || bits>3) throw std::invalid_argument("Invalid signal");
+            }
+            for (const auto& item : p.cases) {
+                if (!skd_share::Date(item.day) || item.deadline.empty() || item.slot<0 || item.slot>7 ||
+                    item.start < -1 || item.start>7 || item.reason<0 || item.reason>5 || item.term<0 || item.term>11 ||
+                    item.context<0 || item.context>2 || (item.sent && item.pending))
+                    throw std::invalid_argument("Invalid notice");
+                std::set<int> seen;
+                for (auto [k,bits] : item.signals)
+                    if (!skd_notice::KnownSignal(k) || !seen.insert(k).second || bits<1 || bits>3)
+                        throw std::invalid_argument("Invalid notice signal");
+            }
+        }
+        service.data=std::move(verified);
         for (auto& [owner,p]:service.data.profiles) {
             if (doc.at("destination").get<std::string>()!=skd_share::Origin) {
                 p.informed=false;
@@ -85,6 +122,25 @@ void CancelNotices(Context& c,const std::string& owner) {
     NoticeChanged(c);
 }
 
+#include "activity_worker.hpp"
+
+// Called with the journal locked, or after all callbacks have drained.
+// Use the last verified minute, never the next account's clock or day.
+void EndActivity(Context& c) {
+    auto& s = c.notices;
+    const auto pos = s.data.profiles.find(s.live);
+    if (!s.unreadable && pos != s.data.profiles.end() && pos->second.reviewed && pos->second.log &&
+        s.lastMinute >= 0 && pos->second.activity.contains(s.liveDay)) {
+        auto& day = pos->second.activity.at(s.liveDay);
+        MarkActivity(day, s.lastMinute, 0, 8);
+        ++s.version;
+    }
+    s.live.clear();
+    s.session = 0;
+    s.pollDue = false;
+    s.modulesLive = {};
+}
+
 void CABBIRD_CALL NoticeTask(void* raw,CabbirdGenerationHandleV1 task) noexcept {
     auto& c=*static_cast<Context*>(raw);
     auto& s=c.notices;
@@ -93,6 +149,7 @@ void CABBIRD_CALL NoticeTask(void* raw,CabbirdGenerationHandleV1 task) noexcept 
             std::scoped_lock lock(c.mutex);
             if (task.id!=s.task.id || task.generation!=s.task.generation || !c.running) return;
         }
+        PollActivity(c);
         const bool saved=SaveNotices(c);
         const auto now=skd_share::Now();
         std::string body;
@@ -156,6 +213,7 @@ void CABBIRD_CALL NoticeTask(void* raw,CabbirdGenerationHandleV1 task) noexcept 
 }
 
 bool StopNotices(Context& c) {
+    EndActivity(c);
     auto& s=c.notices;
     ++s.epoch;
     auto task=std::exchange(s.task,{});
@@ -170,15 +228,6 @@ bool StopNotices(Context& c) {
         if (released) s.endpoint={};
     }
     return SaveNotices(c) && released;
-}
-
-void MarkActivity(skd_notice::Activity& day,int minute,int category,int action) {
-    // 1 enabled, 2 observed use, 3 disabled. Never infer use from enablement.
-    constexpr int groups[]{0,1,2,3,4,5,6,7,6,2,2,3};
-    if (action==1 || action==2) day.flags[groups[category]]|=unsigned(action);
-    const auto last=std::find_if(day.events.rbegin(),day.events.rend(),[&](auto row){return row[1]==category;});
-    if (last!=day.events.rend() && (*last)[2]==action && (action!=2 || (*last)[0]==minute)) return;
-    day.events.push_back({minute,category,action});
 }
 
 CabbirdStatusV1 CABBIRD_CALL ReadSkillActivity(void* raw,const CabbirdIpcRequestContextV1* sender,
@@ -201,7 +250,7 @@ CabbirdStatusV1 CABBIRD_CALL ReadSkillActivity(void* raw,const CabbirdIpcRequest
             c.account!=std::to_string(message.player)+"-"+std::to_string(message.display) ||
             PlayerKey(c,c.account)!=s.live || c.clock.CivilDay()!=s.liveDay) return Ok();
         auto& profile=s.data.profiles.at(s.live);
-        if (!profile.log || !profile.informed || !profile.activity.contains(s.liveDay)) return Ok();
+        if (!profile.log || !profile.reviewed || !profile.informed || !profile.activity.contains(s.liveDay)) return Ok();
         auto& activity=profile.activity.at(s.liveDay);
         const auto before=activity.events.size();
         const auto wall=c.clock.Wall();
@@ -224,33 +273,45 @@ void NoticeSession(Context& c,bool swept) {
     {
         std::scoped_lock lock(c.mutex);
         auto& s=c.notices;
-        if (s.unreadable || !SessionReady(c) || !c.clock.Synced()) { s.live.clear(); return; }
+        if (s.unreadable || !SessionReady(c) || !c.clock.Synced()) { EndActivity(c); return; }
         const auto owner=PlayerKey(c,c.account);
         auto& p=s.data.profiles[owner];
         const auto day=c.clock.CivilDay();
         const auto wall=c.clock.Wall();
         const int minute=wall.wHour*60+wall.wMinute;
-        const bool fresh=s.live!=owner || s.liveDay!=day;
+        const bool fresh=s.live!=owner || s.liveDay!=day || !s.session;
+        if (fresh) {
+            EndActivity(c);
+            s.lastPage = -1;
+            // An opaque, transient generation changes even when switching
+            // between two accounts within the same clock tick.
+            static std::atomic<std::uint64_t> sequence{GetTickCount64() << 16};
+            s.session = ++sequence;
+        }
         p.zone=c.clock.zone;
-        if (p.log && (fresh || minute!=s.lastMinute || swept)) {
+        if (p.log && p.reviewed && (fresh || minute!=s.lastMinute || swept)) {
             while (p.activity.size()>=30 && !p.activity.contains(day)) p.activity.erase(p.activity.begin());
             auto& value=p.activity[day];
             const auto count=value.events.size();
             if (value.events.empty()) value.first=minute;
             if (fresh) {
                 s.enabled=0;
-                value.events.push_back({minute,0,1});
-                value.flags[0]|=1;
-                if (c.markersBound) MarkActivity(value,minute,1,1);
+                MarkActivity(value,minute,0,6);
+                MarkActivity(value,minute,skd_notice::Code(skd_notice::daily),1);
+                s.modulesLive[skd_notice::daily - 1].present = true;
             }
             value.last=minute;
-            if (swept) MarkActivity(value,minute,1,2);
+            if (swept) MarkActivity(value,minute,skd_notice::Code(skd_notice::daily,2),2);
             if (count!=value.events.size() || (minute%5==0 && minute!=s.lastMinute)) NoticeChanged(c);
             else if (minute!=s.lastMinute) ++s.version;
         }
         s.live=owner;
         s.liveDay=day;
         s.lastMinute=minute;
+        if (p.log && p.reviewed && s.ipc && s.ipc->invoke && p.activity.contains(day)) {
+            s.pollDue = true;
+            WakeNotices(c,0);
+        }
         const auto tick=GetTickCount64();
         if (p.alerts && p.informed && Sharing(c) && tick>=s.nextRead && SummaryAllowed(c)) {
             s.nextRead=tick+600000;
@@ -308,8 +369,24 @@ bool RegisterNotice(Context& c,const skd_notice::Signal& signal,const std::strin
     item.reason=signal.reason;
     item.start=signal.start;
     item.pending=!item.receipt.empty() && CaseAllowed(c,owner,p);
-    item.include=item.pending && p.log && p.categories && p.activity.contains(item.day);
-    if (item.include) item.categories=p.activity.at(item.day).flags;
+    item.include=item.pending && p.log && p.reviewed && p.categories && p.activity.contains(item.day);
+    if (item.include) {
+        const auto& day = p.activity.at(item.day);
+        item.categories = day.flags;
+        if (p.named && p.reviewed) {
+            for (const auto& [id, flags] : day.signals)
+                if (skd_notice::KnownSignal(id) && flags > 0 && flags <= 3)
+                    item.signals.push_back({id, flags});
+        }
+    }
+    if (p.log && p.reviewed) {
+        auto& day = p.activity[item.day];
+        const int minute = clock.Wall().wHour * 60 + clock.Wall().wMinute;
+        if (day.events.empty()) day.first = minute;
+        day.last = minute;
+        MarkActivity(day, minute, 0, 7);
+        while (p.activity.size()>30) p.activity.erase(p.activity.begin());
+    }
     p.cases.push_back(std::move(item));
     NoticeChanged(c);
     return true;
@@ -322,7 +399,7 @@ void ObserveNotice(Context& c,rt::Runtime& r,const std::string& key,const GameCl
         std::scoped_lock lock(c.mutex);
         auto& s=c.notices;
         if (signal) RegisterNotice(c,*signal,key,clock);
-        if (key.empty()) s.live.clear();
+        if (key.empty()) EndActivity(c);
         if (s.task.id || s.unreadable) return;
         const auto now=skd_share::Now();
         for (const auto& [owner,p]:s.data.profiles)

@@ -1,5 +1,6 @@
 // SpecialAppearanceandOpacity: explicitly selected special dorm looks, never ordinary pajamas.
 #include "list_ui.hpp"
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "../SpecialDormOutfit/display_retarget.hpp"
@@ -320,6 +321,11 @@ void ApplyAppearance(Context& c,special_dorm::Runtime& r,const Settings& setting
  else levels.erase(104045);
  c.opacity.Update(r,displays,levels);
  if(split)c.splitOpacity.Update(r,displays,paid->second.bowVisible);
+  if(settings.enabled)for(const auto& [slot,display]:displays)if(display.first){
+   cabbird::plugins::usage::Used(8);
+   if(settings.interfaceModels && std::any_of(c.interfaces.begin(),c.interfaces.end(),
+       [&](const auto& source){return source.spec.slot==slot;}))cabbird::plugins::usage::Used(16);
+  }
  }catch(...){auto failure=std::current_exception();special_dorm::CleanupBatch cleanup;cleanup.Step([&]{ClearAppearance(c,r);});cleanup.Step([&]{c.retarget.Clear(r);});try{cleanup.Finish();}catch(...){Log(c,CABBIRD_CORE_LOG_LEVEL_V1_WARNING,"Appearance rollback requires cleanup retry");}c.armed.store(false);std::rethrow_exception(failure);}
 }
 // Worker owns parsing; a release/acquire phase publishes only compact C++ data.
@@ -388,6 +394,7 @@ CabbirdStatusV1 CABBIRD_CALL CatalogWork(void* raw,const CabbirdIl2CppApiV2* api
 void CABBIRD_CALL Update(void* raw,double)noexcept{auto& c=*static_cast<Context*>(raw);try{
  if(!c.running.load())return;ConsumeEdits(c);if(Clock::now()>=c.nextCatalog){c.nextCatalog=Clock::now()+std::chrono::milliseconds(1500);static_cast<void>(c.il2cpp->with_runtime_v2(c.il2cpp->user,CatalogWork,&c));}const auto player=ReadPlayer(c.player);
  const bool selected=c.applied.enabled&&std::any_of(c.applied.looks.begin(),c.applied.looks.end(),[](const auto& look){return look.second.enabled;});
+ cabbird::plugins::usage::EnabledMask(56,selected ? 8 | (c.applied.interfaceModels ? 16 : 0) | (c.applied.inertiaEnabled ? 32 : 0) : 0);
  if(c.appliedOnce&&selected&&PlayerValid(player)&&Clock::now()>=c.nextRegion){
   c.nextRegion=Clock::now()+std::chrono::milliseconds(100);
   static_cast<void>(c.il2cpp->with_runtime_v2(c.il2cpp->user,RegionWork,&c));

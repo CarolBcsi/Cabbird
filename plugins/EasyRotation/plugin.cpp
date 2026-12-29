@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Easy Rotation by Cabbird / Compeador (#155, #226). Native C++ port by CarolBicsi.
 // Chiyo S0: CabbirdAP/Cabbird #288 by GitHub qingsiweisan (6c98fa3, Git: qisiweisan).
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
@@ -387,6 +388,9 @@ struct Context {
     std::atomic_bool hasHeldBlock{};
     std::atomic_bool resetThreats{};
     std::int64_t lastThreatEvade{-20};
+    // Game-thread evidence only. A void cast request is not a started skill.
+    int pendingEvade{}, pendingCancel{};
+    std::int64_t cancelTick{};
     std::int64_t lastGameTick{-1};
     int lateTicks{};
     std::optional<int> perfectWindow;
@@ -526,6 +530,7 @@ void Log(Context& c, std::uint32_t level, std::string_view message) noexcept {
 }
 
 void ResetChiyo(Context& c) noexcept {
+    c.pendingCancel = 0;
     c.chiyoRotation.Reset();
     c.chiyoTimings.clear();
 }
@@ -699,6 +704,10 @@ struct ChiyoView {
         return f;
     }
 
+    void ObserveCancel(int skill) const noexcept {
+        c.pendingCancel = skill;
+        c.cancelTick = s.frame;
+    }
     bool Cast(int skill) const {
         int index{};
         try {
@@ -722,6 +731,9 @@ chiyo::ChargeMode RunChiyo(Context& c, n::Runtime& r, const Settings& settings,
     const auto before = c.chiyoRotation.Route().Stage();
     const auto mode = c.chiyoRotation.Tick({s, Number(r, info, c.bindings->skillFrame), tick},
         settings.chiyo, settings.chiyoSkill, view);
+    const auto confirmed = c.chiyoRotation.LastObservation();
+    if (confirmed == chiyo::Observation::EStarted || confirmed == chiyo::Observation::ZStarted)
+        cabbird::plugins::usage::Used(4);
     if (settings.logging) {
         const auto& route = c.chiyoRotation.Route();
         if (route.Stage() != before) {
@@ -1001,6 +1013,7 @@ void TrackAlerts(Context& c, n::Runtime& r, const Settings& settings,
             c.heldBlock.reset();
             c.hasHeldBlock.store(false);
         } else if (heroSkill == held.skill && heroSub == held.sub) {
+            if (!held.started) cabbird::plugins::usage::Used(32);
             held.started = true;
             if (rebound) held.opened = true;
             else if (held.opened && !r.Value<bool>(r.Invoke(t.blockHeld, nullptr, {&blockKey}))) {
@@ -1117,6 +1130,7 @@ void TrackAlerts(Context& c, n::Runtime& r, const Settings& settings,
                 if (evadeSkill <= 0) break;
                 int index{};
                 r.Invoke(b.follow, nullptr, {heroHandle, &evadeSkill, &index});
+                c.pendingEvade = evadeSkill;
                 c.lastThreatEvade = tick;
                 if (settings.logging) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO,
                     "unparryable hit evade enemy=" + std::to_string(alert.source) + " skill=" + std::to_string(skillId));
@@ -1356,6 +1370,7 @@ void TrackSkillMarkers(Context& c, n::Runtime& r, const Settings& settings,
             if (evadeSkill <= 0) continue;
             int sub{};
             r.Invoke(b.follow, nullptr, {heroHandle, &evadeSkill, &sub});
+            c.pendingEvade = evadeSkill;
             c.lastThreatEvade = tick;
             if (settings.logging) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "marker evade " + key);
         }
@@ -1391,6 +1406,7 @@ void TrackBulletMarkers(Context& c, n::Runtime& r, const Settings& settings,
             (busy && !settings.interrupt) || ParryProtects(c, settings, rebound, tick)) continue;
         int skill = evadeSkill, sub{};
         r.Invoke(c.bindings->follow, nullptr, {heroHandle, &skill, &sub});
+        c.pendingEvade = skill;
         c.lastThreatEvade = tick;
         if (settings.logging) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "bullet marker evade " + key);
     }
@@ -1540,6 +1556,7 @@ void TrackBullets(Context& c, n::Runtime& r, const Settings& settings,
             int index{};
             int skill = evadeSkill;
             r.Invoke(b.follow, nullptr, {heroHandle, &skill, &index});
+            c.pendingEvade = skill;
             c.lastThreatEvade = tick;
         }
         bullet.answered = true;
@@ -1635,6 +1652,7 @@ void DropDefense(Context& c) {
     { std::scoped_lock lock(c.alertMutex); c.alertCount = 0; }
     c.evadePolicy.Reset();
     c.witchTime = {};
+    c.pendingEvade = 0;
     c.lastThreatEvade = -20;
     ReseedThreats(c);
 }
@@ -1759,6 +1777,20 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
     }
     const bool needPlayer = settings.chiyo || s0 || settings.quickCharge || settings.logging || settings.autoParry || c.heldBlock;
     auto* currentPlayer = SkillState(r, b, s, prop, info, needPlayer);
+    if (c.pendingEvade && gameTick > c.lastThreatEvade) {
+        if (gameTick - c.lastThreatEvade > 6 || !defend || inKibo) c.pendingEvade = 0;
+        else if (s.cur == c.pendingEvade) {
+            cabbird::plugins::usage::Used(16);
+            c.pendingEvade = 0;
+        }
+    }
+    if (c.pendingCancel && gameTick > c.cancelTick) {
+        if (gameTick - c.cancelTick > 6 || !settings.chiyo || !chiyoHero) c.pendingCancel = 0;
+        else if (s.cur == c.pendingCancel) {
+            cabbird::plugins::usage::Used(2);
+            c.pendingCancel = 0;
+        }
+    }
     if (!settings.autoParry || inKibo) DropBlock(c, r, handle, s);
     auto mode = chiyo::ChargeMode::Normal;
     if (s0 && !inKibo) {
@@ -1781,6 +1813,8 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
     }
     if (settings.logging) TraceChanges(c, r, data, prop, info, s);
     auto hit = c.rotation.Tick(s, settings.faranta);
+    if (c.rotation.LastConfirmation() == easy_rotation::Rotation::Confirmation::Started)
+        cabbird::plugins::usage::Used();
     if (settings.logging) {
         using Confirmation = easy_rotation::Rotation::Confirmation;
         const auto result = c.rotation.LastConfirmation();
@@ -1885,6 +1919,7 @@ void Sample(Context& c, n::Runtime& r, const Settings& settings) {
     int index{};
     r.Invoke(b.follow, nullptr, {handle, &skillId, &index});
     c.evadePolicy.Requested(sample.tick);
+    c.pendingEvade = skillId;
     c.lastThreatEvade = sample.tick;
     if (settings.logging)
         Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "t=" + std::to_string(sample.tick) +
@@ -1963,6 +1998,9 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         { std::scoped_lock lock(c.mutex); settings = c.settings; }
         settings.logging = settings.logging && c.ui && c.ui->developer_mode_enabled &&
             c.ui->developer_mode_enabled(c.ui->user) != 0;
+        cabbird::plugins::usage::EnabledMask(63, std::uint16_t((settings.faranta ? 1 : 0) | (settings.chiyo ? 2 : 0) |
+            (settings.chiyoSkill ? 4 : 0) | (settings.quickCharge ? 8 : 0) |
+            ((settings.autoEvade || settings.autoParry) ? 16 : 0) | (settings.autoParry ? 32 : 0)));
         if (!settings.logging && !settings.autoParry) {
             c.observeAlerts.store(false);
             static_cast<void>(ReleaseAlertHook(c));
@@ -2271,6 +2309,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.easy-rotation"), StringView("Easy Rotation"), StringView("Cabbird / Compeador / ken1882 / qingsiweisan / CarolBicsi"),
-        StringView("1.2.3"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("1.2.4"), Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

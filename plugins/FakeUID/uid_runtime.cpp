@@ -1,3 +1,4 @@
+#include "../shared/activity_provider.hpp"
 #include "uid_runtime.hpp"
 #include "cabbird/sdk/il2cpp.hpp"
 #include "cabbird/sdk/cpp.hpp"
@@ -329,7 +330,10 @@ void TickBound(const Context& runtime) {
         it->last_written = desired;
         if (!ReadText(runtime, *it, text, current) || current != desired)
             reason = Tr("runtime.readback-mismatch", "Setter returned; text readback did not match");
-        else operation_succeeded = true;
+        else {
+            operation_succeeded = true;
+            cabbird::plugins::usage::Used(request.hide_prefix && !it->prefix.empty() ? 3 : 1);
+        }
     }
     Publish(reason, operation_succeeded);
 }

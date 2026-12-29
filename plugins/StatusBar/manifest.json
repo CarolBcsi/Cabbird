@@ -5,13 +5,14 @@
   "description": "A glass status bar with frame rate, 1% low, clock, memory load, CPU load, frequency and power, and GPU load, frequency, temperature and power.",
   "author": "b1ank / 1pineappleduck / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "entry": "plugin.dll",
   "api": { "major": 1, "minMinor": 0, "maxMinor": 0 },
   "games": ["ap"],
   "builds": ["ap-*"],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     { "id": "cabbird.ui", "minVersion": 1 },
     { "id": "cabbird.font", "minVersion": 1, "optional": true },
     { "id": "cabbird.texture", "minVersion": 1, "optional": true },
@@ -21,6 +22,7 @@
     { "id": "cabbird.core", "minVersion": 1, "optional": true }
   ],
   "capabilities": [
+    "ipc",
     "ui", "ui-font", "ui-texture", "ui-overlay", "ui-overlay-persistent", "configuration", "scheduler"
   ]
 }

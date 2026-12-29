@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include "../shared/activity_provider.hpp"
 #include "model.hpp"
 #include "cabbird/plugin_support/page_controls.hpp"
 #include "cabbird/plugin_support/responsive_list.hpp"
@@ -676,9 +677,10 @@ void confirmArrival(Context &c, const Player &p, Time now) {
         });
         if (!probe.atDestination(p) || (!found && scan.pending.partial))
             c.result = Result::Unverified;
-        else if (found)
+        else if (found) {
             c.result = Result::Confirmed;
-        else {
+            cabbird::plugins::usage::Used(2);
+        } else {
             c.misses[probe.target.key.id] = {probe.target, now + 60s};
             c.result = Result::Missing;
         }
@@ -791,6 +793,7 @@ void scanStep(Context &c, Runtime &r, Scene scene, const Player &p, int kind, Ti
     if (c.result == Result::Missing && c.misses.empty())
         c.result = Result::None;
     c.view.store(std::make_shared<View>(std::move(scan.pending)));
+    if (!c.recentUnits.empty()) cabbird::plugins::usage::Used();
     scan = {};
     c.next = Clock::now() + 8s;
     c.nextCheck = Clock::now() + 1s;
@@ -1181,12 +1184,13 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
           StringView(Id),
           StringView("Kibo Egg Scanner"),
           StringView("mowuwuwu / CarolBicsi"),
-          StringView("1.6.3"),
+          StringView("1.6.4"),
           load,
           start,
           stop,
           unload,
           update,
           draw};
+    cabbird::plugins::usage::Attach(*d);
     return sdk::Ok();
 }

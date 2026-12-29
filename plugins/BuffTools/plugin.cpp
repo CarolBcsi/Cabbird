@@ -1,5 +1,6 @@
 // Plugin origin: CarolBicsi.
 // Source: https://github.com/CarolBcsi/Cabbird/tree/8f31e29
+#include "../shared/activity_provider.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/plugin_support/ui_prefix.hpp"
 #include "cabbird/plugin_support/page_controls.hpp"
@@ -185,6 +186,7 @@ void NormalizeIds(std::vector<std::int32_t>& ids) {
 }
 void PublishSelection(Context& c) {
     c.desired.store(std::make_shared<const std::vector<std::int32_t>>(c.settings.enabled));
+    cabbird::plugins::usage::Enabled(!c.settings.enabled.empty());
     c.refresh.store(true);
 }
 
@@ -1006,6 +1008,8 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw, const CabbirdIl2CppApiV2* api) 
                         const bool owned = std::any_of(c.owned.begin(), c.owned.end(), [&](const OwnedElement& item) {
                             return SameOwner(item.owner, identity) && item.unique == observed.unique && item.config == effect.id;
                         });
+                        if (owned && effect.result == Result::Pending && observed.state == Result::Added)
+                            cabbird::plugins::usage::Used();
                         effect.result = observed.state == Result::Pending ? Result::Pending : (owned ? Result::Added : Result::Exists);
                         continue;
                     }
@@ -1014,6 +1018,7 @@ CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw, const CabbirdIl2CppApiV2* api) 
                         effect.result == Result::WrongTarget ||
                         now < effect.nextApply || appliedThisPoll) continue;
                     effect.result = Apply(c, runtime, identity, effect.id, handle, data, c.reading.rows);
+                    if (effect.result == Result::Added) cabbird::plugins::usage::Used();
                     effect.nextApply = now + std::chrono::seconds(2);
                     appliedThisPoll = true;
                     c.effectIndex = index + 1;
@@ -1585,7 +1590,8 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-        StringView("carolbicsi.buff-tools"), StringView("Buff Tools"), StringView("CarolBicsi"), StringView("1.0.4"),
+        StringView("carolbicsi.buff-tools"), StringView("Buff Tools"), StringView("CarolBicsi"), StringView("1.0.5"),
         Load, Start, Stop, Unload, Update, Draw};
+    cabbird::plugins::usage::Attach(*d);
     return Ok();
 }

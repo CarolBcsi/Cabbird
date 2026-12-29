@@ -1,4 +1,5 @@
 #pragma once
+#include "../shared/activity_provider.hpp"
 
 // Embedded from the Kibo Care plugin (io.github.yufermion.kibo-care 1.0.0,
 // AGPL-3.0-only, author YuFermion) so HomeAutomation can offer the care UI in its
@@ -520,6 +521,7 @@ void UpdateContext(Context& c) noexcept {
         }
 
         SyncHotkeys(c, settings);
+        cabbird::plugins::usage::Enabled(settings.enabled != 0, 4096);
 
         bool hotkeyPressed = false;
         if (!settings.enabled) {

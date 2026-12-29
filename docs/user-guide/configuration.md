@@ -110,7 +110,7 @@ Game=ap
 
 由宿主在首次扫描插件后创建/更新，Schema 见
 [`schemas/plugin-enablement.schema.json`](../../schemas/plugin-enablement.schema.json)。
-新插件沿用这份文件的 `defaultEnabled`。随包的蓝源日报默认启用，手动关闭后会保留你的选择。个人日报和社区上传可分别管理。奇波汇总默认匿名分享，抽卡和记忆拆封的自动分享需在蓝源日报单独开启。宿主对这个文件挂了文件监听，
+新插件沿用这份文件的 `defaultEnabled`。随包的蓝源日报默认启用，手动关闭后会保留你的选择。个人日报和社区上传可分别管理。新角色默认分享奇波、抽卡与记忆拆封的匿名汇总，手动关闭会保留。封禁相关的功能分类和具体功能汇总需在日报中另选。宿主对这个文件挂了文件监听，
 **改动会被热加载**（`src/plugin/plugin_manager.cpp` 的 `enablement_file_watcher_`）。
 
 ## 4. `plugin-repositories.json`

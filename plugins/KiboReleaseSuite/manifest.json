@@ -4,7 +4,7 @@
   "name": "Kibo Release & Home (2-in-1)",
   "author": "Cabbird / Sakuya / tiankongmax / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "entry": "plugin.dll",
   "description": "Inspect new arrivals and warehouse stats, preview releases with custom and home protections, lock or unlock pets, locate boxes and export inventory.",
   "api": {
@@ -20,6 +20,7 @@
   ],
   "loadPhase": "game-ready",
   "services": [
+    {"id": "cabbird.ipc", "minVersion": 1, "optional": true},
     {
       "id": "cabbird.core",
       "minVersion": 1
@@ -63,6 +64,7 @@
     }
   ],
   "capabilities": [
+    "ipc",
     "ui",
     "ui-window",
     "configuration",

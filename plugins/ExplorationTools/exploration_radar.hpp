@@ -1,4 +1,5 @@
 #pragma once
+#include "../shared/activity_provider.hpp"
 #include "exploration_report.hpp"
 #include "cabbird/plugin_support/native_reply.hpp"
 
@@ -46,6 +47,7 @@ public:
                     {"completed", false}, {"active", true}, {"area_id", Area(a, point)}, {"x", point.x}, {"y", point.y}, {"z", point.z}});
             }
             rows_ = std::move(rows); reply_.Reset(a.r);
+            cabbird::plugins::usage::Used(64);
         } catch (...) { reply_.Reset(a.r); throw; }
     }
     // includeLive: whether the living kibo and monsters of the scene go into the returned
