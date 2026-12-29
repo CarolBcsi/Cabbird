@@ -423,7 +423,7 @@ int Run() {
             const auto fields=web::planner::Fields(plan.mode);
             if (fields.empty() || fields.size()>plan.values.size() || params.count("calc")>1) throw InvalidRequest{};
             params.erase("calc");
-            if (plan.mode=="hatch" || plan.mode=="sell" || plan.mode=="train") {
+            if (plan.mode=="hatch" || plan.mode=="sell" || plan.mode=="train" || plan.mode=="make" || plan.mode=="tech") {
                 for (auto it=params.begin();it!=params.end();) {
                     const auto& [key,text]=*it;
                     if (!key.starts_with("bag")) {++it;continue;}
@@ -432,7 +432,7 @@ int Run() {
                     if (!text.empty()) {
                         const int amount=ParseNumber(text,0,plan.mode=="hatch"?10000:100000000);
                         if (amount) plan.stock.emplace(id,amount);
-                        if (plan.stock.size()>(plan.mode=="sell"?64u:plan.mode=="train"?160u:512u)) throw InvalidRequest{};
+                        if (plan.stock.size()>(plan.mode=="sell"?64u:plan.mode=="train"?160u:plan.mode=="make"?80u:plan.mode=="tech"?256u:512u)) throw InvalidRequest{};
                     }
                     it=params.erase(it);
                 }
@@ -470,11 +470,12 @@ int Run() {
             ValidateSearchTerm(within);
             params.erase("within");
         }
-        const auto entry = params.count("entry") ? ParseNumber(req.get_param_value("entry"), 1, 999999999) : 0;
+        const auto entry = params.count("entry") ? ParseNumber(req.get_param_value("entry"), 1,
+            book=="life" && collection=="gather" ? 2000000000:999999999) : 0;
         static constexpr std::array books{"kibo","hero","anima","egg","talent","factor","item","gear",
                                           "codes","guides","sources","tools","all","achieve","field","map","team","build","home",
                                           "stage","food","reading","blessing","trade","ranch","farm","work","study",
-                                          "tutorial","enemy","vehicle"};
+                                          "tutorial","enemy","vehicle","life"};
         if (std::find(books.begin(), books.end(), book) == books.end() ||
             (!edition.empty() && edition != "zh-CN" && edition != "zh-TW" &&
              edition != "ja-JP" && edition != "en-US")) throw InvalidRequest{};
@@ -492,7 +493,9 @@ int Run() {
         } else if (params.count("site") || params.count("topic") || params.count("original")) throw InvalidRequest{};
         if (book=="tools" && (entry || !reference.empty() || !collection.empty())) throw InvalidRequest{};
         const bool field=book=="field";
-        const bool validList=web::journey::Supports(book) ? collection=="wiki" || collection=="guide" :
+        if (book=="life" && ((entry && collection.empty()) || !reference.empty())) throw InvalidRequest{};
+        const bool validList=book=="life" ? web::life::Section(collection)!=web::life::Count :
+            web::journey::Supports(book) ? collection=="wiki" || collection=="guide" :
             field ? collection=="kibo" || collection=="item" || collection=="egg" || collection=="place" :
             book=="team" ? collection=="lead" || collection=="full" || collection=="partner" :
             book=="home" ? collection=="staff" || collection=="job" || collection=="priority" :
@@ -512,10 +515,12 @@ int Run() {
             (book!="team" && book!="build" && book!="home"))) throw InvalidRequest{};
         params.erase("via");
         int pick{};
+        bool allLifeSections=false;
         if (params.count("pick")) {
             auto value=req.get_param_value("pick");
             const bool across=value.starts_with('a');
-            if (across) value.erase(0,1);
+            allLifeSections=book=="life" && value.starts_with('l') && req.has_param("q");
+            if (across || allLifeSections) value.erase(0,1);
             if (!entry && reference.empty()) throw InvalidRequest{};
             pick=ParseNumber(value,1,across ? 4 : 240000)*(across ? -1 : 1);
             params.erase("pick");
@@ -560,6 +565,7 @@ int Run() {
         f.book = book;
         f.entry = entry;
         f.atlasPick=pick;
+        f.allLifeSections=allLifeSections;
         f.achievementPoints=achievementPoints;
         f.badgeProgress=done;f.badgePace=pace;
         f.studyFrom=level;f.studyTo=goal;f.studyEarned=progress;

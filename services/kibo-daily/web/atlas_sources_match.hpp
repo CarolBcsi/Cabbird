@@ -33,6 +33,7 @@ struct Link {
     Text words;
     std::size_t group{};
     int material{};
+    life::Key manual{life::Count,0};
 };
 using Entity=std::pair<View,int>;
 struct Matches {
@@ -213,6 +214,18 @@ inline void PreviewLineups(Book& book) {
 // equipment planner. A sitemap should not trigger another per-page download.
 inline const Note* CatalogNote(const Directory& d,Matches& dst,const Site& site,
                                const Page& page,View local,Entity id) {
+    if (site.key=="nod") {
+        const auto key=life::Lookup(local);
+        const auto& book=d.lifeGuide[0];
+        const auto* row=book ? book->Find(key) : nullptr;
+        if (!row) return nullptr;
+        Note n;
+        n.title=row->name;
+        n.fields.emplace_back("catalogId",std::to_string(key.second));
+        if (!row->description.empty() && row->description.size()<=540)
+            n.fields.emplace_back("attribute",row->description);
+        return &dst.combined.emplace(std::pair<View,View>{site.key,page.path},std::move(n)).first->second;
+    }
     if (site.key!="ennead") return nullptr;
     const bool jp=page.language=="ja";
     const std::size_t lang=jp?1u:0u;
@@ -512,6 +525,15 @@ inline void Connect(Directory& d) {
                     else match={page.topic,jp->second};
                 }
             }
+            auto key=site->key=="nod" ? life::Lookup(subject) : life::Key{life::Count,0};
+            // Cross the inventory boundary only through an explicit item
+            // relation. A number in the production/quest tree isn't an item.
+            if (key.first!=life::Count) {
+                auto* record=d.lifeGuide[0]?d.lifeGuide[0]->Find(key):nullptr;
+                match={};
+                if (record && record->item) match={"item",record->item};
+                if (!record) key={life::Count,0};
+            }
             const Object* obj=nullptr;
             if (auto it=result->objects.find(match);it!=result->objects.end()) obj=&it->second;
             if (!note) note=CatalogNote(d,*result,*site,page,subject,match);
@@ -520,7 +542,11 @@ inline void Connect(Directory& d) {
                 text+=" "+SearchText(note->title);
                 for (const auto& [name,value]:note->fields) text+=" "+SearchText(name)+" "+SearchText(value);
             }
-            result->links.push_back({site,&page,obj,note,std::move(text)});
+            if (key.first!=life::Count) {
+                for (const auto& vol:d.lifeGuide)
+                    if (auto* rec=vol?vol->Find(key):nullptr) text+=" "+SearchText(rec->name);
+            }
+            result->links.push_back({site,&page,obj,note,std::move(text),0,0,key});
         }
     }
     std::stable_sort(result->links.begin(),result->links.end(),[](const auto& a,const auto& b){
@@ -549,7 +575,7 @@ inline void Connect(Directory& d) {
         return LabelKey{link.page->topic,link.page->language,link.note?View(link.note->title):View{}};
     };
     for (auto& link:result->links) {
-        if (link.object || !link.note) continue;
+        if (link.object || !link.note || link.manual.first!=life::Count) continue;
         auto key=label(link);
         if (!One(key[0],{"item","factor","food","egg","anima","gear","kibo","hero"}) || key[2].empty()) continue;
         if (!seen.insert({key[0],key[1],key[2],link.site->key}).second) ambiguous.insert(key);

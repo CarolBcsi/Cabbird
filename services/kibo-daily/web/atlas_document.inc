@@ -329,6 +329,8 @@
             "角色和灵子的累计进度分开算。填入目标和已有资源，查看按上限估算的缺口，再到抽卡日报核对本服观测结果。",
             "角色和靈子的累計進度分開算。填入目標和已有資源，依上限估算差額，再到抽卡日報核對本服觀測結果。",
             "キャラとアニマの累計は別々です。目標と手持ちから天井までの不足分を計算し、ガチャ日報で同じサーバーの集計を確認できます。") : GuideLead(d);
+        if (d.source && d.source->manual.first!=web::life::Count && LifeBook() && LifeBook()->Find(d.source->manual))
+            return out+"</p>"+LifeDetails(d.source->manual,true)+"</header>";
         out+="</p><h2>"+d.title+"</h2>";
         if (tools.book=="map" && !tools.survey.course.empty())
             out+="<nav class=atlas-links>"+Choice(KrTrip(tools.survey.course),

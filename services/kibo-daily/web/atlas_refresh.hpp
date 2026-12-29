@@ -9,6 +9,7 @@
 #include "atlas_fieldbook_read.hpp"
 #include "atlas_workshop_read.hpp"
 #include "atlas_handbook_read.hpp"
+#include "atlas_life_read.hpp"
 
 #include <chrono>
 #include <iostream>
@@ -22,6 +23,7 @@ inline void SaveCatalog(Value& cache,const Directory& d) {
     cache["library"]=library::Save(d.library);
     cache["growth"]=growth::Save(d.growth);
     cache["handbooks"]=handbook::Save(d.handbooks);
+    cache["lifeGuide"]=life::Save(d.lifeGuide);
     cache["field"]=world::Save(d.world);
     cache["maps"]=explore::Save(d.maps);
     cache["honors"]=honors::Save(d.honors);
@@ -40,6 +42,7 @@ inline bool RestoreCatalog(Directory& d,const Value& cache) {
     const bool books=cache.contains("library") && library::Restore(d.library,cache.at("library"));
     const bool growths=cache.contains("growth") && growth::Restore(d.growth,cache.at("growth"));
     if (cache.contains("handbooks")) handbook::Restore(d.handbooks,cache.at("handbooks"));
+    if (cache.contains("lifeGuide")) life::Restore(d.lifeGuide,cache.at("lifeGuide"));
     if (cache.contains("honors")) honors::Restore(d.honors,cache.at("honors"));
     if (cache.contains("battles")) battle::Restore(d.battles,cache.at("battles"));
     if (cache.contains("fieldbooks")) fieldbook::Restore(d.fieldbooks,cache.at("fieldbooks"));
@@ -89,7 +92,8 @@ inline bool MissingDetails(const Directory& d,bool jp) {
     const auto& eggs=d.library.game[jp][library::Egg];
     const auto& growths=d.growth.volumes[jp];
     return !eggs || !eggs->hatch || eggs->hatch->rules.empty() || !growths || growths->prizes.empty() ||
-        !growth::HasMedals(*growths) || !d.battles[jp] || !d.handbooks[jp];
+        !growth::HasMedals(*growths) || !d.battles[jp] || !d.handbooks[jp] || !d.lifeGuide[jp] ||
+        d.lifeGuide[jp]->version!=d.revisions[jp].version;
 }
 
 // Add newly supported details to a still-current volume without repeating
@@ -152,7 +156,10 @@ inline void RefreshTables(Directory& d,bool japanese,Fetcher& fetch,std::stop_to
     if (stop.stop_requested() || !version || version<revision.version) return;
     const bool same=version>0 && revision.version==version && now>=revision.downloaded &&
                     now-revision.downloaded<7*86400;
-    if (same && !MissingDetails(d,japanese)) return;
+    const auto& manual=d.lifeGuide[japanese];
+    const bool needManual=!manual || manual->version!=version ||
+                          manual->downloaded>now || now-manual->downloaded>=7*86400;
+    if (same && !needManual && !MissingDetails(d,japanese)) return;
 
     auto load=[&](std::string_view table) {
         if (stop.stop_requested()) return std::string{};
@@ -161,8 +168,19 @@ inline void RefreshTables(Directory& d,bool japanese,Fetcher& fetch,std::stop_to
         return fetch(url.c_str(),large ? 18000L : 9000L,(large ? 10 : 3)*1024*1024);
     };
     Directory next=d;
+    auto refreshManual=[&](auto& read){
+        if (!needManual || stop.stop_requested()) return;
+        if (!life::Update(next.lifeGuide,japanese,version,now,read)) {
+            std::cerr<<"Catalog "<<dir<<": retaining previous life guide.\n";
+            return;
+        }
+        const auto& book=*next.lifeGuide[japanese];
+        std::cerr<<"Catalog "<<dir<<": life guide "<<book.records.size()<<" entries, "
+                 <<book.formulas.size()<<" recipes.\n";
+    };
     if (same) {
         const bool ok=ExtendDetails(next,japanese,load);
+        refreshManual(load);
         if (!stop.stop_requested() && TableVersion(fetch((base+"version.json").c_str(),4000L,4096),dir)==version) {
             d=std::move(next);
             std::cerr<<"Catalog "<<dir<<(ok ? ": added regional details.\n" : ": retaining unavailable details.\n");
@@ -203,6 +221,7 @@ inline void RefreshTables(Directory& d,bool japanese,Fetcher& fetch,std::stop_to
     const bool fighters=battle::Update(next.battles,japanese,table);
     if (stop.stop_requested()) return;
     const bool manuals=handbook::Update(next.handbooks,japanese,table);
+    refreshManual(table);
     if (stop.stop_requested() || TableVersion(fetch((base+"version.json").c_str(),4000L,4096),dir)!=version)
         return;
     if (labels && pets && cast && books && growths && (fighters || !d.battles[japanese]) &&

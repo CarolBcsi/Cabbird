@@ -135,7 +135,8 @@ inline View Topic(View path) {
     if (One(group,{"library","readings","letters"})) return "reading";
     if (One(group,{"materials","items","items-extra","sell-goods"})) {
         if (has("/kibo-egg-")) return "egg";
-        if (has("/accessory-")) return "gear";
+        if (has("/accessory-") || has("/forge-")) return "gear";
+        if (has("/crop-")) return "home";
         if (has("/soulessence-")) return "anima";
         if (has("/food-") || has("/cookbook-")) return "food";
         return "item";

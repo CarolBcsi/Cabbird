@@ -53,6 +53,7 @@ struct Filter {
     int badgeProgress{-1},badgePace{};
     int achievementPoints{-1}; // optional comparison against published milestones
     int atlasPick{}; // 1-based position in a paged list, negative for cross-category search.
+    bool allLifeSections{}; // Back link from a typed result to the whole handbook.
     int entry{};
     bool notices{}; // Community bulletin page, never an observation source.
     std::string language{"zh-CN"};

@@ -53,6 +53,16 @@ inline constexpr std::array training{
     Input{"h1",0,0,199999},Input{"h2",0,0,199999},Input{"h3",0,0,199999},
     Input{"first",1,1,12},Input{"last",6,1,12},Input{"scope",0,0,2}
 };
+inline constexpr std::array production{
+    Input{"recipe",1000001,1,999999999},Input{"method",6,0,15},Input{"quantity",1,1,1000000},
+    Input{"directed",0,0,1},Input{"deep",0,0,1},Input{"opt1",0,0,64},Input{"opt2",0,0,64},
+    Input{"opt3",0,0,64},Input{"opt4",0,0,64},Input{"opt5",0,0,64},Input{"opt6",0,0,64},
+    Input{"opt7",0,0,64},Input{"opt8",0,0,64}
+};
+inline constexpr std::array research{
+    Input{"goal",0,0,999999999},Input{"goal2",0,0,999999999},Input{"goal3",0,0,999999999},
+    Input{"have",0,0,999999999}
+};
 inline constexpr std::array experience{
     Input{"startlv",30,1,999},Input{"endlv",40,1,999},Input{"xpnow",0,0,999999999},
     Input{"needxp",0,0,999999999},Input{"xp4",0,0,9999999},Input{"xp3",0,0,9999999},
@@ -70,6 +80,8 @@ inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="sell") return market;
     if (mode=="train") return training;
     if (mode=="xp") return experience;
+    if (mode=="make") return production;
+    if (mode=="tech") return research;
     return {};
 }
 struct Model {

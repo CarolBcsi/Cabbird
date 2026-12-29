@@ -2008,6 +2008,67 @@ R"atlas(
 #post .atlas .lab-slots section{align-items:center;text-align:center;font-size:.95em;padding-inline:.28em}
 #post .atlas .lab-party .fill-actions{gap:.35em 1em}}
 
+)atlas"
+R"atlas(
+#post .life-directory {padding-bottom:.6rem;border-bottom:1px solid var(--rule)}
+#post .life-chapters {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 2.4rem}
+#post .life-chapters>section {padding:.9rem 0;border-bottom:1px dotted var(--rule)}
+#body-wrap #post .life-chapters h3 {margin:0 0 .35em}
+#post .life-chapters h3 a {display:flex;justify-content:space-between;align-items:baseline;gap:.5em}
+#body-wrap #post .life-chapters h3 a img {width:42px;height:42px;display:inline-block;vertical-align:middle;margin:0 .45em 0 0;object-fit:contain}
+#body-wrap #post .life-chapters h3 a {align-items:center;min-height:44px}
+#post .life-chapters small {font-weight:500;font-size:.78em;font-variant-numeric:tabular-nums}
+#body-wrap #post .atlas .life-chapters nav {gap:.1em .8em;font-size:.9em;margin:0}
+#post .life-intro {display:flex;gap:.9em;align-items:center;margin-block:1.35em .6em;scroll-margin-top:5rem}
+#body-wrap #post .life-intro :is(h2,h3,p) {margin:0;line-height:1.6}
+#post .life-intro img {object-fit:contain;max-width:24%;height:auto}
+#post .life-spec dl {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:.1rem 2rem;margin:1rem 0}
+#post .life-spec dl>div {display:flex;align-items:center;justify-content:space-between;gap:.8rem;padding:.65rem 0;border-bottom:1px dotted var(--rule)}
+#post .life-spec dd .atlas-links {justify-content:flex-end;gap:0 .8em;font-size:.9em}
+#post .life-spec dt {flex-shrink:0;max-width:40%;color:var(--efu-secondtext);font-weight:400}
+#post .life-spec dd {margin:0;text-align:right;font-variant-numeric:tabular-nums}
+#post .life-parts {display:flex;align-items:baseline;gap:.7rem 1.2rem;flex-wrap:wrap}
+#post .life-parts span {font-variant-numeric:tabular-nums}
+#post .life-hint {color:var(--accent-ink);font-size:.96em}
+#post .life-star p {font-variant-numeric:tabular-nums}
+#body-wrap #post .life-planner .tool-form fieldset>div {grid-template-columns:repeat(auto-fit,minmax(min(100%,196px),1fr));align-items:end}
+#body-wrap #post .life-planner .life-picker fieldset>div {grid-template-columns:minmax(0,1fr) auto;align-items:end}
+#body-wrap #post .life-planner .life-form :is(.life-check,.life-route label) {display:flex;align-items:center;gap:.5em;min-height:44px;cursor:pointer;line-height:1.4}
+#body-wrap #post .atlas form.life-form input[type=checkbox] {width:1.2rem;height:1.2rem;accent-color:var(--accent-ink);padding:0;margin:0;appearance:auto;flex:none}
+#body-wrap #post .life-route {padding:0;list-style:none;counter-reset:step}
+#body-wrap #post .life-route li {list-style:none;display:grid;position:relative;padding:.8em 0;grid-template-columns:2em minmax(0,1fr) auto;gap:.8em;align-items:center;counter-increment:step}
+#body-wrap #post .life-route li::before {content:counter(step,decimal-leading-zero);position:static;line-height:2;width:2em;height:2em;font-size:.95em;font-weight:650;transform:none;color:var(--accent-ink);background:var(--wash);border-radius:50%;text-align:center}
+#post .life-route li:not(:last-child)::after {content:"";position:absolute;top:calc(50% + 1.1em);height:calc(50% - 1.1em);left:.95em;border-left:1px dashed var(--rule)}
+#post .life-route li+li {border-top:1px dotted var(--rule)}
+#post .life-route small {color:var(--accent-ink);white-space:nowrap;margin-left:.8em}
+#post .life-route .done strong {font-weight:450}
+#post .life-route li>div>span {display:block;font-size:.88em;color:var(--efu-secondtext)}
+#body-wrap #post .tool-form>.life-cost {display:block;margin:1em 0;font-variant-numeric:tabular-nums}
+#post .life-cost>div {display:grid;grid-template-columns:minmax(0,2fr) 1fr 1.25fr 1fr 1fr;gap:.7em;align-items:center;padding:.75em 0;border-bottom:1px solid var(--rule);overflow-wrap:anywhere}
+#post .life-cost :is(.life-head,.life-line)>:not(:first-child) {text-align:center}
+#post .life-cost.direct>div {grid-template-columns:minmax(0,2fr) 1fr 1.25fr 1fr}
+#body-wrap #post .life-cost.direct>div>:nth-child(4) {display:none}
+#body-wrap #post .life-form .budget-result h3 span {white-space:nowrap}
+#post .life-cost .life-head {font-size:.91em;color:var(--efu-secondtext)}
+#post .life-cost .life-line>div {display:flex;flex-direction:column;align-items:flex-start;gap:.2em}
+#post .life-cost strong {color:var(--accent-ink)}
+#body-wrap #post :is(.life-spec,.life-line) a img {display:inline-block;width:34px;height:34px;object-fit:contain;vertical-align:middle;margin:0 .45em 0 0}
+@media(max-width:760px) {
+ #post .life-chapters {grid-template-columns:minmax(0,1fr)}
+ #post .life-cost .life-head {display:none}
+ #post .life-cost .life-line {grid-template-columns:1fr 1.45fr 1fr 1fr;gap:.35rem}
+ #post .life-cost.direct .life-line {grid-template-columns:1fr 1.6fr 1fr}
+ #post .life-form .budget-result h3 {font-size:1.14em}
+ #post .life-line>div {grid-column:1/-1}
+ #post .life-line [data-col]::before {content:attr(data-col);display:block;color:var(--efu-secondtext);font-size:.8rem;font-weight:400;line-height:1.5}
+ #body-wrap #post .life-cost .life-line [data-col] {display:grid;grid-template-rows:auto 2.8rem;align-items:center;gap:.2rem;line-height:1.15}
+ #body-wrap #post .atlas form.life-form .life-line input {padding:.25em}
+ #body-wrap #post .life-route li {gap:.5em}
+}
+@media(max-width:460px) {
+ #body-wrap #post .life-planner .life-picker fieldset>div {grid-template-columns:minmax(0,1fr)}
+ #post .life-route small {display:block;margin:0}
+}
 )atlas";
 
 } // namespace kibo::web

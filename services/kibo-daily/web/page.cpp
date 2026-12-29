@@ -443,11 +443,11 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
         url+="&amp;calc="+Encode(f.plan.mode);
         const auto inputs=web::planner::Fields(f.plan.mode);
         if (f.plan.calculated) for (std::size_t i=0;i<inputs.size();++i) {
-            if (i && (f.plan.mode=="squad" || f.plan.mode=="duel" || f.plan.mode=="mount" || f.plan.mode=="sell") &&
+            if (i && (f.plan.mode=="squad" || f.plan.mode=="duel" || f.plan.mode=="mount" || f.plan.mode=="sell" || f.plan.mode=="make" || f.plan.mode=="tech") &&
                 inputs[i].initial==f.plan.values[i]) continue;
             url+="&amp;"s+inputs[i].key+"="+to_string(f.plan.values[i]);
         }
-        if (f.plan.mode=="hatch" || f.plan.mode=="sell" || f.plan.mode=="train") for (auto [id,count]:f.plan.stock)
+        if (f.plan.mode=="hatch" || f.plan.mode=="sell" || f.plan.mode=="train" || f.plan.mode=="make" || f.plan.mode=="tech") for (auto [id,count]:f.plan.stock)
             url+="&amp;bag"+to_string(id)+"="+to_string(count);
     }
     if (keep && book==f.book && book=="sources") {
@@ -478,7 +478,7 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
     if (keep && book==f.book && book=="study" && !f.reference.empty() && f.studyFrom && f.studyTo)
         url+="&amp;lv="+to_string(f.studyFrom)+"&amp;target="+to_string(f.studyTo)+"&amp;earned="+to_string(f.studyEarned);
     if (keep && book==f.book && f.atlasPick && (id || !f.reference.empty()))
-        url+="&amp;pick="+string(f.atlasPick<0?"a":"")+to_string(std::abs(f.atlasPick));
+        url+="&amp;pick="+string(f.atlasPick<0?"a":book=="life" && f.allLifeSections?"l":"")+to_string(std::abs(f.atlasPick));
     if (keep && book=="sources" && !f.reference.empty() && !f.within.empty())
         url += "&amp;within="+Encode(f.within);
     if (keep && !f.q.empty()) url += "&amp;q=" + Encode(f.q);

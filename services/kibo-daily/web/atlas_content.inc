@@ -5,6 +5,7 @@
         if (f.book=="tutorial") return Tutorials();
         if (f.book=="enemy") return Foes();
         if (f.book=="vehicle") return Vehicles();
+        if (f.book=="life") return LifeGuide();
         if (f.book=="field") return Fields();
         if (f.book=="map") return Explore();
         if (f.book=="codes") return web::codes::Render(data.codes,f.region,language,f.q);
@@ -21,14 +22,14 @@
         for (auto topic : {library::Egg,library::Talent,library::Factor,library::Item,library::Gear})
             out+=BookRows(topic);
         for (auto book:{"stage","food","reading","trade","ranch","blessing","farm","work","study"}) out+=Journeys(book);
-        out+=Badges()+Tutorials()+Foes()+Vehicles()+SearchPlans()+ReadRoom(true);
+        out+=Badges()+Tutorials()+Foes()+Vehicles()+LifeGuide()+SearchPlans()+ReadRoom(true);
         if (!query.empty()) out+=SourceEntry();
         return out.empty() ? Empty() : out;
     }
     string ReturnPath() const {
         auto list=f;
         list.reference.clear();
-        if (journey::Supports(f.book)) list.collection.clear();
+        if (journey::Supports(f.book) || (f.book=="life" && f.allLifeSections)) list.collection.clear();
         list.entry=0;
         list.atlasPick=0;
         if (f.atlasPick<0) {

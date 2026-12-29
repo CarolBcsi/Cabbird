@@ -9,6 +9,7 @@ namespace combat=web::battle;
 namespace toolbox=web::planner;
 namespace journey=web::journey;
 namespace exchange=web::exchange;
+namespace life=web::life;
 using web::Directory;
 
 struct AtlasView {
@@ -57,6 +58,7 @@ struct AtlasView {
         if (key=="team") return say("配队","組隊","編成");
         if (key=="build") return say("配装","配裝","装備例");
         if (key=="home") return say("家园","家園","ホーム");
+        if (key=="life") return say("生活手册","生活手冊","生活ガイド");
         if (key=="guides") return say("攻略","攻略","攻略");
         if (key=="sources") return say("资料站","資料站","資料室");
         if (key=="news") return say("动态","動態","お知らせ");
@@ -85,7 +87,7 @@ struct AtlasView {
 #include "atlas_finder.inc"
     static constexpr std::array sections{"kibo","hero","team","build","anima","blessing",
                                           "egg","factor","gear","study","talent",
-                                          "home","work","farm","food","trade","ranch",
+                                          "home","work","farm","food","trade","ranch","life",
                                           "field","item","vehicle","enemy","stage","achieve","reading","tutorial","codes","map","tools","guides","sources","all"};
     Bookmarks Neighbors() const {
         const auto index=std::find(sections.begin(),sections.end(),f.book)-sections.begin();
@@ -107,7 +109,7 @@ struct AtlasView {
         // including when scripts are off or the browser restores a tab.
         const std::array names{say("伙伴","夥伴","仲間"),say("养成","養成","育成"),
             say("家园","家園","農園"),say("探索","探索","探索"),say("攻略","攻略","攻略"),say("全部","全部","一覧")};
-        constexpr std::array<std::size_t,6> begin{0,6,11,17,24,sections.size()};
+        constexpr std::array<std::size_t,6> begin{0,6,11,18,25,sections.size()};
         string shelves;
         for (std::size_t i=0;i<names.size();++i) {
             auto id="shelf-"+to_string(i);
@@ -136,8 +138,8 @@ struct AtlasView {
             next.region=region;
             next.page=1;
             if (next.edition.empty()) {
-                if (f.book!="field" && f.book!="achieve" && !Strategy()) next.collection.clear();
-                next.reference.clear();
+                if (f.book!="field" && f.book!="achieve" && f.book!="life" && !Strategy()) next.collection.clear();
+                if (f.book!="sources") next.reference.clear();
             }
             out+=Choice(AtlasUrl(next,f.book,f.entry,true),Realm(next),f.region==region);
         }
@@ -279,7 +281,7 @@ struct AtlasView {
         auto hash=detail.find('#');
         if (hash!=string::npos && (detail.find("&amp;entry=")!=string::npos ||
             detail.find("&amp;ref=")!=string::npos))
-            detail.insert(hash,string("&amp;pick=")+(f.book=="all" ? "a" : "")+to_string(i+1));
+            detail.insert(hash,string("&amp;pick=")+(f.book=="all" ? "a" : f.book=="life" && f.collection.empty() && !f.q.empty()?"l":"")+to_string(i+1));
         return "<a class=atlas-card id=hit-"+string(key)+"-"+to_string(i+1)+" href=\""+detail+"\"";
     }
     string RankFamily(const std::vector<Card>& rows,std::size_t begin,std::size_t end) const {
@@ -363,6 +365,8 @@ struct AtlasView {
 #include "atlas_reading.inc"
 #include "atlas_tools.inc"
 #include "atlas_explore_view.inc"
+#include "atlas_life_view.inc"
+#include "atlas_recipe_view.inc"
 #include "atlas_sources_view.inc"
 #include "atlas_handbook_view.inc"
 #include "atlas_content.inc"

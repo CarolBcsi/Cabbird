@@ -178,6 +178,8 @@
             tools+=shortcut("squad",SquadName())+shortcut("train",TrainName());
         if (includes("ファイト")) tools+=shortcut("duel",DuelName());
         if (includes("売値") || includes("生産")) tools+=shortcut("sell",SaleTitle())+Choice(Link("work"),Label("work")+" →",false);
+        if (includes("ステラカード")) tools+=Choice(LifeUrl({life::Card,0}),LifeSection(life::Card)+" →",false)+shortcut("make",MakeName());
+        if (includes("生産")) tools+=Choice(LifeUrl({life::Crop,0}),LifeSection(life::Crop)+" →",false)+shortcut("tech",ResearchName());
         if (includes("出現") || includes("日課")) tools+=Choice(MapTarget(),Label("map")+" →",false);
         if (!tools.empty()) out+="<nav class=atlas-links>"+tools+"</nav>";
         auto term=web::heroes::detail::Fold(f.within);

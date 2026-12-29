@@ -605,10 +605,11 @@ class Index {
                     RefreshField(*next,Fetch,stop);
                 }
                 if (stop.stop_requested()) return;
-                if (full || details || journeyChanged || (tables && next->revisions!=previous->revisions))
+                if (full || details || journeyChanged || next->lifeGuide!=previous->lifeGuide || (tables && next->revisions!=previous->revisions))
                     sources::Connect(*next);
                 if (!links && (!maps || next->maps.editions!=previous->maps.editions) && (!tables || next->revisions!=previous->revisions ||
                     journeyChanged || next->handbooks!=previous->handbooks || next->fieldbooks!=previous->fieldbooks ||
+                    next->lifeGuide!=previous->lifeGuide ||
                     MissingDetails(*next,false)!=MissingDetails(*previous,false) ||
                     MissingDetails(*next,true)!=MissingDetails(*previous,true))) Save(*next);
                 std::lock_guard guard(mutex_);

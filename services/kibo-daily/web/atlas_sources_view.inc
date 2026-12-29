@@ -576,10 +576,11 @@
     }
     string RelatedSources() const {
         int id=f.book=="reading"?readings::Number(f.reference):f.entry;
-        if (!id || !data.matches) return {};
-        auto* target=data.matches->Get(f.book,id);
-        if (!target) return {};
-        auto related=LabBacklinks(*target);
+        if (!id) return {};
+        auto related=LifeRelations(f.book,id);
+        auto* target=data.matches?data.matches->Get(f.book,id):nullptr;
+        if (!target) return related;
+        related+=LabBacklinks(*target);
         auto preset=readings::One(target->book,{"hero","anima","kibo"})?TeamShelf(nullptr,id):""s;
         if (target->articles.empty()) return preset+related;
         string items;
@@ -630,6 +631,8 @@
         return string(it->second[lang]);
     }
     string SourceTitle(const readings::Link& link) const {
+        if (link.manual.first!=web::life::Count && LifeBook() && LifeBook()->Find(link.manual))
+            return Escape(LifeName(link.manual));
         auto material=LocalMaterial(link.material);
         if (!material.empty()) return Escape(material);
         if (auto* obj=link.object) {

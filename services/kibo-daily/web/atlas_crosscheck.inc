@@ -7,7 +7,7 @@
         std::map<Label,int> ranks;
         for (auto index:subject.articles) {
             auto& row=data.matches->links[index];
-            if (!row.note) continue;
+            if (!row.note || row.manual.first!=life::Count) continue;
             int rank=ReadingPriority(row.page->language);
             for (auto& [key,_]:row.note->fields) {
                 auto [it,added]=ranks.emplace(Label{row.site->key,key},rank);
@@ -23,7 +23,7 @@
         std::map<std::pair<string,string>,size_t> seen;
         for (auto index:subject.articles) {
             auto& row=data.matches->links[index];
-            if (!row.note) continue;
+            if (!row.note || row.manual.first!=life::Count) continue;
             for (auto& [key,value]:row.note->fields) {
                 if (key=="eventStart" || key=="eventEnd" || ranks.at({row.site->key,key})!=ReadingPriority(row.page->language)) continue;
                 // Keep signs and decimals. In particular, never use full-text

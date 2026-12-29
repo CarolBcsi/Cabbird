@@ -101,6 +101,8 @@
             Choice(ToolAddress("squad"),SquadName(),f.plan.mode=="squad")+
             Choice(ToolAddress("train"),TrainName(),f.plan.mode=="train")+
             Choice(ToolAddress("xp"),ExperienceName(),f.plan.mode=="xp")+
+            Choice(ToolAddress("make"),MakeName(),f.plan.mode=="make")+
+            Choice(ToolAddress("tech"),ResearchName(),f.plan.mode=="tech")+
             Choice(ToolAddress("duel"),DuelName(),f.plan.mode=="duel")+
             Choice(ToolAddress("mount"),RidingTitle(),f.plan.mode=="mount")+
             Choice(ToolAddress("sell"),SaleTitle(),f.plan.mode=="sell")+
@@ -111,6 +113,8 @@
         if (f.plan.mode=="squad") return ToolNav()+SquadPlanner();
         if (f.plan.mode=="train") return ToolNav()+Catchup();
         if (f.plan.mode=="xp") return ToolNav()+CrystalEstimate();
+        if (f.plan.mode=="make") return ToolNav()+ProductionPlan();
+        if (f.plan.mode=="tech") return ToolNav()+TechPlan();
         if (f.plan.mode=="duel") return ToolNav()+DuelPlanner();
         if (f.plan.mode=="mount") return ToolNav()+Riding();
         if (f.plan.mode=="sell") return ToolNav()+SalePlanner();
