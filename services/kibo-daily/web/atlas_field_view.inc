@@ -175,7 +175,11 @@
     }
 
     string Fields() const {
-        if (!data.world) return Empty();
+        if (!data.world) return "<div class=atlas-empty><p>"+
+            say("暂时无法载入地图。可先去互动地图查找位置。","暫時無法載入地圖。可先去互動地圖查詢位置。",
+                "マップを読み込めません。公開マップでも場所を確認できます。")+"</p>"+
+            Outbound(lang==2 ? "https://promilia.wiki/ja/map" : "https://promilia.wiki/map",
+                say("星原档案室 · 互动地图","星原檔案室 · 互動地圖","星原資料室 · マップ")+" ↗")+"</div>";
         string section=f.collection.empty()?"kibo":f.collection;
         const auto& sites=Spots(section);
         string out="<div class=atlas-locale><div>";

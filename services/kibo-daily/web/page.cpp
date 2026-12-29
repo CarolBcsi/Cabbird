@@ -419,6 +419,7 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
     auto url = "/atlas?region=" + Encode(f.region) + "&amp;book=" + Encode(book);
     if (id > 0) url += "&amp;entry=" + to_string(id);
     if (!f.edition.empty()) url += "&amp;edition=" + Encode(f.edition);
+    else if (f.book.empty()) url += "&amp;edition=" + Encode(f.language);
     if (f.language != "zh-CN") url += "&amp;lang=" + Encode(f.language);
     if (!f.theme.empty()) url += "&amp;theme=" + Encode(f.theme);
     if (keep && book==f.book && !f.collection.empty()) url += "&amp;list=" + Encode(f.collection);

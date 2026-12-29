@@ -116,7 +116,8 @@ class Index {
     std::shared_ptr<const Directory> current_ = std::make_shared<Directory>();
     Clock::time_point next_{}, newsNext_{}, checked_{}, newsChecked_{};
     Clock::time_point codesNext_{};
-    bool requested_{}, newsRequested_{}, codesRequested_{};
+    Clock::time_point fieldNext_{};
+    bool requested_{}, newsRequested_{}, codesRequested_{}, fieldRequested_{};
     std::jthread worker_;
 
     void Read() {
@@ -250,12 +251,14 @@ class Index {
 
     void Update(std::stop_token stop) {
         std::unique_lock lock(mutex_);
-        while (event_.wait(lock, stop, [&] { return requested_ || newsRequested_ || codesRequested_; })) {
+        while (event_.wait(lock, stop, [&] { return requested_ || newsRequested_ || codesRequested_ || fieldRequested_; })) {
             const bool news=newsRequested_;
             const bool gifts=codesRequested_;
             codesRequested_=false;
             if (news) newsRequested_=false;
-            else if (!gifts) requested_=false;
+            const bool full=!news && !gifts && requested_;
+            if (full) requested_=false;
+            if (!news && !gifts) fieldRequested_=false;
             auto previous = current_;
             lock.unlock();
             try {
@@ -275,13 +278,16 @@ class Index {
                             std::cerr << "Film feed unavailable for channel " << i << ".\n";
                     }
                     RefreshCovers(*next,*previous,stop);
-                } else if (!gifts) {
+                } else if (full) {
                     RefreshCatalog(*next,Fetch,stop);
                     checked_=Clock::now();
+                } else if (!gifts) {
+                    RefreshField(*next,Fetch,stop);
                 }
                 if (stop.stop_requested()) return;
                 Save(*next);
                 std::lock_guard guard(mutex_);
+                if (!gifts && !news) fieldNext_=Clock::now()+std::chrono::minutes{10};
                 current_ = std::move(next);
             } catch (const std::exception&) {
                 std::cerr << "Public directory refresh unavailable.\\n";
@@ -307,6 +313,7 @@ public:
             codesNext_=Clock::now()+Hours{6};
             codesRequested_=true;
         }
+        fieldNext_=Clock::now()+std::chrono::minutes{10};
         worker_ = std::jthread([this](std::stop_token stop) { Update(stop); });
     }
 
@@ -326,6 +333,13 @@ public:
         if (now >= next_) {
             next_ = now + Hours{24};
             requested_ = true;
+            event_.notify_one();
+        }
+        // A cold start with no usable location snapshot can recover on a
+        // subsequent visit without re-fetching all the other directories.
+        if (!current_->world && !requested_ && now>=fieldNext_) {
+            fieldNext_=now+std::chrono::minutes{10};
+            fieldRequested_=true;
             event_.notify_one();
         }
         return current_;

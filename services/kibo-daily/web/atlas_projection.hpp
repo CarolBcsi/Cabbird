@@ -3,6 +3,7 @@
 #include "../digest.hpp"
 #include "atlas_library.hpp"
 #include <stop_token>
+#include <iostream>
 #include <string>
 #include <utility>
 
@@ -30,6 +31,20 @@ class Tables {
     std::stop_token stop;
     Json manifest;
     std::size_t limit=24*1024*1024;
+    // Both URLs address the publisher's main branch. Cached CDN edges may
+    // briefly disagree during an update. Never accept mismatched bytes.
+    Text Download(View key,long timeout,std::size_t cap,View digest={}) {
+        static constexpr View alternate="https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/refs/heads/main/apc/";
+        for (auto prefix:{root,alternate}) {
+            if (stop.stop_requested()) return {};
+            const auto url=Text(prefix)+Text(key)+".json";
+            auto body=fetch(url.c_str(),timeout,cap);
+            if (!body.empty() && (digest.empty() || (body.size()==cap && Sha256Hex(body)==digest)))
+                return body;
+            std::cerr<<"Catalog map: "<<key<<(body.empty()?" unavailable":" size or digest changed")<<".\n";
+        }
+        return {};
+    }
     const Json& File(View key) const {
         return manifest.at("files").at(key);
     }
@@ -37,7 +52,7 @@ public:
     Text version;
     Tables(Fetch& f,std::stop_token token):fetch(f),stop(token) {
         if (stop.stop_requested()) return;
-        manifest=Json::parse(fetch((Text(root)+"manifest.json").c_str(),6000L,128*1024),nullptr,false);
+        manifest=Json::parse(Download("manifest",10000L,128*1024),nullptr,false);
         if (!manifest.is_object() || !manifest.contains("kind") || manifest.at("kind")!="apc_projection" ||
             !manifest.contains("data_version") || !manifest.at("data_version").is_string()) return;
         auto current=String(manifest.at("data_version"));
@@ -61,9 +76,8 @@ public:
         auto n=Number(File(key).at("size_bytes"),5*1024*1024);
         if (n<=0 || static_cast<std::size_t>(n)>limit) return {};
         limit-=n;
-        const auto file=Text(root)+Text(key)+".json";
-        auto body=fetch(file.c_str(),11000L,n);
-        if (body.size()!=static_cast<std::size_t>(n) || Sha256Hex(body)!=String(File(key).at("sha256"))) return {};
+        auto body=Download(key,15000L,n,String(File(key).at("sha256")));
+        if (body.empty()) return {};
         auto table=Json::parse(body,nullptr,false);
         return table.is_array() ? std::move(table) : Json{};
     }

@@ -416,6 +416,9 @@ int Run() {
         params.erase("entry");
         params.erase("edition");
         auto f = ParseFilter(params, true);
+        // A direct link can specify only the source language. Honour it for
+        // the controls too. English sources use the visitor's UI language.
+        if (!req.has_param("lang") && !edition.empty() && edition!="en-US") f.language=edition;
         f.book = book;
         f.entry = entry;
         f.edition = edition.empty() && req.has_param("lang") ? f.language : edition;

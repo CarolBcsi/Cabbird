@@ -27,7 +27,7 @@ inline bool RestoreCatalog(Directory& d,const Value& cache) {
     const bool growths=cache.contains("growth") && growth::Restore(d.growth,cache.at("growth"));
     if (cache.contains("honors")) honors::Restore(d.honors,cache.at("honors"));
     const bool spots=cache.contains("field") && world::Restore(d.world,cache.at("field"));
-    if (!spots || !growths || !d.growth.volumes[0] || !d.growth.volumes[1] || !books || !pets || !cast || !d.pets.cn || !d.pets.jp || !d.heroes.cn || !d.heroes.jp) return false;
+    if (!growths || !d.growth.volumes[0] || !d.growth.volumes[1] || !books || !pets || !cast || !d.pets.cn || !d.pets.jp || !d.heroes.cn || !d.heroes.jp) return false;
     try {
         const auto& versions=cache.at("catalogVersions");
         if (!versions.is_array() || versions.size()!=2) return false;
@@ -44,7 +44,7 @@ inline bool RestoreCatalog(Directory& d,const Value& cache) {
         }
         d.revisions=revisions;
     } catch (const Value::exception&) { return false; }
-    return true;
+    return spots;
 }
 
 // The JP default and raw tables can be on different revisions. The latter
@@ -125,6 +125,13 @@ inline void RefreshTables(Directory& d,bool japanese,Fetcher& fetch,std::stop_to
 }
 
 template<class Fetcher>
+inline void RefreshField(Directory& d,Fetcher& fetch,std::stop_token stop) {
+    projection::Tables projection(fetch,stop);
+    if (!world::Update(d.world,projection) && !stop.stop_requested())
+        std::cerr<<"Catalog: keeping the previous locations.\n";
+}
+
+template<class Fetcher>
 inline void RefreshCatalog(Directory& d,Fetcher&& fetch,std::stop_token stop) {
     constexpr std::pair<std::string_view,const char*> sources[]{
         {"zh-cn","https://azurpromiliawiki.net/zh-cn/kibo/"},
@@ -153,9 +160,7 @@ inline void RefreshCatalog(Directory& d,Fetcher&& fetch,std::stop_token stop) {
     heroes::Refresh(d.heroes,fetch,stop);
     library::Refresh(d.library,fetch,stop);
     honors::Refresh(d.honors,d.growth,fetch,stop);
-    projection::Tables projection(fetch,stop);
-    if (!world::Update(d.world,projection) && !stop.stop_requested())
-        std::cerr<<"Catalog: keeping the previous locations.\n";
+    RefreshField(d,fetch,stop);
 }
 
 } // namespace kibo::web::guide
