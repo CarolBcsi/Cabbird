@@ -10,6 +10,7 @@ namespace toolbox=web::planner;
 namespace journey=web::journey;
 namespace exchange=web::exchange;
 namespace life=web::life;
+namespace rosters=web::rosters;
 using web::Directory;
 
 struct AtlasView {
@@ -367,6 +368,7 @@ struct AtlasView {
 #include "atlas_explore_view.inc"
 #include "atlas_life_view.inc"
 #include "atlas_recipe_view.inc"
+#include "atlas_roster_view.inc"
 #include "atlas_sources_view.inc"
 #include "atlas_handbook_view.inc"
 #include "atlas_content.inc"

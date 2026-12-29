@@ -1,6 +1,8 @@
 #pragma once
 
 #include "directory.hpp"
+#include "atlas_rosters.hpp"
+#include "atlas_text.hpp"
 #include "atlas_sources_read.hpp"
 
 namespace kibo::web::sources {
@@ -51,6 +53,10 @@ struct Matches {
     std::map<int,const Link*> classes,materials;
     std::map<int,std::array<View,4>> translated;
     std::vector<LabParty> publishedTeams;
+    rosters::Roster roster;
+    std::map<rosters::Feature,const Link*> reviews;
+    std::map<Text,std::set<int>,std::less<>> factorNames;
+    std::map<std::pair<View,Text>,int> traditional;
     std::map<std::pair<View,int>,std::vector<const Link*>> labReferences;
     std::size_t groups{};
 
@@ -407,6 +413,7 @@ inline void CourseLinks(Matches& result) {
         for (auto name:result.translated.at(link.material)) if (!name.empty()) link.words+=" "+SearchText(name);
     }
 }
+#include "atlas_roster_index.inc"
 inline void Connect(Directory& d) {
     auto result=std::make_shared<Matches>();
     result->sources=d.sources;
@@ -631,6 +638,7 @@ inline void Connect(Directory& d) {
         for (const auto& name:obj.name) if (!name.empty()) obj.search+=" "+SearchText(name);
     }
     LabIndex(*result);
+    CommunityTeams(*result);
     d.matches=std::move(result);
 }
 

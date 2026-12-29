@@ -1,6 +1,7 @@
 #pragma once
 
 #include "atlas_sources_read.hpp"
+#include "atlas_rosters.hpp"
 #include "atlas_library.hpp"
 
 namespace kibo::web::sources {

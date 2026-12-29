@@ -134,8 +134,11 @@
         out+="<p>"+say("前三格为出战角色，每人可搭配一只奇波和一个灵子。两个候补位只供比较，可与主位交换。",
             "前三格為出戰角色，每人可搭配一隻奇波和一個靈子。兩個候補位只供比較，可與主位交換。",
             "出撃3枠にそれぞれキボとアニマを配置できます。控え2枠は比較用です。中心枠と交換できます。")+"</p>";
+        auto formations=CombinedTeams(&v);
+        if (!formations.empty()) out+="<nav class=atlas-links>"+Choice("#formations",
+            say("找搭档和替补","找搭檔和替補","キボと交代候補")+" ↓",false)+"</nav>";
         if (f.plan.calculated) out+=SquadResults(*b,v);
-        out+=TeamShelf(&v);
+        out+=formations+TeamShelf(&v);
         out+=DraftSelectBox(false,v)+DraftMatches(false,v);
         if (!f.plan.calculated) out+=Matrix(*b,{},false,0);
         return out+"<nav class=atlas-links>"+Choice(PlanURL("team",0),Label("team")+" →",false)+

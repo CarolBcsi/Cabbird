@@ -2069,6 +2069,56 @@ R"atlas(
  #body-wrap #post .life-planner .life-picker fieldset>div {grid-template-columns:minmax(0,1fr)}
  #post .life-route small {display:block;margin:0}
 }
+)atlas"
+R"atlas(
+#post .roster-shelf {margin:1em 0}
+#body-wrap #post .roster-line>summary {line-height:1.75}
+#post .roster-line summary small {margin-left:.7em;white-space:nowrap;color:var(--efu-secondtext);font-weight:400}
+#post .roster-review {margin:1rem 0}
+#post :is(.roster-actors,.roster-focus,.roster-choices) {display:flex;gap:.7rem 1.1rem;flex-wrap:wrap;align-items:center;margin:.65rem 0}
+#body-wrap #post :is(.roster-actors,.roster-focus,.roster-choices) :is(.teammate,a) {display:inline-flex;align-items:center;gap:.42rem;max-width:100%;min-height:2.55em;line-height:1.5;overflow-wrap:anywhere}
+#body-wrap #post :is(.roster-actors,.roster-focus,.roster-choices) img {width:44px;height:44px;vertical-align:middle;object-fit:contain;margin:0;padding:0}
+#post .roster-choices>span {display:flex;align-items:flex-start;flex-direction:column;gap:.16em}
+#body-wrap #post .roster-line h4 {margin:1rem 0 .25rem;color:var(--efu-secondtext);font-size:.95em}
+#body-wrap #post .roster-matches .roster-play {margin:.35em 0}
+#body-wrap #post .roster-line p.atlas-meta {font-size:.8em;margin:.5rem 0}
+#post .roster-line .roster-choices>span>a:not(.teammate) {padding:.2rem .5rem;background:var(--wash);border-radius:.6rem;font-size:.9em}
+#post .roster-steps>li {padding:.4em 0;border-bottom:1px dotted var(--rule)}
+#post .roster-rank {display:grid;grid-template-columns:4.5rem minmax(0,1fr);align-items:baseline;border-top:1px dotted var(--rule);padding-block:.45em}
+#body-wrap #post .roster-rank h3 {margin:0}
+#body-wrap #post .atlas .roster-factor {gap:.6rem;margin:.4em 0;padding:.5em 0;border-bottom:1px dotted var(--rule)}
+#post .roster-gifts ul {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));padding:0;gap:.4em 1rem}
+#body-wrap #post .roster-gifts li {display:flex;align-items:center;justify-content:space-between;gap:.65rem;flex-wrap:wrap;list-style:none;min-height:2.6em;border-bottom:1px dotted var(--rule)}
+#body-wrap #post .roster-gifts li::before {display:none}
+#post .roster-gifts li code {user-select:all;overflow-wrap:anywhere}
+@media(max-width:650px){
+ #post .roster-rank {grid-template-columns:minmax(0,1fr)}
+ #post .roster-actors,#post .roster-choices {gap:.5rem .8rem}
+ #body-wrap #post :is(.roster-actors,.roster-focus,.roster-choices) img {width:36px;height:36px}
+ #body-wrap #post .roster-line summary {font-size:.96em}
+ #body-wrap #post .atlas .roster-factor {gap:.2rem .6rem}
+}
+)atlas"
+R"atlas(
+#post .roster-line {container-type:inline-size}
+#post .roster-line[open] {padding-bottom:.5em}
+#body-wrap #post .roster-line .roster-hint {margin:.75em 0;padding:.6em 1em;border-inline-start:.2em solid var(--efu-main);background:var(--wash);border-radius:0 .8em .8em 0;font-size:.94em;line-height:1.8}
+#post .roster-actors>span {display:inline-flex;align-items:center;gap:.3em}
+#post .roster-actors .roster-lead {font-weight:600;color:var(--efu-main);font-size:.75em;white-space:nowrap}
+#post .roster-line .roster-choices {align-items:flex-start}
+#post .roster-line .roster-slot>span {flex-direction:row;align-items:center;flex-wrap:wrap;gap:.4em}
+#post .roster-line .roster-slot {display:grid;grid-template-columns:1fr;gap:.25em}
+#body-wrap #post .roster-line .roster-slot>span>a.teammate {flex:0 1 10rem}
+#body-wrap #post .roster-line .roster-slot>span>a:not(.teammate) {min-height:2.8em;justify-content:center;padding-inline:.85em}
+#post .roster-line .roster-slot>span+span {border-top:1px dotted var(--rule);padding-top:.25em}
+#body-wrap #post .roster-line .roster-slot a:not(.teammate):is(:hover,:focus-visible) {background:var(--efu-main);color:var(--efu-white)}
+@container (max-width:530px) {
+ #post .roster-line .roster-slot {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,7.25rem),1fr));gap:.7em}
+ #post .roster-line .roster-slot>span {flex-direction:column;align-items:stretch;gap:.3em}
+ #body-wrap #post .roster-line .roster-slot>span>a.teammate {flex:auto}
+ #post .roster-line .roster-slot>span+span {border-top:none;padding-top:0}
+ #body-wrap #post .roster-line .roster-slot>span>a:not(.teammate) {padding-inline:.35em;min-height:44px}
+}
 )atlas";
 
 } // namespace kibo::web

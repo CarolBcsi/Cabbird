@@ -375,34 +375,6 @@
         }
         return line;
     }
-    // A translated team can disambiguate an alternate spelling, only when
-    // all three slots agree and two of them already identify the same heroes.
-    const readings::Object* OtherSpelling(string_view lineup,string_view name) const {
-        struct Pair {string_view lineup,spelling,other,known;};
-        static constexpr Pair examples[]{
-            {"Shalle · Abyy · Luruka","Abyy","シャル · アビィ · ルルカ","アビィ"},
-            {"ルビーナ · ファリダ · メーツァ","ファリダ","Ruby · Faridah · Metsa","Faridah"},
-            {"塗山小玉 · キャスベル · 藍香子","藍香子","Tushan Xiaoyu · Cathbelle · Lan Xiangzi","Lan Xiangzi"}
-        };
-        if (!data.matches) return nullptr;
-        for (auto& alias:examples) {
-            if (name!=alias.spelling || lineup!=alias.lineup) continue;
-            auto hero=data.matches->named.find({"hero",alias.known});
-            if (hero==data.matches->named.end() || !hero->second) continue;
-            // These two full rows identify a specific pair of published
-            // builds. Do not teach a general name resolver the spelling.
-            bool original=false,translated=false;
-            for (auto& link:data.matches->links) {
-                if (link.site->key!="apdb" || !link.note || link.page->topic!="team") continue;
-                for (auto& [key,value]:link.note->fields) if (key=="lineup") {
-                    original|=value==alias.lineup;
-                    translated|=value==alias.other;
-                }
-                if (original && translated) return hero->second;
-            }
-        }
-        return nullptr;
-    }
     // Use the original labels on the publisher's page. A position in a
     // lineup additionally links to the selected edition of the hero.
     string PartyName(const readings::Object* hero,string_view fallback) const {
@@ -444,7 +416,7 @@
                 field=="loot" || field=="stageItems" || field.starts_with("突破 ") || field.starts_with("星賜 ")?
                 "item":field=="eggReference"?"egg":"";
             auto* match=*type ? scoped(type,name) : object!=index.names.end()?object->second:nullptr;
-            if (!match && field=="lineup") match=OtherSpelling(whole,name);
+            if (!match && field=="lineup") match=readings::OtherSpelling(index,whole,name);
             auto dest=match ? LocalTarget(*match) : ""s;
             if (dest.empty() && *type) {
                 auto target=index.glossary.find({type,name});
@@ -577,7 +549,8 @@
     string RelatedSources() const {
         int id=f.book=="reading"?readings::Number(f.reference):f.entry;
         if (!id) return {};
-        auto related=LifeRelations(f.book,id);
+        auto related=LifeRelations(f.book,id)+ReviewBacklinks(f.book,id);
+        if (f.book=="hero" || f.book=="kibo") related+=CombinedTeams(nullptr,id);
         auto* target=data.matches?data.matches->Get(f.book,id):nullptr;
         if (!target) return related;
         related+=LabBacklinks(*target);
@@ -631,6 +604,7 @@
         return string(it->second[lang]);
     }
     string SourceTitle(const readings::Link& link) const {
+        if (link.site->key=="ldplayer") if (auto* a=rosters::Find(link.page->path)) return RosterTitle(*a);
         if (link.manual.first!=web::life::Count && LifeBook() && LifeBook()->Find(link.manual))
             return Escape(LifeName(link.manual));
         auto material=LocalMaterial(link.material);

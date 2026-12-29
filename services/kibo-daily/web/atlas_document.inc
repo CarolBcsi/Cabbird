@@ -107,25 +107,7 @@
     // Two editorial references without a reliable feed. Compare their
     // published observations separately from the current live map.
     string ReferenceTools(string_view site) const {
-        if (site=="ggameker") {
-            struct Example { std::array<int,3> party; std::array<int,2> alternatives; };
-            static constexpr Example examples[]{
-                {{101010,199008,107002},{199001,102001}},{{109001,108003,107002},{199001,112002}},
-                {{103002,108002,112001},{101003,108003}},{{109002,107003,108002},{108005,112002}},
-                {{101008,112002,199003},{101007,108005}},{{108001,101003,112002},{101007,0}}
-            };
-            auto out="<p class=atlas-meta>"+say("开服配队样例 · 手动核对。先试配主队，再给第二队留出不重复的队友。替补供调换时参考。",
-                "開服配隊範例 · 手動核對。先試配主隊，再給第二隊留下不重複的隊友。替補供調換時參考。",
-                "初期の編成例・手動確認。主力を試してから、2部隊目と重ならないように交代候補を選びます。")+"</p>";
-            for (auto& sample:examples) {
-                out+="<section class=source-lineup><div>";
-                for (auto n:sample.party) out+=Member(n);
-                out+=Formation(sample.party)+"</div><p>"+say("替补","替補","交代候補")+"　";
-                for (auto n:sample.alternatives) if (n) out+=Member(n,false);
-                out+="</p></section>";
-            }
-            return out;
-        }
+        if (site=="ggameker") return CombinedTeams(nullptr,0,int(rosters::Other));
         if (site!="gameswiki") return {};
         auto map=f;
         map.q.clear();map.book="map";map.survey={};map.page=1;
@@ -329,6 +311,9 @@
             "角色和灵子的累计进度分开算。填入目标和已有资源，查看按上限估算的缺口，再到抽卡日报核对本服观测结果。",
             "角色和靈子的累計進度分開算。填入目標和已有資源，依上限估算差額，再到抽卡日報核對本服觀測結果。",
             "キャラとアニマの累計は別々です。目標と手持ちから天井までの不足分を計算し、ガチャ日報で同じサーバーの集計を確認できます。") : GuideLead(d);
+        if (d.source && d.source->site->key=="ldplayer")
+            if (auto* article=rosters::Find(d.source->page->path))
+                return out+"</p>"+TaiwanGuide(*article,record)+"</header>";
         if (d.source && d.source->manual.first!=web::life::Count && LifeBook() && LifeBook()->Find(d.source->manual))
             return out+"</p>"+LifeDetails(d.source->manual,true)+"</header>";
         out+="</p><h2>"+d.title+"</h2>";

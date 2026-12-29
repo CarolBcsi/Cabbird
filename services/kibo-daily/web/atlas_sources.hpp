@@ -408,6 +408,15 @@ inline constexpr Feed feeds[]{
     {"hohzuki","azurpromilia-tendo-yojin/",1,720,Kind::Profiles},
     {"hohzuki","azurpromilia-tidal-circle-1/",1,720,Kind::Profiles},
     {"hohzuki","azurpromilia-tidal-circle-2/",1,720,Kind::Profiles},
+    {"ldplayer","blog/azur-promilia-minamoto-chiyo-build-guide.html",1,720,Kind::Profiles},
+    {"ldplayer","blog/azur-promilia-tushan-xiaoyu-build-guide.html",1,720,Kind::Profiles},
+    {"ldplayer","blog/azur-promilia-team-building-guide.html",1,720,Kind::Profiles},
+    {"ldplayer","blog/azur-promilia-kibo-guide.html",1,720,Kind::Profiles},
+    {"ldplayer","blog/azur-promilia-kibo-tier-list.html",1,720,Kind::Profiles},
+    {"ldplayer","blog/azur-promilia-beginner-guide.html",1,720,Kind::Profiles},
+    {"ldplayer","blog/azur-promilia-tier-list.html",1,720,Kind::Profiles},
+    {"ldplayer","blog/azur-promilia-reroll-guide.html",1,720,Kind::Profiles},
+    {"ldplayer","blog/azur-promilia-code.html",1,720,Kind::Profiles},
 };
 
 inline constexpr const Site* Find(View key) {
