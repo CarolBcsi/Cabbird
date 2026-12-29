@@ -34,6 +34,9 @@ struct AtlasView {
         if (key=="talent") return say("家园天赋","家園天賦","ホーム才能");
         if (key=="item") return say("道具","道具","アイテム");
         if (key=="gear") return say("装备","裝備","装備");
+        if (key=="farm") return say("生产","生產","生産");
+        if (key=="work") return say("派驻","派駐","配置");
+        if (key=="study") return say("升级","升級","経験値");
         if (key=="field") return say("地图","地圖","マップ");
         if (key=="codes") return say("兑换码","兌換碼","シリアルコード");
         if (key=="stage") return say("关卡","關卡","ステージ");
@@ -67,7 +70,8 @@ struct AtlasView {
     }
 #include "atlas_finder.inc"
     static constexpr std::array sections{"kibo","hero","team","build","anima","blessing",
-                                          "egg","factor","gear","talent","home","food","trade","ranch",
+                                          "egg","factor","gear","study","talent",
+                                          "home","work","farm","food","trade","ranch",
                                           "field","item","stage","achieve","reading","codes","guides","all"};
     Bookmarks Neighbors() const {
         const auto index=std::find(sections.begin(),sections.end(),f.book)-sections.begin();
@@ -77,7 +81,7 @@ struct AtlasView {
                 chapter=="field" || chapter=="kibo" || chapter=="all" ? 3 :
                 chapter=="egg" || chapter=="factor" || chapter=="talent" ? -5 :
                 chapter=="gear" || chapter=="anima" ? 13 :
-                chapter=="home" || chapter=="guides" ? 9 : 0;
+                chapter=="home" || chapter=="farm" || chapter=="work" || chapter=="guides" ? 9 : 0;
             return AdjacentPage{AtlasUrl(f,chapter),Label(chapter),scene};
         };
         return {page(index+sections.size()-1),page(index+1)};
@@ -88,8 +92,8 @@ struct AtlasView {
         // Radio groups let the player switch shelves with the arrow keys,
         // including when scripts are off or the browser restores a tab.
         const std::array names{say("伙伴","夥伴","仲間"),say("养成","養成","育成"),
-            say("探索","探索","探索"),say("攻略","攻略","攻略"),say("全部","全部","一覧")};
-        constexpr std::array<std::size_t,5> begin{0,6,14,19,sections.size()};
+            say("家园","家園","農園"),say("探索","探索","探索"),say("攻略","攻略","攻略"),say("全部","全部","一覧")};
+        constexpr std::array<std::size_t,6> begin{0,6,11,17,22,sections.size()};
         string shelves;
         for (std::size_t i=0;i<names.size();++i) {
             auto id="shelf-"+to_string(i);

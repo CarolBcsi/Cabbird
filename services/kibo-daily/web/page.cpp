@@ -430,6 +430,8 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
         (book=="home" && (f.collection=="job" || f.collection=="priority") && (!cn || useDex));
     if (keep && book==f.book && !f.collection.empty() && !localMode) url += "&amp;list=" + Encode(f.collection);
     if (keep && book==f.book && !id && !f.reference.empty()) url += "&amp;ref=" + Encode(f.reference);
+    if (keep && book==f.book && book=="study" && !f.reference.empty() && f.studyFrom && f.studyTo)
+        url+="&amp;lv="+to_string(f.studyFrom)+"&amp;target="+to_string(f.studyTo)+"&amp;earned="+to_string(f.studyEarned);
     if (keep && book==f.book && f.atlasPick && (id || !f.reference.empty()))
         url+="&amp;pick="+string(f.atlasPick<0?"a":"")+to_string(std::abs(f.atlasPick));
     if (keep && !f.q.empty()) url += "&amp;q=" + Encode(f.q);
@@ -735,7 +737,7 @@ string Landscape(const Filter& f) {
 const char* Illustration(int source) {
     if (source==14) return "https://azurpromilia.jp/world-note/fishing-pier.webp";
     if (IsHatchSource(source)) return "https://azurpromilia.jp/world-note/wolf-god.webp";
-    if (source==12) return "https://azurpromiliawiki.net/img/deco/kv_light.webp";
+    if (source==12) return "https://azurpromilia.jp/world-note/sprout-valley-scenery.webp";
     if (source==13) return "https://webstatic.manjuu.com/web/static/azurpromilia.manjuu.com/assets/chiyo-spirit-bg-BUp_-7XW.jpg";
     if (source==0) return "https://azurpromilia.jp/world-note/fleece-city-scenery.webp";
     if (source==9) return "https://azurpromilia.jp/world-note/fishing-pier.webp";
@@ -747,7 +749,7 @@ const char* Illustration(int source) {
 string CoverTones(int source) {
     if (source==14 || source==9) return ";--high-air:#63668b;--scene:#7c8fae";
     if (IsHatchSource(source)) return ";--high-air:#b59f74;--scene:#b6ae94";
-    if (source==12) return ";--high-air:#af9bba;--scene:#8f80aa";
+    if (source==12) return ";--high-air:#98bdcb;--scene:#b1cad2";
     if (source==13) return ";--high-air:#c7c7db;--scene:#beb8c2";
     if (source==0) return ";--high-air:#bcaaa8;--scene:#9a8f8e";
     return ";--high-air:#67725c;--scene:#858c79";

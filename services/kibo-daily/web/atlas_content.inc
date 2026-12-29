@@ -14,7 +14,7 @@
         auto out=Pets()+Heroes(false)+Heroes(true);
         for (auto topic : {library::Egg,library::Talent,library::Factor,library::Item,library::Gear})
             out+=BookRows(topic);
-        for (auto book:{"stage","food","reading","trade","ranch","blessing"}) out+=Journeys(book);
+        for (auto book:{"stage","food","reading","trade","ranch","blessing","farm","work","study"}) out+=Journeys(book);
         out+=Badges()+SearchPlans()+ReadRoom(true);
         return out.empty() ? Empty() : out;
     }

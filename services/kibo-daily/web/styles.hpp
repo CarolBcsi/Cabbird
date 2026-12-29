@@ -1348,6 +1348,10 @@ body { font-family:var(--book); margin:0; font-variant-numeric:tabular-nums }
 #nav .language[open]>div { animation:slide-in .25s both }
 #nav .language a[aria-current] { font-weight:800; background:var(--efu-secondbg) }
 #nav .utilities label[for=nav-toggle] { display:none }
+/* Solitude only reserves a sidebar column at 1200px. */
+@media(max-width:1199.98px) {
+  #wide,#nav .utilities #reader-toggle { display:none }
+}
 #wide:checked~#body-wrap #aside-content { display:none }
 #wide:checked~#body-wrap :is(#post,#home) { width:100%; max-width:100%; flex:1 1 100% }
 #wide:checked~#body-wrap #reader-toggle { background:var(--efu-main); color:var(--efu-white) }
@@ -1426,7 +1430,6 @@ body { font-family:var(--book); margin:0; font-variant-numeric:tabular-nums }
   .home-center-content:hover :is(.home-center-banner-item,.home-center-title,.home-center-item) { animation-play-state:paused!important }
 }
 @media(max-width:985px) {
-  #nav .utilities #reader-toggle { display:none }
   #nav .utilities label[for=nav-toggle] { display:flex }
   #nav .utilities label,#nav .utilities summary,#nav .utilities>a { padding-inline:6px }
   #page-header #nav #nav-group { padding-inline:14px; justify-content:space-between }

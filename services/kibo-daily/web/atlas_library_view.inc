@@ -210,7 +210,7 @@
                     out+="</div></details>";
                 }
             }
-            return stats+(anima ? ""s : RelatedPlans(f.entry))+"</nav>"+out+(anima ? ""s : SourceEntity(f.entry)+PartnerNote(f.entry)+JourneyRelations("hero",f.entry));
+            return stats+(anima ? ""s : RelatedPlans(f.entry))+"</nav>"+out+(anima ? ""s : SourceEntity(f.entry)+PartnerNote(f.entry)+LevelsJump(false)+JourneyRelations("hero",f.entry));
         }
         std::vector<Card> list;
         for (const auto& item:web::heroes::List(data.heroes,anima,language,f.q,region))

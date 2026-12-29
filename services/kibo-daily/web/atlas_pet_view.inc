@@ -136,13 +136,13 @@
         for (auto id:stages) {
             auto url=PortraitUrl(f,id);
             if (url.empty()) return {};
-            // The list proxy can resolve to a 100px thumbnail. The
-            // illustrated Wiki publishes a separate 360px species drawing.
-            if (const auto* entry=data.Lookup(id);entry && entry->wiki)
-                url=string(web::artworkHost)+"/img/kibo/"+to_string(id)+".webp";
-            else if (entry && entry->portrait)
-                url=string(web::guideHost)+web::PetPath(id);
-            portraits+=Photo(url,204);
+            // Keep the alternate tied to the exact same species. The
+            // comparison should survive an unavailable illustration host.
+            string original;
+            const auto* entry=data.Lookup(id);
+            if (entry && entry->portrait) original=string(web::guideHost)+web::PetPath(id);
+            else if (entry && entry->wiki) original=string(web::artworkHost)+"/img/kibo/"+to_string(id)+".webp";
+            portraits+=original.empty() || original==url ? Photo(url,204) : Photo(original,204,url);
             names+="<a href=\""+AtlasUrl(f,"kibo",id)+"\">"+Escape(PetTitle(id))+"</a>";
         }
         auto count=stages.size();
@@ -244,7 +244,7 @@
                     }
                 if (!choices.empty()) out+="<h3>"+say("可孵出的原蛋","可孵出的原蛋","孵化候補のタマゴ")+"</h3><p>"+choices+"</p>";
             }
-            return out+JourneyRelations("kibo",f.entry)+SourceEntity(f.entry)+PartnerNote(f.entry)+Original(f.entry);
+            return out+LevelsJump(true)+JourneyRelations("kibo",f.entry)+SourceEntity(f.entry)+PartnerNote(f.entry)+Original(f.entry);
         }
         std::vector<Card> list;
         const auto pets=atlas::All(data.pets,f.region);

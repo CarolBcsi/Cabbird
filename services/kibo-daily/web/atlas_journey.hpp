@@ -11,7 +11,8 @@ using library::detail::Plain;
 // Public reference pages, in the language in which their names are printed.
 // Indexes are cache keys. Append a feed instead of renumbering a saved feed.
 enum Feed { StageCN,StageTW,StageJP,StageEN,Routes,FoodCN,FoodJP,FoodEN,
-            LibraryJP,LibraryEN,StarsJP,StarsEN,GoodsJP,GoodsEN,RanchJP,RanchEN,FoodBW,TierJP,TierEN,Count };
+            LibraryJP,LibraryEN,StarsJP,StarsEN,GoodsJP,GoodsEN,RanchJP,RanchEN,FoodBW,TierJP,TierEN,
+            EstateCN,EstateJP,StaffJP,StaffEN,StudyJP,StudyEN,Count };
 struct Source {
     View book,locale,url;
     std::size_t minimum;
@@ -35,12 +36,34 @@ inline constexpr std::array<Source,Count> sources{{
     {"ranch","en-US","https://promilia.ennead.cc/ranch",18},
     {"food","zh-CN","https://wiki.biligame.com/ap/%E6%96%99%E7%90%86%E5%9B%BE%E9%89%B4",65},
     {"stage","ja-JP","https://promilia.ennead.cc/ja/requests",76},
-    {"stage","en-US","https://promilia.ennead.cc/requests",76}
+    {"stage","en-US","https://promilia.ennead.cc/requests",76},
+    {"farm","zh-CN","https://azuprohub.com/zh-cn/homestead/",78},
+    {"farm","ja-JP","https://azuprohub.com/ja/homestead/",78},
+    {"work","ja-JP","https://promilia.ennead.cc/ja/stations",32},
+    {"work","en-US","https://promilia.ennead.cc/stations",32},
+    {"study","ja-JP","https://promilia.ennead.cc/ja/field-exp",2},
+    {"study","en-US","https://promilia.ennead.cc/field-exp",2}
 }};
 
+inline bool EstateSource(std::size_t i) {return i==EstateCN || i==EstateJP;}
+inline bool StaffSource(std::size_t i) {return i==StaffJP || i==StaffEN;}
+inline bool StudySource(std::size_t i) {return i==StudyJP || i==StudyEN;}
+struct Assignment {
+    int job{},size{},baseMin{},baseMax{};
+    bool recommended{};
+    std::array<Text,4> best,speed;
+};
+inline bool WorkerSafe(const Assignment& w) {
+    if (w.job<=0 || w.job>1000 || w.size<1 || w.size>8 ||
+        w.baseMin<0 || w.baseMax<w.baseMin || w.baseMax>10000) return false;
+    for (std::size_t i=0;i<w.best.size();++i) {
+        if (!Plain(w.best[i],30) || !Plain(w.speed[i],60)) return false;
+    }
+    return true;
+}
 inline bool TierSource(std::size_t i) {return i==TierJP || i==TierEN;}
 inline bool Available(std::size_t i,View edition) {
-    if (i==TierJP && edition.starts_with("zh-")) return true;
+    if ((i==TierJP || i==StaffJP || i==StudyJP || i==EstateCN) && edition.starts_with("zh-")) return true;
     return sources.at(i).locale==edition || (edition=="zh-TW" && (i==Routes || i==FoodCN || i==FoodBW));
 }
 inline bool Supports(View book) {
@@ -53,6 +76,7 @@ enum Role { Note,Material,Equipment,Enemy,Partner,Character,Meal,Volume,Stock,Ti
 struct Detail {
     Text section,label,value;
     int role{},id{};
+    std::shared_ptr<const Assignment> work{};
 };
 struct Entry {
     Text key,title,group,tag,icon,slug;
@@ -86,7 +110,7 @@ inline bool Safe(const Entry& e) {
         !Plain(e.group,210) || !Plain(e.tag,320) || (!library::detail::Icon(e.icon) && !KitchenPhoto(e.icon) && !WikiPhoto(e.icon) && !StageArt(e.icon)) ||
         (!e.slug.empty() && !library::detail::Slug(e.slug)) || e.details.empty() || e.details.size()>256) return false;
     for (const auto& r:e.details)
-        if (!Plain(r.section,180) || !Plain(r.label,320) || !Plain(r.value,620) ||
+        if ((r.work && (r.role!=Partner || !WorkerSafe(*r.work))) || !Plain(r.section,180) || !Plain(r.label,320) || !Plain(r.value,620) ||
             (r.label.empty() && r.value.empty()) || r.role<Note || r.role>Boss ||
             r.id<0 || r.id>999999999) return false;
     return true;
@@ -112,6 +136,15 @@ inline Text ReadLink(std::size_t i,const Entry& e) {
         if (auto n=TierNumber(e.tag)) url+="?tier="+std::to_string(n);
         return url;
     }
+    if (StaffSource(i)) {
+        if (e.key.starts_with("job-")) {url.erase(url.rfind('/'));url+="/work";}
+        return url+"/"+e.slug;
+    }
+    if (EstateSource(i)) {
+        if (e.slug=="more") url+="product/page/2/";
+        else if (e.slug!="index") url+=e.slug+"/";
+        return url+"#"+e.key;
+    }
     if (i==Routes) return url+"#"+e.slug;
     if (i==FoodCN) return url+"#catalog-"+e.slug;
     if (i==LibraryJP || i==LibraryEN || i==StarsJP || i==StarsEN) return url+"/"+e.slug;
@@ -124,10 +157,22 @@ inline Text ReadLink(std::size_t i,const Entry& e) {
 
 inline void to_json(Json& j,const Detail& r) {
     j=Json::array({r.section,r.label,r.value,r.role,r.id});
+    if (r.work) {
+        const auto& w=*r.work;
+        j.push_back(Json::array({w.job,w.size,w.baseMin,w.baseMax,w.recommended,w.best,w.speed}));
+    }
 }
 inline void from_json(const Json& j,Detail& r) {
     j.at(0).get_to(r.section);j.at(1).get_to(r.label);j.at(2).get_to(r.value);
     j.at(3).get_to(r.role);j.at(4).get_to(r.id);
+    if (j.size()>5) {
+        const auto& v=j.at(5);
+        auto w=std::make_shared<Assignment>();
+        v.at(0).get_to(w->job);v.at(1).get_to(w->size);
+        v.at(2).get_to(w->baseMin);v.at(3).get_to(w->baseMax);
+        v.at(4).get_to(w->recommended);v.at(5).get_to(w->best);v.at(6).get_to(w->speed);
+        r.work=std::move(w);
+    }
 }
 inline void to_json(Json& j,const Entry& e) {
     j=Json::array({e.key,e.title,e.group,e.tag,e.icon,e.slug,e.details});

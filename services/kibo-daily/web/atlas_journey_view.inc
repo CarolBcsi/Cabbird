@@ -2,10 +2,10 @@
     static string Publisher(std::size_t i) {
         return i<=journey::StageEN ? "Azur Promilia Wiki" :
             i==journey::FoodBW ? "BWIKI" :
-            i==journey::Routes || i==journey::FoodCN ? "AzuPro Hub" : "Ennead";
+            i==journey::Routes || i==journey::FoodCN || journey::EstateSource(i) ? "AzuPro Hub" : "Ennead";
     }
     string LocalText(std::size_t i,const string& s) const {
-        if (i==journey::Routes || i==journey::FoodCN || i==journey::FoodBW) return Ink(s);
+        if (i==journey::Routes || i==journey::FoodCN || i==journey::FoodBW || i==journey::EstateCN) return Ink(s);
         return s;
     }
     string JourneyLabel(string_view key) const {
@@ -108,7 +108,7 @@
             }
         }
         if (name.empty()) return {};
-        for (auto which:{"wiki","guide","table"}) {
+        for (auto which:{"wiki","guide","table","hub"}) {
             auto& source=Sheet(which)[k];
             if (!source) continue;
             auto hit=source->notes.find(name);
@@ -126,6 +126,7 @@
         }
         return {};
     }
+#include "atlas_farm_view.inc"
     string JourneyEntity(std::size_t i,const journey::Detail& v) const {
         using namespace journey;
         const bool tier=TierSource(i);
@@ -182,8 +183,13 @@
                 if (i==journey::FoodBW && OtherMeal(i,entry)) continue;
                 auto hit=std::find_if(entry.details.begin(),entry.details.end(),
                     [&](const auto& v){return BackMatch(key,id,name,v);});
-                const bool named=key=="item" && !name.empty() && (chapter=="food" || chapter=="ranch") && name==entry.title;
-                if (hit==entry.details.end() && !named) continue;
+                const bool named=key=="item" && !name.empty() && (chapter=="food" || chapter=="ranch" || chapter=="farm") && name==entry.title;
+                const bool estate=key=="item" && chapter=="farm" && !name.empty() &&
+                    std::any_of(entry.details.begin(),entry.details.end(),[&](auto& item){
+                        return item.section=="@facts" && HasSupply(item.value,name);
+                    });
+                const bool fruit=key=="item" && id && chapter=="study" && FruitId(entry)==id;
+                if (hit==entry.details.end() && !named && !estate && !fruit) continue;
                 const bool tier=journey::TierSource(i);
                 auto suffix=tier?string{}:entry.tag;
                 if (chapter!="stage") suffix.clear();
@@ -191,7 +197,7 @@
                     if (!suffix.empty()) suffix+=" · ";
                     suffix+=hit->value;
                 }
-                rows[chapter]+=Choice(TravelLink(i,entry),"<b>"+Escape(tier?FamilyTitle(entry)+" "+entry.tag:LocalText(i,entry.title))+
+                rows[chapter]+=Choice(TravelLink(i,entry),"<b>"+Escape(tier?FamilyTitle(entry)+" "+entry.tag:ArticleName(i,entry))+
                     "</b><small>"+Escape(suffix)+"</small>",false);
                 ++totals[chapter];
             }
@@ -230,21 +236,24 @@
         auto checked=std::chrono::sys_seconds{std::chrono::seconds{data.journey.shelf[i]->checked}};
         auto local=[&](const string& s){return Escape(LocalText(i,s));};
         const bool tier=journey::TierSource(i);
-        auto meta=tier?Label("stage"):local(r.group);
+        auto meta=tier?Label("stage"):Escape(ArticleGroup(i,r));
         if (isStage && !tier && !r.tag.empty()) meta+=(meta.empty()?"":" · "s)+local(r.tag);
         auto photo=JourneyPhoto(i,r,116);
         const auto* meal=OtherMeal(i,r);
         auto other=i==journey::FoodCN?journey::FoodBW:journey::FoodCN;
         string out="<section class=\"atlas-focus journey-title\">"+
             (photo.empty()?"":"<figure class=atlas-media>"+photo+"</figure>")+
-            "<div><p class=atlas-meta>"+meta+"</p><h2>"+(tier?Escape(FamilyTitle(r)+" "+r.tag):local(r.title))+"</h2>"+
+            "<div><p class=atlas-meta>"+meta+"</p><h2>"+(tier?Escape(FamilyTitle(r)+" "+r.tag):Escape(ArticleName(i,r)))+"</h2>"+
             "<nav class=atlas-links>"+Outbound(journey::ReadLink(i,r),Publisher(i)+" ↗")+
             (meal?Choice(TravelLink(other,*meal),Publisher(other)+" · "+say("对照","對照","比較"),false):""s)+
             "<small>"+string(source.locale)+" · "+Day(std::chrono::floor<std::chrono::days>(checked))+" UTC</small></nav>";
-        if ((i==journey::FoodCN || i==journey::FoodBW || i==journey::Routes) && lang==1)
+        if ((i==journey::FoodCN || i==journey::FoodBW || i==journey::Routes || i==journey::EstateCN) && lang==1)
             out+="<small>來源為簡中，繁體轉寫</small>";
         if (tier && r.title!=FamilyTitle(r)) out+="<small>"+Escape(r.title)+" · "+say("资料原名","資料原名","原文")+"</small>";
         out+="</div></section>";
+        if (journey::StudySource(i)) return out+GrowthSheet(r);
+        if (journey::StaffSource(i)) return out+StaffSheet(i,r);
+        if (journey::EstateSource(i)) return out+EstateSheet(i,r);
         if (tier) out+=LevelLinks(r)+CompareLevels(r);
         if (i<=journey::StageEN && !r.details.empty() && r.details.front().section=="@tier") {
             out+="<p class=atlas-meta>"+say("以下掉落与敌人为当前公开页面所选难度","以下掉落與敵人為目前公開頁面所選難度",
@@ -308,7 +317,7 @@
             const auto& p=data.journey.shelf[i];
             if (!p) continue;
             for (const auto& r:p->rows) {
-                auto tag=LocalText(i,r.group);
+                auto tag=ArticleGroup(i,r);
                 if (tag.empty() || tag.size()>75 || std::find(groups.begin(),groups.end(),tag)!=groups.end()) continue;
                 groups.push_back(std::move(tag));
             }
@@ -332,12 +341,13 @@
                 if (journey::TierSource(i) && Family(row.group)) continue;
                 const auto* meal=OtherMeal(i,row);
                 if (i==journey::FoodBW && meal) continue;
-                auto group=LocalText(i,row.group);
+                auto group=ArticleGroup(i,row);
                 if (exact && group!=*chosen) continue;
-                auto title=LocalText(i,row.title);
+                auto title=ArticleName(i,row);
                 if (!Match(title) && !Match(row.title) && !Match(group) && !Match(row.key) &&
                     !Match(row.tag) && !Match(Publisher(i))) {
                     auto match=[&](const journey::Detail& d) {
+                        if (d.work && (Match(JobTitle(d)) || (lang<2 && Match(PetTitle(d.id))))) return true;
                         return Match(LocalText(i,d.label)) || Match(LocalText(i,d.value)) ||
                                (!d.section.starts_with('@') && Match(LocalText(i,d.section))) ||
                                (d.id && Match(to_string(d.id)));
@@ -356,6 +366,12 @@
                     const auto tiers=std::count_if(row.details.begin(),row.details.end(),[](auto& d){return d.section=="@tier";});
                     append(tiers>1 ? to_string(tiers)+say(" 档"," 檔"," 段階"):LocalText(i,row.tag));
                     if (i==journey::Routes) append(Publisher(i));
+                } else if (book=="work") {
+                    if (row.key.starts_with("site-")) {
+                        std::set<int> seen;
+                        for (auto& v:row.details) if (v.work && seen.insert(v.work->job).second) append(JobTitle(v));
+                    }
+                    append(row.tag+say(" 条"," 條"," 件"));
                 } else append(LocalText(i,row.tag));
                 cards.push_back({TravelLink(i,row),title,meta,JourneyPhoto(i,row,58)});
             }

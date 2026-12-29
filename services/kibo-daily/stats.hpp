@@ -43,6 +43,7 @@ struct Filter {
     // Directory filter fields apply only to the catalog route.
     std::string book, edition, collection, reference;
     bool dexGuides{}; // Supplementary traditional Chinese edition of the public guides.
+    int studyFrom{},studyTo{},studyEarned{};
     int atlasPick{}; // 1-based position in a paged list, negative for cross-category search.
     int entry{};
     bool notices{}; // Community bulletin page, never an observation source.

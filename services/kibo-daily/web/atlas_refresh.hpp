@@ -34,7 +34,7 @@ inline bool RestoreCatalog(Directory& d,const Value& cache) {
     if (cache.contains("honors")) honors::Restore(d.honors,cache.at("honors"));
     const bool plans=cache.contains("tactics") && tactics::Restore(d.tactics,cache.at("tactics"));
     if (cache.contains("hub")) workshop::read::Restore(d.workshop,d.library,cache.at("hub"));
-    if (cache.contains("journey")) journey::Restore(d.journey,cache.at("journey"),codes::detail::Now());
+    const bool paths=cache.contains("journey") && journey::Restore(d.journey,cache.at("journey"),codes::detail::Now());
     const bool spots=cache.contains("field") && world::Restore(d.world,cache.at("field"));
     if (!growths || !d.growth.volumes[0] || !d.growth.volumes[1] || !books || !pets || !cast || !d.pets.cn || !d.pets.jp || !d.heroes.cn || !d.heroes.jp) return false;
     try {
@@ -53,7 +53,7 @@ inline bool RestoreCatalog(Directory& d,const Value& cache) {
         }
         d.revisions=revisions;
     } catch (const Value::exception&) { return false; }
-    return spots && plans && d.workshop.Ready() && cache.contains("journey") && cache.at("journey").size()==journey::Count;
+    return spots && plans && d.workshop.Ready() && paths;
 }
 
 // The JP default and raw tables can be on different revisions. The latter
@@ -140,8 +140,8 @@ inline void RefreshField(Directory& d,Fetcher& fetch,std::stop_token stop) {
         std::cerr<<"Catalog: keeping the previous locations.\n";
 }
 
-template<class Fetcher>
-inline void RefreshCatalog(Directory& d,Fetcher&& fetch,std::stop_token stop) {
+template<class Fetcher,class Publish=journey::read::NoCheckpoint>
+inline void RefreshCatalog(Directory& d,Fetcher&& fetch,std::stop_token stop,Publish checkpoint={}) {
     constexpr std::pair<std::string_view,const char*> sources[]{
         {"zh-cn","https://azurpromiliawiki.net/zh-cn/kibo/"},
         {"ja","https://azurpromiliawiki.net/ja/kibo/"},
@@ -172,7 +172,9 @@ inline void RefreshCatalog(Directory& d,Fetcher&& fetch,std::stop_token stop) {
     honors::Refresh(d.honors,d.growth,fetch,stop);
     RefreshField(d,fetch,stop);
     tactics::read::Refresh(d.tactics,d.heroes,d.pets,fetch,stop);
-    journey::read::Refresh(d.journey,fetch,stop,codes::detail::Now());
+    if (stop.stop_requested()) return;
+    checkpoint();
+    journey::read::Refresh(d.journey,fetch,stop,codes::detail::Now(),checkpoint);
 }
 
 } // namespace kibo::web::guide

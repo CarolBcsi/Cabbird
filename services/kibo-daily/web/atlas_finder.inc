@@ -48,7 +48,8 @@
         for (auto [topic,glyph]:{std::pair{"field",Glyph::MapPin},{"egg",Glyph::Egg},{"talent",Glyph::PawPrint},
             {"achieve",Glyph::Gem},{"guides",Glyph::BookOpen},{"codes",Glyph::Sparkles},
             {"team",Glyph::Radio},{"build",Glyph::Sparkles},{"home",Glyph::House},
-            {"stage",Glyph::Compass},{"food",Glyph::Egg},{"trade",Glyph::Archive},
+            {"stage",Glyph::Compass},{"study",Glyph::Sparkles},{"work",Glyph::PawPrint},{"farm",Glyph::House},
+            {"food",Glyph::Egg},{"trade",Glyph::Archive},
             {"blessing",Glyph::Sparkles},{"ranch",Glyph::PawPrint},{"reading",Glyph::BookOpen}})
             out+=Choice(AtlasUrl(f,topic),Icon(glyph)+Label(topic),false);
         out+="</nav><p>"+say("查位置与进化","查位置與進化","場所と進化を調べる")+"</p><nav class=atlas-path>";

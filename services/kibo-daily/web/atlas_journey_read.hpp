@@ -1,5 +1,6 @@
 #pragma once
 #include <iostream>
+#include <cmath>
 #include <stop_token>
 #include "atlas_journey.hpp"
 #include "atlas_tactics_read.hpp"
@@ -581,6 +582,8 @@ bool Challenges(Chapter& c,const Book& b,std::size_t i,View index,Fetcher& fetch
     }
     return true;
 }
+#include "atlas_farm_read.inc"
+
 inline bool Parse(Chapter& c,std::size_t i,View html) {
     if (html.empty() || html.size()>5*1024*1024) return false;
     if (html.find("</html>")==html.npos && (i>StageEN || html.find("</footer>")==html.npos)) return false;
@@ -588,10 +591,12 @@ inline bool Parse(Chapter& c,std::size_t i,View html) {
     if (i==Routes) return RoutesPage(c,html);
     if (i==FoodCN) return HubKitchen(c,html);
     if (i==FoodBW) return WikiMeals(c,html);
+    if (StudySource(i)) return Study(c,i,html);
     return Guide(c,i,html);
 }
-template<class Fetcher>
-void Refresh(Book& b,Fetcher& fetch,std::stop_token stop,std::int64_t now) {
+struct NoCheckpoint { void operator()() const {} };
+template<class Fetcher,class Publish=NoCheckpoint>
+void Refresh(Book& b,Fetcher& fetch,std::stop_token stop,std::int64_t now,Publish checkpoint={}) {
     for (std::size_t i=0;i<Count;++i) {
         if (stop.stop_requested()) break;
         auto& saved=b.shelf[i];
@@ -601,9 +606,13 @@ void Refresh(Book& b,Fetcher& fetch,std::stop_token stop,std::int64_t now) {
         auto part=std::make_shared<Chapter>();
         part->checked=now;
         try {
-            bool ok=TierSource(i)?Challenges(*part,b,i,html,fetch,stop):Parse(*part,i,html);
+            bool ok=TierSource(i)?Challenges(*part,b,i,html,fetch,stop):
+                    EstateSource(i)?Estate(*part,i,html,fetch,stop):
+                    StaffSource(i)?Staff(*part,i,html,fetch,stop):Parse(*part,i,html);
             if (ok && Complete(i,*part,saved)) {
                 saved=std::move(part);
+                if (!stop.stop_requested() && (TierSource(i) || EstateSource(i) || StaffSource(i) ||
+                        i==FoodEN || i==StudyEN)) checkpoint();
                 continue;
             }
         } catch (const std::exception&) {}

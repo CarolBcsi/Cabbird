@@ -386,6 +386,7 @@ int Run() {
         for (const auto& [name, value] : params) {
             if (params.count(name) != 1 || (name != "book" && name != "entry" && name != "edition" &&
                 name != "list" && name != "ref" && name != "pick" && name != "via" &&
+                name != "lv" && name != "target" && name != "earned" &&
                 name != "region" && name != "theme" && name != "lang" && name != "page" && name != "q"))
                 throw InvalidRequest{};
         }
@@ -396,7 +397,7 @@ int Run() {
         const auto entry = params.count("entry") ? ParseNumber(req.get_param_value("entry"), 1, 999999999) : 0;
         static constexpr std::array books{"kibo","hero","anima","egg","talent","factor","item","gear",
                                           "codes","guides","all","achieve","field","team","build","home",
-                                          "stage","food","reading","blessing","trade","ranch"};
+                                          "stage","food","reading","blessing","trade","ranch","farm","work","study"};
         if (std::find(books.begin(), books.end(), book) == books.end() ||
             (!edition.empty() && edition != "zh-CN" && edition != "zh-TW" &&
              edition != "ja-JP" && edition != "en-US")) throw InvalidRequest{};
@@ -428,6 +429,16 @@ int Run() {
             pick=ParseNumber(value,1,across ? 4 : 240000)*(across ? -1 : 1);
             params.erase("pick");
         }
+        int level=0,goal=0,progress=0;
+        if (params.count("lv") || params.count("target") || params.count("earned")) {
+            if (book!="study" || collection!="guide" || (reference!="character" && reference!="kibo") ||
+                !params.count("lv") || !params.count("target")) throw InvalidRequest{};
+            level=ParseNumber(req.get_param_value("lv"),1,240);
+            goal=ParseNumber(req.get_param_value("target"),1,240);
+            if (params.count("earned") && !req.get_param_value("earned").empty())
+                progress=ParseNumber(req.get_param_value("earned"),0,10000000);
+            params.erase("lv");params.erase("target");params.erase("earned");
+        }
         params.erase("list");
         params.erase("ref");
         params.erase("book");
@@ -440,6 +451,7 @@ int Run() {
         f.book = book;
         f.entry = entry;
         f.atlasPick=pick;
+        f.studyFrom=level;f.studyTo=goal;f.studyEarned=progress;
         f.dexGuides=dex;
         f.edition = edition.empty() && req.has_param("lang") ? f.language : edition;
         f.collection = collection;

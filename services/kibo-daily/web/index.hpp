@@ -298,7 +298,15 @@ class Index {
                         }
                         return stop.stop_requested() ? std::string{} : Fetch(url,timeout,limit);
                     };
-                    RefreshCatalog(*next,catalogFetch,stop);
+                    // Publish immutable snapshots after complete editorial groups.
+                    // A slow downstream station list must not block an already
+                    // verified field guide. Persist the cache once at the end.
+                    auto checkpoint=[&] {
+                        auto view=std::make_shared<const Directory>(*next);
+                        std::lock_guard guard(mutex_);
+                        current_=std::move(view);
+                    };
+                    RefreshCatalog(*next,catalogFetch,stop,checkpoint);
                     checked_=Clock::now();
                 } else if (!gifts) {
                     RefreshField(*next,Fetch,stop);

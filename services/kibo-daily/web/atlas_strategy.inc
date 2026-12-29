@@ -283,7 +283,7 @@
         next.entry=0;next.page=1;next.atlasPick=0;next.reference.clear();
         next.q=category;
         if (lang>=2) next.q.clear();
-        return "<nav class=atlas-links>"+Choice(AtlasUrl(next,"home",0,true),
+        return "<nav class=atlas-links>"+JobLinks(category)+Choice(AtlasUrl(next,"home",0,true),
             say("查派驻与工作评分","查派駐與工作評分","配置・作業スコア")+" →",false)+
             Outbound(lang==2?"https://promilia.wiki/ja/home/talents":"https://promilia.wiki/home/talents",
                 say("工种天赋对照","工種天賦對照","仕事の才能一覧")+" ↗")+"</nav>";

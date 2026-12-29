@@ -240,7 +240,7 @@
 
   // Keep the native navigation and submit buttons intact. Only paint a
   // wait state if the request outlasts a tap. A returned page clears it.
-  const search='form:is(.atlas-search,.cal,.lookup,.incubator,.draw-dates),.atlas-finder form';
+  const search='form:is(.atlas-search,.cal,.lookup,.incubator,.draw-dates,.study-form),.atlas-finder form';
   let pending,late,stale;
   function idle() {
     clearTimeout(late);
@@ -311,6 +311,136 @@
     if (img.complete && !img.naturalWidth) fallback();
     else img.addEventListener('error',fallback,{once:true});
   });
+
+  // The tray is a second view of printed cells. No measurements, selection or
+  // ordering leave this document. The source table itself never moves.
+  const undoBar=document.querySelector('.staff-restore');
+  let undoLast,removeTimer;
+  const undo=undoBar?.querySelector('button');
+  undo?.addEventListener('click',()=>undoLast?.());
+  // When a touch ends immediately after a swipe Chrome can withhold the
+  // synthesized click while the page settles. Respect cancelled/dragged taps.
+  undo?.addEventListener('touchend',event=>{
+    if(!undoLast||event.touches.length||event.changedTouches.length!==1||!event.cancelable)return;
+    const rect=undo.getBoundingClientRect(),finger=event.changedTouches[0];
+    if(finger.clientX<rect.left||finger.clientX>rect.right||finger.clientY<rect.top||finger.clientY>rect.bottom)return;
+    event.preventDefault();
+    undoLast();
+  },{passive:false});
+  for (const list of all('.staff-list')) {
+    const holder=list.previousElementSibling, rail=holder.querySelector('.staff-picked');
+    if (!rail || !undoBar) continue;
+    const button=(title,mark)=>{
+      const b=document.createElement('button');
+      b.type='button';b.title=title;b.setAttribute('aria-label',title);b.textContent=mark;
+      return b;
+    };
+    const shift=(card,at)=>{
+      const siblings=[...rail.children],from=siblings.indexOf(card);
+      if(at===from||at<0||at>=siblings.length)return;
+      const offset=siblings.map(el=>el.getBoundingClientRect().left);
+      const active=document.activeElement;
+      rail.insertBefore(card,at>from?siblings[at].nextSibling:siblings[at]);
+      if(card.contains(active))active.focus({preventScroll:true});
+      if(!calm.matches)siblings.forEach((el,i)=>{
+        const delta=offset[i]-el.getBoundingClientRect().left;
+        if(delta&&el.animate)el.animate([{translate:delta+'px 0'},{translate:'0 0'}],{duration:270,easing:'ease-out'});
+      });
+    };
+    for(const row of list.querySelectorAll('tbody tr')) {
+      const name=row.cells[0], label=name.textContent.trim();
+      const add=button(list.dataset.add+' · '+label,'+');
+      add.className='staff-add';
+      name.append(add);
+      const face=document.createElement('div'), card=document.createElement('div');
+      card.className='pinned-pet'; face.className='pin-front';
+      const grip=button(list.dataset.grip+' · '+label,'⠿'), drop=button(list.dataset.drop+' · '+label,'−');
+      grip.className='pin-grip';
+      const caption=document.createElement('strong');
+      caption.textContent=label;
+      face.append(grip,caption,drop);
+      const art=name.querySelector('img');
+      if (art) face.append(art.cloneNode());
+      for(const field of row.querySelectorAll('.staff-range')){
+        const text=document.createElement('div');
+        text.className='staff-range';
+        text.setAttribute('title',list.querySelector('thead tr').cells[field.cellIndex].innerText);
+        for(const part of field.children)text.append(part.cloneNode(true));
+        face.append(text);
+      }
+      const action=button(list.dataset.drop+' · '+label,list.dataset.remove);
+      action.className='pin-extra';action.inert=true;
+      card.append(action,face);
+      function reveal(open){
+        card.classList.toggle('peek',open);action.inert=!open;
+      }
+      function put(before,focus){
+        reveal(false);
+        holder.hidden=false;
+        rail.insertBefore(card,before?.parentNode===rail?before:null);
+        add.setAttribute('aria-pressed','true');add.textContent='−';
+        add.title=list.dataset.drop+' · '+label;add.setAttribute('aria-label',add.title);
+        if(focus)grip.focus({preventScroll:true});
+        const x=card.offsetLeft;
+        if(x<rail.scrollLeft||x+card.offsetWidth>rail.scrollLeft+rail.clientWidth)
+          rail.scrollLeft=x;
+        if(!calm.matches)card.animate?.([{opacity:0,scale:'.9'},{opacity:1,scale:'1'}],{duration:230});
+      }
+      function remove(){
+        const next=card.nextElementSibling;
+        if(card.contains(document.activeElement))add.focus({preventScroll:true});
+        card.remove();holder.hidden=!rail.children.length;
+        add.setAttribute('aria-pressed','false');add.textContent='+';
+        add.title=list.dataset.add+' · '+label;add.setAttribute('aria-label',add.title);
+        undoBar.hidden=false;
+        clearTimeout(removeTimer);
+        const close=()=>{undoBar.hidden=true;undoLast=null;};
+        undoLast=()=>{close();put(next,true);};
+        removeTimer=setTimeout(()=>{if(!undoBar.matches(':focus-within,:hover'))close();},8500);
+      }
+      add.setAttribute('aria-pressed','false');
+      add.onclick=()=>{
+        if(card.isConnected)return remove();
+        if(!undoBar.hidden){undoBar.hidden=true;undoLast=null;}
+        put(null,false);
+      };
+      action.onclick=drop.onclick=remove;
+      grip.onkeydown=e=>{
+        if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return;
+        e.preventDefault();
+        shift(card,[...rail.children].indexOf(card)+(e.key==='ArrowLeft'?-1:1));
+        grip.focus({preventScroll:true});
+        card.scrollIntoView({block:'nearest',inline:'nearest'});
+      };
+      let drag;
+      const finish=(e,commit)=>{
+        if(!drag||e.pointerId!==drag.id)return;
+        const dx=e.clientX-drag.x, move=drag.move,open=drag.open;
+        drag=null;card.classList.remove('in-hand');face.style.removeProperty('translate');
+        if(!commit)return reveal(open);
+        if(move) {
+          const start=[...rail.children].indexOf(card);
+          shift(card,Math.max(0,Math.min(rail.children.length-1,start+Math.round(dx/(card.offsetWidth+10)))));
+        } else if(dx< -card.offsetWidth*.63){
+          reveal(false);
+          if(calm.matches||!face.animate)return remove();
+          const end=face.animate([{translate:dx+'px 0'},{translate:'-106% 0',opacity:0}],{duration:155});
+          end.onfinish=()=>{if(card.isConnected)remove();};
+        } else reveal(open?dx<23:dx< -28);
+      };
+      face.onpointerdown=e=>{
+        if(!e.isPrimary||e.button||e.target===drop)return;
+        drag={id:e.pointerId,x:e.clientX,move:e.target===grip,open:card.classList.contains('peek')};
+        face.setPointerCapture(e.pointerId);
+        card.classList.add('in-hand');
+      };
+      face.onpointermove=e=>{
+        if(drag&&e.pointerId===drag.id)face.style.translate=(e.clientX-drag.x)+'px 0';
+      };
+      face.onpointerup=e=>finish(e,true);
+      face.onlostpointercapture=face.onpointercancel=e=>finish(e,false);
+    }
+  }
 
   // Flip the actual printed digits in place. There is no intermediate
   // invented count. The original accessible text remains in the layout.
