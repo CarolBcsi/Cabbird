@@ -167,6 +167,10 @@
         if (!tools.entry && d.url=="https://moligod.cn/t/01a2a323-cf06-7ced-887d-c1eee26c3476") {
             tools.book="team";tools.entry=104001;group=Party;
         }
+        if (!tools.entry && any({"egg-planner","egg-calculator","hatch","tamago","孵化","タマゴ"})) {
+            group=Training;tools.book="tools";tools.plan={};tools.plan.mode="hatch";
+            tools.plan.values=web::planner::Initial(web::planner::hatch);
+        }
         d.group=group;
         string out="<header class=reading-document><p class=atlas-meta>"+d.credit;
         if (d.source && d.source->page->day) out+=" · "+DayLabel(d.source->page->day);

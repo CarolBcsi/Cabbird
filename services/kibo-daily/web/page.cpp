@@ -440,8 +440,11 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
     }
     if (keep && book==f.book && book=="tools" && !f.plan.mode.empty()) {
         url+="&amp;calc="+Encode(f.plan.mode);
-        if (f.plan.calculated) for (std::size_t i=0;i<web::planner::budget.size();++i)
-            url+="&amp;"s+web::planner::budget[i].key+"="+to_string(f.plan.values[i]);
+        const auto inputs=web::planner::Fields(f.plan.mode);
+        if (f.plan.calculated) for (std::size_t i=0;i<inputs.size();++i)
+            url+="&amp;"s+inputs[i].key+"="+to_string(f.plan.values[i]);
+        if (f.plan.mode=="hatch") for (auto [id,count]:f.plan.stock)
+            url+="&amp;bag"+to_string(id)+"="+to_string(count);
     }
     if (keep && book==f.book && book=="sources") {
         if (!f.site.empty()) url+="&amp;site="+Encode(f.site);
@@ -480,6 +483,23 @@ string PanelTitle(string_view title,string_view caption);
 
 string AtlasTitle(const Words& say) {
     return say("攻略图鉴","攻略圖鑑","攻略図鑑");
+}
+
+string IncubatorURL(const Filter& f,int egg,int pet) {
+    auto next=f;
+    if (next.book.empty() && next.edition.empty()) next.edition=f.language;
+    next.book="tools";next.entry=next.atlasPick=0;next.page=1;
+    next.reference.clear();next.collection.clear();next.q.clear();
+    if (next.plan.mode!="hatch") {
+        next.plan={};next.plan.mode="hatch";
+        next.plan.values=web::planner::Initial(web::planner::hatch);
+    }
+    next.plan.values[0]=pet;next.plan.values[1]=egg;
+    next.plan.values[6]=next.plan.values[7]=0;next.plan.stock.clear();
+    next.plan.calculated=pet || egg;
+    auto href=AtlasUrl(next,"tools",0,true);
+    href.replace(href.rfind('#'),string::npos,"#incubator");
+    return href;
 }
 
 string AtlasAction(const Filter& f,string_view book,int id) {
@@ -2661,7 +2681,8 @@ string EggFilters(const Stats& s) {
         if (f.directory && (web::library::Find(f.directory->library.game[0],web::library::Egg,f.egg) ||
             web::library::Find(f.directory->library.game[1],web::library::Egg,f.egg)))
             out+="<nav class=labor-links><a href=\""+AtlasUrl(f,"egg",f.egg)+"\">"+EggName(f,f.egg)+" · "+
-                 say("孵化条件与词缀","孵化條件與詞綴","孵化条件と特性")+" →</a></nav>";
+                 say("孵化条件与词缀","孵化條件與詞綴","孵化条件と特性")+" →</a><a href=\""+
+                 IncubatorURL(f,f.egg,f.species)+"\">"+say("孵化试算","孵化試算","孵化の試算")+" →</a></nav>";
     }
     if (book.entries.empty())
         out+="<p class=note>"+say("当前仅列本服实测，尚无本服的候选池资料。",

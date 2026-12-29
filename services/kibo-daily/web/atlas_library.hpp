@@ -26,6 +26,13 @@ struct Row {
 // Published pool weights, time and possible egg modifiers. These belong to
 // the source edition; player outcomes are never added to the catalogue.
 using Weights=std::map<int,int>;
+// Extra fields are optional on old snapshots. Each ratio is bound to
+// the original pool number, never to the display order of its members.
+struct EggRule {
+    int probabilities{},guarantee{},limit{},repeat{},builder{};
+    int sumMin{},sumMax{},gradeMin{},gradeMax{};
+    Weights chances,amount,quality,innate,appearances;
+};
 struct Incubation {
     int seconds{};
     Weights quantities,traits,guarantees;
@@ -34,6 +41,7 @@ struct Incubation {
 struct Incubator {
     std::map<int,std::pair<Text,Text>> labels;
     std::map<int,Incubation> eggs;
+    std::map<int,EggRule> rules;
 };
 struct Source {
     std::shared_ptr<const Incubator> hatch;
@@ -219,8 +227,12 @@ inline bool Update(Book& book,bool jp,Fetch&& fetch,std::stop_token stop) {
                 if (!Add(*source,id,std::move(r))) return false;
             }
             if (!Complete(*source,next[kind].get(),kind)) return false;
-            if (kind==Egg && !EggPools(*source,data,load("egg_poolitem"),load("egg_pooltype"),
-                                        load("egg_affix"),lang)) return false;
+            if (kind==Egg) {
+                auto pool=load("egg_poolitem");
+                if (!EggPools(*source,data,pool,load("egg_pooltype"),load("egg_affix"),lang)) return false;
+                const bool extended=next[kind] && next[kind]->hatch && !next[kind]->hatch->rules.empty();
+                if (!EggRules(*source,data,pool,load) && extended) return false;
+            }
             if (kind==Factor && !Effects(*source,fetch("skill_level"),lang,stop)) return false;
             next[kind]=std::move(source);
         }

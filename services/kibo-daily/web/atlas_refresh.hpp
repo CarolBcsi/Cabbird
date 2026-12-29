@@ -79,7 +79,7 @@ inline int TableVersion(std::string_view input,std::string_view region) {
 inline bool MissingDetails(const Directory& d,bool jp) {
     const auto& eggs=d.library.game[jp][library::Egg];
     const auto& growths=d.growth.volumes[jp];
-    return !eggs || !eggs->hatch || !growths || growths->prizes.empty();
+    return !eggs || !eggs->hatch || eggs->hatch->rules.empty() || !growths || growths->prizes.empty();
 }
 
 // Add newly supported details to a still-current volume without repeating
@@ -92,7 +92,7 @@ inline bool ExtendDetails(Directory& d,bool jp,Load& load) {
     auto get=[&](std::string_view key) {return atlas::detail::Table(load(key),key);};
     const auto* lang=jp ? "ja-JP" : "zh-CN";
     try {
-        if (!eggs->hatch) {
+        if (!eggs->hatch || eggs->hatch->rules.empty()) {
             auto copy=std::make_shared<library::Source>(*eggs);
             const auto data=get("pet_egg");
             if (data.at("rows").size()!=copy->rows.size()) return false;
@@ -105,8 +105,9 @@ inline bool ExtendDetails(Directory& d,bool jp,Load& load) {
                 it->second.effect=library::detail::LabelAt(labels,r.at("desc"));
                 if (!library::detail::Valid(it->second)) return false;
             }
-            if (!library::detail::EggPools(*copy,data,get("egg_poolitem"),get("egg_pooltype"),get("egg_affix"),lang))
-                return false;
+            auto members=get("egg_poolitem");
+            if (!library::detail::EggPools(*copy,data,members,get("egg_pooltype"),get("egg_affix"),lang) ||
+                !library::detail::EggRules(*copy,data,members,get)) return false;
             for (const auto& [id,row]:copy->rows)
                 if (row.pool!=eggs->rows.at(id).pool) return false;
             eggs=std::move(copy);

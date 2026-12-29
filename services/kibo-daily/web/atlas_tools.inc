@@ -1,11 +1,12 @@
     string ToolAddress(string_view calc="pull") const {
         auto dest=f;
-        dest.book="tools";dest.plan.mode=calc;dest.plan.calculated=false;
+        dest.book="tools";dest.plan={};dest.plan.mode=calc;
         dest.q.clear();dest.page=1;dest.reference.clear();dest.entry=dest.atlasPick=0;dest.collection.clear();
         return AtlasUrl(dest,"tools",0,true);
     }
-    string ToolField(const web::planner::Values& values,int i,const string& name) const {
-        auto input=web::planner::budget[i];
+    string ToolField(const web::planner::Values& values,int i,const string& name,
+                     web::planner::Inputs inputs=web::planner::budget) const {
+        auto input=inputs[i];
         return "<label><span>"+name+"</span><input type=number inputmode=numeric required step=1 min="+
             to_string(input.minimum)+" max="+to_string(input.maximum)+" name="+input.key+" value="+
             to_string(values[i])+"></label>";
@@ -85,6 +86,14 @@
             Choice(AtlasUrl(f,"hero"),Label("hero"),false)+Choice(AtlasUrl(f,"anima"),Label("anima"),false)+
             Choice(AtlasUrl(f,"team"),Label("team"),false)+"</nav></section>";
     }
+#include "atlas_incubator_view.inc"
+    string ToolNav() const {
+        return "<nav class=\"atlas-links tool-nav\">"+
+            Choice(ToolAddress(),say("观测预算","觀測預算","観測の計画"),f.plan.mode=="pull")+
+            Choice(EggPlannerURL(),say("孵化试算","孵化試算","孵化の試算"),f.plan.mode=="hatch")+
+            Choice(MapTarget(),Label("map"),false)+Choice(AtlasUrl(f,"study"),Label("study"),false)+
+            Choice(AtlasUrl(f,"work"),Label("work"),false)+"</nav>";
+    }
     string Tools() const {
-        return PullBudget();
+        return ToolNav()+(f.plan.mode=="hatch"?HatchPlanner():PullBudget());
     }

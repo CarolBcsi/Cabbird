@@ -67,6 +67,9 @@
             out+=Summary(say("保底关联","保底關聯","確定枠"),pets);
         }
         out+="</dl>"+EggReel(*published)+"<p class=atlas-meta>"+ScopeNote()+"</p>";
+        if (record->hatch->rules.contains(id))
+            out+=EggParameters(id,egg,record->hatch->rules.at(id));
+        out+="<nav class=atlas-links>"+Choice(EggPlannerURL(id),say("按本服蛋池试算","依本服蛋池試算","サーバー別の孵化計算")+" →",false)+"</nav>";
         if ((Japanese() && f.region=="cn") || (!Japanese() && f.region=="jp")) {
             auto next=f;
             next.edition=f.region=="cn" ? "zh-CN" : "ja-JP";
@@ -81,6 +84,7 @@
             std::int64_t total{};
             for (auto [_,weight]:group) total+=weight;
             out+="<h3><span>"+say("候选池","候選池","抽選プール")+" "+to_string(key)+"</span>"+
+                (record->hatch->rules.contains(id)?" · "+Odds(record->hatch->rules.at(id).chances.at(key)/10000.):""s)+
                 " <small>"+say("总权重","總權重","重み合計")+" "+Format(total)+"</small></h3><ul class=egg-members>";
             for (auto [pet,weight]:group) {
                 auto match=all;match.species=pet;

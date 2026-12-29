@@ -81,6 +81,124 @@ inline bool EggPools(Source& source,const Json& eggs,const Json& groups,const Js
     return true;
 }
 
+inline bool ValidRule(const EggRule& r,const Incubation& egg) {
+    auto bounded=[](const Weights& a,int limit,int maximum=999999999) {
+        if (a.empty() || a.size()>std::size_t(limit)) return false;
+        for (auto [id,n]:a) if (id<0 || id>maximum || n<=0 || n>10000000) return false;
+        return true;
+    };
+    if (r.builder<1 || r.probabilities<1 || r.sumMin<1 || r.sumMax<r.sumMin || r.sumMax>600 ||
+        r.gradeMin<1 || r.gradeMax<r.gradeMin || r.gradeMax>100 ||
+        r.sumMin<6*r.gradeMin || r.sumMax>6*r.gradeMax ||
+        r.limit<0 || r.limit>100000 || r.guarantee<0 || (r.limit>0)!=(r.guarantee>0) ||
+        (r.repeat!=0 && r.repeat!=1) || (r.limit>0 && egg.guarantees.empty()) ||
+        !bounded(r.chances,4) || !bounded(r.amount,32,31) || !bounded(r.quality,32,32) ||
+        !bounded(r.innate,32,32) || !bounded(r.appearances,32,31) ||
+        r.chances.size()!=egg.groups.size()) return false;
+    int sum=0;
+    for (const auto& [key,group]:egg.groups) {
+        if (group.empty() || !r.chances.contains(key)) return false;
+        sum+=r.chances.at(key);
+    }
+    return sum==10000;
+}
+inline bool ExtraWeights(View seq,Weights& values) {
+    // The builder tables retain explicitly disabled grades with weight 0.
+    if (seq.empty() || seq.size()>2048) return false;
+    for (;;) {
+        auto next=seq.find('|');
+        auto pair=seq.substr(0,next);
+        auto split=pair.find('#');
+        if (split==pair.npos) return false;
+        auto key=pair.substr(0,split),value=pair.substr(split+1);
+        auto n=Positive(key),w=Positive(value);
+        if ((!n && key!="0") || (!w && value!="0")) return false;
+        if (w && !values.emplace(n,w).second) return false;
+        if (next==seq.npos) return !values.empty();
+        seq.remove_prefix(next+1);
+    }
+}
+inline bool ParseRange(View s,int& low,int& high) {
+    auto middle=s.find('|');
+    if (middle==s.npos) return false;
+    low=Positive(s.substr(0,middle));
+    high=Positive(s.substr(middle+1));
+    return low>0 && high>=low;
+}
+template<class Load> inline bool EggRules(Source& source,const Json& eggs,const Json& members,Load& load) {
+    if (!source.hatch) return false;
+    using Index=std::map<int,const Json*>;
+    auto keyed=[](const Json& a,const char* key) {
+        Index index;
+        for (const auto& v:a.at("rows")) {
+            auto n=Number(v.at(key));
+            if (n>0 && !index.emplace(n,&v).second) return Index{};
+        }
+        return index;
+    };
+    const auto chances=load("egg_prob_list"),guarantees=load("egg_guarantee"),
+        rule=load("pet_builder_rule"),builders=load("pet_builder");
+    auto probability=keyed(chances,"probList"),pool=keyed(members,"id"),byId=keyed(guarantees,"guaranteeId"),
+        buildKey=keyed(rule,"id"),build=keyed(builders,"ID");
+    auto next=std::make_shared<Incubator>(*source.hatch);
+    next->rules.clear();
+    for (auto& row:eggs.at("rows")) {
+        int id=Number(row.at("id"));
+        int list=Number(row.at("probList")),key=Number(row.at("petBuilderRuleId"));
+        if (!next->eggs.contains(id) || !probability.contains(list) || !pool.contains(id) ||
+            !buildKey.contains(key) || next->rules.contains(id)) return false;
+        auto& r=next->rules[id];
+        auto& egg=next->eggs.at(id);
+        r.probabilities=list;
+        r.builder=Number(buildKey.at(key)->at("petBuilderId"));
+        if (!build.contains(r.builder)) return false;
+        auto& builder=*build.at(r.builder);
+        if (!ParseRange(String(builder.at("talent")),r.sumMin,r.sumMax) ||
+            !ParseRange(String(builder.at("talentRange")),r.gradeMin,r.gradeMax) ||
+            !ExtraWeights(String(builder.at("geneNum")),r.amount) ||
+            !ExtraWeights(String(builder.at("geneQuality")),r.quality) ||
+            !ExtraWeights(String(builder.at("talentdnaQuality")),r.innate) ||
+            !ExtraWeights(String(row.at("petProb")),r.appearances)) return false;
+        auto& map=*pool.at(id);
+        auto& weights=*probability.at(list);
+        // Four slots in current eggs correspond to SSR, SR, R5, R3.
+        // Reject other distributions instead of assigning leftover weight.
+        constexpr std::array fields{"probability_SSR","probability_SR","probability_R5","probability_R3"};
+        for (std::size_t i=0;i<fields.size();++i) {
+            auto group=Number(map.at("kipopool"+std::to_string(i+1))),weight=Number(weights.at(fields[i]));
+            if ((group>0)!=(weight>0) || (group>0 && !r.chances.emplace(group,weight).second)) return false;
+        }
+        if (!egg.guarantees.empty()) {
+            r.guarantee=Positive(String(map.at("guaranteegrouprule")));
+            if (!byId.contains(r.guarantee)) return false;
+            auto& g=*byId.at(r.guarantee);
+            if (Number(g.at("guaranteeType"))!=3 || Number(g.at("guarantee"))!=1) return false;
+            r.limit=Number(g.at("guaranteeCount"));
+            r.repeat=Number(g.at("isRepeatable"));
+        }
+        if (!ValidRule(r,egg)) return false;
+    }
+    if (next->rules.size()!=next->eggs.size()) return false;
+    source.hatch=std::move(next);
+    return true;
+}
+inline Json EncodeRule(int id,const EggRule& r) {
+    return Json::array({id,r.probabilities,r.guarantee,r.limit,r.repeat,r.builder,r.sumMin,r.sumMax,
+        r.gradeMin,r.gradeMax,WeightText(r.chances),WeightText(r.amount),WeightText(r.quality),
+        WeightText(r.innate),WeightText(r.appearances)});
+}
+inline bool ReadRule(Incubator& farm,const Json& row) {
+    if (!row.is_array() || row.size()!=15) return false;
+    int id=Number(row[0]);
+    if (!farm.eggs.contains(id) || farm.rules.contains(id)) return false;
+    auto& r=farm.rules[id];
+    r.probabilities=Number(row[1]);r.guarantee=Number(row[2]);r.limit=Number(row[3]);r.repeat=Number(row[4]);
+    r.builder=Number(row[5]);r.sumMin=Number(row[6]);r.sumMax=Number(row[7]);r.gradeMin=Number(row[8]);r.gradeMax=Number(row[9]);
+    return ReadWeights(String(row[10]),r.chances) && ReadWeights(String(row[11]),r.amount,31,true) &&
+           ReadWeights(String(row[12]),r.quality,32) && ReadWeights(String(row[13]),r.innate,32) &&
+           ReadWeights(String(row[14]),r.appearances,31,true) && ValidRule(r,farm.eggs.at(id));
+}
+
 inline Json SaveHatch(const Incubator& farm) {
     Json labels=Json::array(),eggs=Json::array();
     for (const auto& [id,p]:farm.labels) labels.push_back(Json::array({id,p.first,p.second}));
@@ -90,10 +208,16 @@ inline Json SaveHatch(const Incubator& farm) {
         eggs.push_back(Json::array({id,egg.seconds,WeightText(egg.quantities),WeightText(egg.traits),
                                     WeightText(egg.guarantees),std::move(groups)}));
     }
-    return Json::array({std::move(labels),std::move(eggs)});
+    auto data=Json::array({std::move(labels),std::move(eggs)});
+    if (!farm.rules.empty()) {
+        auto more=Json::array();
+        for (auto& [id,rule]:farm.rules) more.push_back(EncodeRule(id,rule));
+        data.push_back(std::move(more));
+    }
+    return data;
 }
 inline bool RestoreHatch(Source& source,const Json& data) {
-    if (!data.is_array() || data.size()!=2 || !data[0].is_array() || data[0].size()>512 ||
+    if (!data.is_array() || (data.size()!=2 && data.size()!=3) || !data[0].is_array() || data[0].size()>512 ||
         !data[1].is_array() || data[1].size()!=source.rows.size()) return false;
     auto farm=std::make_shared<Incubator>();
     for (const auto& r:data[0]) {
@@ -117,6 +241,10 @@ inline bool RestoreHatch(Source& source,const Json& data) {
         }
         std::vector<int> pool;
         if (!CheckEgg(egg,*farm,pool) || pool!=it->second.pool) return false;
+    }
+    if (data.size()==3) {
+        if (!data[2].is_array() || data[2].size()!=farm->eggs.size()) return false;
+        for (const auto& rule:data[2]) if (!ReadRule(*farm,rule)) return false;
     }
     source.hatch=std::move(farm);
     return true;

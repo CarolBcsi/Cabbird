@@ -1547,6 +1547,34 @@ R"atlas(
 #post .survey .map-log .map-memory{gap:.4em .75em}
 #post .map-title>div a:first-child:before{content:"";width:1.15em;height:1px;background:var(--accent-ink);margin-right:.1em}
 
+)atlas"
+R"atlas(
+#post :is(#estimate,#incubator){scroll-margin-top:6rem}
+#body-wrap #post .atlas .hatch-stock{margin:.5em 0 1.25em;padding:.8em 0;border-block:1px solid var(--rule)}
+#post .hatch-stock>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,266px),1fr));gap:.45em 1.3em;max-height:min(56vh,33em);overflow-y:auto;scroll-padding:1rem;padding:.5em}
+#body-wrap #post .tool-form .hatch-stock label{display:grid;grid-template-columns:38px minmax(0,1fr) 5.5em;grid-template-rows:auto;align-items:center;gap:.45em;padding:.45em 0;border-bottom:1px dotted var(--rule)}
+#post .hatch-stock label span{grid-column:2}
+#post .hatch-stock small{display:block;font-size:.8em;opacity:.86}
+#post .hatch-stock summary,#post .hatch-row summary{cursor:pointer;color:var(--accent-ink);font-weight:600}
+#body-wrap #post .atlas :is(.hatch-results,.hatch-possibilities,.hatch-mix ul){list-style:none;padding:0;margin:.4em 0}
+#post .hatch-results{display:grid;gap:1em}
+#post .hatch-row{border-top:1px solid var(--rule);padding:.8em 0}
+#post .hatch-row header,#post .hatch-mix li{display:flex;align-items:center;justify-content:space-between;gap:.5em;flex-wrap:wrap}
+#post .hatch-row b,#post .hatch-possibilities b{font-size:1.26em;color:var(--accent-ink);font-variant-numeric:tabular-nums}
+#post .hatch-row>dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5em;margin:.6em 0;padding:.5em 0 .65em;background:linear-gradient(100deg,transparent,var(--wash),transparent)}
+#post .hatch-row dt{color:var(--efu-secondtext);font-size:.88em}
+#post .hatch-row dd{margin:0;font-weight:bold;font-variant-numeric:tabular-nums}
+#post .hatch-row>details{font-size:.95em}
+#post #incubator :is(h3,li,header) a:has(img){display:inline-flex;gap:.5em;align-items:center;vertical-align:middle}
+#post .hatch-mix ul{display:grid;gap:.55em 2em;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr))}
+#post .hatch-mix li{padding:.45em 0;border-bottom:1px dotted var(--rule)}
+#post #incubator :is(.hatch-row,.hatch-stock label,.hatch-mix li) img{display:block;margin:0;object-fit:contain;flex-shrink:0;filter:drop-shadow(0 4px 4px #21345018)}
+#post .hatch-mix{padding-block:1em}
+@media(max-width:930px){#post .hatch-form fieldset:first-of-type>div{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:530px){#post .hatch-form fieldset:first-of-type>div{grid-template-columns:1fr}
+#post .tool-form.hatch-form fieldset:first-of-type label{grid-template-columns:minmax(4.8rem,auto) minmax(0,1fr);grid-template-rows:auto;align-items:center}
+#post .hatch-row>dl{grid-template-columns:1fr;gap:.2em}
+#post .hatch-row>dl>div{display:flex;justify-content:space-between;align-items:baseline;gap:.5em;flex-wrap:wrap}}
 )atlas";
 
 } // namespace kibo::web

@@ -416,11 +416,27 @@ int Run() {
         if (req.get_param_value("book")=="tools") {
             plan.mode=req.get_param_value("calc");
             if (plan.mode.empty()) plan.mode="pull";
-            if (plan.mode!="pull" || params.count("calc")>1) throw InvalidRequest{};
+            const auto fields=web::planner::Fields(plan.mode);
+            if (fields.empty() || fields.size()>plan.values.size() || params.count("calc")>1) throw InvalidRequest{};
             params.erase("calc");
-            plan.values=web::planner::Initial();
-            for (std::size_t i=0;i<web::planner::budget.size();++i) {
-                const auto& input=web::planner::budget[i];
+            if (plan.mode=="hatch") {
+                for (auto it=params.begin();it!=params.end();) {
+                    const auto& [key,text]=*it;
+                    if (!key.starts_with("bag")) {++it;continue;}
+                    const int id=ParseNumber(key.substr(3),1,999999999);
+                    if (key!="bag"+std::to_string(id) || params.count(key)!=1) throw InvalidRequest{};
+                    if (!text.empty()) {
+                        const int amount=ParseNumber(text,0,10000);
+                        if (amount) plan.stock.emplace(id,amount);
+                        if (plan.stock.size()>512) throw InvalidRequest{};
+                    }
+                    it=params.erase(it);
+                }
+                plan.calculated=!plan.stock.empty();
+            }
+            plan.values=web::planner::Initial(fields);
+            for (std::size_t i=0;i<fields.size();++i) {
+                const auto& input=fields[i];
                 if (!params.count(input.key)) continue;
                 if (params.count(input.key)!=1) throw InvalidRequest{};
                 plan.values[i]=ParseNumber(req.get_param_value(input.key),input.minimum,input.maximum);
