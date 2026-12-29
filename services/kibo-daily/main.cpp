@@ -385,7 +385,7 @@ int Run() {
         auto params = req.params;
         for (const auto& [name, value] : params) {
             if (params.count(name) != 1 || (name != "book" && name != "entry" && name != "edition" &&
-                name != "list" && name != "ref" &&
+                name != "list" && name != "ref" && name != "pick" &&
                 name != "region" && name != "theme" && name != "lang" && name != "page" && name != "q"))
                 throw InvalidRequest{};
         }
@@ -410,6 +410,15 @@ int Run() {
             try { (void)Json(reference).dump(); }
             catch (const Json::exception&) { throw InvalidRequest{}; }
         }
+        int pick{};
+        if (params.count("pick")) {
+            auto value=req.get_param_value("pick");
+            const bool across=value.starts_with('a');
+            if (across) value.erase(0,1);
+            if (!entry && reference.empty()) throw InvalidRequest{};
+            pick=ParseNumber(value,1,across ? 4 : 240000)*(across ? -1 : 1);
+            params.erase("pick");
+        }
         params.erase("list");
         params.erase("ref");
         params.erase("book");
@@ -421,6 +430,7 @@ int Run() {
         if (!req.has_param("lang") && !edition.empty() && edition!="en-US") f.language=edition;
         f.book = book;
         f.entry = entry;
+        f.atlasPick=pick;
         f.edition = edition.empty() && req.has_param("lang") ? f.language : edition;
         f.collection = collection;
         f.reference = reference;

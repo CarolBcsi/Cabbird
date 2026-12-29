@@ -83,14 +83,40 @@
         return result;
     }
     using Offset=std::pair<double,double>;
-    static string MarkerPosition(const Mark& m,const web::world::Plane& plane,std::vector<Offset>& labels) {
+    struct Window {
+        double x=0,y=0,span=1;
+        bool zoom() const {return span<.99;}
+    };
+    static Offset Project(const Mark& m,const web::world::Plane& plane) {
         const auto dx=static_cast<double>(m.x-plane.x)/plane.width;
         const auto dz=static_cast<double>(m.z-plane.z)/plane.height;
         double u=dx,v=-dz;
         if (plane.rotation==180) {u=-dx;v=dz;}
         else if (plane.rotation==90) {u=dz;v=dx;}
         else if (plane.rotation==270) {u=-dz;v=-dx;}
-        if (std::abs(u)>.5 || std::abs(v)>.5) return {};
+        return {u,v};
+    }
+    static bool OnSheet(Offset p) {return std::abs(p.first)<=.5 && std::abs(p.second)<=.5;}
+    static Window Frame(const std::vector<Mark>& rows,std::size_t start,std::size_t end,
+                        const web::world::Plane& plane) {
+        double left=.5,right=-.5,top=.5,bottom=-.5;
+        for (auto j=start;j<end && rows[j].plane==rows[start].plane;++j) {
+            auto p=Project(rows[j],plane);
+            if (!OnSheet(p)) continue;
+            left=std::min(left,p.first);right=std::max(right,p.first);
+            top=std::min(top,p.second);bottom=std::max(bottom,p.second);
+        }
+        if (left>right) return {};
+        // A lone discovery needs its surroundings. A group gets a closer
+        // crop, while keeping all true locations inside the visible square.
+        const auto span=std::max({(right-left)*1.32,(bottom-top)*1.32,
+                                 right==left && top==bottom ? .46 : .116});
+        if (span>.86) return {};
+        auto center=[&](double a,double b) {return std::clamp((a+b)/2,(span-1)/2,(1-span)/2);};
+        return {center(left,right),center(top,bottom),span};
+    }
+    static string MarkerPosition(Offset at,Window frame,std::vector<Offset>& labels,string prefix) {
+        auto u=(at.first-frame.x)/frame.span,v=(at.second-frame.y)/frame.span;
         auto percent=[](double x){return WorldNumber(static_cast<int>(std::round((.5+x)*100000)))+"%";};
         // Lay out number labels on a virtual square, connected by fine
         // leaders. The ground coordinate itself never moves. Worst case is
@@ -112,8 +138,9 @@
         }
         labels.emplace_back(x,y);
         const auto length=std::hypot(u-x,v-y);
-        return "--east:"+percent(x)+";--south:"+percent(y)+
-               ";--reach:"+Decimal(100*length,4)+"cqw;--angle:"+Decimal(std::atan2(v-y,u-x),5)+"rad";
+        return prefix+"x:"+percent(x)+";"+prefix+"y:"+percent(y)+";"+
+               prefix+"r:"+Decimal(100*length,4)+"cqw;"+prefix+"a:"+
+               Decimal(std::atan2(v-y,u-x),5)+"rad";
     }
 
     string Gazetteer(string_view section,const std::vector<Mark>& sites) const {
@@ -143,14 +170,23 @@
             const bool mapped=it!=data.world->planes.end() && f.directory;
             const auto area=Escape(Location(id,true));
             string pins,rows,leaders;
-            std::vector<Offset> labels;
+            std::vector<Offset> labels,overview;
+            Window frame;
+            if (mapped) frame=Frame(sites,i,end,it->second);
             auto base=i;
             while (i<end && sites[i].plane==id) {
                 auto& m=sites[i++];
                 auto index=to_string(i);
                 auto name=Escape(Location(m.region,false));
                 if (name.empty()) name=area;
-                auto pos=mapped ? MarkerPosition(m,it->second,labels) : ""s;
+                string pos;
+                if (mapped) {
+                    auto at=Project(m,it->second);
+                    if (OnSheet(at)) {
+                        pos=MarkerPosition(at,frame,labels,"--p");
+                        if (frame.zoom()) pos+=";"+MarkerPosition(at,{},overview,"--o");
+                    }
+                }
                 if (!pos.empty()) leaders+="<i aria-hidden=true data-spot="+index+" style=\""+pos+"\"></i>";
                 auto line=name+" · "+WhereKind(m.kind)+(m.conditional ? " ◇" : "");
                 if (!pos.empty()) pins+="<a id=pin"+index+" data-spot="+index+
@@ -164,8 +200,21 @@
             if (!pins.empty()) {
                 const auto url="https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/apc/map_textures/"+
                                it->second.art+".webp";
-                out+="<figure class=field-map><div><img alt=\""+area+"\" decoding=async loading=lazy width=1024 height=1024 "
-                    "referrerpolicy=no-referrer src=\""+url+"\">"+leaders+pins+"</div><figcaption>"+
+                string controls,offset;
+                out+="<figure class=field-map>";
+                if (frame.zoom()) {
+                    const auto tag="wide-"+to_string(base+1);
+                    auto wide=say("查看全图","檢視全圖","全体図");
+                    auto close=say("放大点位","放大地點","拡大図");
+                    out+="<input class=field-wide type=checkbox id="+tag+" aria-label=\""+wide+"\">";
+                    controls="<label for="+tag+">"+Icon(Glyph::Compass)+"<span>"+wide+"</span><span>"+
+                        close+"</span></label>";
+                    offset=" style=\"--cx:"+Decimal(-100*(frame.x+.5-frame.span*.5),5)+
+                        "%;--cy:"+Decimal(-100*(frame.y+.5-frame.span*.5),5)+
+                        "%;--enlarge:"+Decimal(1/frame.span,6)+"\"";
+                }
+                out+="<div"+offset+"><img alt=\""+area+"\" decoding=async loading=lazy width=1024 height=1024 "
+                    "referrerpolicy=no-referrer src=\""+url+"\">"+leaders+pins+"</div><figcaption>"+controls+
                     Outbound(url,say("打开原图","開啟原圖","原寸で見る")+" ↗")+"</figcaption></figure>";
             }
             out+="<ol class=field-rows>"+rows+"</ol></div>";
@@ -214,7 +263,7 @@
                 auto type=Kind(section);
                 if (auto r=Linked(type,id)) picture=Photo(IconPath(type,id,*r));
             }
-            auto next=f;next.collection=section;
+            auto next=f;next.collection=section;next.page=1;
             rows.push_back({AtlasUrl(next,"field",id,true),title,
                 to_string(marks.size())+say(" 处 · "," 處 · "," か所 · ")+area,picture});
         }

@@ -269,10 +269,10 @@
             say(" 项，共 "," 項，共 "," 件、合計 ")+Format(sum)+say(" 点"," 點"," pt")+"</h2><p>"+
             say("每项的分值不同。可按名称、条件、分类或编号查找。","每項分值不同。可按名稱、條件、分類或編號查找。",
                 "実績ごとにポイントが異なります。実績名・条件・分類・番号で検索できます。")+"</p></header>";
-        string nav="<nav class=atlas-links>"+browse("",say("全部","全部","すべて"));
+        string nav="<nav class=honor-groups>"+browse("",say("全部","全部","すべて"));
         for (auto& [name,n]:totals) nav+=browse(name,name+" "+to_string(n.first)+say(" 项"," 項"," 件")+" · "+to_string(n.second)+say(" 点"," 點"," pt"));
         nav+="</nav>";
         if (rows.empty() && guide && guide->rewards.contains(library::detail::Positive(query)))
             return intro+nav+Milestones(sum)+BadgeSource();
-        return intro+nav+Milestones(sum)+BadgeSource()+Cards("achieve",rows);
+        return intro+nav+Milestones(sum)+Cards("achieve",rows)+BadgeSource();
     }

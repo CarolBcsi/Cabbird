@@ -424,6 +424,8 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
     if (!f.theme.empty()) url += "&amp;theme=" + Encode(f.theme);
     if (keep && book==f.book && !f.collection.empty()) url += "&amp;list=" + Encode(f.collection);
     if (keep && book==f.book && !id && !f.reference.empty()) url += "&amp;ref=" + Encode(f.reference);
+    if (keep && book==f.book && f.atlasPick && (id || !f.reference.empty()))
+        url+="&amp;pick="+string(f.atlasPick<0?"a":"")+to_string(std::abs(f.atlasPick));
     if (keep && !f.q.empty()) url += "&amp;q=" + Encode(f.q);
     if (keep && f.page > 1) url += "&amp;page=" + to_string(f.page);
     return url + (id || (keep && !f.reference.empty()) ? "#entries" : "#view");

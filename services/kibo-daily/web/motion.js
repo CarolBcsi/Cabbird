@@ -524,6 +524,19 @@
   for(const spread of all('.field-layout'))
     link(spread.querySelectorAll('[data-spot]'),el=>el.dataset.spot);
   let marked,tooltip;
+  let nearby=[];
+  function illuminatePins(points) {
+    for(const pin of nearby) pin.classList.remove('near');
+    nearby=[];
+    if (!points) return;
+    const target=Array.from(points).find(p=>p.matches('a[data-spot]'));
+    if (!target) return;
+    const x=target.offsetLeft, y=target.offsetTop;
+    const radius=Math.min(115, target.parentElement.clientWidth*.215);
+    for(const p of target.parentElement.querySelectorAll('a[data-spot]'))
+      if(p!==target && Math.hypot(p.offsetLeft-x,p.offsetTop-y)<radius) nearby.push(p);
+    for(const p of nearby) p.classList.add('near');
+  }
   function follow(target,x,y) {
     const dots=target?.closest('.q-dots');
     let item=target?.closest('[data-spot],[data-point],.hour-table li,.draw-history li,.ledger tbody tr,' +
@@ -541,6 +554,7 @@
     if (tooltip) { delete tooltip.dataset.probe;tooltip=null; }
     for(const el of marked||[]) el.classList.remove('traced');
     marked=next;
+    if (nearby.length || item?.hasAttribute("data-spot")) illuminatePins(next);
     if (!next) return;
     for(const el of next) el.classList.add('traced');
     if (dots) {

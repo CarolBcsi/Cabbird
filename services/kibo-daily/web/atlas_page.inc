@@ -41,6 +41,7 @@ struct AtlasView {
     string Link(string_view key,int id=0,string_view collection={},string_view ref={}) const {
         auto next=f;
         next.entry=id;
+        next.atlasPick=0;
         next.reference=ref;
         next.collection=collection;
         next.book=key;
@@ -53,6 +54,7 @@ struct AtlasView {
     static string Choice(const string& url,const string& name,bool current) {
         return "<a href=\""+url+"\""+(current ? " aria-current=page" : "")+">"+name+"</a>";
     }
+#include "atlas_finder.inc"
     string Menu() const {
         string out="<nav class=atlas-nav aria-label=\""+AtlasTitle(say)+"\">";
         for (auto name:{"kibo","hero","anima","egg","talent","factor","item","gear","achieve","field","codes","guides","all"}) {
@@ -90,8 +92,12 @@ struct AtlasView {
             Hidden("region",f.region)+Hidden("book",f.book)+ViewFields(f);
         if (!f.edition.empty()) out+=Hidden("edition",f.edition);
         if (!f.collection.empty()) out+=Hidden("list",f.collection);
-        out+="<input name=q type=search value=\""+Escape(f.q)+"\" placeholder=\""+hint+
-            "\" aria-label=\""+hint+"\" maxlength=80><button type=submit>"+Icon(Glyph::Compass)+
+        bool options=!f.entry && f.reference.empty() && f.book!="all" && f.book!="guides" && f.book!="codes";
+        auto scope=Label(f.book);
+        out+="<input id=atlas-phrase name=q type=search autocomplete=off enterkeyhint=search value=\""+Escape(f.q)+"\" placeholder=\""+hint+
+            "\" aria-label=\""+scope+" · "+hint+"\" maxlength=80"+(options?" list=within-"+f.book:
+            f.book=="all"?" list=atlas-ideas"s:""s)+"><label for=atlas-phrase>"+scope+
+            "</label><button type=submit>"+Icon(Glyph::Compass)+
             say("查找","查找","検索")+"</button>";
         if (!f.q.empty()) {
             auto clear=f;
@@ -100,7 +106,9 @@ struct AtlasView {
             clear.reference.clear();
             out+=Choice(AtlasUrl(clear,clear.book,0,true),say("清除","清除","クリア"),false);
         }
-        return out+"</form>";
+        out+="</form><div class=search-tray>";
+        if (f.book!="all" && !f.entry && f.reference.empty()) out+=LookupButton();
+        return out+EditionNote()+"</div>"+IdeaList()+Finder();
     }
     string Sources(bool main=false) const {
         string out;
@@ -138,7 +146,8 @@ struct AtlasView {
     string Empty() const {
         return "<p class=atlas-empty>"+(query.empty() ? say("该来源暂无可核实的条目。","該來源暫無可核對的條目。",
             "この出典には確認済みの項目がありません。") : say("没有找到匹配的条目，可以试试编号或更短的名称。",
-            "找不到符合的項目，可改用編號或較短的名稱。","該当する項目がありません。番号や短い名前でも検索できます。"))+"</p>";
+            "找不到符合的項目，可改用編號或較短的名稱。","該当する項目がありません。番号や短い名前でも検索できます。"))+
+            "</p><nav class=atlas-links>"+TryOthers()+"</nav>";
     }
     string Summary(const string& label,const string& value) const {
         return value.empty() ? ""s : "<div><dt>"+label+"</dt><dd>"+value+"</dd></div>";
@@ -162,12 +171,22 @@ struct AtlasView {
         const auto page=all ? std::size_t{1} : std::min(pages,static_cast<std::size_t>(f.page));
         auto begin=(page-1)*batch, end=std::min(begin+batch,rows.size());
         string out=Heading(book,rows.size())+"<div class=atlas-list>";
+        auto key=string(book);
+        string options;
         for (std::size_t i=begin;i<end;++i) {
             const auto& row=rows[i];
-            out+="<a class=atlas-card href=\""+row.url+"\">"+row.photo+"<span><b>"+
+            if (!all && !row.title.empty() && row.title.size()<=80)
+                options+="<option value=\""+Escape(row.title)+"\"></option>";
+            auto detail=row.url;
+            auto hash=detail.find('#');
+            if (hash!=string::npos && (detail.find("&amp;entry=")!=string::npos ||
+                detail.find("&amp;ref=")!=string::npos))
+                detail.insert(hash,string("&amp;pick=")+(all ? "a" : "")+to_string(i+1));
+            out+="<a class=atlas-card id=hit-"+key+"-"+to_string(i+1)+" href=\""+detail+"\">"+row.photo+"<span><b>"+
                 Escape(row.title)+"</b><small>"+Escape(row.meta)+"</small></span></a>";
         }
         out+="</div>";
+        if (!options.empty()) out+="<datalist id=within-"+key+">"+options+"</datalist>";
         if (pages<2) return out;
         if (all) return out+"<p class=atlas-more>"+Choice(Link(book),say("全部","全部","すべての")+Label(book)+" →",false)+"</p>";
         return out+Pager(book,page,pages);

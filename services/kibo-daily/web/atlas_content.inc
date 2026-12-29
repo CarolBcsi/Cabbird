@@ -15,19 +15,30 @@
         out+=Badges();
         return out.empty() ? Empty() : out;
     }
+    string ReturnPath() const {
+        auto list=f;
+        list.reference.clear();
+        list.entry=0;
+        list.atlasPick=0;
+        if (f.atlasPick<0) {
+            list.book="all";list.collection.clear();list.page=1;
+        } else if (f.atlasPick>0) list.page=(f.atlasPick-1)/24+1;
+        else if (f.book=="field") list.page=1;
+        auto url=AtlasUrl(list,list.book,0,true);
+        if (f.atlasPick) url.replace(url.rfind('#'),string::npos,
+                                   "#hit-"+f.book+"-"+to_string(std::abs(f.atlasPick)));
+        auto name=Label(list.book)+(list.book=="all" ? ""s : say("列表","列表","一覧"));
+        if (!list.q.empty()) name+=" · "+Escape(list.q);
+        auto out="<nav class=atlas-return>"+Choice(url,"← "+name,false);
+        if (!list.q.empty() || list.book=="all") out+=Choice(AtlasUrl(f,f.book),Label(f.book),false);
+        return out+LookupButton()+"</nav>";
+    }
+
     string Render() const {
         auto view=Masthead(f,false)+"<section id=view class=atlas>"+Menu()+"<div id=entries>";
         if (f.entry || !f.reference.empty()) {
-            auto list=f;
-            list.reference.clear();
-            view+="<nav class=atlas-return>"+Choice(AtlasUrl(list,list.book,0,true),
-                "← "+Label(f.book)+say("列表","列表","一覧"),false)+"</nav>";
+            view+=ReturnPath();
         }
-        if (lang==1 && f.book!="codes") view+="<p class=atlas-meta>採用繁中攻略原名。未收錄的欄位由簡體資料轉寫，可能與遊戲用詞不同。</p>";
-        if (f.book!="codes" && f.book!="guides" && f.book!="field" &&
-            (f.region=="global" || (lang<2 && f.region=="jp") || (lang==2 && f.region=="cn")))
-            view+="<p class=atlas-meta>"+Realm(f)+" · "+say("统计仍属所选服区。其他版本的养成资料仅供对照。",
-                "統計仍屬所選伺服器。其他版本的培養資料僅供比對。","集計は選択したサーバーのままです。他の版の育成値は参考情報です。")+"</p>";
         view+=Content()+"</div>";
         if (f.book!="guides") view+=Sources();
         return view+"</section>"+ArticleEnd(f);
