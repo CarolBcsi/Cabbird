@@ -292,6 +292,33 @@
             group=Training;tools.book="tools";tools.entry=0;tools.plan={};tools.plan.mode="xp";
             tools.plan.values=toolbox::Initial(toolbox::experience);
         }
+        if (d.source && d.source->site->key=="badagyeol") {
+            auto path=string_view(d.source->page->path);
+            if (path=="map/" || path=="routes/" || path.starts_with("routes/")) {
+                group=Exploration;tools.book="map";tools.survey={};tools.entry=0;tools.survey.base="kr";
+                if (path.starts_with("routes/") && path.size()>8 && path.back()=='/') {
+                    path.remove_prefix(7);path.remove_suffix(1);
+                    if (maps::TripId(path)) tools.survey.course=path;
+                }
+            } else if (record && path.starts_with("guide/") && data.matches) {
+                // A thumbnail alone is not evidence of the article's subject.
+                // Use the longest confirmed name in the original Korean title.
+                const readings::Object* selected=nullptr;
+                std::size_t length=0;
+                bool tied=false;
+                for (auto& [key,object]:data.matches->named) {
+                    auto [kind,label]=key;
+                    if (!object || (kind!="hero" && kind!="kibo") || label.size()<6 ||
+                        label.size()<length || record->title.find(label)==string::npos) continue;
+                    if (length==label.size() && object!=selected) {tied=true;continue;}
+                    selected=object;length=label.size();tied=false;
+                }
+                if (selected && !tied) {tools.book=selected->book;tools.entry=selected->id;}
+                else if (path.starts_with("guide/f-")) {
+                    group=Exploration;tools.book="map";tools.survey={};tools.entry=0;tools.survey.base="kr";
+                }
+            }
+        }
         if (has("thegameswiki.com/azur-promilia/map")) {group=Exploration;tools.book="map";}
         if (has("ggameker.tw/app-game/azurpromilia-team")) {group=Party;tools.book="team";}
         d.group=group;
@@ -302,6 +329,11 @@
             "角色和靈子的累計進度分開算。填入目標和已有資源，依上限估算差額，再到抽卡日報核對本服觀測結果。",
             "キャラとアニマの累計は別々です。目標と手持ちから天井までの不足分を計算し、ガチャ日報で同じサーバーの集計を確認できます。") : GuideLead(d);
         out+="</p><h2>"+d.title+"</h2>";
+        if (tools.book=="map" && !tools.survey.course.empty())
+            out+="<nav class=atlas-links>"+Choice(KrTrip(tools.survey.course),
+                say("打开这条路线","開啟這條路線","ルートを開く")+" →",false)+"</nav>";
+        if (tools.book=="kibo" && tools.entry && d.source && d.source->site->key=="badagyeol")
+            out+="<nav class=atlas-links>"+MapLinks("kibo",tools.entry)+"</nav>";
         if (d.source && d.source->material && record && !LocalMaterial(d.source->material).empty() &&
             record->title!=LocalMaterial(d.source->material)) out+="<p class=atlas-meta>"+Escape(record->title)+"</p>";
         if (tools.book=="hero" && tools.entry) {

@@ -86,13 +86,30 @@ inline void Include(Set& spots,const Pin& p) {
     spot.node=p.x*10001+p.y+1;
     spot.pins.push_back(&p);
 }
-inline int Squared(XY a,XY b) {
+// Fit the selected path to the window, including without JavaScript.
+inline Frame Fit(const Set& points) {
+    Frame out;
+    if (points.size()<2) return out;
+    int left=10000,top=10000,right=0,bottom=0;
+    for (auto& [pos,_]:points) {
+        left=std::min(left,pos.first);
+        right=std::max(right,pos.first);
+        top=std::min(top,pos.second);
+        bottom=std::max(bottom,pos.second);
+    }
+    out.side=std::clamp(std::max(right-left,bottom-top)*4/3,850,10000)*256;
+    auto centre=[&](int a,int b){return std::clamp((a+b)*128-out.side/2,0,10000*256-out.side);};
+    out.x=centre(left,right);
+    out.y=centre(top,bottom);
+    return out;
+}
+inline double Squared(XY a,XY b,double aspect) {
     auto dx=a.first-b.first,dy=a.second-b.second;
-    return dx*dx+dy*dy;
+    return dx*dx+dy*dy*aspect*aspect;
 }
 // A bounded nearest-neighbour walk is a reference order on the current
 // floor. It cannot know elevations, blocked roads, or the player's position.
-inline std::vector<const Stop*> Order(const Set& spots,bool route,int start) {
+inline std::vector<const Stop*> Order(const Set& spots,bool route,int start,double aspect=1.0) {
     std::vector<const Stop*> order;
     for (auto& [key,spot]:spots) order.push_back(&spot);
     if (route && !order.empty() && order.size()<=80) {
@@ -101,7 +118,7 @@ inline std::vector<const Stop*> Order(const Set& spots,bool route,int start) {
         for (std::size_t i=1;i+1<order.size();++i) {
             auto pos=order[i-1]->pos;
             auto next=std::min_element(order.begin()+i,order.end(),[&](auto* a,auto* b){
-                int da=Squared(pos,a->pos),db=Squared(pos,b->pos);
+                double da=Squared(pos,a->pos,aspect),db=Squared(pos,b->pos,aspect);
                 return da<db || (da==db && a->pos<b->pos);
             });
             std::iter_swap(order.begin()+i,next);

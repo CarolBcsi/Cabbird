@@ -5,6 +5,7 @@
 #include "atlas_gallery.hpp"
 #include "atlas_sources_sync.hpp"
 #include "atlas_sources_match.hpp"
+#include "atlas_korea.hpp"
 
 #include <curl/curl.h>
 #include <png.h>
@@ -23,7 +24,7 @@ namespace kibo::web::guide {
 // Only fixed public lists and validated CDN paths are fetched. No user
 // queries, player data, caller headers or arbitrary URLs reach this worker.
 inline sources::Response Request(const char* url,long timeout,std::size_t limit,
-                                 const sources::Status* prior=nullptr) {
+                                 bool conditional=false,const std::string& etag={},const std::string& modified={}) {
     using Client = std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>;
     // This worker owns its connection pool. Reuse the same TLS connection
     // across same-origin thumbnails, without retaining a visitor's headers.
@@ -38,11 +39,9 @@ inline sources::Response Request(const char* url,long timeout,std::size_t limit,
         }
         ~Headers() { curl_slist_free_all(items); }
     } headers;
-    if (prior) {
-        if (prior->edition && !prior->etag.empty() && sources::Header(prior->etag))
-            headers.Add("If-None-Match: "+prior->etag);
-        if (prior->edition && !prior->modified.empty() && sources::Header(prior->modified))
-            headers.Add("If-Modified-Since: "+prior->modified);
+    if (conditional) {
+        if (!etag.empty() && sources::Header(etag)) headers.Add("If-None-Match: "+etag);
+        if (!modified.empty() && sources::Header(modified)) headers.Add("If-Modified-Since: "+modified);
         curl_easy_setopt(client.get(),CURLOPT_HTTPHEADER,headers.items);
         curl_easy_setopt(client.get(),CURLOPT_HEADERDATA,&result);
         curl_easy_setopt(client.get(),CURLOPT_HEADERFUNCTION,
@@ -160,6 +159,8 @@ class Index {
     Clock::time_point fieldNext_{};
     bool requested_{}, newsRequested_{}, codesRequested_{}, fieldRequested_{}, detailsRequested_{};
     std::map<std::string_view,std::chrono::steady_clock::time_point> sourceAfter_;
+    explore::kr::Bundle korea_;
+    Clock::time_point koreaAfter_{};
     std::jthread worker_;
 
     void Read() {
@@ -319,6 +320,70 @@ class Index {
         }
     }
 
+    // Refresh the three interdependent documents as one publication. A course
+    // refers to a particular map's rows. Never publish a partially updated set.
+    void RefreshKorea(Directory& next,std::stop_token stop) {
+        namespace kr=explore::kr;
+        using Slow=std::chrono::steady_clock;
+        auto now=Clock::now();
+        if (now<koreaAfter_) return;
+        for (std::size_t i=0;i<next.sources.parts.size();++i)
+            if (sources::feeds[i].site=="badagyeol" && next.sources.parts[i].retryAfter>Clock::to_time_t(now)) {
+                koreaAfter_=Clock::from_time_t(next.sources.parts[i].retryAfter);
+                return;
+            }
+        koreaAfter_=now+std::chrono::minutes{30};
+        auto& allowed=sourceAfter_["badagyeol"];
+        auto trial=korea_;
+        bool changed=false;
+        for (std::size_t i=0;i<kr::addresses.size();++i) {
+            if (Slow::now()<allowed) {
+                std::mutex lock;
+                std::condition_variable_any timer;
+                std::unique_lock guard(lock);
+                timer.wait_until(guard,stop,allowed,[]{return false;});
+            }
+            if (stop.stop_requested()) return;
+            allowed=Slow::now()+std::chrono::milliseconds{1800};
+            auto reply=Request(kr::addresses[i],9000,2*1024*1024,true,trial.tags[i],trial.dates[i]);
+            if (reply.code==304 && !trial.values[i].is_null() &&
+                (!trial.tags[i].empty() || !trial.dates[i].empty())) continue;
+            if (reply.code!=200 || !kr::Decode(trial,i,reply.body)) {
+                if (reply.code==403 || reply.code==429) {
+                    koreaAfter_=Clock::now()+Hours{24};
+                    for (std::size_t j=0;j<next.sources.parts.size();++j)
+                        if (sources::feeds[j].site=="badagyeol") {
+                            auto& status=next.sources.parts[j];
+                            status.attempted=Clock::to_time_t(Clock::now());
+                            status.failures=std::max(1,status.failures);
+                            status.retryAfter=Clock::to_time_t(koreaAfter_);
+                            sources::Write(path_,sources::feeds[j],status);
+                        }
+                }
+                std::cerr<<"Field map ko document "<<i<<" unavailable ("<<reply.code<<").\n";
+                return;
+            }
+            trial.tags[i]=std::move(reply.etag);
+            trial.dates[i]=std::move(reply.modified);
+            changed=true;
+        }
+        trial.checked=Clock::to_time_t(Clock::now());
+        if (changed || !next.maps.korea) {
+            auto snapshot=kr::Build(trial);
+            if (!snapshot || (next.maps.korea && (snapshot->sheet.pins.size()*5<next.maps.korea->sheet.pins.size()*4 ||
+                snapshot->paths.size()*5<next.maps.korea->paths.size()*4))) {
+                std::cerr<<"Field map ko incomplete, keeping previous publication.\n";
+                return;
+            }
+            next.maps.korea=std::move(snapshot);
+            std::cerr<<"Field map ko: "<<next.maps.korea->sheet.pins.size()<<" markers, "
+                     <<next.maps.korea->paths.size()<<" routes.\n";
+        }
+        korea_=std::move(trial);
+        if (!kr::Store(path_,korea_)) std::cerr<<"Field map ko cache unavailable.\n";
+        koreaAfter_=Clock::now()+Hours{4};
+    }
+
     // Keep one connection pool, one stop token and at most one transfer in
     // flight. UI and API threads only see completed immutable snapshots.
     Clock::time_point ReadSources(Directory& next,std::stop_token stop) {
@@ -326,6 +391,7 @@ class Index {
         std::condition_variable_any wake;
         std::mutex pace;
         unsigned attempts=0,updated=0,failed=0,published=0;
+        RefreshKorea(next,stop);
         const auto slice=Slow::now()+std::chrono::seconds{25};
         for (std::size_t i=0;i<std::size(sources::feeds);++i) {
             if (stop.stop_requested()) return {};
@@ -358,7 +424,8 @@ class Index {
             allowed=Slow::now()+std::chrono::milliseconds{feed.site=="wikiru"?5200:1800};
             const bool catalog=feed.kind==sources::Kind::Lexicon;
             auto reply=Request(sources::Address(feed).c_str(),catalog?20000:8000,
-                (catalog?14u:4u)*1024*1024,&state);
+                (catalog?14u:4u)*1024*1024,true,state.edition?state.etag:std::string{},
+                state.edition?state.modified:std::string{});
             if (stop.stop_requested()) return {};
             auto* prior=state.edition.get();
             if (!sources::Apply(feed,state,reply,Clock::to_time_t(Clock::now()))) {
@@ -379,7 +446,7 @@ class Index {
         // A cold batch finishes its requests seconds apart. Coalesce those
         // expirations instead of copying the whole directory for each feed.
         const auto follow=attempts && Slow::now()>=slice ? 3 : 90;
-        return std::max(Clock::now()+std::chrono::seconds{follow},Clock::from_time_t(sources::Next(next.sources)));
+        return std::max(Clock::now()+std::chrono::seconds{follow},std::min(koreaAfter_,Clock::from_time_t(sources::Next(next.sources))));
     }
 
     // Give news, account-independent game data and new source indexes
@@ -562,6 +629,8 @@ public:
         handbook::LoadGallery(path_,*art,Clock::to_time_t(Clock::now()));
         shared->gallery=std::move(art);
         sources::LoadFiles(path_,shared->sources,Clock::to_time_t(Clock::now()));
+        if (explore::kr::Load(path_,korea_,shared->maps,Clock::to_time_t(Clock::now())))
+            koreaAfter_=Clock::from_time_t(korea_.checked)+Hours{4};
         sources::Connect(*shared);
         current_=std::move(shared);
         Schedule(Clock::now(),true,true);

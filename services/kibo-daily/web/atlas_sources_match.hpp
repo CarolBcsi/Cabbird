@@ -74,6 +74,8 @@ inline Entity IdAt(View site,View path) {
         constexpr std::pair<View,View> ids[]{{"pet/factors/","factor"},{"pet/","kibo"},
             {"hero/","hero"},{"vehicle/","vehicle"},{"home/talents/","talent"}};
         for (const auto& [prefix,book]:ids) if (Starts(path,prefix)) return {book,Number(path)};
+    } else if (site=="badagyeol") {
+        if (Starts(path,"kibo/")) return {"kibo",Number(path)};
     } else if (site=="nod") {
         constexpr std::pair<View,View> keys[]{
             {"characters/character-","hero"},{"characters/kibo-","kibo"},{"mechanics/kibo-gene-","factor"},

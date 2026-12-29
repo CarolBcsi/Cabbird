@@ -209,7 +209,7 @@ int Run() {
             directory = std::make_unique<web::guide::Index>(Environment("KIBO_GUIDE_CACHE"));
             guides = " " + std::string(web::guideHost) + " " + std::string(web::artworkHost) +
                      " " + std::string(web::thumbHost) +
-                     " https://promilia.wiki/media/ https://promilia.wiki/cn-35102511/ https://promilia.wiki/api/media/v1/ https://patchwiki.biligame.com/images/ap/ https://img.azuprohub.com https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/apc/map_textures/ https://img2-tc.tapimg.com https://img-tc.tapimg.com https://webstatic.manjuu.com https://webusstatic.yo-star.com https://i.ytimg.com https://azurpromilia.jp";
+                     " https://promilia.wiki/media/ https://promilia.wiki/cn-35102511/ https://promilia.wiki/api/media/v1/ https://patchwiki.biligame.com/images/ap/ https://img.azuprohub.com https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/apc/map_textures/ https://badagyeol.kr/worldmap_100.webp https://badagyeol.kr/worldmap_101.webp https://badagyeol.kr/worldmap_200.webp https://img2-tc.tapimg.com https://img-tc.tapimg.com https://webstatic.manjuu.com https://webusstatic.yo-star.com https://i.ytimg.com https://azurpromilia.jp";
         } else std::cerr << "Public Kibo directory disabled: HTTPS client unavailable.\n";
     }
 #endif
@@ -399,10 +399,13 @@ int Run() {
             };
             survey.plane=number("plane");survey.area=number("area");survey.start=number("start");
             survey.base=take("base");survey.layer=take("layer");survey.kind=take("marker");
-            survey.when=take("when");survey.tile=take("tile");
+            survey.when=take("when");survey.tile=take("tile");survey.course=take("course");
             const auto route=take("route");
             if ((!route.empty() && route!="0" && route!="1") ||
-                (!survey.base.empty() && survey.base!="cn" && survey.base!="jp") ||
+                (!survey.base.empty() && survey.base!="cn" && survey.base!="jp" && survey.base!="kr") ||
+                (!survey.course.empty() && (survey.base!="kr" || !web::explore::TripId(survey.course) ||
+                    !survey.tile.empty() || !survey.kind.empty() || !survey.when.empty() ||
+                    (!survey.layer.empty() && survey.layer!="all") || survey.area || req.has_param("entry"))) ||
                 (!survey.layer.empty() && std::find(layers.begin(),layers.end(),survey.layer)==layers.end()) ||
                 (!survey.when.empty() && std::find(windows.begin(),windows.end(),survey.when)==windows.end()) ||
                 survey.tile.size()>4 || survey.tile.find_first_not_of("0123456789abcdef")!=std::string::npos ||

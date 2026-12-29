@@ -345,6 +345,16 @@ inline constexpr Feed feeds[]{
     {"eog","games/azur-promilia/endgame/",1,480,Kind::Profiles},
     {"kibosoku","db/characters/",19,480,Kind::Profiles},
     {"kibosoku","db/kibo/",175,480,Kind::Profiles},
+    {"badagyeol","kibo/",152,480,Kind::Profiles},
+    {"badagyeol","routes/",20,480,Kind::Profiles},
+    {"badagyeol","topics/combat/",28,480,Kind::Profiles},
+    {"badagyeol","topics/events/",6,480,Kind::Profiles},
+    {"badagyeol","topics/field/",36,480,Kind::Profiles},
+    {"badagyeol","topics/growth/",16,480,Kind::Profiles},
+    {"badagyeol","topics/kibo/",36,480,Kind::Profiles},
+    {"badagyeol","topics/life/",22,480,Kind::Profiles},
+    {"badagyeol","topics/settings/",17,480,Kind::Profiles},
+    {"badagyeol","topics/start/",20,480,Kind::Profiles},
 };
 
 inline constexpr const Site* Find(View key) {

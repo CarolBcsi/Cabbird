@@ -15,6 +15,18 @@
         }
     }
     string SubLayer(int layer,string_view k) const {
+        if (k=="wood") return say("木材","木材","木材");
+        if (k=="herb") return say("草药","草藥","薬草");
+        if (k=="ore") return say("矿石","礦石","鉱石");
+        if (k=="crop") return say("作物","作物","作物");
+        if (k=="collect") return say("采集物","採集物","採集物");
+        if (k=="sight") return say("观景点","觀景點","眺望地点");
+        if (k=="foe") return Label("enemy");
+        if (k=="story") return say("故事","故事","物語");
+        if (k=="move") return say("传送","傳送","転送");
+        if (k=="shop") return say("商店","商店","ショップ");
+        if (k=="habitat") return say("栖息地","棲息地","生息地");
+        if (k=="nest") return say("巢穴","巢穴","巣");
         if (k=="boss") return Landmark(1);
         if (k=="fixed") return say("非随机","非隨機","ランダム以外");
         if (k=="day") return say("白天","白天","昼");
@@ -71,6 +83,56 @@
         auto& editions=data.maps.editions;
         return (editions[original]?editions[original]:editions[!original]).get();
     }
+    const maps::Sheet* KoreanMap() const {
+        return data.maps.korea ? &data.maps.korea->sheet : nullptr;
+    }
+    string KrTrip(string_view key) const {
+        auto dest=f;
+        dest.survey={};dest.survey.base="kr";dest.survey.course=key;
+        dest.entry=0;dest.q.clear();dest.page=1;
+        auto url=MapURL(dest);
+        url.replace(url.rfind('#'),string::npos,"#course");
+        return url;
+    }
+    string CourseOptions(string_view active) const {
+        auto& korea=data.maps.korea;
+        if (!korea || korea->paths.empty()) return {};
+        string list;
+        for (auto cat:{"reset","sparkle","farm","other"}) {
+            string choices;
+            for (auto& [id,route]:korea->paths) {
+                auto prefix=string_view(id).substr(0,id.find('-'));
+                if (!readings::One(prefix,{"reset","sparkle","farm"})) prefix="other";
+                if (prefix!=cat) continue;
+                choices+=Choice(KrTrip(id),Escape(route.name)+" <small>"+to_string(route.stops.size())+"</small>",active==id);
+            }
+            if (choices.empty()) continue;
+            auto title=string_view(cat)=="farm"?say("采集与家园","採集與家園","採集・農園"):
+                string_view(cat)=="sparkle"?say("闪光路线","閃光路線","きらめき探索"):
+                string_view(cat)=="reset"?say("循环路线","循環路線","周回ルート"):say("其他路线","其他路線","その他のルート");
+            list+="<h4>"+title+"</h4><nav class=atlas-links>"+choices+"</nav>";
+        }
+        return "<details class=map-courses id=trips><summary>"+say("现成路线","現成路線","おすすめルート")+" · "+
+            to_string(korea->paths.size())+"</summary>"+list+"</details>";
+    }
+    string RouteMap(const Filter& current) const {
+        auto selected=current;
+        auto& m=selected.survey;
+        auto& kr=*data.maps.korea;
+        auto found=kr.paths.find(m.course);
+        auto all=MapTarget({},0,"kr");
+        if (found==kr.paths.end()) return "<p>"+say("这条路线已更新，请重新选择。","這條路線已更新，請重新選擇。",
+            "経路が更新されました。選び直してください。")+Choice(all,Label("map")+" →",false)+"</p>";
+        auto& route=found->second;
+        m.plane=route.plane;
+        m.route=true;
+        maps::Set stops;
+        for (auto index:route.stops) maps::Include(stops,kr.sheet.pins[index]);
+        string heading="<div id=course class=map-course><h3>"+Escape(route.name)+"</h3><nav class=atlas-links>"+
+            Choice(all,say("返回地图","返回地圖","地図に戻る"),false);
+        if (m.start) heading+=Choice(KrTrip(m.course),say("恢复推荐顺序","恢復推薦順序","推奨順に戻す"),false);
+        return heading+"</nav></div>"+MapDeck(selected,&kr.sheet,stops,&route);
+    }
     string MapLinks(string_view section,int id) const {
         const auto layer=maps::LayerIndex(section);
         string out;
@@ -78,6 +140,9 @@
         if (section!="place" && jp && std::any_of(jp->pins.begin(),jp->pins.end(),[&](auto& p){
             return p.layer==layer && maps::Associated(jp,p,id);
         })) out+=Choice(MapTarget(section,id,"jp"),Icon(Glyph::Compass)+Label("map")+" · JP",false);
+        if (auto* ko=KoreanMap();ko && section=="kibo" && id &&
+            std::any_of(ko->pins.begin(),ko->pins.end(),[&](auto& p){return p.layer==layer && p.object==id;}))
+            out+=Choice(MapTarget(section,id,"kr"),Icon(Glyph::Compass)+Label("map")+" · KR",false);
         if (data.world && Spots(section).contains(id))
             out+=Choice(MapTarget(section,id,"cn"),Icon(Glyph::Compass)+Label("map")+" · CN",false);
         return out;
@@ -125,6 +190,7 @@
             }
             return tier+Landmark(2);
         }
+        if (series && series==KoreanMap() && !p.name.empty()) return p.name;
         if (p.name.empty() || ((p.layer==maps::Discovery || p.layer==maps::Service) && lang<2)) return SubLayer(p.layer,p.kind);
         return p.name;
     }
@@ -251,6 +317,11 @@
     }
     string Zone(const maps::Sheet* s,int id,bool plane=false) const {
         if (!id) return {};
+        if (s && s==KoreanMap()) {
+            const auto& pool=plane?s->names:s->places;
+            if (auto title=pool.find(id);title!=pool.end()) return title->second;
+            return {};
+        }
         if (data.world && (plane?data.world->planes.contains(id):data.world->regions.contains(id)) && (lang!=3 || !s))
             return Location(id,plane);
         if (s) {
@@ -297,6 +368,7 @@
         for (auto& [key,title]:types) filters+=option(key,title,queryMap.kind==key);
         if (sheet) for (auto key:maps::windows) {
             bool pet=queryMap.layer=="kibo" || queryMap.layer.empty() || queryMap.layer=="all";
+            if (sheet==KoreanMap() && (key!="boss" || !pet)) continue;
             if (key=="any" || (!pet && key!="fixed" && key!="random" && key!="boss")) continue;
             when+=option(string(key),SubLayer(0,key),queryMap.when==key);
         }
@@ -315,23 +387,30 @@
         auto selected=f;
         auto& m=selected.survey;
         selected.book="map";
-        bool jp=m.base.empty()?f.region!="cn":m.base=="jp";
+        const bool kr=m.base=="kr";
+        bool jp=m.base.empty()?f.region!="cn":m.base=="jp" || kr;
         if (m.base.empty() && !(jp?bool(JapaneseMap()):bool(data.world))) jp=!jp;
-        m.base=jp?"jp":"cn";
-        auto* sheet=jp ? JapaneseMap():nullptr;
+        m.base=kr?"kr":jp?"jp":"cn";
+        auto* sheet=kr ? KoreanMap() : jp ? JapaneseMap():nullptr;
         if (m.layer.empty()) m.layer="all";
         int layer=maps::LayerIndex(m.layer);
         auto dataset=[&](string_view base) {
             auto next=selected;next.survey={};next.survey.base=base;next.page=1;next.q.clear();
-            if (layer<=maps::Gather) next.survey.layer=m.layer;
+            if (layer<=maps::Gather && !(base=="kr" && layer!=maps::Kibo && next.entry)) next.survey.layer=m.layer;
             else next.entry=0;
-            return Choice(MapURL(next),base=="jp"?say("日服","日服","日本版"):say("国服","國服","中国版"),base==m.base);
+            return Choice(MapURL(next),base=="kr"?say("韩服","韓服","韓国版"):base=="jp"?say("日服","日服","日本版"):say("国服","國服","中国版"),base==m.base);
         };
         auto out="<section class=survey><div class=map-title><h2>"+Label("map")+
-                 "</h2><div>"+dataset("jp")+dataset("cn")+Choice(FieldURL("kibo"),Label("field")+" →",false)+"</div></div>";
+                 "</h2><div>"+dataset("jp")+dataset("cn")+dataset("kr")+Choice(FieldURL("kibo"),Label("field")+" →",false)+"</div></div>";
         if ((!jp && !data.world) || (jp && !sheet)) {
             return out+"<p class=atlas-meta>"+say("该版本正在获取，先选另一版或查静态图。","此版本擷取中，請先選另一版或查靜態圖。",
                 "このバージョンは準備中です。ほかの版や静的なマップもご利用ください。")+"</p></section>";
+        }
+        if (kr) {
+            out+="<p class=atlas-meta>KR · 아주르 수첩 · "+to_string(sheet->pins.size())+
+                say(" 条标注。附近地名按距离估算，按本服实际情况核对。"," 條標註。附近地名依距離估算，請以所在伺服器為準。",
+                    " 件のマーカー。地名は近くの目印です。サーバーにより差があります。")+"</p>"+CourseOptions(m.course);
+            if (!m.course.empty()) return out+RouteMap(selected)+"</section>";
         }
         auto cn=jp?std::vector<Spot>{}:ChinaMap();
         const auto& pins=jp?sheet->pins:cn;
@@ -374,7 +453,7 @@
         string pub=jp?Attribution(sheet==data.maps.editions[1].get()?"https://promilia.ennead.cc/ja/map":
                       "https://promilia.ennead.cc/map","Ennead"):
                      Attribution("https://github.com/X-Zero-L/AzurPromiliaData","X-Zero-L");
-        out+="<p class=atlas-meta>"+edition+" · "+pub+" · "+to_string(pins.size())+
+        if (!kr) out+="<p class=atlas-meta>"+edition+" · "+pub+" · "+to_string(pins.size())+
             say(" 条标注"," 條標註"," 件")+(f.region!=m.base ? " · "+say("跨服参考","跨服參考","別サーバーの参考情報"):""s)+"</p>";
         string floors;
         for (auto& [id,n]:totals) {

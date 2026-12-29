@@ -524,8 +524,62 @@ inline bool HubProfiles(const Feed& feed,View html,Edition& out) {
     return true;
 }
 #include "atlas_contributors.inc"
+// Verified Korean Kibo indices carry a species image ID. Article thumbnails
+// may illustrate a different species and must never serve as a join key.
+inline int KoreanSpecies(View row) {
+    const auto src=Attribute(AtTag(row,"<img "),"src");
+    View path=src;
+    if (!Starts(path,"/kibo-pics/") || path.size()<10 ||
+        (path.substr(6)!=".png" && path.substr(6)!=".webp")) return 0;
+    int id=Number(path.substr(0,6));
+    return id>=500000 && id<600000?id:0;
+}
+inline bool KoreanIndex(const Feed& feed,View html,Edition& out) {
+    if (feed.path=="kibo/") {
+        while (!html.empty()) {
+            auto row=Block(html,"<tr","</tr>");
+            if (row.empty()) break;
+            int id=KoreanSpecies(row);
+            if (!id) continue;
+            Note pet;
+            pet.title=AfterTag(row,"<th","</th>");
+            Field(pet,"job",TextOnly(Block(row,"<td","</td>")));
+            Field(pet,"fieldGuide",TextOnly(Block(row,"<td","</td>")));
+            if (pet.fields.size()>=1) ListedRow(feed,out,std::move(pet),std::to_string(id));
+        }
+    } else if (feed.path=="routes/") {
+        while (!html.empty()) {
+            auto row=Block(html,"<section class=\"course-row\"","</section>");
+            if (row.empty()) break;
+            auto link=Attribute(AtTag(row,"<a href=\"/map/#explore?course="),"href");
+            constexpr View prefix="/map/#explore?course=";
+            if (!link.starts_with(prefix)) continue;
+            auto key=link.substr(prefix.size());
+            if (key.empty() || key.size()>60 || key.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-")!=Text::npos) continue;
+            Note n;
+            n.title=AfterTag(row,"<h3","</h3>");
+            Field(n,"regionName",AfterTag(row,"<small","</small>"));
+            Field(n,"stopOrder",AfterTag(row,"class=\"route-order\"","</p>"));
+            ListedRow(feed,out,std::move(n),key);
+        }
+    } else {
+        auto topic=PageTitle(html);
+        while (!html.empty()) {
+            auto card=Block(html,"<div class=\"entry\">","</a>");
+            if (card.empty()) break;
+            auto href=Attribute(AtTag(card,"<a "),"href");
+            if (!href.starts_with("/guide/")) continue;
+            Note n;
+            n.title=AfterTag(card,"<b","</b>");
+            Field(n,"category",topic);
+            Add(feed,out,href,std::move(n));
+        }
+    }
+    return true;
+}
 inline bool Profiles(const Feed& feed,View html,Edition& out) {
     if (feed.site=="meta") return KoreanProfiles(feed,html,out);
+    if (feed.site=="badagyeol" && feed.path!="characters/") return KoreanIndex(feed,html,out);
     if (feed.site=="tools" || feed.site=="badagyeol") return OtherProfiles(feed,html,out);
     if (feed.site=="azupuro") return JapanProfiles(feed,html,out);
     if (feed.site=="wiki") return WikiProfiles(feed,html,out);

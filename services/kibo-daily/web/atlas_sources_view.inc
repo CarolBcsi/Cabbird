@@ -234,6 +234,8 @@
         if (key=="partners") return say("推荐搭档","推薦搭檔","おすすめキャラ");
         if (key=="tags") return say("属性与定位","屬性與定位","属性・役割");
         if (key=="stars") return say("星级","星級","レア度");
+        if (key=="fieldGuide") return say("栖息地记录","棲息地紀錄","生息地の記録");
+        if (key=="stopOrder") return say("路线顺序","路線順序","巡回順");
         if (key=="planVersion") return say("养成表版本","養成表版本","育成表の版");
         if (key=="usedIn") return say("各角色全阶需求","各角色全階需求","全段階の必要数");
         if (key=="lineup") return say("队伍成员","隊伍成員","編成メンバー");

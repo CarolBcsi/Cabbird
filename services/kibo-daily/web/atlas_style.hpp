@@ -1945,6 +1945,14 @@ R"atlas(
 #post .course ol.course-items>li>*:first-child{grid-column:1/-1}
 #post .course ol.course-items>li:first-child>span:first-child{display:none}
 }
+)atlas"
+R"atlas(
+#post .map-course,#post .map-courses{scroll-margin-top:5rem}
+#post .map-courses{margin-block:.8rem 1rem;padding-block:.5rem;border-block:1px solid var(--rule)}
+#post .map-courses summary{color:var(--accent-ink);cursor:pointer;font-weight:700}
+#post .map-courses h4{margin:.5rem 0 0;font-size:.95rem}
+#post .map-courses .atlas-links{margin:.5rem 0 .9rem}
+#post .map-courses small{font-variant-numeric:tabular-nums;color:var(--efu-secondtext)}
 )atlas";
 
 } // namespace kibo::web

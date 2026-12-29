@@ -81,7 +81,7 @@
   const paintMotion=!matchMedia('(prefers-reduced-motion: reduce)').matches;
   const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
   const pointers=new Map();
-  let x=0,y=0,z=1,d=0,skip=false,raf=0,drawn=0;
+  let x=0,y=0,z=1,d=0,h=0,skip=false,raf=0,drawn=0;
   const leaders=Array.from(all('[data-arrow]'),line=>{
     const marker=first('a[data-loc="'+line.dataset.arrow+'"]');
     const [a,b]=marker.dataset.at.split(',').map(Number);
@@ -99,11 +99,11 @@
     }
   }
   function size() {
-    d=box.clientWidth;
+    d=box.clientWidth; h=box.clientHeight;
     frame();
   }
   function frame() {
-    x=clamp(x,d*(1-z),0); y=clamp(y,d*(1-z),0);
+    x=clamp(x,d*(1-z),0); y=clamp(y,h*(1-z),0);
     if (!raf) raf=requestAnimationFrame(() => {
       raf=0;
       scene.style.transform='translate('+x+'px,'+y+'px) scale('+z+')';
@@ -113,7 +113,7 @@
       bigger.disabled=z>7.999;
     });
   }
-  function zoom(level,cx=d/2,cy=d/2) {
+  function zoom(level,cx=d/2,cy=h/2) {
     const next=clamp(level,1,8);
     x=cx-(cx-x)*next/z; y=cy-(cy-y)*next/z;
     z=next;
@@ -212,7 +212,7 @@
     const r=node.getBoundingClientRect(),b=box.getBoundingClientRect();
     if (r.left<b.left || r.right>b.right || r.top<b.top || r.bottom>b.bottom) {
       x+=b.left+d/2-r.left-r.width/2;
-      y+=b.top+d/2-r.top-r.height/2;
+      y+=b.top+h/2-r.top-r.height/2;
       frame();
     }
   }

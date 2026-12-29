@@ -429,6 +429,7 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
     if (keep && book=="map" && f.book==book) {
         auto& s=f.survey;
         if (!s.base.empty()) url+="&amp;base="+Encode(s.base);
+        if (!s.course.empty()) url+="&amp;course="+Encode(s.course);
         if (!s.layer.empty()) url+="&amp;layer="+Encode(s.layer);
         if (!s.kind.empty()) url+="&amp;marker="+Encode(s.kind);
         if (!s.when.empty()) url+="&amp;when="+Encode(s.when);

@@ -29,7 +29,18 @@ struct Sheet {
     std::map<int,Facts> materials,rotations,drops,pools;
     std::vector<Pin> pins;
 };
+struct Trail {
+    Text name;
+    int plane{};
+    std::vector<std::size_t> stops;
+};
+struct Overseas {
+    Sheet sheet;
+    std::map<Text,Trail,std::less<>> paths;
+    std::map<int,Text> images;
+};
 struct Book {
+    std::shared_ptr<const Overseas> korea;
     // Same projection, independent original-language publications. Do not
     // combine coordinates from different server versions.
     std::array<std::shared_ptr<const Sheet>,2> editions;

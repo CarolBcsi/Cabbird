@@ -3,10 +3,10 @@
     }
     // Leaders move the number, not the data or path endpoints. Keep room
     // for a 26px touch label even on a 320px phone without a script.
-    static Offset LabelOffset(double x,double y,const std::vector<Offset>& used) {
+    static Offset LabelOffset(double x,double y,const std::vector<Offset>& used,double ratio) {
         auto candidate=[&](double a,double b) {
-            return a>=5.2 && a<=94.8 && b>=5.2 && b<=94.8 && std::none_of(used.begin(),used.end(),
-                [&](auto& pt){return std::hypot(pt.first-a,pt.second-b)<10.3;});
+            return a>=5.2 && a<=94.8 && b>=5.2/ratio && b<=100-5.2/ratio && std::none_of(used.begin(),used.end(),
+                [&](auto& pt){return std::hypot(pt.first-a,(pt.second-b)*ratio)<10.3;});
         };
         if (candidate(x,y)) return {x,y};
         for (int radius=1;radius<110;++radius) {
@@ -16,17 +16,21 @@
                 if (candidate(a,b)) return {a,b};
             }
         }
-        return {std::clamp(x,5.2,94.8),std::clamp(y,5.2,94.8)};
+        return {std::clamp(x,5.2,94.8),std::clamp(y,5.2/ratio,100-5.2/ratio)};
     }
-    string MapDeck(const Filter& selected,const maps::Sheet* sheet,const maps::Set& spots) const {
+    string MapDeck(const Filter& selected,const maps::Sheet* sheet,const maps::Set& spots,
+                   const maps::Trail* trip=nullptr) const {
         auto& m=selected.survey;
-        auto img=sheet?string(web::guideHost)+"/images/ui/texture/minimap/tex_minimap_"+to_string(m.plane)+".webp":
+        const bool kr=sheet && sheet==KoreanMap();
+        const bool town=kr && m.plane==200;
+        auto img=kr?"https://badagyeol.kr/"+data.maps.korea->images.at(m.plane):sheet?string(web::guideHost)+"/images/ui/texture/minimap/tex_minimap_"+to_string(m.plane)+".webp":
             "https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/apc/map_textures/"+
             data.world->planes.at(m.plane).art+".webp";
         string pins,ledger,route,shared;
         std::set<int> pools;
         const auto where=Escape(Zone(sheet,m.plane,true));
-        maps::Frame frame(m.tile);
+        const double ratio=town?21.0/32:1.0;
+        auto frame=trip ? maps::Fit(spots) : maps::Frame(m.tile);
         const auto u=[&](double v){return 100*(v*256-frame.x)/frame.side;};
         const auto v=[&](double z){return 100*(z*256-frame.y)/frame.side;};
         const bool dense=spots.size()>60 && m.tile.size()<4;
@@ -40,7 +44,7 @@
                 header+=Choice(MapURL(back),say("全图","全圖","全体"),false);
             }
         }
-        if (!dense && spots.size()>=2 && spots.size()<=60) {
+        if (!trip && !dense && spots.size()>=2 && spots.size()<=60) {
             auto next=selected;next.survey.route=!m.route;next.survey.start=0;
             header+=Choice(MapURL(next),m.route?say("收起路线","收起路線","ルートを隠す"):
                            say("生成路线","產生路線","ルート作成"),false);
@@ -63,7 +67,14 @@
                       say(" 条标注"," 條標註"," 件")+"</small></span><i>→</i></a></li>";
             }
         } else {
-            auto order=maps::Order(spots,m.route,m.start);
+            auto order=maps::Order(spots,m.route,m.start,ratio);
+            if (trip && !m.start) {
+                order.clear();
+                for (auto index:trip->stops) {
+                    const auto& pin=sheet->pins[index];
+                    order.push_back(&spots.at({pin.x,pin.y}));
+                }
+            }
             auto page=std::min<std::size_t>(std::max(f.page,1),(order.size()+59)/60);
             std::size_t first=page ? (page-1)*60 : 0;
             double lastX=0,lastY=0;
@@ -78,18 +89,18 @@
                 const auto number=count>1?" +"+to_string(count-1):""s;
                 auto routeTitle=say("从这里出发","從這裡出發","ここから出発");
                 if (m.route && order.size()<=60 && i) {
-                    auto dx=x-lastX,dy=y-lastY;
+                    auto dx=x-lastX,dy=(y-lastY)*ratio;
                     route+="<i aria-hidden=true class=map-segment style=\"--ux:"+Decimal(lastX,4)+
                         "%;--uy:"+Decimal(lastY,4)+"%;width:"+Decimal(std::hypot(dx,dy),4)+
                         "%;--turn:"+Decimal(std::atan2(dy,dx),7)+"rad\"></i>";
                 }
                 lastX=x;lastY=y;
-                auto [a,b]=LabelOffset(x,y,labels);
+                auto [a,b]=LabelOffset(x,y,labels,ratio);
                 labels.emplace_back(a,b);
                 if (a!=x || b!=y) {
                     route+="<i class=map-pointer aria-hidden=true data-arrow="+n+" style=\"--ux:"+Decimal(x,4)+
-                        "%;--uy:"+Decimal(y,4)+"%;width:"+Decimal(std::hypot(a-x,b-y),4)+
-                        "%;--turn:"+Decimal(std::atan2(b-y,a-x),7)+"rad\"></i>";
+                        "%;--uy:"+Decimal(y,4)+"%;width:"+Decimal(std::hypot(a-x,(b-y)*ratio),4)+
+                        "%;--turn:"+Decimal(std::atan2((b-y)*ratio,a-x),7)+"rad\"></i>";
                 }
                 pins+="<a id=mark-"+n+" class=\"map-pin map-t"+to_string(p.layer)+"\" data-loc="+n+
                     PinStyle(a,b)+" data-at=\""+Decimal(x,4)+","+Decimal(y,4)+"\" title=\""+title+number+"\" aria-label=\""+n+" · "+title+number+
@@ -132,6 +143,8 @@
             if (order.size()>60) header+=Pager("map",page,(order.size()+59)/60,f.entry);
         }
         auto label=dense ? say("选一个区域查看点位","選取區域查看地點","エリアを選択してください") :
+            trip && !m.start ? say("按原路线的点位顺序连线，可选新起点重新计算。","依原路線的點位順序連線，可選新起點重新計算。",
+                                 "元のルート順です。出発地を選ぶと近い点から再計算します。"):
             m.route ? say("按直线距离依次连接，未考虑地形和障碍。","依直線距離依次連接，未考慮地形與障礙。",
                           "直線距離に基づく順路です。地形や障害物は考慮していません。"):
             say("选中编号定位，勾选清单淡化标记。","選取編號定位，勾選清單淡化標記。","番号で位置を確認。チェックで薄く表示。");
@@ -142,9 +155,9 @@
             say("全屏","全螢幕","全画面")+"</button></div>";
         auto scale=2560000.0/frame.side;
         auto out=header+"<div class=\"map-deck"+(dense?" map-dense"s:""s)+"\"><div class=map-pane>"+
-            "<div class=map-window tabindex=0 role=group aria-label=\""+where+"\">"+
+            "<div class=map-window "+(town?"style=\"aspect-ratio:32/21\" "s:""s)+"tabindex=0 role=group aria-label=\""+where+"\">"+
             "<div class=map-scene><img alt=\""+where+"\" width=1024 height=1024 decoding=async draggable=false "
-            "referrerpolicy=no-referrer src=\""+img+"\" style=\"width:"+Decimal(scale*100,2)+"%;left:"+
+            "referrerpolicy=no-referrer src=\""+img+"\" style=\""+(town?"aspect-ratio:32/21;"s:""s)+"width:"+Decimal(scale*100,2)+"%;left:"+
             Decimal(u(0),2)+"%;top:"+Decimal(v(0),2)+"%\">"+route+pins+"</div></div>"+controls+
             "<p>"+label+"</p></div><div class=map-log>";
         out+="<ol class=map-list tabindex=0 aria-label=\""+where+"\">"+ledger+"</ol>";
