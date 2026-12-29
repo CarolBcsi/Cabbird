@@ -3399,8 +3399,8 @@ string Center(const Filter& f) {
             if (image.empty()) return Icon(Glyph::BookOpen);
             return "<img class=\""+css+"\" loading=lazy decoding=async alt=\"\" src=\""+Escape(image)+"\">";
         };
-        banners+="<div class=\"home-center-banner-item has-banner-cover story-"+n+"\""+style+">"
-            "<div class=home-center-cover>"+img("home-center-cover-img nolazyload")+"</div><div class=home-center-mask></div></div>";
+        banners+="<a class=\"home-center-banner-item has-banner-cover story-"+n+"\""+attrs+style+" tabindex=-1 aria-hidden=true>"
+            "<div class=home-center-cover>"+img("home-center-cover-img nolazyload")+"</div><div class=home-center-mask></div></a>";
         titles+="<div class=\"home-center-title story-"+n+"\"><a class=home-center-title-link"+attrs+">"+Escape(title)+
             "</a><div class=home-center-title-tag>"+Icon(Glyph::Sparkles)+"<span>"+tag+"</span></div></div>";
         items+="<div class=\"home-center-item story-"+n+"\""+style+"><div class=home-center-item-icon>"+

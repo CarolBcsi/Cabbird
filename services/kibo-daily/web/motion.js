@@ -4,10 +4,108 @@
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
   const mouse = matchMedia('(any-pointer: fine)');
   const all = selector => document.querySelectorAll(selector);
+  // The opening scene can rest on a single frame without interrupting a
+  // reader's slide show or date replay. One timer, only while in view.
+  const cover = document.querySelector('.landscape,.post-bg,.archive-cover');
+  let settling;
+  function wakeCover() {
+    if (settling || !cover || calm.matches || document.hidden || cover.classList.contains('resting')) return;
+    cover.classList.remove('settled');
+    settling=setTimeout(() => {
+      cover.classList.add('settled');
+      settling=0;
+    },8500);
+  }
+  function syncCover() {
+    clearTimeout(settling);
+    settling=0;
+    wakeCover();
+  }
+  cover?.addEventListener('pointermove',wakeCover,{passive:true});
+  cover?.addEventListener('change',syncCover);
+  calm.addEventListener('change',syncCover);
+  const sleep = () => {
+    document.documentElement.classList.toggle('resting',document.hidden);
+    syncCover();
+  };
+  document.addEventListener('visibilitychange', sleep);
+  sleep();
+  const players = new WeakMap();
   const visible = new IntersectionObserver(entries => {
-    for (const e of entries) e.target.classList.toggle('resting', !e.isIntersecting);
-  }, {rootMargin: '80px'});
-  all('.orbit,.replay,.hour-plot,.current,.slides,.chapter-art,.landscape,.ridge').forEach(node => visible.observe(node));
+    for (const e of entries) {
+      const sleeping=!e.isIntersecting || (e.target===cover && e.intersectionRatio<.12);
+      if (sleeping===e.target.classList.contains('resting')) continue;
+      e.target.classList.toggle('resting', sleeping);
+      if (e.target===cover) syncCover();
+      players.get(e.target)?.();
+    }
+  },{threshold:[0,.12]});
+  all('.orbit,.replay,.hour-plot,.hour-chart,.slides,.post-bg,.archive-cover,.landscape,.ridge,' +
+      '.home-center-content,.overview,.byline,.card-info,.region').forEach(node => visible.observe(node));
+
+  // Advance the server-rendered frames one at a time. A single wake-up at
+  // the next cut replaces dozens of continuously interpolated hidden layers.
+  // Native radios, date order and the CSS-only player are left untouched.
+  function project(root,frames,control,period,hold) {
+    if (!control || frames.length<2 || !(period>0)) return;
+    let timer,deadline,remaining=period,index=-1;
+    const show=next=>{
+      frames[index]?.forEach(node=>node.classList.remove('in-frame'));
+      index=next;
+      frames[index]?.forEach(node=>node.classList.add('in-frame'));
+    };
+    function sync() {
+      if (timer) {
+        clearTimeout(timer);
+        timer=0;
+        remaining=Math.max(0,deadline-performance.now());
+      }
+      if (!control.checked || calm.matches) {
+        root.classList.remove('paging');
+        show(-1);
+        remaining=period;
+        return;
+      }
+      if (index<0) {
+        show(0);
+        root.classList.add('paging');
+      }
+      if (document.hidden || root.classList.contains('resting') ||
+          (hold ? hold.checked : (mouse.matches && root.matches(':hover')) || root.matches(':has(a:focus-visible)'))) return;
+      deadline=performance.now()+remaining;
+      timer=setTimeout(()=>{
+        timer=0;
+        remaining=period;
+        show((index+1)%frames.length);
+        sync();
+      },remaining);
+    }
+    players.set(root,sync);
+    document.addEventListener('visibilitychange',sync);
+    calm.addEventListener('change',sync);
+    root.addEventListener('change',sync);
+    if (hold) root.addEventListener('reset',()=>requestAnimationFrame(sync));
+    else for (const event of ['pointerenter','pointerleave','focusin','focusout'])
+      root.addEventListener(event,sync);
+    sync();
+  }
+  for (const root of all('.replay')) {
+    const frames=[...root.querySelectorAll('.moment')].map((scene,i)=>
+      [scene,...root.querySelectorAll('label[for="still-'+i+'"]')]);
+    for (const edge of root.querySelectorAll('.thread em')) {
+      const frame=frames[Number(edge.style.getPropertyValue('--slot'))+1];
+      if (!frame) continue;
+      edge.append(document.createElement('span'));
+      frame.push(edge);
+    }
+    const beat=parseFloat(getComputedStyle(root).getPropertyValue('--beat'));
+    project(root,frames,root.querySelector('#follow'),beat*1000,root.querySelector('#hold'));
+  }
+  for (const root of all('.home-center-content')) {
+    const frames=[...root.querySelectorAll('.home-center-banner-item')].map((scene,i)=>
+      root.querySelectorAll('.story-'+(i+1)+',label[for=select-'+(i+1)+']'));
+    project(root,frames,root.querySelector('#auto-focus'),6000);
+  }
 
   // Keep the game scene and the link available when an external site
   // declines a thumbnail. No retry, cross-origin canvas or substitute URL.
@@ -114,11 +212,32 @@
     const section = document.getElementById(a.hash.slice(1));
     if (section) contents.set(section,a);
   }
-  const reading = new IntersectionObserver(entries => {
-    for (const {target,isIntersecting} of entries)
-      contents.get(target).classList.toggle('reading',isIntersecting);
-  }, {rootMargin:'-18% 0px -66% 0px'});
-  for (const section of contents.keys()) reading.observe(section);
+  // Section order can change at a breakpoint. Use the rendered position,
+  // and a thin reading line so neighbouring headings never light together.
+  if (contents.size) {
+    let reading, last;
+    function watchSections() {
+      reading?.disconnect();
+      const line=Math.round(innerHeight*.29);
+      reading=new IntersectionObserver(()=>{
+        let next, top=-Infinity;
+        for (const [block,link] of contents) {
+          const r=block.getBoundingClientRect();
+          if (r.height && r.top<=line+1 && r.top>top) { next=link; top=r.top; }
+        }
+        if (last===next) return;
+        last?.classList.remove('reading');
+        next?.classList.add('reading');
+        if (last && next && next.offsetWidth && !calm.matches)
+          next.animate([{translate:'0 '+(last.offsetTop-next.offsetTop)+'px'},{translate:'0 0'}],
+            {duration:380,easing:'cubic-bezier(.2,.83,.26,1)',pseudoElement:'::after'});
+        last=next;
+      },{rootMargin:-line+'px 0px '+(line+1-innerHeight)+'px 0px'});
+      for (const section of contents.keys()) reading.observe(section);
+    }
+    watchSections();
+    window.addEventListener('resize',watchSections);
+  }
 
   const reveal = new IntersectionObserver(entries => {
     for (const {target,isIntersecting} of entries) if (isIntersecting) {
@@ -129,8 +248,23 @@
                      {duration:600,easing:'cubic-bezier(.22,1,.36,1)'});
     }
   });
-  all('.panel-title h2,.press-heading h2,.study-heading h2,.footer-title').forEach(el => reveal.observe(el));
+  all('.panel-title h2,.press-heading h2,.study-heading h2,.atlas h2,.footer-title').forEach(el => reveal.observe(el));
 
+  // Use real line boxes so a wrapped title reveals at the printed line breaks.
+  // The heading remains a single, selectable string in all three languages.
+  const title=document.querySelector('.chapter-copy h1');
+  if (title && !calm.matches) {
+    const range=document.createRange();
+    range.selectNodeContents(title);
+    const rows=[...range.getClientRects()];
+    if (rows.length>1) {
+      const bottom=title.getBoundingClientRect().bottom;
+      const frames=[{clipPath:'inset(0 -5% 100%)'}];
+      for(const row of rows.slice(0,-1)) frames.push({clipPath:'inset(0 -5% '+(bottom-row.bottom)+'px)'});
+      frames.push({clipPath:'inset(0 -5% -10%)'});
+      title.animate(frames,{duration:760,easing:'cubic-bezier(.16,.66,.33,1)'});
+    }
+  }
 
   // Curves use the same server-projected positions as the native HTML.
   // Paint only on entry, resize, and deliberate changes of selection.
@@ -151,17 +285,44 @@
     stops.forEach((c,i)=>fill.addColorStop(i/(stops.length-1),c));
     return fill;
   }
+  // A single glint follows an existing cubic. Give the compositor a short
+  // flight once, without animating the canvas or bridging an unpublished day.
+  function glint(canvas,hue,points) {
+    if (calm.matches || document.hidden) return;
+    const star=document.createElement('span');
+    star.className='seam-light';
+    star.setAttribute('aria-hidden','true');
+    star.style.color=hue;
+    star.style.left=canvas.offsetLeft+'px';
+    star.style.top=canvas.offsetTop+'px';
+    const frames=[];
+    for (let k=0;k+3<points.length;k+=3) {
+      const [a,b,c,d]=points.slice(k,k+4);
+      const n=points.length>16 ? 10 : 32;
+      for (let j=k ? 1 : 0;j<=n;j++) {
+        const t=j/n,s=1-t;
+        const at=i=>s*s*s*a[i]+3*s*s*t*b[i]+3*s*t*t*c[i]+t*t*t*d[i];
+        frames.push({transform:'translate('+at(0)+'px,'+at(1)+'px)'});
+      }
+    }
+    frames[0].opacity=frames.at(-1).opacity=0;
+    frames[2].opacity=frames.at(-3).opacity=1;
+    canvas.after(star);
+    const light=star.animate(frames,{duration:Math.min(2100,900+frames.length*5),easing:'cubic-bezier(.3,.05,.65,.98)'});
+    light.onfinish=light.oncancel=()=>star.remove();
+  }
   // Each band begins at its row, then terminates on the common percentage axis.
   function strands(map,canvas) {
     const draw=brush(canvas);
     if (!draw) return;
-    const {g,w,h}=draw,right=w-34;
+    const {g,w,h}=draw;
     const edge=canvas.getBoundingClientRect().top;
     const text=getComputedStyle(map).color;
     g.strokeStyle=g.fillStyle=text;
     g.lineWidth=.7;
     g.font='500 10px system-ui';
     g.textBaseline='middle';
+    const right=w-Math.ceil(g.measureText('100%').width)-11;
     for(let k=0;k<=4;k++) {
       const y=10+(h-20)*k/4;
       g.globalAlpha=.13;
@@ -184,7 +345,7 @@
       g.globalAlpha=active ? 1 : .76;
       g.beginPath();g.moveTo(x0,a);
       trace(0,5);
-      g.bezierCurveTo(x2,b+7,x1,a+14,x0,a+1);
+      g.bezierCurveTo(x2,b+11,x1,a+18,x0,a+1);
       g.closePath();
       g.fillStyle=pigment(g,right,0,[hue,hue+'91',hue+'12',hue+'d5']);g.fill();
       g.strokeStyle=hue;g.lineWidth=active ? 2.2 : 1.1;
@@ -192,8 +353,10 @@
       g.lineWidth=.7;g.strokeStyle='#ffffffb0';g.beginPath();g.moveTo(x0,a+1);trace(1,4);g.stroke();
       g.fillStyle=hue;g.beginPath();g.arc(right,b,active ? 3.3 : 2,0,Math.PI*2);g.fill();
       if (active) {
-        g.strokeStyle=hue;g.lineWidth=1;
-        g.beginPath();g.arc(right,b,6,0,Math.PI*2);g.stroke();
+        g.strokeStyle=hue;g.lineWidth=1.2;
+        g.beginPath();g.moveTo(right-6,b);g.lineTo(right,b-6);g.lineTo(right+6,b);
+        g.lineTo(right,b+6);g.closePath();g.stroke();
+        glint(canvas,hue,[[x0,a],[x1,a-5],[x2,b+5],[right,b]]);
       }
     }
   }
@@ -206,8 +369,13 @@
     const get=k=>css.getPropertyValue(k).trim();
     const sea=get('--crest'),sky=get('--skyline'),deep=get('--deep-water');
     const steps=[...plot.querySelectorAll('.water em')];
-    const stride=w/Number(get('--slots')),depth=Math.min(21,stride*.75);
-    const shift=depth*.49;
+    const stride=w/Number(get('--slots')),depth=Math.min(27,h*.101);
+    // The front edge stays on the printed scale. Each receding section
+    // converges towards the same horizon, within half a sample interval.
+    const spread=Math.min(depth,stride*.85);
+    const scale=z=>1/(1+z*spread/(w*1.28));
+    const projectX=(px,z)=>w*.62+(px-w*.62)*scale(z);
+    const projectY=(py,z)=>(py-depth*z)*scale(z);
     const stroke=pigment(g,w,h,[sea,deep,sky,sea]);
     const air=pigment(g,0,h,[sea+'c9',deep+'82',sky+'30',deep+'00']);
     const silk=pigment(g,w,0,[sea+'ab',sky+'cc','#fcf2ccbd',sea+'a9',deep+'c2']);
@@ -218,35 +386,36 @@
       const begin=i++;
       while(i<steps.length && x(steps[i])-x(steps[i-1])<stride*1.1) i++;
       const end=i-1;
-      const trace=(back=0)=>{
-        const dx=shift*back,dy=-depth*back;
-        for(let j=begin;j<=end;j++) {
-          const a=steps[j],mid=x(a)+stride*.5+dx;
-          g.bezierCurveTo(mid,y(a,'--a')+dy,mid,y(a,'--b')+dy,x(a)+stride+dx,y(a,'--b')+dy);
+      const path=[[x(steps[begin]),y(steps[begin],'--a')]];
+      for(let j=begin;j<=end;j++) {
+        const a=steps[j],mid=x(a)+stride*.5,target=y(a,'--b');
+        path.push([mid,y(a,'--a')],[mid,target],[x(a)+stride,target]);
+      }
+      const trace=(back=0,reverse=false)=>{
+        const step=reverse ? -1 : 1;
+        const start=reverse ? path.length-1 : 0;
+        const px=j=>projectX(path[j][0],back),py=j=>projectY(path[j][1],back);
+        if (reverse) g.lineTo(px(start),py(start));
+        else { g.beginPath();g.moveTo(px(start),py(start)); }
+        for(let j=start+step;j>=0 && j<path.length;j+=3*step) {
+          g.bezierCurveTo(px(j),py(j),px(j+step),py(j+step),px(j+step*2),py(j+step*2));
         }
       };
-      const outline=()=>{
-        g.beginPath();g.moveTo(x(steps[begin]),y(steps[begin],'--a'));trace();
-      };
-      outline();g.lineTo(x(steps[end])+stride,h);g.lineTo(x(steps[begin]),h);g.closePath();
+      trace();g.lineTo(x(steps[end])+stride,h);g.lineTo(x(steps[begin]),h);g.closePath();
       g.fillStyle=air;g.fill();
       g.save();g.clip();
       for(let k=1;k<14;k++) {
         g.setTransform(canvas.width/w,0,0,canvas.height/h,0,k*h/15*canvas.height/h);
-        outline();g.strokeStyle=sea+'58';g.lineWidth=.55;g.stroke();
+        trace();g.strokeStyle=sea+'58';g.lineWidth=.55;g.stroke();
       }
       g.restore();
-      outline();g.lineTo(x(steps[end])+stride+shift,y(steps[end],'--b')-depth);
-      for(let j=end;j>=begin;j--) {
-        const a=steps[j],mid=x(a)+stride*.5+shift;
-        g.bezierCurveTo(mid,y(a,'--b')-depth,mid,y(a,'--a')-depth,x(a)+shift,y(a,'--a')-depth);
-      }
+      trace();trace(1,true);
       g.closePath();g.fillStyle=silk;g.fill();
       for(const fraction of [.16,.36,.61,.83,1]) {
-        g.beginPath();g.moveTo(x(steps[begin])+shift*fraction,y(steps[begin],'--a')-depth*fraction);
         trace(fraction);g.strokeStyle=fraction===1 ? sea : '#fff9';g.lineWidth=.72;g.stroke();
       }
-      outline();g.strokeStyle=stroke;g.lineWidth=2.2;g.stroke();
+      trace();g.strokeStyle=stroke;g.lineWidth=2.2;g.stroke();
+      glint(canvas,sea,path);
     }
   }
   function illustrate(node,painter) {
@@ -260,7 +429,8 @@
       if (!near || frame || document.hidden) return;
       frame=requestAnimationFrame(()=>{
         frame=0;
-        if (!near) return;
+        if (!near || document.hidden) return;
+        node.querySelectorAll('.seam-light').forEach(star=>star.remove());
         painter(node,canvas);
         node.classList.add('painted');
       });
@@ -268,7 +438,8 @@
     new IntersectionObserver(([entry])=>{
       near=entry.isIntersecting;
       if (near) draw();
-    },{rootMargin:'120px'}).observe(node);
+      else node.querySelectorAll('.seam-light').forEach(star=>star.remove());
+    }).observe(node);
     new ResizeObserver(draw).observe(canvas);
     node.addEventListener('change',draw);
     document.addEventListener('visibilitychange',draw);
@@ -283,13 +454,97 @@
   for (const map of all('.sky-map')) {
     const replay=document.querySelector('.replay');
     if (!replay) break;
-    const guide=()=>{
-      const key=map.querySelector('.orbit-part:has(:checked)').dataset.series;
+    const guide=key=>{
+      key??=map.querySelector('.orbit-part:has(:checked)').dataset.series;
       for (const el of replay.querySelectorAll('.thread,.lane'))
         el.classList.toggle('guided',el.matches('.thread-'+key+',.series-'+key));
     };
-    map.addEventListener('change',guide);
+    map.addEventListener('change',()=>guide());
+    for (const lane of replay.querySelectorAll('.lane')) {
+      lane.addEventListener('pointerenter',e=>{
+        if (e.pointerType==='mouse') guide([...lane.classList].find(c=>c.startsWith('series-')).slice(7));
+      });
+      lane.addEventListener('pointerleave',()=>guide());
+    }
     guide();
+  }
+
+  // Match printed labels within a single chart, never by row order. This
+  // leaves old unsplit buckets and unpublished dates without a counterpart.
+  const peers=new WeakMap();
+  function link(nodes,key) {
+    const groups=new Map();
+    for(const el of nodes) {
+      const name=key(el);
+      if (!name) continue;
+      if (!groups.has(name)) groups.set(name,[]);
+      groups.get(name).push(el);
+      peers.set(el,groups.get(name));
+    }
+  }
+  for(const chart of all('.hour-plot:not(.daily-swell)'))
+    link(chart.querySelectorAll('[data-point],.hour-table li,.draw-history li,.notice-days details>p'),
+      el=>(el.dataset.point || (el.tagName==='P' ? el.textContent : el.querySelector('strong')?.textContent))?.split(' · ')[0]);
+  for(const axes of all('#axes')) {
+    // Match only the same printed grade in this six-axis table. The
+    // overall grade and the crown distribution have their own samples.
+    link(axes.querySelectorAll('.heat .level,details tbody tr'),el=>el.firstElementChild?.textContent);
+    for (const row of axes.querySelectorAll('details tbody tr')) row.tabIndex=0;
+  }
+  for(const section of all('#trend,#draw-days'))
+    link(section.querySelectorAll('.daily-swell [data-point],.ledger tbody tr,input[id^=still-],label[for^=still-]'),
+      el=>el.dataset.point?.split(' · ')[0] || el.querySelector('time')?.dateTime ||
+          (el.control || el).getAttribute('aria-label'));
+
+  // Keep dense dots at their exact horizontal positions. Locally separate
+  // neighbours across three tracks and let the entire row act as a lens.
+  const tracks=new WeakMap();
+  const arrange=new ResizeObserver(entries=>{
+    for(const {target,contentRect} of entries) {
+      const ends=[-Infinity,-Infinity,-Infinity];
+      const points=Array.from(target.children,dot=>{
+        const x=contentRect.width*parseFloat(dot.style.left)/100;
+        const r=dot.offsetWidth/2+1;
+        let row=ends.findIndex(edge=>edge<=x-r);
+        if (row<0) row=ends.indexOf(Math.min(...ends));
+        ends[row]=x+r;
+        return {dot,x,dy:[0,-11,11][row]};
+      });
+      tracks.set(target,points);
+      for (const p of points) p.dot.style.setProperty('--nest',p.dy+'px');
+    }
+  });
+  for(const dots of all('.q-dots')) {
+    const label=dots.parentNode;
+    const cells=label.parentNode.querySelectorAll('.q-detail[data-kind="'+label.htmlFor.slice(7)+'"] dl>div');
+    link([...dots.children,...cells],el=>el.title?.split(' · ')[0] || el.firstElementChild?.textContent);
+    arrange.observe(dots);
+    dots.classList.add('separated');
+  }
+  let marked,tooltip;
+  function follow(target,x,y) {
+    const dots=target?.closest('.q-dots');
+    let item=target?.closest('[data-point],.hour-table li,.draw-history li,.ledger tbody tr,' +
+      'input[id^=still-],label[for^=still-],.q-detail dl>div,.notice-days details>p,#axes .level,#axes details tbody tr');
+    if (dots && x!=null) {
+      const r=dots.getBoundingClientRect();
+      let nearest=18;
+      for (const p of tracks.get(dots)||[]) {
+        const d=Math.hypot(x-r.left-p.x,y-r.top-r.height/2-p.dy);
+        if (d<nearest) { nearest=d; item=p.dot; }
+      }
+    }
+    const next=peers.get(item);
+    if (next===marked) return;
+    if (tooltip) { delete tooltip.dataset.probe;tooltip=null; }
+    for(const el of marked||[]) el.classList.remove('traced');
+    marked=next;
+    if (!next) return;
+    for(const el of next) el.classList.add('traced');
+    if (dots) {
+      tooltip=dots.closest('.quantity').querySelector('figcaption span');
+      tooltip.dataset.probe=item.title;
+    }
   }
 
   // The radios own tab state. Paint a travelling stroke only while changing
@@ -310,11 +565,31 @@
       const move=ink.animate([mark(from),mark(to)],{duration:390,easing:'cubic-bezier(.18,.85,.24,1)'});
       move.onfinish=move.oncancel=()=>ink.remove();
     });
+    // The star travels to the native "marked days" filter only after the
+    // row is checked. No synthetic confirmation or persistent bookmark.
+    tabs.closest('.ledger').addEventListener('change',e=>{
+      if (calm.matches || !e.target.checked || !e.target.matches('tbody input[type=checkbox]')) return;
+      const start=e.target.getBoundingClientRect(),end=tabs.querySelector('[for=bookmarks]').getBoundingClientRect();
+      if (!end.width || end.top<0 || end.bottom>innerHeight) return;
+      const star=document.createElement('span');
+      star.className='bookmark-star';
+      star.setAttribute('aria-hidden','true');
+      document.body.append(star);
+      const x=start.left+start.width/2,y=start.top+start.height/2;
+      const to=end.left+end.width/2,up=end.top+end.height/2;
+      const move=(a,b)=>'translate('+a+'px,'+b+'px)';
+      const drop=star.animate([
+        {transform:move(x,y)+' scale(.6)',opacity:0},
+        {transform:move(x+(to-x)*.3,y+(up-y)*.65)+' scale(1.25) rotate(70deg)',opacity:1,offset:.37},
+        {transform:move(to,up)+' scale(.4) rotate(175deg)',opacity:0}
+      ],{duration:530,easing:'cubic-bezier(.2,.68,.37,1)'});
+      drop.onfinish=drop.oncancel=()=>star.remove();
+    });
   }
 
   // Details reveal their contents from the fold without intercepting the
   // native summary, changing its target size or delaying an anchor jump.
-  for (const panel of all('.report-data details.more,.report-data details.daily,.report-data details:has(>.draw-scroll)')) {
+  for (const panel of all('.report-data details.more,.report-data details.daily,.report-data details:has(>.draw-scroll),details.atlas-skill')) {
     panel.addEventListener('toggle',()=>{
       if (calm.matches || !panel.open) return;
       for (const el of panel.children) if (el.tagName!=='SUMMARY')
@@ -324,15 +599,16 @@
     });
   }
 
-  const surface = '.daily table,.ledger table,table.cohorts,table.notice-grid,.calendar table,.hour-table,.draw-scroll,' +
-    '.orbit,.current,.hour-plot,.tile,.reel,.recent-post-item,.site-page,#page-header.post-bg,.archive-cover,.slide,.home-center-left';
+  const surface = '.orbit,.hour-chart,.tile,.reel,.recent-post-item,.site-page,#page-header.post-bg,' +
+    '.archive-cover,.slide,.home-center-left,.landscape,.metric,.notice-lead,.plates a,.egg-tile,.atlas-card,.atlas-focus';
   let active, column, cells = [], frame = 0, x, y;
 
 
   // Keep the feedback inside the pressed control. Never intercept a click.
   document.addEventListener('pointerdown', e => {
+    if (e.isPrimary) follow(e.target,e.clientX,e.clientY);
     if (calm.matches || !e.isPrimary || e.button !== 0) return;
-    const el = e.target.closest('.segment a,.filters button,.filmstrip label,.filmstrip button,.to-story,.press-tabs a');
+    const el = e.target.closest('.segment a,.filters button,.filmstrip label,.filmstrip button,.to-story,.press-tabs a,.atlas-nav a');
     if (!el) return;
     const r = el.getBoundingClientRect();
     const layer = document.createElement('span');
@@ -390,7 +666,7 @@
 
   // The magnified crop is the very same image, clipped to its original frame.
   let lens;
-  function magnify(image) {
+  function magnify(image,x,y) {
     if (lens?.previousElementSibling !== image) {
       lens?.remove();
       lens = null;
@@ -406,11 +682,30 @@
     lens.style.setProperty('--focus', (x-r.left)/r.width*100+'% '+(y-r.top)/r.height*100+'%');
   }
 
+  // One small reflection, never a chain of pointer positions. Remove the
+  // element and its transform as soon as the last movement fades away.
+  const gleam=document.createElement('span');
+  gleam.className='pointer-glint';
+  gleam.setAttribute('aria-hidden','true');
+  let fade;
+  function shine(x,y) {
+    if (!gleam.isConnected) {
+      document.body.append(gleam);
+      fade=gleam.animate([{opacity:.82,scale:1},{opacity:0,scale:.14,rotate:'65deg'}],
+        {duration:560,easing:'ease-out'});
+      fade.onfinish=()=>{gleam.remove();gleam.style.removeProperty('translate');};
+    } else fade.currentTime=0;
+    gleam.style.translate=x+'px '+y+'px';
+  }
   function paint() {
     frame = 0;
+    const px=x,py=y;
+    x=y=undefined;
+    shine(px,py);
+    if (!active) return;
     const r = active.getBoundingClientRect();
     if (!r.width || !r.height) return;
-    const u = (x-r.left)/r.width, v = (y-r.top)/r.height;
+    const u = (px-r.left)/r.width, v = (py-r.top)/r.height;
     const style = active.style;
     style.setProperty('--mx',u*100+'%');
     style.setProperty('--my',v*100+'%');
@@ -420,7 +715,7 @@
     style.setProperty('--pull-y',(v-0.5)*5+'px');
     active.classList.add('lit');
     if (active.matches('.recent-post-item'))
-      magnify(active.querySelector('.post_cover:hover .post_bg:not(.lens)'));
+      magnify(active.querySelector('.post_cover:hover .post_bg:not(.lens)'),px,py);
   }
   function reset() {
     cancelAnimationFrame(frame);
@@ -435,24 +730,40 @@
   function clear() {
     reset();
     highlight(null);
+    follow(null);
+    fade?.cancel();
+    gleam.remove();
+    gleam.style.removeProperty('translate');
+    x=y=undefined;
   }
   document.addEventListener('pointermove', e => {
     if (document.hidden || e.pointerType !== 'mouse' || !mouse.matches) return;
     highlight(e.target);
+    follow(e.target,e.clientX,e.clientY);
     if (calm.matches) return;
     const next = e.target.closest(surface);
     if (next !== active) reset();
-    if (!next) return;
     active = next;
     x = e.clientX;
     y = e.clientY;
     if (!frame) frame = requestAnimationFrame(paint);
   }, {passive:true});
-  document.addEventListener('focusin', e => highlight(e.target));
-  document.addEventListener('focusout', () => highlight(null));
-  document.addEventListener('pointerleave',clear);
+  document.addEventListener('focusin', e => {
+    highlight(e.target);
+    if (e.target.matches(':focus-visible')) follow(e.target);
+  });
+  document.addEventListener('focusout', e => {
+    highlight(null);
+    if (marked?.includes(e.target)) follow(null);
+  });
+  document.addEventListener('pointerleave',e=>{if(e.pointerType==='mouse')clear();});
   document.addEventListener('visibilitychange',clear);
   window.addEventListener('blur',clear);
-  window.addEventListener('scroll',clear,{passive:true});
+  window.addEventListener('scroll',()=>{
+    if (!active && !frame && !marked && !column && !gleam.isConnected) return;
+    const focus=document.activeElement;
+    if (marked?.includes(focus) && focus.matches(':focus-visible')) reset();
+    else clear();
+  },{passive:true});
   calm.addEventListener('change',clear);
 })();
