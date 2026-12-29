@@ -103,6 +103,47 @@
             "サーバーとイベント期間を確認し、コードや公式のお知らせをチェック。キャラ・キボ図鑑とコミュニティの日報も活用できます。");
         }
     }
+    // Two editorial references without a reliable feed. Compare their
+    // published observations separately from the current live map.
+    string ReferenceTools(string_view site) const {
+        if (site=="ggameker") {
+            struct Example { std::array<int,3> party; std::array<int,2> alternatives; };
+            static constexpr Example examples[]{
+                {{101010,199008,107002},{199001,102001}},{{109001,108003,107002},{199001,112002}},
+                {{103002,108002,112001},{101003,108003}},{{109002,107003,108002},{108005,112002}},
+                {{101008,112002,199003},{101007,108005}},{{108001,101003,112002},{101007,0}}
+            };
+            auto out="<p class=atlas-meta>"+say("开服配队样例 · 手动核对。先试配主队，再给第二队留出不重复的队友。替补供调换时参考。",
+                "開服配隊範例 · 手動核對。先試配主隊，再給第二隊留下不重複的隊友。替補供調換時參考。",
+                "初期の編成例・手動確認。主力を試してから、2部隊目と重ならないように交代候補を選びます。")+"</p>";
+            for (auto& sample:examples) {
+                out+="<section class=source-lineup><div>";
+                for (auto n:sample.party) out+=Member(n);
+                out+=Formation(sample.party)+"</div><p>"+say("替补","替補","交代候補")+"　";
+                for (auto n:sample.alternatives) if (n) out+=Member(n,false);
+                out+="</p></section>";
+            }
+            return out;
+        }
+        if (site!="gameswiki") return {};
+        auto map=f;
+        map.q.clear();map.book="map";map.survey={};map.page=1;
+        map.entry=map.atlasPick=0;map.reference.clear();map.collection.clear();
+        auto go=[&](string_view layer,const string& label) {
+            map.survey.layer=layer;
+            return Choice(AtlasUrl(map,"map",0,true),label+" →",false);
+        };
+        return "<p class=atlas-meta>"+say("新芽山谷 · 2026-12-22 资料快照。不同地图收录范围有差异，数字单独列出。",
+            "新芽山谷 · 2026-12-22 資料快照。各地圖收錄範圍有差異，數字單獨列出。",
+            "Sprout Valley・2026-12-22 時点。収録範囲が異なるため、各マップの件数は別に示します。")+
+            "</p><dl class=atlas-facts>"+Summary(say("分类","分類","種類"),"63")+
+            Summary(say("点位","點位","地点"),"4,572")+
+            Summary(say("可追踪点位","可追蹤點位","追跡可能"),"234")+
+            Summary(say("传送 · 主节点 / 简易节点 / 锚点","傳送 · 主節點 / 簡易節點 / 錨點","移動・主要 / 簡易 / 転送地点"),"5 / 7 / 28")+
+            Summary(say("宝箱 · 金 / 铁 / 木","寶箱 · 金 / 鐵 / 木","宝箱・金 / 鉄 / 木"),"31 / 10 / 25")+
+            "</dl><nav class=atlas-links>"+go("chest",say("找宝箱","找寶箱","宝箱を探す"))+
+            go("kibo",say("奇波栖息地","奇波棲息地","キボの生息地"))+go("item",say("采集路线","採集路線","採集ルート"))+"</nav>";
+    }
     string DocumentPage() const {
         auto d=SelectArticle();
         if (d.url.empty()) return Empty()+SourceEntry();
@@ -112,6 +153,7 @@
         auto any=[&](std::initializer_list<string_view> keys) {return std::any_of(keys.begin(),keys.end(),has);};
         const bool pulls=any({"pity","gacha","pull","抽取","抽卡","保底","天井","ガチャ","观测","觀測","预算","預算"});
         auto group=d.group;
+        const auto* record=d.source?d.source->note:nullptr;
         if (any({"/map/","/map.html","-map","locations","点位","地図","地图","地圖"})) group=Exploration;
         if (any({"achievement","成就","実績","dungeon","abyss"})) group=Challenge;
         auto tools=f;
@@ -182,6 +224,8 @@
             group=Party;tools.book="tools";tools.plan={};tools.plan.mode="duel";
             tools.plan.values=toolbox::Initial(toolbox::duel);
         }
+        if (has("thegameswiki.com/azur-promilia/map")) {group=Exploration;tools.book="map";}
+        if (has("ggameker.tw/app-game/azurpromilia-team")) {group=Party;tools.book="team";}
         d.group=group;
         string out="<header class=reading-document><p class=atlas-meta>"+Credit(d.credit);
         if (d.source && d.source->page->day) out+=" · "+DayLabel(d.source->page->day);
@@ -189,8 +233,16 @@
             "角色和灵子的累计进度分开算。填入目标和已有资源，查看按上限估算的缺口，再到抽卡日报核对本服观测结果。",
             "角色和靈子的累計進度分開算。填入目標和已有資源，依上限估算差額，再到抽卡日報核對本服觀測結果。",
             "キャラとアニマの累計は別々です。目標と手持ちから天井までの不足分を計算し、ガチャ日報で同じサーバーの集計を確認できます。") : GuideLead(d);
-        out+="</p><h2>"+d.title+"</h2><p>"+lead+"</p>";
-        if (d.source && d.source->note && !tools.entry) out+=NoteFields(*d.source->note);
+        out+="</p><h2>"+d.title+"</h2>";
+        if (record && !record->image.empty()) out+="<figure class=source-cover>"+Photo(record->image,122)+"</figure>";
+        if (has("ggameker.tw/app-game/azurpromilia-team")) out+=ReferenceTools("ggameker");
+        else if (has("thegameswiki.com/azur-promilia/map")) out+=ReferenceTools("gameswiki");
+        else if (record && !record->fields.empty()) {
+            out+=NoteFields(*record);
+            if (d.source->site->key=="gamers")
+                out+="<p class=atlas-meta>"+say("开服记录，当前是否可用请核对兑换码页。",
+                    "開服記錄，現在是否可用請核對兌換碼頁。","リリース時の記録です。現在の利用状況はコード一覧で確認してください。")+"</p>";
+        } else out+="<p>"+lead+"</p>";
         out+=Route(group)+"<nav class=atlas-links>";
         for (int source:{3,-5,12,13}) {
             if (pulls && source<12) continue;

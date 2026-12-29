@@ -35,7 +35,7 @@ inline int Hex(unsigned char c) {
     if (c>='a' && c<='f') return c-'a'+10;
     return -1;
 }
-// Only two publishers supply escaped CJK slugs. Accept complete, printable
+// Some publishers supply escaped CJK slugs. Accept complete, printable
 // UTF-8 only. No escapes for ASCII (including delimiters or path traversal).
 inline Text Unescape(View path) {
     Text out;
@@ -71,7 +71,7 @@ inline bool SafePath(View key,View path) {
         path.find("/.")!=View::npos || path.find("//")!=View::npos || path.find("..")!=View::npos ||
         path.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ/-_.%")!=View::npos)
         return false;
-    return path.find('%')==View::npos || (One(key,{"ale","meta"}) && !Unescape(path).empty());
+    return path.find('%')==View::npos || (One(key,{"ale","meta","bwiki","wikiru"}) && !Unescape(path).empty());
 }
 inline View StripLanguage(View& path,View fallback) {
     if (Starts(path,"zh-cn/")) return "zh";
@@ -89,8 +89,8 @@ inline View StripLanguage(View& path,View fallback) {
 inline View Subject(const Site& site,View path,View& language) {
     const View key=site.key;
     if (key=="yuan" && !Starts(path,"azur-promilia-wiki/")) return {};
-    language=StripLanguage(path,site.language);
-    if (One(key,{"hideout","eog"})) {
+    language=StripLanguage(path,key=="owl"?View{"en"}:site.language);
+    if (One(key,{"hideout","eog","owl"})) {
         if (!Starts(path,"games/azur-promilia/")) return {};
     } else if (One(key,{"ale","nod","piglife","gamerch","huginn"})) {
         if (!Starts(path,"azur-promilia/")) return {};
@@ -167,10 +167,26 @@ inline bool Classify(const Site& site,Page& page) {
         "history","hunt","iv","kibo-duel","market","tier","builder","contents","coupons","ascension-calculator",
         "best-kibo-for","daily-planner","evolution-calculator","gacha-planner","gear-sets","homestead-planner",
         "kibo-finder","recipes","team-synergy","trade-calculator","builds","faq","growth","guide","probability",
-        "rotation","types","regions","sigils","taiwan","routes","topics"})) return false;
+        "rotation","types","regions","sigils","taiwan","routes","topics","story"})) return false;
     page.topic=Topic(subject);
     return true;
 }
+// A roster row may be an in-page record. Its key is a local reference,
+// never a URL to be fetched. Check the same namespace on disk and on import.
+inline bool ClassifyFeed(const Feed& feed,Page& page) {
+    const auto& site=*Find(feed.site);
+    if (feed.kind!=Kind::Roster && feed.kind!=Kind::Feature) return Classify(site,page);
+    page.topic=feed.topic;
+    page.language=site.language;
+    if (page.topic.empty()) return false;
+    if (feed.kind==Kind::Feature) return page.path==feed.path;
+    if (!SafePath(site.key,page.path)) return false;
+    View path=page.path;
+    const auto prefix=!feed.section.empty()?feed.section:(feed.site=="bwiki"?feed.topic:feed.path);
+    if (!Starts(path,prefix) || !Starts(path,"/") || path.empty() || path.find('/')!=View::npos) return false;
+    return site.key!="archive" || feed.path=="task" || Number(path)>0;
+}
+
 inline View Trim(View s) {
     auto a=s.find_first_not_of(" \t\n\r");
     if (a==s.npos) return {};

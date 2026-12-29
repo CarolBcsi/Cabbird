@@ -326,18 +326,36 @@ class Index {
         std::condition_variable_any wake;
         std::mutex pace;
         unsigned attempts=0,updated=0,failed=0,published=0;
+        const auto slice=Slow::now()+std::chrono::seconds{25};
         for (std::size_t i=0;i<std::size(sources::feeds);++i) {
             if (stop.stop_requested()) return {};
+            if (attempts && Slow::now()>=slice) break;
             const auto& feed=sources::feeds[i];
             auto& state=next.sources.parts[i];
             if (sources::Due(feed,state)>Clock::to_time_t(Clock::now())) continue;
             auto& allowed=sourceAfter_[feed.site];
+            if (feed.site=="archive" && next.gallery && next.gallery->resume>Clock::to_time_t(Clock::now())+600)
+                continue;
+            // An access limit applies to the entire publisher, including
+            // other languages. Do not block unrelated sources in this loop.
+            std::int64_t pause{};
+            for (std::size_t j=0;j<next.sources.parts.size();++j)
+                if (sources::feeds[j].site==feed.site) pause=std::max(pause,next.sources.parts[j].retryAfter);
+            if (pause>Clock::to_time_t(Clock::now())) {
+                if (state.retryAfter!=pause) {
+                    state.attempted=Clock::to_time_t(Clock::now());
+                    state.retryAfter=pause;
+                    state.failures=std::max(1,state.failures);
+                    sources::Write(path_,feed,state);
+                }
+                continue;
+            }
             if (Slow::now()<allowed) {
                 std::unique_lock delay(pace);
                 wake.wait_until(delay,stop,allowed,[]{return false;});
                 if (stop.stop_requested()) return {};
             }
-            allowed=Slow::now()+std::chrono::milliseconds{1200};
+            allowed=Slow::now()+std::chrono::milliseconds{feed.site=="wikiru"?5200:1800};
             auto reply=Request(sources::Address(feed).c_str(),8000,4*1024*1024,&state);
             if (stop.stop_requested()) return {};
             auto* prior=state.edition.get();
@@ -358,7 +376,8 @@ class Index {
         if (updated!=published) sources::Connect(next);
         // A cold batch finishes its requests seconds apart. Coalesce those
         // expirations instead of copying the whole directory for each feed.
-        return std::max(Clock::now()+std::chrono::seconds{90},Clock::from_time_t(sources::Next(next.sources)));
+        const auto follow=attempts && Slow::now()>=slice ? 3 : 90;
+        return std::max(Clock::now()+std::chrono::seconds{follow},Clock::from_time_t(sources::Next(next.sources)));
     }
 
     // Give news, account-independent game data and new source indexes
@@ -369,6 +388,9 @@ class Index {
         const auto& cn=next.handbooks[0];
         if (!cn) return Clock::now()+std::chrono::minutes{3};
         if (next.gallery && next.gallery->resume>now) return Clock::from_time_t(next.gallery->resume);
+        for (std::size_t j=0;j<next.sources.parts.size();++j)
+            if (sources::feeds[j].site=="archive" && next.sources.parts[j].retryAfter>now)
+                return Clock::from_time_t(next.sources.parts[j].retryAfter);
         const handbook::Gallery empty;
         auto pick=handbook::Oldest(next.gallery?*next.gallery:empty,*cn);
         if (!pick.id || pick.due>now) return Clock::now()+std::chrono::minutes{30};

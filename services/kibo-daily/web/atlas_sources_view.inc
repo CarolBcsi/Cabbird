@@ -74,16 +74,18 @@
         return out+"</form>";
     }
     string SourceScope(string_view key) const {
-        if (key=="bwiki") return say("中文维基与料理","中文維基與料理","中国語Wikiと料理");
-        if (key=="archive") return say("成就档案","成就檔案","実績資料");
-        if (key=="owl") return Label("codes");
+        if (key=="bwiki") return say("角色、装备、灵子与书籍","角色、裝備、靈子與書籍","キャラ・装備・アニマ・書籍");
+        if (key=="owl") return say("奇波搭档、灵子与兑换码","奇波搭檔、靈子與兌換碼","キボ・アニマ・交換コード");
         if (key=="nod") return say("成就、因子与道具","成就、因子與道具","実績・因子・アイテム");
         if (key=="moligod") return say("源千代的 15 种配队","源千代的 15 種配隊","源千代の編成例 15 種");
         if (key=="gamsgo" || key=="apdb" || key=="game735" || key=="ldplayer" || key=="eog")
             return say("队伍与奇波搭配","隊伍與奇波搭配","編成とキボの組み合わせ");
-        if (key=="gameswiki") return say("开服活动","開服活動","リリースイベント");
+        if (key=="gameswiki") return say("新芽山谷探索","新芽山谷探索","Sprout Valley 探索");
+        if (key=="ggameker") return say("三人编队与替补","三人編隊與替補","3人編成と交代候補");
+        if (key=="wikiru") return say("料理、农场研究与属性相性","料理、農場研究與屬性相性","料理・農園研究・属性相性");
+        if (key=="archive") return say("支线、工种天赋与因子","支線、工作天賦與因子","サブクエスト・ホーム才能・因子");
         if (key=="ali") return say("角色图鉴","角色圖鑑","キャラ図鑑");
-        if (key=="d3" || key=="ghzs" || key=="ggameker" || key=="hohzuki")
+        if (key=="d3" || key=="ghzs" || key=="hohzuki")
             return say("奇波养成与资质","奇波養成與資質","キボの育成と個体値");
         if (key=="vgtip" || key=="oslink") return say("奇波收集","奇波收集","キボ収集");
         if (key=="gamers") return say("开服与家园入门","開服與家園入門","序盤とホームの基本");
@@ -108,7 +110,7 @@
             const auto& feed=readings::feeds[i];
             if (!key.empty() && key!=feed.site) continue;
             auto& state=data.sources.parts[i];
-            if (feed.kind!=readings::Kind::Map) {
+            if (!readings::Primary(feed)) {
                 ++info.details;
                 if (state.edition) ++info.parsed;
                 if (state.failures) {
@@ -141,7 +143,7 @@
         return info;
     }
     string StatusLabel(const SiteTotals& info) const {
-        if (!info.total) return say("专题收录","專題收錄","個別収録");
+        if (!info.total) return say("专题收录 · 手动核对","專題收錄 · 手動核對","個別収録・手動確認");
         if (info.waiting) return info.ready ? say("沿用上次目录","沿用上次目錄","前回分を表示") :
             say("等待重试","等待重試","再取得待ち");
         if (!info.ready) return say("目录准备中","目錄準備中","準備中");
@@ -152,11 +154,29 @@
     string Station(const readings::Site& site,const SiteTotals& info,bool featured) const {
         auto address=string(site.origin)+string(site.landing);
         auto home=SourceAddress(site.key);
+        auto path=ArticleURL(address);
+        if (featured && info.ready && data.matches) {
+            // A site home is not an article. Open its best matching actual
+            // record and keep the current list filters for the return path.
+            int best=-1;
+            for (auto& entry:data.matches->links) {
+                if (entry.site->key!=site.key || !entry.note || entry.note->fields.empty()) continue;
+                if (!f.topic.empty() && entry.page->topic!=f.topic) continue;
+                if (!f.original.empty() && entry.page->language!=f.original) continue;
+                if (!f.q.empty() && !Match(entry.words) && (!entry.object || !Match(entry.object->search))) continue;
+                auto score=(entry.page->language==readings::languages[lang]?4:0)+(entry.object?2:0)+(entry.note->image.empty()?0:1);
+                if (score<=best) continue;
+                best=score;
+                path=ArticleURL(string(site.origin)+entry.page->path);
+                if (best==7) break;
+            }
+            if (best<0) path=home;
+        }
         if (!featured) return "<li>"+Choice(home,"<b>"+Escape(site.name)+"</b><small>"+SourceScope(site.key)+
-            "</small>",false)+"<span>"+(info.ready?to_string(info.urls)+" "+say("页","頁","件"):StatusLabel(info))+
+            "</small>",false)+"<span>"+(info.ready?to_string(info.urls)+" "+say("条","條","件"):StatusLabel(info))+
             (info.waiting && info.ready?" · "+StatusLabel(info):""s)+"</span>"+"</li>";
         auto out="<div class=source-feature><div><h3>"+Escape(site.name)+"</h3><p>"+SourceScope(site.key)+
-            "</p><p>"+Choice(ArticleURL(address),say("站内查看","站內查看","ここで読む")+" →",false)+
+            "</p><p>"+Choice(path,say("站内查看","站內查看","ここで読む")+" →",false)+
             "</p></div><div class=source-history><b>"+StatusLabel(info)+"</b>";
         if (info.details) out+="<p>"+say("分项资料","分項資料","詳細資料")+" "+to_string(info.parsed)+" / "+to_string(info.details)+
             (info.delayed ? " · "+say("待重试","待重試","再確認予定")+" "+to_string(info.delayed):""s)+"</p>";
@@ -181,12 +201,12 @@
         string count=to_string(std::size(readings::sites));
         string out="<section class=source-toc id=sources><div class=source-heading><h2>"+say("各地资料站","各地資料站","各地の資料室")+
             "</h2><span>"+say("已读目录","已讀目錄","目録取得済み")+" "+to_string(ready)+" / "+to_string(scheduled)+
-            say(" 家"," 家"," サイト")+" · "+to_string(totals.urls)+say(" 个网址"," 個網址"," URL")+"</span></div>";
+            say(" 家"," 家"," サイト")+" · "+to_string(totals.urls)+say(" 条记录"," 筆記錄"," 件の記録")+"</span></div>";
         out+="<details><summary>"+say("浏览全部","瀏覽全部","サイト一覧")+" "+count+say(" 家来源"," 家來源"," 件")+
             "</summary><ul class=source-directory>"+entries+"</ul><p class=atlas-meta>"+
-            say("以公开目录为准，跨语言网址分别计数。专题收录仅含已核对的条目，暂未同步完整目录。",
-                "以公開目錄為準，跨語言網址分別計數。專題收錄只含已確認的項目，暫未同步完整目錄。",
-                "公開サイトマップの言語別URL数です。個別収録は目録の自動取得対象外です。")+
+            say("各语言的目录、图鉴和表格记录分开计数。同一对象可合并查看。手动核对的专题不参与自动更新。",
+                "各語言的目錄、圖鑑和表格記錄分開計數。同一對象可合併查看。手動核對的專題不參與自動更新。",
+                "言語別の目録・図鑑・表の件数です。同じ対象の情報はまとめて表示します。手動確認の特集は自動更新対象外です。")+
             "</p></details></section>";
         if (const auto* selected=readings::Find(f.site)) out+=Station(*selected,SiteInfo(f.site),true);
         return out;
@@ -201,14 +221,89 @@
         if (key=="st") return say("阶段","階段","段階");
         if (key=="rar") return say("稀有度","稀有度","レア度");
         if (key=="type") return say("类别","類別","分類");
+        if (key=="publication") return say("发布日期","發布日期","公開日");
+        if (key=="signature") return say("对应角色","對應角色","対応キャラ");
+        if (key=="role") return say("定位","定位","役割");
+        if (key=="elements") return say("元素","元素","属性");
+        if (key=="partners") return say("推荐搭档","推薦搭檔","おすすめキャラ");
         if (key=="tags") return say("属性与定位","屬性與定位","属性・役割");
         if (key=="stars") return say("星级","星級","レア度");
         return Escape(key);
     }
+    string SourceChip(const readings::Link& link,bool shortLabel=false) const {
+        auto path=string(link.site->origin)+link.page->path;
+        return Choice(ArticleURL(path),Original(link,shortLabel),false);
+    }
+    string Formation(const std::array<int,3>& people) const {
+        auto dest=f;
+        dest.book="tools";dest.reference.clear();dest.collection.clear();dest.q.clear();
+        dest.page=1;dest.entry=dest.atlasPick=0;
+        dest.plan={};dest.plan.mode="squad";dest.plan.values=toolbox::Initial(toolbox::squad);
+        for (int i=0;i<3;++i) dest.plan.values[i*3]=people[i];
+        dest.plan.calculated=true;
+        return Choice(AtlasUrl(dest,"tools",0,true),say("试配","試配","編成へ")+" →",false);
+    }
+    string FieldLinks(string_view value,string_view field) const {
+        if (!data.matches) return Escape(value);
+        auto& index=*data.matches;
+        // Resolve roster names in their own namespace. Some hero names also
+        // occur as items. A bare match across books would be ambiguous.
+        auto scoped=[&](string_view kind,string_view key)->const readings::Object* {
+            auto it=index.named.find({kind,key});
+            return it==index.named.end()?nullptr:it->second;
+        };
+        bool people=field=="partners" || field=="signature" || field=="五星" || field=="四星" ||
+            (value.find(" · ")!=string_view::npos && scoped("hero",value.substr(0,value.find(" · "))));
+        std::array<int,3> team{};
+        bool avatar=false;
+        unsigned count=0,part=0;
+        string out;
+        while (!value.empty()) {
+            string_view delimiter;
+            auto end=string_view::npos;
+            for (string_view sep:{" · ","→","、","＋"}) {
+                auto where=value.find(sep);
+                if (where<end) { end=where;delimiter=sep; }
+            }
+            auto word=value.substr(0,end);
+            auto times=word.find("×");
+            auto name=word.substr(0,times);
+            auto object=index.names.find(name);
+            auto* match=people ? scoped("hero",name) : field=="奇波" ? scoped("kibo",name) :
+                object!=index.names.end()?object->second:nullptr;
+            auto dest=match ? LocalTarget(*match) : ""s;
+            if (people && (name=="星临者" || name=="星臨者")) {
+                out+=Choice(SearchFor("hero",string(name)),Escape(name),false);
+                if (count<3) { team[count++]=199001; avatar=true; }
+            } else if (!dest.empty()) {
+                out+=Choice(dest,Escape(name),false);
+                if (match->book=="hero" && count<3) team[count++]=match->id;
+                if (times!=string_view::npos) out+=Escape(word.substr(times));
+            } else {
+                if (name=="星临者" || name=="星臨者") {
+                    // Do not assume which of the two protagonists is in use.
+                    out+=Choice(SearchFor("hero",string(name)),Escape(name),false);
+                    if (times!=string_view::npos) out+=Escape(word.substr(times));
+                } else out+=Escape(word);
+            }
+            ++part;
+            if (end==string_view::npos) break;
+            out+=delimiter;
+            value.remove_prefix(end+delimiter.size());
+        }
+        if (count==3 && part==3 && team[0]!=team[1] && team[0]!=team[2] && team[1]!=team[2]) {
+            out+="　"+Formation(team);
+            if (avatar) {
+                for (int& n:team) if (n==199001) n=199002;
+                out+=" ♀　"+Formation(team)+" ♂";
+            }
+        }
+        return out;
+    }
     string NoteFields(const readings::Note& note) const {
         if (note.fields.empty()) return {};
         string fields;
-        for (const auto& [key,value]:note.fields) fields+=Summary(FactLabel(key),Escape(value));
+        for (const auto& [key,value]:note.fields) fields+=Summary(FactLabel(key),FieldLinks(value,key));
         return "<dl class=\"atlas-facts source-facts\">"+fields+"</dl>";
     }
     const readings::Link* Preferred(const readings::Object& subject,string_view publisher) const {
@@ -224,7 +319,7 @@
     string Comparison(const readings::Object& subject) const {
         if (subject.book!="kibo") return {};
         string content;
-        for (auto site:{"hub","dex"}) {
+        for (auto site:{"hub","dex","owl","archive"}) {
             auto* row=Preferred(subject,site);
             if (!row || row->note->fields.empty()) continue;
             content+="<section><h4>"+Escape(row->note->title)+"</h4>"+Original(*row)+NoteFields(*row->note)+"</section>";
@@ -267,7 +362,7 @@
             for (bool preferred:{true,false})
                 for (auto* article:articles) {
                     if ((article->page->language==readings::languages[lang])!=preferred) continue;
-                    items+=Original(*article,true);
+                    items+=article->note ? SourceChip(*article,true) : Original(*article,true);
                 }
             items+="</div></li>";
         }
@@ -352,8 +447,12 @@
         // Prefer exact object hits over incidental matches in dates and slugs.
         auto rank=[&](std::size_t i) {
             auto& row=*results[i].first;
-            if (row.object && !phrase.empty() && (readings::Number(phrase)==row.object->id ||
-                phrase==readings::SearchText(row.object->Name(lang)))) return 0;
+            if (!phrase.empty()) {
+                if (row.note && phrase==readings::SearchText(row.note->title)) return 0;
+                if (row.object && (readings::Number(phrase)==row.object->id ||
+                    std::any_of(row.object->name.begin(),row.object->name.end(),
+                        [&](const auto& word){return phrase==readings::SearchText(word);}))) return 0;
+            }
             int offset=row.page->language==wanted ? 1 : 6;
             if (!f.site.empty() || !f.topic.empty() || !phrase.empty()) {
                 string_view original;
@@ -377,10 +476,10 @@
         for (auto i=first;i<last;++i) results[ordered[i]].next=i-first+1;
         for (const auto& link:index.links) {
             auto& group=results[link.group];
-            if (group.next && group.first!=&link && fits(link)) other[group.next-1]+=Original(link);
+            if (group.next && group.first!=&link && fits(link)) other[group.next-1]+=SourceChip(link);
         }
         string out="<div class=source-count><b>"+to_string(ordered.size())+say(" 组资料"," 組資料"," 項目")+"</b> · "+
-            to_string(urls)+say(" 个网址"," 個網址"," URL")+"<span>"+say("按对象合并 · 日期来自原站目录",
+            to_string(urls)+say(" 条记录"," 筆記錄"," 件の記録")+"<span>"+say("按对象合并 · 日期来自原站目录",
             "依對象合併 · 日期來自原站目錄","同一対象を集約 · 日付は各サイトの目録より")+"</span></div><ol class=source-rows>";
         for (auto i=first;i<last;++i) {
             auto& group=results[ordered[i]];
@@ -390,13 +489,14 @@
             auto detail=row.object ? LocalTarget(*row.object) : ""s;
             auto source=string(row.site->origin)+row.page->path;
             string media;
-            if (row.object && row.object->book=="kibo" && !detail.empty()) media=Portrait(f,row.object->id,48,true);
+            if (row.note && !row.note->image.empty()) media=Photo(row.note->image,52);
+            else if (row.object && row.object->book=="kibo" && !detail.empty()) media=Portrait(f,row.object->id,48,true);
             out+="<li><div class=source-kicker>"+Choice(SourceAddress(f.site,topic,f.original,f.q),Label(topic),false);
             if (row.page->day) out+="<time>"+DayLabel(row.page->day)+"</time>";
             out+="</div><div class=source-body>"+media+"<div><strong>"+
-                Choice(detail.empty()?ArticleURL(source):detail,title,false)+"</strong><div class=source-by>";
+                Choice(detail.empty() || (row.note && !row.note->fields.empty())?ArticleURL(source):detail,title,false)+"</strong><div class=source-by>";
             if (!detail.empty()) out+=Choice(detail,Label(row.object->book)+" #"+to_string(row.object->id),false);
-            out+=Original(row)+
+            out+=SourceChip(row)+
                 "</div></div></div>";
             if (group.count>1) out+="<details><summary>"+say("另","另","ほか ")+to_string(group.count-1)+
                 say(" 份资料"," 份資料"," 件")+"</summary><div class=source-more>"+other[i-first]+"</div></details>";

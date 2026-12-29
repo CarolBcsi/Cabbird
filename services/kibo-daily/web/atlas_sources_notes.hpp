@@ -11,14 +11,28 @@ using library::detail::Plain;
 using library::detail::TextOnly;
 using library::detail::Fact;
 
+inline bool Image(View key,View address) {
+    if (address.empty()) return true;
+    if (key=="bwiki") {
+        if (!Starts(address,"https://patchwiki.biligame.com/images/ap/thumb/") || !address.ends_with(".png")) return false;
+    } else if (key=="archive") {
+        if (Starts(address,"https://promilia.wiki/cn-35102511/"))
+            return SafePath("image",address) && address.ends_with(".png") &&
+                (address.find("extra/tex_icon_hero_m_")!=View::npos || address.find("vehicle/tex_icon_vehicle_item_")!=View::npos);
+        if (!Starts(address,"https://promilia.wiki/media/") || !address.ends_with(".webp") ||
+            !(address.starts_with("catalog-thumbs/") || address.starts_with("hero-avatars-fixed/") ||
+              address.starts_with("obt-cn-"))) return false;
+    } else return false;
+    return address.size()<=225 && SafePath("image",address);
+}
 inline bool Good(const Feed& feed,const Page& page,const Note& note) {
-    if (note.title.empty() || !Plain(note.title,320) || note.fields.size()>12 || note.id<0 || note.id>999999999)
+    if (note.title.empty() || !Plain(note.title,320) || note.fields.size()>(feed.site=="vgtip"?112u:36u) || !Image(feed.site,note.image) || note.id<0 || note.id>999999999)
         return false;
     if (feed.kind==Kind::Dex && (page.topic!="kibo" || note.id<100000 || note.id>999999 || note.fields.size()<2)) return false;
     if (feed.kind==Kind::Wiki && (page.path!=feed.path || page.topic!="hero" || note.fields.size()<3)) return false;
     if (feed.kind!=Kind::Dex && note.id!=0) return false;
     for (const auto& [label,value]:note.fields)
-        if (label.empty() || value.empty() || !Plain(label,72) || !Plain(value,150)) return false;
+        if (label.empty() || value.empty() || !Plain(label,72) || !Plain(value,540)) return false;
     return true;
 }
 
@@ -26,11 +40,14 @@ inline bool Add(const Feed& feed,Edition& out,View url,Note note) {
     const auto& site=*Find(feed.site);
     if (!Starts(url,site.origin) && !Starts(url,"/")) return false;
     Page page{Text(url),{},{}};
-    if (out.pages.size()>=3000 || !Classify(site,page) || !Good(feed,page,note)) return false;
+    if (out.pages.size()>=3000 || !ClassifyFeed(feed,page) || !Good(feed,page,note)) return false;
     auto [_,added]=out.notes.emplace(page.path,std::move(note));
     if (added) out.pages.push_back(std::move(page));
     return added;
 }
+
+#include "atlas_rosters.inc"
+#include "atlas_features.inc"
 
 inline bool Hub(const Feed& feed,View body,Edition& out) {
     auto list=Json::parse(Between(body,"<script type=\"application/json\" id=\"site-index\">","</script>"),nullptr,false);
@@ -193,6 +210,9 @@ inline bool Contents(const Feed& feed,View body,Edition& out) {
     bool parsed=false;
     try {
         switch (feed.kind) {
+        case Kind::Roster: parsed=notes::Roster(feed,body,out); break;
+        case Kind::Cards: parsed=notes::Cards(feed,body,out); break;
+        case Kind::Feature: parsed=notes::Feature(feed,body,out); break;
         case Kind::Hub: parsed=notes::Hub(feed,body,out); break;
         case Kind::Dex: parsed=notes::Dex(feed,body,out); break;
         case Kind::Wiki: parsed=notes::Wiki(feed,body,out); break;

@@ -40,6 +40,8 @@ struct Matches {
     Book sources;
     std::map<Entity,Object> objects;
     std::vector<Link> links;
+    std::map<View,const Object*,std::less<>> names;
+    std::map<std::pair<View,View>,const Object*> named;
     std::size_t groups{};
 
     Matches()=default;
@@ -61,7 +63,11 @@ struct Matches {
 // Recognize only documented ID namespaces. A codex number, a picture
 // filename or an unrelated site's auto-increment key is never a species ID.
 inline Entity IdAt(View site,View path) {
-    if (site=="nod") {
+    if (site=="archive") {
+        constexpr std::pair<View,View> ids[]{{"pet/factors/","factor"},{"pet/","kibo"},
+            {"hero/","hero"},{"vehicle/","vehicle"},{"home/talents/","talent"}};
+        for (const auto& [prefix,book]:ids) if (Starts(path,prefix)) return {book,Number(path)};
+    } else if (site=="nod") {
         constexpr std::pair<View,View> keys[]{
             {"characters/character-","hero"},{"characters/kibo-","kibo"},{"mechanics/kibo-gene-","factor"},
             {"mechanics/world-achievement-","achieve"},{"items/kibo-egg-","egg"},{"items/accessory-","gear"},
@@ -124,11 +130,13 @@ inline void Subjects(const Directory& d,Matches& result,Aliases& aliases) {
     }
     for (std::size_t i=0;i<2;++i) {
         const auto language=i?2u:0u;
+        if (auto volume=d.handbooks[i])
+            for (const auto& [id,row]:volume->vehicles) result.Add("vehicle",id,language,row.name);
         if (auto sheet=i ? d.heroes.jp : d.heroes.cn)
             for (const auto& [id,row]:sheet->rows) result.Add(heroes::detail::Anima(id)?"anima":"hero",id,language,row.name);
         if (auto growth=d.growth.volumes[i])
             for (const auto& [id,row]:growth->badges) result.Add("achieve",id,language,row.name);
-        for (auto key:{library::Egg,library::Factor,library::Item,library::Gear}) {
+        for (auto key:{library::Egg,library::Talent,library::Factor,library::Item,library::Gear}) {
             if (auto source=d.library.game[i][key])
                 for (const auto& [id,row]:source->rows) result.Add(library::paths[key],id,language,row.name);
             if (auto source=d.library.guide[i][key]) {
@@ -164,19 +172,25 @@ inline void Connect(Directory& d) {
     std::map<std::pair<View,View>,const Note*> metadata;
     std::map<std::pair<View,View>,int> names;
     for (const auto& [_,o]:result->objects) {
-        if (o.book!="kibo" && o.book!="hero") continue;
+        if (!One(o.book,{"kibo","hero","gear","anima","reading","item","food","factor","vehicle"})) continue;
         for (const auto& name:o.name) {
             if (name.empty()) continue;
             auto [it,ok]=names.emplace(std::pair<View,View>{o.book,name},o.id);
             if (!ok && it->second!=o.id) it->second=0;
+            if (name.size()>=4) {
+                auto [member,added]=result->named.emplace(std::pair<View,View>{o.book,name},&o);
+                if (!added && member->second!=&o) member->second=nullptr;
+                auto [pos,isNew]=result->names.emplace(name,&o);
+                if (!isNew && pos->second!=&o) pos->second=nullptr;
+            }
         }
     }
     std::size_t count{};
     for (std::size_t i=0;i<d.sources.parts.size();++i) {
         const auto& part=d.sources.parts[i];
         if (!part.edition) continue;
-        if (feeds[i].kind==Kind::Map) count+=part.edition->pages.size();
-        else for (auto& [path,note]:part.edition->notes)
+        if (Primary(feeds[i])) count+=part.edition->pages.size();
+        if (feeds[i].kind!=Kind::Map) for (auto& [path,note]:part.edition->notes)
             metadata.emplace(std::pair<View,View>{feeds[i].site,path},&note);
     }
     // Collect the locale-independent slug only after a unique original name
@@ -198,7 +212,7 @@ inline void Connect(Directory& d) {
     result->links.reserve(count);
     for (std::size_t i=0;i<d.sources.parts.size();++i) {
         auto& part=d.sources.parts[i];
-        if (!part.edition || feeds[i].kind!=Kind::Map) continue;
+        if (!part.edition || !Primary(feeds[i])) continue;
         auto* site=Find(feeds[i].site);
         for (const auto& page:part.edition->pages) {
             View language;
@@ -207,6 +221,10 @@ inline void Connect(Directory& d) {
             auto* note=meta==metadata.end() ? nullptr : meta->second;
             auto match=IdAt(site->key,subject);
             if (match.first.empty() && note && note->id && page.topic=="kibo") match={"kibo",note->id};
+            if (match.first.empty() && note && feeds[i].kind!=Kind::Feature) {
+                auto label=names.find({page.topic,note->title});
+                if (label!=names.end() && label->second) match={page.topic,label->second};
+            }
             if (match.first.empty()) {
                 auto local=aliases.ids.find({site->key,Text(subject)});
                 if (local!=aliases.ids.end()) match={page.topic,local->second};

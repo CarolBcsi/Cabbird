@@ -37,6 +37,12 @@ inline bool Apply(const Feed& feed,Status& status,const Response& reply,std::int
         status.failures=std::min(status.failures+1,9);
         return false;
     };
+    status.retryAfter=0;
+    if (reply.code==403 || reply.code==429 || reply.body.find("<title>One moment, please")!=View::npos ||
+        reply.body.find("<title>Just a moment")!=View::npos) {
+        status.retryAfter=now+86400;
+        return fail();
+    }
     if (reply.code==200) {
         auto next=std::make_shared<Edition>();
         if (!Contents(feed,reply.body,*next)) return fail();
@@ -61,7 +67,7 @@ inline bool Apply(const Feed& feed,Status& status,const Response& reply,std::int
 // file, a new feed or an interrupted refresh cannot drop the other editions.
 inline Json Save(const Feed& feed,const Status& status) {
     Json doc={{"schema",1},{"feed",Address(feed)},{"checked",status.checked},
-        {"attempted",status.attempted},{"failures",status.failures}};
+        {"attempted",status.attempted},{"failures",status.failures},{"retry",status.retryAfter}};
     if (status.edition) {
         auto& ed=*status.edition;
         doc["etag"]=status.etag;
@@ -73,7 +79,9 @@ inline Json Save(const Feed& feed,const Status& status) {
             if (feed.kind==Kind::Map) pages.push_back(Json::array({page.path,page.day}));
             else {
                 const auto& note=ed.notes.at(page.path);
-                pages.push_back(Json::array({page.path,page.day,note.title,note.id,note.fields}));
+                auto values=Json::array({page.path,page.day,note.title,note.id,note.fields});
+                if (!note.image.empty()) values.push_back(note.image);
+                pages.push_back(std::move(values));
             }
         }
     }
@@ -86,6 +94,8 @@ inline bool Restore(const Feed& feed,Status& status,const Json& doc,std::int64_t
         doc.at("attempted").get_to(s.attempted);
         doc.at("checked").get_to(s.checked);
         doc.at("failures").get_to(s.failures);
+        s.retryAfter=doc.value("retry",std::int64_t{});
+        if (s.retryAfter<0 || s.retryAfter>now+86400) return false;
         if (s.attempted<1 || s.attempted>now || s.checked<0 || s.checked>s.attempted ||
             s.failures<0 || s.failures>9 || (!s.failures && s.checked!=s.attempted)) return false;
         if (s.checked) {
@@ -103,18 +113,18 @@ inline bool Restore(const Feed& feed,Status& status,const Json& doc,std::int64_t
             delta.at(0).get_to(ed->additions);
             delta.at(1).get_to(ed->revisions);
             delta.at(2).get_to(ed->removed);
-            const auto& site=*Find(feed.site);
             ed->pages.reserve(rows.size());
             for (const auto& row:rows) {
-                if (!row.is_array() || row.size()!=(feed.kind==Kind::Map?2u:5u) || !row.at(1).is_number_integer()) return false;
+                if (!row.is_array() || (feed.kind==Kind::Map?row.size()!=2:(row.size()!=5 && row.size()!=6)) || !row.at(1).is_number_integer()) return false;
                 Page page{row.at(0).get<Text>(),{},{},row.at(1).get<int>()};
-                if ((page.day && !ValidDay(page.day)) || !Classify(site,page) ||
+                if ((page.day && !ValidDay(page.day)) || !ClassifyFeed(feed,page) ||
                     (!ed->pages.empty() && ed->pages.back().path>=page.path)) return false;
                 if (feed.kind!=Kind::Map) {
                     Note note;
                     row.at(2).get_to(note.title);
                     row.at(3).get_to(note.id);
                     row.at(4).get_to(note.fields);
+                    if (row.size()==6) row.at(5).get_to(note.image);
                     if (!notes::Good(feed,page,note)) return false;
                     ed->notes.emplace(page.path,std::move(note));
                 }
@@ -128,7 +138,8 @@ inline bool Restore(const Feed& feed,Status& status,const Json& doc,std::int64_t
 }
 
 inline std::filesystem::path Location(std::filesystem::path base,const Feed& feed) {
-    auto name=Text(feed.path);
+    auto name=Text(feed.section.empty()?feed.path:feed.section);
+    std::replace(name.begin(),name.end(),'?','-');
     std::replace(name.begin(),name.end(),'/','-');
     return base+=".sources-"+Text(feed.site)+"-"+name+".json";
 }

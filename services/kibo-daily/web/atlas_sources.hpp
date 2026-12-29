@@ -37,7 +37,7 @@ inline constexpr Site sites[]{
     {"handbook","旅人手册","https://azurpromiliahub.com/","en/teams/","zh"},
     {"eog","EOG.GG","https://eog.gg/","games/azur-promilia/teams/","en"},
     {"piglife","豬窩","https://piglife.tw/","azur-promilia/rewards/permanent/","tw"},
-    {"gameswiki","The Games Wiki","https://thegameswiki.com/","azur-promilia/wiki/launch-events","en"},
+    {"gameswiki","The Games Wiki","https://thegameswiki.com/","azur-promilia/map","en"},
     {"azuwiki","AzuPro Wiki","https://azupro.wiki/","en/","zh"},
     {"vgtip","VGTip","https://vgtip.3loumao.org/","article/lan-se-xing-yuan-kai-fu-ban.html","zh"},
     {"d3","3DM","https://shouyou.3dmgame.com/","gl/638586.html","zh"},
@@ -50,7 +50,7 @@ inline constexpr Site sites[]{
     {"gamer","巴哈姆特","https://forum.gamer.com.tw/","C.php?bsn=79865&snA=383","tw"},
     {"ldplayer","雷電攻略","https://www.ldplayer.tw/","blog/azur-promilia-team-building-guide.html","tw"},
     {"gamege","游戏阁","https://www.gamege.com/","gonglue/202612/301662.html","zh"},
-    {"ggameker","GGameKer","https://ggameker.tw/","app-game/azurepromilia-kibo/","tw"},
+    {"ggameker","GGameKer","https://ggameker.tw/","app-game/azurpromilia-team/","tw"},
     {"game735","夢遊電玩論壇","https://www.game735.com/","forum.php?mod=viewthread&tid=538795","tw"},
     {"meta","프로밀리아 허브","https://metahub.wiki/","azurpromilia/","ko"},
     {"tools","Promilia Tools","https://promiliatools.com/","characters/","en"},
@@ -59,13 +59,17 @@ inline constexpr Site sites[]{
     {"badagyeol","아주르 수첩","https://badagyeol.kr/","","ko"},
 };
 
-enum class Kind { Map, Hub, Dex, Wiki, Names, Headings, Stream };
+enum class Kind { Map, Hub, Dex, Wiki, Names, Headings, Stream, Roster, Cards, Feature };
 struct Feed {
     View site, path;
     std::size_t minimum;
     int minutes;
     Kind kind{Kind::Map};
+    View topic{},section{};
 };
+inline constexpr bool Primary(const Feed& feed) {
+    return feed.kind==Kind::Map || feed.kind==Kind::Roster || feed.kind==Kind::Feature;
+}
 inline constexpr Feed feeds[]{
     {"nod","sitemap-azur-promilia-zh-cn.xml",2150,60},
     {"meta","azurpromilia/wp-sitemap-posts-page-1.xml",12,30},
@@ -137,6 +141,83 @@ inline constexpr Feed feeds[]{
     {"dex","vi/guides/",11,120,Kind::Headings},
     {"dex","id/kibo/",185,240,Kind::Dex},
     {"dex","id/guides/",11,120,Kind::Headings},
+    {"owl","sitemap.xml",1650,120},
+    {"bwiki","ap/%E8%A7%92%E8%89%B2%E4%B8%80%E8%A7%88",20,240,Kind::Roster,"hero"},
+    {"bwiki","ap/%E7%81%B5%E5%AD%90%E4%B8%80%E8%A7%88",65,240,Kind::Roster,"anima"},
+    {"bwiki","ap/%E8%A3%85%E5%A4%87%E4%B8%80%E8%A7%88",130,240,Kind::Roster,"gear"},
+    {"bwiki","ap/%E4%B9%A6%E7%B1%8D%E4%B8%80%E8%A7%88",50,240,Kind::Roster,"reading"},
+    {"archive","hero",20,240,Kind::Roster,"hero"},
+    {"archive","pet",200,240,Kind::Roster,"kibo"},
+    {"archive","vehicle",16,240,Kind::Roster,"vehicle"},
+    {"archive","pet/factors",220,240,Kind::Roster,"factor"},
+    {"archive","home/talents",98,240,Kind::Roster,"home"},
+    {"archive","task",150,240,Kind::Roster,"guides"},
+    {"owl","ja/games/azur-promilia/kibo/",195,240,Kind::Cards},
+    {"owl","ja/games/azur-promilia/anima/",70,240,Kind::Cards},
+    {"owl","ja/games/azur-promilia/characters/",21,240,Kind::Cards},
+    {"owl","ja/games/azur-promilia/guides/",12,240,Kind::Cards},
+    {"owl","zh/games/azur-promilia/kibo/",195,240,Kind::Cards},
+    {"owl","zh/games/azur-promilia/anima/",70,240,Kind::Cards},
+    {"owl","zh/games/azur-promilia/characters/",21,240,Kind::Cards},
+    {"owl","zh/games/azur-promilia/guides/",12,240,Kind::Cards},
+    {"owl","games/azur-promilia/kibo/",195,240,Kind::Cards},
+    {"owl","games/azur-promilia/anima/",70,240,Kind::Cards},
+    {"owl","games/azur-promilia/characters/",21,240,Kind::Cards},
+    {"owl","games/azur-promilia/guides/",12,240,Kind::Cards},
+    {"owl","vi/games/azur-promilia/kibo/",195,240,Kind::Cards},
+    {"owl","vi/games/azur-promilia/anima/",70,240,Kind::Cards},
+    {"owl","vi/games/azur-promilia/characters/",21,240,Kind::Cards},
+    {"owl","vi/games/azur-promilia/guides/",12,240,Kind::Cards},
+    {"owl","zh-tw/games/azur-promilia/kibo/",195,240,Kind::Cards},
+    {"owl","ko/games/azur-promilia/kibo/",195,240,Kind::Cards},
+    {"owl","ko/games/azur-promilia/characters/",20,240,Kind::Cards},
+    {"owl","ko/games/azur-promilia/guides/",10,240,Kind::Cards},
+    {"oslink","tw/blog/guide/azur-promilia-kibo-guide.html",1,360,Kind::Feature,"factor"},
+    {"moligod","t/01a2a323-cf06-7ced-887d-c1eee26c3476",1,360,Kind::Feature,"team"},
+    {"gamsgo","ja/blog/azur-promilia-best-team",1,360,Kind::Feature,"team"},
+    {"vgtip","article/lan-se-xing-yuan-kai-fu-ban.html",1,360,Kind::Feature,"kibo"},
+    {"d3","gl/638586.html",1,360,Kind::Feature,"kibo"},
+    {"ghzs","bbs/thread-382191",1,360,Kind::Feature,"factor"},
+    {"gamers","news/detail/83540/azur-promilia-beginner-s-guide",1,360,Kind::Feature,"guides"},
+    {"ali","news/gl2610/1815357.html",1,360,Kind::Feature,"hero"},
+    {"gamer","C.php?bsn=79865&snA=383",1,360,Kind::Feature,"news"},
+    {"gamege","gonglue/202612/301662.html",1,360,Kind::Feature,"field"},
+    {"game735","forum.php?mod=viewthread&tid=538795",1,360,Kind::Feature,"team"},
+    {"wikiru","index.php?%E3%82%AD%E3%83%9C%E4%B8%80%E8%A6%A7%2F%E3%82%AD%E3%83%9C%E5%9B%A0%E5%AD%90%E4%B8%80%E8%A6%A7%E7%89%88",42,480,Kind::Roster,"factor","kiru0"},
+    {"wikiru","index.php?%E3%82%AD%E3%83%A3%E3%83%A9%E3%82%AF%E3%82%BF%E3%83%BC%E4%B8%80%E8%A6%A7%2F%E3%82%AD%E3%83%A3%E3%83%A9%E3%82%AF%E3%82%BF%E3%83%BC%E3%83%95%E3%82%A3%E3%83%AB%E3%82%BF%E3%83%86%E3%83%BC%E3%83%96%E3%83%AB%E7%89%88",20,480,Kind::Roster,"hero","kiru1"},
+    {"wikiru","index.php?%E3%82%A2%E3%83%8B%E3%83%9E%E4%B8%80%E8%A6%A7%2F%E3%82%A2%E3%83%8B%E3%83%9E%E3%83%95%E3%82%A3%E3%83%AB%E3%82%BF%E3%83%86%E3%83%BC%E3%83%96%E3%83%AB%E7%89%88",65,480,Kind::Roster,"anima","kiru2"},
+    {"wikiru","index.php?%E3%83%87%E3%83%BC%E3%82%BF%2F%E6%96%99%E7%90%86%E4%B8%80%E8%A6%A7",42,480,Kind::Roster,"food","kiru3"},
+    {"wikiru","index.php?%E3%83%87%E3%83%BC%E3%82%BF%2F%E8%BE%B2%E4%BD%9C%E7%89%A9%E4%B8%80%E8%A6%A7",17,480,Kind::Roster,"home","kiru4"},
+    {"wikiru","index.php?%E3%83%87%E3%83%BC%E3%82%BF%2F%E7%B5%86%E3%83%97%E3%83%AC%E3%82%BC%E3%83%B3%E3%83%88%E4%B8%80%E8%A6%A7",9,480,Kind::Roster,"item","kiru5"},
+    {"wikiru","index.php?%E8%BE%B2%E5%9C%92%2F%E5%B8%82%E5%A0%B4%E7%9B%B8%E5%A0%B4",6,480,Kind::Roster,"home","kiru6"},
+    {"wikiru","index.php?%E3%83%87%E3%83%BC%E3%82%BF%2F%E9%A3%9F%E6%9D%90%E4%B8%80%E8%A6%A7",6,480,Kind::Roster,"item","kiru8"},
+    {"wikiru","index.php?%E8%BE%B2%E5%9C%92%2F%E5%A3%B2%E5%8D%B4%E3%81%8A%E3%81%99%E3%81%99%E3%82%81%E4%B8%80%E8%A6%A7",69,480,Kind::Roster,"home","kiru9"},
+    {"wikiru","index.php?%E8%BE%B2%E5%9C%92%2F%E5%BF%83%E5%BE%97",75,480,Kind::Roster,"home","kiru10"},
+    {"wikiru","index.php?%E8%BE%B2%E5%9C%92%2F%E6%9E%9C%E6%A8%B9%E3%81%AE%E7%A0%94%E7%A9%B6",7,480,Kind::Roster,"home","kiru11"},
+    {"wikiru","index.php?%E3%83%87%E3%83%BC%E3%82%BF%2F%E8%96%AC%E4%B8%80%E8%A6%A7",2,480,Kind::Roster,"item","kiru12"},
+    {"wikiru","index.php?%E3%82%AC%E3%83%81%E3%83%A3%E3%82%B7%E3%82%B9%E3%83%86%E3%83%A0",14,480,Kind::Roster,"guides","kiru13"},
+    {"wikiru","index.php?%E3%83%87%E3%82%A4%E3%83%AA%E3%83%BC%E6%B6%88%E5%8C%96",17,480,Kind::Roster,"guides","kiru14"},
+    {"wikiru","index.php?%E3%83%80%E3%83%A1%E3%83%BC%E3%82%B8%E8%A8%88%E7%AE%97%E5%BC%8F",12,480,Kind::Roster,"guides","kiru15"},
+    {"wikiru","index.php?%E8%BE%B2%E5%9C%92%2F%E8%A8%AD%E5%82%99%E4%B8%80%E8%A6%A7",19,480,Kind::Roster,"home","kiru16"},
+    {"wikiru","index.php?%E3%83%87%E3%83%BC%E3%82%BF%2F%E7%B4%A0%E6%9D%90%E4%B8%80%E8%A6%A7",41,480,Kind::Roster,"item","kiru17"},
+    {"wikiru","index.php?%E3%83%87%E3%83%BC%E3%82%BF%2F%E6%9E%9C%E7%89%A9%E4%B8%80%E8%A6%A7",3,480,Kind::Roster,"item","kiru18"},
+    {"wikiru","index.php?%E3%83%87%E3%83%BC%E3%82%BF%2F%E7%A8%AE%E4%B8%80%E8%A6%A7",13,480,Kind::Roster,"item","kiru19"},
+    {"wikiru","index.php?%E3%83%87%E3%83%BC%E3%82%BF%2F%E8%96%AC%E6%9D%90%E4%B8%80%E8%A6%A7",8,480,Kind::Roster,"item","kiru20"},
+    {"wikiru","index.php?%E3%83%87%E3%83%BC%E3%82%BF%2F%E8%8A%B1%E4%B8%80%E8%A6%A7",3,480,Kind::Roster,"item","kiru21"},
+    {"wikiru","index.php?%E3%83%87%E3%83%BC%E3%82%BF%2F%E5%95%86%E5%93%81%E4%B8%80%E8%A6%A7",9,480,Kind::Roster,"item","kiru22"},
+    {"wikiru","index.php?%E8%BE%B2%E5%9C%92%2F%E8%BE%B2%E5%9C%92%E3%83%AC%E3%83%99%E3%83%AB",90,480,Kind::Roster,"home","kiru23"},
+    {"wikiru","index.php?%E8%BE%B2%E5%9C%92%2F%E4%BD%9C%E6%A5%AD%E5%8F%B0",9,480,Kind::Roster,"home","kiru24"},
+    {"wikiru","index.php?%E8%BE%B2%E5%9C%92%2F%E8%A8%AD%E5%82%99%E4%B8%80%E8%A6%A7%2F%E7%95%91%E5%B0%8F%E5%B1%8B",5,480,Kind::Roster,"home","kiru25"},
+    {"wikiru","index.php?%E8%BE%B2%E5%9C%92%2F%E6%BA%80%E8%85%B9%E5%BA%A6%E3%81%AE%E7%A0%94%E7%A9%B6",16,480,Kind::Roster,"home","kiru26"},
+    {"wikiru","index.php?%E8%BE%B2%E5%9C%92%2F%E6%88%90%E7%86%9F%E6%99%82%E9%96%93%E3%81%AE%E7%A0%94%E7%A9%B6",27,480,Kind::Roster,"home","kiru27"},
+    {"wikiru","index.php?%E8%BE%B2%E5%9C%92%2F%E7%94%9F%E7%94%A3%E5%93%81%E8%B3%AA%E3%81%AE%E7%A0%94%E7%A9%B6",18,480,Kind::Roster,"home","kiru28"},
+    {"wikiru","index.php?%E8%BE%B2%E5%9C%92%2F%E3%82%AA%E3%83%BC%E3%83%80%E3%83%BC%E3%83%9C%E3%83%BC%E3%83%89",10,480,Kind::Roster,"home","kiru29"},
+    {"wikiru","index.php?%E8%BE%B2%E5%9C%92%2F%E8%BE%B2%E6%A5%AD%E3%81%AE%E8%87%AA%E5%8B%95%E5%8C%96",7,480,Kind::Roster,"home","kiru30"},
+    {"wikiru","index.php?%E5%B1%9E%E6%80%A7%E7%9B%B8%E6%80%A7%E8%A1%A8",12,480,Kind::Roster,"guides","kiru31"},
+    {"wikiru","index.php?%E3%83%87%E3%83%BC%E3%82%BF%2F%E5%85%83%E7%B4%A0%E3%81%AE%E5%BE%AE%E7%B2%92%E5%AD%90%E4%B8%80%E8%A6%A7",4,480,Kind::Roster,"item","kiru33"},
+    {"wikiru","index.php?%E3%83%87%E3%83%BC%E3%82%BF%2F%E9%80%9A%E8%B2%A8%E4%B8%80%E8%A6%A7",3,480,Kind::Roster,"item","kiru34"},
+    {"wikiru","index.php?%E3%83%87%E3%83%BC%E3%82%BF%2F%E3%82%B9%E3%83%86%E3%83%A9%E3%82%AB%E3%83%BC%E3%83%89%E4%B8%80%E8%A6%A7",4,480,Kind::Roster,"item","kiru35"},
+    {"wikiru","index.php?%E3%83%87%E3%83%BC%E3%82%BF%2F%E6%8A%BD%E9%81%B8%E5%88%B8%E4%B8%80%E8%A6%A7",2,480,Kind::Roster,"item","kiru36"},
 };
 
 inline constexpr const Site* Find(View key) {
@@ -145,7 +226,7 @@ inline constexpr const Site* Find(View key) {
 }
 inline Text Address(const Feed& feed) { return Text(Find(feed.site)->origin)+Text(feed.path); }
 inline constexpr bool HasFeed(View key) {
-    for (const auto& feed:feeds) if (feed.site==key && feed.kind==Kind::Map) return true;
+    for (const auto& feed:feeds) if (feed.site==key && Primary(feed)) return true;
     return false;
 }
 static_assert([]{
@@ -155,7 +236,7 @@ static_assert([]{
 
 inline constexpr View languages[]{"zh","tw","ja","en","ko","fr","es","pt","id","vi"};
 inline constexpr View topics[]{"guides","kibo","hero","team","gear","anima","egg","factor",
-    "home","item","food","stage","field","achieve","reading","codes","news","tools"};
+    "home","item","food","stage","field","achieve","reading","codes","news","tools","vehicle"};
 struct Page {
     Text path;                 // publisher-relative and revalidated on cache load
     View language,topic;       // constants, never views into a response body
@@ -166,6 +247,7 @@ struct Note {
     Text title;
     int id{};
     std::vector<std::pair<Text,Text>> fields;
+    Text image{};
     bool operator==(const Note&) const = default;
 };
 struct Edition {
@@ -179,6 +261,7 @@ struct Status {
     Text etag,modified;
     std::int64_t attempted{},checked{};
     int failures{};
+    std::int64_t retryAfter{};
 };
 struct Matches;
 struct Book { std::array<Status,std::size(feeds)> parts; };
@@ -186,7 +269,7 @@ struct Book { std::array<Status,std::size(feeds)> parts; };
 inline std::int64_t Due(const Feed& feed,const Status& status) {
     if (!status.attempted) return 0;
     const int minutes=status.failures ? std::min(720,15 << std::min(6,status.failures-1)) : feed.minutes;
-    return status.attempted+minutes*60;
+    return std::max(status.retryAfter,status.attempted+minutes*60);
 }
 inline std::int64_t Next(const Book& book) {
     std::int64_t due=Due(feeds[0],book.parts[0]);

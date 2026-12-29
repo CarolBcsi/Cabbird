@@ -1901,6 +1901,23 @@ R"atlas(
 .encounter-pool a,.encounter-pool b{display:inline-flex;align-items:center;gap:.4em}.encounter-pool small{opacity:.78;margin-left:auto}
 #spoils,#drop-sources{scroll-margin-top:6em}
 @media(max-width:480px){.encounter-pool>li,.encounter-pool>li>div{display:block}.encounter-pool small{display:block}}
+)atlas"
+R"atlas(
+#post .reading-document .source-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr));gap:.5em 1.6em;text-align:left;clear:both}
+#post .source-facts>div{min-width:0;overflow-wrap:anywhere;border-block-end:1px dashed var(--cut);padding:.45em 0}
+#post .source-facts dd{line-height:1.9;min-width:0}
+#post .source-cover{margin:0 auto 1em;text-align:center}
+#post .source-cover img{object-fit:contain;background:none;box-shadow:none}
+#post .source-lineup{border-block-start:1px dashed var(--cut);padding-block:1em}
+#post .source-lineup>div{display:flex;align-items:center;flex-wrap:wrap;gap:.7em 1em}
+#post .source-lineup>div>a:last-child{margin-inline-start:auto;min-height:38px;display:inline-flex;align-items:center}
+#post .source-lineup p{font-size:.9em;color:var(--efu-secondtext);margin:.42em 0 0}
+#post .source-lineup p a{margin-inline-end:1em}
+@media(max-width:560px){
+ #post .source-lineup>div{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5em}
+ #post .source-lineup>div .teammate{flex-direction:column;justify-self:center}
+ #post .source-lineup>div>a:last-child{grid-column:1/-1;justify-self:center;margin:0}
+}
 )atlas";
 
 } // namespace kibo::web

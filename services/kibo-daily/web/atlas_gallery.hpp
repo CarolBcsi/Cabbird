@@ -18,12 +18,32 @@ inline bool PicturePath(View path,View book,int id) {
         path.remove_prefix(13);
         return path.size()==64 && path.find_first_not_of("0123456789abcdef")==View::npos;
     }
-    if (book=="vehicle") return path.starts_with("media/obt-cn-") &&
-        path.ends_with("/vehicle/tex_icon_vehicle_item_"+std::to_string(id)+".webp");
+    if (book=="vehicle") {
+        const auto name="/vehicle/tex_icon_vehicle_item_"+std::to_string(id);
+        return (path.starts_with("media/obt-cn-") && path.ends_with(name+".webp")) ||
+               path=="cn-35102511"+name+".png";
+    }
     if (book=="tutorial") return path.starts_with("media/cbt3-guide/tex_guide_") && path.ends_with(".png") &&
         !path.ends_with("tex_guide_test.png");
     return book=="enemy" && (path.starts_with("media/cbt3/Tex_icon_") || path.starts_with("media/obt-cn-")) &&
         (path.ends_with(".png") || path.ends_with(".webp"));
+}
+inline void Prime(Gallery& gallery) {
+    struct Reference { View book; int id; View name,asset; };
+    static constexpr Reference art[]{
+#include "atlas_gallery_index.inc"
+    };
+    // A cache hit always wins. A failed lookup may be repaired by a newer
+    // verified reference from the public catalogue, without delaying retries.
+    for (auto& row:art) {
+        if (!PicturePath(row.asset,row.book,row.id)) continue;
+        auto& pic=gallery.images[{Text(row.book),row.id}];
+        if (pic.path.empty() && (pic.name.empty() || pic.name==row.name)) {
+            pic.name=row.name;
+            pic.path=row.asset;
+            if (!pic.next) pic.next=1;
+        }
+    }
 }
 inline Text SourcePath(View book,int id) {
     return "https://promilia.wiki/"+(book=="tutorial" ? Text("guide") : Text(book))+"/"+std::to_string(id);
@@ -108,6 +128,7 @@ inline void RestoreGallery(Gallery& dest,const Json& doc,std::int64_t now) {
     dest=std::move(next);
 }
 inline void LoadGallery(const std::filesystem::path& base,Gallery& dest,std::int64_t now) {
+    Prime(dest);
     if (base.empty()) return;
     auto path=base;
     path+=".pictures.json";
@@ -115,5 +136,6 @@ inline void LoadGallery(const std::filesystem::path& base,Gallery& dest,std::int
     if (std::filesystem::file_size(path,ec)>2*1024*1024 || ec) return;
     std::ifstream in(path,std::ios::binary);
     if (in) RestoreGallery(dest,Json::parse(in,nullptr,false),now);
+    Prime(dest);
 }
 } // namespace kibo::web::handbook
