@@ -44,7 +44,7 @@ struct Filter {
     bool demo{}; // an independently provisioned, synthetic catalog
     bool hasDemo{};
     // Directory filter fields apply only to the catalog route.
-    std::string book, edition, collection, reference;
+    std::string book, edition, collection, reference, within;
     std::string site, topic, original;
     web::planner::Model plan;
     web::explore::Choice survey;

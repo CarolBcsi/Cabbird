@@ -451,7 +451,7 @@ int Run() {
         for (const auto& [name, value] : params) {
             if (params.count(name) != 1 || (name != "book" && name != "entry" && name != "edition" &&
                 name != "list" && name != "ref" && name != "pick" && name != "via" &&
-                name != "site" && name != "topic" && name != "original" &&
+                name != "site" && name != "topic" && name != "original" && name != "within" &&
                 name != "lv" && name != "target" && name != "earned" && name != "points" &&
                 name != "done" && name != "pace" &&
                 name != "day" && name != "period" && name != "demo" &&
@@ -463,6 +463,13 @@ int Run() {
         const auto edition = req.get_param_value("edition");
         const auto collection = req.get_param_value("list");
         const auto reference = req.get_param_value("ref");
+        std::string within;
+        if (params.count("within")) {
+            if (book!="sources" || reference.empty()) throw InvalidRequest{};
+            within=req.get_param_value("within");
+            ValidateSearchTerm(within);
+            params.erase("within");
+        }
         const auto entry = params.count("entry") ? ParseNumber(req.get_param_value("entry"), 1, 999999999) : 0;
         static constexpr std::array books{"kibo","hero","anima","egg","talent","factor","item","gear",
                                           "codes","guides","sources","tools","all","achieve","field","map","team","build","home",
@@ -563,6 +570,7 @@ int Run() {
         f.plan=plan;
         f.survey=std::move(survey);
         f.reference = reference;
+        f.within = std::move(within);
         if (!params.count("period")) f.period = 7;
         f.artOrigin = origin;
         f.hasArt = hasArt;

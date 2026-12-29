@@ -49,6 +49,8 @@ struct Matches {
     const Training* study{};
     std::map<int,const Link*> classes,materials;
     std::map<int,std::array<View,4>> translated;
+    std::vector<LabParty> publishedTeams;
+    std::map<std::pair<View,int>,std::vector<const Link*>> labReferences;
     std::size_t groups{};
 
     Matches()=default;
@@ -252,6 +254,75 @@ inline const Note* CatalogNote(const Directory& d,Matches& dst,const Site& site,
     }
     if (n.title.empty()) return nullptr;
     return &dst.combined.emplace(std::pair<View,View>{site.key,page.path},std::move(n)).first->second;
+}
+
+// A document covers many subjects. A hero and a pet template can share
+// even the same Japanese spelling. Only narrow the name by a known heading.
+inline View LabBook(View heading) {
+    if (One(heading,{"キャラ","主軸","仲間の効果","仲間と効果","相性のよい仲間","合うキャラ",
+                     "持たせる人","持っているキャラ","選ぶキャラ","おすすめの仲間","主なキャラ",
+                     "入れたい仲間","出すキャラ","使うキャラ","向いている主軸","アタッカー","後半の編成"})) return "hero";
+    if (One(heading,{"キボ","出るキボ","目当てのキボ"})) return "kibo";
+    if (One(heading,{"作物","素材","料理の材料"})) return "item";
+    if (One(heading,{"アニマ","★5アニマ","★4アニマ"})) return "anima";
+    return {};
+}
+template<class Visitor>
+inline void LabTokens(const Matches& index,View cell,View heading,Visitor visit) {
+    auto book=LabBook(heading);
+    auto lookup=[&](View word)->const Object* {
+        if (word.empty() || word=="—") return nullptr;
+        if (!book.empty()) {
+            auto pos=index.named.find({book,word});
+            if (pos!=index.named.end()) return pos->second;
+            return nullptr;
+        }
+        auto pos=index.names.find(word);
+        return pos==index.names.end()?nullptr:pos->second;
+    };
+    if (auto* item=lookup(cell)) {visit(cell,item,View{});return;}
+    while (!cell.empty()) {
+        auto stop=View::npos;
+        View mark;
+        for (View sep:{" · ","＋"," → ","、","："," / ","・"}) {
+            if (sep=="・" && book!="hero") continue;
+            auto at=cell.find(sep);
+            if (at<stop) {stop=at;mark=sep;}
+        }
+        auto word=Trim(cell.substr(0,stop));
+        visit(word,lookup(word),mark);
+        if (stop==View::npos) break;
+        cell.remove_prefix(stop+mark.size());
+        // Secondary names in Kibo columns can be companions or evolutions.
+        if (book=="kibo" && mark==" · ") book={};
+    }
+}
+template<class Visitor>
+inline void LabSubjects(const Matches& index,View line,View columns,Visitor visit) {
+    while (!line.empty()) {
+        auto bar=line.find('|'),stop=columns.find('|');
+        LabTokens(index,line.substr(0,bar),columns.substr(0,stop),[&](View,const Object* o,View){
+            if (o) visit(*o);
+        });
+        if (bar==View::npos) break;
+        line.remove_prefix(bar+1);
+        if (stop!=View::npos) columns.remove_prefix(stop+1);
+    }
+}
+inline void LabIndex(Matches& index) {
+    for (auto& link:index.links) {
+        if (!link.note || link.site->key!="hohzuki") continue;
+        std::set<const Object*> subjects;
+        View columns;
+        for (auto& [key,value]:link.note->fields) {
+            if (key=="columns") columns=value;
+            if (key=="row") LabSubjects(index,value,columns,[&](const Object& o){subjects.insert(&o);});
+        }
+        for (auto* obj:subjects) {
+            index.labReferences[{obj->book,obj->id}].push_back(&link);
+            link.words+=" "+obj->search;
+        }
+    }
 }
 
 // An alias becomes a translated label only when a second, locale-specific
@@ -461,6 +532,13 @@ inline void Connect(Directory& d) {
     // A label identifies a subject only when every occurrence of that
     // label in one language and book is unambiguous within each publisher.
     // Two names that point to different live IDs must never join.
+    for (auto& link:result->links) {
+        if (!link.note || link.site->key!="hohzuki" || link.page->path!="azurpromilia-team-builder/") continue;
+        for (auto& [key,value]:link.note->fields) if (key=="squad") {
+            LabParty candidate;
+            if (ReadParty(value,candidate)) result->publishedTeams.push_back(candidate);
+        }
+    }
     CourseLinks(*result);
     std::map<int,std::size_t> materialGroups;
     using LabelKey=std::array<View,3>;
@@ -526,6 +604,7 @@ inline void Connect(Directory& d) {
         obj.search=std::to_string(obj.id);
         for (const auto& name:obj.name) if (!name.empty()) obj.search+=" "+SearchText(name);
     }
+    LabIndex(*result);
     d.matches=std::move(result);
 }
 

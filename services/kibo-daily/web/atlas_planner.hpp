@@ -83,6 +83,31 @@ inline constexpr Values Initial(Inputs fields=budget) {
     for (std::size_t i=0;i<fields.size();++i) result[i]=fields[i].initial;
     return result;
 }
+// Work in a copy. A preset may place the lead in a different position if a
+// player has already picked a support first. The lead keeps its Kibo. Never
+// change a selection (including the avatar), either reserve, or foe filters.
+inline bool FillParty(const Values& before,const std::array<int,9>& ids,bool swap,Values& after) {
+    std::array<int,3> order{0,1,2};
+    do {
+        auto candidate=before;
+        bool ok=true,changed=false;
+        for (int i=0;i<3 && ok;++i) {
+            int row=order[i],partner=swap && row ? 3-row:row;
+            for (int j=0;j<3;++j) {
+                const int pick=ids[j==0?row:j==1?3+partner:6+row];
+                int& at=candidate[3*i+j];
+                if (!pick || (at && at!=pick && !(j==0 && pick==199001 && at==199002))) {ok=false;break;}
+                if (!at) {at=pick;changed=true;}
+            }
+        }
+        if (ok && changed) {
+            candidate[22]=0;
+            after=candidate;
+            return true;
+        }
+    } while (std::next_permutation(order.begin(),order.end()));
+    return false;
+}
 // Direct XP input overrides the level estimate. The export is indexed by
 // current level, not an accumulated XP table. Don't extrapolate past the end.
 struct Experience {

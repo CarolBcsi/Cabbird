@@ -7,6 +7,7 @@
     }
     string ArticleURL(string_view address) const {
         auto next=f;
+        next.within.clear();
         next.reference=to_string(ArticleNumber(address));
         next.entry=next.atlasPick=0;
         next.collection.clear();
@@ -344,6 +345,11 @@
         if (has("ggameker.tw/app-game/azurpromilia-team")) out+=ReferenceTools("ggameker");
         else if (has("thegameswiki.com/azur-promilia/map")) out+=ReferenceTools("gameswiki");
         else if (record && !record->fields.empty()) {
+            if (d.source->site->key=="hohzuki" && record->fields.front().first=="sheet")
+                return out+LabGuide(*record)+"<nav class=atlas-links>"+Choice(SourceAddress("hohzuki"),say(
+                    "更多日文专题","更多日文專題","ほかのテーマ")+" →",false)+"</nav></header>";
+            if (d.source->site->key=="hohzuki" && record->fields.front().first=="squad")
+                return out+TeamShelf()+"<nav class=atlas-links>"+Choice(ToolAddress("squad"),SquadName()+" →",false)+"</nav></header>";
             out+=KiboChoices(*d.source)+SheetContext(*d.source);
             auto events=EventList(*d.source);
             out+=events.empty()?NoteFields(*record):events;

@@ -135,6 +135,7 @@
             "前三格為出戰角色，每人可搭配一隻奇波和一個靈子。兩個候補位只供比較，可與主位交換。",
             "出撃3枠にそれぞれキボとアニマを配置できます。控え2枠は比較用です。中心枠と交換できます。")+"</p>";
         if (f.plan.calculated) out+=SquadResults(*b,v);
+        out+=TeamShelf(&v);
         out+=DraftSelectBox(false,v)+DraftMatches(false,v);
         if (!f.plan.calculated) out+=Matrix(*b,{},false,0);
         return out+"<nav class=atlas-links>"+Choice(PlanURL("team",0),Label("team")+" →",false)+

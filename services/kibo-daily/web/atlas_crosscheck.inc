@@ -134,7 +134,7 @@
         if (!row) return {};
         for (auto& [key,value]:row->note->fields) if (key=="workStart") {
             auto path=string(row->site->origin)+row->page->path;
-            return "<p class=initial-job><b>"+FactLabel(key)+"</b>　"+Escape(Ink(value))+"　"+
+            return "<p class=initial-job><b>"+FactLabel(key)+"</b> <span>"+Escape(Ink(value))+"</span> "+
                 Choice(ArticleURL(path),say("查看工种资料","查看工種資料","作業の資料")+" →",false)+" "+
                 Credit(Escape(row->site->name))+"</p>";
         }

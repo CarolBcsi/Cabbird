@@ -411,7 +411,8 @@
         if (lang==1 && hero->name[1].empty() && !hero->name[0].empty()) return Escape(Ink(hero->name[0]));
         return Escape(title.empty()?fallback:title);
     }
-    string FieldLinks(string_view value,string_view field) const {
+    string FieldLinks(string_view value,string_view field,bool trialOnly=false) const {
+        if (trialOnly && !data.matches) return {};
         const auto whole=value;
         if (readings::One(field,{"skillOrder","ultOrder","noUltOrder"})) return CastOrder(value);
         if (!data.matches) return Escape(value);
@@ -474,6 +475,7 @@
             out+=delimiter=="→"?" → ":delimiter;
             value.remove_prefix(end+delimiter.size());
         }
+        if (trialOnly) out.clear();
         if (field!="reserve" && field!="usedIn" && field!="alias" && count==3 && part==3 && team[0]!=team[1] && team[0]!=team[2] && team[1]!=team[2]) {
             out+="<span class=party-trial>"+Formation(team,avatar?" ♀":"");
             if (avatar) {
@@ -555,6 +557,7 @@
         return best;
     }
 #include "atlas_crosscheck.inc"
+#include "atlas_lab_view.inc"
     string CommunityPreview(string_view book,int id) const {
         const auto* obj=data.matches ? data.matches->Get(book,id) : nullptr;
         if (!obj || obj->articles.empty()) return Empty();
@@ -575,7 +578,10 @@
         int id=f.book=="reading"?readings::Number(f.reference):f.entry;
         if (!id || !data.matches) return {};
         auto* target=data.matches->Get(f.book,id);
-        if (!target || target->articles.empty()) return {};
+        if (!target) return {};
+        auto related=LabBacklinks(*target);
+        auto preset=readings::One(target->book,{"hero","anima","kibo"})?TeamShelf(nullptr,id):""s;
+        if (target->articles.empty()) return preset+related;
         string items;
         std::map<string_view,std::vector<const readings::Link*>> bySite;
         for (auto index:target->articles) {
@@ -592,7 +598,7 @@
                 }
             items+="</div></li>";
         }
-        return Comparison(*target)+"<details class=reading-elsewhere><summary>"+say("对照其他资料","對照其他資料","ほかの資料で確認")+
+        return preset+related+Comparison(*target)+"<details class=reading-elsewhere><summary>"+say("对照其他资料","對照其他資料","ほかの資料で確認")+
             " · "+to_string(bySite.size())+say(" 个来源"," 個來源"," サイト")+"</summary><ul>"+items+
             "</ul>"+Choice(SourceAddress({}, {}, {},to_string(id)),
                 say("查看全部资料","查看所有資料","全ての資料を表示")+" →",false)+"</details>";

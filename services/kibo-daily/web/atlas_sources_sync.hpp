@@ -47,6 +47,10 @@ inline bool Apply(const Feed& feed,Status& status,const Response& reply,std::int
         auto next=std::make_shared<Edition>();
         if (!Contents(feed,reply.body,*next)) return fail();
         if (status.edition) {
+            if (notes::LabFeed(feed) && !status.edition->notes.empty()) {
+                const auto& before=status.edition->notes.begin()->second.fields;
+                if (next->notes.empty() || next->notes.begin()->second.fields.size()*5<before.size()*4) return fail();
+            }
             Difference(*status.edition,*next);
             if (feed.kind!=Kind::Stream && std::size_t(next->removed)*5>status.edition->pages.size()) return fail();
         }

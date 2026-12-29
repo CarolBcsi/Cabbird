@@ -25,8 +25,38 @@ inline bool Image(View key,View address) {
     } else return false;
     return address.size()<=225 && SafePath("image",address);
 }
+inline bool LabFeed(const Feed& feed) { return feed.site=="hohzuki" && feed.kind==Kind::Profiles; }
+// Each group has a title, a header and at least one complete row. Check both
+// the incoming response and the stored copy before it becomes readable.
+inline bool LabFormat(const Feed& feed,const Note& note) {
+    if (feed.path=="azurpromilia-team-builder/") {
+        if (note.fields.size()<6 || note.fields.size()>32) return false;
+        std::set<int> leads;
+        for (auto& [key,line]:note.fields) {
+            LabParty party;
+            if (key!="squad" || !ReadParty(line,party) || !leads.insert(party.ids[0]).second) return false;
+        }
+        return true;
+    }
+    int columns=0;
+    unsigned blocks=0,rows=0;
+    for (auto& [key,value]:note.fields) {
+        int width=1+static_cast<int>(std::count(value.begin(),value.end(),'|'));
+        if (key=="sheet") {
+            if ((blocks && !rows) || width!=1 || ++blocks>100) return false;
+            rows=0;columns=0;
+        } else if (key=="columns") {
+            if (!blocks || columns || width<2 || width>8) return false;
+            columns=width;
+        } else if (key=="row") {
+            if (!columns || width!=columns || ++rows>160) return false;
+        } else return false;
+    }
+    return rows>0;
+}
 inline bool Good(const Feed& feed,const Page& page,const Note& note) {
-    if (note.title.empty() || !Plain(note.title,320) || note.fields.size()>(feed.site=="vgtip"?112u:36u) || !Image(feed.site,note.image) || note.id<0 || note.id>999999999)
+    if (LabFeed(feed) && (page.path!=feed.path || !LabFormat(feed,note))) return false;
+    if (note.title.empty() || !Plain(note.title,320) || note.fields.size()>(LabFeed(feed)?420u:feed.site=="vgtip"?112u:36u) || !Image(feed.site,note.image) || note.id<0 || note.id>999999999)
         return false;
     if (feed.kind==Kind::Dex && (page.topic!="kibo" || note.id<100000 || note.id>999999 || note.fields.size()<2)) return false;
     if (feed.kind==Kind::Wiki && (page.path!=feed.path || page.topic!="hero" || note.fields.size()<3)) return false;

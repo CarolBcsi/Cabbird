@@ -578,6 +578,7 @@ inline bool KoreanIndex(const Feed& feed,View html,Edition& out) {
     return true;
 }
 #include "atlas_tables.inc"
+#include "atlas_lab.inc"
 inline bool Profiles(const Feed& feed,View html,Edition& out) {
     if (feed.site=="meta") return KoreanProfiles(feed,html,out);
     if (feed.site=="badagyeol" && feed.path!="characters/") return KoreanIndex(feed,html,out);
@@ -593,6 +594,7 @@ inline bool Profiles(const Feed& feed,View html,Edition& out) {
     if (feed.site=="apcodes") return sheets::Schedules(feed,html,out);
     if (feed.site=="gamerch") return sheets::Reroll(feed,html,out);
     if (feed.site=="huginn") return sheets::Companion(feed,html,out);
+    if (feed.site=="hohzuki") return sheets::LabRows(feed,html,out);
     if (feed.site=="handbook") return Handbook(feed,html,out);
     return false;
 }

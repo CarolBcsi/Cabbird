@@ -212,6 +212,31 @@ inline View Trim(View s) {
     if (s.starts_with("<![CDATA[") && s.ends_with("]]>")) s=s.substr(9,s.size()-12);
     return s;
 }
+// Each position is an explicit roster ID plus the short published name.
+// The producer lists the two support Kibo as interchangeable. Keep them in
+// their own columns until the reader chooses the order.
+struct LabParty {
+    std::array<int,9> ids{};
+    std::array<View,9> names{};
+};
+inline bool ReadParty(View source,LabParty& plan) {
+    for (std::size_t i=0;i<plan.ids.size();++i) {
+        auto bar=source.find('|');
+        if ((bar==View::npos)!=(i==8)) return false;
+        auto item=source.substr(0,bar);
+        auto pos=item.find('=');
+        if (pos==View::npos) return false;
+        auto id=Number(item.substr(0,pos));
+        plan.names[i]=item.substr(pos+1);
+        if (!id || plan.names[i].empty() || plan.names[i].size()>96 ||
+            plan.names[i].find_first_of("<>|=\n\r")!=View::npos) return false;
+        if (i<3 ? id<100000 || id>199999 : i<6 ? id<500000 || id>599999 : id<=10000 || id>10999) return false;
+        for (std::size_t j=0;j<i;++j) if (plan.ids[j]==id) return false;
+        plan.ids[i]=id;
+        if (bar!=View::npos) source.remove_prefix(bar+1);
+    }
+    return true;
+}
 inline int Published(View stamp) {
     if (stamp.size()<10 || stamp[4]!='-' || stamp[7]!='-') return 0;
     const auto n=Number(stamp.substr(0,4))*10000+Number(stamp.substr(5,2))*100+Number(stamp.substr(8,2));

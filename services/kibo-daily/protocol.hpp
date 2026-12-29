@@ -556,6 +556,16 @@ inline std::vector<Snapshot> ParseSubmission(std::string_view body, bool early =
     return reports;
 }
 
+inline void ValidateSearchTerm(const std::string& value) {
+    if (value.size() > 80 || std::any_of(value.begin(), value.end(),
+        [](unsigned char c) { return c < 32 || c == 127; })) throw InvalidRequest{};
+    try {
+        (void)Json(value).dump(); // reject malformed UTF-8 before rendering
+    } catch (const Json::exception&) {
+        throw InvalidRequest{};
+    }
+}
+
 template <class Params>
 Filter ParseFilter(const Params& params, bool page) {
     Filter f;
@@ -611,13 +621,7 @@ Filter ParseFilter(const Params& params, bool page) {
         } else if (page && key == "apt") {
             f.aptitude = ParseNumber(value, 0, 6);
         } else if (page && (key == "q" || key == "e")) {
-            if (value.size() > 80 || std::any_of(value.begin(), value.end(),
-                [](unsigned char c) { return c < 32 || c == 127; })) throw InvalidRequest{};
-            try {
-                (void)Json(value).dump(); // reject malformed UTF-8 before rendering
-            } catch (const Json::exception&) {
-                throw InvalidRequest{};
-            }
+            ValidateSearchTerm(value);
             (key == "q" ? f.q : f.eggQuery) = value;
         } else {
             throw InvalidRequest{};
