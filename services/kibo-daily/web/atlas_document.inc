@@ -144,6 +144,65 @@
             "</dl><nav class=atlas-links>"+go("chest",say("找宝箱","找寶箱","宝箱を探す"))+
             go("kibo",say("奇波栖息地","奇波棲息地","キボの生息地"))+go("item",say("采集路线","採集路線","採集ルート"))+"</nav>";
     }
+    // Follow names only within the same chapter and edition. If an old
+    // reference has no current match, leave its own facts visible.
+    void ArticleTarget(const readings::Link& source,Filter& target) const {
+        if (!source.note || source.object) return;
+        auto site=source.site->key;
+        auto name=string_view(source.note->title);
+        auto topic=source.page->topic;
+        if (topic=="factor" || topic=="item") {
+            auto k=topic=="factor"?library::Factor:library::Item;
+            const auto& wiki=Sheet("wiki")[k];
+            if (wiki && wiki->notes.contains(name)) {
+                target.book=topic;
+                target.collection="wiki";
+                target.reference=name;
+                return;
+            }
+            const auto& hub=data.workshop.pages[k];
+            if (hub) {
+                string_view found;
+                for (auto& [id,row]:hub->notes) if (row.name==name) {
+                    if (!found.empty()) return;
+                    found=id;
+                }
+                if (!found.empty()) {
+                    target.book=topic;
+                    target.collection="hub";
+                    target.reference=found;
+                    return;
+                }
+            }
+        }
+        if (!readings::One(topic,{"stage","home","food"})) return;
+        string_view key;
+        std::size_t index{};
+        for (std::size_t i=0;i<journey::Count;++i) {
+            if (!EditionVisible(i) || !data.journey.shelf[i]) continue;
+            if (topic=="stage" && (i>journey::Routes || (i==journey::Routes)!=(site=="hub"))) continue;
+            if (topic=="home" && !journey::EstateSource(i)) continue;
+            if (topic=="food" && i!=journey::FoodCN && i!=journey::FoodBW) continue;
+            for (auto& row:data.journey.shelf[i]->rows) {
+                bool match=row.title==name;
+                if (!match && topic=="stage" && !row.tag.empty())
+                    match=name==row.title+" "+row.tag || name==row.tag+" · "+row.title;
+                if (!match && topic=="home" && site=="hub") match=source.page->path.ends_with("/"+row.key+"/");
+                if (!match && topic=="food" && site=="azuwiki" && name.ends_with(row.title))
+                    match=std::any_of(row.details.begin(),row.details.end(),[&](auto& fact) {
+                        return fact.section==name || fact.section.starts_with(string(name)+" · ");
+                    });
+                if (!match) continue;
+                if (!key.empty() && (index==i || topic!="food")) return;
+                if (key.empty()) { key=row.key;index=i; }
+            }
+        }
+        if (!key.empty()) {
+            target.book=journey::sources[index].book;
+            target.collection=JourneySite(index);
+            target.reference=key;
+        }
+    }
     string DocumentPage() const {
         auto d=SelectArticle();
         if (d.url.empty()) return Empty()+SourceEntry();
@@ -151,7 +210,7 @@
         auto needle=web::heroes::detail::Fold(d.url+" "+d.title);
         auto has=[&](string_view s){return needle.find(s)!=string::npos;};
         auto any=[&](std::initializer_list<string_view> keys) {return std::any_of(keys.begin(),keys.end(),has);};
-        const bool pulls=any({"pity","gacha","pull","抽取","抽卡","保底","天井","ガチャ","观测","觀測","预算","預算"});
+        const bool pulls=any({"/banners/","pity","gacha","pull","抽取","抽卡","保底","天井","ガチャ","观测","觀測","预算","預算"});
         auto group=d.group;
         const auto* record=d.source?d.source->note:nullptr;
         if (any({"/map/","/map.html","-map","locations","点位","地図","地图","地圖"})) group=Exploration;
@@ -187,6 +246,7 @@
                 tools.reference=to_string(subject->id);
             } else tools.entry=subject->id;
         }
+        if (d.source) ArticleTarget(*d.source,tools);
         const auto fallback=tools.book;
         if (!tools.entry && (pulls || (tools.book=="kibo" && group==Start))) tools.book="hero";
         // Prefer a named character over a generic build or party list.
@@ -238,14 +298,39 @@
         if (has("ggameker.tw/app-game/azurpromilia-team")) out+=ReferenceTools("ggameker");
         else if (has("thegameswiki.com/azur-promilia/map")) out+=ReferenceTools("gameswiki");
         else if (record && !record->fields.empty()) {
-            out+=NoteFields(*record);
+            auto events=EventList(*d.source);
+            out+=events.empty()?NoteFields(*record):events;
+            if (d.source->site->key=="handbook" && d.source->page->path.ends_with("tools/type-matchup/"))
+                out+="<p class=atlas-meta>"+say("箭头指向被克制的属性，双向箭头表示互克。未列出的关系尚无资料。",
+                    "箭頭指向被剋制的屬性，雙向箭頭表示互剋。未列出的關係尚無資料。",
+                    "矢印は有利な相手を示し、両矢印は相互に有利です。未掲載の組合せは不明です。")+"</p>";
             if (d.source->site->key=="gamers")
                 out+="<p class=atlas-meta>"+say("开服记录，当前是否可用请核对兑换码页。",
                     "開服記錄，現在是否可用請核對兌換碼頁。","リリース時の記録です。現在の利用状況はコード一覧で確認してください。")+"</p>";
         } else out+="<p>"+lead+"</p>";
+        if (topic=="news" && d.source && d.source->site->key=="handbook") {
+            auto path=string_view(d.source->page->path);
+            auto groupKey=path.find('/');
+            string locale;
+            if (groupKey!=string::npos && groupKey<=5) locale=string(path.substr(0,groupKey+1));
+            string home=string(d.source->site->origin)+locale;
+            out+="<nav class=atlas-links>";
+            if (d.url!=home+"events/") out+=Choice(ArticleURL(home+"events/"),say("活动日历","活動日曆","イベント日程")+" →",false);
+            if (d.url!=home+"banners/") out+=Choice(ArticleURL(home+"banners/"),say("卡池排期","卡池排程","ガチャ日程")+" →",false);
+            out+=Choice(NewsUrl(f)+"#view",say("官方资讯","官方資訊","公式情報")+" →",false);
+            out+=Choice(Link("codes"),Label("codes")+" →",false);
+            auto draws=TopicFilter(f,12);
+            out+=Choice(Url(draws,"view"),SourceName(draws)+" →",false)+"</nav></header>";
+            if (pulls || has("banner") || has("moonlit") || has("bladesheath")) out+=PullBudget();
+            return out;
+        }
         out+=Route(group)+"<nav class=atlas-links>";
         for (int source:{3,-5,12,13}) {
             if (pulls && source<12) continue;
+            if (record && !record->fields.empty() && !pulls) {
+                if (source<12 && group!=Training && !readings::One(topic,{"kibo","egg","factor","home","field"})) continue;
+                if (source>=12 && !readings::One(topic,{"hero","anima","team","news"})) continue;
+            }
             if (source==13 && tools.book=="hero") continue;
             auto report=TopicFilter(f,source);
             if (tools.book=="kibo" && tools.entry && source<12) report.species=tools.entry;
@@ -257,6 +342,7 @@
             out+=Choice(Url(report,"view"),SourceName(report)+" →",false);
         }
         out+="</nav></header>"+ArticlePlayer(say,d.url);
+        if (d.source) out+=ReadingComparisons(*d.source);
         if (pulls) out+=PullBudget();
         auto target=AtlasUrl(tools,tools.book,tools.entry,true);
         auto page=AtlasView(tools,data);

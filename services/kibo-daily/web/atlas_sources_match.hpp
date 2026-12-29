@@ -38,10 +38,13 @@ struct Matches {
     // These pointers are entirely self-owned. An in-flight page never
     // refers to a mutable directory, a network buffer or a replaced edition.
     Book sources;
+    std::array<std::size_t,std::size(feeds)> counts{};
     std::map<Entity,Object> objects;
+    std::map<std::pair<View,View>,Note> combined;
     std::vector<Link> links;
     std::map<View,const Object*,std::less<>> names;
     std::map<std::pair<View,View>,const Object*> named;
+    std::map<std::pair<View,View>,const Link*> glossary;
     std::size_t groups{};
 
     Matches()=default;
@@ -75,15 +78,23 @@ inline Entity IdAt(View site,View path) {
         for (const auto& [prefix,book]:keys) if (Starts(path,prefix)) return {book,Number(path)};
     } else if (site=="wiki") {
         if (Starts(path,"k/")) return {"kibo",Number(path)};
+        if (Starts(path,"equip/")) return {"gear",Number(path)};
+        if (Starts(path,"spirits/")) return {"anima",Number(path)};
         if (Starts(path,"c/")) return {"hero",Number(path)};
     } else if (site=="azuwiki") {
         if (Starts(path,"chipo/b")) return {"kibo",Number(path)};
         if (Starts(path,"chars/b")) return {"hero",Number(path)};
         if (Starts(path,"reison/br")) return {"anima",Number(path)};
+    } else if (site=="hub") {
+        if (Starts(path,"lingzi/")) return {"anima",Number(path)};
     } else if (site=="handbook") {
         if (Starts(path,"equipment/")) return {"gear",Number(path)};
         if (Starts(path,"kibo/") && Number(path)>=500000) return {"kibo",Number(path)};
+    } else if (site=="meta") {
+        if (Starts(path,"kibos/")) return {"kibo",Number(path)};
     } else if (site=="azupuro") {
+        if (Starts(path,"kibo/hatch-")) return {"kibo",Number(path)};
+        if (Starts(path,"kibo-duel/")) return {"kibo",Number(path)};
         if (Starts(path,"items/")) return {"item",Number(path)};
         if (Starts(path,"anima/")) return {"anima",Number(path)};
     } else if (site=="ennead") {
@@ -164,12 +175,90 @@ inline void Subjects(const Directory& d,Matches& result,Aliases& aliases) {
             for (const auto& [id,row]:shelf->badges) result.Add("achieve",id,i==2?3:i,row.name);
 }
 
+// A verified lineup remains readable if the first network refresh fails.
+// It lives only in the reading index, never in the sync state or ETag cache.
+inline void PreviewLineups(Book& book) {
+    for (std::size_t i=0;i<book.parts.size();++i) {
+        const auto& feed=feeds[i];
+        auto& state=book.parts[i];
+        if (feed.site!="moligod" || feed.kind!=Kind::Feature || state.edition) continue;
+        auto ed=std::make_shared<Edition>();
+        Page page{Text(feed.path),{},{},20261223};
+        if (!ClassifyFeed(feed,page)) continue;
+        Note n;
+        n.title="源千代零弦配队 · 15 种组合";
+        constexpr View aids[]{"兰香子","璐璐卡","星临者"};
+        constexpr View effects[]{"增伤与暗印","暴击与治疗","防穿与印记复制"};
+        auto team=[&](View kind,View second,View third) {
+            n.fields.emplace_back(kind,"源千代 · "+Text(second)+" · "+Text(third));
+        };
+        for (View second:{"姬瑟贝露","阿比","法兰塔","诺诺"})
+            for (int j=0;j<3;++j) team(effects[j],second,aids[j]);
+        for (int j=0;j<2;++j) for (int k=j+1;k<3;++k) team("双辅助",aids[j],aids[k]);
+        ed->notes.emplace(page.path,std::move(n));
+        ed->pages.emplace_back(std::move(page));
+        state.edition=std::move(ed);
+    }
+}
+
+// Reuse the same published game records already read by the guide and the
+// equipment planner. A sitemap should not trigger another per-page download.
+inline const Note* CatalogNote(const Directory& d,Matches& dst,const Site& site,
+                               const Page& page,View local,Entity id) {
+    if (site.key!="ennead") return nullptr;
+    const bool jp=page.language=="ja";
+    const std::size_t lang=jp?1u:0u;
+    Note n;
+    auto field=[&](View label,View value) {
+        if (!value.empty() && value.size()<=540) n.fields.emplace_back(label,value);
+    };
+    if (id.first=="hero" || id.first=="anima") {
+        auto sheet=d.heroes.sources[lang+(id.first=="hero"?0:2)];
+        if (sheet) {
+            auto it=sheet->rows.find(id.second);
+            if (it!=sheet->rows.end() && !it->second.slug.empty() && local.ends_with("/"+it->second.slug)) {
+                auto& hero=it->second;
+                n.title=hero.name;
+                field("role",hero.role);
+                field("elements",hero.element);
+                field("tags",hero.extra);
+            }
+        }
+    } else if (id.first=="kibo") {
+        const auto article=atlas::detail::ArticleAt(d.pets,
+            jp?atlas::detail::GuideJP:atlas::detail::GuideEN,id.second);
+        if (!article.name.empty() && (article.path.empty() || local.ends_with("/"+Text(article.path)))) {
+            n.title=article.name;
+            field("catalogId",std::to_string(id.second));
+        }
+    } else {
+        for (auto kind:{library::Egg,library::Factor,library::Item,library::Gear}) {
+            if (id.first!=library::paths[kind]) continue;
+            auto& shelf=d.library.guide[lang];
+            auto* row=library::Find(shelf,kind,id.second);
+            if (!row || row->slug.empty() || !local.ends_with("/"+row->slug)) continue;
+            n.title=row->name;
+            if (row->name!=row->category) field("category",row->category);
+            field("catalogId",std::to_string(id.second));
+            if (kind==library::Factor) field("factorScore",std::to_string(row->score));
+            field(kind==library::Item?"obtain":"attribute",row->effect);
+        }
+    }
+    if (n.title.empty()) return nullptr;
+    return &dst.combined.emplace(std::pair<View,View>{site.key,page.path},std::move(n)).first->second;
+}
+
 inline void Connect(Directory& d) {
     auto result=std::make_shared<Matches>();
     result->sources=d.sources;
+    PreviewLineups(result->sources);
     Aliases aliases;
     Subjects(d,*result,aliases);
-    std::map<std::pair<View,View>,const Note*> metadata;
+    struct Details {
+        const Note* note{};
+        bool listed{};
+    };
+    std::map<std::pair<View,View>,Details> metadata;
     std::map<std::pair<View,View>,int> names;
     for (const auto& [_,o]:result->objects) {
         if (!One(o.book,{"kibo","hero","gear","anima","reading","item","food","factor","vehicle"})) continue;
@@ -186,17 +275,33 @@ inline void Connect(Directory& d) {
         }
     }
     std::size_t count{};
-    for (std::size_t i=0;i<d.sources.parts.size();++i) {
-        const auto& part=d.sources.parts[i];
+    for (std::size_t i=0;i<result->sources.parts.size();++i) {
+        const auto& part=result->sources.parts[i];
         if (!part.edition) continue;
         if (Primary(feeds[i])) count+=part.edition->pages.size();
-        if (feeds[i].kind!=Kind::Map) for (auto& [path,note]:part.edition->notes)
-            metadata.emplace(std::pair<View,View>{feeds[i].site,path},&note);
+        if (feeds[i].kind!=Kind::Map) for (auto& [path,note]:part.edition->notes) {
+            auto key=std::pair<View,View>{feeds[i].site,path};
+            auto [it,unique]=metadata.emplace(key,Details{&note});
+            if (unique) continue;
+            auto& first=it->second.note;
+            if (first->fields.empty() && !note.fields.empty() && !first->id && first->image.empty()) {
+                first=&note;
+                continue;
+            }
+            if (first->title!=note.title || (first->id && note.id && first->id!=note.id)) continue;
+            auto& merged=result->combined.try_emplace(key,*first).first->second;
+            if (merged.image.empty()) merged.image=note.image;
+            if (!merged.id) merged.id=note.id;
+            for (const auto& pair:note.fields)
+                if (std::find(merged.fields.begin(),merged.fields.end(),pair)==merged.fields.end())
+                    merged.fields.emplace_back(pair);
+            first=&merged;
+        }
     }
     // Collect the locale-independent slug only after a unique original name
     // match, so an original in a fifth language can use the same deep link.
-    for (std::size_t i=0;i<d.sources.parts.size();++i) {
-        auto& part=d.sources.parts[i];
+    for (std::size_t i=0;i<result->sources.parts.size();++i) {
+        auto& part=result->sources.parts[i];
         if (!part.edition || feeds[i].kind==Kind::Map) continue;
         auto* site=Find(feeds[i].site);
         for (auto& page:part.edition->pages) {
@@ -210,15 +315,20 @@ inline void Connect(Directory& d) {
         }
     }
     result->links.reserve(count);
-    for (std::size_t i=0;i<d.sources.parts.size();++i) {
-        auto& part=d.sources.parts[i];
+    for (std::size_t i=0;i<result->sources.parts.size();++i) {
+        auto& part=result->sources.parts[i];
         if (!part.edition || !Primary(feeds[i])) continue;
         auto* site=Find(feeds[i].site);
         for (const auto& page:part.edition->pages) {
             View language;
             auto subject=Subject(*site,page.path,language);
-            const auto meta=metadata.find({site->key,page.path});
-            auto* note=meta==metadata.end() ? nullptr : meta->second;
+            // A catalogue may also appear in a sitemap. Keep the original
+            // update date and attach the detail once, even across languages.
+            auto& meta=metadata[{site->key,page.path}];
+            if (meta.listed) continue;
+            meta.listed=true;
+            ++result->counts[i];
+            auto* note=meta.note;
             auto match=IdAt(site->key,subject);
             if (match.first.empty() && note && note->id && page.topic=="kibo") match={"kibo",note->id};
             if (match.first.empty() && note && feeds[i].kind!=Kind::Feature) {
@@ -232,6 +342,7 @@ inline void Connect(Directory& d) {
             }
             const Object* obj=nullptr;
             if (auto it=result->objects.find(match);it!=result->objects.end()) obj=&it->second;
+            if (!note) note=CatalogNote(d,*result,*site,page,subject,match);
             auto text=SearchText(Unescape(subject));
             if (note) {
                 text+=" "+SearchText(note->title);
@@ -246,6 +357,22 @@ inline void Connect(Directory& d) {
         if (bool(a.object)!=bool(b.object)) return b.object!=nullptr;
         return a.site->key<b.site->key;
     });
+    // A label identifies a subject only when every occurrence of that
+    // label in one language and book is unambiguous within each publisher.
+    // Two names that point to different live IDs must never join.
+    using LabelKey=std::array<View,3>;
+    std::map<LabelKey,std::size_t> published;
+    std::set<LabelKey> ambiguous;
+    std::set<std::array<View,4>> seen;
+    auto label=[](const Link& link) {
+        return LabelKey{link.page->topic,link.page->language,link.note?View(link.note->title):View{}};
+    };
+    for (auto& link:result->links) {
+        if (link.object || !link.note) continue;
+        auto key=label(link);
+        if (!One(key[0],{"item","factor","food","egg","anima","gear","kibo","hero"}) || key[2].empty()) continue;
+        if (!seen.insert({key[0],key[1],key[2],link.site->key}).second) ambiguous.insert(key);
+    }
     std::map<std::pair<View,View>,std::size_t> articleGroups;
     std::map<const Object*,std::size_t> entityGroups;
     for (unsigned n=0;n<result->links.size();++n) {
@@ -256,12 +383,27 @@ inline void Connect(Directory& d) {
             if (added) ++result->groups;
             link.group=it->second;
         } else {
-            View lang;
-            auto subject=Subject(*link.site,link.page->path,lang);
-            auto [it,added]=articleGroups.emplace(std::pair{link.site->key,subject},result->groups);
-            if (added) ++result->groups;
-            link.group=it->second;
+            auto key=label(link);
+            if (seen.contains({key[0],key[1],key[2],link.site->key}) && !ambiguous.contains(key)) {
+                auto [it,added]=published.emplace(key,result->groups);
+                if (added) ++result->groups;
+                link.group=it->second;
+            } else {
+                View lang;
+                auto subject=Subject(*link.site,link.page->path,lang);
+                auto [it,added]=articleGroups.emplace(std::pair{link.site->key,subject},result->groups);
+                if (added) ++result->groups;
+                link.group=it->second;
+            }
         }
+        if (!link.note) continue;
+        if (link.object) {
+            auto [it,added]=result->named.emplace(std::pair<View,View>{link.object->book,link.note->title},link.object);
+            if (!added && it->second!=link.object) it->second=nullptr;
+        }
+        auto key=std::pair<View,View>{link.page->topic,link.note->title};
+        auto [it,added]=result->glossary.emplace(key,&link);
+        if (!added && it->second && it->second->group!=link.group) it->second=nullptr;
     }
     for (auto& [_,obj]:result->objects) {
         obj.search=std::to_string(obj.id);

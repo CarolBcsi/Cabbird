@@ -113,11 +113,8 @@ inline Text Frames(View html) {
     }
     return payload;
 }
-inline Json Rows(View raw,View property) {
-    const auto key="\""+Text(property)+"\":[";
-    const auto pos=raw.find(key);
-    if (pos==View::npos) return {};
-    raw.remove_prefix(pos+key.size()-1);
+inline Json TakeArray(View& raw) {
+    if (!raw.starts_with("[")) return {};
     int depth=0;
     bool quoted=false;
     for (std::size_t i=0;i<raw.size();++i) {
@@ -127,10 +124,19 @@ inline Json Rows(View raw,View property) {
         else if (c=='[' || c=='{') { if (++depth>48) return {}; }
         else if ((c==']' || c=='}') && --depth==0) {
             if (c!=']') break;
-            return Json::parse(raw.substr(0,i+1),nullptr,false);
+            auto list=raw.substr(0,i+1);
+            raw.remove_prefix(i+1);
+            return Json::parse(list,nullptr,false);
         }
     }
     return {};
+}
+inline Json Rows(View raw,View property) {
+    const auto key="\""+Text(property)+"\":[";
+    const auto pos=raw.find(key);
+    if (pos==View::npos) return {};
+    raw.remove_prefix(pos+key.size()-1);
+    return TakeArray(raw);
 }
 inline bool Archive(const Feed& feed,View html,Edition& out) {
     auto kind=feed.path;

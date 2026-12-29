@@ -29,6 +29,24 @@ inline bool ValidDay(int value) {
     return std::chrono::year_month_day{std::chrono::year{value/10000},
         std::chrono::month{unsigned(value/100%100)},std::chrono::day{unsigned(value%100)}}.ok();
 }
+// An event is an absolute instant, independent of the 04:00 game reset.
+// Reject timestamps without an explicit offset, including invalid dates.
+inline std::int64_t EventTime(View text) {
+    using namespace std::chrono;
+    if (text.size()!=25 || text[4]!='-' || text[7]!='-' || text[10]!='T' ||
+        text[13]!=':' || text[16]!=':' || (text[19]!='+' && text[19]!='-') || text[22]!=':') return 0;
+    auto read=[&](int start,int length=2) {
+        auto part=text.substr(start,length);
+        return part.find_first_not_of("0123456789")==View::npos?Number(part):10000;
+    };
+    int date=read(0,4)*10000+read(5)*100+read(8);
+    if (!ValidDay(date) || read(5)>12 || read(8)>31 || read(11)>23 || read(14)>59 ||
+        read(17)>59 || read(20)>14 || read(23)>59 || (read(20)==14 && read(23))) return 0;
+    auto local=sys_days{year{date/10000}/unsigned(date/100%100)/unsigned(date%100)}+
+        hours(read(11))+minutes(read(14))+seconds(read(17));
+    auto offset=minutes(60*read(20)+read(23))*(text[19]=='+'?1:-1);
+    return duration_cast<seconds>((local-offset).time_since_epoch()).count();
+}
 inline int Hex(unsigned char c) {
     if (c>='0' && c<='9') return c-'0';
     if (c>='A' && c<='F') return c-'A'+10;

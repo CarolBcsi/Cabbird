@@ -25,6 +25,15 @@ inline bool PicturePath(View path,View book,int id) {
     }
     if (book=="tutorial") return path.starts_with("media/cbt3-guide/tex_guide_") && path.ends_with(".png") &&
         !path.ends_with("tex_guide_test.png");
+    if (book=="enemy" && path.ends_with(".png")) {
+        for (View prefix:{"media/cbt3-other/tex_icon_pet_","media/cbt3-replacements/tex_icon_pet_"}) {
+            if (!path.starts_with(prefix)) continue;
+            auto part=path.substr(prefix.size(),path.size()-prefix.size()-4);
+            auto version=part.find("_y");
+            auto number=[](View s){return !s.empty() && s.size()<=9 && s.find_first_not_of("0123456789")==View::npos;};
+            return number(part.substr(0,version)) && (version==View::npos || number(part.substr(version+2)));
+        }
+    }
     return book=="enemy" && (path.starts_with("media/cbt3/Tex_icon_") || path.starts_with("media/obt-cn-")) &&
         (path.ends_with(".png") || path.ends_with(".webp"));
 }

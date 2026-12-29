@@ -90,7 +90,7 @@
         if (key=="vgtip" || key=="oslink") return say("奇波收集","奇波收集","キボ収集");
         if (key=="gamers") return say("开服与家园入门","開服與家園入門","序盤とホームの基本");
         if (key=="gamer") return say("测试与开发资讯","測試與開發資訊","テストと開発のお知らせ");
-        if (key=="gamege" || key=="azupuro") return say("地图与采集","地圖與採集","マップと採集");
+        if (key=="azupuro") return say("地图与采集","地圖與採集","マップと採集");
         if (key=="huginn") return say("装备与输出循环","裝備與輸出循環","装備とローテーション");
         if (key=="ale") return say("材料、关卡与机制","材料、關卡與機制","素材・ステージ・検証");
         if (key=="piglife") return say("奖励、活动与角色","獎勵、活動與角色","報酬・イベント・キャラ");
@@ -102,6 +102,7 @@
     struct SiteTotals {
         std::size_t urls{},ready{},total{},waiting{},details{},parsed{},delayed{};
         std::int64_t checked{},changed{},retry{};
+        bool offline{};
         int added{},edited{},removed{};
     };
     SiteTotals SiteInfo(string_view key) const {
@@ -121,6 +122,7 @@
                 continue;
             }
             ++info.total;
+            if (!state.edition && data.matches && data.matches->sources.parts[i].edition) info.offline=true;
             if (state.failures) {
                 ++info.waiting;
                 auto next=readings::Due(feed,state);
@@ -128,7 +130,7 @@
             }
             if (state.edition) {
                 ++info.ready;
-                info.urls+=state.edition->pages.size();
+                info.urls+=data.matches?data.matches->counts[i]:state.edition->pages.size();
                 info.checked=std::max(info.checked,state.checked);
                 if (state.edition->changed>info.changed) {
                     info.changed=state.edition->changed;info.added=info.edited=info.removed=0;
@@ -143,6 +145,7 @@
         return info;
     }
     string StatusLabel(const SiteTotals& info) const {
+        if (info.offline) return say("显示 2026-12-29 核对的配队","顯示 2026-12-29 核對的配隊","2026-12-29 確認の編成例");
         if (!info.total) return say("专题收录 · 手动核对","專題收錄 · 手動核對","個別収録・手動確認");
         if (info.waiting) return info.ready ? say("沿用上次目录","沿用上次目錄","前回分を表示") :
             say("等待重试","等待重試","再取得待ち");
@@ -155,7 +158,7 @@
         auto address=string(site.origin)+string(site.landing);
         auto home=SourceAddress(site.key);
         auto path=ArticleURL(address);
-        if (featured && info.ready && data.matches) {
+        if (featured && (info.ready || info.offline) && data.matches) {
             // A site home is not an article. Open its best matching actual
             // record and keep the current list filters for the return path.
             int best=-1;
@@ -217,6 +220,9 @@
         return Credit(label);
     }
     string FactLabel(string_view key) const {
+        if (key.ends_with(" · dps")) return Escape(key.substr(0,key.size()-3))+say("输出","輸出","火力");
+        if (key.ends_with(" · break")) return Escape(key.substr(0,key.size()-5))+say("破韧","破韌","ブレイク");
+        if (key.ends_with(" · support")) return Escape(key.substr(0,key.size()-7))+say("辅助","輔助","サポート");
         if (key=="dex") return say("图鉴序号","圖鑑序號","図鑑番号");
         if (key=="st") return say("阶段","階段","段階");
         if (key=="rar") return say("稀有度","稀有度","レア度");
@@ -228,6 +234,50 @@
         if (key=="partners") return say("推荐搭档","推薦搭檔","おすすめキャラ");
         if (key=="tags") return say("属性与定位","屬性與定位","属性・役割");
         if (key=="stars") return say("星级","星級","レア度");
+        if (key=="factorScore") return say("因子评分","因子評分","因子スコア");
+        if (key=="limits") return say("数量与条件","數量與條件","数量と条件");
+        if (key=="alias") return say("其他名称","其他名稱","別名");
+        if (key=="stageCost") return say("等级与消耗","等級與消耗","レベルと消費");
+        if (key=="stageItems") return say("奖励与掉落","獎勵與掉落","報酬とドロップ");
+        if (key=="regionHeroes") return say("相关角色","相關角色","関連キャラ");
+        if (key=="eggReference") return say("原蛋与参考占比","原蛋與參考占比","入手元の卵と参考割合");
+        if (key=="eventKind") return say("活动类型","活動類型","イベント");
+        if (key=="mount") return say("骑乘","騎乘","騎乗");
+        if (key=="schedule") return say("日程","日程","日程");
+        if (key=="archiveVersion") return say("资料版本","資料版本","掲載版");
+        if (key=="rarity") return say("稀有度","稀有度","レア度");
+        if (key=="category") return say("类别","類別","分類");
+        if (key=="combatRole") return say("实战定位","實戰定位","戦闘タイプ");
+        if (key=="weapon") return say("武器","武器","武器");
+        if (key=="faction") return say("阵营","陣營","所属");
+        if (key=="race") return say("种族","種族","種族");
+        if (key=="birthday") return say("生日","生日","誕生日");
+        if (key=="availability") return say("获取类型","取得類型","入手区分");
+        if (key=="release") return say("首次登场","首次登場","初登場");
+        if (key=="releaseVersion") return say("首发版本","首發版本","登場バージョン");
+        if (key=="skills") return say("技能","技能","スキル");
+        if (key=="constellation") return say("星赐","星賜","星の祝福");
+        if (key=="line") return say("系谱","系譜","系統");
+        if (key=="height") return say("身高","身高","身長");
+        if (key=="job") return say("家园工作","家園工作","ホーム作業");
+        if (key=="loot") return say("掉落","掉落","ドロップ");
+        if (key=="traits") return say("特性","特性","特性");
+        if (key=="areaCount") return say("区域与点位数","區域與點位數","地域と地点数");
+        if (key=="base") return say("初始属性","初始屬性","初期値");
+        if (key=="set") return say("套装","套裝","セット");
+        if (key=="levelLimit") return say("等级上限","等級上限","上限レベル");
+        if (key=="profession") return say("职业","職業","職業");
+        if (key=="affixes") return say("词条","詞條","追加効果");
+        if (key=="dish") return say("料理用途","料理用途","料理の用途");
+        if (key=="satiety") return say("奇波饱食度","奇波飽食度","キボ満腹度");
+        if (key=="obtain") return say("获取途径","取得途徑","入手方法");
+        if (key=="catalogId") return say("资料编号","資料編號","資料番号");
+        if (key=="slot") return say("部位","部位","部位");
+        if (key=="attribute") return say("属性","属性","属性");
+        if (key=="growth") return say("成长阶段","成長階段","成長段階");
+        if (key=="size") return say("体型","體型","サイズ");
+        if (key=="grade") return say("品级","品級","グレード");
+        if (key=="evolves") return say("下一形态","下一形態","次の進化");
         return Escape(key);
     }
     string SourceChip(const readings::Link& link,bool shortLabel=false) const {
@@ -267,17 +317,26 @@
             }
             auto word=value.substr(0,end);
             auto times=word.find("×");
-            auto name=word.substr(0,times);
+            auto name=readings::Trim(word.substr(0,times));
             auto object=index.names.find(name);
-            auto* match=people ? scoped("hero",name) : field=="奇波" ? scoped("kibo",name) :
-                object!=index.names.end()?object->second:nullptr;
+            auto type=people?"hero":field=="奇波" || field=="evolves"?"kibo":
+                field=="loot" || field=="stageItems"?"item":field=="eggReference"?"egg":"";
+            auto* match=*type ? scoped(type,name) : object!=index.names.end()?object->second:nullptr;
             auto dest=match ? LocalTarget(*match) : ""s;
-            if (people && (name=="星临者" || name=="星臨者")) {
+            if (dest.empty() && *type) {
+                auto target=index.glossary.find({type,name});
+                if (target!=index.glossary.end() && target->second) {
+                    auto* article=target->second;
+                    auto url=string(article->site->origin)+article->page->path;
+                    if (to_string(ArticleNumber(url))!=f.reference) dest=ArticleURL(url);
+                }
+            }
+            if (people && (name=="星临者" || name=="星臨者" || name=="Starborn")) {
                 out+=Choice(SearchFor("hero",string(name)),Escape(name),false);
                 if (count<3) { team[count++]=199001; avatar=true; }
             } else if (!dest.empty()) {
                 out+=Choice(dest,Escape(name),false);
-                if (match->book=="hero" && count<3) team[count++]=match->id;
+                if (match && match->book=="hero" && count<3) team[count++]=match->id;
                 if (times!=string_view::npos) out+=Escape(word.substr(times));
             } else {
                 if (name=="星临者" || name=="星臨者") {
@@ -300,10 +359,56 @@
         }
         return out;
     }
+    string ReadingPeriod(const readings::Note& note,bool compact) const {
+        std::int64_t start{},end{};
+        for (const auto& [key,val]:note.fields) {
+            if (key=="eventStart") start=readings::EventTime(val);
+            else if (key=="eventEnd") end=readings::EventTime(val);
+        }
+        if (!start || end<=start) return {};
+        using namespace std::chrono;
+        const auto now=duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+        string line;
+        if (now>=end) line=say("已结束","已結束","終了");
+        else {
+            const bool running=now>=start;
+            auto remaining=(running?end:start)-now;
+            line=running?say("剩余 ","剩餘 ","残り "):say("距开始 ","距開始 ","開始まで ");
+            if (remaining>=86400) line+=to_string(remaining/86400)+say(" 天 "," 天 "," 日 ");
+            if (remaining>=3600) line+=to_string(remaining/3600%24)+say(" 小时"," 小時"," 時間");
+            else line+=to_string((remaining+59)/60)+say(" 分钟"," 分鐘"," 分");
+        }
+        if (compact) return line+" · "+SourceTime(now<start?start:end);
+        return Summary(say("活动时间","活動時間","開催時間"),Escape(line)+"<br>"+SourceTime(start)+"<br>— "+SourceTime(end));
+    }
+    string EventList(const readings::Link& entry) const {
+        if (!data.matches || entry.site->key!="handbook" || !entry.page->path.ends_with("events/")) return {};
+        string rows;
+        for (const auto& [title,range]:entry.note->fields) {
+            auto address=Escape(title),dates=Escape(range);
+            for (const auto& link:data.matches->links) {
+                if (link.site!=entry.site || !link.note || link.note->title!=title ||
+                    !link.page->path.starts_with(entry.page->path) || link.page==entry.page) continue;
+                address=Choice(ArticleURL(string(entry.site->origin)+link.page->path),address+"&nbsp;→",false);
+                auto clock=ReadingPeriod(*link.note,true);
+                if (!clock.empty()) {
+                    auto sep=clock.find(" · ");
+                    if (sep==string::npos) dates=Escape(clock);
+                    else dates="<b>"+Escape(clock.substr(0,sep))+"</b><time>"+Escape(clock.substr(sep+4))+"</time>";
+                }
+                break;
+            }
+            rows+=Summary(address,dates);
+        }
+        return "<dl class=\"atlas-facts source-facts calendar-facts\">"+rows+"</dl>";
+    }
     string NoteFields(const readings::Note& note) const {
         if (note.fields.empty()) return {};
-        string fields;
-        for (const auto& [key,value]:note.fields) fields+=Summary(FactLabel(key),FieldLinks(value,key));
+        string fields=ReadingPeriod(note,false);
+        for (const auto& [key,value]:note.fields) {
+            if (key=="eventStart" || key=="eventEnd") continue;
+            fields+=Summary(FactLabel(key),FieldLinks(value,key));
+        }
         return "<dl class=\"atlas-facts source-facts\">"+fields+"</dl>";
     }
     const readings::Link* Preferred(const readings::Object& subject,string_view publisher) const {
@@ -317,14 +422,16 @@
         return best;
     }
     string Comparison(const readings::Object& subject) const {
-        if (subject.book!="kibo") return {};
+        if (!readings::One(subject.book,{"kibo","hero","gear","anima","item","factor","egg"})) return {};
         string content;
-        for (auto site:{"hub","dex","owl","archive"}) {
+        for (auto site:{"hub","dex","owl","archive","handbook","wiki","azupuro","meta","azuwiki","bwiki"}) {
             auto* row=Preferred(subject,site);
             if (!row || row->note->fields.empty()) continue;
             content+="<section><h4>"+Escape(row->note->title)+"</h4>"+Original(*row)+NoteFields(*row->note)+"</section>";
         }
         if (content.empty()) return {};
+        if (subject.book!="kibo") return "<details class=reading-compare><summary>"+
+            say("各家资料对照","各家資料對照","各サイトの資料を比較")+"</summary><div>"+content+"</div></details>";
         return "<section class=reading-compare><h3>"+say("战斗、家园与骑乘","戰鬥、家園與騎乘","戦闘・ホーム・騎乗")+
             "</h3><div>"+content+"</div><nav class=atlas-links>"+
             RelatedPlans(subject.id)+Locate("kibo",subject.id)+"</nav></section>";
@@ -372,6 +479,19 @@
                 say("查看全部资料","查看所有資料","全ての資料を表示")+" →",false)+"</details>";
     }
 
+    string ReadingComparisons(const readings::Link& origin) const {
+        if (!data.matches || origin.object || !origin.note) return {};
+        string links;
+        for (auto& alt:data.matches->links) {
+            if (&alt==&origin || alt.group!=origin.group || !alt.note) continue;
+            auto target=ArticleURL(string(alt.site->origin)+alt.page->path);
+            auto label=Escape(alt.note->title)+" · "+Escape(alt.site->name)+" "+LanguageName(alt.page->language);
+            links+=Choice(target,label,false);
+        }
+        if (links.empty()) return {};
+        return "<section class=reading-elsewhere><h3>"+say("同名资料","同名資料","同名の資料")+
+            "</h3><nav class=atlas-links>"+links+"</nav></section>";
+    }
     string LocalTarget(const readings::Object& obj) const {
         if (obj.book=="kibo" && !atlas::Find(data.pets,obj.id,f.region)) return {};
         if (obj.book=="reading") return Link("reading",0,"guide",to_string(obj.id));

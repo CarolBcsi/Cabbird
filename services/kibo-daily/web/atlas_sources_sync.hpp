@@ -143,12 +143,15 @@ inline std::filesystem::path Location(std::filesystem::path base,const Feed& fee
     std::replace(name.begin(),name.end(),'/','-');
     return base+=".sources-"+Text(feed.site)+"-"+name+".json";
 }
+inline constexpr std::uintmax_t CacheLimit(const Feed& feed) {
+    return (feed.kind==Kind::Lexicon?10u:3u)*1024*1024;
+}
 inline void LoadFiles(const std::filesystem::path& base,Book& book,std::int64_t now) {
     if (base.empty()) return;
     for (std::size_t i=0;i<book.parts.size();++i) {
         const auto file=Location(base,feeds[i]);
         std::error_code ec;
-        if (std::filesystem::file_size(file,ec)>3*1024*1024 || ec) continue;
+        if (std::filesystem::file_size(file,ec)>CacheLimit(feeds[i]) || ec) continue;
         std::ifstream in(file,std::ios::binary);
         if (in) Restore(feeds[i],book.parts[i],Json::parse(in,nullptr,false),now);
     }
@@ -163,7 +166,7 @@ inline bool Write(const std::filesystem::path& base,const Feed& feed,const Statu
     out.close();
     if (!out || out.fail()) return false;
     std::error_code ec;
-    if (std::filesystem::file_size(tmp,ec)>3*1024*1024 || ec) return false;
+    if (std::filesystem::file_size(tmp,ec)>CacheLimit(feed) || ec) return false;
     std::filesystem::rename(tmp,path,ec);
     return !ec;
 }

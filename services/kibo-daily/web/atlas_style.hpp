@@ -1918,6 +1918,15 @@ R"atlas(
  #post .source-lineup>div .teammate{flex-direction:column;justify-self:center}
  #post .source-lineup>div>a:last-child{grid-column:1/-1;justify-self:center;margin:0}
 }
+)atlas"
+R"atlas(
+#post .atlas .source-facts>div{grid-template-columns:minmax(5.8em,28%) minmax(0,1fr);gap:.7rem}
+#post .atlas .source-facts dt{word-break:normal;text-wrap:balance}
+#post .atlas .source-facts dd a{color:var(--efu-theme);text-underline-offset:.25em}
+#post .atlas .calendar-facts>div{grid-template-columns:minmax(0,1fr) minmax(11.6rem,auto);align-items:center}
+#post .atlas .calendar-facts time{display:block;font-variant-numeric:tabular-nums;font-size:.89em;color:var(--efu-secondtext)}
+#post .atlas .calendar-facts dd b{font-size:.95em;font-weight:540}
+@media(max-width:520px){#post .atlas .calendar-facts>div{display:block;padding:.85em 0}#post .atlas .calendar-facts dt{margin-bottom:.25em;font-size:1.09em}#post .atlas .calendar-facts dd{display:flex;column-gap:.75em;align-items:baseline;flex-wrap:wrap}#post .atlas .calendar-facts time{white-space:nowrap}#post .atlas .source-facts:not(.calendar-facts)>div{grid-template-columns:minmax(4.3em,25%) minmax(0,1fr)}}
 )atlas";
 
 } // namespace kibo::web

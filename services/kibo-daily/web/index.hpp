@@ -356,7 +356,9 @@ class Index {
                 if (stop.stop_requested()) return {};
             }
             allowed=Slow::now()+std::chrono::milliseconds{feed.site=="wikiru"?5200:1800};
-            auto reply=Request(sources::Address(feed).c_str(),8000,4*1024*1024,&state);
+            const bool catalog=feed.kind==sources::Kind::Lexicon;
+            auto reply=Request(sources::Address(feed).c_str(),catalog?20000:8000,
+                (catalog?14u:4u)*1024*1024,&state);
             if (stop.stop_requested()) return {};
             auto* prior=state.edition.get();
             if (!sources::Apply(feed,state,reply,Clock::to_time_t(Clock::now()))) {

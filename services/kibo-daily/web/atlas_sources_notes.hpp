@@ -40,13 +40,15 @@ inline bool Add(const Feed& feed,Edition& out,View url,Note note) {
     const auto& site=*Find(feed.site);
     if (!Starts(url,site.origin) && !Starts(url,"/")) return false;
     Page page{Text(url),{},{}};
-    if (out.pages.size()>=3000 || !ClassifyFeed(feed,page) || !Good(feed,page,note)) return false;
+    if (out.pages.size()>=(feed.kind==Kind::Lexicon?12000u:3000u) || !ClassifyFeed(feed,page) || !Good(feed,page,note)) return false;
     auto [_,added]=out.notes.emplace(page.path,std::move(note));
     if (added) out.pages.push_back(std::move(page));
     return added;
 }
 
 #include "atlas_rosters.inc"
+#include "atlas_lexicon.inc"
+#include "atlas_profiles.inc"
 #include "atlas_features.inc"
 
 inline bool Hub(const Feed& feed,View body,Edition& out) {
@@ -205,11 +207,15 @@ inline bool Stream(const Feed& feed,View body,Edition& out) {
 
 inline bool Contents(const Feed& feed,View body,Edition& out) {
     if (feed.kind==Kind::Map) return Parse(feed,body,out);
-    if (body.size()>2*1024*1024 || body.find("<!ENTITY")!=View::npos ||
-        (feed.kind!=Kind::Stream && feed.kind!=Kind::Wiki && body.find("</html>")==View::npos)) return false;
+    if (feed.kind==Kind::Lexicon) {
+        if (feed.site!="azuwiki" || body.size()>14*1024*1024) return false;
+    } else if (body.size()>2*1024*1024 || body.find("<!ENTITY")!=View::npos ||
+        (feed.kind!=Kind::Stream && feed.site!="wiki" && body.find("</html>")==View::npos)) return false;
     bool parsed=false;
     try {
         switch (feed.kind) {
+        case Kind::Profiles: parsed=notes::Profiles(feed,body,out); break;
+        case Kind::Lexicon: parsed=notes::Lexicon(feed,body,out); break;
         case Kind::Roster: parsed=notes::Roster(feed,body,out); break;
         case Kind::Cards: parsed=notes::Cards(feed,body,out); break;
         case Kind::Feature: parsed=notes::Feature(feed,body,out); break;
