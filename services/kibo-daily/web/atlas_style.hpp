@@ -1291,6 +1291,22 @@ R"atlas(
  #body-wrap #post .atlas .egg-qualities li{display:grid;gap:.4em}
  #post .atlas .egg-qualities li>a{min-height:36px;display:flex;align-items:center}
 }
+)atlas"
+R"atlas(
+#body-wrap #post .atlas :is(.prize-lookup,.prize-lookup label,.prize-next){display:flex;gap:.65em;align-items:center;flex-wrap:wrap;line-height:1.5}
+#body-wrap #post .atlas .prize-lookup{margin-block:.95rem}
+#body-wrap #post .atlas .prize-lookup input{border:1px solid var(--rule);border-radius:10px;padding:.5rem .68rem;color:inherit;background:var(--wash);width:7.25em;min-height:44px;font:inherit}
+#body-wrap #post .atlas .prize-lookup button{padding:.46rem .9rem;border-radius:2rem;min-height:44px;background:var(--accent-ink);color:var(--efu-card-bg)}
+#body-wrap #post .atlas .prize-next{margin-block:.5rem;padding:.9rem 0 1rem;background:linear-gradient(92deg,transparent,var(--wash));border-block:1px solid var(--rule)}
+#post .atlas .prize-next b{font-size:1.34em;color:var(--accent-ink)}
+#post .atlas .prize-next strong{font-size:1.04em;margin-left:auto}
+#body-wrap #post .atlas .prize-map{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr));column-gap:1.75rem;font-variant-numeric:tabular-nums}
+#post .atlas .prize-map>div{display:flex;align-items:center;justify-content:space-between;gap:.75em;padding:.65rem .15rem;margin:0;border-bottom:1px dotted var(--rule);line-height:1.5}
+#post .atlas .prize-map dt{font-weight:600;white-space:nowrap}
+#post .atlas .prize-map dd{margin:0;text-align:right;font-size:.91em;text-wrap:balance}
+#post .atlas .prize-map .next{color:var(--accent-ink);background:var(--wash)}
+#body-wrap #post .atlas .badge-jumps{margin-block:1.25rem}
+@media(max-width:620px){#body-wrap #post .atlas .prize-next strong{margin:0;flex-basis:100%}}
 )atlas";
 
 } // namespace kibo::web

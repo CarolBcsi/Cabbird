@@ -224,6 +224,7 @@
         string out="<details class=atlas-skill><summary>"+say("核对各站收录与版本","核對各站收錄與版本","各サイトの収録範囲を比較")+
             "</summary><nav class=atlas-links>";
         string count=reference.archived ? " "+to_string(reference.archived) : ""s;
+        out+=Outbound("https://nod.wiki/zh-cn/azur-promilia/wiki?az=world-achievement","Nod Wiki ↗");
         out+=Outbound(string(archive),"星原档案室"+count+" ↗")+Outbound(string(archiveJP),"星原資料室 · 日本語 ↗");
         constexpr std::array names{"蓝色星原 Wiki","藍色星原 Wiki","Hideout Guides"};
         for (std::size_t i=0;i<links.size();++i) {
@@ -239,19 +240,130 @@
     string Milestones(int points) const {
         const auto& book=data.honors.guides;
         auto guide=book[lang==1 ? 1 : lang==3 ? 2 : 0];
-        if (!guide) return {};
-        auto& rewards=guide->rewards;
-        string out="<details class=atlas-skill id=milestones"+string(guide->rewards.contains(web::library::detail::Positive(query))?" open":"")+
-            "><summary>"+say("累计点数奖励","累計點數獎勵","累計ポイント報酬")+" · "+to_string(rewards.size())+"</summary><p class=atlas-meta>"+
-            say("以下为外站列出的奖励档，实际领取以当前版本为准。",
-                "以下為攻略站列出的獎勵，實際領取以目前版本為準。","攻略サイト記載の参考情報です。報酬名は中国語原文です。")+
-            "</p><dl class=atlas-facts>";
-        for (auto& [pt,items]:rewards) out+=Summary(to_string(pt)+say(" 点"," 點"," pt"),Escape(items));
+        const auto* v=Growth();
+        std::map<int,string> rewards;
+        if (guide && lang!=2) rewards=guide->rewards;
+        const bool published=v && !v->prizes.empty();
+        if (published) for (const auto& [threshold,items]:v->prizes) {
+            if (lang==3 && rewards.contains(threshold)) continue;
+            string names;
+            for (const auto& [_,item]:items)
+                names+=(names.empty() ? "" : " · "s)+Ink(item.first)+" ×"+Format(item.second);
+            rewards[threshold]=names;
+        }
+        if (rewards.empty() && guide) rewards=guide->rewards;
+        if (rewards.empty()) return {};
+        const int value=f.achievementPoints;
+        const auto unit=say(" 点"," 點"," pt");
+        const auto selected=library::detail::Positive(query);
+        const auto next=rewards.upper_bound(value);
+        const bool checked=value>=0;
+        string out="<details class=\"atlas-skill honor-plan\" id=milestones"+
+            string(checked || rewards.contains(selected) ? " open" : "")+"><summary>"+
+            say("按成就点查下一档奖励","按成就點查下一檔獎勵","次のポイント報酬を調べる")+
+            " · "+to_string(rewards.size())+"</summary>";
+        out+="<form method=get class=prize-lookup action=\"/atlas#milestones\">"+
+            Hidden("region",f.region)+Hidden("book","achieve")+Hidden("edition",language)+Hidden("lang",f.language);
+        if (!f.theme.empty()) out+=Hidden("theme",f.theme);
+        if (f.period!=7) out+=Hidden("period",to_string(f.period));
+        if (!f.day.empty()) out+=Hidden("day",f.day);
+        if (f.demo) out+=Hidden("demo","1");
+        if (!f.q.empty()) out+=Hidden("q",f.q);
+        if (f.page>1) out+=Hidden("page",to_string(f.page));
+        out+="<label>"+say("当前成就点","目前成就點","現在の実績ポイント")+
+            "<input name=points type=number min=0 max=1000000 required inputmode=numeric value=\""+
+            (checked ? to_string(value) : ""s)+"\"></label><button type=submit>"+say("查看","查看","確認")+"</button>";
+        if (checked) {
+            auto reset=f;reset.achievementPoints=-1;
+            out+=Choice(AtlasUrl(reset,"achieve",0,true),say("清空","清空","クリア"),false);
+        }
+        out+="</form>";
+        if (checked) {
+            out+="<div class=prize-next role=status>";
+            if (next==rewards.end())
+                out+=say("已达到资料中的最高档","已達到資料中的最高檔","掲載された最高ラインに到達")+" · "+
+                    Format(rewards.rbegin()->first)+unit;
+            else out+=say("还差 ","還差 ","あと ")+"<b>"+Format(next->first-value)+unit+"</b> · "+
+                Format(next->first)+unit+"<strong>"+Escape(next->second)+"</strong>";
+            out+="</div>";
+        }
+        out+="<p class=atlas-meta>"+(published && lang!=3 ? SheetName("table") :
+            (lang==3 ? "Hideout Guides"s : "蓝色星原 Wiki"s))+" · "+
+            say("按成就点对照奖励，未读取领取记录。","按成就點對照獎勵，未讀取領取紀錄。",
+                "ポイントに応じた参考報酬です。受け取り履歴は参照しません。")+"</p>";
+        if (rewards.rbegin()->first>points) out+="<p class=atlas-meta>"+
+            say("最高奖励档高于目前收录条目的点数合计。","最高獎勵高於目前收錄條目的點數合計。",
+                "最高報酬には収録実績の合計より多くのポイントが必要です。")+"</p>";
+        out+="<dl class=prize-map>";
+        for (const auto& [pt,items]:rewards) {
+            const bool hot=checked ? next!=rewards.end() && pt==next->first : pt==selected;
+            out+=string(hot ? "<div class=next>" : "<div>")+"<dt>"+Format(pt)+unit+"</dt><dd>"+Escape(items)+"</dd></div>";
+        }
         out+="</dl>";
-        if (!rewards.empty() && rewards.rbegin()->first>points)
-            out+="<p>"+say("资料中的最高奖励档高于当前收录条目的点数合计。","資料中的最高獎勵高於目前收錄條目的點數合計。",
-                "掲載中の最高報酬には、収録実績の合計より多くのポイントが必要です。")+"</p>";
+        if (published) out+="<nav class=atlas-links>"+Outbound("https://github.com/X-Zero-L/AzurPromiliaData/blob/main/"+
+            string(Japanese() ? "JP":"CN")+"/tables/achievement_award.json",say("核对各档奖励","核對各檔獎勵","報酬一覧の出典")+" ↗")+"</nav>";
         return out+"</details>";
+    }
+    string BadgeRelations(int id) const {
+        // Use the Chinese objective only to join languages on the same
+        // published ID. Visible titles still come from the selected edition.
+        const auto& cn=data.growth.volumes[0];
+        if (!cn || !cn->badges.contains(id)) return {};
+        const auto& text=cn->badges.at(id).objective;
+        auto has=[&](string_view token){return text.find(token)!=string::npos;};
+        string choices,subjects;
+        for (auto& job:workTitles) if (has(string(job.cn)+"工种评分")) {
+            if (const auto* r=JobRecord(job.id))
+                choices+=Choice(Link("work",0,"guide",r->key),say(job.cn,job.tw,job.ja)+" · "+Label("work"),false);
+            choices+=Choice(AtlasUrl(f,"talent"),Label("talent"),false);
+            subjects+="<details class=atlas-skill><summary>"+
+                say("看获取时的工种评分","查看取得時的工種評分","入手時の作業スコアを見る")+
+                " · "+say(job.cn,job.tw,job.ja)+"</summary>"+LaborRoutes(f,0,job.id)+"</details>";
+        }
+        if (id/10000==402 || id/10000==501 || id/10000==503 || id/10000==104) {
+            std::map<string,int> names;
+            for (const auto& pet:atlas::All(data.pets,f.region)) {
+                auto name=atlas::Title(data.pets,pet,f.region,"zh-CN");
+                if (name.size()<6 || !has(name)) continue;
+                if (!names.emplace(name,pet.id).second) names[name]=0;
+            }
+            for (const auto& [name,pet]:names) if (pet) {
+                const bool nested=std::any_of(names.begin(),names.end(),[&](const auto& other){
+                    return other.first!=name && other.first.find(name)!=string::npos;
+                });
+                if (!nested) choices+=PetAnchor(pet,false);
+            }
+        }
+        if (has("使用") || has("携带") || has("角色")) {
+            for (auto& c:web::heroes::List(data.heroes,false,"zh-CN",{},"cn")) {
+                if (c.name.size()<6 || !has(c.name)) continue;
+                auto title=Ink(c.name);
+                for (auto& other:web::heroes::List(data.heroes,false,language,{},f.region))
+                    if (other.id==c.id) {title=other.name;break;}
+                choices+=Choice(AtlasUrl(f,"hero",c.id),Escape(title),false);
+            }
+        }
+        auto link=[&](string_view key){choices+=Choice(AtlasUrl(f,key),Label(key),false);};
+        if (has("阅读") || has("书籍")) link("reading");
+        if (has("装备") || has("武器")) link("gear");
+        if (has("派驻") || has("工种评分")) link("home");
+        if (has("交易站") || has("出售") || has("卖出")) link("trade");
+        if (has("孵化") || has("奇波蛋")) link("egg");
+        if (has("料理") || has("烹饪")) link("food");
+        if (has("制作") || has("制造") || has("打造") || has("建筑")) link("farm");
+        if (has("收集") || has("采集") || has("野外") || has("挖掘")) link("field");
+        if (has("因子")) link("factor");
+        if (has("升级") || has("升至")) link("study");
+        if (has("编队")) link("team");
+        if (has("通关") || has("挑战")) link("stage");
+        if (has("星结") && has("奇波") && choices.empty()) link("kibo");
+        if (has("失手击倒") || has("星结") || has("孵化")) {
+            const bool hatched=has("孵化"),down=has("失手击倒");
+            auto next=TopicFilter(f,hatched?-5:down?7:-2);
+            choices+=Choice(Url(next,"view"),say("玩家实测","玩家實測","投稿集計")+" · "+SourceName(next),false);
+        }
+        if (choices.empty()) return {};
+        return "<nav class=\"atlas-links badge-jumps\">"+choices+"</nav>"+subjects;
     }
     string BadgeHint(int id) const {
         if (lang>=2) return {};
@@ -318,7 +430,7 @@
                 out+=Outbound(string(web::honors::links[ref]),lang==3?"Hideout Guides ↗":"Wiki ↗");
             }
             out+="</nav></div></section>";
-            return out+BadgeHint(f.entry)+BadgeSource();
+            return out+BadgeRelations(f.entry)+BadgeHint(f.entry)+BadgeSource();
         }
         std::vector<Card> rows;
         std::map<string,std::pair<int,int>> totals;

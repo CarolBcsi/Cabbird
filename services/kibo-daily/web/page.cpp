@@ -424,6 +424,7 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
     if (f.period!=7) url+="&amp;period="+to_string(f.period);
     if (!f.day.empty()) url+="&amp;day="+Encode(f.day);
     if (f.demo) url+="&amp;demo=1";
+    if (book=="achieve" && f.achievementPoints>=0) url+="&amp;points="+to_string(f.achievementPoints);
     if (book=="egg" && id>0 && id==f.egg && f.source==-5) {
         url+="&amp;source=-5&amp;egg="+to_string(id);
         if (f.species) url+="&amp;species="+to_string(f.species);

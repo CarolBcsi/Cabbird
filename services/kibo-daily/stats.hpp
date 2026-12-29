@@ -45,6 +45,7 @@ struct Filter {
     std::string book, edition, collection, reference;
     bool dexGuides{}; // Supplementary traditional Chinese edition of the public guides.
     int studyFrom{},studyTo{},studyEarned{};
+    int achievementPoints{-1}; // optional comparison against published milestones
     int atlasPick{}; // 1-based position in a paged list, negative for cross-category search.
     int entry{};
     bool notices{}; // Community bulletin page, never an observation source.

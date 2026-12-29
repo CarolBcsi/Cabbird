@@ -147,6 +147,7 @@ struct AtlasView {
         if (f.period!=7) out+=Hidden("period",to_string(f.period));
         if (!f.day.empty()) out+=Hidden("day",f.day);
         if (f.language=="zh-CN" && (f.edition=="zh-TW" || f.edition=="ja-JP")) out+=Hidden("lang",f.language);
+        if (f.achievementPoints>=0) out+=Hidden("points",to_string(f.achievementPoints));
         if (Strategy() && f.entry) out+=Hidden("entry",to_string(f.entry));
         if (Strategy() && SourceNumber()==4) out+=Hidden("via","dex");
         if (!f.collection.empty()) out+=Hidden("list",f.collection);

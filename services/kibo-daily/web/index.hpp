@@ -117,7 +117,7 @@ class Index {
     Clock::time_point next_{}, newsNext_{}, checked_{}, newsChecked_{};
     Clock::time_point codesNext_{};
     Clock::time_point fieldNext_{};
-    bool requested_{}, newsRequested_{}, codesRequested_{}, fieldRequested_{};
+    bool requested_{}, newsRequested_{}, codesRequested_{}, fieldRequested_{}, detailsRequested_{};
     std::jthread worker_;
 
     void Read() {
@@ -208,6 +208,8 @@ class Index {
             current_ = std::move(d);
             if (complete && checked_<=Clock::now() && cache.contains("subjects") && cache.contains("animaIcons"))
                 next_=checked_+Hours{24};
+            if (next_>Clock::now())
+                detailsRequested_=MissingDetails(*current_,false) || MissingDetails(*current_,true);
         } catch (const Value::exception&) {}
     }
 
@@ -251,18 +253,22 @@ class Index {
 
     void Update(std::stop_token stop) {
         std::unique_lock lock(mutex_);
-        while (event_.wait(lock, stop, [&] { return requested_ || newsRequested_ || codesRequested_ || fieldRequested_; })) {
+        while (event_.wait(lock, stop, [&] { return requested_ || newsRequested_ || codesRequested_ || fieldRequested_ || detailsRequested_; })) {
             const bool news=newsRequested_;
             const bool gifts=codesRequested_;
             codesRequested_=false;
             if (news) newsRequested_=false;
             const bool full=!news && !gifts && requested_;
             if (full) requested_=false;
+            const bool details=detailsRequested_ && !full;
+            detailsRequested_=false;
             if (!news && !gifts) fieldRequested_=false;
             auto previous = current_;
             lock.unlock();
             try {
                 auto next = std::make_shared<Directory>(*previous);
+                if (details) for (const bool jp:{true,false})
+                    if (MissingDetails(*next,jp)) RefreshTables(*next,jp,Fetch,stop);
                 if (gifts) codes::Refresh(next->codes,Fetch,stop);
                 if (news) {
                     const bool jp=UpdateNewsJP(*next,Fetch(jpNewsList));
@@ -308,7 +314,7 @@ class Index {
                     };
                     RefreshCatalog(*next,catalogFetch,stop,checkpoint);
                     checked_=Clock::now();
-                } else if (!gifts) {
+                } else if (!gifts && !details) {
                     RefreshField(*next,Fetch,stop);
                 }
                 if (stop.stop_requested()) return;

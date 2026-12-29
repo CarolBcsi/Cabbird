@@ -386,7 +386,7 @@ int Run() {
         for (const auto& [name, value] : params) {
             if (params.count(name) != 1 || (name != "book" && name != "entry" && name != "edition" &&
                 name != "list" && name != "ref" && name != "pick" && name != "via" &&
-                name != "lv" && name != "target" && name != "earned" &&
+                name != "lv" && name != "target" && name != "earned" && name != "points" &&
                 name != "day" && name != "period" && name != "demo" &&
                 name != "source" && name != "species" && name != "egg" && name != "affix" &&
                 name != "region" && name != "theme" && name != "lang" && name != "page" && name != "q"))
@@ -441,6 +441,12 @@ int Run() {
                 progress=ParseNumber(req.get_param_value("earned"),0,10000000);
             params.erase("lv");params.erase("target");params.erase("earned");
         }
+        int achievementPoints=-1;
+        if (params.count("points")) {
+            if (book!="achieve") throw InvalidRequest{};
+            achievementPoints=ParseNumber(req.get_param_value("points"),0,1000000);
+            params.erase("points");
+        }
         params.erase("list");
         params.erase("ref");
         params.erase("book");
@@ -457,6 +463,7 @@ int Run() {
         f.book = book;
         f.entry = entry;
         f.atlasPick=pick;
+        f.achievementPoints=achievementPoints;
         f.studyFrom=level;f.studyTo=goal;f.studyEarned=progress;
         f.dexGuides=dex;
         f.edition = edition.empty() && req.has_param("lang") ? f.language : edition;
@@ -470,7 +477,7 @@ int Run() {
 #endif
         res.set_header("Content-Security-Policy", pagePolicy);
         res.set_header("Referrer-Policy", "no-referrer");
-        web::Report(req, res, f.q.empty() && f.reference.empty(), RenderAtlas(f), "text/html; charset=utf-8");
+        web::Report(req, res, f.q.empty() && f.reference.empty() && f.achievementPoints<0, RenderAtlas(f), "text/html; charset=utf-8");
     });
     server.Get("/v2/notices",noticePage);
     auto dashboard = [&](const Request& req, Response& res) {

@@ -33,6 +33,8 @@ struct Outfit {
 struct Volume {
     std::map<int,Pet> pets;
     std::map<int,Badge> badges;
+    // Points -> currency namespace ID -> (published name, count).
+    std::map<int,std::map<int,std::pair<Text,int>>> prizes;
     std::map<int,std::vector<Outfit>> outfits;
 };
 struct Book {
@@ -57,7 +59,9 @@ inline void to_json(Json& j,const Outfit& o) { j=Json::array({o.name,o.level,o.g
 inline void from_json(const Json& j,Outfit& o) {
     j.at(0).get_to(o.name);j.at(1).get_to(o.level);j.at(2).get_to(o.gear);
 }
+inline bool ValidPrizes(const Volume&);
 inline bool Sane(const Volume& v) {
+    if (!ValidPrizes(v)) return false;
     if (v.pets.size()<200 || v.pets.size()>4096 || v.badges.size()<400 || v.badges.size()>8192 ||
         v.outfits.size()<20 || v.outfits.size()>512) return false;
     auto valid=[](int n){return n>0 && n<=999999999;};
@@ -91,6 +95,37 @@ inline bool Each(View raw,Function fn) {
         raw.remove_prefix(at+1);
     }
     return true;
+}
+
+inline bool ValidPrizes(const Volume& v) {
+    if (v.prizes.empty()) return true; // older caches, supplemented in the background
+    if (v.prizes.size()<12 || v.prizes.size()>128) return false;
+    for (const auto& [points,items]:v.prizes) {
+        if (points<=0 || points>1000000 || items.empty() || items.size()>16) return false;
+        for (const auto& [id,item]:items)
+            if (id<=0 || id>999999999 || !Label(item.first) || item.second<=0 || item.second>999999999)
+                return false;
+    }
+    return true;
+}
+inline bool ReadPrizes(Volume& volume,const Json& awards,const Json& currencies,const char* lang) {
+    std::map<int,Text> labels;
+    for (auto& r:currencies.at("rows"))
+        labels.emplace(Number(r.at("id")),LabelAt(currencies.at("texts").at(lang),r.at("name")));
+    for (auto& r:awards.at("rows")) {
+        const auto threshold=Number(r.at("achiPoint"));
+        if (threshold<=0 || volume.prizes.contains(threshold)) return false;
+        auto& set=volume.prizes[threshold];
+        if (!Each(String(r.at("reward")),[&](View term) {
+            if (!term.starts_with("10#")) return false;
+            term.remove_prefix(3);
+            auto hash=term.find('#');
+            if (hash==term.npos) return false;
+            auto id=Positive(term.substr(0,hash)),n=Positive(term.substr(hash+1));
+            return n && labels.contains(id) && set.emplace(id,std::pair{labels.at(id),n}).second;
+        })) return false;
+    }
+    return !volume.prizes.empty() && ValidPrizes(volume);
 }
 
 template<class Fetch>
@@ -153,6 +188,7 @@ inline bool Update(Book& book,bool jp,Fetch&& fetch,std::stop_token stop) {
         }
         if (stop.stop_requested()) return false;
         {
+            if (!ReadPrizes(*fresh,table("achievement_award"),table("currency"),lang)) return false;
             const auto groups=table("achievement_group"),badges=table("achievement");
             std::map<int,std::pair<int,Text>> labels;
             for (const auto& row:groups.at("rows")) {
@@ -191,7 +227,7 @@ inline bool Update(Book& book,bool jp,Fetch&& fetch,std::stop_token stop) {
 inline Json Save(const Book& book) {
     auto x=Json::array();
     for (const auto& entry:book.volumes)
-        x.push_back(entry ? Json::array({entry->pets,entry->badges,entry->outfits}) : Json{});
+        x.push_back(entry ? Json::array({entry->pets,entry->badges,entry->outfits,entry->prizes}) : Json{});
     return x;
 }
 inline bool Restore(Book& book,const Json& source) {
@@ -205,6 +241,7 @@ inline bool Restore(Book& book,const Json& source) {
             j.at(0).get_to(row->pets);
             j.at(1).get_to(row->badges);
             j.at(2).get_to(row->outfits);
+            if (j.size()>3) j.at(3).get_to(row->prizes);
             if (!Sane(*row)) return false;
             restored.volumes[jp]=std::move(row);
         }

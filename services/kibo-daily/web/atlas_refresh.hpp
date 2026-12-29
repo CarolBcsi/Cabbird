@@ -73,6 +73,50 @@ inline int TableVersion(std::string_view input,std::string_view region) {
     } catch (const Value::exception&) { return 0; }
 }
 
+inline bool MissingDetails(const Directory& d,bool jp) {
+    const auto& eggs=d.library.game[jp][library::Egg];
+    const auto& growths=d.growth.volumes[jp];
+    return !eggs || !eggs->hatch || !growths || growths->prizes.empty();
+}
+
+// Add newly supported details to a still-current volume without repeating
+// the full crawl. The original snapshot remains readable until validated.
+template<class Load>
+inline bool ExtendDetails(Directory& d,bool jp,Load& load) {
+    auto& eggs=d.library.game[jp][library::Egg];
+    auto& growths=d.growth.volumes[jp];
+    if (!eggs || !growths) return false;
+    auto get=[&](std::string_view key) {return atlas::detail::Table(load(key),key);};
+    const auto* lang=jp ? "ja-JP" : "zh-CN";
+    try {
+        if (!eggs->hatch) {
+            auto copy=std::make_shared<library::Source>(*eggs);
+            const auto data=get("pet_egg");
+            if (data.at("rows").size()!=copy->rows.size()) return false;
+            for (auto& r:data.at("rows")) {
+                const int id=atlas::detail::Number(r.at("id"));
+                auto it=copy->rows.find(id);
+                if (it==copy->rows.end()) return false;
+                const auto& labels=data.at("texts").at(lang);
+                if (library::detail::LabelAt(labels,r.at("name"))!=it->second.name) return false;
+                it->second.effect=library::detail::LabelAt(labels,r.at("desc"));
+                if (!library::detail::Valid(it->second)) return false;
+            }
+            if (!library::detail::EggPools(*copy,data,get("egg_poolitem"),get("egg_pooltype"),get("egg_affix"),lang))
+                return false;
+            for (const auto& [id,row]:copy->rows)
+                if (row.pool!=eggs->rows.at(id).pool) return false;
+            eggs=std::move(copy);
+        }
+        if (growths->prizes.empty()) {
+            auto copy=std::make_shared<growth::Volume>(*growths);
+            if (!growth::ReadPrizes(*copy,get("achievement_award"),get("currency"),lang)) return false;
+            growths=std::move(copy);
+        }
+    } catch (const Value::exception&) { return false; }
+    return true;
+}
+
 // Tables form one coherent revision per region. Keep cold-start labels even
 // when one independent module is missing. On subsequent updates, don't
 // replace a complete revision with a mixture of older and newer tables.
@@ -84,10 +128,10 @@ inline void RefreshTables(Directory& d,bool japanese,Fetcher& fetch,std::stop_to
     const auto& revision=d.revisions[japanese];
     const auto now=codes::detail::Now();
     const auto version=TableVersion(fetch((base+"version.json").c_str(),4000L,4096),dir);
-    const auto& eggs=d.library.game[japanese][library::Egg];
-    if (stop.stop_requested() || version<revision.version ||
-        (version>0 && eggs && eggs->hatch && revision.version==version && now>=revision.downloaded &&
-         now-revision.downloaded<7*86400)) return;
+    if (stop.stop_requested() || version<revision.version) return;
+    const bool same=version>0 && revision.version==version && now>=revision.downloaded &&
+                    now-revision.downloaded<7*86400;
+    if (same && !MissingDetails(d,japanese)) return;
 
     auto load=[&](std::string_view table) {
         if (stop.stop_requested()) return std::string{};
@@ -96,6 +140,14 @@ inline void RefreshTables(Directory& d,bool japanese,Fetcher& fetch,std::stop_to
         return fetch(url.c_str(),large ? 18000L : 9000L,(large ? 10 : 3)*1024*1024);
     };
     Directory next=d;
+    if (same) {
+        const bool ok=ExtendDetails(next,japanese,load);
+        if (!stop.stop_requested() && TableVersion(fetch((base+"version.json").c_str(),4000L,4096),dir)==version) {
+            d=std::move(next);
+            std::cerr<<"Catalog "<<dir<<(ok ? ": added egg pools and rewards.\n" : ": retaining unavailable details.\n");
+        }
+        return;
+    }
     const auto pet=load("pet"),hero=load("hero"),soul=load("soulessence"),egg=load("pet_egg");
     const auto skill=load("skill"),items=load("common_item");
     // Shared dictionary bodies are held only for this region. Both

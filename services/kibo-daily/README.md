@@ -372,7 +372,7 @@ cmp "$work/source.verify" "$work/target.verify"
 
 入口 `/atlas?region=jp&book=achieve&edition=zh-CN` 以中文查看日服入口的资料。切换顶部语言或图鉴语言都会重新选择对应的资料正文，保留统计服区。资料来源与服务器不同会显示对照说明。繁中优先用原文和繁中攻略名称，缺少的简中字段通过 [OpenCC](https://github.com/BYVoid/OpenCC) 转写。Linux 正式镜像链接 libopencc，Windows 本机预览可用系统转换。转写可能与游戏用词不同。数字和标识符不做文字转换。
 
-成就页分列项数、分值和奖励。与[星原档案室](https://promilia.wiki/achievement)、[简中](https://yuanaruru.com/azur-promilia-wiki/zh-cn/systems/achievements/)和[繁中](https://yuanaruru.com/azur-promilia-wiki/systems/achievements/)攻略、[英文攻略](https://hideoutguides.com/games/azur-promilia/achievements)核对。各站同一条目共用一个入口。不同版本的额外条目保留，奖励最高档可能超过已知条目的点数之和。站点不读取玩家的成就或兑奖记录。
+成就页分列项数、分值和奖励。与[星原档案室](https://promilia.wiki/achievement)、[简中](https://yuanaruru.com/azur-promilia-wiki/zh-cn/systems/achievements/)和[繁中](https://yuanaruru.com/azur-promilia-wiki/systems/achievements/)攻略、[英文攻略](https://hideoutguides.com/games/azur-promilia/achievements)核对。各站同一条目共用一个入口。不同版本的额外条目保留，奖励最高档可能超过已知条目的点数之和。站点不读取玩家的成就或兑奖记录。也可以展开「按成就点查下一档奖励」，输入点数后对照下一档门槛和奖励。点数仅用于这次页面查询，不写入数据库或共享缓存。工作评分相关成就可以进入派驻、捕捉和孵化实测。目标里出现的角色和奇波按名称与同一版本的编号查找，重名不强行匹配。
 
 位置入口 `book=field&list=kibo|egg|item|place`。静态位置来自 [APC 公开地图](https://github.com/X-Zero-L/AzurPromiliaData/tree/main/apc)，采用版本清单中列出的摘要和大小校验，过滤停用点，战斗、首领、野外、原蛋和物品各自标明。数字标签用引线连接坐标，密集时可在下方逐条选中对照。仅位置页加载分区底图，无需上传人物位置，不提供实时刷新预报。
 
