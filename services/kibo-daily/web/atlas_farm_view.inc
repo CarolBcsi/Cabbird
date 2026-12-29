@@ -108,11 +108,8 @@
         return "building-"+string(station);
     }
     static string_view JobName(int job) {
-        switch (job) {
-        case 1:return "燃火";case 2:return "手工";case 3:return "伐木";case 4:return "元素";
-        case 5:return "耕作";case 6:return "浇水";case 7:return "采矿";case 9:return "照料";
-        case 11:return "锻造";default:return {};
-        }
+        for (const auto& entry:workTitles) if (entry.id==job) return entry.cn;
+        return {};
     }
     const journey::Entry* JobRecord(int job) const {
         if (auto& p=data.journey.shelf[StaffEdition()]) for (const auto& e:p->rows)
@@ -213,8 +210,9 @@
             out+="<details class=atlas-skill><summary>"+say("查看捕获和孵化的实际评分","查看捕獲和孵化的實際評分",
                 "捕獲・孵化時の評価集計")+"</summary>"+LaborRoutes(f,0,kind)+"</details>";
         }
-        return out+"<div class=staff-restore hidden><span role=status>"+say("已移出对照","已移出對照","比較から外しました")+
-            "</span> <button type=button>"+say("撤销","復原","元に戻す")+"</button></div></fieldset>";
+        return out+"<div class=staff-stack aria-live=polite aria-relevant=additions data-removed=\""+
+            say("已移出对照","已移出對照","比較から外しました")+"\" data-undo=\""+
+            say("撤销","復原","元に戻す")+"\"></div></fieldset>";
     }
     static bool HasSupply(string_view value,string_view name) {
         if (name.empty()) return false;

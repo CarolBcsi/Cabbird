@@ -1,3 +1,4 @@
+#include "atlas_hatch_view.inc"
 
     string Grades(string_view text) const {
         string out;
@@ -66,17 +67,8 @@
                 if (!place.empty()) out+="<nav class=atlas-links>"+place+"</nav>";
             }
             out+="</div></section>";
-            if (k==library::Egg) {
-                auto target=TopicFilter(f,-5);
-                target.egg=id;
-                out+="<nav class=atlas-links>"+Choice(Url(target,"view"),say("看这颗蛋的孵化统计",
-                    "看這顆蛋的孵化統計","このタマゴの孵化集計"),false)+"</nav>";
-                if (fromGuide) out+="<p>"+say("攻略列出部分候选，总数","攻略列出部分候選，總數",
-                    "攻略の抜粋です。候補数")+" "+to_string(row->extra)+"</p>";
-                else out+="<p>"+say("蛋池候选，出现顺序不代表概率。","蛋池候選，出現順序不代表機率。",
-                    "孵化候補です。表示順は確率を示しません。")+"</p>";
-            }
-            if (!row->pool.empty()) {
+            if (k==library::Egg) out+=EggStudy(id,*row,fromGuide);
+            else if (!row->pool.empty()) {
                 out+="<div class=atlas-path>";
                 for (int pet:row->pool) out+=PetAnchor(pet);
                 out+="</div>";
@@ -170,7 +162,8 @@
             else if (id) meta+=(meta.empty() ? "" : " · "s)+"#"+to_string(id);
             if (which=="hub") meta=to_string(row.rank)+"★ · "+Ink(meta);
             if (meta.empty()) meta=SheetName(which);
-            list.push_back({Link(key,id,which,ref),name,meta,Photo(IconPath(k,id,row))});
+            list.push_back({Link(key,id,which,ref),name,meta,Photo(IconPath(k,id,row)),
+                k==library::Talent ? &row : nullptr});
         };
         for (const auto& [id,row]:sheet->rows) card(row,id,{});
         for (const auto& [ref,row]:sheet->notes) card(row,0,ref);

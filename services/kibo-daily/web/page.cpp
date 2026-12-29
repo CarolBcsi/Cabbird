@@ -421,9 +421,18 @@ string TopicCaption(const Words& say, int source) {
 string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool keep = false) {
     auto url = "/atlas?region=" + Encode(f.region) + "&amp;book=" + Encode(book);
     if (id > 0) url += "&amp;entry=" + to_string(id);
+    if (f.period!=7) url+="&amp;period="+to_string(f.period);
+    if (!f.day.empty()) url+="&amp;day="+Encode(f.day);
+    if (f.demo) url+="&amp;demo=1";
+    if (book=="egg" && id>0 && id==f.egg && f.source==-5) {
+        url+="&amp;source=-5&amp;egg="+to_string(id);
+        if (f.species) url+="&amp;species="+to_string(f.species);
+        if (f.affix!=-2) url+="&amp;affix="+to_string(f.affix);
+    }
     if (!f.edition.empty()) url += "&amp;edition=" + Encode(f.edition);
     else if (f.book.empty()) url += "&amp;edition=" + Encode(f.language);
-    if (f.language != "zh-CN") url += "&amp;lang=" + Encode(f.language);
+    if (f.language!="zh-CN" || f.edition=="ja-JP" || f.edition=="zh-TW")
+        url+="&amp;lang="+Encode(f.language);
     if (!f.theme.empty()) url += "&amp;theme=" + Encode(f.theme);
     auto cn=!f.edition.empty()?f.edition.starts_with("zh-"):f.region=="cn";
     bool useDex=cn && f.dexGuides && (book=="team" || book=="build" || book=="home");
@@ -1358,8 +1367,12 @@ string HatchOverview(const Stats& s) {
     }
     out += "<p class=note>";
     if (f.source == -5) {
-        if (f.affix == -2)
-            out += say("这里合计了不同词缀的孵化结果，可能包含必出闪光，研究出闪差异请分组对照","這裏合計了不同詞綴的孵化結果，可能包含必出閃光，研究出閃差異請分組對照","複数の特性を含む集計です。閃光確定の卵も含み得るため、出現率は特性ごとに比べてください");
+        if (!n)
+            out+=say("当前筛选没有已配对的孵化记录。可更换日期或清除筛选。","目前篩選沒有已配對的孵化紀錄。可更換日期或清除篩選。","この条件で元の卵が判明した孵化記録はありません。期間や絞り込みを変更してください。");
+        else if (f.affix == -2)
+            out+=say("这里包含所选原蛋的全部词缀。比较闪光占比时，请分开查看不同组合。",
+                "這裡包含所選原蛋的全部詞綴。比較閃光佔比時，請分開查看不同組合。",
+                "対象の卵を特性で絞らず集計しました。閃光の割合は特性別に比較できます。");
         else if (f.affix < 0)
             out += say("已确认原蛋，未能读到完整词缀，不能视为无词缀","已確認原蛋，未能讀到完整詞綴，不能視爲無詞綴","元の卵は判明していますが、一部の特性が未取得です。特性なしとは区別します");
         else
@@ -2498,6 +2511,64 @@ string EggRule(const Filter& f, const catalog::Egg& egg) {
     return result;
 }
 
+// The player's reporting region determines the candidates. Translating the
+// page must never change the pool or silently select another region.
+const web::library::Source* EggSource(const Filter& f) {
+    if (!f.directory || (f.region!="cn" && f.region!="jp")) return nullptr;
+    return f.directory->library.game[f.region=="jp"][web::library::Egg].get();
+}
+
+struct HatchBook {
+    const Filter& f;
+    const web::library::Source* current;
+    std::map<int,std::span<const int>> entries;
+
+    explicit HatchBook(const Filter& filter):f(filter),current(EggSource(filter)) {
+        if (current) {
+            for (const auto& [id,row]:current->rows) if (!row.pool.empty()) entries.emplace(id,row.pool);
+        }
+        if (entries.empty() && f.region=="jp")
+            for (const auto& entry:catalog::eggs) entries.emplace(entry.id,entry.Pool());
+    }
+    std::span<const int> Pool(int id) const {
+        auto it=entries.find(id);
+        return it!=entries.end() ? it->second : std::span<const int>{};
+    }
+    bool Match(int id,string_view q) const {
+        if (q.empty() || to_string(id).find(q)!=string::npos || LiveMatch(f,web::Subject::Egg,id,q) ||
+            EggTitle(f,id).find(q)!=string::npos) return true;
+        const auto* old=catalog::FindEgg(id);
+        if (old && (old->name.find(q)!=string_view::npos || old->tw.find(q)!=string_view::npos ||
+                    old->ja.find(q)!=string_view::npos)) return true;
+        auto candidates=Pool(id);
+        return std::any_of(candidates.begin(),candidates.end(),[&](int pet){return Matches(f,pet,q);});
+    }
+    string Rule(int id) const {
+        const Words say{f};
+        auto pool=Pool(id);
+        if (pool.empty()) return {};
+        if (!current || !current->hatch) {
+            if (f.region=="jp") if (auto* fixed=catalog::FindEgg(id)) return EggRule(f,*fixed);
+        }
+        string text=pool.size()==1 ? say("指定物种 · ","指定物種 · ","種の指定 ・ ")+Name(f,pool.front()) :
+            to_string(pool.size())+" "+say("种候选","種候選","種が候補");
+        if (!current || !current->hatch) return text;
+        auto it=current->hatch->eggs.find(id);
+        if (it==current->hatch->eggs.end()) return text;
+        const auto& info=it->second;
+        if (!info.guarantees.empty()) {
+            text+=" · "+say("保底关联","保底關聯","確定枠");
+            for (auto [pet,_]:info.guarantees) text+=" "+Name(f,pet);
+        }
+        if (info.quantities.size()==1 && info.quantities.begin()->first==1 &&
+            info.traits.size()==1 && info.traits.begin()->first<=12)
+            text+=" · "+AffixName(f,1<<(info.traits.begin()->first-1));
+        if (info.quantities.size()==1 && info.quantities.contains(0))
+            text+=" · "+say("无词缀","無詞綴","特性なし");
+        return text;
+    }
+};
+
 string EggFilters(const Stats& s) {
     const Words say{s.filter};
     const auto& f = s.filter;
@@ -2510,13 +2581,14 @@ string EggFilters(const Stats& s) {
     out += FilterFields(next) + Hidden("region", f.region) + Hidden("day", f.day) + Hidden("rank", to_string(f.rank));
     if (!f.q.empty()) out += Hidden("q", f.q);
     out += ("<label>" + say("哪种蛋","哪種蛋","卵の種類") + "<select name=egg>") + Option("0", say("全部已确认的蛋","全部已確認的蛋","判明したすべての卵"), !f.egg);
-    for (const auto& item : catalog::eggs)
-        out += Option(to_string(item.id), EggTitle(f,item.id)+" · "+to_string(item.id), item.id == f.egg);
-    for (const auto& row : s.eggs)
-        if (row.id>0 && !catalog::FindEgg(row.id))
-            out += Option(to_string(row.id), EggTitle(f,row.id), row.id==f.egg);
-    if (f.egg && !catalog::FindEgg(f.egg) && !PublicRow(s.eggs,f.egg))
-        out += Option(to_string(f.egg), EggTitle(f,f.egg), true);
+    const HatchBook book{f};
+    std::set<int> choices;
+    for (auto& [id,_]:book.entries) choices.insert(id);
+    if (book.entries.empty()) for (const auto& egg:catalog::eggs) choices.insert(egg.id);
+    for (const auto& row:s.eggs) if (row.id>0) choices.insert(row.id);
+    if (f.egg) choices.insert(f.egg);
+    for (int id:choices)
+        out+=Option(to_string(id),EggTitle(f,id)+" · "+to_string(id),id==f.egg);
     out += ("</select></label><label>" + say("原蛋词缀","原蛋詞綴","卵の特性") + "<select name=affix>");
     for (int fixed : {-2, 0, -1})
         out += Option(to_string(fixed), AffixName(f, fixed), fixed == f.affix);
@@ -2533,28 +2605,42 @@ string EggFilters(const Stats& s) {
         out += "<a class=text-link href=\"" + Url(next, "view") + ("\">" + say("清除筛选","清除篩選","絞り込み解除") + "</a>");
     }
     out += "</form>";
-    if (f.region == "jp") {
-        if (const auto* egg = catalog::FindEgg(f.egg)) {
-            out += ("<details class=brood><summary>" + say("日服配置 ·","日服配置 ·","日本版の設定 ・") + " ") + EggRule(f, *egg) + "</summary><div class=match>";
-            for (int id : egg->Pool()) {
-                auto chosen = f;
-                chosen.species = id;
-                chosen.page = 1;
-                chosen.q.clear();
-                out += "<a href=\"" + Url(chosen, "view") + "\"" +
-                    (f.species == id ? " aria-current=true" : "") + ">" + Portrait(f, id, 39, true) + Name(f, id);
-                if (const auto* c = PublicRow(s.species, id)) out += ("<small>" + say("本组选中","本組選中","このグループでは") + " ") + Format(Hatched(*c)) + (" " + say("只","隻","匹") + "</small>");
-                out += "</a>";
+    if (f.egg) {
+        auto candidates=book.Pool(f.egg);
+        if (!candidates.empty()) {
+            const auto edition=f.region=="jp" ? "JP"s : "CN"s;
+            out+="<details class=brood><summary>"+edition+" · "+book.Rule(f.egg)+"</summary>";
+            if (book.current) if (auto it=book.current->rows.find(f.egg);it!=book.current->rows.end() && !it->second.effect.empty()) {
+                auto desc=f.language=="zh-TW" && f.region=="cn" ? web::Traditional(it->second.effect) : it->second.effect;
+                out+="<p class=note lang="+string(f.region=="jp" ? "ja" : "zh")+">"+Escape(desc)+"</p>";
             }
-            out += ("</div><p class=note>" +
-            say("候选来自游戏配置，点物种看实测。未达公开门槛的物种不标只数","候選來自遊戲配置，點物種看實測。未達公開門檻的物種不標隻數","候補はゲームの設定によるものです。種を選ぶと観測結果を表示します。公開条件に届かない種は匹数を表示しません") +
-            "</p></details>");
+            out+="<div class=match>";
+            for (int id:candidates) {
+                auto chosen=f;
+                chosen.species=id;
+                chosen.page=1;
+                chosen.q.clear();
+                out+="<a href=\""+Url(chosen,"view")+"\""+(f.species==id ? " aria-current=true" : "")+
+                     ">"+Portrait(f,id,39,true)+Name(f,id);
+                if (const auto* c=PublicRow(s.species,id))
+                    out+="<small>"+say("本组孵出","本組孵出","このグループで孵化")+" "+Format(Hatched(*c))+
+                        say(" 只"," 隻"," 匹")+"</small>";
+                out+="</a>";
+            }
+            out+="</div><p class=note>"+
+                say("候选来自公开图鉴。点物种查看玩家实测，缺少可用记录时不标数量。",
+                    "候選來自公開圖鑑。點物種查看玩家實測，缺少可用紀錄時不標數量。",
+                    "候補は公開図鑑に基づきます。キボを選ぶと観測結果を表示します。記録がない場合、匹数は表示しません。")+
+                "</p></details>";
         }
-    } else {
-        out += ("<p class=note>" +
-            say("只统计本服上传的结果，原蛋候选规则仅在日服显示","只統計本服上傳的結果，原蛋候選規則僅在日服顯示","選択したサーバーの報告分だけを集計します。孵化候補は日本版のみ表示します") +
-            "</p>");
+        if (f.directory && (web::library::Find(f.directory->library.game[0],web::library::Egg,f.egg) ||
+            web::library::Find(f.directory->library.game[1],web::library::Egg,f.egg)))
+            out+="<nav class=labor-links><a href=\""+AtlasUrl(f,"egg",f.egg)+"\">"+EggName(f,f.egg)+" · "+
+                 say("孵化条件与词缀","孵化條件與詞綴","孵化条件と特性")+" →</a></nav>";
     }
+    if (book.entries.empty())
+        out+="<p class=note>"+say("当前仅列本服实测，尚无本服的候选池资料。",
+            "目前僅列本服實測，尚無本服的候選池資料。","対象サーバーの候補データがないため観測結果のみ表示します。")+"</p>";
     return out + "</section>";
 }
 
@@ -2610,36 +2696,29 @@ string AffixRows(const Stats& s) {
     return out;
 }
 
-bool EggMatches(const Filter& f, const catalog::Egg& egg, string_view q, bool jp) {
-    if (q.empty() || to_string(egg.id).find(q)!=string::npos || egg.name.find(q)!=string_view::npos ||
-        egg.ja.find(q)!=string_view::npos || egg.tw.find(q)!=string_view::npos ||
-        LiveMatch(f,web::Subject::Egg,egg.id,q))
-        return true;
-    return jp && std::any_of(egg.Pool().begin(), egg.Pool().end(), [&](int id) { return Matches(f, id, q); });
-}
-
 string EggList(const Stats& s) {
     const Words say{s.filter};
     const auto& f = s.filter;
-    const bool jp = f.region == "jp";
+    const HatchBook book{f};
+    const bool known=!book.entries.empty();
     auto next = f;
     next.eggQuery.clear();
     next.page = 1;
     string out = "<section class=\"panel eggbook\" id=eggs>" + PanelTitle(say("奇波蛋图鉴","奇波蛋圖鑑","キボの卵図鑑"),
-        jp ? say("输入物种名，反查哪些蛋能孵出它","輸入物種名，反查哪些蛋能孵出它","キボの名前で孵化する卵を検索") : say("按本服观测列出蛋种","按本服觀測列出蛋種","このサーバーで確認された卵を表示"));
+        known ? say("输入物种名，反查哪些蛋能孵出它","輸入物種名，反查哪些蛋能孵出它","キボの名前で孵化する卵を検索") : say("按本服观测列出蛋种","按本服觀測列出蛋種","このサーバーで確認された卵を表示"));
     out += "<form method=get action=\"#eggs\" class=lookup>" + FilterFields(next) +
         Hidden("region", f.region) + Hidden("rank", to_string(f.rank)) + Hidden("day", f.day);
     if (!f.q.empty()) out += Hidden("q", f.q);
     out += ("<label>" + say("查蛋","查蛋","卵を検索") + "<input type=search name=e maxlength=20 placeholder=\"") +
-           (jp ? say("比如小浮蝶、灼华、蛋编号","比如小浮蝶、灼華、蛋編號","キボ名・卵名・卵の番号") : say("蛋名或蛋编号","蛋名或蛋編號","卵名・卵の番号")) + "\" value=\"" +
+           (known ? say("比如小浮蝶、灼华、蛋编号","比如小浮蝶、灼華、蛋編號","キボ名・卵名・卵の番号") : say("蛋名或蛋编号","蛋名或蛋編號","卵名・卵の番号")) + "\" value=\"" +
            Escape(f.eggQuery) + ("\"></label><button>" + say("查找","查找","検索") + "</button>");
     if (!f.eggQuery.empty()) out += "<a class=text-link href=\"" + Url(next, "eggs") + ("\">" + say("清空搜索","清空搜尋","検索をクリア") + "</a>");
     out += "</form>";
     std::vector<Species> rows = s.eggs;
-    if (jp) {
-        for (const auto& item : catalog::eggs)
-            if (!PublicRow(rows, item.id)) rows.push_back({item.id, {}});
-    }
+    std::set<int> observed;
+    for (const auto& row:rows) observed.insert(row.id);
+    for (const auto& [id,_]:book.entries)
+        if (!observed.contains(id)) rows.push_back({id,{}});
     std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
         auto x = Hatched(a.data), y = Hatched(b.data);
         return x != y ? x > y : a.id < b.id;
@@ -2647,10 +2726,8 @@ string EggList(const Stats& s) {
     string tiles;
     int shown = 0;
     for (const auto& row : rows) {
-        const auto* egg = catalog::FindEgg(row.id);
-        if (egg ? !EggMatches(f, *egg, f.eggQuery, jp) :
-            (to_string(row.id).find(f.eggQuery)==string::npos &&
-             !LiveMatch(f,web::Subject::Egg,row.id,f.eggQuery))) continue;
+        if (!book.Match(row.id,f.eggQuery)) continue;
+        auto candidates=book.Pool(row.id);
         if (shown == 6) tiles += ("</div><details class=more><summary>" + say("展开其余蛋种","展開其餘蛋種","他の卵を表示") + "</summary><div class=egg-grid>");
         next.egg = row.id;
         next.eggQuery = f.eggQuery;
@@ -2661,16 +2738,16 @@ string EggList(const Stats& s) {
         ++shown;
         tiles += "<a href=\"" + Url(next, "view") + "\" class=egg-tile" + (f.egg == row.id ? " aria-current=true" : "") + ">";
         tiles += "<strong>" + EggName(f, row.id) + "<small> #" + to_string(row.id) + "</small></strong>";
-        if (jp && egg) {
+        if (!candidates.empty()) {
             tiles += "<span class=fledglings>";
-            for (int j = 0; j < std::min(4, egg->size); ++j) {
-                const auto id = egg->ids[j];
+            for (std::size_t j = 0; j < std::min<std::size_t>(4,candidates.size()); ++j) {
+                const auto id = candidates[j];
                 if (!PortraitUrl(f, id).empty())
                     tiles += "<span title=\"" + Name(f, id) + "\">" + Portrait(f, id, 32, true) + "</span>";
-                else if (egg->size > 1) tiles += "<small>" + Name(f, id) + "</small>";
+                else if (candidates.size() > 1) tiles += "<small>" + Name(f, id) + "</small>";
             }
-            if (egg->size > 4) tiles += "<small>+" + to_string(egg->size - 4) + "</small>";
-            tiles += "</span><span>" + EggRule(f, *egg) + "</span>";
+            if (candidates.size() > 4) tiles += "<small>+" + to_string(candidates.size() - 4) + "</small>";
+            tiles += "</span><span>" + book.Rule(row.id) + "</span>";
         }
         const auto& c = row.data;
         tiles += "<span class=yield>";
@@ -2679,7 +2756,7 @@ string EggList(const Stats& s) {
         tiles += "</span></a>";
     }
     if (!shown)
-        return out + Empty(say("没有匹配的蛋种","沒有匹配的蛋種","該当する卵がありません"), jp ? say("试试蛋名、物种名或编号","試試蛋名、物種名或編號","卵名・キボ名・番号をお試しください") : say("试试蛋名或编号","試試蛋名或編號","卵名か番号をお試しください")) + "</section>";
+        return out + Empty(say("没有匹配的蛋种","沒有匹配的蛋種","該当する卵がありません"), known ? say("试试蛋名、物种名或编号","試試蛋名、物種名或編號","卵名・キボ名・番号をお試しください") : say("试试蛋名或编号","試試蛋名或編號","卵名か番号をお試しください")) + "</section>";
     out += ("<p class=note>" + say("共","共","全") + " ") + to_string(shown) + (" " + say("种蛋 ·","種蛋 ·","種の卵 ・") + " ") + (f.species ? Name(f, f.species) : say("全部物种","全部物種","全種")) +
         " · " + AffixName(f, f.affix) + (say("。点选后查看该蛋的全部物种","。點選後查看該蛋的全部物種","。選択すると、その卵から孵化したすべての種を表示します") + "</p>");
     out += "<div class=egg-grid>" + tiles + "</div>";

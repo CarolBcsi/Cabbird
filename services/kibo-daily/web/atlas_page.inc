@@ -144,6 +144,9 @@ struct AtlasView {
         out+="</div></div><form class=atlas-search method=get action=\"/atlas#entries\">"+
             Hidden("region",f.region)+Hidden("book",f.book)+ViewFields(f);
         if (!f.edition.empty()) out+=Hidden("edition",f.edition);
+        if (f.period!=7) out+=Hidden("period",to_string(f.period));
+        if (!f.day.empty()) out+=Hidden("day",f.day);
+        if (f.language=="zh-CN" && (f.edition=="zh-TW" || f.edition=="ja-JP")) out+=Hidden("lang",f.language);
         if (Strategy() && f.entry) out+=Hidden("entry",to_string(f.entry));
         if (Strategy() && SourceNumber()==4) out+=Hidden("via","dex");
         if (!f.collection.empty()) out+=Hidden("list",f.collection);
@@ -217,7 +220,68 @@ struct AtlasView {
     }
     struct Card {
         string url,title,meta,photo;
+        const library::Row* talent{};
     };
+    // Keep rank links individually addressable. Fold only identical clauses within
+    // one published family and job. Some JP ranks have different wording.
+    struct RankText {
+        string before,amount,after;
+        bool Alike(const RankText& rhs) const {
+            return !amount.empty() && !rhs.amount.empty() && before==rhs.before && after==rhs.after;
+        }
+    };
+    RankText SplitRank(const library::Row& r) const {
+        const auto effect=Ink(r.effect);
+        auto start=effect.find_first_of("0123456789");
+        if (start!=effect.npos) {
+            auto end=effect.find_first_not_of("0123456789.",start);
+            if (end!=effect.npos) {
+                if (effect[end]=='%') ++end;
+                else if (effect.compare(end,sizeof("秒")-1,"秒")==0) end+=sizeof("秒")-1;
+                else return {effect,{},{}};
+                if (start && (effect[start-1]=='-' || effect[start-1]=='+')) --start;
+                return {effect.substr(0,start),effect.substr(start,end-start),effect.substr(end)};
+            }
+        }
+        return {effect,{},{}};
+    }
+    string RankHeader(const Card& card) const {
+        const auto& r=*card.talent;
+        const auto* job=JobRecord(r.extra);
+        auto profession=Escape(Ink(r.category));
+        if (job) profession=Choice(Link("work",0,"guide",job->key),profession+" →",false);
+        return "<section class=rank-family><div class=rank-name>"+card.photo+"<div><b>"+
+            Escape(card.title)+"</b><small>"+profession+"</small></div></div>";
+    }
+    string EntryLink(const Card& row,std::size_t i,string_view key) const {
+        auto detail=row.url;
+        auto hash=detail.find('#');
+        if (hash!=string::npos && (detail.find("&amp;entry=")!=string::npos ||
+            detail.find("&amp;ref=")!=string::npos))
+            detail.insert(hash,string("&amp;pick=")+(f.book=="all" ? "a" : "")+to_string(i+1));
+        return "<a class=atlas-card id=hit-"+string(key)+"-"+to_string(i+1)+" href=\""+detail+"\"";
+    }
+    string RankFamily(const std::vector<Card>& rows,std::size_t begin,std::size_t end) const {
+        const auto base=SplitRank(*rows[begin].talent);
+        bool same=!base.amount.empty() && end-begin<=3;
+        for (auto i=begin+1;i<end && same;++i) same=base.Alike(SplitRank(*rows[i].talent));
+        auto out=RankHeader(rows[begin]);
+        out+=same ? "<div class=rank-reading><span class=rank-scale>" :
+                    "<div class=rank-lines>"s;
+        for (auto i=begin;i<end;++i) {
+            const auto& row=rows[i];
+            auto lv="Lv."+to_string(row.talent->rank);
+            auto effect=Ink(row.talent->effect);
+            auto number=same ? SplitRank(*row.talent).amount : effect;
+            out+=EntryLink(row,i,"talent")+" aria-label=\""+Escape(row.title+" · "+lv+" · "+effect)+
+                "\"><small>"+lv+"</small><b>"+Escape(number)+"</b></a>";
+            if (same) out+="<span class=rank-caption aria-hidden=true>"+Escape(base.before)+
+                "<b>"+Escape(number)+"</b>"+Escape(base.after)+"</span>";
+        }
+        if (same) out+="</span>";
+        return out+"</div></section>";
+    }
+
     string Cards(string_view book,const std::vector<Card>& rows) const {
         if (rows.empty()) return f.book=="all" ? ""s : Empty();
         const bool all=f.book=="all";
@@ -225,19 +289,24 @@ struct AtlasView {
         const auto pages=(rows.size()-1)/batch+1;
         const auto page=all ? std::size_t{1} : std::min(pages,static_cast<std::size_t>(f.page));
         auto begin=(page-1)*batch, end=std::min(begin+batch,rows.size());
-        string out=Heading(book,rows.size())+"<div class=atlas-list>";
+        string out=Heading(book,rows.size())+
+            (book=="talent" ? "<div class=rank-list>" : "<div class=atlas-list>");
         auto key=string(book);
         string options;
         for (std::size_t i=begin;i<end;++i) {
             const auto& row=rows[i];
             if (!all && !row.title.empty() && row.title.size()<=80)
                 options+="<option value=\""+Escape(row.title)+"\"></option>";
-            auto detail=row.url;
-            auto hash=detail.find('#');
-            if (hash!=string::npos && (detail.find("&amp;entry=")!=string::npos ||
-                detail.find("&amp;ref=")!=string::npos))
-                detail.insert(hash,string("&amp;pick=")+(all ? "a" : "")+to_string(i+1));
-            out+="<a class=atlas-card id=hit-"+key+"-"+to_string(i+1)+" href=\""+detail+"\">"+row.photo+"<span><b>"+
+            if (row.talent) {
+                auto last=i+1;
+                while (last<end && row.talent->group>0 && rows[last].talent &&
+                       rows[last].talent->group==row.talent->group && rows[last].talent->extra==row.talent->extra &&
+                       rows[last].title==row.title && rows[last].talent->category==row.talent->category) ++last;
+                out+=RankFamily(rows,i,last);
+                i=last-1;
+                continue;
+            }
+            out+=EntryLink(row,i,key)+">"+row.photo+"<span><b>"+
                 Escape(row.title)+"</b><small>"+Escape(row.meta)+"</small></span></a>";
         }
         out+="</div>";

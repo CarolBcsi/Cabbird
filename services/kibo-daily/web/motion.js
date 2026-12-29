@@ -114,6 +114,13 @@
   all('.orbit,.replay,.hour-plot,.hour-chart,.slides,.post-bg,.archive-cover,.landscape,.ridge,' +
       '.home-center-content,.overview,.byline,.card-info,.region').forEach(node => visible.observe(node));
 
+  // A duplicate strip of the illustrated index below it. The named links
+  // remain still and usable without animation, JS or a pointing device.
+  for (const reel of all('.egg-reel')) {
+    reel.hidden=false;
+    visible.observe(reel);
+  }
+
   // Compare the two portraits already shown on the evolution path.
   // Keep the path intact if an art provider is offline.
   for (const panel of all('.stage-compare')) {
@@ -314,22 +321,55 @@
 
   // The tray is a second view of printed cells. No measurements, selection or
   // ordering leave this document. The source table itself never moves.
-  const undoBar=document.querySelector('.staff-restore');
-  let undoLast,removeTimer;
-  const undo=undoBar?.querySelector('button');
-  undo?.addEventListener('click',()=>undoLast?.());
-  // When a touch ends immediately after a swipe Chrome can withhold the
-  // synthesized click while the page settles. Respect cancelled/dragged taps.
-  undo?.addEventListener('touchend',event=>{
-    if(!undoLast||event.touches.length||event.changedTouches.length!==1||!event.cancelable)return;
-    const rect=undo.getBoundingClientRect(),finger=event.changedTouches[0];
-    if(finger.clientX<rect.left||finger.clientX>rect.right||finger.clientY<rect.top||finger.clientY>rect.bottom)return;
-    event.preventDefault();
-    undoLast();
-  },{passive:false});
+  // Preserve the order including temporarily absent cards. Independent
+  // notices allow undo in any order. Drop expired entries from that order.
   for (const list of all('.staff-list')) {
-    const holder=list.previousElementSibling, rail=holder.querySelector('.staff-picked');
-    if (!rail || !undoBar) continue;
+    const holder=list.previousElementSibling,rail=holder.querySelector('.staff-picked');
+    const stack=list.parentElement.closest('fieldset')?.querySelector('.staff-stack');
+    if (!rail || !stack) continue;
+    const order=[],removed=new Map();
+    function dismiss(card) {
+      const notice=removed.get(card);
+      if(!notice)return;
+      clearTimeout(notice.timer);
+      notice.row.remove();
+      removed.delete(card);
+      order.splice(order.indexOf(card),1);
+    }
+    function offer(card,label,restore) {
+      if(removed.size>=3)dismiss(removed.keys().next().value);
+      const row=document.createElement('div'),text=document.createElement('span'),undo=document.createElement('button');
+      row.className='staff-restore';
+      text.textContent=label+' · '+stack.dataset.removed;
+      undo.type='button';undo.textContent=stack.dataset.undo;
+      undo.setAttribute('aria-label',undo.textContent+' · '+label);
+      row.append(text,undo);
+      stack.append(row);
+      function apply() {
+        if (!removed.has(card))return;
+        const i=order.indexOf(card);
+        dismiss(card);
+        order.splice(i,0,card);
+        restore(order.slice(i+1).find(item=>item.isConnected));
+      }
+      undo.onclick=apply;
+      // A genuine tap immediately after a swipe can lose its click during
+      // scrolling. Accept only a touch both started and released on undo.
+      undo.addEventListener('touchend',e=>{
+        if(e.touches.length||e.changedTouches.length!==1||!e.cancelable)return;
+        const r=undo.getBoundingClientRect(),p=e.changedTouches[0];
+        if(p.clientX<r.left||p.clientX>r.right||p.clientY<r.top||p.clientY>r.bottom)return;
+        e.preventDefault();apply();
+      },{passive:false});
+      const notice={row};
+      removed.set(card,notice);
+      const expire=()=>{
+        if(row.matches(':focus-within')||(mouse.matches && row.matches(':hover')))
+          notice.timer=setTimeout(expire,1700);
+        else dismiss(card);
+      };
+      notice.timer=setTimeout(expire,9000);
+    }
     const button=(title,mark)=>{
       const b=document.createElement('button');
       b.type='button';b.title=title;b.setAttribute('aria-label',title);b.textContent=mark;
@@ -341,6 +381,8 @@
       const offset=siblings.map(el=>el.getBoundingClientRect().left);
       const active=document.activeElement;
       rail.insertBefore(card,at>from?siblings[at].nextSibling:siblings[at]);
+      const ordered=[...rail.children];
+      for(let i=0;i<order.length;i++)if(!removed.has(order[i]))order[i]=ordered.shift();
       if(card.contains(active))active.focus({preventScroll:true});
       if(!calm.matches)siblings.forEach((el,i)=>{
         const delta=offset[i]-el.getBoundingClientRect().left;
@@ -387,21 +429,17 @@
         if(!calm.matches)card.animate?.([{opacity:0,scale:'.9'},{opacity:1,scale:'1'}],{duration:230});
       }
       function remove(){
-        const next=card.nextElementSibling;
         if(card.contains(document.activeElement))add.focus({preventScroll:true});
         card.remove();holder.hidden=!rail.children.length;
         add.setAttribute('aria-pressed','false');add.textContent='+';
         add.title=list.dataset.add+' · '+label;add.setAttribute('aria-label',add.title);
-        undoBar.hidden=false;
-        clearTimeout(removeTimer);
-        const close=()=>{undoBar.hidden=true;undoLast=null;};
-        undoLast=()=>{close();put(next,true);};
-        removeTimer=setTimeout(()=>{if(!undoBar.matches(':focus-within,:hover'))close();},8500);
+        offer(card,label,next=>put(next,true));
       }
       add.setAttribute('aria-pressed','false');
       add.onclick=()=>{
         if(card.isConnected)return remove();
-        if(!undoBar.hidden){undoBar.hidden=true;undoLast=null;}
+        dismiss(card);
+        order.push(card);
         put(null,false);
       };
       action.onclick=drop.onclick=remove;

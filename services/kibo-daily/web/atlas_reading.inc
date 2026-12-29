@@ -40,6 +40,7 @@
                 add(Training,"面板、因子、潛能和週本","CD喜德 · YouTube","https://www.youtube.com/watch?v=cT0AmGYo9Bo");
                 add(Training,"捕捉、進化與因子培育","OSLink","https://www.oslink.io/tw/blog/guide/azur-promilia-kibo-guide.html");
             }
+            add(Training,"稀有奇波、每周限次与孵化限定","GachaOwl","https://gachaowl.com/zh/games/azur-promilia/guides/rare-kibo/","蛋池 孵蛋 异色 星彩");
             add(Ranch,"布鲁达也能看懂的家园指南","坐看云起i · B站","https://www.bilibili.com/opus/1275885877130690566","派驻 生产 耕作 奇波");
             add(Party,"六套开荒和后期配队","TapTap","https://www.taptap.cn/moment/875383756343479576");
             add(Party,"源千代的队友、奇波与输出循环","B站","https://www.bilibili.com/video/BV1rQmZzzEfN/","源·千代 104001");
@@ -66,6 +67,8 @@
             for (const auto& entry:index)
                 add(entry.group,entry.name,"星原档案室","https://promilia.wiki/"s+entry.path);
         } else if (lang==2) {
+            add(Training,"タマゴごとの候補、潜在能力と因子","ほおずきラボ","https://hohzuki-tries.com/azurpromilia-kibo-eggs/","孵化 特性 キボ");
+            add(Training,"タマゴの特性と種類ごとの比較","Ennead","https://promilia.ennead.cc/ja/eggs/guide","卵 孵化 キボ");
             add(Party,"編成例とキボ・アニマの選択","GamsGo","https://www.gamsgo.com/ja/blog/azur-promilia-best-team");
             add(Party,"キャラ別の編成候補","Azur Promilia DB","https://azurpromiliadb.com/ja/teams");
             add(Party,"編成の組み方と使用例","キボ速","https://kibosoku.com/archives/osusume-party-hensei-x-matome/");
@@ -73,6 +76,7 @@
             add(Start,"攻略ガイド一覧","ALE Lab","https://project-alelab.com/azur-promilia/guides");
             add(Exploration,"ワールドマップ","星原資料室","https://promilia.wiki/ja/map");
         } else {
+            add(Training,"Hatching and egg bonus traits","Ennead","https://promilia.ennead.cc/eggs/guide","hatch Kibo breeding odds");
             add(Party,"Team rotations and builds","Azur Promilia Hub","https://azurpromiliahub.com/en/teams/");
             add(Party,"Team suggestions by role","EOG.GG","https://eog.gg/games/azur-promilia/teams/");
             add(Ranch,"Dishes and effects","Hideout Guides","https://hideoutguides.com/games/azur-promilia/database/food");

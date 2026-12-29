@@ -360,6 +360,14 @@ cmp "$work/source.verify" "$work/target.verify"
 - 开启 `KIBO_WITH_GUIDES` 的部署在后台读取 [公开游戏表](https://github.com/X-Zero-L/AzurPromiliaData)、[Azur Promilia Wiki](https://azurpromiliawiki.net/)、[BWIKI](https://wiki.biligame.com/ap/) 及 [Ennead](https://promilia.ennead.cc/)。启动和访问时按日检查图鉴，版本不变的游戏表每七天复查，兑换码每六小时按需检查。请求固定来源，带大小和时间限制，刷新期间仍可读取前一份快照。来源缺失时不猜测进化费用、技能材料、兑换状态或掉落概率。
 - 新部署的图鉴在首次后台同步完成前可能不完整。运营复查可对照来源版本号、服务日志中各类刷新状态及角色详情。此功能不改写玩家报告或启用额外报告，页面的图鉴图片来自公开游戏资料站，请求按页面策略不发送来源网址。
 
+### 从孵化记录查原蛋
+
+在「已配对原蛋」里输入蛋编号、蛋名或奇波名。国服和日服分别查询本服公开的候选池。国际服缺少独立资料时只列有观察记录的蛋种，仍可打开中日图鉴作对照。选择蛋种后可点候选奇波，或从「孵化条件与词缀」进入[图鉴示例](https://kibo-daily-production.up.railway.app/atlas?region=cn&edition=zh-CN&book=egg&entry=50003001#entries)。图鉴中点名字看养成，点「实测」看这颗蛋与该物种的日报。返回同一颗蛋保留日期、周期、物种和原蛋词缀。切换资料版本不会切换玩家样本的服区。
+
+- 候选池、基础时间、保底说明、词缀数量与效果来自公开的 [CN](https://github.com/X-Zero-L/AzurPromiliaData/tree/main/CN/tables) 和 [JP](https://github.com/X-Zero-L/AzurPromiliaData/tree/main/JP/tables) 资料。对照 [Ennead](https://promilia.ennead.cc/eggs/guide) 的摘录和[日文攻略](https://hohzuki-tries.com/azurpromilia-kibo-eggs/)。英文资料的候选摘录与表中完整清单分别展示，保留各自的版本标记。
+- 权重只能在同一组内比较，不能用来推算一次孵化的整体出率。保底条件以该版本的原文为准。词缀权重描述原蛋可能带有什么，单词缀链接只筛选恰好带这一条的报告。未读、无词缀、多条组合各自统计。
+- 「家园天赋」把相同工种、同组的等级放在一起。悬停或用键盘聚焦数值查看这一等级的完整效果。点等级查详情，点工种看工作台和可派驻奇波。说明不同的等级保留各自的全文。日报只保存取得时的读数。
+
 ### 位置、成就与多语原文
 
 入口 `/atlas?region=jp&book=achieve&edition=zh-CN` 以中文查看日服入口的资料。切换顶部语言或图鉴语言都会重新选择对应的资料正文，保留统计服区。资料来源与服务器不同会显示对照说明。繁中优先用原文和繁中攻略名称，缺少的简中字段通过 [OpenCC](https://github.com/BYVoid/OpenCC) 转写。Linux 正式镜像链接 libopencc，Windows 本机预览可用系统转换。转写可能与游戏用词不同。数字和标识符不做文字转换。

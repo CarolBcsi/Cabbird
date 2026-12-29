@@ -387,6 +387,8 @@ int Run() {
             if (params.count(name) != 1 || (name != "book" && name != "entry" && name != "edition" &&
                 name != "list" && name != "ref" && name != "pick" && name != "via" &&
                 name != "lv" && name != "target" && name != "earned" &&
+                name != "day" && name != "period" && name != "demo" &&
+                name != "source" && name != "species" && name != "egg" && name != "affix" &&
                 name != "region" && name != "theme" && name != "lang" && name != "page" && name != "q"))
                 throw InvalidRequest{};
         }
@@ -445,6 +447,10 @@ int Run() {
         params.erase("entry");
         params.erase("edition");
         auto f = ParseFilter(params, true);
+        if (params.count("source") || params.count("egg") || params.count("species") || params.count("affix")) {
+            if (book!="egg" || !entry || f.source!=-5 || f.egg!=entry) throw InvalidRequest{};
+        }
+        if (f.demo && !preview) throw InvalidRequest{};
         // A direct link can specify only the source language. Honour it for
         // the controls too. English sources use the visitor's UI language.
         if (!req.has_param("lang") && !edition.empty() && edition!="en-US") f.language=edition;
@@ -456,7 +462,7 @@ int Run() {
         f.edition = edition.empty() && req.has_param("lang") ? f.language : edition;
         f.collection = collection;
         f.reference = reference;
-        f.period = 7;
+        if (!params.count("period")) f.period = 7;
         f.artOrigin = origin;
         f.hasArt = hasArt;
 #ifdef KIBO_WITH_GUIDES

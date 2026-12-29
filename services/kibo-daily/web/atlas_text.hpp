@@ -26,6 +26,7 @@ inline std::string Traditional(std::string_view text) {
     // name used by the Traditional guide, its search form and the digest.
     if (text=="采矿") return "採礦";
     if (text=="采矿先锋") return "採礦先鋒";
+    if (text=="采矿直觉") return "採礦直覺";
 #ifdef KIBO_OPENCC
     struct Converter {
         std::mutex mutex;

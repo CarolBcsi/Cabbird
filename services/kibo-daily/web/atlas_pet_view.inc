@@ -99,6 +99,10 @@
     }
     string IconPath(library::Kind k,int id,const library::Row& row) const {
         if (!f.directory) return {};
+        if (k==library::Talent) {
+            if (const auto* job=JobRecord(row.extra);job && !job->icon.empty() && library::detail::Icon(job->icon))
+                return string(web::guideHost)+job->icon;
+        }
         if (journey::KitchenPhoto(row.icon)) return string(web::workshop::media)+row.icon;
         if (auto* r=library::Find(Sheet("guide"),k,id);r && !r->icon.empty())
             return string(web::guideHost)+r->icon;

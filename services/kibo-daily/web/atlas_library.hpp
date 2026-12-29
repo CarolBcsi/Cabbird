@@ -23,7 +23,20 @@ struct Row {
     std::vector<int> pool;
 };
 
+// Published pool weights, time and possible egg modifiers. These belong to
+// the source edition; player outcomes are never added to the catalogue.
+using Weights=std::map<int,int>;
+struct Incubation {
+    int seconds{};
+    Weights quantities,traits,guarantees;
+    std::vector<std::pair<int,Weights>> groups;
+};
+struct Incubator {
+    std::map<int,std::pair<Text,Text>> labels;
+    std::map<int,Incubation> eggs;
+};
 struct Source {
+    std::shared_ptr<const Incubator> hatch;
     std::map<int,Row> rows;
     // The Wiki keys its items by the Chinese name and its factors by
     // family, without any game ID. Don't invent IDs for unmatched cards.
@@ -123,43 +136,7 @@ inline void Append(Text& text,View part) {
     text+=part;
 }
 
-// The table is keyed by the original egg, not its probList. Group
-// weights only select candidates within a pool. Don't turn these into
-// absolute probabilities, and don't add guarantees as random outcomes.
-inline bool EggPools(Source& source,const Json& groups,const Json& pools) {
-    std::map<int,std::set<int>> kinds;
-    for (const auto& pool:pools.at("rows")) {
-        const auto id=Number(pool.at("id"));
-        if (id<=0 || kinds.contains(id)) return false;
-        auto& species=kinds[id];
-        View items=String(pool.at("poolTypeProb"));
-        while (!items.empty()) {
-            const auto end=items.find('|');
-            const auto part=items.substr(0,end);
-            const auto hash=part.find('#');
-            const int kibo=Positive(part.substr(0,hash));
-            if (hash==part.npos || !kibo || !Positive(part.substr(hash+1))) return false;
-            species.insert(kibo);
-            if (end==items.npos) break;
-            items.remove_prefix(end+1);
-        }
-    }
-    for (const auto& group:groups.at("rows")) {
-        auto it=source.rows.find(Number(group.at("id")));
-        if (it==source.rows.end()) continue;
-        std::set<int> all;
-        for (int i=1;i<=4;++i) {
-            const int key=Number(group.at("kipopool"+std::to_string(i)));
-            if (!key) continue;
-            if (!kinds.contains(key)) return false;
-            const auto& ids=kinds.at(key);
-            all.insert(ids.begin(),ids.end());
-        }
-        if (all.empty() || all.size()>512 || !it->second.pool.empty()) return false;
-        it->second.pool.assign(all.begin(),all.end());
-    }
-    return std::all_of(source.rows.begin(),source.rows.end(),[](const auto& x){return !x.second.pool.empty();});
-}
+#include "atlas_incubation.inc"
 
 inline bool Effects(Source& factors,View raw,const char* locale,std::stop_token stop) {
     if (raw.empty() || raw.size()>10*1024*1024) return false;
@@ -219,7 +196,9 @@ inline bool Update(Book& book,bool jp,Fetch&& fetch,std::stop_token stop) {
                 r.name=LabelAt(names,row.at(kind==Talent ? "talentName" : "name"));
                 r.rank=Number(row.at(kind==Talent ? "talentLevel" : "rarity"),100);
                 if (r.rank<0) return false;
-                if (kind==Talent) {
+                if (kind==Egg) {
+                    r.effect=LabelAt(names,row.at("desc"));
+                } else if (kind==Talent) {
                     r.group=Number(row.at("talentGroupId"));
                     r.extra=Number(row.at("laborTypeId"));
                     if (auto it=jobs.find(r.extra);it!=jobs.end()) r.category=it->second;
@@ -240,7 +219,8 @@ inline bool Update(Book& book,bool jp,Fetch&& fetch,std::stop_token stop) {
                 if (!Add(*source,id,std::move(r))) return false;
             }
             if (!Complete(*source,next[kind].get(),kind)) return false;
-            if (kind==Egg && !EggPools(*source,load("egg_poolitem"),load("egg_pooltype"))) return false;
+            if (kind==Egg && !EggPools(*source,data,load("egg_poolitem"),load("egg_pooltype"),
+                                        load("egg_affix"),lang)) return false;
             if (kind==Factor && !Effects(*source,fetch("skill_level"),lang,stop)) return false;
             next[kind]=std::move(source);
         }
@@ -434,7 +414,7 @@ inline bool Wiki(Source& s,Kind kind,std::size_t lang,View html) {
     return true;
 }
 
-inline bool RestoreShelf(Shelf& shelf,const Json& input) {
+inline bool RestoreShelf(Shelf& shelf,const Json& input,const Json* hatch) {
     if (!input.is_array() || input.size()!=Count) return false;
     for (Kind k:{Egg,Talent,Factor,Item,Gear}) {
         const auto& entries=input.at(static_cast<unsigned>(k));
@@ -455,6 +435,7 @@ inline bool RestoreShelf(Shelf& shelf,const Json& input) {
             } else if (!Add(*data,Number(e[0]),std::move(r))) return false;
         }
         if (!Complete(*data,nullptr,k)) return false;
+        if (k==Egg && hatch && !hatch->is_null() && !RestoreHatch(*data,*hatch)) return false;
         shelf[k]=std::move(data);
     }
     return true;
@@ -515,18 +496,26 @@ inline Json Save(const Book& book) {
         }
         return pages;
     };
-    return Json{{"version",1},{"game",encode(book.game)},{"guide",encode(book.guide)},{"wiki",encode(book.wiki)}};
+    Json hatch=Json::array();
+    for (auto& edition:book.game) {
+        const auto& src=edition[Egg];
+        hatch.push_back(src && src->hatch ? detail::SaveHatch(*src->hatch) : Json(nullptr));
+    }
+    return Json{{"version",1},{"game",encode(book.game)},{"guide",encode(book.guide)},
+                {"wiki",encode(book.wiki)},{"incubation",std::move(hatch)}};
 }
 inline bool Restore(Book& book,const Json& data) {
     Book fresh;
-    auto decode=[](auto& target,const Json& rows) {
+    auto decode=[](auto& target,const Json& rows,const Json* hatch=nullptr) {
+        if (hatch && (!hatch->is_array() || hatch->size()!=target.size())) return false;
         if (!rows.is_array() || rows.size()!=target.size()) return false;
         for (std::size_t i=0;i<rows.size();++i)
-            if (!detail::RestoreShelf(target[i],rows.at(i))) return false;
+            if (!detail::RestoreShelf(target[i],rows.at(i),hatch ? &hatch->at(i) : nullptr)) return false;
         return true;
     };
     try {
-        if (data.at("version")!=1 || !decode(fresh.game,data.at("game")) ||
+        const auto* hatch=data.contains("incubation") ? &data.at("incubation") : nullptr;
+        if (data.at("version")!=1 || !decode(fresh.game,data.at("game"),hatch) ||
             !decode(fresh.guide,data.at("guide")) || !decode(fresh.wiki,data.at("wiki"))) return false;
     } catch (const Json::exception&) { return false; }
     book=std::move(fresh);

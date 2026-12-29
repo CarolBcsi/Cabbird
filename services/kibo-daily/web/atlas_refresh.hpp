@@ -84,8 +84,9 @@ inline void RefreshTables(Directory& d,bool japanese,Fetcher& fetch,std::stop_to
     const auto& revision=d.revisions[japanese];
     const auto now=codes::detail::Now();
     const auto version=TableVersion(fetch((base+"version.json").c_str(),4000L,4096),dir);
+    const auto& eggs=d.library.game[japanese][library::Egg];
     if (stop.stop_requested() || version<revision.version ||
-        (version>0 && revision.version==version && now>=revision.downloaded &&
+        (version>0 && eggs && eggs->hatch && revision.version==version && now>=revision.downloaded &&
          now-revision.downloaded<7*86400)) return;
 
     auto load=[&](std::string_view table) {
