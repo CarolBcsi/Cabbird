@@ -521,10 +521,12 @@
     arrange.observe(dots);
     dots.classList.add('separated');
   }
+  for(const spread of all('.field-layout'))
+    link(spread.querySelectorAll('[data-spot]'),el=>el.dataset.spot);
   let marked,tooltip;
   function follow(target,x,y) {
     const dots=target?.closest('.q-dots');
-    let item=target?.closest('[data-point],.hour-table li,.draw-history li,.ledger tbody tr,' +
+    let item=target?.closest('[data-spot],[data-point],.hour-table li,.draw-history li,.ledger tbody tr,' +
       'input[id^=still-],label[for^=still-],.q-detail dl>div,.notice-days details>p,#axes .level,#axes details tbody tr');
     if (dots && x!=null) {
       const r=dots.getBoundingClientRect();

@@ -810,6 +810,10 @@ string NavBar(const Filter& f, bool home, bool news) {
     for (const char* lang : {"zh-CN","zh-TW","ja-JP"}) {
         auto next=f;
         next.language=lang;
+        if (!next.book.empty()) {
+            next.edition=lang;
+            if (next.collection=="guide" && next.reference.empty()) next.collection.clear();
+        }
         out+=link(self(next),next.language=="ja-JP" ? "日本語" : next.language=="zh-TW" ?
             "繁體中文" : "简体中文",next.language==f.language);
     }

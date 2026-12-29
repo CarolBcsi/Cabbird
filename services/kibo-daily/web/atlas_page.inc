@@ -19,6 +19,7 @@ struct AtlasView {
          lang(language=="en-US" ? 3 : language=="ja-JP" ? 2 : language=="zh-TW" ? 1 : 0),
          query(web::heroes::detail::Fold(f.q)) {}
 
+    string Ink(string_view raw) const { return lang==1 ? web::Traditional(raw) : string(raw); }
     bool Match(string_view s) const {
         return query.empty() || web::heroes::detail::Fold(s).find(query)!=string::npos;
     }
@@ -31,6 +32,7 @@ struct AtlasView {
         if (key=="talent") return say("家园天赋","家園天賦","ホーム才能");
         if (key=="item") return say("道具","道具","アイテム");
         if (key=="gear") return say("装备","裝備","装備");
+        if (key=="field") return say("地图","地圖","マップ");
         if (key=="codes") return say("兑换码","兌換碼","シリアルコード");
         if (key=="achieve") return say("成就","成就","実績");
         if (key=="guides") return say("攻略站","攻略站","攻略サイト");
@@ -53,7 +55,7 @@ struct AtlasView {
     }
     string Menu() const {
         string out="<nav class=atlas-nav aria-label=\""+AtlasTitle(say)+"\">";
-        for (auto name:{"kibo","hero","anima","egg","talent","factor","item","gear","achieve","codes","guides","all"}) {
+        for (auto name:{"kibo","hero","anima","egg","talent","factor","item","gear","achieve","field","codes","guides","all"}) {
             auto next=f;
             next.q.clear();
             next.page=1;
@@ -67,8 +69,7 @@ struct AtlasView {
             auto next=f;
             next.region=region;
             next.page=1;
-            next.edition.clear();
-            next.collection.clear();
+            if (f.book!="field") next.collection.clear();
             next.reference.clear();
             out+=Choice(AtlasUrl(next,f.book,f.entry,true),Realm(next),f.region==region);
         }
@@ -78,6 +79,8 @@ struct AtlasView {
         for (std::size_t i=0;i<library::languages.size();++i) {
             auto next=f;
             next.edition=library::languages[i];
+            if (i<3) next.language=next.edition;
+            if (next.collection=="guide" && next.reference.empty()) next.collection.clear();
             if (next.collection=="wiki" && f.book=="factor") next.reference.clear();
             out+=Choice(AtlasUrl(next,f.book,next.entry,true),titles[i],i==lang);
         }
@@ -167,12 +170,15 @@ struct AtlasView {
         out+="</div>";
         if (pages<2) return out;
         if (all) return out+"<p class=atlas-more>"+Choice(Link(book),say("全部","全部","すべての")+Label(book)+" →",false)+"</p>";
-        out+="<nav class=atlas-pages aria-label=\""+say("翻页","翻頁","ページ送り")+"\">";
+        return out+Pager(book,page,pages);
+    }
+    string Pager(string_view book,std::size_t page,std::size_t pages,int id=0) const {
+        string out="<nav class=atlas-pages aria-label=\""+say("翻页","翻頁","ページ送り")+"\">";
         auto advance=[&](std::size_t target,const string& title) {
             auto next=f;
             next.page=static_cast<int>(target);
-            auto url=AtlasUrl(next,book,0,true);
-            url.replace(url.rfind('#'),5,"#entries");
+            auto url=AtlasUrl(next,book,id,true);
+            url.replace(url.rfind('#'),string::npos,"#entries");
             return Choice(url,title,target==page);
         };
         if (page>1) out+=advance(page-1,"←");
@@ -184,6 +190,7 @@ struct AtlasView {
         return out+"</nav>";
     }
 
+#include "atlas_field_view.inc"
 #include "atlas_pet_view.inc"
 #include "atlas_library_view.inc"
 #include "atlas_content.inc"

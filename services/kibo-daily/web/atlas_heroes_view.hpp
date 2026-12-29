@@ -1,5 +1,7 @@
 #pragma once
 
+#include "atlas_text.hpp"
+
 namespace kibo::web::heroes::detail {
 
 inline const Seed* Fallback(int id) {
@@ -27,16 +29,18 @@ struct Words {
 };
 inline Text Name(const Book& book,int id,View language,View region) {
     auto* seed=Fallback(id);
-    auto* game=Game(book,region,id);
+    auto* game=Game(book,language=="ja-JP" ? "jp" : language.starts_with("zh-") ? "cn" : region,id);
     auto* tw=SourceAt(book,Anima(id) ? 9 : 5,id);
     auto* en=SourceAt(book,Anima(id) ? 2 : 0,id);
     if (language=="zh-TW" && tw) return tw->name;
-    if (language=="en-US" || region=="global") {
+    if (language=="en-US") {
         if (en) return en->name;
         if (seed) return Text(seed->en);
     }
-    if (game) return game->name;
-    if (seed) return Text(region=="jp" ? seed->jp : seed->cn);
+    if (game) return language=="zh-TW" ? Traditional(game->name) : game->name;
+    auto local=SourceAt(book,(Anima(id)?8:4)+(language=="ja-JP"?2:0),id);
+    if (local) return language=="zh-TW" ? Traditional(local->name) : local->name;
+    if (seed) return language=="zh-TW" ? Traditional(seed->cn) : Text(language=="ja-JP" ? seed->jp : seed->cn);
     return "#"+std::to_string(id);
 }
 inline Text Image(const Book& book,int id,bool large) {
@@ -95,7 +99,7 @@ inline Text EnglishSection(const Book& book,int id,View region,Words say) {
     const bool anima=Anima(id);
     auto url=EnglishUrl(id,data->slug);
     Text out="<details class=atlas-skill";
-    if (region=="global" || say.lang=="en-US") out+=" open";
+    if (say.lang=="en-US" || (region=="global" && say.lang.empty())) out+=" open";
     out+="><summary>"+say("英文技能和成长资料","英文技能和成長資料","英語版のスキル・成長資料",
         "Skills and growth in English")+" · Ennead</summary>";
     out+="<p class=atlas-meta>"+Link(url,"Ennead · English")+" · build "+std::to_string(data->build)+
@@ -159,7 +163,7 @@ inline std::vector<Item> List(const Book& book,bool anima,std::string_view langu
             if (auto* seed=Fallback(id)) for (auto n:{seed->cn,seed->jp,seed->en,seed->slug}) Append(search,n);
             for (std::size_t i=0;i<book.sources.size();++i)
                 if (auto* g=SourceAt(book,i,id)) Append(search,g->name);
-            if (auto* p=Game(book,region,id)) {
+            for (auto lang:{"cn","jp"}) if (auto* p=Game(book,lang,id)) {
                 for (const auto& skill : p->skills) Append(search,skill.name);
                 Append(search,p->primary);Append(search,p->secondary);Append(search,p->role);
             }
@@ -204,7 +208,9 @@ inline std::string Render(const Book& book,bool anima,int id,std::string_view re
     using std::to_string;
     if (!Id(id) || Anima(id)!=anima || (region!="jp" && region!="cn" && region!="global")) return {};
     const Words say{language};
-    const auto* page=Game(book,region,id);
+    const View languageRegion=language=="ja-JP" ? "jp" : language.starts_with("zh-") ? "cn" : region;
+    const auto* page=Game(book,languageRegion,id);
+    auto translated=[&](View text) { return language=="zh-TW" ? Traditional(text) : Text(text); };
     const auto* seed=Fallback(id);
     const auto* english=SourceAt(book,anima ? 2 : 0,id);
     if (!page && !seed && !english) return {};
@@ -220,10 +226,10 @@ inline std::string Render(const Book& book,bool anima,int id,std::string_view re
             "主人公の攻略ページは共通です。ゲームのデータは個別です。",
             "The two protagonists share a guide page and have separate game records.")+"</p>";
     if (page) {
-        Text info=page->name;
+        Text info;
         Append(info,page->role);Append(info,page->primary);
         if (page->primary!=page->secondary) Append(info,page->secondary);
-        out+="<p class=atlas-meta>"+Escape(info)+" · "+say("稀有度表值","稀有度表值","レア度の表記値","Rarity index")+
+        out+="<p class=atlas-meta>"+Escape(translated(info))+" · "+say("稀有度表值","稀有度表值","レア度の表記値","Rarity index")+
             " "+to_string(page->rarity)+"</p>";
     }
     Text labels;
@@ -236,7 +242,7 @@ inline std::string Render(const Book& book,bool anima,int id,std::string_view re
     }
     out+="<p class=atlas-meta>"+labels+"</p></div></section>";
     const auto original=say("各站原文","各站原文","出典別の原文","Original listings");
-    out+="<details class=atlas-skill open><summary>"+original+"</summary>";
+    out+="<details class=atlas-skill><summary>"+original+"</summary>";
     for (int k=0;k<2;++k) {
         bool jp=language=="ja-JP" ? k==0 : k==1;
         auto index=(anima ? 2 : 0)+(jp ? 1 : 0);
@@ -273,18 +279,18 @@ inline std::string Render(const Book& book,bool anima,int id,std::string_view re
     if (!page) return out+"<p>"+say("该服未读取到养成和技能表，暂列公开攻略资料。",
         "該服未讀取到養成及技能表，暫列公開攻略資料。","このサーバーの育成・スキルデータは未取得です。公開攻略のみ表示します。",
         "No game tables for this server. Only public guide information is available.")+"</p>";
-    const auto& sheet=region=="jp" ? *book.jp : *book.cn;
-    auto source=Text("https://github.com/X-Zero-L/AzurPromiliaData/tree/main/")+(region=="jp" ? "JP" : "CN")+"/tables";
-    out+="<p class=atlas-meta>"+Link(source,region=="jp" ? "AzurPromiliaData · JP" : "AzurPromiliaData · CN")+
+    const auto& sheet=languageRegion=="jp" ? *book.jp : *book.cn;
+    auto source=Text("https://github.com/X-Zero-L/AzurPromiliaData/tree/main/")+(languageRegion=="jp" ? "JP" : "CN")+"/tables";
+    out+="<p class=atlas-meta>"+Link(source,languageRegion=="jp" ? "AzurPromiliaData · JP" : "AzurPromiliaData · CN")+
         " · "+say("读取于","讀取於","取得日","Retrieved")+" "+Day(sheet.read)+" UTC</p>";
     out+="<h3>"+say("技能与成长","技能與成長","スキルと成長","Skills and growth")+"</h3>";
     for (const auto& skill : page->skills) {
         auto icon=SkillAsset(anima,skill.icon);
         out+="<details class=atlas-skill><summary>";
         if (!icon.empty()) out+="<img width=32 height=32 alt=\"\" loading=lazy referrerpolicy=no-referrer src=\""+icon+"\"> ";
-        out+=(skill.name.empty() ? missing : Escape(skill.name))+
+        out+=(skill.name.empty() ? missing : Escape(translated(skill.name)))+
             " · #"+to_string(skill.id)+"</summary><p>"+
-            (skill.labels.empty() ? missing : Escape(skill.labels))+"</p>";
+            (skill.labels.empty() ? missing : Escape(translated(skill.labels)))+"</p>";
         for (std::size_t i=0;i<skill.values.size();++i) {
             Text value=skill.values[i];
             std::replace(value.begin(),value.end(),'|','/');
@@ -318,7 +324,7 @@ inline std::string Render(const Book& book,bool anima,int id,std::string_view re
                 say("世界等级","世界等級","世界ランク","World level"))+" "+to_string(s.condition));
             if (s.coins) Append(line,say("货币消耗","貨幣消耗","費用","Currency cost")+" "+to_string(s.coins));
             Append(line,s.items);
-            out+="<p>"+Escape(line)+"</p>";
+            out+="<p>"+Escape(translated(line))+"</p>";
         }
         out+="</details>";
     }

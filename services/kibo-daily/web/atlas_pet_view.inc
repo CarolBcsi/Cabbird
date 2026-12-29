@@ -1,19 +1,21 @@
 
     const web::growth::Volume* Growth() const {
-        const bool jp=f.region=="jp" || (f.region=="global" && lang==2);
+        const bool jp=Japanese();
         return data.growth.volumes[jp].get();
     }
     string ScopeNote() const {
         if (f.region=="global") return say("国际服缺少独立游戏表。标有 CN 或 JP 的养成数值只供对照。",
             "國際服缺少獨立遊戲表。標有 CN 或 JP 的養成數值僅供比對。",
             "グローバル版の独自データは未収録です。CN・JP の育成値は参考情報です。");
-        return (f.region=="cn" ? "CN " : "JP ")+Revision(f.region=="jp");
+        return (Japanese() ? "JP " : "CN ")+Revision(Japanese());
     }
 
     string PetTitle(int id) const {
         const auto* pet=atlas::Find(data.pets,id,f.region);
         auto title=pet ? atlas::Title(data.pets,*pet,f.region,language) : ""s;
-        return title.empty() ? "#"+to_string(id) : title;
+        if (title.empty()) return "#"+to_string(id);
+        if (lang==1 && atlas::detail::ArticleAt(data.pets,atlas::detail::WikiTW,id).name.empty()) return Ink(title);
+        return title;
     }
     string PetAnchor(int id,bool image=true) const {
         return "<a href=\""+AtlasUrl(f,"kibo",id)+"\">"+(image?Portrait(f,id,44,true):""s)+
@@ -37,21 +39,21 @@
         auto it=std::find(library::paths.begin(),library::paths.end(),key);
         return static_cast<library::Kind>(it-library::paths.begin());
     }
-    bool Japanese() const { return f.region=="jp" || (f.region=="global" && lang==2); }
+    bool Japanese() const { return lang==2 || (lang==3 && f.region=="jp"); }
     const library::Shelf& Sheet(string_view name) const {
-        if (name=="guide") return data.library.guide[lang==2 || (lang<2 && f.region=="jp")];
+        if (name=="guide") return data.library.guide[lang==2];
         if (name=="wiki") return data.library.wiki[lang];
         return data.library.game[Japanese()];
     }
     string SheetName(string_view name) const {
-        if (name=="guide") return lang==2 || (lang<2 && f.region=="jp") ? "Ennead · 日本語" : "Ennead · EN";
+        if (name=="guide") return lang==2 ? "Ennead · 日本語" : "Ennead · EN";
         if (name=="wiki") return "Wiki · "+language;
-        return Japanese() ? "JP · 日本語" : "CN · 简中";
+        return Japanese() ? "JP · 日本語" : lang==1 ? "CN · 繁體轉寫" : "CN · 简中";
     }
     string Primary(library::Kind k) const {
         if (k==library::Talent) return "table";
-        if ((lang==1 || (lang==0 && f.region!="cn")) && (k==library::Gear || k==library::Item)) return "wiki";
-        if (lang==3 || f.region=="global" || (lang==2 && f.region=="cn")) return "guide";
+        if (lang==1 && k==library::Gear) return "wiki";
+        if (lang==3) return "guide";
         return "table";
     }
     string SheetMenu(library::Kind k,const string& which) const {
@@ -74,9 +76,19 @@
             if (const auto* r=library::Find(Sheet(sheet),k,id)) return r;
         return nullptr;
     }
+    string TitleFor(library::Kind k,int id,const library::Row& row) const {
+        if (lang!=1) return row.name;
+        const auto& src=data.library.wiki[lang][k];
+        if (src && k==library::Item) {
+            auto it=src->notes.find(row.name);
+            if (it!=src->notes.end()) return it->second.name;
+        }
+        if (auto* local=library::Find(data.library.wiki[lang],k,id)) return local->name;
+        return Ink(row.name);
+    }
     string Labelled(library::Kind k,int id,const string& hint={}) const {
-        string title=hint;
-        if (title.empty()) if (const auto* row=Linked(k,id)) title=row->name;
+        string title=Ink(hint);
+        if (title.empty()) if (const auto* row=Linked(k,id)) title=TitleFor(k,id,*row);
         if (title.empty()) title="#"+to_string(id);
         return "<a href=\""+AtlasUrl(f,library::paths[k],id)+"\">"+Escape(title)+"</a>";
     }
@@ -106,7 +118,7 @@
                 if (row.group==group && (!top || row.rank>top->rank)) {top=&row;key=id;}
             if (!top) continue;
             out+="<li>"+Labelled(library::Talent,key,top->category+" · "+top->name)+
-                 " <small>Lv."+to_string(top->rank)+"</small><span>"+Escape(top->effect)+"</span></li>";
+                 " <small>Lv."+to_string(top->rank)+"</small><span>"+Escape(Ink(top->effect))+"</span></li>";
         }
         return out.empty()? ""s : "<ul class=atlas-notes>"+out+"</ul>";
     }
@@ -142,7 +154,7 @@
         if (!v || !v->pets.contains(id)) return {};
         auto& p=v->pets.at(id);
         string stats;
-        for (const auto& name:p.stats) stats+=(stats.empty() ? "" : " · ")+Escape(name);
+        for (const auto& name:p.stats) stats+=(stats.empty() ? "" : " · ")+Escape(Ink(name));
         auto rows=Summary(say("推荐属性","推薦屬性","推奨能力"),stats)+
             Summary(say("天生因子","天生因子","先天因子"),FactorList(p.innate))+
             Summary(say("推荐因子","推薦因子","推奨因子"),FactorList(p.recommended))+
@@ -171,11 +183,11 @@
                 "データ上の項目で、ゲーム内図鑑には未掲載です。")+"</p>";
             if (pet->id==500313) out+="<p>"+say("每周特殊来源，变种另计。","每週特殊來源，變種另計。",
                 "週ごとの特別な入手枠です。特殊個体は別集計です。")+"</p>";
-            out+="<nav class=atlas-links>"+Choice(Url(wild,"view"),say("野外日报","野外日報","フィールド日報"),false)+
+            out+="<nav class=atlas-links>"+Locate("kibo",f.entry)+Choice(Url(wild,"view"),say("野外日报","野外日報","フィールド日報"),false)+
                 Choice(Url(hatch,"view"),say("孵化统计","孵化統計","孵化集計"),false)+"</nav></div></section>";
-            out+="<dl class=atlas-facts>"+Summary(say("栖息地","棲息地","生息地"),Escape(details.habitats))+
-                Summary(say("种族","種族","種族"),Escape(details.races))+Summary(say("作业","作業","作業"),Escape(details.work))+
-                Summary(say("特性","特性","特性"),Escape(details.traits))+Summary(say("技能","技能","スキル"),Escape(details.skills))+"</dl>";
+            out+="<dl class=atlas-facts>"+Summary(say("栖息地","棲息地","生息地"),Escape(Ink(details.habitats)))+
+                Summary(say("种族","種族","種族"),Escape(Ink(details.races)))+Summary(say("作业","作業","作業"),Escape(Ink(details.work)))+
+                Summary(say("特性","特性","特性"),Escape(Ink(details.traits)))+Summary(say("技能","技能","スキル"),Escape(Ink(details.skills)))+"</dl>";
             out+=Evolve(*pet)+Raising(f.entry);
             if (const auto& eggs=Sheet("table")[library::Egg]) {
                 string choices;

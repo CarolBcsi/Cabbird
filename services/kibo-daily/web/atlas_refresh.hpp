@@ -1,6 +1,7 @@
 #pragma once
 
 #include "guide.hpp"
+#include "atlas_projection.hpp"
 
 #include <chrono>
 #include <iostream>
@@ -13,6 +14,8 @@ inline void SaveCatalog(Value& cache,const Directory& d) {
     cache["cast"]=heroes::Save(d.heroes);
     cache["library"]=library::Save(d.library);
     cache["growth"]=growth::Save(d.growth);
+    cache["field"]=world::Save(d.world);
+    cache["honors"]=honors::Save(d.honors);
     auto& versions=cache["catalogVersions"]=Value::array();
     for (const auto& r : d.revisions) versions.push_back(Value::array({r.version,r.downloaded}));
 }
@@ -22,7 +25,9 @@ inline bool RestoreCatalog(Directory& d,const Value& cache) {
     const bool cast=cache.contains("cast") && heroes::Restore(d.heroes,cache.at("cast"));
     const bool books=cache.contains("library") && library::Restore(d.library,cache.at("library"));
     const bool growths=cache.contains("growth") && growth::Restore(d.growth,cache.at("growth"));
-    if (!growths || !d.growth.volumes[0] || !d.growth.volumes[1] || !books || !pets || !cast || !d.pets.cn || !d.pets.jp || !d.heroes.cn || !d.heroes.jp) return false;
+    if (cache.contains("honors")) honors::Restore(d.honors,cache.at("honors"));
+    const bool spots=cache.contains("field") && world::Restore(d.world,cache.at("field"));
+    if (!spots || !growths || !d.growth.volumes[0] || !d.growth.volumes[1] || !books || !pets || !cast || !d.pets.cn || !d.pets.jp || !d.heroes.cn || !d.heroes.jp) return false;
     try {
         const auto& versions=cache.at("catalogVersions");
         if (!versions.is_array() || versions.size()!=2) return false;
@@ -147,6 +152,10 @@ inline void RefreshCatalog(Directory& d,Fetcher&& fetch,std::stop_token stop) {
     }
     heroes::Refresh(d.heroes,fetch,stop);
     library::Refresh(d.library,fetch,stop);
+    honors::Refresh(d.honors,d.growth,fetch,stop);
+    projection::Tables projection(fetch,stop);
+    if (!world::Update(d.world,projection) && !stop.stop_requested())
+        std::cerr<<"Catalog: keeping the previous locations.\n";
 }
 
 } // namespace kibo::web::guide

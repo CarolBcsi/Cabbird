@@ -157,6 +157,49 @@ details.notice-usage table{margin:.6em 0 1em;width:100%}
 #body-wrap #post .atlas .atlas-card{font-size:.96em}
 #body-wrap #post .atlas .gift-codes{font-size:.94em}
 }
+
+)atlas"
+R"atlas(
+/* The map and its reading list share one set of numbered coordinates. */
+#body-wrap #post .field-layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(16rem,1fr);gap:1.65em;align-items:start;isolation:isolate}
+#body-wrap #post .field-map{position:sticky;top:85px;margin:0;padding:0;isolation:isolate}
+#body-wrap #post .field-map>div{container-type:inline-size;position:relative;aspect-ratio:1;border-radius:1.4em .55em;isolation:isolate;background:var(--wash);box-shadow:0 22px 28px -24px #12293c88}
+#body-wrap #post .field-map img{width:100%;height:100%;max-width:none!important;padding:0!important;object-fit:contain;display:block;border-radius:inherit;box-shadow:none;opacity:1;max-height:none;margin:0}
+#body-wrap #post .field-map i{position:absolute;display:block;pointer-events:none;left:var(--east);top:var(--south);height:1px;transform-origin:0 50%;width:var(--reach);rotate:var(--angle);background:#fff8c9;filter:drop-shadow(0 0 2px #162341)}
+#body-wrap #post .field-map i:after{content:"";position:absolute;right:0;top:0;translate:50% -50%;background:#fff6b9;width:6px;height:6px;border:1px solid #2b4045;border-radius:50%}
+#body-wrap #post .field-map i.traced{height:2px;background:#ffe7ab;z-index:2}
+#body-wrap #post .field-map i.traced:after{width:10px;height:10px;box-shadow:0 0 0 4px #ffee9b66}
+#body-wrap #post .field-map figcaption{font-size:.86em;text-align:end;padding:.5em 0}
+#body-wrap #post .field-map>div a,#body-wrap #post .field-rows em{position:absolute;left:var(--east);top:var(--south);translate:-50% -50%;display:grid;place-items:center;min-width:2.1em;height:2.1em;padding:0 .34em;border:1px solid #fff6d9;border-radius:50%;color:#fffce7;background:#173952;box-shadow:0 .12em .46em #1322379e;line-height:1;font:700 12px/1 var(--round);scroll-margin-block:26vh;z-index:1}
+#body-wrap #post .field-map>div a:before{content:"";position:absolute;inset:-2px;border-radius:50%}
+#body-wrap #post .field-map>div a:is(:focus-visible,:hover,:target,.traced){color:#112f3c;background:#ffdf93;z-index:3;box-shadow:0 0 0 3px #fff6ce8c,0 0 0 6px #112c4880}
+#body-wrap #post .field-map>div a.traced{z-index:4}
+#body-wrap #post .field-rows{list-style:none;margin:0;padding:0;line-height:1.4}
+#body-wrap #post .field-rows li{margin:0;padding:0;scroll-margin-block:26vh;border-bottom:1px dotted var(--rule);list-style:none}
+#body-wrap #post .field-rows li:before{content:none}
+#body-wrap #post .field-rows li>a{display:flex;align-items:center;gap:.85em;padding:.85em .5em;color:inherit;font-weight:600}
+#body-wrap #post .field-rows em{flex:none;position:static;translate:none;box-shadow:none;background:var(--wash);color:var(--accent-ink);border:1px solid var(--rule)}
+#body-wrap #post .field-rows small{display:block;line-height:1.6;font-weight:450;color:var(--efu-secondtext);font-size:.83em;padding-top:.32em}
+#body-wrap #post .field-rows li:is(:focus-within,:hover,:target,.traced){background:linear-gradient(104deg,var(--wash),transparent);color:var(--accent-ink)}
+#body-wrap #post .field-rows li:is(:focus-within,:hover,:target,.traced) em{color:var(--efu-card-bg);background:var(--accent-ink)}
+@media(max-width:780px){
+ #body-wrap #post .field-layout{grid-template-columns:minmax(0,1fr);gap:.6em}
+ #body-wrap #post .field-map{position:relative;top:0}
+ #body-wrap #post .field-rows li>a{min-height:4em}
+}
+@media(prefers-reduced-motion:no-preference){
+ #body-wrap #post .field-map>div a{animation:place-pin .52s var(--ease) backwards;transition:scale .25s,background .18s,box-shadow .26s}
+ #body-wrap #post .field-map>div a:nth-child(3n){animation-delay:94ms}
+ #body-wrap #post .field-map>div a:nth-child(3n+1){animation-delay:164ms}
+ #body-wrap #post .field-map>div a:is(.traced,:target,:focus-visible){scale:1.2}
+ @keyframes place-pin{from{opacity:.35;scale:.68;transform:translateY(-8px)}65%{transform:translateY(2px)}}
+ #body-wrap #post .field-rows li{transition:opacity .38s,color .28s}
+ @supports (animation-timeline:view()){
+  #body-wrap #post .field-rows li:not(:target,:focus-within,.traced){animation:read-site linear both;animation-timeline:view();animation-range:cover}
+  @keyframes read-site{0%,100%{opacity:.52}18%,82%{opacity:1}}
+ }
+}
+
 )atlas";
 
 } // namespace kibo::web

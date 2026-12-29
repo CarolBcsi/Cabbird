@@ -355,10 +355,18 @@ cmp "$work/source.verify" "$work/target.verify"
 
 从野外、孵化及抽卡记录的条目进入对应图鉴。图鉴详情可回看本服该奇波或角色的统计。示例为 [绒心布里尼的简体资料与日服统计](https://kibo-daily-production.up.railway.app/atlas?region=jp&book=kibo&entry=500313&edition=zh-CN&lang=zh-CN#entries)。
 
-- `/atlas` 支持 `book=kibo|hero|anima|egg|talent|factor|item|gear|achieve|codes|guides|all`，按 `q` 搜索、`page` 分页、`entry` 选择编号。同名不同编号的条目及尚未匹配编号的来源条目各自保留。
+- `/atlas` 支持 `book=kibo|hero|anima|egg|talent|factor|item|gear|achieve|field|codes|guides|all`，按 `q` 搜索、`page` 分页、`entry` 选择编号。同名不同编号的条目及尚未匹配编号的来源条目各自保留。
 - `region` 决定统计及兑换码适用服区，`lang` 控制网站界面，`edition` 选择原文（简体、繁体、日文或英文）。参考站存在相同条目时按来源切换，保留署名、原链接和各自的叫法。资料的收录范围与各服游戏的开放进度可能不同。
 - 开启 `KIBO_WITH_GUIDES` 的部署在后台读取 [公开游戏表](https://github.com/X-Zero-L/AzurPromiliaData)、[Azur Promilia Wiki](https://azurpromiliawiki.net/)、[BWIKI](https://wiki.biligame.com/ap/) 及 [Ennead](https://promilia.ennead.cc/)。启动和访问时按日检查图鉴，版本不变的游戏表每七天复查，兑换码每六小时按需检查。请求固定来源，带大小和时间限制，刷新期间仍可读取前一份快照。来源缺失时不猜测进化费用、技能材料、兑换状态或掉落概率。
 - 新部署的图鉴在首次后台同步完成前可能不完整。运营复查可对照来源版本号、服务日志中各类刷新状态及角色详情。此功能不改写玩家报告或启用额外报告，页面的图鉴图片来自公开游戏资料站，请求按页面策略不发送来源网址。
+
+### 位置、成就与多语原文
+
+入口 `/atlas?region=jp&book=achieve&edition=zh-CN` 以中文查看日服入口的资料。切换顶部语言或图鉴语言都会重新选择对应的资料正文，保留统计服区。资料来源与服务器不同会显示对照说明。繁中优先用原文和繁中攻略名称，缺少的简中字段通过 [OpenCC](https://github.com/BYVoid/OpenCC) 转写。Linux 正式镜像链接 libopencc，Windows 本机预览可用系统转换。转写可能与游戏用词不同。数字和标识符不做文字转换。
+
+成就页分列项数、分值和奖励。与[星原档案室](https://promilia.wiki/achievement)、[简中](https://yuanaruru.com/azur-promilia-wiki/zh-cn/systems/achievements/)和[繁中](https://yuanaruru.com/azur-promilia-wiki/systems/achievements/)攻略、[英文攻略](https://hideoutguides.com/games/azur-promilia/achievements)核对。各站同一条目共用一个入口。不同版本的额外条目保留，奖励最高档可能超过已知条目的点数之和。站点不读取玩家的成就或兑奖记录。
+
+位置入口 `book=field&list=kibo|egg|item|place`。静态位置来自 [APC 公开地图](https://github.com/X-Zero-L/AzurPromiliaData/tree/main/apc)，采用版本清单中列出的摘要和大小校验，过滤停用点，战斗、首领、野外、原蛋和物品各自标明。数字标签用引线连接坐标，密集时可在下方逐条选中对照。仅位置页加载分区底图，无需上传人物位置，不提供实时刷新预报。
 
 ## 查询与口径
 

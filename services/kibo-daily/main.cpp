@@ -9,7 +9,7 @@
 #include "web/portraits.hpp"
 #endif
 #ifdef KIBO_SAMPLE_IMPORT
-#include <openssl/sha.h>
+#include "digest.hpp"
 #endif
 
 #include <algorithm>
@@ -34,14 +34,8 @@ struct BodyTooLarge {};
 bool ApprovedExample(std::string_view allow, const std::string& packet) {
 #ifdef KIBO_SAMPLE_IMPORT
     if (allow.empty()) return false;
-    constexpr char digits[] = "0123456789abcdef";
-    unsigned char hash[SHA256_DIGEST_LENGTH]{};
-    if (!SHA256(reinterpret_cast<const unsigned char*>(packet.data()), packet.size(), hash)) return false;
-    std::string hex;
-    for (auto b : hash) {
-        hex += digits[b >> 4];
-        hex += digits[b & 15];
-    }
+    const auto hex=Sha256Hex(packet);
+    if (hex.empty()) return false;
     while (!allow.empty()) {
         auto end = allow.find(',');
         if (allow.substr(0, end) == hex) return true;
@@ -215,7 +209,7 @@ int Run() {
             directory = std::make_unique<web::guide::Index>(Environment("KIBO_GUIDE_CACHE"));
             guides = " " + std::string(web::guideHost) + " " + std::string(web::artworkHost) +
                      " " + std::string(web::thumbHost) +
-                     " https://img2-tc.tapimg.com https://img-tc.tapimg.com https://webstatic.manjuu.com https://webusstatic.yo-star.com https://i.ytimg.com https://azurpromilia.jp";
+                     " https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/apc/map_textures/ https://img2-tc.tapimg.com https://img-tc.tapimg.com https://webstatic.manjuu.com https://webusstatic.yo-star.com https://i.ytimg.com https://azurpromilia.jp";
         } else std::cerr << "Public Kibo directory disabled: HTTPS client unavailable.\n";
     }
 #endif
@@ -401,11 +395,14 @@ int Run() {
         const auto reference = req.get_param_value("ref");
         const auto entry = params.count("entry") ? ParseNumber(req.get_param_value("entry"), 1, 999999999) : 0;
         static constexpr std::array books{"kibo","hero","anima","egg","talent","factor","item","gear",
-                                          "codes","guides","all","achieve"};
+                                          "codes","guides","all","achieve","field"};
         if (std::find(books.begin(), books.end(), book) == books.end() ||
             (!edition.empty() && edition != "zh-CN" && edition != "zh-TW" &&
              edition != "ja-JP" && edition != "en-US")) throw InvalidRequest{};
-        if ((!collection.empty() && collection!="wiki" && collection!="guide" && collection!="table") ||
+        const bool field=book=="field";
+        const bool validList=field ? collection=="kibo" || collection=="item" || collection=="egg" || collection=="place" :
+            collection=="wiki" || collection=="guide" || collection=="table";
+        if ((!collection.empty() && !validList) ||
             (!reference.empty() && (entry || (collection!="wiki" && collection!="guide"))) ||
             reference.size()>160 || std::any_of(reference.begin(),reference.end(),
                 [](unsigned char c){return c<32 || c==127 || c=='<' || c=='>'; })) throw InvalidRequest{};
@@ -421,7 +418,7 @@ int Run() {
         auto f = ParseFilter(params, true);
         f.book = book;
         f.entry = entry;
-        f.edition = edition;
+        f.edition = edition.empty() && req.has_param("lang") ? f.language : edition;
         f.collection = collection;
         f.reference = reference;
         f.period = 7;

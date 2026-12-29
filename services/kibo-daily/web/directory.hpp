@@ -2,7 +2,8 @@
 
 #include "catalog.hpp"
 #include "atlas_heroes.hpp"
-#include "atlas_growth.hpp"
+#include "atlas_honors.hpp"
+#include "atlas_world.hpp"
 #include "codes.hpp"
 
 #include <algorithm>
@@ -75,6 +76,8 @@ struct Directory {
     codes::Book codes;
     library::Book library;
     growth::Book growth;
+    world::Book world;
+    honors::Book honors;
     // Only a fully installed regional set advances its version.
     struct Revision { std::int64_t version{}, downloaded{}; };
     std::array<Revision,2> revisions{};

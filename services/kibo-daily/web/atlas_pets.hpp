@@ -320,6 +320,7 @@ inline std::string Decode(std::string_view text) {
     while (!text.empty()) {
         if (text.starts_with("&quot;")) { out += '"'; text.remove_prefix(6); }
         else if (text.starts_with("&amp;")) { out += '&'; text.remove_prefix(5); }
+        else if (text.starts_with("&#x27;")) { out+=char(39);text.remove_prefix(6); }
         else if (text.starts_with("&#39;")) { out += '\''; text.remove_prefix(5); }
         else { out += text.front(); text.remove_prefix(1); }
     }
