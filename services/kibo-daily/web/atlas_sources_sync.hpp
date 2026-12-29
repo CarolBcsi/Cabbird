@@ -52,6 +52,12 @@ inline bool Apply(const Feed& feed,Status& status,const Response& reply,std::int
                 if (next->notes.empty() || next->notes.begin()->second.fields.size()*5<before.size()*4) return fail();
             }
             Difference(*status.edition,*next);
+            if (status.edition->release) {
+                if (!next->release || next->pages.front().day<status.edition->pages.front().day) return fail();
+                const auto& old=status.edition->release->sheets;
+                if (next->release->sheets.size()*5<old.size()*4) return fail();
+                if (!next->revisions && old!=next->release->sheets) ++next->revisions;
+            }
             if (feed.kind!=Kind::Stream && std::size_t(next->removed)*5>status.edition->pages.size()) return fail();
         }
         if (!status.edition || next->additions || next->revisions || next->removed ||
@@ -79,6 +85,7 @@ inline Json Save(const Feed& feed,const Status& status) {
         doc["modified"]=status.modified;
         doc["changed"]=ed.changed;
         doc["delta"]=Json::array({ed.additions,ed.revisions,ed.removed});
+        if (ed.release) doc["disclosure"]=ed.release->sheets;
         if (Curriculum(feed)) {
             doc["materials"]=ed.training.items;
             doc["courses"]=ed.training.routes;
@@ -148,6 +155,12 @@ inline bool Restore(const Feed& feed,Status& status,const Json& doc,std::int64_t
                 if (!notes::ValidCourse(*ed) || items!=Json(ed->training.items) || routes!=Json(ed->training.routes))
                     return false;
             } else if (doc.contains("materials") || doc.contains("courses")) return false;
+            if (int topic=Disclosure(feed);topic>=0) {
+                const auto& input=doc.at("disclosure");
+                if (!input.is_array() || input.size()>32 ||
+                    !notes::RebuildDisclosure(topic,*ed,input.get<odds::Sheets>()) ||
+                    input!=Json(ed->release->sheets)) return false;
+            } else if (doc.contains("disclosure")) return false;
             s.edition=std::move(ed);
         } else if (doc.contains("pages") || !s.failures) return false;
         status=std::move(s);

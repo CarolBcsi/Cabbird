@@ -50,6 +50,8 @@ struct Matches {
     std::map<std::pair<View,View>,const Object*> named;
     std::map<std::pair<View,View>,const Link*> glossary;
     const Training* study{};
+    std::array<const Edition*,std::size(odds::topics)> releases{};
+    std::map<Entity,std::map<std::pair<int,int>,View>> rateRefs;
     std::map<int,const Link*> classes,materials;
     std::map<int,std::array<View,4>> translated;
     std::vector<LabParty> publishedTeams;
@@ -414,6 +416,64 @@ inline void CourseLinks(Matches& result) {
     }
 }
 #include "atlas_roster_index.inc"
+// Use column semantics, not a global fuzzy match. A name on two different
+// species (e.g. the prologue variant) never chooses an arbitrary record.
+inline View RateSubject(View heading,const odds::Line& row) {
+    if (One(heading,{"奇波","孵出的奇波","捕获的奇波","奇波名称","适用奇波","保底目标奇波"})) return "kibo";
+    if (One(heading,{"适用奇波蛋","蛋名"})) return "egg";
+    if (heading=="角色名称") return "hero";
+    if (heading=="灵子") return "anima";
+    if (heading=="获得的回响") return "item";
+    if (heading=="指定先天因子（金）") return "factor";
+    if (heading=="可获得条目" && row.size()==5) {
+        if (row[2]=="角色") return "hero";
+        if (row[2]=="灵子") return "anima";
+    }
+    if (heading=="奇波／蛋分类" && !row.empty() && row[0]=="奇波蛋孵化") return "egg";
+    return {};
+}
+inline const Object* RateObject(const Matches& m,View kind,View word) {
+    if (word.empty() || kind.empty()) return nullptr;
+    if (kind=="factor") {
+        auto it=m.factorNames.find(word);
+        if (it!=m.factorNames.end() && it->second.size()==1) return m.Get(kind,*it->second.begin());
+    }
+    if (auto named=m.named.find({kind,word});named!=m.named.end()) return named->second;
+    int id=GuideId(m,kind,word);
+    return id?m.Get(kind,id):nullptr;
+}
+template<class F>
+inline void RateWords(const Matches& m,View kind,View value,F visit) {
+    constexpr View split="、";
+    if (kind.empty()) { visit(value,nullptr,View{});return; }
+    while (!value.empty()) {
+        auto pos=value.find(split);
+        auto word=Trim(value.substr(0,pos));
+        visit(word,RateObject(m,kind,word),pos==View::npos?View{}:split);
+        if (pos==View::npos) break;
+        value.remove_prefix(pos+split.size());
+    }
+}
+inline void RateIndex(Matches& m) {
+    for (std::size_t i=0;i<std::size(feeds);++i) {
+        int section=Disclosure(feeds[i]);
+        const auto& ed=m.sources.parts[i].edition;
+        if (section<0 || !ed || !ed->release) continue;
+        m.releases[section]=ed.get();
+        const auto& tables=ed->release->tables;
+        for (int k=0;k<int(tables.size());++k) {
+            auto visit=[&](View word,const Object* obj,View) {
+                if (obj) m.rateRefs[{obj->book,obj->id}].try_emplace(std::pair{section,k},word);
+            };
+            auto& t=tables[k];
+            if (odds::topics[section].key=="eggs") for (auto& item:t.subjects) RateWords(m,"egg",item,visit);
+            for (auto& row:t.rows) for (std::size_t j=0;j<row.size();++j) {
+                auto kind=RateSubject(t.columns[j],row);
+                if (!kind.empty()) RateWords(m,kind,row[j],visit);
+            }
+        }
+    }
+}
 inline void Connect(Directory& d) {
     auto result=std::make_shared<Matches>();
     result->sources=d.sources;
@@ -432,7 +492,7 @@ inline void Connect(Directory& d) {
     std::map<std::pair<View,View>,Details> metadata;
     std::map<std::pair<View,View>,int> names;
     for (const auto& [_,o]:result->objects) {
-        if (!One(o.book,{"kibo","hero","gear","anima","reading","item","food","factor","vehicle"})) continue;
+        if (!One(o.book,{"kibo","hero","gear","anima","reading","item","food","factor","vehicle","egg"})) continue;
         for (const auto& name:o.name) {
             if (name.empty()) continue;
             auto [it,ok]=names.emplace(std::pair<View,View>{o.book,name},o.id);
@@ -639,6 +699,7 @@ inline void Connect(Directory& d) {
     }
     LabIndex(*result);
     CommunityTeams(*result);
+    RateIndex(*result);
     d.matches=std::move(result);
 }
 

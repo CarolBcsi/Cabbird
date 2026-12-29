@@ -2119,6 +2119,61 @@ R"atlas(
  #post .roster-line .roster-slot>span+span {border-top:none;padding-top:0}
  #body-wrap #post .roster-line .roster-slot>span>a:not(.teammate) {padding-inline:.35em;min-height:44px}
 }
+)atlas"
+R"atlas(
+#post .atlas :is(#rates,#notice,#capture,.catch-result){scroll-margin-block-start:5.1rem;min-width:0}
+#post .catch-form fieldset:first-of-type label:nth-child(-n+2){grid-column:span 2}
+#post .catch-form fieldset:last-of-type>div,#post .score-form fieldset>div{grid-template-columns:repeat(3,minmax(0,1fr));align-items:end}
+#post .catch-result{margin-top:1.85em;border-top:1px solid var(--rule);padding-top:.9em}
+#post .catch-result>header{display:flex;gap:1.1rem;align-items:center}
+#post .catch-result>header :is(p,h3){margin:0}
+#post .catch-result>header img{width:clamp(62px,15vw,94px);object-fit:contain}
+#post .catch-result>header p,#post .rate-index,#post .rate-aside{font-size:.91em;color:var(--efu-secondtext)}
+#post .rate-readout{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.55rem 1rem;margin:1.3em 0}
+#post .rate-readout>div{display:flex;flex-direction:column;justify-content:space-between;gap:.5em}
+#post .rate-readout dt{font-size:.9em;color:var(--efu-secondtext);line-height:1.55}
+#post .rate-readout dd{margin:0;font-variant-numeric:tabular-nums;font-size:clamp(1.2rem,2.25vw,1.8rem);line-height:1.22;font-weight:650;color:var(--accent-ink)}
+#post .catch-steps,#post .rate-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.75em 1.3rem;padding:.35rem 0}
+#post .catch-steps li{margin-left:1.8rem;padding:.1em;list-style:decimal}
+#post .catch-steps small{display:block;font-variant-numeric:tabular-nums}
+#post .rate-cards a{display:flex;flex-wrap:wrap;gap:.2em 1em;justify-content:space-between}
+#post .rate-nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14em),1fr));gap:0 1.6em;line-height:1.6;font-size:.93em;margin:1.2rem 0}
+#post .rate-nav a{display:flex;align-items:center;padding:.63em 0;border-bottom:1px dashed var(--rule);justify-content:space-between;gap:.55em}
+#post .rate-nav a[aria-current]{font-weight:700;color:var(--accent-ink);border-bottom:1px solid}
+#post .atlas .rate-nav small{font-variant-numeric:tabular-nums;white-space:nowrap;flex-shrink:0}
+#body-wrap #post .atlas .rate-jump{display:flex;align-items:center;gap:.3em;margin:0}
+#body-wrap #post .atlas .rate-jump input{width:4.25em;min-width:0;padding:.4em 0;text-align:center;border:0;border-bottom:1px solid var(--rule);font-size:1rem;background:none;color:inherit}
+#body-wrap #post .atlas .rate-jump button{min-height:40px;padding:.3em .6em;color:var(--accent-ink);background:transparent}
+#post .rate-subjects{display:flex;flex-wrap:wrap;gap:.44em 1.25em;line-height:1.85}
+#post .rate-subjects span{font-size:.92em}
+#post .rate-index,#body-wrap #post .atlas .rate-filter{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;width:100%;margin:.7em 0}
+#post .rate-index{justify-content:space-between}
+#body-wrap #post .atlas .rate-filter input{width:auto;min-width:0;flex:1 1 9em;border:0;border-bottom:1px solid var(--rule);padding:.65em .35em;color:inherit;background:transparent}
+#post .rate-scroll{overflow:auto;max-width:100%;margin:.5em 0}
+#body-wrap #post .atlas .rate-sheet{display:table;width:100%;margin:0;border-collapse:collapse;border:0;text-align:left;font-variant-numeric:tabular-nums;font-size:.9em;line-height:1.6}
+#body-wrap #post .atlas .rate-sheet :is(td,th){border:0;border-bottom:1px solid var(--rule);padding:.83em .6em;background:none;text-align:left;vertical-align:middle;min-width:4em}
+#body-wrap #post .atlas .rate-sheet th{font-weight:650;color:var(--accent-ink);background:color-mix(in srgb,var(--accent-ink) 6%,transparent)}
+#body-wrap #post .atlas .rate-sheet td.num{white-space:nowrap;text-align:right}
+#post .rate-sheet tbody tr{background:none;transition:background-color .25s}
+#post .rate-sheet tbody tr:is(:hover,:focus-within){background:color-mix(in srgb,var(--accent-ink) 6%,transparent)}
+#post .rate-pages{margin:0}
+#post .rate-pages a{text-align:center;min-width:1.8em;font-variant-numeric:tabular-nums}
+@media(max-width:710px){
+#post .rate-readout{grid-template-columns:minmax(0,1fr);gap:.7rem}
+#post .rate-readout>div{flex-direction:row;align-items:baseline}
+#post .rate-readout dd{text-align:right;font-size:1.23rem}
+#post .catch-form fieldset:last-of-type>div,#post .score-form fieldset>div{grid-template-columns:repeat(2,minmax(0,1fr))}
+#post .score-form button{grid-column:span 2}
+#body-wrap #post .atlas .rate-sheet,#body-wrap #post .atlas .rate-sheet :is(tbody,tr){display:block}
+#body-wrap #post .atlas .rate-sheet thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#body-wrap #post .atlas .rate-sheet tr{padding:.45em 0;border-top:1px solid var(--rule)}
+#body-wrap #post .atlas .rate-sheet td{display:grid;grid-template-columns:minmax(0,38%) minmax(0,1fr);gap:.7em;padding:.3em 0;border:0;text-align:right;white-space:normal;overflow-wrap:anywhere}
+#body-wrap #post .atlas .rate-sheet td:before{content:attr(data-field);color:var(--efu-secondtext);font-size:.9em;text-align:left}
+#post .rate-index .rate-pages{gap:.35em}
+#post .rate-subjects{gap:.6em 1.25em}
+#post .rate-nav{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 1.15em;font-size:.86em}
+}
+@media(prefers-reduced-motion:reduce){#post .rate-sheet tbody tr{transition:none}}
 )atlas";
 
 } // namespace kibo::web

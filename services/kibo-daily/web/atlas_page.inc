@@ -11,6 +11,7 @@ namespace journey=web::journey;
 namespace exchange=web::exchange;
 namespace life=web::life;
 namespace rosters=web::rosters;
+namespace odds=web::odds;
 using web::Directory;
 
 struct AtlasView {

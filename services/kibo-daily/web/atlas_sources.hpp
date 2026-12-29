@@ -1,5 +1,7 @@
 #pragma once
 
+#include "atlas_odds.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -417,6 +419,14 @@ inline constexpr Feed feeds[]{
     {"ldplayer","blog/azur-promilia-tier-list.html",1,720,Kind::Profiles},
     {"ldplayer","blog/azur-promilia-reroll-guide.html",1,720,Kind::Profiles},
     {"ldplayer","blog/azur-promilia-code.html",1,720,Kind::Profiles},
+    {"archive","probability?topic=capture",1,360,Kind::Feature,"tools"},
+    {"archive","probability?topic=eggs",1,360,Kind::Feature,"tools"},
+    {"archive","probability?topic=factors",1,360,Kind::Feature,"tools"},
+    {"archive","probability?topic=labor",1,360,Kind::Feature,"tools"},
+    {"archive","probability?topic=mount",1,360,Kind::Feature,"tools"},
+    {"archive","probability?topic=echo",1,360,Kind::Feature,"tools"},
+    {"archive","probability?topic=forge",1,360,Kind::Feature,"tools"},
+    {"archive","probability?topic=gacha",1,360,Kind::Feature,"tools"},
 };
 
 inline constexpr const Site* Find(View key) {
@@ -460,8 +470,13 @@ struct Training {
 inline bool Curriculum(const Feed& feed) {
     return feed.site=="ale" && feed.path.ends_with("/character-progression-lookup");
 }
+inline int Disclosure(const Feed& f) {
+    return f.site=="archive" && f.kind==Kind::Feature && f.path.starts_with("probability?topic=")?
+        odds::Index(f.path):-1;
+}
 struct Edition {
     Training training;
+    std::shared_ptr<const odds::Page> release;
     std::vector<Page> pages;
     std::map<Text,Note,std::less<>> notes;
     std::int64_t changed{};

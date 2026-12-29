@@ -275,6 +275,10 @@
             group=Training;tools.book="tools";tools.entry=0;tools.plan={};tools.plan.mode="xp";
             tools.plan.values=toolbox::Initial(toolbox::experience);
         }
+        if (d.source && d.source->site->key=="azupuro" && d.source->page->path=="capture/" && CaptureBook()) {
+            group=Training;tools.book="tools";tools.entry=0;tools.plan={};tools.plan.mode="catch";
+            tools.plan.values=toolbox::Initial(toolbox::capture);
+        }
         if (d.source && d.source->site->key=="badagyeol") {
             auto path=string_view(d.source->page->path);
             if (path=="map/" || path=="routes/" || path.starts_with("routes/")) {
@@ -311,6 +315,12 @@
             "角色和灵子的累计进度分开算。填入目标和已有资源，查看按上限估算的缺口，再到抽卡日报核对本服观测结果。",
             "角色和靈子的累計進度分開算。填入目標和已有資源，依上限估算差額，再到抽卡日報核對本服觀測結果。",
             "キャラとアニマの累計は別々です。目標と手持ちから天井までの不足分を計算し、ガチャ日報で同じサーバーの集計を確認できます。") : GuideLead(d);
+        if (d.source && d.source->site->key=="archive" && d.source->page->path.starts_with("probability?topic="))
+            if (int part=odds::Index(d.source->page->path);part>=0) {
+                auto detail=f;
+                detail.q.clear();detail.page=1;
+                return out+"</p></header>"+AtlasView(detail,data).RatesPlanner(part);
+            }
         if (d.source && d.source->site->key=="ldplayer")
             if (auto* article=rosters::Find(d.source->page->path))
                 return out+"</p>"+TaiwanGuide(*article,record)+"</header>";

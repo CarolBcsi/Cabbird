@@ -16,6 +16,15 @@ inline constexpr std::array budget{
     Input{"animas",0,0,20},Input{"built",0,0,999},Input{"passes",0,0,999999},Input{"ceiling",80,1,999},
     Input{"wallet",0,0,999999999},Input{"unit",160,1,99999},Input{"daily",0,0,999999},Input{"days",0,0,366}
 };
+inline constexpr std::array capture{
+    Input{"kcode",126,1,999999},Input{"card",9,1,9},Input{"zone",0,0,1},
+    Input{"world",4,1,7},Input{"explore",1,1,10},Input{"meal",0,0,1},Input{"foelv",50,1,200},
+    Input{"hp",30,0,100},Input{"bond",50,0,999},Input{"survey",1,1,10},
+    Input{"toss",1,1,999},Input{"goal",90,1,99},Input{"supply",10,1,999}
+};
+inline constexpr std::array rates{
+    Input{"section",0,0,7},Input{"sheet",0,0,31},Input{"score",30,1,1000}
+};
 inline constexpr std::array hatch{
     Input{"pet",0,0,999999999},Input{"shell",0,0,999999999},Input{"tries",12,1,10000},
     Input{"slots",1,1,100},Input{"minutes",0,0,525600},Input{"aim",90,1,99},
@@ -73,6 +82,8 @@ using Values=std::array<int,24>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="pull") return budget;
+    if (mode=="catch") return capture;
+    if (mode=="rates") return rates;
     if (mode=="hatch") return hatch;
     if (mode=="squad") return squad;
     if (mode=="duel") return duel;

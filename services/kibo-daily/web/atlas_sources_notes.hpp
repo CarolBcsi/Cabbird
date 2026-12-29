@@ -81,6 +81,7 @@ inline bool Add(const Feed& feed,Edition& out,View url,Note note) {
 #include "atlas_lexicon.inc"
 #include "atlas_profiles.inc"
 #include "atlas_features.inc"
+#include "atlas_disclosure.inc"
 
 inline bool Hub(const Feed& feed,View body,Edition& out) {
     auto list=Json::parse(Between(body,"<script type=\"application/json\" id=\"site-index\">","</script>"),nullptr,false);
@@ -249,7 +250,9 @@ inline bool Contents(const Feed& feed,View body,Edition& out) {
         case Kind::Lexicon: parsed=notes::Lexicon(feed,body,out); break;
         case Kind::Roster: parsed=notes::Roster(feed,body,out); break;
         case Kind::Cards: parsed=notes::Cards(feed,body,out); break;
-        case Kind::Feature: parsed=notes::Feature(feed,body,out); break;
+        case Kind::Feature:
+            parsed=Disclosure(feed)>=0?notes::ReadDisclosure(feed,body,out):notes::Feature(feed,body,out);
+            break;
         case Kind::Hub: parsed=notes::Hub(feed,body,out); break;
         case Kind::Dex: parsed=notes::Dex(feed,body,out); break;
         case Kind::Wiki: parsed=notes::Wiki(feed,body,out); break;

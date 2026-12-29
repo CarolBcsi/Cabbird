@@ -553,7 +553,7 @@
         if (f.book=="hero" || f.book=="kibo") related+=CombinedTeams(nullptr,id);
         auto* target=data.matches?data.matches->Get(f.book,id):nullptr;
         if (!target) return related;
-        related+=LabBacklinks(*target);
+        related+=RateBacklinks(*target)+LabBacklinks(*target);
         auto preset=readings::One(target->book,{"hero","anima","kibo"})?TeamShelf(nullptr,id):""s;
         if (target->articles.empty()) return preset+related;
         string items;

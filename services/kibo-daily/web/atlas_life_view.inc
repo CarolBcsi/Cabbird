@@ -307,6 +307,9 @@
             actions+=Choice(Link("work"),Label("work")+" →",false)+Choice(ToolAddress("sell"),SaleTitle()+" →",false);
         if (key.first==life::Collect && r->item) actions+=MapLinks("item",r->item);
         if (key.first==life::Card) {
+            if (CaptureBook() && odds::CardSlot(key.second)>=0)
+                actions+=Choice(CatchURL(126,key.second),CatchName()+" →",false);
+            if (RatesEdition(0)) actions+=Choice(RatesURL(0,key.second==10?0:5),RatesName()+" →",false);
             auto report=TopicFilter(f,3);
             actions+=Choice(Url(report,"view"),SourceName(report)+" →",false);
         }
