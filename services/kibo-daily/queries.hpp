@@ -94,6 +94,19 @@ CREATE TABLE IF NOT EXISTS kibo_special.rosters (
 -- One bounded set for hatch groups and unlisted IDs. Real hatch masks
 -- start at -1. With mask -2, egg=0 reserves a species and egg<0 reserves
 -- the corresponding positive trait ID for that species.
+-- One sparse set per real acquisition group. Talent zero records the
+-- number of individuals with a complete, nonempty talent list.
+CREATE TABLE IF NOT EXISTS kibo_special.weekly_species (
+    region text NOT NULL, game_day date NOT NULL, species integer NOT NULL,
+    kind smallint NOT NULL, quantity bigint NOT NULL,
+    PRIMARY KEY (region, game_day, species, kind)
+);
+CREATE TABLE IF NOT EXISTS kibo_special.talents (
+    region text NOT NULL, source smallint NOT NULL, game_day date NOT NULL,
+    species integer NOT NULL, egg integer NOT NULL, affix smallint NOT NULL,
+    kind smallint NOT NULL, talent integer NOT NULL, quantity bigint NOT NULL,
+    PRIMARY KEY (region, source, game_day, species, egg, affix, kind, talent)
+);
 CREATE TABLE IF NOT EXISTS kibo_special.hatch_keys (
     game_day date NOT NULL,
     region text NOT NULL,
@@ -310,6 +323,46 @@ ORDER BY expired, game_day DESC, dates.region
 // Fold only changed reports. A correction subtracts the last accounted
 // version, even after multiple replacements. The caller applies hatch deltas
 // in this same transaction before committing the queue acknowledgement.
+inline constexpr char weeklyCounts[] = R"sql(
+SELECT species,kind,sum(quantity) FROM kibo_special.weekly_species
+WHERE region=$1 AND game_day<=$2::date AND ($3::int=0 OR game_day>$2::date-$3::int)
+  AND ($4::int=0 OR species=$4::int) AND quantity>0
+GROUP BY species,kind ORDER BY species,kind
+)sql";
+
+inline constexpr char weeklyHighlights[] = R"sql(
+SELECT days,species,sum(quantity) FROM kibo_special.weekly_species CROSS JOIN (VALUES (1),(7),(30)) p(days)
+WHERE region=$1 AND game_day<=$2::date AND game_day>$2::date-30 AND game_day>$2::date-days AND quantity>0
+GROUP BY days,species ORDER BY days,species
+)sql";
+
+inline constexpr char talentTotals[] = R"sql(
+SELECT kind,talent,sum(quantity) FROM kibo_special.talents
+WHERE region=$1 AND (source=$2::int OR ($2::int=-2 AND source IN (1,5))
+                     OR ($2::int=-3 AND source IN (-5,-6,-7) AND kind<>0)
+                     OR ($2::int IN (2,6) AND kind<>0 AND
+                         (($2::int=2 AND source=-7) OR ($2::int=6 AND source IN (-5,-6)))))
+  AND ($3::int=0 OR species=$3::int) AND ($4::int=0 OR egg=$4::int) AND ($5::int=-2 OR affix=$5::int)
+  AND game_day<=$6::date AND ($7::int=0 OR game_day>$6::date-$7::int) AND quantity>0
+GROUP BY kind,talent ORDER BY kind, talent=0 DESC, sum(quantity) DESC, talent
+)sql";
+
+// Top entries per reporting window travel inside the existing cached digest.
+inline constexpr char talentHighlights[] = R"sql(
+WITH grouped AS (
+    SELECT CASE WHEN source IN (1,5) THEN -2 ELSE source END AS topic,
+           days, talent, sum(quantity) AS n
+    FROM kibo_special.talents CROSS JOIN (VALUES (1),(7),(30)) p(days)
+    WHERE region=$1 AND game_day<=$2::date AND game_day>$2::date-30
+        AND game_day>$2::date-days AND quantity>0
+    GROUP BY topic,days,talent
+), ranked AS (
+    SELECT *, row_number() OVER (PARTITION BY topic, days ORDER BY talent=0 DESC, n DESC, talent) AS sequence
+    FROM grouped
+)
+SELECT topic, days, talent, n FROM ranked WHERE sequence<=4 ORDER BY topic,days,sequence
+)sql";
+
 inline constexpr char publish[] = R"sql(
 WITH locked AS MATERIALIZED (
     SELECT token, payload, previous_payload, detailed
@@ -336,6 +389,7 @@ WITH locked AS MATERIALIZED (
     SELECT token, coalesce(payload->'rows',payload) AS payload,
            payload->'field' AS field, payload->'pairs' AS pairs, payload->'focus' AS focus,
            payload->'hours' AS hours, payload->'watch' AS watch, payload->'draws' AS draws,
+           payload->'talents' AS talents,
            -- A draws-only report is not a zero Kibo report. Existing reports
            -- without draws keep their old denominator, including explicit zeros.
            (payload->'draws' IS NULL OR payload->'rows' <> '[]'::jsonb
@@ -492,6 +546,33 @@ WITH locked AS MATERIALIZED (
     ON CONFLICT (region, source, species, game_day, kind, trait) DO UPDATE SET
         quantity = r.quantity + EXCLUDED.quantity,
         contributors = r.contributors + EXCLUDED.contributors
+)sql" R"sql(), weekly_written AS (
+    -- Confirmed wild catches only. A map sighting or hatch cannot consume a
+    -- weekly spawn. New species can be added independently of variant types.
+    INSERT INTO kibo_special.weekly_species AS dest(region,game_day,species,kind,quantity)
+    SELECT $2,$1::date,(item->>0)::int,(item->>2)::int,sum(sign*(item->>3)::int)
+    FROM inputs CROSS JOIN LATERAL jsonb_array_elements(payload) item
+    WHERE item->>1='5' AND item->>0 IN ('500220','500313')
+    GROUP BY 3,4 HAVING sum(sign*(item->>3)::int)<>0 ORDER BY 3,4
+    ON CONFLICT (region, game_day, species, kind)
+    DO UPDATE SET quantity = dest.quantity + EXCLUDED.quantity
+), talent_values AS (
+    SELECT CASE WHEN g->>1='6' THEN CASE WHEN g->>3='0' THEN -6 ELSE -5 END
+                WHEN g->>1='2' THEN -7 WHEN g->>2='0' THEN -4 ELSE (g->>1)::int END AS source,
+           (g->>0)::int AS species, (g->>3)::int AS egg, (g->>4)::int AS affix,
+           (g->>2)::int AS kind, t.id, sign * t.qty AS n
+    FROM inputs CROSS JOIN LATERAL jsonb_array_elements(talents) g
+    CROSS JOIN LATERAL (
+        SELECT 0 AS id, (g->>5)::int AS qty
+        UNION ALL SELECT (v->>0)::int, (v->>1)::int FROM jsonb_array_elements(g->6) v
+    ) t
+), talent_written AS (
+    INSERT INTO kibo_special.talents AS dest (region,source,game_day,species,egg,affix,kind,talent,quantity)
+    SELECT $2, source, $1::date, species, egg, affix, kind, id, sum(n)
+    FROM talent_values GROUP BY source, species, egg, affix, kind, id HAVING sum(n)<>0
+    ORDER BY source, species, egg, affix, kind, id
+    ON CONFLICT (region, source, game_day, species, egg, affix, kind, talent)
+    DO UPDATE SET quantity = dest.quantity + EXCLUDED.quantity
 ), field_samples AS (
     SELECT sign, (field->>0)::int AS minutes, (field->>1)::int AS deaths,
            (field->>2)::int AS before_first, (field->>3)::int AS after_death,

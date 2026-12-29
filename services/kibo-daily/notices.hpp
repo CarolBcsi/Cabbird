@@ -1,9 +1,11 @@
 #pragma once
 
 #include "protocol.hpp"
+#include "web/features.hpp"
 
 #include <deque>
 #include <mutex>
+#include <set>
 
 namespace kibo::notices {
 
@@ -19,6 +21,13 @@ CREATE INDEX IF NOT EXISTS notice_retention ON kibo_special.notice_receipts (gam
 CREATE TABLE IF NOT EXISTS kibo_special.notice_totals (
     region text NOT NULL, game_day date NOT NULL, tally bigint[] NOT NULL,
     PRIMARY KEY (region,game_day)
+);
+-- Marginal counts only. Code zero is the number of reports opting in.
+-- There is deliberately no column connecting a feature to a receipt.
+CREATE TABLE IF NOT EXISTS kibo_special.notice_signals (
+    region text NOT NULL, game_day date NOT NULL, code smallint NOT NULL,
+    enabled bigint NOT NULL, used bigint NOT NULL,
+    PRIMARY KEY (region,game_day,code)
 );
 )sql";
 
@@ -36,6 +45,13 @@ WITH accepted AS (
         tally=ARRAY(SELECT t.tally[i]+EXCLUDED.tally[i] FROM generate_subscripts(t.tally,1) AS i ORDER BY i)
         WHERE t.tally[1]<$5::int
     RETURNING 1
+), signals AS (
+    INSERT INTO kibo_special.notice_signals AS g(region,game_day,code,enabled,used)
+    SELECT $1,$3::date,(bit->>0)::smallint,((bit->>1)::int & 1),(((bit->>1)::int & 2) >> 1)
+    FROM updated CROSS JOIN jsonb_array_elements($6::jsonb) AS r(bit)
+    ORDER BY (bit->>0)::smallint
+    ON CONFLICT (region,game_day,code) DO UPDATE SET
+        enabled=g.enabled+EXCLUDED.enabled, used=g.used+EXCLUDED.used
 )
 SELECT EXISTS(SELECT FROM accepted), EXISTS(SELECT FROM updated)
 )sql";
@@ -44,6 +60,13 @@ inline constexpr auto read=R"sql(
 SELECT game_day::text, array_to_json(tally) FROM kibo_special.notice_totals
 WHERE region=$1 AND game_day BETWEEN $2::date-($3::int-1) AND $2::date AND tally[1]>=$4::int
 ORDER BY game_day DESC
+)sql";
+
+inline constexpr auto readSignals=R"sql(
+SELECT s.game_day::text,s.code,s.enabled,s.used
+FROM kibo_special.notice_signals s JOIN kibo_special.notice_totals t USING(region,game_day)
+WHERE s.region=$1 AND s.game_day BETWEEN $2::date-($3::int-1) AND $2::date AND t.tally[1]>=$4::int
+ORDER BY s.game_day DESC,s.code
 )sql";
 
 using namespace std::chrono;
@@ -58,12 +81,13 @@ struct Submission {
     int slot{};
     bool recent{};
     std::string metrics;
+    std::string signals{"[]"};
 };
 
 inline Submission Parse(std::string_view body) {
-    if (body.size()>768) throw InvalidRequest{};
+    if (body.size()>8192) throw InvalidRequest{};
     const auto j=ParseDocument(body);
-    if (!j.is_object() || j.size()!=11) throw InvalidRequest{};
+    if (!j.is_object() || j.size()!=(j.contains("signals") ? 12u : 11u)) throw InvalidRequest{};
     for (const auto* key:{"v","region","receipt","day","slot","start","term","reason","context","recent","activity"})
         if (!j.contains(key)) throw InvalidRequest{};
     Integer(j["v"],1,1);
@@ -82,6 +106,21 @@ inline Submission Parse(std::string_view body) {
     const auto& activity=j["activity"];
     const bool opted=!activity.is_null();
     if (opted && (!activity.is_array() || activity.size()!=8)) throw InvalidRequest{};
+    if (j.contains("signals")) {
+        const auto& rows=j["signals"];
+        if (!opted || !rows.is_array() || rows.empty() || rows.size()>catalog::activities.size())
+            throw InvalidRequest{};
+        std::set<int> unique;
+        for (const auto& row:rows) {
+            if (!row.is_array() || row.size()!=2) throw InvalidRequest{};
+            const int code=Integer(row[0],160,4096);
+            if (!catalog::FindActivity(code) || !unique.insert(code).second) throw InvalidRequest{};
+            Integer(row[1],1,3);
+        }
+        auto counts=rows;
+        counts.push_back({0,1});
+        s.signals=counts.dump();
+    }
     s.metrics=opted ? "{1,1" : "{1,0";
     auto add=[&](bool flag) { s.metrics+=flag ? ",1" : ",0"; };
     const auto group=[&](int value,int count) {
@@ -147,7 +186,8 @@ inline std::string Describe(const Filter& f,const NoticeStats& d) {
     return Json{{"v",1},{"region",f.region},{"period",f.period},{"through",d.through},
         {"published",d.reports!=0},{"reports",d.reports},{"terms",d.terms},{"reasons",d.reasons},
         {"contexts",d.contexts},{"times",d.times},{"starts",d.starts},{"participation",d.participation},
-        {"enabled",d.enabled},{"used",d.used},{"until",d.advisoryUntil}}.dump();
+        {"enabled",d.enabled},{"used",d.used},{"until",d.advisoryUntil},
+        {"named",d.named},{"features",d.features}}.dump();
 }
 
 } // namespace kibo::notices

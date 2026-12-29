@@ -1,6 +1,7 @@
 #pragma once
 
 #include "solitude.hpp"
+#include "atlas_style.hpp"
 
 #include <functional>
 #include <fstream>
@@ -3687,7 +3688,7 @@ R"css(
 
 )css";
 
-inline const std::string styles = std::string(solitude).append(reportStyles,sizeof(reportStyles)-1);
+inline const std::string styles = std::string(solitude).append(reportStyles,sizeof(reportStyles)-1).append(atlasStyle);
 
 // Public cache revision only. URLs remain local when illustration hosting changes.
 inline std::string Revision(std::string_view data) {

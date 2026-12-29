@@ -19,7 +19,7 @@ RUN mkdir -p include/nlohmann notices \
     && echo 'aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63  include/nlohmann/json.hpp' | sha256sum -c - \
     && echo '46a65cffd1ea955132d95a8dd921640714a8d6b537d2e4e482d31145ae95b603  notices/json.LICENSE' | sha256sum -c -
 COPY main.cpp *.hpp ./
-COPY web/page.cpp web/*.hpp ./web/
+COPY web/page.cpp web/*.hpp web/*.inc ./web/
 COPY web/lucide.LICENSE web/solitude.LICENSE web/journal.LICENSE ./notices/
 COPY web/journal-v1.woff2 web/lucide-v1.woff2 web/motion.js ./web/
 RUN mkdir -p web/art && g++ -std=c++20 -O2 -pthread -DKIBO_WITH_GUIDES=1 -DKIBO_SAMPLE_IMPORT=1 -Iinclude -I/usr/include/postgresql \

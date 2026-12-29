@@ -169,9 +169,16 @@ struct DrawStudy {
 
 using QuantityBins=std::map<std::int64_t,std::int64_t>;
 
+struct TalentCounts {
+    std::int64_t read{};
+    std::map<int, std::int64_t> bins;
+};
+
 struct Stats {
     Filter filter;
     Counts total;                 // selected period, source and species
+    std::array<TalentCounts, 6> talents{};
+    std::map<int, std::array<std::int64_t, 6>> weekly{};
     std::vector<Daily> days;      // published days within the last 30 calendar days, newest first
     std::vector<Species> species; // selected period and source, before display-only filtering
     Counts observed;              // same period and species, source 3 only
@@ -258,12 +265,15 @@ struct FrontPage {
     std::string through;
     std::vector<PublicDay> days;
     std::string rewardsThrough;
+    std::vector<std::array<std::int64_t,4>> talents{};
+    std::vector<std::array<std::int64_t,3>> weekly{};
 };
 
 // A single anonymous contribution is sufficient. Do not send receipt keys to the renderer.
 struct NoticeStats {
     std::string through;
-    std::int64_t reports{}, participation{};
+    std::int64_t reports{}, participation{}, named{};
+    std::map<int, std::array<std::int64_t,2>> features;
     std::array<std::int64_t,12> terms{};
     std::array<std::int64_t,6> reasons{};
     std::array<std::int64_t,3> contexts{};

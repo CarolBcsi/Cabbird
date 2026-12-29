@@ -305,7 +305,7 @@ inline Snapshot ParseReport(const Json& root, const std::string& region, bool bu
     const bool hasPairs = root.contains("pairs");
     const bool hasFocus = root.contains("focus");
     if (root.size() != (bundled ? 4u : 6u) + hasField + hasPairs + hasFocus +
-            root.contains("hours") + root.contains("watch") + root.contains("draws") + root.contains("series") ||
+            root.contains("hours") + root.contains("watch") + root.contains("draws") + root.contains("series") + root.contains("talents") ||
         (hasPairs && !hasField) || (hasFocus && !hasPairs) ||
         !root.contains("rows") ||
         !root.contains("day") || !root.contains("report") ||
@@ -408,6 +408,43 @@ inline Snapshot ParseReport(const Json& root, const std::string& region, bool bu
     if (hasField) canonical = AttachField(root, std::move(canonical), totals);
     AttachTime(root, canonical, timed);
     AttachDraws(root, canonical, hatchKeys);
+    if (root.contains("talents")) {
+        const auto& groups = root.at("talents");
+        if (!groups.is_array() || groups.empty() || groups.size() > rows.size()) throw InvalidRequest{};
+        std::set<std::array<int, 5>> seen;
+        auto samples = Json::array();
+        for (const auto& group : groups) {
+            if (!group.is_array() || group.size() != 7 || !group[6].is_array()) throw InvalidRequest{};
+            const std::array key{Integer(group[0], 1, std::numeric_limits<int>::max()), Integer(group[1], 1, 6),
+                                 Integer(group[2], 0, 5), Integer(group[3], 0, std::numeric_limits<int>::max()), Integer(group[4], -1, 4095)};
+            const auto pos = std::lower_bound(rows.begin(), rows.end(), key,
+                [](const Row& r, const auto& k) { return r.key < k; });
+            if ((key[1] != 1 && key[1] != 2 && key[1] != 5 && key[1] != 6) ||
+                pos == rows.end() || pos->key != key || !seen.insert(key).second) throw InvalidRequest{};
+            const int read = Integer(group[5], 1, pos->count);
+            int slots = 16 * read;
+            std::map<int, int> ordered;
+            for (const auto& bin : group[6]) {
+                if (!bin.is_array() || bin.size() != 2) throw InvalidRequest{};
+                const int id = Integer(bin[0], 10000000, 99999999);
+                const int count = Integer(bin[1], 1, std::min(slots, read));
+                slots -= count;
+                if (!ordered.emplace(id, count).second) throw InvalidRequest{};
+                // Negative species keys cannot collide with eggs, draws or factors.
+                hatchKeys.insert({-id, -2, -key[0]});
+            }
+            if (slots > 15 * read) throw InvalidRequest{};
+            auto bins = Json::array();
+            for (const auto& [id, count] : ordered) bins.push_back({id, count});
+            samples.push_back({key[0], key[1], key[2], key[3], key[4], read, std::move(bins)});
+        }
+        std::sort(samples.begin(), samples.end());
+        if (canonical.is_array()) {
+            Json original = std::move(canonical);
+            canonical = {{"rows", std::move(original)}};
+        }
+        canonical["talents"] = std::move(samples);
+    }
     if (root.contains("series")) {
         // A fresh installation has a different observation series even when
         // it resolves to the same daily token. Never publish the nonce.
@@ -664,6 +701,15 @@ inline std::string Describe(const Stats& s) {
                 {"day", s.filter.day}, {"lastClosedDay", s.lastClosedDay}, {"period", s.filter.period},
                 {"total", Describe(s.total, source)}, {"days", std::move(days)},
                 {"species", std::move(species)}};
+    for (const auto& [id, counts] : s.weekly)
+        result["weeklyCatches"].push_back({{"species", id}, {"counts", counts}});
+    for (std::size_t i = 0; i < s.talents.size(); ++i) {
+        const auto& group = s.talents[i];
+        if (!group.read) continue;
+        auto bins = Json::array();
+        for (const auto& [id, n] : group.bins) bins.push_back({id, n});
+        result["talents"].push_back({{"kind", i}, {"read", group.read}, {"counts", std::move(bins)}});
+    }
     if (s.total.reports && source!=-4) {
         auto& distributions=result["perReport"]=Json::array();
         for (std::size_t k=0;k<7;++k) {

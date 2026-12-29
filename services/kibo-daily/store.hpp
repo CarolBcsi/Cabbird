@@ -1,6 +1,7 @@
 #pragma once
 
 #include "protocol.hpp"
+#include "web/talents.hpp"
 #include "notices.hpp"
 #include "queries.hpp"
 #include "hatches.hpp"
@@ -615,6 +616,29 @@ class Store {
                     stats.quantities.at(std::stoi(PQgetvalue(bins.get(),i,0)))
                         .emplace(std::stoll(PQgetvalue(bins.get(),i,1)),std::stoll(PQgetvalue(bins.get(),i,2)));
             }
+            if (hasWeekly_ && !stats.filter.day.empty() &&
+                (f.source == -2 || f.source == -4 || f.source == 5 || f.source == 3)) {
+                auto bins = db.Query(sql::weeklyCounts, {f.region, stats.filter.day,
+                    std::to_string(f.period), std::to_string(f.species)});
+                for (int i = 0; i < PQntuples(bins.get()); ++i) {
+                    auto& entry = stats.weekly[std::stoi(PQgetvalue(bins.get(), i, 0))];
+                    entry.at(std::stoi(PQgetvalue(bins.get(), i, 1))) = std::stoll(PQgetvalue(bins.get(), i, 2));
+                }
+            }
+            if (hasTalents_ && stats.total.published && (IsHatchSource(f.source) ||
+                f.source == -4 || f.source == -3 || f.source == -2 || f.source == 1 ||
+                f.source == 2 || f.source == 5 || f.source == 6)) {
+                auto rows = db.Query(sql::talentTotals, {f.region, std::to_string(f.source),
+                    std::to_string(f.species), std::to_string(f.egg), std::to_string(f.affix),
+                    stats.filter.day, std::to_string(f.period)});
+                for (int i = 0; i < PQntuples(rows.get()); ++i) {
+                    auto& counts = stats.talents.at(std::stoi(PQgetvalue(rows.get(), i, 0)));
+                    const int id = std::stoi(PQgetvalue(rows.get(), i, 1));
+                    const auto n = std::stoll(PQgetvalue(rows.get(), i, 2));
+                    if (!id) counts.read = n;
+                    else if (counts.bins.size() < 512 || catalog::FindTalent(id)) counts.bins.emplace(id, n);
+                }
+            }
             if (hasTimeline_ && HasTimeline(f.source))
                 timeline::Read(db, stats, minimum_);
             db.Query("COMMIT");
@@ -633,8 +657,8 @@ class Store {
         std::array<NoticeStats,3> stats{};
     };
     std::array<NoticeCache,3> notices_;
-    bool hasDates_{true};
-    bool hasTimeline_{true}, hasDraws_{true}, hasNotices_{true}, hasQuantities_{true};
+    bool hasDates_{true}, hasTalents_{true}, hasWeekly_{true};
+    bool hasTimeline_{true}, hasDraws_{true}, hasNotices_{true}, hasSignals_{true}, hasQuantities_{true};
 
 public:
     explicit Store(bool readOnly, bool demo = false) : demo_(demo) {
@@ -645,7 +669,12 @@ public:
             // alter the schema or update even a single anonymous receipt.
             // During read-only migration an older volume may predate hourly data.
             auto table = db.Query("SELECT to_regclass('kibo_special.hourly'),to_regclass('kibo_special.draws'),"
-                                  "to_regclass('kibo_special.notice_totals'),to_regclass('kibo_special.quantities')");
+                                  "to_regclass('kibo_special.notice_totals'),to_regclass('kibo_special.quantities'),"
+                                  "to_regclass('kibo_special.talents'),to_regclass('kibo_special.weekly_species'),"
+                                  "to_regclass('kibo_special.notice_signals')");
+            hasSignals_ = !PQgetisnull(table.get(), 0, 6);
+            hasWeekly_ = !PQgetisnull(table.get(), 0, 5);
+            hasTalents_ = !PQgetisnull(table.get(), 0, 4);
             hasQuantities_ = !PQgetisnull(table.get(), 0, 3);
             hasNotices_ = !PQgetisnull(table.get(), 0, 2);
             hasDraws_ = !PQgetisnull(table.get(), 0, 1);
@@ -696,11 +725,11 @@ public:
         const auto bucket=day+hours(3*s.slot);
         if (day<today-days{29} || s.day<firstDay_ || bucket>local) throw InvalidRequest{};
         auto& db=WorkerConnection(false);
-        storage_.Require(db,512,1);
+        storage_.Require(db,512+32*s.signals.size(),1);
         auto& region=notices_[RegionIndex(s.region)];
         try {
             db.Query("BEGIN");
-            auto result=db.Query(notices::save,{s.region,s.receipt,s.day,s.metrics,maxReports_});
+            auto result=db.Query(notices::save,{s.region,s.receipt,s.day,s.metrics,maxReports_,s.signals});
             const bool inserted=PQgetvalue(result.get(),0,0)[0]=='t';
             if (inserted && PQgetvalue(result.get(),0,1)[0]!='t') throw QuotaReached{};
             db.Query("COMMIT");
@@ -745,6 +774,27 @@ public:
                 notices::Add(data[2],date,counts);
                 if (age<days{7}) notices::Add(data[1],date,counts);
                 if (date==day) notices::Add(data[0],date,counts);
+            }
+            if (hasSignals_ && data[2].participation) {
+                auto counts=WorkerConnection(false).Query(notices::readSignals,{f.region,day,"30",minimum_});
+                const auto today=ParseDay(day);
+                for (int i=0;i<PQntuples(counts.get());++i) {
+                    const auto age=today-ParseDay(PQgetvalue(counts.get(),i,0));
+                    const int code=std::stoi(PQgetvalue(counts.get(),i,1));
+                    const auto enabled=std::stoll(PQgetvalue(counts.get(),i,2));
+                    const auto used=std::stoll(PQgetvalue(counts.get(),i,3));
+                    const auto add=[&](NoticeStats& totals) {
+                        if (!code) totals.named+=enabled;
+                        else if (catalog::FindActivity(code)) {
+                            auto& value=totals.features[code];
+                            value[0]+=enabled;
+                            value[1]+=used;
+                        }
+                    };
+                    if (age==days{0}) add(data[0]);
+                    if (age<days{7}) add(data[1]);
+                    add(data[2]);
+                }
             }
             region.stats=std::move(data);
             region.expires=tick+seconds{60};
@@ -894,6 +944,20 @@ public:
             if (!PQgetisnull(result.get(), i, 6))
                 d.kinds = Json::parse(cell(6)).get<decltype(d.kinds)>();
         }
+        if (hasWeekly_ && !page->through.empty()) {
+            auto bins = WorkerConnection(demo_).Query(sql::weeklyHighlights, {f.region, page->through});
+            for (int i = 0; i < PQntuples(bins.get()); ++i) {
+                auto& row = page->weekly.emplace_back();
+                for (int k = 0; k < 3; ++k) row[k] = std::stoll(PQgetvalue(bins.get(), i, k));
+            }
+        }
+        if (hasTalents_ && !page->through.empty()) {
+            auto bins = WorkerConnection(demo_).Query(sql::talentHighlights, {f.region, page->through});
+            for (int i = 0; i < PQntuples(bins.get()); ++i) {
+                auto& row = page->talents.emplace_back();
+                for (int k = 0; k < 4; ++k) row[k] = std::stoll(PQgetvalue(bins.get(), i, k));
+            }
+        }
         cache.expires = now + ttl;
         return cache.page = std::move(page);
     }
@@ -908,16 +972,45 @@ public:
             rows.push_back({r.source,r.age,r.reports,r.active,r.kinds,r.reportsLowerBound});
         f.period=30;
         const auto bulletin=Notices(f);
-        Json noticesByPeriod=Json::array();
+        Json noticesByPeriod=Json::array(), features=Json::array();
         for (int days:{1,7,30}) {
             f.period=days;
             const auto n=days==30 ? bulletin : Notices(f);
             if (n.reports) noticesByPeriod.push_back({days,n.reports,n.terms,n.reasons,n.contexts,n.times,
                 n.starts,n.participation,n.enabled,n.used});
+            if (n.named) {
+                std::vector<std::array<std::int64_t,3>> list;
+                for (const auto& [code,counts]:n.features) list.push_back({code,counts[0],counts[1]});
+                std::sort(list.begin(),list.end(),[](const auto& a,const auto& b) {
+                    if (a[2]!=b[2]) return a[2]>b[2];
+                    if (a[1]!=b[1]) return a[1]>b[1];
+                    return a[0]<b[0];
+                });
+                if (list.size()>10) list.resize(10);
+                features.push_back({days,n.named,n.features.size(),std::move(list)});
+            }
         }
-        return Json{{"v",1},{"region",f.region},{"game",page->through},{"civil",page->rewardsThrough},
+        Json digest{{"v",1},{"region",f.region},{"game",page->through},{"civil",page->rewardsThrough},
                     {"days",std::move(rows)},{"today",bulletin.through},{"notices",bulletin.days},
-                    {"detail",std::move(noticesByPeriod)},{"until",bulletin.advisoryUntil}}.dump();
+                    {"detail",std::move(noticesByPeriod)},{"until",bulletin.advisoryUntil}};
+        if (!features.empty()) digest["moduleHighlights"]=std::move(features);
+        if (!page->weekly.empty()) digest["weekly"] = page->weekly;
+        if (!page->talents.empty()) {
+            digest["talents"] = page->talents;
+            std::set<int> named;
+            for (const auto& row : page->talents) {
+                const int id = static_cast<int>(row[2]);
+                if (id && named.insert(id).second && catalog::FindTalent(id))
+                    digest["talentNames"].push_back({id, catalog::TalentName(id, 0),
+                        catalog::TalentName(id, 1), catalog::TalentName(id, 2)});
+            }
+        }
+        auto text = digest.dump();
+        if (text.size() > 65536) {
+            digest.erase("talentNames");
+            text = digest.dump();
+        }
+        return text;
     }
 
     Stats Read(const Filter& f) {

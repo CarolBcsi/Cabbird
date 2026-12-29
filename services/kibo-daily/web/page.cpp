@@ -1,5 +1,7 @@
 #include "../stats.hpp"
 #include "catalog.hpp"
+#include "talents.hpp"
+#include "features.hpp"
 #include "draw_catalog.hpp"
 #include "eggs.hpp"
 #include "styles.hpp"
@@ -1672,6 +1674,8 @@ string FieldNote(const Words& say,const Rows& rows,Count count,Render render) {
     return render(*best,badge,Format(high));
 }
 
+#include "acquisitions.inc"
+
 string Types(const Stats& s) {
     const Words say{s.filter};
     const auto& c = s.total;
@@ -1781,13 +1785,13 @@ string GradeCard(const Stats& s) {
         next.rank = -1;
         next.aptitude = 0;
         out += "<div class=compare><span>"s +
-            (plain ? say("普通奇波只统计捕捉后的资质、皇冠和六维","普通奇波只統計捕捉後的資質、皇冠和六維","通常キボは捕獲後の素質、王冠、能力 6 項目だけを集計します") : say("只看捕捉到的特殊奇波，培养后的变化不计入","只看捕捉到的特殊奇波，培養後的變化不計入","捕獲した特殊キボの初期値が対象です。育成後の変化は含みません")) +
+            (plain ? say("无变种个体也统计初始资质、六维与天赋","無變種個體也統計初始資質、六維與天賦","変種のないキボも初期素質・能力6項目・才能を集計します") : say("只看捕捉到的特殊奇波，培养后的变化不计入","只看捕捉到的特殊奇波，培養後的變化不計入","捕獲した特殊キボの初期値が対象です。育成後の変化は含みません")) +
             "</span><a class=text-link href=\"" + Url(next, "grades") + "\">" +
-            (plain ? say("看特殊奇波的资质 →","看特殊奇波的資質 →","特殊キボの素質を見る →") : say("看普通奇波的资质 →","看普通奇波的資質 →","通常キボの素質を見る →")) + "</a></div>";
+            (plain ? say("看特殊奇波的资质 →","看特殊奇波的資質 →","特殊キボの素質を見る →") : say("看无变种个体的资质 →","看無變種個體的資質 →","変種のないキボの素質を見る →")) + "</a></div>";
     }
     const auto scope = Scope(s.filter) + (kind ? " · "s + say.Kind(kind == 6 ? 0 : kind) : ""s);
     out += "<section class=panel id=grades>" +
-        PanelTitle(hatch ? say("孵出时的初始资质","孵出時的初始資質","孵化時の初期素質") : plain ? say("普通奇波的初始资质","普通奇波的初始資質","通常キボの初期素質") : say("特殊奇波的初始资质","特殊奇波的初始資質","特殊キボの初期素質"), scope);
+        PanelTitle(hatch ? say("孵出时的初始资质","孵出時的初始資質","孵化時の初期素質") : plain ? say("无变种个体的初始资质","無變種個體的初始資質","変種のないキボの初期素質") : say("特殊奇波的初始资质","特殊奇波的初始資質","特殊キボの初期素質"), scope);
     if (HasKindPanels(s.filter)) {
         out += ("<div class=\"segment variants\" role=group aria-label=\"" + say("选择资质对应的类型","選擇資質對應的類型","素質を表示するタイプ") +
             "\">");
@@ -3352,8 +3356,8 @@ string Notes(const Filter& f) {
             say("", "同一輪地圖標記只計一次，後續確認物種不重複計數。沒抓到也算遇見，消失、走遠和放生不算死亡。新版只納入已確認的捕捉，舊版可能包含推定紀錄。三者並未逐隻配對，不能相加或換算成捕捉率。",
             "同じ出現のマーカーは一度だけ数え、後で種類が判明しても加算しません。捕まえなくても遭遇です。消失・距離・放流では死亡と判定しません。新版の捕獲は確認済みのみで、旧版には推定を含みます。個体別の対応がないため、合計や捕獲率には使えません。"));
         text += section(say("孵化","孵蛋、資質和彩色詞條","孵化・資質・虹色特性"),
-            say("", "各蛋種只計能配對原蛋的孵化，推定和蛋種未明的紀錄另列。蛋的詞綴和閃光的彩色詞條分開。野外占比只比較五類特殊奇波，普通捕捉另看資質。彩色詞條只以讀到對應資料的樣本計算，未讀不當作沒有。",
-            "卵別の集計には元の卵と対応する孵化だけを使い、推定と卵不明は別に表示します。卵の効果と虹色特性は別です。野外の比率は特殊 5 分類で計算し、通常捕獲の資質とは分けます。虹色特性は判明した分のみを対象とし、未取得は特性なしとみなしません。"));
+            say("", "各蛋種只計能配對原蛋的孵化，推定和蛋種未明的紀錄另列。蛋的詞綴和閃光的彩色詞條分開。野外占比只比較五類特殊奇波，無變種捕捉另看資質。彩色詞條只以讀到對應資料的樣本計算，未讀不當作沒有。",
+            "卵別の集計には元の卵と対応する孵化だけを使い、推定と卵不明は別に表示します。卵の効果と虹色特性は別です。野外の比率は特殊 5 分類で計算し、変種なしの捕獲の資質とは分けます。虹色特性は判明した分のみを対象とし、未取得は特性なしとみなしません。"));
         text += section(say("样本","樣本數與分母","標本数と分母"),
             say("", "每個伺服器每日同組有 1 份日報就公開。每份平均為總數除以日報份數，逐日表換算為每百份。各物種只計達標日期，分母為當日所有日報，不能跨組直接相加。觀察時間、捕捉偏好和保底可能影響分布，結果不代表官方機率。",
             "同じサーバー・日・区分で 1 件以上の場合のみ公開します。平均は総数を日報数で割り、日別表は 100 件当たりで表示します。種類別には公開条件を満たす日の全日報だけを分母にするため、別の区分とは合算できません。観測時間や捕獲の偏り、確定枠の影響があり、公式確率ではありません。"));
@@ -3365,7 +3369,7 @@ string Notes(const Filter& f) {
 <h3>为什么遇见、捕捉和目击死亡不能相加？</h3><p>同一只可以先被看见，再被抓到。遇见来自客户端已同步的地图和野外现场，同一轮重复遇见只记一次，当天能核实的新刷新另计。没抓也算。只认出类型的标记先计入遇见总数和对应类型，认出物种后再归入图鉴，不多算一只。击败需要目击死亡，消失、走远、放生都不算。</p>
 <p>新增按入仓单独计数，建立基线前已有的奇波不算。放生和消耗不回减。新版捕捉只统计有成功回执的记录，历史版本可能包含推定记录，可以在细分来源分别看。遇见、捕捉和击败没有逐只配对，不能换算成捕捉成功率。</p>
 <h3>孵蛋分哪几组？</h3><p>只有孵化回执和原蛋能对上，才参与各蛋种的统计。原蛋没有认出的、缺回执只能推定的分别查看。原蛋词缀表示孵化前的条件，和孵出来的闪光彩色因子分开。未读到词缀不算无词缀。游戏写明的物种保底不代表保底闪光。</p>
-<h3>比例的分母是什么？</h3><p>野外类型占比只在五类特殊奇波里计算。全部死亡按普通和特殊分列。普通捕捉单独看资质、皇冠和六维。孵蛋的分母包含本组选中的普通和特殊，每只只归入一类。闪光、异色闪光、星彩闪光相加是带闪光总数。彩色词条比例分别按带彩色因子、读到因子的只数计算，未读不当作没有。</p>
+<h3>比例的分母是什么？</h3><p>野外类型占比只在五类特殊奇波里计算。全部死亡按普通和特殊分列。无变种捕捉单独看资质、皇冠和六维。孵蛋的分母包含本组选中的普通和特殊，每只只归入一类。闪光、异色闪光、星彩闪光相加是带闪光总数。彩色词条比例分别按带彩色因子、读到因子的只数计算，未读不当作没有。</p>
 <p>总只数除以公开日报份数就是平均每份的只数。逐日表换算成每百份。居中的日报按从少到多排列，偶数份取中间靠前的一份。0 只仅表示该日报没有匹配记录。单日同组1 份起展示。物种只按达到门槛的日期计算，分母是这些日期的全部日报。不同组的日期可能不同，不要直接比较跨期覆盖率或相加小计。</p>
 <h3>能推断全服概率吗？</h3><p>这里能比较不同天、物种、蛋种和特殊类型的观测分布。未同步或来不及读取的刷新可能遗漏，多位玩家也可能看见同一只。游玩时长、捕捉选择、蛋的词缀和保底进度都会影响结果。样本再多也不能直接当作全服概率。</p>
 )html" + SharingNote(f) + R"html(<details><summary>如何停止上传？</summary><p>在蓝源日报的社区统计中关闭自动分享。已接入站点的版本默认开启。新版按服区、角色、游戏日和类别在本机生成当日去重码，随每日分组统计上传，换天换码。不上传账号、昵称、坐标或个体编号。停止后，已计入的汇总会保留。</p></details>
@@ -3802,7 +3806,7 @@ std::string RenderNotices(const Filter& filter,const NoticeStats& data) {
         out+=groups(say("首次确认","首次確認","初回確認"),data.contexts,{unknown,
             say("游戏中","遊戲中","プレイ中"),say("登录时","登入時","ログイン時")})+"</section>";
         out+="<section class=panel id=features>"+PanelTitle(say("功能记录","功能記錄","機能の記録"),
-            say("首次收到通知前 24 小时","首次收到通知前 24 小時","初回通知までの 24 時間"));
+            say("本服自然日 · 首次确认时","本服自然日 · 首次確認時","同日の初回確認時点"));
         if (data.participation>=minReports) {
             out+="<p>"+Format(data.participation)+unit+say("附带功能分类汇总。同一份可包含多类。",
                 "附帶功能分類彙總。同一份可包含多類。","に機能別の集計が含まれます。複数選択あり。")+"</p>";
@@ -3816,6 +3820,38 @@ std::string RenderNotices(const Filter& filter,const NoticeStats& data) {
                 out+="<tr><th scope=row>"+labels[i]+"</th>"+plot(data.enabled[i],data.participation,data.used[i])+"<td>"+cell(data.enabled[i])+"</td><td>"+cell(data.used[i])+"</td></tr>";
             out+="</tbody></table>";
         } else out+="<p>"+say("可公开的功能记录不足。","可公開的功能記錄不足。","公開できる機能記録が不足しています。")+"</p>";
+        if (data.named>=minReports && !data.features.empty()) {
+            const int language=f.language=="ja-JP" ? 2 : f.language=="zh-TW" ? 1 : 0;
+            out+="<h3>"+say("按插件和功能","依外掛與功能","プラグインと機能")+"</h3><p>"+Format(data.named)+unit+
+                say("另行分享了功能汇总。加载、启用、使用分别计数。同一份在每项最多计一次。",
+                    "另行分享了功能彙總。載入、啟用、使用分別計數。同一份在每項最多計一次。",
+                    "が機能集計を共有。読み込み、有効化、使用は各報告につき項目ごとに1回まで。")+"</p>";
+            for (const auto& module:catalog::activities) {
+                if (module.code%32) continue;
+                auto pos=data.features.lower_bound(module.code);
+                if (pos==data.features.end() || pos->first>=module.code+32) continue;
+                const bool loaded=pos->first==module.code;
+                const auto n=loaded ? pos->second[0] : 0;
+                const auto used=loaded ? pos->second[1] : 0;
+                out+="<details class=notice-usage><summary>"+Escape(module.text[language])+
+                    " · "+say("加载 ","載入 ","読込 ")+Format(n)+" · "+say("使用 ","使用 ","使用 ")+Format(used)+"</summary>";
+                if (loaded) ++pos;
+                if (pos!=data.features.end() && pos->first<module.code+32) {
+                    out+="<table class=notice-grid><thead><tr><th scope=col>"+say("功能","功能","機能")+
+                        "</th>"+scale+"<th scope=col>"+say("启用","啟用","有効")+"</th><th scope=col>"+
+                        say("使用","使用","使用")+"</th></tr></thead><tbody>";
+                    for (;pos!=data.features.end() && pos->first<module.code+32;++pos) {
+                        const auto* label=catalog::FindActivity(pos->first);
+                        if (!label) continue;
+                        const auto& [on,hits]=pos->second;
+                        out+="<tr><th scope=row>"+Escape(label->text[language])+"</th>"+
+                            plot(on,data.named,hits)+"<td>"+cell(on)+"</td><td>"+cell(hits)+"</td></tr>";
+                    }
+                    out+="</tbody></table>";
+                } else out+="<p>"+say("没有功能使用记录。","沒有功能使用記錄。","機能の使用記録はありません。")+"</p>";
+                out+="</details>";
+            }
+        }
         out+="<p>"+say("只统计已提供的记录。没有未受处罚的对照组，不能据此判断封禁原因或风险。",
             "只統計已提供的記錄。沒有未受處罰的對照組，不能據此判斷封禁原因或風險。",
             "提供された記録のみの集計です。比較対象がないため、処分の原因やリスクは判断できません。")+"</p></section>";
@@ -3904,7 +3940,9 @@ std::string RenderPage(const Stats& stats) {
         if (f.source == -5) page += AffixRows(stats);
         if (!hatch) page += Traits(stats);
     }
+    page += WeeklyPanel(stats);
     page += GradeCard(stats);
+    page += TalentPanel(stats);
     if (hatch) page += Traits(stats);
     if (!Ordinary(f)) page += Trend(stats);
     if (f.source == -5) page += EggList(stats);
