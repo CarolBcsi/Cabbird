@@ -284,7 +284,7 @@
             auto saved=AtlasUrl(f,"tools",0,true);
             saved.replace(saved.rfind('#'),string::npos,"#estimate");
             out+="<section id=estimate><h3>"+say("试算结果","試算結果","試算結果")+
-            "</h3><p class=atlas-meta>"+Choice(saved,say("这份方案的链接","此試算的連結","この試算のリンク")+" ↗",false)+" · "+say("各次独立计算，未计入保底、词缀或其他加成。库存与单种试算分开列出。",
+            "</h3><p class=atlas-meta>"+Choice(saved,say("这份方案的链接","此試算的連結","この試算のリンク")+"",false)+" · "+say("各次独立计算，未计入保底、词缀或其他加成。库存与单种试算分开列出。",
                 "每次獨立計算，未計入保底、詞綴或其他加成。庫存與單種試算分開列出。",
                 "独立試行を仮定し確定枠・特性・補正は除外。手持ちと種類別は別々に集計します。")+
             "</p>"+HatchResults(farm,available)+"</section>";
@@ -298,9 +298,9 @@
             "</summary><p>"+say("先看每个池被选中的机会，再乘目标的池内权重占比，各池结果相加。同个目标只算一次。多枚蛋先将未命中的机会连乘，再从 1 中减去。孵化时间按所有位置不间断工作计算。",
                 "先看每個池被選中的機會，再乘目標的池內權重占比，各池結果相加。相同目標只計一次。把未命中的機會連乘，再從 1 中減去。孵化時間依所有位置連續工作計算。",
                 "プール別の抽選確率に候補の重みの比率を掛け、合計します。重複する目標は1回だけ数えます。1から全て外す確率の積を引きます。時間は空きがない場合の目安です。")+
-            "</p><p class=atlas-meta>"+Outbound("https://github.com/X-Zero-L/AzurPromiliaData","X-Zero-L ↗")+" · "+
-            Outbound("https://promilia.ennead.cc/eggs/guide","Ennead ↗")+" · "+
-            Outbound("https://www.hideoutgacha.com/games/azur-promilia/egg-planner","Hideout ↗")+" · "+
-            Outbound("https://hohzuki-tries.com/azurpromilia-kibo-eggs/","ほおずきラボ ↗")+"</p></details>";
+            "</p><p class=atlas-meta>"+Attribution("https://github.com/X-Zero-L/AzurPromiliaData","X-Zero-L")+" · "+
+            Attribution("https://promilia.ennead.cc/eggs/guide","Ennead")+" · "+
+            Attribution("https://www.hideoutgacha.com/games/azur-promilia/egg-planner","Hideout")+" · "+
+            Attribution("https://hohzuki-tries.com/azurpromilia-kibo-eggs/","ほおずきラボ")+"</p></details>";
         return out+"<nav class=atlas-links>"+see+"</nav></section>";
     }

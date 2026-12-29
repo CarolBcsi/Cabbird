@@ -89,8 +89,8 @@ inline Text Day(std::int64_t time) {
     auto two=[](unsigned n){return std::to_string(n+100).substr(1);};
     return std::to_string(int(date.year()))+"-"+two(unsigned(date.month()))+"-"+two(unsigned(date.day()));
 }
-inline Text Link(View url,View name) {
-    return "<a target=\"_blank\" rel=\"noopener noreferrer\" href=\""+Escape(url)+"\">"+Escape(name)+" ↗</a>";
+inline Text Attribution(View,View name) {
+    return "<small class=source-credit>"+Escape(name)+"</small>";
 }
 inline Text EnglishSection(const Book& book,int id,View region,Words say) {
     auto data=Facts(book,id);
@@ -102,7 +102,7 @@ inline Text EnglishSection(const Book& book,int id,View region,Words say) {
     if (say.lang=="en-US" || (region=="global" && say.lang.empty())) out+=" open";
     out+="><summary>"+say("英文技能和成长资料","英文技能和成長資料","英語版のスキル・成長資料",
         "Skills and growth in English")+" · Ennead</summary>";
-    out+="<p class=atlas-meta>"+Link(url,"Ennead · English")+" · build "+std::to_string(data->build)+
+    out+="<p class=atlas-meta>"+Attribution(url,"Ennead · English")+" · build "+std::to_string(data->build)+
         " · "+Day(data->read)+" UTC</p><div lang=en>";
     auto text=[](const Json& row,int i){return Escape(row.at(i).get_ref<const Text&>());};
     for (const auto& row : data->skills) {
@@ -194,7 +194,7 @@ inline std::string Notes(const Book& book,bool anima,std::string_view region,std
             if (sheet ? sheet->rows.contains(id) : Fallback(id)!=nullptr) continue;
             Append(list,g.name+" #"+std::to_string(id));
         }
-        if (!list.empty()) out+="<p>"+Link(Urls[idx],Text(names[lang]))+" · "+Escape(list)+"</p>";
+        if (!list.empty()) out+="<p>"+Attribution(Urls[idx],Text(names[lang]))+" · "+Escape(list)+"</p>";
     }
     if (out.empty()) return {};
     return "<details class=atlas-skill><summary>"+say("Wiki 另有收录，尚未匹配游戏编号",
@@ -241,7 +241,7 @@ inline std::string Render(const Book& book,bool anima,int id,std::string_view re
         Append(labels,"EN "+Escape(english ? View(english->name) : seed->en));
     }
     out+="<p class=atlas-meta>"+labels+"</p></div></section>";
-    const auto original=say("各站原文","各站原文","出典別の原文","Original listings");
+    const auto original=say("资料对照","資料對照","資料の比較","Guide comparisons");
     out+="<details class=atlas-skill><summary>"+original+"</summary>";
     for (int k=0;k<2;++k) {
         bool jp=language=="ja-JP" ? k==0 : k==1;
@@ -254,7 +254,7 @@ inline std::string Render(const Book& book,bool anima,int id,std::string_view re
             Append(info,guide->element);Append(info,guide->role);Append(info,guide->extra);
             Append(info,Day(book.sources[index]->read));
         }
-        out+="<p>"+Link(Text(Urls[index])+"/"+slug,jp ? "Ennead · 日本語" : "Ennead · English")+" · "+Escape(info)+"</p>";
+        out+="<p>"+Attribution(Text(Urls[index])+"/"+slug,jp ? "Ennead · 日本語" : "Ennead · English")+" · "+Escape(info)+"</p>";
     }
     constexpr View names[]={"简体中文","繁體中文","日本語","English"};
     constexpr View paths[]={"zh-cn","zh-tw","ja","en"};
@@ -265,7 +265,7 @@ inline std::string Render(const Book& book,bool anima,int id,std::string_view re
         auto* guide=SourceAt(book,idx,id);
         Text url=Urls[idx];
         if (!anima && guide) url="https://azurpromiliawiki.net/"+Text(paths[lang])+"/c/"+to_string(id)+"/";
-        out+="<p>"+Link(url,"Azur Promilia Wiki · "+Text(names[lang]))+" · ";
+        out+="<p>"+Attribution(url,"Azur Promilia Wiki · "+Text(names[lang]))+" · ";
         if (guide) {
             Text text=guide->name;
             Append(text,guide->extra); Append(text,Day(book.sources[idx]->read));
@@ -281,7 +281,7 @@ inline std::string Render(const Book& book,bool anima,int id,std::string_view re
         "No game tables for this server. Only public guide information is available.")+"</p>";
     const auto& sheet=languageRegion=="jp" ? *book.jp : *book.cn;
     auto source=Text("https://github.com/X-Zero-L/AzurPromiliaData/tree/main/")+(languageRegion=="jp" ? "JP" : "CN")+"/tables";
-    out+="<p class=atlas-meta>"+Link(source,languageRegion=="jp" ? "AzurPromiliaData · JP" : "AzurPromiliaData · CN")+
+    out+="<p class=atlas-meta>"+Attribution(source,languageRegion=="jp" ? "AzurPromiliaData · JP" : "AzurPromiliaData · CN")+
         " · "+say("读取于","讀取於","取得日","Retrieved")+" "+Day(sheet.read)+" UTC</p>";
     out+="<h3>"+say("技能与成长","技能與成長","スキルと成長","Skills and growth")+"</h3>";
     for (const auto& skill : page->skills) {

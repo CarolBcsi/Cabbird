@@ -141,7 +141,7 @@
         return info;
     }
     string StatusLabel(const SiteTotals& info) const {
-        if (!info.total) return say("原站入口","原站入口","原文へ");
+        if (!info.total) return say("专题收录","專題收錄","個別収録");
         if (info.waiting) return info.ready ? say("沿用上次目录","沿用上次目錄","前回分を表示") :
             say("等待重试","等待重試","再取得待ち");
         if (!info.ready) return say("目录准备中","目錄準備中","準備中");
@@ -151,15 +151,13 @@
     }
     string Station(const readings::Site& site,const SiteTotals& info,bool featured) const {
         auto address=string(site.origin)+string(site.landing);
-        const auto external=Outbound(address,
-            say("访问原站","前往原站","サイトへ")+" ↗");
         auto home=SourceAddress(site.key);
         if (!featured) return "<li>"+Choice(home,"<b>"+Escape(site.name)+"</b><small>"+SourceScope(site.key)+
             "</small>",false)+"<span>"+(info.ready?to_string(info.urls)+" "+say("页","頁","件"):StatusLabel(info))+
-            (info.waiting && info.ready?" · "+StatusLabel(info):""s)+"</span>"+external+"</li>";
+            (info.waiting && info.ready?" · "+StatusLabel(info):""s)+"</span>"+"</li>";
         auto out="<div class=source-feature><div><h3>"+Escape(site.name)+"</h3><p>"+SourceScope(site.key)+
             "</p><p>"+Choice(ArticleURL(address),say("站内查看","站內查看","ここで読む")+" →",false)+
-            " · "+external+"</p></div><div class=source-history><b>"+StatusLabel(info)+"</b>";
+            "</p></div><div class=source-history><b>"+StatusLabel(info)+"</b>";
         if (info.details) out+="<p>"+say("分项资料","分項資料","詳細資料")+" "+to_string(info.parsed)+" / "+to_string(info.details)+
             (info.delayed ? " · "+say("待重试","待重試","再確認予定")+" "+to_string(info.delayed):""s)+"</p>";
         if (info.checked) out+="<p>"+say("最近核对","最近核對","最終確認")+" "+SourceTime(info.checked)+"</p>";
@@ -186,9 +184,9 @@
             say(" 家"," 家"," サイト")+" · "+to_string(totals.urls)+say(" 个网址"," 個網址"," URL")+"</span></div>";
         out+="<details><summary>"+say("浏览全部","瀏覽全部","サイト一覧")+" "+count+say(" 家来源"," 家來源"," 件")+
             "</summary><ul class=source-directory>"+entries+"</ul><p class=atlas-meta>"+
-            say("以公开目录为准，跨语言网址分别计数。原站入口只提供导读，暂未同步目录。",
-                "以公開目錄為準，跨語言網址分別計數。原站入口只提供導讀，暫未同步目錄。",
-                "公開サイトマップの言語別URL数です。「原文へ」は目録の自動取得対象外です。")+
+            say("以公开目录为准，跨语言网址分别计数。专题收录仅含已核对的条目，暂未同步完整目录。",
+                "以公開目錄為準，跨語言網址分別計數。專題收錄只含已確認的項目，暫未同步完整目錄。",
+                "公開サイトマップの言語別URL数です。個別収録は目録の自動取得対象外です。")+
             "</p></details></section>";
         if (const auto* selected=readings::Find(f.site)) out+=Station(*selected,SiteInfo(f.site),true);
         return out;
@@ -196,7 +194,7 @@
     string Original(const readings::Link& link,bool languageOnly=false) const {
         auto label=LanguageName(link.page->language);
         if (!languageOnly) label=Escape(link.site->name)+" · "+label;
-        return Outbound(string(link.site->origin)+link.page->path,label+" ↗","reading-original");
+        return Credit(label);
     }
     string FactLabel(string_view key) const {
         if (key=="dex") return say("图鉴序号","圖鑑序號","図鑑番号");
@@ -265,7 +263,7 @@
         }
         for (const auto& [key,articles]:bySite) {
             auto site=articles.front()->site;
-            items+="<li>"+Choice(SourceAddress(key),Escape(site->name),false)+"<div>";
+            items+="<li>"+Credit(Escape(site->name))+"<div>";
             for (bool preferred:{true,false})
                 for (auto* article:articles) {
                     if ((article->page->language==readings::languages[lang])!=preferred) continue;
@@ -276,7 +274,7 @@
         return Comparison(*target)+"<details class=reading-elsewhere><summary>"+say("对照其他资料","對照其他資料","ほかの資料で確認")+
             " · "+to_string(bySite.size())+say(" 个来源"," 個來源"," サイト")+"</summary><ul>"+items+
             "</ul>"+Choice(SourceAddress({}, {}, {},to_string(id)),
-                say("查看全部原文","查看所有原文","すべての原文")+" →",false)+"</details>";
+                say("查看全部资料","查看所有資料","全ての資料を表示")+" →",false)+"</details>";
     }
 
     string LocalTarget(const readings::Object& obj) const {
@@ -310,8 +308,8 @@
     };
     string SourceResults() const {
         if (!data.matches || data.matches->links.empty()) return "<p class=atlas-meta>"+
-            say("正在检查公开目录，可先从上方进入原站。","正在檢查公開目錄，可先從上方前往原站。",
-                "公開目録を確認中です。上の一覧から原文を開けます。")+"</p>";
+            say("正在更新目录，可以先查看图鉴与攻略。","正在更新目錄，可以先查看圖鑑與攻略。",
+                "目録を更新中です。図鑑や攻略もご覧ください。")+"</p>";
         const auto& index=*data.matches;
         const auto phrase=readings::SearchText(f.q);
         auto wanted=readings::languages[lang];
@@ -398,11 +396,10 @@
             out+="</div><div class=source-body>"+media+"<div><strong>"+
                 Choice(detail.empty()?ArticleURL(source):detail,title,false)+"</strong><div class=source-by>";
             if (!detail.empty()) out+=Choice(detail,Label(row.object->book)+" #"+to_string(row.object->id),false);
-            out+=Choice(detail.empty()?ArticleURL(source):detail,Escape(row.site->name)+" · "+
-                LanguageName(row.page->language),false)+Outbound(source,say("原文","原文","原文")+" ↗","reading-original")+
+            out+=Original(row)+
                 "</div></div></div>";
             if (group.count>1) out+="<details><summary>"+say("另","另","ほか ")+to_string(group.count-1)+
-                say(" 个链接"," 個連結"," 件")+"</summary><div class=source-more>"+other[i-first]+"</div></details>";
+                say(" 份资料"," 份資料"," 件")+"</summary><div class=source-more>"+other[i-first]+"</div></details>";
             out+="</li>";
         }
         out+="</ol>";

@@ -122,9 +122,9 @@
         out+="<nav class=atlas-links>"+Choice(AtlasUrl(fast,"talent",0,true),
             say("缩短孵化时间的天赋","縮短孵化時間的天賦","孵化時間を短縮する才能"),false)+
             Choice(AtlasUrl(f,"factor"),Label("factor")+" →",false)+
-            Outbound(lang==2 ? "https://hohzuki-tries.com/azurpromilia-kibo-eggs/" :
+            Attribution(lang==2 ? "https://hohzuki-tries.com/azurpromilia-kibo-eggs/" :
                 lang==3 ? "https://promilia.ennead.cc/eggs/guide" : "https://gachaowl.com/zh/games/azur-promilia/guides/rare-kibo/",
-                lang==2 ? "タマゴの中身と潜在能力 ↗" : lang==3 ? "Hatching guide ↗" : Ink("稀有奇波获取攻略 ↗"))+
+                lang==2 ? "タマゴの中身と潜在能力" : lang==3 ? "Hatching guide" : Ink("稀有奇波获取攻略"))+
             "</nav></section>";
         return out;
     }

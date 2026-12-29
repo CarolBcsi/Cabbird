@@ -5,6 +5,8 @@ namespace library=web::library;
 namespace strategy=web::tactics;
 namespace readings=web::sources;
 namespace maps=web::explore;
+namespace combat=web::battle;
+namespace toolbox=web::planner;
 namespace journey=web::journey;
 using web::Directory;
 
@@ -72,6 +74,8 @@ struct AtlasView {
         return AtlasUrl(next,key,id,true);
     }
     static string Choice(const string& url,const string& name,bool current) {
+        if ((!url.starts_with("/") && !url.starts_with("#") && !url.starts_with("?")) ||
+            url.starts_with("//") || url.find_first_of("\\\r\n\t\"")!=string::npos) return Credit(name);
         return "<a href=\""+url+"\""+(current ? " aria-current=page" : "")+">"+name+"</a>";
     }
 #include "atlas_finder.inc"
@@ -133,8 +137,8 @@ struct AtlasView {
             }
             out+=Choice(AtlasUrl(next,f.book,f.entry,true),Realm(next),f.region==region);
         }
-        out+="</div><div role=group aria-label=\""+say("资料原文","資料原文","資料の言語")+"\"><span>"+
-            say("原文","原文","原文")+"</span>";
+        out+="</div><div role=group aria-label=\""+say("资料语言","資料語言","資料の言語")+"\"><span>"+
+            say("资料语言","資料語言","資料の言語")+"</span>";
         constexpr std::array titles{"简中","繁中","日本語","EN"};
         for (std::size_t i=0;i<library::languages.size();++i) {
             auto next=f;
@@ -201,7 +205,7 @@ struct AtlasView {
         if (!main && f.book!="guides") {
             auto title=say("资料来源与攻略","資料來源與攻略","出典と攻略");
             out="<details class=atlas-index id=sources><summary>"+title+"</summary>"+out+
-                "<p>"+Outbound("https://github.com/X-Zero-L/AzurPromiliaData","AzurPromiliaData")+
+                "<p>"+Attribution("https://github.com/X-Zero-L/AzurPromiliaData","AzurPromiliaData")+
                 " · CN "+Revision(0)+" · JP "+Revision(1)+"</p></details>";
         }
         return out;

@@ -146,7 +146,7 @@
             "<div class=map-scene><img alt=\""+where+"\" width=1024 height=1024 decoding=async draggable=false "
             "referrerpolicy=no-referrer src=\""+img+"\" style=\"width:"+Decimal(scale*100,2)+"%;left:"+
             Decimal(u(0),2)+"%;top:"+Decimal(v(0),2)+"%\">"+route+pins+"</div></div>"+controls+
-            "<p>"+label+" "+Outbound(img,say("原图","原圖","原寸")+" ↗")+"</p></div><div class=map-log>";
+            "<p>"+label+"</p></div><div class=map-log>";
         out+="<ol class=map-list tabindex=0 aria-label=\""+where+"\">"+ledger+"</ol>";
         if (!dense) out+="<div class=map-memory><span>"+say("已看","已看","確認済み")+" <b></b></span>"+
             "<label><input type=checkbox data-fade>"+say("隐藏已看","隱藏已看","確認済みを隠す")+"</label>"+

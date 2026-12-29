@@ -171,8 +171,16 @@
             group=Training;tools.book="tools";tools.plan={};tools.plan.mode="hatch";
             tools.plan.values=web::planner::Initial(web::planner::hatch);
         }
+        if (!tools.entry && any({"team-builder","squad-planner","team-building","配队工具","配隊工具","編成シミュ"})) {
+            group=Party;tools.book="tools";tools.plan={};tools.plan.mode="squad";
+            tools.plan.values=toolbox::Initial(toolbox::squad);
+        }
+        if (!tools.entry && any({"kibo-duel","kibo-fight","kiboduel","奇波对决","奇波對決","キボファイト"})) {
+            group=Party;tools.book="tools";tools.plan={};tools.plan.mode="duel";
+            tools.plan.values=toolbox::Initial(toolbox::duel);
+        }
         d.group=group;
-        string out="<header class=reading-document><p class=atlas-meta>"+d.credit;
+        string out="<header class=reading-document><p class=atlas-meta>"+Credit(d.credit);
         if (d.source && d.source->page->day) out+=" · "+DayLabel(d.source->page->day);
         auto lead=pulls ? say(
             "角色和灵子的累计进度分开算。填入目标和已有资源，查看按上限估算的缺口，再到抽卡日报核对本服观测结果。",
@@ -193,7 +201,7 @@
             }
             out+=Choice(Url(report,"view"),SourceName(report)+" →",false);
         }
-        out+=Outbound(d.url,say("查看原文","查看原文","原文を読む")+" ↗")+"</nav></header>";
+        out+="</nav></header>"+ArticlePlayer(say,d.url);
         if (pulls) out+=PullBudget();
         auto target=AtlasUrl(tools,tools.book,tools.entry,true);
         auto page=AtlasView(tools,data);

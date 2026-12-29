@@ -1,6 +1,7 @@
 #pragma once
 
 #include "guide.hpp"
+#include "news_brief.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -10,8 +11,8 @@
 
 namespace kibo::web::guide {
 
-// Only first-party post identifiers, titles, publication dates and cover
-// paths from the public lists. No article body or remote HTML is served.
+// Only the publisher's own post and structured facts from the public list.
+// No raw article body, comments or remote HTML are served.
 inline constexpr char jpNewsList[] = "https://azurpromilia.jp/official/api/webcms/official?key=news&index=1&size=10";
 inline constexpr char cnNewsList[] = "https://www.taptap.cn/app/593829/topic?type=official";
 inline constexpr std::string_view jpArt = "https://webusstatic.yo-star.com/web-cms-test/upload/content/";
@@ -80,6 +81,8 @@ inline bool UpdateNewsJP(Directory& d, std::string_view body) {
             const auto kind=row.at("type").get<std::string>();
             item.kind=Classify(item.title, kind=="activity" ? NewsKind::Event :
                 kind=="notice" ? NewsKind::Notice : NewsKind::News);
+            if (row.contains("content") && row["content"].is_string())
+                bulletin::Pick(item,row["content"].get_ref<const std::string&>(),true);
             if (row.contains("smallImage")) {
                 const auto& media=row.at("smallImage");
                 if (media.is_string()) item.cover=media.get<std::string>();
@@ -181,6 +184,14 @@ inline bool UpdateNewsCN(Directory& d, std::string_view html) {
         if (item.published<0 || item.published>NewsTime()) continue;
         item.kind=Classify(title,NewsKind::News);
         item.video=text.find("moment-article__video-card")!=text.npos;
+        if (const auto start=text.find("moment-summary-text");start!=text.npos && start<text.find("</a>")) {
+            auto intro=text.substr(start);
+            const auto first=intro.find('>');
+            if (first!=intro.npos) {
+                intro.remove_prefix(first+1);
+                bulletin::Pick(item,intro.substr(0,intro.find("</a>")),false);
+            }
+        }
         const auto images=text.find("moment-article__image-list");
         if (images!=text.npos) {
             const auto src=text.find(cnArt,images);

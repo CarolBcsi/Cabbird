@@ -37,15 +37,15 @@
             auto& list=pet?shelf->kibo:shelf->characters;
             auto it=list.find(id);
             if (it==list.end()) return;
-            out+=Outbound(string(strategy::base[edi])+(pet?"kibo/":"characters/")+it->second+"/",
-                (edi==4?"PromiliaDex · 繁中 · "s:edi>1?"PromiliaDex · "s:"Yuanaruru · "s)+Escape(MemberTitle(id))+" ↗");
+            out+=Attribution(string(strategy::base[edi])+(pet?"kibo/":"characters/")+it->second+"/",
+                (edi==4?"PromiliaDex · 繁中 · "s:edi>1?"PromiliaDex · "s:"Yuanaruru · "s)+Escape(MemberTitle(id))+"");
             if (pet) return;
             for (auto suffix:{"-teams","-build"}) {
                 auto key=it->second+suffix;
-                if (edi>1 && shelf->articles.contains(key)) out+=Outbound(strategy::Article(static_cast<int>(edi),key),
-                    (edi==4?"繁中 · "s:""s)+Escape(shelf->articles.at(key))+" ↗");
+                if (edi>1 && shelf->articles.contains(key)) out+=Attribution(strategy::Article(static_cast<int>(edi),key),
+                    (edi==4?"繁中 · "s:""s)+Escape(shelf->articles.at(key))+"");
                 if (edi<4 && shelf->hub.contains(key))
-                    out+=Outbound(strategy::Hub(edi)+key+"/","AzuPro Hub · "+Escape(shelf->hub.at(key))+" ↗");
+                    out+=Attribution(strategy::Hub(edi)+key+"/","AzuPro Hub · "+Escape(shelf->hub.at(key))+"");
             }
         };
         source(lang);
@@ -108,12 +108,12 @@
             if (p.topic==strategy::Affiliate) {
                 const auto partner=p.pets[0].empty()?Escape(p.fields[1]):Members(p.pets[0],false);
                 out+="<p>"+say("角色搭档","角色夥伴","パートナーキボ")+" · "+
-                    Members(p.people[0],false)+" × "+partner+" · "+Outbound(strategy::Article(edition,p.article),
-                    "PromiliaDex ↗")+"</p>";
+                    Members(p.people[0],false)+" × "+partner+" · "+Attribution(strategy::Article(edition,p.article),
+                    "PromiliaDex")+"</p>";
             } else if (p.topic==strategy::Evolve) {
                 out+="<p>"+Members(p.pets[0],false)+" → "+Members(p.pets[1],false)+
                      " · "+Escape(p.fields[0])+" · "+Escape(p.fields[1])+
-                     " · "+Outbound(strategy::Article(edition,p.article),"PromiliaDex ↗")+"</p>";
+                     " · "+Attribution(strategy::Article(edition,p.article),"PromiliaDex")+"</p>";
             }
         }
         return out;
@@ -151,17 +151,18 @@
         auto source=strategy::Article(SourceNumber(),p.article);
         if (SourceNumber()<2 && !p.people[0].empty()) source+="#"+Encode(MemberTitle(p.people[0][0]));
         auto name=SourceNumber()>1 ? "PromiliaDex" : "Yuanaruru";
-        auto out=Outbound(source,string(name)+" ↗");
+        auto out=Attribution(source,string(name)+"");
         if (SourceNumber()<2 && !p.credit.empty()) {
             auto author=Escape(p.credit);
-            if (!p.video.empty()) author=Outbound("https://www.bilibili.com/video/"+p.video+"/",author+" · B站 ↗");
-            out=author+"　"+out;
+            out=Credit(author)+"　"+out;
+            if (!p.video.empty()) out+=ArticlePlayer(say,"https://www.bilibili.com/video/"+p.video+"/");
         }
         return out;
     }
 
-    string Alternatives(const StrategyIds& group,const string& name) const {
-        if (group.size()<2) return Members(group);
+    string Alternatives(const StrategyIds& group,const string& name,const string& form,const string& field) const {
+        if (group.empty()) return {};
+        if (group.size()==1) return "<input type=hidden form="+form+" name="+field+" value="+to_string(group.front())+">"+Members(group);
         string out="<div class=alternates role=group aria-label=\""+
             say("更换候选","換候選","候補を変更")+"\">";
         const auto toggle=name+"-toggle";
@@ -171,7 +172,7 @@
         for (std::size_t i=0;i<group.size();++i) {
             auto ident=name+"-"+to_string(i);
             // A native radio group allows arrow, tap and no-script selection.
-            out+="<input type=radio name="+name+" id="+ident+(i==0?" checked":"")+
+            out+="<input type=radio form="+form+" name="+field+" value="+to_string(group[i])+" id="+ident+(i==0?" checked":"")+
                 "><label for="+ident+">"+Escape(MemberTitle(group[i]))+"</label>"+Member(group[i]);
         }
         return out+"</div>";
@@ -182,6 +183,7 @@
             Full(p)?say("三人各有奇波","三人各有奇波","キボ指定あり"):
             (!p.shared.empty()?say("奇波候选","奇波候選","キボ候補"):
             say("角色组合","角色組合","キャラ編成"));
+        auto form="draft-"+to_string(number);
         string out="<article class=party><header><b>"+title+"</b>";
         if (!p.condition.empty()) out+="<span>"+Escape(p.condition)+"</span>";
         out+="</header><div class=\"lineup"+string(partner?" pair":"")+"\">";
@@ -191,9 +193,9 @@
             const auto& group=p.people[i];
             auto name="swap-"+to_string(number)+"-"+to_string(i);
             out+="<div class=seat><small>"+label+"</small><div>"+
-                (group.empty() ? Escape(p.fields[i]):Alternatives(group,name))+"</div>";
+                (group.empty() ? Escape(p.fields[i]):Alternatives(group,name,form,"h"+to_string(i+1)))+"</div>";
             if (!p.pets[i].empty()) {
-                out+="<div class=carry>"+Alternatives(p.pets[i],name+"-k")+"</div>";
+                out+="<div class=carry>"+Alternatives(p.pets[i],name+"-k",form,"k"+to_string(i+1))+"</div>";
                 if (SourceNumber()<2 && !p.fields[i+3].empty() &&
                     (p.fields[i+3].find("（")!=string::npos || p.fields[i+3].find("×")!=string::npos))
                     out+="<small>"+Escape(p.fields[i+3])+"</small>";
@@ -208,7 +210,9 @@
         } else if (SourceNumber()<2 && !p.fields[0].empty()) out+="<p>"+Escape(p.fields[0])+"</p>";
         if (p.article=="team-comps-guide" && !p.fields[3].empty())
             out+="<p>"+Label("gear")+" · "+Escape(p.fields[3])+"</p>";
-        return out+"<footer>"+OriginalPage(p)+"</footer></article>";
+        return out+"<footer>"+OriginalPage(p)+"<form method=get class=draft-copy id="+form+
+            " action=\"/atlas#estimate\">"+ToolInputs("squad")+"<button type=submit>"+
+            say("带入配队","帶入組隊","編成に取り込む")+" →</button></form></footer></article>";
     }
     string KitLine(const StrategyPage& p) const {
         const std::array<string,6> labels{say("套装","套裝","セット"),say("上装","上裝","胴防具"),
@@ -285,8 +289,8 @@
         if (lang>=2) next.q.clear();
         return "<nav class=atlas-links>"+JobLinks(category)+Choice(AtlasUrl(next,"home",0,true),
             say("查派驻与工作评分","查派駐與工作評分","配置・作業スコア")+" →",false)+
-            Outbound(lang==2?"https://promilia.wiki/ja/home/talents":"https://promilia.wiki/home/talents",
-                say("工种天赋对照","工種天賦對照","仕事の才能一覧")+" ↗")+"</nav>";
+            Attribution(lang==2?"https://promilia.wiki/ja/home/talents":"https://promilia.wiki/home/talents",
+                say("工种天赋对照","工種天賦對照","仕事の才能一覧")+"")+"</nav>";
     }
     string FactorTerms(string_view fields,const std::map<string,string>& aliases) const {
         const string_view splitter=lang==3?", ":"、";
@@ -331,8 +335,8 @@
         if (entries.empty()) return {};
         auto name=say("按战斗职责挑因子","依戰鬥職責挑因子","役割別のおすすめ因子");
         return "<details id=factor-guide class=\"atlas-skill priority\"><summary>"+name+
-            "</summary><p class=atlas-meta>"+Outbound(strategy::Article(edition,"kibo-breeding-dna-guide"),
-            (lang<2?"PromiliaDex · 繁中 ↗"s:"PromiliaDex ↗"s))+" · "+
+            "</summary><p class=atlas-meta>"+Attribution(strategy::Article(edition,"kibo-breeding-dna-guide"),
+            (lang<2?"PromiliaDex · 繁中"s:"PromiliaDex"s))+" · "+
             say("按职责列出优先考虑的组合。名字可点时可查各品质效果。","依職責列出優先考慮的組合。點選名稱可查不同品質的效果。",
                 "役割別の候補です。編成や用途によって優先度は変わります。")+"</p><div>"+
             entries+"</div></details>";
@@ -344,9 +348,9 @@
             auto edi=SourceNumber();
             auto key=edi<2 ? (team?"teams":build?"builds":"housing") :
                 (team?"team-comps-guide":build?"character-builds-guide":"homestead-kibo-jobs");
-            return "<p class=atlas-empty>"+say("这份攻略还没有同步到本站，可先查看原文。",
-                "這份攻略尚未同步到本站，可先查看原文。","この攻略はまだ同期されていません。元の記事をご覧ください。")+
-                "</p><nav class=atlas-links>"+Outbound(strategy::Article(edi,key),Label(f.book)+" ↗")+
+            return "<p class=atlas-empty>"+say("这份攻略尚未同步，请稍后再试。",
+                "這份攻略尚未同步，請稍後再試。","この攻略はまだ同期されていません。後ほどご確認ください。")+
+                "</p><nav class=atlas-links>"+Attribution(strategy::Article(edi,key),Label(f.book)+"")+
                 Choice(PlanURL(f.book,f.entry,f.collection,true),say("重新查看","重新查看","再表示"),false)+"</nav>";
         }
         string mode=f.collection;
@@ -398,6 +402,8 @@
         if (f.entry) out+="<nav>"+Member(f.entry)+Choice(PlanURL(f.book,0,mode,true),
             say("清除筛选","清除篩選","解除")+" ×",false)+"</nav>";
         out+="<p class=atlas-meta>"+string(origin)+" · "+hint+"</p></header>";
+        if (team) out+="<nav class=atlas-links>"+Choice(ToolAddress("squad"),SquadName()+" →",false)+
+            Choice(ToolAddress("duel"),DuelName()+" →",false)+"</nav>";
         if (!build) out+="<nav class=plan-modes>";
         auto filter=[&](string_view option,const string& label) {
             return Choice(PlanURL(f.book,f.entry,option,true),label,mode==option);

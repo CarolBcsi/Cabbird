@@ -21,11 +21,35 @@ inline constexpr std::array hatch{
     Input{"slots",1,1,100},Input{"minutes",0,0,525600},Input{"aim",90,1,99},
     Input{"pet2",0,0,999999999},Input{"pet3",0,0,999999999}
 };
+inline constexpr std::array squad{
+    Input{"h1",0,0,199999},Input{"k1",0,0,599999},Input{"a1",0,0,99999},
+    Input{"h2",0,0,199999},Input{"k2",0,0,599999},Input{"a2",0,0,99999},
+    Input{"h3",0,0,199999},Input{"k3",0,0,599999},Input{"a3",0,0,99999},
+    Input{"h4",0,0,199999},Input{"k4",0,0,599999},Input{"a4",0,0,99999},
+    Input{"h5",0,0,199999},Input{"k5",0,0,599999},Input{"a5",0,0,99999},
+    Input{"seat",1,1,5},Input{"kind",0,0,2},Input{"element",0,0,999},Input{"role",0,0,99999},
+    Input{"job",0,0,9999},Input{"weapon",0,0,9999},Input{"foe",0,0,999},Input{"lookup",0,0,1},Input{"foe2",0,0,999}
+};
+inline constexpr std::array duel{
+    Input{"d1",0,0,599999},Input{"d2",0,0,599999},Input{"d3",0,0,599999},Input{"d4",0,0,599999},
+    Input{"d5",0,0,599999},Input{"d6",0,0,599999},Input{"d7",0,0,599999},Input{"d8",0,0,599999},
+    Input{"cap",30,1,999},Input{"lead",1,1,8},Input{"seat",1,1,8},Input{"element",0,0,999},
+    Input{"style",0,0,9999},Input{"ability",0,0,9999},Input{"price",0,0,99},Input{"foe",0,0,999},
+    Input{"lookup",0,0,1},Input{"fees",0,0,2}
+};
+inline constexpr std::array mounts{
+    Input{"ride",0,0,599999},Input{"other",0,0,599999},Input{"move",0,0,999},
+    Input{"order",0,0,3},Input{"fixed",0,0,2},Input{"area",0,0,99999},Input{"basis",0,0,2},
+    Input{"fullness",100,0,100},Input{"observed",0,0,150000}
+};
 using Values=std::array<int,24>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="pull") return budget;
     if (mode=="hatch") return hatch;
+    if (mode=="squad") return squad;
+    if (mode=="duel") return duel;
+    if (mode=="mount") return mounts;
     return {};
 }
 struct Model {

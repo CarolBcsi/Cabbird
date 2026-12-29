@@ -11,9 +11,8 @@ inline std::string Render(const Book& book,std::string_view region,std::string_v
     const auto realm=region=="jp" ? say("日服","日服","日本","Japan") : region=="cn" ?
         say("国服","國服","中国本土","Mainland China") :
         say("台港澳服","台港澳服","台湾・香港・マカオ","Taiwan, Hong Kong &amp; Macau");
-    auto link=[](View url,View title) {
-        return "<a target=\"_blank\" rel=\"noopener noreferrer\" href=\""+std::string(url)+"\">"+
-            std::string(title)+" ↗</a>";
+    auto credit=[](View,View title) {
+        return "<small class=source-credit>"+std::string(title)+"</small>";
     };
     const auto folded=[](View text) {
         std::string result(text);
@@ -66,8 +65,8 @@ inline std::string Render(const Book& book,std::string_view region,std::string_v
         if (!channel.empty()) group+=" · "+channel;
         group+="</h4><p>"+source+" · "+e.published+"</p>";
         if (end) group+="<p>"+say("截至","截至","期限","Until")+" "+e.until+" UTC+"+std::to_string(Offset(region))+"</p>";
-        if (e.code=="AZPR1126") group+="<div>"+link(Japan,"Yostar · X")+"</div>";
-        if (e.code=="LSXYWEGAME1126") group+="<div>"+link(China,"WeGame")+"</div>";
+        if (e.code=="AZPR1126") group+="<div>"+credit(Japan,"Yostar · X")+"</div>";
+        if (e.code=="LSXYWEGAME1126") group+="<div>"+credit(China,"WeGame")+"</div>";
         group+="</article>";
     }
     const std::array titles={
@@ -92,7 +91,7 @@ inline std::string Render(const Book& book,std::string_view region,std::string_v
         "來源日期取自 PromiliaDex 的首次收錄或玩家報告，通路與當地截止時間對照 GachaOwl。",
         "日付は PromiliaDex の初掲載日または報告日です。配信元と現地の期限は GachaOwl と照合しています。",
         "Dates refer to the first listing or player report on PromiliaDex. Store and local expiry details are compared with GachaOwl.")+
-        "</small></p><div>"+link(Dex,"PromiliaDex")+link(Owl,"GachaOwl")+"</div></section>";
+        "</small></p><div>"+credit(Dex,"PromiliaDex")+credit(Owl,"GachaOwl")+"</div></section>";
     return out;
 }
 

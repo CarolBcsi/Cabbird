@@ -217,7 +217,7 @@
                 }
                 out+="<div"+offset+"><img alt=\""+area+"\" decoding=async loading=lazy width=1024 height=1024 "
                     "referrerpolicy=no-referrer src=\""+url+"\">"+leaders+pins+"</div><figcaption>"+controls+
-                    Outbound(url,say("打开原图","開啟原圖","原寸で見る")+" ↗")+"</figcaption></figure>";
+                    Choice(MapTarget(section,f.entry,"cn"),Label("map")+" →",false)+"</figcaption></figure>";
             }
             out+="<ol class=field-rows>"+rows+"</ol></div>";
         }
@@ -229,8 +229,7 @@
         if (!data.world) return "<div class=atlas-empty><p>"+
             say("暂时无法载入地图。可先去互动地图查找位置。","暫時無法載入地圖。可先去互動地圖查詢位置。",
                 "マップを読み込めません。公開マップでも場所を確認できます。")+"</p>"+
-            Outbound(lang==2 ? "https://promilia.wiki/ja/map" : "https://promilia.wiki/map",
-                say("星原档案室 · 互动地图","星原檔案室 · 互動地圖","星原資料室 · マップ")+" ↗")+"</div>";
+            Choice(MapTarget(),Label("map")+" →",false)+"</div>";
         string section=f.collection.empty()?"kibo":f.collection;
         const auto& sites=Spots(section);
         string out="<div class=atlas-locale><div>"+(f.entry?MapLinks(section,f.entry):
@@ -243,7 +242,7 @@
         out+="</div></div><p class=atlas-meta>"+
              say("国服静态点位，仅供其他服参考。已排除停用点。","國服靜態點位，僅供其他服參考。已排除停用點。",
                  "中国版の静的な位置情報です。無効な地点は除外済みです。")+
-             " "+Outbound("https://github.com/X-Zero-L/AzurPromiliaData","APC "+Escape(data.world->version))+"</p>";
+             " "+Attribution("https://github.com/X-Zero-L/AzurPromiliaData","APC "+Escape(data.world->version))+"</p>";
         if (f.entry) {
             auto it=sites.find(f.entry);
             return out+(it==sites.end()?Empty():Gazetteer(section,it->second));

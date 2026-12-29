@@ -1,9 +1,37 @@
-// Presentation only. No storage, requests or dependency on the reporting API.
+// Presentation only. No tracking, storage or dependency on the reporting API.
 (() => {
   'use strict';
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
   const mouse = matchMedia('(any-pointer: fine)');
   const all = selector => document.querySelectorAll(selector);
+  // Reveal only the selected, server-prepared player. Removing the frame
+  // also stops playback on close, when reading a different item or on return.
+  const screens = all('details.clip-player');
+  if (screens.length) {
+    const show = el => {
+      const panel = el.querySelector('.clip-frame');
+      if (!el.open) {
+        panel.replaceChildren();
+        el.classList.remove('film-ready');
+      } else if (!panel.firstChild) {
+        const frame = el.querySelector('template').content.firstElementChild.cloneNode(true);
+        frame.addEventListener('load', () => {
+          if (el.open && panel.contains(frame)) el.classList.add('film-ready');
+        }, {once:true});
+        panel.append(frame);
+      }
+    };
+    screens.forEach(el => {
+      el.addEventListener('toggle', () => show(el));
+      if (el.open) show(el);
+    });
+    addEventListener('hashchange', () => screens.forEach(el => {
+      if (el.open && el.closest('.local-edition:not(:target)')) el.open = false;
+    }));
+    addEventListener('pagehide', () => screens.forEach(el => {
+      if (el.open) { el.open=false; show(el); }
+    }));
+  }
   // The opening scene can rest on a single frame without interrupting a
   // reader's slide show or date replay. One timer, only while in view.
   // Return navigation on deliberate upward scroll. Never move an open

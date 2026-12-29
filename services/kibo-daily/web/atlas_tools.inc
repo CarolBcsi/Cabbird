@@ -78,22 +78,33 @@
             "按每份都到上限计算，未计提前出货和额外赠票。默认数来自社区攻略，请按当期卡池调整。",
             "依每份都到上限計算，未計提前獲得和額外贈票。預設值來自社群攻略，請依當期卡池調整。",
             "毎回天井まで引く想定で、途中の獲得や配布券は含みません。初期値は攻略情報に基づきます。開催中の条件をご確認ください。")+
-            " "+Outbound("https://azuprohub.com/zh-cn/guides/minamoto-chiyo-pulls/","AzuPro Hub ↗")+" · "+
-            Outbound("https://promiliadex.com/ja/guides/gacha-pity-explained/","PromiliaDex ↗")+" · "+
-            Outbound("https://azurpromilia.codes/tools/pity-calculator","Azur Promilia Codes ↗")+"</p>";
+            " "+Attribution("https://azuprohub.com/zh-cn/guides/minamoto-chiyo-pulls/","AzuPro Hub")+" · "+
+            Attribution("https://promiliadex.com/ja/guides/gacha-pity-explained/","PromiliaDex")+" · "+
+            Attribution("https://azurpromilia.codes/tools/pity-calculator","Azur Promilia Codes")+"</p>";
         auto report=TopicFilter(f,12);
         return out+"<nav class=atlas-links>"+Choice(Url(report,"view"),SourceName(report)+" →",false)+
             Choice(AtlasUrl(f,"hero"),Label("hero"),false)+Choice(AtlasUrl(f,"anima"),Label("anima"),false)+
             Choice(AtlasUrl(f,"team"),Label("team"),false)+"</nav></section>";
     }
 #include "atlas_incubator_view.inc"
+#include "atlas_battle_view.inc"
+#include "atlas_draft_view.inc"
+#include "atlas_squad_view.inc"
+#include "atlas_duel_view.inc"
+#include "atlas_mount_view.inc"
     string ToolNav() const {
         return "<nav class=\"atlas-links tool-nav\">"+
             Choice(ToolAddress(),say("观测预算","觀測預算","観測の計画"),f.plan.mode=="pull")+
             Choice(EggPlannerURL(),say("孵化试算","孵化試算","孵化の試算"),f.plan.mode=="hatch")+
+            Choice(ToolAddress("squad"),SquadName(),f.plan.mode=="squad")+
+            Choice(ToolAddress("duel"),DuelName(),f.plan.mode=="duel")+
+            Choice(ToolAddress("mount"),RidingTitle(),f.plan.mode=="mount")+
             Choice(MapTarget(),Label("map"),false)+Choice(AtlasUrl(f,"study"),Label("study"),false)+
             Choice(AtlasUrl(f,"work"),Label("work"),false)+"</nav>";
     }
     string Tools() const {
+        if (f.plan.mode=="squad") return ToolNav()+SquadPlanner();
+        if (f.plan.mode=="duel") return ToolNav()+DuelPlanner();
+        if (f.plan.mode=="mount") return ToolNav()+Riding();
         return ToolNav()+(f.plan.mode=="hatch"?HatchPlanner():PullBudget());
     }

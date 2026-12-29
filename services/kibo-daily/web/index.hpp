@@ -225,7 +225,17 @@ class Index {
                         kind<0 || kind>static_cast<int>(NewsKind::Report) ||
                         item.published<0 || item.published>NewsTime()) continue;
                     item.kind=static_cast<NewsKind>(kind);
-                    item.video=row.size()>7 && row.at(7)==true;
+                    item.video=!jp && row.size()>7 && row.at(7)==true;
+                    if (row.size()>=12) {
+                        if (jp && row[8].is_string() && bulletin::MediaId(row[8].get_ref<const std::string&>()))
+                            item.stream=row[8].get<std::string>();
+                        auto restore=[&](int index,auto& fields){
+                            if (row[index].is_array() && row[index].size()<=12)
+                                for (auto& text:row[index]) if (text.is_string())
+                                    bulletin::Add(fields,text.template get_ref<const std::string&>());
+                        };
+                        restore(9,item.schedule);restore(10,item.quantities);restore(11,item.terms);
+                    }
                     if (!PublicCover(jp,item.cover)) item.cover.clear();
                     (jp ? d->jpNews : d->cnNews).push_back(std::move(item));
                 }
@@ -250,7 +260,8 @@ class Index {
             if (complete && checked_<=Clock::now() && cache.contains("subjects") && cache.contains("animaIcons"))
                 next_=checked_+Hours{24};
             if (next_>Clock::now())
-                detailsRequested_=MissingDetails(*current_,false) || MissingDetails(*current_,true);
+                detailsRequested_=MissingDetails(*current_,false) || MissingDetails(*current_,true) ||
+                    !current_->fieldbooks[0] || !current_->fieldbooks[1];
         } catch (const Value::exception&) {}
     }
 
@@ -267,7 +278,7 @@ class Index {
         for (bool jp : {true,false}) {
             for (const auto& item : jp ? d.jpNews : d.cnNews) {
                 news.push_back(Value::array({jp,static_cast<int>(item.kind),item.id,item.title,
-                    item.cover,item.published,item.expires,item.video}));
+                    item.cover,item.published,item.expires,item.video,item.stream,item.schedule,item.quantities,item.terms}));
             }
         }
         auto& films=data["films"]=Value::array();
@@ -405,6 +416,11 @@ class Index {
                 }
                 if (details) for (const bool jp:{true,false})
                     if (MissingDetails(*next,jp)) RefreshTables(*next,jp,Fetch,stop);
+                if ((details || tables) && !full) for (bool jp:{true,false}) {
+                    if (stop.stop_requested()) return;
+                    if (!next->fieldbooks[jp]) fieldbook::Update(next->fieldbooks,jp,
+                        Fetch(fieldbook::pages[jp],7000L,4*1024*1024));
+                }
                 if (gifts) codes::Refresh(next->codes,Fetch,stop);
                 if (news) {
                     const bool jp=UpdateNewsJP(*next,Fetch(jpNewsList));
@@ -457,6 +473,7 @@ class Index {
                 if (full || details || (tables && next->revisions!=previous->revisions))
                     sources::Connect(*next);
                 if (!links && (!maps || next->maps.editions!=previous->maps.editions) && (!tables || next->revisions!=previous->revisions ||
+                    next->fieldbooks!=previous->fieldbooks ||
                     MissingDetails(*next,false)!=MissingDetails(*previous,false) ||
                     MissingDetails(*next,true)!=MissingDetails(*previous,true))) Save(*next);
                 std::lock_guard guard(mutex_);

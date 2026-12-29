@@ -241,7 +241,8 @@ int Run() {
     server.set_default_headers({{"X-Content-Type-Options", "nosniff"}});
     const auto pagePolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'" +
         (origin.empty() ? std::string{} : " " + origin) + guides +
-        "; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+        "; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; "
+        "frame-src https://www.youtube-nocookie.com https://player.bilibili.com";
     server.set_exception_handler([](const Request&, Response& res, std::exception_ptr error) {
         try {
             std::rethrow_exception(error);

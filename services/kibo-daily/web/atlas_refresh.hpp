@@ -2,9 +2,11 @@
 
 #include "guide.hpp"
 #include "atlas_projection.hpp"
+#include "atlas_battle_read.hpp"
 #include "atlas_explore_read.hpp"
 #include "atlas_tactics_read.hpp"
 #include "atlas_journey_read.hpp"
+#include "atlas_fieldbook_read.hpp"
 #include "atlas_workshop_read.hpp"
 
 #include <chrono>
@@ -22,6 +24,8 @@ inline void SaveCatalog(Value& cache,const Directory& d) {
     cache["maps"]=explore::Save(d.maps);
     cache["honors"]=honors::Save(d.honors);
     cache["tactics"]=tactics::Save(d.tactics);
+    cache["battles"]=battle::Save(d.battles);
+    cache["fieldbooks"]=fieldbook::Save(d.fieldbooks);
     cache["journey"]=journey::Save(d.journey);
     cache["hub"]=workshop::read::Save(d.workshop);
     auto& versions=cache["catalogVersions"]=Value::array();
@@ -34,6 +38,8 @@ inline bool RestoreCatalog(Directory& d,const Value& cache) {
     const bool books=cache.contains("library") && library::Restore(d.library,cache.at("library"));
     const bool growths=cache.contains("growth") && growth::Restore(d.growth,cache.at("growth"));
     if (cache.contains("honors")) honors::Restore(d.honors,cache.at("honors"));
+    if (cache.contains("battles")) battle::Restore(d.battles,cache.at("battles"));
+    if (cache.contains("fieldbooks")) fieldbook::Restore(d.fieldbooks,cache.at("fieldbooks"));
     const bool plans=cache.contains("tactics") && tactics::Restore(d.tactics,cache.at("tactics"));
     if (cache.contains("hub")) workshop::read::Restore(d.workshop,d.library,cache.at("hub"));
     const bool paths=cache.contains("journey") && journey::Restore(d.journey,cache.at("journey"),codes::detail::Now());
@@ -79,7 +85,7 @@ inline int TableVersion(std::string_view input,std::string_view region) {
 inline bool MissingDetails(const Directory& d,bool jp) {
     const auto& eggs=d.library.game[jp][library::Egg];
     const auto& growths=d.growth.volumes[jp];
-    return !eggs || !eggs->hatch || eggs->hatch->rules.empty() || !growths || growths->prizes.empty();
+    return !eggs || !eggs->hatch || eggs->hatch->rules.empty() || !growths || growths->prizes.empty() || !d.battles[jp];
 }
 
 // Add newly supported details to a still-current volume without repeating
@@ -118,7 +124,7 @@ inline bool ExtendDetails(Directory& d,bool jp,Load& load) {
             growths=std::move(copy);
         }
     } catch (const Value::exception&) { return false; }
-    return true;
+    return d.battles[jp] || battle::Update(d.battles,jp,load);
 }
 
 // Tables form one coherent revision per region. Keep cold-start labels even
@@ -139,7 +145,7 @@ inline void RefreshTables(Directory& d,bool japanese,Fetcher& fetch,std::stop_to
 
     auto load=[&](std::string_view table) {
         if (stop.stop_requested()) return std::string{};
-        const bool large=table=="skill_level";
+        const bool large=table=="skill_level" || table=="template_value";
         auto url=base+"tables/"+std::string(table)+".json";
         return fetch(url.c_str(),large ? 18000L : 9000L,(large ? 10 : 3)*1024*1024);
     };
@@ -148,7 +154,7 @@ inline void RefreshTables(Directory& d,bool japanese,Fetcher& fetch,std::stop_to
         const bool ok=ExtendDetails(next,japanese,load);
         if (!stop.stop_requested() && TableVersion(fetch((base+"version.json").c_str(),4000L,4096),dir)==version) {
             d=std::move(next);
-            std::cerr<<"Catalog "<<dir<<(ok ? ": added egg pools and rewards.\n" : ": retaining unavailable details.\n");
+            std::cerr<<"Catalog "<<dir<<(ok ? ": added regional details.\n" : ": retaining unavailable details.\n");
         }
         return;
     }
@@ -159,6 +165,8 @@ inline void RefreshTables(Directory& d,bool japanese,Fetcher& fetch,std::stop_to
     const auto levels=load("skill_level"),labor=load("home_labor_type");
     const auto ranks=load("pet_rank"),jobs=load("pet_home_talent");
     auto table=[&](std::string_view key) -> std::string {
+        if (key=="hero") return hero;
+        if (key=="soulessence") return soul;
         if (key=="pet") return pet;
         if (key=="pet_rank") return ranks;
         if (key=="pet_home_talent") return jobs;
@@ -180,13 +188,15 @@ inline void RefreshTables(Directory& d,bool japanese,Fetcher& fetch,std::stop_to
     const bool books=library::Update(next.library,japanese,table,stop);
     if (stop.stop_requested()) return;
     const bool growths=growth::Update(next.growth,japanese,table,stop);
+    if (stop.stop_requested()) return;
+    const bool fighters=battle::Update(next.battles,japanese,table);
     if (stop.stop_requested() || TableVersion(fetch((base+"version.json").c_str(),4000L,4096),dir)!=version)
         return;
-    if (labels && pets && cast && books && growths) {
+    if (labels && pets && cast && books && growths && (fighters || !d.battles[japanese])) {
         next.revisions[japanese]={version,now};
     } else {
         std::cerr<<"Catalog "<<dir<<": incomplete update (labels="<<labels<<", kibo="<<pets
-                 <<", heroes="<<cast<<", books="<<books<<", growth="<<growths<<", version="<<version<<").\n";
+                 <<", heroes="<<cast<<", books="<<books<<", growth="<<growths<<", battle="<<fighters<<", version="<<version<<").\n";
         if (revision.version) return;
     }
     d=std::move(next);
@@ -204,15 +214,17 @@ inline void RefreshCatalog(Directory& d,Fetcher&& fetch,std::stop_token stop,Pub
     constexpr std::pair<std::string_view,const char*> sources[]{
         {"zh-cn","https://azurpromiliawiki.net/zh-cn/kibo/"},
         {"ja","https://azurpromiliawiki.net/ja/kibo/"},
-        {"ennead","https://promilia.ennead.cc/ja/kibo"},
+        {"ennead",fieldbook::pages[1]},
         {"bwiki","https://wiki.biligame.com/ap/%E5%A5%87%E6%B3%A2%E4%B8%80%E8%A7%88"},
         {"zh-tw","https://azurpromiliawiki.net/zh-tw/kibo/"},
         {"en","https://azurpromiliawiki.net/en/kibo/"},
-        {"ennead-en","https://promilia.ennead.cc/kibo"}
+        {"ennead-en",fieldbook::pages[0]}
     };
     for (const auto& [key,url]:sources) {
         if (stop.stop_requested()) return;
         const auto html=fetch(url,7000L,4*1024*1024);
+        if ((key=="ennead" || key=="ennead-en") && !fieldbook::Update(d.fieldbooks,key=="ennead",html))
+            std::cerr<<"Catalog: retaining previous Kibo measurements for "<<key<<".\n";
         if (!atlas::UpdatePetLinks(d.pets,key,html)) {
             std::cerr<<"Catalog: retaining previous Kibo articles for "<<key<<".\n";
             continue;

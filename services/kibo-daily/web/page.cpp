@@ -441,8 +441,11 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
     if (keep && book==f.book && book=="tools" && !f.plan.mode.empty()) {
         url+="&amp;calc="+Encode(f.plan.mode);
         const auto inputs=web::planner::Fields(f.plan.mode);
-        if (f.plan.calculated) for (std::size_t i=0;i<inputs.size();++i)
+        if (f.plan.calculated) for (std::size_t i=0;i<inputs.size();++i) {
+            if (i && (f.plan.mode=="squad" || f.plan.mode=="duel" || f.plan.mode=="mount") &&
+                inputs[i].initial==f.plan.values[i]) continue;
             url+="&amp;"s+inputs[i].key+"="+to_string(f.plan.values[i]);
+        }
         if (f.plan.mode=="hatch") for (auto [id,count]:f.plan.stock)
             url+="&amp;bag"+to_string(id)+"="+to_string(count);
     }
@@ -536,18 +539,159 @@ string NewsCategory(const Words& say, web::NewsKind kind) {
     }
 }
 
-string Outbound(string_view url, const string& label, string_view css = {}) {
-    return "<a href=\""+Escape(url)+"\" target=_blank rel=\"noopener noreferrer\""+
-           (css.empty() ? ""s : " class=\""+string(css)+"\"")+">"+label+"</a>";
+string Credit(string_view label) {
+    if (label.empty()) return {};
+    return "<small class=source-credit>"+string(label)+"</small>";
+}
+
+// A citation is text only. The first argument identifies the source in
+// code and is deliberately not rendered as an address, link or data field.
+string Attribution(string_view, string_view label) { return Credit(label); }
+
+string BulletinLink(string_view target,const string& label,string_view css) {
+    // Bulletin cards can open only a local article, even with no scripts.
+    return "<a href=\""+string(target)+"\" class=\""+string(css)+"\">"+label+"</a>";
 }
 
 string NewsSource(const Words& say, bool jp) {
-    return jp ? say("日服官网 · 日语原文","日服官網 · 日文原文","日本公式サイト・日本語") :
-        say("国服官方频道 · 简中原文","國服官方頻道 · 簡中原文","中国公式チャンネル・簡体字");
+    return jp ? say("日服公告","日服公告","日本のお知らせ") :
+        say("国服动态","國服動態","中国のお知らせ");
 }
 
-string PostUrl(const web::NewsItem& post, bool jp) {
-    return (jp ? "https://azurpromilia.jp/news/" : "https://www.taptap.cn/moment/") + post.id;
+string PostKey(const web::NewsItem& post,bool jp) {
+    return (jp?"notice-jp-"s:"notice-cn-"s)+post.id;
+}
+
+// Only concrete video IDs are eligible for off-site playback. No untrusted
+// URL or user-supplied destination is interpolated into a link or a frame.
+string Movie(const Words& say,string_view code,bool tapVideo=false) {
+    const auto alnum=[](char c){return (c>='0' && c<='9') || (c>='a' && c<='z') || (c>='A' && c<='Z');};
+    string site,watch,player;
+    if (tapVideo) {
+        if (code.size()<6 || code.size()>22 ||
+            !std::all_of(code.begin(),code.end(),[](char c){return c>='0' && c<='9';})) return {};
+        site="TapTap";
+        watch="https://www.taptap.cn/moment/"+string(code);
+    } else if (code.size()==12 && code.starts_with("BV") && std::all_of(code.begin(),code.end(),alnum)) {
+        site="bilibili";
+        watch="https://www.bilibili.com/video/"+string(code)+"/";
+        player="https://player.bilibili.com/player.html?bvid="+string(code)+"&p=1&autoplay=0&poster=1";
+    } else if (code.size()==11 && std::all_of(code.begin(),code.end(),[&](char c){
+            return alnum(c) || c=='-' || c=='_';})) {
+        site="YouTube";
+        watch="https://www.youtube.com/watch?v="+string(code);
+        player="https://www.youtube-nocookie.com/embed/"+string(code)+"?autoplay=0&playsinline=1";
+    } else return {};
+    auto backup="<a class=play-site href=\""+Escape(watch)+"\" rel=\"noopener noreferrer\" target=_blank>"+
+        say("在 "+site+" 播放","在 "+site+" 播放",site+" で再生")+" ↗</a>";
+    if (player.empty()) return backup;
+    // Native details exposes the fallback with JavaScript off. The template
+    // remains inert until this particular reader asks to load the player.
+    return "<details class=clip-player name=screening><summary>"+Icon(Glyph::Play)+
+        say("站内播放","站內播放","ここで再生")+" · "+site+"</summary><template><iframe title=\""+
+        site+" "+say("视频播放器","影片播放器","プレーヤー")+"\" src=\""+Escape(player)+
+        "\" allow=\"encrypted-media; fullscreen; picture-in-picture\" allowfullscreen "
+        "referrerpolicy=strict-origin-when-cross-origin></iframe></template>"
+        "<div class=clip-frame></div><div class=clip-backup><span>"+
+        say("无法播放时","無法播放時","再生できない場合は")+"</span>"+backup+"</div></details>";
+}
+
+string ArticlePlayer(const Words& say,string_view address) {
+    constexpr string_view bili="https://www.bilibili.com/video/",yt="https://www.youtube.com/watch?v=";
+    if (address.starts_with(bili)) {
+        address.remove_prefix(bili.size());
+        if (address.ends_with('/')) address.remove_suffix(1);
+        if (address.starts_with("BV") && address.size()==12) return Movie(say,address);
+    }
+    if (address.starts_with(yt) && address.size()==yt.size()+11) return Movie(say,address.substr(yt.size()));
+    return {};
+}
+
+#include "news_desk.inc"
+
+string PublicationBody(const Filter& f,const string& key,string_view title,string_view caption,
+                       string_view date,const string& image,string_view publisher,string_view lang,
+                       string_view back,bool film,const web::NewsItem* post=nullptr) {
+    const Words say{f};
+    auto link=[](const string& url,const string& label) {return "<a href=\""+url+"\">"+label+"</a>";};
+    string out="<section class=local-edition tabindex=-1 id=\""+Escape(key)+"\"><header><span>"+
+        Escape(caption)+"</span>"+(date.empty()?""s:" · <time>"+Escape(date)+"</time>")+"</header><h3 lang=\""+
+        string(lang)+"\">"+Escape(title)+"</h3>";
+    if (!image.empty()) out+="<img loading=lazy decoding=async alt=\"\" referrerpolicy=no-referrer src=\""+Escape(image)+"\">";
+    out+=Credit(Escape(publisher))+DeskNotes(say,key);
+    string topics(title);
+    if (post) {
+        out+=PostFacts(say,*post,key.starts_with("notice-jp-"));
+        for (const auto& term:post->terms) topics+=" "+term;
+    }
+    if (film) {
+        const auto slug=string_view(key);
+        if (slug.starts_with("notice-cn-")) out+=Movie(say,slug.substr(10),true);
+        else if (slug.starts_with("film-tap-")) out+=Movie(say,slug.substr(9),true);
+        else if (slug.starts_with("film-")) out+=Movie(say,slug.substr(5));
+    }
+    string related;
+    if (f.directory && f.directory->matches) {
+        // Match a credited name as a complete token. In particular, a short
+        // katakana name must not match the tail of a longer programme title.
+        auto match=[&](const string& name){
+            if (name.size()<6) return false;
+            if (post && std::find(post->terms.begin(),post->terms.end(),name)!=post->terms.end()) return true;
+            auto separator=[](string_view s,bool before) {
+                if (s.empty()) return true;
+                for (string_view c:{" ","·","｜","|","/","【","】","「","」","『","』","、","《","》","（","）",
+                                   "(",")","：","・","-","✦","！","!","，","~","～","〜","。"})
+                    if (before?s.ends_with(c):s.starts_with(c)) return true;
+                return !before && (s.starts_with("の") || s.starts_with("は") || s.starts_with("が") ||
+                    s.starts_with("登場") || s.starts_with("登场") || s.starts_with("上线"));
+            };
+            for (auto start=title.find(name);start!=title.npos;start=title.find(name,start+1))
+                if (separator(title.substr(0,start),true) && separator(title.substr(start+name.size()),false)) return true;
+            return false;
+        };
+        std::map<string,std::pair<string_view,int>> names;
+        for (const auto& [index,obj]:f.directory->matches->objects) {
+            if (obj.book!="hero" && obj.book!="kibo" && obj.book!="anima") continue;
+            if (obj.id==199002) continue;
+            for (const auto& name:obj.name) if (match(name)) {
+                auto [it,unique]=names.try_emplace(name,obj.book,obj.id);
+                if (!unique) it->second.second=0;
+                break;
+            }
+            if (names.size()>=12) break;
+        }
+        for (const auto& [name,obj]:names) {
+            if (obj.second) related+=link(AtlasUrl(f,obj.first,obj.second),Escape(name)+" →");
+            else {
+                auto search=f;search.q=name;search.page=1;
+                related+=link(AtlasUrl(search,"all",0,true),Escape(name)+" →");
+            }
+        }
+    }
+    auto has=[&](std::initializer_list<string_view> terms){
+        return std::any_of(terms.begin(),terms.end(),[&](auto term){return topics.find(term)!=topics.npos;});
+    };
+    if (has({"限定","观测","觀測","ガチャ","募集","ピックアップ","召唤","召喚","观星","観測"}))
+        related+=link(AtlasUrl(f,"tools"),say("观测预算","觀測預算","観測の計画"))+
+            link(Url(TopicFilter(f,12),"view"),say("抽卡日报","抽卡日報","ガチャ日報"));
+    if (has({"奇波","キボ","Kibo"})) related+=link(AtlasUrl(f,"kibo"),say("奇波图鉴","奇波圖鑑","キボ図鑑"))+
+        link(AtlasUrl(f,"map"),say("互动地图","互動地圖","マップ"));
+    if (has({"装备","裝備","装備","强化","強化","鍛造","锻造"}))
+        related+=link(AtlasUrl(f,"gear"),say("装备与强化","裝備與強化","装備と強化"));
+    if (has({"活动","活動","イベント","挑战","挑戰","关卡","ステージ"}))
+        related+=link(AtlasUrl(f,"stage"),say("关卡与奖励","關卡與獎勵","ステージと報酬"));
+    if (key=="notice-cn-887058060600673579" || key=="notice-jp-5306")
+        related+=link(AtlasUrl(f,"work"),say("家园工种","家園工種","ホーム適性"))+
+            link(Url(TopicFilter(f,3),"view"),say("野外实测","野外實測","フィールド実測"))+
+            link(AtlasUrl(f,"tools"),say("配队与试算","配隊與試算","編成と計算"));
+    if (has({"镜花洲","绮月丝丝","キボ","騎乗"}) && !has({"奇波","キボ","Kibo"}))
+        related+=link(AtlasUrl(f,"map"),say("互动地图","互動地圖","マップ"));
+    if (has({"补偿","お詫び","角色","キャラ","镜花洲","丁香","项目组来信","記念キャンペーン"}))
+        related+=link(AtlasUrl(f,"hero"),say("角色图鉴","角色圖鑑","キャラ図鑑"))+
+            link(AtlasUrl(f,"team"),say("配队","配隊","編成"));
+    return out+"<nav>"+related+link(AtlasUrl(f,"codes"),say("兑换码","兌換碼","シリアルコード"))+
+        link(AtlasUrl(f,"guides"),say("攻略","攻略","攻略"))+link("#"+string(back),say("回到列表","回到列表","一覧へ戻る"))+
+        "</nav></section>";
 }
 
 string PublishedOn(const web::NewsItem& post, bool jp) {
@@ -597,15 +741,14 @@ string Spotlight(const Words& say, const string& key, const std::vector<Feature>
     for (const auto& story : covers) {
         const auto contents = "<img loading=lazy decoding=async alt=\"\" src=\""+Escape(story.image)+
             "\"><span lang="+story.lang+">"+Escape(story.title)+"</span>";
-        out += Outbound(story.url,contents,"slide s"+to_string(++pos));
+        out += BulletinLink(story.url,contents,"slide s"+to_string(++pos));
     }
     return out+"</div></div>";
 }
 
 string Headlines(const Filter& f, bool jp) {
     const Words say{f};
-    const auto source = jp ? "https://azurpromilia.jp/news/list" :
-                             "https://www.taptap.cn/app/593829/topic?type=official";
+    string notes;
     const auto& list = jp ? f.directory->jpNews : f.directory->cnNews;
     std::vector<const web::NewsItem*> posts;
     std::vector<Feature> covers;
@@ -614,13 +757,13 @@ string Headlines(const Filter& f, bool jp) {
         if (!VisiblePost(item)) continue;
         posts.push_back(&item);
         if (covers.size()<3 && !Cover(item,jp).empty())
-            covers.push_back({PostUrl(item,jp),Cover(item,jp),lang,item.title});
+            covers.push_back({"#"+PostKey(item,jp),Cover(item,jp),lang,item.title});
     }
     if (posts.empty()) return {};
     const string key=jp ? "jp" : "cn";
     string out = "<section class=\"bulletin"+(covers.empty() ? " plain"s : ""s)+"\" id=press-"+key+">"
         "<div class=press-heading><h2>"+NewsSource(say,jp)+"</h2>"+
-        Outbound(source, say("全部原文","全部原文","一覧")+" ↗")+"</div>";
+        Credit(jp?"Yostar":"TapTap")+"</div>";
     out += Spotlight(say,key,covers);
     out += "<div class=press-list>";
     {
@@ -640,20 +783,23 @@ string Headlines(const Filter& f, bool jp) {
     }
     for (const auto* item : posts) {
         const auto date=PublishedOn(*item,jp);
-        out += Outbound(PostUrl(*item,jp),"<span>"+NewsCategory(say,item->kind)+"</span><b lang="+lang+
+        notes+=PublicationBody(f,PostKey(*item,jp),item->title,NewsCategory(say,item->kind),date,Cover(*item,jp),
+            jp?"Yostar":"TapTap",lang,"press-"+key,item->video,item);
+        out += BulletinLink("#"+PostKey(*item,jp),"<span>"+NewsCategory(say,item->kind)+"</span><b lang="+lang+
             ">"+Escape(item->title)+"</b>"+(date.empty() ? ""s : "<time datetime="+date+">"+
             date+"</time>"),"headline kind"+to_string(static_cast<int>(item->kind)));
     }
-    return out+"</div></section>";
+    return out+"</div></section>"+notes;
 }
 
 string Cinema(const Filter& f, bool full) {
     const Words say{f};
     const string title=say("官方影像","官方影片","公式動画");
     string out="<section class=cinema id=films><div class=press-heading><h2>"+title+"</h2>";
-    if (!full) out+="<a href=\""+NewsUrl(f)+"#films\">"+say("更多视频","更多影片","動画一覧")+" →</a>";
+    if (!full) out+="<a href=\""+NewsUrl(f)+"#films\">"+say("全部影像资料","全部影片資料","映像資料一覧")+" →</a>";
     out+="</div><div class=reels>";
-    auto card=[&](string url, string platform, string_view lang, string_view caption,
+    string notes;
+    auto card=[&](string code, string platform, string_view lang, string_view caption,
                   string_view day, string_view video, string_view poster={}) {
         string cover;
         if (!video.empty())
@@ -661,9 +807,15 @@ string Cinema(const Filter& f, bool full) {
                 string(video)+"/mqdefault.jpg\">";
         else if (!poster.empty())
             cover="<img loading=lazy decoding=async width=320 height=180 alt=\"\" src=\""+Escape(poster)+"\">";
-        out+=Outbound(url,"<span class=still>"+cover+"<b aria-hidden=true>"+Icon(Glyph::Play)+"</b></span><span class=credits>"+
-            platform+(day.empty() ? ""s : " · "+string(day))+
-            Icon(Glyph::ExternalLink)+"</span><strong lang="+string(lang)+">"+Escape(caption)+"</strong>","reel");
+        const auto key="film-"+code;
+        if (full) {
+            const auto image=video.empty()?string(poster):"https://i.ytimg.com/vi/"+string(video)+"/mqdefault.jpg";
+            notes+=PublicationBody(f,key,caption,title,day,image,platform,lang,"films",true);
+        }
+        out+=BulletinLink((full?""s:NewsUrl(f))+"#"+key,"<span class=still>"+cover+
+            "<b aria-hidden=true>"+Icon(Glyph::Play)+"</b></span><span class=credits>"+
+            Credit(Escape(platform))+(day.empty() ? ""s : " · "+string(day))+
+            "</span><strong lang="+string(lang)+">"+Escape(caption)+"</strong>","reel");
     };
     string more;
     if (f.region=="cn") {
@@ -671,22 +823,20 @@ string Cinema(const Filter& f, bool full) {
         if (f.directory) {
             for (const auto& story : f.directory->cnNews) {
                 if (!story.video || !VisiblePost(story)) continue;
-                card(PostUrl(story,false),"TapTap","zh-CN",story.title,PublishedOn(story,false),{},Cover(story,false));
+                card("tap-"+story.id,"TapTap","zh-CN",story.title,PublishedOn(story,false),{},Cover(story,false));
                 if (++count==(full ? 6 : 3)) break;
             }
         }
         if (full || count<3)
-            card("https://www.bilibili.com/video/BV1UByzzRE4K/","bilibili","zh-CN",
+            card("BV1UByzzRE4K","bilibili","zh-CN",
                  "《蓝色星原：旅谣》公测版本 PV | 星跃始动",{},{});
-        more=Outbound("https://space.bilibili.com/3546569016085336/upload/video",
-            say("哔哩哔哩官方频道","嗶哩嗶哩官方頻道","bilibili 公式チャンネル")+" ↗");
+        more=Credit("bilibili · TapTap");
     } else {
         auto channel=[&](int i, string locale, string label, string_view preview, string_view name) {
             const auto* list=f.directory ? &f.directory->films[i] : nullptr;
-            more+=Outbound("https://www.youtube.com/channel/"+string(web::channels[i])+"/videos",
-                label+" · YouTube ↗");
+            more+=Credit(label+" · YouTube");
             auto video=[&](string_view id,string_view caption,string_view day) {
-                card("https://www.youtube.com/watch?v="+string(id),label+" · YouTube",locale,caption,day,id);
+                card(string(id),label+" · YouTube",locale,caption,day,id);
             };
             if (!list || list->empty()) {
                 video(preview,name,{});
@@ -704,49 +854,30 @@ string Cinema(const Filter& f, bool full) {
             channel(2,"ko",say("韩服","韓服","韓国"),"ik4M3e02RnY","「아주르 프로밀리아」 겨울 특별 PV");
         }
     }
-    return out+"</div><div class=channels>"+more+"</div></section>";
+    return out+"</div><div class=channels>"+more+"</div></section>"+notes;
 }
 
 string Resources(const Filter& f) {
     const Words say{f};
-    string out="<section class=resources id=resources><h2>"+say("官方与图鉴站点","官方與圖鑑網站","公式・図鑑サイト")+
-        "</h2><div>";
-    out += Outbound("https://azurpromilia.jp/news/list",say("日服公告","日服公告","日本公式ニュース")+" ↗");
-    out += Outbound("https://azurpromilia.manjuu.com/home/",say("国服官网","國服官網","中国公式サイト")+" ↗");
-    out += Outbound("https://www.taptap.cn/app/593829/topic?type=official",say("国服官方动态","國服官方動態","中国公式投稿")+" ↗");
-    out += Outbound("https://azurpromilia.jimi-global.com/home/",say("繁中官网","繁中官網","繁体字版公式サイト")+" ↗");
-    out += Outbound("https://azurpromilia.nexon.com/news/notice",say("韩服公告","韓服公告","韓国公式ニュース")+" ↗");
-    out += Outbound("https://wiki.biligame.com/ap/%E5%A5%87%E6%B3%A2%E4%B8%80%E8%A7%88",say("奇波一览","奇波一覽","キボ一覧")+" · BWIKI ↗");
-    out += Outbound("https://promilia.ennead.cc/ja/kibo",say("日文图鉴","日文圖鑑","キボ図鑑")+" · Ennead ↗");
-    out += Outbound("https://azurpromiliawiki.net/ja/kibo/",say("日服攻略","日服攻略","攻略 Wiki")+" ↗");
+    string out="<section class=resources id=resources><h2>"+say("相关资料","相關資料","関連資料")+"</h2><div>";
+    auto item=[&](string_view book,const string& text) {out+="<a href=\""+AtlasUrl(f,book)+"\">"+text+" →</a>";};
+    item("codes",say("兑换码","兌換碼","シリアルコード"));item("hero",say("角色图鉴","角色圖鑑","キャラ図鑑"));
+    item("kibo",say("奇波图鉴","奇波圖鑑","キボ図鑑"));item("map",say("互动地图","互動地圖","マップ"));
+    item("guides",say("攻略","攻略","攻略"));item("tools",say("实用工具","實用工具","ツール"));
     return out+"</div></section>";
 }
 
 string Press(const Filter& f) {
     const Words say{f};
-    if (f.region=="global") {
-        string ports="<section class=resources><h2>"+BulletinTitle(say)+" · "+
-            say("台服与韩服","台服與韓服","台湾・韓国")+"</h2><div>";
-        ports+=Outbound("https://azurpromilia.jimi-global.com/home/",
-            say("台服官网 · 繁中","台服官網 · 繁中","台湾公式・繁体字")+" ↗");
-        ports+=Outbound("https://azurpromilia.nexon.com/news/notice",
-            say("韩服公告 · 韩语","韓服公告 · 韓文","韓国のお知らせ・韓国語")+" ↗");
-        ports+=Outbound("https://azurpromilia.nexon.com/news/event",
-            say("韩服活动","韓服活動","韓国のイベント")+" ↗");
-        ports+=Outbound("https://azurpromilia.nexon.com/news/update",
-            say("韩服版本更新","韓服版本更新","韓国のアップデート")+" ↗");
-        ports+=Outbound("https://azurpromilia.nexon.com/news/chronicle",
-            say("韩服特辑","韓服特輯","韓国の特集")+" ↗");
-        return ports+"</div></section>";
-    }
+    if (f.region=="global") return "<section class=resources><h2>"+
+        say("台服与韩服","台服與韓服","台湾・韓国")+"</h2><div><a href=\"#films\">"+
+        say("影像资料","影片資料","映像資料")+" →</a><a href=\""+AtlasUrl(f,"codes")+"\">"+
+        say("兑换码","兌換碼","シリアルコード")+" →</a></div>"+Credit("Jimi · NEXON")+"</section>";
     const bool jp=f.region=="jp";
     auto body=f.directory ? Headlines(f,jp) : ""s;
-    if (body.empty()) {
-        body = "<section class=resources><h2>"+BulletinTitle(say)+"</h2><div>";
-        if (f.region!="cn") body+=Outbound("https://azurpromilia.jp/news/list",NewsSource(say,true)+" ↗");
-        if (f.region!="jp") body+=Outbound("https://www.taptap.cn/app/593829/topic?type=official",NewsSource(say,false)+" ↗");
-        body+="</div></section>";
-    }
+    if (body.empty())
+        body="<section class=resources><h2>"+NewsSource(say,jp)+"</h2><p>"+
+            say("暂无可核对的公告。","暫無可確認的公告。","確認済みのお知らせはまだありません。")+"</p></section>";
     return body;
 }
 
@@ -1091,19 +1222,18 @@ string Footer(const Filter& f, bool data) {
     group(BulletinTitle(say));
     item(NewsUrl(f)+"#view",say("公告与活动","公告與活動","ニュースとイベント"));
     item(NewsUrl(f)+"#films",say("官方影像","官方影片","公式動画"));
-    item(NewsUrl(f)+"#resources",say("官方站点","官方網站","公式サイト"));
+    item(NewsUrl(f)+"#resources",say("相关资料","相關資料","関連資料"));
     out+="</div>";
-    group(say("图鉴与友链","圖鑑與友站","図鑑・リンク"));
-    item("https://wiki.biligame.com/ap/","BWIKI");
-    item("https://promilia.ennead.cc/ja/kibo","Ennead");
-    item("https://azurpromiliawiki.net/ja/kibo/","Azur Promilia Wiki");
+    group(say("图鉴与工具","圖鑑與工具","図鑑とツール"));
+    item(AtlasUrl(f,"kibo"),say("奇波图鉴","奇波圖鑑","キボ図鑑"));
+    item(AtlasUrl(f,"map"),say("互动地图","互動地圖","マップ"));
+    item(AtlasUrl(f,"tools"),say("实用工具","實用工具","ツール"));
     out+="</div></div><div id=footer-bar><div class=footer-bar-links><div class=footer-bar-left>"+SiteName(say)+
          " · "+say("玩家社区统计 · 非官方","玩家社群統計 · 非官方","コミュニティ集計・非公式")+
          "</div><div class=footer-bar-right>";
     if (data) out+="<a class=footer-bar-link href=\""+Url(f,{},true)+"\">"+
         say("查看汇总数据","查看彙總資料","集計データ")+"</a>";
-    out+=Outbound("https://github.com/everfu/hexo-theme-solitude","Solitude © everfu","footer-bar-link")+
-        Outbound("https://github.com/everfu/hexo-theme-solitude/blob/dev/LICENSE","Apache-2.0","footer-bar-link");
+    out+=Credit("Solitude © everfu · Apache-2.0");
     return out+"</div></div></div></footer></div></body></html>";
 }
 
@@ -1138,7 +1268,7 @@ string Contents(const Filter& f, bool news, bool hasResults) {
     }
     if (news) {
         out+="<a href=#films>"+say("官方影像","官方影片","公式動画")+"</a><a href=#resources>"+
-             say("图鉴与友链","圖鑑與友站","図鑑・リンク")+"</a></nav>";
+             say("相关资料","相關資料","関連資料")+"</a></nav>";
         return out;
     }
     if (draws) {
@@ -3642,10 +3772,7 @@ string Notes(const Filter& f) {
 <p>总只数除以公开日报份数就是平均每份的只数。逐日表换算成每百份。居中的日报按从少到多排列，偶数份取中间靠前的一份。0 只仅表示该日报没有匹配记录。单日同组1 份起展示。物种只按达到门槛的日期计算，分母是这些日期的全部日报。不同组的日期可能不同，不要直接比较跨期覆盖率或相加小计。</p>
 <h3>能推断全服概率吗？</h3><p>这里能比较不同天、物种、蛋种和特殊类型的观测分布。未同步或来不及读取的刷新可能遗漏，多位玩家也可能看见同一只。游玩时长、捕捉选择、蛋的词缀和保底进度都会影响结果。样本再多也不能直接当作全服概率。</p>
 )html" + SharingNote(f) + R"html(<details><summary>如何停止上传？</summary><p>在蓝源日报的社区统计中关闭自动分享。已接入站点的版本默认开启。新版按服区、角色、游戏日和类别在本机生成当日去重码，随每日分组统计上传，换天换码。不上传账号、昵称、坐标或个体编号。停止后，已计入的汇总会保留。</p></details>
-<details><summary>图鉴和图片来自哪里？</summary><p>游戏数据以本地已核对的版本为准。图鉴与图片参考
-<a href="https://wiki.biligame.com/ap/%E5%A5%87%E6%B3%A2%E4%B8%80%E8%A7%88" rel=noreferrer>中文 BWIKI</a>、
-<a href="https://promilia.ennead.cc/ja/kibo" rel=noreferrer>日服奇波图鉴</a>和
-<a href="https://azurpromiliawiki.net/ja/kibo/" rel=noreferrer>日服攻略 Wiki</a>。
+<details><summary>图鉴和图片来自哪里？</summary><p>图鉴和图片参考 <small class=source-credit>BWIKI · Ennead · Azur Promilia Wiki</small>。
 浏览器会向图源请求可见图片，社区统计接口只提供数据。新物种未匹配名称时保留编号，图鉴不会改变游戏内的统计。</p></details>
 </section>)html";
     return out;
@@ -3684,7 +3811,7 @@ string Center(const Filter& f) {
                 const auto& clips=f.directory->films[channel];
                 if (clips.empty()) continue;
                 const auto& clip=clips.front();
-                add("https://www.youtube.com/watch?v="+clip.id,clip.title,
+                add(NewsUrl(f)+"#film-"+clip.id,clip.title,
                     channel==1 ? say("台服影像","台服影片","台湾の動画") : say("韩服影像","韓服影片","韓国の動画"),
                     "https://i.ytimg.com/vi/"+clip.id+"/mqdefault.jpg",0,channel==1 ? "zh-TW" : "ko");
             }
@@ -3693,7 +3820,7 @@ string Center(const Filter& f) {
             for (const auto& item : jp ? f.directory->jpNews : f.directory->cnNews) {
                 auto photo=Cover(item,jp);
                 if (photo.empty() || !VisiblePost(item)) continue;
-                add(Escape(PostUrl(item,jp)),item.title,NewsCategory(say,item.kind),photo,0,jp ? "ja" : "zh-CN");
+                add(NewsUrl(f)+"#"+PostKey(item,jp),item.title,NewsCategory(say,item.kind),photo,0,jp ? "ja" : "zh-CN");
                 break;
             }
         }
@@ -4148,9 +4275,9 @@ std::string RenderNews(const Filter& f) {
         out+="<a href=\""+NewsUrl(next)+"#view\""+(next.region==f.region ? " aria-current=true"s : ""s)+
             ">"+Realm(next)+"</a>";
     }
-    out+="</div><p>"+say("日期为原文发布时间。活动起止时间请查看原文。",
-        "日期為原文發布時間。活動起迄時間請查看原文。",
-        "日付は掲載日です。開催期間は公式記事をご確認ください。")+"</p></section>";
+    out+="</div><p>"+say("日期为发布日，活动时间以游戏内说明为准。",
+        "日期為發布日，活動時間依遊戲內說明為準。",
+        "日付は掲載日です。開催期間はゲーム内の表示をご確認ください。")+"</p></section>";
     out+="</div>"+Press(f)+Cinema(f,true)+Resources(f);
     return out+ArticleEnd(f,true);
 }

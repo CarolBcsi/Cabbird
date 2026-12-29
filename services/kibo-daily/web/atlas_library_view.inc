@@ -110,7 +110,7 @@
             auto origin=[&](const string& site,const library::Row& r,const string& url) {
                 auto text="<b>"+Escape(r.name)+"</b><small>"+site;
                 if (!r.category.empty()) text+=" · "+Escape(r.category);
-                return Outbound(url,text+"</small>");
+                return Attribution(url,text+"</small>");
             };
             if (id) for (bool jp:{false,true}) {
                 if (auto* r=library::Find(data.library.game[jp],k,id))
@@ -133,7 +133,7 @@
             if (fromGuide && !id && !row->slug.empty())
                 originals+=origin(SheetName(which),*row,library::GuideUrl(k,guideJP)+"/"+row->slug);
             if (!originals.empty()) out+="<details class=atlas-skill><summary>"+
-                say("对照各站原文","對照各站原文","各サイトの原文と比較")+
+                say("各版名称对照","各版名稱對照","各版の名称を比較")+
                 "</summary><div class=atlas-aliases>"+originals+"</div></details>";
             if (k==library::Item || k==library::Gear) {
                 out+=Workshop(k,id,*row,which);
@@ -212,7 +212,7 @@
                     out+="</div></details>";
                 }
             }
-            return stats+(anima ? ""s : RelatedPlans(f.entry))+"</nav>"+out+(anima ? ""s : SourceEntity(f.entry)+PartnerNote(f.entry)+LevelsJump(false)+JourneyRelations("hero",f.entry));
+            return stats+BattleJump(f.entry)+(anima ? ""s : RelatedPlans(f.entry))+"</nav>"+BattleDetails(f.entry)+out+(anima ? ""s : SourceEntity(f.entry)+PartnerNote(f.entry)+LevelsJump(false)+JourneyRelations("hero",f.entry));
         }
         std::vector<Card> list;
         for (const auto& item:web::heroes::List(data.heroes,anima,language,f.q,region))
@@ -236,13 +236,13 @@
         string out="<details class=atlas-skill><summary>"+say("核对各站收录与版本","核對各站收錄與版本","各サイトの収録範囲を比較")+
             "</summary><nav class=atlas-links>";
         string count=reference.archived ? " "+to_string(reference.archived) : ""s;
-        out+=Outbound("https://nod.wiki/zh-cn/azur-promilia/wiki?az=world-achievement","Nod Wiki ↗");
-        out+=Outbound(string(archive),"星原档案室"+count+" ↗")+Outbound(string(archiveJP),"星原資料室 · 日本語 ↗");
+        out+=Attribution("https://nod.wiki/zh-cn/azur-promilia/wiki?az=world-achievement","Nod Wiki");
+        out+=Attribution(string(archive),"星原档案室"+count+"")+Attribution(string(archiveJP),"星原資料室 · 日本語");
         constexpr std::array names{"蓝色星原 Wiki","藍色星原 Wiki","Hideout Guides"};
         for (std::size_t i=0;i<links.size();++i) {
             const auto& g=reference.guides[i];
             auto rows=g ? " "+to_string(g->badges.size()) : ""s;
-            out+=Outbound(string(links[i]),string(names[i])+rows+" ↗");
+            out+=Attribution(string(links[i]),string(names[i])+rows+"");
         }
         return out+"</nav><p class=atlas-meta>"+say("各站版本不同。这里只计可核对的条目，同一成就的多语名称只计一次。档案室日文页采用中国版资料。",
             "各站版本不同。只計可核對的條目，同一成就的多語名稱只計一次。資料室日文頁採中國版資料。",
@@ -312,8 +312,7 @@
             out+=string(hot ? "<div class=next>" : "<div>")+"<dt>"+Format(pt)+unit+"</dt><dd>"+Escape(items)+"</dd></div>";
         }
         out+="</dl>";
-        if (published) out+="<nav class=atlas-links>"+Outbound("https://github.com/X-Zero-L/AzurPromiliaData/blob/main/"+
-            string(Japanese() ? "JP":"CN")+"/tables/achievement_award.json",say("核对各档奖励","核對各檔獎勵","報酬一覧の出典")+" ↗")+"</nav>";
+        if (published) out+=Credit("X-Zero-L · AzurPromiliaData");
         return out+"</details>";
     }
     string BadgeRelations(int id) const {
@@ -383,15 +382,15 @@
         switch (id) {
             case 1040001: case 1040002:
                 tip="这两项都需要找阅读物。可先查附近的书，再对照收藏里的缺项。";
-                links=Locate("place",6)+Outbound("https://promilia.wiki/reading",Ink("阅读物图鉴")+" ↗");
+                links=Locate("place",6)+Choice(AtlasUrl(f,"reading"),Label("reading")+" →",false);
                 break;
             case 1040003:
                 tip="玩家反馈计数看云游商店首页的精品。先核对页面和成就进度，以免多花货币。";
-                links=Outbound("https://promilia.wiki/market",Ink("商店目录")+" ↗");
+                links=Choice(AtlasUrl(f,"trade"),Label("trade")+" →",false);
                 break;
             case 1040005:
                 tip="玩家在新芽山谷西南的菜鸡首领处测试过，记录的是全队战败次数。";
-                links=Outbound("https://promilia.wiki/map",Ink("探索地图")+" ↗");
+                links=Choice(MapTarget(),Label("map")+" →",false);
                 break;
             case 1040006:
                 tip="从菜单打开帕米邮局，再点几下画面上咕咕的帽子。";
@@ -406,8 +405,8 @@
             default: return {};
         }
         return "<aside class=field-hint><b>"+Ink("玩家实测线索")+"</b><p>"+Escape(Ink(tip))+
-            "</p><nav class=atlas-links>"+links+Outbound("https://www.taptap.cn/moment/878385765464146400",
-                "洛可可 · TapTap ↗")+"</nav></aside>";
+            "</p><nav class=atlas-links>"+links+Attribution("https://www.taptap.cn/moment/878385765464146400",
+                "洛可可 · TapTap")+"</nav></aside>";
     }
     string Badges() const {
         const auto* v=Growth();
@@ -436,10 +435,10 @@
             string out="<section class=\"atlas-focus medal\"><div><h2>"+Escape(b.name)+"</h2><p class=atlas-meta>"+
                 browse(b.category,b.category)+" · "+browse(b.group,b.group)+" · +"+to_string(b.points)+
                 say(" 成就点"," 成就點"," 実績ポイント")+"</p><p>"+Escape(b.objective)+
-                "</p><nav class=atlas-links>"+Outbound(string(source)+"/"+to_string(f.entry),string(label)+" #"+to_string(f.entry)+" ↗");
+                "</p><nav class=atlas-links>"+Attribution(string(source)+"/"+to_string(f.entry),string(label)+" #"+to_string(f.entry)+"");
             if (!extra && lang!=2) {
                 auto ref=lang==1 ? 1 : lang==3 ? 2 : 0;
-                out+=Outbound(string(web::honors::links[ref]),lang==3?"Hideout Guides ↗":"Wiki ↗");
+                out+=Attribution(string(web::honors::links[ref]),lang==3?"Hideout Guides":"Wiki");
             }
             out+="</nav></div></section>";
             return out+BadgeRelations(f.entry)+BadgeHint(f.entry)+BadgeSource();

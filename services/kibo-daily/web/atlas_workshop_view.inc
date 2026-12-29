@@ -146,7 +146,7 @@
         }
         auto art=spec.art.empty()?""s:Photo(string(web::workshop::media)+spec.art,192);
         return "<section class=gear-growth id=enhance><header><h3>"+heading+" · +0 – +"+to_string(track.grade[0].size()-1)+
-            "</h3>"+Outbound(web::workshop::Article(true,to_string(id)),"AzuPro Hub · 简中 ↗")+
+            "</h3>"+Attribution(web::workshop::Article(true,to_string(id)),"AzuPro Hub · 简中")+
             "</header><div class=forge-face>"+art+"<div class=temper role=group aria-label=\""+
             say("品级","品級","グレード")+"\">"+tabs+details+"</div></div></section>";
     }
@@ -170,7 +170,7 @@
         string out="<nav class=\"atlas-links hub-article\"><span>"+to_string(note->rank)+"★</span>";
         if (auto it=data.workshop.tags.find(note->slug);it!=data.workshop.tags.end())
             for (const auto& tag:it->second) out+=Choice(WorkshopLink(k,tag),Escape(Ink(tag)),false);
-        out+=Outbound(web::workshop::Article(false,note->slug),"AzuPro Hub · 简中 ↗")+"</nav>";
+        out+=Attribution(web::workshop::Article(false,note->slug),"AzuPro Hub · 简中")+"</nav>";
         if (which!="hub" && !note->effect.empty()) out+="<p>"+Escape(Ink(note->effect))+"</p>";
         if (!id) out+="<p class=atlas-meta>"+say("按文章名称收录，未匹配唯一道具编号。","以文章名稱收錄，未比對到唯一道具編號。",
             "記事名で掲載。対応するアイテム番号は未確定です。")+"</p>";

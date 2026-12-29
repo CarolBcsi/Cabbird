@@ -6,6 +6,8 @@
 #include "atlas_world.hpp"
 #include "atlas_explore.hpp"
 #include "atlas_tactics.hpp"
+#include "atlas_battle.hpp"
+#include "atlas_fieldbook.hpp"
 #include "atlas_journey.hpp"
 #include "atlas_workshop.hpp"
 #include "codes.hpp"
@@ -43,6 +45,8 @@ struct NewsItem {
     std::int64_t published{}, expires{};
     std::shared_ptr<const std::string> preview{};
     bool video{};
+    std::string stream{};
+    std::vector<std::string> schedule{},quantities{},terms{};
 };
 
 struct Film {
@@ -87,6 +91,8 @@ struct Directory {
     explore::Book maps;
     honors::Book honors;
     tactics::Book tactics;
+    battle::Book battles;
+    fieldbook::Book fieldbooks;
     journey::Book journey;
     workshop::Stock workshop;
     // Only a fully installed regional set advances its version.

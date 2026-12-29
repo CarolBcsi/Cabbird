@@ -371,9 +371,9 @@
         }
         for (auto& p:pins) if (m.plane==p.plane) {++counts[0];++counts[p.layer];}
         auto edition=jp?"JP "+to_string(sheet->version):"APC "+Escape(data.world->version);
-        string pub=jp?Outbound(sheet==data.maps.editions[1].get()?"https://promilia.ennead.cc/ja/map":
-                      "https://promilia.ennead.cc/map","Ennead ↗"):
-                     Outbound("https://github.com/X-Zero-L/AzurPromiliaData","X-Zero-L ↗");
+        string pub=jp?Attribution(sheet==data.maps.editions[1].get()?"https://promilia.ennead.cc/ja/map":
+                      "https://promilia.ennead.cc/map","Ennead"):
+                     Attribution("https://github.com/X-Zero-L/AzurPromiliaData","X-Zero-L");
         out+="<p class=atlas-meta>"+edition+" · "+pub+" · "+to_string(pins.size())+
             say(" 条标注"," 條標註"," 件")+(f.region!=m.base ? " · "+say("跨服参考","跨服參考","別サーバーの参考情報"):""s)+"</p>";
         string floors;

@@ -244,7 +244,7 @@
         string out="<section class=\"atlas-focus journey-title\">"+
             (photo.empty()?"":"<figure class=atlas-media>"+photo+"</figure>")+
             "<div><p class=atlas-meta>"+meta+"</p><h2>"+(tier?Escape(FamilyTitle(r)+" "+r.tag):Escape(ArticleName(i,r)))+"</h2>"+
-            "<nav class=atlas-links>"+Outbound(journey::ReadLink(i,r),Publisher(i)+" ↗")+
+            "<nav class=atlas-links>"+Attribution(journey::ReadLink(i,r),Publisher(i)+"")+
             (meal?Choice(TravelLink(other,*meal),Publisher(other)+" · "+say("对照","對照","比較"),false):""s)+
             "<small>"+string(source.locale)+" · "+Day(std::chrono::floor<std::chrono::days>(checked))+" UTC</small></nav>";
         if ((i==journey::FoodCN || i==journey::FoodBW || i==journey::Routes || i==journey::EstateCN) && lang==1)
@@ -288,11 +288,11 @@
             }
             auto text=JourneyEntity(i,v);
             if (section=="@tier" && Level(r.key,v.label)) {
-                text=Choice(TravelLink(LevelSite(),*Level(r.key,v.label)),text+" ↗",false);
+                text=Choice(TravelLink(LevelSite(),*Level(r.key,v.label)),text+"",false);
             } else if (section=="@tier" && (i==journey::StageCN || i==journey::StageTW)) {
                 const auto& routes=data.journey.shelf[journey::Routes];
                 if (routes) for (const auto& target:routes->rows) if (target.title==r.key+" "+v.label) {
-                    text=Choice(TravelLink(journey::Routes,target),text+" ↗",false);
+                    text=Choice(TravelLink(journey::Routes,target),text+"",false);
                     break;
                 }
             }
@@ -332,7 +332,7 @@
             auto& p=data.journey.shelf[i];
             if (!p) continue;
             found=true;
-            credit+=Outbound(string(src.url),Publisher(i)+" · "+string(src.locale)+" ↗");
+            credit+=Attribution(string(src.url),Publisher(i)+" · "+string(src.locale)+"");
             for (const auto& row:p->rows) {
                 if (!all && !f.reference.empty()) {
                     if (f.collection==JourneySite(i) && f.reference==row.key) return JourneyOpen(i,row);
@@ -387,7 +387,7 @@
                         "分檔掉落還沒有同步到本站。可先查關卡列表或來源站，稍後再試。",
                         "難易度別の報酬はまだ同期されていません。先に一覧か出典をご覧ください。")+
                         "</p><nav class=atlas-links>"+Choice(AtlasUrl(f,book),Label(book),false)+
-                        Outbound(string(journey::sources[feed].url),"Ennead ↗")+
+                        Attribution(string(journey::sources[feed].url),"Ennead")+
                         Choice(AtlasUrl(f,book,0,true),say("重新查看","重新檢視","再表示"),false)+"</nav>";
             }
         }
@@ -402,8 +402,8 @@
                 links+=Choice(AtlasUrl(next,book),Publisher(i)+" · "+string(source.locale),false);
             }
             if (links.empty()) return Empty();
-            return "<p class=atlas-meta>"+say("这一栏还没有本语言的可核实来源，可查看以下原文。","這一欄尚無這個語言的可核對來源，可查看以下原文。",
-                "この言語では未掲載です。ほかの言語の原文を開けます。")+"</p><nav class=atlas-links>"+links+"</nav>";
+            return "<p class=atlas-meta>"+say("这一栏缺少本语言资料，请切换语言查看。","此欄缺少此語言資料，請切換語言查看。",
+                "この言語では未掲載です。別の言語に切り替えてください。")+"</p><nav class=atlas-links>"+links+"</nav>";
         }
         string lead;
         bool many=groups.size()>4;

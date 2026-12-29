@@ -356,7 +356,7 @@ cmp "$work/source.verify" "$work/target.verify"
 从野外、孵化及抽卡记录的条目进入对应图鉴。图鉴详情可回看本服该奇波或角色的统计。示例为 [绒心布里尼的简体资料与日服统计](https://kibo-daily-production.up.railway.app/atlas?region=jp&book=kibo&entry=500313&edition=zh-CN&lang=zh-CN#entries)。
 
 - `/atlas` 支持 `book=kibo|hero|anima|egg|talent|factor|item|gear|achieve|field|codes|guides|team|build|home|stage|food|reading|blessing|trade|ranch|farm|work|study|all`，按 `q` 搜索、`page` 分页、`entry` 选择编号。同名不同编号的条目及尚未匹配编号的来源条目各自保留。
-- `region` 决定统计及兑换码适用服区，`lang` 控制网站界面，`edition` 选择原文（简体、繁体、日文或英文）。参考站存在相同条目时按来源切换，保留署名、原链接和各自的叫法。资料的收录范围与各服游戏的开放进度可能不同。
+- `region` 决定统计及兑换码适用服区，`lang` 控制网站界面，`edition` 选择原文（简体、繁体、日文或英文）。参考站存在相同条目时按来源切换，保留小字署名和各自的叫法。资料的收录范围与各服游戏的开放进度可能不同。
 - 开启 `KIBO_WITH_GUIDES` 的部署在后台读取 [公开游戏表](https://github.com/X-Zero-L/AzurPromiliaData)、[Azur Promilia Wiki](https://azurpromiliawiki.net/)、[BWIKI](https://wiki.biligame.com/ap/) 及 [Ennead](https://promilia.ennead.cc/)。后台按日更新图鉴，每半小时检查公开数据版本，更新前后比对版本。版本不变的游戏表每七天复查，兑换码每两小时检查。请求固定来源，带大小和时间限制，刷新期间仍可读取前一份快照。来源缺失时不猜测进化费用、技能材料、兑换状态或掉落概率。
 - 新部署的图鉴在首次后台同步完成前可能不完整。运营复查可对照来源版本号、服务日志中各类刷新状态及角色详情。此功能不改写玩家报告或启用额外报告，页面的图鉴图片来自公开游戏资料站，请求按页面策略不发送来源网址。
 
@@ -513,13 +513,13 @@ docker run --rm -p 127.0.0.1:10000:10000 \
 
 ### 按目标阅读攻略
 
-`/atlas?region=jp&edition=zh-CN&book=guides` 将攻略按开荒、配队、培育、家园、探索和挑战分组。主题上方可进入站内图鉴，文章标题打开站内资料和对应操作，原文链接单独标注。可以查找标题、作者或站点，例如“坐看云起i”。简繁分列，繁中资料也可在简中目录里查看。各语种的 [AzuPro Hub](https://azuprohub.com/zh-cn/guides/)、[PromiliaDex](https://promiliadex.com/ja/guides/) 和 [Yuanaruru](https://yuanaruru.com/azur-promilia-wiki/) 专题目录随公开资料一起刷新，单列的社区文章由编辑核对链接。
+`/atlas?region=jp&edition=zh-CN&book=guides` 将攻略按开荒、配队、培育、家园、探索和挑战分组。主题上方可进入站内图鉴，文章标题打开站内资料和对应操作，来源以小字标注，仅视频提供具体播放页后备。可以查找标题、作者或站点，例如“坐看云起i”。简繁分列，繁中资料也可在简中目录里查看。各语种的 [AzuPro Hub](https://azuprohub.com/zh-cn/guides/)、[PromiliaDex](https://promiliadex.com/ja/guides/) 和 [Yuanaruru](https://yuanaruru.com/azur-promilia-wiki/) 专题目录随公开资料一起刷新，单列的社区文章由编辑核对链接。
 
 进化路线中的等级、物品与金币随对应阶段显示。具备图片的路线支持拖动对照，也可以按方向键调整分界。对照使用 [Wiki](https://azurpromiliawiki.net/zh-cn/k/500002/) 或 [Ennead](https://promilia.ennead.cc/ja/kibo) 的公开物种图，加载失败仍可使用原有路线。关闭脚本保留各阶段静态图和文字。
 
 ### 资料站与站内对照
 
-从 `/atlas?region=jp&edition=zh-CN&book=sources` 可切换来源、主题、原文语言，按游戏编号或名称检索。相同对象按类别及已核对的编号合并，保留各站的原文、语言及分项差别。无法唯一匹配的页面独立列出。标题进入站内对照，按主题连接已有图鉴、地图、养成、配队、文章与日报。社区提前公开的信息有单独标记，不能当作本服已实装。公开目录中的网址数包含各语言版本，不代表独立攻略数量。
+从 `/atlas?region=jp&edition=zh-CN&book=sources` 可切换来源、主题、原文语言，按游戏编号或名称检索。相同对象按类别及已核对的编号合并，保留各站的名称、语言及分项差别。无法唯一匹配的页面独立列出。标题进入站内对照，按主题连接已有图鉴、地图、养成、配队、文章与日报。社区提前公开的信息有单独标记，不能当作本服已实装。公开目录中的网址数包含各语言版本，不代表独立攻略数量。
 
 各站的自动更新范围见 `web/atlas_sources.hpp`。服务端只请求明确列出的固定地址，不跟随访客提供的链接。订阅目录和提取字段独立更新，按来源间隔访问，使用条件请求。断网、格式异常或大幅缩减时保留上次可用快照，失败后逐步延长重试间隔。站内展示检查时间和可用范围。未提供可读目录的站点保留人工核对的专题入口。缓存和标签目录放在同一持久卷，不含玩家数据。文章正文、站点程序和素材包不随服务打包。
 
@@ -540,3 +540,19 @@ docker run --rm -p 127.0.0.1:10000:10000 \
 从孵化日报、奇波、蛋图鉴，或 `/atlas?region=jp&edition=zh-CN&book=tools&calc=hatch` 进入。可选择一种蛋查看每个候选、最多三个不同目标反查原蛋，或单独试算混合库存。方案链接只保留非零库存。表单通过 GET 计算，方案参数在地址栏中可见，分享链接前可核对输入，不包含玩家身份，也不计入社区样本。
 
 分池、池内权重及生成范围来自 [公开分服资料](https://github.com/X-Zero-L/AzurPromiliaData)，对应服区的版本通过校验后才替换。每种原蛋按分池概率乘池内目标相对权重，再跨池求和。重复选择的目标只计算一次。整批至少一次的估计为 1 减去所有未命中概率的乘积。用独立试算比较方案，保底组和生成规则单列，不叠加保底、词缀与临时加成。分池不全时保留图鉴并提示待核对，不使用等概率代替。参考 [Hideout](https://www.hideoutgacha.com/games/azur-promilia/egg-planner)、[Ennead](https://promilia.ennead.cc/eggs/guide) 和 [ほおずきラボ](https://hohzuki-tries.com/azurpromilia-kibo-eggs/)。
+
+### 站内阅读与播放
+
+站内的文章、资料目录、来源对照、图鉴、工具、地点和公告均使用本站页面。署名为小号文字，不作为跳转地址。视频例外。打开 `/news` 或相关攻略时，只有读者展开“站内播放”才会加载 [YouTube 的播放器](https://developers.google.com/youtube/player_parameters) 或 [哔哩哔哩外链播放器](https://player.bilibili.com/)。平台随即接收播放请求和本站来源域名。收起、切换条目或离开页面时关闭该播放器。若平台限制播放或脚本不可用，可打开该条视频的播放页。TapTap 只对官方频道标明为视频的动态提供播放页。文章和作者主页不适用。视频文件不经本站转发。
+
+近期公告按发布地区列出，并将活动时间、领取资格、物品数量和相关资料分开。官方列表中可识别的时间、数量、名称与 YouTube 直播编号随公告更新。阅读要点单独编写。没有公告正文或信息不明确时，不推定未公布的奖励与版本规则。正在规划的改动不参与日报统计。非本站活动的评论、抽选和邮件领取由发布平台或游戏处理。
+
+### 三人配队与奇波对决
+
+在 `/atlas?region=jp&book=tools&calc=squad` 选择三位出战者、各自的奇波和灵子，可另选两组候补。攻略中的候选可以直接带入。核对阵容重复、职业与定位后，可选一或两种对手属性查看相性。两张相性表分别取自该服公开的世界战斗和奇波对决资料。相性不含技能机制和实战伤害修正。
+
+`calc=duel` 支持八个位置、自定费用上限、指定首发、按对决定位和费用筛选以及替换候选。国服默认按 [X-Zero-L 分服表](https://github.com/X-Zero-L/AzurPromiliaData) 的对应形态费用，日服和国际服默认参考 [Ennead 图鉴](https://promilia.ennead.cc/kibo)。对照资料覆盖不全时整队回到分服表。出现差异时可逐个位置核对，两份合计可以直接切换。参考 [GachaOwl](https://gachaowl.com/zh/games/azur-promilia/guides/kibo-fight/) 与 [ほおずきラボ](https://hohzuki-tries.com/azurpromilia-kibo-fight/) 的示例，实际限制以所在服当前规则为准。方案中的编号仅用于本站试算。
+
+### 骑乘比较
+
+从奇波详情或 `/atlas?region=jp&edition=zh-CN&book=tools&calc=mount` 选择两种骑乘奇波。可按移动方式、出没地区、速度类型、名称或编号筛选，比较常态值、最低与最高值。可选骑乘训练和饱腹度，也可直接输入第一只的满腹面板读数。训练一级读取公开对照值，二级按基础值的 110% 换算。饱腹度低于 30% 时采用八成，低于 10% 时改用五成，各步向下取整。公式参考 [Ennead 的水岩卫速度说明](https://promilia.ennead.cc/kibo/500098-searock)。图鉴种族范围与个人获得时的工种、资质和天赋记录分开。骑乘试算不采集宠物升级轨迹。
