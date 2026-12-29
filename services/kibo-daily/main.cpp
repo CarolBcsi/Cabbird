@@ -385,7 +385,7 @@ int Run() {
         auto params = req.params;
         for (const auto& [name, value] : params) {
             if (params.count(name) != 1 || (name != "book" && name != "entry" && name != "edition" &&
-                name != "list" && name != "ref" && name != "pick" &&
+                name != "list" && name != "ref" && name != "pick" && name != "via" &&
                 name != "region" && name != "theme" && name != "lang" && name != "page" && name != "q"))
                 throw InvalidRequest{};
         }
@@ -395,13 +395,15 @@ int Run() {
         const auto reference = req.get_param_value("ref");
         const auto entry = params.count("entry") ? ParseNumber(req.get_param_value("entry"), 1, 999999999) : 0;
         static constexpr std::array books{"kibo","hero","anima","egg","talent","factor","item","gear",
-                                          "codes","guides","all","achieve","field"};
+                                          "codes","guides","all","achieve","field","team","build","home"};
         if (std::find(books.begin(), books.end(), book) == books.end() ||
             (!edition.empty() && edition != "zh-CN" && edition != "zh-TW" &&
              edition != "ja-JP" && edition != "en-US")) throw InvalidRequest{};
         const bool field=book=="field";
         const bool validList=field ? collection=="kibo" || collection=="item" || collection=="egg" || collection=="place" :
-            collection=="wiki" || collection=="guide" || collection=="table";
+            book=="team" ? collection=="lead" || collection=="full" || collection=="partner" :
+            book=="home" ? collection=="staff" || collection=="job" || collection=="priority" :
+            book=="build" ? false : collection=="wiki" || collection=="guide" || collection=="table";
         if ((!collection.empty() && !validList) ||
             (!reference.empty() && (entry || (collection!="wiki" && collection!="guide"))) ||
             reference.size()>160 || std::any_of(reference.begin(),reference.end(),
@@ -410,6 +412,10 @@ int Run() {
             try { (void)Json(reference).dump(); }
             catch (const Json::exception&) { throw InvalidRequest{}; }
         }
+        const bool dex=params.count("via");
+        if (dex && (req.get_param_value("via")!="dex" ||
+            (book!="team" && book!="build" && book!="home"))) throw InvalidRequest{};
+        params.erase("via");
         int pick{};
         if (params.count("pick")) {
             auto value=req.get_param_value("pick");
@@ -431,6 +437,7 @@ int Run() {
         f.book = book;
         f.entry = entry;
         f.atlasPick=pick;
+        f.dexGuides=dex;
         f.edition = edition.empty() && req.has_param("lang") ? f.language : edition;
         f.collection = collection;
         f.reference = reference;

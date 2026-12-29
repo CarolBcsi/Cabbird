@@ -63,7 +63,10 @@
             if (!source && name!=which) continue;
             auto next=f;
             next.collection=name;
-            next.reference.clear();
+            if (name!=which) {
+                next.reference.clear();
+                next.atlasPick=0;
+            }
             next.page=1;
             if (f.entry && !library::Find(Sheet(name),k,f.entry)) next.entry=0;
             out+=Choice(AtlasUrl(next,next.book,next.entry,true),SheetName(name)+
@@ -178,12 +181,12 @@
             auto out="<section class=\"atlas-focus atlas-pet\"><figure class=atlas-media>"+
                 Portrait(f,f.entry,180)+"</figure><div><h2>"+Escape(PetTitle(f.entry))+"</h2><p class=atlas-meta>"+
                 Element(f,pet->first)+Element(f,pet->second)+" #"+to_string(f.entry)+
-                (pet->number.empty() ? ""s : " · No. "+Escape(pet->number))+"</p>";
+                (pet->number.empty() ? ""s : " · No.&nbsp;"+Escape(pet->number))+"</p>";
             if (!pet->listed) out+="<p>"+say("资料表条目，游戏图鉴未列出。","資料表條目，遊戲圖鑑未列出。",
                 "データ上の項目で、ゲーム内図鑑には未掲載です。")+"</p>";
             if (pet->id==500313) out+="<p>"+say("每周特殊来源，变种另计。","每週特殊來源，變種另計。",
                 "週ごとの特別な入手枠です。特殊個体は別集計です。")+"</p>";
-            out+="<nav class=atlas-links>"+Locate("kibo",f.entry)+Choice(Url(wild,"view"),say("野外日报","野外日報","フィールド日報"),false)+
+            out+="<nav class=atlas-links>"+Locate("kibo",f.entry)+RelatedPlans(f.entry)+Choice(Url(wild,"view"),say("野外日报","野外日報","フィールド日報"),false)+
                 Choice(Url(hatch,"view"),say("孵化统计","孵化統計","孵化集計"),false)+"</nav></div></section>";
             out+="<dl class=atlas-facts>"+Summary(say("栖息地","棲息地","生息地"),Escape(Ink(details.habitats)))+
                 Summary(say("种族","種族","種族"),Escape(Ink(details.races)))+Summary(say("作业","作業","作業"),Escape(Ink(details.work)))+
@@ -198,7 +201,7 @@
                     }
                 if (!choices.empty()) out+="<h3>"+say("可孵出的原蛋","可孵出的原蛋","孵化候補のタマゴ")+"</h3><p>"+choices+"</p>";
             }
-            return out+Original(f.entry);
+            return out+SourceEntity(f.entry)+PartnerNote(f.entry)+Original(f.entry);
         }
         std::vector<Card> list;
         const auto pets=atlas::All(data.pets,f.region);

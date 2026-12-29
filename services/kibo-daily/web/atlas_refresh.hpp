@@ -2,6 +2,7 @@
 
 #include "guide.hpp"
 #include "atlas_projection.hpp"
+#include "atlas_tactics_read.hpp"
 
 #include <chrono>
 #include <iostream>
@@ -16,6 +17,7 @@ inline void SaveCatalog(Value& cache,const Directory& d) {
     cache["growth"]=growth::Save(d.growth);
     cache["field"]=world::Save(d.world);
     cache["honors"]=honors::Save(d.honors);
+    cache["tactics"]=tactics::Save(d.tactics);
     auto& versions=cache["catalogVersions"]=Value::array();
     for (const auto& r : d.revisions) versions.push_back(Value::array({r.version,r.downloaded}));
 }
@@ -26,6 +28,7 @@ inline bool RestoreCatalog(Directory& d,const Value& cache) {
     const bool books=cache.contains("library") && library::Restore(d.library,cache.at("library"));
     const bool growths=cache.contains("growth") && growth::Restore(d.growth,cache.at("growth"));
     if (cache.contains("honors")) honors::Restore(d.honors,cache.at("honors"));
+    const bool plans=cache.contains("tactics") && tactics::Restore(d.tactics,cache.at("tactics"));
     const bool spots=cache.contains("field") && world::Restore(d.world,cache.at("field"));
     if (!growths || !d.growth.volumes[0] || !d.growth.volumes[1] || !books || !pets || !cast || !d.pets.cn || !d.pets.jp || !d.heroes.cn || !d.heroes.jp) return false;
     try {
@@ -44,7 +47,7 @@ inline bool RestoreCatalog(Directory& d,const Value& cache) {
         }
         d.revisions=revisions;
     } catch (const Value::exception&) { return false; }
-    return spots;
+    return spots && plans;
 }
 
 // The JP default and raw tables can be on different revisions. The latter
@@ -161,6 +164,7 @@ inline void RefreshCatalog(Directory& d,Fetcher&& fetch,std::stop_token stop) {
     library::Refresh(d.library,fetch,stop);
     honors::Refresh(d.honors,d.growth,fetch,stop);
     RefreshField(d,fetch,stop);
+    tactics::read::Refresh(d.tactics,d.heroes,d.pets,fetch,stop);
 }
 
 } // namespace kibo::web::guide

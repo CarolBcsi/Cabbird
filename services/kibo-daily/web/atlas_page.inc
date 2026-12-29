@@ -2,6 +2,7 @@
 // reassigns community results, account data, or codes to a different server.
 namespace {
 namespace library=web::library;
+namespace strategy=web::tactics;
 using web::Directory;
 
 struct AtlasView {
@@ -35,7 +36,10 @@ struct AtlasView {
         if (key=="field") return say("地图","地圖","マップ");
         if (key=="codes") return say("兑换码","兌換碼","シリアルコード");
         if (key=="achieve") return say("成就","成就","実績");
-        if (key=="guides") return say("攻略站","攻略站","攻略サイト");
+        if (key=="team") return say("配队","組隊","編成");
+        if (key=="build") return say("配装","配裝","装備例");
+        if (key=="home") return say("家园","家園","ホーム");
+        if (key=="guides") return say("攻略","攻略","攻略");
         return say("综合搜索","綜合搜尋","横断検索");
     }
     string Link(string_view key,int id=0,string_view collection={},string_view ref={}) const {
@@ -57,7 +61,7 @@ struct AtlasView {
 #include "atlas_finder.inc"
     string Menu() const {
         string out="<nav class=atlas-nav aria-label=\""+AtlasTitle(say)+"\">";
-        for (auto name:{"kibo","hero","anima","egg","talent","factor","item","gear","achieve","field","codes","guides","all"}) {
+        for (auto name:{"kibo","hero","team","build","egg","talent","factor","home","anima","gear","item","field","achieve","codes","guides","all"}) {
             auto next=f;
             next.q.clear();
             next.page=1;
@@ -71,8 +75,10 @@ struct AtlasView {
             auto next=f;
             next.region=region;
             next.page=1;
-            if (f.book!="field") next.collection.clear();
-            next.reference.clear();
+            if (next.edition.empty()) {
+                if (f.book!="field" && !Strategy()) next.collection.clear();
+                next.reference.clear();
+            }
             out+=Choice(AtlasUrl(next,f.book,f.entry,true),Realm(next),f.region==region);
         }
         out+="</div><div role=group aria-label=\""+say("资料原文","資料原文","資料の言語")+"\"><span>"+
@@ -83,16 +89,29 @@ struct AtlasView {
             next.edition=library::languages[i];
             if (i<3) next.language=next.edition;
             if (next.collection=="guide" && next.reference.empty()) next.collection.clear();
-            if (next.collection=="wiki" && f.book=="factor") next.reference.clear();
+            if (next.collection=="wiki" && f.book=="factor" && !f.reference.empty() && i!=lang) {
+                next.reference.clear();
+                auto& dest=data.library.wiki[i][library::Factor];
+                if (dest && i<2 && lang<2) {
+                    const auto label=FamilyName(f.reference);
+                    for (auto& [key,row]:dest->notes) if (FamilyName(key)==label) {
+                        if (!next.reference.empty()) { next.reference.clear(); break; }
+                        next.reference=key;
+                    }
+                }
+            }
             out+=Choice(AtlasUrl(next,f.book,next.entry,true),titles[i],i==lang);
         }
-        auto hint=f.book=="codes" ? say("搜索兑换码或渠道","搜尋兌換碼或通路","コード・ストアを検索") :
+        auto hint=Strategy() ? say("角色、奇波或作者","角色、奇波或作者","キャラ・キボ・出典") :
+            f.book=="codes" ? say("搜索兑换码或渠道","搜尋兌換碼或通路","コード・ストアを検索") :
             say("搜索名称、编号或技能","搜尋名稱、編號或技能","名前・番号・スキルを検索");
         out+="</div></div><form class=atlas-search method=get action=\"/atlas#entries\">"+
             Hidden("region",f.region)+Hidden("book",f.book)+ViewFields(f);
         if (!f.edition.empty()) out+=Hidden("edition",f.edition);
+        if (Strategy() && f.entry) out+=Hidden("entry",to_string(f.entry));
+        if (Strategy() && SourceNumber()==4) out+=Hidden("via","dex");
         if (!f.collection.empty()) out+=Hidden("list",f.collection);
-        bool options=!f.entry && f.reference.empty() && f.book!="all" && f.book!="guides" && f.book!="codes";
+        bool options=!Strategy() && !f.entry && f.reference.empty() && f.book!="all" && f.book!="guides" && f.book!="codes";
         auto scope=Label(f.book);
         out+="<input id=atlas-phrase name=q type=search autocomplete=off enterkeyhint=search value=\""+Escape(f.q)+"\" placeholder=\""+hint+
             "\" aria-label=\""+scope+" · "+hint+"\" maxlength=80"+(options?" list=within-"+f.book:
@@ -104,7 +123,7 @@ struct AtlasView {
             clear.q.clear();
             clear.page=1;
             clear.reference.clear();
-            out+=Choice(AtlasUrl(clear,clear.book,0,true),say("清除","清除","クリア"),false);
+            out+=Choice(AtlasUrl(clear,clear.book,Strategy()?f.entry:0,true),say("清除","清除","クリア"),false);
         }
         out+="</form><div class=search-tray>";
         if (f.book!="all" && !f.entry && f.reference.empty()) out+=LookupButton();
@@ -209,6 +228,7 @@ struct AtlasView {
         return out+"</nav>";
     }
 
+#include "atlas_strategy.inc"
 #include "atlas_field_view.inc"
 #include "atlas_pet_view.inc"
 #include "atlas_library_view.inc"

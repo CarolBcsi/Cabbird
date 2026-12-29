@@ -1,5 +1,6 @@
 
     string Content() const {
+        if (Strategy()) return Strategies();
         if (f.book=="field") return Fields();
         if (f.book=="codes") return web::codes::Render(data.codes,f.region,language,f.q);
         if (f.book=="guides") return "<div id=sources>"+Sources(true)+"</div>";
@@ -12,7 +13,7 @@
         auto out=Pets()+Heroes(false)+Heroes(true);
         for (auto topic : {library::Egg,library::Talent,library::Factor,library::Item,library::Gear})
             out+=BookRows(topic);
-        out+=Badges();
+        out+=Badges()+SearchPlans();
         return out.empty() ? Empty() : out;
     }
     string ReturnPath() const {
@@ -36,7 +37,7 @@
 
     string Render() const {
         auto view=Masthead(f,false)+"<section id=view class=atlas>"+Menu()+"<div id=entries>";
-        if (f.entry || !f.reference.empty()) {
+        if (!Strategy() && (f.entry || !f.reference.empty())) {
             view+=ReturnPath();
         }
         view+=Content()+"</div>";

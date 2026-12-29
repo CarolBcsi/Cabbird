@@ -355,6 +355,46 @@ inline Text Between(View input,View open,View close) {
     const auto to=input.find(close);
     return to==input.npos ? Text{} : Decode(input.substr(0,to));
 }
+inline Text TextOnly(View html) {
+    if (html.size()>16384) return {};
+    Text out;
+    bool tag=false;
+    for (const auto c:html) {
+        if (c=='<') tag=true;
+        else if (c=='>') tag=false;
+        else if (!tag && c!='\n' && c!='\r' && c!='\t') out+=c;
+    }
+    while (!out.empty() && out.back()==' ') out.pop_back();
+    auto start=out.find_first_not_of(' ');
+    return start==out.npos ? "" : atlas::detail::Decode(View(out).substr(start));
+}
+
+inline Text FactorValues(View area) {
+    // The visible Wiki family card contains one to three tier/value pairs.
+    // Preserve the source labels and the original units separately.
+    // Single-grade rows carry an extra "one" class. Stop at either
+    // row layout before looking for a second effect.
+    auto next=area.find("<div class=\"fcrow");
+    area=area.substr(0,std::min(next,std::size_t{16000}));
+    Text facts;
+    for (int i=0;i<3;++i) {
+        auto pos=area.find("<div class=\"fcfx\">");
+        if (pos==area.npos) break;
+        area.remove_prefix(pos+18);
+        auto label=Between(area,"<small>","</small>");
+        auto start=area.find("</small>");
+        if (label.empty() || start==area.npos) break;
+        area.remove_prefix(start+8);
+        auto end=area.find("</div>");
+        if (end==area.npos) break;
+        auto value=TextOnly(area.substr(0,end));
+        if (value.empty() || !Plain(value,520) || !Plain(label,64)) break;
+        if (!facts.empty()) facts+="　";
+        facts+=label+" · "+value;
+    }
+    return Plain(facts,720)?facts:Text{};
+}
+
 inline bool Wiki(Source& s,Kind kind,std::size_t lang,View html) {
     constexpr std::array<View,4> names{"zh-Hans","zh-Hant","ja","en"};
     if (html.empty() || html.size()>2*1024*1024 || html.find("</main>")==html.npos ||
@@ -368,12 +408,15 @@ inline bool Wiki(Source& s,Kind kind,std::size_t lang,View html) {
         const auto end=html.find(group ? "<div class=\"fcfxs\">" : "</button>");
         if (end==html.npos) return false;
         auto card=html.substr(0,end);
+        if (group && card.find(tag)!=card.npos) return false;
         const auto stop=card.find(group ? "</b>" : "\"");
         if (stop==card.npos || stop>400) return false;
         auto key=Decode(card.substr(0,stop));
         Row r;
         if (group) {
             r.name=key;
+            r.effect=FactorValues(html.substr(end));
+            if (r.effect.empty()) return false;
             auto chip=card.find("class=\"fctag ");
             if (chip!=card.npos) r.category=Between(card.substr(chip),">","</span>");
             if (auto id=Positive(Between(card,"/k/","/"))) r.pool.push_back(id);

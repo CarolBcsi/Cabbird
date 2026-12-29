@@ -38,7 +38,8 @@
             say("查找","查詢","検索")+"</button></form><p>"+say("常用入口","常用入口","ショートカット")+
             "</p><nav class=finder-grid>";
         for (auto [topic,glyph]:{std::pair{"field",Glyph::MapPin},{"egg",Glyph::Egg},{"talent",Glyph::PawPrint},
-            {"achieve",Glyph::Gem},{"guides",Glyph::BookOpen},{"codes",Glyph::Sparkles}})
+            {"achieve",Glyph::Gem},{"guides",Glyph::BookOpen},{"codes",Glyph::Sparkles},
+            {"team",Glyph::Radio},{"build",Glyph::Sparkles},{"home",Glyph::House}})
             out+=Choice(AtlasUrl(f,topic),Icon(glyph)+Label(topic),false);
         out+="</nav><p>"+say("查位置与进化","查位置與進化","場所と進化を調べる")+"</p><nav class=atlas-path>";
         for (int id:{500002,500023,500313})

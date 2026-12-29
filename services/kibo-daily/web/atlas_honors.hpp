@@ -60,19 +60,7 @@ inline void Restore(Book& book,const Json& j) {
     } catch (const Json::exception&) {}
 }
 
-inline Text TextOnly(View html) {
-    if (html.size()>16384) return {};
-    Text out;
-    bool tag=false;
-    for (const auto c:html) {
-        if (c=='<') tag=true;
-        else if (c=='>') tag=false;
-        else if (!tag && c!='\n' && c!='\r' && c!='\t') out+=c;
-    }
-    while (!out.empty() && out.back()==' ') out.pop_back();
-    auto start=out.find_first_not_of(' ');
-    return start==out.npos ? "" : atlas::detail::Decode(View(out).substr(start));
-}
+using library::detail::TextOnly;
 
 inline std::vector<Record> Read(View html,Edition& result,bool en) {
     std::vector<Record> rows;

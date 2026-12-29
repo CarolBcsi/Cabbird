@@ -1,4 +1,18 @@
 
+    string Grades(string_view text) const {
+        string out;
+        constexpr string_view gap="　",divider=" · ";
+        while (!text.empty()) {
+            const auto end=text.find(gap);
+            const auto item=text.substr(0,end);
+            const auto mid=item.find(divider);
+            if (mid==string_view::npos) out+="<div><dd>"+Escape(item)+"</dd></div>";
+            else out+=Summary(Escape(item.substr(0,mid)),Escape(item.substr(mid+divider.size())));
+            if (end==string_view::npos) break;
+            text.remove_prefix(end+gap.size());
+        }
+        return "<dl class=family-grades>"+out+"</dl>";
+    }
     string BookRows(library::Kind k) const {
         const auto& key=library::paths[k];
         auto which=f.collection.empty() || f.book=="all" ? Primary(k) : f.collection;
@@ -40,7 +54,9 @@
             if (!row->category.empty()) out+="<p>"+Escape(row->category)+"</p>";
             if (k==library::Talent || (k==library::Factor && fromGuide)) out+="<p>Lv."+to_string(row->rank)+"</p>";
             if (k==library::Factor && id) out+="<p>"+say("因子评分","因子評分","因子スコア")+" "+to_string(row->score)+"</p>";
-            if (!row->effect.empty()) {
+            if (k==library::Factor && which=="wiki" && !row->effect.empty())
+                out+=Grades(row->effect);
+            else if (!row->effect.empty()) {
                 auto prefix=fromGuide && k==library::Gear ? say("主属性上限","主屬性上限","メインステータス上限")+"  " :
                     fromGuide && k==library::Item ? say("获取来源","取得來源","入手方法")+"  " : ""s;
                 out+="<p>"+prefix+Escape(row->effect)+"</p>";
@@ -120,6 +136,8 @@
             if (!originals.empty()) out+="<details class=atlas-skill><summary>"+
                 say("对照各站原文","對照各站原文","各サイトの原文と比較")+
                 "</summary><div class=atlas-aliases>"+originals+"</div></details>";
+            if (k==library::Factor) out+=BreedingGuide();
+            if (k==library::Talent) out+=WorkLinks(row->category);
             return out;
         }
         std::vector<Card> list;
@@ -141,6 +159,8 @@
         };
         for (const auto& [id,row]:sheet->rows) card(row,id,{});
         for (const auto& [ref,row]:sheet->notes) card(row,0,ref);
+        if (f.book!="all" && k==library::Factor) lead+=BreedingGuide();
+        if (f.book!="all" && k==library::Talent) lead+=WorkLinks();
         return lead+Cards(key,list);
     }
 
@@ -171,7 +191,7 @@
                     out+="</div></details>";
                 }
             }
-            return stats+"</nav>"+out;
+            return stats+(anima ? ""s : RelatedPlans(f.entry))+"</nav>"+out+(anima ? ""s : SourceEntity(f.entry)+PartnerNote(f.entry));
         }
         std::vector<Card> list;
         for (const auto& item:web::heroes::List(data.heroes,anima,language,f.q,region))
@@ -218,16 +238,18 @@
         auto guide=data.honors.guides[lang==1 ? 1 : lang==3 ? 2 : 0];
         if (!v && !guide) return f.book=="all" ? ""s : BadgeSource()+Empty();
         auto source=lang==2 ? web::honors::archiveJP : web::honors::archive;
-        auto label=lang==2 ? "星原資料室 · 日本語" : "星原档案室";
+        auto label=lang==2 ? "星原資料室 · 日本語" : lang==1 ? "星原檔案室" : "星原档案室";
         using Badge=web::growth::Badge;
         auto localized=[&](int id,const Badge& b) {
             if (lang!=2 && guide && guide->badges.contains(id)) return guide->badges.at(id);
             return Badge{Ink(b.name),Ink(b.objective),Ink(b.group),Ink(b.category),b.points};
         };
-        auto browse=[&](const string& q,const string& caption) {
+        auto browse=[&](const string& q,const string& caption,const string& meta={}) {
             auto group=f;
             group.q=q;group.page=1;
-            return Choice(AtlasUrl(group,"achieve",0,true),Escape(caption),q==f.q);
+            auto url=AtlasUrl(group,"achieve",0,true);
+            url.replace(url.rfind('#'),string::npos,"#entries");
+            return Choice(url,Escape(caption)+(meta.empty() ? ""s:"<small>"+Escape(meta)+"</small>"),q==f.q);
         };
         auto& badges=v ? v->badges : guide->badges;
         if (f.entry) {
@@ -270,7 +292,7 @@
             say("每项的分值不同。可按名称、条件、分类或编号查找。","每項分值不同。可按名稱、條件、分類或編號查找。",
                 "実績ごとにポイントが異なります。実績名・条件・分類・番号で検索できます。")+"</p></header>";
         string nav="<nav class=honor-groups>"+browse("",say("全部","全部","すべて"));
-        for (auto& [name,n]:totals) nav+=browse(name,name+" "+to_string(n.first)+say(" 项"," 項"," 件")+" · "+to_string(n.second)+say(" 点"," 點"," pt"));
+        for (auto& [name,n]:totals) nav+=browse(name,name,to_string(n.first)+say(" 项"," 項"," 件")+" · "+to_string(n.second)+say(" 点"," 點"," pt"));
         nav+="</nav>";
         if (rows.empty() && guide && guide->rewards.contains(library::detail::Positive(query)))
             return intro+nav+Milestones(sum)+BadgeSource();

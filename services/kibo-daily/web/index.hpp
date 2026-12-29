@@ -279,7 +279,22 @@ class Index {
                     }
                     RefreshCovers(*next,*previous,stop);
                 } else if (full) {
-                    RefreshCatalog(*next,Fetch,stop);
+                    // Leave space between requests to the same editorial
+                    // site. The stop-aware wait holds no request or index lock.
+                    std::condition_variable_any wake;
+                    std::mutex pacing;
+                    Clock::time_point after{};
+                    auto catalogFetch=[&](const char* url,long timeout,std::size_t limit) {
+                        if (std::string_view(url).starts_with("https://promiliadex.com/")) {
+                            if (Clock::now()<after) {
+                                std::unique_lock delay(pacing);
+                                wake.wait_until(delay,stop,after,[]{return false;});
+                            }
+                            after=Clock::now()+std::chrono::milliseconds{900};
+                        }
+                        return stop.stop_requested() ? std::string{} : Fetch(url,timeout,limit);
+                    };
+                    RefreshCatalog(*next,catalogFetch,stop);
                     checked_=Clock::now();
                 } else if (!gifts) {
                     RefreshField(*next,Fetch,stop);

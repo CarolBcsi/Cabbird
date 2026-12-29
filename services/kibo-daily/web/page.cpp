@@ -422,7 +422,12 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
     else if (f.book.empty()) url += "&amp;edition=" + Encode(f.language);
     if (f.language != "zh-CN") url += "&amp;lang=" + Encode(f.language);
     if (!f.theme.empty()) url += "&amp;theme=" + Encode(f.theme);
-    if (keep && book==f.book && !f.collection.empty()) url += "&amp;list=" + Encode(f.collection);
+    auto cn=!f.edition.empty()?f.edition.starts_with("zh-"):f.region=="cn";
+    bool useDex=cn && f.dexGuides && (book=="team" || book=="build" || book=="home");
+    if (useDex) url+="&amp;via=dex";
+    bool localMode=(book=="team" && f.collection=="partner" && cn && !useDex) ||
+        (book=="home" && (f.collection=="job" || f.collection=="priority") && (!cn || useDex));
+    if (keep && book==f.book && !f.collection.empty() && !localMode) url += "&amp;list=" + Encode(f.collection);
     if (keep && book==f.book && !id && !f.reference.empty()) url += "&amp;ref=" + Encode(f.reference);
     if (keep && book==f.book && f.atlasPick && (id || !f.reference.empty()))
         url+="&amp;pick="+string(f.atlasPick<0?"a":"")+to_string(std::abs(f.atlasPick));
