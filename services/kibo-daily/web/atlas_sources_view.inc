@@ -234,6 +234,34 @@
         if (key=="partners") return say("推荐搭档","推薦搭檔","おすすめキャラ");
         if (key=="tags") return say("属性与定位","屬性與定位","属性・役割");
         if (key=="stars") return say("星级","星級","レア度");
+        if (key=="statFocus") return say("词条优先级","詞條優先順序","推奨ステータス");
+        if (key=="gearSet") return say("推荐套装","建議套裝","推奨セット");
+        if (key=="rankOpinion") return say("作者评级","作者評級","参考評価");
+        if (key=="evolutionPath") return say("进化路线与消耗","進化路線與消耗","進化条件と必要素材");
+        if (key=="workStart") return say("世界等级1·初始工种","世界等級1·初始工種","世界レベル1・初期作業値");
+        if (key=="levelMultiplier") return say("技能倍率·1至12级","技能倍率·1到12級","スキル倍率・Lv.1→12");
+        if (key=="mainEffect") return say("推荐主词条","建議主詞條","推奨主効果");
+        if (key=="mainDps") return say("主力输出","主力輸出","メイン火力");
+        if (key=="breaker") return say("破韧","破韌","ブレイカー");
+        if (key=="assistance") return say("辅助人选","輔助人選","サポート候補");
+        if (key=="reserve") return say("候选成员","候選成員","編成候補");
+        if (key=="featuredUnit") return say("当期目标","當期目標","ピックアップ");
+        if (key=="listedEnd") return say("原表截止时间","原表截止時間","掲載終了日時");
+        if (key=="pityCap") return say("保底上限","保底上限","天井");
+        if (key=="spawnLocations") return say("出现点位","出現點位","出現地点");
+        if (key=="varieties") return say("奇波种类","奇波種類","キボの種類");
+        if (key=="uniqueRegional") return say("区域限定种类","區域限定種類","地域固有種");
+        if (key=="rerollTier") return say("初始抽取建议","首抽建議","リセマラ評価");
+        if (key=="normalFactor") return say("普通·捕获倍率","普通·捕獲倍率","通常・捕獲倍率");
+        if (key=="eliteFactor") return say("精英·捕获倍率","精英·捕獲倍率","エリート・捕獲倍率");
+        if (key=="bossFactor") return say("首领·捕获倍率","首領·捕獲倍率","ボス・捕獲倍率");
+        if (key=="poolRate") return say("基础概率","基礎機率","基本確率");
+        if (key=="jpName") return say("日文名","日文名","日本語名");
+        if (key=="setFour") return say("四件套效果","四件套效果","4セット効果");
+        if (key=="rotationOrder") return say("上场顺序","上場順序","出場順");
+        if (key=="skillOrder") return say("操作顺序","操作順序","スキルの順番");
+        if (key=="ultOrder") return say("终结技就绪","終結技就緒","必殺技使用可");
+        if (key=="noUltOrder") return say("终结技未就绪","終結技未就緒","必殺技使用不可");
         if (key=="fieldGuide") return say("栖息地记录","棲息地紀錄","生息地の記録");
         if (key=="stopOrder") return say("路线顺序","路線順序","巡回順");
         if (key=="planVersion") return say("养成表版本","養成表版本","育成表の版");
@@ -296,16 +324,96 @@
         auto path=string(link.site->origin)+link.page->path;
         return Choice(ArticleURL(path),Original(link,shortLabel),false);
     }
-    string Formation(const std::array<int,3>& people) const {
+    string Formation(const std::array<int,3>& people,string marker={}) const {
         auto dest=f;
         dest.book="tools";dest.reference.clear();dest.collection.clear();dest.q.clear();
         dest.page=1;dest.entry=dest.atlasPick=0;
         dest.plan={};dest.plan.mode="squad";dest.plan.values=toolbox::Initial(toolbox::squad);
         for (int i=0;i<3;++i) dest.plan.values[i*3]=people[i];
         dest.plan.calculated=true;
-        return Choice(AtlasUrl(dest,"tools",0,true),say("试配","試配","編成へ")+" →",false);
+        return Choice(AtlasUrl(dest,"tools",0,true),say("试配","試配","編成へ")+marker+" →",false);
+    }
+    string CastOrder(string_view value) const {
+        auto label=[&](string_view key) {
+            if (key=="ult") return say("终结技","終結技","必殺技");
+            if (key=="skill") return say("主动技能","主動技能","アクティブ");
+            if (key=="heavy") return say("重击","重擊","重撃");
+            if (key=="combo") return say("普攻接重击","普攻接重擊","通常から重撃");
+            if (key=="hold") return say("长按攻击","長按攻擊","攻撃長押し");
+            if (key=="skill2") return say("主动技能×2","主動技能×2","アクティブ×2");
+            if (key=="hit") return say("攻击","攻擊","攻撃");
+            if (key=="skills") return say("技能","技能","スキル");
+            if (key=="lance") return say("投枪","投槍","投槍");
+            if (key=="charged") return say("满蓄力重击","滿蓄力重擊","最大チャージ重撃");
+            if (key=="basic5") return say("普攻×5","普攻×5","通常攻撃×5");
+            if (key=="basic2") return say("普攻×2","普攻×2","通常攻撃×2");
+            if (key=="shot12") return say("射击×12","射擊×12","射撃×12");
+            if (key=="skillPlusUlt") return say("主动技能＋终结技","主動技能＋終結技","スキル＋必殺技");
+            if (key=="heavyOrUlt") return say("重击或终结技","重擊或終結技","重撃か必殺技");
+            if (key=="kiboMark") return say("奇波上印","奇波上印","キボで印を付与");
+            if (key=="allKibo") return say("主动技能＋终结技＋奇波","主動技能＋終結技＋奇波","スキル＋必殺技＋キボ");
+            if (key=="holdEnter") return say("入场长按攻击","入場長按攻擊","登場時に攻撃長押し");
+            if (key=="swapCarry") return say("换主输出","換主輸出","メイン火力に交代");
+            if (key=="fillFan") return say("长按攒满扇能","長按存滿扇能","長押しで扇ゲージを最大に");
+            if (key=="skillOrHeavy") return say("主动技能和重击、顺序不限","主動技能和重擊、順序不限","スキルと重撃・順不同");
+            if (key=="ult12") return say("开场或12发后开终结技","開場或12發後開終結技","開幕か12発後に必殺技");
+            if (key=="emptyClip") return say("射空弹匣","射空彈匣","撃ち切る");
+            if (key=="loopLance") return say("循环两次普攻接投枪","反覆兩次普攻接投槍","通常2回と投槍を反復");
+            if (key=="breakUlt") return say("破甲时开终结技","破甲時開終結技","ブレイク時に必殺技");
+            if (key=="charge4") return say("最多4次蓄力重击","最多4次蓄力重擊","チャージ重撃を最大4回");
+            return string{};
+        };
+        string line;
+        while (!value.empty()) {
+            auto p=value.find('/');
+            auto step=label(value.substr(0,p));
+            if (step.empty()) return say("待校对","待核對","確認中");
+            if (!line.empty()) line+="<span aria-hidden=true> → </span>";
+            line+=step;
+            if (p==value.npos) break;
+            value.remove_prefix(p+1);
+        }
+        return line;
+    }
+    // A translated team can disambiguate an alternate spelling, only when
+    // all three slots agree and two of them already identify the same heroes.
+    const readings::Object* OtherSpelling(string_view lineup,string_view name) const {
+        struct Pair {string_view lineup,spelling,other,known;};
+        static constexpr Pair examples[]{
+            {"Shalle · Abyy · Luruka","Abyy","シャル · アビィ · ルルカ","アビィ"},
+            {"ルビーナ · ファリダ · メーツァ","ファリダ","Ruby · Faridah · Metsa","Faridah"},
+            {"塗山小玉 · キャスベル · 藍香子","藍香子","Tushan Xiaoyu · Cathbelle · Lan Xiangzi","Lan Xiangzi"}
+        };
+        if (!data.matches) return nullptr;
+        for (auto& alias:examples) {
+            if (name!=alias.spelling || lineup!=alias.lineup) continue;
+            auto hero=data.matches->named.find({"hero",alias.known});
+            if (hero==data.matches->named.end() || !hero->second) continue;
+            // These two full rows identify a specific pair of published
+            // builds. Do not teach a general name resolver the spelling.
+            bool original=false,translated=false;
+            for (auto& link:data.matches->links) {
+                if (link.site->key!="apdb" || !link.note || link.page->topic!="team") continue;
+                for (auto& [key,value]:link.note->fields) if (key=="lineup") {
+                    original|=value==alias.lineup;
+                    translated|=value==alias.other;
+                }
+                if (original && translated) return hero->second;
+            }
+        }
+        return nullptr;
+    }
+    // Use the original labels on the publisher's page. A position in a
+    // lineup additionally links to the selected edition of the hero.
+    string PartyName(const readings::Object* hero,string_view fallback) const {
+        if (!hero || hero->book!="hero") return Escape(fallback);
+        auto title=hero->Name(lang);
+        if (lang==1 && hero->name[1].empty() && !hero->name[0].empty()) return Escape(Ink(hero->name[0]));
+        return Escape(title.empty()?fallback:title);
     }
     string FieldLinks(string_view value,string_view field) const {
+        const auto whole=value;
+        if (readings::One(field,{"skillOrder","ultOrder","noUltOrder"})) return CastOrder(value);
         if (!data.matches) return Escape(value);
         auto& index=*data.matches;
         // Resolve roster names in their own namespace. Some hero names also
@@ -314,7 +422,7 @@
             auto it=index.named.find({kind,key});
             return it==index.named.end()?nullptr:it->second;
         };
-        bool people=field=="usedIn" || field=="lineup" || field=="partners" || field=="signature" || field=="五星" || field=="四星" ||
+        bool people=field=="reserve" || field=="rotationOrder" || field=="usedIn" || field=="lineup" || field=="partners" || field=="signature" || field=="五星" || field=="四星" ||
             (value.find(" · ")!=string_view::npos && scoped("hero",value.substr(0,value.find(" · "))));
         std::array<int,3> team{};
         bool avatar=false;
@@ -335,6 +443,7 @@
                 field=="loot" || field=="stageItems" || field.starts_with("突破 ") || field.starts_with("星賜 ")?
                 "item":field=="eggReference"?"egg":"";
             auto* match=*type ? scoped(type,name) : object!=index.names.end()?object->second:nullptr;
+            if (!match && field=="lineup") match=OtherSpelling(whole,name);
             auto dest=match ? LocalTarget(*match) : ""s;
             if (dest.empty() && *type) {
                 auto target=index.glossary.find({type,name});
@@ -345,11 +454,12 @@
                 }
             }
             if (people && (name=="星临者" || name=="星臨者" || name=="Starborn")) {
-                out+=Choice(SearchFor("hero",string(name)),Escape(name),false);
+                auto avatarName=PartyName(index.Get("hero",199001),name);
+                out+=Choice(SearchFor("hero",avatarName),avatarName,false);
                 if (times!=string_view::npos) out+=Escape(word.substr(times));
                 if (count<3) { team[count++]=199001; avatar=true; }
             } else if (!dest.empty()) {
-                out+=Choice(dest,Escape(name),false);
+                out+=Choice(dest,people?PartyName(match,name):Escape(name),false);
                 if (match && match->book=="hero" && count<3) team[count++]=match->id;
                 if (times!=string_view::npos) out+=Escape(word.substr(times));
             } else {
@@ -361,15 +471,16 @@
             }
             ++part;
             if (end==string_view::npos) break;
-            out+=delimiter;
+            out+=delimiter=="→"?" → ":delimiter;
             value.remove_prefix(end+delimiter.size());
         }
-        if (field!="usedIn" && field!="alias" && count==3 && part==3 && team[0]!=team[1] && team[0]!=team[2] && team[1]!=team[2]) {
-            out+="　"+Formation(team);
+        if (field!="reserve" && field!="usedIn" && field!="alias" && count==3 && part==3 && team[0]!=team[1] && team[0]!=team[2] && team[1]!=team[2]) {
+            out+="<span class=party-trial>"+Formation(team,avatar?" ♀":"");
             if (avatar) {
                 for (int& n:team) if (n==199001) n=199002;
-                out+=" ♀　"+Formation(team)+" ♂";
+                out+=Formation(team," ♂");
             }
+            out+="</span>";
         }
         return out;
     }
@@ -425,31 +536,25 @@
         }
         return "<dl class=\"atlas-facts source-facts\">"+fields+"</dl>";
     }
+    int ReadingPriority(string_view locale) const {
+        if (locale==readings::languages[lang]) return 0;
+        if (lang<2 && (locale=="zh" || locale=="tw")) return 1;
+        if (locale=="en") return 2;
+        if (locale=="ja") return 3;
+        if (locale=="zh") return 4;
+        return locale=="tw"?5:6;
+    }
     const readings::Link* Preferred(const readings::Object& subject,string_view publisher) const {
         const readings::Link* best=nullptr;
         for (auto i:subject.articles) {
             auto& row=data.matches->links[i];
             if (row.site->key!=publisher || !row.note) continue;
-            if (row.page->language==readings::languages[lang]) return &row;
-            if (!best || row.page->language=="en" || (lang<2 && row.page->language=="zh")) best=&row;
+            if (row.note->fields.empty()) continue;
+            if (!best || ReadingPriority(row.page->language)<ReadingPriority(best->page->language)) best=&row;
         }
         return best;
     }
-    string Comparison(const readings::Object& subject) const {
-        if (!readings::One(subject.book,{"kibo","hero","gear","anima","item","factor","egg"})) return {};
-        string content;
-        for (auto site:{"hub","dex","owl","archive","handbook","wiki","azupuro","meta","azuwiki","bwiki"}) {
-            auto* row=Preferred(subject,site);
-            if (!row || row->note->fields.empty()) continue;
-            content+="<section><h4>"+Escape(row->note->title)+"</h4>"+Original(*row)+NoteFields(*row->note)+"</section>";
-        }
-        if (content.empty()) return {};
-        if (subject.book!="kibo") return "<details class=reading-compare><summary>"+
-            say("各家资料对照","各家資料對照","各サイトの資料を比較")+"</summary><div>"+content+"</div></details>";
-        return "<section class=reading-compare><h3>"+say("战斗、家园与骑乘","戰鬥、家園與騎乘","戦闘・ホーム・騎乗")+
-            "</h3><div>"+content+"</div><nav class=atlas-links>"+
-            RelatedPlans(subject.id)+Locate("kibo",subject.id)+"</nav></section>";
-    }
+#include "atlas_crosscheck.inc"
     string CommunityPreview(string_view book,int id) const {
         const auto* obj=data.matches ? data.matches->Get(book,id) : nullptr;
         if (!obj || obj->articles.empty()) return Empty();

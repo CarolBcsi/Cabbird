@@ -238,6 +238,7 @@
             out+="<dl class=atlas-facts>"+Summary(say("栖息地","棲息地","生息地"),Escape(Ink(details.habitats)))+
                 Summary(say("种族","種族","種族"),Escape(Ink(details.races)))+Summary(say("作业","作業","作業"),Escape(Ink(details.work)))+
                 Summary(say("特性","特性","特性"),Escape(Ink(details.traits)))+Summary(say("技能","技能","スキル"),Escape(Ink(details.skills)))+"</dl>";
+            out+=WorkAtStart(f.entry);
             out+="<details class=atlas-skill><summary>"+say("获取时的天赋、工种和资质","取得時的天賦、工種與資質",
                 "入手時の才能・適性・素質")+" · "+say("玩家实测","玩家實測","投稿集計")+"</summary>"+LaborRoutes(wild)+"</details>";
             out+=BattleDetails(f.entry)+FieldTraits(f.entry)+Evolve(*pet)+Raising(f.entry);

@@ -107,7 +107,7 @@ inline View StripLanguage(View& path,View fallback) {
 inline View Subject(const Site& site,View path,View& language) {
     const View key=site.key;
     if (key=="yuan" && !Starts(path,"azur-promilia-wiki/")) return {};
-    language=StripLanguage(path,key=="owl"?View{"en"}:site.language);
+    language=StripLanguage(path,(key=="owl" || key=="apdb")?View{"en"}:site.language);
     if (One(key,{"hideout","eog","owl"})) {
         if (!Starts(path,"games/azur-promilia/")) return {};
     } else if (One(key,{"ale","nod","piglife","gamerch","huginn"})) {

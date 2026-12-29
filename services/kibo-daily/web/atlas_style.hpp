@@ -1953,6 +1953,22 @@ R"atlas(
 #post .map-courses h4{margin:.5rem 0 0;font-size:.95rem}
 #post .map-courses .atlas-links{margin:.5rem 0 .9rem}
 #post .map-courses small{font-variant-numeric:tabular-nums;color:var(--efu-secondtext)}
+)atlas"
+R"atlas(
+#post .combined-facts .source-credit{display:block;font-size:.76em;line-height:1.6;overflow-wrap:anywhere;color:var(--muted)}
+#post .reading-compare.combined-facts>div{display:block}
+#post .atlas .combined-facts .reference-section{padding:.24em 0;margin:0;background:transparent;border:0;border-top:1px dashed var(--cut)}
+#post .atlas .combined-facts .reference-section>summary{padding:.9em .18em;cursor:pointer}
+#post .atlas .combined-facts .source-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(23em,100%),1fr));align-items:start;gap:0 1.75em}
+#post .atlas .combined-facts .source-facts>div{grid-template-columns:minmax(5.8em,26%) minmax(0,1fr);align-items:start;row-gap:.2em;border:0;padding:.6em .12em}
+#post .atlas .source-facts .party-trial{display:flex;flex-wrap:wrap;gap:0 1em;margin-top:.2rem}
+#post .atlas .source-facts .party-trial a{display:inline-flex;align-items:center;min-height:2.35em;white-space:nowrap}
+#post .atlas .source-facts dd a{overflow-wrap:normal;word-break:normal}
+#post .combined-facts .atlas-facts dd{margin:0;overflow-wrap:anywhere}
+#post .initial-job{margin:1em 0;padding:.8em 0;border-block:1px dashed var(--cut);line-height:1.9}
+#post .initial-job .source-credit{font-size:.8em}
+#post .combined-facts>summary{cursor:pointer;font-weight:700;margin:1em 0}
+@media(max-width:540px){#post .atlas .reading-document .source-facts>div,#post .atlas .combined-facts .source-facts>div{grid-template-columns:minmax(0,1fr);gap:.25em;padding:.75em 0}#post .atlas .combined-facts .source-facts>div{border-bottom:1px dotted var(--cut)}#post .atlas .source-facts dd a{overflow-wrap:anywhere}#post .atlas .source-facts .party-trial a{min-height:2.75em}}
 )atlas";
 
 } // namespace kibo::web

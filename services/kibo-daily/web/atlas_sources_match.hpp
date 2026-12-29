@@ -420,6 +420,27 @@ inline void Connect(Directory& d) {
                 if (local!=aliases.ids.end()) match={page.topic,local->second};
                 else match=aliases.Match(site->key,page.topic,subject);
             }
+            if (note && site->key=="apdb" && note->title=="Pei Pei" && page.topic=="hero" && match.first.empty()) {
+                auto label=names.find({"hero","Peipei"});
+                if (label!=names.end() && label->second) match={"hero",label->second};
+            }
+            if (note && site->key=="gamerch")
+                for (auto& [key,_]:note->fields) if (key=="rerollTier") {
+                    auto hero=names.find({"hero",note->title});
+                    if (hero!=names.end() && hero->second) match={"hero",hero->second};
+                }
+            if (note && site->key=="huginn" && One(page.topic,{"hero","kibo"})) {
+                // Check the separate Japanese spelling against the actual
+                // Japanese sheet. A disagreement leaves the record separate.
+                for (auto& [key,spelling]:note->fields) if (key=="jpName") {
+                    auto jp=names.find({page.topic,spelling});
+                    if (jp==names.end() || !jp->second) continue;
+                    auto obj=result->objects.find({page.topic,jp->second});
+                    if (obj==result->objects.end() || obj->second.name[2]!=spelling) continue;
+                    if (!match.first.empty() && match.second!=jp->second) match={};
+                    else match={page.topic,jp->second};
+                }
+            }
             const Object* obj=nullptr;
             if (auto it=result->objects.find(match);it!=result->objects.end()) obj=&it->second;
             if (!note) note=CatalogNote(d,*result,*site,page,subject,match);

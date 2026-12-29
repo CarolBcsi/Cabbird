@@ -344,6 +344,7 @@
         if (has("ggameker.tw/app-game/azurpromilia-team")) out+=ReferenceTools("ggameker");
         else if (has("thegameswiki.com/azur-promilia/map")) out+=ReferenceTools("gameswiki");
         else if (record && !record->fields.empty()) {
+            out+=KiboChoices(*d.source)+SheetContext(*d.source);
             auto events=EventList(*d.source);
             out+=events.empty()?NoteFields(*record):events;
             if (d.source->site->key=="handbook" && d.source->page->path.ends_with("tools/type-matchup/"))
