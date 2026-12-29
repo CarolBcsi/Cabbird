@@ -320,7 +320,7 @@ private:
 };
 
 // Every material id (resType-3 non-essence bag item) whose live balance the plan builders read:
-// the ones rarity<=1 accessories spend to enhance, PLUS every loaded craft recipe's materials
+// the ones rarity<=1 accessories spend to enhance, PLUS every craft recipe's materials
 // (313001/353000/313013 live only in the craft section, so the enhance rows never mention them).
 // ReadBalances fills Balances::material for exactly these ids; an id it misses reads back as 0 and
 // would wrongly block every craft or enhance plan that needs it.
@@ -332,9 +332,10 @@ inline std::set<int> BalanceMaterialIds(const Costs& costs) {
             for (const auto& ci : row)
                 if (ci[0] == 3 && !IsEssence(ci[1])) ids.insert(ci[1]);
     }
-    for (const auto& [productId, recipe] : costs.Craft())
+    for (const auto& [productId, recipe] : costs.Craft()) {
         for (const auto& ci : recipe.material)
             if (ci[0] == 3 && !IsEssence(ci[1])) ids.insert(ci[1]);
+    }
     return ids;
 }
 
