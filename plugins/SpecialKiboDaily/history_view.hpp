@@ -94,6 +94,10 @@ struct HistoryView {
             to.classified += from.classified;
             to.colored += from.colored;
             for (const auto& [id, n] : from.factors) to.factors[id] += n;
+            to.talentReads += from.talentReads;
+            for (const auto& [id, n] : from.talents) to.talents[id] += n;
+            to.laborReads += from.laborReads;
+            for (const auto& [grade, n] : from.labor) to.labor[grade] += n;
             for (std::size_t i = 0; i < to.grades.size(); ++i) {
                 to.grades[i] += from.grades[i];
                 for (std::size_t axis = 0; axis < to.axes.size(); ++axis) to.axes[axis][i] += from.axes[axis][i];

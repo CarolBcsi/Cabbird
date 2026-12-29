@@ -14,26 +14,21 @@ std::string CrownName(const cabbird::sdk::Localizer& text, int id) {
 
 void DrawInitialAptitudes(const CabbirdUiServiceV1* ui, Context& c, const CaptureEntry& entry) {
     const auto& first = entry.initialAptitude;
-    if (first.Empty() && entry.initialGrade.empty() && !entry.currentCrown) return;
     const auto grade = entry.initialGrade.empty() ? c.text.Text("apt.unread", "Unverified") : entry.initialGrade;
     const auto crown = CrownName(c.text, first.crown);
     const std::string_view status[]{grade, crown};
     DailyLine(ui, StringView(c.text.Format("apt.first", "At entry · grade {0} · crown {1}", status)));
     if (first.Complete()) {
         const auto names = StatNames(c.text);
-        std::string line;
+        std::string line = c.text.Text("home.axes", "Initial aptitudes") + " · ";
         for (std::size_t i{}; i < names.size(); ++i) {
-            if (!line.empty()) line += " · ";
+            if (i) line += " · ";
             const std::string_view args[]{names[i], skd_share::Letters[first.levels[i] - 1]};
             line += c.text.Format("apt.pair", "{0} {1}", args);
         }
         DailyLine(ui, StringView(line));
     }
-    if (entry.currentCrown && first.crown != entry.currentCrown) {
-        const auto current = CrownName(c.text, entry.currentCrown);
-        const std::string_view args[]{current};
-        DailyLine(ui, StringView(c.text.Format("apt.latest", "Latest crown · {0}", args)));
-    }
+    else DailyLine(ui, StringView(c.text.Text("apt.missing_axes", "Complete initial aptitudes unavailable.")));
 }
 
 struct CaptureStats {
@@ -42,9 +37,16 @@ struct CaptureStats {
     std::array<int, 9> grades{};
     std::array<int, 6> crowns{};
     std::array<std::array<int, 9>, 6> axes{};
+    int talentReads{}, laborReads{};
+    std::map<int, int> talents;
+    skd_share::LaborSummary labor;
     void Add(const skd_share::Counts& counts, bool exact) {
         total += counts.amount;
         if (exact) confirmed += counts.amount;
+        talentReads += counts.talentReads;
+        laborReads += counts.laborReads;
+        for (const auto& [id, n] : counts.talents) talents[id] += n;
+        for (const auto& [grade, n] : counts.labor) labor[grade.first].Add(grade.second, n);
         for (std::size_t g{}; g < grades.size(); ++g) grades[g] += counts.grades[g];
         for (std::size_t i{}; i < axes.size(); ++i) {
             crowns[i] += counts.crowns[i];
@@ -74,7 +76,7 @@ std::string FrequentGrades(Context& c, const auto& values) {
                                              c.text.Format("apt.tie", "Joint most common {0}", args);
 }
 
-void DrawDistributions(const CabbirdUiServiceV1* ui, Context& c, const CaptureStats& stats) {
+void DrawDistributions(const CabbirdUiServiceV1* ui, Context& c, const CaptureStats& stats, bool withNames = true) {
     const auto names = StatNames(c.text);
     const auto count = std::to_string(stats.total);
     const auto line = [&](const std::string& value) { DailyLine(ui, StringView(value)); };
@@ -104,6 +106,30 @@ void DrawDistributions(const CabbirdUiServiceV1* ui, Context& c, const CaptureSt
     if (skd_share::Counts::Present(stats.axes.front())) {
         for (std::size_t i{}; i < names.size(); ++i) bins(names[i], stats.axes[i], false);
     } else line(c.text.Text("apt.missing_axes", "No complete set of initial aptitudes yet."));
+    if (!stats.total) return;
+    const auto talents = std::to_string(stats.talentReads), jobs = std::to_string(stats.laborReads);
+    const std::string_view coverage[]{talents, jobs, count};
+    line(c.text.Format("home.coverage", "At entry · talent IDs {0}/{2} · job scores {1}/{2}", coverage));
+    if (withNames && !stats.talents.empty()) {
+        std::vector<std::pair<int, std::string>> labels;
+        {
+            std::scoped_lock lock(c.mutex);
+            for (const auto& [id, n] : stats.talents) {
+                const auto it = c.talentLabels.find(id);
+                labels.emplace_back(n, (it == c.talentLabels.end() ? "" : it->second + " ") +
+                    "#" + std::to_string(id));
+            }
+        }
+        std::stable_sort(labels.begin(), labels.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::string joined;
+        for (const auto& [n, label] : labels) {
+            if (!joined.empty()) joined += " · ";
+            joined += label + " " + std::to_string(n) + "/" + talents;
+            if (joined.size() > 65) { line(joined); joined.clear(); }
+        }
+        if (!joined.empty()) line(joined);
+    }
+    DrawLaborNumbers(ui, c, stats.labor);
 }
 
 void DrawAptitudes(const CabbirdUiServiceV1* ui, Context& c) {

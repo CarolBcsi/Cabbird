@@ -111,6 +111,7 @@
     "error.tg_missing": "Bot Token 或 Chat ID 未填寫",
     "error.worker_failed": "通知傳送執行緒失敗",
     "error.monitor_failed": "通知監視執行緒失敗",
+    "error.invalid_settings": "請先檢查連接埠和各項填寫長度，再進行測試",
     "error.no_channel": "尚未開啟任何推送渠道，請先到渠道設定頁啟用",
     "log.save_failed": "捕捉推送：設定儲存失敗",
     "log.worker_failed": "捕捉推送：背景發送執行緒建立失敗",

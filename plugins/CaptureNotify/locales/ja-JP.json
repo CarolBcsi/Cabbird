@@ -111,6 +111,7 @@
     "error.tg_missing": "Bot Token か Chat ID が未入力です",
     "error.worker_failed": "通知の送信処理でエラーが発生しました",
     "error.monitor_failed": "通知の監視処理でエラーが発生しました",
+    "error.invalid_settings": "ポートと入力の長さを確認してからテストしてください",
     "error.no_channel": "通知先タブで通知先を有効にしてください",
     "log.save_failed": "捕獲通知の設定を保存できませんでした",
     "log.worker_failed": "捕獲通知の送信スレッドを開始できませんでした",

@@ -111,6 +111,7 @@
     "error.tg_missing": "Bot Token 或 Chat ID 未填写",
     "error.worker_failed": "通知发送线程失败",
     "error.monitor_failed": "通知监视线程失败",
+    "error.invalid_settings": "请先检查端口和各项填写长度，再进行测试",
     "error.no_channel": "尚未开启任何推送渠道，请先到渠道配置页启用",
     "log.save_failed": "捕捉推送：设置保存失败",
     "log.worker_failed": "捕捉推送：后台发送线程创建失败",

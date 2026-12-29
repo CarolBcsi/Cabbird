@@ -65,6 +65,14 @@ void DrawSummaryNumbers(const CabbirdUiServiceV1* ui, Context& c, const skd_shar
     }
     displayTalents(answer.talents, false);
     displayTalents(answer.unmarked, true);
+    if (!answer.labor.empty()) {
+        line(c.text.Text("home.community", "Job scores at acquisition · per-job samples"));
+        DrawLaborNumbers(ui, c, answer.labor);
+    }
+    if (!answer.unmarkedLabor.empty()) {
+        line(c.text.Text("home.plain", "Unmarked catches · initial job scores"));
+        DrawLaborNumbers(ui, c, answer.unmarkedLabor);
+    }
     if (!answer.published) {
         line(c.text.Text("read.hidden", "Not enough public reports for this selection."));
         return;
@@ -264,12 +272,19 @@ bool DrawSummary(const CabbirdUiServiceV1* ui, Context& c) {
     }
     if (answer) {
         DrawSummaryNumbers(ui, c, key, *answer);
-        if (HAS_UI_FIELD(ui,text_link)) {
-            const auto path=key.source==14 ? "/notices" : key.source==13 ? "/memory" :
-                key.source==12 ? "/draws" : key.source<=-5 ? "/hatch" : "/wild";
-            const auto url=std::string(skd_share::Origin)+path+"?region="+key.region+"&period="+
-                std::to_string(key.period)+(key.source<12 ? "&source="+std::to_string(key.source) : "");
-            ui->text_link(ui->user,StringView(c.text.Text("read.link","Open details on the website")),StringView(url));
+        if (HAS_UI_FIELD(ui,text_link) && skd_share::Configured) {
+            JournalRow links(ui);
+            const auto link = [&](const std::string& label, std::string_view section) {
+                const auto url = SummaryUrl(key, c.text.Locale(), section);
+                if (url.empty()) return;
+                links.Next(label, section.empty());
+                ui->text_link(ui->user, StringView(label), StringView(url));
+            };
+            link(c.text.Text("read.link","Open details on the website"), {});
+            if (key.source == -2 || key.source <= -5) {
+                link(c.text.Text("home.talents_link", "Home talents"), "talents");
+                link(c.text.Text("home.labor_link", "Job scores"), "labor");
+            }
         }
         const auto minutes = std::to_string((answer->expires - now + 59999) / 60000);
         const std::string_view reuse[]{minutes};

@@ -3,6 +3,11 @@
 // Never include the active account, inventory, encounters or object identifiers
 // in a closed-day detail file. Row numbers are local to this one list.
 void RememberNames(DailyRecords& day, const CaptureEntry& entry) {
+    if (entry.talentNames.size() == entry.talentIds.size()) {
+        for (std::size_t i{}; i < entry.talentIds.size(); ++i)
+            if (skd_share::TalentId(entry.talentIds[i]) && !entry.talentNames[i].empty())
+                day.talentLabels.try_emplace(entry.talentIds[i], entry.talentNames[i]);
+    }
     if (entry.configId > 0 && !entry.speciesName.empty())
         day.speciesNames[entry.configId] = entry.speciesName;
     if (entry.initialFactor && *entry.initialFactor && !entry.initialFactorName.empty())

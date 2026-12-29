@@ -163,7 +163,7 @@ public:
         }
         FreeAddrInfoExW(result);
         if (connected == INVALID_SOCKET) {
-            error = "TCP connect to " + host + ":" + portText + " failed";
+            error = "SMTP connection failed";
             return false;
         }
         sock_ = connected;
@@ -487,7 +487,7 @@ inline bool Command(TlsSocket& socket, const std::string& command, std::initiali
     if (!ReadReply(socket, reply, error)) return false;
     for (const int code : expected)
         if (reply.code == code) return true;
-    error = "SMTP reply " + std::to_string(reply.code) + (reply.text.empty() ? std::string{} : (": " + reply.text));
+    error = "SMTP reply " + std::to_string(reply.code);
     return false;
 }
 
@@ -571,7 +571,7 @@ inline bool SendMail(const Mail& mail, std::string& error, std::stop_token stop 
         Reply reply;
         if (!ReadReply(socket, reply, error)) return false;
         if (reply.code != 220) {
-            error = "SMTP greeting rejected: " + reply.text;
+            error = "SMTP greeting rejected (" + std::to_string(reply.code) + ")";
             return false;
         }
         if (!Command(socket, "EHLO localhost", {250}, reply, error)) return false;
@@ -585,15 +585,15 @@ inline bool SendMail(const Mail& mail, std::string& error, std::stop_token stop 
         if (!socket.Write(".\r\n", error)) return false;
         if (!ReadReply(socket, reply, error)) return false;
         if (reply.code != 250) {
-            error = "SMTP message rejected: " + reply.text;
+            error = "SMTP message rejected (" + std::to_string(reply.code) + ")";
             return false;
         }
         std::string ignored;
         socket.Write("QUIT\r\n", ignored);
         socket.Close();
         return true;
-    } catch (const std::exception& e) {
-        error = e.what();
+    } catch (const std::exception&) {
+        error = "SMTP operation failed";
         return false;
     } catch (...) {
         error = "unknown SMTP failure";

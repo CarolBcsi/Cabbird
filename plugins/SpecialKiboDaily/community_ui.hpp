@@ -149,7 +149,7 @@ void ShareFields(const CabbirdUiServiceV1* ui, Context& c, const CommunityView& 
     if (!early) DailyLine(ui, StringView(c.text.Text("share.scope", "Kibo reports are grouped at 04:00 server time. Only days with new records are sent.")));
     DailyLine(ui, StringView(c.text.Text("share.fields", "Daily codes are derived locally from the region, character, game day and category. Only grouped counts and times are shared, without character numbers, names or coordinates.")));
     DailyLine(ui, StringView(c.text.Text("share.overworld", "Overworld totals include special sightings, respawns, all Kibo defeats seen and observation intervals.")));
-    DailyLine(ui, StringView(c.text.Text("share.measurements", "Captures and hatches include initial grades, crowns, six aptitudes and rainbow factors. Hatches can include egg type and modifiers.")));
+    DailyLine(ui, StringView(c.text.Text("share.measurements", "Shares initial grades, crowns, six aptitudes, rainbow factors, home talent IDs, job score distributions and verified egg details. Training changes and old journal lookups are excluded.")));
 }
 
 // A separate confirmation never changes the user's automatic sharing choice.
@@ -338,7 +338,8 @@ void DrawCommunity(const CabbirdUiServiceV1* ui, Context& c) {
     const auto view = ReadCommunity(c);
     const auto line = [&](const std::string& message) { DailyLine(ui, StringView(message)); };
     if constexpr (skd_share::Configured) {
-        const auto url = std::string(skd_share::Origin) + (c.client.empty() ? "/" : "/?region=" + c.client);
+        auto url = std::string(skd_share::Origin) + "/?lang=" + SiteLocale(c.text.Locale());
+        if (skd_share::KnownClient(c.client)) url += "&region=" + c.client;
         if (HAS_UI_FIELD(ui, text_link)) {
             ui->text_link(ui->user, StringView(c.text.Text("share.open", "Open community statistics")), StringView(url));
         } else line(url);

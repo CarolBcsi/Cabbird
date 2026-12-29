@@ -28,6 +28,18 @@ struct SummaryKey {
     bool HasOrdinary() const { return source == 10 || source == -5 || source == -6 || source == -7; }
 };
 
+struct LaborSample {
+    std::uint64_t count{}, sum{};
+    int minimum{}, maximum{};
+    void Add(int score, int carriers) {
+        if (!count || score < minimum) minimum = score;
+        if (score > maximum) maximum = score;
+        count += carriers;
+        sum += static_cast<std::uint64_t>(score) * carriers;
+    }
+};
+using LaborSummary = std::map<int, LaborSample>;
+
 struct TalentShare {
     struct Entry {
         int id{};
@@ -53,6 +65,7 @@ struct Summary {
     std::array<std::uint64_t,9> starts{};
     std::uint64_t participation{};
     TalentShare talents, unmarked;
+    LaborSummary labor, unmarkedLabor;
     std::map<int, std::uint64_t> weekly;
     std::uint64_t named{};
     std::vector<std::array<std::uint64_t,3>> features;
@@ -191,6 +204,27 @@ inline std::optional<Bulletin> ParseBrief(const SummaryKey& key,std::string_view
                         std::ranges::any_of(top.top, [id](const auto& item) { return item.id == id; })) return {};
                     top.top.push_back({id, n, labels[id]});
                 }
+            }
+        }
+        if (j.contains("labor")) {
+            const auto& groups = j.at("labor");
+            if (!groups.is_array() || groups.size() > 5 * Periods.size() * LaborJobs.size()) return {};
+            for (const auto& row : groups) {
+                if (!row.is_array() || row.size() != 7 || !row.at(0).is_number_integer() ||
+                    row.at(0) < -7 || row.at(0) > -2 || row.at(0) == -3 ||
+                    number(row.at(1)) > 30 || number(row.at(2)) > 11 ||
+                    number(row.at(5)) > 10000 || number(row.at(6)) > 10000 ||
+                    !row.at(4).is_number_unsigned()) return {};
+                const int s = row.at(0).get<int>(), days = row.at(1).get<int>(), job = row.at(2).get<int>();
+                const auto n = number(row.at(3)), sum = row.at(4).get<std::uint64_t>();
+                const int lo = row.at(5).get<int>(), hi = row.at(6).get<int>();
+                // Both extrema must actually occur. The count limit keeps
+                // all products within uint64_t even at score 10000.
+                if (!LaborJob(job) || !n || !LaborScore(lo) || hi < lo ||
+                    sum < (n - 1) * lo + hi || sum > (n - 1) * hi + lo) return {};
+                auto& summary = result.cache.at({key.region, key.today, days, s == -4 ? -2 : s});
+                auto& work = s == -4 ? summary.unmarkedLabor : summary.labor;
+                if (!work.emplace(job, LaborSample{n, sum, lo, hi}).second) return {};
             }
         }
         if (j.contains("weekly")) {

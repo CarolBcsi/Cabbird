@@ -4,7 +4,7 @@
   "name": "Capture Notify",
   "author": "银花 / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "Read-only Route Capture alerts for special sightings, catches, failures and 30 minutes without progress. Supports SMTP Mail, ServerChan, PushPlus, Bark, WeCom, DingTalk, Feishu, Discord, Telegram, and custom webhooks.",
   "entry": "plugin.dll",
   "api": {

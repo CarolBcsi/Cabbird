@@ -35,7 +35,7 @@ inline std::wstring Utf8ToWide(std::string_view text) {
 }
 
 inline bool IsLoopbackHost(const std::wstring& host) {
-    return host == L"localhost" || host == L"127.0.0.1" || host == L"::1" || host == L"[::1]";
+    return _wcsicmp(host.c_str(), L"localhost") == 0 || host == L"127.0.0.1" || host == L"::1" || host == L"[::1]";
 }
 
 struct Response {
@@ -166,15 +166,8 @@ inline bool PostJson(const std::string& url, const std::string& jsonBody, Respon
     return true;
 }
 
-inline std::string ShortBody(const std::string& body) {
-    if (body.empty()) return {};
-    std::string s = body.substr(0, 120);
-    for (char& c : s) {
-        if (c == '\r' || c == '\n') c = ' ';
-    }
-    return s;
-}
-
+// Providers can echo channel secrets or a full webhook in their response.
+// Surface the HTTP/provider status only, never arbitrary remote text.
 inline std::string ResolveServerChanUrl(const std::string& key) {
     if (key.rfind("http://", 0) == 0 || key.rfind("https://", 0) == 0) return key;
     if (key.rfind("sctp", 0) == 0) {
@@ -212,14 +205,13 @@ inline bool SendServerChan(const std::string& key, const std::string& title, con
     Response resp;
     if (!PostJson(url, payload.dump(), resp, error, stop)) return false;
     if (resp.status < 200 || resp.status >= 300) {
-        error = "HTTP " + std::to_string(resp.status) + " " + ShortBody(resp.body);
+        error = "HTTP " + std::to_string(resp.status);
         return false;
     }
     try {
         const auto j = Json::parse(resp.body);
         if (j.contains("code") && j["code"].is_number_integer() && j["code"].get<int>() != 0) {
-            error = "ServerChan error(" + std::to_string(j["code"].get<int>()) + "): " +
-                    j.value("message", ShortBody(resp.body));
+            error = "ServerChan error(" + std::to_string(j["code"].get<int>()) + ")";
             return false;
         }
     } catch (...) {}
@@ -235,14 +227,13 @@ inline bool SendPushPlus(const std::string& token, const std::string& topic, con
     Response resp;
     if (!PostJson(endpoint, payload.dump(), resp, error, stop)) return false;
     if (resp.status < 200 || resp.status >= 300) {
-        error = "HTTP " + std::to_string(resp.status) + " " + ShortBody(resp.body);
+        error = "HTTP " + std::to_string(resp.status);
         return false;
     }
     try {
         const auto j = Json::parse(resp.body);
         if (j.contains("code") && j["code"].is_number_integer() && j["code"].get<int>() != 200) {
-            error = "PushPlus error(" + std::to_string(j["code"].get<int>()) + "): " +
-                    j.value("msg", ShortBody(resp.body));
+            error = "PushPlus error(" + std::to_string(j["code"].get<int>()) + ")";
             return false;
         }
     } catch (...) {}
@@ -259,14 +250,13 @@ inline bool SendBark(const std::string& keyOrUrl, const std::string& group, cons
     Response resp;
     if (!PostJson(url, payload.dump(), resp, error, stop)) return false;
     if (resp.status < 200 || resp.status >= 300) {
-        error = "HTTP " + std::to_string(resp.status) + " " + ShortBody(resp.body);
+        error = "HTTP " + std::to_string(resp.status);
         return false;
     }
     try {
         const auto j = Json::parse(resp.body);
         if (j.contains("code") && j["code"].is_number_integer() && j["code"].get<int>() != 200) {
-            error = "Bark error(" + std::to_string(j["code"].get<int>()) + "): " +
-                    j.value("message", ShortBody(resp.body));
+            error = "Bark error(" + std::to_string(j["code"].get<int>()) + ")";
             return false;
         }
     } catch (...) {}
@@ -280,14 +270,13 @@ inline bool SendWeCom(const std::string& webhook, const std::string& title, cons
     Response resp;
     if (!PostJson(webhook, payload.dump(), resp, error, stop)) return false;
     if (resp.status < 200 || resp.status >= 300) {
-        error = "HTTP " + std::to_string(resp.status) + " " + ShortBody(resp.body);
+        error = "HTTP " + std::to_string(resp.status);
         return false;
     }
     try {
         const auto j = Json::parse(resp.body);
         if (j.contains("errcode") && j["errcode"].is_number_integer() && j["errcode"].get<int>() != 0) {
-            error = "WeCom error(" + std::to_string(j["errcode"].get<int>()) + "): " +
-                    j.value("errmsg", ShortBody(resp.body));
+            error = "WeCom error(" + std::to_string(j["errcode"].get<int>()) + ")";
             return false;
         }
     } catch (...) {}
@@ -301,14 +290,13 @@ inline bool SendDingTalk(const std::string& webhook, const std::string& title, c
     Response resp;
     if (!PostJson(webhook, payload.dump(), resp, error, stop)) return false;
     if (resp.status < 200 || resp.status >= 300) {
-        error = "HTTP " + std::to_string(resp.status) + " " + ShortBody(resp.body);
+        error = "HTTP " + std::to_string(resp.status);
         return false;
     }
     try {
         const auto j = Json::parse(resp.body);
         if (j.contains("errcode") && j["errcode"].is_number_integer() && j["errcode"].get<int>() != 0) {
-            error = "DingTalk error(" + std::to_string(j["errcode"].get<int>()) + "): " +
-                    j.value("errmsg", ShortBody(resp.body));
+            error = "DingTalk error(" + std::to_string(j["errcode"].get<int>()) + ")";
             return false;
         }
     } catch (...) {}
@@ -322,15 +310,14 @@ inline bool SendFeishu(const std::string& webhook, const std::string& title, con
     Response resp;
     if (!PostJson(webhook, payload.dump(), resp, error, stop)) return false;
     if (resp.status < 200 || resp.status >= 300) {
-        error = "HTTP " + std::to_string(resp.status) + " " + ShortBody(resp.body);
+        error = "HTTP " + std::to_string(resp.status);
         return false;
     }
     try {
         const auto j = Json::parse(resp.body);
         const int code = j.value("code", j.value("StatusCode", 0));
         if (code != 0) {
-            error = "Feishu error(" + std::to_string(code) + "): " +
-                    j.value("msg", j.value("StatusMessage", ShortBody(resp.body)));
+            error = "Feishu error(" + std::to_string(code) + ")";
             return false;
         }
     } catch (...) {}
@@ -344,7 +331,7 @@ inline bool SendDiscord(const std::string& webhook, const std::string& title, co
     Response resp;
     if (!PostJson(webhook, payload.dump(), resp, error, stop)) return false;
     if (resp.status < 200 || resp.status >= 300) {
-        error = "Discord HTTP " + std::to_string(resp.status) + " " + ShortBody(resp.body);
+        error = "Discord HTTP " + std::to_string(resp.status);
         return false;
     }
     return true;
@@ -360,13 +347,15 @@ inline bool SendTelegram(const std::string& apiBase, const std::string& botToken
     Response resp;
     if (!PostJson(url, payload.dump(), resp, error, stop)) return false;
     if (resp.status < 200 || resp.status >= 300) {
-        error = "Telegram HTTP " + std::to_string(resp.status) + " " + ShortBody(resp.body);
+        error = "Telegram HTTP " + std::to_string(resp.status);
         return false;
     }
     try {
         const auto j = Json::parse(resp.body);
         if (j.contains("ok") && j["ok"].is_boolean() && !j["ok"].get<bool>()) {
-            error = "Telegram error: " + j.value("description", ShortBody(resp.body));
+            error = "Telegram rejected the notification";
+            if (j.contains("error_code") && j["error_code"].is_number_integer())
+                error = "Telegram error(" + std::to_string(j["error_code"].get<int>()) + ")";
             return false;
         }
     } catch (...) {}
@@ -381,7 +370,7 @@ inline bool SendCustomWebhook(const std::string& webhook, const std::string& tit
     Response resp;
     if (!PostJson(webhook, payload.dump(), resp, error, stop)) return false;
     if (resp.status < 200 || resp.status >= 300) {
-        error = "Webhook HTTP " + std::to_string(resp.status) + " " + ShortBody(resp.body);
+        error = "Webhook HTTP " + std::to_string(resp.status);
         return false;
     }
     return true;

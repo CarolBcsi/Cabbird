@@ -37,6 +37,8 @@ inline void AddRows(nlohmann::json& out, const Ledger& ledger,
                 {"initialLevels", entry.initialAptitude.levels}, {"gradeLevels",entry.gradeLevels},
                 {"factors",entry.factorNames}, {"talents",entry.talentNames},{"talentIds",entry.talentIds},
                 {"effects",entry.talentDescriptions},
+                {"initialSnapshot",entry.initialSnapshot}, {"talentLevels",entry.talentLevels},
+                {"laborGrades",entry.laborGrades},
             });
         }
     };
@@ -65,7 +67,7 @@ inline std::string TodayJson(const Ledger& ledger, const std::vector<CaptureEntr
 inline std::string TodayCsv(const Ledger& ledger, const std::vector<CaptureEntry>& normal,
                             const std::vector<CaptureEntry>& eggs, const std::vector<CaptureEntry>& unknown) {
     std::string out = "\xEF\xBB\xBF";
-    out += "category,date,time,species_id,name,special,grade,initial_grade,crown,source,initial_levels,grade_levels,factors,talents,effects\n";
+    out += "category,date,time,species_id,name,special,grade,initial_grade,crown,source,initial_levels,grade_levels,factors,talents,effects,initial_snapshot,talent_ids,talent_levels,labor_grades\n";
     const auto append = [&](const char* category, const std::vector<CaptureEntry>& entries) {
         for (const auto& entry : entries) {
             out += category; out.push_back(',');
@@ -87,6 +89,10 @@ inline std::string TodayCsv(const Ledger& ledger, const std::vector<CaptureEntry
             column(entry.factorNames);
             column(entry.talentNames);
             column(entry.talentDescriptions);
+            column(entry.initialSnapshot);
+            column(entry.talentIds);
+            column(entry.talentLevels);
+            column(entry.laborGrades);
             out.push_back('\n');
         }
     };

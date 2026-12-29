@@ -255,7 +255,11 @@ struct CaptureEntry {
     std::vector<std::string> talentNames;
     std::vector<std::string> talentDescriptions;
     std::array<std::int32_t, 6> gradeLevels{};
-    std::vector<std::pair<std::int32_t, std::int32_t>> laborGrades;
+    std::vector<int> talentLevels;
+    // Older home data may reflect inventory updates. Retain those records
+    // locally without reclassifying them as acquisition measurements.
+    bool initialSnapshot{};
+    skd_share::LaborGrades laborGrades;
     bool operator==(const CaptureEntry&) const = default;
 };
 
@@ -318,6 +322,8 @@ struct HatchSession {
     bool scanned{};
 };
 
+#include "home_talents.hpp"
+
 struct DailyRecords {
     skd_share::Memories memories;
     skd_share::RewardQueue pulls, openings;
@@ -328,7 +334,7 @@ struct DailyRecords {
         std::size_t bytes{};
         unsigned slot{};
     } segments;
-    std::map<int, std::string> speciesNames, eggNames, factorNames, soulNames;
+    std::map<int, std::string> speciesNames, eggNames, factorNames, soulNames, talentLabels;
     skd_share::Book community;
     Ledger ledger;
     std::uint64_t baselineCount{};
@@ -425,6 +431,10 @@ struct Context : AccountRecords {
     std::set<std::string> grants, declined;
     std::atomic<std::uint64_t> shareEpoch{1};
     std::chrono::steady_clock::time_point readyUntil{};
+    // Duplicate additions get a brief chance to fill missing fields. Never
+    // persist these deadlines or extend them on repeated packets.
+    std::map<std::uint64_t, std::chrono::steady_clock::time_point> acquisitionUntil;
+    HomeCatalog homeCatalog;
     bool manual{}, sending{}, storageError{}, settingsError{};
     bool earlyRequested{};
     int earlyRevision{};
@@ -465,6 +475,7 @@ struct Context : AccountRecords {
     std::array<std::size_t, 4> recordPage{};
     std::uint64_t selectedCapture{}, selectedNormal{}, selectedEgg{};
     std::int32_t selectedLabor{};
+    std::size_t atlasChoice{};
     int factorFilter{}, factorSpecies{};
     std::array<char, 128> factorQuery{};
     std::size_t factorPage{};
@@ -655,6 +666,7 @@ std::string SerializePlayer(const DailyRecords& day, std::string_view client = {
         {"pullQueue", day.pulls.State()}, {"openingQueue", day.openings.State()},
         {"memories", day.memories}, {"souls", day.soulNames}, {"client", client}, {"community", skd_share::LocalState(day.community)},
         {"species", day.speciesNames}, {"eggNames", day.eggNames}, {"factors", day.factorNames},
+        {"talentLabels", day.talentLabels},
         {"pendingSources", day.pendingSources}, {"pendingPlaces", day.pendingPlaces}, {"carried", day.carried},
         {"pendingHatchTimes", day.pendingHatchTimes},
         {"pendingEggs", EggState(day.pendingEggs)}, {"incubating", EggState(day.incubating)},
@@ -831,6 +843,8 @@ std::string EncodeCaptureDetails(const CaptureEntry& entry) {
         {"laborGrades", entry.laborGrades},
     };
     if (!entry.talentIds.empty()) details["talentIds"]=entry.talentIds;
+    if (entry.initialSnapshot) details["initialSnapshot"] = true;
+    if (!entry.talentLevels.empty()) details["talentLevels"] = entry.talentLevels;
     if (entry.catchLevel) details["catchLevel"] = *entry.catchLevel;
     if (entry.verifiedCard) details["verifiedCard"] = true;
     if (entry.suppressMissing) details["suppressMissing"] = true;
@@ -894,9 +908,28 @@ void DecodeCaptureDetails(CaptureEntry& entry, std::string_view encoded) {
     details.at("factorNames").get_to(entry.factorNames);
     details.at("factorInnate").get_to(entry.factorInnate);
     details.at("talentNames").get_to(entry.talentNames);
-    if (details.contains("talentIds")) details.at("talentIds").get_to(entry.talentIds);
+    entry.talentIds = details.value("talentIds", std::vector<int>{});
     details.at("talentDescriptions").get_to(entry.talentDescriptions);
-    details.at("laborGrades").get_to(entry.laborGrades);
+    entry.laborGrades = details.value("laborGrades", skd_share::LaborGrades{});
+    entry.initialSnapshot = details.value("initialSnapshot", false);
+    entry.talentLevels = details.value("talentLevels", std::vector<int>{});
+    if (entry.initialSnapshot) {
+        const auto integer = [](const nlohmann::json& n) { return n.is_number_unsigned() && n <= INT32_MAX; };
+        for (const auto* field : {"talentIds", "talentLevels"})
+            if (details.contains(field) && !std::ranges::all_of(details.at(field), integer))
+                throw std::runtime_error("Invalid talent number");
+        if (details.contains("laborGrades")) for (const auto& pair : details.at("laborGrades"))
+            if (!pair.is_array() || pair.size() != 2 || !integer(pair.at(0)) || !integer(pair.at(1)))
+                throw std::runtime_error("Invalid job score");
+        if (entry.talentIds.size() > 16 || !std::ranges::all_of(entry.talentIds, skd_share::TalentId) ||
+            entry.talentIds.size() != entry.talentNames.size() ||
+            entry.talentIds.size() != entry.talentDescriptions.size())
+            throw std::runtime_error("Invalid talent metadata");
+    }
+    if ((!entry.talentLevels.empty() && (entry.talentLevels.size() != entry.talentNames.size() ||
+         std::ranges::any_of(entry.talentLevels, [](int level) { return level < 0; }))) ||
+        (entry.initialSnapshot && entry.laborGrades != skd_share::LaborSet(entry.laborGrades)))
+        throw std::runtime_error("Invalid acquisition details");
     if (const auto level = details.find("catchLevel"); level != details.end())
         entry.catchLevel = level->get<std::uint32_t>();
     if (const auto six = details.find("six"); six != details.end()) {
@@ -1182,6 +1215,7 @@ bool ReadJournal(Context& c, const std::string& key, DailyRecords& data) {
             if (player.contains("species")) player.at("species").get_to(data.speciesNames);
             if (player.contains("eggNames")) player.at("eggNames").get_to(data.eggNames);
             if (player.contains("factors")) player.at("factors").get_to(data.factorNames);
+            if (player.contains("talentLabels")) player.at("talentLabels").get_to(data.talentLabels);
             data.importedBaseline = player.value("needsBaseline", false);
             data.dayZone = player.value("dayZone", 99);
             data.clearSerial = player.value("clearSerial", 0u);
@@ -1457,6 +1491,8 @@ void ReadAptitudes(rt::Runtime& r, rt::Object* pet, CaptureEntry& entry, bool at
     axes.Apply(entry, crown);
 }
 
+#include "home_lookup.hpp"
+
 void ReadPetExtras(rt::Runtime& r, rt::Object* pet, rt::Object* species, CaptureEntry& entry, bool atAddition) noexcept {
     try {
         entry.races.clear();
@@ -1467,6 +1503,7 @@ void ReadPetExtras(rt::Runtime& r, rt::Object* pet, rt::Object* species, Capture
         entry.factorInnate.clear();
         entry.talentNames.clear();
         entry.talentIds.clear();
+        entry.talentLevels.clear();
         entry.talentDescriptions.clear();
         entry.gradeLetter.clear();
         entry.gradeLevels.fill(0);
@@ -1591,59 +1628,22 @@ void ReadPetExtras(rt::Runtime& r, rt::Object* pet, rt::Object* species, Capture
                 }
             }
         } catch (...) {}
+        // Inventory refreshes may still correct identity or factor evidence.
+        // Only read home scores, talent names and aptitudes at acquisition.
+        if (!entry.initialSnapshot) return;
         try {
             auto* getter = r.Method(r.ClassOf(pet), "GetLaborInfoList",
                 "System.Collections.Generic.List<Protocal.Cs.laborInfo>");
+            skd_share::LaborGrades grades;
             for (auto* item : r.Items(r.Invoke(getter, pet), 16u)) {
-                if (!item) continue;
+                if (!item) { grades.clear(); break; }
                 const auto id = r.PropertyValue<std::uint32_t>(item, "laborId");
                 const auto grade = r.PropertyValue<std::uint32_t>(item, "laborGrade");
-                if (id) entry.laborGrades.emplace_back(static_cast<int>(id), static_cast<int>(grade));
+                grades.emplace_back(static_cast<int>(id), static_cast<int>(grade));
             }
+            entry.laborGrades = skd_share::LaborSet(std::move(grades));
         } catch (...) {}
-        try {
-            auto* talentList = r.Ref(pet, "talentIds");
-            auto* tableClass = r.Class("Azur.Gameplay.Table.TDHomeTalentTable");
-            auto* getData = tableClass ? r.Api().v1.il2cpp_class_get_method_from_name(tableClass, "GetData", 2) : nullptr;
-            auto textValue = [&](rt::Object* value) -> std::string {
-                if (!value) return {};
-                if (r.TypeName(value) == "System.String") return r.ReadString(value).value_or("");
-                auto* getValue = r.TryMethod(r.ClassOf(value), "get_value", "System.String");
-                auto* text = getValue ? r.Invoke(getValue, value) : nullptr;
-                return text ? r.ReadString(text).value_or("") : std::string{};
-            };
-            const auto items = r.Items(talentList, 17u);
-            bool complete = items.size() <= 16;
-            for (auto* item : items) {
-                if (!item) continue;
-                const int id = static_cast<int>(r.Value<std::uint32_t>(item));
-                if (!skd_share::TalentId(id) || !getData) { complete = false; continue; }
-                int key = id; bool show = false;
-                auto* row = r.Invoke(getData, nullptr, {&key, &show});
-                if (!row) continue;
-                auto read = [&](const char* method) -> rt::Object* {
-                    auto* getter = r.Api().v1.il2cpp_class_get_method_from_name(r.ClassOf(row), method, 0);
-                    return getter ? r.Invoke(getter, row) : nullptr;
-                };
-                const std::string name = textValue(read("get_talentName"));
-                int level = 0;
-                if (auto* boxed = read("get_talentLevel"))
-                    try { level = r.Value<std::int32_t>(boxed); } catch (...) {}
-                if (name.empty()) continue;
-                std::string label = name;
-                if (level > 0) {
-                    static constexpr const char* roman[]{"", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"};
-                    label += "·";
-                    label += level >= 1 && level <= 10 ? roman[level] : std::to_string(level);
-                }
-                entry.talentNames.push_back(std::move(label));
-                entry.talentIds.push_back(id);
-                entry.talentDescriptions.push_back(textValue(read("get_talentDescription")));
-            }
-            // An incomplete lookup may still display known local names. Do
-            // not treat its missing entries as negative community evidence.
-            if (!complete || entry.talentIds.size() != items.size()) entry.talentIds.clear();
-        } catch (...) { entry.talentIds.clear(); }
+        try { ReadHomeTalents(r, pet, entry); } catch (...) {}
         entry.gradeLetter = ReadPetGradeLetter(r, entry.guid);
         if (atAddition) entry.initialGrade = entry.gradeLetter;
         try { ReadAptitudes(r, pet, entry, atAddition); } catch (...) {}
@@ -1680,6 +1680,7 @@ void ResetHatchSession(Context& c, const std::string& owner) {
 // any inventory is accepted. Unidentified history is never adopted.
 bool SelectPlayer(Context& c, const std::string& key) {
     if (!key.empty() && c.account == key) return true;
+    c.acquisitionUntil.clear();
     PauseSharing(c);
     c.lastInventory.clear();
     c.visible.clear();
@@ -1699,6 +1700,10 @@ bool SelectPlayer(Context& c, const std::string& key) {
     active = std::move(pending->second);
     c.inactive.erase(pending);
     c.account = key;
+    c.homeCatalog.retries.clear();
+    c.homeCatalog.finished.clear();
+    for (const auto* entries : {&c.ledger.captures, &c.normalCaptures, &c.eggCaptures, &c.unknownCaptures})
+        for (const auto& entry : *entries) c.homeCatalog.Queue(entry);
     c.exportNotice.clear();
     c.exportSuccess=false;
     c.restoreCandidates.clear();
@@ -1774,7 +1779,21 @@ bool RefreshCapture(CaptureEntry& saved, CaptureEntry fresh, bool isAddition = f
     fresh.hatchObserved = saved.hatchObserved;
     fresh.name = fresh.name.empty() ? saved.name : OneLine(std::move(fresh.name));
     if (fresh.desc.empty()) fresh.desc = saved.desc;
-    if (!fresh.hasSix) {
+    const bool supplement = isAddition && fresh.initialSnapshot && saved.configId == fresh.configId &&
+        saved.guid == fresh.guid && saved.special == fresh.special;
+    // Regular inventory scans cannot fill or change acquisition measurements.
+    fresh.initialSnapshot = saved.initialSnapshot || supplement;
+    if (!supplement || saved.initialSnapshot) {
+        fresh.lv = saved.lv;
+        fresh.exp = saved.exp;
+        fresh.rank = saved.rank;
+        fresh.favorLv = saved.favorLv;
+        fresh.favorVal = saved.favorVal;
+        fresh.grade = saved.grade;
+        fresh.speed = saved.speed;
+        fresh.baseSpeed = saved.baseSpeed;
+    }
+    if (!supplement || saved.hasSix || !fresh.hasSix) {
         fresh.six = saved.six;
         fresh.hasSix = saved.hasSix;
     }
@@ -1783,19 +1802,20 @@ bool RefreshCapture(CaptureEntry& saved, CaptureEntry fresh, bool isAddition = f
     if (saved.verifiedCard && fresh.catchItem == saved.catchItem) fresh.verifiedCard = true;
     fresh.receipt = saved.receipt;
     fresh.suppressMissing = saved.suppressMissing;
-    if (std::ranges::find(skd_share::Letters, saved.initialGrade) != skd_share::Letters.end() ||
-        saved.configId != fresh.configId) fresh.initialGrade = saved.initialGrade;
-    if (saved.initialAptitude.Complete() || saved.configId != fresh.configId)
+    const bool matchingAxes = !saved.initialAptitude.Complete() ||
+        saved.initialAptitude.levels == fresh.initialAptitude.levels;
+    if (!supplement || !matchingAxes || !saved.initialGrade.empty()) fresh.initialGrade = saved.initialGrade;
+    if (!supplement || saved.initialAptitude.Complete())
         fresh.initialAptitude.levels = saved.initialAptitude.levels;
-    if (saved.initialAptitude.crown || saved.configId != fresh.configId)
+    if (!supplement || !matchingAxes || saved.initialAptitude.crown)
         fresh.initialAptitude.crown = saved.initialAptitude.crown;
-    if (!fresh.currentCrown) fresh.currentCrown = saved.currentCrown;
-    if (saved.initialFactor || !isAddition || saved.configId != fresh.configId) {
+    if (!supplement || !matchingAxes || saved.currentCrown) fresh.currentCrown = saved.currentCrown;
+    if (saved.initialFactor || !supplement) {
         fresh.initialFactor = saved.initialFactor;
         fresh.initialFactorName = saved.initialFactorName;
     }
     if (!saved.speciesName.empty()) fresh.speciesName = saved.speciesName;
-    if (fresh.gradeLetter.empty()) fresh.gradeLetter = saved.gradeLetter;
+    if (!supplement || !matchingAxes || !saved.gradeLetter.empty()) fresh.gradeLetter = saved.gradeLetter;
     if (fresh.races.empty()) fresh.races = saved.races;
     if (fresh.elements.empty()) fresh.elements = saved.elements;
     if (fresh.raceNames.empty()) fresh.raceNames = saved.raceNames;
@@ -1804,14 +1824,15 @@ bool RefreshCapture(CaptureEntry& saved, CaptureEntry fresh, bool isAddition = f
         fresh.factorNames = saved.factorNames;
         fresh.factorInnate = saved.factorInnate;
     }
-    if (fresh.talentNames.empty()) {
+    if (!supplement || !saved.talentIds.empty() || !saved.talentNames.empty()) {
         fresh.talentNames = saved.talentNames;
         fresh.talentIds = saved.talentIds;
+        fresh.talentLevels = saved.talentLevels;
         fresh.talentDescriptions = saved.talentDescriptions;
     }
-    if (fresh.laborGrades.empty()) fresh.laborGrades = saved.laborGrades;
-    for (std::size_t i = 0; i < fresh.gradeLevels.size(); ++i)
-        if (!fresh.gradeLevels[i]) fresh.gradeLevels[i] = saved.gradeLevels[i];
+    if (!supplement || !saved.laborGrades.empty()) fresh.laborGrades = saved.laborGrades;
+    if (!supplement || !matchingAxes || std::ranges::any_of(saved.gradeLevels, [](int n) { return n > 0; }))
+        fresh.gradeLevels = saved.gradeLevels;
     if (fresh == saved) return false;
     saved = std::move(fresh);
     return true;
@@ -1872,27 +1893,22 @@ std::array<std::string, 6> StatNames(const cabbird::sdk::Localizer& text) {
 }
 
 std::string TalentSuffix(const cabbird::sdk::Localizer& text, const CaptureEntry& entry) {
-    if (entry.talentNames.empty()) return {};
+    if (entry.talentNames.empty() && entry.talentIds.empty()) return {};
     std::string out = text.Text("detail.talent_suffix", " · Talent: ");
-    for (std::size_t i = 0; i < entry.talentNames.size(); ++i) {
+    for (std::size_t i = 0; i < (std::max)(entry.talentNames.size(), entry.talentIds.size()); ++i) {
         if (i) out += " / ";
-        out += entry.talentNames[i];
+        if (i < entry.talentNames.size() && !entry.talentNames[i].empty()) out += entry.talentNames[i];
+        else if (i < entry.talentIds.size()) out += "#" + std::to_string(entry.talentIds[i]);
     }
     return out;
-}
-void DrawTalentLines(const CabbirdUiServiceV1* ui, Context& c, const CaptureEntry& entry) {
-    for (std::size_t i = 0; i < entry.talentNames.size(); ++i) {
-        const std::string description = i < entry.talentDescriptions.size() ? entry.talentDescriptions[i] : std::string{};
-        const std::string_view args[]{entry.talentNames[i], description};
-        const std::string line = c.text.Format("detail.talent_line", "Talent: {0} · {1}", args);
-        if (HAS_UI_FIELD(ui, text_wrapped)) ui->text_wrapped(ui->user, StringView(line));
-        else ui->text(ui->user, StringView(line));
-    }
 }
 
 // Called under c.mutex by both the regular scan and the death callbacks.
 bool RollDailyRecords(Context& c, const std::string& today) {
     if (today.empty() || c.ledger.date == today) return false;
+    c.acquisitionUntil.clear();
+    c.homeCatalog.retries.clear();
+    c.homeCatalog.finished.clear();
     const auto before = skd_share::Date(c.ledger.date), after = skd_share::Date(today);
     const auto until = c.readyUntil;
     const auto now = std::chrono::steady_clock::now();
@@ -1956,6 +1972,11 @@ bool RollDailyRecords(Context& c, const std::string& today) {
 }
 
 constexpr auto scanFreshness = std::chrono::seconds(8);
+
+bool RecentAcquisition(const Context& c, std::uint64_t guid) {
+    auto it = c.acquisitionUntil.find(guid);
+    return it != c.acquisitionUntil.end() && it->second > std::chrono::steady_clock::now();
+}
 
 bool RecordSighting(Context& c, skd_wild::Seen& seen, bool polling) {
     if (!seen.world || !seen.uuid || seen.configId < 0 || !seen.special || seen.special > 5) return false;
@@ -2038,19 +2059,23 @@ bool RecordDailyKill(Context& c, std::uint64_t uuid, KillKind kind, const std::s
     return true;
 }
 
-CaptureEntry ReadCapture(rt::Runtime& r, const InventoryItem& item, bool needsDescription, bool atAddition = false) {
+CaptureEntry ReadCapture(rt::Runtime& r, const InventoryItem& item, bool needsDescription,
+                         bool atAddition = false, bool recentReceipt = false, bool recorded = false) {
     CaptureEntry entry{};
+    entry.initialSnapshot = atAddition || recentReceipt;
     auto* pet = item.pet;
     entry.guid = item.guid;
     entry.special = item.special;
     entry.configId = r.Read<std::int32_t>(pet, "configId", "System.Int32");
     if (auto name = r.ReadString(r.Ref(pet, "petName", "System.String"))) entry.name = OneLine(*name);
-    entry.lv = r.Read<std::int32_t>(pet, "lv", "System.Int32");
-    entry.exp = r.Read<std::uint32_t>(pet, "exp", "System.UInt32");
-    entry.rank = r.Read<std::uint32_t>(pet, "rank", "System.UInt32");
-    entry.favorLv = r.Read<std::uint32_t>(pet, "favorLv", "System.UInt32");
-    entry.favorVal = r.Read<std::uint32_t>(pet, "favorVal", "System.UInt32");
-    entry.grade = r.Read<std::uint32_t>(pet, "grade", "System.UInt32");
+    if (!recorded || entry.initialSnapshot) {
+        entry.lv = r.Read<std::int32_t>(pet, "lv", "System.Int32");
+        entry.exp = r.Read<std::uint32_t>(pet, "exp", "System.UInt32");
+        entry.rank = r.Read<std::uint32_t>(pet, "rank", "System.UInt32");
+        entry.favorLv = r.Read<std::uint32_t>(pet, "favorLv", "System.UInt32");
+        entry.favorVal = r.Read<std::uint32_t>(pet, "favorVal", "System.UInt32");
+        entry.grade = r.Read<std::uint32_t>(pet, "grade", "System.UInt32");
+    }
     auto* row = SpeciesData(r, entry.configId);
     ReadPetExtras(r, pet, row, entry, atAddition);
     if (entry.catchItem && !entry.catchLevel.value_or(0u)) {
@@ -2060,7 +2085,7 @@ CaptureEntry ReadCapture(rt::Runtime& r, const InventoryItem& item, bool needsDe
             entry.verifiedCard = r.Value<std::int32_t>(r.Invoke(ball, nullptr, {&entry.catchItem})) > 0;
         } catch (...) {}
     }
-    ReadSixStats(r, pet, entry);
+    if (entry.initialSnapshot) ReadSixStats(r, pet, entry);
     if (needsDescription) entry.desc = OneLine(PetDescription(r, row));
     return entry;
 }
@@ -2098,6 +2123,10 @@ bool AdoptLoginHatches(Context& c, const std::string& today) {
             c.community.observations.contains(guid) || c.pendingSources.contains(guid)) continue;
         c.pendingSources[guid] = AcquisitionSource::ConfirmedHatch;
         c.pendingHatchTimes[guid] = receipt.times;
+        const auto age = c.clock.Now() - receipt.times[2];
+        if (age >= 0 && age < scanFreshness.count())
+            c.acquisitionUntil.try_emplace(guid, std::chrono::steady_clock::now() +
+                scanFreshness - std::chrono::seconds(age));
         if (receipt.egg) {
             auto egg = receipt.sample;
             auto at = c.incubating.extract(receipt.egg);
@@ -2113,6 +2142,7 @@ bool AdoptLoginHatches(Context& c, const std::string& today) {
 struct CaptureRead {
     InventoryItem item;
     bool needsDescription{};
+    bool recentReceipt{}, recorded{};
 };
 
 // Only new or recorded pets need detail reads. The initial inventory and
@@ -2173,12 +2203,12 @@ std::vector<CaptureRead> PlanScan(Context& c, const std::string& today,
         for (const auto& entry : *list) recorded.emplace(entry.guid, entry.desc.empty());
     std::vector<CaptureRead> todo, existing;
     for (const auto& pet : inventory) {
-        if (const auto it = recorded.find(pet.guid); it != recorded.end()) existing.push_back({pet, it->second});
+        if (const auto it = recorded.find(pet.guid); it != recorded.end()) existing.push_back({pet, it->second, false, true});
         else if (!c.ledger.seen.contains(pet.guid) && !c.normalSeen.contains(pet.guid))
-            todo.push_back({pet, true});
+            todo.push_back({pet, true, c.pendingSources.contains(pet.guid) && RecentAcquisition(c, pet.guid)});
     }
-    // Always read every new pet. Rotate the expensive six-stat and table
-    // refreshes for existing entries without retaining any managed handles.
+    // Revisit existing entries for source and factor evidence only, without
+    // retaining managed handles or re-reading their training and home data.
     const auto limit = (std::min)(existing.size(), std::size_t{16});
     for (std::size_t i{}; i < limit; ++i) {
         if (c.refreshCursor >= existing.size()) c.refreshCursor = 0;
@@ -2226,6 +2256,8 @@ void ApplyScan(Context& c, const std::string& key, const std::string& today,
     std::scoped_lock lock(c.mutex);
     if (c.waiting || key.empty() || c.account != key || c.ledger.date != today) return;
     if (c.community.Cleared(today)) return;
+    const auto scanTime = std::chrono::steady_clock::now();
+    std::erase_if(c.acquisitionUntil, [&](const auto& row) { return row.second <= scanTime; });
     bool changed{}, newSightings{};
     if (batch) {
         if (!SessionReady(c)) return;
@@ -2284,7 +2316,12 @@ void ApplyScan(Context& c, const std::string& key, const std::string& today,
                 found->second.group.source == static_cast<int>(proof) &&
                 !(proof == AcquisitionSource::ConfirmedCapture && hasPlace &&
                   found->second.place == skd_share::Place::Unverified)) continue;
-            changed |= c.pendingSources.try_emplace(guid, proof).second;
+            if (c.pendingSources.try_emplace(guid, proof).second) {
+                changed = true;
+                if (found == c.community.observations.end() &&
+                    (proof == AcquisitionSource::ConfirmedCapture || proof == AcquisitionSource::ConfirmedHatch))
+                    c.acquisitionUntil.try_emplace(guid, scanTime + scanFreshness);
+            }
             if (proof == AcquisitionSource::ConfirmedCapture && hasPlace && !c.pendingPlaces.contains(guid)) {
                 c.pendingPlaces[guid] = location->second;
                 changed = true;
@@ -2292,6 +2329,7 @@ void ApplyScan(Context& c, const std::string& key, const std::string& today,
         }
         for (auto& [guid, entry] : captures) {
             if (batch->mutated.contains(guid)) {
+                c.acquisitionUntil.erase(guid);
                 entry.initialFactor.reset();
                 entry.initialFactorName.clear();
             }
@@ -2392,8 +2430,11 @@ void ApplyScan(Context& c, const std::string& key, const std::string& today,
                 }
             }
             if (matching || c.pendingSources.contains(it->guid)) {
-                if (matching)
-                    changed |= RefreshCapture(*it, std::move(fresh.mapped()), batch && batch->added.contains(it->guid));
+                const bool supplement = matching && batch && batch->added.contains(it->guid) &&
+                    !batch->mutated.contains(it->guid) && fresh.mapped().initialSnapshot &&
+                    RecentAcquisition(c, it->guid);
+                if (matching) changed |= RefreshCapture(*it, std::move(fresh.mapped()), supplement);
+                if (supplement) c.homeCatalog.Queue(*it);
                 if (batch && batch->providedSuppress.contains(it->guid) && it->suppressMissing) {
                     it->suppressMissing = false;
                     changed = true;
@@ -2401,8 +2442,13 @@ void ApplyScan(Context& c, const std::string& key, const std::string& today,
                 const auto [egg, place] = applyReceipt(*it);
                 const auto source = CaptureSource(*it);
                 RememberNames(c, *it);
+                // A source or egg correction moves the original measurements
+                // already held by the book. Never backfill it from old inventory.
                 changed |= c.community.Observe(it->guid, it->configId, it->special, source,
-                                               it->initialGrade, false, it->initialFactor, it->initialAptitude, egg, place, it->talentIds);
+                    supplement ? it->initialGrade : std::string_view{}, false, it->initialFactor,
+                    supplement ? it->initialAptitude : skd_share::Aptitudes{}, egg, place,
+                    supplement ? it->talentIds : std::vector<int>{},
+                    supplement ? it->laborGrades : skd_share::LaborGrades{});
                 changed |= StampHatch(c, *it);
                 if (!it->special && &ordinary(source) != list) {
                     corrected.push_back(std::move(*it));
@@ -2424,6 +2470,29 @@ void ApplyScan(Context& c, const std::string& key, const std::string& today,
     for (auto& [guid, entry] : captures) {
         if (entry.configId <= 0 || c.ledger.seen.contains(guid) || c.normalSeen.contains(guid)) continue;
         if (!InventoryKnown(c) && !c.pendingSources.contains(guid)) continue;
+        // Guard the final write too. Time may have elapsed while the game
+        // was populating a pending receipt. An old journal alone is no proof.
+        const bool added = batch && batch->added.contains(guid) && !c.pendingSources.contains(guid);
+        const bool trusted = entry.initialSnapshot && (added || RecentAcquisition(c, guid)) &&
+            (!batch || !batch->mutated.contains(guid));
+        if (!trusted) {
+            entry.initialSnapshot = false;
+            entry.initialGrade.clear();
+            entry.initialAptitude = {};
+            entry.gradeLetter.clear();
+            entry.gradeLevels = {};
+            entry.currentCrown = 0;
+            entry.hasSix = false;
+            entry.six = {};
+            entry.talentIds.clear();
+            entry.talentNames.clear();
+            entry.talentLevels.clear();
+            entry.talentDescriptions.clear();
+            entry.laborGrades.clear();
+        }
+        if (c.readyUntil > scanTime && !c.pendingSources.contains(guid) &&
+            (!batch || !batch->mutated.contains(guid)))
+            c.acquisitionUntil.try_emplace(guid, scanTime + scanFreshness);
         const auto hatch = c.pendingHatchTimes.find(guid);
         const auto age = hatch == c.pendingHatchTimes.end() ? -1 : c.clock.Now() - hatch->second[2];
         if (!batch && c.readyUntil <= std::chrono::steady_clock::now() && (age < 0 || age > scanFreshness.count())) {
@@ -2436,8 +2505,11 @@ void ApplyScan(Context& c, const std::string& key, const std::string& today,
         const auto [egg, place] = applyReceipt(entry);
         const auto source = CaptureSource(entry);
         RememberNames(c, entry);
+        c.homeCatalog.Queue(entry);
         changed |= c.community.Observe(guid, entry.configId, entry.special, source, entry.initialGrade, true,
-                                       entry.initialFactor, entry.initialAptitude, egg, place, entry.talentIds);
+            entry.initialFactor, entry.initialAptitude, egg, place,
+            entry.initialSnapshot ? entry.talentIds : std::vector<int>{},
+            entry.initialSnapshot ? entry.laborGrades : skd_share::LaborGrades{});
         if (source == AcquisitionSource::ConfirmedCapture || source == AcquisitionSource::ConfirmedHatch)
             RecordDailyUse(c, source == AcquisitionSource::ConfirmedHatch ? 4 : 3);
         changed |= StampHatch(c, entry);
@@ -2492,6 +2564,7 @@ void WildReadFailure(Context& c) noexcept {
 
 void PauseScan(Context& c, const std::string& owner = {}) {
     std::scoped_lock lock(c.mutex);
+    c.acquisitionUntil.clear();
     c.waiting = true;
     c.lastInventory.clear();
     c.visible.clear();
@@ -2540,7 +2613,8 @@ void RunScan(Context& c, const CabbirdIl2CppApiV2* api) noexcept {
         std::map<std::uint64_t, CaptureEntry> captures;
         for (const auto& read : items) {
             try {
-                captures.try_emplace(read.item.guid, ReadCapture(r, read.item, read.needsDescription));
+                captures.try_emplace(read.item.guid, ReadCapture(r, read.item, read.needsDescription,
+                    false, read.recentReceipt, read.recorded));
             } catch (...) {}
         }
         std::vector<skd_wild::Seen> sightings, deaths;
@@ -2551,6 +2625,7 @@ void RunScan(Context& c, const CabbirdIl2CppApiV2* api) noexcept {
         try { ResolveSpecies(c, r, sightings, captures); } catch (...) {}
         if (key != CurrentPlayer(r, mine) || today != clock.Day()) return PauseScan(c);
         ApplyScan(c, key, today, captures, sightings);
+        try { ResolveHomeTalents(c, r, key, today); } catch (...) {}
         for (const auto& seen : deaths)
             RecordDailyKill(c, seen.uuid, KillKind::Poll, today, key, seen, true);
     } catch (...) {
@@ -2768,7 +2843,7 @@ CabbirdStatusV1 CABBIRD_CALL ScanGame(void* raw, const CabbirdIl2CppApiV2* api) 
     return Ok();
 }
 
-constexpr std::array<std::int32_t, 9> kLaborOptions{1, 2, 3, 4, 5, 6, 7, 9, 11};
+constexpr auto kLaborOptions = skd_share::LaborJobs;
 
 CabbirdStatusV1 LoadFilter(Context& c, const CabbirdHostApiV1* host) {
     const auto config = cabbird::sdk::Host(host).Query<CabbirdConfigServiceV1>(CABBIRD_CONFIG_SERVICE_V1_ID);
@@ -3147,6 +3222,7 @@ bool JournalVariant(const CabbirdUiServiceV1* ui, Context& c, int& type, const s
 }
 
 #include "rainbow_ui.hpp"
+#include "home_ui.hpp"
 #include "community_ui.hpp"
 #include "aptitudes_ui.hpp"
 #include "hatch_ui.hpp"
@@ -3232,7 +3308,7 @@ void DrawDetails(const CabbirdUiServiceV1* ui, Context& c, const CaptureEntry& e
         }
     }
     else {
-        DailyLine(ui, StringView(c.text.Text("normal.no_six", "This Kibo has no six-stat data yet.")));
+        DailyLine(ui, StringView(c.text.Text("normal.no_six", "Panel base values and bonuses unavailable.")));
     }
     if (entry.baseSpeed > 0.0f && entry.speed) {
         char value[64]{};
@@ -3292,13 +3368,7 @@ void DrawDetails(const CabbirdUiServiceV1* ui, Context& c, const CaptureEntry& e
             }
         DailyLine(ui, StringView(factors));
     }
-    DrawTalentLines(ui, c, entry);
-    if (!entry.laborGrades.empty()) {
-        std::string lab = c.text.Text("detail.labor", "Homestead work grades: ");
-        for (const auto& [id, score] : entry.laborGrades)
-            lab += LaborName(c.text, id) + " " + std::to_string(score) + "  ";
-        DailyLine(ui, StringView(lab));
-    }
+    DrawHomeDetail(ui, c, entry);
     ui->separator(ui->user);
     DailyLine(ui, StringView(c.text.Text("capture.book", "Dex entry")));
     if (entry.desc.empty()) DailyLine(ui, StringView(c.text.Text("capture.no_desc", "No dex description available.")));
@@ -3412,6 +3482,7 @@ void DrawCaptures(const CabbirdUiServiceV1* ui, Context& c, int page, const Capt
     const auto title = c.text.Text("detail.title", "Kibo details") + "###skd-kibo-details";
     const auto select = [&](std::uint64_t id) {
         selected = id;
+        c.atlasChoice = 0;
         std::scoped_lock lock(c.mutex);
         (page == 1 ? c.selectedCapture : page == 2 ? c.selectedNormal : c.selectedEgg) = id;
     };
@@ -3949,6 +4020,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return MakeStatus(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView(CABBIRD_DAILY_ID), StringView("Azur Daily"),
-        StringView("z1364525045 / Stars426 / Sakuya / Cabbird / DayDreamerDD / CarolBicsi"), StringView("1.7.0"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("z1364525045 / Stars426 / Sakuya / Cabbird / DayDreamerDD / CarolBicsi"), StringView("1.7.1"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }
