@@ -8,6 +8,45 @@
   // reader's slide show or date replay. One timer, only while in view.
   // Return navigation on deliberate upward scroll. Never move an open
   // control, or move focus when space is reclaimed for the article.
+  // The grip only changes the height of the native search sheet. Never
+  // capture a gesture that starts on a field, a result, or the document.
+  const sheet=document.querySelector('.atlas-finder');
+  if (sheet) {
+    const grip=sheet.querySelector('label[for=finder-height]');
+    const toggle=sheet.querySelector('#finder-height');
+    let drag,skip=false;
+    const release=(e,commit)=>{
+      if(!drag||e.pointerId!==drag.id)return;
+      const offset=e.clientY-drag.y;
+      skip=drag.moved;
+      if(commit&&Math.abs(offset)>26)toggle.checked=offset<0;
+      drag=undefined;
+      sheet.classList.remove('resizing');
+      sheet.style.removeProperty('--sheet-y');
+    };
+    grip?.addEventListener('pointerdown',e=>{
+      if(!e.isPrimary||e.button!==0||drag)return;
+      skip=false;
+      drag={id:e.pointerId,y:e.clientY,moved:false};
+      grip.setPointerCapture(e.pointerId);
+    });
+    grip?.addEventListener('pointermove',e=>{
+      if(!drag||e.pointerId!==drag.id)return;
+      const offset=drag.y-e.clientY;
+      if(!drag.moved&&Math.abs(offset)<6)return;
+      drag.moved=true;
+      if(calm.matches)return;
+      sheet.classList.add('resizing');
+      sheet.style.setProperty('--sheet-y',offset+'px');
+    });
+    grip?.addEventListener('pointerup',e=>release(e,true));
+    for(const ev of ['pointercancel','lostpointercapture'])
+      grip?.addEventListener(ev,e=>release(e,false));
+    grip?.addEventListener('click',e=>{
+      if(skip&&e.detail)e.preventDefault();
+      skip=false;
+    });
+  }
   const nav=document.querySelector('#nav');
   if (nav) {
     let origin=scrollY, shown=false;

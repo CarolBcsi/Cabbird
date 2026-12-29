@@ -414,6 +414,173 @@ inline bool WikiMeals(Chapter& c,View doc) {
     }
     return true;
 }
+// One article per dungeon. The visible level selector contains separate
+// reward sets. Never expand the last tier across the other difficulties.
+inline std::set<Text> DungeonLinks(View doc,bool jp) {
+    std::set<Text> out;
+    const View head=jp?"href=\"/ja/requests/":"href=\"/requests/";
+    for (auto a:Pieces(doc,head,"\"",120)) {
+        a.remove_prefix(head.size());
+        if (a=="crisis-hunts" || a=="abyss" || !library::detail::Slug(a)) continue;
+        out.emplace(a);
+    }
+    if (out.size()<15 || out.size()>40) return {};
+    return out;
+}
+inline Text DungeonArt(View index,bool jp,const Text& slug) {
+    const auto link=(jp?"href=\"/ja/requests/":"href=\"/requests/")+slug+"\"";
+    const auto start=index.find(link);
+    auto end=index.find("</a>",start);
+    if (end==index.npos) return {};
+    auto images=Pieces(index.substr(start,end-start),"<img src=\"","\"",24);
+    if (images.size()<2) return {};
+    View image=images[1];
+    image.remove_prefix(View("<img src=\"").size());
+    if (image.starts_with("/images/ui/icon/currency/tex_icon_currency_stamina")) return {};
+    return library::detail::Icon(image) || StageArt(image)?Text(image):Text{};
+}
+inline bool Reward(Entry& e,const Json& q,const Text& section,bool rates=false) {
+    const auto kind=Name(q,"kind");
+    const auto role=kind=="item"?Material:kind=="gear"?Equipment:kind=="currency"?Ticket:Note;
+    auto id=Id(q);
+    auto n=Name(q);
+    if (role==Note || !id || n.empty()) return false;
+    auto lo=Id(q,"min"),hi=Id(q,"max");
+    if (lo<1 || hi<lo) return false;
+    auto quantity="×"+std::to_string(lo);
+    if (hi!=lo) quantity+="–"+std::to_string(hi);
+    if (rates && q.at("chance").is_number()) {
+        auto chance=q.at("chance").get<double>();
+        if (!(chance>=0 && chance<=1)) return false;
+        quantity+=" · "+Number(chance*100)+"%";
+    }
+    Add(e,section,n,quantity,role,id);
+    return true;
+}
+inline bool TierFact(Entry& e,const Json& t) {
+    const auto& scene=t.at("scene");
+    auto sceneId=Id(scene);
+    e.tag=Name(t,"label");
+    int tier=Id(t,"tier"),level=Id(t,"level");
+    if (!sceneId || tier<=0 || tier!=Id(scene,"tier") || !level ||
+        e.tag.empty() || Name(scene,"tierName")!=e.tag ||
+        (TierNumber(e.tag) && TierNumber(e.tag)!=tier)) return false;
+    e.key="rank-"+std::to_string(sceneId);
+    Add(e,"@cost","@level","Lv"+std::to_string(level));
+    for (const auto& r:scene.at("unlock")) {
+        auto kind=Name(r,"kind");
+        if (kind=="starSense") Add(e,"@cost","@sense","Lv"+Name(r,"level"));
+        else if (kind=="story") Add(e,"@cost","@story",Name(r,"quest"));
+        else if (kind=="quest" || kind=="weekly") Add(e,"@cost",Name(r),"",Prerequisite,Id(r));
+    }
+    for (const auto& q:scene.at("cost")) if (!Reward(e,q,"@chest")) return false;
+    if (scene.value("firstClearFree",false)) Add(e,"@chest","@free");
+    std::set<Text> drops;
+    for (const auto& q:scene.at("drops")) {
+        if (!Reward(e,q,"@loot",true)) return false;
+        drops.insert(Name(q,"key"));
+    }
+    if (drops.empty()) return false;
+    for (const auto& q:scene.at("preview"))
+        if (!drops.contains(Name(q,"key")) && !Reward(e,q,"@clear")) return false;
+    const auto& goals=scene.at("starConditions");
+    const auto& rewards=scene.at("starRewards");
+    if (goals.size()!=rewards.size() || goals.empty() || goals.size()>5) return false;
+    Text star;
+    for (std::size_t n=0;n<goals.size();++n) {
+        star+="★";
+        Add(e,star,S(goals.at(n)));
+        for (const auto& q:rewards.at(n)) if (!Reward(e,q,star)) return false;
+    }
+    for (const auto& m:scene.at("enemies")) {
+        int pet=Id(m,"kibo");
+        if (!Id(m,"count") || Name(m).empty()) return false;
+        Add(e,"@foes",Name(m),"×"+Name(m,"count"),pet?Enemy:Boss,pet?pet:Id(m));
+    }
+    return !scene.at("enemies").empty();
+}
+
+// Some independent editions use different translations. Match the full
+// published enemy set and a common equipment pool, never the list position.
+inline Text StageKey(const Chapter& c,const Entry& last) {
+    std::set<int> foes,gear;
+    for (const auto& d:last.details) {
+        if (d.role==Enemy) foes.insert(d.id);
+        if (d.role==Equipment) gear.insert(d.id);
+    }
+    Text found;
+    for (const auto& r:c.rows) {
+        if (r.details.empty() || r.details.front().section!="@tier" || r.tag!=last.tag) continue;
+        if (r.title==last.title) return r.key;
+        if (foes.size()<3 || gear.size()<5) continue;
+        std::set<int> pets,common;
+        for (const auto& d:r.details) {
+            if (d.role==Enemy) pets.insert(d.id);
+            if (d.role==Equipment && gear.contains(d.id)) common.insert(d.id);
+        }
+        if (foes==pets && common.size()>=5) {
+            if (!found.empty()) return {};
+            found=r.key;
+        }
+    }
+    return found;
+}
+inline bool Dungeon(Chapter& c,const Part& wiki,bool jp,const Text& slug,View html) {
+    auto mark=html.find("props=\"{&quot;tiers&quot;:");
+    if (mark==html.npos || html.find("</html>")==html.npos) return false;
+    auto body=Json::parse(Between(html.substr(mark),"props=\"","\""),nullptr,false);
+    if (!body.is_object() || Unwrap(body.at("locale"))!=(jp?"ja":"en")) return false;
+    auto tiers=Unwrap(body.at("tiers"));
+    if (!tiers.is_array() || tiers.empty() || tiers.size()>20) return false;
+    auto start=html.find("<h1");
+    if (start==html.npos) return false;
+    start=html.find('>',start);
+    auto end=html.find("</h1>",start);
+    if (end==html.npos) return false;
+    auto title=Clean(html.substr(start+1,end-start-1));
+    if (title.empty()) return false;
+    std::vector<Entry> rows;
+    int previous=0;
+    for (const auto& t:tiers) {
+        Entry e;
+        e.title=title;e.slug=slug;
+        if (Id(t,"tier")<=previous || !TierFact(e,t) || !Safe(e)) return false;
+        previous=Id(t,"tier");
+        rows.push_back(std::move(e));
+    }
+    auto key=wiki?StageKey(*wiki,rows.back()):Text{};
+    for (auto& r:rows) {
+        r.group=key;
+        c.rows.push_back(std::move(r));
+    }
+    return true;
+}
+template<class Fetcher>
+bool Challenges(Chapter& c,const Book& b,std::size_t i,View index,Fetcher& fetch,std::stop_token stop) {
+    bool jp=i==TierJP;
+    auto links=DungeonLinks(index,jp);
+    if (links.empty()) return false;
+    for (const auto& slug:links) {
+        if (stop.stop_requested()) return false;
+        auto url=Text(sources[i].url)+"/"+slug;
+        auto html=fetch(url.c_str(),6000L,1500*1024);
+        auto before=c.rows.size();
+        if (!Dungeon(c,b.shelf[jp?StageJP:StageEN],jp,slug,html)) return false;
+        const auto image=DungeonArt(index,jp,slug);
+        for (std::size_t j=before;j<c.rows.size();++j) c.rows[j].icon=image;
+        // Titles sometimes differ between the two wikis. Ennead's own
+        // editions share stable article slugs and per-tier scene IDs.
+        if (const auto& other=b.shelf[jp?TierEN:TierJP]) {
+            for (std::size_t j=before;j<c.rows.size();++j) {
+                auto& t=c.rows[j];
+                if (!t.group.empty()) continue;
+                for (const auto& v:other->rows)
+                    if (v.key==t.key && v.slug==t.slug && v.tag==t.tag) {t.group=v.group;break;}
+            }
+        }
+    }
+    return true;
+}
 inline bool Parse(Chapter& c,std::size_t i,View html) {
     if (html.empty() || html.size()>5*1024*1024) return false;
     if (html.find("</html>")==html.npos && (i>StageEN || html.find("</footer>")==html.npos)) return false;
@@ -434,7 +601,8 @@ void Refresh(Book& b,Fetcher& fetch,std::stop_token stop,std::int64_t now) {
         auto part=std::make_shared<Chapter>();
         part->checked=now;
         try {
-            if (Parse(*part,i,html) && Complete(i,*part,saved)) {
+            bool ok=TierSource(i)?Challenges(*part,b,i,html,fetch,stop):Parse(*part,i,html);
+            if (ok && Complete(i,*part,saved)) {
                 saved=std::move(part);
                 continue;
             }

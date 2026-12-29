@@ -11,7 +11,7 @@ using library::detail::Plain;
 // Public reference pages, in the language in which their names are printed.
 // Indexes are cache keys. Append a feed instead of renumbering a saved feed.
 enum Feed { StageCN,StageTW,StageJP,StageEN,Routes,FoodCN,FoodJP,FoodEN,
-            LibraryJP,LibraryEN,StarsJP,StarsEN,GoodsJP,GoodsEN,RanchJP,RanchEN,FoodBW,Count };
+            LibraryJP,LibraryEN,StarsJP,StarsEN,GoodsJP,GoodsEN,RanchJP,RanchEN,FoodBW,TierJP,TierEN,Count };
 struct Source {
     View book,locale,url;
     std::size_t minimum;
@@ -33,10 +33,14 @@ inline constexpr std::array<Source,Count> sources{{
     {"trade","en-US","https://promilia.ennead.cc/sell-goods",360},
     {"ranch","ja-JP","https://promilia.ennead.cc/ja/ranch",18},
     {"ranch","en-US","https://promilia.ennead.cc/ranch",18},
-    {"food","zh-CN","https://wiki.biligame.com/ap/%E6%96%99%E7%90%86%E5%9B%BE%E9%89%B4",65}
+    {"food","zh-CN","https://wiki.biligame.com/ap/%E6%96%99%E7%90%86%E5%9B%BE%E9%89%B4",65},
+    {"stage","ja-JP","https://promilia.ennead.cc/ja/requests",76},
+    {"stage","en-US","https://promilia.ennead.cc/requests",76}
 }};
 
+inline bool TierSource(std::size_t i) {return i==TierJP || i==TierEN;}
 inline bool Available(std::size_t i,View edition) {
+    if (i==TierJP && edition.starts_with("zh-")) return true;
     return sources.at(i).locale==edition || (edition=="zh-TW" && (i==Routes || i==FoodCN || i==FoodBW));
 }
 inline bool Supports(View book) {
@@ -45,7 +49,7 @@ inline bool Supports(View book) {
 
 // No external markup, open-ended URLs, client identifiers or private game
 // inputs are stored here. A reference is a public article key, never a UID.
-enum Role { Note,Material,Equipment,Enemy,Partner,Character,Meal,Volume,Stock };
+enum Role { Note,Material,Equipment,Enemy,Partner,Character,Meal,Volume,Stock,Ticket,Prerequisite,Boss };
 struct Detail {
     Text section,label,value;
     int role{},id{};
@@ -70,13 +74,20 @@ inline bool WikiPhoto(View s) {
         s.find("..")==s.npos && std::count(s.begin(),s.end(),'/')==5 &&
         s.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789/_.-")==s.npos;
 }
+inline bool StageArt(View s) {
+    return (s.starts_with("/images/ui/atlas/dungeonmaterial/tex_dungeonmaterial_boss_icon") ||
+            s.starts_with("/images/ui/texture/nestteamup/tex_nestcoopteamup_material_") ||
+            s.starts_with("/images/ui/texture/nestteamup/tex_nestcoopteamup_boss_")) &&
+        s.size()<155 && s.ends_with(".webp") && s.find("..")==s.npos &&
+        s.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_/.")==s.npos;
+}
 inline bool Safe(const Entry& e) {
     if (e.key.empty() || e.title.empty() || !Plain(e.key,150) || !Plain(e.title,220) ||
-        !Plain(e.group,210) || !Plain(e.tag,320) || (!library::detail::Icon(e.icon) && !KitchenPhoto(e.icon) && !WikiPhoto(e.icon)) ||
+        !Plain(e.group,210) || !Plain(e.tag,320) || (!library::detail::Icon(e.icon) && !KitchenPhoto(e.icon) && !WikiPhoto(e.icon) && !StageArt(e.icon)) ||
         (!e.slug.empty() && !library::detail::Slug(e.slug)) || e.details.empty() || e.details.size()>256) return false;
     for (const auto& r:e.details)
         if (!Plain(r.section,180) || !Plain(r.label,320) || !Plain(r.value,620) ||
-            (r.label.empty() && r.value.empty()) || r.role<Note || r.role>Stock ||
+            (r.label.empty() && r.value.empty()) || r.role<Note || r.role>Boss ||
             r.id<0 || r.id>999999999) return false;
     return true;
 }
@@ -88,9 +99,19 @@ inline bool Complete(std::size_t i,const Chapter& c,const Part& previous={}) {
         if (!Safe(e) || !unique.insert(e.key).second) return false;
     return true;
 }
+inline int TierNumber(View label) {
+    constexpr std::array<View,10> labels{"Ⅰ","Ⅱ","Ⅲ","Ⅳ","Ⅴ","Ⅵ","Ⅶ","Ⅷ","Ⅸ","Ⅹ"};
+    auto it=std::find(labels.begin(),labels.end(),label);
+    return it==labels.end()?0:static_cast<int>(it-labels.begin()+1);
+}
 inline Text ReadLink(std::size_t i,const Entry& e) {
     Text url(sources.at(i).url);
     if (e.slug.empty()) return url;
+    if (TierSource(i)) {
+        url+="/"+e.slug;
+        if (auto n=TierNumber(e.tag)) url+="?tier="+std::to_string(n);
+        return url;
+    }
     if (i==Routes) return url+"#"+e.slug;
     if (i==FoodCN) return url+"#catalog-"+e.slug;
     if (i==LibraryJP || i==LibraryEN || i==StarsJP || i==StarsEN) return url+"/"+e.slug;

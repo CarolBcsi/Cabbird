@@ -32,7 +32,11 @@
     string Finder() const {
         string label=say("搜索全部图鉴","搜尋全部圖鑑","図鑑をまとめて検索");
         string out="<section popover=auto class=atlas-finder id=atlas-finder aria-label=\""+label+
-            "\"><header><h2>"+label+"</h2><button type=button popovertarget=atlas-finder popovertargetaction=hide aria-label=\""+
+            "\"><header><input id=finder-height type=checkbox aria-label=\""+
+            say("展开查找面板","展開查找面板","検索パネルを広げる")+
+            "\"><label for=finder-height><span>"+say("展开","展開","拡大")+"</span><span>"+
+            say("收起","收起","縮小")+"</span></label><h2>"+label+
+            "</h2><button type=button popovertarget=atlas-finder popovertargetaction=hide aria-label=\""+
             say("关闭","關閉","閉じる")+"\">×</button></header><form class=finder-entry method=get action=\"/atlas#entries\">"+
             Hidden("book","all")+Hidden("region",f.region)+ViewFields(f);
         if (!f.edition.empty()) out+=Hidden("edition",f.edition);
@@ -43,7 +47,9 @@
             "</p><nav class=finder-grid>";
         for (auto [topic,glyph]:{std::pair{"field",Glyph::MapPin},{"egg",Glyph::Egg},{"talent",Glyph::PawPrint},
             {"achieve",Glyph::Gem},{"guides",Glyph::BookOpen},{"codes",Glyph::Sparkles},
-            {"team",Glyph::Radio},{"build",Glyph::Sparkles},{"home",Glyph::House}})
+            {"team",Glyph::Radio},{"build",Glyph::Sparkles},{"home",Glyph::House},
+            {"stage",Glyph::Compass},{"food",Glyph::Egg},{"trade",Glyph::Archive},
+            {"blessing",Glyph::Sparkles},{"ranch",Glyph::PawPrint},{"reading",Glyph::BookOpen}})
             out+=Choice(AtlasUrl(f,topic),Icon(glyph)+Label(topic),false);
         out+="</nav><p>"+say("查位置与进化","查位置與進化","場所と進化を調べる")+"</p><nav class=atlas-path>";
         for (int id:{500002,500023,500313})

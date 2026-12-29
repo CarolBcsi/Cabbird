@@ -283,14 +283,18 @@ class Index {
                     // site. The stop-aware wait holds no request or index lock.
                     std::condition_variable_any wake;
                     std::mutex pacing;
-                    Clock::time_point after{};
+                    constexpr std::array hosts{"https://promiliadex.com/","https://promilia.ennead.cc/",
+                                               "https://azuprohub.com/","https://azurpromiliawiki.net/"};
+                    std::array<Clock::time_point,hosts.size()> after{};
                     auto catalogFetch=[&](const char* url,long timeout,std::size_t limit) {
-                        if (std::string_view(url).starts_with("https://promiliadex.com/")) {
-                            if (Clock::now()<after) {
+                        for (std::size_t i=0;i<hosts.size();++i) {
+                            if (!std::string_view(url).starts_with(hosts[i])) continue;
+                            if (Clock::now()<after[i]) {
                                 std::unique_lock delay(pacing);
-                                wake.wait_until(delay,stop,after,[]{return false;});
+                                wake.wait_until(delay,stop,after[i],[]{return false;});
                             }
-                            after=Clock::now()+std::chrono::milliseconds{900};
+                            after[i]=Clock::now()+std::chrono::milliseconds{1000};
+                            break;
                         }
                         return stop.stop_requested() ? std::string{} : Fetch(url,timeout,limit);
                     };
