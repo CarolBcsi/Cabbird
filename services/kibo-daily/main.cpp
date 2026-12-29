@@ -450,6 +450,7 @@ int Run() {
                 name != "list" && name != "ref" && name != "pick" && name != "via" &&
                 name != "site" && name != "topic" && name != "original" &&
                 name != "lv" && name != "target" && name != "earned" && name != "points" &&
+                name != "done" && name != "pace" &&
                 name != "day" && name != "period" && name != "demo" &&
                 name != "source" && name != "species" && name != "egg" && name != "affix" &&
                 name != "region" && name != "theme" && name != "lang" && name != "page" && name != "q"))
@@ -484,6 +485,7 @@ int Run() {
             field ? collection=="kibo" || collection=="item" || collection=="egg" || collection=="place" :
             book=="team" ? collection=="lead" || collection=="full" || collection=="partner" :
             book=="home" ? collection=="staff" || collection=="job" || collection=="priority" :
+            book=="achieve" && collection=="journal" ? !entry && reference.empty() :
             book=="build" ? false : collection=="wiki" || collection=="guide" || collection=="table" ||
             (collection=="hub" && (book=="gear" || book=="item"));
         if ((!collection.empty() && !validList) ||
@@ -517,6 +519,14 @@ int Run() {
                 progress=ParseNumber(req.get_param_value("earned"),0,10000000);
             params.erase("lv");params.erase("target");params.erase("earned");
         }
+        int done=-1,pace=0;
+        if (params.count("done") || params.count("pace")) {
+            if (book!="achieve" || !entry || !params.count("done")) throw InvalidRequest{};
+            done=ParseNumber(req.get_param_value("done"),0,999999999);
+            if (params.count("pace") && !req.get_param_value("pace").empty())
+                pace=ParseNumber(req.get_param_value("pace"),0,999999999);
+            params.erase("done");params.erase("pace");
+        }
         int achievementPoints=-1;
         if (params.count("points")) {
             if (book!="achieve") throw InvalidRequest{};
@@ -540,6 +550,7 @@ int Run() {
         f.entry = entry;
         f.atlasPick=pick;
         f.achievementPoints=achievementPoints;
+        f.badgeProgress=done;f.badgePace=pace;
         f.studyFrom=level;f.studyTo=goal;f.studyEarned=progress;
         f.dexGuides=dex;
         f.edition = edition.empty() && req.has_param("lang") ? f.language : edition;
@@ -556,7 +567,8 @@ int Run() {
 #endif
         res.set_header("Content-Security-Policy", pagePolicy);
         res.set_header("Referrer-Policy", "no-referrer");
-        web::Report(req, res, f.q.empty() && f.reference.empty() && f.achievementPoints<0, RenderAtlas(f), "text/html; charset=utf-8");
+        web::Report(req, res, f.q.empty() && f.reference.empty() && f.achievementPoints<0 &&
+            f.badgeProgress<0 && !f.plan.calculated, RenderAtlas(f), "text/html; charset=utf-8");
     });
     server.Get("/v2/notices",noticePage);
     auto dashboard = [&](const Request& req, Response& res) {

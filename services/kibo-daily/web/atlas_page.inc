@@ -133,7 +133,7 @@ struct AtlasView {
             next.region=region;
             next.page=1;
             if (next.edition.empty()) {
-                if (f.book!="field" && !Strategy()) next.collection.clear();
+                if (f.book!="field" && f.book!="achieve" && !Strategy()) next.collection.clear();
                 next.reference.clear();
             }
             out+=Choice(AtlasUrl(next,f.book,f.entry,true),Realm(next),f.region==region);

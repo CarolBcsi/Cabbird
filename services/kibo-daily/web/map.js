@@ -1,7 +1,77 @@
-// Only pin appearance and camera movement. Coordinates, routes, groups,
+// Only visual checkmarks and camera movement. Coordinates, routes, groups,
 // numbers and links are delivered in the document. No network requests.
 (() => {
   'use strict';
+  // This stores visual checkmarks only after the reader opts in. No
+  // locations, pointer coordinates or account information are collected.
+  function ink(root,base,paint) {
+    const save=root.querySelector('[data-save]');
+    if (!save) return;
+    const controls=root.querySelector('.ink-settings')||save.closest('label');
+    const folio=root.querySelector('[data-folio]'),error=root.querySelector('[data-ink-error]');
+    const checks=root.querySelectorAll('[data-ink]');
+    const prefix=()=>base+(folio?folio.value+'.':'');
+    const key=field=>prefix()+field.dataset.ink;
+    const fail=()=>{
+      save.checked=false;
+      if (error) {
+        error.hidden=false;
+        save.closest('label').hidden=true;
+        if (folio) folio.closest('label').hidden=true;
+      } else controls.hidden=true;
+    };
+    const remember=field=>{
+      if (!save.checked) return;
+      if (field.checked) localStorage.setItem(key(field),'1');
+      else localStorage.removeItem(key(field));
+    };
+    const load=(clear=false)=>{
+      controls.hidden=false;
+      try {
+        save.checked=localStorage.getItem(prefix()+'yes')==='1';
+        for (const check of checks) {
+          if (save.checked) check.checked=localStorage.getItem(key(check))==='1';
+          else if (clear) check.checked=false;
+        }
+      } catch {fail();}
+      checks.forEach(paint);
+    };
+    if (folio) try {
+      const current=localStorage.getItem(base+'active');
+      if (current && Array.from(folio.options).some(o=>o.value===current) &&
+          localStorage.getItem(base+current+'.yes')==='1') folio.value=current;
+    } catch {}
+    load();
+    for (const check of checks) check.addEventListener('change',()=>{
+      try {remember(check);} catch {fail();}
+      paint(check);
+    });
+    folio?.addEventListener('change',()=>{
+      load(true);
+      try {
+        if (save.checked) localStorage.setItem(base+'active',folio.value);
+        else localStorage.removeItem(base+'active');
+      } catch {fail();}
+    });
+    save.addEventListener('change',()=>{
+      try {
+        if (save.checked) {
+          localStorage.setItem(prefix()+'yes','1');
+          if (folio) localStorage.setItem(base+'active',folio.value);
+          checks.forEach(remember);
+        } else {
+          for (const k of Object.keys(localStorage)) if (k.startsWith(prefix())) localStorage.removeItem(k);
+          if (folio && localStorage.getItem(base+'active')===folio.value) localStorage.removeItem(base+'active');
+        }
+      } catch {fail();}
+    });
+    window.addEventListener('pageshow',event=>{if (event.persisted) load();});
+    window.addEventListener('storage',event=>{
+      if (!event.key || event.key.startsWith(prefix())) load(true);
+    });
+  }
+  const journal=document.querySelector('[data-journal]');
+  if (journal) ink(journal,'kibo-honor.'+journal.dataset.journal+'.',()=>{});
   const deck=document.querySelector('.map-deck');
   if (!deck) return;
   const first=q=>deck.querySelector(q), all=q=>deck.querySelectorAll(q);
@@ -164,46 +234,10 @@
     }
   }
 
-  // Only explicitly opted-in visual checkboxes persist on this browser.
-  // Neither pointer motion nor map coordinates are put in storage.
-  const save=first('[data-save]'),prefix='kibo-map-ink.',enable=prefix+'yes';
-  if (save) {
-    const checks=all('[data-ink]');
-    const mark=field=>{
-      const row=field.closest('[data-loc]');
-      pin(row.dataset.loc).classList.toggle('is-faded',!row.querySelector('[data-ink]:not(:checked)'));
-    };
-    const remember=field=>{
-      try {
-        if (save.checked) {
-          if (field.checked) localStorage.setItem(prefix+field.dataset.ink,'1');
-          else localStorage.removeItem(prefix+field.dataset.ink);
-        }
-      } catch {save.checked=false;save.closest('label').hidden=true;}
-      mark(field);
-    };
-    try {
-      save.checked=localStorage.getItem(enable)==='1';
-      save.closest('label').hidden=false;
-    } catch {}
-    for (const check of checks) {
-      if (save.checked) {
-        try {check.checked=localStorage.getItem(prefix+check.dataset.ink)==='1';} catch {}
-      }
-      mark(check);
-      check.addEventListener('change',()=>remember(check));
-    }
-    save.addEventListener('change',()=>{
-      try {
-        if (save.checked) {
-          localStorage.setItem(enable,'1');
-          checks.forEach(remember);
-        } else {
-          for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) localStorage.removeItem(key);
-        }
-      } catch {save.checked=false;save.closest('label').hidden=true;}
-    });
-  }
+  ink(deck,'kibo-map-ink.',field=>{
+    const row=field.closest('[data-loc]');
+    pin(row.dataset.loc).classList.toggle('is-faded',!row.querySelector('[data-ink]:not(:checked)'));
+  });
   if ('IntersectionObserver' in window) {
     const io=new IntersectionObserver(entries=>deck.classList.toggle('map-awake',entries[0].isIntersecting));
     io.observe(deck);

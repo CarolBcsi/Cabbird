@@ -24,6 +24,7 @@ struct Pet {
 struct Badge {
     Text name,objective,group,category;
     int points{};
+    int medal{},target{};
 };
 struct Outfit {
     Text name;
@@ -50,10 +51,22 @@ inline void from_json(const Json& j,Pet& p) {
 }
 inline void to_json(Json& j,const Badge& b) {
     j=Json::array({b.name,b.objective,b.group,b.category,b.points});
+    if (b.medal) j.push_back({b.medal,b.target});
 }
 inline void from_json(const Json& j,Badge& b) {
     j.at(0).get_to(b.name);j.at(1).get_to(b.objective);j.at(2).get_to(b.group);
     j.at(3).get_to(b.category);j.at(4).get_to(b.points);
+    b.medal=0;b.target=0;
+    if (j.size()>5) {
+        const auto& data=j.at(5);
+        if (j.size()!=6 || !data.is_array() || data.size()!=2 || !data.at(0).is_number_integer() ||
+            !data.at(1).is_number_integer() || data.at(0)<1 || data.at(0)>3 || data.at(1)<1 || data.at(1)>999999999) {
+            b.medal=-1;
+            return;
+        }
+        data.at(0).get_to(b.medal);
+        data.at(1).get_to(b.target);
+    }
 }
 inline void to_json(Json& j,const Outfit& o) { j=Json::array({o.name,o.level,o.gear}); }
 inline void from_json(const Json& j,Outfit& o) {
@@ -72,14 +85,41 @@ inline bool Sane(const Volume& v) {
         for (auto numbers:{&p.innate,&p.recommended,&p.special,&p.jobs})
             if (numbers->size()>160 || !std::all_of(numbers->begin(),numbers->end(),valid)) return false;
     }
+    const bool detailed=!v.badges.empty() && v.badges.begin()->second.medal>0;
     for (const auto& [id,b]:v.badges)
-        if (!valid(id) || !Label(b.name) || !Label(b.group) || !Label(b.category) || b.objective.empty() ||
-            !library::detail::Plain(b.objective,512) || b.points<0 || b.points>10000) return false;
+        if (detailed!=(b.medal>0) || !valid(id) || !Label(b.name) || !Label(b.group) || !Label(b.category) || b.objective.empty() ||
+            !library::detail::Plain(b.objective,512) || b.points<0 || b.points>10000 ||
+            b.medal<0 || b.medal>3 || b.target<0 || b.target>999999999 || (b.medal==0)!=(b.target==0)) return false;
     for (const auto& [id,rows]:v.outfits) {
         if (!valid(id) || rows.empty() || rows.size()>100) return false;
         for (const auto& row:rows)
             if (row.level<0 || row.level>1000 || !Label(row.name) ||
                 !std::all_of(row.gear.begin(),row.gear.end(),valid)) return false;
+    }
+    return true;
+}
+
+inline bool HasMedals(const Volume& v) {
+    return !v.badges.empty() && std::all_of(v.badges.begin(),v.badges.end(),
+        [](const auto& e){return e.second.medal>0 && e.second.target>0;});
+}
+// Rank is an independent published field. For example, #4030010 is a
+// bronze worth five points. The threshold is a parameter, not progress.
+inline bool Medals(Volume& v,const Json& badges,const char* lang) {
+    const auto& rows=badges.at("rows");
+    if (rows.size()!=v.badges.size()) return false;
+    const auto& terms=badges.at("texts").at(lang);
+    std::set<int> ids;
+    for (const auto& row:rows) {
+        int id=Number(row.at("id"));
+        auto found=v.badges.find(id);
+        if (found==v.badges.end() || !ids.insert(id).second) return false;
+        auto& badge=found->second;
+        if (badge.name!=LabelAt(terms,row.at("achiName")) || badge.points!=Number(row.at("achPoint")) ||
+            badge.objective!=LabelAt(terms,row.at("achiDesc"))) return false;
+        badge.medal=Number(row.at("achiLevel"));
+        badge.target=Number(row.at("param"));
+        if (badge.medal<1 || badge.medal>3 || badge.target<1 || badge.target>999999999) return false;
     }
     return true;
 }
@@ -205,6 +245,7 @@ inline bool Update(Book& book,bool jp,Fetch&& fetch,std::stop_token stop) {
                         parent==labels.end() ? group->second.second : parent->second.second,Number(row.at("achPoint"))};
                 if (!fresh->badges.emplace(Number(row.at("id")),std::move(b)).second) return false;
             }
+            if (!Medals(*fresh,badges,lang)) return false;
         }
         {
             const auto gear=table("accessory_recommend");

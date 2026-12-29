@@ -277,6 +277,7 @@
             " · "+to_string(rewards.size())+"</summary>";
         out+="<form method=get class=prize-lookup action=\"/atlas#milestones\">"+
             Hidden("region",f.region)+Hidden("book","achieve")+Hidden("edition",language)+Hidden("lang",f.language);
+        if (f.collection=="journal") out+=Hidden("list","journal");
         if (!f.theme.empty()) out+=Hidden("theme",f.theme);
         if (f.period!=7) out+=Hidden("period",to_string(f.period));
         if (!f.day.empty()) out+=Hidden("day",f.day);
@@ -409,6 +410,7 @@
             "</p><nav class=atlas-links>"+links+Attribution("https://www.taptap.cn/moment/878385765464146400",
                 "洛可可 · TapTap")+"</nav></aside>";
     }
+#include "atlas_medals.inc"
     string Badges() const {
         const auto* v=Growth();
         auto guide=data.honors.guides[lang==1 ? 1 : lang==3 ? 2 : 0];
@@ -417,8 +419,12 @@
         auto label=lang==2 ? "星原資料室 · 日本語" : lang==1 ? "星原檔案室" : "星原档案室";
         using Badge=web::growth::Badge;
         auto localized=[&](int id,const Badge& b) {
-            if (lang!=2 && guide && guide->badges.contains(id)) return guide->badges.at(id);
-            return Badge{Ink(b.name),Ink(b.objective),Ink(b.group),Ink(b.category),b.points};
+            if (lang!=2 && guide && guide->badges.contains(id)) {
+                auto named=guide->badges.at(id);
+                named.medal=b.medal;named.target=b.target;named.points=b.points;
+                return named;
+            }
+            return Badge{Ink(b.name),Ink(b.objective),Ink(b.group),Ink(b.category),b.points,b.medal,b.target};
         };
         auto browse=[&](const string& q,const string& caption,const string& meta={}) {
             auto group=f;
@@ -434,7 +440,7 @@
             auto b=localized(it->first,it->second);
             auto extra=(!guide || !guide->badges.contains(it->first));
             string out="<section class=\"atlas-focus medal\"><div><h2>"+Escape(b.name)+"</h2><p class=atlas-meta>"+
-                browse(b.category,b.category)+" · "+browse(b.group,b.group)+" · +"+to_string(b.points)+
+                MedalTag(b.medal)+" "+browse(b.category,b.category)+" · "+browse(b.group,b.group)+" · +"+to_string(b.points)+
                 say(" 成就点"," 成就點"," 実績ポイント")+"</p><p>"+Escape(b.objective)+
                 "</p><nav class=atlas-links>"+Attribution(string(source)+"/"+to_string(f.entry),string(label)+" #"+to_string(f.entry)+"");
             if (!extra && lang!=2) {
@@ -442,34 +448,49 @@
                 out+=Attribution(string(web::honors::links[ref]),lang==3?"Hideout Guides":"Wiki");
             }
             out+="</nav></div></section>";
-            return out+BadgeRelations(f.entry)+BadgeHint(f.entry)+BadgeSource();
+            out+="<nav class=atlas-links>"+Choice(CheckURL(true,{},f.entry),say("在清单中勾选","在清單中勾選","チェックリストへ")+" →",false)+"</nav>";
+            return out+BadgeRelations(f.entry)+BadgeConnections(f.entry)+BadgePlan(f.entry,b)+BadgeHint(f.entry)+BadgeSource();
         }
         std::vector<Card> rows;
         std::map<string,std::pair<int,int>> totals;
-        int sum=0;
+        std::array<int,4> medals{};
+        const bool ledger=f.collection=="journal";
+        std::vector<std::pair<int,Medal>> marks;
+        int sum=0,rank=0;
+        for (int i=1;i<=3;++i)
+            if (f.q==("★"+to_string(i))) rank=i;
         for (const auto& [id,entry]:badges) {
             const auto b=localized(id,entry);
             auto& group=totals[b.category];++group.first;group.second+=b.points;
             sum+=b.points;
+            if (b.medal>=1 && b.medal<=3) ++medals[b.medal];
             auto matched=[&](auto& row) {
                 return Match(row.name) || Match(row.objective) || Match(row.category) || Match(row.group);
             };
-            if (!Match(to_string(id)) && !matched(b) && !matched(entry)) {
+            if (rank && rank!=b.medal) continue;
+            bool byMedal=rank!=0;
+            if (!byMedal && !Match(to_string(id)) && !matched(b) && !matched(entry)) {
                 bool found=false;
                 for (auto& e:data.growth.volumes) if (e && e->badges.contains(id) && matched(e->badges.at(id))) found=true;
                 for (auto& e:data.honors.guides) if (e && e->badges.contains(id) && matched(e->badges.at(id))) found=true;
                 if (!found) continue;
             }
-            rows.push_back({Link("achieve",id),b.name,b.group+" · +"+to_string(b.points),{}});
+            if (ledger) marks.emplace_back(id,b);
+            else rows.push_back({Link("achieve",id),b.name,b.group+" · +"+to_string(b.points),MedalTag(b.medal)});
         }
         if (f.book=="all") return Cards("achieve",rows);
         string intro="<header class=honor-intro><h2>"+say("已收录 ","已收錄 ","収録 ")+to_string(badges.size())+
             say(" 项，共 "," 項，共 "," 件、合計 ")+Format(sum)+say(" 点"," 點"," pt")+"</h2><p>"+
             say("每项的分值不同。可按名称、条件、分类或编号查找。","每項分值不同。可按名稱、條件、分類或編號查找。",
                 "実績ごとにポイントが異なります。実績名・条件・分類・番号で検索できます。")+"</p></header>";
+        intro+="<nav class=\"atlas-links honor-modes\">"+Choice(CheckURL(false,f.q),say("图鉴","圖鑑","図鑑"),!ledger)+
+            Choice(CheckURL(true,f.q),Icon(Glyph::BookOpen)+say("勾选清单","勾選清單","チェックリスト"),ledger);
+        for (int n:{3,2,1}) if (medals[n]) intro+=Choice(CheckURL(ledger,"★"+to_string(n)),MedalTag(n)+" "+to_string(medals[n]),rank==n);
+        intro+="</nav>";
         string nav="<nav class=honor-groups>"+browse("",say("全部","全部","すべて"));
         for (auto& [name,n]:totals) nav+=browse(name,name,to_string(n.first)+say(" 项"," 項"," 件")+" · "+to_string(n.second)+say(" 点"," 點"," pt"));
         nav+="</nav>";
+        if (ledger) return intro+nav+Milestones(sum)+BadgeJournal(marks)+BadgeSource();
         if (rows.empty() && guide && guide->rewards.contains(library::detail::Positive(query)))
             return intro+nav+Milestones(sum)+BadgeSource();
         return intro+nav+Milestones(sum)+Cards("achieve",rows)+BadgeSource();

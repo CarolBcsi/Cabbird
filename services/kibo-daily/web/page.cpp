@@ -454,6 +454,8 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
         if (!f.topic.empty()) url+="&amp;topic="+Encode(f.topic);
         if (!f.original.empty()) url+="&amp;original="+Encode(f.original);
     }
+    if (book=="achieve" && id && id==f.entry && f.badgeProgress>=0)
+        url+="&amp;done="+to_string(f.badgeProgress)+"&amp;pace="+to_string(f.badgePace);
     if (book=="achieve" && f.achievementPoints>=0) url+="&amp;points="+to_string(f.achievementPoints);
     if (book=="egg" && id>0 && id==f.egg && f.source==-5) {
         url+="&amp;source=-5&amp;egg="+to_string(id);

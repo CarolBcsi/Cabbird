@@ -167,7 +167,8 @@
                 {say("相比原料多卖","相較原料多賣","原料との差額"),1},{say("每分钟增值","每分鐘增值","毎分の増益"),2},
                 {say("用时最短","用時最短","最短時間"),3},{say("活动涨幅金额","活動漲幅金額","上乗せ額"),4},
                 {say("还缺最少","還缺最少","不足数が少ない"),5}},say("售价最高","售價最高","売値が高い"))+
-            ToolField(v,1,say("出售数量","出售數量","売却数"),toolbox::market)+"</div></fieldset>"+
+            ToolField(v,1,say("出售数量","出售數量","売却数"),toolbox::market)+
+            ToolField(v,13,say("目标收入 · 0 跳过","目標收入 · 0 略過","売上目標 · 0 で省略"),toolbox::market)+"</div></fieldset>"+
             "<div class=draft-btn><button type=submit>"+say("更新报价","更新報價","売値を更新")+"</button>"+
             (v[0]?"<button formaction=\"/atlas#ledger\">"+say("重算备料","重算備料","材料を再計算")+"</button>":""s)+
             Choice(ToolAddress("sell"),say("重置","重設","リセット"),false)+"</div>";
@@ -245,6 +246,8 @@
             if (v[7]==2 || v[7]==4) body+="<span class=sale-figure>"+(v[7]==4?
                 say("活动","活動","上乗せ")+" "+SaleDelta(row.extra):
                 say("每分钟","每分鐘","毎分")+" "+(p.recipe.empty()?"—":Decimal(row.perMinute,2)))+"</span>";
+            if (v[13]) body+="<span class=sale-figure>"+say("达标需卖","達標需賣","目標に必要")+" ×"+
+                Format((v[13]+row.price.each-1)/row.price.each)+"</span>";
             out+="<li>"+SaleJump(s,id,body)+"</li>";
         }
         out+="</ol>";
@@ -356,7 +359,17 @@
     }
     string SaleLimits(const SalesDesk& s,const exchange::Batch& plan,Coins each) const {
         int id=s.v[0],quota=s.v[10],minutes=s.v[11];
-        if (!quota && !minutes) return {};
+        string goal;
+        if (s.v[13]) {
+            auto amount=(s.v[13]+each-1)/each;
+            auto units=s.v;units[1]=int(std::min<Coins>(amount,10000));
+            goal="<p class=sale-limit>"+say("目标收入","目標收入","売上目標")+" "+Format(s.v[13])+" · "+
+                say("至少卖出","至少賣出","必要数")+" <b>"+Format(amount)+"</b> · "+
+                say("可得","可得","売上")+" "+Format(amount*each)+" "+
+                Choice(SaleURL(units,s.bag,"ledger",true),amount>10000?
+                    say("先备一万份","先備一萬份","まず 1 万個分を準備"):say("按目标备料","依目標備料","必要な材料を確認"),false)+"</p>";
+        }
+        if (!quota && !minutes) return goal;
         auto v=s.v;
         int maxUnits=v[1];
         string text;
@@ -381,7 +394,7 @@
             v[1]=maxUnits;
             text+=" "+Choice(SaleURL(v,s.bag,"ledger",true),say("按此数量备料","依此數量備料","この数量で再計算")+" →",false);
         }
-        return "<p class=sale-limit>"+text+"</p>";
+        return goal+"<p class=sale-limit>"+text+"</p>";
     }
     string SaleLedger(const SalesDesk& s) const {
         const auto& b=s.book;const int id=s.v[0],n=s.v[1];

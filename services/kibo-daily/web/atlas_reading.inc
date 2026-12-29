@@ -49,6 +49,7 @@
             add(Party,"红宝石配装与奇波选择","B站","https://www.bilibili.com/video/BV1LekQzFE2B/");
             add(Party,"零弦源千代的十五种搭配","moligod","https://moligod.cn/t/01a2a323-cf06-7ced-887d-c1eee26c3476","源·千代 104001");
             add(Party,"常用五星的实战和搭档","B站","https://www.bilibili.com/video/BV15ckHz3E4F/");
+            add(Exploration,"花会缘结之约的结局与限时成就","B站","https://www.bilibili.com/video/BV1SqkszGEFu/","涂山小玉 一车面包人 试炼");
             add(Training,"奇波培养和放生取舍","B站","https://www.bilibili.com/video/BV1P4k2z8Eis/");
             add(Training,"角色升级与突破所需材料","ALE Lab","https://project-alelab.com/zh-cn/azur-promilia/materials/character-progression-lookup");
             add(Training,"装备养成材料","ALE Lab","https://project-alelab.com/zh-cn/azur-promilia/progression/equipment");

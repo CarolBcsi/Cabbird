@@ -1743,6 +1743,9 @@ R"atlas(
 #post .sale-bag li .sale-routes {grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:.35em 1.2em;color:var(--accent-ink);font-size:.86em;padding-left:.12em}
 #post .sale-bag li .sale-routes a {display:inline-flex;align-items:center;min-height:2.1em;gap:.28em;color:inherit;font-weight:550}
 #post .sale-cover div:first-of-type>span {display:block}
+#post #counter .sale-limit a {display:inline-block;margin:.15em .5em;white-space:normal;color:var(--accent-ink)}
+#post #counter .sale-formula {text-wrap:pretty}
+#post #warehouse fieldset>div>label:first-child {grid-column:auto}
 #post #counter .sale-cover {margin-top:.8em}
 #body-wrap #post .atlas .market-desk :is(ol,ul) {list-style:none;padding:0;margin:.6em 0 1.3em}
 #body-wrap #post .atlas .market-desk li {padding:0;margin:0;border-top:1px dashed var(--rule);line-height:1.55;min-width:0}
@@ -1798,13 +1801,86 @@ R"atlas(
 }
 @container market (max-width:29em) {
  #post .market-desk .sale-form fieldset>div, #post #warehouse fieldset>div {grid-template-columns:repeat(2,minmax(0,1fr));gap:.65em}
- #post .market-desk #counter fieldset:first-of-type label:first-child {grid-column:1/-1}
+ #post .market-desk #counter>fieldset:first-of-type label:first-child {grid-column:1/-1}
  #post .sale-events li>a {grid-template-columns:minmax(0,1fr) auto;font-size:.9em;gap:.55em;padding-inline:0}
  #post .sale-events li small {display:block;text-align:right}
 }
 @media(hover:hover) and (prefers-reduced-motion:no-preference) {
  #post .market-desk .sale-list img {transition:transform .38s cubic-bezier(.16,.87,.23,1.32)}
  #post .sale-list li>a:is(:hover,:focus-visible) img {transform:translateY(-4px) rotate(-6deg) scale(1.14)}
+}
+)atlas"
+R"atlas(
+#post .medal-tag {font-size:.86em;display:inline-flex;align-items:center;gap:.25em;font-weight:650;color:var(--rank)}
+#post .medal-tag.rank1 {--rank:light-dark(#9b522c,#edb095)}
+#post .medal-tag.rank2 {--rank:light-dark(#49627c,#b7d2ef)}
+#post .medal-tag.rank3 {--rank:light-dark(#8f620d,#f5d382)}
+#post .atlas-card>.medal-tag {min-width:2.5em;flex:0 0 auto;justify-content:center;font-size:.89em}
+#post :is(#journal,#badge-plan,.honor-set) {scroll-margin-top:7rem}
+#post .honor-line {scroll-margin-top:12rem}
+#post .honor-modes a,#post .honor-modes a>span {display:inline-flex;align-items:center;gap:.32em}
+#post #journal .ink-settings:not([hidden]),#post .ink-settings label {display:flex;align-items:center;gap:.6em;flex-wrap:wrap}
+#post #journal .ink-settings {gap:1em 1.8em;margin:.8em 0}
+#post .ink-settings select {width:auto;padding:.45em 1.2em .45em .65em;border:1px solid var(--rule);border-radius:.6em;background-color:var(--wash);color:inherit;font-size:1em}
+#post .ink-settings [data-ink-error] {color:var(--muted)}
+#post #journal .journal-stack {display:flex;flex-direction:column;counter-reset:medals 0 score 0;overflow:visible}
+#post .honor-set h3 small {display:inline-block;font-weight:500;font-size:.7em;color:var(--muted);margin-left:.8em}
+#post #journal .honor-line {display:grid;grid-template-columns:3em minmax(0,1fr) max-content;gap:.2em .68em;align-items:center;border-top:1px dashed var(--rule);line-height:1.6;padding:.72em .3em;position:relative;margin:0;transition:background .32s}
+#post #journal .honor-line:target {background:var(--wash);box-shadow:inset 3px 0 var(--accent-ink)}
+#post #journal .honor-line a {min-width:0;overflow-wrap:anywhere;color:inherit;border:none;display:grid;gap:.22em;line-height:1.6}
+#post .honor-line a b {font-weight:650;transition:color .22s}
+#post #journal .honor-line a span {font-size:.88em;color:var(--muted)}
+#post #journal .honor-line>a:is(:hover,:focus-visible) b {color:var(--accent-ink);text-decoration:underline;text-underline-offset:.26em}
+#post #journal .honor-line>div {display:flex;align-items:center;justify-content:flex-end;gap:.75em;font-size:.96em;font-variant-numeric:tabular-nums}
+#post #journal .honor-line>div>span:last-child {min-width:2.2em;text-align:right}
+#post #journal .honor-line>label {width:2.85em;height:2.85em;cursor:pointer;display:grid;place-items:center;position:relative;isolation:isolate}
+#post #journal :is(.ink-settings,.honor-line) input[type=checkbox] {display:inline-block;width:1.34rem;height:1.34rem;opacity:1;visibility:visible;position:static;clip-path:none;cursor:pointer;accent-color:var(--accent-ink);margin:0}
+#post #journal .honor-line input[data-ink] {appearance:none;box-sizing:border-box;min-height:0;min-width:0;padding:0;height:1.36rem;width:1.36rem;display:grid;place-items:center;border:1.5px solid var(--muted);border-radius:50%;background-color:transparent;transition:background-color .2s}
+#post #journal .honor-line input[data-ink]:focus-visible {outline:2px solid var(--accent-ink);outline-offset:3px}
+#post #journal .honor-line input[data-ink]:checked {border-color:var(--accent-ink);background-color:var(--accent-ink);box-shadow:0 3px 9px #26585e19}
+#post #journal .honor-line input[data-ink]:checked:after {display:block;content:'';width:.65em;height:.32em;transform:rotate(-47deg) translate(1px,-1px);border-left:2px solid light-dark(white,#182634);border-bottom:2px solid light-dark(white,#182634)}
+#post #journal .honor-line:has(input:checked) {counter-increment:medals 1 score var(--points)}
+#post #journal .honor-line:has(input:checked) a b {text-decoration:line-through;color:var(--muted)}
+#post #journal .journal-gauge {position:sticky;top:4.3rem;z-index:5;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.55em 1em;padding:.7em .4em;order:-1;background:var(--efu-card-bg,light-dark(#fff,#1c2631));border-block:1px solid var(--rule)}
+#post .ink-amount,#post .ink-switch {display:flex;gap:.25em;align-items:center;flex-wrap:wrap}
+#post .ink-amount {gap:.8em;font-variant-numeric:tabular-nums;color:var(--muted);font-size:.88em}
+#post .ink-count:before,#post .ink-score:before {color:var(--accent-ink);font-size:1.32em}
+#post .ink-count:before {content:counter(medals)}
+#post .ink-score:before {content:counter(score)}
+#post .ink-switch label {display:flex;margin:0;cursor:pointer;position:relative}
+#post #journal .ink-switch input {position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+#post .ink-switch label>span {display:inline-block;padding:.4em .82em;border-radius:1.2em;font-size:.92em;line-height:1.5}
+#post .ink-switch :checked+span {background:var(--wash);color:var(--accent-ink);font-weight:700}
+#post .ink-switch :focus-visible+span {outline:2px solid var(--accent-ink)}
+#post #journal .journal-stack:has([value=todo]:checked) :is(.honor-line:has([data-ink]:checked),.honor-set:not(:has([data-ink]:not(:checked)))),
+#post #journal .journal-stack:has([value=done]:checked) :is(.honor-line:not(:has([data-ink]:checked)),.honor-set:not(:has([data-ink]:checked))) {position:absolute;visibility:hidden;overflow:hidden;width:0;height:0;border:0;padding:0;margin:0}
+#post .ink-none {display:none}
+#post .journal-stack:not(:has([data-ink]:checked)):has([value=done]:checked) .ink-none,
+#post .journal-stack:not(:has([data-ink]:not(:checked))):has([value=todo]:checked) .ink-none {display:block}
+#post #badge-plan .prize-lookup {align-items:end;display:flex;flex-wrap:wrap;gap:.68em 1.4em}
+#post #badge-plan .prize-lookup label {min-width:0}
+#post #badge-plan .prize-lookup input {width:min(11em,100%)}
+@media (max-width:650px) {
+ #post #journal .honor-line {grid-template-columns:2.4em minmax(0,1fr);gap:.2em .52em;padding:.78em 0}
+ #post #journal .honor-line>div {grid-column:2;justify-content:flex-start;font-size:.87em}
+ #post #journal .journal-gauge {top:3.45rem;gap:.28em .6em;padding:.5em 0}
+ #post .ink-switch label>span {padding:.56em .75em}
+ #post .honor-modes {font-size:.93em}
+ #post #journal .ink-settings {font-size:.94em;gap:.55em 1em}
+}
+@media (prefers-reduced-motion:no-preference) {
+ #post #journal .honor-line input:focus:checked+i {position:absolute;pointer-events:none;inset:0;background:
+ radial-gradient(ellipse 1.5px 4px at 50% 8%,var(--accent-ink) 89%,transparent),
+ radial-gradient(ellipse 1.5px 4px at 50% 92%,#d3a454 89%,transparent),
+ radial-gradient(ellipse 4px 1.5px at 8% 50%,#d3a454 89%,transparent),
+ radial-gradient(ellipse 4px 1.5px at 92% 50%,var(--accent-ink) 89%,transparent),
+ radial-gradient(circle 2px at 80% 20%,#9d90c9 90%,transparent),
+ radial-gradient(circle 2px at 20% 80%,#9d90c9 90%,transparent),
+ radial-gradient(circle 1.5px at 20% 20%,#e2ae5e 90%,transparent),
+ radial-gradient(circle 1.5px at 80% 80%,#e2ae5e 90%,transparent);animation:medal-burst .58s both cubic-bezier(.2,.72,.16,1)}
+ #post #journal .honor-line input:focus:checked {animation:medal-tick .38s both}
+ @keyframes medal-tick {0%{transform:scale(.84)}60%{transform:scale(1.17)}100%{transform:none}}
+ @keyframes medal-burst {0%{transform:scale(.32) rotate(-25deg);opacity:0}35%{opacity:.96}85%,100%{transform:scale(1.38) rotate(18deg);opacity:0}}
 }
 )atlas";
 

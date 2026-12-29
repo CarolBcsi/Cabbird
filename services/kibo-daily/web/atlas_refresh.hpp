@@ -85,7 +85,8 @@ inline int TableVersion(std::string_view input,std::string_view region) {
 inline bool MissingDetails(const Directory& d,bool jp) {
     const auto& eggs=d.library.game[jp][library::Egg];
     const auto& growths=d.growth.volumes[jp];
-    return !eggs || !eggs->hatch || eggs->hatch->rules.empty() || !growths || growths->prizes.empty() || !d.battles[jp];
+    return !eggs || !eggs->hatch || eggs->hatch->rules.empty() || !growths || growths->prizes.empty() ||
+        !growth::HasMedals(*growths) || !d.battles[jp];
 }
 
 // Add newly supported details to a still-current volume without repeating
@@ -117,6 +118,11 @@ inline bool ExtendDetails(Directory& d,bool jp,Load& load) {
             for (const auto& [id,row]:copy->rows)
                 if (row.pool!=eggs->rows.at(id).pool) return false;
             eggs=std::move(copy);
+        }
+        if (!growth::HasMedals(*growths)) {
+            auto copy=std::make_shared<growth::Volume>(*growths);
+            if (!growth::Medals(*copy,get("achievement"),lang)) return false;
+            growths=std::move(copy);
         }
         if (growths->prizes.empty()) {
             auto copy=std::make_shared<growth::Volume>(*growths);

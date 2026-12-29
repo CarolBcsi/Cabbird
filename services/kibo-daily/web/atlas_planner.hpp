@@ -42,7 +42,7 @@ inline constexpr std::array market{
     Input{"tag",0,0,999999999},Input{"bonus",501,0,501},Input{"round",0,0,1},
     Input{"family",0,0,999999999},Input{"sort",0,0,5},Input{"only",0,0,4},
     Input{"uses",0,0,999999999},Input{"quota",0,0,999999999},Input{"minutes",0,0,525600},
-    Input{"factory",0,0,999999999}
+    Input{"factory",0,0,999999999},Input{"income",0,0,999999999}
 };
 inline constexpr std::array mounts{
     Input{"ride",0,0,599999},Input{"other",0,0,599999},Input{"move",0,0,999},
