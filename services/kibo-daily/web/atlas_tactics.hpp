@@ -26,7 +26,7 @@ struct Page {
 struct Chapter {
     std::vector<Page> pages;
     std::map<int,Text> characters,kibo;
-    std::map<Text,Text> articles;
+    std::map<Text,Text> articles,hub;
 };
 using Shelf=std::shared_ptr<const Chapter>;
 struct Book { std::array<Shelf,5> shelves; };
@@ -38,6 +38,9 @@ inline constexpr std::array<View,5> base{
     "https://promiliadex.com/",
     "https://promiliadex.com/zh-tw/"
 };
+inline Text Hub(std::size_t edition) {
+    return "https://azuprohub.com/"+Text(library::editions.at(edition))+"/guides/";
+}
 inline constexpr std::array<View,6> squadGuides{"team-comps-guide","minamoto-chiyo-teams",
     "morwyn-teams","tushan-xiaoyu-teams","lan-xiangzi-teams","ruby-teams"};
 inline Text Article(int lang,View key) {
@@ -73,7 +76,10 @@ inline bool Sane(const Chapter& c) {
     if (c.pages.size()>4096 || c.characters.size()>512 || c.kibo.size()>4096 || c.articles.size()>640) return false;
     for (auto& [i,k]:c.characters) if (!Hero(i) || !Slug(k)) return false;
     for (auto& [i,k]:c.kibo) if (!Kibo(i) || !Slug(k)) return false;
-    for (auto& [k,title]:c.articles) if (!Slug(k) || title.empty() || !Plain(title,310)) return false;
+    for (auto list:{&c.articles,&c.hub}) {
+        if (list->size()>640) return false;
+        for (auto& [k,title]:*list) if (!Slug(k) || title.empty() || !Plain(title,310)) return false;
+    }
     return std::all_of(c.pages.begin(),c.pages.end(),[](auto& p){return Sane(p);});
 }
 inline void to_json(Json& j,const Page& p) {
@@ -86,7 +92,7 @@ inline void from_json(const Json& j,Page& p) {
 }
 inline Json Save(const Book& b) {
     auto j=Json::array();
-    for (auto& c:b.shelves) j.push_back(!c?Json(nullptr):Json::array({c->pages,c->characters,c->kibo,c->articles}));
+    for (auto& c:b.shelves) j.push_back(!c?Json(nullptr):Json::array({c->pages,c->characters,c->kibo,c->articles,c->hub}));
     return j;
 }
 inline bool Restore(Book& b,const Json& j) {
@@ -97,7 +103,9 @@ inline bool Restore(Book& b,const Json& j) {
         auto c=std::make_shared<Chapter>();
         value.at(0).get_to(c->pages);value.at(1).get_to(c->characters);value.at(2).get_to(c->kibo);
         value.at(3).get_to(c->articles);
-        if (Sane(*c) && (!c->pages.empty() || !c->articles.empty())) b.shelves[i]=std::move(c);
+        if (value.size()>4) value.at(4).get_to(c->hub);
+        if (i<4 && c->hub.empty()) complete=false;
+        if (Sane(*c) && (!c->pages.empty() || !c->articles.empty() || !c->hub.empty())) b.shelves[i]=std::move(c);
         else complete=false;
     } catch (const Json::exception&) {complete=false;}
     return complete;

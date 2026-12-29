@@ -495,3 +495,9 @@ docker run --rm -p 127.0.0.1:10000:10000 \
 用 `/atlas?region=jp&edition=zh-CN&book=team&entry=104001` 查源千代在各队中的位置。按主位查找或只看三人均指定奇波的组合。点击“候选”换人，点头像进图鉴。作者只列出整队可用的奇波时，单独标注为未指定位置。切换 `book=build` 查配装，`book=home` 查工种、派驻和建设，`book=factor` 按战斗职责查培育方向。只有能核对的因子名才连接品质效果。
 
 中文配队保留 [Yuanaruru 原作者和视频](https://yuanaruru.com/azur-promilia-wiki/zh-cn/community/teams/)，另可切换 [PromiliaDex 繁中攻略](https://promiliadex.com/zh-tw/guides/)。日文和英文各用当地原文。作者建议与日报中的观测值分开，攻略条数不计入出样或使用率。沿用后台目录刷新和断网缓存。更新按来源逐篇校验，未达到完整性要求时继续使用上一份。查询词和玩家资料不会随更新发送给资料站。
+
+### 按目标阅读攻略
+
+`/atlas?region=jp&edition=zh-CN&book=guides` 将攻略按开荒、配队、培育、家园、探索和挑战分组。主题上方可进入站内图鉴，文章旁标注出站来源。可以查找标题、作者或站点，例如“坐看云起i”。简繁分列，繁中资料也可在简中目录里查看。各语种的 [AzuPro Hub](https://azuprohub.com/zh-cn/guides/)、[PromiliaDex](https://promiliadex.com/ja/guides/) 和 [Yuanaruru](https://yuanaruru.com/azur-promilia-wiki/) 专题目录随公开资料一起刷新，单列的社区文章由编辑核对链接。
+
+进化路线中的等级、物品与金币随对应阶段显示。具备图片的路线支持拖动对照，也可以按方向键调整分界。对照使用 [Wiki](https://azurpromiliawiki.net/zh-cn/k/500002/) 或 [Ennead](https://promilia.ennead.cc/ja/kibo) 的公开物种图，加载失败仍可使用原有路线。关闭脚本保留各阶段静态图和文字。

@@ -39,6 +39,14 @@
             if (it==list.end()) return;
             out+=Outbound(string(strategy::base[edi])+(pet?"kibo/":"characters/")+it->second+"/",
                 (edi==4?"PromiliaDex · 繁中 · "s:edi>1?"PromiliaDex · "s:"Yuanaruru · "s)+Escape(MemberTitle(id))+" ↗");
+            if (pet) return;
+            for (auto suffix:{"-teams","-build"}) {
+                auto key=it->second+suffix;
+                if (edi>1 && shelf->articles.contains(key)) out+=Outbound(strategy::Article(static_cast<int>(edi),key),
+                    (edi==4?"繁中 · "s:""s)+Escape(shelf->articles.at(key))+" ↗");
+                if (edi<4 && shelf->hub.contains(key))
+                    out+=Outbound(strategy::Hub(edi)+key+"/","AzuPro Hub · "+Escape(shelf->hub.at(key))+" ↗");
+            }
         };
         source(lang);
         if (lang<2) source(4);
@@ -279,16 +287,6 @@
             Outbound(lang==2?"https://promilia.wiki/ja/home/talents":"https://promilia.wiki/home/talents",
                 say("工种天赋对照","工種天賦對照","仕事の才能一覧")+" ↗")+"</nav>";
     }
-    // Verified spelling pairs on the Wiki's zh-cn and zh-tw factor
-    // cards. A single-character converter cannot infer these readings.
-    static string FamilyName(string_view name) {
-        static constexpr std::pair<string_view,string_view> paired[]={
-            {"顽强斗志","頑強鬥志"},{"实干家","實幹家"},{"斗士","鬥士"},{"悠闲","悠閒"},
-            {"领袖风范","領袖風範"},{"干脆利落","乾脆俐落"},{"沉稳扎实","沉穩紮實"},
-            {"冲动","衝動"},{"后遗症","後遺症"}};
-        for (const auto& [a,b]:paired) if (name==a || name==b) return string(b);
-        return web::Traditional(name);
-    }
     string FactorTerms(string_view fields,const std::map<string,string>& aliases) const {
         const string_view splitter=lang==3?", ":"、";
         string out;
@@ -341,8 +339,15 @@
     string Strategies() const {
         auto& shelf=data.tactics.shelves[SourceNumber()];
         bool team=f.book=="team",build=f.book=="build";
-        if (!shelf) return Empty()+"<p>"+Outbound(string(strategy::base[SourceNumber()]),"↗ "+
-            (SourceNumber()<2?"Yuanaruru"s:"PromiliaDex"s))+"</p>";
+        if (!shelf || shelf->pages.empty()) {
+            auto edi=SourceNumber();
+            auto key=edi<2 ? (team?"teams":build?"builds":"housing") :
+                (team?"team-comps-guide":build?"character-builds-guide":"homestead-kibo-jobs");
+            return "<p class=atlas-empty>"+say("这份攻略还没有同步到本站，可先查看原文。",
+                "這份攻略尚未同步到本站，可先查看原文。","この攻略はまだ同期されていません。元の記事をご覧ください。")+
+                "</p><nav class=atlas-links>"+Outbound(strategy::Article(edi,key),Label(f.book)+" ↗")+
+                Choice(PlanURL(f.book,f.entry,f.collection,true),say("重新查看","重新查看","再表示"),false)+"</nav>";
+        }
         string mode=f.collection;
         std::vector<const StrategyPage*> plans;
         std::set<int> roles;

@@ -3,7 +3,7 @@
         if (Strategy()) return Strategies();
         if (f.book=="field") return Fields();
         if (f.book=="codes") return web::codes::Render(data.codes,f.region,language,f.q);
-        if (f.book=="guides") return "<div id=sources>"+Sources(true)+"</div>";
+        if (f.book=="guides") return ReadRoom();
         if (f.book=="kibo") return Pets();
         if (f.book=="hero" || f.book=="anima") return Heroes(f.book=="anima");
         if (f.book=="achieve") return Badges();
@@ -13,7 +13,7 @@
         auto out=Pets()+Heroes(false)+Heroes(true);
         for (auto topic : {library::Egg,library::Talent,library::Factor,library::Item,library::Gear})
             out+=BookRows(topic);
-        out+=Badges()+SearchPlans();
+        out+=Badges()+SearchPlans()+ReadRoom(true);
         return out.empty() ? Empty() : out;
     }
     string ReturnPath() const {
@@ -42,7 +42,7 @@
         }
         view+=Content()+"</div>";
         if (f.book!="guides") view+=Sources();
-        return view+"</section>"+ArticleEnd(f);
+        return view+"</section>"+ArticleEnd(f,false,false,Neighbors());
     }
 };
 } // namespace

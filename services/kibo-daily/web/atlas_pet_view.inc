@@ -125,6 +125,39 @@
         }
         return out.empty()? ""s : "<ul class=atlas-notes>"+out+"</ul>";
     }
+    string CompareStages(const std::vector<int>& stages) const {
+        if (stages.size()<2 || stages.size()>5) return {};
+        string portraits,names,options;
+        for (auto id:stages) {
+            auto url=PortraitUrl(f,id);
+            if (url.empty()) return {};
+            // The list proxy can resolve to a 100px thumbnail. The
+            // illustrated Wiki publishes a separate 360px species drawing.
+            if (const auto* entry=data.Lookup(id);entry && entry->wiki)
+                url=string(web::artworkHost)+"/img/kibo/"+to_string(id)+".webp";
+            else if (entry && entry->portrait)
+                url=string(web::guideHost)+web::PetPath(id);
+            portraits+=Photo(url,204);
+            names+="<a href=\""+AtlasUrl(f,"kibo",id)+"\">"+Escape(PetTitle(id))+"</a>";
+        }
+        auto count=stages.size();
+        auto pick=[&](std::size_t a,std::size_t b,bool checked) {
+            auto key="pair-"+to_string(a)+"-"+to_string(b);
+            return "<input type=radio class=sr name=stage-pair id="+key+" data-before="+to_string(a)+
+                " data-after="+to_string(b)+(checked?" checked":"")+"><label for="+key+">"+
+                to_string(a+1)+" ↔ "+to_string(b+1)+"</label>";
+        };
+        if (count>2) {
+            for (std::size_t i=1;i<count;++i) options+=pick(i-1,i,false);
+            options+=pick(0,count-1,true);
+        }
+        auto title=say("形态对照","形態對照","進化の比較");
+        auto hint=say("左右拖动或按方向键对照","左右拖曳或用方向鍵對照","ドラッグまたは左右キーで比較");
+        return "<section class=stage-compare hidden aria-label=\""+title+"\"><header><b>"+title+
+            "</b><div role=group aria-label=\""+title+"\">"+options+"</div></header>"+
+            "<div class=stage-slit>"+portraits+"<i aria-hidden=true>↔</i><input type=range min=0 max=100 value=50"
+            " aria-label=\""+hint+"\"></div><nav>"+names+"</nav><small>"+hint+"</small></section>";
+    }
     string Evolve(const atlas::Pet& pet) const {
         auto* first=&pet;
         for (int i=0;i<16 && first->previous;++i) {
@@ -133,10 +166,15 @@
             first=prev;
         }
         if (first==&pet && !first->next) return {};
-        string out="<h3>"+say("进化路线","進化路線","進化ルート")+"</h3><div class=atlas-path>";
+        std::vector<int> stages;
+        string out="<h3 id=evolution>"+say("进化路线","進化路線","進化ルート")+"</h3><div class=\"atlas-path stages\">";
         for (int i=0;i<16 && first;++i) {
             const auto& row=*first;
-            out+="<a href=\""+AtlasUrl(f,"kibo",row.id)+"\""+(row.id==pet.id?" aria-current=page":"")+
+            if (std::find(stages.begin(),stages.end(),row.id)!=stages.end()) break;
+            stages.push_back(row.id);
+            auto target=AtlasUrl(f,"kibo",row.id);
+            target.replace(target.rfind('#'),string::npos,"#evolution");
+            out+="<a href=\""+target+"\""+(row.id==pet.id?" aria-current=step":"")+
                 ">"+Portrait(f,row.id,88,true)+"<b>"+Escape(PetTitle(row.id))+"</b></a>";
             first=atlas::Find(data.pets,row.next,f.region);
             if (!first) break;
@@ -150,7 +188,7 @@
             }
             out+="</div>";
         }
-        return out+"</div>";
+        return out+"</div>"+CompareStages(stages);
     }
     string Raising(int id) const {
         const auto* v=Growth();

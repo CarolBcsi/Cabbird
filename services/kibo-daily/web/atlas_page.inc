@@ -59,9 +59,24 @@ struct AtlasView {
         return "<a href=\""+url+"\""+(current ? " aria-current=page" : "")+">"+name+"</a>";
     }
 #include "atlas_finder.inc"
+    static constexpr std::array sections{"kibo","hero","team","build","egg","talent","factor","home",
+                                          "anima","gear","item","field","achieve","codes","guides","all"};
+    Bookmarks Neighbors() const {
+        const auto index=std::find(sections.begin(),sections.end(),f.book)-sections.begin();
+        auto page=[&](std::size_t position) {
+            auto chapter=std::string_view(sections[position%sections.size()]);
+            int scene=chapter=="hero" || chapter=="team" || chapter=="build" ? 12 :
+                chapter=="field" || chapter=="kibo" || chapter=="all" ? 3 :
+                chapter=="egg" || chapter=="factor" || chapter=="talent" ? -5 :
+                chapter=="gear" || chapter=="anima" ? 13 :
+                chapter=="home" || chapter=="guides" ? 9 : 0;
+            return AdjacentPage{AtlasUrl(f,chapter),Label(chapter),scene};
+        };
+        return {page(index+sections.size()-1),page(index+1)};
+    }
     string Menu() const {
         string out="<nav class=atlas-nav aria-label=\""+AtlasTitle(say)+"\">";
-        for (auto name:{"kibo","hero","team","build","egg","talent","factor","home","anima","gear","item","field","achieve","codes","guides","all"}) {
+        for (auto name:sections) {
             auto next=f;
             next.q.clear();
             next.page=1;
@@ -86,23 +101,11 @@ struct AtlasView {
         constexpr std::array titles{"简中","繁中","日本語","EN"};
         for (std::size_t i=0;i<library::languages.size();++i) {
             auto next=f;
-            next.edition=library::languages[i];
-            if (i<3) next.language=next.edition;
-            if (next.collection=="guide" && next.reference.empty()) next.collection.clear();
-            if (next.collection=="wiki" && f.book=="factor" && !f.reference.empty() && i!=lang) {
-                next.reference.clear();
-                auto& dest=data.library.wiki[i][library::Factor];
-                if (dest && i<2 && lang<2) {
-                    const auto label=FamilyName(f.reference);
-                    for (auto& [key,row]:dest->notes) if (FamilyName(key)==label) {
-                        if (!next.reference.empty()) { next.reference.clear(); break; }
-                        next.reference=key;
-                    }
-                }
-            }
+            TranslateAtlas(next,library::languages[i]);
             out+=Choice(AtlasUrl(next,f.book,next.entry,true),titles[i],i==lang);
         }
         auto hint=Strategy() ? say("角色、奇波或作者","角色、奇波或作者","キャラ・キボ・出典") :
+            f.book=="guides" ? say("主题、作者或资料站","主題、作者或資料站","テーマ・作者・サイト") :
             f.book=="codes" ? say("搜索兑换码或渠道","搜尋兌換碼或通路","コード・ストアを検索") :
             say("搜索名称、编号或技能","搜尋名稱、編號或技能","名前・番号・スキルを検索");
         out+="</div></div><form class=atlas-search method=get action=\"/atlas#entries\">"+
@@ -149,7 +152,6 @@ struct AtlasView {
             out+="<details class=atlas-skill"+string(expand?" open":"")+"><summary>"+publisher+
                  " · "+original+"</summary><nav class=atlas-links>"+entries+"</nav></details>";
         }
-        if (main && out.empty()) return Empty();
         if (!main && f.book!="guides") {
             auto title=say("资料来源与攻略","資料來源與攻略","出典と攻略");
             out="<details class=atlas-index id=sources><summary>"+title+"</summary>"+out+
@@ -232,4 +234,5 @@ struct AtlasView {
 #include "atlas_field_view.inc"
 #include "atlas_pet_view.inc"
 #include "atlas_library_view.inc"
+#include "atlas_reading.inc"
 #include "atlas_content.inc"

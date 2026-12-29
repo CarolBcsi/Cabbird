@@ -332,6 +332,21 @@ inline Series Dex(const Index& index,View key,View body) {
     return out;
 }
 
+inline void Guides(Chapter& c,View doc,std::size_t edition) {
+    if (doc.find("</html>")==doc.npos) return;
+    const Text start="/"+Text(library::editions.at(edition))+"/guides/";
+    std::map<Text,Text> topics;
+    for (auto item:Pieces(doc,"<a class=\"card-title\" ","</a>",640)) {
+        auto link=Between(item,"href=\"","\"");
+        if (!link.starts_with(start) || !link.ends_with('/') || link.size()<=start.size()+1) continue;
+        auto key=link.substr(start.size(),link.size()-start.size()-1);
+        if (!Slug(key)) continue;
+        auto title=TextOnly(Between(item,"<span>","</span>"));
+        if (!title.empty() && Plain(title,310)) topics.emplace(std::move(key),std::move(title));
+    }
+    if (topics.size()>=15 && topics.size()>=c.hub.size()) c.hub=std::move(topics);
+}
+
 inline void Articles(Chapter& c,View doc,bool dex) {
     std::map<Text,Text> articles;
     if (doc.find("</html>")==View::npos) return;
@@ -343,15 +358,17 @@ inline void Articles(Chapter& c,View doc,bool dex) {
         auto label=item;
         if (dex) {
             auto head=item.find("<strong ");
+            const bool feature=head==item.npos;
+            if (feature) head=item.find("<h3 class=\"mega-card-title\">");
             if (head==item.npos) continue;
-            auto end=item.find("</strong>",head);
+            auto end=item.find(feature?"</h3>":"</strong>",head);
             if (end==item.npos) continue;
             label=item.substr(head,end-head);
         }
         auto title=TextOnly(label);
         if (!title.empty() && Plain(title,310)) articles.emplace(std::move(key),std::move(title));
     }
-    if (articles.size()>=(dex?32u:15u)) c.articles=std::move(articles);
+    if (articles.size()>=(dex?32u:15u) && articles.size()>=c.articles.size()) c.articles=std::move(articles);
 }
 template<class Fetcher>
 void Refresh(Book& b,const heroes::Book& cast,const atlas::Pets& pets,Fetcher& fetch,std::stop_token stop) {
@@ -394,7 +411,9 @@ void Refresh(Book& b,const heroes::Book& cast,const atlas::Pets& pets,Fetcher& f
             }
         }
         if (stop.stop_requested()) return;
-        if (Sane(*next) && (!next->pages.empty() || !next->articles.empty()))
+        if (i<4) Guides(*next,read(Hub(i)),i);
+        if (stop.stop_requested()) return;
+        if (Sane(*next) && (!next->pages.empty() || !next->articles.empty() || !next->hub.empty()))
             old=std::move(next);
     }
 }

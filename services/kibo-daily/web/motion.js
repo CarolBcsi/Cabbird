@@ -43,6 +43,36 @@
   all('.orbit,.replay,.hour-plot,.hour-chart,.slides,.post-bg,.archive-cover,.landscape,.ridge,' +
       '.home-center-content,.overview,.byline,.card-info,.region').forEach(node => visible.observe(node));
 
+  // Compare the two portraits already shown on the evolution path.
+  // Keep the path intact if an art provider is offline.
+  for (const panel of all('.stage-compare')) {
+    const source=[...panel.previousElementSibling.querySelectorAll('img')];
+    const images=[...panel.querySelectorAll('img')];
+    const names=panel.querySelectorAll('nav a'), cut=panel.querySelector('input[type=range]');
+    const divide=()=>panel.style.setProperty('--cut',cut.value+'%');
+    function display() {
+      const pair=panel.querySelector('input:checked')?.dataset;
+      const left=Number(pair?.before || 0), right=Number(pair?.after || 1);
+      images.forEach((image,i)=>{
+        image.hidden=names[i].hidden=i!==left && i!==right;
+        image.className=i===left?'earlier':'later';
+      });
+      cut.setAttribute('aria-label',panel.querySelector('small').textContent+' · '+
+        names[left].textContent+' / '+names[right].textContent);
+      divide();
+    }
+    function ready() {
+      if (images.length!==source.length || !source.every(image=>image.naturalWidth)) return;
+      panel.hidden=false;
+      display();
+    }
+    for (const photo of source) if (!photo.complete) photo.addEventListener('load',ready,{once:true});
+    for (const img of images) img.addEventListener('error',()=>{ panel.hidden=true; },{once:true});
+    cut.addEventListener('input',divide);
+    panel.addEventListener('change',display);
+    ready();
+  }
+
   // Advance the server-rendered frames one at a time. A single wake-up at
   // the next cut replaces dozens of continuously interpolated hidden layers.
   // Native radios, date order and the CSS-only player are left untouched.

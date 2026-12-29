@@ -1,5 +1,6 @@
 #include "../stats.hpp"
 #include "catalog.hpp"
+#include "atlas_text.hpp"
 #include "talents.hpp"
 #include "features.hpp"
 #include "draw_catalog.hpp"
@@ -765,6 +766,37 @@ string EditionUrl(const Filter& f, int page) {
     return FrontUrl(f)+(page==2 ? "&amp;issue=2" : "");
 }
 
+// Verified spelling pairs on the Wiki's zh-cn and zh-tw factor
+// cards. A single-character converter cannot infer these readings.
+string FamilyName(string_view name) {
+    static constexpr std::pair<string_view,string_view> paired[]={
+        {"顽强斗志","頑強鬥志"},{"实干家","實幹家"},{"斗士","鬥士"},{"悠闲","悠閒"},
+        {"领袖风范","領袖風範"},{"干脆利落","乾脆俐落"},{"沉稳扎实","沉穩紮實"},
+        {"冲动","衝動"},{"后遗症","後遺症"}};
+    for (const auto& [a,b]:paired) if (name==a || name==b) return string(b);
+    return web::Traditional(name);
+}
+
+void TranslateAtlas(Filter& next, string_view edition) {
+    auto previous=!next.edition.empty()?next.edition:next.region=="jp" ? "ja-JP" :
+        next.region=="global" ? "en-US" : next.language=="zh-TW" ? "zh-TW" : "zh-CN";
+    next.edition=edition;
+    if (edition!="en-US") next.language=edition;
+    if (previous==edition) return;
+    if (next.collection=="guide" && next.reference.empty()) next.collection.clear();
+    if (next.collection=="wiki" && next.book=="factor" && !next.reference.empty()) {
+        auto reference=std::exchange(next.reference,{});
+        if (!next.directory || !previous.starts_with("zh-") || !edition.starts_with("zh-")) return;
+        auto& dest=next.directory->library.wiki[edition=="zh-TW"][web::library::Factor];
+        if (!dest) return;
+        auto label=FamilyName(reference);
+        for (auto& [key,row]:dest->notes) if (FamilyName(key)==label) {
+            if (!next.reference.empty()) { next.reference.clear(); break; }
+            next.reference=key;
+        }
+    }
+}
+
 string NavBar(const Filter& f, bool home, bool news) {
     const Words say{f};
     auto self=[&](const Filter& next) { return !f.book.empty() ? AtlasUrl(next,next.book,next.entry,true) : f.notices ? NoticesUrl(next) : news ? NewsUrl(next) : home ? EditionUrl(next,f.page) : Url(next); };
@@ -817,11 +849,8 @@ string NavBar(const Filter& f, bool home, bool news) {
         "<span>"+say("简中","繁中","日本語")+"</span></summary><div>";
     for (const char* lang : {"zh-CN","zh-TW","ja-JP"}) {
         auto next=f;
-        next.language=lang;
-        if (!next.book.empty()) {
-            next.edition=lang;
-            if (next.collection=="guide" && next.reference.empty()) next.collection.clear();
-        }
+        if (next.book.empty()) next.language=lang;
+        else TranslateAtlas(next,lang);
         out+=link(self(next),next.language=="ja-JP" ? "日本語" : next.language=="zh-TW" ?
             "繁體中文" : "简体中文",next.language==f.language);
     }
@@ -1046,7 +1075,12 @@ string Contents(const Filter& f, bool news, bool hasResults) {
     return out;
 }
 
-string ArticleEnd(const Filter& f, bool news=false, bool hasResults=false) {
+struct AdjacentPage {
+    string url,headline;
+    int illustration{};
+};
+using Bookmarks=std::array<AdjacentPage,2>;
+string ArticleEnd(const Filter& f, bool news=false, bool hasResults=false, const Bookmarks& adjacent={}) {
     const Words say{f};
     const int topics[]={3,-5,12,13,0,14};
     const int total=f.demo ? 5 : 6;
@@ -1054,13 +1088,15 @@ string ArticleEnd(const Filter& f, bool news=false, bool hasResults=false) {
     if (!news && !f.notices) for (int i=0;i<4;++i)
         if (string_view(TopicPath(f.source))==TopicPath(topics[i])) index=i;
     auto advance=[&](int step) {
-        const int target=topics[(index+step+total)%total];
-        const auto url=target==14 ? NoticesUrl(f) : target ? Url(TopicFilter(f,target)) : NewsUrl(f);
+        const auto& sibling=adjacent[step>0];
+        const bool manual=!sibling.url.empty();
+        const int target=manual ? sibling.illustration:topics[(index+step+total)%total];
+        const auto url=manual ? sibling.url : target==14 ? NoticesUrl(f) : target ? Url(TopicFilter(f,target)) : NewsUrl(f);
         const auto label=step>0 ? say("下一篇","下一篇","次の記事") : say("上一篇","上一篇","前の記事");
         auto image=f.directory ? "<img class=cover alt=\"\" loading=lazy src=\""+string(Illustration(target))+"\">" : ""s;
         return "<div class="+string(step>0 ? "next-post" : "prev-post")+"><a href=\""+url+"\">"+
             image+"<div class=pagination-info><div class=label>"+label+"</div><div class=info>"+
-            Headline(say,target)+"</div></div></a></div>";
+            (manual ? sibling.headline:Headline(say,target))+"</div></div></a></div>";
     };
     return "</div></article><nav id=pagination class=pagination-post>"+advance(-1)+advance(1)+
         "</nav></div><aside id=aside-content class=aside-content>"+ProfileCard(f)+

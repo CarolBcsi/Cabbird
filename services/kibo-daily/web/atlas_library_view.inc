@@ -233,6 +233,38 @@
                 "掲載中の最高報酬には、収録実績の合計より多くのポイントが必要です。")+"</p>";
         return out+"</details>";
     }
+    string BadgeHint(int id) const {
+        if (lang>=2) return {};
+        string tip,links;
+        switch (id) {
+            case 1040001: case 1040002:
+                tip="这两项都需要找阅读物。可先查附近的书，再对照收藏里的缺项。";
+                links=Locate("place",6)+Outbound("https://promilia.wiki/reading",Ink("阅读物图鉴")+" ↗");
+                break;
+            case 1040003:
+                tip="玩家反馈计数看云游商店首页的精品。先核对页面和成就进度，以免多花货币。";
+                links=Outbound("https://promilia.wiki/market",Ink("商店目录")+" ↗");
+                break;
+            case 1040005:
+                tip="玩家在新芽山谷西南的菜鸡首领处测试过，记录的是全队战败次数。";
+                links=Outbound("https://promilia.wiki/map",Ink("探索地图")+" ↗");
+                break;
+            case 1040006:
+                tip="从菜单打开帕米邮局，再点几下画面上咕咕的帽子。";
+                break;
+            case 2010010: case 2010011: case 2010012:
+                tip="留意宿舍服饰专属的交互选项。有些服饰要进入对应场景才能看到。";
+                break;
+            case 2040003: case 2040004:
+                tip="拿到金色作物却没涨进度时，试着在田里手动收获，再确认成就计数。";
+                links=Choice(PlanURL("home",0,"staff"),Ink("家园派驻")+" →",false);
+                break;
+            default: return {};
+        }
+        return "<aside class=field-hint><b>"+Ink("玩家实测线索")+"</b><p>"+Escape(Ink(tip))+
+            "</p><nav class=atlas-links>"+links+Outbound("https://www.taptap.cn/moment/878385765464146400",
+                "洛可可 · TapTap ↗")+"</nav></aside>";
+    }
     string Badges() const {
         const auto* v=Growth();
         auto guide=data.honors.guides[lang==1 ? 1 : lang==3 ? 2 : 0];
@@ -266,7 +298,7 @@
                 out+=Outbound(string(web::honors::links[ref]),lang==3?"Hideout Guides ↗":"Wiki ↗");
             }
             out+="</nav></div></section>";
-            return out+BadgeSource();
+            return out+BadgeHint(f.entry)+BadgeSource();
         }
         std::vector<Card> rows;
         std::map<string,std::pair<int,int>> totals;
