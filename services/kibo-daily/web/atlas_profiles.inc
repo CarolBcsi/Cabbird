@@ -523,12 +523,16 @@ inline bool HubProfiles(const Feed& feed,View html,Edition& out) {
     }
     return true;
 }
+#include "atlas_contributors.inc"
 inline bool Profiles(const Feed& feed,View html,Edition& out) {
     if (feed.site=="meta") return KoreanProfiles(feed,html,out);
     if (feed.site=="tools" || feed.site=="badagyeol") return OtherProfiles(feed,html,out);
     if (feed.site=="azupuro") return JapanProfiles(feed,html,out);
     if (feed.site=="wiki") return WikiProfiles(feed,html,out);
     if (feed.site=="hub") return HubProfiles(feed,html,out);
+    if (feed.site=="ale") return AleProfiles(feed,html,out);
+    if (feed.site=="piglife" || feed.site=="kibosoku") return ContributorTable(feed,html,out);
+    if (feed.site=="eog") return EnglishProfiles(feed,html,out);
     if (feed.site=="handbook") return Handbook(feed,html,out);
     return false;
 }

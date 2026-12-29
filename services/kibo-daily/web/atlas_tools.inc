@@ -93,11 +93,14 @@
 #include "atlas_duel_view.inc"
 #include "atlas_mount_view.inc"
 #include "atlas_sale_view.inc"
+#include "atlas_training_view.inc"
     string ToolNav() const {
         return "<nav class=\"atlas-links tool-nav\">"+
             Choice(ToolAddress(),say("观测预算","觀測預算","観測の計画"),f.plan.mode=="pull")+
             Choice(EggPlannerURL(),say("孵化试算","孵化試算","孵化の試算"),f.plan.mode=="hatch")+
             Choice(ToolAddress("squad"),SquadName(),f.plan.mode=="squad")+
+            Choice(ToolAddress("train"),TrainName(),f.plan.mode=="train")+
+            Choice(ToolAddress("xp"),ExperienceName(),f.plan.mode=="xp")+
             Choice(ToolAddress("duel"),DuelName(),f.plan.mode=="duel")+
             Choice(ToolAddress("mount"),RidingTitle(),f.plan.mode=="mount")+
             Choice(ToolAddress("sell"),SaleTitle(),f.plan.mode=="sell")+
@@ -106,6 +109,8 @@
     }
     string Tools() const {
         if (f.plan.mode=="squad") return ToolNav()+SquadPlanner();
+        if (f.plan.mode=="train") return ToolNav()+Catchup();
+        if (f.plan.mode=="xp") return ToolNav()+CrystalEstimate();
         if (f.plan.mode=="duel") return ToolNav()+DuelPlanner();
         if (f.plan.mode=="mount") return ToolNav()+Riding();
         if (f.plan.mode=="sell") return ToolNav()+SalePlanner();

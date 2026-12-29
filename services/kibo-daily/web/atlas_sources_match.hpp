@@ -32,6 +32,7 @@ struct Link {
     const Note* note{};
     Text words;
     std::size_t group{};
+    int material{};
 };
 using Entity=std::pair<View,int>;
 struct Matches {
@@ -45,6 +46,9 @@ struct Matches {
     std::map<View,const Object*,std::less<>> names;
     std::map<std::pair<View,View>,const Object*> named;
     std::map<std::pair<View,View>,const Link*> glossary;
+    const Training* study{};
+    std::map<int,const Link*> classes,materials;
+    std::map<int,std::array<View,4>> translated;
     std::size_t groups{};
 
     Matches()=default;
@@ -248,10 +252,84 @@ inline const Note* CatalogNote(const Directory& d,Matches& dst,const Site& site,
     return &dst.combined.emplace(std::pair<View,View>{site.key,page.path},std::move(n)).first->second;
 }
 
+// An alias becomes a translated label only when a second, locale-specific
+// directory publishes that exact spelling. Do not assume an order for aliases.
+// A duplicate ID, ambiguous name or conflicting live object stays independent.
+inline void CourseLinks(Matches& result) {
+    if (!result.study) return;
+    std::map<View,int> ids;
+    std::map<int,Link*> publisher;
+    auto add=[&](View label,int id) {
+        if (label.empty()) return;
+        auto [it,added]=ids.try_emplace(label,id);
+        if (!added && it->second!=id) it->second=0;
+    };
+    for (auto& link:result.links) {
+        if (link.site->key!="ale" || !link.note || link.page->topic!="item") continue;
+        int id{};
+        for (auto& [key,value]:link.note->fields) if (key=="catalogId") id=Number(value);
+        auto item=result.study->items.find(id);
+        if (item==result.study->items.end() || item->second!=link.note->title) continue;
+        if (!publisher.try_emplace(id,&link).second) {publisher[id]=nullptr;continue;}
+        add(link.note->title,id);
+        for (auto& [key,value]:link.note->fields) if (key=="alias") {
+            View names=value;
+            while (!names.empty()) {
+                auto sep=names.find("、");
+                add(names.substr(0,sep),id);
+                if (sep==View::npos) break;
+                names.remove_prefix(sep+View("、").size());
+            }
+        }
+    }
+    for (auto [id,page]:publisher) if (page) {
+        page->material=id;
+        result.materials[id]=page;
+        result.translated[id][2]=page->note->title;
+    }
+    std::map<std::pair<int,View>,Link*> labels;
+    for (auto& link:result.links) {
+        if (!link.note || link.page->topic!="item" || !One(link.site->key,{"wiki","azuwiki"})) continue;
+        auto pos=ids.find(link.note->title);
+        if (pos==ids.end() || !pos->second || !result.materials.contains(pos->second)) continue;
+        int id=pos->second;
+        if (link.object && (link.object->book!="item" || link.object->id!=id)) continue;
+        if (link.site->key=="wiki") {
+            auto [it,added]=labels.emplace(std::pair{id,link.page->language},&link);
+            if (!added) it->second=nullptr;
+        } else {
+            View lang;
+            auto path=Subject(*link.site,link.page->path,lang);
+            if (Starts(path,"items/i") && Number(path)==id) link.material=id;
+        }
+    }
+    for (auto [key,link]:labels) if (link) {
+        link->material=key.first;
+        for (unsigned i:{0u,1u,3u}) if (key.second==languages[i])
+            result.translated[key.first][i]=link->note->title;
+    }
+    std::map<int,const Object*> resolved;
+    for (auto& link:result.links) if (link.material && link.object) {
+        auto [it,added]=resolved.try_emplace(link.material,link.object);
+        if (!added && it->second!=link.object) it->second=nullptr;
+    }
+    for (auto& link:result.links) if (link.material) {
+        if (auto it=resolved.find(link.material);it!=resolved.end()) {
+            if (!it->second) {link.material=0;continue;}
+            link.object=it->second;
+        }
+        for (auto name:result.translated.at(link.material)) if (!name.empty()) link.words+=" "+SearchText(name);
+    }
+}
 inline void Connect(Directory& d) {
     auto result=std::make_shared<Matches>();
     result->sources=d.sources;
     PreviewLineups(result->sources);
+    for (std::size_t i=0;i<std::size(feeds);++i) {
+        if (!Curriculum(feeds[i])) continue;
+        auto& entry=result->sources.parts[i];
+        if (entry.edition && !entry.edition->training.routes.empty()) result->study=&entry.edition->training;
+    }
     Aliases aliases;
     Subjects(d,*result,aliases);
     struct Details {
@@ -360,6 +438,8 @@ inline void Connect(Directory& d) {
     // A label identifies a subject only when every occurrence of that
     // label in one language and book is unambiguous within each publisher.
     // Two names that point to different live IDs must never join.
+    CourseLinks(*result);
+    std::map<int,std::size_t> materialGroups;
     using LabelKey=std::array<View,3>;
     std::map<LabelKey,std::size_t> published;
     std::set<LabelKey> ambiguous;
@@ -382,6 +462,10 @@ inline void Connect(Directory& d) {
             auto [it,added]=entityGroups.emplace(obj,result->groups);
             if (added) ++result->groups;
             link.group=it->second;
+        } else if (link.material) {
+            auto [it,added]=materialGroups.emplace(link.material,result->groups);
+            if (added) ++result->groups;
+            link.group=it->second;
         } else {
             auto key=label(link);
             if (seen.contains({key[0],key[1],key[2],link.site->key}) && !ambiguous.contains(key)) {
@@ -397,6 +481,16 @@ inline void Connect(Directory& d) {
             }
         }
         if (!link.note) continue;
+        if (result->study && link.site->key=="ale") {
+            if (result->study->routes.contains(link.page->path)) {
+                if (link.object && link.object->book=="hero")
+                    result->classes.emplace(link.object->id,&link);
+                if (link.page->path.ends_with("/starborn") && link.note->title=="星臨者") {
+                    result->classes.emplace(199001,&link);
+                    result->classes.emplace(199002,&link);
+                }
+            }
+        }
         if (link.object) {
             auto [it,added]=result->named.emplace(std::pair<View,View>{link.object->book,link.note->title},link.object);
             if (!added && it->second!=link.object) it->second=nullptr;

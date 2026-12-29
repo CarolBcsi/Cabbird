@@ -1927,6 +1927,24 @@ R"atlas(
 #post .atlas .calendar-facts time{display:block;font-variant-numeric:tabular-nums;font-size:.89em;color:var(--efu-secondtext)}
 #post .atlas .calendar-facts dd b{font-size:.95em;font-weight:540}
 @media(max-width:520px){#post .atlas .calendar-facts>div{display:block;padding:.85em 0}#post .atlas .calendar-facts dt{margin-bottom:.25em;font-size:1.09em}#post .atlas .calendar-facts dd{display:flex;column-gap:.75em;align-items:baseline;flex-wrap:wrap}#post .atlas .calendar-facts time{white-space:nowrap}#post .atlas .source-facts:not(.calendar-facts)>div{grid-template-columns:minmax(4.3em,25%) minmax(0,1fr)}}
+)atlas"
+R"atlas(
+#post .course-result{scroll-margin-top:6rem}
+#post .course ol.course-items{list-style:none;margin:.8rem 0;padding:0;font-variant-numeric:tabular-nums}
+#post .course ol.course-items>li{display:grid;grid-template-columns:minmax(0,1fr) minmax(5em,auto) minmax(5em,8em) minmax(5em,auto);align-items:center;gap:1em;border-bottom:1px solid var(--rule);padding:.52em 0;margin:0;text-align:right}
+#post .course .course-items>li>*:first-child{text-align:left}
+#post .course .course-items>li::before{display:none}
+#post .course-items small{display:block;color:var(--efu-secondtext);line-height:1.45}
+#post .course-items strong{color:var(--accent-ink)}
+#post .course-items label{display:block}
+#post .course-items input{text-align:right}
+@media(max-width:650px){
+#post .course fieldset>div{grid-template-columns:repeat(2,minmax(0,1fr))}
+#post .course fieldset>div>label:last-child{grid-column:1/-1}
+#post .course ol.course-items>li{grid-template-columns:repeat(3,minmax(0,1fr));gap:.4em;font-size:.95em}
+#post .course ol.course-items>li>*:first-child{grid-column:1/-1}
+#post .course ol.course-items>li:first-child>span:first-child{display:none}
+}
 )atlas";
 
 } // namespace kibo::web

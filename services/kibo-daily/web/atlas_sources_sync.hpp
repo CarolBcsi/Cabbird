@@ -50,7 +50,8 @@ inline bool Apply(const Feed& feed,Status& status,const Response& reply,std::int
             Difference(*status.edition,*next);
             if (feed.kind!=Kind::Stream && std::size_t(next->removed)*5>status.edition->pages.size()) return fail();
         }
-        if (!status.edition || next->additions || next->revisions || next->removed) {
+        if (!status.edition || next->additions || next->revisions || next->removed ||
+            next->training!=status.edition->training) {
             next->changed=now;
             status.edition=std::move(next);
         }
@@ -74,6 +75,10 @@ inline Json Save(const Feed& feed,const Status& status) {
         doc["modified"]=status.modified;
         doc["changed"]=ed.changed;
         doc["delta"]=Json::array({ed.additions,ed.revisions,ed.removed});
+        if (Curriculum(feed)) {
+            doc["materials"]=ed.training.items;
+            doc["courses"]=ed.training.routes;
+        }
         auto& pages=doc["pages"]=Json::array();
         for (const auto& page:ed.pages) {
             if (feed.kind==Kind::Map) pages.push_back(Json::array({page.path,page.day}));
@@ -130,6 +135,15 @@ inline bool Restore(const Feed& feed,Status& status,const Json& doc,std::int64_t
                 }
                 ed->pages.push_back(std::move(page));
             }
+            if (Curriculum(feed)) {
+                const auto& items=doc.at("materials");
+                const auto& routes=doc.at("courses");
+                if (!items.is_array() || !routes.is_object() || items.size()>1200 || routes.size()>120) return false;
+                items.get_to(ed->training.items);
+                routes.get_to(ed->training.routes);
+                if (!notes::ValidCourse(*ed) || items!=Json(ed->training.items) || routes!=Json(ed->training.routes))
+                    return false;
+            } else if (doc.contains("materials") || doc.contains("courses")) return false;
             s.edition=std::move(ed);
         } else if (doc.contains("pages") || !s.failures) return false;
         status=std::move(s);

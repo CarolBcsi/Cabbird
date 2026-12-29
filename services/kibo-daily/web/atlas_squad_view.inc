@@ -87,6 +87,8 @@
         }
         string out="<section id=estimate><h3>"+say("出战阵容","出戰陣容","出撃編成")+" · "+
             to_string(active.size())+"/3</h3>"+cards+"</div>";
+        auto combined=Develop({v[0],v[3],v[6]});
+        if (!combined.empty()) out+="<nav class=atlas-links>"+combined+"</nav>";
         if (!notes.empty()) {
             out+="<ul class=draft-notes>";
             for (auto& s:notes) out+="<li>"+s+"</li>";

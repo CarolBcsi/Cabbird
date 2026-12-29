@@ -113,8 +113,8 @@ inline Text Frames(View html) {
     }
     return payload;
 }
-inline Json TakeArray(View& raw) {
-    if (!raw.starts_with("[")) return {};
+inline Json TakeContainer(View& raw,char open) {
+    if (!raw.starts_with(open)) return {};
     int depth=0;
     bool quoted=false;
     for (std::size_t i=0;i<raw.size();++i) {
@@ -123,7 +123,7 @@ inline Json TakeArray(View& raw) {
         else if (quoted) { if (c=='\\') ++i; }
         else if (c=='[' || c=='{') { if (++depth>48) return {}; }
         else if ((c==']' || c=='}') && --depth==0) {
-            if (c!=']') break;
+            if (c!=(open=='['?']':'}')) break;
             auto list=raw.substr(0,i+1);
             raw.remove_prefix(i+1);
             return Json::parse(list,nullptr,false);
@@ -131,6 +131,7 @@ inline Json TakeArray(View& raw) {
     }
     return {};
 }
+inline Json TakeArray(View& raw) { return TakeContainer(raw,'['); }
 inline Json Rows(View raw,View property) {
     const auto key="\""+Text(property)+"\":[";
     const auto pos=raw.find(key);

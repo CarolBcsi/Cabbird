@@ -4,7 +4,7 @@ inline View LexValue(const Json& row,const char* key) {
     const auto it=row.find(key);
     if (it==row.end() || !it->is_string()) return {};
     auto word=Trim(it->get_ref<const Text&>());
-    return word=="?" || word=="?月?日" ? View{}:word;
+    return word=="?" || word=="?月?日" || word=="$undefined" ? View{}:word;
 }
 inline void LexNames(Note& entry,View label,const Json& data,const char* key) {
     auto it=data.find(key);

@@ -446,7 +446,7 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
                 inputs[i].initial==f.plan.values[i]) continue;
             url+="&amp;"s+inputs[i].key+"="+to_string(f.plan.values[i]);
         }
-        if (f.plan.mode=="hatch" || f.plan.mode=="sell") for (auto [id,count]:f.plan.stock)
+        if (f.plan.mode=="hatch" || f.plan.mode=="sell" || f.plan.mode=="train") for (auto [id,count]:f.plan.stock)
             url+="&amp;bag"+to_string(id)+"="+to_string(count);
     }
     if (keep && book==f.book && book=="sources") {

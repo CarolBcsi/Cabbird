@@ -284,6 +284,14 @@
             group=Party;tools.book="tools";tools.plan={};tools.plan.mode="duel";
             tools.plan.values=toolbox::Initial(toolbox::duel);
         }
+        if (any({"ascension-calculator","character-progression-lookup","talent-planner"})) {
+            group=Training;tools.book="tools";tools.entry=0;tools.plan={};tools.plan.mode="train";
+            tools.plan.values=toolbox::Initial(toolbox::training);
+        }
+        if (any({"exp-calculator","character-exp","exp-calculation"})) {
+            group=Training;tools.book="tools";tools.entry=0;tools.plan={};tools.plan.mode="xp";
+            tools.plan.values=toolbox::Initial(toolbox::experience);
+        }
         if (has("thegameswiki.com/azur-promilia/map")) {group=Exploration;tools.book="map";}
         if (has("ggameker.tw/app-game/azurpromilia-team")) {group=Party;tools.book="team";}
         d.group=group;
@@ -294,6 +302,12 @@
             "角色和靈子的累計進度分開算。填入目標和已有資源，依上限估算差額，再到抽卡日報核對本服觀測結果。",
             "キャラとアニマの累計は別々です。目標と手持ちから天井までの不足分を計算し、ガチャ日報で同じサーバーの集計を確認できます。") : GuideLead(d);
         out+="</p><h2>"+d.title+"</h2>";
+        if (d.source && d.source->material && record && !LocalMaterial(d.source->material).empty() &&
+            record->title!=LocalMaterial(d.source->material)) out+="<p class=atlas-meta>"+Escape(record->title)+"</p>";
+        if (tools.book=="hero" && tools.entry) {
+            auto jump=Develop({tools.entry,0,0});
+            if (!jump.empty()) out+="<nav class=atlas-links>"+jump+"</nav>";
+        }
         if (record && !record->image.empty()) out+="<figure class=source-cover>"+Photo(record->image,122)+"</figure>";
         if (has("ggameker.tw/app-game/azurpromilia-team")) out+=ReferenceTools("ggameker");
         else if (has("thegameswiki.com/azur-promilia/map")) out+=ReferenceTools("gameswiki");

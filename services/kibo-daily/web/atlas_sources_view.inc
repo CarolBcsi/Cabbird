@@ -234,6 +234,16 @@
         if (key=="partners") return say("推荐搭档","推薦搭檔","おすすめキャラ");
         if (key=="tags") return say("属性与定位","屬性與定位","属性・役割");
         if (key=="stars") return say("星级","星級","レア度");
+        if (key=="planVersion") return say("养成表版本","養成表版本","育成表の版");
+        if (key=="usedIn") return say("各角色全阶需求","各角色全階需求","全段階の必要数");
+        if (key=="lineup") return say("队伍成员","隊伍成員","編成メンバー");
+        if (key=="budget") return say("培养条件","培養條件","育成条件");
+        if (key=="recommendedLevel") return say("推荐等级","推薦等級","推奨レベル");
+        if (key=="unlockLevel") return say("解锁等级","解鎖等級","解放レベル");
+        if (key=="regionName") return say("区域","區域","エリア");
+        if (key=="enemies") return say("敌人","敵人","出現する敵");
+        if (key=="skillCount") return say("技能数","技能數","スキル数");
+        if (key=="foodEffects") return say("效果分类","效果分類","効果の種類");
         if (key=="factorScore") return say("因子评分","因子評分","因子スコア");
         if (key=="limits") return say("数量与条件","數量與條件","数量と条件");
         if (key=="alias") return say("其他名称","其他名稱","別名");
@@ -302,7 +312,7 @@
             auto it=index.named.find({kind,key});
             return it==index.named.end()?nullptr:it->second;
         };
-        bool people=field=="partners" || field=="signature" || field=="五星" || field=="四星" ||
+        bool people=field=="usedIn" || field=="lineup" || field=="partners" || field=="signature" || field=="五星" || field=="四星" ||
             (value.find(" · ")!=string_view::npos && scoped("hero",value.substr(0,value.find(" · "))));
         std::array<int,3> team{};
         bool avatar=false;
@@ -320,7 +330,8 @@
             auto name=readings::Trim(word.substr(0,times));
             auto object=index.names.find(name);
             auto type=people?"hero":field=="奇波" || field=="evolves"?"kibo":
-                field=="loot" || field=="stageItems"?"item":field=="eggReference"?"egg":"";
+                field=="loot" || field=="stageItems" || field.starts_with("突破 ") || field.starts_with("星賜 ")?
+                "item":field=="eggReference"?"egg":"";
             auto* match=*type ? scoped(type,name) : object!=index.names.end()?object->second:nullptr;
             auto dest=match ? LocalTarget(*match) : ""s;
             if (dest.empty() && *type) {
@@ -333,6 +344,7 @@
             }
             if (people && (name=="星临者" || name=="星臨者" || name=="Starborn")) {
                 out+=Choice(SearchFor("hero",string(name)),Escape(name),false);
+                if (times!=string_view::npos) out+=Escape(word.substr(times));
                 if (count<3) { team[count++]=199001; avatar=true; }
             } else if (!dest.empty()) {
                 out+=Choice(dest,Escape(name),false);
@@ -350,7 +362,7 @@
             out+=delimiter;
             value.remove_prefix(end+delimiter.size());
         }
-        if (count==3 && part==3 && team[0]!=team[1] && team[0]!=team[2] && team[1]!=team[2]) {
+        if (field!="usedIn" && field!="alias" && count==3 && part==3 && team[0]!=team[1] && team[0]!=team[2] && team[1]!=team[2]) {
             out+="　"+Formation(team);
             if (avatar) {
                 for (int& n:team) if (n==199001) n=199002;
@@ -489,7 +501,7 @@
             links+=Choice(target,label,false);
         }
         if (links.empty()) return {};
-        return "<section class=reading-elsewhere><h3>"+say("同名资料","同名資料","同名の資料")+
+        return "<section class=reading-elsewhere><h3>"+say("同一条目的其他资料","同一條目的其他資料","同じ項目の関連資料")+
             "</h3><nav class=atlas-links>"+links+"</nav></section>";
     }
     string LocalTarget(const readings::Object& obj) const {
@@ -497,7 +509,16 @@
         if (obj.book=="reading") return Link("reading",0,"guide",to_string(obj.id));
         return AtlasUrl(f,obj.book,obj.id);
     }
+    string LocalMaterial(int id) const {
+        if (!id || !data.matches) return {};
+        auto it=data.matches->translated.find(id);
+        if (it==data.matches->translated.end()) return {};
+        if (lang==1 && it->second[1].empty()) return Ink(it->second[0]);
+        return string(it->second[lang]);
+    }
     string SourceTitle(const readings::Link& link) const {
+        auto material=LocalMaterial(link.material);
+        if (!material.empty()) return Escape(material);
         if (auto* obj=link.object) {
             auto title=string(obj->Name(lang));
             if (lang==1 && obj->name[1].empty() && !obj->name[0].empty()) title=Ink(obj->name[0]);

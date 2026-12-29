@@ -420,16 +420,16 @@ int Run() {
             const auto fields=web::planner::Fields(plan.mode);
             if (fields.empty() || fields.size()>plan.values.size() || params.count("calc")>1) throw InvalidRequest{};
             params.erase("calc");
-            if (plan.mode=="hatch" || plan.mode=="sell") {
+            if (plan.mode=="hatch" || plan.mode=="sell" || plan.mode=="train") {
                 for (auto it=params.begin();it!=params.end();) {
                     const auto& [key,text]=*it;
                     if (!key.starts_with("bag")) {++it;continue;}
                     const int id=ParseNumber(key.substr(3),1,999999999);
                     if (key!="bag"+std::to_string(id) || params.count(key)!=1) throw InvalidRequest{};
                     if (!text.empty()) {
-                        const int amount=ParseNumber(text,0,plan.mode=="sell"?100000000:10000);
+                        const int amount=ParseNumber(text,0,plan.mode=="hatch"?10000:100000000);
                         if (amount) plan.stock.emplace(id,amount);
-                        if (plan.stock.size()>(plan.mode=="sell"?64u:512u)) throw InvalidRequest{};
+                        if (plan.stock.size()>(plan.mode=="sell"?64u:plan.mode=="train"?160u:512u)) throw InvalidRequest{};
                     }
                     it=params.erase(it);
                 }

@@ -49,6 +49,16 @@ inline constexpr std::array mounts{
     Input{"order",0,0,3},Input{"fixed",0,0,2},Input{"area",0,0,99999},Input{"basis",0,0,2},
     Input{"fullness",100,0,100},Input{"observed",0,0,150000}
 };
+inline constexpr std::array training{
+    Input{"h1",0,0,199999},Input{"h2",0,0,199999},Input{"h3",0,0,199999},
+    Input{"first",1,1,12},Input{"last",6,1,12},Input{"scope",0,0,2}
+};
+inline constexpr std::array experience{
+    Input{"startlv",30,1,999},Input{"endlv",40,1,999},Input{"xpnow",0,0,999999999},
+    Input{"needxp",0,0,999999999},Input{"xp4",0,0,9999999},Input{"xp3",0,0,9999999},
+    Input{"xp2",0,0,9999999},Input{"xp1",0,0,9999999}
+};
+inline constexpr std::array points{5000,2000,500,100};
 using Values=std::array<int,24>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
@@ -58,6 +68,8 @@ inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="duel") return duel;
     if (mode=="mount") return mounts;
     if (mode=="sell") return market;
+    if (mode=="train") return training;
+    if (mode=="xp") return experience;
     return {};
 }
 struct Model {
@@ -70,6 +82,53 @@ inline constexpr Values Initial(Inputs fields=budget) {
     Values result{};
     for (std::size_t i=0;i<fields.size();++i) result[i]=fields[i].initial;
     return result;
+}
+// Direct XP input overrides the level estimate. The export is indexed by
+// current level, not an accumulated XP table. Don't extrapolate past the end.
+struct Experience {
+    bool valid{};
+    std::int64_t need{},have{},shortage{},extra{};
+    std::array<std::int64_t,4> mix{};
+};
+inline Experience Crystals(const Values& v,std::span<const int> levels) {
+    Experience r;
+    if (v[3]>0) r.need=v[3];
+    else {
+        if (v[1]<=v[0] || v[0]<1 || std::size_t(v[1])>levels.size() ||
+            v[2]>=levels[v[0]-1]) return r;
+        for (int lv=v[0];lv<v[1];++lv) {
+            if (levels[lv-1]<=0) return {};
+            r.need+=levels[lv-1];
+        }
+        r.need-=v[2];
+    }
+    for (unsigned i=0;i<points.size();++i)
+        r.have+=std::int64_t(points[i])*v[i+4];
+    r.shortage=std::max<std::int64_t>(0,r.need-r.have);
+    auto left=(r.shortage+99)/100*100;
+    r.extra=left-r.shortage;
+    for (unsigned i=0;i<points.size();++i) {
+        r.mix[i]=left/points[i];
+        left%=points[i];
+    }
+    r.valid=true;
+    return r;
+}
+struct Need {
+    std::int64_t gifts{},advance{};
+    std::int64_t Total() const { return gifts+advance; }
+};
+using Requirements=std::map<int,Need>;
+inline void AddSteps(const Values& v,std::span<const std::array<int,4>> rows,Requirements& result) {
+    for (auto [stage,id,gifts,rank]:rows) {
+        if (stage<v[3] || stage>v[4]) continue;
+        if (v[5]==2) gifts=0;
+        if (v[5]==1 || (v[5]==0 && stage==v[4])) rank=0;
+        if (rank || gifts) {
+            result[id].gifts+=gifts;
+            result[id].advance+=rank;
+        }
+    }
 }
 struct Pool {
     int remaining{},uncovered{},unused{};

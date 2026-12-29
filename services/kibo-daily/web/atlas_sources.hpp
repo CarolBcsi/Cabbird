@@ -311,6 +311,40 @@ inline constexpr Feed feeds[]{
     {"hub","en/lingzi/",66,480,Kind::Profiles},
     {"hub","ko/characters/",19,480,Kind::Profiles},
     {"hub","ko/lingzi/",66,480,Kind::Profiles},
+    {"ale","azur-promilia/characters",19,480,Kind::Profiles},
+    {"ale","azur-promilia/kibos",170,480,Kind::Profiles},
+    {"ale","azur-promilia/dungeons",142,480,Kind::Profiles},
+    {"ale","azur-promilia/materials",490,480,Kind::Profiles},
+    {"ale","azur-promilia/progression/equipment",120,480,Kind::Profiles},
+    {"ale","azur-promilia/materials/character-progression-lookup",86,480,Kind::Profiles},
+    {"ale","azur-promilia/food",200,480,Kind::Profiles},
+    {"ale","azur-promilia/gacha-costs",14,480,Kind::Profiles},
+    {"ale","azur-promilia/damage-formula",9,480,Kind::Profiles},
+    {"piglife","azur-promilia/characters/",18,480,Kind::Profiles},
+    {"piglife","azur-promilia/spirits/",50,480,Kind::Profiles},
+    {"piglife","azur-promilia/skills/",21,480,Kind::Profiles},
+    {"piglife","azur-promilia/kibo/",34,480,Kind::Profiles},
+    {"piglife","azur-promilia/places/",8,480,Kind::Profiles},
+    {"piglife","azur-promilia/rewards/",30,480,Kind::Profiles},
+    {"piglife","azur-promilia/pools/",4,480,Kind::Profiles},
+    {"piglife","azur-promilia/requirements/",17,480,Kind::Profiles},
+    {"piglife","azur-promilia/banners/",3,480,Kind::Profiles},
+    {"piglife","azur-promilia/encounters/",16,480,Kind::Profiles},
+    {"piglife","azur-promilia/extras/",4,480,Kind::Profiles},
+    {"piglife","azur-promilia/styles/",17,480,Kind::Profiles},
+    {"piglife","azur-promilia/bundles/",11,480,Kind::Profiles},
+    {"piglife","azur-promilia/events/",9,480,Kind::Profiles},
+    {"piglife","azur-promilia/updates/",12,480,Kind::Profiles},
+    {"eog","games/azur-promilia/characters/",19,480,Kind::Profiles},
+    {"eog","games/azur-promilia/kibo/",1,480,Kind::Profiles},
+    {"eog","games/azur-promilia/teams/",7,480,Kind::Profiles},
+    {"eog","games/azur-promilia/tier-lists/",1,480,Kind::Profiles},
+    {"eog","games/azur-promilia/homestead/",1,480,Kind::Profiles},
+    {"eog","games/azur-promilia/gacha/",1,480,Kind::Profiles},
+    {"eog","games/azur-promilia/mechanics/",1,480,Kind::Profiles},
+    {"eog","games/azur-promilia/endgame/",1,480,Kind::Profiles},
+    {"kibosoku","db/characters/",19,480,Kind::Profiles},
+    {"kibosoku","db/kibo/",175,480,Kind::Profiles},
 };
 
 inline constexpr const Site* Find(View key) {
@@ -343,7 +377,19 @@ struct Note {
     Text image{};
     bool operator==(const Note&) const = default;
 };
+// Stage costs belong to one publisher edition. Numeric keys are those of
+// its public materials directory, never player IDs. Display names are not keys.
+struct Training {
+    using Cost=std::array<int,4>; // stage, material, gifts (incl. nodes), promotion
+    std::map<int,Text> items;
+    std::map<Text,std::vector<Cost>,std::less<>> routes;
+    bool operator==(const Training&) const = default;
+};
+inline bool Curriculum(const Feed& feed) {
+    return feed.site=="ale" && feed.path.ends_with("/character-progression-lookup");
+}
 struct Edition {
+    Training training;
     std::vector<Page> pages;
     std::map<Text,Note,std::less<>> notes;
     std::int64_t changed{};
