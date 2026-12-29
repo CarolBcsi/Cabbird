@@ -2,6 +2,7 @@
 
 #include "web/catalog.hpp"
 #include "web/atlas_planner.hpp"
+#include "web/atlas_explore_filter.hpp"
 
 #include <array>
 #include <cstdint>
@@ -46,6 +47,7 @@ struct Filter {
     std::string book, edition, collection, reference;
     std::string site, topic, original;
     web::planner::Model plan;
+    web::explore::Choice survey;
     bool dexGuides{}; // Supplementary traditional Chinese edition of the public guides.
     int studyFrom{},studyTo{},studyEarned{};
     int achievementPoints{-1}; // optional comparison against published milestones

@@ -4,6 +4,7 @@ namespace {
 namespace library=web::library;
 namespace strategy=web::tactics;
 namespace readings=web::sources;
+namespace maps=web::explore;
 namespace journey=web::journey;
 using web::Directory;
 
@@ -53,6 +54,7 @@ struct AtlasView {
         if (key=="guides") return say("攻略","攻略","攻略");
         if (key=="sources") return say("资料站","資料站","資料室");
         if (key=="news") return say("动态","動態","お知らせ");
+        if (key=="map") return say("互动地图","互動地圖","マップ");
         if (key=="tools") return say("工具","工具","ツール");
         return say("综合搜索","綜合搜尋","横断検索");
     }
@@ -76,7 +78,7 @@ struct AtlasView {
     static constexpr std::array sections{"kibo","hero","team","build","anima","blessing",
                                           "egg","factor","gear","study","talent",
                                           "home","work","farm","food","trade","ranch",
-                                          "field","item","stage","achieve","reading","codes","tools","guides","sources","all"};
+                                          "field","item","stage","achieve","reading","codes","map","tools","guides","sources","all"};
     Bookmarks Neighbors() const {
         const auto index=std::find(sections.begin(),sections.end(),f.book)-sections.begin();
         auto page=[&](std::size_t position) {
@@ -139,7 +141,7 @@ struct AtlasView {
             TranslateAtlas(next,library::languages[i]);
             out+=Choice(AtlasUrl(next,f.book,next.entry,true),titles[i],i==lang);
         }
-        if (f.book=="tools") return out+"</div></div>";
+        if (f.book=="tools" || f.book=="map") return out+"</div></div>";
         auto hint=Strategy() ? say("角色、奇波或作者","角色、奇波或作者","キャラ・キボ・出典") :
             f.book=="sources" ? say("资料站、名称、编号或原文关键词","資料站、名稱、編號或原文關鍵字","サイト・名前・番号・キーワード") :
             f.book=="guides" ? say("主题、作者或资料站","主題、作者或資料站","テーマ・作者・サイト") :
@@ -349,5 +351,6 @@ struct AtlasView {
 #include "atlas_journey_view.inc"
 #include "atlas_reading.inc"
 #include "atlas_tools.inc"
+#include "atlas_explore_view.inc"
 #include "atlas_sources_view.inc"
 #include "atlas_content.inc"

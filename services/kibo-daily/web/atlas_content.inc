@@ -3,6 +3,7 @@
         if (Strategy()) return Strategies();
         if (journey::Supports(f.book)) return Journeys(f.book);
         if (f.book=="field") return Fields();
+        if (f.book=="map") return Explore();
         if (f.book=="codes") return web::codes::Render(data.codes,f.region,language,f.q);
         if (f.book=="sources") return SourceRoom();
         if (f.book=="tools") return Tools();
@@ -43,7 +44,7 @@
 
     string Render() const {
         auto view=Masthead(f,false)+"<section id=view class=atlas>"+Menu()+"<div id=entries>";
-        if (!Strategy() && (f.entry || !f.reference.empty())) {
+        if (f.book!="map" && !Strategy() && (f.entry || !f.reference.empty())) {
             view+=ReturnPath();
         }
         view+=Content()+RelatedSources()+"</div>";

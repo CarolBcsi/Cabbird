@@ -8,6 +8,7 @@
 #include "styles.hpp"
 #include "directory.hpp"
 #include "atlas_sources_match.hpp"
+#include "atlas_explore_path.hpp"
 #include "symbols.hpp"
 #include "figures.hpp"
 
@@ -425,6 +426,18 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
     if (f.period!=7) url+="&amp;period="+to_string(f.period);
     if (!f.day.empty()) url+="&amp;day="+Encode(f.day);
     if (f.demo) url+="&amp;demo=1";
+    if (keep && book=="map" && f.book==book) {
+        auto& s=f.survey;
+        if (!s.base.empty()) url+="&amp;base="+Encode(s.base);
+        if (!s.layer.empty()) url+="&amp;layer="+Encode(s.layer);
+        if (!s.kind.empty()) url+="&amp;marker="+Encode(s.kind);
+        if (!s.when.empty()) url+="&amp;when="+Encode(s.when);
+        if (!s.tile.empty()) url+="&amp;tile="+Encode(s.tile);
+        if (s.plane) url+="&amp;plane="+to_string(s.plane);
+        if (s.area) url+="&amp;area="+to_string(s.area);
+        if (s.route) url+="&amp;route=1";
+        if (s.route && s.start) url+="&amp;start="+to_string(s.start);
+    }
     if (keep && book==f.book && book=="tools" && !f.plan.mode.empty()) {
         url+="&amp;calc="+Encode(f.plan.mode);
         if (f.plan.calculated) for (std::size_t i=0;i<web::planner::budget.size();++i)

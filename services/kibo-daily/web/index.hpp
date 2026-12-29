@@ -352,18 +352,23 @@ class Index {
     void Update(std::stop_token stop) {
         auto reading=Clock::from_time_t(sources::Next(current_->sources));
         auto revisions=Clock::now()+std::chrono::minutes{30};
+        std::array<Clock::time_point,2> atlasDue{};
+        for (std::size_t i=0;i<2;++i)
+            if (auto& s=current_->maps.editions[i]) atlasDue[i]=Clock::from_time_t(s->fetched)+Hours{4};
         std::unique_lock lock(mutex_);
         while (!stop.stop_requested()) {
             auto ready=[&]{return requested_ || newsRequested_ || codesRequested_ || fieldRequested_ || detailsRequested_;};
             if (!ready()) {
-                event_.wait_until(lock,stop,std::min({reading,revisions,next_,newsNext_,codesNext_}),ready);
+                event_.wait_until(lock,stop,std::min({reading,revisions,next_,newsNext_,codesNext_,atlasDue[0],atlasDue[1]}),ready);
                 if (stop.stop_requested()) break;
             }
             const auto now=Clock::now();
             Schedule(now,true,true);
-            const bool links=!ready() && now>=reading;
-            const bool tables=!ready() && !links && now>=revisions;
-            if (!ready() && !links && !tables) continue;
+            const auto lang=std::size_t(atlasDue[1]<=atlasDue[0]);
+            const bool maps=!ready() && now>=atlasDue[lang];
+            const bool links=!ready() && !maps && now>=reading;
+            const bool tables=!ready() && !links && !maps && now>=revisions;
+            if (!ready() && !links && !tables && !maps) continue;
             const bool news=newsRequested_;
             const bool gifts=codesRequested_;
             codesRequested_=false;
@@ -379,6 +384,18 @@ class Index {
             if (tables || full) revisions=now+std::chrono::minutes{30};
             try {
                 auto next = std::make_shared<Directory>(*previous);
+                if (maps) {
+                    atlasDue[lang]=now+std::chrono::minutes{30};
+                    constexpr std::array addresses{"https://promilia.ennead.cc/map","https://promilia.ennead.cc/ja/map"};
+                    auto raw=Fetch(addresses[lang],14000,5*1024*1024);
+                    if (stop.stop_requested()) return;
+                    if (explore::read::Update(next->maps,lang,raw,Clock::to_time_t(Clock::now()))) {
+                        atlasDue[lang]=now+Hours{4};
+                        const auto& sheet=*next->maps.editions[lang];
+                        std::cerr<<"Field map "<<(lang?"ja":"en")<<": "<<sheet.pins.size()<<" entries, JP "<<sheet.version<<".\n";
+                    } else std::cerr<<"Field map unavailable, keeping previous publication.\n";
+                    atlasDue[1-lang]=std::max(atlasDue[1-lang],Clock::now()+std::chrono::seconds{2});
+                }
                 if (links) reading=ReadSources(*next,stop);
                 if (tables) {
                     for (const bool jp:{true,false}) {
@@ -433,17 +450,17 @@ class Index {
                     };
                     RefreshCatalog(*next,catalogFetch,stop,checkpoint);
                     checked_=Clock::now();
-                } else if (!gifts && !details && !tables && !links) {
+                } else if (!gifts && !details && !tables && !links && !maps) {
                     RefreshField(*next,Fetch,stop);
                 }
                 if (stop.stop_requested()) return;
                 if (full || details || (tables && next->revisions!=previous->revisions))
                     sources::Connect(*next);
-                if (!links && (!tables || next->revisions!=previous->revisions ||
+                if (!links && (!maps || next->maps.editions!=previous->maps.editions) && (!tables || next->revisions!=previous->revisions ||
                     MissingDetails(*next,false)!=MissingDetails(*previous,false) ||
                     MissingDetails(*next,true)!=MissingDetails(*previous,true))) Save(*next);
                 std::lock_guard guard(mutex_);
-                if (!gifts && !news && !links && !tables) fieldNext_=Clock::now()+std::chrono::minutes{10};
+                if (!gifts && !news && !links && !tables && !maps) fieldNext_=Clock::now()+std::chrono::minutes{10};
                 current_ = std::move(next);
             } catch (const std::exception&) {
                 std::cerr << "Public directory refresh unavailable.\\n";

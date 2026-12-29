@@ -134,7 +134,7 @@
         else if (any({"equipment","gear","装备","裝備","装備"})) tools.book="gear";
         else if (any({"trade","sell-","售卖","售价"})) tools.book="trade";
         else if (any({"growth","经验","經驗","レベル","level","exp-calculator"})) tools.book="study";
-        if (group==Exploration) tools.book="field";
+        if (group==Exploration) tools.book=any({"map","地図","地图","地圖"})?"map":"field";
         if (auto* subject=d.source ? d.source->object : nullptr) {
             tools.book=subject->book;
             if (subject->book=="reading") {

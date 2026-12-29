@@ -106,6 +106,12 @@ inline void Stylesheet(const httplib::Request& req, httplib::Response& res) {
     Asset(req,res,StyleRevision(),styles,compressed,"text/css; charset=utf-8");
 }
 
+inline void MapMotion(const httplib::Request& req, httplib::Response& res) {
+    if (MapAsset().empty()) { res.status=404; return; }
+    static const auto compressed=Gzip(MapAsset(),Z_BEST_COMPRESSION);
+    Asset(req,res,MapRevision(),MapAsset(),compressed,"text/javascript; charset=utf-8");
+}
+
 inline void Motion(const httplib::Request& req, httplib::Response& res) {
     if (MotionAsset().empty()) { res.status=404; return; }
     static const auto compressed=Gzip(MotionAsset(),Z_BEST_COMPRESSION);

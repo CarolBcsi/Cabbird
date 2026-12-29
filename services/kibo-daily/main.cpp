@@ -296,6 +296,7 @@ int Run() {
 
     server.Get("/assets/kibo.css", web::Stylesheet);
     server.Get("/assets/motion.js", web::Motion);
+    server.Get("/assets/map.js", web::MapMotion);
 #ifdef KIBO_WITH_GUIDES
     if (directory) {
         server.Get(R"(/covers/([0-9]+)-([0-9]+-[0-9]+)\.webp)", [&](const Request& req, Response& res) {
@@ -383,6 +384,34 @@ int Run() {
     server.Get("/notices",noticePage);
     server.Get("/atlas", [&](const Request& req, Response& res) {
         auto params = req.params;
+        web::explore::Choice survey;
+        if (req.get_param_value("book")=="map") {
+            using namespace web::explore;
+            auto take=[&](const char* key) {
+                if (params.count(key)>1) throw InvalidRequest{};
+                params.erase(key);
+                return req.get_param_value(key);
+            };
+            auto number=[&](const char* key) {
+                auto field=take(key);
+                return field.empty()?0:ParseNumber(field,0,999999999);
+            };
+            survey.plane=number("plane");survey.area=number("area");survey.start=number("start");
+            survey.base=take("base");survey.layer=take("layer");survey.kind=take("marker");
+            survey.when=take("when");survey.tile=take("tile");
+            const auto route=take("route");
+            if ((!route.empty() && route!="0" && route!="1") ||
+                (!survey.base.empty() && survey.base!="cn" && survey.base!="jp") ||
+                (!survey.layer.empty() && std::find(layers.begin(),layers.end(),survey.layer)==layers.end()) ||
+                (!survey.when.empty() && std::find(windows.begin(),windows.end(),survey.when)==windows.end()) ||
+                survey.tile.size()>4 || survey.tile.find_first_not_of("0123456789abcdef")!=std::string::npos ||
+                survey.kind.size()>48 ||
+                survey.kind.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-")!=std::string::npos)
+                throw InvalidRequest{};
+            survey.route=route=="1";
+            if ((survey.start && !survey.route) || req.has_param("list") || req.has_param("ref") ||
+                (req.has_param("entry") && (survey.layer!="kibo" && survey.layer!="item" && survey.layer!="egg" && survey.layer!="place"))) throw InvalidRequest{};
+        }
         web::planner::Model plan;
         if (req.get_param_value("book")=="tools") {
             plan.mode=req.get_param_value("calc");
@@ -415,7 +444,7 @@ int Run() {
         const auto reference = req.get_param_value("ref");
         const auto entry = params.count("entry") ? ParseNumber(req.get_param_value("entry"), 1, 999999999) : 0;
         static constexpr std::array books{"kibo","hero","anima","egg","talent","factor","item","gear",
-                                          "codes","guides","sources","tools","all","achieve","field","team","build","home",
+                                          "codes","guides","sources","tools","all","achieve","field","map","team","build","home",
                                           "stage","food","reading","blessing","trade","ranch","farm","work","study"};
         if (std::find(books.begin(), books.end(), book) == books.end() ||
             (!edition.empty() && edition != "zh-CN" && edition != "zh-TW" &&
@@ -500,6 +529,7 @@ int Run() {
         f.collection = collection;
         f.site=site;f.topic=topic;f.original=original;
         f.plan=plan;
+        f.survey=std::move(survey);
         f.reference = reference;
         if (!params.count("period")) f.period = 7;
         f.artOrigin = origin;

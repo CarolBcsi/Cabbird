@@ -526,3 +526,11 @@ docker run --rm -p 127.0.0.1:10000:10000 \
 ### 限定观测预算
 
 打开 `/atlas?region=jp&edition=zh-CN&book=tools`，或从抽卡日报、角色及灵子详情进入。按 [AzuPro Hub](https://azuprohub.com/zh-cn/guides/minamoto-chiyo-pulls/)、[PromiliaDex](https://promiliadex.com/ja/guides/gacha-pity-explained/) 和 [Azur Promilia Codes](https://azurpromilia.codes/tools/pity-calculator) 的公开说明给出可调整初值。按目标数乘每份上限，扣除本轮累计和对应池专用票，再合并需要共用资源的抽数。可用量只加一次当前持有和剩余天数内的收入。结果是所填条件下到上限的预算，不计提前获得、临时活动或额外票。表单使用查询参数，分享链接前请留意其中的输入值。
+
+### 互动地图
+
+`/atlas?region=jp&edition=zh-CN&book=map` 提供两套可单独选择的点位。日服版从 [Ennead 日文地图](https://promilia.ennead.cc/ja/map) 和 [英文地图](https://promilia.ennead.cc/map) 核对公开的地图层、出没、采集、原蛋、宝箱、探索和设施，每四小时检查一次，分别保留可用快照。标注可能含条件、游走与推定候选。底图按资料页来源加载。国服版沿用 [APC 公开坐标](https://github.com/X-Zero-L/AzurPromiliaData) 及各地图的方向、范围，原始坐标可从地点清单查看。地图资料的选版不影响日报服区。切换来源时不合计两套数量。
+
+先选地图、类别、区域或搜索对象，密集区域点网格逐层查看。单处可有多条标注。引线的一端在原始位置，移动后的编号仅用于阅读。在明细里选一个起点，按同层平面距离逐步连接近邻。路线不代表实际道路，无法判断高差、障碍、已领取状态或玩家实时位置。攻略中的道具、原蛋和奇波可回到图鉴或相应社区日报。
+
+`web/map.js` 仅随互动地图加载，辅助拖动、缩放、全屏及勾选外观。默认不保存，只有开启“本机记住”才由当前浏览器存储淡化标记的显示偏好，关闭该开关清除本站相关偏好。服务端不接收勾选或指针数据。没有脚本也可使用分区、筛选、编号、路线及详情链接。

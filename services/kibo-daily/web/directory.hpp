@@ -4,6 +4,7 @@
 #include "atlas_heroes.hpp"
 #include "atlas_honors.hpp"
 #include "atlas_world.hpp"
+#include "atlas_explore.hpp"
 #include "atlas_tactics.hpp"
 #include "atlas_journey.hpp"
 #include "atlas_workshop.hpp"
@@ -83,6 +84,7 @@ struct Directory {
     library::Book library;
     growth::Book growth;
     world::Book world;
+    explore::Book maps;
     honors::Book honors;
     tactics::Book tactics;
     journey::Book journey;

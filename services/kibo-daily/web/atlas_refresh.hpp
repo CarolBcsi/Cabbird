@@ -2,6 +2,7 @@
 
 #include "guide.hpp"
 #include "atlas_projection.hpp"
+#include "atlas_explore_read.hpp"
 #include "atlas_tactics_read.hpp"
 #include "atlas_journey_read.hpp"
 #include "atlas_workshop_read.hpp"
@@ -18,6 +19,7 @@ inline void SaveCatalog(Value& cache,const Directory& d) {
     cache["library"]=library::Save(d.library);
     cache["growth"]=growth::Save(d.growth);
     cache["field"]=world::Save(d.world);
+    cache["maps"]=explore::Save(d.maps);
     cache["honors"]=honors::Save(d.honors);
     cache["tactics"]=tactics::Save(d.tactics);
     cache["journey"]=journey::Save(d.journey);
@@ -35,6 +37,7 @@ inline bool RestoreCatalog(Directory& d,const Value& cache) {
     const bool plans=cache.contains("tactics") && tactics::Restore(d.tactics,cache.at("tactics"));
     if (cache.contains("hub")) workshop::read::Restore(d.workshop,d.library,cache.at("hub"));
     const bool paths=cache.contains("journey") && journey::Restore(d.journey,cache.at("journey"),codes::detail::Now());
+    if (cache.contains("maps")) explore::Restore(d.maps,cache.at("maps"),codes::detail::Now());
     const bool spots=cache.contains("field") && world::Restore(d.world,cache.at("field"));
     if (!growths || !d.growth.volumes[0] || !d.growth.volumes[1] || !books || !pets || !cast || !d.pets.cn || !d.pets.jp || !d.heroes.cn || !d.heroes.jp) return false;
     try {

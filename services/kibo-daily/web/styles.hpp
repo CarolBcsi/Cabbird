@@ -4331,6 +4331,19 @@ inline const std::string& MotionAsset() {
     return source;
 }
 
+inline const std::string& MapAsset() {
+    static const auto source=[] {
+        std::ifstream input("web/map.js",std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>());
+    }();
+    return source;
+}
+
+inline const std::string& MapRevision() {
+    static const auto revision=Revision(MapAsset());
+    return revision;
+}
+
 inline const std::string& MotionRevision() {
     static const auto revision=Revision(MotionAsset());
     return revision;

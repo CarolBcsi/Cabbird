@@ -59,11 +59,13 @@
         return AtlasUrl(next,"field",id,true);
     }
     string Locate(string_view section,int id) const {
-        if (!data.world || !id) return {};
+        if (!id) return {};
+        auto links=MapLinks(section,id);
+        if (!data.world) return links;
         auto& items=Spots(section);
         auto it=items.find(id);
-        if (it==items.end()) return {};
-        return Choice(FieldURL(section,id),Icon(Glyph::Compass)+
+        if (it==items.end()) return links;
+        return links+Choice(FieldURL(section,id),Icon(Glyph::Compass)+
             say("地图位置","地圖位置","マップ")+" · "+to_string(it->second.size()),false);
     }
     string PlaceTitle(string_view section,int id) const {
@@ -231,7 +233,8 @@
                 say("星原档案室 · 互动地图","星原檔案室 · 互動地圖","星原資料室 · マップ")+" ↗")+"</div>";
         string section=f.collection.empty()?"kibo":f.collection;
         const auto& sites=Spots(section);
-        string out="<div class=atlas-locale><div>";
+        string out="<div class=atlas-locale><div>"+(f.entry?MapLinks(section,f.entry):
+            Choice(MapTarget(),Icon(Glyph::Compass)+Label("map")+" →",false));
         for (auto key:{"kibo","egg","item","place"}) {
             auto title=key==string_view("place") ? WhereKind(web::world::Landmark) :
                 key==string_view("item") ? WhereKind(web::world::Gather) : Label(key);
