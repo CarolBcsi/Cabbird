@@ -40,6 +40,9 @@ struct Filter {
     std::shared_ptr<const web::Directory> directory{}; // optional display labels, never persisted with reports
     bool demo{}; // an independently provisioned, synthetic catalog
     bool hasDemo{};
+    // Directory filter fields apply only to the catalog route.
+    std::string book, edition, collection, reference;
+    int entry{};
     bool notices{}; // Community bulletin page, never an observation source.
     std::string language{"zh-CN"};
     std::string theme; // Presentation only, empty follows the system.
@@ -288,6 +291,7 @@ std::string RenderNotices(const Filter& f,const NoticeStats& data);
 std::string RenderFront(Filter filter, const FrontPage& data);
 std::string RenderNews(const Filter& f);
 
+std::string RenderAtlas(const Filter& f);
 std::string RenderPage(const Stats& stats);
 
 } // namespace kibo

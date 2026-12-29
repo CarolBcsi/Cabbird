@@ -387,6 +387,53 @@ int Run() {
         }
     };
     server.Get("/notices",noticePage);
+    server.Get("/atlas", [&](const Request& req, Response& res) {
+        auto params = req.params;
+        for (const auto& [name, value] : params) {
+            if (params.count(name) != 1 || (name != "book" && name != "entry" && name != "edition" &&
+                name != "list" && name != "ref" &&
+                name != "region" && name != "theme" && name != "lang" && name != "page" && name != "q"))
+                throw InvalidRequest{};
+        }
+        const auto book = params.count("book") ? req.get_param_value("book") : std::string("kibo");
+        const auto edition = req.get_param_value("edition");
+        const auto collection = req.get_param_value("list");
+        const auto reference = req.get_param_value("ref");
+        const auto entry = params.count("entry") ? ParseNumber(req.get_param_value("entry"), 1, 999999999) : 0;
+        static constexpr std::array books{"kibo","hero","anima","egg","talent","factor","item","gear",
+                                          "codes","guides","all","achieve"};
+        if (std::find(books.begin(), books.end(), book) == books.end() ||
+            (!edition.empty() && edition != "zh-CN" && edition != "zh-TW" &&
+             edition != "ja-JP" && edition != "en-US")) throw InvalidRequest{};
+        if ((!collection.empty() && collection!="wiki" && collection!="guide" && collection!="table") ||
+            (!reference.empty() && (entry || (collection!="wiki" && collection!="guide"))) ||
+            reference.size()>160 || std::any_of(reference.begin(),reference.end(),
+                [](unsigned char c){return c<32 || c==127 || c=='<' || c=='>'; })) throw InvalidRequest{};
+        if (!reference.empty()) {
+            try { (void)Json(reference).dump(); }
+            catch (const Json::exception&) { throw InvalidRequest{}; }
+        }
+        params.erase("list");
+        params.erase("ref");
+        params.erase("book");
+        params.erase("entry");
+        params.erase("edition");
+        auto f = ParseFilter(params, true);
+        f.book = book;
+        f.entry = entry;
+        f.edition = edition;
+        f.collection = collection;
+        f.reference = reference;
+        f.period = 7;
+        f.artOrigin = origin;
+        f.hasArt = hasArt;
+#ifdef KIBO_WITH_GUIDES
+        if (directory) f.directory = directory->ForPage(false, f.book == "codes");
+#endif
+        res.set_header("Content-Security-Policy", pagePolicy);
+        res.set_header("Referrer-Policy", "no-referrer");
+        web::Report(req, res, f.q.empty() && f.reference.empty(), RenderAtlas(f), "text/html; charset=utf-8");
+    });
     server.Get("/v2/notices",noticePage);
     auto dashboard = [&](const Request& req, Response& res) {
         const bool page = req.path != "/v2/stats";

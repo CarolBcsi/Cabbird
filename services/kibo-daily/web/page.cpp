@@ -415,6 +415,29 @@ string TopicCaption(const Words& say, int source) {
         "查看特殊奇波的遇見、捕捉和再刷紀錄","特殊キボの遭遇・捕獲・再出現を確認");
 }
 
+string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool keep = false) {
+    auto url = "/atlas?region=" + Encode(f.region) + "&amp;book=" + Encode(book);
+    if (id > 0) url += "&amp;entry=" + to_string(id);
+    if (!f.edition.empty()) url += "&amp;edition=" + Encode(f.edition);
+    if (f.language != "zh-CN") url += "&amp;lang=" + Encode(f.language);
+    if (!f.theme.empty()) url += "&amp;theme=" + Encode(f.theme);
+    if (keep && book==f.book && !f.collection.empty()) url += "&amp;list=" + Encode(f.collection);
+    if (keep && book==f.book && !id && !f.reference.empty()) url += "&amp;ref=" + Encode(f.reference);
+    if (keep && !f.q.empty()) url += "&amp;q=" + Encode(f.q);
+    if (keep && f.page > 1) url += "&amp;page=" + to_string(f.page);
+    return url + (id || (keep && !f.reference.empty()) ? "#entries" : "#view");
+}
+
+string AtlasTitle(const Words& say) {
+    return say("攻略图鉴","攻略圖鑑","攻略図鑑");
+}
+
+string AtlasAction(const Filter& f,string_view book,int id) {
+    const Words say{f};
+    return "<a class=atlas-action href=\""+AtlasUrl(f,book,id)+"\">"+Icon(Glyph::BookOpen)+
+        say("图鉴","圖鑑","図鑑")+"</a>";
+}
+
 string NoticesUrl(Filter f) {
     f.demo=false;
     return "/notices"+FrontUrl(f).substr(1);
@@ -736,7 +759,7 @@ string EditionUrl(const Filter& f, int page) {
 
 string NavBar(const Filter& f, bool home, bool news) {
     const Words say{f};
-    auto self=[&](const Filter& next) { return f.notices ? NoticesUrl(next) : news ? NewsUrl(next) : home ? EditionUrl(next,f.page) : Url(next); };
+    auto self=[&](const Filter& next) { return !f.book.empty() ? AtlasUrl(next,next.book,next.entry,true) : f.notices ? NoticesUrl(next) : news ? NewsUrl(next) : home ? EditionUrl(next,f.page) : Url(next); };
     auto link=[](const string& url,const string& label,bool current=false) {
         return "<a href=\""+url+"\""+(current ? " aria-current=page" : "")+">"+label+"</a>";
     };
@@ -759,6 +782,7 @@ string NavBar(const Filter& f, bool home, bool news) {
         if (!current && f.directory) {
             auto caption=icon==Glyph::House ? say("观测日历与本期日报","觀測日曆與本期日報","観測カレンダーと日報") :
                 icon==Glyph::Megaphone ? say("活动、影像与版本动态","活動、影片與版本動態","イベント・動画・更新情報") :
+                icon==Glyph::BookOpen ? say("查奇波、角色与兑换码","查奇波、角色與兌換碼","キボ・キャラ・コードを探す") :
                 source==14 ? say("社区报告与通知时段","社群報告與通知時段","コミュニティ報告と通知時間帯") : Headline(say,source);
             preview="<i class=nav-proof aria-hidden=true style=\"--proof:url('"+string(Illustration(source))+"')\">"+
                 caption+"</i>";
@@ -768,7 +792,7 @@ string NavBar(const Filter& f, bool home, bool news) {
     };
     out+=menu(home ? "#view"s : FrontUrl(f),say("首页","首頁","ホーム"),Glyph::House,home);
     for (int source : {3,-5,12,13}) {
-        const bool active=!home && !news && !f.notices && string_view(TopicPath(f.source))==TopicPath(source);
+        const bool active=!home && !news && !f.notices && f.book.empty() && string_view(TopicPath(f.source))==TopicPath(source);
         auto next=TopicFilter(f,source);
         if (home) next.day.clear();
         const auto label=source==3 ? say("野外奇波","野外奇波","野外") :
@@ -777,6 +801,7 @@ string NavBar(const Filter& f, bool home, bool news) {
         out+=menu(Url(active ? f : next),label,source==3 ? Glyph::PawPrint : source==-5 ? Glyph::Egg :
                   source==12 ? Glyph::Sparkles : Glyph::Gem,active);
     }
+    out+=menu(AtlasUrl(f),AtlasTitle(say),Glyph::BookOpen,!f.book.empty());
     out+=menu(NewsUrl(f),BulletinTitle(say),Glyph::Megaphone,news);
     if (!f.demo) out+=menu(NoticesUrl(f),NoticeTitle(say),Glyph::Radio,f.notices);
     out+="</div></div><div id=nav-right class=utilities><details class=language><summary aria-label=\""+
@@ -812,7 +837,7 @@ string NavBar(const Filter& f, bool home, bool news) {
 
 string Masthead(const Filter& f, bool home, bool news = false) {
     const Words say{f};
-    const string section = f.notices ? NoticeTitle(say) : news ? BulletinTitle(say) : home ? say("总览","總覽","ホーム") : Scope(f);
+    const string section = !f.book.empty() ? AtlasTitle(say) : f.notices ? NoticeTitle(say) : news ? BulletinTitle(say) : home ? say("总览","總覽","ホーム") : Scope(f);
     string out = R"html(<!doctype html>
 <html lang=")html" + f.language + "\" data-theme=\""+(f.theme.empty() ? "auto"s : f.theme)+R"html("><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -839,7 +864,7 @@ string Masthead(const Filter& f, bool home, bool news = false) {
             "nono-wriggle.webp');--valley:url('"+root+"sprout-valley-scenery.webp');";
         out+="\"";
     }
-    out += " class=\"" + string(f.directory ? "illustrated " : "") + (news ? "articles"s : home ? (f.page==2 ? "front second"s : "front"s) : f.notices ? "article notices"s : "article "s+string(TopicPath(f.source)+1)) +
+    out += " class=\"" + string(f.directory ? "illustrated " : "") + (news ? "articles"s : home ? (f.page==2 ? "front second"s : "front"s) : !f.book.empty() ? "article guidebook"s : f.notices ? "article notices"s : "article "s+string(TopicPath(f.source)+1)) +
            (f.demo ? " example" : "") + "\">";
     out+="<a class=skip href=#view>"+say("跳到内容","跳到內容","本文へ")+"</a>"
         "<input id=wide class=sr type=checkbox aria-label=\""+say("宽屏阅读","寬螢幕閱讀","ワイド表示")+
@@ -853,7 +878,7 @@ string Masthead(const Filter& f, bool home, bool news = false) {
         Icon(Glyph::Menu)+"</summary><div>"+
         shortcut(FrontUrl(f)+"#view",Glyph::House,say("首页","首頁","ホーム"))+
         shortcut(EditionUrl(f,2)+"#archive",Glyph::CalendarDays,say("日历","日曆","カレンダー"))+
-        shortcut(Url(TopicFilter(f,3),"species"),Glyph::PawPrint,say("图鉴","圖鑑","図鑑"))+
+        shortcut(AtlasUrl(f),Glyph::PawPrint,say("图鉴","圖鑑","図鑑"))+
         shortcut(NewsUrl(f)+"#films",Glyph::Film,say("影像","影片","動画"))+
         "</div></details></div>";
     if (f.demo) out += "<div class=demo-label>"+
@@ -868,14 +893,14 @@ string Masthead(const Filter& f, bool home, bool news = false) {
         return out;
     }
     const int source=f.notices ? 14 : news ? 0 : f.source;
-    const auto name=f.notices ? NoticeTitle(say) : news ? BulletinTitle(say) : TopicTitle(say,source);
-    const auto title=f.notices ? say("社区封禁报告","社群封禁報告","アカウント利用停止の集計") :
+    const auto name=!f.book.empty() ? AtlasTitle(say) : f.notices ? NoticeTitle(say) : news ? BulletinTitle(say) : TopicTitle(say,source);
+    const auto title=!f.book.empty() ? say("星原图鉴与攻略","星原圖鑑與攻略","星原図鑑と攻略") : f.notices ? say("社区封禁报告","社群封禁報告","アカウント利用停止の集計") :
         news ? say("版本动态、活动与开发报告","版本動態、活動與開發報告","アップデート・イベント・開発便り") :
         source==3 || source==-5 || source==9 || IsRewardSource(source) ? Headline(say,source) : Scope(f);
     const auto scene=f.directory ? ";--chapter-image:url('"+string(Illustration(source))+"')" : ""s;
     out+="<div id=body-wrap class=post style=\"--efu-main:"+Palette(source)+scene+
         "\"><header id=page-header class=post-bg>"+NavBar(f,false,news);
-    const auto glyph=f.notices ? Glyph::Radio : news ? Glyph::Megaphone : IsHatchSource(source) ? Glyph::Egg :
+    const auto glyph=!f.book.empty() ? Glyph::BookOpen : f.notices ? Glyph::Radio : news ? Glyph::Megaphone : IsHatchSource(source) ? Glyph::Egg :
         source==12 ? Glyph::Sparkles : source==13 ? Glyph::Gem : Glyph::PawPrint;
     out+="<div class=chapter-art aria-hidden=true>";
     if (f.directory) out+="<img id=post-cover alt=\"\" fetchpriority=high src=\""+string(Illustration(source))+"\">";
@@ -883,9 +908,9 @@ string Masthead(const Filter& f, bool home, bool news = false) {
         "<div class=crumbs><a href=\""+FrontUrl(f)+"#view\">"+Icon(Glyph::Compass)+
         SiteName(say)+"</a>"+Icon(Glyph::ArrowRight)+"<span>"+Icon(glyph)+name+"</span></div>"
         "<h1>"+title+"</h1><div class=chapter-meta><span>"+Icon(Glyph::MapPin)+Realm(f)+"</span>";
-    if (!news) out+="<span class=post-meta-date>"+Icon(Glyph::CalendarDays)+Range(f)+"</span>";
+    if (!news && f.book.empty()) out+="<span class=post-meta-date>"+Icon(Glyph::CalendarDays)+Range(f)+"</span>";
     out+="<a class=to-story href=#view>"+Icon(Glyph::ChevronDown)+
-        (news ? BulletinTitle(say) : say("选择统计范围","選擇統計範圍","集計範囲"))+
+        (!f.book.empty() ? AtlasTitle(say) : news ? BulletinTitle(say) : say("选择统计范围","選擇統計範圍","集計範囲"))+
         "</a></div></div>"+Tide()+"</header>";
     return out+"<main class=layout id=content-inner><div id=post><article class=\"post-content article-container\">"
                "<div class=report-data>";
@@ -902,7 +927,7 @@ string ProfileCard(const Filter& f) {
         "</div><div class=bottom-group><div class=left><div class=name>"+SiteName(say)+"</div><div class=desc>"+
         say("蓝色星原玩家观测站","藍色星原玩家觀測站","キボの観測日記")+"</div></div>"
         "<div class=\"social-icons is-center\"><a class=social-icon aria-label=\""+
-        say("物种图鉴","物種圖鑑","キボ図鑑")+"\" href=\""+Url(TopicFilter(f,3),"species")+"\">"+
+        say("物种图鉴","物種圖鑑","キボ図鑑")+"\" href=\""+AtlasUrl(f)+"\">"+
         Icon(Glyph::PawPrint)+"</a></div></div></div></div>";
 }
 
@@ -925,6 +950,7 @@ string Footer(const Filter& f, bool data) {
     group(SiteName(say));
     item(FrontUrl(f)+"#view",say("全部专题","全部專題","テーマ一覧"));
     item(EditionUrl(f,2)+"#archive",say("观测日历","觀測日曆","観測カレンダー"));
+    item(AtlasUrl(f),AtlasTitle(say));
     if (!f.demo) item(NoticesUrl(f),NoticeTitle(say));
     item(FrontUrl(f)+"#about",say("统计说明","統計說明","集計方法"));
     out+="</div>";
@@ -965,6 +991,11 @@ string Contents(const Filter& f, bool news, bool hasResults) {
     string out;
     out += "<nav class=chapters aria-label=\""+say("本页目录","本頁目錄","目次")+
            "\"><a href=#view>"+(news ? BulletinTitle(say) : say("筛选","篩選","絞り込み"))+"</a>";
+    if (!f.book.empty()) {
+        out += "<a href=#entries>" + AtlasTitle(say) + "</a><a href=#sources>" +
+            say("资料来源","資料來源","資料の出典") + "</a></nav>";
+        return out;
+    }
     if (f.notices) {
         if (hasResults) out+="<a href=#timing>"+say("收到通知","收到通知","通知の時間帯")+
             "</a><a href=#duration>"+say("期限与理由","期限與理由","期間と理由")+
@@ -1023,7 +1054,7 @@ string ArticleEnd(const Filter& f, bool news=false, bool hasResults=false) {
         "</nav></div><aside id=aside-content class=aside-content>"+ProfileCard(f)+
         "<div class=sticky_layout><div class=card-widget id=card-toc><div class=item-headline>"+
         Icon(Glyph::BookOpen)+"<span>"+say("目录","目錄","目次")+"</span></div><div class=toc-content>"+
-        Contents(f,news,hasResults)+"</div></div></div></aside></main>"+Footer(f,!news && !f.notices);
+        Contents(f,news,hasResults)+"</div></div></div></aside></main>"+Footer(f,!news && !f.notices && f.book.empty());
 }
 
 string Opening(const Stats& stats) {
@@ -1225,7 +1256,7 @@ string HatchOverview(const Stats& s) {
     };
     const auto share = [&](Number count) { return (say("占本组","占本組","このグループの") + " ") + Ratio(count, n); };
     out += stat(f.source == -7 ? say("推定孵出","推定孵出","孵化と推定") : say("本组孵出","本組孵出","孵化数"), "blue", 500023, n, (say("来自","來自","日報") + " ") + Format(c.active) + (" " + say("份日报","份日報","件の集計")));
-    out += stat(say("普通奇波","普通奇波","通常キボ"), "aqua", 500147, c.counts[0], share(c.counts[0]));
+    out += stat(say("无变种","無變種","変種なし"), "aqua", 500147, c.counts[0], share(c.counts[0]));
     out += stat(say("特殊奇波","特殊奇波","特殊キボ"), "lilac", 500185, Specials(c), share(Specials(c)));
     out += stat(say("其中带闪光","其中帶閃光","うち閃光あり"), "amber", 500005, Shiny(c), share(Shiny(c)) + (" " + say("· 合计三种闪光","· 合計三種閃光","・閃光 3 種の合計")));
     out += "</section>";
@@ -1406,7 +1437,7 @@ string TargetComparison(const Stats& s) {
         out += ObservationsLink(target, 9, say("返回全部物种","返回全部物種","全種に戻る"), "focus");
     }
     out += "</form><div class=focus-title>" + Portrait(f, selected, 58, true) +
-        "<div><h3>" + Name(f, selected) + ("</h3><p class=note>" +
+        "<div><h3>" + Name(f, selected) + " " + AtlasAction(f,"kibo",selected) + ("</h3><p class=note>" +
             say("下半段再刷中，这一物种占已认出物种的只数比例","下半段再刷中，這一物種占已認出物種的隻數比例","後半の再出現で種を確認できた個体のうち、この種が占める割合") +
             "</p></div></div>");
     if (!contributions.contains(selected))
@@ -2579,7 +2610,7 @@ string SpeciesTile(const Filter& f, const Species& species, std::size_t index) {
         if (n) {
             out += ("<span>" + say("最常见资质","最常見資質","最も多い素質") + " ") + Common(say,c.grades, grades) + ("</span><span>" + say("评级样本","評級樣本","評価サンプル") + " ") + Format(n) + (" " + say("只","隻","匹") + "</span>");
         } else out += c.maskedGrades ? ("<span>" + say("评级样本不足","評級樣本不足","評価サンプル不足") + "</span>") : ("<span>" + say("暂无总体评级","暫無總體評級","総合評価なし") + "</span>");
-        out += "</div><div class=tile-actions><a href=\"" + Url(next, "grades") + ("\">" + say("看资质和皇冠","看資質和皇冠","素質と王冠を見る") + "</a><a href=\"") + Url(next, "axes") + ("\">" + say("看六维 →","看六維 →","能力 6 項目を見る →") + "</a></div></article>");
+        out += "</div><div class=tile-actions>" + AtlasAction(f,"kibo",species.id) + "<a href=\"" + Url(next, "grades") + ("\">" + say("看资质和皇冠","看資質和皇冠","素質と王冠を見る") + "</a><a href=\"") + Url(next, "axes") + ("\">" + say("看六维 →","看六維 →","能力 6 項目を見る →") + "</a></div></article>");
         return out;
     }
     out += "</span></span><strong class=pet-n>" + Format(Score(c, f.rank)) +
@@ -2599,7 +2630,7 @@ string SpeciesTile(const Filter& f, const Species& species, std::size_t index) {
         else out += ("<span>" + say("见于","見於","日報") + " ") + Format(c.active) + (" " + say("份日报","份日報","件の集計") + "</span>");
         out += ("<span>" + say("覆盖公开日的日报","覆蓋公開日的日報","公開対象日の日報") + " ") + Ratio(c.active, c.reports) + "</span>";
     }
-    out += "</div><div class=tile-actions><a href=\"" + Url(next, "types") + ("\">" + say("看类型分布","看類型分佈","タイプの分布を見る") + "</a>");
+    out += "</div><div class=tile-actions>" + AtlasAction(f,"kibo",species.id) + "<a href=\"" + Url(next, "types") + ("\">" + say("看类型分布","看類型分佈","タイプの分布を見る") + "</a>");
     if (!hatch && !CatchSource(next)) next.source = -2;
     out += "<a href=\"" + Url(next, "grades") + ("\">" + say("看资质","看資質","素質を見る") + "</a>");
     out += "<a href=\"" + Url(next, "rainbow") + ("\">" + say("彩色词条 →","彩色詞條 →","虹色因子 →") + "</a></div></article>");
@@ -2687,10 +2718,7 @@ string SpeciesList(const Stats& s) {
         int used=0;
         for (const auto& row : catalog::names) {
             if (row.id==f.species || row.number.empty() || PortraitUrl(f,row.id).empty()) continue;
-            auto next=f;
-            next.species=row.id;
-            next.page=1;
-            plates+="<a href=\""+Url(next,"view")+"\"><small>#"+Escape(row.number)+"</small>"+
+            plates+="<a href=\""+AtlasUrl(f,"kibo",row.id)+"\"><small>#"+Escape(row.number)+"</small>"+
                 Portrait(f,row.id,88,true)+"<b>"+Name(f,row.id)+"</b><span>"+
                 Element(f,row.first)+Element(f,row.second)+"</span></a>";
             if (++used==6) break;
@@ -2705,9 +2733,7 @@ string SpeciesList(const Stats& s) {
         bool any = false;
         auto match = [&](int id) {
             if (!Matches(f, id, f.q)) return;
-            auto next = f;
-            next.species = id;
-            out += "<a href=\"" + Url(next, "view") + "\">" + Portrait(f, id, 36, true) +
+            out += "<a href=\"" + AtlasUrl(f,"kibo",id) + "\">" + Portrait(f, id, 36, true) +
                 Name(f, id) + "<small>" + to_string(id) + "</small></a>";
             any = true;
         };
@@ -2877,7 +2903,7 @@ string OutcomeStudy(const Stats& s) {
                 "<span>"+Format(n)+say(" 只"," 隻"," 匹")+" · "+Format(c.active)+say(" 份"," 份"," 件")+"</span>"+
                 "<span>"+say("特殊","特殊","特殊")+" <b>"+Ratio(Specials(c),n)+"</b></span>"+
                 "<span>"+say("含闪光","含閃光","閃光あり")+" <b>"+Ratio(Shiny(c),n)+"</b></span>"+
-                "<div><a href=\""+Url(next,"clock")+"\">"+say("时段","時段","時間帯")+"</a>"+
+                "<div>"+AtlasAction(f,eggs ? "egg" : "kibo",row.id)+"<a href=\""+Url(next,"clock")+"\">"+say("时段","時段","時間帯")+"</a>"+
                 "<a href=\""+Url(next,"grades")+"\">"+say("资质","資質","資質")+"</a>"+
                 "<a href=\""+Url(next,"rainbow")+"\">"+say("彩色词条","彩色詞條","虹色特性")+"</a></div></div>";
             if (++shown==5) break;
@@ -3215,10 +3241,10 @@ string DrawItems(const Stats& s) {
                 const auto n=row.rarity[rarity];
                 if (row.category!=group.category || !n) continue;
                 next.item=row.item;
-                out+="<a href=\""+Url(next,"draws")+"\""+(next.item==f.item?" aria-current=true"s:""s)+">"+
+                out+="<div class=atlas-draw-row><a href=\""+Url(next,"draws")+"\""+(next.item==f.item?" aria-current=true"s:""s)+">"+
                     DrawThumb(say,row.category,row.item)+"<span><strong>"+DrawName(say,row.category,row.item)+
                     "</strong><small>"+Format(n)+" / "+Format(row.denominator)+"</small></span><b>"+
-                    Ratio(n,row.denominator)+"</b></a>";
+                    Ratio(n,row.denominator)+"</b></a>"+AtlasAction(f,row.category==1 ? "hero" : "anima",row.item)+"</div>";
             }
             out+="</div></details>";
         }
@@ -3705,6 +3731,8 @@ string JournalAside(const Filter& f) {
 
 } // namespace
 
+#include "atlas_page.inc"
+
 std::string RenderNotices(const Filter& filter,const NoticeStats& data) {
     Filter f=filter;
     f.day=data.through;
@@ -3920,6 +3948,19 @@ std::string RenderFront(Filter f, const FrontPage& data) {
 
 std::string RenderPage(const Stats& stats) {
     auto page = Opening(stats);
+    const auto& active=stats.filter;
+    if (active.species || active.egg || active.item) {
+        page+="<nav class=atlas-quick>";
+        auto add=[&](string_view book,int id,const string& title) {
+            if (id>0) page+="<a href=\""+AtlasUrl(active,book,id)+"\">"+Icon(Glyph::BookOpen)+
+                title+" · "+AtlasTitle(Words{active})+" →</a>";
+        };
+        if (active.species) add("kibo",active.species,Name(active,active.species));
+        if (active.egg) add("egg",active.egg,EggName(active,active.egg));
+        if (active.item) add(active.category==1 ? "hero" : "anima",active.item,
+                             DrawName(Words{active},active.category,active.item));
+        page+="</nav>";
+    }
     if (IsRewardSource(stats.filter.source)) return page+DrawPage(stats)+ArticleEnd(stats.filter,false,stats.draws.total.pulls!=0);
     const auto& f = stats.filter;
     const bool hatch = IsHatchSource(f.source);

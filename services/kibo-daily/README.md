@@ -351,6 +351,15 @@ cmp "$work/source.verify" "$work/target.verify"
 - 记忆与抽卡、奇波分开计数。查询中的 `opened` 是拆封结果数，`denominator` 为所选记忆在对应期间可公开的全部拆封次数，`rarity` 沿用稀有度编码。按服区、单日、类别、灵子和小时分别应用至少 1 份有效日报的规则，`total=null` 表示无可公开数据。
 - 客户端上报拆封前须先部署认识 32765 保留类型的服务端。旧版曾把这个数字当作普通卡池类型。
 
+## 图鉴与日报
+
+从野外、孵化及抽卡记录的条目进入对应图鉴。图鉴详情可回看本服该奇波或角色的统计。示例为 [绒心布里尼的简体资料与日服统计](https://kibo-daily-production.up.railway.app/atlas?region=jp&book=kibo&entry=500313&edition=zh-CN&lang=zh-CN#entries)。
+
+- `/atlas` 支持 `book=kibo|hero|anima|egg|talent|factor|item|gear|achieve|codes|guides|all`，按 `q` 搜索、`page` 分页、`entry` 选择编号。同名不同编号的条目及尚未匹配编号的来源条目各自保留。
+- `region` 决定统计及兑换码适用服区，`lang` 控制网站界面，`edition` 选择原文（简体、繁体、日文或英文）。参考站存在相同条目时按来源切换，保留署名、原链接和各自的叫法。资料的收录范围与各服游戏的开放进度可能不同。
+- 开启 `KIBO_WITH_GUIDES` 的部署在后台读取 [公开游戏表](https://github.com/X-Zero-L/AzurPromiliaData)、[Azur Promilia Wiki](https://azurpromiliawiki.net/)、[BWIKI](https://wiki.biligame.com/ap/) 及 [Ennead](https://promilia.ennead.cc/)。启动和访问时按日检查图鉴，版本不变的游戏表每七天复查，兑换码每六小时按需检查。请求固定来源，带大小和时间限制，刷新期间仍可读取前一份快照。来源缺失时不猜测进化费用、技能材料、兑换状态或掉落概率。
+- 新部署的图鉴在首次后台同步完成前可能不完整。运营复查可对照来源版本号、服务日志中各类刷新状态及角色详情。此功能不改写玩家报告或启用额外报告，页面的图鉴图片来自公开游戏资料站，请求按页面策略不发送来源网址。
+
 ## 查询与口径
 
 抽卡和拆封每条记录只归入一个自然日，份数按每个参与该日期的报告计，同一报告在同一天同一个统计组只计一份，跨零点可分别计入两天。兼容期同一人同日也可能贡献两份分包，不能视作独立人数。早期数据库可从现有小时汇总还原总抽数、星级等计数。旧档跨午夜且无法还原日报份数时，仅显示可确定的最低份数，并返回 `reportsLowerBound=true`。

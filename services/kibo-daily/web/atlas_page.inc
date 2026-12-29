@@ -1,0 +1,189 @@
+// Public field guide. A change to the original-language edition never
+// reassigns community results, account data, or codes to a different server.
+namespace {
+namespace library=web::library;
+using web::Directory;
+
+struct AtlasView {
+    const Filter& f;
+    const Directory& data;
+    const Words say;
+    const string language;
+    const std::size_t lang;
+    const string query;
+
+    explicit AtlasView(const Filter& filter,const Directory& directory)
+        :f(filter),data(directory),say{f},
+         language(!f.edition.empty() ? f.edition : f.region=="jp" ? "ja-JP" : f.region=="global" ? "en-US" :
+                  f.language=="zh-TW" ? "zh-TW" : "zh-CN"),
+         lang(language=="en-US" ? 3 : language=="ja-JP" ? 2 : language=="zh-TW" ? 1 : 0),
+         query(web::heroes::detail::Fold(f.q)) {}
+
+    bool Match(string_view s) const {
+        return query.empty() || web::heroes::detail::Fold(s).find(query)!=string::npos;
+    }
+    string Label(string_view key) const {
+        if (key=="kibo") return say("奇波","奇波","キボ");
+        if (key=="hero") return say("角色","角色","キャラクター");
+        if (key=="anima") return say("灵子","靈子","アニマ");
+        if (key=="egg") return say("奇波蛋","奇波蛋","タマゴ");
+        if (key=="factor") return say("因子","因子","因子");
+        if (key=="talent") return say("家园天赋","家園天賦","ホーム才能");
+        if (key=="item") return say("道具","道具","アイテム");
+        if (key=="gear") return say("装备","裝備","装備");
+        if (key=="codes") return say("兑换码","兌換碼","シリアルコード");
+        if (key=="achieve") return say("成就","成就","実績");
+        if (key=="guides") return say("攻略站","攻略站","攻略サイト");
+        return say("综合搜索","綜合搜尋","横断検索");
+    }
+    string Link(string_view key,int id=0,string_view collection={},string_view ref={}) const {
+        auto next=f;
+        next.entry=id;
+        next.reference=ref;
+        next.collection=collection;
+        next.book=key;
+        if (key!=f.book) {
+            next.page=1;
+            if (f.book!="all") next.q.clear();
+        }
+        return AtlasUrl(next,key,id,true);
+    }
+    static string Choice(const string& url,const string& name,bool current) {
+        return "<a href=\""+url+"\""+(current ? " aria-current=page" : "")+">"+name+"</a>";
+    }
+    string Menu() const {
+        string out="<nav class=atlas-nav aria-label=\""+AtlasTitle(say)+"\">";
+        for (auto name:{"kibo","hero","anima","egg","talent","factor","item","gear","achieve","codes","guides","all"}) {
+            auto next=f;
+            next.q.clear();
+            next.page=1;
+            next.book=name;
+            next.reference.clear();
+            next.collection.clear();
+            out+=Choice(AtlasUrl(next,name),Label(name),f.book==name);
+        }
+        out+="</nav><div class=atlas-locale><div role=group aria-label=\""+say("服区","伺服器","サーバー")+"\">";
+        for (auto region:{"jp","cn","global"}) {
+            auto next=f;
+            next.region=region;
+            next.page=1;
+            next.edition.clear();
+            next.collection.clear();
+            next.reference.clear();
+            out+=Choice(AtlasUrl(next,f.book,f.entry,true),Realm(next),f.region==region);
+        }
+        out+="</div><div role=group aria-label=\""+say("资料原文","資料原文","資料の言語")+"\"><span>"+
+            say("原文","原文","原文")+"</span>";
+        constexpr std::array titles{"简中","繁中","日本語","EN"};
+        for (std::size_t i=0;i<library::languages.size();++i) {
+            auto next=f;
+            next.edition=library::languages[i];
+            if (next.collection=="wiki" && f.book=="factor") next.reference.clear();
+            out+=Choice(AtlasUrl(next,f.book,next.entry,true),titles[i],i==lang);
+        }
+        auto hint=f.book=="codes" ? say("搜索兑换码或渠道","搜尋兌換碼或通路","コード・ストアを検索") :
+            say("搜索名称、编号或技能","搜尋名稱、編號或技能","名前・番号・スキルを検索");
+        out+="</div></div><form class=atlas-search method=get action=\"/atlas#entries\">"+
+            Hidden("region",f.region)+Hidden("book",f.book)+ViewFields(f);
+        if (!f.edition.empty()) out+=Hidden("edition",f.edition);
+        if (!f.collection.empty()) out+=Hidden("list",f.collection);
+        out+="<input name=q type=search value=\""+Escape(f.q)+"\" placeholder=\""+hint+
+            "\" aria-label=\""+hint+"\" maxlength=80><button type=submit>"+Icon(Glyph::Compass)+
+            say("查找","查找","検索")+"</button>";
+        if (!f.q.empty()) {
+            auto clear=f;
+            clear.q.clear();
+            clear.page=1;
+            clear.reference.clear();
+            out+=Choice(AtlasUrl(clear,clear.book,0,true),say("清除","清除","クリア"),false);
+        }
+        return out+"</form>";
+    }
+    string Sources(bool main=false) const {
+        string out;
+        for (auto publisher:{"Azur Promilia Wiki","Ennead","BWIKI"}) {
+            string entries;
+            for (const auto& s:atlas::sections) {
+                if (s.site!=publisher || (main && !query.empty() && !Match(s.zh) && !Match(s.tw) &&
+                    !Match(s.ja) && !Match(s.en) && !Match(s.site))) continue;
+                auto name=lang==3 ? s.en : lang==2 ? s.ja : lang==1 ? s.tw : s.zh;
+                entries+=Outbound(atlas::SectionUrl(s,language),Escape(name)+" ↗");
+            }
+            if (entries.empty()) continue;
+            const bool zh=lang<2;
+            const auto original=string_view(publisher)=="BWIKI" ? "中文" :
+                string_view(publisher)=="Ennead" ? (lang==3 ? "English" : "日本語") :
+                lang==0 ? "简体中文" : lang==1 ? "繁體中文" : lang==2 ? "日本語" : "English";
+            bool expand=main && ((zh && string_view(publisher)!="Ennead") ||
+                (!zh && string_view(publisher)!="BWIKI") || !query.empty());
+            out+="<details class=atlas-skill"+string(expand?" open":"")+"><summary>"+publisher+
+                 " · "+original+"</summary><nav class=atlas-links>"+entries+"</nav></details>";
+        }
+        if (main && out.empty()) return Empty();
+        if (!main && f.book!="guides") {
+            auto title=say("资料来源与攻略","資料來源與攻略","出典と攻略");
+            out="<details class=atlas-index id=sources><summary>"+title+"</summary>"+out+
+                "<p>"+Outbound("https://github.com/X-Zero-L/AzurPromiliaData","AzurPromiliaData")+
+                " · CN "+Revision(0)+" · JP "+Revision(1)+"</p></details>";
+        }
+        return out;
+    }
+    string Revision(std::size_t i) const {
+        auto v=data.revisions[i].version;
+        return v ? to_string(v) : say("版本待核对","版本待確認","確認中");
+    }
+    string Empty() const {
+        return "<p class=atlas-empty>"+(query.empty() ? say("该来源暂无可核实的条目。","該來源暫無可核對的條目。",
+            "この出典には確認済みの項目がありません。") : say("没有找到匹配的条目，可以试试编号或更短的名称。",
+            "找不到符合的項目，可改用編號或較短的名稱。","該当する項目がありません。番号や短い名前でも検索できます。"))+"</p>";
+    }
+    string Summary(const string& label,const string& value) const {
+        return value.empty() ? ""s : "<div><dt>"+label+"</dt><dd>"+value+"</dd></div>";
+    }
+    string Photo(const string& src,int size=68) const {
+        if (src.empty()) return {};
+        return "<img alt=\"\" decoding=async loading=lazy referrerpolicy=no-referrer width="+to_string(size)+
+            " height="+to_string(size)+" src=\""+Escape(src)+"\">";
+    }
+    string Heading(string_view book,std::size_t count) const {
+        return "<h2 class=atlas-heading>"+Label(book)+" <small>"+to_string(count)+"</small></h2>";
+    }
+    struct Card {
+        string url,title,meta,photo;
+    };
+    string Cards(string_view book,const std::vector<Card>& rows) const {
+        if (rows.empty()) return f.book=="all" ? ""s : Empty();
+        const bool all=f.book=="all";
+        const std::size_t batch=all ? 4 : 24;
+        const auto pages=(rows.size()-1)/batch+1;
+        const auto page=all ? std::size_t{1} : std::min(pages,static_cast<std::size_t>(f.page));
+        auto begin=(page-1)*batch, end=std::min(begin+batch,rows.size());
+        string out=Heading(book,rows.size())+"<div class=atlas-list>";
+        for (std::size_t i=begin;i<end;++i) {
+            const auto& row=rows[i];
+            out+="<a class=atlas-card href=\""+row.url+"\">"+row.photo+"<span><b>"+
+                Escape(row.title)+"</b><small>"+Escape(row.meta)+"</small></span></a>";
+        }
+        out+="</div>";
+        if (pages<2) return out;
+        if (all) return out+"<p class=atlas-more>"+Choice(Link(book),say("全部","全部","すべての")+Label(book)+" →",false)+"</p>";
+        out+="<nav class=atlas-pages aria-label=\""+say("翻页","翻頁","ページ送り")+"\">";
+        auto advance=[&](std::size_t target,const string& title) {
+            auto next=f;
+            next.page=static_cast<int>(target);
+            auto url=AtlasUrl(next,book,0,true);
+            url.replace(url.rfind('#'),5,"#entries");
+            return Choice(url,title,target==page);
+        };
+        if (page>1) out+=advance(page-1,"←");
+        for (std::size_t i=1;i<=pages;++i) {
+            if (i==1 || i==pages || (i+1>=page && i<=page+1)) out+=advance(i,to_string(i));
+            else if (i==page+2 || i+2==page) out+="<span>…</span>";
+        }
+        if (page<pages) out+=advance(page+1,"→");
+        return out+"</nav>";
+    }
+
+#include "atlas_pet_view.inc"
+#include "atlas_library_view.inc"
+#include "atlas_content.inc"

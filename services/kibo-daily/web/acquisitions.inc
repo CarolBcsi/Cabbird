@@ -37,7 +37,8 @@ string TalentPanel(const Stats& s) {
         const auto* info = catalog::FindTalent(id);
         const int level = info ? info->level : 0;
         out += "<li style=\"--trait-tint:" + string(colors[level]) + ";--trait-p:" + Width(n, all.read) + "\">"
-            "<span><b>" + Escape(catalog::TalentName(id, lang, false)) + "</b><small>" +
+            "<span><a href=\"" + AtlasUrl(f,"talent",id) + "\"><b>" +
+            Escape(catalog::TalentName(id, lang, false)) + "</b></a><small>" +
             (info ? Escape(info->trades.at(lang)) + " · #" + to_string(id) :
             say("名称待补","名稱待補","名称未登録")) + "</small></span>"
             "<i class=talent-axis aria-hidden=true></i><span class=talent-score><b>" + Ratio(n, all.read) +
@@ -59,10 +60,7 @@ string WeeklyPanel(const Stats& s) {
         "</p><div class=weekly-list>";
     for (const int id : {500220, 500313}) {
         if (f.species && f.species != id) continue;
-        auto pick=f;
-        pick.species=id;
-        pick.q.clear();
-        out += "<a href=\"" + Url(pick,"weekly") + "\">" + Portrait(f, id, 72, true) +
+        out += "<a href=\"" + AtlasUrl(f,"kibo",id) + "\">" + Portrait(f, id, 72, true) +
             "<span><b>" + Name(f, id) + "</b><small>" + say.World(id == 500220 ? 100 : 101) + "</small>";
         auto found = s.weekly.find(id);
         if (found != s.weekly.end()) {

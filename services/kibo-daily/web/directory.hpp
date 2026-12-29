@@ -1,6 +1,9 @@
 #pragma once
 
 #include "catalog.hpp"
+#include "atlas_heroes.hpp"
+#include "atlas_growth.hpp"
+#include "codes.hpp"
 
 #include <algorithm>
 #include <array>
@@ -67,6 +70,14 @@ struct Directory {
     std::map<int,std::string> animaIcons; // numeric art keys only, never remote URLs
     std::vector<NewsItem> jpNews, cnNews;
     std::array<std::vector<Film>, channels.size()> films;
+    atlas::Pets pets;
+    heroes::Book heroes;
+    codes::Book codes;
+    library::Book library;
+    growth::Book growth;
+    // Only a fully installed regional set advances its version.
+    struct Revision { std::int64_t version{}, downloaded{}; };
+    std::array<Revision,2> revisions{};
 
     std::string_view Title(Subject kind, int id, bool japanese) const {
         const auto it=names.find({kind,id});

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "publications.hpp"
+#include "atlas_refresh.hpp"
 
 #include <curl/curl.h>
 #include <png.h>
@@ -114,13 +115,14 @@ class Index {
     std::condition_variable_any event_;
     std::shared_ptr<const Directory> current_ = std::make_shared<Directory>();
     Clock::time_point next_{}, newsNext_{}, checked_{}, newsChecked_{};
-    bool requested_{}, newsRequested_{};
+    Clock::time_point codesNext_{};
+    bool requested_{}, newsRequested_{}, codesRequested_{};
     std::jthread worker_;
 
     void Read() {
         if (path_.empty()) return;
         std::error_code ec;
-        if (std::filesystem::file_size(path_, ec) > 1024 * 1024 || ec) return;
+        if (std::filesystem::file_size(path_, ec) > 12 * 1024 * 1024 || ec) return;
         std::ifstream input(path_);
         const auto cache = Value::parse(input, nullptr, false);
         try {
@@ -199,8 +201,12 @@ class Index {
             }
 
             checked_ = Clock::from_time_t(cache.at("checked").get<std::time_t>());
+            if (cache.contains("codes") && codes::Restore(d->codes,cache.at("codes")))
+                codesNext_=Clock::from_time_t(d->codes.attempted)+Hours{6};
+            const bool complete=RestoreCatalog(*d,cache);
             current_ = std::move(d);
-            if (checked_<=Clock::now() && cache.contains("subjects") && cache.contains("animaIcons")) next_=checked_+Hours{24};
+            if (complete && checked_<=Clock::now() && cache.contains("subjects") && cache.contains("animaIcons"))
+                next_=checked_+Hours{24};
         } catch (const Value::exception&) {}
     }
 
@@ -231,6 +237,8 @@ class Index {
         auto& pools=data["pools"]=Value::array();
         for (const auto& [id,p]:d.jpPools) pools.push_back(Value::array({"jp",id,p.type,p.name}));
         for (const auto& [id,p]:d.cnPools) pools.push_back(Value::array({"cn",id,p.type,p.name}));
+        SaveCatalog(data,d);
+        data["codes"]=codes::Save(d.codes);
         auto tmp = path_;
         tmp += ".new";
         std::ofstream output(tmp, std::ios::trunc);
@@ -240,49 +248,19 @@ class Index {
         if (output) std::filesystem::rename(tmp, path_, ec);
     }
 
-    void RefreshCatalog(Directory& next, std::stop_token stop) {
-        const bool zhWiki = UpdateWiki(next, Fetch("https://azurpromiliawiki.net/zh-cn/kibo/"), false);
-        if (stop.stop_requested()) return;
-        const bool jaWiki = UpdateWiki(next, Fetch("https://azurpromiliawiki.net/ja/kibo/"), true);
-        if (stop.stop_requested()) return;
-        const bool jp = UpdateJapanese(next, Fetch("https://promilia.ennead.cc/ja/kibo"));
-        if (stop.stop_requested()) return;
-        const bool cn = UpdateChinese(next, Fetch(
-            "https://wiki.biligame.com/ap/%E5%A5%87%E6%B3%A2%E4%B8%80%E8%A7%88"));
-        if (stop.stop_requested()) return;
-        const bool jpPools=UpdatePools(next,"jp",Fetch(
-            "https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/JP/tables/gacha.json"));
-        if (stop.stop_requested()) return;
-        const bool cnPools=UpdatePools(next,"cn",Fetch(
-            "https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/CN/tables/gacha.json"));
-        if (!jp || !cn || !zhWiki || !jaWiki || !jpPools || !cnPools)
-            std::cerr << "Kibo directory: retaining previous labels for unavailable sources.\n";
-        constexpr std::pair<Subject,const char*> sources[]{
-            {Subject::Hero,"hero"},{Subject::Anima,"soulessence"},
-            {Subject::Egg,"pet_egg"},{Subject::Kibo,"pet"}
-        };
-        for (const auto& [type,table] : sources) {
-            for (bool jpTable : {true,false}) {
-                if (stop.stop_requested()) return;
-                auto url=std::string("https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/")+
-                         (jpTable ? "JP" : "CN")+"/tables/"+table+".json";
-                if (!UpdateSubjects(next,type,table,jpTable,Fetch(url.c_str())))
-                    std::cerr<<"Catalog: retaining previous "<<(jpTable ? "JP " : "CN ")<<table<<" labels.\\n";
-            }
-        }
-        checked_=Clock::now();
-    }
-
     void Update(std::stop_token stop) {
         std::unique_lock lock(mutex_);
-        while (event_.wait(lock, stop, [&] { return requested_ || newsRequested_; })) {
+        while (event_.wait(lock, stop, [&] { return requested_ || newsRequested_ || codesRequested_; })) {
             const bool news=newsRequested_;
+            const bool gifts=codesRequested_;
+            codesRequested_=false;
             if (news) newsRequested_=false;
-            else requested_=false;
+            else if (!gifts) requested_=false;
             auto previous = current_;
             lock.unlock();
             try {
                 auto next = std::make_shared<Directory>(*previous);
+                if (gifts) codes::Refresh(next->codes,Fetch,stop);
                 if (news) {
                     const bool jp=UpdateNewsJP(*next,Fetch(jpNewsList));
                     if (stop.stop_requested()) return;
@@ -297,8 +275,9 @@ class Index {
                             std::cerr << "Film feed unavailable for channel " << i << ".\n";
                     }
                     RefreshCovers(*next,*previous,stop);
-                } else {
-                    RefreshCatalog(*next,stop);
+                } else if (!gifts) {
+                    RefreshCatalog(*next,Fetch,stop);
+                    checked_=Clock::now();
                 }
                 if (stop.stop_requested()) return;
                 Save(*next);
@@ -320,15 +299,28 @@ public:
             newsNext_=Clock::now()+Hours{1};
             newsRequested_=true;
         }
+        if (Clock::now()>=next_) {
+            next_=Clock::now()+Hours{24};
+            requested_=true;
+        }
+        if (Clock::now()>=codesNext_) {
+            codesNext_=Clock::now()+Hours{6};
+            codesRequested_=true;
+        }
         worker_ = std::jthread([this](std::stop_token stop) { Update(stop); });
     }
 
-    std::shared_ptr<const Directory> ForPage(bool news = false) {
+    std::shared_ptr<const Directory> ForPage(bool news = false, bool gifts = false) {
         std::lock_guard lock(mutex_);
         const auto now = Clock::now();
         if (news && now>=newsNext_) {
             newsNext_=now+Hours{1};
             newsRequested_=true;
+            event_.notify_one();
+        }
+        if (gifts && now>=codesNext_) {
+            codesNext_=now+Hours{6};
+            codesRequested_=true;
             event_.notify_one();
         }
         if (now >= next_) {
