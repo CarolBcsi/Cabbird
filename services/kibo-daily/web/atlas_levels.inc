@@ -7,6 +7,7 @@
     }
     bool EditionVisible(std::size_t i) const {
         if (journey::TierSource(i)) return i==LevelSite();
+        if (journey::GoodsSource(i)) return i==SaleEdition();
         return journey::Available(i,language);
     }
     const journey::Entry* Family(string_view family) const {

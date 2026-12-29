@@ -136,6 +136,7 @@
                 say("各版名称对照","各版名稱對照","各版の名称を比較")+
                 "</summary><div class=atlas-aliases>"+originals+"</div></details>";
             if (k==library::Item || k==library::Gear) {
+                if (k==library::Item) if (auto trade=SaleFrom(id);!trade.empty()) out+="<nav class=atlas-links>"+trade+"</nav>";
                 out+=Workshop(k,id,*row,which);
                 out+=JourneyRelations(key,id,row->name);
             }

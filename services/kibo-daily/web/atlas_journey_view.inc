@@ -131,6 +131,10 @@
         using namespace journey;
         const bool tier=TierSource(i);
         auto title=Escape(JourneyLabel(tier?OriginalTerm(v):LocalText(i,v.label)));
+        if (GoodsSource(i)) {
+            if (v.section=="@work") return SaleStation(v.label,true);
+            if (v.id) title=Escape(SaleName(v.id,v.label));
+        }
         if (v.role==Note || v.role==Ticket || v.role==Boss) return title;
         if (v.role==Prerequisite) {
             if (auto& p=data.journey.shelf[i]) for (const auto& t:p->rows)
@@ -154,8 +158,8 @@
         const auto kind=v.role==Equipment ? library::Gear : library::Item;
         auto ref=MaterialRef(kind,v.id,LocalText(i,v.label));
         string body=ref.href.empty() ? title : Choice(ref.href,Photo(ref.image,36)+title,false);
-        if (kind==library::Item && v.id && lang>=2) {
-            const auto channel=lang==2?GoodsJP:GoodsEN;
+        if (kind==library::Item && v.id) {
+            const auto channel=SaleEdition();
             if (auto& market=data.journey.shelf[channel];market && i!=static_cast<std::size_t>(channel))
                 for (const auto& product:market->rows) if (product.key==to_string(v.id)) {
                     body+=Choice(TravelLink(channel,product),Label("trade")+" →",false);
@@ -249,6 +253,7 @@
             "<small>"+string(source.locale)+" · "+Day(std::chrono::floor<std::chrono::days>(checked))+" UTC</small></nav>";
         if ((i==journey::FoodCN || i==journey::FoodBW || i==journey::Routes || i==journey::EstateCN) && lang==1)
             out+="<small>來源為簡中，繁體轉寫</small>";
+        if (journey::GoodsSource(i) && r.title!=ArticleName(i,r)) out+="<small>"+Escape(r.title)+"</small>";
         if (tier && r.title!=FamilyTitle(r)) out+="<small>"+Escape(r.title)+" · "+say("资料原名","資料原名","原文")+"</small>";
         out+="</div></section>";
         if (journey::StudySource(i)) return out+GrowthSheet(r);
@@ -262,6 +267,7 @@
         out+=JourneyMore(i,r);
         if (source.book=="food" || source.book=="trade" || source.book=="ranch") {
             const int id=i==journey::FoodCN || i==journey::FoodBW ? 0 : library::detail::Positive(r.key);
+            if (id) if (auto jump=SaleFrom(id);!jump.empty()) out+="<nav class=atlas-links>"+jump+"</nav>";
             auto ref=MaterialRef(library::Item,id,r.title);
             if (!ref.href.empty()) out+="<nav class=atlas-links>"+Choice(ref.href,Label("item")+" →",false)+
                 (id ? Locate("item",id):""s)+"</nav>";
@@ -347,6 +353,8 @@
                 if (!Match(title) && !Match(row.title) && !Match(group) && !Match(row.key) &&
                     !Match(row.tag) && !Match(Publisher(i))) {
                     auto match=[&](const journey::Detail& d) {
+                        if (journey::GoodsSource(i) && ((d.id && Match(SaleName(d.id,d.label))) ||
+                            (d.section=="@work" && Match(SaleStation(d.label,false))))) return true;
                         if (d.work && (Match(JobTitle(d)) || (lang<2 && Match(PetTitle(d.id))))) return true;
                         return Match(LocalText(i,d.label)) || Match(LocalText(i,d.value)) ||
                                (!d.section.starts_with('@') && Match(LocalText(i,d.section))) ||
@@ -413,5 +421,6 @@
         if (!groups.empty()) lead+=Choice(AtlasUrl(f,book),say("全部","全部","すべて"),f.q.empty());
         for (auto& tag:groups) lead+=Choice(SearchFor(book,tag),Escape(tag),tag==f.q);
         lead+=many?"</nav></details>":"</nav>";
+        if (book=="trade" && SaleBook()) lead="<nav class=atlas-links>"+Choice(ToolAddress("sell"),SaleTitle()+" →",false)+"</nav>"+lead;
         return lead+Cards(book,cards)+"<nav class=\"atlas-links journey-sources\">"+credit+"</nav>";
     }

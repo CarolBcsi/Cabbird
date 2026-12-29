@@ -261,7 +261,7 @@ class Index {
                 next_=checked_+Hours{24};
             if (next_>Clock::now())
                 detailsRequested_=MissingDetails(*current_,false) || MissingDetails(*current_,true) ||
-                    !current_->fieldbooks[0] || !current_->fieldbooks[1];
+                    !current_->fieldbooks[0] || !current_->fieldbooks[1] || journey::NeedsMarket(current_->journey);
         } catch (const Value::exception&) {}
     }
 
@@ -421,6 +421,9 @@ class Index {
                     if (!next->fieldbooks[jp]) fieldbook::Update(next->fieldbooks,jp,
                         Fetch(fieldbook::pages[jp],7000L,4*1024*1024));
                 }
+                if ((details || tables) && !full && journey::NeedsMarket(next->journey))
+                    journey::read::Refresh(next->journey,Fetch,stop,codes::detail::Now(),journey::read::NoCheckpoint{},true);
+                const bool journeyChanged=next->journey.shelf!=previous->journey.shelf;
                 if (gifts) codes::Refresh(next->codes,Fetch,stop);
                 if (news) {
                     const bool jp=UpdateNewsJP(*next,Fetch(jpNewsList));
@@ -470,10 +473,10 @@ class Index {
                     RefreshField(*next,Fetch,stop);
                 }
                 if (stop.stop_requested()) return;
-                if (full || details || (tables && next->revisions!=previous->revisions))
+                if (full || details || journeyChanged || (tables && next->revisions!=previous->revisions))
                     sources::Connect(*next);
                 if (!links && (!maps || next->maps.editions!=previous->maps.editions) && (!tables || next->revisions!=previous->revisions ||
-                    next->fieldbooks!=previous->fieldbooks ||
+                    journeyChanged || next->fieldbooks!=previous->fieldbooks ||
                     MissingDetails(*next,false)!=MissingDetails(*previous,false) ||
                     MissingDetails(*next,true)!=MissingDetails(*previous,true))) Save(*next);
                 std::lock_guard guard(mutex_);

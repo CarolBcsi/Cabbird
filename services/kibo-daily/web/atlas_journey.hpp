@@ -1,6 +1,7 @@
 #pragma once
 
 #include "atlas_tactics.hpp"
+#include "atlas_exchange.hpp"
 
 namespace kibo::web::journey {
 using library::Json;
@@ -45,6 +46,7 @@ inline constexpr std::array<Source,Count> sources{{
     {"study","en-US","https://promilia.ennead.cc/field-exp",2}
 }};
 
+inline bool GoodsSource(std::size_t i) {return i==GoodsJP || i==GoodsEN;}
 inline bool EstateSource(std::size_t i) {return i==EstateCN || i==EstateJP;}
 inline bool StaffSource(std::size_t i) {return i==StaffJP || i==StaffEN;}
 inline bool StudySource(std::size_t i) {return i==StudyJP || i==StudyEN;}
@@ -63,7 +65,7 @@ inline bool WorkerSafe(const Assignment& w) {
 }
 inline bool TierSource(std::size_t i) {return i==TierJP || i==TierEN;}
 inline bool Available(std::size_t i,View edition) {
-    if ((i==TierJP || i==StaffJP || i==StudyJP || i==EstateCN) && edition.starts_with("zh-")) return true;
+    if ((i==GoodsJP || i==TierJP || i==StaffJP || i==StudyJP || i==EstateCN) && edition.starts_with("zh-")) return true;
     return sources.at(i).locale==edition || (edition=="zh-TW" && (i==Routes || i==FoodCN || i==FoodBW));
 }
 inline bool Supports(View book) {
@@ -85,9 +87,38 @@ struct Entry {
 struct Chapter {
     std::vector<Entry> rows;
     std::int64_t checked{};
+    exchange::Publication market{};
 };
 using Part=std::shared_ptr<const Chapter>;
 struct Book { std::array<Part,Count> shelf; };
+inline bool NeedsMarket(const Book& book) {
+    for (auto i:{GoodsJP,GoodsEN}) if (!book.shelf[i] || !book.shelf[i]->market) return true;
+    return false;
+}
+inline bool SameGoods(const Chapter& c) {
+    if (c.market->goods.size()!=c.rows.size()) return false;
+    for (const auto& e:c.rows) {
+        auto id=library::detail::Positive(e.key);
+        auto it=c.market->goods.find(id);
+        if (it==c.market->goods.end() || std::to_string(id)!=e.key) return false;
+        const auto& p=it->second;
+        if (e.tag!=std::to_string(p.price) || c.market->groups.at(p.group)!=e.group ||
+            e.details.empty() || e.details.front().id!=id || e.details.front().role!=Stock) return false;
+        if (p.recipe.empty()) {
+            if (e.details.size()!=1) return false;
+            continue;
+        }
+        if (e.details.size()!=p.recipe.size()+2 || e.details[1].label!=p.station ||
+            e.details[1].value!=std::to_string(p.seconds)+" s · ×"+std::to_string(p.output)) return false;
+        auto inputs=p.recipe;
+        for (std::size_t n=2;n<e.details.size();++n) {
+            auto& d=e.details[n];
+            if (d.role!=Material || !inputs.contains(d.id) || d.value!="×"+std::to_string(inputs[d.id])) return false;
+            inputs.erase(d.id);
+        }
+    }
+    return true;
+}
 inline bool KitchenPhoto(View icon) {
     return icon.starts_with("/s_") && icon.find("/reference-")!=icon.npos && icon.ends_with(".webp") &&
         icon.size()<=130 && icon.find("..")==icon.npos && std::count(icon.begin(),icon.end(),'/')==2 &&
@@ -118,6 +149,7 @@ inline bool Safe(const Entry& e) {
 inline bool Complete(std::size_t i,const Chapter& c,const Part& previous={}) {
     if (c.rows.size()<sources.at(i).minimum || c.rows.size()>4096 || c.checked<=0 ||
         (previous && c.rows.size()*10<previous->rows.size()*9)) return false;
+    if ((c.market && (!GoodsSource(i) || !SameGoods(c))) || (previous && previous->market && !c.market)) return false;
     std::set<View> unique;
     for (const auto& e:c.rows)
         if (!Safe(e) || !unique.insert(e.key).second) return false;
@@ -184,8 +216,10 @@ inline void from_json(const Json& j,Entry& e) {
 }
 inline Json Save(const Book& book) {
     Json out=Json::array();
-    for (const auto& s:book.shelf)
+    for (const auto& s:book.shelf) {
         out.push_back(s ? Json::array({s->checked,s->rows}) : Json(nullptr));
+        if (s && s->market) out.back().push_back(exchange::Save(*s->market));
+    }
     return out;
 }
 inline bool Restore(Book& book,const Json& data,std::int64_t now) {
@@ -196,6 +230,10 @@ inline bool Restore(Book& book,const Json& data,std::int64_t now) {
         auto part=std::make_shared<Chapter>();
         section.at(0).get_to(part->checked);
         section.at(1).get_to(part->rows);
+        if (GoodsSource(i) && section.size()>2) {
+            part->market=exchange::Restore(section.at(2));
+            if (part->market && !SameGoods(*part)) part->market.reset();
+        }
         if (part->checked>now || !Complete(i,*part)) {fresh=false;continue;}
         book.shelf[i]=std::move(part);
     } catch (const Json::exception&) {fresh=false;}

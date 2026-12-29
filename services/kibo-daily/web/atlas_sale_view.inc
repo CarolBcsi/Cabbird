@@ -1,0 +1,462 @@
+    using SaleValues=toolbox::Values;
+    using Bag=exchange::Quantities;
+    using Coins=exchange::Money;
+    string SaleTitle() const {return say("家园交易","家園交易","ホームの売却");}
+    std::size_t SaleEdition() const {
+        std::size_t a=lang==3?journey::GoodsEN:journey::GoodsJP;
+        std::size_t b=lang==3?journey::GoodsJP:journey::GoodsEN;
+        auto ready=[&](std::size_t i){return data.journey.shelf[i] && data.journey.shelf[i]->market;};
+        return !ready(a) && (ready(b) || !data.journey.shelf[a])?b:a;
+    }
+    const exchange::Board* SaleBook() const {
+        auto& shelf=data.journey.shelf[SaleEdition()];
+        return shelf?shelf->market.get():nullptr;
+    }
+    string SaleName(int id,const string& original) const {
+        if (lang<2) if (auto* item=Linked(library::Item,id)) return TitleFor(library::Item,id,*item);
+        return original;
+    }
+    string SaleGroup(const exchange::Board& b,int group) const {
+        static constexpr std::array names{"","料理","粉和泥","工艺品","加工材料","矿石·皮肉","作物","牧场与奇波产物"};
+        if (lang<2 && group>=1 && group<int(names.size())) return Ink(names[group]);
+        return b.groups.at(group);
+    }
+    string ProductTag(const exchange::Board& b,int id) const {
+        static constexpr std::array tags{"矿石","石料","木材","动物材料","皮革","金麦","丰盈玉米","脆心红萝",
+            "新月薯","狼椒","红茄","糖心包菜","派派","水灵瓜","金沙南瓜"};
+        if (lang<2 && id>=114 && id<114+int(tags.size())) return Ink(tags[id-114]);
+        return b.tags.at(id);
+    }
+    string SaleTags(const exchange::Board& b,const exchange::Ids& tags) const {
+        string value;
+        for (int t:tags) value+=(value.empty()?"":" · "s)+ProductTag(b,t);
+        return value;
+    }
+    string OfferName(const exchange::Board& b,int id) const {
+        return (b.first==id?say("首次","首次","初回")+" · ":""s)+SaleTags(b,b.events.at(id));
+    }
+    std::size_t SaleStaff() const {return SaleEdition()==journey::GoodsEN?journey::StaffEN:journey::StaffJP;}
+    const journey::Entry* SaleSite(const string& station) const {
+        if (!station.empty()) if (auto& p=data.journey.shelf[SaleStaff()])
+            for (auto& e:p->rows) if (e.key.starts_with("site-") && e.title==station) return &e;
+        return nullptr;
+    }
+    string SaleStation(const string& station,bool link) const {
+        if (auto* e=SaleSite(station)) {
+            auto title=ArticleName(SaleStaff(),*e);
+            return link?Choice(TravelLink(SaleStaff(),*e),Escape(title)+" →",false):title;
+        }
+        return link?Escape(station):station;
+    }
+    static string SaleDelta(Coins n) {
+        return (n<0?"−"s:n>0?"+"s:""s)+Format(std::abs(n));
+    }
+    static int BagCount(const Bag& bag,int id) {
+        auto it=bag.find(id);
+        return it!=bag.end()?it->second:0;
+    }
+    string SaleURL(const SaleValues& v,const Bag& stock,string_view section="ledger",bool keep=false) const {
+        auto dest=f;
+        dest.entry=dest.atlasPick=0;dest.page=1;dest.reference.clear();dest.collection.clear();
+        if (!keep) dest.q.clear();
+        dest.book="tools";dest.plan={"sell",v,true,stock};
+        auto url=AtlasUrl(dest,"tools",0,true);
+        url.replace(url.rfind('#')+1,string::npos,section);
+        return url;
+    }
+    string SaleFrom(int id) const {
+        const auto* book=SaleBook();
+        if (!book || !book->goods.contains(id)) return {};
+        auto v=toolbox::Initial(toolbox::market);
+        v[0]=id;
+        string links=Choice(SaleURL(v,{}),SaleTitle()+" · "+Format(book->goods.at(id).price)+" →",false);
+        if (std::any_of(book->goods.begin(),book->goods.end(),[&](const auto& row){
+            const auto& order=row.second.order;
+            return row.first!=id && std::find(order.begin(),order.end(),id)!=order.end();
+        })) {
+            v[0]=0;v[9]=id;
+            links+=Choice(SaleURL(v,{},"prices"),say("能做什么","能做什麼","加工先")+" →",false);
+        }
+        return links;
+    }
+    string MadeHere(const string& station) const {
+        if (auto* book=SaleBook()) for (const auto& [id,p]:book->goods) if (p.station==station) {
+            auto v=toolbox::Initial(toolbox::market);
+            v[12]=id;
+            return Choice(SaleURL(v,{},"prices"),SaleTitle()+" · "+say("出品","出品","生産品")+" →",false);
+        }
+        return {};
+    }
+    struct SalesDesk {
+        const exchange::Board& book;
+        SaleValues v;
+        exchange::Offer offer;
+        Bag bag;
+        std::map<int,const journey::Entry*> pages;
+        std::map<int,string> titles;
+        std::map<string,int> factories;
+        std::set<int> inputs;
+        string note;
+    };
+    SalesDesk SaleSettings(const exchange::Board& book) const {
+        auto v=f.plan.calculated?f.plan.values:toolbox::Initial(toolbox::market);
+        if (v[4]==501) v[4]=book.percent;
+        SalesDesk s{book,v,{},{},{},{},{},{},{}};
+        for (auto& row:data.journey.shelf[SaleEdition()]->rows) {
+            int id=library::detail::Positive(row.key);
+            s.pages[id]=&row;
+            s.titles[id]=SaleName(id,row.title);
+        }
+        for (const auto& [id,p]:book.goods) {
+            if (!p.station.empty()) s.factories.try_emplace(p.station,id);
+            for (const auto& row:p.recipe) s.inputs.insert(row.first);
+        }
+        auto skip=[&](int id) {s.note+=" #"+to_string(id);};
+        auto check=[&](int i,const auto& map) {
+            if (s.v[i] && !map.contains(s.v[i])) {skip(s.v[i]);s.v[i]=0;}
+        };
+        check(0,book.goods);check(2,book.events);check(3,book.tags);
+        check(6,book.groups);check(9,s.inputs);check(12,book.goods);
+        if (s.v[12]) {
+            auto& station=book.goods.at(s.v[12]).station;
+            if (station.empty()) {skip(s.v[12]);s.v[12]=0;}
+            else s.v[12]=s.factories.at(station);
+        }
+        for (auto [id,amount]:f.plan.stock) {
+            if (book.goods.contains(id)) s.bag[id]=amount;
+            else skip(id);
+        }
+        s.offer={s.v[2],s.v[3],s.v[4],s.v[5]==1};
+        return s;
+    }
+    string SaleJump(const SalesDesk& s,int id,const string& text) const {
+        auto v=s.v;v[0]=id;
+        return Choice(SaleURL(v,s.bag,"ledger",true),text,v[0]==s.v[0]);
+    }
+    string SaleControls(const SalesDesk& s) const {
+        const auto& b=s.book;const auto& v=s.v;
+        ListByName events,tags,groups,materials,sites;
+        for (const auto& e:b.events) events.emplace_back(OfferName(b,e.first),e.first);
+        for (const auto& e:b.tags) tags.emplace_back(ProductTag(b,e.first),e.first);
+        for (const auto& g:b.groups) groups.emplace_back(SaleGroup(b,g.first),g.first);
+        for (auto key:s.inputs) materials.emplace_back(s.titles.at(key),key);
+        std::sort(materials.begin(),materials.end());
+        for (const auto& [key,id]:s.factories) sites.emplace_back(SaleStation(key,false),id);
+        auto all=say("全部","全部","すべて");
+        auto out="<form id=counter class=\"tool-form sale-form\" action=\"/atlas#prices\" method=get>"+ToolInputs("sell");
+        out+=Hidden("goods",to_string(v[0]));
+        if (!v[0]) {
+            for (auto [id,n]:s.bag) out+=Hidden("bag"+to_string(id),to_string(n));
+            out+=Hidden("quota",to_string(v[10]))+Hidden("minutes",to_string(v[11]));
+        }
+        out+="<fieldset><legend>"+say("对照游戏里的畅销品","對照遊戲裡的暢銷品","ゲーム内の売れ筋を選択")+
+            "</legend><div>"+DraftSelect("offer",v[2],say("活动组合","活動組合","イベント"),events,say("平日原价","平日原價","通常価格"))+
+            DraftSelect("tag",v[3],say("只模拟一类","只模擬一類","単独指定を優先"),tags,say("按所选组合","依所選組合","イベントに従う"))+
+            ToolField(v,4,say("加价 %","加價 %","上昇率 %"),toolbox::market)+
+            DraftSelect("round",v[5],say("单价取整","單價取整","単価の端数"),{{say("向上取整","無條件進位","切り上げ"),1}},
+                say("四舍五入","四捨五入","四捨五入"))+"</div></fieldset><fieldset><legend>"+
+            say("找商品","找商品","商品を探す")+"</legend><div><label><span>"+say("名称、材料或编号","名稱、材料或編號","商品名、素材、番号")+
+            "</span><input name=q type=search maxlength=40 value=\""+Escape(f.q)+"\"></label>"+
+            DraftSelect("family",v[6],say("品类","品類","分類"),groups,all)+
+            DraftSelect("uses",v[9],say("用到的材料","用到的材料","使用素材"),materials,all)+
+            DraftSelect("factory",v[12],say("加工设施","加工設施","製造施設"),sites,all)+
+            DraftSelect("only",v[8],say("筛选","篩選","条件"),{
+                {say("仅畅销","僅暢銷","売れ筋のみ"),1},{say("加工更划算","加工更划算","加工で増益"),2},
+                {say("库存够用","庫存夠用","在庫で足りる"),3},{say("仅原料","僅原料","原料のみ"),4}},all)+
+            DraftSelect("sort",v[7],say("排序","排序","並べ替え"),{
+                {say("相比原料多卖","相較原料多賣","原料との差額"),1},{say("每分钟增值","每分鐘增值","毎分の増益"),2},
+                {say("用时最短","用時最短","最短時間"),3},{say("活动涨幅金额","活動漲幅金額","上乗せ額"),4},
+                {say("还缺最少","還缺最少","不足数が少ない"),5}},say("售价最高","售價最高","売値が高い"))+
+            ToolField(v,1,say("出售数量","出售數量","売却数"),toolbox::market)+"</div></fieldset>"+
+            "<div class=draft-btn><button type=submit>"+say("更新报价","更新報價","売値を更新")+"</button>"+
+            (v[0]?"<button formaction=\"/atlas#ledger\">"+say("重算备料","重算備料","材料を再計算")+"</button>":""s)+
+            Choice(ToolAddress("sell"),say("重置","重設","リセット"),false)+"</div>";
+        return out;
+    }
+    struct SaleLine {
+        int id{},rate{};
+        exchange::Quote price;
+        std::int64_t work{},shortage{},extra{};
+        double perMinute{};
+    };
+    std::vector<SaleLine> SaleRows(const SalesDesk& s) const {
+        const auto& v=s.v;const auto& b=s.book;
+        std::vector<SaleLine> list;
+        for (const auto& [id,p]:b.goods) {
+            if (v[6] && p.group!=v[6]) continue;
+            if (v[12] && p.station!=b.goods.at(v[12]).station) continue;
+            if (v[9] && (id==v[9] || std::find(p.order.begin(),p.order.end(),v[9])==p.order.end())) continue;
+            int rate=exchange::Rate(b,id,s.offer);
+            if ((v[8]==1 && !rate) || (v[8]==4 && !p.recipe.empty())) continue;
+            if (!query.empty() && !Match(SaleGroup(b,p.group)) && !Match(SaleTags(b,p.tags)) &&
+                !Match(SaleStation(p.station,false)) && std::none_of(p.order.begin(),p.order.end(),[&](int k) {
+                    return Match(s.titles.at(k)) || Match(s.pages.at(k)->title) || Match(to_string(k));
+                })) continue;
+            auto full=exchange::Make(b,id,v[1]);
+            auto plan=s.bag.empty()?full:exchange::Make(b,id,v[1],s.bag);
+            auto q=exchange::Compare(b,id,v[1],s.offer,full,plan);
+            if ((v[8]==2 && q.gross<=q.raw) || (v[8]==3 && !plan.missing.empty())) continue;
+            Coins shortage=0;
+            for (const auto& part:plan.missing) shortage+=part.second;
+            list.push_back({id,rate,q,plan.seconds,shortage,q.gross-Coins(p.price)*v[1],
+                full.seconds?double(q.gross-q.raw)*60.0/double(full.seconds):0.0});
+        }
+        std::stable_sort(list.begin(),list.end(),[&](auto& x,auto& y) {
+            auto delta=[](const SaleLine& row){return row.price.gross-row.price.raw;};
+            if (v[7]==1 && delta(x)!=delta(y)) return delta(x)>delta(y);
+            if (v[7]==2 && x.perMinute!=y.perMinute) return x.perMinute>y.perMinute;
+            if (v[7]==3 && x.work!=y.work) return x.work<y.work;
+            if (v[7]==4 && x.extra!=y.extra) return x.extra>y.extra;
+            if (v[7]==5 && x.shortage!=y.shortage) return x.shortage<y.shortage;
+            return x.price.gross>y.price.gross;
+        });
+        return list;
+    }
+    string SaleList(const SalesDesk& s,const std::vector<SaleLine>& list) const {
+        const auto& b=s.book;const auto& v=s.v;
+        auto selected=s.offer.tag?ProductTag(b,s.offer.tag):s.offer.event?OfferName(b,s.offer.event):
+            say("平日原价","平日原價","通常価格");
+        auto out="<section id=prices><h3>"+Escape(selected)+" · "+to_string(list.size())+" / "+to_string(b.goods.size())+
+            "</h3><nav class=atlas-links>"+Choice("#counter",say("调整条件","調整條件","条件変更"),false);
+        if (v[0]) out+=Choice("#ledger",Escape(s.titles.at(v[0]))+" ×"+Format(v[1])+" →",false);
+        if (v[0] && !s.bag.empty()) out+=Choice("#warehouse",say("库存","庫存","在庫")+" · "+to_string(s.bag.size()),false);
+        out+="</nav>";
+        if (list.empty()) return out+"<p>"+say("没有符合的商品。试试减少条件或先填入库存。","沒有符合的商品。試試減少條件或先填入庫存。",
+            "該当する商品がありません。絞り込み条件を減らすか在庫を入力してください。")+"</p></section>";
+        out+="<p class=atlas-meta>"+say("点商品看配方。增值与每分钟收益按从原料开始加工算，缺料和剩余工时会扣除库存。",
+            "點商品看配方。增值與每分鐘收益按從原料開始加工計算，缺料和剩餘工時會扣除庫存。",
+            "商品からレシピへ。増益と毎分の値は原料から加工した場合です。不足と残り作業時間には在庫を反映します。")+"</p>";
+        constexpr std::size_t size=15;
+        auto pages=(list.size()+size-1)/size,page=std::min(pages,std::size_t(std::max(f.page,1)));
+        out+="<ol class=sale-list>";
+        auto earn=say("售价","售價","売値"),diff=say("加工增值","加工增值","加工差額");
+        auto shortage=say("缺","缺","不足");
+        for (auto i=(page-1)*size;i<list.size() && i<page*size;++i) {
+            auto& row=list[i];auto id=row.id;auto& p=b.goods.at(id);
+            auto title=Escape(s.titles.at(id)),tags=Escape(SaleTags(b,p.tags));
+            auto icon=JourneyPhoto(SaleEdition(),*s.pages.at(id),54);
+            auto tag=Escape(SaleGroup(b,p.group));
+            auto meta=tag+(tags.empty()?"":" · "+tags);
+            auto body=icon+"<span><b>"+title+"</b><small>"+meta+"</small></span>"+
+                "<span><small>"+earn+" ×"+Format(v[1])+(row.rate?" · +"+to_string(row.rate)+"%":""s)+
+                "</small><strong>"+Format(row.price.gross)+"</strong></span>";
+            body+="<span><small>"+diff+"</small>"+(p.recipe.empty()?"—":SaleDelta(row.price.gross-row.price.raw))+
+                "</span><span><small>"+shortage+" "+Format(row.shortage)+"</small>"+(row.work?HatchTime(row.work):"—"s)+"</span>";
+            if (v[7]==2 || v[7]==4) body+="<span class=sale-figure>"+(v[7]==4?
+                say("活动","活動","上乗せ")+" "+SaleDelta(row.extra):
+                say("每分钟","每分鐘","毎分")+" "+(p.recipe.empty()?"—":Decimal(row.perMinute,2)))+"</span>";
+            out+="<li>"+SaleJump(s,id,body)+"</li>";
+        }
+        out+="</ol>";
+        if (pages>1) {
+            auto links=Pager("tools",page,pages);
+            for (auto at=links.find("#entries");at!=string::npos;at=links.find("#entries",at+7)) links.replace(at,8,"#prices");
+            out+=links;
+        }
+        return out+"</section>";
+    }
+    string SaleScenarios(const SalesDesk& s,int id) const {
+        auto out="<details class=\"atlas-skill sale-events\"><summary>"+
+            say("哪一轮卖得更多","哪一輪賣得更多","高く売れるイベント")+" · "+to_string(s.book.events.size())+"</summary><ul>";
+        const auto& b=s.book;
+        auto base=b.goods.at(id).price;
+        for (const auto& row:b.events) {
+            int event=row.first;
+            auto v=s.v;v[2]=event;v[3]=0;
+            exchange::Offer offer{event,0,v[4],s.offer.up};
+            int rate=exchange::Rate(b,id,offer);
+            auto price=exchange::Price(b,id,offer);
+            out+="<li>"+Choice(SaleURL(v,s.bag,"ledger",true),"<span>"+Escape(OfferName(b,event))+
+                "</span><span>"+(rate?"+"+to_string(rate)+"% · ":""s)+Format(price*v[1])+
+                " <small>"+SaleDelta((price-base)*v[1])+"</small></span>",s.offer.event==event && !s.offer.tag)+"</li>";
+        }
+        return out+"</ul></details>";
+    }
+    string SaleSteps(const SalesDesk& s,int id,const exchange::Batch& plan) const {
+        if (plan.runs.empty()) return {};
+        auto out="<h4>"+say("按顺序制作","按順序製作","生産手順")+"</h4><ol class=sale-steps>";
+        const auto& order=s.book.goods.at(id).order;
+        for (auto it=order.rbegin();it!=order.rend();++it) {
+            int key=*it,n=BagCount(plan.runs,key);
+            if (!n) continue;
+            const auto& p=s.book.goods.at(key);
+            out+="<li><div>"+SaleStation(p.station,true)+" · "+HatchTime(Coins(p.seconds)*n)+
+                "</div><b>"+Escape(s.titles.at(key))+" ×"+Format(Coins(n)*p.output)+"</b>";
+            if (p.output>1) out+=" · "+Format(n)+say(" 次"," 次"," 回");
+            if (auto spare=BagCount(plan.surplus,key))
+                out+=" · "+say("余","餘","余り")+" "+Format(spare);
+            out+="<nav>";
+            for (auto [part,count]:p.recipe) out+=SaleJump(s,part,Escape(s.titles.at(part))+" ×"+Format(Coins(count)*n));
+            out+="</nav></li>";
+        }
+        out+="</ol>";
+        if (plan.stations.size()>1) {
+            out+="<dl class=atlas-facts>";
+            for (auto& [station,time]:plan.stations) out+=Summary(Escape(SaleStation(station,false)),HatchTime(time));
+            out+="</dl><small>"+say("累计各设施工时。并行加工和派驻加速可缩短实际用时。","累計各設施工時。並行加工和派駐加速可縮短實際用時。",
+                "全施設の作業時間の合計です。並行作業や配置効果により実際の時間は短くなります。")+"</small>";
+        }
+        return out;
+    }
+    string GatheringLinks(int id) const {
+        string destinations;
+        const auto* jp=JapaneseMap();
+        if (jp && std::any_of(jp->pins.begin(),jp->pins.end(),[&](auto& p) {
+            return p.layer==maps::Gather && maps::Associated(jp,p,id);
+        })) destinations+=Choice(MapTarget("item",id,"jp"),say("日服地图","日服地圖","日本マップ"),false);
+        if (data.world && Spots("item").contains(id)) {
+            destinations+=Choice(MapTarget("item",id,"cn"),say("国服地图","陸服地圖","中国マップ"),false);
+            destinations+=Choice(FieldURL("item",id),say("地点","地點","地点")+" · "+Format(Spots("item").at(id).size()),false);
+        }
+        return destinations;
+    }
+    string SaleWarehouse(const SalesDesk& s,const exchange::Batch& plan) const {
+        const auto& v=s.v;
+        auto empty=s.bag.empty();
+        auto out="<section id=warehouse><fieldset><legend>"+say("备料单","備料單","材料表")+" ×"+Format(v[1])+
+            " · "+Choice("#counter",say("改数量","改數量","数量変更"),false)+"</legend><div>"+
+            ToolField(v,10,say("剩余额度 · 家园币","剩餘額度 · 家園幣","残りの売却枠 · コイン"),toolbox::market)+
+            ToolField(v,11,say("可用工时 · 分钟","可用工時 · 分鐘","作業時間 · 分"),toolbox::market)+
+            "</div></fieldset><p class=atlas-meta>"+say("额度和工时填 0 可跳过。按成品、半成品、原料依次扣库存。手填数值随网址保留，分享前可清空。",
+                "額度和工時填 0 可略過。依成品、半成品、原料順序扣庫存。手填數值隨網址保留，分享前可清空。",
+                "枠と時間は 0 で省略。完成品、中間素材、原料の順に消費します。入力した在庫は URL に残ります。共有前に消去できます。")+
+            "</p><ul class=sale-bag>";
+        auto rows=s.book.goods.at(v[0]).order;
+        for (auto [key,n]:s.bag) if (std::find(rows.begin(),rows.end(),key)==rows.end()) rows.push_back(key);
+        int available=64-static_cast<int>(s.bag.size());
+        bool limit=false;
+        for (auto key:rows) {
+            int need=BagCount(plan.demand,key),stock=BagCount(s.bag,key),missing=BagCount(plan.missing,key);
+            auto& p=s.book.goods.at(key);
+            auto item=Escape(s.titles.at(key));int used=BagCount(plan.used,key);
+            auto icon=JourneyPhoto(SaleEdition(),*s.pages.at(key),42);
+            auto routes=p.recipe.empty()?GatheringLinks(key):""s;
+            out+="<li><div>"+icon+"<span>"+(Linked(library::Item,key)?Labelled(library::Item,key,s.titles.at(key)):item)+
+                "</span></div><span>"+
+                say("需","需","必要")+" "+Format(need)+(used?" · "+say("抵","抵","使用")+" "+Format(used):""s)+"</span>"+
+                "<span>"+(missing?"<b>"+say("缺","缺","不足")+" "+Format(missing)+"</b>":
+                  need>used?say("制作","製作","生産")+" "+Format(need-used):need?say("已备齐","已備齊","準備済み"):
+                  say("未使用","未使用","未使用"))+"</span>";
+            if (stock || available>0) {
+                out+="<label><span>"+say("库存","庫存","在庫")+"</span><input type=number inputmode=numeric min=0 max=100000000 step=1 name=bag"+
+                    to_string(key)+" aria-label=\""+item+" · "+say("库存","庫存","在庫")+"\" value=\""+(stock?to_string(stock):""s)+
+                    "\" placeholder=\"0\"></label>";
+                if (!stock) --available;
+            } else limit=true;
+            if (!routes.empty()) out+="<nav class=sale-routes>"+routes+"</nav>";
+            out+="</li>";
+        }
+        out+="</ul>";
+        if (limit) out+="<p>"+say("一次可填 64 种库存。先删去不用的数量并重算。","一次可填 64 種庫存。先刪去不用的數量並重算。",
+            "在庫は 64 種まで。不要な数量を消して再計算してください。")+"</p>";
+        out+="<div class=draft-btn><button type=submit formaction=\"/atlas#ledger\">"+say("按库存重算","依庫存重算","在庫で再計算")+"</button>"+
+            "<button formaction=\"/atlas#prices\">"+say("比较其他商品","比較其他商品","他の商品と比較")+"</button>";
+        if (!empty) out+=Choice(SaleURL(v,{},"warehouse",true),say("清空库存","清空庫存","在庫を消去"),false);
+        return out+"</div></section>";
+    }
+    string SaleLimits(const SalesDesk& s,const exchange::Batch& plan,Coins each) const {
+        int id=s.v[0],quota=s.v[10],minutes=s.v[11];
+        if (!quota && !minutes) return {};
+        auto v=s.v;
+        int maxUnits=v[1];
+        string text;
+        if (quota) {
+            maxUnits=std::min(maxUnits,int(quota/each));
+            text=say("可用额度","可用額度","売却枠")+" "+Format(quota);
+        }
+        if (minutes) {
+            text+=(text.empty()?"":" · "s)+say("可用工时","可用工時","作業時間")+" "+HatchTime(60*minutes);
+            if (plan.seconds>60*minutes) {
+                int low=0,high=maxUnits;
+                while (low<high) {
+                    int middle=(low+high+1)/2;
+                    if (exchange::Make(s.book,id,middle,s.bag).seconds<=60*minutes) low=middle;
+                    else high=middle-1;
+                }
+                maxUnits=low;
+            }
+        }
+        text+=" · "+say("备齐原料后可卖","備齊原料後可賣","原料が揃えば売却可能")+" <b>"+Format(maxUnits)+" / "+Format(v[1])+"</b>";
+        if (maxUnits && maxUnits!=v[1]) {
+            v[1]=maxUnits;
+            text+=" "+Choice(SaleURL(v,s.bag,"ledger",true),say("按此数量备料","依此數量備料","この数量で再計算")+" →",false);
+        }
+        return "<p class=sale-limit>"+text+"</p>";
+    }
+    string SaleLedger(const SalesDesk& s) const {
+        const auto& b=s.book;const int id=s.v[0],n=s.v[1];
+        if (!id) return {};
+        const auto& entry=*s.pages.at(id);
+        auto& p=b.goods.at(id);
+        const auto all=exchange::Make(b,id,n);
+        const auto plan=exchange::Make(b,id,n,s.bag);
+        auto q=exchange::Compare(b,id,n,s.offer,all,plan);
+        auto rate=exchange::Rate(b,id,s.offer);
+        auto alt=s.offer;alt.up=!alt.up;
+        auto other=exchange::Price(b,id,alt);
+        auto title=Escape(s.titles.at(id));
+        auto out="<section id=ledger><header class=sale-cover>"+JourneyPhoto(SaleEdition(),entry,98)+
+            "<div><small>"+Escape(SaleGroup(b,p.group))+" · #"+to_string(id)+"</small><h3>"+title+" ×"+Format(n)+
+            "</h3><span>"+(lang<2?Escape(entry.title)+(p.tags.empty()?"":" · "s):""s)+Escape(SaleTags(b,p.tags))+
+            "</span></div><div><small>"+say("预计收入 · 家园币","預計收入 · 家園幣","売却額 · 輝くコイン")+"</small><strong>"+Format(q.gross)+
+            "</strong></div></header>";
+        out+="<p class=sale-formula>"+say("单价","單價","単価")+" "+Format(p.price)+" × "+Format(100+rate)+"% → <b>"+
+            Format(q.each)+"</b> · "+(s.offer.up?say("向上取整","無條件進位","切り上げ"):say("四舍五入","四捨五入","四捨五入"));
+        if (other!=q.each) {
+            auto v=s.v;v[5]=!v[5];
+            out+=" · "+Choice(SaleURL(v,s.bag,"ledger",true),(v[5]?say("向上取整","無條件進位","切り上げ"):
+                say("四舍五入","四捨五入","四捨五入"))+" "+Format(other),false);
+        }
+        out+="</p><nav class=atlas-links>"+Choice("#warehouse",say("填写库存","填寫庫存","在庫を入力"),false)+
+            Choice("#prices",say("换个商品","換個商品","商品を選択"),false)+
+            Choice(TravelLink(SaleEdition(),entry),Label("trade")+" →",false);
+        if (Linked(library::Item,id)) out+=Choice(AtlasUrl(f,"item",id),Label("item")+" →",false);
+        if (s.inputs.contains(id)) {
+            auto v=s.v;v[0]=v[6]=v[8]=v[12]=0;v[9]=id;
+            out+=Choice(SaleURL(v,s.bag,"prices"),say("能做什么","能做什麼","加工先")+" →",false);
+        }
+        out+=Locate("item",id)+"</nav>";
+        if (!p.recipe.empty()) {
+            out+="<dl class=sale-compare>"+Summary(say("原料直卖","原料直賣","原料で売却"),Format(q.raw))+
+                Summary(say("直接卖半成品和配料","直接賣半成品和配料","最終工程の材料売却"),Format(q.direct))+
+                Summary(say("相比原料增值","相較原料增值","原料との差額"),SaleDelta(q.gross-q.raw))+
+                Summary(say("全程工时","全程工時","合計作業時間"),HatchTime(all.seconds))+"</dl>";
+            if (!plan.used.empty()) out+="<p>"+say("用到的库存","用到的庫存","使用する在庫")+" "+Format(q.reserved)+
+                " · "+say("缺料市值","缺料市值","不足素材の売値")+" "+Format(q.missing)+" · "+
+                say("继续加工增值","繼續加工增值","ここからの増益")+" <b>"+SaleDelta(q.Margin())+"</b> · "+
+                say("剩余工时","剩餘工時","残り作業時間")+" "+(plan.seconds?HatchTime(plan.seconds):"0"s)+"</p>";
+            out+="<small>"+say("同一轮按各自售价比较。未计采集、种植或额外产出。","同一輪按各自售價比較。未計採集、種植或額外產出。",
+                "同じイベントの売値で比較。採集・栽培・追加生産分は含みません。")+"</small>";
+        }
+        out+=SaleLimits(s,plan,q.each)+SaleScenarios(s,id)+SaleWarehouse(s,plan)+SaleSteps(s,id,plan);
+        return out+"</section>";
+    }
+    string SalePlanner() const {
+        auto out="<section class=market-desk id=market><h2>"+SaleTitle()+"</h2>";
+        auto* b=SaleBook();
+        if (!b) return out+"<p>"+say("价目表准备中，请先查看交易图鉴。","價目表準備中，請先查看交易圖鑑。","価格表を準備中です。売却図鑑をご覧ください。")+
+            "</p>"+Choice(AtlasUrl(f,"trade"),Label("trade")+" →",false)+"</section>";
+        auto s=SaleSettings(*b);
+        auto list=SaleRows(s);
+        auto tabs=Choice(AtlasUrl(f,"trade"),Label("trade"),false)+Choice(AtlasUrl(f,"farm"),Label("farm"),false)+
+            Choice(AtlasUrl(f,"work"),Label("work"),false)+Choice(AtlasUrl(f,"food"),Label("food"),false)+
+            Choice(AtlasUrl(f,"ranch"),Label("ranch"),false);
+        out+="<p>"+say("按游戏中显示的畅销组合选一轮，也可以单选一类试算。商品命中多个标签只加一次。首次特价单独计算。",
+            "依遊戲中顯示的暢銷組合選一輪，也可單選一類試算。商品符合多個標籤只加一次。首次特價另計。",
+            "ゲーム内の売れ筋に合わせるか、1 種類だけ指定してください。複数のタグが一致しても上昇は 1 回です。初回の特別価格は別計算です。")+"</p>";
+        if (!s.note.empty()) out+="<p role=status>"+say("没有收录，已跳过","沒有收錄，已略過","未収録のため除外")+s.note+"</p>";
+        auto checked=std::chrono::sys_seconds{std::chrono::seconds{data.journey.shelf[SaleEdition()]->checked}};
+        out+="<p class=atlas-meta>"+Credit("Ennead · "+string(journey::sources[SaleEdition()].locale))+" · "+Day(std::chrono::floor<std::chrono::days>(checked))+
+            " UTC · "+Credit("アズプロ.com")+" "+say("两站取整不同，请对照游戏单价。","兩站取整不同，請對照遊戲單價。","端数処理が異なるため、ゲーム内の単価とご照合ください。")+
+            "</p><nav class=atlas-links>"+Choice("#prices",say("看报价","看報價","売値一覧")+" ↓",false)+
+            (s.v[0]?Choice("#ledger",Escape(s.titles.at(s.v[0]))+" ↓",false):""s)+tabs+"</nav>";
+        out+=SaleControls(s)+SaleLedger(s)+"</form>"+SaleList(s,list);
+        out+="<h3>"+say("备货与卖出时机","備貨與賣出時機","仕入れと売却時期")+"</h3><p>"+
+            say("把行商手记中的今日组合和明日预告分别代入。原料也在涨价时，先比较加工增值。赶不上交货时，可在备料单里缩短可用工时，再按算出的数量备货。",
+                "把行商手記中的今日組合和明日預告分別代入。原料也在漲價時，先比較加工增值。趕不上交貨時，可在備料單裡縮短可用工時，再按算出的數量備貨。",
+                "行商の手記で今日の相場と翌日の予報を調べ、それぞれで比較します。原料も高騰したときは加工差額を確認。納品に間に合わない場合は作業時間を短くして生産量を調整できます。")+
+            "</p><p class=atlas-meta>"+Credit("CD喜德 · 繁中")+" "+
+            say("两批货的储备与卖出时机","兩批貨的儲備與賣出時機","2回分の在庫と売却タイミング")+
+            "</p>"+ArticlePlayer(say,"https://www.youtube.com/watch?v=dvNQwJsR1xw");
+        return out+"</section>";
+    }

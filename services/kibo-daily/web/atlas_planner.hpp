@@ -37,6 +37,13 @@ inline constexpr std::array duel{
     Input{"style",0,0,9999},Input{"ability",0,0,9999},Input{"price",0,0,99},Input{"foe",0,0,999},
     Input{"lookup",0,0,1},Input{"fees",0,0,2}
 };
+inline constexpr std::array market{
+    Input{"goods",0,0,999999999},Input{"units",1,1,10000},Input{"offer",0,0,999999999},
+    Input{"tag",0,0,999999999},Input{"bonus",501,0,501},Input{"round",0,0,1},
+    Input{"family",0,0,999999999},Input{"sort",0,0,5},Input{"only",0,0,4},
+    Input{"uses",0,0,999999999},Input{"quota",0,0,999999999},Input{"minutes",0,0,525600},
+    Input{"factory",0,0,999999999}
+};
 inline constexpr std::array mounts{
     Input{"ride",0,0,599999},Input{"other",0,0,599999},Input{"move",0,0,999},
     Input{"order",0,0,3},Input{"fixed",0,0,2},Input{"area",0,0,99999},Input{"basis",0,0,2},
@@ -50,6 +57,7 @@ inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="squad") return squad;
     if (mode=="duel") return duel;
     if (mode=="mount") return mounts;
+    if (mode=="sell") return market;
     return {};
 }
 struct Model {

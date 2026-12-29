@@ -305,7 +305,9 @@ inline void Blessings(Chapter& c,const Json& data) {
         c.rows.push_back(std::move(e));
     }
 }
-inline void Market(Chapter& c,const Json& data) {
+inline bool Market(Chapter& c,const Json& data) {
+    c.market=exchange::Restore(exchange::Extract(data));
+    if (!c.market) return false;
     std::map<int,Text> groups;
     for (const auto& g:data.at("groups")) groups[Id(g)]=Name(g);
     for (const auto& a:data.at("items")) {
@@ -325,6 +327,7 @@ inline void Market(Chapter& c,const Json& data) {
         }
         c.rows.push_back(std::move(e));
     }
+    return SameGoods(c);
 }
 inline void Ranch(Chapter& c,const Json& data) {
     for (auto& item:data.at("items")) {
@@ -365,7 +368,7 @@ inline bool Guide(Chapter& c,std::size_t channel,View html) {
         case 0:Kitchen(c,doc.at("view"));break;
         case 1:Stacks(c,doc);break;
         case 2:Blessings(c,doc);break;
-        case 3:Market(c,doc);break;
+        case 3:return Market(c,doc);
         case 4:Ranch(c,doc);break;
         default:return false;
     }
@@ -596,11 +599,12 @@ inline bool Parse(Chapter& c,std::size_t i,View html) {
 }
 struct NoCheckpoint { void operator()() const {} };
 template<class Fetcher,class Publish=NoCheckpoint>
-void Refresh(Book& b,Fetcher& fetch,std::stop_token stop,std::int64_t now,Publish checkpoint={}) {
+void Refresh(Book& b,Fetcher& fetch,std::stop_token stop,std::int64_t now,Publish checkpoint={},bool pricesOnly=false) {
     for (std::size_t i=0;i<Count;++i) {
         if (stop.stop_requested()) break;
         auto& saved=b.shelf[i];
-        if (saved && saved->checked<=now && now-saved->checked<20*3600) continue;
+        const bool missing=GoodsSource(i) && (!saved || !saved->market);
+        if (!missing && (pricesOnly || (saved && saved->checked<=now && now-saved->checked<20*3600))) continue;
         const auto& source=sources.at(i);
         auto html=fetch(source.url.data(),8000L,5*1024*1024);
         auto part=std::make_shared<Chapter>();

@@ -41,6 +41,7 @@
                 add(Training,"捕捉、進化與因子培育","OSLink","https://www.oslink.io/tw/blog/guide/azur-promilia-kibo-guide.html");
             }
             add(Training,"稀有奇波、每周限次与孵化限定","GachaOwl","https://gachaowl.com/zh/games/azur-promilia/guides/rare-kibo/","蛋池 孵蛋 异色 星彩");
+            add(Ranch,"備貨兩批與賣出時機","CD喜德 · 繁中 · YouTube","https://www.youtube.com/watch?v=dvNQwJsR1xw","家园 交易 备料 涨价 取引所");
             add(Ranch,"布鲁达也能看懂的家园指南","坐看云起i · B站","https://www.bilibili.com/opus/1275885877130690566","派驻 生产 耕作 奇波");
             add(Party,"六套开荒和后期配队","TapTap","https://www.taptap.cn/moment/875383756343479576");
             add(Party,"源千代的队友、奇波与输出循环","B站","https://www.bilibili.com/video/BV1rQmZzzEfN/","源·千代 104001");

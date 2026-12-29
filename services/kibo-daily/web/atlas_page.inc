@@ -8,6 +8,7 @@ namespace maps=web::explore;
 namespace combat=web::battle;
 namespace toolbox=web::planner;
 namespace journey=web::journey;
+namespace exchange=web::exchange;
 using web::Directory;
 
 struct AtlasView {

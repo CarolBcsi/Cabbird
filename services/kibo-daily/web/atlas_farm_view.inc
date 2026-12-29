@@ -122,6 +122,7 @@
         return v.section;
     }
     string ArticleName(std::size_t i,const journey::Entry& e) const {
+        if (journey::GoodsSource(i)) return SaleName(library::detail::Positive(e.key),e.title);
         if (journey::StudySource(i)) return (lang==3?e.title:Label(e.key=="kibo"?"kibo":"hero"))+" EXP";
         if (journey::StaffSource(i) && lang<2) {
             if (e.key.starts_with("job-") && !e.details.empty()) return JobTitle(e.details.front());
@@ -130,6 +131,10 @@
         return LocalText(i,e.title);
     }
     string ArticleGroup(std::size_t i,const journey::Entry& e) const {
+        if (journey::GoodsSource(i)) if (const auto* b=SaleBook()) {
+            auto it=b->goods.find(library::detail::Positive(e.key));
+            if (it!=b->goods.end()) return SaleGroup(*b,it->second.group);
+        }
         if (journey::StaffSource(i)) {
             if (e.key.starts_with("job-")) return lang==3?"Work types":say("工种","工種","作業タイプ");
             return lang==3?"Stations":say("设施","設施","施設");
@@ -149,6 +154,7 @@
         using namespace journey;
         const bool job=row.key.starts_with("job-");
         string links;
+        if (!job && i==SaleStaff()) links+=MadeHere(row.title);
         if (!job && lang!=3) if (auto* e=TitleKey(EstateEdition(),BuildingKey(row.slug)))
             links+=Choice(TravelLink(EstateEdition(),*e),Label("farm")+" · "+Escape(LocalText(EstateEdition(),e->title))+" →",false);
         std::map<int,std::vector<const Detail*>> roles;

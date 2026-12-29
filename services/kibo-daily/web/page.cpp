@@ -442,11 +442,11 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
         url+="&amp;calc="+Encode(f.plan.mode);
         const auto inputs=web::planner::Fields(f.plan.mode);
         if (f.plan.calculated) for (std::size_t i=0;i<inputs.size();++i) {
-            if (i && (f.plan.mode=="squad" || f.plan.mode=="duel" || f.plan.mode=="mount") &&
+            if (i && (f.plan.mode=="squad" || f.plan.mode=="duel" || f.plan.mode=="mount" || f.plan.mode=="sell") &&
                 inputs[i].initial==f.plan.values[i]) continue;
             url+="&amp;"s+inputs[i].key+"="+to_string(f.plan.values[i]);
         }
-        if (f.plan.mode=="hatch") for (auto [id,count]:f.plan.stock)
+        if (f.plan.mode=="hatch" || f.plan.mode=="sell") for (auto [id,count]:f.plan.stock)
             url+="&amp;bag"+to_string(id)+"="+to_string(count);
     }
     if (keep && book==f.book && book=="sources") {

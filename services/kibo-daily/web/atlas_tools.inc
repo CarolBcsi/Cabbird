@@ -92,6 +92,7 @@
 #include "atlas_squad_view.inc"
 #include "atlas_duel_view.inc"
 #include "atlas_mount_view.inc"
+#include "atlas_sale_view.inc"
     string ToolNav() const {
         return "<nav class=\"atlas-links tool-nav\">"+
             Choice(ToolAddress(),say("观测预算","觀測預算","観測の計画"),f.plan.mode=="pull")+
@@ -99,6 +100,7 @@
             Choice(ToolAddress("squad"),SquadName(),f.plan.mode=="squad")+
             Choice(ToolAddress("duel"),DuelName(),f.plan.mode=="duel")+
             Choice(ToolAddress("mount"),RidingTitle(),f.plan.mode=="mount")+
+            Choice(ToolAddress("sell"),SaleTitle(),f.plan.mode=="sell")+
             Choice(MapTarget(),Label("map"),false)+Choice(AtlasUrl(f,"study"),Label("study"),false)+
             Choice(AtlasUrl(f,"work"),Label("work"),false)+"</nav>";
     }
@@ -106,5 +108,6 @@
         if (f.plan.mode=="squad") return ToolNav()+SquadPlanner();
         if (f.plan.mode=="duel") return ToolNav()+DuelPlanner();
         if (f.plan.mode=="mount") return ToolNav()+Riding();
+        if (f.plan.mode=="sell") return ToolNav()+SalePlanner();
         return ToolNav()+(f.plan.mode=="hatch"?HatchPlanner():PullBudget());
     }
