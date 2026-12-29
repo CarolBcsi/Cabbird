@@ -742,6 +742,17 @@ const char* Illustration(int source) {
     return "https://azurpromilia.jp/world-note/nono-wriggle.webp";
 }
 
+// Upper quarter and full-image RGB means of the published covers above.
+// Apply only to decorative light. Keep text and actions on the tested palette.
+string CoverTones(int source) {
+    if (source==14 || source==9) return ";--high-air:#63668b;--scene:#7c8fae";
+    if (IsHatchSource(source)) return ";--high-air:#b59f74;--scene:#b6ae94";
+    if (source==12) return ";--high-air:#af9bba;--scene:#8f80aa";
+    if (source==13) return ";--high-air:#c7c7db;--scene:#beb8c2";
+    if (source==0) return ";--high-air:#bcaaa8;--scene:#9a8f8e";
+    return ";--high-air:#67725c;--scene:#858c79";
+}
+
 string Palette(int source) {
     if (source==14) return "#33587a";
     if (IsHatchSource(source)) return "#965323";
@@ -911,17 +922,24 @@ string Masthead(const Filter& f, bool home, bool news = false) {
         "<input id=wide class=sr type=checkbox aria-label=\""+say("宽屏阅读","寬螢幕閱讀","ワイド表示")+
         "\"><div class=read-track aria-hidden=true></div><a class=rise href=#top aria-label=\""+
         say("回到顶部","回到頂部","先頭へ")+"\">"+Icon(Glyph::ArrowUp)+"</a>";
-    auto shortcut=[&](const string& url, Glyph glyph, const string& text) {
-        return "<a href=\""+url+"\" aria-label=\""+text+"\" title=\""+text+"\">"+
+    auto shortcut=[&](const string& url, Glyph glyph, const string& text, bool selected=false) {
+        return "<a href=\""+url+"\" aria-label=\""+text+"\" title=\""+text+"\""+
+               (selected ? " aria-current=location" : "")+">"+
                Icon(glyph)+"<span>"+text+"</span></a>";
     };
     out+="<div class=dock><details><summary aria-label=\""+say("阅读工具","閱讀工具","閲覧ツール")+"\">"+
         Icon(Glyph::Menu)+"</summary><div>"+
-        shortcut(FrontUrl(f)+"#view",Glyph::House,say("首页","首頁","ホーム"))+
-        shortcut(EditionUrl(f,2)+"#archive",Glyph::CalendarDays,say("日历","日曆","カレンダー"))+
-        shortcut(AtlasUrl(f),Glyph::PawPrint,say("图鉴","圖鑑","図鑑"))+
-        shortcut(NewsUrl(f)+"#films",Glyph::Film,say("影像","影片","動画"))+
-        "</div></details></div>";
+        shortcut(FrontUrl(f)+"#view",Glyph::House,say("首页","首頁","ホーム"),home && f.page!=2)+
+        shortcut(EditionUrl(f,2)+"#archive",Glyph::CalendarDays,say("日历","日曆","カレンダー"),home && f.page==2)+
+        shortcut(AtlasUrl(f),Glyph::PawPrint,say("图鉴","圖鑑","図鑑"),!f.book.empty() && f.book!="guides")+
+        shortcut(AtlasUrl(f,"guides"),Glyph::BookOpen,say("攻略","攻略","攻略"),f.book=="guides")+
+        shortcut(NewsUrl(f)+"#films",Glyph::Film,say("影像","影片","動画"),news)+
+        "</div></details>";
+    if (!f.book.empty()) out+="<button type=button class=quick-find popovertarget=atlas-finder>"+
+        Icon(Glyph::Compass)+say("查找","查找","検索")+"</button>";
+    else out+="<a class=quick-find href=\""+AtlasUrl(f,"all")+"\">"+Icon(Glyph::Compass)+
+              say("查找","查找","検索")+"</a>";
+    out+="</div>";
     if (f.demo) out += "<div class=demo-label>"+
         say("模拟数据 · 不计入玩家统计","模擬資料 · 不計入玩家統計","サンプル・実際の集計には含まれません")+"</div>";
     if (home) {
@@ -939,7 +957,7 @@ string Masthead(const Filter& f, bool home, bool news = false) {
         news ? say("版本动态、活动与开发报告","版本動態、活動與開發報告","アップデート・イベント・開発便り") :
         source==3 || source==-5 || source==9 || IsRewardSource(source) ? Headline(say,source) : Scope(f);
     const auto scene=f.directory ? ";--chapter-image:url('"+string(Illustration(source))+"')" : ""s;
-    out+="<div id=body-wrap class=post style=\"--efu-main:"+Palette(source)+scene+
+    out+="<div id=body-wrap class=post style=\"--efu-main:"+Palette(source)+CoverTones(source)+scene+
         "\"><header id=page-header class=post-bg>"+NavBar(f,false,news);
     const auto glyph=!f.book.empty() ? Glyph::BookOpen : f.notices ? Glyph::Radio : news ? Glyph::Megaphone : IsHatchSource(source) ? Glyph::Egg :
         source==12 ? Glyph::Sparkles : source==13 ? Glyph::Gem : Glyph::PawPrint;
@@ -2159,25 +2177,29 @@ string Replay(const Words& say,std::vector<Frame> frames,bool rewards) {
         "<input class=sr type=checkbox id=hold aria-label=\""+pause+"\">";
     string captions="<div class=filmstrip><button type=reset>"+Icon(Glyph::Play)+play+"</button>"+
         "<label for=hold><span>"+pause+"</span><span>"+resume+"</span></label>";
+    const auto expand=say("分类明细","分類明細","内訳");
+    out+="<input class=sr type=checkbox id=breakdown checked aria-label=\""+expand+"\">";
     string stage="<div class=play-field>";
     for (std::size_t j=0;j<n;++j) {
         const auto& day=frames[j];
         const auto& prev=frames[(j+n-1)%n];
+        const bool adjacent=ParseDate(day.day)-ParseDate(prev.day)==std::chrono::days{1};
         auto rank=places(day);
         const auto total=count(day), old=count(prev);
         const auto slot=to_string(j);
         out+="<input class=sr type=radio name=dates id=still-"+slot+" aria-label=\""+day.day+"\">";
-        captions+="<label for=still-"+slot+" style=\"--slot:"+slot+"\">"+day.day.substr(5)+"</label>";
-        stage+="<div class=\"moment date-"+slot+"\" style=\"--slot:"+slot+"\"><div class=dateline><time>"+day.day+
+        captions+="<label for=still-"+slot+" title=\""+day.day+"\" style=\"--slot:"+slot+"\"><span>"+
+            day.day.substr(5,2)+"<i>-</i></span>"+day.day.substr(8)+"</label>";
+        stage+="<div class=\"moment date-"+slot+"\" style=\"--slot:"+slot+"\"><label class=dateline for=breakdown><time>"+day.day+
             "</time><strong>"+Format(total)+(rewards ? (say.f.source==13 ? say(" 次"," 次"," 回") : say(" 抽"," 抽"," 回")) :
             say(" 只"," 隻"," 匹"))+"</strong><small>"+(day.reportsLowerBound ? "≥ "s : ""s)+Format(day.reports)+say(" 份日报"," 份日報"," 件の日報")+
-            "</small></div><div class=lanes>";
+            "</small><span>"+expand+"</span></label><div class=lanes>";
         for (auto k:types) {
             const auto color=rewards ? rewardInk.at(k) : colors[k];
             const auto label=!rewards ? say.Kind(k) : k==4 ? "5★"s : k==3 ? "4★"s : k==2 ? "3★"s :
                 k==1 ? say("其他","其他","その他") : say("未分级","未分級","未分類");
             stage+="<div class=\"lane series-"+to_string(k)+"\" style=\"--pos:"+to_string(rank[k])+
-                   ";--share:"+Width(day.series[k],total)+";--last:"+Width(prev.series[k],old)+";--tone:"+color+
+                   ";--share:"+Width(day.series[k],total)+";--last:"+(adjacent && old && total ? Width(prev.series[k],old) : Width(day.series[k],total))+";--tone:"+color+
                    "\"><span>"+label+"</span><i></i><b>"+Format(day.series[k])+"</b><small>"+
                    Ratio(day.series[k],total)+"</small></div>";
         }
@@ -2204,13 +2226,13 @@ struct FlowFigure {
             if (linked) intervals+=web::figures::Interval(slots-2,previous,level*100/112);
             previous=level*100/112;
             linked=true;
-            ticks+=" data-point=\""+detail+"\" style=\"--level:"+y+"\"";
+            ticks+=" data-point=\""+detail+"\" style=\"--level:"+y+";--index:"+to_string(slots-1)+"\"";
             if (peak && value==peak) ticks+=" class=peak";
         }
         ticks+="><i></i><small>"+string(label)+"</small>"+(href.empty() ? "</span>" : "</a>");
     }
-    string Print() const {
-        return "<div class=\"hour-chart current"+string(slots==30 ? " by-day" : "")+
+    string Print(bool calendar=false) const {
+        return "<div class=\"hour-chart current"+string(calendar || slots==30 ? " by-day" : "")+
           "\" style=\"--slots:"+to_string(slots)+"\" aria-hidden=true><div class=water>"+
           intervals+"</div>"+ticks+"</div>";
     }
@@ -2226,26 +2248,38 @@ string DailyFlow(const Words& say,const Days& days,ReadCount read) {
         say.f.source==13 ? say(" 次"," 次"," 回") : say(" 只"," 隻"," 匹");
     Number maximum{};
     string date;
-    int active=0;
+    int active=0,tied=0,first=0,last=29;
     for (const auto& row:days) {
         if (row.day>say.f.day || row.day<Day(end-std::chrono::days{29})) continue;
-        if (date.empty() || read(row)>maximum) { maximum=read(row); date=row.day; }
+        const int age=static_cast<int>((end-ParseDate(row.day)).count());
+        first=std::max(first,age);
+        last=std::min(last,age);
+        if (date.empty() || read(row)>maximum) { maximum=read(row); date=row.day; tied=1; }
+        else if (read(row)==maximum) ++tied;
         ++active;
     }
     if (active<2 || !maximum) return {};
+    // Remove only empty margins. A missing day inside this span keeps its
+    // own slot and breaks the curve, including across month boundaries.
     FlowFigure flow;
-    for (int i=29;i>=0;--i) {
+    const int gap=first-last;
+    const int ticks=std::clamp(gap/2,1,4);
+    for (int i=first;i>=last;--i) {
         const auto day=Day(end-std::chrono::days{i});
         auto entry=std::find_if(days.begin(),days.end(),[&](const auto& row) { return row.day==day; });
         const auto value=entry==days.end() ? 0 : read(*entry);
         const auto note=entry==days.end() ? ""s : day+" · "+Format(value)+unit;
-        flow.Add(i==29 || (i<28 && i%7==0) ? day.substr(5) : ""s,value,maximum,note);
+        bool label=false;
+        for (int tick=0;tick<=ticks;++tick)
+            if (i==last+(tick*gap+ticks/2)/std::max(1,ticks)) label=true;
+        flow.Add(label ? day.substr(5) : ""s,value,maximum,note);
     }
     return "<article class=\"hour-plot daily-swell\"><div class=hour-key><strong>"+
         say("近 30 天的公开记录","近 30 天的公開記錄","直近 30 日の公開データ")+"</strong><span>"+
         to_string(active)+say(" 个公开日"," 個公開日"," 日分")+"</span><b>"+
-        say("单日最高","單日最高","1 日の最高値")+" · "+date.substr(5)+" · "+Format(maximum)+unit+
-        "</b></div>"+flow.Print()+"</article>";
+        (tied==1 ? say("单日最高","單日最高","1 日の最高値")+" · "+date.substr(5) :
+            say("并列最高","並列最高","同率最多")+" · "+to_string(tied)+say(" 天"," 天"," 日"))+
+        " · "+Format(maximum)+unit+"</b></div>"+flow.Print(true)+"</article>";
 }
 
 // Each coordinate uses the same zero and peak across all published days.
@@ -2264,8 +2298,13 @@ string DayBook(const Words& say,std::vector<LedgerRow> rows,const string& unit,
     const bool rewards=IsRewardSource(f.source);
     const bool subset=rewards && (f.item || (f.category && f.source!=13));
     std::sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){return a.day>b.day;});
-    Number peak{};
-    for (const auto& row:rows) peak=std::max(peak,row.total);
+    Number peak{},samplePeak{};
+    bool exact=true;
+    for (const auto& row:rows) {
+        peak=std::max(peak,row.total);
+        samplePeak=std::max(samplePeak,row.reports);
+        if (row.reportsLowerBound || !row.reports) exact=false;
+    }
     const auto mark=say("标记","標記","選択");
     const auto trend=say("数量","數量","数量");
     const auto details=rewards ? say("按星级","按星級","レア度別") : say("按类型","按類型","タイプ別");
@@ -2274,7 +2313,7 @@ string DayBook(const Words& say,std::vector<LedgerRow> rows,const string& unit,
     const auto date=say("日期","日期","日付");
     const auto diff=say("较前日","較前日","前日差");
     const auto heading=say("逐日对照","逐日對照","日別比較");
-    string out="<div class=ledger><div class=book-tabs>";
+    string out=string("<div class=\"ledger")+(exact ? " paired" : "")+"\"><div class=book-tabs>";
     auto tab=[&](string id,const string& name,bool active=false) {
         out+="<input class=sr type=radio id="+id+" name=ledger-view"+(active ? " checked"s : ""s)+
             "><label for="+id+">"+name+"</label>";
@@ -2285,7 +2324,9 @@ string DayBook(const Words& say,std::vector<LedgerRow> rows,const string& unit,
     out+="<input class=sr type=checkbox id=bookmarks><label for=bookmarks>"+compare+"</label></div>"
         "<div class=\"ledger-scroll draw-scroll\" role=region tabindex=0 aria-label=\""+heading+"\">"
         "<table><thead><tr><th scope=col>"+date+"</th><th scope=col class=plot><span>0</span>"+
-        Format(peak)+"</th><th scope=col class=amount>"+unit+"</th><th class=change scope=col>"+diff+"</th>";
+        "<span class=scale-total>"+Format(peak)+"</span>"+
+        (exact ? "<span class=scale-base>"+Format(samplePeak)+say(" 份"," 份"," 件")+"</span>" : ""s)+
+        "</th><th scope=col class=amount>"+unit+"</th><th class=change scope=col>"+diff+"</th>";
     for (const auto& [label,ink]:labels)
         out+="<th class=category scope=col style=\"--tone:"+ink+"\">"+label+"</th>";
     out+="<th class=base scope=col>"+say("日报份数","日報份數","日報数")+"</th>";
@@ -2306,12 +2347,14 @@ string DayBook(const Words& say,std::vector<LedgerRow> rows,const string& unit,
             const auto n=row.total-prior;
             delta=(n>0 ? "+"s : n<0 ? "−"s : ""s)+Format(std::abs(n));
             direction=n>0 ? "gain" : n<0 ? "loss" : "same";
-            join="<em style=\"--prior:"+web::figures::Coord(Percent(prior,peak))+"%\"></em>";
+            join="<em style=\"--event-prior:"+web::figures::Coord(Percent(prior,peak))+"%"+
+                (exact ? ";--sample-prior:"+web::figures::Coord(Percent(rows[i+1].reports,samplePeak))+"%" : ""s)+"\"></em>";
         }
         out+="<tr><th scope=row><label><input type=checkbox aria-label=\""+mark+" "+row.day+
             "\"><span aria-hidden=true>✦</span></label><a href=\""+Url(next,rewards ? "draw-clock" : "view")+
             "\"><time datetime="+row.day+"><span>"+row.day.substr(0,5)+"</span>"+row.day.substr(5)+
-            "</time></a></th><td class=plot aria-hidden=true><div style=\"--point:"+point+"%\">"+join+
+            "</time></a></th><td class=plot aria-hidden=true><div style=\"--event-point:"+point+"%"+
+            (exact ? ";--sample-point:"+web::figures::Coord(Percent(row.reports,samplePeak))+"%" : ""s)+"\">"+join+
             "<b></b></div></td><td class=amount>"+Format(row.total)+"</td><td class=\"change "+direction+"\">"+delta+"</td>";
         for (std::size_t j=0;j<labels.size();++j)
             out+="<td class=category>"+Format(row.levels[j])+"</td>";
@@ -2325,6 +2368,7 @@ string DayBook(const Words& say,std::vector<LedgerRow> rows,const string& unit,
         say("点日期看当天，选 ✦ 标记对照。前一天缺记录时不计算差值。",
             "點日期看當天，選 ✦ 標記對照。前一天缺記錄時不計算差值。",
             "日付で詳細を開き、✦ で比較日を選択。前日の記録がない日は差を表示しません。")+
+        (exact ? say("切到样本，折线按日报份数显示。","切到樣本，折線按日報份數顯示。","集計タブの折れ線は日報数を示します。") : ""s)+
         "</p></div>";
 }
 
@@ -2374,8 +2418,10 @@ string Trend(const Stats& s) {
                      say("截至当日 7 天","截至當日 7 天","終了日までの 7 日間"))+
                 "</b><span>"+Day(end-std::chrono::days{7*i+6}).substr(5)+" – "+next.day.substr(5)+"</span>";
             if (week.reports) {
-                out += "<strong>"+Decimal(Percent(week.events,week.reports),1)+"</strong>"+
-                    say("只 / 百份日报","隻 / 百份日報","匹 / 日報 100 件")+
+                out += "<strong>"+Decimal(static_cast<double>(week.events)/week.reports,2)+"</strong>"+
+                    say("只 / 份日报","隻 / 份日報","匹 / 日報 1 件")+
+                    "<small>"+Format(week.events)+say(" 只 · "," 隻 · "," 匹 · ")+
+                    Decimal(Percent(week.events,week.reports),1)+say(" 只 / 百份"," 隻 / 百份"," 匹 / 100 件")+"</small>"+
                     "<small>"+say("公开","公開","公開")+" "+to_string(week.published)+
                     say(" 天 · "," 天 · "," 日 · ")+Format(week.reports)+
                     say(" 份日报"," 份日報"," 件の日報")+"</small>";

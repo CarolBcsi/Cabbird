@@ -6,6 +6,38 @@
   const all = selector => document.querySelectorAll(selector);
   // The opening scene can rest on a single frame without interrupting a
   // reader's slide show or date replay. One timer, only while in view.
+  // Return navigation on deliberate upward scroll. Never move an open
+  // control, or move focus when space is reclaimed for the article.
+  const nav=document.querySelector('#nav');
+  if (nav) {
+    let origin=scrollY, shown=false;
+    function reach() {
+      const now=scrollY;
+      if (now<=320 || calm.matches) {
+        nav.classList.remove('reading-nav','recalled');
+        shown=false;
+        origin=now;
+        return;
+      }
+      if (!nav.classList.contains('reading-nav')) {
+        nav.classList.add('reading-nav');
+        origin=now;
+      }
+      if (nav.matches(':has(:focus-visible,details[open],#nav-toggle:checked)') ||
+          mouse.matches && nav.matches(':hover')) { origin=now; return; }
+      const delta=now-origin;
+      if (shown ? delta>60:delta< -42) {
+        shown=!shown;
+        nav.classList.toggle('recalled',shown);
+        origin=now;
+      } else if (shown ? delta<0:delta>0) origin=now;
+    }
+    window.addEventListener('scroll',reach,{passive:true});
+    window.addEventListener('pageshow',reach);
+    calm.addEventListener('change',reach);
+    reach();
+  }
+
   const cover = document.querySelector('.landscape,.post-bg,.archive-cover');
   let settling;
   function wakeCover() {
@@ -76,13 +108,14 @@
   // Advance the server-rendered frames one at a time. A single wake-up at
   // the next cut replaces dozens of continuously interpolated hidden layers.
   // Native radios, date order and the CSS-only player are left untouched.
-  function project(root,frames,control,period,hold) {
+  function project(root,frames,control,period,hold,onScene) {
     if (!control || frames.length<2 || !(period>0)) return;
     let timer,deadline,remaining=period,index=-1;
     const show=next=>{
       frames[index]?.forEach(node=>node.classList.remove('in-frame'));
       index=next;
       frames[index]?.forEach(node=>node.classList.add('in-frame'));
+      onScene?.(frames[index]?.[0]);
     };
     function sync() {
       if (timer) {
@@ -129,7 +162,36 @@
       frame.push(edge);
     }
     const beat=parseFloat(getComputedStyle(root).getPropertyValue('--beat'));
-    project(root,frames,root.querySelector('#follow'),beat*1000,root.querySelector('#hold'));
+    // Preserve the eye's place when changing days. Match the server's
+    // series keys, even on a tie. No interpolated counts or additional days.
+    const radios=[...root.querySelectorAll('input[id^="still-"]')];
+    let old;
+    const key=el=>[...el.classList].find(c=>c.startsWith('series-'));
+    const active=new Map();
+    function reorder(scene) {
+      scene??=frames[radios.findIndex(r=>r.checked)]?.[0];
+      if (scene===old) return;
+      const from=old;
+      old=scene;
+      const slide=from && scene && !calm.matches && !document.hidden &&
+        !root.classList.contains('resting') && root.querySelector('#breakdown:checked');
+      const shifts=[];
+      if (slide) for (const row of scene.querySelectorAll('.lane')) {
+        const prev=from.querySelector('.'+key(row));
+        if (!prev || !row.animate) continue;
+        const dy=prev.getBoundingClientRect().top-row.getBoundingClientRect().top;
+        if (Math.abs(dy)>1) shifts.push([row,dy]);
+      }
+      for (const anim of active.values()) anim.cancel();
+      active.clear();
+      for (const [row,dy] of shifts) {
+        const anim=row.animate([{translate:'0 '+dy+'px',opacity:.56},{translate:'0 0',opacity:1}],
+          {duration:450,easing:'cubic-bezier(.19,.73,.3,1)'});
+        active.set(row,anim);
+        anim.onfinish=()=>{ if (active.get(row)===anim) active.delete(row); };
+      }
+    }
+    project(root,frames,root.querySelector('#follow'),beat*1000,root.querySelector('#hold'),reorder);
   }
   for (const root of all('.home-center-content')) {
     const frames=[...root.querySelectorAll('.home-center-banner-item')].map((scene,i)=>
@@ -407,7 +469,7 @@
     const projectX=(px,z)=>w*.62+(px-w*.62)*scale(z);
     const projectY=(py,z)=>(py-depth*z)*scale(z);
     const stroke=pigment(g,w,h,[sea,deep,sky,sea]);
-    const air=pigment(g,0,h,[sea+'c9',deep+'82',sky+'30',deep+'00']);
+    const strata=pigment(g,w,0,[deep,sea,sky,deep]);
     const silk=pigment(g,w,0,[sea+'ab',sky+'cc','#fcf2ccbd',sea+'a9',deep+'c2']);
     let i=0;
     const x=step=>(Number(step.style.getPropertyValue('--slot'))+.5)*stride;
@@ -431,12 +493,12 @@
           g.bezierCurveTo(px(j),py(j),px(j+step),py(j+step),px(j+step*2),py(j+step*2));
         }
       };
-      trace();g.lineTo(x(steps[end])+stride,h);g.lineTo(x(steps[begin]),h);g.closePath();
-      g.fillStyle=air;g.fill();
-      g.save();g.clip();
-      for(let k=1;k<14;k++) {
-        g.setTransform(canvas.width/w,0,0,canvas.height/h,0,k*h/15*canvas.height/h);
-        trace();g.strokeStyle=sea+'58';g.lineWidth=.55;g.stroke();
+      // A short contour shadow follows the same edge. A two-sample run
+      // on a sparse calendar must never turn into a filled column.
+      g.save();
+      for(let k=1;k<=5;k++) {
+        g.translate(0,k===1 ? 2 : 3);
+        trace();g.strokeStyle=strata;g.globalAlpha=.38*(1-k/6);g.lineWidth=k===1 ? 2.7 : .94;g.stroke();
       }
       g.restore();
       trace();trace(1,true);
@@ -556,16 +618,31 @@
   let marked,tooltip;
   let nearby=[];
   function illuminatePins(points) {
-    for(const pin of nearby) pin.classList.remove('near');
+    for(const pin of nearby) {
+      pin.classList.remove('near');
+      pin.style.removeProperty('--bearing');
+      pin.style.removeProperty('--lag');
+    }
     nearby=[];
     if (!points) return;
     const target=Array.from(points).find(p=>p.matches('a[data-spot]'));
     if (!target) return;
     const x=target.offsetLeft, y=target.offsetTop;
     const radius=Math.min(115, target.parentElement.clientWidth*.215);
-    for(const p of target.parentElement.querySelectorAll('a[data-spot]'))
-      if(p!==target && Math.hypot(p.offsetLeft-x,p.offsetTop-y)<radius) nearby.push(p);
-    for(const p of nearby) p.classList.add('near');
+    const rays=[];
+    for(const p of target.parentElement.querySelectorAll('a[data-spot]')) {
+      if (p===target) continue;
+      const dx=p.offsetLeft-x,dy=p.offsetTop-y,distance=Math.hypot(dx,dy);
+      if (distance<radius) rays.push([p,dx,dy,distance]);
+    }
+    for(const [p,dx,dy,distance] of rays) {
+      nearby.push(p);
+      if (!calm.matches) {
+        p.style.setProperty('--bearing',Math.atan2(dy,dx)+'rad');
+        p.style.setProperty('--lag',Math.round(distance*2.4)+'ms');
+      }
+      p.classList.add('near');
+    }
   }
   function follow(target,x,y) {
     const dots=target?.closest('.q-dots');
@@ -674,6 +751,17 @@
     if (!calm.matches && document.activeElement?.closest('.to-dark,.to-light'))
       e.viewTransition?.types?.add('nightfall');
   });
+  // Let the browser handle links, scroll restoration and its own history.
+  // Direction is used only for the presentation of the incoming article.
+  addEventListener('pagereveal', e => {
+    if (!e.viewTransition?.types || calm.matches || !document.querySelector('.atlas')) return;
+    const nav=window.navigation?.activation;
+    if (!nav?.from || nav.from.index<0 || nav.entry.index<0) return;
+    if (nav.navigationType==='traverse' && nav.from.index>nav.entry.index)
+      e.viewTransition.types.add('return-page');
+    else if (document.querySelector('.atlas :is(.atlas-focus,.entry-spread,.reading-shelf)'))
+      e.viewTransition.types.add('enter-page');
+  });
 
   function highlight(target) {
     const cell = target?.closest('td,th');
@@ -753,6 +841,11 @@
     if (!r.width || !r.height) return;
     const u = (px-r.left)/r.width, v = (py-r.top)/r.height;
     const style = active.style;
+    if (!active.classList.contains('lit') && active.matches('.atlas-card,.egg-tile')) {
+      const sides=[u*r.width,v*r.height,(1-u)*r.width,(1-v)*r.height];
+      const edge=sides.indexOf(Math.min(...sides));
+      style.setProperty('--arrival',['0 100% 0 0','0 0 100% 0','0 0 0 100%','100% 0 0 0'][edge]);
+    }
     style.setProperty('--mx',u*100+'%');
     style.setProperty('--my',v*100+'%');
     style.setProperty('--rx',(0.5-v)*6+'deg');
@@ -769,7 +862,7 @@
     if (!active) return;
     magnify(null);
     active.classList.remove('lit');
-    for (const k of ['--mx','--my','--rx','--ry','--pull-x','--pull-y'])
+    for (const k of ['--mx','--my','--rx','--ry','--pull-x','--pull-y','--arrival'])
       active.style.removeProperty(k);
     active = null;
   }

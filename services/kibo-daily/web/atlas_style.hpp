@@ -601,6 +601,18 @@ R"atlas(
  @keyframes stage-on{from{scale:.88;opacity:.7}70%{scale:1.05}to{scale:1}}
 }
 
+)atlas"
+R"atlas(
+
+@media(prefers-reduced-motion:no-preference){
+ #body-wrap #post .field-map>div a.near::before{
+   inset:-5px;pointer-events:none;rotate:var(--bearing);
+   background:conic-gradient(from 0deg,transparent 12deg,#ffedac 90deg,transparent 147deg);
+   mask:radial-gradient(farthest-side,transparent 77%,black 83% 94%,transparent 100%);
+   animation:shore-wake .59s ease-out var(--lag) both
+ }
+ @keyframes shore-wake{from{opacity:0;transform:translateX(-7px) scale(.63)}32%{opacity:1}to{opacity:0;transform:translateX(6px) scale(1.32)}}
+}
 )atlas";
 
 } // namespace kibo::web
