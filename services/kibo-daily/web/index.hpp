@@ -2,6 +2,8 @@
 
 #include "publications.hpp"
 #include "atlas_refresh.hpp"
+#include "atlas_sources_sync.hpp"
+#include "atlas_sources_match.hpp"
 
 #include <curl/curl.h>
 #include <png.h>
@@ -19,15 +21,50 @@ namespace kibo::web::guide {
 
 // Only fixed public lists and validated CDN paths are fetched. No user
 // queries, player data, caller headers or arbitrary URLs reach this worker.
-inline std::string Fetch(const char* url, long timeout = 6000,
-                         std::size_t limit = 3 * 1024 * 1024) {
+inline sources::Response Request(const char* url,long timeout,std::size_t limit,
+                                 const sources::Status* prior=nullptr) {
     using Client = std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>;
     // This worker owns its connection pool. Reuse the same TLS connection
     // across same-origin thumbnails, without retaining a visitor's headers.
     thread_local Client client(curl_easy_init(), curl_easy_cleanup);
     if (!client) return {};
     curl_easy_reset(client.get());
-    std::string body;
+    sources::Response result;
+    struct Headers {
+        curl_slist* items{};
+        void Add(const std::string& value) {
+            if (auto* updated=curl_slist_append(items,value.c_str())) items=updated;
+        }
+        ~Headers() { curl_slist_free_all(items); }
+    } headers;
+    if (prior) {
+        if (prior->edition && !prior->etag.empty() && sources::Header(prior->etag))
+            headers.Add("If-None-Match: "+prior->etag);
+        if (prior->edition && !prior->modified.empty() && sources::Header(prior->modified))
+            headers.Add("If-Modified-Since: "+prior->modified);
+        curl_easy_setopt(client.get(),CURLOPT_HTTPHEADER,headers.items);
+        curl_easy_setopt(client.get(),CURLOPT_HEADERDATA,&result);
+        curl_easy_setopt(client.get(),CURLOPT_HEADERFUNCTION,
+            +[](char* data,size_t size,size_t count,void* output) noexcept -> size_t {
+                const auto n=size*count;
+                std::string_view line(data,n);
+                auto colon=line.find(':');
+                if (colon==4 || colon==13) {
+                    try {
+                        std::string key(line.substr(0,colon));
+                        for (char& c:key) if (c>='A' && c<='Z') c=char(c-'A'+'a');
+                        const auto value=sources::Trim(line.substr(colon+1));
+                        auto& response=*static_cast<sources::Response*>(output);
+                        if (sources::Header(value)) {
+                            if (key=="etag") response.etag=value;
+                            if (key=="last-modified") response.modified=value;
+                        }
+                    } catch (...) { return 0; }
+                }
+                return n;
+            });
+    }
+    auto& body=result.body;
     curl_easy_setopt(client.get(), CURLOPT_URL, url);
     curl_easy_setopt(client.get(), CURLOPT_USERAGENT, "KiboDaily/1 (+https://github.com/CarolBcsi/Cabbird)");
     curl_easy_setopt(client.get(), CURLOPT_NOSIGNAL, 1L);
@@ -44,11 +81,14 @@ inline std::string Fetch(const char* url, long timeout = 6000,
             try { target.body.append(data, bytes); } catch (...) { return 0; }
             return bytes;
         });
-    long status{};
-    if (curl_easy_perform(client.get()) != CURLE_OK ||
-        curl_easy_getinfo(client.get(), CURLINFO_RESPONSE_CODE, &status) != CURLE_OK || status != 200)
-        return {};
-    return body;
+    if (curl_easy_perform(client.get())!=CURLE_OK ||
+        curl_easy_getinfo(client.get(),CURLINFO_RESPONSE_CODE,&result.code)!=CURLE_OK) return {};
+    return result;
+}
+inline std::string Fetch(const char* url,long timeout=6000,std::size_t limit=3*1024*1024) {
+    auto response=Request(url,timeout,limit);
+    if (response.code!=200) return {};
+    return std::move(response.body);
 }
 
 // The JP feed calls its 2–4 MiB originals "smallImage". Decode at most
@@ -104,8 +144,8 @@ inline void RefreshCovers(Directory& next, const Directory& old, std::stop_token
     }
 }
 
-// One on-demand worker. Catalogs refresh daily, headlines at most hourly.
-// Uploads and the in-game summary do not request either resource.
+// A single timed worker checks public sources, independently of visitor
+// activity. Uploads and the in-game summary do not trigger a refresh.
 // A failed or partial response cannot erase the last successful entries.
 class Index {
     using Clock = std::chrono::system_clock;
@@ -118,6 +158,7 @@ class Index {
     Clock::time_point codesNext_{};
     Clock::time_point fieldNext_{};
     bool requested_{}, newsRequested_{}, codesRequested_{}, fieldRequested_{}, detailsRequested_{};
+    std::map<std::string_view,std::chrono::steady_clock::time_point> sourceAfter_;
     std::jthread worker_;
 
     void Read() {
@@ -203,7 +244,7 @@ class Index {
 
             checked_ = Clock::from_time_t(cache.at("checked").get<std::time_t>());
             if (cache.contains("codes") && codes::Restore(d->codes,cache.at("codes")))
-                codesNext_=Clock::from_time_t(d->codes.attempted)+Hours{6};
+                codesNext_=Clock::from_time_t(d->codes.attempted)+std::chrono::seconds{codes::detail::Interval};
             const bool complete=RestoreCatalog(*d,cache);
             current_ = std::move(d);
             if (complete && checked_<=Clock::now() && cache.contains("subjects") && cache.contains("animaIcons"))
@@ -251,9 +292,78 @@ class Index {
         if (output) std::filesystem::rename(tmp, path_, ec);
     }
 
+    void Schedule(Clock::time_point now,bool news,bool gifts) {
+        if (news && now>=newsNext_) {
+            newsNext_=now+Hours{1};
+            newsRequested_=true;
+        }
+        if (gifts && now>=codesNext_) {
+            codesNext_=now+std::chrono::seconds{codes::detail::Interval};
+            codesRequested_=true;
+        }
+        if (now>=next_) {
+            next_=now+Hours{24};
+            requested_=true;
+        }
+    }
+
+    // Keep one connection pool, one stop token and at most one transfer in
+    // flight. UI and API threads only see completed immutable snapshots.
+    Clock::time_point ReadSources(Directory& next,std::stop_token stop) {
+        using Slow=std::chrono::steady_clock;
+        std::condition_variable_any wake;
+        std::mutex pace;
+        unsigned attempts=0,updated=0,failed=0,published=0;
+        for (std::size_t i=0;i<std::size(sources::feeds);++i) {
+            if (stop.stop_requested()) return {};
+            const auto& feed=sources::feeds[i];
+            auto& state=next.sources.parts[i];
+            if (sources::Due(feed,state)>Clock::to_time_t(Clock::now())) continue;
+            auto& allowed=sourceAfter_[feed.site];
+            if (Slow::now()<allowed) {
+                std::unique_lock delay(pace);
+                wake.wait_until(delay,stop,allowed,[]{return false;});
+                if (stop.stop_requested()) return {};
+            }
+            allowed=Slow::now()+std::chrono::milliseconds{1200};
+            auto reply=Request(sources::Address(feed).c_str(),8000,4*1024*1024,&state);
+            if (stop.stop_requested()) return {};
+            auto* prior=state.edition.get();
+            if (!sources::Apply(feed,state,reply,Clock::to_time_t(Clock::now()))) {
+                ++failed;
+                std::cerr<<"Reading index: retaining "<<feed.site<<"/"<<feed.path<<" ("<<reply.code<<").\n";
+            } else if (prior!=state.edition.get()) ++updated;
+            if (!sources::Write(path_,feed,state)) std::cerr<<"Reading index: cache unavailable for "<<feed.site<<".\n";
+            if ((++attempts%8)==0 && updated!=published) {
+                sources::Connect(next);
+                published=updated;
+                auto view=std::make_shared<const Directory>(next);
+                std::lock_guard guard(mutex_);
+                current_=std::move(view);
+            }
+        }
+        if (attempts) std::cerr<<"Reading index: "<<attempts<<" checked, "<<updated<<" changed, "<<failed<<" unavailable.\n";
+        if (updated!=published) sources::Connect(next);
+        // A cold batch finishes its requests seconds apart. Coalesce those
+        // expirations instead of copying the whole directory for each feed.
+        return std::max(Clock::now()+std::chrono::seconds{90},Clock::from_time_t(sources::Next(next.sources)));
+    }
+
     void Update(std::stop_token stop) {
+        auto reading=Clock::from_time_t(sources::Next(current_->sources));
+        auto revisions=Clock::now()+std::chrono::minutes{30};
         std::unique_lock lock(mutex_);
-        while (event_.wait(lock, stop, [&] { return requested_ || newsRequested_ || codesRequested_ || fieldRequested_ || detailsRequested_; })) {
+        while (!stop.stop_requested()) {
+            auto ready=[&]{return requested_ || newsRequested_ || codesRequested_ || fieldRequested_ || detailsRequested_;};
+            if (!ready()) {
+                event_.wait_until(lock,stop,std::min({reading,revisions,next_,newsNext_,codesNext_}),ready);
+                if (stop.stop_requested()) break;
+            }
+            const auto now=Clock::now();
+            Schedule(now,true,true);
+            const bool links=!ready() && now>=reading;
+            const bool tables=!ready() && !links && now>=revisions;
+            if (!ready() && !links && !tables) continue;
             const bool news=newsRequested_;
             const bool gifts=codesRequested_;
             codesRequested_=false;
@@ -265,8 +375,17 @@ class Index {
             if (!news && !gifts) fieldRequested_=false;
             auto previous = current_;
             lock.unlock();
+            if (links) reading=now+std::chrono::minutes{15};
+            if (tables || full) revisions=now+std::chrono::minutes{30};
             try {
                 auto next = std::make_shared<Directory>(*previous);
+                if (links) reading=ReadSources(*next,stop);
+                if (tables) {
+                    for (const bool jp:{true,false}) {
+                        if (stop.stop_requested()) return;
+                        RefreshTables(*next,jp,Fetch,stop);
+                    }
+                }
                 if (details) for (const bool jp:{true,false})
                     if (MissingDetails(*next,jp)) RefreshTables(*next,jp,Fetch,stop);
                 if (gifts) codes::Refresh(next->codes,Fetch,stop);
@@ -314,13 +433,17 @@ class Index {
                     };
                     RefreshCatalog(*next,catalogFetch,stop,checkpoint);
                     checked_=Clock::now();
-                } else if (!gifts && !details) {
+                } else if (!gifts && !details && !tables && !links) {
                     RefreshField(*next,Fetch,stop);
                 }
                 if (stop.stop_requested()) return;
-                Save(*next);
+                if (full || details || (tables && next->revisions!=previous->revisions))
+                    sources::Connect(*next);
+                if (!links && (!tables || next->revisions!=previous->revisions ||
+                    MissingDetails(*next,false)!=MissingDetails(*previous,false) ||
+                    MissingDetails(*next,true)!=MissingDetails(*previous,true))) Save(*next);
                 std::lock_guard guard(mutex_);
-                if (!gifts && !news) fieldNext_=Clock::now()+std::chrono::minutes{10};
+                if (!gifts && !news && !links && !tables) fieldNext_=Clock::now()+std::chrono::minutes{10};
                 current_ = std::move(next);
             } catch (const std::exception&) {
                 std::cerr << "Public directory refresh unavailable.\\n";
@@ -332,20 +455,11 @@ class Index {
 public:
     explicit Index(std::string path) : path_(std::move(path)) {
         Read();
-        // Warm the journal in the existing, non-blocking worker on launch.
-        // After that, only page visits can schedule a refresh.
-        if (Clock::now()>=newsNext_) {
-            newsNext_=Clock::now()+Hours{1};
-            newsRequested_=true;
-        }
-        if (Clock::now()>=next_) {
-            next_=Clock::now()+Hours{24};
-            requested_=true;
-        }
-        if (Clock::now()>=codesNext_) {
-            codesNext_=Clock::now()+Hours{6};
-            codesRequested_=true;
-        }
+        auto shared=std::make_shared<Directory>(*current_);
+        sources::LoadFiles(path_,shared->sources,Clock::to_time_t(Clock::now()));
+        sources::Connect(*shared);
+        current_=std::move(shared);
+        Schedule(Clock::now(),true,true);
         fieldNext_=Clock::now()+std::chrono::minutes{10};
         worker_ = std::jthread([this](std::stop_token stop) { Update(stop); });
     }
@@ -353,21 +467,8 @@ public:
     std::shared_ptr<const Directory> ForPage(bool news = false, bool gifts = false) {
         std::lock_guard lock(mutex_);
         const auto now = Clock::now();
-        if (news && now>=newsNext_) {
-            newsNext_=now+Hours{1};
-            newsRequested_=true;
-            event_.notify_one();
-        }
-        if (gifts && now>=codesNext_) {
-            codesNext_=now+Hours{6};
-            codesRequested_=true;
-            event_.notify_one();
-        }
-        if (now >= next_) {
-            next_ = now + Hours{24};
-            requested_ = true;
-            event_.notify_one();
-        }
+        Schedule(now,news,gifts);
+        if (requested_ || codesRequested_ || newsRequested_) event_.notify_one();
         // A cold start with no usable location snapshot can recover on a
         // subsequent visit without re-fetching all the other directories.
         if (!current_->world && !requested_ && now>=fieldNext_) {

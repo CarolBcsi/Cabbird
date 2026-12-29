@@ -128,7 +128,7 @@ inline void RefreshTables(Directory& d,bool japanese,Fetcher& fetch,std::stop_to
     const auto& revision=d.revisions[japanese];
     const auto now=codes::detail::Now();
     const auto version=TableVersion(fetch((base+"version.json").c_str(),4000L,4096),dir);
-    if (stop.stop_requested() || version<revision.version) return;
+    if (stop.stop_requested() || !version || version<revision.version) return;
     const bool same=version>0 && revision.version==version && now>=revision.downloaded &&
                     now-revision.downloaded<7*86400;
     if (same && !MissingDetails(d,japanese)) return;
@@ -176,7 +176,9 @@ inline void RefreshTables(Directory& d,bool japanese,Fetcher& fetch,std::stop_to
     const bool books=library::Update(next.library,japanese,table,stop);
     if (stop.stop_requested()) return;
     const bool growths=growth::Update(next.growth,japanese,table,stop);
-    if (labels && pets && cast && books && growths && version) {
+    if (stop.stop_requested() || TableVersion(fetch((base+"version.json").c_str(),4000L,4096),dir)!=version)
+        return;
+    if (labels && pets && cast && books && growths) {
         next.revisions[japanese]={version,now};
     } else {
         std::cerr<<"Catalog "<<dir<<": incomplete update (labels="<<labels<<", kibo="<<pets

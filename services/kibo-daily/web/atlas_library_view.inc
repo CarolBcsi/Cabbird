@@ -189,11 +189,12 @@
         auto region=f.region;
         if (f.entry) {
             auto out=web::heroes::Render(data.heroes,anima,f.entry,region,language,f.language,f.theme);
-            if (out.empty()) return Empty();
+            if (out.empty()) return CommunityPreview(book,f.entry);
             auto next=TopicFilter(f,12);
             next.category=anima ? 9 : 1;
             next.item=f.entry;
             string stats="<nav class=atlas-links>"+Choice(Url(next,"view"),say("查抽卡统计","查抽卡統計","ガチャ集計"),false);
+            stats+=Choice(ToolAddress(),say("限定观测预算","限定觀測預算","限定観測の計画"),false);
             if (anima) {
                 next.source=13;
                 stats+=Choice(Url(next,"view"),say("查记忆拆封","查記憶拆封","記憶開封の集計"),false);
@@ -216,6 +217,17 @@
         std::vector<Card> list;
         for (const auto& item:web::heroes::List(data.heroes,anima,language,f.q,region))
             list.push_back({Link(book,item.id),item.name,"#"+to_string(item.id),Photo(item.icon)});
+        if (data.matches) for (const auto& [key,subject]:data.matches->objects) {
+            if (key.first!=book || subject.articles.empty() || !Match(subject.search) ||
+                web::heroes::detail::Game(data.heroes,"cn",key.second) ||
+                web::heroes::detail::Game(data.heroes,"jp",key.second) ||
+                web::heroes::detail::Fallback(key.second) ||
+                web::heroes::detail::SourceAt(data.heroes,anima?2:0,key.second)) continue;
+            auto* wiki=Preferred(subject,"wiki");
+            auto name=wiki ? wiki->note->title : string(subject.Name(lang));
+            auto img=key.second==101006 && wiki ? Photo("https://azurpromiliawiki.net/img/avatar/101006.webp") : ""s;
+            list.push_back({Link(book,key.second),name,say("社区预览","社群預覽","先行情報")+" · #"+to_string(key.second),img});
+        }
         return Cards(book,list)+(f.book=="all" ? ""s : web::heroes::Notes(data.heroes,anima,region,language));
     }
     string BadgeSource() const {

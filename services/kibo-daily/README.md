@@ -357,7 +357,7 @@ cmp "$work/source.verify" "$work/target.verify"
 
 - `/atlas` 支持 `book=kibo|hero|anima|egg|talent|factor|item|gear|achieve|field|codes|guides|team|build|home|stage|food|reading|blessing|trade|ranch|farm|work|study|all`，按 `q` 搜索、`page` 分页、`entry` 选择编号。同名不同编号的条目及尚未匹配编号的来源条目各自保留。
 - `region` 决定统计及兑换码适用服区，`lang` 控制网站界面，`edition` 选择原文（简体、繁体、日文或英文）。参考站存在相同条目时按来源切换，保留署名、原链接和各自的叫法。资料的收录范围与各服游戏的开放进度可能不同。
-- 开启 `KIBO_WITH_GUIDES` 的部署在后台读取 [公开游戏表](https://github.com/X-Zero-L/AzurPromiliaData)、[Azur Promilia Wiki](https://azurpromiliawiki.net/)、[BWIKI](https://wiki.biligame.com/ap/) 及 [Ennead](https://promilia.ennead.cc/)。启动和访问时按日检查图鉴，版本不变的游戏表每七天复查，兑换码每六小时按需检查。请求固定来源，带大小和时间限制，刷新期间仍可读取前一份快照。来源缺失时不猜测进化费用、技能材料、兑换状态或掉落概率。
+- 开启 `KIBO_WITH_GUIDES` 的部署在后台读取 [公开游戏表](https://github.com/X-Zero-L/AzurPromiliaData)、[Azur Promilia Wiki](https://azurpromiliawiki.net/)、[BWIKI](https://wiki.biligame.com/ap/) 及 [Ennead](https://promilia.ennead.cc/)。后台按日更新图鉴，每半小时检查公开数据版本，更新前后比对版本。版本不变的游戏表每七天复查，兑换码每两小时检查。请求固定来源，带大小和时间限制，刷新期间仍可读取前一份快照。来源缺失时不猜测进化费用、技能材料、兑换状态或掉落概率。
 - 新部署的图鉴在首次后台同步完成前可能不完整。运营复查可对照来源版本号、服务日志中各类刷新状态及角色详情。此功能不改写玩家报告或启用额外报告，页面的图鉴图片来自公开游戏资料站，请求按页面策略不发送来源网址。
 
 ### 从孵化记录查原蛋
@@ -513,6 +513,16 @@ docker run --rm -p 127.0.0.1:10000:10000 \
 
 ### 按目标阅读攻略
 
-`/atlas?region=jp&edition=zh-CN&book=guides` 将攻略按开荒、配队、培育、家园、探索和挑战分组。主题上方可进入站内图鉴，文章旁标注出站来源。可以查找标题、作者或站点，例如“坐看云起i”。简繁分列，繁中资料也可在简中目录里查看。各语种的 [AzuPro Hub](https://azuprohub.com/zh-cn/guides/)、[PromiliaDex](https://promiliadex.com/ja/guides/) 和 [Yuanaruru](https://yuanaruru.com/azur-promilia-wiki/) 专题目录随公开资料一起刷新，单列的社区文章由编辑核对链接。
+`/atlas?region=jp&edition=zh-CN&book=guides` 将攻略按开荒、配队、培育、家园、探索和挑战分组。主题上方可进入站内图鉴，文章标题打开站内资料和对应操作，原文链接单独标注。可以查找标题、作者或站点，例如“坐看云起i”。简繁分列，繁中资料也可在简中目录里查看。各语种的 [AzuPro Hub](https://azuprohub.com/zh-cn/guides/)、[PromiliaDex](https://promiliadex.com/ja/guides/) 和 [Yuanaruru](https://yuanaruru.com/azur-promilia-wiki/) 专题目录随公开资料一起刷新，单列的社区文章由编辑核对链接。
 
 进化路线中的等级、物品与金币随对应阶段显示。具备图片的路线支持拖动对照，也可以按方向键调整分界。对照使用 [Wiki](https://azurpromiliawiki.net/zh-cn/k/500002/) 或 [Ennead](https://promilia.ennead.cc/ja/kibo) 的公开物种图，加载失败仍可使用原有路线。关闭脚本保留各阶段静态图和文字。
+
+### 资料站与站内对照
+
+从 `/atlas?region=jp&edition=zh-CN&book=sources` 可切换来源、主题、原文语言，按游戏编号或名称检索。相同对象按类别及已核对的编号合并，保留各站的原文、语言及分项差别。无法唯一匹配的页面独立列出。标题进入站内对照，按主题连接已有图鉴、地图、养成、配队、文章与日报。社区提前公开的信息有单独标记，不能当作本服已实装。公开目录中的网址数包含各语言版本，不代表独立攻略数量。
+
+各站的自动更新范围见 `web/atlas_sources.hpp`。服务端只请求明确列出的固定地址，不跟随访客提供的链接。订阅目录和提取字段独立更新，按来源间隔访问，使用条件请求。断网、格式异常或大幅缩减时保留上次可用快照，失败后逐步延长重试间隔。站内展示检查时间和可用范围。未提供可读目录的站点保留人工核对的专题入口。缓存和标签目录放在同一持久卷，不含玩家数据。文章正文、站点程序和素材包不随服务打包。
+
+### 限定观测预算
+
+打开 `/atlas?region=jp&edition=zh-CN&book=tools`，或从抽卡日报、角色及灵子详情进入。按 [AzuPro Hub](https://azuprohub.com/zh-cn/guides/minamoto-chiyo-pulls/)、[PromiliaDex](https://promiliadex.com/ja/guides/gacha-pity-explained/) 和 [Azur Promilia Codes](https://azurpromilia.codes/tools/pity-calculator) 的公开说明给出可调整初值。按目标数乘每份上限，扣除本轮累计和对应池专用票，再合并需要共用资源的抽数。可用量只加一次当前持有和剩余天数内的收入。结果是所填条件下到上限的预算，不计提前获得、临时活动或额外票。表单使用查询参数，分享链接前请留意其中的输入值。

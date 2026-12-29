@@ -1,0 +1,90 @@
+    string ToolAddress(string_view calc="pull") const {
+        auto dest=f;
+        dest.book="tools";dest.plan.mode=calc;dest.plan.calculated=false;
+        dest.q.clear();dest.page=1;dest.reference.clear();dest.entry=dest.atlasPick=0;dest.collection.clear();
+        return AtlasUrl(dest,"tools",0,true);
+    }
+    string ToolField(const web::planner::Values& values,int i,const string& name) const {
+        auto input=web::planner::budget[i];
+        return "<label><span>"+name+"</span><input type=number inputmode=numeric required step=1 min="+
+            to_string(input.minimum)+" max="+to_string(input.maximum)+" name="+input.key+" value="+
+            to_string(values[i])+"></label>";
+    }
+    string ToolInputs(string_view mode) const {
+        string out=Hidden("region",f.region)+Hidden("book","tools")+Hidden("calc",mode)+ViewFields(f);
+        if (!f.edition.empty()) out+=Hidden("edition",f.edition);
+        if (f.language=="zh-CN" && (f.edition=="zh-TW" || f.edition=="ja-JP")) out+=Hidden("lang",f.language);
+        if (f.period!=7) out+=Hidden("period",to_string(f.period));
+        if (!f.day.empty()) out+=Hidden("day",f.day);
+        return out;
+    }
+    string PullBudget() const {
+        using namespace web::planner;
+        auto values=f.plan.mode=="pull" ? f.plan.values : Initial();
+        auto result=Pulls(values);
+        string out="<section class=tool-budget id=budget><h2>"+say("限定观测预算","限定觀測預算","限定観測の計画")+
+            "</h2><p>"+say("角色与灵子的专用票分开使用。目标填 0 可跳过该池。累计抽数从上次五星后算起。",
+                "角色和靈子的專用票分開使用。目標填 0 可略過該池。累計抽數從上次五星後算起。",
+                "キャラとアニマの専用券は別々に使います。対象外は目標に0を入力。累計は前回の★5以降です。")+"</p>";
+        const std::array names{say("限定角色","限定角色","限定キャラ"),say("限定灵子","限定靈子","限定アニマ")};
+        if (f.plan.mode=="pull" && f.plan.calculated) {
+            out+="<div class=budget-result id=estimate role=status>";
+            if (!result.hero.valid || !result.anima.valid) {
+                out+="<strong>"+say("请检查累计抽数","請檢查累計抽數","累計回数を確認してください")+"</strong><p>"+
+                    say("累计抽数应低于对应上限。已获得五星后，从零重新累计。",
+                        "累計抽數應低於對應上限。已獲得五星後，從零重新累計。",
+                        "累計は天井未満です。★5を獲得したら0から数えます。")+"</p>";
+            } else if (!values[0] && !values[4]) {
+                out+=say("至少选择一个目标再计算。","至少選擇一個目標再計算。","目標を1つ以上指定してください。");
+            } else {
+                auto number=[](std::int64_t n){return "<b>"+std::to_string(n)+"</b>";};
+                auto remaining=result.hero.remaining+result.anima.remaining;
+                out+="<h3>"+(result.shortfall ? say("还差","還差","不足分")+" "+number(result.shortfall):
+                    say("达到上限后可结余","達到上限後可結餘","天井まで引いた後の残り")+" "+number(result.balance))+
+                    " "+say("共用资源","共用資源","共通通貨")+"</h3><p>"+say("最多","最多","最大")+" "+number(remaining)+
+                    say(" 抽"," 抽"," 回")+" · "+say("需要","需要","必要")+" "+number(result.cost)+" / "+
+                    say("可用","可用","手持ち")+" "+number(result.available)+"</p><dl class=atlas-facts>";
+                for (int i=0;i<2;++i) {
+                    if (!values[4*i]) continue;
+                    auto& pool=i?result.anima:result.hero;
+                    out+=Summary(names[i],to_string(pool.remaining)+say(" 抽"," 抽"," 回")+" − "+
+                        to_string(pool.remaining-pool.uncovered)+say(" 张票"," 張票"," 枚")+" = "+
+                        to_string(pool.uncovered)+" × "+to_string(values[9])+" = "+
+                        number(std::int64_t(pool.uncovered)*values[9])+
+                        (pool.unused ? " · "+say("余票","餘票","余り券")+" "+to_string(pool.unused):""s));
+                }
+                out+="</dl>";
+                if (result.shortfall && values[10])
+                    out+="<p>"+say("按同样的每日收入，还需","依同樣的每日收入，還需","同じ日収でさらに必要な日数")+" "+
+                        number((result.shortfall+values[10]-1)/values[10])+say(" 天"," 天"," 日")+"</p>";
+            }
+            out+="</div>";
+        }
+        out+="<form method=get action=\"/atlas#estimate\" class=tool-form>"+ToolInputs("pull");
+        for (int i=0;i<2;++i)
+            out+="<fieldset><legend>"+names[i]+"</legend><div>"+ToolField(values,4*i,say("目标份数","目標份數","目標数"))+
+                ToolField(values,4*i+1,say("已累计抽数","已累計抽數","累計回数"))+
+                ToolField(values,4*i+2,say("专用票","專用票","専用券"))+
+                ToolField(values,4*i+3,say("每份上限","每份上限","天井"))+"</div></fieldset>";
+        out+="<fieldset><legend>"+say("共用资源","共用資源","共通通貨")+"</legend><div>"+
+            ToolField(values,8,say("当前持有","目前持有","所持数"))+
+            ToolField(values,9,say("每抽消耗","每抽消耗","1回分の消費"))+
+            ToolField(values,10,say("每天可得","每天可得","1日分の獲得"))+
+            ToolField(values,11,say("剩余天数","剩餘天數","残り日数"))+"</div></fieldset>"+
+            "<div><button type=submit>"+say("计算缺口","計算缺口","必要数を計算")+"</button>"+
+            Choice(ToolAddress(),say("重置","重設","リセット"),false)+"</div></form>";
+        out+="<p class=atlas-meta>"+say(
+            "按每份都到上限计算，未计提前出货和额外赠票。默认数来自社区攻略，请按当期卡池调整。",
+            "依每份都到上限計算，未計提前獲得和額外贈票。預設值來自社群攻略，請依當期卡池調整。",
+            "毎回天井まで引く想定で、途中の獲得や配布券は含みません。初期値は攻略情報に基づきます。開催中の条件をご確認ください。")+
+            " "+Outbound("https://azuprohub.com/zh-cn/guides/minamoto-chiyo-pulls/","AzuPro Hub ↗")+" · "+
+            Outbound("https://promiliadex.com/ja/guides/gacha-pity-explained/","PromiliaDex ↗")+" · "+
+            Outbound("https://azurpromilia.codes/tools/pity-calculator","Azur Promilia Codes ↗")+"</p>";
+        auto report=TopicFilter(f,12);
+        return out+"<nav class=atlas-links>"+Choice(Url(report,"view"),SourceName(report)+" →",false)+
+            Choice(AtlasUrl(f,"hero"),Label("hero"),false)+Choice(AtlasUrl(f,"anima"),Label("anima"),false)+
+            Choice(AtlasUrl(f,"team"),Label("team"),false)+"</nav></section>";
+    }
+    string Tools() const {
+        return PullBudget();
+    }

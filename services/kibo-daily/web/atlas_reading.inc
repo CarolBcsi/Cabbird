@@ -163,8 +163,8 @@
                     auto credit=x.credit;
                     if (lang==1 && credit!="PromiliaDex · 繁中" && credit!="Yuanaruru" &&
                         credit!="AzuPro Hub" && credit!="OSLink" && !credit.ends_with("YouTube")) credit+=" · 简中";
-                    body+=Outbound(x.link,"<span>"+Escape(x.title)+"</span><small>"+Escape(credit)+
-                       " "+Icon(Glyph::ExternalLink)+"</small>","reference-link");
+                    body+="<a href=\""+ArticleURL(x.link)+"\" class=reference-link><span>"+Escape(x.title)+
+                        "</span><small>"+Escape(credit)+" →</small></a>";
                 }
                 return body;
             };
@@ -192,7 +192,7 @@
             string other;
             for (const auto& [code,name]:{std::pair{"fr","Français"},{"ko","한국어"},{"es","Español"},
                                           {"pt","Português"},{"id","Indonesia"},{"vi","Tiếng Việt"}})
-                other+=Outbound("https://promiliadex.com/"s+code+"/guides/",name+" ↗"s);
+                other+=Choice(SourceAddress("dex","guides",code),name+" →"s,false);
             directory+="<details class=atlas-skill><summary>PromiliaDex · "+say("更多语言","更多語言","その他の言語")+
                 "</summary><nav class=atlas-links>"+other+"</nav></details>";
         }

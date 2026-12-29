@@ -1,0 +1,209 @@
+    // The address comes only from the current reference list. Readers pass
+    // a public lookup number, never a network destination or an open redirect.
+    static std::uint64_t ArticleNumber(string_view url) {
+        std::uint64_t n=14695981039346656037ull;
+        for (unsigned char c:url) n=(n^c)*1099511628211ull;
+        return n;
+    }
+    string ArticleURL(string_view address) const {
+        auto next=f;
+        next.reference=to_string(ArticleNumber(address));
+        next.entry=next.atlasPick=0;
+        next.collection.clear();
+        if (f.book!="sources") {
+            next.q.clear();next.page=1;
+            next.site.clear();next.topic.clear();next.original.clear();
+        }
+        next.book="sources";
+        return AtlasUrl(next,"sources",0,true);
+    }
+    struct Document {
+        string url,title,credit;
+        Subject group=Start;
+        const readings::Link* source{};
+    };
+    static Subject Group(string_view topic,string_view url) {
+        if (topic=="field") return Exploration;
+        if (topic=="achieve" || topic=="stage") return Challenge;
+        if (topic=="team" || topic=="hero" || topic=="gear" || topic=="anima") return Party;
+        if (topic=="food" || topic=="home" || topic=="item") return Ranch;
+        if (topic=="factor" || topic=="egg" || topic=="kibo") return Training;
+        return Category(url);
+    }
+    Document SelectArticle() const {
+        std::uint64_t key{};
+        auto end=f.reference.data()+f.reference.size();
+        auto parsed=std::from_chars(f.reference.data(),end,key);
+        Document result;
+        if (parsed.ptr!=end || parsed.ec!=std::errc{}) return result;
+        if (data.matches) {
+            for (const auto& row:data.matches->links) {
+                auto url=string(row.site->origin)+row.page->path;
+                if (ArticleNumber(url)!=key) continue;
+                result={url,SourceTitle(row),Escape(row.site->name)+" · "+LanguageName(row.page->language),
+                        Group(row.page->topic,url),&row};
+                break;
+            }
+        }
+        auto selected=f;
+        selected.q.clear();
+        // A language switch must preserve a publisher-specific article even
+        // when another edition offers a different set of recommendations.
+        for (std::size_t pass=0;pass<4;++pass) {
+            auto edition=(lang+pass)%4;
+            selected.edition=library::languages[edition];
+            auto links=AtlasView(selected,data).Reading();
+            for (std::size_t i=0;i<links.size();++i) for (const auto& row:links[i]) {
+                if (ArticleNumber(row.link)==key) {
+                    result.url=row.link;
+                    result.credit=Escape(row.credit);
+                    result.title=Escape(row.title);
+                    result.group=static_cast<Subject>(i);
+                    return result;
+                }
+            }
+        }
+        if (!result.url.empty()) return result;
+        for (const auto& s:atlas::sections) for (auto locale:library::languages) {
+            auto url=atlas::SectionUrl(s,locale);
+            if (ArticleNumber(url)==key)
+                return {url,Escape(lang==3?s.en:lang==2?s.ja:lang==1?s.tw:s.zh),Escape(s.site),Category(url),nullptr};
+        }
+        for (const auto& site:readings::sites) {
+            auto url=string(site.origin)+string(site.landing);
+            if (ArticleNumber(url)==key) return {url,SourceScope(site.key),Escape(site.name),Category(url),nullptr};
+        }
+        return {};
+    }
+    string GuideLead(const Document& doc) const {
+        switch (doc.group) {
+        case Party: return say(
+            "先按主力角色筛选三人队，查看每位角色的奇波选择。配装页可对比不同阶段的装备和灵子，再从角色技能查看触发条件。",
+            "先依主力角色篩選三人隊，查看每位角色的奇波選擇。配裝頁可比較不同階段的裝備和靈子，再從角色技能查看觸發條件。",
+            "メインキャラで3人編成を絞り込み、各キャラのキボ候補を確認できます。装備例では段階別の装備とアニマ、キャラ詳細ではスキルの発動条件を確認できます。");
+        case Training: return say(
+            "先核对蛋池与进化分支，再看因子和家园天赋。孵化日报按原蛋比较实测结果，资质取获得时的记录。",
+            "先核對蛋池與進化分支，再看因子和家園天賦。孵化日報依原蛋比較實測結果，資質取獲得時的紀錄。",
+            "タマゴの候補と進化先を確認し、因子とホーム才能を比較します。孵化日報では元のタマゴごとに入手時の個体値を確認できます。");
+        case Ranch: return say(
+            "从要生产的物品查配方和材料，再按工种选派驻奇波。工种资质和天赋分别对照，结合实际获得记录选人。",
+            "從要生產的道具查配方和材料，再依工種選派駐奇波。工種資質和天賦分別對照，結合實際獲得紀錄選人。",
+            "作りたいアイテムの材料とレシピから、作業に合うキボを探せます。入手時の適性と才能を別々に確認できます。");
+        case Exploration: return say(
+            "按地区或目标查找点位，打开全图确认路线。野外日报可按物种和日期核对实际遇见与捕获，图鉴点位不计入遇见次数。",
+            "依地區或目標查詢點位，開啟全圖確認路線。野外日報能依物種和日期核對實際遇見與捕獲，圖鑑點位不計入遇見次數。",
+            "地域や目標から場所を探し、全体図でルートを確認します。野外日報で種類と日付別の遭遇・捕獲を確認できます。地図の地点は遭遇数に含みません。");
+        case Challenge: return say(
+            "对照成就的达成条件和点数，再按关卡检查敌人、难度和奖励。相同名称的不同阶段要分别查看。",
+            "核對成就的達成條件和點數，再依關卡檢查敵人、難度和獎勵。同名的不同階段需分別查看。",
+            "実績条件とポイントを確認し、ステージごとの敵・難易度・報酬を調べられます。同名の別段階は個別に確認します。");
+        default: return say(
+            "先核对所在服区和活动时间。查看当前兑换码和官方公告，再从角色、奇波和社区日报查适合自己的玩法。",
+            "先核對所在伺服器和活動時間。查看當前兌換碼和官方公告，再從角色、奇波和社群日報查適合自己的玩法。",
+            "サーバーとイベント期間を確認し、コードや公式のお知らせをチェック。キャラ・キボ図鑑とコミュニティの日報も活用できます。");
+        }
+    }
+    string DocumentPage() const {
+        auto d=SelectArticle();
+        if (d.url.empty()) return Empty()+SourceEntry();
+        const auto topic=d.source ? d.source->page->topic : string_view{};
+        auto needle=web::heroes::detail::Fold(d.url+" "+d.title);
+        auto has=[&](string_view s){return needle.find(s)!=string::npos;};
+        auto any=[&](std::initializer_list<string_view> keys) {return std::any_of(keys.begin(),keys.end(),has);};
+        const bool pulls=any({"pity","gacha","pull","抽取","抽卡","保底","天井","ガチャ","观测","觀測","预算","預算"});
+        auto group=d.group;
+        if (any({"/map/","/map.html","-map","locations","点位","地図","地图","地圖"})) group=Exploration;
+        if (any({"achievement","成就","実績","dungeon","abyss"})) group=Challenge;
+        auto tools=f;
+        tools.book=group==Exploration?"field":group==Party?"team":group==Challenge?"achieve":
+            group==Training?"kibo":group==Ranch?"home":"kibo";
+        tools.reference.clear();tools.collection.clear();tools.q.clear();
+        tools.page=1;tools.entry=0;tools.atlasPick=0;
+        if (!topic.empty() && !readings::One(topic,{"guides","tools","news"})) tools.book=topic;
+        if (any({"redeem","gift-code","/codes","兑换码","兌換碼","交換コード"})) tools.book="codes";
+        else if (any({"food","cook","料理","食谱","食譜","recipe"})) tools.book="food";
+        else if (any({"egg","孵","タマゴ"})) tools.book="egg";
+        else if (any({"talent","天赋","天賦","才能"})) tools.book="talent";
+        else if (any({"factor","gene-","因子"})) tools.book="factor";
+        else if (any({"stage","abyss","dungeon","关卡","關卡","深渊","深淵"})) tools.book="stage";
+        else if (any({"homestead","housing","farming","家园","家園","农场","農場"})) tools.book="farm";
+        else if (any({"lingzi","anima","灵子","靈子","アニマ"})) tools.book="anima";
+        else if (any({"work","派驻","派駐","自动化","自動化"})) tools.book="work";
+        else if (any({"build","配装","配裝"})) tools.book="build";
+        else if (any({"team","party","配队","配隊","組隊","編成"})) tools.book="team";
+        else if (any({"equipment","gear","装备","裝備","装備"})) tools.book="gear";
+        else if (any({"trade","sell-","售卖","售价"})) tools.book="trade";
+        else if (any({"growth","经验","經驗","レベル","level","exp-calculator"})) tools.book="study";
+        if (group==Exploration) tools.book="field";
+        if (auto* subject=d.source ? d.source->object : nullptr) {
+            tools.book=subject->book;
+            if (subject->book=="reading") {
+                tools.collection="guide";
+                tools.reference=to_string(subject->id);
+            } else tools.entry=subject->id;
+        }
+        const auto fallback=tools.book;
+        if (!tools.entry && (pulls || (tools.book=="kibo" && group==Start))) tools.book="hero";
+        // Prefer a named character over a generic build or party list.
+        if (!tools.entry && data.matches && (tools.book=="team" || tools.book=="build" || tools.book=="hero")) {
+            auto text=readings::SearchText(needle);
+            for (auto& [key,o]:data.matches->objects) {
+                if (o.book!="hero" || o.id==199002) continue;
+                if (std::none_of(o.name.begin(),o.name.end(),[&](auto& name) {
+                    return name.size()>=4 && text.find(readings::SearchText(name))!=string::npos;
+                })) continue;
+                if (tools.book!="hero") {
+                    const auto& plans=data.tactics.shelves[SourceNumber()];
+                    if (!plans || std::none_of(plans->pages.begin(),plans->pages.end(),[&](const auto& p){
+                        return Covers(tools.book,p) && Contains(p,o.id);
+                    })) tools.book="hero";
+                }
+                group=Party;
+                tools.entry=o.id;
+                break;
+            }
+        }
+        if (!tools.entry && !pulls && tools.book=="hero") tools.book=fallback;
+        if (!tools.entry && d.url=="https://moligod.cn/t/01a2a323-cf06-7ced-887d-c1eee26c3476") {
+            tools.book="team";tools.entry=104001;group=Party;
+        }
+        d.group=group;
+        string out="<header class=reading-document><p class=atlas-meta>"+d.credit;
+        if (d.source && d.source->page->day) out+=" · "+DayLabel(d.source->page->day);
+        auto lead=pulls ? say(
+            "角色和灵子的累计进度分开算。填入目标和已有资源，查看按上限估算的缺口，再到抽卡日报核对本服观测结果。",
+            "角色和靈子的累計進度分開算。填入目標和已有資源，依上限估算差額，再到抽卡日報核對本服觀測結果。",
+            "キャラとアニマの累計は別々です。目標と手持ちから天井までの不足分を計算し、ガチャ日報で同じサーバーの集計を確認できます。") : GuideLead(d);
+        out+="</p><h2>"+d.title+"</h2><p>"+lead+"</p>";
+        if (d.source && d.source->note && !tools.entry) out+=NoteFields(*d.source->note);
+        out+=Route(group)+"<nav class=atlas-links>";
+        for (int source:{3,-5,12,13}) {
+            if (pulls && source<12) continue;
+            if (source==13 && tools.book=="hero") continue;
+            auto report=TopicFilter(f,source);
+            if (tools.book=="kibo" && tools.entry && source<12) report.species=tools.entry;
+            if (tools.book=="egg" && tools.entry && source==-5) report.egg=tools.entry;
+            if ((tools.book=="hero" || tools.book=="anima") && tools.entry && source>=12) {
+                report.category=tools.book=="hero"?1:9;
+                if (source==12 || tools.book=="anima") report.item=tools.entry;
+            }
+            out+=Choice(Url(report,"view"),SourceName(report)+" →",false);
+        }
+        out+=Outbound(d.url,say("查看原文","查看原文","原文を読む")+" ↗")+"</nav></header>";
+        if (pulls) out+=PullBudget();
+        auto target=AtlasUrl(tools,tools.book,tools.entry,true);
+        auto page=AtlasView(tools,data);
+        out+="<h3 class=source-caption>"+say("站内对照","站內對照","関連情報")+" · "+
+             Choice(target,Label(tools.book)+" →",false)+"</h3>"+page.Content()+page.RelatedSources();
+        out+="<section id=sources><h3>"+say("同主题资料","同主題資料","同じテーマの資料")+"</h3><nav class=atlas-links>";
+        auto clean=f;
+        clean.q.clear();
+        const auto more=AtlasView(clean,data).Reading();
+        std::size_t used=0;
+        for (auto& post:more[group]) {
+            if (post.link==d.url) continue;
+            out+=Choice(ArticleURL(post.link),Escape(post.title),false);
+            if (++used>=6) break;
+        }
+        return out+Choice(AtlasUrl(f,"guides"),Label("guides")+" →",false)+"</nav></section>";
+    }

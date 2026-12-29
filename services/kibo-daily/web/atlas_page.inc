@@ -3,6 +3,7 @@
 namespace {
 namespace library=web::library;
 namespace strategy=web::tactics;
+namespace readings=web::sources;
 namespace journey=web::journey;
 using web::Directory;
 
@@ -50,6 +51,9 @@ struct AtlasView {
         if (key=="build") return say("配装","配裝","装備例");
         if (key=="home") return say("家园","家園","ホーム");
         if (key=="guides") return say("攻略","攻略","攻略");
+        if (key=="sources") return say("资料站","資料站","資料室");
+        if (key=="news") return say("动态","動態","お知らせ");
+        if (key=="tools") return say("工具","工具","ツール");
         return say("综合搜索","綜合搜尋","横断検索");
     }
     string Link(string_view key,int id=0,string_view collection={},string_view ref={}) const {
@@ -72,7 +76,7 @@ struct AtlasView {
     static constexpr std::array sections{"kibo","hero","team","build","anima","blessing",
                                           "egg","factor","gear","study","talent",
                                           "home","work","farm","food","trade","ranch",
-                                          "field","item","stage","achieve","reading","codes","guides","all"};
+                                          "field","item","stage","achieve","reading","codes","tools","guides","sources","all"};
     Bookmarks Neighbors() const {
         const auto index=std::find(sections.begin(),sections.end(),f.book)-sections.begin();
         auto page=[&](std::size_t position) {
@@ -135,7 +139,9 @@ struct AtlasView {
             TranslateAtlas(next,library::languages[i]);
             out+=Choice(AtlasUrl(next,f.book,next.entry,true),titles[i],i==lang);
         }
+        if (f.book=="tools") return out+"</div></div>";
         auto hint=Strategy() ? say("角色、奇波或作者","角色、奇波或作者","キャラ・キボ・出典") :
+            f.book=="sources" ? say("资料站、名称、编号或原文关键词","資料站、名稱、編號或原文關鍵字","サイト・名前・番号・キーワード") :
             f.book=="guides" ? say("主题、作者或资料站","主題、作者或資料站","テーマ・作者・サイト") :
             f.book=="stage" ? say("按关卡、掉落物或敌人查找","依關卡、掉落物或敵人查詢","ステージ・報酬・出現敵") :
             journey::Supports(f.book) ? say("按名称、材料或用途查找","依名稱、素材或用途查詢","名前・素材・用途で検索") :
@@ -151,7 +157,8 @@ struct AtlasView {
         if (Strategy() && f.entry) out+=Hidden("entry",to_string(f.entry));
         if (Strategy() && SourceNumber()==4) out+=Hidden("via","dex");
         if (!f.collection.empty()) out+=Hidden("list",f.collection);
-        bool options=!Strategy() && !f.entry && f.reference.empty() && f.book!="all" && f.book!="guides" && f.book!="codes";
+        if (f.book=="sources") out+=SourceFields();
+        bool options=!Strategy() && !f.entry && f.reference.empty() && f.book!="all" && f.book!="guides" && f.book!="codes" && f.book!="sources";
         auto scope=Label(f.book);
         out+="<input id=atlas-phrase name=q type=search autocomplete=off enterkeyhint=search value=\""+Escape(f.q)+"\" placeholder=\""+hint+
             "\" aria-label=\""+scope+" · "+hint+"\" maxlength=80"+(options?" list=within-"+f.book:
@@ -177,7 +184,7 @@ struct AtlasView {
                 if (s.site!=publisher || (main && !query.empty() && !Match(s.zh) && !Match(s.tw) &&
                     !Match(s.ja) && !Match(s.en) && !Match(s.site))) continue;
                 auto name=lang==3 ? s.en : lang==2 ? s.ja : lang==1 ? s.tw : s.zh;
-                entries+=Outbound(atlas::SectionUrl(s,language),Escape(name)+" ↗");
+                entries+=Choice(ArticleURL(atlas::SectionUrl(s,language)),Escape(name)+" →",false);
             }
             if (entries.empty()) continue;
             const bool zh=lang<2;
@@ -341,4 +348,6 @@ struct AtlasView {
 #include "atlas_library_view.inc"
 #include "atlas_journey_view.inc"
 #include "atlas_reading.inc"
+#include "atlas_tools.inc"
+#include "atlas_sources_view.inc"
 #include "atlas_content.inc"

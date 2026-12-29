@@ -58,7 +58,7 @@
         return out+"</nav></section>";
     }
     string EditionNote() const {
-        if (f.book=="codes" || f.book=="guides") return {};
+        if (f.book=="codes" || f.book=="guides" || f.book=="sources") return {};
         string note;
         if (lang==1) note="採用繁中攻略原名，缺少的欄位由簡體資料轉寫，用詞可能不同。";
         if (f.book!="field" && (f.region=="global" || (lang<2 && f.region=="jp") || (lang==2 && f.region=="cn")))

@@ -383,9 +383,26 @@ int Run() {
     server.Get("/notices",noticePage);
     server.Get("/atlas", [&](const Request& req, Response& res) {
         auto params = req.params;
+        web::planner::Model plan;
+        if (req.get_param_value("book")=="tools") {
+            plan.mode=req.get_param_value("calc");
+            if (plan.mode.empty()) plan.mode="pull";
+            if (plan.mode!="pull" || params.count("calc")>1) throw InvalidRequest{};
+            params.erase("calc");
+            plan.values=web::planner::Initial();
+            for (std::size_t i=0;i<web::planner::budget.size();++i) {
+                const auto& input=web::planner::budget[i];
+                if (!params.count(input.key)) continue;
+                if (params.count(input.key)!=1) throw InvalidRequest{};
+                plan.values[i]=ParseNumber(req.get_param_value(input.key),input.minimum,input.maximum);
+                plan.calculated=true;
+                params.erase(input.key);
+            }
+        }
         for (const auto& [name, value] : params) {
             if (params.count(name) != 1 || (name != "book" && name != "entry" && name != "edition" &&
                 name != "list" && name != "ref" && name != "pick" && name != "via" &&
+                name != "site" && name != "topic" && name != "original" &&
                 name != "lv" && name != "target" && name != "earned" && name != "points" &&
                 name != "day" && name != "period" && name != "demo" &&
                 name != "source" && name != "species" && name != "egg" && name != "affix" &&
@@ -398,11 +415,24 @@ int Run() {
         const auto reference = req.get_param_value("ref");
         const auto entry = params.count("entry") ? ParseNumber(req.get_param_value("entry"), 1, 999999999) : 0;
         static constexpr std::array books{"kibo","hero","anima","egg","talent","factor","item","gear",
-                                          "codes","guides","all","achieve","field","team","build","home",
+                                          "codes","guides","sources","tools","all","achieve","field","team","build","home",
                                           "stage","food","reading","blessing","trade","ranch","farm","work","study"};
         if (std::find(books.begin(), books.end(), book) == books.end() ||
             (!edition.empty() && edition != "zh-CN" && edition != "zh-TW" &&
              edition != "ja-JP" && edition != "en-US")) throw InvalidRequest{};
+        const auto site=req.get_param_value("site");
+        const auto topic=req.get_param_value("topic");
+        const auto original=req.get_param_value("original");
+        if (book=="sources") {
+            using namespace web::sources;
+            if (entry || !collection.empty() || (!reference.empty() && (reference.size()>20 ||
+                reference.find_first_not_of("0123456789")!=std::string::npos)) || (!site.empty() && !Find(site)) ||
+                (!topic.empty() && std::find(std::begin(topics),std::end(topics),topic)==std::end(topics)) ||
+                (!original.empty() && std::find(std::begin(languages),std::end(languages),original)==std::end(languages)))
+                throw InvalidRequest{};
+            params.erase("site");params.erase("topic");params.erase("original");
+        } else if (params.count("site") || params.count("topic") || params.count("original")) throw InvalidRequest{};
+        if (book=="tools" && (entry || !reference.empty() || !collection.empty())) throw InvalidRequest{};
         const bool field=book=="field";
         const bool validList=web::journey::Supports(book) ? collection=="wiki" || collection=="guide" :
             field ? collection=="kibo" || collection=="item" || collection=="egg" || collection=="place" :
@@ -411,7 +441,7 @@ int Run() {
             book=="build" ? false : collection=="wiki" || collection=="guide" || collection=="table" ||
             (collection=="hub" && (book=="gear" || book=="item"));
         if ((!collection.empty() && !validList) ||
-            (!reference.empty() && (entry || (collection!="wiki" && collection!="guide" && collection!="hub"))) ||
+            (!reference.empty() && (entry || (book!="sources" && collection!="wiki" && collection!="guide" && collection!="hub"))) ||
             reference.size()>160 || std::any_of(reference.begin(),reference.end(),
                 [](unsigned char c){return c<32 || c==127 || c=='<' || c=='>'; })) throw InvalidRequest{};
         if (!reference.empty()) {
@@ -468,6 +498,8 @@ int Run() {
         f.dexGuides=dex;
         f.edition = edition.empty() && req.has_param("lang") ? f.language : edition;
         f.collection = collection;
+        f.site=site;f.topic=topic;f.original=original;
+        f.plan=plan;
         f.reference = reference;
         if (!params.count("period")) f.period = 7;
         f.artOrigin = origin;

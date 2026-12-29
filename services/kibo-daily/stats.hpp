@@ -1,6 +1,7 @@
 #pragma once
 
 #include "web/catalog.hpp"
+#include "web/atlas_planner.hpp"
 
 #include <array>
 #include <cstdint>
@@ -43,6 +44,8 @@ struct Filter {
     bool hasDemo{};
     // Directory filter fields apply only to the catalog route.
     std::string book, edition, collection, reference;
+    std::string site, topic, original;
+    web::planner::Model plan;
     bool dexGuides{}; // Supplementary traditional Chinese edition of the public guides.
     int studyFrom{},studyTo{},studyEarned{};
     int achievementPoints{-1}; // optional comparison against published milestones

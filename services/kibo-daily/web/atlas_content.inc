@@ -4,7 +4,9 @@
         if (journey::Supports(f.book)) return Journeys(f.book);
         if (f.book=="field") return Fields();
         if (f.book=="codes") return web::codes::Render(data.codes,f.region,language,f.q);
-        if (f.book=="guides") return ReadRoom();
+        if (f.book=="sources") return SourceRoom();
+        if (f.book=="tools") return Tools();
+        if (f.book=="guides") return SourceEntry()+ReadRoom();
         if (f.book=="kibo") return Pets();
         if (f.book=="hero" || f.book=="anima") return Heroes(f.book=="anima");
         if (f.book=="achieve") return Badges();
@@ -16,6 +18,7 @@
             out+=BookRows(topic);
         for (auto book:{"stage","food","reading","trade","ranch","blessing","farm","work","study"}) out+=Journeys(book);
         out+=Badges()+SearchPlans()+ReadRoom(true);
+        if (!query.empty()) out+=SourceEntry();
         return out.empty() ? Empty() : out;
     }
     string ReturnPath() const {
@@ -43,8 +46,8 @@
         if (!Strategy() && (f.entry || !f.reference.empty())) {
             view+=ReturnPath();
         }
-        view+=Content()+"</div>";
-        if (f.book!="guides") view+=Sources();
+        view+=Content()+RelatedSources()+"</div>";
+        if (f.book!="guides" && f.book!="sources") view+=Sources();
         return view+"</section>"+ArticleEnd(f,false,false,Neighbors());
     }
 };

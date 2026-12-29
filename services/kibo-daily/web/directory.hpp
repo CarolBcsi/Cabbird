@@ -8,6 +8,7 @@
 #include "atlas_journey.hpp"
 #include "atlas_workshop.hpp"
 #include "codes.hpp"
+#include "atlas_sources.hpp"
 
 #include <algorithm>
 #include <array>
@@ -77,6 +78,8 @@ struct Directory {
     atlas::Pets pets;
     heroes::Book heroes;
     codes::Book codes;
+    sources::Book sources;
+    std::shared_ptr<const sources::Matches> matches;
     library::Book library;
     growth::Book growth;
     world::Book world;
@@ -85,7 +88,10 @@ struct Directory {
     journey::Book journey;
     workshop::Stock workshop;
     // Only a fully installed regional set advances its version.
-    struct Revision { std::int64_t version{}, downloaded{}; };
+    struct Revision {
+        std::int64_t version{}, downloaded{};
+        bool operator==(const Revision&) const = default;
+    };
     std::array<Revision,2> revisions{};
 
     std::string_view Title(Subject kind, int id, bool japanese) const {

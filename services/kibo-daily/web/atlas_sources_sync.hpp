@@ -1,0 +1,160 @@
+#pragma once
+
+#include "atlas_sources_notes.hpp"
+
+#include <filesystem>
+#include <fstream>
+
+namespace kibo::web::sources {
+
+struct Response {
+    long code{};
+    Text body,etag,modified;
+};
+inline bool Header(View value) {
+    return value.size()<=192 && std::all_of(value.begin(),value.end(),
+        [](unsigned char c){return c>=32 && c<=126;});
+}
+inline void Difference(const Edition& old,Edition& next) {
+    auto before=old.pages.begin();
+    for (const auto& page:next.pages) {
+        while (before!=old.pages.end() && before->path<page.path) {
+            ++next.removed;
+            ++before;
+        }
+        if (before==old.pages.end() || before->path!=page.path) ++next.additions;
+        else {
+            if (before->day!=page.day || (!next.notes.empty() &&
+                (!old.notes.contains(page.path) || next.notes.at(page.path)!=old.notes.at(page.path)))) ++next.revisions;
+            ++before;
+        }
+    }
+    next.removed+=static_cast<int>(old.pages.end()-before);
+}
+inline bool Apply(const Feed& feed,Status& status,const Response& reply,std::int64_t now) {
+    status.attempted=now;
+    auto fail=[&] {
+        status.failures=std::min(status.failures+1,9);
+        return false;
+    };
+    if (reply.code==200) {
+        auto next=std::make_shared<Edition>();
+        if (!Contents(feed,reply.body,*next)) return fail();
+        if (status.edition) {
+            Difference(*status.edition,*next);
+            if (feed.kind!=Kind::Stream && std::size_t(next->removed)*5>status.edition->pages.size()) return fail();
+        }
+        if (!status.edition || next->additions || next->revisions || next->removed) {
+            next->changed=now;
+            status.edition=std::move(next);
+        }
+        status.etag=Header(reply.etag) ? reply.etag : Text{};
+        status.modified=Header(reply.modified) ? reply.modified : Text{};
+    } else if (reply.code!=304 || !status.edition ||
+               (status.etag.empty() && status.modified.empty())) return fail();
+    status.checked=now;
+    status.failures=0;
+    return true;
+}
+
+// Every publisher and locale has its own replace-by-rename cache. A corrupt
+// file, a new feed or an interrupted refresh cannot drop the other editions.
+inline Json Save(const Feed& feed,const Status& status) {
+    Json doc={{"schema",1},{"feed",Address(feed)},{"checked",status.checked},
+        {"attempted",status.attempted},{"failures",status.failures}};
+    if (status.edition) {
+        auto& ed=*status.edition;
+        doc["etag"]=status.etag;
+        doc["modified"]=status.modified;
+        doc["changed"]=ed.changed;
+        doc["delta"]=Json::array({ed.additions,ed.revisions,ed.removed});
+        auto& pages=doc["pages"]=Json::array();
+        for (const auto& page:ed.pages) {
+            if (feed.kind==Kind::Map) pages.push_back(Json::array({page.path,page.day}));
+            else {
+                const auto& note=ed.notes.at(page.path);
+                pages.push_back(Json::array({page.path,page.day,note.title,note.id,note.fields}));
+            }
+        }
+    }
+    return doc;
+}
+inline bool Restore(const Feed& feed,Status& status,const Json& doc,std::int64_t now) {
+    try {
+        if (doc.at("schema")!=1 || doc.at("feed")!=Address(feed)) return false;
+        Status s;
+        doc.at("attempted").get_to(s.attempted);
+        doc.at("checked").get_to(s.checked);
+        doc.at("failures").get_to(s.failures);
+        if (s.attempted<1 || s.attempted>now || s.checked<0 || s.checked>s.attempted ||
+            s.failures<0 || s.failures>9 || (!s.failures && s.checked!=s.attempted)) return false;
+        if (s.checked) {
+            auto ed=std::make_shared<Edition>();
+            doc.at("etag").get_to(s.etag);
+            doc.at("modified").get_to(s.modified);
+            doc.at("changed").get_to(ed->changed);
+            const auto& delta=doc.at("delta");
+            const auto& rows=doc.at("pages");
+            if (!Header(s.etag) || !Header(s.modified) || ed->changed<1 || ed->changed>s.checked ||
+                !rows.is_array() || rows.size()<feed.minimum || rows.size()>12000 ||
+                !delta.is_array() || delta.size()!=3) return false;
+            for (const auto& value:delta)
+                if (!value.is_number_integer() || value<0 || value>12000) return false;
+            delta.at(0).get_to(ed->additions);
+            delta.at(1).get_to(ed->revisions);
+            delta.at(2).get_to(ed->removed);
+            const auto& site=*Find(feed.site);
+            ed->pages.reserve(rows.size());
+            for (const auto& row:rows) {
+                if (!row.is_array() || row.size()!=(feed.kind==Kind::Map?2u:5u) || !row.at(1).is_number_integer()) return false;
+                Page page{row.at(0).get<Text>(),{},{},row.at(1).get<int>()};
+                if ((page.day && !ValidDay(page.day)) || !Classify(site,page) ||
+                    (!ed->pages.empty() && ed->pages.back().path>=page.path)) return false;
+                if (feed.kind!=Kind::Map) {
+                    Note note;
+                    row.at(2).get_to(note.title);
+                    row.at(3).get_to(note.id);
+                    row.at(4).get_to(note.fields);
+                    if (!notes::Good(feed,page,note)) return false;
+                    ed->notes.emplace(page.path,std::move(note));
+                }
+                ed->pages.push_back(std::move(page));
+            }
+            s.edition=std::move(ed);
+        } else if (doc.contains("pages") || !s.failures) return false;
+        status=std::move(s);
+        return true;
+    } catch (const Json::exception&) { return false; }
+}
+
+inline std::filesystem::path Location(std::filesystem::path base,const Feed& feed) {
+    auto name=Text(feed.path);
+    std::replace(name.begin(),name.end(),'/','-');
+    return base+=".sources-"+Text(feed.site)+"-"+name+".json";
+}
+inline void LoadFiles(const std::filesystem::path& base,Book& book,std::int64_t now) {
+    if (base.empty()) return;
+    for (std::size_t i=0;i<book.parts.size();++i) {
+        const auto file=Location(base,feeds[i]);
+        std::error_code ec;
+        if (std::filesystem::file_size(file,ec)>3*1024*1024 || ec) continue;
+        std::ifstream in(file,std::ios::binary);
+        if (in) Restore(feeds[i],book.parts[i],Json::parse(in,nullptr,false),now);
+    }
+}
+inline bool Write(const std::filesystem::path& base,const Feed& feed,const Status& status) {
+    if (base.empty()) return true;
+    const auto path=Location(base,feed);
+    auto tmp=path;
+    tmp+=".new";
+    std::ofstream out(tmp,std::ios::binary|std::ios::trunc);
+    out<<Save(feed,status);
+    out.close();
+    if (!out || out.fail()) return false;
+    std::error_code ec;
+    if (std::filesystem::file_size(tmp,ec)>3*1024*1024 || ec) return false;
+    std::filesystem::rename(tmp,path,ec);
+    return !ec;
+}
+
+} // namespace kibo::web::sources

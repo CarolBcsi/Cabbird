@@ -33,7 +33,7 @@ inline constexpr char Dex[] = "https://promiliadex.com/codes/";
 inline constexpr char Japan[] = "https://x.com/AzurPromilia_JP/status/2125892182511083828";
 inline constexpr char China[] = "https://www.wegame.com.cn/act/wegame/lsxyly20261022vx41absdix5r/";
 inline constexpr std::size_t Limit = 128;
-inline constexpr std::int64_t Interval = 6*3600;
+inline constexpr std::int64_t Interval = 2*3600;
 
 inline std::int64_t Now() {
     return std::chrono::duration_cast<std::chrono::seconds>(
