@@ -914,7 +914,7 @@ R"css(:where(.report-data) .kind-strip { border-radius:10px; display:flex; heigh
   border-bottom:1px solid light-dark(#e6eef8,#414451); font-weight:570 }
 :where(.report-data) .calendar th:first-child { text-align:left }
 :where(.report-data) .calendar thead th { background:light-dark(#eef5ff,#292c38); padding-block:12px; color:light-dark(#385f93,#9fc4fd); position:sticky; top:0; z-index:1; font-weight:670 }
-:where(.report-data) .calendar tbody td { color:light-dark(#71849b,#9fc4fd) }
+:where(.report-data) .calendar tbody td { color:light-dark(#566d85,#9fc4fd) }
 :where(.report-data) .calendar tbody tr:hover { background:light-dark(#f6f9ff,#212229) }
 :where(.report-data) .calendar a { display:block; min-width:48px; font-weight:680; padding:8px; border-radius:8px; color:light-dark(#215aab,#9fc4fd);
   background:radial-gradient(circle at clamp(6px,var(--amount),100% - 6px) 82%,currentColor 2px,transparent 3px) }
@@ -1880,7 +1880,7 @@ html:root[data-theme=dark] {
 .front.second #page-header #nav { background:none; box-shadow:none }
 .front.second #page-header #nav :is(#site-name,.site-page,.utilities) { color:white }
 .archive-cover { min-height:clamp(300px,39svh,450px); padding-block:90px 70px }
-.archive-cover .chapter-art { background:var(--lake,var(--winter)) center 25%/cover }
+.archive-cover .chapter-art { background:var(--city,var(--winter)) center 35%/cover }
 .chapter-art,.chapter-art .veil { position:absolute; inset:0; pointer-events:none; overflow:hidden }
 .chapter-art { z-index:-1 }
 #page-header .chapter-art #post-cover {

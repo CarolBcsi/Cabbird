@@ -2108,7 +2108,7 @@ R"atlas(
 #post .roster-line[open] {padding-bottom:.5em}
 #body-wrap #post .roster-line .roster-hint {margin:.75em 0;padding:.6em 1em;border-inline-start:.2em solid var(--efu-main);background:var(--wash);border-radius:0 .8em .8em 0;font-size:.94em;line-height:1.8}
 #post .roster-actors>span {display:inline-flex;align-items:center;gap:.3em}
-#post .roster-actors .roster-lead {font-weight:600;color:var(--efu-main);font-size:.75em;white-space:nowrap}
+#post .roster-actors .roster-lead {font-weight:650;color:var(--accent-ink);font-size:max(.84em,13px);white-space:nowrap}
 #post .roster-line .roster-choices {align-items:flex-start}
 #post .roster-line .roster-slot>span {flex-direction:row;align-items:center;flex-wrap:wrap;gap:.4em}
 #post .roster-line .roster-slot {display:grid;grid-template-columns:1fr;gap:.25em}
@@ -3403,6 +3403,59 @@ R"atlas(
  #footer #footer_deal .deal_link { flex-direction:column;gap:.22rem;line-height:1.45;min-height:60px;font-size:.875rem }
  #footer #footer_deal #footer_mini_logo { display:none }
 }
+)atlas"
+R"atlas(
+/* Small, transparent game illustrations keep their complete silhouette and a quiet backdrop. */
+.guidebook :is(.chapter-art,.pagination-post>div>a) {--place:var(--valley)}
+.guidebook #page-header .chapter-art {overflow:clip}
+.guidebook :is(.chapter-art,.pagination-post>div>a):has(>img:is([src*="k_beaver"],[src*="k_floatfish"],[src*="k_gusthawk"],[src*="poster-ByhYzbq6"])) {--place:var(--lake)}
+.guidebook :is(.chapter-art,.pagination-post>div>a):has(>img:is([src*="k_leafox"],[src*="k_scareclaw"],[src*="k_snowpup"],[src*="poster-jQ1s4r1p"])) {--place:var(--woods)}
+.guidebook :is(.chapter-art,.pagination-post>div>a):has(>img:is([src*="k_mokoon"],[src*="k_tangtang"],[src*="poster-Bk6Pe0fX"])) {--place:var(--city)}
+.guidebook #page-header .chapter-art:has(>img:is([src*="/deco/k_"],[src*="/assets/poster-"][src$=".png"])),
+.guidebook #body-wrap #post #pagination.pagination-post>div>a:has(>img:is([src*="/deco/k_"],[src*="/assets/poster-"][src$=".png"])) {background:linear-gradient(20deg,#0b253d73,#1c3b5233),#18384c var(--place) center 43%/cover}
+.guidebook #page-header .chapter-art #post-cover:is([src*="/deco/k_"],[src*="/assets/poster-"][src$=".png"]) {
+  inset:8% 9% auto auto;width:42%;height:78%;object-fit:contain;object-position:center;filter:drop-shadow(0 10px 20px #06192c44);transform-origin:50% 60%
+}
+.guidebook #body-wrap #post #pagination.pagination-post>div>a img.cover:is([src*="/deco/k_"],[src*="/assets/poster-"][src$=".png"]) { inset:8% 5% auto auto;width:47%;height:84%;opacity:1;object-fit:contain;object-position:center }
+.guidebook #body-wrap #post #pagination.pagination-post>.next-post>a img.cover:is([src*="/deco/k_"],[src*="/assets/poster-"][src$=".png"]) { right:auto;left:5% }
+.guidebook #page-header .chapter-art #post-cover[src*="/deco/sc_"] {object-position:50% 20%}
+@media(max-width:760px){
+ .guidebook #page-header .chapter-art #post-cover:is([src*="/deco/k_"],[src*="/assets/poster-"][src$=".png"]) {inset:9% 1% auto auto;width:48%;height:66%}
+ .guidebook #page-header .chapter-art:has(#post-cover:is([src*="/deco/"],[src*="/assets/poster-"])) .veil {background:linear-gradient(176deg,#0e183caa,transparent 29%,#101c44ac 78%,#111b3dce),linear-gradient(90deg,#10264677,transparent 85%)}
+}
+/* Keep the portrait within the panoramic crop on wide screens. */
+.guidebook :is(#page-header .chapter-art,#body-wrap #post #pagination.pagination-post>div>a) img[src*="/assets/poster-"][src$=".jpg"] { --focus-y:11% }
+.guidebook :is(#page-header .chapter-art,#body-wrap #post #pagination.pagination-post>div>a) img[src*="poster-DGAu94FG"] { --focus-y:57% }
+.guidebook :is(#page-header .chapter-art,#body-wrap #post #pagination.pagination-post>div>a) img[src*="poster-Dfn1TQX7"] { --focus-y:5% }
+.guidebook :is(#page-header .chapter-art,#body-wrap #post #pagination.pagination-post>div>a) img[src*="poster-C5l-wGlf"] { --focus-y:21% }
+.guidebook #page-header .chapter-art #post-cover[src*="/assets/poster-"][src$=".jpg"],
+.guidebook #body-wrap #post #pagination.pagination-post>div>a img.cover[src*="/assets/poster-"][src$=".jpg"] { object-position:center var(--focus-y) }
+.guidebook :is(#page-header .chapter-art,#body-wrap #post #pagination.pagination-post>div>a) img[src*="/assets/poster-"][src$=".png"] { scale:1.49; transform-origin:center }
+.guidebook :is(#page-header .chapter-art,#body-wrap #post #pagination.pagination-post>div>a) img[src*="poster-ByhYzbq6"] { scale:1.98 }
+.guidebook :is(#page-header .chapter-art,#body-wrap #post #pagination.pagination-post>div>a) img[src*="poster-jQ1s4r1p"] { scale:2.1 }
+.guidebook :is(#page-header .chapter-art,#body-wrap #post #pagination.pagination-post>div>a) img[src*="poster-DxoE0aq3"] { scale:1.87 }
+.guidebook #page-header .chapter-art #post-cover[src*="/assets/poster-"][src$=".png"] { top:14%;transform-origin:center }
+@media(max-width:760px) {
+ .guidebook #page-header .chapter-art #post-cover[src*="/assets/poster-"][src$=".png"] { top:10%;right:1%;width:45% }
+}
+)atlas"
+R"atlas(
+/* The small crest is a reading position, not a measure of game results. */
+@media screen and (prefers-reduced-motion:no-preference) {
+ @supports (animation-timeline:scroll()) {
+  .guidebook .read-track,.front.second .read-track {
+   height:6px;transform:none;
+   background:
+    radial-gradient(11px 3px at 50% 100%,transparent 38%,var(--accent-ink,var(--efu-main)) 48% 88%,transparent 100%) 0 0/40px 50% repeat-x,
+    radial-gradient(11px 3px at 50% 0,transparent 38%,var(--accent-ink,var(--efu-main)) 48% 88%,transparent 100%) 20px 3px/40px 50% repeat-x;
+   animation-name:read-ripple;animation-timeline:scroll(root block)
+  }
+  @keyframes read-ripple { from {clip-path:inset(0 100% 0 0)} to {clip-path:inset(0);background-position:80px 0,100px 3px} }
+ }
+}
+#post #journal .honor-line label>.ink-star { position:absolute;pointer-events:none;inset:auto;display:block;color:var(--accent-ink);font-size:14px;font-style:normal;line-height:1;z-index:2 }
+#post #journal .honor-line label>.ink-star:nth-child(odd) {color:light-dark(#af7318,#f4d694)}
+@media(prefers-reduced-motion:reduce){#post #journal .honor-line label>.ink-star{display:none}}
 )atlas";
 inline constexpr std::string_view atlasStyle{atlasStyleBytes,sizeof(atlasStyleBytes)-1};
 

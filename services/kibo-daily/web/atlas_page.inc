@@ -162,7 +162,7 @@ struct AtlasView {
             TranslateAtlas(next,library::languages[i]);
             out+=Choice(AtlasUrl(next,f.book,next.entry,true),titles[i],i==lang);
         }
-        if (f.book=="tools" || f.book=="map") return out+"</div></div>";
+        if (f.book=="tools" || f.book=="map") return out+"</div>"+LookupButton()+"</div>";
         auto hint=Strategy() ? say("角色、奇波或作者","角色、奇波或作者","キャラ・キボ・出典") :
             f.book=="sources" ? say("资料站、名称、编号或原文关键词","資料站、名稱、編號或原文關鍵字","サイト・名前・番号・キーワード") :
             f.book=="guides" ? say("主题、作者或资料站","主題、作者或資料站","テーマ・作者・サイト") :
@@ -201,7 +201,7 @@ struct AtlasView {
         out+="</form><div class=search-tray>";
         if (f.book!="all" && !f.entry && f.reference.empty()) out+=LookupButton();
         if (!f.q.empty() && !f.entry && f.reference.empty()) out+=Choice(NamesURL({},0,f.q),LookupTitle()+" →",false);
-        return out+EditionNote()+"</div>"+IdeaList()+Finder();
+        return out+EditionNote()+"</div>";
     }
     string Sources(bool main=false) const {
         string out;

@@ -41,17 +41,22 @@
             Hidden("book","all")+Hidden("region",f.region)+ViewFields(f);
         if (!f.edition.empty()) out+=Hidden("edition",f.edition);
         out+="<input autofocus name=q type=search list=atlas-ideas autocomplete=off enterkeyhint=search maxlength=80 placeholder=\""+
-            say("名称、技能、地点或编号","名稱、技能、地點或編號","名前・スキル・地名・番号")+
+            say("名称或编号","名稱或編號","名前か番号")+
+            "\" title=\""+say("名称、技能、地点或编号","名稱、技能、地點或編號","名前・スキル・地名・番号")+
             "\" aria-label=\""+label+"\" value=\""+Escape(f.q)+"\"><button type=submit>"+
             say("查找","查詢","検索")+"</button></form><p>"+say("常用入口","常用入口","ショートカット")+
             "</p><nav class=finder-grid>";
-        for (auto [topic,glyph]:{std::pair{"field",Glyph::MapPin},{"egg",Glyph::Egg},{"talent",Glyph::PawPrint},
+        for (auto [topic,glyph]:{std::pair{"kibo",Glyph::PawPrint},{"hero",Glyph::Sparkles},{"tools",Glyph::Menu},
+            {"map",Glyph::Compass},{"field",Glyph::MapPin},{"egg",Glyph::Egg},
+            {"anima",Glyph::Gem},{"item",Glyph::Archive},{"gear",Glyph::Sparkles},
+            {"factor",Glyph::PawPrint},{"talent",Glyph::PawPrint},{"life",Glyph::BookOpen},
             {"achieve",Glyph::Gem},{"guides",Glyph::BookOpen},{"codes",Glyph::Sparkles},
             {"team",Glyph::Radio},{"build",Glyph::Sparkles},{"home",Glyph::House},
             {"stage",Glyph::Compass},{"study",Glyph::Sparkles},{"work",Glyph::PawPrint},{"farm",Glyph::House},
             {"food",Glyph::Egg},{"trade",Glyph::Archive},{"tutorial",Glyph::BookOpen},{"enemy",Glyph::Compass},{"vehicle",Glyph::MapPin},
             {"blessing",Glyph::Sparkles},{"ranch",Glyph::PawPrint},{"reading",Glyph::BookOpen}})
-            out+=Choice(AtlasUrl(f,topic),Icon(glyph)+Label(topic),false);
+            out+=Choice(AtlasUrl(f,topic),Icon(glyph)+(string_view(topic)=="field" ?
+                say("位置一览","位置一覽","場所一覧") : Label(topic)),false);
         out+="</nav><p>"+say("查位置与进化","查位置與進化","場所と進化を調べる")+"</p><nav class=atlas-path>";
         for (int id:{500002,500023,500313})
             if (atlas::Find(data.pets,id,f.region)) out+=PetAnchor(id);

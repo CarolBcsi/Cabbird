@@ -992,21 +992,38 @@ string ChapterPicture(string_view book,int source=0) {
     if (book.empty()) return Illustration(source);
     static constexpr string_view origin="https://webusstatic.yo-star.com/azurpromilia-jp/azurpromilia-jp-official-2026/prod/azurpromiliajpofficial2026/assets/";
     auto scene=[](string_view file){return string(origin)+string(file);};
-    if (book=="kibo" || book=="ranch") return Illustration(3);
-    if (book=="hero" || book=="tutorial") return scene("poster-B1rvvU0o.jpg");
-    if (book=="team" || book=="all") return scene("poster-DGAu94FG.jpg");
-    if (book=="build" || book=="item") return scene("poster-Dfn1TQX7.jpg");
-    if (book=="anima" || book=="talent") return Illustration(13);
-    if (book=="blessing" || book=="achieve") return scene("poster-ZresKDoN.jpg");
-    if (book=="egg" || book=="enemy") return Illustration(-5);
-    if (book=="factor" || book=="stage") return scene("pic4-DLhGHBkW.webp");
-    if (book=="gear" || book=="vehicle") return scene("pic5-BrD85Zcb.webp");
-    if (book=="study" || book=="reading") return scene("pic1-YE01kQJ0.webp");
-    if (book=="home" || book=="field" || book=="guides") return Illustration(12);
-    if (book=="work" || book=="life" || book=="tools") return Illustration(9);
-    if (book=="farm" || book=="sources") return scene("pic3-Dhv-g42N.webp");
+    auto field=[](string_view file){return "https://azurpromiliawiki.net/img/deco/"s+string(file)+".webp";};
+    if (book=="kibo") return Illustration(3);
+    if (book=="hero") return scene("poster-B1rvvU0o.jpg");
+    if (book=="team") return scene("poster-DGAu94FG.jpg");
+    if (book=="build") return scene("poster-Dfn1TQX7.jpg");
+    if (book=="anima") return Illustration(13);
+    if (book=="blessing") return scene("poster-ZresKDoN.jpg");
+    if (book=="egg") return field("k_downybrinny");
+    if (book=="factor") return field("k_jadefox");
+    if (book=="gear") return scene("poster-DxoE0aq3.png");
+    if (book=="study") return field("k_floatfish");
+    if (book=="talent") return field("k_leafox");
+    if (book=="home") return Illustration(12);
+    if (book=="work") return field("k_beaver");
+    if (book=="farm") return scene("poster-jQ1s4r1p.png");
     if (book=="food") return scene("poster-uZ3kR5FH.jpg");
-    if (book=="trade" || book=="codes") return Illustration(0);
+    if (book=="trade") return Illustration(0);
+    if (book=="ranch") return field("k_snowpup");
+    if (book=="life") return Illustration(9);
+    if (book=="field") return field("sc_newbud");
+    if (book=="item") return field("k_scareclaw");
+    if (book=="vehicle") return field("k_gusthawk");
+    if (book=="enemy") return Illustration(-5);
+    if (book=="stage") return scene("poster-Bk6Pe0fX.png");
+    if (book=="achieve") return field("k_mokoon");
+    if (book=="reading") return scene("poster-ByhYzbq6.png");
+    if (book=="tutorial") return scene("poster-C5l-wGlf.jpg");
+    if (book=="guides") return field("sc_chen");
+    if (book=="tools") return field("sc_forest");
+    if (book=="codes") return field("k_tangtang");
+    if (book=="sources") return field("sc_fliss");
+    if (book=="all") return field("kv_light");
     return scene("world_bg-CAIEo6gD.webp");
 }
 
@@ -4061,7 +4078,7 @@ string LeadStory(const Filter& f, std::map<int, TopicTotals>& groups) {
     string out = "<article class=lead-story id=wild-note>";
     if (f.directory) {
         out+="<a class=field-photo href=\""+Url(wild,"view")+"\"><img decoding=async alt=\""+
-             Realm(f)+" · "+Range(f)+"\" src=\""+Illustration(9)+"\"><span>"+
+             Realm(f)+" · "+Range(f)+"\" src=\""+Illustration(3)+"\"><span>"+
              Icon(Glyph::CalendarDays)+Range(f)+"</span></a>";
     }
     out += "<div class=lead-copy><span class=overline>"+

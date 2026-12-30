@@ -535,6 +535,29 @@
     }
   }
 
+  // A single response at the checked row. Never fire when reloading saved marks.
+  document.getElementById('journal')?.addEventListener('change', e => {
+    const check=e.target;
+    if (calm.matches || !e.isTrusted || !check.matches('.honor-line [data-ink]:checked')) return;
+    const host=check.parentElement;
+    if (!host.animate || !host.offsetWidth || host.offsetParent===null) return;
+    host.querySelectorAll('.ink-star').forEach(star=>star.remove());
+    for (let i=0;i<7;i++) {
+      const a=i*2*Math.PI/7, r=i%2?27:32;
+      const star=document.createElement('i');
+      star.className='ink-star';
+      star.setAttribute('aria-hidden','true');
+      star.textContent=i%2?'✦':'✧';
+      host.append(star);
+      const flight=star.animate([
+        {transform:'translate(0,0) scale(.2)',opacity:0},
+        {opacity:1,offset:.2},
+        {transform:'translate('+Math.round(Math.cos(a)*r)+'px,'+Math.round(Math.sin(a)*r)+'px) rotate(64deg) scale(.68)',opacity:0}
+      ],{duration:390+18*i,easing:'cubic-bezier(.22,.61,.36,1)'});
+      flight.onfinish=flight.oncancel=()=>star.remove();
+    }
+  });
+
   // Flip the actual printed digits in place. There is no intermediate
   // invented count. The original accessible text remains in the layout.
   const counters=new IntersectionObserver(entries=>{
