@@ -3580,6 +3580,20 @@ R"css(
 
 /* Illustrated navigation. A preview is fetched on intent, never on page load. */
 #nav .nav-proof { display:none }
+/* The scene covers a lightweight, per-section emblem on slow connections.
+   Keep the caption readable if the publisher's image is unavailable. */
+#nav #menus .site-page .nav-proof {
+  isolation:isolate;overflow:hidden;
+  --paper:linear-gradient(137deg,var(--high-air),var(--scene))
+}
+#nav #menus .site-page .nav-proof>.ico {
+  position:absolute;z-index:-2;right:6%;top:14%;display:block;
+  height:52px;width:52px;color:#fff;font-size:46px;opacity:.64;filter:none
+}
+#nav #menus .site-page .nav-proof:before {
+  content:"";position:absolute;inset:0;z-index:-1;
+  background:linear-gradient(transparent 5%,#111d3633 41%,#08132bf0 100%),var(--proof) center 38%/cover
+}
 @media(min-width:986px) and (hover:hover) {
   #page-header #nav #menus .menus_item { position:relative; overflow:visible }
   #page-header #nav #menus .menus_item:has(.site-page:is(:hover,:focus-visible)) { z-index:5 }
@@ -3589,7 +3603,7 @@ R"css(
     padding:11px 14px; inset:calc(100% + 13px) auto auto 50%; translate:-50% 0; width:230px; height:128px;
     font:600 15px/1.5 var(--round); white-space:normal; color:#fff; text-shadow:0 1px 6px #101931;
     text-align:left; border-radius:5px 17px; box-shadow:0 14px 32px #0b19342b;
-    background:linear-gradient(transparent 10%,#11204439 35%,#081432eb),var(--proof) center/cover,#172844
+    background:var(--paper),#172844
   }
   @media(prefers-reduced-motion:no-preference) {
     #nav .nav-proof { transform-origin:top; animation:show-preview .48s .24s cubic-bezier(.18,.76,.24,1.12) backwards }
@@ -4306,6 +4320,54 @@ R"css(
   #body-wrap #post .ledger table thead th.category { padding-inline:1px }
   #body-wrap #post .week-compare a { padding:9px; font-size:13px }
   #body-wrap #post .week-compare small { font-size:12px }
+}
+)css"
+R"css(
+/* Keep the same scene on the desktop preview and the touch menu.
+   A closed drawer does not load its background images. */
+@media(max-width:985px) {
+  #page-header #nav #nav-toggle:checked~#menus .menus_items:has(.nav-proof) {
+    grid-template-columns:repeat(4,minmax(0,1fr));gap:9px
+  }
+  #page-header #nav #nav-toggle:checked~#menus .menus_items:has(.nav-proof) .menus_item {grid-column:auto}
+  #page-header #nav #nav-toggle:checked~#menus .menus_item a.site-page:has(.nav-proof) {
+    position:relative;isolation:isolate;min-width:0;overflow:hidden;display:flex;flex-flow:row nowrap;
+    justify-content:flex-start;align-items:flex-end;text-align:left;gap:5px;padding:10px;height:clamp(84px,14vw,112px);
+    font:650 15px/1.35 var(--round);letter-spacing:.02em;color:#fff!important;background:#223955;
+    text-shadow:0 1px 5px #081329!important;border-radius:7px 15px;box-shadow:none;backdrop-filter:none
+  }
+  #page-header #nav #nav-toggle:checked~#menus .site-page .nav-proof {
+    display:block; position:absolute;z-index:-1;inset:0;margin:0;pointer-events:none;font-size:0;
+    background:var(--paper),#223955
+  }
+  #page-header #nav #nav-toggle:checked~#menus .site-page:has(.nav-proof)>.ico {
+    width:18px;height:18px;color:#fff;filter:drop-shadow(0 1px 3px #0c1922);margin-bottom:1px;flex:0 0 auto
+  }
+  #page-header #nav #nav-toggle:checked~#menus .site-page:has(.nav-proof) span {
+    min-width:0;white-space:normal;overflow-wrap:anywhere;color:#fff
+  }
+  #page-header #nav #nav-toggle:checked~#menus .site-page:is([aria-current],:focus-visible):has(.nav-proof){
+    outline:2px solid var(--accent-ink);outline-offset:2px
+  }
+  #page-header #nav #nav-toggle:checked~#menus .site-page[aria-current] .nav-proof:after {
+    content:"";display:block;position:absolute;inset:8px 9px auto auto;height:8px;width:8px;
+    background:white;box-shadow:0 1px 4px #182a53aa;transform:rotate(45deg)
+  }
+}
+@media(max-width:635px) {
+  #page-header #nav #nav-toggle:checked~#menus .menus_items:has(.nav-proof) {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:365px) {
+  #page-header #nav #nav-toggle:checked~#menus .menus_item a.site-page:has(.nav-proof) {font-size:14px;padding:9px;gap:4px}
+}
+@media(max-width:985px) and (prefers-reduced-motion:no-preference) {
+  #page-header #nav #nav-toggle:checked~#menus .site-page .nav-proof{
+    animation:mini-landscape .54s var(--arrival,0ms) cubic-bezier(.18,.68,.21,1) backwards
+  }
+  @keyframes mini-landscape {from{opacity:.25;transform:scale(1.1) translateY(4px)}}
+}
+@media(min-width:986px) {
+  #page-header #nav #menus .site-page:focus-visible{outline:2px solid currentColor;outline-offset:3px}
 }
 )css";
 

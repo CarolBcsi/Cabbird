@@ -522,7 +522,8 @@ string GuideToolUrl(const Filter& f,string_view calc) {
     dest.q.clear();dest.page=1;dest.reference.clear();dest.entry=dest.atlasPick=0;dest.collection.clear();
     auto href=AtlasUrl(dest,"tools",0,true);
     if (calc=="observe" || calc=="drawlog") href.replace(href.rfind('#')+1,string::npos,calc=="observe"?"forecast":"record");
-    else if (calc=="particles" || calc=="weave" || calc=="heal" || calc=="runs" || calc=="start" || calc=="verify" || calc=="delivery" || calc=="roster" || calc=="tiers" || calc=="rating" || calc=="island" || calc=="device" || calc=="regions" || calc=="eggrun" || calc=="fit" || calc=="names" || calc=="soul" || calc=="arena" || calc=="strike" || calc=="routine" || calc=="shops" || calc=="staff" || calc=="iv") href.replace(href.rfind('#')+1,string::npos,calc);
+    else if (calc=="roster") href.replace(href.rfind('#')+1,string::npos,"yard");
+    else if (calc=="particles" || calc=="weave" || calc=="heal" || calc=="runs" || calc=="start" || calc=="verify" || calc=="delivery" || calc=="tiers" || calc=="rating" || calc=="island" || calc=="device" || calc=="regions" || calc=="eggrun" || calc=="fit" || calc=="names" || calc=="soul" || calc=="arena" || calc=="strike" || calc=="routine" || calc=="shops" || calc=="staff" || calc=="iv") href.replace(href.rfind('#')+1,string::npos,calc);
     return href;
 }
 
@@ -1077,13 +1078,21 @@ string NavBar(const Filter& f, bool home, bool news) {
         const auto source=icon==Glyph::PawPrint ? 3 : icon==Glyph::Egg ? -5 : icon==Glyph::Sparkles ? 12 :
             icon==Glyph::Gem ? 13 : icon==Glyph::Radio ? 14 : 0;
         string preview;
-        if (!current && f.directory) {
+        if (f.directory) {
+            // A column and an article can share a source code. Pick the
+            // preview by navigation intent first, then use the article art.
+            auto artwork=icon==Glyph::BookOpen ? "https://webusstatic.yo-star.com/azurpromilia-jp/azurpromilia-jp-official-2026/prod/azurpromiliajpofficial2026/assets/world_bg-CAIEo6gD.webp" :
+                icon==Glyph::Sparkles ? "https://webusstatic.yo-star.com/azurpromilia-jp/azurpromilia-jp-official-2026/prod/azurpromiliajpofficial2026/assets/poster-DGAu94FG.jpg" :
+                icon==Glyph::Megaphone ? Illustration(12) :
+                Illustration(source);
             auto caption=icon==Glyph::House ? say("观测日历与本期日报","觀測日曆與本期日報","観測カレンダーと日報") :
                 icon==Glyph::Megaphone ? say("活动、影像与版本动态","活動、影片與版本動態","イベント・動画・更新情報") :
                 icon==Glyph::BookOpen ? say("查奇波、角色与兑换码","查奇波、角色與兌換碼","キボ・キャラ・コードを探す") :
                 source==14 ? say("社区报告与通知时段","社群報告與通知時段","コミュニティ報告と通知時間帯") : Headline(say,source);
-            preview="<i class=nav-proof aria-hidden=true style=\"--proof:url('"+string(Illustration(source))+"')\">"+
-                caption+"</i>";
+            const auto tones=icon==Glyph::BookOpen ? ";--high-air:#c7ab7b;--scene:#705440" :
+                icon==Glyph::Megaphone ? ";--high-air:#92d6dd;--scene:#456493" : CoverTones(source);
+            preview="<i class=nav-proof aria-hidden=true style=\"--proof:url('"+string(artwork)+"')"+tones+"\">"+
+                Icon(icon)+caption+"</i>";
         }
         return "<div class=menus_item><a class=site-page href=\""+url+"\""+
             (current ? " aria-current=page" : "")+">"+image+"<span>"+text+"</span>"+preview+"</a></div>";

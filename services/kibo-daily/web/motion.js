@@ -88,6 +88,8 @@
       }
       if (!nav.classList.contains('reading-nav')) {
         nav.classList.add('reading-nav');
+        shown=['#view','#entries','#sources'].includes(location.hash);
+        nav.classList.toggle('recalled',shown);
         origin=now;
       }
       if (nav.matches(':has(:focus-visible,details[open],#nav-toggle:checked)') ||
@@ -99,6 +101,31 @@
         origin=now;
       } else if (shown ? delta<0:delta>0) origin=now;
     }
+    // Keep navigation reachable after jumping directly into an article.
+    document.addEventListener('pointermove',e=>{
+      if (!shown && e.pointerType==='mouse' && e.clientY<=12 && nav.classList.contains('reading-nav')) {
+        origin=scrollY;
+        shown=true;
+        nav.classList.add('recalled');
+      }
+    },{passive:true});
+    const menu=nav.querySelector('#nav-toggle'), languages=nav.querySelector('.language');
+    const collapse=()=>{
+      if (menu) menu.checked=false;
+      if (languages) languages.open=false;
+    };
+    menu?.addEventListener('change',()=>{if(menu.checked&&languages)languages.open=false;});
+    languages?.addEventListener('toggle',()=>{if(languages.open&&menu)menu.checked=false;});
+    document.addEventListener('keydown',e=>{
+      if (e.key!=='Escape' || (!menu?.checked && !languages?.open)) return;
+      const button=menu?.checked?menu:languages.querySelector('summary');
+      collapse();
+      button?.focus({preventScroll:true});
+    });
+    document.addEventListener('click',e=>{
+      if(!nav.contains(e.target) || e.target.closest('.site-page')) collapse();
+    });
+    window.addEventListener('pagehide',collapse);
     window.addEventListener('scroll',reach,{passive:true});
     window.addEventListener('pageshow',reach);
     calm.addEventListener('change',reach);
