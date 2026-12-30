@@ -85,6 +85,7 @@ inline bool Blocked(View s) {
 }
 inline bool Add(Guide& g,Sheet s);
 #include "atlas_contest_read.inc"
+#include "atlas_walk_read.inc"
 #include "atlas_soul_read.inc"
 inline bool Candidate(View host,View path) {
     if (!SafePath(host,path)) return false;
@@ -102,7 +103,7 @@ inline bool Candidate(View host,View path) {
     if (host=="hub") return key.starts_with("guides/") && !key.ends_with("/codes");
     if (host=="tools") return key.starts_with("guides/") || key.starts_with("best-kibo-for/") || key.starts_with("elements/");
     if (host=="ale") return SpiritPage(key);
-    if (host=="azupuro") return ArenaPath(key) || One(key,{"kibo-duel/roles","elements","gacha"});
+    if (host=="azupuro") return key=="eggs/route" || ArenaPath(key) || One(key,{"kibo-duel/roles","elements","gacha"});
     if (host=="apcodes") return One(key,{"regions","requirements","tools/can-i-play","tools/pc-spec-check"});
     if (host=="apdb") return One(key,{"teams","f2p-builds","standard-5-star-builds","reroll-guide"});
     if (host=="badagyeol") return key=="kibo";
@@ -365,6 +366,7 @@ inline Guide Parse(View host,View path,View raw) {
     auto name=First(raw,"h1");
     if (name.empty()) name=First(raw,"title");
     if (!Token(name,128) || Blocked(name) || name.find("404")!=View::npos || name.find("CBT")!=View::npos) return {};
+    if (host=="azupuro" && subject=="eggs/route") return WalkData(raw,name);
     Guide g{name,{}};
     auto at=Next(raw,"main",0);
     if (at==View::npos) at=Next(raw,"article",0);

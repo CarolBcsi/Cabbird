@@ -152,9 +152,11 @@
 #include "atlas_contest_view.inc"
 #include "atlas_soul_view.inc"
 #include "atlas_names_view.inc"
+#include "atlas_walk_view.inc"
     string ToolNav() const {
         return "<nav class=\"atlas-links tool-nav\">"+
             Choice(NamesURL(),LookupTitle(),f.plan.mode=="names")+
+            Choice(ToolAddress("eggrun"),WalkTitle(),f.plan.mode=="eggrun")+
             Choice(ToolAddress("routine"),RoutineTitle(),f.plan.mode=="routine")+
             Choice(CompanionTab("staff"),StaffTitle(),f.plan.mode=="staff")+
             Choice(CompanionTab("iv"),VitalTitle(),f.plan.mode=="iv")+
@@ -186,6 +188,7 @@
     }
     string Tools() const {return ToolNav()+ToolContent();}
     string ToolContent() const {
+        if (f.plan.mode=="eggrun") return WalkDesk();
         if (f.plan.mode=="names") return NamesDesk();
         if (f.plan.mode=="observe") return ObserveDesk();
         if (f.plan.mode=="drawlog") return ReviewDesk();

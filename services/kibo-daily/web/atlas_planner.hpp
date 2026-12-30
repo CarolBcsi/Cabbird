@@ -160,6 +160,15 @@ inline constexpr std::array experience{
     Input{"needxp",0,0,999999999},Input{"xp4",0,0,9999999},Input{"xp3",0,0,9999999},
     Input{"xp2",0,0,9999999},Input{"xp1",0,0,9999999}
 };
+inline constexpr std::array walks{
+    Input{"zone",100000,1,9999999},Input{"difficulty",1,1,15},Input{"seeking",40003001,1,999999999},
+    Input{"feeds",0,0,1},Input{"beginat",0,0,99999999},Input{"laps",1,1,1000},
+    Input{"skip1",0,0,1},Input{"skip2",0,0,1},Input{"skip3",0,0,1},Input{"skip4",0,0,1},
+    Input{"skip5",0,0,1},Input{"skip6",0,0,1},Input{"skip7",0,0,1},Input{"skip8",0,0,1},
+    Input{"skip9",0,0,1},Input{"skip10",0,0,1},Input{"skip11",0,0,1},Input{"skip12",0,0,1},
+    Input{"skip13",0,0,1},Input{"skip14",0,0,1},Input{"skip15",0,0,1},Input{"skip16",0,0,1},
+    Input{"skip17",0,0,1},Input{"skip18",0,0,1},Input{"skip19",0,0,1},Input{"skip20",0,0,1},Input{"depart",0,0,32}
+};
 inline constexpr std::array fitting{
     Input{"actor",109002,100000,199999},Input{"rank",100,1,100},Input{"spirit",10071,0,99999},
     Input{"spiritlv",100,1,100},Input{"awaken",1,1,5},Input{"abilitylv",12,1,12},
@@ -200,10 +209,11 @@ inline constexpr std::array points{5000,2000,500,100};
 // Size the scratch space from the form schemas, including submit actions.
 using Values=std::array<int,std::max({budget.size(),observing.size(),capture.size(),rates.size(),growth.size(),
     breed.size(),elements.size(),routinePlan.size(),placement.size(),potential.size(),hatch.size(),squad.size(),duel.size(),contest.size(),names.size(),souls.size(),mounts.size(),
-    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),fitting.size(),strike.size()})>;
+    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),walks.size(),fitting.size(),strike.size()})>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="names") return names;
+    if (mode=="eggrun") return walks;
     if (mode=="fit") return fitting;
     if (mode=="strike") return strike;
     if (mode=="pull") return budget;

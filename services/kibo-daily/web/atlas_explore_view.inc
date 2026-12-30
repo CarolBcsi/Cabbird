@@ -26,6 +26,7 @@
         if (k=="move") return say("传送","傳送","転送");
         if (k=="shop") return say("商店","商店","ショップ");
         if (k=="habitat") return say("栖息地","棲息地","生息地");
+        if (k=="feed") return FeedTitle();
         if (k=="nest") return say("巢穴","巢穴","巣");
         if (k=="boss") return Landmark(1);
         if (k=="fixed") return say("非随机","非隨機","ランダム以外");
@@ -195,6 +196,7 @@
         return p.name;
     }
     string FactName(string_view field) const {
+        if (field=="height") return say("高度","高度","高さ");
         if (field=="position") return say("坐标","座標","座標");
         if (field=="quota") return say("出现数 / 候选","出現數 / 候選","出現数 / 候補");
         if (field=="quest") return say("前置任务","前置任務","前提任務");
@@ -406,6 +408,7 @@
             return out+"<p class=atlas-meta>"+say("该版本正在获取，先选另一版或查静态图。","此版本擷取中，請先選另一版或查靜態圖。",
                 "このバージョンは準備中です。ほかの版や静的なマップもご利用ください。")+"</p></section>";
         }
+        if (!kr) out+="<nav class=atlas-links>"+Choice(TrailURL(m.plane),WalkTitle()+" →",false)+"</nav>";
         if (kr) {
             out+="<p class=atlas-meta>KR · 아주르 수첩 · "+to_string(sheet->pins.size())+
                 say(" 条标注。附近地名按距离估算，按本服实际情况核对。"," 條標註。附近地名依距離估算，請以所在伺服器為準。",

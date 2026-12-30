@@ -43,6 +43,7 @@ inline bool Decode(Bundle& book,const Json& line,Stamp now) {
             card->checked>now+600 || card->due<0 || card->due>now+9*86400 || card->day<0 ||
             card->day>99991231 || (g.title.empty()?(!g.sheets.empty() || !card->due || card->checked):(!card->checked || !Validate(g)))) return false;
         if (!g.title.empty() && read::LevelPage(key.first,key.second) && !read::LevelShape(g)) return false;
+        if (!g.title.empty() && key.first=="azupuro" && key.second=="eggs/route/" && !read::EggShape(g)) return false;
         if (!g.title.empty() && key.first=="ale" && !read::SpiritShape(g)) return false;
         if (!card->due) card->due=card->checked+86400+Jitter(key.second);
         auto it=book.cards.find(key);

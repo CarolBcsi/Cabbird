@@ -51,7 +51,7 @@
             {"azupuro","characters/starborn-female","hero:199001","squad"},
             {"azupuro","characters/starborn-male","hero:199002","squad"},
             {"azupuro","eggs","egg","hatch"},
-            {"azupuro","eggs/route","map:egg","hatch"},
+            {"azupuro","eggs/route","eggrun","hatch"},
             {"azupuro","gear","gear","build"},
             {"azupuro","gear/optimize","fit","gear"},
             {"azupuro","glossary","names","tutorial"},
@@ -153,7 +153,7 @@
             {"hideout","database/soul-essences","soul","anima"},
             {"hideout","dungeons","stage","strike"},
             {"hideout","egg-planner","hatch","breed"},
-            {"hideout","egg-route","map:egg","hatch"},
+            {"hideout","egg-route","eggrun","hatch"},
             {"hideout","homestead-guide","home","tech"},
             {"hideout","homestead-optimizer","staff","work"},
             {"hideout","interactive-map","map","field"},
@@ -282,6 +282,7 @@
         if (field=="names") return LookupTitle();
         if (field=="iv") return VitalTitle();
         if (field=="grow") return GrowTitle();
+        if (field=="eggrun") return WalkTitle();
         if (field=="hatch") return say("孵化试算","孵化試算","孵化の試算");
         if (field=="breed") return BreedTitle();
         if (field=="catch") return CatchName();

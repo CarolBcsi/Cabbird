@@ -66,6 +66,9 @@
         }
         return out+"<p class=atlas-meta>"+say("概率组","機率組","抽選グループ")+" #"+to_string(rule.probabilities)+
             " · "+say("生成规则","生成規則","生成ルール")+" #"+to_string(rule.builder)+" · "+
+            ((id>=40003001 && id<=40003006) || (id>=30102001 && id<=30102009) ||
+                (id>=30202001 && id<=30202009) || id==30101001 || id==30201001 || id==20101001 || id==20201001?
+                Choice(TrailURL(id/10000==3020 || id==20201001?101000:100000,id),WalkTitle(),false):""s)+
             Choice(EggPlannerURL(id),say("按库存试算","依庫存試算","手持ちで計算")+" →",false)+"</p></details>";
     }
     string HatchTime(std::int64_t seconds) const {
@@ -265,7 +268,7 @@
         const bool jp=f.region=="jp" || (f.region=="global" && lang==2);
         const auto& record=data.library.game[jp][library::Egg];
         auto report=TopicFilter(f,-5);
-        const auto see=Choice(AtlasUrl(f,"egg"),Label("egg")+" →",false)+Choice(Url(report,"view"),SourceName(report)+" →",false);
+        const auto see=Choice(ToolAddress("eggrun"),WalkTitle()+" →",false)+Choice(AtlasUrl(f,"egg"),Label("egg")+" →",false)+Choice(Url(report,"view"),SourceName(report)+" →",false);
         string out="<section id=incubator><h2>"+say("孵化试算","孵化試算","孵化シミュレーター")+"</h2>";
         if (!record || !record->hatch || record->hatch->rules.empty() ||
             record->hatch->eggs.size()!=record->hatch->rules.size())

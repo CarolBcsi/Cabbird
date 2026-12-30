@@ -448,10 +448,66 @@
     }
   }
 
-  ink(deck,'kibo-map-ink.',field=>{
+  const marks=deck.dataset.walk?'kibo-walk-'+deck.dataset.walk+'.':'kibo-map-ink.';
+  ink(deck,marks,field=>{
     const row=field.closest('[data-loc]');
     pin(row.dataset.loc).classList.toggle('is-faded',!row.querySelector('[data-ink]:not(:checked)'));
   });
+  // The public map supplies the interval. A browser clock changes only the
+  // local display and, if requested, the marks in this area's own notebook.
+  const clock=deck.dataset.walk&&document.querySelector('#walkboard .walk-clock');
+  if (clock) {
+    const save=first('[data-save]'),out=clock.querySelector('time'),status=clock.querySelector('[role=status]');
+    const start=clock.querySelector('[data-finish]'),stop=clock.querySelector('[data-clock-clear]');
+    const reset=clock.querySelector('[data-auto-clear]'),key=marks+'due';
+    let end=0,timer=0;
+    function storeClock() {
+      if (!save.checked) return;
+      try {
+        if (end) localStorage.setItem(key,end+'|'+(reset.checked?1:0));
+        else localStorage.removeItem(key);
+      } catch {}
+    }
+    function tick() {
+      clearTimeout(timer);
+      const left=Math.max(0,Math.ceil((end-Date.now())/1000));
+      stop.hidden=!end;
+      start.hidden=!!left;
+      status.textContent=end&&!left?clock.dataset.ready:'';
+      out.textContent=left?[Math.floor(left/3600),Math.floor(left/60)%60,left%60]
+        .map(n=>String(n).padStart(2,'0')).join(':'):'';
+      if (left) timer=setTimeout(tick,1000);
+      else if (end && reset.checked) {
+        reset.checked=false;
+        if (save.checked) try {
+          for (const k of Object.keys(localStorage))
+            if (k.startsWith(marks)&&/^\d+$/.test(k.slice(marks.length))) localStorage.removeItem(k);
+        } catch {}
+        for (const field of all('[data-ink]:checked')) {
+          field.checked=false;
+          field.dispatchEvent(new Event('change',{bubbles:true}));
+        }
+        storeClock();
+      }
+    }
+    function readClock() {
+      if (save.checked) try {
+        const [t,auto]=(localStorage.getItem(key)||'').split('|');
+        end=Number.isSafeInteger(+t)&&+t>0?+t:0;
+        reset.checked=auto==='1';
+      } catch {}
+      tick();
+    }
+    start.addEventListener('click',()=>{end=Date.now()+Number(clock.dataset.seconds)*1000;storeClock();tick();});
+    stop.addEventListener('click',()=>{end=0;storeClock();tick();});
+    reset.addEventListener('change',storeClock);
+    save.addEventListener('change',storeClock);
+    window.addEventListener('storage',e=>{if (e.key===key || !e.key) readClock();});
+    window.addEventListener('pageshow',e=>{if (e.persisted) readClock();});
+    document.addEventListener('visibilitychange',()=>{if (!document.hidden) readClock();});
+    clock.hidden=false;
+    readClock();
+  }
   if ('IntersectionObserver' in window) {
     const io=new IntersectionObserver(entries=>deck.classList.toggle('map-awake',entries[0].isIntersecting));
     io.observe(deck);

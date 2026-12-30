@@ -21,6 +21,7 @@
     string MapDeck(const Filter& selected,const maps::Sheet* sheet,const maps::Set& spots,
                    const maps::Trail* trip=nullptr) const {
         auto& m=selected.survey;
+        const bool walking=selected.plan.mode=="eggrun" && trip;
         const bool kr=sheet && sheet==KoreanMap();
         const bool town=kr && m.plane==200;
         auto img=kr?"https://badagyeol.kr/"+data.maps.korea->images.at(m.plane):sheet?string(web::guideHost)+"/images/ui/texture/minimap/tex_minimap_"+to_string(m.plane)+".webp":
@@ -135,14 +136,18 @@
                 }
                 if (order.size()>1 && order.size()<=60) {
                     auto next=selected;next.survey.start=stop.node;next.survey.route=true;
-                    ledger+="<p class=map-origin>"+Choice(MapURL(next),m.route && !i ?
+                    auto address=walking?TrailStart(selected.plan.values,p):MapURL(next);
+                    ledger+="<p class=map-origin>"+Choice(address,m.route && !i ?
                         say("路线起点","路線起點","スタート"):routeTitle,m.route && !i)+"</p>";
                 }
                 ledger+="</li>";
             }
             if (order.size()>60) header+=Pager("map",page,(order.size()+59)/60,f.entry);
         }
-        auto label=dense ? say("选一个区域查看点位","選取區域查看地點","エリアを選択してください") :
+        auto label=walking ? say("按编号前进，点标记看位置和高度。连线不考虑地形，遇到悬崖请绕行。",
+            "按編號前進，點標記看位置和高度。連線未計地形，遇到懸崖請繞行。",
+            "番号順に移動し、マーカーで位置と高さを確認できます。地形によっては迂回が必要です。") :
+            dense ? say("选一个区域查看点位","選取區域查看地點","エリアを選択してください") :
             trip && !m.start ? say("按原路线的点位顺序连线，可选新起点重新计算。","依原路線的點位順序連線，可選新起點重新計算。",
                                  "元のルート順です。出発地を選ぶと近い点から再計算します。"):
             m.route ? say("按直线距离依次连接，未考虑地形和障碍。","依直線距離依次連接，未考慮地形與障礙。",
@@ -154,7 +159,8 @@
             say("复位","復位","リセット")+"</button><button type=button data-zoom=wide>"+
             say("全屏","全螢幕","全画面")+"</button></div>";
         auto scale=2560000.0/frame.side;
-        auto out=header+"<div class=\"map-deck"+(dense?" map-dense"s:""s)+"\"><div class=map-pane>"+
+        auto scope=walking?" data-walk=\""+string(f.region)+"-"+to_string(m.plane)+"\"":""s;
+        auto out=header+"<div class=\"map-deck"+(dense?" map-dense"s:""s)+"\""+scope+"><div class=map-pane>"+
             "<div class=map-window "+(town?"style=\"aspect-ratio:32/21\" "s:""s)+"tabindex=0 role=group aria-label=\""+where+"\">"+
             "<div class=map-scene><img alt=\""+where+"\" width=1024 height=1024 decoding=async draggable=false "
             "referrerpolicy=no-referrer src=\""+img+"\" style=\""+(town?"aspect-ratio:32/21;"s:""s)+"width:"+Decimal(scale*100,2)+"%;left:"+

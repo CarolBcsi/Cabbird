@@ -397,6 +397,10 @@
                     return out+"</p></header><div id=sheet-match>"+AtlasView(view,data).LeagueDesk()+"</div>";
                 }
             }
+            if (key=="azupuro" && path=="eggs/route") {
+                auto dest=f;dest.book="tools";dest.plan={};dest.plan.mode="eggrun";
+                return out+"</p></header>"+AtlasView(dest,data).WalkDesk();
+            }
             if ((key=="hub" && path=="tools/pull-simulator") || (key=="azupuro" && path=="gacha") ||
                 (key=="kibosoku" && path=="tools/gacha-sim")) return out+"</p></header>"+ObserveDesk();
             if (key=="hub" && path=="tools/pull-history") return out+"</p></header>"+ReviewDesk();
