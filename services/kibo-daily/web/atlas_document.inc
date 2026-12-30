@@ -352,6 +352,12 @@
             auto site=d.source->site->key;
             string_view langKey;
             auto subject=readings::Subject(*d.source->site,d.source->page->path,langKey);
+            if (site=="ale" && subject=="kibos/usage")
+                return out+"</p></header>"+AtlasView(TaskFilter("kibo"),data).PetUses(0);
+            if (site=="ale" && subject=="materials/reverse-lookup")
+                return out+"</p></header>"+AtlasView(TaskFilter("make"),data).UsesDesk(300000);
+            if (site=="ale" && subject=="materials/delivery-quest-calculator")
+                return out+"</p></header>"+AtlasView(TaskFilter("delivery"),data).DeliveryDesk();
             if (site=="ale" && subject=="farm/kibo-roster" && !d.source->historical)
                 return out+"</p></header>"+AtlasView(TaskFilter("roster"),data).FarmRoster();
             int board=site=="apdb" && subject=="tier-list"?11:site=="tools" && subject=="tier-list"?8:

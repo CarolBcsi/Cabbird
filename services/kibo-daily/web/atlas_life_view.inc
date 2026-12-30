@@ -131,6 +131,7 @@
             book=="kibo"?say("星魂与鞍具","星魂與鞍具","星魂・サドル"):LifeSection(life::Set);
         string out="<details class=\"atlas-skill life-relations\"><summary>"+title+
             " · "+to_string(related.size())+"</summary>";
+        if (book=="item" && v->uses.contains(id)) out+="<nav class=atlas-links>"+Choice(UsesAddress(id),UsesTitle()+" →",false)+"</nav>";
         auto last=life::Count;
         for (auto k:related) {
             if (last!=k.first) {

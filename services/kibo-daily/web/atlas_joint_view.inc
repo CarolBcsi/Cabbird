@@ -74,14 +74,27 @@
         if (s.v[14]==1) out+="<p class=sale-limit>"+say("沿用单品试算条件","沿用單品試算條件","単品の試算設定")+
             (!s.offer.selected.empty()?" · "+Escape(SaleTags(s.book,s.offer.selected)):s.v[3]?" · "+Escape(ProductTag(s.book,s.v[3])):s.v[2]?" · "+Escape(OfferName(s.book,s.v[2])):""s)+
             " · "+Format(s.v[4])+"%</p>";
-        out+="<div class=bin-search hidden><label>"+say("找商品或编号","找商品或編號","品名・番号を検索")+
+        out+=StockBins(s);
+        auto fresh=toolbox::Initial(toolbox::market);fresh[17]=v[17];
+        return out+"</fieldset><p class=atlas-meta>"+say("库存和价格仅发往本站本次计算，不进入分享链接。换页前请先结算。",
+            "庫存和價格僅傳送至本站供本次計算，不進入分享連結。換頁前請先結算。",
+            "在庫と単価はこの計算だけに送信され、共有 URL には残りません。移動前に計算してください。")+
+            "</p><div class='draft-btn joint-submit'><button type=submit>"+say("比较出售方案","比較出售方案","売却案を比較")+
+            "</button>"+Choice(SaleURL(fresh,{},"joint",false,true),say("重新填写","重新填寫","入力をリセット"),false)+"</div></form>";
+    }
+    string StockBins(const SalesDesk& s,const Bag* orders=nullptr) const {
+        string out="<div class=bin-search hidden><label>"+say("找商品或编号","找商品或編號","品名・番号を検索")+
             "<input type=search autocomplete=off></label><label><input type=checkbox>"+
             say("只看已填","只看已填","入力済みのみ")+"</label><output></output></div>";
         auto qty=say("库存","庫存","在庫");
-        auto ask=say("实价","實價","単価");
+        auto ask=orders?say("交付","交付","納品"):say("实价","實價","単価");
         auto defaults=s.offer;
         defaults.overrides.clear();
-        for (int group:{5,6,7,4,2,3,1}) {
+        exchange::Ids groups{5,6,7,4,2,3,1};
+        if (orders) groups={3,1,2,4,5,6,7};
+        for (const auto& [group,_]:s.book.groups)
+            if (std::find(groups.begin(),groups.end(),group)==groups.end()) groups.push_back(group);
+        for (int group:groups) {
             if (!s.book.groups.contains(group)) continue;
             string body;
             int size=0,entered=0;
@@ -89,18 +102,18 @@
             for (const auto& [id,p]:s.book.goods) {
                 if (p.group!=group) continue;
                 auto name=Escape(s.titles.at(id)),key=to_string(id);
-                auto n=BagCount(s.bag,id),price=BagCount(s.offer.overrides,id);
+                auto n=BagCount(s.bag,id),price=BagCount(orders?*orders:s.offer.overrides,id);
                 ++size;
                 if (n || price) ++entered;
                 if (id==s.v[0]) open=true;
                 auto entry=[&](const string& param,int amount,const string& max,const string& label,const string& hint) {
-                    return "<input type=number inputmode=numeric step=1 min="+(param=="bag"?"0"s:"1"s)+
+                    return "<input type=number inputmode=numeric step=1 min="+(param=="bag" || orders?"0"s:"1"s)+
                         " max="+max+" name="+param+key+" aria-label=\""+name+" · "+label+"\" placeholder="+hint+
                         (amount?" value="+to_string(amount):""s)+">";
                 };
                 body+="<div id=item-"+key+(id==s.v[0]?" class=chosen-stock"s:""s)+"><span>"+name+"<small> #"+key+
-                    (exchange::Listed(defaults,id)?" · +"+to_string(exchange::Rate(s.book,id,defaults))+"%":""s)+"</small></span>"+
-                    entry("bag",n,"1000000",qty,"0")+entry("ask",price,"10000000",ask,to_string(exchange::Price(s.book,id,defaults)))+"</div>";
+                    (!orders && exchange::Listed(defaults,id)?" · +"+to_string(exchange::Rate(s.book,id,defaults))+"%":""s)+"</small></span>"+
+                    entry("bag",n,"1000000",qty,"0")+(orders?entry("want",price,"10000",ask,"0"):entry("ask",price,"10000000",ask,to_string(exchange::Price(s.book,id,defaults))))+"</div>";
             }
             if (!size) continue;
             out+="<details class=stock-bin"+(open || (entered>0 && s.bag.size()<32)?" open"s:""s)+"><summary>"+
@@ -108,12 +121,7 @@
                 "</small></summary><div class=stock-grid><div><b>"+say("商品","商品","商品")+"</b><b>"+qty+"</b><b>"+ask+
                 "</b></div>"+body+"</div></details>";
         }
-        auto fresh=toolbox::Initial(toolbox::market);fresh[17]=v[17];
-        return out+"</fieldset><p class=atlas-meta>"+say("库存和价格仅发往本站本次计算，不进入分享链接。换页前请先结算。",
-            "庫存和價格僅傳送至本站供本次計算，不進入分享連結。換頁前請先結算。",
-            "在庫と単価はこの計算だけに送信され、共有 URL には残りません。移動前に計算してください。")+
-            "</p><div class='draft-btn joint-submit'><button type=submit>"+say("比较出售方案","比較出售方案","売却案を比較")+
-            "</button>"+Choice(SaleURL(fresh,{},"joint",false,true),say("重新填写","重新填寫","入力をリセット"),false)+"</div></form>";
+        return out;
     }
     string JointReport(const SalesDesk& s) const {
         const auto& v=s.v;

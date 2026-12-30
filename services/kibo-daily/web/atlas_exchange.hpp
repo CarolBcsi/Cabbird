@@ -99,10 +99,10 @@ struct Batch {
 };
 // Inputs are bounded at publication. Per-unit demand <= 10,000, target
 // <= 10,000 and price <= 1,000,000. Do not round money at the batch level.
-inline Batch Make(const Board& b,int target,int amount,const Quantities& bag={}) {
+inline Batch Fulfil(const Board& b,const Ids& order,Quantities goals,const Quantities& bag) {
     Batch out;
-    out.demand[target]=amount;
-    for (int id:b.goods.at(target).order) {
+    out.demand=std::move(goals);
+    for (int id:order) {
         auto it=out.demand.find(id);
         if (it==out.demand.end()) continue;
         int required=it->second;
@@ -125,6 +125,25 @@ inline Batch Make(const Board& b,int target,int amount,const Quantities& bag={})
         for (auto [part,count]:p.recipe) out.demand[part]+=count*times;
     }
     return out;
+}
+inline Batch Make(const Board& b,int target,int amount,const Quantities& bag={}) {
+    return Fulfil(b,b.goods.at(target).order,{{target,amount}},bag);
+}
+// A parent's transitive closure strictly contains each child's. Visit larger
+// closures first so all orders and subassemblies consume a single stock pool.
+inline Ids DeliveryOrder(const Board& b,const Quantities& goals) {
+    int total=0;
+    std::set<int> seen;
+    for (auto [id,n]:goals) {
+        if (n<1 || n>10000 || (total+=n)>100000 || !b.goods.contains(id)) return {};
+        auto& path=b.goods.at(id).order;
+        seen.insert(path.begin(),path.end());
+    }
+    Ids order(seen.begin(),seen.end());
+    std::stable_sort(order.begin(),order.end(),[&](int x,int y){
+        return b.goods.at(x).order.size()>b.goods.at(y).order.size();
+    });
+    return order;
 }
 struct FinishValue {
     Money extra{},work{};

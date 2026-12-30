@@ -151,7 +151,7 @@ inline constexpr std::array production{
     Input{"recipe",1000001,1,999999999},Input{"method",6,0,15},Input{"quantity",1,1,1000000},
     Input{"directed",0,0,1},Input{"deep",0,0,1},Input{"opt1",0,0,64},Input{"opt2",0,0,64},
     Input{"opt3",0,0,64},Input{"opt4",0,0,64},Input{"opt5",0,0,64},Input{"opt6",0,0,64},
-    Input{"opt7",0,0,64},Input{"opt8",0,0,64}
+    Input{"opt7",0,0,64},Input{"opt8",0,0,64},Input{"component",0,0,999999999}
 };
 inline constexpr std::array research{
     Input{"goal",0,0,999999999},Input{"goal2",0,0,999999999},Input{"goal3",0,0,999999999},
@@ -176,6 +176,9 @@ inline constexpr std::array farmRoster{
     Input{"havefruit",0,0,999},Input{"havefire",0,0,999},Input{"havesmith",0,0,999},Input{"haveeggs",0,0,999},
     Input{"havehoney",0,0,999},Input{"havescale",0,0,999},Input{"havemilk",0,0,999},Input{"havehorn",0,0,999},
     Input{"haveorefire",0,0,999},Input{"havesoil",0,0,999},Input{"haveparts",0,0,999},Input{"havesand",0,0,999}
+};
+inline constexpr std::array deliveryPlan{
+    Input{"product",0,0,999999999}
 };
 inline constexpr std::array islandPlan{
     Input{"part",1,1,15},Input{"subset",0,0,6},Input{"order",0,0,3},
@@ -239,13 +242,14 @@ inline constexpr std::array points{5000,2000,500,100};
 // Size the scratch space from the form schemas, including submit actions.
 using Values=std::array<int,std::max({budget.size(),observing.size(),capture.size(),rates.size(),growth.size(),
     breed.size(),elements.size(),routinePlan.size(),placement.size(),potential.size(),hatch.size(),squad.size(),duel.size(),contest.size(),names.size(),souls.size(),mounts.size(),
-    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),farmRoster.size(),tierPlan.size(),ratingPlan.size(),islandPlan.size(),devices.size(),regions.size(),walks.size(),fitting.size(),strike.size()})>;
+    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),deliveryPlan.size(),farmRoster.size(),tierPlan.size(),ratingPlan.size(),islandPlan.size(),devices.size(),regions.size(),walks.size(),fitting.size(),strike.size()})>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="names") return names;
     if (mode=="rating") return ratingPlan;
     if (mode=="tiers") return tierPlan;
     if (mode=="roster") return farmRoster;
+    if (mode=="delivery") return deliveryPlan;
     if (mode=="island") return islandPlan;
     if (mode=="device") return devices;
     if (mode=="regions") return regions;
@@ -287,6 +291,7 @@ struct Model {
     std::string board{};
     std::string sequence{};
     std::string drawlog{};
+    std::map<int,int> orders{};
 };
 inline constexpr Values Initial(Inputs fields=budget) {
     Values result{};

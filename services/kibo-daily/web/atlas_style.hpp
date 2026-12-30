@@ -3202,6 +3202,15 @@ R"atlas(
 @media(max-width:830px){#body-wrap #post #yard .yard-unit{grid-template-columns:minmax(0,1fr) auto;padding:1em .1em;column-gap:.48em}#body-wrap #post #yard .yard-unit>div:last-child{grid-column:1/-1}#body-wrap #post #yard .yard-unit label{gap:.3em}#body-wrap #post #yard .yard-unit input{width:4.3em}}
 @media(max-width:420px){#post #yard #tally dl{gap:.34em;padding-inline:.2em}#post #yard #tally dt{font-size:.82em}#post #yard .yard-unit .teammate img{width:40px;height:40px}}
 @media(prefers-reduced-motion:no-preference){#post .yard-unit img{transition:transform .4s ease}#post .yard-unit:is(:hover,:focus-within) img{transform:translateY(-3px) scale(1.06)}}
+)atlas"
+R"atlas(
+#post #uses .sale-steps li>div {display:flex;align-items:center;gap:.55rem;color:var(--efu-fontcolor);font-weight:640;font-size:1.03em}
+#post #uses .sale-steps li>div:before {font-size:.84em;letter-spacing:.06em;margin-right:.25em}
+#post #uses .sale-steps li>div :is(img,picture,.atlas-photo) {display:inline-flex;width:2.15rem;height:2.15rem;object-fit:contain;margin:0;vertical-align:middle}
+#post #uses .sale-steps li>span {font-variant-numeric:tabular-nums;font-size:.92em;color:var(--efu-secondtext)}
+#post #uses .sale-steps li {border-top:1px solid var(--rule)}
+#post #uses :is(select,label,fieldset) {max-width:100%;min-width:0}
+#post #uses,#post #delivery,#post #pet-use {scroll-margin-top:6rem}
 )atlas";
 inline constexpr std::string_view atlasStyle{atlasStyleBytes,sizeof(atlasStyleBytes)-1};
 

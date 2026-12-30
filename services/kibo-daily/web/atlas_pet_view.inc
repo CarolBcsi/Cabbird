@@ -254,6 +254,47 @@
                 "ホーム才能の候補と最大時の効果")+"</summary>"+jobs+"</details>";
         return out;
     }
+    string PetUses(int id) const {
+        auto title=say("这只奇波适合做什么","這隻奇波適合做什麼","このキボの使い道");
+        string out=id?"<details class=atlas-skill id=pet-use><summary>"+title+"</summary>":
+            "<section class=guide-task id=pet-use><h2>"+say("奇波怎么用","奇波怎麼用","キボの使い道")+"</h2>";
+        auto panel=[&](const string& name,const string& note,const string& links) {
+            out+="<h3>"+name+"</h3><p>"+note+"</p><nav class=atlas-links>"+links+"</nav>";
+        };
+        auto squad=toolbox::Initial(toolbox::squad);
+        if (Battles() && Battles()->pets.contains(id)) squad[1]=id;
+        panel(say("和谁并肩作战","和誰並肩作戰","戦闘と支援"),
+            say("先看冒险技能的目标和触发条件。主攻手需要队友增益时，核对持续时间和轮换顺序。准备打协同攻击时，再找能削减架势的搭档。",
+                "先看冒險技能的目標與觸發條件。主攻手需要隊友增益時，核對持續時間與輪換順序。準備打協同攻擊時，再找能削減架勢的搭檔。",
+                "冒険スキルの対象と発動条件を確認。支援効果の持続と交代の順序を揃え、協力攻撃には体勢を削れる仲間を選びます。"),
+            Choice(DraftURL("squad",squad),SquadName(),false)+Choice(ToolAddress("elements"),ElementTitle(),false)+
+            Choice(AtlasUrl(f,"kibo"),Label("kibo"),false));
+        auto rides=RideAction(id);
+        for (int movement:{1,2,3,5}) {
+            auto v=toolbox::Initial(toolbox::mounts);v[2]=movement;
+            if (WildAlbum() && WildAlbum()->terms[web::fieldbook::Movement].contains(movement))
+                rides+=Choice(DraftURL("mount",v),Escape(Movement(movement)),false);
+        }
+        panel(say("赶路和解谜","趕路和解謎","移動と探索"),
+            say("平路比陆行，跨谷时分清飞行和滑翔，过水单看游泳。出发前查鞍具材料和饱食度，解谜再看机关要求的属性。",
+                "平路比陸行，跨谷時分清飛行和滑翔，過水單看游泳。出發前查鞍具材料與飽食度，解謎再看機關要求的屬性。",
+                "平地は地上移動、谷は飛行と滑空、水辺は泳ぎを比較。鞍の材料と満腹度、仕掛けに必要な属性も確認します。"),
+            rides+Choice(ShelfURL("saddles"),LifeSection(life::Saddle),false));
+        panel(say("安排农园分工","安排農園分工","農園での分担"),
+            say("先看设施要什么工种。田里备好种子，分别安排播种、浇水和采收。加工先备料，采集先比间隔。同种个体也要分开看当前工种评分和专长。",
+                "先看設施要什麼工種。田裡備好種子，分別安排播種、澆水與採收。加工先備料，採集先比間隔。同種個體也要分開看目前工種評分與專長。",
+                "施設の職種を確認し、種を用意して種まき・水やり・収穫を分担。加工は材料、採集は間隔を比較。同種でも個体ごとに職種評価と特技を見ます。"),
+            Choice(StaffBranch(0,id),StaffTitle(),false)+(web::farmplan::Index(id)>=0?FarmJump(id):Choice(ToolAddress("roster"),FarmTitle(),false))+
+            Choice(ToolAddress("delivery"),DeliveryTitle(),false)+Choice(AtlasUrl(f,"work"),Label("work"),false));
+        auto daily=TopicFilter(f,3);daily.species=id;
+        panel(say("捕获前后怎么比较","捕獲前後怎麼比較","捕獲前後の比較"),
+            say("瞄准时只换一项条件，比较换卡或降低生命后的显示值。留作战斗、骑乘和派驻的个体可分别记录。日报仅统计获取时读到的资质。",
+                "瞄準時只換一項條件，比較換卡或降低生命後的顯示值。留作戰鬥、騎乘與派駐的個體可分別記錄。日報只統計取得時讀到的資質。",
+                "カードか HP を一つずつ変えて表示値を比較し、戦闘・騎乗・作業の候補を分けます。日報は入手時に読めた適性のみ集計します。"),
+            Choice(ToolAddress("catch"),CatchName(),false)+Choice(Url(daily,"view"),say("野外日报","野外日報","フィールド日報"),false)+
+            (id?Locate("kibo",id):Choice(TaskURL("map:kibo"),Label("map"),false)));
+        return out+"<small>"+Credit("ProjectALE")+"</small>"+(id?"</details>":"</section>");
+    }
     string Pets() const {
         if (f.entry) {
             const auto* pet=atlas::Find(data.pets,f.entry,f.region);
@@ -274,7 +315,7 @@
             out+="<dl class=atlas-facts>"+Summary(say("栖息地","棲息地","生息地"),Escape(Ink(details.habitats)))+
                 Summary(say("种族","種族","種族"),Escape(Ink(details.races)))+Summary(say("作业","作業","作業"),Escape(Ink(details.work)))+
                 Summary(say("特性","特性","特性"),Escape(Ink(details.traits)))+Summary(say("技能","技能","スキル"),Escape(Ink(details.skills)))+"</dl>";
-            out+=CheckedPanel(f.entry,0,false)+WorkAtStart(f.entry);
+            out+=PetUses(f.entry)+CheckedPanel(f.entry,0,false)+WorkAtStart(f.entry);
             out+="<details class=atlas-skill><summary>"+say("获取时的天赋、工种和资质","取得時的天賦、工種與資質",
                 "入手時の才能・適性・素質")+" · "+say("玩家实测","玩家實測","投稿集計")+"</summary>"+LaborRoutes(wild)+"</details>";
             out+=BattleDetails(f.entry)+FieldTraits(f.entry)+Evolve(*pet)+Raising(f.entry);

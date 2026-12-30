@@ -100,13 +100,79 @@
         return out+"</form></section>";
     }
 
+    string UsesTitle() const {return say("按材料查用途","按材料查用途","素材からレシピを探す");}
+    string UsesAddress(int id) const {
+        auto v=toolbox::Initial(toolbox::production);v[13]=id;
+        return DraftURL("make",v,"uses");
+    }
+    string UsesDesk(int id) const {
+        auto* lifeBook=LifeBook();
+        auto* market=SaleBook();
+        if (!lifeBook) return PlanMessage();
+        std::set<int> materials;
+        string lines;
+        int hits=0;
+        auto add=[&](Leaf k,int n,string qualifier) {
+            auto& r=lifeBook->formulas.at(k);
+            auto* row=lifeBook->Find(k);
+            string station;
+            if (row) for (auto facility:row->links) if (facility.first==life::Building && facility!=k)
+                station+=LifeLink(facility);
+            ++hits;
+            lines+="<li><div>"+LifeIcon(k,42)+LifeLink(k)+"</div><span>"+qualifier+" ×"+Format(n)+
+                " → ×"+Format(r.output)+"</span><nav>"+station+Choice(MakeAddress(k,r.output),MakeName()+" →",false)+"</nav></li>";
+        };
+        for (auto& [key,r]:lifeBook->formulas) {
+            for (auto [part,n]:r.inputs) {
+                materials.insert(part);
+                if (part==id) add(key,n,LifeSection(key.first));
+            }
+            for (auto [part,n]:r.locate) {
+                materials.insert(part);
+                if (part==id) add(key,n,say("定向追加","定向追加","指定時に追加"));
+            }
+            for (auto& choices:r.choices) for (auto [type,part,n]:choices) if (type==3) {
+                materials.insert(part);
+                if (part==id) add(key,n,say("可选","可選","選択素材"));
+            }
+        }
+        if (market) for (auto& [target,p]:market->goods) {
+            for (auto [part,_]:p.recipe) materials.insert(part);
+            if (!p.recipe.contains(id)) continue;
+            if (auto it=lifeBook->formulas.find({life::Make,target});it!=lifeBook->formulas.end() &&
+                it->second.inputs==p.recipe && it->second.output==p.output) continue;
+            ++hits;
+            auto values=toolbox::Initial(toolbox::market);
+            values[0]=target;values[1]=p.output;
+            lines+="<li><div>"+SupplyLink(target,true)+"</div><span>"+Label("trade")+" ×"+
+                Format(p.recipe.at(id))+" → ×"+Format(p.output)+"</span><nav>"+SaleStation(p.station,true)+
+                Choice(SaleURL(values,{},"ledger",false,true),SaleTitle(),false)+
+                Choice(DeliveryURL(target),DeliveryTitle()+" →",false)+"</nav></li>";
+        }
+        ListByName pick;
+        for (auto material:materials) pick.emplace_back(SupplyName(material)+" · "+to_string(material),material);
+        std::sort(pick.begin(),pick.end());
+        string out="<section class=\"life-planner market-desk\" id=uses><h2>"+UsesTitle()+"</h2><form class=tool-form action=\"/atlas#uses\" method=get>"+
+            ToolInputs("make")+"<fieldset><div>"+DraftSelect("component",id,say("材料","材料","素材"),pick,"",false)+
+            "<button type=submit>"+say("查配方","查配方","レシピを検索")+"</button></div></fieldset></form>";
+        if (!materials.contains(id)) return out+PlanMessage()+"</section>";
+        out+="<div class=life-intro>"+SupplyLink(id,true)+"<span> · "+Format(hits)+say(" 种用法"," 種用法"," 件の用途")+
+            "</span></div><p class=atlas-meta>"+say("单次材料用量 → 成品产量。可选材料只取其中一种。展开配方查看其他材料。",
+                "單次材料用量 → 成品產量。可選材料只取其中一種。展開配方檢視其他材料。",
+                "1回の消費数 → 生産数。選択素材は候補のうち1種類です。ほかの素材は各レシピで確認できます。")+
+            "</p><nav class=atlas-links>"+GatheringLinks(id)+Choice(ToolAddress("make"),MakeName(),false)+
+            Choice(ToolAddress("delivery"),DeliveryTitle(),false)+"</nav><ol class=sale-steps>"+lines+"</ol>";
+        return out+LifeSource()+"</section>";
+    }
     string ProductionPlan() const {
         auto* v=LifeBook();
         if (!v || v->formulas.empty()) return PlanMessage();
         auto a=f.plan.calculated?f.plan.values:toolbox::Initial(toolbox::production);
+        if (a[13]) return UsesDesk(a[13]);
         Leaf key{life::Kind(a[1]),a[0]};
         auto pos=v->formulas.find(key);
         string out="<section class=life-planner><h2>"+MakeName()+"</h2><nav class=atlas-links>";
+        out+=Choice(UsesAddress(300000),UsesTitle(),false)+Choice(ToolAddress("delivery"),DeliveryTitle(),false);
         for (auto kind:{life::Make,life::Meal,life::Building,life::Saddle,life::Forge,life::Coin}) {
             auto it=v->formulas.lower_bound({kind,0});
             if (it!=v->formulas.end() && it->first.first==kind)

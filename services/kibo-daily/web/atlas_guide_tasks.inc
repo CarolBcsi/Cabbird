@@ -30,6 +30,7 @@
             {"ale","map","map","regions"},
             {"ale","materials","item","make"},
             {"ale","materials/crafting-planner","make","item"},
+            {"ale","materials/delivery-quest-calculator","delivery","make"},
             {"ale","materials/monster-materials","enemy","item"},
             {"ale","materials/reverse-lookup","item","make"},
             {"ale","progression/characters","train","xp"},
@@ -322,6 +323,7 @@
         if (field=="tiers") return TierTitle();
         if (field=="rating") return RatingTitle();
         if (field=="roster") return FarmTitle();
+        if (field=="delivery") return DeliveryTitle();
         if (field=="names") return LookupTitle();
         if (field=="iv") return VitalTitle();
         if (field=="grow") return GrowTitle();

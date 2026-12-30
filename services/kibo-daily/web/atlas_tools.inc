@@ -156,6 +156,7 @@
 #include "atlas_regions_view.inc"
 #include "atlas_client_view.inc"
 #include "atlas_island_view.inc"
+#include "atlas_delivery_view.inc"
 #include "atlas_orchard_view.inc"
 #include "atlas_tier_view.inc"
 #include "atlas_rating_view.inc"
@@ -183,6 +184,7 @@
             Choice(CycleAddress(),CycleTitle(),f.plan.mode=="strike" && f.plan.values[encounter::Mode]) +
             Choice(ToolAddress("train"),TrainName(),f.plan.mode=="train")+
             Choice(ToolAddress("xp"),ExperienceName(),f.plan.mode=="xp")+
+            Choice(ToolAddress("delivery"),DeliveryTitle(),f.plan.mode=="delivery")+
             Choice(ToolAddress("make"),MakeName(),f.plan.mode=="make")+
             Choice(ToolAddress("tech"),ResearchName(),f.plan.mode=="tech")+
             Choice(ToolAddress("duel"),DuelName(),f.plan.mode=="duel")+
@@ -203,6 +205,7 @@
         if (f.plan.mode=="rating") return RatingDesk();
         if (f.plan.mode=="tiers") return TierDesk();
         if (f.plan.mode=="roster") return FarmRoster();
+        if (f.plan.mode=="delivery") return DeliveryDesk();
         if (f.plan.mode=="island") return IslandDesk();
         if (f.plan.mode=="device") return ClientDesk();
         if (f.plan.mode=="regions") return RegionDesk();

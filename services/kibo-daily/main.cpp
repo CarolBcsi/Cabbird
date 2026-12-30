@@ -448,7 +448,8 @@ int Run() {
     server.Get("/notices",noticePage);
     const auto atlasPage=[&](const Request& req, Response& res) {
         bool trading=req.method=="POST" && req.target=="/atlas/trade";
-        if (req.method=="POST" && req.params.size()>(trading?1450u:64u)) throw InvalidRequest{};
+        const bool delivery=trading && req.get_param_value("calc")=="delivery";
+        if (req.method=="POST" && req.params.size()>(delivery?8224u:trading?1450u:64u)) throw InvalidRequest{};
         auto params = req.params;
         web::explore::Choice survey;
         if (req.get_param_value("book")=="map") {
@@ -493,6 +494,26 @@ int Run() {
             for (const auto& [key,_]:params)
                 if (key!="book" && key!="calc" && key!="region" && key!="lang" && key!="edition" && key!="theme" &&
                     key!="period" && key!="day" && key!="demo" && key!="gorder" && key!="gpool") throw InvalidRequest{};
+        } else if (delivery) {
+            // The HTTP parser may coalesce byte-identical repeated key/value pairs.
+            if (req.get_param_value("book")!="tools" || req.body.size()>128*1024 ||
+                std::size_t(std::count(req.body.begin(),req.body.end(),'&'))+1!=params.size()) throw InvalidRequest{};
+            plan.privateStock=true;
+            int total=0;
+            for (auto it=params.begin();it!=params.end();) {
+                const auto& [key,text]=*it;
+                const bool wanted=key.starts_with("want");
+                if (!wanted && !key.starts_with("bag")) {++it;continue;}
+                const int id=ParseNumber(key.substr(wanted?4:3),1,999999999);
+                if (key!=(wanted?"want":"bag")+std::to_string(id) || params.count(key)!=1) throw InvalidRequest{};
+                if (!text.empty()) {
+                    const int amount=ParseNumber(text,0,wanted?10000:1000000);
+                    if (wanted && (total+=amount)>100000) throw InvalidRequest{};
+                    if (amount) (wanted?plan.orders:plan.stock).emplace(id,amount);
+                }
+                it=params.erase(it);
+            }
+            plan.calculated=true;
         } else if (trading) {
             if (req.get_param_value("book")!="tools" || req.get_param_value("calc")!="sell" ||
                 !req.has_param("desk") || !req.has_param("realm") || !req.has_param("asof") ||
@@ -597,12 +618,12 @@ int Run() {
             }
             if (plan.mode=="strike" && !plan.sequence.empty() && plan.values[web::encounter::Mode]!=2)
                 throw InvalidRequest{};
-            if (trading && params.count("pickmethod")) {
+            if (trading && !delivery && params.count("pickmethod")) {
                 if (params.count("pickmethod")!=1) throw InvalidRequest{};
                 plan.values[23]=ParseNumber(req.get_param_value("pickmethod"),1,5);
                 params.erase("pickmethod");
             }
-            if (trading && (plan.values[17]<2 || !plan.values[15] || !plan.values[16] || plan.values[14]==3)) throw InvalidRequest{};
+            if (trading && !delivery && (plan.values[17]<2 || !plan.values[15] || !plan.values[16] || plan.values[14]==3)) throw InvalidRequest{};
             if (plan.mode=="sell" && ((!plan.prices.empty() && (!plan.values[15] || !plan.values[16])) ||
                 (plan.values[16] && !web::sources::ValidDay(plan.values[16])))) throw InvalidRequest{};
             if (plan.mode=="staff" && (!web::station::Species(plan.values[2]) ||
@@ -778,7 +799,7 @@ int Run() {
         res.set_header("Referrer-Policy", "no-referrer");
         const bool facet = AtlasFacet(req);
         if (facet) res.set_header("X-Robots-Tag", "noindex, nofollow");
-        const bool reusable = !facet && f.reference.empty() && !f.demo && !f.plan.calculated && f.plan.mode!="routine" &&
+        const bool reusable = !f.plan.privateStock && !facet && f.reference.empty() && !f.demo && !f.plan.calculated && f.plan.mode!="routine" &&
             f.plan.mode!="sell" && f.plan.mode!="observe" && f.plan.mode!="shops" && f.book!="trade";
         res.set_header("Cache-Control", reusable ? "public, max-age=60" : "private, no-store");
         web::Report(req, res, reusable, RenderAtlas(f), "text/html; charset=utf-8");

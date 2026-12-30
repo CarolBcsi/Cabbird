@@ -96,6 +96,7 @@
         auto v=toolbox::Initial(toolbox::market);
         v[0]=id;
         string links=Choice(SaleURL(v,{}),SaleTitle()+" · "+ShopTag(id,Format(book->goods.at(id).price))+" →",false);
+        links+=Choice(DeliveryURL(id),DeliveryTitle()+" →",false);
         auto goods=v;goods[17]=2;
         links+=Choice(SaleURL(goods,{},"item-"+to_string(id),false,true),DeskName(2)+" →",false);
         if (std::any_of(book->goods.begin(),book->goods.end(),[&](const auto& row){
@@ -201,6 +202,7 @@
     }
     string SaleJump(const SalesDesk& s,int id,const string& text) const {
         auto v=s.v;v[0]=id;
+        if (f.plan.mode=="delivery") return Choice(SaleURL(v,{},"ledger",false,true),text,false);
         return Choice(SaleURL(v,s.bag,"ledger",true),text,v[0]==s.v[0]);
     }
     string MarketHeading(const SalesDesk& s) const {
@@ -501,9 +503,11 @@
         return out+"</ul></details>";
     }
     string SaleSteps(const SalesDesk& s,int id,const exchange::Batch& plan) const {
+        return SaleSteps(s,s.book.goods.at(id).order,plan);
+    }
+    string SaleSteps(const SalesDesk& s,const exchange::Ids& order,const exchange::Batch& plan) const {
         if (plan.runs.empty()) return {};
         auto out="<h4>"+say("按顺序制作","按順序製作","生産手順")+"</h4><ol class=sale-steps>";
-        const auto& order=s.book.goods.at(id).order;
         for (auto it=order.rbegin();it!=order.rend();++it) {
             int key=*it,n=BagCount(plan.runs,key);
             if (!n) continue;
