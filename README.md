@@ -124,7 +124,7 @@ cmake --install .build/windows-vs2022 --config RelWithDebInfo --prefix .build/wi
 
 ## 日报分享
 
-本分支默认启用蓝源日报，已有关闭选择会保留。新角色默认向本项目维护的[蓝源日报社区站](https://kibo-daily-production.up.railway.app/)分享奇波、抽卡、拆封和经核实的封禁分类及相关功能状态汇总。可在「社区」按项或整体关闭。恢复时会补发未确认的合规汇总。详细使用记录仅在本机保存。参见[暂停后恢复分享](docs/user-guide/built-in-plugins.md#暂停后恢复分享)。
+本分支默认启用蓝源日报，已有关闭选择会保留。新角色默认向本项目维护的[蓝源日报社区站](https://kibo-daily-production.up.railway.app/)分享奇波、抽卡、拆封和经核实的封禁分类及相关功能状态汇总。可在「社区」按项或整体关闭。恢复时会补发未确认的合规汇总。详细使用记录仅在本机保存。新封禁报告优先上传，同服首次报告和等级上升时通过长连接提醒。详情见[封禁与社区提醒](docs/user-guide/built-in-plugins.md#封禁与社区提醒)和[暂停后恢复分享](docs/user-guide/built-in-plugins.md#暂停后恢复分享)。
 
 ## 文档与反馈
 
