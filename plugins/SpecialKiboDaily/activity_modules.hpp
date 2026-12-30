@@ -13,7 +13,7 @@ struct Module {
     std::string_view endpoint;
     int group;
 };
-inline constexpr std::array<Module, 57> modules{{
+inline constexpr std::array<Module, 58> modules{{
     {1, "uiharu.always-crit.usage", 6},
     {2, "carolbicsi.appearance-suite.usage", 7},
     {3, "cabbird.auto-gift.usage", 5},
@@ -71,8 +71,9 @@ inline constexpr std::array<Module, 57> modules{{
     {55, "cabbird.unity-dump.usage", -1},
     {56, "lienchu.work-kibo.usage", 2},
     {57, "cabbird.world-tools.usage", -1},
+    {58, "cabbird.applied-energistics-2.usage", 5},
 }};
-inline constexpr std::array<int, modules.size()> featureCounts{{1,14,1,16,11,4,1,9,2,1,3,5,2,5,3,3,4,8,3,7,6,3,6,3,8,8,2,2,2,2,5,1,1,14,6,3,2,3,7,4,7,1,1,1,3,4,16,7,8,3,6,2,8,3,3,1,10}};
+inline constexpr std::array<int, modules.size()> featureCounts{{1,14,1,16,11,4,1,9,2,1,3,5,2,5,3,3,4,8,3,7,6,3,6,3,8,8,2,2,2,2,5,1,1,14,6,3,2,3,7,4,7,1,1,1,3,4,16,7,8,3,6,2,8,3,3,1,10,3}};
 inline constexpr int daily = 51;
 inline constexpr int Code(int id, int feature = 0) { return 128 + 32 * id + feature; }
 inline constexpr int ModuleId(int code) { return code >= 160 ? (code - 128) / 32 : 0; }

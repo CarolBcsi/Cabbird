@@ -217,3 +217,8 @@ https://github.com/CabbirdAP/Cabbird/pull/317
 The native optional activity endpoints, account-local history, consent
 controls and aggregate reporting were integrated by CarolBicsi.
 License: AGPL-3.0-only.
+
+Applied Energistics 2, a home crafting planner by EeeMaoY, integrates
+https://github.com/CabbirdAP/Cabbird/pull/384
+Session checks, order review, localization and adaptive controls by CarolBicsi.
+License: AGPL-3.0-only.

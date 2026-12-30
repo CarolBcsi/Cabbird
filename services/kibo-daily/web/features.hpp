@@ -9,7 +9,7 @@ namespace kibo::catalog {
 // The stable numeric keys match activity_modules.hpp. Names are displayed
 // only for separately shared daily totals. No installation or player ID.
 struct ActivityLabel { int code; std::array<std::string_view, 3> text; };
-inline constexpr std::array<ActivityLabel, 332> activities{{
+inline constexpr std::array<ActivityLabel, 336> activities{{
     {160, {"必定暴击", "必定暴擊", "確定会心"}},
     {161, {"暴击参数写入", "暴擊參數寫入", "会心値の書き込み"}},
     {192, {"外观工具（五合一）", "外觀工具（五合一）", "外見設定"}},
@@ -342,6 +342,10 @@ inline constexpr std::array<ActivityLabel, 332> activities{{
     {1960, {"地图迷雾", "地圖迷霧", "マップの霧"}},
     {1961, {"采集描边", "採集描邊", "採集対象の縁取り"}},
     {1962, {"快捷页面", "快捷頁面", "画面ショートカット"}},
+    {1984, {"应用能源2", "應用能源2", "応用エネルギー2"}},
+    {1985, {"读取库存与配方", "讀取庫存與配方", "在庫とレシピの更新"}},
+    {1986, {"合成计划下单", "合成計畫下單", "製作計画の発注"}},
+    {1987, {"计划设施领取请求", "計畫設施領取請求", "対象施設の受取リクエスト"}},
 }};
 
 inline constexpr const ActivityLabel* FindActivity(int code) {

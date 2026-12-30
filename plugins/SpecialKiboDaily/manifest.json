@@ -75,7 +75,8 @@
     {"id": "wz.trial-kibo", "version": ">=0.0.0", "optional": true},
     {"id": "cabbird.unity-dump", "version": ">=0.0.0", "optional": true},
     {"id": "lienchu.work-kibo", "version": ">=0.0.0", "optional": true},
-    {"id": "cabbird.world-tools", "version": ">=0.0.0", "optional": true}
+    {"id": "cabbird.world-tools", "version": ">=0.0.0", "optional": true},
+    {"id": "cabbird.applied-energistics-2", "version": ">=0.0.0", "optional": true}
   ],
   "services": [
     {

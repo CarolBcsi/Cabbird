@@ -15,6 +15,7 @@
 | 装备助手（Equip Helper） | `sakuya.equip-helper` | Sakuya / CarolBicsi | 按规则锁定饰品与灵子，确认后熔炼或分解其余物品；支持绿装强化、熔炼回收微粒、随身制作绿装和微粒防溢出 |
 | 奇波放生与家园（二合一） | `carolbicsi.kibo-release-suite` | Cabbird / Sakuya / tiankongmax / CarolBicsi | 查看新增奇波与入库属性，定位小屋，按规则预览和分批放生，批量锁定或解锁，导出包裹、家园与奇波数据 |
 | 家园奇波排班（Home Kibo Planner） | `cabbird.home-kibo-planner` | 帕鲁 / CarolBicsi | 扫描家园岗位、推荐并执行派驻、一键撤回在岗奇波 |
+| 应用能源2（Applied Energistics 2） | `cabbird.applied-energistics-2` | EeeMaoY / CarolBicsi | 按家园库存和多级配方预览消耗、缺口与剩余，复核后下单 |
 | 家园自动化（Home Automation） | `cabbird.home-automation` | Cabbird / Sakuya / Compeador / doughnutbean / laoyb / Stars426 / subsharp / YuFermion / CarolBicsi | 浇水、收获、补种、牧场与家园奖励，石磨加工作物，孵蛋、烹饪、多步生产规划、特殊加工与家园出售 |
 | 一键送礼（Auto Gift） | `cabbird.auto-gift` | Cabbird / mowuwuwu / CarolBicsi | 为勾选的角色批量送礼，按偏好、好感值、保留数量和每日上限安排 |
 | 自动购买（Auto Shop） | `cabbird.auto-shop` | Cabbird / Compeador / Stars426 / Kayn Xu / CarolBicsi | 家园、闪亮奇珍与尤尼 NPC 商店按勾选、库存与保留余额自动购买 |
@@ -164,6 +165,7 @@
 | 五合一 · 部件显隐编辑 | `config-parts-hide-settings.json` |
 | 奇波放生与家园（二合一） | `carolbicsi.kibo-release-suite/config-settings.json` |
 | 家园奇波排班 | `config-home-kibo-planner-settings.json` |
+| 应用能源2 | `config-applied-energistics-2-settings.json` |
 | 奇波小屋整理 | `config-kibo-organize-settings.json` |
 | 抓工作奇波 | `config-work-kibo-settings.json` |
 | 首领巡回 | `config-boss-kibo-settings.json` |
@@ -245,6 +247,12 @@ python -B tools/import_kibo_settings.py "D:\示例\Cabbird" --apply
 
 默认从原奇波放生和奇波家园读取。其他目录的配置可用 --source-root 指定。优先保留放生窗口的筛选和语言设置，保护名单取并集，同类门槛采用保护范围较大的值。若两边分别按完整名称和关键词保护小屋，工具会停止并提示核对。原配置、账号数据和历史文件保持原位。
 
+
+## 应用能源2（Applied Energistics 2）
+
+进入家园，刷新库存与配方，选成品、数量、星级和食材优先级。预览包含多级中间产物、库存消耗、剩余与不足。复核后点击「确认下单」才会执行。请勿同时对同一设施使用其他生产功能。
+
+「执行监控」可查看队列和工序。开启自动领取时，只处理计划使用的设施，同设施其他已完成的订单也可能一起领取。停止或切换角色后，请在游戏中核对已经受理的订单。
 
 ## 家园自动化
 

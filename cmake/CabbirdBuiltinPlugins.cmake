@@ -104,6 +104,15 @@ cabbird_add_plugin(HomeAutomation
 target_link_libraries(HomeAutomation PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(HomeAutomation PRIVATE /utf-8)
 
+cabbird_add_plugin(AppliedEnergistics2
+    SOURCES plugins/AppliedEnergistics2/plugin.cpp plugins/AppliedEnergistics2/planner.hpp
+        plugins/AppliedEnergistics2/home_bridge.hpp
+    MANIFEST plugins/AppliedEnergistics2/manifest.json
+    PACKAGE_NAME AppliedEnergistics2
+    SHARED_ASSET plugins/shared/assets/names.json)
+target_link_libraries(AppliedEnergistics2 PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(AppliedEnergistics2 PRIVATE /utf-8)
+
 # This source project contains only the ownership-restricted implementation.
 cabbird_add_plugin(WorldTools
     SOURCES plugins/WorldTools/plugin.cpp
