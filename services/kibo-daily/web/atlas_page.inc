@@ -142,6 +142,9 @@ struct AtlasView {
             auto next=f;
             next.region=region;
             next.page=1;
+            if (f.region!=region && f.book=="tools" && f.plan.mode=="shops") {
+                for (int i=2;i<=7;++i) next.plan.values[i]=0;
+            }
             if (f.region!=region && f.book=="tools" && f.plan.mode=="sell") {
                 auto values=toolbox::Initial(toolbox::market);
                 if (f.plan.calculated) for (int key:{0,1,6,7,9,12}) values[key]=f.plan.values[key];

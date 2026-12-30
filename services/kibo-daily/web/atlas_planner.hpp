@@ -93,6 +93,11 @@ inline constexpr std::array duel{
     Input{"style",0,0,9999},Input{"ability",0,0,9999},Input{"price",0,0,99},Input{"foe",0,0,999},
     Input{"lookup",0,0,1},Input{"fees",0,0,2}
 };
+inline constexpr std::array shoppingList{
+    Input{"cycle",1,0,2},Input{"slot",0,0,999999999},Input{"funds",0,0,999999999},
+    Input{"bought",0,0,1000000},Input{"want",0,0,1000000},Input{"rank",0,0,1000},
+    Input{"until",0,0,20991231},Input{"realm",0,0,3}
+};
 inline constexpr std::array market{
     Input{"goods",0,0,999999999},Input{"units",1,1,10000},Input{"offer",0,0,999999999},
     Input{"tag",0,0,999999999},Input{"bonus",501,0,501},Input{"round",0,0,1},
@@ -129,7 +134,7 @@ inline constexpr std::array points{5000,2000,500,100};
 // Size the scratch space from the form schemas, including submit actions.
 using Values=std::array<int,std::max({budget.size(),capture.size(),rates.size(),growth.size(),
     breed.size(),elements.size(),routinePlan.size(),placement.size(),potential.size(),hatch.size(),squad.size(),duel.size(),mounts.size(),
-    market.size(),training.size(),experience.size(),production.size(),research.size()})>;
+    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size()})>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="pull") return budget;
@@ -145,6 +150,7 @@ inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="squad") return squad;
     if (mode=="duel") return duel;
     if (mode=="mount") return mounts;
+    if (mode=="shops") return shoppingList;
     if (mode=="sell") return market;
     if (mode=="train") return training;
     if (mode=="xp") return experience;

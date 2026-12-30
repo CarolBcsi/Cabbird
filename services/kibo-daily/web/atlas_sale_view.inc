@@ -232,7 +232,7 @@
         if (!s.offer.overrides.empty()) out+="<nav class=atlas-links>"+
             Choice(SaleURL(s.v,s.bag,s.v[0]?"ledger":"prices",true,true),
                 say("清空手填单价","清空手填單價","入力単価を消去")+" · "+to_string(s.offer.overrides.size()),false)+"</nav>";
-        return out+"</section>";
+        return out+"<nav class=atlas-links>"+Choice(ToolAddress("shops"),ShopTitle()+" →",false)+"</nav></section>";
     }
     string PriceFields(const SalesDesk& s) const {
         if (s.forecast) return {};

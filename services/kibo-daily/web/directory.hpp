@@ -9,6 +9,7 @@
 #include "atlas_battle.hpp"
 #include "atlas_fieldbook.hpp"
 #include "atlas_journey.hpp"
+#include "atlas_shopping.hpp"
 #include "atlas_workshop.hpp"
 #include "codes.hpp"
 #include "atlas_sources.hpp"
@@ -102,6 +103,7 @@ struct Directory {
     fieldbook::Book fieldbooks;
     journey::Book journey;
     std::shared_ptr<const exchange::Market> market;
+    shopping::Snapshot shops;
     workshop::Stock workshop;
     // Only a fully installed regional set advances its version.
     struct Revision {

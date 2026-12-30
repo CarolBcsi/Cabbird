@@ -94,6 +94,7 @@
 #include "atlas_petlab_view.inc"
 #include "atlas_marks_view.inc"
 #include "atlas_routine_view.inc"
+#include "atlas_shopping_view.inc"
 #include "atlas_station_view.inc"
 #include "atlas_vitals_view.inc"
     // Carry only the public species and applicable goal across tab changes.
@@ -163,6 +164,7 @@
             Choice(ToolAddress("duel"),DuelName(),f.plan.mode=="duel")+
             Choice(ToolAddress("mount"),RidingTitle(),f.plan.mode=="mount")+
             Choice(ToolAddress("sell"),SaleTitle(),f.plan.mode=="sell")+
+            Choice(ToolAddress("shops"),ShopTitle(),f.plan.mode=="shops")+
             Choice(MapTarget(),Label("map"),false)+Choice(AtlasUrl(f,"study"),Label("study"),false)+
             Choice(AtlasUrl(f,"work"),Label("work"),false)+"</nav>";
     }
@@ -182,6 +184,7 @@
         if (f.plan.mode=="tech") return ToolNav()+TechPlan();
         if (f.plan.mode=="duel") return ToolNav()+DuelPlanner();
         if (f.plan.mode=="mount") return ToolNav()+Riding();
+        if (f.plan.mode=="shops") return ToolNav()+ShopDesk();
         if (f.plan.mode=="sell") return ToolNav()+SalePlanner();
         return ToolNav()+(f.plan.mode=="hatch"?HatchPlanner():PullBudget());
     }

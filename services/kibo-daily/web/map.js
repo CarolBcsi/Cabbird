@@ -75,6 +75,15 @@
   const agenda=document.querySelector('[data-agenda]');
   if (agenda) {
     ink(agenda,'kibo-check.'+agenda.dataset.agenda+'.',()=>{});
+    for (const pair of agenda.querySelectorAll('.shop-checks')) {
+      pair.addEventListener('change',event=>{
+        if (!event.target.checked) return;
+        for (const field of pair.querySelectorAll('[data-ink]:checked')) if (field!==event.target) {
+          field.checked=false;
+          field.dispatchEvent(new Event('change'));
+        }
+      });
+    }
     for (const group of agenda.querySelectorAll('[data-sheet]')) {
       group.addEventListener('reset',()=>queueMicrotask(()=>{
         for (const check of group.querySelectorAll('[data-ink]')) check.dispatchEvent(new Event('change'));

@@ -28,7 +28,7 @@ inline bool Expand(Text& body) {
 inline bool Hex(View v,std::size_t count) {
     return v.size()==count && v.find_first_not_of("0123456789abcdef")==v.npos;
 }
-inline std::vector<Text> Bundles(View page) {
+inline std::vector<Text> PublicAssets(View page) {
     // Accept only the publisher's public, same-origin numeric bundle names.
     // No URL from the page is resolved, and no JavaScript is evaluated.
     constexpr View prefix=R"(<script src="/_next/static/chunks/)";
@@ -45,6 +45,10 @@ inline std::vector<Text> Bundles(View page) {
             !Hex(id.substr(dash+1,16),16)) continue;
         if (std::find(list.begin(),list.end(),id)==list.end()) list.emplace_back(id);
     }
+    return list;
+}
+inline std::vector<Text> Bundles(View page) {
+    auto list=PublicAssets(page);
     // Try the shared manifest, then its neighbouring shared chunks if a
     // build renumbered it. Never walk the whole script tree on a miss.
     std::vector<Text> ordered;

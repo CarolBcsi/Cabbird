@@ -137,15 +137,15 @@
         for (unsigned char c:text) value=value*131u+c;
         return to_string(value);
     }
-    string TaskSettings() const {
+    string TaskSettings(bool shops=false) const {
         string text="<div class=ink-settings hidden><label><input type=checkbox autocomplete=off data-save>"+
             say("在此浏览器记住勾选","在此瀏覽器記住勾選","この端末でチェックを記憶")+"</label><label>"+
             say("记录页","記錄頁","シート")+" <select data-folio>";
         for (int i=1;i<=10;++i) text+="<option value="+to_string(i)+">"+to_string(i)+"</option>";
         return text+"</select></label><span hidden data-ink-error>"+say("本机存储不可用","本機儲存無法使用","端末の保存領域が利用できません")+
-            "</span></div><p class=atlas-meta>"+say("勾选不上传。重新打开时按本服换日和周一刷新。关闭保存会清除本页在这台设备上的勾选。",
+            "</span></div><p class=atlas-meta>"+(shops?say("勾选只留在本机。新一期会清空已买，忽略的商品继续隐藏提醒。关闭保存会清除此记录页的勾选。","勾選只留在本機。新一期會清空已買，忽略的商品繼續隱藏提醒。關閉儲存會清除此記錄頁的勾選。","チェックは端末内のみ。購入済みは更新時に解除され、対象外は維持します。保存をオフにするとこのシートの記録を削除します。"):say("勾选不上传。重新打开时按本服换日和周一刷新。关闭保存会清除本页在这台设备上的勾选。",
             "勾選不上傳。重新開啟時依本服換日和週一更新。關閉儲存會清除此記錄頁在本機的勾選。",
-            "チェックは送信しません。次に開くと日次・月曜の更新時刻を反映します。保存をオフにすると今のシートの記録を消去します。")+"</p>";
+            "チェックは送信しません。次に開くと日次・月曜の更新時刻を反映します。保存をオフにすると今のシートの記録を消去します。"))+"</p>";
     }
     string RoutineTick(const string& key,const string& revision,const string& name,int value,const string& link) const {
         return "<div class=agenda-row style=\"--score:"+to_string(value)+"\"><label><input type=checkbox autocomplete=off data-ink=\""+
@@ -274,8 +274,9 @@
         todo(6,say("核对行商与库存","核對行商與庫存","商人と在庫の確認"),ToolAddress("sell"),SaleTitle());
         todo(7,say("检查奇波对决牌组","檢查奇波對決牌組","キボファイトのデッキ確認"),ToolAddress("duel"),DuelName());
         todo(8,say("本周特殊奇波","本週特殊奇波","今週の特殊キボ"),AtlasUrl(f,"kibo",500313),Label("kibo"));
+        todo(9,say("查看商店限购","查看商店限購","購入制限の確認"),ToolAddress("shops"),ShopTitle());
         auto own=say("自选提醒","自選提醒","自由メモ");
-        string out="<section id=notes>"+RoutineGroup(say("每日与每周提醒","每日與每週提醒","毎日と毎週のメモ"),rows,8);
+        string out="<section id=notes>"+RoutineGroup(say("每日与每周提醒","每日與每週提醒","毎日と毎週のメモ"),rows,9);
         out+="<details class=\"atlas-skill pulse-detail\"><summary>"+own+"</summary><p class=atlas-meta>"+
             say("便签只留在当前页面，不上传也不随勾选保存。","便箋只留在當前頁面，不上傳也不隨勾選儲存。","自由メモはこのページだけで使えます。送信・保存はしません。")+"</p>";
         for (int i=1;i<=3;++i) out+="<label class=agenda-note><input type=checkbox autocomplete=off><input type=text autocomplete=off maxlength=80 aria-label=\""+

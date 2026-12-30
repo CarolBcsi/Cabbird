@@ -6,6 +6,7 @@
 #include "atlas_sources_sync.hpp"
 #include "atlas_shelf_sync.hpp"
 #include "atlas_market.hpp"
+#include "atlas_shopping_sync.hpp"
 #include "atlas_sources_match.hpp"
 #include "atlas_panel_read.hpp"
 #include "atlas_korea.hpp"
@@ -163,6 +164,7 @@ class Index {
     bool requested_{}, newsRequested_{}, codesRequested_{}, fieldRequested_{}, detailsRequested_{};
     sources::shelf::Registry shelves_;
     exchange::quotes::Feed prices_;
+    shopping::sync::Fetcher stock_;
     std::map<std::string_view,std::chrono::steady_clock::time_point> sourceAfter_;
     explore::kr::Bundle korea_;
     Clock::time_point koreaAfter_{},panelAfter_{};
@@ -409,7 +411,7 @@ class Index {
             // other languages. Do not block unrelated sources in this loop.
             std::int64_t pause{};
             if (feed.site=="archive") {
-                pause=std::max({pause,next.panels.pause,prices_.blocked});
+                pause=std::max({pause,next.panels.pause,prices_.blocked,stock_.blocked});
                 if (next.gallery && next.gallery->resume>Clock::to_time_t(Clock::now())+600)
                     pause=std::max<std::int64_t>(pause,next.gallery->resume);
             }
@@ -487,7 +489,7 @@ class Index {
     // Trading-day data expires even during a lengthy catalogue refresh.
     // Share archive backoff with every other job. Never pause page rendering.
     std::int64_t ArchiveResume(const Directory& cur) const {
-        auto resume=std::max({prices_.blocked,cur.panels.pause,cur.gallery?cur.gallery->resume:std::int64_t(0)});
+        auto resume=std::max({prices_.blocked,stock_.blocked,cur.panels.pause,cur.gallery?cur.gallery->resume:std::int64_t(0)});
         for (std::size_t j=0;j<cur.sources.parts.size();++j)
             if (sources::feeds[j].site=="archive") resume=std::max(resume,cur.sources.parts[j].retryAfter);
         return resume;
@@ -524,6 +526,28 @@ class Index {
         const auto now=Clock::to_time_t(Clock::now());
         const auto& cn=next.handbooks[0];
         if (auto resume=ArchiveResume(next);resume>now) return Clock::from_time_t(resume);
+        if (stock_.due<=now) {
+            auto& allowed=sourceAfter_["archive"];
+            if (allowed>std::chrono::steady_clock::now()) return Clock::now()+std::chrono::seconds{5};
+            auto candidate=stock_.Poll(next.shops,now,[&](const std::string& address,std::size_t limit) {
+                if (std::chrono::steady_clock::now()<allowed) {
+                    std::condition_variable_any pause;
+                    std::mutex pace;
+                    std::unique_lock delay(pace);
+                    pause.wait_until(delay,stop,allowed,[]{return false;});
+                }
+                if (stop.stop_requested()) return sources::Response{};
+                auto response=Request(address.c_str(),8000,limit);
+                allowed=std::chrono::steady_clock::now()+std::chrono::milliseconds{2400};
+                return response;
+            });
+            if (candidate) {
+                next.shops=std::move(candidate);
+                if (!shopping::sync::Save(path_,stock_.model,stock_.asset,now))
+                    std::cerr<<"Shop schedule cache unavailable.\n";
+            }
+            return Clock::now()+std::chrono::seconds{5};
+        }
         // The same publisher serves the gallery and the stat panels. Share
         // pacing and rate-limit backoff. No visitor URL can add a fetch job.
         if (next.matches && Clock::now()>=panelAfter_) {
@@ -725,6 +749,8 @@ public:
         handbook::LoadGallery(path_,*art,Clock::to_time_t(Clock::now()));
         shared->gallery=std::move(art);
         shared->market=exchange::quotes::Load(path_,Clock::to_time_t(Clock::now()));
+        shared->shops=shopping::sync::Restore(path_,Clock::to_time_t(Clock::now()));
+        if (shared->shops && shared->shops->checked) stock_.due=shared->shops->checked+6*3600;
         if (shared->market) prices_.due=exchange::quotes::Feed::Next(Clock::to_time_t(Clock::now()));
         else shared->market=exchange::quotes::LoadFile("web/market-cn-opening.json",Clock::to_time_t(Clock::now()));
         sources::LoadFiles(path_,shared->sources,Clock::to_time_t(Clock::now()));

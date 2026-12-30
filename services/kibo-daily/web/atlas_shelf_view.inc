@@ -183,6 +183,11 @@
     string ShelfActions(const readings::Link& row) const {
         auto& part=*row.shelf;
         string links=Choice(ShelfURL(part.key),ShelfTitle(part)+" →",false);
+        if (row.page) links+=BuyLinks(row.page->path);
+        if (part.key=="shops") {
+            auto cycle=row.note?readings::FactOf(*row.note,"限购周期"):string_view{};
+            links+=Choice(ShopURL(cycle=="每日"?0:cycle=="每月"?2:1),ShopTitle()+" →",false);
+        }
         if (row.manual.first!=web::life::Count && LifeBook() && LifeBook()->Find(row.manual))
             links+=Choice(LifeUrl(row.manual),Label("life")+" · "+Escape(LifeName(row.manual))+" →",false);
         if (row.object && !LocalTarget(*row.object).empty())

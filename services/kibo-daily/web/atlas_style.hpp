@@ -2478,6 +2478,67 @@ R"atlas(
 )atlas"
 R"atlas(
 .daily-quotes{margin:1.25rem 0;padding:1.1rem .15rem;border-block:1px solid color-mix(in srgb,currentColor 18%,transparent);scroll-margin-top:6rem}.daily-quotes header{display:flex;align-items:baseline;gap:.4rem 1.5rem;justify-content:space-between;flex-wrap:wrap}.daily-quotes header h3{margin:0}.daily-quotes time{font-size:.9rem;font-variant-numeric:tabular-nums;opacity:.8}.daily-quotes>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:1.15rem;margin:1.1rem 0}.daily-quotes>div section{display:grid;justify-items:start;gap:.25rem;min-width:0;background:linear-gradient(101deg,color-mix(in srgb,#399086 10%,transparent),transparent);padding:.85rem 1rem;border-inline-start:2px solid #498c80}.daily-quotes>div section+section{background:linear-gradient(101deg,color-mix(in srgb,#c58e4b 10%,transparent),transparent);border-color:#bd955b}.daily-quotes strong{font-size:1.18rem;overflow-wrap:anywhere}.daily-quotes section a{display:inline-flex;align-items:center;min-height:42px}.daily-quotes p{margin:.6rem 0}.market-desk .local-price{margin:0 0 1rem}.local-price summary{cursor:pointer;padding:.65rem 0;font-weight:600}.market-desk .local-price>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.8rem;margin:.6rem 0 1rem}.local-price input{box-sizing:border-box;width:100%}.local-price input:placeholder-shown{font-weight:400}.market-desk .local-price label{display:grid;grid-template-rows:1fr auto;gap:.4rem}.market-desk .local-price button{min-height:42px}
+)atlas"
+R"atlas(
+#shops{container:shops/inline-size;font-variant-numeric:tabular-nums;--ink-soft:color-mix(in srgb,var(--efu-main) 6%,transparent)}
+#shops :is([id],.shop-group){scroll-margin-top:84px}
+#shops .shop-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.6rem;border-block:1px solid var(--rule);margin:.8rem 0}
+#shops .shop-tabs a{display:grid;align-content:start;gap:.28rem;position:relative;min-width:0;padding:.8rem;line-height:1.6;color:inherit;transition:background .23s}
+#shops .shop-tabs a:is(:hover,:focus-visible,[aria-current]){background:linear-gradient(128deg,var(--ink-soft),transparent)}
+#shops .shop-tabs a[aria-current]::after{content:"";position:absolute;bottom:-1px;inset-inline:0;height:2px;background:var(--efu-main)}
+#shops .shop-tabs a span{font-weight:650}
+#shops .shop-tabs b{font-size:1.45em;font-weight:600;color:var(--efu-main);margin-left:.3rem}
+#shops .shop-tabs small,#shops .shop-id small,#shops .shop-day small{font-size:.85em;color:var(--efu-secondtext);display:block}
+#shops .ink-settings:not([hidden]),#shops .shop-day header,#shops .shop-group :is(header,footer){display:flex;flex-wrap:wrap;align-items:center;gap:.38em 1.3em;justify-content:space-between}
+#shops .ink-settings[hidden]{display:none}
+#shops :is(.ink-settings label,.shop-checks label,.shop-focus){display:inline-flex;align-items:center;min-height:44px;cursor:pointer;font-size:.92em;gap:.45em}
+#shops input[type=checkbox]{margin:0;width:1.08rem;height:1.08rem;accent-color:var(--efu-main);flex:none}
+#shops .ink-settings select{width:4rem;min-height:40px}
+#shops .shop-group,#shops .shop-day,#shops .shop-line{padding-block:1.2rem .6rem;border-top:1px solid var(--rule);margin:1.1rem 0 .6rem}
+#shops :is(.shop-group,.shop-day) h4{margin:0;line-height:1.6;font-size:1.06rem}
+#shops .shop-group footer{color:var(--efu-secondtext);font-size:.9em}
+#shops .shop-group footer button{min-height:44px;background:none;color:var(--efu-main);border:none;cursor:pointer}
+#shops .shop-group ul,#shops .shop-day ul{list-style:none;padding:0;margin:.48rem 0}
+#shops :is(.shop-group,.shop-day) li{margin:0;min-width:0;display:grid;align-items:center;gap:.45rem 1.1rem;grid-template-columns:minmax(11rem,1.2fr) minmax(9.2rem,.9fr) auto auto;border-bottom:1px dashed var(--rule);padding:.66rem 0;line-height:1.62;transition:background .22s}
+#shops :is(.shop-group,.shop-day) li:is(:target,:hover,:focus-within){background:var(--ink-soft)}
+#shops .shop-day li{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+#shops li::before{display:none}
+#shops li a{display:inline-flex;min-height:43px;align-items:center;overflow-wrap:anywhere}
+#shops .shop-id{display:flex;align-items:center;gap:.6rem;min-width:0}
+#shops .shop-id img{width:48px;height:48px;object-fit:contain;flex-shrink:0;transition:transform .3s ease}
+#shops .shop-id a{font-weight:600}
+#shops li:is(:focus-within,:hover) .shop-id img{transform:translateY(-3px) rotate(-3deg)}
+#shops .shop-cost{display:flex;flex-direction:column;font-size:.96em;overflow-wrap:anywhere}
+#shops .shop-cost b{font-size:.89em;color:var(--efu-secondtext);font-weight:500}
+#shops .shop-checks{display:inline-flex;flex-wrap:wrap;align-items:center;gap:.7rem}
+#shops .shop-checks label:has(:checked){color:var(--efu-main);font-weight:650}
+#shops .shop-sr{position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}
+#shops .shop-line div[role=status]{padding:.8rem 1rem;line-height:1.6;border-inline-start:2px solid #488e81;background:linear-gradient(100deg,var(--ink-soft),transparent)}
+#shops .shop-line div[role=status] p{margin:.3em 0}
+#shops .shop-line :is(label,.atlas-links){min-width:0}
+#shops .shop-group header span{color:var(--efu-secondtext)}
+#shops input:focus-visible{outline:2px solid var(--efu-main);outline-offset:3px}
+#shops .shop-line div[role=status] strong{font-size:1.3em}
+#shops .shop-warning{padding:.35em 0 .35em 1rem;border-inline-start:2px solid #c58e4b}
+#shops .shop-focus:has(:checked)~.shop-group li:has(input:checked){display:none}
+@container shops (max-width:47rem){
+#shops .shop-group li{grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:.25rem .6rem}
+#shops .shop-group li>a,#shops .shop-cost{justify-self:end;text-align:end}
+#shops .shop-checks{gap:.6rem}
+#shops .shop-id img{width:39px;height:39px}
+}
+@container shops (max-width:31rem){
+#shops .shop-tabs{gap:.08rem}
+#shops .shop-tabs a{padding:.5rem .19rem;font-size:.87em;line-height:1.5}
+#shops .shop-tabs a small{overflow-wrap:anywhere;font-size:.83em;text-wrap:balance}
+#shops .shop-tabs b{font-size:1.2em;margin:0}
+#shops .shop-group li{font-size:.94em}
+#shops .shop-id{gap:.3rem;align-items:start}
+#shops .shop-id img{width:33px;height:33px}
+#shops .shop-cost{font-size:.89em}
+#shops .shop-id small{line-height:1.6}
+}
+@media (prefers-reduced-motion:reduce){#shops li:is(:focus-within,:hover) .shop-id img{transform:none}}
 )atlas";
 
 } // namespace kibo::web
