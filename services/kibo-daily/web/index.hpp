@@ -5,6 +5,7 @@
 #include "atlas_gallery.hpp"
 #include "atlas_sources_sync.hpp"
 #include "atlas_sources_match.hpp"
+#include "atlas_panel_read.hpp"
 #include "atlas_korea.hpp"
 
 #include <curl/curl.h>
@@ -160,7 +161,7 @@ class Index {
     bool requested_{}, newsRequested_{}, codesRequested_{}, fieldRequested_{}, detailsRequested_{};
     std::map<std::string_view,std::chrono::steady_clock::time_point> sourceAfter_;
     explore::kr::Bundle korea_;
-    Clock::time_point koreaAfter_{};
+    Clock::time_point koreaAfter_{},panelAfter_{};
     std::jthread worker_;
 
     void Read() {
@@ -405,6 +406,7 @@ class Index {
             // An access limit applies to the entire publisher, including
             // other languages. Do not block unrelated sources in this loop.
             std::int64_t pause{};
+            if (feed.site=="archive") pause=std::max(pause,next.panels.pause);
             for (std::size_t j=0;j<next.sources.parts.size();++j)
                 if (sources::feeds[j].site==feed.site) pause=std::max(pause,next.sources.parts[j].retryAfter);
             if (pause>Clock::to_time_t(Clock::now())) {
@@ -469,14 +471,34 @@ class Index {
     Clock::time_point Illustration(Directory& next,std::stop_token stop) {
         const auto now=Clock::to_time_t(Clock::now());
         const auto& cn=next.handbooks[0];
-        if (!cn) return Clock::now()+std::chrono::minutes{3};
+        if (next.panels.pause>now) return Clock::from_time_t(next.panels.pause);
         if (next.gallery && next.gallery->resume>now) return Clock::from_time_t(next.gallery->resume);
         for (std::size_t j=0;j<next.sources.parts.size();++j)
             if (sources::feeds[j].site=="archive" && next.sources.parts[j].retryAfter>now)
                 return Clock::from_time_t(next.sources.parts[j].retryAfter);
+        // The same publisher serves the gallery and the stat panels. Share
+        // pacing and rate-limit backoff. No visitor URL can add a fetch job.
+        if (next.matches && Clock::now()>=panelAfter_) {
+            auto& allowed=sourceAfter_["archive"];
+            if (allowed>std::chrono::steady_clock::now()) return Clock::now()+std::chrono::seconds{8};
+            auto target=vitals::feed::Next(*next.matches,next.panels,now);
+            if (target.id) {
+                auto& prev=next.panels.rows[target.id];
+                auto address=vitals::feed::Address(target.id);
+                auto response=Request(address.c_str(),7000,640*1024,true,prev.etag,prev.modified);
+                if (stop.stop_requested()) return {};
+                allowed=std::chrono::steady_clock::now()+std::chrono::seconds{4};
+                vitals::feed::Accept(next.panels,target.id,response,Clock::to_time_t(Clock::now()));
+                if (!vitals::feed::Write(path_,next.panels,target.id)) std::cerr<<"Base stats cache unavailable.\n";
+                panelAfter_=Clock::now()+std::chrono::seconds{20};
+                return Clock::now()+std::chrono::seconds{9};
+            }
+            panelAfter_=Clock::now()+std::chrono::minutes{5};
+        }
+        if (!cn) return Clock::now()+std::chrono::minutes{3};
         const handbook::Gallery empty;
         auto pick=handbook::Oldest(next.gallery?*next.gallery:empty,*cn);
-        if (!pick.id || pick.due>now) return Clock::now()+std::chrono::minutes{30};
+        if (!pick.id || pick.due>now) return std::max(Clock::now()+std::chrono::seconds{15},panelAfter_);
         auto& allowed=sourceAfter_["archive"];
         if (allowed>std::chrono::steady_clock::now()) return Clock::now()+std::chrono::seconds{8};
         auto address=handbook::SourcePath(pick.book,pick.id);
@@ -519,7 +541,7 @@ class Index {
                     auto copy=std::make_shared<Directory>(*base);
                     art=Illustration(*copy,stop);
                     std::lock_guard guard(mutex_);
-                    if (copy->gallery!=base->gallery) current_=std::move(copy);
+                    current_=std::move(copy);
                 } catch (const std::exception&) {
                     std::cerr<<"Public illustration unavailable.\n";
                 }
@@ -644,6 +666,7 @@ public:
         handbook::LoadGallery(path_,*art,Clock::to_time_t(Clock::now()));
         shared->gallery=std::move(art);
         sources::LoadFiles(path_,shared->sources,Clock::to_time_t(Clock::now()));
+        vitals::feed::Load(path_,shared->panels,shared->sources,Clock::to_time_t(Clock::now()));
         if (explore::kr::Load(path_,korea_,shared->maps,Clock::to_time_t(Clock::now())))
             koreaAfter_=Clock::from_time_t(korea_.checked)+Hours{4};
         sources::Connect(*shared);

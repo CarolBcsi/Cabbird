@@ -32,7 +32,7 @@ inline std::shared_ptr<vitals::Data> Decode(Json raw) try {
     dexdata::Keep(raw,{"_version","_extracted_at","attrs","letters","talent","hobby","growth","kibos","noTemplate"});
     d->revision=Word(raw.at("_version"));d->stamp=Word(raw.at("_extracted_at"));
     Require(d->revision.starts_with("v") && d->revision.size()<=24 &&
-        d->revision.substr(1).find_first_not_of("0123456789.")==Text::npos);
+        evidence::Parse(d->revision).has_value());
     auto date=d->stamp;
     Require(date.size()==10 && date[4]=='-' && date[7]=='-');
     date.erase(7,1);date.erase(4,1);

@@ -39,7 +39,42 @@
         auto it=std::find(library::paths.begin(),library::paths.end(),key);
         return static_cast<library::Kind>(it-library::paths.begin());
     }
-    bool Japanese() const { return lang==2 || (lang==3 && f.region=="jp"); }
+    bool Japanese() const { return f.region=="jp" || (f.region=="global" && lang==2); }
+    const library::Row* LocalName(library::Kind k,int id) const {
+        if (!id) return nullptr;
+        if (lang==1) if (auto* a=library::Find(data.library.wiki[1],k,id)) return a;
+        if (lang==3) {
+            if (auto* a=library::Find(data.library.guide[0],k,id)) return a;
+            if (auto* a=library::Find(data.library.wiki[3],k,id)) return a;
+        }
+        return library::Find(data.library.game[lang==2],k,id);
+    }
+    // A translated title is keyed by object ID. A localized effect can
+    // replace its local-language counterpart only with unchanged numbers,
+    // level, signs and units. Never substitute a translated pool or cost.
+    static string EffectNumbers(string_view text) {
+        string result;
+        bool in=false;
+        for (char c:text) {
+            if ((c>='0' && c<='9') || c=='%' || c=='-' || c=='+' || c=='.' || c=='/') {
+                result+=c;
+                in=true;
+            } else if (in) {
+                result+=' ';
+                in=false;
+            }
+        }
+        if (in) result+=' ';
+        return result;
+    }
+    string LocalEffect(library::Kind k,int id,const library::Row& r) const {
+        if (lang<3 && bool(lang==2)!=Japanese()) {
+            auto* a=library::Find(data.library.game[lang==2],k,id);
+            if (a && !a->effect.empty() && a->rank==r.rank && a->group==r.group && a->score==r.score &&
+                EffectNumbers(a->effect)==EffectNumbers(r.effect)) return Ink(a->effect);
+        }
+        return Ink(r.effect);
+    }
     const library::Shelf& Sheet(string_view name) const {
         if (name=="hub") return data.workshop.pages;
         if (name=="guide") return data.library.guide[lang==2];
@@ -50,10 +85,10 @@
         if (name=="hub") return "AzuPro Hub · 简中";
         if (name=="guide") return lang==2 ? "Ennead · 日本語" : "Ennead · EN";
         if (name=="wiki") return "Wiki · "+language;
-        return Japanese() ? "JP · 日本語" : lang==1 ? "CN · 繁體轉寫" : "CN · 简中";
+        return (Japanese()?"JP · "s:"CN · "s)+Revision(Japanese());
     }
     string Primary(library::Kind k) const {
-        if (k==library::Talent) return "table";
+        if (k==library::Talent || (f.region!="global" && data.library.game[Japanese()][k])) return "table";
         if (lang==1 && k==library::Gear) return "wiki";
         if (lang==3) return "guide";
         return "table";
@@ -82,6 +117,7 @@
         return nullptr;
     }
     string TitleFor(library::Kind k,int id,const library::Row& row) const {
+        if (auto* local=LocalName(k,id);local && !local->name.empty()) return Ink(local->name);
         if (lang!=1) return row.name;
         const auto& src=data.library.wiki[lang][k];
         if (src && k==library::Item) {
@@ -238,7 +274,7 @@
             out+="<dl class=atlas-facts>"+Summary(say("栖息地","棲息地","生息地"),Escape(Ink(details.habitats)))+
                 Summary(say("种族","種族","種族"),Escape(Ink(details.races)))+Summary(say("作业","作業","作業"),Escape(Ink(details.work)))+
                 Summary(say("特性","特性","特性"),Escape(Ink(details.traits)))+Summary(say("技能","技能","スキル"),Escape(Ink(details.skills)))+"</dl>";
-            out+=WorkAtStart(f.entry);
+            out+=CheckedPanel(f.entry,0,false)+WorkAtStart(f.entry);
             out+="<details class=atlas-skill><summary>"+say("获取时的天赋、工种和资质","取得時的天賦、工種與資質",
                 "入手時の才能・適性・素質")+" · "+say("玩家实测","玩家實測","投稿集計")+"</summary>"+LaborRoutes(wild)+"</details>";
             out+=BattleDetails(f.entry)+FieldTraits(f.entry)+Evolve(*pet)+Raising(f.entry);

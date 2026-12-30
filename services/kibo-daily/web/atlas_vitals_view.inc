@@ -7,27 +7,8 @@
         }};
         return say(terms[i][0],terms[i][1],terms[i][2]);
     }
-    static bool DexForm(const lab::Pet& p,vitals::Numbers& raw) {
-        for (int i=0;i<vitals::Stats;++i) {
-            auto it=std::find_if(p.templateValues.begin(),p.templateValues.end(),[i](auto a){return a.first==vitals::keys[i];});
-            if (it==p.templateValues.end() || it->second<(i==vitals::Critical?0:1) || it->second>100000) return false;
-            raw[i]=it->second;
-        }
-        return true;
-    }
-    static bool DexTiers(const lab::Source& src,vitals::Scale& rates) {
-        for (int i=0;i<vitals::Trainable;++i) {
-            auto it=std::find_if(src.talent.begin(),src.talent.end(),[i](auto& a){return a.attr==vitals::keys[i];});
-            if (it==src.talent.end() || it->tiers.size()!=vitals::Ranks) return false;
-            for (int j=0;j<vitals::Ranks;++j) {
-                auto values=it->tiers[j];
-                if (values[0]!=values[1] || values[0]<(i==vitals::Critical?0:1) || values[0]>(i==vitals::Critical?20000:500) ||
-                    (j && values[0]<=rates[i][j-1])) return false;
-                rates[i][j]=values[0];
-            }
-        }
-        return true;
-    }
+    static bool DexForm(const lab::Pet& p,vitals::Numbers& raw) { return vitals::DexForm(p,raw); }
+    static bool DexTiers(const lab::Source& s,vitals::Scale& rates) { return vitals::DexTiers(s,rates); }
     bool VitalAvailable(int id) const {
         if (!data.matches || !data.matches->assessment) return false;
         if (data.matches->assessment->units.contains(id)) return true;
@@ -82,7 +63,7 @@
                 "\"></label>"+DraftSelect(toolbox::potential[10+i].key,v[10+i],say("目标","目標","目標"),ranks,{},false)+"</div>";
         }
         base+="</div></fieldset><div class=iv-actions>"+DraftSelect("basis",v[3],say("参考来源","參考來源","参照元"),
-            {{"アズプロ.com",0},{"PromiliaDex",1}},{},false)+"<button type=submit>"+
+            {{say("自动核对","自動核對","自動照合"),2},{"アズプロ.com",0},{"PromiliaDex",1}},{},false)+"<button type=submit>"+
             say("反查并试算","反查並試算","判定・試算")+"</button></div></form>";
         auto clear=v;
         std::fill(clear.begin()+4,clear.begin()+10,-1);
@@ -152,6 +133,7 @@
             say("固定值，不参与反查。","固定值，不參與反查。","固定値のため逆算の対象外です。")+"</p>";
         return out+"<nav class=atlas-links>"+Choice("#iv",say("修改试算","修改試算","条件を変更"),false)+"</nav>";
     }
+#include "atlas_evidence_view.inc"
     string VitalDesk() const {
         auto* src=data.matches?data.matches->assessment:nullptr;
         if (!src) return "<section id=iv><h3>"+VitalTitle()+"</h3><p>"+
@@ -162,11 +144,10 @@
         auto* dex=PetData(false);
         int id=v[0];
         bool exists=atlas::Find(data.pets,id,f.region)!=nullptr;
-        bool jp=d.units.contains(id);
-        vitals::Numbers alt{};
-        vitals::Scale extra{};
-        bool other=dex && dex->pets.contains(id) && DexForm(dex->pets.at(id),alt) && DexTiers(*dex,extra);
-        bool selected=other && (v[3] || !jp);
+        auto review=vitals::Compare(id,f.region,d,data.matches->laboratories,data.panels.Find(id),CheckedBuild());
+        bool jp=review.jp,other=review.dex,selected=review.UseOther(v[3]);
+        const auto& alt=review.alt;
+        const auto& extra=review.extra;
         auto name=VitalName(d,dex,id);
         auto out=VitalEntry(d,dex,v)+"<section id=judge><header class=pulse-lead>";
         if (exists) out+="<figure>"+Portrait(f,id,124,true)+"</figure>";
@@ -192,16 +173,16 @@
             return out+"<p role=alert>Lv. 1–"+to_string(d.curve.size())+"</p></section></section>";
         auto& raw=selected?alt:d.units.at(id).base;
         auto& rates=selected?extra:d.rates;
-        out+="<p class=atlas-meta>"+say("基础和档位","基礎與檔位","基礎値・ランク")+" · "+
-            (selected?"PromiliaDex "s+Escape(dex->language):"アズプロ.com"s)+"　"+
-            say("等级曲线","等級曲線","成長曲線")+" · アズプロ.com "+Escape(d.revision)+" · "+Escape(d.stamp)+"</p>";
+        out+=VitalEvidence(v,d,review,selected);
         if (!jp || !other)
             out+="<p class=atlas-meta>"+say("仅此来源有完整模板。","僅此來源有完整範本。","完全な基礎値はこの参照元のみです。")+"</p>";
-        else if (d.units.at(id).base!=alt || d.rates!=extra) {
-            auto second=v;second[3]=1-v[3];
+        else if (review.different) {
+            auto second=v;second[3]=selected?0:1;
             out+="<p class=iv-conflict>"+say("两站的数值有差异，当前按所选来源计算。","兩站的數值有差異，目前依所選來源計算。","参照元で値が異なります。選んだ資料で計算しました。")+
                 " "+Choice(DraftURL("iv",second,"judge"),(selected?"アズプロ.com":"PromiliaDex")+say(" 试算 →"," 試算 →"," で計算 →"),false)+"</p>";
             string rows;
+            if (alt.back()!=d.units.at(id).base.back())
+                rows+=LabRow({VitalStat(6),vitals::Print(d.units.at(id).base.back(),true),vitals::Print(alt.back(),true)},false);
             for (int i=0;i<vitals::Trainable;++i) {
                 if (alt[i]==d.units.at(id).base[i] && d.rates[i]==extra[i]) continue;
                 auto a=vitals::Values(d.units.at(id).base,d.curve[v[1]-1],d.rates,i);
@@ -216,7 +197,7 @@
             say("暴击率按档位加算。其他五项用模板值乘成长曲线和档位系数，恰好在两整数正中时取偶数。总评级与对决属性另有口径。反查不改写日报。",
                 "暴擊率按檔位加算。其他五項用範本值乘成長曲線和檔位係數，恰好在兩整數正中時取偶數。總評級與對決屬性另計。反查不會更改日報。",
                 "会心率はランクごとに加算します。ほかの 5 項目は基礎値に成長曲線と係数を掛け、中間値は偶数へ丸めます。総合ランクとキボファイトは別計算です。日報は変更されません。")+"</p>"+
-            "<p class=atlas-meta>アズプロ.com · "+to_string(d.units.size())+"　"+say("未提供模板","未提供範本","基礎値未収録")+" · "+to_string(d.pending.size())+"</p>";
+            "<p class=atlas-meta>アズプロ.com (https://azupuro.com/) · "+to_string(d.units.size())+"　"+say("未提供模板","未提供範本","基礎値未収録")+" · "+to_string(d.pending.size())+"</p>";
         for (int pet:d.pending) {
             if (atlas::Find(data.pets,pet,f.region)) out+=PetAnchor(pet,false)+" ";
             else out+="#"+to_string(pet)+" ";

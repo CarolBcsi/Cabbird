@@ -36,7 +36,7 @@ inline constexpr std::array growth{
 };
 inline constexpr std::array potential{
     Input{"pet",500114,500000,599999},Input{"level",60,1,240},Input{"goal",60,1,240},
-    Input{"basis",0,0,1},
+    Input{"basis",2,0,2},
     Input{"hp",-1,0,9999999},Input{"atk",-1,0,9999999},Input{"def",-1,0,9999999},
     Input{"brk",-1,0,9999999},Input{"crit",-1,0,100000,true},Input{"ex",-1,0,9999999},
     Input{"hpgoal",3,1,9},Input{"atkgoal",3,1,9},Input{"defgoal",3,1,9},

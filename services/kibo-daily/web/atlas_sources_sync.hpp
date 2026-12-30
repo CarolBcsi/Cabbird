@@ -51,7 +51,9 @@ inline bool Apply(const Feed& feed,Status& status,const Response& reply,std::int
                 const auto& before=status.edition->notes.begin()->second.fields;
                 if (next->notes.empty() || next->notes.begin()->second.fields.size()*5<before.size()*4) return fail();
             }
+            if (!evidence::Retain(status.edition->game,next->game)) return fail();
             Difference(*status.edition,*next);
+            if (!next->revisions && status.edition->game!=next->game) ++next->revisions;
             if (status.edition->assessment) {
                 auto& old=*status.edition->assessment;
                 if (!next->assessment || !vitals::Covers(*next->assessment,old)) return fail();
@@ -95,6 +97,7 @@ inline Json Save(const Feed& feed,const Status& status) {
         doc["modified"]=status.modified;
         doc["changed"]=ed.changed;
         doc["delta"]=Json::array({ed.additions,ed.revisions,ed.removed});
+        if (ed.game!=evidence::Edition{}) doc["game"]=Json::array({ed.game.region,ed.game.client,ed.game.resource,int(ed.game.channel)});
         if (ed.assessment) doc["assessment"]=Json::parse(ed.assessment->snapshot);
         if (ed.laboratory) doc["petlab"]=Json::parse(ed.laboratory->snapshot);
         if (ed.release) doc["disclosure"]=ed.release->sheets;
@@ -154,6 +157,8 @@ inline bool Restore(const Feed& feed,Status& status,const Json& doc,std::int64_t
                     row.at(4).get_to(note.fields);
                     if (row.size()==6) row.at(5).get_to(note.image);
                     if (!notes::Good(feed,page,note)) return false;
+                    if (feed.site=="wiki" && feed.path.ends_with("kibo/") && page.topic=="kibo")
+                        std::erase_if(note.fields,[](auto& field){return field.first=="stars";});
                     ed->notes.emplace(page.path,std::move(note));
                 }
                 ed->pages.push_back(std::move(page));
@@ -185,6 +190,7 @@ inline bool Restore(const Feed& feed,Status& status,const Json& doc,std::int64_t
                     !notes::RebuildDisclosure(topic,*ed,input.get<odds::Sheets>()) ||
                     input!=Json(ed->release->sheets)) return false;
             } else if (doc.contains("disclosure")) return false;
+            if (!RestoreEdition(feed,*ed,doc)) return false;
             s.edition=std::move(ed);
         } else if (doc.contains("pages") || !s.failures) return false;
         status=std::move(s);

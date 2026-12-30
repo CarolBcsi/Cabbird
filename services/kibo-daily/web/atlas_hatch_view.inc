@@ -70,13 +70,6 @@
         if (record->hatch->rules.contains(id))
             out+=EggParameters(id,egg,record->hatch->rules.at(id));
         out+="<nav class=atlas-links>"+Choice(EggPlannerURL(id),say("按本服蛋池试算","依本服蛋池試算","サーバー別の孵化計算")+" →",false)+"</nav>";
-        if ((Japanese() && f.region=="cn") || (!Japanese() && f.region=="jp")) {
-            auto next=f;
-            next.edition=f.region=="cn" ? "zh-CN" : "ja-JP";
-            next.collection="table";next.q.clear();next.atlasPick=0;next.page=1;
-            out+="<nav class=atlas-links>"+Choice(AtlasUrl(next,"egg",id,true),say("切到本服蛋池","切到本服蛋池",
-                "サーバーと同じ版に切替")+" · "+(f.region=="cn"?"CN":"JP")+" →",false)+"</nav>";
-        }
         out+="<p class=egg-footnote>"+say("权重只在同一池内比较。跨池抽取和保底会改变实际结果。点奇波查养成，点实测看玩家孵出了多少。",
             "權重只在同一池內比較。跨池抽取和保底會改變實際結果。點奇波查培育，點實測看玩家孵出了多少。",
             "重みは同じプールの中だけで比べます。プール選択や確定枠によって結果は変わります。名前から育成、集計から孵化記録を開けます。")+"</p>";
@@ -117,7 +110,7 @@
             out+="</ul>";
         }
         out+="</details>";
-        auto fast=f;fast.q=Japanese() ? "タマゴ" : Ink("孵化时间");
+        auto fast=f;fast.q=lang==2 ? "タマゴ" : Ink("孵化时间");
         fast.page=1;fast.book="talent";fast.collection="table";fast.atlasPick=0;
         out+="<nav class=atlas-links>"+Choice(AtlasUrl(fast,"talent",0,true),
             say("缩短孵化时间的天赋","縮短孵化時間的天賦","孵化時間を短縮する才能"),false)+

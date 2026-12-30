@@ -12,6 +12,7 @@
 #include "atlas_workshop.hpp"
 #include "codes.hpp"
 #include "atlas_sources.hpp"
+#include "atlas_panel.hpp"
 #include "atlas_handbook.hpp"
 #include "atlas_life.hpp"
 
@@ -86,6 +87,7 @@ struct Directory {
     heroes::Book heroes;
     codes::Book codes;
     sources::Book sources;
+    vitals::Collection panels;
     handbook::Editions handbooks;
     life::Editions lifeGuide;
     std::shared_ptr<const handbook::Gallery> gallery;

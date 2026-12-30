@@ -519,6 +519,7 @@ inline int PetTool(const Feed& f) {
     return f.site=="dex" && f.kind==Kind::Feature?petlab::Tool(f.path):-1;
 }
 struct Edition {
+    evidence::Edition game;
     std::shared_ptr<const petlab::Source> laboratory;
     std::shared_ptr<const vitals::Data> assessment;
     Training training;

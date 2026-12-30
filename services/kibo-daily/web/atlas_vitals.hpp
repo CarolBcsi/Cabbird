@@ -1,4 +1,5 @@
 #pragma once
+#include "atlas_evidence.hpp"
 
 #include <algorithm>
 #include <array>
@@ -32,7 +33,8 @@ struct Data {
     bool operator==(const Data&) const = default;
 };
 inline bool Covers(const Data& next,const Data& old) {
-    if (next.stamp<old.stamp || next.curve.size()<old.curve.size()) return false;
+    if (next.stamp<old.stamp || next.curve.size()<old.curve.size() ||
+        evidence::Parse(next.revision)<evidence::Parse(old.revision)) return false;
     for (const auto& [id,_]:old.units) if (!next.units.contains(id)) return false;
     for (auto id:old.pending) if (!next.pending.contains(id) && !next.units.contains(id)) return false;
     return true;

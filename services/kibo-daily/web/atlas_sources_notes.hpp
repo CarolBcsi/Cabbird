@@ -1,6 +1,6 @@
 #pragma once
 
-#include "atlas_sources_read.hpp"
+#include "atlas_evidence_read.hpp"
 #include "atlas_rosters.hpp"
 #include "atlas_library.hpp"
 
@@ -275,7 +275,8 @@ inline bool Contents(const Feed& feed,View body,Edition& out) {
         case Kind::Stream: parsed=notes::Stream(feed,body,out); break;
         default: return false;
         }
-        if (!parsed || out.pages.size()<feed.minimum || out.notes.size()!=out.pages.size()) return false;
+        if (!parsed || out.pages.size()<feed.minimum || out.notes.size()!=out.pages.size() ||
+            !SetEdition(feed,body,out)) return false;
         // Validate UTF-8 before publishing, not when a visitor opens an entry.
         for (auto& [_,item]:out.notes) {
             (void)Json(item.title).dump();

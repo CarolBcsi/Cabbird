@@ -437,6 +437,12 @@ inline bool RebuildPetTool(const Feed& feed,Edition& out,Json x) {
         int tool=PetTool(feed);
         if (tool<0 || !x.is_object()) return false;
         auto data=std::make_shared<petlab::Source>();
+        auto game=DataEdition(x);
+        if (!game) return false;
+        data->game=*game;
+        Json identifiers=Json::object();
+        for (auto key:{"clientVersion","client_version","serverRegion","releaseChannel"})
+            if (x.contains(key)) identifiers[key]=x.at(key);
         data->language=dexdata::Word(x.at("lang"));
         data->revision=dexdata::Word(x.at("digest"));
         if (data->language!=(tool%3==1?"ja":tool%3==2?"zh-Hant":"en") ||
@@ -445,6 +451,7 @@ inline bool RebuildPetTool(const Feed& feed,Edition& out,Json x) {
         dexdata::Pets(*data,x.at("kibo"),tool>=3);
         if (tool>=3) dexdata::Breeding(*data,x);
         else dexdata::Growth(*data,x);
+        x.update(identifiers);
         data->snapshot=x.dump();
         out.laboratory=std::move(data);
         return true;

@@ -233,6 +233,7 @@
         if (key=="elements") return say("元素","元素","属性");
         if (key=="partners") return say("推荐搭档","推薦搭檔","おすすめキャラ");
         if (key=="tags") return say("属性与定位","屬性與定位","属性・役割");
+        if (key=="guideStars") return say("攻略站星级","攻略站星級","攻略サイトの星評価");
         if (key=="stars") return say("星级","星級","レア度");
         if (key=="statFocus") return say("词条优先级","詞條優先順序","推奨ステータス");
         if (key=="gearSet") return say("推荐套装","建議套裝","推奨セット");
@@ -524,7 +525,12 @@
             auto& row=data.matches->links[i];
             if (row.site->key!=publisher || !row.note) continue;
             if (row.note->fields.empty()) continue;
-            if (!best || ReadingPriority(row.page->language)<ReadingPriority(best->page->language)) best=&row;
+            auto relevant=[&](const readings::Link& r) {
+                auto g=FactEdition(r);
+                return std::tuple(g.channel!=web::evidence::Channel::Test,g.region==f.region,
+                    g.channel==web::evidence::Channel::Public,-ReadingPriority(r.page->language));
+            };
+            if (!best || relevant(row)>relevant(*best)) best=&row;
         }
         return best;
     }

@@ -36,6 +36,7 @@ struct Link {
     std::size_t group{};
     int material{};
     life::Key manual{life::Count,0};
+    const evidence::Edition* game{};
 };
 using Entity=std::pair<View,int>;
 struct Matches {
@@ -54,6 +55,7 @@ struct Matches {
     const Training* study{};
     std::array<const petlab::Source*,6> laboratories{};
     const vitals::Data* assessment{};
+    int cnResource{};
     std::array<const Edition*,std::size(odds::topics)> releases{};
     std::map<Entity,std::map<std::pair<int,int>,View>> rateRefs;
     std::map<int,const Link*> classes,materials;
@@ -486,6 +488,8 @@ inline void Connect(Directory& d) {
     PreviewLineups(result->sources);
     for (std::size_t i=0;i<std::size(feeds);++i) {
         auto& entry=result->sources.parts[i];
+        if (feeds[i].site=="archive" && entry.edition && entry.edition->game.channel==evidence::Channel::Public)
+            result->cnResource=std::max(result->cnResource,entry.edition->game.resource);
         if (int tool=PetTool(feeds[i]);tool>=0 && entry.edition)
             result->laboratories[tool]=entry.edition->laboratory.get();
         if (VitalTool(feeds[i]) && entry.edition) result->assessment=entry.edition->assessment.get();
@@ -496,6 +500,7 @@ inline void Connect(Directory& d) {
     Subjects(d,*result,aliases);
     struct Details {
         const Note* note{};
+        const evidence::Edition* game{};
         bool listed{};
     };
     std::map<std::pair<View,View>,Details> metadata;
@@ -521,14 +526,25 @@ inline void Connect(Directory& d) {
         if (Primary(feeds[i])) count+=part.edition->pages.size();
         if (feeds[i].kind!=Kind::Map) for (auto& [path,note]:part.edition->notes) {
             auto key=std::pair<View,View>{feeds[i].site,path};
-            auto [it,unique]=metadata.emplace(key,Details{&note});
+            auto [it,unique]=metadata.emplace(key,Details{&note,&part.edition->game});
             if (unique) continue;
             auto& first=it->second.note;
             if (first->fields.empty() && !note.fields.empty() && !first->id && first->image.empty()) {
                 first=&note;
+                it->second.game=&part.edition->game;
                 continue;
             }
             if (first->title!=note.title || (first->id && note.id && first->id!=note.id)) continue;
+            if (auto prev=it->second.game;prev && *prev!=part.edition->game) {
+                // Do not lend the newer row's stamp to fields from an old edition.
+                if (evidence::Earlier(*prev,part.edition->game)) {
+                    first=&note;
+                    it->second.game=&part.edition->game;
+                    continue;
+                }
+                if (evidence::Earlier(part.edition->game,*prev)) continue;
+                it->second.game=nullptr;
+            }
             auto& merged=result->combined.try_emplace(key,*first).first->second;
             if (merged.image.empty()) merged.image=note.image;
             if (!merged.id) merged.id=note.id;
@@ -622,7 +638,7 @@ inline void Connect(Directory& d) {
                 for (const auto& vol:d.lifeGuide)
                     if (auto* rec=vol?vol->Find(key):nullptr) text+=" "+SearchText(rec->name);
             }
-            result->links.push_back({site,&page,obj,note,std::move(text),0,0,key});
+            result->links.push_back({site,&page,obj,note,std::move(text),0,0,key,meta.game});
         }
     }
     std::stable_sort(result->links.begin(),result->links.end(),[](const auto& a,const auto& b){

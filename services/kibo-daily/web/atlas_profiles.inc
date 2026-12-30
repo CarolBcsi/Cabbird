@@ -421,7 +421,8 @@ inline bool WikiProfiles(const Feed& feed,View html,Edition& out) {
         if (card.empty()) break;
         Note n;
         n.title=TextOnly(Between(card,"<b>","</b>"));
-        Field(n,"stars",Attribute(card,"data-r"));
+        // Kibo cards use a fixed decoration (data-r=4), not a published star field.
+        if (!pet) Field(n,"stars",Attribute(card,"data-r"));
         Field(n,"grade",Attribute(card,"data-rr"));
         if (!hero) Field(n,"tags",AfterTag(card,"<small","</small>"));
         if (pet) Field(n,"job",AfterTag(card,"class=\"kwork\"","</small>"));

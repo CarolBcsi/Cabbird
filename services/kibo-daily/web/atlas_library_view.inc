@@ -40,11 +40,13 @@
             }
             if (!row) return lead+Empty();
             library::Row translated;
-            if (lang==1 && (which=="table" || which=="hub")) {
+            if (which=="table" || (lang==1 && which=="hub")) {
                 translated=*row;
                 translated.name=TitleFor(k,id,*row);
                 translated.category=Ink(row->category);
-                translated.effect=Ink(row->effect);
+                translated.effect=which=="table"?LocalEffect(k,id,*row):Ink(row->effect);
+                if (which=="table" && lang<3) if (auto* local=LocalName(k,id);local && !local->category.empty())
+                    translated.category=Ink(local->category);
                 row=&translated;
             }
             auto icon=IconPath(k,id,*row);
@@ -76,10 +78,10 @@
             if (k==library::Talent || (k==library::Factor && fromGuide)) {
                 out+="<h3>"+say("各等级效果","各等級效果","レベルごとの効果")+"</h3><ul class=atlas-notes>";
                 for (const auto& [n,r]:sheet->rows) if (r.group==row->group) {
-                    auto effect=r.effect;
+                    auto effect=which=="table"?LocalEffect(k,n,r):r.effect;
                     if (effect.empty()) if (auto* p=library::Find(Sheet("table"),k,n);p)
                         effect=SheetName("table")+" · "+p->effect;
-                    out+="<li>"+Choice(Link(key,n,which),Escape(Ink(r.name))+" · "+to_string(r.rank),n==id)+
+                    out+="<li>"+Choice(Link(key,n,which),Escape(which=="table"?TitleFor(k,n,r):Ink(r.name))+" · "+to_string(r.rank),n==id)+
                         "<span>"+Escape(Ink(effect))+"</span></li>";
                 }
                 out+="</ul>";
@@ -149,8 +151,10 @@
         const bool byTag=which=="hub" && !f.q.empty() && Categories(k).contains(f.q);
         auto card=[&](const library::Row& row,int id,string_view ref) {
             if (byTag && !InTag(row,f.q)) return;
-            auto name=lang==1 && (which=="table" || which=="hub") ? TitleFor(k,id,row) : row.name;
+            auto name=which=="table" || (lang==1 && which=="hub") ? TitleFor(k,id,row) : row.name;
+            auto* local=which=="table"?LocalName(k,id):nullptr;
             if (!Match(name) && !Match(row.name) && !Match(row.category) && !Match(row.effect) && !Match(ref) &&
+                (!local || (!Match(Ink(local->category)) && !Match(Ink(local->effect)))) &&
                 (lang!=1 || (!Match(Ink(row.category)) && !Match(Ink(row.effect)))) &&
                 (!id || !Match(to_string(id)))) {
                 bool found=false;
@@ -159,7 +163,7 @@
                         if (auto* r=library::Find(shelf,k,id);r && Match(r->name)) found=true;
                 if (!found && !HubMatch(k,id)) return;
             }
-            auto meta=which=="table" ? Ink(row.category) : row.category;
+            auto meta=which=="table" ? Ink(local && !local->category.empty()?local->category:row.category) : row.category;
             if (k==library::Talent) meta+=" · Lv."+to_string(row.rank);
             else if (id) meta+=(meta.empty() ? "" : " · "s)+"#"+to_string(id);
             if (which=="hub") meta=to_string(row.rank)+"★ · "+Ink(meta);
@@ -190,7 +194,30 @@
         auto book=anima ? "anima" : "hero";
         auto region=f.region;
         if (f.entry) {
-            auto out=web::heroes::Render(data.heroes,anima,f.entry,region,language,f.language,f.theme);
+            std::map<string_view,int> names;
+            auto materials=[&](string_view parts,string_view source) {
+                auto& rows=data.library.game[source=="jp"][library::Item];
+                if (names.empty() && rows) for (const auto& [id,item]:rows->rows) {
+                    auto [pos,unique]=names.try_emplace(item.name,id);
+                    if (!unique) pos->second=0;
+                }
+                string links;
+                while (!parts.empty()) {
+                    auto end=parts.find(" · ");
+                    auto token=parts.substr(0,end);
+                    auto split=token.rfind(" × ");
+                    auto name=token.substr(0,split);
+                    int id=name.starts_with("#")?readings::Number(name.substr(1)):names.contains(name)?names.at(name):0;
+                    if (!links.empty()) links+=" · ";
+                    if (id && rows && rows->rows.contains(id) && split!=token.npos)
+                        links+=Labelled(library::Item,id)+Escape(token.substr(split));
+                    else links+=Escape(Ink(token));
+                    if (end==parts.npos) break;
+                    parts.remove_prefix(end+string_view(" · ").size());
+                }
+                return links;
+            };
+            auto out=web::heroes::Render(data.heroes,anima,f.entry,region,language,f.language,f.theme,materials);
             if (out.empty()) return CommunityPreview(book,f.entry);
             auto next=TopicFilter(f,12);
             next.category=anima ? 9 : 1;
@@ -424,6 +451,11 @@
         auto localized=[&](int id,const Badge& b) {
             if (lang!=2 && guide && guide->badges.contains(id)) {
                 auto named=guide->badges.at(id);
+                named.medal=b.medal;named.target=b.target;named.points=b.points;
+                return named;
+            }
+            if (lang==2 && data.growth.volumes[1] && data.growth.volumes[1]->badges.contains(id)) {
+                auto named=data.growth.volumes[1]->badges.at(id);
                 named.medal=b.medal;named.target=b.target;named.points=b.points;
                 return named;
             }

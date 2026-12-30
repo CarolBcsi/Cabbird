@@ -202,14 +202,24 @@ inline std::string Notes(const Book& book,bool anima,std::string_view region,std
         "Additional Wiki listings without a matching game entry")+"</summary>"+out+"</details>";
 }
 
+// Public CN hero cards and JP Anima pages use 4/5 and 3/4/5 stars.
+// Their catalogue and XP keys are zero-based. Keep the XP lookup unchanged.
+inline int Stars(bool anima,int rank) {
+    return rank>=(anima?2:3) && rank<=4 ? rank+1 : 0;
+}
+
+template<class Materials>
 inline std::string Render(const Book& book,bool anima,int id,std::string_view region,std::string_view language,
-                          std::string_view ui="zh-CN",std::string_view theme={}) {
+                          std::string_view ui,std::string_view theme,Materials materials) {
     using namespace detail;
     using std::to_string;
     if (!Id(id) || Anima(id)!=anima || (region!="jp" && region!="cn" && region!="global")) return {};
     const Words say{language};
     const View languageRegion=language=="ja-JP" ? "jp" : language.starts_with("zh-") ? "cn" : region;
-    const auto* page=Game(book,languageRegion,id);
+    const View sourceRegion=region=="global"?languageRegion:region;
+    const auto* page=Game(book,sourceRegion,id);
+    const auto* labelsPage=Game(book,languageRegion,id);
+    if (!labelsPage) labelsPage=page;
     auto translated=[&](View text) { return language=="zh-TW" ? Traditional(text) : Text(text); };
     const auto* seed=Fallback(id);
     const auto* english=SourceAt(book,anima ? 2 : 0,id);
@@ -227,10 +237,11 @@ inline std::string Render(const Book& book,bool anima,int id,std::string_view re
             "The two protagonists share a guide page and have separate game records.")+"</p>";
     if (page) {
         Text info;
-        Append(info,page->role);Append(info,page->primary);
-        if (page->primary!=page->secondary) Append(info,page->secondary);
-        out+="<p class=atlas-meta>"+Escape(translated(info))+" · "+say("稀有度表值","稀有度表值","レア度の表記値","Rarity index")+
-            " "+to_string(page->rarity)+"</p>";
+        Append(info,labelsPage->role);Append(info,labelsPage->primary);
+        if (labelsPage->primary!=labelsPage->secondary) Append(info,labelsPage->secondary);
+        out+="<p class=atlas-meta>"+Escape(translated(info));
+        if (int stars=Stars(anima,page->rarity)) out+=" · "+to_string(stars)+"★";
+        out+="</p>";
     }
     Text labels;
     if (seed) {
@@ -279,18 +290,20 @@ inline std::string Render(const Book& book,bool anima,int id,std::string_view re
     if (!page) return out+"<p>"+say("该服未读取到养成和技能表，暂列公开攻略资料。",
         "該服未讀取到養成及技能表，暫列公開攻略資料。","このサーバーの育成・スキルデータは未取得です。公開攻略のみ表示します。",
         "No game tables for this server. Only public guide information is available.")+"</p>";
-    const auto& sheet=languageRegion=="jp" ? *book.jp : *book.cn;
-    auto source=Text("https://github.com/X-Zero-L/AzurPromiliaData/tree/main/")+(languageRegion=="jp" ? "JP" : "CN")+"/tables";
-    out+="<p class=atlas-meta>"+Attribution(source,languageRegion=="jp" ? "AzurPromiliaData · JP" : "AzurPromiliaData · CN")+
+    const auto& sheet=sourceRegion=="jp" ? *book.jp : *book.cn;
+    auto source=Text("https://github.com/X-Zero-L/AzurPromiliaData/tree/main/")+(sourceRegion=="jp" ? "JP" : "CN")+"/tables";
+    out+="<p class=atlas-meta>"+Attribution(source,sourceRegion=="jp" ? "AzurPromiliaData · JP" : "AzurPromiliaData · CN")+
         " · "+say("读取于","讀取於","取得日","Retrieved")+" "+Day(sheet.read)+" UTC</p>";
     out+="<h3>"+say("技能与成长","技能與成長","スキルと成長","Skills and growth")+"</h3>";
     for (const auto& skill : page->skills) {
+        auto other=std::find_if(labelsPage->skills.begin(),labelsPage->skills.end(),[&](auto& x){return x.id==skill.id;});
+        auto& local=other==labelsPage->skills.end()?skill:*other;
         auto icon=SkillAsset(anima,skill.icon);
         out+="<details class=atlas-skill><summary>";
         if (!icon.empty()) out+="<img width=32 height=32 alt=\"\" loading=lazy referrerpolicy=no-referrer src=\""+icon+"\"> ";
-        out+=(skill.name.empty() ? missing : Escape(translated(skill.name)))+
+        out+=(local.name.empty() ? missing : Escape(translated(local.name)))+
             " · #"+to_string(skill.id)+"</summary><p>"+
-            (skill.labels.empty() ? missing : Escape(translated(skill.labels)))+"</p>";
+            (local.labels.empty() ? missing : Escape(translated(local.labels)))+"</p>";
         for (std::size_t i=0;i<skill.values.size();++i) {
             Text value=skill.values[i];
             std::replace(value.begin(),value.end(),'|','/');
@@ -316,15 +329,18 @@ inline std::string Render(const Book& book,bool anima,int id,std::string_view re
                 "The material field is empty. Check the game for requirements.")+"</p>";
         for (const auto& s : rank ? page->ranks : page->grades) {
             Text line="#"+to_string(s.step);
-            Append(line,s.name);
+            auto& labelsForStep=rank?labelsPage->ranks:labelsPage->grades;
+            auto labelAt=std::find_if(labelsForStep.begin(),labelsForStep.end(),[&](auto& x){return x.step==s.step;});
+            Append(line,labelAt==labelsForStep.end()?s.name:labelAt->name);
             if (s.level) Append(line,(rank && anima ? say("等级上限","等級上限","レベル上限","Level cap") :
                 rank ? say("角色等级","角色等級","キャラLv.","Character level") :
                 say("技能等级","技能等級","スキルLv.","Skill level"))+" "+to_string(s.level));
             if (s.condition) Append(line,(anima ? say("星识等级","星識等級","星識レベル","Account level") :
                 say("世界等级","世界等級","世界ランク","World level"))+" "+to_string(s.condition));
             if (s.coins) Append(line,say("货币消耗","貨幣消耗","費用","Currency cost")+" "+to_string(s.coins));
-            Append(line,s.items);
-            out+="<p>"+Escape(translated(line))+"</p>";
+            out+="<p>"+Escape(translated(line));
+            if (!s.items.empty()) out+=" · "+materials(s.items,sourceRegion);
+            out+="</p>";
         }
         out+="</details>";
     }

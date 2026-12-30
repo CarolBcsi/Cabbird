@@ -1,4 +1,5 @@
 #pragma once
+#include "atlas_evidence.hpp"
 
 #include <algorithm>
 #include <array>
@@ -58,6 +59,7 @@ struct Source {
     std::vector<std::pair<Text,int>> sizes;
     std::vector<Text> appearance;
     Text language,revision,snapshot;
+    evidence::Edition game;
     std::map<int,Pet> pets;
     std::map<int,Text> attribute,item,coin,dnaType,element;
     std::map<int,bool> percent;
@@ -84,7 +86,14 @@ inline bool Complete(const Source& old,const Source& next) {
     auto includes=[](const auto& before,const auto& after) {
         return std::all_of(before.begin(),before.end(),[&](auto& row){return after.contains(row.first);});
     };
-    return old.language==next.language && includes(old.pets,next.pets) &&
+    for (auto& [id,row]:old.pets) {
+        auto it=next.pets.find(id);
+        if (it==next.pets.end()) return false;
+        for (auto [attr,n]:row.templateValues)
+            if (std::none_of(it->second.templateValues.begin(),it->second.templateValues.end(),
+                    [attr,n](auto a){return a.first==attr && (n<=0 || a.second>0);})) return false;
+    }
+    return old.language==next.language && evidence::Retain(old.game,next.game) &&
         includes(old.eggs,next.eggs) && includes(old.factors,next.factors) &&
         includes(old.rules,next.rules) && includes(old.rates,next.rates) &&
         includes(old.trees,next.trees) && includes(old.home,next.home) &&

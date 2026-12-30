@@ -311,6 +311,8 @@
         d.group=group;
         string out="<header class=reading-document><p class=atlas-meta>"+Credit(d.credit);
         if (d.source && d.source->page->day) out+=" · "+DayLabel(d.source->page->day);
+        if (d.source)
+            if (auto version=GameLabel(FactEdition(*d.source));!version.empty()) out+=" · "+version;
         auto lead=pulls ? say(
             "角色和灵子的累计进度分开算。填入目标和已有资源，查看按上限估算的缺口，再到抽卡日报核对本服观测结果。",
             "角色和靈子的累計進度分開算。填入目標和已有資源，依上限估算差額，再到抽卡日報核對本服觀測結果。",

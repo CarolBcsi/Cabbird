@@ -2413,6 +2413,22 @@ R"atlas(
 #post #iv .iv-conflict{border-inline-start:2px solid var(--accent-ink);padding-inline-start:1em}
 @media(max-width:600px){#post #iv .iv-form .iv-pet{grid-template-columns:1fr 1fr}#post #iv .iv-pet label:first-child{grid-column:1/-1}#post #iv .iv-track ol{gap:.8em .45em}#post #iv .iv-form .iv-actions>*{flex:1 1 10em}#body-wrap #post #iv .iv-form :is(select,input){padding-inline:.45em}}
 @media(prefers-reduced-motion:no-preference){#post #iv .iv-track:target ol{animation:gradeRead .52s var(--ease)}@keyframes gradeRead{from{opacity:.45;transform:translateY(5px)}}}
+)atlas"
+R"atlas(
+#post .iv-evidence{margin-block:0 .65em;padding:.75em 0;border-block-end:1px solid var(--rule);line-height:1.65;font-variant-numeric:tabular-nums}
+#post .iv-evidence p{margin:.28em 0;overflow-wrap:anywhere}
+#post .iv-evidence strong,#post .fact-result{color:var(--accent-ink);font-weight:640}
+#post .iv-evidence .iv-proof{font-size:.92em}
+#post .iv-evidence p>span{display:inline-block;font-size:.88em}
+@media(max-width:540px){#post #judge .pulse-lead{display:grid;grid-template-columns:52px minmax(0,1fr);gap:.25em .65em;padding-block:.55em;margin-bottom:0}#post #judge .pulse-lead>div{display:contents}#post #judge .pulse-lead h3{margin:0;align-self:center}#post #judge .pulse-lead figure{width:52px;margin:0}#post #judge .pulse-lead .atlas-links{grid-column:1/-1;gap:.35em .9em;margin:.18em 0}#post #judge .pulse-lead .atlas-links a{min-height:34px}#post .iv-evidence{padding:.5em 0}#post .iv-evidence p{font-size:.91em}}
+#post .iv-baseline{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(95px,100%),1fr));gap:.85em .45em;margin:1em 0}
+#post .iv-baseline div{min-width:0;padding-block:.3em}
+#post .iv-baseline dt{color:var(--efu-secondtext);font-size:.86em}
+#post .iv-baseline dd{margin:0;font-size:1.12em;font-weight:640;letter-spacing:.02em;font-variant-numeric:tabular-nums}
+#post .base-codex summary{overflow-wrap:anywhere}
+#post .source-facts .fact-result{font-weight:580;font-size:.83em;margin-inline:.65em}
+#post .source-facts .fact-result.other{color:var(--efu-secondtext)}
+@media(prefers-reduced-motion:no-preference){#post .base-codex[open] .iv-baseline>div{animation:gradeRead .44s var(--ease) both}#post .base-codex[open] .iv-baseline>div:nth-child(even){animation-delay:.06s}#post .base-codex[open] .iv-baseline>div:nth-child(3n){animation-delay:.12s}}
 )atlas";
 
 } // namespace kibo::web
