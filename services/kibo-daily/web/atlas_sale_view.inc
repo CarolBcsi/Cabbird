@@ -82,7 +82,7 @@
         dest.entry=dest.atlasPick=0;dest.page=1;dest.reference.clear();dest.collection.clear();
         if (!keep) dest.q.clear();
         dest.book="tools";dest.plan={"sell",v,true,stock};
-        if (!reset && f.plan.mode=="sell" && ShopScope(f.plan.values) && v[14]!=3)
+        if (!reset && !f.plan.privateStock && f.plan.mode=="sell" && ShopScope(f.plan.values) && v[14]!=3)
             dest.plan.prices=f.plan.prices;
         dest.plan.values[15]=exchange::RealmCode(f.region);
         dest.plan.values[16]=exchange::SaleDay(f.region,SaleClock());
@@ -96,6 +96,8 @@
         auto v=toolbox::Initial(toolbox::market);
         v[0]=id;
         string links=Choice(SaleURL(v,{}),SaleTitle()+" · "+ShopTag(id,Format(book->goods.at(id).price))+" →",false);
+        auto goods=v;goods[17]=2;
+        links+=Choice(SaleURL(goods,{},"item-"+to_string(id),false,true),DeskName(2)+" →",false);
         if (std::any_of(book->goods.begin(),book->goods.end(),[&](const auto& row){
             const auto& order=row.second.order;
             return row.first!=id && std::find(order.begin(),order.end(),id)!=order.end();
@@ -131,7 +133,7 @@
         bool stale=!ShopScope(v);
         if (stale) {
             auto clean=toolbox::Initial(toolbox::market);
-            for (int keep:{0,1,6,7,9,12}) clean[keep]=v[keep];
+            for (int keep:{0,1,6,7,9,12,17}) clean[keep]=v[keep];
             v=clean;
         }
         if (v[4]==501) v[4]=book.percent;
@@ -199,7 +201,7 @@
         auto go=[&](int option,int only,const string& label) {
             auto v=s.v;
             for (int k:{2,3,6,9,12}) v[k]=0;
-            v[8]=only;v[14]=option;
+            v[8]=only;v[14]=option;v[17]=0;
             return Choice(SaleURL(v,s.bag,"prices",false,true),label,false);
         };
         if (live) {
@@ -598,14 +600,23 @@
         out+=SaleLimits(s,plan,q.each)+SaleScenarios(s,id)+SaleWarehouse(s,plan)+SaleSteps(s,id,plan);
         return out+"</section>";
     }
+#include "atlas_joint_view.inc"
     string SalePlanner() const {
         auto out="<section class=market-desk id=market><h2>"+SaleTitle()+"</h2>";
         auto* b=SaleBook();
         if (!b) return out+"<p>"+say("价目表准备中，请先查看交易图鉴。","價目表準備中，請先查看交易圖鑑。","価格表を準備中です。売却図鑑をご覧ください。")+
             "</p>"+Choice(AtlasUrl(f,"trade"),Label("trade")+" →",false)+"</section>";
         auto s=SaleSettings(*b);
+        if (s.v[17]==1) {
+            s.offer={};s.offer.daily=SaleSheet();s.bag.clear();
+            return out+TradeNav(s)+MarketHeading(s)+MarketBoard(s)+"</section>";
+        }
+        if (s.v[17]>=2) {
+            if (s.forecast) {s.forecast=nullptr;s.offer.daily=SaleSheet();s.v[14]=0;}
+            return out+TradeNav(s)+JointDesk(s)+"</section>";
+        }
         auto list=SaleRows(s);
-        out+=MarketHeading(s);
+        out+=TradeNav(s)+MarketHeading(s);
         auto tabs=Choice(AtlasUrl(f,"trade"),Label("trade"),false)+Choice(AtlasUrl(f,"farm"),Label("farm"),false)+
             Choice(AtlasUrl(f,"work"),Label("work"),false)+Choice(AtlasUrl(f,"food"),Label("food"),false)+
             Choice(AtlasUrl(f,"ranch"),Label("ranch"),false);

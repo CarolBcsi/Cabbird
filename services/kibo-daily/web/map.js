@@ -1,4 +1,4 @@
-// Only visual checkmarks and camera movement. Coordinates, routes, groups,
+// Visual checkmarks, camera and chart focus. Coordinates, routes, groups,
 // numbers and links are delivered in the document. No network requests.
 (() => {
   'use strict';
@@ -88,6 +88,202 @@
       group.addEventListener('reset',()=>queueMicrotask(()=>{
         for (const check of group.querySelectorAll('[data-ink]')) check.dispatchEvent(new Event('change'));
       }));
+    }
+  }
+  // Local visibility only. Unmatched controls keep their original
+  // names, values and submission order in the native form.
+  const bins=document.querySelector('#stockroom .bin-search');
+  if (bins) {
+    const input=bins.querySelector('[type=search]'),filled=bins.querySelector('[type=checkbox]');
+    const groups=Array.from(input.form.querySelectorAll('.stock-bin'),group=>({
+      group,open:group.open,rows:Array.from(group.querySelectorAll('.stock-grid [id]'),row=>({
+        row,hay:row.firstElementChild.textContent.toLowerCase(),fields:row.querySelectorAll('input')
+      }))
+    }));
+    let narrowed=false;
+    function reveal() {
+      const needle=input.value.trim().toLowerCase(),filter=!!needle||filled.checked;
+      let shown=0;
+      for (const entry of groups) {
+        const {group,rows}=entry;
+        if (!narrowed) entry.open=group.open;
+        const before=shown;
+        for (const {row,fields,hay} of rows) {
+          row.hidden=!hay.includes(needle)||(filled.checked&&![...fields].some(e=>e.value));
+          if (!row.hidden) shown++;
+        }
+        group.hidden=before===shown;
+        group.open=filter?!group.hidden:entry.open;
+      }
+      narrowed=filter;
+      bins.querySelector('output').textContent=shown;
+    }
+    bins.hidden=false;
+    input.addEventListener('input',reveal);filled.addEventListener('change',reveal);
+    input.addEventListener('keydown',e=>{
+      if (e.key==='Enter') {
+        e.preventDefault();
+        input.form.querySelector('.stock-bin:not([hidden]) .stock-grid [id]:not([hidden]) input')?.focus();
+      }
+    });
+    input.form.addEventListener('invalid',e=>{
+      const bin=e.target.closest('.stock-bin');
+      if (bin) {input.value='';filled.checked=false;reveal();bin.open=true;}
+    },true);
+    reveal();
+  }
+  // The native comparison list is the source of coordinates and links.
+  // A projected point and the corresponding price line share focus.
+  const field=document.querySelector('#board .market-plane canvas');
+  if (field && field.getContext('2d')) {
+    const ctx=field.getContext('2d'),root=field.closest('#board');
+    const detail=root.querySelector('.market-plane output');
+    const pts=Array.from(root.querySelectorAll('.market-lines li[data-x]'),row=>({
+      row,x:+row.dataset.x,y:+row.dataset.y,z:+row.dataset.family,
+      dye:getComputedStyle(row).getPropertyValue('--dye').trim()||'#238477'
+    }));
+    const lines=new Map();
+    for (const p of pts) {
+      const id=p.row.dataset.set;
+      if (!id) continue;
+      if (!lines.has(id)) lines.set(id,[]);
+      lines.get(id).push(p);
+    }
+    for (const track of lines.values()) track.sort((a,b)=>+a.row.dataset.grade-Number(b.row.dataset.grade));
+    const still=matchMedia('(prefers-reduced-motion: reduce)');
+    const maxX=Math.max(1,...pts.map(p=>p.x)),maxY=Math.max(1,...pts.map(p=>p.y));
+    const minY=Math.min(0,...pts.map(p=>p.y));
+    let w=0,h=0,active,request=0,shift=0,focus=0,fade=still.matches?1:0;
+    const lift=t=>Math.sign(t)*Math.sqrt(Math.abs(t));
+    const span=lift(maxY)-lift(minY);
+    const deep=lines.size>0;
+    const dx=()=>deep?Math.min(29,w*.038)+shift:0;
+    const dy=()=>deep?Math.min(9,h*.025):0;
+    const point=(x,y,z)=>[45+(w-87-4*dx())*lift(x)/lift(maxX)+dx()*z,
+        h-40-(h-83-4*dy())*(lift(y)-lift(minY))/span-z*dy()];
+    function line(x,y,X,Y) {
+      ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(X,Y);ctx.stroke();
+    }
+    function paint() {
+      request=0;
+      shift=still.matches?0:shift+(focus-shift)*.18;
+      fade=still.matches?1:Math.min(1,fade+.065);
+      const color=getComputedStyle(root).color;
+      ctx.clearRect(0,0,w,h);
+      ctx.strokeStyle=color;ctx.fillStyle=color;
+      ctx.font='12px system-ui,sans-serif';ctx.textAlign='left';
+      ctx.globalAlpha=.9;ctx.fillText(field.dataset.y,5,17);
+      const end=point(maxX,0,0)[0];
+      ctx.textAlign='right';ctx.fillText(field.dataset.x,w-25,h-4);
+      for (let i=0;i<=4;i++) {
+        const tick=lift(minY)+span*i/4,n=Math.round(tick*Math.abs(tick));
+        const [x,y]=point(0,n,0);
+        ctx.globalAlpha=.72;ctx.fillText(n,x-6,y+4);
+        ctx.globalAlpha=.13;line(x,y,end,y);
+        if (deep) {
+          line(end,y,end+dx()*4,y-dy()*4);
+          ctx.globalAlpha=.045;line(end+dx()*4,y-dy()*4,x+dx()*4,y-dy()*4);
+        }
+        const q=Math.round(maxX*i*i/16),r=point(q,minY,0)[0];
+        ctx.textAlign='center';ctx.globalAlpha=.7;ctx.fillText(q,r,h-20);
+        ctx.textAlign='right';ctx.globalAlpha=.07;line(r,h-40,r,39+4*dy());
+        if (deep) {
+          line(r,h-40,r+4*dx(),h-40-4*dy());
+          line(r+4*dx(),h-40-4*dy(),r+4*dx(),40);
+        }
+      }
+      const zero=point(0,0,0)[1];
+      ctx.globalAlpha=.38;line(45,zero,end,zero);
+      for (const p of pts) {
+        const depth=p.row.dataset.grade ? +p.row.dataset.grade-1 : 0;
+        [p.left,p.top]=point(p.x,p.y,depth);
+        p.top=zero+(p.top-zero)*(1-(1-fade)**3);
+      }
+      for (const track of lines.values()) {
+        const focusLine=track.includes(active);
+        ctx.globalAlpha=(focusLine ? .93 : .24)*fade;
+        ctx.lineWidth=focusLine?2.2:1;
+        ctx.strokeStyle=track[0].dye;
+        ctx.beginPath();ctx.moveTo(track[0].left,track[0].top);
+        for (let i=1;i<track.length;i++) {
+          const a=track[i-1],b=track[i];
+          const mid=(a.left+b.left)/2;
+          ctx.bezierCurveTo(mid,a.top,mid,b.top,b.left,b.top);
+        }
+        ctx.stroke();
+      }
+      ctx.lineWidth=1;
+      for (const p of pts) {
+        const r=p===active?5.3:3.0+.16*(p.z-2.5);
+        ctx.globalAlpha=p===active ? .99 : .69*fade;
+        ctx.fillStyle=p.dye;
+        ctx.beginPath();ctx.arc(p.left,p.top,r,0,Math.PI*2);ctx.fill();
+      }
+      if (active) {
+        const {left:x,top:y,dye}=active;
+        ctx.globalAlpha=.67;ctx.strokeStyle=dye;ctx.setLineDash([3,4]);
+        const [baseX,baseY]=point(active.x,active.y,0);
+        line(45,baseY,baseX,baseY);line(baseX,baseY,baseX,h-40);
+        line(baseX,baseY,x,y);ctx.setLineDash([]);
+        if (active.row.dataset.grade) {
+          ctx.globalAlpha=.98;
+          ctx.textAlign='right';
+          ctx.fillText('★ '+active.row.dataset.grade,w-12,17);
+        }
+        ctx.globalAlpha=1;ctx.beginPath();ctx.arc(x,y,9,0,Math.PI*2);ctx.stroke();
+        const label=active.row.firstElementChild.textContent;
+        ctx.font='600 13px system-ui,sans-serif';
+        const left=x>w/2;
+        const anchor=left?x-15:x+15;
+        ctx.textAlign=left?'right':'left';
+        ctx.fillStyle=color;
+        const top=Math.max(34,y-9);
+        ctx.strokeStyle=getComputedStyle(root).getPropertyValue('--efu-card-bg').trim()||'#fff';
+        ctx.lineWidth=3.5;ctx.lineJoin='round';
+        ctx.strokeText(label,anchor,top,left?x-31:w-anchor-6);ctx.lineWidth=1;
+        ctx.fillText(label,anchor,top,left?x-31:w-anchor-6);
+        ctx.fillStyle=dye;ctx.beginPath();ctx.arc(x,y,5,0,Math.PI*2);ctx.fill();
+      }
+      if (fade<1 || (!still.matches && Math.abs(shift-focus)>.01)) draw();
+    }
+    function draw() {if (!request) request=requestAnimationFrame(paint);}
+    function show(p) {
+      if (active!==p) {
+        if (active) active.row.classList.remove('focused');
+        active=p;
+        p.row.classList.add('focused');
+        detail.replaceChildren(...Array.from(p.row.children,e=>e.cloneNode(true)));
+      }
+      draw();
+    }
+    function nearest(e) {
+      const bounds=field.getBoundingClientRect();
+      const x=e.clientX-bounds.left,y=e.clientY-bounds.top;
+      focus=(x/w-.5)*6;
+      let best=Infinity,match=pts[0];
+      for (const p of pts) {
+        const d=(p.left-x)**2+(p.top-y)**2;
+        if (d<best) {best=d;match=p;}
+      }
+      if (best<42**2) show(match);
+      else draw();
+    }
+    function size() {
+      const ratio=Math.min(devicePixelRatio,2);
+      w=field.clientWidth;h=field.clientHeight;
+      field.width=w*ratio;field.height=h*ratio;
+      ctx.setTransform(ratio,0,0,ratio,0,0);draw();
+    }
+    if (pts.length) {
+      field.hidden=detail.hidden=false;
+      new ResizeObserver(size).observe(field);size();show(pts[0]);
+      field.addEventListener('pointermove',e=>{if (e.pointerType==='mouse') nearest(e);});
+      field.addEventListener('click',nearest);
+      field.addEventListener('pointerleave',()=>{focus=0;draw();});
+      for (const p of pts) {
+        p.row.addEventListener('pointermove',e=>{if (e.pointerType==='mouse') show(p);});
+        p.row.addEventListener('focusin',()=>show(p));
+      }
     }
   }
   const deck=document.querySelector('.map-deck');

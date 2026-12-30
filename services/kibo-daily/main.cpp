@@ -195,7 +195,7 @@ public:
         if (counts_.size() >= maxPeers_ && !counts_.contains(id)) return false;
         auto& b = counts_[id];
         if (req.path.starts_with("/icons/") && req.method != "POST") return ++b.icons <= 720;
-        if (req.path=="/atlas/placement" && req.method=="POST") return ++b.previews<=60;
+        if ((req.path=="/atlas/placement" || req.path=="/atlas/trade") && req.method=="POST") return ++b.previews<=60;
         return req.method == "POST" ? ++b.writes <= 60 : ++b.reads <= 180;
     }
 };
@@ -307,7 +307,7 @@ int Run() {
         } else if (req.path == "/v1/daily" || req.path == "/v1/stats") {
             res.status = 410;
             res.set_header("Cache-Control", "no-store");
-        } else if (req.method=="POST" && req.target=="/atlas/placement") {
+        } else if (req.method=="POST" && (req.target=="/atlas/placement" || req.target=="/atlas/trade")) {
             // Stateless preview only. It has no database or upload path.
             if (req.has_header("Sec-Fetch-Site") && req.get_header_value("Sec-Fetch-Site")!="same-origin")
                 res.status=403;
@@ -441,7 +441,8 @@ int Run() {
     };
     server.Get("/notices",noticePage);
     const auto atlasPage=[&](const Request& req, Response& res) {
-        if (req.method=="POST" && req.params.size()>64) throw InvalidRequest{};
+        bool trading=req.method=="POST" && req.target=="/atlas/trade";
+        if (req.method=="POST" && req.params.size()>(trading?1450u:64u)) throw InvalidRequest{};
         auto params = req.params;
         web::explore::Choice survey;
         if (req.get_param_value("book")=="map") {
@@ -475,7 +476,12 @@ int Run() {
                 (req.has_param("entry") && (survey.layer!="kibo" && survey.layer!="item" && survey.layer!="egg" && survey.layer!="place"))) throw InvalidRequest{};
         }
         web::planner::Model plan;
-        if (req.method=="POST") {
+        if (trading) {
+            if (req.get_param_value("book")!="tools" || req.get_param_value("calc")!="sell" ||
+                !req.has_param("desk") || !req.has_param("realm") || !req.has_param("asof") ||
+                req.body.size()>128*1024) throw InvalidRequest{};
+            plan.privateStock=true;
+        } else if (req.method=="POST") {
             if (req.target!="/atlas/placement" || req.get_param_value("book")!="tools" ||
                 req.get_param_value("calc")!="staff" || req.body.size()>128*1024) throw InvalidRequest{};
             auto form=std::make_shared<web::station::Entry>();
@@ -498,7 +504,7 @@ int Run() {
                     int id=ParseNumber(key.substr(3),1,999999999);
                     if (key!="ask"+std::to_string(id) || params.count(key)!=1) throw InvalidRequest{};
                     if (!text.empty()) {
-                        if (plan.prices.size()>=32) throw InvalidRequest{};
+                        if (plan.prices.size()>=(trading?700u:32u)) throw InvalidRequest{};
                         plan.prices.emplace(id,ParseNumber(text,1,10000000));
                     }
                     it=params.erase(it);
@@ -511,9 +517,9 @@ int Run() {
                     const int id=ParseNumber(key.substr(3),1,999999999);
                     if (key!="bag"+std::to_string(id) || params.count(key)!=1) throw InvalidRequest{};
                     if (!text.empty()) {
-                        const int amount=ParseNumber(text,0,plan.mode=="hatch"?10000:100000000);
+                        const int amount=ParseNumber(text,0,trading?1000000:plan.mode=="hatch"?10000:100000000);
                         if (amount) plan.stock.emplace(id,amount);
-                        if (plan.stock.size()>(plan.mode=="sell"?64u:plan.mode=="train"?160u:plan.mode=="make"?80u:plan.mode=="tech"?256u:512u)) throw InvalidRequest{};
+                        if (plan.stock.size()>(trading?700u:plan.mode=="sell"?64u:plan.mode=="train"?160u:plan.mode=="make"?80u:plan.mode=="tech"?256u:512u)) throw InvalidRequest{};
                     }
                     it=params.erase(it);
                 }
@@ -534,6 +540,12 @@ int Run() {
                 plan.calculated=true;
                 params.erase(input.key);
             }
+            if (trading && params.count("pickmethod")) {
+                if (params.count("pickmethod")!=1) throw InvalidRequest{};
+                plan.values[23]=ParseNumber(req.get_param_value("pickmethod"),1,5);
+                params.erase("pickmethod");
+            }
+            if (trading && (plan.values[17]<2 || !plan.values[15] || !plan.values[16] || plan.values[14]==3)) throw InvalidRequest{};
             if (plan.mode=="sell" && ((!plan.prices.empty() && (!plan.values[15] || !plan.values[16])) ||
                 (plan.values[16] && !web::sources::ValidDay(plan.values[16])))) throw InvalidRequest{};
             if (plan.mode=="staff" && (!web::station::Species(plan.values[2]) ||
@@ -689,7 +701,7 @@ int Run() {
                 (v[16] && v[16]!=web::exchange::SaleDay(f.region,now))) {
                 // Do not carry the old prices into pagination, language switches or the form.
                 auto clean=web::planner::Initial(web::planner::market);
-                for (int i:{0,1,6,7,9,12,15,16}) clean[i]=v[i];
+                for (int i:{0,1,6,7,9,12,15,16,17}) clean[i]=v[i];
                 v=clean;
                 plan.prices.clear();
                 plan.stock.clear();
@@ -716,6 +728,7 @@ int Run() {
     };
     server.Get("/atlas",atlasPage);
     server.Post("/atlas/placement",atlasPage);
+    server.Post("/atlas/trade",atlasPage);
     server.Get("/v2/notices",noticePage);
     auto dashboard = [&](const Request& req, Response& res) {
         const bool page = req.path != "/v2/stats";

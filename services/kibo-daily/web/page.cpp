@@ -7,6 +7,7 @@
 #include "eggs.hpp"
 #include "styles.hpp"
 #include "directory.hpp"
+#include "atlas_joint.hpp"
 #include "atlas_sources_match.hpp"
 #include "atlas_explore_path.hpp"
 #include "symbols.hpp"
@@ -443,15 +444,16 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
         url+="&amp;calc="+Encode(f.plan.mode);
         const auto inputs=web::planner::Fields(f.plan.mode);
         if (f.plan.calculated) for (std::size_t i=0;i<inputs.size();++i) {
+            if (f.plan.privateStock && i!=17) continue;
             if (i && (f.plan.mode=="squad" || f.plan.mode=="duel" || f.plan.mode=="mount" || f.plan.mode=="sell" || f.plan.mode=="make" || f.plan.mode=="tech" ||
                       f.plan.mode=="catch" || f.plan.mode=="rates" || f.plan.mode=="grow" || f.plan.mode=="breed" ||
                       f.plan.mode=="elements" || f.plan.mode=="shops" || f.plan.mode=="routine" || f.plan.mode=="staff" || f.plan.mode=="iv") &&
                 inputs[i].initial==f.plan.values[i]) continue;
             url+="&amp;"s+inputs[i].key+"="+web::planner::Display(inputs[i],f.plan.values[i]);
         }
-        if (f.plan.mode=="hatch" || f.plan.mode=="sell" || f.plan.mode=="train" || f.plan.mode=="make" || f.plan.mode=="tech") for (auto [id,count]:f.plan.stock)
+        if (!f.plan.privateStock && (f.plan.mode=="hatch" || f.plan.mode=="sell" || f.plan.mode=="train" || f.plan.mode=="make" || f.plan.mode=="tech")) for (auto [id,count]:f.plan.stock)
             url+="&amp;bag"+to_string(id)+"="+to_string(count);
-        if (f.plan.mode=="sell") for (auto [id,count]:f.plan.prices)
+        if (!f.plan.privateStock && f.plan.mode=="sell") for (auto [id,count]:f.plan.prices)
             url+="&amp;ask"+to_string(id)+"="+to_string(count);
     }
     if (keep && book==f.book && book=="sources") {
@@ -488,7 +490,7 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
     if (keep && !f.q.empty()) url += "&amp;q=" + Encode(f.q);
     if (keep && f.page > 1) url += "&amp;page=" + to_string(f.page);
     if (keep && book==f.book && book=="tools" && f.plan.mode=="shops") return url+"#shops";
-    if (keep && book==f.book && book=="tools" && f.plan.mode=="sell") return url+"#quotes";
+    if (keep && book==f.book && book=="tools" && f.plan.mode=="sell") return url+(f.plan.values[17]>=2?"#joint":f.plan.values[17]==1?"#board":"#quotes");
     return url + (id || (keep && !f.reference.empty()) ? "#entries" : "#view");
 }
 

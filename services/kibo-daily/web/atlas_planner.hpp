@@ -104,7 +104,10 @@ inline constexpr std::array market{
     Input{"family",0,0,999999999},Input{"sort",0,0,5},Input{"only",0,0,4},
     Input{"uses",0,0,999999999},Input{"quota",0,0,999999999},Input{"minutes",0,0,525600},
     Input{"factory",0,0,999999999},Input{"income",0,0,999999999},
-    Input{"quote",0,0,3},Input{"realm",0,0,3},Input{"asof",0,0,20991231}
+    Input{"quote",0,0,3},Input{"realm",0,0,3},Input{"asof",0,0,20991231},
+    Input{"desk",0,0,4},Input{"already",0,0,999999999},Input{"pieces",0,0,100000000},
+    Input{"retain",0,0,100},Input{"quality",0,0,5},Input{"unprocessed",0,0,1},Input{"method",0,0,5},
+    Input{"duration",1,1,7},Input{"weekend",0,0,1}
 };
 inline constexpr std::array mounts{
     Input{"ride",0,0,599999},Input{"other",0,0,599999},Input{"move",0,0,999},
@@ -165,6 +168,7 @@ struct Model {
     std::map<int,int> stock;
     std::shared_ptr<const station::Entry> staff{};
     std::map<int,int> prices{};
+    bool privateStock{};
 };
 inline constexpr Values Initial(Inputs fields=budget) {
     Values result{};
