@@ -1,5 +1,6 @@
 #pragma once
 #include "atlas_fieldnotes.hpp"
+#include "atlas_client.hpp"
 #include <algorithm>
 #include <set>
 
@@ -88,12 +89,14 @@ inline bool Add(Guide& g,Sheet s);
 #include "atlas_walk_read.inc"
 #include "atlas_regions_read.inc"
 #include "atlas_soul_read.inc"
+#include "atlas_client_read.inc"
 inline bool Candidate(View host,View path) {
     if (!SafePath(host,path)) return false;
     auto* site=Find(host);if (!site) return false;
     Page p{Text(path),{},{},0};if (!Classify(*site,p)) return false;
     View language;
     auto key=Subject(*site,path,language);
+    if (client::Known(host,path)) return true;
     if (host=="kibosoku") return One(key,{"archives/cv-list","archives/reroll-guide",
         "archives/gentei-gacha-muka-kin-shisan","archives/limited-gacha-tenjou-hikitsugi"});
     if (host=="gamerch") return Number(key)>0 && key!="1036686";
@@ -380,6 +383,7 @@ inline Guide Parse(View host,View path,View raw) {
     if (LevelPage(host,path)) return LevelTable(raw.substr(0,raw.find("</main>")),name);
     for (auto end:{"</main>","</article>","<footer","id=\"comments\"","id=\"comment\"","id=\"comment-list\"","class=\"comments-area"})
         raw=raw.substr(0,raw.find(end));
+    if (client::Known(host,path)) return Specs(host,raw);
     if (host=="ale" && SpiritPage(subject)) return SpiritTable(raw);
     if (host=="azupuro" && ArenaPath(subject)) return ArenaData(subject,raw);
     const bool jp=lang=="ja";

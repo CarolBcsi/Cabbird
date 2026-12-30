@@ -7,6 +7,8 @@
         static constexpr TaskRoute routes[]{
             {"ale","characters","hero","squad"},
             {"ale","characters/early-game","hero","team"},
+            {"ale","damage-formula","strike","fit"},
+            {"ale","dungeons","stage","strike"},
             {"ale","farm","home","staff"},
             {"ale","farm/kibo-food","food","work"},
             {"ale","farm/seeds","@seeds","make"},
@@ -20,10 +22,15 @@
             {"ale","guides/farm-skills","talent","staff"},
             {"ale","guides/genes","breed","factor"},
             {"ale","guides/stations","staff","@facilities"},
+            {"ale","kibos","kibo","map:kibo"},
             {"ale","kibos/growth","grow","kibo"},
             {"ale","kibos/riding","mount","@saddles"},
+            {"ale","map","map","regions"},
+            {"ale","materials","item","make"},
             {"ale","materials/crafting-planner","make","item"},
             {"ale","materials/monster-materials","enemy","item"},
+            {"ale","materials/reverse-lookup","item","make"},
+            {"ale","progression/characters","train","xp"},
             {"ale","progression/equipment","gear","build"},
             {"ale","progression/spirits","soul","anima"},
             {"ale","verification/kr-official-probabilities","observe","pull"},
@@ -34,7 +41,9 @@
             {"apcodes","kibo","kibo","map:kibo"},
             {"apcodes","sigils","elements","squad"},
             {"apcodes","teams","team","squad"},
+            {"apcodes","tools/can-i-play","device","codes"},
             {"apcodes","tools/map-tools","map","field"},
+            {"apcodes","tools/pc-spec-check","device","routine"},
             {"apcodes","tools/team-builder","squad","team"},
             {"apdb","characters","hero","train"},
             {"apdb","codes","codes","routine"},
@@ -55,6 +64,7 @@
             {"azupuro","gear","gear","build"},
             {"azupuro","gear/optimize","fit","gear"},
             {"azupuro","glossary","names","tutorial"},
+            {"azupuro","history","drawlog","observe"},
             {"azupuro","homestead","home","staff"},
             {"azupuro","hunt","map:kibo","catch"},
             {"azupuro","items","item","make"},
@@ -98,6 +108,7 @@
             {"dex","map/farm","map:701001","home"},
             {"dex","map/fleece-city","map:101000","field"},
             {"dex","map/sprout-valley","map:100000","field"},
+            {"dex","news/azur-promilia-pre-download-system-requirements","device:2","routine"},
             {"dex","tools/team-builder","squad","team"},
             {"ennead","anima","soul","anima"},
             {"ennead","characters","hero","train"},
@@ -171,6 +182,7 @@
             {"hub","characters/tushan-xiaoyu/progression","train:101010","hero:101010"},
             {"hub","cuisine","food","make"},
             {"hub","equipment","gear","build"},
+            {"hub","guides/codes","codes","routine"},
             {"hub","homestead","home","tech"},
             {"hub","homestead/building","@facilities","tech"},
             {"hub","homestead/order","@orders","make"},
@@ -194,6 +206,24 @@
             {"huginn","rotation","strike:1","squad"},
             {"huginn","teams","team","squad"},
             {"huginn","types","elements","kibo"},
+            {"kibosoku","characters","hero","train"},
+            {"kibosoku","kibo","kibo","grow"},
+            {"meta","builder","squad","team"},
+            {"meta","characters","hero","train"},
+            {"meta","coupons","codes","routine"},
+            {"meta","guides/accessory-sets","gear","fit"},
+            {"meta","guides/bosses","enemy","strike"},
+            {"meta","guides/daily","routine","shops"},
+            {"meta","guides/element-chart","elements","squad"},
+            {"meta","guides/equipment","gear","fit"},
+            {"meta","guides/items","item","make"},
+            {"meta","guides/material-calculator","train","make"},
+            {"meta","guides/mounts","mount","@saddles"},
+            {"meta","guides/observe-calculator","pull","observe"},
+            {"meta","guides/pc-guide","device:3","routine"},
+            {"meta","guides/soulessences","soul","anima"},
+            {"meta","kibos","kibo","grow"},
+            {"meta","map","map:kr","field"},
             {"nod","map","map","field"},
             {"nod","mechanics/kibo-guide-catch","catch","rates"},
             {"nod","mechanics/kibo-guide-comprehension","iv","grow"},
@@ -210,6 +240,7 @@
             {"piglife","kibo","kibo","grow"},
             {"piglife","places","map","field"},
             {"piglife","pools","observe","pull"},
+            {"piglife","spirits","soul","anima"},
             {"tools","ascension-calculator","train","xp"},
             {"tools","best-kibo-for","work","staff"},
             {"tools","characters","hero","train"},
@@ -238,6 +269,7 @@
             {"wiki","kibo","kibo","grow"},
             {"wiki","map","map","field"},
             {"wiki","plan","train","grow"},
+            {"wiki","spirits","soul","anima"},
             {"wiki","stages","stage","strike"},
             {"wiki","world","map","field"},
             {"yuan","characters","hero","train"},
@@ -266,6 +298,7 @@
             {"yuan","systems/kibo-level","grow","iv"},
             {"yuan","systems/lingzi","soul","anima"},
             {"yuan","systems/lingzi-level","soul","anima"},
+            {"yuan","systems/servers","device:4","codes"},
             {"yuan","systems/stargift","blessing","train"},
         };
         string_view languageKey;
@@ -279,6 +312,9 @@
     string TaskHeading(string_view target) const {
         auto field=target.substr(0,target.find(':'));
         if (field.starts_with('@')) if (auto* section=readings::ShelfByKey(field.substr(1))) return ShelfTitle(*section);
+        if (field=="device") return ClientTitle();
+        if (field=="regions") return RegionTitle();
+        if (field=="drawlog") return ReviewTitle();
         if (field=="names") return LookupTitle();
         if (field=="iv") return VitalTitle();
         if (field=="grow") return GrowTitle();

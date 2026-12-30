@@ -3009,6 +3009,35 @@ R"atlas(
 #regions .travel-rewards li p{margin:.25rem 0;font-size:.9em}
 #post #regions .tool-form fieldset>div{grid-template-columns:repeat(auto-fit,minmax(min(10rem,100%),1fr))}
 @media(max-width:500px){#regions .travel-group li>div:first-child{max-width:3rem}#regions .travel-rewards li div{font-size:.93em}#regions .travel-group li{gap:.2rem .42rem}}
+)atlas"
+R"atlas(
+#device,#compatibility{scroll-margin-top:5rem}
+#device h3{margin:.3em 0}
+#device .client-report{padding:.65em 0}
+#device .client-report p{margin:.5em 0;line-height:1.65}
+#device .client-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(17rem,100%),1fr));column-gap:1.4rem}
+#device .client-list div{border-top:1px solid #87a6b95c;padding:.75rem 0}
+#device .client-list dt{font-weight:700;font-size:.95em}
+#device .client-list dd{margin:0;line-height:1.6;font-variant-numeric:tabular-nums}
+#device .client-list dd small{display:block;font-size:.95em;margin-top:.25em}
+#body-wrap #post #device .atlas-links{gap:.45em 1.1em;margin:.35rem 0}
+#body-wrap #post #device .atlas-links a{padding:.54em 0;line-height:1.6;min-height:40px}
+#body-wrap #post #device .atlas-links a[aria-current]{color:var(--accent-ink);box-shadow:inset 0 -2px currentColor}
+#body-wrap #post #device .client-report{isolation:isolate;position:relative;margin-block:.65rem;overflow:hidden;padding:1.1em 0 .5em}
+#device .client-report:before{content:"";position:absolute;z-index:-1;inset:0 0 auto auto;height:12rem;width:min(96%,44rem);background:var(--valley,var(--winter)) center 38% /cover no-repeat;opacity:.68;mask-image:radial-gradient(ellipse 90% 75% at 100% 27%,black 15%,transparent 89%)}
+#device .client-report:has(.client-result):before{background-image:var(--city,var(--winter))}
+#body-wrap #post #device .client-report h3{margin:.2em 0}
+#body-wrap #post #device .client-list{margin-top:1.1rem}
+#body-wrap #post #device .client-list dd{overflow-wrap:anywhere}
+#body-wrap #post #device .client-report [data-match="1"] strong{color:light-dark(#9a321d,#ffcda7)}
+#body-wrap #post #device .client-report :is([data-match="2"],[data-match="3"]) strong{color:var(--accent-ink)}
+@media(max-width:610px){#device .client-report:before{height:8rem;width:73%;opacity:.47;mask-image:radial-gradient(ellipse 80% 70% at 100% 32%,black 0%,transparent 93%)}}
+@media(prefers-reduced-motion:no-preference){#device .client-report:before{transition:transform .9s ease-out}#device .client-report:hover:before{transform:translateX(-.25em) scale(1.045)}}
+#device .client-result{font-size:1.08em}
+#post #device .tool-form fieldset>div{grid-template-columns:repeat(auto-fit,minmax(min(16rem,100%),1fr))}
+#post #device .tool-form fieldset>p{margin:0 0 .5em;line-height:1.6;font-size:.95em}
+#post #device .tool-form select{max-width:100%;text-overflow:ellipsis}
+@media print{#device .tool-form,#device nav{display:none}#compatibility{break-inside:avoid}}
 )atlas";
 inline constexpr std::string_view atlasStyle{atlasStyleBytes,sizeof(atlasStyleBytes)-1};
 

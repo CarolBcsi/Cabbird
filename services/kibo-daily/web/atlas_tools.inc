@@ -154,6 +154,7 @@
 #include "atlas_names_view.inc"
 #include "atlas_walk_view.inc"
 #include "atlas_regions_view.inc"
+#include "atlas_client_view.inc"
     string ToolNav() const {
         return "<nav class=\"atlas-links tool-nav\">"+
             Choice(NamesURL(),LookupTitle(),f.plan.mode=="names")+
@@ -185,11 +186,13 @@
             Choice(ToolAddress("mount"),RidingTitle(),f.plan.mode=="mount")+
             Choice(ToolAddress("sell"),SaleTitle(),f.plan.mode=="sell")+
             Choice(ToolAddress("shops"),ShopTitle(),f.plan.mode=="shops")+
+            Choice(ToolAddress("device"),ClientTitle(),f.plan.mode=="device")+
             Choice(MapTarget(),Label("map"),false)+Choice(AtlasUrl(f,"study"),Label("study"),false)+
             Choice(AtlasUrl(f,"work"),Label("work"),false)+"</nav>";
     }
     string Tools() const {return ToolNav()+ToolContent();}
     string ToolContent() const {
+        if (f.plan.mode=="device") return ClientDesk();
         if (f.plan.mode=="regions") return RegionDesk();
         if (f.plan.mode=="eggrun") return WalkDesk();
         if (f.plan.mode=="names") return NamesDesk();

@@ -44,6 +44,7 @@ inline bool Decode(Bundle& book,const Json& line,Stamp now) {
             card->day>99991231 || (g.title.empty()?(!g.sheets.empty() || !card->due || card->checked):(!card->checked || !Validate(g)))) return false;
         if (!g.title.empty() && read::LevelPage(key.first,key.second) && !read::LevelShape(g)) return false;
         if (!g.title.empty() && key.first=="azupuro" && key.second=="eggs/route/" && !read::EggShape(g)) return false;
+        if (!g.title.empty() && client::Known(key.first,key.second) && !client::Shape(client::Server(key.first),g)) return false;
         if (!g.title.empty() && key.first=="nod" && !read::FieldShape(key.second,g)) return false;
         if (!g.title.empty() && key.first=="ale" && !read::SpiritShape(g)) return false;
         if (!card->due) card->due=card->checked+86400+Jitter(key.second);
@@ -108,7 +109,7 @@ inline std::vector<Job> Pending(const Book& book,Stamp now) {
     for (std::size_t i=0;i<book.parts.size();++i) {
         auto& feed=feeds[i];
         if (feed.kind!=Kind::Map || !book.parts[i].edition || hold[feed.site]>now || Blocked(book,feed.site)>now ||
-            !One(feed.site,{"ennead","dex","hub","tools","apdb","gamerch","kibosoku","badagyeol","apcodes","azupuro","ale","nod"})) continue;
+            !One(feed.site,{"ennead","dex","hub","tools","apdb","gamerch","kibosoku","badagyeol","apcodes","azupuro","ale","nod","meta"})) continue;
         for (auto& page:book.parts[i].edition->pages) {
             if (!read::Candidate(feed.site,page.path)) continue;
             Entry key{Text(feed.site),page.path};

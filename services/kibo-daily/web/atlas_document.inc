@@ -446,6 +446,11 @@
             if (tools.book=="hero" && tools.entry) out+=Develop({tools.entry,0,0});
             if (tools.book=="kibo" && tools.entry) out+=MapLinks("kibo",tools.entry);
             out+="</nav></header>";
+            if (web::client::Known(d.source->site->key,d.source->page->path)) {
+                auto v=toolbox::Initial(toolbox::devices);
+                v[0]=web::client::Server(d.source->site->key);
+                out+="<nav class=atlas-links>"+Choice(DraftURL("device",v,"device"),ClientTitle()+" →",false)+"</nav>";
+            }
             if (d.source->site->key=="nod" && d.source->guide) out+=FieldTie(*d.source->guide);
             if (d.source->guide) out+=GuideTables(*d.source);
             if ((chapter && (tools.book!="blessing" || !d.source->guide)) || strikeLink) out+=AtlasView(tools,data).Content();
