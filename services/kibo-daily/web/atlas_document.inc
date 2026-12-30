@@ -348,6 +348,20 @@
         if (d.source && d.source->page->day) out+=" · "+DayLabel(d.source->page->day);
         if (d.source && d.source->historical) out+=" · <strong class=historical-note>"+HistoryTitle()+" · "+
             say("现版未核实","現版未核實","現行版では未確認")+"</strong>";
+        if (d.source) {
+            auto site=d.source->site->key;
+            string_view langKey;
+            auto subject=readings::Subject(*d.source->site,d.source->page->path,langKey);
+            int board=site=="apdb" && subject=="tier-list"?11:site=="tools" && subject=="tier-list"?8:
+                site=="yuan" && subject=="community/tier-list"?7:site=="ale" && subject=="characters/tier"?10:
+                site=="apcodes" && subject=="tier-list"?12:0;
+            if (board) {
+                auto dest=f;dest.book="tools";dest.reference.clear();dest.q.clear();dest.plan={};dest.plan.mode="rating";
+                dest.plan.values=toolbox::Initial(toolbox::ratingPlan);dest.plan.calculated=true;
+                dest.plan.values[0]=board;dest.plan.values[1]=board==8?9:8;
+                return out+"</p></header>"+AtlasView(dest,data).RatingDesk();
+            }
+        }
         if (d.source && d.source->site->key=="piglife") {
             auto part=web::island::Section(d.source->page->path);
             if (part) {

@@ -245,7 +245,7 @@
                     out+="</div></details>";
                 }
             }
-            if (!anima) stats+=Develop({f.entry,0,0})+Choice(ToolAddress("xp"),ExperienceName()+" →",false);
+            if (!anima) stats+=Choice(RateURL(f.entry),RatingTitle()+" →",false)+Develop({f.entry,0,0})+Choice(ToolAddress("xp"),ExperienceName()+" →",false);
             return stats+BattleJump(f.entry)+(anima ? ""s : RelatedPlans(f.entry))+"</nav>"+BattleDetails(f.entry)+out+(anima ? ""s : SourceEntity(f.entry)+PartnerNote(f.entry)+LevelsJump(false)+CharacterTraining(f.entry)+JourneyRelations("hero",f.entry));
         }
         std::vector<Card> list;

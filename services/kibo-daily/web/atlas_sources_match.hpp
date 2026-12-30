@@ -5,6 +5,7 @@
 #include "atlas_text.hpp"
 #include "atlas_sources_read.hpp"
 #include "atlas_fieldnotes.hpp"
+#include "atlas_ratings.hpp"
 
 namespace kibo::web::sources {
 
@@ -569,6 +570,21 @@ inline const Object* GuideName(const Matches& m,View label,View column={}) {
         if (auto p=label.find(mark);p!=View::npos) label=label.substr(0,p);
     return resolve(label);
 }
+// Scope cross-language names to the lists where the publisher's English
+// and Japanese versions identify the same slot. Do not apply to other sites.
+inline const Object* RatedHero(const Matches& m,View site,View name) {
+    if (name=="主人公（星臨者）" || name=="星臨者（主人公）" || name=="星臨者" ||
+        name=="星临者" || name=="Starborn") return m.Get("hero",199001);
+    if (site=="apdb") {
+        constexpr std::pair<View,View> names[]{{"藍香子","Lan Xiangzi"},{"ファリダ","Faridah"},
+            {"落清","Luo Qing"},{"シンフォリア","Symphoria"},{"韓悠々","Han Youyou"},{"リリ","Lily"},{"ミティ","Mitty"}};
+        for (auto& [label,en]:names) if (name==label) name=en;
+    }
+    Text normalized;
+    if (site=="yuan") {normalized=web::Simplified(name);name=normalized;}
+    auto* obj=GuideName(m,name,"角色");
+    return obj && obj->book=="hero"?obj:nullptr;
+}
 inline void TableIndex(Matches& m,const Directory& d) {
     if (!m.sources.guides) return;
     std::map<Text,std::pair<std::size_t,const journey::Entry*>,std::less<>> chapters;
@@ -594,7 +610,7 @@ inline void TableIndex(Matches& m,const Directory& d) {
                 item.words+=" "+SearchText(e->title);
             }
         }
-        if (!One(key,{"ennead","dex","tools","gamerch","apdb","apcodes","kibosoku","hub","azupuro","badagyeol","ale","nod","meta"})) continue;
+        if (!One(key,{"ennead","dex","tools","gamerch","apdb","apcodes","kibosoku","hub","azupuro","badagyeol","ale","nod","meta","yuan"})) continue;
         auto* g=m.sources.guides->Find(key,item.page->path);
         if (!g) continue;
         item.guide=g;
@@ -610,7 +626,8 @@ inline void TableIndex(Matches& m,const Directory& d) {
             if (label.empty() || label=="—") return;
             if (item.words.size()<65536 && seen.insert(label).second && label.find_first_not_of("0123456789 ,.%+-")!=View::npos)
                 item.words+=" "+SearchText(label);
-            auto* obj=GuideName(m,label,heading);
+            auto* obj=ratings::Find(key,item.page->path)?
+                (heading=="角色"?RatedHero(m,key,label):nullptr):GuideName(m,label,heading);
             if (!obj || !found.insert(obj).second) return;
             m.tables[{obj->book,obj->id}].emplace_back(&item,n);
             for (auto& term:obj->name)

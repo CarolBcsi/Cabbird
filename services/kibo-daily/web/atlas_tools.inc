@@ -156,6 +156,7 @@
 #include "atlas_regions_view.inc"
 #include "atlas_client_view.inc"
 #include "atlas_island_view.inc"
+#include "atlas_rating_view.inc"
     string ToolNav() const {
         return "<nav class=\"atlas-links tool-nav\">"+
             Choice(NamesURL(),LookupTitle(),f.plan.mode=="names")+
@@ -187,6 +188,7 @@
             Choice(ToolAddress("mount"),RidingTitle(),f.plan.mode=="mount")+
             Choice(ToolAddress("sell"),SaleTitle(),f.plan.mode=="sell")+
             Choice(ToolAddress("shops"),ShopTitle(),f.plan.mode=="shops")+
+            Choice(ToolAddress("rating"),RatingTitle(),f.plan.mode=="rating")+
             Choice(ToolAddress("island"),IslandTitle(),f.plan.mode=="island")+
             Choice(ToolAddress("device"),ClientTitle(),f.plan.mode=="device")+
             Choice(MapTarget(),Label("map"),false)+Choice(AtlasUrl(f,"study"),Label("study"),false)+
@@ -194,6 +196,7 @@
     }
     string Tools() const {return ToolNav()+ToolContent();}
     string ToolContent() const {
+        if (f.plan.mode=="rating") return RatingDesk();
         if (f.plan.mode=="island") return IslandDesk();
         if (f.plan.mode=="device") return ClientDesk();
         if (f.plan.mode=="regions") return RegionDesk();

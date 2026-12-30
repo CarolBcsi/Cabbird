@@ -3075,6 +3075,36 @@ R"atlas(
 #body-wrap #post #island .isle-list a{overflow-wrap:anywhere}
 @media(min-width:981px){#island .isle-list li{padding-right:.36em}}
 
+)atlas"
+R"atlas(
+#rating,#rank-board{scroll-margin-top:5rem}
+#body-wrap #post #rating .tool-form>div:first-of-type{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(17rem,100%),1fr));gap:.55em 1em}
+#post #rating .tool-form>div:last-child{margin-top:.65em}
+#post #rating .tool-form select{max-width:100%;text-overflow:ellipsis}
+#post .rank-line{display:grid;grid-template-columns:clamp(3em,8%,5em) minmax(0,1fr);align-items:stretch;border-top:1px solid var(--rule);margin:0}
+#rating .rank-line>b{display:flex;align-items:center;justify-content:center;text-align:center;font-size:1.08em;color:var(--accent-ink);background:linear-gradient(106deg,#6eb7ae16,transparent)}
+#post #rating .rank-line ul{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:.35rem 1rem;list-style:none;margin:0;padding:.65em 0 .65em .25em}
+#post #rating .rank-line li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.25em;padding:0;margin:0;min-width:0}
+#post #rating .rank-line li:before{display:none}
+#post #rating .rank-line a{display:flex;align-items:center;gap:.55em;min-height:56px;line-height:1.4;padding:.3em .15em}
+#post #rating .rank-line small{display:block;font-size:.82em;color:var(--efu-secondtext)}
+#post #rating .rank-line em{color:var(--accent-ink);padding-right:.3em;font-size:.95em;font-style:normal}
+#post #rating .rank-line .rank-pick{background:linear-gradient(97deg,#6eb7ae33,transparent)}
+#post #rating .rank-line img{width:52px;height:52px;object-fit:contain;border-radius:44% 44% 47% 47%;margin:0;flex-shrink:0}
+#post #rating .rank-line a span{min-width:0;overflow-wrap:anywhere;font-weight:650}
+#post #rating .rank-person .teammate{display:flex;gap:.5em;align-items:center}
+#post #rating .rank-person{isolation:isolate;position:relative}
+#post #rating .rank-person:before{content:"";position:absolute;inset:0 0 auto auto;width:min(85%,28rem);height:10em;z-index:-1;opacity:.4;background:var(--woods,var(--winter)) center 43%/cover;mask-image:radial-gradient(ellipse 80% 62% at 94% 18%,black,transparent)}
+#post #rating .rank-notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(256px,100%),1fr));gap:.6em 1.5em}
+#post #rating .rank-notes h4{margin:.5em 0}
+#post #rating .rank-notes p{margin:.35em 0}
+#post #rating .rank-notes details{min-width:0}
+#post #rating .rank-person dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr));padding:0;column-gap:1.5em}
+#post #rating .rank-person dl div{display:flex;align-items:center;justify-content:space-between;gap:.4em;border-bottom:1px dotted var(--rule);padding-block:.38em}
+#post #rating .rank-person dd{color:var(--accent-ink);margin:0;white-space:nowrap;font-weight:650}
+#post #rating .rank-person dt a[aria-current]{box-shadow:inset 0 -2px var(--accent-ink)}
+@media (prefers-reduced-motion:no-preference){#post #rating .rank-line a img{transition:transform .38s cubic-bezier(.2,.8,.2,1)}#post #rating .rank-line a:is(:hover,:focus-visible) img{transform:translateY(-2px) scale(1.1)}}
+@media(max-width:440px){#rating .rank-line>b{font-size:.9em}#post #rating .rank-line a{gap:.35em}#post #rating .rank-line img{width:38px;height:38px}#post #rating .rank-line em{font-size:.86em}}
 )atlas";
 inline constexpr std::string_view atlasStyle{atlasStyleBytes,sizeof(atlasStyleBytes)-1};
 

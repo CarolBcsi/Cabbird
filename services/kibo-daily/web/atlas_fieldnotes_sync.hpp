@@ -46,7 +46,11 @@ inline bool Decode(Bundle& book,const Json& line,Stamp now) {
         if (!g.title.empty() && key.first=="azupuro" && key.second=="eggs/route/" && !read::EggShape(g)) return false;
         if (!g.title.empty() && client::Known(key.first,key.second) && !client::Shape(client::Server(key.first),g)) return false;
         if (!g.title.empty() && key.first=="nod" && !read::FieldShape(key.second,g)) return false;
-        if (!g.title.empty() && key.first=="ale" && !read::SpiritShape(g)) return false;
+        if (!g.title.empty()) {
+            if (auto* src=ratings::Find(key.first,key.second)) {
+                if (!ratings::Valid(*src,g)) return false;
+            } else if (key.first=="ale" && !read::SpiritShape(g)) return false;
+        }
         if (!card->due) card->due=card->checked+86400+Jitter(key.second);
         auto it=book.cards.find(key);
         if (it!=book.cards.end() && it->second->checked>card->checked) return false;
@@ -109,7 +113,7 @@ inline std::vector<Job> Pending(const Book& book,Stamp now) {
     for (std::size_t i=0;i<book.parts.size();++i) {
         auto& feed=feeds[i];
         if (feed.kind!=Kind::Map || !book.parts[i].edition || hold[feed.site]>now || Blocked(book,feed.site)>now ||
-            !One(feed.site,{"ennead","dex","hub","tools","apdb","gamerch","kibosoku","badagyeol","apcodes","azupuro","ale","nod","meta"})) continue;
+            !One(feed.site,{"ennead","dex","hub","tools","apdb","gamerch","kibosoku","badagyeol","apcodes","azupuro","ale","nod","meta","yuan"})) continue;
         for (auto& page:book.parts[i].edition->pages) {
             if (!read::Candidate(feed.site,page.path)) continue;
             Entry key{Text(feed.site),page.path};
@@ -158,7 +162,7 @@ inline bool Apply(Bundle& book,const Job& job,const Response& r,Stamp now) {
         auto g=read::Parse(site,path,r.body);
         if (g.sheets.empty() || (old && old->checked && (g.Rows()*2<old->guide.Rows() ||
             g.sheets.size()*2<old->guide.sheets.size()))) return fail();
-        if (site=="nod" && old && old->checked && g.Rows()<old->guide.Rows()) return fail();
+        if ((site=="nod" || ratings::Find(site,path)) && old && old->checked && g.Rows()<old->guide.Rows()) return fail();
         if ((site=="ale" || site=="nod" || read::LevelPage(site,path)) && old && old->checked) {
             if (g.title!=old->guide.title) return fail();
             for (auto& previous:old->guide.sheets)
