@@ -140,6 +140,9 @@
             if (k==library::Item || k==library::Gear) {
                 if (k==library::Item) if (auto trade=SaleFrom(id);!trade.empty()) out+="<nav class=atlas-links>"+trade+"</nav>";
                 if (auto trial=StrikeLink(k==library::Gear?"gear":"item",id);!trial.empty()) out+="<nav class=atlas-links>"+trial+"</nav>";
+                if (k==library::Gear) out+=BlueprintFrom(id);
+                if (k==library::Item && id>=1600031 && id<=1600035)
+                    out+="<nav class=atlas-links>"+TideLink(id)+"</nav>";
                 if (k==library::Item) out+=DropSources(id);
                 out+=Workshop(k,id,*row,which);
                 out+=JourneyRelations(key,id,row->name);

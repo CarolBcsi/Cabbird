@@ -254,6 +254,14 @@
             "<nav class=atlas-links>"+Attribution(journey::ReadLink(i,r),Publisher(i)+"")+
             (meal?Choice(TravelLink(other,*meal),Publisher(other)+" · "+say("对照","對照","比較"),false):""s)+
             "<small>"+string(source.locale)+" · "+Day(std::chrono::floor<std::chrono::days>(checked))+" UTC</small></nav>";
+        if (isStage && (r.slug=="hammer-and-temper" || r.key=="千锤百炼" || r.key=="千錘百鍊" || r.key=="千錘百錬")) {
+            int maxTier=r.key.starts_with("rank-1030") && r.key.back()>='1' && r.key.back()<='6'?r.key.back()-'0':6;
+            int item=1600031;
+            for (auto& reward:r.details) if (reward.section=="@loot" && reward.id>=1600031 && reward.id<=1600035) {
+                item=reward.id;break;
+            }
+            out+="<nav class=atlas-links>"+TideLink(item,maxTier)+"</nav>";
+        }
         if ((i==journey::FoodCN || i==journey::FoodBW || i==journey::Routes || i==journey::EstateCN) && lang==1)
             out+="<small>來源為簡中，繁體轉寫</small>";
         if (journey::GoodsSource(i) && r.title!=ArticleName(i,r)) out+="<small>"+Escape(r.title)+"</small>";

@@ -23,6 +23,8 @@
             {"ale","guides/exploration","map","field"},
             {"ale","guides/farm-skills","talent","staff"},
             {"ale","guides/genes","breed","factor"},
+            {"ale","guides/ingots","make","delivery"},
+            {"ale","guides/particle-exchange","particles","make"},
             {"ale","guides/stations","staff","@facilities"},
             {"ale","kibos","kibo","map:kibo"},
             {"ale","kibos/capture/success-rate","verify:1","catch"},
@@ -45,6 +47,7 @@
             {"apcodes","codes","codes","routine"},
             {"apcodes","codes/changelog","codes","routine"},
             {"apcodes","kibo","kibo","map:kibo"},
+            {"apcodes","reroll","start","observe"},
             {"apcodes","sigils","elements","squad"},
             {"apcodes","teams","team","squad"},
             {"apcodes","tools/can-i-play","device","codes"},
@@ -329,6 +332,11 @@
         if (field=="roster") return FarmTitle();
         if (field=="delivery") return DeliveryTitle();
         if (field=="verify") return VerifyTitle();
+        if (field=="particles") return ParticleTitle();
+        if (field=="weave") return WeaveTitle();
+        if (field=="heal") return HealTitle();
+        if (field=="runs") return TideTitle();
+        if (field=="start") return StartTitle();
         if (field=="names") return LookupTitle();
         if (field=="iv") return VitalTitle();
         if (field=="grow") return GrowTitle();

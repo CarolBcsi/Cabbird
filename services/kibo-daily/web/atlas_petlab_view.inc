@@ -62,6 +62,8 @@
             text+=Choice(PetStudyURL(pet.id,!breeding),breeding?GrowTitle():BreedTitle(),false);
         auto wild=TopicFilter(f,3),hatch=TopicFilter(f,-5);
         wild.species=hatch.species=pet.id;
+        if (pet.id==500003 || pet.id==500004 || pet.id==500093 || pet.id==500047)
+            text+=Choice(ToolAddress("heal"),HealTitle(),false);
         return text+VitalJump(pet.id)+Choice(Url(wild,"view"),say("野外日报","野外日報","フィールド日報"),false)+
             Choice(Url(hatch,"view"),say("孵化实测","孵化實測","孵化集計"),false)+"</nav></div></header>";
     }

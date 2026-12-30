@@ -1,6 +1,7 @@
 #pragma once
 
 #include "atlas_station.hpp"
+#include "atlas_weave.hpp"
 #include "atlas_tiers.hpp"
 #include "atlas_farmplan.hpp"
 #include "atlas_observation.hpp"
@@ -191,6 +192,26 @@ inline constexpr std::array verification{
     Input{"sflat",0,0,9999999},Input{"srate",0,0,10000,true},Input{"splus",0,0,9999999},Input{"sobserved",-1,0,999999999},Input{"sdef",-1,0,1000000,true},
     Input{"negativea",0,0,1},Input{"negativeb",0,0,1}
 };
+inline constexpr std::array particlePlan{
+    Input{"target",700,700,708},Input{"need",10,1,1000000},Input{"usefirst",0,0,708},
+    Input{"own0",0,0,1000000},Input{"own1",0,0,1000000},Input{"own2",0,0,1000000},Input{"own3",0,0,1000000},Input{"own4",0,0,1000000},Input{"own5",0,0,1000000},Input{"own6",0,0,1000000},Input{"own7",0,0,1000000},Input{"own8",0,0,1000000},
+    Input{"keep0",0,0,1000000},Input{"keep1",0,0,1000000},Input{"keep2",0,0,1000000},Input{"keep3",0,0,1000000},Input{"keep4",0,0,1000000},Input{"keep5",0,0,1000000},Input{"keep6",0,0,1000000},Input{"keep7",0,0,1000000},Input{"keep8",0,0,1000000}
+};
+inline constexpr std::array weavePlan{
+    Input{"pattern",1467911,1,99999999},Input{"smith",0,0,100},Input{"quality",4,2,5},Input{"crafts",1,1,9999}
+};
+inline constexpr std::array healPlan{
+    Input{"skilllv",1,1,5},Input{"basehp",10000,0,9999999},Input{"baseatk",1000,0,9999999},
+    Input{"missing",500,0,9999999},Input{"duration",10,0,10}
+};
+inline constexpr std::array tidePlan{
+    Input{"essence",1600031,1600031,1600035},Input{"need",18,0,1000000},Input{"stocked",0,0,1000000},
+    Input{"unlocked",6,1,6},Input{"current",90,0,9999}
+};
+inline constexpr std::array startPlan{
+    Input{"progress",1,1,4},Input{"aim",2,1,3},Input{"available",0,0,3},Input{"cycle",25,1,600},
+    Input{"free",60,0,1440},Input{"chances",0,0,900}
+};
 inline constexpr std::array islandPlan{
     Input{"part",1,1,15},Input{"subset",0,0,6},Input{"order",0,0,3},
     Input{"before",0,0,999999},Input{"more",1,0,999999}
@@ -253,7 +274,7 @@ inline constexpr std::array points{5000,2000,500,100};
 // Size the scratch space from the form schemas, including submit actions.
 using Values=std::array<int,std::max({budget.size(),observing.size(),capture.size(),rates.size(),growth.size(),
     breed.size(),elements.size(),routinePlan.size(),placement.size(),potential.size(),hatch.size(),squad.size(),duel.size(),contest.size(),names.size(),souls.size(),mounts.size(),
-    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),verification.size(),deliveryPlan.size(),farmRoster.size(),tierPlan.size(),ratingPlan.size(),islandPlan.size(),devices.size(),regions.size(),walks.size(),fitting.size(),strike.size()})>;
+    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),particlePlan.size(),weavePlan.size(),healPlan.size(),tidePlan.size(),startPlan.size(),verification.size(),deliveryPlan.size(),farmRoster.size(),tierPlan.size(),ratingPlan.size(),islandPlan.size(),devices.size(),regions.size(),walks.size(),fitting.size(),strike.size()})>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="names") return names;
@@ -262,6 +283,11 @@ inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="roster") return farmRoster;
     if (mode=="delivery") return deliveryPlan;
     if (mode=="verify") return verification;
+    if (mode=="particles") return particlePlan;
+    if (mode=="weave") return weavePlan;
+    if (mode=="heal") return healPlan;
+    if (mode=="runs") return tidePlan;
+    if (mode=="start") return startPlan;
     if (mode=="island") return islandPlan;
     if (mode=="device") return devices;
     if (mode=="regions") return regions;

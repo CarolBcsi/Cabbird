@@ -357,6 +357,17 @@
                         subject=="damage-formula/verification"?3:0;
                 if (tab) return out+"</p></header>"+AtlasView(TaskFilter("verify:"+to_string(tab)),data).VerifyDesk();
             }
+            if (!d.source->historical) {
+                if (site=="ale" && subject=="guides/healers")
+                    return out+"</p></header>"+AtlasView(TaskFilter("heal"),data).HealDesk();
+                if (site=="ale" && subject=="guides/tide")
+                    return out+"</p></header>"+AtlasView(TaskFilter("runs"),data).TideDesk();
+                if (site=="meta" && subject=="guides/gear-craft")
+                    return out+"</p></header>"+AtlasView(TaskFilter("weave"),data).WeaveDesk();
+                if (site=="meta" && subject=="guides/equipment")
+                    out+="</p><nav class=atlas-links>"+Choice(ToolAddress("weave"),WeaveTitle()+" →",false)+
+                        Choice(Link("gear"),Label("gear"),false)+Choice(ToolAddress("fit"),FitTitle(),false)+"</nav><p>";
+            }
             if (site=="ale" && subject=="kibos/usage")
                 return out+"</p></header>"+AtlasView(TaskFilter("kibo"),data).PetUses(0);
             if (site=="ale" && subject=="materials/reverse-lookup")

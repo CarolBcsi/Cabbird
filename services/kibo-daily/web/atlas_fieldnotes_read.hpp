@@ -94,12 +94,173 @@ inline bool Add(Guide& g,Sheet s);
 #include "atlas_client_read.inc"
 #include "atlas_ratings_read.inc"
 #include "atlas_orchard_read.inc"
+// MetaHub has two different fields. The equipment's star count is not
+// the blueprint's maximum quality. Join on the original Korean name.
+inline constexpr View inventoryPath="azurpromilia/guides/equipment/";
+inline constexpr View blueprintPath="azurpromilia/guides/gear-craft/";
+inline bool BlueprintShape(View path,const Guide& g) {
+    const bool list=path==inventoryPath;
+    if (!list && path!=blueprintPath) return true;
+    if (g.sheets.size()!=1 || g.Rows()<(list?147:132)) return false;
+    const auto& s=g.sheets.front();
+    if (s.columns.size()!=(list?10:2)) return false;
+    std::set<View> names,keys;
+    for (auto& row:s.rows) {
+        if (row.size()!=s.columns.size() || !names.insert(row[0]).second) return false;
+        if (list) {
+            if (row[2]!="—" && (row[2].size()!=7 || !Number(row[2]) || !keys.insert(row[2]).second)) return false;
+        } else if (row[1]!="4" && row[1]!="5") return false;
+    }
+    return true;
+}
+inline Guide BlueprintData(View path,View raw,const Text& name) {
+    Guide g{name,{}};
+    if (path==inventoryPath) {
+        Sheet s{"장비",{"한국어","简中","ID","부위 · ★","주속성","획득 1","획득 2","획득 3","획득 4","획득 5"},{}};
+        constexpr View card="<div class=\"eq-card ";
+        for (;;) {
+            auto p=raw.find(card);if (p==View::npos) break;
+            raw.remove_prefix(p+card.size());
+            auto one=raw.substr(0,raw.find(card));
+            auto id=Slice(one,"/img/equip/",".webp\"");
+            auto place=Slice(one,"class=\"eq-where\">","</span>");
+            if (!place.starts_with("얻는 곳 · ")) return {};
+            place.remove_prefix(View("얻는 곳 · ").size());
+            s.rows.push_back({Plain(Slice(one,"<b>","</b>")),Plain(Slice(one,"lang=\"zh-CN\">","</small>")),
+                id.empty()?"—":Text{id},Plain(Slice(one,"class=\"eq-meta\">","</span>")),
+                Plain(Slice(one,"class=\"eq-stat\">","</span>")),});
+            auto& item=s.rows.back();
+            while (!place.empty()) {
+                auto comma=place.find(", ");
+                item.push_back(Plain(place.substr(0,comma)));
+                if (comma==View::npos) break;
+                place.remove_prefix(comma+2);
+            }
+            if (item.size()>s.columns.size()) return {};
+            item.resize(s.columns.size(),"—");
+            if (s.rows.size()>600) return {};
+        }
+        g.sheets.push_back(std::move(s));
+    } else if (path==blueprintPath) {
+        Sheet s{"직조",{"한국어","등급"},{}};
+        auto options=Slice(raw,"<select data-equip>","</select>");
+        while (!options.empty()) {
+            auto end=options.find("</option>");
+            if (end==View::npos) return {};
+            auto option=options.substr(0,end);
+            s.rows.push_back({Plain(option),Text{Slice(option,"value=\"","\"")}});
+            if (s.rows.size()>600) return {};
+            options.remove_prefix(end+9);
+        }
+        g.sheets.push_back(std::move(s));
+    }
+    if (!Validate(g) || !BlueprintShape(path,g)) return {};
+    return g;
+}
+inline constexpr View healPath="azur-promilia/guides/healers";
+inline constexpr View tidePath="azur-promilia/guides/tide";
+inline bool PracticeShape(View path,const Guide& guide) {
+    bool heal=path==healPath;
+    if (!heal && path!=tidePath) return true;
+    if (guide.sheets.size()!=1 || guide.Rows()!=(heal?4:5)) return false;
+    const auto& s=guide.sheets.front();
+    if (s.columns.size()!=(heal?8:9)) return false;
+    constexpr std::array<View,4> units{"500003","500004","500093","500047"};
+    std::array<int,6> prices{};
+    for (std::size_t i=0;i<s.rows.size();++i) {
+        auto& r=s.rows[i];
+        if (r.size()!=s.columns.size()) return false;
+        if (heal) {
+            if (r[0]!=units[i] || r[2]!=(i==2?"攻撃力":"HP上限")) return false;
+            int prev=0;
+            for (int j=3;j<=7;++j) {
+                int n=SoulUnits(r[j],true);
+                if (n<=0 || n>10000 || n<prev) return false;
+                prev=n;
+            }
+        } else {
+            if (Number(r[0])!=1600031+int(i) || !Number(r[2]) || Number(r[2])>240) return false;
+            int found=0;
+            for (int j=0;j<6;++j) {
+                auto& cell=r[j+3];
+                if (cell=="—") continue;
+                if (!Number(cell) || Number(cell)>9999) return false;
+                if (prices[j] && prices[j]!=Number(r[2])) return false;
+                prices[j]=Number(r[2]);++found;
+            }
+            if (!found) return false;
+        }
+    }
+    return heal || std::find(prices.begin(),prices.end(),0)==prices.end();
+}
+// The guide publishes an array alongside the controls. Decode only the
+// matching bounded numeric records. No scripts, article text or HTML survive.
+inline Guide PracticeData(View path,View raw,const Text& name) {
+    const bool heal=path==healPath;
+    Text t;
+    t.reserve(raw.size());
+    for (std::size_t i=0;i<raw.size();++i) {
+        if (raw[i]=='\\' && i+1<raw.size() && raw[i+1]=='"') ++i;
+        t+=raw[i];
+    }
+    auto marker=heal?View("\"rows\":[{\"label\":\"レインエル\""):View("\"data\":[{\"id\":\"1600031\"");
+    auto begin=t.find(marker);
+    if (begin==Text::npos || t.find(marker,begin+1)!=Text::npos) return {};
+    begin=t.find('[',begin);
+    auto end=t.find("]}],",begin);
+    if (end==Text::npos || end-begin>15000) return {};
+    auto body=View(t).substr(begin,end-begin+1);
+    if (std::count(body.begin(),body.end(),'[')>20 || std::count(body.begin(),body.end(),'{')>72) return {};
+    auto value=Json::parse(body,nullptr,false);
+    if (!value.is_array() || value.size()!=(heal?4u:5u)) return {};
+    Guide g{name,{}};
+    Sheet s=heal?Sheet{"回復",{"ID","キボ","参照","Lv.1","Lv.2","Lv.3","Lv.4","Lv.5"},{}}
+                :Sheet{"千錘百錬",{"ID","霊精","原初の潮","Ⅰ","Ⅱ","Ⅲ","Ⅳ","Ⅴ","Ⅵ"},{}};
+    try {
+        for (auto& entry:value) {
+            auto label=entry.at("label").get<Text>();
+            if (heal) {
+                auto img=entry.at("image").get<Text>();
+                auto id=Slice(img,"kibos/",".png");
+                std::vector<Text> row{Text(id),label,entry.at("base").get<Text>()};
+                auto& rates=entry.at("rates");
+                if (!rates.is_array() || rates.size()!=5) return {};
+                for (auto& x:rates) {
+                    if (!x.is_number()) return {};
+                    row.emplace_back(x.dump()+"%");
+                }
+                s.rows.emplace_back(std::move(row));
+            } else {
+                std::vector<Text> row{entry.at("id").get<Text>(),label,""};
+                row.resize(9,"—");
+                const auto& places=entry.at("places");
+                if (!places.is_array() || places.size()>6) return {};
+                for (auto& p:places) {
+                    auto stage=p.at("label").get<Text>();
+                    auto price=p.at("cost").dump();
+                    if ((!row[2].empty() && row[2]!=price) || !stage.starts_with("千錘百錬 ")) return {};
+                    row[2]=price;
+                    auto it=std::find(s.columns.begin()+3,s.columns.end(),stage.substr(View("千錘百錬 ").size()));
+                    if (it==s.columns.end()) return {};
+                    auto& qty=row[it-s.columns.begin()];
+                    if (qty!="—") return {};
+                    qty=p.at("each").dump();
+                }
+                s.rows.emplace_back(std::move(row));
+            }
+        }
+    } catch (const Json::exception&) {return {};}
+    g.sheets.push_back(std::move(s));
+    if (!Validate(g) || !PracticeShape(path,g)) return {};
+    return g;
+}
 inline bool Candidate(View host,View path) {
     if (!SafePath(host,path)) return false;
     auto* site=Find(host);if (!site) return false;
     Page p{Text(path),{},{},0};if (!Classify(*site,p)) return false;
     View language;
     auto key=Subject(*site,path,language);
+    if (host=="meta" && (path==inventoryPath || path==blueprintPath)) return true;
     if (ratings::Find(host,path) || client::Known(host,path)) return true;
     if (host=="kibosoku") return One(key,{"archives/cv-list","archives/reroll-guide",
         "archives/gentei-gacha-muka-kin-shisan","archives/limited-gacha-tenjou-hikitsugi",
@@ -114,7 +275,7 @@ inline bool Candidate(View host,View path) {
     if (host=="dex") return key.starts_with("guides/") && key!="guides/daily-weekly-checklist";
     if (host=="hub") return key.starts_with("guides/") && !key.ends_with("/codes");
     if (host=="tools") return key.starts_with("guides/") || key.starts_with("best-kibo-for/") || key.starts_with("elements/");
-    if (host=="ale") return path==farmplan::path || SpiritPage(key);
+    if (host=="ale") return path==farmplan::path || path==healPath || path==tidePath || SpiritPage(key);
     if (host=="azupuro") return key=="eggs/route" || ArenaPath(key) || One(key,{"kibo-duel/roles","elements","gacha"});
     if (host=="apcodes") return One(key,{"regions","requirements","tools/can-i-play","tools/pc-spec-check"});
     if (host=="apdb") return One(key,{"teams","f2p-builds","standard-5-star-builds","reroll-guide"});
@@ -379,6 +540,7 @@ inline Guide Parse(View host,View path,View raw) {
     auto name=First(raw,"h1");
     if (name.empty()) name=First(raw,"title");
     if (!Token(name,128) || Blocked(name) || name.find("404")!=View::npos || name.find("CBT")!=View::npos) return {};
+    if (host=="ale" && (path==healPath || path==tidePath)) return PracticeData(path,raw,name);
     if (host=="nod") return FieldData(path,raw,name);
     if (host=="azupuro" && subject=="eggs/route") return WalkData(raw,name);
     if (host=="azuwiki") if (auto* publisher=ratings::Find(host,path))
@@ -393,6 +555,7 @@ inline Guide Parse(View host,View path,View raw) {
     if (LevelPage(host,path)) return LevelTable(raw.substr(0,raw.find("</main>")),name);
     for (auto end:{"</main>","</article>","<footer","id=\"comments\"","id=\"comment\"","id=\"comment-list\"","class=\"comments-area"})
         raw=raw.substr(0,raw.find(end));
+    if (host=="meta" && (path==inventoryPath || path==blueprintPath)) return BlueprintData(path,raw,name);
     if (host=="ale" && path==farmplan::path) return FarmTable(raw);
     if (auto* publisher=ratings::Find(host,path)) return RankTables(*publisher,raw);
     if (client::Known(host,path)) return Specs(host,raw);

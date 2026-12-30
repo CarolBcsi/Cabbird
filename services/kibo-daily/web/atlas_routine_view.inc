@@ -226,7 +226,7 @@
                 TaskName(stages[0][4],version)+" <b>"+to_string(web::routine::Units(row[4])*1LL*v[22])+"</b></p>";
         } else out+="<p>"+say("尚未达到最低收录等级。","尚未達到最低收錄等級。","収録された最低レベル未満です。")+"</p>";
         return out+LabGrid(head,rows)+"<nav class=atlas-links>"+
-            Choice(AtlasUrl(f,"stage"),Label("stage"),false)+Choice(ToolAddress("train"),TrainName(),false)+
+            Choice(AtlasUrl(f,"stage"),Label("stage"),false)+TideLink()+Choice(ToolAddress("train"),TrainName(),false)+
             Choice(AtlasUrl(f,"gear"),Label("gear"),false)+Choice("#recover",say("调整次数","調整次數","周回数を変更"),false)+"</nav></section>";
     }
     string WeekBudget(const CombatFields& v,const RoutineBook& b,const RoutineTime& date) const {

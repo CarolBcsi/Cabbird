@@ -19,6 +19,8 @@ inline Stamp Jitter(View path) {
 }
 // Caches can be newer than the packaged data yet use a retired layout.
 inline bool Importable(View host, View path, const Guide& g) {
+    if (host=="ale") return read::PracticeShape(path,g);
+    if (host=="meta") return read::BlueprintShape(path,g);
     if (host=="hub" && path.ends_with("/guides/tushan-xiaoyu-build/"))
         return g.sheets.size()==1 && g.sheets[0].columns.size()==3 &&
             g.sheets[0].columns[1]=="2 · Team" && g.sheets[0].columns[2]=="3 · Team";
@@ -60,7 +62,7 @@ inline bool Decode(Bundle& book,const Json& line,Stamp now) {
             } else if (key.first=="ale" && key.second==farmplan::path) {
                 farmplan::Profile check;
                 if (!farmplan::Decode(g,check)) return false;
-            } else if (key.first=="ale" && !read::SpiritShape(g)) return false;
+            } else if (key.first=="ale" && key.second!=read::healPath && key.second!=read::tidePath && !read::SpiritShape(g)) return false;
         }
         if (!card->due) card->due=card->checked+86400+Jitter(key.second);
         auto it=book.cards.find(key);

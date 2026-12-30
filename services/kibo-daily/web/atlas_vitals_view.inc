@@ -227,6 +227,8 @@
             out+=Choice(Url(wild,"view"),say("野外实测","野外實測","フィールド集計"),false)+
                 Choice(Url(hatch,"view"),say("孵化实测","孵化實測","孵化集計"),false);
         }
+        if (id==500003 || id==500004 || id==500093 || id==500047)
+            out+=Choice(ToolAddress("heal"),HealTitle(),false);
         out+="</nav></div></header>";
         if (!jp && !other) return out+"<p role=alert>"+say("这个编号没有可核对的六维模板。","這個編號沒有可核對的六維範本。","この番号の基礎値は未収録です。")+
             "</p>"+Choice(ToolAddress("iv"),VitalTitle(),false)+"</section></section>";

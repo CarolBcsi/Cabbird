@@ -172,7 +172,9 @@
         Leaf key{life::Kind(a[1]),a[0]};
         auto pos=v->formulas.find(key);
         string out="<section class=life-planner><h2>"+MakeName()+"</h2><nav class=atlas-links>";
-        out+=Choice(UsesAddress(300000),UsesTitle(),false)+Choice(ToolAddress("delivery"),DeliveryTitle(),false);
+        out+=Choice(UsesAddress(300000),UsesTitle(),false)+Choice(ToolAddress("delivery"),DeliveryTitle(),false)+
+            Choice(ParticleURL(key.first==life::Coin?key.second:700,a[2]),ParticleTitle(),false)+
+            Choice(ToolAddress("weave"),WeaveTitle(),false);
         for (auto kind:{life::Make,life::Meal,life::Building,life::Saddle,life::Forge,life::Coin}) {
             auto it=v->formulas.lower_bound({kind,0});
             if (it!=v->formulas.end() && it->first.first==kind)

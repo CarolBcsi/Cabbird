@@ -156,6 +156,27 @@
 #include "atlas_regions_view.inc"
 #include "atlas_client_view.inc"
 #include "atlas_island_view.inc"
+    struct BenchLine {
+        std::vector<string> cells;
+        bool highlight{};
+    };
+    static string BenchTable(std::initializer_list<string> labels,const std::vector<BenchLine>& list) {
+        string rows;
+        for (const auto& line:list) {
+            if (line.cells.size()!=labels.size()) continue;
+            rows+=line.highlight?"<tr class=pulse-on>":"<tr>";
+            rows+="<th scope=row>"+line.cells.front()+"</th>";
+            for (std::size_t i=1;i<labels.size();++i)
+                rows+="<td data-label=\""+Escape(labels.begin()[i])+"\">"+line.cells[i]+"</td>";
+            rows+="</tr>";
+        }
+        return LabGrid(LabHead(labels),rows);
+    }
+#include "atlas_particles_view.inc"
+#include "atlas_weave_view.inc"
+#include "atlas_heal_view.inc"
+#include "atlas_runs_view.inc"
+#include "atlas_start_view.inc"
 #include "atlas_verify_view.inc"
 #include "atlas_delivery_view.inc"
 #include "atlas_orchard_view.inc"
@@ -166,10 +187,12 @@
             Choice(NamesURL(),LookupTitle(),f.plan.mode=="names")+
             Choice(ToolAddress("regions"),RegionTitle(),f.plan.mode=="regions")+
             Choice(ToolAddress("eggrun"),WalkTitle(),f.plan.mode=="eggrun")+
+            Choice(ToolAddress("runs"),TideTitle(),f.plan.mode=="runs")+
             Choice(ToolAddress("routine"),RoutineTitle(),f.plan.mode=="routine")+
             Choice(CompanionTab("staff"),StaffTitle(),f.plan.mode=="staff")+
             Choice(CompanionTab("iv"),VitalTitle(),f.plan.mode=="iv")+
             Choice(ToolAddress(),say("观测预算","觀測預算","観測の計画"),f.plan.mode=="pull")+
+            Choice(ToolAddress("start"),StartTitle(),f.plan.mode=="start")+
             Choice(ToolAddress("observe"),ObserveTitle(),f.plan.mode=="observe")+
             Choice(ToolAddress("drawlog"),ReviewTitle(),f.plan.mode=="drawlog")+
             Choice(CompanionTab("hatch"),say("孵化试算","孵化試算","孵化の試算"),f.plan.mode=="hatch")+
@@ -178,15 +201,18 @@
             Choice(CompanionTab("grow"),GrowTitle(),f.plan.mode=="grow")+
             Choice(CompanionTab("breed"),BreedTitle(),f.plan.mode=="breed")+
             Choice(ToolAddress("elements"),ElementTitle(),f.plan.mode=="elements")+
+            Choice(ToolAddress("heal"),HealTitle(),f.plan.mode=="heal")+
             Choice(ToolAddress("squad"),SquadName(),f.plan.mode=="squad")+
             Choice(ToolAddress("soul"),SoulName(),f.plan.mode=="soul")+
             Choice(ToolAddress("verify"),VerifyTitle(),f.plan.mode=="verify")+
+            Choice(ToolAddress("weave"),WeaveTitle(),f.plan.mode=="weave")+
             Choice(ToolAddress("fit"),FitTitle(),f.plan.mode=="fit")+
             Choice(ToolAddress("strike"),StrikeTitle(),f.plan.mode=="strike" && !f.plan.values[encounter::Mode])+
             Choice(CycleAddress(),CycleTitle(),f.plan.mode=="strike" && f.plan.values[encounter::Mode]) +
             Choice(ToolAddress("train"),TrainName(),f.plan.mode=="train")+
             Choice(ToolAddress("xp"),ExperienceName(),f.plan.mode=="xp")+
             Choice(ToolAddress("delivery"),DeliveryTitle(),f.plan.mode=="delivery")+
+            Choice(ToolAddress("particles"),ParticleTitle(),f.plan.mode=="particles")+
             Choice(ToolAddress("make"),MakeName(),f.plan.mode=="make")+
             Choice(ToolAddress("tech"),ResearchName(),f.plan.mode=="tech")+
             Choice(ToolAddress("duel"),DuelName(),f.plan.mode=="duel")+
@@ -209,6 +235,11 @@
         if (f.plan.mode=="roster") return FarmRoster();
         if (f.plan.mode=="delivery") return DeliveryDesk();
         if (f.plan.mode=="verify") return VerifyDesk();
+        if (f.plan.mode=="particles") return ParticleDesk();
+        if (f.plan.mode=="weave") return WeaveDesk();
+        if (f.plan.mode=="heal") return HealDesk();
+        if (f.plan.mode=="runs") return TideDesk();
+        if (f.plan.mode=="start") return StartDesk();
         if (f.plan.mode=="island") return IslandDesk();
         if (f.plan.mode=="device") return ClientDesk();
         if (f.plan.mode=="regions") return RegionDesk();
