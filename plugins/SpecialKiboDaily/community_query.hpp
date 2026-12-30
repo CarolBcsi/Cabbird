@@ -1,6 +1,8 @@
 #pragma once
 
+#include "activity_modules.hpp"
 #include "community_http.hpp"
+#include "peer_query.hpp"
 #include <cabbird/sdk/base.h>
 
 namespace skd_share {
@@ -57,6 +59,12 @@ struct Summary {
     bool published{};
     std::uint64_t expires{};
     std::array<std::optional<std::uint64_t>,30> trend{};
+    struct Week {
+        std::uint64_t reports{}, results{};
+        unsigned days{};
+        bool estimated{};
+    };
+    std::array<Week, 2> weeks{};
     bool lowerBound{};
     std::array<std::uint64_t,12> terms{};
     std::array<std::uint64_t,6> reasons{};
@@ -164,6 +172,13 @@ inline std::optional<Bulletin> ParseBrief(const SummaryKey& key,std::string_view
                     sum+=n; a.counts[k]+=n;
                 }
                 a.trend[age]=sum;
+                if (p == 30 && age < 14) {
+                    auto& week = a.weeks[age / 7];
+                    week.reports += reports;
+                    week.results += sum;
+                    week.estimated |= r.at(5).get<bool>();
+                    ++week.days;
+                }
             }
         }
         // Optional sections are also understood by older servers' clients.
@@ -295,6 +310,11 @@ struct SummaryQuery {
     std::int64_t advisoryUntil{};
     std::map<SummaryKey, Summary> cache;
     std::optional<SummaryKey> pending, failed;
+    // One HTTP slot for both the regional bulletin and a player-initiated
+    // comparison. Only the worker reads the response or advances the timer.
+    std::optional<PeerKey> peer, peerFailed;
+    std::map<PeerKey, std::shared_ptr<const Comparison>> comparisons;
+    std::uint64_t peerRetry{};
     std::atomic<std::uint64_t> epoch{1};
     std::uint64_t armed{}, retry{};
     CabbirdGenerationHandleV1 task{};

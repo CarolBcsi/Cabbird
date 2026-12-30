@@ -41,6 +41,30 @@ std::string SummaryPeriod(Context& c, int days) {
 void DrawSummaryNumbers(const CabbirdUiServiceV1* ui, Context& c, const skd_share::SummaryKey& key,
                         const skd_share::Summary& answer) {
     const auto line = [&](const std::string& message) { DailyLine(ui, StringView(message)); };
+    if (key.period == 30 && key.source != 14 && (answer.weeks[0].days || answer.weeks[1].days)) {
+        // A report with no results still belongs in the denominator. A missing day does not.
+        for (int i = 0; i < 2; ++i) {
+            const auto& week = answer.weeks[i];
+            const auto title = i ? c.text.Text("peer.prior", "Previous 7 days") :
+                                   c.text.Text("peer.recent", "Last 7 days");
+            if (!week.reports) {
+                const std::string_view args[]{title};
+                line(c.text.Format("peer.absent", "{0} · no reports", args));
+                continue;
+            }
+            const auto days = std::to_string(week.days);
+            const auto n = (week.estimated ? ">=" : "") + std::to_string(week.reports);
+            const auto results = std::to_string(week.results);
+            char mean[32]{};
+            if (!week.estimated) {
+                const auto avg = static_cast<double>(week.results) / static_cast<double>(week.reports);
+                std::snprintf(mean, sizeof(mean), "%.2f", avg);
+                if (avg > 0 && avg < 0.005) std::snprintf(mean, sizeof(mean), "<0.01");
+            }
+            const std::string_view args[]{title, days, n, results, week.estimated ? "—" : mean};
+            line(c.text.Format("peer.week", "{0} · {1}/7 days · {3} results in {2} reports · {4} per report", args));
+        }
+    }
     const auto displayTalents = [&](const skd_share::TalentShare& group, bool plain) {
         if (!group.read || group.top.empty()) return;
         const auto total = std::to_string(group.read);

@@ -70,6 +70,9 @@
 - 使用服装五合一前，将 AppearanceTools、SpecialDormOutfit、DormOutfit、ModelSwap、PartsHide 的旧包移出 plugins。使用奇波放生二合一前，移出 KiboRelease 和 HomeInventory。只有设置、没有插件 DLL 的目录可以保留。
 - RouteCapture、WorkKibo 和 BossKibo 从同一版一起更新，每次只启用一个。切换前先停用原来的插件。
 - 蓝源日报已合并独立的 SpecialKiboMarkers 和 GachaTracker。升级时将这两个旧插件文件夹移出 plugins 后重载日报。保留 config 和 state。上游宿主若未自动启用日报，在插件管理中手动启用一次。
+  - 在「记录明细」打开一只奇波，点「和本服同种奇波比一比」，可以查看获取时的初始资质、六维、工种分、皇冠及同天赋样本。默认同种同类型，能切换近 1、7、30 个已结算日。未读项不参与对照。
+  - 有原蛋记录的孵化详情可直接查看同种蛋的其他产出。要按词缀筛选，请从「统计分析 → 孵蛋研究」选择蛋种、词缀组合，再查看本服样本。样本可能包含自己已分享的日报，实际占比不能推导官方概率。
+  - 打开对照时只查询服区、时间范围、获取类别及物种或蛋种和词缀组合。本机的个体数值在本地比较。相同查询可复用 10 分钟。社区 30 天视图还列出最近两段 7 天的有效天数、份数和每份结果。
 - 使用新版整包时，SS_AutoMill、SS_Capture、PlayerCoords 的功能分别由 HomeAutomation、RouteCapture、PlayerTeleport 接续，原插件可移出 plugins。不要删除玩家存档。
 
 ## 作者与移植来源

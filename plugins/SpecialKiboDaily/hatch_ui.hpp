@@ -42,18 +42,15 @@ std::string EggTitle(Context& c, int id, const std::string& name) {
     return c.text.Format("egg.title", "{0} #{1}", args);
 }
 
-void DrawEntryOrigin(const CabbirdUiServiceV1* ui, Context& c, const CaptureEntry& entry) {
-    skd_share::Egg egg;
-    skd_share::Place place{};
-    std::string name;
-    {
-        std::scoped_lock lock(c.mutex);
-        auto it = c.community.observations.find(entry.guid);
-        if (it == c.community.observations.end()) return;
-        place = it->second.place;
-        egg = it->second.group.egg;
-        if (auto text = c.eggNames.find(egg.id); text != c.eggNames.end()) name = text->second;
+void DrawEntryOrigin(const CabbirdUiServiceV1* ui, Context& c, const CaptureEntry& entry,
+                     const EntryOrigin& origin) {
+    if (!origin.known) {
+        DailyLine(ui, StringView(c.text.Text("peer.no_origin", "No source details in this record.")));
+        return;
     }
+    const auto& egg = origin.egg;
+    const auto place = origin.place;
+    const auto& name = origin.eggName;
     const auto source = CaptureSource(entry);
     if (source == AcquisitionSource::ConfirmedHatch) {
         DailyLine(ui, StringView(EggTitle(c, egg.id, name)));
@@ -82,7 +79,7 @@ struct HatchView {
     };
     std::map<int, Row> eggs, species;
     std::map<int, std::string> factors;
-    std::map<int, int> combinations;
+    std::map<int, int> combinations, local;
     std::string selected;
     Row sample;
     int matched{}, missing{}, likely{};
@@ -110,6 +107,7 @@ struct HatchView {
             combinations[group.egg.mask] += counts.amount;
             if (id > 0 && c.hatchMask != -2 && c.hatchMask != group.egg.mask) continue;
             sample.Add(group, counts, c.hatchSpecial);
+            local[group.species] += counts.amount;
             auto name = c.speciesNames.find(group.species);
             const auto title = name == c.speciesNames.end() ? std::string_view{} : std::string_view{name->second};
             if (!MatchSpecies(c.hatchQuery.data(), title, group.species)) continue;
@@ -229,6 +227,7 @@ void DrawHatchStudy(const CabbirdUiServiceV1* ui, Context& c) {
             "Only {0} hatches recorded; these percentages are not stable yet", args));
     }
     line(c.text.Text("egg.sample", "Species and variant shares use all hatches in this group. They are observed results, not game odds."));
+    if (c.hatchEgg > 0) DrawEggPeers(ui, c, c.hatchEgg, c.hatchMask, 0, &view.local, view.sample.count);
     if (JournalVariant(ui, c, c.hatchSpecial, c.text.Text("egg.all", "All types"))) return changed();
     search(c.hatchQuery, c.text.Text("factor.search", "Name or ID") + "###skd-hatch-query");
     if (view.species.empty()) return line(c.text.Text("egg.no_match", "No matches. Clear the search or change the filter."));

@@ -95,10 +95,32 @@ void RequestSummary(Context& c, const skd_share::SummaryKey& selected, std::uint
     if (!ScheduleSummary(c, 0)) query.failed = std::exchange(query.pending, {});
 }
 
+void RequestComparison(Context& c,const skd_share::PeerKey& key,std::uint64_t epoch) {
+    std::scoped_lock lock(c.mutex);
+    auto& q=c.query;
+    const auto now=GetTickCount64();
+    if (!SummaryAllowed(c) || q.epoch!=epoch || q.pending || !key.Valid() || now<q.peerRetry ||
+        key.region!=c.client || key.today!=c.ledger.date) return;
+    std::erase_if(q.comparisons,[&](const auto& value) {
+        return value.first.today!=key.today || value.second->expires<=now;
+    });
+    if (q.comparisons.contains(key)) return;
+    q.armed=epoch;
+    q.pending=skd_share::SummaryKey{key.region,key.today,key.period,key.source};
+    q.peer=key;
+    q.peerFailed.reset();
+    q.peerRetry=now+1200;
+    if (!ScheduleSummary(c,0)) {
+        q.peerFailed=std::exchange(q.peer,{});
+        q.pending.reset();
+    }
+}
+
 void CABBIRD_CALL SummaryTask(void* raw, CabbirdGenerationHandleV1 task) noexcept {
     auto& c = *static_cast<Context*>(raw);
     auto& query = c.query;
     std::optional<skd_share::Bulletin> result;
+    std::optional<skd_share::Comparison> peers;
     try {
         bool start{};
         {
@@ -113,15 +135,17 @@ void CABBIRD_CALL SummaryTask(void* raw, CabbirdGenerationHandleV1 task) noexcep
         }
         if (!query.completed) {
             if (start) {
-                const auto path = query.pending->Path();
+                const auto path = query.peer ? query.peer->Path() : query.pending->Path();
                 if (path.empty() || !query.request->Fetch(path, query.epoch)) query.completed = 0;
             } else query.completed = query.request->Poll();
         }
     } catch (...) { query.completed = 0; }
     try {
         const bool done = query.completed && (!query.request || query.request->Close(0));
-        if (done && *query.completed == 200 && query.request)
-            result = skd_share::ParseBrief(*query.pending, query.request->Reply());
+        if (done && *query.completed == 200 && query.request) {
+            if (query.peer) peers=skd_share::ParsePeers(*query.peer,query.request->Reply());
+            else result = skd_share::ParseBrief(*query.pending, query.request->Reply());
+        }
         std::scoped_lock lock(c.mutex);
         query.task = {};
         if (!done) {
@@ -129,21 +153,31 @@ void CABBIRD_CALL SummaryTask(void* raw, CabbirdGenerationHandleV1 task) noexcep
             return;
         }
         if (query.armed == query.epoch && SummaryAllowed(c) && query.pending->today == c.ledger.date) {
-            if (result) {
+            if (peers) {
+                peers->expires=GetTickCount64()+600000;
+                auto& cache=query.comparisons;
+                if (cache.size()>=16) cache.erase(std::min_element(cache.begin(),cache.end(),
+                    [](const auto& a,const auto& b){return a.second->expires<b.second->expires;}));
+                cache[*query.peer]=std::make_shared<const skd_share::Comparison>(std::move(*peers));
+            } else if (result) {
                 query.civilDay=c.clock.CivilDay();
                 query.cache=std::move(result->cache);
                 query.advisoryUntil=result->advisoryUntil;
             }
             else {
-                query.failed = query.pending;
+                if (query.peer) query.peerFailed=query.peer;
+                else query.failed=query.pending;
                 const auto delay = *query.completed == 429 && query.request ?
                     std::clamp(query.request->retryAfter, 10u, 86400u) : 5u;
-                query.retry = GetTickCount64() + 1000ull * delay;
+                const auto retry=GetTickCount64()+1000ull*delay;
+                if (query.peer || *query.completed==429) query.peerRetry=retry;
+                if (!query.peer || *query.completed==429) query.retry=retry;
             }
         }
         query.request.reset();
         query.completed.reset();
         query.pending.reset();
+        query.peer.reset();
     } catch (...) {}
 }
 
@@ -499,6 +533,7 @@ bool StopCommunity(Context& c) {
         c.query.request.reset();
         c.query.completed.reset();
         c.query.pending.reset();
+        c.query.peer.reset();
     }
     const auto task = std::exchange(c.networkTask, {});
     if (task.id) c.scheduler->cancel(c.scheduler->user, task);

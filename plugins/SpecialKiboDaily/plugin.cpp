@@ -465,6 +465,13 @@ struct Context : AccountRecords {
     DailyRecords::Segments noticeParts;
     int queryDays{7}, querySource{3};
     bool queryOpen{}, chooseSource{};
+    struct PeerPanel {
+        int period{30};
+        std::optional<skd_share::PeerKey> selected;
+        std::uint64_t guid{}, epoch{};
+        std::size_t page{};
+        bool all{}, requested{};
+    } peerPane;
     std::optional<unsigned> completed;
     bool waiting{true};
     std::string account;
@@ -3225,13 +3232,15 @@ bool JournalVariant(const CabbirdUiServiceV1* ui, Context& c, int& type, const s
 #include "home_ui.hpp"
 #include "community_ui.hpp"
 #include "aptitudes_ui.hpp"
+#include "peer_ui.hpp"
 #include "hatch_ui.hpp"
 
 // World filter 9910 resolves to these species in adventure maps 100 and
 // 101. The species schedule and an individual's PetSpecialType are separate.
 bool WeeklySpecies(int id) { return id == 500313 || id == 500220; }
 
-void DrawDetails(const CabbirdUiServiceV1* ui, Context& c, const CaptureEntry& entry) {
+void DrawDetails(const CabbirdUiServiceV1* ui, Context& c, const CaptureEntry& entry,
+                 const EntryOrigin& origin = {}) {
     const std::string nameArg = entry.name;
     const std::string_view nameArgs[]{nameArg};
     DailyLine(ui, StringView(c.text.Format("capture.name", "Name: {0}", nameArgs)));
@@ -3258,8 +3267,11 @@ void DrawDetails(const CabbirdUiServiceV1* ui, Context& c, const CaptureEntry& e
     if (CaptureSource(entry) == AcquisitionSource::Unknown)
         DailyLine(ui, StringView(c.text.Text("capture.pending", "If the game supplies the missing source later today, this entry will update automatically.")));
     if (skd_share::Measured(static_cast<int>(CaptureSource(entry)))) {
-        DrawEntryOrigin(ui, c, entry);
+        DrawEntryOrigin(ui, c, entry, origin);
         DrawInitialAptitudes(ui, c, entry);
+        DrawEntryComparison(ui, c, entry, origin);
+        if (CaptureSource(entry) == AcquisitionSource::ConfirmedHatch && origin.known && origin.egg.Valid())
+            DrawEggPeers(ui, c, origin.egg.id, -2, entry.guid);
         if (skd_share::Flash(entry.special)) DrawFactorDetail(ui, c, entry);
     }
     const std::string timeArg = entry.caughtAt;
@@ -3393,6 +3405,11 @@ struct CapturePage {
     std::size_t count{}, unfiltered{};
     std::array<std::size_t, kLaborOptions.size()> byJob{};
     std::vector<CaptureEntry> entries;
+    std::map<std::uint64_t, EntryOrigin> origins;
+    EntryOrigin Source(std::uint64_t id) const {
+        const auto found = origins.find(id);
+        return found == origins.end() ? EntryOrigin{} : found->second;
+    }
 };
 
 // Called under the records lock. Only copy detailed data for the visible page.
@@ -3427,8 +3444,12 @@ CapturePage CaptureRows(const DailyRecords& day, int page, std::int32_t labor, s
     const auto first = index * kPageSize;
     const auto end = (std::min)(first + kPageSize, result.count);
     result.entries.reserve(end - first);
-    for (auto i = first; i < end; ++i)
-        result.entries.push_back(sorted ? *order[i] : source[i]);
+    for (auto i = first; i < end; ++i) {
+        const auto& entry = sorted ? *order[i] : source[i];
+        result.entries.push_back(entry);
+        auto origin = OriginOf(day, entry);
+        if (origin.known) result.origins.emplace(entry.guid, std::move(origin));
+    }
     return result;
 }
 
@@ -3507,7 +3528,7 @@ void DrawCaptures(const CabbirdUiServiceV1* ui, Context& c, int page, const Capt
             select(selected == entry.guid ? 0 : entry.guid);
             if (modal && selected) ui->open_popup(ui->user, StringView(title));
         }
-        if (!modal && entry.guid == selected) DrawDetails(ui, c, entry);
+        if (!modal && entry.guid == selected) DrawDetails(ui, c, entry, rows.Source(entry.guid));
     }
     if (!modal || !selected) return;
     const auto it = std::ranges::find(rows.entries, selected, &CaptureEntry::guid);
@@ -3522,7 +3543,7 @@ void DrawCaptures(const CabbirdUiServiceV1* ui, Context& c, int page, const Capt
     if (ui->begin_popup_modal(ui->user, StringView(title), &open, 0)) {
         const bool scroll = HAS_UI_FIELD(ui, begin_child) && HAS_UI_FIELD(ui, end_child);
         if (!scroll || ui->begin_child(ui->user, StringView("##skd-detail-body"), 0, -64.0f, 0)) {
-            if (it != rows.entries.end()) DrawDetails(ui, c, *it);
+            if (it != rows.entries.end()) DrawDetails(ui, c, *it, rows.Source(it->guid));
         }
         if (scroll) ui->end_child(ui->user);
         if (it == rows.entries.end() || DailyButton(ui, c.text.Text("detail.back", "Back to list"), false)) {
@@ -4020,6 +4041,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return MakeStatus(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView(CABBIRD_DAILY_ID), StringView("Azur Daily"),
-        StringView("z1364525045 / Stars426 / Sakuya / Cabbird / DayDreamerDD / CarolBicsi"), StringView("1.7.1"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("z1364525045 / Stars426 / Sakuya / Cabbird / DayDreamerDD / CarolBicsi"), StringView("1.7.2"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }
