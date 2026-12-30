@@ -48,7 +48,8 @@
         if (section==3) links+=Choice(AtlasUrl(f,"work"),Label("work"),false)+Choice(AtlasUrl(f,"talent"),Label("talent"),false);
         if (section==4) links+=Choice(ToolAddress("mount"),RidingTitle(),false);
         if (section==6) links+=Choice(AtlasUrl(f,"gear"),Label("gear"),false)+Choice(ToolAddress("make"),MakeName(),false);
-        if (section==7) links+=Choice(ToolAddress(),say("观测预算","觀測預算","観測の計画"),false);
+        if (section==7) links+=Choice(ToolAddress("observe"),ObserveTitle(),false)+
+            Choice(ToolAddress("drawlog"),ReviewTitle(),false)+Choice(ToolAddress(),say("观测预算","觀測預算","観測の計画"),false);
         if (section!=6 && section!=4) {
             auto r=TopicFilter(f,section==7?12:section==1?-5:3);
             links+=Choice(Url(r,"view"),say("本服日报","本服日報","日報")+" →",false);

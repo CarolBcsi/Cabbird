@@ -77,7 +77,9 @@
             Attribution("https://promiliadex.com/ja/guides/gacha-pity-explained/","PromiliaDex")+" · "+
             Attribution("https://azurpromilia.codes/tools/pity-calculator","Azur Promilia Codes")+"</p>";
         auto report=TopicFilter(f,12);
-        return out+"<nav class=atlas-links>"+Choice(Url(report,"view"),SourceName(report)+" →",false)+
+        return out+BudgetForecast(values,result)+"<nav class=atlas-links>"+
+            Choice(ToolAddress("observe"),ObserveTitle(),false)+Choice(ToolAddress("drawlog"),ReviewTitle(),false)+
+            Choice(Url(report,"view"),SourceName(report)+" →",false)+
             Choice(AtlasUrl(f,"hero"),Label("hero"),false)+Choice(AtlasUrl(f,"anima"),Label("anima"),false)+
             Choice(AtlasUrl(f,"team"),Label("team"),false)+"</nav></section>";
     }
@@ -145,12 +147,15 @@
         }
         return PetStudyURL(pet,breeding);
     }
+#include "atlas_observation_view.inc"
     string ToolNav() const {
         return "<nav class=\"atlas-links tool-nav\">"+
             Choice(ToolAddress("routine"),RoutineTitle(),f.plan.mode=="routine")+
             Choice(CompanionTab("staff"),StaffTitle(),f.plan.mode=="staff")+
             Choice(CompanionTab("iv"),VitalTitle(),f.plan.mode=="iv")+
             Choice(ToolAddress(),say("观测预算","觀測預算","観測の計画"),f.plan.mode=="pull")+
+            Choice(ToolAddress("observe"),ObserveTitle(),f.plan.mode=="observe")+
+            Choice(ToolAddress("drawlog"),ReviewTitle(),f.plan.mode=="drawlog")+
             Choice(CompanionTab("hatch"),say("孵化试算","孵化試算","孵化の試算"),f.plan.mode=="hatch")+
             Choice(ToolAddress("catch"),CatchName(),f.plan.mode=="catch")+
             Choice(ToolAddress("rates"),RatesName(),f.plan.mode=="rates")+
@@ -172,6 +177,8 @@
             Choice(AtlasUrl(f,"work"),Label("work"),false)+"</nav>";
     }
     string Tools() const {
+        if (f.plan.mode=="observe") return ToolNav()+ObserveDesk();
+        if (f.plan.mode=="drawlog") return ToolNav()+ReviewDesk();
         if (f.plan.mode=="strike") return ToolNav()+StrikeDesk();
         if (f.plan.mode=="routine") return ToolNav()+RoutineDesk();
         if (f.plan.mode=="staff") return ToolNav()+StationDesk();

@@ -373,6 +373,15 @@
                 return out+"</p></header>"+AtlasView(detail,data).RatesPlanner(part);
             }
         if (d.source) {
+            const auto key=d.source->site->key;
+            string_view langCode;
+            auto path=readings::Subject(*d.source->site,d.source->page->path,langCode);
+            if ((key=="hub" && path=="tools/pull-simulator") || (key=="azupuro" && path=="gacha") ||
+                (key=="kibosoku" && path=="tools/gacha-sim")) return out+"</p></header>"+ObserveDesk();
+            if (key=="hub" && path=="tools/pull-history") return out+"</p></header>"+ReviewDesk();
+            if ((key=="hub" && path=="tools/pull-planner") || (key=="tools" && path=="gacha-planner") ||
+                (key=="apcodes" && path=="tools/pity-calculator"))
+                return out+"</p></header>"+PullBudget();
             if (d.source->site->key=="azupuro" && d.source->page->path=="iv/") return out+"</p></header>"+VitalDesk();
             if (d.source->site->key=="ale" && d.source->page->path==station::Page) return out+"</p></header>"+StationDesk();
             int plan=web::routine::Index(d.source->site->key,d.source->page->path);

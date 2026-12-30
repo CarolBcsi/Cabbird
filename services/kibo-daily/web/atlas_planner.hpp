@@ -1,6 +1,7 @@
 #pragma once
 
 #include "atlas_station.hpp"
+#include "atlas_observation.hpp"
 #include <memory>
 #include <algorithm>
 #include <array>
@@ -21,6 +22,13 @@ inline constexpr std::array budget{
     Input{"copies",1,0,20},Input{"count",0,0,999},Input{"tickets",0,0,999999},Input{"limit",90,1,999},
     Input{"animas",0,0,20},Input{"built",0,0,999},Input{"passes",0,0,999999},Input{"ceiling",80,1,999},
     Input{"wallet",0,0,999999999},Input{"unit",160,1,99999},Input{"daily",0,0,999999},Input{"days",0,0,366}
+};
+inline constexpr std::array observing{
+    Input{"gpool",1,1,5},Input{"gpity",0,0,89},Input{"gfloor",0,0,9},
+    Input{"tries",30,0,900},Input{"passes",0,0,999999},Input{"crystal",0,0,999999999},
+    Input{"copies",1,1,10},Input{"gprev",0,0,999999},Input{"gchoice",1,1,99},
+    Input{"groll",0,0,900},Input{"gseed",0,0,999999999},Input{"gpage",1,1,90},
+    Input{"gorder",0,0,1},Input{"gstep",0,0,100}
 };
 inline constexpr std::array capture{
     Input{"kcode",126,1,999999},Input{"card",9,1,9},Input{"zone",0,0,1},
@@ -156,13 +164,14 @@ inline constexpr std::array strike{
 };
 inline constexpr std::array points{5000,2000,500,100};
 // Size the scratch space from the form schemas, including submit actions.
-using Values=std::array<int,std::max({budget.size(),capture.size(),rates.size(),growth.size(),
+using Values=std::array<int,std::max({budget.size(),observing.size(),capture.size(),rates.size(),growth.size(),
     breed.size(),elements.size(),routinePlan.size(),placement.size(),potential.size(),hatch.size(),squad.size(),duel.size(),mounts.size(),
     market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),strike.size()})>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="strike") return strike;
     if (mode=="pull") return budget;
+    if (mode=="observe" || mode=="drawlog") return observing;
     if (mode=="catch") return capture;
     if (mode=="rates") return rates;
     if (mode=="grow") return growth;
@@ -192,6 +201,7 @@ struct Model {
     std::map<int,int> prices{};
     bool privateStock{};
     std::string sequence{};
+    std::string drawlog{};
 };
 inline constexpr Values Initial(Inputs fields=budget) {
     Values result{};

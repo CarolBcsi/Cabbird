@@ -13,6 +13,7 @@ namespace exchange=web::exchange;
 namespace life=web::life;
 namespace rosters=web::rosters;
 namespace odds=web::odds;
+namespace wish=web::observation;
 namespace lab=web::petlab;
 namespace station=web::station;
 namespace vitals=web::vitals;

@@ -196,7 +196,7 @@ public:
         if (counts_.size() >= maxPeers_ && !counts_.contains(id)) return false;
         auto& b = counts_[id];
         if (req.path.starts_with("/icons/") && req.method != "POST") return ++b.icons <= 720;
-        if ((req.path=="/atlas/placement" || req.path=="/atlas/trade") && req.method=="POST") return ++b.previews<=60;
+        if ((req.path=="/atlas/placement" || req.path=="/atlas/trade" || req.path=="/atlas/drawlog") && req.method=="POST") return ++b.previews<=60;
         return req.method == "POST" ? ++b.writes <= 60 : ++b.reads <= 180;
     }
 };
@@ -308,7 +308,7 @@ int Run() {
         } else if (req.path == "/v1/daily" || req.path == "/v1/stats") {
             res.status = 410;
             res.set_header("Cache-Control", "no-store");
-        } else if (req.method=="POST" && (req.target=="/atlas/placement" || req.target=="/atlas/trade")) {
+        } else if (req.method=="POST" && (req.target=="/atlas/placement" || req.target=="/atlas/trade" || req.target=="/atlas/drawlog")) {
             // Stateless preview only. It has no database or upload path.
             if (req.has_header("Sec-Fetch-Site") && req.get_header_value("Sec-Fetch-Site")!="same-origin")
                 res.status=403;
@@ -477,7 +477,18 @@ int Run() {
                 (req.has_param("entry") && (survey.layer!="kibo" && survey.layer!="item" && survey.layer!="egg" && survey.layer!="place"))) throw InvalidRequest{};
         }
         web::planner::Model plan;
-        if (trading) {
+        const bool review=req.method=="POST" && req.target=="/atlas/drawlog";
+        if (review) {
+            if (req.get_param_value("book")!="tools" || req.get_param_value("calc")!="drawlog" ||
+                req.body.size()>75000 || params.count("ranks")!=1) throw InvalidRequest{};
+            plan.drawlog=req.get_param_value("ranks");
+            if (!web::observation::Valid(plan.drawlog)) throw InvalidRequest{};
+            plan.calculated=true;
+            params.erase("ranks");
+            for (const auto& [key,_]:params)
+                if (key!="book" && key!="calc" && key!="region" && key!="lang" && key!="edition" && key!="theme" &&
+                    key!="period" && key!="day" && key!="demo" && key!="gorder" && key!="gpool") throw InvalidRequest{};
+        } else if (trading) {
             if (req.get_param_value("book")!="tools" || req.get_param_value("calc")!="sell" ||
                 !req.has_param("desk") || !req.has_param("realm") || !req.has_param("asof") ||
                 req.body.size()>128*1024) throw InvalidRequest{};
@@ -556,6 +567,13 @@ int Run() {
                 } else plan.values[i]=ParseNumber(raw,input.minimum,input.maximum);
                 plan.calculated=true;
                 params.erase(input.key);
+            }
+            if (plan.mode=="observe") {
+                using namespace web::observation;
+                auto& v=plan.values;
+                if (v[Step] && v[Step]!=1 && v[Step]!=10 && v[Step]!=100) throw InvalidRequest{};
+                if (v[Count] && !v[Seed]) throw InvalidRequest{};
+                if (v[Step] && !v[Seed]) v[Seed]=1;
             }
             if (plan.mode=="strike" && !plan.sequence.empty() && plan.values[web::encounter::Mode]!=2)
                 throw InvalidRequest{};
@@ -741,13 +759,14 @@ int Run() {
         const bool facet = AtlasFacet(req);
         if (facet) res.set_header("X-Robots-Tag", "noindex, nofollow");
         const bool reusable = !facet && f.reference.empty() && !f.demo && !f.plan.calculated && f.plan.mode!="routine" &&
-            f.plan.mode!="sell" && f.plan.mode!="shops" && f.book!="trade";
+            f.plan.mode!="sell" && f.plan.mode!="observe" && f.plan.mode!="shops" && f.book!="trade";
         res.set_header("Cache-Control", reusable ? "public, max-age=60" : "private, no-store");
         web::Report(req, res, reusable, RenderAtlas(f), "text/html; charset=utf-8");
     };
     server.Get("/atlas",atlasPage);
     server.Post("/atlas/placement",atlasPage);
     server.Post("/atlas/trade",atlasPage);
+    server.Post("/atlas/drawlog",atlasPage);
     server.Get("/v2/notices",noticePage);
     auto dashboard = [&](const Request& req, Response& res) {
         const bool page = req.path != "/v2/stats";

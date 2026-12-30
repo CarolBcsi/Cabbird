@@ -2786,6 +2786,34 @@ R"atlas(
  #post .star-sources dl{display:block}
  #post .star-sources dt{border:0;padding-bottom:0}
 }
+)atlas"
+R"atlas(
+.wish-desk,.wish-prose,.wish-run,.wish-desk [id]{scroll-margin-top:5.6rem}
+.wish-desk textarea{box-sizing:border-box;display:block;width:100%;max-width:100%;min-height:6rem;resize:vertical;padding:.75rem;border:1px solid var(--rule);border-radius:12px;background:var(--wash);color:inherit;font:inherit;letter-spacing:.14em}
+.wish-prose{padding-block:1.2rem .65rem}.wish-prose strong,.wish-prose b{color:var(--accent-ink);font-weight:650}
+.wish-interval{display:inline-block;margin-inline-end:1rem;white-space:nowrap}
+.wish-pair{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:1.3rem;align-items:center}
+#post .wish-curve{margin:0;padding:.5rem 1rem .5rem 0;overflow:visible;background:none;font-size:.87rem}
+.wish-grid{position:relative;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-end;height:10.8rem;padding-right:calc(100% - 2.5rem);margin-top:1.4rem;font-size:.8rem;line-height:0}
+.wish-grid>div{position:absolute;inset:0 0 0 3.3rem;border-block:1px dashed var(--rule);background:linear-gradient(transparent 49.6%,var(--rule) 50%,transparent 50.4%)}
+.wish-axis{margin:.6rem 0 0 3.3rem;display:flex;justify-content:space-between}
+.wish-grid i,.wish-grid b{position:absolute;bottom:var(--at);left:var(--along);translate:-50% 50%;height:.37rem;aspect-ratio:1;border-radius:100%;background:var(--accent-ink);box-shadow:0 5px 9px color-mix(in srgb,var(--accent-ink) 16%,transparent)}
+.wish-grid b{height:.9rem;background:linear-gradient(135deg,#fae6ae,#cc8233 78%);box-shadow:0 2px 6px #a35a292e;rotate:45deg;border-radius:50% 10%}
+.wish-grid i:hover{scale:1.6}.wish-focus{display:flex;gap:.4rem 1rem;flex-wrap:wrap;align-items:center}
+#post .wish-reel{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 1.6rem;margin:1rem 0;padding:0;list-style:none}
+#post .wish-reel li{display:flex;align-items:center;gap:.5rem;border-bottom:1px solid var(--rule);min-height:3.65rem;margin:0;padding:.35rem .25rem}
+#post .wish-reel li:before{display:none}.wish-reel li>a,.wish-reel li>span{flex:1;min-width:0}.wish-reel li small{font-size:.81rem;white-space:nowrap}
+.wish-desk a.teammate{display:inline-flex;align-items:center;gap:.5rem}.wish-reel li.rank5{background:linear-gradient(105deg,transparent,#deab4a22,transparent)}.wish-reel li.rank5 b{color:light-dark(#8e5718,#f9ce82)}.wish-reel li.rank4 b{color:light-dark(#775799,#d5b7ff)}
+@media(max-width:760px){#post .wish-reel,.wish-pair{grid-template-columns:minmax(0,1fr);gap:0}.wish-reel li small:last-child{white-space:normal;max-width:3.4em}.wish-grid{height:8rem}}
+@media(prefers-reduced-motion:no-preference){.wish-grid i,.wish-reel li{animation:wish-fade .46s cubic-bezier(.2,.7,.17,1) both;animation-delay:calc(var(--seq)*5ms)}.wish-reel li{animation-delay:calc(var(--seq)*45ms)}@keyframes wish-fade{from{transform:translateY(.65rem);opacity:0}to{transform:none;opacity:1}}}
+)atlas"
+R"atlas(
+#body-wrap #post .atlas .wish-act{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap;margin:1rem 0}
+#body-wrap #post .atlas .wish-act button{font:inherit;font-weight:600;font-size:.96em;cursor:pointer;min-height:44px;color:var(--accent-ink);border:1px solid color-mix(in srgb,var(--accent-ink) 34%,transparent);border-radius:2em;background:var(--wash);padding:.45em .96em;transition:background .22s,color .22s}
+#body-wrap #post .atlas .wish-act button:is(:hover,:focus-visible,[value="10"]){color:white;background:#16675f}
+#body-wrap #post .atlas .wish-desk a[aria-current=page],#body-wrap #post .atlas .tool-nav a[aria-current=page]{color:var(--accent-ink);box-shadow:inset 0 -2px;font-weight:700}
+#body-wrap #post .atlas .wish-run>nav a{color:var(--accent-ink);min-height:2.4rem;display:inline-flex;align-items:center}
+#post .wish-act a{min-height:40px;display:inline-flex;align-items:center;font-size:.88em}#post .atlas #wish-calc{scroll-margin-top:7rem}
 )atlas";
 
 } // namespace kibo::web
