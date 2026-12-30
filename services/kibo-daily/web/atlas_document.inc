@@ -365,7 +365,8 @@
                 return out+"</p></header>"+AtlasView(TaskFilter("delivery"),data).DeliveryDesk();
             if (site=="ale" && subject=="farm/kibo-roster" && !d.source->historical)
                 return out+"</p></header>"+AtlasView(TaskFilter("roster"),data).FarmRoster();
-            int board=site=="apdb" && subject=="tier-list"?11:site=="tools" && subject=="tier-list"?8:
+            int board=site=="kibosoku" && subject=="archives/saikyou-chara-tier"?31:
+                site=="apdb" && subject=="tier-list"?11:site=="tools" && subject=="tier-list"?8:
                 site=="yuan" && subject=="community/tier-list"?7:site=="ale" && subject=="characters/tier"?10:
                 site=="apcodes" && subject=="tier-list"?12:site=="azuwiki" && subject=="tierlist"?14:0;
             if (board) {

@@ -71,6 +71,28 @@
         }
         return out;
     }
+    string FieldTeam(const std::vector<string>& row,const std::vector<string>& heads) const {
+        if (row.size()!=3 || heads.size()!=3 || !readings::LineupHead(heads.front()) || !Battles()) return {};
+        auto v=toolbox::Initial(toolbox::squad);
+        std::set<int> ids;
+        for (int i=0;i<3;++i) {
+            auto* hero=readings::GuideName(*data.matches,row[i],heads[i]);
+            if (!hero || hero->book!="hero" || !Battles()->heroes.contains(hero->id) || !ids.insert(hero->id).second) return {};
+            v[i*3]=hero->id;
+        }
+        string note;
+        if (v[0]==101010 && (heads[0].starts_with("1 · ") || (ids.contains(199008) && ids.contains(199001)))) {
+            const bool heals=ids.contains(107002),maple=ids.contains(199008),lead=ids.contains(199001);
+            if (heals) note=lead?say("保留星临者，补续航","保留星臨者，補續航","星臨者と回復を両立"):
+                say("补治疗和印记","補治療與印記","回復と刻印付与");
+            else if (!maple && !lead) note=say("枫糖、星临者双替补","楓糖、星臨者雙替補","メイプルと星臨者の代案");
+            else if (!maple) note=say("缺枫糖时替换光位","缺楓糖時替換光位","メイプル不在時の代案");
+            else if (!lead) note=say("星临者不在时补风伤","星臨者不在時補風傷","星臨者不在時の風編成");
+            else note=say("风光印记配合","風光印記配合","風と光の刻印");
+        }
+        if (!note.empty()) note="<small>"+note+"</small>";
+        return note+Choice(DraftURL("squad",v),say("带入配队","帶入組隊","編成に反映")+" →",false);
+    }
     string GuideTables(const readings::Link& link) const {
         if (!link.guide || !data.matches || link.historical) return {};
         const auto& guide=*link.guide;
@@ -181,6 +203,8 @@
                     out+=j?"<td data-label=\""+Escape(s.columns[j])+"\">"+value+"</td>":"<th scope=row>"+value+"</th>";
                 }
                 out+="</tr>";
+                if (auto next=FieldTeam(row,s.columns);!next.empty())
+                    out+="<tr class=field-lineup><td colspan=3>"+next+"</td></tr>";
             }
             out+="</tbody></table></div></article>";
         }

@@ -3233,6 +3233,13 @@ R"atlas(
  #post #verify #comparison .atlas-facts dt {font-size:.93em}
  #post #verify #comparison .atlas-facts dd {color:var(--accent-ink)}
 }
+)atlas"
+R"atlas(
+#post .field-scroll tr.field-lineup td {text-align:right;padding:.15em .66em .78em;border-bottom:1px solid var(--rule)}
+#post .field-scroll tr.field-lineup small {float:left;color:var(--efu-secondtext);font-size:.91em;line-height:2.1;margin-inline-end:1em}
+#post .field-scroll tr:has(+ .field-lineup)>* {border-bottom:0;vertical-align:top}
+#post .field-scroll tr.field-lineup a {color:var(--accent-ink);font-weight:600;display:inline-block;min-height:2em}
+#post .field-scroll tr.field-lineup a:is(:hover,:focus-visible) {text-decoration:underline;text-underline-offset:.4em}
 )atlas";
 inline constexpr std::string_view atlasStyle{atlasStyleBytes,sizeof(atlasStyleBytes)-1};
 

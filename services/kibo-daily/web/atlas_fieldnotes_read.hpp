@@ -102,7 +102,10 @@ inline bool Candidate(View host,View path) {
     auto key=Subject(*site,path,language);
     if (ratings::Find(host,path) || client::Known(host,path)) return true;
     if (host=="kibosoku") return One(key,{"archives/cv-list","archives/reroll-guide",
-        "archives/gentei-gacha-muka-kin-shisan","archives/limited-gacha-tenjou-hikitsugi"});
+        "archives/gentei-gacha-muka-kin-shisan","archives/limited-gacha-tenjou-hikitsugi",
+        "archives/nenmatsu-kisei-smartphone","archives/kibo-list","archives/character-list","archives/maint-update-1217",
+        "archives/asatsuyu-okurimono-1214","archives/osusume-party-hensei-x-matome","archives/skill-shuusei-owabi-1217",
+        "archives/device-spec","archives/predownload-guide","archives/four-region-launch"});
     if (host=="gamerch") return Number(key)>0 && key!="1036686";
     if (host=="nod") return FieldKind(path)!=FieldPage::None;
     if (LevelPage(host,path)) return true;
@@ -150,6 +153,7 @@ inline bool Compact(View v) {
     if (v.find("→")!=View::npos) return Numeric(v) && Token(v,82);
     return Numeric(v)?Token(v,48) : Token(v,34) && std::count(v.begin(),v.end(),' ')<6;
 }
+#include "atlas_reference_read.inc"
 inline void Prune(Guide& g,View host,Sheet sheet) {
     if (sheet.name.find("CBT")!=Text::npos || sheet.name.find("βテスト")!=Text::npos ||
         sheet.name.find("テスト版")!=Text::npos) return;
@@ -443,7 +447,14 @@ inline Guide Parse(View host,View path,View raw) {
             auto title=lead.empty()?(caption.empty()?mark:caption):lead;
             if (host=="dex" && !lead.empty() && lead.find(" — ")!=View::npos) title=lead.substr(0,lead.find(" — "));
             if (Token(title,90)) {
-                Table(g,host,tab,title);
+                if ((host=="kibosoku" && !One(subject,{"archives/cv-list","archives/reroll-guide",
+                        "archives/gentei-gacha-muka-kin-shisan","archives/limited-gacha-tenjou-hikitsugi"})) ||
+                    (host=="gamerch" && One(subject,{"1036512","1036679","1036355","1037402"})) ||
+                    (host=="hub" && (One(lang,{"ko","en"}) && subject=="guides/kibo-capture-and-raising")) ||
+                    (host=="hub" && subject=="guides/minamoto-chiyo-build") ||
+                    (host=="hub" && subject=="guides/tushan-xiaoyu-build"))
+                    Reference(g,host,subject,tab);
+                else Table(g,host,tab,title);
                 if (host=="dex" && subject=="guides/character-builds-guide" && i<raw.size() && !lead.empty())
                     Slots(g,raw.substr(i+1),title,lang);
             }

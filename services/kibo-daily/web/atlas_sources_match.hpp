@@ -543,16 +543,33 @@ inline void RateIndex(Matches& m) {
         }
     }
 }
+inline bool LineupHead(View name) {
+    return One(name,{"キャラ 1","キャラ 2","キャラ 3","1 · Team Variant","1 · パーティ","1 · 編成案",
+        "1 · 파티 구성","1 · 阵容方案","1 · 陣容方案","2 · Team","3 · Team"});
+}
+inline int LineupHero(View name) {
+    // Cross-language slots in the publisher's Xiaoyu team table.
+    if (One(name,{"Xiaoyu","도산소옥","塗山小玉","小玉","涂山小玉"})) return 101010;
+    if (One(name,{"Starborn","성림자","星臨者","星临者"})) return 199001;
+    if (One(name,{"Lily","릴리","リリィ","莉莉"})) return 102001;
+    if (One(name,{"Anais","애니스","アニス","艾妮丝","艾妮絲"})) return 112002;
+    if (One(name,{"Metsa","멧사","メーツァ","米砂"})) return 107002;
+    if (One(name,{"Maple","메이플","メイプル","枫糖","楓糖"})) return 199008;
+    if (name=="ノノ") return 199003;
+    return 0;
+}
 // Public guides are auxiliary evidence, never votes in the current-version
 // numerical consensus. Only unambiguous, whole terms link back to objects.
 inline const Object* GuideName(const Matches& m,View label,View column={}) {
+    if (LineupHead(column)) if (int id=LineupHero(label)) return m.Get("hero",id);
+    if (column=="キャラ" && label=="星臨者(主人公)") return m.Get("hero",199001);
     if (column.starts_with("キボ ") && label.size()==6 && Number(label)>=500000 && Number(label)<600000)
         return m.Get("kibo",Number(label));
     auto resolve=[&](View term)->const Object* {
         if (term.size()<4 || term.find_first_not_of("0123456789.,%× -")==View::npos) return nullptr;
         auto kind=LabBook(column);
         if (kind.empty() && One(column,{"キボ","キボ名","奇波","关联奇波","Kibo","KIBO"})) kind="kibo";
-        if (kind.empty() && One(column,{"角色","キャラクター","キャラ","Character","Characters","Hero"})) kind="hero";
+        if (kind.empty() && (LineupHead(column) || One(column,{"角色","キャラクター","キャラ","Character","Characters","Hero"}))) kind="hero";
         if (kind.empty() && One(column,{"灵子","靈子","アニマ","Anima","Soul Essence"})) kind="anima";
         if (!kind.empty()) {
             auto item=m.named.find({kind,term});
@@ -573,7 +590,7 @@ inline const Object* GuideName(const Matches& m,View label,View column={}) {
 // Scope cross-language names to the lists where the publisher's English
 // and Japanese versions identify the same slot. Do not apply to other sites.
 inline const Object* RatedHero(const Matches& m,View site,View name) {
-    if (name=="主人公（星臨者）" || name=="星臨者（主人公）" || name=="星臨者" ||
+    if ((site=="kibosoku" && name=="星臨者(主人公)") || name=="主人公（星臨者）" || name=="星臨者（主人公）" || name=="星臨者" ||
         name=="星临者" || name=="Starborn") return m.Get("hero",199001);
     if (site=="apdb") {
         constexpr std::pair<View,View> names[]{{"藍香子","Lan Xiangzi"},{"ファリダ","Faridah"},

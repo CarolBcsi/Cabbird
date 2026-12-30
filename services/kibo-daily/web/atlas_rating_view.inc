@@ -8,6 +8,7 @@
     string Critic(int index) const {
         if (index==8) return "Promilia Tools · "+say("综合","綜合","総合");
         if (index==9) return "Promilia Tools · "+say("首领","首領","ボス");
+        if (index==31) return string(web::ratings::BoardName(index));
         if (index>14) {
             if (data.matches && data.matches->sources.guides) {
                 auto& src=web::ratings::sources[0];
@@ -35,6 +36,7 @@
         case 14:return say("开荒适用性评分。SSR、SR、R 起分为 3、1.8、0.8，每种职责加 0.5，最多四种。输出加 1，治疗或防御加 0.5，限定加 0.5。5.5、4.5、3.5 分依次为 T0、T1、T2 的下限。",
             "開荒適用性評分。SSR、SR、R 起分為 3、1.8、0.8，每種職責加 0.5，最多四種。輸出加 1，治療或防禦加 0.5，限定加 0.5。5.5、4.5、3.5 分依序為 T0、T1、T2 的下限。",
             "序盤の汎用性。SSR・SR・R の基礎点は 3・1.8・0.8。役割ごとに 0.5（最大 4 種）、攻撃 1、回復または防御 0.5、限定 0.5 を加算。5.5、4.5、3.5 点が T0、T1、T2 の下限。");
+        case 31:return say("日本社区阶段性评价。诺诺和芃芃合列一档，未定档者留空。","日本社群階段性評價。諾諾與芃芃合列一檔，未定檔者留空。","日本コミュニティの暫定評価。ノノとポンポンは同じ掲載枠で、評価保留は空欄です。");
         default:if(index>14) return say("藍色星原 Wiki 新增的个人评价。","藍色星原 Wiki 新增的個人評價。","藍色星原 Wiki の追加評価。");
             return say("按公开的职业和技能作初评，缺少全面实测。","依公開的職業與技能初評，缺少全面實測。","公開情報による初期評価。実測は限定的。");
         }
@@ -54,8 +56,8 @@
         string text="<section id=rating><h2>"+RatingTitle()+"</h2>";
         if (!data.matches || !data.matches->sources.guides)
             return text+"<p>"+say("评价资料待更新","評價資料待更新","評価データを確認中")+"</p></section>";
-        std::array<std::map<int,string_view>,31> grades;
-        std::array<const web::sources::facts::Sheet*,31> sheets{};
+        std::array<std::map<int,string_view>,32> grades;
+        std::array<const web::sources::facts::Sheet*,32> sheets{};
         const auto& index=*data.matches;
         ListByName critics,people,jobs;
         std::map<int,int> professions;

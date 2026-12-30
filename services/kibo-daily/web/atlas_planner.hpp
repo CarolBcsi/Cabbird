@@ -163,7 +163,7 @@ inline constexpr std::array experience{
     Input{"xp2",0,0,9999999},Input{"xp1",0,0,9999999}
 };
 inline constexpr std::array ratingPlan{
-    Input{"reviewer",7,1,30},Input{"against",8,0,30},Input{"focus",0,0,999999},Input{"position",0,0,999999},
+    Input{"reviewer",7,1,31},Input{"against",8,0,31},Input{"focus",0,0,999999},Input{"position",0,0,999999},
     Input{"element",0,0,10},Input{"classrank",0,0,3}
 };
 inline constexpr std::array tierPlan{

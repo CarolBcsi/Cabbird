@@ -1,9 +1,9 @@
 // Tier labels remain scoped to the named reviewer. Never include them
 // in numerical agreement checks or collapse a missing assessment to last.
 inline Guide RankTables(const ratings::Source& src,View html) {
-    Guide g{"角色分档 · "+Text(src.site=="yuan"?"藍色星原 Wiki":ratings::authors[src.start-1]),{}};
+    Guide g{"角色分档 · "+Text(src.site=="yuan"?"藍色星原 Wiki":ratings::BoardName(src.start)),{}};
     for (int i=0;i<src.count;++i)
-        g.sheets.push_back({Text(ratings::authors[ratings::BoardId(src,i)-1]),{"角色","分档","定位"},{}});
+        g.sheets.push_back({Text(ratings::BoardName(ratings::BoardId(src,i))),{"角色","分档","定位"},{}});
     auto append=[&](int i,Text name,Text grade,Text role) {
         if (g.sheets[i].rows.size()<111)
             g.sheets[i].rows.push_back({std::move(name),std::move(grade),role.empty()?Text("—"):std::move(role)});
@@ -64,6 +64,8 @@ inline Guide RankTables(const ratings::Source& src,View html) {
                     else if (Tag(row,q,"th")) values.push_back(Plain(Inside(row,"th",q)));
                 }
                 if (!active) {
+                    if (src.site=="kibosoku")
+                        active=values.size()==4 && values[0]=="Tier" && values[1]=="キャラ" && values[2]=="役割・属性";
                     if (src.site=="apcodes") active=values.size()==7 && values[0]=="Character" && values[6]=="Tier";
                     if (src.site=="ale") active=values.size()==2 && values[0]=="Tier" && values[1]=="キャラクター";
                     if (src.site=="yuan" && values.size()>=10 && values.size()<=26 && values[0]=="角色" && values[1]=="職業") {
@@ -73,6 +75,14 @@ inline Guide RankTables(const ratings::Source& src,View html) {
                             g.sheets.push_back({values[i],{"角色","分档","定位"},{}});
                     }
                     continue;
+                }
+                if (src.site=="kibosoku" && values.size()==4) {
+                    auto grade=values[0]=="評価保留"?Text("—"):values[0];
+                    if (values[2].find("CBT")!=Text::npos) values[2]="—";
+                    if (values[1]=="ノノ・ポンポン") {
+                        append(0,"ノノ",grade,values[2]);
+                        append(0,"ポンポン",grade,values[2]);
+                    } else append(0,values[1],grade,values[2]);
                 }
                 if (src.site=="apcodes" && values.size()==7) append(0,values[0],values[6],values[2]);
                 if (src.site=="yuan") {

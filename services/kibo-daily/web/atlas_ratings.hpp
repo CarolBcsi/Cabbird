@@ -7,13 +7,14 @@
 namespace kibo::web::ratings {
 using V=std::string_view;
 struct Source {V site,path;int start,count,minRows;};
-inline constexpr std::array<Source,6> sources{{
+inline constexpr std::array<Source,7> sources{{
     {"yuan","azur-promilia-wiki/community/tier-list/",1,8,24},
     {"tools","ja/tier-list/",8,2,23},
     {"ale","azur-promilia/characters/tier",10,1,22},
     {"apdb","ja/tier-list",11,1,24},
     {"apcodes","tier-list",12,1,24},
-    {"azuwiki","tierlist",14,1,24}
+    {"azuwiki","tierlist",14,1,24},
+    {"kibosoku","archives/saikyou-chara-tier/",31,1,23}
 }};
 inline constexpr std::array<V,14> authors{
     "叫我棉被","春風滿馬","丸子","帶俠虎","樹池來了","白星去塵","絕不是dd",
@@ -38,6 +39,9 @@ inline constexpr const Source& SourceOf(int board) {
 }
 inline constexpr std::array<V,21> tiers{"T0","T0.5","T1","T1.5","T2","T2.5","T3","T4","SS","S","A","B","C","D",
     "夯爆了","夯","頂級","人上人","NPC","拉完了","—"};
+inline constexpr V BoardName(int board) {
+    return board==31?"キボ速":board>0 && board<=int(authors.size())?authors[board-1]:V{};
+}
 inline constexpr int Level(V mark) {
     for(int i=0;i<int(tiers.size());++i) if (tiers[i]==mark) return i;
     return -1;
@@ -49,7 +53,7 @@ inline bool Valid(const Source& data,const Guide& g) {
     for (int i=0;i<int(g.sheets.size());++i) {
         const auto& s=g.sheets[i];
         int board=BoardId(data,i);
-        if ((board<=14 && s.name!=authors[board-1]) || !critics.insert(s.name).second || s.name.empty() ||
+        if ((!BoardName(board).empty() && s.name!=BoardName(board)) || !critics.insert(s.name).second || s.name.empty() ||
             s.columns.size()!=(data.site=="azuwiki"?6:3) || s.rows.size()>110 || int(s.rows.size())<data.minRows)
             return false;
         std::set<V> seen,marks;
