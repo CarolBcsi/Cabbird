@@ -1,4 +1,4 @@
-    string VitalTitle() const { return say("六维反查","六維反查","理解度の逆算"); }
+    string VitalTitle() const { return say("六维试算与反查","六維試算與反查","ステータス試算・逆算"); }
     string VitalStat(int i) const {
         constexpr std::array<std::array<string_view,3>,7> terms{{
             {"生命","生命","HP"},{"攻击","攻擊","攻撃力"},{"防御","防禦","防御力"},
@@ -91,9 +91,9 @@
         std::sort(opts.begin(),opts.end());
         for (int i=0;i<vitals::Ranks;++i) ranks.emplace_back(vitals::grades[i],i+1);
         string base="<section id=iv class=pet-study><h2>"+VitalTitle()+"</h2><p>"+
-            say("选奇波和等级，再填任意一项面板数值。留空可以直接查各档。仅计算奇波自身，先扣除伙伴、因子、图鉴和星魂等额外加成。",
-                "選奇波和等級，再填任一項面板數值。留空可直接查各檔。僅計算奇波自身，先扣除夥伴、因子、圖鑑與星魂等額外加成。",
-                "キボとレベルを選び、ステータスを 1 つ以上入力します。空欄なら早見表を表示します。キャラ、因子、図鑑、星魂などの補正を除いてください。")+
+            say("选奇波、等级和六项资质，即可比较两个等级的属性。想反查资质时，再填任意面板读数。仅计算奇波自身，先扣除伙伴、因子、图鉴和星魂等额外加成。",
+                "選奇波、等級和六項資質，即可比較兩個等級的屬性。要反查資質時，再填任一面板讀數。僅計算奇波自身，先扣除夥伴、因子、圖鑑與星魂等額外加成。",
+                "キボとレベル、6 項目のランクを選ぶと 2 つのレベルで比較できます。逆算する場合のみ現在値を入力します。キャラ、因子、図鑑、星魂などの補正を除いてください。")+
             "</p><form class=\"tool-form iv-form\" method=get action=\"/atlas#judge\">"+ToolInputs("iv");
         auto limit=to_string(d.curve.size());
         auto level=[&](int idx,const string& label){
@@ -110,20 +110,21 @@
             base+="<div><label><span>"+name+(rate?" (%)":"")+"</span><input type=number name="+spec.key+
                 (rate?" inputmode=decimal step=0.01 max=1000":" inputmode=numeric step=1 max=9999999")+
                 " min=0 value=\""+toolbox::Display(spec,v[4+i])+"\" placeholder=\""+say("可留空","可留空","任意")+
-                "\"></label>"+DraftSelect(toolbox::potential[10+i].key,v[10+i],say("目标","目標","目標"),ranks,{},false)+"</div>";
+                "\"></label>"+DraftSelect(toolbox::potential[10+i].key,v[10+i],name+say("资质","資質","ランク"),ranks,{},false)+"</div>";
         }
         base+="</div></fieldset><div class=iv-actions>";
         if (!settled) base+=DraftSelect("basis",v[3],say("参考来源","參考來源","参照元"),
             {{say("自动核对","自動核對","自動照合"),2},{"アズプロ.com",0},{"PromiliaDex",1}},{},false);
         else base+="<span>"+say("自动核对 · 已排除异常值","自動核對 · 已排除異常值","自動照合・外れ値を除外")+"</span>";
         base+="<button type=submit>"+
-            say("反查并试算","反查並試算","判定・試算")+"</button></div></form>";
+            say("计算六维","計算六維","試算する")+"</button></div></form>";
         auto clear=v;
         std::fill(clear.begin()+4,clear.begin()+10,-1);
         auto sample=toolbox::Initial(toolbox::potential);
         sample[4]=4496;sample[5]=152;sample[8]=1836;
         return base+"<nav class=atlas-links>"+Choice(DraftURL("iv",clear,"iv"),say("清空读数","清空讀數","入力をクリア"),false)+
             Choice(DraftURL("iv",sample,"judge"),say("试填示例","試填範例","入力例"),false)+
+            Choice("#forecast",say("六维面板","六維面板","試算一覧"),false)+
             Choice("#chart",say("查九档数值","查九檔數值","早見表"),false)+"</nav>";
     }
     string VitalProfiles(const CombatFields& v,const vitals::Data& d,const vitals::Numbers& raw,
@@ -132,7 +133,7 @@
         const auto& next=d.curve[v[2]-1];
         bool inputs=false;
         int exact=0,entered=0;
-        string answers,charts;
+        string answers,charts,forecast;
         for (int i=0;i<vitals::Trainable;++i) {
             auto first=vitals::Values(raw,now,rates,i);
             auto target=vitals::Values(raw,next,rates,i);
@@ -141,6 +142,10 @@
             auto code="iv-"+to_string(vitals::keys[i]);
             int actual=v[4+i],desired=v[10+i]-1;
             auto& goal=vitals::grades[desired];
+            forecast+="<a href=\"#"+code+"\" class=iv-reading><span>"+VitalStat(i)+" <b>"+string(goal)+"</b></span><strong>"+
+                display(first[desired])+(v[1]!=v[2]?" → "+display(target[desired]):""s)+"</strong><small>Lv. "+
+                to_string(v[2])+" · "+string(vitals::grades[0])+"–"+string(vitals::grades[vitals::Ranks-1])+
+                "　"+display(target.front())+" – "+display(target.back())+"</small></a>";
             vitals::Match match;
             if (actual>=0) {
                 inputs=true;++entered;
@@ -179,6 +184,8 @@
             "有读数未吻合。请核对额外加成、等级和资料版本，最接近的档位仅供参考。",
             "有讀數未吻合。請核對額外加成、等級及資料版本，最接近的檔位僅供參考。",
             "一致しない値があります。補正・レベル・バージョンを確認してください。近いランクは参考値です。")+"</p>";
+        out+="<h3 id=forecast>"+say("六维面板","六維面板","試算一覧")+" · Lv. "+to_string(v[1])+
+            (v[1]!=v[2]?" → "+to_string(v[2]):""s)+"</h3><div class=\"iv-matches iv-forecast\">"+forecast+"</div>";
         out+="<h3 id=chart>Lv. "+to_string(v[1])+" · "+say("九档对照","九檔對照","理解度の早見表")+
             "</h3><p class=atlas-meta>"+(inputs?say("◆ 标出吻合或最接近的档位。","◆ 標出吻合或最接近的檔位。","◆ は一致または最も近い値です。"):""s)+
             say("每项末行是目标等级和档位的试算值。","每項末行為目標等級與檔位的試算值。","最終行は目標レベルとランクでの試算値です。")+

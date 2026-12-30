@@ -17,6 +17,13 @@ inline Stamp Jitter(View path) {
     for (unsigned char c:path) n=(n*31u)+c;
     return n%86400;
 }
+// Caches can be newer than the packaged data yet use a retired layout.
+inline bool Importable(View host, View path, const Guide& g) {
+    if (host=="hub" && path.ends_with("/guides/tushan-xiaoyu-build/"))
+        return g.sheets.size()==1 && g.sheets[0].columns.size()==3 &&
+            g.sheets[0].columns[1]=="2 · Team" && g.sheets[0].columns[2]=="3 · Team";
+    return true;
+}
 inline bool Decode(Bundle& book,const Json& line,Stamp now) {
     if (!line.is_array() || line.size()!=9 || book.cards.size()>=MaxPages) return false;
     try {
@@ -42,6 +49,7 @@ inline bool Decode(Bundle& book,const Json& line,Stamp now) {
         if (!Header(card->tag) || !Header(card->modified) || card->checked<0 ||
             card->checked>now+600 || card->due<0 || card->due>now+9*86400 || card->day<0 ||
             card->day>99991231 || (g.title.empty()?(!g.sheets.empty() || !card->due || card->checked):(!card->checked || !Validate(g)))) return false;
+        if (!g.title.empty() && !Importable(key.first,key.second,g)) return false;
         if (!g.title.empty() && read::LevelPage(key.first,key.second) && !read::LevelShape(g)) return false;
         if (!g.title.empty() && key.first=="azupuro" && key.second=="eggs/route/" && !read::EggShape(g)) return false;
         if (!g.title.empty() && client::Known(key.first,key.second) && !client::Shape(client::Server(key.first),g)) return false;
@@ -163,7 +171,7 @@ inline bool Apply(Bundle& book,const Job& job,const Response& r,Stamp now) {
         *v=*old;
     } else if (r.code==200) {
         auto g=read::Parse(site,path,r.body);
-        if (g.sheets.empty() || (old && old->checked && (g.Rows()*2<old->guide.Rows() ||
+        if (g.sheets.empty() || !Importable(site,path,g) || (old && old->checked && (g.Rows()*2<old->guide.Rows() ||
             g.sheets.size()*2<old->guide.sheets.size()))) return fail();
         if ((site=="nod" || ratings::Find(site,path)) && old && old->checked && g.Rows()<old->guide.Rows()) return fail();
         if ((site=="ale" || site=="nod" || read::LevelPage(site,path)) && old && old->checked) {

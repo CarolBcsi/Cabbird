@@ -225,6 +225,7 @@
             {"meta","guides/element-chart","elements","squad"},
             {"meta","guides/equipment","gear","fit"},
             {"meta","guides/items","item","make"},
+            {"meta","guides/kibo-stats","iv","grow"},
             {"meta","guides/material-calculator","train","make"},
             {"meta","guides/mounts","mount","@saddles"},
             {"meta","guides/observe-calculator","pull","observe"},
