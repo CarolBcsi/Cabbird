@@ -210,18 +210,80 @@
         }
         return out+nav()+"</section>";
     }
-    string StarTable(const journey::Entry& row,std::size_t i) const {
+    string StarStage(string_view raw) const {
+        const auto i=LevelSite();
+        const auto& levels=data.journey.shelf[i];
+        if (!levels) return {};
+        if (raw.starts_with("ボス挑戦-")) raw.remove_prefix(string_view("ボス挑戦-").size());
+        if (raw.starts_with("Boss Challenge - ")) raw.remove_prefix(string_view("Boss Challenge - ").size());
+        static constexpr string_view roman[]{"I","II","III","IV","V","VI","VII","VIII","IX","X"};
+        static constexpr string_view tier[]{"Ⅰ","Ⅱ","Ⅲ","Ⅳ","Ⅴ","Ⅵ","Ⅶ","Ⅷ","Ⅸ","Ⅹ"};
+        for (auto& level:levels->rows) {
+            if (level.title.empty() || !raw.starts_with(level.title)) continue;
+            auto suffix=raw.substr(level.title.size());
+            if (suffix.starts_with(' ')) suffix.remove_prefix(1);
+            for (std::size_t k=0;k<std::size(tier);++k)
+                if (suffix==roman[k]) {suffix=tier[k];break;}
+            if (!suffix.empty() && suffix==level.tag) return Choice(TravelLink(i,level),
+                Escape(FamilyTitle(level)+" "+level.tag)+" →",false);
+        }
+        return {};
+    }
+    string StarName(string_view s) const {
+        if (lang>=2) return string(s);
+        if (s=="ボス") return Ink("首领挑战");
+        if (s=="ボックス") return Ink("可开出此星祝的礼盒");
+        if (s=="キャラクター") return Ink("适用角色与升阶");
+        if (s=="授与コスト") return Ink("授予消耗");
+        if (s=="宝箱") return Ink("宝箱");
+        if (s=="合成素材として使用") return Ink("可用于合成");
+        if (s=="ショップ") return Ink("商店");
+        if (s=="トラベルログ") return Ink("游记");
+        if (s=="依頼") return Ink("委托");
+        if (s=="探索・その他") return Ink("探索");
+        if (s=="ユニ") return Ink("尤尼");
+        if (s=="プレミアム漫遊記レベル35") return Ink("高级漫游记 35 级");
+        if (s=="初クリア報酬フィールドボスの宝箱") return Ink("野外首领首通宝箱");
+        if (s=="フリスの探索で獲得") return Ink("弗利斯");
+        if (s=="芽吹の谷の探索で獲得") return Ink("新芽山谷");
+        if (s.starts_with("メインストーリー依頼") && s.rfind(' ')!=string_view::npos)
+            return Ink("主线委托")+string(s.substr(s.rfind(' ')));
+        if (s.starts_with("昇臨度")) return Ink("升阶 ")+string(s.substr(string_view("昇臨度").size()));
+        return string(s);
+    }
+    string StarTable(const journey::Entry& row,std::size_t i,std::set<int>& shown) const {
         if (f.book!="blessing" || !data.matches || (i!=journey::StarsJP && i!=journey::StarsEN)) return {};
         auto path=(i==journey::StarsJP?"ja/star-blessings/":"star-blessings/")+row.slug;
         auto it=data.matches->tablePaths.find({"ennead",path});
         if (it==data.matches->tablePaths.end()) return {};
         auto& article=*it->second;
-        string out="<section class=star-sources><h3>"+say("升阶与取得途径","升階與取得途徑","昇臨と入手方法")+"</h3><dl>";
+        auto render=[&](string_view section,const string& value,const string& col) {
+            if (section=="ボス" || section=="Bosses")
+                if (auto target=StarStage(value);!target.empty()) return target;
+            if (section=="キャラクター" || section=="Characters") {
+                for (const auto& v:row.details)
+                    if (v.role==journey::Character && v.id && v.label==value) {
+                        shown.insert(v.id);return JourneyEntity(i,v);
+                    }
+            }
+            if (section=="合成素材として使用" || section=="Used to fuse") {
+                for (auto& item:data.journey.shelf[i]->rows)
+                    if (item.title==value && item.key!=row.key)
+                        return Choice(TravelLink(i,item),Escape(item.title)+" →",false);
+            }
+            if (auto name=StarName(value);name!=value) return Escape(name);
+            if (lang<2) if (auto* object=readings::GuideName(*data.matches,value,col)) {
+                auto href=LocalTarget(*object);
+                if (!href.empty() && !object->Name(lang).empty()) return Choice(href,Escape(object->Name(lang)),false);
+            }
+            return GuideCell(value,col);
+        };
+        string out="<section class=star-sources><h3>"+say("升阶与获取途径","升階與取得途徑","昇臨と入手方法")+"</h3><dl>";
         for (auto& s:article.guide->sheets) {
-            out+="<dt>"+Escape(s.name)+"</dt><dd>";
+            out+="<dt>"+Escape(StarName(s.name))+"</dt><dd>";
             for (auto& line:s.rows) {
                 out+="<span>";
-                for (std::size_t j=0;j<line.size();++j) out+=(j?" · ":"")+GuideCell(line[j],s.columns[j]);
+                for (std::size_t j=0;j<line.size();++j) out+=(j?" · ":"")+render(s.name,line[j],s.columns[j]);
                 out+="</span>";
             }
             out+="</dd>";

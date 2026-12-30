@@ -189,7 +189,19 @@ bool Take(Params& form,Entry& input) {
         input.slots[i]={role-1,space,tier-1};
     }
     input.roster=read("workers");
-    if (input.roster.size()>32000 || input.roster.find_first_not_of("@0123456789 ,.=\r\n\t")!=Text::npos) return false;
+    if (input.roster.size()>32000) return false;
+    // Preserve the numeric draft for correction without reflecting pasted
+    // names or other free text. An unknown token must never become a score.
+    constexpr View allowed="@0123456789 ,.=\r\n\t";
+    if (input.roster.find_first_not_of(allowed)!=Text::npos) {
+        Text draft;
+        draft.reserve(input.roster.size());
+        for (char c:input.roster) {
+            if (allowed.find(c)!=View::npos) draft+=c;
+            else if (draft.empty() || draft.back()!='?') draft+='?';
+        }
+        input.roster=std::move(draft);
+    }
     for (int i=0;i<int(Categories);++i) {
         auto field=read("rate"+std::to_string(i+1),true);
         if (!field.empty() && Score(field)<0) return false;
@@ -248,6 +260,9 @@ inline Party Prepare(const Entry& e,int world) {
         text=end==View::npos?View{}:text.substr(end+1);
         if (row.ends_with('\r')) row.remove_suffix(1);
         if (row.find_first_not_of(" \t")==View::npos) continue;
+        if (row.find('?')!=View::npos) {
+            p.problem="token";p.errorRow=line;p.list.clear();return p;
+        }
         if (line==1 && row.starts_with("@")) {
             if (!Restore(row,p)) {p.problem="header";p.errorRow=line;return p;}
             continue;

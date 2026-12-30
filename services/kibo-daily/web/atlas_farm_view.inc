@@ -132,7 +132,11 @@
         return v.section;
     }
     string ArticleName(std::size_t i,const journey::Entry& e) const {
-        if (journey::GoodsSource(i)) return SaleName(library::detail::Positive(e.key),e.title);
+        if (journey::GoodsSource(i) || i==journey::RanchJP || i==journey::RanchEN)
+            return SaleName(library::detail::Positive(e.key),e.title);
+        if (lang<2 && (i==journey::LibraryJP || i==journey::LibraryEN)) {
+            if (auto name=BookTitle(BookNotes(e.key));!name.empty()) return name;
+        }
         if (journey::StudySource(i)) return (lang==3?e.title:Label(e.key=="kibo"?"kibo":"hero"))+" EXP";
         if (journey::StaffSource(i) && lang<2) {
             if (e.key.starts_with("job-") && !e.details.empty()) return JobTitle(e.details.front());
@@ -141,6 +145,12 @@
         return LocalText(i,e.title);
     }
     string ArticleGroup(std::size_t i,const journey::Entry& e) const {
+        if (lang<2 && (i==journey::LibraryJP || i==journey::LibraryEN))
+            return BookGroup(BookNotes(e.key),&e);
+        if (lang<2 && i==journey::StarsJP) {
+            if (e.group=="緑色") return Ink("绿色");
+            if (e.group=="青色") return Ink("蓝色");
+        }
         if (journey::GoodsSource(i)) if (const auto* b=SaleBook()) {
             auto it=b->goods.find(library::detail::Positive(e.key));
             if (it!=b->goods.end()) return SaleGroup(*b,it->second.group);

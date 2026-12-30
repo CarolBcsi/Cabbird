@@ -5,6 +5,20 @@
             i==journey::Routes || i==journey::FoodCN || journey::EstateSource(i) ? "AzuPro Hub" : "Ennead";
     }
     string LocalText(std::size_t i,const string& s) const {
+        if (lang<2 && (i==journey::StarsJP || i==journey::StarsEN)) {
+            if (s=="通常攻撃") return Ink("普通攻击");
+            if (s=="星極スキル") return Ink("星极技能");
+            if (s=="星閃スキル") return Ink("星闪技能");
+            if (s=="星響スキル") return Ink("星响技能");
+            auto pos=s.find(" +");
+            if (pos!=string::npos) {
+                auto stat=s.substr(0,pos);
+                if (stat=="HP") return Ink("生命值")+s.substr(pos);
+                if (stat=="攻撃" || stat=="Attack") return Ink("攻击")+s.substr(pos);
+                if (stat=="防御" || stat=="DEF") return Ink("防御")+s.substr(pos);
+                if (stat=="EX強度" || stat=="EX Power") return Ink("EX强度")+s.substr(pos);
+            }
+        }
         if (i==journey::Routes || i==journey::FoodCN || i==journey::FoodBW || i==journey::EstateCN) return Ink(s);
         return s;
     }
@@ -41,6 +55,7 @@
         return Link(journey::sources[i].book,0,JourneySite(i),row.key);
     }
 #include "atlas_levels.inc"
+#include "atlas_book_notes.inc"
     const journey::Entry* OtherMeal(std::size_t i,const journey::Entry& row) const {
         if (i!=journey::FoodCN && i!=journey::FoodBW) return nullptr;
         auto& shelf=data.journey.shelf[i==journey::FoodCN?journey::FoodBW:journey::FoodCN];
@@ -266,14 +281,24 @@
         }
         if ((i==journey::FoodCN || i==journey::FoodBW || i==journey::Routes || i==journey::EstateCN) && lang==1)
             out+="<small>來源為簡中，繁體轉寫</small>";
-        if (journey::GoodsSource(i) && r.title!=ArticleName(i,r)) out+="<small>"+Escape(r.title)+"</small>";
+        if ((journey::GoodsSource(i) || source.book=="reading" || source.book=="ranch") && r.title!=ArticleName(i,r))
+            out+="<small>"+Escape(r.title)+"</small>";
         if (tier && r.title!=FamilyTitle(r)) out+="<small>"+Escape(r.title)+" · "+say("资料原名","資料原名","原文")+"</small>";
         out+="</div></section>";
+        if (source.book=="reading") return out+BookSources(r.key,BookNotes(r.key),&r);
         if (journey::StudySource(i)) return out+GrowthSheet(r);
         if (journey::StaffSource(i)) return out+StaffSheet(i,r);
         if (journey::EstateSource(i)) return out+EstateSheet(i,r);
         if (tier) out+=LevelLinks(r)+CompareLevels(r);
-        if (i==journey::StarsJP || i==journey::StarsEN) out+=StarTable(r,i);
+        std::set<int> shown;
+        const bool star=i==journey::StarsJP || i==journey::StarsEN;
+        if (star) {
+            string head;
+            for (auto& stat:r.details) if (stat.section=="@stats" || stat.section=="@skill")
+                head+="<span>"+local(stat.label)+"</span>";
+            if (!head.empty()) out+="<div class=star-stats>"+head+"</div>";
+            out+=StarTable(r,i,shown);
+        }
         if (i<=journey::StageEN && !r.details.empty() && r.details.front().section=="@tier") {
             out+="<p class=atlas-meta>"+say("以下掉落与敌人为当前公开页面所选难度","以下掉落與敵人為目前公開頁面所選難度",
                 "報酬と出現敵は公開ページで選択中の難易度")+" <strong>"+local(r.tag)+"</strong></p>";
@@ -292,6 +317,8 @@
         bool chances=false;
         string section;
         for (const auto& v:r.details) {
+            if (star && (v.section=="@stats" || v.section=="@skill" ||
+                (v.role==journey::Character && shown.contains(v.id)))) continue;
             if (section!=v.section) {
                 if (!section.empty()) out+="</dl></section>";
                 section=v.section;
@@ -329,6 +356,7 @@
         return out;
     }
     string Journeys(string_view book) const {
+        if (book=="reading") return LibraryShelf();
         const bool all=f.book=="all";
         std::vector<Card> cards;
         std::vector<string> groups;
@@ -369,6 +397,11 @@
                     auto match=[&](const journey::Detail& d) {
                         if (journey::GoodsSource(i) && ((d.id && Match(SaleName(d.id,d.label))) ||
                             (d.section=="@work" && Match(SaleStation(d.label,false))))) return true;
+                        if (d.id && d.role==journey::Character && data.matches) {
+                            auto* hero=data.matches->Get("hero",d.id);
+                            if (hero && Match(hero->Name(lang))) return true;
+                        }
+                        if (d.id && d.role==journey::Partner && Match(PetTitle(d.id))) return true;
                         if (d.work && (Match(JobTitle(d)) || (lang<2 && Match(PetTitle(d.id))))) return true;
                         return Match(LocalText(i,d.label)) || Match(LocalText(i,d.value)) ||
                                (!d.section.starts_with('@') && Match(LocalText(i,d.section))) ||
@@ -381,6 +414,8 @@
                 }
                 auto meta=group;
                 auto append=[&](const string& t) { if (!t.empty()) meta+=(meta.empty()?"":" · "s)+t; };
+                if (book=="blessing" && !row.details.empty() && row.details.front().section=="@stats")
+                    append(LocalText(i,row.details.front().label));
                 if (book=="food") append(row.tag+say(" 档"," 檔"," 種類"));
                 else if (book=="trade") append(ShopTag(library::detail::Positive(row.key),row.tag));
                 else if (book=="ranch") append(row.tag+say(" 种奇波"," 種奇波"," 種のキボ"));
@@ -435,6 +470,9 @@
         if (!groups.empty()) lead+=Choice(AtlasUrl(f,book),say("全部","全部","すべて"),f.q.empty());
         for (auto& tag:groups) lead+=Choice(SearchFor(book,tag),Escape(tag),tag==f.q);
         lead+=many?"</nav></details>":"</nav>";
+        if (lang<2 && book=="blessing") lead="<p class=atlas-meta>"+
+            say("星祝名称保留来源原文。按颜色筛选，点开查看属性和适用角色。",
+                "星祝名稱保留來源原文。按顏色篩選，點開查看屬性和適用角色。","")+"</p>"+lead;
         if (book=="trade" && SaleBook()) lead="<nav class=atlas-links>"+Choice(ToolAddress("sell"),SaleTitle()+" →",false)+"</nav>"+lead;
         return lead+Cards(book,cards)+"<nav class=\"atlas-links journey-sources\">"+credit+"</nav>";
     }

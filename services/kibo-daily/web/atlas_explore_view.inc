@@ -172,6 +172,11 @@
     }
     string MapTitle(const Spot& p,const maps::Sheet* series) const {
         if (p.layer==maps::Land) return Landmark(p.object);
+        if (p.layer==maps::Discovery && p.kind=="readable" && data.matches)
+            for (const auto& v:p.facts) if (v.tag=="reading" && v.id) {
+                auto* item=data.matches->Get("reading",v.id);
+                if (item && !item->Name(lang).empty()) return string(item->Name(lang));
+            }
         if (p.object && p.layer<=maps::Gather) {
             auto title=PlaceTitle(maps::layers[p.layer],p.object);
             if (!title.starts_with('#') || p.name.empty()) return title;
@@ -250,7 +255,8 @@
                         (end==string::npos?""s:Escape(v.value.substr(end)));
                 }
             } else if (key=="reading" && v.id && data.matches && data.matches->Get("reading",v.id)) {
-                value=Choice(Link("reading",0,"guide",to_string(v.id)),value,false);
+                auto title=data.matches->Get("reading",v.id)->Name(lang);
+                value=Choice(Link("reading",0,"guide",to_string(v.id)),title.empty()?value:Escape(title),false);
             } else if (key=="target" && v.id && series && series->names.contains(v.id)) {
                 auto next=f;next.survey={};next.survey.base="jp";next.survey.plane=v.id;
                 next.entry=0;next.page=1;next.q.clear();
@@ -428,7 +434,13 @@
                 if (!hit.contains(code)) hit[code]=Match(MapTitle(p,sheet));
                 if (hit[code]) return true;
             }
-            for (auto& fact:p.facts) if (Match(fact.value)) return true;
+            for (auto& fact:p.facts) {
+                if (Match(fact.value)) return true;
+                if (fact.tag=="reading" && fact.id && data.matches) {
+                    if (auto* item=data.matches->Get("reading",fact.id);item &&
+                        (Match(item->Name(lang)) || Match(to_string(fact.id)))) return true;
+                }
+            }
             for (auto& v:maps::Group(sheet,p)) {
                 if (Match(v.value) || (v.id && Match(to_string(v.id)))) return true;
                 if (v.tag=="item" && v.id) {
@@ -441,7 +453,9 @@
         };
         for (auto& p:pins) {
             ++totals[p.plane];
-            if ((layer && p.layer!=layer) || !maps::Associated(sheet,p,f.entry) || !search(p)) continue;
+            if (layer && p.layer!=layer) continue;
+            if ((f.entry && layer==maps::Discovery ? !HasBook(p,f.entry) : !maps::Associated(sheet,p,f.entry)) ||
+                !search(p)) continue;
             ++results[p.plane];
             matched.push_back(&p);
         }
@@ -496,10 +510,15 @@
             if (!maps::Window(*p,m.when) || !frame.Has({p->x,p->y})) continue;
             maps::Include(spots,*p);
         }
-        if (f.entry && (layer<=maps::Gather || layer==maps::Land)) {
+        if (f.entry && (layer<=maps::Gather || layer==maps::Land || layer==maps::Discovery)) {
             auto name=Escape(PlaceTitle(m.layer,f.entry));
+            if (layer==maps::Discovery) {
+                name="#"+to_string(f.entry);
+                if (auto* item=data.matches?data.matches->Get("reading",f.entry):nullptr)
+                    name=Choice(Link("reading",0,"guide",to_string(f.entry)),"← "+Escape(item->Name(lang)),false);
+            }
             auto next=selected;next.entry=0;next.page=1;next.survey.tile.clear();next.survey.start=0;
-            out+="<p class=map-filter>"+name+" "+Choice(MapURL(next),say("取消限定","取消限定","解除")+" ×",false)+"</p>";
+            out+="<p class=map-filter"+(layer==maps::Discovery?" id=book-marks"s:""s)+">"+name+" "+Choice(MapURL(next),say("取消限定","取消限定","解除")+" ×",false)+"</p>";
         }
         out+=MapSearch(selected,sheet,areas,types);
         if (spots.empty()) return out+"<p>"+say("这里没有符合条件的标记。","這裡沒有符合條件的標記。",

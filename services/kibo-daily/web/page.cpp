@@ -1037,6 +1037,8 @@ void TranslateAtlas(Filter& next, string_view edition) {
             if (const auto& chapter=next.directory->journey.shelf[i])
                 for (const auto& row:chapter->rows) if (row.key==next.reference) found=true;
         }
+        if (!found && next.book=="reading" && next.collection=="guide" && next.directory && next.directory->matches)
+            found=next.directory->matches->books.contains(next.reference);
         if (!found && !next.reference.empty()) {
             next.reference.clear();next.collection.clear();next.page=1;next.q.clear();
         }

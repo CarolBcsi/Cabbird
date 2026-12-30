@@ -480,7 +480,9 @@ int Run() {
                 throw InvalidRequest{};
             survey.route=route=="1";
             if ((survey.start && !survey.route) || req.has_param("list") || req.has_param("ref") ||
-                (req.has_param("entry") && (survey.layer!="kibo" && survey.layer!="item" && survey.layer!="egg" && survey.layer!="place"))) throw InvalidRequest{};
+                (req.has_param("entry") && survey.layer!="kibo" && survey.layer!="item" &&
+                 survey.layer!="egg" && survey.layer!="place" && !(survey.base=="jp" && survey.layer=="find" &&
+                 (survey.kind.empty() || survey.kind=="readable")))) throw InvalidRequest{};
         }
         web::planner::Model plan;
         const bool review=req.method=="POST" && req.target=="/atlas/drawlog";

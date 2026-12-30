@@ -148,12 +148,14 @@
         string out="<section id=picks aria-live=polite><h3>"+say("排班结果","排班結果","配置結果")+"</h3>";
         if (!p.problem.empty()) {
             auto reason=p.problem=="limit"?say("最多 200 只。","最多 200 隻。","上限は 200 匹です。"):
+                p.problem=="token"?say("请改正问号处的输入。每行一只，例如 0 1=5 3=4。","請改正問號處的輸入。每行一隻，例如 0 1=5 3=4。","「?」の部分を修正してください。1 行に 1 匹、例 0 1=5 3=4。"):
                 p.problem=="line"?say("请检查编号及工种分值。","請確認編號及工種分值。","番号と評価を確認してください。"):
                 p.problem=="header"?say("请粘贴完整的备份首行。","請貼上完整的備份首行。","バックアップの先頭行を確認してください。"):
                 p.problem=="empty"?say("先选一种奇波，或至少填一项工种评分。","先選一種奇波，或至少填一項工種評分。","種類を選ぶか作業の評価を入力してください。"):
                 say("名单中没有这个序号。","清單中沒有這個序號。","この番号は一覧にありません。");
-            return out+"<p role=alert>"+(p.errorRow?"#"+to_string(p.errorRow)+" · ":""s)+reason+"</p>"+
-                Choice(p.problem=="empty"?"#recruit":"#crew",say("修改","修改","修正"),false)+"</section>";
+            auto line=p.errorRow?say("第 ","第 ","")+to_string(p.errorRow)+say(" 行 · "," 行 · "," 行目 · "):""s;
+            return out+"<p role=alert id=staff-error>"+line+reason+"</p>"+
+                Choice(p.problem=="empty"?"#recruit":p.errorRow?"#staff-roster":"#crew",say("修改","修改","修正"),false)+"</section>";
         }
         if (p.list.empty()) return out+"<p>"+say("按家园的空位选工种，再添加一只奇波。也可以先试双岗示例，看看谁适合去采矿。",
             "按家園的空位選工種，再加入一隻奇波。也可以先試雙崗範例，看看誰適合去採礦。",
@@ -225,7 +227,8 @@
                 "1 行に 1 匹。図鑑番号だけなら参考上限を使用。0 1=5 3=4 は種類未指定、農業 5 点、採掘 4 点です。復元はバックアップ全文で下欄を置き換えて再計算します。")+"</p><p class=atlas-meta>";
         for (int i=0;i<int(station::Categories);++i) out+=(i?"　"s:""s)+to_string(i+1)+" "+JobLabel(i);
         out+="</p><label><span>"+say("名单与备份","名單與備份","一覧・バックアップ")+
-            "</span><textarea spellcheck=false name=workers maxlength=32000 rows=6 placeholder=\"0 1=5 3=4\">"+Escape(rows)+
+            "</span><textarea id=staff-roster spellcheck=false name=workers maxlength=32000 rows=6"+
+            (p.errorRow?" aria-invalid=true aria-describedby=staff-error"s:""s)+" placeholder=\"0 1=5 3=4\">"+Escape(rows)+
             "</textarea></label><button type=submit>"+say("应用名单","套用名單","一覧を反映")+"</button></details>";
         return out+"<button type=submit name=backup value=1>"+say("下载排班备份","下載排班備份","バックアップを保存")+
             "</button><p class=atlas-meta>"+say("备份含等级、设施和名单。参考值随图鉴刷新，手填分数保持原值。","備份含等級、設施和名單。參考值隨圖鑑更新，手填分數保持原值。",

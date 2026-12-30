@@ -65,7 +65,8 @@ inline bool WorkerSafe(const Assignment& w) {
 }
 inline bool TierSource(std::size_t i) {return i==TierJP || i==TierEN;}
 inline bool Available(std::size_t i,View edition) {
-    if ((i==GoodsJP || i==TierJP || i==StaffJP || i==StudyJP || i==EstateCN) && edition.starts_with("zh-")) return true;
+    if ((i==GoodsJP || i==TierJP || i==StaffJP || i==StudyJP || i==EstateCN ||
+        i==RanchJP || i==StarsJP || i==LibraryJP) && edition.starts_with("zh-")) return true;
     return sources.at(i).locale==edition || (edition=="zh-TW" && (i==Routes || i==FoodCN || i==FoodBW));
 }
 inline bool Supports(View book) {

@@ -3374,6 +3374,17 @@ R"atlas(
 }
 @media(prefers-reduced-motion:reduce){#post .tool-nav input+label,#post .tool-nav input+label:before,#post .tool-nav input+label:after{transition:none}}
 @media print{#post .tool-nav{display:none!important}}
+)atlas"
+R"atlas(
+#body-wrap #post .atlas .volume-notes a.book-locations{display:inline-flex;align-items:center;padding:.45em 1em;min-height:44px;background:var(--accent-ink);color:var(--efu-card-bg,#fff);border-radius:2em}
+#body-wrap #post .atlas .volume-notes dd a{color:var(--accent-ink);padding:.24em 0;display:inline-block;text-decoration:underline;text-underline-offset:.28em;text-decoration-color:color-mix(in srgb,currentColor 38%,transparent)}
+#body-wrap #post .atlas #book-marks{scroll-margin-top:12px}
+#body-wrap #post .atlas #staff-roster{scroll-margin-top:4.5em}
+#body-wrap #post .atlas #staff-roster[aria-invalid]{border-color:var(--accent-ink);outline:2px dashed var(--accent-ink);outline-offset:3px}
+#body-wrap #post .atlas .star-stats{display:flex;flex-wrap:wrap;gap:.4em 1.1em;align-items:center;color:var(--accent-ink);font:650 1.1em/1.6 var(--book);font-variant-numeric:tabular-nums;padding:.7em 0}
+#body-wrap #post .atlas .star-sources dd>span{display:inline-flex;gap:.25em;flex-wrap:wrap;align-items:center;max-width:100%;min-width:0}
+#body-wrap #post .atlas .star-sources a{min-height:32px;display:inline-flex;align-items:center;gap:.35em;color:var(--accent-ink);font-weight:600}
+#body-wrap #post .atlas .star-sources dd:has(img)>span{width:min(100%,290px);padding:.35em 0}
 )atlas";
 inline constexpr std::string_view atlasStyle{atlasStyleBytes,sizeof(atlasStyleBytes)-1};
 

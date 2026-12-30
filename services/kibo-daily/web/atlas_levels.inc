@@ -8,6 +8,11 @@
     bool EditionVisible(std::size_t i) const {
         if (journey::TierSource(i)) return i==LevelSite();
         if (journey::GoodsSource(i)) return i==SaleEdition();
+        for (auto first:{journey::RanchJP,journey::StarsJP,journey::LibraryJP}) {
+            const auto jp=std::size_t(first),en=jp+1;
+            if (i!=jp && i!=en) continue;
+            return i==((lang==3 && data.journey.shelf[en]) || !data.journey.shelf[jp]?en:jp);
+        }
         return journey::Available(i,language);
     }
     const journey::Entry* Family(string_view family) const {

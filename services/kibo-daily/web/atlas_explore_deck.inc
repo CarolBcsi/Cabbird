@@ -163,7 +163,7 @@
         auto scope=walking?" data-walk=\""+string(f.region)+"-"+to_string(m.plane)+"\"":""s;
         auto out=header+"<div class=\"map-deck"+(dense?" map-dense"s:""s)+"\""+scope+"><div class=map-pane>"+
             "<div class=map-window "+(town?"style=\"aspect-ratio:32/21\" "s:""s)+"tabindex=0 role=group aria-label=\""+where+"\">"+
-            "<div class=map-scene><img alt=\""+where+"\" width=1024 height=1024 decoding=async draggable=false "
+            "<div class=map-scene><img alt=\""+where+"\" width=1024 height=1024 fetchpriority=high decoding=async draggable=false "
             "referrerpolicy=no-referrer src=\""+img+"\" style=\""+(town?"aspect-ratio:32/21;"s:""s)+"width:"+Decimal(scale*100,2)+"%;left:"+
             Decimal(u(0),2)+"%;top:"+Decimal(v(0),2)+"%\">"+route+pins+"</div></div>"+controls+
             "<p>"+label+"</p></div><div class=map-log>";

@@ -81,7 +81,13 @@ inline bool WordLanguage(View v,unsigned lang) {
     }
     return true;
 }
+struct WorldBook {
+    const Note* chinese{};
+    const Note* roster{};
+    const Note* homonym{};
+};
 struct Matches {
+    std::map<Text,WorldBook,std::less<>> books;
     std::map<Entity,WordList> words;
     std::map<std::pair<Entity,View>,ConsensusValue> consensus;
     const ConsensusValue* Decision(View book,int id,View key) const {
@@ -771,15 +777,55 @@ inline void Connect(Directory& d) {
     }
     Aliases aliases;
     Subjects(d,*result,aliases);
-    // Complete missing CN titles for books only when the same world-book
-    // number is already known by the in-site reader.
+    // Stable world-book numbers own the record. A roster without numbers
+    // can only supplement one unambiguous title. Keep otherwise unplaced
+    // entries searchable under their publication key.
+    std::map<Text,Text,std::less<>> byTitle;
+    auto bookTitle=[](View title) {
+        if (title.starts_with("阅读物 · ")) title.remove_prefix(View("阅读物 · ").size());
+        return Phrase(title);
+    };
     for (std::size_t i=0;i<std::size(feeds);++i) {
         const auto& feed=feeds[i];
         const auto& edition=result->sources.parts[i].edition;
-        if (feed.kind!=Kind::Shelf || feed.path!="reading" || !edition) continue;
+        if (feed.site!="archive" || feed.kind!=Kind::Shelf || feed.path!="reading" || !edition) continue;
         for (const auto& [path,note]:edition->notes) {
-            auto id=Number(View(path).substr(8));
-            if (result->Get("reading",id)) result->Add("reading",id,0,note.title);
+            if (!path.starts_with("reading/") || note.title.empty()) continue;
+            Text key=path.substr(8);
+            if (key.empty() || key.size()>120) continue;
+            auto& item=result->books[key];item.chinese=&note;
+            if (key.find_first_not_of("0123456789")==Text::npos) {
+                auto id=Number(key);
+                if (id>0 && std::to_string(id)==key) result->Add("reading",id,0,note.title);
+            }
+            auto name=bookTitle(note.title);
+            auto [it,added]=byTitle.try_emplace(name,key);
+            if (!added && it->second!=key) it->second.clear();
+        }
+    }
+    for (std::size_t i=0;i<std::size(feeds);++i) {
+        const auto& feed=feeds[i];
+        const auto& edition=result->sources.parts[i].edition;
+        if (feed.site!="bwiki" || feed.kind!=Kind::Roster || !edition) continue;
+        for (const auto& [path,note]:edition->notes) {
+            if (!path.starts_with("reading/") || note.title.empty()) continue;
+            auto it=byTitle.find(bookTitle(note.title));
+            if (it!=byTitle.end() && it->second.empty()) {
+                for (auto& [_,entry]:result->books)
+                    if (entry.chinese && bookTitle(entry.chinese->title)==it->first) entry.homonym=&note;
+                continue;
+            }
+            Text key;
+            if (it!=byTitle.end()) key=it->second;
+            // Three current editions agree on book 20014. Retain the
+            // differently priced roster title as a variant, never a price.
+            if (key.empty() && note.title=="艾妲的记账本：3000尤尼购物挑战") {
+                auto known=result->books.find("20014");
+                if (known!=result->books.end() && known->second.chinese &&
+                    known->second.chinese->title=="艾妲的记账本：4000尤尼购物挑战") key="20014";
+            }
+            if (key.empty()) key="bw-"+note.title;
+            if (key.size()<=150) result->books[key].roster=&note;
         }
     }
     struct Details {
