@@ -80,8 +80,10 @@
         out+="<p>"+say("可选八只并指定首发。费用随形态变化。默认上限按公开攻略填 30，可依当期规则调整。",
             "可選八隻並指定首發。費用依形態而異。預設上限依公開攻略填 30，可按當期規則調整。",
             "8匹まで選び、先発を指定できます。コストは進化段階ごとに異なります。上限の初期値は攻略情報に基づく30です。")+"</p>";
-        out+="<p class=atlas-meta>"+say("费用依据","費用依據","コスト表")+" · "+(GuideCost()?"Ennead":"X-Zero-L")+
-            say("。不同版本可能有差异，按游戏内当前规则确认。","。不同版本可能有差異，按遊戲內目前規則確認。","。バージョン差があるため、ゲーム内の現行ルールもご確認ください。")+"</p>";
+        out+="<p class=atlas-meta>"+say("按形态核对多站费用。跨服使用一致值，选人和换位同步重算。",
+            "按形態核對多站費用。跨服採用一致值，選人和換位同步重算。",
+            "形態別に複数の出典を照合。共通のコストで選択・入れ替え時に再計算します。")+" "+
+            Credit("Ennead · アズプロ.com · X-Zero-L")+"</p>";
         if (f.plan.calculated) out+=DuelResults(*b,v);
         auto preset=[&](std::initializer_list<int> ids,int first,const string& label) {
             auto picks=toolbox::Initial(toolbox::duel);

@@ -36,9 +36,13 @@
             }
             out+="</div></fieldset><fieldset><legend>"+say("对战设置","對戰設定","対戦の設定")+
                 "</legend><div>"+DraftSelect("lead",v[9],say("首发","首發","先発"),seats,{},false)+ToolField(v,8,say("费用上限","費用上限","コスト上限"),fields)+
-                select(15,opponent,opponentOptions,say("不限","不限","指定なし"))+
-                select(17,say("费用依据","費用依據","コスト表"),{{"X-Zero-L",1},{"Ennead",2}},
-                    say("自动","自動","自動")+(f.region=="cn" || !Coverage()?" · X-Zero-L":" · Ennead"))+"</div></fieldset>";
+                select(15,opponent,opponentOptions,say("不限","不限","指定なし"));
+            bool unresolved=Coverage() && std::any_of(b.pets.begin(),b.pets.end(),[&](auto& row) {
+                return !FeeDecision(row.first) && WildAlbum()->pets.at(row.first).fee!=row.second.cost;
+            });
+            if (unresolved) out+=select(17,say("仅待核费用","僅待核費用","未確定コストのみ"),
+                {{"X-Zero-L",1},{"Ennead",2}},say("自动","自動","自動"));
+            out+="</div></fieldset>";
         } else {
             const auto heroes=CombatOptions(b,0),spirits=CombatOptions(b,2);
             for (int slot=0;slot<5;++slot) {

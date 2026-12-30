@@ -27,37 +27,52 @@
         return catalogueReady==1;
     }
     bool GuideCost() const {
-        const int edition=f.plan.mode=="duel"?f.plan.values[17]:0;
-        return (edition==2 || (!edition && f.region!="cn")) && Coverage();
+        // Legacy links may select a single table only for unresolved ties.
+        return Coverage() && (f.plan.mode!="duel" || f.plan.values[17]!=1);
+    }
+    const readings::ConsensusValue* FeeDecision(int id) const {
+        return data.matches?data.matches->Decision("kibo",id,"コスト"):nullptr;
     }
     int Fee(int id,const combat::Unit& u) const {
+        if (auto* selected=FeeDecision(id)) return readings::Number(selected->value);
         return GuideCost()?WildAlbum()->pets.at(id).fee:u.cost;
     }
     string FeeSources(int id,const combat::Unit& u) const {
+        if (auto* selected=FeeDecision(id)) return "<small class=fee-note>"+
+            to_string(selected->agreed)+" / "+to_string(selected->families)+say(" 来源一致"," 來源一致"," 件で一致")+"</small>";
         auto* alt=FieldEntry(id);
         if (!alt || alt->fee==u.cost) return {};
         return "<small class=fee-note>Ennead "+to_string(alt->fee)+" · X-Zero-L "+to_string(u.cost)+"</small>";
     }
     string FeeCompare(const CombatBook& b,const CombatFields& v) const {
-        if (!Coverage()) return "<p class=atlas-meta>"+say(
-            "对照资料尚未覆盖全部候选，整队按分服表核算。","對照資料尚未覆蓋全部候選，整隊按分服表核算。","比較用データが揃うまで全枠を地域別表で計算します。")+"</p>";
-        int changed=0,raw=0,ref=0;
+        int unresolved=0,settled=0,raw=0,ref=0;
         for (int i=0;i<8;++i) {
             if (!v[i]) continue;
             auto it=b.pets.find(v[i]);
             if (it==b.pets.end()) return {};
-            int price=WildAlbum()->pets.at(v[i]).fee;
-            raw+=it->second.cost;ref+=price;changed+=price!=it->second.cost;
+            if (FeeDecision(v[i])) {
+                int price=Fee(v[i],it->second);
+                ref+=price;raw+=price;++settled;
+                continue;
+            }
+            int price=Coverage()?WildAlbum()->pets.at(v[i]).fee:it->second.cost;
+            raw+=it->second.cost;ref+=price;unresolved+=price!=it->second.cost;
         }
         if (!raw) return {};
+        string note;
+        if (settled) note=to_string(settled)+say(" 个位置已按多站一致费用计算。"," 個位置已按多站一致費用計算。"," 枠は複数の資料が一致したコストで計算。");
+        if (!Coverage()) note+=say("对照表尚未覆盖全部候选。","對照表尚未覆蓋全部候選。","比較用データには未掲載の候補があります。");
+        if (!unresolved) {
+            if (note.empty()) note=say("已选奇波的两份费用表一致。","已選奇波的兩份費用表一致。","選んだキボのコストは両資料で一致。");
+            return "<p class=fee-check>"+note+"</p>";
+        }
         auto select=[&](int key,string name,int amount) {
             auto updated=v;updated[17]=key;
             return Choice(DraftURL("duel",updated),name+" · "+to_string(amount),GuideCost()==(key==2));
         };
-        return "<div class=fee-check><nav class=atlas-links>"+
-            select(2,"Ennead",ref)+select(1,"X-Zero-L",raw)+"</nav><span>"+
-            (changed?to_string(changed)+say(" 个位置标价不同，按当前选择合计。"," 個位置標價不同，按目前選擇合計。"," 枠でコストが異なります。選択した表で集計。"):
-                say("两份资料的费用一致。","兩份資料的費用一致。","両資料のコストは一致。"))+"</span></div>";
+        return "<div class=fee-check><span>"+note+to_string(unresolved)+
+            say(" 个位置待核对，仅切换这些位置的费用。"," 個位置待核對，僅切換這些位置的費用。"," 枠は未確定です。該当する枠のみ切り替えます。")+
+            "</span><nav class=atlas-links>"+select(2,"Ennead",ref)+select(1,"X-Zero-L",raw)+"</nav></div>";
     }
     string BattleScope() const {
         const bool jp=BattleJP();

@@ -62,8 +62,8 @@
         }
         if (lines.empty()) return {};
         for (auto& [key,obs]:evidence) {
-            readings::CatalogFacts(data,subject,key,[&](const auto& value,auto version) {
-                record(key,value,"catalog",say("公开图鉴","公開圖鑑","公開図鑑"),std::move(version));
+            readings::CatalogFacts(data,subject,key,[&](const auto& value,string_view family,auto version) {
+                record(key,value,family,family=="ennead"?"Ennead":say("公开图鉴","公開圖鑑","公開図鑑"),std::move(version));
             });
             auto decision=web::evidence::Select({},obs);
             if (decision.Consensus()) {

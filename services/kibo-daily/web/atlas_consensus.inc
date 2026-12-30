@@ -6,6 +6,7 @@ inline evidence::Edition FactEdition(const Link& row) {
     return row.note?evidence::Marked(row.note->fields,g):g;
 }
 inline bool NumericFact(View key,View value) {
+    if (key=="コスト") return !value.empty() && value.size()<=2 && value.front()!='0' && value.find_first_not_of("0123456789")==value.npos;
     if (key=="dex") return !value.empty() && value.size()<=4 && value.front()>='0' && value.front()<='9' &&
         value.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")==value.npos;
     if (!One(key,{"stars","st","rar","height","factorScore","skillCount","levelLimit"})) return false;
@@ -72,6 +73,10 @@ inline Text RegionalFact(const Directory& data,const Object& obj,View field,View
     if (obj.book=="kibo" && atlas::detail::Get(data.pets,region)) {
         auto* pet=atlas::Find(data.pets,obj.id,region);
         if (!pet) return {};
+        if (field=="コスト") {
+            auto& roster=data.battles[jp];
+            if (roster && roster->pets.contains(obj.id)) return std::to_string(roster->pets.at(obj.id).cost);
+        }
         if (field=="dex" && pet->listed) {
             auto n=pet->number;
             auto end=n.find_first_not_of("0123456789");
@@ -94,10 +99,17 @@ inline Text RegionalFact(const Directory& data,const Object& obj,View field,View
 }
 template<class Record>
 inline void CatalogFacts(const Directory& data,const Object& subject,View key,Record record) {
+    // Regional cost tables are the same publisher. The two translations
+    // of the field guide also get just one vote. Only roster cost belongs
+    // here, never the cost to deploy a skill or pay an upgrade.
+    if (subject.book=="kibo" && key=="コスト") {
+        for (auto& album:data.fieldbooks) if (album && album->pets.contains(subject.id))
+            record(std::to_string(album->pets.at(subject.id).fee),View("ennead"),evidence::Edition{});
+    }
     for (View region:{"cn","jp"}) {
         auto value=RegionalFact(data,subject,key,region);
         if (NumericFact(key,value))
-            record(value,evidence::Edition{Text(region),{},int(data.revisions[region=="jp"].version),evidence::Channel::Public});
+            record(value,View("catalog"),evidence::Edition{Text(region),{},int(data.revisions[region=="jp"].version),evidence::Channel::Public});
     }
 }
 
@@ -127,7 +139,7 @@ inline void ReviewValues(const Directory& data,Matches& matches) {
             }
         }
         for (auto& [key,vote]:fields) {
-            CatalogFacts(data,subject,key,[&](auto& value,auto game){vote.Add(value,"catalog",game);});
+            CatalogFacts(data,subject,key,[&](const auto& value,View source,auto game){vote.Add(value,source,game);});
             if (vote.variants.size()<2) continue;
             auto decision=evidence::Select({},vote.observations);
             if (decision.Consensus())

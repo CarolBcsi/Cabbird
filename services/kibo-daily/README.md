@@ -578,7 +578,7 @@ docker run --rm -p 127.0.0.1:10000:10000 \
 
 在 `/atlas?region=jp&book=tools&calc=squad` 选择三位出战者、各自的奇波和灵子，可另选两组候补。攻略中的候选可以直接带入。核对阵容重复、职业与定位后，可选一或两种对手属性查看相性。两张相性表分别取自该服公开的世界战斗和奇波对决资料。相性不含技能机制和实战伤害修正。
 
-`calc=duel` 支持八个位置、自定费用上限、指定首发、按对决定位和费用筛选以及替换候选。国服默认按 [X-Zero-L 分服表](https://github.com/X-Zero-L/AzurPromiliaData) 的对应形态费用，日服和国际服默认参考 [Ennead 图鉴](https://promilia.ennead.cc/kibo)。对照资料覆盖不全时整队回到分服表。出现差异时可逐个位置核对，两份合计可以直接切换。参考 [GachaOwl](https://gachaowl.com/zh/games/azur-promilia/guides/kibo-fight/) 与 [ほおずきラボ](https://hohzuki-tries.com/azurpromilia-kibo-fight/) 的示例，实际限制以所在服当前规则为准。方案中的编号仅用于本站试算。
+`calc=duel` 支持八个位置、自定费用上限、指定首发、按对决定位和费用筛选以及替换候选。同一形态逐只核对 [X-Zero-L 公开表](https://github.com/X-Zero-L/AzurPromiliaData)、[Ennead 图鉴](https://promilia.ennead.cc/kibo) 与 [アズプロ.com 对决资料](https://azupuro.com/kibo-duel/)。多家一致时，图鉴、总费、备选、换位和旧链接都采用同一值。已判定的异值退出计算。只有没有形成多数的争议位可以手动切换。参考 [GachaOwl](https://gachaowl.com/zh/games/azur-promilia/guides/kibo-fight/) 与 [ほおずきラボ](https://hohzuki-tries.com/azurpromilia-kibo-fight/) 的示例，实际限制以所在服当前规则为准。方案中的编号仅用于本站试算。
 
 ### 骑乘比较
 
@@ -666,7 +666,7 @@ docker run --rm -p 127.0.0.1:10000:10000 \
 
 在[六维反查](/atlas?region=jp&book=tools&calc=iv&edition=zh-CN#iv)填奇波、等级和任意一项自身面板数值。暴击率直接填百分数。空白项只显示九档对照。相同读数落入多档时保留全部候选，不能吻合时标出最接近的数值和差距。调整目标等级及各项目标档位可以比较成长。数值保留在试算网址里，不写入日报。
 
-- アズプロ.com 提供成长曲线、图鉴基础值和档位系数，PromiliaDex 的基础值与档位可独立对照。遇到差异按选择的整组数据试算，缺少一边会注明。暴击率加算，其余五项相乘后四舍六入、恰好一半取偶。总评级、奇波对决、额外加成不在这一公式内。
+- アズプロ.com 提供成长曲线、图鉴基础值和档位系数，PromiliaDex 的基础值与档位可独立对照。同口径核对形成多数后自动采用整套一致模板，证据不足时可手动试算，缺少一边会注明。暴击率加算，其余五项相乘后四舍六入、恰好一半取偶。总评级、奇波对决、额外加成不在这一公式内。
 - 每 8 小时复查公开工具，只有通过物种、等级、档位及公开示例全部 54 项校验的数据才更新。仅按固定站点和校验过的资源文件名获取公开数值，既不运行也不分发来源脚本。加载失败保留最近一次成功的数据。
 - 六维、养成、繁育、孵化和家园排班的工具导航按可用范围衔接当前奇波，蛋池没有对应品种时保留查找入口。试算个人读数、库存和排班名单不会跟随工具导航。
 
