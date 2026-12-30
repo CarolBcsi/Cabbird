@@ -371,7 +371,7 @@
                 auto meta=group;
                 auto append=[&](const string& t) { if (!t.empty()) meta+=(meta.empty()?"":" · "s)+t; };
                 if (book=="food") append(row.tag+say(" 档"," 檔"," 種類"));
-                else if (book=="trade") append(say("售价 ","售價 ","売値 ")+row.tag);
+                else if (book=="trade") append(ShopTag(library::detail::Positive(row.key),row.tag));
                 else if (book=="ranch") append(row.tag+say(" 种奇波"," 種奇波"," 種のキボ"));
                 else if (book=="stage") {
                     const auto tiers=std::count_if(row.details.begin(),row.details.end(),[](auto& d){return d.section=="@tier";});

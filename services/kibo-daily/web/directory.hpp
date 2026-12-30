@@ -101,6 +101,7 @@ struct Directory {
     battle::Book battles;
     fieldbook::Book fieldbooks;
     journey::Book journey;
+    std::shared_ptr<const exchange::Market> market;
     workshop::Stock workshop;
     // Only a fully installed regional set advances its version.
     struct Revision {

@@ -400,6 +400,11 @@
         if (d.source && d.source->shelf) {
             auto key=d.source->shelf->key;
             if (key=="orders") out+=OrderCompare(*d.source);
+            if (key=="shops") out+="<p class=atlas-meta>"+
+                say("国服商店购入参考。限购和刷新请以本服为准，标价为 0 的项目请核对兑换条件。",
+                    "國服商店購入參考。限購和更新請以本服為準，標價為 0 的項目請核對兌換條件。",
+                    "中国版の購入情報です。購入制限と更新はプレイ中のサーバーで、価格 0 の商品は交換条件をご確認ください。")+
+                "</p><nav class=atlas-links>"+Choice(ToolAddress("sell"),say("另查收购行情","另查收購行情","買取相場を調べる")+" →",false)+"</nav>";
             if (key=="guide") out+=TutorialSteps(*d.source);
             if (key=="task" || key=="guide") out+="<small class=atlas-meta>"+
                 say("目录按国服核对。流程和演示可能沿用早期版本，画面仅供参考。",

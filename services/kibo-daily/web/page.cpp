@@ -451,6 +451,8 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
         }
         if (f.plan.mode=="hatch" || f.plan.mode=="sell" || f.plan.mode=="train" || f.plan.mode=="make" || f.plan.mode=="tech") for (auto [id,count]:f.plan.stock)
             url+="&amp;bag"+to_string(id)+"="+to_string(count);
+        if (f.plan.mode=="sell") for (auto [id,count]:f.plan.prices)
+            url+="&amp;ask"+to_string(id)+"="+to_string(count);
     }
     if (keep && book==f.book && book=="sources") {
         if (!f.site.empty()) url+="&amp;site="+Encode(f.site);

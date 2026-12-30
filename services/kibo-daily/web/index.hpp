@@ -5,6 +5,7 @@
 #include "atlas_gallery.hpp"
 #include "atlas_sources_sync.hpp"
 #include "atlas_shelf_sync.hpp"
+#include "atlas_market.hpp"
 #include "atlas_sources_match.hpp"
 #include "atlas_panel_read.hpp"
 #include "atlas_korea.hpp"
@@ -161,6 +162,7 @@ class Index {
     Clock::time_point fieldNext_{};
     bool requested_{}, newsRequested_{}, codesRequested_{}, fieldRequested_{}, detailsRequested_{};
     sources::shelf::Registry shelves_;
+    exchange::quotes::Feed prices_;
     std::map<std::string_view,std::chrono::steady_clock::time_point> sourceAfter_;
     explore::kr::Bundle korea_;
     Clock::time_point koreaAfter_{},panelAfter_{};
@@ -407,7 +409,7 @@ class Index {
             // other languages. Do not block unrelated sources in this loop.
             std::int64_t pause{};
             if (feed.site=="archive") {
-                pause=std::max(pause,next.panels.pause);
+                pause=std::max({pause,next.panels.pause,prices_.blocked});
                 if (next.gallery && next.gallery->resume>Clock::to_time_t(Clock::now())+600)
                     pause=std::max<std::int64_t>(pause,next.gallery->resume);
             }
@@ -488,11 +490,23 @@ class Index {
     Clock::time_point Illustration(Directory& next,std::stop_token stop) {
         const auto now=Clock::to_time_t(Clock::now());
         const auto& cn=next.handbooks[0];
+        if (prices_.blocked>now) return Clock::from_time_t(prices_.blocked);
         if (next.panels.pause>now) return Clock::from_time_t(next.panels.pause);
         if (next.gallery && next.gallery->resume>now) return Clock::from_time_t(next.gallery->resume);
         for (std::size_t j=0;j<next.sources.parts.size();++j)
             if (sources::feeds[j].site=="archive" && next.sources.parts[j].retryAfter>now)
                 return Clock::from_time_t(next.sources.parts[j].retryAfter);
+        if (now>=prices_.due) {
+            auto& allowed=sourceAfter_["archive"];
+            if (allowed>std::chrono::steady_clock::now()) return Clock::now()+std::chrono::seconds{5};
+            auto response=Request(exchange::quotes::endpoint,6500,exchange::quotes::limit);
+            if (stop.stop_requested()) return {};
+            allowed=std::chrono::steady_clock::now()+std::chrono::seconds{4};
+            if (prices_.Accept(next.market,response.code,response.body,Clock::to_time_t(Clock::now()))) {
+                if (!exchange::quotes::Write(path_,*next.market)) std::cerr<<"Price cache unavailable.\n";
+            }
+            return Clock::now()+std::chrono::seconds{5};
+        }
         // The same publisher serves the gallery and the stat panels. Share
         // pacing and rate-limit backoff. No visitor URL can add a fetch job.
         if (next.matches && Clock::now()>=panelAfter_) {
@@ -557,6 +571,7 @@ class Index {
                 try {
                     auto copy=std::make_shared<Directory>(*base);
                     art=Illustration(*copy,stop);
+                    if (prices_.due>Clock::to_time_t(Clock::now())) art=std::min(art,Clock::from_time_t(prices_.due));
                     std::lock_guard guard(mutex_);
                     current_=std::move(copy);
                 } catch (const std::exception&) {
@@ -682,6 +697,8 @@ public:
         auto art=std::make_shared<handbook::Gallery>();
         handbook::LoadGallery(path_,*art,Clock::to_time_t(Clock::now()));
         shared->gallery=std::move(art);
+        shared->market=exchange::quotes::Load(path_,Clock::to_time_t(Clock::now()));
+        if (shared->market) prices_.due=exchange::quotes::Feed::Next(Clock::to_time_t(Clock::now()));
         sources::LoadFiles(path_,shared->sources,Clock::to_time_t(Clock::now()));
         if (!sources::shelf::Reference(shared->sources,"web/catalogue-cn.jsonl"))
             std::cerr<<"Public guide reference unavailable.\n";

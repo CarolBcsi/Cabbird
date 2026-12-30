@@ -142,6 +142,12 @@ struct AtlasView {
             auto next=f;
             next.region=region;
             next.page=1;
+            if (f.region!=region && f.book=="tools" && f.plan.mode=="sell") {
+                auto values=toolbox::Initial(toolbox::market);
+                if (f.plan.calculated) for (int key:{0,1,6,7,9,12}) values[key]=f.plan.values[key];
+                next.plan.values=values;
+                next.plan.stock.clear();next.plan.prices.clear();
+            }
             if (next.edition.empty()) {
                 if (f.book!="field" && f.book!="achieve" && f.book!="life" && f.book!="sources" && !Strategy()) next.collection.clear();
                 if (f.book!="sources") next.reference.clear();

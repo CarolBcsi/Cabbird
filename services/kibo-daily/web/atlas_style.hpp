@@ -2475,6 +2475,9 @@ R"atlas(
 #post .shelf-steps>a[aria-current]{color:var(--efu-main);box-shadow:inset 0 -2px}
 #post .shelf-instruction{max-width:38em;line-height:1.92}
 @media(max-width:570px){#post .order-compare li{grid-template-columns:1fr auto}#post .order-compare li>div{grid-column:1/-1}#post .order-compare li>small{font-size:.86em}}
+)atlas"
+R"atlas(
+.daily-quotes{margin:1.25rem 0;padding:1.1rem .15rem;border-block:1px solid color-mix(in srgb,currentColor 18%,transparent);scroll-margin-top:6rem}.daily-quotes header{display:flex;align-items:baseline;gap:.4rem 1.5rem;justify-content:space-between;flex-wrap:wrap}.daily-quotes header h3{margin:0}.daily-quotes time{font-size:.9rem;font-variant-numeric:tabular-nums;opacity:.8}.daily-quotes>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:1.15rem;margin:1.1rem 0}.daily-quotes>div section{display:grid;justify-items:start;gap:.25rem;min-width:0;background:linear-gradient(101deg,color-mix(in srgb,#399086 10%,transparent),transparent);padding:.85rem 1rem;border-inline-start:2px solid #498c80}.daily-quotes>div section+section{background:linear-gradient(101deg,color-mix(in srgb,#c58e4b 10%,transparent),transparent);border-color:#bd955b}.daily-quotes strong{font-size:1.18rem;overflow-wrap:anywhere}.daily-quotes section a{display:inline-flex;align-items:center;min-height:42px}.daily-quotes p{margin:.6rem 0}.market-desk .local-price{margin:0 0 1rem}.local-price summary{cursor:pointer;padding:.65rem 0;font-weight:600}.market-desk .local-price>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.8rem;margin:.6rem 0 1rem}.local-price input{box-sizing:border-box;width:100%}.local-price input:placeholder-shown{font-weight:400}.market-desk .local-price label{display:grid;grid-template-rows:1fr auto;gap:.4rem}.market-desk .local-price button{min-height:42px}
 )atlas";
 
 } // namespace kibo::web

@@ -55,11 +55,37 @@
         auto it=bag.find(id);
         return it!=bag.end()?it->second:0;
     }
-    string SaleURL(const SaleValues& v,const Bag& stock,string_view section="ledger",bool keep=false) const {
+    static std::int64_t SaleClock() {
+        using namespace std::chrono;
+        return duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+    }
+    const exchange::Market* SaleSheet() const {
+        return exchange::Current(data.market.get(),f.region,SaleClock())?data.market.get():nullptr;
+    }
+    static string SaleDate(int stamp) {
+        auto text=to_string(stamp);
+        if (text.size()!=8) return {};
+        return text.substr(0,4)+"-"+text.substr(4,2)+"-"+text.substr(6);
+    }
+    string ShopTag(int id,string_view base) const {
+        auto* active=SaleSheet();
+        if (active && active->today.contains(id))
+            return Realm(f)+" · "+say("今日收购 ","今日收購 ","本日の買取 ")+Format(active->today.at(id).sold);
+        return say("参考基价 ","參考基價 ","参考基本価格 ")+string(base);
+    }
+    bool ShopScope(const SaleValues& v) const {
+        return (!v[15] || v[15]==exchange::RealmCode(f.region)) &&
+               (!v[16] || v[16]==exchange::SaleDay(f.region,SaleClock()));
+    }
+    string SaleURL(const SaleValues& v,const Bag& stock,string_view section="ledger",bool keep=false,bool reset=false) const {
         auto dest=f;
         dest.entry=dest.atlasPick=0;dest.page=1;dest.reference.clear();dest.collection.clear();
         if (!keep) dest.q.clear();
         dest.book="tools";dest.plan={"sell",v,true,stock};
+        if (!reset && f.plan.mode=="sell" && ShopScope(f.plan.values) && v[14]!=3)
+            dest.plan.prices=f.plan.prices;
+        dest.plan.values[15]=exchange::RealmCode(f.region);
+        dest.plan.values[16]=exchange::SaleDay(f.region,SaleClock());
         auto url=AtlasUrl(dest,"tools",0,true);
         url.replace(url.rfind('#')+1,string::npos,section);
         return url;
@@ -69,7 +95,7 @@
         if (!book || !book->goods.contains(id)) return {};
         auto v=toolbox::Initial(toolbox::market);
         v[0]=id;
-        string links=Choice(SaleURL(v,{}),SaleTitle()+" · "+Format(book->goods.at(id).price)+" →",false);
+        string links=Choice(SaleURL(v,{}),SaleTitle()+" · "+ShopTag(id,Format(book->goods.at(id).price))+" →",false);
         if (std::any_of(book->goods.begin(),book->goods.end(),[&](const auto& row){
             const auto& order=row.second.order;
             return row.first!=id && std::find(order.begin(),order.end(),id)!=order.end();
@@ -97,9 +123,17 @@
         std::map<string,int> factories;
         std::set<int> inputs;
         string note;
+        const exchange::Market* forecast{};
+        bool expired{};
     };
     SalesDesk SaleSettings(const exchange::Board& book) const {
         auto v=f.plan.calculated?f.plan.values:toolbox::Initial(toolbox::market);
+        bool stale=!ShopScope(v);
+        if (stale) {
+            auto clean=toolbox::Initial(toolbox::market);
+            for (int keep:{0,1,6,7,9,12}) clean[keep]=v[keep];
+            v=clean;
+        }
         if (v[4]==501) v[4]=book.percent;
         SalesDesk s{book,v,{},{},{},{},{},{},{}};
         for (auto& row:data.journey.shelf[SaleEdition()]->rows) {
@@ -127,11 +161,110 @@
             else skip(id);
         }
         s.offer={s.v[2],s.v[3],s.v[4],s.v[5]==1};
+        auto* live=SaleSheet();
+        if (s.v[14]==0 && (s.v[2] || s.v[3])) s.v[14]=1;
+        if (s.v[14]==2 && !live) s.v[14]=0;
+        if (s.v[14]==3 && (!live || live->tomorrow.empty())) s.v[14]=0;
+        if (s.v[14]>=2) {
+            s.v[2]=s.v[3]=s.v[5]=0;
+            s.v[4]=book.percent;
+            s.offer={};
+        }
+        if (live && s.v[14]!=1 && s.v[14]!=3) s.offer.daily=live;
+        if (s.v[14]==3) {
+            s.forecast=live;
+            s.offer={};
+        } else if (!stale) {
+            for (auto [key,amount]:f.plan.prices)
+                if (book.goods.contains(key)) s.offer.overrides[key]=amount;
+                else skip(key);
+        }
+        s.expired=stale;
+        if (stale) s.bag.clear();
+        s.v[15]=exchange::RealmCode(f.region);
+        s.v[16]=exchange::SaleDay(f.region,SaleClock());
         return s;
     }
     string SaleJump(const SalesDesk& s,int id,const string& text) const {
         auto v=s.v;v[0]=id;
         return Choice(SaleURL(v,s.bag,"ledger",true),text,v[0]==s.v[0]);
+    }
+    string MarketHeading(const SalesDesk& s) const {
+        auto* live=SaleSheet();
+        string out="<section class=daily-quotes id=quotes><header><h3>"+Realm(f)+" · "+
+            say("行商手记","行商手記","行商の手記")+"</h3><time>"+SaleDate(s.v[16])+"</time></header>";
+        if (s.expired) out+="<p role=status>"+say("服区或日期已变，已清除之前的行情、手填单价和库存。",
+            "伺服器或日期已變，已清除之前的行情、手填單價和庫存。",
+            "サーバーまたは日付が変わったため、前の相場・入力単価・在庫を解除しました。")+"</p>";
+        auto go=[&](int option,int only,const string& label) {
+            auto v=s.v;
+            for (int k:{2,3,6,9,12}) v[k]=0;
+            v[8]=only;v[14]=option;
+            return Choice(SaleURL(v,s.bag,"prices",false,true),label,false);
+        };
+        if (live) {
+            auto tally=[&](auto& items) {
+                return std::count_if(items.begin(),items.end(),[&](auto& row){return s.book.goods.contains(row.first);});
+            };
+            auto display=[&](const auto& items) {
+                auto hits=tally(items);
+                return to_string(hits)+(hits==std::ptrdiff_t(items.size())?""s:" / "+to_string(items.size()));
+            };
+            out+="<div><section><small>"+say("今日涨价","今日漲價","本日の値上がり")+" · "+display(live->today)+
+                "</small><strong>"+Escape(Ink(live->theme))+"</strong>"+
+                go(2,1,say("查今日收购价","查今日收購價","本日の買取価格")+" →")+"</section>";
+            if (!live->tomorrow.empty()) out+="<section><small>"+
+                say("明日预告","明日預告","明日の予告")+" · "+display(live->tomorrow)+"</small><strong>"+
+                Escape(Ink(live->preview))+"</strong>"+go(3,0,say("看明日候选","看明日候選","明日の候補")+" →")+"</section>";
+            out+="</div><p class=atlas-meta>"+Credit(say("星原档案室 · 国服","星原檔案室 · 國服","星原档案室 · 中国版"))+
+                " · "+to_string(live->version)+" · "+HourStamp(int((live->timestamp+8*3600)%86400)/60)+" UTC+8 · "+
+                say("未列入涨价清单的商品按参考基价试算，明日涨幅待公布。","未列入漲價清單的商品按參考基價試算，明日漲幅待公布。",
+                    "対象外は基本価格で試算。翌日の上昇率は未発表です。")+"</p>";
+        } else {
+            out+="<p>"+say("暂无本服今日行情。可按游戏里显示的单价填写，或选畅销组合试算。未填写的商品按参考基价计算。",
+                "暫無本服今日行情。可填入遊戲內的單價，或選暢銷組合試算。未填商品按參考基價計算。",
+                "このサーバーの本日の相場は未確認です。ゲーム内の単価か売れ筋を指定して試算できます。未入力分は参考基本価格です。")+"</p>";
+            if (f.region=="jp") out+="<small>"+say("日服按日本时间 01:00 切换行情。","日服按日本時間 01:00 切換行情。",
+                "日本版の相場は日本時間 01:00 に切り替わります。")+"</small>";
+            if (f.region=="global") out+="<small>"+say("国际服试算日期暂按 UTC+8。","國際服試算日期暫按 UTC+8。",
+                "グローバル版の試算日は UTC+8 表示です。")+"</small>";
+        }
+        if (!s.offer.overrides.empty()) out+="<nav class=atlas-links>"+
+            Choice(SaleURL(s.v,s.bag,s.v[0]?"ledger":"prices",true,true),
+                say("清空手填单价","清空手填單價","入力単価を消去")+" · "+to_string(s.offer.overrides.size()),false)+"</nav>";
+        return out+"</section>";
+    }
+    string PriceFields(const SalesDesk& s) const {
+        if (s.forecast) return {};
+        if (!s.v[0]) {
+            string hidden;
+            for (auto [key,n]:s.offer.overrides) hidden+=Hidden("ask"+to_string(key),to_string(n));
+            return hidden;
+        }
+        auto& ordered=s.book.goods.at(s.v[0]).order;
+        string out="<details class=local-price"+(s.offer.overrides.empty()?""s:" open"s)+"><summary>"+
+            say("填游戏内实际售价","填遊戲內實際售價","ゲーム内の単価を入力")+" · "+Realm(f)+"</summary>"+
+            "<p class=atlas-meta>"+say("填写最终单价，不再加成。留空恢复参考值。输入仅用于本次试算，链接包含手填数字。",
+                "填寫最終單價，不再加成。留空恢復參考值。輸入僅用於試算，連結包含手填數字。",
+                "最終単価を直接使用し、上乗せはしません。空欄で元に戻ります。入力値は試算用の URL に含まれます。")+"</p><div>";
+        int slots=32-int(s.offer.overrides.size());
+        std::set<int> items(ordered.begin(),ordered.end());
+        for (auto [id,amount]:s.offer.overrides) items.insert(id);
+        auto add=[&](int id) {
+            auto it=s.offer.overrides.find(id);
+            bool filled=it!=s.offer.overrides.end();
+            if (!filled && slots<=0) return;
+            if (!filled) --slots;
+            auto estimate=s.offer;estimate.overrides.clear();
+            out+="<label><span>"+Escape(s.titles.at(id))+"</span><input type=number inputmode=numeric min=1 max=10000000 step=1 name=ask"+
+                to_string(id)+" value=\""+(filled?to_string(it->second):""s)+"\" placeholder=\""+
+                to_string(exchange::Price(s.book,id,estimate))+"\"></label>";
+        };
+        add(s.v[0]);
+        for (auto id:items) if (id!=s.v[0]) add(id);
+        out+="</div>";
+        if (items.size()>32) out+="<p>"+say("最多同时填 32 项。","最多同時填 32 項。","最大32件まで入力できます。")+"</p>";
+        return out+"<button formaction=\"/atlas#ledger\">"+say("按实价重算","按實價重算","入力単価で再計算")+"</button></details>";
     }
     string SaleControls(const SalesDesk& s) const {
         const auto& b=s.book;const auto& v=s.v;
@@ -144,16 +277,24 @@
         for (const auto& [key,id]:s.factories) sites.emplace_back(SaleStation(key,false),id);
         auto all=say("全部","全部","すべて");
         auto out="<form id=counter class=\"tool-form sale-form\" action=\"/atlas#prices\" method=get>"+ToolInputs("sell");
-        out+=Hidden("goods",to_string(v[0]));
+        out+=Hidden("goods",to_string(v[0]))+Hidden("realm",to_string(v[15]))+Hidden("asof",to_string(v[16]));
+        out+=PriceFields(s);
+        ListByName types{{say("手动模拟","手動模擬","手動試算"),1}};
+        if (auto* live=SaleSheet()) {
+            types.emplace_back(say("本服今日","本服今日","本日の相場"),2);
+            if (!live->tomorrow.empty()) types.emplace_back(say("明日候选 · 仅基价","明日候選 · 僅基價","明日の候補・基本価格"),3);
+        }
         if (!v[0]) {
             for (auto [id,n]:s.bag) out+=Hidden("bag"+to_string(id),to_string(n));
             out+=Hidden("quota",to_string(v[10]))+Hidden("minutes",to_string(v[11]));
         }
         out+="<fieldset><legend>"+say("对照游戏里的畅销品","對照遊戲裡的暢銷品","ゲーム内の売れ筋を選択")+
-            "</legend><div>"+DraftSelect("offer",v[2],say("活动组合","活動組合","イベント"),events,say("平日原价","平日原價","通常価格"))+
+            "</legend><div>"+DraftSelect("quote",v[14],say("价格依据","價格依據","価格の参照先"),types,
+                say("自动 · 选择组合后模拟","自動 · 選擇組合後模擬","自動・イベント指定時は試算"))+
+            DraftSelect("offer",v[2],say("活动组合","活動組合","イベント"),events,say("平日原价","平日原價","通常価格"))+
             DraftSelect("tag",v[3],say("只模拟一类","只模擬一類","単独指定を優先"),tags,say("按所选组合","依所選組合","イベントに従う"))+
-            ToolField(v,4,say("加价 %","加價 %","上昇率 %"),toolbox::market)+
-            DraftSelect("round",v[5],say("单价取整","單價取整","単価の端数"),{{say("向上取整","無條件進位","切り上げ"),1}},
+            ToolField(v,4,say("模拟加价 %","模擬加價 %","試算の上昇率 %"),toolbox::market)+
+            DraftSelect("round",v[5],say("模拟取整","模擬取整","試算の端数"),{{say("向上取整","無條件進位","切り上げ"),1}},
                 say("四舍五入","四捨五入","四捨五入"))+"</div></fieldset><fieldset><legend>"+
             say("找商品","找商品","商品を探す")+"</legend><div><label><span>"+say("名称、材料或编号","名稱、材料或編號","商品名、素材、番号")+
             "</span><input name=q type=search maxlength=40 value=\""+Escape(f.q)+"\"></label>"+
@@ -184,11 +325,12 @@
         const auto& v=s.v;const auto& b=s.book;
         std::vector<SaleLine> list;
         for (const auto& [id,p]:b.goods) {
+            if (s.forecast && !s.forecast->tomorrow.contains(id)) continue;
             if (v[6] && p.group!=v[6]) continue;
             if (v[12] && p.station!=b.goods.at(v[12]).station) continue;
             if (v[9] && (id==v[9] || std::find(p.order.begin(),p.order.end(),v[9])==p.order.end())) continue;
             int rate=exchange::Rate(b,id,s.offer);
-            if ((v[8]==1 && !rate) || (v[8]==4 && !p.recipe.empty())) continue;
+            if ((v[8]==1 && !rate && !s.forecast && !exchange::Listed(s.offer,id)) || (v[8]==4 && !p.recipe.empty())) continue;
             if (!query.empty() && !Match(SaleGroup(b,p.group)) && !Match(SaleTags(b,p.tags)) &&
                 !Match(SaleStation(p.station,false)) && std::none_of(p.order.begin(),p.order.end(),[&](int k) {
                     return Match(s.titles.at(k)) || Match(s.pages.at(k)->title) || Match(to_string(k));
@@ -199,7 +341,7 @@
             if ((v[8]==2 && q.gross<=q.raw) || (v[8]==3 && !plan.missing.empty())) continue;
             Coins shortage=0;
             for (const auto& part:plan.missing) shortage+=part.second;
-            list.push_back({id,rate,q,plan.seconds,shortage,q.gross-Coins(p.price)*v[1],
+            list.push_back({id,rate,q,plan.seconds,shortage,q.gross-exchange::Base(b,id,s.offer)*v[1],
                 full.seconds?double(q.gross-q.raw)*60.0/double(full.seconds):0.0});
         }
         std::stable_sort(list.begin(),list.end(),[&](auto& x,auto& y) {
@@ -217,6 +359,8 @@
         const auto& b=s.book;const auto& v=s.v;
         auto selected=s.offer.tag?ProductTag(b,s.offer.tag):s.offer.event?OfferName(b,s.offer.event):
             say("平日原价","平日原價","通常価格");
+        if (s.offer.daily) selected=say("当日收购试算","當日收購試算","本日の買取試算");
+        if (s.forecast) selected=say("明日候选 · 暂按基价","明日候選 · 暫按基價","明日の候補 · 基本価格");
         auto out="<section id=prices><h3>"+Escape(selected)+" · "+to_string(list.size())+" / "+to_string(b.goods.size())+
             "</h3><nav class=atlas-links>"+Choice("#counter",say("调整条件","調整條件","条件変更"),false);
         if (v[0]) out+=Choice("#ledger",Escape(s.titles.at(v[0]))+" ×"+Format(v[1])+" →",false);
@@ -230,11 +374,14 @@
         constexpr std::size_t size=15;
         auto pages=(list.size()+size-1)/size,page=std::min(pages,std::size_t(std::max(f.page,1)));
         out+="<ol class=sale-list>";
-        auto earn=say("售价","售價","売値"),diff=say("加工增值","加工增值","加工差額");
+        auto diff=say("加工增值","加工增值","加工差額");
         auto shortage=say("缺","缺","不足");
         for (auto i=(page-1)*size;i<list.size() && i<page*size;++i) {
             auto& row=list[i];auto id=row.id;auto& p=b.goods.at(id);
             auto title=Escape(s.titles.at(id)),tags=Escape(SaleTags(b,p.tags));
+            auto earn=s.offer.overrides.contains(id)?say("手填","手填","入力"):
+                exchange::Listed(s.offer,id)?say("今日","今日","本日"):
+                row.rate?say("模拟","模擬","試算"):say("基价","基價","基本価格");
             auto icon=JourneyPhoto(SaleEdition(),*s.pages.at(id),54);
             auto tag=Escape(SaleGroup(b,p.group));
             auto meta=tag+(tags.empty()?"":" · "+tags);
@@ -260,16 +407,16 @@
     }
     string SaleScenarios(const SalesDesk& s,int id) const {
         auto out="<details class=\"atlas-skill sale-events\"><summary>"+
-            say("哪一轮卖得更多","哪一輪賣得更多","高く売れるイベント")+" · "+to_string(s.book.events.size())+"</summary><ul>";
+            say("模拟各轮售价","模擬各輪售價","各イベントの試算")+" · "+to_string(s.book.events.size())+"</summary><ul>";
         const auto& b=s.book;
         auto base=b.goods.at(id).price;
         for (const auto& row:b.events) {
             int event=row.first;
-            auto v=s.v;v[2]=event;v[3]=0;
+            auto v=s.v;v[2]=event;v[3]=0;v[14]=1;
             exchange::Offer offer{event,0,v[4],s.offer.up};
             int rate=exchange::Rate(b,id,offer);
             auto price=exchange::Price(b,id,offer);
-            out+="<li>"+Choice(SaleURL(v,s.bag,"ledger",true),"<span>"+Escape(OfferName(b,event))+
+            out+="<li>"+Choice(SaleURL(v,s.bag,"ledger",true,true),"<span>"+Escape(OfferName(b,event))+
                 "</span><span>"+(rate?"+"+to_string(rate)+"% · ":""s)+Format(price*v[1])+
                 " <small>"+SaleDelta((price-base)*v[1])+"</small></span>",s.offer.event==event && !s.offer.tag)+"</li>";
         }
@@ -408,13 +555,20 @@
         auto alt=s.offer;alt.up=!alt.up;
         auto other=exchange::Price(b,id,alt);
         auto title=Escape(s.titles.at(id));
+        auto basis=s.offer.overrides.contains(id)?say("手填实价","手填實價","入力単価"):
+            exchange::Listed(s.offer,id)?say("本服今日","本服今日","本日の相場"):
+            s.forecast?say("明日候选 · 基价","明日候選 · 基價","明日の候補・基本価格"):
+            rate?say("手动模拟","手動模擬","手動試算"):say("参考基价","參考基價","参考基本価格");
         auto out="<section id=ledger><header class=sale-cover>"+JourneyPhoto(SaleEdition(),entry,98)+
-            "<div><small>"+Escape(SaleGroup(b,p.group))+" · #"+to_string(id)+"</small><h3>"+title+" ×"+Format(n)+
+            "<div><small>"+Realm(f)+" · "+basis+" · "+Escape(SaleGroup(b,p.group))+" · #"+to_string(id)+"</small><h3>"+title+" ×"+Format(n)+
             "</h3><span>"+(lang<2?Escape(entry.title)+(p.tags.empty()?"":" · "s):""s)+Escape(SaleTags(b,p.tags))+
             "</span></div><div><small>"+say("预计收入 · 家园币","預計收入 · 家園幣","売却額 · 輝くコイン")+"</small><strong>"+Format(q.gross)+
             "</strong></div></header>";
-        out+="<p class=sale-formula>"+say("单价","單價","単価")+" "+Format(p.price)+" × "+Format(100+rate)+"% → <b>"+
-            Format(q.each)+"</b> · "+(s.offer.up?say("向上取整","無條件進位","切り上げ"):say("四舍五入","四捨五入","四捨五入"));
+        out+="<p class=sale-formula>";
+        if (s.offer.overrides.contains(id))
+            out+=basis+" <b>"+Format(q.each)+"</b> × "+Format(n)+" = "+Format(q.gross);
+        else out+=say("单价","單價","単価")+" "+Format(exchange::Base(b,id,s.offer))+" × "+Format(100+rate)+"% → <b>"+
+            Format(q.each)+"</b> · "+(exchange::Listed(s.offer,id) || s.offer.up?say("向上取整","無條件進位","切り上げ"):say("四舍五入","四捨五入","四捨五入"));
         if (other!=q.each) {
             auto v=s.v;v[5]=!v[5];
             out+=" · "+Choice(SaleURL(v,s.bag,"ledger",true),(v[5]?say("向上取整","無條件進位","切り上げ"):
@@ -451,6 +605,7 @@
             "</p>"+Choice(AtlasUrl(f,"trade"),Label("trade")+" →",false)+"</section>";
         auto s=SaleSettings(*b);
         auto list=SaleRows(s);
+        out+=MarketHeading(s);
         auto tabs=Choice(AtlasUrl(f,"trade"),Label("trade"),false)+Choice(AtlasUrl(f,"farm"),Label("farm"),false)+
             Choice(AtlasUrl(f,"work"),Label("work"),false)+Choice(AtlasUrl(f,"food"),Label("food"),false)+
             Choice(AtlasUrl(f,"ranch"),Label("ranch"),false);

@@ -7,6 +7,7 @@
 
 #include "store.hpp"
 #include "web/http.hpp"
+#include "web/atlas_exchange.hpp"
 #ifdef KIBO_WITH_GUIDES
 #include "web/portraits.hpp"
 #endif
@@ -490,6 +491,19 @@ int Run() {
             const auto fields=web::planner::Fields(plan.mode);
             if (fields.empty() || fields.size()>plan.values.size() || params.count("calc")>1) throw InvalidRequest{};
             params.erase("calc");
+            if (plan.mode=="sell") {
+                for (auto it=params.begin();it!=params.end();) {
+                    const auto& [key,text]=*it;
+                    if (!key.starts_with("ask")) {++it;continue;}
+                    int id=ParseNumber(key.substr(3),1,999999999);
+                    if (key!="ask"+std::to_string(id) || params.count(key)!=1) throw InvalidRequest{};
+                    if (!text.empty()) {
+                        if (plan.prices.size()>=32) throw InvalidRequest{};
+                        plan.prices.emplace(id,ParseNumber(text,1,10000000));
+                    }
+                    it=params.erase(it);
+                }
+            }
             if (plan.mode=="hatch" || plan.mode=="sell" || plan.mode=="train" || plan.mode=="make" || plan.mode=="tech") {
                 for (auto it=params.begin();it!=params.end();) {
                     const auto& [key,text]=*it;
@@ -520,6 +534,8 @@ int Run() {
                 plan.calculated=true;
                 params.erase(input.key);
             }
+            if (plan.mode=="sell" && ((!plan.prices.empty() && (!plan.values[15] || !plan.values[16])) ||
+                (plan.values[16] && !web::sources::ValidDay(plan.values[16])))) throw InvalidRequest{};
             if (plan.mode=="staff" && (!web::station::Species(plan.values[2]) ||
                 (plan.values[3]==1 && plan.values[1]) || (plan.values[3] && plan.values[2]))) throw InvalidRequest{};
             if (plan.mode=="elements" && plan.values[24]) {
@@ -666,6 +682,19 @@ int Run() {
                 return;
             }
         }
+        if (plan.mode=="sell") {
+            auto& v=plan.values;
+            auto now=std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+            if ((v[15] && v[15]!=web::exchange::RealmCode(f.region)) ||
+                (v[16] && v[16]!=web::exchange::SaleDay(f.region,now))) {
+                // Do not carry the old prices into pagination, language switches or the form.
+                auto clean=web::planner::Initial(web::planner::market);
+                for (int i:{0,1,6,7,9,12,15,16}) clean[i]=v[i];
+                v=clean;
+                plan.prices.clear();
+                plan.stock.clear();
+            }
+        }
         f.plan=std::move(plan);
         f.survey=std::move(survey);
         f.reference = reference;
@@ -680,7 +709,8 @@ int Run() {
         res.set_header("Referrer-Policy", "no-referrer");
         const bool facet = AtlasFacet(req);
         if (facet) res.set_header("X-Robots-Tag", "noindex, nofollow");
-        const bool reusable = !facet && f.reference.empty() && !f.demo && !f.plan.calculated && f.plan.mode!="routine";
+        const bool reusable = !facet && f.reference.empty() && !f.demo && !f.plan.calculated && f.plan.mode!="routine" &&
+            f.plan.mode!="sell" && f.book!="trade";
         res.set_header("Cache-Control", reusable ? "public, max-age=60" : "private, no-store");
         web::Report(req, res, reusable, RenderAtlas(f), "text/html; charset=utf-8");
     };

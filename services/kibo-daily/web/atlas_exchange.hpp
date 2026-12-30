@@ -1,6 +1,7 @@
 #pragma once
 
 #include "atlas_library.hpp"
+#include <chrono>
 
 namespace kibo::web::exchange {
 using library::Json;
@@ -27,11 +28,49 @@ struct Board {
     std::map<int,Product> goods;
 };
 using Publication=std::shared_ptr<const Board>;
+// Daily purchase offers are realm- and date-specific. Only dated listings
+// may override the reference table. A forecast is a list of goods, not prices.
+struct DayPrice {
+    int base{},percent{},sold{};
+    bool operator==(const DayPrice&) const = default;
+};
+struct Market {
+    Text region,theme,preview;
+    int date{},version{};
+    std::int64_t timestamp{};
+    std::map<int,DayPrice> today;
+    Quantities tomorrow;
+    bool operator==(const Market&) const = default;
+};
+inline int RealmCode(std::string_view realm) {return realm=="cn"?1:realm=="jp"?2:realm=="global"?3:0;}
+inline int SaleDay(std::string_view realm,std::int64_t stamp) {
+    using namespace std::chrono;
+    // At the Japanese exchange, a trading day turns over at 01:00 JST.
+    // Key the day by the date of its start. This does not share any quotes.
+    const auto opening=realm=="jp"?hours{9}-hours{1}:hours{8};
+    auto local=sys_seconds{seconds(stamp)}+opening;
+    year_month_day ymd{floor<days>(local)};
+    return int(ymd.year())*10000+int(unsigned(ymd.month()))*100+int(unsigned(ymd.day()));
+}
+inline bool Current(const Market* record,std::string_view region,std::int64_t stamp) {
+    return record && record->region==region && record->date==SaleDay(region,stamp) &&
+        record->timestamp<=stamp && SaleDay(region,record->timestamp)==record->date;
+}
 struct Offer {
     int event{},tag{},rate{}; // a single tag overrides the event
     bool up{};
+    const Market* daily{};
+    Quantities overrides{};
 };
+inline bool Listed(const Offer& sale,int id) {
+    return sale.daily && sale.daily->today.contains(id);
+}
+inline Money Base(const Board& book,int id,const Offer& sale) {
+    return Listed(sale,id)?sale.daily->today.at(id).base:book.goods.at(id).price;
+}
 inline int Rate(const Board& book,int id,const Offer& sale) {
+    if (sale.overrides.contains(id)) return 0;
+    if (sale.daily) return Listed(sale,id)?sale.daily->today.at(id).percent:0;
     const auto& tags=book.goods.at(id).tags;
     auto has=[&](int key){return std::find(tags.begin(),tags.end(),key)!=tags.end();};
     if (sale.tag) return has(sale.tag)?sale.rate:0;
@@ -41,6 +80,8 @@ inline int Rate(const Board& book,int id,const Offer& sale) {
     return sale.event==book.first && extra!=book.opening.end()?extra->second:sale.rate;
 }
 inline Money Price(const Board& book,int id,const Offer& sale) {
+    if (sale.overrides.contains(id)) return sale.overrides.at(id);
+    if (Listed(sale,id)) return sale.daily->today.at(id).sold;
     return (Money(book.goods.at(id).price)*(100+Rate(book,id,sale))+(sale.up?99:50))/100;
 }
 inline Money Value(const Board& b,const Quantities& items,const Offer& offer) {

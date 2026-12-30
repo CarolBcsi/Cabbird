@@ -116,10 +116,25 @@
             return std::int64_t(a.offer.coins)*b.offer.quantity>std::int64_t(b.offer.coins)*a.offer.quantity;
         });
         auto unit=say(" 硬币 / 件"," 硬幣 / 件"," コイン / 個");
-        string out="<section class=order-compare><h3>"+Escape(offer.material)+" · "+offer.Price()+unit+"</h3>";
+        string out="<section class=order-compare><h3>"+say("订单折算 · ","訂單折算 · ","注文単価 · ")+Escape(offer.material)+" · "+offer.Price()+unit+"</h3>";
         out+="<p class=atlas-meta>"+say("仅按硬币奖励除以交付数量。同材料的单品订单按单价排序，签章另列，请核对解锁等级。",
             "僅按硬幣獎勵除以交付數量。同材料單品訂單依單價排序，簽章另列，請核對解鎖等級。",
             "コイン報酬を納品個数で割った値です。単一素材の注文を単価順に表示します。スタンプと解放レベルは別にご確認ください。")+"</p>";
+        if (SaleBook()) {
+            int found=0;
+            for (auto& good:data.journey.shelf[SaleEdition()]->rows) {
+                auto id=library::detail::Positive(good.key);
+                if (!id || !SaleBook()->goods.contains(id)) continue;
+                auto* obj=data.matches->Get("item",id);
+                if (!obj || obj->name[0]!=offer.material) continue;
+                if (found) {found=0;break;}
+                found=id;
+            }
+            auto v=toolbox::Initial(toolbox::market);v[0]=found;v[1]=std::min(10000,offer.quantity);
+            auto label=say("另查商店售价","另查商店售價","売却価格を確認");
+            if (found) label+=" · "+Escape(offer.material)+" ×"+to_string(v[1]);
+            out+="<nav class=atlas-links>"+Choice(found?SaleURL(v,{}):ToolAddress("sell"),Realm(f)+" · "+label+" →",false)+"</nav>";
+        }
         if (rates.size()>1) {
             out+="<ol>";
             for (auto& [r,link]:rates) {
