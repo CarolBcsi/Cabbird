@@ -61,6 +61,7 @@ struct Offer {
     bool up{};
     const Market* daily{};
     Quantities overrides{};
+    Ids selected{};
 };
 inline bool Listed(const Offer& sale,int id) {
     return sale.daily && sale.daily->today.contains(id);
@@ -73,6 +74,7 @@ inline int Rate(const Board& book,int id,const Offer& sale) {
     if (sale.daily) return Listed(sale,id)?sale.daily->today.at(id).percent:0;
     const auto& tags=book.goods.at(id).tags;
     auto has=[&](int key){return std::find(tags.begin(),tags.end(),key)!=tags.end();};
+    if (!sale.selected.empty()) return std::any_of(sale.selected.begin(),sale.selected.end(),has)?sale.rate:0;
     if (sale.tag) return has(sale.tag)?sale.rate:0;
     auto it=book.events.find(sale.event);
     if (it==book.events.end() || !std::any_of(it->second.begin(),it->second.end(),has)) return 0;
@@ -124,6 +126,10 @@ inline Batch Make(const Board& b,int target,int amount,const Quantities& bag={})
     }
     return out;
 }
+struct FinishValue {
+    Money extra{},work{};
+    double ratio{},speed{};
+};
 struct Quote {
     Money each{},gross{},direct{},raw{},reserved{},missing{};
     Money Margin() const {return gross-reserved-missing;}
@@ -133,6 +139,15 @@ inline Quote Compare(const Board& b,int id,int amount,const Offer& offer,const B
     const auto& p=b.goods.at(id);
     auto step=p.recipe.empty()?unit*amount:Value(b,p.recipe,offer)*((amount+p.output-1)/p.output);
     return {unit,unit*amount,step,Value(b,full.missing,offer),Value(b,plan.used,offer),Value(b,plan.missing,offer)};
+}
+
+// Compare just the final step against selling its immediate inputs.
+inline FinishValue FinishStep(const Product& p,const Quote& q,int count) {
+    if (p.recipe.empty()) return {};
+    auto extra=q.gross-q.direct;
+    auto times=(Money(count)+p.output-1)/p.output;
+    auto work=times*p.seconds;
+    return {extra,work,q.direct?double(q.gross)/double(q.direct):0,work?double(extra)/double(work):0};
 }
 
 // Compact immutable source data. The web catalogue also uses the unmodified

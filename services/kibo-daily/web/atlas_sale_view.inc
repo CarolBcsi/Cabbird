@@ -128,6 +128,9 @@
         const exchange::Market* forecast{};
         bool expired{};
     };
+    static void ResetTags(SaleValues& v) {
+        std::fill(v.begin()+toolbox::firstRaise,v.begin()+toolbox::market.size(),0);
+    }
     SalesDesk SaleSettings(const exchange::Board& book) const {
         auto v=f.plan.calculated?f.plan.values:toolbox::Initial(toolbox::market);
         bool stale=!ShopScope(v);
@@ -164,10 +167,19 @@
         }
         s.offer={s.v[2],s.v[3],s.v[4],s.v[5]==1};
         auto* live=SaleSheet();
-        if (s.v[14]==0 && (s.v[2] || s.v[3])) s.v[14]=1;
         if (s.v[14]==2 && !live) s.v[14]=0;
         if (s.v[14]==3 && (!live || live->tomorrow.empty())) s.v[14]=0;
+        if (s.v[14]<2) {
+            for (auto i=toolbox::firstRaise;i<toolbox::market.size();++i) if (s.v[i]) {
+                int key=114+int(i-toolbox::firstRaise);
+                if (book.tags.contains(key)) s.offer.selected.push_back(key);
+                else s.v[i]=0;
+            }
+            if (!s.offer.selected.empty()) s.v[2]=s.v[3]=s.offer.event=s.offer.tag=0;
+            if (s.v[2] || s.v[3] || !s.offer.selected.empty()) s.v[14]=1;
+        }
         if (s.v[14]>=2) {
+            ResetTags(s.v);
             s.v[2]=s.v[3]=s.v[5]=0;
             s.v[4]=book.percent;
             s.offer={};
@@ -200,7 +212,9 @@
             "サーバーまたは日付が変わったため、前の相場・入力単価・在庫を解除しました。")+"</p>";
         auto go=[&](int option,int only,const string& label) {
             auto v=s.v;
-            for (int k:{2,3,6,9,12}) v[k]=0;
+            for (int k:{2,3,6,9,12,26}) v[k]=0;
+            if (v[7]>=6) v[7]=0;
+            ResetTags(v);
             v[8]=only;v[14]=option;v[17]=0;
             return Choice(SaleURL(v,s.bag,"prices",false,true),label,false);
         };
@@ -268,6 +282,36 @@
         if (items.size()>32) out+="<p>"+say("最多同时填 32 项。","最多同時填 32 項。","最大32件まで入力できます。")+"</p>";
         return out+"<button formaction=\"/atlas#ledger\">"+say("按实价重算","按實價重算","入力単価で再計算")+"</button></details>";
     }
+    string SalePicker(const SalesDesk& s) const {
+        auto v=s.v;
+        ResetTags(v);
+        v[2]=v[3]=0;
+        auto out="<details class=sale-picker"+(s.offer.selected.empty()?""s:" open"s)+"><summary>"+
+            say("自选涨价品类","自選漲價品類","値上がりの分類を選択")+" · "+
+            (s.offer.selected.empty()?say("可多选","可複選","複数可"):Escape(SaleTags(s.book,s.offer.selected)))+"</summary><p>"+
+            say("勾选后优先按自选品类模拟，命中多项只加一次。查看本服今日或明日候选时会清空选择。",
+                "勾選後優先按自選類別試算，符合多項只加一次。查看本服今日或明日候選時會清空選擇。",
+                "選択した分類を優先し、重複しても値上がりは一度だけです。本日の相場や明日の候補に切り替えると解除されます。")+"</p><div>";
+        for (auto i=toolbox::firstRaise;i<toolbox::market.size();++i) {
+            auto id=114+int(i-toolbox::firstRaise);
+            if (!s.book.tags.contains(id)) continue;
+            out+="<label><input type=checkbox name=\""s+toolbox::market[i].key+"\" value=1"+(s.v[i]?" checked":"")+
+                 "><span>"+Escape(ProductTag(s.book,id))+"</span></label>";
+        }
+        return out+"</div><nav class=atlas-links>"+Choice(SaleURL(v,s.bag,"counter",true),
+            say("清除自选","清除自選","選択を解除"),false)+"</nav></details>";
+    }
+    string SaleQuick(const SalesDesk& s) const {
+        auto v=s.v;
+        ResetTags(v);
+        v[3]=0;v[14]=1;
+        auto out="<details class=sale-days><summary>"+say("按行商手记一键试算","依行商手記快速試算","行商手記の組み合わせで試算")+"</summary><nav class=atlas-links>";
+        for (auto& [id,ids]:s.book.events) {
+            v[2]=id;
+            out+=Choice(SaleURL(v,s.bag,"prices",true),Escape(OfferName(s.book,id)),s.offer.event==id && !s.offer.tag);
+        }
+        return out+"</nav></details>";
+    }
     string SaleControls(const SalesDesk& s) const {
         const auto& b=s.book;const auto& v=s.v;
         ListByName events,tags,groups,materials,sites;
@@ -280,7 +324,7 @@
         auto all=say("全部","全部","すべて");
         auto out="<form id=counter class=\"tool-form sale-form\" action=\"/atlas#prices\" method=get>"+ToolInputs("sell");
         out+=Hidden("goods",to_string(v[0]))+Hidden("realm",to_string(v[15]))+Hidden("asof",to_string(v[16]));
-        out+=PriceFields(s);
+        out+=PriceFields(s)+SaleQuick(s);
         ListByName types{{say("手动模拟","手動模擬","手動試算"),1}};
         if (auto* live=SaleSheet()) {
             types.emplace_back(say("本服今日","本服今日","本日の相場"),2);
@@ -297,7 +341,7 @@
             DraftSelect("tag",v[3],say("只模拟一类","只模擬一類","単独指定を優先"),tags,say("按所选组合","依所選組合","イベントに従う"))+
             ToolField(v,4,say("模拟加价 %","模擬加價 %","試算の上昇率 %"),toolbox::market)+
             DraftSelect("round",v[5],say("模拟取整","模擬取整","試算の端数"),{{say("向上取整","無條件進位","切り上げ"),1}},
-                say("四舍五入","四捨五入","四捨五入"))+"</div></fieldset><fieldset><legend>"+
+                say("四舍五入","四捨五入","四捨五入"))+"</div>"+SalePicker(s)+"</fieldset><fieldset><legend>"+
             say("找商品","找商品","商品を探す")+"</legend><div><label><span>"+say("名称、材料或编号","名稱、材料或編號","商品名、素材、番号")+
             "</span><input name=q type=search maxlength=40 value=\""+Escape(f.q)+"\"></label>"+
             DraftSelect("family",v[6],say("品类","品類","分類"),groups,all)+
@@ -309,7 +353,11 @@
             DraftSelect("sort",v[7],say("排序","排序","並べ替え"),{
                 {say("相比原料多卖","相較原料多賣","原料との差額"),1},{say("每分钟增值","每分鐘增值","毎分の増益"),2},
                 {say("用时最短","用時最短","最短時間"),3},{say("活动涨幅金额","活動漲幅金額","上乗せ額"),4},
-                {say("还缺最少","還缺最少","不足数が少ない"),5}},say("售价最高","售價最高","売値が高い"))+
+                {say("还缺最少","還缺最少","不足数が少ない"),5},
+                {say("末道增值","末道增值","仕上げの利益"),6},{say("末道单位工时增值","末道單位工時增值","仕上げ時間あたりの利益"),7},
+                {say("成品与配料售价比","成品與配料售價比","完成品と材料の売値の比"),8}},say("售价最高","售價最高","売値が高い"))+
+            DraftSelect("dish",v[26],say("料理品质","料理品質","料理の品質"),
+                {{"★ 1",1},{"★ 2",2},{"★ 3",3},{"★ 4",4},{"★ 5",5}},all)+
             ToolField(v,1,say("出售数量","出售數量","売却数"),toolbox::market)+
             ToolField(v,13,say("目标收入 · 0 跳过","目標收入 · 0 略過","売上目標 · 0 で省略"),toolbox::market)+"</div></fieldset>"+
             "<div class=draft-btn><button type=submit>"+say("更新报价","更新報價","売値を更新")+"</button>"+
@@ -322,6 +370,7 @@
         exchange::Quote price;
         std::int64_t work{},shortage{},extra{};
         double perMinute{};
+        exchange::FinishValue finish;
     };
     std::vector<SaleLine> SaleRows(const SalesDesk& s) const {
         const auto& v=s.v;const auto& b=s.book;
@@ -329,6 +378,8 @@
         for (const auto& [id,p]:b.goods) {
             if (s.forecast && !s.forecast->tomorrow.contains(id)) continue;
             if (v[6] && p.group!=v[6]) continue;
+            if (v[26] && p.group==1 && exchange::joint::Quality(b,id)!=v[26]) continue;
+            if (v[7]>=6 && p.recipe.empty()) continue;
             if (v[12] && p.station!=b.goods.at(v[12]).station) continue;
             if (v[9] && (id==v[9] || std::find(p.order.begin(),p.order.end(),v[9])==p.order.end())) continue;
             int rate=exchange::Rate(b,id,s.offer);
@@ -344,7 +395,7 @@
             Coins shortage=0;
             for (const auto& part:plan.missing) shortage+=part.second;
             list.push_back({id,rate,q,plan.seconds,shortage,q.gross-exchange::Base(b,id,s.offer)*v[1],
-                full.seconds?double(q.gross-q.raw)*60.0/double(full.seconds):0.0});
+                full.seconds?double(q.gross-q.raw)*60.0/double(full.seconds):0.0,exchange::FinishStep(p,q,v[1])});
         }
         std::stable_sort(list.begin(),list.end(),[&](auto& x,auto& y) {
             auto delta=[](const SaleLine& row){return row.price.gross-row.price.raw;};
@@ -353,6 +404,9 @@
             if (v[7]==3 && x.work!=y.work) return x.work<y.work;
             if (v[7]==4 && x.extra!=y.extra) return x.extra>y.extra;
             if (v[7]==5 && x.shortage!=y.shortage) return x.shortage<y.shortage;
+            if (v[7]==6 && x.finish.extra!=y.finish.extra) return x.finish.extra>y.finish.extra;
+            if (v[7]==7 && x.finish.speed!=y.finish.speed) return x.finish.speed>y.finish.speed;
+            if (v[7]==8 && x.finish.ratio!=y.finish.ratio) return x.finish.ratio>y.finish.ratio;
             return x.price.gross>y.price.gross;
         });
         return list;
@@ -361,16 +415,30 @@
         const auto& b=s.book;const auto& v=s.v;
         auto selected=s.offer.tag?ProductTag(b,s.offer.tag):s.offer.event?OfferName(b,s.offer.event):
             say("平日原价","平日原價","通常価格");
+        if (!s.offer.selected.empty()) selected=SaleTags(b,s.offer.selected);
         if (s.offer.daily) selected=say("当日收购试算","當日收購試算","本日の買取試算");
         if (s.forecast) selected=say("明日候选 · 暂按基价","明日候選 · 暫按基價","明日の候補 · 基本価格");
         auto out="<section id=prices><h3>"+Escape(selected)+" · "+to_string(list.size())+" / "+to_string(b.goods.size())+
             "</h3><nav class=atlas-links>"+Choice("#counter",say("调整条件","調整條件","条件変更"),false);
+        if (v[7]<6) {
+            auto finish=v;
+            finish[7]=6;
+            if (finish[8]==4) finish[8]=0;
+            out+=Choice(SaleURL(finish,s.bag,"prices",true),say("只看末道收益","只看末道收益","仕上げの利益")+" →",false);
+        } else {
+            auto base=v;
+            base[7]=1;
+            out+=Choice(SaleURL(base,s.bag,"prices",true),say("比较全程收益","比較全程收益","全工程の利益")+" →",false);
+        }
         if (v[0]) out+=Choice("#ledger",Escape(s.titles.at(v[0]))+" ×"+Format(v[1])+" →",false);
         if (v[0] && !s.bag.empty()) out+=Choice("#warehouse",say("库存","庫存","在庫")+" · "+to_string(s.bag.size()),false);
         out+="</nav>";
         if (list.empty()) return out+"<p>"+say("没有符合的商品。试试减少条件或先填入库存。","沒有符合的商品。試試減少條件或先填入庫存。",
             "該当する商品がありません。絞り込み条件を減らすか在庫を入力してください。")+"</p></section>";
-        out+="<p class=atlas-meta>"+say("点商品看配方。增值与每分钟收益按从原料开始加工算，缺料和剩余工时会扣除库存。",
+        if (v[7]>=6) out+="<p class=atlas-meta>"+say("末道只算最后一次加工。增值等于成品售价减去配料直接卖出的金额。工时取配方值，按批数计算。",
+            "末道只計最後一次加工。增值等於成品售價減去配料直接賣出的金額。工時取配方值，依批數計算。",
+            "最終工程のみの比較です。完成品の売値から材料の売値を引き、レシピに記載された時間と製作回数で計算します。")+"</p>";
+        else out+="<p class=atlas-meta>"+say("点商品看配方。增值与每分钟收益按从原料开始加工算，缺料和剩余工时会扣除库存。",
             "點商品看配方。增值與每分鐘收益按從原料開始加工計算，缺料和剩餘工時會扣除庫存。",
             "商品からレシピへ。増益と毎分の値は原料から加工した場合です。不足と残り作業時間には在庫を反映します。")+"</p>";
         constexpr std::size_t size=15;
@@ -390,7 +458,15 @@
             auto body=icon+"<span><b>"+title+"</b><small>"+meta+"</small></span>"+
                 "<span><small>"+earn+" ×"+Format(v[1])+(row.rate?" · +"+to_string(row.rate)+"%":""s)+
                 "</small><strong>"+Format(row.price.gross)+"</strong></span>";
-            body+="<span><small>"+diff+"</small>"+(p.recipe.empty()?"—":SaleDelta(row.price.gross-row.price.raw))+
+            if (v[7]>=6) {
+                auto& step=row.finish;
+                auto small=[&](string label,string value) {return "<span><small>"+label+"</small>"+value+"</span>";};
+                body+=small(say("配料直卖","配料直賣","材料の売値"),Format(row.price.direct))+
+                      small(say("末道增值","末道增值","仕上げの利益"),SaleDelta(step.extra))+
+                      "<span class=sale-figure>"+say("末道工时","末道工時","製作時間")+" "+Format(step.work)+" · "+
+                      say("单位增值","單位增值","時間あたり")+" "+Decimal(step.speed,2)+" · "+
+                      say("售价比","售價比","倍率")+" "+Decimal(step.ratio,2)+"×</span>";
+            } else body+="<span><small>"+diff+"</small>"+(p.recipe.empty()?"—":SaleDelta(row.price.gross-row.price.raw))+
                 "</span><span><small>"+shortage+" "+Format(row.shortage)+"</small>"+(row.work?HatchTime(row.work):"—"s)+"</span>";
             if (v[7]==2 || v[7]==4) body+="<span class=sale-figure>"+(v[7]==4?
                 say("活动","活動","上乗せ")+" "+SaleDelta(row.extra):
@@ -414,13 +490,13 @@
         auto base=b.goods.at(id).price;
         for (const auto& row:b.events) {
             int event=row.first;
-            auto v=s.v;v[2]=event;v[3]=0;v[14]=1;
+            auto v=s.v;ResetTags(v);v[2]=event;v[3]=0;v[14]=1;
             exchange::Offer offer{event,0,v[4],s.offer.up};
             int rate=exchange::Rate(b,id,offer);
             auto price=exchange::Price(b,id,offer);
             out+="<li>"+Choice(SaleURL(v,s.bag,"ledger",true,true),"<span>"+Escape(OfferName(b,event))+
                 "</span><span>"+(rate?"+"+to_string(rate)+"% · ":""s)+Format(price*v[1])+
-                " <small>"+SaleDelta((price-base)*v[1])+"</small></span>",s.offer.event==event && !s.offer.tag)+"</li>";
+                " <small>"+SaleDelta((price-base)*v[1])+"</small></span>",s.offer.event==event && !s.offer.tag && s.offer.selected.empty())+"</li>";
         }
         return out+"</ul></details>";
     }
@@ -586,10 +662,15 @@
         }
         out+=Locate("item",id)+"</nav>";
         if (!p.recipe.empty()) {
+            auto step=exchange::FinishStep(p,q,n);
             out+="<dl class=sale-compare>"+Summary(say("原料直卖","原料直賣","原料で売却"),Format(q.raw))+
                 Summary(say("直接卖半成品和配料","直接賣半成品和配料","最終工程の材料売却"),Format(q.direct))+
                 Summary(say("相比原料增值","相較原料增值","原料との差額"),SaleDelta(q.gross-q.raw))+
-                Summary(say("全程工时","全程工時","合計作業時間"),HatchTime(all.seconds))+"</dl>";
+                Summary(say("全程工时","全程工時","合計作業時間"),HatchTime(all.seconds))+
+                Summary(say("末道增值","末道增值","仕上げの利益"),SaleDelta(step.extra))+
+                Summary(say("末道工时","末道工時","製作時間"),Format(step.work))+
+                Summary(say("单位工时增值","單位工時增值","時間あたりの利益"),Decimal(step.speed,2))+
+                Summary(say("成品与配料售价比","成品與配料售價比","完成品と材料の売値の比"),Decimal(step.ratio,2)+"×")+"</dl>";
             if (!plan.used.empty()) out+="<p>"+say("用到的库存","用到的庫存","使用する在庫")+" "+Format(q.reserved)+
                 " · "+say("缺料市值","缺料市值","不足素材の売値")+" "+Format(q.missing)+" · "+
                 say("继续加工增值","繼續加工增值","ここからの増益")+" <b>"+SaleDelta(q.Margin())+"</b> · "+
@@ -620,9 +701,9 @@
         auto tabs=Choice(AtlasUrl(f,"trade"),Label("trade"),false)+Choice(AtlasUrl(f,"farm"),Label("farm"),false)+
             Choice(AtlasUrl(f,"work"),Label("work"),false)+Choice(AtlasUrl(f,"food"),Label("food"),false)+
             Choice(AtlasUrl(f,"ranch"),Label("ranch"),false);
-        out+="<p>"+say("按游戏中显示的畅销组合选一轮，也可以单选一类试算。商品命中多个标签只加一次。首次特价单独计算。",
-            "依遊戲中顯示的暢銷組合選一輪，也可單選一類試算。商品符合多個標籤只加一次。首次特價另計。",
-            "ゲーム内の売れ筋に合わせるか、1 種類だけ指定してください。複数のタグが一致しても上昇は 1 回です。初回の特別価格は別計算です。")+"</p>";
+        out+="<p>"+say("按游戏中显示的畅销组合选一轮，也可以自选多类试算。商品命中多个标签只加一次。首次特价单独计算。",
+            "依遊戲中顯示的暢銷組合選一輪，也可自選多類試算。商品符合多個標籤只加一次。首次特價另計。",
+            "ゲーム内の売れ筋に合わせるか、複数の分類を指定してください。複数のタグが一致しても上昇は 1 回です。初回の特別価格は別計算です。")+"</p>";
         if (!s.note.empty()) out+="<p role=status>"+say("没有收录，已跳过","沒有收錄，已略過","未収録のため除外")+s.note+"</p>";
         auto checked=std::chrono::sys_seconds{std::chrono::seconds{data.journey.shelf[SaleEdition()]->checked}};
         out+="<p class=atlas-meta>"+Credit("Ennead · "+string(journey::sources[SaleEdition()].locale))+" · "+Day(std::chrono::floor<std::chrono::days>(checked))+

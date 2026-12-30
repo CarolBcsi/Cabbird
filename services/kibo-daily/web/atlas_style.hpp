@@ -2884,6 +2884,17 @@ R"atlas(
 @media(prefers-reduced-motion:no-preference){#spellings:target .name-strip dl>div{animation:soulReveal .31s ease-out backwards}
 #spellings:target .name-strip dl>div:nth-child(2){animation-delay:.04s}#spellings:target .name-strip dl>div:nth-child(3){animation-delay:.08s}}
 @media(max-width:360px){#body-wrap #post .atlas form.tool-form.name-fields{column-gap:.5rem}}
+)atlas"
+R"atlas(
+#post .sale-picker{margin:1rem 0 0}
+#post :is(.sale-picker,.sale-days) summary{cursor:pointer;color:var(--accent-ink);font-weight:650;padding:.45rem 0}
+#post .sale-picker>p{font-size:.88em}
+#post .sale-form .sale-picker>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(118px,100%),1fr));gap:.3rem .7rem}
+#post .sale-form .sale-picker label{display:flex;align-items:center;gap:.6rem;cursor:pointer;min-height:44px;border-bottom:1px solid var(--rule);padding:.25rem}
+#body-wrap #post .atlas form.tool-form .sale-picker input{appearance:auto;accent-color:var(--accent-ink);flex:none;width:1.14rem;height:1.14rem;padding:0;margin:0}
+#post .sale-form .sale-picker input:checked+span{color:var(--accent-ink);font-weight:700}
+@media(hover:hover){#post .sale-picker label:hover{background-color:var(--wash)}}
+@media(prefers-reduced-motion:no-preference){#post .sale-picker[open]>div{animation:soulReveal .2s ease-out}#post .sale-picker label{transition:background-color .2s}}
 )atlas";
 
 } // namespace kibo::web

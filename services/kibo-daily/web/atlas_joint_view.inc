@@ -14,6 +14,7 @@
             Bag stock;
             if (!f.plan.privateStock && s.v[14]!=3 && i!=1) {
                 for (int key:{0,1,2,3,4,5,10,11,14}) v[key]=s.v[key];
+                for (auto i=toolbox::firstRaise;i<toolbox::market.size();++i) v[i]=s.v[i];
                 stock=s.bag;
             }
             v[17]=i;
@@ -41,6 +42,8 @@
         auto field=[&](int i,const string& title){return ToolField(v,i,title,toolbox::market);};
         string out="<form id=stockroom autocomplete=off method=post action=\"/atlas/trade#plan\">"+ToolInputs("sell");
         for (int i:{2,3,4,5,14,15,16}) out+=Hidden(toolbox::market[i].key,to_string(v[i]));
+        for (auto i=toolbox::firstRaise;i<toolbox::market.size();++i)
+            if (v[i]) out+=Hidden(toolbox::market[i].key,"1");
         ListByName strategies;
         for (int i=0;i<5;++i) strategies.emplace_back(JointRule(i),i+1);
         out+="<fieldset><legend>"+say("本次条件","本次條件","今回の条件")+"</legend><div class=joint-options>"+
@@ -69,7 +72,7 @@
                 "展開類別，填入現有數量。單價留空沿用當日行情或基本價，填入實價後不再疊加漲幅。",
                 "種類を開いて在庫数を入力してください。空欄の単価は本日の相場か基本価格です。入力した価格には上乗せしません。")+"</p>";
         if (s.v[14]==1) out+="<p class=sale-limit>"+say("沿用单品试算条件","沿用單品試算條件","単品の試算設定")+
-            (s.v[3]?" · "+Escape(ProductTag(s.book,s.v[3])):s.v[2]?" · "+Escape(OfferName(s.book,s.v[2])):""s)+
+            (!s.offer.selected.empty()?" · "+Escape(SaleTags(s.book,s.offer.selected)):s.v[3]?" · "+Escape(ProductTag(s.book,s.v[3])):s.v[2]?" · "+Escape(OfferName(s.book,s.v[2])):""s)+
             " · "+Format(s.v[4])+"%</p>";
         out+="<div class=bin-search hidden><label>"+say("找商品或编号","找商品或編號","品名・番号を検索")+
             "<input type=search autocomplete=off></label><label><input type=checkbox>"+

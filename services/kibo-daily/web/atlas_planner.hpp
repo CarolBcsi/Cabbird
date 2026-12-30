@@ -122,14 +122,20 @@ inline constexpr std::array shoppingList{
 inline constexpr std::array market{
     Input{"goods",0,0,999999999},Input{"units",1,1,10000},Input{"offer",0,0,999999999},
     Input{"tag",0,0,999999999},Input{"bonus",501,0,501},Input{"round",0,0,1},
-    Input{"family",0,0,999999999},Input{"sort",0,0,5},Input{"only",0,0,4},
+    Input{"family",0,0,999999999},Input{"sort",0,0,8},Input{"only",0,0,4},
     Input{"uses",0,0,999999999},Input{"quota",0,0,999999999},Input{"minutes",0,0,525600},
     Input{"factory",0,0,999999999},Input{"income",0,0,999999999},
     Input{"quote",0,0,3},Input{"realm",0,0,3},Input{"asof",0,0,20991231},
     Input{"desk",0,0,4},Input{"already",0,0,999999999},Input{"pieces",0,0,100000000},
     Input{"retain",0,0,100},Input{"quality",0,0,5},Input{"unprocessed",0,0,1},Input{"method",0,0,5},
-    Input{"duration",1,1,7},Input{"weekend",0,0,1}
+    Input{"duration",1,1,7},Input{"weekend",0,0,1},Input{"dish",0,0,5},
+    Input{"raise114",0,0,1},Input{"raise115",0,0,1},Input{"raise116",0,0,1},
+    Input{"raise117",0,0,1},Input{"raise118",0,0,1},Input{"raise119",0,0,1},
+    Input{"raise120",0,0,1},Input{"raise121",0,0,1},Input{"raise122",0,0,1},
+    Input{"raise123",0,0,1},Input{"raise124",0,0,1},Input{"raise125",0,0,1},
+    Input{"raise126",0,0,1},Input{"raise127",0,0,1},Input{"raise128",0,0,1}
 };
+inline constexpr std::size_t firstRaise=27;
 inline constexpr std::array mounts{
     Input{"ride",0,0,599999},Input{"other",0,0,599999},Input{"move",0,0,999},
     Input{"order",0,0,3},Input{"fixed",0,0,2},Input{"area",0,0,99999},Input{"basis",0,0,2},

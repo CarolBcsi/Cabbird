@@ -61,7 +61,7 @@
             {"azupuro","kibo","kibo","grow"},
             {"azupuro","kibo-duel","arena:1","duel"},
             {"azupuro","map","map","field"},
-            {"azupuro","market","sell","shops"},
+            {"azupuro","market","sell:finish","sell"},
             {"azupuro","planner","train","soul"},
             {"azuwiki","characters","hero","train"},
             {"azuwiki","chipo","kibo","grow"},
@@ -295,7 +295,7 @@
         if (field=="staff") return StaffTitle();
         if (field=="squad") return SquadName();
         if (field=="strike") return target=="strike:1"?CycleTitle():StrikeTitle();
-        if (field=="sell") return SaleTitle();
+        if (field=="sell") return target=="sell:finish"?say("末道收益","末道收益","仕上げの利益"):SaleTitle();
         if (field=="shops") return ShopTitle();
         if (field=="make") return MakeName();
         if (field=="tech") return ResearchName();
@@ -326,7 +326,9 @@
                 auto x=readings::Number(opt);
                 dest.plan.calculated=true;
                 if (group=="strike") {dest.plan.values[encounter::Mode]=x;dest.plan.values[49]=5;}
-                else if (group=="sell") dest.plan.values[17]=x;
+                else if (target=="sell:finish") {
+                    dest.plan.values[14]=1;dest.plan.values[5]=1;dest.plan.values[7]=6;dest.plan.values[26]=5;
+                } else if (group=="sell") dest.plan.values[17]=x;
                 else dest.plan.values[0]=x;
             }
         } else if (group=="map") {
@@ -346,6 +348,7 @@
         if (x.book=="map") return MapURL(x);
         if (x.book=="tools") {
             if (x.plan.mode=="strike" && x.plan.values[encounter::Mode]) return CycleAddress();
+            if (target=="sell:finish") return DraftURL(x.plan.mode,x.plan.values,"prices");
             if (x.plan.mode=="arena") return DraftURL(x.plan.mode,x.plan.values,"arena");
             if (!x.plan.calculated) return ToolAddress(x.plan.mode);
         }
