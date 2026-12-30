@@ -24,11 +24,6 @@ inline int Number(View text) {
     auto [end,status]=std::from_chars(text.data(),text.data()+text.size(),n);
     return status==std::errc{} && end==text.data()+text.size() && n>0 ? n : 0;
 }
-inline bool ValidDay(int value) {
-    if (value<20200101 || value>20991231) return false;
-    return std::chrono::year_month_day{std::chrono::year{value/10000},
-        std::chrono::month{unsigned(value/100%100)},std::chrono::day{unsigned(value%100)}}.ok();
-}
 // An event is an absolute instant, independent of the 04:00 game reset.
 // Reject timestamps without an explicit offset, including invalid dates.
 inline std::int64_t EventTime(View text) {

@@ -880,6 +880,14 @@ int Run() {
             web::Report(req, res, cacheable, Describe(stats), "application/json; charset=utf-8");
         }
     };
+    server.Get("/v2/pulse", [&](const Request& req, Response& res) {
+        if (req.params.size()!=1 || !req.params.count("region")) throw InvalidRequest{};
+        const auto f=ParseFilter(req.params,false);
+        const auto until=store.AlertUntil(f.region);
+        res.set_header("Cache-Control","public, max-age=60");
+        if (!until) { res.status=204; return; }
+        res.set_content(Json::array({1,f.region,until}).dump(),"application/json");
+    });
     server.Get("/v2/brief", [&](const Request& req, Response& res) {
         if (req.params.size()!=1 || !req.params.count("region")) throw InvalidRequest{};
         auto f=ParseFilter(req.params,false);

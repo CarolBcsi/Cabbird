@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 
 #include "atlas_odds.hpp"
 #include "atlas_petlab.hpp"
@@ -17,6 +18,12 @@
 #include <vector>
 
 namespace kibo::web::sources {
+inline bool ValidDay(int value) {
+    if (value<20200101 || value>20991231) return false;
+    return std::chrono::year_month_day{std::chrono::year{value/10000},
+        std::chrono::month{unsigned(value/100%100)},std::chrono::day{unsigned(value%100)}}.ok();
+}
+
 
 using Text=std::string;
 using View=std::string_view;

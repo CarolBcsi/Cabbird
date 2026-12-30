@@ -767,6 +767,14 @@ public:
         return 204;
     }
 
+    // Background checks must never load the bulletin, refresh a guide or
+    // query PostgreSQL. Pulse is the same short-lived signal as the website.
+    std::int64_t AlertUntil(const std::string& region) {
+        using namespace std::chrono;
+        if (demo_ || !hasNotices_) return 0;
+        return notices_[RegionIndex(region)].pulse.Until(floor<seconds>(system_clock::now()));
+    }
+
     NoticeStats Notices(const Filter& f) {
         using namespace std::chrono;
         const auto now=floor<seconds>(system_clock::now());
