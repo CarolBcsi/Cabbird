@@ -41,6 +41,8 @@
     "settings.boss_wait": "boss 触发等待 秒",
     "settings.respawn_wait": "刷新等待 秒",
     "settings.rescan_interval": "重扫间隔 秒",
+    "settings.rarity_settle": "特殊标记等候 秒",
+    "status.protection": "复核中 {0} · 未读 {1} · 已保护 {2}",
     "source.runtime": "运行时清单",
     "source.static": "静态点位表",
     "log.error": "全图灭绝计划出错：{0}",

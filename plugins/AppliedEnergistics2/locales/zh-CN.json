@@ -95,7 +95,7 @@
     "status.profile_error": "兼容资料不可用：{0}",
     "log.started": "开始执行合成计划（共 {0} 步工序）",
     "log.stopped": "已手动停止合成计划",
-    "log.collected": "已领取 {0} 个设施的完成产物",
+    "log.collected": "已向 {0} 个设施请求领取产物",
     "log.ordered": "已下单 {0} ×{1}",
     "log.refused": "下单被拒绝或确认超时：{0}",
     "log.done": "合成计划全部执行完成",
@@ -104,12 +104,12 @@
     "action.review": "复核下单内容",
     "action.confirm": "确认下单",
     "action.cancel": "返回修改",
-    "plan.check": "{0} ×{1} · 共 {2} 步。请核对下方材料清单。",
-    "plan.collect": "会领取本计划所用设施的完成品，同一设施可能包含其他订单。",
+    "plan.check": "{0} ×{1} · 共 {2} 步，请核对下方材料清单",
+    "plan.collect": "会领取本计划所用设施的完成品，同一设施可能包含其他订单",
     "terminal.none": "未找到匹配的成品，请换个名称或清空筛选",
-    "terminal.wait": "等待进入家园。角色切换后请重新核对配方。",
+    "terminal.wait": "等待进入家园，角色切换后请重新核对配方",
     "terminal.clear": "清空筛选",
     "terminal.expired": "库存或角色已变化，请刷新后重新复核",
-    "log.unknown": "执行状态未确认，计划已停止。请检查游戏队列。"
+    "log.unknown": "执行状态未确认，计划已停止，请检查游戏队列"
   }
 }

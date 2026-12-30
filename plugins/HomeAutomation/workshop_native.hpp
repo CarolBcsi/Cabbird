@@ -890,9 +890,11 @@ public:
             for (std::size_t i{}; i < buildings.size(); ++i) {
                 const auto& building = buildings[i];
                 if (queued[i] >= MaxQueue(r, module, building.id) || !allowed(building.id, order.recipe)) continue;
+                auto slot = mill::TryProductionSlot(building.guid, confirmWait);
+                if (!slot) { result.outcome = Outcome::Wait; return result; }
                 auto before = mill::ProductionQueue(r, building.data);
                 Send(r, module, cook, building.guid, order, units);
-                pending_ = Pending{order.key, units, order.product, building.guid, std::move(before), Clock::now()};
+                pending_ = Pending{order.key, units, order.product, building.guid, std::move(before), Clock::now(), std::move(slot)};
                 result.outcome = Outcome::Sent;
                 return result;
             }
@@ -908,6 +910,7 @@ private:
         std::uint32_t building{};
         std::vector<mill::ProductionEntry> queue;
         Clock::time_point sent;
+        mill::ProductionSlot slot;
     };
     home_schedule::Wake NextWake(Runtime& r, const std::vector<Building>& buildings, double now, bool collect,
                                  bool requestInFlight, double confirmWait, const std::set<std::uint32_t>& excludedFromCollect) {
@@ -924,7 +927,7 @@ private:
             if (!collect || queue.done <= 0 || excludedFromCollect.contains(building.guid)) continue;
             const auto it = collecting_.find(building.guid);
             if (it == collecting_.end()) return home_schedule::Immediate();
-            const double remaining = confirmWait - std::chrono::duration<double>(localNow - it->second).count();
+            const double remaining = confirmWait - std::chrono::duration<double>(localNow - it->second.sent).count();
             if (remaining > 0.0) timers.After(remaining);
             else return home_schedule::Immediate();
         }
@@ -953,9 +956,9 @@ private:
             if (excludedFromCollect.contains(building.guid)) continue;
             const auto queue = mill::Progress(r, building.data, now);
             if (queue.left != 0 || queue.done <= 0 || !r.Value<bool>(Call(r, building.data, "CanReward", "System.Boolean"))) continue;
-            if (const auto it = collecting_.find(building.guid);
-                it != collecting_.end() && std::chrono::duration<double>(Clock::now() - it->second).count() < confirmWait) continue;
-            collecting_[building.guid] = Clock::now();
+            auto slot = mill::TryProductionSlot(building.guid, confirmWait);
+            if (!slot) continue;
+            collecting_[building.guid] = {Clock::now(), std::move(slot)};
             auto guid = building.guid;
             r.Invoke(r.Method(mill::ProductModule, "ReqProductFinish", "System.Void",
                 {"System.UInt32", "System.Action<System.Int32,Protocal.Cs.SCProductFinish>"}), module, {&guid, nullptr});
@@ -965,7 +968,7 @@ private:
     }
     std::optional<Pending> pending_;
     std::set<int> refused_;
-    std::map<std::uint32_t, Clock::time_point> collecting_;
+    std::map<std::uint32_t, mill::PendingCollection> collecting_;
 };
 
 // ------------------------------------------------------------------------------------------------

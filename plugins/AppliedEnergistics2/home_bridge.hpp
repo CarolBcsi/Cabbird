@@ -5,6 +5,7 @@
 //   into an ae2::Catalog snapshot.
 // - Executes a confirmed ae2::CraftPlan bottom-up through ReqCook / ReqNormalProductStart / ReqProductFinish.
 #include "planner.hpp"
+#include "../shared/production_order.hpp"
 #include "cabbird/plugin_support/home_names.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/sdk/localization.hpp"
@@ -679,6 +680,8 @@ public:
         auto* bag = game::Bag(r);
         auto buildings = game::AllProductionBuildings(r, layout);
         if (buildings.empty()) {
+            pending_.reset();
+            collecting_.clear();
             res.outcome = ExecOutcome::NoBuilding;
             active_ = false;
             return res;
@@ -705,15 +708,11 @@ public:
 
         // 2. Confirm pending order if one is in flight.
         if (pending_) {
-            int curQueued = -1;
-            for (const auto& b : buildings) {
-                if (b.guid == pending_->buildingGuid) {
-                    curQueued = static_cast<int>(game::QueueItems(r, b.data).size());
-                    break;
-                }
-            }
-            const auto curStock = game::StockOf(r, layout, bag, pending_->watchItem);
-            if (curStock < pending_->stockBefore || curQueued > pending_->queuedBefore) {
+            const auto product = static_cast<std::uint32_t>(steps_[pending_->stepIndex].productId);
+            const auto building = std::find_if(buildings.begin(), buildings.end(),
+                [&](const auto& b) { return b.guid == pending_->buildingGuid; });
+            if (building != buildings.end() && mill::OrderAdded(pending_->queue,
+                    mill::Snapshot(r, game::QueueItems(r, building->data)), product, pending_->units)) {
                 auto& p = progress_[pending_->stepIndex];
                 p.orderedCrafts += pending_->units;
                 p.remainingCrafts = std::max<std::int64_t>(0, p.remainingCrafts - pending_->units);
@@ -796,13 +795,13 @@ public:
             for (const auto& b : buildings) {
                 if (std::find(step.buildingIds.begin(), step.buildingIds.end(), b.id) == step.buildingIds.end()) continue;
                 matchedAnyBuilding = true;
-                const int queued = static_cast<int>(game::QueueItems(r, b.data).size());
-                if (queued >= maxQueues[b.id]) continue;
-
-                const int watchItem = step.orderItems.front().first;
-                const auto beforeStock = game::StockOf(r, layout, bag, watchItem);
+                const auto entries = game::QueueItems(r, b.data);
+                if (static_cast<int>(entries.size()) >= maxQueues[b.id]) continue;
+                auto slot = mill::TryProductionSlot(b.guid, confirmWait);
+                if (!slot) { res.outcome = ExecOutcome::WaitingQueue; return res; }
+                auto before = mill::Snapshot(r, entries);
                 SendOrder(r, module, b.guid, step, units);
-                pending_ = Pending{idx, units, watchItem, beforeStock, b.guid, queued, Clock::now()};
+                pending_ = Pending{idx, units, b.guid, std::move(before), Clock::now(), std::move(slot)};
                 res.outcome = ExecOutcome::Sent;
                 res.sentName = step.name;
                 res.sentUnits = units;
@@ -826,11 +825,10 @@ private:
     struct Pending {
         std::size_t stepIndex{};
         int units{};
-        int watchItem{};
-        std::int64_t stockBefore{};
         std::uint32_t buildingGuid{};
-        int queuedBefore{};
+        std::vector<mill::ProductionEntry> queue;
         Clock::time_point sent;
+        mill::ProductionSlot slot;
     };
 
     static void SendOrder(Runtime& r, Object* module, std::uint32_t buildingGuid, const CraftStep& step, int units) {
@@ -866,11 +864,9 @@ private:
                 done += static_cast<int>(r.Read<std::uint32_t>(entry, "finishCount", "System.UInt32"));
             }
             if (left != 0 || done <= 0 || !r.Value<bool>(game::Call(r, b.data, "CanReward", "System.Boolean"))) continue;
-            if (const auto it = collecting_.find(b.guid);
-                it != collecting_.end() && std::chrono::duration<double>(Clock::now() - it->second).count() < confirmWait) {
-                continue;
-            }
-            collecting_[b.guid] = Clock::now();
+            auto slot = mill::TryProductionSlot(b.guid, confirmWait);
+            if (!slot) continue;
+            collecting_[b.guid] = {Clock::now(), std::move(slot)};
             auto guid = b.guid;
             r.Invoke(r.Method(game::kProductModule, "ReqProductFinish", "System.Void",
                 {"System.UInt32", "System.Action<System.Int32,Protocal.Cs.SCProductFinish>"}),
@@ -884,7 +880,7 @@ private:
     std::vector<CraftStep> steps_;
     std::vector<StepProgress> progress_;
     std::optional<Pending> pending_;
-    std::map<std::uint32_t, Clock::time_point> collecting_;
+    std::map<std::uint32_t, mill::PendingCollection> collecting_;
 };
 
 } // namespace cabbird::plugins::ae2

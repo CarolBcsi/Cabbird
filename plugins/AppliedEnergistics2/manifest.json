@@ -5,7 +5,7 @@
   "description": "AE2-inspired crafting planner and auto-ordering terminal with multi-tier recipe expansion, star-priority ingredient policies, and material consumption/remainder previews.",
   "author": "EeeMaoY / CarolBicsi",
   "license": "AGPL-3.0-only",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "entry": "plugin.dll",
   "api": {
     "major": 1,

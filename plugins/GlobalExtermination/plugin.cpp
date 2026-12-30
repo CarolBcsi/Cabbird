@@ -11,6 +11,7 @@
 // CabbirdSDK. Target selection is this plugin's own: variants and protected
 // species are filtered before any entity id reaches the aura.
 #include "../shared/activity_provider.hpp"
+#include "rarity_guard.hpp"
 #include "cabbird/plugin_support/extermination_profile.hpp"
 
 #include "cabbird/sdk/config_save_queue.hpp"
@@ -107,7 +108,8 @@ struct Settings {
     float respawnWait{610.f};
     float rescanInterval{10.f};
     float aoiScale{6.f};
-    int aoiScan{0};
+    int aoiScan{1};
+    float raritySettle{1.f};
     int createEntities{0};
     int aoiBenchmark{0};
     int planACreate{0};
@@ -132,7 +134,7 @@ float OrdinaryAoiScale(const Settings& s) {
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, ordinary, elite, boss, weekly, verify,
     map100, map101, routeMode, clusterRadius, killInterval, maxHits, respawnWait, rescanInterval,
-    aoiScale, aoiScan, createEntities, aoiBenchmark, planACreate, planATestOnly,
+    aoiScale, aoiScan, raritySettle, createEntities, aoiBenchmark, planACreate, planATestOnly,
     instantKill, humanize)
 
 Json Toggle() { return {{"type", "integer"}, {"minimum", 0}, {"maximum", 1}}; }
@@ -159,6 +161,7 @@ Json Schema() {
         {"rescanInterval", Number(5, 120)},
         {"aoiScale", Number(1, 18)},
         {"aoiScan", Toggle()},
+        {"raritySettle", Number(0, 5)},
         {"createEntities", Toggle()},
         {"aoiBenchmark", Toggle()},
         {"planACreate", Toggle()},
@@ -166,7 +169,8 @@ Json Schema() {
         {"instantKill", Toggle()},
         {"humanize", Toggle()}};
     Json required = Json::array();
-    for (const auto& item : properties.items()) required.push_back(item.key());
+    for (const auto& item : properties.items())
+        if (item.key() != "raritySettle") required.push_back(item.key());
     return {{"type", "object"},
             {"properties", std::move(properties)},
             {"required", std::move(required)},
@@ -181,6 +185,7 @@ bool Valid(const Settings& s) {
         s.maxHits >= 1 && s.maxHits <= 64 && std::isfinite(s.respawnWait) &&
         s.respawnWait >= 60.f && s.respawnWait <= 900.f && std::isfinite(s.rescanInterval) &&
         s.rescanInterval >= 5.f && s.rescanInterval <= 120.f && std::isfinite(s.aoiScale) &&
+        std::isfinite(s.raritySettle) && s.raritySettle >= 0.f && s.raritySettle <= 5.f &&
         s.aoiScale >= 1.f && s.aoiScale <= 18.f && toggle(s.aoiScan) && toggle(s.createEntities) &&
         toggle(s.aoiBenchmark) && toggle(s.planACreate) && toggle(s.planATestOnly) &&
         toggle(s.instantKill) && toggle(s.humanize);
@@ -235,6 +240,10 @@ private:
 // ---------------------------------------------------------------------------
 
 struct BossTable {
+    mutable extermination::RarityGuard protection;
+    float raritySettle{1.f};
+    mutable std::map<std::int32_t, std::int32_t> speciesRarity;
+    std::uint32_t rarePetRarity{};
     std::set<std::int32_t> boss, elite, weekly, protectedPets, knownPets;
     std::set<std::string> bossNames;
 
@@ -515,9 +524,20 @@ struct EntityInfo {
     std::int32_t aliveState{};
     double x{}, y{}, z{};
     bool variant{};
+    bool checking{}, flagsMissing{};
     std::int32_t monsterType{};
     Category category{Category::Ordinary};
 };
+
+extermination::ProtectionCounts FilterCounts(const std::vector<EntityInfo>& infos) {
+    extermination::ProtectionCounts counts;
+    for (const auto& info : infos) {
+        if (info.checking) ++counts.checking;
+        else if (info.flagsMissing) ++counts.missing;
+        else if (info.category == Category::Protected || info.variant) ++counts.excluded;
+    }
+    return counts;
+}
 
 class Access final {
 public:
@@ -581,10 +601,13 @@ private:
         out.camp = Value<std::int32_t>(data, "campType", kCampType);
         out.aliveState = Value<std::int32_t>(data, "aliveState", kAliveState);
         out.petId = PetId(data);
-        out.special = OptionalInt(data, "SpecialTypeParam");
-        out.flash = OptionalBool(data, "IsFlash");
-        out.colorful = OptionalInt(data, "ColorfulId");
-        out.variant = out.flash || out.colorful > 0 ||
+        std::int32_t specialParam{};
+        const bool hasType = ReadIntChecked(data, "SpecialTypeParam", out.special);
+        const bool hasFlash = ReadBoolChecked(data, "IsFlash", out.flash);
+        const bool hasColor = ReadIntChecked(data, "ColorfulId", out.colorful);
+        const bool hasSpecial = ReadIntChecked(data, "SpecialParam", specialParam);
+        const bool complete = hasType && hasFlash && hasColor && hasSpecial;
+        out.variant = out.flash || out.colorful != 0 || specialParam != 0 || out.special != 0 ||
             std::any_of(rare_.begin(), rare_.end(),
                 [&](std::int32_t value) { return value == out.special; });
         out.monsterType = OptionalInt(data, "monsterType");
@@ -599,7 +622,7 @@ private:
         const bool unknownSpecies = out.petId > 0 && !table_.Known(out.petId);
         if (out.petId <= 0 || (out.category == Category::Ordinary && unknownSpecies)) {
             // A species the packaged tables do not name yet: only a name match
-            // may promote it to a boss. It never falls through to protected.
+            // may promote it to a boss. Rarity is checked independently below.
             // Non-Kibo bosses (巨刺凶鸟) have no pet id at all; their
             // EMonsterType or name identifies them as bosses.
             const auto name = NameOf(data);
@@ -613,6 +636,14 @@ private:
             } else if (table_.IsBossByName(name)) {
                 out.category = Category::Boss;
             }
+        }
+        if (out.petId > 0 && out.category != Category::Protected) {
+            const bool waitForFlags = out.category == Category::Ordinary || out.category == Category::Elite;
+            const bool pending = waitForFlags && table_.protection.Protect(
+                {out.uuid, out.id, out.version, out.index, out.petId}, complete, out.variant, Clock::now(),
+                table_.raritySettle, &out.checking);
+            out.flagsMissing = waitForFlags && !complete;
+            if (out.variant || pending || SpeciesProtected(out.petId)) out.category = Category::Protected;
         }
         const auto point = Position(data);
         out.x = point[0];
@@ -696,11 +727,52 @@ private:
         if (type != "System.Int32" && type != kSpecialType) return 0;
         return r_.Value<std::int32_t>(r_.Invoke(method, object), type);
     }
-    bool OptionalBool(Object* object, const char* name) {
+    bool ReadIntChecked(Object* object, const char* name, std::int32_t& out) {
         std::string type;
-        const auto* method = OptionalGetter(object, name, type);
-        if (method == nullptr || type != "System.Boolean") return false;
-        return r_.Value<bool>(r_.Invoke(method, object));
+        if (const auto* method = OptionalGetter(object, name, type)) {
+            if (type != "System.Int32" && type != kSpecialType) return false;
+            out = r_.Value<std::int32_t>(r_.Invoke(method, object), type);
+            return true;
+        }
+        for (const char* fieldType : {"System.Int32", kSpecialType}) {
+            if (auto* field = r_.TryField(ClassOf(object), name, fieldType)) {
+                out = r_.Read<std::int32_t>(object, field);
+                return true;
+            }
+        }
+        return false;
+    }
+    bool ReadBoolChecked(Object* object, const char* name, bool& out) {
+        std::string type;
+        if (const auto* method = OptionalGetter(object, name, type)) {
+            if (type != "System.Boolean") return false;
+            out = r_.Value<bool>(r_.Invoke(method, object));
+            return true;
+        }
+        if (auto* field = r_.TryField(ClassOf(object), name, "System.Boolean")) {
+            out = r_.Read<bool>(object, field);
+            return true;
+        }
+        return false;
+    }
+    bool SpeciesProtected(std::int32_t id) {
+        const auto threshold = static_cast<std::int32_t>(table_.rarePetRarity);
+        if (id <= 0 || threshold <= 0) return false;
+        if (const auto found = table_.speciesRarity.find(id); found != table_.speciesRarity.end())
+            return found->second >= threshold;
+        // Fail closed on a missing row, but retry later if the game is still loading its tables.
+        try {
+            bool errors{};
+            auto* row = r_.Invoke(r_.Method("Azur.Gameplay.Table.TDPetTable", "GetData",
+                "Azur.Gameplay.Table.TDPet", {"System.Int32", "System.Boolean"}, true), nullptr, {&id, &errors});
+            if (!row || Read<std::int32_t>(row, "rowOffset", "System.Int32") <= 0) return true;
+            const auto value = Value<std::int32_t>(row, "petrare", "System.Int32");
+            if (value <= 0) return true;
+            table_.speciesRarity.emplace(id, value);
+            return value >= threshold;
+        } catch (...) {
+            return true;
+        }
     }
 
     Runtime& r_;
@@ -723,6 +795,7 @@ enum class Phase { Idle, Scan, Travel, Settle, Kill, Switch, Wait, Restore };
 enum class Stage : int { Cluster = 1, Lone = 2, Route = 4 };
 
 struct UiSnapshot {
+    extermination::ProtectionCounts protection;
     Phase phase{Phase::Idle};
     int routeScene{};
     int currentScene{};
@@ -944,6 +1017,8 @@ struct Context {
 
     std::vector<SpawnPoint> points;
     BossTable bossTable;
+    extermination::ProtectionCounts protection;
+    Clock::time_point waitCutoff{};
     std::vector<RuntimePet> runtimePets;
     bool runtimeOk{};
     std::string runtimeDetail;
@@ -3015,6 +3090,8 @@ bool StartCurrent(Context& c, const Settings& s, const CabbirdUnityPlayerSnapsho
         // still teleport because their server presence and challenge trigger
         // need the controlled character at the boss point.
         if (s.aoiScan != 0 && !c.route[c.cursor].boss) {
+            c.travel.active = false;
+            ReleaseHold(c);
             c.aoiPending = true;
             c.phase = Phase::Travel;
             return true;
@@ -5658,8 +5735,22 @@ void TickTravel(Context& c, Runtime& runtime, const Settings& s,
         c.phase = Phase::Travel;
         return;
     }
+    if (c.cursor < c.route.size() && !c.route[c.cursor].boss) {
+        if (c.travel.active && s.aoiScan) {
+            c.travel.active = false;
+            ReleaseHold(c);
+            c.aoiPending = true;
+        } else if (c.aoiPending && !s.aoiScan) {
+            // Do not carry a queued scan into the next visit.
+            c.aoiPending = false;
+            StartTravel(c, c.route[c.cursor], player, now);
+            if (c.travel.active) return;
+        }
+    }
     if (c.aoiPending) {
         c.aoiPending = false;
+        c.travel.active = false;
+        ReleaseHold(c);
         if (c.cursor < c.route.size()) {
             const auto& visit = c.route[c.cursor];
             constexpr bool kPresenceEnabled = false;
@@ -6666,6 +6757,7 @@ void TickSettle(Context& c, Runtime& runtime, const Settings& s,
     for (const auto& info : infos) if (TargetWanted(c, access, info, s)) ++targets;
     c.lastEntities = static_cast<int>(infos.size());
     c.lastTargets = targets;
+    c.protection = FilterCounts(infos);
     if (c.visitAoi && now >= c.aoiProgressAt) {
         c.aoiProgressAt = now + std::chrono::seconds(3);
         const double progressX = c.route.empty() ? 0.0 : c.route[c.cursor].x;
@@ -6814,11 +6906,13 @@ void TickSettle(Context& c, Runtime& runtime, const Settings& s,
     if (targets > 0 && now >= c.aoiLoadUntil) {
         c.phase = Phase::Kill;
         c.nextKill = now;
+        c.waitCutoff = now + std::chrono::seconds(20);
         c.killRounds = 0;
         c.emptyRounds = 0;
         return;
     }
     if (now >= c.settleDeadline) {
+        if (c.protection.checking && now < c.settleDeadline + std::chrono::seconds(5)) return;
         if (c.visitAoi) {
             const double ax = c.route.empty() ? 0.0 : c.route[c.cursor].x;
             const double az = c.route.empty() ? 0.0 : c.route[c.cursor].z;
@@ -7029,6 +7123,7 @@ void TickKill(Context& c, Runtime& runtime, const CabbirdIl2CppApiV2& api, const
     }
     c.lastEntities = static_cast<int>(infos.size());
     c.lastTargets = static_cast<int>(targets.size());
+    c.protection = FilterCounts(infos);
     c.visitTargetPeak = std::max(c.visitTargetPeak, static_cast<int>(targets.size()));
     if (c.visitBoss && !targets.empty() && now >= c.bossRefineAt && !SkipBossRefine(c)) {
         const EntityInfo* nearest = nullptr;
@@ -7071,6 +7166,7 @@ void TickKill(Context& c, Runtime& runtime, const CabbirdIl2CppApiV2& api, const
                 NextVisit(c, runtime, s, player, now);
             return;
         }
+        if (c.protection.checking && now < c.waitCutoff) return;
         if (++c.emptyRounds >= 2) {
             if (c.kills.load(std::memory_order_relaxed) == c.visitKillsStart && c.lastEntities > 0) {
                 Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
@@ -7919,6 +8015,7 @@ void PublishUiSnapshot(Context& c) {
     snapshot.lastSource = c.lastSource;
     snapshot.lastEntities = c.lastEntities;
     snapshot.lastTargets = c.lastTargets;
+    snapshot.protection = c.protection;
     snapshot.waitUntil = c.waitUntil;
     snapshot.switchTarget = c.switching.target;
     snapshot.current = c.current;
@@ -8118,6 +8215,7 @@ CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noex
         }
         Settings settings;
         { std::scoped_lock guard(c.lock); settings = c.settings; }
+        c.bossTable.raritySettle = settings.raritySettle;
         Runtime runtime(*api, &c.cache);
         const auto now = Clock::now();
         if (!c.countMappingProbed && now >= c.countMappingProbeAt) {
@@ -8320,6 +8418,12 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
                 ui->text_wrapped(ui->user, StringView(Format(c, "status.scan",
                     "Scan: {0}, {1} groups, {2} entities, {3} targets",
                     {source, groups, entities, targets})));
+                const auto& p = snapshot.protection;
+                if ((snapshot.phase == Phase::Settle || snapshot.phase == Phase::Kill) &&
+                    (p.checking || p.missing || p.excluded))
+                    ui->text_wrapped(ui->user, StringView(Format(c, "status.protection",
+                        "Checking {0} · Unread {1} · Protected {2}",
+                        {std::to_string(p.checking), std::to_string(p.missing), std::to_string(p.excluded)})));
             }
             if (snapshot.phase == Phase::Wait) {
                 const auto wait = std::chrono::duration_cast<std::chrono::seconds>(
@@ -8360,6 +8464,9 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             ui->slider_float(ui->user,
                 StringView(c.text.Text("settings.rescan_interval", "Rescan interval (s)")),
                 &settings.rescanInterval, 5.f, 120.f);
+            ui->slider_float(ui->user,
+                StringView(c.text.Text("settings.rarity_settle", "Check special flags (s)")),
+                &settings.raritySettle, 0.f, 5.f);
             if (columns) ui->end_table(ui->user);
         }
         ui->separator(ui->user);
@@ -8561,9 +8668,11 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** out) noex
             } catch (...) {}
         }
         std::vector<std::uint32_t> protectedPets;
+        std::uint32_t rarePetRarity{};
         try {
             auto ids = extermination::LoadIds(host, "yandifei.global-extermination.aura.v1");
             context->aura.Configure(ids.aura);
+            rarePetRarity = ids.aura.rarePetRarity;
             protectedPets = std::move(ids.protectedPets);
         } catch (const std::exception& error) {
             context->auraError = error.what();
@@ -8576,6 +8685,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** out) noex
         const auto tempRoot = std::filesystem::temp_directory_path(tempError);
         if (!tempError) context->probeDirectory = tempRoot;
         context->bossTable = LoadBossTable(directory / kBossAsset, protectedPets);
+        context->bossTable.rarePetRarity = rarePetRarity;
         context->points = LoadSpawnPoints(directory / kPointsAsset, context->bossTable);
         if (context->points.empty())
             Log(*context, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
@@ -8640,7 +8750,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("yandifei.global-extermination"), StringView("Global Extermination"),
-        StringView("yandifei / CarolBicsi"), StringView("0.41.8"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("yandifei / CarolBicsi"), StringView("0.42.10"), Load, Start, Stop, Unload, Update, Draw};
     cabbird::plugins::usage::Attach(*descriptor);
     return {CABBIRD_STATUS_V1_OK, 0, {}};
 }

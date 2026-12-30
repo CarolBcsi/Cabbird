@@ -540,6 +540,7 @@ target_compile_options(CaptureNotify PRIVATE /utf-8)
 
 cabbird_add_plugin(GlobalExtermination
     SOURCES plugins/GlobalExtermination/plugin.cpp
+            plugins/GlobalExtermination/rarity_guard.hpp
     MANIFEST plugins/GlobalExtermination/manifest.json
     PACKAGE_NAME GlobalExtermination)
 target_link_libraries(GlobalExtermination PRIVATE nlohmann_json::nlohmann_json)

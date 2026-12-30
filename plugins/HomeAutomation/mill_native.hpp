@@ -9,7 +9,7 @@
 #include "home_runtime.hpp"
 #include "cabbird/plugin_support/native_runtime.hpp"
 #include "cabbird/plugin_support/home_names.hpp"
-#include "production_order.hpp"
+#include "../shared/production_order.hpp"
 #include "task_schedule.hpp"
 
 #include <algorithm>
@@ -137,14 +137,7 @@ inline std::vector<Object*> QueueItems(Runtime& r, Object* build) {
 }
 
 inline std::vector<ProductionEntry> ProductionQueue(Runtime& r, Object* build) {
-    std::vector<ProductionEntry> result;
-    for (auto* entry : QueueItems(r, build)) {
-        result.push_back({r.Read<std::uint32_t>(entry, "guid", "System.UInt32"),
-                          r.Read<std::uint32_t>(entry, "productId", "System.UInt32"),
-                          static_cast<std::uint64_t>(r.Read<std::uint32_t>(entry, "totalCount", "System.UInt32")) +
-                              r.Read<std::uint32_t>(entry, "finishCount", "System.UInt32")});
-    }
-    return result;
+    return Snapshot(r, QueueItems(r, build));
 }
 
 // Only the running order carries times (startTime..finishTime for the current unit, totalFinishTime for
@@ -316,10 +309,12 @@ public:
             units = std::min(units, limit > 0 ? limit : Int(r, Row(r, "TDProducts", product), "get_numberLimit"));
             if (job.units > 0) units = std::min(units, job.units);
             if (units <= 0) continue;
+            auto slot = TryProductionSlot(target->guid, confirmWait);
+            if (!slot) { result.outcome = Outcome::Wait; return result; }
             auto queued = ProductionQueue(r, target->data);
             Cook(r, module, target->guid, static_cast<std::uint32_t>(entry->second.recipe), static_cast<std::uint32_t>(units),
                 static_cast<std::uint32_t>(job.crop), static_cast<std::uint32_t>(entry->second.per));
-            pending_ = Pending{job.crop, units, product, target->guid, std::move(queued), Clock::now()};
+            pending_ = Pending{job.crop, units, product, target->guid, std::move(queued), Clock::now(), std::move(slot)};
             result.outcome = Outcome::Sent;
             result.sentCrop = job.crop;
             result.sentUnits = units;
@@ -337,6 +332,7 @@ private:
         std::uint32_t guid{};
         std::vector<ProductionEntry> queue;
         Clock::time_point sent;
+        ProductionSlot slot;
     };
     static int MaxQueue(Runtime& r, Object* module, std::int32_t building) {
         return r.Value<std::int32_t>(Call(r, module, "GetMaxproduceQueueNum", "System.Int32", {"System.Int32"}, {&building}));
@@ -358,9 +354,9 @@ private:
         for (const auto& mill : mills) {
             const auto queue = Progress(r, mill.data, now);
             if (queue.left != 0 || queue.done <= 0 || !CanReward(r, mill.data)) continue;
-            if (const auto it = collecting_.find(mill.guid);
-                it != collecting_.end() && std::chrono::duration<double>(Clock::now() - it->second).count() < confirmWait) continue;
-            collecting_[mill.guid] = Clock::now();
+            auto slot = TryProductionSlot(mill.guid, confirmWait);
+            if (!slot) continue;
+            collecting_[mill.guid] = {Clock::now(), std::move(slot)};
             auto guid = mill.guid;
             r.Invoke(r.Method(ProductModule, "ReqProductFinish", "System.Void",
                 {"System.UInt32", "System.Action<System.Int32,Protocal.Cs.SCProductFinish>"}), module, {&guid, nullptr});
@@ -383,7 +379,7 @@ private:
             if (!collect || queue.done <= 0) continue;
             const auto it = collecting_.find(mill.guid);
             if (it == collecting_.end()) return home_schedule::Immediate();
-            const double remaining = confirmWait - std::chrono::duration<double>(localNow - it->second).count();
+            const double remaining = confirmWait - std::chrono::duration<double>(localNow - it->second.sent).count();
             if (remaining > 0.0) timers.After(remaining);
             else return home_schedule::Immediate();
         }
@@ -403,6 +399,6 @@ private:
     std::map<int, Entry> byCrop_;
     std::set<int> failed_;
     std::optional<Pending> pending_;
-    std::map<std::uint32_t, Clock::time_point> collecting_;
+    std::map<std::uint32_t, PendingCollection> collecting_;
 };
 } // namespace cabbird::plugins::mill

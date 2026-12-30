@@ -55,7 +55,7 @@ using cabbird::sdk::Succeeded;
 constexpr auto kPluginId = "cabbird.applied-energistics-2";
 constexpr auto kPluginName = "Applied Energistics 2";
 constexpr auto kPluginAuthor = "EeeMaoY / CarolBicsi";
-constexpr auto kPluginVersion = "0.1.1";
+constexpr auto kPluginVersion = "0.1.2";
 constexpr std::size_t kMaxLogLines = 80;
 constexpr std::size_t kFilterBufSize = 96;
 
@@ -440,12 +440,12 @@ CabbirdStatusV1 CABBIRD_CALL RunGameWork(void* user, const CabbirdIl2CppApiV2* a
                 usage::Used(4);
                 const auto cnt = std::to_string(tick.collected);
                 const std::string_view args[]{cnt};
-                PushLog(c, c.text.Format("log.collected", "Collected {0} building queues", args));
+                PushLog(c, c.text.Format("log.collected", "Requested collection at {0} buildings", args));
             }
-            if (tick.confirmedUnits > 0) usage::Used(2);
-            if (!tick.sentName.empty() && tick.sentUnits > 0) {
-                const auto u = std::to_string(tick.sentUnits);
-                const std::string_view args[]{tick.sentName, u};
+            if (tick.confirmedUnits > 0) {
+                usage::Used(2);
+                const auto u = std::to_string(tick.confirmedUnits);
+                const std::string_view args[]{tick.confirmedName, u};
                 PushLog(c, c.text.Format("log.ordered", "Ordered {0} x{1}", args));
             }
             if (!tick.refusedName.empty()) {

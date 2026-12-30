@@ -95,7 +95,7 @@
     "status.profile_error": "相容資料不可用：{0}",
     "log.started": "開始執行合成計畫（共 {0} 步工序）",
     "log.stopped": "已手動停止合成計畫",
-    "log.collected": "已領取 {0} 個設施的完成產物",
+    "log.collected": "已向 {0} 個設施請求領取產物",
     "log.ordered": "已下單 {0} ×{1}",
     "log.refused": "下單被拒絕或確認逾時：{0}",
     "log.done": "合成計畫全部執行完成",
@@ -104,12 +104,12 @@
     "action.review": "複核下單內容",
     "action.confirm": "確認下單",
     "action.cancel": "返回修改",
-    "plan.check": "{0} ×{1} · 共 {2} 步。請核對下方材料清單。",
-    "plan.collect": "會領取本計畫所用設施的完成品，同一設施可能包含其他訂單。",
+    "plan.check": "{0} ×{1} · 共 {2} 步，請核對下方材料清單",
+    "plan.collect": "會領取本計畫所用設施的完成品，同一設施可能包含其他訂單",
     "terminal.none": "找不到符合的成品，請更換名稱或清除篩選",
-    "terminal.wait": "等待進入家園。角色切換後請重新核對配方。",
+    "terminal.wait": "等待進入家園，角色切換後請重新核對配方",
     "terminal.clear": "清除篩選",
     "terminal.expired": "庫存或角色已變化，請重新整理後重新複核",
-    "log.unknown": "執行狀態未確認，計畫已停止。請檢查遊戲佇列。"
+    "log.unknown": "執行狀態未確認，計畫已停止，請檢查遊戲佇列"
   }
 }
