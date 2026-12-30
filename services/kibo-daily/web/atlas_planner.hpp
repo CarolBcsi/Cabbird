@@ -160,6 +160,10 @@ inline constexpr std::array experience{
     Input{"needxp",0,0,999999999},Input{"xp4",0,0,9999999},Input{"xp3",0,0,9999999},
     Input{"xp2",0,0,9999999},Input{"xp1",0,0,9999999}
 };
+inline constexpr std::array islandPlan{
+    Input{"part",1,1,15},Input{"subset",0,0,6},Input{"order",0,0,3},
+    Input{"before",0,0,999999},Input{"more",1,0,999999}
+};
 inline constexpr std::array devices{
     Input{"client",0,0,8},Input{"platform",1,1,4},Input{"system",0,0,2},Input{"processor",0,0,3},
     Input{"graphics",0,0,3},Input{"ram",0,0,4096},Input{"space",0,0,999999},Input{"direct",0,0,3},
@@ -218,10 +222,11 @@ inline constexpr std::array points{5000,2000,500,100};
 // Size the scratch space from the form schemas, including submit actions.
 using Values=std::array<int,std::max({budget.size(),observing.size(),capture.size(),rates.size(),growth.size(),
     breed.size(),elements.size(),routinePlan.size(),placement.size(),potential.size(),hatch.size(),squad.size(),duel.size(),contest.size(),names.size(),souls.size(),mounts.size(),
-    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),devices.size(),regions.size(),walks.size(),fitting.size(),strike.size()})>;
+    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),islandPlan.size(),devices.size(),regions.size(),walks.size(),fitting.size(),strike.size()})>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="names") return names;
+    if (mode=="island") return islandPlan;
     if (mode=="device") return devices;
     if (mode=="regions") return regions;
     if (mode=="eggrun") return walks;

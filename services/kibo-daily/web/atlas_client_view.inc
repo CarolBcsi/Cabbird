@@ -103,7 +103,7 @@
         else out+=say("本区专用配置未独立核实，暂用通用首发规格。空间按整 GB 向上取到超过参考值。","此區規格未獨立核實，暫用通用首發規格。空間以整 GB 取高於參考值的數字。","この地域の個別仕様は未確認です。共通リリース情報を使用し、空き容量は基準を超える整数 GB で表します。");
         if (pc) out+=" "+say("建议安装在固态硬盘。","建議安裝於固態硬碟。","SSD へのインストールを推奨。");
         out+=" "+say("以当前安装器提示为准。","以目前安裝程式提示為準。","最新のインストーラーでも確認してください。")+
-            " · "+(jp?"PromiliaDex":kr?"MetaHub":"Azur Promilia Codes")+"</p></section>";
+            " · "+(jp?"PromiliaDex":kr?"MetaHub":pc?"Azur Promilia Codes":"Azur Promilia Codes · PromiliaDex")+"</p></section>";
         auto dest=toolbox::Initial(toolbox::devices);
         dest[cd::Publisher]=client;dest[cd::Hardware]=kind;
         out+="<form method=get action=\"/atlas#compatibility\" class=tool-form>"+ToolInputs("device")+
@@ -115,6 +115,7 @@
             "</p><div>"+controls+"</div></fieldset><div><button type=submit>"+
             say("检查配置","檢查規格","動作環境を確認")+"</button>"+
             Choice(DraftURL("device",dest,"device"),say("清空","清除","クリア"),false)+"</div></form>";
+        if (client==cd::Traditional) out+="<nav class=atlas-links>"+Choice(IslandURL(1),IslandTitle()+" →",false)+"</nav>";
         out+="<nav class=atlas-links>"+Choice(AtlasUrl(f,"codes"),Label("codes"),false)+
             Choice(ToolAddress("routine"),RoutineTitle(),false)+Choice(ToolAddress("names"),LookupTitle(),false)+
             "</nav><p class=atlas-meta>"+say("地区与运营信息","地區與營運資訊","配信地域と運営会社")+

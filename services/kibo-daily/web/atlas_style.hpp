@@ -3038,6 +3038,43 @@ R"atlas(
 #post #device .tool-form fieldset>p{margin:0 0 .5em;line-height:1.6;font-size:.95em}
 #post #device .tool-form select{max-width:100%;text-overflow:ellipsis}
 @media print{#device .tool-form,#device nav{display:none}#compatibility{break-inside:avoid}}
+)atlas"
+R"atlas(
+#island,#isle-results,.isle-list li{scroll-margin-top:5rem}
+#body-wrap #post #island .atlas-links a[aria-current]{color:var(--accent-ink);box-shadow:inset 0 -2px}
+#post #island .isle-index,#post #island .isle-groups{gap:.1em 1.05em}
+#island .isle-index small{font-weight:400;font-variant-numeric:tabular-nums}
+#post #island .isle-index a,#post #island .isle-groups a{line-height:2.5}
+#body-wrap #post #island .isle-list{display:grid;gap:0 1.5em;grid-template-columns:repeat(auto-fit,minmax(min(325px,100%),1fr));padding:0;list-style:none;counter-reset:isle}
+#post #island .isle-list li{position:relative;min-width:0;line-height:1.65;padding:1.1em 0 .9em;border-top:1px solid #789bae56;counter-increment:isle;margin:0;overflow-wrap:anywhere}
+#post #island .isle-list li:target{background:linear-gradient(100deg,#6cbaaf26,transparent)}
+#post #island .isle-list li:has(input:checked){background:linear-gradient(130deg,#8ccc9a21,transparent)}
+#island .isle-list input{width:1.2em;height:1.2em;margin:0;accent-color:var(--accent-ink)}
+#island .isle-list label{display:flex;align-items:center;gap:.65em;min-height:44px;cursor:pointer}
+#island .isle-list li:before{content:counter(isle,decimal-leading-zero);float:right;font-variant-numeric:tabular-nums;font-size:.9em;color:var(--efu-secondtext);padding-inline-start:.55em}
+#island .isle-list dl{margin:.65rem 0}
+#island .isle-list dl div{display:grid;grid-template-columns:34% minmax(0,1fr);gap:.6em;margin:.24em 0}
+#island .isle-list dt{color:var(--efu-secondtext);font-size:.91em}
+#island .isle-list dd{margin:0;font-variant-numeric:tabular-nums}
+#post #island .isle-list :is(p,nav){margin:.35rem 0}
+#island .isle-extra strong{font-size:1.15em;color:var(--accent-ink)}
+#post #island .tool-form>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(11rem,100%),1fr))}
+#post #island .tool-form>div:last-child{display:flex;align-items:center}
+#post #island .tool-form :is(input,select){max-width:100%}
+#body-wrap #post #island .tool-form>div:last-child{margin-top:.65em}
+#body-wrap #post :is(#isle-results,#region-goals) .ink-settings:not([hidden]){display:flex;flex-wrap:wrap;gap:.45em 1.5em;align-items:center}
+#body-wrap #post :is(#isle-results,#region-goals) .ink-settings label:not([hidden]){display:inline-flex;align-items:center;gap:.4em;min-height:44px;cursor:pointer}
+#body-wrap #post :is(#isle-results,#region-goals) .ink-settings input{width:1.1em;height:1.1em;accent-color:var(--accent-ink)}
+#body-wrap #post #isle-results .ink-settings[hidden]+p{display:none}
+#body-wrap #post #island .isle-list{margin:1.15rem 0 0}
+#island .isle-list dd{overflow-wrap:anywhere}
+#island .isle-list dt{text-wrap:balance}
+#island .isle-index{position:relative;isolation:isolate;padding:.36em 0}
+#island .isle-index:before{content:"";position:absolute;inset:0;z-index:-1;background:var(--lake,var(--winter)) center 54%/cover;opacity:.16;mask-image:linear-gradient(90deg,transparent,#000 88%,transparent)}
+#post #island .isle-list .isle-extra{font-variant-numeric:tabular-nums}
+#body-wrap #post #island .isle-list a{overflow-wrap:anywhere}
+@media(min-width:981px){#island .isle-list li{padding-right:.36em}}
+
 )atlas";
 inline constexpr std::string_view atlasStyle{atlasStyleBytes,sizeof(atlasStyleBytes)-1};
 

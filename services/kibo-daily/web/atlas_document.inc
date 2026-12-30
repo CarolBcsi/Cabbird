@@ -348,6 +348,27 @@
         if (d.source && d.source->page->day) out+=" · "+DayLabel(d.source->page->day);
         if (d.source && d.source->historical) out+=" · <strong class=historical-note>"+HistoryTitle()+" · "+
             say("现版未核实","現版未核實","現行版では未確認")+"</strong>";
+        if (d.source && d.source->site->key=="piglife") {
+            auto part=web::island::Section(d.source->page->path);
+            if (part) {
+                if (d.source->note && !d.source->note->fields.empty()) {
+                    out+=" · "+Choice(IslandURL(part,0,"note-"+to_string(ArticleNumber(d.url))),IslandLabel(part)+" →",false);
+                } else if (auto path=string_view(d.source->page->path).substr(string_view("azur-promilia/").size());
+                    std::count(path.begin(),path.end(),'/')<=1 || path.starts_with("spirits/") || path.starts_with("rewards/")) {
+                    auto form=f;form.reference.clear();form.q.clear();form.book="tools";form.plan={};
+                    form.plan.mode="island";form.plan.calculated=true;
+                    form.plan.values=toolbox::Initial(toolbox::islandPlan);form.plan.values[0]=part;
+                    auto key=d.source->page->path;
+                    if (key.ends_with("/permanent/")) form.plan.values[1]=1;
+                    if (key.ends_with("/limited/")) form.plan.values[1]=2;
+                    if (key.ends_with("/login/")) form.plan.values[1]=3;
+                    if (key.ends_with("/three/")) form.plan.values[1]=4;
+                    if (key.ends_with("/four/")) form.plan.values[1]=5;
+                    if (key.ends_with("/five/")) form.plan.values[1]=6;
+                    return out+"</p></header>"+AtlasView(form,data).IslandDesk();
+                }
+            }
+        }
         if (d.source && d.source->site->key=="archive" && d.source->game && data.matches) {
             const auto& src=data.sources.parts[d.source->feed];
             if (src.reference && !src.edition) out+=" · "+say("核验存档","核驗存檔","確認済みの記録")+" · 2026-12-30";
