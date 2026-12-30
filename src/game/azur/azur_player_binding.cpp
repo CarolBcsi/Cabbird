@@ -211,6 +211,7 @@ struct PlayerMotionState {
     const il2cpp::MethodInfo *ground_method{}, *get_movement{}, *get_manager{};
     const il2cpp::MethodInfo *get_position{}, *set_position{}, *set_velocity{}, *clear_forces{}, *set_collision_flags{};
     il2cpp::FieldInfo *manager_controller{}, *controller_player{}, *check{}, *ground{};
+    il2cpp::Il2CppClass* movement_data_class{};
     il2cpp::FieldInfo *data_character{}, *data_control{}, *data_move{}, *data_version{};
     il2cpp::FieldInfo *gravity_counter{}, *move_gravity{};
     const il2cpp::MethodInfo *get_movement_enabled{}, *set_movement_enabled{};
@@ -308,14 +309,19 @@ struct PlayerMotionState {
         const auto& api = il2cpp::Functions();
         auto* movement = il2cpp::FindClass("Assembly-CSharp.dll",
             "Lens.Gameplay.Modules.BigWorld.CharacterMovement", "CharacterMovement");
+        // The identity/version belongs to BaseData. The three movement
+        // properties belong to its derived class and are not base fields.
         auto* data = WorldClass("BaseData");
+        auto* alive_data = WorldClass("AliveData");
         auto* character = WorldClass("CharacterControlProperty");
         auto* control = WorldClass("ControlProperty");
         auto* move_property = WorldClass("MoveProperty");
         auto* vector = il2cpp::FindClassAnyImage("UnityEngine", "Vector3");
         auto* flags = il2cpp::FindClassAnyImage("UnityEngine", "CollisionFlags");
         std::uint32_t alignment{};
-        if (!movement || !data || !character || !control || !move_property || !vector || !flags ||
+        if (!movement || !data || !alive_data || !character || !control || !move_property || !vector || !flags ||
+            !api.il2cpp_class_is_assignable_from || !api.il2cpp_object_get_class ||
+            !api.il2cpp_class_is_assignable_from(data, alive_data) ||
             !api.il2cpp_class_value_size || !api.il2cpp_object_unbox || !api.il2cpp_field_get_flags ||
             !api.il2cpp_field_get_type || !api.il2cpp_field_get_parent || !api.il2cpp_field_get_name ||
             !api.il2cpp_field_get_value || !api.il2cpp_field_set_value || !api.il2cpp_class_from_type ||
@@ -330,9 +336,9 @@ struct PlayerMotionState {
         set_velocity = MotionMethod(api, movement, "set_velocity", "System.Void", {"UnityEngine.Vector3"});
         clear_forces = MotionMethod(api, movement, "ClearAccumulatedForces", "System.Void", {});
         set_collision_flags = MotionMethod(api, movement, "set_collisionFlags", "System.Void", {"UnityEngine.CollisionFlags"});
-        data_character = il2cpp::FindField(data, "<characterControlProperty>k__BackingField");
-        data_control = il2cpp::FindField(data, "<controlProperty>k__BackingField");
-        data_move = il2cpp::FindField(data, "<moveProperty>k__BackingField");
+        data_character = il2cpp::FindField(alive_data, "<characterControlProperty>k__BackingField");
+        data_control = il2cpp::FindField(alive_data, "<controlProperty>k__BackingField");
+        data_move = il2cpp::FindField(alive_data, "<moveProperty>k__BackingField");
         data_version = il2cpp::FindField(data, "<version>k__BackingField");
         gravity_counter = il2cpp::FindField(control, "canUseGravityCounter");
         move_gravity = il2cpp::FindField(move_property, "<gravity>k__BackingField");
@@ -366,6 +372,7 @@ struct PlayerMotionState {
             !set_character_gravity || !set_control_gravity) {
             reason = "native no-clip gravity metadata shape is incompatible"; return false;
         }
+        movement_data_class = alive_data;
         move_gravity_size = static_cast<std::size_t>(gravity_size);
         get_position = position;
         return true;
@@ -437,6 +444,11 @@ struct PlayerMotionState {
     bool ApplyNoClip(const Intent& intent) {
         const auto& api = il2cpp::Functions();
         auto* current_data = reinterpret_cast<il2cpp::Il2CppObject*>(intent.player.data);
+        if (!current_data || !movement_data_class ||
+            !api.il2cpp_class_is_assignable_from(movement_data_class, api.il2cpp_object_get_class(current_data))) {
+            RestoreNoClip();
+            return false;
+        }
         if (no_clip.active && api.il2cpp_gchandle_get_target(no_clip.data) == current_data &&
             no_clip.object_version == intent.player.object_version) return true;
         RestoreNoClip();
