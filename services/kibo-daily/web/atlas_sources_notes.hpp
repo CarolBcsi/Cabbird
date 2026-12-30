@@ -56,10 +56,12 @@ inline bool LabFormat(const Feed& feed,const Note& note) {
     return rows>0;
 }
 #include "atlas_marks_read.inc"
+namespace logbook { inline bool Valid(int i,const Note& note); }
 inline bool Good(const Feed& feed,const Page& page,const Note& note) {
+    if (int section=RoutineTool(feed);section>=0 && !logbook::Valid(section,note)) return false;
     if (int section=MarkTool(feed);section>=0 && !MarksValid(section,note)) return false;
     if (LabFeed(feed) && (page.path!=feed.path || !LabFormat(feed,note))) return false;
-    if (note.title.empty() || !Plain(note.title,320) || note.fields.size()>(LabFeed(feed)?420u:feed.site=="vgtip"?112u:36u) || !Image(feed.site,note.image) || note.id<0 || note.id>999999999)
+    if (note.title.empty() || !Plain(note.title,320) || note.fields.size()>(LabFeed(feed)?420u:RoutineTool(feed)>=0?180u:feed.site=="vgtip"?112u:36u) || !Image(feed.site,note.image) || note.id<0 || note.id>999999999)
         return false;
     if (feed.kind==Kind::Dex && (page.topic!="kibo" || note.id<100000 || note.id>999999 || note.fields.size()<2)) return false;
     if (feed.kind==Kind::Wiki && (page.path!=feed.path || page.topic!="hero" || note.fields.size()<3)) return false;
@@ -85,6 +87,7 @@ inline bool Add(const Feed& feed,Edition& out,View url,Note note) {
 #include "atlas_features.inc"
 #include "atlas_disclosure.inc"
 #include "atlas_petlab_read.inc"
+#include "atlas_routine_read.inc"
 
 inline bool Hub(const Feed& feed,View body,Edition& out) {
     auto list=Json::parse(Between(body,"<script type=\"application/json\" id=\"site-index\">","</script>"),nullptr,false);
@@ -254,7 +257,8 @@ inline bool Contents(const Feed& feed,View body,Edition& out) {
         case Kind::Roster: parsed=notes::Roster(feed,body,out); break;
         case Kind::Cards: parsed=notes::Cards(feed,body,out); break;
         case Kind::Feature:
-            parsed=MarkTool(feed)>=0?notes::MarkPage(feed,body,out):
+            parsed=RoutineTool(feed)>=0?notes::logbook::Read(feed,body,out):
+                MarkTool(feed)>=0?notes::MarkPage(feed,body,out):
                 PetTool(feed)>=0?notes::ReadPetTool(feed,body,out):
                 Disclosure(feed)>=0?notes::ReadDisclosure(feed,body,out):notes::Feature(feed,body,out);
             break;

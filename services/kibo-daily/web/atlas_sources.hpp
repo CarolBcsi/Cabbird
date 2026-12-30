@@ -3,6 +3,7 @@
 #include "atlas_odds.hpp"
 #include "atlas_petlab.hpp"
 #include "atlas_marks.hpp"
+#include "atlas_routine.hpp"
 
 #include <algorithm>
 #include <array>
@@ -440,6 +441,17 @@ inline constexpr Feed feeds[]{
     {"hub","ja/tools/elemental-marks/",1,480,Kind::Feature,"tools"},
     {"hub","en/tools/elemental-marks/",1,480,Kind::Feature,"tools"},
     {"hub","zh-cn/tools/element-matchups/",1,480,Kind::Feature,"tools"},
+    {"dex","zh-tw/guides/daily-weekly-checklist/",1,480,Kind::Feature,"guides"},
+    {"dex","ja/guides/daily-weekly-checklist/",1,480,Kind::Feature,"guides"},
+    {"dex","guides/daily-weekly-checklist/",1,480,Kind::Feature,"guides"},
+    {"dex","ko/guides/daily-weekly-checklist/",1,480,Kind::Feature,"guides"},
+    {"dex","fr/guides/daily-weekly-checklist/",1,480,Kind::Feature,"guides"},
+    {"dex","es/guides/daily-weekly-checklist/",1,480,Kind::Feature,"guides"},
+    {"dex","pt/guides/daily-weekly-checklist/",1,480,Kind::Feature,"guides"},
+    {"dex","id/guides/daily-weekly-checklist/",1,480,Kind::Feature,"guides"},
+    {"dex","vi/guides/daily-weekly-checklist/",1,480,Kind::Feature,"guides"},
+    {"tools","daily-planner/",1,480,Kind::Feature,"tools"},
+    {"ale","azur-promilia/tools/daily-weekly-checker",1,480,Kind::Feature,"tools"},
 };
 
 inline constexpr const Site* Find(View key) {
@@ -486,6 +498,9 @@ inline bool Curriculum(const Feed& feed) {
 inline int Disclosure(const Feed& f) {
     return f.site=="archive" && f.kind==Kind::Feature && f.path.starts_with("probability?topic=")?
         odds::Index(f.path):-1;
+}
+inline int RoutineTool(const Feed& f) {
+    return f.kind==Kind::Feature?routine::Index(f.site,f.path):-1;
 }
 inline int MarkTool(const Feed& f) {
     return f.site=="hub" && f.kind==Kind::Feature?marks::Section(f.path):-1;

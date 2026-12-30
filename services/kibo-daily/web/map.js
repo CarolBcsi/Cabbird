@@ -22,7 +22,7 @@
     };
     const remember=field=>{
       if (!save.checked) return;
-      if (field.checked) localStorage.setItem(key(field),'1');
+      if (field.checked) localStorage.setItem(key(field),field.dataset.stroke||'1');
       else localStorage.removeItem(key(field));
     };
     const load=(clear=false)=>{
@@ -30,7 +30,7 @@
       try {
         save.checked=localStorage.getItem(prefix()+'yes')==='1';
         for (const check of checks) {
-          if (save.checked) check.checked=localStorage.getItem(key(check))==='1';
+          if (save.checked) check.checked=localStorage.getItem(key(check))===(check.dataset.stroke||'1');
           else if (clear) check.checked=false;
         }
       } catch {fail();}
@@ -72,6 +72,15 @@
   }
   const journal=document.querySelector('[data-journal]');
   if (journal) ink(journal,'kibo-honor.'+journal.dataset.journal+'.',()=>{});
+  const agenda=document.querySelector('[data-agenda]');
+  if (agenda) {
+    ink(agenda,'kibo-check.'+agenda.dataset.agenda+'.',()=>{});
+    for (const group of agenda.querySelectorAll('[data-sheet]')) {
+      group.addEventListener('reset',()=>queueMicrotask(()=>{
+        for (const check of group.querySelectorAll('[data-ink]')) check.dispatchEvent(new Event('change'));
+      }));
+    }
+  }
   const deck=document.querySelector('.map-deck');
   if (!deck) return;
   const first=q=>deck.querySelector(q), all=q=>deck.querySelectorAll(q);

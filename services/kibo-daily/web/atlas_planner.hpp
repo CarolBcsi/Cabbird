@@ -28,6 +28,15 @@ inline constexpr std::array growth{
     Input{"grade",5,0,9},Input{"rated",0,0,99999999},Input{"apt",1,1,9},
     Input{"step",1,1,9},Input{"gap",0,0,150}
 };
+inline constexpr std::array routinePlan{
+    Input{"sheet",0,0,9},Input{"tide",80,0,9999},Input{"capacity",0,0,2000},
+    Input{"step",0,0,60},Input{"goal",240,0,9999},Input{"away",12,0,720},Input{"mins",0,0,59},
+    Input{"passed",0,0,59},Input{"keybag",0,0,500},Input{"visits",0,0,100},
+    Input{"rank",1,1,999},Input{"want",30,1,999},Input{"levelxp",1000,1,100000},
+    Input{"have",0,0,99999999},Input{"thisweek",0,0,1000000},Input{"dailies",7,0,7},
+    Input{"weekly",1,0,1},Input{"bonus",0,0,1000000},Input{"weeks",0,0,60},
+    Input{"clock",0,0,5},Input{"reset",0,0,24},Input{"insight",10,1,999},Input{"runs",1,1,999}
+};
 inline constexpr std::array elements{
     Input{"mark",1,1,9},Input{"arena",0,0,1},Input{"who",0,0,2},
     Input{"atk1",0,0,1},Input{"atk2",0,0,1},Input{"atk3",0,0,1},
@@ -101,7 +110,7 @@ inline constexpr std::array experience{
 inline constexpr std::array points{5000,2000,500,100};
 // Size the scratch space from the form schemas, including submit actions.
 using Values=std::array<int,std::max({budget.size(),capture.size(),rates.size(),growth.size(),
-    breed.size(),elements.size(),hatch.size(),squad.size(),duel.size(),mounts.size(),
+    breed.size(),elements.size(),routinePlan.size(),hatch.size(),squad.size(),duel.size(),mounts.size(),
     market.size(),training.size(),experience.size(),production.size(),research.size()})>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
@@ -110,6 +119,7 @@ inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="rates") return rates;
     if (mode=="grow") return growth;
     if (mode=="breed") return breed;
+    if (mode=="routine") return routinePlan;
     if (mode=="elements") return elements;
     if (mode=="hatch") return hatch;
     if (mode=="squad") return squad;

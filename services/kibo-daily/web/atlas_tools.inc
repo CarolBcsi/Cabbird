@@ -1,9 +1,4 @@
-    string ToolAddress(string_view calc="pull") const {
-        auto dest=f;
-        dest.book="tools";dest.plan={};dest.plan.mode=calc;
-        dest.q.clear();dest.page=1;dest.reference.clear();dest.entry=dest.atlasPick=0;dest.collection.clear();
-        return AtlasUrl(dest,"tools",0,true);
-    }
+    string ToolAddress(string_view calc="pull") const {return GuideToolUrl(f,calc);}
     string ToolField(const web::planner::Values& values,int i,const string& name,
                      web::planner::Inputs inputs=web::planner::budget) const {
         auto input=inputs[i];
@@ -98,8 +93,10 @@
 #include "atlas_rates_view.inc"
 #include "atlas_petlab_view.inc"
 #include "atlas_marks_view.inc"
+#include "atlas_routine_view.inc"
     string ToolNav() const {
         return "<nav class=\"atlas-links tool-nav\">"+
+            Choice(ToolAddress("routine"),RoutineTitle(),f.plan.mode=="routine")+
             Choice(ToolAddress(),say("观测预算","觀測預算","観測の計画"),f.plan.mode=="pull")+
             Choice(EggPlannerURL(),say("孵化试算","孵化試算","孵化の試算"),f.plan.mode=="hatch")+
             Choice(ToolAddress("catch"),CatchName(),f.plan.mode=="catch")+
@@ -119,6 +116,7 @@
             Choice(AtlasUrl(f,"work"),Label("work"),false)+"</nav>";
     }
     string Tools() const {
+        if (f.plan.mode=="routine") return ToolNav()+RoutineDesk();
         if (f.plan.mode=="grow") return ToolNav()+GrowthDesk();
         if (f.plan.mode=="breed") return ToolNav()+BreedingDesk();
         if (f.plan.mode=="catch") return ToolNav()+CatchPlanner();

@@ -636,7 +636,7 @@ int Run() {
         res.set_header("Referrer-Policy", "no-referrer");
         const bool facet = AtlasFacet(req);
         if (facet) res.set_header("X-Robots-Tag", "noindex, nofollow");
-        const bool reusable = !facet && f.reference.empty() && !f.demo && !f.plan.calculated;
+        const bool reusable = !facet && f.reference.empty() && !f.demo && !f.plan.calculated && f.plan.mode!="routine";
         res.set_header("Cache-Control", reusable ? "public, max-age=60" : "private, no-store");
         web::Report(req, res, reusable, RenderAtlas(f), "text/html; charset=utf-8");
     });

@@ -445,7 +445,7 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
         if (f.plan.calculated) for (std::size_t i=0;i<inputs.size();++i) {
             if (i && (f.plan.mode=="squad" || f.plan.mode=="duel" || f.plan.mode=="mount" || f.plan.mode=="sell" || f.plan.mode=="make" || f.plan.mode=="tech" ||
                       f.plan.mode=="catch" || f.plan.mode=="rates" || f.plan.mode=="grow" || f.plan.mode=="breed" ||
-                      f.plan.mode=="elements") &&
+                      f.plan.mode=="elements" || f.plan.mode=="routine") &&
                 inputs[i].initial==f.plan.values[i]) continue;
             url+="&amp;"s+inputs[i].key+"="+to_string(f.plan.values[i]);
         }
@@ -493,6 +493,16 @@ string PanelTitle(string_view title,string_view caption);
 
 string AtlasTitle(const Words& say) {
     return say("攻略图鉴","攻略圖鑑","攻略図鑑");
+}
+
+string GuideToolUrl(const Filter& f,string_view calc) {
+    auto dest=f;
+    if (dest.book.empty() && dest.edition.empty()) dest.edition=dest.language;
+    dest.book="tools";dest.plan={};dest.plan.mode=calc;
+    dest.q.clear();dest.page=1;dest.reference.clear();dest.entry=dest.atlasPick=0;dest.collection.clear();
+    auto href=AtlasUrl(dest,"tools",0,true);
+    if (calc=="routine") href.replace(href.rfind('#'),string::npos,"#routine");
+    return href;
 }
 
 string IncubatorURL(const Filter& f,int egg,int pet) {
@@ -685,6 +695,8 @@ string PublicationBody(const Filter& f,const string& key,string_view title,strin
         link(AtlasUrl(f,"map"),say("互动地图","互動地圖","マップ"));
     if (has({"装备","裝備","装備","强化","強化","鍛造","锻造"}))
         related+=link(AtlasUrl(f,"gear"),say("装备与强化","裝備與強化","装備と強化"));
+    if (has({"每日","每週","每周","周常","活跃","通行证","原初之流","原初の潮","デイリー","ウィークリー"}))
+        related+=link(GuideToolUrl(f,"routine"),say("日课与体力","日課與體力","日課と原初の潮"));
     if (has({"活动","活動","イベント","挑战","挑戰","关卡","ステージ"}))
         related+=link(AtlasUrl(f,"stage"),say("关卡与奖励","關卡與獎勵","ステージと報酬"));
     if (key=="notice-cn-887058060600673579" || key=="notice-jp-5306")
@@ -1235,6 +1247,7 @@ string Footer(const Filter& f, bool data) {
     item(AtlasUrl(f,"kibo"),say("奇波图鉴","奇波圖鑑","キボ図鑑"));
     item(AtlasUrl(f,"map"),say("互动地图","互動地圖","マップ"));
     item(AtlasUrl(f,"tools"),say("实用工具","實用工具","ツール"));
+    item(GuideToolUrl(f,"routine"),say("日课与体力","日課與體力","日課と原初の潮"));
     out+="</div></div><div id=footer-bar><div class=footer-bar-links><div class=footer-bar-left>"+SiteName(say)+
          " · "+say("玩家社区统计 · 非官方","玩家社群統計 · 非官方","コミュニティ集計・非公式")+
          "</div><div class=footer-bar-right>";

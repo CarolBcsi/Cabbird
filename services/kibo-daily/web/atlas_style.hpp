@@ -2283,6 +2283,77 @@ R"atlas(
   #post .element-study .mark-matrix .pulse-grid tr>*:first-child{min-width:4em}
 }
 
+)atlas"
+R"atlas(
+#post .agenda :is(section,#balance){scroll-margin-top:6rem}
+#body-wrap #post #routine :is(.agenda-langs,.agenda-clock,.ink-settings:not([hidden])){display:flex;align-items:center;flex-wrap:wrap;gap:.5em 1.1em}
+#body-wrap #post #routine .agenda-langs a{font-size:.9em;min-height:40px;display:inline-flex;align-items:center}
+#body-wrap #post #routine .agenda-langs [aria-current]{border-bottom:2px solid currentColor;color:var(--accent-ink)}
+#post #routine .agenda-clock time{font-size:1.8em;font-variant-numeric:tabular-nums;font-weight:650;line-height:1.2;color:var(--accent-ink);letter-spacing:-.03em}
+#post .agenda .agenda-part{border:0;border-top:1px solid var(--rule);padding:.2em 0;margin:.5em 0}
+#post .agenda .agenda-part summary{cursor:pointer;color:var(--accent-ink);font-weight:650;padding:.55em 0;min-height:44px}
+#post .agenda .agenda-part>div{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.8em 1.3em;padding-bottom:.5em}
+#post .agenda .agenda-tide{background:linear-gradient(120deg,var(--wash),transparent 80%);padding:1em 1.3em;margin:1.4em 0;font-variant-numeric:tabular-nums}
+#post .agenda .agenda-tide p{margin:.5em 0}
+#post .agenda .agenda-tide h4{margin:0 0 .6em}
+#post .agenda .agenda-tide strong{font-size:1.55em;color:var(--accent-ink);line-height:1.1}
+#post .agenda :is(.agenda-columns,.agenda-pair){display:grid;grid-template-columns:1.1fr 1fr;gap:1.25em 2.3em;align-items:start}
+#post .agenda .ink-settings label{display:inline-flex;align-items:center;gap:.55em}
+#post .agenda .ink-settings select{padding:0 .65em;height:42px}
+#post #routine .ink-settings[hidden],#post #routine button[hidden]{display:none}
+#post .agenda .agenda-checks{min-width:0;display:flex;flex-direction:column;counter-reset:score finished;margin-bottom:.75em}
+#post .agenda .agenda-checks h4{margin:1.45em 0 .4em;color:var(--accent-ink);order:-2}
+#post .agenda .agenda-row{display:flex;flex-wrap:wrap;align-items:center;gap:.1em .65em;border-bottom:1px dashed var(--rule);line-height:1.65;min-height:48px;padding-block:.3em}
+#post .agenda .agenda-row>label{display:flex;align-items:center;gap:.65em;flex:1 1 11em;font-size:.945em;min-height:40px;cursor:pointer;min-width:0}
+#post .agenda .agenda-row>label>span{min-width:0;overflow-wrap:anywhere}
+#body-wrap #post #routine .agenda-row a{margin-left:auto;min-height:38px;display:inline-flex;align-items:center;color:var(--accent-ink);font-size:.86em}
+#post .agenda .agenda-row>b{font-size:.89em;color:var(--accent-ink);font-variant-numeric:tabular-nums}
+#body-wrap #post #routine input[type=checkbox]{display:inline-block;appearance:auto;position:static;opacity:1;clip-path:none;visibility:visible;accent-color:var(--accent-ink);cursor:pointer;margin:0;flex:none;width:18px;height:18px}
+#post .agenda .agenda-row:has(input:checked){counter-increment:score var(--score) finished 1}
+#post .agenda .agenda-row input:checked+span,#post .agenda .agenda-note input:checked+input{color:var(--efu-secondtext);text-decoration:line-through}
+#post .agenda .agenda-row:has(:focus-visible){outline:1px solid var(--accent-ink);outline-offset:2px}
+#post #routine .agenda-readout{order:-1;align-self:stretch;display:flex;align-items:center;flex-wrap:wrap;gap:.4em;min-height:44px;position:sticky;top:4rem;background:var(--efu-card-bg);border-block:1px solid var(--rule);font-size:.9em;font-variant-numeric:tabular-nums;z-index:3}
+#post .agenda .agenda-done::after{content:counter(finished)}
+#post .agenda .agenda-sum::after{content:counter(score)}
+#body-wrap #post #routine [data-uncheck]{font:inherit;color:var(--accent-ink);padding:0 .3em;border:0;background:none;min-height:40px;margin-left:auto}
+#post .agenda .agenda-note{display:flex;align-items:center;gap:.7em;margin:.6em 0}
+#post .agenda .agenda-note input[type=text]{flex:auto;min-width:0;background:var(--wash);color:inherit;border:1px solid var(--rule);padding:.55em .8em;font-size:16px}
+#post #routine #supplies .pulse-grid td{min-width:5.5em}
+#post #routine #supplies .pulse-grid th{white-space:normal}
+#post #routine #supplies .pulse-grid td:nth-child(2){min-width:min(17em,56vw)}
+#post #routine #supplies .pulse-grid td:last-child{min-width:7em}
+#post #routine #supplies .pulse-grid tr:has(td:nth-child(6)) td:nth-child(3){min-width:4em}
+@media(max-width:820px){
+#post .agenda .agenda-columns{grid-template-columns:minmax(0,1fr);gap:0}
+#post .agenda .agenda-part>div{grid-template-columns:repeat(2,minmax(0,1fr));gap:.6em .9em}
+#post #routine .agenda-readout{top:3.45rem}
+#post #routine .agenda-clock{font-size:.935em}
+#post #routine .agenda-tide{padding:.85em}
+}
+@media(prefers-reduced-motion:no-preference){
+#post #routine .agenda-row{transition:background .24s var(--ease)}
+#post #routine .agenda-row:is(:focus-within,:hover){background:var(--wash)}
+#post #routine .agenda-row input:checked+span{animation:dagger-check .32s var(--ease)}
+@keyframes dagger-check{from{transform:translateX(-.25em);opacity:.58}to{transform:none;opacity:1}}
+}
+)atlas"
+R"atlas(
+#body-wrap #post #routine form.agenda-checks{display:flex;position:relative;max-width:100%;min-width:0;width:100%;flex-direction:column;align-items:stretch;gap:0;padding:0;margin:0 0 .6em;border:0;background:none}
+#body-wrap #post #routine .agenda-checks label{display:flex;cursor:pointer}
+#post #routine .agenda-dungeons td small{display:none}
+#post #routine .agenda-dungeons td:last-child a{display:inline-flex;align-items:center;min-height:44px}
+#body-wrap #post #routine .agenda-checks:not(:has(input:checked)) [data-uncheck]{visibility:hidden}
+@media(max-width:760px){
+#body-wrap #post #routine .agenda-dungeons :is(table,tbody){display:block;max-width:100%;width:100%;overflow:visible}
+#body-wrap #post #routine .agenda-dungeons thead{position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}
+#body-wrap #post #routine .agenda-dungeons tr{display:grid;grid-template-columns:1fr auto;align-items:center;border-top:1px solid var(--rule);padding:.6em 0;row-gap:.4em}
+#body-wrap #post #routine .agenda-dungeons tr :is(td,th){min-width:0;display:block;white-space:normal;overflow-wrap:anywhere;padding:0;border:none;font-size:.94em;line-height:1.65}
+#body-wrap #post #routine .agenda-dungeons tr td{grid-column:1/-1}
+#body-wrap #post #routine .agenda-dungeons tr th{grid-column:1;font-weight:700}
+#body-wrap #post #routine .agenda-dungeons td small{display:inline;color:var(--efu-secondtext);margin-right:.55em}
+#body-wrap #post #routine .agenda-dungeons tr td:last-child{grid-row:1;grid-column:2;font-weight:700}
+#body-wrap #post #routine .agenda-dungeons .pulse-grid{overflow:visible}
+}
 )atlas";
 
 } // namespace kibo::web

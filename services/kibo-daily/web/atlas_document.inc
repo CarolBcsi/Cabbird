@@ -321,6 +321,10 @@
                 detail.q.clear();detail.page=1;
                 return out+"</p></header>"+AtlasView(detail,data).RatesPlanner(part);
             }
+        if (d.source) {
+            int plan=web::routine::Index(d.source->site->key,d.source->page->path);
+            if (plan>=0) return out+"</p></header>"+RoutineDesk(plan);
+        }
         if (d.source && d.source->site->key=="hub") {
             int part=web::marks::Section(d.source->page->path);
             if (part>=0 || d.source->page->path=="ko/tools/elemental-marks/")

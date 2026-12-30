@@ -90,6 +90,8 @@
                 return false;
             };
             auto add=[&](string_view key){out+=Choice(AtlasUrl(f,key),Label(key),false);};
+            if (has({"每日","每周","原初之流","活跃度","危机讨伐","每日委托","通行证","往厄残影"}))
+                out+=Choice(ToolAddress("routine"),RoutineTitle()+" →",false);
             if (has({"奇波","捕捉","星结"})) {
                 add("kibo");add("field");
                 auto wild=TopicFilter(f,3);
