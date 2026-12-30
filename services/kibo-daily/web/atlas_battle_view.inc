@@ -122,6 +122,7 @@
         if (!pet) out+=StrikeLink(kind==2?"anima":"hero",id);
         if (pet) {
             auto arena=toolbox::Initial(toolbox::duel);arena[0]=id;
+            out+=LeaguePetLinks(id);
             out+=Choice(DraftURL("duel",arena),DuelName()+" · "+to_string(Fee(id,book->pets.at(id)))+
                 say(" 费"," 費"," コスト")+" →",false);
         }

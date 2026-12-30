@@ -376,6 +376,20 @@
             const auto key=d.source->site->key;
             string_view langCode;
             auto path=readings::Subject(*d.source->site,d.source->page->path,langCode);
+            if (!d.source->historical && key=="azupuro" && (path=="kibo-duel" || path.starts_with("kibo-duel/"))) {
+                int part=LeaguePart(path);
+                if (part>0) {
+                    auto v=toolbox::Initial(toolbox::contest);
+                    v[0]=part;
+                    if (part==6) v[9]=LeagueStyle(path);
+                    if (!f.within.empty() && readings::Number(f.within)>=500000) v[4]=readings::Number(f.within);
+                    auto view=f;
+                    view.book="tools";view.plan={};view.plan.mode="arena";view.plan.values=v;
+                    view.q.clear();view.collection.clear();view.reference.clear();view.within.clear();
+                    view.site.clear();view.topic.clear();view.original.clear();view.page=1;view.entry=view.atlasPick=0;
+                    return out+"</p></header><div id=sheet-match>"+AtlasView(view,data).LeagueDesk()+"</div>";
+                }
+            }
             if ((key=="hub" && path=="tools/pull-simulator") || (key=="azupuro" && path=="gacha") ||
                 (key=="kibosoku" && path=="tools/gacha-sim")) return out+"</p></header>"+ObserveDesk();
             if (key=="hub" && path=="tools/pull-history") return out+"</p></header>"+ReviewDesk();

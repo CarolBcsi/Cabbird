@@ -84,6 +84,7 @@
             "按形態核對多站費用。跨服採用一致值，選人和換位同步重算。",
             "形態別に複数の出典を照合。共通のコストで選択・入れ替え時に再計算します。")+" "+
             Credit("Ennead · アズプロ.com · X-Zero-L")+"</p>";
+        out+=LeagueLinks(0);
         if (f.plan.calculated) out+=DuelResults(*b,v);
         auto preset=[&](std::initializer_list<int> ids,int first,const string& label) {
             auto picks=toolbox::Initial(toolbox::duel);

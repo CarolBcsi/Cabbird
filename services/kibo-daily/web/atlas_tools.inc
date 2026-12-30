@@ -148,6 +148,7 @@
         return PetStudyURL(pet,breeding);
     }
 #include "atlas_observation_view.inc"
+#include "atlas_contest_view.inc"
     string ToolNav() const {
         return "<nav class=\"atlas-links tool-nav\">"+
             Choice(ToolAddress("routine"),RoutineTitle(),f.plan.mode=="routine")+
@@ -170,6 +171,7 @@
             Choice(ToolAddress("make"),MakeName(),f.plan.mode=="make")+
             Choice(ToolAddress("tech"),ResearchName(),f.plan.mode=="tech")+
             Choice(ToolAddress("duel"),DuelName(),f.plan.mode=="duel")+
+            Choice(ToolAddress("arena"),LeagueName(),f.plan.mode=="arena")+
             Choice(ToolAddress("mount"),RidingTitle(),f.plan.mode=="mount")+
             Choice(ToolAddress("sell"),SaleTitle(),f.plan.mode=="sell")+
             Choice(ToolAddress("shops"),ShopTitle(),f.plan.mode=="shops")+
@@ -194,6 +196,7 @@
         if (f.plan.mode=="make") return ToolNav()+ProductionPlan();
         if (f.plan.mode=="tech") return ToolNav()+TechPlan();
         if (f.plan.mode=="duel") return ToolNav()+DuelPlanner();
+        if (f.plan.mode=="arena") return ToolNav()+LeagueDesk();
         if (f.plan.mode=="mount") return ToolNav()+Riding();
         if (f.plan.mode=="shops") return ToolNav()+ShopDesk();
         if (f.plan.mode=="sell") return ToolNav()+SalePlanner();

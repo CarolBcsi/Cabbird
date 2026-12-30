@@ -94,6 +94,12 @@ inline constexpr std::array squad{
     Input{"seat",1,1,5},Input{"kind",0,0,2},Input{"element",0,0,999},Input{"role",0,0,99999},
     Input{"job",0,0,9999},Input{"weapon",0,0,9999},Input{"foe",0,0,999},Input{"lookup",0,0,1},Input{"foe2",0,0,999}
 };
+inline constexpr std::array contest{
+    Input{"track",1,1,6},Input{"zone",0,0,2},Input{"stagelevel",0,0,200},Input{"matchno",0,0,600},
+    Input{"want1",0,0,599999},Input{"want2",0,0,599999},Input{"avoid1",0,0,599999},Input{"avoid2",0,0,599999},
+    Input{"league",0,0,5},Input{"tactic",0,0,7},Input{"fee",0,0,99},Input{"kind",0,0,9},
+    Input{"batch",1,1,100},Input{"score",0,0,99999999},Input{"sorting",0,0,3},Input{"arena_role",0,0,9999}
+};
 inline constexpr std::array duel{
     Input{"d1",0,0,599999},Input{"d2",0,0,599999},Input{"d3",0,0,599999},Input{"d4",0,0,599999},
     Input{"d5",0,0,599999},Input{"d6",0,0,599999},Input{"d7",0,0,599999},Input{"d8",0,0,599999},
@@ -165,7 +171,7 @@ inline constexpr std::array strike{
 inline constexpr std::array points{5000,2000,500,100};
 // Size the scratch space from the form schemas, including submit actions.
 using Values=std::array<int,std::max({budget.size(),observing.size(),capture.size(),rates.size(),growth.size(),
-    breed.size(),elements.size(),routinePlan.size(),placement.size(),potential.size(),hatch.size(),squad.size(),duel.size(),mounts.size(),
+    breed.size(),elements.size(),routinePlan.size(),placement.size(),potential.size(),hatch.size(),squad.size(),duel.size(),contest.size(),mounts.size(),
     market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),strike.size()})>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
@@ -183,6 +189,7 @@ inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="hatch") return hatch;
     if (mode=="squad") return squad;
     if (mode=="duel") return duel;
+    if (mode=="arena") return contest;
     if (mode=="mount") return mounts;
     if (mode=="shops") return shoppingList;
     if (mode=="sell") return market;

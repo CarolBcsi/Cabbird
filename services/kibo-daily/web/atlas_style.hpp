@@ -2814,6 +2814,25 @@ R"atlas(
 #body-wrap #post .atlas .wish-desk a[aria-current=page],#body-wrap #post .atlas .tool-nav a[aria-current=page]{color:var(--accent-ink);box-shadow:inset 0 -2px;font-weight:700}
 #body-wrap #post .atlas .wish-run>nav a{color:var(--accent-ink);min-height:2.4rem;display:inline-flex;align-items:center}
 #post .wish-act a{min-height:40px;display:inline-flex;align-items:center;font-size:.88em}#post .atlas #wish-calc{scroll-margin-top:7rem}
+)atlas"
+R"atlas(
+#post .league-guide :is(#contenders,.match-sheet),#post .league-guide{scroll-margin-top:5.5rem}
+#post .league-guide .match-sheet{border-top:1px solid var(--rule);padding:1.4em 0}
+#post .league-guide .match-sheet :is(h3,h4){margin:0 0 1.1em}
+#post .league-guide ol.match-eight{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1.25em .85em;list-style:none;margin:1em 0 1.5em;padding:0}
+#post .match-eight>li{padding:0;margin:0;display:grid;align-content:start;gap:.18rem}
+#post .match-eight>li:before{display:none}
+#post .match-eight>li :is(.teammate,img){margin:0}
+#post .match-eight small{display:block;padding-left:.32rem;color:var(--efu-secondtext);line-height:1.5}
+#post .match-eight .match-first small{font-weight:bold;color:var(--accent-ink)}
+#post .match-eight .match-first img{filter:drop-shadow(0 .18em .36em #d49d4f69)}
+#post .match-unit{display:grid;grid-template-columns:minmax(8rem,1fr) minmax(0,1.8fr) auto;align-items:center;gap:.55rem 1rem;border-top:1px solid var(--rule);padding-block:.8em}
+#post .league-guide .teammate{display:inline-flex;align-items:center;gap:.45rem;line-height:1.5}
+#post .league-guide .teammate img{width:48px;height:48px;object-fit:contain;flex-shrink:0}
+#body-wrap #post .league-guide .atlas-links a[aria-current]{color:var(--accent-ink);box-shadow:inset 0 -2px;font-weight:700}
+@media(max-width:1050px){#post .league-guide ol.match-eight{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:650px){#post .match-unit{grid-template-columns:minmax(0,1fr) auto;gap:.35em .5em}#post .match-unit>div{grid-column:1 / -1;grid-row:2}#post .league-guide .teammate img{width:39px;height:39px}#post .league-guide .teammate{font-size:.91em;gap:.22rem}#post .match-unit>a:last-child{font-size:.92em}#post .league-guide ol.match-eight{gap:1rem .5rem}}
+@media(prefers-reduced-motion:no-preference){#post .match-eight li:focus-within img,#post .match-eight a:hover img{transform:translateY(-3px) rotate(-4deg)}#post .match-eight img{transition:transform .3s}}
 )atlas";
 
 } // namespace kibo::web

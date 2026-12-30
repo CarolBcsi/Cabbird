@@ -513,6 +513,8 @@ inline void RateIndex(Matches& m) {
 // Public guides are auxiliary evidence, never votes in the current-version
 // numerical consensus. Only unambiguous, whole terms link back to objects.
 inline const Object* GuideName(const Matches& m,View label,View column={}) {
+    if (column.starts_with("キボ ") && label.size()==6 && Number(label)>=500000 && Number(label)<600000)
+        return m.Get("kibo",Number(label));
     auto resolve=[&](View term)->const Object* {
         if (term.size()<4 || term.find_first_not_of("0123456789.,%× -")==View::npos) return nullptr;
         auto kind=LabBook(column);

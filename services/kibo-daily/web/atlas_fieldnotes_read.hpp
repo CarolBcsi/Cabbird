@@ -83,6 +83,8 @@ inline bool Blocked(View s) {
         if (s.find(key)!=View::npos) return true;
     return false;
 }
+inline bool Add(Guide& g,Sheet s);
+#include "atlas_contest_read.inc"
 inline bool Candidate(View host,View path) {
     if (!SafePath(host,path)) return false;
     auto* site=Find(host);if (!site) return false;
@@ -97,7 +99,7 @@ inline bool Candidate(View host,View path) {
     if (host=="dex") return key.starts_with("guides/") && key!="guides/daily-weekly-checklist";
     if (host=="hub") return key.starts_with("guides/") && !key.ends_with("/codes");
     if (host=="tools") return key.starts_with("guides/") || key.starts_with("best-kibo-for/") || key.starts_with("elements/");
-    if (host=="azupuro") return One(key,{"kibo-duel/roles","elements","gacha"});
+    if (host=="azupuro") return ArenaPath(key) || One(key,{"kibo-duel/roles","elements","gacha"});
     if (host=="apcodes") return One(key,{"regions","requirements","tools/can-i-play","tools/pc-spec-check"});
     if (host=="apdb") return One(key,{"teams","f2p-builds","standard-5-star-builds","reroll-guide"});
     if (host=="badagyeol") return key=="kibo";
@@ -368,6 +370,7 @@ inline Guide Parse(View host,View path,View raw) {
     raw.remove_prefix(at);
     for (auto end:{"</main>","</article>","<footer","id=\"comments\"","id=\"comment\"","id=\"comment-list\"","class=\"comments-area"})
         raw=raw.substr(0,raw.find(end));
+    if (host=="azupuro" && ArenaPath(subject)) return ArenaData(subject,raw);
     const bool jp=lang=="ja";
     const bool crisis=host=="ennead" && subject=="requests/crisis-hunts";
     const bool abyss=host=="ennead" && subject=="requests/abyss";
