@@ -610,7 +610,7 @@ inline void TableIndex(Matches& m,const Directory& d) {
                 item.words+=" "+SearchText(e->title);
             }
         }
-        if (!One(key,{"ennead","dex","tools","gamerch","apdb","apcodes","kibosoku","hub","azupuro","badagyeol","ale","nod","meta","yuan"})) continue;
+        if (!One(key,{"ennead","dex","tools","gamerch","apdb","apcodes","azuwiki","kibosoku","hub","azupuro","badagyeol","ale","nod","meta","yuan"})) continue;
         auto* g=m.sources.guides->Find(key,item.page->path);
         if (!g) continue;
         item.guide=g;

@@ -3,12 +3,32 @@
 inline Guide RankTables(const ratings::Source& src,View html) {
     Guide g{"角色分档 · "+Text(src.site=="yuan"?"藍色星原 Wiki":ratings::authors[src.start-1]),{}};
     for (int i=0;i<src.count;++i)
-        g.sheets.push_back({Text(ratings::authors[src.start+i-1]),{"角色","分档","定位"},{}});
+        g.sheets.push_back({Text(ratings::authors[ratings::BoardId(src,i)-1]),{"角色","分档","定位"},{}});
     auto append=[&](int i,Text name,Text grade,Text role) {
         if (g.sheets[i].rows.size()<111)
             g.sheets[i].rows.push_back({std::move(name),std::move(grade),role.empty()?Text("—"):std::move(role)});
     };
-    if (src.site=="tools") {
+    if (src.site=="azuwiki") {
+        auto& sheet=g.sheets[0];
+        sheet.columns={"角色","分档","职业","属性","稀有度","前期参考分"};
+        for (auto s=Next(html,"section",0);s!=View::npos;s=Next(html,"section",s+1)) {
+            auto outer=html.substr(s);
+            auto rank=Slice(outer.substr(0,outer.find('>')),"data-tier=\"","\"");
+            if (rank.empty()) continue;
+            auto content=Inside(html,"section",s);
+            for (auto p=Next(content,"article",0);p!=View::npos;p=Next(content,"article",p+1)) {
+                auto tag=content.substr(p);tag=tag.substr(0,tag.find('>'));
+                if (!tag.starts_with("<article class=\"tier-card\"")) continue;
+                auto unit=Inside(content,"article",p);
+                auto name=First(unit,"h3");
+                auto meta=Plain(Slice(unit,"class=\"tier-meta\">","</div>"));
+                auto space=meta.rfind(' ');
+                if (space==Text::npos || sheet.rows.size()>=110) return {};
+                sheet.rows.push_back({name,Text(rank),Text(Slice(tag,"data-prof=\"","\"")),
+                    Text(Slice(tag,"data-el=\"","\"")),Text(Slice(tag,"data-rarity=\"","\"")),meta.substr(space+1)});
+            }
+        }
+    } else if (src.site=="tools") {
         for (auto p=Next(html,"a",0);p!=View::npos;p=Next(html,"a",p+1)) {
             auto part=html.substr(p);
             auto tag=part.substr(0,part.find('>'));
@@ -39,22 +59,26 @@ inline Guide RankTables(const ratings::Source& src,View html) {
             for (auto p=Next(table,"tr",0);p!=View::npos;p=Next(table,"tr",p+1)) {
                 auto row=Inside(table,"tr",p);if(row.empty())continue;
                 std::vector<Text> values;
-                for (std::size_t q=0;q<row.size() && values.size()<=12;++q) {
+                for (std::size_t q=0;q<row.size() && values.size()<=26;++q) {
                     if (Tag(row,q,"td")) values.push_back(Plain(Inside(row,"td",q)));
                     else if (Tag(row,q,"th")) values.push_back(Plain(Inside(row,"th",q)));
                 }
                 if (!active) {
                     if (src.site=="apcodes") active=values.size()==7 && values[0]=="Character" && values[6]=="Tier";
                     if (src.site=="ale") active=values.size()==2 && values[0]=="Tier" && values[1]=="キャラクター";
-                    if (src.site=="yuan" && values.size()==9 && values[0]=="角色" && values[1]=="職業") {
+                    if (src.site=="yuan" && values.size()>=10 && values.size()<=26 && values[0]=="角色" && values[1]=="職業") {
                         active=true;
-                        for (int i=0;i<7;++i) if(values[2+i]!=ratings::authors[i]) return {};
+                        for (int i=0;i<src.count;++i) if (values[2+i]!=ratings::authors[ratings::BoardId(src,i)-1]) return {};
+                        for (std::size_t i=2+src.count;i<values.size();++i)
+                            g.sheets.push_back({values[i],{"角色","分档","定位"},{}});
                     }
                     continue;
                 }
                 if (src.site=="apcodes" && values.size()==7) append(0,values[0],values[6],values[2]);
-                if (src.site=="yuan" && values.size()==9)
-                    for(int i=0;i<7;++i) append(i,values[0],values[2+i],values[1]);
+                if (src.site=="yuan") {
+                    if (values.size()!=2+g.sheets.size()) return {};
+                    for(int i=0;i<int(g.sheets.size());++i) append(i,values[0],values[2+i],values[1]);
+                }
                 if (src.site=="ale" && values.size()==2) {
                     for (auto n=Next(row,"li",0);n!=View::npos;n=Next(row,"li",n+1)) {
                         auto unit=Plain(Inside(row,"li",n));

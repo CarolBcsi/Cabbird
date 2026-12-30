@@ -116,7 +116,7 @@ inline std::vector<Job> Pending(const Book& book,Stamp now) {
     for (std::size_t i=0;i<book.parts.size();++i) {
         auto& feed=feeds[i];
         if (feed.kind!=Kind::Map || !book.parts[i].edition || hold[feed.site]>now || Blocked(book,feed.site)>now ||
-            !One(feed.site,{"ennead","dex","hub","tools","apdb","gamerch","kibosoku","badagyeol","apcodes","azupuro","ale","nod","meta","yuan"})) continue;
+            !One(feed.site,{"ennead","dex","hub","tools","apdb","gamerch","kibosoku","badagyeol","apcodes","azupuro","azuwiki","ale","nod","meta","yuan"})) continue;
         for (auto& page:book.parts[i].edition->pages) {
             if (!read::Candidate(feed.site,page.path)) continue;
             Entry key{Text(feed.site),page.path};

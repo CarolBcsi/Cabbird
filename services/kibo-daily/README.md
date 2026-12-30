@@ -784,9 +784,9 @@ docker run --rm -p 127.0.0.1:10000:10000 \
 
 ### 角色分榜
 
-- `/atlas?region=jp&edition=zh-CN&book=tools&calc=rating` 比较七位创作者、Promilia Tools 主线与首领、Project ALE、Azur Promilia DB 和 Azur Promilia Codes。每份保留原来的评价范围和档位，缺评单列。作者判断不参与游戏数值投票，切换地区也不改变来源与版本。
+- `/atlas?region=jp&edition=zh-CN&book=tools&calc=rating` 比较八位创作者、Promilia Tools 主线与首领、Project ALE、Azur Promilia DB、Azur Promilia Codes 及 AzuPro Wiki。每份保留原来的评价范围和档位，缺评单列。作者判断不参与游戏数值投票，切换地区也不改变来源与版本。
 - 选择角色可以看各榜位次，跳转到图鉴与配队。按职责筛选后可以交换主榜和对照。原视频由读者选择播放，平台受限时可以打开对应视频。
-- 首批五份公开数据共 12 张表。独立核验每个来源的表数、列数、名称、最低覆盖量与档位，刷新失败继续使用已验证的结果。新增角色需要能与本站人物编号明确对应才显示。
+- 六个来源共 14 份评价，已有链接维持原来的榜单编号。繁中社区新增的同格式评价列会一并读取。开荒分、元素和稀有度有单独的适用范围，双属性任一匹配即可列出。独立核验每个来源的表数、列数、名称、最低覆盖量与档位，刷新失败继续使用已验证的结果。新增角色需要能与本站人物编号明确对应才显示。
 
 ### 自定义排行
 

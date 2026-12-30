@@ -356,7 +356,7 @@
                 return out+"</p></header>"+AtlasView(TaskFilter("roster"),data).FarmRoster();
             int board=site=="apdb" && subject=="tier-list"?11:site=="tools" && subject=="tier-list"?8:
                 site=="yuan" && subject=="community/tier-list"?7:site=="ale" && subject=="characters/tier"?10:
-                site=="apcodes" && subject=="tier-list"?12:0;
+                site=="apcodes" && subject=="tier-list"?12:site=="azuwiki" && subject=="tierlist"?14:0;
             if (board) {
                 auto dest=f;dest.book="tools";dest.reference.clear();dest.q.clear();dest.plan={};dest.plan.mode="rating";
                 dest.plan.values=toolbox::Initial(toolbox::ratingPlan);dest.plan.calculated=true;

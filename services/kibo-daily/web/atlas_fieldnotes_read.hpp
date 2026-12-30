@@ -377,6 +377,8 @@ inline Guide Parse(View host,View path,View raw) {
     if (!Token(name,128) || Blocked(name) || name.find("404")!=View::npos || name.find("CBT")!=View::npos) return {};
     if (host=="nod") return FieldData(path,raw,name);
     if (host=="azupuro" && subject=="eggs/route") return WalkData(raw,name);
+    if (host=="azuwiki") if (auto* publisher=ratings::Find(host,path))
+        return RankTables(*publisher,raw.substr(0,raw.find("</main>")));
     Guide g{name,{}};
     auto at=Next(raw,"main",0);
     if (at==View::npos) at=Next(raw,"article",0);
