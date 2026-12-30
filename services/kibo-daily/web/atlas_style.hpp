@@ -2187,7 +2187,7 @@ R"atlas(
 #post .pulse-totals dt{font-size:.84em;color:var(--efu-secondtext)}
 #post .pulse-totals dd{font-size:1.45em;color:var(--accent-ink);margin:0;font-weight:670;line-height:1.45;font-variant-numeric:tabular-nums}
 #post .pulse-totals small{font-size:.55em}
-#post .pet-study .pulse-grid{overflow-x:auto;scrollbar-width:thin;max-width:100%;margin:.5em 0 1em}
+#post .pet-study .pulse-grid{contain:layout paint;overflow-x:auto;scrollbar-width:thin;max-width:100%;margin:.5em 0 1em}
 #post .pet-study .pulse-grid:focus-visible{outline:2px solid var(--accent-ink);outline-offset:1px}
 #post .pet-study .pulse-grid table{width:100%;border-collapse:collapse;margin:0;display:table;font-variant-numeric:tabular-nums}
 #post .pet-study .pulse-grid :is(td,th){padding:.7em .6em;text-align:start;border:0;border-bottom:1px solid var(--rule);vertical-align:middle;font-size:.94em;line-height:1.55}
@@ -2239,6 +2239,50 @@ R"atlas(
   #post .pet-study .pulse-nodes{gap:.22em 0}
   #post .pet-study .pulse-mark a{min-width:0;min-height:44px}
 }
+)atlas"
+R"atlas(
+#post .element-study :is(#mark,#actors,#pair,#versus){scroll-margin-top:6rem}
+#post .element-study #versus{padding-top:1em}
+#post .atlas .mark-compass{gap:.2em;justify-content:space-between;margin:1em 0}
+#post .atlas .element-study :is(.mark-compass,.mark-matrix,.mark-types) :is(a,span){display:inline-flex;align-items:center;gap:.28em;white-space:nowrap}
+#post .atlas .element-study .mark-compass a{padding:.5em;min-height:44px}
+#post .atlas .element-study .element{display:inline-block;vertical-align:middle;width:22px;height:22px;margin:0;object-fit:contain}
+#post .atlas .mark-heading{display:flex;gap:1.1em;align-items:center;margin:1.5em 0 .45em}
+#post .atlas .mark-heading .element{width:64px;height:64px}
+#post .atlas .mark-heading :is(h3,p){margin:0}
+#post .atlas .mark-roles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1em 2.5em}
+#post .atlas .mark-roles h4{margin:.94em 0 .5em}
+#post .atlas .mark-roles p{margin:.5em 0}
+#post .atlas .mark-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,8em),1fr));gap:.55em 1em}
+#post .atlas .mark-gallery .teammate,#post .atlas .mark-linkup .teammate{display:flex;align-items:center;gap:.5em;line-height:1.32;border:0}
+#post .atlas :is(.mark-gallery,.mark-linkup) img:not(.element){display:block;flex:none;object-fit:contain;width:44px;height:44px;margin:0}
+#post .atlas .element-study .element-pair fieldset>div{grid-template-columns:repeat(2,minmax(0,1fr))}
+#post .atlas .mark-linkup,#post .atlas .match-result{display:flex;gap:1.1em;align-items:center;flex-wrap:wrap}
+#body-wrap #post .atlas form.match-form{display:block;margin:1em 0;padding:0;border:0;background:none;width:100%}
+#post .match-form fieldset{min-width:0;border:0;border-top:1px solid var(--rule);padding:.4em 0;margin:0 0 .7em}
+#post .match-form legend{font-weight:650;color:var(--accent-ink);padding-right:1em}
+#post .match-form .mark-types{display:flex;flex-wrap:wrap;gap:.22em .85em;justify-content:space-between}
+#post .match-form .mark-types label{display:flex;align-items:center;position:relative;gap:.24em;cursor:pointer;min-height:44px}
+#body-wrap #post .atlas .match-form label input{display:block;opacity:1;visibility:visible;position:static;width:17px;height:17px;accent-color:var(--accent-ink);appearance:auto;margin:0;padding:0}
+#post .match-form input:checked+span{font-weight:700;color:var(--accent-ink)}
+#post .element-study .mark-matrix .pulse-grid th{min-width:4.5em}
+#post .element-study .mark-matrix .pulse-grid :is(td,th){white-space:nowrap;text-align:center}
+#post .element-study .mark-matrix .pulse-grid td{min-width:3.35em}
+#post .element-study .mark-matrix .pulse-grid td.adv{color:var(--accent-ink);font-weight:700}
+#post .element-study .mark-matrix .pulse-grid td.even{color:var(--efu-secondtext)}
+#post .element-study .mark-matrix .pulse-grid td.weak{color:light-dark(#a44431,#ffa899)}
+#body-wrap #post .element-study .mark-matrix .pulse-grid tr>*:first-child{position:sticky;left:0;background:var(--efu-card-bg,#fff);box-shadow:1px 0 0 var(--rule);z-index:3}
+#body-wrap #post .element-study .mark-matrix .pulse-grid :is(th,td){white-space:nowrap;text-align:center;padding-inline:.48em}
+#body-wrap #post .element-study .match-mode{display:flex;gap:1.4em;margin:.5em 0}
+#body-wrap #post #versus .match-mode button{border:none;border-radius:0;box-shadow:none;border-bottom:2px solid transparent;background:transparent;color:inherit;font:inherit;cursor:pointer;min-height:44px;padding:0 .15em}
+#body-wrap #post #versus .match-mode button:is(:hover,:focus-visible,[aria-pressed=true]),#body-wrap #post #elements :is(.mark-compass,#actors nav) [aria-current]{color:var(--accent-ink);border-bottom:2px solid currentColor;font-weight:670}
+@media(max-width:700px){
+  #post .atlas .mark-roles,#post .atlas .element-study .element-pair fieldset>div{grid-template-columns:minmax(0,1fr)}
+  #post .atlas .mark-compass,#post .match-form .mark-types{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.35em}
+  #post .mark-roles .mark-gallery{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #post .element-study .mark-matrix .pulse-grid tr>*:first-child{min-width:4em}
+}
+
 )atlas";
 
 } // namespace kibo::web

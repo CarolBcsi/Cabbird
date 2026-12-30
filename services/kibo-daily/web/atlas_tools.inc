@@ -97,6 +97,7 @@
 #include "atlas_catch_view.inc"
 #include "atlas_rates_view.inc"
 #include "atlas_petlab_view.inc"
+#include "atlas_marks_view.inc"
     string ToolNav() const {
         return "<nav class=\"atlas-links tool-nav\">"+
             Choice(ToolAddress(),say("观测预算","觀測預算","観測の計画"),f.plan.mode=="pull")+
@@ -105,6 +106,7 @@
             Choice(ToolAddress("rates"),RatesName(),f.plan.mode=="rates")+
             Choice(ToolAddress("grow"),GrowTitle(),f.plan.mode=="grow")+
             Choice(ToolAddress("breed"),BreedTitle(),f.plan.mode=="breed")+
+            Choice(ToolAddress("elements"),ElementTitle(),f.plan.mode=="elements")+
             Choice(ToolAddress("squad"),SquadName(),f.plan.mode=="squad")+
             Choice(ToolAddress("train"),TrainName(),f.plan.mode=="train")+
             Choice(ToolAddress("xp"),ExperienceName(),f.plan.mode=="xp")+
@@ -121,6 +123,7 @@
         if (f.plan.mode=="breed") return ToolNav()+BreedingDesk();
         if (f.plan.mode=="catch") return ToolNav()+CatchPlanner();
         if (f.plan.mode=="rates") return ToolNav()+RatesPlanner();
+        if (f.plan.mode=="elements") return ToolNav()+ElementDesk();
         if (f.plan.mode=="squad") return ToolNav()+SquadPlanner();
         if (f.plan.mode=="train") return ToolNav()+Catchup();
         if (f.plan.mode=="xp") return ToolNav()+CrystalEstimate();

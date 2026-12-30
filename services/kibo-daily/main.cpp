@@ -488,6 +488,14 @@ int Run() {
                 plan.calculated=true;
                 params.erase(input.key);
             }
+            if (plan.mode=="elements" && plan.values[24]) {
+                plan.values[1]=plan.values[24]-1;
+                plan.values[24]=0;
+            }
+            if (plan.mode=="elements" && plan.values[23]) {
+                for (int i=3;i<=11;++i) std::swap(plan.values[i],plan.values[i+9]);
+                plan.values[23]=0;
+            }
         }
         for (const auto& [name, value] : params) {
             if (params.count(name) != 1 || (name != "book" && name != "entry" && name != "edition" &&

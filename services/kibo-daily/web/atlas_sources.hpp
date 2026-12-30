@@ -2,6 +2,7 @@
 
 #include "atlas_odds.hpp"
 #include "atlas_petlab.hpp"
+#include "atlas_marks.hpp"
 
 #include <algorithm>
 #include <array>
@@ -434,6 +435,11 @@ inline constexpr Feed feeds[]{
     {"dex","tools/breeding/",1,480,Kind::Feature,"tools"},
     {"dex","ja/tools/breeding/",1,480,Kind::Feature,"tools"},
     {"dex","zh-tw/tools/breeding/",1,480,Kind::Feature,"tools"},
+    {"hub","zh-cn/tools/elemental-marks/",1,480,Kind::Feature,"tools"},
+    {"hub","zh-tw/tools/elemental-marks/",1,480,Kind::Feature,"tools"},
+    {"hub","ja/tools/elemental-marks/",1,480,Kind::Feature,"tools"},
+    {"hub","en/tools/elemental-marks/",1,480,Kind::Feature,"tools"},
+    {"hub","zh-cn/tools/element-matchups/",1,480,Kind::Feature,"tools"},
 };
 
 inline constexpr const Site* Find(View key) {
@@ -480,6 +486,9 @@ inline bool Curriculum(const Feed& feed) {
 inline int Disclosure(const Feed& f) {
     return f.site=="archive" && f.kind==Kind::Feature && f.path.starts_with("probability?topic=")?
         odds::Index(f.path):-1;
+}
+inline int MarkTool(const Feed& f) {
+    return f.site=="hub" && f.kind==Kind::Feature?marks::Section(f.path):-1;
 }
 inline int PetTool(const Feed& f) {
     return f.site=="dex" && f.kind==Kind::Feature?petlab::Tool(f.path):-1;

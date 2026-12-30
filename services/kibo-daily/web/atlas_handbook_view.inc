@@ -78,6 +78,9 @@
     }
     string LessonApplication(int id,const web::handbook::Lesson& a) const {
         string out=LessonPlayers(id);
+        if ((id>=5701 && id<=5705) || id==5801) out+=Choice(ElementURL(1),ElementTitle(),false);
+        for (const auto& el:web::marks::list) if (id==el.lesson || id==el.lesson+1)
+            out+=Choice(ElementURL(el.id),ElementTitle()+" →",false);
         const auto& cn=data.handbooks[0];
         if (cn && cn->lessons.contains(id)) {
             const auto& z=cn->lessons.at(id);

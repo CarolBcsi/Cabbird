@@ -103,7 +103,7 @@
         if (!pet && !book->heroes.contains(id) && !book->spirits.contains(id)) return {};
         int kind=pet?1:book->spirits.contains(id)?2:0;
         plan[kind]=id;
-        string out=Choice(DraftURL("squad",plan),SquadName()+" →",false);
+        string out=Choice(DraftURL("squad",plan),SquadName()+" →",false)+MemberMarks(id);
         if (pet) {
             auto arena=toolbox::Initial(toolbox::duel);arena[0]=id;
             out+=Choice(DraftURL("duel",arena),DuelName()+" · "+to_string(Fee(id,book->pets.at(id)))+
@@ -180,6 +180,7 @@
     }
     string Matrix(const CombatBook& b,const std::set<int>& live,bool arena,int against,int secondary=0) const {
         auto& grid=arena?b.duel:b.world;
+        const auto compare=GroupElementLink(live,arena,against,secondary);
         auto elem=[&](int n){return Escape(BattleLabel(combat::Element,n));};
         string out;
         if (!arena && secondary && secondary!=against && grid.contains(secondary)) {
@@ -207,6 +208,7 @@
             out+="<h4>"+say("面对","面對","相手の属性　")+elem(against)+"</h4><dl class=atlas-facts>"+
                 Summary(say("有利属性","有利屬性","有利"),line(plus))+Summary(say("不利属性","不利屬性","不利"),line(minus))+"</dl>";
         }
+        out+="<nav class=atlas-links>"+compare+"</nav>";
         out+="<details class=\"atlas-skill draft-matrix\"><summary>"+(arena?DuelName():say("野外战斗","野外戰鬥","フィールド戦闘"))+
             " · "+say("属性克制","屬性克制","属性相性")+"</summary><p class=atlas-meta>"+
             say("行是攻击属性，列是对方属性。高亮为已选队员的属性。数值只表示单一属性对照，不含技能、装备、等级和双属性叠加。",

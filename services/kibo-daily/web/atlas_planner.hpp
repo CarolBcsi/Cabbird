@@ -28,6 +28,16 @@ inline constexpr std::array growth{
     Input{"grade",5,0,9},Input{"rated",0,0,99999999},Input{"apt",1,1,9},
     Input{"step",1,1,9},Input{"gap",0,0,150}
 };
+inline constexpr std::array elements{
+    Input{"mark",1,1,9},Input{"arena",0,0,1},Input{"who",0,0,2},
+    Input{"atk1",0,0,1},Input{"atk2",0,0,1},Input{"atk3",0,0,1},
+    Input{"atk4",0,0,1},Input{"atk5",0,0,1},Input{"atk6",0,0,1},
+    Input{"atk7",0,0,1},Input{"atk8",0,0,1},Input{"atk9",0,0,1},
+    Input{"def1",0,0,1},Input{"def2",0,0,1},Input{"def3",0,0,1},
+    Input{"def4",0,0,1},Input{"def5",0,0,1},Input{"def6",0,0,1},
+    Input{"def7",0,0,1},Input{"def8",0,0,1},Input{"def9",0,0,1},
+    Input{"give",0,0,599999},Input{"spend",0,0,599999},Input{"swap",0,0,1},Input{"matchmode",0,0,2}
+};
 inline constexpr std::array breed{
     Input{"pet",500258,0,999999},Input{"shell",0,0,999999999},Input{"gene",0,0,999999999},
     Input{"star",0,0,20},Input{"family",0,0,100},Input{"extra1",0,0,999999999},Input{"extra2",0,0,999999999},
@@ -89,7 +99,10 @@ inline constexpr std::array experience{
     Input{"xp2",0,0,9999999},Input{"xp1",0,0,9999999}
 };
 inline constexpr std::array points{5000,2000,500,100};
-using Values=std::array<int,24>;
+// Size the scratch space from the form schemas, including submit actions.
+using Values=std::array<int,std::max({budget.size(),capture.size(),rates.size(),growth.size(),
+    breed.size(),elements.size(),hatch.size(),squad.size(),duel.size(),mounts.size(),
+    market.size(),training.size(),experience.size(),production.size(),research.size()})>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="pull") return budget;
@@ -97,6 +110,7 @@ inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="rates") return rates;
     if (mode=="grow") return growth;
     if (mode=="breed") return breed;
+    if (mode=="elements") return elements;
     if (mode=="hatch") return hatch;
     if (mode=="squad") return squad;
     if (mode=="duel") return duel;

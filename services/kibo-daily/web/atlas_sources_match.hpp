@@ -49,6 +49,7 @@ struct Matches {
     std::map<View,const Object*,std::less<>> names;
     std::map<std::pair<View,View>,const Object*> named;
     std::map<std::pair<View,View>,const Link*> glossary;
+    marks::Index elements;
     const Training* study{};
     std::array<const petlab::Source*,6> laboratories{};
     std::array<const Edition*,std::size(odds::topics)> releases{};
@@ -331,6 +332,7 @@ inline void LabSubjects(const Matches& index,View line,View columns,Visitor visi
         if (stop!=View::npos) columns.remove_prefix(stop+1);
     }
 }
+#include "atlas_marks_connect.inc"
 inline void LabIndex(Matches& index) {
     for (auto& link:index.links) {
         if (!link.note || link.site->key!="hohzuki") continue;
@@ -700,6 +702,7 @@ inline void Connect(Directory& d) {
         obj.search=std::to_string(obj.id);
         for (const auto& name:obj.name) if (!name.empty()) obj.search+=" "+SearchText(name);
     }
+    MarkIndex(*result);
     LabIndex(*result);
     CommunityTeams(*result);
     RateIndex(*result);

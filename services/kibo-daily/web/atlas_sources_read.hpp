@@ -197,6 +197,7 @@ inline bool ClassifyFeed(const Feed& feed,Page& page) {
     if (feed.kind!=Kind::Roster && feed.kind!=Kind::Feature) return Classify(site,page);
     page.topic=feed.topic;
     page.language=site.language;
+    if (int tool=MarkTool(feed);tool>=0 && tool<4) page.language=languages[tool];
     if (int tool=PetTool(feed);tool>=0) page.language=tool%3==2?"tw":tool%3==1?"ja":"en";
     if (page.topic.empty()) return false;
     if (feed.kind==Kind::Feature) return page.path==feed.path;

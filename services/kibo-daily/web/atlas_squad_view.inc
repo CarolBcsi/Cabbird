@@ -32,7 +32,7 @@
             "</summary>"+out+"</details>";
     }
     string SquadResults(const CombatBook& b,const CombatFields& v) const {
-        std::set<int> elements,roles,jobs,weapons,used,active;
+        std::set<int> elements,roles,jobs,weapons,used,active,participants;
         std::vector<string> notes;
         auto cards="<div class=draft-party>"s;
         int pairs=0;
@@ -56,7 +56,8 @@
                     "アニマとキャラの職業が異なります。発動条件を確認してください。"));
             bool include=!bench && hasHero && active.insert(hero==199002?199001:hero).second;
             if (include) used.insert(hero);
-            if (include && hasPet) ++pairs;
+            if (include) participants.insert(hero);
+            if (include && hasPet) {++pairs;participants.insert(pet);}
             auto show=[&](int id,const combat::Unit& u) {
                 if (include) {
                     for (int e:u.elements) if (e) elements.insert(e);
@@ -124,7 +125,7 @@
             }
             out+="</dl></details>"+SlotMatches(b,v);
         }
-        return out+Matrix(b,elements,false,v[21],v[23])+"</section>";
+        return out+GroupMarks(participants)+Matrix(b,elements,false,v[21],v[23])+"</section>";
     }
     string SquadPlanner() const {
         const auto& v=f.plan.values;
