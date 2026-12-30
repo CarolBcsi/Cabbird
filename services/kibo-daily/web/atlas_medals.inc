@@ -10,12 +10,7 @@
         return "<span class=\"medal-tag rank"+to_string(grade)+"\">"+Icon(Glyph::Gem)+MedalName(grade)+"</span>";
     }
     string CheckURL(bool ledger,string queryText={},int id=0) const {
-        auto dest=f;
-        dest.book="achieve";dest.entry=0;dest.page=1;dest.reference.clear();dest.atlasPick=0;
-        dest.collection=ledger?"journal":"";dest.q=std::move(queryText);
-        auto href=AtlasUrl(dest,"achieve",0,true);
-        href.replace(href.rfind('#'),string::npos,id?"#honor-"+to_string(id):ledger?"#journal":"#entries");
-        return href;
+        return AchievementUrl(f,ledger,std::move(queryText),id);
     }
     string BadgePlan(int id,const Medal& b) const {
         const auto& volume=data.growth.volumes[0];
@@ -118,13 +113,18 @@
         string out="<section id=journal data-journal=\""+Escape(f.region)+"\"><h2>"+
             say("我的成就清单","我的成就清單","実績チェックリスト")+
             " · "+Realm(f)+"</h2><p class=atlas-meta>"+say(
-            "单击圆点勾选，点名称看条件关联和攻略。勾选只在浏览器内处理。保存按服区分开，关闭保存会删除当前记录页的本地勾选。换账号可选择另一页。",
-            "點圓點勾選，點名稱看條件關聯和攻略。勾選只在瀏覽器內處理。儲存依伺服器分開，關閉儲存會刪除此頁的本機勾選。換帳號可選擇另一頁。",
-            "丸をチェックし、名前から関連情報へ。チェックは端末内だけで処理します。保存は地域別です。オフにすると選択中のシートの保存分を削除します。アカウントごとにシートを変更できます。")+
+            "点圆圈标记完成，点名称看条件和攻略。进度只留在此浏览器。",
+            "點圓圈標記完成，點名稱看條件和攻略。進度只留在此瀏覽器。",
+            "丸で達成を記録し、名前から条件や攻略を確認できます。記録はこのブラウザーのみです。")+
             "</p><div class=ink-settings hidden><label><input type=checkbox autocomplete=off data-save>"+save+"</label><label>"+
             say("记录页","記錄頁","シート")+" <select data-folio>";
         for (int i=1;i<=10;++i) out+="<option value="+to_string(i)+">"+to_string(i)+"</option>";
-        out+="</select></label><span hidden data-ink-error>"+say("本机存储不可用","本機儲存無法使用","保存領域を利用できません")+"</span></div>"+
+        out+="</select></label><small class=folio-help>"+say(
+            "按服区分开保存。多个账号可分用不同记录页。关闭保存会清除这一页的本地记录。",
+            "依伺服器分開儲存。多個帳號可分用不同記錄頁。關閉儲存會清除此頁的本機記錄。",
+            "サーバー別に保存します。複数のアカウントには別のシートを使えます。保存をオフにすると、このシートの保存分が消えます。")+
+            "</small><span hidden data-ink-error>"+say("本机存储不可用","本機儲存無法使用","保存領域を利用できません")+"</span></div>"+
+            "<noscript><p class=atlas-meta>"+say("未启用脚本，勾选仅在本页有效。","未啟用指令碼，勾選僅在本頁有效。","スクリプトが無効のため、チェックはこのページでのみ有効です。")+"</p></noscript>"
             "<details class=\"atlas-skill ink-groups\"><summary>"+say("跳到分组","跳至分組","グループへ")+
             " · "+to_string(count)+"</summary><nav class=atlas-links>"+nav+"</nav></details>";
         auto option=[&](string_view name,const string& title,bool active) {
@@ -132,7 +132,7 @@
                 "><span>"+title+"</span></label>";
         };
         out+="<div class=journal-stack>"+rows+"</section><div class=journal-gauge>"+
-            "<div class=ink-switch>"+option("all",all,true)+option("todo",say("未完成","未完成","未達成"),false)+
+            "<div class=ink-switch role=radiogroup aria-label=\""+say("按完成情况筛选","依完成情況篩選","達成状態で絞り込む")+"\">"+option("all",all,true)+option("todo",say("未完成","未完成","未達成"),false)+
             option("done",say("已完成","已完成","達成済み"),false)+"</div>"+
             "<div class=ink-amount title=\""+say("当前清单勾选","目前清單勾選","表示中のチェック数")+
             "\"><b class=ink-count> / "+Format(marks.size())+say(" 项"," 項"," 件")+

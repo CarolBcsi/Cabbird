@@ -515,6 +515,16 @@ string AtlasTitle(const Words& say) {
     return say("攻略图鉴","攻略圖鑑","攻略図鑑");
 }
 
+string AchievementUrl(const Filter& f,bool ledger,string queryText={},int id=0) {
+    auto dest=f;
+    if (dest.book.empty() && dest.edition.empty()) dest.edition=dest.language;
+    dest.book="achieve";dest.entry=0;dest.page=1;dest.reference.clear();dest.atlasPick=0;
+    dest.collection=ledger?"journal":"";dest.q=std::move(queryText);
+    auto href=AtlasUrl(dest,"achieve",0,true);
+    href.replace(href.rfind('#'),string::npos,id?"#honor-"+to_string(id):ledger?"#journal":"#entries");
+    return href;
+}
+
 string GuideToolUrl(const Filter& f,string_view calc) {
     auto dest=f;
     if (dest.book.empty() && dest.edition.empty()) dest.edition=dest.language;
@@ -1169,9 +1179,9 @@ string NavBar(const Filter& f, bool home, bool news) {
     return out+"<label for=nav-toggle>"+Icon(Glyph::Menu)+"</label></div></div></nav>";
 }
 
-string Masthead(const Filter& f, bool home, bool news = false) {
+string Masthead(const Filter& f, bool home, bool news = false, const string& heading = {}) {
     const Words say{f};
-    const string section = !f.book.empty() ? AtlasTitle(say) : f.notices ? NoticeTitle(say) : news ? BulletinTitle(say) : home ? say("总览","總覽","ホーム") : Scope(f);
+    const string section = !heading.empty() ? Escape(heading) : f.notices ? NoticeTitle(say) : news ? BulletinTitle(say) : home ? say("总览","總覽","ホーム") : Scope(f);
     string out = R"html(<!doctype html>
 <html lang=")html" + f.language + "\" data-theme=\""+(f.theme.empty() ? "auto"s : f.theme)+R"html("><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1235,7 +1245,7 @@ string Masthead(const Filter& f, bool home, bool news = false) {
     }
     const int source=f.notices ? 14 : news ? 0 : f.source;
     const auto name=!f.book.empty() ? AtlasTitle(say) : f.notices ? NoticeTitle(say) : news ? BulletinTitle(say) : TopicTitle(say,source);
-    const auto title=!f.book.empty() ? say("星原图鉴与攻略","星原圖鑑與攻略","星原図鑑と攻略") : f.notices ? say("社区封禁报告","社群封禁報告","アカウント利用停止の集計") :
+    const auto title=!heading.empty() ? section : f.notices ? say("社区封禁报告","社群封禁報告","アカウント利用停止の集計") :
         news ? say("版本动态、活动与开发报告","版本動態、活動與開發報告","アップデート・イベント・開発便り") :
         source==3 || source==-5 || source==9 || IsRewardSource(source) ? Headline(say,source) : Scope(f);
     const auto picture=f.directory ? ChapterPicture(f.book,source) : string{};
@@ -1282,8 +1292,10 @@ string Footer(const Filter& f, bool data) {
             out+="<a id=footer_mini_logo class=footer_mini_logo href=#top aria-label=\""+
                 say("回到顶部","回到頂部","先頭へ")+"\">"+Portrait(f,500023,76,true)+"</a>";
         } else {
+            const auto name=source==3 ? say("野外","野外","野外") : source==-5 ? say("孵化","孵化","孵化") :
+                source==12 ? say("抽卡","抽卡","ガチャ") : say("记忆","記憶","記憶");
             out+="<a class=deal_link href=\""+Url(TopicFilter(f,source))+"\" aria-label=\""+
-                TopicTitle(say,source)+"\">"+Icon(glyph)+"</a>";
+                TopicTitle(say,source)+"\" title=\""+TopicTitle(say,source)+"\">"+Icon(glyph)+"<span>"+name+"</span></a>";
         }
     }
     out+="</div><div id=st-footer>";
@@ -1304,6 +1316,7 @@ string Footer(const Filter& f, bool data) {
     group(say("图鉴与工具","圖鑑與工具","図鑑とツール"));
     item(AtlasUrl(f,"kibo"),say("奇波图鉴","奇波圖鑑","キボ図鑑"));
     item(AtlasUrl(f,"map"),say("互动地图","互動地圖","マップ"));
+    item(AchievementUrl(f,true),say("成就清单","成就清單","実績リスト"));
     item(AtlasUrl(f,"tools"),say("实用工具","實用工具","ツール"));
     item(GuideToolUrl(f,"shops"),say("商店限购","商店限購","購入制限"));
     item(GuideToolUrl(f,"routine"),say("日课与体力","日課與體力","日課と原初の潮"));

@@ -182,10 +182,15 @@
 #include "atlas_orchard_view.inc"
 #include "atlas_tier_view.inc"
 #include "atlas_rating_view.inc"
-    string ToolNav() const {
+    string ToolNav(string& heading) const {
         string tabs,links;
         int index=0;
         const string_view active=f.plan.mode.empty()?"pull":string_view(f.plan.mode);
+        // Use the same localized label for the page heading, tab title and selected action.
+        auto action=[&](const string& url,const string& name,bool checked) {
+            if (checked) heading=name;
+            return Choice(url,name,checked);
+        };
         auto tab=[&](const string& name,bool checked) {
             auto id=to_string(index);
             tabs+="<input type=radio name=tool-section id=kit-tab-"+id+" aria-controls=kit-"+
@@ -199,62 +204,61 @@
                 "><strong>"+name+"</strong><div class=atlas-links>"+actions+"</div></div>";
         };
         group(say("探索","探索","探索"),{"routine","regions","eggrun","runs","mount"},
-            Choice(ToolAddress("routine"),RoutineTitle(),f.plan.mode=="routine")+
-            Choice(ToolAddress("regions"),RegionTitle(),f.plan.mode=="regions")+
-            Choice(MapTarget(),Label("map"),false)+
-            Choice(ToolAddress("eggrun"),WalkTitle(),f.plan.mode=="eggrun")+
-            Choice(ToolAddress("runs"),TideTitle(),f.plan.mode=="runs")+
-            Choice(ToolAddress("mount"),RidingTitle(),f.plan.mode=="mount"));
+            action(ToolAddress("routine"),RoutineTitle(),f.plan.mode=="routine")+
+            action(ToolAddress("regions"),RegionTitle(),f.plan.mode=="regions")+
+            action(MapTarget(),Label("map"),false)+
+            action(ToolAddress("eggrun"),WalkTitle(),f.plan.mode=="eggrun")+
+            action(ToolAddress("runs"),TideTitle(),f.plan.mode=="runs")+
+            action(ToolAddress("mount"),RidingTitle(),f.plan.mode=="mount"));
         group(say("奇波","奇波","キボ"),{"iv","hatch","catch","rates","grow","breed","duel","arena"},
-            Choice(CompanionTab("iv"),VitalTitle(),f.plan.mode=="iv")+
-            Choice(CompanionTab("hatch"),say("孵化试算","孵化試算","孵化の試算"),f.plan.mode=="hatch")+
-            Choice(ToolAddress("catch"),CatchName(),f.plan.mode=="catch")+
-            Choice(ToolAddress("rates"),RatesName(),f.plan.mode=="rates")+
-            Choice(CompanionTab("grow"),GrowTitle(),f.plan.mode=="grow")+
-            Choice(CompanionTab("breed"),BreedTitle(),f.plan.mode=="breed")+
-            Choice(ToolAddress("duel"),DuelName(),f.plan.mode=="duel")+
-            Choice(ToolAddress("arena"),LeagueName(),f.plan.mode=="arena"));
+            action(CompanionTab("iv"),VitalTitle(),f.plan.mode=="iv")+
+            action(CompanionTab("hatch"),say("孵化试算","孵化試算","孵化の試算"),f.plan.mode=="hatch")+
+            action(ToolAddress("catch"),CatchName(),f.plan.mode=="catch")+
+            action(ToolAddress("rates"),RatesName(),f.plan.mode=="rates")+
+            action(CompanionTab("grow"),GrowTitle(),f.plan.mode=="grow")+
+            action(CompanionTab("breed"),BreedTitle(),f.plan.mode=="breed")+
+            action(ToolAddress("duel"),DuelName(),f.plan.mode=="duel")+
+            action(ToolAddress("arena"),LeagueName(),f.plan.mode=="arena"));
         group(say("战斗","戰鬥","戦闘"),{"squad","elements","heal","strike","verify"},
-            Choice(ToolAddress("squad"),SquadName(),f.plan.mode=="squad")+
-            Choice(ToolAddress("elements"),ElementTitle(),f.plan.mode=="elements")+
-            Choice(ToolAddress("heal"),HealTitle(),f.plan.mode=="heal")+
-            Choice(ToolAddress("strike"),StrikeTitle(),f.plan.mode=="strike" && !f.plan.values[encounter::Mode])+
-            Choice(CycleAddress(),CycleTitle(),f.plan.mode=="strike" && f.plan.values[encounter::Mode])+
-            Choice(ToolAddress("verify"),VerifyTitle(),f.plan.mode=="verify"));
+            action(ToolAddress("squad"),SquadName(),f.plan.mode=="squad")+
+            action(ToolAddress("elements"),ElementTitle(),f.plan.mode=="elements")+
+            action(ToolAddress("heal"),HealTitle(),f.plan.mode=="heal")+
+            action(ToolAddress("strike"),StrikeTitle(),f.plan.mode=="strike" && !f.plan.values[encounter::Mode])+
+            action(CycleAddress(),CycleTitle(),f.plan.mode=="strike" && f.plan.values[encounter::Mode])+
+            action(ToolAddress("verify"),VerifyTitle(),f.plan.mode=="verify"));
         group(say("养成","養成","育成"),{"train","xp","soul","fit","weave","particles"},
-            Choice(ToolAddress("train"),TrainName(),f.plan.mode=="train")+
-            Choice(ToolAddress("xp"),ExperienceName(),f.plan.mode=="xp")+
-            Choice(ToolAddress("soul"),SoulName(),f.plan.mode=="soul")+
-            Choice(ToolAddress("fit"),FitTitle(),f.plan.mode=="fit")+
-            Choice(ToolAddress("weave"),WeaveTitle(),f.plan.mode=="weave")+
-            Choice(ToolAddress("particles"),ParticleTitle(),f.plan.mode=="particles")+
-            Choice(AtlasUrl(f,"study"),Label("study"),false));
+            action(ToolAddress("train"),TrainName(),f.plan.mode=="train")+
+            action(ToolAddress("xp"),ExperienceName(),f.plan.mode=="xp")+
+            action(ToolAddress("soul"),SoulName(),f.plan.mode=="soul")+
+            action(ToolAddress("fit"),FitTitle(),f.plan.mode=="fit")+
+            action(ToolAddress("weave"),WeaveTitle(),f.plan.mode=="weave")+
+            action(ToolAddress("particles"),ParticleTitle(),f.plan.mode=="particles")+
+            action(AtlasUrl(f,"study"),Label("study"),false));
         group(say("家园","家園","農園"),{"roster","staff","sell","shops","make","delivery","tech"},
-            Choice(ToolAddress("roster"),FarmTitle(),f.plan.mode=="roster")+
-            Choice(CompanionTab("staff"),StaffTitle(),f.plan.mode=="staff")+
-            Choice(AtlasUrl(f,"work"),Label("work"),false)+
-            Choice(ToolAddress("sell"),SaleTitle(),f.plan.mode=="sell")+
-            Choice(ToolAddress("shops"),ShopTitle(),f.plan.mode=="shops")+
-            Choice(ToolAddress("make"),MakeName(),f.plan.mode=="make")+
-            Choice(ToolAddress("delivery"),DeliveryTitle(),f.plan.mode=="delivery")+
-            Choice(ToolAddress("tech"),ResearchName(),f.plan.mode=="tech"));
+            action(ToolAddress("roster"),FarmTitle(),f.plan.mode=="roster")+
+            action(CompanionTab("staff"),StaffTitle(),f.plan.mode=="staff")+
+            action(AtlasUrl(f,"work"),Label("work"),false)+
+            action(ToolAddress("sell"),SaleTitle(),f.plan.mode=="sell")+
+            action(ToolAddress("shops"),ShopTitle(),f.plan.mode=="shops")+
+            action(ToolAddress("make"),MakeName(),f.plan.mode=="make")+
+            action(ToolAddress("delivery"),DeliveryTitle(),f.plan.mode=="delivery")+
+            action(ToolAddress("tech"),ResearchName(),f.plan.mode=="tech"));
         group(say("观测","觀測","ガチャ"),{"pull","observe","drawlog","start"},
-            Choice(ToolAddress(),say("观测预算","觀測預算","観測の計画"),f.plan.mode=="pull")+
-            Choice(ToolAddress("observe"),ObserveTitle(),f.plan.mode=="observe")+
-            Choice(ToolAddress("drawlog"),ReviewTitle(),f.plan.mode=="drawlog")+
-            Choice(ToolAddress("start"),StartTitle(),f.plan.mode=="start"));
+            action(ToolAddress(),say("观测预算","觀測預算","観測の計画"),active=="pull")+
+            action(ToolAddress("observe"),ObserveTitle(),f.plan.mode=="observe")+
+            action(ToolAddress("drawlog"),ReviewTitle(),f.plan.mode=="drawlog")+
+            action(ToolAddress("start"),StartTitle(),f.plan.mode=="start"));
         group(say("资料","資料","資料"),{"names","rating","tiers","island","device"},
-            Choice(NamesURL(),LookupTitle(),f.plan.mode=="names")+
-            Choice(ToolAddress("rating"),RatingTitle(),f.plan.mode=="rating")+
-            Choice(ToolAddress("tiers"),TierTitle(),f.plan.mode=="tiers")+
-            Choice(ToolAddress("island"),IslandTitle(),f.plan.mode=="island")+
-            Choice(ToolAddress("device"),ClientTitle(),f.plan.mode=="device"));
+            action(NamesURL(),LookupTitle(),f.plan.mode=="names")+
+            action(ToolAddress("rating"),RatingTitle(),f.plan.mode=="rating")+
+            action(ToolAddress("tiers"),TierTitle(),f.plan.mode=="tiers")+
+            action(ToolAddress("island"),IslandTitle(),f.plan.mode=="island")+
+            action(ToolAddress("device"),ClientTitle(),f.plan.mode=="device"));
         index=0;
         tab(say("全部","全部","すべて"),false);
         return "<nav class=tool-nav aria-label=\""+say("按用途找工具","依用途找工具","ツールを探す")+
             "\">"+tabs+"<div id=kit-all>"+links+"</div></nav>";
     }
-    string Tools() const {return ToolNav()+ToolContent();}
     string ToolContent() const {
         if (f.plan.mode=="rating") return RatingDesk();
         if (f.plan.mode=="tiers") return TierDesk();

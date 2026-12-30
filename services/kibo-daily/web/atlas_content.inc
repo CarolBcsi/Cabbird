@@ -10,7 +10,7 @@
         if (f.book=="map") return Explore();
         if (f.book=="codes") return web::codes::Render(data.codes,f.region,language,f.q);
         if (f.book=="sources") return SourceRoom();
-        if (f.book=="tools") return Tools();
+        if (f.book=="tools") return ToolContent();
         if (f.book=="guides") return "<nav class=atlas-links>"+Choice(AtlasUrl(f,"tutorial"),Label("tutorial")+" →",false)+"</nav>"+SourceEntry()+ReadRoom();
         if (f.book=="kibo") return Pets();
         if (f.book=="hero" || f.book=="anima") return Heroes(f.book=="anima");
@@ -49,10 +49,14 @@
     }
 
     string Render() const {
-        auto view=Masthead(f,false)+"<section id=view class=atlas>"+Menu()+"<div id=entries>";
+        auto heading=f.book=="achieve" && f.collection=="journal" ?
+            say("我的成就清单","我的成就清單","実績チェックリスト") : Label(f.book);
+        auto tools=f.book=="tools" ? ToolNav(heading) : string{};
+        auto view=Masthead(f,false,false,heading)+"<section id=view class=atlas>"+Menu()+"<div id=entries>";
         if (f.book!="map" && !Strategy() && (f.entry || !f.reference.empty())) {
             view+=ReturnPath();
         }
+        view+=tools;
         view+=Content()+RelatedSources()+"</div>";
         if (f.book!="guides" && f.book!="sources") view+=Sources();
         return view+"</section>"+ArticleEnd(f,false,false,Neighbors());

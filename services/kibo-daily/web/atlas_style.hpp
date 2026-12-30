@@ -1825,7 +1825,9 @@ R"atlas(
 #post #journal .ink-settings {gap:1em 1.8em;margin:.8em 0}
 #post .ink-settings select {width:auto;padding:.45em 1.2em .45em .65em;border:1px solid var(--rule);border-radius:.6em;background-color:var(--wash);color:inherit;font-size:1em}
 #post .ink-settings [data-ink-error] {color:var(--muted)}
-#post #journal .journal-stack {display:flex;flex-direction:column;counter-reset:medals 0 score 0;overflow:visible}
+#post #journal .journal-stack {display:flex;flex-direction:column;reading-flow:flex-visual;counter-reset:medals 0 score 0;overflow:visible}
+#post #journal .ink-settings .folio-help {flex-basis:100%;color:var(--muted);font-size:.88em;line-height:1.65}
+#post #journal .ink-settings:has([data-ink-error]:not([hidden])) .folio-help,#post #journal .ink-settings label[hidden] {display:none}
 #post .honor-set h3 small {display:inline-block;font-weight:500;font-size:.7em;color:var(--muted);margin-left:.8em}
 #post #journal .honor-line {display:grid;grid-template-columns:3em minmax(0,1fr) max-content;gap:.2em .68em;align-items:center;border-top:1px dashed var(--rule);line-height:1.6;padding:.72em .3em;position:relative;margin:0;transition:background .32s}
 #post #journal .honor-line:target {background:var(--wash);box-shadow:inset 3px 0 var(--accent-ink)}
@@ -1836,7 +1838,7 @@ R"atlas(
 #post #journal .honor-line>div {display:flex;align-items:center;justify-content:flex-end;gap:.75em;font-size:.96em;font-variant-numeric:tabular-nums}
 #post #journal .honor-line>div>span:last-child {min-width:2.2em;text-align:right}
 #post #journal .honor-line>label {width:2.85em;height:2.85em;cursor:pointer;display:grid;place-items:center;position:relative;isolation:isolate}
-#post #journal :is(.ink-settings,.honor-line) input[type=checkbox] {display:inline-block;width:1.34rem;height:1.34rem;opacity:1;visibility:visible;position:static;clip-path:none;cursor:pointer;accent-color:var(--accent-ink);margin:0}
+#post #journal :is(.ink-settings,.honor-line) input[type=checkbox] {display:inline-block;width:1.34rem;height:1.34rem;opacity:1;visibility:inherit;position:static;clip-path:none;cursor:pointer;accent-color:var(--accent-ink);margin:0}
 #post #journal .honor-line input[data-ink] {appearance:none;box-sizing:border-box;min-height:0;min-width:0;padding:0;height:1.36rem;width:1.36rem;display:grid;place-items:center;border:1.5px solid var(--muted);border-radius:50%;background-color:transparent;transition:background-color .2s}
 #post #journal .honor-line input[data-ink]:focus-visible {outline:2px solid var(--accent-ink);outline-offset:3px}
 #post #journal .honor-line input[data-ink]:checked {border-color:var(--accent-ink);background-color:var(--accent-ink);box-shadow:0 3px 9px #26585e19}
@@ -3388,6 +3390,19 @@ R"atlas(
 #body-wrap #post .atlas .star-sources dd>span{display:inline-flex;gap:.25em;flex-wrap:wrap;align-items:center;max-width:100%;min-width:0}
 #body-wrap #post .atlas .star-sources a{min-height:32px;display:inline-flex;align-items:center;gap:.35em;color:var(--accent-ink);font-weight:600}
 #body-wrap #post .atlas .star-sources dd:has(img)>span{width:min(100%,290px);padding:.35em 0}
+)atlas"
+R"atlas(
+/* Keep the four report shortcuts in one row. Their labels also work without icon fonts. */
+#footer #footer_deal { display:grid;grid-template-columns:repeat(2,minmax(0,6.5rem)) 5rem repeat(2,minmax(0,6.5rem));justify-items:center;gap:.35rem;padding:2rem .8rem 1rem }
+#footer #footer_deal .deal_link { margin:0;width:100%;height:auto;min-height:48px;gap:.42rem;border-radius:.75rem;background:transparent;color:var(--efu-fontcolor);font-size:.94rem;font-weight:600 }
+#footer #footer_deal .deal_link .ico { color:inherit;width:1.22rem;height:1.22rem;flex:none }
+#footer #footer_deal .deal_link:is(:hover,:focus-visible) { color:var(--efu-main);background:var(--efu-card-bg);transform:none }
+#footer #footer_deal .footer_mini_logo { margin:0 }
+@media(max-width:768px){
+ #footer #footer_deal { grid-template-columns:repeat(4,minmax(0,5.1rem));padding-top:1.45rem;padding-bottom:.75rem }
+ #footer #footer_deal .deal_link { flex-direction:column;gap:.22rem;line-height:1.45;min-height:60px;font-size:.875rem }
+ #footer #footer_deal #footer_mini_logo { display:none }
+}
 )atlas";
 inline constexpr std::string_view atlasStyle{atlasStyleBytes,sizeof(atlasStyleBytes)-1};
 

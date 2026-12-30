@@ -1590,7 +1590,7 @@ R"css(
 #post-cover.post-cover-aside-img { width:100%; height:100%; object-fit:cover }
 body:is(.wild,.hatch,.articles) #post-cover.post-cover-aside-img { transform-origin:50% 20%; scale:1.39; object-position:50% top }
 #post #pagination.pagination-post { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; position:relative; z-index:auto;
-  width:100%; height:auto; margin:22px auto; background:none; padding:0 }
+  width:100%; height:auto; margin:22px auto; background:none; padding:0; inset:auto; opacity:1; transition:none }
 #post .pagination-post>div { position:relative; overflow:hidden; border-radius:12px; min-width:0; width:100%; height:auto; background:var(--efu-main) }
 #post .pagination-post>div>a { position:relative; display:flex; align-items:center; min-height:140px; padding:20px; text-decoration:none; color:white }
 #post .pagination-post .cover { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; opacity:.44; transition:scale .6s var(--ease) }
@@ -1736,7 +1736,11 @@ R"css(
 #footer #footer_mini_logo img { width:100%; height:100%; object-fit:contain }
 #footer .deal_link .ico { color:var(--efu-card-bg) }
 @media(max-width:650px) {
-  #footer #st-footer { padding:20px; gap:16px; justify-content:flex-start }
+  #footer #st-footer { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); padding:16px; gap:8px 12px; margin-bottom:1.5rem }
+  #footer #st-footer .footer-group { min-width:0 }
+  #footer #st-footer .footer-group .footer-item { display:flex; flex-wrap:wrap; align-items:center; min-height:44px; font-size:clamp(14px,3.65vw,16px); padding:6px; line-height:1.45 }
+  #footer #st-footer .footer-group:last-child { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-column:1/-1; column-gap:12px }
+  #footer #st-footer .footer-group:last-child .footer-title { grid-column:1/-1 }
   #footer #footer-bar { padding-inline:16px }
   #footer-bar .footer-bar-links,#footer-bar .footer-bar-right { justify-content:center; text-align:center }
 }

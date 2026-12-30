@@ -140,7 +140,8 @@
             text+="<section class=rank-person><h3>"+(hero==101006?Choice(AtlasUrl(f,"hero",hero),
                 Photo("https://azurpromiliawiki.net/img/avatar/101006.webp",56)+Escape(TierName(hero)),false):Member(hero))+
                 "</h3><nav class=atlas-links>"+
-                Choice(PlanURL("team",hero),Label("team"),false)+Choice(PlanURL("build",hero),Label("build"),false)+
+                Choice(PlanURL("team",hero),say("配队示例","組隊範例","編成例"),false)+
+                Choice(PlanURL("build",hero),say("配装示例","配裝範例","装備例"),false)+
                 Develop({hero,0,0})+BattleJump(hero);
             if (hero==199001) text+=Choice(AtlasUrl(f,"hero",199002),say("另一形态","另一形態","別形態"),false);
             text+=Choice(RateURL(0,left,right,role,"rank-board"),say("收起","收起","閉じる"),false)+"</nav><dl>";
