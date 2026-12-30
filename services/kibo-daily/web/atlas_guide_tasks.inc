@@ -8,6 +8,7 @@
             {"ale","characters","hero","squad"},
             {"ale","characters/early-game","hero","team"},
             {"ale","damage-formula","strike","fit"},
+            {"ale","damage-formula/verification","verify:3","strike"},
             {"ale","dungeons","stage","strike"},
             {"ale","farm","home","staff"},
             {"ale","farm/kibo-food","food","work"},
@@ -24,6 +25,7 @@
             {"ale","guides/genes","breed","factor"},
             {"ale","guides/stations","staff","@facilities"},
             {"ale","kibos","kibo","map:kibo"},
+            {"ale","kibos/capture/success-rate","verify:1","catch"},
             {"ale","kibos/growth","grow","kibo"},
             {"ale","kibos/riding","mount","@saddles"},
             {"ale","kibos/usage","kibo","roster"},
@@ -36,6 +38,7 @@
             {"ale","progression/characters","train","xp"},
             {"ale","progression/equipment","gear","build"},
             {"ale","progression/spirits","soul","anima"},
+            {"ale","verification/attack-formula","verify:2","strike"},
             {"ale","verification/kr-official-probabilities","observe","pull"},
             {"apcodes","banners","observe","pull"},
             {"apcodes","characters","hero","train"},
@@ -324,6 +327,7 @@
         if (field=="rating") return RatingTitle();
         if (field=="roster") return FarmTitle();
         if (field=="delivery") return DeliveryTitle();
+        if (field=="verify") return VerifyTitle();
         if (field=="names") return LookupTitle();
         if (field=="iv") return VitalTitle();
         if (field=="grow") return GrowTitle();

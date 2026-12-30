@@ -156,6 +156,7 @@
 #include "atlas_regions_view.inc"
 #include "atlas_client_view.inc"
 #include "atlas_island_view.inc"
+#include "atlas_verify_view.inc"
 #include "atlas_delivery_view.inc"
 #include "atlas_orchard_view.inc"
 #include "atlas_tier_view.inc"
@@ -179,6 +180,7 @@
             Choice(ToolAddress("elements"),ElementTitle(),f.plan.mode=="elements")+
             Choice(ToolAddress("squad"),SquadName(),f.plan.mode=="squad")+
             Choice(ToolAddress("soul"),SoulName(),f.plan.mode=="soul")+
+            Choice(ToolAddress("verify"),VerifyTitle(),f.plan.mode=="verify")+
             Choice(ToolAddress("fit"),FitTitle(),f.plan.mode=="fit")+
             Choice(ToolAddress("strike"),StrikeTitle(),f.plan.mode=="strike" && !f.plan.values[encounter::Mode])+
             Choice(CycleAddress(),CycleTitle(),f.plan.mode=="strike" && f.plan.values[encounter::Mode]) +
@@ -206,6 +208,7 @@
         if (f.plan.mode=="tiers") return TierDesk();
         if (f.plan.mode=="roster") return FarmRoster();
         if (f.plan.mode=="delivery") return DeliveryDesk();
+        if (f.plan.mode=="verify") return VerifyDesk();
         if (f.plan.mode=="island") return IslandDesk();
         if (f.plan.mode=="device") return ClientDesk();
         if (f.plan.mode=="regions") return RegionDesk();

@@ -3211,6 +3211,28 @@ R"atlas(
 #post #uses .sale-steps li {border-top:1px solid var(--rule)}
 #post #uses :is(select,label,fieldset) {max-width:100%;min-width:0}
 #post #uses,#post #delivery,#post #pet-use {scroll-margin-top:6rem}
+)atlas"
+R"atlas(
+#post #verify,#post #comparison {scroll-margin-top:6rem;min-width:0;overflow-wrap:anywhere}
+#post #verify form {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr));gap:1.4rem 2rem;padding:1rem 0;align-items:start}
+#post #verify fieldset {border:none;border-top:1px solid var(--rule);padding:1em 0;margin:0;min-width:0}
+#post #verify .compare-card fieldset:first-of-type,#post #verify form .draft-btn {grid-column:1/-1}
+#post #verify fieldset>div {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9em),1fr));gap:.85em}
+#post #verify fieldset legend {padding:0 .8em 0 0;color:var(--accent-ink);font-weight:650}
+#post #verify fieldset label {min-width:0;display:flex;flex-direction:column;justify-content:end;align-items:stretch;gap:.34rem;font-size:.95em}
+#post #verify fieldset .life-check {align-items:center;justify-content:start;flex-direction:row}
+#post #verify fieldset input[type=number],#post #verify select {font-variant-numeric:tabular-nums;min-width:0;width:100%;max-width:100%;height:2.7em}
+#post #verify #comparison .atlas-facts {font-variant-numeric:tabular-nums;margin-bottom:1.2em}
+#post #verify #comparison h4 {font-size:1.05rem;letter-spacing:.06em;color:var(--accent-ink)}
+)atlas"
+R"atlas(
+#post #verify #comparison .atlas-facts>div {grid-template-columns:minmax(11em,34%) minmax(0,1fr);gap:.85rem}
+#post #verify #comparison .atlas-facts dd {font-weight:570;letter-spacing:.018em}
+@media(max-width:620px) {
+ #post #verify #comparison .atlas-facts>div {display:flex;flex-wrap:wrap;justify-content:space-between;gap:.12rem .75rem;padding:.68rem 0;align-items:baseline}
+ #post #verify #comparison .atlas-facts dt {font-size:.93em}
+ #post #verify #comparison .atlas-facts dd {color:var(--accent-ink)}
+}
 )atlas";
 inline constexpr std::string_view atlasStyle{atlasStyleBytes,sizeof(atlasStyleBytes)-1};
 

@@ -382,7 +382,8 @@
     }
 #include "atlas_rotation_view.inc"
     string StrikeDesk() const {
-        auto out="<section id=strike><h2>"+StrikeTitle()+"</h2>";
+        auto out="<section id=strike><h2>"+StrikeTitle()+"</h2><nav class=atlas-links>"+
+            Choice(VerifyURL(2),VerifyTitle(2),false)+Choice(VerifyURL(3),VerifyTitle(3),false)+"</nav>";
         if (!data.encounters || data.encounters->heroes.empty()) return out+"<p>"+say("正在核对角色、敌人和命中数据。","正在核對角色、敵人和命中資料。","キャラ・敵・ヒット情報の確認中です。")+
             "</p>"+Choice(ToolAddress("squad"),SquadName()+" →",false)+"</section>";
         const auto& book=*data.encounters;

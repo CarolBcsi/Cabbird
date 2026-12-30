@@ -180,6 +180,17 @@ inline constexpr std::array farmRoster{
 inline constexpr std::array deliveryPlan{
     Input{"product",0,0,999999999}
 };
+inline constexpr std::array verification{
+    Input{"test",1,1,3},Input{"vary",1,1,3},
+    Input{"cardone",-1,0,10000,true},Input{"weakone",-1,0,10000,true},Input{"starone",-1,0,10000,true},Input{"seenone",-1,0,10000,true},
+    Input{"cardtwo",-1,0,10000,true},Input{"weaktwo",-1,0,10000,true},Input{"startwo",-1,0,10000,true},Input{"seentwo",-1,0,10000,true},
+    Input{"heroone",-1,1,9999999},Input{"soulone",0,0,9999999},Input{"atkone",0,0,100000,true},Input{"plusone",0,0,9999999},Input{"panelone",-1,1,99999999},
+    Input{"herotwo",-1,1,9999999},Input{"soultwo",0,0,9999999},Input{"atktwo",0,0,100000,true},Input{"plustwo",0,0,9999999},Input{"paneltwo",-1,1,99999999},
+    Input{"slevel",-1,1,999},Input{"spower",-1,1,9999999},Input{"sscale",-1,1,1000000,true},Input{"scount",1,1,999},
+    Input{"selem",10000,1,100000,true},Input{"sbonus",10000,1,100000,true},Input{"scrit",10000,1,100000,true},Input{"sbreak",10000,1,100000,true},
+    Input{"sflat",0,0,9999999},Input{"srate",0,0,10000,true},Input{"splus",0,0,9999999},Input{"sobserved",-1,0,999999999},Input{"sdef",-1,0,1000000,true},
+    Input{"negativea",0,0,1},Input{"negativeb",0,0,1}
+};
 inline constexpr std::array islandPlan{
     Input{"part",1,1,15},Input{"subset",0,0,6},Input{"order",0,0,3},
     Input{"before",0,0,999999},Input{"more",1,0,999999}
@@ -242,7 +253,7 @@ inline constexpr std::array points{5000,2000,500,100};
 // Size the scratch space from the form schemas, including submit actions.
 using Values=std::array<int,std::max({budget.size(),observing.size(),capture.size(),rates.size(),growth.size(),
     breed.size(),elements.size(),routinePlan.size(),placement.size(),potential.size(),hatch.size(),squad.size(),duel.size(),contest.size(),names.size(),souls.size(),mounts.size(),
-    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),deliveryPlan.size(),farmRoster.size(),tierPlan.size(),ratingPlan.size(),islandPlan.size(),devices.size(),regions.size(),walks.size(),fitting.size(),strike.size()})>;
+    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),verification.size(),deliveryPlan.size(),farmRoster.size(),tierPlan.size(),ratingPlan.size(),islandPlan.size(),devices.size(),regions.size(),walks.size(),fitting.size(),strike.size()})>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="names") return names;
@@ -250,6 +261,7 @@ inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="tiers") return tierPlan;
     if (mode=="roster") return farmRoster;
     if (mode=="delivery") return deliveryPlan;
+    if (mode=="verify") return verification;
     if (mode=="island") return islandPlan;
     if (mode=="device") return devices;
     if (mode=="regions") return regions;

@@ -352,6 +352,11 @@
             auto site=d.source->site->key;
             string_view langKey;
             auto subject=readings::Subject(*d.source->site,d.source->page->path,langKey);
+            if (site=="ale") {
+                int tab=subject=="kibos/capture/success-rate"?1:subject=="verification/attack-formula"?2:
+                        subject=="damage-formula/verification"?3:0;
+                if (tab) return out+"</p></header>"+AtlasView(TaskFilter("verify:"+to_string(tab)),data).VerifyDesk();
+            }
             if (site=="ale" && subject=="kibos/usage")
                 return out+"</p></header>"+AtlasView(TaskFilter("kibo"),data).PetUses(0);
             if (site=="ale" && subject=="materials/reverse-lookup")

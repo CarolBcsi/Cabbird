@@ -160,7 +160,8 @@
     }
     string CatchPlanner() const {
         auto book=CaptureBook();
-        string out="<section id=capture class=tool-budget><h2>"+CatchName()+"</h2>"+RatesCredit(0);
+        string out="<section id=capture class=tool-budget><h2>"+CatchName()+"</h2>"+RatesCredit(0)+
+            "<nav class=atlas-links>"+Choice(VerifyURL(1),VerifyTitle(1),false)+"</nav>";
         if (!book) return out+"</section>";
         auto v=f.plan.values;
         auto* target=odds::FindTarget(*book,v[0]);
