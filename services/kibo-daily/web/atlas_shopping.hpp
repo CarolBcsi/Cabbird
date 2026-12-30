@@ -20,7 +20,8 @@ struct Slot {
 struct Catalogue {
     int edition{},hour{},weekday{},monthday{};
     Stamp firstSkip{},checked{};
-    Text bundle;
+    Text bundle,bonusPath,bonusName;
+    int bonusStock{};
     std::vector<Batch> daily;
     std::vector<Slot> offers;
 };

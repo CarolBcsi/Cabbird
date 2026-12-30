@@ -33,6 +33,7 @@
     string BuyLinks(string_view path) const {
         if (!data.shops) return {};
         string links;
+        if (data.shops->bonusPath==path) links+=Choice(ShopURL(0),say("每日限时珍藏","每日限時珍藏","日替わり限定枠")+" →",false);
         std::set<int> tiers;
         for (auto& offer:data.shops->offers) {
             if (offer.path!=path && "home/shop-"+to_string(offer.id)!=path) continue;
@@ -52,7 +53,6 @@
     }
     string ShopTabs(const ShopList& shop,int cycle,std::int64_t now) const {
         std::array<int,3> counts{};
-        for (auto& g:shop.daily) counts[0]+=g.count;
         for (auto& o:shop.offers) ++counts[o.cycle];
         auto out="<nav class=shop-tabs aria-label=\""+say("刷新周期","更新週期","更新周期")+"\">";
         for (int i=0;i<3;++i) {
@@ -121,34 +121,14 @@
             out+="<nav class=atlas-links>"+ShopItem(source->page->path,say("家园商店档案","家園商店檔案","ショップの資料"))+"</nav>";
         return out+"</section>";
     }
-    string ShopDays(const ShopList& list,int next) const {
-        auto out="<p>"+say("来源公布了各商店的每日档数。能对上的商品可查购入价，每档可买份数以游戏为准。",
-            "來源公布了各商店的每日檔數。能對上的商品可查購入價，每檔可買份數以遊戲為準。",
-            "日次は店舗ごとの枠数を掲載しています。照合済みの商品の価格を確認できます。購入上限はゲーム内でご確認ください。")+"</p>";
-        for (auto& group:list.daily) {
-            string rows;
-            if (data.matches) for (auto [path,row]:data.matches->byShelfPath) {
-                if (!row || !row->shelf || row->shelf->key!="shops" || !row->note) continue;
-                auto& note=*row->note;
-                if (readings::FactOf(note,"限购周期")!="每日") continue;
-                auto tag=readings::FactOf(note,"店铺");
-                auto match=group.title;
-                for (auto pos=match.find(" · ");pos!=string::npos;pos=match.find(" · ")) match.replace(pos,4,"-");
-                if (tag.empty() || !(match==tag || match.ends_with("-"+string(tag)))) continue;
-                auto price=readings::FactOf(note,"硬币售价");
-                auto unlock=readings::FactOf(note,"解锁等级");
-                auto unit=readings::FactOf(note,"支付资源");
-                rows+="<li>"+ShopItem(path,note.title)+"<small>"+Escape(unlock)+" · "+
-                    (!price.empty() && price!="0"?Escape(price)+" "+Escape(Ink(unit)):
-                     say("兑换条件待核","兌換條件待核","交換条件は未確認"))+"</small></li>";
-            }
-            auto key="day-"+to_string(group.shop);
-            out+="<section class=shop-day><header><h4>"+Escape(Ink(group.title))+" · "+Format(group.count)+
-                say(" 档"," 檔"," 枠")+"</h4>"+ShopChecks(key,next,group.title)+"</header>";
-            if (!rows.empty()) out+="<ul>"+rows+"</ul>";
-            out+="</section>";
-        }
-        return out;
+    string ShopBonus(const ShopList& shop,int next) const {
+        if (shop.bonusPath.empty() || !shop.bonusStock) return {};
+        auto label=ShopItem(shop.bonusPath,shop.bonusName);
+        return "<section class=shop-day id=extra-stock><header><h4>"+
+            say("另查限时珍藏","另查限時珍藏","期間限定")+"</h4>"+ShopChecks("bonus",next,shop.bonusName)+"</header>"+
+            "<p>"+label+" · "+say("每天最多 ","每天最多 ","1 日の上限 ")+Format(shop.bonusStock)+
+            say(" 份。价格和开放条件待核，未并入常规档位。"," 份。價格和開放條件待核，未併入常規檔位。",
+                " 回。価格・開催条件が未確認のため通常枠の集計から除いています。")+"</p></section>";
     }
     string ShopGoods(const ShopList& shop,int cycle,int next) const {
         auto v=f.plan.values;
@@ -231,6 +211,7 @@
         text+="<small class=atlas-meta>"+Credit(say("星原档案室 · 国服公测","星原檔案室 · 國服公測","星原档案室 · 中国版"))+
             " · "+to_string(shop.edition)+" · "+say("余时以打开页面时为准。","餘時以開啟頁面時為準。","残り時間はページを開いた時点の値です。")+"</small>";
         text+=links+TaskSettings(true);
-        text+=cycle?ShopGoods(shop,cycle,next):ShopDays(shop,next);
+        text+=ShopGoods(shop,cycle,next);
+        if (cycle==0) text+=ShopBonus(shop,next);
         return text+"<script defer src=\"/assets/map.js?v="+web::MapRevision()+"\"></script></section>";
     }

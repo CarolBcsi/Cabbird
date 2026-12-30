@@ -14,6 +14,7 @@ using sources::Number;
 constexpr std::size_t MaxBytes=384*1024;
 inline bool ValidFolder(View slug) {
     if (slug.starts_with("items/")) slug.remove_prefix(6);
+    else if (slug.starts_with("food/")) slug.remove_prefix(5);
     else if (slug.starts_with("soulessence/")) slug.remove_prefix(12);
     else return false;
     return !slug.empty() && slug.size()<60 && slug.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-")==slug.npos;
@@ -49,6 +50,8 @@ inline Snapshot Decode(const Json& doc,Stamp checked=0,Text bundle={}) try {
         out->daily.push_back(std::move(day));
     }
     int count[3]{};
+    std::map<Text,int> groups;
+    for (auto& g:out->daily) groups[g.title]=g.count;
     for (auto& row:entries) {
         if (!row.is_array() || row.size()!=10) return {};
         Slot s;
@@ -57,7 +60,7 @@ inline Snapshot Decode(const Json& doc,Stamp checked=0,Text bundle={}) try {
         row.at(4).get_to(s.store);row.at(5).get_to(s.currency);
         s.pack=Range(row.at(6),1000000);s.limit=Range(row.at(7),1000000);
         s.level=Range(row.at(8),1000);s.price=Range(row.at(9));
-        if (s.cycle<1 || s.pack<1 || s.limit<1 || s.level<0 || s.price<1 || !Label(s.name) ||
+        if (s.cycle<0 || s.pack<1 || s.limit<1 || s.level<0 || s.price<1 || !Label(s.name) ||
             !Label(s.store) || !Label(s.currency) || !ValidFolder(s.path) ||
             !(s.key.starts_with("shop:") || s.key.starts_with("mall:"))) return {};
         View key(s.key);
@@ -65,9 +68,18 @@ inline Snapshot Decode(const Json& doc,Stamp checked=0,Text bundle={}) try {
         if (colon==key.npos || !Number(key.substr(5,colon-5))) return {};
         s.id=Number(key.substr(colon+1));
         if (!s.id || !keys.insert(s.id).second) return {};
+        if (s.cycle==0 && --groups[s.store]<0) return {};
         ++count[s.cycle];out->offers.push_back(std::move(s));
     }
-    if (!count[1] || !count[2]) return {};
+    if (!count[1] || !count[2] || !count[0] ||
+        std::any_of(groups.begin(),groups.end(),[](auto& group){return group.second!=0;})) return {};
+    if (doc.contains("bonus")) {
+        auto& bonus=doc.at("bonus");
+        if (!bonus.is_array() || bonus.size()!=3) return {};
+        bonus.at(0).get_to(out->bonusPath);bonus.at(1).get_to(out->bonusName);
+        out->bonusStock=Range(bonus.at(2),1000);
+        if (!ValidFolder(out->bonusPath) || !Label(out->bonusName) || out->bonusStock<=0) return {};
+    }
     return out;
 } catch (const Json::exception&) {return {};}
 
@@ -145,6 +157,97 @@ inline Json Facts(View content) {
     }
 }
 
+// The calendar gives shop IDs and row counts. The progression guide gives
+// individual daily quantities. Require an exact group match before combining.
+inline Text NormalizeStore(View label) {
+    Text out(label);
+    for (auto pos=out.find(" · ");pos!=Text::npos;pos=out.find(" · ")) out.replace(pos,4,"-");
+    return out;
+}
+inline int Unlock(View text) {
+    int value{};
+    while (true) {
+        auto pos=text.find("2004#");
+        if (pos==text.npos) return value;
+        text.remove_prefix(pos+5);
+        auto token=text.substr(0,text.find_first_not_of("0123456789"));
+        value=std::max(value,Number(token));
+    }
+}
+inline bool MergeDay(Json& schedule,const Json& fields) try {
+    const auto& ver=fields.at("sourceVersion").get_ref<const Text&>();
+    if (fields.at("schemaVersion")!="azpr-progression-planner/2" || !ver.starts_with("CN_PC_") ||
+        ver.find("_"+std::to_string(schedule.at("edition").get<int>())+"_NATIVE_CHS")==Text::npos) return false;
+    const auto& rules=fields.at("periodic");
+    const auto& index=fields.at("resources");
+    if (!rules.is_object() || !index.is_object()) return false;
+    std::map<Text,Json> daily;
+    std::map<Text,Text> keys;
+    std::map<Text,int> totals;
+    Json bonus;
+    for (auto& group:schedule.at("groups")) {
+        auto name=group[1].get<Text>();
+        keys.emplace(name,std::to_string(group[0].get<int>()));
+        totals.emplace(name,Range(group[2],3000));
+    }
+    for (auto&& [item,timetable]:rules.items()) {
+        if (!timetable.is_array()) return false;
+        for (auto& line:timetable) {
+            if (line.at("kind")!="shop" || line.at("refreshType")!=4) continue;
+            if (line.at("periodSeconds")!=86400) return false;
+            auto& constraints=line.at("refreshParams");
+            if (constraints!=Json::array({"40000"}) && constraints!=Json::array({"040000"}) &&
+                constraints!=Json::array({"4","0","0"})) return false;
+            auto& record=index.at(item);
+            const auto href=record.at("href").get<Text>();
+            if (!href.starts_with('/') || !ValidFolder(View(href).substr(1))) return false;
+            auto label=line.at("name").get<Text>();
+            auto id=line.at("id").get<Text>();
+            auto& prices=line.at("prices");
+            auto packs=Range(line.at("stock"),1000000),amount=Range(line.at("unitQuantity"),1000000);
+            if (!prices.is_array() || packs<=0 || amount<=0 || Stamp(packs)*amount!=Range(line.at("quantity"))) return false;
+            // Unpriced time-limited stock is independent of the nine public shops.
+            if (id=="mall-goods-20301" && href=="/items/9001" && prices.empty() && label=="限时珍藏") {
+                bonus=Json::array({href.substr(1),record.at("name"),packs});
+                continue;
+            }
+            if (!id.starts_with("goods-")) continue;
+            if (prices.size()!=1 || !Number(View(id).substr(6))) return false;
+            Text group;
+            for (auto& [name,key]:keys) {
+                auto normalized=NormalizeStore(name);
+                if (label==normalized || normalized.ends_with("-"+label)) {
+                    if (!group.empty()) return false;
+                    group=name;
+                }
+            }
+            if (group.empty() || --totals.at(group)<0) return false;
+            auto key="shop:"+keys.at(group)+":"+id.substr(6);
+            auto& rate=prices.at(0);
+            auto level=Unlock(line.value("condition",Text{}));
+            Json entry=Json::array({0,key,href.substr(1),record.at("name"),group,rate.at("name"),
+                amount,packs,level,rate.at("quantity")});
+            if (!daily.emplace(key,std::move(entry)).second) return false;
+        }
+    }
+    if (daily.empty() || std::any_of(totals.begin(),totals.end(),[](const auto& item){return item.second!=0;})) return false;
+    for (auto& [key,row]:daily) schedule["offers"].push_back(std::move(row));
+    if (!bonus.is_null()) schedule["bonus"]=std::move(bonus);
+    return true;
+} catch (const Json::exception&) {return false;}
+inline Text PlannerAddress(View text) {
+    constexpr View key=R"("/content/v2/progression-planner-v2.json.gz":")";
+    auto pos=text.find(key);
+    if (pos==View::npos) return {};
+    text.remove_prefix(pos+key.size());
+    auto hash=text.substr(0,text.find('"'));
+    return sources::shelf::Hex(hash,24)?Text(hash):Text{};
+}
+inline Json Planner(Text& bytes) {
+    if (!sources::shelf::Expand(bytes,8u*1024*1024)) return {};
+    Json data=Json::parse(bytes,nullptr,false);
+    return data.is_discarded()?Json():std::move(data);
+}
 inline Json Read(const std::filesystem::path& file) {
     std::ifstream input(file,std::ios::binary|std::ios::ate);
     if (!input || input.tellg()<1 || input.tellg()>std::streamoff(MaxBytes)) return {};
@@ -190,7 +293,7 @@ struct Fetcher {
     Stamp due{},blocked{};
     int tries{};
     Json model;
-    Text asset;
+    Text asset,plannerHash,manifest;
     template<class Get> Snapshot Poll(const Snapshot& prior,Stamp now,Get&& get) {
         auto pause=[&](const auto& response) {
             if (sources::shelf::Blocked(response)) blocked=due=now+86400;
@@ -201,10 +304,26 @@ struct Fetcher {
         due=now+(Stamp(450)<<tries);
         auto home=get(Text(sources::shelf::origin),840u*1024);
         if (pause(home) || home.code!=200 || home.body.find("data-weekly-purchases=")==Text::npos) return {};
+        auto candidates=sources::shelf::Bundles(home.body);
+        Text hash,registry;
+        for (auto& name:candidates) {
+            if (name==manifest && !plannerHash.empty()) {
+                hash=plannerHash;
+                registry=name;
+                break;
+            }
+            auto reference=get(Text(sources::shelf::origin)+"_next/static/chunks/"+name,1536u*1024);
+            if (pause(reference)) return {};
+            if (reference.code!=200) continue;
+            hash=PlannerAddress(reference.body);
+            if (!hash.empty()) {registry=name;break;}
+        }
+        if (hash.empty()) return {};
         for (auto& id:Assets(home.body)) {
-            if (prior && prior->bundle==id && !model.empty() && asset==id) {
+            if (prior && prior->bundle==id && !model.empty() && asset==id && plannerHash==hash) {
                 auto result=std::make_shared<Catalogue>(*prior);
                 result->checked=now;
+                manifest=registry;
                 tries=0;due=now+6*3600;
                 return result;
             }
@@ -212,10 +331,13 @@ struct Fetcher {
             if (pause(response)) return {};
             if (response.code!=200) continue;
             auto facts=Facts(response.body);
+            if (facts.is_null()) continue;
+            auto raw=get(Text(sources::shelf::origin)+"assets/json/"+hash+".json.gz",8u*1024*1024);
+            if (pause(raw) || raw.code!=200 || !MergeDay(facts,Planner(raw.body))) return {};
             auto candidate=Decode(facts,now,id);
             if (!candidate || (prior && candidate->edition<prior->edition)) continue;
             if (prior && candidate->edition==prior->edition && candidate->offers.size()*4<prior->offers.size()*3) continue;
-            asset=id;
+            asset=id;manifest=registry;plannerHash=hash;
             model=std::move(facts);
             tries=0;due=now+6*3600;
             return candidate;

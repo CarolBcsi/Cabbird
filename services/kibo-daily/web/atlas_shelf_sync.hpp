@@ -7,18 +7,18 @@ constexpr View origin="https://promilia.wiki/";
 constexpr std::size_t expandedLimit=3u*1024*1024;
 // Some CDNs send a .gz file as octet-stream; others set Content-Encoding
 // and curl already decoded it. Limit both paths and require the gzip footer.
-inline bool Expand(Text& body) {
-    if (body.empty() || body.size()>expandedLimit) return false;
+inline bool Expand(Text& body,std::size_t sizeLimit=expandedLimit) {
+    if (body.empty() || body.size()>sizeLimit || sizeLimit>8u*1024*1024) return false;
     if (!body.starts_with("\x1f\x8b")) return body.front()=='{';
     z_stream input{};
     input.next_in=reinterpret_cast<Bytef*>(body.data());
     input.avail_in=static_cast<uInt>(body.size());
-    Text output(expandedLimit+1,'\0');
+    Text output(sizeLimit+1,'\0');
     input.next_out=reinterpret_cast<Bytef*>(output.data());
     input.avail_out=static_cast<uInt>(output.size());
     if (inflateInit2(&input,16+MAX_WBITS)!=Z_OK) return false;
     const auto code=inflate(&input,Z_FINISH);
-    const bool ok=code==Z_STREAM_END && !input.avail_in && input.total_out>0 && input.total_out<=expandedLimit;
+    const bool ok=code==Z_STREAM_END && !input.avail_in && input.total_out>0 && input.total_out<=sizeLimit;
     inflateEnd(&input);
     if (!ok) return false;
     output.resize(input.total_out);
