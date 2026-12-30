@@ -131,6 +131,7 @@
         const auto& v=f.plan.values;
         const auto* b=Battles();
         string out=DraftHeader(false,f.plan.calculated);
+        if (b && f.plan.calculated) out+=StrikeForParty(v);
         if (!b) return out;
         out+="<p>"+say("前三格为出战角色，每人可搭配一只奇波和一个灵子。两个候补位只供比较，可与主位交换。",
             "前三格為出戰角色，每人可搭配一隻奇波和一個靈子。兩個候補位只供比較，可與主位交換。",

@@ -10,6 +10,7 @@
 #include "atlas_sources_match.hpp"
 #include "atlas_panel_read.hpp"
 #include "atlas_korea.hpp"
+#include "atlas_encounter_sync.hpp"
 
 #include <curl/curl.h>
 #include <png.h>
@@ -168,6 +169,7 @@ class Index {
     std::map<std::string_view,std::chrono::steady_clock::time_point> sourceAfter_;
     explore::kr::Bundle korea_;
     Clock::time_point koreaAfter_{},panelAfter_{};
+    encounter::feed::Refresh encounters_;
     std::jthread worker_;
 
     void Read() {
@@ -409,7 +411,7 @@ class Index {
             auto& allowed=sourceAfter_[feed.site];
             // An access limit applies to the entire publisher, including
             // other languages. Do not block unrelated sources in this loop.
-            std::int64_t pause{};
+            std::int64_t pause=feed.site=="hideout"?encounters_.blocked:0;
             if (feed.site=="archive") {
                 pause=std::max({pause,next.panels.pause,prices_.blocked,stock_.blocked});
                 if (next.gallery && next.gallery->resume>Clock::to_time_t(Clock::now())+600)
@@ -584,7 +586,28 @@ class Index {
         return Clock::now()+std::chrono::seconds{9};
     }
 
+    Clock::time_point ReadEncounters(const Directory& before,std::stop_token stop) {
+        using Slow=std::chrono::steady_clock;
+        for (std::size_t i=0;i<before.sources.parts.size();++i)
+            if (sources::feeds[i].site=="hideout" && before.sources.parts[i].retryAfter>Clock::to_time_t(Clock::now()))
+                return Clock::from_time_t(before.sources.parts[i].retryAfter);
+        auto& allowed=sourceAfter_["hideout"];
+        if (Slow::now()<allowed) return Clock::now()+std::chrono::seconds{2};
+        encounters_.Step(Clock::to_time_t(Clock::now()),[&](const auto& url,std::size_t cap,const auto& tag,const auto& date) {
+            if (stop.stop_requested()) return sources::Response{};
+            return Request(url.c_str(),10000,cap,true,tag,date);
+        });
+        allowed=Slow::now()+std::chrono::milliseconds{1800};
+        if (encounters_.unsaved) {
+            if (!encounter::feed::Write(path_,encounters_.live,encounters_.checked,encounters_.blocked))
+                std::cerr<<"Combat reference cache unavailable.\n";
+            else encounters_.unsaved=false;
+        }
+        if (encounters_.failures) std::cerr<<"Combat reference: keeping previous edition.\n";
+        return std::max(Clock::now()+std::chrono::seconds{2},Clock::from_time_t(encounters_.due));
+    }
     void Update(std::stop_token stop) {
+        auto combat=Clock::from_time_t(encounters_.due);
         auto art=Clock::now()+std::chrono::seconds{12};
         auto reading=Clock::from_time_t(sources::Next(current_->sources));
         auto revisions=Clock::now()+std::chrono::minutes{30};
@@ -595,7 +618,7 @@ class Index {
         while (!stop.stop_requested()) {
             auto ready=[&]{return requested_ || newsRequested_ || codesRequested_ || fieldRequested_ || detailsRequested_;};
             if (!ready()) {
-                event_.wait_until(lock,stop,std::min({Clock::from_time_t(prices_.due),art,reading,revisions,next_,newsNext_,codesNext_,atlasDue[0],atlasDue[1]}),ready);
+                event_.wait_until(lock,stop,std::min({Clock::from_time_t(prices_.due),art,combat,reading,revisions,next_,newsNext_,codesNext_,atlasDue[0],atlasDue[1]}),ready);
                 if (stop.stop_requested()) break;
             }
             const auto now=Clock::now();
@@ -613,6 +636,24 @@ class Index {
             Schedule(now,true,true);
             const auto lang=std::size_t(atlasDue[1]<=atlasDue[0]);
             const bool maps=!ready() && now>=atlasDue[lang];
+            if (!ready() && !maps && now>=combat) {
+                auto prior=current_;
+                lock.unlock();
+                try {
+                    combat=ReadEncounters(*prior,stop);
+                    if (encounters_.ready && prior->encounters!=encounters_.ready) {
+                        auto copy=std::make_shared<Directory>(*prior);
+                        copy->encounters=encounters_.ready;
+                        std::lock_guard guard(mutex_);
+                        current_=std::move(copy);
+                    }
+                } catch (...) {
+                    combat=Clock::now()+std::chrono::minutes{15};
+                    std::cerr<<"Combat reference refresh unavailable.\n";
+                }
+                lock.lock();
+                continue;
+            }
             const bool links=!ready() && !maps && now>=reading;
             const bool tables=!ready() && !links && !maps && now>=revisions;
             if (!ready() && !links && !tables && !maps) {
@@ -753,6 +794,7 @@ public:
         if (shared->shops && shared->shops->checked) stock_.due=shared->shops->checked+6*3600;
         if (shared->market) prices_.due=exchange::quotes::Feed::Next(Clock::to_time_t(Clock::now()));
         else shared->market=exchange::quotes::LoadFile("web/market-cn-opening.json",Clock::to_time_t(Clock::now()));
+        if (encounters_.Load(path_,Clock::to_time_t(Clock::now()))) shared->encounters=encounters_.ready;
         sources::LoadFiles(path_,shared->sources,Clock::to_time_t(Clock::now()));
         if (!sources::shelf::Reference(shared->sources,"web/catalogue-cn.jsonl"))
             std::cerr<<"Public guide reference unavailable.\n";

@@ -83,6 +83,7 @@
     }
 #include "atlas_incubator_view.inc"
 #include "atlas_battle_view.inc"
+#include "atlas_strike_view.inc"
 #include "atlas_draft_view.inc"
 #include "atlas_squad_view.inc"
 #include "atlas_duel_view.inc"
@@ -157,6 +158,7 @@
             Choice(CompanionTab("breed"),BreedTitle(),f.plan.mode=="breed")+
             Choice(ToolAddress("elements"),ElementTitle(),f.plan.mode=="elements")+
             Choice(ToolAddress("squad"),SquadName(),f.plan.mode=="squad")+
+            Choice(ToolAddress("strike"),StrikeTitle(),f.plan.mode=="strike")+
             Choice(ToolAddress("train"),TrainName(),f.plan.mode=="train")+
             Choice(ToolAddress("xp"),ExperienceName(),f.plan.mode=="xp")+
             Choice(ToolAddress("make"),MakeName(),f.plan.mode=="make")+
@@ -169,6 +171,7 @@
             Choice(AtlasUrl(f,"work"),Label("work"),false)+"</nav>";
     }
     string Tools() const {
+        if (f.plan.mode=="strike") return ToolNav()+StrikeDesk();
         if (f.plan.mode=="routine") return ToolNav()+RoutineDesk();
         if (f.plan.mode=="staff") return ToolNav()+StationDesk();
         if (f.plan.mode=="iv") return ToolNav()+VitalDesk();

@@ -7,6 +7,7 @@
 #include "atlas_explore.hpp"
 #include "atlas_tactics.hpp"
 #include "atlas_battle.hpp"
+#include "atlas_encounter.hpp"
 #include "atlas_fieldbook.hpp"
 #include "atlas_journey.hpp"
 #include "atlas_shopping.hpp"
@@ -93,6 +94,7 @@ struct Directory {
     life::Editions lifeGuide;
     std::shared_ptr<const handbook::Gallery> gallery;
     std::shared_ptr<const sources::Matches> matches;
+    encounter::Edition encounters;
     library::Book library;
     growth::Book growth;
     world::Book world;

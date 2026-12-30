@@ -2619,6 +2619,62 @@ R"atlas(
  #post #stockroom .bin-search:not([hidden]){top:3.85rem}
  #post #stockroom .joint-options select{padding-inline:.45rem}
 }
+)atlas"
+R"atlas(
+/* Skill inspection follows the active party, with a compact per-hit ledger. */
+#strike{container:duel-sheet/inline-size;font-variant-numeric:tabular-nums}
+#post #strike,#post #strike :is(#result,#outfit,#move-list,.strike-move){scroll-margin-top:6rem}
+#post #strike :is(.strike-actor,.strike-target header,#move-list header){display:flex;gap:.45rem 1.2rem;align-items:center;flex-wrap:wrap}
+#post #strike :is(.strike-target header,#move-list header){justify-content:space-between}
+#post #strike .strike-actor{padding-block:1rem;border-block-end:1px solid var(--rule);background:linear-gradient(100deg,var(--wash),transparent)}
+#post #strike .strike-actor .teammate{display:flex;align-items:center;gap:.75rem;font-size:1.2em}
+#post #strike .teammate img{margin:0;object-fit:contain;width:3.7rem;height:3.7rem}
+#post #strike .strike-actor>div{display:grid}
+#post #strike .strike-actor>div span,.strike-target header span{color:var(--efu-secondtext);font-size:.9em}
+#post #strike :is(.strike-stats,.hit-line dl){display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.9em;margin:1.15em 0;padding:0;line-height:1.5}
+#post #strike :is(.strike-stats,.hit-line dl)>div{display:block;min-width:0;border:none;padding:0}
+#post #strike :is(.strike-stats,.hit-line dl) dt{color:var(--efu-secondtext);font-size:.86em;font-weight:500}
+#post #strike :is(.strike-stats,.hit-line dl) dd{margin:0;font-weight:620;font-size:1.1em}
+#post #strike .strike-stats dd small{font-size:.8em;color:var(--accent-ink)}
+#post #strike .strike-target{border-block:1px solid var(--rule);margin-top:1.25rem;padding-top:.91rem}
+#post #strike :is(.strike-target header,#move-list header) :is(h3,h4){margin:0}
+#post #strike #move-list{margin-block:2.3rem}
+#post #strike details{margin:0;border:0;border-bottom:1px solid var(--rule);background:none;padding:0;border-radius:0}
+#post #strike summary{font-weight:600;padding:.88em .1em;cursor:pointer;line-height:1.5;min-height:44px}
+#post #strike .strike-move summary{display:grid;gap:.55rem;grid-template-columns:minmax(0,1fr) minmax(0,.54fr) 1rem;align-items:center}
+#post #strike .strike-move summary:after{grid-column:3;margin:0;position:static}
+#post #strike .strike-move summary b{text-align:right;font-size:1.16em;color:var(--accent-ink)}
+#post #strike .strike-move summary small{font-size:.82rem;display:block;color:var(--efu-secondtext);font-weight:450}
+#post #strike .strike-move:is([open],:target) summary,#post #strike summary:is(:focus-visible,:hover){background:var(--wash);color:var(--accent-ink)}
+#post #strike .strike-move table{display:table;table-layout:fixed;width:100%;margin:1em 0;background:none;border:0;font-size:.95em}
+#post #strike .strike-move table :is(th,td){padding:.58em .28em;border:none;border-bottom:1px solid var(--rule);text-align:right;line-height:1.42;background:none;color:inherit}
+#post #strike .strike-move table th:first-child{text-align:left}
+#post #strike .strike-move table :is(thead tr,tr){background:none}
+#post #strike .strike-move table tr.chosen{color:var(--accent-ink);background:var(--wash);font-weight:650}
+#post #strike .hit-line{margin:1em 0;padding:.7em .6em;border-inline-start:2px solid var(--accent-ink)}
+#post #strike .hit-line dl{gap:.7em;font-size:.9em}
+#post #strike .strike-form{display:block;padding:0;background:none;margin:1.5rem 0}
+#post #strike fieldset{padding:.8rem 0;margin:.8rem 0;border:0;border-top:1px solid var(--rule);min-width:0}
+#post #strike legend{font-weight:650;color:var(--accent-ink);padding-right:1em}
+#post #strike .strike-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:end;gap:.8em 1em;margin-bottom:1em}
+#post #strike label{display:grid;min-width:0;gap:.35em;font-size:.9em;font-weight:550}
+#post #strike .strike-fx label{grid-template-columns:minmax(0,1fr) 5em;margin:1em 0;align-items:center}
+#post #strike .strike-fx label small{display:block;font-weight:420;font-size:.94em}
+#post #strike .strike-controls.gear-row{grid-template-columns:minmax(0,3fr) repeat(2,minmax(0,1fr))}
+#post #strike :is(input,select){font-size:1rem;width:100%;margin:0;box-sizing:border-box;min-width:0;min-height:44px;padding-inline:.58em}
+#post #strike .draft-btn{display:flex;gap:.5em 1.2em;align-items:center;flex-wrap:wrap;margin-block:1rem}
+@container duel-sheet (max-width:680px){
+ #post #strike :is(.strike-stats,.hit-line dl,.strike-controls,.strike-controls.gear-row){grid-template-columns:repeat(2,minmax(0,1fr))}
+ #post #strike .strike-controls.gear-row label:first-child,#post #strike fieldset:nth-of-type(2) .strike-controls label:nth-child(-n+2){grid-column:1/-1}
+ #post #strike .strike-move table{font-size:.86em}
+ #post #strike .strike-move summary{font-size:.96em}
+}
+@media(prefers-reduced-motion:no-preference){
+ #post #strike .strike-move summary{transition:background .25s,color .25s}
+ #post #strike .strike-move[open]>section{animation:bin-shift .35s ease-out}
+ #post #strike .teammate img{transition:transform .3s ease-in-out}
+ #post #strike .teammate:is(:hover,:focus-visible) img{transform:translateY(-3px) rotate(-4deg)}
+}
 )atlas";
 
 } // namespace kibo::web

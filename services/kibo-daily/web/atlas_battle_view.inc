@@ -119,6 +119,7 @@
         int kind=pet?1:book->spirits.contains(id)?2:0;
         plan[kind]=id;
         string out=Choice(DraftURL("squad",plan),SquadName()+" →",false)+MemberMarks(id);
+        if (!pet) out+=StrikeLink(kind==2?"anima":"hero",id);
         if (pet) {
             auto arena=toolbox::Initial(toolbox::duel);arena[0]=id;
             out+=Choice(DraftURL("duel",arena),DuelName()+" · "+to_string(Fee(id,book->pets.at(id)))+

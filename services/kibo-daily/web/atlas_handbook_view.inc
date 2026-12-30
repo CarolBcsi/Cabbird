@@ -234,6 +234,7 @@
         }
         if (!alternatives.empty()) out+="<h3>"+say("同名敌人","同名敵人","同名の敵")+
             "</h3><nav class=atlas-links>"+alternatives+"</nav>";
+        if (auto trial=StrikeLink("enemy",id);!trial.empty()) out+="<nav class=atlas-links>"+trial+"</nav>";
         out+=JourneyRelations("enemy",id);
         if (species) out+=JourneyRelations("kibo",species);
         return out+HandbookNote(!ManualImage("enemy",id).empty());

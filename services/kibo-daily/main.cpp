@@ -497,6 +497,16 @@ int Run() {
             const auto fields=web::planner::Fields(plan.mode);
             if (fields.empty() || fields.size()>plan.values.size() || params.count("calc")>1) throw InvalidRequest{};
             params.erase("calc");
+            if (plan.mode=="strike") {
+                for (auto it=params.begin();it!=params.end();) {
+                    const auto& [key,text]=*it;
+                    if (key=="fxkey" || !key.starts_with("fx")) {++it;continue;}
+                    int id=ParseNumber(key.substr(2),101,9999);
+                    if (key!="fx"+std::to_string(id) || params.count(key)!=1 || plan.stock.size()>=64) throw InvalidRequest{};
+                    plan.stock.emplace(id,ParseNumber(text,0,99));
+                    it=params.erase(it);
+                }
+            }
             if (plan.mode=="sell") {
                 for (auto it=params.begin();it!=params.end();) {
                     const auto& [key,text]=*it;

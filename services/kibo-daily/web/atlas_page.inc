@@ -6,6 +6,7 @@ namespace strategy=web::tactics;
 namespace readings=web::sources;
 namespace maps=web::explore;
 namespace combat=web::battle;
+namespace encounter=web::encounter;
 namespace toolbox=web::planner;
 namespace journey=web::journey;
 namespace exchange=web::exchange;
