@@ -50,7 +50,38 @@ struct ConsensusValue {
     Text value;
     std::size_t agreed{},families{};
 };
+// Names stay attached to one catalogue ID and one publication language.
+// Repeated sitemap paths on the same site do not add spelling votes.
+struct Spelling {
+    View name;
+    Text term;
+    unsigned language{};
+    std::vector<View> credits;
+    bool catalogue{};
+};
+using WordList=std::vector<Spelling>;
+inline Text Phrase(View value) {
+    auto folded=SearchText(value);
+    std::erase_if(folded,[](char c){return c==' ' || c=='.' || c=='\'' || c=='#';});
+    return folded;
+}
+inline bool WordLanguage(View v,unsigned lang) {
+    if (v.empty() || v.size()>192 || v.starts_with("#") || v.find_first_of("<>\\\n\r")!=v.npos ||
+        v.find("://")!=v.npos || v.find("(日本語)")!=v.npos || v.find("（日本語）")!=v.npos ||
+        v.ends_with("(CN)") || v.ends_with("(English)")) return false;
+    // An English page can show a Japanese fallback name. Keep the actual
+    // English spellings, never count the fallback as a translation.
+    if (lang>=3) {
+        bool letters=false;
+        for (unsigned char c:v) {
+            if (lang==4?(c>=0xea && c<=0xed):((c>='a' && c<='z') || (c>='A' && c<='Z'))) letters=true;
+        }
+        if (!letters) return false;
+    }
+    return true;
+}
 struct Matches {
+    std::map<Entity,WordList> words;
     std::map<std::pair<Entity,View>,ConsensusValue> consensus;
     const ConsensusValue* Decision(View book,int id,View key) const {
         auto it=consensus.find({{book,id},key});
@@ -649,6 +680,46 @@ inline void JoinAnima(Directory& d,const Matches& m) {
     }
     d.encounters=std::move(book);
 }
+inline void NameIndex(Matches& m) {
+    for (auto& [key,obj]:m.objects) {
+        WordList terms;
+        auto put=[&](View label,unsigned lang,View credit) {
+            if (!WordLanguage(label,lang) || (label.size()<=10 && Number(label)==key.second)) return;
+            // Some editions reuse the base locale when a title has no translation.
+            // Retain shared names when the two catalogue fields really agree.
+            if (lang<3 && !credit.empty() && !obj.name[lang].empty() && label!=obj.name[lang] &&
+                (label==obj.name[0] || label==obj.name[1] || label==obj.name[2])) return;
+            auto comparable=Phrase(label);
+            if (comparable.empty()) return;
+            auto it=std::find_if(terms.begin(),terms.end(),[&](auto& word){
+                return word.language==lang && word.term==comparable;
+            });
+            if (it==terms.end()) {
+                terms.push_back({label,std::move(comparable),lang,{},credit.empty()});
+                it=std::prev(terms.end());
+            }
+            if (!credit.empty() && std::find(it->credits.begin(),it->credits.end(),credit)==it->credits.end())
+                it->credits.push_back(credit);
+        };
+        for (unsigned i=0;i<4;++i) put(obj.name[i],i,{});
+        for (auto i:obj.articles) {
+            auto& link=m.links[i];
+            if (!link.note || link.historical || link.object!=&obj || (link.site->key=="ale" && link.page->path.find("/progression/spirits/")!=View::npos))
+                continue;
+            if (link.page->topic!=obj.book && link.site->key!="archive") continue;
+            auto language=link.page->language;
+            for (unsigned lang=0;lang<std::size(languages);++lang)
+                if (language==languages[lang]) put(link.note->title,lang,link.site->name);
+        }
+        if (terms.empty()) continue;
+        std::stable_sort(terms.begin(),terms.end(),[](const Spelling& a,const Spelling& b) {
+            if (a.language!=b.language) return a.language<b.language;
+            if (a.credits.size()!=b.credits.size()) return a.credits.size()>b.credits.size();
+            return a.catalogue && !b.catalogue;
+        });
+        m.words.emplace(key,std::move(terms));
+    }
+}
 inline void Connect(Directory& d) {
     auto result=std::make_shared<Matches>();
     result->sources=d.sources;
@@ -971,6 +1042,7 @@ inline void Connect(Directory& d) {
     LabIndex(*result);
     CommunityTeams(*result);
     TableIndex(*result,d);
+    NameIndex(*result);
     JoinAnima(d,*result);
     RateIndex(*result);
     d.matches=std::move(result);

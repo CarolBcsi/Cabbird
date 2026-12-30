@@ -150,8 +150,10 @@
 #include "atlas_observation_view.inc"
 #include "atlas_contest_view.inc"
 #include "atlas_soul_view.inc"
+#include "atlas_names_view.inc"
     string ToolNav() const {
         return "<nav class=\"atlas-links tool-nav\">"+
+            Choice(NamesURL(),LookupTitle(),f.plan.mode=="names")+
             Choice(ToolAddress("routine"),RoutineTitle(),f.plan.mode=="routine")+
             Choice(CompanionTab("staff"),StaffTitle(),f.plan.mode=="staff")+
             Choice(CompanionTab("iv"),VitalTitle(),f.plan.mode=="iv")+
@@ -180,28 +182,30 @@
             Choice(MapTarget(),Label("map"),false)+Choice(AtlasUrl(f,"study"),Label("study"),false)+
             Choice(AtlasUrl(f,"work"),Label("work"),false)+"</nav>";
     }
-    string Tools() const {
-        if (f.plan.mode=="observe") return ToolNav()+ObserveDesk();
-        if (f.plan.mode=="drawlog") return ToolNav()+ReviewDesk();
-        if (f.plan.mode=="strike") return ToolNav()+StrikeDesk();
-        if (f.plan.mode=="routine") return ToolNav()+RoutineDesk();
-        if (f.plan.mode=="staff") return ToolNav()+StationDesk();
-        if (f.plan.mode=="iv") return ToolNav()+VitalDesk();
-        if (f.plan.mode=="grow") return ToolNav()+GrowthDesk();
-        if (f.plan.mode=="breed") return ToolNav()+BreedingDesk();
-        if (f.plan.mode=="catch") return ToolNav()+CatchPlanner();
-        if (f.plan.mode=="rates") return ToolNav()+RatesPlanner();
-        if (f.plan.mode=="elements") return ToolNav()+ElementDesk();
-        if (f.plan.mode=="squad") return ToolNav()+SquadPlanner();
-        if (f.plan.mode=="train") return ToolNav()+Catchup();
-        if (f.plan.mode=="xp") return ToolNav()+CrystalEstimate();
-        if (f.plan.mode=="make") return ToolNav()+ProductionPlan();
-        if (f.plan.mode=="tech") return ToolNav()+TechPlan();
-        if (f.plan.mode=="duel") return ToolNav()+DuelPlanner();
-        if (f.plan.mode=="arena") return ToolNav()+LeagueDesk();
-        if (f.plan.mode=="soul") return ToolNav()+SoulDesk();
-        if (f.plan.mode=="mount") return ToolNav()+Riding();
-        if (f.plan.mode=="shops") return ToolNav()+ShopDesk();
-        if (f.plan.mode=="sell") return ToolNav()+SalePlanner();
-        return ToolNav()+(f.plan.mode=="hatch"?HatchPlanner():PullBudget());
+    string Tools() const {return ToolNav()+ToolContent();}
+    string ToolContent() const {
+        if (f.plan.mode=="names") return NamesDesk();
+        if (f.plan.mode=="observe") return ObserveDesk();
+        if (f.plan.mode=="drawlog") return ReviewDesk();
+        if (f.plan.mode=="strike") return StrikeDesk();
+        if (f.plan.mode=="routine") return RoutineDesk();
+        if (f.plan.mode=="staff") return StationDesk();
+        if (f.plan.mode=="iv") return VitalDesk();
+        if (f.plan.mode=="grow") return GrowthDesk();
+        if (f.plan.mode=="breed") return BreedingDesk();
+        if (f.plan.mode=="catch") return CatchPlanner();
+        if (f.plan.mode=="rates") return RatesPlanner();
+        if (f.plan.mode=="elements") return ElementDesk();
+        if (f.plan.mode=="squad") return SquadPlanner();
+        if (f.plan.mode=="train") return Catchup();
+        if (f.plan.mode=="xp") return CrystalEstimate();
+        if (f.plan.mode=="make") return ProductionPlan();
+        if (f.plan.mode=="tech") return TechPlan();
+        if (f.plan.mode=="duel") return DuelPlanner();
+        if (f.plan.mode=="arena") return LeagueDesk();
+        if (f.plan.mode=="soul") return SoulDesk();
+        if (f.plan.mode=="mount") return Riding();
+        if (f.plan.mode=="shops") return ShopDesk();
+        if (f.plan.mode=="sell") return SalePlanner();
+        return (f.plan.mode=="hatch"?HatchPlanner():PullBudget());
     }

@@ -205,6 +205,7 @@ struct AtlasView {
         }
         out+="</form><div class=search-tray>";
         if (f.book!="all" && !f.entry && f.reference.empty()) out+=LookupButton();
+        if (!f.q.empty() && !f.entry && f.reference.empty()) out+=Choice(NamesURL({},0,f.q),LookupTitle()+" →",false);
         return out+EditionNote()+"</div>"+IdeaList()+Finder();
     }
     string Sources(bool main=false) const {

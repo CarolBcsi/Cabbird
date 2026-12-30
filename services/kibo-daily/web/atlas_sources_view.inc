@@ -701,6 +701,7 @@
         }
         if (!link.chapterTitle.empty()) return Escape(link.chapterTitle);
         if (link.guide) return Escape(link.guide->title);
+        if (auto* route=GuideTask(link)) return TaskHeading(route->first)+" · "+TaskHeading(route->second);
         if (link.note) return Escape(link.note->title);
         string_view unused;
         auto subject=readings::Subject(*link.site,link.page->path,unused);

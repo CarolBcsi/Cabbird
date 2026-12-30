@@ -186,6 +186,7 @@
             target.reference=key;
         }
     }
+#include "atlas_guide_tasks.inc"
     string DocumentPage() const {
         // Bookmarked test records resolve inside this guide. Never forward
         // a test figure or a publisher's article into the current page.
@@ -424,6 +425,8 @@
                 return out+"</p>"+TaiwanGuide(*article,record)+"</header>";
         if (d.source && !d.source->shelf && d.source->manual.first!=web::life::Count && LifeBook() && LifeBook()->Find(d.source->manual))
             return out+"</p>"+LifeDetails(d.source->manual,true)+"</header>";
+        if (d.source) if (auto* route=GuideTask(*d.source))
+            return out+"</p></header>"+NativeTask(*route);
         out+="</p><h2>"+d.title+"</h2>";
         if (d.source && (d.source->guide || chapter || strikeLink)) {
             auto jump=AtlasUrl(tools,tools.book,tools.entry,true);

@@ -43,6 +43,8 @@
         if (!list.q.empty()) name+=" · "+Escape(list.q);
         auto out="<nav class=atlas-return>"+Choice(url,"← "+name,false);
         if (!list.q.empty() || list.book=="all") out+=Choice(AtlasUrl(f,f.book),Label(f.book),false);
+        if (f.entry && data.matches && data.matches->words.contains({f.book,f.entry}))
+            out+=Choice(NamesURL(f.book,f.entry),LookupTitle(),false);
         return out+LookupButton()+"</nav>";
     }
 

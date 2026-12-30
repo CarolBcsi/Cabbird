@@ -2858,6 +2858,32 @@ R"atlas(
 @media(prefers-reduced-motion:no-preference){#soul-result:target .soul-numbers b{display:inline-block;animation:soulReveal .5s cubic-bezier(.22,.61,.36,1) both}
 .soul-numbers>div:nth-child(2) b{animation-delay:.06s!important}.soul-numbers>div:nth-child(3) b{animation-delay:.12s!important}.soul-numbers>div:nth-child(4) b{animation-delay:.18s!important}
 @keyframes soulReveal{from{opacity:.4;transform:translateY(.32em)}to{opacity:1;transform:none}}}
+)atlas"
+R"atlas(
+.name-list{display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(min(100%,315px),1fr));align-items:start}
+.name-strip{padding:clamp(12px,2vw,21px);border-top:2px solid var(--accent-ink);background:linear-gradient(150deg,var(--wash),transparent 85%);min-width:0;overflow-wrap:anywhere;transition:box-shadow .25s ease}
+.name-strip header,.name-strip header a{display:flex;align-items:center;gap:12px}
+.name-strip header small{display:block;font-size:.8rem;font-weight:500;color:var(--muted);margin-top:3px}
+.name-strip header a:hover b{color:var(--accent-ink);text-decoration:underline;text-underline-offset:5px}
+.name-strip header img{max-width:52px;object-fit:contain}
+.report-data .atlas .name-strip dl>div{display:grid;grid-template-columns:minmax(4.55rem,auto) 1fr;gap:12px;align-items:baseline;padding:7px 0;border-bottom:1px solid var(--line)}
+.report-data .atlas .name-strip dt{font-size:.76rem;font-weight:600;color:var(--muted)}
+.report-data .atlas .name-strip dd{margin:0;min-width:0;font-size:.93rem}
+.name-strip dd span{color:var(--muted);opacity:.65}
+.name-strip mark{color:inherit;background:linear-gradient(transparent 61%,color-mix(in srgb,var(--accent-ink) 23%,transparent) 61%);font-weight:700}
+.name-strip details{margin:12px 0;font-size:.79rem;line-height:1.65}
+.name-strip summary{cursor:pointer;font-weight:600}
+.name-strip ul{padding-inline-start:18px}
+.name-strip li{margin:6px 0}
+#spellings{scroll-margin-top:90px}
+#body-wrap #post .atlas form.tool-form.name-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.8rem 1rem;align-items:end}
+#body-wrap #post .atlas form.name-fields>:is(label:first-of-type,div){grid-column:1/-1}
+.report-data .atlas .name-fields>div{grid-column:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.soul-xp{text-wrap:balance}
+@media(hover:hover){.name-strip:hover{box-shadow:0 8px 21px #38546d14}}
+@media(prefers-reduced-motion:no-preference){#spellings:target .name-strip dl>div{animation:soulReveal .31s ease-out backwards}
+#spellings:target .name-strip dl>div:nth-child(2){animation-delay:.04s}#spellings:target .name-strip dl>div:nth-child(3){animation-delay:.08s}}
+@media(max-width:360px){#body-wrap #post .atlas form.tool-form.name-fields{column-gap:.5rem}}
 )atlas";
 
 } // namespace kibo::web
