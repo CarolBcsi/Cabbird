@@ -6,6 +6,7 @@
 #include <zlib.h>
 
 #include "store.hpp"
+#include "peers.hpp"
 #include "web/http.hpp"
 #include "web/atlas_exchange.hpp"
 #include "web/atlas_strike_model.hpp"
@@ -901,6 +902,15 @@ int Run() {
     });
     for (auto path : {"/", "/wild", "/hatch", "/draws", "/memory", "/news"}) server.Get(path, dashboard);
     server.Get("/v2/stats", dashboard);
+    server.Get("/v2/peers", [&](const Request& req,Response& res) {
+        const auto f=peers::Selection(req.params);
+        auto stats=store.Read(f);
+#ifdef KIBO_WITH_GUIDES
+        if (!f.species && directory) stats.filter.directory=directory->ForPage();
+#endif
+        res.set_header("Cache-Control","public, max-age="+std::to_string(store.CacheDuration(f.region).count()));
+        web::Report(req,res,true,peers::Describe(stats),"application/json; charset=utf-8");
+    });
     return server.listen(host, port) ? 0 : 1;
 }
 
