@@ -384,7 +384,10 @@
                 auto dest=f;dest.book="tools";dest.reference.clear();dest.q.clear();dest.plan={};dest.plan.mode="rating";
                 dest.plan.values=toolbox::Initial(toolbox::ratingPlan);dest.plan.calculated=true;
                 dest.plan.values[0]=board;dest.plan.values[1]=board==8?9:8;
-                return out+"</p></header>"+AtlasView(dest,data).RatingDesk();
+                // The incoming source page targets a specific character.
+                // Resolve the shared ID first; RatingDesk checks membership.
+                dest.plan.values[2]=readings::Number(f.within);
+                return out+"</p></header>"+AtlasView(dest,data).RatingDesk(true);
             }
         }
         if (d.source && d.source->site->key=="piglife") {

@@ -556,7 +556,7 @@
 #include "atlas_lab_view.inc"
     string CommunityPreview(string_view book,int id) const {
         const auto* obj=data.matches ? data.matches->Get(book,id) : nullptr;
-        if (!obj || obj->articles.empty()) return Empty();
+        if (!obj || obj->articles.empty()) return PendingRecord(book,id);
         auto* page=Preferred(*obj,"wiki");
         string photo;
         if (page && id==101006 && book=="hero") photo="<figure class=atlas-media>"+

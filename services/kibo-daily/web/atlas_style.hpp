@@ -3081,6 +3081,9 @@ R"atlas(
 )atlas"
 R"atlas(
 #rating,#rank-board{scroll-margin-top:5rem}
+#post #rating #sheet-match{scroll-margin-top:1rem}
+#body-wrap #post .atlas .atlas-nav .shelf a:after{inset-inline:.5em;transform-origin:center}
+#body-wrap #post .atlas .pending-record a{display:inline-flex;align-items:center;min-height:44px;color:var(--accent-ink);font-weight:600}
 #body-wrap #post #rating .tool-form>div:first-of-type{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(17rem,100%),1fr));gap:.55em 1em}
 #post #rating .tool-form>div:last-child{margin-top:.65em}
 #post #rating .tool-form select{max-width:100%;text-overflow:ellipsis}

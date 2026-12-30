@@ -28,7 +28,10 @@
         }
         const auto& sheet=Sheet(which)[k];
         string lead=f.book=="all" ? ""s : SheetMenu(k,which);
-        if (!sheet) return f.book=="all" ? ""s : lead+Empty();
+        if (!sheet) {
+            if (f.book=="all") return {};
+            return lead+(k==library::Egg && f.entry ? PendingRecord("egg",f.entry):Empty());
+        }
         const bool fromGuide=which=="guide";
         const bool guideJP=lang==2;
         if (f.entry || !f.reference.empty()) {
@@ -38,7 +41,7 @@
                 auto note=sheet->notes.find(f.reference);
                 if (note!=sheet->notes.end()) row=&note->second;
             }
-            if (!row) return lead+Empty();
+            if (!row) return lead+(k==library::Egg && id?PendingRecord("egg",id):Empty());
             library::Row translated;
             if (which=="table" || (lang==1 && which=="hub")) {
                 translated=*row;

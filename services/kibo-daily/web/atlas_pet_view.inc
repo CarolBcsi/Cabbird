@@ -298,7 +298,7 @@
     string Pets() const {
         if (f.entry) {
             const auto* pet=atlas::Find(data.pets,f.entry,f.region);
-            if (!pet) return Empty()+Original(f.entry);
+            if (!pet) return PendingRecord("kibo",f.entry)+Original(f.entry);
             auto details=atlas::Describe(data.pets,*pet,f.region,language);
             auto wild=TopicFilter(f,3),hatch=TopicFilter(f,-5);
             wild.species=hatch.species=f.entry;

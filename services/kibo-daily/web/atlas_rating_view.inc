@@ -47,15 +47,16 @@
             ArticlePlayer(say,"https://www.bilibili.com/video/"+string(web::ratings::films[who==13?7:who-1])+"/");
         return result;
     }
-    string RatingDesk() const {
+    string RatingDesk(bool fromGuide=false) const {
         namespace rt=web::ratings;
         auto v=f.plan.calculated?f.plan.values:toolbox::Initial(toolbox::ratingPlan);
         int left=v[0],right=v[1],hero=v[2],role=v[3];
         if (hero==199002) hero=199001;
         if (right==left) right=0;
         string text="<section id=rating><h2>"+RatingTitle()+"</h2>";
+        auto fallback=fromGuide?"<p id=sheet-match>"s:"<p>"s;
         if (!data.matches || !data.matches->sources.guides)
-            return text+"<p>"+say("评价资料待更新","評價資料待更新","評価データを確認中")+"</p></section>";
+            return text+fallback+say("评价资料待更新","評價資料待更新","評価データを確認中")+"</p></section>";
         std::array<std::map<int,string_view>,32> grades;
         std::array<const web::sources::facts::Sheet*,32> sheets{};
         const auto& index=*data.matches;
@@ -84,7 +85,7 @@
                 }
             }
         }
-        if (critics.empty()) return text+"<p>"+say("暂无可比资料","暫無可比資料","比較資料はありません")+"</p></section>";
+        if (critics.empty()) return text+fallback+say("暂无可比资料","暫無可比資料","比較資料はありません")+"</p></section>";
         if (!sheets[left]) left=critics.front().second;
         if (!sheets[right] || right==left) right=0;
         if (!professions.contains(hero)) hero=0;
@@ -130,6 +131,7 @@
             DraftSelect("classrank",rarity,say("稀有度","稀有度","レアリティ"),qualities,say("全部","全部","すべて")):""s)+
             "</div><div><button type=submit>"+say("查看评价","查看評價","表示")+"</button>"+
             Choice(RateURL(),say("重置","重設","リセット"),false)+"</div></form><section id=rank-board>";
+        if (fromGuide) text+="<div id=sheet-match>";
         if (element || rarity || left==14 || right==14)
             text+="<p class=atlas-meta>"+say("属性、稀有度筛选和开荒分采用 AzuPro Wiki 的分类，不改变图鉴。双属性任一符合即计入。",
                 "屬性、稀有度篩選和開荒分採用 AzuPro Wiki 的分類，不改動圖鑑。雙屬性任一符合即計入。",
@@ -185,5 +187,6 @@
         text+="<p class=atlas-meta>"+say("左榜未收录的角色仍可在上方单独查询。星临者的两种形态在原榜占一个位置。",
             "左榜未收錄的角色仍可在上方單獨查詢。星臨者兩種型態共用一個位置。",
             "左の表にないキャラも上の選択欄で個別に確認できます。主人公の二つの姿は同じ評価です。")+"</p>";
+        if (fromGuide) text+="</div>";
         return text+"</section></section>";
     }

@@ -164,6 +164,7 @@
             Escape(Ink(group))+" <small>"+to_string(groups.at(group).size())+"</small>",false);
         out+="</nav>";
         out+="<label class=shop-focus><input autocomplete=off type=checkbox>"+say("只看未处理","只看未處理","未確認のみ")+"</label>";
+        int artCount=0;
         for (auto& group:order) {
             auto& rows=groups.at(group);
             std::map<string,std::int64_t> sums;
@@ -174,7 +175,10 @@
                 auto key=to_string(o.id);
                 auto* entry=ShopRecord(o.path);
                 string icon;
-                if (entry && entry->note && !entry->note->image.empty()) icon=Photo(entry->note->image,52);
+                if (entry && entry->note && !entry->note->image.empty()) {
+                    icon=Photo(entry->note->image,52);
+                    if (++artCount<=3) icon=FirstPhoto(std::move(icon));
+                }
                 auto label=o.name+(o.pack<=1?""s:" ×"+Format(o.pack));
                 auto qty=Format(o.limit)+say(" 份"," 份"," 回");
                 auto terms=Escape(Ink(o.currency))+" · "+Format(o.price);

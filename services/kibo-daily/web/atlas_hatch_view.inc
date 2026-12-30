@@ -23,6 +23,34 @@
             "</span><strong>"+say("暂停","暫停","一時停止")+"</strong></label>"
             "<div aria-hidden=true><div class=egg-roll><div>"+first+"</div><div>"+first+"</div></div></div></div>";
     }
+    // A reported ID can predate (or outlive) the publisher's catalogue.
+    // Never substitute another object's name, picture, probability or pool.
+    string PendingRecord(string_view book,int id) const {
+        if (!id) return Empty();
+        string title=Label(book)+" #"+to_string(id);
+        auto out="<section class=\"atlas-focus pending-record\"><div><h2>"+title+"</h2><p>"+
+            say("图鉴还没有这个编号的确切资料。可按原编号查本服日报，或浏览已收录的条目。",
+                "圖鑑還沒有這個編號的確切資料。可按原編號查本服日報，或瀏覽已收錄的條目。",
+                "この番号の図鑑データは未確認です。同じ番号の日報を確認するか、収録済みの一覧をご覧ください。")+
+            "</p><nav class=atlas-links>";
+        auto report=[&](int source,string label) {
+            auto target=TopicFilter(f,source);
+            if (book=="kibo") target.species=id;
+            if (book=="egg") {
+                target.egg=id;
+                if (f.source==-5 && f.egg==id) {target.species=f.species;target.affix=f.affix;}
+            }
+            if (book=="hero" || book=="anima") {
+                target.item=id;target.category=book=="hero"?1:9;
+            }
+            out+=Choice(Url(target,"view"),label+" →",false);
+        };
+        if (book=="kibo") report(3,say("查野外统计","查野外統計","フィールド集計"));
+        if (book=="egg" || book=="kibo") report(-5,say("查孵化统计","查孵化統計","孵化集計"));
+        if (book=="hero" || book=="anima") report(12,say("查抽卡统计","查抽卡統計","ガチャ集計"));
+        if (book=="anima") report(13,say("查记忆拆封","查記憶拆封","記憶開封の集計"));
+        return out+Choice(AtlasUrl(f,book),Label(book)+say("列表","列表","一覧"),false)+"</nav></div></section>";
+    }
     string EggStudy(int id,const library::Row& row,bool fromGuide) const {
         auto target=TopicFilter(f,-5);
         target.egg=id;

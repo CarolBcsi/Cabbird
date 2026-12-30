@@ -100,12 +100,7 @@ struct AtlasView {
         const auto index=std::find(sections.begin(),sections.end(),f.book)-sections.begin();
         auto page=[&](std::size_t position) {
             auto chapter=std::string_view(sections[position%sections.size()]);
-            int scene=chapter=="hero" || chapter=="team" || chapter=="build" ? 12 :
-                chapter=="field" || chapter=="kibo" || chapter=="all" ? 3 :
-                chapter=="egg" || chapter=="factor" || chapter=="talent" ? -5 :
-                chapter=="gear" || chapter=="anima" ? 13 :
-                chapter=="home" || chapter=="farm" || chapter=="work" || chapter=="guides" ? 9 : 0;
-            return AdjacentPage{AtlasUrl(f,chapter),Label(chapter),scene};
+            return AdjacentPage{AtlasUrl(f,chapter),Label(chapter),ChapterPicture(chapter)};
         };
         return {page(index+sections.size()-1),page(index+1)};
     }
@@ -255,6 +250,11 @@ struct AtlasView {
             " height="+to_string(size)+(alternate.empty()?""s:" data-alt-src=\""+Escape(alternate)+"\"")+
             " src=\""+Escape(src)+"\">";
     }
+    static string FirstPhoto(string photo) {
+        if (auto p=photo.find(" loading=lazy ");p!=string::npos)
+            photo.replace(p,string_view(" loading=lazy ").size()," loading=eager fetchpriority=high ");
+        return photo;
+    }
     string Heading(string_view book,std::size_t count) const {
         return "<h2 class=atlas-heading>"+Label(book)+" <small>"+to_string(count)+"</small></h2>";
     }
@@ -346,7 +346,8 @@ struct AtlasView {
                 i=last-1;
                 continue;
             }
-            out+=EntryLink(row,i,key)+">"+row.photo+"<span><b>"+
+            auto image=!all && i-begin<4?FirstPhoto(row.photo):row.photo;
+            out+=EntryLink(row,i,key)+">"+image+"<span><b>"+
                 Escape(row.title)+"</b><small>"+Escape(row.meta)+"</small></span></a>";
         }
         out+="</div>";

@@ -976,6 +976,30 @@ const char* Illustration(int source) {
     return "https://azurpromilia.jp/world-note/nono-wriggle.webp";
 }
 
+// Keep the cover and the two adjacent chapter previews consistent. Match
+// the subject first; neighboring links must be visually distinguishable.
+string ChapterPicture(string_view book,int source=0) {
+    if (book.empty()) return Illustration(source);
+    static constexpr string_view origin="https://webusstatic.yo-star.com/azurpromilia-jp/azurpromilia-jp-official-2026/prod/azurpromiliajpofficial2026/assets/";
+    auto scene=[](string_view file){return string(origin)+string(file);};
+    if (book=="kibo" || book=="ranch") return Illustration(3);
+    if (book=="hero" || book=="tutorial") return scene("poster-B1rvvU0o.jpg");
+    if (book=="team" || book=="all") return scene("poster-DGAu94FG.jpg");
+    if (book=="build" || book=="item") return scene("poster-Dfn1TQX7.jpg");
+    if (book=="anima" || book=="talent") return Illustration(13);
+    if (book=="blessing" || book=="achieve") return scene("poster-ZresKDoN.jpg");
+    if (book=="egg" || book=="enemy") return Illustration(-5);
+    if (book=="factor" || book=="stage") return scene("pic4-DLhGHBkW.webp");
+    if (book=="gear" || book=="vehicle") return scene("pic5-BrD85Zcb.webp");
+    if (book=="study" || book=="reading") return scene("pic1-YE01kQJ0.webp");
+    if (book=="home" || book=="field" || book=="guides") return Illustration(12);
+    if (book=="work" || book=="life" || book=="tools") return Illustration(9);
+    if (book=="farm" || book=="sources") return scene("pic3-Dhv-g42N.webp");
+    if (book=="food") return scene("poster-uZ3kR5FH.jpg");
+    if (book=="trade" || book=="codes") return Illustration(0);
+    return scene("world_bg-CAIEo6gD.webp");
+}
+
 // Upper quarter and full-image RGB means of the published covers above.
 // Apply only to decorative light. Keep text and actions on the tested palette.
 string CoverTones(int source) {
@@ -1083,8 +1107,8 @@ string NavBar(const Filter& f, bool home, bool news) {
         if (f.directory) {
             // A column and an article can share a source code. Pick the
             // preview by navigation intent first, then use the article art.
-            auto artwork=icon==Glyph::BookOpen ? "https://webusstatic.yo-star.com/azurpromilia-jp/azurpromilia-jp-official-2026/prod/azurpromiliajpofficial2026/assets/world_bg-CAIEo6gD.webp" :
-                icon==Glyph::Sparkles ? "https://webusstatic.yo-star.com/azurpromilia-jp/azurpromilia-jp-official-2026/prod/azurpromiliajpofficial2026/assets/poster-DGAu94FG.jpg" :
+            auto artwork=icon==Glyph::BookOpen ? ChapterPicture("map") :
+                icon==Glyph::Sparkles ? ChapterPicture("team") :
                 icon==Glyph::Megaphone ? Illustration(12) :
                 Illustration(source);
             auto caption=icon==Glyph::House ? say("观测日历与本期日报","觀測日曆與本期日報","観測カレンダーと日報") :
@@ -1214,13 +1238,14 @@ string Masthead(const Filter& f, bool home, bool news = false) {
     const auto title=!f.book.empty() ? say("星原图鉴与攻略","星原圖鑑與攻略","星原図鑑と攻略") : f.notices ? say("社区封禁报告","社群封禁報告","アカウント利用停止の集計") :
         news ? say("版本动态、活动与开发报告","版本動態、活動與開發報告","アップデート・イベント・開発便り") :
         source==3 || source==-5 || source==9 || IsRewardSource(source) ? Headline(say,source) : Scope(f);
-    const auto scene=f.directory ? ";--chapter-image:url('"+string(Illustration(source))+"')" : ""s;
+    const auto picture=f.directory ? ChapterPicture(f.book,source) : string{};
+    const auto scene=f.directory ? ";--chapter-image:url('"+picture+"')" : ""s;
     out+="<div id=body-wrap class=post style=\"--efu-main:"+Palette(source)+CoverTones(source)+scene+
         "\"><header id=page-header class=post-bg>"+NavBar(f,false,news);
     const auto glyph=!f.book.empty() ? Glyph::BookOpen : f.notices ? Glyph::Radio : news ? Glyph::Megaphone : IsHatchSource(source) ? Glyph::Egg :
         source==12 ? Glyph::Sparkles : source==13 ? Glyph::Gem : Glyph::PawPrint;
     out+="<div class=chapter-art aria-hidden=true>";
-    if (f.directory) out+="<img id=post-cover alt=\"\" fetchpriority=high src=\""+string(Illustration(source))+"\">";
+    if (f.directory) out+="<img id=post-cover alt=\"\" fetchpriority=high src=\""+picture+"\">";
     out+="<div class=veil></div>"+SkyLights()+"</div><div class=chapter-copy>"
         "<div class=crumbs><a href=\""+FrontUrl(f)+"#view\">"+Icon(Glyph::Compass)+
         SiteName(say)+"</a>"+Icon(Glyph::ArrowRight)+"<span>"+Icon(glyph)+name+"</span></div>"
@@ -1357,7 +1382,7 @@ string Contents(const Filter& f, bool news, bool hasResults) {
 
 struct AdjacentPage {
     string url,headline;
-    int illustration{};
+    string illustration;
 };
 using Bookmarks=std::array<AdjacentPage,2>;
 string ArticleEnd(const Filter& f, bool news=false, bool hasResults=false, const Bookmarks& adjacent={}) {
@@ -1370,10 +1395,10 @@ string ArticleEnd(const Filter& f, bool news=false, bool hasResults=false, const
     auto advance=[&](int step) {
         const auto& sibling=adjacent[step>0];
         const bool manual=!sibling.url.empty();
-        const int target=manual ? sibling.illustration:topics[(index+step+total)%total];
+        const int target=topics[(index+step+total)%total];
         const auto url=manual ? sibling.url : target==14 ? NoticesUrl(f) : target ? Url(TopicFilter(f,target)) : NewsUrl(f);
         const auto label=step>0 ? say("下一篇","下一篇","次の記事") : say("上一篇","上一篇","前の記事");
-        auto image=f.directory ? "<img class=cover alt=\"\" loading=lazy src=\""+string(Illustration(target))+"\">" : ""s;
+        auto image=f.directory ? "<img class=cover alt=\"\" loading=lazy fetchpriority=low src=\""+(manual?sibling.illustration:string(Illustration(target)))+"\">" : ""s;
         return "<div class="+string(step>0 ? "next-post" : "prev-post")+"><a href=\""+url+"\">"+
             image+"<div class=pagination-info><div class=label>"+label+"</div><div class=info>"+
             (manual ? sibling.headline:Headline(say,target))+"</div></div></a></div>";
