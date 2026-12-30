@@ -462,3 +462,99 @@
   if ('ResizeObserver' in window) new ResizeObserver(size).observe(box);
   else window.addEventListener('resize',size,{passive:true});
 })();
+
+// All combat data is server-rendered. This optional plot only projects
+// the samples and moves a readout. The full hit log remains keyboard usable.
+(() => {
+  const chart=document.querySelector('#rot-trace');
+  if (!chart) return;
+  const c=chart.querySelector('canvas'),ctx=c.getContext('2d');
+  if (!ctx) return;
+  const pts=c.dataset.points.split(';').map(p=>p.split(',').map(Number));
+  if (pts.length<2 || !pts.every(p=>p.length===5 && p.every(Number.isFinite))) return;
+  const captions=[...chart.querySelectorAll('figcaption span')],out=chart.querySelector('output');
+  const colors=captions.map(el=>getComputedStyle(el).getPropertyValue('--pen').trim());
+  const keys=captions.map(el=>el.textContent);
+  const end=pts.at(-1)[0],top=[end,Math.max(1,pts.at(-1)[1]),Math.max(1,Number(c.dataset.stance)),100];
+  let width,height,x0,x1,pos=pts.length-1,progress=1;
+  const short=n=>Number(n.toFixed(n>100?0:n>10?1:2)).toLocaleString();
+  const x=(p,k)=>x0+(x1-x0)*p[0]/end+(k-2)*Math.min(12,width/40);
+  const y=(p,k)=>height-36-(k-1)*9-(height-72)*Math.min(1,p[k]/top[k]);
+  function paint() {
+    if (width<50 || !end) return;
+    const ink=getComputedStyle(chart).color;
+    ctx.clearRect(0,0,width,height);
+    ctx.fillStyle=ctx.strokeStyle=ink;
+    ctx.lineWidth=1;ctx.font='12px system-ui';ctx.textAlign='center';ctx.lineJoin='round';
+    const n=width<430?3:6;
+    for (let i=0;i<=n;i++) {
+      const s=i*end/n,a=x([s],1),b=x([s],3);
+      ctx.beginPath();ctx.moveTo(a,height-36);ctx.lineTo(b,height-54);ctx.lineTo(b,18);
+      ctx.globalAlpha=.11;ctx.stroke();ctx.globalAlpha=.78;
+      ctx.fillText(short(s)+'s',a+2,height-12);
+    }
+    for(let i=0;i<=4;i++){
+      const yy=height-54-(height-72)*i/4;
+      ctx.beginPath();ctx.moveTo(x([0],3),yy);ctx.lineTo(x([end],3),yy);
+      ctx.globalAlpha=.11;ctx.stroke();
+    }
+    ctx.save();
+    ctx.beginPath();ctx.rect(0,0,progress*width,height);ctx.clip();
+    for(let k=3;k>=1;k--){
+      const color=colors[k-1],line=new Path2D();
+      let a=x(pts[0],k),b=y(pts[0],k);line.moveTo(a,b);
+      for(let i=1;i<pts.length;i++){
+        const xp=x(pts[i],k),yp=y(pts[i],k);
+        if (k===3 && pts[i-1][4]!==pts[i][4]) line.moveTo(xp,yp);
+        else if(k!==3 || Math.abs(yp-b)>height*.18) {
+          line.lineTo(xp,b);line.lineTo(xp,yp);
+        } else line.lineTo(xp,yp);
+        a=xp;b=yp;
+      }
+      ctx.globalAlpha=.14;ctx.strokeStyle=color;
+      ctx.save();ctx.translate(0,3);ctx.lineWidth=2;ctx.stroke(line);ctx.restore();
+      ctx.lineWidth=k===1?2.5:1.8;ctx.globalAlpha=.96;ctx.stroke(line);
+      const p=pts[pos];
+      ctx.beginPath();ctx.arc(x(p,k),y(p,k),7,0,2*Math.PI);ctx.fillStyle=color;ctx.globalAlpha=.16;ctx.fill();
+      ctx.beginPath();ctx.arc(x(p,k),y(p,k),3.5,0,2*Math.PI);ctx.globalAlpha=1;ctx.fill();
+    }
+    ctx.restore();ctx.globalAlpha=1;
+  }
+  function select(i) {
+    pos=Math.max(0,Math.min(pts.length-1,i));
+    const p=pts[pos];
+    out.textContent=Number(p[0].toFixed(2))+' s　'+keys.map((t,j)=>t+(j===2?' #'+p[4]:'')+' '+short(p[j+1])).join(' · ');
+    paint();
+  }
+  function size(){
+    width=c.clientWidth;height=c.clientHeight;
+    const d=Math.min(2,devicePixelRatio||1);
+    c.width=Math.round(width*d);c.height=Math.round(height*d);ctx.setTransform(d,0,0,d,0,0);
+    x0=35;x1=width-27;select(pos);
+  }
+  function focus(e){
+    const offset=e.clientX-c.getBoundingClientRect().left;
+    let i=0;
+    for(let j=1;j<pts.length;j++) if(Math.abs(x(pts[j],2)-offset)<Math.abs(x(pts[i],2)-offset))i=j;
+    select(i);
+  }
+  c.addEventListener('pointermove',focus,{passive:true});
+  c.addEventListener('pointerdown',focus,{passive:true});
+  c.addEventListener('keydown',e=>{
+    if(!['Home','End','ArrowRight','ArrowLeft'].includes(e.key))return;
+    e.preventDefault();select(e.key==='Home'?0:e.key==='End'?pts.length-1:pos+(e.key==='ArrowLeft'?-1:1));
+  });
+  chart.hidden=false;size();
+  if(typeof ResizeObserver!=='undefined')new ResizeObserver(size).observe(c);
+  else addEventListener('resize',size,{passive:true});
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches && 'IntersectionObserver' in window) {
+    const io=new IntersectionObserver(es=>{
+      if(!es[0].isIntersecting)return;
+      io.disconnect();
+      const start=performance.now();
+      function reveal(now){progress=1-Math.pow(1-Math.min(1,Math.max(0,now-start)/570),3);paint();if(progress<1)requestAnimationFrame(reveal);}
+      requestAnimationFrame(reveal);
+    });
+    io.observe(c);
+  }
+})();

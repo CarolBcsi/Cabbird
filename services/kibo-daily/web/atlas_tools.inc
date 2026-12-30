@@ -158,7 +158,8 @@
             Choice(CompanionTab("breed"),BreedTitle(),f.plan.mode=="breed")+
             Choice(ToolAddress("elements"),ElementTitle(),f.plan.mode=="elements")+
             Choice(ToolAddress("squad"),SquadName(),f.plan.mode=="squad")+
-            Choice(ToolAddress("strike"),StrikeTitle(),f.plan.mode=="strike")+
+            Choice(ToolAddress("strike"),StrikeTitle(),f.plan.mode=="strike" && !f.plan.values[encounter::Mode])+
+            Choice(CycleAddress(),CycleTitle(),f.plan.mode=="strike" && f.plan.values[encounter::Mode]) +
             Choice(ToolAddress("train"),TrainName(),f.plan.mode=="train")+
             Choice(ToolAddress("xp"),ExperienceName(),f.plan.mode=="xp")+
             Choice(ToolAddress("make"),MakeName(),f.plan.mode=="make")+

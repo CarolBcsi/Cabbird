@@ -57,6 +57,7 @@ struct Setting {
     int power{},defense{},health{},crit{-1},critical{-1},overload{-1},poise{-1};
     int penetration{},bonus{},reduction{},boost{},resist{},efficiency{};
     int stageBuff{},forcedElement{-1},compare{1},sigils{},echo{},allyBond{};
+    int energy{100},engaged{1};
     std::map<int,int> enabled;
 };
 struct Buff {
@@ -246,6 +247,24 @@ inline Build Make(const Book& book,const Setting& in,bool bare=false) {
         b.Replace(229,in.overload);
         b.Replace(230,in.poise);
     }
+    // The starting field affects everyone once per distinct element. A
+    // percentage sigil applies to the panel including flat equipment/bond.
+    // Subsequent spend/gain affects extra hits, never rewrites that panel.
+    if (in.sigils>0) {
+        std::set<int> granted;
+        for (int id:b.party) {
+            auto* member=book.Actor(id);
+            int element=member?Int(*member,"element"):0;
+            if (!element || !granted.insert(element).second) continue;
+            auto& mark=Index(data.at("sigils"),element);
+            for (auto& f:Group(mark,"buffs")) {
+                int key=Int(f,"attr");
+                double gain=Int(f,"per")*std::min(Int(mark,"max"),in.sigils);
+                if (Int(f,"calc")==2) gain*=b.Stat(key)/10000.;
+                b.Apply(key,gain);
+            }
+        }
+    }
     return b;
 }
 inline bool Tagged(const Json& part,const Buff& fx) {
@@ -257,7 +276,7 @@ inline bool Tagged(const Json& part,const Buff& fx) {
 struct Impact {
     int id{},scale{},element{},rate{},times{},wr{};
     double raw{},guard{},elemental{},counter{},bonus{},pressure{},critical{},chance{},fracture{};
-    double normal{},crit{},broken{},brokenCrit{},stance{};
+    double normal{},crit{},broken{},brokenCrit{},stance{},unrounded{};
     bool measured{};
     double Average(bool cracked) const {
         return cracked?broken*(1.-chance)+brokenCrit*chance:normal*(1.-chance)+crit*chance;
@@ -270,7 +289,10 @@ inline Impact Strike(const Book& book,const Setting& input,const Build& b,const 
     if (!t.foe || !b.actor || n<1) return x;
     x.id=Int(row,"id");x.times=n;x.scale=Int(row,"scale");
     x.element=!bare && input.forcedElement>=0?input.forcedElement:Int(row,"el");
-    x.rate=Tier(Group(row,multi?"a":"v"),b.skill-1);
+    bool extra=row.contains("per") && !row.contains("scale");
+    int kind=Int(row,"dt");
+    if (extra) x.scale=1;
+    x.rate=extra?Int(row,"per"):Tier(Group(row,multi?"a":"v"),b.skill-1);
     x.wr=Int(row,"wr");x.measured=multi && row.contains("wr");
     auto& base=t.foe->at("base");
     auto added=[&](int key,bool foe=false,bool scale=false) {
@@ -304,6 +326,12 @@ inline Impact Strike(const Book& book,const Setting& input,const Build& b,const 
     x.critical=std::max(1.,stat(8)/10000.);
     x.fracture=std::max(0.,t.broken+foe(221)/10000.);
     double amount=x.raw*x.guard*x.elemental*x.bonus*x.counter*x.pressure;
+    if (extra) {
+        x.chance=kind==6?0.:std::clamp(stat(231)/10000.,0.,1.);
+        x.critical=kind==6?1.:std::max(1.,2.+stat(232)/10000.);
+        amount=kind==6?x.raw:amount*std::max(0.,1.+stat(229)/100.);
+    }
+    x.unrounded=amount;
     x.normal=std::round(amount);x.crit=std::round(amount*x.critical);
     x.broken=std::round(amount*x.fracture);x.brokenCrit=std::round(amount*x.fracture*x.critical);
     if (x.measured && x.wr) {

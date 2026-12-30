@@ -33,12 +33,14 @@
         auto name=encounter::Label(row);
         return name.empty()?"#"+to_string(id):string(name);
     }
-    string DamageURL(const CombatFields& values,string_view anchor="result",string_view mode="strike") const {
+    string DamageURL(const CombatFields& values,string_view anchor="result",string_view mode="strike",const string* sequence=nullptr) const {
         auto next=f;
         next.entry=next.atlasPick=0;next.page=1;next.reference.clear();next.collection.clear();next.q.clear();
         next.book="tools";next.plan={};next.plan.mode=mode;next.plan.values=values;next.plan.calculated=true;
         if (f.plan.mode=="strike" && values[encounter::Revision] && values[encounter::Revision]==f.plan.values[encounter::Revision])
             next.plan.stock=f.plan.stock;
+        if (mode=="strike" && values[encounter::Mode]==2)
+            next.plan.sequence=sequence?*sequence:f.plan.sequence;
         auto url=AtlasUrl(next,"tools",0,true);
         url.replace(url.rfind('#')+1,string::npos,anchor);
         return url;
@@ -190,7 +192,10 @@
         return out;
     }
     string StrikeSelect(const Fight& book,const CombatFields& v,const encounter::Build& b,const encounter::Target& t) const {
-        string out="<form class=\"tool-form strike-form\" id=outfit action=\"/atlas#result\" method=get>"+ToolInputs("strike");
+        bool cycle=v[encounter::Mode]!=0;
+        string out="<form class=\"tool-form strike-form\" id=outfit action=\"/atlas#"+string(cycle?"rotation":"result")+"\" method=get>"+ToolInputs("strike");
+        if (cycle) out+=Hidden("cycle",to_string(v[encounter::Mode]));
+        if (v[encounter::Mode]==2 && !f.plan.sequence.empty()) out+=Hidden("seq",f.plan.sequence);
         auto control=[&](int n,string label){return StrikeInput(v,n,label);};
         auto pick=[&](int n,string label,const ListByName& names,bool zero=true,string hint={}) {
             return DraftSelect(toolbox::strike[n].key,v[n],label,names,hint,zero);
@@ -213,7 +218,10 @@
             pick(9,say("自选时等级压制","自選時等級壓制","指定時のレベル差補正"),
                 {{say("副本","副本","ダンジョン"),0},{say("大世界","大世界","フィールド"),1}},false)+
             pick(10,say("比较状态","比較狀態","比較する状態"),
-                {{say("常态","常態","通常"),0},{say("击破后","擊破後","ブレイク後"),1}},false)+"</div>";
+                {{say("常态","常態","通常"),0},{say("击破后","擊破後","ブレイク後"),1}},false)+
+            control(49,MarkLabel()+" · 0–5")+control(50,StartingEnergy()+" · 0–100")+
+            pick(51,say("开场已受击","開場已受擊","被弾済み"),
+                {{say("否","否","いいえ"),0},{say("是","是","はい"),1}},false)+"</div>";
         if (t.room) {
             out+="<p class=atlas-meta>"+say("关卡锁定等级，只计算场内敌人。自由选择时把关卡改成第一项。",
                 "關卡鎖定等級，只計算場內敵人。自由選擇時把關卡改成第一項。",
@@ -254,7 +262,7 @@
             "</div></details>"+TrialEffects(book,b)+Hidden("fxkey",to_string(encounter::OptionScope(book,v)));
         auto blank=toolbox::Initial(toolbox::strike);
         if (book.Actor(v[0])) blank[0]=v[0];
-        return out+"<div class=draft-btn><button type=submit>"+say("计算伤害","計算傷害","計算する")+"</button>"+
+        return out+"<div class=draft-btn><button type=submit>"+(cycle?CycleTitle():say("计算伤害","計算傷害","計算する"))+"</button>"+
             Choice(DamageURL(blank,"strike"),say("重置配装","重設配裝","装備リセット"),false)+
             Choice(ToolAddress("strike"),say("恢复示例","恢復範例","初期設定"),false)+"</div></form>";
     }
@@ -369,6 +377,7 @@
             Summary(say("击破时长","擊破時長","ブレイク時間"),t.breakSeconds>0?HitValue(t.breakSeconds,2)+" s":"—"s)+"</dl>";
         return text+"</section>";
     }
+#include "atlas_rotation_view.inc"
     string StrikeDesk() const {
         auto out="<section id=strike><h2>"+StrikeTitle()+"</h2>";
         if (!data.encounters || data.encounters->heroes.empty()) return out+"<p>"+say("正在核对角色、敌人和命中数据。","正在核對角色、敵人和命中資料。","キャラ・敵・ヒット情報の確認中です。")+
@@ -396,7 +405,7 @@
         v[7]=target.id;
         auto stamp=encounter::OptionScope(book,v);
         out+="<section id=result><nav class=atlas-links>"+Choice("#outfit",say("修改条件","修改條件","条件を変更")+" ↓",false)+
-            Choice("#move-list",say("看技能","看技能","スキルを見る")+" ↓",false)+StrikeParty(v)+"</nav>";
+            CycleLink(v)+Choice("#move-list",say("看技能","看技能","スキルを見る")+" ↓",false)+StrikeParty(v)+"</nav>";
         if (v[48]!=stamp && !f.plan.stock.empty()) out+="<p role=status>"+say("配装或队伍已变，条件效果已恢复初始值。","配裝或隊伍已變，條件效果已恢復初始值。",
             "装備や編成が変わったため、条件効果を初期値に戻しました。")+"</p>";
         v[48]=stamp;
@@ -410,6 +419,8 @@
             for (int id:unit.skipped) out+=" #"+to_string(id);
             out+="</p>";
         }
+        if (in.sigils>0) out+="<p class=atlas-meta>"+MarkLabel()+" · "+to_string(in.sigils)+"</p>";
+        if (v[encounter::Mode]) out+=CycleDesk(book,in,target,v);
         out+=StrikeStats(unit,baseline)+StrikeTarget(book,v,target)+StrikeLines(v,in,skills,plain)+"</section>";
         out+=StrikeSelect(book,v,unit,target);
         return out+"<small>"+say("按公开参数估算，条件效果需手动确认。未读出的削韧用横线标识。多段取整、触发时机和实战增益会影响结果。",

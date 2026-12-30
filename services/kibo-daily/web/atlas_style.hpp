@@ -2675,6 +2675,68 @@ R"atlas(
  #post #strike .teammate img{transition:transform .3s ease-in-out}
  #post #strike .teammate:is(:hover,:focus-visible) img{transform:translateY(-3px) rotate(-4deg)}
 }
+)atlas"
+R"atlas(
+#post #rotation{font-variant-numeric:tabular-nums;margin-block:1.2em 2.2em;padding:1rem 0;border-block:1px solid var(--rule);color:inherit}
+#post #rotation :is(section,figure,li){scroll-margin-top:5.2rem}
+#post #rotation :is(h3,h4,figure,p,nav){margin:0}
+#post #rotation .rot-sub{display:flex;align-items:center;justify-content:space-between;gap:.6em;flex-wrap:wrap;margin:1em 0}
+#post #rotation h3{font-size:1.42em;font-weight:650;letter-spacing:.08em;color:var(--accent-ink)}
+#post #rotation .rot-vs{margin:.55em 0 1em}
+#post #rotation .rot-set{display:flex;flex-wrap:wrap;gap:.18em 1.25em;font-size:.9em}
+#post #rotation .rot-set :is(a,span){display:inline-flex;min-height:42px;align-items:center}
+#post #rotation .rot-set [aria-current]{color:var(--accent-ink);font-weight:700}
+#post #rotation .rot-guide{font-size:.92em;margin-block:.55em 1.35em}
+#post #rotation .rot-guide p{margin:.6em 0}
+#post #rotation ol{margin:0;padding:0;list-style:none}
+#post #rotation li{margin:0;padding:0;list-style:none;min-width:0}
+#post #rotation li::before,#post #rotation li::marker{content:none}
+#post #rotation .rot-order{display:flex;gap:.35em .5em;flex-wrap:wrap;align-items:center}
+#post #rotation .rot-order li{display:flex;align-items:center}
+#post #rotation .rot-order li:not(:last-child)::after{content:'›';color:var(--accent-ink);padding-left:.45em;opacity:.65}
+#post #rotation .rot-order a,#post #rotation .rot-add a{display:inline-flex;align-items:center;min-height:44px;gap:.42em;border:0;text-decoration:none;padding:.2em .44em;box-sizing:border-box;line-height:1.4;font-weight:600;border-radius:.45em;color:inherit}
+#post #rotation .rot-order a small{font-size:.8em;opacity:.8}
+#post #rotation .rot-order a:is([data-key=s],[data-key=u]){color:var(--accent-ink);font-weight:750}
+#post #rotation :is(.rot-order,.rot-add) a:is([aria-current],:hover,:focus-visible){color:var(--accent-ink);background:var(--wash);outline:1px solid var(--accent-ink);outline-offset:1px}
+#post #rotation .rot-add{display:flex;flex-wrap:wrap;gap:.35em .6em;align-items:center;padding:.6em 0}
+#post #rotation .rot-add a{padding-inline:.7em;border:1px solid var(--rule)}
+#post #rotation .rot-add a::before{content:'+';font-weight:400;color:var(--accent-ink)}
+#post #rotation .atlas-links{margin:.7em 0}
+#post #rotation .atlas-meta{margin:.65em 0;line-height:1.7}
+#post #cycle-results{margin-block:1.6em}
+#post #cycle-results aside{padding:.6em .85em;border-inline-start:2px solid var(--accent-ink);margin-block:.8em}
+#post #rotation .rot-score dd{font-size:clamp(1.35rem,2.8vw,1.85rem);font-weight:560;letter-spacing:-.03em;color:var(--accent-ink)}
+#post #rot-trace:not([hidden]){display:block;margin:1.6rem 0;width:100%;max-width:100%;font-size:.88em}
+#post #rot-trace figcaption{display:flex;justify-content:center;flex-wrap:wrap;gap:1.2em;margin:0}
+#post #rot-trace figcaption span::before{content:'◆';color:var(--pen);margin-right:.35em;font-size:.85em}
+#post #rot-trace span:first-child{--pen:#267e83}
+#post #rot-trace span:nth-child(2){--pen:#aa692d}
+#post #rot-trace span:nth-child(3){--pen:#6467ae}
+#post #rot-trace canvas{width:100%;height:clamp(200px,30vw,305px);display:block;cursor:crosshair;touch-action:pan-y}
+#post #rot-trace output{min-height:2.8em;display:flex;align-items:center;justify-content:center;text-align:center;font-weight:550}
+#post #rotation .rot-team{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13em),1fr));gap:.7em 1.2em;margin-block:1em}
+#post #rotation .rot-team article{display:flex;gap:.7em;align-items:center;min-width:0;padding:0;overflow-wrap:anywhere;line-height:1.6}
+#post #rotation .rot-team small{display:block}
+#post #rotation .rot-team img{max-width:3.2rem;max-height:3.2rem;object-fit:cover}
+#post #rotation :is(.rot-casts,.rot-hits)>li{display:grid;grid-template-columns:8.4em minmax(0,1fr) auto;gap:.28em 1em;align-items:baseline;border-bottom:1px solid var(--rule);padding:.8em .3em;overflow-wrap:anywhere;line-height:1.55}
+#post #rotation .rot-hits>li{grid-template-columns:minmax(0,1fr) auto}
+#post #rotation .rot-casts>li small{grid-column:2/-1}
+#post #rotation .rot-hits>li small{grid-column:1/-1}
+#post #rotation :is(.rot-hits,.rot-casts) small{font-size:.85em;opacity:.87}
+#post #rotation :is(.rot-hits,.rot-casts) li:is(:target,:focus-within,:hover){background:var(--wash)}
+#post #rotation time{font-size:.92em;color:var(--accent-ink)}
+@container duel-sheet (max-width:580px){
+ #post #rotation :is(.rot-hits,.rot-casts)>li{grid-template-columns:minmax(0,1fr) auto;gap:.24em .5em}
+ #post #rotation .rot-casts>li :is(time,small){grid-column:1/-1}
+ #post #rotation .rot-set{font-size:.85em;gap:.16em .9em}
+ #post #rotation .rot-order{font-size:.92em;gap:.35em .1em}
+ #post #rotation .rot-add{font-size:.91em}
+}
+@media(prefers-reduced-motion:no-preference){
+ #post #rotation :is(.rot-order a,.rot-add a){transition:transform .22s ease,background .2s,color .2s}
+ #post #rotation :is(.rot-order a,.rot-add a):hover{transform:translateY(-2px)}
+ #post #rotation .rot-casts li:target{animation:bin-shift .36s ease-out}
+}
 )atlas";
 
 } // namespace kibo::web

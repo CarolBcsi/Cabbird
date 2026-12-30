@@ -1,11 +1,12 @@
 #pragma once
 #include "atlas_planner.hpp"
-#include "atlas_strike.hpp"
+#include "atlas_rotation.hpp"
 
 namespace kibo::web::encounter {
 using Values=planner::Values;
 inline constexpr int FirstGear=17, FirstPanel=32, FirstAdjustment=39, Focus=46, Revision=48;
-static_assert(planner::strike.size()==Revision+1);
+inline constexpr int Mode=52,HitPage=53;
+static_assert(planner::strike.size()==HitPage+2);
 
 // Limits are part of the GET schema. Bind conditional stacks to the source
 // version and the chosen equipment so replacing one piece cannot transfer a
@@ -31,6 +32,7 @@ inline Setting Settings(const Book& book,const Values& values,const std::map<int
     in.power=v[32];in.defense=v[33];in.health=v[34];in.crit=v[35];in.critical=v[36];in.overload=v[37];in.poise=v[38];
     in.penetration=v[39];in.bonus=v[40];in.reduction=v[41];in.boost=v[42];in.resist=v[43];in.efficiency=v[44];
     in.forcedElement=v[45]-1;
+    in.sigils=v[49];in.energy=v[50];in.engaged=v[51];
     if (v[Revision]==OptionScope(book,v)) in.enabled=choices;
     return in;
 }

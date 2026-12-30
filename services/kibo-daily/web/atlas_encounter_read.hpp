@@ -165,6 +165,28 @@ inline void Catalog(Source& s) {
     }
     for (auto& food:x.at("foods")) List(food.at("buffs"),0,50);
     Integers(x.at("kiboBond"),0,1000000,1,100);
+    Sheet(x.at("sigils"),9,15);
+    std::set<int> marks;
+    for (auto& [key,info]:x.at("sigils").items()) {
+        Check(AsId(key)>=1 && AsId(key)<=15);
+        Check(marks.insert(Number(info.at("stack"),1)).second);
+        Number(info.at("max"),1,25);
+        List(info.at("buffs"),0,20);
+        for (auto& gain:info.at("buffs")) {
+            Number(gain.at("attr"),1,9999);
+            Number(gain.at("calc"),1,2);
+            Number(gain.at("per"),-10000,10000);
+        }
+        List(info.at("od"),0,12);
+        for (auto& extra:info.at("od")) {
+            Number(extra.at("id"),1);
+            Number(extra.at("dt"),1,1000);
+            Number(extra.at("el"),0,9);
+            Number(extra.at("per"),1,1000000);
+            Number(extra.at("wr"),0,1000000);
+            Integers(extra.at("tags"),0,99999,0,100);
+        }
+    }
 }
 inline void Timing(Source& s) {
     auto& x=s.doc;
@@ -178,6 +200,26 @@ inline void Timing(Source& s) {
     for (auto& [slug,kit]:x.at("heroes").items()) {
         Check(Slug(slug));Number(kit.at("kit"),1);
         Stats(kit.at("slots"));
+        Sheet(kit.at("freeze"),0,2000);
+        for (auto& [key,f]:kit.at("freeze").items()) {
+            Check(AsId(key)>0);
+            List(f,2,2);
+            Check(f[0].is_number() && f[0]>=0 && f[0]<=1000);
+            Number(f[1],0,1000);
+        }
+        if (kit.contains("packs")) {
+            Sheet(kit.at("packs"),0,512);
+            for (auto& [key,pack]:kit.at("packs").items()) {
+                Check(AsId(key)>0);
+                List(pack,7,7);
+                Integers(pack[0],1,9,1,9);
+                Number(pack[1],1,3);
+                for (int i:{2,3}) Integers(pack[i],0,999999999,0,100);
+                Number(pack[4],0,1);Number(pack[5],0,25);
+                Sheet(pack[6],0,9);
+                for (auto& effects:pack[6]) Integers(effects,0,999999999,0,100);
+            }
+        }
         Sheet(kit.at("skills"),4,500);
         Sheet(kit.at("kinds"),1,500);
         for (auto& [code,move]:kit.at("skills").items()) {
@@ -186,10 +228,14 @@ inline void Timing(Source& s) {
             List(move.at("forms"),1,150);
             for (auto& part:move.at("forms")) {
                 Number(part.at("len"),1,100000);
+                if (part.contains("ind")) Number(part.at("ind"),0,100000);
                 List(part.at("hits"),0,2000);
                 for (auto& hit:part.at("hits")) {
                     List(hit,4,10);
                     Number(hit.at(0),0,100000);
+                    Number(hit.at(3),0,1000);
+                    if (hit.size()>4) Number(hit.at(4),0,100000);
+                    if (hit.size()>5) Number(hit.at(5),0,999999999);
                     Integers(hit.at(1),0,999999999,0,300);
                 }
                 List(part.at("win"),0,2000);

@@ -8,6 +8,7 @@
 #include "store.hpp"
 #include "web/http.hpp"
 #include "web/atlas_exchange.hpp"
+#include "web/atlas_strike_model.hpp"
 #ifdef KIBO_WITH_GUIDES
 #include "web/portraits.hpp"
 #endif
@@ -498,6 +499,12 @@ int Run() {
             if (fields.empty() || fields.size()>plan.values.size() || params.count("calc")>1) throw InvalidRequest{};
             params.erase("calc");
             if (plan.mode=="strike") {
+                if (params.count("seq")) {
+                    plan.sequence=req.get_param_value("seq");
+                    if (params.count("seq")!=1 || !web::encounter::rotation::Valid(plan.sequence))
+                        throw InvalidRequest{};
+                    params.erase("seq");
+                }
                 for (auto it=params.begin();it!=params.end();) {
                     const auto& [key,text]=*it;
                     if (key=="fxkey" || !key.starts_with("fx")) {++it;continue;}
@@ -550,6 +557,8 @@ int Run() {
                 plan.calculated=true;
                 params.erase(input.key);
             }
+            if (plan.mode=="strike" && !plan.sequence.empty() && plan.values[web::encounter::Mode]!=2)
+                throw InvalidRequest{};
             if (trading && params.count("pickmethod")) {
                 if (params.count("pickmethod")!=1) throw InvalidRequest{};
                 plan.values[23]=ParseNumber(req.get_param_value("pickmethod"),1,5);

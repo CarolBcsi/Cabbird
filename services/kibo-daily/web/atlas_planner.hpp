@@ -150,7 +150,9 @@ inline constexpr std::array strike{
     Input{"pen",0,0,10000,true},Input{"buff",0,0,100000,true},Input{"shred",0,0,10000,true},
     Input{"fragile",0,0,100000,true},Input{"weaken",0,0,100000,true},Input{"efficiency",0,0,100000,true},
     Input{"aselm",0,0,10},Input{"viewhit",0,0,999999999},Input{"subhit",0,0,100},
-    Input{"fxkey",0,0,999999999}
+    Input{"fxkey",0,0,999999999},
+    Input{"marks",0,0,5},Input{"startsp",100,0,100},Input{"engaged",1,0,1},
+    Input{"cycle",0,0,2},Input{"hitpage",1,1,200},Input{"press",0,0,72}
 };
 inline constexpr std::array points{5000,2000,500,100};
 // Size the scratch space from the form schemas, including submit actions.
@@ -189,6 +191,7 @@ struct Model {
     std::shared_ptr<const station::Entry> staff{};
     std::map<int,int> prices{};
     bool privateStock{};
+    std::string sequence{};
 };
 inline constexpr Values Initial(Inputs fields=budget) {
     Values result{};

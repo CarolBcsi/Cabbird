@@ -452,6 +452,9 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
                 inputs[i].initial==f.plan.values[i]) continue;
             url+="&amp;"s+inputs[i].key+"="+web::planner::Display(inputs[i],f.plan.values[i]);
         }
+        if (f.plan.mode=="strike" && f.plan.values[web::encounter::Mode]==2 &&
+            !f.plan.sequence.empty() && web::encounter::rotation::Valid(f.plan.sequence))
+            url+="&amp;seq="+f.plan.sequence;
         if (f.plan.mode=="strike") for (auto [id,count]:f.plan.stock)
             url+="&amp;fx"+to_string(id)+"="+to_string(count);
         if (!f.plan.privateStock && (f.plan.mode=="hatch" || f.plan.mode=="sell" || f.plan.mode=="train" || f.plan.mode=="make" || f.plan.mode=="tech")) for (auto [id,count]:f.plan.stock)
