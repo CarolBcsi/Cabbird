@@ -880,6 +880,22 @@ int Run() {
             web::Report(req, res, cacheable, Describe(stats), "application/json; charset=utf-8");
         }
     };
+    // No broadcast queue or free-form text. A preview is a stateless reply
+    // to its caller only. It cannot write a report or set either live timer.
+    server.Get("/v2/advisory/preview", [&](const Request& req, Response& res) {
+        if (req.params.size()!=1 || !req.params.count("region")) throw InvalidRequest{};
+        const auto f=ParseFilter(req.params,false);
+        res.set_header("Cache-Control","no-store");
+        res.set_content(Json::array({2,f.region,"preview"}).dump(),"application/json");
+    });
+    server.Get("/v2/advisory", [&](const Request& req, Response& res) {
+        if (req.params.size()!=1 || !req.params.count("region")) throw InvalidRequest{};
+        const auto f=ParseFilter(req.params,false);
+        const auto alert=store.ReportWindow(f.region);
+        res.set_header("Cache-Control","public, max-age=60");
+        if (!alert.total) { res.status=204; return; }
+        res.set_content(Json::array({2,f.region,alert.Wire()}).dump(),"application/json");
+    });
     server.Get("/v2/pulse", [&](const Request& req, Response& res) {
         if (req.params.size()!=1 || !req.params.count("region")) throw InvalidRequest{};
         const auto f=ParseFilter(req.params,false);

@@ -751,7 +751,7 @@ public:
             db.Query("COMMIT");
             if (inserted) {
                 if (s.recent && local-bucket<hours{3}+minutes{5})
-                    region.pulse.Observe(peer,Clock::now(),now);
+                    region.pulse.Observe(peer,Clock::now(),now,s.band);
                 std::lock_guard lock(region.mutex);
                 region.expires={};
                 if (region.cleaned<today) {
@@ -773,6 +773,12 @@ public:
         using namespace std::chrono;
         if (demo_ || !hasNotices_) return 0;
         return notices_[RegionIndex(region)].pulse.Until(floor<seconds>(system_clock::now()));
+    }
+
+    NoticeWindow ReportWindow(const std::string& region) {
+        using namespace std::chrono;
+        if (demo_ || !hasNotices_) return {};
+        return notices_[RegionIndex(region)].pulse.Read(floor<seconds>(system_clock::now()));
     }
 
     NoticeStats Notices(const Filter& f) {
@@ -825,6 +831,7 @@ public:
         }
         auto answer=region.stats[f.period==1 ? 0 : f.period==7 ? 1 : 2];
         answer.advisoryUntil=region.pulse.Until(now);
+        answer.window=region.pulse.Read(now);
         return answer;
     }
 
@@ -1023,7 +1030,8 @@ public:
         }
         Json digest{{"v",1},{"region",f.region},{"game",page->through},{"civil",page->rewardsThrough},
                     {"days",std::move(rows)},{"today",bulletin.through},{"notices",bulletin.days},
-                    {"detail",std::move(noticesByPeriod)},{"until",bulletin.advisoryUntil}};
+                    {"detail",std::move(noticesByPeriod)},{"until",bulletin.advisoryUntil},
+                    {"window",bulletin.window.Wire()}};
         if (!features.empty()) digest["moduleHighlights"]=std::move(features);
         if (!page->weekly.empty()) digest["weekly"] = page->weekly;
         if (!page->labor.empty()) digest["labor"]=page->labor;

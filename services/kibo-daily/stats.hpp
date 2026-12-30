@@ -291,8 +291,20 @@ struct FrontPage {
     std::vector<std::array<std::int64_t,3>> weekly{};
 };
 
+// Counts of newly accepted reports, never accounts or a server population.
+// Subsets are cumulative. Only directly supported durations contribute.
+struct NoticeWindow {
+    std::int64_t id{}, until{};
+    int total{}, month{}, year{}, decade{}, unclear{}, level{};
+    bool concentrated{};
+    auto Wire() const {
+        return std::array<std::int64_t,9>{id,until,total,month,year,decade,unclear,level,concentrated ? 1 : 0};
+    }
+};
+
 // A single anonymous contribution is sufficient. Do not send receipt keys to the renderer.
 struct NoticeStats {
+    NoticeWindow window;
     std::string through;
     std::int64_t reports{}, participation{}, named{};
     std::map<int, std::array<std::int64_t,2>> features;

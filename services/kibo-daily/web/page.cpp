@@ -4239,6 +4239,27 @@ std::string RenderNotices(const Filter& filter,const NoticeStats& data) {
             days==7 ? say("近 7 天","近 7 天","7 日間") : say("近 30 天","近 30 天","30 日間"),days==f.period);
     }
     out+="</div></section></div>";
+    const auto& w=data.window;
+    if (w.total) {
+        const auto label=w.level==4 ? say("高度关注","高度關注","重要") :
+            w.level==3 ? say("长期限制提醒","長期限制提醒","長期の利用停止") :
+            w.level==2 ? say("请留意","請留意","ご注意ください") :
+                         say("收到新报告","收到新報告","新着報告");
+        const auto detail=[&](const string& title, int count) {
+            return title+" "+Format(count)+" / "+Format(w.total)+" · "+Ratio(count,w.total);
+        };
+        out+="<section class=\"notice-lead"+string(w.level>=3 ? " concentrated" : "")+"\"><div><small>"+
+            Realm(f)+say(" · 最近 30 分钟"," · 最近 30 分鐘"," · 直近 30 分")+"</small><h2>"+
+            label+" · "+Format(w.total)+unit+"</h2><p>"+
+            detail(say("明确至少一个月","明確至少一個月","1か月以上が明確"),w.month)+"<br>"+
+            detail(say("其中至少一年","其中至少一年","うち1年以上"),w.year)+"<br>"+
+            detail(say("其中十年以上或永久","其中十年以上或永久","うち10年以上または無期限"),w.decade)+
+            (w.unclear ? "<br>"+detail(say("时长难以判断","時長難以判斷","期間不明"),w.unclear) : "")+"</p><p>"+
+            say("按收到时间统计，长时限包含更长的档位。占比以同服新报告为分母，不能据此推算全服封禁率。请以官方通知为准。",
+                "按收到時間統計，長時限包含更長的級別。分母是同服新報告，無法推算全服停權率。請以官方通知為準。",
+                "受信時刻で集計。長い期間を含む累計です。割合の分母は同サーバーの新着報告です。公式のお知らせをご確認ください。")+
+            "</p></div></section>";
+    }
     const auto stamp=Realm(f)+" · "+Range(f);
     out+="<section class=\"notice-lead"+string(data.advisoryUntil ? " concentrated" : "")+"\"><div><small>"+
         Icon(Glyph::Radio)+stamp+"</small><h2>"+(data.reports ?

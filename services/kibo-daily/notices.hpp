@@ -78,7 +78,7 @@ inline std::string Day(sys_days d) {
 
 struct Submission {
     std::string region, receipt, day;
-    int slot{};
+    int slot{}, band{};
     bool recent{};
     std::string metrics;
     std::string signals{"[]"};
@@ -87,7 +87,7 @@ struct Submission {
 inline Submission Parse(std::string_view body) {
     if (body.size()>8192) throw InvalidRequest{};
     const auto j=ParseDocument(body);
-    if (!j.is_object() || j.size()!=(j.contains("signals") ? 12u : 11u)) throw InvalidRequest{};
+    if (!j.is_object() || j.size()!=11u+j.count("signals")+j.count("band")) throw InvalidRequest{};
     for (const auto* key:{"v","region","receipt","day","slot","start","term","reason","context","recent","activity"})
         if (!j.contains(key)) throw InvalidRequest{};
     Integer(j["v"],1,1);
@@ -126,7 +126,17 @@ inline Submission Parse(std::string_view body) {
     const auto group=[&](int value,int count) {
         for (int i=0;i<count;++i) add(i==value);
     };
-    group(Integer(j["term"],0,11),12);
+    const int term=Integer(j["term"],0,11);
+    group(term,12);
+    // Legacy week-to-month bins straddle 30 days. Keep the conservative
+    // lower bound for longer bins and never promote an ambiguous report.
+    s.band=term==0 || term==6 ? 0 : term<6 ? 1 : term==7 ? 2 : term==8 ? 3 : 4;
+    if (j.contains("band")) {
+        const int band=Integer(j["band"],0,4);
+        if (band!=s.band && !(term==6 && (band==1 || band==2)) &&
+            !(term==7 && band==3)) throw InvalidRequest{};
+        s.band=band;
+    }
     group(Integer(j["reason"],0,5),6);
     group(Integer(j["context"],0,2),3);
     group(s.slot,8);
@@ -137,25 +147,65 @@ inline Submission Parse(std::string_view body) {
     return s;
 }
 
-// A burst is an observation of independent submission networks, never an
-// estimate of banned users. Only newly committed, prompt reports qualify.
-// Retain at most the last five distinct transient peer keys in memory.
+// Report receipts are deduplicated before Observe. Keep at most 1800
+// per-second totals and five transient network keys for the old burst rule.
+// A second receipt on one network counts towards duration mix, never quorum.
 class Pulse {
-    static constexpr std::size_t networks=5; // publication and corroboration are independent
+    static constexpr std::size_t networks=5;
     struct Entry { std::size_t peer; steady_clock::time_point seen; };
+    struct Bin {
+        sys_seconds second;
+        int total{},month{},year{},decade{},unclear{};
+    };
     std::deque<Entry> peers_;
+    std::deque<Bin> bins_;
     std::mutex mutex_;
-    sys_seconds until_{};
+    sys_seconds until_{}, window_{};
+    void Trim(sys_seconds utc) {
+        while (!bins_.empty() && bins_.front().second<=utc-minutes{30}) bins_.pop_front();
+    }
 public:
-    void Observe(std::size_t peer,steady_clock::time_point now,sys_seconds utc) {
+    void Observe(std::size_t peer,steady_clock::time_point now,sys_seconds utc,int band=0) {
         std::lock_guard lock(mutex_);
+        // Concurrent commits can enter in the reverse order within a second.
+        if (!bins_.empty() && utc<bins_.back().second) utc=bins_.back().second;
+        Trim(utc);
+        if (bins_.empty() || utc>=window_+minutes{30}) window_=utc;
+        if (bins_.empty() || bins_.back().second!=utc) bins_.push_back({utc});
+        auto& bin=bins_.back();
+        ++bin.total;
+        bin.month+=band>=2;
+        bin.year+=band>=3;
+        bin.decade+=band>=4;
+        bin.unclear+=!band;
         while (!peers_.empty() && peers_.front().seen<=now-minutes{30}) peers_.pop_front();
-        if (std::any_of(peers_.begin(),peers_.end(),[&](const auto& p){ return p.peer==peer; })) return;
+        if (std::any_of(peers_.begin(),peers_.end(),[&](const auto& p){return p.peer==peer;})) return;
         if (peers_.size()>=networks) peers_.pop_front();
         peers_.push_back({peer,now});
         if (peers_.size()==networks && utc>=until_) until_=utc+minutes{30};
     }
 
+    NoticeWindow Read(sys_seconds utc) {
+        std::lock_guard lock(mutex_);
+        Trim(utc);
+        NoticeWindow out;
+        if (bins_.empty()) return out;
+        out.id=window_.time_since_epoch().count();
+        out.until=(bins_.back().second+minutes{30}).time_since_epoch().count();
+        for (const auto& b:bins_) {
+            out.total+=b.total;
+            out.month+=b.month;
+            out.year+=b.year;
+            out.decade+=b.decade;
+            out.unclear+=b.unclear;
+        }
+        out.concentrated=until_>utc;
+        out.level=1;
+        if (out.month || out.concentrated) out.level=2;
+        if (out.year || (out.month>=3 && 2LL*out.month>=out.total)) out.level=3;
+        if (out.decade || (out.year>=2 && 3LL*out.year>=out.total)) out.level=4;
+        return out;
+    }
     std::int64_t Until(sys_seconds utc) {
         std::lock_guard lock(mutex_);
         return until_>utc ? until_.time_since_epoch().count() : 0;
@@ -186,7 +236,7 @@ inline std::string Describe(const Filter& f,const NoticeStats& d) {
     return Json{{"v",1},{"region",f.region},{"period",f.period},{"through",d.through},
         {"published",d.reports!=0},{"reports",d.reports},{"terms",d.terms},{"reasons",d.reasons},
         {"contexts",d.contexts},{"times",d.times},{"starts",d.starts},{"participation",d.participation},
-        {"enabled",d.enabled},{"used",d.used},{"until",d.advisoryUntil},
+        {"enabled",d.enabled},{"used",d.used},{"until",d.advisoryUntil},{"window",d.window.Wire()},
         {"named",d.named},{"features",d.features}}.dump();
 }
 
