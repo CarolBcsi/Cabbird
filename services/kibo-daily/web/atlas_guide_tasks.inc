@@ -73,6 +73,7 @@
             {"azupuro","map","map","field"},
             {"azupuro","market","sell:finish","sell"},
             {"azupuro","planner","train","soul"},
+            {"azupuro","tier","tiers","rating"},
             {"azuwiki","characters","hero","train"},
             {"azuwiki","chipo","kibo","grow"},
             {"azuwiki","codex","names","tutorial"},
@@ -89,6 +90,7 @@
             {"azuwiki","planner","train","grow"},
             {"azuwiki","reison","soul","anima"},
             {"azuwiki","stages","stage","strike"},
+            {"azuwiki","tierlist","rating","team"},
             {"azuwiki","tools","names","routine"},
             {"azuwiki","world","map","field"},
             {"badagyeol","characters","hero","train"},
@@ -315,6 +317,8 @@
         if (field=="device") return ClientTitle();
         if (field=="regions") return RegionTitle();
         if (field=="drawlog") return ReviewTitle();
+        if (field=="tiers") return TierTitle();
+        if (field=="rating") return RatingTitle();
         if (field=="names") return LookupTitle();
         if (field=="iv") return VitalTitle();
         if (field=="grow") return GrowTitle();

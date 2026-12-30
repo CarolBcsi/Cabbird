@@ -1,4 +1,4 @@
-#define CPPHTTPLIB_REQUEST_URI_MAX_LENGTH 2048
+#define CPPHTTPLIB_REQUEST_URI_MAX_LENGTH 8192
 #define CPPHTTPLIB_HEADER_MAX_COUNT 64
 // A complete, form-encoded work roster can exceed the library's 8 KiB default.
 #define CPPHTTPLIB_FORM_URL_ENCODED_PAYLOAD_MAX_LENGTH (128 * 1024)
@@ -305,6 +305,11 @@ int Run() {
             res.status = 429;
             res.set_header("Retry-After", "60");
             res.set_header("Cache-Control", "no-store");
+        } else if (req.target.size()>2048 && !(req.path=="/atlas" && req.method=="GET" &&
+                   req.get_param_value("book")=="tools" && req.get_param_value("calc")=="tiers")) {
+            // Hundreds of checked portraits may be submitted in one edit.
+            res.status=414;
+            res.set_header("Cache-Control","no-store");
         } else if (req.path == "/v1/daily" || req.path == "/v1/stats") {
             res.status = 410;
             res.set_header("Cache-Control", "no-store");
@@ -578,6 +583,10 @@ int Run() {
                 } else plan.values[i]=ParseNumber(raw,input.minimum,input.maximum);
                 plan.calculated=true;
                 params.erase(input.key);
+            }
+            if (plan.mode=="tiers") {
+                if (!web::tiers::Change(params,plan.values[0],plan.board)) throw InvalidRequest{};
+                plan.calculated=true;
             }
             if (plan.mode=="observe") {
                 using namespace web::observation;

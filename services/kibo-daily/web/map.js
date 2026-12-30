@@ -614,3 +614,104 @@
     io.observe(c);
   }
 })();
+
+// The server has already ordered and labelled this sheet. These controls only
+// select checkboxes, submit the visible form and export its current appearance.
+(() => {
+  const form=document.getElementById('tier-maker');
+  if (!form) return;
+  const $=key=>form.querySelector('[data-'+key+']'),link=$('share'),result=$('board-result');
+  const key='kibo.tiers.'+form.elements.region.value+'.'+form.elements.kind.value;
+  const open=$('board-open'),save=$('board-save'),forget=$('board-forget');
+  function restore(){
+    try {
+      const item=localStorage.getItem(key),url=item && new URL(item,location.href);
+      const ok=url && url.origin===location.origin && url.pathname==='/atlas' &&
+        url.searchParams.get('calc')==='tiers' && url.searchParams.get('kind')===form.elements.kind.value;
+      if(ok)open.href=url.pathname+url.search+'#my-board';
+      open.hidden=forget.hidden=!ok;
+      save.hidden=false;
+    } catch { save.hidden=true; }
+  }
+  restore();
+  save.onclick=()=>{try{localStorage.setItem(key,link.getAttribute('href'));restore();result.textContent=result.dataset.saved;}catch{save.hidden=true;}};
+  forget.onclick=()=>{try{localStorage.removeItem(key);restore();result.textContent=result.dataset.removed;}catch{forget.hidden=true;}};
+  if(navigator.clipboard)link.onclick=async e=>{
+    e.preventDefault();
+    try { await navigator.clipboard.writeText(link.href);result.textContent=result.dataset.copy; }
+    catch { result.textContent=link.href;const r=document.createRange();r.selectNodeContents(result);
+      const sel=getSelection();sel.removeAllRanges();sel.addRange(r); }
+  };
+  let held;
+  form.addEventListener('dragstart',e=>{
+    held=e.target.closest('[data-tile] label')?.querySelector('input');
+    if (!held) return;
+    e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain','');
+  });
+  const clear=()=>{for(const x of form.querySelectorAll('[data-drop]'))delete x.dataset.drop;};
+  form.addEventListener('dragend',()=>{held=null;clear();});
+  form.addEventListener('dragover',e=>{
+    if (!held) return;
+    const band=e.target.closest('.tier-band,.tier-bar button');
+    if (!band || band.hasAttribute('data-drop')) { if (band) e.preventDefault();else clear();return; }
+    e.preventDefault();clear();band.dataset.drop='';
+  });
+  form.addEventListener('drop',e=>{
+    const target=e.target.closest('.tier-band')?.querySelector('[data-move]') || e.target.closest('.tier-bar button');
+    if (!held || !target) return;
+    e.preventDefault();held.checked=true;held=null;clear();form.requestSubmit(target);
+  });
+  const png=$('board-png');
+  if (!HTMLCanvasElement.prototype.toBlob) return;
+  png.hidden=false;
+  png.onclick=async ()=>{
+    png.disabled=true;
+    try {
+      const sheet=document.querySelector('#my-board');
+      const lines=Array.from(sheet.querySelectorAll('.tier-band'),r=>({
+        text:r.querySelector('button').textContent,ink:r.style.getPropertyValue('--ink'),
+        tiles:Array.from(r.querySelectorAll('[data-tile]'))
+      }));
+      const canvas=document.createElement('canvas'),col=10,step=102;
+      canvas.width=1190;canvas.height=138+lines.reduce((sum,r)=>sum+18+step*Math.max(1,Math.ceil(r.tiles.length/col)),0);
+      const ctx=canvas.getContext('2d');
+      const box=(x,y,w,h,color)=>{ctx.fillStyle=color;ctx.fillRect(x,y,w,h);};
+      const text=(s,x,y,size,color,width,align='center')=>{
+        ctx.textAlign=align;ctx.fillStyle=color;ctx.font='600 '+size+'px system-ui,sans-serif';ctx.fillText(s,x,y,width);
+      };
+      const draw=async (tile,x,y)=>{
+        const img=tile.querySelector('img');
+        if (img) {
+          try {
+            const picture=new Image();picture.crossOrigin='anonymous';picture.referrerPolicy='no-referrer';picture.src=img.src;
+            await Promise.race([picture.decode(),new Promise(done=>setTimeout(done,4800))]);
+            if(picture.naturalWidth)ctx.drawImage(picture,x-35,y+3,70,70);
+          } catch {}
+        }
+        text(tile.querySelector('input').getAttribute('aria-label'),x,y+94,17,'#25394c',98);
+      };
+      box(0,0,canvas.width,canvas.height,'#fbfaf6');
+      text(document.title.split(/[|｜]/).at(-1).trim(),40,38,18,'#286459',620,'left');
+      text(sheet.querySelector('h3').textContent,40,81,29,'#25394c',900,'left');
+      text(sheet.querySelector('small').textContent,1145,80,21,'#286459',170,'right');
+      let y=108;
+      const queue=[];
+      for (const row of lines) {
+        const h=18+step*Math.max(1,Math.ceil(row.tiles.length/col));
+        box(28,y,1134,h-4,row.ink+'0d');box(28,y,118,h-4,row.ink+'27');box(28,y,4,h-4,row.ink);
+        const name=Array.from(row.text);
+        if(name.length>5){text(name.slice(0,5).join(''),86,y+h/2-9,21,'#24374a',100);text(name.slice(5).join(''),86,y+h/2+21,21,'#24374a',100);}
+        else text(row.text,86,y+h/2+9,29,'#24374a',100);
+        row.tiles.forEach((tile,i)=>queue.push([tile,195+i%col*step,y+4+Math.floor(i/col)*step]));
+        y+=h;
+      }
+      await Promise.all(Array.from({length:6},async()=>{while(queue.length)await draw(...queue.shift());}));
+      const blob=await new Promise(done=>canvas.toBlob(done));
+      if(blob) {
+        const a=document.createElement('a');a.download='AzurPromilia-'+form.elements.kind.value+'.png';
+        a.href=URL.createObjectURL(blob);a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+        result.textContent=result.dataset.picture;
+      }
+    } finally { png.disabled=false; }
+  };
+})();

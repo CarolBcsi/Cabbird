@@ -64,7 +64,7 @@
         if (!sheets[right] || right==left) right=0;
         if (!professions.contains(hero)) hero=0;
         for (auto& [id,job]:professions) {
-            people.emplace_back(MemberTitle(id),id);
+            people.emplace_back(TierName(id),id);
             auto* b=Battles();
             if (!b || !b->heroes.contains(id)) continue;
             job=b->heroes.at(id).career;
@@ -88,7 +88,9 @@
             "</div><div><button type=submit>"+say("查看评价","查看評價","表示")+"</button>"+
             Choice(RateURL(),say("重置","重設","リセット"),false)+"</div></form><section id=rank-board>";
         if (hero) {
-            text+="<section class=rank-person><h3>"+Member(hero)+"</h3><nav class=atlas-links>"+
+            text+="<section class=rank-person><h3>"+(hero==101006?Choice(AtlasUrl(f,"hero",hero),
+                Photo("https://azurpromiliawiki.net/img/avatar/101006.webp",56)+Escape(TierName(hero)),false):Member(hero))+
+                "</h3><nav class=atlas-links>"+
                 Choice(PlanURL("team",hero),Label("team"),false)+Choice(PlanURL("build",hero),Label("build"),false)+
                 Develop({hero,0,0})+BattleJump(hero);
             if (hero==199001) text+=Choice(AtlasUrl(f,"hero",199002),say("另一形态","另一形態","別形態"),false);
@@ -100,6 +102,8 @@
         text+="<div class=rank-notes><section>"+ReviewScope(left)+"</section>";
         if (right) text+="<section>"+ReviewScope(right)+"</section>";
         text+="</div><nav class=atlas-links>";
+        if (auto share=TierFrom(left,*sheets[left]);!share.empty())
+            text+=Choice(share,say("用这份榜单自定义","以這份榜單自訂","この表を編集"),false);
         if (right) text+=Choice(RateURL(hero,right,left,role,"rank-board"),say("交换两榜","交換兩榜","入れ替える"),false);
         text+=Choice(ToolAddress("squad"),SquadName(),false)+Choice(ToolAddress("strike"),StrikeTitle(),false)+
             Choice(AtlasUrl(f,"hero"),Label("hero"),false)+"</nav>";
@@ -114,8 +118,9 @@
             auto& out=rows[rt::Level(row[1])];
             out+="<li"+(hero && hero==id?" class=rank-pick"s:""s)+">";
             if (id) {
-                auto img=Photo(web::heroes::detail::Image(data.heroes,id,false),56);
-                out+=Choice(RateURL(id,left,right,role,"rank-board"),img+"<span>"+Escape(MemberTitle(id))+
+                auto img=Photo(id==101006?"https://azurpromiliawiki.net/img/avatar/101006.webp":
+                    web::heroes::detail::Image(data.heroes,id,false),56);
+                out+=Choice(RateURL(id,left,right,role,"rank-board"),img+"<span>"+Escape(TierName(id))+
                     "<small>"+Escape(professions.at(id)?BattleLabel(combat::Profession,professions.at(id)):row[2])+"</small></span>",hero==id);
             } else out+="<span>"+Escape(row[0])+"<small>"+Escape(row[2])+"</small></span>";
             if (right) out+="<em>"+Escape(grade(right,id))+"</em>";

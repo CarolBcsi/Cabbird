@@ -1,6 +1,7 @@
 #pragma once
 
 #include "atlas_station.hpp"
+#include "atlas_tiers.hpp"
 #include "atlas_observation.hpp"
 #include <memory>
 #include <algorithm>
@@ -163,6 +164,9 @@ inline constexpr std::array experience{
 inline constexpr std::array ratingPlan{
     Input{"reviewer",7,1,12},Input{"against",8,0,12},Input{"focus",0,0,999999},Input{"position",0,0,999999}
 };
+inline constexpr std::array tierPlan{
+    Input{"kind",1,1,2},Input{"narrow",0,0,999999}
+};
 inline constexpr std::array islandPlan{
     Input{"part",1,1,15},Input{"subset",0,0,6},Input{"order",0,0,3},
     Input{"before",0,0,999999},Input{"more",1,0,999999}
@@ -225,11 +229,12 @@ inline constexpr std::array points{5000,2000,500,100};
 // Size the scratch space from the form schemas, including submit actions.
 using Values=std::array<int,std::max({budget.size(),observing.size(),capture.size(),rates.size(),growth.size(),
     breed.size(),elements.size(),routinePlan.size(),placement.size(),potential.size(),hatch.size(),squad.size(),duel.size(),contest.size(),names.size(),souls.size(),mounts.size(),
-    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),ratingPlan.size(),islandPlan.size(),devices.size(),regions.size(),walks.size(),fitting.size(),strike.size()})>;
+    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),tierPlan.size(),ratingPlan.size(),islandPlan.size(),devices.size(),regions.size(),walks.size(),fitting.size(),strike.size()})>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="names") return names;
     if (mode=="rating") return ratingPlan;
+    if (mode=="tiers") return tierPlan;
     if (mode=="island") return islandPlan;
     if (mode=="device") return devices;
     if (mode=="regions") return regions;
@@ -268,6 +273,7 @@ struct Model {
     std::shared_ptr<const station::Entry> staff{};
     std::map<int,int> prices{};
     bool privateStock{};
+    std::string board{};
     std::string sequence{};
     std::string drawlog{};
 };

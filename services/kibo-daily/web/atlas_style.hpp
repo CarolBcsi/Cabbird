@@ -3105,6 +3105,73 @@ R"atlas(
 #post #rating .rank-person dt a[aria-current]{box-shadow:inset 0 -2px var(--accent-ink)}
 @media (prefers-reduced-motion:no-preference){#post #rating .rank-line a img{transition:transform .38s cubic-bezier(.2,.8,.2,1)}#post #rating .rank-line a:is(:hover,:focus-visible) img{transform:translateY(-2px) scale(1.1)}}
 @media(max-width:440px){#rating .rank-line>b{font-size:.9em}#post #rating .rank-line a{gap:.35em}#post #rating .rank-line img{width:38px;height:38px}#post #rating .rank-line em{font-size:.86em}}
+)atlas"
+R"atlas(
+#tiers,#my-board,#candidates{scroll-margin-top:5rem}
+#body-wrap #post #tiers form#tier-maker{display:block;width:100%;padding:0;margin:0;max-width:none;background:none;border:none}
+#body-wrap #post #tier-maker :is(button,label,input,select){width:auto;min-width:0;max-width:100%;box-shadow:none}
+#body-wrap #post #tier-maker :is(input,select){padding:.25em .3em}
+#body-wrap #post #tier-maker .tier-cards input{padding:0}
+#body-wrap #post #tiers{--folio:color-mix(in srgb,var(--efu-card-bg,#fff) 94%,transparent)}
+#body-wrap #post #tiers :where(input,button,select,label){min-width:0;max-width:100%;font-size:1em;font-family:inherit}
+#body-wrap #post #tiers button{display:inline-flex;justify-content:center;align-items:center;cursor:pointer;border:1px solid var(--rule);padding:.4em .82em;min-height:42px;font-weight:620;line-height:1.38;border-radius:.8rem;background:transparent;color:inherit}
+#body-wrap #post #tiers [hidden]{display:none!important}
+#body-wrap #post #tiers :is(button,a):focus-visible{outline:2px solid var(--accent-ink);outline-offset:2px}
+#body-wrap #post #tiers button:hover{background:#75a7a21e}
+#body-wrap #post #tiers :where(.tier-options,.tier-bar,.tier-find,.tier-controls>div){display:flex;flex-wrap:wrap;gap:.45em .8em;align-items:center;margin:.75em 0}
+#body-wrap #post #tiers :where(.tier-find,.tier-controls) :is(input,select){border:1px solid var(--rule);background:transparent;color:inherit;border-radius:.52em;min-height:43px;padding:.36em .6em}
+#body-wrap #post #tiers .tier-find input{flex:1 0 min(12em,100%)}
+#body-wrap #post #tiers .tier-find label{display:flex;gap:.5em;align-items:center}
+#body-wrap #post #tiers .tier-controls>div{gap:.45em;border-top:1px dotted var(--rule);padding-top:.38em}
+#body-wrap #post #tiers .tier-controls input[type=color]{width:43px;padding:.2em}
+#body-wrap #post #tiers .tier-controls label{display:flex;align-items:center;gap:.36em;width:min(13em,calc(100% - 11em))}
+#body-wrap #post #tiers .tier-controls label input{width:100%;flex:1}
+#body-wrap #post #tiers .tier-folio{border-top:1px solid var(--rule)}
+#body-wrap #post #tiers .tier-folio summary:has(+ul input:checked){font-weight:700}
+#body-wrap #post #tiers .tier-folio summary,#body-wrap #post #tiers .tier-controls summary{padding:.7em 0;font-weight:640;color:var(--accent-ink);cursor:pointer}
+#body-wrap #post #my-board{position:relative;isolation:isolate;padding:0;border:0;margin-block:.85em}
+#body-wrap #post #my-board>header{display:flex;align-items:center;justify-content:space-between;gap:.3em;padding:1.2em .85em .8em;position:relative;overflow:hidden;border-block:1px solid var(--rule)}
+#body-wrap #post #my-board>header:before{content:"";position:absolute;inset:0;background:var(--city,var(--winter)) 50% 61%/cover;opacity:.23;mask-image:linear-gradient(95deg,transparent,#000 58%,transparent 98%);z-index:-1}
+#body-wrap #post #my-board>header h3{margin:0;letter-spacing:.05em}
+#body-wrap #post #my-board>header small{font-size:.92em;font-variant-numeric:tabular-nums;white-space:nowrap}
+#body-wrap #post #tiers .tier-band{display:grid;grid-template-columns:clamp(4.4em,12%,7.5em) minmax(0,1fr);align-items:stretch;min-height:78px;gap:.6em;border-bottom:1px solid var(--rule);margin:0;background:linear-gradient(98deg,color-mix(in srgb,var(--ink) 11%,transparent),transparent 47%)}
+#body-wrap #post #tiers #tier-maker .tier-band>button{font-family:system-ui,sans-serif;min-width:0;font-size:1.16em;border:none;border-radius:0;overflow-wrap:anywhere;padding:.48em .28em;border-inline-start:3px solid var(--ink);background:color-mix(in srgb,var(--ink) 6%,transparent)}
+#body-wrap #post #tiers .tier-band:is(:hover,:focus-within,[data-drop]){box-shadow:inset 0 0 0 1px var(--ink)}
+#body-wrap #post #tiers .tier-band[data-drop]{background-color:color-mix(in srgb,var(--ink) 18%,transparent)}
+#body-wrap #post #tiers .tier-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(5.4em,100%),1fr));gap:.66em .42em;align-items:start;list-style:none;margin:0;padding:.62em 0;min-width:0}
+#body-wrap #post #tiers .tier-cards li{display:grid;justify-items:center;min-width:0;gap:.2em;text-align:center;line-height:1.4;padding:0;margin:0}
+#body-wrap #post #tiers .tier-cards li:before{display:none}
+#body-wrap #post #tiers .tier-cards li>a{font-size:.87em;overflow-wrap:anywhere;font-weight:540;line-height:1.4}
+#body-wrap #post #tiers .tier-cards .vacant{align-self:center;font-size:.85em;color:var(--efu-secondtext)}
+#body-wrap #post #tiers .tier-cards label{display:grid;place-items:center;cursor:grab;position:relative;width:56px;height:56px;margin:0;isolation:isolate}
+#body-wrap #post #tiers .tier-cards label input{position:absolute;appearance:none;inset:0;opacity:.001;cursor:pointer;margin:0;width:100%;height:100%;border:0;z-index:2}
+#body-wrap #post #tiers .tier-cards label span{display:grid;place-items:center;position:relative;width:100%;height:100%;border-radius:50%;background:radial-gradient(ellipse at 52% 80%,#bcab8429,transparent 75%)}
+#body-wrap #post #tiers .tier-cards label img{pointer-events:none;display:block;width:100%;height:100%;max-height:56px;object-fit:contain;margin:0;filter:drop-shadow(0 3px 3px #18384222)}
+#body-wrap #post #tiers .tier-cards label input:focus-visible+span{outline:2px dotted currentColor;outline-offset:3px}
+#body-wrap #post #tiers .tier-cards label input:checked+span{outline:2px solid var(--accent-ink);background:#4cb5a52a}
+#body-wrap #post #tiers .tier-cards label input:checked+span:after{content:'✓';position:absolute;right:-1px;bottom:-2px;background:#206d65;color:white;border-radius:50%;width:1.42em;height:1.42em;font-size:.84em}
+#body-wrap #post #tiers .tier-bar{position:sticky;top:4.4em;z-index:6;padding:.5em .35em;background:var(--folio);backdrop-filter:blur(10px);gap:.42em;border-block:1px solid var(--rule)}
+#body-wrap #post #tiers .tier-bar button{min-width:42px;max-width:10em;padding:.3em .5em;overflow-wrap:anywhere}
+#body-wrap #post #tiers .tier-bar [data-move]{border-block-end:3px solid var(--ink)}
+#body-wrap #post #tiers :is(.tier-find,.tier-controls) button[value="0"]{background:#216862;color:#fff}
+#body-wrap #post #tiers a[data-share]{color:var(--accent-ink);font-weight:650}
+#body-wrap #post #tiers #candidates{scroll-margin-top:10em}
+@media(max-width:570px){
+ #body-wrap #post #tiers .tier-cards{grid-template-columns:repeat(auto-fill,minmax(min(4.1em,100%),1fr));gap:.54em .24em}
+ #body-wrap #post #tiers .tier-cards label{width:46px;height:46px}
+ #body-wrap #post #tiers .tier-cards label img{max-height:46px}
+ #body-wrap #post #tiers .tier-band{grid-template-columns:3.62em minmax(0,1fr);gap:.22em;min-height:62px}
+ #body-wrap #post #tiers #tier-maker .tier-band>button{font-size:.98em}
+ #body-wrap #post #tiers .tier-bar{top:3.9em;gap:.28em;padding:.3em .12em}
+ #body-wrap #post #tiers .tier-bar button{min-width:38px;min-height:40px;padding:.22em .4em}
+ #body-wrap #post #tiers .tier-controls label{width:calc(100% - 10.3em);min-width:7em}
+ #body-wrap #post #my-board>header h3{font-size:1.1em}
+}
+@media(prefers-reduced-motion:no-preference){
+ #body-wrap #post #tiers .tier-cards label span,#body-wrap #post #tiers .tier-band{transition:transform .26s ease,background-color .18s ease}
+ #body-wrap #post #tiers .tier-cards label:hover span{transform:translateY(-3px) rotate(-4deg)}
+}
+@media print{body:has(#my-board) :is(header:not(#my-board header),nav,aside,footer,#tiers p,.tier-bar,.tier-options,.tier-controls,#candidates){display:none!important}#my-board .tier-band{break-inside:avoid}}
 )atlas";
 inline constexpr std::string_view atlasStyle{atlasStyleBytes,sizeof(atlasStyleBytes)-1};
 

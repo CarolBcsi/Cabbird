@@ -161,6 +161,14 @@ inline const catalog::Name* FindName(int id) {
 
 inline std::vector<std::string> PortraitSources(const Directory& dir, int id) {
     std::vector<std::string> sources;
+    // Use the same fixed-host web catalog and bounded thumbnail cache for
+    // the printable sheet. A numeric ID must resolve to real public artwork.
+    if (id>=100000 && id<200000) {
+        auto path=heroes::detail::Image(dir.heroes,id,false);
+        if (path.starts_with("https://promilia.ennead.cc/images/ui/icon/heros/")) sources.push_back(path);
+        if (id==101006) sources.emplace_back("https://azurpromiliawiki.net/img/avatar/101006.webp");
+        return sources;
+    }
     const auto* row = FindName(id);
     const auto* live = dir.Lookup(id);
     if (live && !live->thumb.empty()) sources.push_back(ThumbPath(id, live->thumb));
