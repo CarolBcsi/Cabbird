@@ -108,6 +108,32 @@ public:
 };
 
 // Trust forwarded addresses only behind an explicitly configured number of
+// Keep one public index for actual books, entries and localized material.
+// Dates, selected rows, personal progress and calculator inputs are open-ended.
+constexpr std::array facets{
+    "q","within","theme","day","period","demo","pick","source","species","affix",
+    "calc","points","done","pace","lv","earned","target","site","topic","original",
+    "base","layer","plane","area","course","marker","tile","when","route","start"
+};
+
+const std::string& Robots() {
+    static const auto policy = [] {
+        std::string text = "User-agent: GoogleOther\nDisallow: /\n\n"
+                           "User-agent: *\nDisallow: /v1/\nDisallow: /v2/\nDisallow: /healthz\n";
+        for (const auto* key : facets) {
+            text += "Disallow: /*?" + std::string(key) + "=\n";
+            text += "Disallow: /*?*&" + std::string(key) + "=\n";
+        }
+        return text;
+    }();
+    return policy;
+}
+
+bool AtlasFacet(const Request& req) {
+    return std::any_of(facets.begin(), facets.end(),
+                       [&](const char* key) { return req.has_param(key); });
+}
+
 // proxies. Ignore client-supplied prefixes. Keep only an in-memory hash for
 // the current minute, never a request log or persistent identifier.
 class RateLimit {
@@ -116,6 +142,7 @@ class RateLimit {
     const std::size_t maxPeers_ = ParseNumber(Environment("RATE_MAX_PEERS", "65536"), 1, 1048576);
     std::mutex mutex_;
     std::unordered_map<std::size_t, Bucket> counts_;
+    int researchReads_{}, searchReads_{};
     std::chrono::steady_clock::time_point reset_{};
 
     std::size_t Peer(const Request& req) const {
@@ -151,7 +178,16 @@ public:
         const auto now = std::chrono::steady_clock::now();
         if (now >= reset_) {
             counts_.clear();
+            researchReads_ = searchReads_ = 0;
             reset_ = now + 60s;
+        }
+        // Bound process-wide reads while crawlers refresh their cached robots.txt.
+        // A declared crawler gets the same response, on a separate smaller budget.
+        if (req.path == "/atlas" && (req.method == "GET" || req.method == "HEAD")) {
+            auto agent = req.get_header_value("User-Agent");
+            for (auto& ch : agent) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + 'a' - 'A');
+            if (agent.find("googleother") != std::string::npos) return ++researchReads_ <= 2;
+            if (agent.find("googlebot") != std::string::npos) return ++searchReads_ <= 8;
         }
         if (counts_.size() >= maxPeers_ && !counts_.contains(id)) return false;
         auto& b = counts_[id];
@@ -260,9 +296,10 @@ int Run() {
         if (!res.has_header("Cache-Control")) res.set_header("Cache-Control", "no-store");
     });
     server.set_pre_routing_handler([&](const Request& req, Response& res) {
-        if (!req.path.starts_with("/art/") && req.path != "/healthz" && !limit.Admit(req)) {
+        if (!req.path.starts_with("/art/") && req.path != "/healthz" && req.path != "/robots.txt" && !limit.Admit(req)) {
             res.status = 429;
             res.set_header("Retry-After", "60");
+            res.set_header("Cache-Control", "no-store");
         } else if (req.path == "/v1/daily" || req.path == "/v1/stats") {
             res.status = 410;
             res.set_header("Cache-Control", "no-store");
@@ -281,6 +318,10 @@ int Run() {
             return Server::HandlerResponse::Unhandled;
         }
         return Server::HandlerResponse::Handled;
+    });
+    server.Get(R"(/robots\.txt)", [](const Request& req, Response& res) {
+        res.set_header("Cache-Control", "public, max-age=3600");
+        web::Report(req, res, true, Robots(), "text/plain; charset=utf-8");
     });
     server.Get("/healthz", [](const Request&, Response& res) {
         res.set_content("ok\n", "text/plain");
@@ -585,8 +626,11 @@ int Run() {
 #endif
         res.set_header("Content-Security-Policy", pagePolicy);
         res.set_header("Referrer-Policy", "no-referrer");
-        web::Report(req, res, f.q.empty() && f.reference.empty() && f.achievementPoints<0 &&
-            f.badgeProgress<0 && !f.plan.calculated, RenderAtlas(f), "text/html; charset=utf-8");
+        const bool facet = AtlasFacet(req);
+        if (facet) res.set_header("X-Robots-Tag", "noindex, nofollow");
+        const bool reusable = !facet && f.reference.empty() && !f.demo && !f.plan.calculated;
+        res.set_header("Cache-Control", reusable ? "public, max-age=60" : "private, no-store");
+        web::Report(req, res, reusable, RenderAtlas(f), "text/html; charset=utf-8");
     });
     server.Get("/v2/notices",noticePage);
     auto dashboard = [&](const Request& req, Response& res) {

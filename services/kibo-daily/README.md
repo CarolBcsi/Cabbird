@@ -200,6 +200,12 @@ SELECT region, packed, count(*) AS days FROM kibo_special.rosters GROUP BY regio
 - 通常无需手动处理。若想在离线迁移前连同较小日期一起整理，先按下一节冻结全部实例，确保没有活跃汇总或写入，再用相同配置的原生服务执行一次 `kibo-daily --compact`。Compose 示例为 `docker compose run --rm --no-deps -e KIBO_READ_ONLY=0 app --compact`。该命令也会打包已过修订窗口且无待处理项的日表，仅连接数据库，不监听端口。锁繁忙时先排查仍在运行的写入实例。小批量数据未必值得单独分桶。PostgreSQL 回收死元组后通常会把空间留作复用，压缩完成不等于磁盘立即缩小。
 - 不要删除 `snapshots`、`cold_receipts`、`budget` 等私有表来腾空间。这样会损坏去重、补传、限额或修订语义。磁盘不足时应提前迁移。
 
+### 图鉴抓取与缓存
+
+`/robots.txt` 保留图鉴分册、条目、正常分页与多语入口。日期、主题、筛选、进度和试算组合不作为搜索入口。页面仍可按完整链接打开与分享。普通图鉴页面可缓存 60 秒并使用 ETag，搜索、试算、进度和资料引用使用 `private, no-store`。接口和健康检查不参与检索。
+
+按 [Google 对抓取器的说明](https://developers.google.com/crawling/docs/crawlers-fetchers/google-common-crawlers)单独排除 GoogleOther，并按[筛选网址的抓取建议](https://developers.google.com/crawling/docs/faceted-navigation)减少组合遍历。每个进程对自报 GoogleOther 和 Googlebot 的图鉴读取分别保留每分钟 2 次和 8 次额度，超出时返回 429 与 60 秒重试提示。它们不会占用玩家的读取额度。客户端声明仅用于流量调度，不能作为身份凭据。
+
 ## 迁移与停写
 
 使用同一版服务、完整的 `kibo_special` schema 和兼容的 [pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html) 与 [pg_restore](https://www.postgresql.org/docs/17/app-pgrestore.html)。建议源、目标使用相同 PostgreSQL 大版本，客户端工具不能早于源库。Aiven 另见[官方逻辑迁移说明](https://aiven.io/docs/products/postgresql/howto/migrate-pg-dump-restore)。不依赖云主机的本地持久盘、数据库超级管理员、角色复制或服务商专用导出格式。
