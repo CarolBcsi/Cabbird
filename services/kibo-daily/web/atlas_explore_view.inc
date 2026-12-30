@@ -408,7 +408,6 @@
             return out+"<p class=atlas-meta>"+say("该版本正在获取，先选另一版或查静态图。","此版本擷取中，請先選另一版或查靜態圖。",
                 "このバージョンは準備中です。ほかの版や静的なマップもご利用ください。")+"</p></section>";
         }
-        if (!kr) out+="<nav class=atlas-links>"+Choice(TrailURL(m.plane),WalkTitle()+" →",false)+"</nav>";
         if (kr) {
             out+="<p class=atlas-meta>KR · 아주르 수첩 · "+to_string(sheet->pins.size())+
                 say(" 条标注。附近地名按距离估算，按本服实际情况核对。"," 條標註。附近地名依距離估算，請以所在伺服器為準。",
@@ -452,6 +451,11 @@
                 [](auto& a,auto& b){return a.second<b.second;})->first;
         }
         for (auto& p:pins) if (m.plane==p.plane) {++counts[0];++counts[p.layer];}
+        if (!kr && (m.plane==100000 || m.plane==101000)) {
+            auto area=!jp && m.area?m.area:m.plane;
+            out+="<nav class=atlas-links>"+Choice(ExploreBook(area),RegionTitle()+" →",false)+
+                Choice(TrailURL(m.plane),WalkTitle()+" →",false)+"</nav>";
+        }
         auto edition=jp?"JP "+to_string(sheet->version):"APC "+Escape(data.world->version);
         string pub=jp?Attribution(sheet==data.maps.editions[1].get()?"https://promilia.ennead.cc/ja/map":
                       "https://promilia.ennead.cc/map","Ennead"):

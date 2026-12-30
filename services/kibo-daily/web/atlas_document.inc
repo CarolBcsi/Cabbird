@@ -428,7 +428,8 @@
             if (auto* article=rosters::Find(d.source->page->path))
                 return out+"</p>"+TaiwanGuide(*article,record)+"</header>";
         if (d.source && !d.source->shelf && d.source->manual.first!=web::life::Count && LifeBook() && LifeBook()->Find(d.source->manual))
-            return out+"</p>"+LifeDetails(d.source->manual,true)+"</header>";
+            return out+"</p>"+LifeDetails(d.source->manual,true)+"</header>"+
+                (d.source->site->key=="nod" && d.source->guide?FieldTie(*d.source->guide)+GuideTables(*d.source):""s);
         if (d.source) if (auto* route=GuideTask(*d.source))
             return out+"</p></header>"+NativeTask(*route);
         out+="</p><h2>"+d.title+"</h2>";
@@ -445,6 +446,7 @@
             if (tools.book=="hero" && tools.entry) out+=Develop({tools.entry,0,0});
             if (tools.book=="kibo" && tools.entry) out+=MapLinks("kibo",tools.entry);
             out+="</nav></header>";
+            if (d.source->site->key=="nod" && d.source->guide) out+=FieldTie(*d.source->guide);
             if (d.source->guide) out+=GuideTables(*d.source);
             if ((chapter && (tools.book!="blessing" || !d.source->guide)) || strikeLink) out+=AtlasView(tools,data).Content();
             else if (record && !record->fields.empty()) out+=NoteFields(*record,d.source);

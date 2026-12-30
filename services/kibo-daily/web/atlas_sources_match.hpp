@@ -550,7 +550,7 @@ inline const Object* GuideName(const Matches& m,View label,View column={}) {
     auto resolve=[&](View term)->const Object* {
         if (term.size()<4 || term.find_first_not_of("0123456789.,%× -")==View::npos) return nullptr;
         auto kind=LabBook(column);
-        if (kind.empty() && One(column,{"キボ","キボ名","奇波","Kibo","KIBO"})) kind="kibo";
+        if (kind.empty() && One(column,{"キボ","キボ名","奇波","关联奇波","Kibo","KIBO"})) kind="kibo";
         if (kind.empty() && One(column,{"角色","キャラクター","キャラ","Character","Characters","Hero"})) kind="hero";
         if (kind.empty() && One(column,{"灵子","靈子","アニマ","Anima","Soul Essence"})) kind="anima";
         if (!kind.empty()) {
@@ -565,7 +565,7 @@ inline const Object* GuideName(const Matches& m,View label,View column={}) {
         auto n=label.find(' ');
         if (n!=View::npos && Number(label.substr(1,n-1))) label.remove_prefix(n+1);
     }
-    for (View mark:{" ×"," No."," 最高上限"," Best ceiling"," (Lv."," 5★"," 4★"," 3★"," ★","（★"," (★"," (5★"," (4★"})
+    for (View mark:{" ×","×"," No."," 最高上限"," Best ceiling"," (Lv."," 5★"," 4★"," 3★"," ★","（★"," (★"," (5★"," (4★"})
         if (auto p=label.find(mark);p!=View::npos) label=label.substr(0,p);
     return resolve(label);
 }
@@ -594,7 +594,7 @@ inline void TableIndex(Matches& m,const Directory& d) {
                 item.words+=" "+SearchText(e->title);
             }
         }
-        if (!One(key,{"ennead","dex","tools","gamerch","apdb","apcodes","kibosoku","hub","azupuro","badagyeol","ale"})) continue;
+        if (!One(key,{"ennead","dex","tools","gamerch","apdb","apcodes","kibosoku","hub","azupuro","badagyeol","ale","nod"})) continue;
         auto* g=m.sources.guides->Find(key,item.page->path);
         if (!g) continue;
         item.guide=g;

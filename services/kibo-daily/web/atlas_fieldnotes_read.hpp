@@ -86,6 +86,7 @@ inline bool Blocked(View s) {
 inline bool Add(Guide& g,Sheet s);
 #include "atlas_contest_read.inc"
 #include "atlas_walk_read.inc"
+#include "atlas_regions_read.inc"
 #include "atlas_soul_read.inc"
 inline bool Candidate(View host,View path) {
     if (!SafePath(host,path)) return false;
@@ -96,6 +97,7 @@ inline bool Candidate(View host,View path) {
     if (host=="kibosoku") return One(key,{"archives/cv-list","archives/reroll-guide",
         "archives/gentei-gacha-muka-kin-shisan","archives/limited-gacha-tenjou-hikitsugi"});
     if (host=="gamerch") return Number(key)>0 && key!="1036686";
+    if (host=="nod") return FieldKind(path)!=FieldPage::None;
     if (LevelPage(host,path)) return true;
     if (host=="ennead") return key.starts_with("star-blessings/") || One(key,{"requests/abyss","requests/crisis-hunts"}) ||
         key.starts_with("gear/sets/") || key.starts_with("work/");
@@ -366,6 +368,7 @@ inline Guide Parse(View host,View path,View raw) {
     auto name=First(raw,"h1");
     if (name.empty()) name=First(raw,"title");
     if (!Token(name,128) || Blocked(name) || name.find("404")!=View::npos || name.find("CBT")!=View::npos) return {};
+    if (host=="nod") return FieldData(path,raw,name);
     if (host=="azupuro" && subject=="eggs/route") return WalkData(raw,name);
     Guide g{name,{}};
     auto at=Next(raw,"main",0);

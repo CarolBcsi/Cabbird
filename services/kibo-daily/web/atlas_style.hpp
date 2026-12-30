@@ -2981,6 +2981,33 @@ R"atlas(
 #eggrun .walk-pool li span {font-size:.93em}
 #eggrun .walk-trade li {padding:.5rem .15rem;gap:.15rem .5rem}
 }
+)atlas"
+R"atlas(
+#regions :is(section,summary,form){scroll-margin-top:5rem}
+#regions .atlas-links>b{align-self:center;margin-inline-end:.55rem}
+#region-goals {counter-reset:travel 0 experience 0}
+#regions .travel-group{margin:.8rem 0;border-top:1px solid #7495a64a}
+#regions .travel-group h4{padding:.5em 0;margin:0;font-weight:650}
+#regions :is(.travel-group ul,.walk-trade,.travel-rewards ol){padding:0;margin:.15rem 0;list-style:none}
+#regions .travel-group li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:.38rem .75rem;margin:0;padding:.35em 0;border-top:1px dotted #7a9ba544}
+#regions .travel-group li>div:first-child{display:flex;flex-wrap:wrap;max-width:6rem}
+#regions .travel-group li>div:nth-child(2){display:flex;flex-wrap:wrap;align-items:baseline;gap:.2em .8em}
+#regions .travel-group input:checked{counter-increment:travel 1 experience var(--xp)}
+#regions .travel-group label{cursor:pointer;display:inline-flex;align-items:center;gap:.3rem;min-width:2rem;min-height:2.15rem}
+#regions .travel-group input{width:1.16rem;height:1.16rem;accent-color:#14796f;margin:0;cursor:pointer}
+#regions .travel-group li:has(:checked):not(:has(:not(:checked)[type=checkbox])){background:linear-gradient(100deg,#7cbbac24,transparent)}
+#regions .travel-group small{width:100%}
+#regions .travel-group :is(span,small),#regions .walk-trade span {font-size:.9em;font-variant-numeric:tabular-nums;color:var(--efu-secondtext)}
+#regions .travel-sum b:first-of-type:after{content:counter(travel)}
+#regions .travel-sum b:last-of-type:after{content:counter(experience)}
+#regions .travel-rewards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr));gap:1.5em}
+#regions .travel-rewards li,#regions .walk-trade li{padding:.65em .35em;border-top:1px dotted #7a9ba55c;margin:0}
+#regions .travel-rewards li div,#regions .walk-trade li{display:flex;gap:.22em .7em;align-items:baseline;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+#regions .travel-rewards strong,#regions .walk-trade span{margin-inline-start:auto}
+#regions .travel-next{background:linear-gradient(100deg,#6faf9e24,transparent);border-inline-start:2px solid #398778}
+#regions .travel-rewards li p{margin:.25rem 0;font-size:.9em}
+#post #regions .tool-form fieldset>div{grid-template-columns:repeat(auto-fit,minmax(min(10rem,100%),1fr))}
+@media(max-width:500px){#regions .travel-group li>div:first-child{max-width:3rem}#regions .travel-rewards li div{font-size:.93em}#regions .travel-group li{gap:.2rem .42rem}}
 )atlas";
 
 } // namespace kibo::web

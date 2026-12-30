@@ -447,7 +447,7 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
         const auto inputs=web::planner::Fields(f.plan.mode);
         if (f.plan.calculated) for (std::size_t i=0;i<inputs.size();++i) {
             if (f.plan.privateStock && i!=17) continue;
-            if (i && (f.plan.mode=="eggrun" || f.plan.mode=="fit" || f.plan.mode=="names" || f.plan.mode=="soul" || f.plan.mode=="arena" || f.plan.mode=="observe" || f.plan.mode=="drawlog" || f.plan.mode=="strike" || f.plan.mode=="squad" || f.plan.mode=="duel" || f.plan.mode=="mount" || f.plan.mode=="sell" || f.plan.mode=="make" || f.plan.mode=="tech" ||
+            if (i && (f.plan.mode=="regions" || f.plan.mode=="eggrun" || f.plan.mode=="fit" || f.plan.mode=="names" || f.plan.mode=="soul" || f.plan.mode=="arena" || f.plan.mode=="observe" || f.plan.mode=="drawlog" || f.plan.mode=="strike" || f.plan.mode=="squad" || f.plan.mode=="duel" || f.plan.mode=="mount" || f.plan.mode=="sell" || f.plan.mode=="make" || f.plan.mode=="tech" ||
                       f.plan.mode=="catch" || f.plan.mode=="rates" || f.plan.mode=="grow" || f.plan.mode=="breed" ||
                       f.plan.mode=="elements" || f.plan.mode=="shops" || f.plan.mode=="routine" || f.plan.mode=="staff" || f.plan.mode=="iv") &&
                 inputs[i].initial==f.plan.values[i]) continue;
@@ -518,7 +518,7 @@ string GuideToolUrl(const Filter& f,string_view calc) {
     dest.q.clear();dest.page=1;dest.reference.clear();dest.entry=dest.atlasPick=0;dest.collection.clear();
     auto href=AtlasUrl(dest,"tools",0,true);
     if (calc=="observe" || calc=="drawlog") href.replace(href.rfind('#')+1,string::npos,calc=="observe"?"forecast":"record");
-    else if (calc=="eggrun" || calc=="fit" || calc=="names" || calc=="soul" || calc=="arena" || calc=="strike" || calc=="routine" || calc=="shops" || calc=="staff" || calc=="iv") href.replace(href.rfind('#')+1,string::npos,calc);
+    else if (calc=="regions" || calc=="eggrun" || calc=="fit" || calc=="names" || calc=="soul" || calc=="arena" || calc=="strike" || calc=="routine" || calc=="shops" || calc=="staff" || calc=="iv") href.replace(href.rfind('#')+1,string::npos,calc);
     return href;
 }
 

@@ -137,13 +137,13 @@
         for (unsigned char c:text) value=value*131u+c;
         return to_string(value);
     }
-    string TaskSettings(bool shops=false) const {
+    string TaskSettings(bool shops=false,bool regions=false) const {
         string text="<div class=ink-settings hidden><label><input type=checkbox autocomplete=off data-save>"+
             say("在此浏览器记住勾选","在此瀏覽器記住勾選","この端末でチェックを記憶")+"</label><label>"+
             say("记录页","記錄頁","シート")+" <select data-folio>";
         for (int i=1;i<=10;++i) text+="<option value="+to_string(i)+">"+to_string(i)+"</option>";
         return text+"</select></label><span hidden data-ink-error>"+say("本机存储不可用","本機儲存無法使用","端末の保存領域が利用できません")+
-            "</span></div><p class=atlas-meta>"+(shops?say("勾选只留在本机。新一期会清空已买，忽略的商品继续隐藏提醒。关闭保存会清除此记录页的勾选。","勾選只留在本機。新一期會清空已買，忽略的商品繼續隱藏提醒。關閉儲存會清除此記錄頁的勾選。","チェックは端末内のみ。購入済みは更新時に解除され、対象外は維持します。保存をオフにするとこのシートの記録を削除します。"):say("勾选不上传。重新打开时按本服换日和周一刷新。关闭保存会清除本页在这台设备上的勾选。",
+            "</span></div><p class=atlas-meta>"+(regions?say("勾选按服区和地区保存在本机。换角色可切换记录页，关闭保存会清除本区当前页。","勾選按伺服器和地區儲存在本機。切換角色可切換記錄頁，關閉儲存將清除此區目前頁。","サーバーとエリアごとに端末に記録します。オフにするとこのエリアの選択中のシートのみ消去されます。"):shops?say("勾选只留在本机。新一期会清空已买，忽略的商品继续隐藏提醒。关闭保存会清除此记录页的勾选。","勾選只留在本機。新一期會清空已買，忽略的商品繼續隱藏提醒。關閉儲存會清除此記錄頁的勾選。","チェックは端末内のみ。購入済みは更新時に解除され、対象外は維持します。保存をオフにするとこのシートの記録を削除します。"):say("勾选不上传。重新打开时按本服换日和周一刷新。关闭保存会清除本页在这台设备上的勾选。",
             "勾選不上傳。重新開啟時依本服換日和週一更新。關閉儲存會清除此記錄頁在本機的勾選。",
             "チェックは送信しません。次に開くと日次・月曜の更新時刻を反映します。保存をオフにすると今のシートの記録を消去します。"))+"</p>";
     }
