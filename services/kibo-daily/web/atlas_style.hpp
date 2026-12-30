@@ -2441,6 +2441,40 @@ R"atlas(
 #post .iv-audit .atlas-links a{overflow-wrap:anywhere}
 #post .iv-audit>summary{white-space:normal;line-height:1.8;overflow-wrap:anywhere}
 @media(prefers-reduced-motion:no-preference){#post .iv-audit[open]>:not(summary),#post .history-quick a{animation:gradeRead .38s var(--ease) both}}
+)atlas"
+R"atlas(
+#post #shelves{scroll-margin-top:86px;margin:1.5em 0}
+#post .shelf-books{border-block:1px solid color-mix(in srgb,currentColor 14%,transparent)}
+#post .shelf-books summary{cursor:pointer;line-height:1.55;padding:.86em 0;font-weight:650}
+#post .shelf-books nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10em),1fr));gap:.18em 1.2em;padding:.1em 0 .9em}
+#post .shelf-books nav>a{display:flex;align-items:center;justify-content:space-between;padding:.5em .32em;min-height:42px;border-bottom:1px dashed color-mix(in srgb,currentColor 14%,transparent)}
+#post .shelf-books small{color:var(--efu-secondtext);font:500 .87em/1.4 var(--efu-font-family,inherit);font-variant-numeric:tabular-nums}
+#post .shelf-children{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 1.15em;font-size:.9em;margin-block:.96em}
+#post .shelf-children>a{padding:.4em 0;min-height:40px}
+#post :is(.shelf-books,.shelf-children) a[aria-current]{color:var(--efu-main);text-decoration:underline;text-underline-offset:.42em}
+#post .shelf-current,#post .shelf-search{display:flex;align-items:center;justify-content:space-between;gap:1em;margin:1em 0}
+#post .shelf-current>strong{font-size:1.24em}
+#post .shelf-search input{flex:1;min-width:0;max-width:100%;height:43px;border:0;color:inherit;background:transparent;font:inherit;border-bottom:1px solid color-mix(in srgb,currentColor 25%,transparent)}
+#post .shelf-search button{padding:.56em 1.2em;min-height:42px;background:var(--efu-main);border:0;border-radius:1.7em;color:var(--efu-white,#fff);font-weight:650}
+#post .source-kicker :is(.historical-note,.shelf-subject){display:block;line-height:1.5;font-size:.85em;font-weight:500;margin-top:.2em;color:var(--efu-secondtext)}
+#post .source-by>.shelf-summary{display:block;flex-basis:100%;font-size:1.045em;font-weight:500;color:var(--efu-fontcolor);line-height:1.65;margin-block:.17em .33em}
+#post .shelf-actions{margin-block:.6em 1.1em}
+#post .source-cover img[width="480"]{width:min(100%,480px);height:auto;max-width:100%;max-height:380px;object-fit:contain}
+@media (max-width:700px){#post .shelf-books nav{grid-template-columns:repeat(2,minmax(0,1fr));gap:.3em 1em}#post .source-kicker{flex-wrap:wrap;row-gap:0}#post .shelf-children{gap:.2em 1em}#post .shelf-search{gap:.6em}}
+@media (prefers-reduced-motion:no-preference){#post .shelf-books nav>a{transition:padding .24s,background .24s}#post .shelf-books nav>a:is(:focus-visible,:hover){padding-inline:.65em;background:linear-gradient(115deg,color-mix(in srgb,var(--efu-main) 10%,transparent),transparent)}#post .shelf-books[open] nav{animation:shelf-open .28s ease-out both}@keyframes shelf-open{from{opacity:.5;transform:translateY(-4px)}}}
+)atlas"
+R"atlas(
+#post .order-compare{margin-block:1.25em}
+#post .order-compare ol{margin:1em 0;padding:0;list-style:none}
+#post .order-compare li{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(5em,auto);align-items:center;gap:.4em 1.2em;margin:0;padding:.85em .5em;border-bottom:1px dashed color-mix(in srgb,currentColor 17%,transparent);font-variant-numeric:tabular-nums;line-height:1.55}
+#post .order-compare li:before{display:none}
+#post .order-compare li>strong{text-align:right;font-size:1.12em}
+#post .order-compare li>span,#post .order-compare li small{display:block;color:var(--efu-secondtext);font-size:.9em}
+#post .order-compare li[aria-current]{background:linear-gradient(110deg,color-mix(in srgb,var(--efu-main) 8%,transparent),transparent);color:var(--efu-main)}
+#post .shelf-steps>a{display:inline-grid;place-items:center;min-width:42px;min-height:42px;font-variant-numeric:tabular-nums}
+#post .shelf-steps>a[aria-current]{color:var(--efu-main);box-shadow:inset 0 -2px}
+#post .shelf-instruction{max-width:38em;line-height:1.92}
+@media(max-width:570px){#post .order-compare li{grid-template-columns:1fr auto}#post .order-compare li>div{grid-column:1/-1}#post .order-compare li>small{font-size:.86em}}
 )atlas";
 
 } // namespace kibo::web

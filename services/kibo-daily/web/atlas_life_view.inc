@@ -301,6 +301,14 @@
                 Escape(r->name)+"</summary>"+prose(*r)+"</details>";
         string actions;
         if (source) actions+=Choice(LifeUrl(key),Label("life")+" →",false);
+        if (data.matches) {
+            auto link=data.matches->relatedShelf.find(key);
+            if (link!=data.matches->relatedShelf.end()) {
+                auto* ref=link->second;
+                actions+=Choice(ArticleURL(string(ref->site->origin)+ref->page->path),
+                    say("国服资料","國服資料","中国版資料")+" · "+ShelfTitle(*ref->shelf)+" →",false);
+            }
+        }
         if (key.first==life::Tech) actions+=Choice(TechAddress(key.second),ResearchName()+" →",false);
         if (key.first==life::Saddle) actions+=Choice(ToolAddress("mount"),RidingTitle()+" →",false);
         if (key.first==life::Crop || key.first==life::Building || key.first==life::Gather)

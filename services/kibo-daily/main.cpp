@@ -567,7 +567,7 @@ int Run() {
         const auto original=req.get_param_value("original");
         if (book=="sources") {
             using namespace web::sources;
-            if (entry || !collection.empty() || (!reference.empty() && (reference.size()>20 ||
+            if (entry || (!collection.empty() && (site!="archive" || !ShelfByKey(collection))) || (!reference.empty() && (reference.size()>20 ||
                 reference.find_first_not_of("0123456789")!=std::string::npos)) || (!site.empty() && !Find(site)) ||
                 (!topic.empty() && std::find(std::begin(topics),std::end(topics),topic)==std::end(topics)) ||
                 (!original.empty() && std::find(std::begin(languages),std::end(languages),original)==std::end(languages)))
@@ -577,7 +577,8 @@ int Run() {
         if (book=="tools" && (entry || !reference.empty() || !collection.empty())) throw InvalidRequest{};
         const bool field=book=="field";
         if (book=="life" && ((entry && collection.empty()) || !reference.empty())) throw InvalidRequest{};
-        const bool validList=book=="life" ? web::life::Section(collection)!=web::life::Count :
+        const bool validList=book=="sources" ? web::sources::ShelfByKey(collection)!=nullptr :
+            book=="life" ? web::life::Section(collection)!=web::life::Count :
             web::journey::Supports(book) ? collection=="wiki" || collection=="guide" :
             field ? collection=="kibo" || collection=="item" || collection=="egg" || collection=="place" :
             book=="team" ? collection=="lead" || collection=="full" || collection=="partner" :

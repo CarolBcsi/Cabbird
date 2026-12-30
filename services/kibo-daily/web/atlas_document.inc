@@ -8,8 +8,8 @@
         next.within.clear();
         next.reference=to_string(ArticleNumber(address));
         next.entry=next.atlasPick=0;
-        next.collection.clear();
         if (f.book!="sources") {
+            next.collection.clear();
             next.q.clear();next.page=1;
             next.site.clear();next.topic.clear();next.original.clear();
         }
@@ -36,6 +36,8 @@
         Document result;
         if (parsed.ptr!=end || parsed.ec!=std::errc{}) return result;
         if (data.matches) {
+            if (auto it=data.matches->replacedPage.find(key);it!=data.matches->replacedPage.end() && it->second)
+                key=it->second;
             for (const auto& row:data.matches->links) {
                 auto url=string(row.site->origin)+row.page->path;
                 if (ArticleNumber(url)!=key) continue;
@@ -333,6 +335,17 @@
         if (d.source && d.source->page->day) out+=" · "+DayLabel(d.source->page->day);
         if (d.source && d.source->historical) out+=" · <strong class=historical-note>"+HistoryTitle()+" · "+
             say("现版未核实","現版未核實","現行版では未確認")+"</strong>";
+        if (d.source && d.source->site->key=="archive" && d.source->game && data.matches) {
+            const auto& src=data.sources.parts[d.source->feed];
+            if (src.reference && !src.edition) out+=" · "+say("核验存档","核驗存檔","確認済みの記録")+" · 2026-12-30";
+            auto& part=data.matches->sources.parts[d.source->feed];
+            if (part.edition && part.edition->package)
+                out+=" · "+say("数据基线","資料基線","基準データ")+" "+to_string(part.edition->package);
+            if (d.source->game->resource)
+                out+=" · "+say("来源核对至","來源核對至","出典の確認版")+" "+to_string(d.source->game->resource);
+            if (d.source->game->resource && d.source->game->resource<CheckedBuild())
+                out+=" · "+say("已有较新版本，待复核","已有較新版本，待複核","新版の再確認待ち");
+        }
         if (d.source && d.source->note && d.source->note->retained)
             out+=" · "+say("沿用上次核验","沿用上次核驗","前回の確認値");
         if (d.source)
@@ -368,9 +381,10 @@
         if (d.source && d.source->site->key=="ldplayer")
             if (auto* article=rosters::Find(d.source->page->path))
                 return out+"</p>"+TaiwanGuide(*article,record)+"</header>";
-        if (d.source && d.source->manual.first!=web::life::Count && LifeBook() && LifeBook()->Find(d.source->manual))
+        if (d.source && !d.source->shelf && d.source->manual.first!=web::life::Count && LifeBook() && LifeBook()->Find(d.source->manual))
             return out+"</p>"+LifeDetails(d.source->manual,true)+"</header>";
         out+="</p><h2>"+d.title+"</h2>";
+        if (d.source && d.source->shelf) out+=ShelfActions(*d.source);
         if (tools.book=="map" && !tools.survey.course.empty())
             out+="<nav class=atlas-links>"+Choice(KrTrip(tools.survey.course),
                 say("打开这条路线","開啟這條路線","ルートを開く")+" →",false)+"</nav>";
@@ -382,7 +396,16 @@
             auto jump=Develop({tools.entry,0,0});
             if (!jump.empty()) out+="<nav class=atlas-links>"+jump+"</nav>";
         }
-        if (record && !record->image.empty()) out+="<figure class=source-cover>"+Photo(record->image,122)+"</figure>";
+        if (record && !record->image.empty()) out+="<figure class=source-cover>"+Photo(record->image,d.source && d.source->shelf && d.source->shelf->key=="guide"?480:122)+"</figure>";
+        if (d.source && d.source->shelf) {
+            auto key=d.source->shelf->key;
+            if (key=="orders") out+=OrderCompare(*d.source);
+            if (key=="guide") out+=TutorialSteps(*d.source);
+            if (key=="task" || key=="guide") out+="<small class=atlas-meta>"+
+                say("目录按国服核对。流程和演示可能沿用早期版本，画面仅供参考。",
+                    "目錄按國服核對。流程和演示可能沿用早期版本，畫面僅供參考。",
+                    "中国版の目録です。手順と図解には旧版の内容が含まれる場合があります。")+"</small>";
+        }
         if (has("ggameker.tw/app-game/azurpromilia-team")) out+=ReferenceTools("ggameker");
         else if (has("thegameswiki.com/azur-promilia/map")) out+=ReferenceTools("gameswiki");
         else if (record && !record->fields.empty()) {
@@ -393,7 +416,7 @@
                 return out+TeamShelf()+"<nav class=atlas-links>"+Choice(ToolAddress("squad"),SquadName()+" →",false)+"</nav></header>";
             out+=KiboChoices(*d.source)+SheetContext(*d.source);
             auto events=EventList(*d.source);
-            out+=events.empty()?NoteFields(*record):events;
+            out+=events.empty()?NoteFields(*record,d.source):events;
             if (d.source->site->key=="handbook" && d.source->page->path.ends_with("tools/type-matchup/"))
                 out+="<p class=atlas-meta>"+say("箭头指向被克制的属性，双向箭头表示互克。未列出的关系尚无资料。",
                     "箭頭指向被剋制的屬性，雙向箭頭表示互剋。未列出的關係尚無資料。",
@@ -416,6 +439,19 @@
             auto draws=TopicFilter(f,12);
             out+=Choice(Url(draws,"view"),SourceName(draws)+" →",false)+"</nav></header>";
             if (pulls || has("banner") || has("moonlit") || has("bladesheath")) out+=PullBudget();
+            return out;
+        }
+        if (d.source && d.source->shelf && !tools.entry && tools.reference.empty() && !pulls) {
+            // A generic first page (e.g. the Kibo directory under a controls
+            // tutorial) is not a related entry. Show its actual section.
+            auto key=d.source->shelf->key;
+            out+="<nav class=atlas-links>";
+            if (key=="orders") out+=Choice(ShelfURL("products"),say("查生产材料","查生產材料","製造素材を調べる")+" →",false);
+            if (key=="guide") out+=Choice(Link("tutorial"),Label("tutorial")+" →",false);
+            if (key=="levels") out+=Choice(ShelfURL("orders"),say("查各等级订单","查各等級訂單","レベル別注文")+" →",false);
+            out+="</nav></header>";
+            if (d.source->manual.first!=web::life::Count && LifeBook() && LifeBook()->Find(d.source->manual))
+                out+=LifeDetails(d.source->manual,false);
             return out;
         }
         out+=Route(group)+"<nav class=atlas-links>";

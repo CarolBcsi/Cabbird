@@ -4,6 +4,7 @@
 #include "atlas_refresh.hpp"
 #include "atlas_gallery.hpp"
 #include "atlas_sources_sync.hpp"
+#include "atlas_shelf_sync.hpp"
 #include "atlas_sources_match.hpp"
 #include "atlas_panel_read.hpp"
 #include "atlas_korea.hpp"
@@ -159,6 +160,7 @@ class Index {
     Clock::time_point codesNext_{};
     Clock::time_point fieldNext_{};
     bool requested_{}, newsRequested_{}, codesRequested_{}, fieldRequested_{}, detailsRequested_{};
+    sources::shelf::Registry shelves_;
     std::map<std::string_view,std::chrono::steady_clock::time_point> sourceAfter_;
     explore::kr::Bundle korea_;
     Clock::time_point koreaAfter_{},panelAfter_{};
@@ -401,12 +403,14 @@ class Index {
             auto& state=next.sources.parts[i];
             if (sources::Due(feed,state)>Clock::to_time_t(Clock::now())) continue;
             auto& allowed=sourceAfter_[feed.site];
-            if (feed.site=="archive" && next.gallery && next.gallery->resume>Clock::to_time_t(Clock::now())+600)
-                continue;
             // An access limit applies to the entire publisher, including
             // other languages. Do not block unrelated sources in this loop.
             std::int64_t pause{};
-            if (feed.site=="archive") pause=std::max(pause,next.panels.pause);
+            if (feed.site=="archive") {
+                pause=std::max(pause,next.panels.pause);
+                if (next.gallery && next.gallery->resume>Clock::to_time_t(Clock::now())+600)
+                    pause=std::max<std::int64_t>(pause,next.gallery->resume);
+            }
             for (std::size_t j=0;j<next.sources.parts.size();++j)
                 if (sources::feeds[j].site==feed.site) pause=std::max(pause,next.sources.parts[j].retryAfter);
             if (pause>Clock::to_time_t(Clock::now())) {
@@ -418,16 +422,29 @@ class Index {
                 }
                 continue;
             }
-            if (Slow::now()<allowed) {
-                std::unique_lock delay(pace);
-                wake.wait_until(delay,stop,allowed,[]{return false;});
-                if (stop.stop_requested()) return {};
+            auto waitForTurn=[&] {
+                if (Slow::now()<allowed) {
+                    std::unique_lock delay(pace);
+                    wake.wait_until(delay,stop,allowed,[]{return false;});
+                }
+                return !stop.stop_requested();
+            };
+            sources::Response reply;
+            if (feed.kind==sources::Kind::Shelf) {
+                reply=shelves_.Fetch(feed,state,Clock::to_time_t(Clock::now()),[&](const auto& url,std::size_t limit){
+                    if (!waitForTurn()) return sources::Response{};
+                    auto data=Request(url.c_str(),8000,limit);
+                    allowed=Slow::now()+std::chrono::milliseconds{2200};
+                    return data;
+                });
+            } else {
+                if (!waitForTurn()) return {};
+                allowed=Slow::now()+std::chrono::milliseconds{feed.site=="wikiru"?5200:1800};
+                const bool catalog=feed.kind==sources::Kind::Lexicon;
+                reply=Request(sources::Address(feed).c_str(),catalog?20000:8000,
+                    (catalog?14u:4u)*1024*1024,true,state.edition?state.etag:std::string{},
+                    state.edition?state.modified:std::string{});
             }
-            allowed=Slow::now()+std::chrono::milliseconds{feed.site=="wikiru"?5200:1800};
-            const bool catalog=feed.kind==sources::Kind::Lexicon;
-            auto reply=Request(sources::Address(feed).c_str(),catalog?20000:8000,
-                (catalog?14u:4u)*1024*1024,true,state.edition?state.etag:std::string{},
-                state.edition?state.modified:std::string{});
             if (stop.stop_requested()) return {};
             if (sources::VitalTool(feed) && reply.code==200 && reply.body.find("<title>Just a moment")==std::string::npos) {
                 auto target=sources::notes::assessment::Asset(reply.body);
@@ -666,6 +683,8 @@ public:
         handbook::LoadGallery(path_,*art,Clock::to_time_t(Clock::now()));
         shared->gallery=std::move(art);
         sources::LoadFiles(path_,shared->sources,Clock::to_time_t(Clock::now()));
+        if (!sources::shelf::Reference(shared->sources,"web/catalogue-cn.jsonl"))
+            std::cerr<<"Public guide reference unavailable.\n";
         vitals::feed::Load(path_,shared->panels,shared->sources,Clock::to_time_t(Clock::now()));
         if (explore::kr::Load(path_,korea_,shared->maps,Clock::to_time_t(Clock::now())))
             koreaAfter_=Clock::from_time_t(korea_.checked)+Hours{4};

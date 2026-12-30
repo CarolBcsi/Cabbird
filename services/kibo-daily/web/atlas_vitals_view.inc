@@ -81,7 +81,7 @@
             out+="<h4>"+groups[i]+"</h4><nav class=atlas-links>"+lists[i]+"</nav>";
         return out+"</details>";
     }
-    string VitalEntry(const vitals::Data& d,const lab::Source* dex,const CombatFields& v) const {
+    string VitalEntry(const vitals::Data& d,const lab::Source* dex,const CombatFields& v,bool settled) const {
         ListByName opts,ranks;
         for (auto& [id,m]:d.units) opts.emplace_back(VitalName(d,dex,id)+" · "+to_string(id),id);
         if (dex) for (auto& [id,m]:dex->pets) {
@@ -112,8 +112,11 @@
                 " min=0 value=\""+toolbox::Display(spec,v[4+i])+"\" placeholder=\""+say("可留空","可留空","任意")+
                 "\"></label>"+DraftSelect(toolbox::potential[10+i].key,v[10+i],say("目标","目標","目標"),ranks,{},false)+"</div>";
         }
-        base+="</div></fieldset><div class=iv-actions>"+DraftSelect("basis",v[3],say("参考来源","參考來源","参照元"),
-            {{say("自动核对","自動核對","自動照合"),2},{"アズプロ.com",0},{"PromiliaDex",1}},{},false)+"<button type=submit>"+
+        base+="</div></fieldset><div class=iv-actions>";
+        if (!settled) base+=DraftSelect("basis",v[3],say("参考来源","參考來源","参照元"),
+            {{say("自动核对","自動核對","自動照合"),2},{"アズプロ.com",0},{"PromiliaDex",1}},{},false);
+        else base+="<span>"+say("自动核对 · 已排除异常值","自動核對 · 已排除異常值","自動照合・外れ値を除外")+"</span>";
+        base+="<button type=submit>"+
             say("反查并试算","反查並試算","判定・試算")+"</button></div></form>";
         auto clear=v;
         std::fill(clear.begin()+4,clear.begin()+10,-1);
@@ -199,7 +202,8 @@
         const auto& alt=review.alt;
         const auto& extra=review.extra;
         auto name=VitalName(d,dex,id);
-        auto out=VitalEntry(d,dex,v)+"<section id=judge><header class=pulse-lead>";
+        if (review.choice.Consensus()) v[3]=2;
+        auto out=VitalEntry(d,dex,v,review.choice.Consensus())+"<section id=judge><header class=pulse-lead>";
         if (exists) out+="<figure>"+Portrait(f,id,124,true)+"</figure>";
         out+="<div><h3>"+Escape(name)+"<small> · #"+to_string(id)+"</small></h3><nav class=atlas-links>";
         if (exists) out+=Choice(AtlasUrl(f,"kibo",id),Label("kibo")+say("图鉴","圖鑑","図鑑"),false);
@@ -226,7 +230,7 @@
         out+=VitalEvidence(v,d,review,selected);
         if (!jp || !other)
             out+="<p class=atlas-meta>"+say("仅此来源有完整模板。","僅此來源有完整範本。","完全な基礎値はこの参照元のみです。")+"</p>";
-        else if (review.different) {
+        else if (review.different && !review.choice.Consensus()) {
             auto second=v;second[3]=selected?0:1;
             out+="<p class=iv-conflict>"+say("两站的数值有差异，当前按所选来源计算。","兩站的數值有差異，目前依所選來源計算。","参照元で値が異なります。選んだ資料で計算しました。")+
                 " "+Choice(DraftURL("iv",second,"judge"),(selected?"アズプロ.com":"PromiliaDex")+say(" 试算 →"," 試算 →"," で計算 →"),false)+"</p>";
@@ -241,7 +245,7 @@
                 rows+=LabRow({VitalStat(i)+" · "+string(vitals::grades[rank]),vitals::Print(a[rank],i==vitals::Critical),vitals::Print(b[rank],i==vitals::Critical)},false);
             }
             out+=LabGrid(LabHead({"Lv. "+to_string(v[1]),"アズプロ.com","PromiliaDex"}),rows);
-        } else out+="<p class=atlas-meta>"+say("两站基础模板和九档系数一致。","兩站基礎範本與九檔係數一致。","両サイトの基礎値と 9 段階の係数は一致しています。")+"</p>";
+        } else if (!review.different) out+="<p class=atlas-meta>"+say("两站基础模板和九档系数一致。","兩站基礎範本與九檔係數一致。","両サイトの基礎値と 9 段階の係数は一致しています。")+"</p>";
         out+=VitalProfiles(v,d,raw,rates);
         out+=VitalAudit(d,dex,v);
         out+="<details class=atlas-skill><summary>"+say("计算方法与资料范围","計算方式與資料範圍","計算方法と対象範囲")+"</summary><p>"+

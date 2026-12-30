@@ -39,9 +39,19 @@ struct Link {
     const evidence::Edition* game{};
     std::size_t feed{};
     bool historical{};
+    const ShelfSection* shelf{};
 };
 using Entity=std::pair<View,int>;
+struct ConsensusValue {
+    Text value;
+    std::size_t agreed{},families{};
+};
 struct Matches {
+    std::map<std::pair<Entity,View>,ConsensusValue> consensus;
+    const ConsensusValue* Decision(View book,int id,View key) const {
+        auto it=consensus.find({{book,id},key});
+        return it==consensus.end()?nullptr:&it->second;
+    }
     // These pointers are entirely self-owned. An in-flight page never
     // refers to a mutable directory, a network buffer or a replaced edition.
     Book sources;
@@ -68,7 +78,11 @@ struct Matches {
     std::map<Text,std::set<int>,std::less<>> factorNames;
     std::map<std::pair<View,Text>,int> traditional;
     std::map<std::pair<View,int>,std::vector<const Link*>> labReferences;
+    std::map<View,std::size_t> shelfCounts;
+    std::map<View,const Link*,std::less<>> byShelfPath;
+    std::map<life::Key,const Link*> relatedShelf;
     std::map<std::uint64_t,const Object*> replaced;
+    std::map<std::uint64_t,std::uint64_t> replacedPage;
     std::map<int,const Object*> currentMaterial;
     std::size_t groups{},archived{};
 
@@ -93,7 +107,9 @@ struct Matches {
 inline Entity IdAt(View site,View path) {
     if (site=="archive") {
         constexpr std::pair<View,View> ids[]{{"pet/factors/","factor"},{"pet/","kibo"},
-            {"hero/","hero"},{"vehicle/","vehicle"},{"home/talents/","talent"}};
+            {"hero/","hero"},{"vehicle/","vehicle"},{"home/talents/","talent"},
+            {"equipment/","gear"},{"soulessence/","anima"},{"achievement/","achieve"},
+            {"reading/","reading"},{"items/egg-","egg"}};
         for (const auto& [prefix,book]:ids) if (Starts(path,prefix)) return {book,Number(path)};
     } else if (site=="badagyeol") {
         if (Starts(path,"kibo/")) return {"kibo",Number(path)};
@@ -428,6 +444,7 @@ inline void CourseLinks(Matches& result) {
     }
 }
 #include "atlas_current.inc"
+#include "atlas_consensus.inc"
 #include "atlas_roster_index.inc"
 // Use column semantics, not a global fuzzy match. A name on two different
 // species (e.g. the prologue variant) never chooses an arbitrary record.
@@ -491,6 +508,7 @@ inline void Connect(Directory& d) {
     auto result=std::make_shared<Matches>();
     result->sources=d.sources;
     PreviewLineups(result->sources);
+    for (auto& s:result->sources.parts) if (!s.edition && s.reference) s.edition=s.reference;
     for (std::size_t i=0;i<std::size(feeds);++i) {
         auto& entry=result->sources.parts[i];
         if (feeds[i].site=="archive" && entry.edition && entry.edition->game.channel==evidence::Channel::Public)
@@ -503,6 +521,17 @@ inline void Connect(Directory& d) {
     }
     Aliases aliases;
     Subjects(d,*result,aliases);
+    // Complete missing CN titles for books only when the same world-book
+    // number is already known by the in-site reader.
+    for (std::size_t i=0;i<std::size(feeds);++i) {
+        const auto& feed=feeds[i];
+        const auto& edition=result->sources.parts[i].edition;
+        if (feed.kind!=Kind::Shelf || feed.path!="reading" || !edition) continue;
+        for (const auto& [path,note]:edition->notes) {
+            auto id=Number(View(path).substr(8));
+            if (result->Get("reading",id)) result->Add("reading",id,0,note.title);
+        }
+    }
     struct Details {
         const Note* note{};
         const evidence::Edition* game{};
@@ -534,6 +563,21 @@ inline void Connect(Directory& d) {
             auto [it,unique]=metadata.emplace(key,Details{&note,&part.edition->game});
             if (unique) continue;
             auto& first=it->second.note;
+            // A pre-version cache of the very same publisher and path cannot
+            // strip the current game stamp or supply unlabeled old values.
+            if (feeds[i].site=="archive" && it->second.game && *it->second.game!=part.edition->game) {
+                auto live=[](const evidence::Edition& e) {
+                    return e.channel==evidence::Channel::Public && e.resource>0;
+                };
+                bool prior=live(*it->second.game), incoming=live(part.edition->game);
+                if (prior!=incoming) {
+                    if (incoming) {
+                        first=&note;
+                        it->second.game=&part.edition->game;
+                    }
+                    continue;
+                }
+            }
             if (first->fields.empty() && !note.fields.empty() && !first->id && first->image.empty()) {
                 first=&note;
                 it->second.game=&part.edition->game;
@@ -633,6 +677,12 @@ inline void Connect(Directory& d) {
             }
             const Object* obj=nullptr;
             if (auto it=result->objects.find(match);it!=result->objects.end()) obj=&it->second;
+            if (site->key=="archive" && note && subject.starts_with("items/") && page.topic=="item") {
+                View id=subject.substr(6);
+                // A saddle, currency, quest item and a bag item can share a
+                // number or a title. Only the bag catalogue has this key.
+                if (FactOf(*note,"物品类型")!="道具" || !obj || obj->id!=Number(id) || obj->name[0]!=note->title) obj=nullptr;
+            }
             if (!note) note=CatalogNote(d,*result,*site,page,subject,match);
             auto text=SearchText(Unescape(subject));
             if (note) {
@@ -665,6 +715,7 @@ inline void Connect(Directory& d) {
     CourseLinks(*result);
     SelectCurrent(d,*result);
     std::map<int,std::size_t> materialGroups;
+    std::map<life::Key,std::size_t> manualGroups;
     using LabelKey=std::array<View,3>;
     std::map<LabelKey,std::size_t> published;
     std::set<LabelKey> ambiguous;
@@ -684,6 +735,20 @@ inline void Connect(Directory& d) {
     std::map<const Object*,std::size_t> entityGroups;
     for (unsigned n=0;n<result->links.size();++n) {
         auto& link=result->links[n];
+        if (feeds[link.feed].kind==Kind::Shelf && !link.historical && link.note) {
+            auto module=feeds[link.feed].path;
+            ++result->shelfCounts[module];
+            result->byShelfPath.emplace(link.page->path,&link);
+            if (link.manual.first!=life::Count) result->relatedShelf.emplace(link.manual,&link);
+            link.shelf=ShelfByKey(module);
+            auto group=FactOf(*link.note,module=="home"?"家园分类":module=="items"?"物品类型":"关卡");
+            if (!group.empty()) for (auto& category:shelfSections) if (category.parent==module &&
+                (category.zh==group || (module=="dungeon" && group.starts_with(category.zh)))) {
+                link.shelf=&category;
+                ++result->shelfCounts[category.key];
+                break;
+            }
+        }
         if (link.historical) {
             View lang;
             auto slug=Subject(*link.site,link.page->path,lang);
@@ -696,6 +761,10 @@ inline void Connect(Directory& d) {
         if (auto* obj=link.object) {
             result->objects.at({obj->book,obj->id}).articles.push_back(n);
             auto [it,added]=entityGroups.emplace(obj,result->groups);
+            if (added) ++result->groups;
+            link.group=it->second;
+        } else if (link.manual.first!=life::Count) {
+            auto [it,added]=manualGroups.emplace(link.manual,result->groups);
             if (added) ++result->groups;
             link.group=it->second;
         } else if (link.material) {
@@ -741,6 +810,7 @@ inline void Connect(Directory& d) {
         obj.search=std::to_string(obj.id);
         for (const auto& name:obj.name) if (!name.empty()) obj.search+=" "+SearchText(name);
     }
+    ReviewValues(d,*result);
     MarkIndex(*result);
     IndexDaily(*result);
     LabIndex(*result);

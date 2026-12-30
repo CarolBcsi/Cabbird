@@ -129,7 +129,7 @@
             auto title=MemberTitle(id);
             if (kind) {
                 auto* pet=atlas::Find(data.pets,id,BattleJP()?"jp":"cn");
-                title+=" · "+(pet && !pet->number.empty()?string(pet->number):"#"+to_string(id));
+                title+=" · "+(pet && !pet->number.empty()?Confirmed("kibo",id,"dex",pet->number):"#"+to_string(id));
                 if (arena) title=to_string(Fee(id,unit))+" · "+title;
             } else title+=" · "+BattleLabel(combat::Profession,unit.career);
             result.emplace_back(title,id);

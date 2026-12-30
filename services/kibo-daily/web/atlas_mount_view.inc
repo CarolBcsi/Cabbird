@@ -71,7 +71,7 @@
                 (p->fixedSpeed?say("固定","固定","固定"):to_string(p->base[1])+"–"+to_string(p->base[2])));
             ride="<nav class=atlas-links>"+ride+"</nav>";
         }
-        return ride+"<details class=atlas-skill><summary>"+title+" · "+Escape(p->number)+
+        return ride+"<details class=atlas-skill><summary>"+title+" · "+Escape(Confirmed("kibo",id,"dex",p->number))+
             "</summary><p class=atlas-meta>"+Credit("Ennead · "+Escape(p->name))+" "+
             say("图鉴的种族范围。获得时的个人记录另见玩家实测。","圖鑑的種族範圍。取得時的個人記錄另見玩家實測。",
                 "図鑑の種族範囲です。入手時の記録は投稿集計で確認できます。")+
@@ -144,10 +144,10 @@
             modes.insert(p.movement.begin(),p.movement.end());
             lands.insert(p.maps.begin(),p.maps.end());
             auto title=MemberTitle(id);
-            rides.emplace_back(title+" · "+p.number,id);
+            rides.emplace_back(title+" · "+Confirmed("kibo",id,"dex",p.number),id);
             if (!HasCode(p.movement,v[2]) || !HasCode(p.maps,v[5]) ||
                 (v[4] && p.fixedSpeed!=(v[4]==1))) continue;
-            if (!query.empty() && !Match(title) && !Match(p.number) && !Match(p.name) && !Match(to_string(id))) continue;
+            if (!query.empty() && !Match(title) && !Match(Confirmed("kibo",id,"dex",p.number)) && !Match(p.name) && !Match(to_string(id))) continue;
             ids.push_back(id);
         }
         for (int m:modes) movement.emplace_back(Movement(m),m);

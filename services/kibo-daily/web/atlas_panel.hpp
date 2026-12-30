@@ -94,6 +94,7 @@ struct Comparison {
     evidence::Choice choice;
     // Explicit switches (0 or 1) only affect this calculation. 2 is automatic.
     bool UseOther(int mode) const {
+        if (choice.Consensus() && different) return choice.value==1;
         return dex && (!jp || mode==1 || (mode==2 && choice.value==1));
     }
 };
@@ -103,26 +104,28 @@ inline Comparison Compare(int id,View region,const Data& d,const std::array<cons
     r.jp=d.units.contains(id);
     r.current=panel && panel->game.resource>=knownBuild && panel->game.channel==evidence::Channel::Public;
     if (r.jp && panel) r.matchA=Aligns(*panel,d,d.units.at(id).base);
-    // The 3 locales are a single publisher. Prefer the relevant region's
-    // available copy, independent of the reader's interface language.
-    int first=region=="jp"?1:region=="cn"?2:0;
-    for (int pick:{first,0,1,2}) {
+    // Translations share one vote, including when they disagree. Select a
+    // reproducible representative for presentation across all three regions.
+    struct Copy {Numbers raw;Scale scale;const petlab::Source* source;};
+    std::vector<Copy> copies;
+    for (int pick:{0,1,2}) {
         auto src=pool[pick];
         if (!src || src==r.source || !src->pets.contains(id)) continue;
         Numbers raw{};
         Scale scale{};
         if (!DexForm(src->pets.at(id),raw) || !DexTiers(*src,scale)) continue;
         auto& g=src->game;
+        copies.push_back({raw,scale,src});
         bool matches=panel && Aligns(*panel,d,raw);
         if (r.source) {
             auto& old=r.source->game;
             if (raw!=r.alt || scale!=r.extra) r.split=true;
             auto priority=[&](const evidence::Edition& v,bool same) {
-                return std::tuple(v.channel!=evidence::Channel::Test,v.region==region,
-                    v.channel==evidence::Channel::Public,r.current && same && region=="cn");
+                return std::tuple(v.channel!=evidence::Channel::Test,!v.historical,
+                    v.channel==evidence::Channel::Public,r.current && same);
             };
             auto a=priority(old,r.matchB), b=priority(g,matches);
-            if (b<a || (a==b && !evidence::Earlier(old,g))) continue;
+            if (evidence::Earlier(g,old) || (!evidence::Earlier(old,g) && b<=a)) continue;
         }
         r.alt=raw;r.extra=scale;r.source=src;r.matchB=matches;
     }
@@ -130,7 +133,11 @@ inline Comparison Compare(int id,View region,const Data& d,const std::array<cons
     r.different=r.jp && r.dex && (d.units.at(id).base!=r.alt || d.rates!=r.extra);
     std::vector<evidence::Observation> readings;
     if (r.jp) readings.push_back({0,"azupuro",{"jp",d.revision,0,evidence::Channel::Unknown}});
-    if (r.dex) readings.push_back({r.different || !r.jp?1:0,"dex",r.source->game});
+    for (auto& copy:copies) {
+        int value=r.jp && copy.raw==d.units.at(id).base && copy.scale==d.rates?0:
+            copy.raw==r.alt && copy.scale==r.extra?1:2;
+        readings.push_back({value,"dex",copy.source->game});
+    }
     // Whole-number panels cannot distinguish every pair of source templates.
     // A CN base panel never validates talent multipliers or an entire JP client.
     if (r.current && (r.matchA || r.matchB) && (!r.different || (r.matchA!=r.matchB && d.rates==r.extra))) {
@@ -138,7 +145,7 @@ inline Comparison Compare(int id,View region,const Data& d,const std::array<cons
         readings.push_back({r.matchA?0:1,"archive",panel->game});
     }
     r.choice=evidence::Select(region,readings);
-    if (r.current && region=="cn" && !(r.matchA || r.matchB))
+    if (r.choice.value>1 || (r.current && !r.choice.Consensus() && !(r.matchA || r.matchB)))
         r.choice={-1,evidence::Reason::Unsettled,true};
     return r;
 }

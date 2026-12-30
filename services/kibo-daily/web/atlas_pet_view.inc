@@ -264,7 +264,7 @@
             auto out="<section class=\"atlas-focus atlas-pet\"><figure class=atlas-media>"+
                 Portrait(f,f.entry,180)+"</figure><div><h2>"+Escape(PetTitle(f.entry))+"</h2><p class=atlas-meta>"+
                 Element(f,pet->first)+Element(f,pet->second)+" #"+to_string(f.entry)+
-                (pet->number.empty() ? ""s : " · No.&nbsp;"+Escape(pet->number))+"</p>";
+                (pet->number.empty() ? ""s : " · No.&nbsp;"+Escape(Confirmed("kibo",pet->id,"dex",pet->number)))+"</p>";
             if (!pet->listed) out+="<p>"+say("资料表条目，游戏图鉴未列出。","資料表條目，遊戲圖鑑未列出。",
                 "データ上の項目で、ゲーム内図鑑には未掲載です。")+"</p>";
             if (pet->id==500313) out+="<p>"+say("每周特殊来源，变种另计。","每週特殊來源，變種另計。",
@@ -295,7 +295,7 @@
         for (bool visible:{true,false}) for (const auto& pet:pets) {
             if (pet.listed!=visible) continue;
             auto name=PetTitle(pet.id);
-            if (!query.empty() && !Match(name) && !Match(to_string(pet.id)) && !Match(pet.number)) {
+            if (!query.empty() && !Match(name) && !Match(to_string(pet.id)) && !Match(Confirmed("kibo",pet.id,"dex",pet.number))) {
                 bool found=false;
                 for (const auto& alias:atlas::Aliases(data.pets,pet.id))
                     if (Match(alias.name)) {found=true;break;}
@@ -304,8 +304,8 @@
                     if (!Match(detail.skills) && !Match(detail.habitats) && !Match(detail.work) && !Match(detail.traits)) continue;
                 }
             }
-            auto note=pet.listed ? "No. "+string(pet.number) : say("表内条目","表內條目","図鑑外");
-            if (pet.stage>0) note+=" · "+to_string(pet.stage)+say(" 阶"," 階","段階");
+            auto note=pet.listed ? "No. "+Confirmed("kibo",pet.id,"dex",pet.number) : say("表内条目","表內條目","図鑑外");
+            if (pet.stage>0) note+=" · "+Confirmed("kibo",pet.id,"st",to_string(pet.stage))+say(" 阶"," 階","段階");
             if (pet.id==500313) note=say("每周特殊来源","每週特殊來源","週更新");
             list.push_back({Link("kibo",pet.id),name,note,Portrait(f,pet.id,68,true)});
         }

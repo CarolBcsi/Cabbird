@@ -194,6 +194,15 @@ inline bool Classify(const Site& site,Page& page) {
 // never a URL to be fetched. Check the same namespace on disk and on import.
 inline bool ClassifyFeed(const Feed& feed,Page& page) {
     const auto& site=*Find(feed.site);
+    if (feed.kind==Kind::Shelf) {
+        View tail=page.path;
+        if (site.key!="archive" || !SafePath(site.key,tail) || !Starts(tail,feed.path) ||
+            !Starts(tail,"/") || tail.empty() || tail.size()>64 ||
+            tail.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-")!=View::npos) return false;
+        page.language=site.language;
+        page.topic=feed.path=="items" && tail.starts_with("egg-")?"egg":feed.topic;
+        return !page.topic.empty();
+    }
     if (feed.kind!=Kind::Roster && feed.kind!=Kind::Feature) return Classify(site,page);
     page.topic=feed.topic;
     page.language=site.language;

@@ -56,7 +56,7 @@
                 SheetName(which)+(id ? " · #"+to_string(id) : ""s)+"</p>";
             if (!row->category.empty()) out+="<p>"+Escape(row->category)+"</p>";
             if (k==library::Talent || (k==library::Factor && fromGuide)) out+="<p>Lv."+to_string(row->rank)+"</p>";
-            if (k==library::Factor && id) out+="<p>"+say("因子评分","因子評分","因子スコア")+" "+to_string(row->score)+"</p>";
+            if (k==library::Factor && id) out+="<p>"+say("因子评分","因子評分","因子スコア")+" "+Confirmed("factor",id,"factorScore",to_string(row->score))+"</p>";
             if (k==library::Factor && which=="wiki" && !row->effect.empty())
                 out+=Grades(row->effect);
             else if (!row->effect.empty()) {
@@ -217,7 +217,8 @@
                 }
                 return links;
             };
-            auto out=web::heroes::Render(data.heroes,anima,f.entry,region,language,f.language,f.theme,materials);
+            auto out=web::heroes::Render(data.heroes,anima,f.entry,region,language,f.language,f.theme,materials,
+                Confirmed(anima?"anima":"hero",f.entry,"stars",{}));
             if (out.empty()) return CommunityPreview(book,f.entry);
             auto next=TopicFilter(f,12);
             next.category=anima ? 9 : 1;

@@ -2,7 +2,7 @@
 #include "atlas_sources_read.hpp"
 
 namespace kibo::web::sources {
-inline std::optional<evidence::Edition> ArchiveEdition(View page) {
+inline std::optional<evidence::Edition> ArchiveEdition(View page,int* package=nullptr) {
     // Scope the marker to the current data footer. Retired asset paths can
     // still contain "cbt3" and a baseline resource is not the verified build.
     constexpr View start=R"mark(<span data-freshness-current="true">)mark";
@@ -28,6 +28,7 @@ inline std::optional<evidence::Edition> ArchiveEdition(View page) {
     if (sep==View::npos || !Number(caption.substr(0,sep))) return {};
     auto resource=Number(caption.substr(sep+checked.size()));
     if (!resource || !evidence::Parse(base)) return {};
+    if (package) *package=Number(caption.substr(0,sep));
     return evidence::Edition{"cn",Text(base),resource,ch};
 }
 // Only dedicated dataset fields can identify a client. Never interpret
@@ -55,7 +56,7 @@ inline std::optional<evidence::Edition> DataEdition(const Json& raw) {
 }
 inline bool SetEdition(const Feed& feed,View body,Edition& out) {
     if (feed.site=="archive") {
-        auto e=ArchiveEdition(body);
+        auto e=ArchiveEdition(body,&out.package);
         if (e) out.game=*e;
         else if (body.find("data-freshness-current=")!=View::npos) return false;
     }
@@ -66,7 +67,7 @@ inline bool SetEdition(const Feed& feed,View body,Edition& out) {
 inline bool RestoreEdition(const Feed& f,Edition& d,const Json& item) {
     if (d.assessment) d.game={"jp",d.assessment->revision,0,evidence::Channel::Unknown};
     if (d.laboratory) d.game=d.laboratory->game;
-    if (!item.contains("game")) return true; // caches written before version tracking
+    if (!item.contains("game")) return f.kind!=Kind::Shelf; // caches written before version tracking
     auto& v=item.at("game");
     if (!v.is_array() || v.size()!=4 || !v[0].is_string() || !v[1].is_string() ||
         !v[2].is_number_integer() || !v[3].is_number_integer() ||
@@ -75,6 +76,9 @@ inline bool RestoreEdition(const Feed& f,Edition& d,const Json& item) {
     if (!evidence::Valid(e)) return false;
     if (f.site!="archive") return e==d.game;
     if (e.region!="cn" || !e.resource || e.client.empty() || e.channel==evidence::Channel::Unknown) return false;
+    if (f.kind==Kind::Shelf && e.channel!=evidence::Channel::Public) return false;
+    d.package=item.value("package",0);
+    if (d.package<0 || d.package>e.resource || (f.kind==Kind::Shelf && !d.package)) return false;
     d.game=std::move(e);
     return true;
 }

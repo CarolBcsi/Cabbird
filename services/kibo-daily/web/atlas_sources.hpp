@@ -64,7 +64,7 @@ inline constexpr Site sites[]{
     {"badagyeol","아주르 수첩","https://badagyeol.kr/","","ko"},
 };
 
-enum class Kind { Map, Hub, Dex, Wiki, Names, Headings, Stream, Roster, Cards, Feature, Lexicon, Profiles };
+enum class Kind { Map, Hub, Dex, Wiki, Names, Headings, Stream, Roster, Shelf, Cards, Feature, Lexicon, Profiles };
 struct Feed {
     View site, path;
     std::size_t minimum;
@@ -74,7 +74,7 @@ struct Feed {
 };
 inline constexpr bool Primary(const Feed& feed) {
     return feed.kind==Kind::Map || feed.kind==Kind::Roster || feed.kind==Kind::Feature ||
-        feed.kind==Kind::Lexicon || feed.kind==Kind::Profiles;
+        feed.kind==Kind::Lexicon || feed.kind==Kind::Profiles || feed.kind==Kind::Shelf;
 }
 inline constexpr Feed feeds[]{
     {"nod","sitemap-azur-promilia-zh-cn.xml",2150,60},
@@ -152,6 +152,22 @@ inline constexpr Feed feeds[]{
     {"bwiki","ap/%E7%81%B5%E5%AD%90%E4%B8%80%E8%A7%88",65,240,Kind::Roster,"anima"},
     {"bwiki","ap/%E8%A3%85%E5%A4%87%E4%B8%80%E8%A7%88",130,240,Kind::Roster,"gear"},
     {"bwiki","ap/%E4%B9%A6%E7%B1%8D%E4%B8%80%E8%A7%88",50,240,Kind::Roster,"reading"},
+    {"archive","items",1100,360,Kind::Shelf,"item","shelf-items"},
+    {"archive","pet",200,360,Kind::Shelf,"kibo","shelf-pet"},
+    {"archive","equipment",135,360,Kind::Shelf,"gear","shelf-equipment"},
+    {"archive","soulessence",70,360,Kind::Shelf,"anima","shelf-soulessence"},
+    {"archive","hero",20,360,Kind::Shelf,"hero","shelf-hero"},
+    {"archive","vehicle",15,360,Kind::Shelf,"vehicle","shelf-vehicle"},
+    {"archive","home",1600,360,Kind::Shelf,"home","shelf-home"},
+    {"archive","enemy",350,360,Kind::Shelf,"field","shelf-enemy"},
+    {"archive","dungeon",140,360,Kind::Shelf,"stage","shelf-dungeon"},
+    {"archive","food",220,360,Kind::Shelf,"food","shelf-food"},
+    {"archive","kiboduel",80,360,Kind::Shelf,"stage","shelf-kiboduel"},
+    {"archive","achievement",425,360,Kind::Shelf,"achieve","shelf-achievement"},
+    {"archive","abyss",24,360,Kind::Shelf,"stage","shelf-abyss"},
+    {"archive","reading",100,360,Kind::Shelf,"reading","shelf-reading"},
+    {"archive","task",145,360,Kind::Shelf,"guides","shelf-task"},
+    {"archive","guide",310,360,Kind::Shelf,"guides","shelf-guide"},
     {"archive","hero",20,240,Kind::Roster,"hero"},
     {"archive","pet",200,240,Kind::Roster,"kibo"},
     {"archive","vehicle",16,240,Kind::Roster,"vehicle"},
@@ -475,6 +491,60 @@ static_assert([]{
 inline constexpr View languages[]{"zh","tw","ja","en","ko","fr","es","pt","id","vi"};
 inline constexpr View topics[]{"guides","kibo","hero","team","gear","anima","egg","factor",
     "home","item","food","stage","field","achieve","reading","codes","news","tools","vehicle"};
+struct ShelfSection {
+    View key,zh,tw,ja,parent;
+    View Module() const { return parent.empty()?key:parent; }
+};
+inline constexpr ShelfSection shelfSections[]{
+    {"pet","奇波","奇波","キボ",""},
+    {"items","物品","物品","アイテム",""},
+    {"home","家园","家園","ホーム",""},
+    {"food","料理","料理","料理",""},
+    {"hero","角色","角色","キャラ",""},
+    {"equipment","装备","裝備","装備",""},
+    {"soulessence","灵子","靈子","アニマ",""},
+    {"vehicle","载具","載具","乗り物",""},
+    {"dungeon","副本","副本","ダンジョン",""},
+    {"abyss","日渡尘影","日渡塵影","日渡塵影",""},
+    {"kiboduel","奇波对决","奇波對決","キボ対決",""},
+    {"enemy","敌人","敵人","敵",""},
+    {"guide","操作教学","操作教學","操作ガイド",""},
+    {"task","剧情与任务","劇情與任務","物語・任務",""},
+    {"reading","阅读物","閱讀物","書籍",""},
+    {"achievement","成就","成就","実績",""},
+    {"orders","家园订单","家園訂單","注文","home"},
+    {"products","家园产品","家園產品","製品","home"},
+    {"seeds","种子","種子","種","home"},
+    {"levels","家园等级","家園等級","ホームレベル","home"},
+    {"facilities","家园设施","家園設施","ホーム施設","home"},
+    {"technology","家园科技","家園科技","技術","home"},
+    {"gather","采集建筑","採集建築","採集施設","home"},
+    {"resources","家园资源","家園資源","資源","home"},
+    {"room","宿舍家具","宿舍家具","寮の家具","home"},
+    {"objects","家园物件","家園物件","オブジェクト","home"},
+    {"shops","家园商店","家園商店","ホームショップ","home"},
+    {"saddles","奇波鞍具","奇波鞍具","キボの鞍","items"},
+    {"eggs","奇波蛋","奇波蛋","キボの卵","items"},
+    {"wallet","货币","貨幣","通貨","items"},
+    {"bag","道具","道具","道具","items"},
+    {"quest","任务道具","任務道具","任務アイテム","items"},
+    {"tools","采集工具","採集工具","採集道具","items"},
+    {"photo","头像","頭像","アイコン","items"},
+    {"frame","头像框","頭像框","フレーム","items"},
+    {"dress","角色装扮","角色裝扮","キャラ衣装","items"},
+    {"skin","奇波装扮","奇波裝扮","キボ衣装","items"},
+    {"stand","立牌","立牌","スタンド","items"},
+    {"dorm","宿舍","宿舍","寮","items"},
+    {"crisis","危机战役","危機戰役","危機戦役","dungeon"},
+    {"entrust","委托","委託","依頼","dungeon"},
+    {"material","武备获取","武備獲取","装備獲得","dungeon"},
+    {"boss","首领挑战","首領挑戰","ボス挑戦","dungeon"},
+    {"basic","基础材料","基礎材料","基礎素材","dungeon"},
+};
+inline constexpr const ShelfSection* ShelfByKey(View key) {
+    for (auto& s:shelfSections) if (s.key==key) return &s;
+    return nullptr;
+}
 struct Page {
     Text path;                 // publisher-relative and revalidated on cache load
     View language,topic;       // constants, never views into a response body
@@ -521,6 +591,7 @@ inline int PetTool(const Feed& f) {
 }
 struct Edition {
     evidence::Edition game;
+    int package{};   // data baseline; game.resource is the publisher's verification watermark
     std::shared_ptr<const petlab::Source> laboratory;
     std::shared_ptr<const vitals::Data> assessment;
     Training training;
@@ -536,6 +607,7 @@ struct Status {
     std::int64_t attempted{},checked{};
     int failures{};
     std::int64_t retryAfter{};
+    std::shared_ptr<const Edition> reference{};
 };
 struct Matches;
 struct Book { std::array<Status,std::size(feeds)> parts; };

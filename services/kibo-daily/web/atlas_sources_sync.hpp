@@ -10,6 +10,8 @@ namespace kibo::web::sources {
 struct Response {
     long code{};
     Text body,etag,modified;
+    evidence::Edition game{};
+    int package{};
 };
 inline bool Header(View value) {
     return value.size()<=192 && std::all_of(value.begin(),value.end(),
@@ -61,23 +63,30 @@ inline bool Apply(const Feed& feed,Status& status,const Response& reply,std::int
         return false;
     };
     status.retryAfter=0;
-    if (reply.code==403 || reply.code==429 || reply.body.find("<title>One moment, please")!=View::npos ||
+    if (reply.code==401 || reply.code==403 || reply.code==429 || reply.body.find("<title>One moment, please")!=View::npos ||
         reply.body.find("<title>Just a moment")!=View::npos) {
         status.retryAfter=now+86400;
         return fail();
     }
     if (reply.code==200) {
         auto next=std::make_shared<Edition>();
+        if (feed.kind==Kind::Shelf) {
+            next->game=reply.game;
+            next->package=reply.package;
+            if (reply.package<1 || reply.package>reply.game.resource ||
+                (status.reference && reply.package<status.reference->package)) return fail();
+        }
+        if (status.reference && !evidence::Retain(status.reference->game,next->game)) return fail();
         if (!Contents(feed,reply.body,*next)) return fail();
         if (status.edition) {
             if (notes::LabFeed(feed) && !status.edition->notes.empty()) {
                 const auto& before=status.edition->notes.begin()->second.fields;
                 if (next->notes.empty() || next->notes.begin()->second.fields.size()*5<before.size()*4) return fail();
             }
-            if (!evidence::Retain(status.edition->game,next->game)) return fail();
+            if (!evidence::Retain(status.edition->game,next->game) || next->package<status.edition->package) return fail();
             RetainCards(*status.edition,*next);
             Difference(*status.edition,*next);
-            if (!next->revisions && status.edition->game!=next->game) ++next->revisions;
+            if (!next->revisions && (status.edition->game!=next->game || status.edition->package!=next->package)) ++next->revisions;
             if (status.edition->assessment) {
                 auto& old=*status.edition->assessment;
                 if (!next->assessment || !vitals::Covers(*next->assessment,old)) return fail();
@@ -101,6 +110,7 @@ inline bool Apply(const Feed& feed,Status& status,const Response& reply,std::int
             next->changed=now;
             status.edition=std::move(next);
         }
+        status.reference.reset();
         status.etag=Header(reply.etag) ? reply.etag : Text{};
         status.modified=Header(reply.modified) ? reply.modified : Text{};
     } else if (reply.code!=304 || !status.edition ||
@@ -122,6 +132,7 @@ inline Json Save(const Feed& feed,const Status& status) {
         doc["changed"]=ed.changed;
         doc["delta"]=Json::array({ed.additions,ed.revisions,ed.removed});
         if (ed.game!=evidence::Edition{}) doc["game"]=Json::array({ed.game.region,ed.game.client,ed.game.resource,int(ed.game.channel)});
+        if (ed.package) doc["package"]=ed.package;
         if (ed.assessment) doc["assessment"]=Json::parse(ed.assessment->snapshot);
         if (ed.laboratory) doc["petlab"]=Json::parse(ed.laboratory->snapshot);
         if (ed.release) doc["disclosure"]=ed.release->sheets;

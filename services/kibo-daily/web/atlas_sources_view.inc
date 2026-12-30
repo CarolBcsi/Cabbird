@@ -83,7 +83,7 @@
         if (key=="gameswiki") return say("新芽山谷探索","新芽山谷探索","Sprout Valley 探索");
         if (key=="ggameker") return say("三人编队与替补","三人編隊與替補","3人編成と交代候補");
         if (key=="wikiru") return say("料理、农场研究与属性相性","料理、農場研究與屬性相性","料理・農園研究・属性相性");
-        if (key=="archive") return say("支线、工种天赋与因子","支線、工作天賦與因子","サブクエスト・ホーム才能・因子");
+        if (key=="archive") return say("国服图鉴、家园、关卡与教学","國服圖鑑、家園、關卡與教學","中国版図鑑・ホーム・戦闘・チュートリアル");
         if (key=="ali") return say("角色图鉴","角色圖鑑","キャラ図鑑");
         if (key=="ghzs" || key=="hohzuki")
             return say("奇波养成与资质","奇波養成與資質","キボの育成と個体値");
@@ -103,6 +103,7 @@
         std::size_t urls{},ready{},total{},waiting{},details{},parsed{},delayed{};
         std::int64_t checked{},changed{},retry{};
         bool offline{};
+        unsigned references{};
         int added{},edited{},removed{};
     };
     SiteTotals SiteInfo(string_view key) const {
@@ -122,7 +123,11 @@
                 continue;
             }
             ++info.total;
-            if (!state.edition && data.matches && data.matches->sources.parts[i].edition) info.offline=true;
+            if (!state.edition && data.matches && data.matches->sources.parts[i].edition) {
+                info.offline=true;
+                info.urls+=data.matches->counts[i];
+                if (state.reference) ++info.references;
+            }
             if (state.failures) {
                 ++info.waiting;
                 auto next=readings::Due(feed,state);
@@ -145,6 +150,7 @@
         return info;
     }
     string StatusLabel(const SiteTotals& info) const {
+        if (info.references) return to_string(info.references)+say(" 栏沿用 12 月 30 日核验资料"," 欄沿用 12 月 30 日核驗資料"," 件は 12 月 30 日の確認値");
         if (info.offline) return say("显示 2026-12-29 核对的配队","顯示 2026-12-29 核對的配隊","2026-12-29 確認の編成例");
         if (!info.total) return say("专题收录 · 手动核对","專題收錄 · 手動核對","個別収録・手動確認");
         if (info.waiting) return info.ready ? say("沿用上次目录","沿用上次目錄","前回分を表示") :
@@ -413,7 +419,8 @@
             auto times=word.find("×");
             auto name=readings::Trim(word.substr(0,times));
             auto object=index.names.find(name);
-            auto type=people?"hero":field=="奇波" || field=="evolves"?"kibo":
+            auto type=people || field=="关联角色"?"hero":field=="奇波" || field=="对应奇波" || field=="evolves"?"kibo":
+                readings::One(field,{"提交材料","制作材料","击杀掉落","采集产物","牧场产物","升级奖励","等级奖励"})?"item":
                 field=="loot" || field=="stageItems" || field.starts_with("突破 ") || field.starts_with("星賜 ")?
                 "item":field=="eggReference"?"egg":"";
             auto* match=*type ? scoped(type,name) : object!=index.names.end()?object->second:nullptr;
@@ -502,11 +509,21 @@
         }
         return "<dl class=\"atlas-facts source-facts calendar-facts\">"+rows+"</dl>";
     }
-    string NoteFields(const readings::Note& note) const {
+    string NoteFields(const readings::Note& note,const readings::Link* source) const {
         if (note.fields.empty()) return {};
         string fields=ReadingPeriod(note,false);
         for (const auto& [key,value]:note.fields) {
             if (key=="eventStart" || key=="eventEnd") continue;
+            if (source && source->object && !source->historical && data.matches) {
+                auto& obj=*source->object;
+                auto [field,display]=readings::NormalizeFact(obj,*source,key,value);
+                auto* decision=data.matches->Decision(obj.book,obj.id,field);
+                if (decision && readings::NumericFact(field,display) && decision->value!=display) {
+                    fields+=Summary(FactLabel(field),Escape(decision->value)+"<small class=fact-result>"+
+                        Agreement(decision->agreed,decision->families)+"</small>");
+                    continue;
+                }
+            }
             fields+=Summary(FactLabel(key),FieldLinks(value,key));
         }
         return "<dl class=\"atlas-facts source-facts\">"+fields+"</dl>";
@@ -549,7 +566,7 @@
             say("所选版本尚未核实该条目。下列资料来自社区，不代表已实装。",
                 "所選版本尚未核實此條目。下列資料來自社群，不代表已實裝。",
                 "選んだバージョンでは未確認です。コミュニティの情報で、実装を保証するものではありません。")+"</p>";
-        if (page) out+=Original(*page)+NoteFields(*page->note);
+        if (page) out+=Original(*page)+NoteFields(*page->note,page);
         return out+"</div></section>";
     }
     string RelatedSources() const {
@@ -670,6 +687,7 @@
         unsigned count{};
         std::size_t next{};
     };
+#include "atlas_shelf_view.inc"
     string SourceResults() const {
         if (!data.matches || data.matches->links.empty()) return "<p class=atlas-meta>"+
             say("正在更新目录，可以先查看图鉴与攻略。","正在更新目錄，可以先查看圖鑑與攻略。",
@@ -687,6 +705,7 @@
             auto& site=*row.site;
             auto& page=*row.page;
             if (!f.site.empty() && f.site!=site.key) return false;
+            if (!f.collection.empty() && (!row.shelf || (f.collection!=row.shelf->key && f.collection!=row.shelf->parent))) return false;
             if (!f.topic.empty() && f.topic!=page.topic) return false;
             if (!f.original.empty() && f.original!=page.language) return false;
             return phrase.empty() || publisherMatches[site.key] || topicMatches[page.topic] ||
@@ -761,13 +780,14 @@
             if (row.note && !row.note->image.empty()) media=Photo(row.note->image,52);
             else if (row.object && row.object->book=="kibo" && !detail.empty()) media=Portrait(f,row.object->id,48,true);
             out+="<li><div class=source-kicker>"+Choice(SourceAddress(f.site,topic,f.original,f.q),Label(topic),false);
+            if (row.shelf && ShelfTitle(*row.shelf)!=Label(topic)) out+="<span class=shelf-subject>"+Choice(ShelfURL(row.shelf->key),ShelfTitle(*row.shelf),false)+"</span>";
             if (row.historical)
                 out+="<span class=historical-note>"+HistoryTitle()+" · "+GameLabel(FactEdition(row))+"</span>";
             if (row.page->day) out+="<time>"+DayLabel(row.page->day)+"</time>";
             out+="</div><div class=source-body>"+media+"<div><strong>"+
                 Choice(detail.empty() || (row.note && !row.note->fields.empty())?ArticleURL(source):detail,title,false)+"</strong><div class=source-by>";
             if (!detail.empty()) out+=Choice(detail,Label(row.object->book)+" #"+to_string(row.object->id),false);
-            out+=SourceChip(row)+
+            out+=ShelfSummary(row)+SourceChip(row)+
                 "</div></div></div>";
             if (group.count>1) out+="<details><summary>"+say("另","另","ほか ")+to_string(group.count-1)+
                 say(" 份资料"," 份資料"," 件")+"</summary><div class=source-more>"+other[i-first]+"</div></details>";
@@ -780,5 +800,5 @@
 #include "atlas_document.inc"
     string SourceRoom() const {
         if (!f.reference.empty()) return DocumentPage();
-        return "<div class=reading-room>"+SourceDigest()+SourceFilters()+HistoryQuick()+SourceResults()+"</div>";
+        return "<div class=reading-room>"+SourceDigest()+SourceFilters()+ShelfNavigation()+(f.collection.empty()?HistoryQuick():""s)+SourceResults()+"</div>";
     }

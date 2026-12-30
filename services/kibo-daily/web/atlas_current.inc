@@ -79,6 +79,103 @@ inline const Object* LegacyTarget(const Directory& d,const Matches& m,const Link
     }
     return nullptr;
 }
+inline View FactOf(const Note& note,View label) {
+    for (auto& [key,v]:note.fields) if (key==label) return v;
+    return {};
+}
+inline bool Names(const Note& note,View name) {
+    if (name.empty()) return false;
+    if (note.title==name) return true;
+    View list=FactOf(note,"alias");
+    while (!list.empty()) {
+        auto end=list.find("、");
+        if (list.substr(0,end)==name) return true;
+        if (end==View::npos) break;
+        list.remove_prefix(end+View("、").size());
+    }
+    return false;
+}
+// Edition-specific entries which have a local page but no game object
+// (currencies, saddles, furniture). Never equate a bare number with a game ID.
+inline life::Key ShelfRelation(const Directory& d,const Link& row) {
+    const life::Key none{life::Count,0};
+    if (!row.note || row.site->key!="archive" || !d.lifeGuide[0]) return none;
+    auto type=FactOf(*row.note,"物品类型");
+    View path=row.page->path;
+    auto book=life::Count;
+    if (Starts(path,"home/technology-")) book=life::Tech;
+    else if (Starts(path,"home/facility-")) book=life::Building;
+    else if (Starts(path,"food/")) book=life::Food;
+    else if (Starts(path,"items/")) {
+        if (type=="货币") {
+            book=life::Coin;
+            if (path.ends_with("-2")) path.remove_suffix(2);
+        } else if (type=="采集工具") book=life::Tool;
+        else if (type=="任务道具") book=life::Quest;
+        else if (type=="奇波鞍具") book=life::Saddle;
+    }
+    const int id=Number(path);
+    if (book==life::Count || !id) return none;
+    const life::Key key{book,id};
+    auto* original=d.lifeGuide[0]->Find(key);
+    return original && Trim(original->name)==Trim(row.note->title)?key:none;
+}
+struct PublicItems {
+    std::map<Text,View,std::less<>> saddles;
+    std::map<View,const Note*> catalogue;
+    std::map<View,View> money;
+    void Add(const Link& link,const Matches& m,const Directory& d) {
+        if (!link.note || link.site->key!="archive" || !link.game ||
+            link.game->channel!=evidence::Channel::Public || link.game->region!="cn" ||
+            !link.game->resource || Legacy(link)) return;
+        View path=link.page->path;
+        if (!path.starts_with("items/") && !path.starts_with("home/furniture-")) return;
+        catalogue.emplace(path,link.note);
+        auto type=FactOf(*link.note,"物品类型");
+        if (type=="货币") {
+            auto [it,ok]=money.emplace(link.note->title,path);
+            if (!ok && it->second!=path) it->second={};
+            if (d.lifeGuide[1] && link.manual.first==life::Coin) {
+                auto* jp=d.lifeGuide[1]->Find(link.manual);
+                if (jp && !jp->name.empty()) {
+                    auto [alias,unique]=money.emplace(Trim(jp->name),path);
+                    if (!unique && alias->second!=path) alias->second={};
+                }
+            }
+        }
+        if (type!="奇波鞍具" || !Starts(path,"items/")) return;
+        auto* pet=m.Get("kibo",Number(path));
+        if (!pet || pet->name[0].empty() || pet->name[2].empty() || link.note->title!=pet->name[0]+"鞍具") return;
+        auto [it,ok]=saddles.emplace(pet->name[2]+"の鞍",link.page->path);
+        if (!ok && it->second!=link.page->path) it->second={};
+    }
+    View Find(const Link& link) const {
+        if (!link.note || link.page->topic!="item") return {};
+        auto& n=*link.note;
+        const auto code=FactOf(n,"catalogId");
+        auto tag=FactOf(n,"tags");
+        if (link.site->key=="ale" && tag=="キボの鞍") {
+            if (auto it=saddles.find(n.title);it!=saddles.end()) return it->second;
+        }
+        bool furniture=link.site->key=="azuwiki" && FactOf(n,"category")=="心愿家具";
+        bool coin=link.site->key=="ale" && tag=="通貨";
+        if (!coin && !furniture) return {};
+        if (code.empty() && coin) {
+            auto it=money.find(n.title);
+            return it==money.end()?View{}:it->second;
+        }
+        if (!Number(code) || code!=std::to_string(Number(code))) return {};
+        auto key=(coin?"items/":"home/furniture-")+Text(code);
+        for (int slot=0;slot<(coin?2:1);++slot) {
+            auto it=catalogue.find(slot?key+"-2":key);
+            if (it==catalogue.end() || !Names(n,it->second->title)) continue;
+            if (coin && FactOf(*it->second,"物品类型")!="货币") continue;
+            if (furniture && FactOf(*it->second,"家园分类")!="宿舍家具") continue;
+            return it->first;
+        }
+        return {};
+    }
+};
 // Only the active link vector participates in search, joins, recommendations,
 // vote counts and source counts. Run before any index retains a Link pointer.
 inline void SelectCurrent(const Directory& d,Matches& m) {
@@ -86,6 +183,18 @@ inline void SelectCurrent(const Directory& d,Matches& m) {
     std::map<Entry,const Object*> covered;
     std::map<int,const Object*> courses;
     std::set<Entry> disputed;
+    PublicItems current;
+    std::map<Entry,View> destination;
+    std::map<View,int> supplies;
+    for (auto& link:m.links) if (feeds[link.feed].kind==Kind::Shelf) {
+        auto key=ShelfRelation(d,link);
+        if (key.first!=life::Count) {
+            link.manual=key;
+            for (auto& book:d.lifeGuide)
+                if (auto* member=book?book->Find(key):nullptr) link.words+=" "+SearchText(member->name);
+        }
+        current.Add(link,m,d);
+    }
     for (auto& link:m.links) {
         if (!Legacy(link)) continue;
         View lang;
@@ -95,6 +204,9 @@ inline void SelectCurrent(const Directory& d,Matches& m) {
         if (target) {
             auto [it,first]=covered.emplace(key,target);
             if (!first && target!=it->second) disputed.insert(key);
+        } else if (auto path=current.Find(link);!path.empty()) {
+            auto [it,first]=destination.emplace(key,path);
+            if (!first && path!=it->second) disputed.insert(key);
         }
         link.historical=true;
     }
@@ -105,7 +217,8 @@ inline void SelectCurrent(const Directory& d,Matches& m) {
         View lang;
         Entry key{link.site->key,Subject(*link.site,link.page->path,lang)};
         auto keep=covered.find(key);
-        if (keep==covered.end() || disputed.contains(key)) {
+        auto page=destination.find(key);
+        if ((keep==covered.end())==(page==destination.end()) || disputed.contains(key)) {
             ++m.archived;
             // Historical-only objects must not feed the current calculator
             // or make a speculative link to a similarly named live object.
@@ -113,8 +226,20 @@ inline void SelectCurrent(const Directory& d,Matches& m) {
             link.words+=" "+SearchText("历史资料 歷史資料 旧版 旧データ CBT");
             continue;
         }
-        const auto* obj=keep->second;
         auto address=ReferenceNumber(link.site->origin,link.page->path);
+        if (page!=destination.end()) {
+            auto hash=ReferenceNumber(Find("archive")->origin,page->second);
+            auto [pos,added]=m.replacedPage.emplace(address,hash);
+            if (!added && pos->second!=hash) pos->second=0;
+            if (link.material) {
+                auto [it,newId]=supplies.emplace(page->second,link.material);
+                if (!newId && it->second!=link.material) it->second=0;
+            }
+            --m.counts[link.feed];
+            link.site=nullptr;
+            continue;
+        }
+        const auto* obj=keep->second;
         auto [it,unique]=m.replaced.emplace(address,obj);
         if (!unique && it->second!=obj) it->second=nullptr;
         if (link.material) {
@@ -127,6 +252,14 @@ inline void SelectCurrent(const Directory& d,Matches& m) {
     }
     std::erase_if(m.links,[](const Link& l){return !l.site;});
     for (auto& [id,object]:courses) if (object) m.currentMaterial[id]=object;
-    for (auto& link:m.links) if (link.material && link.site->key=="ale")
-        m.materials.try_emplace(link.material,&link);
+    for (auto& link:m.links) {
+        if (link.material && link.site->key=="ale") m.materials.try_emplace(link.material,&link);
+        if (link.site->key!="archive") continue;
+        auto pos=supplies.find(link.page->path);
+        if (pos==supplies.end() || !pos->second) continue;
+        link.material=pos->second;
+        m.materials[link.material]=&link;
+        m.translated[link.material][0]=link.note->title;
+        for (auto name:m.translated.at(link.material)) if (!name.empty()) link.words+=" "+SearchText(name);
+    }
 }

@@ -115,25 +115,30 @@ struct Observation {
     Edition edition;
     bool primarySource{};     // only a verified first-party statement
 };
-enum class Reason { None, Only, Agreed, Regional, Public, FirstParty, Newer, Supported, Unsettled };
+enum class Reason { None, Only, Agreed, Public, FirstParty, Newer, Supported, Unsettled };
 struct Choice {
     int value{-1};
     Reason reason{Reason::None};
-    bool reference{};         // never present foreign/test evidence as local
+    bool reference{};
+    std::size_t agreed{},families{};
+    bool Consensus() const {return value>=0 && reason==Reason::Supported && agreed>=2 && agreed*2>families;}
+    bool Excludes(int candidate) const {return Consensus() && candidate!=value;}
 };
+// Only static game measurements enter this comparison. Calendar, events,
+// translations and observations by players stay in their original regions.
 inline Choice Select(View region,const std::vector<Observation>& all) {
     using Ch=Channel;
-    std::vector<const Observation*> pool;
+    using Candidates=std::vector<const Observation*>;
+    Candidates pool;
     for (auto& row:all) if (row.value>=0 && !row.family.empty() && Valid(row.edition)) pool.push_back(&row);
     if (pool.empty()) return {};
-    auto different=[](auto& a) {
+    auto different=[](const Candidates& a) {
         return !a.empty() && std::any_of(a.begin(),a.end(),[&](auto p){return p->value!=a.front()->value;});
     };
     const bool conflicts=different(pool);
-    const bool multiple=std::any_of(pool.begin(),pool.end(),[&](auto p){return p->family!=pool.front()->family;});
     Reason decisive=Reason::None;
     auto keep=[&](Reason why,auto filter) {
-        std::vector<const Observation*> next;
+        Candidates next;
         for (auto p:pool) if (filter(*p)) next.push_back(p);
         if (next.empty()) return;
         if (different(pool) && !different(next)) decisive=why;
@@ -141,32 +146,31 @@ inline Choice Select(View region,const std::vector<Observation>& all) {
     };
     keep(Reason::Public,[](auto& a){return a.edition.channel!=Ch::Test;});
     keep(Reason::Newer,[](auto& a){return !a.edition.historical;});
-    keep(Reason::Regional,[&](auto& a){return a.edition.region==region;});
-    // In the absence of local data only offer a reference. Other servers
-    // cannot outvote a local value or establish a current local revision.
-    keep(Reason::Public,[](auto& a){return a.edition.channel==Ch::Public;});
+    // Discard demonstrably superseded editions before counting. Different
+    // resource numbering systems cannot be ordered against one another.
     keep(Reason::Newer,[&](auto& a) {
         return std::none_of(pool.begin(),pool.end(),[&](auto p){return Earlier(a.edition,p->edition);});
     });
-    keep(Reason::FirstParty,[](auto& a){return a.primarySource;});
     std::map<View,std::set<int>> byFamily;
-    std::set<View> realms;
-    for (auto p:pool) {
-        byFamily[p->family].insert(p->value);
-        if (!p->edition.region.empty()) realms.insert(p->edition.region);
+    for (auto p:pool) byFamily[p->family].insert(p->value);
+    std::map<int,std::size_t> votes;
+    // A publisher translated into five languages gets one vote. If its own
+    // releases disagree, none of them casts a deciding vote for that family.
+    for (auto& [_,values]:byFamily) if (values.size()==1) ++votes[*values.begin()];
+    const bool historical=pool.front()->edition.channel==Ch::Test || pool.front()->edition.historical;
+    if (different(pool) && !historical) {
+        for (auto [value,n]:votes) if (n>=2 && n*2>byFamily.size())
+            return {value,Reason::Supported,false,n,byFamily.size()};
     }
-    bool reference=pool.front()->edition.channel==Ch::Test || pool.front()->edition.historical || realms.size()!=1 || *realms.begin()!=region;
-    if (!different(pool)) {
-        if (!conflicts) decisive=multiple?Reason::Agreed:Reason::Only;
-        return {pool.front()->value,decisive,reference};
-    }
-    // Split language copies, incompatible foreign regions, ties and small
-    // pluralities must not silently decide an unresolved numeric dispute.
-    if (realms.size()<=1) {
-        std::map<int,std::size_t> count;
-        for (auto& [_,values]:byFamily) if (values.size()==1 && ++count[*values.begin()]*2>byFamily.size())
-            return {*values.begin(),Reason::Supported,reference};
-    }
-    return {-1,Reason::Unsettled,true};
+    // A region or a translated copy cannot break a tie. A verified
+    // first-party statement or explicit release can settle an unknown.
+    keep(Reason::FirstParty,[](auto& a){return a.primarySource;});
+    keep(Reason::Public,[](auto& a){return a.edition.channel==Ch::Public;});
+    if (different(pool)) return {-1,Reason::Unsettled,true,0,byFamily.size()};
+    auto value=pool.front()->value;
+    auto n=votes[value];
+    if (!conflicts) decisive=n>1?Reason::Agreed:Reason::Only;
+    bool foreign=std::none_of(pool.begin(),pool.end(),[&](auto p){return p->edition.region==region;});
+    return {value,decisive,historical || (foreign && n<2),n,byFamily.size()};
 }
 } // namespace kibo::web::evidence

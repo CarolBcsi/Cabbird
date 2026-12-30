@@ -17,6 +17,8 @@ inline bool Image(View key,View address) {
     if (key=="bwiki") {
         if (!Starts(address,"https://patchwiki.biligame.com/images/ap/thumb/") || !address.ends_with(".png")) return false;
     } else if (key=="archive") {
+        if (Starts(address,"https://promilia.wiki/api/media/v1/"))
+            return address.size()==64 && address.find_first_not_of("0123456789abcdef")==View::npos;
         if (Starts(address,"https://promilia.wiki/cn-35102511/"))
             return SafePath("image",address) && address.ends_with(".png") &&
                 (address.find("extra/tex_icon_hero_m_")!=View::npos || address.find("vehicle/tex_icon_vehicle_item_")!=View::npos);
@@ -84,6 +86,7 @@ inline bool Add(const Feed& feed,Edition& out,View url,Note note) {
 }
 
 #include "atlas_rosters.inc"
+#include "atlas_shelf_read.inc"
 #include "atlas_lexicon.inc"
 #include "atlas_profiles.inc"
 #include "atlas_features.inc"
@@ -249,13 +252,17 @@ inline bool Stream(const Feed& feed,View body,Edition& out) {
 
 inline bool Contents(const Feed& feed,View body,Edition& out) {
     if (feed.kind==Kind::Map) return Parse(feed,body,out);
-    if (feed.kind==Kind::Lexicon) {
+    if (feed.kind==Kind::Shelf) {
+        if (feed.site!="archive" || body.size()>3*1024*1024 || out.game.region!="cn" ||
+            !out.game.resource || out.game.client.empty() || out.game.channel!=evidence::Channel::Public) return false;
+    } else if (feed.kind==Kind::Lexicon) {
         if (feed.site!="azuwiki" || body.size()>14*1024*1024) return false;
     } else if (body.size()>2*1024*1024 || body.find("<!ENTITY")!=View::npos ||
         (feed.kind!=Kind::Stream && !VitalTool(feed) && feed.site!="wiki" && body.find("</html>")==View::npos)) return false;
     bool parsed=false;
     try {
         switch (feed.kind) {
+        case Kind::Shelf: parsed=notes::shelf::Read(feed,body,out); break;
         case Kind::Profiles: parsed=notes::Profiles(feed,body,out); break;
         case Kind::Lexicon: parsed=notes::Lexicon(feed,body,out); break;
         case Kind::Roster: parsed=notes::Roster(feed,body,out); break;

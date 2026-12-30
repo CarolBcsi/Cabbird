@@ -14,11 +14,10 @@
     }
     string SelectionReason(web::evidence::Reason reason) const {
         using R=web::evidence::Reason;
-        if (reason==R::Regional) return say("与所选区服相符","與所選區服相符","選択したサーバーに対応");
         if (reason==R::Newer) return say("同服版本较新","同服版本較新","同じサーバーの新しい版");
         if (reason==R::FirstParty) return say("官方已公开","官方已公開","公式発表に準拠");
         if (reason==R::Public) return say("公开服资料优先","公開服資料優先","一般公開版を優先");
-        if (reason==R::Supported) return say("多处资料相符","多處資料相符","複数の資料で一致");
+        if (reason==R::Supported) return say("独立来源多数一致","獨立來源多數一致","複数の出典で過半数が一致");
         if (reason==R::Agreed) return say("数值一致","數值一致","数値が一致");
         if (reason==R::Only) return say("单一来源","單一來源","単一の資料");
         return say("主值待核","主值待核","採用値は確認中");
@@ -64,7 +63,7 @@
     string VitalEvidence(const CombatFields& v,const vitals::Data& d,const vitals::Comparison& r,bool selected) const {
         const auto* panel=vitals::Reference(data.panels,v[0]);
         const string jp="アズプロ.com",dex="PromiliaDex";
-        bool manual=v[3]!=2,missing=manual && v[3]!=int(selected);
+        bool manual=v[3]!=2 && !r.choice.Consensus(),missing=manual && v[3]!=int(selected);
         auto action=manual?say("手动试算","手動試算","手動選択"):
             r.choice.value<0?say("暂用","暫用","仮の計算"):
             r.choice.reference?say("参考","參考","参考"):say("自动采用","自動採用","自動選択");
@@ -77,10 +76,16 @@
             result+=" "+Choice(DraftURL("iv",automatic,"judge"),say("恢复自动","恢復自動","自動に戻す"),false);
         }
         result+="</p>";
+        if (r.choice.Consensus()) {
+            result+="<p class=iv-majority>"+to_string(r.choice.agreed)+" / "+to_string(r.choice.families)+
+                say(" 个独立来源一致。已排除异常值，旧链接指定的来源不影响结果。",
+                    " 個獨立來源一致。已排除異常值，舊連結指定的來源不影響結果。",
+                    " の独立した出典で一致しました。異なる数値は以前のリンクでも計算に使いません。")+"</p>";
+        }
         if (r.choice.reference || r.choice.value<0)
             result+="<p>"+say("未能确定本服当前数值，试算仅供参考。","未能確定本服目前數值，試算僅供參考。","選択サーバーの現行値は未確認です。計算結果は参考値です。")+"</p>";
-        if (r.split) result+="<p>"+say("PromiliaDex 各语言数据尚未同步，只计一个来源。","PromiliaDex 各語言資料尚未同步，只計一個來源。",
-            "PromiliaDex の言語別データに差があります。同じ提供元として扱います。")+"</p>";
+        if (r.split) result+="<p>"+say("PromiliaDex 各语言资料有差异，分歧未消除时不参与多数判定。","PromiliaDex 各語言資料有差異，分歧未消除時不參與多數判定。",
+            "PromiliaDex の言語別データに差があります。不一致の間は多数決の票に含めません。")+"</p>";
         if (panel) {
             auto agree=r.matchA && r.matchB?say("两套模板","兩套範本","両方の基礎値"):r.matchA?jp:r.matchB?dex:""s;
             result+="<p class=iv-proof>"+say("星原档案室","星原檔案室","星原档案室")+" · "+GameLabel(panel->game)+" · "+PanelSource(v[0],panel)+" · ";

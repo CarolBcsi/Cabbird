@@ -210,7 +210,7 @@ inline int Stars(bool anima,int rank) {
 
 template<class Materials>
 inline std::string Render(const Book& book,bool anima,int id,std::string_view region,std::string_view language,
-                          std::string_view ui,std::string_view theme,Materials materials) {
+                          std::string_view ui,std::string_view theme,Materials materials,std::string_view verifiedStars={}) {
     using namespace detail;
     using std::to_string;
     if (!Id(id) || Anima(id)!=anima || (region!="jp" && region!="cn" && region!="global")) return {};
@@ -240,7 +240,8 @@ inline std::string Render(const Book& book,bool anima,int id,std::string_view re
         Append(info,labelsPage->role);Append(info,labelsPage->primary);
         if (labelsPage->primary!=labelsPage->secondary) Append(info,labelsPage->secondary);
         out+="<p class=atlas-meta>"+Escape(translated(info));
-        if (int stars=Stars(anima,page->rarity)) out+=" · "+to_string(stars)+"★";
+        if (!verifiedStars.empty()) out+=" · "+Escape(verifiedStars)+"★";
+        else if (int stars=Stars(anima,page->rarity)) out+=" · "+to_string(stars)+"★";
         out+="</p>";
     }
     Text labels;

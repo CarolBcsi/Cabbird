@@ -106,6 +106,20 @@
             say("表中推荐属性","表中推薦屬性","推奨ステータス")+"　"+(focus.empty()?"—":focus)+"</p>"+
             LabGrid(LabHead({name,say("通常","通常","通常")+" A / B",say("对决","對決","キボファイト")+" A / B",
                 say("下一阶经验","下一階經驗","次の段階まで")}),rows);
+        if (data.matches && data.matches->assessment) {
+            auto& measured=*data.matches->assessment;
+            auto review=vitals::Compare(p.id,f.region,measured,data.matches->laboratories,
+                vitals::Reference(data.panels,p.id),CheckedBuild());
+            if (review.choice.Consensus()) {
+                vitals::Numbers original{};
+                const auto& selected=review.UseOther(2)?review.alt:measured.units.at(p.id).base;
+                if (!vitals::DexForm(p,original) || selected!=original)
+                    return out+VitalJump(p.id,v[2],v[8])+"<p class=iv-majority>"+
+                        say("基础模板有差异，已按多站共同值核对。请在六维反查中查看逐级属性。",
+                            "基礎範本有差異，已按多站共同值核對。請在六維反查中查看逐級屬性。",
+                            "基礎値の差を複数の出典で確認しました。各レベルの数値は素質の逆算でご覧ください。")+"</p>";
+            }
+        }
         return out+VitalJump(p.id,v[2],v[8])+"<p class=atlas-meta>"+say("上表保留两列原值。普通六维试算采用日站公开成长曲线，对决另计。",
             "上表保留兩欄原值。一般六維試算採日站公開成長曲線，對決另計。",
             "表は資料の両方の値を示します。通常の能力値の計算には公開成長曲線を使います。キボファイトは対象外です。")+"</p>"+

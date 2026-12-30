@@ -7,6 +7,7 @@ web/*
 !web/page.cpp
 !web/motion.js
 !web/map.js
+!web/catalogue-cn.jsonl
 !web/*.hpp
 !web/*.inc
 !web/lucide.LICENSE
