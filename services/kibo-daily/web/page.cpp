@@ -445,7 +445,7 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
         if (f.plan.calculated) for (std::size_t i=0;i<inputs.size();++i) {
             if (i && (f.plan.mode=="squad" || f.plan.mode=="duel" || f.plan.mode=="mount" || f.plan.mode=="sell" || f.plan.mode=="make" || f.plan.mode=="tech" ||
                       f.plan.mode=="catch" || f.plan.mode=="rates" || f.plan.mode=="grow" || f.plan.mode=="breed" ||
-                      f.plan.mode=="elements" || f.plan.mode=="routine") &&
+                      f.plan.mode=="elements" || f.plan.mode=="routine" || f.plan.mode=="staff") &&
                 inputs[i].initial==f.plan.values[i]) continue;
             url+="&amp;"s+inputs[i].key+"="+to_string(f.plan.values[i]);
         }
@@ -489,6 +489,7 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
 }
 
 string PanelTitle(string_view title,string_view caption);
+string GuideToolUrl(const Filter& f,string_view calc);
 #include "labor.inc"
 
 string AtlasTitle(const Words& say) {
@@ -501,7 +502,7 @@ string GuideToolUrl(const Filter& f,string_view calc) {
     dest.book="tools";dest.plan={};dest.plan.mode=calc;
     dest.q.clear();dest.page=1;dest.reference.clear();dest.entry=dest.atlasPick=0;dest.collection.clear();
     auto href=AtlasUrl(dest,"tools",0,true);
-    if (calc=="routine") href.replace(href.rfind('#'),string::npos,"#routine");
+    if (calc=="routine" || calc=="staff") href.replace(href.rfind('#')+1,string::npos,calc);
     return href;
 }
 

@@ -1,5 +1,7 @@
 #define CPPHTTPLIB_REQUEST_URI_MAX_LENGTH 2048
 #define CPPHTTPLIB_HEADER_MAX_COUNT 64
+// A complete, form-encoded work roster can exceed the library's 8 KiB default.
+#define CPPHTTPLIB_FORM_URL_ENCODED_PAYLOAD_MAX_LENGTH (128 * 1024)
 #include <httplib.h>
 #include <zlib.h>
 
@@ -137,7 +139,7 @@ bool AtlasFacet(const Request& req) {
 // proxies. Ignore client-supplied prefixes. Keep only an in-memory hash for
 // the current minute, never a request log or persistent identifier.
 class RateLimit {
-    struct Bucket { int writes{}, reads{}, icons{}; };
+    struct Bucket { int writes{}, reads{}, icons{}, previews{}; };
     const int proxies_ = ParseNumber(Environment("TRUST_PROXY_HOPS", "0"), 0, 8);
     const std::size_t maxPeers_ = ParseNumber(Environment("RATE_MAX_PEERS", "65536"), 1, 1048576);
     std::mutex mutex_;
@@ -192,6 +194,7 @@ public:
         if (counts_.size() >= maxPeers_ && !counts_.contains(id)) return false;
         auto& b = counts_[id];
         if (req.path.starts_with("/icons/") && req.method != "POST") return ++b.icons <= 720;
+        if (req.path=="/atlas/placement" && req.method=="POST") return ++b.previews<=60;
         return req.method == "POST" ? ++b.writes <= 60 : ++b.reads <= 180;
     }
 };
@@ -303,6 +306,18 @@ int Run() {
         } else if (req.path == "/v1/daily" || req.path == "/v1/stats") {
             res.status = 410;
             res.set_header("Cache-Control", "no-store");
+        } else if (req.method=="POST" && req.target=="/atlas/placement") {
+            // Stateless preview only. It has no database or upload path.
+            if (req.has_header("Sec-Fetch-Site") && req.get_header_value("Sec-Fetch-Site")!="same-origin")
+                res.status=403;
+            else if (req.get_header_value_count("Content-Type")!=1 || req.has_header("Content-Encoding") ||
+                req.get_header_value("Content-Type")!="application/x-www-form-urlencoded")
+                res.status=415;
+            else if (req.get_header_value_count("Content-Length")!=1 || req.has_header("Transfer-Encoding") ||
+                web::station::Count(req.get_header_value("Content-Length"),128*1024)<1)
+                res.status=413;
+            else return Server::HandlerResponse::Unhandled;
+            res.set_header("Cache-Control","no-store");
         } else if (req.method == "POST" && req.target != "/v2/daily" && req.target != "/v2/daily/early" &&
                    req.target != "/v2/notices" &&
                    !(loading && req.target == "/v2/daily?demo=1")) {
@@ -424,7 +439,8 @@ int Run() {
         }
     };
     server.Get("/notices",noticePage);
-    server.Get("/atlas", [&](const Request& req, Response& res) {
+    const auto atlasPage=[&](const Request& req, Response& res) {
+        if (req.method=="POST" && req.params.size()>64) throw InvalidRequest{};
         auto params = req.params;
         web::explore::Choice survey;
         if (req.get_param_value("book")=="map") {
@@ -458,6 +474,16 @@ int Run() {
                 (req.has_param("entry") && (survey.layer!="kibo" && survey.layer!="item" && survey.layer!="egg" && survey.layer!="place"))) throw InvalidRequest{};
         }
         web::planner::Model plan;
+        if (req.method=="POST") {
+            if (req.target!="/atlas/placement" || req.get_param_value("book")!="tools" ||
+                req.get_param_value("calc")!="staff" || req.body.size()>128*1024) throw InvalidRequest{};
+            auto form=std::make_shared<web::station::Entry>();
+            if (!web::station::Take(params,*form)) throw InvalidRequest{};
+            for (const auto& [key,_]:params)
+                if (key!="book" && key!="calc" && key!="region" && key!="lang" && key!="edition" && key!="theme" &&
+                    key!="period" && key!="day" && key!="world") throw InvalidRequest{};
+            plan.staff=std::move(form);plan.calculated=true;
+        }
         if (req.get_param_value("book")=="tools") {
             plan.mode=req.get_param_value("calc");
             if (plan.mode.empty()) plan.mode="pull";
@@ -488,6 +514,8 @@ int Run() {
                 plan.calculated=true;
                 params.erase(input.key);
             }
+            if (plan.mode=="staff" && (!web::station::Species(plan.values[2]) ||
+                (plan.values[3]==1 && plan.values[1]) || (plan.values[3] && plan.values[2]))) throw InvalidRequest{};
             if (plan.mode=="elements" && plan.values[24]) {
                 plan.values[1]=plan.values[24]-1;
                 plan.values[24]=0;
@@ -622,7 +650,16 @@ int Run() {
         f.edition = edition.empty() && req.has_param("lang") ? f.language : edition;
         f.collection = collection;
         f.site=site;f.topic=topic;f.original=original;
-        f.plan=plan;
+        if (plan.staff && plan.staff->backup) {
+            auto roster=web::station::Prepare(*plan.staff,plan.values[0]);
+            if (roster.problem.empty()) {
+                res.set_header("Cache-Control","private, no-store");
+                res.set_header("Content-Disposition","attachment; filename=\"kibo-stations.txt\"");
+                res.set_content(web::station::Backup(roster),"text/plain; charset=utf-8");
+                return;
+            }
+        }
+        f.plan=std::move(plan);
         f.survey=std::move(survey);
         f.reference = reference;
         f.within = std::move(within);
@@ -639,7 +676,9 @@ int Run() {
         const bool reusable = !facet && f.reference.empty() && !f.demo && !f.plan.calculated && f.plan.mode!="routine";
         res.set_header("Cache-Control", reusable ? "public, max-age=60" : "private, no-store");
         web::Report(req, res, reusable, RenderAtlas(f), "text/html; charset=utf-8");
-    });
+    };
+    server.Get("/atlas",atlasPage);
+    server.Post("/atlas/placement",atlasPage);
     server.Get("/v2/notices",noticePage);
     auto dashboard = [&](const Request& req, Response& res) {
         const bool page = req.path != "/v2/stats";

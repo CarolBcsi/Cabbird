@@ -79,7 +79,8 @@ string LaborPanel(const Stats& s) {
     auto routes=LaborRoutes(f,f.source);
     auto directory="<nav class=labor-links><a href=\""+AtlasUrl(f,"work")+"\">"+
         say("对照派驻攻略","對照派駐攻略","配置候補を比較")+" →</a><a href=\""+AtlasUrl(f,"talent")+"\">"+
-        say("查家园天赋图鉴","查家園天賦圖鑑","ホーム才能図鑑")+" →</a></nav>";
+        say("查家园天赋图鉴","查家園天賦圖鑑","ホーム才能図鑑")+" →</a><a href=\""+GuideToolUrl(f,"staff")+"\">"+
+        say("家园排班","家園排班","農園の配置")+" →</a></nav>";
     auto which=selected?say.Kind(selected%6)+" · ":""s;
     if (!group.read || !s.total.published) {
         return "<section class=\"panel labor-study\" id=labor>"+PanelTitle(heading,which+

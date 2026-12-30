@@ -1,5 +1,7 @@
 #pragma once
 
+#include "atlas_station.hpp"
+#include <memory>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -27,6 +29,9 @@ inline constexpr std::array growth{
     Input{"xpnow",0,0,999999999},Input{"pulse",0,0,120},Input{"nodes",0,0,120},
     Input{"grade",5,0,9},Input{"rated",0,0,99999999},Input{"apt",1,1,9},
     Input{"step",1,1,9},Input{"gap",0,0,150}
+};
+inline constexpr std::array placement{
+    Input{"world",4,1,7},Input{"role",0,0,12},Input{"member",0,0,599999},Input{"scenario",0,0,2}
 };
 inline constexpr std::array routinePlan{
     Input{"sheet",0,0,9},Input{"tide",80,0,9999},Input{"capacity",0,0,2000},
@@ -110,7 +115,7 @@ inline constexpr std::array experience{
 inline constexpr std::array points{5000,2000,500,100};
 // Size the scratch space from the form schemas, including submit actions.
 using Values=std::array<int,std::max({budget.size(),capture.size(),rates.size(),growth.size(),
-    breed.size(),elements.size(),routinePlan.size(),hatch.size(),squad.size(),duel.size(),mounts.size(),
+    breed.size(),elements.size(),routinePlan.size(),placement.size(),hatch.size(),squad.size(),duel.size(),mounts.size(),
     market.size(),training.size(),experience.size(),production.size(),research.size()})>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
@@ -119,6 +124,7 @@ inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="rates") return rates;
     if (mode=="grow") return growth;
     if (mode=="breed") return breed;
+    if (mode=="staff") return placement;
     if (mode=="routine") return routinePlan;
     if (mode=="elements") return elements;
     if (mode=="hatch") return hatch;
@@ -137,6 +143,7 @@ struct Model {
     Values values{};
     bool calculated{};
     std::map<int,int> stock;
+    std::shared_ptr<const station::Entry> staff{};
 };
 inline constexpr Values Initial(Inputs fields=budget) {
     Values result{};

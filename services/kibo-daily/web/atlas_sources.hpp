@@ -4,6 +4,7 @@
 #include "atlas_petlab.hpp"
 #include "atlas_marks.hpp"
 #include "atlas_routine.hpp"
+#include "atlas_station.hpp"
 
 #include <algorithm>
 #include <array>
@@ -452,6 +453,7 @@ inline constexpr Feed feeds[]{
     {"dex","vi/guides/daily-weekly-checklist/",1,480,Kind::Feature,"guides"},
     {"tools","daily-planner/",1,480,Kind::Feature,"tools"},
     {"ale","azur-promilia/tools/daily-weekly-checker",1,480,Kind::Feature,"tools"},
+    {"ale",station::Page,1,480,Kind::Feature,"tools"},
 };
 
 inline constexpr const Site* Find(View key) {
@@ -498,6 +500,9 @@ inline bool Curriculum(const Feed& feed) {
 inline int Disclosure(const Feed& f) {
     return f.site=="archive" && f.kind==Kind::Feature && f.path.starts_with("probability?topic=")?
         odds::Index(f.path):-1;
+}
+inline bool StationTool(const Feed& f) {
+    return f.kind==Kind::Feature && f.site=="ale" && f.path==station::Page;
 }
 inline int RoutineTool(const Feed& f) {
     return f.kind==Kind::Feature?routine::Index(f.site,f.path):-1;

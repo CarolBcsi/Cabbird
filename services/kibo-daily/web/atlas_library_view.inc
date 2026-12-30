@@ -328,6 +328,7 @@
         auto has=[&](string_view token){return text.find(token)!=string::npos;};
         string choices,subjects;
         for (auto& job:workTitles) if (has(string(job.cn)+"工种评分")) {
+            if (station::Column(job.id)>=0) choices+=Choice(StaffBranch(station::Column(job.id)+1,0,2),StaffTitle(),false);
             if (const auto* r=JobRecord(job.id))
                 choices+=Choice(Link("work",0,"guide",r->key),say(job.cn,job.tw,job.ja)+" · "+Label("work"),false);
             choices+=Choice(AtlasUrl(f,"talent"),Label("talent"),false);

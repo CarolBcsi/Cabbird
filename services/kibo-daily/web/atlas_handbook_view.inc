@@ -108,7 +108,7 @@
             if (has({"装备","武器"})) add("gear");
             if (has({"料理","食物","烹饪"})) add("food");
             if (has({"行商","售卖","交易"})) add("trade");
-            if (has({"建筑","建造","加工","生产","派驻","农田","耕作","家园"})) {add("work");add("home");}
+            if (has({"建筑","建造","加工","生产","派驻","农田","耕作","家园"})) {add("work");add("home");out+=Choice(ToolAddress("staff"),StaffTitle()+" →",false);}
             if (has({"敌人","攻击","元素","伤害","印记","反制","首领"})) {add("enemy");add("team");}
             if (has({"关卡","副本","挑战"})) add("stage");
             if (has({"角色","队伍"}) && out.empty()) add("hero");

@@ -191,7 +191,8 @@
             auto title=JobTitle(*actors.front());
             auto* role=JobRecord(kind);
             out+="<h3>"+(!job && role?Choice(TravelLink(i,*role),Escape(title)+" ↗",false):Escape(title))+" · "+
-                to_string(actors.size())+"</h3><nav class=atlas-links>"+Choice(SearchFor("talent",
+                to_string(actors.size())+"</h3><nav class=atlas-links>"+
+                (station::Column(kind)>=0?Choice(StaffBranch(station::Column(kind)+1,0,2),StaffTitle()+" →",false):""s)+Choice(SearchFor("talent",
                     lang<2?string(JobName(kind)):lang==2?title:""),Label("talent")+" →",false)+
                 Choice(SearchFor("home",lang<2?string(JobName(kind)):""),Label("home")+" →",false)+"</nav>";
             const bool speed=std::any_of(actors.begin(),actors.end(),[](auto* v){

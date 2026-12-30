@@ -2354,6 +2354,39 @@ R"atlas(
 #body-wrap #post #routine .agenda-dungeons tr td:last-child{grid-row:1;grid-column:2;font-weight:700}
 #body-wrap #post #routine .agenda-dungeons .pulse-grid{overflow:visible}
 }
+)atlas"
+R"atlas(
+#post #staff{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#post #staff section{padding-block:1em 1.5em;border-top:1px solid var(--rule);scroll-margin-block-start:5em}
+#post #staff .posting-head,#staff .post-tier,#staff .post-assigned,#staff .worker-row,#staff .post-match h4{display:flex;align-items:center;justify-content:space-between;gap:.65em}
+#post #staff h3,#post #staff .posting-head h2,#post #staff .post-match h4{margin:0 0 .5em;padding:0}
+#staff .posting-head img{width:min(22%,100px);height:auto;object-fit:contain}
+#post #staff .post-count b{font-size:1.9em;font-weight:600;color:var(--accent-ink)}
+#staff .post-tier{border-bottom:1px solid var(--rule);color:var(--accent-ink)}
+#staff .post-pairs,#staff .post-hiring,#staff .worker-marks>div{display:grid;gap:.75em 1.4em;grid-template-columns:repeat(auto-fit,minmax(min(100%,17em),1fr))}
+#staff .post-hiring{grid-template-columns:repeat(auto-fit,minmax(min(100%,10em),1fr));margin:1em 0}
+#staff .post-hiring>div{display:grid;align-content:start;border-top:1px solid var(--rule);padding-top:.5em}
+#staff .post-hiring a{padding:.35em 0}#staff .post-hiring a+a{color:var(--efu-secondtext);font-size:.88em}
+#staff .post-match{min-width:0;padding-block:.5em}
+#staff .post-assigned,#staff .worker-row{min-height:3.65em;padding:.4em .15em;border-bottom:1px dashed var(--rule)}
+#staff .post-assigned>span:last-child{text-align:end;display:grid;flex-shrink:0}
+#staff .post-assigned:hover,#staff .worker-row:focus-within{background:var(--wash)}
+#staff .post-who,#staff .post-who a{display:inline-flex;align-items:center;gap:.6em;min-width:0}
+#staff .post-who small{white-space:nowrap}
+#post #staff .post-who img{width:2.6em;height:2.6em;object-fit:contain;margin:0;flex-shrink:0;transition:transform .3s var(--ease)}
+@media (hover:hover) and (prefers-reduced-motion:no-preference){#staff .post-assigned:hover .post-who img{transform:translateY(-3px) rotate(-4deg)}}
+#staff .worker-row strong{font-size:.92em;color:var(--accent-ink);padding-inline-start:.7em}
+#post #staff .worker-row p{margin:.25em 0}
+#staff .worker-marks>div{grid-template-columns:repeat(auto-fit,minmax(min(100%,8em),1fr));padding-block:.75em}
+#post #staff .post-line>div,#post #staff .post-level,#post #staff .worker-choice{display:grid;grid-template-columns:1.45fr 1fr 1.25fr;align-items:end;gap:.6em}
+#post #staff .post-level{grid-template-columns:1fr 2fr;align-items:center}
+#post #staff .worker-choice{grid-template-columns:2fr 1fr}
+#body-wrap #post #staff .post-form button{min-height:44px;min-width:0;width:fit-content;max-width:100%;font-size:.95em;white-space:normal;line-height:1.5;padding:.65em 1.4em;margin-block:.8em;flex-shrink:0}
+#body-wrap #post #staff .worker-row button{color:var(--accent-ink);background:none;padding:.5em;box-shadow:none;margin:0}
+#body-wrap #post #staff summary{padding:.75em 0;cursor:pointer;color:var(--accent-ink)}
+#body-wrap #post #staff :is(select,input,textarea){width:100%;min-width:0;min-height:44px;box-sizing:border-box;font:inherit;font-size:16px}
+#post #staff textarea{line-height:1.6;background:var(--efu-card-bg);color:inherit;border:1px solid var(--rule);resize:vertical;padding:.8em;border-radius:.6em}
+@media(max-width:580px){#post #staff .post-line>div{gap:.4em;grid-template-columns:1.15fr .9fr 1.15fr}#body-wrap #post #staff :is(select,input){padding-inline:.35em}#post #staff .worker-marks>div{grid-template-columns:1fr 1fr}#post #staff .post-hiring{grid-template-columns:1fr 1fr}#staff .post-who,#staff .post-who a{gap:.35em}#staff .post-assigned{font-size:.94em}}
 )atlas";
 
 } // namespace kibo::web
