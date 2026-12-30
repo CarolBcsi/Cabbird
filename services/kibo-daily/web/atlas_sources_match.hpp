@@ -50,6 +50,7 @@ struct Matches {
     std::map<std::pair<View,View>,const Object*> named;
     std::map<std::pair<View,View>,const Link*> glossary;
     const Training* study{};
+    std::array<const petlab::Source*,6> laboratories{};
     std::array<const Edition*,std::size(odds::topics)> releases{};
     std::map<Entity,std::map<std::pair<int,int>,View>> rateRefs;
     std::map<int,const Link*> classes,materials;
@@ -479,8 +480,10 @@ inline void Connect(Directory& d) {
     result->sources=d.sources;
     PreviewLineups(result->sources);
     for (std::size_t i=0;i<std::size(feeds);++i) {
-        if (!Curriculum(feeds[i])) continue;
         auto& entry=result->sources.parts[i];
+        if (int tool=PetTool(feeds[i]);tool>=0 && entry.edition)
+            result->laboratories[tool]=entry.edition->laboratory.get();
+        if (!Curriculum(feeds[i])) continue;
         if (entry.edition && !entry.edition->training.routes.empty()) result->study=&entry.edition->training;
     }
     Aliases aliases;

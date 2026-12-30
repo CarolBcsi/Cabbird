@@ -96,12 +96,15 @@
 #include "atlas_training_view.inc"
 #include "atlas_catch_view.inc"
 #include "atlas_rates_view.inc"
+#include "atlas_petlab_view.inc"
     string ToolNav() const {
         return "<nav class=\"atlas-links tool-nav\">"+
             Choice(ToolAddress(),say("观测预算","觀測預算","観測の計画"),f.plan.mode=="pull")+
             Choice(EggPlannerURL(),say("孵化试算","孵化試算","孵化の試算"),f.plan.mode=="hatch")+
             Choice(ToolAddress("catch"),CatchName(),f.plan.mode=="catch")+
             Choice(ToolAddress("rates"),RatesName(),f.plan.mode=="rates")+
+            Choice(ToolAddress("grow"),GrowTitle(),f.plan.mode=="grow")+
+            Choice(ToolAddress("breed"),BreedTitle(),f.plan.mode=="breed")+
             Choice(ToolAddress("squad"),SquadName(),f.plan.mode=="squad")+
             Choice(ToolAddress("train"),TrainName(),f.plan.mode=="train")+
             Choice(ToolAddress("xp"),ExperienceName(),f.plan.mode=="xp")+
@@ -114,6 +117,8 @@
             Choice(AtlasUrl(f,"work"),Label("work"),false)+"</nav>";
     }
     string Tools() const {
+        if (f.plan.mode=="grow") return ToolNav()+GrowthDesk();
+        if (f.plan.mode=="breed") return ToolNav()+BreedingDesk();
         if (f.plan.mode=="catch") return ToolNav()+CatchPlanner();
         if (f.plan.mode=="rates") return ToolNav()+RatesPlanner();
         if (f.plan.mode=="squad") return ToolNav()+SquadPlanner();

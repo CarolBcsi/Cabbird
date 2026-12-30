@@ -549,7 +549,7 @@
     string RelatedSources() const {
         int id=f.book=="reading"?readings::Number(f.reference):f.entry;
         if (!id) return {};
-        auto related=LifeRelations(f.book,id)+ReviewBacklinks(f.book,id);
+        auto related=PetLinks(f.book,id)+LifeRelations(f.book,id)+ReviewBacklinks(f.book,id);
         if (f.book=="hero" || f.book=="kibo") related+=CombinedTeams(nullptr,id);
         auto* target=data.matches?data.matches->Get(f.book,id):nullptr;
         if (!target) return related;

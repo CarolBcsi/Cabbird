@@ -233,7 +233,7 @@
                 "データ上の項目で、ゲーム内図鑑には未掲載です。")+"</p>";
             if (pet->id==500313) out+="<p>"+say("每周特殊来源，变种另计。","每週特殊來源，變種另計。",
                 "週ごとの特別な入手枠です。特殊個体は別集計です。")+"</p>";
-            out+="<nav class=atlas-links>"+Locate("kibo",f.entry)+RelatedPlans(f.entry)+BattleJump(f.entry)+Choice(Url(wild,"view"),say("野外日报","野外日報","フィールド日報"),false)+
+            out+="<nav class=atlas-links>"+Locate("kibo",f.entry)+RelatedPlans(f.entry)+PetTools(f.entry)+BattleJump(f.entry)+Choice(Url(wild,"view"),say("野外日报","野外日報","フィールド日報"),false)+
                 Choice(Url(hatch,"view"),say("孵化统计","孵化統計","孵化集計"),false)+"</nav></div></section>";
             out+="<dl class=atlas-facts>"+Summary(say("栖息地","棲息地","生息地"),Escape(Ink(details.habitats)))+
                 Summary(say("种族","種族","種族"),Escape(Ink(details.races)))+Summary(say("作业","作業","作業"),Escape(Ink(details.work)))+

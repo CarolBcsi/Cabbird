@@ -2174,6 +2174,71 @@ R"atlas(
 #post .rate-nav{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 1.15em;font-size:.86em}
 }
 @media(prefers-reduced-motion:reduce){#post .rate-sheet tbody tr{transition:none}}
+)atlas"
+R"atlas(
+#post .pet-study :is(#estimate,#pulse,#gene,#shell,#chain,#catalog,#potential,#training){scroll-margin-top:6rem}
+#post .pet-study .pulse-lead{display:flex;gap:1.25em;align-items:center;margin-block:1.7em .75em;border-block:1px solid var(--rule);padding:1em 0}
+#post .pet-study .pulse-lead>div{min-width:0}
+#post .pet-study .pulse-lead :is(h3,p,figure){margin:0}
+#post .pet-study .pulse-lead figure{width:clamp(76px,13vw,124px);flex-shrink:0}
+#post .pet-study .pulse-lead img{object-fit:contain;max-width:100%;height:auto}
+#post .pet-study .pulse-form fieldset>div{grid-template-columns:repeat(3,minmax(0,1fr))}
+#post .pet-study .pulse-totals{display:flex;align-items:center;gap:1em 3em;flex-wrap:wrap;margin:1em 0 1.35em;padding:.6em 0}
+#post .pulse-totals dt{font-size:.84em;color:var(--efu-secondtext)}
+#post .pulse-totals dd{font-size:1.45em;color:var(--accent-ink);margin:0;font-weight:670;line-height:1.45;font-variant-numeric:tabular-nums}
+#post .pulse-totals small{font-size:.55em}
+#post .pet-study .pulse-grid{overflow-x:auto;scrollbar-width:thin;max-width:100%;margin:.5em 0 1em}
+#post .pet-study .pulse-grid:focus-visible{outline:2px solid var(--accent-ink);outline-offset:1px}
+#post .pet-study .pulse-grid table{width:100%;border-collapse:collapse;margin:0;display:table;font-variant-numeric:tabular-nums}
+#post .pet-study .pulse-grid :is(td,th){padding:.7em .6em;text-align:start;border:0;border-bottom:1px solid var(--rule);vertical-align:middle;font-size:.94em;line-height:1.55}
+#post .pet-study .pulse-grid :is(tbody,td,th,tr){background:none}
+#post .pet-study .pulse-grid tr:hover,#post .pet-study .pulse-grid tr.pulse-on{background:var(--wash);color:var(--accent-ink)}
+#post .pet-study .pulse-grid tr.pulse-on th::before{content:"✦";font-size:.74em;margin-right:.45em;color:var(--accent-ink)}
+#post .pet-study .pulse-grid tr>*:first-child{white-space:nowrap}
+#post .pet-study .pulse-grid th{font-weight:620}
+#post .pet-study .pulse-grid thead{color:var(--efu-secondtext)}
+#post .pet-study :is(.pulse-path,.pulse-nodes){padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:.48em 1.2em;align-items:center}
+#post .pet-study :is(.pulse-path,.pulse-nodes) li{margin:0;padding:0}
+#post .pet-study .pulse-path a{display:inline-flex;align-items:center;gap:.55em}
+#post .pet-study .pulse-path small{display:block;color:var(--efu-secondtext)}
+#post .pet-study .pulse-path li+li:before{content:"→";color:var(--efu-secondtext);margin-inline-end:.7em}
+#post .pet-study .pulse-nodes{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:.4em 0;max-width:34em}
+#post .pet-study .pulse-supply{display:inline-block;vertical-align:middle;line-height:1.8;margin:.16em .9em .16em 0}
+#post .pet-study .pulse-supply a,#post .pet-study .pulse-supply img{display:inline;vertical-align:middle;margin:0}
+#post .pet-study .pulse-supply img{width:28px;height:28px;object-fit:contain;margin-inline-end:.35em}
+#post .pet-study .trial-jump{padding-block:.2em;border-block-end:1px dashed var(--rule);font-size:.92em}
+#post .pet-study .trial-jump a:before{content:"↓";margin-inline-end:.35em;color:var(--accent-ink)}
+#post .pet-study .gene-pets{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.4em),1fr));gap:.42em .75em;margin:.1em 0}
+#post .pet-study .gene-pets a{display:flex;align-items:center;gap:.35em;line-height:1.35;border:0;min-height:46px}
+#post .pet-study .gene-pets img{display:block;flex:none;object-fit:contain;margin:0}
+#post .pet-study .gene-pets small{display:block;color:var(--efu-secondtext);font-size:.78em;font-weight:400}
+#post .pet-study .gene-pets+details{margin:.35em 0 0;border:0}
+#post .pet-study .gene-pets+details>summary{padding-block:.35em}
+#post .pet-study .pulse-grid :is(th,td){word-break:normal;overflow-wrap:anywhere}
+#post .pet-study .pulse-mark a{display:grid;place-items:center;min-width:2.5em;min-height:2.7em;position:relative;color:var(--efu-secondtext);font-variant-numeric:tabular-nums}
+#post .pet-study .pulse-mark a::before{content:"";position:absolute;inset:auto auto 0 50%;width:5px;height:5px;border:1px solid currentColor;transform:translateX(-50%) rotate(45deg)}
+#post .pet-study .pulse-mark.planned a{font-weight:700;color:var(--accent-ink)}
+#post .pet-study .pulse-mark.planned a::before{background:currentColor}
+#post .pet-study .pulse-mark.learned a{text-decoration:line-through}
+#post .pet-study .gene-index a{display:inline-flex;align-items:center;gap:.38em}
+#post .pet-study .gene-index img{object-fit:contain;flex:none;margin:0}
+#post .pet-study .gene-index small{white-space:nowrap;opacity:.82}
+#post .pet-study .atlas-facts{margin:0}
+#post .pet-study .atlas-facts dd{overflow-wrap:anywhere}
+#post .pet-study .pulse-detail{margin-block:.9em}
+@media(max-width:760px){
+  #post .pet-study .pulse-form fieldset>div{grid-template-columns:repeat(2,minmax(0,1fr));gap:.88em}
+  #post .pet-study .pulse-form fieldset>div label:has(select[name=pet],select[name=gene],select[name=shell],select[name^=extra]){grid-column:1/-1}
+  #post .pet-study .pulse-lead{align-items:start;gap:.65em}
+  #post .pet-study .pulse-lead figure{width:66px}
+  #post .pet-study .pulse-totals{gap:.7em 1.45em}
+  #post .pet-study .pulse-totals dd{font-size:1.2em}
+  #post .pet-study .pulse-grid :is(th,td){min-width:3.5em}
+  #post .pet-study .pulse-grid :is(td,th):nth-child(n+2){min-width:5.25em}
+  #post .pet-study .pulse-grid table:has(tr>*:nth-child(5)) td:nth-child(3){min-width:11em}
+  #post .pet-study .pulse-nodes{gap:.22em 0}
+  #post .pet-study .pulse-mark a{min-width:0;min-height:44px}
+}
 )atlas";
 
 } // namespace kibo::web

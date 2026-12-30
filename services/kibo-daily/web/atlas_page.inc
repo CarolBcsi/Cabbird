@@ -12,6 +12,7 @@ namespace exchange=web::exchange;
 namespace life=web::life;
 namespace rosters=web::rosters;
 namespace odds=web::odds;
+namespace lab=web::petlab;
 using web::Directory;
 
 struct AtlasView {

@@ -321,6 +321,13 @@
                 detail.q.clear();detail.page=1;
                 return out+"</p></header>"+AtlasView(detail,data).RatesPlanner(part);
             }
+        if (d.source && d.source->site->key=="dex")
+            if (int kind=lab::Tool(d.source->page->path);kind>=0) {
+                auto detail=f;detail.q.clear();detail.page=1;
+                detail.edition=kind%3==2?"zh-TW":kind%3==1?"ja-JP":"en-US";
+                AtlasView page(detail,data);
+                return out+"</p></header>"+(kind<3?page.GrowthDesk():page.BreedingDesk());
+            }
         if (d.source && d.source->site->key=="ldplayer")
             if (auto* article=rosters::Find(d.source->page->path))
                 return out+"</p>"+TaiwanGuide(*article,record)+"</header>";

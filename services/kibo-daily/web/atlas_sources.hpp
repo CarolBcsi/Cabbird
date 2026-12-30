@@ -1,6 +1,7 @@
 #pragma once
 
 #include "atlas_odds.hpp"
+#include "atlas_petlab.hpp"
 
 #include <algorithm>
 #include <array>
@@ -427,6 +428,12 @@ inline constexpr Feed feeds[]{
     {"archive","probability?topic=echo",1,360,Kind::Feature,"tools"},
     {"archive","probability?topic=forge",1,360,Kind::Feature,"tools"},
     {"archive","probability?topic=gacha",1,360,Kind::Feature,"tools"},
+    {"dex","tools/kibo-stats/",1,480,Kind::Feature,"tools"},
+    {"dex","ja/tools/kibo-stats/",1,480,Kind::Feature,"tools"},
+    {"dex","zh-tw/tools/kibo-stats/",1,480,Kind::Feature,"tools"},
+    {"dex","tools/breeding/",1,480,Kind::Feature,"tools"},
+    {"dex","ja/tools/breeding/",1,480,Kind::Feature,"tools"},
+    {"dex","zh-tw/tools/breeding/",1,480,Kind::Feature,"tools"},
 };
 
 inline constexpr const Site* Find(View key) {
@@ -474,7 +481,11 @@ inline int Disclosure(const Feed& f) {
     return f.site=="archive" && f.kind==Kind::Feature && f.path.starts_with("probability?topic=")?
         odds::Index(f.path):-1;
 }
+inline int PetTool(const Feed& f) {
+    return f.site=="dex" && f.kind==Kind::Feature?petlab::Tool(f.path):-1;
+}
 struct Edition {
+    std::shared_ptr<const petlab::Source> laboratory;
     Training training;
     std::shared_ptr<const odds::Page> release;
     std::vector<Page> pages;

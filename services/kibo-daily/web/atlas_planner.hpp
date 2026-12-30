@@ -22,6 +22,17 @@ inline constexpr std::array capture{
     Input{"hp",30,0,100},Input{"bond",50,0,999},Input{"survey",1,1,10},
     Input{"toss",1,1,999},Input{"goal",90,1,99},Input{"supply",10,1,999}
 };
+inline constexpr std::array growth{
+    Input{"pet",500258,1,999999},Input{"fromlv",1,1,240},Input{"tolv",50,1,240},
+    Input{"xpnow",0,0,999999999},Input{"pulse",0,0,120},Input{"nodes",0,0,120},
+    Input{"grade",5,0,9},Input{"rated",0,0,99999999},Input{"apt",1,1,9},
+    Input{"step",1,1,9},Input{"gap",0,0,150}
+};
+inline constexpr std::array breed{
+    Input{"pet",500258,0,999999},Input{"shell",0,0,999999999},Input{"gene",0,0,999999999},
+    Input{"star",0,0,20},Input{"family",0,0,100},Input{"extra1",0,0,999999999},Input{"extra2",0,0,999999999},
+    Input{"atlevel",0,0,240},Input{"leaf",1,1,100}
+};
 inline constexpr std::array rates{
     Input{"section",0,0,7},Input{"sheet",0,0,31},Input{"score",30,1,1000}
 };
@@ -84,6 +95,8 @@ inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="pull") return budget;
     if (mode=="catch") return capture;
     if (mode=="rates") return rates;
+    if (mode=="grow") return growth;
+    if (mode=="breed") return breed;
     if (mode=="hatch") return hatch;
     if (mode=="squad") return squad;
     if (mode=="duel") return duel;

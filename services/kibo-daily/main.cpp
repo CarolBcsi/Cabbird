@@ -107,7 +107,6 @@ public:
     }
 };
 
-// Trust forwarded addresses only behind an explicitly configured number of
 // Keep one public index for actual books, entries and localized material.
 // Dates, selected rows, personal progress and calculator inputs are open-ended.
 constexpr std::array facets{
@@ -134,6 +133,7 @@ bool AtlasFacet(const Request& req) {
                        [&](const char* key) { return req.has_param(key); });
 }
 
+// Trust forwarded addresses only behind an explicitly configured number of
 // proxies. Ignore client-supplied prefixes. Keep only an in-memory hash for
 // the current minute, never a request log or persistent identifier.
 class RateLimit {

@@ -82,6 +82,7 @@ inline bool Add(const Feed& feed,Edition& out,View url,Note note) {
 #include "atlas_profiles.inc"
 #include "atlas_features.inc"
 #include "atlas_disclosure.inc"
+#include "atlas_petlab_read.inc"
 
 inline bool Hub(const Feed& feed,View body,Edition& out) {
     auto list=Json::parse(Between(body,"<script type=\"application/json\" id=\"site-index\">","</script>"),nullptr,false);
@@ -251,7 +252,8 @@ inline bool Contents(const Feed& feed,View body,Edition& out) {
         case Kind::Roster: parsed=notes::Roster(feed,body,out); break;
         case Kind::Cards: parsed=notes::Cards(feed,body,out); break;
         case Kind::Feature:
-            parsed=Disclosure(feed)>=0?notes::ReadDisclosure(feed,body,out):notes::Feature(feed,body,out);
+            parsed=PetTool(feed)>=0?notes::ReadPetTool(feed,body,out):
+                Disclosure(feed)>=0?notes::ReadDisclosure(feed,body,out):notes::Feature(feed,body,out);
             break;
         case Kind::Hub: parsed=notes::Hub(feed,body,out); break;
         case Kind::Dex: parsed=notes::Dex(feed,body,out); break;
