@@ -149,6 +149,7 @@
     }
 #include "atlas_observation_view.inc"
 #include "atlas_contest_view.inc"
+#include "atlas_soul_view.inc"
     string ToolNav() const {
         return "<nav class=\"atlas-links tool-nav\">"+
             Choice(ToolAddress("routine"),RoutineTitle(),f.plan.mode=="routine")+
@@ -164,6 +165,7 @@
             Choice(CompanionTab("breed"),BreedTitle(),f.plan.mode=="breed")+
             Choice(ToolAddress("elements"),ElementTitle(),f.plan.mode=="elements")+
             Choice(ToolAddress("squad"),SquadName(),f.plan.mode=="squad")+
+            Choice(ToolAddress("soul"),SoulName(),f.plan.mode=="soul")+
             Choice(ToolAddress("strike"),StrikeTitle(),f.plan.mode=="strike" && !f.plan.values[encounter::Mode])+
             Choice(CycleAddress(),CycleTitle(),f.plan.mode=="strike" && f.plan.values[encounter::Mode]) +
             Choice(ToolAddress("train"),TrainName(),f.plan.mode=="train")+
@@ -197,6 +199,7 @@
         if (f.plan.mode=="tech") return ToolNav()+TechPlan();
         if (f.plan.mode=="duel") return ToolNav()+DuelPlanner();
         if (f.plan.mode=="arena") return ToolNav()+LeagueDesk();
+        if (f.plan.mode=="soul") return ToolNav()+SoulDesk();
         if (f.plan.mode=="mount") return ToolNav()+Riding();
         if (f.plan.mode=="shops") return ToolNav()+ShopDesk();
         if (f.plan.mode=="sell") return ToolNav()+SalePlanner();

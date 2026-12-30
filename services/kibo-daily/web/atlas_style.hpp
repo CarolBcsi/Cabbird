@@ -2833,6 +2833,31 @@ R"atlas(
 @media(max-width:1050px){#post .league-guide ol.match-eight{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:650px){#post .match-unit{grid-template-columns:minmax(0,1fr) auto;gap:.35em .5em}#post .match-unit>div{grid-column:1 / -1;grid-row:2}#post .league-guide .teammate img{width:39px;height:39px}#post .league-guide .teammate{font-size:.91em;gap:.22rem}#post .match-unit>a:last-child{font-size:.92em}#post .league-guide ol.match-eight{gap:1rem .5rem}}
 @media(prefers-reduced-motion:no-preference){#post .match-eight li:focus-within img,#post .match-eight a:hover img{transform:translateY(-3px) rotate(-4deg)}#post .match-eight img{transition:transform .3s}}
+)atlas"
+R"atlas(
+.soul-grid{display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));align-items:start}
+.soul-panel{min-width:0;padding:clamp(13px,2.1vw,24px);border:1px solid var(--line);border-radius:18px;background:linear-gradient(140deg,light-dark(#fcfdfff0,#202433),transparent);overflow-wrap:anywhere}
+.soul-panel header,.soul-panel .teammate{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap}
+.soul-panel header{justify-content:space-between;font-weight:650}
+.soul-panel header img{width:58px;height:58px;object-fit:contain}
+.soul-panel header>span,.soul-panel small{font-size:.86em;font-weight:500;color:var(--muted)}
+.soul-numbers,.soul-pairs{margin:14px 0;font-variant-numeric:tabular-nums}
+.report-data .atlas .soul-panel :is(.soul-numbers,.soul-pairs)>div{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;border-bottom:1px solid var(--line);padding:8px 0;align-items:baseline}
+.report-data .atlas .soul-panel :is(.soul-numbers,.soul-pairs) dd{margin:0;min-width:0;text-align:end;justify-self:end}
+.report-data .atlas .soul-panel .soul-pairs dd{line-height:1.65}
+.report-data .atlas .soul-panel .soul-echo b{font-weight:650;color:var(--deep)}
+.soul-pairs a{display:inline-block;max-width:100%;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--line);padding:5px 0}
+.soul-pairs a:hover{color:var(--deep)}
+.soul-panel p .teammate{display:inline-flex}
+.soul-xp{font-size:1rem;font-variant-numeric:tabular-nums}
+.soul-xp b{font-size:1.25rem;color:var(--deep)}
+.soul-panel .atlas-meta,.soul-pairs{font-size:.84rem}
+.soul-form>fieldset{grid-column:1/-1}
+#soul-result{scroll-margin-top:96px}
+@media(min-width:680px){.soul-form fieldset:first-of-type>div{grid-template-columns:repeat(3,minmax(0,1fr))}.soul-form fieldset:nth-of-type(2)>div{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(prefers-reduced-motion:no-preference){#soul-result:target .soul-numbers b{display:inline-block;animation:soulReveal .5s cubic-bezier(.22,.61,.36,1) both}
+.soul-numbers>div:nth-child(2) b{animation-delay:.06s!important}.soul-numbers>div:nth-child(3) b{animation-delay:.12s!important}.soul-numbers>div:nth-child(4) b{animation-delay:.18s!important}
+@keyframes soulReveal{from{opacity:.4;transform:translateY(.32em)}to{opacity:1;transform:none}}}
 )atlas";
 
 } // namespace kibo::web

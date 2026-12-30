@@ -663,9 +663,12 @@ class Index {
                 lock.unlock();
                 try {
                     combat=ReadEncounters(*prior,stop);
-                    if (encounters_.ready && prior->encounters!=encounters_.ready) {
+                    if (encounters_.ready && (!prior->encounters || prior->encounters->base!=encounters_.ready->base ||
+                        prior->encounters->clock!=encounters_.ready->clock || prior->encounters->heroes!=encounters_.ready->heroes ||
+                        prior->encounters->checked!=encounters_.ready->checked)) {
                         auto copy=std::make_shared<Directory>(*prior);
                         copy->encounters=encounters_.ready;
+                        if (copy->matches) sources::JoinAnima(*copy,*copy->matches);
                         std::lock_guard guard(mutex_);
                         current_=std::move(copy);
                     }

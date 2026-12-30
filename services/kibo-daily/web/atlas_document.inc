@@ -376,6 +376,12 @@
             const auto key=d.source->site->key;
             string_view langCode;
             auto path=readings::Subject(*d.source->site,d.source->page->path,langCode);
+            if (!d.source->historical && key=="ale" && d.source->guide && d.source->object &&
+                d.source->object->book=="anima" && path.starts_with("progression/spirits/")) {
+                int id=d.source->object->id;
+                return out+"</p></header><nav class=atlas-links>"+Companion(id)+
+                    Choice(SoulURL(id),SoulName()+" →",false)+"</nav>"+SoulPreview(id)+GuideTables(*d.source);
+            }
             if (!d.source->historical && key=="azupuro" && (path=="kibo-duel" || path.starts_with("kibo-duel/"))) {
                 int part=LeaguePart(path);
                 if (part>0) {

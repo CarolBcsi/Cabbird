@@ -228,6 +228,8 @@
             stats+=Choice(ToolAddress(),say("限定观测预算","限定觀測預算","限定観測の計画"),false);
             if (anima) {
                 next.source=13;
+                stats+=Choice(SoulURL(f.entry),SoulName()+" →",false);
+                out+=SoulPreview(f.entry);
                 stats+=Choice(Url(next,"view"),say("查记忆拆封","查記憶拆封","記憶開封の集計"),false);
             } else if (const auto* v=Growth();v && v->outfits.contains(f.entry)) {
                 out+="<h3>"+say("分阶段装备","分階段裝備","育成段階別の装備")+"</h3><p class=atlas-meta>"+

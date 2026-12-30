@@ -188,6 +188,8 @@
             }
             out.emplace_back(label,encounter::Int(row,"id"));
         }
+        if (key=="essences") for (auto& [id,part]:book.additional)
+            out.emplace_back(EncounterName(key,part.item),id);
         if (key!="dungeons") std::sort(out.begin(),out.end());
         return out;
     }
@@ -232,7 +234,7 @@
             pick(11,say("队友一","隊友一","仲間 1"),heroes)+pick(12,say("队友二","隊友二","仲間 2"),heroes)+
             pick(13,Label("anima"),StrikeItems(book,"essences"))+control(14,Label("anima")+level)+
             control(15,say("共鸣","共鳴","共鳴"))+pick(16,say("料理","料理","料理"),StrikeItems(book,"foods"))+
-            "</div></details>";
+            "</div><nav class=atlas-links>"+Choice(SoulURL(v[13],v[0],v[14],v[15]),SoulName()+" →",false)+"</nav></details>";
         out+="<details><summary>"+equipment+" · "+say("强化与词条","強化與詞條","強化と特性")+"</summary><p class=atlas-meta>"+
             say("强化填 0 使用该件最高等级，高于上限时按上限。星级决定可用词条。",
                 "強化填 0 使用該件最高等級，高於上限時按上限。星級決定可用詞條。",
@@ -388,6 +390,7 @@
             " · "+Label("hero")+" "+Format(book.heroes.size())+" · "+say("敌人","敵人","敵")+" "+
             Format(book.base->doc.at("enemies").size())+" · "+say("关卡","關卡","ステージ")+" "+
             Format(book.base->doc.at("dungeons").size())+"</p>";
+        if (book.additional.contains(v[13])) out+="<p class=atlas-meta>Ennead · "+Escape(MemberTitle(v[13]))+" · "+SoulTrigger(v[13])+"</p>";
         if (!book.complete()) {
             out+="<small>"+say("其他角色资料仍在更新。","其他角色資料仍在更新。","ほかのキャラ情報は更新中です。")+"</small>";
             if (!f.plan.calculated && !book.Actor(v[0])) v[0]=book.heroes.begin()->first;

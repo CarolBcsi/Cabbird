@@ -42,6 +42,8 @@ inline bool Decode(Bundle& book,const Json& line,Stamp now) {
         if (!Header(card->tag) || !Header(card->modified) || card->checked<0 ||
             card->checked>now+600 || card->due<0 || card->due>now+9*86400 || card->day<0 ||
             card->day>99991231 || (g.title.empty()?(!g.sheets.empty() || !card->due || card->checked):(!card->checked || !Validate(g)))) return false;
+        if (!g.title.empty() && read::LevelPage(key.first,key.second) && !read::LevelShape(g)) return false;
+        if (!g.title.empty() && key.first=="ale" && !read::SpiritShape(g)) return false;
         if (!card->due) card->due=card->checked+86400+Jitter(key.second);
         auto it=book.cards.find(key);
         if (it!=book.cards.end() && it->second->checked>card->checked) return false;
@@ -104,7 +106,7 @@ inline std::vector<Job> Pending(const Book& book,Stamp now) {
     for (std::size_t i=0;i<book.parts.size();++i) {
         auto& feed=feeds[i];
         if (feed.kind!=Kind::Map || !book.parts[i].edition || hold[feed.site]>now || Blocked(book,feed.site)>now ||
-            !One(feed.site,{"ennead","dex","hub","tools","apdb","gamerch","kibosoku","badagyeol","apcodes","azupuro"})) continue;
+            !One(feed.site,{"ennead","dex","hub","tools","apdb","gamerch","kibosoku","badagyeol","apcodes","azupuro","ale"})) continue;
         for (auto& page:book.parts[i].edition->pages) {
             if (!read::Candidate(feed.site,page.path)) continue;
             Entry key{Text(feed.site),page.path};
@@ -153,6 +155,11 @@ inline bool Apply(Bundle& book,const Job& job,const Response& r,Stamp now) {
         auto g=read::Parse(site,path,r.body);
         if (g.sheets.empty() || (old && old->checked && (g.Rows()*2<old->guide.Rows() ||
             g.sheets.size()*2<old->guide.sheets.size()))) return fail();
+        if ((site=="ale" || read::LevelPage(site,path)) && old && old->checked) {
+            if (g.title!=old->guide.title) return fail();
+            for (auto& previous:old->guide.sheets)
+                if (std::none_of(g.sheets.begin(),g.sheets.end(),[&](auto& s){return s.name==previous.name;})) return fail();
+        }
         changed=!old || old->guide!=g;
         v->guide=std::move(g);
         if (Header(r.etag)) v->tag=r.etag;

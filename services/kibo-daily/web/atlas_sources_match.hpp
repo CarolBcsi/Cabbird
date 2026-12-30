@@ -59,6 +59,7 @@ struct Matches {
     // These pointers are entirely self-owned. An in-flight page never
     // refers to a mutable directory, a network buffer or a replaced edition.
     Book sources;
+    std::map<int,const Link*> animaLevels;
     std::array<std::size_t,std::size(feeds)> counts{};
     std::map<Entity,Object> objects;
     std::map<std::pair<View,View>,Note> combined;
@@ -562,10 +563,13 @@ inline void TableIndex(Matches& m,const Directory& d) {
                 item.words+=" "+SearchText(e->title);
             }
         }
-        if (!One(key,{"ennead","dex","tools","gamerch","apdb","apcodes","kibosoku","hub","azupuro","badagyeol"})) continue;
+        if (!One(key,{"ennead","dex","tools","gamerch","apdb","apcodes","kibosoku","hub","azupuro","badagyeol","ale"})) continue;
         auto* g=m.sources.guides->Find(key,item.page->path);
         if (!g) continue;
         item.guide=g;
+        if (key=="ennead" && !item.historical && item.page->path.starts_with("anima/") &&
+            item.object && item.object->book=="anima" && item.note && item.note->title==g->title)
+            m.animaLevels.emplace(item.object->id,&item);
         ++m.tablePages;
         m.tableRows+=g->Rows();
         m.tablePaths.emplace(std::pair<View,View>{key,item.page->path},&item);
@@ -589,6 +593,61 @@ inline void TableIndex(Matches& m,const Directory& d) {
                 for (std::size_t j=0;j<row.size();++j) record(row[j],sheet.columns[j],n);
         }
     }
+}
+// Only enrich absent curves. When the simulator's own edition catches up,
+// its row is used again without altering the cached source or its ETag.
+inline void JoinAnima(Directory& d,const Matches& m) {
+    if (!d.encounters || !d.encounters->base) return;
+    auto book=std::make_shared<encounter::Book>(*d.encounters);
+    book->additional.clear();
+    for (auto& [id,link]:m.animaLevels) {
+        if (book->base->Find("essences",id)) continue;
+        if (!d.heroes.cn || !d.heroes.cn->rows.contains(id)) continue;
+        auto& header=d.heroes.cn->rows.at(id);
+        auto& sheet=link->guide->sheets.front();
+        int extra=facts::SoulExtra(sheet.columns.back());
+        if (!extra || sheet.rows.size()!=100) continue;
+        Text role;
+        for (auto [name,type]:{std::pair<View,View>{"爆发","Burst"},{"猛攻","Assault"},{"破坏","Breaker"},
+                {"增幅","Amplifier"},{"赋予","Bestower"},{"","Any Role"}})
+            if (header.role==name) {role=type;break;}
+        if (role.empty()) continue;
+        auto& part=book->additional[id];
+        part.item={{"id",id},{"group",id},{"role",role},{"name",link->guide->title}};
+        for (auto& row:sheet.rows) {
+            int col=0;
+            for (int key:{1,3,5,extra})
+                part.stats[std::to_string(key)].push_back(facts::SoulUnits(row[++col],key==7 || key==8 || (key>=1000 && key<2000)));
+        }
+        // Verified by the two public skill listings. Conditions are optional:
+        // never assume a particular hit, mark, stack or cooldown was met.
+        if ((id!=10086 && id!=10148 && id!=10164) || role!="Burst" || header.skills.size()!=1) continue;
+        auto& params=header.skills.front().effects;
+        if (params.size()!=5) continue;
+        Json chances=Json::array(),power=Json::array();
+        for (View value:params) {
+            if (id==10164) {
+                auto cut=value.find(" / ");
+                if (cut==value.npos) break;
+                auto crit=facts::SoulUnits(value.substr(0,cut),true);
+                auto amp=facts::SoulUnits(value.substr(cut+3),true);
+                if (crit<=0 || amp<=0 || crit>10000 || amp>10000) break;
+                chances.push_back(crit);power.push_back(amp);
+            } else {
+                if (!value.starts_with("0.") || value.size()>6) break;
+                auto digits=Text(value.substr(2));digits.resize(4,'0');
+                int amount=facts::SoulUnits(digits,false);
+                if (amount<=0 || amount>10000) break;
+                chances.push_back(amount);
+            }
+        }
+        if (chances.size()!=5) continue;
+        Json boosts=Json::array({Json{{"attr",7},{"calc",1},{"v",chances}}});
+        if (power.size()==5) boosts.push_back(Json{{"attr",8},{"calc",1},{"v",power}});
+        part.effects=Json::array({Json{{"buffs",boosts},{"always",false},{"secs",id==10148?3:12},
+            {"stacks",id==10148?5:id==10164?4:1}}});
+    }
+    d.encounters=std::move(book);
 }
 inline void Connect(Directory& d) {
     auto result=std::make_shared<Matches>();
@@ -721,6 +780,16 @@ inline void Connect(Directory& d) {
             ++result->counts[i];
             auto* note=meta.note;
             auto match=IdAt(site->key,subject);
+            if (site->key=="ale" && subject.starts_with("progression/spirits/") && result->sources.guides) {
+                if (auto* guide=result->sources.guides->Find(site->key,page.path)) {
+                    auto label=names.find({"anima",guide->title});
+                    if (label!=names.end() && label->second) {
+                        auto obj=result->objects.find({"anima",label->second});
+                        if (obj!=result->objects.end() && obj->second.name[2]==guide->title)
+                            match={"anima",label->second};
+                    }
+                }
+            }
             if (match.first.empty() && note && note->id && page.topic=="kibo") match={"kibo",note->id};
             if (match.first.empty() && note && feeds[i].kind!=Kind::Feature) {
                 auto label=names.find({page.topic,note->title});
@@ -902,6 +971,7 @@ inline void Connect(Directory& d) {
     LabIndex(*result);
     CommunityTeams(*result);
     TableIndex(*result,d);
+    JoinAnima(d,*result);
     RateIndex(*result);
     d.matches=std::move(result);
 }

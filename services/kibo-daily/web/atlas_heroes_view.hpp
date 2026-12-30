@@ -4,6 +4,23 @@
 
 namespace kibo::web::heroes::detail {
 
+// skill_entry stores single rate parameters as fractions, multi-part
+// rates with their own percent marks, and flat charge in whole units.
+inline Text AnimaEffect(const Skill& skill,std::size_t step) {
+    if (step>=skill.effects.size()) return {};
+    auto text=skill.effects[step];
+    if (!text.starts_with("0.") || text.size()<=2 || text.find_first_not_of("0123456789",2)!=Text::npos)
+        return text;
+    text.erase(0,2);
+    if (text.size()==1) text+='0';
+    if (text.size()>2) {
+        text.insert(2,".");
+        while (text.ends_with('0')) text.pop_back();
+        if (text.ends_with('.')) text.pop_back();
+    }
+    if (text[0]=='0') text.erase(0,1);
+    return text+"%";
+}
 inline const Seed* Fallback(int id) {
     auto it=std::find_if(std::begin(Seeds),std::end(Seeds),[&](auto& s){return s.id==id;});
     return it==std::end(Seeds) ? nullptr : it;
@@ -308,9 +325,12 @@ inline std::string Render(const Book& book,bool anima,int id,std::string_view re
         for (std::size_t i=0;i<skill.values.size();++i) {
             Text value=skill.values[i];
             std::replace(value.begin(),value.end(),'|','/');
-            out+="<p>Lv. "+to_string(i+1)+" · "+(value.empty() ? missing : Escape(value));
-            if (i<skill.effects.size()) out+=" · "+say("技能参数","技能參數","スキル効果値","Skill parameters")+
-                " "+(skill.effects[i].empty() ? missing : Escape(skill.effects[i]));
+            out+="<p>Lv. "+to_string(i+1)+" · ";
+            if (anima) {
+                auto effect=AnimaEffect(skill,i);
+                out+=say("共鸣效果","共鳴效果","共鳴効果","Resonance")+" "+(effect.empty()?missing:Escape(effect));
+                if (!value.empty()) out+=" · "+say("等级表参数","等級表參數","レベル表の値","Level table")+" "+Escape(value);
+            } else out+=value.empty()?missing:Escape(value);
             if (skill.cooldown[i]) out+=" · "+say("冷却","冷卻","クールタイム","Cooldown")+" "+to_string(skill.cooldown[i])+" ms";
             if (skill.energy[i]) out+=" · SP "+to_string(skill.energy[i]);
             if (skill.gold[i]) out+=" · "+say("升级消耗","升級消耗","強化費用","Upgrade cost")+" "+to_string(skill.gold[i]);

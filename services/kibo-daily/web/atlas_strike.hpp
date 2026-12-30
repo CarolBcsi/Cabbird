@@ -185,10 +185,10 @@ inline void Equipment(Build& b,const Book& refs,const Setting& input,bool bare) 
         auto* spirit=refs.Find("essences",input.spirit);
         if (!spirit) b.skipped.push_back(input.spirit);
         else {
-            auto& group=Index(d.at("essenceGroups"),Int(*spirit,"group"));
+            auto& group=refs.AnimaData(*spirit);
             for (auto& [key,values]:group.items()) b.Apply(AsId(key),Tier(values,input.spiritLevel-1));
-            if (Label(*spirit,"role")==Label(*b.actor,"role"))
-                Conditions(b,input,Index(Group(d,"essenceFx"),input.spirit),5,Label(*spirit),input.resonance-1);
+            if (CanEquip(*spirit,*b.actor))
+                Conditions(b,input,refs.AnimaData(*spirit,true),5,Label(*spirit),input.resonance-1);
             else b.skipped.push_back(input.spirit);
         }
     }

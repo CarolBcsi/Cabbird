@@ -85,6 +85,7 @@ inline bool Blocked(View s) {
 }
 inline bool Add(Guide& g,Sheet s);
 #include "atlas_contest_read.inc"
+#include "atlas_soul_read.inc"
 inline bool Candidate(View host,View path) {
     if (!SafePath(host,path)) return false;
     auto* site=Find(host);if (!site) return false;
@@ -94,11 +95,13 @@ inline bool Candidate(View host,View path) {
     if (host=="kibosoku") return One(key,{"archives/cv-list","archives/reroll-guide",
         "archives/gentei-gacha-muka-kin-shisan","archives/limited-gacha-tenjou-hikitsugi"});
     if (host=="gamerch") return Number(key)>0 && key!="1036686";
+    if (LevelPage(host,path)) return true;
     if (host=="ennead") return key.starts_with("star-blessings/") || One(key,{"requests/abyss","requests/crisis-hunts"}) ||
         key.starts_with("gear/sets/") || key.starts_with("work/");
     if (host=="dex") return key.starts_with("guides/") && key!="guides/daily-weekly-checklist";
     if (host=="hub") return key.starts_with("guides/") && !key.ends_with("/codes");
     if (host=="tools") return key.starts_with("guides/") || key.starts_with("best-kibo-for/") || key.starts_with("elements/");
+    if (host=="ale") return SpiritPage(key);
     if (host=="azupuro") return ArenaPath(key) || One(key,{"kibo-duel/roles","elements","gacha"});
     if (host=="apcodes") return One(key,{"regions","requirements","tools/can-i-play","tools/pc-spec-check"});
     if (host=="apdb") return One(key,{"teams","f2p-builds","standard-5-star-builds","reroll-guide"});
@@ -368,8 +371,11 @@ inline Guide Parse(View host,View path,View raw) {
     if (at==View::npos) at=Next(raw,"h1",0);
     if (at==View::npos) return {};
     raw.remove_prefix(at);
+    // The slider follows the article, still inside the same main element.
+    if (LevelPage(host,path)) return LevelTable(raw.substr(0,raw.find("</main>")),name);
     for (auto end:{"</main>","</article>","<footer","id=\"comments\"","id=\"comment\"","id=\"comment-list\"","class=\"comments-area"})
         raw=raw.substr(0,raw.find(end));
+    if (host=="ale" && SpiritPage(subject)) return SpiritTable(raw);
     if (host=="azupuro" && ArenaPath(subject)) return ArenaData(subject,raw);
     const bool jp=lang=="ja";
     const bool crisis=host=="ennead" && subject=="requests/crisis-hunts";

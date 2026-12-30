@@ -68,14 +68,28 @@ struct Source {
     }
 };
 using Part=std::shared_ptr<const Source>;
+struct ExtraAnima {Json item,stats,effects;};
+inline bool CanEquip(const Json& spirit,const Json& actor) {
+    auto role=Label(spirit,"role");
+    return role=="Any Role" || (!role.empty() && role==Label(actor,"role"));
+}
 struct Book {
     Part base,clock;
+    std::map<int,ExtraAnima> additional;
     std::map<int,Part> heroes;
     Stamp checked{};
     bool complete() const {
         return base && clock && heroes.size()==base->doc.at("roster").size();
     }
-    const Json* Find(View group,int id) const {return base?base->Find(group,id):nullptr;}
+    const Json* Find(View group,int id) const {
+        if (group=="essences") if (auto it=additional.find(id);it!=additional.end()) return &it->second.item;
+        return base?base->Find(group,id):nullptr;
+    }
+    const Json& AnimaData(const Json& item,bool effects=false) const {
+        auto id=Int(item,"id");
+        if (auto it=additional.find(id);it!=additional.end()) return effects?it->second.effects:it->second.stats;
+        return Index(Group(base->doc,effects?"essenceFx":"essenceGroups"),effects?id:Int(item,"group"));
+    }
     const Json* Actor(int id) const {
         auto i=heroes.find(id);
         return i==heroes.end()?nullptr:&i->second->doc;
