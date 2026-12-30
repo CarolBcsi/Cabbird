@@ -53,6 +53,7 @@
         if (f.period!=7) out+=Hidden("period",to_string(f.period));
         if (!f.day.empty()) out+=Hidden("day",f.day);
         if (!f.q.empty()) out+=Hidden("q",f.q);
+        if (f.collection=="tables") out+=Hidden("list","tables");
         auto begin=[&](string_view param,const string& label) {
             out+="<label><span>"+label+"</span><select name="+string(param)+"><option value=\"\">"+
                 say("全部","全部","すべて")+"</option>";
@@ -569,6 +570,7 @@
         if (page) out+=Original(*page)+NoteFields(*page->note,page);
         return out+"</div></section>";
     }
+#include "atlas_fieldnotes_view.inc"
     string RelatedSources() const {
         int id=f.book=="reading"?readings::Number(f.reference):f.entry;
         if (!id) return {};
@@ -576,7 +578,7 @@
         if (f.book=="hero" || f.book=="kibo") related+=CombinedTeams(nullptr,id);
         auto* target=data.matches?data.matches->Get(f.book,id):nullptr;
         if (!target) return related;
-        related+=RateBacklinks(*target)+LabBacklinks(*target);
+        related+=RateBacklinks(*target)+LabBacklinks(*target)+GuideBacklinks(*target);
         auto preset=readings::One(target->book,{"hero","anima","kibo"})?TeamShelf(nullptr,id):""s;
         if (target->articles.empty()) return preset+related;
         string items;
@@ -591,7 +593,7 @@
             for (bool preferred:{true,false})
                 for (auto* article:articles) {
                     if ((article->page->language==readings::languages[lang])!=preferred) continue;
-                    items+=article->note ? SourceChip(*article,true) : Original(*article,true);
+                    items+=(article->note || article->guide || !article->entryKey.empty()) ? SourceChip(*article,true) : Original(*article,true);
                 }
             items+="</div></li>";
         }
@@ -627,6 +629,32 @@
         return string(it->second[lang]);
     }
     string HistoryTitle() const {return say("旧版资料","舊版資料","旧版資料");}
+    string TableBrowse() const {
+        if (!data.matches || !data.matches->tablePages) return {};
+        auto all=f;
+        all.book="sources";all.collection.clear();all.reference.clear();all.within.clear();all.atlasPick=0;
+        all.entry=0;all.page=1;
+        auto tab=all;
+        tab.collection="tables";
+        const auto only=f.collection=="tables";
+        auto route=[&](const Filter& next) {
+            auto url=AtlasUrl(next,"sources",0,true);
+            if (auto i=url.find('#');i!=string::npos) url.erase(i);
+            return url+"#guide-tables";
+        };
+        auto url=route(only?all:tab);
+        string label=only?say("查看全部资料","查看全部資料","すべての資料へ"):say("只看攻略速查表","只看攻略速查表","攻略データ表を見る");
+        string tools="<div class=history-quick id=guide-tables>"+Choice(url,label+" →",false);
+        if (only) {
+            tools+="<small>"+say("可按角色、物品或装备名称反查。点表内的名称可打开图鉴。",
+                "可按角色、物品或裝備名稱反查。點表內的名稱可開啟圖鑑。",
+                "キャラ・アイテム・装備名から検索できます。表内の名前から図鑑を開けます。")+"</small>";
+        } else {
+            tools+="<small>"+say("配装、灵子、星祝、讨伐和工种","配裝、靈子、星祝、討伐和工種",
+                "装備・アニマ・星祝・討伐・作業")+"</small>";
+        }
+        return tools+"</div>";
+    }
     string HistoryQuick() const {
         if (!data.matches || !data.matches->archived) return {};
         string word=say("历史资料","歷史資料","旧データ");
@@ -671,6 +699,8 @@
                 title+=obj->id==199001 ? " ♀" : " ♂";
             return Escape(title);
         }
+        if (!link.chapterTitle.empty()) return Escape(link.chapterTitle);
+        if (link.guide) return Escape(link.guide->title);
         if (link.note) return Escape(link.note->title);
         string_view unused;
         auto subject=readings::Subject(*link.site,link.page->path,unused);
@@ -705,7 +735,8 @@
             auto& site=*row.site;
             auto& page=*row.page;
             if (!f.site.empty() && f.site!=site.key) return false;
-            if (!f.collection.empty() && (!row.shelf || (f.collection!=row.shelf->key && f.collection!=row.shelf->parent))) return false;
+            if (f.collection=="tables") {if (!row.guide) return false;}
+            else if (!f.collection.empty() && (!row.shelf || (f.collection!=row.shelf->key && f.collection!=row.shelf->parent))) return false;
             if (!f.topic.empty() && f.topic!=page.topic) return false;
             if (!f.original.empty() && f.original!=page.language) return false;
             return phrase.empty() || publisherMatches[site.key] || topicMatches[page.topic] ||
@@ -719,6 +750,8 @@
                 ordered.push_back(link.group);
                 group.first=&link;
             } else if (link.page->language==wanted && group.first->page->language!=wanted) group.first=&link;
+            else if (link.guide && group.first->guide && ReadingPriority(link.page->language)<ReadingPriority(group.first->page->language))
+                group.first=&link;
             ++group.count;
             ++urls;
         }
@@ -736,12 +769,14 @@
         auto rank=[&](std::size_t i) {
             auto& row=*results[i].first;
             if (!phrase.empty()) {
+                if (row.guide && phrase==readings::SearchText(row.guide->title)) return 0;
                 if (row.note && phrase==readings::SearchText(row.note->title)) return 0;
                 if (row.object && (readings::Number(phrase)==row.object->id ||
                     std::any_of(row.object->name.begin(),row.object->name.end(),
                         [&](const auto& word){return phrase==readings::SearchText(word);}))) return 0;
             }
             int offset=row.page->language==wanted ? 1 : 6;
+            if (row.guide || !row.entryKey.empty()) return offset;
             if (!f.site.empty() || !f.topic.empty() || !phrase.empty()) {
                 string_view original;
                 auto path=readings::Subject(*row.site,row.page->path,original);
@@ -783,9 +818,10 @@
             if (row.shelf && ShelfTitle(*row.shelf)!=Label(topic)) out+="<span class=shelf-subject>"+Choice(ShelfURL(row.shelf->key),ShelfTitle(*row.shelf),false)+"</span>";
             if (row.historical)
                 out+="<span class=historical-note>"+HistoryTitle()+" · "+GameLabel(FactEdition(row))+"</span>";
+            if (row.guide) out+="<span class=field-count>"+to_string(row.guide->Rows())+say(" 行速查"," 列速查"," 行の表")+"</span>";
             if (row.page->day) out+="<time>"+DayLabel(row.page->day)+"</time>";
             out+="</div><div class=source-body>"+media+"<div><strong>"+
-                Choice(detail.empty() || (row.note && !row.note->fields.empty())?ArticleURL(source):detail,title,false)+"</strong><div class=source-by>";
+                Choice(detail.empty() || row.guide || !row.entryKey.empty() || (row.note && !row.note->fields.empty())?ArticleURL(source):detail,title,false)+"</strong><div class=source-by>";
             if (!detail.empty()) out+=Choice(detail,Label(row.object->book)+" #"+to_string(row.object->id),false);
             out+=ShelfSummary(row)+SourceChip(row)+
                 "</div></div></div>";
@@ -800,5 +836,8 @@
 #include "atlas_document.inc"
     string SourceRoom() const {
         if (!f.reference.empty()) return DocumentPage();
-        return "<div class=reading-room>"+SourceDigest()+SourceFilters()+ShelfNavigation()+(f.collection.empty()?HistoryQuick():""s)+SourceResults()+"</div>";
+        const bool tables=f.collection=="tables";
+        return "<div class=reading-room>"+(tables?""s:SourceDigest())+SourceFilters()+
+            (tables || f.collection.empty()?TableBrowse():""s)+(tables?""s:ShelfNavigation())+
+            (f.collection.empty()?HistoryQuick():""s)+SourceResults()+"</div>";
     }

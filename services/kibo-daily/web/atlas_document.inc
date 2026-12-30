@@ -330,6 +330,18 @@
         }
         if (has("thegameswiki.com/azur-promilia/map")) {group=Exploration;tools.book="map";}
         if (has("ggameker.tw/app-game/azurpromilia-team")) {group=Party;tools.book="team";}
+        bool chapter=d.source && ChapterTarget(*d.source,tools);
+        const bool strikeLink=d.source && d.source->site->key=="hideout" &&
+            any({"rotation-simulator","damage-calculator"});
+        if (strikeLink) {
+            group=Party;tools.book="tools";tools.entry=0;tools.plan={};tools.plan.mode="strike";
+            tools.plan.values=toolbox::Initial(toolbox::strike);
+            if (has("rotation-simulator")) {
+                tools.plan.values[49]=5;
+                tools.plan.values[web::encounter::Mode]=1;
+                tools.plan.calculated=true;
+            }
+        }
         d.group=group;
         string out="<header class=reading-document><p class=atlas-meta>"+Credit(d.credit);
         if (d.source && d.source->page->day) out+=" · "+DayLabel(d.source->page->day);
@@ -384,6 +396,25 @@
         if (d.source && !d.source->shelf && d.source->manual.first!=web::life::Count && LifeBook() && LifeBook()->Find(d.source->manual))
             return out+"</p>"+LifeDetails(d.source->manual,true)+"</header>";
         out+="</p><h2>"+d.title+"</h2>";
+        if (d.source && (d.source->guide || chapter || strikeLink)) {
+            auto jump=AtlasUrl(tools,tools.book,tools.entry,true);
+            auto topicName=Label(tools.book);
+            if (strikeLink) {
+                bool cycle=has("rotation-simulator");
+                topicName=cycle?say("连招模拟","連招模擬","コンボ試算"):say("伤害试算","傷害試算","ダメージ試算");
+                if (auto hash=jump.find('#');hash!=string::npos) jump.erase(hash);
+                jump+=cycle?"#rotation":"#result";
+            }
+            out+="<nav class=atlas-links>"+Choice(jump,topicName+" →",false);
+            if (tools.book=="hero" && tools.entry) out+=Develop({tools.entry,0,0});
+            if (tools.book=="kibo" && tools.entry) out+=MapLinks("kibo",tools.entry);
+            out+="</nav></header>";
+            if (d.source->guide) out+=GuideTables(*d.source);
+            if ((chapter && (tools.book!="blessing" || !d.source->guide)) || strikeLink) out+=AtlasView(tools,data).Content();
+            else if (record && !record->fields.empty()) out+=NoteFields(*record,d.source);
+            if (pulls) out+=PullBudget();
+            return out+ReadingComparisons(*d.source);
+        }
         if (d.source && d.source->shelf) out+=ShelfActions(*d.source);
         if (tools.book=="map" && !tools.survey.course.empty())
             out+="<nav class=atlas-links>"+Choice(KrTrip(tools.survey.course),

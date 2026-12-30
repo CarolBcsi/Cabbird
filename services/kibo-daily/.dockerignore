@@ -8,6 +8,7 @@ web/*
 !web/motion.js
 !web/map.js
 !web/catalogue-cn.jsonl
+!web/guide-values.jsonl
 !web/market-cn-opening.json
 !web/shop-cn.json
 !web/*.hpp

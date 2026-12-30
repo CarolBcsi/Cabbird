@@ -610,7 +610,11 @@ struct Status {
     std::shared_ptr<const Edition> reference{};
 };
 struct Matches;
-struct Book { std::array<Status,std::size(feeds)> parts; };
+namespace facts {struct Bundle;}
+struct Book {
+    std::array<Status,std::size(feeds)> parts;
+    std::shared_ptr<const facts::Bundle> guides{};
+};
 
 inline std::int64_t Due(const Feed& feed,const Status& status) {
     if (!status.attempted) return 0;

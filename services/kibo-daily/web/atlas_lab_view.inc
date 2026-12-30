@@ -94,12 +94,14 @@
         if (!f.day.empty()) out+=Hidden("day",f.day);
         if (!f.q.empty()) out+=Hidden("q",f.q);
         if (f.page>1) out+=Hidden("page",to_string(f.page));
+        if (f.collection=="tables") out+=Hidden("list","tables");
+        if (f.site=="archive" && !f.collection.empty() && f.collection!="tables") out+=Hidden("list",f.collection);
         out+="<input id=lab-term name=within type=search autocomplete=off enterkeyhint=search value=\""+
             Escape(f.within)+"\" aria-label=\""+prompt+"\" placeholder=\""+prompt+
             "\" maxlength=20><button type=submit>"+say("筛选","篩選","絞り込む")+"</button>";
         if (!f.within.empty()) {
             auto clean=f;
-            clean.within.clear();
+            clean.within.clear();clean.atlasPick=0;
             out+=Choice(AtlasUrl(clean,"sources",0,true),say("全部","全部","全件"),false);
         }
         return out+"</form>";

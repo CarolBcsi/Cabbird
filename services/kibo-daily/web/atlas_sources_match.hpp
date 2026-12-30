@@ -4,6 +4,7 @@
 #include "atlas_rosters.hpp"
 #include "atlas_text.hpp"
 #include "atlas_sources_read.hpp"
+#include "atlas_fieldnotes.hpp"
 
 namespace kibo::web::sources {
 
@@ -40,6 +41,9 @@ struct Link {
     std::size_t feed{};
     bool historical{};
     const ShelfSection* shelf{};
+    const facts::Guide* guide{};
+    std::size_t chapter{journey::Count};
+    Text entryKey{},chapterTitle{};
 };
 using Entity=std::pair<View,int>;
 struct ConsensusValue {
@@ -84,7 +88,9 @@ struct Matches {
     std::map<std::uint64_t,const Object*> replaced;
     std::map<std::uint64_t,std::uint64_t> replacedPage;
     std::map<int,const Object*> currentMaterial;
-    std::size_t groups{},archived{};
+    std::size_t groups{},archived{},tablePages{},tableRows{};
+    std::map<Entity,std::vector<std::pair<const Link*,unsigned>>> tables;
+    std::map<std::pair<View,View>,const Link*> tablePaths;
 
     Matches()=default;
     Matches(const Matches&)=delete;
@@ -504,6 +510,84 @@ inline void RateIndex(Matches& m) {
         }
     }
 }
+// Public guides are auxiliary evidence, never votes in the current-version
+// numerical consensus. Only unambiguous, whole terms link back to objects.
+inline const Object* GuideName(const Matches& m,View label,View column={}) {
+    auto resolve=[&](View term)->const Object* {
+        if (term.size()<4 || term.find_first_not_of("0123456789.,%× -")==View::npos) return nullptr;
+        auto kind=LabBook(column);
+        if (kind.empty() && One(column,{"キボ","キボ名","奇波","Kibo","KIBO"})) kind="kibo";
+        if (kind.empty() && One(column,{"角色","キャラクター","キャラ","Character","Characters","Hero"})) kind="hero";
+        if (kind.empty() && One(column,{"灵子","靈子","アニマ","Anima","Soul Essence"})) kind="anima";
+        if (!kind.empty()) {
+            auto item=m.named.find({kind,term});
+            if (item!=m.named.end()) return item->second;
+        }
+        auto it=m.names.find(term);
+        return it!=m.names.end()?it->second:nullptr;
+    };
+    if (auto* obj=resolve(label)) return obj;
+    if (label.starts_with('#')) {
+        auto n=label.find(' ');
+        if (n!=View::npos && Number(label.substr(1,n-1))) label.remove_prefix(n+1);
+    }
+    for (View mark:{" ×"," No."," 最高上限"," Best ceiling"," (Lv."," 5★"," 4★"," 3★"," ★","（★"," (★"," (5★"," (4★"})
+        if (auto p=label.find(mark);p!=View::npos) label=label.substr(0,p);
+    return resolve(label);
+}
+inline void TableIndex(Matches& m,const Directory& d) {
+    if (!m.sources.guides) return;
+    std::map<Text,std::pair<std::size_t,const journey::Entry*>,std::less<>> chapters;
+    for (auto i:{journey::StarsJP,journey::StarsEN,journey::StaffJP,journey::StaffEN,journey::TierJP,journey::TierEN,
+            journey::LibraryJP,journey::LibraryEN,journey::GoodsJP,journey::GoodsEN,journey::FoodJP,journey::FoodEN}) {
+        if (auto& ch=d.journey.shelf[i]) for (auto& entry:ch->rows) {
+            if (entry.slug.empty()) continue;
+            auto key=journey::ReadLink(i,entry);
+            if (auto q=key.find('?');q!=Text::npos) key.erase(q);
+            chapters.try_emplace(std::move(key),i,&entry);
+        }
+    }
+    for (auto& item:m.links) {
+        if (item.historical) continue;
+        auto key=item.site->key;
+        if (key=="ennead" && !chapters.empty()) {
+            auto hit=chapters.find(Text(item.site->origin)+item.page->path);
+            if (hit!=chapters.end()) {
+                auto [i,e]=hit->second;
+                item.chapter=i;
+                item.entryKey=e->key;
+                item.chapterTitle=e->title;
+                item.words+=" "+SearchText(e->title);
+            }
+        }
+        if (!One(key,{"ennead","dex","tools","gamerch","apdb","apcodes","kibosoku","hub","azupuro","badagyeol"})) continue;
+        auto* g=m.sources.guides->Find(key,item.page->path);
+        if (!g) continue;
+        item.guide=g;
+        ++m.tablePages;
+        m.tableRows+=g->Rows();
+        m.tablePaths.emplace(std::pair<View,View>{key,item.page->path},&item);
+        std::set<const Object*> found;
+        std::set<View> seen;
+        auto record=[&](View label,View heading,unsigned n) {
+            if (label.empty() || label=="—") return;
+            if (item.words.size()<65536 && seen.insert(label).second && label.find_first_not_of("0123456789 ,.%+-")!=View::npos)
+                item.words+=" "+SearchText(label);
+            auto* obj=GuideName(m,label,heading);
+            if (!obj || !found.insert(obj).second) return;
+            m.tables[{obj->book,obj->id}].emplace_back(&item,n);
+            for (auto& term:obj->name)
+                if (!term.empty() && item.words.size()<65536 && seen.insert(term).second) item.words+=" "+SearchText(term);
+        };
+        record(g->title,{},0);
+        for (unsigned n=0;n<g->sheets.size();++n) {
+            auto& sheet=g->sheets[n];
+            record(sheet.name,{},n);
+            for (auto& row:sheet.rows)
+                for (std::size_t j=0;j<row.size();++j) record(row[j],sheet.columns[j],n);
+        }
+    }
+}
 inline void Connect(Directory& d) {
     auto result=std::make_shared<Matches>();
     result->sources=d.sources;
@@ -815,6 +899,7 @@ inline void Connect(Directory& d) {
     IndexDaily(*result);
     LabIndex(*result);
     CommunityTeams(*result);
+    TableIndex(*result,d);
     RateIndex(*result);
     d.matches=std::move(result);
 }

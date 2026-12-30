@@ -2737,6 +2737,55 @@ R"atlas(
  #post #rotation :is(.rot-order a,.rot-add a):hover{transform:translateY(-2px)}
  #post #rotation .rot-casts li:target{animation:bin-shift .36s ease-out}
 }
+)atlas"
+R"atlas(
+#post .atlas .field-count{color:var(--accent-ink);font-weight:600}
+#post .atlas .field-tables{min-width:0;margin:1.1em 0 2.4em;scroll-margin-top:6em}
+#post .field-intro,#post .field-tables .table-pages{display:flex;align-items:center;justify-content:space-between;gap:.6em;flex-wrap:wrap}
+#post .field-intro h3{padding:0;margin:.12em 0;font-size:1.45em;letter-spacing:.04em}
+#post .field-intro small,#post .field-intro em{color:var(--accent-ink);font-size:.85em;font-style:normal}
+#post .field-intro em{font-size:.65em;font-weight:500;letter-spacing:0;margin-inline-start:.5em}
+#post .field-tables .table-pages{padding:.35em 0;font-variant-numeric:tabular-nums}
+#post .field-tables .field-toc>summary{cursor:pointer;color:var(--accent-ink);padding:.5em 0}
+#post .field-toc>nav,#post .guide-index ol{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr));gap:0 1.3em;list-style:none;margin:.45em 0;padding:0;max-height:24em;overflow:auto;overscroll-behavior:contain}
+#post .guide-index li,#post .field-toc nav a{display:block;border-bottom:1px dashed var(--rule);padding:.58em 0;margin:0;line-height:1.48;font-size:.94em;overflow-wrap:anywhere}
+#post .guide-index small,#post .field-scroll a small,#post .star-sources a small,#post .field-sheet h4 a small,#post .field-list a small{display:block;font-size:.84em;color:var(--efu-secondtext)}
+#post .field-sheet{margin:1.1em 0 1.65em;min-width:0}
+#post .field-sheet h4{display:flex;align-items:center;gap:.75em;margin:0 0 .62em;font-size:1.05em;color:var(--accent-ink);line-height:1.6;overflow-wrap:anywhere}
+#post .field-sheet h4:after{content:"";height:1px;flex:1;background:linear-gradient(90deg,var(--rule),transparent)}
+#post .field-sheet .field-scroll{overflow-x:auto;max-width:100%;overscroll-behavior-inline:contain}
+#post .atlas .field-scroll table{display:table;table-layout:auto;width:100%;margin:0;white-space:normal;border:0;border-spacing:0;border-collapse:collapse;background:none;color:inherit;font-size:.94em;line-height:1.55;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#post .atlas .field-scroll tr{background:transparent;border:0}
+#post .atlas .field-scroll :is(th,td){text-align:left;border:0;border-bottom:1px solid var(--rule);padding:.78em .62em;vertical-align:middle;background:none;color:inherit;min-width:3em}
+#post .atlas .field-scroll thead th{font-weight:600;font-size:.93em;background:var(--wash);color:var(--accent-ink)}
+#post .atlas .field-scroll .guide-wide :is(th,td){min-width:6.3em}
+#post .field-scroll tbody th{font-weight:600}
+#post .field-sheet .field-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(16em,100%),1fr));gap:0 1em;list-style:none;margin:0;padding:0;line-height:1.65}
+#post .field-sheet .field-list li{margin:0;padding:.5em .2em;border-bottom:1px dashed var(--rule);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#post .star-sources dl{display:grid;grid-template-columns:minmax(6em,auto) 1fr;margin:.5em 0}
+#post .star-sources :is(dt,dd){border-bottom:1px solid var(--rule);padding:.68em .35em;margin:0;font-weight:400;overflow-wrap:anywhere}
+#post .star-sources dt{color:var(--accent-ink)}
+#post .star-sources dd{display:flex;gap:.4em 1em;flex-wrap:wrap;min-width:0}
+#post .atlas .field-scroll tbody tr:is(:hover,:focus-within),#post .field-list li:hover{background:var(--wash)}
+@media(prefers-reduced-motion:no-preference){
+ #post .field-scroll tbody tr,#post .field-list li{transition:background .24s var(--ease)}
+ #post .field-tables:target .field-sheet{animation:bin-shift .36s ease-out}
+}
+@media(max-width:900px){
+ #post .atlas .field-scroll .guide-wide,#post .atlas .field-scroll .guide-wide :is(tbody,tr){display:block;width:100%}
+ #post .atlas .field-scroll .guide-wide thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ #post .atlas .field-scroll .guide-wide tbody th{display:block;width:100%;padding:.5em .2em;color:var(--accent-ink);background:var(--wash)}
+ #post .atlas .field-scroll .guide-wide tbody td{display:grid;grid-template-columns:minmax(5em,32%) minmax(0,1fr);gap:.7em;padding:.48em .2em;border-bottom:1px dashed var(--rule)}
+ #post .atlas .field-scroll .guide-wide tbody td:before{content:attr(data-label);color:var(--efu-secondtext)}
+ #post .atlas .field-scroll .guide-wide tr+tr{margin-top:1em}
+}
+@media(max-width:580px){
+ #post .atlas .field-scroll table{font-size:.9em}
+ #post .atlas .field-scroll :is(th,td){padding:.62em .34em;min-width:0}
+ #post .field-tables .field-versions{font-size:.9em;margin:.1em 0}
+ #post .star-sources dl{display:block}
+ #post .star-sources dt{border:0;padding-bottom:0}
+}
 )atlas";
 
 } // namespace kibo::web

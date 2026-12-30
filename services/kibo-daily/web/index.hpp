@@ -4,6 +4,7 @@
 #include "atlas_refresh.hpp"
 #include "atlas_gallery.hpp"
 #include "atlas_sources_sync.hpp"
+#include "atlas_fieldnotes_sync.hpp"
 #include "atlas_shelf_sync.hpp"
 #include "atlas_market.hpp"
 #include "atlas_shopping_sync.hpp"
@@ -164,6 +165,7 @@ class Index {
     Clock::time_point fieldNext_{};
     bool requested_{}, newsRequested_{}, codesRequested_{}, fieldRequested_{}, detailsRequested_{};
     sources::shelf::Registry shelves_;
+    sources::facts::Poll notes_;
     exchange::quotes::Feed prices_;
     shopping::sync::Fetcher stock_;
     std::map<std::string_view,std::chrono::steady_clock::time_point> sourceAfter_;
@@ -411,7 +413,7 @@ class Index {
             auto& allowed=sourceAfter_[feed.site];
             // An access limit applies to the entire publisher, including
             // other languages. Do not block unrelated sources in this loop.
-            std::int64_t pause=feed.site=="hideout"?encounters_.blocked:0;
+            std::int64_t pause=feed.site=="hideout"?encounters_.blocked:sources::facts::Blocked(next.sources,feed.site);
             if (feed.site=="archive") {
                 pause=std::max({pause,next.panels.pause,prices_.blocked,stock_.blocked});
                 if (next.gallery && next.gallery->resume>Clock::to_time_t(Clock::now())+600)
@@ -481,11 +483,31 @@ class Index {
             }
         }
         if (attempts) std::cerr<<"Reading index: "<<attempts<<" checked, "<<updated<<" changed, "<<failed<<" unavailable.\n";
+        if (!stop.stop_requested() && Slow::now()<slice) {
+            auto more=notes_.Refresh(next.sources,path_,Clock::to_time_t(Clock::now()),stop,
+                [&](auto key,const auto& url,const auto& tag,const auto& modified) {
+                    auto& allowed=sourceAfter_[key];
+                    if (Slow::now()<allowed && allowed<slice) {
+                        std::unique_lock guard(pace);
+                        wake.wait_until(guard,stop,allowed,[]{return false;});
+                    }
+                    if (stop.stop_requested() || Slow::now()>=slice || Slow::now()<allowed) {
+                        sources::Response skipped;
+                        skipped.code=-1;
+                        return skipped;
+                    }
+                    auto response=Request(url.c_str(),7500,4*1024*1024,true,tag,modified);
+                    allowed=Slow::now()+std::chrono::milliseconds{2500};
+                    return response;
+                });
+            if (more) ++updated;
+        }
         if (updated!=published) sources::Connect(next);
         // A cold batch finishes its requests seconds apart. Coalesce those
         // expirations instead of copying the whole directory for each feed.
         const auto follow=attempts && Slow::now()>=slice ? 3 : 90;
-        return std::max(Clock::now()+std::chrono::seconds{follow},std::min(koreaAfter_,Clock::from_time_t(sources::Next(next.sources))));
+        return std::max(Clock::now()+std::chrono::seconds{follow},std::min({koreaAfter_,
+            Clock::from_time_t(sources::Next(next.sources)),Clock::from_time_t(notes_.due)}));
     }
 
     // Trading-day data expires even during a lengthy catalogue refresh.
@@ -609,7 +631,7 @@ class Index {
     void Update(std::stop_token stop) {
         auto combat=Clock::from_time_t(encounters_.due);
         auto art=Clock::now()+std::chrono::seconds{12};
-        auto reading=Clock::from_time_t(sources::Next(current_->sources));
+        auto reading=std::min(Clock::now()+std::chrono::minutes{2},Clock::from_time_t(sources::Next(current_->sources)));
         auto revisions=Clock::now()+std::chrono::minutes{30};
         std::array<Clock::time_point,2> atlasDue{};
         for (std::size_t i=0;i<2;++i)
@@ -796,6 +818,7 @@ public:
         else shared->market=exchange::quotes::LoadFile("web/market-cn-opening.json",Clock::to_time_t(Clock::now()));
         if (encounters_.Load(path_,Clock::to_time_t(Clock::now()))) shared->encounters=encounters_.ready;
         sources::LoadFiles(path_,shared->sources,Clock::to_time_t(Clock::now()));
+        sources::facts::Restore(shared->sources,path_,Clock::to_time_t(Clock::now()));
         if (!sources::shelf::Reference(shared->sources,"web/catalogue-cn.jsonl"))
             std::cerr<<"Public guide reference unavailable.\n";
         vitals::feed::Load(path_,shared->panels,shared->sources,Clock::to_time_t(Clock::now()));

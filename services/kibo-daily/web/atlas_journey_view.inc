@@ -263,6 +263,7 @@
         if (journey::StaffSource(i)) return out+StaffSheet(i,r);
         if (journey::EstateSource(i)) return out+EstateSheet(i,r);
         if (tier) out+=LevelLinks(r)+CompareLevels(r);
+        if (i==journey::StarsJP || i==journey::StarsEN) out+=StarTable(r,i);
         if (i<=journey::StageEN && !r.details.empty() && r.details.front().section=="@tier") {
             out+="<p class=atlas-meta>"+say("以下掉落与敌人为当前公开页面所选难度","以下掉落與敵人為目前公開頁面所選難度",
                 "報酬と出現敵は公開ページで選択中の難易度")+" <strong>"+local(r.tag)+"</strong></p>";
