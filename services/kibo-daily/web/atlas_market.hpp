@@ -75,8 +75,8 @@ inline bool Write(const std::filesystem::path& path,const Market& m) {
     std::filesystem::rename(temp,file,ec);
     return !ec;
 }
-inline Snapshot Load(const std::filesystem::path& path,Stamp now) try {
-    std::ifstream input(CacheFile(path),std::ios::binary|std::ios::ate);
+inline Snapshot LoadFile(const std::filesystem::path& file,Stamp now) try {
+    std::ifstream input(file,std::ios::binary|std::ios::ate);
     if (!input || input.tellg()<1 || input.tellg()>std::streamoff(limit)) return {};
     input.seekg(0);
     auto j=Json::parse(input);
@@ -92,6 +92,9 @@ inline Snapshot Load(const std::filesystem::path& path,Stamp now) try {
     if (!Good(*m,now)) return {};
     return m;
 } catch (const Json::exception&) {return {};}
+inline Snapshot Load(const std::filesystem::path& path,Stamp now) {
+    return LoadFile(CacheFile(path),now);
+}
 struct Feed {
     Stamp due{},blocked{};
     int failures{};

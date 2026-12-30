@@ -484,29 +484,46 @@ class Index {
         return std::max(Clock::now()+std::chrono::seconds{follow},std::min(koreaAfter_,Clock::from_time_t(sources::Next(next.sources))));
     }
 
+    // Trading-day data expires even during a lengthy catalogue refresh.
+    // Share archive backoff with every other job. Never pause page rendering.
+    std::int64_t ArchiveResume(const Directory& cur) const {
+        auto resume=std::max({prices_.blocked,cur.panels.pause,cur.gallery?cur.gallery->resume:std::int64_t(0)});
+        for (std::size_t j=0;j<cur.sources.parts.size();++j)
+            if (sources::feeds[j].site=="archive") resume=std::max(resume,cur.sources.parts[j].retryAfter);
+        return resume;
+    }
+    void RefreshQuotes(const Directory& prior,std::stop_token stop) {
+        const auto now=Clock::to_time_t(Clock::now());
+        const auto resume=ArchiveResume(prior);
+        if (resume>now) {
+            prices_.due=resume;
+            std::cerr<<"Daily quotes deferred until publisher retry window.\n";
+            return;
+        }
+        auto& allowed=sourceAfter_["archive"];
+        if (allowed>std::chrono::steady_clock::now()) {prices_.due=now+5;return;}
+        auto response=Request(exchange::quotes::endpoint,9000,exchange::quotes::limit);
+        if (stop.stop_requested()) return;
+        allowed=std::chrono::steady_clock::now()+std::chrono::seconds{4};
+        auto current=prior.market;
+        if (!prices_.Accept(current,response.code,response.body,Clock::to_time_t(Clock::now()))) {
+            if (prices_.failures) std::cerr<<"Daily quotes unavailable: HTTP "<<response.code<<" ("<<response.body.size()<<" bytes).\n";
+            return;
+        }
+        if (!exchange::quotes::Write(path_,*current)) std::cerr<<"Price cache unavailable.\n";
+        std::cerr<<"Daily quotes "<<current->date<<" published: "<<current->today.size()<<" items.\n";
+        auto copy=std::make_shared<Directory>(prior);
+        copy->market=std::move(current);
+        std::lock_guard guard(mutex_);
+        current_=std::move(copy);
+    }
     // Give news, account-independent game data and new source indexes
     // priority. Resolve at most one public illustration per tick, without
     // holding the directory lock or using any visitor-provided parameter.
     Clock::time_point Illustration(Directory& next,std::stop_token stop) {
         const auto now=Clock::to_time_t(Clock::now());
         const auto& cn=next.handbooks[0];
-        if (prices_.blocked>now) return Clock::from_time_t(prices_.blocked);
-        if (next.panels.pause>now) return Clock::from_time_t(next.panels.pause);
-        if (next.gallery && next.gallery->resume>now) return Clock::from_time_t(next.gallery->resume);
-        for (std::size_t j=0;j<next.sources.parts.size();++j)
-            if (sources::feeds[j].site=="archive" && next.sources.parts[j].retryAfter>now)
-                return Clock::from_time_t(next.sources.parts[j].retryAfter);
-        if (now>=prices_.due) {
-            auto& allowed=sourceAfter_["archive"];
-            if (allowed>std::chrono::steady_clock::now()) return Clock::now()+std::chrono::seconds{5};
-            auto response=Request(exchange::quotes::endpoint,6500,exchange::quotes::limit);
-            if (stop.stop_requested()) return {};
-            allowed=std::chrono::steady_clock::now()+std::chrono::seconds{4};
-            if (prices_.Accept(next.market,response.code,response.body,Clock::to_time_t(Clock::now()))) {
-                if (!exchange::quotes::Write(path_,*next.market)) std::cerr<<"Price cache unavailable.\n";
-            }
-            return Clock::now()+std::chrono::seconds{5};
-        }
+        if (auto resume=ArchiveResume(next);resume>now) return Clock::from_time_t(resume);
         // The same publisher serves the gallery and the stat panels. Share
         // pacing and rate-limit backoff. No visitor URL can add a fetch job.
         if (next.matches && Clock::now()>=panelAfter_) {
@@ -554,10 +571,21 @@ class Index {
         while (!stop.stop_requested()) {
             auto ready=[&]{return requested_ || newsRequested_ || codesRequested_ || fieldRequested_ || detailsRequested_;};
             if (!ready()) {
-                event_.wait_until(lock,stop,std::min({art,reading,revisions,next_,newsNext_,codesNext_,atlasDue[0],atlasDue[1]}),ready);
+                event_.wait_until(lock,stop,std::min({Clock::from_time_t(prices_.due),art,reading,revisions,next_,newsNext_,codesNext_,atlasDue[0],atlasDue[1]}),ready);
                 if (stop.stop_requested()) break;
             }
             const auto now=Clock::now();
+            if (Clock::to_time_t(now)>=prices_.due) {
+                auto before=current_;
+                lock.unlock();
+                try {RefreshQuotes(*before,stop);}
+                catch (const std::exception&) {
+                    prices_.due=Clock::to_time_t(Clock::now())+300;
+                    std::cerr<<"Daily quote refresh failed.\n";
+                }
+                lock.lock();
+                continue;
+            }
             Schedule(now,true,true);
             const auto lang=std::size_t(atlasDue[1]<=atlasDue[0]);
             const bool maps=!ready() && now>=atlasDue[lang];
@@ -571,7 +599,6 @@ class Index {
                 try {
                     auto copy=std::make_shared<Directory>(*base);
                     art=Illustration(*copy,stop);
-                    if (prices_.due>Clock::to_time_t(Clock::now())) art=std::min(art,Clock::from_time_t(prices_.due));
                     std::lock_guard guard(mutex_);
                     current_=std::move(copy);
                 } catch (const std::exception&) {
@@ -699,6 +726,7 @@ public:
         shared->gallery=std::move(art);
         shared->market=exchange::quotes::Load(path_,Clock::to_time_t(Clock::now()));
         if (shared->market) prices_.due=exchange::quotes::Feed::Next(Clock::to_time_t(Clock::now()));
+        else shared->market=exchange::quotes::LoadFile("web/market-cn-opening.json",Clock::to_time_t(Clock::now()));
         sources::LoadFiles(path_,shared->sources,Clock::to_time_t(Clock::now()));
         if (!sources::shelf::Reference(shared->sources,"web/catalogue-cn.jsonl"))
             std::cerr<<"Public guide reference unavailable.\n";

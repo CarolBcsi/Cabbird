@@ -34,7 +34,7 @@ COPY --from=build /kibo-daily /app/kibo-daily
 COPY --from=build /src/notices /usr/share/doc/kibo-daily
 COPY --from=build /src/web/journal-v1.woff2 /src/web/lucide-v1.woff2 /src/web/motion.js /src/web/map.js /app/web/
 COPY --from=build /src/web/art /app/web/art
-COPY web/catalogue-cn.jsonl /app/web/
+COPY web/catalogue-cn.jsonl web/market-cn-opening.json /app/web/
 ENV BIND_ADDRESS=0.0.0.0 PORT=10000
 USER 65532:65532
 EXPOSE 10000
@@ -54,7 +54,7 @@ WORKDIR /app
 COPY --from=standalone-build /kibo-standalone /kibo-daily /app/
 COPY --from=build /src/notices /usr/share/doc/kibo-daily
 COPY --from=build /src/web/journal-v1.woff2 /src/web/lucide-v1.woff2 /src/web/motion.js /src/web/map.js /app/web/
-COPY web/catalogue-cn.jsonl /app/web/
+COPY web/catalogue-cn.jsonl web/market-cn-opening.json /app/web/
 COPY deploy/standalone.conf deploy/standalone.sql deploy/init.sql deploy/pg_hba.conf /app/
 ENV BIND_ADDRESS=0.0.0.0 PORT=10000 HTTP_WORKERS=3 DB_WARN_MIB=246 KIBO_VOLUME_PATH=/var/lib/kibo KIBO_MIN_FREE_MIB=96 KIBO_DB_LIMIT_MIB=260
 USER 0
