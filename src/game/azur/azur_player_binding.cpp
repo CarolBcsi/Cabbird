@@ -210,6 +210,7 @@ struct PlayerMotionState {
     NativeGround set_ground{};
     const il2cpp::MethodInfo *ground_method{}, *get_movement{}, *get_manager{};
     const il2cpp::MethodInfo *get_position{}, *set_position{}, *set_velocity{}, *clear_forces{}, *set_collision_flags{};
+    const il2cpp::MethodInfo *get_interpolation{}, *set_interpolation{};
     il2cpp::FieldInfo *manager_controller{}, *controller_player{}, *check{}, *ground{};
     il2cpp::Il2CppClass* movement_data_class{};
     il2cpp::FieldInfo *data_character{}, *data_control{}, *data_move{}, *data_version{};
@@ -220,7 +221,7 @@ struct PlayerMotionState {
     struct NoClipState {
         il2cpp::Il2CppGCHandle data{}, movement{}, component{}, character{}, control{}, move{};
         std::vector<std::byte> gravity;
-        std::int32_t object_version{}, gravity_counter{};
+        std::int32_t object_version{}, gravity_counter{}, interpolation{};
         bool movement_enabled{}, character_gravity{}, active{};
     } no_clip;
     std::atomic_bool no_clip_active{};
@@ -318,6 +319,7 @@ struct PlayerMotionState {
         auto* move_property = WorldClass("MoveProperty");
         auto* vector = il2cpp::FindClassAnyImage("UnityEngine", "Vector3");
         auto* flags = il2cpp::FindClassAnyImage("UnityEngine", "CollisionFlags");
+        auto* interpolation = il2cpp::FindClassAnyImage("UnityEngine", "RigidbodyInterpolation");
         std::uint32_t alignment{};
         if (!movement || !data || !alive_data || !character || !control || !move_property || !vector || !flags ||
             !api.il2cpp_class_is_assignable_from || !api.il2cpp_object_get_class ||
@@ -327,12 +329,15 @@ struct PlayerMotionState {
             !api.il2cpp_field_get_value || !api.il2cpp_field_set_value || !api.il2cpp_class_from_type ||
             !api.il2cpp_class_is_valuetype || !api.il2cpp_gchandle_new || !api.il2cpp_gchandle_get_target ||
             !api.il2cpp_gchandle_free ||
+            !interpolation || api.il2cpp_class_value_size(interpolation, &alignment) != sizeof(std::int32_t) ||
             api.il2cpp_class_value_size(vector, &alignment) != sizeof(MotionVector3) ||
             api.il2cpp_class_value_size(flags, &alignment) != sizeof(std::int32_t)) {
             reason = "native no-clip movement value types are incompatible"; return false;
         }
         const auto* position = MotionMethod(api, movement, "get_position", "UnityEngine.Vector3", {});
         set_position = MotionMethod(api, movement, "SetPosition", "System.Void", {"UnityEngine.Vector3", "System.Boolean"});
+        get_interpolation = MotionMethod(api, movement, "get_interpolation", "UnityEngine.RigidbodyInterpolation", {});
+        set_interpolation = MotionMethod(api, movement, "set_interpolation", "System.Void", {"UnityEngine.RigidbodyInterpolation"});
         set_velocity = MotionMethod(api, movement, "set_velocity", "System.Void", {"UnityEngine.Vector3"});
         clear_forces = MotionMethod(api, movement, "ClearAccumulatedForces", "System.Void", {});
         set_collision_flags = MotionMethod(api, movement, "set_collisionFlags", "System.Void", {"UnityEngine.CollisionFlags"});
@@ -360,7 +365,8 @@ struct PlayerMotionState {
             field_matches(data_version, "System.Int32", sizeof(std::int32_t)) &&
             field_matches(gravity_counter, "System.Int32", sizeof(std::int32_t)) && gravity_size > 0 &&
             field_matches(move_gravity, "Lens.Gameplay.Modules.BigWorld.MyFloat", static_cast<std::size_t>(gravity_size));
-        if (!position || !set_position || !set_velocity || !clear_forces || !set_collision_flags || !properties_ready) {
+        if (!position || !set_position || !get_interpolation || !set_interpolation ||
+            !set_velocity || !clear_forces || !set_collision_flags || !properties_ready) {
             reason = "native no-clip movement metadata shape is incompatible"; return false;
         }
         get_movement_enabled = MotionMethod(api, character, "get_enableMovement", "System.Boolean", {});
@@ -415,6 +421,11 @@ struct PlayerMotionState {
             api.il2cpp_field_get_value(data, data_version, &version);
             if (version == saved.object_version) {
                 il2cpp::Il2CppObject* exception{};
+                if (saved.interpolation != 0) {
+                    void* interpolation_args[]{&saved.interpolation};
+                    api.il2cpp_runtime_invoke(set_interpolation, movement, interpolation_args, &exception);
+                    exception = nullptr;
+                }
                 bool enabled = true;
                 void* arguments[]{&enabled};
                 api.il2cpp_runtime_invoke(set_control_gravity, control, arguments, &exception);
@@ -450,7 +461,9 @@ struct PlayerMotionState {
             return false;
         }
         if (no_clip.active && api.il2cpp_gchandle_get_target(no_clip.data) == current_data &&
-            no_clip.object_version == intent.player.object_version) return true;
+            no_clip.object_version == intent.player.object_version &&
+            OwnsNoClipMovement(reinterpret_cast<il2cpp::Il2CppObject*>(intent.movement)) &&
+            OwnsNoClipComponent(reinterpret_cast<il2cpp::Il2CppObject*>(intent.component))) return true;
         RestoreNoClip();
 
         NoClipState saved;
@@ -477,6 +490,15 @@ struct PlayerMotionState {
             !InvokeBool(api, get_character_gravity, character, saved.character_gravity)) {
             FreeNoClipRoots(saved); return false;
         }
+        // SetPosition writes both the body and the transform. The next live
+        // tick reads the transform, so an interpolated pose from the previous
+        // physics step must not become the next integration origin.
+        il2cpp::Il2CppObject* exception{};
+        auto* boxed = api.il2cpp_runtime_invoke(get_interpolation, movement, nullptr, &exception);
+        const auto* mode = !exception && boxed ? api.il2cpp_object_unbox(boxed) : nullptr;
+        if (!mode) { FreeNoClipRoots(saved); return false; }
+        std::memcpy(&saved.interpolation, mode, sizeof(saved.interpolation));
+        if (saved.interpolation < 0 || saved.interpolation > 2) { FreeNoClipRoots(saved); return false; }
         saved.active = true;
         no_clip = std::move(saved);
         no_clip_active.store(true, std::memory_order_release);
@@ -488,6 +510,12 @@ struct PlayerMotionState {
             InvokeBoolSetter(api, set_character_gravity, rooted_character, false) &&
             InvokeBoolSetter(api, set_movement_enabled, rooted_character, false);
         if (!applied) { RestoreNoClip(); return false; }
+        if (no_clip.interpolation != 0) {
+            std::int32_t direct{};
+            void* args[]{&direct};
+            api.il2cpp_runtime_invoke(set_interpolation, movement, args, &exception);
+            if (exception) { RestoreNoClip(); return false; }
+        }
         std::vector<std::byte> zero(move_gravity_size);
         api.il2cpp_field_set_value(rooted_move, move_gravity, zero.data());
         return true;
