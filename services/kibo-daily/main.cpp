@@ -6,6 +6,7 @@
 #include <zlib.h>
 
 #include "store.hpp"
+#include "advisory.hpp"
 #include "peers.hpp"
 #include "web/http.hpp"
 #include "web/atlas_exchange.hpp"
@@ -142,7 +143,7 @@ bool AtlasFacet(const Request& req) {
 // proxies. Ignore client-supplied prefixes. Keep only an in-memory hash for
 // the current minute, never a request log or persistent identifier.
 class RateLimit {
-    struct Bucket { int writes{}, reads{}, icons{}, previews{}; };
+    struct Bucket { int writes{}, urgent{}, reads{}, icons{}, previews{}; };
     const int proxies_ = ParseNumber(Environment("TRUST_PROXY_HOPS", "0"), 0, 8);
     const std::size_t maxPeers_ = ParseNumber(Environment("RATE_MAX_PEERS", "65536"), 1, 1048576);
     std::mutex mutex_;
@@ -198,6 +199,9 @@ public:
         auto& b = counts_[id];
         if (req.path.starts_with("/icons/") && req.method != "POST") return ++b.icons <= 720;
         if ((req.path=="/atlas/placement" || req.path=="/atlas/trade" || req.path=="/atlas/drawlog") && req.method=="POST") return ++b.previews<=60;
+        // A large daily catch-up behind the same NAT must not consume the
+        // admission budget of a newly observed notice.
+        if (req.method=="POST" && req.path=="/v2/notices") return ++b.urgent<=60;
         return req.method == "POST" ? ++b.writes <= 60 : ++b.reads <= 180;
     }
 };
@@ -274,7 +278,7 @@ int Run() {
         if (loading)
             examplePublisher = std::jthread([&](std::stop_token stop) { preview->Run(stop); });
     }
-    Server server;
+    AdvisoryServer server([&](const std::string& region){ return store.ReportWindow(region); });
     server.new_task_queue = [workers] { return new httplib::ThreadPool(workers, workers, 256); };
     server.set_payload_max_length(bodyLimit);
     server.set_read_timeout(10);
@@ -311,6 +315,8 @@ int Run() {
             // Hundreds of checked portraits may be submitted in one edit.
             res.status=414;
             res.set_header("Cache-Control","no-store");
+        } else if (req.path=="/v2/advisory/live") {
+            return server.Subscribe(req,res,limit.NoticePeer(req));
         } else if (req.path == "/v1/daily" || req.path == "/v1/stats") {
             res.status = 410;
             res.set_header("Cache-Control", "no-store");
@@ -411,7 +417,8 @@ int Run() {
         }
         if (deflated) body = InflateReport(body);
         if (req.target == "/v2/notices") {
-            res.status=store.ReportNotice(notices::Parse(body),limit.NoticePeer(req));
+            const auto submission=notices::Parse(body);
+            res.status=store.ReportNotice(submission,limit.NoticePeer(req),[&]{server.Publish(submission.region);});
             if (res.status==204) res.set_header("X-Kibo-Receipt","stored");
             return;
         }

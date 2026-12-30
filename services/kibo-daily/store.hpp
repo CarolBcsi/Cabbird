@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -731,7 +732,7 @@ public:
         return PackCold(db, {}, true);
     }
 
-    int ReportNotice(const notices::Submission& s,std::size_t peer) {
+    int ReportNotice(const notices::Submission& s,std::size_t peer,const std::function<void()>& publish={}) {
         using namespace std::chrono;
         if (demo_ || !hasNotices_) throw InvalidRequest{};
         const auto now=floor<seconds>(system_clock::now());
@@ -750,8 +751,10 @@ public:
             if (inserted && PQgetvalue(result.get(),0,1)[0]!='t') throw QuotaReached{};
             db.Query("COMMIT");
             if (inserted) {
-                if (s.recent && local-bucket<hours{3}+minutes{5})
+                if (s.recent && local-bucket<hours{3}+minutes{5}) {
                     region.pulse.Observe(peer,Clock::now(),now,s.band);
+                    if (publish) publish(); // Commit is durable. Never wait for cache cleanup or a web reader.
+                }
                 std::lock_guard lock(region.mutex);
                 region.expires={};
                 if (region.cleaned<today) {
