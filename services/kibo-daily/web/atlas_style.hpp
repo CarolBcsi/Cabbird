@@ -4,7 +4,8 @@
 
 namespace kibo::web {
 
-inline constexpr std::string_view atlasStyle = R"atlas(
+// Use the array extent so even long stylesheets need no constexpr character scan.
+inline constexpr char atlasStyleBytes[] = R"atlas(
 .talent-lines{list-style:none;margin:1.3rem 0;padding:0;font-variant-numeric:tabular-nums}
 .talent-lines li{display:grid;grid-template-columns:minmax(9em,1.4fr) minmax(6em,2fr) minmax(6em,.8fr);gap:1em;align-items:center;position:relative;padding:.72em .2em}
 .talent-lines li+li{border-top:1px dashed color-mix(in srgb,currentColor 14%,transparent)}
@@ -3009,5 +3010,6 @@ R"atlas(
 #post #regions .tool-form fieldset>div{grid-template-columns:repeat(auto-fit,minmax(min(10rem,100%),1fr))}
 @media(max-width:500px){#regions .travel-group li>div:first-child{max-width:3rem}#regions .travel-rewards li div{font-size:.93em}#regions .travel-group li{gap:.2rem .42rem}}
 )atlas";
+inline constexpr std::string_view atlasStyle{atlasStyleBytes,sizeof(atlasStyleBytes)-1};
 
 } // namespace kibo::web
