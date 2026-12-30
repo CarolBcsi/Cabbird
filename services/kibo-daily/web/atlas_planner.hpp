@@ -2,6 +2,7 @@
 
 #include "atlas_station.hpp"
 #include "atlas_tiers.hpp"
+#include "atlas_farmplan.hpp"
 #include "atlas_observation.hpp"
 #include <memory>
 #include <algorithm>
@@ -52,7 +53,7 @@ inline constexpr std::array potential{
     Input{"brkgoal",3,1,9},Input{"critgoal",3,1,9},Input{"exgoal",3,1,9}
 };
 inline constexpr std::array placement{
-    Input{"world",4,1,7},Input{"role",0,0,12},Input{"member",0,0,599999},Input{"scenario",0,0,2}
+    Input{"world",4,1,7},Input{"role",0,0,12},Input{"member",0,0,599999},Input{"scenario",0,0,3}
 };
 inline constexpr std::array routinePlan{
     Input{"sheet",0,0,9},Input{"tide",80,0,9999},Input{"capacity",0,0,2000},
@@ -167,6 +168,14 @@ inline constexpr std::array ratingPlan{
 inline constexpr std::array tierPlan{
     Input{"kind",1,1,2},Input{"narrow",0,0,999999}
 };
+inline constexpr std::array farmRoster{
+    Input{"pen",0,0,2},Input{"goods",0,0,9},Input{"forge",0,0,1},Input{"water",0,0,1},
+    Input{"plot",0,0,1},Input{"first",0,0,100020001},
+    Input{"haveore",0,0,999},Input{"haverock",0,0,999},Input{"haveseed",0,0,999},Input{"havefeed",0,0,999},
+    Input{"havefruit",0,0,999},Input{"havefire",0,0,999},Input{"havesmith",0,0,999},Input{"haveeggs",0,0,999},
+    Input{"havehoney",0,0,999},Input{"havescale",0,0,999},Input{"havemilk",0,0,999},Input{"havehorn",0,0,999},
+    Input{"haveorefire",0,0,999},Input{"havesoil",0,0,999},Input{"haveparts",0,0,999},Input{"havesand",0,0,999}
+};
 inline constexpr std::array islandPlan{
     Input{"part",1,1,15},Input{"subset",0,0,6},Input{"order",0,0,3},
     Input{"before",0,0,999999},Input{"more",1,0,999999}
@@ -229,12 +238,13 @@ inline constexpr std::array points{5000,2000,500,100};
 // Size the scratch space from the form schemas, including submit actions.
 using Values=std::array<int,std::max({budget.size(),observing.size(),capture.size(),rates.size(),growth.size(),
     breed.size(),elements.size(),routinePlan.size(),placement.size(),potential.size(),hatch.size(),squad.size(),duel.size(),contest.size(),names.size(),souls.size(),mounts.size(),
-    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),tierPlan.size(),ratingPlan.size(),islandPlan.size(),devices.size(),regions.size(),walks.size(),fitting.size(),strike.size()})>;
+    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),farmRoster.size(),tierPlan.size(),ratingPlan.size(),islandPlan.size(),devices.size(),regions.size(),walks.size(),fitting.size(),strike.size()})>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="names") return names;
     if (mode=="rating") return ratingPlan;
     if (mode=="tiers") return tierPlan;
+    if (mode=="roster") return farmRoster;
     if (mode=="island") return islandPlan;
     if (mode=="device") return devices;
     if (mode=="regions") return regions;

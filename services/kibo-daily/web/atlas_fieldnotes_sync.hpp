@@ -49,6 +49,9 @@ inline bool Decode(Bundle& book,const Json& line,Stamp now) {
         if (!g.title.empty()) {
             if (auto* src=ratings::Find(key.first,key.second)) {
                 if (!ratings::Valid(*src,g)) return false;
+            } else if (key.first=="ale" && key.second==farmplan::path) {
+                farmplan::Profile check;
+                if (!farmplan::Decode(g,check)) return false;
             } else if (key.first=="ale" && !read::SpiritShape(g)) return false;
         }
         if (!card->due) card->due=card->checked+86400+Jitter(key.second);

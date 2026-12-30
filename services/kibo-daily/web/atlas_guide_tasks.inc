@@ -11,6 +11,7 @@
             {"ale","dungeons","stage","strike"},
             {"ale","farm","home","staff"},
             {"ale","farm/kibo-food","food","work"},
+            {"ale","farm/kibo-roster","roster","staff"},
             {"ale","farm/seeds","@seeds","make"},
             {"ale","farm/weekly-buyout","shops","sell"},
             {"ale","guides/anima-exp","soul","anima"},
@@ -25,6 +26,7 @@
             {"ale","kibos","kibo","map:kibo"},
             {"ale","kibos/growth","grow","kibo"},
             {"ale","kibos/riding","mount","@saddles"},
+            {"ale","kibos/usage","kibo","roster"},
             {"ale","map","map","regions"},
             {"ale","materials","item","make"},
             {"ale","materials/crafting-planner","make","item"},
@@ -319,6 +321,7 @@
         if (field=="drawlog") return ReviewTitle();
         if (field=="tiers") return TierTitle();
         if (field=="rating") return RatingTitle();
+        if (field=="roster") return FarmTitle();
         if (field=="names") return LookupTitle();
         if (field=="iv") return VitalTitle();
         if (field=="grow") return GrowTitle();

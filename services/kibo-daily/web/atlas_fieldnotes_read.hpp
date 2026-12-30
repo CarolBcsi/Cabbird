@@ -2,6 +2,7 @@
 #include "atlas_fieldnotes.hpp"
 #include "atlas_client.hpp"
 #include "atlas_ratings.hpp"
+#include "atlas_farmplan.hpp"
 #include <algorithm>
 #include <set>
 
@@ -92,6 +93,7 @@ inline bool Add(Guide& g,Sheet s);
 #include "atlas_soul_read.inc"
 #include "atlas_client_read.inc"
 #include "atlas_ratings_read.inc"
+#include "atlas_orchard_read.inc"
 inline bool Candidate(View host,View path) {
     if (!SafePath(host,path)) return false;
     auto* site=Find(host);if (!site) return false;
@@ -109,7 +111,7 @@ inline bool Candidate(View host,View path) {
     if (host=="dex") return key.starts_with("guides/") && key!="guides/daily-weekly-checklist";
     if (host=="hub") return key.starts_with("guides/") && !key.ends_with("/codes");
     if (host=="tools") return key.starts_with("guides/") || key.starts_with("best-kibo-for/") || key.starts_with("elements/");
-    if (host=="ale") return SpiritPage(key);
+    if (host=="ale") return path==farmplan::path || SpiritPage(key);
     if (host=="azupuro") return key=="eggs/route" || ArenaPath(key) || One(key,{"kibo-duel/roles","elements","gacha"});
     if (host=="apcodes") return One(key,{"regions","requirements","tools/can-i-play","tools/pc-spec-check"});
     if (host=="apdb") return One(key,{"teams","f2p-builds","standard-5-star-builds","reroll-guide"});
@@ -385,6 +387,7 @@ inline Guide Parse(View host,View path,View raw) {
     if (LevelPage(host,path)) return LevelTable(raw.substr(0,raw.find("</main>")),name);
     for (auto end:{"</main>","</article>","<footer","id=\"comments\"","id=\"comment\"","id=\"comment-list\"","class=\"comments-area"})
         raw=raw.substr(0,raw.find(end));
+    if (host=="ale" && path==farmplan::path) return FarmTable(raw);
     if (auto* publisher=ratings::Find(host,path)) return RankTables(*publisher,raw);
     if (client::Known(host,path)) return Specs(host,raw);
     if (host=="ale" && SpiritPage(subject)) return SpiritTable(raw);

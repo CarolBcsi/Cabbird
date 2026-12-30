@@ -17,13 +17,13 @@ namespace kibo::web::guide {
 
 // Only re-encode small, still portraits from the indexed catalogs. Do not
 // forward HTML, redirects, metadata or an arbitrary response to a visitor.
-inline std::string Thumbnail(std::string_view bytes) {
+inline std::string Thumbnail(std::string_view bytes,bool terrain=false) {
     if (bytes.empty() || bytes.size() > 512 * 1024) return {};
     auto data = reinterpret_cast<const std::uint8_t*>(bytes.data());
-    constexpr int side = 100;
+    const int side=terrain?1024:100;
     std::vector<std::uint8_t> pixels;
     int width{}, height{};
-    if (bytes.starts_with("\x89PNG\r\n\x1a\n")) {
+    if (!terrain && bytes.starts_with("\x89PNG\r\n\x1a\n")) {
         png_image img{};
         img.version = PNG_IMAGE_VERSION;
         struct Release {
@@ -31,7 +31,7 @@ inline std::string Thumbnail(std::string_view bytes) {
             ~Release() { png_image_free(&image); }
         } release{img};
         if (!png_image_begin_read_from_memory(&img, data, bytes.size()) ||
-            !img.width || !img.height || img.width > side || img.height > side) return {};
+            !img.width || !img.height || img.width > unsigned(side) || img.height > unsigned(side)) return {};
         img.format = PNG_FORMAT_RGBA;
         width = static_cast<int>(img.width);
         height = static_cast<int>(img.height);
@@ -41,7 +41,7 @@ inline std::string Thumbnail(std::string_view bytes) {
         WebPDecoderConfig cfg{};
         if (!WebPInitDecoderConfig(&cfg) ||
             WebPGetFeatures(data, bytes.size(), &cfg.input) != VP8_STATUS_OK ||
-            cfg.input.has_animation || cfg.input.width > 1024 || cfg.input.height > 1024) return {};
+            cfg.input.has_animation || cfg.input.width > (terrain?2048:1024) || cfg.input.height > (terrain?2048:1024)) return {};
         const int largest = std::max({side, cfg.input.width, cfg.input.height});
         width = std::max(1, cfg.input.width * side / largest);
         height = std::max(1, cfg.input.height * side / largest);
@@ -59,7 +59,7 @@ inline std::string Thumbnail(std::string_view bytes) {
     std::uint8_t* output{};
     const auto length = WebPEncodeRGBA(pixels.data(), width, height, width * 4, 76.f, &output);
     std::unique_ptr<std::uint8_t, decltype(&WebPFree)> owner(output, &WebPFree);
-    if (!length || length > 16 * 1024) return {};
+    if (!length || length > (terrain?512:16) * 1024u) return {};
     return {reinterpret_cast<const char*>(output), length};
 }
 
@@ -105,7 +105,8 @@ public:
         if (icon->expires <= Clock::now()) {
             bool updated{};
             for (const auto& url : sources) {
-                auto fresh = Thumbnail(Fetch(url.c_str(), 1350));
+                bool terrain=id==8000100 || id==8000101;
+                auto fresh=Thumbnail(Fetch(url.c_str(),terrain?3000:1350),terrain);
                 if (fresh.empty()) continue;
                 icon->webp = std::move(fresh);
                 updated = true;

@@ -43,6 +43,15 @@
         } else if (v[3]==1) {
             p.list.resize(2);
             p.list[0].scores[0]=500;p.list[0].scores[2]=400;p.list[1].scores[0]=400;
+        } else if (v[3]==3) {
+            auto profile=FarmData();
+            for (std::size_t i=0;i<web::farmplan::staff;++i)
+                for (int j=0;j<profile.base[i];++j)
+                    p.list.push_back({web::farmplan::units[i].id,station::None(),true});
+            p.slots={station::Slot{2,profile.base[0],0},{8,1,0},{7,profile.base[1]-1,1},
+                {0,profile.base[2],0},{6,profile.base[3],0},{1,profile.base[4],0},
+                {9,profile.base[5],1},{11,profile.base[6],1},{10,0,1},{4,0,1}};
+            return p;
         } else if (v[3]==2) {
             for (auto& [id,a]:refs) if (a[chosen]>=0) p.list.push_back({id,station::None(),true});
             if (p.list.size()>station::Limit) {p.list.clear();p.problem="limit";}
@@ -76,7 +85,7 @@
         for (auto& m:p.list) if (m.species && atlas::Find(data.pets,m.species,f.region)) {first=m.species;break;}
         if (first) text+=Portrait(f,first,100,true);
         text+="</header><nav class=\"atlas-links trial-jump\">"+
-            Choice("#picks",say("排班结果","排班結果","配置結果"),false)+Choice("#postings",say("设施与空位","設施與空位","施設・枠数"),false)+
+            Choice(ToolAddress("roster"),FarmTitle(),false)+Choice("#picks",say("排班结果","排班結果","配置結果"),false)+Choice("#postings",say("设施与空位","設施與空位","施設・枠数"),false)+
             Choice("#recruit",say("添加奇波","增加奇波","キボを追加"),false)+Choice("#crew",say("编辑名单","編輯名單","一覧の編集"),false)+
             Choice("#hiring",say("查工种","查工種","適性を調べる"),false)+"</nav>";
         return text;
@@ -255,6 +264,9 @@
         if (!form && v[3]==1 && !v[2]) out+="<p>"+say("示例用两只手填奇波。让第二只去耕作，第一只就能补上采矿。把耕作改成优先，看看排班如何变。",
             "範例用兩隻手填奇波。讓第二隻去耕作，第一隻就能補上採礦。把耕作改成優先，看看排班如何變。",
             "手入力の例です。2 匹目に農業を任せると、1 匹目が採掘に入れます。農業を最優先に変えてみましょう。")+"</p>";
+        if (!form && v[3]==3) out+="<p>"+say("已带入农园工作名单，不含放牧。按图鉴工种分配，手工与锻造先按共用一只试算。天赋效果和实际分数请按持有个体调整。",
+            "已帶入農園工作名單，不含放牧。依圖鑑工種分配，手工和鍛造先共用一隻。天賦效果與分數請依持有個體調整。",
+            "農園の作業用キボだけを読み込みました。手工と鍛造は兼任。適性値は図鑑の目安です。手持ちに合わせて調整してください。")+"</p>";
         if (!form && v[3]==2) out+="<p>"+say("试排使用图鉴参考上限，按当前世界等级每个种类各取一只。",
             "試排使用圖鑑參考上限，依目前世界等級每個種類各取一隻。","図鑑の参考上限を使い、今のワールドレベルで各種 1 匹を候補にしました。")+"</p>";
         out+=StationResult(p,plan)+"<form class=\"tool-form post-form\" method=post autocomplete=off action=\"/atlas/placement#picks\">"+

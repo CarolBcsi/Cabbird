@@ -156,6 +156,7 @@
 #include "atlas_regions_view.inc"
 #include "atlas_client_view.inc"
 #include "atlas_island_view.inc"
+#include "atlas_orchard_view.inc"
 #include "atlas_tier_view.inc"
 #include "atlas_rating_view.inc"
     string ToolNav() const {
@@ -189,6 +190,7 @@
             Choice(ToolAddress("mount"),RidingTitle(),f.plan.mode=="mount")+
             Choice(ToolAddress("sell"),SaleTitle(),f.plan.mode=="sell")+
             Choice(ToolAddress("shops"),ShopTitle(),f.plan.mode=="shops")+
+            Choice(ToolAddress("roster"),FarmTitle(),f.plan.mode=="roster")+
             Choice(ToolAddress("tiers"),TierTitle(),f.plan.mode=="tiers")+
             Choice(ToolAddress("rating"),RatingTitle(),f.plan.mode=="rating")+
             Choice(ToolAddress("island"),IslandTitle(),f.plan.mode=="island")+
@@ -200,6 +202,7 @@
     string ToolContent() const {
         if (f.plan.mode=="rating") return RatingDesk();
         if (f.plan.mode=="tiers") return TierDesk();
+        if (f.plan.mode=="roster") return FarmRoster();
         if (f.plan.mode=="island") return IslandDesk();
         if (f.plan.mode=="device") return ClientDesk();
         if (f.plan.mode=="regions") return RegionDesk();

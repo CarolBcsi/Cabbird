@@ -161,6 +161,9 @@ inline const catalog::Name* FindName(int id) {
 
 inline std::vector<std::string> PortraitSources(const Directory& dir, int id) {
     std::vector<std::string> sources;
+    if (id==8000100 || id==8000101)
+        return {"https://project-alelab.com/assets/azur-promilia/guides/farm-kibo-locations/"+
+            std::to_string(id-8000000)+".webp"};
     // Use the same fixed-host web catalog and bounded thumbnail cache for
     // the printable sheet. A numeric ID must resolve to real public artwork.
     if (id>=100000 && id<200000) {

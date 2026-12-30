@@ -250,7 +250,7 @@ int Run() {
             directory = std::make_unique<web::guide::Index>(Environment("KIBO_GUIDE_CACHE"));
             guides = " " + std::string(web::guideHost) + " " + std::string(web::artworkHost) +
                      " " + std::string(web::thumbHost) +
-                     " https://promilia.wiki/media/ https://promilia.wiki/cn-35102511/ https://promilia.wiki/api/media/v1/ https://patchwiki.biligame.com/images/ap/ https://img.azuprohub.com https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/apc/map_textures/ https://badagyeol.kr/worldmap_100.webp https://badagyeol.kr/worldmap_101.webp https://badagyeol.kr/worldmap_200.webp https://img2-tc.tapimg.com https://img-tc.tapimg.com https://webstatic.manjuu.com https://webusstatic.yo-star.com https://i.ytimg.com https://azurpromilia.jp";
+                     " https://promilia.wiki/media/ https://promilia.wiki/cn-35102511/ https://promilia.wiki/api/media/v1/ https://patchwiki.biligame.com/images/ap/ https://img.azuprohub.com https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/apc/map_textures/ https://badagyeol.kr/worldmap_100.webp https://badagyeol.kr/worldmap_101.webp https://badagyeol.kr/worldmap_200.webp https://img2-tc.tapimg.com https://img-tc.tapimg.com https://webstatic.manjuu.com https://webusstatic.yo-star.com https://i.ytimg.com https://azurpromilia.jp https://project-alelab.com/assets/azur-promilia/guides/farm-kibo-locations/";
         } else std::cerr << "Public Kibo directory disabled: HTTPS client unavailable.\n";
     }
 #endif

@@ -24,7 +24,8 @@
         const bool walking=selected.plan.mode=="eggrun" && trip;
         const bool kr=sheet && sheet==KoreanMap();
         const bool town=kr && m.plane==200;
-        auto img=kr?"https://badagyeol.kr/"+data.maps.korea->images.at(m.plane):sheet?string(web::guideHost)+"/images/ui/texture/minimap/tex_minimap_"+to_string(m.plane)+".webp":
+        const bool farming=selected.plan.mode=="roster" && sheet;
+        auto img=farming?"/icons/"+to_string(m.plane+8000000)+".webp":kr?"https://badagyeol.kr/"+data.maps.korea->images.at(m.plane):sheet?string(web::guideHost)+"/images/ui/texture/minimap/tex_minimap_"+to_string(m.plane)+".webp":
             "https://raw.githubusercontent.com/X-Zero-L/AzurPromiliaData/main/apc/map_textures/"+
             data.world->planes.at(m.plane).art+".webp";
         string pins,ledger,route,shared;
@@ -45,7 +46,7 @@
                 header+=Choice(MapURL(back),say("全图","全圖","全体"),false);
             }
         }
-        if (!trip && !dense && spots.size()>=2 && spots.size()<=60) {
+        if (!farming && !trip && !dense && spots.size()>=2 && spots.size()<=60) {
             auto next=selected;next.survey.route=!m.route;next.survey.start=0;
             header+=Choice(MapURL(next),m.route?say("收起路线","收起路線","ルートを隠す"):
                            say("生成路线","產生路線","ルート作成"),false);
@@ -136,7 +137,7 @@
                 }
                 if (order.size()>1 && order.size()<=60) {
                     auto next=selected;next.survey.start=stop.node;next.survey.route=true;
-                    auto address=walking?TrailStart(selected.plan.values,p):MapURL(next);
+                    auto address=farming?FarmStart(selected.plan.values,stop.node):walking?TrailStart(selected.plan.values,p):MapURL(next);
                     ledger+="<p class=map-origin>"+Choice(address,m.route && !i ?
                         say("路线起点","路線起點","スタート"):routeTitle,m.route && !i)+"</p>";
                 }

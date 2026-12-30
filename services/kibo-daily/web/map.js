@@ -715,3 +715,44 @@
     } finally { png.disabled=false; }
   };
 })();
+
+// Render a copy of the visible route. Pin positions and order come directly
+// from the native page, including any changes of starting point.
+(() => {
+  const button=document.querySelector('[data-route-png]');
+  if (!button || !HTMLCanvasElement.prototype.toBlob) return;
+  const sheet=button.closest('#orchard'),map=sheet.querySelector('.map-scene img');
+  if(!map)return;
+  button.hidden=false;
+  button.onclick=async()=>{
+    button.disabled=true;
+    try {
+      await map.decode();
+      const page=document.createElement('canvas'),c=page.getContext('2d');
+      page.width=1280;page.height=1620;c.fillStyle='#fcfbf6';c.fillRect(0,0,page.width,page.height);
+      c.fillStyle='#183e42';c.font='600 36px system-ui';c.fillText(map.alt,48,67,596);
+      c.textAlign='right';c.font='500 23px system-ui';c.fillText('Project ALE  ·  '+sheet.querySelector('h3').textContent,1230,67,558);
+      c.drawImage(map,30,100,1220,1220);
+      const points=[...sheet.querySelectorAll('.map-pin')],loc=p=>{
+        const [x,y]=p.dataset.at.split('%').join('').split(',').map(Number);return [30+12.2*x,100+12.2*y];
+      };
+      c.beginPath();
+      for (const p of points)c.lineTo(...loc(p));
+      c.lineWidth=8;c.strokeStyle='#355a66';c.stroke();
+      c.lineWidth=4;c.strokeStyle='#fff1af';c.stroke();
+      points.forEach((p,i)=>{
+        const [x,y]=loc(p);
+        c.beginPath();c.arc(x,y,22,0,Math.PI*2);c.fillStyle=i?'#17494b':'#913a25';c.fill();c.strokeStyle='white';c.lineWidth=3;c.stroke();
+        c.fillStyle='white';c.textAlign='center';c.font='600 24px system-ui';c.fillText(i+1,x,y+8);
+        c.textAlign='left';c.fillStyle='#153f47';c.font='600 27px system-ui';
+        c.fillText((i+1)+'   '+p.title,55+610*(i%2),1385+Math.floor(i/2)*58,570);
+      });
+      const image=await new Promise(done=>page.toBlob(done));
+      if (!image)throw Error();
+      const a=document.createElement('a');
+      a.href=URL.createObjectURL(image);a.download='AzurPromilia-'+map.alt+'.png';a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+    } catch {window.print();}
+    finally {button.disabled=false;}
+  };
+})();
