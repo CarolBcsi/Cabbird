@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "marker_module.hpp"
+#include "cabbird/process_slot.hpp"
 #include "cabbird/sdk/il2cpp.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/services/game_lifecycle.h"
@@ -67,6 +68,7 @@ public:
 };
 
 struct Context {
+    cabbird::plugins::ProcessSlot slot;
     explicit Context(Localizer& localizer) : text(localizer) {}
     Localizer& text;
     special_kibo::MarkerControls controls;
@@ -731,8 +733,9 @@ CabbirdStatusV1 Module::Start() noexcept {
     if (!context_) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
     try {
         auto& c = *context_;
+        if (!c.slot.TryAcquire(L"KiboMap")) return Status(CABBIRD_STATUS_V1_CONFLICT);
         const auto status = c.lifecycle->register_stop_cleanup(c.lifecycle->user, Cleanup, &c, &c.cleanup);
-        if (!Succeeded(status)) return status;
+        if (!Succeeded(status)) { c.slot.Release(); return status; }
         CabbirdHotkeySpecV1 hotkey{sizeof(hotkey)};
         hotkey.id = StringView("special-kibo-markers.scan"); hotkey.virtual_key = VK_F9;
         c.hotkeyBound.store(Succeeded(c.input->register_hotkey(c.input->user, &hotkey, OnScan, &c, &c.hotkey)));
@@ -762,6 +765,7 @@ CabbirdStatusV1 Module::Stop() noexcept {
             if (!Succeeded(released) && released.code != CABBIRD_STATUS_V1_NOT_FOUND) return released;
             c.hotkey = {}; c.hotkeyBound.store(false);
         }
+        c.slot.Release();
         return saved ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
 }

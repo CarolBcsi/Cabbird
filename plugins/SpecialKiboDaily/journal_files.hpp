@@ -16,93 +16,6 @@ std::string PathUtf8(const std::filesystem::path& path) {
     return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
 }
 
-bool CopyClipboardUtf8(std::string_view utf8) noexcept {
-    if (utf8.empty() || utf8.size() > 0x7FFFFFFFu) return false;
-    try {
-        const int length = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
-        if (length <= 0) return false;
-        HGLOBAL block = GlobalAlloc(GMEM_MOVEABLE, (static_cast<std::size_t>(length) + 1u) * sizeof(wchar_t));
-        if (!block) return false;
-        auto* wide = static_cast<wchar_t*>(GlobalLock(block));
-        if (!wide) { GlobalFree(block); return false; }
-        MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide, length);
-        wide[length] = L'\0';
-        GlobalUnlock(block);
-        if (!OpenClipboard(nullptr)) { GlobalFree(block); return false; }
-        EmptyClipboard();
-        if (!SetClipboardData(CF_UNICODETEXT, block)) {
-            CloseClipboard();
-            GlobalFree(block);
-            return false;
-        }
-        CloseClipboard();
-        return true;
-    } catch (...) { return false; }
-}
-
-std::wstring WideFromUtf8(std::string_view text) {
-    if (text.empty()) return {};
-    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-    if (length <= 0) return {};
-    std::wstring wide(static_cast<std::size_t>(length), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), length);
-    return wide;
-}
-
-// Rasterizes the daily summary into a shareable vertical PNG with GDI+.
-bool SaveDailyCardPng(const std::filesystem::path& path, std::string_view title, std::string_view body) {
-    Gdiplus::GdiplusStartupInput input;
-    ULONG_PTR token{};
-    if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) return false;
-    bool ok{};
-    try {
-        constexpr int width = 720, height = 470;
-        Gdiplus::Bitmap bitmap(width, height, PixelFormat32bppARGB);
-        if (bitmap.GetLastStatus() == Gdiplus::Ok) {
-            Gdiplus::Graphics graphics(&bitmap);
-            graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-            graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
-            Gdiplus::LinearGradientBrush background(Gdiplus::Rect(0, 0, width, height),
-                Gdiplus::Color(255, 22, 54, 82), Gdiplus::Color(255, 36, 99, 112), 62.0f);
-            graphics.FillRectangle(&background, 0, 0, width, height);
-            Gdiplus::SolidBrush white(Gdiplus::Color(255, 244, 247, 255));
-            Gdiplus::SolidBrush accent(Gdiplus::Color(180, 255, 220, 150));
-            const auto titleWide = WideFromUtf8(title);
-            Gdiplus::Font titleFont(L"Microsoft YaHei", 32.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-            graphics.DrawString(titleWide.c_str(), static_cast<INT>(titleWide.size()), &titleFont,
-                Gdiplus::PointF(44.0f, 26.0f), &white);
-            graphics.FillRectangle(&accent, 44, 88, 90, 3);
-            const auto bodyWide = WideFromUtf8(body);
-            Gdiplus::Font bodyFont(L"Microsoft YaHei", 21.0f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-            Gdiplus::StringFormat format;
-            format.SetTrimming(Gdiplus::StringTrimmingWord);
-            const Gdiplus::RectF layout(44.0f, 112.0f, width - 88.0f, height - 150.0f);
-            graphics.DrawString(bodyWide.c_str(), static_cast<INT>(bodyWide.size()), &bodyFont,
-                layout, &format, &white);
-            CLSID png{};
-            UINT count{}, bytes{};
-            Gdiplus::GetImageEncodersSize(&count, &bytes);
-            std::vector<BYTE> encoders(bytes);
-            bool found{};
-            if (bytes && Gdiplus::GetImageEncoders(count, bytes,
-                    reinterpret_cast<Gdiplus::ImageCodecInfo*>(encoders.data())) == Gdiplus::Ok) {
-                auto* infos = reinterpret_cast<Gdiplus::ImageCodecInfo*>(encoders.data());
-                for (UINT i = 0; i < count; ++i)
-                    if (std::wcscmp(infos[i].MimeType, L"image/png") == 0) {
-                        png = infos[i].Clsid;
-                        found = true;
-                        break;
-                    }
-            }
-            if (found) ok = bitmap.Save(path.wstring().c_str(), &png, nullptr) == Gdiplus::Ok;
-        }
-    }
-    catch (...) { ok=false; }
-    Gdiplus::GdiplusShutdown(token);
-    return ok;
-}
-
-
 // A player can explicitly save their closed days. The live index remains
 // authoritative for deleted dates, account ownership and upload acknowledgements.
 bool JournalArchive(Context& c, const Context::Export& job, std::vector<std::string>& found) {
@@ -166,7 +79,26 @@ void RunExport(Context& c,const Context::Export& job) noexcept {
     std::string notice;
     std::vector<std::string> found;
     try {
-        if (job.kind>=4) {
+        if (job.kind>=9) {
+            {
+                std::scoped_lock lock(c.mutex);
+                if (c.account!=job.owner || c.waiting || c.storageError || c.deleteStatus==1 ||
+                    c.ledger.date!=job.day) throw std::runtime_error("Journal changed");
+            }
+            if (job.kind==9) {
+                const auto plan=skd_backup::Save(c.stateDirectory);
+                notice=plan.id+" UTC  ·  "+std::to_string(plan.total);
+            } else if (job.kind==10) {
+                auto plan=skd_backup::Preview(c.stateDirectory);
+                notice=plan.id+" UTC  ·  "+std::to_string(plan.missing)+" / "+std::to_string(plan.total);
+                std::scoped_lock lock(c.mutex);
+                if (c.account==job.owner && !c.waiting) c.restorePlan=std::move(plan);
+            } else if (job.kind==11) {
+                skd_backup::Schedule(c.stateDirectory,job.snapshot);
+                notice=job.snapshot.id;
+            } else throw std::runtime_error("Unknown archive action");
+            ok=true;
+        } else if (job.kind>=4) {
             ok=JournalArchive(c,job,found);
             notice=std::to_string(found.size());
         } else {
@@ -187,7 +119,7 @@ void RunExport(Context& c,const Context::Export& job) noexcept {
                     const auto folder=std::filesystem::path(std::u8string(
                         reinterpret_cast<const char8_t*>(c.stateDirectory.data()),c.stateDirectory.size()));
                     notice=PathUtf8(folder/file);
-                    if (job.kind==3) ok=SaveDailyCardPng(folder/file,job.title,bytes);
+                    if (job.kind==3) ok=::skd_export::SaveDailyCard(folder/file,job.card,bytes);
                 }
                 if (job.kind<3) ok=Succeeded(c.storage->write_atomic(c.storage->user,StringView(file),
                     {reinterpret_cast<const std::uint8_t*>(bytes.data()),bytes.size()}));

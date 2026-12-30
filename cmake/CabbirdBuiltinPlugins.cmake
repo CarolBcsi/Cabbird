@@ -190,6 +190,19 @@ cabbird_add_plugin(UnityDump
     PACKAGE_NAME UnityDump)
 target_link_libraries(UnityDump PRIVATE nlohmann_json::nlohmann_json)
 
+# Personal distribution only. This independent, manually enabled form has
+# no connection to the journal, its settings or the community endpoint.
+cabbird_add_plugin(PlayerFeedback
+    SOURCES plugins/PlayerFeedback/plugin.cpp plugins/PlayerFeedback/report.cpp
+        plugins/PlayerFeedback/report.hpp plugins/PlayerFeedback/delivery.cpp
+        plugins/PlayerFeedback/delivery.hpp
+    MANIFEST plugins/PlayerFeedback/manifest.json
+    PACKAGE_NAME PlayerFeedback)
+target_include_directories(PlayerFeedback PRIVATE plugins/common/include "${CMAKE_CURRENT_BINARY_DIR}/generated/feedback")
+target_link_libraries(PlayerFeedback PRIVATE nlohmann_json::nlohmann_json cabbird_miniz user32 shell32 ole32)
+target_compile_definitions(PlayerFeedback PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(PlayerFeedback PRIVATE /utf-8)
+
 cabbird_add_plugin(StatusBar
     SOURCES plugins/StatusBar/plugin.cpp
     MANIFEST plugins/StatusBar/manifest.json
@@ -207,6 +220,7 @@ cabbird_add_plugin(PlayerTeleport
     SOURCES plugins/PlayerTeleport/plugin.cpp
     MANIFEST plugins/PlayerTeleport/manifest.json
     PACKAGE_NAME PlayerTeleport)
+target_include_directories(PlayerTeleport PRIVATE plugins/common/include)
 target_link_libraries(PlayerTeleport PRIVATE nlohmann_json::nlohmann_json)
 target_link_libraries(PlayerTeleport PRIVATE shell32)
 
@@ -486,7 +500,8 @@ cabbird_add_plugin(SpecialKiboDaily
         plugins/SpecialKiboDaily/observations.hpp plugins/SpecialKiboDaily/wild_identity.hpp
         plugins/SpecialKiboDaily/wild_survey.hpp plugins/SpecialKiboDaily/community.hpp
         plugins/SpecialKiboDaily/hatch_receipts.hpp plugins/SpecialKiboDaily/hatch_ui.hpp
-        plugins/GachaTracker/tracker.hpp plugins/GachaTracker/gacha_data.hpp plugins/GachaTracker/gacha_native.hpp
+        plugins/common/include/cabbird/gacha/tracker.hpp plugins/common/include/cabbird/gacha/gacha_data.hpp
+        plugins/common/include/cabbird/gacha/gacha_native.hpp plugins/common/include/cabbird/process_slot.hpp
         plugins/SpecialKiboDaily/draw_tracker.hpp plugins/SpecialKiboDaily/draw_summary.hpp
         plugins/SpecialKiboDaily/reward_upload.hpp plugins/SpecialKiboDaily/memory_receipts.hpp
         plugins/SpecialKiboDaily/history.hpp plugins/SpecialKiboDaily/history_store.hpp
@@ -497,9 +512,12 @@ cabbird_add_plugin(SpecialKiboDaily
         plugins/SpecialKiboDaily/community_ui.hpp plugins/SpecialKiboDaily/receipts.hpp
         plugins/SpecialKiboDaily/rainbow_ui.hpp plugins/SpecialKiboDaily/aptitudes_ui.hpp
         plugins/SpecialKiboDaily/notice.hpp plugins/SpecialKiboDaily/notice_ui.hpp plugins/SpecialKiboDaily/notice_worker.hpp
+        plugins/SpecialKiboDaily/journal_backup.cpp plugins/SpecialKiboDaily/journal_backup.hpp
+        plugins/SpecialKiboDaily/journal_card.cpp plugins/SpecialKiboDaily/journal_card.hpp
         plugins/SpecialKiboDaily/journal_tools.hpp plugins/SpecialKiboDaily/journal_files.hpp plugins/SpecialKiboDaily/export_data.hpp
     MANIFEST plugins/SpecialKiboDaily/manifest.json
     PACKAGE_NAME SpecialKiboDaily)
+target_include_directories(SpecialKiboDaily PRIVATE plugins/common/include plugins/SpecialKiboMarkers)
 target_link_libraries(SpecialKiboDaily PRIVATE nlohmann_json::nlohmann_json cabbird_miniz winhttp bcrypt gdiplus user32)
 # Public site only. Sharing defaults on for new profiles and can be disabled in Community.
 # Distributors may explicitly set the cache entry to "" for an offline build.
@@ -644,6 +662,22 @@ endif()
 
 # Each preview build refreshes the same package inventory as the release.
 get_property(CABBIRD_BUILTIN_PLUGIN_TARGETS GLOBAL PROPERTY CABBIRD_RELEASE_PLUGIN_TARGETS)
+if(TARGET PlayerFeedback)
+    # Public package IDs are the only module names the log filter may emit.
+    # Do not trust a player's local directory names or log strings.
+    set(_feedback_list "")
+    foreach(_target IN LISTS CABBIRD_BUILTIN_PLUGIN_TARGETS)
+        get_target_property(_path ${_target} CABBIRD_PACKAGE_MANIFEST)
+        file(READ "${_path}" _json)
+        string(JSON _id GET "${_json}" id)
+        if(NOT _id MATCHES "^[a-zA-Z0-9_.-]+$")
+            message(FATAL_ERROR "Invalid built-in package ID")
+        endif()
+        string(APPEND _feedback_list "\"${_id}\",\n")
+    endforeach()
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/feedback/builtin_ids.inc"
+        CONTENT "${_feedback_list}" @ONLY)
+endif()
 if(TARGET cabbird_platform_preview)
     add_custom_target(cabbird_preview_retired_packages
         COMMAND "${CMAKE_COMMAND}"

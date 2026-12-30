@@ -436,7 +436,7 @@ void DrawEncounterRows(const CabbirdUiServiceV1* ui, Context& c, const Encounter
         HAS_UI_FIELD(ui, table_next_column) && HAS_UI_FIELD(ui, end_table);
     const auto rows = em > 0 && width >= 32 * em ?
         static_cast<std::size_t>((std::max)(6.f, (height / em - 14.f) / 2.8f)) : 6u;
-    const auto pageSize = columns ? 2 * rows : rows;
+    const auto pageSize = (std::max)(std::size_t{12}, columns ? 2 * rows : rows);
     if (c.summaryCapacity && c.summaryCapacity != pageSize)
         c.summaryPage = c.summaryPage * c.summaryCapacity / pageSize;
     c.summaryCapacity = pageSize;

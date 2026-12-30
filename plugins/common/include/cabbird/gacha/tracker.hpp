@@ -18,6 +18,7 @@
 #include "cabbird/sdk/services/game_lifecycle.h"
 #include "cabbird/sdk/services/plugin_state.h"
 #include "gacha_native.hpp"
+#include "cabbird/process_slot.hpp"
 
 #include <algorithm>
 #include <array>
@@ -194,6 +195,7 @@ struct Context {
         int pages{};
         std::size_t added{};
         ULONGLONG sentAt{}, nextAt{};
+        cabbird::plugins::ProcessSlot slot;
         std::unique_ptr<native::Root> previousReply;
         std::optional<game::Page> candidate;
     } sync;
@@ -275,7 +277,9 @@ std::string AccountKey(std::uint32_t player, std::uint64_t display = 0) {
 }
 
 bool WriteFile(const std::filesystem::path& file, std::string_view data) {
-    std::filesystem::create_directories(file.parent_path());
+    std::error_code directoryError;
+    std::filesystem::create_directories(file.parent_path(), directoryError);
+    if (directoryError) return false;
     auto temporary = file;
     temporary += L".tmp";
     bool written{};
@@ -539,6 +543,11 @@ bool MatchesKnownPools(const Infos& infos, std::uint32_t type, const Records& ro
 void Step(Context& c, native::Runtime& r, native::Object* manager, ULONGLONG now) {
     auto& s = c.sync;
     if (!s.waiting && now < s.nextAt) return;
+    if (!s.slot.TryAcquire(L"GachaHistory")) {
+        s.paused = true;
+        s.nextAt = now + 500;
+        return;
+    }
     const auto delay = static_cast<ULONGLONG>(c.settings.pageDelay * 1000.0);
     const bool wasWaiting = s.waiting;
     if (YieldHistorySlot(s, game::HistoryPageOpen(r), now)) {
@@ -850,7 +859,7 @@ std::string SyncText(Context& c, const View& view) {
     const auto type = TypeName(c, view.infos.get(), s.type);
     const auto pages = std::to_string(s.pages), added = std::to_string(s.added);
     if (s.active) {
-        if (s.paused) return c.text.Text("draw.sync.paused", "Paused while the game's gacha history page is open");
+        if (s.paused) return c.text.Text("draw.sync.paused", "Waiting for the game or another history reader");
         const std::string_view args[]{type, pages, added};
         return c.text.Format("draw.sync.progress", "Syncing {0}: {1} pages read, {2} new records", args);
     }
@@ -1220,12 +1229,12 @@ void LoadPackage(Context& c) {
         auto package = std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(directory.data()), directory.size()));
         if (!package.empty() && !package.has_filename()) package = package.parent_path();
         if (c.embedded && !package.empty()) {
-            // The SDK has no active-plugin inventory. Only probe public package
-            // entries here; do not read another plugin's files or settings.
+            // New adapters serialize access even when installed together.
             const auto legacy = package.parent_path() / "GachaTracker";
             std::error_code error;
             c.standalonePresent = std::filesystem::is_regular_file(legacy / "manifest.json", error) &&
-                std::filesystem::is_regular_file(legacy / "plugin.dll", error);
+                std::filesystem::is_regular_file(legacy / "plugin.dll", error) &&
+                !cabbird::plugins::CooperatingPackage(legacy, "sakuya.gacha-tracker", "0.1.3");
         }
         std::ifstream input(package / "assets" / "gacha-names.json", std::ios::binary);
         const auto document = input ? Json::parse(input, nullptr, false) : Json{};

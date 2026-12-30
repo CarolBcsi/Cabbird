@@ -160,6 +160,7 @@ void DrawExports(const CabbirdUiServiceV1* ui,Context& c) {
     std::string notice;
     bool ok{};
     int last{};
+    skd_backup::Status restored{};
     {
         std::scoped_lock lock(c.mutex);
         if (c.waiting || c.exporting || c.ledger.date.empty()) return;
@@ -171,13 +172,28 @@ void DrawExports(const CabbirdUiServiceV1* ui,Context& c) {
             std::to_string(c.eggCaptures.size()),std::to_string(c.ledger.normalKills),
             std::to_string(c.ledger.eliteKills),std::to_string(c.ledger.bossKills)};
         const std::string_view args[]{totals[0],totals[1],totals[2],totals[3],totals[4],totals[5]};
-        job.message=c.text.Format("export.body","Special {0} · Ordinary {1} · Eggs {2}\nDefeats {3} · Elite {4} · Boss {5}",args);
-        for (unsigned i=0;i<c.ledger.exact.size();++i)
-            if (c.ledger.exact[i]) job.message+="\n"+SpecialTypeText(c.text,i+1)+"   "+std::to_string(c.ledger.exact[i]);
+        job.message=c.text.Format("export.body","Special {0} · Regular catches {1} · Regular hatches {2}\nRegular foes {3} · Elite {4} · Boss {5}",args);
+        auto& card=job.card;
+        card.title=c.text.Text("window.title","Azur Daily");
+        card.date=job.day;
+        card.stats=totals;
+        card.labels={c.text.Text("card.special","Special Kibos"),c.text.Text("card.caught","Regular catches"),
+                     c.text.Text("card.eggs","Regular hatches"),c.text.Text("card.normal","Regular"),
+                     c.text.Text("card.elite","Elite"),c.text.Text("card.boss","Boss")};
+        card.variants=c.text.Text("card.types","Special variants");
+        card.battle=c.text.Text("card.defeats","Defeats");
+        card.note=c.text.Text("card.scope","Local records only. Special Kibos include hatches.");
+        for (unsigned i=0;i<c.ledger.exact.size();++i) {
+            card.names[i]=SpecialTypeText(c.text,i+1);
+            card.amounts[i]=std::to_string(c.ledger.exact[i]);
+            if (c.ledger.exact[i]) job.message+="\n"+card.names[i]+"   "+card.amounts[i];
+        }
         last=c.exportKind;
         notice=c.exportNotice;
         ok=c.exportSuccess;
         job.missing=c.restoreCandidates;
+        job.snapshot=c.restorePlan;
+        restored=c.restoreState;
     }
     DailyLine(ui,StringView(job.message));
     JournalRow row(ui);
@@ -188,7 +204,7 @@ void DrawExports(const CabbirdUiServiceV1* ui,Context& c) {
     };
     button("export.json","Export JSON",1,true);
     button("export.csv","Export CSV",2);
-    if (!c.stateDirectory.empty()) button("export.png","Save PNG",3);
+    if (!c.stateDirectory.empty()) button("export.png","Save PNG and HTML",3);
     button("export.copy","Copy summary",7);
     button("export.archive","Save closed days",4,true);
     if (job.missing.empty()) button("export.check","Check missing files",5);
@@ -196,11 +212,25 @@ void DrawExports(const CabbirdUiServiceV1* ui,Context& c) {
         button("export.confirm","Restore missing files",6);
         button("export.cancel","Cancel",8);
     }
+    if (!c.stateDirectory.empty()) {
+        if (restored==skd_backup::Status::Applied)
+            DailyLine(ui,StringView(c.text.Text("backup.applied","Backup checked on reload. Current files were kept.")));
+        if (restored==skd_backup::Status::Failed)
+            DailyLine(ui,StringView(c.text.Text("backup.blocked","Restore interrupted. Check the latest backup and reload to retry.")));
+        DailyLine(ui,StringView(c.text.Text("backup.scope",
+            "Local backup for all characters, including draws and private activity. Keep it private. Restore fills gaps only.")));
+        button("backup.save","Back up all records",9,true);
+        if (job.snapshot.missing) {
+            button("backup.confirm","Confirm restore on reload",11);
+            button("export.cancel","Cancel",8);
+        } else button("backup.preview","Check latest backup",10);
+    }
     if (job.kind) {
-        const bool copied=job.kind==7 && CopyClipboardUtf8(job.title+"\n"+job.message);
+        const bool copied=job.kind==7 && cabbird::plugins::CopyClipboardUtf8(job.title+"\n"+job.message);
         std::scoped_lock lock(c.mutex);
         if (job.owner!=c.account || c.waiting || job.day!=c.ledger.date) return;
         c.restoreCandidates.clear();
+        c.restorePlan={};
         c.exportNotice.clear();
         if (job.kind==8) return;
         if (job.kind==7) {
@@ -211,6 +241,7 @@ void DrawExports(const CabbirdUiServiceV1* ui,Context& c) {
         }
         std::scoped_lock persist(c.persistMutex);
         if (c.persistStopping) return;
+        if (job.kind==9) c.savePlayers.insert(job.owner);
         c.exportJob=std::move(job);
         SchedulePersistLocked(c,0);
         c.exporting=c.persistTask.id!=0;
@@ -220,6 +251,9 @@ void DrawExports(const CabbirdUiServiceV1* ui,Context& c) {
     if (notice.empty()) return;
     const std::string_view pos[]{notice};
     DailyLine(ui,StringView(!ok ? c.text.Text("export.failed","Could not complete the operation.") :
+        last==11 ? c.text.Format("backup.queued","Reload to recover missing records from {0}",pos) :
+        last==10 ? c.text.Format("backup.checked","Latest snapshot · missing / total  {0}",pos) :
+        last==9 ? c.text.Format("backup.done","Saved to cabbird.special-kibo-daily-backups · {0} files",pos) :
         last==7 ? c.text.Text("export.copied","Copied") :
         last==6 ? c.text.Format("export.repaired","Restored {0} files. Reload the journal.",pos) :
         last==5 ? c.text.Format("export.preview","Missing files available to restore · {0}",pos) :

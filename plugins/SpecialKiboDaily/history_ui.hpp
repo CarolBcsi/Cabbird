@@ -201,20 +201,14 @@ struct HistoryPanel {
         if (v.range.trend.size() > 1) {
             Rule();
             Line(c.text.Text("history.trend_title", "Special catches and hatches by day"));
-            std::uint64_t peak{};
-            for (const auto& [index, volume] : v.range.trend)
-                peak = (std::max)(peak, Volume::Special(volume.caught) + Volume::Special(volume.hatched));
             const auto shown = (std::min)(v.range.trend.size(), std::size_t{10});
             for (std::size_t i = 0; i < shown; ++i) {
                 const auto& [index, volume] = v.range.trend[i];
-                const auto count = Volume::Special(volume.caught) + Volume::Special(volume.hatched);
-                auto width = peak ? count * 12u / peak : 0u;
-                if (count && !width) width = 1;
-                std::string bar;
-                for (std::size_t n=0; n<width; ++n) bar += "\u25A0";
-                const std::string countText = std::to_string(count);
-                const std::string_view trendArgs[]{v.dates[index].day, bar, countText};
-                Line(c.text.Format("history.trend_row", "{0} {1} {2}", trendArgs));
+                const auto catches = Volume::Special(volume.caught), hatches = Volume::Special(volume.hatched);
+                const auto caughtText = std::to_string(catches), hatchedText = std::to_string(hatches);
+                const auto totalText = std::to_string(catches + hatches);
+                const std::string_view trendArgs[]{v.dates[index].day, caughtText, hatchedText, totalText};
+                Line(c.text.Format("history.trend_row", "{0} · caught {1} · hatched {2} · total {3}", trendArgs));
             }
         }
         if (stats.other) {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Historical standalone entry. The distributed target is SpecialKiboDaily.
+// Standalone adapter for the shared map module.
 #include "marker_module.hpp"
 
 namespace {
@@ -96,7 +96,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     descriptor->id = StringView("cabbird.special-kibo-markers");
     descriptor->name = StringView("Special Kibo Markers");
-    descriptor->author = StringView("Cabbird / DayDreamerDD / z1364525045 / CarolBicsi"); descriptor->version = StringView("1.1.11");
+    descriptor->author = StringView("Cabbird / DayDreamerDD / z1364525045 / CarolBicsi"); descriptor->version = StringView("1.1.12");
     descriptor->on_load = Load; descriptor->on_start = Start; descriptor->on_stop = Stop;
     descriptor->on_unload = Unload; descriptor->on_update = Update; descriptor->on_draw = Draw;
     return Ok();

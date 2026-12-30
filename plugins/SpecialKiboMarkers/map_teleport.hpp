@@ -2,9 +2,9 @@
 // confirmed position writes. All movement and metadata access is Game-only.
 #pragma once
 
-#include "../PlayerTeleport/map_runtime.hpp"
-#include "../PlayerTeleport/map_shortcut.hpp"
-#include "../PlayerTeleport/teleport_receipt.hpp"
+#include "cabbird/map/map_runtime.hpp"
+#include "cabbird/map/map_shortcut.hpp"
+#include "cabbird/map/teleport_receipt.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/sdk/services/player_motion.h"
 

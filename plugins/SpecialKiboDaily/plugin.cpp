@@ -7,7 +7,7 @@
 #include "history.hpp"
 #include "observations.hpp"
 #include "draw_tracker.hpp"
-#include "../SpecialKiboMarkers/marker_module.hpp"
+#include "marker_module.hpp"
 #include "../shared/suite_packages.hpp"
 #include "draw_summary.hpp"
 #include "reward_upload.hpp"
@@ -22,8 +22,9 @@
 #include <windows.h>
 #include <cabbird/sdk/services/plugin_state.h>
 #include <filesystem>
-#include <objidl.h>
-#include <gdiplus.h>
+#include "journal_card.hpp"
+#include "cabbird/clipboard.hpp"
+#include "journal_backup.hpp"
 #include "../shared/daily_activity.hpp"
 #include "../shared/activity_provider.hpp"
 #include "notice.hpp"
@@ -362,6 +363,7 @@ struct AccountRecords : DailyRecords {
     skd_share::History history;
     Segments indexParts{};
     bool missingJournal{};
+    std::int64_t resumedAt{}; // short drain window, scoped to this character
     int deleteStatus{};
     std::map<std::string, std::shared_ptr<const DailyRecords>> closing;
 };
@@ -415,15 +417,22 @@ struct Context : AccountRecords {
     inline static std::atomic<Context*> active{};
     CabbirdGenerationHandleV1 window{};
     std::atomic<bool> running{};
+    // Workers acquire transportMutex before mutex. Game and Draw never take it.
+    // A request, its completion status and Close retries form a single operation.
+    std::mutex transportMutex, noticeTransportMutex;
     std::mutex mutex;
     struct Export {
         int kind{};
         std::string owner, day, title, message;
+        ::skd_export::Card card;
+        skd_backup::Plan snapshot;
         std::vector<std::string> missing;
     };
     std::optional<Export> exportJob;
     std::string stateDirectory, exportNotice;
     std::vector<std::string> restoreCandidates;
+    skd_backup::Plan restorePlan;
+    skd_backup::Status restoreState{};
     bool exporting{}, exportSuccess{};
     int exportKind{};
     std::string client;
@@ -566,6 +575,7 @@ StateRead ReadState(const CabbirdStorageServiceV1* storage, std::string_view pat
 // plus detailed captures may exceed that, even when its wire summary is tiny.
 // Keep small documents as-is. For a large one publish the directory last, so
 // interruption cannot leave a mixture of old and new pages visible.
+constexpr std::size_t kHistoryLimit = 32u * 1024u * 1024u;
 constexpr std::size_t kStatePage = 4u * 1024u * 1024u;
 std::string SegmentPath(const std::string& path, unsigned slot, std::size_t offset) {
     return path + "." + std::to_string(slot) + "." + std::to_string(offset / kStatePage);
@@ -577,7 +587,7 @@ bool ReadSegments(Context& c, const std::string& path, DailyRecords& day, nlohma
     if (doc.at("version") != 2) return true;
     const auto bytes = doc.at("bytes").get<std::uint64_t>();
     const auto slot = doc.at("slot").get<unsigned>();
-    if ((path.starts_with("history-") && bytes > 256u * 1024u * 1024u) ||
+    if ((path.starts_with("history-") && bytes > kHistoryLimit) ||
         bytes <= kStatePage || slot > 1 || !doc.at("bytes").is_number_unsigned()) return false;
     std::string whole, part;
     while (whole.size() < bytes) {
@@ -714,7 +724,7 @@ bool FlushPersist(Context& c) {
         loadPlayers.swap(c.loadPlayers);
         savePlayers.swap(c.savePlayers);
     }
-    if (job) RunExport(c, *job);
+    if (job && job->kind!=9) RunExport(c, *job);
     for (const auto& id : loadPlayers) {
         bool loaded{};
         try { loaded = ReadPlayer(c, id); } catch (...) {}
@@ -796,6 +806,14 @@ bool FlushPersist(Context& c) {
         else {
             LogPersistFailure(c, "player history", status.code);
             ++it;
+        }
+    }
+    if (job && job->kind==9) {
+        if (savePlayers.empty()) RunExport(c,*job);
+        else {
+            std::scoped_lock lock(c.mutex);
+            c.exporting=false;
+            if (c.account==job->owner) { c.exportSuccess=false; c.exportNotice="-"; }
         }
     }
     if (savePlayers.empty()) return true;
@@ -1714,6 +1732,7 @@ bool SelectPlayer(Context& c, const std::string& key) {
     c.exportNotice.clear();
     c.exportSuccess=false;
     c.restoreCandidates.clear();
+    c.restorePlan={};
     c.detailError=false;
     c.drawAccount.clear();
     c.readyUntil={};
@@ -2928,6 +2947,24 @@ CabbirdStatusV1 LoadFilter(Context& c, const CabbirdHostApiV1* host) {
     return Ok();
 }
 
+// The published SDK only exposes the verified profile document. Use a
+// host client selector when the compiling SDK and running host both expose it.
+// A present selector that rejects the binding must never fall back to a guess.
+template<class Profile>
+std::string JournalClient(const Profile* profile, std::string_view bound) {
+    if constexpr (requires { profile->client; }) {
+        if (profile && profile->struct_size >= offsetof(Profile, client) + sizeof(profile->client) &&
+            profile->service_version == CABBIRD_PROFILE_SERVICE_V1_VERSION && profile->client) {
+            CabbirdStringViewV1 client{};
+            if (Succeeded(profile->client(profile->user, &client)) && client.data &&
+                skd_share::KnownClient(std::string_view(client.data, client.size)))
+                return {client.data, client.size};
+            return {};
+        }
+    }
+    return std::string(bound);
+}
+
 CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
     if (!host || !output) return MakeStatus(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *output = nullptr;
@@ -2946,15 +2983,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
                 boundClient = clients[it->second];
         }
         const auto profile = services.Query<CabbirdProfileServiceV1>(CABBIRD_PROFILE_SERVICE_V1_ID);
-        if (profile && profile->struct_size >= offsetof(CabbirdProfileServiceV1, client) + sizeof(profile->client) &&
-            profile->service_version == CABBIRD_PROFILE_SERVICE_V1_VERSION && profile->client) {
-            CabbirdStringViewV1 client{};
-            if (Succeeded(profile->client(profile->user, &client)) && client.data &&
-                skd_share::KnownClient(std::string_view(client.data, client.size)))
-                c->client.assign(client.data, client.size);
-        } else {
-            c->client = boundClient;
-        }
+        c->client = JournalClient(profile.get(), boundClient);
         c->core = services.Query<CabbirdCoreServiceV1>(CABBIRD_CORE_SERVICE_V1_ID).get();
         c->ui = services.Query<CabbirdUiServiceV1>(CABBIRD_UI_SERVICE_V1_ID).get();
         c->windows = services.Query<CabbirdWindowServiceV1>(CABBIRD_WINDOW_SERVICE_V1_ID).get();
@@ -2979,6 +3008,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             return MakeStatus(CABBIRD_STATUS_V1_UNAVAILABLE);
 
         if (auto result = LoadFilter(*c, host); !Succeeded(result)) return result;
+        c->restoreState=skd_backup::Apply(c->stateDirectory);
         ReadNoticeStore(*c);
         const auto ipc=services.Query<CabbirdIpcServiceV1>(CABBIRD_IPC_SERVICE_V1_ID);
         if (ipc && ipc->struct_size>=sizeof(CabbirdIpcServiceV1) && ipc->register_endpoint && ipc->unregister_endpoint && ipc->invoke)
@@ -2988,8 +3018,10 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         // same hotkey, HUD and hooks. Keep the journal usable beside it.
         std::filesystem::path package;
         const auto check = cabbird::plugins::CheckSuitePackages(c->core, {"SpecialKiboMarkers"}, package);
-        c->legacyMarkers = check.code == CABBIRD_STATUS_V1_CONFLICT;
-        if (Succeeded(check) && binding && !boundClient.empty() && boundClient == c->client)
+        const bool installed = check.code == CABBIRD_STATUS_V1_CONFLICT;
+        c->legacyMarkers = installed && !cabbird::plugins::CooperatingPackage(
+            package.parent_path() / "SpecialKiboMarkers", "cabbird.special-kibo-markers", "1.1.12");
+        if ((Succeeded(check) || (installed && !c->legacyMarkers)) && binding && !boundClient.empty() && boundClient == c->client)
             c->markersBound = Succeeded(c->markers.Bind(host, c->text, binding.value()));
         *output = c.release();
         return Ok();
@@ -3018,8 +3050,12 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
             c.window = {};
             return result;
         }
-        if (c.markersBound && !Succeeded(c.markers.Start()))
-            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView("Azur Daily: marker startup failed"));
+        if (c.markersBound) {
+            const auto scan = c.markers.Start();
+            c.legacyMarkers = scan.code == CABBIRD_STATUS_V1_CONFLICT;
+            if (!Succeeded(scan) && !c.legacyMarkers)
+                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView("Azur Daily: marker startup failed"));
+        }
         if (const auto* ipc=c.notices.ipc) {
             const auto endpoint=cabbird::plugins::activity::Endpoint();
             if (!Succeeded(ipc->register_endpoint(ipc->user,&endpoint,ReadSkillActivity,&c,&c.notices.endpoint)))
@@ -3109,7 +3145,7 @@ void RefreshDrawDays(Context& c) {
         changed |= c.pulls.Put(date, rows, zone);
     }
     if (changed) RecordDailyUse(c, 5);
-    changed |= c.pulls.Plan(skd_share::RewardSource::Pulls, today);
+    changed |= c.pulls.AfterSync(today, Sharing(c) && ShareDraws(c));
     c.drawAccount = view->account;
     c.drawVersion = view->version;
     c.drawInfos = view->infos;

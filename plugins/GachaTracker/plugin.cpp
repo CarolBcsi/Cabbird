@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Source-only standalone adapter. The daily journal embeds the same tracker.
-#include "tracker.hpp"
+// Standalone adapter. The daily journal embeds the same tracker.
+#include "cabbird/gacha/tracker.hpp"
 #include "cabbird/plugin_support/automation.hpp"
 
 namespace {
@@ -54,7 +54,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     d->id = StringView(kId);
     d->name = StringView("Gacha Tracker");
     d->author = StringView("Sakuya / CarolBicsi");
-    d->version = StringView("0.1.2");
+    d->version = StringView("0.1.3");
     d->struct_size = sizeof(*d);
     d->api_minor = CABBIRD_PLUGIN_API_V1_MINOR;
     d->on_load = Load;

@@ -13,6 +13,7 @@ void MarkActivity(skd_notice::Activity& day, int minute, int category, int actio
             day.signals[Code(ModuleId(category))] |= action;
         }
     }
+    if (!day.detailed) return;
     if (day.latest.empty()) {
         for (const auto& event : day.events) day.latest[event[1]] = {event[0], event[2]};
     }
@@ -36,7 +37,7 @@ void RecordDailyUse(Context& c, int feature) {
     if (s.live.empty() || !SessionReady(c) || PlayerKey(c, c.account) != s.live ||
         !c.clock.Synced() || c.clock.CivilDay() != s.liveDay) return;
     const auto pos = s.data.profiles.find(s.live);
-    if (pos == s.data.profiles.end() || !pos->second.log || !pos->second.reviewed) return;
+    if (pos == s.data.profiles.end() || !pos->second.Observing()) return;
     auto& day = pos->second.activity[s.liveDay];
     const auto wall = c.clock.Wall();
     const auto count = day.events.size();
@@ -84,7 +85,7 @@ void PollActivity(Context& c) {
         return c.running && !s.live.empty() && s.ipc && s.ipc->invoke && s.session && !s.unreadable &&
             SessionReady(c) && PlayerKey(c, c.account) == s.live && c.clock.Synced() &&
             c.clock.CivilDay() == s.liveDay && s.data.profiles.contains(s.live) &&
-            s.data.profiles.at(s.live).log && s.data.profiles.at(s.live).reviewed;
+            s.data.profiles.at(s.live).Observing();
     };
     {
         std::scoped_lock lock(c.mutex);
@@ -109,11 +110,12 @@ void PollActivity(Context& c) {
     if (!ready() || s.session != session) return;
     auto& day = s.data.profiles.at(s.live).activity.at(s.liveDay);
     const auto before = day.events.size();
+    const auto signals = day.detailed ? std::map<int,int>{} : day.signals;
     for (const auto& module : modules) {
         const auto& result = readings[module.id - 1];
         if (!result.ok && !result.absent) continue;
         ApplySample(day, s.modulesLive[module.id - 1], module.id, s.lastMinute,
                     result.ok ? &result.sample : nullptr);
     }
-    if (day.events.size() != before) ++s.version;
+    if (day.events.size() != before || (!day.detailed && signals != day.signals)) ++s.version;
 }

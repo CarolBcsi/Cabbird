@@ -67,6 +67,7 @@
 | 探索与收集 | 探索工具、地图标记、奇波蛋扫描、野外奇波蛋、收集物、自动解谜、自动拾取、全图灭绝计划、蝴蝶/蝙蝠灭杀计划 |
 | 家园管理 | 奇波放生与家园（二合一）、奇波小屋整理、家园奇波排班、家园自动化、自动购买、一键送礼、装备助手 |
 | 记录与统计 | 蓝源日报（地图扫描、特殊奇波标记、奇波记录、抽卡和记忆拆封） |
+| 反馈与建议 | 问题反馈与功能建议（故障诊断预览、保存 ZIP、提交公开 Issue） |
 | 战斗与 Buff | 伤害统计、战斗工具、简化输出循环、多队伍智能合轴、奇波技能图鉴自动机、伤害回放、倍攻、Buff 管理、无敌模式、必定暴击、技能无冷却、保留一滴血 |
 | 移动与传送 | 玩家传送、实体传送、移动速度、自由飞行、全局速度 |
 | 角色与外观 | 外观工具（五合一）、试用奇波、角色模型放大、自定义 UID |
@@ -121,6 +122,10 @@ cmake --install .build/windows-vs2022 --config RelWithDebInfo --prefix .build/wi
 
 本地常用包直接从本地构建安装，保留已有配置；正式发布包由 GitHub Actions 从版本标签编译、打包并发布。构建选项、SDK 和工具包暂存方法见[构建与验证](docs/developer-guide/building.md)。
 
+## 日报分享
+
+本分支默认启用蓝源日报，已有关闭选择会保留。新角色默认向本项目维护的[蓝源日报社区站](https://kibo-daily-production.up.railway.app/)分享奇波、抽卡、拆封和经核实的封禁分类及相关功能状态汇总。可在「社区」按项或整体关闭。恢复时会补发未确认的合规汇总。详细使用记录仅在本机保存。参见[暂停后恢复分享](docs/user-guide/built-in-plugins.md#暂停后恢复分享)。
+
 ## 文档与反馈
 
 | 入口 | 内容 |
@@ -130,7 +135,7 @@ cmake --install .build/windows-vs2022 --config RelWithDebInfo --prefix .build/wi
 | [API 参考](docs/api-reference/README.md) | 纯 C ABI v1、宿主服务与插件合同 |
 | [本分支 Issues](https://github.com/CarolBcsi/Cabbird/issues) | 反馈本分支的功能、兼容性与使用问题 |
 
-反馈时请注明 **Cabbird 版本、客户端、插件名称、具体操作和完整报错**。宿主与插件日志位于 `Cabbird\logs\cabbird-runtime.jsonl`，界面与渲染日志位于 `Cabbird\cabbird-platform.log`；分享前移除个人路径、账号及其他敏感信息。
+可在「插件 → 已安装」单独启用 **问题反馈与功能建议**。选择「反馈故障」或「提出需求」，核对预览后用已登录的 GitHub CLI 直接提交，或复制正文到浏览器。故障可附筛选后的诊断文本并另存 ZIP，需求不读取日志。Issue 公开可见，请勿填写账号、路径、密钥或其他个人信息。
 
 ## 作者、来源与许可
 

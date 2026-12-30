@@ -93,13 +93,16 @@ struct Incident {
     int slot{}, start{-1}, term{}, reason{}, context{}, attempts{};
     std::array<unsigned,8> categories{};
     bool include{}, pending{}, sent{};
+    // Only an explicit resumption may queue a deferred event. Its original
+    // receipt and snapshot survive, but it must never raise a live alert.
+    bool deferred{};
     std::vector<std::array<int, 2>> signals;
     NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(Incident,deadline,receipt,day,seen,retry,slot,start,term,reason,
-        context,attempts,categories,include,pending,sent,signals)
+        context,attempts,categories,include,pending,sent,signals,deferred)
     std::string Body(const std::string& region,std::int64_t now) const {
         nlohmann::json payload{{"v",1},{"region",region},{"receipt",receipt},{"day",day},{"slot",slot},
             {"start",start},{"term",term},{"reason",reason},{"context",context},
-            {"recent",context==1 && now>=seen && now-seen<=300},{"activity",nullptr}};
+            {"recent",!deferred && context==1 && now>=seen && now-seen<=300},{"activity",nullptr}};
         if (include) payload["activity"]=categories;
         if (include && !signals.empty()) payload["signals"]=signals;
         return payload.dump();
@@ -116,15 +119,19 @@ struct Activity {
     // Indexes are local accelerators, reconstructed on first append after a restart.
     std::map<int, std::array<int, 2>> latest;
     std::map<int, int> signals;
+    // Runtime only. Before the player acknowledges the local timeline, keep
+    // just the day-wide bits disclosed on the first visible frame.
+    bool detailed{true};
     bool truncated{};
     NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(Activity,first,last,flags,events,signals,truncated)
 };
 struct Profile {
-    bool notices{true}, alerts{true}, categories{}, log{true}, informed{};
+    bool notices{true}, alerts{true}, categories{true}, log{true}, informed{};
     int zone{99};
     std::map<std::string,Activity> activity;
     std::vector<Incident> cases;
-    bool named{}, reviewed{};
+    bool named{true}, reviewed{};
+    bool Observing() const { return log && (reviewed || (informed && notices && categories)); }
     NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(Profile,notices,alerts,categories,log,informed,zone,activity,cases,named,reviewed)
 };
 struct Store {

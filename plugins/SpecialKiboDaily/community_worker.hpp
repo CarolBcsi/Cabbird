@@ -77,12 +77,30 @@ bool ScheduleSummary(Context& c, std::uint32_t delay) {
     return true;
 }
 
-void RequestSummary(Context& c, const skd_share::SummaryKey& selected, std::uint64_t epoch) {
+// The idle path asks for one public timestamp, never for a full bulletin.
+// An explicit request shares this slot but is not lost if it coincides with a check.
+constexpr std::uint64_t PulseDelay(std::uint64_t session) {
+    return 900000u - session % 60001u;
+}
+
+bool PulseAllowed(const Context& c) {
+    const auto& service=c.notices;
+    const auto p=service.data.profiles.find(service.live);
+    return !service.unreadable && p!=service.data.profiles.end() && p->second.alerts &&
+        p->second.informed && Sharing(c) && PlayerKey(c,c.account)==service.live;
+}
+
+void RequestSummary(Context& c, const skd_share::SummaryKey& selected, std::uint64_t epoch, bool pulse=false) {
     std::scoped_lock lock(c.mutex);
     auto& query = c.query;
     const auto now = GetTickCount64();
-    if (!SummaryAllowed(c) || query.epoch != epoch || query.pending || !selected.Valid() ||
+    if (!SummaryAllowed(c) || query.epoch != epoch || !selected.Valid() ||
         selected.region != c.client || selected.today != c.ledger.date) return;
+    if (query.pending) {
+        if (!pulse && query.pulse && query.armed==epoch) query.afterPulse=selected;
+        return;
+    }
+    if (pulse && !PulseAllowed(c)) return;
     std::erase_if(query.cache, [&](const auto& item) {
         return item.second.expires <= now || item.first.today != selected.today;
     });
@@ -90,9 +108,16 @@ void RequestSummary(Context& c, const skd_share::SummaryKey& selected, std::uint
     if (query.cache.contains(selected) || now < query.retry) return;
     query.armed = epoch;
     query.pending = selected;
-    query.failed.reset();
-    query.retry = now + 3000;
-    if (!ScheduleSummary(c, 0)) query.failed = std::exchange(query.pending, {});
+    query.pulse = pulse;
+    if (!pulse) {
+        query.failed.reset();
+        query.retry = now + 3000;
+    }
+    if (!ScheduleSummary(c, 0)) {
+        if (!pulse) query.failed = query.pending;
+        query.pending.reset();
+        query.pulse=false;
+    }
 }
 
 void RequestComparison(Context& c,const skd_share::PeerKey& key,std::uint64_t epoch) {
@@ -118,6 +143,7 @@ void RequestComparison(Context& c,const skd_share::PeerKey& key,std::uint64_t ep
 
 void CABBIRD_CALL SummaryTask(void* raw, CabbirdGenerationHandleV1 task) noexcept {
     auto& c = *static_cast<Context*>(raw);
+    std::scoped_lock transport(c.transportMutex);
     auto& query = c.query;
     std::optional<skd_share::Bulletin> result;
     std::optional<skd_share::Comparison> peers;
@@ -126,7 +152,7 @@ void CABBIRD_CALL SummaryTask(void* raw, CabbirdGenerationHandleV1 task) noexcep
         {
             std::scoped_lock lock(c.mutex);
             if (task.id != query.task.id || task.generation != query.task.generation || !query.pending) return;
-            if (query.armed != query.epoch || !SummaryAllowed(c) ||
+            if (query.armed != query.epoch || !SummaryAllowed(c) || (query.pulse && !PulseAllowed(c)) ||
                 query.pending->today != c.ledger.date) query.completed = 0;
             else if (!query.request) {
                 query.request = std::make_unique<skd_share::Exchange>(query.armed);
@@ -135,14 +161,14 @@ void CABBIRD_CALL SummaryTask(void* raw, CabbirdGenerationHandleV1 task) noexcep
         }
         if (!query.completed) {
             if (start) {
-                const auto path = query.peer ? query.peer->Path() : query.pending->Path();
+                const auto path = query.peer ? query.peer->Path() : query.pending->Path(query.pulse);
                 if (path.empty() || !query.request->Fetch(path, query.epoch)) query.completed = 0;
             } else query.completed = query.request->Poll();
         }
     } catch (...) { query.completed = 0; }
     try {
         const bool done = query.completed && (!query.request || query.request->Close(0));
-        if (done && *query.completed == 200 && query.request) {
+        if (done && !query.pulse && *query.completed == 200 && query.request) {
             if (query.peer) peers=skd_share::ParsePeers(*query.peer,query.request->Reply());
             else result = skd_share::ParseBrief(*query.pending, query.request->Reply());
         }
@@ -153,7 +179,18 @@ void CABBIRD_CALL SummaryTask(void* raw, CabbirdGenerationHandleV1 task) noexcep
             return;
         }
         if (query.armed == query.epoch && SummaryAllowed(c) && query.pending->today == c.ledger.date) {
-            if (peers) {
+            if (query.pulse) {
+                if (PulseAllowed(c)) {
+                    const auto reply=query.request ? query.request->Reply() : std::string_view{};
+                    if (const auto until=skd_share::ParsePulse(*query.pending,*query.completed,reply,c.clock.Now()))
+                        query.advisoryUntil=*until;
+                    else if (*query.completed==429 && query.request) {
+                        const auto wait=GetTickCount64()+1000ull*std::clamp(query.request->retryAfter,10u,86400u);
+                        c.notices.nextRead=(std::max)(c.notices.nextRead,wait);
+                        query.peerRetry=query.retry=wait;
+                    }
+                }
+            } else if (peers) {
                 peers->expires=GetTickCount64()+600000;
                 auto& cache=query.comparisons;
                 if (cache.size()>=16) cache.erase(std::min_element(cache.begin(),cache.end(),
@@ -163,6 +200,7 @@ void CABBIRD_CALL SummaryTask(void* raw, CabbirdGenerationHandleV1 task) noexcep
                 query.civilDay=c.clock.CivilDay();
                 query.cache=std::move(result->cache);
                 query.advisoryUntil=result->advisoryUntil;
+                c.notices.nextRead=GetTickCount64()+PulseDelay(c.notices.session);
             }
             else {
                 if (query.peer) query.peerFailed=query.peer;
@@ -178,6 +216,15 @@ void CABBIRD_CALL SummaryTask(void* raw, CabbirdGenerationHandleV1 task) noexcep
         query.completed.reset();
         query.pending.reset();
         query.peer.reset();
+        query.pulse=false;
+        const auto requested=std::exchange(query.afterPulse,{});
+        if (requested && query.armed==query.epoch && requested->today==c.ledger.date && SummaryAllowed(c) &&
+            GetTickCount64()>=query.retry && !query.cache.contains(*requested)) {
+            query.pending=requested;
+            query.failed.reset();
+            query.retry=GetTickCount64()+3000;
+            if (!ScheduleSummary(c,0)) query.failed=std::exchange(query.pending,{});
+        }
     } catch (...) {}
 }
 
@@ -276,12 +323,21 @@ bool Pending(const Context& c, std::string_view day, const skd_share::Delivery& 
         !report.rejected && !report.tooLarge && skd_share::EligibleDay(day, c.ledger.date);
 }
 
+// While catching up, one confirmed batch can be followed by the next
+// channel without waiting a minute. Errors and Retry-After still win.
+bool DeliveryDue(const Context& c, std::int64_t now) {
+    const auto& book = c.community;
+    const bool catchUp = c.resumedAt > 0 && now >= c.resumedAt && now - c.resumedAt < 300 &&
+        book.lastStatus == 204;
+    return now >= book.lastAt + (catchUp ? 3 : 60);
+}
+
 using DeliveryItem = std::pair<const std::string, skd_share::Delivery>;
 const DeliveryItem* NextReport(const Context& c) {
     if (!Sharing(c) || !ShareReady(c) || c.storageError || c.history.remaining || c.history.saved != c.history.revision) return nullptr;
     const auto& book = c.community;
     const auto now = c.clock.Now();
-    if (now < book.limitedUntil || (!c.manual && now < book.lastAt + 60)) return nullptr;
+    if (now < book.limitedUntil || (!c.manual && !DeliveryDue(c, now))) return nullptr;
     const auto& history = c.history;
     for (const auto& item : history.deliveries) {
         const auto& [day, report] = item;
@@ -314,12 +370,41 @@ std::vector<skd_share::OutgoingDay> PickBatch(const Context& c) {
 
 using RewardSource = skd_share::RewardSource;
 
+void ReleaseRestrictedBatch(Context& c) {
+    // An older archive can still contain a combined Kibo/draw envelope.
+    // A disabled draw grant must not block independent Kibo-only days.
+    auto& history = c.history;
+    if (ShareDraws(c) || history.batch.empty()) return;
+    for (const auto& date : history.batch) {
+        const auto it=history.days.find(date);
+        if (it==history.days.end() || !it->second || it->second->report.draws.empty()) continue;
+        history.batch.clear();
+        history.reserved=false;
+        ++history.revision;
+        break;
+    }
+}
+
+// Called under the journal mutex on an explicit switch back on. Queue a
+// single catch-up round. Deleted or acknowledged days remain closed.
+void ResumeSharing(Context& c) {
+    c.resumedAt = c.clock.Now();
+    ReleaseRestrictedBatch(c);
+    if (!ShareDraws(c)) return;
+    c.pulls.resumeSync = true;
+    c.pulls.Plan(RewardSource::Pulls, c.ledger.date, true);
+    // The stable receipt is a game day. The midnight scan separately
+    // schedules the closed hours inside the still-active 00:00-04:00 day.
+    c.openings.Plan(RewardSource::Memories, c.ledger.date);
+    c.drawDay.clear();
+}
+
 bool RewardAllowed(const Context& c, RewardSource source) {
     if (!ShareReady(c) || !skd_share::KnownClient(c.client) || c.dayZone != c.clock.zone ||
         c.settingsError || c.storageError || c.deleteStatus == 1 || c.community.unreadable || c.history.remaining ||
         c.community.limitedUntil > c.clock.Now()) return false;
     return c.rewardRequest ? *c.rewardRequest == source :
-        Sharing(c) && ShareDraws(c) && c.clock.Now() >= c.community.lastAt + 60;
+        Sharing(c) && ShareDraws(c) && DeliveryDue(c, c.clock.Now());
 }
 
 std::optional<RewardSource> NextRewards(Context& c) {
@@ -372,6 +457,7 @@ void WakeCommunity(Context& c) {
 
 void CABBIRD_CALL NetworkTask(void* raw, CabbirdGenerationHandleV1 task) noexcept {
     auto& c = *static_cast<Context*>(raw);
+    std::scoped_lock transport(c.transportMutex);
     try {
         std::vector<skd_share::OutgoingDay> pending;
         std::optional<skd_share::Report> early;
@@ -523,6 +609,7 @@ void CABBIRD_CALL NetworkTask(void* raw, CabbirdGenerationHandleV1 task) noexcep
 // Lifecycle has drained all scheduled callbacks. Cancel the outstanding
 // request locally, without initiating a final upload or waiting for a server.
 bool StopCommunity(Context& c) {
+    std::scoped_lock transport(c.transportMutex);
     c.earlyRequested = false;
     ++c.shareEpoch;
     ++c.query.epoch;
@@ -534,6 +621,8 @@ bool StopCommunity(Context& c) {
         c.query.completed.reset();
         c.query.pending.reset();
         c.query.peer.reset();
+        c.query.afterPulse.reset();
+        c.query.pulse=false;
     }
     const auto task = std::exchange(c.networkTask, {});
     if (task.id) c.scheduler->cancel(c.scheduler->user, task);

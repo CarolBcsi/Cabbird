@@ -23,9 +23,9 @@ struct SummaryKey {
 
     // Only the public region leaves the client. This
     // request never sees the account, local date, outbox or daily token.
-    std::wstring Path() const {
+    std::wstring Path(bool pulse=false) const {
         if (!Valid()) return {};
-        return L"/v2/brief?region="+std::wstring(region.begin(),region.end());
+        return (pulse ? L"/v2/pulse?region=" : L"/v2/brief?region=")+std::wstring(region.begin(),region.end());
     }
     bool HasOrdinary() const { return source == 10 || source == -5 || source == -6 || source == -7; }
 };
@@ -116,6 +116,21 @@ inline std::optional<Summary> ParseSummary(const SummaryKey& key, std::string_vi
         if ((!key.HasOrdinary() && result.counts.front()) || (result.published != (result.reports > 0))) return {};
         result.expires = GetTickCount64() + 600000;
         return result;
+    } catch (...) { return {}; }
+}
+
+inline std::optional<std::int64_t> ParsePulse(const SummaryKey& key,unsigned status,
+                                              std::string_view bytes,std::int64_t now) noexcept {
+    try {
+        if (!key.Valid()) return {};
+        if (status==204 && bytes.empty()) return 0;
+        if (status!=200 || bytes.empty() || bytes.size()>64) return {};
+        auto row=nlohmann::json::parse(bytes);
+        if (!row.is_array() || row.size()!=3 || !row[0].is_number_unsigned() ||
+            row[0]!=1 || row[1]!=key.region || !row[2].is_number_unsigned()) return {};
+        const auto until=row[2].get<std::int64_t>();
+        if (until<=now || until>now+1800) return {};
+        return until;
     } catch (...) { return {}; }
 }
 
@@ -309,7 +324,8 @@ struct SummaryQuery {
     std::string civilDay;
     std::int64_t advisoryUntil{};
     std::map<SummaryKey, Summary> cache;
-    std::optional<SummaryKey> pending, failed;
+    std::optional<SummaryKey> pending, failed, afterPulse;
+    bool pulse{};
     // One HTTP slot for both the regional bulletin and a player-initiated
     // comparison. Only the worker reads the response or advances the timer.
     std::optional<PeerKey> peer, peerFailed;

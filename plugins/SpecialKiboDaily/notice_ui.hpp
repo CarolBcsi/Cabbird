@@ -58,7 +58,7 @@ void DrawNoticeDisclosure(const CabbirdUiServiceV1* ui,Context& c,int page) {
     }
     if (!first) return;
     DailyLine(ui,StringView(c.text.Text("case.disclosure",
-        "Community shares anonymous totals and confirmed restriction categories. Activity stays here. Change sharing in Community.")));
+        "New characters share anonymous totals, verified restriction categories and daily enabled/used flags by default. Change in Community. Detailed activity stays local.")));
     JournalRow row(ui);
     const auto review=c.text.Text("case.settings","Review sharing"), done=c.text.Text("case.close","Dismiss");
     row.Next(review,true);
@@ -73,14 +73,23 @@ void DrawNoticeDisclosure(const CabbirdUiServiceV1* ui,Context& c,int page) {
         if (c.account.empty() || PlayerKey(c,c.account)!=owner) return;
         auto& profile = service.data.profiles.at(owner);
         if (!profile.informed && Sharing(c)) {
+            EndActivity(c);
             profile.informed = true;
             NoticeChanged(c);
         }
         if (settings || dismiss || decline) {
             service.reminder.clear();
-            profile.reviewed = true;
-            if (decline) profile.log = profile.categories = profile.named = false;
             EndActivity(c);
+            profile.reviewed = true;
+            if (decline) {
+                profile.log = profile.categories = profile.named = false;
+                ++service.epoch;
+                for (auto& item : profile.cases) if (!item.sent && (item.pending || item.deferred)) {
+                    item.include = false;
+                    item.categories = {};
+                    item.signals.clear();
+                }
+            }
             NoticeChanged(c);
         }
     }
@@ -236,6 +245,7 @@ bool DrawNoticeSettings(const CabbirdUiServiceV1* ui,Context& c,const CommunityV
         std::scoped_lock lock(c.mutex);
         if (c.waiting || c.shareEpoch!=view.epoch || owner!=PlayerKey(c,c.account)) return;
         auto& p=service.data.profiles[owner];
+        if (!p.reviewed) EndActivity(c);
         p.*member=!value;
         p.informed=true;
         p.reviewed=true;
@@ -243,7 +253,10 @@ bool DrawNoticeSettings(const CabbirdUiServiceV1* ui,Context& c,const CommunityV
             service.nextRead=0;
             if (!p.alerts) service.showing=0;
         }
-        if (member==&Profile::notices && !p.notices) CancelNotices(c,owner);
+        if (member==&Profile::notices) {
+            if (p.notices) ResumeNotices(c,owner);
+            else CancelNotices(c,owner);
+        }
         if (member==&Profile::log) {
             EndActivity(c);
             if (!p.log) p.categories=false;
@@ -251,11 +264,11 @@ bool DrawNoticeSettings(const CabbirdUiServiceV1* ui,Context& c,const CommunityV
         if (!p.categories) p.named=false;
         if (member==&Profile::named && !p.named) {
             ++service.epoch;
-            for (auto& item:p.cases) if (item.pending) item.signals.clear();
+            for (auto& item:p.cases) if (!item.sent && (item.pending || item.deferred)) item.signals.clear();
         }
         if (!p.categories) {
             ++service.epoch;
-            for (auto& item:p.cases) if (item.pending) {
+            for (auto& item:p.cases) if (!item.sent && (item.pending || item.deferred)) {
                 item.include=false;
                 item.categories={};
                 item.signals.clear();
@@ -265,6 +278,12 @@ bool DrawNoticeSettings(const CabbirdUiServiceV1* ui,Context& c,const CommunityV
     };
     if (!service.showActivity) {
         if (view.joined) {
+            if (!snapshot.notices && view.deferredCases) {
+                const auto catchUpCount=std::to_string(view.deferredCases);
+                const std::string_view totals[]{catchUpCount};
+                line(c.text.Format("case.resume",
+                    "Resuming includes {0} verified restrictions from the last 30 days under your current settings. Backfills never trigger alerts.",totals));
+            }
             option("case.auto","Report verified restrictions",&Profile::notices);
             option("case.alerts","Community alerts",&Profile::alerts);
         }
@@ -316,7 +335,7 @@ bool DrawNoticeSettings(const CabbirdUiServiceV1* ui,Context& c,const CommunityV
             for (auto n=service.eventPage*limit;n<count && visible.size()<limit;++n)
                 visible.push_back(day.events[count-n-1]);
         }
-        line(it->first+"   "+ActivityMinute(start)+" – "+ActivityMinute(end));
+        line(count ? it->first+"   "+ActivityMinute(start)+" – "+ActivityMinute(end) : it->first);
         if (DailyButton(ui,(service.showModules ? c.text.Text("case.events","Timeline") :
                 c.text.Text("case.modules","By plugin"))+"##module-list",service.showModules))
             service.showModules=!service.showModules;

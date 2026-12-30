@@ -41,7 +41,7 @@ bool PinMapActions(const CabbirdUiServiceV1* ui, Context& c) {
 void DrawMapPage(const CabbirdUiServiceV1* ui, Context& c, bool pinned) {
     if (c.legacyMarkers) {
         DailyLine(ui, StringView(c.text.Text("map.conflict",
-            "Move SpecialKiboMarkers out of the plugins folder, then reload Azur Daily to scan here")));
+            "The standalone scanner has priority. Disable it and reload Azur Daily, or update an older package.")));
         return;
     }
     if (!c.markers.Running()) {

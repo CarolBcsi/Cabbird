@@ -19,7 +19,7 @@
     "draw.cfg.auto-capture": "抽卡后自动补记",
     "draw.status.loading": "正在读取已保存的记录",
     "draw.status.not-ready": "抽卡数据暂不可用",
-    "draw.sync.paused": "游戏的抽卡记录页打开中，已暂停",
+    "draw.sync.paused": "等待游戏或另一个窗口读完抽卡记录",
     "draw.sync.progress": "正在同步{0}：已读 {1} 页，新增 {2} 条",
     "draw.sync.done": "同步完成：新增 {0} 条",
     "draw.sync.no-reply": "同步中断：服务器没有回应",
