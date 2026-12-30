@@ -486,6 +486,7 @@ struct Note {
     int id{};
     std::vector<std::pair<Text,Text>> fields;
     Text image{};
+    bool retained{};
     bool operator==(const Note&) const = default;
 };
 // Stage costs belong to one publisher edition. Numeric keys are those of

@@ -31,6 +31,56 @@
         if (dex && dex->pets.contains(id)) return dex->pets.at(id).name;
         return d.units.contains(id)?d.units.at(id).name:"#"+to_string(id);
     }
+    string VitalAudit(const vitals::Data& d,const lab::Source* dex,const CombatFields& v) const {
+        std::set<int> species;
+        for (auto& [id,_]:d.units) species.insert(id);
+        for (int i=0;i<3;++i) if (auto* site=data.matches->laboratories[i])
+            for (auto& [id,_]:site->pets) species.insert(id);
+        int both=0,only=0,different=0,verified=0,stored=0,old=0,pending=0;
+        std::array<string,3> lists;
+        for (auto id:species) {
+            auto* panel=vitals::Reference(data.panels,id);
+            auto compare=vitals::Compare(id,f.region,d,data.matches->laboratories,panel,CheckedBuild());
+            if (!compare.jp && !compare.dex) continue;
+            int group=-1;
+            if (compare.different || compare.split) {++different;group=0;}
+            else if (!compare.jp || !compare.dex) {++only;group=1;}
+            else ++both;
+            if (panel) {
+                if (compare.current && (compare.matchA || compare.matchB)) {
+                    ++verified;
+                    if (panel!=data.panels.Find(id)) ++stored;
+                } else {
+                    if (!compare.current) ++old;
+                    else ++pending;
+                    if (group<0) group=2;
+                }
+            }
+            if (group<0) continue;
+            auto target=toolbox::Initial(toolbox::potential);
+            target[0]=id;target[1]=v[1];target[2]=v[2];
+            auto label=VitalName(d,dex,id);
+            if (group==1) label+=compare.dex?" · PromiliaDex":" · アズプロ.com";
+            lists[group]+=Choice(DraftURL("iv",target,"judge"),Escape(label),id==v[0]);
+        }
+        auto count=[](const string& text,int n){return text+" "+to_string(n);};
+        auto title=say("版本核对","版本核對","データの照合")+" · "+
+            count(say("模板一致","範本一致","一致"),both)+"　"+count(say("差异","差異","差異"),different)+"　"+
+            count(say("单一来源","單一來源","単独掲載"),only);
+        string out="<details class=\"atlas-skill iv-audit\"><summary>"+title+"</summary><p>"+
+            count(say("国服基础值逐级吻合","國服基礎值逐級吻合","中国版の各レベルと一致"),verified)+" · "+
+            count(say("其中使用核验存档","其中使用核驗存檔","うち確認済みの記録"),stored)+"　"+
+            count(say("已有新版本","已有新版本","新版あり"),old)+"　"+count(say("基础值待核","基礎值待核","基礎値を確認中"),pending)+"</p>";
+        out+="<p class=atlas-meta>"+say(
+            "按奇波编号核对。同站多种语言只算一方。两站模板一致，仅代表基础值和档位系数相同。国服核验另按原站面板逐级比较。切换奇波保留等级并清空当前读数。",
+            "按奇波編號核對。同站多種語言只算一方。兩站範本一致，僅代表基礎值和檔位係數相同。國服核驗另按原站面板逐級比較。切換奇波保留等級並清空目前讀數。",
+            "キボの番号で比較し、同じサイトの翻訳は一つにまとめます。一致は基礎値とランク係数についての判定です。中国版の表示は別途全レベルで照合します。キボを変えるとレベルのみ残ります。")+"</p>";
+        const string groups[]{say("资料有差异","資料有差異","差のある資料"),say("仅一站提供","僅一站提供","単独掲載"),
+            say("面板待复核","面板待複核","再確認中")};
+        for (int i=0;i<3;++i) if (!lists[i].empty())
+            out+="<h4>"+groups[i]+"</h4><nav class=atlas-links>"+lists[i]+"</nav>";
+        return out+"</details>";
+    }
     string VitalEntry(const vitals::Data& d,const lab::Source* dex,const CombatFields& v) const {
         ListByName opts,ranks;
         for (auto& [id,m]:d.units) opts.emplace_back(VitalName(d,dex,id)+" · "+to_string(id),id);
@@ -144,7 +194,7 @@
         auto* dex=PetData(false);
         int id=v[0];
         bool exists=atlas::Find(data.pets,id,f.region)!=nullptr;
-        auto review=vitals::Compare(id,f.region,d,data.matches->laboratories,data.panels.Find(id),CheckedBuild());
+        auto review=vitals::Compare(id,f.region,d,data.matches->laboratories,vitals::Reference(data.panels,id),CheckedBuild());
         bool jp=review.jp,other=review.dex,selected=review.UseOther(v[3]);
         const auto& alt=review.alt;
         const auto& extra=review.extra;
@@ -193,11 +243,12 @@
             out+=LabGrid(LabHead({"Lv. "+to_string(v[1]),"アズプロ.com","PromiliaDex"}),rows);
         } else out+="<p class=atlas-meta>"+say("两站基础模板和九档系数一致。","兩站基礎範本與九檔係數一致。","両サイトの基礎値と 9 段階の係数は一致しています。")+"</p>";
         out+=VitalProfiles(v,d,raw,rates);
+        out+=VitalAudit(d,dex,v);
         out+="<details class=atlas-skill><summary>"+say("计算方法与资料范围","計算方式與資料範圍","計算方法と対象範囲")+"</summary><p>"+
             say("暴击率按档位加算。其他五项用模板值乘成长曲线和档位系数，恰好在两整数正中时取偶数。总评级与对决属性另有口径。反查不改写日报。",
                 "暴擊率按檔位加算。其他五項用範本值乘成長曲線和檔位係數，恰好在兩整數正中時取偶數。總評級與對決屬性另計。反查不會更改日報。",
                 "会心率はランクごとに加算します。ほかの 5 項目は基礎値に成長曲線と係数を掛け、中間値は偶数へ丸めます。総合ランクとキボファイトは別計算です。日報は変更されません。")+"</p>"+
-            "<p class=atlas-meta>アズプロ.com (https://azupuro.com/) · "+to_string(d.units.size())+"　"+say("未提供模板","未提供範本","基礎値未収録")+" · "+to_string(d.pending.size())+"</p>";
+            "<p class=atlas-meta>アズプロ.com · "+to_string(d.units.size())+"　"+say("未提供模板","未提供範本","基礎値未収録")+" · "+to_string(d.pending.size())+"</p>";
         for (int pet:d.pending) {
             if (atlas::Find(data.pets,pet,f.region)) out+=PetAnchor(pet,false)+" ";
             else out+="#"+to_string(pet)+" ";

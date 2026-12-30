@@ -54,6 +54,33 @@ inline Numbers Project(const Numbers& raw,const Numbers& growth) {
         result[i]=int(std::int64_t(raw[i])*growth[i]/((i==Critical || i==Stats-1)?1:10000));
     return result;
 }
+// The checked backup is immutable and never changes the fetch queue, ETags
+// or last-checked times. A newer live edition always supersedes it.
+namespace archive {
+#include "atlas_panel_archive.inc"
+inline constexpr int release=36293921;
+inline const std::map<int,Panel>& Pages() {
+    static const auto pages=[] {
+        std::map<int,Panel> result;
+        for (auto& [id,code]:archived) {
+            auto& value=result[id];
+            value.game={"cn","1.0.0.30",release,evidence::Channel::Public};
+            value.levels.reserve(std::size(dictionary));
+            for (auto& step:dictionary) value.levels.push_back(Project(code,step));
+        }
+        return result;
+    }();
+    return pages;
+}
+} // namespace archive
+
+inline const Panel* Reference(const Collection& book,int id) {
+    const auto* fresh=book.Find(id);
+    if (fresh && fresh->game.resource>=archive::release) return fresh;
+    const auto& pages=archive::Pages();
+    auto it=pages.find(id);
+    return it!=pages.end()?&it->second:fresh;
+}
 inline bool Aligns(const Panel& cn,const Data& d,const Numbers& raw) {
     if (cn.levels.empty() || cn.levels.size()!=d.curve.size()) return false;
     for (std::size_t i=0;i<cn.levels.size();++i) if (Project(raw,d.curve[i])!=cn.levels[i]) return false;

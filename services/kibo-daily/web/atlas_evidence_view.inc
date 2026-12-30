@@ -4,7 +4,9 @@
             game.region=="global"?say("国际服","國際服","グローバル版"):""s;
         auto add=[&](const string& word){ if (!text.empty()) text+=" · "; text+=word; };
         if (game.channel==Ch::Public && game.region.empty()) add(say("公开服","公開服","一般公開版"));
-        if (game.channel==Ch::Test) add(say("测试服","測試服","テスト版"));
+        if (game.channel==Ch::Test) add(say("测试服","測試服","テスト版")+
+            (game.testRound?" CBT"+to_string(game.testRound):""s));
+        if (game.historical) add(say("更新前","更新前","更新前"));
         if (!game.client.empty() && !game.resource)
             add((game.client.front()=='v'?""s:"v"s)+Escape(game.client));
         if (game.resource) add(say("资源","資源","リソース")+" "+to_string(game.resource));
@@ -22,17 +24,24 @@
         return say("主值待核","主值待核","採用値は確認中");
     }
     int CheckedBuild() const {
-        return std::max(data.panels.resource,data.matches?data.matches->cnResource:0);
+        return std::max({vitals::archive::release,data.panels.resource,data.matches?data.matches->cnResource:0});
+    }
+    string PanelSource(int id,const vitals::Panel* panel) const {
+        if (panel!=data.panels.Find(id))
+            return say("核验存档","核驗存檔","確認済みの記録")+" · 2026-12-30";
+        auto it=data.panels.rows.find(id);
+        if (it==data.panels.rows.end() || !it->second.checked) return {};
+        return it->second.retry?say("上次核验","上次核驗","前回の確認値"):say("在线核验","線上核驗","オンライン確認済み");
     }
     string CheckedPanel(int id,int level,bool trial) const {
-        auto* p=data.panels.Find(id);
+        auto* p=vitals::Reference(data.panels,id);
         if (!p || p->levels.empty()) return {};
         const auto high=int(p->levels.size());
         if (level>high && trial) return {};
         const int lv=trial?level:high;
         auto label=say("基础属性","基礎屬性","基礎ステータス")+" · Lv. "+to_string(lv);
         string out="<details class=\"atlas-skill base-codex\""+(trial?""s:" open"s)+"><summary>"+label+" · "+
-            GameLabel(p->game)+"</summary>";
+            GameLabel(p->game)+" · "+PanelSource(id,p)+"</summary>";
         if (p->game.resource<CheckedBuild()) out+="<p class=atlas-meta>"+
             say("已发现较新资源，这份面板待复核。","已發現較新資源，這份面板待複核。","新しいリソースを検出しました。この表は再確認中です。")+"</p>";
         out+="<dl class=iv-baseline>";
@@ -53,7 +62,7 @@
         return out+"</details>";
     }
     string VitalEvidence(const CombatFields& v,const vitals::Data& d,const vitals::Comparison& r,bool selected) const {
-        const auto* panel=data.panels.Find(v[0]);
+        const auto* panel=vitals::Reference(data.panels,v[0]);
         const string jp="アズプロ.com",dex="PromiliaDex";
         bool manual=v[3]!=2,missing=manual && v[3]!=int(selected);
         auto action=manual?say("手动试算","手動試算","手動選択"):
@@ -74,7 +83,7 @@
             "PromiliaDex の言語別データに差があります。同じ提供元として扱います。")+"</p>";
         if (panel) {
             auto agree=r.matchA && r.matchB?say("两套模板","兩套範本","両方の基礎値"):r.matchA?jp:r.matchB?dex:""s;
-            result+="<p class=iv-proof>"+say("星原档案室","星原檔案室","星原档案室")+" · "+GameLabel(panel->game)+" · ";
+            result+="<p class=iv-proof>"+say("星原档案室","星原檔案室","星原档案室")+" · "+GameLabel(panel->game)+" · "+PanelSource(v[0],panel)+" · ";
             if (agree.empty()) result+=say("基础属性未能完整对上，保留差异待核。","基礎屬性未能完整對上，保留差異待核。",
                 "基礎値に完全一致する資料がありません。");
             else result+="Lv. 1–"+to_string(panel->levels.size())+say(" 的七项基础值与"," 的七項基礎值與"," の基礎値 7 項目は ")+agree+

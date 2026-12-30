@@ -609,6 +609,38 @@
         if (lang==1 && it->second[1].empty()) return Ink(it->second[0]);
         return string(it->second[lang]);
     }
+    string HistoryTitle() const {return say("旧版资料","舊版資料","旧版資料");}
+    string HistoryQuick() const {
+        if (!data.matches || !data.matches->archived) return {};
+        string word=say("历史资料","歷史資料","旧データ");
+        auto only=f.q==word;
+        string title=only?say("返回全部资料","返回全部資料","すべての資料へ"):HistoryTitle();
+        auto text=say("现版已收录的条目会自动替换测试版。其余旧记录仅供查找，不能证明现服已实装。",
+            "現版已收錄的條目會自動取代測試版。其餘舊記錄僅供查找，無法證明目前已實裝。",
+            "現行図鑑の項目を優先し、未収録の旧版資料は検索用に残しています。実装を示すものではありません。");
+        auto url=only?SourceAddress():SourceAddress({},{},{},word);
+        return "<div class=history-quick>"+Choice(url,title+" →",false)+"<small>"+text+"</small></div>";
+    }
+    string HistoricalHits() const {
+        if (!data.matches || f.q.empty()) return {};
+        auto needle=readings::SearchText(f.q);
+        std::map<std::size_t,const readings::Link*> found;
+        for (auto& row:data.matches->links) {
+            if (!row.historical || !row.note || row.words.find(needle)==string::npos) continue;
+            auto& previous=found[row.group];
+            if (!previous || ReadingPriority(previous->page->language)>ReadingPriority(row.page->language)) previous=&row;
+        }
+        if (found.empty()) return {};
+        string out="<section class=history-results><h3>"+HistoryTitle()+" · "+to_string(found.size())+"</h3><nav class=atlas-links>";
+        int shown=0;
+        for (auto& [_,row]:found) {
+            if (shown++>=8) break;
+            auto title=Escape(row->note->title)+" · "+GameLabel(FactEdition(*row));
+            out+=Choice(ArticleURL(string(row->site->origin)+row->page->path),title,false);
+        }
+        if (found.size()>8) out+=Choice(SourceAddress({},{},{},f.q),say("查看全部","查看全部","すべて表示")+" →",false);
+        return out+"</nav></section>";
+    }
     string SourceTitle(const readings::Link& link) const {
         if (link.site->key=="ldplayer") if (auto* a=rosters::Find(link.page->path)) return RosterTitle(*a);
         if (link.manual.first!=web::life::Count && LifeBook() && LifeBook()->Find(link.manual))
@@ -729,6 +761,8 @@
             if (row.note && !row.note->image.empty()) media=Photo(row.note->image,52);
             else if (row.object && row.object->book=="kibo" && !detail.empty()) media=Portrait(f,row.object->id,48,true);
             out+="<li><div class=source-kicker>"+Choice(SourceAddress(f.site,topic,f.original,f.q),Label(topic),false);
+            if (row.historical)
+                out+="<span class=historical-note>"+HistoryTitle()+" · "+GameLabel(FactEdition(row))+"</span>";
             if (row.page->day) out+="<time>"+DayLabel(row.page->day)+"</time>";
             out+="</div><div class=source-body>"+media+"<div><strong>"+
                 Choice(detail.empty() || (row.note && !row.note->fields.empty())?ArticleURL(source):detail,title,false)+"</strong><div class=source-by>";
@@ -746,5 +780,5 @@
 #include "atlas_document.inc"
     string SourceRoom() const {
         if (!f.reference.empty()) return DocumentPage();
-        return "<div class=reading-room>"+SourceDigest()+SourceFilters()+SourceResults()+"</div>";
+        return "<div class=reading-room>"+SourceDigest()+SourceFilters()+HistoryQuick()+SourceResults()+"</div>";
     }

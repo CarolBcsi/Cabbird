@@ -51,9 +51,26 @@ inline std::shared_ptr<const Panel> Read(int id,View html) try {
             int i=int(it-labels.begin());
             if (!found.insert(i).second || row.at("isRatio")!=(i==Critical || i==Stats-1)) return {};
             const auto& values=row.at("values");
-            if (!values.is_array() || (values.size()!=p->levels.size() && values.size()!=1)) return {};
+            if (!values.is_array()) return {};
+            // Some pages omit just the last entry where two levels coincide.
+            // Accept that cell only if the rendered max-level card independently
+            // states the same integer. Never fill a gap by extrapolating.
+            if (values.size()!=p->levels.size() && values.size()!=1) {
+                if (values.size()+1!=p->levels.size() || i>2 ||
+                    !values.back().is_number_integer() || values.back()<1 || values.back()>9999999) return {};
+                auto maximum=std::to_string(p->levels.size());
+                auto card=html.find("aria-label=\"奇波基础等级属性\"");
+                if (card==View::npos) return {};
+                auto bodyEnd=html.find("</dl>",card);
+                if (bodyEnd==View::npos || bodyEnd-card>4096) return {};
+                auto heading=html.substr(card,bodyEnd-card);
+                auto finalValue=std::to_string(values.back().get<int>());
+                for (int n=int(finalValue.size())-3;n>0;n-=3) finalValue.insert(n,",");
+                if (heading.find("max=\""+maximum+"\" value=\""+maximum+"\"")==View::npos ||
+                    heading.find("<dt>"+name+"</dt><dd>"+finalValue+"</dd>")==View::npos) return {};
+            }
             for (std::size_t n=0;n<p->levels.size();++n) {
-                auto& v=values[values.size()==1?0:n];
+                auto& v=values[std::min(n,values.size()-1)];
                 if (!v.is_number_integer() || v<0 || v>9999999) return {};
                 p->levels[n][i]=v.get<int>();
             }
@@ -83,7 +100,7 @@ inline Target Next(const sources::Matches& m,const Collection& set,Time now) {
     auto* roster=Index(m.sources);
     Target selected{};
     if (!roster || now<set.pause || !m.assessment) return selected;
-    int newest=std::max(set.resource,roster->game.resource);
+    int newest=std::max({set.resource,roster->game.resource,archive::release});
     for (const auto& page:roster->pages) {
         int id=PetId(page.path);
         if (!id) continue;
@@ -107,8 +124,9 @@ inline bool Accept(Collection& set,int id,const sources::Response& r,Time now) {
     dst.attempted=now;
     if (r.code==200) {
         auto data=Read(id,r.body);
-        if (data && (!dst.panel || (evidence::Retain(dst.panel->game,data->game) &&
-            data->levels.size()>=dst.panel->levels.size()))) {
+        const auto* known=Reference(set,id);
+        if (data && (!known || (evidence::Retain(known->game,data->game) &&
+            data->levels.size()>=known->levels.size()))) {
             set.resource=std::max(set.resource,data->game.resource);
             dst={std::move(data),sources::Header(r.etag)?r.etag:Text{},sources::Header(r.modified)?r.modified:Text{},now,now,0};
             return true;

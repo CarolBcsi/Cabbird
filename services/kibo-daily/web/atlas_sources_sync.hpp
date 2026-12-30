@@ -31,6 +31,29 @@ inline void Difference(const Edition& old,Edition& next) {
     }
     next.removed+=static_cast<int>(old.pages.end()-before);
 }
+// Ordinary directories can carry different game editions on different
+// rows. Preserve a proven newer card, but let unrelated cards advance.
+// Structured multi-row calculators remain atomic at the dataset level.
+inline void RetainCards(const Edition& old,Edition& next) {
+    if (old.notes.empty() || next.notes.empty() || old.assessment || old.laboratory ||
+        old.release || !old.training.routes.empty()) return;
+    for (auto& page:next.pages) {
+        auto a=old.notes.find(page.path);
+        auto b=next.notes.find(page.path);
+        if (a==old.notes.end() || b==next.notes.end() || a->second.id!=b->second.id) continue;
+        auto before=evidence::Marked(a->second.fields);
+        if (before==evidence::Edition{}) continue;
+        auto after=evidence::Marked(b->second.fields);
+        if (evidence::Retain(before,after)) continue;
+        auto previous=std::lower_bound(old.pages.begin(),old.pages.end(),page.path,
+            [](auto& p,View path){return p.path<path;});
+        if (previous==old.pages.end() || previous->path!=page.path || previous->topic!=page.topic ||
+            previous->language!=page.language) continue;
+        page.day=previous->day;
+        b->second=a->second;
+        b->second.retained=true;
+    }
+}
 inline bool Apply(const Feed& feed,Status& status,const Response& reply,std::int64_t now) {
     status.attempted=now;
     auto fail=[&] {
@@ -52,6 +75,7 @@ inline bool Apply(const Feed& feed,Status& status,const Response& reply,std::int
                 if (next->notes.empty() || next->notes.begin()->second.fields.size()*5<before.size()*4) return fail();
             }
             if (!evidence::Retain(status.edition->game,next->game)) return fail();
+            RetainCards(*status.edition,*next);
             Difference(*status.edition,*next);
             if (!next->revisions && status.edition->game!=next->game) ++next->revisions;
             if (status.edition->assessment) {
@@ -110,6 +134,7 @@ inline Json Save(const Feed& feed,const Status& status) {
             if (feed.kind==Kind::Map) pages.push_back(Json::array({page.path,page.day}));
             else {
                 const auto& note=ed.notes.at(page.path);
+                if (note.retained) doc["retained"].push_back(page.path);
                 auto values=Json::array({page.path,page.day,note.title,note.id,note.fields});
                 if (!note.image.empty()) values.push_back(note.image);
                 pages.push_back(std::move(values));
@@ -162,6 +187,17 @@ inline bool Restore(const Feed& feed,Status& status,const Json& doc,std::int64_t
                     ed->notes.emplace(page.path,std::move(note));
                 }
                 ed->pages.push_back(std::move(page));
+            }
+            if (doc.contains("retained")) {
+                const auto& kept=doc.at("retained");
+                if (!kept.is_array() || kept.size()>ed->notes.size()) return false;
+                for (auto& path:kept) {
+                    if (!path.is_string()) return false;
+                    auto it=ed->notes.find(path.get_ref<const Text&>());
+                    if (it==ed->notes.end() || it->second.retained ||
+                        evidence::Marked(it->second.fields)==evidence::Edition{}) return false;
+                    it->second.retained=true;
+                }
             }
             if (Curriculum(feed)) {
                 const auto& items=doc.at("materials");

@@ -37,6 +37,8 @@ struct Link {
     int material{};
     life::Key manual{life::Count,0};
     const evidence::Edition* game{};
+    std::size_t feed{};
+    bool historical{};
 };
 using Entity=std::pair<View,int>;
 struct Matches {
@@ -66,7 +68,9 @@ struct Matches {
     std::map<Text,std::set<int>,std::less<>> factorNames;
     std::map<std::pair<View,Text>,int> traditional;
     std::map<std::pair<View,int>,std::vector<const Link*>> labReferences;
-    std::size_t groups{};
+    std::map<std::uint64_t,const Object*> replaced;
+    std::map<int,const Object*> currentMaterial;
+    std::size_t groups{},archived{};
 
     Matches()=default;
     Matches(const Matches&)=delete;
@@ -423,6 +427,7 @@ inline void CourseLinks(Matches& result) {
         for (auto name:result.translated.at(link.material)) if (!name.empty()) link.words+=" "+SearchText(name);
     }
 }
+#include "atlas_current.inc"
 #include "atlas_roster_index.inc"
 // Use column semantics, not a global fuzzy match. A name on two different
 // species (e.g. the prologue variant) never chooses an arbitrary record.
@@ -638,7 +643,7 @@ inline void Connect(Directory& d) {
                 for (const auto& vol:d.lifeGuide)
                     if (auto* rec=vol?vol->Find(key):nullptr) text+=" "+SearchText(rec->name);
             }
-            result->links.push_back({site,&page,obj,note,std::move(text),0,0,key,meta.game});
+            result->links.push_back({site,&page,obj,note,std::move(text),0,0,key,meta.game,i});
         }
     }
     std::stable_sort(result->links.begin(),result->links.end(),[](const auto& a,const auto& b){
@@ -658,6 +663,7 @@ inline void Connect(Directory& d) {
         }
     }
     CourseLinks(*result);
+    SelectCurrent(d,*result);
     std::map<int,std::size_t> materialGroups;
     using LabelKey=std::array<View,3>;
     std::map<LabelKey,std::size_t> published;
@@ -673,9 +679,20 @@ inline void Connect(Directory& d) {
         if (!seen.insert({key[0],key[1],key[2],link.site->key}).second) ambiguous.insert(key);
     }
     std::map<std::pair<View,View>,std::size_t> articleGroups;
+    std::map<std::tuple<View,View,View>,std::size_t> history;
+    std::map<std::size_t,Text> archiveNames;
     std::map<const Object*,std::size_t> entityGroups;
     for (unsigned n=0;n<result->links.size();++n) {
         auto& link=result->links[n];
+        if (link.historical) {
+            View lang;
+            auto slug=Subject(*link.site,link.page->path,lang);
+            auto [it,added]=history.emplace(std::tuple{link.site->key,link.page->topic,slug},result->groups);
+            if (added) ++result->groups;
+            link.group=it->second;
+            if (link.note) archiveNames[link.group]+=" "+SearchText(link.note->title);
+            continue;
+        }
         if (auto* obj=link.object) {
             result->objects.at({obj->book,obj->id}).articles.push_back(n);
             auto [it,added]=entityGroups.emplace(obj,result->groups);
@@ -718,6 +735,8 @@ inline void Connect(Directory& d) {
         auto [it,added]=result->glossary.emplace(key,&link);
         if (!added && it->second && it->second->group!=link.group) it->second=nullptr;
     }
+    for (auto& link:result->links) if (link.historical)
+        link.words+=archiveNames[link.group];
     for (auto& [_,obj]:result->objects) {
         obj.search=std::to_string(obj.id);
         for (const auto& name:obj.name) if (!name.empty()) obj.search+=" "+SearchText(name);

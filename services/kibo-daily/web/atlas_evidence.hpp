@@ -22,6 +22,8 @@ struct Edition {
     Text region,client;
     int resource{};
     Channel channel{};
+    int testRound{};
+    bool historical{};
     bool operator==(const Edition&) const = default;
 };
 using Version=std::array<int,4>;
@@ -41,8 +43,46 @@ inline std::optional<Version> Parse(View v) {
     }
     return {};
 }
+// Only read explicit edition tags. A wiki's own "beta" badge, a patch
+// article's publication date or a media path cannot establish the game build.
+inline Edition Mark(View tag,const Edition& fallback={}) {
+    auto test=[&](int n){return Edition{{},{},0,Channel::Test,n};};
+    constexpr std::array<std::array<View,6>,4> tests{{
+        {"CBT1","一测","一測","1차 테스트","第1回CBT","CBT 1"},
+        {"CBT2","二测","二測","2차 테스트","第2回CBT","CBT 2"},
+        {"CBT3","三测","三測","3차 테스트","第3回CBT","CBT 3"},
+        {"CBT4","四测","四測","4차 테스트","第4回CBT","CBT 4"}
+    }};
+    for (int i=0;i<int(tests.size());++i)
+        if (std::find(tests[i].begin(),tests[i].end(),tag)!=tests[i].end()) return test(i+1);
+    for (View label:{"CBT","测试服","測試服","テスト版","Test Server","Closed Beta","封闭测试","封閉測試"})
+        if (label==tag) return test(0);
+    for (View label:{"国服公测","国服正式服","國服公測","國服正式服"})
+        if (label==tag) return {"cn",{},0,Channel::Public};
+    for (View prefix:{"日本版 / APAC ","日本版 ","日服 ","国服 ","國服 ","APAC ","Global "}) {
+        if (!tag.starts_with(prefix)) continue;
+        auto rest=tag.substr(prefix.size());
+        auto token=rest.substr(0,rest.find(' '));
+        if (!Parse(token)) break;
+        auto region=prefix.starts_with("日")?"jp":prefix=="APAC "?"":prefix=="Global "?"global":"cn";
+        auto suffix=rest.substr(token.size());
+        if (suffix.find("CBT")!=View::npos || suffix.find("Closed Beta")!=View::npos ||
+            suffix.find("测试服")!=View::npos || suffix.find("測試服")!=View::npos || suffix.find("テスト版")!=View::npos)
+            return {region,Text(token),0,Channel::Test};
+        bool historical=suffix.find("Pre-patch")!=View::npos || suffix.find("旧版")!=View::npos ||
+            suffix.find("舊版")!=View::npos || suffix.find("更新前")!=View::npos;
+        return {region,Text(token),0,Channel::Unknown,0,historical};
+    }
+    return fallback;
+}
+template<class Fields>
+inline Edition Marked(const Fields& fields,const Edition& base={}) {
+    for (auto& [k,tag]:fields) if (k=="archiveVersion") return Mark(tag,base);
+    return base;
+}
 inline bool Valid(const Edition& e) {
-    return (e.region.empty() || e.region=="cn" || e.region=="jp" || e.region=="global") &&
+    return (!e.testRound || (e.testRound>0 && e.testRound<=99 && e.channel==Channel::Test)) &&
+        (e.region.empty() || e.region=="cn" || e.region=="jp" || e.region=="global") &&
         (!e.resource || !e.region.empty()) && e.resource>=0 && e.resource<=999999999 &&
         (e.client.empty() || Parse(e.client)) &&
         (e.channel==Channel::Unknown || e.channel==Channel::Public || e.channel==Channel::Test);
@@ -50,7 +90,9 @@ inline bool Valid(const Edition& e) {
 // A resource number and a baseline client version are separate clocks.
 // For a shared resource use that build, otherwise compare two client versions.
 inline bool Earlier(const Edition& a,const Edition& b) {
-    if (a.region.empty() || a.region!=b.region || a.channel!=b.channel) return false;
+    if (a.region!=b.region || a.channel!=b.channel) return false;
+    if (a.channel==Channel::Test && a.testRound && b.testRound) return a.testRound<b.testRound;
+    if (a.region.empty()) return false;
     if (a.resource && b.resource) return a.resource<b.resource;
     if (a.resource || b.resource) return false;
     auto x=Parse(a.client),y=Parse(b.client);
@@ -59,6 +101,8 @@ inline bool Earlier(const Edition& a,const Edition& b) {
 inline bool Retain(const Edition& old,const Edition& next) {
     if (!Valid(next) || (!old.region.empty() && old.region!=next.region)) return false;
     if (old.channel!=Channel::Test && next.channel==Channel::Test) return false;
+    if (!old.historical && next.historical && old.channel!=Channel::Test) return false;
+    if (old.channel==Channel::Test && next.channel==Channel::Test && old.testRound>next.testRound) return false;
     if (old.channel==Channel::Public && next.channel!=Channel::Public) return false;
     if (old.channel==Channel::Test && next.channel==Channel::Public) return true;
     if ((old.resource && next.resource<old.resource) || (!old.client.empty() && next.client.empty())) return false;
@@ -96,6 +140,7 @@ inline Choice Select(View region,const std::vector<Observation>& all) {
         pool.swap(next);
     };
     keep(Reason::Public,[](auto& a){return a.edition.channel!=Ch::Test;});
+    keep(Reason::Newer,[](auto& a){return !a.edition.historical;});
     keep(Reason::Regional,[&](auto& a){return a.edition.region==region;});
     // In the absence of local data only offer a reference. Other servers
     // cannot outvote a local value or establish a current local revision.
@@ -110,7 +155,7 @@ inline Choice Select(View region,const std::vector<Observation>& all) {
         byFamily[p->family].insert(p->value);
         if (!p->edition.region.empty()) realms.insert(p->edition.region);
     }
-    bool reference=pool.front()->edition.channel==Ch::Test || realms.size()!=1 || *realms.begin()!=region;
+    bool reference=pool.front()->edition.channel==Ch::Test || pool.front()->edition.historical || realms.size()!=1 || *realms.begin()!=region;
     if (!different(pool)) {
         if (!conflicts) decisive=multiple?Reason::Agreed:Reason::Only;
         return {pool.front()->value,decisive,reference};

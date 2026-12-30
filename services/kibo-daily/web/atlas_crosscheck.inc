@@ -1,26 +1,7 @@
     using GameEdition=web::evidence::Edition;
     static GameEdition FactEdition(const readings::Link& row) {
         auto g=row.game?*row.game:GameEdition{};
-        if (!row.note) return g;
-        for (auto& [key,stamp]:row.note->fields) {
-            if (key!="archiveVersion") continue;
-            // A wiki in beta is not evidence of a game test. Match the
-            // project's explicit test-server labels, never a picture URL.
-            if (readings::One(stamp,{"CBT","CBT1","CBT2","CBT3","CBT4","一测","二测","三测","四测",
-                    "一測","二測","三測","四測","测试服","測試服","1차 테스트","2차 테스트","3차 테스트",
-                    "4차 테스트","テスト版","第2回CBT","第3回CBT","Test Server","Closed Beta"}))
-                return {{},{},0,web::evidence::Channel::Test};
-            if (readings::One(stamp,{"国服公测","国服正式服","國服公測","國服正式服"}))
-                return {"cn",{},0,web::evidence::Channel::Public};
-            auto v=string_view(stamp);
-            for (string_view prefix:{"日本版 ","日本版 / APAC ","日服 ","国服 ","國服 "}) {
-                if (!v.starts_with(prefix)) continue;
-                auto token=v.substr(prefix.size());token=token.substr(0,token.find(' '));
-                if (web::evidence::Parse(token))
-                    return {prefix.starts_with("日")?"jp":"cn",string(token),0,web::evidence::Channel::Unknown};
-            }
-        }
-        return g;
+        return row.note?web::evidence::Marked(row.note->fields,g):g;
     }
     static bool NumericFact(string_view key,string_view value) {
         if (key=="dex") return !value.empty() && value.size()<=4 && value.front()>='0' && value.front()<='9' &&
@@ -153,7 +134,9 @@
                 if (ranks.at({row.site->key,key})!=ReadingPriority(row.page->language) && !NumericFact(field,display)) continue;
                 auto game=FactEdition(row);
                 // Keep the original test-round label with the scoped figures.
-                record(field,display,row.site->key,row.site->name,game);
+                auto publisher=string(row.site->name);
+                if (row.note->retained) publisher+=" · "+say("沿用上次核验","沿用上次核驗","前回の確認値");
+                record(field,display,row.site->key,publisher,game);
             }
         }
         if (lines.empty()) return {};

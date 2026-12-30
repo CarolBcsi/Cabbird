@@ -23,7 +23,7 @@
             out+=BookRows(topic);
         for (auto book:{"stage","food","reading","trade","ranch","blessing","farm","work","study"}) out+=Journeys(book);
         out+=Badges()+Tutorials()+Foes()+Vehicles()+LifeGuide()+SearchPlans()+ReadRoom(true);
-        if (!query.empty()) out+=SourceEntry();
+        if (!query.empty()) out+=HistoricalHits()+SourceEntry();
         return out.empty() ? Empty() : out;
     }
     string ReturnPath() const {

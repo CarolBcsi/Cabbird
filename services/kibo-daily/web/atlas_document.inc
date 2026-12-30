@@ -1,9 +1,7 @@
     // The address comes only from the current reference list. Readers pass
     // a public lookup number, never a network destination or an open redirect.
     static std::uint64_t ArticleNumber(string_view url) {
-        std::uint64_t n=14695981039346656037ull;
-        for (unsigned char c:url) n=(n^c)*1099511628211ull;
-        return n;
+        return readings::ReferenceNumber(url);
     }
     string ArticleURL(string_view address) const {
         auto next=f;
@@ -130,7 +128,7 @@
     // Follow names only within the same chapter and edition. If an old
     // reference has no current match, leave its own facts visible.
     void ArticleTarget(const readings::Link& source,Filter& target) const {
-        if (!source.note || source.object) return;
+        if (!source.note || source.object || source.historical) return;
         auto site=source.site->key;
         auto name=string_view(source.note->title);
         auto topic=source.page->topic;
@@ -187,6 +185,28 @@
         }
     }
     string DocumentPage() const {
+        // Bookmarked test records resolve inside this guide. Never forward
+        // a test figure or a publisher's article into the current page.
+        if (data.matches) {
+            std::uint64_t id{};
+            auto end=f.reference.data()+f.reference.size();
+            auto parsed=std::from_chars(f.reference.data(),end,id);
+            auto it=data.matches->replaced.find(id);
+            if (parsed.ec==std::errc{} && parsed.ptr==end && it!=data.matches->replaced.end() && it->second) {
+                auto& obj=*it->second;
+                auto target=f;
+                target.book=string(obj.book);
+                target.entry=obj.id;target.atlasPick=0;target.page=1;
+                target.reference.clear();target.collection.clear();target.within.clear();target.q.clear();
+                target.site.clear();target.topic.clear();target.original.clear();
+                auto uri=LocalTarget(obj);
+                auto message=say("这个旧条目已有现版图鉴。","這個舊條目已有現版圖鑑。","この旧版項目は現行図鑑に統合されました。");
+                auto title=Escape(obj.Name(lang))+" · #"+to_string(obj.id);
+                auto header="<div class=history-quick><small>"+message+"</small>";
+                if (uri.empty()) return header+Choice(SourceAddress({},{},{},to_string(obj.id)),title,false)+"</div>";
+                return header+Choice(uri,title+" →",false)+"</div>"+AtlasView(target,data).Content();
+            }
+        }
         auto d=SelectArticle();
         if (d.url.empty()) return Empty()+SourceEntry();
         const auto topic=d.source ? d.source->page->topic : string_view{};
@@ -311,6 +331,10 @@
         d.group=group;
         string out="<header class=reading-document><p class=atlas-meta>"+Credit(d.credit);
         if (d.source && d.source->page->day) out+=" · "+DayLabel(d.source->page->day);
+        if (d.source && d.source->historical) out+=" · <strong class=historical-note>"+HistoryTitle()+" · "+
+            say("现版未核实","現版未核實","現行版では未確認")+"</strong>";
+        if (d.source && d.source->note && d.source->note->retained)
+            out+=" · "+say("沿用上次核验","沿用上次核驗","前回の確認値");
         if (d.source)
             if (auto version=GameLabel(FactEdition(*d.source));!version.empty()) out+=" · "+version;
         auto lead=pulls ? say(

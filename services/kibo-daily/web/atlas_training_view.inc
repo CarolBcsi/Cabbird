@@ -85,7 +85,12 @@
                     if (gap) ++missing;
                     auto& label=curriculum.items.at(id);
                     string title=Escape(label);
-                    if (auto found=index.materials.find(id);found!=index.materials.end()) {
+                    auto live=index.currentMaterial.find(id);
+                    if (live!=index.currentMaterial.end()) {
+                        auto& obj=*live->second;
+                        auto name=Escape(obj.Name(lang));
+                        title=Choice(LocalTarget(obj),(name.empty()?title:name)+" →",false);
+                    } else if (auto found=index.materials.find(id);found!=index.materials.end()) {
                         auto& link=*found->second;
                         title=SourceTitle(link);
                         title=Choice(ArticleURL(string(link.site->origin)+link.page->path),title+" →",false);

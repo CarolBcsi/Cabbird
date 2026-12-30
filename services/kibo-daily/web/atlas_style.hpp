@@ -2429,6 +2429,18 @@ R"atlas(
 #post .source-facts .fact-result{font-weight:580;font-size:.83em;margin-inline:.65em}
 #post .source-facts .fact-result.other{color:var(--efu-secondtext)}
 @media(prefers-reduced-motion:no-preference){#post .base-codex[open] .iv-baseline>div{animation:gradeRead .44s var(--ease) both}#post .base-codex[open] .iv-baseline>div:nth-child(even){animation-delay:.06s}#post .base-codex[open] .iv-baseline>div:nth-child(3n){animation-delay:.12s}}
+)atlas"
+R"atlas(
+#post .history-quick{display:flex;align-items:baseline;flex-wrap:wrap;gap:.4em 1em;margin:1em 0 1.6em;padding:.7em 0;border-block:1px solid color-mix(in srgb,currentColor 12%,transparent);line-height:1.75}
+#post .history-quick small{flex:1 1 24em;color:var(--efu-secondtext)}
+#post .history-quick a{font-weight:600;white-space:normal;overflow-wrap:anywhere}
+#post .source-kicker .historical-note,#post .historical-note{font-weight:550;color:var(--efu-secondtext);font-size:.94em;letter-spacing:.045em}
+#post .history-results{margin-block:1.5em}
+#post .iv-audit h4{margin:.9em 0 .35em}
+#post .iv-audit .atlas-links{gap:.4em .8em;max-height:26em;overflow:auto;scrollbar-width:thin;padding:.2em}
+#post .iv-audit .atlas-links a{overflow-wrap:anywhere}
+#post .iv-audit>summary{white-space:normal;line-height:1.8;overflow-wrap:anywhere}
+@media(prefers-reduced-motion:no-preference){#post .iv-audit[open]>:not(summary),#post .history-quick a{animation:gradeRead .38s var(--ease) both}}
 )atlas";
 
 } // namespace kibo::web
