@@ -95,16 +95,65 @@
 #include "atlas_marks_view.inc"
 #include "atlas_routine_view.inc"
 #include "atlas_station_view.inc"
+#include "atlas_vitals_view.inc"
+    // Carry only the public species and applicable goal across tab changes.
+    // A work roster, observation or personal inventory never becomes a link.
+    string CompanionTab(string_view dest) const {
+        auto& mode=f.plan.mode;
+        const auto& curr=f.plan.values;
+        auto blank=[&](){return dest=="hatch"?EggPlannerURL():ToolAddress(dest);};
+        int pet=mode=="staff" && !f.plan.staff?curr[2]:
+            (mode=="iv" || mode=="breed" || mode=="grow" || mode=="mount" || mode=="hatch")?curr[0]:0;
+        if (!pet || !station::Species(pet) || dest==mode) return blank();
+        if (dest=="staff") return StaffBranch(0,pet);
+        if (dest=="iv") {
+            if (!VitalAvailable(pet)) return blank();
+            auto v=toolbox::Initial(toolbox::potential);
+            v[0]=pet;
+            if (mode=="grow") {
+                v[1]=v[2]=std::clamp(curr[2],1,int(data.matches->assessment->curve.size()));
+                std::fill(v.begin()+10,v.begin()+16,curr[8]);
+            }
+            return DraftURL(dest,v,"iv");
+        }
+        if (dest=="hatch") {
+            auto& entry=data.library.game[Japanese()][library::Egg];
+            if (entry && entry->hatch) {
+                int found=0;
+                for (auto& [egg,rule]:entry->hatch->eggs) for (auto& [pool,weights]:rule.groups)
+                    for (auto [id,n]:weights) if (id==pet && n>0) {
+                        if (mode=="breed" && curr[1]==egg) return EggPlannerURL(egg,pet);
+                        found=id;
+                    }
+                if (found) return EggPlannerURL(0,pet);
+            }
+            return blank();
+        }
+        bool breeding=dest=="breed";
+        auto* ref=PetData(breeding);
+        if (!ref || !ref->pets.contains(pet)) return blank();
+        if (!breeding && mode=="iv") {
+            auto v=toolbox::Initial(toolbox::growth);
+            v[0]=pet;v[2]=std::min(int(ref->levels.size()),curr[2]);v[1]=std::min(v[2],curr[1]);
+            return DraftURL(dest,v);
+        }
+        if (breeding && mode=="hatch" && curr[1] && ref->eggs.contains(curr[1])) {
+            auto& candidates=ref->eggs.at(curr[1]).pets;
+            if (std::find(candidates.begin(),candidates.end(),pet)!=candidates.end()) return PetStudyURL(pet,true,curr[1]);
+        }
+        return PetStudyURL(pet,breeding);
+    }
     string ToolNav() const {
         return "<nav class=\"atlas-links tool-nav\">"+
             Choice(ToolAddress("routine"),RoutineTitle(),f.plan.mode=="routine")+
-            Choice(ToolAddress("staff"),StaffTitle(),f.plan.mode=="staff")+
+            Choice(CompanionTab("staff"),StaffTitle(),f.plan.mode=="staff")+
+            Choice(CompanionTab("iv"),VitalTitle(),f.plan.mode=="iv")+
             Choice(ToolAddress(),say("观测预算","觀測預算","観測の計画"),f.plan.mode=="pull")+
-            Choice(EggPlannerURL(),say("孵化试算","孵化試算","孵化の試算"),f.plan.mode=="hatch")+
+            Choice(CompanionTab("hatch"),say("孵化试算","孵化試算","孵化の試算"),f.plan.mode=="hatch")+
             Choice(ToolAddress("catch"),CatchName(),f.plan.mode=="catch")+
             Choice(ToolAddress("rates"),RatesName(),f.plan.mode=="rates")+
-            Choice(ToolAddress("grow"),GrowTitle(),f.plan.mode=="grow")+
-            Choice(ToolAddress("breed"),BreedTitle(),f.plan.mode=="breed")+
+            Choice(CompanionTab("grow"),GrowTitle(),f.plan.mode=="grow")+
+            Choice(CompanionTab("breed"),BreedTitle(),f.plan.mode=="breed")+
             Choice(ToolAddress("elements"),ElementTitle(),f.plan.mode=="elements")+
             Choice(ToolAddress("squad"),SquadName(),f.plan.mode=="squad")+
             Choice(ToolAddress("train"),TrainName(),f.plan.mode=="train")+
@@ -120,6 +169,7 @@
     string Tools() const {
         if (f.plan.mode=="routine") return ToolNav()+RoutineDesk();
         if (f.plan.mode=="staff") return ToolNav()+StationDesk();
+        if (f.plan.mode=="iv") return ToolNav()+VitalDesk();
         if (f.plan.mode=="grow") return ToolNav()+GrowthDesk();
         if (f.plan.mode=="breed") return ToolNav()+BreedingDesk();
         if (f.plan.mode=="catch") return ToolNav()+CatchPlanner();

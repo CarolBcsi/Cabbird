@@ -445,9 +445,9 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
         if (f.plan.calculated) for (std::size_t i=0;i<inputs.size();++i) {
             if (i && (f.plan.mode=="squad" || f.plan.mode=="duel" || f.plan.mode=="mount" || f.plan.mode=="sell" || f.plan.mode=="make" || f.plan.mode=="tech" ||
                       f.plan.mode=="catch" || f.plan.mode=="rates" || f.plan.mode=="grow" || f.plan.mode=="breed" ||
-                      f.plan.mode=="elements" || f.plan.mode=="routine" || f.plan.mode=="staff") &&
+                      f.plan.mode=="elements" || f.plan.mode=="routine" || f.plan.mode=="staff" || f.plan.mode=="iv") &&
                 inputs[i].initial==f.plan.values[i]) continue;
-            url+="&amp;"s+inputs[i].key+"="+to_string(f.plan.values[i]);
+            url+="&amp;"s+inputs[i].key+"="+web::planner::Display(inputs[i],f.plan.values[i]);
         }
         if (f.plan.mode=="hatch" || f.plan.mode=="sell" || f.plan.mode=="train" || f.plan.mode=="make" || f.plan.mode=="tech") for (auto [id,count]:f.plan.stock)
             url+="&amp;bag"+to_string(id)+"="+to_string(count);
@@ -502,7 +502,7 @@ string GuideToolUrl(const Filter& f,string_view calc) {
     dest.book="tools";dest.plan={};dest.plan.mode=calc;
     dest.q.clear();dest.page=1;dest.reference.clear();dest.entry=dest.atlasPick=0;dest.collection.clear();
     auto href=AtlasUrl(dest,"tools",0,true);
-    if (calc=="routine" || calc=="staff") href.replace(href.rfind('#')+1,string::npos,calc);
+    if (calc=="routine" || calc=="staff" || calc=="iv") href.replace(href.rfind('#')+1,string::npos,calc);
     return href;
 }
 

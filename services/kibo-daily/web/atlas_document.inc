@@ -322,6 +322,7 @@
                 return out+"</p></header>"+AtlasView(detail,data).RatesPlanner(part);
             }
         if (d.source) {
+            if (d.source->site->key=="azupuro" && d.source->page->path=="iv/") return out+"</p></header>"+VitalDesk();
             if (d.source->site->key=="ale" && d.source->page->path==station::Page) return out+"</p></header>"+StationDesk();
             int plan=web::routine::Index(d.source->site->key,d.source->page->path);
             if (plan>=0) return out+"</p></header>"+RoutineDesk(plan);

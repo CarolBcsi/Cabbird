@@ -427,6 +427,20 @@ class Index {
                 (catalog?14u:4u)*1024*1024,true,state.edition?state.etag:std::string{},
                 state.edition?state.modified:std::string{});
             if (stop.stop_requested()) return {};
+            if (sources::VitalTool(feed) && reply.code==200 && reply.body.find("<title>Just a moment")==std::string::npos) {
+                auto target=sources::notes::assessment::Asset(reply.body);
+                if (target.empty()) reply.code=422;
+                else {
+                    std::unique_lock delay(pace);
+                    wake.wait_until(delay,stop,allowed,[]{return false;});
+                    if (stop.stop_requested()) return {};
+                    auto asset=Request(target.c_str(),8000,1024*1024);
+                    if (stop.stop_requested()) return {};
+                    allowed=Slow::now()+std::chrono::milliseconds{1800};
+                    if (asset.code==200) reply.body=sources::notes::assessment::Extract(reply.body,asset.body);
+                    else reply.code=asset.code==304?422:asset.code;
+                }
+            }
             auto* prior=state.edition.get();
             if (!sources::Apply(feed,state,reply,Clock::to_time_t(Clock::now()))) {
                 ++failed;

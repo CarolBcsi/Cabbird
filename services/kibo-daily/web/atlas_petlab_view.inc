@@ -23,7 +23,7 @@
         return DraftURL(breeding?"breed":"grow",v,gene?"gene":egg?"shell":"estimate");
     }
     string PetTools(int id) const {
-        string out;
+        string out=VitalJump(id);
         if (auto s=PetData(false);s && s->pets.contains(id))
             out+=Choice(PetStudyURL(id,false),GrowTitle(),false);
         if (auto s=PetData(true);s && s->pets.contains(id))
@@ -62,7 +62,7 @@
             text+=Choice(PetStudyURL(pet.id,!breeding),breeding?GrowTitle():BreedTitle(),false);
         auto wild=TopicFilter(f,3),hatch=TopicFilter(f,-5);
         wild.species=hatch.species=pet.id;
-        return text+Choice(Url(wild,"view"),say("野外日报","野外日報","フィールド日報"),false)+
+        return text+VitalJump(pet.id)+Choice(Url(wild,"view"),say("野外日报","野外日報","フィールド日報"),false)+
             Choice(Url(hatch,"view"),say("孵化实测","孵化實測","孵化集計"),false)+"</nav></div></header>";
     }
     static string LabGrid(const string& head,const string& rows) {

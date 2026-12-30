@@ -53,6 +53,7 @@ struct Matches {
     routine::Book agenda;
     const Training* study{};
     std::array<const petlab::Source*,6> laboratories{};
+    const vitals::Data* assessment{};
     std::array<const Edition*,std::size(odds::topics)> releases{};
     std::map<Entity,std::map<std::pair<int,int>,View>> rateRefs;
     std::map<int,const Link*> classes,materials;
@@ -487,6 +488,7 @@ inline void Connect(Directory& d) {
         auto& entry=result->sources.parts[i];
         if (int tool=PetTool(feeds[i]);tool>=0 && entry.edition)
             result->laboratories[tool]=entry.edition->laboratory.get();
+        if (VitalTool(feeds[i]) && entry.edition) result->assessment=entry.edition->assessment.get();
         if (!Curriculum(feeds[i])) continue;
         if (entry.edition && !entry.edition->training.routes.empty()) result->study=&entry.edition->training;
     }

@@ -510,7 +510,13 @@ int Run() {
                 const auto& input=fields[i];
                 if (!params.count(input.key)) continue;
                 if (params.count(input.key)!=1) throw InvalidRequest{};
-                plan.values[i]=ParseNumber(req.get_param_value(input.key),input.minimum,input.maximum);
+                auto raw=req.get_param_value(input.key);
+                if (raw.empty() && input.initial==-1) {params.erase(input.key);continue;}
+                if (input.decimal) {
+                    int scaled=web::fixed::Score(raw);
+                    if (scaled<input.minimum || scaled>input.maximum) throw InvalidRequest{};
+                    plan.values[i]=scaled;
+                } else plan.values[i]=ParseNumber(raw,input.minimum,input.maximum);
                 plan.calculated=true;
                 params.erase(input.key);
             }

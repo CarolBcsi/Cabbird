@@ -91,6 +91,7 @@ inline bool Add(const Feed& feed,Edition& out,View url,Note note) {
 #include "atlas_petlab_read.inc"
 #include "atlas_routine_read.inc"
 #include "atlas_station_read.inc"
+#include "atlas_vitals_read.inc"
 
 inline bool Hub(const Feed& feed,View body,Edition& out) {
     auto list=Json::parse(Between(body,"<script type=\"application/json\" id=\"site-index\">","</script>"),nullptr,false);
@@ -251,7 +252,7 @@ inline bool Contents(const Feed& feed,View body,Edition& out) {
     if (feed.kind==Kind::Lexicon) {
         if (feed.site!="azuwiki" || body.size()>14*1024*1024) return false;
     } else if (body.size()>2*1024*1024 || body.find("<!ENTITY")!=View::npos ||
-        (feed.kind!=Kind::Stream && feed.site!="wiki" && body.find("</html>")==View::npos)) return false;
+        (feed.kind!=Kind::Stream && !VitalTool(feed) && feed.site!="wiki" && body.find("</html>")==View::npos)) return false;
     bool parsed=false;
     try {
         switch (feed.kind) {
@@ -260,7 +261,8 @@ inline bool Contents(const Feed& feed,View body,Edition& out) {
         case Kind::Roster: parsed=notes::Roster(feed,body,out); break;
         case Kind::Cards: parsed=notes::Cards(feed,body,out); break;
         case Kind::Feature:
-            parsed=StationTool(feed)?notes::ReadStation(feed,body,out):
+            parsed=VitalTool(feed)?notes::assessment::Read(feed,body,out):
+                StationTool(feed)?notes::ReadStation(feed,body,out):
                 RoutineTool(feed)>=0?notes::logbook::Read(feed,body,out):
                 MarkTool(feed)>=0?notes::MarkPage(feed,body,out):
                 PetTool(feed)>=0?notes::ReadPetTool(feed,body,out):

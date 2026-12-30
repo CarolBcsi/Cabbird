@@ -2387,6 +2387,32 @@ R"atlas(
 #body-wrap #post #staff :is(select,input,textarea){width:100%;min-width:0;min-height:44px;box-sizing:border-box;font:inherit;font-size:16px}
 #post #staff textarea{line-height:1.6;background:var(--efu-card-bg);color:inherit;border:1px solid var(--rule);resize:vertical;padding:.8em;border-radius:.6em}
 @media(max-width:580px){#post #staff .post-line>div{gap:.4em;grid-template-columns:1.15fr .9fr 1.15fr}#body-wrap #post #staff :is(select,input){padding-inline:.35em}#post #staff .worker-marks>div{grid-template-columns:1fr 1fr}#post #staff .post-hiring{grid-template-columns:1fr 1fr}#staff .post-who,#staff .post-who a{gap:.35em}#staff .post-assigned{font-size:.94em}}
+)atlas"
+R"atlas(
+#post #iv :is(section,article,h3){scroll-margin-top:5.5rem}
+#post #iv{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#post #iv .iv-form .iv-pet,#post #iv .iv-form .iv-values,#post #iv .iv-values>div{display:grid;align-items:end;grid-template-columns:minmax(0,2fr) 1fr 1fr;gap:.65em 1em}
+#post #iv .iv-form .iv-values{grid-template-columns:repeat(auto-fit,minmax(min(100%,14em),1fr))}
+#post #iv .iv-values>div{grid-template-columns:1.4fr 1fr;gap:.5em}
+#body-wrap #post #iv .iv-form :is(select,input){min-width:0;max-width:100%;width:100%;min-height:44px;font-size:16px;box-sizing:border-box}
+#post #iv .iv-form .iv-actions{display:flex;align-items:end;flex-wrap:wrap;gap:.5em 1em}
+#body-wrap #post #iv .iv-actions button{margin:0;min-height:44px;width:auto}
+#post #iv .iv-tracks,#post #iv .iv-matches{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15em),1fr));gap:1.1em 1.45em}
+#post #iv .iv-tracks{grid-template-columns:repeat(auto-fit,minmax(min(100%,18em),1fr))}
+#iv .iv-matches a.iv-reading{display:grid;grid-template-columns:1fr auto;align-items:center;gap:.3em;border-bottom:1px dotted var(--rule);padding:.55em 0}
+#iv .iv-reading strong{font-weight:650;font-size:1.15em}
+#iv .iv-reading small{grid-column:1/-1;color:var(--efu-secondtext)}
+#post #iv .iv-track{border-top:1px solid var(--rule);padding-block-start:.7em}
+#post #iv .iv-track h4{margin:0 0 .6em;font-size:1.05em}
+#post #iv .iv-track ol{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));list-style:none;margin:0;padding:0;gap:.75em 1.1em}
+#post #iv .iv-track li{display:flex;flex-direction:column;gap:.2em;align-items:flex-start;min-width:0;padding:0;margin:0;line-height:1.35}
+#post #iv .iv-track li:before{display:none}
+#iv .iv-track li span{font-size:.78em;letter-spacing:.08em;color:var(--efu-secondtext)}
+#post #iv .iv-track li.iv-at :is(b,span){color:var(--accent-ink);font-weight:750}
+#post #iv .iv-track p{display:flex;justify-content:space-between;gap:1em;margin:.7em 0 0;padding:.55em 0;border-top:1px dashed var(--rule);color:var(--accent-ink)}
+#post #iv .iv-conflict{border-inline-start:2px solid var(--accent-ink);padding-inline-start:1em}
+@media(max-width:600px){#post #iv .iv-form .iv-pet{grid-template-columns:1fr 1fr}#post #iv .iv-pet label:first-child{grid-column:1/-1}#post #iv .iv-track ol{gap:.8em .45em}#post #iv .iv-form .iv-actions>*{flex:1 1 10em}#body-wrap #post #iv .iv-form :is(select,input){padding-inline:.45em}}
+@media(prefers-reduced-motion:no-preference){#post #iv .iv-track:target ol{animation:gradeRead .52s var(--ease)}@keyframes gradeRead{from{opacity:.45;transform:translateY(5px)}}}
 )atlas";
 
 } // namespace kibo::web

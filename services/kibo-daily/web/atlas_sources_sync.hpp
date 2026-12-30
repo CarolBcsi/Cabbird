@@ -52,6 +52,11 @@ inline bool Apply(const Feed& feed,Status& status,const Response& reply,std::int
                 if (next->notes.empty() || next->notes.begin()->second.fields.size()*5<before.size()*4) return fail();
             }
             Difference(*status.edition,*next);
+            if (status.edition->assessment) {
+                auto& old=*status.edition->assessment;
+                if (!next->assessment || !vitals::Covers(*next->assessment,old)) return fail();
+                if (!next->revisions && old.snapshot!=next->assessment->snapshot) ++next->revisions;
+            }
             if (status.edition->laboratory) {
                 const auto& old=*status.edition->laboratory;
                 if (!next->laboratory || !petlab::Complete(old,*next->laboratory)) return fail();
@@ -90,6 +95,7 @@ inline Json Save(const Feed& feed,const Status& status) {
         doc["modified"]=status.modified;
         doc["changed"]=ed.changed;
         doc["delta"]=Json::array({ed.additions,ed.revisions,ed.removed});
+        if (ed.assessment) doc["assessment"]=Json::parse(ed.assessment->snapshot);
         if (ed.laboratory) doc["petlab"]=Json::parse(ed.laboratory->snapshot);
         if (ed.release) doc["disclosure"]=ed.release->sheets;
         if (Curriculum(feed)) {
@@ -161,6 +167,13 @@ inline bool Restore(const Feed& feed,Status& status,const Json& doc,std::int64_t
                 if (!notes::ValidCourse(*ed) || items!=Json(ed->training.items) || routes!=Json(ed->training.routes))
                     return false;
             } else if (doc.contains("materials") || doc.contains("courses")) return false;
+            if (VitalTool(feed)) {
+                const auto& source=doc.at("assessment");
+                auto parsed=notes::assessment::Decode(source);
+                if (!parsed || ed->pages.size()!=1 || source.dump()!=parsed->snapshot ||
+                    ed->notes.at(Text(feed.path))!=notes::assessment::Summary(*parsed)) return false;
+                ed->assessment=std::move(parsed);
+            } else if (doc.contains("assessment")) return false;
             if (PetTool(feed)>=0) {
                 const auto& lab=doc.at("petlab");
                 if (!notes::RebuildPetTool(feed,*ed,lab) || lab.dump()!=ed->laboratory->snapshot ||

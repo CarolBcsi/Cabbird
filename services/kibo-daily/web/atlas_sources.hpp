@@ -5,6 +5,7 @@
 #include "atlas_marks.hpp"
 #include "atlas_routine.hpp"
 #include "atlas_station.hpp"
+#include "atlas_vitals.hpp"
 
 #include <algorithm>
 #include <array>
@@ -454,6 +455,7 @@ inline constexpr Feed feeds[]{
     {"tools","daily-planner/",1,480,Kind::Feature,"tools"},
     {"ale","azur-promilia/tools/daily-weekly-checker",1,480,Kind::Feature,"tools"},
     {"ale",station::Page,1,480,Kind::Feature,"tools"},
+    {"azupuro","iv/",1,480,Kind::Feature,"tools"},
 };
 
 inline constexpr const Site* Find(View key) {
@@ -501,6 +503,9 @@ inline int Disclosure(const Feed& f) {
     return f.site=="archive" && f.kind==Kind::Feature && f.path.starts_with("probability?topic=")?
         odds::Index(f.path):-1;
 }
+inline bool VitalTool(const Feed& f) {
+    return f.kind==Kind::Feature && f.site=="azupuro" && f.path=="iv/";
+}
 inline bool StationTool(const Feed& f) {
     return f.kind==Kind::Feature && f.site=="ale" && f.path==station::Page;
 }
@@ -515,6 +520,7 @@ inline int PetTool(const Feed& f) {
 }
 struct Edition {
     std::shared_ptr<const petlab::Source> laboratory;
+    std::shared_ptr<const vitals::Data> assessment;
     Training training;
     std::shared_ptr<const odds::Page> release;
     std::vector<Page> pages;
