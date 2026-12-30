@@ -64,6 +64,16 @@
                  to_string(need)+" EXP</strong>";
             if (b.id>0) out+="<span>"+say("玩家等级","玩家等級","プレイヤー")+" Lv."+to_string(b.id)+"</span>";
             out+="</div>";
+            if (row.key=="character" && need>0 && need<=999999999) {
+                auto v=toolbox::Initial(toolbox::experience);
+                v[0]=left;v[1]=right;v[2]=f.studyEarned;
+                // Different guide editions can use a different level curve.
+                // Carry the exact displayed total when the curves disagree.
+                const auto regional=toolbox::Crystals(v,CharacterCurve());
+                if (!regional.valid || regional.need!=need) v[3]=need;
+                out+="<nav class=atlas-links>"+Choice(DraftURL("xp",v),
+                    say("用这份经验算结晶","用這份經驗算結晶","この経験値から結晶数を計算")+" →",false)+"</nav>";
+            }
             if (fruit) {
                 auto& ticket=row.details.back();
                 auto amount=num(ticket.value);

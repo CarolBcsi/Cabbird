@@ -1374,6 +1374,8 @@ body { font-family:var(--book); margin:0; font-variant-numeric:tabular-nums }
 .cover-copy,.cover-foot { z-index:1 }
 .landscape :is(a,label) { cursor:pointer }
 #view { scroll-margin-top:0 }
+/* Leave room for the recalled menu while cover fonts and chips settle. */
+#post #view:is(.filters,.front-filters,.atlas) {scroll-margin-top:42px}
 .front #view { padding-top:0; scroll-margin-top:64px }
 #home_center { --current-theme:#847287; --current-theme-op:color-mix(in srgb,var(--current-theme) 14%,transparent);
   --current-theme-op-deep:color-mix(in srgb,var(--current-theme) 87%,transparent); line-height:2 }
@@ -1712,7 +1714,11 @@ R"css(
   #body-wrap #post #pagination.pagination-post>div>a { height:105px; min-height:105px }
   #body-wrap #post .report-data .filters .segment { gap:4px }
   #body-wrap #post .report-data .filters .segment a { min-height:36px; white-space:normal; line-height:1.25 }
-  #body-wrap #post .report-data .filters .period { grid-template-columns:repeat(4,minmax(0,1fr)) }
+  #body-wrap #post .report-data .filters .period { grid-template-columns:1fr 1.16fr 1.34fr 1fr }
+  #body-wrap #post .report-data .filters .period a {
+    padding-inline:3px;font-size:clamp(13px,3.8vw,15px);text-wrap:balance;min-height:42px
+  }
+  #body-wrap #post .report-data .filters .period:lang(ja) {grid-template-columns:1fr 1.28fr 1.42fr 1fr}
   #body-wrap #post .report-data .segment { min-width:0 }
 }
 #footer #st-footer { gap:24px; flex-wrap:wrap }

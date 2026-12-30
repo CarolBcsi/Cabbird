@@ -2312,13 +2312,15 @@ R"atlas(
 #post .agenda .agenda-row>b{font-size:.89em;color:var(--accent-ink);font-variant-numeric:tabular-nums}
 #body-wrap #post #routine input[type=checkbox]{display:inline-block;appearance:auto;position:static;opacity:1;clip-path:none;visibility:visible;accent-color:var(--accent-ink);cursor:pointer;margin:0;flex:none;width:18px;height:18px}
 #post .agenda .agenda-row:has(input:checked){counter-increment:score var(--score) finished 1}
-#post .agenda .agenda-row input:checked+span,#post .agenda .agenda-note input:checked+input{color:var(--efu-secondtext);text-decoration:line-through}
+#post .agenda .agenda-row input:checked+span,#post .agenda .agenda-note label:has(input:checked)+input{color:var(--efu-secondtext);text-decoration:line-through}
 #post .agenda .agenda-row:has(:focus-visible){outline:1px solid var(--accent-ink);outline-offset:2px}
 #post #routine .agenda-readout{order:-1;align-self:stretch;display:flex;align-items:center;flex-wrap:wrap;gap:.4em;min-height:44px;position:sticky;top:4rem;background:var(--efu-card-bg);border-block:1px solid var(--rule);font-size:.9em;font-variant-numeric:tabular-nums;z-index:3}
 #post .agenda .agenda-done::after{content:counter(finished)}
 #post .agenda .agenda-sum::after{content:counter(score)}
 #body-wrap #post #routine [data-uncheck]{font:inherit;color:var(--accent-ink);padding:0 .3em;border:0;background:none;min-height:40px;margin-left:auto}
-#post .agenda .agenda-note{display:flex;align-items:center;gap:.7em;margin:.6em 0}
+#post .agenda .agenda-note{display:flex;align-items:center;gap:.35em;margin:.6em 0}
+#post .agenda .agenda-note label{display:grid;place-items:center;min-width:44px;min-height:44px;cursor:pointer}
+#body-wrap #post #routine .agenda-note label>input[type=checkbox]{width:20px;height:20px;min-height:20px;margin:0}
 #post .agenda .agenda-note input[type=text]{flex:auto;min-width:0;background:var(--wash);color:inherit;border:1px solid var(--rule);padding:.55em .8em;font-size:16px}
 #post #routine #supplies .pulse-grid td{min-width:5.5em}
 #post #routine #supplies .pulse-grid th{white-space:normal}
@@ -3221,7 +3223,32 @@ R"atlas(
 #post #verify fieldset>div {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9em),1fr));gap:.85em}
 #post #verify fieldset legend {padding:0 .8em 0 0;color:var(--accent-ink);font-weight:650}
 #post #verify fieldset label {min-width:0;display:flex;flex-direction:column;justify-content:end;align-items:stretch;gap:.34rem;font-size:.95em}
-#post #verify fieldset .life-check {align-items:center;justify-content:start;flex-direction:row}
+#body-wrap #post #verify fieldset .life-check {
+  display:flex;align-items:center;justify-content:start;flex-direction:row;min-height:44px;gap:.6em;cursor:pointer
+}
+#body-wrap #post #verify .tool-form label.life-check input[type=checkbox] {
+  appearance:auto;flex:0 0 auto;width:1.24em;min-width:1.24em;height:1.24em;min-height:1.24em;
+  padding:0;margin:0;accent-color:var(--accent-ink)
+}
+#post #verify input::placeholder {opacity:.9;color:var(--muted)}
+#body-wrap #post #verify .field-range {display:none;font-size:.82em;color:var(--muted);font-variant-numeric:tabular-nums}
+#body-wrap #post #verify input:user-invalid:not(:placeholder-shown) + .field-range {display:block}
+#body-wrap #post #verify fieldset label:has(input[type=number]) {justify-content:flex-start}
+#body-wrap #post #verify input:user-invalid {border-color:light-dark(#ad361e,#ff9c87);outline-offset:2px}
+#body-wrap #post .atlas .crystal-links {
+  margin:1em 0 1.8em;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,11em),1fr));gap:.7em 1.2em
+}
+#body-wrap #post .atlas .crystal-links>a:not(.crystal-grade) {grid-column:1/-1;justify-self:start}
+#body-wrap #post .atlas .crystal-links a.crystal-grade {
+  display:flex;align-items:center;gap:.6em;padding:.48em 0;text-decoration:none;line-height:1.45;min-width:0
+}
+#body-wrap #post .atlas .crystal-links .crystal-grade img {width:36px;height:36px;margin:0;flex:0 0 36px}
+#body-wrap #post .atlas .crystal-links .crystal-grade small {display:block;font-size:.87em;font-weight:500;color:var(--muted)}
+#body-wrap #post .atlas .crystal-links .crystal-grade:is(:focus-visible,:hover) span {text-decoration:underline}
+@media(max-width:640px) {
+  #body-wrap #post .atlas .crystal-links {grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem}
+  #body-wrap #post .atlas .crystal-links a.crystal-grade {display:grid;justify-items:center;gap:4px;font-size:14px;text-align:center}
+}
 #post #verify fieldset input[type=number],#post #verify select {font-variant-numeric:tabular-nums;min-width:0;width:100%;max-width:100%;height:2.7em}
 #post #verify #comparison .atlas-facts {font-variant-numeric:tabular-nums;margin-bottom:1.2em}
 #post #verify #comparison h4 {font-size:1.05rem;letter-spacing:.06em;color:var(--accent-ink)}

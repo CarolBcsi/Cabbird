@@ -49,6 +49,8 @@
         return it==shelf->rows.end()?nullptr:&*it;
     }
     string JourneyImage(std::size_t i,const journey::Entry& row) const {
+        if (journey::StudySource(i) && row.key=="character" && row.icon.empty())
+            if (auto* item=Linked(library::Item,400002)) return IconPath(library::Item,400002,*item);
         if (i<=journey::StageEN) {
             if (auto* t=Level(row.key)) return JourneyImage(LevelSite(),*t);
         }

@@ -122,11 +122,14 @@
         return out+"</form><p class=atlas-meta>ALE Lab · "+say("日服养成表","日服養成表","日本版育成表")+version+
             "</p></section>";
     }
+    std::span<const int> CharacterCurve() const {
+        const auto& sheet=f.region=="jp"?data.heroes.jp:f.region=="cn"?data.heroes.cn:nullptr;
+        if (sheet && sheet->exp.contains(0)) return sheet->exp.at(0);
+        return {};
+    }
     string CrystalEstimate() const {
         const auto& v=f.plan.values;
-        auto sheet=f.region=="jp"?data.heroes.jp:f.region=="cn"?data.heroes.cn:nullptr;
-        std::span<const int> rows;
-        if (sheet && sheet->exp.contains(0)) rows=sheet->exp.at(0);
+        const auto rows=CharacterCurve();
         const auto r=toolbox::Crystals(v,rows);
         string out="<section class=tool-budget><h2>"+ExperienceName()+"</h2><p>"+
             say("输入目标所需的剩余经验，或留为 0 按等级估算。已有结晶先折算成经验，补齐建议用最小的百点单位向上取整。",
@@ -158,7 +161,28 @@
             }
             out+="</section>";
         }
-        out+="<form method=get action=\"/atlas#estimate\" class=tool-form>"+ToolInputs("xp")+
+        out+="<nav class=\"atlas-links crystal-links\" aria-label=\""+say("逐级经验和结晶图鉴","逐級經驗和結晶圖鑑","レベル別経験値と結晶図鑑")+"\">";
+        const auto site=StudyEdition();
+        if (const auto* entry=TitleKey(site,"character")) {
+            auto dest=f;
+            dest.book="study";dest.page=1;dest.entry=dest.atlasPick=0;dest.q.clear();
+            dest.reference="character";dest.collection=JourneySite(site);dest.plan={};
+            const int limit=static_cast<int>(entry->details.size());
+            if (f.plan.calculated && v[0]<=v[1] && v[1]<=limit && v[2]<=10000000) {
+                dest.studyFrom=v[0];dest.studyTo=v[1];dest.studyEarned=v[2];
+            }
+            auto href=AtlasUrl(dest,"study",0,true);
+            href.replace(href.rfind('#')+1,string::npos,"levels");
+            out+=Choice(href,say("核对逐级经验","核對逐級經驗","レベル別経験値を確認")+" →",false);
+        }
+        for (int i=0;i<4;++i) {
+            const int id=400003-i;
+            if (const auto* item=Linked(library::Item,id))
+                out+="<a class=crystal-grade href=\""+Link("item",id)+"\">"+Photo(IconPath(library::Item,id,*item),36)+
+                    "<span>"+Escape(TitleFor(library::Item,id,*item))+"<small>★"+to_string(4-i)+" · "+
+                    Format(toolbox::points[i])+" EXP</small></span></a>";
+        }
+        out+="</nav><form method=get action=\"/atlas#estimate\" class=tool-form>"+ToolInputs("xp")+
             "<fieldset><legend>"+say("培养目标","培養目標","育成目標")+"</legend><div>"+
             ToolField(v,0,say("当前等级","目前等級","現在レベル"),toolbox::experience)+
             ToolField(v,1,say("目标等级","目標等級","目標レベル"),toolbox::experience)+

@@ -143,6 +143,8 @@
                 if (k==library::Gear) out+=BlueprintFrom(id);
                 if (k==library::Item && id>=1600031 && id<=1600035)
                     out+="<nav class=atlas-links>"+TideLink(id)+"</nav>";
+                if (k==library::Item && id>=400000 && id<=400003)
+                    out+="<nav class=atlas-links>"+Choice(ToolAddress("xp"),ExperienceName()+" →",false)+"</nav>"+LevelsJump(false);
                 if (k==library::Item) out+=DropSources(id);
                 out+=Workshop(k,id,*row,which);
                 out+=JourneyRelations(key,id,row->name);

@@ -119,7 +119,9 @@ public:
         if (icon->webp.empty()) {
             // A reference site may be reachable from the browser but not
             // from this region. Never accept a caller-provided fallback.
-            res.set_header("Cache-Control", "private, no-store");
+            // Match the server's retry window. Reordering a team must not
+            // re-request the same set of temporary redirects on every tap.
+            res.set_header("Cache-Control", "private, max-age=300");
             res.set_redirect(sources.front(), 302);
             return;
         }

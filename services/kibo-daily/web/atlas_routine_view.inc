@@ -282,8 +282,12 @@
         string out="<section id=notes>"+RoutineGroup(say("每日与每周提醒","每日與每週提醒","毎日と毎週のメモ"),rows,9);
         out+="<details class=\"atlas-skill pulse-detail\"><summary>"+own+"</summary><p class=atlas-meta>"+
             say("便签只留在当前页面，不上传也不随勾选保存。","便箋只留在當前頁面，不上傳也不隨勾選儲存。","自由メモはこのページだけで使えます。送信・保存はしません。")+"</p>";
-        for (int i=1;i<=3;++i) out+="<label class=agenda-note><input type=checkbox autocomplete=off><input type=text autocomplete=off maxlength=80 aria-label=\""+
-            own+" "+to_string(i)+"\" placeholder=\""+own+" "+to_string(i)+"\"></label>";
+        for (int i=1;i<=3;++i) {
+            auto title=own+" "+to_string(i);
+            out+="<div class=agenda-note><label><input type=checkbox autocomplete=off aria-label=\""+
+                title+" · "+say("已完成","已完成","完了")+"\"></label><input type=text autocomplete=off maxlength=80 aria-label=\""+
+                title+"\" placeholder=\""+title+"\"></div>";
+        }
         return out+"</details></section>";
     }
     string RoutineDesk(int from=-1) const {

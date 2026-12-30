@@ -101,10 +101,12 @@
         const int topic=v[0];
         auto field=[&](int n,const string& title,bool required=false) {
             const auto& a=specs[n];
-            return "<label><span>"+title+(a.decimal && n!=32?" · %"s:""s)+"</span><input type=number "+
+            const auto range=toolbox::Display(a,a.minimum)+" – "+toolbox::Display(a,a.maximum);
+            return "<label><span>"+title+(a.decimal && n!=32?" · %"s:""s)+"</span><input type=number placeholder=\""+range+"\" "+
                 (required || a.initial!=-1?"required "s:""s)+(a.decimal?"step=0.01 inputmode=decimal ":"step=1 inputmode=numeric ")+
                 "name="+a.key+" min="+toolbox::Display(a,a.minimum)+" max="+toolbox::Display(a,a.maximum)+
-                " value=\""+toolbox::Display(a,v[n])+"\"></label>";
+                " value=\""+toolbox::Display(a,v[n])+"\" aria-describedby=range-"+a.key+"><small class=field-range id=range-"+a.key+">"+
+                range+"</small></label>";
         };
         auto neg=[&](int n){
             return "<label class=life-check><input type=checkbox name="s+specs[n].key+" value=1"+(v[n]?" checked":"")+">"+
@@ -117,7 +119,8 @@
                 "測試期公式假設，供核對目前遊戲讀數。手填數值隨網址保留。",
                 "テスト時の仮説を現在の表示値で確認します。入力値は URL に残ります。")+"</small>";
         string form="<form class=\"tool-form"s+(topic==1?" compare-card":"")+"\" method=get action=\"/atlas#comparison\">"+ToolInputs("verify")+Hidden("test",to_string(topic));
-        const string second=say("B · 可选","B · 可選","B · 任意");
+        const string first=say("A · 初始读数","A · 初始讀數","A · 変更前");
+        const string second=say("B · 改变后，可选","B · 改變後，可選","B · 変更後、任意");
         if (topic==1) {
             out+="<p>"+say("同一目标只改变一个条件。三项相加后按 0% 到 100% 对照。面板读数不能当作实际捕获频率。",
                 "同一目標只改變一個條件。三項相加後以 0% 到 100% 對照。面板讀數不能當作實際捕獲頻率。",
@@ -125,14 +128,14 @@
             auto card=say("卡片","卡片","カード"),hp=say("低生命加成","低生命加成","低 HP ボーナス"),star=say("星识影响","星識影響","星識の影響");
             form+="<fieldset><legend>"+say("对照条件","對照條件","比較条件")+"</legend><div>"+
                 DraftSelect("vary",v[1],say("本次改变","本次改變","変えた条件"),{{card,1},{hp,2},{star,3}},"",false)+"</div></fieldset>";
-            for (int i:{2,6}) form+="<fieldset><legend>"+(i==2?"A"s:second)+"</legend><div>"+
+            for (int i:{2,6}) form+="<fieldset><legend>"+(i==2?first:second)+"</legend><div>"+
                 field(i,card,i==2)+field(i+1,hp,i==2)+field(i+2,star,i==2)+
                 field(i+3,say("画面成功率 · 可选","畫面成功率 · 可選","表示成功率・任意"))+neg(i==2?33:34)+"</div></fieldset>";
         } else if (topic==2) {
             out+="<p>"+say("角色与灵子的基础攻击相加，乘以一加百分比加成，再加固定攻击。只填已生效的词条。面板小数精度也会影响结果。",
                 "角色與靈子的基礎攻擊相加，乘以一加百分比加成，再加固定攻擊。只填已生效的詞條。面板小數精度也會影響結果。",
                 "キャラとアニマの基礎攻撃力の合計に割合を適用し、固定値を加算。解放済みの効果のみ入力します。表示の桁数でも差が出ます。")+"</p>";
-            for (int i:{10,15}) form+="<fieldset><legend>"+(i==10?"A"s:second)+"</legend><div>"+
+            for (int i:{10,15}) form+="<fieldset><legend>"+(i==10?first:second)+"</legend><div>"+
                 field(i,say("角色基础攻击","角色基礎攻擊","キャラ基礎攻撃"),i==10)+
                 field(i+1,say("灵子基础攻击","靈子基礎攻擊","アニマ基礎攻撃"))+
                 field(i+2,say("百分比加成合计","百分比加成合計","割合の合計"))+
