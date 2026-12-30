@@ -53,7 +53,7 @@
             {"azupuro","eggs","egg","hatch"},
             {"azupuro","eggs/route","map:egg","hatch"},
             {"azupuro","gear","gear","build"},
-            {"azupuro","gear/optimize","strike","gear"},
+            {"azupuro","gear/optimize","fit","gear"},
             {"azupuro","glossary","names","tutorial"},
             {"azupuro","homestead","home","staff"},
             {"azupuro","hunt","map:kibo","catch"},
@@ -294,6 +294,7 @@
         if (field=="routine") return RoutineTitle();
         if (field=="staff") return StaffTitle();
         if (field=="squad") return SquadName();
+        if (field=="fit") return FitTitle();
         if (field=="strike") return target=="strike:1"?CycleTitle():StrikeTitle();
         if (field=="sell") return target=="sell:finish"?say("末道收益","末道收益","仕上げの利益"):SaleTitle();
         if (field=="shops") return ShopTitle();
@@ -363,6 +364,8 @@
             Choice(TaskURL(task.second),TaskHeading(task.second)+" →",false);
         if (task.first=="map:egg" || task.first=="hatch") out+=Choice(ToolAddress("breed"),BreedTitle(),false);
         if (task.first=="train" || task.first=="xp") out+=Choice(ToolAddress("grow"),GrowTitle(),false);
+        if (task.first=="fit") out+=Choice(ToolAddress("strike"),StrikeTitle(),false);
+        if (task.first=="gear" || task.first=="soul") out+=Choice(ToolAddress("fit"),FitTitle(),false);
         if (task.first=="soul" || task.first=="squad") out+=Choice(ToolAddress("strike"),StrikeTitle(),false);
         if (task.first=="map:kibo") out+=Choice(ToolAddress("catch"),CatchName(),false);
         if (task.first=="staff") out+=Choice(ToolAddress("make"),MakeName(),false);

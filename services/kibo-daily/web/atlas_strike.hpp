@@ -283,10 +283,17 @@ struct Impact {
     }
 };
 inline double Ratio(double value) {return std::max(0.,1.+value/10000.);}
-inline Impact Strike(const Book& book,const Setting& input,const Build& b,const Target& t,
-                     const Json& row,int n,bool multi,bool bare=false) {
-    Impact x;
-    if (!t.foe || !b.actor || n<1) return x;
+// Read JSON once for a hit whose coefficients are shared across loadouts.
+struct HitTerms {
+    Impact hit;
+    int pen{},kind{};
+    double k{},armorBonus{},resist{},weaken{},gauge{1};
+    bool extra{};
+};
+inline HitTerms PrepareHit(const Book& book,const Setting& input,const Build& b,const Target& t,
+                           const Json& row,int n,bool multi,bool bare=false) {
+    HitTerms fixed;
+    auto& x=fixed.hit;
     x.id=Int(row,"id");x.times=n;x.scale=Int(row,"scale");
     x.element=!bare && input.forcedElement>=0?input.forcedElement:Int(row,"el");
     bool extra=row.contains("per") && !row.contains("scale");
@@ -294,6 +301,52 @@ inline Impact Strike(const Book& book,const Setting& input,const Build& b,const 
     if (extra) x.scale=1;
     x.rate=extra?Int(row,"per"):Tier(Group(row,multi?"a":"v"),b.skill-1);
     x.wr=Int(row,"wr");x.measured=multi && row.contains("wr");
+    auto& base=t.foe->at("base");
+    double coefficient=0;
+    if (auto* element=book.Find("elements",x.element)) {
+        for (auto target:t.elements) coefficient+=At(element->at("counter"),target);
+    }
+    x.counter=Ratio(coefficient);
+    x.pressure=1;
+    if (b.open && !t.stage && t.level>b.level) {
+        auto& table=book.base->doc.at("pressure");
+        auto& pair=table.at(std::min(std::size_t(t.level-b.level-1),table.size()-1));
+        x.pressure=pair[0].get<double>();fixed.gauge=pair[1].get<double>();
+    }
+    fixed.k=5.*(b.level+100);
+    fixed.extra=extra;fixed.kind=kind;fixed.pen=Int(row,"pen");
+    fixed.armorBonus=At(base,22);fixed.resist=At(base,61+x.element);
+    fixed.weaken=bare?0:input.resist;
+    return fixed;
+}
+template<class Stats,class Enemy>
+inline Impact ComputeImpact(const HitTerms& fixed,const Target& t,Stats stat,Enemy foe) {
+    auto x=fixed.hit;
+    auto k=fixed.k;
+    double defense=t.armor*Ratio(foe(3));
+    double pen=std::clamp(std::max(stat(29),double(fixed.pen))/10000.,0.,1.);
+    x.guard=k/(k+defense*(1.-pen));
+    x.raw=stat(x.scale)*(x.rate/10000.);
+    x.bonus=Ratio(stat(21)-fixed.armorBonus-foe(22));
+    x.elemental=Ratio(stat(51+x.element)-fixed.resist-foe(61+x.element)+fixed.weaken);
+    x.chance=std::clamp(stat(7)/10000.,0.,1.);
+    x.critical=std::max(1.,stat(8)/10000.);
+    x.fracture=std::max(0.,t.broken+foe(221)/10000.);
+    double amount=x.raw*x.guard*x.elemental*x.bonus*x.counter*x.pressure;
+    if (fixed.extra) {
+        x.chance=fixed.kind==6?0.:std::clamp(stat(231)/10000.,0.,1.);
+        x.critical=fixed.kind==6?1.:std::max(1.,2.+stat(232)/10000.);
+        amount=fixed.kind==6?x.raw:amount*std::max(0.,1.+stat(229)/100.);
+    }
+    x.unrounded=amount;
+    x.normal=std::round(amount);x.crit=std::round(amount*x.critical);
+    x.broken=std::round(amount*x.fracture);x.brokenCrit=std::round(amount*x.fracture*x.critical);
+    return x;
+}
+inline Impact Strike(const Book& book,const Setting& input,const Build& b,const Target& t,
+                     const Json& row,int n,bool multi,bool bare=false) {
+    if (!t.foe || !b.actor || n<1) return {};
+    auto fixed=PrepareHit(book,input,b,t,row,n,multi,bare);
     auto& base=t.foe->at("base");
     auto added=[&](int key,bool foe=false,bool scale=false) {
         double value=0;
@@ -303,39 +356,9 @@ inline Impact Strike(const Book& book,const Setting& input,const Build& b,const 
     };
     auto stat=[&](int key) {return b.Stat(key)*Ratio(added(key,false,true))+added(key);};
     auto foe=[&](int key) {return b.Bonus(key)+added(key,true);};
-    double k=5.*(b.level+100);
-    double defense=t.armor*Ratio(foe(3));
-    double pen=std::clamp(std::max(stat(29),double(Int(row,"pen")))/10000.,0.,1.);
-    x.guard=k/(k+defense*(1.-pen));
-    x.raw=stat(x.scale)*(x.rate/10000.);
-    x.bonus=Ratio(stat(21)-At(base,22)-foe(22));
-    x.elemental=Ratio(stat(51+x.element)-At(base,61+x.element)-foe(61+x.element)+(bare?0:input.resist));
-    double coefficient=0;
-    if (auto* element=book.Find("elements",x.element)) {
-        for (auto target:t.elements) coefficient+=At(element->at("counter"),target);
-    }
-    x.counter=Ratio(coefficient);
-    x.pressure=1;
-    double gauge=1;
-    if (b.open && !t.stage && t.level>b.level) {
-        auto& table=book.base->doc.at("pressure");
-        auto& pair=table.at(std::min(std::size_t(t.level-b.level-1),table.size()-1));
-        x.pressure=pair[0].get<double>();gauge=pair[1].get<double>();
-    }
-    x.chance=std::clamp(stat(7)/10000.,0.,1.);
-    x.critical=std::max(1.,stat(8)/10000.);
-    x.fracture=std::max(0.,t.broken+foe(221)/10000.);
-    double amount=x.raw*x.guard*x.elemental*x.bonus*x.counter*x.pressure;
-    if (extra) {
-        x.chance=kind==6?0.:std::clamp(stat(231)/10000.,0.,1.);
-        x.critical=kind==6?1.:std::max(1.,2.+stat(232)/10000.);
-        amount=kind==6?x.raw:amount*std::max(0.,1.+stat(229)/100.);
-    }
-    x.unrounded=amount;
-    x.normal=std::round(amount);x.crit=std::round(amount*x.critical);
-    x.broken=std::round(amount*x.fracture);x.brokenCrit=std::round(amount*x.fracture*x.critical);
+    auto x=ComputeImpact(fixed,t,stat,foe);
     if (x.measured && x.wr) {
-        double weight=stat(230)*(x.wr/10000.)*stat(222)/10000.*gauge;
+        double weight=stat(230)*(x.wr/10000.)*stat(222)/10000.*fixed.gauge;
         for (int key:{202,205+x.element}) weight*=std::max(0.,(At(base,key,10000)+foe(key))/10000.);
         if (At(base,215,-1)>=0) weight=std::max(weight,double(At(base,215)));
         if (At(base,216,-1)>=0) weight=std::min(weight,double(At(base,216)));

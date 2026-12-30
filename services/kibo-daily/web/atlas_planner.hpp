@@ -160,6 +160,21 @@ inline constexpr std::array experience{
     Input{"needxp",0,0,999999999},Input{"xp4",0,0,9999999},Input{"xp3",0,0,9999999},
     Input{"xp2",0,0,9999999},Input{"xp1",0,0,9999999}
 };
+inline constexpr std::array fitting{
+    Input{"actor",109002,100000,199999},Input{"rank",100,1,100},Input{"spirit",10071,0,99999},
+    Input{"spiritlv",100,1,100},Input{"awaken",1,1,5},Input{"abilitylv",12,1,12},
+    Input{"enemy",400106,1,99999999},Input{"monsterlv",100,1,110},Input{"cracked",0,0,1},
+    Input{"trigger",0,0,2},Input{"inspect",1,1,5},Input{"rarity",4,0,4},
+    Input{"pin1",0,0,99999999},Input{"pin2",0,0,99999999},Input{"pin3",0,0,99999999},
+    Input{"pin4",0,0,99999999},Input{"pin5",0,0,99999999},Input{"enhance",16,1,16},
+    Input{"stars",6,0,6},Input{"owner",0,0,199999},
+    Input{"cast1",-1,0,99},Input{"cast2",-1,0,99},Input{"cast3",-1,0,99},Input{"cast4",-1,0,99},
+    Input{"cast5",-1,0,99},Input{"cast6",-1,0,99},Input{"cast7",-1,0,99},Input{"cast8",-1,0,99},
+    Input{"cast9",-1,0,99},Input{"cast10",-1,0,99},Input{"cast11",-1,0,99},Input{"cast12",-1,0,99},
+    Input{"cast13",-1,0,99},Input{"cast14",-1,0,99},Input{"cast15",-1,0,99},Input{"cast16",-1,0,99},
+    Input{"cast17",-1,0,99},Input{"cast18",-1,0,99},Input{"cast19",-1,0,99},Input{"cast20",-1,0,99},
+    Input{"cast21",-1,0,99},Input{"cast22",-1,0,99},Input{"cast23",-1,0,99},Input{"cast24",-1,0,99}
+};
 inline constexpr std::array strike{
     Input{"actor",101003,100000,199999},Input{"rank",100,1,100},Input{"bless",12,0,12},
     Input{"favor",10,0,10},Input{"abilitylv",12,1,12},Input{"node",0,0,6},
@@ -185,10 +200,11 @@ inline constexpr std::array points{5000,2000,500,100};
 // Size the scratch space from the form schemas, including submit actions.
 using Values=std::array<int,std::max({budget.size(),observing.size(),capture.size(),rates.size(),growth.size(),
     breed.size(),elements.size(),routinePlan.size(),placement.size(),potential.size(),hatch.size(),squad.size(),duel.size(),contest.size(),names.size(),souls.size(),mounts.size(),
-    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),strike.size()})>;
+    market.size(),shoppingList.size(),training.size(),experience.size(),production.size(),research.size(),fitting.size(),strike.size()})>;
 using Inputs=std::span<const Input>;
 inline constexpr Inputs Fields(std::string_view mode) {
     if (mode=="names") return names;
+    if (mode=="fit") return fitting;
     if (mode=="strike") return strike;
     if (mode=="pull") return budget;
     if (mode=="observe" || mode=="drawlog") return observing;

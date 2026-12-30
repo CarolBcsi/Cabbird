@@ -72,7 +72,8 @@
         } else if (group=="enemy" && catalog.Find("enemies",id)) {
             trial[6]=0;trial[7]=id;
         } else return {};
-        return Choice(DamageURL(trial,"strike"),StrikeTitle()+" →",false);
+        return Choice(DamageURL(trial,"strike"),StrikeTitle()+" →",false)+
+            (group=="gear" || group=="hero" || group=="anima"?ToFit(trial,group=="gear"):""s);
     }
     string StrikeInput(const CombatFields& v,int key,const string& label) const {
         auto spec=toolbox::strike[key];
@@ -408,7 +409,7 @@
         v[7]=target.id;
         auto stamp=encounter::OptionScope(book,v);
         out+="<section id=result><nav class=atlas-links>"+Choice("#outfit",say("修改条件","修改條件","条件を変更")+" ↓",false)+
-            CycleLink(v)+Choice("#move-list",say("看技能","看技能","スキルを見る")+" ↓",false)+StrikeParty(v)+"</nav>";
+            CycleLink(v)+ToFit(v)+Choice("#move-list",say("看技能","看技能","スキルを見る")+" ↓",false)+StrikeParty(v)+"</nav>";
         if (v[48]!=stamp && !f.plan.stock.empty()) out+="<p role=status>"+say("配装或队伍已变，条件效果已恢复初始值。","配裝或隊伍已變，條件效果已恢復初始值。",
             "装備や編成が変わったため、条件効果を初期値に戻しました。")+"</p>";
         v[48]=stamp;

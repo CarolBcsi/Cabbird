@@ -509,6 +509,17 @@ int Run() {
             const auto fields=web::planner::Fields(plan.mode);
             if (fields.empty() || fields.size()>plan.values.size() || params.count("calc")>1) throw InvalidRequest{};
             params.erase("calc");
+            if (plan.mode=="fit") {
+                for (auto it=params.begin();it!=params.end();) {
+                    const auto& [key,text]=*it;
+                    if (!key.starts_with("omit")) {++it;continue;}
+                    int id=ParseNumber(key.substr(4),1,99999999);
+                    if (key!="omit"+std::to_string(id) || params.count(key)!=1 || text!="1" || plan.stock.size()>=160)
+                        throw InvalidRequest{};
+                    plan.stock.emplace(id,1);
+                    it=params.erase(it);
+                }
+            }
             if (plan.mode=="strike") {
                 if (params.count("seq")) {
                     plan.sequence=req.get_param_value("seq");

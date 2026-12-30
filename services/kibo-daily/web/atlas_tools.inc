@@ -86,6 +86,7 @@
 #include "atlas_incubator_view.inc"
 #include "atlas_battle_view.inc"
 #include "atlas_strike_view.inc"
+#include "atlas_fit_view.inc"
 #include "atlas_draft_view.inc"
 #include "atlas_squad_view.inc"
 #include "atlas_duel_view.inc"
@@ -168,6 +169,7 @@
             Choice(ToolAddress("elements"),ElementTitle(),f.plan.mode=="elements")+
             Choice(ToolAddress("squad"),SquadName(),f.plan.mode=="squad")+
             Choice(ToolAddress("soul"),SoulName(),f.plan.mode=="soul")+
+            Choice(ToolAddress("fit"),FitTitle(),f.plan.mode=="fit")+
             Choice(ToolAddress("strike"),StrikeTitle(),f.plan.mode=="strike" && !f.plan.values[encounter::Mode])+
             Choice(CycleAddress(),CycleTitle(),f.plan.mode=="strike" && f.plan.values[encounter::Mode]) +
             Choice(ToolAddress("train"),TrainName(),f.plan.mode=="train")+
@@ -187,6 +189,7 @@
         if (f.plan.mode=="names") return NamesDesk();
         if (f.plan.mode=="observe") return ObserveDesk();
         if (f.plan.mode=="drawlog") return ReviewDesk();
+        if (f.plan.mode=="fit") return FitDesk();
         if (f.plan.mode=="strike") return StrikeDesk();
         if (f.plan.mode=="routine") return RoutineDesk();
         if (f.plan.mode=="staff") return StationDesk();

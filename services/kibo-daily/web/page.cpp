@@ -9,7 +9,7 @@
 #include "directory.hpp"
 #include "atlas_joint.hpp"
 #include "atlas_sources_match.hpp"
-#include "atlas_strike_model.hpp"
+#include "atlas_fit.hpp"
 #include "atlas_explore_path.hpp"
 #include "symbols.hpp"
 #include "figures.hpp"
@@ -446,7 +446,7 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
         const auto inputs=web::planner::Fields(f.plan.mode);
         if (f.plan.calculated) for (std::size_t i=0;i<inputs.size();++i) {
             if (f.plan.privateStock && i!=17) continue;
-            if (i && (f.plan.mode=="names" || f.plan.mode=="soul" || f.plan.mode=="arena" || f.plan.mode=="observe" || f.plan.mode=="drawlog" || f.plan.mode=="strike" || f.plan.mode=="squad" || f.plan.mode=="duel" || f.plan.mode=="mount" || f.plan.mode=="sell" || f.plan.mode=="make" || f.plan.mode=="tech" ||
+            if (i && (f.plan.mode=="fit" || f.plan.mode=="names" || f.plan.mode=="soul" || f.plan.mode=="arena" || f.plan.mode=="observe" || f.plan.mode=="drawlog" || f.plan.mode=="strike" || f.plan.mode=="squad" || f.plan.mode=="duel" || f.plan.mode=="mount" || f.plan.mode=="sell" || f.plan.mode=="make" || f.plan.mode=="tech" ||
                       f.plan.mode=="catch" || f.plan.mode=="rates" || f.plan.mode=="grow" || f.plan.mode=="breed" ||
                       f.plan.mode=="elements" || f.plan.mode=="shops" || f.plan.mode=="routine" || f.plan.mode=="staff" || f.plan.mode=="iv") &&
                 inputs[i].initial==f.plan.values[i]) continue;
@@ -455,6 +455,8 @@ string AtlasUrl(const Filter& f, string_view book = "kibo", int id = 0, bool kee
         if (f.plan.mode=="strike" && f.plan.values[web::encounter::Mode]==2 &&
             !f.plan.sequence.empty() && web::encounter::rotation::Valid(f.plan.sequence))
             url+="&amp;seq="+f.plan.sequence;
+        if (f.plan.mode=="fit") for (auto [id,count]:f.plan.stock)
+            url+="&amp;omit"+to_string(id)+"=1";
         if (f.plan.mode=="strike") for (auto [id,count]:f.plan.stock)
             url+="&amp;fx"+to_string(id)+"="+to_string(count);
         if (!f.plan.privateStock && (f.plan.mode=="hatch" || f.plan.mode=="sell" || f.plan.mode=="train" || f.plan.mode=="make" || f.plan.mode=="tech")) for (auto [id,count]:f.plan.stock)
@@ -515,7 +517,7 @@ string GuideToolUrl(const Filter& f,string_view calc) {
     dest.q.clear();dest.page=1;dest.reference.clear();dest.entry=dest.atlasPick=0;dest.collection.clear();
     auto href=AtlasUrl(dest,"tools",0,true);
     if (calc=="observe" || calc=="drawlog") href.replace(href.rfind('#')+1,string::npos,calc=="observe"?"forecast":"record");
-    else if (calc=="names" || calc=="soul" || calc=="arena" || calc=="strike" || calc=="routine" || calc=="shops" || calc=="staff" || calc=="iv") href.replace(href.rfind('#')+1,string::npos,calc);
+    else if (calc=="fit" || calc=="names" || calc=="soul" || calc=="arena" || calc=="strike" || calc=="routine" || calc=="shops" || calc=="staff" || calc=="iv") href.replace(href.rfind('#')+1,string::npos,calc);
     return href;
 }
 
