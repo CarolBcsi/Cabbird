@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
+#include <cstdlib>
 #include <chrono>
 #include <functional>
 #include <mutex>
@@ -28,7 +30,18 @@ class AdvisoryServer final : public httplib::Server {
     using Token = Poller::Token;
     static constexpr auto heartbeat = std::chrono::seconds(120);
     static constexpr std::array<const char*,3> regions{"jp","cn","global"};
-    struct Selection { unsigned region; std::size_t peer; };
+    struct Selection { unsigned region; std::size_t peer; bool drill; };
+    // Only the service operator can activate a campaign. The client
+    // advertises compatibility, never a message or a broadcast command.
+    static std::int64_t DrillExpiry() {
+        const char* raw=std::getenv("KIBO_CN_DRILL_UNTIL");
+        if (!raw || std::strlen(raw)!=10) return 0;
+        std::int64_t end{};
+        const auto result=std::from_chars(raw,raw+10,end);
+        const auto now=std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+        return result.ec==std::errc{} && result.ptr==raw+10 && end>now && end-now<=93600 ? end : 0;
+    }
+    const std::int64_t drill_until_=DrillExpiry();
     inline static thread_local Selection selected_{};
     struct Subscriber {
         socket_t socket;
@@ -38,6 +51,7 @@ class AdvisoryServer final : public httplib::Server {
         std::int64_t window{-1};
         int level{};
         Clock::time_point next{};
+        Clock::time_point drill_at{Clock::time_point::max()};
     };
     using Snapshot = std::function<NoticeWindow(const std::string&)>;
     Snapshot snapshot_;
@@ -152,6 +166,14 @@ class AdvisoryServer final : public httplib::Server {
             auto changed=dirty_.exchange(0);
             for (auto& s:batch) {
                 if (!poller_->arm(s.socket,++serial)) { Drop(s); continue; }
+                if (s.selected.drill && drill_until_) {
+                    // Send to the cohort on the server clock, separately from
+                    // the opening snapshot, without a second client request.
+                    const auto wall=std::chrono::system_clock::now();
+                    const auto slot=std::chrono::ceil<std::chrono::duration<long long,std::ratio<15>>>(
+                        wall+std::chrono::seconds(5));
+                    s.drill_at=Clock::now()+std::chrono::duration_cast<Clock::duration>(slot-wall);
+                }
                 clients_.emplace(serial,s);
                 changed|=1u<<s.selected.region;
             }
@@ -161,6 +183,7 @@ class AdvisoryServer final : public httplib::Server {
             next=Clock::time_point::max();
             std::array<std::optional<NoticeWindow>,4> windows;
             std::array<std::string,4> frames;
+            std::string drill;
             for (auto it=clients_.begin();it!=clients_.end();) {
                 auto& s=it->second;
                 const auto i=s.selected.region;
@@ -180,6 +203,14 @@ class AdvisoryServer final : public httplib::Server {
                         s.level=w.level;
                     }
                 }
+                if (s.drill_at<=now) {
+                    s.drill_at=Clock::time_point::max();
+                    if (frame.empty() && !s.level && s.selected.drill &&
+                        std::chrono::system_clock::to_time_t(std::chrono::system_clock::now())<drill_until_) {
+                        if (drill.empty()) drill=Json::array({2,"cn","drill",drill_until_}).dump();
+                        frame=drill;
+                    }
+                }
                 if (frame.empty() && s.next<=now) frame="0";
                 if (!frame.empty()) {
                     if (!Send(s.socket,frame)) {
@@ -190,7 +221,7 @@ class AdvisoryServer final : public httplib::Server {
                     }
                     s.next=now+heartbeat;
                 }
-                next=(std::min)(next,s.next);
+                next=(std::min)(next,(std::min)(s.next,s.drill_at));
                 ++it;
             }
         }
@@ -222,7 +253,8 @@ public:
     }
     HandlerResponse Subscribe(const httplib::Request& req, httplib::Response& res,std::size_t peer) {
         const auto pos=std::find(regions.begin(),regions.end(),req.get_param_value("region"));
-        if (req.method!="GET" || req.params.size()!=1 || pos==regions.end() ||
+        const bool drill=req.get_param_value("region")=="cn" && req.get_param_value("drill")=="1";
+        if (req.method!="GET" || req.params.size()!=(drill ? 2u : 1u) || pos==regions.end() ||
             req.has_header("Origin") || req.has_header("Transfer-Encoding") ||
             (req.has_header("Content-Length") && req.get_header_value("Content-Length")!="0") ||
             !httplib::detail::is_websocket_upgrade(req)) {
@@ -230,7 +262,7 @@ public:
         } else {
             std::lock_guard lock(mutex_);
             if (Room(peer)) {
-                selected_={static_cast<unsigned>(1+(pos-regions.begin())),peer};
+                selected_={static_cast<unsigned>(1+(pos-regions.begin())),peer,drill};
                 return HandlerResponse::Unhandled;
             }
             res.status=503;

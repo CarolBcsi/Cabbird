@@ -201,5 +201,6 @@ struct Service {
     bool wasDown{}, released{};
     std::uint64_t nextTip{};
     std::uint64_t localTestUntil{};
+    std::int64_t drillExpiry{};
 };
 } // namespace skd_notice

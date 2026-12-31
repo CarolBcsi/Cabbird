@@ -13,6 +13,18 @@ void ReadNoticeStore(Context& c) noexcept {
             const auto name="advisory-preview-"+c.client+".txt";
             std::array<std::uint8_t,10> digits{};
             std::size_t length=digits.size();
+            // The opt-in file can only enable reception of a matching live
+            // campaign. It cannot trigger a popup or report an incident.
+            if (c.client=="cn" && Succeeded(c.storage->read(c.storage->user,StringView("advisory-drill-cn.txt"),
+                {digits.data(),digits.size()},&length)) && length==digits.size()) {
+                std::int64_t until{};
+                const auto* first=reinterpret_cast<const char*>(digits.data());
+                const auto parsed=std::from_chars(first,first+length,until);
+                const auto now=skd_share::Now();
+                if (parsed.ec==std::errc{} && parsed.ptr==first+length && until>now && until-now<=93600)
+                    service.drillExpiry=until;
+            }
+            length=digits.size();
             if (Succeeded(c.storage->read(c.storage->user,StringView(name),{digits.data(),digits.size()},&length)) &&
                 length==digits.size()) {
                 const auto* first=reinterpret_cast<const char*>(digits.data());
