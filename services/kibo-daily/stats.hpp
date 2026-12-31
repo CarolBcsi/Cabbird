@@ -204,6 +204,8 @@ struct Stats {
     std::vector<Species> species; // selected period and source, before display-only filtering
     Counts observed;              // same period and species, source 3 only
     Counts caught;                // same period and species, union of sources 1 and 5
+    Counts respawns;
+    Counts allDefeats;            // ordinary and special, source 10
     Counts defeated;              // same period and species, source 7 only
     std::array<Counts, 5> byKind{}; // captured or hatched, indexed by special type minus one
     std::array<Rainbow, 3> rainbow{{{2}, {3}, {5}}};

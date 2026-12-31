@@ -786,7 +786,7 @@ clock AS (
            ($5::int=0 OR game_day>(SELECT until FROM boundary)-$5::int) AS in_period
     FROM kibo_special.published
     WHERE region=$1 AND species=0 AND metrics[1] >= $6::int
-      AND (source=$2::smallint OR ($2::smallint<>-4 AND source IN (-2,3,7)))
+      AND (source=$2::smallint OR ($2::smallint<>-4 AND source IN (-2,3,7,9,10)))
       AND game_day <= (SELECT until FROM boundary)
       AND ($5::int=0 OR game_day>(SELECT until FROM boundary)-30)
 ), visible AS (

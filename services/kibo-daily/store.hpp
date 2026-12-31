@@ -578,6 +578,8 @@ class Store {
                 if (source == 3) s.observed = counts;
                 if (source == -2) s.caught = counts;
                 if (source == 7) s.defeated = counts;
+                if (source == 10) s.allDefeats = counts;
+                if (source == 9) s.respawns = counts;
             }
             if (source == f.source && id != 0) s.species.push_back({id, counts});
         }

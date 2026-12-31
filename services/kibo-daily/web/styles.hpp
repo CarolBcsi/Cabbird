@@ -57,6 +57,14 @@ inline constexpr char reportStyles[] = R"css(:where(.report-data) h2,:where(.rep
 :where(.report-data) .segment a[aria-current] { font-weight:700 }
 :where(.report-data) .source { width:100%; border-top:1px solid light-dark(#e2ebf2,#414451); padding-top:13px }
 :where(.report-data) .source a[aria-current] { background:light-dark(#ddecff,#293b56); color:light-dark(#184e92,#9fc4fd) }
+.map-days{margin:16px 0;font-variant-numeric:tabular-nums}
+.map-days summary{cursor:pointer;font-weight:650;padding:10px 0}
+.map-days>div{overflow-x:auto}.map-days table{width:100%;border-collapse:collapse}
+.map-days :is(td,th){padding:9px 6px;text-align:right;border-bottom:1px solid #7593aa38}
+.map-days :is(td,th):first-child{text-align:left;white-space:nowrap}
+.map-days tbody tr:hover{background:#50a8b016}
+.map-days p{font-size:.88em;opacity:.84}
+@media(max-width:580px){.map-days :is(td,th){padding:8px 3px;font-size:12px}}
 :where(.report-data) .precise[open] { flex-basis:100%; display:flex; flex-wrap:wrap; align-items:center }
 :where(.report-data) .precise[open] summary { background:light-dark(#eef5fb,#292c38); width:fit-content }
 :where(.report-data) summary { min-height:40px; padding:8px 0 }
