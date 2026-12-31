@@ -160,6 +160,15 @@ CREATE TABLE IF NOT EXISTS kibo_special.hatch_terms (
     PRIMARY KEY (region, source, egg, affix, species, game_day, kind, trait)
 );
 CREATE INDEX IF NOT EXISTS hatch_term_expiry ON kibo_special.hatch_terms(game_day, region);
+-- A replacement may reverse a pre-feature snapshot. Mark participation
+-- separately so it cannot subtract another report from the same cohort.
+ALTER TABLE kibo_special.snapshots ADD COLUMN IF NOT EXISTS stars_folded boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS kibo_special.star_daily (
+    game_day date NOT NULL, region text NOT NULL, initial integer NOT NULL,
+    reports bigint NOT NULL, defeats bigint NOT NULL, renewed bigint NOT NULL,
+    star_renewed bigint NOT NULL, with_renewal bigint NOT NULL, before_first bigint NOT NULL,
+    PRIMARY KEY (region,game_day,initial)
+);
 CREATE TABLE IF NOT EXISTS kibo_special.field_daily (
     game_day date NOT NULL,
     region text NOT NULL,
@@ -393,7 +402,7 @@ SELECT topic, days, talent, n FROM ranked WHERE sequence<=4 ORDER BY topic,days,
 
 inline constexpr char publish[] = R"sql(
 WITH locked AS MATERIALIZED (
-    SELECT token, payload, previous_payload, detailed
+    SELECT token, payload, previous_payload, detailed, stars_folded
     FROM kibo_special.snapshots
     WHERE game_day = $1::date AND region = $2 AND
           (changed OR (payload IS NOT NULL AND NOT changed AND awaiting_close))
@@ -404,15 +413,15 @@ WITH locked AS MATERIALIZED (
 ), picked AS MATERIALIZED (
     -- Bound raw bytes as well as report count. Compressed, many-row
     -- corrections can otherwise exceed the statement timeout as a batch.
-    SELECT token, payload, previous_payload, detailed
+    SELECT token, payload, previous_payload, detailed, stars_folded
     FROM (
         SELECT *, sum(octet_length(payload) + coalesce(octet_length(previous_payload), 0))
                      OVER (ORDER BY token) AS bytes FROM locked
     ) sized WHERE bytes <= 2097152
 ), bodies AS (
-    SELECT token, payload::jsonb AS payload, 1 AS sign, true AS detailed FROM picked
+    SELECT token, payload::jsonb AS payload, 1 AS sign, true AS detailed, true AS stars FROM picked
     UNION ALL
-    SELECT token, previous_payload::jsonb, -1, detailed FROM picked WHERE previous_payload IS NOT NULL
+    SELECT token, previous_payload::jsonb, -1, detailed, stars_folded FROM picked WHERE previous_payload IS NOT NULL
 ), inputs AS (
     SELECT token, coalesce(payload->'rows',payload) AS payload,
            payload->'field' AS field, payload->'pairs' AS pairs, payload->'focus' AS focus,
@@ -421,7 +430,7 @@ WITH locked AS MATERIALIZED (
            -- A draws-only report is not a zero Kibo report. Existing reports
            -- without draws keep their old denominator, including explicit zeros.
            (payload->'draws' IS NULL OR payload->'rows' <> '[]'::jsonb
-             OR payload ? 'field' OR payload ? 'watch') AS kibo, sign, detailed FROM bodies
+             OR payload ? 'field' OR payload ? 'watch') AS kibo, sign, detailed, stars FROM bodies
 ), per_report AS (
     SELECT sign, detailed, cells.*, n1+n2+n3+n4+n5 AS specials, n0+n1+n2+n3+n4+n5 AS matched
     FROM inputs CROSS JOIN LATERAL (
@@ -618,6 +627,25 @@ WITH locked AS MATERIALIZED (
     ORDER BY source, species, egg, affix, kind, job, score
     ON CONFLICT (region, source, game_day, species, egg, affix, kind, job, score)
     DO UPDATE SET quantity = dest.quantity + EXCLUDED.quantity
+), star_sample AS (
+    SELECT sign, initial, star_renewed, (field->>1)::int AS defeats,
+           (field->>6)::int AS renewed, (field->>2)::int AS before_first
+    FROM inputs CROSS JOIN LATERAL (
+        SELECT coalesce(sum((v->>3)::int) FILTER (WHERE v->>1='8'),0)::int AS initial,
+               coalesce(sum((v->>3)::int) FILTER (WHERE v->>1='9'),0)::int AS star_renewed
+        FROM jsonb_array_elements(payload) v WHERE v->>2='4'
+    ) counts
+    WHERE stars AND field IS NOT NULL AND (field->>5)::int=0
+), star_written AS (
+    INSERT INTO kibo_special.star_daily AS t
+        (game_day,region,initial,reports,defeats,renewed,star_renewed,with_renewal,before_first)
+    SELECT $1::date,$2,initial,sum(sign),sum(sign*defeats),sum(sign*renewed),
+           sum(sign*star_renewed),sum(sign*(renewed>0)::int),sum(sign*greatest(0,before_first))
+    FROM star_sample GROUP BY initial ORDER BY initial
+    ON CONFLICT (region,game_day,initial) DO UPDATE SET
+        reports=t.reports+EXCLUDED.reports, defeats=t.defeats+EXCLUDED.defeats,
+        renewed=t.renewed+EXCLUDED.renewed, star_renewed=t.star_renewed+EXCLUDED.star_renewed,
+        with_renewal=t.with_renewal+EXCLUDED.with_renewal, before_first=t.before_first+EXCLUDED.before_first
 ), field_samples AS (
     SELECT sign, (field->>0)::int AS minutes, (field->>1)::int AS deaths,
            (field->>2)::int AS before_first, (field->>3)::int AS after_death,
@@ -660,7 +688,7 @@ WITH locked AS MATERIALIZED (
     ON CONFLICT (region,game_day,band,species) DO UPDATE SET
         metrics=ARRAY(SELECT f.metrics[i]+EXCLUDED.metrics[i] FROM generate_subscripts(f.metrics,1) AS i)
 ), cleared AS (
-    UPDATE kibo_special.snapshots AS s SET detailed=true, changed=false, awaiting_close=false, previous_payload=NULL, previous_size=NULL,
+    UPDATE kibo_special.snapshots AS s SET detailed=true, stars_folded=true, changed=false, awaiting_close=false, previous_payload=NULL, previous_size=NULL,
         receipt=CASE WHEN NOT s.revisable AND ($4::boolean OR s.awaiting_close)
                      THEN sha256(uuid_send(s.token)||convert_to(s.payload,'UTF8')) END,
         payload=CASE WHEN s.revisable OR (NOT $4::boolean AND NOT s.awaiting_close) THEN s.payload END
@@ -883,6 +911,14 @@ FROM field_visible WHERE duration=-1 AND deaths=-1 AND game_day>until-30
 UNION ALL
 SELECT until::text, '', NULL, NULL, json_build_array(-3,band,metrics,species), NULL, closed::text
 FROM focus_summary
+UNION ALL
+SELECT until::text, '', NULL, NULL, json_build_array(-4,initial,
+       ARRAY[sum(reports),sum(defeats),sum(renewed),sum(star_renewed),sum(with_renewal),sum(before_first)]),
+       NULL, closed::text
+FROM kibo_special.star_daily CROSS JOIN boundary
+WHERE region=$1 AND $2::smallint IN (3,9,10) AND $4::int=0 AND reports>=$6::int
+  AND game_day<=until AND ($5::int=0 OR game_day>until-$5::int)
+GROUP BY until,closed,initial
 ORDER BY 2 DESC
 )sql";
     return query;

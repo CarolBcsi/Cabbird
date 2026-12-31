@@ -2258,6 +2258,15 @@ R"css(
 #body-wrap #post .brief a span { color:var(--efu-secondtext); font-size:14px }
 #body-wrap #post .brief a img { width:39px; height:39px }
 #body-wrap #post .report-data .note { color:var(--efu-secondtext); font-size:15px; line-height:1.85; margin:12px 0 0 }
+#body-wrap #post .field-intro .map-days {display:block;box-sizing:border-box;width:100%;max-width:100%;min-width:0;padding:0}
+#body-wrap #post .field-intro .map-days>div {display:block;max-width:100%;min-width:0;overflow:auto}
+#body-wrap #post .field-intro .map-days table {display:table;width:100%;min-width:0;table-layout:fixed}
+#body-wrap #post .field-intro .map-days :is(td,th) {width:auto;min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:center;line-height:1.5}
+#body-wrap #post .field-intro .map-days p {min-width:0;white-space:normal;max-width:100%;overflow-wrap:anywhere}
+@media(max-width:600px){
+ #body-wrap #post .field-intro .map-days :is(td,th){padding:8px 2px;font-size:12px}
+ #body-wrap #post .field-intro .map-days :is(td,th):last-child{width:21%}
+}
 #body-wrap #post .field-digest .note { margin:0 }
 #body-wrap #post .report-data .context { margin:0; gap:4px 13px }
 #body-wrap #post .report-data .hour-plot {

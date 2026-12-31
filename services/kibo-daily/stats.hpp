@@ -137,7 +137,11 @@ struct FocusCounts {
     std::int64_t otherReports{}, otherPairs{}, otherFollowing{}, otherSame{};
 };
 
+struct StarGroup {
+    std::int64_t reports{}, defeats{}, renewed{}, starRenewed{}, withRenewal{}, beforeFirst{};
+};
 struct FieldStats {
+    std::map<int,StarGroup> byInitialStars;
     FieldCounts total;
     std::array<FieldCounts, 4> durations{}; // 0..14, 15..59, 60..179, 180+ minutes
     std::array<FieldCounts, 6> deaths{};    // 0, 1..9, 10..49, 50..99, 100..299, 300+

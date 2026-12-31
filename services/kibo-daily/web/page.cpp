@@ -1889,6 +1889,22 @@ string FieldStudy(const Stats& s) {
                 "</p></details>";
         }
     }
+    if (!s.field.byInitialStars.empty()) {
+        string rows;
+        for (const auto& [stars,g]:s.field.byInitialStars) {
+            const auto average=g.withRenewal ? Decimal(static_cast<double>(g.beforeFirst)/static_cast<double>(g.withRenewal),1) : "—"s;
+            rows+="<tr><td>"+Format(stars)+"</td><td>"+Format(g.reports)+"</td><td>"+Format(g.defeats)+
+                "</td><td>"+Format(g.renewed)+"</td><td>"+Format(g.starRenewed)+"</td><td>"+average+"</td></tr>";
+        }
+        daily+="<details class=map-days open><summary>"+say("首轮星彩越多，后来还会再刷吗？","首輪星彩越多，之後還會再刷新嗎？","初回の星彩数と再出現の関係")+
+            "</summary><div><table><thead><tr><th>"+say("首轮星彩","首輪星彩","初回星彩")+"</th><th>"+say("日报","日報","日報")+
+            "</th><th>"+say("击败","擊敗","討伐")+"</th><th>"+say("再刷特殊","再刷新特殊","再出現")+"</th><th>"+
+            say("其中星彩","其中星彩","うち星彩")+"</th><th>"+say("首次再刷前平均击败","首次再刷新前平均擊敗","初回再出現までの平均討伐")+
+            "</th></tr></thead><tbody>"+rows+"</tbody></table></div><p>"+
+            say("按每份日报首轮发现的星彩只数分组，不含星彩闪光。击败与再刷是组内合计，平均只算见到再刷的日报。未分批旧记录不参与，样本不能证明每日上限。",
+                "依每份日報首輪星彩數分組，不含星彩閃光。平均只計有再刷新的日報。未分批舊紀錄除外，無法推斷每日上限。",
+                "日報ごとの初回星彩数で分類。星彩閃光と分類不明分を除き、平均は再出現ありの日報のみ。日別上限は断定できません。")+"</p></details>";
+    }
     if (f.source != 9) {
         auto overall = f;
         overall.species = 0;

@@ -300,6 +300,10 @@ inline void DecodeField(FieldStats& stats, const std::string& day, const char* d
     const auto tuple = Json::parse(data);
     const int duration = tuple.at(0), band = tuple.at(1);
     const auto& m = tuple.at(2);
+    if (duration == -4) {
+        stats.byInitialStars[band]={m.at(0),m.at(1),m.at(2),m.at(3),m.at(4),m.at(5)};
+        return;
+    }
     if (duration == -3) {
         stats.focus.push_back({tuple.at(3), band, m.at(0), m.at(1), m.at(2), m.at(3),
                                m.at(4), m.at(5), m.at(6), m.at(7)});
