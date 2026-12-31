@@ -38,14 +38,12 @@ void CABBIRD_CALL AdvisoryTask(void* raw,CabbirdGenerationHandleV1 task) noexcep
     try {
         skd_share::SummaryKey key;
         std::uint64_t epoch{};
-        bool drill{};
         {
             std::scoped_lock guard(c.mutex);
             if (w.task.id!=task.id || w.task.generation!=task.generation) return;
             if (s.session && w.session==s.session && SummaryAllowed(c) && PulseAllowed(c)) {
                 epoch=w.epoch.load();
                 key={c.client,c.ledger.date,7,14};
-                drill=c.client=="cn" && s.drillExpiry>0 && s.drillExpiry>skd_share::Now();
             }
         }
         const auto now=GetTickCount64();
@@ -53,26 +51,24 @@ void CABBIRD_CALL AdvisoryTask(void* raw,CabbirdGenerationHandleV1 task) noexcep
         if (epoch && !w.stream) {
             w.stream=std::make_unique<skd_share::Exchange>(epoch);
             w.started=now;
-            if (!w.stream->Subscribe(key.region,w.epoch,drill)) w.closing=true;
+            if (!w.stream->Subscribe(key.region,w.epoch)) w.closing=true;
         } else if (epoch && !w.closing) {
             if (auto status=w.stream->Poll()) {
                 const auto frame=w.stream->Reply();
                 const bool ping=*status==200 && frame=="0";
                 std::scoped_lock lock(c.mutex);
-                const bool test=drill && frame=="[2,\"cn\",\"drill\","+std::to_string(s.drillExpiry)+"]";
+                const auto test=skd_share::ParseDrill(key.region,frame,skd_share::Now());
                 auto alert=(ping || test) ? std::optional<skd_share::ReportWindow>{} :
                     skd_share::ParseAdvisory(key,*status,frame,c.clock.Now(),false);
                 if (*status!=200 || (!ping && !alert && !test) || w.epoch!=epoch || !PulseAllowed(c) ||
                     w.session!=s.session || !SessionReady(c)) w.closing=true;
                 else {
                     if (alert) RememberAdvisory(c,*alert);
-                    if (test && c.storage && c.storage->remove &&
-                        Succeeded(c.storage->remove(c.storage->user,StringView("advisory-drill-cn.txt")))) {
-                        s.drillExpiry=0;
-                        s.previewUntil=now+90000;
+                    if (test>s.data.lastDrill && test>s.drillExpiry) {
+                        s.drillExpiry=test;
                         if (c.core && c.core->log)
                             c.core->log(c.core->user,CABBIRD_CORE_LOG_LEVEL_V1_INFO,
-                                StringView("Azur Daily: CN server test received over live connection"));
+                                StringView("Azur Daily: regional test received over live connection"));
                     }
                     w.online=true;
                     w.retry=0;

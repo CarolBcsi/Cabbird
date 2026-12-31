@@ -134,11 +134,10 @@ public:
         } else return false;
     }
 
-    bool Subscribe(const std::string& region,const std::atomic<std::uint64_t>& active,bool drill=false) {
+    bool Subscribe(const std::string& region,const std::atomic<std::uint64_t>& active) {
         if (!Configured || !KnownClient(region)) return false;
         live_=reading_=true;
-        auto path=L"/v2/advisory/live?region="+std::wstring(region.begin(),region.end());
-        if (drill && region=="cn") path+=L"&drill=1";
+        const auto path=L"/v2/advisory/live?region="+std::wstring(region.begin(),region.end())+L"&drill=1";
         return BeginRequest(path.c_str(),active);
     }
     bool Connected() const noexcept { return socket_!=nullptr; }
