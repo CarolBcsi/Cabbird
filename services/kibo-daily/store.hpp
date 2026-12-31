@@ -300,6 +300,7 @@ inline void DecodeField(FieldStats& stats, const std::string& day, const char* d
     const auto tuple = Json::parse(data);
     const int duration = tuple.at(0), band = tuple.at(1);
     const auto& m = tuple.at(2);
+    if (duration == -6) { stats.recovered=m.at(0); return; }
     if (duration == -5) {
         stats.captureGaps.push_back({tuple.at(3),band,m.at(0),m.at(1)});
         return;
@@ -457,6 +458,7 @@ class Store {
     }
 
     Clock::time_point Refresh(Connection& db, std::stop_token stop, bool& compact) {
+        db.Query(sql::recoverDiscoveries);
         auto days = db.Query(sql::pending, {clockList_});
         const auto wake = Clock::now() + std::chrono::seconds(std::stoi(PQgetvalue(days.get(), 0, 4)));
         for (int i = 0; i < PQntuples(days.get()) && !stop.stop_requested(); ++i) {

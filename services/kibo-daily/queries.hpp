@@ -163,6 +163,11 @@ CREATE INDEX IF NOT EXISTS hatch_term_expiry ON kibo_special.hatch_terms(game_da
 -- A replacement may reverse a pre-feature snapshot. Mark participation
 -- separately so it cannot subtract another report from the same cohort.
 ALTER TABLE kibo_special.snapshots ADD COLUMN IF NOT EXISTS stars_folded boolean NOT NULL DEFAULT false;
+ALTER TABLE kibo_special.snapshots ADD COLUMN IF NOT EXISTS discovery_folded boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS kibo_special.discovery_credit (
+    region text NOT NULL, game_day date NOT NULL, species int NOT NULL, kind smallint NOT NULL,
+    quantity bigint NOT NULL, PRIMARY KEY(region,game_day,species,kind)
+);
 CREATE TABLE IF NOT EXISTS kibo_special.star_daily (
     game_day date NOT NULL, region text NOT NULL, initial integer NOT NULL,
     reports bigint NOT NULL, defeats bigint NOT NULL, renewed bigint NOT NULL,
@@ -400,9 +405,19 @@ WITH grouped AS (
 SELECT topic, days, talent, n FROM ranked WHERE sequence<=4 ORDER BY topic,days,sequence
 )sql";
 
+// Run under the publisher lock. Re-fold only the requested published
+// snapshots with retained evidence. Never edit receipts or a pending revision.
+inline constexpr char recoverDiscoveries[] = R"sql(
+UPDATE kibo_special.snapshots SET previous_payload=payload,changed=true
+WHERE region='jp' AND game_day=DATE '2026-12-30' AND payload IS NOT NULL
+  AND NOT discovery_folded AND NOT changed AND NOT awaiting_close AND detailed AND stars_folded
+  AND EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(payload::jsonb->'rows',payload::jsonb)) r
+              WHERE r->>1='5' AND r->>2='4' AND r->>0 IN ('500043','500360'))
+)sql";
+
 inline constexpr char publish[] = R"sql(
 WITH locked AS MATERIALIZED (
-    SELECT token, payload, previous_payload, detailed, stars_folded
+    SELECT token, payload, previous_payload, detailed, stars_folded, discovery_folded
     FROM kibo_special.snapshots
     WHERE game_day = $1::date AND region = $2 AND
           (changed OR (payload IS NOT NULL AND NOT changed AND awaiting_close))
@@ -413,17 +428,37 @@ WITH locked AS MATERIALIZED (
 ), picked AS MATERIALIZED (
     -- Bound raw bytes as well as report count. Compressed, many-row
     -- corrections can otherwise exceed the statement timeout as a batch.
-    SELECT token, payload, previous_payload, detailed, stars_folded
+    SELECT token, payload, previous_payload, detailed, stars_folded, discovery_folded
     FROM (
         SELECT *, sum(octet_length(payload) + coalesce(octet_length(previous_payload), 0))
                      OVER (ORDER BY token) AS bytes FROM locked
     ) sized WHERE bytes <= 2097152
 ), bodies AS (
-    SELECT token, payload::jsonb AS payload, 1 AS sign, true AS detailed, true AS stars FROM picked
+    SELECT token, payload::jsonb AS payload, 1 AS sign, true AS detailed, true AS stars, true AS recover FROM picked
     UNION ALL
-    SELECT token, previous_payload::jsonb, -1, detailed, stars_folded FROM picked WHERE previous_payload IS NOT NULL
+    SELECT token, previous_payload::jsonb, -1, detailed, stars_folded, discovery_folded FROM picked WHERE previous_payload IS NOT NULL
+), credits AS MATERIALIZED (
+    -- Minimum distinct encounters per report. A confirmed wild catch
+    -- proves one discovery, never a particular wave, location or hour.
+    SELECT token, sign, species, kind, sum(CASE WHEN src=5 THEN qty ELSE -qty END) AS n
+    FROM bodies CROSS JOIN LATERAL (
+        SELECT (r->>0)::int species,(r->>1)::int src,(r->>2)::int kind,(r->>3)::int qty
+        FROM jsonb_array_elements(coalesce(payload->'rows',payload)) r
+        WHERE r->>1 IN ('3','8','9','5') AND r->>2<>'0'
+    ) items
+    WHERE recover AND species>0
+      AND ($1::date>DATE '2026-12-30' OR ($1::date=DATE '2026-12-30' AND $2='jp'
+           AND kind=4 AND species IN (500043,500360)))
+      AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(payload->'rows',payload)) u
+                      WHERE u->>0='0' AND u->>1 IN ('3','8','9') AND (u->>2)::int=kind)
+    GROUP BY token,sign,species,kind HAVING sum(CASE WHEN src=5 THEN qty ELSE -qty END)>0
+), credited AS (
+    INSERT INTO kibo_special.discovery_credit AS c(region,game_day,species,kind,quantity)
+    SELECT $2,$1::date,species,kind,sum(n*sign) FROM credits
+    GROUP BY species,kind HAVING sum(n*sign)<>0
+    ON CONFLICT(region,game_day,species,kind) DO UPDATE SET quantity=c.quantity+EXCLUDED.quantity
 ), inputs AS (
-    SELECT token, coalesce(payload->'rows',payload) AS payload,
+    SELECT token, coalesce(payload->'rows',payload) || coalesce(extra,'[]'::jsonb) AS payload,
            payload->'field' AS field, payload->'pairs' AS pairs, payload->'focus' AS focus,
            payload->'hours' AS hours, payload->'watch' AS watch, payload->'draws' AS draws,
            payload->'talents' AS talents, payload->'labor' AS labor,
@@ -431,6 +466,8 @@ WITH locked AS MATERIALIZED (
            -- without draws keep their old denominator, including explicit zeros.
            (payload->'draws' IS NULL OR payload->'rows' <> '[]'::jsonb
              OR payload ? 'field' OR payload ? 'watch') AS kibo, sign, detailed, stars FROM bodies
+    LEFT JOIN (SELECT token,sign,jsonb_agg(jsonb_build_array(species,3,kind,n)) extra
+               FROM credits GROUP BY token,sign) additions USING(token,sign)
 ), per_report AS (
     SELECT sign, detailed, cells.*, n1+n2+n3+n4+n5 AS specials, n0+n1+n2+n3+n4+n5 AS matched
     FROM inputs CROSS JOIN LATERAL (
@@ -688,7 +725,7 @@ WITH locked AS MATERIALIZED (
     ON CONFLICT (region,game_day,band,species) DO UPDATE SET
         metrics=ARRAY(SELECT f.metrics[i]+EXCLUDED.metrics[i] FROM generate_subscripts(f.metrics,1) AS i)
 ), cleared AS (
-    UPDATE kibo_special.snapshots AS s SET detailed=true, stars_folded=true, changed=false, awaiting_close=false, previous_payload=NULL, previous_size=NULL,
+    UPDATE kibo_special.snapshots AS s SET detailed=true, stars_folded=true, discovery_folded=true, changed=false, awaiting_close=false, previous_payload=NULL, previous_size=NULL,
         receipt=CASE WHEN NOT s.revisable AND ($4::boolean OR s.awaiting_close)
                      THEN sha256(uuid_send(s.token)||convert_to(s.payload,'UTF8')) END,
         payload=CASE WHEN s.revisable OR (NOT $4::boolean AND NOT s.awaiting_close) THEN s.payload END
@@ -939,6 +976,12 @@ FROM field_visible WHERE duration=-1 AND deaths=-1 AND game_day>until-30
 UNION ALL
 SELECT until::text, '', NULL, NULL, json_build_array(-3,band,metrics,species), NULL, closed::text
 FROM focus_summary
+UNION ALL
+SELECT until::text, '', NULL, NULL, json_build_array(-6,0,json_build_array(sum(c.quantity))), NULL, closed::text
+FROM boundary CROSS JOIN kibo_special.discovery_credit c
+JOIN days d ON d.game_day=c.game_day AND d.source=3 AND d.in_period
+WHERE c.region=$1 AND ($4::int=0 OR c.species=$4::int) AND $6::int=1
+GROUP BY until,closed HAVING sum(c.quantity)>0
 UNION ALL
 SELECT until::text, '', NULL, NULL, json_build_array(-5,k,json_build_array(seen,caught),species), NULL, closed::text
 FROM boundary CROSS JOIN (SELECT * FROM capture_gaps WHERE caught>seen ORDER BY caught-seen DESC,species,k LIMIT 12) gap

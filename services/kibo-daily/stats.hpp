@@ -142,6 +142,7 @@ struct StarGroup {
 };
 struct FieldStats {
     struct Gap { int species{},kind{}; std::int64_t seen{},caught{}; };
+    std::int64_t recovered{};
     std::vector<Gap> captureGaps;
     std::map<int,StarGroup> byInitialStars;
     FieldCounts total;
