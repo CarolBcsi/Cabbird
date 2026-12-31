@@ -746,7 +746,7 @@ public:
         auto& region=notices_[RegionIndex(s.region)];
         try {
             db.Query("BEGIN");
-            auto result=db.Query(notices::save,{s.region,s.receipt,s.day,s.metrics,maxReports_,s.signals});
+            auto result=db.Query(notices::save,{s.region,s.receipt,s.day,s.metrics,maxReports_,s.signals,std::to_string(s.retentionDays)});
             const bool inserted=PQgetvalue(result.get(),0,0)[0]=='t';
             if (inserted && PQgetvalue(result.get(),0,1)[0]!='t') throw QuotaReached{};
             db.Query("COMMIT");
@@ -758,7 +758,7 @@ public:
                 std::lock_guard lock(region.mutex);
                 region.expires={};
                 if (region.cleaned<today) {
-                    db.Query("DELETE FROM kibo_special.notice_receipts WHERE region=$1 AND game_day<$2::date-29",
+                    db.Query("DELETE FROM kibo_special.notice_receipts WHERE region=$1 AND (expire_on<=$2::date OR (expire_on IS NULL AND game_day<$2::date-29))",
                              {s.region,notices::Day(today)});
                     region.cleaned=today;
                 }

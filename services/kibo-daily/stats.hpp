@@ -309,6 +309,7 @@ struct NoticeStats {
     std::int64_t reports{}, participation{}, named{};
     std::map<int, std::array<std::int64_t,2>> features;
     std::array<std::int64_t,12> terms{};
+    std::array<std::int64_t,5> estimates{};
     std::array<std::int64_t,6> reasons{};
     std::array<std::int64_t,3> contexts{};
     std::array<std::int64_t,8> times{};

@@ -9,7 +9,7 @@
 
 namespace kibo::notices {
 
-// The receipt is a random per-incident retry key, never a player token.
+// The receipt is a per-incident retry key, never a player token.
 // Keep only separate marginal totals. It is deliberately impossible to
 // query an individual's usage, notification, reason and duration together.
 inline constexpr auto schema=R"sql(
@@ -17,7 +17,9 @@ CREATE TABLE IF NOT EXISTS kibo_special.notice_receipts (
     region text NOT NULL, receipt uuid NOT NULL, game_day date NOT NULL,
     PRIMARY KEY (region,receipt)
 );
+ALTER TABLE kibo_special.notice_receipts ADD COLUMN IF NOT EXISTS expire_on date;
 CREATE INDEX IF NOT EXISTS notice_retention ON kibo_special.notice_receipts (game_day);
+CREATE INDEX IF NOT EXISTS notice_expiry ON kibo_special.notice_receipts(region,expire_on);
 CREATE TABLE IF NOT EXISTS kibo_special.notice_totals (
     region text NOT NULL, game_day date NOT NULL, tally bigint[] NOT NULL,
     PRIMARY KEY (region,game_day)
@@ -35,14 +37,14 @@ CREATE TABLE IF NOT EXISTS kibo_special.notice_signals (
 // (even after a lost response or concurrent POST) cannot increment either.
 inline constexpr auto save=R"sql(
 WITH accepted AS (
-    INSERT INTO kibo_special.notice_receipts(region,receipt,game_day)
-    VALUES ($1,$2::uuid,$3::date)
+    INSERT INTO kibo_special.notice_receipts(region,receipt,game_day,expire_on)
+    VALUES ($1,$2::uuid,$3::date,CASE WHEN $7::int=0 THEN 'infinity'::date ELSE $3::date+$7::int END)
     ON CONFLICT DO NOTHING RETURNING 1
 ), updated AS (
     INSERT INTO kibo_special.notice_totals AS t(region,game_day,tally)
     SELECT $1,$3::date,$4::bigint[] FROM accepted
     ON CONFLICT (region,game_day) DO UPDATE SET
-        tally=ARRAY(SELECT t.tally[i]+EXCLUDED.tally[i] FROM generate_subscripts(t.tally,1) AS i ORDER BY i)
+        tally=ARRAY(SELECT coalesce(t.tally[i],0)+EXCLUDED.tally[i] FROM generate_subscripts(EXCLUDED.tally,1) AS i ORDER BY i)
         WHERE t.tally[1]<$5::int
     RETURNING 1
 ), signals AS (
@@ -78,7 +80,7 @@ inline std::string Day(sys_days d) {
 
 struct Submission {
     std::string region, receipt, day;
-    int slot{}, band{};
+    int slot{}, band{}, retentionDays{30};
     bool recent{};
     std::string metrics;
     std::string signals{"[]"};
@@ -87,7 +89,7 @@ struct Submission {
 inline Submission Parse(std::string_view body) {
     if (body.size()>8192) throw InvalidRequest{};
     const auto j=ParseDocument(body);
-    if (!j.is_object() || j.size()!=11u+j.count("signals")+j.count("band")) throw InvalidRequest{};
+    if (!j.is_object() || j.size()!=11u+j.count("estimate")+j.count("signals")+j.count("band")+j.count("hold")) throw InvalidRequest{};
     for (const auto* key:{"v","region","receipt","day","slot","start","term","reason","context","recent","activity"})
         if (!j.contains(key)) throw InvalidRequest{};
     Integer(j["v"],1,1);
@@ -101,6 +103,11 @@ inline Submission Parse(std::string_view body) {
         throw InvalidRequest{};
     s.day=j["day"].get<std::string>();
     if (Day(ParseDay(s.day))!=s.day) throw InvalidRequest{};
+    if (j.contains("hold")) {
+        // Coarse retention only. Never accept the exact deadline or an arbitrary TTL.
+        constexpr int days[]{30, 370, 3662, 36602, 0};
+        s.retentionDays=days[Integer(j["hold"],0,4)];
+    }
     s.slot=Integer(j["slot"],0,7);
     s.recent=j["recent"].get<bool>();
     const auto& activity=j["activity"];
@@ -143,6 +150,9 @@ inline Submission Parse(std::string_view body) {
     group(Integer(j["start"],-1,7)+1,9);
     for (int bit:{1,2}) for (int i=0;i<8;++i)
         add(opted && (Integer(activity[i],0,3)&bit));
+    const int estimate=j.contains("estimate") ? Integer(j["estimate"],1,5) : 0;
+    if (estimate && term) throw InvalidRequest{};
+    for (int i=1;i<=5;++i) add(i==estimate);
     s.metrics+='}';
     return s;
 }
@@ -230,11 +240,12 @@ inline void Add(NoticeStats& out,const std::string& day,const Json& counts) {
     merge(out.starts);
     merge(out.enabled);
     merge(out.used);
+    if (counts.size()>=index+out.estimates.size()) merge(out.estimates);
 }
 
 inline std::string Describe(const Filter& f,const NoticeStats& d) {
     return Json{{"v",1},{"region",f.region},{"period",f.period},{"through",d.through},
-        {"published",d.reports!=0},{"reports",d.reports},{"terms",d.terms},{"reasons",d.reasons},
+        {"published",d.reports!=0},{"reports",d.reports},{"terms",d.terms},{"estimates",d.estimates},{"reasons",d.reasons},
         {"contexts",d.contexts},{"times",d.times},{"starts",d.starts},{"participation",d.participation},
         {"enabled",d.enabled},{"used",d.used},{"until",d.advisoryUntil},{"window",d.window.Wire()},
         {"named",d.named},{"features",d.features}}.dump();
