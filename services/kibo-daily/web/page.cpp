@@ -1962,7 +1962,7 @@ string FieldStudy(const Stats& s) {
             say("平均击败多少只才见首次再刷","首次再刷新前平均擊敗","初の再出現までの平均討伐数")+"<strong>"+average+"</strong></div><div>"+
             say("有再刷的日报","有再刷新的日報","再出現あり")+Fraction(x.reportsWithRenewed,x.reports)+"</div></div><p class=note>"+
             say("平均值只算见到再刷的日报。击败包括附近玩家击败的普通和特殊奇波，不代表必出次数。","平均只計有再刷新的日報。含附近玩家擊敗的普通和特殊奇波，不代表保底。","再出現があった日報のみで平均を計算。周囲の討伐も含み、確定条件ではありません。")+
-            "</p>"+daily+(x.later ? ObservationsLink(f,11,say("批次不明记录","批次不明紀錄","旧版の分類不明分")+" · "+Format(x.later),"view") : ""s)+jump+"</section>";
+            "</p>"+daily+(x.later || s.field.recovered ? ObservationsLink(f,11,say("查看批次不明的发现记录","查看批次不明的發現紀錄","出現回が不明な記録を見る"),"view") : ""s)+jump+"</section>";
     }
     out = "<section id=field class=\"panel study field-intro\">" +
         PanelTitle(say("野外击败与再刷","野外擊敗與再刷新","フィールドの討伐と再出現"), (say("同服全部物种 ·","同服全部物種 ·","同じサーバーの全種 ・") + " ") + Range(f));

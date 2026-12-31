@@ -410,7 +410,7 @@ SELECT topic, days, talent, n FROM ranked WHERE sequence<=4 ORDER BY topic,days,
 inline constexpr char recoverDiscoveries[] = R"sql(
 UPDATE kibo_special.snapshots SET previous_payload=payload,changed=true
 WHERE region='jp' AND game_day=DATE '2026-12-30' AND payload IS NOT NULL
-  AND NOT discovery_folded AND NOT changed AND NOT awaiting_close AND detailed AND stars_folded
+  AND NOT discovery_folded AND NOT changed AND NOT awaiting_close AND detailed
   AND EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(payload::jsonb->'rows',payload::jsonb)) r
               WHERE r->>1='5' AND r->>2='4' AND r->>0 IN ('500043','500360'))
 )sql";
