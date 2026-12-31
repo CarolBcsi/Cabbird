@@ -814,7 +814,7 @@ clock AS (
            ($5::int=0 OR game_day>(SELECT until FROM boundary)-$5::int) AS in_period
     FROM kibo_special.published
     WHERE region=$1 AND species=0 AND metrics[1] >= $6::int
-      AND (source=$2::smallint OR ($2::smallint<>-4 AND source IN (-2,3,7,9,10)))
+      AND (source=$2::smallint OR ($2::smallint<>-4 AND source IN (-2,3,5,7,9,10)))
       AND game_day <= (SELECT until FROM boundary)
       AND ($5::int=0 OR game_day>(SELECT until FROM boundary)-30)
 ), visible AS (
@@ -831,6 +831,18 @@ clock AS (
           AND source=$2::smallint AND game_day=d.game_day AND species<>$4::int
     ) p
     WHERE p.metrics[2] >= $6::int OR (p.species=0 AND d.source<>-4 AND p.metrics[2]=0)
+    UNION ALL
+    -- A species can have a catch but no scan. Use published days as
+    -- denominators only when no suppression can hide a missing row.
+    SELECT d.game_day,d.source,$4::int,array_fill(0::bigint,ARRAY[40]),d.reports
+    FROM days d
+    WHERE $4::int>0 AND $6::int=1 AND d.source<>-4 AND (d.source=$2::smallint OR d.in_period)
+      AND EXISTS (SELECT 1 FROM days j JOIN kibo_special.all_wild a
+                  ON a.game_day=j.game_day AND a.source=j.source
+                  WHERE j.in_period AND a.region=$1 AND a.species=$4::int AND a.metrics[2]>0)
+      AND NOT EXISTS (SELECT 1 FROM kibo_special.all_wild p
+                      WHERE p.region=$1 AND p.source=d.source AND p.game_day=d.game_day
+                        AND p.species=$4::int AND p.metrics[2]>0)
     UNION ALL
     -- Private by-kind capture groups have no all-species row. A group
     -- with a contributing report also has a report that day.
@@ -873,6 +885,22 @@ clock AS (
     SELECT game_day::text, source, species, array_to_json(ARRAY[reports] || m[2:100])
     FROM visible, boundary
     WHERE source=$2::smallint AND species=$4::int AND game_day > until - 30
+),compare_totals AS (
+    SELECT coalesce(sum(CASE WHEN source=-2 THEN 1 ELSE -1 END *
+        (data[5]+data[6]+data[7]+data[8]+data[9])),0) AS excess
+    FROM period WHERE species=$4::int AND source IN (3,-2)
+), capture_gaps AS (
+    -- Only run this indexed comparison when catches exceed sightings.
+    -- Match public groups, not individuals. Never pair different variants.
+    SELECT p.species,k,
+           coalesce(sum(p.metrics[k+4]) FILTER (WHERE d.source=3),0) AS seen,
+           coalesce(sum(p.metrics[k+4]) FILTER (WHERE d.source=-2),0) AS caught
+    FROM days d JOIN kibo_special.all_wild p ON p.game_day=d.game_day AND p.source=d.source
+    CROSS JOIN generate_series(1,5) k
+    WHERE (SELECT excess FROM compare_totals)>0 AND d.in_period AND d.source IN (3,-2)
+      AND p.region=$1 AND p.species>0 AND ($4::int=0 OR p.species=$4::int)
+      AND p.metrics[2]>=$6::int AND p.metrics[k+4]>0
+    GROUP BY p.species,k
 ), field_visible AS (
     SELECT game_day, duration, deaths, metrics AS m, until, closed
     FROM kibo_special.field_daily CROSS JOIN boundary
@@ -911,6 +939,9 @@ FROM field_visible WHERE duration=-1 AND deaths=-1 AND game_day>until-30
 UNION ALL
 SELECT until::text, '', NULL, NULL, json_build_array(-3,band,metrics,species), NULL, closed::text
 FROM focus_summary
+UNION ALL
+SELECT until::text, '', NULL, NULL, json_build_array(-5,k,json_build_array(seen,caught),species), NULL, closed::text
+FROM boundary CROSS JOIN (SELECT * FROM capture_gaps WHERE caught>seen ORDER BY caught-seen DESC,species,k LIMIT 12) gap
 UNION ALL
 SELECT until::text, '', NULL, NULL, json_build_array(-4,initial,
        ARRAY[sum(reports),sum(defeats),sum(renewed),sum(star_renewed),sum(with_renewal),sum(before_first)]),

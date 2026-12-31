@@ -141,6 +141,8 @@ struct StarGroup {
     std::int64_t reports{}, defeats{}, renewed{}, starRenewed{}, withRenewal{}, beforeFirst{};
 };
 struct FieldStats {
+    struct Gap { int species{},kind{}; std::int64_t seen{},caught{}; };
+    std::vector<Gap> captureGaps;
     std::map<int,StarGroup> byInitialStars;
     FieldCounts total;
     std::array<FieldCounts, 4> durations{}; // 0..14, 15..59, 60..179, 180+ minutes
@@ -208,6 +210,7 @@ struct Stats {
     std::vector<Species> species; // selected period and source, before display-only filtering
     Counts observed;              // same period and species, source 3 only
     Counts caught;                // same period and species, union of sources 1 and 5
+    Counts confirmedCatches;
     Counts respawns;
     Counts allDefeats;            // ordinary and special, source 10
     Counts defeated;              // same period and species, source 7 only

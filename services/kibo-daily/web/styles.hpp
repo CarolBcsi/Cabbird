@@ -2258,6 +2258,11 @@ R"css(
 #body-wrap #post .brief a span { color:var(--efu-secondtext); font-size:14px }
 #body-wrap #post .brief a img { width:39px; height:39px }
 #body-wrap #post .report-data .note { color:var(--efu-secondtext); font-size:15px; line-height:1.85; margin:12px 0 0 }
+#body-wrap #post .catch-gap{margin:12px 0 4px;padding:14px 18px;border-left:3px solid #258b86;background:#458c990d;border-radius:0 14px 14px 0;font-size:14px;line-height:1.65}
+#body-wrap #post .catch-gap h3{margin:0;font-size:16px}
+#body-wrap #post .catch-gap p{margin:6px 0}
+#body-wrap #post .gap-rows a{display:flex;flex-wrap:wrap;gap:3px 14px;justify-content:space-between;border-top:1px solid #7593aa35;padding:8px 0;font-variant-numeric:tabular-nums}
+#body-wrap #post .catch-gap small{display:block;font-size:13px;opacity:.86}
 #body-wrap #post .field-intro .map-days {display:block;box-sizing:border-box;width:100%;max-width:100%;min-width:0;padding:0}
 #body-wrap #post .field-intro .map-days>div {display:block;max-width:100%;min-width:0;overflow:auto}
 #body-wrap #post .field-intro .map-days table {display:table;width:100%;min-width:0;table-layout:fixed}

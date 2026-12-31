@@ -1698,11 +1698,42 @@ string Overview(const Stats& s) {
             (source == f.source ? " aria-current=true" : "") + "><h3>" + Escape(label) + "</h3>" +
             Portrait(f, pet, 75) + "<p>" + num(x) + ("<small> " + say("只","隻","匹") + "</small></p><span>") + detail(x) + "</span></a>";
     };
-    out += card(say("发现特殊奇波","遇見特殊奇波","特殊キボとの遭遇"), s.observed, 3, 500020, "blue");
+    out += card(say("扫到特殊奇波","掃到特殊奇波","特殊キボの検出"), s.observed, 3, 500020, "blue");
     out += card(say("抓到特殊奇波","抓到特殊奇波","特殊キボの捕獲"), s.caught, -2, 500002, "aqua");
     out += card(say("击败总数","擊敗總數","討伐合計"), s.allDefeats, 10, 500185, "lilac");
     out += card(say("再刷特殊奇波","再刷新特殊奇波","特殊キボの再出現"), s.respawns, 9, 500005, "amber");
-    out += "</section><p class=note>"+say("再刷已计入发现。抓到按入仓统计，可能包含地图上没看到的奇波。击败包括普通奇波，也可能是附近玩家打的。","再刷新已計入發現。捕捉按入倉統計，可能包含地圖上沒看到的奇波。擊敗包含普通奇波和附近玩家的擊敗。","再出現は発見の内数です。捕獲には未発見の個体も含みます。討伐には通常キボや周囲のプレイヤーの討伐も含みます。")+"</p>";
+    out += "</section>";
+    const auto caught=Specials(s.caught), scanned=Specials(s.observed);
+    if (caught>scanned && s.observed.reports && s.caught.reports) {
+        out+="<section class=catch-gap><h3>"+say("为什么抓到的比扫到的多？","為什麼抓到的比掃到的多？","捕獲数が検出数より多い理由")+"</h3><p>"+
+            say("地图按点位和轮次计数，捕捉按入仓个体计数。两次扫描之间就被抓走的奇波，可能只留下捕捉记录。","掃描按地點與輪次計數，捕捉按入倉個體計數。掃描間隔內抓到的奇波可能只有捕捉紀錄。","検出は地点と出現回、捕獲は入手個体ごとに集計。スキャンの間に捕獲した個体は捕獲だけに残る場合があります。")+"</p>";
+        const auto confirmed=Specials(s.confirmedCatches);
+        if (s.confirmedCatches.reports && caught>=confirmed) {
+            out+="<p>"+say("游戏确认捕捉","遊戲確認捕捉","捕獲通知あり")+" <b>"+Format(confirmed)+"</b> · "+
+                say("按入仓判断","依入倉判斷","入手から推定")+" <b>"+Format(caught-confirmed)+"</b> · "+
+                say("捕捉比扫描多","捕捉比掃描多","捕獲と検出の差")+" <b>"+Format(caught-scanned)+"</b></p>";
+        }
+        auto gaps=s.field.captureGaps;
+        std::sort(gaps.begin(),gaps.end(),[](const auto& a,const auto& b){
+            if (a.caught-a.seen!=b.caught-b.seen) return a.caught-a.seen>b.caught-b.seen;
+            return std::tie(a.species,a.kind)<std::tie(b.species,b.kind);
+        });
+        if (!gaps.empty()) {
+            out+="<div class=gap-rows>";
+            for (const auto& g:gaps) {
+                auto detailFilter=f;
+                detailFilter.source=f.species==g.species && f.source==-2 ? 3 : -2;
+                detailFilter.species=g.species;
+                detailFilter.page=1;
+                detailFilter.q.clear();
+                out+="<a href=\""+Url(detailFilter,"view")+"\"><strong>"+Escape(Name(f,g.species))+" · "+say.Kind(g.kind)+
+                    "</strong><span>"+say("扫到","掃到","検出")+" "+Format(g.seen)+"　"+say("抓到","抓到","捕獲")+" "+Format(g.caught)+"</span></a>";
+            }
+            out+="</div><small>"+say("只列捕捉较多的物种和类型，最多 12 项。汇总不能逐只配对，也不能计算捕获率。","只列捕捉較多的物種與類型，最多 12 項。彙總不能逐隻配對或計算捕獲率。","捕獲が多い組み合わせを最大 12 件表示。個体の照合や捕獲率の算出はできません。")+"</small>";
+        }
+        out+="</section>";
+    }
+    out+="<p class=note>"+say("再刷已计入扫描。击败包括普通奇波，也可能是附近玩家打的。各项分别统计，不能相加。","再刷新已計入掃描。擊敗包含普通奇波和附近玩家的擊敗。各項不能相加。","再出現は検出の内数です。討伐には通常キボや周囲のプレイヤーの討伐も含みます。各項目は合算できません。")+"</p>";
     if (c.reports) {
         const auto volume = f.source == 10 ? Hatched(c) : Specials(c);
         out += "<div class=context><strong>" + Scope(f) + "</strong>";

@@ -300,6 +300,10 @@ inline void DecodeField(FieldStats& stats, const std::string& day, const char* d
     const auto tuple = Json::parse(data);
     const int duration = tuple.at(0), band = tuple.at(1);
     const auto& m = tuple.at(2);
+    if (duration == -5) {
+        stats.captureGaps.push_back({tuple.at(3),band,m.at(0),m.at(1)});
+        return;
+    }
     if (duration == -4) {
         stats.byInitialStars[band]={m.at(0),m.at(1),m.at(2),m.at(3),m.at(4),m.at(5)};
         return;
@@ -583,9 +587,10 @@ class Store {
                 if (source == -2) s.caught = counts;
                 if (source == 7) s.defeated = counts;
                 if (source == 10) s.allDefeats = counts;
+                if (source == 5) s.confirmedCatches = counts;
                 if (source == 9) s.respawns = counts;
             }
-            if (source == f.source && id != 0) s.species.push_back({id, counts});
+            if (source == f.source && id != 0 && counts.active) s.species.push_back({id, counts});
         }
         SortByCount(s.species);
         // The final SQL sort groups dates, leaving ties among focus rows.
