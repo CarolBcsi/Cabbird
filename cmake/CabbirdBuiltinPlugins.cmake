@@ -552,13 +552,7 @@ unset(_daily_json)
 unset(_daily_manifest)
 unset(_daily_package)
 
-cabbird_add_plugin(CaptureNotify
-    SOURCES plugins/CaptureNotify/plugin.cpp
-    MANIFEST plugins/CaptureNotify/manifest.json
-    PACKAGE_NAME CaptureNotify)
-target_link_libraries(CaptureNotify PRIVATE nlohmann_json::nlohmann_json ws2_32 secur32 crypt32 winhttp)
-target_compile_options(CaptureNotify PRIVATE /utf-8)
-
+# CaptureNotify is maintained as source only. SpecialKiboDaily owns delivery.
 cabbird_add_plugin(GlobalExtermination
     SOURCES plugins/GlobalExtermination/plugin.cpp
             plugins/GlobalExtermination/rarity_guard.hpp

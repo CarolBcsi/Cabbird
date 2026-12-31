@@ -1,14 +1,13 @@
 # 内建插件
 
-当前源码构建包含 59 个内建插件，其中 57 个为普通功能，2 个仅在开发者模式下显示。外观和奇波放生分别使用五合一和二合一。历史发布包以实际内容为准。先在插件管理器中启用插件，窗口内另有“启用”开关的功能，还需打开该开关。
+当前源码构建包含 58 个内建插件，其中 56 个为普通功能，2 个仅在开发者模式下显示。外观和奇波放生分别使用五合一和二合一。历史发布包以实际内容为准。先在插件管理器中启用插件，窗口内另有“启用”开关的功能，还需打开该开关。
 关闭窗口不会停用插件，停止或卸载请使用插件管理器。
 
 | 插件 | 插件 ID | 作者 | 功能 |
 | --- | --- | --- | --- |
 | 路线捕捉（RouteCapture） | `sakuya.route-capture` | Sakuya / KaynXu / Stars426 / CarolBicsi | 附近、全图、补图鉴、记录点捕捉与击杀任务 |
-| 捕捉推送（CaptureNotify） | `yinhua.capture-notify` | 银花 / CarolBicsi | 配合路线捕捉只读监视日志与图鉴数量，推送特殊个体发现、确认捕捉成功与失败，提供十种通知渠道 |
 | 问题反馈与功能建议（Issues and suggestions） | `carolbcsi.player-feedback` | CarolBicsi | 预览并手动提交故障或功能需求，按需保存诊断 ZIP |
-| 蓝源日报（Azur Daily） | `cabbird.special-kibo-daily` | z1364525045 / Stars426 / Sakuya / Cabbird / DayDreamerDD / CarolBicsi | 本图扫描与特殊奇波标记、野外与孵化、抽卡和保底、记忆拆封及社区统计 |
+| 蓝源日报（Azur Daily） | `cabbird.special-kibo-daily` | z1364525045 / Stars426 / Sakuya / Cabbird / DayDreamerDD / 银花 / CarolBicsi | 捕捉推送、本图扫描与特殊奇波标记、野外与孵化、抽卡和保底、记忆拆封及社区统计 |
 | 抓工作奇波（WorkKibo） | `lienchu.work-kibo` | Sakuya, Lienchu / KaynXu / Stars426 / CarolBicsi | 按工种勾选奇波并规划路线捕捉，检查工种评分，可选放生未达标的个体 |
 | 首领巡回（BossKibo） | `sakuya.boss-kibo` | Sakuya / KaynXu / CarolBicsi | 两张大地图的首领点轮流传送，捕捉勾选的特殊个体首领，击杀其余首领，按轮数重复 |
 | 奇波技能图鉴自动机（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi / z1364525045 / Stars426 / CarolBicsi | 按剩余次数从多到少安排日常委托或日渡尘影，可选同种编队。可通过进化、捕捉或孵化补齐奇波。自动捕捉可削弱符合条件的普通首领，血量未知或不高于 15% 时停止削弱。星结卡页可固定卡种或限制自动选卡范围，固定卡缺货时停止捕捉，自动模式优先使用范围内有库存的当前卡，其次用库存最多的卡 |
@@ -71,7 +70,7 @@
 
 - 使用服装五合一前，将 AppearanceTools、SpecialDormOutfit、DormOutfit、ModelSwap、PartsHide 的旧包移出 plugins。使用奇波放生二合一前，移出 KiboRelease 和 HomeInventory。只有设置、没有插件 DLL 的目录可以保留。
 - RouteCapture、WorkKibo 和 BossKibo 从同一版一起更新，每次只启用一个。切换前先停用原来的插件。
-- 蓝源日报已合并独立的 SpecialKiboMarkers 和 GachaTracker。升级时将这两个旧插件文件夹移出 plugins 后重载日报。保留 config 和 state。上游宿主若未自动启用日报，在插件管理中手动启用一次。
+- 蓝源日报已合并独立的 SpecialKiboMarkers、GachaTracker 和 CaptureNotify。升级时将这三个旧插件文件夹移出 plugins 后重载日报。保留 config 和 state。上游宿主若未自动启用日报，在插件管理中手动启用一次。
   - 在「记录明细」打开一只奇波，点「和本服同种奇波比一比」，可以查看获取时的初始资质、六维、工种分、皇冠及同天赋样本。默认同种同类型，能切换近 1、7、30 个已结算日。未读项不参与对照。
   - 有原蛋记录的孵化详情可直接查看同种蛋的其他产出。要按词缀筛选，请从「统计分析 → 孵蛋研究」选择蛋种、词缀组合，再查看本服样本。样本可能包含自己已分享的日报，实际占比不能推导官方概率。
   - 打开对照时只查询服区、时间范围、获取类别及物种或蛋种和词缀组合。本机的个体数值在本地比较。相同查询可复用 10 分钟。社区 30 天视图还列出最近两段 7 天的有效天数、份数和每份结果。
@@ -174,7 +173,6 @@
 | 抽卡记录 | `config-gacha-tracker-settings.json` |
 | 奇波技能图鉴自动机 | `config-kibo-skill-auto-settings.json` |
 | 一键送礼（Auto Gift） | `config-auto-gift-settings.json` |
-| 捕捉推送（CaptureNotify） | `config-capture-notify-settings.json` |
 | 对象检查器 | `config-object-inspector-settings.json` |
 | 蝴蝶/蝙蝠灭杀计划（Butterfly/Bat Extermination Plan） | `config-butterfly-loop-settings.json` |
 
@@ -970,17 +968,17 @@ python -B tools/import_dorm_settings.py "D:\游戏工具\Cabbird" --apply
 用户设置保存在上面的配置目录，不写回 Profile。
 更新时替换完整插件包并重载，让 DLL、manifest、本地化与兼容资料保持一致。
 
-## 捕捉推送（CaptureNotify）
+## 捕捉推送（蓝源日报 → 推送）
 
 在「总览与测试」可选「路线捕捉 30 分钟无进展提醒」。需要能提供运行状态的新路线捕捉。只有在确认任务仍在运行且连续半小时没有进展时提醒，手动暂停、停止和过期状态不会触发。提醒沿用已选渠道。
 
-与路线捕捉同时启用后，在「总览与测试」打开总开关，选择要推送的事件；可选事件包括发现特殊个体、特殊个体捕捉成功和捕捉失败。捕捉成功按路线捕捉的成功回执确认。图鉴数量增加但无法确认具体个体时，会单独标注为未确认记录。
+与路线捕捉同时启用后，在「总览与测试」打开总开关，选择要推送的事件；可选事件包括发现特殊个体、特殊个体捕捉成功和捕捉失败。捕捉和孵化使用日报已确认的记录。仅有图鉴计数增加时不发送成功通知。也可单独订阅日报发现与特殊孵化。
 
 可选按路线捕捉的捕捉或击杀名单筛选推送；开启后先在路线捕捉中勾选目标。到「渠道配置」启用并填写所需渠道，再逐个测试或测试全部已启用渠道。支持 SMTP 邮件、Server酱、PushPlus、Bark、企业微信、钉钉、飞书、Discord、Telegram 和自定义 Webhook。SMTP 默认关闭，其他渠道也需分别启用。
 
 测试使用点击或确认时填写的渠道地址和设置。不同测试与实际提醒分别发送。遇到推送错误时，历史只显示渠道、状态码或本机错误，不显示远端返回的正文。
 
-事件开关、名单筛选和渠道配置保存在 `Cabbird/config/plugins/yinhua.capture-notify/config-capture-notify-settings.json`。推送记录和最近发送状态可在插件窗口查看。
+原插件的事件开关、名单筛选和渠道配置保留在 `Cabbird/config/plugins/yinhua.capture-notify/config-capture-notify-settings.json`。在日报中手动导入一次，核对密钥、收件人和事件，再打开总开关。新增的发现与孵化默认不随导入开启。渠道测试和社区同服提醒彼此独立。
 
 ## 问题反馈与功能建议（Issues and suggestions）
 

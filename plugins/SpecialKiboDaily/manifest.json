@@ -33,7 +33,6 @@
     {"id": "research.butterfly-loop", "version": ">=0.0.0", "optional": true},
     {"id": "cabbird.camera-tools", "version": ">=0.0.0", "optional": true},
     {"id": "cabbird.capture-book", "version": ">=0.0.0", "optional": true},
-    {"id": "yinhua.capture-notify", "version": ">=0.0.0", "optional": true},
     {"id": "cabbird.character-scale", "version": ">=0.0.0", "optional": true},
     {"id": "local.chiyo-team-auto", "version": ">=0.0.0", "optional": true},
     {"id": "cabbird.collectibles", "version": ">=0.0.0", "optional": true},
