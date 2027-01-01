@@ -32,7 +32,7 @@ export function priceTrace(canvas,data,signal){
   q('.u096-clip').setAttribute('clip-path','url(#'+uid+'c)');
   let back=0, wasActive=false, last=-1, points=[], key='';
   function place(index,active){
-    if(!points.length)return;
+    if(!points[index])return;
     const {x,y,text,color}=points[index];
     ch.style.setProperty('--c',color);
     rect.setAttribute('width',x.toFixed(1));
@@ -47,13 +47,18 @@ export function priceTrace(canvas,data,signal){
   }
   function goBack(){
     cancelAnimationFrame(back);
-    const from=last,t0=performance.now(),dur=rm.matches?1:450;
+    back=0;
+    if(rm.matches){place(points.length-1,false);return;}
+    const from=last,t0=performance.now(),dur=450;
     (function f(n){
+      back=0;
       if(!root.isConnected||signal.aborted||!points.length)return;
-      const t=Math.min(1,(n-t0)/dur),e=1-Math.pow(1-t,3);
+      // The first rAF timestamp can precede the blur event in the same frame.
+      const t=Math.max(0,Math.min(1,(n-t0)/dur)),e=1-Math.pow(1-t,3);
       // Missing dates have no cursor stop, including on the return journey.
-      place(Math.round(from+(points.length-1-from)*e),false);
-      if(t<1)back=requestAnimationFrame(f);else back=0;
+      const stop=points.length-1;
+      place(Math.round(stop+(Math.min(from,stop)-stop)*(1-e)),false);
+      if(t<1)back=requestAnimationFrame(f);
     })(t0);
   }
   function paint({width,height,chartArea:bounds},values){
@@ -93,7 +98,10 @@ export function priceTrace(canvas,data,signal){
     })||[];
     points=values.filter(Boolean);
     ch.hidden=!points.length;
-    if(ch.hidden){wasActive=false;key='';return;}
+    if(ch.hidden){
+      cancelAnimationFrame(back);back=0;wasActive=false;key='';
+      root.classList.remove('scrub');return;
+    }
     const layout=[chart.width,chart.height,chart.chartArea.top,chart.chartArea.bottom,series.index].join('/');
     if(single||layout!==key){paint(chart,values);key=layout;}
     const at=points.findIndex(p=>p.index===selection?.index),scrub=at>=0;

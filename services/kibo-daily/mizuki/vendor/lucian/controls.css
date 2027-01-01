@@ -446,6 +446,9 @@ th[aria-sort="descending"] .u227-th svg{opacity:1}
 :scope .tool-fields label[data-slot=field]{display:flex;flex-direction:column;flex-wrap:nowrap;align-items:stretch;justify-content:end;gap:8px;line-height:1.45}
 :scope .tool-fields label[data-slot=field]>:is(input,select){width:100%}
 :scope .u048-tabs .journal-icon{width:17px;height:17px}
+/* Short Lucian tab sets in the center column keep every choice reachable.
+   Long map indices and the Mizuki category strip retain horizontal scroll. */
+:scope .u048-tabs:is(.segment.source,.segment.hour-picks,[data-switches],nav.not-prose):not(.map-floors):not(:has(>:nth-child(10))){flex-wrap:wrap;row-gap:0}
 :scope [data-slot=table] .journal-icon{margin:0}
 :scope .du-tabs:empty{display:none}
 :scope .segment.period:only-child{width:100%}

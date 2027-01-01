@@ -305,6 +305,9 @@ function calculator($,scope) {
        field.find('input:not([type=hidden]),select').length!==1)return;
     field.removeClass('flex-wrap items-center gap-2');
     slot(field,'field','group/field flex flex-col gap-1.5 min-w-0 items-start grow basis-36 text-sm');
+    // In an axis pair the flex direction is vertical: a 9rem label
+    // basis reserves 9rem of blank height for each input instead of width.
+    if(field.parent().hasClass('flex-col'))field.removeClass('basis-36 grow');
     field.children('span').first().addClass('text-sm font-medium');
     field.find('input,select').addClass('w-full');
   });

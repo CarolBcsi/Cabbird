@@ -109,15 +109,43 @@ export function searchControls(close:()=>void,restore:(value:string,desktop:bool
   expanded();
   const watch=new MutationObserver(expanded);
   watch.observe(panel,{attributes:true,attributeFilter:["class"]});
+  // Mizuki can focus the old input on Back, then move focus into the new
+  // article. Focusing a field must not consume its public result label.
+  const discard=()=>{
+    if(!history.state?.dailySearch)return;
+    const {dailySearch:_,...rest}=history.state;
+    history.replaceState(rest,"");
+  };
   const previous=(isDesktop:boolean)=>{
     const entry=history.state?.dailySearch;
     if(entry?.page!==location.pathname+location.search||typeof entry.name!=="string")return;
-    // Only the chosen public label is associated with this history entry.
-    // Neither raw keystrokes nor private lookup codes are persisted.
-    const {dailySearch:_,...rest}=history.state;
-    history.replaceState(rest,"");
     restore(entry.name.slice(0,100),isDesktop);
   };
+  // If the player opened search while the previous page was loading,
+  // retain that explicit request when Swup finishes its focus handoff.
+  let returning=false;
+  let requested:HTMLInputElement|null=null;
+  const back=()=>{returning=!!history.state?.dailySearch;requested=null;};
+  const pointer=(e:PointerEvent)=>{
+    requested=returning && e.target instanceof Node ?
+      trigger.contains(e.target)?desktop:toggle.contains(e.target)?mobile:null : null;
+  };
+  const settled=()=>{
+    const input=requested;
+    returning=false;requested=null;
+    if(!input||!input.isConnected || !history.state?.dailySearch)return;
+    requestAnimationFrame(()=>{
+      if(!history.state?.dailySearch || !input.isConnected)return;
+      if(input===mobile && !shown())toggle.click();
+      else {previous(input===desktop);input.focus({preventScroll:true});}
+    });
+  };
+  const cancel=()=>{returning=false;requested=null;};
+  window.addEventListener("popstate",back);
+  document.addEventListener("pointerdown",pointer,true);
+  document.addEventListener("swup:visit:end",settled);
+  document.addEventListener("swup:visit:abort",cancel);
+  for(const el of [desktop,mobile])el.addEventListener("input",discard);
   const focus=()=>previous(true);
   const activate=()=>{
     if(shown()){
@@ -133,8 +161,9 @@ export function searchControls(close:()=>void,restore:(value:string,desktop:bool
     const target=e.target as HTMLElement;
     if(e.isComposing||e.metaKey||e.altKey||e.ctrlKey||e.shiftKey||
        !panel.contains(target)&&target!==desktop&&target!==toggle)return;
+    if(e.key==="Tab")cancel();
     if(e.key==="Escape"){
-      e.preventDefault();
+      cancel();discard();e.preventDefault();
       close();
       (wide()?trigger:toggle).focus({preventScroll:true});
       return;
@@ -157,6 +186,12 @@ export function searchControls(close:()=>void,restore:(value:string,desktop:bool
   document.addEventListener("focusin",leave);
   return ()=>{
     watch.disconnect();
+    cancel();
+    window.removeEventListener("popstate",back);
+    document.removeEventListener("pointerdown",pointer,true);
+    document.removeEventListener("swup:visit:end",settled);
+    document.removeEventListener("swup:visit:abort",cancel);
+    for(const el of [desktop,mobile])el.removeEventListener("input",discard);
     desktop.removeEventListener("focus",focus);
     toggle.removeEventListener("click",afterToggle);
     document.removeEventListener("keydown",keys);

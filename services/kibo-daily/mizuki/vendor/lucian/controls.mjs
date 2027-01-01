@@ -47,6 +47,10 @@ export function switcher(seg,kind,signal){
       // #048's elastic underline, measured after fonts and translations load.
       const from=old&&old!==t&&!instant&&!reduce()?old:t;
       const start=performance.now(),ox=from.offsetLeft,ow=from.offsetWidth;
+      // Preserve the source underline when a translated group needs a
+      // second line. Keep the same easing within the selected row.
+      const y=t.offsetTop+t.offsetHeight-seg.clientHeight;
+      th.style.bottom=(-y)+'px';
       const run=now=>{
         const step=from===t?1:Math.min(1,(now-start)/365);
         const p=1-(1-step)**3;
