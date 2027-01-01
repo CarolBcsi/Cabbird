@@ -368,7 +368,7 @@ function continueReading(root) {
   const query=new URLSearchParams(location.search);
   for(const [k,allowed] of Object.entries(options)){
     const key='daily:context:'+k;
-    const value=query.get(k);
+    const value=query.get(k)??(k==='lang'?root?.lang:null);
     try{
       if(root&&allowed.includes(value))sessionStorage.setItem(key,value);
       const prior=sessionStorage.getItem(key);
@@ -527,6 +527,12 @@ function attach(){
       const details=fitting(tool,config);
       if(location.hash==='#try-build')details.open=true;
     }).catch(()=>{});
+  }
+  if(root.querySelector('#matches [data-team-options]')){
+    import('./team.mjs').then(m=>{if(!signal.aborted)m.planner(root)}).catch(()=>{});
+  }
+  if(root.querySelector('[data-supply-plan]')){
+    import('./supply.mjs').then(m=>{if(!signal.aborted)m.supplies(root)}).catch(()=>{});
   }
   const slot=root.querySelector('[data-crafting]');
   if(slot){

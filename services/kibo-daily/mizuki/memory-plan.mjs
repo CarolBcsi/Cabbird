@@ -49,6 +49,7 @@ export function planner(mount,{lang,region,labels,recipes},pool=0,qty=1) {
   const quantity=amount(1,100000,qty);quantity.dataset.quantity='';
   const reference=el('a','du-btn du-btn-sm du-btn-soft no-styling',tr('查看制作配方|查看製作配方|製作レシピ'));
   const params={region,lang,edition:lang};
+  const shared=el('a','du-btn du-btn-sm du-btn-soft no-styling',tr('多项共用库存|多項共用庫存|在庫を共有'));
   inputs.append(label(tr('记忆种类|記憶種類|記憶の種類'),boxes),label(tr('计划制作数量|計畫製作數量|製作予定数'),quantity));
   const stocks=new Map();
   const duration=seconds=>[[3600,'小时|小時|時間'],[60,'分|分|分'],[1,'秒|秒|秒']]
@@ -58,6 +59,8 @@ export function planner(mount,{lang,region,labels,recipes},pool=0,qty=1) {
     const owned=Object.fromEntries(recipe.costs.map(([id])=>[id,stocks.get(id).valueAsNumber]));
     const result=supplies(recipe,quantity.valueAsNumber,owned);
     output.replaceChildren();
+    shared.hidden=!result;
+    if(result)shared.href='/atlas?'+new URLSearchParams({...params,book:'tools',calc:'make',recipe:boxes.value,quantity:quantity.value})+'#supplies';
     if(!result){
       output.append(el('p','text-sm',tr('计划数量填 1 到 100,000 的整数，库存填非负整数。|計畫數量填 1 到 100,000 的整數，庫存填非負整數。|予定数は1～100,000、在庫は0以上の整数で入力してください。')));
       return;
@@ -95,7 +98,9 @@ export function planner(mount,{lang,region,labels,recipes},pool=0,qty=1) {
   };
   boxes.onchange=switchBox;quantity.oninput=update;
   switchBox();
-  body.append(intro,inputs,fields,output,reference);
+  const links=el('div','flex flex-wrap gap-2');
+  links.append(reference,shared);
+  body.append(intro,inputs,fields,output,links);
   details.append(title,body);mount.append(details);
   return details;
 }

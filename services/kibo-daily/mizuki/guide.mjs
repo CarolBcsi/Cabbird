@@ -65,6 +65,33 @@ export function guide($, root) {
     const search=$('<details id="atlas-finder"></details>').append($('<summary></summary>').text(title));
     panel.replaceWith(search.append(panel.contents()));
   });
+  // daisyUI List, with the score and set in the first line; the five
+  // native equipment slots occupy its wrapped column on narrow screens.
+  root.find('.fit-pieces,.fit-ranks,.fit-actor').addClass('du-list not-prose min-w-0');
+  root.find('.fit-pieces>li,.fit-ranks>li>a').addClass('du-list-row min-w-0 items-center');
+  root.find('.fit-ranks>li>a').each((_,el)=>{
+    const row=$(el),score=row.find('.fit-score');
+    row.addClass('no-styling hover:bg-base-200');
+    if(row.attr('aria-current')==='page')row.addClass('bg-base-200');
+    row.children('small').first().addClass('text-lg font-light tabular-nums');
+    row.find('.fit-items').before(score);
+    score.addClass('flex items-center flex-wrap gap-2 du-list-col-grow');
+    score.children('strong').addClass('tabular-nums');
+    row.find('.fit-items').addClass('du-list-col-wrap col-span-full grid grid-cols-1 lg:grid-cols-2 gap-1 text-sm');
+    row.find('.fit-items>span').addClass('flex items-center gap-2 break-words');
+    row.find('.fit-items small').addClass('shrink-0 text-xs');
+    row.find('.fit-items .fit-change').addClass('font-semibold');
+  });
+  root.find('.fit-actor').addClass('du-list-row items-center');
+  root.find('.fit-actor>div,.fit-pieces>li>div').addClass('du-list-col-grow min-w-0');
+  root.find('.fit-pieces .atlas-links,.fit-pieces>li>small').addClass('du-list-col-wrap col-span-full');
+  root.find('.fit-actor small,.fit-pieces small').addClass('block');
+  root.find('.fit-pieces>li>div>a,.fit-actor .teammate').addClass('flex gap-2 items-center not-prose');
+  root.find('.strike-stats>div,.fit-impact>div').addClass('flex flex-wrap items-center justify-between gap-2');
+  root.find('.strike-stats dd,.fit-impact dd').addClass('tabular-nums font-medium');
+  root.find('.fit-fields fieldset>div').addClass('grid grid-cols-1 lg:grid-cols-2 gap-3 min-w-0');
+  root.find('.fit-fields fieldset>div label').addClass('min-w-0');
+  root.find('.fit-fields fieldset>div select').addClass('w-full');
   root.find('.atlas-card,.specimen,.pet').addClass('flex items-center gap-3 min-w-0');
   root.find('.atlas-card,.pet').addClass('du-card du-card-side p-3 hover:bg-base-200');
   root.find('.atlas-card small,.pet-name strong,.specimen small').addClass('block');
@@ -75,6 +102,25 @@ export function guide($, root) {
   root.find('.atlas-images>*,.atlas-thumbs>*').addClass('du-carousel-item');
   root.find('.atlas-hero,.atlas-summary,.atlas-route,.atlas-entry header').addClass('flex gap-4 flex-wrap items-center');
   root.find('.tool-form fieldset>div,.tool-grid,.atlas-pairs,.stock-bin .stock-grid').addClass('grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3');
+  root.find('.life-cost').addClass('not-prose du-list my-3 min-w-0');
+  root.find('.life-head').remove();
+  root.find('.life-line').addClass('du-list-row min-w-0');
+  root.find('.life-line>div').addClass('du-list-col-grow col-span-full flex flex-wrap gap-2 items-center');
+  root.find('.life-line>div a,.life-intro,.life-parts a').addClass('flex gap-2 items-center flex-wrap min-w-0');
+  root.find('.life-line').each((_,el)=>{
+    const cols=$(el).children('[data-col]');
+    const grid=$('<div></div>').addClass('du-list-col-wrap col-span-full grid grid-cols-2 lg:grid-cols-4 gap-2');
+    cols.each((_,e)=>{
+      const val=$(e);
+      const column=$('<div></div>').addClass('du-fieldset min-w-0');
+      const key=$('<span></span>').addClass('du-fieldset-legend').text(val.attr('data-col'));
+      grid.append(column.append(key,val.addClass('text-base tabular-nums min-w-0')));
+    });
+    $(el).append(grid);
+  });
+  root.find('.life-form>div:not(.life-cost),.life-parts').addClass('flex flex-wrap gap-2 items-center');
+  root.find('.life-planner .life-intro img,.life-planner .life-line img').addClass('shrink-0');
+  root.find('.life-form .budget-result').addClass('space-y-2');
   root.find('.atlas-index').addClass('mt-6');
   root.find('.atlas-entry header a,.atlas-heading a,.atlas-route a,.atlas-summary a')
     .not('.du-tab,.du-btn').addClass(link000+' w-fit max-w-full break-words');

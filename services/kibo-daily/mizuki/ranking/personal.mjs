@@ -1,5 +1,6 @@
 import {buildView,portrait} from './build-view.mjs';
-import {label,statLabel,changeText,t,regionText,scopeText,scoreText,pct,media,groups,axes,grades,formName,affixName} from './catalog.mjs';
+import {dateRange,movement} from './window.mjs';
+import {adjusted,label,statLabel,changeText,t,regionText,scopeText,scoreText,pct,media,groups,axes,grades,formName,affixName} from './catalog.mjs';
 
 import {node,action,goals,history} from './private-tools.mjs';
 
@@ -55,9 +56,15 @@ function facts(data,row) {
     note(code==='C01'?'同组孵化|同組孵化|同条件の孵化':'孵化数|孵化數|孵化数',s.n);
     note('原蛋组合|原蛋組合|卵の組み合わせ',s.kinds);
     if(s.share!==undefined)note(s.method==='published-weights'?'公开权重占比|公開權重占比|公開比率':'样本占比|樣本占比|実測割合',pct(lang,s.share));
+    if(code==='C12'){
+      note('本人构成得分|本人構成得分|自分の構成での評価',scoreText(lang,code,s.raw,row.cohort));
+      note('共同权重得分|共同權重得分|共通の重みでの評価',scoreText(lang,code,s.value,row.cohort));
+      note('同组参与者|同組參與者|同条件の参加者',s.samples);
+    }
     for(const g of s.groups||[]){
       const [egg,mask]=g.key.split('/');
-      note('原蛋|原蛋|卵',name(egg)+' · '+affixName(lang,mask)+' × '+g.n+' · '+pct(lang,g.percentile));
+      note('原蛋|原蛋|卵',name(egg)+' · '+affixName(lang,mask)+' × '+g.n+' · '+pct(lang,g.percentile)
+        +(g.referenceN?tr(' · 同组 | · 同組 | · 同条件 ')+g.referenceN+tr(' 枚，权重 | 枚，權重 | 個、重み ')+pct(lang,g.weight):''));
     }
   }
   if(code[0]==='D') {
@@ -100,15 +107,22 @@ function card(data,item,include) {
   const s=tied>1?tr('并列名次|並列名次|同順位'):tr('名次|名次|順位');
   place.append(node('div','du-stat-title',s+tr(' / 参与人数| / 參與人數| / 参加人数')),
     node('div','du-stat-value tabular-nums',rank+' / '+n));
-  if(n===1)place.append(node('div','du-stat-desc whitespace-normal',tr('只有一份成绩，暂时无法比较。|只有一份成績，暫時無法比較。|記録が1件のため比較できません。')));
+  if(n===1)place.replaceChildren(node('div','du-stat-title',tr('个人记录|個人紀錄|個人記録')),
+    node('div','du-stat-value text-lg',tr('同组仅自己|同組僅自己|同条件は自分のみ')),
+    node('div','du-stat-desc whitespace-normal',tr('只有一份成绩，暂时无法比较。|只有一份成績，暫時無法比較。|記録が1件のため比較できません。')));
   else if(tied>1)place.append(node('div','du-stat-desc',tied+tr(' 人同分| 人同分| 人が同点')));
-  if(compare){
+  if(compare&&n>1){
     place.replaceChildren(node('div','du-stat-title',tr('达成记录|達成記錄|達成記録')),
       node('div','du-stat-value text-lg',tr('暂无属性差异|暫無屬性差異|能力差なし')),
       node('div','du-stat-desc',n+tr(' 人| 人| 人')));
   }
   group.append(place);
   body.append(top,title,sub,group);
+  if(summary.target&&summary.preset){
+    body.append(node('p','text-sm',tr('赛前目标 · |賽前目標 · |事前目標 · ')+(data.labels?.[summary.target]||'#'+summary.target)));
+  }else if(n>1&&data.comparable>0){
+    body.append(node('p','text-sm',tr('从本页 |從本頁 |このページの ')+data.comparable+tr(' 项可比成绩中选出| 項可比成績中選出| 件の比較可能な記録から選択')));
+  }
   if(include){
     const value=summary.method==='wilson'?summary.rate:summary.value;
     body.append(node('p','font-bold text-lg',tr('我的成绩 |我的成績 |自分の記録 ')+scoreText(lang,code,value,cohort)));
@@ -160,6 +174,71 @@ async function saveVisual(element,library,ext,ok,lang) {
   a.click();
 }
 
+function receipts(mount,view,lang){
+  const tr=s=>t(lang,s),report=view.acceptance;
+  mount.replaceChildren();
+  if(!report)return;
+  const panel=node('div','du-card bg-brand-soft');
+  const body=node('div','du-card-body min-w-0');
+  const header=node('h3','du-card-title',tr('这次收录了什么？|這次收錄了什麼？|今回の集計状況'));
+  const fresh=report.accepted,solo=view.items.filter(x=>x.n===1).length;
+  const counts=[tr('有效回执 |有效回執 |有効な受領記録 ')+fresh,
+    tr('本页可比较 |本頁可比較 |このページで比較可能 ')+(view.items.length-solo),
+    tr('同组仅自己 |同組僅自己 |同条件は自分のみ ')+solo];
+  body.append(header,node('p','text-sm',counts.join(' · ')));
+  const lines=[];
+  if(report.pending)lines.push(report.pending+tr(' 份记录已修订。请在插件中同步最新回执。| 份紀錄已修訂。請在外掛中同步最新回執。| 件の記録が修正されました。プラグインで最新の記録を同期してください。'));
+  else if(!fresh)lines.push(tr('还没有有效回执。请在插件中查看本机记录和分享状态。|還沒有有效回執。請在外掛中查看本機紀錄和分享狀態。|有効な記録がありません。プラグインで端末の記録と共有を確認してください。'));
+  const egg=view.observations?.pets?.reduce((n,r)=>n+(r.missingEgg||0),0)||0;
+  if(egg)lines.push(egg+tr(' 只缺原蛋或词缀。已计入孵化总数，只看原始记录。| 隻缺原蛋或詞綴。已計入孵化總數，只看原始紀錄。| 匹は卵や特性が不明です。孵化数には含まれます。'));
+  if(view.observations?.draws?.some(x=>['partial','rarity','schedule'].includes(x.status)))
+    lines.push(tr('部分卡池缺少池期、稀有度或完整序列。展开原始统计可看具体原因。|部分卡池缺少池期、稀有度或完整序列。展開原始統計可看具體原因。|一部のガチャで開催期間、レア度または履歴が不足しています。集計元の記録をご確認ください。'));
+  if(fresh&&!report.pending&&solo)lines.push(tr('已收到，不必重传。可按同一规则查看更长时间的记录。|已收到，不必重傳。可按同一規則查看更長時間的紀錄。|受領済みです。再送は不要です。対応する記録では期間を広げて確認できます。'));
+  for(const line of lines)body.append(node('p','text-sm',line));
+  panel.append(body);mount.append(panel);
+}
+
+function trend(mount,previous,item,lang) {
+  const tr=s=>t(lang,s);
+  const delta=movement(previous,item);
+  if(!delta)return;
+  const text=tr('上次查看至今 |上次查看至今 |前回の表示から ')+delta.from+' → '+delta.to;
+  const extra=!delta.measured?tr('成绩和对照可能同时变化。|成績和對照可能同時變化。|記録と比較対象の両方が変わった可能性があります。'):
+    tr('我的成绩未变，领先人数|我的成績未變，領先人數|自分の記録は変わらず、上位の人数が')+
+    (delta.change>0?tr('增加 |增加 |増加 '):tr('减少 |減少 |減少 '))+Math.abs(delta.change)+tr(' 人。| 人。| 人。');
+  mount.append(node('p','text-sm',text+' · '+extra));
+}
+
+function windowOptions(mount,item,{lang,rule},fetchRange){
+  if(!dateRange(item.code,item.cohort,7))return;
+  const tr=s=>t(lang,s);
+  const panel=node('div','space-y-2 my-3');
+  const bar=node('div','flex flex-wrap gap-2 items-center');
+  const line=node('p','text-sm');line.setAttribute('role','status');
+  const context=tr('只延长日期。同服、同规则、同条件，每人取期间最佳。仅供对照，不改变下方原成绩。|只延長日期。同服、同規則、同條件，每人取期間最佳。僅供對照，不改變下方原成績。|同じサーバー・ルール・条件で期間のみ延長し、各自の期間最高記録を比べます。下の記録は変わりません。');
+  let version=0;
+  for(const days of [7,30]){
+    const btn=action(days+tr(' 天对照| 天對照| 日で比較'),async()=>{
+      const v=++version;
+      line.textContent=tr('正在读取…|正在讀取…|確認中…');
+      btn.disabled=true;
+      try{
+        const info=await fetchRange({code:item.code,cohort:item.cohort,days});
+        if(v!==version||!panel.isConnected||rule!==info.rule)return;
+        const place=info.n===1?tr('同组仅自己|同組僅自己|同条件は自分のみ'):
+          tr(info.tied>1?'并列 |並列 |同順位 ':'名次 |名次 |順位 ')+info.rank+' / '+info.n;
+        line.textContent=[info.start+' – '+info.end,place,
+          tr(adjusted.has(item.code)?'区间下限 |區間下限 |区間の下限 ':'期间最佳 |期間最佳 |期間最高 ')+scoreText(lang,item.code,info.value,item.cohort)].join(' · ');
+      }catch(e){if(v===version&&panel.isConnected)line.textContent=e.message;}
+      finally{btn.disabled=false;}
+    },'du-btn du-btn-soft du-btn-sm');
+    btn.dataset.period=days;bar.append(btn);
+  }
+  const clear=action(tr('回到当日|回到當日|当日のみ'),()=>{version++;line.textContent='';},'du-btn du-btn-ghost du-btn-sm');
+  bar.append(clear);panel.append(node('p','text-sm',context),bar,line);
+  mount.append(panel);
+}
+
 export function personal(root,signal,library) {
   if(signal.aborted)return;
   const data=JSON.parse(root.dataset.rank),{lang}=data,tr=s=>t(lang,s);
@@ -170,13 +249,15 @@ export function personal(root,signal,library) {
   form.append(resume);form.hidden=false;notice.textContent='';
   const channel=typeof BroadcastChannel==='function'?new BroadcastChannel('daily-rank'):null;
   let version=0,expiry,timer,request,current,offset=0;
-  const hide=()=>{host.hidden=true;take('panels').replaceChildren();choice.replaceChildren();sheet.replaceChildren();take('targets').replaceChildren();take('observations').replaceChildren();current=null;};
+  let previous=new Map(),bound='';
+  const itemKey=row=>[row.rule,row.code,row.cohort].join(':');
+  const hide=()=>{host.hidden=true;take('receipts').replaceChildren();take('panels').replaceChildren();choice.replaceChildren();sheet.replaceChildren();take('targets').replaceChildren();take('observations').replaceChildren();current=null;};
   const controls=busy=>{
     for(const el of [...form.elements,...enabled.querySelectorAll('button')])el.disabled=busy;
     host.setAttribute('aria-busy',String(busy));
   };
   const reset=(msg='')=>{
-    version++;request?.abort();clearTimeout(timer);expiry=0;
+    previous.clear();bound='';version++;request?.abort();clearTimeout(timer);expiry=0;
     hide();input.value='';notice.textContent=msg;
     enabled.hidden=true;form.hidden=false;hint.hidden=false;controls(false);
   };
@@ -206,6 +287,7 @@ export function personal(root,signal,library) {
     list.onchange=()=>{show(Number(list.value));choice.querySelector('select').focus({preventScroll:true});};
     field.append(list);
     const link=node('a','du-btn du-btn-sm du-btn-soft',tr('查看同组排行|查看同組排行|同じ条件の順位'));
+    if(item.n===1)link.textContent=tr('查看分组条件|查看分組條件|比較条件を確認');
     link.href='/rank?'+new URLSearchParams({region:data.region,lang,code:item.code,cohort:item.cohort})+'#boards';
     nav.append(field,link);choice.replaceChildren(nav);
     const opts=node('div','flex flex-wrap items-center gap-2 my-3');
@@ -227,10 +309,21 @@ export function personal(root,signal,library) {
       }catch{if(live())alert.textContent=tr('导出失败，请重试。|匯出失敗，請重試。|保存できませんでした。');}
       finally{for(const el of opts.querySelectorAll('button,input'))el.disabled=false;}
     }));
+    const view=current,epoch=version;
+    trend(sheet,previous.get(itemKey(item)),item,lang);
+    windowOptions(sheet,item,data,async payload=>{
+      if(epoch!==version||Date.now()>=expiry)throw new Error(expired);
+      try{return await send('reference',{...payload,form:view.form},request.signal);}
+      catch(e){if(epoch===version&&e.message===expired)reset(expired);throw e;}
+    });
     sheet.append(preview,opts,alert);
   };
   const load=async(page=0,code=null)=>{
     const epoch=++version;
+    if(current&&code===null&&current.form===bound&&Date.now()<expiry){
+      for(const item of current.items)previous.set(itemKey(item),{...item,summary:{value:item.summary.value,order:item.summary.order}});
+      while(previous.size>240)previous.delete(previous.keys().next().value);
+    }else previous.clear();
     request?.abort();request=new AbortController();
     const abort=request.signal;
     hide();controls(true);notice.textContent=tr('正在核对成绩…|正在核對成績…|確認中…');
@@ -250,7 +343,10 @@ export function personal(root,signal,library) {
       clearTimeout(timer);timer=setTimeout(()=>reset(expired),expiry-Date.now());
       hint.hidden=true;enabled.hidden=false;form.hidden=true;
       Object.assign(data,{region:view.region,asOf:view.asOf,rule:view.rule});
-      current=view;
+      if(bound!==view.form)previous.clear();
+      bound=view.form;
+      current=view;data.comparable=view.items.filter(x=>x.n>1).length;
+      receipts(take('receipts'),view,lang);
       notice.textContent=regionText(lang,view.region)+' · '+new Date(expiry).toLocaleTimeString(lang,{hour:'2-digit',minute:'2-digit'})+
         tr(' 自动退出| 自動登出| に終了');
       host.hidden=false;

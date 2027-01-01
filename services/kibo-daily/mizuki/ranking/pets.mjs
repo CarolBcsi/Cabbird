@@ -97,6 +97,8 @@ export function petScores(day,facts,scored,overview,rules) {
   const special=caught.filter(p=>p.form>0),n=count(caught),rare=count(special),hatched=count(eggs);
   const types=new Set(special.map(p=>p.species)).size;
   const obj={day,n,rare,hatched,types,defeated:facts.defeated,initial:facts.observed,renewed:facts.renewed};
+  const missingEgg=count(eggs.filter(r=>!r.egg||r.affix<0));
+  if(missingEgg)obj.missingEgg=missingEgg;
   overview.push(obj);
   if(n){
     scored.push(outcome('B01',[day],rare,{day,n,rare}));

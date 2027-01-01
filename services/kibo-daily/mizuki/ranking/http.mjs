@@ -119,6 +119,7 @@ export function api(service,hops,siteOrigin) {
         if(action==='goals')shape(choice,[]);
         return ok(await app.goals(session,action==='choose'?choice:null,form));
       }
+      if(!native&&action==='reference')return ok(await app.reference(session,data));
       if(action==='mine'){
         shape(data,native?['region','code','offset','compact']:['code','offset']);
         return ok(await app.mine({...data,key,session}));

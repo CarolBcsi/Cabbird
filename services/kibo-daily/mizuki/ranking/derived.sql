@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS kibo_rank.targets (
   source integer NOT NULL, item integer NOT NULL, created timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (owner,d,kind)
 );
+ALTER TABLE kibo_rank.targets ADD COLUMN IF NOT EXISTS chosen_rule text NOT NULL DEFAULT '';
+
 CREATE TABLE IF NOT EXISTS kibo_rank.recalculate (
   region text NOT NULL, d date NOT NULL, generation bigint NOT NULL,
   queued_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (region,d)

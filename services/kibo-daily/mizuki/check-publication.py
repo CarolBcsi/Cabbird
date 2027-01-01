@@ -21,7 +21,7 @@ for name in ('index', 'about/index', 'posts/weekly/index', 'timeline/index', 'di
     text = (base/(name+'.html')).read_text('utf8')
     if '蓝源日报' not in text or 'googletagmanager.com' in text:
         raise ValueError('Invalid theme or tracking in '+name)
-for name in ('personal.mjs','client.mjs','theme-text.mjs','lucian.mjs','leibox.mjs','miyuki.mjs','icon-data.js','charts.js','leaflet.js','components.css'):
+for name in ('personal.mjs','team.mjs','supply.mjs','memory-plan.mjs','client.mjs','theme-text.mjs','lucian.mjs','leibox.mjs','miyuki.mjs','icon-data.js','charts.js','leaflet.js','components.css'):
     if (client/name).stat().st_size < 100:
         raise ValueError('Missing UI asset '+name)
 # Run the exact promotion gate used on a live catalog refresh.

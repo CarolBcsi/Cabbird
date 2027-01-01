@@ -97,7 +97,20 @@
         return set.sets[0]?say("两件混搭","兩件混搭","2 セット混合"):say("散件","散件","セットなし");
     }
     string FitChoices(const Fight& b,const CombatFields& v,const Exclusions& removed,const FitReport& r) const {
-        string out="<ol class=fit-ranks>";
+        // Public loadout data only. The browser handles quantities and team
+        // locks locally, without sending a roster or inventory to the site.
+        std::set<encounter::fitting::Outfit> saved;
+        string choices;
+        auto add=[&](const GearPick& row) {
+            if (!saved.emplace(row.ids).second) return;
+            if (!choices.empty()) choices+=";";
+            choices+=to_string(std::llround(row.damage));
+            for(int id:row.ids) choices+=","+to_string(id);
+        };
+        for(auto& row:r.top) add(row);
+        for(auto& row:r.distinct) add(row);
+        for(auto& [id,row]:r.withItem) add(row);
+        string out="<ol class=fit-ranks data-team-options=\""+choices+"\">";
         int place=0;
         for (auto& row:r.top) {
             auto change=v;change[10]=++place;
@@ -154,7 +167,14 @@
             if (removed.size()<=160) out+=Choice(FitURL(next,removed),say("我没有","我沒有","未所持"),false);
             out+="</nav></li>";
         }
-        out+="</ul>"+StrikeStats(build,encounter::Make(book,in,true));
+        out+="</ul>";
+        if (auto* v=LifeBook()) {
+            auto entry=v->formulas.lower_bound({life::Forge,0});
+            if (entry!=v->formulas.end() && entry->first.first==life::Forge)
+                out+="<nav class=atlas-links>"+Choice(MakeAddress(entry->first),
+                    say("选择锻造委托与备料 →","選擇鍛造委託與備料 →","鍛造依頼と素材を選ぶ →"),false)+"</nav>";
+        }
+        out+=StrikeStats(build,encounter::Make(book,in,true));
         string contributions;
         for (std::size_t i=0;i<moves.size();++i) if (auto n=r.casts[i]) {
             auto& row=moves[i];

@@ -42,7 +42,7 @@ function actions($,node,tr) {
   const work=$('<div hidden data-personal class="space-y-3"></div>');
   const controls=$('<div class="flex flex-wrap gap-2"></div>');
   controls.append(button('back','上一页|上一頁|前へ'),button('more','下一页|下一頁|次へ'));
-  work.append($('<div data-panels></div>'),$('<div data-targets class="space-y-2"></div>'),$('<div data-choice class="flex gap-2 flex-wrap"></div>'),$('<div data-sheet></div>'),controls,$('<div data-observations></div>'));
+  work.append($('<div data-receipts></div>'),$('<div data-panels></div>'),$('<div data-targets class="space-y-2"></div>'),$('<div data-choice class="flex gap-2 flex-wrap"></div>'),$('<div data-sheet></div>'),controls,$('<div data-observations></div>'));
   const notice=$('<p role="status" aria-live="polite" data-rank-status></p>');
   notice.text(tr('个人查询需要启用 JavaScript，公开排名可直接浏览。|個人查詢需要啟用 JavaScript，公開排名可直接瀏覽。|個人記録の照会には JavaScript が必要です。公開順位はそのまま読めます。'));
   section.append(hint,form,enabled,notice,work);
@@ -89,7 +89,7 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
   }
   const info=pool?await standings(pool,{region,code,cohort,group,offset}):null;
   if(!code)body.append(directory($,scope,route,!!info?.items.length));
-  if(!code&&info?.items.length)body.append($('<p class="text-sm"></p>').text(tr('右侧依次是第一名的成绩和参与人数。命中率以 95% 置信区间下限排名，点击项目了解算法。|右側依次是第一名的成績和參與人數。命中率以 95% 信賴區間下限排名，點選項目了解算法。|右側は1位の記録と人数です。獲得率は95%信頼区間の下限で比較します。項目を選ぶと計算方法が表示されます。')));
+  if(!code&&info?.items.length)body.append($('<p class="text-sm"></p>').text(tr('右侧是组内最佳成绩和参与人数。只有一人时仅展示记录。命中率以 95% 置信区间下限排名，点击项目了解算法。|右側是組內最佳成績和參與人數。只有一人時僅展示紀錄。命中率以 95% 信賴區間下限排名，點選項目了解算法。|右側は最高記録と人数です。1人の場合は記録のみを表示します。獲得率は95%信頼区間の下限で比較します。項目を選ぶと計算方法が表示されます。')));
   if(group){
     const links=newBar('相关记录|相關記錄|関連記録');
     const path=new URL(paths[group],'http://localhost');
@@ -150,9 +150,10 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
       return out;
     };
     const cols=(cohort?['名次|名次|順位','成绩|成績|記録','同分人数|同分人數|同点人数','参与人数|參與人數|人数']:
-      ['项目|項目|項目','比较条件|比較條件|比較条件','第一名|第一名|1位','人数|人數|人数']).map(tr);
+      ['项目|項目|項目','比较条件|比較條件|比較条件','组内最佳|組內最佳|最高記録','人数|人數|人数']).map(tr);
     const same=row=>code==='E03'&&row.n===row.tied;
-    const values=info.items.map(row=>cohort?[same(row)?tr('达成|達成|達成'):String(row.rank),performance(row),String(row.tied),String(row.n)]:
+    const single=tr('仅记录|僅紀錄|記録のみ');
+    const values=info.items.map(row=>cohort?[row.n===1?single:same(row)?tr('达成|達成|達成'):String(row.rank),performance(row),String(row.tied),String(row.n)]:
       [page(label(lang,row.code),route({region,lang,code:row.code},{},'boards')),
        page(scopeText(context,row.code,row.cohort),route({region,lang,code:row.code,cohort:row.cohort},{},'boards')),
        performance(row),String(row.n)]);
@@ -161,7 +162,7 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
       const entry=$('<li class="du-list-row items-center"></li>');
       const copy=$('<div class="du-list-col-grow col-span-2 min-w-0 break-words"></div>');
       if(cohort){
-        copy.append($('<strong></strong>').text(same(row)?tr('达成|達成|達成'):tr('第 |第 |第 ')+row.rank+tr(' 名| 名| 位')),
+        copy.append($('<strong></strong>').text(row.n===1?single:same(row)?tr('达成|達成|達成'):tr('第 |第 |第 ')+row.rank+tr(' 名| 名| 位')),
           $('<div class="text-sm"></div>').text((row.tied>1?row.tied+tr(' 人同分，共 | 人同分，共 | 人同点、計 '):tr('共 |共 |計 '))+row.n+tr(' 人')));
         entry.append(copy,performance(row).addClass('text-end'));
       }else{

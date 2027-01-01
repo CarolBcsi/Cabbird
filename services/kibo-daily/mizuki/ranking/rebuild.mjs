@@ -68,7 +68,9 @@ export async function recalculate(pool,region,rules,budget=1) {
 
 export async function queueProfileDays(db,owner,region) {
   await db.query('INSERT INTO kibo_rank.recalculate(region,d,generation) '+
-    "SELECT $1,game_day,nextval('kibo_rank.generation') FROM kibo_rank.claims "+
-    'WHERE region=$1 AND owner=$2 AND channel=0 AND fresh ORDER BY game_day '+
+    "SELECT $1,d,nextval('kibo_rank.generation') FROM ("+
+    ' SELECT DISTINCT game_day+s AS d FROM kibo_rank.claims '+
+    ' CROSS JOIN LATERAL generate_series(0,CASE WHEN channel=2 THEN 1 ELSE 0 END) s '+
+    ' WHERE region=$1 AND owner=$2 AND channel IN (0,2) AND fresh) AS affected ORDER BY d '+
     'ON CONFLICT(region,d) DO UPDATE SET generation=excluded.generation',[region,owner]);
 }

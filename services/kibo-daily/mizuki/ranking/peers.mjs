@@ -22,6 +22,31 @@ export function midranks(samples,key) {
   return result;
 }
 
+// One reference per completed server-day, rule, sample size and set of
+// eligible strata. Rebuild all its results atomically on corrections.
+export function freezeMix(samples){
+  const counts=new Map();
+  for(const set of samples)for(const g of set)counts.set(g.key,(counts.get(g.key)||0)+g.n);
+  const denominator=total([...counts.values()]);
+  return Object.freeze([...counts].sort(([a],[b])=>a.localeCompare(b)).map(([key,n])=>
+    Object.freeze({key,referenceN:n,weight:n/denominator})));
+}
+
+export function standardize(groups,reference) {
+  const byKey=new Map(groups.map(g=>[g.key,g]));
+  if(!reference.length||groups.length!==byKey.size||reference.length!==groups.length)return null;
+  const parts=[];
+  for(const ref of reference){
+    const g=byKey.get(ref.key);
+    if(!g||!Number.isSafeInteger(g.n)||g.n<=0||!Number.isFinite(g.percentile)||
+       g.percentile<0||g.percentile>1||!Number.isFinite(ref.weight)||ref.weight<=0)return null;
+    parts.push({...g,...ref});
+  }
+  if(Math.abs(total(parts.map(g=>g.weight))-1)>1e-9)return null;
+  return {raw:total(parts.map(g=>g.n*g.percentile))/total(parts.map(g=>g.n)),
+    adjusted:total(parts.map(g=>g.weight*g.percentile)),parts};
+}
+
 export const peerCodes=['B09','B16','B17','B18','C01','C10','C11','C12','D10'];
 
 // Work on one server-day and one immutable rulebook per transaction. No
@@ -29,7 +54,7 @@ export const peerCodes=['B09','B16','B17','B18','C01','C10','C11','C12','D10'];
 export function peerBoards(day,people,rules={}) {
   const result=new Map(people.map(p=>[p.key,[]]));
   const add=(p,row)=>result.get(p.key).push(row);
-  const wild=[],eggs=[],works=[],chests=[];
+  const wild=[],eggs=[],works=[],chests=[],mixtures=[];
   const preferences=new Map();
   let ballots=0;
   for(const p of people) {
@@ -125,9 +150,22 @@ export function peerBoards(day,people,rules={}) {
         const top=rows.filter(r=>r.percentile>=.75).length;
         const mix=signature(groups.map(g=>g.key+'/'+g.n));
         add(p,outcome('C11',[day,n,mix],top,{day,n,top,share:top/n,kinds:groups.length}));
-        if(types.size>1)add(p,outcome('C12',[day,n],pct(average(groups.map(g=>g.percentile))),
-          {day,n,kinds:groups.length,groups:groups.slice(0,8)}));
+        // Never compare an egg with a different origin or affix, or let
+        // each account silently define its own reference mixture.
+        if(types.size>1)mixtures.push({p,n,groups});
       }
+    }
+  }
+  for(const same of grouped(mixtures,row=>row.n+':'+JSON.stringify(row.groups.map(g=>g.key))).values()){
+    const reference=freezeMix(same.map(row=>row.groups));
+    const mix=signature(reference.map(g=>g.key));
+    for(const {p,n,groups} of same){
+      const balance=standardize(groups,reference);
+      if(!balance)continue;
+      add(p,outcome('C12',[day,n,mix],pct(balance.adjusted),{
+        day,n,raw:pct(balance.raw),kinds:groups.length,groups:balance.parts,
+        samples:same.length,reference:rules.revision
+      }));
     }
   }
   for(const group of grouped(chests,r=>r.pool+'/'+r.n).values()){

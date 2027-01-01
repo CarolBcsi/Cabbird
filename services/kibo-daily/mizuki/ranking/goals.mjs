@@ -1,4 +1,5 @@
 import {check,shape,integer} from './receipts.mjs';
+import {revision} from './measure.mjs';
 import {targetWindow} from './dates.mjs';
 
 export function validChoice(kind,source,item,rules,boxes){
@@ -48,9 +49,9 @@ export async function saveChoice(db,owner,region,rules,info) {
   const at=await clock(db);
   check(day===targetWindow(region,kind,at).next,409,'closed');
   if(item)await db.query(
-    'INSERT INTO kibo_rank.targets(owner,d,kind,source,item) VALUES ($1,$2,$3,$4,$5) '+
-    'ON CONFLICT(owner,d,kind) DO UPDATE SET source=excluded.source,item=excluded.item,created=clock_timestamp()',
-    [owner,day,kind,source,item]);
+    'INSERT INTO kibo_rank.targets(owner,d,kind,source,item,chosen_rule) VALUES ($1,$2,$3,$4,$5,$6) '+
+    'ON CONFLICT(owner,d,kind) DO UPDATE SET source=excluded.source,item=excluded.item,chosen_rule=excluded.chosen_rule,created=clock_timestamp()',
+    [owner,day,kind,source,item,revision]);
   else await db.query('DELETE FROM kibo_rank.targets WHERE owner=$1 AND d=$2 AND kind=$3',[owner,day,kind]);
   check(day===targetWindow(region,kind,await clock(db)).next,409,'closed');
   return {region,day,kind,source,item};

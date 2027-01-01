@@ -3,6 +3,7 @@ import {check,validRegion,hash,inspect,verify,shape,integer} from './receipts.mj
 import {project,derive} from './records.mjs';
 import {putClaims,readClaims,writeScores,transaction} from './database.mjs';
 import {revision} from './measure.mjs';
+import {dateRange} from './window.mjs';
 import {selectPanels,savePanel} from './panels.mjs';
 import {choices,saveChoice} from './goals.mjs';
 import {lastCivil,projection,recalculate,queueProfileDays} from './rebuild.mjs';
@@ -46,9 +47,13 @@ export class Rankings {
   async compute(db,owner,region) {
     const data=await readClaims(db,owner);
     const cal=await this.calendar()||{events:[]};
-    const targets=(await db.query('SELECT kind,d::text AS day,source,item FROM kibo_rank.targets WHERE owner=$1 ORDER BY d DESC',[owner])).rows;
+    const targets=(await db.query('SELECT kind,d::text AS day,source,item,chosen_rule FROM kibo_rank.targets WHERE owner=$1 ORDER BY d DESC,kind',[owner])).rows;
     const goals=new Map(targets.map(t=>[t.kind+'/'+t.day+'/'+t.source,t.item]));
     const state=derive(data,region,cal,lastCivil(region),{...this.rules,target:(kind,day,source)=>goals.get(kind+'/'+day+'/'+source)});
+    const locked=new Set(targets.filter(x=>x.chosen_rule===revision).map(x=>[x.kind,x.day,x.source,x.item].join('/')));
+    for(const {summary:s,code} of state.scored){
+      if(s.target&&locked.has([code[0],s.day,s.egg||s.pool,s.target].join('/')))s.preset=true;
+    }
     const panels=await selectPanels(db,owner,this.rules);
     state.scored.push(...panels.scores);
     state.panels={saved:panels.saved,comparison:panels.comparison};
@@ -59,7 +64,7 @@ export class Rankings {
   async refresh(db,owner,region,preferences='') {
     const state=await this.compute(db,owner,region);
     await writeScores(db,owner,region,state.scored);
-    const next=this.rules.revision||'-';
+    const next=revision+'/'+(this.rules.revision||'-');
     await db.query("UPDATE kibo_rank.members SET projection=$2,preference_rules=$3 WHERE owner=$1",[owner,state.projection,next]);
     if(preferences!==next)await queueProfileDays(db,owner,region);
     return state;
@@ -151,6 +156,33 @@ export class Rankings {
         eligible:state.scored.filter(row=>row.code.startsWith('E')).length};
     });
   }
+  async reference(session,query){
+    shape(query,['form','code','cohort','days']);
+    const {code,cohort,days,form}=query;
+    const period=dateRange(code,cohort,days);
+    check(period,422,'range');
+    return transaction(this.pool,async db=>{
+      await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+      const {owner}=await memberOf(db,session);
+      const region=await getMember(db,owner);
+      check(form===binding(session),401,'changed');
+      // Require an observed starting point on this account. A date change
+      // cannot substitute a different species, map, recipe, method or rule.
+      const {rows}=await db.query(
+        'WITH permitted AS (SELECT 1 FROM kibo_rank.visible WHERE owner=$1 AND region=$2 AND code=$3 AND cohort=$4 AND rule=$5), '+
+        'daily AS (SELECT owner,score FROM kibo_rank.visible WHERE region=$2 AND code=$3 AND rule=$5 AND '+
+        'cohort=ANY($6::text[]) AND EXISTS(SELECT 1 FROM permitted)), '+
+        'best AS (SELECT owner,max(score) AS score FROM daily GROUP BY owner), '+
+        'mine AS (SELECT score FROM best WHERE owner=$1) '+
+        'SELECT count(*)::int AS n,abs(mine.score)::float8 AS value,'+
+        ' (1+count(*) FILTER (WHERE best.score>mine.score))::int AS rank,'+
+        ' (count(*) FILTER (WHERE best.score=mine.score))::int AS tied FROM best CROSS JOIN mine GROUP BY mine.score',
+        [owner,region,code,cohort,revision,Array.from({length:days},(_,i)=>
+          new Date(Date.parse(period.start)+i*86400000).toISOString().slice(0,10)+period.suffix)]);
+      check(rows.length===1,409,'changed');
+      return {start:period.start,end:period.end,days,rule:revision,...rows[0]};
+    });
+  }
   async goals(session,info,stamp){
     return transaction(this.pool,async db=>{
       const {owner}=await memberOf(db,session);
@@ -178,8 +210,18 @@ export class Rankings {
     const page=compact?24:80;
     check(integer(offset,0,20000)&&typeof code==='string'&&(!code||/^[A-E]\d\d$/.test(code)));
     return transaction(this.pool,async db=>{
+      // Counts, receipt history and panel evidence use the same committed
+      // snapshot, even while the daily reconciliation worker runs.
+      await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
       const {owner,seconds}=key?{owner:identity(key,region)}:await memberOf(db,session);
-      const area=await getMember(db,owner);
+      const {rows:[profile]}=await db.query(
+        'SELECT region,transaction_timestamp() AS asof,'+
+        (key||compact||offset||code?'NULL AS accepted,NULL AS pending ':
+          '(SELECT count(*)::int FROM kibo_rank.claims WHERE owner=$1 AND fresh) AS accepted,'+
+          '(SELECT count(*)::int FROM kibo_rank.claims WHERE owner=$1 AND NOT fresh) AS pending ')+
+        'FROM kibo_rank.members WHERE owner=$1',[owner]);
+      check(profile,401,'credential');
+      const area=profile.region;
       const {rows}=await db.query(
         "WITH personal AS (SELECT * FROM kibo_rank.visible WHERE region=$1 AND owner=$2 AND rule=$3 "+
         "AND ($4='' OR code=$4) ORDER BY code,cohort DESC LIMIT $6 OFFSET $5) "+
@@ -191,12 +233,13 @@ export class Rankings {
         "FROM personal p JOIN kibo_rank.visible allr USING(region,rule,code,cohort) "+
         "GROUP BY p.code,p.cohort,p.summary,p.rule ORDER BY p.code,p.cohort DESC",
         [area,owner,revision,code,offset,page+1]);
-      const result={v:3,region:area,seconds,asOf:new Date().toISOString(),rule:revision,
+      const result={v:3,region:area,seconds,asOf:profile.asof.toISOString(),rule:revision,
         items:rows.slice(0,page).map(({median,high,...r})=>({...r,rank:r.ahead+1,
           ...(median!==null&&r.n>1?{median,high}:{})})),more:rows.length>page};
       if(!key)result.form=binding(session);
       if(!compact&&!offset&&!code) {
         const {observations,panels}=await this.compute(db,owner,area);
+        if(!key)result.acceptance={accepted:profile.accepted,pending:profile.pending};
         if(!key&&panels.saved.length)result.panels=panels;
         for(const k of Object.keys(observations))observations[k]=observations[k].slice(-45);
         result.observations=observations;

@@ -1,0 +1,17 @@
+// Only date-scoped measurements with invariant ordering may expand to
+// additional days. Rates derived from a day's other participants cannot.
+const stable=/^(?:B0[1-8]|B19|B20|C0[2-4]|D0[1-7])$/;
+export function dateRange(code,cohort,days) {
+  if(!stable.test(code)||typeof cohort!=='string'||cohort.length>179||
+     !/^\d{4}-\d\d-\d\d(?:\/[a-z0-9.-]+)*$/.test(cohort)||![7,30].includes(days))return null;
+  const end=cohort.slice(0,10),stamp=Date.parse(end+'T00:00Z');
+  if(!Number.isFinite(stamp)||new Date(stamp).toISOString().slice(0,10)!==end)return null;
+  return {start:new Date(stamp-86400000*(days-1)).toISOString().slice(0,10),end,days,suffix:cohort.slice(10)};
+}
+
+export function movement(previous,item){
+  if(!previous||previous.rule!==item.rule||previous.cohort!==item.cohort||previous.code!==item.code||
+     !Number.isInteger(previous.rank)||!Number.isInteger(item.rank)||previous.n<2||item.n<2||previous.rank===item.rank)return null;
+  const measured=previous.summary.value===item.summary.value&&previous.summary.order===item.summary.order;
+  return {from:previous.rank,to:item.rank,change:item.rank-previous.rank,measured};
+}

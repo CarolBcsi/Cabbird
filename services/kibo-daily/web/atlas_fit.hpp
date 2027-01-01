@@ -59,7 +59,10 @@ struct Hit {
     int count{};
 };
 struct Report {
-    std::vector<Pick> top;
+    std::vector<Pick> top,distinct;
+    // Retain the best evaluated alternative containing each individual item.
+    // Otherwise all five displayed builds can compete for the same piece.
+    std::map<int,Pick> withItem;
     std::array<std::optional<Pick>,3> styles; // four, two pairs, other
     std::array<std::vector<int>,5> allowed;
     std::vector<int> casts;
@@ -232,7 +235,10 @@ inline Report Rank(const Book& book,const Values& v,const Omitted& removed={}) {
     for (auto [key,base]:unit.base) if (key>=0 && key<256) state.base[key]=base;
     Delta basic;basic.Read(unit,hits);state.Apply(basic,1);
     Pick pick;
+    std::vector<Pick> evaluated;
+    evaluated.reserve(size);
     out.top.reserve(6);
+    std::array<Pick*,5> alternatives{};
     auto walk=[&](auto&& self,int slot)->void {
         if (slot==5) {
             ++out.tested;
@@ -245,6 +251,9 @@ inline Report Rank(const Book& book,const Values& v,const Omitted& removed={}) {
             }
             auto& best=out.styles[pick.four?0:count==2?1:2];
             if (!best || pick<*best) best=pick;
+            evaluated.push_back(pick);
+            for(auto* option:alternatives)
+                if (!option->ids[0] || pick<*option) *option=pick;
             if (out.top.size()<5 || pick<out.top.back()) {
                 out.top.insert(std::lower_bound(out.top.begin(),out.top.end(),pick),pick);
                 if (out.top.size()>5) out.top.pop_back();
@@ -252,6 +261,7 @@ inline Report Rank(const Book& book,const Values& v,const Omitted& removed={}) {
             return;
         }
         for (auto& piece:slots[slot]) {
+            alternatives[slot]=&out.withItem[piece.id];
             pick.ids[slot]=piece.id;
             state.Apply(piece,1);
             const Delta* bonus=nullptr;
@@ -267,6 +277,26 @@ inline Report Rank(const Book& book,const Values& v,const Omitted& removed={}) {
         }
     };
     walk(walk,0);
+    // A top-five list can share every accessory. Keep the strongest
+    // progressively disjoint outfits as well. Each alternative is one
+    // complete original calculation, not a sum of item contributions.
+    for (std::size_t n=0;n<3&&!evaluated.empty();++n) {
+        const Pick* next=nullptr;
+        int least=100;
+        for(const auto& option:evaluated) {
+            int clashes=0;
+            for(const auto& prior:out.distinct){
+                if(prior.ids==option.ids){clashes=100;break;}
+                for(int k=0;k<5;++k) clashes+=option.ids[k]==prior.ids[k];
+            }
+            if (clashes<least || (clashes==least&&next&&option<*next)) {
+                least=clashes;
+                next=&option;
+            }
+        }
+        if(!next)break;
+        out.distinct.push_back(*next);
+    }
     return out;
 }
 } // namespace kibo::web::encounter::fitting

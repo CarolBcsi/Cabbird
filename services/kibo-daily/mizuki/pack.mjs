@@ -34,6 +34,10 @@ await import('./state-engine.mjs');
 const {build}=await import('esbuild');
 await build({entryPoints:['leibox.mjs'],outfile:'dist/leibox.mjs',format:'esm',bundle:true,
     minify:true,platform:'browser',target:'es2022',legalComments:'eof'});
+await build({entryPoints:['supply.mjs'],outfile:'dist/supply.mjs',format:'esm',bundle:true,
+    minify:true,platform:'browser',target:'es2022',legalComments:'eof'});
+await build({entryPoints:['ranking/team.mjs'],outfile:'dist/team.mjs',format:'esm',bundle:true,
+    minify:true,platform:'browser',target:'es2022',legalComments:'eof'});
 await build({entryPoints:['ranking/fitting.mjs'],outfile:'dist/fitting.mjs',format:'esm',bundle:true,
     minify:true,platform:'browser',target:'es2022',legalComments:'eof'});
 await build({entryPoints:['memory-plan.mjs'],outfile:'dist/memory-plan.mjs',format:'esm',bundle:true,

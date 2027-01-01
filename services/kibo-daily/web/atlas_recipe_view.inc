@@ -164,6 +164,53 @@
             Choice(ToolAddress("delivery"),DeliveryTitle(),false)+"</nav><ol class=sale-steps>"+lines+"</ol>";
         return out+LifeSource()+"</section>";
     }
+    // Only public recipe data goes to the tab planner. Do not include
+    // submitted bag quantities or derive an item ID from a forge/meal key.
+    string SharedRecipe(Leaf key,const life::Volume& book,const life::Formula& recipe,
+                        const std::array<int,8>& choice,bool directed,bool expand) const {
+        using Json=encounter::Json;
+        std::map<int,string> names;
+        std::set<int> expanded;
+        Json parts=Json::array();
+        bool overflow=false;
+        auto recipeData=[&](auto& self,int product,const life::Formula& r,bool main,unsigned depth)->Json {
+            Json costs=Json::array();
+            auto add=[&](int id,int qty) {
+                if (overflow) return;
+                if (names.size()>=256 || depth>=32) {overflow=true;return;}
+                costs.push_back({id,qty});
+                if (!names.contains(id)) names.emplace(id,SupplyName(id));
+                if (!expand || !expanded.insert(id).second) return;
+                auto sub=book.formulas.find({life::Make,id});
+                if (sub!=book.formulas.end() && sub->second.choices.empty()) {
+                    auto child=self(self,id,sub->second,false,depth+1);
+                    parts.push_back(std::move(child));
+                }
+            };
+            for (auto [id,n]:r.inputs) add(id,n);
+            for (auto [id,n]:r.coins) add(life::coinBase+id,n);
+            if (main) {
+                if (directed) for (auto [id,n]:r.locate) add(id,n);
+                for (std::size_t i=0;i<r.choices.size();++i) {
+                    const auto& group=r.choices[i];
+                    if (i>=choice.size() || choice[i]<1 || std::size_t(choice[i])>group.size()) {overflow=true;break;}
+                    auto [kind,id,n]=group[choice[i]-1];
+                    add(kind==10?life::coinBase+id:id,n);
+                }
+            }
+            return Json{{"product",product},{"output",r.output},{"costs",std::move(costs)}};
+        };
+        const int product=key.first==life::Make?key.second:key.first==life::Coin?life::coinBase+key.second:0;
+        auto root=recipeData(recipeData,product,recipe,true,0);
+        if (overflow || names.empty()) return {};
+        Json config{{"version",book.version},{"edition",BattleJP()?"jp":"cn"},
+                    {"method",int(key.first)},{"id",key.second},{"title",LifeName(key)},
+                    {"recipe",std::move(root)},{"parts",std::move(parts)},{"names",names},
+                    {"directed",directed},{"deep",expand},{"choices",choice}};
+        auto value=config.dump();
+        if (value.size()>49152) return {};
+        return " data-supply-plan=\""+Escape(value)+"\"";
+    }
     string ProductionPlan() const {
         auto* v=LifeBook();
         if (!v || v->formulas.empty()) return PlanMessage();
@@ -224,7 +271,8 @@
         std::copy_n(a.begin()+5,8,choice.begin());
         auto bill=life::Estimate(*v,key,a[2],f.plan.stock,choice,a[3]!=0,a[4]!=0);
         if (!bill.valid) return out+PlanMessage()+"</form></section>";
-        out+="<section class=budget-result id=estimate role=status><h3>"+to_string(bill.batches)+
+        auto shared=bill.incomplete?string{}:SharedRecipe(key,*v,recipe,choice,a[3]!=0,a[4]!=0);
+        out+="<section class=budget-result id=estimate role=status"+shared+"><h3>"+to_string(bill.batches)+
             say(" 次制作"," 次製作"," 回製作")+" · "+say("产出 ","產出 ","生産数 ")+to_string(bill.output)+"</h3>";
         if (bill.incomplete) out+="<p class=life-hint>"+say("还有材料未选择，下方只合计已确定的部分。",
             "尚有材料未選擇，下方只合計已確定的部分。","未選択の材料があります。確定分のみの合計です。")+"</p>";
