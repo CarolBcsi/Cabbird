@@ -223,6 +223,9 @@ def configure(theme, snapshots, write, git):
         for i,(t,b,k,info) in enumerate(topics)])
     write(theme/'src/content/spec/friends.md','[浏览全部资料](/atlas?book=all) · [工具目录](/projects/)\n')
     sizes = {p['src']:dimensions(game/'portraits'/(p['id']+'.webp')) for rows in albums.values() for p in rows}
+    # At narrow widths the album caption overlaps the back link's hit area.
+    patch('src/pages/albums/[id]/index.astro', [
+        ('absolute top-4 left-4 inline-flex', 'absolute top-4 left-4 z-10 inline-flex')])
     patch('src/components/features/albums/PhotoCard.astro', [
         ('as PhotoCardProps;', 'as PhotoCardProps;\nconst sizes: Record<string,number[]> = '+
           json.dumps(sizes)+';\nconst [width,height]=sizes[src]||[];'),

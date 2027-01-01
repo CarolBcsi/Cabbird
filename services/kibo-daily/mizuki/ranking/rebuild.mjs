@@ -7,18 +7,31 @@ import {lastCivil} from './dates.mjs';
 export {lastCivil} from './dates.mjs';
 
 export function projection(region,calendar,rules) {
-  const meta=calendar?.events?.filter(e=>e.region===region).map(e=>[e.version,e.conflict]);
-  return hash(JSON.stringify(['receipt-details-2',revision,region,meta,calendar?.curve?.approved,
-    rules.revision,lastCivil(region)])).toString('hex');
+  const approved=new Set(calendar?.curve?.approved||[]);
+  const meta=calendar?.events?.filter(e=>e.region===region).map(e=>[e.version,e.conflict,approved.has(e.version)]).sort();
+  const civil=lastCivil(region);
+  // Keep the four input families separate. Midnight can settle a draw
+  // and an opening but it cannot change a pet's original qualifications.
+  const ref=rules.versions||{};
+  return [ref.pet||rules.revision,[meta,calendar?.curve?.version,civil],
+    [ref.memory||rules.revision,civil],ref.hero||rules.revision].map((data,index)=>
+    hash(JSON.stringify(['receipt-details-3',revision,region,index,data])).toString('hex').slice(0,16)).join('.');
 }
 
-export async function recalculate(pool,region,rules,budget=1) {
+export function affected(before,after,extra=[],dirty=0) {
+  const previous=before?.split('.')||[],expected=after.split('.');
+  if(previous.length!==4||expected.length!==4)return null;
+  const channels=expected.flatMap((token,i)=>token!==previous[i]||extra.includes(i)||(dirty&(1<<i))?[i]:[]);
+  return channels.length===4?null:channels;
+}
+
+export async function recalculate(pool,region,rules,budget=1,recentOnly=false) {
   // The queue is ordered by age. Uploads touch the same dates in calendar
   // order. Never carry queue-row locks to the next date (a lock inversion
   // with a multi-day upload). Commit a whole day's replacements atomically.
   const {rows}=await pool.query(
     'SELECT d::text AS day,generation FROM kibo_rank.recalculate WHERE region=$1 AND d<=$2::date '+
-    'ORDER BY queued_at,d LIMIT $3',[region,lastCivil(region),budget]);
+    'AND (NOT $4::boolean OR d>=$2::date-1) ORDER BY queued_at,d LIMIT $3',[region,lastCivil(region),budget,recentOnly]);
   let updates=0;
   for(const {day,generation} of rows) {
     updates+=await transaction(pool,async db=>{

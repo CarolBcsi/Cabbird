@@ -1,3 +1,4 @@
+import {gameLink} from './fitting.mjs';
 import {planner} from '../memory-plan.mjs';
 import {groups,t,number,pct,scopeText} from './catalog.mjs';
 
@@ -135,7 +136,7 @@ export function goals(mount,data,send,onChanged) {
   item.ontoggle=()=>{if(item.open&&!ready)load();};
 }
 
-export function history(mount,data,observations) {
+export function history(mount,data,observations,panels,panelHost) {
   const {lang,labels={}}=data,tr=v=>t(lang,v),num=n=>number(lang,n);
   if(!observations)return;
   const {item,body}=section(mount,tr('查看我的原始统计|查看我的原始統計|集計元の記録'));
@@ -145,17 +146,133 @@ export function history(mount,data,observations) {
   const plan=node('div','w-full min-w-0 scroll-mt-28');
   plan.dataset.memoryBudget='';
   mount.prepend(plan);
+  // Links are derived from catalogue IDs only. Selected loadouts and
+  // observed quantities stay on the authenticated page.
+  const jump=(group,hero,label,hash)=>{
+    const a=node('a','du-btn du-btn-soft du-btn-sm no-styling min-h-9 h-auto whitespace-normal',tr(label));
+    a.href='/rank?'+new URLSearchParams({lang,region:data.region,group,hero})+hash;
+    a.target='_blank';a.rel='noopener noreferrer';return a;
+  };
+  // Four-star selections are a subset of the corresponding rarity.
+  // Keep resource planning local. Never infer selector receipts from draws.
+  function goalsForPool(desc,x){
+    const {body:detail,item:wrap}=section(desc,tr('目标与余量|目標與餘量|目標と残り回数'));
+    wrap.dataset.drawTargets='';
+    const put=s=>detail.append(node('p','text-sm break-words',s));
+    const ratio=(n,d)=>d?num(n)+' / '+num(d):tr('暂无样本|暫無樣本|記録なし');
+    const tag=x.type===2?'灵子|靈子|霊子':'角色|角色|キャラ';
+    const v=x.targets;
+    if(v){
+      put('5★ '+named(v.high,tag)+' · '+ratio(v.hits,v.n5)+
+        (v.guaranteed?tr(' · 必得目标，不计小保底胜率| · 必得目標，不計小保底勝率| · 確定枠はすり抜け率の対象外'):''));
+      put(tr('4★ 任一提升对象|4★ 任一提升對象|★4 ピックアップ全体')+' · '+ratio(v.any,v.n4));
+      for(const {id,hits} of v.four)
+        put('4★ '+named(id,tag)+' · '+ratio(hits,v.n4));
+      put(tr('分母是同池同星级的获得总数。|分母是同池同星級的獲得總數。|分母は同じガチャ・同じレア度の入手総数です。'));
+    }else put(tr('提升名单、池期或稀有度待核，只列已知获得。|提升名單、池期或稀有度待核，只列已知獲得。|対象・期間・レア度を確認中です。確認できた入手数のみ表示します。'));
+    put(tr('自选兑换缺单独记录，未纳入抽数。|自選兌換缺獨立紀錄，未納入抽數。|交換は独立した記録がないため回数に含めません。'));
+    if(!v?.ceiling||!v.guaranteed)return;
+    const choices=[x];
+    // Each counter belongs to its own banner type and dated edition.
+    const other=(observations.draws||[]).find(y=>y.type!==x.type&&y.targets?.guaranteed&&
+      y.targets.ceiling&&y.occurrence&&y.starts===x.starts&&x.starts&&y.ends===x.ends);
+    if(other)choices.push(other);
+    const label=node('label','du-fieldset min-w-0');
+    const budget=node('input','du-input w-full min-w-0');
+    budget.type='number';budget.inputMode='numeric';budget.min='0';budget.max='1000000';budget.step='1';
+    budget.placeholder='0';budget.autocomplete='off';
+    label.append(node('span','du-fieldset-legend whitespace-normal',
+      tr('可用抽数 · 只在本页试算|可用抽數 · 只在本頁試算|使える回数・このページだけの試算')),budget);
+    const comparison=node('div','space-y-2 text-sm');comparison.setAttribute('role','status');
+    const recalc=()=>{
+      comparison.replaceChildren();
+      if(!budget.validity.valid){
+        comparison.textContent=tr('请输入 0 至 100 万的整数。|請輸入 0 至 100 萬的整數。|0から100万までの整数で入力してください。');return;
+      }
+      for(const pool of choices){
+        const label=named(pool.targets.high,pool.type===2?'灵子|靈子|霊子':'角色|角色|キャラ');
+        const known=Number.isSafeInteger(pool.remaining)&&pool.remaining>=0&&pool.remaining<pool.targets.ceiling;
+        const left=pool.targets.ceiling-(known?pool.remaining:0);
+        const missing=Math.max(0,left-(budget.valueAsNumber||0));
+        const caption=label+' · '+tr(known?'按已核累计|按已核累計|確認済み累計から':'累计未知，从零试算|累計未知，從零試算|累計不明のため0から試算')+
+          ' · '+num(left)+tr(' 抽| 抽| 回')+' · '+tr('缺口 |缺口 |不足 ')+num(missing);
+        comparison.append(node('p','break-words',caption));
+      }
+    };
+    budget.oninput=recalc;detail.append(label,comparison);recalc();
+    put(tr('按记录当时的规则上限分开试算。角色和灵子不共用累计，未扣除后续消费。|按紀錄當時的規則上限分開試算。角色和靈子不共用累計，未扣除後續消費。|記録時点の上限を使う試算です。キャラと霊子の累計は別で、その後の消費は反映しません。'));
+  }
+  const records=(parent,x,draw)=>{
+    const rewards=(draw?x.received:x.rewards)||[];
+    const header=draw?'五星去向与配装|五星去向與配裝|★5と装備':'拆封与装备去向|拆封與裝備去向|開封と装備';
+    if(draw&&!rewards.length)return;
+    const {body:panel,item:box}=section(parent,tr(header));
+    panel.classList.add('px-1');
+    box.dataset.outcomes=draw?'draw':'memory';
+    const tip=s=>panel.append(node('p','text-sm',tr(s)));
+    if(draw){
+      tip('仅说明本池获得数量，未判断首次拥有或当前持有。模拟可在未拥有时查看。|僅說明本池獲得數量，未判斷首次擁有或目前持有。模擬可在未擁有時查看。|このガチャの入手数です。初入手・現在の所持は未確認です。未所持でも試着できます。');
+    }else{
+      const recipe=data.recipes?.[x.pool];
+      if(recipe?.costs?.length){
+        const line=recipe.costs.map(([id,n])=>named(id,'材料|材料|素材')+' × '+num(n)).join(' + ');
+        panel.append(node('p','text-sm',tr('配方试算 · |配方試算 · |レシピ試算 · ')+line+' → '+num(recipe.output)+tr(' 箱| 箱| 箱')));
+      }
+      tip('材料消耗、制作成功与未开库存需独立凭证。拆封不反推这三项。|材料消耗、製作成功與未開庫存需獨立憑證。拆封不反推這三項。|素材消費・製作成功・未開封在庫は別記録が必要です。開封数から逆算しません。');
+      if(x.boxes&&x.products){
+        panel.append(node('p','text-sm',tr('本批平均产物 · |本批平均產物 · |この一括分の平均 · ')+num(x.products)+' / '+num(x.boxes)+
+          ' = '+num(x.products/x.boxes)+tr(' 件 / 箱| 件 / 箱| 個 / 箱')));
+      }else tip('缺少独立箱数，只统计产物，不计算每箱产量。|缺少獨立箱數，只統計產物，不計算每箱產量。|箱数未確認のため報酬数のみ表示します。');
+      if(x.target)panel.append(node('p','text-sm',tr('预选命中 · |預選命中 · |事前目標 · ')+named(x.target.id,'目标|目標|目標')+' · '+num(x.target.hits)+' / '+num(x.products)));
+      if(x.duplicates>0)panel.append(node('p','text-sm',tr('同批同名重复 |同批同名重複 |同じアイテムの重複 ')+num(x.duplicates)+
+        tr(' 件。未核实转化条件，不折算资源。| 件。未核實轉化條件，不折算資源。| 個。変換条件が不明のため資源換算はしません。')));
+      tip('下列适配仅指推荐。面板中有同名装备，也不能确定来自这次拆封。|下列適配僅指推薦。面板中有同名裝備，也不能確定來自這次拆封。|以下は推奨例です。同名の装備でも今回の入手品とは限りません。');
+    }
+    const list=node('ul','du-list min-w-0');
+    for(const r of rewards){
+      const line=node('li','du-list-row flex flex-col gap-2 min-w-0 px-0');
+      const title=named(r.id,'产物|產物|アイテム')+' × '+num(r.n);
+      const nav=node('div','flex flex-wrap gap-2 min-w-0 items-center');
+      const atlas=(book,id,value)=>{
+        const link=gameLink(data,book,id,value);
+        link.target='_blank';link.rel='noopener noreferrer';nav.append(link);
+      };
+      if(r.book)atlas(r.book,r.id,title);
+      else nav.append(node('span','text-sm break-words',title));
+      const ids=r.book==='hero'?[r.id]:(x.fits?.find(v=>v.id===r.id)?.uses||[]).map(v=>v[0]);
+      if(r.book==='hero'){
+        nav.append(jump('E',r.id,'模拟配装|模擬配裝|装備シミュレーション','#try-build'),
+          jump('E',r.id,'同角色作品|同角色作品|同キャラの記録','#showcase'));
+      }else for(const id of ids)nav.append(jump('E',id,named(id,'角色|角色|キャラ')+tr(' · 试搭| · 試搭| ・試着'),'#try-build'));
+      for(const {snapshot:p,slot} of panels?.saved||[]){
+        const same=p.soul?.[0]===r.id||p.gear?.some(g=>g?.[0]===r.id);
+        if(!same&&!ids.includes(p.hero))continue;
+        const selection=(slot?'B':'A')+' · '+named(p.hero,'角色|角色|キャラ')+
+          (same?tr(' · 装备同名| · 裝備同名| ・同名装備'):tr(' · 我的配装| · 我的配裝| ・自分の装備'));
+        nav.append(action(selection,()=>{
+          const target=panelHost?.querySelector('[data-build-select="'+slot+'"]');
+          if(!target)return;
+          target.click();target.focus({preventScroll:true});target.scrollIntoView({block:'center'});
+        },'du-btn du-btn-sm du-btn-soft min-h-9 h-auto whitespace-normal'));
+      }
+      line.append(nav);list.append(line);
+    }
+    panel.append(list);
+  };
   const entry=(title,items,make)=>{
     if(!items?.length)return;
     const sub=section(body,tr(title)+' · '+items.length);
+    sub.body.classList.add('px-0');
     const list=node('ul','du-list not-prose');
-    for(const x of items) {
+    for(const x of items.slice().sort((a,b)=>(b.to||b.day||'').localeCompare(a.to||a.day||''))) {
       const [name,values]=make(x);
-      const line=node('li','du-list-row');
+      const line=node('li','du-list-row px-0');
       const desc=node('div','du-list-col-grow col-span-full');
       desc.append(node('strong','',name),node('div','text-sm break-words',values.filter(Boolean).join(' · ')));
-      if(title===groups.D&&data.recipes?.[x.pool]&&x.paired!==false&&x.n>0&&x.n<=100000) {
-        const showBatch=named(x.pool,'箱')+' × '+num(x.n);
+      if(title===groups.A&&[1,2].includes(x.type))goalsForPool(desc,x);
+      if(title===groups.A||title===groups.D)records(desc,x,title===groups.A);
+      if(title===groups.D&&data.recipes?.[x.pool]&&x.paired!==false&&x.boxes>0&&x.boxes<=100000) {
+        const showBatch=named(x.pool,'箱')+' × '+num(x.boxes);
         const tryIt=action(tr('按拆封数量试算备料|按拆封數量試算備料|開封数で素材を試算'),()=>{
           plan.replaceChildren();
           const back=action(tr('回到这次拆封|回到這次拆封|この開封記録に戻る'),()=>{
@@ -166,7 +283,7 @@ export function history(mount,data,observations) {
           const header=node('div','flex items-center justify-between flex-wrap gap-2');
           header.append(node('strong','text-sm',x.day+' · '+showBatch),back);
           plan.append(header);
-          const details=planner(plan,data,x.pool,x.n);
+          const details=planner(plan,data,x.pool,x.boxes);
           if(details){
             details.open=true;
             details.querySelector('summary').focus({preventScroll:true});

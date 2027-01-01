@@ -72,12 +72,18 @@ foreach ($name in $Plugin) {
             $sourceDirs += Join-Path $root $component
         }
     }
-    if ($name -eq 'SpecialKiboDaily') {
-        $sourceDirs += Join-Path $root 'SpecialKiboMarkers'
+    if ($name -in 'SpecialKiboDaily','SpecialKiboMarkers') {
+        # Both adapters use the same map implementation and their own catalogs.
+        $markerDir = Join-Path $root 'common/include/cabbird/kibo_markers'
+        if (-not (Test-Path -LiteralPath $markerDir -PathType Container)) {
+            Write-Host '  缺少共享地图模块 common/include/cabbird/kibo_markers'
+            $anyFailed = $true
+            continue
+        }
+        $sourceDirs += $markerDir
     }
     $sourceFiles = @(Get-ChildItem -Path $sourceDirs -Recurse -File -Include *.c,*.h,*.cpp,*.hpp |
-        Where-Object { $_.Name -notmatch '_tests?\.cpp$|^tests?\.cpp$' -and
-            !($name -eq 'SpecialKiboDaily' -and $_.Directory.Name -eq 'SpecialKiboMarkers' -and $_.Name -eq 'plugin.cpp') })
+        Where-Object { $_.Name -notmatch '_tests?\.cpp$|^tests?\.cpp$' })
     if ($name -in 'SpecialKiboDaily','GachaTracker') {
         $sourceFiles += Get-Item (Join-Path $root 'common/include/cabbird/gacha/tracker.hpp')
     }
@@ -126,8 +132,7 @@ foreach ($name in $Plugin) {
     if (-not (Test-Path $catalogPath)) {
         # English UI text still needs a catalog; only a diagnostic plugin without
         # user-visible UI may omit localization data.
-        $cjk = Get-ChildItem $dir -Recurse -File -Include *.cpp,*.hpp |
-            Where-Object { $_.Name -notmatch '_tests?\.cpp$|^tests?\.cpp$' } |
+        $cjk = $sourceFiles | Where-Object { $_.Extension -in '.cpp', '.hpp' } |
             Select-String -Pattern '"[^"]*[\u4e00-\u9fff][^"]*"' |
             Where-Object { -not (Test-CommentOnlyLine $_.Line) }
         if ($hasUi) { Write-Host '  界面插件缺少 locales\zh-CN.json'; $ok = $false }
@@ -311,8 +316,8 @@ foreach ($name in $Plugin) {
         }
         if ($allowed.Count -ne 0) { $allowed = $allowed | ForEach-Object { $_.FullName } }
     }
-    $leftover = Get-ChildItem $dir -Recurse -File -Include *.cpp,*.hpp |
-        Where-Object { $_.FullName -notin $allowed } |
+    $leftover = $sourceFiles |
+        Where-Object { $_.Extension -in '.cpp', '.hpp' -and $_.FullName -notin $allowed } |
         Select-String -Pattern '"[^"]*[\u4e00-\u9fff][^"]*"' |
         Where-Object {
             -not (Test-CommentOnlyLine $_.Line) -and

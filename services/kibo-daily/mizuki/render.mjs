@@ -3,6 +3,7 @@ import {localizeShell} from './theme-text.mjs';
 import {dailyParts, mountParts} from './theme-parts.mjs';
 import {charts} from './charts.mjs';
 import {guide} from './guide.mjs';
+import {recipeReference} from './memory-plan.mjs';
 import {poolContent} from './calendar-view.mjs';
 
 const DEFAULTS = {
@@ -114,7 +115,7 @@ export function prepareTemplate(html) {
     .replace(/<noscript>\s*<iframe[^>]*googletagmanager\.com[^>]*><\/iframe>\s*<\/noscript>/gi,'')
     .replaceAll('https://code.iconify.design/iconify-icon/3-latest/iconify-icon.min.js','/ui/iconify-icon.min.js')
     .replace(/<link[^>]*https:\/\/api\.iconify\.design[^>]*>/g,'')
-    .replace('<head>', '<head><script defer src="/ui/icon-data.js"></script><script defer src="/ui/iconify-icon.min.js"></script>')
+    .replace('<head>', '<head><script src="/ui/icon-data.js"></script><script defer src="/ui/iconify-icon.min.js"></script>')
     .replace('</head>', '<link rel="stylesheet" href="/ui/components.css"><script type="module" src="/ui/client.mjs"></script></head>');
 }
 
@@ -226,7 +227,37 @@ export function appendArchive($,root,clips) {
   if(shelf.children('section').length)items.last().after(shelf);
 }
 
-export function render(html, template, path, calendar, clips, crafting, fitting) {
+// The aggregate pages use a numeric pool ID. The leaderboard uses one
+// dated occurrence. Never turn a range into a single day or carry an
+// unrelated ID between regions.
+export function reportRankLink(rank,group,query,calendar){
+  const link=new URL(rank,'https://daily.invalid');
+  const q=link.searchParams;
+  q.set('group',group);
+  if(query){
+    const from=query.get('from'),day=query.get('day');
+    const single=from?from===day:query.get('period')==='1';
+    if(group!=='A'&&single&&/^20\d\d-\d\d-\d\d$/.test(day))q.set('day',day);
+    const pass=(key,field,pattern)=>{
+      const val=query.get(field);
+      if(val&&pattern.test(val))q.set(key,val);
+    };
+    if(group==='B'){
+      pass('world','world',/^[1-9]\d{0,8}$/);
+      if(!q.has('world'))pass('species','species',/^[1-9]\d{4,8}$/);
+    }else if(group==='C'){
+      for(const key of ['egg','species'])pass(key,key,/^[1-9]\d{4,8}$/);
+    }else if(group==='D')pass('box','pool',/^181000[123]$/);
+    else if(group==='A'&&query.has('pool')){
+      const periods=(calendar?.events||[]).filter(e=>e.market===calendar.region&&e.id&&e.occurrence&&
+        e.id===Number(query.get('pool'))&&(!Number(query.get('type'))||e.kind===Number(query.get('type')))&&
+        e.start&&e.through&&(!from||from<=e.through.slice(0,10))&&(!day||day>=e.start.slice(0,10)));
+      if(periods.length===1)q.set('pool',periods[0].occurrence);
+    }
+  }
+  return link.pathname+link.search+'#view';
+}
+export function render(html, template, path, calendar, clips, crafting, fitting, query) {
   const $=load(html);
   const root=$('main .report-data').first();
   if (!root.length) throw new Error('Missing report');
@@ -247,7 +278,7 @@ export function render(html, template, path, calendar, clips, crafting, fitting)
   const rank=JSON.parse(body.attr('data-navigation')||'{}')['/rank'];
   if(group&&rank){
     const name=({'ja-JP':'同じ条件の順位を見る','zh-TW':'查看同類排行'})[$('html').attr('lang')]||'查看同类排行';
-    const link=$('<a class="du-btn du-btn-soft du-btn-sm"></a>').attr('href',rank.replace('#view','&group='+group+'#view')).text(name);
+    const link=$('<a class="du-btn du-btn-soft du-btn-sm"></a>').attr('href',reportRankLink(rank,group,query,calendar)).text(name);
     (root.find('.segment').first().length?root.find('.segment').first():root).append(link);
   }
   body.attr('lang',$('html').attr('lang')||'zh-CN').append(bind($,root).html());
@@ -258,6 +289,7 @@ export function render(html, template, path, calendar, clips, crafting, fitting)
   }
   if(crafting){
     const slot=out('<div id="materials" class="scroll-mt-28"></div>').attr('data-crafting',JSON.stringify(crafting));
+    slot.append(recipeReference(out,crafting));
     const header=body.find('#banners').first();
     if(header.length)header.before(slot);else body.append(slot);
   }

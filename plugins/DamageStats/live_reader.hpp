@@ -1127,6 +1127,7 @@ public:
     int Dungeon() const { return dungeon; }
     bool InScene() const { return scene.has_value(); }
     bool InFight() const { return meter.Active(); }
+    std::int64_t CurrentStart() const { return meter.CurrentStart(); }
     unsigned Effects() const { return sampledEffects; }
     unsigned TeamMembers() const { return teamMembers; }
     unsigned TeamSlots() const { return teamSlots; }

@@ -531,6 +531,9 @@ function attach(){
   if(root.querySelector('#matches [data-team-options]')){
     import('./team.mjs').then(m=>{if(!signal.aborted)m.planner(root)}).catch(()=>{});
   }
+  if(root.querySelector('#routine[data-agenda]')){
+    import('./supply.mjs').then(m=>{if(!signal.aborted)m.itinerary(root,signal)}).catch(()=>{});
+  }
   if(root.querySelector('[data-supply-plan]')){
     import('./supply.mjs').then(m=>{if(!signal.aborted)m.supplies(root)}).catch(()=>{});
   }
@@ -540,7 +543,10 @@ function attach(){
     import('./memory-plan.mjs').then(({planner})=>{
       if(signal.aborted)return;
       const details=planner(slot,config,config.pool);
-      if(details&&location.hash==='#materials')details.open=true;
+      if(details){
+        slot.querySelector('[data-recipe-reference]')?.remove();
+        if(location.hash==='#materials')details.open=true;
+      }
     }).catch(()=>{});
   }
   bindCover(root,signal);

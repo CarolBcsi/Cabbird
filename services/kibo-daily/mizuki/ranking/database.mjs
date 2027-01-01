@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import {lastCivil} from './dates.mjs';
 import pg from 'pg';
 import {readFile} from 'node:fs/promises';
 import {check} from './receipts.mjs';
@@ -68,28 +70,74 @@ async function attemptTransaction(pool,work) {
 // take over a claim. Never merge different reports or downgrade a revision.
 export async function putClaims(db,owner,region,claims) {
   const rows=claims.map(x=>({d:x.day,channel:x.channel,stamp:x.stamp.toString('hex'),revision:x.rev,facts:x.facts}));
-  const {rowCount}=await db.query(
-    "INSERT INTO kibo_rank.claims AS prior(owner,region,game_day,channel,stamp,revision,facts) "+
-    "SELECT $1,$2,d,channel,decode(stamp,'hex'),revision,facts "+
-    "FROM jsonb_to_recordset($3::jsonb) AS s(d date,channel smallint,stamp text,revision int,facts jsonb) "+
-    "ORDER BY d,channel ON CONFLICT(owner,game_day,channel) DO UPDATE SET "+
-    "revision=excluded.revision, facts=excluded.facts, fresh=true "+
-    "WHERE excluded.stamp=prior.stamp AND (excluded.revision>prior.revision OR "+
-    "(excluded.revision=prior.revision AND excluded.facts=prior.facts))",
+  // The original V2 receipt is locked and the owner is serialized before
+  // this statement. A lost acknowledgement can therefore return success
+  // without rewriting the same JSONB or advancing its publication time.
+  const {rows:[r]}=await db.query(`WITH input AS MATERIALIZED (
+    SELECT d,channel,decode(stamp,'hex') AS stamp,revision,facts
+    FROM jsonb_to_recordset($3::jsonb) AS s(d date,channel smallint,stamp text,revision int,facts jsonb)
+  ), replay AS (
+    SELECT count(*) FROM input s JOIN kibo_rank.claims c
+      ON (c.owner,c.game_day,c.channel)=($1,s.d,s.channel)
+      AND c.fresh AND (c.region,c.stamp,c.revision,c.facts)=($2,s.stamp,s.revision,s.facts)
+  ), changed AS (
+    INSERT INTO kibo_rank.claims AS prior(owner,region,game_day,channel,stamp,revision,facts)
+    SELECT $1,$2,d,channel,stamp,revision,facts FROM input ORDER BY d,channel
+    ON CONFLICT(owner,game_day,channel) DO UPDATE
+      SET revision=excluded.revision,facts=excluded.facts,fresh=true
+      WHERE excluded.stamp=prior.stamp AND (excluded.revision>prior.revision OR
+        (NOT prior.fresh AND excluded.revision=prior.revision AND excluded.facts=prior.facts))
+    RETURNING channel
+  ) SELECT ((SELECT count FROM replay)+count(*))::int AS accepted,
+    array_agg(DISTINCT channel) AS channels FROM changed`,
     [owner,region,JSON.stringify(rows)]);
-  check(rowCount===rows.length,409,'changed');
+  check(r.accepted===rows.length,409,'changed');
+  return r.channels||[];
 }
-export async function readClaims(db,owner) {
+export async function readClaims(db,owner,channels=null) {
   return (await db.query("SELECT game_day::text AS day,channel,facts FROM kibo_rank.claims "+
-    "WHERE owner=$1 AND fresh ORDER BY game_day,channel",[owner])).rows;
+    "WHERE owner=$1 AND fresh AND ($2::smallint[] IS NULL OR channel=ANY($2)) ORDER BY game_day,channel",[owner,channels])).rows;
 }
-export async function writeScores(db,owner,region,scored) {
+export async function writeScores(db,owner,region,scored,groups=null) {
   check(scored.length<=20000,413,'size');
   const rows=scored.map(({code,cohort,rule,score,summary})=>({code,cohort,rule,score,summary}));
-  await db.query('DELETE FROM kibo_rank.results WHERE owner=$1',[owner]);
-  if(rows.length)await db.query(
-    "INSERT INTO kibo_rank.results(owner,region,code,cohort,rule,score,summary) "+
-    "SELECT $1,$2,code,cohort,rule,score,summary FROM jsonb_to_recordset($3::jsonb) "+
-    "AS source(code text,cohort text,rule text,score numeric,summary jsonb)",
-    [owner,region,JSON.stringify(rows)]);
+  // Include vanished candidates in the same transaction as their replacements.
+  // Grades and community calculations have independent, versioned queues.
+  await db.query(`WITH fresh AS MATERIALIZED (
+    SELECT * FROM jsonb_to_recordset($3::jsonb)
+      AS source(code text,cohort text,rule text,score numeric,summary jsonb)
+  ), stale AS (
+    DELETE FROM kibo_rank.results AS p WHERE p.owner=$1
+      AND ($4::text[] IS NULL OR left(p.code,1)=ANY($4))
+      AND NOT EXISTS (SELECT 1 FROM fresh f WHERE (p.code,p.cohort)=(f.code,f.cohort))
+  )
+  INSERT INTO kibo_rank.results AS p(owner,region,code,cohort,rule,score,summary)
+  SELECT $1,$2,code,cohort,rule,score,summary FROM fresh ORDER BY code,cohort
+  ON CONFLICT(owner,code,cohort) DO UPDATE
+    SET rule=excluded.rule,score=excluded.score,summary=excluded.summary
+    WHERE (p.rule,p.score,p.summary) IS DISTINCT FROM (excluded.rule,excluded.score,excluded.summary)`,
+    [owner,region,JSON.stringify(rows),groups]);
+}
+
+// Safe to include in a downloaded card. The token names a whole regional
+// publication, never an account, a session or an individual receipt.
+export async function edition(db,region,rule){
+  const {rows:[row]}=await db.query(`SELECT sum(tick)::text AS tick,max(published) AS published,
+    EXISTS (SELECT FROM kibo_rank.grade_queue WHERE region=$1) OR
+    EXISTS (SELECT FROM kibo_rank.recalculate WHERE region=$1 AND d<=$2) OR
+    EXISTS (SELECT FROM kibo_rank.members WHERE region=$1 AND dirty_channels<>0) AS pending
+    FROM kibo_rank.editions WHERE region=$1`,[region,lastCivil(region)]);
+  // No published results yet. A queue alone cannot date a snapshot.
+  if(!row?.published)return row?.pending?{settling:true}:{};
+  const asOf=row.published.toISOString();
+  const version=createHash('sha256').update([region,rule,row.tick,asOf].join('/')).digest('hex').slice(0,12);
+  return {batchRef:version,asOf,settling:row.pending};
+}
+
+export async function consistent(pool,work) {
+  if(!pool.connect||pool.release)return work(pool);
+  return transaction(pool,async db=>{
+    await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+    return work(db);
+  });
 }

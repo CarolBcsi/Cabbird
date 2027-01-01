@@ -15,8 +15,9 @@
 #include "cabbird/plugin_support/responsive_list.hpp"
 #include <windows.h>
 
-#include "smtp.hpp"
-#include "http_push.hpp"
+#include <stop_token>
+#include "cabbird/notify/smtp.hpp"
+#include "cabbird/notify/http_push.hpp"
 #include "route_metadata.hpp"
 
 #include "cabbird/plugin_support/native_capture.hpp"
@@ -1274,6 +1275,12 @@ void RecordHistory(Context& c, const std::string& stamp, bool ok, const std::str
 bool SendOneChannel(const Context& c, const Settings& s, const std::string& ch, const std::string& title,
                     const std::string& body, std::string& labelOut, std::string& error, std::stop_token stop = {}) {
     labelOut = ChannelName(c, ch);
+    capture_notify::smtp::CancelToken mailCancel;
+    capture_notify::http::CancelToken webCancel;
+    std::stop_callback cancel(stop, [&]() noexcept {
+        mailCancel.Cancel();
+        webCancel.Cancel();
+    });
     if (ch == "smtp") {
         const std::string sender = Trim(s.sender);
         const std::string auth = Trim(s.authCode);
@@ -1291,7 +1298,7 @@ bool SendOneChannel(const Context& c, const Settings& s, const std::string& ch, 
         mail.to = recipient.empty() ? sender : recipient;
         mail.subject = title;
         mail.body = body;
-        return capture_notify::smtp::SendMail(mail, error, stop);
+        return capture_notify::smtp::SendMail(mail, error, &mailCancel);
     }
     if (ch == "serverchan") {
         const std::string key = Trim(s.serverChanKey);
@@ -1299,7 +1306,7 @@ bool SendOneChannel(const Context& c, const Settings& s, const std::string& ch, 
             error = c.text.Text("error.key_missing", "SendKey is empty");
             return false;
         }
-        return capture_notify::http::SendServerChan(key, title, body, error, stop);
+        return capture_notify::http::SendServerChan(key, title, body, error, &webCancel);
     }
     if (ch == "pushplus") {
         const std::string token = Trim(s.pushPlusToken);
@@ -1307,7 +1314,7 @@ bool SendOneChannel(const Context& c, const Settings& s, const std::string& ch, 
             error = c.text.Text("error.token_missing", "Token is empty");
             return false;
         }
-        return capture_notify::http::SendPushPlus(token, Trim(s.pushPlusTopic), title, body, error, "https://www.pushplus.plus/send", stop);
+        return capture_notify::http::SendPushPlus(token, Trim(s.pushPlusTopic), title, body, error, "https://www.pushplus.plus/send", &webCancel);
     }
     if (ch == "bark") {
         const std::string url = Trim(s.barkUrl);
@@ -1315,7 +1322,7 @@ bool SendOneChannel(const Context& c, const Settings& s, const std::string& ch, 
             error = c.text.Text("error.bark_missing", "Bark URL or device key is empty");
             return false;
         }
-        return capture_notify::http::SendBark(url, Trim(s.barkGroup), Trim(s.barkSound), title, body, error, stop);
+        return capture_notify::http::SendBark(url, Trim(s.barkGroup), Trim(s.barkSound), title, body, error, &webCancel);
     }
     if (ch == "wecom") {
         const std::string url = Trim(s.weComWebhook);
@@ -1323,7 +1330,7 @@ bool SendOneChannel(const Context& c, const Settings& s, const std::string& ch, 
             error = c.text.Text("error.webhook_missing", "Webhook URL is empty");
             return false;
         }
-        return capture_notify::http::SendWeCom(url, title, body, error, stop);
+        return capture_notify::http::SendWeCom(url, title, body, error, &webCancel);
     }
     if (ch == "dingtalk") {
         const std::string url = Trim(s.dingTalkWebhook);
@@ -1331,7 +1338,7 @@ bool SendOneChannel(const Context& c, const Settings& s, const std::string& ch, 
             error = c.text.Text("error.webhook_missing", "Webhook URL is empty");
             return false;
         }
-        return capture_notify::http::SendDingTalk(url, title, body, error, stop);
+        return capture_notify::http::SendDingTalk(url, title, body, error, &webCancel);
     }
     if (ch == "feishu") {
         const std::string url = Trim(s.feishuWebhook);
@@ -1339,7 +1346,7 @@ bool SendOneChannel(const Context& c, const Settings& s, const std::string& ch, 
             error = c.text.Text("error.webhook_missing", "Webhook URL is empty");
             return false;
         }
-        return capture_notify::http::SendFeishu(url, title, body, error, stop);
+        return capture_notify::http::SendFeishu(url, title, body, error, &webCancel);
     }
     if (ch == "discord") {
         const std::string url = Trim(s.discordWebhook);
@@ -1347,7 +1354,7 @@ bool SendOneChannel(const Context& c, const Settings& s, const std::string& ch, 
             error = c.text.Text("error.webhook_missing", "Webhook URL is empty");
             return false;
         }
-        return capture_notify::http::SendDiscord(url, title, body, error, stop);
+        return capture_notify::http::SendDiscord(url, title, body, error, &webCancel);
     }
     if (ch == "telegram") {
         const std::string token = Trim(s.telegramToken);
@@ -1356,7 +1363,7 @@ bool SendOneChannel(const Context& c, const Settings& s, const std::string& ch, 
             error = c.text.Text("error.tg_missing", "Bot token or Chat ID is empty");
             return false;
         }
-        return capture_notify::http::SendTelegram(Trim(s.telegramApi), token, chat, title, body, error, stop);
+        return capture_notify::http::SendTelegram(Trim(s.telegramApi), token, chat, title, body, error, &webCancel);
     }
     if (ch == "custom") {
         const std::string url = Trim(s.customWebhook);
@@ -1364,7 +1371,7 @@ bool SendOneChannel(const Context& c, const Settings& s, const std::string& ch, 
             error = c.text.Text("error.webhook_missing", "Webhook URL is empty");
             return false;
         }
-        return capture_notify::http::SendCustomWebhook(url, title, body, error, stop);
+        return capture_notify::http::SendCustomWebhook(url, title, body, error, &webCancel);
     }
     error = "Unknown channel";
     return false;

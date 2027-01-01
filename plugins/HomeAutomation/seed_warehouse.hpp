@@ -19,6 +19,13 @@ struct WarehouseSnapshot {
 struct WarehouseCommand {
     WarehouseSnapshot seen;
     std::vector<WarehouseSlot> target; // Empty only for an explicit clear.
+
+    bool AppendOnly() const {
+        const auto& cells = seen.cells;
+        return !target.empty() && cells.size() <= target.size() &&
+            std::equal(cells.begin(), cells.end(), target.begin(),
+                [](const auto& a, const auto& b) { return a.item == b.item && a.count == b.count; });
+    }
 };
 
 enum class WarehouseResult { Idle, Busy, Done, Changed, Timeout, Unavailable, Cancelled };
@@ -39,14 +46,17 @@ public:
 
     void Begin(WarehouseCommand request, std::int64_t now) {
         plan = std::move(request);
-        cursor = 0;
-        clearing = true;
+        clearing = !plan.AppendOnly();
+        cursor = clearing ? 0 : plan.seen.cells.size();
         waiting = false;
         next = now;
         deadline = now + (plan.target.empty() ? kWarehouseClearDeadlineMs : kWarehouseRefillDeadlineMs);
         display.added.clear();
         display.skipped.clear();
-        display.result = WarehouseResult::Busy;
+        const bool valid = plan.seen.owner && plan.seen.cabin && plan.seen.cells.size() <= kSeedWarehouseSlots &&
+            plan.target.size() <= kSeedWarehouseSlots && std::all_of(plan.target.begin(), plan.target.end(),
+                [](const auto& cell) { return cell.item > 0 && cell.count > 0; });
+        display.result = valid ? WarehouseResult::Busy : WarehouseResult::Unavailable;
     }
 
     template<class ReadStack, class Send>
@@ -91,15 +101,13 @@ public:
             display.result = WarehouseResult::Changed;
             return;
         }
-        if (clearing) {
-            if (cells.empty() || std::equal(cells.begin(), cells.end(), plan.target.begin(), plan.target.end(),
-                    [](const auto& a, const auto& b) { return a.item == b.item && a.count == b.count; })) {
-                if (!cells.empty() || plan.target.empty()) {
-                    display.result = WarehouseResult::Done;
-                    return;
-                }
-                clearing = false;
+        if (clearing && (cells.empty() || plan.AppendOnly())) {
+            if (plan.target.empty()) {
+                display.result = WarehouseResult::Done;
+                return;
             }
+            clearing = false;
+            cursor = cells.size();
         }
         if (clearing) pending = cells.front();
         else {
@@ -109,6 +117,11 @@ public:
             }
             const auto& requested = plan.target[cursor];
             pending = bag(requested.item, requested.count);
+            if (pending.count < 0 || pending.count > requested.count ||
+                (pending.count && pending.item != requested.item)) {
+                display.result = WarehouseResult::Unavailable;
+                return;
+            }
             if (!pending.count) {
                 display.skipped.push_back({requested.item, 0, requested.count});
                 ++cursor;

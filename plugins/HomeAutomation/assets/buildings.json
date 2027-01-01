@@ -1,5 +1,12 @@
 {
   "schemaVersion": 1,
+  "productionTiers": [
+    { "basic": 10000, "advanced": 20231 },
+    { "basic": 100011, "advanced": 20271 },
+    { "basic": 20041, "advanced": 20201 },
+    { "basic": 20071, "advanced": 20211 },
+    { "basic": 20081, "advanced": 20221 }
+  ],
   "regions": [
     {
       "region": 1,

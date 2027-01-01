@@ -21,7 +21,7 @@ export function matches(source,html) {
   return false;
 }
 
-export async function modelReview(previous,events,fetch,checkedAt){
+export async function modelReview(previous,events,fetch,checkedAt,paused=false){
   const old=previous?.version===curveVersion?previous:null;
   const now=Date.parse(checkedAt);
   const sources={...old?.sources};
@@ -34,7 +34,7 @@ export async function modelReview(previous,events,fetch,checkedAt){
       // Keep known history, but don't extend approval using stale readings.
     }
   }
-  const supported=Object.keys(models).every(k=>sources[k]?.agreed&&
+  const supported=!paused&&Object.keys(models).every(k=>sources[k]?.agreed&&
     now>=Date.parse(sources[k].checkedAt)&&now-Date.parse(sources[k].checkedAt)<48*3600000)&&
     Math.abs(longRun(limitedRates(1))-.01716)<.00001&&Math.abs(longRun(limitedRates(2))-.02141)<.00001;
   const approved=new Set(old?.approved||[]);
@@ -44,7 +44,7 @@ export async function modelReview(previous,events,fetch,checkedAt){
   }
   // Closed, version-locked periods remain reproducible when a later guide
   // changes. Pause ongoing periods when a source reports a disagreement.
-  if(Object.values(sources).some(s=>!s.agreed))
+  if(!supported)
     for(const e of events)if(Date.parse(e.through)+60000>now)approved.delete(e.version);
   return {version:curveVersion,sources,supported,approved:[...approved].sort()};
 }

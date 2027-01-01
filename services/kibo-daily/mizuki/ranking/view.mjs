@@ -1,4 +1,5 @@
 import {link000} from '../vendor/skiper/links.mjs';
+import {recipeReference} from '../memory-plan.mjs';
 import {shell,regionalNavigation} from '../render.mjs';
 import {redeem} from '../.cache/table-ssr.mjs';
 import {matrix} from '../matrix.mjs';
@@ -7,7 +8,7 @@ import {publicScope,standings} from './public.mjs';
 import {filterKeys,filtersOf,carry,optionsFor,controls as filters} from './filters.mjs';
 import {revision} from './measure.mjs';
 import {directory,kindOf} from './handbook.mjs';
-import {codes,t,languages,groups,paths,regionText,label,scoreText,scopeText,encounterLink,encounterName,low,adjusted,pct} from './catalog.mjs';
+import {editionText,codes,t,languages,groups,paths,regionText,label,scoreText,scopeText,encounterLink,encounterName,low,adjusted,pct} from './catalog.mjs';
 
 export function rankScope(search){
   for(const k of search.keys())check(['region','lang','code','group','cohort','offset',...filterKeys].includes(k)&&search.getAll(k).length===1,400);
@@ -72,7 +73,7 @@ function actions($,node,tr) {
   node.append(section);
 }
 
-export async function rankPage(template,scope,pool,calendar,labels={},recipes={},encounters={}) {
+export async function rankPage(template,scope,pool,calendar,labels={},recipes={},encounters={},hidden=[],rotations) {
   const {region,lang,group,code,cohort,offset}=scope;
   const tr=v=>t(lang,v);
   const title=tr('欧非榜|歐非榜|運ランキング');
@@ -97,10 +98,11 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
   for(const path of ['/','/wild','/hatch','/draws','/memory','/atlas','/notices','/news','/rank'])
     sections.set(path,path+'?'+new URLSearchParams({region,lang})+'#view');
   regionalNavigation(null,$,sections);
-  body.attr({lang,'data-rank':JSON.stringify({region,lang,pools,recipes}), 'data-pagefind-ignore':''});
+  body.attr({lang,'data-rank':JSON.stringify({region,lang,pools,recipes,group,code,
+    ...(group==='E'&&/^[1]\d{5}$/.test(scope.hero)?{hero:Number(scope.hero),actor:labels[scope.hero]}:{})}), 'data-pagefind-ignore':''});
   body.append($('<div class="flex flex-wrap items-center justify-between gap-2"></div>').append(controls,choose));
   body.append($('<p></p>').append(tr('同服、同条件比较。每人每组保留一项成绩，分数相同并列。|同服、同條件比較。每人每組保留一項成績，分數相同並列。|同じサーバー・条件で比較します。各グループで1人1記録、同点は同順位です。'),
-    ' ',page(tr('查我的名次|查我的名次|自分の順位を見る'),'#mine')));
+    ' ',page(tr('玩家作品|玩家作品|公開作品'),'#showcase'),' ',page(tr('查我的名次|查我的名次|自分の順位を見る'),'#mine')));
   body.append(menu);
   const head=code?label(lang,code):group?tr(groups[group]):tr('可比较的项目|可比較的項目|比較できる項目');
   const h=$('<h2 id="boards" class="scroll-mt-44"></h2>').text(head);
@@ -110,7 +112,9 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
     const hero=actor>0&&labels[actor]?actor:0;
     body.append($('<div id="try-build" class="scroll-mt-28"></div>').attr('data-try-build',JSON.stringify({lang,region,hero})));
   }
-  const info=pool?await standings(pool,scope):null;
+  const info=pool?await standings(pool,scope,hidden):null;
+  if(info?.batchRef)body.append($('<p class="text-sm break-words"></p>').attr('data-edition',info.batchRef)
+    .text(editionText(lang,info)));
   if(pool&&group&&!cohort){
     const form=filters($,scope,context,await optionsFor(pool,scope),route);
     if(form)body.append(form);
@@ -144,8 +148,8 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
     if(egg&&labels[egg])links.append(page(labels[egg]+' · '+tr('原蛋图鉴|原蛋圖鑑|卵図鑑'),'/atlas?book=egg&entry='+egg+'&region='+region+'&lang='+lang+'#view'));
     const pet=group==='B'||group==='C'?cohort.split('/').find(u=>/^5\d{5}$/.test(u))||scope.species:null;
     if(pet&&labels[pet])links.append(page(labels[pet]+' · '+tr('图鉴|圖鑑|図鑑'),'/atlas?book=kibo&entry='+pet+'&region='+region+'&lang='+lang+'#view'));
-    if(code==='E10'&&cohort){
-      const dungeon=cohort.split('/')[6],href=encounterLink(context,dungeon);
+    if(['E06','E07','E08','E10'].includes(code)&&cohort){
+      const dungeon=cohort.split('/')[code==='E10'?6:7],href=encounterLink(context,dungeon);
       if(href)links.append(page(encounterName(context,'stage',dungeon)+' · '+tr('关卡攻略|關卡攻略|ステージ攻略'),href).addClass('du-btn du-btn-soft du-btn-sm'));
     }
     if(group==='D'&&Object.keys(recipes).length){
@@ -160,6 +164,60 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
   }
   if(cohort)body.append($('<h3></h3>').text(scopeText(context,code,cohort)));
   if(code)body.append(directory($,scope,route,info?.items,revision));
+  if(code&&kindOf(code)==='rule'){
+    const approved=(calendar?.events||[]).filter(e=>e.guaranteed&&e.targets&&e.market===region&&(!scope.pool||e.occurrence===scope.pool));
+    if(approved.length){
+      const list=$('<ul class="not-prose du-list" data-guaranteed></ul>');
+      for(const e of approved.sort((a,b)=>b.start.localeCompare(a.start))){
+        const id=e.targets.high;
+        const row=$('<li class="du-list-row items-center"></li>');
+        const group=$('<div class="min-w-0 col-span-full space-y-1"></div>');
+        const href='/draws?'+new URLSearchParams({region,lang,type:e.kind,pool:e.id,source:12})+'#view';
+        group.append(page(e.name+' · '+e.start.slice(0,10),href).addClass('du-link du-link-hover'));
+        group.append($('<p class="text-sm"></p>').text('5★ '+(labels[id]||e.target||'#'+id)+' · '+
+          tr('出金必得目标，随机判定 0 次|出金必得目標，隨機判定 0 次|★5は対象確定、すり抜け判定なし')));
+        list.append(row.append(group));
+      }
+      body.append(list);
+    }else body.append($('<p role="status"></p>').text(tr(
+      '所选范围暂无已核对的限定池，其他服区的规则不会代入。|所選範圍暫無已核對的限定池，其他服區的規則不會代入。|この範囲の期間限定ガチャは確認中です。他のサーバーのルールは使用しません。')));
+    const comparable=newBar('可比较的抽卡记录|可比較的抽卡紀錄|比較できるガチャ記録');
+    for(const id of ['A01','A03','A05','A10'])comparable.append(page(label(lang,id),selected(id)).addClass('du-btn du-btn-soft du-btn-sm'));
+    comparable.append(page(tr('查看我的目标命中|查看我的目標命中|自分の獲得内訳を見る'),'#mine').addClass('du-link'));
+    body.append(comparable);
+  }
+  if(['E06','E08'].includes(code)&&!info?.paused){
+    const hero=cohort.split('/')[0]||scope.hero;
+    const list=Object.entries(rotations?.templates||{}).filter(([id])=>!hero||id===String(hero));
+    if(list.length){
+      const item=$('<details class="du-collapse du-collapse-arrow bg-brand-soft my-3" data-rotation></details>');
+      const title=tr('可用角色与循环|可用角色與循環|対応キャラとローテーション')+' · '+list.length+' · v'+rotations.version;
+      item.append($('<summary class="du-collapse-title font-semibold"></summary>').text(title));
+      const content=$('<div class="du-collapse-content space-y-2 min-w-0"></div>');
+      const stage=encounterLink(context,rotations.stage);
+      const description=[tr('统一试算 · 角色|統一試算 · 角色|共通試算 · キャラ')+' Lv.'+rotations.actorLevel,tr('技能 |技能 |スキル ')+rotations.skill,
+        (encounterName(context,'enemy',rotations.enemy)||'#'+rotations.enemy)+' Lv.'+rotations.level].join(' · ');
+      content.append(stage?page(description,stage).addClass('du-link du-link-hover'):$('<p></p>').text(description));
+      for(const [actor,sets] of list){
+        const lines=[];
+        for(const [key,caption] of [['steady','持续|持續|継続'],['burst','爆发|爆發|瞬間']]){
+          const part=sets[key];if(!part)continue;
+          lines.push(tr(caption)+' '+part.seconds.toFixed(2)+' s · '+tr('能量缺口 |能量缺口 |不足エネルギー ')+(100-part.end).toFixed(1));
+        }
+        const link=page(labels[actor]||'#'+actor,'/atlas?'+new URLSearchParams({region,lang,edition:lang,book:'hero',entry:actor})+'#entries');
+        content.append($('<div class="text-sm"></div>').append(link.addClass('du-link du-link-hover'),' · '+lines.join(' / ')));
+      }
+      body.append(item.append(content));
+    }else body.append($('<p role="status"></p>').text(tr(
+      '暂缺能核对的完整技能时序，可先查常驻面板。|暫缺能核對的完整技能時序，可先查常駐面板。|スキル時間の照合待ちです。常時ステータスを確認できます。'))
+      .append(' ',page(label(lang,'E01'),selected('E01'))));
+  }
+  if(['D08','D09'].includes(code)){
+    body.append(recipeReference($,{lang,region,recipes,labels,pool:scope.box}));
+    const related=newBar('拆封实绩|拆封實績|開封実績');
+    for(const id of ['D01','D02','D07'])related.append(page(label(lang,id),selected(id)).addClass('du-btn du-btn-soft du-btn-sm'));
+    body.append(related);
+  }
   if(group==='E'&&(!code||code==='E02'))body.append($('<p class="text-sm"></p>').text(tr(code==='E02'?
     '进度按图鉴已收录的技能等级计算，实际可升等级受版本与突破限制。|進度按圖鑑已收錄的技能等級計算，實際可升等級受版本與突破限制。|図鑑に収録されたレベルが基準です。育成上限はバージョン・突破で変わります。':
     '只比同角色、同版本和相同养成阶段。单项高低不代表整套配装强弱。|只比同角色、同版本和相同養成階段。單項高低不代表整套配裝強弱。|同一キャラ・同一バージョン・同じ育成段階での比較です。個別の数値だけで強さは決まりません。')));
@@ -174,6 +232,8 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
       page(tr('只看地图|只看地圖|マップのみ'),route(scope,{species:'',offset:0},'boards')),
       page(tr('只看物种|只看物種|種類のみ'),route(scope,{world:'',offset:0},'boards')));
     body.append(other);
+  }else if(info?.paused){
+    body.append($('<p role="status"></p>').text(tr('本榜正在核对数据，其他榜单仍可查看。|本榜正在核對資料，其他榜單仍可查看。|この順位はデータを確認中です。ほかの順位を表示できます。')));
   }else if(!info?.items.length) {
     if(!code||kindOf(code)==='board'||!info)body.append($('<p role="status"></p>').text(!info?tr('服务暂不可用，稍后再试。|服務暫不可用，稍後再試。|時間をおいて再度お試しください。'):
       tr('这组还没有满足比较条件的记录。个人成绩需先在插件中单独开启同步。|這組還沒有滿足比較條件的記錄。個人成績需先在外掛中單獨開啟同步。|この条件に合う記録はまだありません。プラグインで個人記録の同期を有効にしてください。')));
@@ -233,6 +293,7 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
     if(info.more)pager.append(page(tr('下一页|下一頁|次へ'),route(scope,{offset:offset+40},'boards')).addClass('du-btn du-btn-sm'));
     if(pager.children().length)body.append(pager);
     body.append($('<p class="text-sm"></p>').text(tr('仅包含主动参与的账号，工作量与概率分开统计。规则版本 |僅包含主動參與的帳號，工作量與機率分開統計。規則版本 |参加を選んだ記録だけを集計します。件数と確率は別集計です。ルール ')+info.rule));
+    body.append($('<section class="not-prose space-y-3 scroll-mt-28" id="showcase" data-showcase data-pagefind-ignore></section>'));
     actions($,body,tr);
   }
   body.find('a[href]:not(.du-btn,.du-tab)').addClass(link000+' w-fit max-w-full break-words');

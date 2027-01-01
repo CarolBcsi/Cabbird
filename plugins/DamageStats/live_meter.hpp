@@ -404,6 +404,7 @@ public:
         ++detail.hits;
     }
     bool Active() const { return !hits.empty(); }
+    std::int64_t CurrentStart() const { return Active()?started:0; }
     unsigned Number() const { return number; }
     void Battle(bool active, Clock::time_point = Clock::now()) {
         if (!Active()) return;

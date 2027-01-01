@@ -704,6 +704,11 @@ void DrawTab(Context& c, const CabbirdUiServiceV1* ui) noexcept {
             &c.settings.skipMaxFavorLevel);
         ui->checkbox(
             ui->user,
+            StringView(c.text.Label("care.settings.skip_same_species", "Skip the same species for this sweep on a confirmed daily limit",
+                                    "kc.skipspecies")),
+            &c.settings.skipSameSpecies);
+        ui->checkbox(
+            ui->user,
             StringView(c.text.Label("care.settings.record_count", "Also report caress count (dailies & achievements)",
                                     "kc.record")),
             &c.settings.recordCaressCount);

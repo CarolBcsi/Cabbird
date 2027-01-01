@@ -17,6 +17,31 @@ export function supplies(recipe,quantity,owned={}) {
   return {items,available:available*recipe.output,output:batches*recipe.output,seconds:batches*recipe.seconds};
 }
 
+// First render and the interactive planner use the same verified recipes.
+// Keep dimensions separate: ingredients aren't convertible currencies.
+export function recipeReference($,{lang,region,recipes,labels,pool}) {
+  const tr=v=>t(lang,v),fmt=n=>number(lang,n);
+  const root=$('<div class="not-prose space-y-3 my-3" data-recipe-reference></div>');
+  const link=(id,title)=>$('<a class="du-link du-link-hover"></a>').attr('href',
+    '/atlas?'+new URLSearchParams({region,lang,edition:lang,book:'item',entry:id})+'#entries').text(title);
+  const title=id=>labels[id]||'#'+id;
+  const rows=Object.entries(recipes||{}).filter(([id])=>!pool||String(pool)===id);
+  if(!rows.length)return root.append($('<p role="status"></p>').text(
+    tr('所选箱子的配方待核实。|所選箱子的配方待核實。|選択した箱のレシピを確認中です。')));
+  root.append($('<strong></strong>').text(tr('每次制作的固定用料与产量|每次製作的固定用料與產量|製作1回あたりの必要素材・個数')));
+  const list=$('<ul class="du-list"></ul>');
+  for(const [id,r] of rows){
+    const row=$('<li class="du-list-row"></li>').attr('data-recipe',id);
+    const item=$('<div class="col-span-full min-w-0 space-y-1"></div>');
+    item.append(link(id,title(id)+' × '+fmt(r.output)),' · '+fmt(r.seconds)+tr(' 秒| 秒| 秒'));
+    const pieces=$('<div class="text-sm flex flex-wrap gap-x-3 gap-y-1"></div>');
+    for(const [part,n] of r.costs)pieces.append(link(part,title(part)+' × '+fmt(n)));
+    item.append(pieces);
+    list.append(row.append(item));
+  }
+  return root.append(list);
+}
+
 function el(tag,cls='',text=''){
   const n=document.createElement(tag);n.className=cls;n.textContent=text;return n;
 }

@@ -14,6 +14,7 @@ import {Refusal,normalizer} from './ranking/receipts.mjs';
 import {lastCivil} from './ranking/dates.mjs';
 import {nativeDisplay} from './ranking/native-display.mjs';
 import {openingCache} from './ranking/openings.mjs';
+import {livePolicy,telemetry,headroom} from './ranking/controls.mjs';
 import {Rankings} from './ranking/service.mjs';
 import {database} from './ranking/database.mjs';
 import {api} from './ranking/http.mjs';
@@ -228,6 +229,9 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
       try {
         const next=JSON.parse(await readFile(calendarFile,'utf8'));
         for(const r of regions) publicCalendar(next,r,now);
+        const stamp=Date.parse(next.checkedAt),known=Date.parse(cached?.checkedAt);
+        if(cached&&(Number.isFinite(known)&&!(stamp>=known)||stamp>now+60000))
+          throw Error('Calendar revision outside publication window');
         cached=next;
       } catch {readAfter=now+30000;}
     }
@@ -249,12 +253,13 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
     if(!builtNames.has(lang))builtNames.set(lang,readFile(resolve(path,'game/names-'+lang+'.json'),'utf8').then(JSON.parse).catch(()=>({})));
     return builtNames.get(lang);
   };
+  const policy=livePolicy(syncDir),metrics=telemetry();
   const normalize=rankConfig?normalizer(rankConfig.binary):null;
   const rankings=rules=>rankConfig?new Rankings(rankConfig.pool,normalize,
     async()=>{await calendar('jp');return cached;},rules):null;
   let rank=rankings(references),catalog;
   const stopCatalog=syncDir&&catalogFile?await watchCatalog({
-    dir:syncDir,source:catalogFile,theme:path,
+    dir:syncDir,source:catalogFile,theme:path,policy,
     publish(data){
       if(rank&&rank.rules.revision!==data.rules.revision)rank=rankings(data.rules);
       catalog=data;
@@ -263,7 +268,8 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
   const firsts=openingCache(rankConfig?.pool);
   const pluginPage=async(page,lang)=>nativeDisplay(page,lang,await namesFor(lang),
     catalog?.encounters||builtStages,await calendar(page.region));
-  const ranking=rank?api(()=>rank,hops,rankConfig.origin,firsts.clear,pluginPage):null;
+  const lowSpace=headroom(rankConfig?.pool,metrics);
+  const ranking=rank?api(()=>rank,hops,rankConfig.origin,firsts.clear,pluginPage,policy,metrics,lowSpace):null;
   const admit=pageBudget();
   const readOnly=process.env.MIZUKI_PREVIEW==='1'||process.env.KIBO_READ_ONLY==='1';
   const server=createServer(async(req,res)=>{
@@ -300,7 +306,7 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
         try{
           const scope=rankScope(url.searchParams);
           const labels=await namesFor(scope.lang);
-          const body=await rankPage(standard,scope,rank?.pool,await calendar(scope.region),labels,(catalog?.rules||references).recipes,catalog?.encounters||builtStages);
+          const body=await rankPage(standard,scope,rank?.pool,await calendar(scope.region),labels,(catalog?.rules||references).recipes,catalog?.encounters||builtStages,(await policy()).hidden,(catalog?.rules||references).rotations);
           return html(req,res,body,'private, no-store');
         }catch(error){
           if(error instanceof Refusal)return send(res,400,'请检查排行条件。');
@@ -322,7 +328,7 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
         const info=route==='/'||route==='/draws'?await calendar(url.searchParams.get('region')||'jp'):undefined;
         if(route==='/draws'&&info&&rank){
           const locale=['zh-CN','zh-TW','ja-JP'].find(v=>v===url.searchParams.get('lang'))||'zh-CN';
-          [info.firsts,info.rewardNames]=await Promise.all([firsts.get(info),namesFor(locale)]);
+          [info.firsts,info.rewardNames]=await Promise.all([(await policy()).any('A01','A05','A13')?{}:firsts.get(info),namesFor(locale)]);
           info.heroIndex=(catalog?.rules||references).actorInfo;
         }
         let crafting;
@@ -346,7 +352,7 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
         const convert=raw=>route==='/' && !url.searchParams.has('source') && !url.searchParams.has('day') && !url.searchParams.has('from') &&
           !url.searchParams.has('issue') && raw.includes('layout--home') ? renderHome(localArt(raw),home,info) :
           render(localArt(raw),standard,route,info,
-            route==='/news'?films[url.searchParams.get('region')||'jp']:undefined,crafting,fitting);
+            route==='/news'?films[url.searchParams.get('region')||'jp']:undefined,crafting,fitting,url.searchParams);
         if (fixture && req.method==='GET' && route!=='/atlas' &&
           ![...url.searchParams.keys()].some(key=>!['region','period','lang','source'].includes(key)) &&
           (url.searchParams.get('period')||'7')==='7' && (url.searchParams.get('lang')||'zh-CN')==='zh-CN') {
@@ -383,7 +389,13 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
   if(rank&&!readOnly){
     // The queue is durable. Recompute a bounded number of obsolete snapshots
     // on start, after a schedule correction, at rollover or after a revision.
-    const tick=()=>rank.maintain().catch(e=>console.warn('ranking upkeep deferred',e.code||e.name));
+    let iterations=0;
+    const tick=async()=>{
+      try{
+        if(await rank.maintain(8,(await policy()).off('cold')||await lowSpace()))ranking.invalidate();
+        if(++iterations%5===0)await metrics.report(rank.pool,cached);
+      }catch(e){console.warn('ranking upkeep deferred',e.code||e.name);}
+    };
     const timer=setInterval(tick,60000);
     timer.unref();
     server.once('listening',tick);

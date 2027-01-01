@@ -117,11 +117,13 @@ struct Settings {
     std::vector<LegacyProduceChoice> legacyChoices;  // unresolved old item IDs, retained until the live catalog can map them
     float interval{2.f};     // seconds between two checks
     float confirmWait{5.f};  // seconds a request may take before it counts as refused
+    int cookWait{}, produceWait{}, balanceTargets{}, protectAdvanced{};
     bool operator==(const Settings&) const = default;
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, eggKinds, eggPicks, eggPrismatic, eggAffixFilter, hatchCollect, cook, cookCollect, cookAnyQuality, produce,
                                                 produceCollect, produceMode, risingUnits, choices, legacyChoices, interval, confirmWait,
-                                                favoriteCooks, favoriteProducts, favoriteCookOnly, favoriteRegions, prismaticEggGuids, prismaticOwner, collectRegions)
+                                              favoriteCooks, favoriteProducts, favoriteCookOnly, favoriteRegions, prismaticEggGuids, prismaticOwner, collectRegions,
+                                              cookWait, produceWait, balanceTargets, protectAdvanced)
 
 inline void ReconcileRisingTargets(std::set<int>& previous, std::map<int, int>& targets,
                                    const std::set<int>& current, int units) {
@@ -260,6 +262,7 @@ class Panel final {
     struct Home { bool seen{}, waiting{}; };  // a run's sites: worked with once; gone now, waiting for the home to load
     struct Shared {
         bool hatching{}, cooking{}, producing{};
+        bool cookWaiting{}, produceWaiting{};
         int produceRegions{};
         std::vector<Stake> stakes;
         std::vector<EggKind> kinds;
@@ -312,6 +315,11 @@ public:
                 rules.push_back(std::move(rule));
             }
             regionRules_ = std::move(rules);
+            for (const auto& pair : document.value("productionTiers", Json::array())) {
+                const int basic = pair.value("basic", 0), advanced = pair.value("advanced", 0);
+                if (basic > 0 && advanced > 0 && basic != advanced)
+                    basicByAdvanced_.emplace(advanced, basic);
+            }
         } catch (...) {
             Log("building regions could not be read; every processing building stays on production");
         }
@@ -629,6 +637,10 @@ private:
         schema["properties"]["prismaticOwner"] = IntegerSchema(0, UINT32_MAX);
         schema["properties"]["collectRegions"] = IntegerSchema(0, 127);
         schema["properties"]["cookAnyQuality"] = ToggleSchema();
+        schema["properties"]["cookWait"] = ToggleSchema();
+        schema["properties"]["produceWait"] = ToggleSchema();
+        schema["properties"]["balanceTargets"] = ToggleSchema();
+        schema["properties"]["protectAdvanced"] = ToggleSchema();
         schema["properties"]["produceCollect"] = ToggleSchema();
         schema["properties"]["produceMode"] = IntegerSchema(0, 1);
         schema["properties"]["choices"] = ListSchema(choice);
@@ -749,6 +761,7 @@ private:
             });
         };
         return validPicks(s.eggPicks) && validPicks(s.eggPrismatic) &&
+               Toggle(s.cookWait) && Toggle(s.produceWait) && Toggle(s.balanceTargets) && Toggle(s.protectAdvanced) &&
                s.prismaticEggGuids.size() <= kMaximumEntries && s.collectRegions >= 0 && s.collectRegions <= 127 &&
                s.eggAffixFilter.size() <= kMaximumEntries &&
                std::all_of(s.eggAffixFilter.begin(), s.eggAffixFilter.end(), id) &&
@@ -1103,6 +1116,10 @@ private:
         return wake;
     }
 
+    home_production::Policy TargetPolicy(const Settings& s) const {
+        return {s.balanceTargets != 0, s.protectAdvanced ? &basicByAdvanced_ : nullptr};
+    }
+
     std::optional<home_schedule::Wake> TickCook(Runtime& r) {
         std::vector<std::pair<Order, int>> orders;
         for (const auto& job : cookRun_.cook) {
@@ -1110,7 +1127,8 @@ private:
             if (left == local_.cookLeft.end()) continue;
             const auto recipe = std::find_if(local_.recipes.begin(), local_.recipes.end(), [&](const CookRecipe& e) { return e.id == job.recipe; });
             if (recipe == local_.recipes.end() || recipe->locked) continue;
-            const auto selected = SelectCook(r, *recipe, job.quality, Overrides(job), cookRun_.cookAnyQuality != 0);
+            const auto selected = SelectCook(r, *recipe, job.quality, Overrides(job), cookRun_.cookAnyQuality != 0,
+                                             cookRun_.cookWait != 0);
             if (!selected.product) continue;
             Order order{CookKey(job), job.recipe, selected.product, {}, {}};
             for (const auto& material : selected.materials) {
@@ -1121,10 +1139,16 @@ private:
         }
         const auto result = cook_.Tick(r, CookBuildings(r, layout_), orders,
             [&](int building, int recipe) { return cookSites_[recipe].contains(building); }, true, settingsSeen_.cookCollect != 0,
-            settingsSeen_.confirmWait);
-        Account(result, local_.cookLeft, local_.cooked, cooking_, cookHome_, false, local_.pots, settingsSeen_.cookCollect != 0,
+                                       settingsSeen_.confirmWait, {}, TargetPolicy(cookRun_));
+        local_.cookWaiting = result.outcome == Outcome::Idle && home_production::WaitForSupply(
+            cookRun_.cookWait, !local_.cookLeft.empty(), cook_.Refused(), result.missingStock) &&
+            std::none_of(local_.pots.begin(), local_.pots.end(), [&](const auto& site) {
+                return site.left > 0 || (settingsSeen_.cookCollect && site.done > 0);
+            });
+        Account(result, local_.cookLeft, local_.cooked, cooking_, cookHome_, local_.cookWaiting, local_.pots, settingsSeen_.cookCollect != 0,
             [&](int key) { return RecipeName(key / 10); }, kCookMessages);
         if (!cooking_ || cookHome_.waiting) return std::nullopt;
+        if (local_.cookWaiting) return home_schedule::Timed(home_production::kSupplyRecheckSeconds);
         return result.wake;
     }
 
@@ -1193,13 +1217,16 @@ private:
         }
         const auto result = produce_.Tick(r, buildings, orders,
             [&](int building, int recipe) { return productSites_[recipe].contains(building); }, false, collect,
-            settingsSeen_.confirmWait, excludedFromCollect);
+                                          settingsSeen_.confirmWait, excludedFromCollect,
+                                          settingsSeen_.produceMode == 0 ? TargetPolicy(produceRun_) : home_production::Policy{});
         AccountProduce(result, working);
         if (!producing_ || produceHome_.waiting) return std::nullopt;
+        if (local_.produceWaiting) return home_schedule::Timed(home_production::kSupplyRecheckSeconds);
         return result.wake;
     }
 
     void AccountProduce(const OrderResult& result, bool working) {
+        local_.produceWaiting = false;
         local_.collected += static_cast<std::uint64_t>(std::max(0, result.collected));
         if (result.outcome == Outcome::NoSite) {
             if (WaitForHome(produceHome_)) return;
@@ -1234,6 +1261,11 @@ private:
         // Fixed targets stop when no more can be made. Continuous rising-goods runs wait for
         // materials or the next day's products while keeping their selected categories active.
         if (result.outcome == Outcome::Idle && !working && settingsSeen_.produceMode != 1) {
+            if (home_production::WaitForSupply(produceRun_.produceWait, !local_.produceLeft.empty(),
+                                               produce_.Refused(), result.missingStock)) {
+                local_.produceWaiting = true;
+                return;
+            }
             producing_ = false;
             activeProduceRegions_.clear();
             Note(T("produce.log.short", "Production stopped: not enough materials for the remaining targets"));
@@ -1289,6 +1321,7 @@ private:
             break;
         case Kind::StartCook:
             cookRun_ = settingsSeen_ = command.settings;
+            local_.cookWaiting = false;
             cook_.Reset();
             nextTick_ = {};
             local_.cookLeft.clear();
@@ -1303,6 +1336,7 @@ private:
             cooking_ = false;
             break;
         case Kind::StartProduce: {
+            local_.produceWaiting = false;
             const bool fresh = !producing_;
             if (fresh) {
                 produce_.Reset();
@@ -1852,6 +1886,7 @@ private:
         if (running) {
             SameLine();
             Text(F("workshop.cook.running", "Running, {0} dishes ordered", {std::to_string(shown_.cooked)}));
+            if (shown_.cookWaiting) Text(T("production.waiting", "Waiting for materials to resume"));
         }
         if (!running) {
             SameLine();
@@ -1864,6 +1899,7 @@ private:
             Text(F("workshop.site", "Queue {0}/{1}, {2} in production, {3} ready",
                    {std::to_string(pot.queued), std::to_string(pot.max), std::to_string(pot.left), std::to_string(pot.done)}));
         Check(T("workshop.collect", "Collect finished products"), s.cookCollect);
+        if (!running) Check(T("production.wait", "Resume manual targets after restocking"), s.cookWait);
         if (!running || s.cookAnyQuality) {
             SameLine();
             if (!running) Check(T("workshop.cook.any_quality", "Choose any available quality"), s.cookAnyQuality);
@@ -2009,6 +2045,7 @@ private:
         if (running) {
             SameLine();
             Text(F("produce.run.running", "Running, {0} crafted", {std::to_string(shown_.produced)}));
+            if (shown_.produceWaiting) Text(T("production.waiting", "Waiting for materials to resume"));
         }
         if (produceDetail_ > 0 && std::any_of(products.begin(), products.end(),
                 [&](const Product* row) { return row->item == produceDetail_; })) {
@@ -2077,6 +2114,8 @@ private:
             if (enabled) s.collectRegions |= bit;
             else s.collectRegions &= ~bit;
         }
+        if (!shown_.producing && s.produceMode == 0)
+            Check(T("production.wait", "Resume manual targets after restocking"), s.produceWait);
         if (products.empty()) {
             if (region != 0 || !shown_.benches.empty()) Text(T("produce.no_region", "No matching building in the home"));
             return;
@@ -2210,6 +2249,13 @@ private:
 
     void DrawOptions() {
         auto& s = settings_;
+        if (!shown_.cooking && !shown_.producing) {
+            Check(T("production.balance", "Split manual targets across available facilities"), s.balanceTargets);
+            if (!basicByAdvanced_.empty())
+                Check(T("production.protect", "Save advanced facilities for recipes basic ones cannot make"), s.protectAdvanced);
+        } else {
+            Wrapped(T("production.options_idle", "Stop cooking and production to change manual target allocation"));
+        }
         ui_->set_next_item_width(ui_->user, 160);
         ui_->slider_float(ui_->user, StringView(T("workshop.option.interval", "Fallback check interval (s)")), &s.interval, kInterval.low, kInterval.high);
         s.interval = std::clamp(s.interval, kInterval.low, kInterval.high);
@@ -2326,6 +2372,7 @@ private:
     std::set<std::int32_t> productionGroups_;
     std::map<std::int32_t, int> regionByGroup_;
     std::vector<RegionRule> regionRules_;
+    std::map<int, int> basicByAdvanced_;
     std::size_t buildingsSeen_{};
     Clock::time_point nextDiscover_{};
     bool produceTabSeen_{};

@@ -60,7 +60,14 @@ export function memoryScores(entries,scored,overview,lastClosed,rules={}) {
     const count=new Set(items.map(r=>r[1])).size;
     const details={day,pool,n,high,count,...detail,duplicates:products-count};
     const scope=[day,pool];
-    overview.push(details);
+    // Keep the outcome ledger out of scored rows. An opened reward
+    // does not prove crafting, cost, inventory or the equipped instance.
+    const rewards=[...grouped(items,r=>r[1])].map(([id,rows])=>({id,n:total(rows.map(r=>r[5])),
+      book:rules.souls?.[id]?'anima':rules.gear?.[id]?'gear':undefined}));
+    const personal={rewards};
+    overview.push(personal);
+    // Keep the existing incremental updates shared by the observations only.
+    Object.assign(personal,details);
     if(!detail.paired||!products)continue;
     if(read===n)scored.push(rateResult('D01',scope,high,n,details));
     scored.push(outcome('D06',[...scope,n],count,details));
@@ -79,13 +86,14 @@ export function memoryScores(entries,scored,overview,lastClosed,rules={}) {
         if(uses.length)fit.push({id,n:total(rows.map(r=>r[5])),uses});
       }
       const useful=total(fit.map(r=>r.n));
-      details.fits=fit;
+      personal.fits=fit;
       scored.push(outcome('D07',[...scope,n],useful,{day,pool,n,useful,
-        types:fit.length,reference:rules.revision,examples:fit.slice(0,4).map(x=>[x.id,x.uses[0][0]])}));
+        types:fit.length,reference:rules.versions?.memory||rules.revision,examples:fit.slice(0,4).map(x=>[x.id,x.uses[0][0]])}));
     }
     const target=rules.target?.('D',day,pool);
     if(target){
       const hits=total(items.filter(r=>r[1]===target).map(r=>r[5]));
+      personal.target={id:target,hits};
       scored.push(rateResult('D02',[...scope,target],hits,n,{...details,target}));
     }
     if(!same.every(s=>s.batches)||read!==n)continue;
@@ -98,7 +106,7 @@ export function memoryScores(entries,scored,overview,lastClosed,rules={}) {
     for(const part of same) {
       const {lo,hi,gap,tail:end}=part.batches;
       if(lo&&!details.first){
-        details.first=[before+lo,before+hi];
+        personal.first=details.first=[before+lo,before+hi];
         if(lo===hi)scored.push(outcome('D03',scope,before+lo,{...details},'low'));
       }
       if(lo)longest=Math.max(longest,tail+lo-1,gap);
@@ -107,7 +115,7 @@ export function memoryScores(entries,scored,overview,lastClosed,rules={}) {
       before+=part.n;
     }
     if(exact){
-      details.tail=tail;
+      personal.tail=details.tail=tail;
       if(high)scored.push(outcome('D05',[...scope,n],longest,{...details}));
     }
   }

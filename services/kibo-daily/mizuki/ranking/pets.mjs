@@ -1,3 +1,4 @@
+import {candidateSets} from './ordinal.mjs';
 import {check,integer} from './receipts.mjs';
 import {suitability,coreStats,matchingTraits,firstHatch,permittedForms} from './affinity.mjs';
 import {outcome,rateResult,grouped,total} from './measure.mjs';
@@ -87,11 +88,23 @@ export function collectPets(data,individuals=[],runs=[]) {
   }
   const defeated=quantity(data.rows.filter(r=>r[1]===7));
   check(total(scans.map(s=>s.deaths))<=defeated);
-  return {pets,defeated,scans,observed:quantity(data.rows.filter(r=>r[1]===8)),
+  // These are raw upload rows, not public aggregate categories. 3 is
+  // legacy/unclassified here, 8 and 9 are separate observations. Count
+  // confirmed special captures missing from the scan at species/form/day
+  // level, never as an additional map visit or a known respawn.
+  const sightings={},recovered={};
+  for(const rows of grouped(data.rows.filter(r=>r[0]&&r[2]&&[3,5,8,9].includes(r[1])),
+      r=>r[0]+'/'+r[2]).values()){
+    const id=rows[0][0],seen=quantity(rows.filter(r=>r[1]!==5)),caught=quantity(rows.filter(r=>r[1]===5));
+    sightings[id]=(sightings[id]||0)+Math.max(seen,caught);
+    if(caught>seen)recovered[id]=(recovered[id]||0)+caught-seen;
+  }
+  return {pets,defeated,scans,sightings,recovered,observed:quantity(data.rows.filter(r=>r[1]===8)),
     renewed:quantity(data.rows.filter(r=>r[1]===9))};
 }
 
-export function petScores(day,facts,scored,overview,rules) {
+export function petScores(day,facts,scored,overview,rules,candidates) {
+  const groups=candidates||candidateSets();
   const caught=facts.pets.filter(p=>p.from===5),eggs=facts.pets.filter(p=>p.from===6);
   const count=rows=>total(rows.map(p=>p.n));
   const special=caught.filter(p=>p.form>0),n=count(caught),rare=count(special),hatched=count(eggs);
@@ -127,24 +140,28 @@ export function petScores(day,facts,scored,overview,rules) {
     for(const [job,grade] of row.work){
       const match=row.joint.filter(j=>j.work.some(([id,score])=>id===job&&score===grade));
       const traits=match.length===1?matchingTraits(match[0],job,profile,rules):[];
-      scored.push(outcome(hatch?'C09':'B15',[...context,job],grade,{...head,job,grade,traits}));
+      scored.push(outcome(hatch?'C09':'B15',[...context,job,row.form],grade,{...head,job,grade,traits,reference:rules.versions?.pet||rules.revision}));
     }
     for(const joint of row.joint){
-      const {axes,factor}=joint,points=total(axes),full=axes.filter(v=>v===9).length;
-      const stats={...head,axes,points,full,factor};
-      scored.push(outcome(hatch?'C05':'B10',context,(points-6)*100/48,stats));
+      const {axes,factor}=joint,full=axes.filter(v=>v===9).length;
+      const stats={...head,axes,full,factor};
+      groups.add(hatch?'C05':'B10',context,stats);
       scored.push(outcome(hatch?'C06':'B11',context,full,stats));
       const core=coreStats(joint,profile);
-      if(!hatch&&core)scored.push(outcome('B12',context,core.value,{...stats,preferred:core.preferred,reference:rules.revision}));
+      if(!hatch&&core)groups.add('B12',[...context,row.form],{...stats,preferred:core.preferred,reference:rules.versions?.pet||rules.revision});
       const fit=suitability(joint,profile,rules);
       if(fit) {
         const {value,...match}=fit;
-        const parts={...stats,...match,reference:rules.revision};
+        const parts={...stats,...match,reference:rules.versions?.pet||rules.revision};
         scored.push(outcome(hatch?'C08':'B14',[...context,row.form,fit.slots],value,parts));
-        if(factor>=0)scored.push(outcome(hatch?'C07':'B13',[...context,row.form,fit.slots],Number(factor>0),parts));
+        // The V2 factor field can identify at most one gene. With the
+        // complete slot list, count all verified non-innate rainbow genes.
+        if(factor>=0||fit.rainbow?.length)scored.push(outcome(hatch?'C07':'B13',
+          [...context,row.form,fit.slots],fit.rainbow?.length||Number(factor>0),parts));
       }
     }
   }
+  if(!candidates)scored.push(...groups.local());
   for(const same of grouped(eggs.filter(e=>e.egg&&e.affix>=0),e=>e.egg+'/'+e.affix).values()){
     const {egg,affix}=same[0];
     const scope=[day,egg,affix],n=count(same),desc={day,egg,affix,n};

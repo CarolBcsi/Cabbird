@@ -276,7 +276,7 @@ inline bool Tagged(const Json& part,const Buff& fx) {
 struct Impact {
     int id{},scale{},element{},rate{},times{},wr{};
     double raw{},guard{},elemental{},counter{},bonus{},pressure{},critical{},chance{},fracture{};
-    double normal{},crit{},broken{},brokenCrit{},stance{},unrounded{};
+    double normal{},crit{},broken{},brokenCrit{},stance{},unrounded{},uncappedStance{};
     bool measured{};
     double Average(bool cracked) const {
         return cracked?broken*(1.-chance)+brokenCrit*chance:normal*(1.-chance)+crit*chance;
@@ -360,6 +360,7 @@ inline Impact Strike(const Book& book,const Setting& input,const Build& b,const 
     if (x.measured && x.wr) {
         double weight=stat(230)*(x.wr/10000.)*stat(222)/10000.*fixed.gauge;
         for (int key:{202,205+x.element}) weight*=std::max(0.,(At(base,key,10000)+foe(key))/10000.);
+        x.uncappedStance=weight;
         if (At(base,215,-1)>=0) weight=std::max(weight,double(At(base,215)));
         if (At(base,216,-1)>=0) weight=std::min(weight,double(At(base,216)));
         x.stance=std::nearbyint(weight);

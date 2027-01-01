@@ -1206,7 +1206,8 @@ void DrawCabin(Context& c, const CabbirdUiServiceV1* ui, const Settings& setting
             }
         }
     }
-    const bool configured = !settings.replantSeeds.empty() && !settings.replantFromBag;
+    const bool configured = !settings.replantSeeds.empty() && !settings.replantFromBag &&
+        settings.replantCounts.size() == settings.replantSeeds.size();
     const bool canFill = display.readable && configured && !busy;
     const bool canClear = display.readable && !snapshot.cells.empty() && !busy;
     const auto refill = [&] {
@@ -1228,9 +1229,12 @@ void DrawCabin(Context& c, const CabbirdUiServiceV1* ui, const Settings& setting
             for (const auto& slot : slots) count += slot.count;
             return std::to_string(count);
         };
+        const bool append = review->AppendOnly();
         const auto oldSlots = std::to_string(snapshot.cells.size()), oldCount = sum(snapshot.cells);
         const std::string_view before[]{oldSlots, oldCount};
-        write(ui->user, StringView(text.Format("cabin.review_empty", "Remove {0} stacks, {1} seeds", before)));
+        write(ui->user, StringView(append
+            ? text.Format("cabin.review_keep", "Keep {0} stacks, {1} seeds. Append missing stacks only", before)
+            : text.Format("cabin.review_empty", "Remove {0} stacks, {1} seeds", before)));
         if (!clear) {
             const auto kinds = std::to_string(review->target.size()), amount = sum(review->target);
             const std::string_view args[]{kinds, amount};
@@ -1243,6 +1247,7 @@ void DrawCabin(Context& c, const CabbirdUiServiceV1* ui, const Settings& setting
             }
         }
         const auto confirm = clear ? text.Text("cabin.confirm_clear", "Confirm emptying")
+            : append ? text.Text("cabin.confirm_append", "Confirm refill without emptying")
                                    : text.Text("cabin.confirm_refill", "Confirm emptying and refilling");
         if (ui->button_enabled(ui->user, StringView(confirm), 0, 0, 1)) {
             c.cabinRequest.store(std::move(review));
@@ -1708,7 +1713,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.home-automation"), StringView("Home Automation"),
-        StringView("Cabbird / Sakuya / Compeador / doughnutbean / laoyb / Stars426 / subsharp / YuFermion / CarolBicsi"), StringView("1.6.29"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("Cabbird / Sakuya / Compeador / doughnutbean / laoyb / Stars426 / subsharp / YuFermion / CarolBicsi"), StringView("1.6.30"), Load, Start, Stop, Unload, Update, Draw};
     cabbird::plugins::usage::Attach(*descriptor);
     return Ok();
 }

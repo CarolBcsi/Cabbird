@@ -94,6 +94,8 @@ export function guide($, root) {
   root.find('.fit-fields fieldset>div select').addClass('w-full');
   root.find('.atlas-card,.specimen,.pet').addClass('flex items-center gap-3 min-w-0');
   root.find('.atlas-card,.pet').addClass('du-card du-card-side p-3 hover:bg-base-200');
+  root.find('.atlas-card>span:last-child').addClass('min-w-0 wrap-anywhere');
+  root.find('.atlas-card>.medal-tag').addClass('shrink-0');
   root.find('.atlas-card small,.pet-name strong,.specimen small').addClass('block');
   root.find('.atlas-list,.tiles,.weekly-list,.stock-grid,.build-list,.egg-grid,.finder-grid')
     .addClass('grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2 not-prose');

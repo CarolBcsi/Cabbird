@@ -67,9 +67,9 @@ const names={
  '装备组合|裝備組合|装備構成',
  '更换武器|更換武器|武器の変更',
  '灵子适配|靈子適配|霊子の相性',
- '完整循环|完整循環|ローテーション',
- '生存与支援|生存與支援|耐久・支援',
- '击破与控制|擊破與控制|撃破・制御',
+ '循环秒伤试算|循環秒傷試算|ローテーションDPS試算',
+ '治疗与受治疗加成|治療與受治療加成|与回復・被回復補正',
+ '每秒破韧试算|每秒破韌試算|毎秒の靭性削り試算',
  '奇波搭档|奇波搭檔|キボの相性',
  '同副本实战|同副本實戰|同条件の実戦',
  '同养成阶段属性|同養成階段屬性|同じ育成段階の能力',
@@ -81,7 +81,7 @@ export const label=(lang,code)=>t(lang,names[code[0]]?.[Number(code.slice(1))-1]
 export const regionText=(lang,region)=>t(lang,({cn:'国服|陸服|中国',jp:'日服|日服|日本',global:'国际服|國際服|グローバル'})[region]);
 export const groups={A:'抽卡|抽卡|ガチャ',B:'野外奇波|野外奇波|野生キボ',C:'孵化|孵化|孵化',D:'记忆拆封|記憶拆封|記憶開封',E:'角色面板|角色面板|キャラ'};
 export const paths={A:'/draws',B:'/wild',C:'/hatch',D:'/memory',E:'/atlas?book=build'};
-export const media={A:'/game/city.webp',B:'/game/field.webp',C:'/game/valley.webp',D:'/game/harbor.webp',E:'/game/city.webp'};
+export const media={A:'/game/city.webp',B:'/game/field.webp',C:'/game/valley.webp',D:'/game/harbor.webp',E:'/game/hero.webp'};
 export const codes=Object.entries(names).flatMap(([key,rows])=>rows.map((_,i)=>key+String(i+1).padStart(2,'0')));
 export const low=new Set(['A01','A02','A03','A04','A10','B19','C03','D03']);
 export const adjusted=new Set(['A05','A06','A07','C02','C04','D01','D02']);
@@ -110,7 +110,7 @@ export function affixName(lang,z){
 export const equipment=code=>code==='E03'||code==='E11';
 // Aggregate sensitive cohorts before publication. The private ranking
 // still compares exact rosters, equipment and encounter parameters.
-export const groupDepth=Object.freeze({E03:7,E11:7,C11:2,C12:2,E10:8});
+export const groupDepth=Object.freeze({E03:7,E11:7,E06:11,E07:10,E08:11,C11:2,C12:2,E10:8});
 export const restricted=code=>Object.hasOwn(groupDepth,code);
 export function publicScope(code,cohort){
   if(!restricted(code))return cohort;
@@ -144,13 +144,22 @@ export function changeText(lang,id,delta){
     number(lang,delta*100)+t(lang,' 个百分点| 個百分點| ポイント'));
 }
 export const displayStat=(lang,id,raw)=>statFormat(lang,id,Number(id)===6?raw:raw/10000);
+export function editionText(lang,page){
+  if(!page?.batchRef||!page.asOf)return '';
+  const at=page.asOf.replace('T',' ').slice(0,16);
+  return t(lang,'统计截至 |統計截至 |集計日時 ')+at+' UTC · '+t(lang,'批次 |批次 |集計版 ')+page.batchRef+
+    (page.settling?t(lang,' · 其余分组计算中| · 其餘分組計算中| ・ほかの条件は集計中'):'');
+}
 export function scoreText(lang,code,value,cohort='') {
   if(['E01','E03','E11'].includes(code))return statFormat(lang,cohort.split('/')[6],value);
   if(code==='E02')return pct(lang,value/100);
+  if(code==='E06')return number(lang,value)+t(lang,' 伤害/秒| 傷害/秒| ダメージ/秒');
+  if(code==='E07')return pct(lang,value);
+  if(code==='E08')return number(lang,value)+t(lang,' 韧性/秒| 韌性/秒| 靭性/秒');
   if(code==='E10')return number(lang,value)+t(lang,' 伤害| 傷害| ダメージ');
   const k=code[0],i=Number(code.slice(1));
   if(adjusted.has(code)||code==='A10')return pct(lang,value);
-  if(['B13','C07'].includes(code))return t(lang,value?'有彩色词条|有彩色詞條|虹特性あり':'无彩色词条|無彩色詞條|虹特性なし');
+  if(['B13','C07'].includes(code))return number(lang,value)+t(lang,' 条彩色词条| 條彩色詞條| 個の虹特性');
   const unit=scaled.has(code)?' / 100':
     k==='A'?[1,2,3,4,11].includes(i)?' 抽| 抽| 回':i===9?' 金':' 次| 次| 回':
     ['B08','D06'].includes(code)?' 种| 種| 種':
@@ -201,7 +210,7 @@ export function scopeText(data,code,cohort) {
     }else {
       parts.push(pet(x));
       if(y)parts.push(code==='B15'?job(y):formName(lang,y));
-      if(z)parts.push(slots(z));
+      if(z)parts.push(code==='B15'?formName(lang,z):slots(z));
     }
   } else if(code[0]==='C') {
     parts.push(x.includes('-')?x:pet(x));
@@ -212,12 +221,21 @@ export function scopeText(data,code,cohort) {
       if(y)parts.push(egg(y));
       if(z)parts.push(affixName(lang,z));
       if(u)parts.push(code==='C09'?job(u):['C02','C03'].includes(code)?pet(u):formName(lang,u));
-      if(v)parts.push(slots(v));
+      if(v)parts.push(code==='C09'?formName(lang,v):slots(v));
     }
   } else if(code[0]==='D'){
     parts.push(x,box(y));
     if(z)parts.push(code==='D02'?name(z,'目标|目標|対象'):z+tr(' 箱'));
     if(u)parts.push(u+tr(' 批| 批| 回'));
+  } else if(['E06','E07','E08'].includes(code)) {
+    const [,patch,level,rank,star,grade,key,stage,third,fourth]=frags;
+    const support=code==='E07',foe=support?fourth:third;
+    parts.push(name(x,'角色|角色|キャラ')+' Lv.'+level,'★'+star,tr('突破 |突破 |突破 ')+rank,
+      tr('阶段 |階段 |段階 ')+grade,'v'+patch,
+      support?statLabel(lang,key):tr(key==='steady'?'持续|持續|継続':'爆发|爆發|瞬間'),
+      encounterName(data,'stage',stage)||tr('关卡 |關卡 |ステージ ')+stage,
+      (encounterName(data,'enemy',foe)||tr('敌人 |敵人 |敵 ')+foe)+(support?'':' Lv.'+fourth));
+    if(support)parts.push(tr('难度 |難度 |難易度 ')+third);
   } else if(code==='E10') {
     const [,patch,level,rank,star,grade,dungeon,difficulty,mode,scene,enemy,party,,seconds]=frags;
     parts.push(name(x,'角色|角色|キャラ')+' Lv.'+level,

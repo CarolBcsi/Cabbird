@@ -311,6 +311,11 @@ bool StopNotices(Context& c) {
             lane->response.reset();
         }
     }
+    if (s.ipc && c.panelEndpoint.id) {
+        const auto status=s.ipc->unregister_endpoint(s.ipc->user,c.panelEndpoint);
+        if (Succeeded(status) || status.code==CABBIRD_STATUS_V1_NOT_FOUND) c.panelEndpoint={};
+        else released=false;
+    }
     if (s.ipc && s.endpoint.id) {
         auto status=s.ipc->unregister_endpoint(s.ipc->user,s.endpoint);
         if (Succeeded(status) || status.code==CABBIRD_STATUS_V1_NOT_FOUND) s.endpoint={};

@@ -10,11 +10,11 @@ export function nativeDisplay(page,lang,labels,encounters,calendar){
   const item=id=>{if(Number.isSafeInteger(id)&&id>0)add(id,labels[id]);};
   for(const {code,cohort,summary:s} of page.items){
     for(const id of [s.hero,s.skill,s.item,s.species,s.egg,s.pet,s.factor,
-      s.weapon?.[0],s.soul?.[0],...s.awards||[],...s.matched||[],...s.penalty||[],...s.traits||[]])item(id);
+      s.weapon?.[0],s.soul?.[0],...s.awards||[],...s.rainbow||[],...s.matched||[],...s.penalty||[],...s.traits||[]])item(id);
     if(code.startsWith('D'))item(s.pool);
     if(code.startsWith('A')&&s.pool){
       const occurrence=cohort.split('/')[2];
-      const match=calendar?.events.find(x=>x.occurrence===occurrence&&x.market===page.region&&
+      const match=calendar?.events?.find(x=>x.occurrence===occurrence&&x.market===page.region&&
         x.id===s.pool&&x.kind===s.type&&x.version===s.version);
       if(match?.name)add('banner:'+occurrence,match.name+' · '+match.start.slice(0,10));
     }

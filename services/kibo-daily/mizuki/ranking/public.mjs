@@ -1,4 +1,5 @@
 import {check,validRegion,integer} from './receipts.mjs';
+import {edition,consistent} from './database.mjs';
 import {narrowing} from './filters.mjs';
 import {revision} from './measure.mjs';
 
@@ -35,7 +36,14 @@ const dimension='CASE code '+Object.entries(groupDepth).map(([code,depth])=>{
 }).join(' ')+' ELSE cohort END';
 
 
-export async function standings(pool,{region,code='',cohort='',group='',offset=0,...filters}) {
+export async function standings(pool,scope,hidden=[]){
+  return consistent(pool,async db=>{
+    if(hidden.includes(scope.code))return {v:3,region:scope.region,rule:revision,paused:true,items:[],more:false};
+    const result=await groups(db,scope,hidden);
+    return Object.assign(result,await edition(db,scope.region,revision));
+  });
+}
+async function groups(pool,{region,code='',cohort='',group='',offset=0,...filters},hidden) {
   check(validRegion(region)&&(!group||/^[A-E]$/.test(group)&&(!code||code.startsWith(group)))&&(!code||/^[A-E][0-9]{2}$/.test(code))&&
     (!cohort||(code&&cohort.length<=180&&/^[0-9a-z./-]+$/.test(cohort)))&&integer(offset,0,20000),400);
   if(cohort) {
@@ -64,11 +72,11 @@ export async function standings(pool,{region,code='',cohort='',group='',offset=0
   }
   // Compute totals first. Only inspect the leading score for the current
   // 41 groups rather than reading every participant's details for a page.
-  const params=[region,revision,code,offset,group];
+  const params=[region,revision,code,offset,group,hidden];
   const where=narrowing(filters,group||code[0],code,params);
   const {rows}=await pool.query(
     'WITH leaders AS (SELECT code,'+dimension+' AS cohort,max(score) AS high,min(score) AS low,count(distinct owner)::int AS n '+
-    "FROM kibo_rank.visible WHERE region=$1 AND rule=$2 AND ($3='' OR code=$3) AND ($5='' OR left(code,1)=$5) "+where+' '+
+    "FROM kibo_rank.visible WHERE region=$1 AND rule=$2 AND ($3='' OR code=$3) AND ($5='' OR left(code,1)=$5) AND NOT (code=ANY($6::text[])) "+where+' '+
     'GROUP BY 1,2 ORDER BY code,cohort DESC LIMIT 41 OFFSET $4) '+
     'SELECT l.code,l.cohort,abs(high)::float8 AS best,abs(low)::float8 AS last,n,top.tied,top.evidence '+
     'FROM leaders l LEFT JOIN LATERAL (SELECT count(*)::int AS tied,'+evidence+' FROM kibo_rank.visible v '+

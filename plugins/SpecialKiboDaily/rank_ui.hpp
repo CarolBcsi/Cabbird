@@ -26,6 +26,7 @@ std::string_view RankStatus(RankMessage msg) {
         case RankMessage::PendingBrowser: return "pendingBrowser";
         case RankMessage::Absent: return "absent";
         case RankMessage::Approved: return "approved";
+        case RankMessage::ApprovedShowcase: return "approvedShowcase";
         case RankMessage::ApprovedGoals: return "approvedGoals";
         case RankMessage::Rejected: return "rejected";
         default: return {};
@@ -117,6 +118,9 @@ std::string RankDisplayValue(Context& c,const nlohmann::json& page,std::size_t i
     if(c.text.Locale()=="en-US") {
         if(code=="A01" || code=="A02" || code=="A03" || code=="A04" || code=="A11") text+=" pulls";
         if(code=="E10") text+=" DMG";
+        if(code=="E06") text+=" DPS";
+        if(code=="E08") text+=" stagger/s";
+        if(code=="B13" || code=="C07") text+=" rainbow";
     }
     if (code=="B11" || code=="C06") text+=" / 6";
     for (auto id:{"A13","A14","B09","B10","B12","B14","B16","B17","B18","C01","C05","C08","C10","C12","D10"})
@@ -191,6 +195,16 @@ RankFields RankDetails(Context& c,const nlohmann::json& page,std::size_t index) 
         if (!words.empty()) add(key,words);
     };
     if (s.contains("day") && s.at("day").is_string()) add("period",s.at("day").get<std::string>());
+    if(code=="E06"||code=="E08"){
+        add(s.value("mode","")=="burst"?"simBurst":"simSteady","v"+s.value("modelVersion",""));
+        named("enemy","enemy");
+        add("elapsed",RankValue(s.value("seconds",0.0),false)+" s");
+        add("simGap",RankValue(s.value("deficit",0.0),false));
+    }
+    if(code=="E07"){
+        add("simSupport",RankDisplayValue(c,page,index));
+        named("dungeon","stageId");named("enemy","enemy");
+    }
     if(row.at("code")=="E10") {
         named("dungeon","stageId");actual("difficulty","difficulty");actual("seconds","elapsed");
         actual("party","party");named("enemy","enemy");actual("mode","encMode");actual("scene","scene");
@@ -206,7 +220,9 @@ RankFields RankDetails(Context& c,const nlohmann::json& page,std::size_t index) 
         const auto form=RankWord(page,"form:"+s.at("form").dump());
         if (!form.empty()) add("form",form);
     }
-    named("factor","factor");list("matched","fit");list("penalty","penalty");list("traits","traits");
+    if(s.contains("rainbow"))list("rainbow","factor");
+    else named("factor","factor");
+    list("matched","fit");list("penalty","penalty");list("traits","traits");
     actual("gap","range");
     if(mode=='A'){
         actual("n","pullTotal");actual("gold","five");actual("carry","carry");actual("first","first");
@@ -237,25 +253,45 @@ RankFields RankDetails(Context& c,const nlohmann::json& page,std::size_t index) 
             text+=i && i<=skd_share::Letters.size()?skd_share::Letters[i-1]:std::string_view("—");
         }
         add("grade",text);
+        const auto reference=s.find("axesReference");
+        const auto count=s.value("individuals",0);
+        if(count>1 && count<=1000000000 && reference!=s.end() &&
+            reference->is_array() && reference->size()==6) {
+            static constexpr const char* attributes[]={"attr5","attr1","attr3","attr7","attr230","attr229"};
+            for(std::size_t i=0;i<6;i++) {
+                const auto& bin=reference->at(i);
+                if(!bin.is_array() || bin.size()!=3 || !bin.at(0).is_number_integer() ||
+                    !bin.at(1).is_number_integer() || !bin.at(2).is_number_integer())continue;
+                const auto below=bin.at(0).get<std::int64_t>(),same=bin.at(1).get<std::int64_t>();
+                const auto middle=bin.at(2).get<std::size_t>();
+                const auto current=s.at("axes").at(i).get<std::size_t>();
+                if(below<0 || below>=count || same<=0 || same>count-below ||
+                    !current || !middle || current>skd_share::Letters.size() || middle>skd_share::Letters.size())continue;
+                add(attributes[i],std::string(skd_share::Letters[current-1])+"  "+
+                    RankLabel(c,"gradeMedian")+" "+std::string(skd_share::Letters[middle-1])+
+                    "  "+RankLabel(c,"gradeTie")+" "+std::to_string(same)+"/"+std::to_string(count)+
+                    "  "+RankLabel(c,"pctGrade")+" "+RankValue((static_cast<double>(below)+static_cast<double>(same)*0.5)/count,true));
+            }
+        }
     }
     return values;
 }
 
-// Select the five visible detail rows independently from the comparison
+// Choose a compact (five rows) or extended (up to eight) view. The comparison
 // table's sort order. The private session and the cohort key stay out.
 RankFields CardFields(Context& c,const std::string& code,const RankFields& fields,bool hide) {
     RankFields result;
     if(hide || code.empty())return result;
     const auto select=[&](std::initializer_list<std::string_view> labels){
         for(const auto key:labels){
-            if(result.size()>=5)break;
+            if(result.size()>=8)break;
             const auto word=RankLabel(c,key);
             const auto found=std::ranges::find_if(fields,[&](const auto& v){return v.first==word;});
             if(found!=fields.end()&&std::ranges::find(result,*found)==result.end())result.push_back(*found);
         }
     };
-    if(code[0]=='A')select({"pool","got","award","score","rate","pullTotal","five","carry","range","unfinished","cycles"});
-    if(code[0]=='B'||code[0]=='C')select({"kibo","egg","form","score","grade","factor","fit","traits","defeated","renewed","minutes","captureTotal","eggTotal","period"});
+    if(code[0]=='A')select({"pool","got","award","score","pullTotal","carry","range","rate","five","unfinished","cycles"});
+    if(code[0]=='B'||code[0]=='C')select({"kibo","form","egg","score","grade","factor","fit","penalty","traits","defeated","renewed","minutes","captureTotal","eggTotal","period"});
     if(code[0]=='D')select({"pool","score","rate","products","rareCount","kinds","tail","duplicates","productRate"});
     if(code[0]=='E'){
         select({"actor","stageId","enemy","score"});
@@ -263,7 +299,7 @@ RankFields CardFields(Context& c,const std::string& code,const RankFields& field
         select({"level","weapon","soul","partnerName","ability","skill","difficulty"});
     }
     for(const auto& value:fields)
-        if(result.size()<5&&std::ranges::find(result,value)==result.end())result.push_back(value);
+        if(result.size()<8&&std::ranges::find(result,value)==result.end())result.push_back(value);
     return result;
 }
 
@@ -272,10 +308,18 @@ void FillRankCard(Context& c,Context::Export& job,const nlohmann::json& cache,
     auto values=CardFields(c,row.value("code",""),fields,hide);
     job.kind=3;
     auto& card=job.card;
+    card.ranking=true;
+    card.additional.clear();
+    if(values.size()>5)card.additional.assign(values.begin()+5,values.end());
     card.title=RankLabel(c,"open");
     card.date=cache.value("asOf","").substr(0,10);
     card.variants=RankLabel(c,row.value("code",""));
     card.battle=ClientCaption(c);
+    if (const auto version=cache.value("batchRef",""); version.size()==12) {
+        const auto time=cache.value("asOf","");
+        if (time.size()>=16) card.battle+=" · "+time.substr(11,5)+" UTC";
+        card.battle+=" · "+version;
+    }
     card.note=RankLabel(c,"sample");
     card.labels={RankLabel(c,"position"),RankLabel(c,"players"),RankLabel(c,"tied"),
         RankLabel(c,"ahead"),RankLabel(c,"version"),RankLabel(c,"asof")};
@@ -389,6 +433,8 @@ bool DrawRanks(const CabbirdUiServiceV1* ui,Context& c,const CommunityView& view
         if(button("approve"))decide(RankCommand::Approve);
         actions.Next(txt("approveGoals"),false);
         if(button("approveGoals"))decide(RankCommand::ApproveGoals);
+        actions.Next(txt("approveShowcase"),false);
+        if(button("approveShowcase"))decide(RankCommand::ApproveShowcase);
         actions.Next(txt("reject"),false);
         if(button("reject"))decide(RankCommand::Reject);
         return true;
@@ -531,6 +577,7 @@ bool DrawRanks(const CabbirdUiServiceV1* ui,Context& c,const CommunityView& view
                 line(out.labels[i]+" "+out.stats[i]+"   "+out.labels[i+1]+" "+out.stats[i+1]);
             if(!hide)for(std::size_t i=0;i<out.names.size();++i)
                 line(out.names[i]+"  "+out.amounts[i]);
+            for(const auto& [label,value]:out.additional)line(label+"  "+value);
             if(hasArt)line(txt("withArt"));
             if(loadingArt)line(txt("working"));
             JournalRow controls(ui);
@@ -557,6 +604,8 @@ bool DrawRanks(const CabbirdUiServiceV1* ui,Context& c,const CommunityView& view
         auto stamp=result->value("asOf","").substr(0,16);
         if (stamp.size()==16 && stamp[10]=='T') stamp[10]=' ';
         line(txt(offline?"snapshot":"asof")+"  "+stamp+" UTC");
+        if (const auto version=result->value("batchRef",""); version.size()==12)
+            line(txt("edition")+"  "+version+(result->value("settling",false)?"  "+txt("settling"):""));
         JournalRow nav(ui);
         if (rows.size()>1) {
             nav.Next(txt("previous"),true);

@@ -55,10 +55,11 @@ struct Settings {
     int keepWatching{1};  // list mode: keep running and process new harvests
     float interval{2.f};     // seconds between two checks of the mill
     float confirmWait{5.f};  // seconds an order may take before it counts as refused
+    int waitForMaterials{}, balanceTargets{};
     bool operator==(const Settings&) const = default;
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, mode, listMode, listed, queue, reserve, autoCollect,
-                                                keepWatching, interval, confirmWait)
+                                              keepWatching, interval, confirmWait, waitForMaterials, balanceTargets)
 
 // Kept apart from the settings so a saved run never changes what the player set.
 struct Resume {
@@ -85,7 +86,7 @@ class Panel final {
         bool resumed{};     // Start: picked up from the last session
     };
     struct Shared {
-        bool running{}, resuming{};
+        bool running{}, resuming{}, waitingForCrops{};
         std::vector<Recipe> recipes;
         std::vector<Item> items;
         std::vector<Mill> mills;
@@ -199,12 +200,15 @@ private:
     }
     static Json Schema() {
         const Json entry = ObjectSchema({{"crop", IntegerSchema(1, kMaximumItem)}, {"units", IntegerSchema(1, kMaximumUnits)}});
-        return ObjectSchema({{"mode", IntegerSchema(0, 1)}, {"listMode", IntegerSchema(0, 1)},
+        auto schema = ObjectSchema({{"mode", IntegerSchema(0, 1)}, {"listMode", IntegerSchema(0, 1)},
                              {"listed", {{"type", "array"}, {"maxItems", kMaximumEntries}, {"items", IntegerSchema(1, kMaximumItem)}}},
                              {"queue", {{"type", "array"}, {"maxItems", kMaximumEntries}, {"items", entry}}},
                              {"reserve", IntegerSchema(0, kMaximumReserve)}, {"autoCollect", ToggleSchema()},
                              {"keepWatching", ToggleSchema()}, {"interval", NumberSchema(kInterval.low, kInterval.high)},
                              {"confirmWait", NumberSchema(kConfirmWait.low, kConfirmWait.high)}});
+        schema["properties"]["waitForMaterials"] = ToggleSchema();
+        schema["properties"]["balanceTargets"] = ToggleSchema();
+        return schema;
     }
     static Json ResumeSchema() {
         const Json entry = ObjectSchema({{"crop", IntegerSchema(1, kMaximumItem)}, {"units", IntegerSchema(1, kMaximumUnits)}});
@@ -218,6 +222,7 @@ private:
                std::all_of(s.queue.begin(), s.queue.end(),
                            [&](const QueueEntry& e) { return item(e.crop) && e.units >= 1 && e.units <= kMaximumUnits; }) &&
                s.reserve >= 0 && s.reserve <= kMaximumReserve && Toggle(s.autoCollect) && Toggle(s.keepWatching) &&
+               Toggle(s.waitForMaterials) && Toggle(s.balanceTargets) &&
                Range(s.interval, kInterval.low, kInterval.high) && Range(s.confirmWait, kConfirmWait.low, kConfirmWait.high);
     }
 
@@ -300,6 +305,7 @@ private:
         run_ = settings;
         seenMill_ = resumed;
         waitingMill_ = false;
+        local_.waitingForCrops = false;
         native_.Reset();
         ReadRecipes(r);
         local_.remaining.clear();
@@ -328,7 +334,9 @@ private:
         else Log("mill run could not be queued for saving");
     }
     void Tick(Runtime& r, bool refreshed) {
-        const auto result = native_.Tick(r, layout_, Jobs(), run_.reserve, run_.autoCollect != 0, run_.confirmWait);
+        const auto result = native_.Tick(r, layout_, Jobs(), run_.reserve, run_.autoCollect != 0, run_.confirmWait,
+                                         run_.mode == 0 && run_.balanceTargets);
+        local_.waitingForCrops = false;
         local_.collects += static_cast<std::uint64_t>(std::max(0, result.collected));
         if (const int crop = result.confirmedCrop; crop > 0) {
             const int units = result.confirmedUnits;
@@ -376,6 +384,12 @@ private:
         if (left > 0 || (run_.autoCollect && done > 0)) return;  // the queue is still working
         if (run_.mode == 1) {
             if (!run_.keepWatching) Halt(T("mill.log.done_list", "Finished: nothing left to process"));
+            return;
+        }
+        if (home_production::WaitForSupply(run_.waitForMaterials, !local_.remaining.empty(),
+                                           native_.Refused(), result.missingStock)) {
+            local_.waitingForCrops = true;
+            nextTick_ = Clock::now() + std::chrono::seconds(static_cast<int>(home_production::kSupplyRecheckSeconds));
             return;
         }
         if (local_.remaining.empty()) Halt(T("mill.log.done_queue", "Finished: every target is done"));
@@ -579,6 +593,7 @@ private:
             SameLine();
             Text(F("mill.status.running", "Running, {0} ordered, collected {1} times",
                    {std::to_string(shown_.ordered), std::to_string(shown_.collects)}));
+            if (shown_.waitingForCrops) Text(T("production.waiting", "Waiting for materials to resume"));
         }
         if (shown_.resuming && !running) {
             SameLine();
@@ -696,6 +711,10 @@ private:
             s.reserve = static_cast<int>(std::min<std::uint32_t>(reserve, kMaximumReserve));
         Check(T("mill.option.collect", "Collect finished products"), s.autoCollect);
         if (s.mode == 1) Check(T("mill.option.watch", "Keep running for new harvests"), s.keepWatching);
+        else if (!shown_.running) {
+            Check(T("production.wait", "Resume manual targets after restocking"), s.waitForMaterials);
+            Check(T("production.balance", "Split manual targets across available facilities"), s.balanceTargets);
+        }
         Slider(T("mill.option.interval", "Fallback check interval (s)"), s.interval, kInterval);
         Slider(T("mill.option.confirm", "Order confirm wait (s)"), s.confirmWait, kConfirmWait);
     }

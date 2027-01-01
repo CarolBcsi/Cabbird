@@ -1,3 +1,4 @@
+import {validateCompanion} from './companions.mjs';
 import {integer,shape,check} from './receipts.mjs';
 import {outcome} from './measure.mjs';
 
@@ -44,7 +45,12 @@ function encounterScope(p) {
 
 export function validatePanel(p,rules){
   const fields=['hero','level','rank','star','grade','patch','gear','soul','pet','skills','stats','stable'];
-  shape(p,[...fields,'battle']);
+  shape(p,[...fields,'battle','companion']);
+  if(Object.hasOwn(p,'companion')){
+    validateCompanion(p.companion,rules);
+    check(p.companion.species===p.pet&&p.companion.patch===p.patch&&
+      !Object.hasOwn(p.companion,'stock'),422,'companion');
+  }
   if(Object.hasOwn(p,'battle'))validateEncounter(p.battle);
   check(fields.every(k=>Object.hasOwn(p,k)));
   const hero=rules.heroes?.[p.hero];
@@ -99,7 +105,36 @@ export function describePanel(p,rules) {
   const preferred=!essence?null:hero.primary.includes(essence)?'primary':hero.alternate.includes(essence)?'alternate':'other';
   return {active,upcoming,preferred,primary:hero.primary,alternate:hero.alternate,
     partners:hero.partners,weapons:rules.weapons?.[p.hero]||[],
-    skills:hero.skills,reference:rules.revision};
+    skills:hero.skills,reference:rules.versions?.hero||rules.revision};
+}
+
+// Use only persistent, observed panel values against a fixed, unbroken
+// target. Burst and repeatable actions have distinct comparison groups.
+// C++ uses nearbyint (ties to even) for gauge and round for damage.
+const nearestEven=x=>x%1===0.5?Math.floor(x/2+0.5)*2:Math.round(x);
+export function rotationScores(panel,model,scope,detail) {
+  if(!model||!panel.stable||!model.templates?.[panel.hero])return [];
+  const stats=new Map(panel.stats),rows=[];
+  const chance=Math.min(1,stats.get(7)/10000),critical=Math.max(1,stats.get(8)/10000);
+  for(const mode of ['steady','burst']){
+    const window=model.templates[panel.hero][mode];
+    if(!window)continue;
+    let expected=0,stagger=0;
+    for(const [key,ratio,weight] of window.hits){
+      const normal=ratio*(stats.get(key)/10000);
+      expected+=Math.round(normal)*(1-chance)+Math.round(normal*critical)*chance;
+      stagger+=nearestEven(weight*(stats.get(230)/10000));
+    }
+    const {actions,seconds,end}=window;
+    const meta={...detail,mode,stage:model.stage,enemy:model.enemy,enemyLevel:model.level,skill:model.skill,
+      actorLevel:model.actorLevel,modelVersion:model.version,seconds,actions,deficit:100-end,hits:window.hits.length};
+    const cohort=[...scope,mode,model.stage,model.enemy,model.level,model.key];
+    if(expected>0&&expected/seconds<1e12)
+      rows.push(outcome('E06',cohort,expected/seconds,{...meta,expected}));
+    if(stagger>=0&&stagger/seconds<1e12&&window.hits.some(h=>h[2]>0))
+      rows.push(outcome('E08',cohort,stagger/seconds,{...meta,stagger,gauge:model.gauge}));
+  }
+  return rows;
 }
 
 // Direct display values only. The same submitted panel supplies all fields.
@@ -111,7 +146,7 @@ export function panelScores(panel,rules) {
   try{validatePanel(panel,rules);}catch{return rows;}
   const {hero,patch,level,rank,star,grade,pet,stats,skills,gear,soul,stable}=panel;
   const scope=[hero,patch,level,rank,star,grade];
-  const detail={hero,patch,level,rank,star,grade,reference:rules.revision};
+  const detail={hero,patch,level,rank,star,grade,reference:rules.versions?.hero||rules.revision};
   const profile=rules.heroes[hero];
   for(const [id,lv] of skills){
     const cap=profile.skills[id];
@@ -124,6 +159,14 @@ export function panelScores(panel,rules) {
     rows.push(outcome('E10',encounter,damage,{...detail,dungeon,difficulty,mode,scene,enemy,party,seconds}));
   }
   if(!stable)return rows;
+  rows.push(...rotationScores(panel,rules.rotations,scope,detail));
+  // A selected clear locks the encounter. The separately measured
+  // standing attributes are support potential, not healing in that clear.
+  if(encounter)for(const [stat,raw] of stats)if(stat===23||stat===24){
+    const {dungeon,difficulty,enemy,mode,scene,party}=panel.battle;
+    rows.push(outcome('E07',[...scope,stat,dungeon,difficulty,enemy,mode,scene,party],
+      raw/10000,{...detail,stat,raw,dungeon,difficulty,enemy,mode,scene,party}));
+  }
   const fixed=gear.every(x=>x?.length===4)&&soul?.length===3&&pet!==null;
   const docs=Object.keys(profile.skills);
   const progress=new Map(skills);
@@ -146,30 +189,58 @@ export function panelScores(panel,rules) {
   return rows;
 }
 
+// No play time, battle ID or remote players. Repeating an identical pair
+// is indistinguishable from a retry, even if two real clears were identical.
+// These are distinct results, not a number of attempts or a success rate.
+export function extendClears(old,p){
+  const scope=encounterScope(p);
+  check(scope,422,'encounter');
+  const same=old?.snapshot&&identical(scope,encounterScope(old.snapshot));
+  const list=same&&Array.isArray(old.clears)?old.clears:[];
+  const pair=[p.battle.damage,p.battle.healing];
+  return list.some(row=>identical(row,pair))?list:[...list.slice(-30),pair];
+}
+
+export function typicalDamage(list){
+  if(!Array.isArray(list)||!list.length)return;
+  const damage=list.map(row=>row[0]).sort((a,b)=>a-b);
+  const n=damage.length;
+  return {n,best:damage[n-1],median:n>=3?(damage[(n-1)>>1]+damage[n>>1])/2:null};
+}
+
 export async function selectPanels(db,owner,rules) {
-  const {rows}=await db.query('SELECT slot,snapshot,participate FROM kibo_rank.loadouts WHERE owner=$1 ORDER BY slot',[owner]);
+  const {rows}=await db.query('SELECT slot,snapshot,participate,clears FROM kibo_rank.loadouts WHERE owner=$1 ORDER BY slot',[owner]);
   const selected=rows.find(p=>p.participate);
   return {
-    saved:rows.map(p=>({...p,guide:describePanel(p.snapshot,rules)})),
+    saved:rows.map(({clears,...p})=>({...p,guide:describePanel(p.snapshot,rules),
+      ...(clears?.length?{typical:typicalDamage(clears)}:{})})),
     comparison:rows.length===2?comparePanels(rows[0].snapshot,rows[1].snapshot):null,
     scores:panelScores(selected?.snapshot,rules)
   };
 }
 
 export async function savePanel(db,owner,info,rules) {
-  shape(info,['v','region','consent','slot','participate','snapshot']);
+  shape(info,['v','region','consent','slot','participate','snapshot','remember']);
+  check(info.remember===undefined||typeof info.remember==='boolean');
   const {v,consent,slot,participate,snapshot}=info;
   check(v===3&&consent===true,403,'consent');
   check(integer(slot,0,1)&&typeof participate==='boolean');
   if(snapshot===null){
-    check(!participate);
-    await db.query('DELETE FROM kibo_rank.loadouts WHERE owner=$1 AND slot=$2',[owner,slot]);
-    return;
+    check(!participate&&!info.remember);
+    return (await db.query('DELETE FROM kibo_rank.loadouts WHERE owner=$1 AND slot=$2',[owner,slot])).rowCount>0;
   }
   validatePanel(snapshot,rules);
   if(participate)check(panelScores(snapshot,rules).length>0,422,'incomplete');
-  if(participate)await db.query('UPDATE kibo_rank.loadouts SET participate=false WHERE owner=$1 AND participate',[owner]);
-  await db.query('INSERT INTO kibo_rank.loadouts(owner,slot,participate,snapshot) VALUES ($1,$2,$3,$4) '+
-    'ON CONFLICT(owner,slot) DO UPDATE SET participate=excluded.participate,snapshot=excluded.snapshot',
-    [owner,slot,participate,snapshot]);
+  if(participate)await db.query('UPDATE kibo_rank.loadouts SET participate=false WHERE owner=$1 AND slot<>$2 AND participate',[owner,slot]);
+  let clears=[];
+  if(info.remember){
+    // The member lock serializes concurrent updates and revocations.
+    const old=await db.query('SELECT snapshot,clears FROM kibo_rank.loadouts WHERE owner=$1 AND slot=$2',[owner,slot]);
+    clears=extendClears(old.rows[0],snapshot);
+  }
+  const saved=await db.query('INSERT INTO kibo_rank.loadouts AS l(owner,slot,participate,snapshot,clears) VALUES ($1,$2,$3,$4,$5) '+
+    'ON CONFLICT(owner,slot) DO UPDATE SET participate=excluded.participate,snapshot=excluded.snapshot,clears=excluded.clears '+
+    'WHERE (l.snapshot,l.participate,l.clears) IS DISTINCT FROM (excluded.snapshot,excluded.participate,excluded.clears)',
+    [owner,slot,participate,snapshot,JSON.stringify(clears)]);
+  return saved.rowCount>0;
 }

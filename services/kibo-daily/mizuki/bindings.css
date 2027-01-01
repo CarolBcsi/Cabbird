@@ -6,6 +6,7 @@
 @source "./vendor/vengence";
 @source "./vendor/skiper";
 @source "./ranking/private-tools.mjs";
+@source "./ranking/gallery-view.mjs";
 @source "./ranking/build-view.mjs";
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source "./render.mjs";
@@ -14,11 +15,13 @@
 @source "./ranking/view.mjs";
 @source "./ranking/handbook.mjs";
 @source "./ranking/fitting.mjs";
+@source "./ranking/swap-view.mjs";
 @source "./ranking/team.mjs";
 @source "./supply.mjs";
 @source "./ranking/personal.mjs";
 @source "./ranking/challenge.mjs";
 @source "./ranking/pet-view.mjs";
+@source "./ranking/usage-view.mjs";
 @source "./charts.mjs";
 @source "./tool-charts.mjs";
 @source "./table-ssr.tsx";

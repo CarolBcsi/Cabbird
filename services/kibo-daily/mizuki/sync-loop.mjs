@@ -1,6 +1,7 @@
 // The service owns a single refresh loop. HTTP requests never trigger a
 // remote fetch. Parsing and validating upstream documents runs off the
 // gateway thread, and only a complete file is published.
+import {livePolicy} from './ranking/controls.mjs';
 import {publicEnvironment} from './catalog.mjs';
 import {execFile} from 'node:child_process';
 import {readFile} from 'node:fs/promises';
@@ -16,11 +17,15 @@ export function delay(state, now=Date.now(), failures=0) {
   if(!Number.isFinite(last)||last>now+minute) return 0;
   const close=state?.events?.some(e=>[e.start,e.through].some(v=>Math.abs(now-Date.parse(v))<6*3600000));
   const degraded=state?.errors?.length>0;
-  const minutes=degraded?Math.min(360,30*2**Math.min(failures,4)):close?20:120;
+  // One failed feed uses its own backoff. It must not stretch every
+  // healthy region's 20-minute rollover check to six hours.
+  const minutes=degraded&&state.retry?Math.min(close?20:120,
+    ...Object.values(state.retry).map(x=>Math.max(15,Math.ceil((x.after-last)/minute)))):degraded?Math.min(360,30*2**Math.min(failures,4)):close?20:120;
   return Math.max(0,last+minutes*minute-now);
 }
 async function run(folder,signal) {
-  await exec(process.execPath,[worker,folder],{env:publicEnvironment(),windowsHide:true,timeout:360000,signal});
+  const paused=(await livePolicy(folder)()).sources.join(',');
+  await exec(process.execPath,[worker,folder],{env:{...publicEnvironment(),MIZUKI_PAUSE:paused},windowsHide:true,timeout:360000,signal});
 }
 export function syncLoop(folder,{refresh=run,clock=Date.now,schedule=setTimeout,log=console.log}={}) {
   let timer,failures=0;

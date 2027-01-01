@@ -249,7 +249,7 @@ struct Engine {
             double d=v.unrounded*n;
             v.normal=std::round(d);v.crit=std::round(d*x.critical);
             v.broken=std::round(d*x.fracture);v.brokenCrit=std::round(d*x.critical*x.fracture);
-            v.stance*=n;
+            v.stance*=n;v.uncappedStance*=n;v.unrounded=d;
             HitAt(e,v,extra);return;
         }
         double damage=x.Average(broken);

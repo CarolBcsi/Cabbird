@@ -14,8 +14,8 @@ const eventId=/^[a-f0-9]{20}$/;
 const width={
   A01:4,A02:5,A03:3,A04:3,A05:3,A09:4,A10:4,A11:3,A13:3,A14:2,
   B01:1,B02:2,B03:1,B04:1,B05:1,B06:1,B07:1,B08:2,B09:2,
-  B10:1,B11:1,B12:1,B13:3,B14:3,B15:2,B16:3,B17:2,B18:2,B19:3,B20:4,
-  C01:3,C02:4,C03:4,C04:4,C05:3,C06:3,C07:5,C08:5,C09:4,C10:3,C11:2,C12:2,
+  B10:1,B11:1,B12:2,B13:3,B14:3,B15:3,B16:3,B17:2,B18:2,B19:3,B20:4,
+  C01:3,C02:4,C03:4,C04:4,C05:3,C06:3,C07:5,C08:5,C09:5,C10:3,C11:2,C12:2,
   D01:2,D02:3,D03:2,D04:4,D05:3,D06:3,D07:3,D10:3,
   E01:7,E02:8,E03:7,E10:8,E11:7
 };
@@ -98,13 +98,13 @@ export function compareTerms(left,right,lang) {
   if(left.code==='A14')keys.splice(0,2,'开始日期|開始日期|開始日','结束日期|結束日期|終了日');
   if(left.code[0]==='C')keys.push(day.test(l[0])?'日期|日期|日付':'物种|物種|種類',
     ['C11','C12'].includes(left.code)?'蛋数|蛋數|卵の数':'原蛋|原蛋|卵','词缀|詞綴|特性',
-    left.code==='C09'?'工种|工種|仕事':/C0[23]/.test(left.code)?'目标|目標|対象':'形态|形態|すがた','词条数|詞條數|特性数');
+    left.code==='C09'?'工种|工種|仕事':/C0[23]/.test(left.code)?'目标|目標|対象':'形态|形態|すがた',left.code==='C09'?'形态|形態|すがた':'词条数|詞條數|特性数');
   if(left.code[0]==='B'){
     const names={'B02':'地图|地圖|エリア','B19':'地图|地圖|エリア','B20':'地图|地圖|エリア','B15':'工种|工種|仕事',
       'B09':'物种|物種|種類','B16':'物种|物種|種類'};
     keys.push(day.test(l[0])?'日期|日期|日付':'物种|物種|種類',
       names[left.code]||(day.test(l[0])?'样本数|樣本數|件数':'形态|形態|すがた'),
-      ['B19','B20'].includes(left.code)?'首轮星彩|首輪星彩|初回星彩':'词条数|詞條數|特性数',
+      ['B19','B20'].includes(left.code)?'首轮星彩|首輪星彩|初回星彩':left.code==='B15'?'形态|形態|すがた':'词条数|詞條數|特性数',
       '观察时长|觀察時長|観測時間');
   }
   l.forEach((a,i)=>{if(a!==r[i])diffs.push(words(keys[i]||'比较条件|比較條件|比較条件'));});
@@ -236,7 +236,7 @@ export function receiveTemplate(root,data) {
             node('p','tabular-nums',tr('我的成绩 |我的成績 |自分の記録 ')+score));
           if(match&&limited(tpl.code)){
             group.append(node('p','text-sm',tr('未分享完整配装、蛋种或战斗条件，不计算差值。|未分享完整配裝、蛋種或戰鬥條件，不計算差值。|装備・卵・戦闘条件の詳細は非共有のため差分は計算しません。')));
-          } else if(match&&!changed&&tpl.score!==undefined&&!['B13','C07'].includes(tpl.code)){
+          } else if(match&&!changed&&tpl.score!==undefined){
             const delta=Number(row.summary.value.toFixed(9))-tpl.score;
             const sign=delta>0?'+':delta<0?'−':'';
             const amount=difference(data.lang,tpl.code,Math.abs(delta),row.cohort);

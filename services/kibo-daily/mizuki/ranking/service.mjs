@@ -2,14 +2,17 @@ import {randomBytes,randomInt} from 'node:crypto';
 import {devices,disconnect,identity,ownerLock,principal,retired,secret} from './devices.mjs';
 import {check,hash,inspect,verify,shape,integer} from './receipts.mjs';
 import {project,derive} from './records.mjs';
-import {putClaims,readClaims,writeScores,transaction} from './database.mjs';
+import {edition,putClaims,readClaims,writeScores,transaction} from './database.mjs';
+import {storeGrades,refreshGrades} from './grade-groups.mjs';
+import {tierCodes} from './ordinal.mjs';
 import {revision} from './measure.mjs';
 import {limited,bestByMode} from './criteria.mjs';
 import {coverage,dateRange} from './window.mjs';
 import {selectPanels,savePanel} from './panels.mjs';
-import {companions} from './companions.mjs';
+import {companions,saveCompanion} from './companions.mjs';
 import {choices,saveChoice} from './goals.mjs';
-import {lastCivil,projection,recalculate,queueProfileDays} from './rebuild.mjs';
+import {manage} from './showcase.mjs';
+import {lastCivil,projection,affected,recalculate,queueProfileDays} from './rebuild.mjs';
 export {lastCivil} from './rebuild.mjs';
 
 // Private equal-budget aggregates use the identical public cohort. A
@@ -40,7 +43,7 @@ const getMember=async(db,owner,lock=false)=>{
 };
 const memberOf=async(db,session)=>{
   check(secret(session),401,'expired');
-  const {rows}=await db.query('SELECT owner, choices, floor(extract(epoch FROM expiry-clock_timestamp()))::int AS seconds FROM kibo_rank.sessions JOIN kibo_rank.reviews USING(digest) WHERE digest=$1 AND purpose=1 AND active AND expiry>clock_timestamp()',[browserDigest(session)]);
+  const {rows}=await db.query('SELECT owner, choices, publish, floor(extract(epoch FROM expiry-clock_timestamp()))::int AS seconds FROM kibo_rank.sessions JOIN kibo_rank.reviews USING(digest) WHERE digest=$1 AND purpose=1 AND active AND expiry>clock_timestamp()',[browserDigest(session)]);
   check(rows.length===1,401,'expired');
   check(rows[0].seconds>0,401,'expired');
   return rows[0];
@@ -53,9 +56,9 @@ export class Rankings {
   constructor(pool,normalize,calendar,rules={}) {
     this.pool=pool;this.normalize=normalize;this.calendar=calendar;this.rules=rules;
   }
-  async compute(db,owner,region,details=false) {
-    const data=await readClaims(db,owner);
-    const cal=await this.calendar()||{events:[]};
+  async compute(db,owner,region,details=false,channels=null,calendar) {
+    const data=await readClaims(db,owner,channels);
+    const cal=calendar||await this.calendar()||{events:[]};
     const targets=(await db.query('SELECT kind,d::text AS day,source,item,chosen_rule FROM kibo_rank.targets WHERE owner=$1 ORDER BY d DESC,kind',[owner])).rows;
     const goals=new Map(targets.map(t=>[t.kind+'/'+t.day+'/'+t.source,t.item]));
     const state=derive(data,region,cal,lastCivil(region),{...this.rules,target:(kind,day,source)=>goals.get(kind+'/'+day+'/'+source)});
@@ -63,7 +66,7 @@ export class Rankings {
     for(const {summary:s,code} of state.scored){
       if(s.target&&locked.has([code[0],s.day,s.egg||s.pool,s.target].join('/')))s.preset=true;
     }
-    const panels=await selectPanels(db,owner,this.rules);
+    const panels=channels&&!channels.includes(3)?{scores:[],saved:[]}:await selectPanels(db,owner,this.rules);
     state.scored.push(...panels.scores);
     if(details)state.receiptCoverage=coverage(data);
     state.panels={saved:panels.saved,comparison:panels.comparison};
@@ -71,35 +74,45 @@ export class Rankings {
     state.projection=projection(region,cal,this.rules);
     return state;
   }
-  async refresh(db,owner,region,preferences='') {
-    const state=await this.compute(db,owner,region);
-    await writeScores(db,owner,region,state.scored);
-    const next=revision+'/'+(this.rules.revision||'-');
-    await db.query("UPDATE kibo_rank.members SET projection=$2,preference_rules=$3 WHERE owner=$1",[owner,state.projection,next]);
-    if(preferences!==next)await queueProfileDays(db,owner,region);
+  async refresh(db,owner,region,preferences='',channels=null,calendar) {
+    // An equipment swap never has to read the player's draw or egg history.
+    // Keep all days of a changed channel together for cross-day carry, civil
+    // dates and best-of-species. Only changed groups are actually rewritten.
+    const groups=channels?.flatMap(c=>[['B','C'],['A'],['D'],['E']][c])||null;
+    const state=await this.compute(db,owner,region,false,channels,calendar);
+    await writeScores(db,owner,region,state.scored.filter(row=>!tierCodes.includes(row.code)),groups);
+    if(!channels||channels.includes(0))await storeGrades(db,owner,region,state.gradeSets);
+    const next=revision+'/'+(this.rules.versions?.pet||this.rules.revision||'-');
+    await db.query("UPDATE kibo_rank.members SET projection=$2,preference_rules=$3,dirty_channels=0 WHERE owner=$1",[owner,state.projection,next]);
+    if(preferences!==next&&(!channels||channels.some(ch=>ch===0||ch===2)))await queueProfileDays(db,owner,region);
     return state;
   }
-  async maintain(limit=8){
+  async maintain(limit=8,recentOnly=false){
     if(this.busy)return 0;
     this.busy=true;
     let changes=0;
     try{
       const cal=await this.calendar();
       for(const region of ['cn','jp','global']){
-        const {rows}=await this.pool.query('SELECT owner,preference_rules FROM kibo_rank.members '+
-          'WHERE region=$1 AND projection<>$2 ORDER BY changed_at LIMIT $3',[region,projection(region,cal,this.rules),limit]);
-        for(const {owner,preference_rules} of rows)await transaction(this.pool,async db=>{
+        const version=projection(region,cal,this.rules);
+        const {rows}=await this.pool.query('SELECT owner FROM kibo_rank.members '+
+          'WHERE region=$1 AND ((projection<>$2 AND NOT $4::boolean) OR dirty_channels<>0) ORDER BY changed_at LIMIT $3',[region,version,limit,recentOnly]);
+        for(const {owner} of rows)await transaction(this.pool,async db=>{
           await ownerLock(db,owner);
-          if(!(await db.query('SELECT 1 FROM kibo_rank.members WHERE owner=$1 FOR UPDATE',[owner])).rowCount)return;
-          await this.refresh(db,owner,region,preference_rules);
+          const {rows:[member]}=await db.query('SELECT projection,dirty_channels,preference_rules FROM kibo_rank.members WHERE owner=$1 FOR UPDATE',[owner]);
+          if(!member)return;
+          const channels=affected(member.projection,version,[],member.dirty_channels);
+          if(channels&&!channels.length)return;
+          await this.refresh(db,owner,region,member.preference_rules,channels,cal);
           changes++;
         });
-        changes+=await recalculate(this.pool,region,this.rules,limit);
+        changes+=await recalculate(this.pool,region,this.rules,limit,recentOnly);
+        changes+=await refreshGrades(this.pool,region,limit*4);
       }
       return changes;
     } finally {this.busy=false;}
   }
-  async upload(key,document) {
+  async upload(key,document,metrics) {
     shape(document,['region','consent','v','receipts']);
     const {region,v,consent,receipts}=document;
     identity(key,region);
@@ -111,16 +124,30 @@ export class Rankings {
       const owner=await principal(db,key,region,true);
       const blocked=await db.query('SELECT 1 FROM kibo_rank.retired WHERE digest=$1',[retired(key,region)]);
       check(!blocked.rowCount,410,'retired');
-      const member=await db.query('INSERT INTO kibo_rank.members AS m(owner,region) VALUES($1,$2) '+
-        'ON CONFLICT(owner) DO UPDATE SET changed_at=now() WHERE m.region=$2 RETURNING preference_rules',[owner,region]);
-      await putClaims(db,owner,region,claims);
-      const {scored}=await this.refresh(db,owner,region,member.rows[0].preference_rules);
-      return {v:3,region,status:scored.length?'ranked':'incomplete',received:claims.length,eligible:scored.length,rule:revision};
+      await db.query('INSERT INTO kibo_rank.members(owner,region) VALUES($1,$2) ON CONFLICT(owner) DO NOTHING',[owner,region]);
+      const {rows:[member]}=await db.query('SELECT projection,dirty_channels,preference_rules FROM kibo_rank.members WHERE owner=$1 AND region=$2 FOR UPDATE',[owner,region]);
+      check(member,409,'changed');
+      const channels=await putClaims(db,owner,region,claims);
+      const calendar=await this.calendar()||{events:[]};
+      const work=affected(member.projection,projection(region,calendar,this.rules),channels,member.dirty_channels);
+      if(channels.length)await db.query('UPDATE kibo_rank.members SET changed_at=now() WHERE owner=$1',[owner]);
+      if(!work||work.length)await this.refresh(db,owner,region,member.preference_rules,work,calendar);
+      const {rows:[{eligible}]}=await db.query(
+        'SELECT ((SELECT count(*) FROM kibo_rank.results WHERE owner=$1)+(SELECT count(*) FROM kibo_rank.grade_sets WHERE owner=$1))::int AS eligible',[owner]);
+      return {replayed:work?.length===0,v:3,region,status:eligible?'ranked':'incomplete',received:claims.length,eligible,rule:revision};
     });
+    const {replayed,...receipt}=result;
+    if(replayed){
+      metrics?.record('replay');
+      return receipt;
+    }
     // The verified claim has already committed. A deferred peer comparison
     // must never cause another report upload or revoke that receipt.
-    try {await recalculate(this.pool,region,this.rules,3);}catch(e){console.warn('ranking comparison deferred',e.code||e.name);}
-    return result;
+    try {
+      await recalculate(this.pool,region,this.rules,3);
+      if(claims.some(c=>c.channel===0))await refreshGrades(this.pool,region,12);
+    }catch(e){console.warn('ranking comparison deferred',e.code||e.name);}
+    return receipt;
   }
   async devices(key,doc){return devices(this.pool,key,doc);}
   async issue(key,region) {
@@ -166,7 +193,8 @@ export class Rankings {
     shape(doc,['region','operation','request']);
     const {region,operation,request}=doc;
     const inspect=operation==='inspect',choices=operation==='goals';
-    check(inspect||choices||operation==='approve'||operation==='reject');
+    const publish=operation==='showcase';
+    check(inspect||choices||publish||operation==='approve'||operation==='reject');
     check(inspect?request===undefined:typeof request==='string'&&/^[0-9a-f]{32}$/.test(request));
     return transaction(this.pool,async db=>{
       const owner=await principal(db,key,region,true);
@@ -191,8 +219,8 @@ export class Rankings {
       if(operation==='reject')return {region,status:'rejected'};
       await db.query("INSERT INTO kibo_rank.sessions VALUES($1,$2,1,clock_timestamp()+$3::int * interval '1 second')",
         [entry.browser,owner,sessionSeconds]);
-      await db.query('INSERT INTO kibo_rank.reviews(digest,issuer,choices,withdrawal) VALUES($1,$2,$3,$4)',[entry.browser,issuer,choices,entry.withdrawal]);
-      return {region,status:'approved',seconds:sessionSeconds,choices};
+      await db.query('INSERT INTO kibo_rank.reviews(digest,issuer,choices,withdrawal,publish) VALUES($1,$2,$3,$4,$5)',[entry.browser,issuer,choices,entry.withdrawal,publish]);
+      return {region,status:'approved',seconds:sessionSeconds,choices,publish};
     });
   }
   async authorization(session,form){
@@ -224,11 +252,22 @@ export class Rankings {
     return transaction(this.pool,async db=>{
       const owner=await principal(db,key,region,true);
       check(await getMember(db,owner,true)===region,401,'credential');
-      const {rows}=await db.query("SELECT preference_rules FROM kibo_rank.members WHERE owner=$1 AND "+
+      const {rows}=await db.query("SELECT projection,dirty_channels,preference_rules FROM kibo_rank.members WHERE owner=$1 AND "+
         "EXISTS (SELECT 1 FROM kibo_rank.claims WHERE owner=$1 AND region=$2 AND fresh)",[owner,region]);
       if(document.snapshot!==null)check(rows.length===1,409,'receipts');
-      await savePanel(db,owner,document,this.rules);
-      const state=await this.refresh(db,owner,region,rows[0]?.preference_rules);
+      if(document.subject==='companion'){
+        await saveCompanion(db,owner,document,this.rules);
+        return {region,subject:'companion',slot:document.slot,status:document.snapshot===null?'removed':'saved',eligible:0};
+      }
+      const changed=await savePanel(db,owner,document,this.rules);
+      if(!changed){
+        const {rows:[count]}=await db.query("SELECT count(*)::int AS eligible FROM kibo_rank.visible WHERE owner=$1 AND region=$2 AND rule=$3 AND code LIKE 'E%'",[owner,region,revision]);
+        return {region,slot:document.slot,status:document.snapshot===null?'removed':'saved',
+          eligible:count.eligible,unchanged:true};
+      }
+      const calendar=await this.calendar()||{events:[]};
+      const work=affected(rows[0]?.projection,projection(region,calendar,this.rules),[3],rows[0]?.dirty_channels);
+      const state=await this.refresh(db,owner,region,rows[0]?.preference_rules,work,calendar);
       return {region,slot:document.slot,status:document.snapshot===null?'removed':'saved',
         eligible:state.scored.filter(row=>row.code.startsWith('E')).length};
     });
@@ -270,6 +309,17 @@ export class Rankings {
       check(rows.length===1,409,'changed');
       const {previous,...result}=rows[0];
       return {start:period.start,end:period.end,days,rule:revision,...result,...(previous?{previous}:{})};
+    });
+  }
+  async portfolio(session,doc){
+    const {form,...info}=doc;
+    return transaction(this.pool,async db=>{
+      await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+      const {owner}=await memberOf(db,session);
+      const region=await getMember(db,owner,true);
+      const grant=await memberOf(db,session);
+      check(form===binding(session),401,'changed');
+      return manage(db,owner,region,session,grant.publish,info);
     });
   }
   async goals(session,info,stamp){
@@ -317,7 +367,22 @@ export class Rankings {
       return {region,status:forget?'forgotten':'revoked'};
     });
   }
-  async mine({key,region,session,code='',offset=0,compact=false}) {
+  async insights(session,doc,policy){
+    shape(doc,['form']);
+    return transaction(this.pool,async db=>{
+      await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+      const {owner}=await memberOf(db,session);
+      check(doc.form===binding(session),401,'changed');
+      const region=await getMember(db,owner);
+      const {observations,panels,receiptCoverage}=await this.compute(db,owner,region,true);
+      for(const k of Object.keys(observations))observations[k]=observations[k].slice(-45);
+      return {region,rule:revision,observations,coverage:receiptCoverage,...await edition(db,region,revision),
+        ...(panels.saved.length&&!policy?.off('panels')?{panels}:{})};
+    });
+  }
+  async mine({key,region,session,code='',offset=0,compact=false,overview=false},policy) {
+    check(typeof overview==='boolean'&&(!overview||!key));
+    const hidden=policy?.hidden||[];
     check(typeof compact==='boolean'&&(!compact||!!key));
     const page=compact?24:80;
     check(integer(offset,0,20000)&&typeof code==='string'&&(!code||/^[A-E]\d\d$/.test(code)));
@@ -325,10 +390,11 @@ export class Rankings {
       // Counts, receipt history and panel evidence use the same committed
       // snapshot, even while the daily reconciliation worker runs.
       await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-      const {owner,seconds,choices}=key?{owner:await principal(db,key,region)}:await memberOf(db,session);
+      const {owner,seconds,choices,publish}=key?{owner:await principal(db,key,region)}:await memberOf(db,session);
       const {rows:[profile]}=await db.query(
         'SELECT region,transaction_timestamp() AS asof,'+
         (key||compact||offset||code?'NULL AS accepted,NULL AS pending ':
+          '(SELECT coalesce(sum(revision-1),0)::float8 FROM kibo_rank.claims WHERE owner=$1) AS edits,'+
           '(SELECT count(*)::int FROM kibo_rank.claims WHERE owner=$1 AND fresh) AS accepted,'+
           '(SELECT count(*)::int FROM kibo_rank.claims WHERE owner=$1 AND NOT fresh) AS pending ')+
         'FROM kibo_rank.members WHERE owner=$1',[owner]);
@@ -338,7 +404,7 @@ export class Rankings {
       // comparison as the website. It omits profiles and receipt history.
       const {rows}=await db.query(
         "WITH personal AS (SELECT * FROM kibo_rank.visible WHERE region=$1 AND owner=$2 AND rule=$3 "+
-        "AND ($4='' OR code=$4) ORDER BY code,cohort DESC LIMIT $6 OFFSET $5) "+
+        "AND ($4='' OR code=$4) AND NOT (code=ANY($7::text[])) ORDER BY code,cohort DESC LIMIT $6 OFFSET $5) "+
         "SELECT p.code,p.cohort,p.summary,p.rule,count(*)::int AS n,"+
         "(count(*) FILTER (WHERE allr.score>p.score))::int AS ahead,"+
         "(count(*) FILTER (WHERE allr.score=p.score))::int AS tied,"+
@@ -349,7 +415,7 @@ export class Rankings {
         "max(allr.score::float8) FILTER (WHERE p.code LIKE 'E%') AS high "+
         "FROM personal p JOIN kibo_rank.visible allr USING(region,rule,code,cohort) "+
         "GROUP BY p.code,p.cohort,p.summary,p.rule ORDER BY p.code,p.cohort DESC",
-        [area,owner,revision,code,offset,page+1]);
+        [area,owner,revision,code,offset,page+1,hidden]);
       const result={v:3,region:area,seconds,asOf:profile.asof.toISOString(),rule:revision,
         items:rows.slice(0,page).map(({median,high,above,below,budget_n,budget_ahead,budget_tied,
           summary:{intervals,...summary},...r})=>({...r,summary,rank:r.ahead+1,
@@ -357,17 +423,19 @@ export class Rankings {
           ...(high!==null&&r.n>=3&&!limited(r.code,r.n)?{median,high}:{}),
           ...(r.n>=3&&!limited(r.code,r.n)?
              {benchmark:{median:Math.abs(median),above,below}}:{})})),more:rows.length>page};
-      if(!key)Object.assign(result,{form:binding(session),choices});
+      Object.assign(result,await edition(db,area,revision));
+      if(hidden.length)result.paused=hidden;
+      if(!key)Object.assign(result,{form:binding(session),choices,publish});
       if(!compact&&!offset&&!code) {
-        const {observations,panels,receiptCoverage}=await this.compute(db,owner,area,!key);
+        const {observations,panels,receiptCoverage}=overview?{}:await this.compute(db,owner,area,!key);
         if(!key){
-          result.coverage=receiptCoverage;
+          if(receiptCoverage)result.coverage=receiptCoverage;
           // Usually all results fit on the current page. For a longer history
           // read group counts once, without fetching other people's details.
           const eligible=result.more?(await db.query(`
             WITH mine AS (
               SELECT code,cohort,score,(row_number() OVER(ORDER BY code,cohort DESC)-1)::int AS idx
-              FROM kibo_rank.visible WHERE region=$1 AND owner=$2 AND rule=$3
+              FROM kibo_rank.visible WHERE region=$1 AND owner=$2 AND rule=$3 AND NOT (code=ANY($4::text[]))
               ORDER BY code,cohort DESC LIMIT 20080
             )
             SELECT m.code,m.cohort,m.idx,count(*)::int AS n,
@@ -375,11 +443,12 @@ export class Rankings {
               count(*) FILTER (WHERE v.score=m.score)::int AS tied
             FROM mine m JOIN kibo_rank.visible v USING(code,cohort)
             WHERE v.region=$1 AND v.rule=$3 GROUP BY m.code,m.cohort,m.idx
-            ORDER BY m.idx`,[area,owner,revision])).rows:result.items.map((r,idx)=>({...r,idx}));
+            ORDER BY m.idx`,[area,owner,revision,hidden])).rows:result.items.map((r,idx)=>({...r,idx}));
           result.highlights=bestByMode(eligible).map(({code,cohort,rank,tied,n,idx})=>({code,cohort,rank,tied,n,idx}));
         }
-        if(!key)result.acceptance={accepted:profile.accepted,pending:profile.pending};
-        if(!key&&panels.saved.length)result.panels=panels;
+        if(!key)result.acceptance={accepted:profile.accepted,pending:profile.pending,edits:profile.edits};
+        if(overview)return result;
+        if(!key&&panels.saved.length&&!policy?.off('panels'))result.panels=panels;
         for(const k of Object.keys(observations))observations[k]=observations[k].slice(-45);
         result.observations=observations;
       }

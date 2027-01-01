@@ -1,16 +1,21 @@
+import {publicCards,publish,portfolio,benchmarks} from './gallery-view.mjs';
 import {petReview} from './pet-view.mjs';
 import {compareBox,receiveTemplate} from './challenge.mjs';
 import {buildView,portrait} from './build-view.mjs';
-import {dateRange,movement} from './window.mjs';
-import {position,publicScope,adjusted,label,statLabel,changeText,t,regionText,scopeText,scoreText,pct,media,groups,axes,grades,formName,affixName} from './catalog.mjs';
+import {dateRange,transition} from './window.mjs';
+import {editionText,position,publicScope,adjusted,label,statLabel,changeText,t,regionText,scopeText,scoreText,pct,media,groups,axes,grades,formName,affixName,jobName} from './catalog.mjs';
 
 import {explanation} from './criteria.mjs';
 import {picker,favorite,highlights} from './shortlist.mjs';
 import {node,action,goals,history,section} from './private-tools.mjs';
 
-function facts(data,row) {
+function facts(data,row,structured=false) {
   const {lang,labels}=data,{summary:s,code}=row,tr=v=>t(lang,v),parts=[];
-  const note=(name,value)=>{if(value!==undefined&&value!==null)parts.push(tr(name)+' '+value);};
+  const note=(name,value)=>{
+    if(value===undefined||value===null)return;
+    const title=tr(name);
+    parts.push(structured?{key:name.split('|')[0],title,value}:title+' '+value);
+  };
   const name=id=>labels?.[id]||String(id);
   const list=(key,ids)=>{if(ids?.length)note(key,ids.map(name).join('、'));};
   if(s.n&&code[0]==='A'){
@@ -30,7 +35,7 @@ function facts(data,row) {
     if(code==='A14')for(const r of s.components||[])note('池|池|ガチャ',name(r.pool)+' · '+r.n+
       tr(' 抽 · 分位 | 抽 · 分位 | 回 · 分位 ')+pct(lang,r.percentile)+tr(' · 权重 | · 權重 | · 重み ')+pct(lang,r.weight));
   }
-  if(s.method==='wilson'){
+  if(s.method==='wilson'&&[s.hits,s.trials,s.rate,s.low,s.high].every(Number.isFinite)){
     note('实际命中|實際命中|実測',s.hits+' / '+s.trials+'  '+pct(lang,s.rate));
     note('95% 区间|95% 區間|95% 区間',pct(lang,s.low)+' – '+pct(lang,s.high));
   }
@@ -47,15 +52,26 @@ function facts(data,row) {
   if(code==='B09')note('该形态数量|該形態數量|この形態の数',s.amount);
   if(s.axes) {
     note('获取时六维|獲得時六維|獲得時の6能力',s.axes.map((g,i)=>tr(axes[i])+' '+grades[g]).join(' · '));
+    if(s.individuals>1&&s.axesReference?.length===6){
+      for(const [i,[below,same,median]] of s.axesReference.entries()){
+        const n=s.individuals;
+        if(!grades[median]||!grades[s.axes[i]]||!(same>0&&below>=0&&same+below<=n))continue;
+        note(axes[i],grades[s.axes[i]]+tr(' · 中位 | · 中位 | ・中央値 ')+grades[median]+
+          tr(' · 同档 | · 同級 | ・同ランク ')+same+' / '+n+
+          tr(' · 分位 | · 百分位 | ・百分位 ')+pct(lang,(below+same/2)/n));
+      }
+    }
     if(s.full!==undefined)note('满资质|滿資質|最大資質',s.full+' / 6');
     if(s.preferred?.length)note('核心属性|核心屬性|主要能力',s.preferred.map(i=>tr(axes[i])).join('、'));
-    if(s.factor>0)note('彩色词条|彩色詞條|虹特性',name(s.factor));
+    if(s.rainbow?.length||s.factor>0)note('彩色词条|彩色詞條|虹特性',(s.rainbow?.length?s.rainbow:[s.factor]).map(name).join('、'));
     list('推荐词条|推薦詞條|おすすめ特性',s.matched);
+    list('同系列未重复加分|同系列不重複加分|同系列のため加点なし',s.overlap);
     list('负向词条|負向詞條|マイナス特性',s.penalty);
     list('其他词条|其他詞條|ほかの特性',s.other);
     if(s.components?.length===3)note('六维、适配、稀有|六維、適配、稀有|資質・相性・希少性',s.components.map(v=>pct(lang,v)).join(' / '));
     note('同组个体|同組個體|同条件の個体',s.individuals);
   }
+  if(s.job&&s.grade!==undefined)note('家园岗位资质|家園崗位資質|ホームの適性',jobName(lang,s.job)+' · '+s.grade);
   list('匹配工种的天赋|符合工種的天賦|作業に合う才能',s.traits);
   if(s.renewed!==undefined){
     note('有效分钟|有效分鐘|観測時間（分）',s.minutes);note('击败|擊敗|討伐',s.deaths);note('再刷|再刷|再出現',s.renewed);
@@ -64,7 +80,7 @@ function facts(data,row) {
     note(code==='C01'?'同组孵化|同組孵化|同条件の孵化':'孵化数|孵化數|孵化数',s.n);
     note('原蛋组合|原蛋組合|卵の組み合わせ',s.kinds);
     if(s.share!==undefined)note(s.method==='published-weights'?'公开权重占比|公開權重占比|公開比率':'样本占比|樣本占比|実測割合',pct(lang,s.share));
-    if(code==='C12'){
+    if(code==='C12'&&Number.isFinite(s.raw)){
       note('本人构成得分|本人構成得分|自分の構成での評価',scoreText(lang,code,s.raw,row.cohort));
       note('共同权重得分|共同權重得分|共通の重みでの評価',scoreText(lang,code,s.value,row.cohort));
       note('同组参与者|同組參與者|同条件の参加者',s.samples);
@@ -98,41 +114,103 @@ function facts(data,row) {
   return parts;
 }
 
+// Render the very same fields as the explanation below the card. Public
+// works receive only their approved projection. Layout must not fetch data.
+function cardFacts(data,item,body,place) {
+  const tr=s=>t(data.lang,s),s=item.summary;
+  const available=facts(data,item,true);
+  const section=(title,keys,before)=>{
+    const rows=keys?keys.flatMap(key=>available.filter(row=>row.key===key)):available.slice();
+    if(!rows.length)return;
+    const list=node('ul','du-list min-w-0 max-w-full');
+    if(title)list.append(node('li','text-sm font-semibold',tr(title)));
+    for(const row of rows){
+      available.splice(available.indexOf(row),1);
+      const li=node('li','du-list-row min-w-0 max-w-full text-sm');
+      li.append(node('span','du-list-col-grow whitespace-normal min-w-0',row.title),
+        node('strong','du-list-col-wrap whitespace-normal min-w-0 tabular-nums',String(row.value)));
+      list.append(li);
+    }
+    if(before)place.before(list);else body.append(list);
+  };
+  if(item.code[0]==='A'){
+    section('本池记录|本池紀錄|ガチャの記録',['获得','总抽数','本池首次出金','最佳十连所得','最高稀有度','目标 UP'],true);
+    section('继承与周期|繼承與週期|引継ぎと区間',['继承抽数','完整间隔','完整周期','未完成周期已抽'],true);
+  }else if(s.species&&(s.axes||s.job)){
+    section(null,['奇波'],true);
+    section('词条与适配|詞條與適配|特性と相性',['推荐词条','负向词条','同系列未重复加分','彩色词条','其他词条']);
+    section('获取时的记录|取得時的紀錄|入手時の記録',['获取时六维','核心属性','满资质','家园岗位资质','匹配工种的天赋']);
+  }else if(s.hero){
+    section('参评配置|參評配置|比較時の構成',['武器','装备','灵子','技能等级 / 图鉴收录等级','奇波']);
+  }else if(item.code[0]==='D'){
+    section('开箱结果|開箱結果|開封結果',['命中箱数 / 已开箱数','产物件数','高稀有件数','高稀有件数占比'],true);
+  }
+  section(null);
+}
+
+// Share the visible placement wording with the offline text export. The
+// latter never reads the DOM, a profile, cohort text or the receipt history.
+function placement(lang,{code,rank,n,tied}){
+  const tr=s=>t(lang,s);
+  if(n===1)return [tr('个人记录|個人紀錄|個人記録'),tr('同组仅自己|同組僅自己|同条件は自分のみ'),
+    tr('只有一份成绩，暂时无法比较。|只有一份成績，暫時無法比較。|記録が1件のため比較できません。')];
+  if(code==='E03'&&tied===n)return [tr('达成记录|達成記錄|達成記録'),
+    tr('暂无属性差异|暫無屬性差異|能力差なし'),n+tr(' 人| 人| 人')];
+  return [(tied>1?tr('并列名次|並列名次|同順位'):tr('名次|名次|順位'))+tr(' / 参与人数| / 參與人數| / 参加人数'),
+    rank+' / '+n,tied>1?tied+tr(' 人同分| 人同分| 人が同点'):''];
+}
+
+const siteName=lang=>t(lang,'蓝源日报|藍源日報|藍源日報');
+
+function saveText({lang,region,settling},item,include){
+  const {code,summary,cohort}=item,tr=s=>t(lang,s);
+  if(![item.n,item.tied,item.rank].every(n=>Number.isSafeInteger(n)&&n>0))throw Error('Invalid placement');
+  const [title,value,note]=placement(lang,item);
+  const lines=[siteName(lang)+' · '+regionText(lang,region)+' · '+tr(groups[code[0]]),
+    label(lang,code),title+'  '+value,note];
+  if(include){
+    const wilson=summary.method==='wilson',score=wilson?summary.rate:summary.value;
+    if(Number.isFinite(score))lines.push(tr('我的成绩 |我的成績 |自分の記録 ')+scoreText(lang,code,score,cohort));
+    if(wilson&&Number.isSafeInteger(summary.hits)&&Number.isSafeInteger(summary.trials)){
+      lines.push(tr('实际命中 |實際命中 |実測 ')+summary.hits+' / '+summary.trials);
+      if(Number.isFinite(summary.low))lines.push(tr('排名取区间下限 |排名取區間下限 |区間の下限 ')+pct(lang,summary.low));
+    }
+  }
+  if(settling)lines.push(tr('其余分组计算中|其餘分組計算中|ほかの条件は集計中'));
+  lines.push(tr('仅含同服自愿参与的样本。|僅含同服自願參與的樣本。|同じサーバーで参加を希望した人の記録のみです。'));
+  downloadFile('AzurPromilia.txt',new Blob(['\uFEFF',lines.filter(Boolean).join('\r\n')],{type:'text/plain;charset=utf-8'}));
+}
+
 function card(data,item,include) {
-  const {lang,region}=data,{code,cohort,rank,n,tied,summary}=item,tr=s=>t(lang,s);
-  const wrap=node('article','du-card bg-card w-full max-w-md overflow-hidden');
-  wrap.dataset.privateCard='';
+  const {lang,region}=data,{code,cohort,n,tied,summary}=item,tr=s=>t(lang,s);
+  const wrap=node('article','du-card bg-card w-full max-w-md min-w-0 wrap-anywhere overflow-hidden');
+  if(data.published)wrap.dataset.publishedCard='';
+  else wrap.dataset.privateCard='';
   const cover=node('figure','m-0');
   const model=include&&(summary.hero||summary.species||summary.item||summary.awards?.[0]);
   const art=node('img',model?'no-lightbox h-48 w-full object-contain bg-brand-soft':'no-lightbox aspect-3/1 w-full object-cover');
   art.alt='';art.loading='eager';art.decoding='async';art.src=model?portrait(model):media[code[0]];
   art.onerror=()=>{if(!art.src.endsWith(media[code[0]])){art.src=media[code[0]];art.className='no-lightbox aspect-3/1 w-full object-cover';}else cover.hidden=true;};
   cover.append(art);
-  const body=node('div','du-card-body gap-3 min-w-0');
+  const body=node('div','du-card-body gap-3 min-w-0 px-3 sm:px-5');
   const top=node('div','flex flex-wrap items-center justify-between gap-2 font-semibold');
-  top.append(node('span','du-badge du-badge-soft whitespace-nowrap shrink-0',regionText(lang,region)+' · '+tr(groups[code[0]])),
-    node('span','text-sm whitespace-nowrap shrink-0',tr('更新 |更新 |更新 ')+data.asOf.slice(0,10)));
+  top.append(node('span','du-badge du-badge-soft max-w-full min-h-6 h-auto whitespace-normal text-start',regionText(lang,region)+' · '+tr(groups[code[0]])),
+    node('span','text-sm whitespace-normal max-w-full tabular-nums',tr('更新 |更新 |更新 ')+data.asOf.slice(0,10)));
+  if(data.batchRef)top.lastElementChild.remove();
   const title=node('h3','du-card-title',label(lang,code));
   const sub=node('p','break-words',include?scopeText(data,code,cohort):
     tr('已隐藏比较条件与成绩明细|已隱藏比較條件與成績明細|条件と成績の詳細は非表示です'));
-  const group=node('div','du-stats du-stats-vertical min-w-0');
-  const place=node('div','du-stat px-0');
+  const group=node('div','du-stats du-stats-vertical min-w-0 max-w-full');
+  const place=node('div','du-stat min-w-0 max-w-full px-0');
   const compare=code==='E03'&&tied===n;
-  const s=tied>1?tr('并列名次|並列名次|同順位'):tr('名次|名次|順位');
-  place.append(node('div','du-stat-title',s+tr(' / 参与人数| / 參與人數| / 参加人数')),
-    node('div','du-stat-value tabular-nums',rank+' / '+n));
-  if(n===1)place.replaceChildren(node('div','du-stat-title',tr('个人记录|個人紀錄|個人記録')),
-    node('div','du-stat-value text-lg',tr('同组仅自己|同組僅自己|同条件は自分のみ')),
-    node('div','du-stat-desc whitespace-normal',tr('只有一份成绩，暂时无法比较。|只有一份成績，暫時無法比較。|記録が1件のため比較できません。')));
-  else if(tied>1)place.append(node('div','du-stat-desc',tied+tr(' 人同分| 人同分| 人が同点')));
-  if(compare&&n>1){
-    place.replaceChildren(node('div','du-stat-title',tr('达成记录|達成記錄|達成記録')),
-      node('div','du-stat-value text-lg',tr('暂无属性差异|暫無屬性差異|能力差なし')),
-      node('div','du-stat-desc',n+tr(' 人| 人| 人')));
-  }
+  const [heading,placeValue,note]=placement(lang,item);
+  place.append(node('div','du-stat-title whitespace-normal min-w-0',heading),
+    node('div','du-stat-value max-w-full whitespace-normal min-w-0 '+(n===1||compare?'text-lg':'tabular-nums'),placeValue));
+  if(note)place.append(node('div','du-stat-desc whitespace-normal',note));
   group.append(place);
   body.append(top,title,sub,group);
-  if(!include)top.lastElementChild.remove();
+  if(!data.batchRef&&!include&&!data.published)top.lastElementChild.remove();
+  if(data.published)body.append(node('p','text-sm',tr('玩家公开作品 · 发布时成绩|玩家公開作品 · 發佈時成績|公開作品 · 公開時の記録')));
   const relative=position(item);
   if(include&&relative&&!compare){
     body.append(node('p','text-sm',tr('超过 |超過 |下位 ')+relative.below+
@@ -145,7 +223,7 @@ function card(data,item,include) {
   }
   if(include){
     const value=summary.method==='wilson'?summary.rate:summary.value;
-    body.append(node('p','font-bold text-lg',tr('我的成绩 |我的成績 |自分の記録 ')+scoreText(lang,code,value,cohort)));
+    body.append(node('p','font-bold text-lg',tr(data.published?'公开成绩 |公開成績 |公開記録 ':'我的成绩 |我的成績 |自分の記録 ')+scoreText(lang,code,value,cohort)));
     if(summary.method==='wilson')body.append(node('p','text-sm',tr('排名取区间下限 |排名取區間下限 |区間の下限 ')+pct(lang,summary.low)));
     if(item.median!=null&&item.high!=null){
       body.append(node('p','text-sm',tr('同组中位 |同組中位 |同条件の中央値 ')+scoreText(lang,code,item.median,cohort)
@@ -153,32 +231,62 @@ function card(data,item,include) {
       if(summary.stat)body.append(node('p','text-sm',statLabel(lang,summary.stat)+tr(' 与中位差 | 與中位差 | 中央値との差 ')+
         changeText(lang,summary.stat,value-item.median)));
     }
-    for(const fact of facts(data,item))body.append(node('p','text-sm',fact));
+    cardFacts(data,item,body,group);
   }
   if(include&&summary.reference){
-    const version=node('details','text-sm');
-    version.append(node('summary','cursor-pointer',tr('核对资料版本|核對資料版本|参照データの版')),node('code','',summary.reference));
+    const version=node('p','text-sm',tr('资料版本 · |資料版本 · |参照データ · '));
+    version.append(node('code','whitespace-normal break-all',summary.reference));
     body.append(version);
   }
-  body.append(node('div','du-divider my-1','蓝源日报'),
+  body.append(node('div','du-divider my-1',siteName(lang)),
     node('p','text-sm',tr('同服自愿参与 · 规则 |同服自願參與 · 規則 |参加者の集計 · ルール ')+data.rule));
+  if(include&&data.batchRef)body.append(node('p','text-sm tabular-nums',editionText(lang,data)));
   wrap.append(cover,body);
   return wrap;
 }
 
-async function saveVisual(element,library,ext,ok,lang) {
+function downloadFile(name,content){
+  const a=node('a');a.download=name;
+  if(content instanceof Blob){
+    a.href=URL.createObjectURL(content);
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  }else a.href=content;
+  a.click();
+}
+
+async function saveVisual(element,library,ext,ok,lang,beforeDownload) {
   await library('html-to-image.js');
   await Promise.allSettled([...element.querySelectorAll('img')].map(el=>el.decode()));
   await document.fonts.ready;
   if(!ok())return;
-  const result=await window.htmlToImage.toPng(element,{pixelRatio:Math.min(4,1080/Math.max(1,element.offsetWidth)),
-    backgroundColor:getComputedStyle(element).backgroundColor,skipFonts:true});
+  // Measure the selected card at export width, independent of the sidebar,
+  // mobile viewport or page zoom. Use the same local fonts for measurement
+  // and rasterization. A web font is not available inside the detached image.
+  const frame=document.createElement('div');
+  frame.inert=true;frame.setAttribute('aria-hidden','true');
+  Object.assign(frame.style,{position:'fixed',left:'-100000px',top:'0',width:'540px',pointerEvents:'none'});
+  const copy=element.cloneNode(true);
+  for(const it of [copy,...copy.querySelectorAll('*')]){
+    it.removeAttribute('id');it.style.fontFamily='system-ui, sans-serif';
+    it.style.animation='none';it.style.transition='none';
+    if(it.tagName==='IMG')it.loading='eager';
+  }
+  Object.assign(copy.style,{width:'100%',maxWidth:'none'});
+  frame.append(copy);element.parentNode.append(frame);
+  let result;
+  try{
+    await Promise.all([...copy.querySelectorAll('img')].map(img=>img.decode().catch(()=>{img.hidden=true;})));
+    if(!ok())return;
+    result=await window.htmlToImage.toPng(copy,{pixelRatio:2,
+      backgroundColor:getComputedStyle(element).backgroundColor,skipFonts:true});
+  }finally{frame.remove();}
   if(!ok()||!result.startsWith('data:image/png;base64,'))return;
-  const a=node('a');a.download='AzurPromilia-'+new Date().toISOString().slice(0,10)+'.'+ext;
+  if(beforeDownload){await beforeDownload();if(!ok())return;}
+  const filename='AzurPromilia-'+new Date().toISOString().slice(0,10)+'.'+ext;
   if(ext==='html'){
     // A disconnected picture with accessible text. No scripts, requests,
     // active links, session state, raw HTML or personal identifiers.
-    const doc=document.implementation.createHTMLDocument('蓝源日报');
+    const doc=document.implementation.createHTMLDocument(siteName(lang));
     doc.documentElement.lang=lang;
     const charset=doc.createElement('meta');charset.setAttribute('charset','utf-8');
     const csp=doc.createElement('meta');csp.httpEquiv='Content-Security-Policy';
@@ -188,10 +296,9 @@ async function saveVisual(element,library,ext,ok,lang) {
     const img=doc.createElement('img');img.src=result;img.alt=element.innerText;
     img.setAttribute('width','100%');
     doc.body.append(img);
-    a.href=URL.createObjectURL(new Blob(['<!doctype html>',doc.documentElement.outerHTML],{type:'text/html;charset=utf-8'}));
-    setTimeout(()=>URL.revokeObjectURL(a.href),30000);
-  }else a.href=result;
-  a.click();
+    result=new Blob(['<!doctype html>',doc.documentElement.outerHTML],{type:'text/html;charset=utf-8'});
+  }
+  downloadFile(filename,result);
 }
 
 function receipts(mount,view,lang){
@@ -232,16 +339,27 @@ function receipts(mount,view,lang){
   panel.append(body);mount.append(panel);
 }
 
-function trend(mount,previous,item,lang) {
-  const tr=s=>t(lang,s);
-  const delta=movement(previous,item);
+function trend(mount,previous,item,lang,receipts) {
+  const tr=s=>t(lang,s),delta=transition(previous,item,receipts);
   if(!delta)return;
-  const text=tr('上次查看至今 |上次查看至今 |前回の表示から ')+delta.from+' → '+delta.to;
-  const extra=!delta.measured?tr('成绩和对照可能同时变化。|成績和對照可能同時變化。|記録と比較対象の両方が変わった可能性があります。'):
-    tr('我的成绩未变，领先人数|我的成績未變，領先人數|自分の記録は変わらず、上位の人数が')+
-    (delta.change>0?tr('增加 |增加 |増加 '):tr('减少 |減少 |減少 '))+Math.abs(delta.change)+tr(' 人。| 人。| 人。');
-  const counts=previous.n===item.n?'':tr(' · 参与人数 | · 參與人數 | · 参加人数 ')+previous.n+' → '+item.n;
-  mount.append(node('p','text-sm',text+' · '+extra+counts));
+  const line=[];
+  if(delta.reset)line.push(tr('规则已更新，前后数值不直接比较。|規則已更新，前後數值不直接比較。|ルール変更前の数値とは比較できません。'));
+  else{
+    if(delta.changed){
+      const value=v=>scoreText(lang,item.code,v,item.cohort);
+      line.push(tr('个人成绩 |個人成績 |自分の記録 ')+value(previous.summary.value)+' → '+value(item.summary.value));
+    }
+    if(delta.move){
+      line.push(tr('名次 |排名 |順位 ')+delta.move.from+' → '+delta.move.to);
+      if(delta.move.measured)line.push(tr('我的成绩未变，排在我前面的人数|我的成績未變，排在我前面的人數|自分の記録は変わらず、上位の人数が')+
+        (delta.move.change>0?tr('增加 |增加 |増加 '):tr('减少 |減少 |減少 '))+Math.abs(delta.move.change)+tr(' 人| 人| 人'));
+    }
+    if(delta.participants)line.push(tr('参与人数 |參與人數 |参加人数 ')+previous.n+' → '+item.n);
+    if(delta.added)line.push(tr('我的档案有新增日报|我的檔案有新增日報|自分の日報が追加されました'));
+    if(delta.revised)line.push(tr('我的档案有更新版本的日报|我的檔案有更新版本的日報|自分の日報に改訂あり'));
+    if(delta.added||delta.revised||delta.changed&&delta.move)line.push(tr('以上变化可能同时发生，无法确定单一原因。|以上變化可能同時發生，無法確定單一原因。|同時に変わる場合があり、原因は特定できません。'));
+  }
+  mount.append(node('p','text-sm',tr('上次查看至今 · |上次查看至今 · |前回の表示から · ')+line.join(' · ')));
 }
 
 function windowOptions(mount,item,{lang,rule},fetchRange){
@@ -271,6 +389,12 @@ function windowOptions(mount,item,{lang,rule},fetchRange){
           const describe=(day,value)=>day+' '+scoreText(lang,item.code,value,item.cohort);
           self.textContent=tr('我的同条件|我的同條件|同条件の自分の')+metric+' · '+
             describe(info.previous.day,info.previous.value)+' → '+describe(info.end,item.summary.value);
+          const distance=item.summary.value-info.previous.value;
+          const absolute=Math.abs(distance);
+          const change=adjusted.has(item.code)?new Intl.NumberFormat(lang,{maximumFractionDigits:3}).format(absolute*100)+tr(' 个百分点| 個百分點| ポイント'):scoreText(lang,item.code,absolute,item.cohort);
+          const direction=distance===0?tr('无变化|無變化|変化なし'):
+            (distance>0?tr('增加 |增加 |増加 '):tr('减少 |減少 |減少 '))+change;
+          self.textContent+=' · '+direction;
           line.append(self);
         }
       }catch(e){if(v===version&&panel.isConnected)line.textContent=e.message;}
@@ -297,7 +421,7 @@ export function personal(root,signal,library) {
   const directory=picker(root,data,signal),mark=favorite(root,data,signal);
   const preferences=(key,until)=>{directory(key,until);mark(key,until);};
   let previous=new Map(),bound='';
-  const itemKey=row=>[row.rule,row.code,row.cohort].join(':');
+  const itemKey=row=>[row.code,row.cohort].join(':');
   let receive=receiveTemplate(root,data);
   const hide=()=>{receive?.(null);host.hidden=true;take('receipts').replaceChildren();take('panels').replaceChildren();choice.replaceChildren();sheet.replaceChildren();take('targets').replaceChildren();take('observations').replaceChildren();current=null;};
   const controls=busy=>{
@@ -306,7 +430,7 @@ export function personal(root,signal,library) {
   };
   const reset=(msg='')=>{
     if(bound)preferences();
-    previous.clear();bound='';version++;request?.abort();clearTimeout(timer);expiry=0;
+    refreshPortfolio=()=>{};previous.clear();bound='';version++;request?.abort();clearTimeout(timer);expiry=0;
     hide();input.value='';notice.textContent=msg;
     enabled.hidden=true;waiting.hidden=true;form.hidden=false;hint.hidden=false;controls(false);
   };
@@ -323,6 +447,11 @@ export function personal(root,signal,library) {
   async function send(endpoint,body,abort) {
     const r=await fetch('/v3/rank/'+endpoint,{method:'POST',headers:{'Content-Type':'application/json','X-Daily-Rank':'3'},
       body:JSON.stringify(body),signal:abort,referrerPolicy:'no-referrer',cache:'no-store',credentials:'same-origin',redirect:'error'});
+    if(!r.ok&&r.status===409&&endpoint==='portfolio'){
+      const detail=await r.json().catch(()=>({}));
+      throw new Error(detail.error==='capacity'?tr('已达 16 张，请先撤回一张。|已達 16 張，請先撤回一張。|16件に達しました。1件取り下げてください。'):
+        tr('成绩已变化，请刷新后重新预览。|成績已變更，請重新整理後再預覽。|記録が変わりました。更新して確認してください。'));
+    }
     if(!r.ok)throw new Error(r.status===401?expired:r.status===409?tr('已过生效时间，请重新读取。|已過生效時間，請重新讀取。|開始時刻を過ぎました。再読み込みしてください。'):r.status===429?
        tr('请求较多，请稍等一分钟。|請求較多，請稍等一分鐘。|1分後に再度お試しください。'):unavailable);
     return await r.json();
@@ -352,6 +481,22 @@ export function personal(root,signal,library) {
         until+tr(' 前完成。| 前完成。| まで有効です。')));
     take('check').focus({preventScroll:true});
   }
+  const renderPublic=record=>card({...data,region:record.region,rule:record.rule,
+    published:true,comparable:0,asOf:record.batchTime||record.asOf,batchRef:record.batchRef,settling:record.settling},record.item,record.details);
+  const refreshPublic=publicCards(root,data,signal,send,renderPublic,
+    (frame,live,validate)=>saveVisual(frame,library,'png',live,lang,validate));
+  let refreshPortfolio=()=>{};
+  const manage=view=>async doc=>{
+    if(current!==view||Date.now()>=expiry)throw new Error(expired);
+    try{
+      const answer=await send('portfolio',{...doc,form:view.form},request.signal);
+      if(current!==view||Date.now()>=expiry)throw new Error(expired);
+      return answer;
+    }catch(e){
+      if(current===view&&e.message===expired)reset(expired);
+      throw e;
+    }
+  };
   const show=index=>{
     const item=current.items[index];
     sheet.replaceChildren();
@@ -374,32 +519,41 @@ export function personal(root,signal,library) {
     nav.append(field,link);choice.replaceChildren(nav);
     const opts=node('div','flex flex-wrap items-center gap-2 my-3');
     const check=node('input','ui-checkbox shrink-0');check.type='checkbox';check.checked=true;
-    const describe=node('label','label flex items-center gap-2');describe.append(check,tr('在图中显示成绩明细|在圖中顯示成績明細|詳細を表示'));
+    const describe=node('label','label flex items-center gap-2');describe.append(check,tr('显示成绩明细|顯示成績明細|詳細を表示'));
     const preview=node('div','flex justify-center');
     const alert=node('p','text-sm');alert.setAttribute('role','status');
     const paint=()=>{preview.replaceChildren(card(data,item,check.checked));alert.textContent='';};
     check.onchange=paint;paint();
     opts.append(describe);
-    for(const ext of ['png','html'])opts.append(action(tr('保存 |儲存 |保存 ')+ext.toUpperCase(),async()=>{
+    for(const ext of ['png','html','txt'])opts.append(action(ext==='txt'?
+      tr('保存文字版|儲存文字版|テキストを保存'):tr('保存 |儲存 |保存 ')+ext.toUpperCase(),async()=>{
       const el=preview.firstElementChild;
       const live=()=>!signal.aborted&&el.isConnected&&Date.now()<expiry;
       if(!live())return reset(expired);
       for(const el of opts.querySelectorAll('button,input'))el.disabled=true;
       try{
         await permit(view,live,request.signal);
-        await saveVisual(el,library,ext,live,lang);
+        if(ext==='txt')saveText(data,item,check.checked);
+        else await saveVisual(el,library,ext,live,lang);
         if(live())alert.textContent=tr('已生成文件。|已產生檔案。|生成しました。');
       }catch{if(live())alert.textContent=tr('导出失败，请重试。|匯出失敗，請重試。|保存できませんでした。');}
       finally{for(const el of opts.querySelectorAll('button,input'))el.disabled=false;}
     }));
     const view=current,epoch=version;
-    trend(sheet,previous.get(itemKey(item)),item,lang);
+    const liveEdition=root.querySelector('[data-edition]')?.dataset.edition;
+    if(liveEdition&&view.batchRef&&liveEdition!==view.batchRef)
+      sheet.append(node('p','text-sm',tr('公榜与个人记录的统计批次不同，可重新打开同组排行核对。|公榜與個人紀錄的統計批次不同，可重新開啟同組排行核對。|公開順位とは集計時刻が異なります。同条件の順位を開き直してください。')));
+    trend(sheet,previous.get(itemKey(item)),item,lang,view.acceptance);
     windowOptions(sheet,item,data,async payload=>{
       if(epoch!==version||Date.now()>=expiry)throw new Error(expired);
       try{return await send('reference',{...payload,form:view.form},request.signal);}
       catch(e){if(epoch===version&&e.message===expired)reset(expired);throw e;}
     });
     sheet.append(preview,opts,alert);
+    benchmarks(sheet,item,data,manage(view));
+    publish(sheet,item,data,view.publish,manage(view),renderPublic,()=>{
+      refreshPublic();refreshPortfolio();
+    });
     const reason=section(sheet,tr('为什么排在这里|為什麼排在這裡|順位の理由'));
     reason.item.dataset.reason=item.code;
     reason.body.append(node('strong','',scopeText(data,item.code,item.cohort)));
@@ -425,7 +579,7 @@ export function personal(root,signal,library) {
   const load=async(page=0,code=null,target=null)=>{
     const epoch=++version;
     if(current&&code===null&&current.form===bound&&Date.now()<expiry){
-      for(const item of current.items)previous.set(itemKey(item),{...item,summary:{value:item.summary.value,order:item.summary.order}});
+      for(const item of current.items)previous.set(itemKey(item),{receipts:current.acceptance,code:item.code,cohort:item.cohort,n:item.n,rank:item.rank,rule:item.rule,summary:{value:item.summary.value,order:item.summary.order}});
       while(previous.size>240)previous.delete(previous.keys().next().value);
     }else previous.clear();
     request?.abort();request=new AbortController();
@@ -444,7 +598,7 @@ export function personal(root,signal,library) {
       }
       if(!data.labels)data.labels=await fetch('/game/names-'+lang+'.json',{signal:abort}).then(r=>r.ok?r.json():{}).catch(()=>({}));
       const start=Date.now();
-      const view=await send('mine',{offset:page},abort);
+      const view=await send('mine',{offset:page,overview:true},abort);
       if(!data.encounters && (view.panels?.saved?.some(p=>p.snapshot.battle)||view.items.some(r=>r.code==='E10'))){
         // One shared dictionary; no lookup discloses the encounter selected.
         data.encounters=await fetch('/game/encounters.json',{signal:abort,credentials:'omit'})
@@ -456,12 +610,17 @@ export function personal(root,signal,library) {
       if(!(expiry>Date.now()))return reset(expired);
       clearTimeout(timer);timer=setTimeout(()=>reset(expired),expiry-Date.now());
       waiting.hidden=hint.hidden=form.hidden=true;enabled.hidden=false;
-      Object.assign(data,{region:view.region,asOf:view.asOf,rule:view.rule});
+      Object.assign(data,{region:view.region,asOf:view.asOf,rule:view.rule,batchRef:view.batchRef,settling:view.settling});
       if(bound!==view.form)previous.clear();
       if(bound!==view.form)preferences(view.form,expiry);
       bound=view.form;
       current=view;data.comparable=view.items.filter(x=>x.n>1).length;
-      receipts(take('receipts'),view,lang);
+      const accepted=node('div');
+      take('receipts').append(accepted);
+      receipts(accepted,view,lang);
+      if(view.paused?.length)take('receipts').append(node('p','text-sm',
+        tr('正在核对，暂不排列 · |正在核對，暫不排列 · |確認中のため順位対象外 · ')+view.paused.map(id=>label(lang,id)).join('、')));
+      refreshPortfolio=portfolio(take('receipts'),data,view.publish,manage(view),renderPublic,refreshPublic);
       highlights(take('receipts'),lang,view.highlights||[],row=>{
         if(view!==current||epoch!==version||Date.now()>=expiry)return;
         const offset=Math.floor(row.idx/80)*80;
@@ -485,16 +644,52 @@ export function personal(root,signal,library) {
         if(item)list.unshift(change);
         view.observations.targets=list.slice(0,12);
         take('observations').replaceChildren();
-        history(take('observations'),data,view.observations);
+        history(take('observations'),data,view.observations,view.panels,take('panels'));
       });
-      history(take('observations'),data,view.observations);
       const exportPersonal=async (element,ext)=>{
         const live=()=>epoch===version&&!signal.aborted&&element.isConnected&&Date.now()<expiry;
         if(!live())return reset(expired);
         await permit(view,live,abort);
         return saveVisual(element,library,ext,live,lang);
       };
-      buildView(take('panels'),data,view.panels,exportPersonal);
+      const panels=take('panels');
+      const historyArea=take('observations');
+      const status=node('p','text-sm');
+      status.setAttribute('role','status');
+      const read=action(tr('查看角色面板与原始统计|查看角色面板與原始統計|キャラ詳細と元の記録を見る'),async()=>{
+        if(read.disabled||view!==current||epoch!==version||Date.now()>=expiry)return;
+        read.disabled=true;
+        status.textContent=tr('正在核对记录…|正在核對紀錄…|記録を確認中…');
+        try{
+          const detail=await send('insights',{form:view.form},abort);
+          if(view!==current||epoch!==version||Date.now()>=expiry)return;
+          if(detail.region!==view.region||detail.rule!==view.rule)throw Error(expired);
+          if(detail.panels?.saved?.some(p=>p.snapshot.battle)&&!data.encounters)
+            data.encounters=await fetch('/game/encounters.json',{signal:abort,credentials:'omit'})
+              .then(r=>r.ok?r.json():null).catch(()=>null);
+          if(view!==current||epoch!==version||Date.now()>=expiry)return;
+          Object.assign(view,{observations:detail.observations,panels:detail.panels,coverage:detail.coverage});
+          receipts(accepted,view,lang);
+          historyArea.replaceChildren();
+          history(historyArea,data,view.observations,view.panels,panels);
+          const full=node('div','space-y-3');
+          if(detail.batchRef&&detail.batchRef!==view.batchRef)full.append(node('p','text-sm',editionText(lang,detail)+
+            tr(' · 明细已更新，请刷新榜单后核对。| · 明細已更新，請重新整理榜單後核對。| ・詳細が更新されました。順位を更新してください。')));
+          buildView(full,{...data,asOf:detail.asOf,batchRef:detail.batchRef},view.panels,exportPersonal);
+          if(historyArea.children.length)full.append(action(tr('转到原始统计|跳至原始統計|元の記録へ'),()=>{
+            const target=historyArea.querySelector('summary');
+            target?.focus({preventScroll:true});historyArea.scrollIntoView({block:'center'});
+          }));
+          status.remove();read.replaceWith(full);
+          full.querySelector('summary,button')?.focus({preventScroll:true});
+        }catch(e){
+          if(view!==current||epoch!==version)return;
+          if(e.message===expired)return reset(expired);
+          status.textContent=unavailable;read.disabled=false;
+        }
+      });
+      read.dataset.insights='';
+      panels.append(read,status);
       petReview(take('panels'),data,async query=>{
         if(epoch!==version||Date.now()>=expiry)throw new Error(expired);
         try{

@@ -42,6 +42,7 @@
                 if (note!=sheet->notes.end()) row=&note->second;
             }
             if (!row) return lead+(k==library::Egg && id?PendingRecord("egg",id):Empty());
+            const auto* sourceRow=row;
             library::Row translated;
             if (which=="table" || (lang==1 && which=="hub")) {
                 translated=*row;
@@ -70,6 +71,11 @@
             if (k==library::Item || k==library::Egg) {
                 auto place=Locate(key,id);
                 if (!place.empty()) out+="<nav class=atlas-links>"+place+"</nav>";
+            }
+            if (which=="table" && lang<3 && bool(lang==2)!=Japanese() && !sourceRow->effect.empty() &&
+                row->effect!=Ink(sourceRow->effect)) {
+                out+="<details class=atlas-skill><summary>"+SheetName(which)+" · "+
+                    say("原文","原文","原文")+"</summary><p>"+Escape(sourceRow->effect)+"</p></details>";
             }
             out+="</div></section>";
             if (k==library::Egg) out+=EggStudy(id,*row,fromGuide);

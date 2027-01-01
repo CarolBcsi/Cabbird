@@ -114,6 +114,10 @@ GEAR_NAMES += tuple((key + ' DMG Amp', jp + '属性ダメージ増幅')
                     for key, jp in zip(ELEMENTS, '無火風地木氷水雷光闇'))
 
 
+GEAR_NAMES += (('HP', 'HP'), ('DEF', '防御'), ('Break Value', 'ブレイク値'),
+               ('Cooldown Reduction', 'クールタイム短縮'), ('Healing Bonus Up', '回復効果増加'))
+
+
 def paired_weapon(left, right):
     import re
     a, b = (v.split(' · ') for v in (left, right))
@@ -123,7 +127,11 @@ def paired_weapon(left, right):
     for one, two in zip(a, b):
         label, _, value = one.rpartition(' ')
         other, _, check = two.rpartition(' ')
-        if (label, other) not in GEAR_NAMES or value != check or not re.fullmatch(r'\d{1,6}(?:\.\d{1,4})?%?', value):
+        if (label, other) not in GEAR_NAMES or value != check:
+            return []
+        if re.fullmatch(r'[1-9]\d{0,2},\d{3}', value):
+            value = value.replace(',', '')
+        if not re.fullmatch(r'\d{1,6}(?:\.\d{1,4})?%?', value):
             return []
         result.append([GEAR_NAMES.index((label, other)), value])
     return result
@@ -131,15 +139,43 @@ def paired_weapon(left, right):
 
 def fitting(doc, profiles):
     """Keep factual catalogue rows apart from a player's measured panel."""
-    weapons = {}
+    weapons, armor, sets, families = {}, {}, {}, {}
     first, second = doc['library']['guide']
+    # Set ids are independent of translated names. No inference from icons or
+    # digit prefixes. A missing match does not establish an empty set.
+    cngear, jpgear = ({r[0]: r for r in game[4]} for game in doc['library']['game'])
+    by_family = {}
+    for key, row in cngear.items():
+        peer = jpgear.get(key)
+        if (not peer or key not in profiles['gear'] or row[7:9] != peer[7:9] or
+                not isinstance(row[7], int) or row[7] < 0 or row[8] not in (2, 3, 4, 5)):
+            continue
+        family = row[7]
+        if family and (not row[2] or not peer[2]):
+            continue
+        sets[key] = family
+        if family:
+            by_family.setdefault(family, set()).add((row[2], peer[2]))
+    families = {k: list(next(iter(v))) for k, v in by_family.items() if len(v) == 1}
+    sets = {k: v for k, v in sets.items() if v == 0 or v in families}
+    # Traditional wiki supplies a localized "slot ・ family" value by id.
+    traditional = {}
+    for row in doc['library']['wiki'][1][4] or []:
+        family = sets.get(row[0])
+        if family and isinstance(row[2], str) and '・' in row[2]:
+            label = row[2].rpartition('・')[-1].strip()
+            if 0 < len(label) <= 32:
+                traditional.setdefault(family, set()).add(label)
+    for key, labels in traditional.items():
+        if len(labels) == 1:
+            families[key].append(next(iter(labels)))
     jp = {r[0]: r for r in second[4] or []}
     for r in first[4] or []:
         key = r[0]
-        if key in jp and profiles['gear'].get(key) == 1:
+        if key in jp and key in profiles['gear']:
             facts = paired_weapon(r[5], jp[key][5])
             if facts:
-                weapons[key] = facts
+                (weapons if profiles['gear'][key] == 1 else armor)[key] = facts
     cast = [dict(doc['cast'][k][1]) for k in ('cn', 'jp')]
     cn, jp = doc['battles']
     roles, partners, spirits = {}, {}, {}
@@ -163,7 +199,70 @@ def fitting(doc, profiles):
         if (original[0] == localized[0] and original[3] == localized[3] and original[3]
                 and len(original[3]) <= 10 and all(isinstance(x, str) and 0 < len(x) < 60 for x in original[3])):
             data.update(attribute=[original[2], localized[2]], levels=original[3])
-    return dict(weaponValues=weapons, actorInfo=roles, petInfo=partners, animaInfo=spirits)
+    return dict(weaponValues=weapons, armorValues=armor, gearSets=sets, gearFamilies=families,
+                actorInfo=roles, petInfo=partners, animaInfo=spirits)
+
+
+def comparison_notes(data, factors, talents):
+    """Index only effects read from the public guides; no inferred uptime."""
+    notes = {}
+    for slot, catalog in ((2, factors), (1, talents)):
+        ja = {r[0]: r for r in data[1][slot]}
+        for row in data[0][slot]:
+            ident = row[0]
+            if ident not in catalog or ident not in ja:
+                continue
+            jp = ja[ident]
+            cn = row[5].strip()
+            if not cn or not jp[5].strip() or max(len(cn), len(jp[5])) > 500:
+                continue
+            note = dict(text=[cn, jp[5].strip()])
+            if slot == 2:
+                flags = {
+                    'self': ('自身',), 'ally': ('友方',), 'partner': ('搭档',),
+                    'target': ('敌方',), 'boss': ('首领',),
+                    'weather': ('天气',), 'skill': ('施放', '释放', '奇波技能', '奇波特技'),
+                    'mark': ('获得印记',), 'chance': ('概率',),
+                    'exclusive': ('不可叠加', '不能叠加', '无法叠加', '不重复生效'),
+                    'condition': ('生命值达', '生命值高于', '生命值低于', '持续', '每秒', '层'),
+                    'tradeoff': ('自身移动速度降低', '防御力降低', '特技伤害降低', '自身攻击力降低'),
+                }
+                note['flags'] = [k for k, words in flags.items() if any(w in cn for w in words)]
+                if '敌方' in cn and 'tradeoff' in note['flags'] and '自身' not in cn:
+                    note['flags'].remove('tradeoff')
+                if any(element+'属性' in cn for element in '火水冰雷风地木光暗'):
+                    note['flags'].append('element')
+            else:
+                # A job can serve different facilities with non-interchangeable goals.
+                note['career'], note['job'] = row[7], row[8]
+                goals = [('satiety', ('饱腹',)), ('hatch', ('孵化时间',)),
+                         ('grow', ('成熟所需时间',)), ('interval', ('间隔时间',)),
+                         ('processing', ('加工所需时间',)), ('refund', ('返还',)),
+                         ('product', ('产物', '翻倍', '双倍'))]
+                for kind, tokens in goals:
+                    if any(t in cn for t in tokens):
+                        note['goal'] = kind
+                        break
+            notes[ident] = note
+    # A translated name match alone is not enough. Count a family only
+    # when both directories list all three distinct ranks of that effect.
+    jp = {r[0]: r[1].split('・') for r in data[1][2]}
+    groups = {}
+    for ident, name, *_ in data[0][2]:
+        if ident not in notes or ident not in jp or len(jp[ident]) != 2:
+            continue
+        parts = name.split('·')
+        if len(parts) != 2 or parts[1] not in ('普通', '优良', '卓越'):
+            continue
+        groups.setdefault((parts[0], jp[ident][0]), []).append(
+            (('普通', '优良', '卓越').index(parts[1])+1, ident))
+    for family in groups.values():
+        if sorted(n for n, _ in family) != [1, 2, 3] or len({jp[k][1] for _, k in family}) != 3:
+            continue
+        key = min(k for _, k in family)
+        for level, ident in family:
+            notes[ident].update(family=key, tier=level)
+    return notes
 
 
 def build(doc):
@@ -212,8 +311,20 @@ def build(doc):
     result = dict(pets=pets, factors=factors, talents=talents, eggs=eggs, weapons=weapons, souls=souls,
                   recipes=memory_recipes(doc), **panels(doc))
     result.update(fitting(doc, result))
+    result['notes'] = comparison_notes(data, factors, talents)
     if len(pets) < 100 or len(eggs) < 20 or len(factors) < 100:
         raise ValueError('No established public reference')
+    # Keep presentation-only changes (portraits, text, links) out of the
+    # score versions. A changed factor family still rebuilds its cohort.
+    def version(*parts):
+        return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
+
+    traits = {k: [v.get('family'), v.get('tier')] for k, v in result['notes'].items()}
+    matches = {k: [v['primary'], v['alternate'], v['equipment']] for k, v in result['heroes'].items()}
+    result['versions'] = dict(
+        pet=version(pets, factors, talents, eggs, traits),
+        memory=version(matches, souls, result['gear']),
+        hero=version(result['heroes'], result['gear'], weapons, souls, sorted(pets)))
     digest = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
     result['revision'] = digest[:16]
     return result

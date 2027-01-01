@@ -8,7 +8,7 @@
 #include <cwchar>
 #include <combaseapi.h>
 #include <sstream>
-#include "base64.hpp"
+#include "cabbird/notify/base64.hpp"
 #include <vector>
 
 namespace skd_export {
@@ -26,11 +26,16 @@ std::wstring WideFromUtf8(std::string_view text) {
 // changes the columns. Never clip a value to make it fit.
 static bool Render(IStream* target, const Card& card) {
     using namespace Gdiplus;
-    constexpr int width=720, height=1080;
-    Bitmap bitmap(width,height,PixelFormat32bppARGB);
+    if(card.additional.size()>3||(!card.ranking&&!card.additional.empty()))return false;
+    constexpr int width=720;
+    const bool expanded=!card.additional.empty();
+    const int height=card.ranking?(expanded?1280:960):1080;
+    const int slide=height-1080;
+    Bitmap bitmap(card.ranking?1080:width,card.ranking?height*3/2:height,PixelFormat32bppARGB);
     if (bitmap.GetLastStatus()!=Ok) return false;
     {
         Graphics canvas(&bitmap);
+        if(card.ranking&&canvas.ScaleTransform(1.5f,1.5f)!=Ok)return false;
         canvas.SetSmoothingMode(SmoothingModeAntiAlias);
         canvas.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
         const Color ink(255,30,57,78), muted(255,76,104,119), sea(255,20,110,114);
@@ -96,16 +101,43 @@ static bool Render(IStream* target, const Card& card) {
         if (!label(card.variants,49,336,615,58,27,ink,true)) return false;
         const Color dots[]{Color(255,25,141,130),Color(255,194,132,36),Color(255,133,98,166),
                            Color(255,62,111,175),Color(255,186,85,112)};
-        for (int i=0;i<5;++i) {
-            const int y=406+i*76;
-            SolidBrush mark(dots[i]);
-            Point gem[]{{65,y+26},{73,y+36},{65,y+46},{57,y+36}};
+        const int rows=5+static_cast<int>(card.additional.size());
+        const int step=(380+slide)/rows;
+        for (int i=0;i<rows;++i) {
+            const auto& name=i<5?card.names[i]:card.additional[i-5].first;
+            const auto& value=i<5?card.amounts[i]:card.additional[i-5].second;
+            const int y=406+i*step,mid=y+(step-4)/2;
+            SolidBrush mark(dots[i%5]);
+            Point gem[]{{65,mid-10},{73,mid},{65,mid+10},{57,mid}};
             canvas.FillPolygon(&mark,gem,4);
-            if (!label(card.names[i],89,float(y),356,72,23,ink) ||
-                !label(card.amounts[i],447,float(y),224,72,30,card.amounts[i]=="0"?muted:sea,true,
-                       StringAlignmentFar)) return false;
-            canvas.DrawLine(&fine,54,y+73,666,y+73);
+            const auto cell=[&](std::string_view text,REAL x,REAL available,REAL size,Color color,bool bold){
+                const auto align=bold?StringAlignmentFar:StringAlignmentNear;
+                if(label(text,x,float(y),available,float(step-4),size,color,bold,align))return true;
+                if(!card.ranking||text.empty())return false;
+                // Long translations or lists may use multiple lines. Keep
+                // the same fields in the preview, PNG and offline text.
+                const auto content=WideFromUtf8(text);
+                const int count=static_cast<int>(content.size());
+                for(int n=17;n>=11;--n){
+                    Font font(L"Microsoft YaHei UI",float(n),bold?FontStyleBold:FontStyleRegular,UnitPixel);
+                    StringFormat lines;
+                    lines.SetAlignment(align);
+                    lines.SetLineAlignment(StringAlignmentCenter);
+                    RectF bounds{x,float(y),available,float(step-4)},needed;
+                    int read{},lineCount{};
+                    if(canvas.MeasureString(content.c_str(),count,&font,bounds,&lines,&needed,&read,&lineCount)!=Ok||
+                       read!=count||needed.Height>bounds.Height||needed.Width>bounds.Width)continue;
+                    SolidBrush inkColor(color);
+                    return canvas.DrawString(content.c_str(),count,&font,bounds,&lines,&inkColor)==Ok;
+                }
+                return false;
+            };
+            if(!cell(name,89,card.ranking?232.f:356.f,23,ink,false)||
+               !cell(value,card.ranking?332.f:447.f,card.ranking?339.f:224.f,30,
+                     value=="0"?muted:sea,true))return false;
+            canvas.DrawLine(&fine,54,y+step-3,666,y+step-3);
         }
+        if(slide&&canvas.TranslateTransform(0,float(slide))!=Ok)return false;
         if (!label(card.battle,49,805,615,58,27,ink,true)) return false;
         for(int i=0;i<3;++i) {
             const float x=38.f+218.f*i;
@@ -201,7 +233,8 @@ bool SaveDailyCard(const std::filesystem::path& path, const Card& card, std::str
               "<style>body{margin:0;background:#e9f0ef;color:#1e394e;font:18px/1.8 system-ui}"
               "main{max-width:min(720px,64vh);margin:2vh auto}img{display:block;width:100%;height:auto;"
               "box-shadow:0 14px 45px #1e394e18}details{margin:1em}summary{cursor:pointer}"
-              "pre{white-space:pre-wrap;font:inherit}</style><main><img width=720 height=1080 src=\""
+              "pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}</style><main><img width="
+            <<(card.ranking?1080:720)<<" height="<<(card.ranking?(card.additional.empty()?1440:1920):1080)<<" src=\""
             <<"data:image/png;base64,"<<skd_encoding::Base64(png)<<"\" alt=\""<<Escape(card.title+" "+card.date)
             <<"\"><details><summary>"<<Escape(card.title)<<" · "<<Escape(card.date)<<"</summary><pre>"
             <<Escape(body)<<"</pre></details></main>";

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 
-// Run on the existing game-thread scan only while the player has an
+// Run on the SDK game thread only while the player has an
 // outstanding preview request. No inventory change, network operation,
 // replay reader, account name or instance ID crosses this interface.
 namespace panel_reader {
@@ -142,8 +142,10 @@ inline Json Standing(Runtime& r,Object* hero) noexcept {
     } catch (...) {return nullptr;}
 }
 
+#include "companion_reader.hpp"
+
 inline std::shared_ptr<skd_rank::BuildView> Capture(Runtime& r,Object* actor,int id,
-        const std::vector<InventoryItem>& inventory) {
+        const std::vector<InventoryItem>& inventory,const std::string& day,Object* selectedOwner) {
     auto view=std::make_shared<skd_rank::BuildView>();
     auto& out=view->data;
     auto version=r.ReadString(Static(r,"UnityEngine.Application","get_version","System.String"));
@@ -158,10 +160,22 @@ inline std::shared_ptr<skd_rank::BuildView> Capture(Runtime& r,Object* actor,int
     try {
         const auto pet=r.Read<std::uint64_t>(actor,"petId","System.UInt64");
         if(!pet)out["pet"]=0;
-        else for(const auto& row:inventory)if(row.guid==pet){
+        else {
+            InventoryItem row;
+            if(selectedOwner)row=PetLookup(r,selectedOwner).Find(pet);
+            else if(std::ranges::count(inventory,pet,&InventoryItem::guid)==1)
+                row=*std::ranges::find(inventory,pet,&InventoryItem::guid);
+            if(!row.pet)throw std::runtime_error("Unresolved partner");
             const int cfg=Int(r,row.pet,"configId");
-            if(cfg>0){out["pet"]=cfg;RememberTitle(r,*view,"Pet",cfg);}
-            break;
+            if(cfg>0){
+                out["pet"]=cfg;view->boundGuid=pet;RememberTitle(r,*view,"Pet",cfg);
+                auto bound=SelectedPet(r,row,day);
+                if(bound&&bound->data.at("species")==cfg&&bound->data.at("patch")==*version){
+                    out["companion"]=std::move(bound->data);
+                    view->boundFactors=std::move(bound->localFactors);
+                    view->boundTalents=std::move(bound->localTalents);
+                }
+            }
         }
     } catch (...) {}
     try {
@@ -191,8 +205,11 @@ inline std::shared_ptr<skd_rank::BuildView> Capture(Runtime& r,Object* actor,int
 #include "panel_battle.hpp"
 
 inline void Poll(Context& c,Runtime& r,Object* mine,const std::string& key,
-                 const std::vector<InventoryItem>& inventory) noexcept {
-    int wanted{};std::uint64_t epoch{};
+                 const std::vector<InventoryItem>& inventory,bool direct=false,int pending=0,
+                 std::shared_ptr<const skd_rank::RosterIndex> prior={}) noexcept {
+    int wanted{};std::uint64_t epoch{},guid{};
+    std::size_t offset{};
+    std::string day;
     bool battle{};std::int64_t now{};
     {
         std::scoped_lock lock(c.mutex);
@@ -200,11 +217,19 @@ inline void Poll(Context& c,Runtime& r,Object* mine,const std::string& key,
         if(!p.builds.open || !p.builds.request || !SessionReady(c) || c.account!=key ||
            p.owner!=PlayerKey(c,key))return;
         wanted=p.builds.request;epoch=c.shareEpoch;
+        if(direct&&(pending!=wanted||prior!=p.builds.scan))return;
+        day=c.ledger.date;
+        if(p.builds.pets){guid=p.builds.petGuid;offset=p.builds.petOffset;}
         battle=p.builds.settlement;
         if(battle && c.clock.Synced())now=c.clock.Now();
     }
     std::shared_ptr<skd_rank::BuildView> view;
+    if(wanted==-2||wanted==-3){
+        try{PollPet(c,r,mine,key,inventory,wanted,epoch,guid,offset,day);}catch(...){}
+        return;
+    }
     auto names=std::make_shared<std::map<int,std::string>>();
+    auto levels=std::make_shared<std::map<int,int>>();
     try {
         auto* store=r.Read<Object*>(mine,"heroData","Azur.Gameplay.PlayerModule.HeroStore");
         auto* actors=Call(r,store,"GetAllHero","@ref");
@@ -213,10 +238,10 @@ inline void Poll(Context& c,Runtime& r,Object* mine,const std::string& key,
             const int id=Identity(r,actor,who);
             if(!id)continue;
             if(wanted<0) {
-                try {names->emplace(id,Name(r,Definition(r,"Hero",id),id));} catch(...) {}
+                try {names->emplace(id,Name(r,Definition(r,"Hero",id),id));(*levels)[id]=Int(r,actor,"lv");} catch(...) {}
             } else if (id==wanted) {
                 if(view)throw std::runtime_error("Ambiguous character");
-                view=Capture(r,actor,id,inventory);
+                view=Capture(r,actor,id,inventory,day,direct?mine:nullptr);
                 if (battle && view) {
                     auto row=Settlement(r,who,actor,id,view->data.at("level").get<int>(),now);
                     if (!row.is_object()) throw std::runtime_error("No current settlement");
@@ -233,8 +258,17 @@ inline void Poll(Context& c,Runtime& r,Object* mine,const std::string& key,
     auto& p=c.ranks;auto& b=p.builds;
     if(!b.open || b.request!=wanted || b.settlement!=battle || epoch!=c.shareEpoch || !SessionReady(c) ||
        c.account!=key || p.owner!=PlayerKey(c,key))return;
-    if(wanted<0) { b.actors=names;b.error=names->empty(); }
-    else if(view && (!b.checking || b.checking->data!=view->data)) {
+    if(b.selectedLevel && wanted>0) {
+        if(!view || view->data.value("level",0)!=b.selectedLevel)view.reset();
+        else {
+            const auto it=view->names.find(wanted);
+            names->emplace(wanted,it==view->names.end()?"#"+std::to_string(wanted):it->second);
+            b.actors=names;
+        }
+    }
+    if(b.verify){ConfirmSelection(c,b,view);return;}
+    if(wanted<0) { b.actors=names;b.actorLevels=levels;b.error=names->empty(); }
+    else if(view && (!b.checking || !SamePreview(*b.checking,*view))) {
         // Selection and equipment must be stable across two scan callbacks.
         if(++b.retries<4) {b.checking=view;return;}
         b.error=true;
@@ -243,5 +277,33 @@ inline void Poll(Context& c,Runtime& r,Object* mine,const std::string& key,
         b.expires=GetTickCount64()+300000;
     }
     b.request=0;b.checking.reset();b.retries=0;
+}
+
+// Short on-demand callback on Update. Keep the daily sampler at its own
+// cadence. Reacquire the live dictionary each time, never pin game objects.
+inline CabbirdStatusV1 CABBIRD_CALL ReadSelection(void* raw,const CabbirdIl2CppApiV2* api) noexcept {
+    auto& c=*static_cast<Context*>(raw);
+    try{
+        if(!api||api->api_version!=2u)return Ok();
+        Runtime r(*api);Object* mine{};
+        const auto key=CurrentPlayer(r,mine);
+        if(!mine||key.empty())return Ok();
+        int wanted{};
+        std::shared_ptr<const skd_rank::RosterIndex> scan;
+        std::uint64_t guid{};
+        {
+            std::scoped_lock lock(c.mutex);
+            auto& b=c.ranks.builds;
+            if(!b.open||!b.request||!SessionReady(c)||key!=c.account||c.ranks.owner!=PlayerKey(c,key))return Ok();
+            wanted=b.request;scan=b.scan;guid=b.petGuid;
+        }
+        std::vector<InventoryItem> slice;
+        if(wanted==-2&&!scan)return Ok(); // The ordinary scan supplies the keys once.
+        if(wanted==-3){
+            if(auto pet=PetLookup(r,mine).Find(guid);pet.pet)slice.push_back(pet);
+        }
+        Poll(c,r,mine,key,slice,true,wanted,scan);
+    }catch(...){}
+    return Ok();
 }
 } // namespace panel_reader

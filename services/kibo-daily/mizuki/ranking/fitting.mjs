@@ -1,3 +1,4 @@
+import {swapView} from './swap-view.mjs';
 import {t,axes,number} from './catalog.mjs';
 import {node,action} from './private-tools.mjs';
 
@@ -52,7 +53,7 @@ export function fitSummary(rules,hero,selected){
 export function gameLink(config,section,id,title){
   const {lang,region}=config;
   const a=node('a','du-btn du-btn-sm du-btn-soft no-styling min-h-9 h-auto whitespace-normal break-words',title);
-  a.href='/atlas?'+new URLSearchParams({book:section,region,lang,edition:config.edition||lang,entry:id,
+  a.href='/atlas?'+new URLSearchParams({book:section,region,lang,edition:['zh-CN','zh-TW','ja-JP','en-US'].includes(config.edition)?config.edition:lang,entry:id,
     ...(section==='gear'?{list:'table'}:{})})+'#entries';
   return a;
 }
@@ -73,7 +74,9 @@ export function field(content,text,tag){
   return pick;
 }
 
-function showChoices(body,config,rules,labels,measured){
+function showChoices(body,config,rules,labels,measured,peer){
+  const planner=node("div","min-w-0");
+  let plan;
   const {lang}=config,tr=s=>t(lang,s),num=v=>number(lang,v);
   const name=id=>labels[id]||'#'+id;
   const attribute=k=>k<6?tr(weaponFields[k]):tr(elements[k-6])+tr('属性伤害增幅|屬性傷害增幅|属性ダメージ増幅');
@@ -190,26 +193,28 @@ function showChoices(body,config,rules,labels,measured){
     const options=choices(rules,Number(actor.value),actual);
     stage=state?.stage||{};factor=state?.factor||{};
     for(const [key,pick] of Object.entries(selectors))fill(pick,options[key],state?.[key]??actual[key]);
+    plan=undefined;
+    swapView({field,gameLink,choices,weaponFields,elements},planner,config,rules,labels,Number(actor.value),measured,peer,state?.plan,p=>plan=p);
     draw();
   };
   actor.onchange=()=>refresh();
   if(!measured)body.addEventListener('click',event=>{
     const link=event.target.closest?.('a[href^="/atlas?"]');
     if(!link||event.button||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
-    const publicFitting={version:rules.revision,lang,region:config.region,hero:Number(actor.value),stage,factor};
+    const publicFitting={version:rules.revision,lang,region:config.region,hero:Number(actor.value),stage,factor,plan};
     for(const [key,pick] of Object.entries(selectors))publicFitting[key]=Number(pick.value);
     try{history.replaceState({...history.state,publicFitting},'');}catch{}
   },true);
   for(const pick of Object.values(selectors))pick.onchange=draw;
   const intro=tr('试搭只对照图鉴参数。灵子档位手动选择，增益生效与覆盖时间以实战为准。|試搭只對照圖鑑參數。靈子檔位手動選擇，增益生效與覆蓋時間以實戰為準。|図鑑の値で比較します。霊子の段階は手動選択です。発動と持続は実戦で確認してください。');
   const foot=tr('资料 |資料 |参照 ')+['Ennead','Wiki',rules.revision].join(' · ');
-  body.replaceChildren(node('p','text-sm',intro),group,feedback,list,reset,node('p','text-xs',foot));
+  body.replaceChildren(node('p','text-sm',intro),group,feedback,planner,list,reset,node('p','text-xs',foot));
   refresh(prior?.hero===Number(actor.value)?prior:null);
 }
 
 // Anonymous reference files are shared by public guides and private
 // loadouts. No owned item, chosen character or test is sent with a GET.
-export function fitting(parent,config,snapshot){
+export function fitting(parent,config,snapshot,peer){
   const tr=s=>t(config.lang,s);
   const details=node('details','not-prose du-collapse du-collapse-arrow bg-brand-soft my-3 scroll-mt-28');
   details.dataset.fit='';
@@ -217,7 +222,7 @@ export function fitting(parent,config,snapshot){
   const body=node('div','du-collapse-content min-w-0 space-y-3');
   details.append(node('summary','du-collapse-title cursor-pointer font-semibold',title),body);
   parent.append(details);
-  if(!snapshot&&history.state?.publicFitting)details.open=true;
+  if(!snapshot&&(history.state?.publicFitting||location.hash==='#try-build'))details.open=true;
   let busy=false,done=false;
   const load=async()=>{
     if(busy||done||!details.open)return;
@@ -227,7 +232,7 @@ export function fitting(parent,config,snapshot){
       const get=file=>fetch('/game/'+file+'.json',{credentials:'omit'}).then(r=>{if(!r.ok)throw new Error();return r.json();});
       const [facts,labels]=await Promise.all([get('rulebook'),config.labels||get('names-'+config.lang)]);
       if(!details.isConnected)return;
-      showChoices(body,config,facts,labels,snapshot);done=true;
+      showChoices(body,config,facts,labels,snapshot,peer);done=true;
     }catch{
       body.replaceChildren(action(tr('读取资料失败，重试|讀取資料失敗，重試|読み込みを再試行'),load));
     }finally{busy=false;body.ariaBusy='false';}

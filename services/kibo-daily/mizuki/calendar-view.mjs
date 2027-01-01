@@ -55,8 +55,10 @@ function poolFirsts($,host,e,calendar,title,lang,words){
     const jump=(text,path,params,hash)=>$('<a></a>').attr('href',path+'?'+new URLSearchParams({
       region:calendar.region,lang,...params})+hash).text(text);
     links.append(jump(words('角色图鉴','角色圖鑑','キャラ図鑑'),'/atlas',{edition:lang,book:'hero',entry:row.reward},'#entries'),
-      jump(words('公开面板 ','公開面板 ','公開データ ')+people(row.profiles),'/rank',{group:'E',hero:row.reward},'#boards'),
-      jump(words('我的配装','我的配裝','自分の装備'),'/rank',{group:'E'},'#mine'));
+      jump(words('参与面板对照 ','參與面板對照 ','比較に参加 ')+people(row.profiles),'/rank',{group:'E',hero:row.reward},'#boards'),
+      jump(words('同角色公开作品','同角色公開作品','同キャラの公開記録'),'/rank',{group:'E',hero:row.reward},'#showcase'),
+      jump(words('模拟配装','模擬配裝','装備シミュレーション'),'/rank',{group:'E',hero:row.reward},'#try-build'),
+      jump(words('我的配装','我的配裝','自分の装備'),'/rank',{group:'E',hero:row.reward},'#mine'));
     copy.append(links);
     detail(words('面板按本服该角色独立统计，来源不限本池。','面板按本服該角色獨立統計，來源不限本池。','公開データは同サーバーの全入手経路のものです。'));
   }
@@ -194,6 +196,11 @@ export function poolContent($, root, calendar, lang, home=false) {
     content.append(item);
     if(e.target) content.append($('<span></span>').text(' · '+e.target));
     content.append($('<small class="block"></small>').text(period(e)));
+    if(e.targets&&!home&&e.market===calendar.region){
+      const four=e.targets.group.map(id=>calendar.rewardNames?.[id]);
+      if(four.length&&four.every(Boolean))content.append($('<small class="block"></small>').text(
+        words('四星提升 · ','四星提升 · ','★4 ピックアップ · ')+four.join('、')));
+    }
     if(availability(e))content.append($('<div class="text-sm"></div>').text(availability(e)));
     content.append($('<small class="block"></small>').text(e.sources.join(' · ')));
     row.append(content);

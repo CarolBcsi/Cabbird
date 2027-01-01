@@ -269,6 +269,11 @@ sharp('public/game/chiyo.jpg').resize({width:1920, withoutEnlargement:true})
     clean,m=re.subn(r'<noscript\s*><iframe\s+src="https://www\.googletagmanager\.com/[^"]+"[^>]*></iframe></noscript\s*>','',clean)
     if (n,m)!=(1,1): raise ValueError('Recheck upstream analytics integration')
     clean=clean.replace('import AnalyticsScripts from "./partials/AnalyticsScripts.astro";','')
+    # Bootstrap Mizuki's palette before HeadTags reads the saved preference.
+    # With scripting disabled, active tabs still use the configured hue.
+    hue='configHue,\n\t\t\t\t"page-width":'
+    if clean.count(hue)!=1: raise ValueError('Recheck Mizuki global theme variables')
+    clean=clean.replace(hue,'hue: configHue,\n\t\t\t\t'+hue)
     # Keep Mizuki's Zen Maru and its built-in system CJK fallback. Do not
     # send the secondary 4.9 MB face (no standalone web licence in the pin).
     clean=clean.replace('{customFontsEnabled && <Font cssVariable="--font-cjk" />}','')

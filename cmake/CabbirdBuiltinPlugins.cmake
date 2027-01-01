@@ -493,10 +493,10 @@ cabbird_add_plugin(PerformanceTuning
 # Only one owner may register each set of callbacks and shortcuts.
 cabbird_add_plugin(SpecialKiboDaily
     SOURCES plugins/SpecialKiboDaily/plugin.cpp plugins/SpecialKiboDaily/calendar_data.hpp
-        plugins/SpecialKiboDaily/map_page.hpp plugins/SpecialKiboMarkers/marker_module.cpp
-        plugins/SpecialKiboMarkers/marker_module.hpp plugins/SpecialKiboMarkers/marker_controls.hpp
-        plugins/SpecialKiboMarkers/map_scan.cpp plugins/SpecialKiboMarkers/map_scan.hpp
-        plugins/SpecialKiboMarkers/map_teleport.hpp plugins/SpecialKiboMarkers/map_overlay.hpp
+        plugins/SpecialKiboDaily/map_page.hpp plugins/common/include/cabbird/kibo_markers/marker_module.cpp
+        plugins/common/include/cabbird/kibo_markers/marker_module.hpp plugins/common/include/cabbird/kibo_markers/marker_controls.hpp
+        plugins/common/include/cabbird/kibo_markers/map_scan.cpp plugins/common/include/cabbird/kibo_markers/map_scan.hpp
+        plugins/common/include/cabbird/kibo_markers/map_teleport.hpp plugins/common/include/cabbird/kibo_markers/map_overlay.hpp
         plugins/SpecialKiboDaily/observations.hpp plugins/SpecialKiboDaily/wild_identity.hpp
         plugins/SpecialKiboDaily/wild_survey.hpp plugins/SpecialKiboDaily/community.hpp
         plugins/SpecialKiboDaily/hatch_receipts.hpp plugins/SpecialKiboDaily/hatch_ui.hpp
@@ -519,13 +519,13 @@ cabbird_add_plugin(SpecialKiboDaily
         plugins/SpecialKiboDaily/rank_observation.hpp plugins/SpecialKiboDaily/rank_proof.hpp plugins/SpecialKiboDaily/rank_profile.hpp
         plugins/SpecialKiboDaily/rank_ui.hpp plugins/SpecialKiboDaily/rank_labels.hpp plugins/SpecialKiboDaily/rank_art.hpp
         plugins/SpecialKiboDaily/panel_battle.hpp plugins/SpecialKiboDaily/panel_reader.hpp
-        plugins/SpecialKiboDaily/panel_ui.hpp plugins/SpecialKiboDaily/base64.hpp
+        plugins/SpecialKiboDaily/panel_ui.hpp plugins/common/include/cabbird/notify/base64.hpp
         plugins/SpecialKiboDaily/rank_worker.hpp
         plugins/SpecialKiboDaily/push.hpp plugins/SpecialKiboDaily/push_ui.hpp
-        plugins/SpecialKiboDaily/push_smtp.hpp plugins/SpecialKiboDaily/push_http.hpp
+        plugins/common/include/cabbird/notify/smtp.hpp plugins/common/include/cabbird/notify/http_push.hpp
     MANIFEST plugins/SpecialKiboDaily/manifest.json
     PACKAGE_NAME SpecialKiboDaily)
-target_include_directories(SpecialKiboDaily PRIVATE plugins/common/include plugins/SpecialKiboMarkers)
+target_include_directories(SpecialKiboDaily PRIVATE plugins/common/include)
 target_link_libraries(SpecialKiboDaily PRIVATE nlohmann_json::nlohmann_json cabbird_miniz winhttp ws2_32 secur32 crypt32 bcrypt gdiplus user32 ole32)
 # Public site only. Sharing defaults on for new profiles and can be disabled in Community.
 # Distributors may explicitly set the cache entry to "" for an offline build.

@@ -25,6 +25,19 @@ export function dateRange(code,cohort,days) {
   return {start:new Date(stamp-86400000*(days-1)).toISOString().slice(0,10),end,days,suffix:cohort.slice(10)};
 }
 
+export function transition(previous,item,currentReceipts){
+  if(!previous||previous.cohort!==item.cohort||previous.code!==item.code)return null;
+  if(previous.rule!==item.rule)return {reset:true};
+  const changed=previous.summary.value!==item.summary.value;
+  const marker=previous.receipts;
+  const added=!!(marker&&currentReceipts&&currentReceipts.accepted>marker.accepted);
+  const revised=!!(marker&&currentReceipts&&currentReceipts.edits>marker.edits);
+  const participants=item.n-previous.n;
+  const move=movement(previous,item);
+  if(!changed&&!move&&!participants&&!added&&!revised)return null;
+  return {changed,participants,added,revised,move};
+}
+
 export function movement(previous,item){
   if(!previous||previous.rule!==item.rule||previous.cohort!==item.cohort||previous.code!==item.code||
      !Number.isInteger(previous.rank)||!Number.isInteger(item.rank)||previous.n<2||item.n<2||previous.rank===item.rank)return null;

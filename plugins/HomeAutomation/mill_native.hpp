@@ -11,6 +11,7 @@
 #include "cabbird/plugin_support/home_names.hpp"
 #include "../shared/production_order.hpp"
 #include "task_schedule.hpp"
+#include "production_policy.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -59,6 +60,7 @@ struct TickResult {
     Outcome outcome{};
     int collected{}, confirmedCrop{}, confirmedUnits{}, refusedCrop{}, sentCrop{}, sentUnits{};
     home_schedule::Wake wake;
+    bool missingStock{};
 };
 
 constexpr auto World = "Lens.Gameplay.Modules.Azur.AzurWorld";
@@ -132,8 +134,14 @@ struct Queue {
 };
 
 inline std::vector<Object*> QueueItems(Runtime& r, Object* build) {
-    return r.Items(r.Read<Object*>(build, "products",
-        "System.Collections.Generic.List<Lens.Gameplay.UI.Home.HomeBuildProductData>"), 256);
+    auto* products = r.Read<Object*>(build, "products",
+        "System.Collections.Generic.List<Lens.Gameplay.UI.Home.HomeBuildProductData>");
+    // Items(nullptr) is empty. A missing list cannot prove there is a free slot.
+    native::Require(products != nullptr, "Home production queue is unavailable");
+    auto entries = r.Items(products, 256);
+    native::Require(std::find(entries.begin(), entries.end(), nullptr) == entries.end(),
+                    "Home production queue is incomplete");
+    return entries;
 }
 
 inline std::vector<ProductionEntry> ProductionQueue(Runtime& r, Object* build) {
@@ -148,9 +156,13 @@ inline Queue Progress(Runtime& r, Object* build, double now) {
     int waiting{};
     for (auto* product : QueueItems(r, build)) {
         ++q.count;
-        const auto total = static_cast<int>(r.Read<std::uint32_t>(product, "totalCount", "System.UInt32"));
+        const auto remaining = r.Read<std::uint32_t>(product, "totalCount", "System.UInt32");
+        const auto finished = r.Read<std::uint32_t>(product, "finishCount", "System.UInt32");
+        native::Require(remaining <= static_cast<unsigned>(INT32_MAX - q.left) &&
+                        finished <= static_cast<unsigned>(INT32_MAX - q.done), "Invalid home production counts");
+        const auto total = static_cast<int>(remaining);
         q.left += total;
-        q.done += static_cast<int>(r.Read<std::uint32_t>(product, "finishCount", "System.UInt32"));
+        q.done += static_cast<int>(finished);
         const double end = r.Read<std::uint32_t>(product, "totalFinishTime", "System.UInt32");
         if (total > 0 && end > 0) {
             finish = std::max(finish, end);
@@ -162,6 +174,12 @@ inline Queue Progress(Runtime& r, Object* build, double now) {
     }
     if (finish > 0) q.seconds = std::max(0.0, finish - now) + waiting * std::max(unit, 0.0);
     return q;
+}
+
+inline home_production::Capacity CapacityFor(Runtime& r, const Building& site, int max, double now, bool balance) {
+    if (!balance) return {site.id, static_cast<int>(QueueItems(r, site.data).size()), max};
+    const auto queue = Progress(r, site.data, now);
+    return {site.id, queue.count, max, queue.left};
 }
 
 class State {
@@ -259,7 +277,7 @@ public:
 
     // jobs are handled in order. confirmWait: seconds an order may take before it counts as refused.
     TickResult Tick(Runtime& r, const Layout& layout, const std::vector<Job>& jobs, int reserve, bool collect,
-                    double confirmWait) {
+                    double confirmWait, bool balance = false) {
         TickResult result;
         if (byCrop_.empty()) Recipes(r, layout);
         const auto mills = Mills(r, layout);
@@ -291,10 +309,12 @@ public:
             }
         }
         if (collect) result.collected = Collect(r, module, mills, now, confirmWait);
-        const Building* target{};
-        for (const auto& mill : mills)
-            if (static_cast<int>(QueueItems(r, mill.data).size()) < MaxQueue(r, module, mill.id)) { target = &mill; break; }
-        if (!target) {
+        std::vector<home_production::Capacity> sites;
+        for (const auto& mill : mills) {
+            auto& site = sites.emplace_back(CapacityFor(r, mill, MaxQueue(r, module, mill.id), now, balance));
+            if (!balance && site.queued < site.max) break;
+        }
+        if (std::none_of(sites.begin(), sites.end(), [](const auto& site) { return site.queued < site.max; })) {
             result.outcome = Outcome::Full;
             result.wake = NextWake(r, mills, now, collect, result.collected > 0, confirmWait);
             return result;
@@ -303,15 +323,27 @@ public:
             const auto entry = byCrop_.find(job.crop);
             if (entry == byCrop_.end() || entry->second.locked || failed_.contains(job.crop) || job.units == 0) continue;
             const auto stock = Have(r, bag, job.crop);
-            int units = entry->second.per > 0 ? (stock - std::max(0, reserve)) / entry->second.per : 0;
+            if (stock < 0 || entry->second.per <= 0) continue;
+            int units = (stock - std::max(0, reserve)) / entry->second.per;
+            if (units <= 0) {
+                result.missingStock = true;
+                continue;
+            }
+            if (job.units > 0) units = std::min(units, job.units);
+            const auto pick = home_production::Choose(sites, units, [](int) { return true; }, {balance});
+            if (!pick.units) continue;
+            const auto* target = &mills[pick.index];
             std::int32_t product = entry->second.product;
             const auto limit = r.Value<std::int32_t>(Call(r, module, "GetMaxCanProductNum", "System.Int32", {"System.Int32"}, {&product}));
-            units = std::min(units, limit > 0 ? limit : Int(r, Row(r, "TDProducts", product), "get_numberLimit"));
-            if (job.units > 0) units = std::min(units, job.units);
+            units = std::min(pick.units, limit > 0 ? limit : Int(r, Row(r, "TDProducts", product), "get_numberLimit"));
             if (units <= 0) continue;
             auto slot = TryProductionSlot(target->guid, confirmWait);
             if (!slot) { result.outcome = Outcome::Wait; return result; }
             auto queued = ProductionQueue(r, target->data);
+            if (queued.size() != static_cast<std::size_t>(sites[pick.index].queued)) {
+                result.outcome = Outcome::Wait;
+                return result;
+            }
             Cook(r, module, target->guid, static_cast<std::uint32_t>(entry->second.recipe), static_cast<std::uint32_t>(units),
                 static_cast<std::uint32_t>(job.crop), static_cast<std::uint32_t>(entry->second.per));
             pending_ = Pending{job.crop, units, product, target->guid, std::move(queued), Clock::now(), std::move(slot)};

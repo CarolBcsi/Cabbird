@@ -180,6 +180,7 @@ struct OrderResult {
     Outcome outcome{};
     int confirmedKey{}, confirmedUnits{}, refusedKey{}, collected{};
     home_schedule::Wake wake;
+    bool missingStock{};
 };
 
 inline std::vector<int> Numbers(const std::string& text, char separator) {
@@ -836,7 +837,7 @@ public:
     template<class Allowed>
     OrderResult Tick(Runtime& r, const std::vector<Building>& buildings, const std::vector<std::pair<Order, int>>& orders,
                      Allowed&& allowed, bool cook, bool collect, double confirmWait,
-                     const std::set<std::uint32_t>& excludedFromCollect = {}) {
+                     const std::set<std::uint32_t>& excludedFromCollect = {}, home_production::Policy policy = {}) {
         OrderResult result;
         if (buildings.empty()) { result.outcome = Outcome::NoSite; return result; }
         auto* module = Products(r, Store(r));
@@ -866,11 +867,13 @@ public:
             }
         }
         if (collect) result.collected = Collect(r, module, buildings, now, confirmWait, excludedFromCollect);
-        std::vector<int> queued;
+        std::vector<home_production::Capacity> sites;
+        sites.reserve(buildings.size());
         bool room{};
         for (const auto& building : buildings) {
-            queued.push_back(static_cast<int>(QueueItems(r, building.data).size()));
-            room = room || queued.back() < MaxQueue(r, module, building.id);
+            const auto max = MaxQueue(r, module, building.id);
+            const auto& site = sites.emplace_back(mill::CapacityFor(r, building, max, now, policy.balance));
+            room = room || site.queued < site.max;
         }
         // Full: every queue is taken, orders wait. Idle: a queue is free but no order can go now.
         if (!room) {
@@ -879,25 +882,43 @@ public:
             return result;
         }
         for (const auto& [order, wanted] : orders) {
-            if (wanted <= 0 || refused_.contains(order.key) || order.items.empty()) continue;
+            if (wanted <= 0 || refused_.contains(order.key) || order.items.empty() || order.items.size() != order.per.size())
+                continue;
             int units = wanted;
-            for (std::size_t i{}; i < order.items.size(); ++i)
-                units = std::min(units, order.per[i] > 0 ? Count(r, order.items[i]) / order.per[i] : 0);
+            // A custom cooking choice can put the same item in two ingredient groups.
+            // Keep the original rows for the game, count that stock only once.
+            std::map<int, std::int64_t> needed;
+            for (std::size_t i{}; i < order.items.size(); ++i) {
+                if (order.items[i] <= 0 || order.per[i] <= 0) { units = -1; break; }
+                needed[order.items[i]] += order.per[i];
+            }
+            if (units < 0) continue;
+            for (const auto& [item, amount] : needed) {
+                const auto have = Count(r, item);
+                if (have < 0 || amount > INT32_MAX) { units = -1; break; }
+                units = std::min(units, have / static_cast<int>(amount));
+            }
+            if (units < 0) continue;
+            const auto pick = home_production::Choose(sites, std::max(1, units),
+                [&](int id) { return allowed(id, order.recipe); }, policy);
+            if (!pick.units) continue;
+            if (!units) { result.missingStock = true; continue; }
             std::int32_t product = order.product;
             const auto limit = r.Value<std::int32_t>(Call(r, module, "GetMaxCanProductNum", "System.Int32", {"System.Int32"}, {&product}));
-            units = std::min(units, limit > 0 ? limit : Int(r, Row(r, "TDProducts", product), "get_numberLimit"));
+            units = std::min(pick.units, limit > 0 ? limit : Int(r, Row(r, "TDProducts", product), "get_numberLimit"));
             if (units <= 0) continue;
-            for (std::size_t i{}; i < buildings.size(); ++i) {
-                const auto& building = buildings[i];
-                if (queued[i] >= MaxQueue(r, module, building.id) || !allowed(building.id, order.recipe)) continue;
-                auto slot = mill::TryProductionSlot(building.guid, confirmWait);
-                if (!slot) { result.outcome = Outcome::Wait; return result; }
-                auto before = mill::ProductionQueue(r, building.data);
-                Send(r, module, cook, building.guid, order, units);
-                pending_ = Pending{order.key, units, order.product, building.guid, std::move(before), Clock::now(), std::move(slot)};
-                result.outcome = Outcome::Sent;
+            const auto& building = buildings[pick.index];
+            auto slot = mill::TryProductionSlot(building.guid, confirmWait);
+            if (!slot) { result.outcome = Outcome::Wait; return result; }
+            auto before = mill::ProductionQueue(r, building.data);
+            if (before.size() != static_cast<std::size_t>(sites[pick.index].queued)) {
+                result.outcome = Outcome::Wait;
                 return result;
             }
+            Send(r, module, cook, building.guid, order, units);
+            pending_ = Pending{order.key, units, order.product, building.guid, std::move(before), Clock::now(), std::move(slot)};
+            result.outcome = Outcome::Sent;
+            return result;
         }
         result.outcome = Outcome::Idle;
         result.wake = NextWake(r, buildings, now, collect, result.collected > 0, confirmWait, excludedFromCollect);
@@ -1031,7 +1052,7 @@ inline std::vector<Material> CookMaterials(Runtime& r, const CookRecipe& recipe,
     for (auto* entry : r.Items(Call(r, module, "GetDefaultGradeMaterials",
              "System.Collections.Generic.List<Lens.Gameplay.UI.Home.ProductMaterialData>",
              {"System.Int32", "System.Int32"}, {&id, &grade}), 64)) {
-        if (!entry) continue;
+        if (!entry) return {};
         int item = r.Read<std::int32_t>(entry, "ItemId", "System.Int32");
         const int per = r.Read<std::int32_t>(entry, "ItemNum", "System.Int32");
         for (const auto& group : recipe.groups) {
@@ -1053,7 +1074,7 @@ struct CookSelection {
 };
 
 inline CookSelection SelectCook(Runtime& r, const CookRecipe& recipe, int quality,
-                                const std::map<int, int>& overrides, bool anyQuality) {
+                              const std::map<int, int>& overrides, bool anyQuality, bool keepShortage = false) {
     const auto read = [&](int grade) {
         CookSelection selected;
         selected.product = recipe.outputs[grade - 1];
@@ -1079,15 +1100,17 @@ inline CookSelection SelectCook(Runtime& r, const CookRecipe& recipe, int qualit
         return selected;
     };
     if (!anyQuality) return read(quality);
-    CookSelection best;
+    CookSelection best, shortage;
     for (int grade = 5; grade >= 1; --grade) {
         auto selected = read(grade);
+        if (keepShortage && !shortage.product && selected.product && !selected.materials.empty() && !selected.possible)
+            shortage = selected;
         if (selected.possible > 0 && selected.quality > best.quality) {
             if (overrides.empty()) return selected;
             best = std::move(selected);
         }
     }
-    return best;
+    return best.product ? best : shortage;
 }
 
 // Every product a production building can order. The workbench and the studio keep their goods

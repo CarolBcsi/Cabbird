@@ -1,6 +1,7 @@
 import {check,integer} from './receipts.mjs';
 import {nextDay,grouped,total,outcome,rateResult,earlyChance} from './measure.mjs';
 import {checkedRule,achieved,campaign} from './chances.mjs';
+import {targetSummary} from '../pool-members.mjs';
 import {poolWindow} from '../pools.mjs';
 
 // The anonymous protocol already groups equal outcomes by server hour.
@@ -125,10 +126,18 @@ export function drawBoards(records,region,calendar,lastClosed,rules={}) {
     const top={type,pool,n,gold,up,known,cycles,spent,occurrence:event?.occurrence,from:group[0].day,to:group.at(-1).day,
       status:!event?'schedule':pulls!==n?'rarity':!gold?'waiting':first?'verified':'partial'};
     if(first&&event)Object.assign(top,first);
+    // Summaries can prove item totals without proving the first draw,
+    // ownership before this pool or the positions of individual results.
+    if(five.length)top.received=[...grouped(five,r=>r[1])].map(([id,set])=>({
+      id,n:total(set.map(r=>r[5])),book:rules.heroes?.[id]?'hero':
+        rules.gear?.[id]||rules.weapons?.[id]?'gear':rules.souls?.[id]?'anima':undefined
+    }));
     overview.push(top);
     if(!event||pulls!==n)continue;
     const scope=[type,pool,event.occurrence];
     const rule=rules[event.version]||checkedRule(event,calendar);
+    const targets=targetSummary(event,rewards,rule);
+    if(targets)Object.assign(top,{targets,starts:event.start,ends:event.through});
     const campaignStart=Date.UTC(2026,10,26);
     const season=campaignStart+Math.floor((Date.parse(event.start.slice(0,10))-campaignStart)/(90*86400000))*(90*86400000);
     const line=campaigns.get(season)||[];

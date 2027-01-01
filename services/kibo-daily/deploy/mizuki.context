@@ -1,4 +1,5 @@
 !deploy/managed.cpp
+!deploy/panel-model.cpp
 !mizuki/
 mizuki/*
 !mizuki/package.json

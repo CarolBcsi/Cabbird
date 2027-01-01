@@ -1,7 +1,8 @@
-import {fitting} from './fitting.mjs';
+import {fitting,gameLink} from './fitting.mjs';
+import {aptitudes} from './pet-view.mjs';
 import {link000} from '../vendor/skiper/links.mjs';
-import {node,action} from './private-tools.mjs';
-import {statLabel,displayStat,changeText,t,regionText,number,encounterName,encounterLink} from './catalog.mjs';
+import {node,action,section} from './private-tools.mjs';
+import {statLabel,displayStat,changeText,t,regionText,number,encounterName,encounterLink,formName,jobName} from './catalog.mjs';
 
 const positions=['武器|武器|武器','上装|上裝|上着','下装|下裝|ボトム','头饰|頭飾|頭飾り','腕饰|腕飾|腕飾り'];
 const fields={soul:'灵子|靈子|霊子',pet:'奇波搭档|奇波搭檔|パートナー',level:'等级|等級|レベル',
@@ -20,7 +21,8 @@ function picture(id,style) {
   return img;
 }
 function namedLink(data,book,id,label) {
-  const link=node('a',link000+' no-styling w-fit max-w-full text-foreground font-medium break-words',label||name(data,id));
+  const link=node('a',link000+' no-styling w-fit max-w-full text-foreground font-medium break-words');
+  link.append(label||name(data,id));
   link.href='/atlas?'+new URLSearchParams({region:data.region,lang:data.lang,edition:data.lang,book,entry:id,...(book==='gear'?{list:'table'}:{})})+'#entries';
   return link;
 }
@@ -30,8 +32,13 @@ const valueOf=(data,key,current)=>{
   if(current===null)return tr(missing);
   if(key==='pet')return current?name(data,current):tr(vacant);
   if(key==='skills')return current.length?current.map(([id,lv])=>name(data,id)+' Lv.'+lv).join(' · '):tr(missing);
-  if(Array.isArray(current))return current.length?name(data,current[0])+'  Lv.'+current[1]+'  '+current[2]+'★'+
-    (current.length===4?' · '+tr('品质 |品質 |品質 ')+current[3]:''):tr(vacant);
+  if(Array.isArray(current)){
+    if(!current.length)return tr(vacant);
+    const value=document.createDocumentFragment();
+    value.append(name(data,current[0])+'  Lv.'+current[1]+'  '+current[2]+'★');
+    if(current.length===4)value.append(' ',node('span','whitespace-nowrap','· '+tr('品质 |品質 |品質 ')+current[3]));
+    return value;
+  }
   return String(current);
 };
 const datum=(p,key)=>key.startsWith('gear')?p.gear[Number(key.slice(4))]:p[key];
@@ -52,7 +59,10 @@ function equipment(data,p,shared) {
     const value=valueOf(data,key,obj);
     const book=key==='soul'?'anima':key==='pet'?'kibo':'gear';
     if(!shared&&id&&book)body.append(namedLink(data,book,id,value));
-    else body.append(node('div','text-base',value));
+    else{
+      const text=node('div','text-base');
+      text.append(value);body.append(text);
+    }
     if(id)part.append(avatar);
     part.append(body);
     list.append(part);
@@ -124,7 +134,54 @@ function recommendations(data,p,guide) {
   return details;
 }
 
-function loadout(data,row,shared=false) {
+const linked=p=>p?.pet&&p.companion?.species===p.pet?p.companion:null;
+
+function partnerDetails(frame,data,pet,shared) {
+  const {lang}=data,tr=s=>t(lang,s);
+  const heading=[tr(fields.pet),name(data,pet.species),formName(lang,pet.form),'Lv.'+pet.level].join(' · ');
+  const content=shared?node('div','min-w-0 space-y-2 break-words'):section(frame,heading).body;
+  content.dataset.buildCompanion='';
+  if(shared){
+    content.append(node('h3','du-card-title flex-wrap gap-2',heading));
+    frame.append(content);
+  }else{
+    content.append(node('p','text-sm',pet.day+' · v'+pet.patch+' · '+tr(
+      '随角色保存，仅本人可见。|隨角色儲存，僅本人可見。|キャラと一緒に保存した本人専用の記録です。')));
+  }
+  aptitudes(content,lang,pet);
+  const work=pet.work.map(([job,grade])=>jobName(lang,job)+' '+number(lang,grade));
+  content.append(node('p','text-sm',tr('工种资质|工種資質|作業適性')+' · '+(work.join('、')||tr(missing))));
+  const rainbow=pet.factor>0?name(data,pet.factor):tr(pet.factor===0?'无|無|なし':missing);
+  content.append(node('p','text-sm',tr('彩色词条|彩色詞條|虹特性')+' · '+rainbow));
+  const link=(book,id,label)=>{
+    const a=gameLink(data,book,id,label);
+    a.target='_blank';a.rel='noopener noreferrer';return a;
+  };
+  for(const [title,book,ids] of [['因子|因子|因子','factor',pet.genes],['家园天赋|家園天賦|ホーム特性','talent',pet.traits]]){
+    const names=ids.map(id=>name(data,id));
+    const labels=names.map((text,i)=>names.indexOf(text)===names.lastIndexOf(text)?text:text+' #'+ids[i]);
+    if(!ids.length||shared){
+      const values=labels.join('、')||tr('无记录|無紀錄|記録なし');
+      content.append(node('p','text-sm break-words',tr(title)+' · '+values));
+    }else{
+      const links=node('div','flex flex-wrap gap-2');
+      ids.forEach((id,i)=>links.append(link(book,id,labels[i])));
+      content.append(node('h4','font-semibold',tr(title)),links);
+    }
+  }
+  if(!shared){
+    const actions=node('div','flex flex-wrap gap-2');
+    const find=action(tr('查看我的同种记录|查看我的同種紀錄|自分の同種記録を見る'),()=>{
+      const review=frame.closest('[data-panels]')?.querySelector('[data-pet-review]');
+      review?.dispatchEvent(new CustomEvent('review-species',{detail:pet.species}));
+    });
+    find.dataset.buildSpecies='';
+    actions.append(link('kibo',pet.species,tr('奇波图鉴|奇波圖鑑|キボ図鑑')),find);
+    content.append(actions);
+  }
+}
+
+function loadout(data,row,shared=false,includePartner=false) {
   const tr=s=>t(data.lang,s),{snapshot:p,guide}=row;
   const panel=node('article','du-card bg-card w-full min-w-0');
   panel.dataset.buildCard=String(row.slot);
@@ -144,6 +201,7 @@ function loadout(data,row,shared=false) {
   right.append(node('h3','du-card-title',tr('当前装备|目前裝備|装備中')),equipment(data,p,shared));
   profile.append(left,right);
   frame.append(summary,profile);
+  if(linked(p)&&(!shared||includePartner))partnerDetails(frame,data,p.companion,shared);
   if(p.battle){
     const b=p.battle;
     const breakdown=node('ul','du-list');
@@ -175,6 +233,14 @@ function loadout(data,row,shared=false) {
     item('造成伤害|造成傷害|与ダメージ',number(data.lang,b.damage));
     item('结算治疗量|結算治療量|リザルト回復量',number(data.lang,b.healing));
     frame.append(node('p','text-sm',tr('仅本次结算，不含队友或奇波。治疗量可能含溢出，不参与排名。|僅本次結算，不含隊友或奇波。治療量可能含溢出，不參與排名。|今回の記録のみ。仲間とキボを除きます。回復量には過剰回復が含まれる場合があり、順位対象外です。')));
+    if(!shared&&row.typical){
+      const {n,best,median}=row.typical;
+      item('本人最佳伤害|本人最佳傷害|自己最高ダメージ',number(data.lang,best));
+      item('同条件结算 · 去重|同條件結算 · 去重|同条件の記録・重複除外',String(n));
+      item('典型伤害 · 中位数|典型傷害 · 中位數|通常の目安・中央値',median===null?
+        tr('至少需要 3 份|至少需要 3 份|3件から表示'):number(data.lang,median));
+      frame.append(node('p','text-sm',tr('仅本人可见。此位置最近 31 份同条件全程结算，伤害与治疗都相同只留一份。榜单只取当前选定记录。|僅本人可見。此位置最近 31 份同條件全程結算，傷害與治療都相同只留一份。榜單只取目前選定記錄。|本人のみ。同じ枠の同条件の全体記録を直近31件まで保持。ダメージと回復量が両方同じ場合は1件として扱い、順位には選択中の記録のみ使用します。')));
+    }
     if(b.scope||!b.enemy)frame.append(node('p','text-sm',tr('此记录缺少全程数据或固定首领，仅供复盘。|此記錄缺少全程資料或固定首領，僅供復盤。|全体記録または固定ボスを確認できないため振り返り専用です。')));
   }
   if(p.skills.length){
@@ -187,7 +253,7 @@ function loadout(data,row,shared=false) {
     }
     frame.append(node('h3','du-card-title',tr(fields.skills)),entries);
   }
-  if(shared)frame.append(node('div','du-divider my-1',tr('蓝源日报 · 面板实测|藍源日報 · 面板實測|ブルー日報 · 実測')));
+  if(shared)frame.append(node('div','du-divider my-1',tr('蓝源日报 · 面板实测|藍源日報 · 面板實測|藍源日報 · 実測')));
   panel.append(frame);
   return panel;
 }
@@ -221,8 +287,9 @@ function comparison(data,panels) {
   const items=node('ul','du-list');
   for(const key of changes){
     const item=node('li','du-list-row min-w-0 items-center px-0');
-    item.append(node('div','font-semibold',title(tr,key)),node('div','du-list-col-grow col-span-2 break-words',
-      valueOf(data,key,datum(a,key))+' → '+valueOf(data,key,datum(b,key))));
+    const values=node('div','du-list-col-grow col-span-2 break-words');
+    values.append(valueOf(data,key,datum(a,key)),' → ',valueOf(data,key,datum(b,key)));
+    item.append(node('div','font-semibold',title(tr,key)),values);
     items.append(item);
   }
   if(changes.length)frame.append(items);
@@ -240,7 +307,7 @@ function comparison(data,panels) {
     }
     frame.append(stats);
   }else frame.append(node('p','text-sm',tr('未读到双方共有的常驻属性。|未讀到雙方共有的常駐屬性。|共通のステータスが取得できませんでした。')));
-  frame.append(node('div','du-divider my-1','蓝源日报 · '+regionText(data.lang,data.region)+' · v'+a.patch));
+  frame.append(node('div','du-divider my-1',tr('蓝源日报|藍源日報|藍源日報')+' · '+regionText(data.lang,data.region)+' · v'+a.patch));
   return box;
 }
 
@@ -261,17 +328,28 @@ export function buildView(mount,data,panels,save) {
       el.setAttribute('aria-pressed',String(selected));
     }
     const row=panels.saved.find(r=>r.slot===index);
-    const draw=shared=>row?loadout(data,row,shared):comparison(data,panels);
+    let include;
+    const draw=shared=>row?loadout(data,row,shared,include?.checked):comparison(data,panels);
     const card=draw(false);
     preview.replaceChildren(card);
     const controls=node('div','flex items-center flex-wrap gap-2 my-3');
     const alert=node('p','text-sm');alert.setAttribute('role','status');
+    if(linked(row?.snapshot)){
+      const label=node('label','du-label flex w-full items-center whitespace-normal gap-2 min-h-11');
+      include=node('input','du-checkbox du-checkbox-sm shrink-0');
+      include.type='checkbox';include.autocomplete='off';include.dataset.buildIncludeCompanion='';
+      label.append(include,node('span','min-w-0 break-words',tr(
+        '本次保存包含奇波搭档明细|本次儲存包含奇波搭檔明細|今回の保存にパートナーの詳細を含める')));
+      controls.append(label);
+    }
     if(row||panels.comparison.diff)for(const ext of ['png','html']){
       const button=action(tr('保存面板 |儲存面板 |パネル保存 ')+ext.toUpperCase(),async()=>{
-        for(const b of controls.children)b.disabled=true;
+        const buttons=controls.querySelectorAll('button,input');
+        for(const b of buttons)b.disabled=true;
         // Keep the export in the same theme and width. The offline copy
         // includes only this view, never its navigation or recommendations.
         const copy=draw(true);
+        if(include)include.checked=false;
         preview.replaceChildren(copy);
         try{
           await save(copy,ext);
@@ -280,7 +358,7 @@ export function buildView(mount,data,panels,save) {
           if(copy.isConnected)alert.textContent=tr('导出失败，请重试。|匯出失敗，請重試。|保存できませんでした。');
         }finally{
           if(copy.isConnected)preview.replaceChildren(card);
-          for(const b of controls.children)b.disabled=false;
+          for(const b of buttons)b.disabled=false;
         }
       });
       button.dataset.buildExport=ext;
@@ -288,7 +366,7 @@ export function buildView(mount,data,panels,save) {
     }
     detail.replaceChildren(controls,alert);
     if(row?.guide){
-      fitting(detail,data,row.snapshot);
+      fitting(detail,data,row.snapshot,panels.saved.find(item=>item!==row)?.snapshot);
       detail.append(recommendations(data,row.snapshot,row.guide));
     }
   };
@@ -297,5 +375,7 @@ export function buildView(mount,data,panels,save) {
     button.dataset.buildSelect=String(index);buttons.append(button);
   }
   mount.append(heading,buttons,preview,detail);
-  select(panels.saved.find(r=>r.participate)?.slot??panels.saved[0].slot);
+  const requested=data.hero&&panels.saved.find(r=>r.snapshot.hero===data.hero);
+  if(data.hero&&!requested)heading.after(node('p','text-sm',tr('尚未选择此角色的本人面板。下面是已保存的其他角色。|尚未選擇此角色的本人面板。以下是已儲存的其他角色。|このキャラの記録はありません。以下は保存済みの別のキャラです。')));
+  select(requested?.slot??panels.saved.find(r=>r.participate)?.slot??panels.saved[0].slot);
 }

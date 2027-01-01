@@ -7,11 +7,12 @@
 #include "history.hpp"
 #include "observations.hpp"
 #include "draw_tracker.hpp"
-#include "marker_module.hpp"
+#include "cabbird/kibo_markers/marker_module.hpp"
 #include "../shared/suite_packages.hpp"
 #include "draw_summary.hpp"
 #include "reward_upload.hpp"
 #include "rank_profile.hpp"
+#include "cabbird/panel_request.hpp"
 
 #include <cabbird/sdk/cpp.hpp>
 #include <cabbird/sdk/localization.hpp>
@@ -428,6 +429,10 @@ struct Context : AccountRecords {
     // A request, its completion status and Close retries form a single operation.
     std::mutex transportMutex, noticeTransportMutex;
     skd_rank::Panel ranks;
+    CabbirdGenerationHandleV1 panelEndpoint{};
+    cabbird::plugins::panel_link::Selection openPanel{};
+    std::atomic_bool panelWaiting{};
+    std::uint64_t panelEpoch{},lastPanelTime{};
     std::mutex mutex;
     struct Export {
         int kind{};
@@ -544,7 +549,7 @@ struct Context : AccountRecords {
     std::deque<std::pair<std::string, std::string>> readSummaries;
     CabbirdGenerationHandleV1 persistTask{};
     bool persistStopping{};
-    std::chrono::steady_clock::time_point nextPoll{}, nextWorldProbe{};
+    std::chrono::steady_clock::time_point nextPoll{}, nextWorldProbe{},nextPicker{};
     cabbird::plugins::native::Cache loginMetadata;
     bool worldCreated{};
 };
@@ -853,6 +858,7 @@ void SavePlayer(Context& c, std::uint32_t delay = 0) {
 #include "community_worker.hpp"
 #include "rank_worker.hpp"
 #include "notice_worker.hpp"
+#include "panel_receive.hpp"
 #include "notice_delivery.hpp"
 
 // A confirmed opening is independent of the banner history and never
@@ -1537,7 +1543,8 @@ void ReadAptitudes(rt::Runtime& r, rt::Object* pet, CaptureEntry& entry, bool at
 
 #include "home_lookup.hpp"
 
-void ReadPetExtras(rt::Runtime& r, rt::Object* pet, rt::Object* species, CaptureEntry& entry, bool atAddition) noexcept {
+void ReadPetExtras(rt::Runtime& r, rt::Object* pet, rt::Object* species, CaptureEntry& entry,
+                   bool atAddition,std::vector<int>* selectedGenes=nullptr) noexcept {
     try {
         entry.races.clear();
         entry.elements.clear();
@@ -1588,7 +1595,7 @@ void ReadPetExtras(rt::Runtime& r, rt::Object* pet, rt::Object* species, Capture
                 const auto geneId = r.Read<std::uint32_t>(item, "geneId", "System.UInt32");
                 if (!geneId || geneId > INT32_MAX) { complete = false; continue; }
                 int key = static_cast<int>(geneId);
-                if (rarities.contains(key)) continue;
+                if (rarities.contains(key)) {complete=false;continue;}
                 bool show = false;
                 auto* row = r.Invoke(getData, nullptr, {&key, &show});
                 if (!row || r.PropertyValue<int>(row, "id") != key) { complete = false; continue; }
@@ -1603,9 +1610,14 @@ void ReadPetExtras(rt::Runtime& r, rt::Object* pet, rt::Object* species, Capture
                     entry.factorNames.push_back(std::move(name));
                 }
             }
-            if (complete && entry.initialSnapshot && skd_share::Classify(rarities)) {
-                entry.initialGenes.clear();
-                for(const auto& [id,_]:rarities) entry.initialGenes.push_back(id);
+            // Multiple rainbow genes cannot identify a *single* factor,
+            // but a complete gene set is still usable for a private review.
+            if (complete && (entry.initialSnapshot || selectedGenes) &&
+                !rarities.empty() && rarities.size()<=8 && std::ranges::all_of(rarities,
+                    [](const auto& row){return row.second>=1 && row.second<=6;})) {
+                auto& dest=selectedGenes?*selectedGenes:entry.initialGenes;
+                dest.clear();
+                for(const auto& [id,_]:rarities)dest.push_back(id);
             }
             if (complete && skd_share::Flash(entry.special)) {
                 entry.initialFactor = entry.currentFactor = skd_share::Classify(rarities);
@@ -1677,8 +1689,8 @@ void ReadPetExtras(rt::Runtime& r, rt::Object* pet, rt::Object* species, Capture
             }
         } catch (...) {}
         // Inventory refreshes may still correct identity or factor evidence.
-        // Only read home scores, talent names and aptitudes at acquisition.
-        if (!entry.initialSnapshot) return;
+        // The explicit picker uses a temporary object, never a journal row.
+        if (!entry.initialSnapshot && !selectedGenes) return;
         try {
             auto* getter = r.Method(r.ClassOf(pet), "GetLaborInfoList",
                 "System.Collections.Generic.List<Protocal.Cs.laborInfo>");
@@ -1691,7 +1703,12 @@ void ReadPetExtras(rt::Runtime& r, rt::Object* pet, rt::Object* species, Capture
             }
             entry.laborGrades = skd_share::LaborSet(std::move(grades));
         } catch (...) {}
-        try { ReadHomeTalents(r, pet, entry); } catch (...) {}
+        try {
+            if(selectedGenes){
+                entry.talentIds=ReadTalentIds(r,pet);
+                for(int id:entry.talentIds)entry.talentNames.push_back(LookupHomeTalent(r,id).name);
+            }else ReadHomeTalents(r,pet,entry);
+        } catch (...) {}
         entry.gradeLetter = ReadPetGradeLetter(r, entry.guid);
         if (atAddition) entry.initialGrade = entry.gradeLetter;
         try { ReadAptitudes(r, pet, entry, atAddition); } catch (...) {}
@@ -3200,6 +3217,9 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
             const auto endpoint=cabbird::plugins::activity::Endpoint();
             if (!Succeeded(ipc->register_endpoint(ipc->user,&endpoint,ReadSkillActivity,&c,&c.notices.endpoint)))
                 c.notices.endpoint={};
+            const auto link=cabbird::plugins::panel_link::Endpoint();
+            if (!Succeeded(ipc->register_endpoint(ipc->user,&link,QueuePanel,&c,&c.panelEndpoint)))
+                c.panelEndpoint={};
         }
         c.running.store(true, std::memory_order_release);
         c.push.StartWorker();
@@ -3323,7 +3343,20 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
         // Keep scan progress independent of the journal's two-second cadence.
         // A completed sweep advances the next normal poll, never adds a second one.
         const bool swept = c.markers.Update();
-        if (!swept && now < c.nextPoll) return;
+        if (!swept && now < c.nextPoll) {
+            if(now>=c.nextPicker){
+                bool pending{};
+                {
+                    std::scoped_lock lock(c.mutex);
+                    const auto& b=c.ranks.builds;
+                    pending=b.open&&b.request&&(b.request!=-2||b.scan)&&!c.ranks.task;
+                }
+                c.nextPicker=now+std::chrono::milliseconds(pending?50:125);
+                if(pending)c.il2cpp->with_runtime_v2(c.il2cpp->user,panel_reader::ReadSelection,&c);
+            }
+            return;
+        }
+        c.nextPicker=now+std::chrono::milliseconds(50);
         c.nextPoll = now + std::chrono::seconds(2);
         if (!Succeeded(c.il2cpp->with_runtime_v2(c.il2cpp->user, ScanGame, &c))) PauseScan(c);
         else { RefreshDrawDays(c); NoticeSession(c,swept); }
@@ -3914,6 +3947,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
         } hotkeys{c};
         if (!ui || !HAS_UI_FIELD(ui, text) || !HAS_UI_FIELD(ui, separator) ||
             !HAS_UI_FIELD(ui, button) || c.window.id == 0u) return;
+        ReceivePanel(c);
         CabbirdWindowStateV1 state{sizeof(state)};
         if (!Succeeded(c.windows->state(c.windows->user, c.window, &state)) || state.open == 0)
             return DrawAdvisory(ui,c);

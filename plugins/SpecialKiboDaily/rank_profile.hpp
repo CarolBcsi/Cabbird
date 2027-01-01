@@ -2,6 +2,7 @@
 #pragma once
 
 #include "rank_proof.hpp"
+#include "panel_choice.hpp"
 #include "rank_art.hpp"
 #include "community_http.hpp"
 #include <cabbird/sdk/base.h>
@@ -10,12 +11,13 @@
 namespace skd_rank {
 
 enum class Command { Restore, Sync, Mine, Issue, Revoke, Forget, SavePanel, DropPanel, OfferDevice, AcceptDevice, CancelInvite, UnlinkDevices, LeaveDevice,
-                     Inspect, Approve, ApproveGoals, Reject };
+                     Inspect, Approve, ApproveGoals, ApproveShowcase, Reject };
 inline const char* ReviewOp(Command cmd) {
     switch(cmd){
         case Command::Inspect:return "inspect";
         case Command::Approve:return "approve";
         case Command::ApproveGoals:return "goals";
+        case Command::ApproveShowcase:return "showcase";
         case Command::Reject:return "reject";
         default:return nullptr;
     }
@@ -68,22 +70,34 @@ inline std::string DeviceProof(std::string_view input,std::string_view scope){
 }
 
 struct BuildView {
+    std::uint64_t boundGuid{};
+    int sameSpecies{};
+    std::vector<std::string> boundFactors,boundTalents;
+    std::vector<std::string> localFactors,localTalents;
     nlohmann::json data;
     std::map<int,std::string> names;
 };
 struct Builds {
+    bool pets{},petMore{},attachPet{true},verify{},stale{};
+    Picker picker;
+    std::shared_ptr<const std::map<int,int>> actorLevels;
+    std::shared_ptr<const RosterIndex> scan;
+    std::shared_ptr<const std::vector<std::size_t>> matches;
+    std::size_t petOffset{},petTotal{};
+    std::uint64_t petGuid{};
+    std::shared_ptr<const std::vector<PetOption>> petList;
     std::shared_ptr<const std::map<int,std::string>> actors;
     std::shared_ptr<const BuildView> preview,checking;
     std::size_t index{};
-    int request{},slot{};
-    bool open{},error{},confirm{},remove{},participate{},settlement{};
+    int request{},slot{},selectedLevel{};
+    bool open{},error{},confirm{},remove{},participate{},settlement{},remember{};
     unsigned retries{};
     ULONGLONG expires{};
 };
 enum class Message { Idle, Ready, Working, Missing, Partial, None, Storage, Retry,
                      Busy, Refused, Unavailable, Deleted, Revoked, Code, Failed, Changed,
                      Offered, Linked, Unlinked, Left, Cancelled, WrongDevice,
-                     WaitingBrowser, PendingBrowser, Absent, Approved, ApprovedGoals, Rejected };
+                     WaitingBrowser, PendingBrowser, Absent, Approved, ApprovedGoals, ApprovedShowcase, Rejected };
 
 struct Local {
     std::string key;
@@ -251,13 +265,15 @@ struct Panel {
     std::shared_ptr<const nlohmann::json> cached;
     std::size_t selected{};
     Builds builds;
+    std::string lastPanel;
+    ULONGLONG panelAcknowledged{};
     int offset{};
     bool open{},known{},confirm{},erase{},offline{},copied{},hide{},preview{};
     void Reset() {
         open=known=confirm=erase=offline=copied=hide=preview=false;
         owner.clear();Wipe(code);review.Clear();cached.reset();offset=0;selected=0;
         devices=linked=pending=false;ClearInput();
-        state=Message::Idle;until=retryAt=0;builds={};art.Select({});
+        state=Message::Idle;until=retryAt=panelAcknowledged=0;lastPanel.clear();builds={};art.Select({});
     }
 };
 

@@ -67,6 +67,28 @@ ALTER TABLE kibo_rank.reviews ADD COLUMN IF NOT EXISTS withdrawal bytea
   CHECK(withdrawal IS NULL OR octet_length(withdrawal)=32);
 CREATE UNIQUE INDEX IF NOT EXISTS reviews_withdrawal ON kibo_rank.reviews(withdrawal)
   WHERE withdrawal IS NOT NULL;
+-- Optional publication is independent of a ranking membership. Only a
+-- frozen, user-approved projection is ever returned to the public reader.
+ALTER TABLE kibo_rank.reviews ADD COLUMN IF NOT EXISTS publish boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS kibo_rank.showcase (
+  card bytea PRIMARY KEY CHECK(octet_length(card)=16),
+  owner bytea NOT NULL,
+  region text NOT NULL,
+  code text NOT NULL CHECK(code ~ '^[A-E][0-9]{2}$'),
+  cohort text NOT NULL,
+  rule text NOT NULL,
+  snapshot jsonb NOT NULL CHECK(octet_length(snapshot::text)<=8192),
+  fingerprint bytea NOT NULL CHECK(octet_length(fingerprint)=32),
+  downloadable boolean NOT NULL,
+  issued timestamptz NOT NULL DEFAULT clock_timestamp(),
+  expiry timestamptz NOT NULL DEFAULT clock_timestamp()+interval '30 days',
+  UNIQUE(owner,code,cohort),
+  FOREIGN KEY(owner,region) REFERENCES kibo_rank.members(owner,region) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS showcase_region ON kibo_rank.showcase(region,issued DESC,card);
+CREATE INDEX IF NOT EXISTS showcase_board ON kibo_rank.showcase(region,code,issued DESC,card);
+CREATE INDEX IF NOT EXISTS showcase_expiry ON kibo_rank.showcase(expiry);
+
 CREATE TABLE IF NOT EXISTS kibo_rank.results (
   region text NOT NULL, owner bytea NOT NULL, code text NOT NULL, cohort text NOT NULL,
   rule text NOT NULL, score numeric NOT NULL, summary jsonb NOT NULL,
@@ -80,13 +102,22 @@ CREATE INDEX IF NOT EXISTS standings ON kibo_rank.results(region,code,cohort,rul
 -- alter a revision, so archived proofs remain usable.
 CREATE OR REPLACE FUNCTION kibo_rank.invalidate_revision() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog AS $$
-DECLARE member bytea;
+DECLARE member bytea; kind smallint;
 BEGIN
   UPDATE kibo_rank.claims SET fresh=false
     WHERE region=NEW.region AND game_day=NEW.game_day AND revision<>NEW.revision
       AND stamp=sha256(convert_to(NEW.region||'/'||to_char(NEW.game_day,'YYYY-MM-DD')||'/','UTF8')||uuid_send(NEW.token))
-    RETURNING owner INTO member;
-  IF FOUND THEN DELETE FROM kibo_rank.results WHERE owner=member; END IF;
+    RETURNING owner,channel INTO member,kind;
+  -- A new revision invalidates the dependent evidence immediately. Keep
+  -- unrelated days and character panels available during reconciliation.
+  IF FOUND THEN
+    DELETE FROM kibo_rank.results WHERE owner=member AND
+      ((kind=0 AND left(code,1) IN ('B','C') AND
+          (NOT (summary ? 'day') OR summary->>'day'=NEW.game_day::text)) OR
+       (kind=1 AND left(code,1)='A') OR
+       (kind=2 AND left(code,1)='D' AND
+          (NOT (summary ? 'day') OR summary->>'day' IN (NEW.game_day::text,(NEW.game_day+1)::text))));
+  END IF;
   RETURN NEW;
 END $$;
 CREATE OR REPLACE TRIGGER retire_rank AFTER UPDATE OF revision ON kibo_special.snapshots

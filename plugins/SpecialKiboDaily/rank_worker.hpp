@@ -193,7 +193,22 @@ bool RequestRank(Context& c,RankCommand command,int offset=0) {
         if (!panel.known || !b.open || (save ? !b.confirm || !b.preview || b.expires<=GetTickCount64() : !b.remove)) return false;
         task->loadout={{"v",3},{"region",task->client},{"consent",true},{"slot",b.slot},
                        {"participate",save&&b.participate},{"snapshot",save?b.preview->data:nlohmann::json(nullptr)}};
-        b.confirm=b.remove=false;
+        if(save&&!b.pets&&!b.attachPet)task->loadout["snapshot"].erase("companion");
+        if(b.pets){
+            if(b.participate)return false;
+            task->loadout["subject"]="companion";
+        }else if(save&&b.remember){
+            if(!b.preview->data.contains("battle"))return false;
+            task->loadout["remember"]=true;
+        }
+        // Only collapse immediate double submits in this signed-in session.
+        // A later retry still reaches the server in case another device wrote.
+        if(save&&panel.panelAcknowledged&&GetTickCount64()-panel.panelAcknowledged<15000 &&
+           panel.lastPanel==task->loadout.dump()){
+            b.confirm=b.remember=false;panel.state=RankMessage::Ready;
+            return false;
+        }
+        b.confirm=b.remove=b.remember=false;
     }
     if (!RankActive(c,*task)) { panel.state=RankMessage::Unavailable; return false; }
     panel.task=std::move(task);
@@ -453,7 +468,8 @@ RankMessage FinishRank(Context& c,RankTask& job,unsigned& delay) {
     }
     if (!job.loadout.is_null() && !job.wrotePanel) {
         const bool save=job.command==RankCommand::SavePanel;
-        if (packet.value("slot",-1)!=job.loadout.at("slot").get<int>() ||
+        if (packet.value("subject","")!=job.loadout.value("subject","") ||
+            packet.value("slot",-1)!=job.loadout.at("slot").get<int>() ||
             packet.value("status","")!=(save?"saved":"removed")) return RankMessage::Failed;
         job.wrotePanel=true;
         job.profile.cache=nullptr;
@@ -509,9 +525,12 @@ RankMessage FinishRank(Context& c,RankTask& job,unsigned& delay) {
         if(job.command==RankCommand::Reject)
             return statusName=="rejected"?RankMessage::Rejected:RankMessage::Failed;
         const bool allowGoals=job.command==RankCommand::ApproveGoals;
+        const bool publish=job.command==RankCommand::ApproveShowcase;
+        if(packet.value("publish",false)!=publish)return RankMessage::Failed;
         if(statusName!="approved" || packet.value("seconds",0)!=1800 ||
            !packet.contains("choices") || !packet.at("choices").is_boolean() ||
            packet.at("choices").get<bool>()!=allowGoals)return RankMessage::Failed;
+        if(publish)return RankMessage::ApprovedShowcase;
         return allowGoals?RankMessage::ApprovedGoals:RankMessage::Approved;
     }
     if (job.command==RankCommand::Issue) {
@@ -578,8 +597,13 @@ void CABBIRD_CALL RankStep(void* raw,CabbirdGenerationHandleV1 handle) noexcept 
         if(result==RankMessage::Revoked || result==RankMessage::Rejected || result==RankMessage::Deleted ||
            result==RankMessage::Left || result==RankMessage::Unlinked)panel.departures.Forget();
         if (!matches) {if (panel.state==RankMessage::Working) panel.state=RankMessage::Changed;return;}
+        if(result==RankMessage::Revoked || result==RankMessage::Rejected || result==RankMessage::Deleted ||
+           result==RankMessage::Left || result==RankMessage::Unlinked){
+            panel.lastPanel.clear();panel.panelAcknowledged=0;
+        }
         panel.state=result==RankMessage::Working?RankMessage::Failed:result;
         if (job->wrotePanel) {
+            panel.lastPanel=job->loadout.dump();panel.panelAcknowledged=GetTickCount64();
             panel.cached.reset();
             panel.builds={};
         }

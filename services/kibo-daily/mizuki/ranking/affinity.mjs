@@ -1,12 +1,12 @@
 import {total} from './measure.mjs';
 
-// Equal weights within a published set of recommended dimensions. Attribute
-// scales are F..SSS, not a fixed official strength formula.
+// Report ordered grades. Comparisons require a measured reference cohort.
 export function coreStats(joint,profile){
-  if(!profile?.core?.length)return null;
+  if(!profile?.core?.length||new Set(profile.core).size!==profile.core.length||
+      !profile.core.every(i=>Number.isInteger(i)&&i>=0&&i<6))return null;
   const preferred=profile.core;
   const levels=preferred.map(i=>joint.axes[i]);
-  return {preferred,levels,value:100*(total(levels)/levels.length-1)/8};
+  return {preferred,levels};
 }
 
 export function matchingTraits(joint,job,profile,rules){
@@ -20,20 +20,33 @@ export function matchingTraits(joint,job,profile,rules){
 export function suitability(joint,profile,rules){
   const ids=joint.genes;
   if(!ids?.length||!profile||!rules.factors||ids.some(id=>!rules.factors[id]))return null;
+  if(new Set(ids).size!==ids.length)return null;
   // Count actual replacements only. Innate genes confer no extra draw.
   const available=ids.filter(id=>!profile.innate.includes(id));
   const slots=available.length;
   if(!slots)return null;
   const rainbow=available.filter(id=>rules.factors[id][0]===6);
-  if(rainbow.length>1||joint.factor>=0&&(rainbow[0]||0)!==joint.factor)return null;
-  const matched=[],penalty=[],other=[];
+  if(joint.factor===0&&rainbow.length||joint.factor>0&&!rainbow.includes(joint.factor))return null;
+  const matched=[],penalty=[],other=[],overlap=[];
+  // Do not add rainbow points here. One piece of guidance per confirmed
+  // family; a second grade has a slot cost, not a second recommendation.
+  const winners=new Map();
   for(const id of available){
+    const note=rules.notes?.[id];
+    if(!note?.family)continue;
+    const earlier=winners.get(note.family);
+    if(!earlier||rules.notes[earlier].tier<note.tier)winners.set(note.family,id);
+  }
+  for(const id of available){
+    const family=rules.notes?.[id]?.family;
+    if(family&&winners.get(family)!==id){overlap.push(id);continue;}
     if(rules.factors[id][1]<0)penalty.push(id);
     else if(profile.recommended.includes(id)||profile.flash.includes(id))matched.push(id);
     else other.push(id);
   }
   const value=100*Math.max(0,matched.length-penalty.length)/slots;
-  return {slots,matched,penalty,other,value};
+  return {slots,matched,penalty,other,value,...(overlap.length?{overlap}:{}),
+    ...(rainbow.length>1||rainbow.length&&joint.factor<0?{rainbow}:{})};
 }
 
 // The hatch receipt's acquisition time (basis 1) can prove a first index

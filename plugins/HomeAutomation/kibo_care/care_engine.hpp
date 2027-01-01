@@ -223,7 +223,8 @@ public:
         auto* homeStore = TryGetHomeStore(r, homeMgr);
         auto* petStore = TryGetPetStore(r, homeMgr, petModule);
 
-        PollInFlight(r, homeMgr, petModule, caressModule, settings, inHome, now);
+        if (!settings.skipSameSpecies) stoppedSpecies_.clear();
+        PollInFlight(r, homeMgr, petModule, caressModule, petStore, settings, inHome, now);
 
         // Handle intercepted native F StartCaress requests.
         if (!intercepted.empty() && settings.enabled != 0) {
@@ -312,6 +313,7 @@ public:
         }
         queue_.clear();
         nextRoundCandidates_.clear();
+        stoppedSpecies_.clear();
         sweepActive_ = false;
         return ok;
     }
@@ -968,6 +970,7 @@ private:
 
                 ++totalInScope;
 
+                if (countsOnly && SkipSpecies(r, petStore, petData, guid)) continue;
                 if (IsPetEligible(r, petData, caressModule, caressLimitsReady, maxFavorLv, settings, guid, now)) {
                     ++outEligibleCount;
                     if (countsOnly) continue;
@@ -1127,6 +1130,7 @@ private:
     }
 
     void BeginSweepSession(const std::vector<QueueItem>& items, bool updateResultWhenEmpty, double now) {
+        stoppedSpecies_.clear();
         queue_.clear();
         for (const auto& item : items) {
             queue_.push_back(item);
@@ -1159,6 +1163,7 @@ private:
                 queue_.pop_front();
 
                 auto* petData = TryGetOwnedPetData(r, petStore, item.petGuid);
+                if (!item.forceRecordCount && SkipSpecies(r, petStore, petData, item.petGuid)) continue;
                 if (!petData ||
                     !IsPetEligible(r, petData, caressModule, limitsReady, maxLv, settings, item.petGuid, now)) {
                     if (item.forceRecordCount && settings.recordCaressCount != 0) {
@@ -1192,6 +1197,7 @@ private:
             for (const auto guid : candidates) {
                 if (guid == 0u || !seen.insert(guid).second) continue;
                 auto* petData = TryGetOwnedPetData(r, petStore, guid);
+                if (SkipSpecies(r, petStore, petData, guid)) continue;
                 if (petData && IsPetEligible(r, petData, caressModule, limitsReady, maxLv, settings, guid, now)) {
                     queue_.push_back({guid, false});
                 }
@@ -1264,7 +1270,7 @@ private:
     }
 
     void PollInFlight(rt::Runtime& r, rt::Object* homeMgr, rt::Object* petModule, rt::Object* caressModule,
-                      const Settings& settings, bool inHome, double now) {
+                      rt::Object* petStore, const Settings& settings, bool inHome, double now) {
         if (!inFlight_) return;
 
         std::optional<rt::Reply> reply;
@@ -1320,6 +1326,12 @@ private:
             } else {
                 // Server accepted request with zero favor gain (daily cap or max level reached).
                 petCooldown_[petGuid] = now + kCappedCooldownSeconds;
+                if (settings.skipSameSpecies && sweepActive_ && petStore && reply->payload &&
+                    EnsureCaressLimitsInitialized(r, caressModule)) {
+                    auto* pet = TryGetOwnedPetData(r, petStore, petGuid);
+                    if (const auto kind = ConfirmedDailyLimit(r, reply->payload, pet, petGuid, caressModule, GetMaxFavorLevel(r)))
+                        stoppedSpecies_[kind] = petGuid;
+                }
                 if (forceRecord && settings.recordCaressCount != 0) {
                     SendRecordCaressCount(r, caressModule, petGuid);
                 }
@@ -1334,6 +1346,56 @@ private:
         }
 
         nextStatusRefreshAt_ = 0.0;
+    }
+
+    // This is an opt-in filter for a single sweep, never a claim about a species-wide daily quota.
+    template<class Runtime, class Object>
+    static int Species(Runtime& r, Object* pet, std::uint64_t guid) noexcept {
+        if (!pet || !guid) return 0;
+        try {
+            auto* cls = r.ClassOf(pet);
+            auto* id = r.TryField(cls, "guid", "System.UInt64");
+            auto* kind = r.TryField(cls, "configId", "System.Int32");
+            if (!id || !kind || r.template Read<std::uint64_t>(pet, id) != guid) return 0;
+            return std::max(0, r.template Read<std::int32_t>(pet, kind));
+        } catch (...) { return 0; }
+    }
+
+    bool SkipSpecies(rt::Runtime& r, rt::Object* store, rt::Object* pet, std::uint64_t guid) const noexcept {
+        if (!sweepActive_ || stoppedSpecies_.empty()) return false;
+        const auto kind = Species(r, pet, guid);
+        const auto stopped = stoppedSpecies_.find(kind);
+        // A change of ownership, missing record, or unidentified species cannot suppress other pets.
+        return stopped != stoppedSpecies_.end() &&
+            Species(r, TryGetOwnedPetData(r, store, stopped->second), stopped->second) == kind;
+    }
+
+    template<class Runtime, class Object>
+    static int ConfirmedDailyLimit(Runtime& r, Object* payload, Object* pet, std::uint64_t guid,
+                                   Object* module, int maxLevel) noexcept {
+        if (!payload || !pet || !module || maxLevel <= 0) return 0;
+        try {
+            auto* expected = r.TryClass(kSCPetFavorAddInfo);
+            if (!expected || !r.Is(payload, expected)) return 0;
+            auto* cls = r.ClassOf(payload);
+            // Optional protocol fields default to zero when absent. Require all three to be present.
+            for (auto name : {"ShouldSerializePetGuid", "ShouldSerializeFavorExpAdd", "ShouldSerializeFavorLvAdd"}) {
+                const auto* present = r.TryMethod(cls, name, "System.Boolean");
+                if (!present || !r.template Value<bool>(r.Invoke(present, payload))) return 0;
+            }
+            const auto* target = r.TryMethod(cls, "get_petGuid", "System.UInt64");
+            const auto* exp = r.TryMethod(cls, "get_favorExpAdd", "System.UInt32");
+            const auto* level = r.TryMethod(cls, "get_favorLvAdd", "System.UInt32");
+            auto* favor = r.TryField(r.ClassOf(pet), "favorLv", "System.UInt32");
+            const auto* valid = r.TryMethod(r.ClassOf(module), "IsDailyFavorCountValid", "System.Boolean", {kPetData});
+            if (!target || !exp || !level || !favor || !valid ||
+                r.template Value<std::uint64_t>(r.Invoke(target, payload)) != guid ||
+                r.template Value<std::uint32_t>(r.Invoke(exp, payload)) ||
+                r.template Value<std::uint32_t>(r.Invoke(level, payload)) ||
+                r.template Read<std::uint32_t>(pet, favor) >= static_cast<unsigned>(maxLevel)) return 0;
+            const int kind = Species(r, pet, guid);
+            return kind && !r.template Value<bool>(r.Invoke(valid, module, {pet})) ? kind : 0;
+        } catch (...) { return 0; }
     }
 
     static void ReadFavorAddPayload(rt::Runtime& r, rt::Object* payload, std::uint32_t& outExp,
@@ -1589,6 +1651,7 @@ private:
     }
 
     void FinishSweep() noexcept {
+        stoppedSpecies_.clear();
         sweepActive_ = false;
         queue_.clear();
         nextRoundCandidates_.clear();
@@ -1603,6 +1666,7 @@ private:
     }
 
     void AbortSweep(rt::Runtime& r, bool commitPartialResult) noexcept {
+        stoppedSpecies_.clear();
         if (inFlight_) {
             inFlight_->inbox.Reset(r);
             inFlight_.reset();
@@ -1710,6 +1774,7 @@ private:
     std::vector<std::uint64_t> nextRoundCandidates_;
     std::unique_ptr<InFlightTask> inFlight_;
     std::unordered_map<std::uint64_t, double> petCooldown_;
+    std::unordered_map<int, std::uint64_t> stoppedSpecies_; // cleared on every finish, abort or new sweep
 
     std::uint32_t cachedEligibleCount_{};
     std::uint32_t cachedTotalScopeCount_{};

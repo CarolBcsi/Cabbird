@@ -4,6 +4,8 @@ import {node,action} from './ranking/private-tools.mjs';
 import {number,t} from './ranking/catalog.mjs';
 import {check,reserve,reorder} from './supply-engine.mjs';
 
+export {itinerary} from './itinerary.mjs';
+
 export function supplies(root){
   const form=root.querySelector('form.life-form');
   const slot=form?.querySelector('[data-supply-plan]');
@@ -80,7 +82,9 @@ export function supplies(root){
     select.onclick=()=>picker.focus({preventScroll:true});
   }
   const actions=node('div','flex flex-wrap gap-2 items-center');
-  actions.append(add,select);
+  const agenda=node('a','du-btn du-btn-ghost no-styling',tr('今天先做什么|今天先做什麼|今日の予定'));
+  agenda.href='/atlas?'+new URLSearchParams({region,lang,book:'tools',calc:'routine',edition:form.elements.edition?.value||lang})+'#priorities';
+  actions.append(add,select,agenda);
   const live=node('p','text-sm');live.setAttribute('role','status');
   body.append(note,actions,status,stocks,live,entries,reset);
   wrap.append(head,body);
@@ -152,6 +156,9 @@ export function supplies(root){
     try{
       if(!queue.length&&!Object.keys(inventory).length)sessionStorage.removeItem(key);
       else sessionStorage.setItem(key,JSON.stringify(state));
+      const active='kibo:craft-active:'+region;
+      if(queue.length)sessionStorage.setItem(active,key);
+      else if(sessionStorage.getItem(active)===key)sessionStorage.removeItem(active);
       saved=true;
     }catch{saved=false}
     if(rebuild){

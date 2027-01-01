@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 #include <string>
 #include <string_view>
@@ -18,6 +19,8 @@ struct Card {
     std::array<std::string,6> stats, labels;
     std::array<std::string,5> names, amounts;
     std::shared_ptr<const Portrait> portrait;
+    bool ranking{};
+    std::vector<std::pair<std::string,std::string>> additional;
 };
 bool SaveDailyCard(const std::filesystem::path&, const Card&, std::string_view) noexcept;
 } // namespace skd_export

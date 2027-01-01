@@ -52,26 +52,11 @@
     // A translated title is keyed by object ID. A localized effect can
     // replace its local-language counterpart only with unchanged numbers,
     // level, signs and units. Never substitute a translated pool or cost.
-    static string EffectNumbers(string_view text) {
-        string result;
-        bool in=false;
-        for (char c:text) {
-            if ((c>='0' && c<='9') || c=='%' || c=='-' || c=='+' || c=='.' || c=='/') {
-                result+=c;
-                in=true;
-            } else if (in) {
-                result+=' ';
-                in=false;
-            }
-        }
-        if (in) result+=' ';
-        return result;
-    }
     string LocalEffect(library::Kind k,int id,const library::Row& r) const {
         if (lang<3 && bool(lang==2)!=Japanese()) {
             auto* a=library::Find(data.library.game[lang==2],k,id);
             if (a && !a->effect.empty() && a->rank==r.rank && a->group==r.group && a->score==r.score &&
-                EffectNumbers(a->effect)==EffectNumbers(r.effect)) return Ink(a->effect);
+                a->extra==r.extra && ::kibo::web::effect::Equivalent(a->effect,r.effect)) return Ink(a->effect);
         }
         return Ink(r.effect);
     }

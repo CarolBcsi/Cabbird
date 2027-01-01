@@ -35,6 +35,7 @@ struct Settings {
     int interceptPetsAll{1};
     int autoCareOnEnterHome{0};
     int onlyInHome{1};
+    int skipSameSpecies{};
 
     bool operator==(const Settings&) const = default;
 };
@@ -63,6 +64,7 @@ inline void Sanitize(Settings& s) noexcept {
 
     s.petUntilDailyCap = s.petUntilDailyCap ? 1 : 0;
     s.skipMaxFavorLevel = s.skipMaxFavorLevel ? 1 : 0;
+    s.skipSameSpecies = s.skipSameSpecies ? 1 : 0;
     s.recordCaressCount = s.recordCaressCount ? 1 : 0;
     s.showNativeHud = s.showNativeHud ? 1 : 0;
     s.interceptNativeCaress = s.interceptNativeCaress ? 1 : 0;
@@ -84,6 +86,7 @@ inline std::string_view ConfigSchemaJson() noexcept {
     "includeAllOwnedPets": { "type": "integer", "minimum": 0, "maximum": 1 },
     "petUntilDailyCap": { "type": "integer", "minimum": 0, "maximum": 1 },
     "skipMaxFavorLevel": { "type": "integer", "minimum": 0, "maximum": 1 },
+    "skipSameSpecies": { "type": "integer", "minimum": 0, "maximum": 1 },
     "recordCaressCount": { "type": "integer", "minimum": 0, "maximum": 1 },
     "showNativeHud": { "type": "integer", "minimum": 0, "maximum": 1 },
     "interceptNativeCaress": { "type": "integer", "minimum": 0, "maximum": 1 },
@@ -124,6 +127,7 @@ inline std::string SerializeSettings(const Settings& raw) {
         << "\"includeAllOwnedPets\":" << s.includeAllOwnedPets << ","
         << "\"petUntilDailyCap\":" << s.petUntilDailyCap << ","
         << "\"skipMaxFavorLevel\":" << s.skipMaxFavorLevel << ","
+        << "\"skipSameSpecies\":" << s.skipSameSpecies << ","
         << "\"recordCaressCount\":" << s.recordCaressCount << ","
         << "\"showNativeHud\":" << s.showNativeHud << ","
         << "\"interceptNativeCaress\":" << s.interceptNativeCaress << ","
@@ -207,6 +211,7 @@ inline bool ParseSettings(const CabbirdJsonServiceV1* json, std::string_view doc
     read_toggle("includeAllOwnedPets", loaded.includeAllOwnedPets);
     read_toggle("petUntilDailyCap", loaded.petUntilDailyCap);
     read_toggle("skipMaxFavorLevel", loaded.skipMaxFavorLevel);
+    read_toggle("skipSameSpecies", loaded.skipSameSpecies);
     read_toggle("recordCaressCount", loaded.recordCaressCount);
     read_toggle("showNativeHud", loaded.showNativeHud);
     read_toggle("interceptNativeCaress", loaded.interceptNativeCaress);

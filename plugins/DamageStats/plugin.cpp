@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "../shared/activity_provider.hpp"
+#include "../common/include/cabbird/panel_request.hpp"
 #include "cabbird/plugin_support/hud_layer.hpp"
 #include "cabbird/plugin_support/responsive_list.hpp"
 #include "encounter.hpp"
@@ -390,6 +391,11 @@ struct Context {
         return language=="zh-TW" ? ReportLanguage::Traditional : ReportLanguage::Simplified;
     }
     std::atomic<damage_stats::AccountHero> accountHero{};
+    const CabbirdIpcServiceV1* panelIpc{};
+    std::atomic<std::int64_t> activePreview{};
+    std::atomic<ULONGLONG> lastPreviewCheck{};
+    std::atomic<int> pickState{};
+    ULONGLONG pickUntil{};
     std::chrono::steady_clock::time_point nextGameInfo{};
     const Json& Catalog(ReportLanguage locale) const {
         if (locale==ReportLanguage::Japanese) return japaneseNames;
@@ -3547,6 +3553,8 @@ void PopulateUnitCard(Context& c, const damage_stats::Encounter& e, const damage
     }
 }
 
+#include "panel_pick.hpp"
+
 void Builds(Context& c, const damage_stats::Encounter& e, bool overview = false) {
     if (e.builds.empty()) {
         Text(c,T(c,"report.no_stats","No unit attributes recorded for this fight"));
@@ -3570,7 +3578,10 @@ void Builds(Context& c, const damage_stats::Encounter& e, bool overview = false)
         return;
     }
     const auto previousBuild = view.Current();
-    if (roster && ReportSection(c,e,10,true)) return;
+    if (roster) {
+        PickPanel(c,e,nullptr);
+        if (ReportSection(c,e,10,true)) return;
+    }
     if (view.players.size() > 1 && Table(c, "build-players", static_cast<int>((std::min)(view.players.size(), std::size_t{3})))) {
         for (std::size_t i = 0; i < view.players.size(); ++i) {
             if (i % 3 == 0) c.ui->table_next_row(c.ui->user);
@@ -3600,6 +3611,7 @@ void Builds(Context& c, const damage_stats::Encounter& e, bool overview = false)
         c.sheets[8].page = 0;
     }
     const auto& row = e.builds[view.Current()];
+    if(!roster)PickPanel(c,e,&row);
     const bool chart = !roster && ReportSection(c,e,8,false);
     if (chart && row.observed_units) return;
     Text(c, row.player + "    " + (row.seconds ? Time(row.seconds)+" s" : T(c,"build.seen","Observed units")));
@@ -4884,6 +4896,8 @@ CabbirdStatusV1 CABBIRD_CALL Sample(void* raw, const CabbirdIl2CppApiV1* api) no
         using namespace cabbird::plugins::automation;
         Require(ApiAvailable(api) && api->il2cpp_array_length, "Live damage API unavailable");
         c.live.Poll(Runtime(*api), *c.entities);
+        c.activePreview.store(c.live.CurrentStart());
+        c.lastPreviewCheck.store(GetTickCount64());
         QueueFights(c);
         if (const auto start = c.previewRequest.exchange(0)) c.previewReady.store(c.live.Preview(start));
         const auto now = damage_stats::Meter::Clock::now();
@@ -7154,6 +7168,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
     try {
         auto c = std::make_unique<Context>(host);
         c->host = host;
+        c->panelIpc = Query<CabbirdIpcServiceV1>(host, CABBIRD_IPC_SERVICE_V1_ID);
         c->input = Query<CabbirdInputServiceV1>(host, CABBIRD_INPUT_SERVICE_V1_ID);
         c->entities = Query<CabbirdUnityEntitiesServiceV1>(host, CABBIRD_UNITY_ENTITIES_SERVICE_V1_ID);
         c->il2cpp = Query<CabbirdIl2CppServiceV1>(host, CABBIRD_IL2CPP_SERVICE_V1_ID);
@@ -7374,7 +7389,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.80"),
+          StringView("carolbcsi.damage-stats"), StringView("Damage Replay Viewer"), StringView("CarolBicsi"), StringView("0.3.81"),
           Load, Start, Stop, Unload, Update, Draw};
     cabbird::plugins::usage::Attach(*d);
     return Ok();

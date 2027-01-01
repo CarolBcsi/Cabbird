@@ -1,5 +1,6 @@
 // Public gacha facts only. A gachaName or a timelimit is a reference into a
 // table. Neither is a date. An observation can never open or close a banner.
+import {checkedRule} from './ranking/chances.mjs';
 import {load} from 'cheerio';
 import {createHash} from 'node:crypto';
 
@@ -159,6 +160,9 @@ export function parseJPCalendar(html,labels=[]) {
 const nameKey=x=>[x.region,x.kind,x.name].join('/');
 const dateKey=x=>nameKey(x)+'/'+x.start.slice(0,10);
 const sourceKey=x=>[x.region,x.source,x.key,x.kind,x.name].join('/');
+const documentKey=x=>[x.region,x.source,x.key,x.kind].join('/');
+const sameWindow=(a,b)=>a.start===b.start&&a.through===b.through;
+const sameTarget=(a,b)=>!a.target||!b.target||a.target===b.target;
 const group=(values,key)=>{
   const map=new Map();
   for(const v of values){
@@ -175,9 +179,23 @@ const group=(values,key)=>{
 export function consolidate(records,labels,previews,previous={}) {
   const ledger=new Map((previous.records||[]).map(row=>[sourceKey(row),row]));
   const revisions=new Map((previous.revisions||[]).map(row=>[idFor(row),row]));
+  const input=group(records,documentKey),history=group(ledger.values(),documentKey);
+  // A publisher can correct a translated title on the same dated item.
+  // A news post with two parallel banners cannot establish this identity.
+  const aliases=new Map();
   for (const row of records) {
     const verified=period(row.region,row.source,row.key,row.kind,row.name,row.start,row.through,row.target,row.revision);
-    const key=sourceKey(verified), old=ledger.get(key);
+    const key=sourceKey(verified),doc=documentKey(verified),prior=history.get(doc)||[];
+    let old=ledger.get(key);
+    if(!old&&rating[verified.source]===3&&input.get(doc)?.length===1&&prior.length===1&&
+       sameWindow(prior[0],verified)&&sameTarget(prior[0],verified)&&
+       Date.parse(verified.revision)>Date.parse(prior[0].revision)){
+      old=prior[0];
+      aliases.set(key,old);
+      ledger.delete(sourceKey(old));
+    }
+    if(!old&&prior.some(p=>sameWindow(p,verified)&&sameTarget(p,verified)&&
+        Date.parse(p.revision)>Date.parse(verified.revision)))continue;
     if(old && (old.revision && verified.revision && Date.parse(verified.revision)<Date.parse(old.revision))) continue;
     if(old && idFor(old)!==idFor(verified)) {
       revisions.set(idFor(old),old);
@@ -196,17 +214,28 @@ export function consolidate(records,labels,previews,previous={}) {
   for(const row of previews) notices.set(sourceKey(row),row);
   // A stale mirror may keep listing an earlier date after the publisher
   // postpones the observed event. Don't let it create a second occurrence.
-  for(const [k,v] of ledger) if([...revisions.values()].some(old=>dateKey(v)===dateKey(old)&&
-      rating[v.source]<rating[old.source]&&ledger.has(sourceKey(old))&&dateKey(ledger.get(sourceKey(old)))!==dateKey(old))) ledger.delete(k);
+  const obsolete=new Map(),documents=group(ledger.values(),documentKey);
+  for(const old of revisions.values()){
+    const published=documents.get(documentKey(old))||[];
+    const current=ledger.get(sourceKey(old))||(published.length===1&&sameTarget(published[0],old)&&
+      Date.parse(published[0].revision)>Date.parse(old.revision)?published[0]:null);
+    if(current&&dateKey(current)!==dateKey(old)){
+      const stamp=dateKey(old);
+      obsolete.set(stamp,Math.max(obsolete.get(stamp)||0,rating[old.source]));
+    }
+  }
+  for(const [k,v] of ledger)if((obsolete.get(dateKey(v))||0)>rating[v.source])ledger.delete(k);
   for (const rows of group(ledger.values(),dateKey).values()) {
     rows.sort((a,b)=>rating[b.source]-rating[a.source]||String(b.revision).localeCompare(String(a.revision)));
     const current=rows[0];
     const peers=rows.filter(x=>rating[x.source]===rating[current.source]&&x.revision===current.revision);
-    const conflict=peers.some(x=>x.start!==current.start||x.through!==current.through);
-    const preview=[...notices.values()].find(p=>nameKey(p)===nameKey(current)&&
+    const conflict=peers.some(x=>!sameWindow(x,current)||!sameTarget(x,current));
+    const announced=[...notices.values()].filter(p=>nameKey(p)===nameKey(current)&&
       Math.abs(Date.parse(p.revision)-Date.parse(current.start))<22*86400000);
+    const preview=new Set(announced.map(p=>p.target).filter(Boolean)).size===1?
+      announced.find(p=>p.target):null;
     const e={...current,conflict,target:current.target||preview?.target||'',
-      sources:[...new Set(rows.filter(r=>r.through===current.through).map(x=>x.source))]};
+      sources:[...new Set(rows.filter(r=>sameWindow(r,current)&&sameTarget(r,current)).map(x=>x.source))].sort()};
     events.push(e);
   }
   for(const row of notices.values()) if(!events.some(e=>nameKey(e)===nameKey(row)&&
@@ -214,13 +243,20 @@ export function consolidate(records,labels,previews,previous={}) {
   for(const same of group(events,nameKey).values()){
     const candidates=allLabels.filter(l=>nameKey(l)===nameKey(same[0]));
     for(const e of same) {
-      const prior=previous.events?.find(p=>sourceKey(p)===sourceKey(e)&&p.id);
+      const alias=aliases.get(sourceKey(e));
+      const prior=previous.events?.find(p=>p.id&&(sourceKey(p)===sourceKey(e)||
+        alias&&sourceKey(p)===sourceKey(alias)||dateKey(p)===dateKey(e)&&sameTarget(p,e)));
+      // Labels and the official bulletin may be refreshed in separate runs.
+      // Keep the binding for an existing dated event through a text-only edit.
+      const anchored=prior&&sameWindow(prior,e)&&sameTarget(prior,e)&&allLabels.some(l=>
+        l.id===prior.id&&l.region===e.region&&l.kind===e.kind);
       // Ambiguous repeats stay separate until a dated ID is established.
       // Do not assign a new ID by numeric order.
-      if (prior && candidates.some(c=>c.id===prior.id)) e.id=prior.id;
+      if (prior && (candidates.some(c=>c.id===prior.id)||anchored))e.id=prior.id;
       else if(candidates.length===1&&same.length===1) e.id=candidates[0].id;
       if(e.conflict) delete e.id;
-      e.occurrence=idFor([e.region,e.kind,e.name,e.start.slice(0,10),e.id||null]);
+      e.occurrence=prior&&prior.id===e.id&&prior.occurrence ? prior.occurrence :
+        idFor([e.region,e.kind,e.name,e.start.slice(0,10),e.id||null]);
       e.version=idFor([e.occurrence,e.start,e.through,e.target,e.conflict]);
     }
   }
@@ -233,7 +269,7 @@ export function phase(e,now=Date.now()){
   if(!e.start||!e.through) return 'announced';
   if(now>=Date.parse(e.through)+60000) return 'closed';
   if(dateOK(e.start)){
-    const local=new Date(now+(e.region==='jp'?9:8)*3600000).toISOString().slice(0,10);
+    const local=new Date(now+(['jp','kr'].includes(e.region)?9:8)*3600000).toISOString().slice(0,10);
     return local<e.start?'next':local===e.start?'update':'active';
   }
   return now<Date.parse(e.start)?'next':'active';
@@ -272,7 +308,7 @@ export function publicCalendar(data,region,now=Date.now()) {
   if(!regions.includes(region)) throw new RangeError('Invalid region');
   const events=[...data.events,...data.pending].filter(x=>x.region===region||
     (region==='global'&&['tw','kr'].includes(x.region))).map(x=>({
-    market:x.region,
+    market:x.region,...(x.targets?{targets:x.targets,...(checkedRule(x,data).guaranteed?{guaranteed:true}:{})}:{}),
     id:x.id||null,kind:x.kind,name:x.name,target:x.target||null,
     start:x.conflict?null:x.start||null,through:x.conflict?null:x.through||null,
     phase:phase(x,now),occurrence:x.occurrence||null,version:x.version||null,

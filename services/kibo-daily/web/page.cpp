@@ -1,6 +1,7 @@
 #include "../stats.hpp"
 #include "catalog.hpp"
 #include "atlas_text.hpp"
+#include "atlas_effect.hpp"
 #include "talents.hpp"
 #include "features.hpp"
 #include "draw_catalog.hpp"

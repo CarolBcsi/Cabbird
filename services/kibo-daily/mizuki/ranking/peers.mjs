@@ -1,3 +1,4 @@
+import {histogram as gradeBins,addGrades,measureGrades} from './ordinal.mjs';
 import {hash} from './receipts.mjs';
 import {bestEach,grouped,outcome,total} from './measure.mjs';
 import {suitability} from './affinity.mjs';
@@ -89,7 +90,7 @@ export function peerBoards(day,people,rules={}) {
     for(const x of pet.joint) {
       const fit=suitability(x,profile,rules);
       if(!fit)continue;
-      works.push({pet,p:pet.p,x,fit,rare,points:total(x.axes)});
+      works.push({pet,p:pet.p,x,fit,rare});
     }
   };
   for(const [species,same] of grouped(wild,p=>p.species)){
@@ -116,7 +117,7 @@ export function peerBoards(day,people,rules={}) {
         const share=canUse?weights[species]/sum:amount/n;
         add(p,outcome('C01',[day,egg,affix],pct(1-share),{
           day,egg,affix,n,amount,species,share,method:canUse?'published-weights':'observed',
-          ...(canUse?{weight:weights[species],totalWeight:sum,reference:rules.revision}:{})
+          ...(canUse?{weight:weights[species],totalWeight:sum,reference:rules.versions?.pet||rules.revision}:{})
         }));
       }
       // The linked joint result is measured directly. A base species weight
@@ -125,15 +126,16 @@ export function peerBoards(day,people,rules={}) {
     }
   }
   for(const same of grouped(works,r=>[r.pet.species,r.pet.from,r.pet.egg,r.pet.affix,r.fit.slots].join('/')).values()){
-    const stats=midranks(same,r=>r.points),fit=midranks(same,r=>r.fit.value);
+    const bins=gradeBins(),fit=midranks(same,r=>r.fit.value);
+    for(const row of same)addGrades(bins,row.x.axes);
     for(const row of same){
-      const {pet,p,x,rare,points}=row;
+      const {pet,p,x,rare}=row;
       const {species,form,egg,affix}=pet;
-      const components=[stats.get(row),fit.get(row),rare];
+      const components=[measureGrades(bins,x.axes).value/100,fit.get(row),rare];
       const value=pct(average(components));
-      const detail={day,species,form,axes:x.axes,points,factor:x.factor,full:x.axes.filter(i=>i===9).length,
+      const detail={day,species,form,axes:x.axes,factor:x.factor,full:x.axes.filter(i=>i===9).length,
         matched:row.fit.matched,penalty:row.fit.penalty,slots:row.fit.slots,
-        components,individuals:same.length,reference:rules.revision};
+        components,individuals:same.length,reference:rules.versions?.pet||rules.revision};
       if(pet.from===5)add(p,outcome('B16',[day,species,row.fit.slots],value,detail));
       else add(p,outcome('C10',[day,egg,affix],value,{...detail,egg,affix}));
       row.value=value;
@@ -174,7 +176,7 @@ export function peerBoards(day,people,rules={}) {
       if(!balance)continue;
       add(p,outcome('C12',[day,n,mix],pct(balance.adjusted),{
         day,n,raw:pct(balance.raw),kinds:groups.length,groups:balance.parts,
-        samples:same.length,reference:rules.revision
+        samples:same.length,reference:rules.versions?.pet||rules.revision
       }));
     }
   }
