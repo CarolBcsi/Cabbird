@@ -124,7 +124,7 @@ constexpr std::array facets{
 const std::string& Robots() {
     static const auto policy = [] {
         std::string text = "User-agent: GoogleOther\nDisallow: /\n\n"
-                           "User-agent: *\nDisallow: /v1/\nDisallow: /v2/\nDisallow: /healthz\n";
+                           "User-agent: *\nDisallow: /v1/\nDisallow: /v2/\nDisallow: /v3/\nDisallow: /healthz\n";
         for (const auto* key : facets) {
             text += "Disallow: /*?" + std::string(key) + "=\n";
             text += "Disallow: /*?*&" + std::string(key) + "=\n";

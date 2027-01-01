@@ -1,6 +1,6 @@
 import {gzipSync,inflateSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
-import {clientPeer} from '../transport.mjs';
+import {clientPeer,trustedOrigin} from '../transport.mjs';
 import {Refusal,check,shape} from './receipts.mjs';
 import {standings} from './public.mjs';
 
@@ -95,7 +95,7 @@ export function api(service,hops,siteOrigin) {
         check(!req.headers.origin&&!req.headers['sec-fetch-site']&&!req.headers.cookie&&
           /^Bearer [0-9a-f]{64}$/.test(credential),403,'origin');
       }else{
-        check(req.headers.origin===siteOrigin&&req.headers['x-daily-rank']==='3'&&
+        check(trustedOrigin(req,siteOrigin)&&req.headers['x-daily-rank']==='3'&&
           (!req.headers['sec-fetch-site']||req.headers['sec-fetch-site']==='same-origin'),403,'origin');
       }
       limit(peer,'private',100);

@@ -15,7 +15,8 @@ import {Rankings} from './ranking/service.mjs';
 import {database} from './ranking/database.mjs';
 import {api} from './ranking/http.mjs';
 import {publicCalendar,regions} from './pools.mjs';
-import {clientPeer,wireAdvisories} from './transport.mjs';
+import {pageBudget} from '../deploy/traffic.mjs';
+import {clientPeer,wireAdvisories,fromRelay} from './transport.mjs';
 import {prepareTemplate, render, renderHome} from './render.mjs';
 
 const ui=fileURLToPath(new URL('dist/',import.meta.url));
@@ -188,6 +189,8 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
     }
   }):null;
   const ranking=rank?api(()=>rank,hops,rankConfig.origin):null;
+  const admit=pageBudget();
+  const readOnly=process.env.MIZUKI_PREVIEW==='1'||process.env.KIBO_READ_ONLY==='1';
   const server=createServer(async(req,res)=>{
     try {
       if (!/^\/(?!\/)/.test(req.url)||req.url.includes('\\')) return send(res,400);
@@ -198,8 +201,10 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
       const route=url.pathname;
       const read=req.method==='GET'||req.method==='HEAD';
       if(/^[0-9a-f]{40}$/.test(process.env.KIBO_REVISION||''))res.setHeader('X-Kibo-Revision',process.env.KIBO_REVISION);
+      res.setHeader('X-Kibo-Mode',readOnly?'read-only':'live');
+      if(hops>0&&read&&!fromRelay(req,hops)&&!admit(req,res,route))return;
       // Until transfer verification has finished, preserve a single writer.
-      if(process.env.MIZUKI_PREVIEW==='1' && /^\/v[123]\//.test(route) && !read)
+      if(readOnly && /^\/v[123]\//.test(route) && !read)
         return send(res,503,'数据迁移核验中，请保留本地记录并稍后重试。');
       if(['/anime','/ai-tools','/skills'].includes(route.replace(/\/(?:index\.html)?$/,'')))return send(res,404,'页面不存在');
       const isForm=req.method==='POST' && calculators.has(route);
@@ -279,7 +284,7 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
       send(res,502,'读取失败，请稍后重试。');
     }
   });
-  if(rank){
+  if(rank&&!readOnly){
     // The queue is durable. Recompute a bounded number of obsolete snapshots
     // on start, after a schedule correction, at rollover or after a revision.
     const tick=()=>rank.maintain().catch(e=>console.warn('ranking upkeep deferred',e.code||e.name));

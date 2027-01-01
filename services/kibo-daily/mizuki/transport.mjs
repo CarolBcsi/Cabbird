@@ -1,11 +1,45 @@
 import {isIP} from 'node:net';
 import {request} from 'node:http';
 
+import {createPublicKey,verify} from 'node:crypto';
+
+const priorOrigin='https://kibo-daily-production.up.railway.app';
+const verified=new WeakMap();
+const configured=process.env.KIBO_FORWARD_PUBLIC;
+const relayKey=configured?createPublicKey({key:Buffer.from(configured,'base64'),format:'der',type:'spki'}):null;
+if(relayKey&&relayKey.asymmetricKeyType!=='ed25519')throw new Error('Check compatibility service key');
+
+// Only the old service can attest a transient, pseudonymous quota bucket.
+// Never trust an address or an origin supplied by an arbitrary client.
+function relayedPeer(req) {
+  if(!relayKey)return;
+  if(verified.has(req))return verified.get(req);
+  const values=req.headersDistinct['x-daily-relay'];
+  if(values?.length!==1)return;
+  const parts=/^([0-9]{10})\.([a-f0-9]{28})\.([A-Za-z0-9_-]{86})$/.exec(values[0]);
+  if(!parts||Math.abs(Math.floor(Date.now()/1000)-Number(parts[1]))>90)return;
+  const proof=Buffer.from('daily-relay-v1/'+req.method+'/'+req.url.split('?')[0]+'/'+parts[1]+'.'+parts[2]);
+  if(!verify(null,proof,relayKey,Buffer.from(parts[3],'base64url')))return;
+  const peer='fd00:'+parts[2].match(/.{4}/g).join(':');
+  verified.set(req,peer);
+  return peer;
+}
+
+export function trustedOrigin(req,siteOrigin) {
+  return req.headers.origin===(verified.has(req)?priorOrigin:siteOrigin);
+}
+
+export function fromRelay(req,hops){
+  return hops>0&&Boolean(relayedPeer(req));
+}
+
 // TRUST_PROXY_HOPS=1 on the loopback-only service. This is the number of
 // trusted hops *in front of* the gateway. Ignore any untrusted prefix.
 export function clientPeer(req,hops=0) {
   const peer=req.socket.remoteAddress;
   if (hops===0) return peer;
+  const forwarded=relayedPeer(req);
+  if(forwarded)return forwarded;
   const list=req.headersDistinct['x-forwarded-for'];
   if (list?.length!==1) return peer;
   const value=list[0].split(',').at(-hops)?.trim();

@@ -42,6 +42,12 @@ jobs:
           path: ${{ runner.temp }}/art-by-digest
           key: daily-art-v1-${{ hashFiles('services/kibo-daily/mizuki/content/*.jsonl') }}
           restore-keys: daily-art-v1-
+      - name: Recover the last checked public editions
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/daily-build/resources/public
+          key: daily-editions-v1-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: daily-editions-v1-
       - name: Build theme, game reference and user interface
         run: |
           npm install -g pnpm@11.25.0 --ignore-scripts --no-fund --no-audit

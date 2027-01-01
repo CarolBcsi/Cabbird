@@ -19,6 +19,7 @@ COPY --from=js /usr/local/bin/node /usr/local/bin/node
 COPY --from=js /app/mizuki/ /app/mizuki/
 COPY web/atlas_heroes_data.hpp /app/web/
 COPY mizuki/.cache/table-ssr.mjs /app/mizuki/.cache/
+COPY deploy/traffic.mjs /app/deploy/
 COPY mizuki/gateway.mjs mizuki/start.mjs mizuki/managed.mjs mizuki/sync-loop.mjs mizuki/catalog.mjs \
      mizuki/refresh-pools.mjs mizuki/pools.mjs mizuki/calendar-view.mjs mizuki/guide.mjs mizuki/charts.mjs \
      mizuki/report.mjs mizuki/matrix.mjs mizuki/render.mjs mizuki/tool-charts.mjs mizuki/transport.mjs \
@@ -32,7 +33,7 @@ ARG KIBO_REVISION
 LABEL org.opencontainers.image.source=https://github.com/CarolBcsi/Cabbird \
       org.opencontainers.image.description="蓝源日报 · Mizuki" \
       org.opencontainers.image.revision=$KIBO_REVISION
-ENV NODE_ENV=production MIZUKI_MANAGED=1 MIZUKI_PREVIEW=1 MIZUKI_TRUST_PROXY_HOPS=1 HTTP_WORKERS=3 \
+ENV NODE_ENV=production MIZUKI_MANAGED=1 MIZUKI_PREVIEW=1 MIZUKI_TRUST_PROXY_HOPS=1 HTTP_WORKERS=6 \
     KIBO_DB_LIMIT_MIB=880 DB_WARN_MIB=720 KIBO_MIN_FREE_MIB=512 \
     KIBO_REVISION=$KIBO_REVISION KIBO_DEMO=off
 USER 65532:65532

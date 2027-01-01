@@ -20,7 +20,7 @@ npm ci --ignore-scripts --no-audit --no-fund
 node pack.mjs
 python3 publication.py "$cache" "$RUNNER_TEMP/art-by-digest"
 # Re-publish only public, independently reconciled weekly totals.
-python3 sync.py public "$cache/public"
+python3 sync.py public "$cache/public" --origin "$MIZUKI_ORIGIN" --edition --reuse
 node refresh-pools.mjs "$cache"
 python3 theme.py "$theme" "$cache" --origin "$MIZUKI_ORIGIN/"
 cd "$theme"

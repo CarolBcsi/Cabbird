@@ -6,6 +6,11 @@ SELECT NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='kibo_service') AS provi
 \ir init.sql
 \endif
 
+-- Runtime accounts have no general permission to create schemas.
+-- Provision this dedicated namespace also for posts from earlier versions.
+CREATE SCHEMA IF NOT EXISTS kibo_rank AUTHORIZATION kibo_service;
+REVOKE ALL ON SCHEMA kibo_rank FROM PUBLIC;
+
 -- A presentation dataset is always a separate database. No request can
 -- provision or erase it. Removal requires the explicit operator mode,
 -- a fixed name, and the ownership marker placed on initial creation.

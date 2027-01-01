@@ -5,9 +5,6 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
-from socket import timeout
-from time import sleep
 import argparse
 import json
 import os
@@ -37,8 +34,8 @@ def download(url,limit=6_000_000):
     # Use the system CA store on Windows. Redirects cannot go to plain HTTP.
     return subprocess.check_output(['curl.exe' if os.name=='nt' else 'curl',
        '-fsSL','--compressed','--proto-redir','=https','--max-redirs','2',
-       '--connect-timeout','8','--max-time','28','--max-filesize',str(limit),
-       '--retry','1',url],stderr=subprocess.PIPE,timeout=65)
+       '--connect-timeout','8','--max-time','46','--max-filesize',str(limit),
+       '--retry','2','--retry-delay','2','--retry-all-errors',url],stderr=subprocess.PIPE,timeout=145)
 
 def verified_image(name,data):
     if not 60<len(data)<=6_000_000: raise ValueError('Unexpected art size')
@@ -69,7 +66,28 @@ def art(dest):
     (dest/'manifest.json').write_text(json.dumps(items,indent=2),encoding='utf8')
     print('Verified game art:',len(items),flush=True)
 
-def get_public(dest,origin=SITE,load=download,edition=False):
+def retained(path, region):
+    """Only reuse an already reconciled public week, always with its own dates."""
+    try:
+        from datetime import date
+        b = path.read_bytes()
+        if not 100 < len(b) < 2_000_000:
+            return False
+        if sha256(b).hexdigest() != path.with_suffix('.sha256').read_text('ascii').strip():
+            return False
+        item = json.loads(b)
+        first, last = (date.fromisoformat(item[k]) for k in ('start','end'))
+        age = (datetime.now(timezone.utc).date() - last).days
+        return (item['region']==region and (last-first).days==6 and 0<=age<=14 and
+                sum(p['pulls'] for p in item['pools'])==item['pulls'] and
+                sum(p['rarity'][4] for p in item['pools'])==item['ssr'] and
+                all(p['pulls']==sum(p['rarity']) and 0<p['reports']<=p['pulls'] for p in item['pools']) and
+                len(item['news'])==4 and bool(item['news'][0]))
+    except (OSError, KeyError, IndexError, ValueError, TypeError):
+        return False
+
+
+def get_public(dest,origin=SITE,load=download,edition=False,reuse=False):
     """Atomic per region. A bad feed does not erase a good release."""
     dest.mkdir(exist_ok=True,parents=True)
     def update(code):
@@ -108,9 +126,11 @@ def get_public(dest,origin=SITE,load=download,edition=False):
                         'byDayReports':g['reports'],'lowerBound':g.get('sourceReportsLowerBound',g.get('reportsLowerBound',False) if 'sourceReports' not in g else False),
                         'first':g['firstObserved'],'last':g['lastObserved']} for (a,b),g in grouped.items()]}
             packed=json.dumps(snapshot,ensure_ascii=False,sort_keys=True)
-            if cache.exists() and packed==cache.read_text('utf8'): return (code,'unchanged')
+            if retained(cache,code) and packed==cache.read_text('utf8'): return (code,'unchanged')
             (d/'valid').write_text(packed,encoding='utf8')
             (d/'valid').replace(cache)
+            (d/'digest').write_text(sha256(cache.read_bytes()).hexdigest(),encoding='ascii')
+            (d/'digest').replace(cache.with_suffix('.sha256'))
             return (code,end,n,count,five,len(pools))
     with ThreadPoolExecutor(3) as group:
         jobs={code:group.submit(update,code) for code in SERVERS}
@@ -118,7 +138,14 @@ def get_public(dest,origin=SITE,load=download,edition=False):
         for code,job in jobs.items():
             try: print(job.result(),flush=True)
             except (OSError,ValueError,KeyError,IndexError,TypeError,subprocess.SubprocessError) as exc:
-                print(code,'retained previous:',type(exc).__name__,str(exc)[:180],flush=True)
+                previous=dest/(code+'.json')
+                if reuse and retained(previous,code):
+                    until=json.loads(previous.read_bytes())['end']
+                    print(f'::warning::{code} feed failed, using the verified edition ending {until}',flush=True)
+                    continue
+                detail=('curl exit '+str(exc.returncode) if isinstance(exc,subprocess.CalledProcessError)
+                        else str(exc)[:120] if isinstance(exc,ValueError) else type(exc).__name__)
+                print(code,'unavailable:',detail,flush=True)
                 failed.append(code)
         if failed: raise ValueError('Recheck '+','.join(failed))
 
@@ -128,6 +155,7 @@ if __name__=='__main__':
     cli.add_argument('dir',type=Path)
     cli.add_argument('--origin',default=SITE)
     cli.add_argument('--edition',action='store_true')
+    cli.add_argument('--reuse',action='store_true')
     opts=cli.parse_args()
     if opts.mode=='art': art(opts.dir)
-    else: get_public(opts.dir,opts.origin.rstrip('/'),edition=opts.edition)
+    else: get_public(opts.dir,opts.origin.rstrip('/'),edition=opts.edition,reuse=opts.reuse)

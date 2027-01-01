@@ -403,6 +403,7 @@ document.addEventListener('click',e=>{
   const a=e.target.closest?.(listLink);
   if(!a)return;
   const tab=document.querySelector('main .filter-tabs-item.active');
+  ++restoring;
   const item={pos:[...document.querySelectorAll(listLink)].indexOf(a),
     top:a.getBoundingClientRect().top,filter:tab?.dataset.filterValue};
   try{history.replaceState({...history.state,dailyReturn:item},'');}catch{}
@@ -423,9 +424,18 @@ function resumeDirectory(){
     const delta=a.getBoundingClientRect().top-ref.top;
     if(Math.abs(delta)>2)window.scrollBy({top:delta,behavior:'instant'});
   };
-  requestAnimationFrame(adjust);
-  setTimeout(adjust,105);
-  setTimeout(adjust,320);
+  // Stop as soon as the selected item has settled. A delayed scroll to
+  // the previous card can otherwise undo a quick tap on the next one.
+  const started=performance.now();
+  let settled=0;
+  function align(){
+    if(ticket!==restoring||!a.isConnected)return;
+    adjust();
+    const home=a.getClientRects().length&&Math.abs(a.getBoundingClientRect().top-ref.top)<3;
+    settled=home?settled+1:0;
+    if(settled<3&&performance.now()-started<350)requestAnimationFrame(align);
+  }
+  requestAnimationFrame(align);
 }
 for(const event of ['wheel','touchstart','keydown','pointerdown'])addEventListener(event,()=>++restoring,{passive:true});
 addEventListener('pageshow',resumeDirectory);

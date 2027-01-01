@@ -26,3 +26,5 @@ deploy/*
 !deploy/standalone.sql
 !deploy/pg_hba.conf
 !deploy/init.sql
+!deploy/legacy.mjs
+!deploy/traffic.mjs
