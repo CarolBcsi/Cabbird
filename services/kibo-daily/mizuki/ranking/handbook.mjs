@@ -1,5 +1,6 @@
 // A comparison is only listed as a leaderboard when it has a score path.
 // Tools and rule gaps remain discoverable without inventing a placing.
+import {reasoning,state} from './criteria.mjs';
 import {codes,groups,label,t} from './catalog.mjs';
 
 const conditions=[
@@ -32,8 +33,8 @@ const conditions=[
   ['C04','同一天、原蛋和词缀内，该形态的数量除以孵化总数。|同一天、原蛋和詞綴內，該形態的數量除以孵化總數。|同日の同じ卵と特性で、対象形態の数を孵化総数で割ります。'],
   ['C11','同日、相同蛋种组合与数量，比较各自同组内前四分之一的个体数。|同日、相同蛋種組合與數量，比較各自同組內前四分之一的個體數。|同日・同じ卵の内訳と個数で、各グループ上位25%に入った個体数を比較します。'],
   ['C12','同服同日、总数相同且原蛋和词缀种类一致。按组内各类蛋合计占比给所有人相同权重。少于两类或记录不全时只看分项。|同服同日、總數相同且原蛋和詞綴種類一致。按組內各類蛋合計占比給所有人相同權重。少於兩類或紀錄不全時只看分項。|同じサーバー・日・合計数・卵と特性の種類で比較。各種類の合計数の比率を全員に共通で適用します。2種類未満または欠測日は個別表示のみです。'],
-  ['D01 D02','同日同箱，比较高稀有或预设目标所占比例。没有预设目标时只看高稀有。|同日同箱，比較高稀有或預設目標所佔比例。沒有預設目標時只看高稀有。|同日・同じ箱で高レアや事前に設定した対象の割合を比較します。'],
-  ['D03 D05','需要可核对的开箱顺序。首次命中比谁用得少，最长未命中记录连续落空次数。|需要可核對的開箱順序。首次命中比誰用得少，最長未命中記錄連續落空次數。|順序を確認できる開封記録のみ。初回獲得までの回数と連続未獲得回数は別々に比較します。'],
+  ['D01 D02','同日同箱，比较高稀有件数或预先指定的目标件数占全部产物的比例。混箱或无法配对的批次不进榜。|同日同箱，比較高稀有件數或預先指定的目標件數佔全部產物的比例。混箱或無法配對的批次不進榜。|同日・同じ箱で高レアや事前に指定した対象の個数が全報酬に占める割合です。種類混在・対応不明の開封は除外。'],
+  ['D03 D05','需要可核对的开箱顺序。首次命中比谁用得少，最长未命中只计已经以命中结束的区间，末尾另计。|需要可核對的開箱順序。首次命中比誰用得少，最長未命中只計已經以命中結束的區間，末尾另計。|順序を確認できる開封記録のみ。初回獲得までの回数と連続未獲得回数は別々に比較し、進行中の回数は除きます。'],
   ['D04','同箱、同批次大小和次数，取单批高稀有件数最多的一次。|同箱、同批次大小和次數，取單批高稀有件數最多的一次。|同じ箱を同数ずつ同回数開封した中で最も多く高レアを得た1回を比較します。'],
   ['D06 D07','开箱数相同，分别比较不同种类数和符合角色攻略推荐的件数。同一件被多名角色推荐也只计一次。|開箱數相同，分別比較不同種類數和符合角色攻略推薦的件數。同一件符合多名角色推薦也只計一次。|同じ開封数で種類数と推奨品の個数を別々に集計。複数キャラの推奨品も1点ずつ数えます。'],
   ['D08 D09','须有完整配方、材料消耗和对应结果。仅有开箱结果时无法反推合成成本。|須有完整配方、材料消耗和對應結果。僅有開箱結果時無法反推合成成本。|レシピ・実際の消費素材・対応する結果が必要です。開封結果から合成コストは推定しません。'],
@@ -68,30 +69,39 @@ const reasons={
 // An empty leaderboard still answers "what can I compare here?". The
 // index is rendered without JS, uses the same links as the results table
 // and does not issue a database request for every option.
-export function directory($,scope,route,hasRows) {
+export function directory($,scope,route,rows=[],revision='',selected) {
   const {region,lang,group,code}=scope,tr=v=>t(lang,v);
   if(code){
     const mode=kindOf(code);
     const note=$('<div class="not-prose my-3 space-y-2" data-comparison></div>');
+    note.append($('<span class="du-badge du-badge-soft me-2"></span>').text(state(lang,mode,rows)));
     if(mode!=='board')note.append($('<strong class="text-sm"></strong>').text(tr(reasons[mode])));
     note.append($('<p></p>').text(requirement(lang,code)));
+    if(mode==='board'){
+      const more=$('<details class="du-collapse du-collapse-arrow bg-brand-soft"></details>');
+      more.append($('<summary class="du-collapse-title font-medium"></summary>').text(tr('比较说明与算例|比較說明與算例|集計方法・計算例')));
+      const lines=$('<div class="du-collapse-content space-y-2"></div>');
+      for(const s of reasoning(lang,code,revision))lines.append($('<p></p>').text(s));
+      note.append(more.append(lines));
+    }
     return note;
   }
   const nav=$('<nav class="not-prose space-y-2 my-3" data-program></nav>')
     .attr('aria-label',tr('比较项目|比較項目|比較項目'));
+  const linkFor=selected||(id=>route({region,lang,code:id},{},'boards'));
   const sections=Object.keys(groups).filter(k=>!group||k===group);
   for(const key of sections){
     const list=codes.filter(id=>id[0]===key);
     const open=list.filter(id=>kindOf(id)==='board');
     const details=$('<details class="du-collapse du-collapse-arrow bg-brand-soft"></details>');
-    if(group&&!hasRows)details.attr('open','');
+    if(group&&!rows.length)details.attr('open','');
     const summary=$('<summary class="du-collapse-title font-semibold cursor-pointer"></summary>');
     summary.append(tr(groups[key]),' · ',open.length+' '+tr('项排行|項排行|項目'));
     const choices=$('<div class="du-collapse-content min-w-0 space-y-3"></div>');
     const boards=$('<div class="flex flex-wrap gap-2"></div>');
     for(const id of open){
       const link=$('<a class="du-btn du-btn-sm du-btn-soft no-styling h-auto min-h-9 whitespace-normal"></a>')
-        .attr({href:route({region,lang,code:id},{},'boards'),'data-comparison':id}).text(label(lang,id));
+        .attr({href:linkFor(id),'data-comparison':id}).text(label(lang,id));
       boards.append(link);
     }
     choices.append(boards);
@@ -100,7 +110,11 @@ export function directory($,scope,route,hasRows) {
       if(!keys.length)continue;
       const row=$('<div class="text-sm space-y-1"></div>');
       row.append($('<strong></strong>').text(tr(reasons[mode])));
-      row.append($('<p></p>').text(keys.map(id=>label(lang,id)).join('、')));
+      const extra=$('<div class="flex flex-wrap gap-2"></div>');
+      for(const id of keys)extra.append($('<a class="du-link du-link-hover"></a>').attr({
+        href:linkFor(id),'data-explanation':id
+      }).text(label(lang,id)));
+      row.attr('data-kind',mode).append(extra);
       row.append($('<p></p>').text(requirement(lang,keys[0])));
       if(mode==='private')row.append($('<a href="#mine" class="du-btn du-btn-sm no-styling"></a>')
         .text(tr('查看个人面板|查看個人面板|自分のステータスを見る')));

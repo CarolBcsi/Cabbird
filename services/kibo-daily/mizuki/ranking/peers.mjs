@@ -77,7 +77,8 @@ export function peerBoards(day,people,rules={}) {
     }
     for(const [pool,parts] of grouped(p.memory||[],x=>x.pool)){
       const n=quantity(parts),items=parts.flatMap(r=>r.rewards);
-      if(n&&items.every(x=>x[2]>0)){
+      if(n&&parts.every(r=>r.paired!==false&&(r.boxes===undefined||r.boxes===r.n)&&
+            r.n===total(r.rewards.map(x=>x[5])))&&items.every(x=>x[2]>0)){
         const high=total(items.filter(x=>x[2]===4).map(x=>x[5]));
         chests.push({p,pool,n,high});
       }

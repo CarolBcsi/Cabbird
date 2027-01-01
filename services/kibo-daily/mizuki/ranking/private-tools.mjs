@@ -1,5 +1,5 @@
 import {planner} from '../memory-plan.mjs';
-import {groups,t,number,scopeText} from './catalog.mjs';
+import {groups,t,number,pct,scopeText} from './catalog.mjs';
 
 export function node(tag,cls='',text=''){
   const n=document.createElement(tag);n.className=cls;n.textContent=text;return n;
@@ -154,7 +154,7 @@ export function history(mount,data,observations) {
       const line=node('li','du-list-row');
       const desc=node('div','du-list-col-grow col-span-full');
       desc.append(node('strong','',name),node('div','text-sm break-words',values.filter(Boolean).join(' · ')));
-      if(title===groups.D&&data.recipes?.[x.pool]&&x.n>0&&x.n<=100000) {
+      if(title===groups.D&&data.recipes?.[x.pool]&&x.paired!==false&&x.n>0&&x.n<=100000) {
         const showBatch=named(x.pool,'箱')+' × '+num(x.n);
         const tryIt=action(tr('按拆封数量试算备料|按拆封數量試算備料|開封数で素材を試算'),()=>{
           plan.replaceChildren();
@@ -195,7 +195,11 @@ export function history(mount,data,observations) {
     note('击败|擊敗|討伐',x.defeated),note('首轮发现|首輪發現|初回発見',x.initial),note('再刷|再刷|再出現',x.renewed),
     note('孵化|孵化|孵化',x.hatched),...(x.bounds||[]).map(row=>named(row.target,'奇波|奇波|キボ')+
       ' · '+first('首次孵出|首次孵出|初回孵化',row.first))]]);
-  entry(groups.D,observations.memory,x=>[x.day+' · '+named(x.pool,'箱'),[note('拆封|拆封|開封',x.n),
+  entry(groups.D,observations.memory,x=>[x.day+' · '+named(x.pool,'箱'),[note('产物件数|產物件數|報酬数',x.products??x.n),
+    note('确认开箱数|確認開箱數|確認済みの箱数',x.boxes),
+    x.productRate!==undefined&&tr('高稀有件数占比|高稀有件數占比|高レアの個数割合')+' '+pct(lang,x.productRate),
+    x.boxRate!==undefined?tr('命中箱数 / 已开箱数|命中箱數 / 已開箱數|当たり箱 / 開封数')+' '+x.hitBoxes+' / '+x.boxes:
+      tr('无法逐箱确认命中|無法逐箱確認命中|各箱の当落不明'),
     note('已知稀有度|已知稀有度|レア度判明',x.read),note('高稀有|高稀有|高レア',x.high),
     note('获得种类|獲得種類|種類',x.count),first('首次获得高稀有|首次獲得高稀有|高レア初回',x.first),
     note('当前连续未出|目前連續未出|現在の未獲得連続数',x.tail),

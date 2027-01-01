@@ -27,7 +27,7 @@ function vocabulary(){
         const names:Item["names"]=[];
         for(let i=2;i+1<row.length;i+=2){
           const lang=row[i],value=row[i+1];
-          if(!Number.isInteger(lang)||lang<0||lang>3||typeof value!=="string"||!value||value.length>192)continue;
+          if(!Number.isInteger(lang)||lang<0||lang>4||typeof value!=="string"||!value||value.length>192)continue;
           names.push([lang,value,fold(value)]);
         }
         if(names.length)entries.push({book:row[0],id:row[1],names});
@@ -57,9 +57,10 @@ export function searchGame(input:string,complete:(rows:SearchResult[])=>void){
     found.push({weight:rank,entry:{url:link.pathname+link.search+link.hash,meta:{title},excerpt:plain(summary)}});
   };
   const best=()=>found.sort((a,b)=>a.weight-b.weight).slice(0,12).map(x=>x.entry);
-  for(const [title,detail,path,...aliases] of shortcuts){
-    const rank=Math.min(...[title,...aliases].map(t=>weight(fold(t))));
-    if(rank<20)add(rank,title,detail,path);
+  for(const [title,detail,path,tw,dt,ja,dj,...aliases] of shortcuts){
+    const names=[title,tw,ja];
+    const rank=Math.min(...[...names,...aliases].map(t=>weight(fold(t))));
+    if(rank<20)add(rank,names[ui],[detail,dt,dj][ui],path);
   }
   complete(best());
   void vocabulary().then(entries=>{

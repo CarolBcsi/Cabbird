@@ -38,7 +38,18 @@ export async function database(env=process.env) {
   }catch(e){await pool.end();throw e;}
   return pool;
 }
+// Retry only a transaction that PostgreSQL explicitly aborted. A connection
+// loss near COMMIT has an unknown outcome and must not replay an action.
 export async function transaction(pool,work) {
+  for(let attempt=0;;attempt++){
+    try{return await attemptTransaction(pool,work);}
+    catch(error){
+      if(attempt>=2||!['40P01','40001'].includes(error.code))throw error;
+      await new Promise(resolve=>setTimeout(resolve,(attempt+1)*20+Math.random()*30));
+    }
+  }
+}
+async function attemptTransaction(pool,work) {
   const db=await pool.connect();
   let release;
   try{

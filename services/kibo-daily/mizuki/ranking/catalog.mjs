@@ -51,11 +51,11 @@ const names={
  '每日优质孵化|每日優質孵化|一日の孵化評価',
  '跨蛋综合|跨蛋綜合|孵化の総合評価'],
  D:[
- '高稀有产出率|高稀有產出率|高レアの出現率',
- '目标产出率|目標產出率|目標の出現率',
+ '高稀有产物占比|高稀有產物占比|高レアの個数割合',
+ '目标产物占比|目標產物占比|目標品の個数割合',
  '首次拆出高稀有|首次拆出高稀有|高レア初回開封',
  '单批高稀有收获|單批高稀有收穫|一括開封の高レア数',
- '最长未命中|最長未命中|未獲得の最長回数',
+ '最长已结束的未命中间隔|最長已結束的未命中間隔|確定した未獲得の最長回数',
  '拆封收集种类|拆封收集種類|開封で得た種類',
  '符合角色推荐的产物|符合角色推薦的產物|キャラ推奨品の数',
  '材料投入效率|材料投入效率|素材の効率',
@@ -93,7 +93,7 @@ export const formName=(lang,i)=>t(lang,forms[i]||'形态未知|形態未知|形�
 export const jobName=(lang,id)=>jobs[id]?t(lang,jobs[id]):t(lang,'工种|工種|仕事')+' '+id;
 const jobs={1:'燃火|燃火|点火',2:'手工|手工|手作業',3:'伐木|伐木|伐採',4:'元素',5:'耕作|耕作|畑仕事',6:'浇水|澆水|水やり',
   7:'采矿|採礦|採鉱',9:'照料|照料|世話',11:'锻造|鍛造|鍛造'};
-const worlds={100:'新芽山谷|新芽山谷|新芽の谷',101:'弗利斯城邦|弗利斯城邦|フリス都市国家',200:'夏露露村|夏露露村|シャルル村'};
+export const worlds={100:'新芽山谷|新芽山谷|新芽の谷',101:'弗利斯城邦|弗利斯城邦|フリス都市国家',200:'夏露露村|夏露露村|シャルル村'};
 const affixes=['高资质概率提高|高資質機率提高|高素質の確率上昇','必出高资质|必出高資質|高素質確定',
   '异色概率提高|異色機率提高|色違いの確率上昇','必出异色|必出異色|色違い確定',
   '闪光概率提高|閃光機率提高|閃光の確率上昇','必出闪光|必出閃光|閃光確定',
@@ -108,7 +108,11 @@ export function affixName(lang,z){
 // The full equipment key may only be used inside the private result.
 // Shared with the server so no browser request can expose those fields.
 export const equipment=code=>code==='E03'||code==='E11';
-export const publicScope=(code,cohort)=>equipment(code)?cohort.split('/').slice(0,7).join('/'):cohort;
+// Aggregate sensitive cohorts before publication. The private ranking
+// still compares exact rosters, equipment and encounter parameters.
+export const groupDepth=Object.freeze({E03:7,E11:7,C11:2,C12:2,E10:8});
+export const restricted=code=>Object.hasOwn(groupDepth,code);
+export const publicScope=(code,cohort)=>restricted(code)?cohort.split('/').slice(0,groupDepth[code]).join('/'):cohort;
 export function position({n,rank,tied}){
   if(![n,rank,tied].every(Number.isSafeInteger)||n<2||rank<1||tied<1||rank+tied>n+1)return null;
   const below=n-rank-tied+1;
@@ -210,8 +214,9 @@ export function scopeText(data,code,cohort) {
     parts.push(name(x,'角色|角色|キャラ')+' Lv.'+level,
       tr('突破 |突破 |突破 ')+rank+' / '+star+'★ / '+tr('阶段 |階段 |段階 ')+grade,
       encounterName(data,'stage',dungeon)||tr('副本编号 |副本編號 |ステージ番号 ')+dungeon,tr('难度 |難度 |難易度 ')+difficulty,
-      tr('模式 |模式 |モード ')+mode,tr('场景 |場景 |エリア ')+scene,encounterName(data,'enemy',enemy)||tr('首领编号 |首領編號 |ボス番号 ')+enemy,
-      party+tr(' 人| 人| 人'),seconds+tr(' 秒| 秒| 秒'),'v'+patch);
+      'v'+patch);
+    if(seconds)parts.push(tr('模式 |模式 |モード ')+mode,tr('场景 |場景 |エリア ')+scene,
+      encounterName(data,'enemy',enemy)||tr('首领编号 |首領編號 |ボス番号 ')+enemy,party+tr(' 人| 人| 人'),seconds+tr(' 秒| 秒| 秒'));
   } else if(['E01','E02','E03','E11'].includes(code)) {
     const [,patch,level,rank,star,grade,key,main,soul,petId,learned]=frags;
     parts.push(name(x,'角色|角色|キャラ')+' Lv.'+level,code==='E02'?name(key,'技能|技能|スキル')+' / '+main:statLabel(lang,key));

@@ -6,7 +6,8 @@ function poolFirsts($,host,e,calendar,title,lang,words){
   const group=[e.kind,e.id,e.occurrence].join('/');
   const row=calendar.firsts?.get(group);
   if(!row)return;
-  const count=n=>n+words(' 抽',' 抽',' 回');
+  const fmt=new Intl.NumberFormat(lang,{maximumFractionDigits:2});
+  const count=n=>(typeof n==='number'?fmt.format(n):n)+words(' 抽',' 抽',' 回');
   const people=n=>n+words(' 人',' 人',' 人');
   const rank=(code,key)=>'/rank?'+new URLSearchParams({region:calendar.region,lang,code,cohort:key})+'#boards';
   const line=$('<li></li>').attr('data-pool-first',e.occurrence);
@@ -35,9 +36,32 @@ function poolFirsts($,host,e,calendar,title,lang,words){
     copy.append($('<div class="text-sm"></div>').text(
       words('含继承共 ','含繼承共 ','引継ぎを含む合計 ')+cost+(row.tied>1?' · '+people(row.tied)+words('并列','並列',' 同数'):'')));
   }
-  copy.append($('<small class="block"></small>').text(description));
+  copy.append($('<div class="text-sm"></div>').text(description));
+  const detail=text=>copy.append($('<div class="text-sm"></div>').text(text));
+  if(row.pulls>0){
+    const up=row.known===row.gold?row.up:row.up+words('（另有 ','（另有 ','（不明 ')+(row.gold-row.known)+words(' 个待核）',' 個待核）','件）');
+    detail(words('共 ','共 ','合計 ')+count(row.pulls)+' · '+words('五星 ','五星 ','★5 ')+row.gold+' · UP '+up);
+    detail(people(row.winners)+words('获得五星','獲得五星','が★5を獲得'));
+  }
+  if(row.typical_first!=null)detail(words('首次五星中位 ','首次五星中位 ','初回★5の中央値 ')+count(row.typical_first)+
+    words('（仅本池投入）','（僅本池投入）','（今期の消費のみ）'));
+  if(row.cycles>0){
+    copy.append($('<a class="block text-sm"></a>').attr('href',rank('A03',group)).text(
+      row.cycles+words(' 个完整周期 · 平均 ',' 個完整週期 · 平均 ',' 区間完了 · 平均 ')+count(row.average)+
+      words(' · 中位 ',' · 中位 ',' · 中央値 ')+count(row.median)+words('（含继承）','（含繼承）','（引継ぎ込み）')));
+  }else detail(words('缺少完整周期，暂不计算间隔。','缺少完整週期，暫不計算間隔。','完了区間がないため間隔は未集計です。'));
+  if(top.children('a').length&&Number.isInteger(row.profiles)){
+    const links=$('<div class="flex flex-wrap gap-3 text-sm mt-2"></div>');
+    const jump=(text,path,params,hash)=>$('<a></a>').attr('href',path+'?'+new URLSearchParams({
+      region:calendar.region,lang,...params})+hash).text(text);
+    links.append(jump(words('角色图鉴','角色圖鑑','キャラ図鑑'),'/atlas',{edition:lang,book:'hero',entry:row.reward},'#entries'),
+      jump(words('公开面板 ','公開面板 ','公開データ ')+people(row.profiles),'/rank',{group:'E',hero:row.reward},'#boards'),
+      jump(words('我的配装','我的配裝','自分の装備'),'/rank',{group:'E'},'#mine'));
+    copy.append(links);
+    detail(words('面板按本服该角色独立统计，来源不限本池。','面板按本服該角色獨立統計，來源不限本池。','公開データは同サーバーの全入手経路のものです。'));
+  }
   if(row.waiting){
-    copy.append($('<small class="block"></small>').text(people(row.waiting)+
+    copy.append($('<div class="text-sm"></div>').text(people(row.waiting)+
       words('还没出五星，最多已抽 ','還沒出五星，最多已抽 ','はまだ★5なし、最多 ')+count(row.longest)));
   }
   top.append(copy);
@@ -89,8 +113,16 @@ export function poolContent($, root, calendar, lang, home=false) {
   const after=words('更新后','更新後','更新後');
   const until=words('截止','截止','まで');
   const fmt=(s)=>s.length===10?s+' '+after:s.slice(0,16).replace('T',' ');
-  const period=e=>e.through ? fmt(e.start)+' – '+fmt(e.through)+' '+until+' (UTC+'+Number(e.through.slice(20,22))+')':
-    words('具体时间待核','具體時間待核','日時確認中');
+  const period=e=>{
+    if(!e.through||!e.start)return words('具体时间待核','具體時間待核','日時確認中');
+    const range=fmt(e.start)+' – '+fmt(e.through)+' '+until+' (UTC+'+Number(e.through.slice(20,22))+')';
+    const minutes=Math.ceil((Date.parse(e.through)-Date.now())/60000);
+    if(e.phase!=='active'||!(minutes>0))return range;
+    const left=minutes>=1440?Math.floor(minutes/1440)+words(' 天 ',' 天 ','日 ')+
+      Math.floor(minutes%1440/60)+words(' 小时',' 小時','時間'):
+      Math.floor(minutes/60)+words(' 小时 ',' 小時 ','時間 ')+minutes%60+words(' 分钟',' 分鐘','分');
+    return range+' · '+words('还剩约 ','還剩約 ','残り約 ')+left;
+  };
   const menu=$('#menus a[href^="/draws"]').first().attr('href');
   const build=(e)=>{
     if(!e.id||!e.through||!e.start||!['active','closed','update'].includes(e.phase))return;
@@ -101,6 +133,17 @@ export function poolContent($, root, calendar, lang, home=false) {
     q.set('from',e.start.slice(0,10));
     q.set('day',end<e.through.slice(0,10)?end:e.through.slice(0,10));
     return '/draws?'+q.toString()+'#draws';
+  };
+  // Empty and unavailable are different. Keep unpublished dates and
+  // separate markets out of the participant count.
+  const availability=e=>{
+    if(home||!e.occurrence||!['active','closed','update'].includes(e.phase))return '';
+    if(e.market!==calendar.region)return words('此区的开池时间单列，不混算其他区的抽数。','此區的開池時間單列，不混算其他區的抽數。','地域別の日程です。他地域のガチャ回数は合算しません。');
+    if(!e.version||!e.through||!e.start)return words('池期或规则仍待核对。','池期或規則仍待核對。','開催期間・ルールを確認中です。');
+    if(!calendar.firsts)return words('暂时无法读取参榜记录。','暫時無法讀取參榜紀錄。','参加記録を取得できません。');
+    if(calendar.firsts.has([e.kind,e.id,e.occurrence].join('/')))return '';
+    if(!calendar.lastClosed||e.start.slice(0,10)>calendar.lastClosed)return words('等待首日结算。','等候首日結算。','初日の集計待ちです。');
+    return words('本期还没有可核对的参榜记录。','本期還沒有可核對的參榜紀錄。','今回の集計対象となる参加記録はまだありません。');
   };
   const panel=$('<details class="not-prose"></details>').attr('id','observation-schedule');
   panel.append($('<summary></summary>').text(scope));
@@ -125,6 +168,7 @@ export function poolContent($, root, calendar, lang, home=false) {
     entry.find('> a.text-link').remove();
     entry.find('> small').filter((_,el)=>/^(活动期|活動期|開催期間)/.test($(el).text())).remove();
     entry.append($('<small></small>').text(period(event)));
+    if(availability(event))entry.append($('<div class="text-sm"></div>').text(availability(event)));
     const href=build(event);
     if(href) entry.append($('<a class="text-link"></a>').attr('href',href)
       .text(words('看活动期间','看活動期間','開催期間で見る')));
@@ -150,6 +194,7 @@ export function poolContent($, root, calendar, lang, home=false) {
     content.append(item);
     if(e.target) content.append($('<span></span>').text(' · '+e.target));
     content.append($('<small class="block"></small>').text(period(e)));
+    if(availability(e))content.append($('<div class="text-sm"></div>').text(availability(e)));
     content.append($('<small class="block"></small>').text(e.sources.join(' · ')));
     row.append(content);
     list.append(row);

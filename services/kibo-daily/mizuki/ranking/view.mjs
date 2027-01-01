@@ -4,23 +4,26 @@ import {redeem} from '../.cache/table-ssr.mjs';
 import {matrix} from '../matrix.mjs';
 import {validRegion,check} from './receipts.mjs';
 import {publicScope,standings} from './public.mjs';
+import {filterKeys,filtersOf,carry,optionsFor,controls as filters} from './filters.mjs';
+import {revision} from './measure.mjs';
 import {directory,kindOf} from './handbook.mjs';
 import {codes,t,languages,groups,paths,regionText,label,scoreText,scopeText,encounterLink,encounterName,low,adjusted,pct} from './catalog.mjs';
 
 export function rankScope(search){
-  for(const k of search.keys())check(['region','lang','code','group','cohort','offset'].includes(k)&&search.getAll(k).length===1,400);
+  for(const k of search.keys())check(['region','lang','code','group','cohort','offset',...filterKeys].includes(k)&&search.getAll(k).length===1,400);
   const {region='jp',lang='zh-CN',group='',code='',cohort='',offset='0'}=Object.fromEntries(search);
   check(validRegion(region)&&languages.includes(lang)&&(!code||codes.includes(code)),400);
   check(!group||Object.hasOwn(groups,group)&&(!code||code[0]===group),400);
   check(/^\d{1,5}$/.test(offset)&&Number(offset)<=20000&&Number(offset)%40===0,400);
   check(!cohort||code&&/^[a-z0-9./-]{1,179}$/.test(cohort),400);
-  return {region,lang,group:group||code[0]||'',code,cohort:publicScope(code,cohort),offset:Number(offset)};
+  const ref=filtersOf(Object.fromEntries(search),group||code[0],code);
+  return {region,lang,...ref,group:group||code[0]||'',code,cohort:publicScope(code,cohort),offset:Number(offset)};
 }
 
 export const route=(data,params={},hash='view')=>{
   const q=new URLSearchParams();
   for(const [key,val] of Object.entries({...data,...params}))
-    if(['region','lang','group','code','cohort','offset'].includes(key)&&val)q.set(key,val);
+    if(['region','lang','group','code','cohort','offset',...filterKeys].includes(key)&&val)q.set(key,val);
   return '/rank?'+q.toString()+'#'+hash;
 };
 
@@ -77,7 +80,7 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
   const page=(title,href,current=false)=>$('<a></a>').attr({href,...(current?{'aria-current':'page'}:{})}).text(title);
   const newBar=(text)=>$('<nav class="not-prose flex flex-wrap items-center gap-2"></nav>').attr('aria-label',tr(text));
   const controls=newBar('切换服务器|切換伺服器|サーバー切替').attr('id','view').addClass('scroll-mt-28');
-  for(const r of ['cn','jp','global']) controls.append(page(regionText(lang,r),route(scope,{region:r,cohort:'',offset:0}),region===r)
+  for(const r of ['cn','jp','global']) controls.append(page(regionText(lang,r),route({region:r,group,code,lang}),region===r)
     .addClass(r===region?'du-btn du-btn-sm du-btn-soft font-bold':'du-btn du-btn-sm du-btn-ghost'));
   const choose=newBar('语言|語言|言語');
   languages.forEach((l,i)=>choose.append(page(['简体中文','繁體中文','日本語'][i],route(scope,{lang:l}),lang===l)
@@ -100,12 +103,17 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
   const h=$('<h2 id="boards" class="scroll-mt-44"></h2>').text(head);
   body.append(h);
   if(group==='E'){
-    const actor=Number(cohort.split('/')[0]);
+    const actor=Number(cohort.split('/')[0]||scope.hero);
     const hero=actor>0&&labels[actor]?actor:0;
     body.append($('<div id="try-build" class="scroll-mt-28"></div>').attr('data-try-build',JSON.stringify({lang,region,hero})));
   }
-  const info=pool?await standings(pool,{region,code,cohort,group,offset}):null;
-  if(!code)body.append(directory($,scope,route,!!info?.items.length));
+  const info=pool?await standings(pool,scope):null;
+  if(pool&&group&&!cohort){
+    const form=filters($,scope,context,await optionsFor(pool,scope),route);
+    if(form)body.append(form);
+  }
+  const selected=(id,part='')=>route({region,lang,code:id,cohort:part,...carry(scope,id[0],id)},{},'boards');
+  if(!code)body.append(directory($,scope,route,info?.items,revision,selected));
   if(!code&&info?.items.length)body.append($('<p class="text-sm"></p>').text(tr('右侧是组内最佳成绩和参与人数。只有一人时仅展示记录。命中率以 95% 置信区间下限排名，点击项目了解算法。|右側是組內最佳成績和參與人數。只有一人時僅展示紀錄。命中率以 95% 信賴區間下限排名，點選項目了解算法。|右側は最高記録と人数です。1人の場合は記録のみを表示します。獲得率は95%信頼区間の下限で比較します。項目を選ぶと計算方法が表示されます。')));
   if(group){
     const links=newBar('相关记录|相關記錄|関連記録');
@@ -121,20 +129,24 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
         path.searchParams.set('type',type);path.searchParams.set('pool',id);path.searchParams.set('source','12');
       }
     }
-    if(['B','C','D'].includes(group)&&/^\d{4}-\d\d-\d\d(\/|$)/.test(cohort)){
-      path.searchParams.set('day',cohort.slice(0,10));path.searchParams.set('period','1');
+    const day=/^\d{4}-\d\d-\d\d(\/|$)/.test(cohort)?cohort.slice(0,10):scope.day;
+    if(['B','C','D'].includes(group)&&day){
+      path.searchParams.set('day',day);path.searchParams.set('period','1');
     }
+    const egg=group==='C'&&code!=='C11'&&code!=='C12'&&(cohort.split('/')[1]||scope.egg);
+    if(egg&&/^[1-9]\d{4,8}$/.test(egg))path.searchParams.set('egg',egg);
     links.append(page(tr(groups[group])+' · '+tr('查看明细|查看明細|詳細を見る'),path.pathname+path.search+'#view').addClass('du-btn du-btn-soft du-btn-sm'));
-    if(cohort)links.append(page(tr('返回全部分组|返回全部分組|条件の一覧へ'),route({region,lang,code},{} ,'boards')));
-    if(code)links.append(page(tr('同类排行|同類排行|同じカテゴリ'),route({region,lang,group})));
-    const pet=group==='B'||group==='C'?cohort.split('/').find(u=>/^5\d{5}$/.test(u)):null;
+    if(cohort)links.append(page(tr('返回全部分组|返回全部分組|条件の一覧へ'),selected(code)));
+    if(code)links.append(page(tr('同类排行|同類排行|同じカテゴリ'),route({region,lang,group,...carry(scope,group)},{},'boards')));
+    if(egg&&labels[egg])links.append(page(labels[egg]+' · '+tr('原蛋图鉴|原蛋圖鑑|卵図鑑'),'/atlas?book=egg&entry='+egg+'&region='+region+'&lang='+lang+'#view'));
+    const pet=group==='B'||group==='C'?cohort.split('/').find(u=>/^5\d{5}$/.test(u))||scope.species:null;
     if(pet&&labels[pet])links.append(page(labels[pet]+' · '+tr('图鉴|圖鑑|図鑑'),'/atlas?book=kibo&entry='+pet+'&region='+region+'&lang='+lang+'#view'));
     if(code==='E10'&&cohort){
       const dungeon=cohort.split('/')[6],href=encounterLink(context,dungeon);
       if(href)links.append(page(encounterName(context,'stage',dungeon)+' · '+tr('关卡攻略|關卡攻略|ステージ攻略'),href).addClass('du-btn du-btn-soft du-btn-sm'));
     }
     if(group==='D'&&Object.keys(recipes).length){
-      const pool=cohort.split('/')[1];
+      const pool=cohort.split('/')[1]||scope.box;
       if(Object.hasOwn(recipes,pool)){
         path.searchParams.set('type','32765');path.searchParams.set('source','13');path.searchParams.set('pool',pool);
         links.find('a').first().attr('href',path.pathname+path.search+'#draws');
@@ -144,23 +156,31 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
     body.append(links);
   }
   if(cohort)body.append($('<h3></h3>').text(scopeText(context,code,cohort)));
-  if(code)body.append(directory($,scope,route,!!info?.items.length));
+  if(code)body.append(directory($,scope,route,info?.items,revision));
   if(group==='E'&&(!code||code==='E02'))body.append($('<p class="text-sm"></p>').text(tr(code==='E02'?
     '进度按图鉴已收录的技能等级计算，实际可升等级受版本与突破限制。|進度按圖鑑已收錄的技能等級計算，實際可升等級受版本與突破限制。|図鑑に収録されたレベルが基準です。育成上限はバージョン・突破で変わります。':
     '只比同角色、同版本和相同养成阶段。单项高低不代表整套配装强弱。|只比同角色、同版本和相同養成階段。單項高低不代表整套配裝強弱。|同一キャラ・同一バージョン・同じ育成段階での比較です。個別の数値だけで強さは決まりません。')));
   if(code&&kindOf(code)==='board'&&!(info?.items.length&&info.items.every(row=>row.limited)))body.append($('<p></p>').text(adjusted.has(code)?
     tr('先看实际命中数与尝试数。排名取 95% 威尔逊区间下限，样本少时更保守。并列者合计展示。|先看實際命中數與嘗試數。排名取 95% 威爾遜區間下限，樣本少時更保守。並列者合計展示。|実測の割合を表示し、95% Wilson 区間の下限で順位を決めます。同順位の実績は合計して表示します。'):
     low.has(code)?tr('数值越小越靠前。|數值越小越靠前。|小さい順です。'):tr('数值越大越靠前。|數值越大越靠前。|大きい順です。')));
-  if(!info?.items.length) {
+  if(cohort&&info?.items[0]?.n===1)body.append($('<p role="status"></p>').text(
+    tr('本组只有 1 份可比记录，暂不判断名次。|本組只有 1 份可比紀錄，暫不判斷名次。|条件が一致する記録は1件のみのため、順位を表示しません。')));
+  if(group==='B'&&scope.world&&scope.species&&!code){
+    const other=newBar('分别查看|分別查看|条件別に表示');
+    other.append($('<span class="text-sm"></span>').text(tr('地图统计只记录首轮和再刷，捕捉按物种统计。|地圖統計只記錄首輪和再刷，捕捉按物種統計。|マップ別は初回と再出現、捕獲は種類別に集計します。')),
+      page(tr('只看地图|只看地圖|マップのみ'),route(scope,{species:'',offset:0},'boards')),
+      page(tr('只看物种|只看物種|種類のみ'),route(scope,{world:'',offset:0},'boards')));
+    body.append(other);
+  }else if(!info?.items.length) {
     if(!code||kindOf(code)==='board'||!info)body.append($('<p role="status"></p>').text(!info?tr('服务暂不可用，稍后再试。|服務暫不可用，稍後再試。|時間をおいて再度お試しください。'):
       tr('这组还没有满足比较条件的记录。个人成绩需先在插件中单独开启同步。|這組還沒有滿足比較條件的記錄。個人成績需先在外掛中單獨開啟同步。|この条件に合う記録はまだありません。プラグインで個人記録の同期を有効にしてください。')));
   }else if(cohort&&info.items[0].limited){
     body.append($('<p></p>').append($('<strong class="tabular-nums"></strong>').text(info.items[0].n+tr(' 人参与| 人參與| 人が参加')),
       ' · ',tr('仅计人数|僅計人數|人数のみ')));
-    body.append($('<p></p>').text(tr('用插件查榜码查看自己的配装和同条件名次。|用外掛查榜碼查看自己的配裝和同條件名次。|プラグインの照会コードで自分の装備と同条件の順位を確認できます。')));
+    body.append($('<p></p>').text(tr('用插件查榜码查看自己的成绩和比较条件。|用外掛查榜碼查看自己的成績和比較條件。|プラグインの照会コードで自分の記録と条件を確認できます。')));
   }else{
     if(info.items.some(row=>row.limited))body.append($('<p></p>').text(tr(
-      '配装细节和个人名次仅本人可查。装备组合或人数不足三人的角色组只公开参与人数。|配裝細節和個人名次僅本人可查。裝備組合或人數不足三人的角色組只公開參與人數。|装備の詳細と個人順位は本人のみ確認できます。装備構成別と3人未満のキャラグループは人数のみ公開します。')));
+      '配装、整组孵化和实战只公开大类人数。角色、奇波细分组不足三人时也只显示人数。|配裝、整組孵化和實戰只公開大類人數。角色、奇波細分組不足三人時也只顯示人數。|装備・卵の組み合わせ・実戦は大分類の人数のみ公開します。キャラ・キボの詳細区分も3人未満なら人数だけの表示です。')));
     const performance=row=>{
       if(row.limited)return $('<span></span>').text(tr('仅计人数|僅計人數|人数のみ'));
       const key=row.code||code,value=row.value??row.best,e=row.evidence;
@@ -182,8 +202,8 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
     const same=row=>code==='E03'&&row.n===row.tied;
     const single=tr('仅记录|僅紀錄|記録のみ');
     const values=info.items.map(row=>cohort?[row.n===1?single:same(row)?tr('达成|達成|達成'):String(row.rank),performance(row),String(row.tied),String(row.n)]:
-      [page(label(lang,row.code),route({region,lang,code:row.code},{},'boards')),
-       page(scopeText(context,row.code,row.cohort),route({region,lang,code:row.code,cohort:row.cohort},{},'boards')),
+      [page(label(lang,row.code),selected(row.code)),
+       page(scopeText(context,row.code,row.cohort),selected(row.code,row.cohort)),
        performance(row),String(row.n)]);
     const mobile=$('<ul class="du-list sm:hidden not-prose" role="list"></ul>').attr('aria-label',head);
     for(const row of info.items){
@@ -194,9 +214,9 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
           $('<div class="text-sm"></div>').text((row.tied>1?row.tied+tr(' 人同分，共 | 人同分，共 | 人同点、計 '):tr('共 |共 |計 '))+row.n+tr(' 人')));
         entry.append(copy,performance(row).addClass('text-end'));
       }else{
-        copy.append(page(label(lang,row.code),route({region,lang,code:row.code},{},'boards')),
+        copy.append(page(label(lang,row.code),selected(row.code)),
           $('<div class="text-sm break-words"></div>').append(page(scopeText(context,row.code,row.cohort),
-          route({region,lang,code:row.code,cohort:row.cohort},{},'boards'))));
+          selected(row.code,row.cohort))));
         entry.append(copy,$('<div class="text-end"></div>').append(performance(row),
           $('<div class="text-sm"></div>').text(row.n+tr(' 人'))));
       }

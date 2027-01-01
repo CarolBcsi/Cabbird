@@ -151,14 +151,14 @@ function news($,body,parts) {
   body.find('.reels').each((_,el)=>{
     const shelf=$(el),cards=shelf.children('.reel');
     if (!cards.length) return;
-    const list=parts.list.clone().empty().addClass('not-prose reels');
+    const list=parts.list.clone().empty().removeClass('-mx-1').addClass('not-prose reels');
     const covers=cards.toArray().every(node=>$(node).find('img[src]').length);
     cards.each((i,item)=>{
       const src=$(item),title=src.children('strong'),credit=src.find('.source-credit').text().trim();
       const stamp=src.children('.credits').text().match(/\d{4}-\d{2}-\d{2}/)?.[0]||'';
       if(!covers){
         if(i)list.append(parts.divider.clone());
-        list.append(issueRow($,parts,src,i,title,credit,stamp).addClass('reel'));
+        list.append(issueRow($,parts,src,i,title,credit,stamp).removeClass('-mx-1').addClass('reel'));
         return;
       }
       const card=link($,parts.album,src).addClass('reel'),name=title.text().trim();

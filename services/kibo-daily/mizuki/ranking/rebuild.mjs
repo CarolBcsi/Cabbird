@@ -8,21 +8,22 @@ export {lastCivil} from './dates.mjs';
 
 export function projection(region,calendar,rules) {
   const meta=calendar?.events?.filter(e=>e.region===region).map(e=>[e.version,e.conflict]);
-  return hash(JSON.stringify([revision,region,meta,calendar?.curve?.approved,
+  return hash(JSON.stringify(['receipt-details-2',revision,region,meta,calendar?.curve?.approved,
     rules.revision,lastCivil(region)])).toString('hex');
 }
 
 export async function recalculate(pool,region,rules,budget=1) {
-  // Take a generation number, not a lock on the hot scheduling row. If
-  // the source has changed meanwhile, leave its replacement queued.
-  return transaction(pool,async db=>{
-    const {rows}=await db.query(
-      'SELECT d::text AS day,generation FROM kibo_rank.recalculate WHERE region=$1 AND d<=$2::date '+
-      'ORDER BY queued_at,d LIMIT $3',[region,lastCivil(region),budget]);
-    let updates=0;
-    for(const {day,generation} of rows) {
+  // The queue is ordered by age. Uploads touch the same dates in calendar
+  // order. Never carry queue-row locks to the next date (a lock inversion
+  // with a multi-day upload). Commit a whole day's replacements atomically.
+  const {rows}=await pool.query(
+    'SELECT d::text AS day,generation FROM kibo_rank.recalculate WHERE region=$1 AND d<=$2::date '+
+    'ORDER BY queued_at,d LIMIT $3',[region,lastCivil(region),budget]);
+  let updates=0;
+  for(const {day,generation} of rows) {
+    updates+=await transaction(pool,async db=>{
       const guard=await db.query("SELECT pg_try_advisory_xact_lock(873524,hashtext($1)) AS ready",[region+day]);
-      if(!guard.rows[0].ready)continue;
+      if(!guard.rows[0].ready)return 0;
       const people=new Map();
       const get=owner=>{
         let line=people.get(owner);
@@ -42,9 +43,12 @@ export async function recalculate(pool,region,rules,budget=1) {
         "JOIN kibo_rank.members AS m USING(owner) WHERE m.region=$1 AND t.d=$2 AND t.kind='B'",[region,day]);
       for(const row of ballots.rows)get(row.key).favorite=row.item;
       const winners=peerBoards(day,[...people.values()],rules);
-      const lock=await db.query('DELETE FROM kibo_rank.recalculate WHERE region=$1 AND d=$2 AND generation=$3',
+      // New evidence can arrive while the score is being computed. Skip a
+      // writer's uncommitted version and leave newer generations queued.
+      const lock=await db.query('DELETE FROM kibo_rank.recalculate WHERE ctid IN ('+
+        'SELECT ctid FROM kibo_rank.recalculate WHERE region=$1 AND d=$2 AND generation=$3 FOR UPDATE SKIP LOCKED)',
         [region,day,generation]);
-      if(!lock.rowCount)continue;
+      if(!lock.rowCount)return 0;
       await db.query('DELETE FROM kibo_rank.comparisons WHERE region=$1 AND d=$2',[region,day]);
       let batch=[];
       const flush=async()=>{
@@ -60,10 +64,10 @@ export async function recalculate(pool,region,rules,budget=1) {
         if(batch.length>=500)await flush();
       }
       await flush();
-      updates++;
-    }
-    return updates;
-  });
+      return 1;
+    });
+  }
+  return updates;
 }
 
 export async function queueProfileDays(db,owner,region) {

@@ -110,10 +110,32 @@ def attach_search(theme,write,git):
         routes.append([name,'攻略图鉴','/atlas?book='+key+'#view',name+'图鉴',*aliases])
     for title,category,path in json.loads((APP/'tools.json').read_text(encoding='utf8')):
         routes.append([title,HINTS.get(title,(category,))[0],path,category])
+    # Titles match the existing localized tool actions in web/page.cpp.
+    labels=json.loads((APP/'search-labels.json').read_text(encoding='utf8'))
+    pages={
+        '野外奇波':('首輪、擊敗與再刷','初回・討伐・再出現'),
+        '孵化':('奇波蛋、六維與天賦','タマゴ・素質・特性'),
+        '抽卡':('卡池、五星間隔與結果','開催期間・★5間隔・結果'),
+        '记忆拆封':('拆封結果與材料','開封結果と素材'),
+        '欧非榜':('同服同條件排名與本人查詢','同じサーバー・条件での順位と個人照会'),
+        '封禁观察':('本服社群報告','このサーバーの報告'),
+        '官方资讯':('活動與公告','イベント・お知らせ')
+    }
+    for row in routes:
+        title,detail,path,*extra=row
+        tw,ja=labels[title]
+        if title in pages:
+            dt,dj=pages[title]
+        elif detail=='攻略图鉴':
+            dt,dj=labels[detail]
+        else:
+            dt,dj=[a+' · '+b for a,b in zip(labels['工具'],labels[extra[0]])]
+        row[3:3]=[tw,dt,ja,dj]
     rankings="""import {codes,label} from "./ranking/catalog.mjs";
-import {kindOf} from "./ranking/handbook.mjs";
-console.log(JSON.stringify(codes.filter(code=>kindOf(code)==="board").map(code=>[
- label("zh-CN",code),"欧非榜 · "+code,"/rank?code="+code+"#boards",code,label("zh-TW",code),label("ja-JP",code)
+import {aliases} from "./ranking/criteria.mjs";
+console.log(JSON.stringify(codes.map(code=>[
+ label("zh-CN",code),"欧非榜 · "+code,"/rank?code="+code+"#boards",
+ label("zh-TW",code),"歐非榜 · "+code,label("ja-JP",code),"運ランキング · "+code,code,...aliases(code)
 ])));"""
     routes.extend(json.loads(subprocess.check_output(['node','--input-type=module','-e',rankings],cwd=APP)))
     if not all(all(isinstance(s,str) and s for s in r) and r[2].startswith('/') for r in routes):

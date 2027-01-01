@@ -35,17 +35,33 @@ export function attachOpenings(facts,day,markers=[]) {
   }
 }
 
+// Flat rewards prove item frequencies. A box count is independent evidence
+// and an unpaired batch never implies how many individual boxes hit.
+export function memoryYield(parts) {
+  const items=parts.flatMap(s=>s.rewards);
+  const products=total(items.map(r=>r[5]));
+  const high=total(items.filter(r=>r[2]===4).map(r=>r[5]));
+  const read=total(items.filter(r=>r[2]>0).map(r=>r[5]));
+  const paired=parts.every(s=>s.n===total(s.rewards.map(r=>r[5]))&&s.paired!==false);
+  const boxes=parts.every(s=>s.batches||s.boxes!==undefined)?total(parts.map(s=>s.boxes??s.n)):null;
+  const verified=paired&&boxes===products&&parts.every(s=>s.batches?.batches?.length&&
+    s.batches.batches.every(([size])=>size===1));
+  return {products,rareCount:high,read,paired:paired&&(boxes===null||boxes===products),
+    ...(boxes!==null?{boxes}:{}),
+    ...(read===products&&products?{productRate:high/products,...(verified?{hitBoxes:high,boxRate:high/boxes}:{})}:{})};
+}
+
 // Start at the first observed box of the local calendar day. The first
 // four hours may come from the preceding game day. Sum fragments once.
 export function memoryScores(entries,scored,overview,lastClosed,rules={}) {
   for(const same of grouped(entries.filter(e=>e.day<=lastClosed),e=>e.pool+'/'+e.day).values()){
     const {pool,day}=same[0],items=same.flatMap(s=>s.rewards),n=total(same.map(s=>s.n));
-    const high=total(items.filter(r=>r[2]===4).map(r=>r[5]));
-    const read=total(items.filter(r=>r[2]>0).map(r=>r[5]));
+    const detail=memoryYield(same),{rareCount:high,read,products}=detail;
     const count=new Set(items.map(r=>r[1])).size;
-    const details={day,pool,n,high,count,read,duplicates:n-count};
+    const details={day,pool,n,high,count,...detail,duplicates:products-count};
     const scope=[day,pool];
     overview.push(details);
+    if(!detail.paired||!products)continue;
     if(read===n)scored.push(rateResult('D01',scope,high,n,details));
     scored.push(outcome('D06',[...scope,n],count,details));
     // Fitness means matching a published recommendation, never a

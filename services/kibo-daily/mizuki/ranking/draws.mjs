@@ -148,6 +148,10 @@ export function drawBoards(records,region,calendar,lastClosed,rules={}) {
     }else line.push(null);
     const summary={type,pool,n,gold,up,known,version:event.version,
       ...(top.remaining!==undefined?{remaining:top.remaining}:{})};
+    // A confirmed prefix is useful for an empirical equal-cost comparison
+    // even when the probability table is missing. No model is inferred.
+    const prefix=fullPath(group,valid,first,n,spent,cycles,gold,rule.rates?.length||Number.MAX_SAFE_INTEGER);
+    if(prefix)Object.assign(summary,prefix);
     if(first) {
       const base=[...scope,first.carry];
       const data={...summary,...first};
@@ -157,7 +161,10 @@ export function drawBoards(records,region,calendar,lastClosed,rules={}) {
         earlyChance(rule.rates,first.carry,first.first),{...data,model:rule.model},'low'));
     }
     if(cycles) {
-      scored.push(outcome('A03',scope,spent/cycles,{...summary,spent,cycles},'low'));
+      // Weighted median over completed cycles needs the frequency of each
+      // length, never a list of players or a reconstruction of pull order.
+      const intervals=[...grouped(gaps,r=>r[4])].map(([gap,v])=>[gap,total(v.map(r=>r[5]))]);
+      scored.push(outcome('A03',scope,spent/cycles,{...summary,spent,cycles,intervals},'low'));
       scored.push(outcome('A11',scope,Math.max(...gaps.map(r=>r[4]))-1,{...summary,cycles}));
       // A guaranteed, identified target can use a full interval. Mixed
       // guarantee rules require a complete path through any prior losses.

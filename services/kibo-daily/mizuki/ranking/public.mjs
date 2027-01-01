@@ -1,4 +1,5 @@
 import {check,validRegion,integer} from './receipts.mjs';
+import {narrowing} from './filters.mjs';
 import {revision} from './measure.mjs';
 
 // The value used for sorting a rate is its lower confidence limit. Keep
@@ -22,23 +23,25 @@ const evidence=`
 // fields. It is an owner-only comparison, never a public filter or URL.
 // The public part ends after the development stage and measured attribute.
 // Small character groups keep their count, without a reconstructible stat.
-import {equipment,publicScope} from './catalog.mjs';
+import {groupDepth,restricted,publicScope} from './catalog.mjs';
 export {publicScope};
-const limited = (code,n) => equipment(code)||(code.startsWith('E')&&n<3);
-const dimension = `CASE WHEN code IN ('E03','E11') THEN
-    array_to_string((string_to_array(cohort,'/'))[1:7],'/') ELSE cohort END`;
+import {limited} from './criteria.mjs';
+// Generate SQL only from fixed schema constants in the same module that
+// creates public links. Aggregates never receive a user-supplied SQL key.
+const dimension='CASE code '+Object.entries(groupDepth).map(([code,depth])=>
+  `WHEN '${code}' THEN array_to_string((string_to_array(cohort,'/'))[1:${depth}],'/')`).join(' ')+' ELSE cohort END';
 
 
-export async function standings(pool,{region,code='',cohort='',group='',offset=0}) {
+export async function standings(pool,{region,code='',cohort='',group='',offset=0,...filters}) {
   check(validRegion(region)&&(!group||/^[A-E]$/.test(group)&&(!code||code.startsWith(group)))&&(!code||/^[A-E][0-9]{2}$/.test(code))&&
     (!cohort||(code&&cohort.length<=180&&/^[0-9a-z./-]+$/.test(cohort)))&&integer(offset,0,20000),400);
   if(cohort) {
     cohort=publicScope(code,cohort);
     const response={v:3,region,rule:revision,code,cohort,items:[],more:false};
-    if(equipment(code)){
+    if(restricted(code)){
       if(offset===0){
         const {rows:[{n}]}=await pool.query(
-          'SELECT count(*)::int AS n FROM kibo_rank.visible WHERE region=$1 AND rule=$2 AND code=$3 AND '+
+          'SELECT count(distinct owner)::int AS n FROM kibo_rank.visible WHERE region=$1 AND rule=$2 AND code=$3 AND '+
           dimension+'=$4',[region,revision,code,cohort]);
         if(n)response.items.push({n,limited:true});
       }
@@ -58,14 +61,16 @@ export async function standings(pool,{region,code='',cohort='',group='',offset=0
   }
   // Compute totals first. Only inspect the leading score for the current
   // 41 groups rather than reading every participant's details for a page.
+  const params=[region,revision,code,offset,group];
+  const where=narrowing(filters,group||code[0],code,params);
   const {rows}=await pool.query(
-    'WITH leaders AS (SELECT code,'+dimension+' AS cohort,max(score) AS high,min(score) AS low,count(*)::int AS n '+
-    "FROM kibo_rank.visible WHERE region=$1 AND rule=$2 AND ($3='' OR code=$3) AND ($5='' OR left(code,1)=$5) "+
+    'WITH leaders AS (SELECT code,'+dimension+' AS cohort,max(score) AS high,min(score) AS low,count(distinct owner)::int AS n '+
+    "FROM kibo_rank.visible WHERE region=$1 AND rule=$2 AND ($3='' OR code=$3) AND ($5='' OR left(code,1)=$5) "+where+' '+
     'GROUP BY 1,2 ORDER BY code,cohort DESC LIMIT 41 OFFSET $4) '+
     'SELECT l.code,l.cohort,abs(high)::float8 AS best,abs(low)::float8 AS last,n,top.tied,top.evidence '+
     'FROM leaders l LEFT JOIN LATERAL (SELECT count(*)::int AS tied,'+evidence+' FROM kibo_rank.visible v '+
     'WHERE region=$1 AND rule=$2 AND v.code=l.code AND v.cohort=l.cohort AND score=l.high GROUP BY v.code) top ON true '+
-    'ORDER BY l.code,l.cohort DESC',[region,revision,code,offset,group]);
+    'ORDER BY l.code,l.cohort DESC',params);
   return {v:3,region,rule:revision,items:rows.slice(0,40).map(row=>limited(row.code,row.n)?
     {code:row.code,cohort:row.cohort,n:row.n,limited:true}:row),more:rows.length>40};
 }

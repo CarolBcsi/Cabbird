@@ -4,12 +4,25 @@ import {check,hash,inspect,verify,shape,integer} from './receipts.mjs';
 import {project,derive} from './records.mjs';
 import {putClaims,readClaims,writeScores,transaction} from './database.mjs';
 import {revision} from './measure.mjs';
+import {limited,bestByMode} from './criteria.mjs';
 import {coverage,dateRange} from './window.mjs';
 import {selectPanels,savePanel} from './panels.mjs';
 import {companions} from './companions.mjs';
 import {choices,saveChoice} from './goals.mjs';
 import {lastCivil,projection,recalculate,queueProfileDays} from './rebuild.mjs';
 export {lastCivil} from './rebuild.mjs';
+
+// Private equal-budget aggregates use the identical public cohort. A
+// matching pool on its own does not prove an identical starting position.
+const equalBudget=`
+    p.code IN ('A05','A13','B01','B03','B04','B05','B06','B07','C02','C04','D01','D02')
+    AND p.summary->>'n'=allr.summary->>'n'
+    AND (p.code NOT IN ('A05','A13') OR
+         (p.summary->>'carry'=allr.summary->>'carry' AND p.summary->>'version'=allr.summary->>'version'))`;
+const budgetCounts=`
+    count(*) FILTER (WHERE ${equalBudget})::int AS budget_n,
+    count(*) FILTER (WHERE ${equalBudget} AND allr.score>p.score)::int AS budget_ahead,
+    count(*) FILTER (WHERE ${equalBudget} AND allr.score=p.score)::int AS budget_tied, `;
 
 export const proofSeconds=600;
 export const sessionSeconds=1800;
@@ -178,17 +191,20 @@ export class Rankings {
       // cannot substitute a different species, map, recipe, method or rule.
       const {rows}=await db.query(
         'WITH permitted AS (SELECT 1 FROM kibo_rank.visible WHERE owner=$1 AND region=$2 AND code=$3 AND cohort=$4 AND rule=$5), '+
-        'daily AS (SELECT owner,score FROM kibo_rank.visible WHERE region=$2 AND code=$3 AND rule=$5 AND '+
+        'daily AS (SELECT owner,cohort,score FROM kibo_rank.visible WHERE region=$2 AND code=$3 AND rule=$5 AND '+
         'cohort=ANY($6::text[]) AND EXISTS(SELECT 1 FROM permitted)), '+
         'best AS (SELECT owner,max(score) AS score FROM daily GROUP BY owner), '+
         'mine AS (SELECT score FROM best WHERE owner=$1) '+
-        'SELECT count(*)::int AS n,abs(mine.score)::float8 AS value,'+
+        `SELECT count(*)::int AS n,abs(mine.score)::float8 AS value,
+          (SELECT jsonb_build_object('day',left(cohort,10),'value',abs(score)) FROM daily
+             WHERE owner=$1 AND cohort<$4 ORDER BY cohort DESC LIMIT 1) AS previous,`+
         ' (1+count(*) FILTER (WHERE best.score>mine.score))::int AS rank,'+
         ' (count(*) FILTER (WHERE best.score=mine.score))::int AS tied FROM best CROSS JOIN mine GROUP BY mine.score',
         [owner,region,code,cohort,revision,Array.from({length:days},(_,i)=>
           new Date(Date.parse(period.start)+i*86400000).toISOString().slice(0,10)+period.suffix)]);
       check(rows.length===1,409,'changed');
-      return {start:period.start,end:period.end,days,rule:revision,...rows[0]};
+      const {previous,...result}=rows[0];
+      return {start:period.start,end:period.end,days,rule:revision,...result,...(previous?{previous}:{})};
     });
   }
   async goals(session,info,stamp){
@@ -231,24 +247,50 @@ export class Rankings {
         'FROM kibo_rank.members WHERE owner=$1',[owner]);
       check(profile,401,'credential');
       const area=profile.region;
+      // Even a compact page must use the identical measurement, rank and
+      // comparison as the website. It omits profiles and receipt history.
       const {rows}=await db.query(
         "WITH personal AS (SELECT * FROM kibo_rank.visible WHERE region=$1 AND owner=$2 AND rule=$3 "+
         "AND ($4='' OR code=$4) ORDER BY code,cohort DESC LIMIT $6 OFFSET $5) "+
         "SELECT p.code,p.cohort,p.summary,p.rule,count(*)::int AS n,"+
         "(count(*) FILTER (WHERE allr.score>p.score))::int AS ahead,"+
         "(count(*) FILTER (WHERE allr.score=p.score))::int AS tied,"+
-        "percentile_cont(.5) WITHIN GROUP (ORDER BY allr.score::float8) FILTER (WHERE p.code LIKE 'E%') AS median,"+
+        budgetCounts+
+        "percentile_cont(.5) WITHIN GROUP (ORDER BY allr.score::float8) AS median, "+
+        "abs(min(allr.score::float8) FILTER (WHERE allr.score>p.score)) AS above, "+
+        "abs(max(allr.score::float8) FILTER (WHERE allr.score<p.score)) AS below, "+
         "max(allr.score::float8) FILTER (WHERE p.code LIKE 'E%') AS high "+
         "FROM personal p JOIN kibo_rank.visible allr USING(region,rule,code,cohort) "+
         "GROUP BY p.code,p.cohort,p.summary,p.rule ORDER BY p.code,p.cohort DESC",
         [area,owner,revision,code,offset,page+1]);
       const result={v:3,region:area,seconds,asOf:profile.asof.toISOString(),rule:revision,
-        items:rows.slice(0,page).map(({median,high,...r})=>({...r,rank:r.ahead+1,
-          ...(median!==null&&r.n>=3?{median,high}:{})})),more:rows.length>page};
+        items:rows.slice(0,page).map(({median,high,above,below,budget_n,budget_ahead,budget_tied,
+          summary:{intervals,...summary},...r})=>({...r,summary,rank:r.ahead+1,
+          ...(budget_n>0?{budget:{n:budget_n,rank:budget_ahead+1,tied:budget_tied}}:{}),
+          ...(high!==null&&r.n>=3&&!limited(r.code,r.n)?{median,high}:{}),
+          ...(r.n>=3&&!limited(r.code,r.n)?
+             {benchmark:{median:Math.abs(median),above,below}}:{})})),more:rows.length>page};
       if(!key)result.form=binding(session);
       if(!compact&&!offset&&!code) {
         const {observations,panels,receiptCoverage}=await this.compute(db,owner,area,!key);
-        if(!key)result.coverage=receiptCoverage;
+        if(!key){
+          result.coverage=receiptCoverage;
+          // Usually all results fit on the current page. For a longer history
+          // read group counts once, without fetching other people's details.
+          const eligible=result.more?(await db.query(`
+            WITH mine AS (
+              SELECT code,cohort,score,(row_number() OVER(ORDER BY code,cohort DESC)-1)::int AS idx
+              FROM kibo_rank.visible WHERE region=$1 AND owner=$2 AND rule=$3
+              ORDER BY code,cohort DESC LIMIT 20080
+            )
+            SELECT m.code,m.cohort,m.idx,count(*)::int AS n,
+              (1+count(*) FILTER (WHERE v.score>m.score))::int AS rank,
+              count(*) FILTER (WHERE v.score=m.score)::int AS tied
+            FROM mine m JOIN kibo_rank.visible v USING(code,cohort)
+            WHERE v.region=$1 AND v.rule=$3 GROUP BY m.code,m.cohort,m.idx
+            ORDER BY m.idx`,[area,owner,revision])).rows:result.items.map((r,idx)=>({...r,idx}));
+          result.highlights=bestByMode(eligible).map(({code,cohort,rank,tied,n,idx})=>({code,cohort,rank,tied,n,idx}));
+        }
         if(!key)result.acceptance={accepted:profile.accepted,pending:profile.pending};
         if(!key&&panels.saved.length)result.panels=panels;
         for(const k of Object.keys(observations))observations[k]=observations[k].slice(-45);

@@ -1,4 +1,4 @@
-import {adjusted, changeText, number, codes, equipment, label, low, publicScope, regionText, scoreText, scopeText, t} from './catalog.mjs';
+import {adjusted, changeText, number, codes, restricted, label, low, publicScope, regionText, scoreText, scopeText, t} from './catalog.mjs';
 import {kindOf, requirement} from './handbook.mjs';
 import {action, node, section} from './private-tools.mjs';
 
@@ -20,7 +20,7 @@ const width={
   E01:7,E02:8,E03:7,E10:8,E11:7
 };
 const basic=(code,scope)=>publicScope(code,scope).split('/').slice(0,width[code]||0).join('/');
-const limited=code=>equipment(code)||['C11','C12','E10'].includes(code);
+const limited=restricted;
 function usable(code,scope) {
   if(!Object.hasOwn(width,code)||kindOf(code)!=='board'||!scope||scope.length>110)return false;
   const parts=scope.split('/');
