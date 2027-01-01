@@ -1,5 +1,5 @@
 import {createServer,request} from 'node:http';
-import {readFile,stat} from 'node:fs/promises';
+import {readFile,stat,rename,writeFile} from 'node:fs/promises';
 import {createReadStream} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {resolve,sep,extname} from 'node:path';
@@ -78,7 +78,7 @@ async function assets(req,res,folder,path) {
   return true;
 }
 
-async function backend(req,res,port,hops,translate) {
+async function backend(req,res,port,hops,translate,publication) {
   // No incoming host, authentication, cookies or proxy headers are forwarded.
   const headers={};
   for (const key of ['content-length','content-type','content-encoding','accept','user-agent','if-modified-since','sec-fetch-site']) {
@@ -88,7 +88,7 @@ async function backend(req,res,port,hops,translate) {
   const peer=clientPeer(req,hops);
   if (peer) headers['x-forwarded-for']=peer;
   const reply=await new Promise((accept,reject)=>{
-    const call=request({hostname:'127.0.0.1',port,path:req.url,method:req.method,headers},accept);
+    const call=request({hostname:'127.0.0.1',port,path:publication||req.url,method:req.method,headers},accept);
     call.on('error',reject);
     call.setTimeout(req.url.startsWith('/v2/advisory/live')?180000:60000,()=>call.destroy());
     res.once('close',()=>call.destroy());
@@ -107,15 +107,48 @@ async function backend(req,res,port,hops,translate) {
   } else {
     const safe={...reply.headers};
     for (const key of ['transfer-encoding','keep-alive','connection','set-cookie']) delete safe[key];
+    if(publication){
+      safe['content-type']='text/plain; charset=utf-8';
+      safe['content-security-policy']="sandbox; default-src 'none'";
+      safe['x-content-type-options']='nosniff';
+    }
     res.writeHead(reply.statusCode,safe);
     await pipeline(reply,res);
   }
+}
+
+async function archiveFor(path,syncDir){
+  const built=JSON.parse(await readFile(resolve(path,'game/films.json'),'utf8').catch(()=>'{}'));
+  if(!syncDir)return built;
+  const file=resolve(syncDir,'official-films.json');
+  const prior=JSON.parse(await readFile(file,'utf8').catch(error=>{
+    if(error.code!=='ENOENT')throw error;
+    return '{}';
+  }));
+  const published={};
+  for(const code of regions){
+    const seen=new Set();
+    const keep=[...(built[code]||[]),...(prior[code]||[])];
+    published[code]=keep.filter(row=>{
+      if(!row?.id||seen.has(row.id))return false;
+      seen.add(row.id);return true;
+    }).slice(0,128);
+  }
+  if(JSON.stringify(prior)!==JSON.stringify(published)){
+    await writeFile(file+'.tmp',JSON.stringify(published),{mode:0o600});
+    await rename(file+'.tmp',file);
+  }
+  return published;
 }
 
 export async function createSite({theme,port,fixture,hops=0,calendarFile,rankConfig,syncDir,catalogFile}) {
   if (!Number.isInteger(hops)||hops<0||hops>8) throw new RangeError('Invalid trusted proxy count');
   if (!Number.isInteger(port)||port<1||port>65535) throw new RangeError('Invalid backend port');
   const path=resolve(theme);
+  const films=await archiveFor(path,syncDir).catch(()=>{
+    console.warn('Keeping the published film archive');
+    return archiveFor(path);
+  });
   const art=JSON.parse(await readFile(resolve(path,'game/art.json'),'utf8').catch(()=>'{}'));
   const localArt=raw=>raw.replace(/(\bsrc=")(https:\/\/[^"\s]+)"/g,(whole,before,url)=>Object.hasOwn(art,url)?before+art[url]+'"':whole);
   const [standard,home]=await Promise.all(['about/index.html','index.html'].map(file=>readFile(resolve(path,file),'utf8').then(prepareTemplate)));
@@ -170,6 +203,15 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
         return send(res,503,'数据迁移核验中，请保留本地记录并稍后重试。');
       if(['/anime','/ai-tools','/skills'].includes(route.replace(/\/(?:index\.html)?$/,'')))return send(res,404,'页面不存在');
       const isForm=req.method==='POST' && calculators.has(route);
+      // The publisher needs the original (pre-theme) public feed for its
+      // independent cross-check against /v2/stats. No passthrough path,
+      // cookies, arbitrary queries or executable HTML on this endpoint.
+      const edition=/^\/v3\/edition\/(jp|cn|global)\/(news|draws)$/.exec(route);
+      if(read&&edition&&!url.search){
+        const [_,region,section]=edition;
+        return await backend(req,res,port,hops,null,
+          '/'+section+'?region='+region+'&period=7&lang=zh-CN');
+      }
       if (route.startsWith('/v3/rank/')) {
         if(!ranking)return send(res,503,'查榜服务尚未就绪');
         return await ranking(req,res,url);
@@ -200,7 +242,8 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
         const info=route==='/'||route==='/draws'?await calendar(url.searchParams.get('region')||'jp'):undefined;
         const convert=raw=>route==='/' && !url.searchParams.has('source') && !url.searchParams.has('day') && !url.searchParams.has('from') &&
           !url.searchParams.has('issue') && raw.includes('layout--home') ? renderHome(localArt(raw),home,info) :
-          render(localArt(raw),standard,route,info);
+          render(localArt(raw),standard,route,info,
+            route==='/news'?films[url.searchParams.get('region')||'jp']:undefined);
         if (fixture && req.method==='GET' && route!=='/atlas' &&
           ![...url.searchParams.keys()].some(key=>!['region','period','lang','source'].includes(key)) &&
           (url.searchParams.get('period')||'7')==='7' && (url.searchParams.get('lang')||'zh-CN')==='zh-CN') {

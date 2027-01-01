@@ -299,6 +299,10 @@ function revealHash(root) {
   }
   if (!node || !root.contains(node)) return;
   for (let p=node;p && p!==root;p=p.parentElement) if (p.tagName==='DETAILS') p.open=true;
+  if(id.startsWith('film-')&&node.id===id){
+    node.focus({preventScroll:true});
+    requestAnimationFrame(()=>node.scrollIntoView({block:'start',behavior:'instant'}));
+  }
 }
 
 function bindCover(root,signal) {

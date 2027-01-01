@@ -3620,6 +3620,11 @@ string DrawDates(const Stats& s) {
 }
 
 
+string ReportCount(const DrawGroup& row) {
+    if (row.sourceReports) return (row.sourceReportsLowerBound ? "≥ "s : ""s)+Format(row.sourceReports);
+    return (row.reportsLowerBound ? "≥ "s : ""s)+Format(row.reports);
+}
+
 string MemoryName(const Words& say,int id) {
     switch (id) {
         case 1810001: return say("未开封的平凡记忆","未開封的平凡記憶","未開封のありふれた記憶");
@@ -3660,7 +3665,7 @@ string MemoryStudy(const Stats& s) {
         {
             out+="<span>"+(f.item ? DrawName(say,9,f.item)+" "+Format(row.pulls)+" / "+Format(row.denominator)+
                 " · "+Ratio(row.pulls,row.denominator) : Format(row.pulls)+say(" 次拆封"," 次拆封"," 回の開封"))+"</span>";
-            out+="<small>"+(row.reportsLowerBound ? "≥ "s : ""s)+Format(row.reports)+say(" 份日报"," 份日報"," 件の日報")+"</small>";
+            out+="<small>"+ReportCount(row)+say(" 份日报"," 份日報"," 件の日報")+"</small>";
             if (!f.item) {
                 out+="<ul>";
                 for (int k:{4,3,2,1,0}) out+=DrawPoint(k>=2 ? to_string(k+1)+"★" : DrawRarity(say,k),row.rarity[k],row.pulls,rewardInk[k]);
@@ -3676,7 +3681,7 @@ string MemoryStudy(const Stats& s) {
             "同日・同一グループの日報が 1 件以上必要です。日付または記憶の種類を変更してください。"))+"</section>";
     out+=RarityWheel(say,s.draws)+"<div class=\"draw-lists sample-base\"><div><h3>"+say("已公开结果","已公開結果","公開された結果")+"</h3><ul>";
     out+="<li><span>"+say("拆封总数","拆封總數","開封総数")+"</span><strong>"+Format(total.denominator)+"</strong></li>";
-    out+="<li><span>"+say("参与日报","參與日報","日報数")+"</span><strong>"+(total.reportsLowerBound ? "≥ "s : ""s)+Format(total.reports)+"</strong></li>";
+    out+="<li><span>"+say("参与日报","參與日報","日報数")+"</span><strong>"+ReportCount(total)+"</strong></li>";
     if (f.item) out+=DrawPoint(say("灵子占比","靈子佔比","アニマの割合"),total.pulls,total.denominator);
     out+="</ul></div></div></section>";
     return out;
@@ -3722,7 +3727,7 @@ string DrawSelection(const Stats& s) {
                 "<a href=\""+Url(next,"draws")+"\"><small>"+DrawName(say,-2,row.type)+"</small><strong>"+
                 DrawName(say,-1,row.pool,row.type)+" ›</strong><span>"+Format(row.pulls)+
                 (f.category ? " / "+Format(row.denominator)+say(" 抽"," 抽"," 回")+" · "+Ratio(row.pulls,row.denominator) :
-                 say(" 抽 · "," 抽 · "," 回・")+(row.reportsLowerBound ? "≥ "s : ""s)+Format(row.reports)+say(" 份日报"," 份日報"," 件の日報"))+"</span><span>SSR "+
+                 say(" 抽 · "," 抽 · "," 回・")+ReportCount(row)+say(" 份日报"," 份日報"," 件の日報"))+"</span><span>SSR "+
                 Format(row.rarity[4])+" · "+Ratio(row.rarity[4],row.pulls)+"</span></a>";
             const auto* label=DrawLabel(-1,row.pool);
             if (f.region=="jp" && label && !label->start.empty() && !label->end.empty()) {
@@ -3763,19 +3768,20 @@ string DrawOverview(const Stats& s) {
         return "<div><span>"+name+"</span><strong>"+stat+"</strong><small>"+note+"</small></div>";
     };
     out+="<div class=draw-metrics>"+card(say("公开抽数","公開抽數","公開回数"),Format(row.pulls),
-        (row.reportsLowerBound ? "≥ "s : ""s)+Format(row.reports)+say(" 份日报"," 份日報"," 件の日報"))+
+        ReportCount(row)+say(" 份日报"," 份日報"," 件の日報"))+
         card(f.category ? say("占同池总抽数","佔同池總抽數","全体に対する割合") : say("SSR 占比","SSR 佔比","SSR の割合"),
             Ratio(f.category ? row.pulls:ssr,row.denominator),
             Format(f.category ? row.pulls:ssr)+" / "+Format(row.denominator))+
-        card(say("可判定的 SSR 中歪率","可判定的 SSR 中歪率","判定可能な SSR のすり抜け率"),
-            Ratio(row.featured[1],classified),Format(row.featured[1])+" / "+Format(classified))+
+        card(say("已识别五星中的 UP 占比","已識別五星中的 UP 佔比","判定済み★5 のピックアップ比率"),
+            classified ? Ratio(row.featured[2],classified) : "—"s,
+            classified ? Format(row.featured[2])+" / "+Format(classified) : say("没有可判定的记录","沒有可判定的記錄","判定可能な記録なし"))+
         card(say("平均 SSR 间隔","平均 SSR 間隔","SSR の平均間隔"),
             known ? Decimal(double(row.gapSum)/double(known),2) : "—"s,
             Format(known)+say(" 次已知间隔"," 次已知間隔"," 件の判明分"))+"</div>";
     out+=RarityWheel(say,s.draws);
     if (ssr) out+="<div class=\"draw-lists sample-base\"><div><h3>"+say("SSR 结果","SSR 結果","SSR 内訳")+"</h3><ul>"+
         DrawPoint("UP",row.featured[2],ssr,"#168882")+
-        DrawPoint(say("歪","歪","すり抜け"),row.featured[1],ssr,"#d77848")+
+        DrawPoint(say("其他五星","其他五星","その他の★5"),row.featured[1],ssr,"#d77848")+
         DrawPoint(say("不适用或未知","不適用或未知","対象外・不明"),row.featured[0],ssr,"#8a99b6")+"</ul></div></div>";
     if (known) {
         out+="<details><summary>"+say("查看相邻 SSR 间隔","查看相鄰 SSR 間隔","SSR 間の回数分布")+
@@ -3928,10 +3934,17 @@ string DrawPage(const Stats& s) {
         say("观测模拟","觀測模擬","ガチャシミュレーター")+"</a><a href=\""+GuideToolUrl(f,"drawlog")+"\">"+
         say("抽卡复盘","抽卡回顧","ガチャ履歴の集計")+"</a></nav>";
     if (s.draws.total.pulls) out+=RewardFrequency(s)+DrawItems(s)+DrawTime(s);
-    if (s.draws.total.pulls) out+="<p class=note>"+say(
-        "按本服自然日统计。跨零点的日报按实际发生日期分别计入，份数不能当作人数。旧档份数只能确定下限时标 ≥。",
-        "按本服自然日統計。跨零點的日報按實際發生日期分別計入，份數不能當作人數。舊檔份數僅能確定下限時標 ≥。",
-        "サーバーの暦日ごとに集計。日付をまたぐ日報は該当する両日に計上し、件数は人数とは異なります。過去の件数の下限は ≥ で示します。")+"</p>";
+    if (s.draws.total.pulls) {
+        const auto& t=s.draws.total;
+        out+="<p class=note>";
+        if (t.sourceReports && t.sourceReports!=t.reports) {
+            out+=ReportCount(t)+say(" 份日报，分日合计 "," 份日報，分日合計 "," 件の日報、日別の延べ件数 ")+
+                (t.reportsLowerBound ? "≥ "s : ""s)+Format(t.reports)+say(" 份。"," 份。"," 件。");
+        }
+        out+=say("本服零点换日。同份日报跨零点时，两天各计一次，区间合计只算一次。份数不等于人数，≥ 表示旧档只能确定下限。",
+                 "本服零點換日。同份日報跨零點時，兩天各計一次，區間合計只算一次。份數不等於人數，≥ 表示舊檔只能確定下限。",
+                 "サーバーの 0 時で日付を区切ります。日をまたぐ日報は両日に含め、期間全体では 1 件とします。件数は人数とは異なり、≥ は過去の記録の下限です。")+"</p>";
+    }
     out+=Related(f);
     out+="<section id=about class=\"panel about\"><h2>"+say("统计说明","統計說明","集計方法")+"</h2><p>";
     if (memory) {
@@ -3941,8 +3954,8 @@ string DrawPage(const Stats& s) {
     } else out+=say("按游戏服务器 00:00 换日。活动日期按已核实的本服公告。每个卡池按编号区分，未知名称仍保留编号。实际抽取的记录才计入抽数，附赠物品不计入。",
         "按遊戲伺服器 00:00 換日。活動日期按已核實的本服公告。每個卡池按編號區分，未知名稱仍保留編號。實際抽取的記錄才計入抽數，附贈物品不計入。",
         "サーバーの 00:00 に日付を切り替えます。確認済みの開催日だけ表示。ガチャは ID ごとに集計し、おまけは除外します。")+
-        "</p><p>"+say("UP 与歪只看能核实的 SSR。间隔包含本次 SSR，首次记录、前序缺失或无法配对时不推算。只统计参与分享的日报，结果不代表官方概率。",
-        "UP 與歪只看能核實的 SSR。間隔包含本次 SSR，首次記錄、前序缺失或無法配對時不推算。只統計參與分享的日報，結果不代表官方機率。",
+        "</p><p>"+say("仅将已确认目标的五星计入 UP 占比。间隔包含本次 SSR，首次记录、前序缺失或无法配对时不推算。只统计参与分享的日报，结果不代表官方概率。",
+        "僅將已確認目標的五星計入 UP 佔比。間隔包含本次 SSR，首次記錄、前序缺失或無法配對時不推算。只統計參與分享的日報，結果不代表官方機率。",
         "ピックアップ判定は確認済みの SSR のみ。間隔は今回の SSR を含み、前回が不明の場合は推定しません。参加者の集計であり公式確率とは異なります。");
     out+="</p>"+SharingNote(f)+"<p>"+say("可在蓝源日报中关闭自动分享。头像来自公开攻略站，加载时浏览器会连接图源。",
                        "可在藍源日報中關閉自動分享。頭像來自公開攻略站，載入時瀏覽器會連線至圖源。",

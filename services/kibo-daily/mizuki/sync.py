@@ -69,7 +69,7 @@ def art(dest):
     (dest/'manifest.json').write_text(json.dumps(items,indent=2),encoding='utf8')
     print('Verified game art:',len(items),flush=True)
 
-def get_public(dest,origin=SITE,load=download):
+def get_public(dest,origin=SITE,load=download,edition=False):
     """Atomic per region. A bad feed does not erase a good release."""
     dest.mkdir(exist_ok=True,parents=True)
     def update(code):
@@ -78,6 +78,8 @@ def get_public(dest,origin=SITE,load=download):
             raw={}
             q='?region='+code+'&period=7&lang=zh-CN'
             for name,path in [('draws','/draws'+q),('news','/news'+q),('api','/v2/stats?region='+code+'&source=12&period=7')]:
+                if edition and name!='api':
+                    path=f'/v3/edition/{code}/{name}'
                 raw[name]=load(origin+path)
             start,end,n,count,five,pools=weekly(raw['draws'].decode(),code)
             article=news(raw['news'].decode(),code)
@@ -125,6 +127,7 @@ if __name__=='__main__':
     cli.add_argument('mode',choices=['art','public'])
     cli.add_argument('dir',type=Path)
     cli.add_argument('--origin',default=SITE)
+    cli.add_argument('--edition',action='store_true')
     opts=cli.parse_args()
     if opts.mode=='art': art(opts.dir)
-    else: get_public(opts.dir,opts.origin.rstrip('/'))
+    else: get_public(opts.dir,opts.origin.rstrip('/'),edition=opts.edition)

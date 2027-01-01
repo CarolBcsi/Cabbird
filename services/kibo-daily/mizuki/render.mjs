@@ -172,11 +172,58 @@ function frontLinks($,root){
   if (pager.length) root.append(pager.addClass('pager'));
 }
 
-export function render(html, template, path, calendar) {
+// Reuse the current edition's own player, controls and regional links.
+// Only identifiers and plain editorial metadata survive a release.
+export function appendArchive($,root,clips) {
+  if(!Array.isArray(clips)||!clips.length)return;
+  const items=root.find('.local-edition[id^="film-"]');
+  if(!items.length)return;
+  const locale=$('html').attr('lang');
+  const label=locale==='ja-JP'?'過去の公式動画':locale==='zh-TW'?'歷期官方影片':'往期官方影像';
+  const shelf=$('<details></details>').append($('<summary></summary>').text(label));
+  const seen=new Set(items.toArray().map(el=>el.attribs.id));
+  for(const {id,title,by,day} of clips) {
+    const key='film-'+id;
+    if(seen.has(key)||!title||!by||!/^(\d{4}-\d\d-\d\d)?$/.test(day))continue;
+    const isTap=/^tap-\d{1,22}$/.test(id),isBili=/^BV[a-zA-Z0-9]{10}$/.test(id);
+    if(!isTap&&!isBili&&!/^[a-zA-Z0-9_-]{11}$/.test(id))continue;
+    const source=isTap?'https://www.taptap.cn/moment/'+id.slice(4):isBili?
+      'https://www.bilibili.com/video/'+id+'/':'https://www.youtube.com/watch?v='+id;
+    const seed=items.filter((_,el)=>$(el).find('.play-site').first().attr('href')?.startsWith(
+      isTap?'https://www.taptap.cn/':isBili?'https://www.bilibili.com/':'https://www.youtube.com/')).first();
+    const edition=(seed.length?seed:items.first()).clone().attr('id',key);
+    edition.children().not('header,h3,small.source-credit,nav').remove();
+    edition.find('header').empty().append($('<span></span>').text(label));
+    if(day)edition.find('header').append(' · ',$('<time></time>').text(day));
+    edition.find('h3').text(title).attr('lang',by.includes('韩服')?'ko':by.includes('台服')?'zh-TW':isTap||isBili?'zh-CN':'ja');
+    edition.find('.source-credit').text(by);
+    edition.find('nav>a').not('[href="#films"]').remove();
+    const nav=edition.children('nav').first();
+    const player=seed.find('.clip-player').first().clone();
+    if(!isTap&&player.length){
+      const url=isBili?'https://player.bilibili.com/player.html?bvid='+id+'&p=1&autoplay=0&poster=1':
+        'https://www.youtube-nocookie.com/embed/'+id+'?autoplay=0&playsinline=1';
+      player.find('template').contents().find('iframe').attr('src',url);
+      player.find('.play-site').attr('href',source);
+      nav.before(player);
+    }else{
+      const link=items.find('.play-site').first().clone().attr('href',source);
+      if(seed.length)link.text(seed.find('.play-site').first().text());
+      else link.text((isTap?'TapTap':isBili?'bilibili':'YouTube')+' ↗');
+      nav.before(link);
+    }
+    shelf.append(edition);
+    seen.add(key);
+  }
+  if(shelf.children('section').length)items.last().after(shelf);
+}
+
+export function render(html, template, path, calendar, clips) {
   const $=load(html);
   const root=$('main .report-data').first();
   if (!root.length) throw new Error('Missing report');
   const title=$('h1').first().text().trim() || DEFAULTS[path] || '蓝源日报';
+  if (path==='/news') appendArchive($,root,clips);
   if (path==='/') frontLinks($,root);
   if (path==='/draws') poolContent($,root,calendar,$('html').attr('lang')||'zh-CN');
   const langs=$('header .language').first();

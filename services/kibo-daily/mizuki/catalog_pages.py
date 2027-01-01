@@ -80,18 +80,65 @@ def projects(stamp, valid):
     return result
 
 
+MOVIE = re.compile(
+    r'^- (\d{4}-\d\d-\d\d|发布日期未提供) · ([^\n\[]+) \[([^\n]*?)\]\('
+    r'(https://(?:www\.youtube\.com/watch\?v=([A-Za-z0-9_-]{11})|'
+    r'www\.bilibili\.com/video/(BV[a-zA-Z0-9]{10})/|www\.taptap\.cn/moment/(\d{1,22})))\)$', re.M)
+
+
+def movie_id(match):
+    return match[5] or match[6] or 'tap-'+match[7]
+
+
+def movie_links(text, region):
+    def internal(match):
+        return match[0].replace(match[4], '/news?region='+region+'#film-'+movie_id(match))
+    return MOVIE.sub(internal,text).replace('以下链接在视频平台播放。','点击标题打开对应影像。部分视频须在原平台播放。')
+
+
+def archive(snapshots):
+    result = {}
+    for region, snapshot in snapshots.items():
+        result[region] = [
+            dict(id=movie_id(m), day=m[1] if m[1][0].isdigit() else '', by=unescape(m[2]), title=unescape(m[3]))
+            for m in MOVIE.finditer(snapshot['news'][0])
+        ]
+        if len(result[region]) != snapshot['news'][3]:
+            raise ValueError('Check official video archive '+region)
+    return result
+
+
+def dimensions(file):
+    # Supply the actual intrinsic size for the original lazy Mizuki images.
+    # Reserving the space keeps the same photo under the pointer on Back.
+    b = file.read_bytes()[:30]
+    def le(i, length):
+        return int.from_bytes(b[i:i+length], 'little')
+    if b[12:16] == b'VP8X':
+        w, h = le(24,3)+1, le(27,3)+1
+    elif b[12:16] == b'VP8 ' and b[23:26] == b'\x9d\x01\x2a':
+        w, h = le(26,2) & 16383, le(28,2) & 16383
+    elif b[12:16] == b'VP8L' and b[20] == 47:
+        w, h = (le(21,4) & 16383)+1, ((le(21,4) >> 14) & 16383)+1
+    else:
+        raise ValueError('Check WebP '+file.name)
+    if not (0 < w <= 16384 and 0 < h <= 16384):
+        raise ValueError('Check dimensions '+file.name)
+    return w, h
+
+
 def bulletins(snapshots):
     rows = []
     types = {'cn':'education', 'jp':'work', 'global':'project'}
+    movies = archive(snapshots)
     for region, snapshot in snapshots.items():
         parts = re.split(r'^### ', snapshot['news'][0], flags=re.M)
-        for i, (published, channel, video, url) in enumerate(re.findall(
-                r'^- (\d{4}-\d\d-\d\d) · ([^\n\[]+) \[(.*?)\]\((https://[^\n]+)\)$', snapshot['news'][0], re.M)):
-            found = re.fullmatch(r'https://(?:www\.youtube\.com/watch\?v=([A-Za-z0-9_-]{11})|www\.bilibili\.com/video/(BV\w{10})/|www\.taptap\.cn/moment/(\d+))',url)
-            if not found: continue
-            ident = found[1] or found[2] or ('tap-'+found[3])
-            stamp = date.fromisoformat(published).isoformat()
-            rows.append(dict(id=f'{region}-video-{i}',title=unescape(video),description=unescape(channel),
+        for i, item in enumerate(movies[region]):
+            if not item['day']:
+                continue
+            stamp = date.fromisoformat(item['day']).isoformat()
+            ident = item['id']
+            rows.append(dict(id=f'{region}-video-{i}',title=item['title'],description=item['by'],
                              type=types[region],startDate=stamp,endDate=stamp,
                              links=[dict(type='website',name='查看影像',url=f'/news?region={region}#film-{ident}'),
                                     dict(type='website',name='当期归档',url=f'/posts/news-{region}/')]))
@@ -153,6 +200,7 @@ def configure(theme, snapshots, write, git):
     replace('devices','devicesData',{'装备':[equipment(p) for p in albums['装备']]})
     replace('projects','projectsData',projects(stamp,source))
     replace('timeline','timelineData',bulletins(snapshots))
+    write(game/'films.json',json.dumps(archive(snapshots),ensure_ascii=False))
     diary=[]
     for region,s in snapshots.items():
         diary.append(dict(id=len(diary)+1,location=SERVERS[region],date=s['end'],
@@ -174,7 +222,11 @@ def configure(theme, snapshots, write, git):
              desc=info,siteurl='/atlas?book='+b,tags=[['图鉴','图鉴','图鉴','图鉴','培养','培养','探索','探索','探索','探索','家园','家园'][i]])
         for i,(t,b,k,info) in enumerate(topics)])
     write(theme/'src/content/spec/friends.md','[浏览全部资料](/atlas?book=all) · [工具目录](/projects/)\n')
+    sizes = {p['src']:dimensions(game/'portraits'/(p['id']+'.webp')) for rows in albums.values() for p in rows}
     patch('src/components/features/albums/PhotoCard.astro', [
+        ('as PhotoCardProps;', 'as PhotoCardProps;\nconst sizes: Record<string,number[]> = '+
+          json.dumps(sizes)+';\nconst [width,height]=sizes[src]||[];'),
+        ('<img\n', '<img width={width} height={height}\n'),
         ('<div\n\t\tdata-fancybox=', '<button type="button" aria-label={"放大 · "+alt}\n\t\tdata-fancybox='),
         ('class="block rounded-xl','data-caption={alt}\n\t\tclass="block w-full rounded-xl'),
         ('\t</div>\n</div>', """    </button>

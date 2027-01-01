@@ -14,7 +14,7 @@ import subprocess
 from hashlib import sha256
 from urllib.parse import urlencode,urlsplit
 
-from catalog_pages import FEATURES, configure
+from catalog_pages import FEATURES, configure, movie_links
 from weekly import SERVERS
 from sync import ART,verified_image
 
@@ -55,7 +55,7 @@ def articles(posts,snapshots):
         films.append(f'[{region}最新动态](/news?region={code}) · {summary} [阅读归档](/posts/news-{code}/)')
         art={'cn':'chiyo.jpg','jp':'wolf.webp','global':'city.webp'}[code]
         article(posts,'news-'+code,region+' · 官方资讯',summary,'官方资讯',region,stamp,art,
-                f'[查看活动与站内播放](/news?region={code})\n\n'+news)
+                f'[查看活动与站内播放](/news?region={code})\n\n'+movie_links(news,code))
         rows=[]
         for pool in r['pools']:
             kind,pid=pool['type'],pool['id']

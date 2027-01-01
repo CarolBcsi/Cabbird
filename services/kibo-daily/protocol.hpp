@@ -715,6 +715,8 @@ inline void to_json(Json& j,const DrawGroup& g) {
            {"opened",g.pulls},{"denominator",g.denominator},{"rarity",g.rarity}};
     }
     if (g.reportsLowerBound) j["reportsLowerBound"]=true;
+    if (g.sourceReports) j["sourceReports"]=g.sourceReports;
+    if (g.sourceReportsLowerBound) j["sourceReportsLowerBound"]=true;
     if (g.hour>=0) j["hour"]=g.hour;
     if (!g.day.empty()) j["day"]=g.day;
     if (!g.firstObserved.empty()) {

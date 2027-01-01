@@ -177,6 +177,8 @@ struct DrawGroup {
     std::string day;
     std::string firstObserved, lastObserved; // selected, published days only, not an event schedule
     std::int64_t reports{}, pulls{}, denominator{};
+    std::int64_t sourceReports{}; // original receipts, not civil-day participations
+    bool sourceReportsLowerBound{};
     bool reportsLowerBound{};
     std::array<std::int64_t,5> rarity{}; // unknown, 1, R (3★), SR (4★), SSR (5★)
     std::array<std::int64_t,3> featured{}; // not classified, lost, featured

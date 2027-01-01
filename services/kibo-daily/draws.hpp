@@ -22,6 +22,11 @@ ON CONFLICT (region,gacha,pool,category,item,game_day,hour) DO UPDATE SET
 template<class Database>
 void Apply(Database& db,const std::string& day,const std::string& region,const PGresult* input) {
     std::map<Key,Metrics> batch;
+    // Only the -1 rows carry these extra counters. The original 22
+    // metrics and the legacy -2 uncertainty flag retain their offsets.
+    // Existing narrow rows stay narrow, so a partial upgrade cannot
+    // mistake missing historical counts for zeros.
+    std::map<Key,std::array<std::int64_t,2>> sides;
     const auto flush=[&] {
         Json rows=Json::array();
         const auto send=[&] {
@@ -32,10 +37,17 @@ void Apply(Database& db,const std::string& day,const std::string& region,const P
             if (std::none_of(m.begin(),m.end(),[](std::int64_t n){return n!=0;})) continue;
             const auto [type,pool,category,item,hour]=key;
             rows.push_back({{"t",type},{"p",pool},{"c",category},{"i",item},{"h",hour},{"m",m}});
+            if (hour==-1) {
+                const auto split=sides[key];
+                auto& metrics=rows.back()["m"];
+                metrics.push_back(split[0]);
+                metrics.push_back(split[1]);
+            }
             if (rows.size()>=512) send();
         }
         if (!rows.empty()) send();
         batch.clear();
+        sides.clear();
     };
     for (int i=0;i<PQntuples(input);++i) {
         if (PQgetisnull(input,i,6)) continue;
@@ -49,7 +61,10 @@ void Apply(Database& db,const std::string& day,const std::string& region,const P
                 for (int h:{-1,hour,hour<4 ? -3 : -2}) {
                     const Key key{t,p,c,id,h};
                     auto& m=batch[key];
-                    if (seen.insert(key).second) m[0]+=sign;
+                    if (seen.insert(key).second) {
+                        m[0]+=sign;
+                        if (h<-1) sides[{t,p,c,id,-1}][h==-3 ? 0 : 1]+=sign;
+                    }
                     m[1]+=n;
                     m[2+rarity]+=n;
                     if (rarity==4 && type!=memoryType) {
@@ -143,30 +158,33 @@ WITH clock AS (
     UNION ALL
     SELECT region,gacha,pool,category,item,game_day+(hour<4)::int,hour,metrics
     FROM kibo_special.draws WHERE region=$1 AND hour>=0
-), totals AS (
-    SELECT d.gacha,d.pool,d.hour,sum(d.metrics[2]) AS volume
+), scoped AS MATERIALIZED (
+    -- The key guarantees just one category=0/item=0 total per pool,
+    -- date and hour. Carry it along once, before filtering by subject.
+    -- Rejoining both sides of the midnight projection can rescan every
+    -- hourly row for every result, even for a one-day report.
+    SELECT d.*,max(d.metrics[2]) FILTER (WHERE d.category=0 AND d.item=0)
+               OVER (PARTITION BY d.gacha,d.pool,d.game_day,d.hour) AS denominator,
+           d.gacha=$4::smallint AND d.pool=$5::int AS banner,
+           d.category=$6::smallint AND d.item=$7::int AS subject
     FROM calendar d CROSS JOIN boundary
-    WHERE d.region=$1 AND (d.gacha=32765)=($4::smallint=32765) AND d.category=0 AND d.item=0 AND d.metrics[1]>=$8::int
+    WHERE d.region=$1 AND (d.gacha=32765)=($4::smallint=32765)
       AND d.game_day<=until AND ($3::int=0 OR d.game_day>until-$3::int)
       AND d.game_day>=coalesce(NULLIF($10,'')::date,'-infinity'::date)
       AND (d.hour=-1 OR (d.gacha=$4::smallint AND d.pool=$5::int))
-    GROUP BY d.gacha,d.pool,d.hour
-), visible AS (
-    SELECT d.*,ref.metrics[2] AS denominator,
-           d.gacha=$4::smallint AND d.pool=$5::int AS banner,
-           d.category=$6::smallint AND d.item=$7::int AS subject
-    FROM calendar d
-    JOIN calendar ref ON ref.region=d.region AND ref.game_day=d.game_day
-      AND ref.gacha=d.gacha AND ref.pool=d.pool AND ref.hour=d.hour AND ref.category=0 AND ref.item=0
-    CROSS JOIN boundary
-    WHERE d.region=$1 AND (d.gacha=32765)=($4::smallint=32765) AND d.game_day<=until AND ($3::int=0 OR d.game_day>until-$3::int)
-      AND d.game_day>=coalesce(NULLIF($10,'')::date,'-infinity'::date)
-      AND d.metrics[1]>=$8::int
-      AND ((d.gacha=$4::smallint AND d.pool=$5::int AND
+      AND ((d.category=0 AND d.item=0)
+        OR (d.gacha=$4::smallint AND d.pool=$5::int AND
              ((d.category=$6::smallint AND d.item=$7::int) OR
               (d.hour=-1 AND d.category>0 AND (d.item=0 OR $6::smallint=0 OR d.category=$6::smallint))))
         OR (d.hour=-1 AND d.category=$6::smallint AND d.item=$7::int AND d.gacha>0
             AND (d.pool=0 OR $4::smallint=0 OR d.gacha=$4::smallint)))
+), totals AS (
+    SELECT gacha,pool,hour,sum(metrics[2]) AS volume
+    FROM scoped WHERE category=0 AND item=0 AND metrics[1]>=$8::int
+    GROUP BY gacha,pool,hour
+), visible AS (
+    SELECT * FROM scoped
+    WHERE denominator IS NOT NULL AND metrics[1]>=$8::int
 ), grouped AS (
     SELECT family,gacha,pool,category,item,hour,date,min(game_day) AS first_seen,max(game_day) AS last_seen,
            bool_or(coalesce(metrics[23],0)>0) AS lower_bound,
@@ -192,11 +210,41 @@ WITH clock AS (
        (item=$7::int AND pool=$5::int AND category=$6::smallint) DESC,
        m[2] DESC,gacha,pool,category,item) AS ordinal
     FROM grouped
+), subjects AS (
+    -- Use only the subjects selected for the response. Each spans two
+    -- possibly clipped game days and zero or more complete game days.
+    SELECT DISTINCT gacha,pool,category,item,first_seen,last_seen
+    FROM ranked WHERE family<5 AND ordinal<=512 AND first_seen<last_seen AND $8::int=1
+), portions AS (
+    SELECT s.*,t.game_day,t.metrics[1] AS full_count,t.metrics[2] AS volume,
+           CASE WHEN t.game_day<s.first_seen THEN t.metrics[23]
+                WHEN t.game_day=s.last_seen THEN t.metrics[24]
+                ELSE t.metrics[1] END AS exact_count
+    FROM subjects s JOIN kibo_special.draws t USING (gacha,pool,category,item)
+    WHERE t.region=$1 AND t.hour=-1 AND t.metrics[1]>0
+      AND t.game_day BETWEEN s.first_seen-1 AND s.last_seen
+), receipts AS (
+    SELECT p.gacha,p.pool,p.category,p.item,p.first_seen,p.last_seen,
+           sum(coalesce(p.exact_count,CASE WHEN e.volume=p.volume THEN p.full_count ELSE e.supporters END,0)) AS original,
+           bool_or(p.exact_count IS NULL AND e.volume<>p.volume AND e.supporters<p.full_count AND e.slots>1) AS uncertain
+    FROM portions p LEFT JOIN LATERAL (
+        -- Historical rows lack counts for either side of midnight. Use
+        -- the whole count only for a complete side, never sum hour counts.
+        SELECT sum(h.metrics[2]) AS volume,max(h.metrics[1]) AS supporters,count(*) AS slots
+        FROM kibo_special.draws h
+        WHERE p.exact_count IS NULL AND h.region=$1 AND h.gacha=p.gacha AND h.pool=p.pool
+          AND h.category=p.category AND h.item=p.item AND h.game_day=p.game_day
+          AND h.hour>=0 AND (h.hour<4)=(p.game_day<p.first_seen) AND h.metrics[2]>0
+    ) e ON true
+    GROUP BY p.gacha,p.pool,p.category,p.item,p.first_seen,p.last_seen
 )
 SELECT until::text,closed::text,family,gacha,pool,category,item,hour,date::text,
-       CASE WHEN family=5 THEN denominator ELSE volume END,array_to_json(m),first_seen::text,last_seen::text,lower_bound
+       CASE WHEN family=5 THEN denominator ELSE volume END,array_to_json(m),first_seen::text,last_seen::text,lower_bound,
+       CASE WHEN family>=5 OR first_seen=last_seen THEN m[1] ELSE original END,
+       CASE WHEN family>=5 OR first_seen=last_seen THEN lower_bound ELSE coalesce(uncertain,false) END
 FROM boundary LEFT JOIN ranked ON (family>=5 OR ordinal<=512)
 LEFT JOIN totals USING(gacha,pool,hour)
+LEFT JOIN receipts USING(gacha,pool,category,item,first_seen,last_seen)
 ORDER BY family,date DESC,hour,m[2] DESC,gacha,pool,category,item
 )sql";
     return q;
@@ -225,6 +273,8 @@ void Read(Database& db,Stats& stats,const std::string& minimum,int offset,bool r
         const auto m=Json::parse(get(10)).template get<Metrics>();
         row.reports=m[0];
         row.reportsLowerBound=get(13)[0]=='t';
+        if (!PQgetisnull(result.get(),i,14)) row.sourceReports=std::stoll(get(14));
+        row.sourceReportsLowerBound=get(15)[0]=='t';
         row.pulls=m[1];
         std::copy_n(m.begin()+2,5,row.rarity.begin());
         std::copy_n(m.begin()+7,3,row.featured.begin());
