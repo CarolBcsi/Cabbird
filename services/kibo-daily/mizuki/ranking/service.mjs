@@ -235,7 +235,7 @@ export class Rankings {
         [area,owner,revision,code,offset,page+1]);
       const result={v:3,region:area,seconds,asOf:profile.asof.toISOString(),rule:revision,
         items:rows.slice(0,page).map(({median,high,...r})=>({...r,rank:r.ahead+1,
-          ...(median!==null&&r.n>1?{median,high}:{})})),more:rows.length>page};
+          ...(median!==null&&r.n>=3?{median,high}:{})})),more:rows.length>page};
       if(!key)result.form=binding(session);
       if(!compact&&!offset&&!code) {
         const {observations,panels}=await this.compute(db,owner,area);

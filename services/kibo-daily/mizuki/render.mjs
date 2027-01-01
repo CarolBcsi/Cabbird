@@ -114,7 +114,7 @@ export function prepareTemplate(html) {
     .replace(/<noscript>\s*<iframe[^>]*googletagmanager\.com[^>]*><\/iframe>\s*<\/noscript>/gi,'')
     .replaceAll('https://code.iconify.design/iconify-icon/3-latest/iconify-icon.min.js','/ui/iconify-icon.min.js')
     .replace(/<link[^>]*https:\/\/api\.iconify\.design[^>]*>/g,'')
-    .replace('<head>', '<head><script src="/ui/icon-data.js"></script><script src="/ui/iconify-icon.min.js"></script>')
+    .replace('<head>', '<head><script defer src="/ui/icon-data.js"></script><script defer src="/ui/iconify-icon.min.js"></script>')
     .replace('</head>', '<link rel="stylesheet" href="/ui/components.css"><script type="module" src="/ui/client.mjs"></script></head>');
 }
 

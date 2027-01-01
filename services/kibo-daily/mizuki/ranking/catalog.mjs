@@ -124,6 +124,7 @@ export const displayStat=(lang,id,raw)=>statFormat(lang,id,Number(id)===6?raw:ra
 export function scoreText(lang,code,value,cohort='') {
   if(['E01','E03','E11'].includes(code))return statFormat(lang,cohort.split('/')[6],value);
   if(code==='E02')return pct(lang,value/100);
+  if(code==='E10')return number(lang,value)+t(lang,' 伤害| 傷害| ダメージ');
   const k=code[0],i=Number(code.slice(1));
   if(adjusted.has(code)||code==='A10')return pct(lang,value);
   if(['B13','C07'].includes(code))return t(lang,value?'有彩色词条|有彩色詞條|虹特性あり':'无彩色词条|無彩色詞條|虹特性なし');
@@ -136,6 +137,19 @@ export function scoreText(lang,code,value,cohort='') {
     code==='B20'?' 只 / 百次| 隻 / 百次| 体 / 100回':
     k==='B'&&(i<=7||i===19)||code==='C11'?' 只| 隻| 体':'';
   return number(lang,value)+t(lang,unit);
+}
+export function encounterName(data,group,id) {
+  if(!/^[1-9]\d{0,8}$/.test(String(id)))return '';
+  const row=data.encounters?.[group]?.[id],i=languages.indexOf(data.lang);
+  return row?.[i]||row?.[3]||'';
+}
+export function encounterLink(data,id) {
+  const index=languages.indexOf(data.lang);
+  if(index<0||!/^[1-9]\d{0,8}$/.test(String(id)))return '';
+  const ref=data.encounters?.stage?.[id]?.[4+index];
+  if(!ref)return '';
+  const list=/^rank-\d+$/.test(ref)?'guide':'wiki';
+  return '/atlas?'+new URLSearchParams({region:data.region,lang:data.lang,edition:data.lang,book:'stage',list,ref})+'#entries';
 }
 export function scopeText(data,code,cohort) {
   const {lang,labels={},pools={}}=data;
@@ -181,6 +195,13 @@ export function scopeText(data,code,cohort) {
     parts.push(x,box(y));
     if(z)parts.push(code==='D02'?name(z,'目标|目標|対象'):z+tr(' 箱'));
     if(u)parts.push(u+tr(' 批| 批| 回'));
+  } else if(code==='E10') {
+    const [,patch,level,rank,star,grade,dungeon,difficulty,mode,scene,enemy,party,,seconds]=frags;
+    parts.push(name(x,'角色|角色|キャラ')+' Lv.'+level,
+      tr('突破 |突破 |突破 ')+rank+' / '+star+'★ / '+tr('阶段 |階段 |段階 ')+grade,
+      encounterName(data,'stage',dungeon)||tr('副本编号 |副本編號 |ステージ番号 ')+dungeon,tr('难度 |難度 |難易度 ')+difficulty,
+      tr('模式 |模式 |モード ')+mode,tr('场景 |場景 |エリア ')+scene,encounterName(data,'enemy',enemy)||tr('首领编号 |首領編號 |ボス番号 ')+enemy,
+      party+tr(' 人| 人| 人'),seconds+tr(' 秒| 秒| 秒'),'v'+patch);
   } else if(['E01','E02','E03','E11'].includes(code)) {
     const [,patch,level,rank,star,grade,key,main,soul,petId,learned]=frags;
     parts.push(name(x,'角色|角色|キャラ')+' Lv.'+level,code==='E02'?name(key,'技能|技能|スキル')+' / '+main:statLabel(lang,key));

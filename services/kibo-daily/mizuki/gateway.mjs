@@ -240,6 +240,7 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
     if(error.code==='ENOENT')return '{}';
     throw error;
   }));
+  const builtStages=JSON.parse(await readFile(resolve(path,'game/encounters.json'),'utf8').catch(()=>'{}'));
   const builtNames=new Map();
   const namesFor=async lang=>{
     if(catalog?.names[lang])return catalog.names[lang];
@@ -294,7 +295,7 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
         try{
           const scope=rankScope(url.searchParams);
           const labels=await namesFor(scope.lang);
-          const body=await rankPage(standard,scope,rank?.pool,await calendar(scope.region),labels,(catalog?.rules||references).recipes);
+          const body=await rankPage(standard,scope,rank?.pool,await calendar(scope.region),labels,(catalog?.rules||references).recipes,catalog?.encounters||builtStages);
           return html(req,res,body,'private, no-store');
         }catch(error){
           if(error instanceof Refusal)return send(res,400,'请检查排行条件。');
@@ -351,6 +352,7 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
       }
       if (/^\/(v[12]\/|icons\/|art\/|covers\/|healthz$|robots\.txt$)/.test(route)) return await backend(req,res,port,hops);
       if (!read) return send(res,405);
+      if(route==='/game/encounters.json')return await referenceFile(req,res,catalog?.encounters||builtStages);
       if(/^\/game\/(?:names-(?:zh-CN|zh-TW|ja-JP|en-US)|rulebook)\.json$/.test(route)) {
         const value=route==='/game/rulebook.json'?(catalog?.rules||references):await namesFor(route.slice(12,-5));
         return await referenceFile(req,res,value);

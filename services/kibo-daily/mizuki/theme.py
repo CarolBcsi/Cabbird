@@ -115,7 +115,7 @@ def prepare(theme,cache,origin):
             source.rename(target)
     game=theme/'public/game'
     game.mkdir(exist_ok=True)
-    for source in [*(cache/'game').glob('names-*.json'),cache/'game/rulebook.json']:
+    for source in [*(cache/'game').glob('names-*.json'),cache/'game/rulebook.json',cache/'game/encounters.json']:
         shutil.copyfile(source,game/source.name)
     shutil.copytree(cache/'game/portraits',game/'portraits',dirs_exist_ok=True)
     for name in assets: shutil.copyfile(cache/'game'/name,game/name)

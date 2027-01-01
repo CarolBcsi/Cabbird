@@ -38,6 +38,13 @@ def reference(game):
                 labels[lang][key] = label
     for lang, names in labels.items():
         atomic(game / ('names-'+lang+'.json'), names)
+    encounters={'stage':{},'enemy':{}}
+    for group, ident, row in entries('encounters'):
+        if (group not in encounters or type(ident) is not int or ident<1 or
+            ident in encounters[group] or len(row)!=(7 if group=='stage' else 4) or not row[3]):
+            raise ValueError('Invalid public stage')
+        encounters[group][ident]=row
+    atomic(game/'encounters.json',encounters)
     rules = {}
     for group, ident, data in entries('comparison'):
         table = rules.setdefault(group, {})

@@ -336,6 +336,11 @@ export function personal(root,signal,library) {
       if(!data.labels)data.labels=await fetch('/game/names-'+lang+'.json',{signal:abort}).then(r=>r.ok?r.json():{}).catch(()=>({}));
       const start=Date.now();
       const view=await send('mine',{offset:page},abort);
+      if(!data.encounters && (view.panels?.saved?.some(p=>p.snapshot.battle)||view.items.some(r=>r.code==='E10'))){
+        // One shared dictionary; no lookup discloses the encounter selected.
+        data.encounters=await fetch('/game/encounters.json',{signal:abort,credentials:'omit'})
+          .then(r=>r.ok?r.json():null).catch(()=>null);
+      }
       if(epoch!==version||signal.aborted)return;
       offset=page;
       expiry=start+view.seconds*1000;

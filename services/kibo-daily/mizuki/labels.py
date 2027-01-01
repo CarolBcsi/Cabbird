@@ -54,6 +54,134 @@ def traditional_names(doc, entries):
                 entries[str(ident)] = target[0]
 
 
+def encounter_names(source):
+    """Key the independent public directories by family and ID.
+
+    Several unrelated stages share a five-digit source key. The labels are
+    for navigation only. They cannot award a score or change its grouping.
+    """
+    import re
+    def read(suffix):
+        path = Path(str(source) + suffix)
+        if not 0 < path.stat().st_size < (128 if not suffix else 12)*1024*1024:
+            raise ValueError('Unexpected public encounter input')
+        return json.loads(path.read_bytes())
+    def title(s):
+        return type(s) is str and 0 < len(s.strip()) < 125 and not re.search(r'[\x00-\x1f<>]|://', s)
+    def shelf(key):
+        pages = read('.sources-archive-shelf-' + key + '.json')['pages']
+        groups = {}
+        for path, _, name, *_ in pages:
+            if title(name) and path.startswith(key+'/'):
+                groups.setdefault(path, set()).add(name.split(' · 难度 ')[0])
+        return {k:next(iter(v)) for k,v in groups.items() if len(v)==1}
+    book = read('')['journey']
+    facts = read('.encounters.json')['parts']['@base']['asset']
+    meta = facts['meta']
+    if (meta['schema']!=1 or meta.get('channel','live') not in ('live','public') or
+        any(meta.get(k) for k in ('test','preview','beta','isTest','isPreview','isBeta')) or
+        not re.fullmatch(r'\d+(?:\.\d+){1,4}',meta['game'])):
+        raise ValueError('Unknown encounter edition')
+    rooms, enemies = shelf('dungeon'), shelf('enemy')
+    if not (140<=len(rooms)<=1000 and 280<=len(enemies)<=4000):
+        raise ValueError('Encounter records incomplete')
+    # Join common headers across languages by their shared source key.
+    stages,foes,aliases = {},{},{}
+    def add(index, key, value):
+        if title(value):
+            index.setdefault(key,set()).add(value)
+    def one(index,key):
+        values=index.get(key,())
+        return next(iter(values)) if len(values)==1 else None
+    areas={word:n for n,aliases in enumerate((
+        ('新芽山谷','芽吹の谷','Sprout Valley'), ('弗利斯','フリス','Fleece'),
+        ('其他地区','其他地區','その他の地域','Other areas')),1) for word in aliases}
+    links={}
+    anchors={}
+    sources={}
+    for locale in range(4):
+        for row in book[locale][1]:
+            key,name,category,tier,*_=row
+            add(stages,(locale,key),name)
+            if locale==0:
+                add(aliases,name,key)
+            # The family, level, challenge number and complete enemy roster
+            # must agree before resolving independently localized articles.
+            digits=re.findall(r'\d+',tier)
+            if digits and row[6] and row[6][0][0]=='@cost':
+                group=areas.get(category.split(' · ')[-1]) if ' · ' in category else 0
+                enemies_here=tuple(sorted((item[4],tuple(re.findall(r'\d+',item[2])),
+                                           tuple(re.findall(r'\d+',item[0]))) for item in row[6] if item[3]==3))
+                if enemies_here and group is not None:
+                    signature=(group,tuple(digits),row[6][0][2],enemies_here)
+                    add(links,(locale,signature),key)
+                    if locale==0:
+                        anchors[key]=signature
+                        add(sources,(name,row[6][0][2]),key)
+            for _,word,_,kind,pet in row[6]:
+                if kind==3 and type(pet) is int and pet>0:
+                    # Keep normal and ferocious variants separate.
+                    variant=word.startswith(('凶化','Ferocious '))
+                    add(foes,(locale,pet,variant),word)
+    local_ids={}
+    for (locale,pet,variant),names in foes.items():
+        if locale==0 and len(names)==1:
+            local_ids.setdefault(next(iter(names)),set()).add((pet,variant))
+    tier_titles={}
+    tiers=[]
+    for directory in (17,18):
+        tier={}
+        for row in book[directory][1]:
+            ref=row[0]
+            if re.fullmatch(r'rank-\d+',ref):
+                if ref in tier:raise ValueError('Duplicate stage tier')
+                tier[ref]=(row[2],row[3],row[6][0][2])
+                if directory==17 and title(row[1]):
+                    tier_titles[ref]=row[1]
+        tiers.append(tier)
+    detail={int(k[5:]):v for k,v in tiers[0].items() if tiers[1].get(k)==v}
+    family={'Commission':(1,'dungeon_entrust'),'Crisis Crusade':(2,'crisis'),'Material':(3,'material'),'Weekly Boss':(4,None)}
+    result={'stage':{},'enemy':{}}
+    for row in facts['enemies']:
+        ident,english=row['id'],row['name']
+        if not title(english) or type(ident) is not int or ident<=0 or ident in result['enemy']:
+            raise ValueError('Ambiguous enemy')
+        cn=enemies.get('enemy/'+str(ident))
+        pet=one(local_ids,cn) or (None,None)
+        result['enemy'][ident]=[cn,one(foes,(1,*pet)),one(foes,(2,*pet)),english]
+    for row in facts['dungeons']:
+        ident,english=row['id'],row['name']
+        if not title(english) or type(ident) is not int or ident<=0 or ident in result['stage']:
+            raise ValueError('Ambiguous dungeon')
+        key=tier=None
+        prefix,local=divmod(ident,100000)
+        if row['family'] in family:
+            expected,kind=family[row['family']]
+            if prefix==expected:
+                if kind in (None,'material'):
+                    tier=detail.get(local)
+                    if tier and tier[2]!='Lv'+str(row['level']):
+                        tier=None
+                native=rooms.get(f'dungeon/{kind}-{local}') if kind else tier and tier[0]
+                if tier and tier[0]!=native:
+                    native=tier=None
+                key=one(aliases,native) or one(sources,(native,'Lv'+str(row['level'])))
+        signature=anchors.get(key)
+        keys=[key if one(stages,(i,key)) else one(links,(i,signature)) for i in range(3)]
+        names=[one(stages,(i,k)) for i,k in enumerate(keys)]
+        if tier and title(tier[1]):
+            # The Japanese tier detail can use a different translation
+            # from the generic overview. Match the destination we link to.
+            ref='rank-'+str(local)
+            names[2]=tier_titles.get(ref)
+            names=[name+' '+tier[1] if name else None for name in names]
+            keys=[ref if name else None for name in names]
+        result['stage'][ident]=names+[english]+keys
+    if not (168<=len(result['stage'])<=2000 and 280<=len(result['enemy'])<=4000):
+        raise ValueError('Incomplete encounter index')
+    return result
+
+
 def build(doc,base):
     for lang,j in [('zh-CN',0),('zh-TW',0),('ja-JP',1),('en-US',0)]:
         code='jp' if j else 'cn'
@@ -94,3 +222,9 @@ if __name__=='__main__':
     p.add_argument('dest',type=Path)
     a=p.parse_args()
     build(json.loads(a.catalog.read_text(encoding='utf8')),a.dest)
+    try:
+        atomic(a.dest/'encounters.json',encounter_names(a.catalog))
+    except (OSError,ValueError,KeyError,IndexError,TypeError):
+        # This optional directory refreshes independently from the main atlas.
+        # A partial update must not disable the core ranking reference.
+        print('Retaining previous encounter names')

@@ -24,9 +24,28 @@ function item(entry,slot,rules) {
   check(slot?rules.gear?.[id]===slot:!!rules.souls?.[id],422,'gear');
 }
 
+// The player must deliberately select the visible results screen. Never
+// accept a replay, instance ID, wall clock, account or teammate in this row.
+const encounterKeys=['dungeon','difficulty','mode','scene','enemy','party','scope','seconds'];
+function validateEncounter(row) {
+  shape(row,[...encounterKeys,'damage','healing']);
+  check(integer(row.dungeon)&&integer(row.difficulty,0,10000)&&integer(row.mode)&&
+    integer(row.scene)&&integer(row.enemy,0)&&integer(row.party,1,12)&&
+    integer(row.scope,0,1)&&integer(row.seconds,1,21600)&&
+    integer(row.damage,0,999999999999)&&integer(row.healing,0,999999999999),422,'encounter');
+}
+function encounterScope(p) {
+  const b=p.battle;
+  // A stage timer cannot be used as a boss timer. No unknown or
+  // randomized opponent is folded into a fixed encounter.
+  if(!b||b.scope!==0||!b.enemy)return null;
+  return [p.hero,p.patch,p.level,p.rank,p.star,p.grade,...encounterKeys.map(k=>b[k])];
+}
+
 export function validatePanel(p,rules){
   const fields=['hero','level','rank','star','grade','patch','gear','soul','pet','skills','stats','stable'];
-  shape(p,fields);
+  shape(p,[...fields,'battle']);
+  if(Object.hasOwn(p,'battle'))validateEncounter(p.battle);
   check(fields.every(k=>Object.hasOwn(p,k)));
   const hero=rules.heroes?.[p.hero];
   check(integer(p.hero)&&!!hero&&integer(p.level,1,250)&&integer(p.rank,0,50)&&
@@ -61,7 +80,13 @@ export function comparePanels(left,right) {
   if(left.stable&&right.stable)for(const [id,value] of right.stats)
     if(previous.has(id))diff.push([id,previous.get(id),value,value-previous.get(id)]);
   const state=changes.length>1?'multi':incomplete?'partial':changes.length?'one':'same';
-  return {status:state,changes,incomplete,diff};
+  const result={status:state,changes,incomplete,diff};
+  if(left.battle||right.battle){
+    const first=encounterScope(left),second=encounterScope(right);
+    result.encounter=first&&second&&identical(first,second)?
+      [left.battle.damage,right.battle.damage,right.battle.damage-left.battle.damage]:null;
+  }
+  return result;
 }
 
 export function describePanel(p,rules) {
@@ -92,6 +117,11 @@ export function panelScores(panel,rules) {
     const cap=profile.skills[id];
     if(!cap||lv>cap)continue;
     rows.push(outcome('E02',[...scope,id,cap],100*lv/cap,{...detail,skill:id,lv,cap}));
+  }
+  const encounter=encounterScope(panel);
+  if(encounter){
+    const {dungeon,difficulty,mode,scene,enemy,party,seconds,damage}=panel.battle;
+    rows.push(outcome('E10',encounter,damage,{...detail,dungeon,difficulty,mode,scene,enemy,party,seconds}));
   }
   if(!stable)return rows;
   const fixed=gear.every(x=>x?.length===4)&&soul?.length===3&&pet!==null;

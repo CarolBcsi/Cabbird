@@ -61,7 +61,34 @@ async function json(path) {
 export async function projection(dir,digest) {
   const names={};
   for(const lang of locales)names[lang]=await json(join(dir,'names-'+lang+'.json'));
-  return validate({digest,names,rules:await json(join(dir,'rulebook.json'))});
+  const encounters=await json(join(dir,'encounters.json')).catch(()=>null);
+  return validate({digest,names,encounters,rules:await json(join(dir,'rulebook.json'))});
+}
+
+// The community calculators and the main guide update on separate clocks.
+// Incorporate their versions into the snapshot check without fetching them
+// again or discarding the last valid names on a partial refresh.
+export function encounterDirectory(value,prior=null){
+  for(const [type,min,columns] of [['stage',168,7],['enemy',280,4]]){
+    const rows=value?.[type],last=prior?.[type];
+    if(!rows||typeof rows!=='object'||Array.isArray(rows))return prior;
+    const keys=Object.keys(rows);
+    if(keys.length<min||keys.length>4000||last&&Object.keys(last).filter(id=>id in rows).length<Object.keys(last).length*.9)return prior;
+    for(const id of keys){
+      const row=rows[id];
+      if(!/^[1-9]\d{0,8}$/.test(id)||!Array.isArray(row)||row.length!==columns||!row[3]||
+        row.some(n=>n!==null&&(typeof n!=='string'||!n.trim()||n.length>150||/[<>\x00-\x1f]|:\/\//.test(n))))return prior;
+    }
+    if(last)for(let col=0;col<3;col++){
+      const count=t=>Object.values(t).filter(row=>row[col]).length;
+      if(count(rows)<count(last)*.9)return prior;
+    }
+  }
+  return value;
+}
+async function encounterSignal(base) {
+  return (await Promise.all(['.encounters.json','.sources-archive-shelf-dungeon.json','.sources-archive-shelf-enemy.json'].map(
+    suffix=>stat(base+suffix).then(i=>i.mtimeMs+'-'+i.size).catch(()=>'-')))).join('/');
 }
 
 export async function watchCatalog({source,dir,theme,publish,env=publicEnvironment(),period=5*60000}) {
@@ -75,7 +102,7 @@ export async function watchCatalog({source,dir,theme,publish,env=publicEnvironme
   const released=await projection(join(theme,'game'),'0'.repeat(64));
   const previous=await json(current).then(v=>validate(v,released)).then(v=>v.extractor===extractor?v:null).catch(()=>null);
   let active=previous;
-  if(active)publish(active);
+  if(active){active.encounters=encounterDirectory(active.encounters,released.encounters);publish(active);}
   let stamp='',timer;
   const stop=new AbortController();
   const execute=(name,args,ms)=>run(process.platform==='win32'?'python':'python3',
@@ -84,18 +111,21 @@ export async function watchCatalog({source,dir,theme,publish,env=publicEnvironme
   const tick=async()=>{
     try{
       const m=await stat(source);
-      const id=m.mtimeMs+'-'+m.size;
+      const sidecars=await encounterSignal(source);
+      const id=m.mtimeMs+'-'+m.size+'-'+sidecars;
       if(m.size>128*1024*1024)throw new Error('Catalog exceeds limit');
       if(stamp!==id) {
-        const digest=createHash('sha256').update(await readFile(source)).digest('hex');
+        const signature=async()=>createHash('sha256').update(await readFile(source)).update(sidecars).digest('hex');
+        const digest=await signature();
         if(digest!==active?.digest){
           await mkdir(stage,{recursive:true});
           await execute('labels.py',[source,stage],90000);
           const data=validate(await projection(stage,digest),active||released);
           if(active)validate(data,released);
+          data.encounters=encounterDirectory(data.encounters,active?.encounters||released.encounters);
           data.extractor=extractor;
           // An update may have completed while the worker was reading.
-          if(createHash('sha256').update(await readFile(source)).digest('hex')!==digest)return;
+          if(await signature()!==digest||await encounterSignal(source)!==sidecars)return;
           await writeFile(current+'.tmp',JSON.stringify(data),{mode:0o600});
           await rename(current+'.tmp',current);
           publish(data);
