@@ -314,6 +314,14 @@ def build(doc):
     result['notes'] = comparison_notes(data, factors, talents)
     if len(pets) < 100 or len(eggs) < 20 or len(factors) < 100:
         raise ValueError('No established public reference')
+    return versioned(result)
+
+
+def versioned(result):
+    # Live updates and the shipped catalog must derive identical cohort
+    # keys from the same data, even across a restart or a failed refresh.
+    pets, factors, talents, eggs, weapons, souls = (
+        result[k] for k in ('pets', 'factors', 'talents', 'eggs', 'weapons', 'souls'))
     # Keep presentation-only changes (portraits, text, links) out of the
     # score versions. A changed factor family still rebuilds its cohort.
     def version(*parts):

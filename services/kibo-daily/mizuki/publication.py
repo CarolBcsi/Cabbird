@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 from time import sleep
 from portraits import BASE
-from rulebook import atomic
+from rulebook import atomic, versioned
 from sync import ART, download, verified_image
 
 CONTENT = Path(__file__).resolve().with_name('content')
@@ -51,7 +51,7 @@ def reference(game):
         if int(ident) in table:
             raise ValueError('Duplicate comparison')
         table[int(ident)] = data
-    rules['revision'] = sha256(json.dumps(rules, sort_keys=True).encode()).hexdigest()[:16]
+    versioned(rules)
     atomic(game / 'rulebook.json', rules)
     print('Published comparison', rules['revision'], *(len(x) for x in labels.values()), flush=True)
 
