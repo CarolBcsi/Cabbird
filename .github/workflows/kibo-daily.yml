@@ -97,25 +97,56 @@ jobs:
     env:
       DAILY_ORIGIN: https://kibo-daily-preview.go.altare.global
       LEGACY_ORIGIN: https://kibo-daily-production.up.railway.app
-    # Fresh runner, no checkout or third-party actions. The credential only
-    # reaches the pinned CLI and is limited to the single Docker app.
+    # Clean runner. No checkout, external action, download or redirect can
+    # receive the single-app credential. This is altr docker check (v0.8.1).
     steps:
-      - name: Verify Altare CLI
-        run: |
-          set -euo pipefail
-          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --max-time 45 \
-            'https://altare.gg/downloads/altr/0.8.1/altr-linux-amd64' -o altr
-          echo "0e49491a01d6d9295ddb545b0396b02ae513f99174a65d536a64558b681818b4  altr" | sha256sum --check -
-          chmod 700 altr
-      - name: Check the stable tag once
+      - name: Ask Altare to check the stable tag
         env:
           ALTARE_TOKEN: ${{ secrets.KIBO_ALTARE_UPDATE }}
         run: |
-          set -euo pipefail
-          test -n "$ALTARE_TOKEN"
-          if ! timeout 90 ./altr docker check kibo-daily-preview > /dev/null; then
-            echo "::warning::Could not trigger the image check. Waiting for live verification."
-          fi
+          python3 -I - <<'PY'
+          import http.client, json, os, re, sys, time
+
+          app = "d21bab16-0a14-4b4d-a535-4cc1a9a1cbdf"
+          token = os.environ.pop("ALTARE_TOKEN", "")
+          if not token:
+              sys.exit("Missing daily application token")
+
+          def call(method, path, operation):
+              for attempt in range(3):
+                  session = http.client.HTTPSConnection("console.altare.gg", timeout=24)
+                  try:
+                      session.request(method, "/api" + path, b"{}" if method == "POST" else None, {
+                          "Authorization": "Bearer " + token, "Content-Type": "application/json",
+                          "Accept": "application/json", "User-Agent": "Cabbird-Daily-CI/1",
+                      })
+                      reply = session.getresponse()
+                      status = reply.status
+                      if 200 <= status < 300:
+                          if method == "POST":
+                              print("Altare accepted the image check (HTTP", str(status) + ")")
+                              return
+                          return json.loads(reply.read(65536))
+                      if status not in (429, 502, 503, 504):
+                          sys.exit(f"{operation} returned HTTP {status}")
+                  except (OSError, http.client.HTTPException):
+                      status = "unavailable"
+                  except ValueError:
+                      sys.exit("Unexpected Altare reply")
+                  finally:
+                      session.close()
+                  if method == "POST" or attempt == 2:
+                      sys.exit(f"{operation} failed ({status})")
+                  time.sleep(4 * (attempt + 1))
+
+          access = call("GET", "/api-tokens/self", "Token verification")
+          team = access["team"]["id"]
+          if (not re.fullmatch(r"[0-9a-fA-F-]{36}", team)
+                  or access.get("serverIds") != [app]
+                  or set(access["scopes"]) != {"servers:view", "servers:power"}):
+              sys.exit("Unexpected app or permissions. Refusing deployment.")
+          call("POST", f"/tenants/{team}/servers/{app}/docker-image/check", "Image check")
+          PY
       - name: Verify direct and legacy access
         run: |
           set -euo pipefail
