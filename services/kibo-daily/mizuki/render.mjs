@@ -1,0 +1,253 @@
+import {load} from 'cheerio';
+import {charts} from './charts.mjs';
+import {guide} from './guide.mjs';
+import {poolContent} from './calendar-view.mjs';
+
+const DEFAULTS = {
+  '/wild':'野外奇波','/draws':'抽卡统计','/hatch':'奇波孵化','/memory':'记忆拆封',
+  '/notices':'封禁观察','/news':'官方资讯','/atlas':'图鉴与攻略','/':'蓝源日报'
+};
+
+// Apply named daisyUI parts to the native calculator controls. Retaining the
+// actual fields preserves form encoding, min/max, multiple values, and POSTs.
+function forms($, root) {
+  root.find('form').addClass('not-prose flex flex-wrap items-end gap-3 py-3 min-w-0');
+  root.find('fieldset').addClass('du-fieldset min-w-0 w-full');
+  root.find('legend').addClass('du-fieldset-legend');
+  root.find('label:has(input:not([type=hidden])),label:has(select),label:has(textarea)')
+    .addClass('flex flex-wrap gap-2 items-center min-w-0 max-w-full');
+  root.find('select').addClass('du-select max-w-full min-w-0');
+  root.find('textarea').addClass('du-textarea w-full');
+  root.find('input').each((_,field)=>{
+    const kind=field.attribs.type||'text';
+    const parts={hidden:'',checkbox:'du-checkbox',radio:'du-radio',range:'du-range',file:'du-file-input',
+      button:'du-btn',reset:'du-btn',submit:'du-btn du-btn-primary'};
+    if (kind!=='hidden' && !$(field).is('.du-toggle')) $(field).addClass((parts[kind]||'du-input')+' max-w-full min-w-0');
+  });
+  root.find('button:not(.du-tab)').addClass('du-btn');
+  root.find('form button:not([type]),button[type=submit]').addClass('du-btn-primary');
+  root.find('.cal label,.lookup label').addClass('flex-1');
+  root.find('.cal,.lookup,.finder-entry').addClass('items-center');
+}
+
+function materials($, root) {
+  root.find('table:not([data-miyuki])').each((_,el)=>{
+    const table=$(el).addClass('du-table du-table-zebra');
+    table.wrap('<div class="not-prose overflow-x-auto max-w-full my-4" tabindex="0"></div>');
+  });
+  root.find('details').each((_,node)=>{
+    const details=$(node), summary=details.children('summary').first();
+    if (!summary.length) return;
+    details.addClass('du-collapse du-collapse-arrow bg-base-200 my-2');
+    summary.addClass('du-collapse-title font-semibold cursor-pointer');
+    const pane=$('<div class="du-collapse-content"></div>');
+    pane.append(details.contents().not(summary));
+    details.append(pane);
+  });
+  root.find('img:not([loading])').attr('loading','lazy');
+  root.find('img').attr('referrerpolicy','no-referrer').addClass('max-w-full object-contain');
+  root.find('.metric img').addClass('w-14 h-14 shrink-0');
+  root.find('.overview,.draw-metrics,.brief,.week-compare,.frequency-guide,.stats-grid')
+    .addClass('grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-2 gap-2 not-prose my-4');
+  root.find('.metric').addClass('du-stat min-w-0');
+  root.find('.metric img').addClass('du-stat-figure');
+  root.find('.metric h3').addClass('du-stat-title');
+  root.find('.metric p').addClass('du-stat-value');
+  root.find('.metric>span').addClass('du-stat-desc');
+  root.find('.banner-list,.draw-items .items,.egg-results').addClass('grid grid-cols-1 sm:grid-cols-2 gap-4');
+  root.find('.panel-title,.scope,.study-heading,.hour-key,.context,.brief>*,.catch-gap,.hour-mix,.article-meta-wrap,.category-bar-items,.home-category-bar')
+    .addClass('flex flex-wrap items-center gap-2');
+  root.find('.panel-title>span,.scope .range,.source-credit,.muted,.note').addClass('text-sm');
+  root.find('.segment,.labor-links,.pager,.tool-links,.related,.language>div,.atlas-links,.key-row,.resources,.source-links')
+    .addClass('not-prose flex flex-wrap gap-2 items-center my-3');
+  root.find('.segment a,.pager a,.labor-links a,.category-bar-item a,.language>div a,.atlas-locale a,.atlas-links a,.shelf a,.tool-links a,.atlas-path a,.finder-grid a,.resources a, a.atlas-action, a.grade-link')
+    .addClass('du-btn du-btn-sm not-prose');
+  root.find('a.du-btn,a.du-card,a.pet,a.du-stat,a.specimen').addClass('no-styling');
+  root.find('.du-btn[aria-current]:not([aria-current=false]),.du-btn.selected,.du-btn.active')
+    .addClass('du-btn-active du-btn-primary');
+  root.find('.panel-title h2').addClass('flex-1');
+  root.find('.report-data,section[id],article[id],div[id]').addClass('scroll-mt-24');
+  root.find('.pagination,.press-heading,.channels,.tier-bar,.tier-find,.tier-options,.tier-band,.tier-cards,.tier-cards label,.credits,.film-caption').addClass('flex items-center flex-wrap gap-2 my-2 not-prose');
+  root.find('.pagination a,.page-number').addClass('du-btn du-btn-sm no-styling');
+  root.find('.page-number.current').addClass('du-btn-active du-btn-primary');
+  root.find('.tier-band').addClass('du-card du-card-side bg-base-200 p-3 flex-nowrap');
+  root.find('#my-board,#candidates,.tier-options,.tier-controls').addClass('w-full min-w-0');
+  root.find('.tier-cards').addClass('gap-3');
+  root.find('.tier-cards label').addClass('cursor-pointer');
+  root.find('.reel').addClass('du-card gap-2 no-styling');
+  root.find('.credits>*').addClass('block');
+  root.find('.pet-name span,.tile .rank,.tile .tag,.atlas-card span,.atlas-card b,.tile .tile-count,.tile .pet-name small').addClass('block');
+  root.find('.incidence,.talent-lines li,.hour-table li,.labor-legend,.week-compare>div,.draw-items article,.brief article,.weekly-list article,.tile .pet-name,.tile .total,.eggbook li,.job-result summary,.banner-list article')
+    .addClass('flex gap-2 flex-wrap items-center');
+  root.find('.brief article,.banner-list article,.weekly-list article,.tile').addClass('du-card p-3 gap-2');
+  root.find('a,button').filter((_,e)=>!$(e).text().trim() && !$(e).find('img,svg').length &&
+    !!(e.attribs['aria-label']||e.attribs.title)).each((_,e)=>$(e).text(e.attribs['aria-label']||e.attribs.title));
+  root.find('.atlas-locale,.filters,.atlas-nav,.tool-nav').addClass('not-prose');
+}
+
+function bind($, root) {
+  charts($,root);
+  guide($,root);
+  root.find('script,style,link,object,embed,svg,.ico,.water,.post-trace,.turning-page').remove();
+  root.find('canvas:not([data-line])').remove();
+  root.find('[style]').removeAttr('style');
+  root.find('*').each((_,e)=>{
+    for (const key of Object.keys(e.attribs)) {
+      if (/^on/i.test(key)||key==='srcdoc'||key==='data-icon') $(e).removeAttr(key);
+    }
+  });
+  forms($,root);
+  materials($,root);
+  return root;
+}
+
+export function prepareTemplate(html) {
+  // Only the two integration assets are added. The page shell, PageHeader,
+  // Markdown, Profile, Navigation, Swup and content rails come from Mizuki.
+  return html.replace(/<script\b[^>]*>[^<]*googletagmanager\.com[^<]*<\/script>/gi,'')
+    .replace(/<noscript>\s*<iframe[^>]*googletagmanager\.com[^>]*><\/iframe>\s*<\/noscript>/gi,'')
+    .replaceAll('https://code.iconify.design/iconify-icon/3-latest/iconify-icon.min.js','/ui/iconify-icon.min.js')
+    .replace(/<link[^>]*https:\/\/api\.iconify\.design[^>]*>/g,'')
+    .replace('<head>', '<head><script src="/ui/icon-data.js"></script><script src="/ui/iconify-icon.min.js"></script>')
+    .replace('</head>', '<link rel="stylesheet" href="/ui/components.css"><script type="module" src="/ui/client.mjs"></script></head>');
+}
+
+export function shell(doc, title, path) {
+  const out=load(doc);
+  out('title').text(title+' - 蓝源日报');
+  out('meta[name=description],meta[property="og:description"]').attr('content',title+' · 蓝色星原：旅谣');
+  out('meta[property="og:title"]').attr('content',title);
+  out('meta[property="og:url"],link[rel=canonical]').remove();
+  out('#page-overlay-data').attr('data-title',title);
+  out('main h1').first().text(title);
+  const body=out('main .custom-md').first();
+  if (body.length!==1) throw new Error('Mizuki Markdown host missing');
+  body.empty().removeAttr('data-pagefind-body').attr({'data-daily':path,'data-pagefind-ignore':''})
+    .addClass('min-w-0 break-words');
+  return {out,body};
+}
+
+export function regionalNavigation($,out,sections=new Map()) {
+  if($)$('#menus a.site-page').each((_,el)=>{
+    const href=el.attribs.href;
+    if (href?.startsWith('/')&&!href.startsWith('//')) sections.set(href.split('?')[0],href);
+  });
+  const links={};
+  const fallback=sections.get('/wild');
+  if (!sections.has('/rank') && fallback) {
+    const q=new URL(fallback,'http://localhost').searchParams;
+    const region=q.get('region')||'jp',lang=$('html').attr('lang')||'zh-CN';
+    sections.set('/rank','/rank?'+new URLSearchParams({region,lang})+'#view');
+  }
+  if (!sections.has('/') && fallback) {
+    const home=new URL(fallback,'http://localhost');
+    for(const key of [...home.searchParams.keys()]) if (!['region','lang','period'].includes(key)) home.searchParams.delete(key);
+    sections.set('/','/'+home.search+'#view');
+  }
+  out('a[href]').filter((_,el)=>!out(el).closest('[data-daily]').length).each((_,el)=>{
+    const url=el.attribs.href;
+    let next=sections.get(url);
+    if (url.startsWith('/atlas?') && sections.has('/atlas')) {
+      const dest=new URL(url,'http://localhost'), base=new URL(sections.get('/atlas'),'http://localhost');
+      for (const param of ['region','lang','edition','day'])
+        if (!dest.searchParams.has(param) && base.searchParams.has(param)) dest.searchParams.set(param,base.searchParams.get(param));
+      next=dest.pathname+dest.search+(dest.hash||'#view');
+    }
+    if (next) {
+      links[url]=next;
+      out(el).attr({'href':next,'data-miz-route':url});
+    }
+  });
+  out('main [data-daily]').first().attr('data-navigation',JSON.stringify(links));
+}
+
+function frontLinks($,root){
+  const bar=$('main .home-category-bar').first();
+  if (bar.length) root.prepend(bar.attr('id','view'));
+  const tags=$('main .card-tag-cloud').first();
+  if (tags.length) root.append(tags.addClass('tool-links'));
+  const calendar=$('main .card-tags').first();
+  if (calendar.length) root.append(calendar);
+  const pager=$('main #pagination').first();
+  if (pager.length) root.append(pager.addClass('pager'));
+}
+
+export function render(html, template, path, calendar) {
+  const $=load(html);
+  const root=$('main .report-data').first();
+  if (!root.length) throw new Error('Missing report');
+  const title=$('h1').first().text().trim() || DEFAULTS[path] || '蓝源日报';
+  if (path==='/') frontLinks($,root);
+  if (path==='/draws') poolContent($,root,calendar,$('html').attr('lang')||'zh-CN');
+  const langs=$('header .language').first();
+  if (langs.length && !root.find('.atlas-locale').length) {
+    const group=langs.children('div').first();
+    group.addClass('segment').attr('aria-label',langs.find('summary').attr('aria-label')||'语言');
+    root.prepend(group);
+  }
+  const {out,body}=shell(template,title,path);
+  regionalNavigation($,out);
+  const group=({'/draws':'A','/wild':'B','/hatch':'C','/memory':'D'})[path];
+  const rank=JSON.parse(body.attr('data-navigation')||'{}')['/rank'];
+  if(group&&rank){
+    const name=({'ja-JP':'同じ条件の順位を見る','zh-TW':'查看同類排行'})[$('html').attr('lang')]||'查看同类排行';
+    const link=$('<a class="du-btn du-btn-soft du-btn-sm"></a>').attr('href',rank.replace('#view','&group='+group+'#view')).text(name);
+    (root.find('.segment').first().length?root.find('.segment').first():root).append(link);
+  }
+  body.attr('lang',$('html').attr('lang')||'zh-CN').append(bind($,root).html());
+  return out.html();
+}
+
+export function renderHome(html, template, calendar) {
+  const $=load(html), out=load(template);
+  const list=out('#post-list-container');
+  const seed=list.children('div').first().clone();
+  if (!seed.length || !$('main .recent-post-item').length) throw new Error('No edition');
+  list.empty().attr('data-daily','/');
+  regionalNavigation($,out);
+  const filters=$('main .home-category-bar').first().attr('id','view');
+  const langs=$('header .language>div').first().addClass('segment');
+  const local=$('html').attr('lang');
+  const [play,retry]=local==='ja-JP'?['公式背景動画','再試行']:local==='zh-TW'?['官方封面影片','重新載入']:['官方封面视频','重试视频'];
+  const movie=$('<label class="flex items-center gap-2 cursor-pointer" hidden><input type="checkbox" class="du-toggle du-toggle-primary du-toggle-sm"><span></span></label>');
+  movie.find('input').attr({'data-cover':'https://webstatic.manjuu.com/web/static/azurpromilia.manjuu.com/assets/olneko6wmybek4ip.mp4','data-retry':retry});
+  movie.find('span').text(play);
+  filters.append(langs,movie);
+  if (filters.length) {
+    poolContent($,filters,calendar,local||'zh-CN',true);
+    bind($,filters);
+    list.append(seed.clone().empty().addClass('p-4 mb-4').append(filters.toString()));
+  }
+  $('main .recent-post-item').each((i,e)=>{
+    const src=$(e), post=seed.clone();
+    const link=src.find('a.article-title'), title=link.text().trim();
+    const url=link.attr('href');
+    const date=src.find('time').first().text().trim();
+    const categories=src.find('.original').map((_,c)=>$(c).text()).get();
+    const art=src.find('img.post_bg').first().attr('src');
+    post.find('a').attr('href',url);
+    post.find('a').first().text(title);
+    post.find('a.link-lg').text(categories.shift()||title);
+    post.find('span.text-50').first().text(date);
+    post.find('span.text-50').last().text(categories.at(-1)||date);
+    post.find('a span[class*=group-hover]').each((index,tag)=>out(tag).text(categories[index]||title));
+    post.find('div.text-75').first().text(src.find('.article-meta-wrap').clone().find('time').remove().end().text().trim());
+    if (art) post.find('img').attr({'src':art,'alt':title,'referrerpolicy':'no-referrer'});
+    else post.find('img').remove();
+    post.find('script').remove();
+    list.append(post);
+  });
+  const extras=$('main .report-data.extras').first();
+  if (extras.length) {
+    const tags=$('main .card-tag-cloud').first();
+    if (tags.length) extras.append(tags.addClass('tool-links'));
+    list.append(seed.clone().empty().addClass('p-4 mt-4').append(bind($,extras).toString()));
+  }
+  const older=$('main #pagination,main .pager').first().addClass('pager');
+  older.find('.pagination').addClass('flex gap-3 items-center');
+  const pagination=out('main a[href="/2/"]').first().parent().parent();
+  if (older.length) bind($,older.attr('data-daily','/'));
+  if (pagination.length) pagination.replaceWith(older.toString());
+  else if (older.length) list.append(older.toString());
+  return out.html();
+}

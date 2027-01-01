@@ -1,0 +1,61 @@
+REVOKE ALL ON SCHEMA kibo_rank FROM PUBLIC;
+
+-- Opt-in participation is separate from the anonymous daily report.
+-- No user names, UIDs, bearer credentials, raw report tokens or event logs.
+-- A non-linkable digest rejects retries of an erased credential. The
+-- plugin rotates the local credential after a successful erase.
+CREATE TABLE IF NOT EXISTS kibo_rank.retired (
+  digest bytea PRIMARY KEY CHECK(octet_length(digest)=32)
+);
+CREATE TABLE IF NOT EXISTS kibo_rank.members (
+  owner bytea PRIMARY KEY CHECK (octet_length(owner)=32),
+  region text NOT NULL CHECK (region IN ('cn','jp','global')),
+  accepted_at timestamptz NOT NULL DEFAULT now(),
+  changed_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (owner,region)
+);
+CREATE TABLE IF NOT EXISTS kibo_rank.claims (
+  owner bytea NOT NULL,
+  region text NOT NULL,
+  game_day date NOT NULL,
+  channel smallint NOT NULL CHECK (channel BETWEEN 0 AND 2),
+  stamp bytea NOT NULL UNIQUE CHECK(octet_length(stamp)=32),
+  revision integer NOT NULL CHECK(revision>0),
+  facts jsonb NOT NULL,
+  fresh boolean NOT NULL DEFAULT true,
+  PRIMARY KEY (owner,game_day,channel),
+  FOREIGN KEY (owner,region) REFERENCES kibo_rank.members(owner,region) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS kibo_rank.sessions (
+  digest bytea PRIMARY KEY CHECK(octet_length(digest)=32),
+  owner bytea NOT NULL REFERENCES kibo_rank.members ON DELETE CASCADE,
+  purpose smallint NOT NULL CHECK(purpose IN (0,1)),
+  expiry timestamptz NOT NULL,
+  UNIQUE(owner,purpose)
+);
+CREATE INDEX IF NOT EXISTS expiry_idx ON kibo_rank.sessions(expiry);
+CREATE TABLE IF NOT EXISTS kibo_rank.results (
+  region text NOT NULL, owner bytea NOT NULL, code text NOT NULL, cohort text NOT NULL,
+  rule text NOT NULL, score numeric NOT NULL, summary jsonb NOT NULL,
+  PRIMARY KEY (owner,code,cohort),
+  FOREIGN KEY (owner,region) REFERENCES kibo_rank.members(owner,region) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS standings ON kibo_rank.results(region,code,cohort,rule,score);
+
+-- A correction must immediately hide affected personal rankings. Do not
+-- wait for a profile sync to correct public results. Compaction does not
+-- alter a revision, so archived proofs remain usable.
+CREATE OR REPLACE FUNCTION kibo_rank.invalidate_revision() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE member bytea;
+BEGIN
+  UPDATE kibo_rank.claims SET fresh=false
+    WHERE region=NEW.region AND game_day=NEW.game_day AND revision<>NEW.revision
+      AND stamp=sha256(convert_to(NEW.region||'/'||to_char(NEW.game_day,'YYYY-MM-DD')||'/','UTF8')||uuid_send(NEW.token))
+    RETURNING owner INTO member;
+  IF FOUND THEN DELETE FROM kibo_rank.results WHERE owner=member; END IF;
+  RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER retire_rank AFTER UPDATE OF revision ON kibo_special.snapshots
+FOR EACH ROW WHEN (OLD.revision IS DISTINCT FROM NEW.revision) EXECUTE FUNCTION kibo_rank.invalidate_revision();
+REVOKE ALL ON ALL TABLES IN SCHEMA kibo_rank FROM PUBLIC;

@@ -1,0 +1,10 @@
+Skiper UI · Skiper40 / Link000
+https://skiper-ui.com/v1/skiper40
+https://skiper-ui.com/r/skiper40.json
+SHA-256 69f2a3bfc5cb892c642c9f4ee2c9fb75d4c530084a73ddef8a2dc0082736ba49
+
+Free version of Skiper UI. Its author credits cursor.com for the inspiration.
+The license on the component documentation permits modification and use in
+personal and commercial projects with attribution to Skiper UI.
+The original link utilities are preserved for native anchors in Mizuki.
+Keyboard focus and reduced motion use Tailwind variants.

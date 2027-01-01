@@ -1,0 +1,179 @@
+import {groups,t,number,scopeText} from './catalog.mjs';
+
+export function node(tag,cls='',text=''){
+  const n=document.createElement(tag);n.className=cls;n.textContent=text;return n;
+}
+export function action(text,fn,cls='du-btn du-btn-soft'){
+  const b=node('button',cls,text);b.type='button';b.onclick=fn;return b;
+}
+
+function section(mount,title) {
+  const item=node('details','du-collapse du-collapse-arrow bg-brand-soft');
+  const summary=node('summary','du-collapse-title font-medium',title);
+  const body=node('div','du-collapse-content space-y-2');
+  item.append(summary,body);mount.append(item);
+  return {item,body};
+}
+
+// Use native form controls inside daisyUI fieldsets. No persistent browser
+// storage, speculative fetch, default selection or implicit submission.
+export function goals(mount,data,send,onChanged) {
+  const {lang,labels={}}=data,tr=v=>t(lang,v);
+  const name=(id,title)=>labels[id]||tr(title)+' '+id;
+  const pet=id=>name(id,'奇波|奇波|キボ');
+  const egg=id=>name(id,'蛋|蛋|卵');
+  const box=id=>name(id,'记忆箱|記憶箱|記憶箱');
+  const product=id=>name(id,'产物|產物|アイテム');
+  const {item,body}=section(mount,tr('预选明日目标|預選明日目標|翌日の目標を設定'));
+  item.dataset.goals='';
+  const status=node('p','text-sm');status.setAttribute('role','status');
+  const content=node('div','space-y-3');
+  body.append(status,content);
+  let busy=false,ready=false;
+  const collator=new Intl.Collator(lang,{numeric:true});
+  const wait=tr('正在读取…|正在讀取…|読み込み中…');
+  const failure=tr('未能保存，请重新读取目标。|無法儲存，請重新讀取目標。|保存できません。再読み込みしてください。');
+  const show=state=>{
+    content.replaceChildren(node('p','text-sm',tr('按游戏服务器时间生效，可在生效前更改或取消。每类限一项。达成后，目标可作为匿名榜单分组。|依遊戲伺服器時間生效，可在生效前更改或取消。每類限一項。達成後，目標可作為匿名榜單分組。|サーバー時刻で適用します。各項目1つまで、開始前は変更または解除できます。設定した目標は匿名の集計区分になります。')));
+    const boxes=new Map();
+    for(const [pool,id] of state.boxes){
+      if(!boxes.has(pool))boxes.set(pool,[]);
+      boxes.get(pool).push(id);
+    }
+    for(const kind of ['B','C','D']){
+      const {next,active,hour}=state.windows[kind];
+      const title={B:'想抓的奇波 · 人气投票|想抓的奇波 · 人氣投票|捕まえたいキボ・人気投票',C:'孵化目标|孵化目標|孵化目標',D:'拆封目标|拆封目標|開封目標'}[kind];
+      const names=kind==='C'?egg:box,items=kind==='D'?product:pet;
+      const rows=kind==='B'?[[0,state.wild]]:kind==='C'?state.eggs:[...boxes];
+      const field=node('fieldset','du-fieldset min-w-0');
+      field.dataset.kind=kind;
+      field.append(node('legend','du-fieldset-legend',tr(title)),
+        node('p','text-sm',next+' · '+String(hour).padStart(2,'0')+':00'));
+      const fmt=x=>(x.source?names(x.source)+' → ':'')+items(x.item);
+      const find=day=>state.chosen.find(x=>x.day===day&&x.kind===kind);
+      const prior=find(active),saved=find(next);
+      if(prior)field.append(node('p','font-medium',tr('已生效 |已生效 |適用中 ')+fmt(prior)));
+      const pending=node('p','font-medium');
+      pending.dataset.pending='';
+      field.append(pending);
+      const controls=node('div','flex flex-wrap gap-2 items-end min-w-0');
+      const select=(title,key)=>{
+        const label=node('label','du-fieldset min-w-0 grow basis-48');
+        const el=node('select','du-select w-full min-w-0 pe-7');
+        el.dataset[key]='';
+        label.append(node('span','du-fieldset-legend',tr(title)),el);
+        controls.append(label);return el;
+      };
+      const fill=(el,list,format,selected)=>{
+        const sorted=list.slice().sort((a,b)=>collator.compare(format(a),format(b)));
+        el.replaceChildren(new Option(tr('请选择|請選擇|選択してください'),''),...sorted.map(i=>new Option(format(i),String(i))));
+        if(selected&&list.includes(selected))el.value=String(selected);
+        el.disabled=!list.length;
+      };
+      const origin=kind==='B'?null:select(kind==='C'?'原蛋|原蛋|卵':'箱型|箱型|箱の種類','source');
+      const target=select(kind==='D'?'目标产物|目標產物|目標アイテム':'目标奇波|目標奇波|目標キボ','target');
+      const targets=new Map(rows);
+      const setItems=selection=>fill(target,targets.get(Number(origin?.value||0))||[],items,selection);
+      const save=action(tr('保存目标|儲存目標|目標を保存'),()=>submit(false),'du-btn du-btn-primary');
+      const cancel=action(tr('取消预选|取消預選|設定を解除'),()=>submit(true));
+      const message=node('p','text-sm');message.setAttribute('role','status');
+      const current=()=>{
+        const result=find(next);
+        pending.hidden=!result;
+        pending.textContent=result?tr('已预选 |已預選 |設定済み ')+fmt(result):'';
+        cancel.hidden=!result;
+        save.disabled=!target.value||!!(result&&result.item===Number(target.value)&&result.source===Number(origin?.value||0));
+      };
+      const initial=()=>{
+        if(origin)fill(origin,[...targets.keys()],names,find(next)?.source);
+        setItems(find(next)?.item);current();
+      };
+      const submit=async(clear)=>{
+        if(busy)return;
+        const source=clear?0:Number(origin?.value||0),id=clear?0:Number(target.value);
+        busy=true;content.querySelectorAll('fieldset').forEach(e=>e.disabled=true);
+        message.textContent=tr('正在保存…|正在儲存…|保存中…');
+        try {
+          const changed=await send('choose',{day:next,source,item:id,kind});
+          if(!item.isConnected)return;
+          if(changed.region!==state.region||changed.day!==next||changed.kind!==kind||changed.item!==id||changed.source!==source)throw new Error();
+          state.chosen=state.chosen.filter(x=>x.kind!==kind||x.day!==next);
+          if(id)state.chosen.push(changed);
+          onChanged(changed);initial();message.textContent=clear?tr('已取消。|已取消。|解除しました。'):tr('已保存。|已儲存。|保存しました。');
+        }catch(e){
+          if(!item.isConnected)return;
+          message.textContent=e.message||failure;
+          message.append(action(tr('重新读取|重新讀取|再読み込み'),load,'du-btn du-btn-soft du-btn-sm'));
+        }finally{
+          busy=false;content.querySelectorAll('fieldset').forEach(e=>e.disabled=false);
+        }
+      };
+      if(origin)origin.onchange=()=>{setItems();current();message.textContent='';};
+      target.onchange=()=>{current();message.textContent='';};
+      initial();controls.append(save,cancel);
+      save.dataset.saveGoal='';cancel.dataset.clearGoal='';
+      if(rows.length)field.append(controls);
+      else field.append(node('p','text-sm',tr('暂无本服可选项目。|暫無本服可選項目。|このサーバーではまだ選択できません。')));
+      if(!rows.length&&saved)field.append(cancel);
+      field.append(message);content.append(field);
+    }
+  };
+  async function load(){
+    if(busy||!item.isConnected)return;
+    busy=true;status.textContent=wait;content.replaceChildren();
+    try {
+      const r=await send('goals',{});
+      if(!item.isConnected)return;
+      show(r);ready=true;status.textContent='';
+    }catch(e){
+      if(!item.isConnected)return;
+      ready=false;status.textContent=e.message;
+      content.append(action(tr('重试|重試|再試行'),load));
+    }finally{busy=false;}
+  }
+  item.ontoggle=()=>{if(item.open&&!ready)load();};
+}
+
+export function history(mount,data,observations) {
+  const {lang,labels={}}=data,tr=v=>t(lang,v),num=n=>number(lang,n);
+  if(!observations)return;
+  const {item,body}=section(mount,tr('查看我的原始统计|查看我的原始統計|集計元の記録'));
+  item.dataset.history='';
+  const entry=(title,items,make)=>{
+    if(!items?.length)return;
+    const sub=section(body,tr(title)+' · '+items.length);
+    const list=node('ul','du-list not-prose');
+    for(const x of items) {
+      const [name,values]=make(x);
+      const line=node('li','du-list-row');
+      const desc=node('div','du-list-col-grow col-span-full');
+      desc.append(node('strong','',name),node('div','text-sm break-words',values.filter(Boolean).join(' · ')));
+      line.append(desc);list.append(line);
+    }
+    sub.body.append(list);
+  };
+  const note=(title,val)=>val===undefined?null:tr(title)+' '+num(val);
+  const first=(title,r)=>r?tr(title)+' '+(r[0]===r[1]?num(r[0]):num(r[0])+'–'+num(r[1])):null;
+  const named=(id,title)=>labels[id]||tr(title)+' '+id;
+  body.append(node('p','text-sm',tr('仅自己可见。每类最多显示最近 45 组。区间表示同批记录无法再区分先后。|僅自己可見。每類最多顯示最近 45 組。區間表示同批無法區分先後。|本人のみ表示。各項目直近45件まで。範囲は同じ一括記録内で順序不明です。')));
+  entry(groups.A,observations.draws,x=>[data.pools?.[x.occurrence]||named(x.pool,'卡池|卡池|ガチャ')+' · '+x.from+(x.from===x.to?'':' – '+x.to),
+    [note('抽数|抽數|回数',x.n),note('出金|出金|最高レア',x.gold),
+      x.first&&named(x.item,'产物|產物|アイテム'),note('本池首次出金|本池首次出金|初回',x.first),
+      note('继承抽数|繼承抽數|引継ぎ',x.carry),note('完整间隔|完整間隔|全区間',x.gap),
+      note('距上次出金|距上次出金|前回から',x.remaining),
+      tr(({schedule:'池期待核对|池期待核對|開催期間の確認待ち',rarity:'稀有度不全|稀有度不全|レア度不明あり',
+        waiting:'尚未出金|尚未出金|最高レア未獲得',partial:'继承或首次记录不全|繼承或首次記錄不全|引継ぎまたは初回記録が不明'})[x.status]||'')]]);
+  entry('野外与孵化|野外與孵化|野外と孵化',observations.pets,x=>[x.day,[
+    note('捕捉|捕捉|捕獲',x.n),note('其中特殊|其中特殊|うち特殊',x.rare),note('特殊种类|特殊種類|特殊の種類',x.types),
+    note('击败|擊敗|討伐',x.defeated),note('首轮发现|首輪發現|初回発見',x.initial),note('再刷|再刷|再出現',x.renewed),
+    note('孵化|孵化|孵化',x.hatched),...(x.bounds||[]).map(row=>named(row.target,'奇波|奇波|キボ')+
+      ' · '+first('首次孵出|首次孵出|初回孵化',row.first))]]);
+  entry(groups.D,observations.memory,x=>[x.day+' · '+named(x.pool,'箱'),[note('拆封|拆封|開封',x.n),
+    note('已知稀有度|已知稀有度|レア度判明',x.read),note('高稀有|高稀有|高レア',x.high),
+    note('获得种类|獲得種類|種類',x.count),first('首次获得高稀有|首次獲得高稀有|高レア初回',x.first),
+    note('当前连续未出|目前連續未出|現在の未獲得連続数',x.tail),
+    ...(x.fits||[]).map(f=>named(f.id,'产物|產物|アイテム')+' × '+f.n+' → '+
+      f.uses.map(([id])=>named(id,'角色|角色|キャラ')).join('、'))]]);
+  entry('预选记录|預選記錄|設定の履歴',observations.targets,x=>[x.day+' · '+tr(groups[x.kind]),
+    [x.source&&named(x.source,'来源|來源|種類'),named(x.item,'目标|目標|目標')]]);
+}

@@ -950,6 +950,24 @@ int Run() {
 
 int main(int argc, char** argv) {
     try {
+        // Private, local pipe for the optional ranking service. Use the
+        // exact existing parser and normalization, including historical
+        // array representations. No HTTP route, DB access or payload logs.
+        if (argc == 2 && std::string_view(argv[1]) == "--normalize-receipts") {
+            try {
+                std::string line;
+                std::size_t bytes=0, count=0;
+                while (std::getline(std::cin,line)) {
+                    bytes+=line.size()+1;
+                    if (bytes>2*1024*1024) return 2;
+                    for (const auto& s:kibo::ParseSubmission(line)) {
+                        if (++count>60) return 2;
+                        std::cout<<kibo::Json::array({s.region,s.day,s.report,s.revision,s.rows}).dump()<<'\n';
+                    }
+                }
+                return count && std::cin.eof() && std::cout ? 0 : 2;
+            } catch (...) { return 2; }
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--compact" && !kibo::ReadOnlyMode()) {
             kibo::Store store(false);
             const auto count = store.Compact();

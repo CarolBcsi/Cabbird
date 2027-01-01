@@ -1,0 +1,61 @@
+// Data binding for two legacy tools. Chart.js owns both rendering and hit testing.
+function market($,panel,graph,lang) {
+  const plane=panel.find('.market-plane'),source=plane.find('canvas');
+  const x=source.attr('data-x'),y=source.attr('data-y');
+  if(!x||!y) return;
+  const families=new Map(panel.find('.market-key span[data-family]').toArray().map(
+    n=>[$(n).attr('data-family'),$(n).text()]));
+  const rows=panel.find('.market-lines li[data-x]');
+  const groups=new Map();
+  rows.each((index,el)=>{
+    const row=$(el), family=row.attr('data-family'),set=row.attr('data-set');
+    const key=family+'/'+(set||'');
+    const point={x:Number(row.attr('data-x')),y:Number(row.attr('data-y')),grade:Number(row.attr('data-grade')||0),
+      detail:row.children().toArray().map(el=>$(el).text()).join(' · '),entry:index};
+    if(!Number.isFinite(point.x)||!Number.isFinite(point.y))return;
+    if(!groups.has(key))groups.set(key,{label:families.get(family),family,
+      tone:[...families.keys()].indexOf(family),showLine:!!set,data:[],pointRadius:4,pointHoverRadius:7});
+    groups.get(key).data.push(point);
+  });
+  const datasets=[...groups.values()];
+  if(!datasets.length)return;
+  for(const group of datasets)group.data.sort((a,b)=>a.grade-b.grade);
+  plane.empty().append(graph($,{kind:'scatter',control:'market',x,y,datasets},x+' × '+y));
+  const info=panel.find('.market-key').addClass('not-prose flex flex-wrap items-center gap-2 my-2').empty();
+  for(const [family,name] of families)
+    info.append($('<button type="button" class="du-btn du-btn-sm du-btn-active" aria-pressed="true"></button>')
+      .attr('data-market-family',family).text(name));
+  info.next('p').text(x+' × '+y+' · '+lang(
+    '选点看明细，点品名核算。折线按同种商品的星级依次连接。',
+    '選點看明細，點品名試算。折線依同種商品的星級依序連接。',
+    '点を選ぶと内訳を表示。品名から試算できます。同じ品の点は星の数の順に結びます。'));
+  plane.append('<div class="not-prose my-2" data-point-info></div>');
+  rows.parent().addClass('not-prose du-list max-h-96 overflow-auto');
+  rows.addClass('du-list-row items-center');
+  rows.children('a').addClass('du-list-col-grow');
+}
+
+function rotation($,node,graph) {
+  const data=node.find('canvas');
+  const samples=(data.attr('data-points')||'').split(';').map(p=>p.split(',').map(Number));
+  const captions=node.find('figcaption span').toArray().map(e=>$(e).text());
+  const stance=Number(data.attr('data-stance'));
+  if(samples.length<2||captions.length!==3||!samples.every(p=>p.length===5&&p.every(Number.isFinite)))return;
+  const datasets=captions.map((label,i)=>({
+    label,pointRadius:samples.length<=30?3:0,pointHoverRadius:5,
+    stepped:i<2?'before':false,yAxisID:['y','gauge','energy'][i],
+    data:samples.map(point=>({
+      x:point[0],y:point[i+1],slot:point[4],
+      detail:label+(i===2?' #'+point[4]:'')+' '+point[i+1].toLocaleString('en')
+    }))
+  }));
+  const plot=graph($,{control:'rotation',datasets,stance,x:'s'},captions.join(' · '));
+  node.removeAttr('hidden').empty().append(plot,'<output class="block text-sm my-2" data-point-info></output>');
+}
+
+export function bindTools($,root,graph) {
+  const locale=$('html').attr('lang');
+  const lang=(cn,tw,jp)=>locale==='ja-JP'?jp:locale==='zh-TW'?tw:cn;
+  root.find('#board:has(.market-plane)').each((_,n)=>market($,$(n),graph,lang));
+  root.find('#rot-trace').each((_,n)=>rotation($,$(n),graph));
+}

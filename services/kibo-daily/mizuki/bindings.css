@@ -1,0 +1,58 @@
+/* Tailwind utility classes and daisyUI components only. Mizuki owns all colors. */
+@import "tailwindcss/theme.css" layer(theme);
+@import "./vendor/uiverse/sweet-ape-100.css";
+@source "./vendor/vengence";
+@source "./vendor/skiper";
+@source "./ranking/private-tools.mjs";
+@source "./ranking/build-view.mjs";
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "./render.mjs";
+@source "./client.mjs";
+@source "./ranking/view.mjs";
+@source "./ranking/personal.mjs";
+@source "./charts.mjs";
+@source "./tool-charts.mjs";
+@source "./table-ssr.tsx";
+@source "./table-entry.tsx";
+@source "./report.mjs";
+@source "./calendar-view.mjs";
+@source "./guide.mjs";
+@source "./board.mjs";
+@source "./vendor/miyuki/components/miyuki-ui";
+@theme inline {
+  --color-card: var(--card-bg);
+  --color-foreground: var(--btn-content);
+  --color-muted-foreground: var(--content-meta);
+  --color-border: var(--line-divider);
+  --color-brand-soft: var(--btn-regular-bg);
+  --color-ring: var(--primary);
+}
+
+@plugin "daisyui" {
+  prefix: "du-";
+  themes: false;
+  include: avatar, button, input, textarea, select, radio, checkbox, toggle, badge, tab, table, card, stat, alert, fieldset, collapse, divider, carousel, list, join, loading, modal, steps, tooltip, menu, breadcrumbs, filter, fileinput, range, swap;
+}
+:scope {
+  --muted: var(--btn-regular-bg);
+  --card: var(--card-bg);
+  --color-base-100: var(--card-bg);
+  --color-base-200: var(--btn-regular-bg);
+  --color-base-300: var(--btn-regular-bg-hover);
+  --color-base-content: currentColor;
+  --color-primary: var(--primary);
+  --color-primary-content: var(--deep-text);
+  --color-secondary: var(--btn-content);
+  --color-secondary-content: var(--card-bg);
+  --color-accent: var(--title-active);
+  --color-neutral: var(--content-meta);
+  --color-neutral-content: var(--card-bg);
+  --radius-box: var(--radius-large);
+  --radius-field: var(--radius-lg);
+  --radius-selector: var(--radius-md);
+  --size-field: 0.25rem;
+  --size-selector: 0.25rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}

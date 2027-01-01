@@ -1,0 +1,145 @@
+import {integer,shape,check} from './receipts.mjs';
+import {outcome} from './measure.mjs';
+
+// Private, selected by the player. There are no actor, item-instance or
+// replay identifiers in this protocol. Null = the reader could not establish
+// the slot. [] = the reader could establish that it was empty.
+export const attributes=[1,3,5,6,7,8,21,22,23,24,29,105,229,230,231];
+const identical=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+function validatePairs(rows,max,keyOK,valueOK) {
+  check(Array.isArray(rows)&&rows.length<=max);
+  let previous=0;
+  for(const p of rows){
+    check(Array.isArray(p)&&p.length===2&&integer(p[0])&&p[0]>previous&&keyOK(p[0])&&valueOK(p[1],p[0]));
+    previous=p[0];
+  }
+}
+function item(entry,slot,rules) {
+  if(entry===null)return;
+  check(Array.isArray(entry));
+  if(entry.length===0)return;
+  check(entry.length===(slot?4:3)&&entry.every(v=>integer(v,0)));
+  const [id,lv,star,quality]=entry;
+  check(lv<=250&&star<=50&&(!slot||quality<=100));
+  check(slot?rules.gear?.[id]===slot:!!rules.souls?.[id],422,'gear');
+}
+
+export function validatePanel(p,rules){
+  const fields=['hero','level','rank','star','grade','patch','gear','soul','pet','skills','stats','stable'];
+  shape(p,fields);
+  check(fields.every(k=>Object.hasOwn(p,k)));
+  const hero=rules.heroes?.[p.hero];
+  check(integer(p.hero)&&!!hero&&integer(p.level,1,250)&&integer(p.rank,0,50)&&
+    integer(p.star,0,50)&&integer(p.grade,0,50),422,'hero');
+  check(typeof p.patch==='string'&&/^[0-9]{1,5}(?:[.][0-9]{1,8}){1,4}$/.test(p.patch)&&p.patch.length<=30);
+  check(p.pet===null||integer(p.pet,0)&&(!p.pet||!!rules.pets?.[p.pet]),422,'pet');
+  check(Array.isArray(p.gear)&&p.gear.length===5);
+  for(let i=0;i<p.gear.length;i++)item(p.gear[i],i+1,rules);
+  item(p.soul,0,rules);
+  // Use the game's documented scale before any localization. Unknown
+  // stats and free-form names cannot enter the ranking service.
+  check(typeof p.stable==='boolean');
+  validatePairs(p.stats,attributes.length,id=>attributes.includes(id),(v,id)=>integer(v,0,
+    id===6?1000000:[1,3,5,229,230].includes(id)?100000000000:1000000));
+  validatePairs(p.skills,18,id=>Math.floor(id/100)===p.hero||!!hero.skills[id],v=>integer(v,1,100));
+  check(p.stats.length===0||p.stable,422,'combat');
+  return p;
+}
+
+export function comparePanels(left,right) {
+  if(!left||!right||left.hero!==right.hero)return {status:'character'};
+  if(left.patch!==right.patch)return {status:'patch'};
+  const changes=[];
+  let incomplete=false;
+  const pair=(key,a,b)=>{
+    if(a===null||b===null){incomplete=true;return;}
+    if(!identical(a,b))changes.push(key);
+  };
+  for(const key of ['level','rank','star','grade','soul','pet','skills'])pair(key,left[key],right[key]);
+  for(let i=0;i<5;i++)pair('gear'+i,left.gear[i],right.gear[i]);
+  const previous=new Map(left.stats),diff=[];
+  if(left.stable&&right.stable)for(const [id,value] of right.stats)
+    if(previous.has(id))diff.push([id,previous.get(id),value,value-previous.get(id)]);
+  const state=changes.length>1?'multi':incomplete?'partial':changes.length?'one':'same';
+  return {status:state,changes,incomplete,diff};
+}
+
+export function describePanel(p,rules) {
+  const hero=rules.heroes?.[p.hero];
+  if(!hero)return null;
+  const stages=Object.entries(hero.equipment).sort((a,b)=>Number(a[0])-Number(b[0]));
+  const active=stages.filter(([stage])=>Number(stage)<=p.level).at(-1);
+  const upcoming=stages.find(([stage])=>Number(stage)>p.level);
+  const essence=p.soul?.[0];
+  const preferred=!essence?null:hero.primary.includes(essence)?'primary':hero.alternate.includes(essence)?'alternate':'other';
+  return {active,upcoming,preferred,primary:hero.primary,alternate:hero.alternate,
+    partners:hero.partners,weapons:rules.weapons?.[p.hero]||[],
+    skills:hero.skills,reference:rules.revision};
+}
+
+// Direct display values only. The same submitted panel supplies all fields.
+// Missing gear, expired bonuses and inferred catalogue attributes are never
+// used to fill an absent measurement or to construct a synthetic total.
+export function panelScores(panel,rules) {
+  const rows=[];
+  if(!panel)return rows;
+  try{validatePanel(panel,rules);}catch{return rows;}
+  const {hero,patch,level,rank,star,grade,pet,stats,skills,gear,soul,stable}=panel;
+  const scope=[hero,patch,level,rank,star,grade];
+  const detail={hero,patch,level,rank,star,grade,reference:rules.revision};
+  const profile=rules.heroes[hero];
+  for(const [id,lv] of skills){
+    const cap=profile.skills[id];
+    if(!cap||lv>cap)continue;
+    rows.push(outcome('E02',[...scope,id,cap],100*lv/cap,{...detail,skill:id,lv,cap}));
+  }
+  if(!stable)return rows;
+  const fixed=gear.every(x=>x?.length===4)&&soul?.length===3&&pet!==null;
+  const docs=Object.keys(profile.skills);
+  const progress=new Map(skills);
+  const complete=docs.length>0&&docs.every(k=>progress.has(Number(k))&&progress.get(Number(k))<=profile.skills[k]);
+  for(const [id,raw] of stats){
+    const value=id===6?raw:raw/10000;
+    const summary={...detail,stat:id,raw};
+    rows.push(outcome('E01',[...scope,id],value,summary));
+    if(!fixed||!complete)continue;
+    const weapon=gear[0];
+    const levels=docs.map(k=>progress.get(Number(k))).join('.');
+    const setup=[...scope,id,weapon.join('.'),soul.join('.'),pet,levels];
+    if(setup.join('/').length<180)rows.push(outcome('E03',setup,value,
+      {...summary,weapon,soul,pet,gear:gear.slice(1),levels}));
+    // E11 describes equivalent observed development only; it never
+    // estimates money, time played or undisclosed inventory.
+    const band=[...scope,id,gear.map(e=>e.slice(1).join('.')).join('-'),soul.slice(1).join('.'),levels];
+    if(band.join('/').length<180)rows.push(outcome('E11',band,value,{...summary,levels}));
+  }
+  return rows;
+}
+
+export async function selectPanels(db,owner,rules) {
+  const {rows}=await db.query('SELECT slot,snapshot,participate FROM kibo_rank.loadouts WHERE owner=$1 ORDER BY slot',[owner]);
+  const selected=rows.find(p=>p.participate);
+  return {
+    saved:rows.map(p=>({...p,guide:describePanel(p.snapshot,rules)})),
+    comparison:rows.length===2?comparePanels(rows[0].snapshot,rows[1].snapshot):null,
+    scores:panelScores(selected?.snapshot,rules)
+  };
+}
+
+export async function savePanel(db,owner,info,rules) {
+  shape(info,['v','region','consent','slot','participate','snapshot']);
+  const {v,consent,slot,participate,snapshot}=info;
+  check(v===3&&consent===true,403,'consent');
+  check(integer(slot,0,1)&&typeof participate==='boolean');
+  if(snapshot===null){
+    check(!participate);
+    await db.query('DELETE FROM kibo_rank.loadouts WHERE owner=$1 AND slot=$2',[owner,slot]);
+    return;
+  }
+  validatePanel(snapshot,rules);
+  if(participate)check(panelScores(snapshot,rules).length>0,422,'incomplete');
+  if(participate)await db.query('UPDATE kibo_rank.loadouts SET participate=false WHERE owner=$1 AND participate',[owner]);
+  await db.query('INSERT INTO kibo_rank.loadouts(owner,slot,participate,snapshot) VALUES ($1,$2,$3,$4) '+
+    'ON CONFLICT(owner,slot) DO UPDATE SET participate=excluded.participate,snapshot=excluded.snapshot',
+    [owner,slot,participate,snapshot]);
+}

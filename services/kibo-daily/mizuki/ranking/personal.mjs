@@ -1,0 +1,300 @@
+import {buildView,portrait} from './build-view.mjs';
+import {label,statLabel,changeText,t,regionText,scopeText,scoreText,pct,media,groups,axes,grades,formName,affixName} from './catalog.mjs';
+
+import {node,action,goals,history} from './private-tools.mjs';
+
+function facts(data,row) {
+  const {lang,labels}=data,{summary:s,code}=row,tr=v=>t(lang,v),parts=[];
+  const note=(name,value)=>{if(value!==undefined&&value!==null)parts.push(tr(name)+' '+value);};
+  const name=id=>labels?.[id]||String(id);
+  const list=(key,ids)=>{if(ids?.length)note(key,ids.map(name).join('、'));};
+  if(s.n&&code[0]==='A'){
+    note('总抽数|總抽數|合計回数',s.n);
+    note('最高稀有度|最高稀有度|最高レア',s.gold);
+    if(s.known||code==='A13')note('目标 UP|目標 UP|ピックアップ',s.up);
+    if(s.item)note('获得|獲得|獲得',name(s.item));
+    if(s.tens)note('十连次数|十連次數|10連回数',s.tens);
+    list('最佳十连所得|最佳十連所得|ベスト10連',s.awards);
+    note('继承抽数|繼承抽數|引継ぎ',s.carry);
+    note('本池首次出金|本池首次出金|初回までの回数',s.first);
+    note('完整间隔|完整間隔|全区間',s.gap);
+    note('完整周期|完整週期|完了した周期',s.cycles);
+    note('未完成周期已抽|未完成週期已抽|進行中の回数',s.remaining);
+    note('卡池数|卡池數|ガチャ数',s.pools);
+    if(s.model)note('社区模型|社群模型|推定モデル',s.model);
+    if(code==='A14')for(const r of s.components||[])note('池|池|ガチャ',name(r.pool)+' · '+r.n+
+      tr(' 抽 · 分位 | 抽 · 分位 | 回 · 分位 ')+pct(lang,r.percentile)+tr(' · 权重 | · 權重 | · 重み ')+pct(lang,r.weight));
+  }
+  if(s.method==='wilson'){
+    note('实际命中|實際命中|実測',s.hits+' / '+s.trials+'  '+pct(lang,s.rate));
+    note('95% 区间|95% 區間|95% 区間',pct(lang,s.low)+' – '+pct(lang,s.high));
+  }
+  if(s.n&&code[0]==='B'){
+    note(code==='B09'?'同种样本|同種樣本|同種サンプル':'本组捕捉|本組捕捉|捕獲数',s.n);
+    if(s.share!==undefined)note('其中占比|其中占比|割合',pct(lang,s.share));
+    if(s.ballots)note('人气投票总数|人氣投票總數|投票総数',s.ballots);
+  }
+  if(s.species)note('奇波|奇波|キボ',name(s.species)+(s.form!==undefined?' · '+formName(lang,s.form):''));
+  if(code==='B09')note('该形态数量|該形態數量|この形態の数',s.amount);
+  if(s.axes) {
+    note('获取时六维|獲得時六維|獲得時の6能力',s.axes.map((g,i)=>tr(axes[i])+' '+grades[g]).join(' · '));
+    if(s.full!==undefined)note('满资质|滿資質|最大資質',s.full+' / 6');
+    if(s.preferred?.length)note('核心属性|核心屬性|主要能力',s.preferred.map(i=>tr(axes[i])).join('、'));
+    if(s.factor>0)note('彩色词条|彩色詞條|虹特性',name(s.factor));
+    list('推荐词条|推薦詞條|おすすめ特性',s.matched);
+    list('负向词条|負向詞條|マイナス特性',s.penalty);
+    list('其他词条|其他詞條|ほかの特性',s.other);
+    if(s.components?.length===3)note('六维、适配、稀有|六維、適配、稀有|資質・相性・希少性',s.components.map(v=>pct(lang,v)).join(' / '));
+    note('同组个体|同組個體|同条件の個体',s.individuals);
+  }
+  list('匹配工种的天赋|符合工種的天賦|作業に合う才能',s.traits);
+  if(s.renewed!==undefined){
+    note('有效分钟|有效分鐘|観測時間（分）',s.minutes);note('击败|擊敗|討伐',s.deaths);note('再刷|再刷|再出現',s.renewed);
+  }
+  if(code[0]==='C'){
+    note(code==='C01'?'同组孵化|同組孵化|同条件の孵化':'孵化数|孵化數|孵化数',s.n);
+    note('原蛋组合|原蛋組合|卵の組み合わせ',s.kinds);
+    if(s.share!==undefined)note(s.method==='published-weights'?'公开权重占比|公開權重占比|公開比率':'样本占比|樣本占比|実測割合',pct(lang,s.share));
+    for(const g of s.groups||[]){
+      const [egg,mask]=g.key.split('/');
+      note('原蛋|原蛋|卵',name(egg)+' · '+affixName(lang,mask)+' × '+g.n+' · '+pct(lang,g.percentile));
+    }
+  }
+  if(code[0]==='D') {
+    note('拆封|拆封|開封',s.n);
+    note('高稀有|高稀有|高レア',s.high);
+    note('获得种类|獲得種類|種類',s.count);
+    note('当前连续未出|目前連續未出|現在の連続未獲得',s.tail);
+    note('可比成绩|可比成績|比較できる記録',s.samples);
+    for(const [id,hero] of s.examples||[])note('推荐搭配|推薦搭配|おすすめ',name(id)+' → '+name(hero));
+  }
+  if(s.hero){
+    if(s.skill)note('技能等级 / 图鉴收录等级|技能等級 / 圖鑑收錄等級|スキルLv / 図鑑の記載Lv',name(s.skill)+' '+s.lv+' / '+s.cap);
+    if(s.weapon)note('武器',name(s.weapon[0])+' Lv.'+s.weapon[1]);
+    if(s.soul)note('灵子|靈子|霊子',name(s.soul[0])+' Lv.'+s.soul[1]);
+    if(s.pet)note('奇波|奇波|キボ',name(s.pet));
+    if(s.gear)list('装备|裝備|装備',s.gear.map(r=>r[0]));
+  }
+  return parts;
+}
+
+function card(data,item,include) {
+  const {lang,region}=data,{code,cohort,rank,n,tied,summary}=item,tr=s=>t(lang,s);
+  const wrap=node('article','du-card bg-card w-full max-w-md overflow-hidden');
+  wrap.dataset.privateCard='';
+  const cover=node('figure','m-0');
+  const model=include&&(summary.hero||summary.species||summary.item||summary.awards?.[0]);
+  const art=node('img',model?'no-lightbox h-48 w-full object-contain bg-brand-soft':'no-lightbox aspect-3/1 w-full object-cover');
+  art.alt='';art.loading='eager';art.decoding='async';art.src=model?portrait(model):media[code[0]];
+  art.onerror=()=>{if(!art.src.endsWith(media[code[0]])){art.src=media[code[0]];art.className='no-lightbox aspect-3/1 w-full object-cover';}else cover.hidden=true;};
+  cover.append(art);
+  const body=node('div','du-card-body gap-3 min-w-0');
+  const top=node('div','flex flex-wrap items-center justify-between gap-2 font-semibold');
+  top.append(node('span','du-badge du-badge-soft whitespace-nowrap shrink-0',regionText(lang,region)+' · '+tr(groups[code[0]])),
+    node('span','text-sm whitespace-nowrap shrink-0',tr('更新 |更新 |更新 ')+data.asOf.slice(0,10)));
+  const title=node('h3','du-card-title',label(lang,code));
+  const sub=node('p','break-words',scopeText(data,code,cohort));
+  const group=node('div','du-stats du-stats-vertical min-w-0');
+  const place=node('div','du-stat px-0');
+  const compare=code==='E03'&&tied===n;
+  const s=tied>1?tr('并列名次|並列名次|同順位'):tr('名次|名次|順位');
+  place.append(node('div','du-stat-title',s+tr(' / 参与人数| / 參與人數| / 参加人数')),
+    node('div','du-stat-value tabular-nums',rank+' / '+n));
+  if(n===1)place.append(node('div','du-stat-desc whitespace-normal',tr('只有一份成绩，暂时无法比较。|只有一份成績，暫時無法比較。|記録が1件のため比較できません。')));
+  else if(tied>1)place.append(node('div','du-stat-desc',tied+tr(' 人同分| 人同分| 人が同点')));
+  if(compare){
+    place.replaceChildren(node('div','du-stat-title',tr('达成记录|達成記錄|達成記録')),
+      node('div','du-stat-value text-lg',tr('暂无属性差异|暫無屬性差異|能力差なし')),
+      node('div','du-stat-desc',n+tr(' 人| 人| 人')));
+  }
+  group.append(place);
+  body.append(top,title,sub,group);
+  if(include){
+    const value=summary.method==='wilson'?summary.rate:summary.value;
+    body.append(node('p','font-bold text-lg',tr('我的成绩 |我的成績 |自分の記録 ')+scoreText(lang,code,value,cohort)));
+    if(summary.method==='wilson')body.append(node('p','text-sm',tr('排名取区间下限 |排名取區間下限 |区間の下限 ')+pct(lang,summary.low)));
+    if(item.median!=null&&item.high!=null){
+      body.append(node('p','text-sm',tr('同组中位 |同組中位 |同条件の中央値 ')+scoreText(lang,code,item.median,cohort)
+          +tr(' · 最高 | · 最高 | · 最高 ')+scoreText(lang,code,item.high,cohort)));
+      if(summary.stat)body.append(node('p','text-sm',statLabel(lang,summary.stat)+tr(' 与中位差 | 與中位差 | 中央値との差 ')+
+        changeText(lang,summary.stat,value-item.median)));
+    }
+    for(const fact of facts(data,item))body.append(node('p','text-sm',fact));
+  }
+  if(include&&summary.reference){
+    const version=node('details','text-sm');
+    version.append(node('summary','cursor-pointer',tr('核对资料版本|核對資料版本|参照データの版')),node('code','',summary.reference));
+    body.append(version);
+  }
+  body.append(node('div','du-divider my-1','蓝源日报'),
+    node('p','text-sm',tr('同服自愿参与 · 规则 |同服自願參與 · 規則 |参加者の集計 · ルール ')+data.rule));
+  wrap.append(cover,body);
+  return wrap;
+}
+
+async function saveVisual(element,library,ext,ok,lang) {
+  await library('html-to-image.js');
+  await Promise.allSettled([...element.querySelectorAll('img')].map(el=>el.decode()));
+  await document.fonts.ready;
+  if(!ok())return;
+  const result=await window.htmlToImage.toPng(element,{pixelRatio:Math.min(4,1080/Math.max(1,element.offsetWidth)),
+    backgroundColor:getComputedStyle(element).backgroundColor,skipFonts:true});
+  if(!ok()||!result.startsWith('data:image/png;base64,'))return;
+  const a=node('a');a.download='AzurPromilia-'+new Date().toISOString().slice(0,10)+'.'+ext;
+  if(ext==='html'){
+    // A disconnected picture with accessible text. No scripts, requests,
+    // active links, session state, raw HTML or personal identifiers.
+    const doc=document.implementation.createHTMLDocument('蓝源日报');
+    doc.documentElement.lang=lang;
+    const charset=doc.createElement('meta');charset.setAttribute('charset','utf-8');
+    const csp=doc.createElement('meta');csp.httpEquiv='Content-Security-Policy';
+    csp.content="default-src 'none'; img-src data:; base-uri 'none'; form-action 'none'";
+    const size=doc.createElement('meta');size.name='viewport';size.content='width=device-width, initial-scale=1';
+    doc.head.prepend(charset,csp,size);
+    const img=doc.createElement('img');img.src=result;img.alt=element.innerText;
+    img.setAttribute('width','100%');
+    doc.body.append(img);
+    a.href=URL.createObjectURL(new Blob(['<!doctype html>',doc.documentElement.outerHTML],{type:'text/html;charset=utf-8'}));
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  }else a.href=result;
+  a.click();
+}
+
+export function personal(root,signal,library) {
+  if(signal.aborted)return;
+  const data=JSON.parse(root.dataset.rank),{lang}=data,tr=s=>t(lang,s);
+  const take=key=>root.querySelector('[data-'+key+']');
+  const form=take('proof'),input=form.querySelector('input'),enabled=take('signed'),notice=take('rank-status');
+  const host=take('personal'),choice=take('choice'),sheet=take('sheet'),hint=root.querySelector('#private-hint');
+  const resume=action(tr('恢复本浏览器会话|恢復此瀏覽器工作階段|セッションを再開'),()=>load());
+  form.append(resume);form.hidden=false;notice.textContent='';
+  const channel=typeof BroadcastChannel==='function'?new BroadcastChannel('daily-rank'):null;
+  let version=0,expiry,timer,request,current,offset=0;
+  const hide=()=>{host.hidden=true;take('panels').replaceChildren();choice.replaceChildren();sheet.replaceChildren();take('targets').replaceChildren();take('observations').replaceChildren();current=null;};
+  const controls=busy=>{
+    for(const el of [...form.elements,...enabled.querySelectorAll('button')])el.disabled=busy;
+    host.setAttribute('aria-busy',String(busy));
+  };
+  const reset=(msg='')=>{
+    version++;request?.abort();clearTimeout(timer);expiry=0;
+    hide();input.value='';notice.textContent=msg;
+    enabled.hidden=true;form.hidden=false;hint.hidden=false;controls(false);
+  };
+  const expired=tr('会话已结束，请重新生成查榜码。|工作階段已結束，請重新產生查榜碼。|期限が切れました。新しいコードを発行してください。');
+  const unavailable=tr('暂时无法读取，请稍后再试。|暫時無法讀取，請稍後再試。|時間をおいて再度お試しください。');
+  async function send(endpoint,body,abort) {
+    const r=await fetch('/v3/rank/'+endpoint,{method:'POST',headers:{'Content-Type':'application/json','X-Daily-Rank':'3'},
+      body:JSON.stringify(body),signal:abort,referrerPolicy:'no-referrer',cache:'no-store',credentials:'same-origin',redirect:'error'});
+    if(!r.ok)throw new Error(r.status===401?expired:r.status===409?tr('已过生效时间，请重新读取。|已過生效時間，請重新讀取。|開始時刻を過ぎました。再読み込みしてください。'):r.status===429?
+       tr('请求较多，请稍等一分钟。|請求較多，請稍等一分鐘。|1分後に再度お試しください。'):unavailable);
+    return await r.json();
+  }
+  const show=index=>{
+    const item=current.items[index];
+    sheet.replaceChildren();
+    const nav=node('div','flex flex-wrap items-end gap-2 w-full min-w-0');
+    const field=node('label','du-fieldset min-w-0 grow basis-60');
+    field.append(node('span','du-fieldset-legend',tr('选择成绩|選擇成績|記録を選択')));
+    const list=node('select','du-select w-full max-w-full pe-8 truncate');
+    current.items.forEach((row,i)=>{
+      const short=scopeText(data,row.code,row.cohort);
+      const option=node('option','',label(lang,row.code)+' · '+(row.code[0]==='E'?short.split(' · ').slice(0,2).join(' · '):short));
+      option.title=short;
+      option.value=String(i);option.dataset.code=row.code;list.append(option);
+    });
+    list.value=String(index);
+    list.onchange=()=>{show(Number(list.value));choice.querySelector('select').focus({preventScroll:true});};
+    field.append(list);
+    const link=node('a','du-btn du-btn-sm du-btn-soft',tr('查看同组排行|查看同組排行|同じ条件の順位'));
+    link.href='/rank?'+new URLSearchParams({region:data.region,lang,code:item.code,cohort:item.cohort})+'#boards';
+    nav.append(field,link);choice.replaceChildren(nav);
+    const opts=node('div','flex flex-wrap items-center gap-2 my-3');
+    const check=node('input','ui-checkbox shrink-0');check.type='checkbox';check.checked=true;
+    const describe=node('label','label flex items-center gap-2');describe.append(check,tr('在图中显示成绩明细|在圖中顯示成績明細|詳細を表示'));
+    const preview=node('div','flex justify-center');
+    const alert=node('p','text-sm');alert.setAttribute('role','status');
+    const paint=()=>{preview.replaceChildren(card(data,item,check.checked));alert.textContent='';};
+    check.onchange=paint;paint();
+    opts.append(describe);
+    for(const ext of ['png','html'])opts.append(action(tr('保存 |儲存 |保存 ')+ext.toUpperCase(),async()=>{
+      const el=preview.firstElementChild;
+      const live=()=>!signal.aborted&&el.isConnected&&Date.now()<expiry;
+      if(!live())return reset(expired);
+      for(const el of opts.querySelectorAll('button,input'))el.disabled=true;
+      try{
+        await saveVisual(el,library,ext,live,lang);
+        if(live())alert.textContent=tr('已生成文件。|已產生檔案。|生成しました。');
+      }catch{if(live())alert.textContent=tr('导出失败，请重试。|匯出失敗，請重試。|保存できませんでした。');}
+      finally{for(const el of opts.querySelectorAll('button,input'))el.disabled=false;}
+    }));
+    sheet.append(preview,opts,alert);
+  };
+  const load=async(page=0,code=null)=>{
+    const epoch=++version;
+    request?.abort();request=new AbortController();
+    const abort=request.signal;
+    hide();controls(true);notice.textContent=tr('正在核对成绩…|正在核對成績…|確認中…');
+    input.value='';
+    try{
+      if(code!==null){
+        await send('exchange',{code},abort);code=null;
+        channel?.postMessage('changed');
+      }
+      if(!data.labels)data.labels=await fetch('/game/names-'+lang+'.json',{signal:abort}).then(r=>r.ok?r.json():{}).catch(()=>({}));
+      const start=Date.now();
+      const view=await send('mine',{offset:page},abort);
+      if(epoch!==version||signal.aborted)return;
+      offset=page;
+      expiry=start+view.seconds*1000;
+      if(!(expiry>Date.now()))return reset(expired);
+      clearTimeout(timer);timer=setTimeout(()=>reset(expired),expiry-Date.now());
+      hint.hidden=true;enabled.hidden=false;form.hidden=true;
+      Object.assign(data,{region:view.region,asOf:view.asOf,rule:view.rule});
+      current=view;
+      notice.textContent=regionText(lang,view.region)+' · '+new Date(expiry).toLocaleTimeString(lang,{hour:'2-digit',minute:'2-digit'})+
+        tr(' 自动退出| 自動登出| に終了');
+      host.hidden=false;
+      take('back').hidden=!page;take('more').hidden=!view.more;
+      goals(take('targets'),data,async(endpoint,payload)=>{
+        if(epoch!==version||abort.aborted||Date.now()>=expiry)throw new Error(expired);
+        try{return await send(endpoint,{...payload,form:view.form},abort);}
+        catch(e){if(epoch===version&&e.message===expired)reset(expired);throw e;}
+      },change=>{
+        if(!view.observations||epoch!==version)return;
+        const {day,kind,item}=change;
+        const list=view.observations.targets.filter(row=>row.day!==day||row.kind!==kind);
+        if(item)list.unshift(change);
+        view.observations.targets=list.slice(0,12);
+        take('observations').replaceChildren();
+        history(take('observations'),data,view.observations);
+      });
+      history(take('observations'),data,view.observations);
+      buildView(take('panels'),data,view.panels,(element,ext)=>{
+        const live=()=>epoch===version&&!signal.aborted&&element.isConnected&&Date.now()<expiry;
+        if(!live())return reset(expired);
+        return saveVisual(element,library,ext,live,lang);
+      });
+      if(view.items.length)show(0);
+      else sheet.textContent=tr('暂无可比成绩，请核对记录是否已结算。|暫無可比成績，請核對記錄是否已結算。|確定した記録を確認してください。');
+    }catch(e){
+      if(epoch===version&&!abort.aborted)reset(e.message===expired||e.message===unavailable||e.message.includes('1分')||e.message.includes('一分钟')?e.message:unavailable);
+    }finally{if(epoch===version)controls(false);}
+  };
+  form.onsubmit=e=>{e.preventDefault();const code=input.value.trim();if(code)load(0,code);};
+  take('back').onclick=()=>load(Math.max(0,offset-80));
+  take('more').onclick=()=>load(offset+80);
+  take('update').onclick=()=>load(offset);
+  take('leave').onclick=async()=>{
+    reset();controls(true);channel?.postMessage('changed');
+    try{
+      await send('logout',{},signal);
+      if(!signal.aborted){reset(tr('已经退出。|已登出。|ログアウトしました。'));input.focus();}
+    }catch{if(!signal.aborted)reset(tr('页面已清空，网络恢复后请重试退出。|頁面已清空，網路恢復後請重試登出。|画面を消去しました。接続後に再度ログアウトしてください。'));}
+  };
+  if(channel)channel.onmessage=()=>reset();
+  window.addEventListener('pagehide',()=>reset(),{signal});
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden&&current&&Date.now()>=expiry)reset(expired);
+  },{signal});
+  signal.addEventListener('abort',()=>{reset();channel?.close();},{once:true});
+}

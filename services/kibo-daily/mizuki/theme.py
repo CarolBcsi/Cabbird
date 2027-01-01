@@ -1,0 +1,199 @@
+"""Prepare the pinned original Mizuki tree in a dedicated worktree.
+
+Only game material and public summaries are allowed in this build. Database
+credentials and account data are neither accepted nor used by the builder.
+"""
+from datetime import date
+from pathlib import Path
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+from hashlib import sha256
+from urllib.parse import urlencode,urlsplit
+
+from catalog_pages import FEATURES, configure
+from weekly import SERVERS
+from sync import ART,verified_image
+
+PIN='dbdd3eb039e5e92f9375f5f8f79c3589cdf6ca16'
+APP=Path(__file__).resolve().parent
+
+def write(path,data):
+    path.parent.mkdir(exist_ok=True,parents=True)
+    path.write_text(data,encoding='utf8',newline='\n')
+
+def table(header,rows):
+    return '\n'.join('| '+' | '.join(map(str,line))+' |' for line in [header,['---']*len(header),*rows])
+
+def article(target,slug,title,summary,section,region,stamp,cover,body):
+    if not re.fullmatch('[a-z0-9-]+',slug): raise ValueError('Invalid article slug')
+    fields=dict(title=title,description=summary,category=section,tags=[region,section],
+                image='/game/'+cover,draft=False)
+    values='\n'.join(k+': '+json.dumps(v,ensure_ascii=False) for k,v in fields.items())
+    write(target/(slug+'.md'),f'---\n{values}\npublished: {date.fromisoformat(stamp)}\n---\n\n{body}\n')
+
+def link(name,url,icon=None,children=None):
+    item={'name':name,'url':url}
+    if icon: item['icon']='material-symbols:'+icon
+    if children: item['children']=[link(*row) for row in children]
+    return item
+
+def articles(posts,snapshots):
+    overview=[]
+    films=[]
+    for code in ('cn','jp','global'):
+        r=snapshots[code]
+        if r['region']!=code: raise ValueError('Wrong server')
+        region=SERVERS[code]
+        start,end=r['start'],r['end']
+        overview.append([f'[{region}](/draws?region={code}&period=7)',start+' 至 '+end,r['reports'],r['pulls'],r['ssr']])
+        news,stamp,count,videos=r['news']
+        summary=f'{count} 条公告，{videos} 部影像。' if count else f'{videos} 部影像，暂无可核验的文字公告。'
+        films.append(f'[{region}最新动态](/news?region={code}) · {summary} [阅读归档](/posts/news-{code}/)')
+        art={'cn':'chiyo.jpg','jp':'wolf.webp','global':'city.webp'}[code]
+        article(posts,'news-'+code,region+' · 官方资讯',summary,'官方资讯',region,stamp,art,
+                f'[查看活动与站内播放](/news?region={code})\n\n'+news)
+        rows=[]
+        for pool in r['pools']:
+            kind,pid=pool['type'],pool['id']
+            n=pool['pulls']
+            s=pool['rarity']
+            name=pool['name']
+            path=f'{code}-{end}-{kind}-{pid}'
+            label=f'{name} · {region}'
+            rows.append([f'[{name}](/posts/{path}/)',pool['reports'],n,s[-2],s[-1]])
+            summary=f'本期 {n} 抽，四星 {s[-2]} 次，五星 {s[-1]} 次。'
+            query=urlencode(dict(region=code,period=7,day=end,source=12,type=kind,pool=pid))
+            body=(f'{region} · {start} 至 {end}　{pool["reports"]} 份日报\n\n'+
+                  f'{pool["range"]}。这份汇总涵盖 {pool["first"]} 至 {pool["last"]} 的公开记录。\n\n'+
+                  table(['星级','次数','占此池抽数'],[[i+1,v,f'{v*100/n:.2f}%'] for i,v in enumerate(s) if v])+
+                  f'\n\n[查看时段、角色与五星间隔](/draws?{query}#draws)　[本服其他卡池](/posts/draws-{code}/)')
+            article(posts,path,label,summary,'卡池明细',region,end,art,body)
+        summary=f'{r["reports"]} 份日报 · {r["pulls"]} 抽 · 五星 {r["ssr"]} 次'
+        body=(f'{start} 至 {end}。同一份日报可能记录多个卡池，分池份数不能相加。\n\n'+
+              table(['卡池','日报','抽数','四星','五星'],rows)+
+              f'\n\n[查看最新统计](/draws?region={code})　[试算限定观测预算](/atlas?region={code}&book=tools&calc=pull#budget)')
+        article(posts,'draws-'+code,region+' · '+end+' 抽卡周报',summary,'抽卡',region,end,art,body)
+    latest=max(r['end'] for r in snapshots.values())
+    article(posts,'weekly','三服抽卡周报','各服独立统计，按卡池查看抽数、星级和公开样本。','抽卡','三服',latest,
+            'chiyo.jpg',table(['服区','统计日期','日报','抽数','五星'],overview)+'\n\n'+
+            ' · '.join(f'[{SERVERS[c]}分池明细](/posts/draws-{c}/)' for c in snapshots)+
+            '\n\n这里只统计自愿分享的抽数。样本构成不同，占比不能用来比较服务器的出货率。')
+    article(posts,'news','官方资讯与影像','按服区阅读活动公告、版本预告和影像。','官方资讯','三服',
+            max(r['news'][1] for r in snapshots.values()),'field.webp','\n\n'.join(films))
+
+def prepare(theme,cache,origin):
+    def git(*args):
+        return subprocess.check_output(['git','-C',str(theme),*args]).decode('utf8').strip()
+    if git('rev-parse','HEAD')!=PIN or git('branch','--show-current') or not (theme/'.git').is_file():
+        raise ValueError('Use a separate detached worktree at '+PIN)
+    if not urlsplit(origin).hostname or not origin.endswith('/') or urlsplit(origin).scheme not in ('http','https'):
+        raise ValueError('Invalid site origin')
+    marker=theme/'.mizuki-daily'
+    if not marker.exists():
+        if git('status','--porcelain','--','src','public'): raise ValueError('Worktree contains edits')
+        write(marker,PIN)
+    if marker.read_text('utf8')!=PIN: raise ValueError('Unexpected staging tree')
+    snapshots={code:json.loads((cache/'public'/(code+'.json')).read_text('utf8')) for code in SERVERS}
+    assets=json.loads((cache/'game/manifest.json').read_text('utf8'))
+    for name,entry in assets.items():
+        img=cache/'game'/name
+        if name not in ART or ART[name]!=entry['url'] or entry['sha256']!=sha256(img.read_bytes()).hexdigest():
+            raise ValueError('Art does not match its source manifest')
+        verified_image(name,img.read_bytes())
+    for name in ['field.webp','valley.webp','wolf.webp','city.webp','chiyo.jpg','hero.webp','pet.webp']:
+        if name not in assets: raise ValueError('Missing game asset '+name)
+    for part in ['src/content/posts','public/images','public/assets/music','public/pio','public/assets/anime',
+                 'public/assets/desktop-banner','public/assets/mobile-banner','public/assets/projects']:
+        source=theme/part
+        target=theme/'.mizuki-examples'/part
+        if source.exists() and not target.exists():
+            target.parent.mkdir(parents=True,exist_ok=True)
+            source.rename(target)
+    game=theme/'public/game'
+    game.mkdir(exist_ok=True)
+    for source in [*(cache/'game').glob('names-*.json'),cache/'game/rulebook.json']:
+        shutil.copyfile(source,game/source.name)
+    shutil.copytree(cache/'game/portraits',game/'portraits',dirs_exist_ok=True)
+    for name in assets: shutil.copyfile(cache/'game'/name,game/name)
+    write(game/'art.json',json.dumps({entry['url']:'/game/'+name for name,entry in assets.items()},sort_keys=True))
+    def config(name,obj):
+        write(theme/'src/config/overrides'/(name+'.ts'),'export default '+json.dumps(obj,ensure_ascii=False,indent=2)+';\n')
+    scenes={'desktop':['/game/wolf.webp','/game/chiyo.jpg','/game/valley.webp'],
+            'mobile':['/game/wolf.webp','/game/field.webp','/game/city.webp']}
+    config('siteConfig',dict(title='蓝源日报',subtitle='蓝色星原：旅谣',lang='zh_CN',siteURL=origin,
+        navbarTitle=dict(text='蓝源日报',icon='game/pet.webp',logo='game/pet.webp'),
+        favicon=[{'src':'/game/pet.webp'}],
+        featurePages={key:key in FEATURES for key in 'anime diary friends projects skills timeline albums devices aiTools'.split()},
+        banner=dict(src=scenes,homeText=dict(title='蓝源日报',subtitle=['蓝色星原：旅谣','旅行者的奇波观察日记','野外发现、孵化与观测记录']))))
+    config('fullscreenWallpaperConfig',dict(src=scenes))
+    config('profileConfig',dict(avatar='/game/hero.webp',name='蓝源日报',bio='蓝色星原：旅谣 · 玩家社区',links=[]))
+    config('sidebarLayoutConfig',dict(components=dict(right=['calendar','categories'])))
+    config('announcementConfig',dict(title='统计说明',content='日报按游戏服区分别统计。野外和孵化在本服凌晨四点结算，抽卡和记忆拆封按自然日统计。',link=dict(text='了解数据与隐私',url='/about/')))
+    for key in ['musicPlayer','pio','comment','license']:
+        config(key+'Config',dict(enable=False))
+    config('navBarConfig',dict(links=[
+       link('首页','/','home-rounded'),link('资讯','/news','article-outline'),
+       link('日报','/wild','calendar-month-rounded',[
+          ('野外奇波','/wild'),('孵化','/hatch'),('抽卡','/draws'),('记忆拆封','/memory'),('欧非榜','/rank'),('封禁观察','/notices'),('观测日记','/diary/')]),
+       link('攻略图鉴','/atlas','menu-book-rounded',[
+          ('攻略目录','/friends/'),('奇波图鉴','/atlas?book=kibo'),('装备图鉴','/devices/'),('角色图鉴','/atlas?book=hero'),('配队','/atlas?book=team'),('配装','/atlas?book=build'),
+          ('攻略','/atlas?book=guides'),('成就','/atlas?book=achieve'),('兑换码','/atlas?book=codes'),('全部资料','/atlas?book=all')]),
+       link('工具','/atlas?book=tools','construction-rounded',[
+          ('工具目录','/projects/'),('全部工具','/atlas?book=tools'),('互动地图','/atlas?book=map'),('抽卡复盘','/atlas?book=tools&calc=drawlog'),
+          ('家园派驻','/atlas?book=work'),('交易','/atlas?book=trade')]),
+       link('归档','/archive/','archive-outline-rounded',[
+          ('全部归档','/archive/'),('公告时间线','/timeline/'),('游戏图集','/albums/'),('关于日报','/about/')])]))
+    layout='src/layouts/Layout.astro'
+    clean=git('show','HEAD:'+layout)
+    clean,n=re.subn(r'<AnalyticsScripts\b[^>]+/>','',clean)
+    clean,m=re.subn(r'<noscript\s*><iframe\s+src="https://www\.googletagmanager\.com/[^"]+"[^>]*></iframe></noscript\s*>','',clean)
+    if (n,m)!=(1,1): raise ValueError('Recheck upstream analytics integration')
+    clean=clean.replace('import AnalyticsScripts from "./partials/AnalyticsScripts.astro";','')
+    write(theme/layout,clean+'\n')
+    head='src/layouts/partials/HeadTags.astro'
+    write(theme/head,re.sub(r'<link rel="preconnect" href="https://api.iconify.design"[^>]*>','',git('show','HEAD:'+head))+'\n')
+    for file in ('src/components/misc/IconifyLoader.astro','src/utils/icon-loader.ts'):
+        write(theme/file,git('show','HEAD:'+file).replace(
+            'https://code.iconify.design/iconify-icon/3-latest/iconify-icon.min.js','/ui/iconify-icon.min.js')+'\n')
+    navbar='src/components/organisms/navigation/Navbar.astro'
+    original=git('show','HEAD:'+navbar)
+    write(theme/navbar,original.replace('justify-between px-4','justify-between px-1 md:px-4')
+        .replace('px-5 font-bold','px-1 md:px-5 font-bold')+'\n')
+    write(theme/'src/content/spec/about.md','''# 蓝源日报
+
+《蓝色星原：旅谣》玩家社区。本站数据来自自愿分享的匿名日报和公开攻略资料。官方资讯按原发布服区与日期展示，版本和活动安排以游戏公告为准。
+
+## 如何阅读日报
+
+奇波和孵化按本服凌晨四点结算，抽卡与拆封按自然日结算。公开样本从一份起显示，没有记录的时段保留为空。相同日报可能同时涉及多个类别，不要把各组份数相加。
+
+## 数据与隐私
+
+切换服区后再看统计范围。在插件中关闭对应分享可以停止后续上报。个人进度、地图勾选与清单按所选存档保存在当前浏览器，清除浏览器数据会丢失这些标记。公开日报不提供玩家身份查询。
+
+## 制作与许可
+
+网站采用 Mizuki 主题，链接交互采用 Skiper UI，表格采用 Miyuki UI，按钮和复选框来自 Vengence UI 与 Uiverse。原作者保留其权利。游戏名称、图像及影像归相应权利方。本站为非官方社区项目。
+
+[主题许可](/game/Mizuki-LICENSE.txt) · [组件说明](/game/NOTICE.txt) · [统计归档](/archive/)
+''')
+    configure(theme, snapshots, write, git)
+    articles(theme/'src/content/posts',snapshots)
+    shutil.copyfile(theme/'LICENSE',game/'Mizuki-LICENSE.txt')
+    write(game/'NOTICE.txt','Mizuki · LyraVoid/Mizuki @ '+PIN+
+          '\nAdapted configuration, content, game assets, navigation spacing, and service integration for 蓝源日报.\n'+
+          'Theme license and component notices are included. Game art belongs to its original owners.\n'+
+          'Skiper UI by Skiper UI (skiper-ui.com), Miyuki UI, Vengence UI, Uiverse by Galahhad.\n'+
+          '\n'.join('/ui/'+name+'-LICENSE.txt' for name in ['chart.js','daisyui','leaflet','tailwindcss','html-to-image','iconify-icon','icons','miyuki','vengence','uiverse','skiper']))
+
+if __name__=='__main__':
+    cli=argparse.ArgumentParser()
+    cli.add_argument('theme',type=Path)
+    cli.add_argument('cache',type=Path)
+    cli.add_argument('--origin',required=True)
+    args=cli.parse_args()
+    prepare(args.theme.resolve(),args.cache.resolve(),args.origin)

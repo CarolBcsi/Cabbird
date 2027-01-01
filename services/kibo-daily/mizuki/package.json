@@ -1,0 +1,35 @@
+{
+  "name": "kibo-mizuki",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "start": "node gateway.mjs",
+    "build": "node pack.mjs"
+  },
+  "dependencies": {
+    "cheerio": "1.2.0",
+    "clsx": "2.1.1",
+    "lucide-react": "1.87.0",
+    "motion": "14.14.0",
+    "pg": "8.23.1",
+    "react": "19.3.1",
+    "react-aria-components": "1.23.0",
+    "react-dom": "19.3.1",
+    "tailwind-merge": "3.7.3"
+  },
+  "devDependencies": {
+    "@iconify/utils": "3.1.8",
+    "@tailwindcss/cli": "4.3.5",
+    "chart.js": "4.6.4",
+    "daisyui": "5.8.3",
+    "esbuild": "0.28.2",
+    "html-to-image": "2.3.105",
+    "iconify-icon": "3.0.5",
+    "leaflet": "1.9.4",
+    "tailwindcss": "4.3.5"
+  }
+}

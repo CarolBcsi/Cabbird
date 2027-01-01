@@ -1,0 +1,274 @@
+import {createServer,request} from 'node:http';
+import {readFile,stat} from 'node:fs/promises';
+import {createReadStream} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {resolve,sep,extname} from 'node:path';
+import {pipeline} from 'node:stream/promises';
+import {createHash} from 'node:crypto';
+import {gzipSync} from 'node:zlib';
+import {watchCatalog} from './catalog.mjs';
+import {syncLoop} from './sync-loop.mjs';
+import {rankPage,rankScope} from './ranking/view.mjs';
+import {Refusal,normalizer} from './ranking/receipts.mjs';
+import {lastCivil} from './ranking/dates.mjs';
+import {Rankings} from './ranking/service.mjs';
+import {database} from './ranking/database.mjs';
+import {api} from './ranking/http.mjs';
+import {publicCalendar,regions} from './pools.mjs';
+import {clientPeer,wireAdvisories} from './transport.mjs';
+import {prepareTemplate, render, renderHome} from './render.mjs';
+
+const ui=fileURLToPath(new URL('dist/',import.meta.url));
+const types={'.mjs':'text/javascript','.css':'text/css','.woff2':'font/woff2','.png':'image/png',
+ '.gif':'image/gif','.svg':'image/svg+xml','.webp':'image/webp','.avif':'image/avif','.jpeg':'image/jpeg',
+ '.jpg':'image/jpeg','.ico':'image/x-icon','.xml':'application/xml','.json':'application/json',
+ '.txt':'text/plain','.js':'text/javascript','.wasm':'application/wasm','.html':'text/html','.mp4':'video/mp4'};
+const publicRoutes=new Set(['/','/draws','/wild','/memory','/hatch','/news','/notices','/atlas']);
+const calculators=new Set(['/atlas/placement','/atlas/trade','/atlas/drawlog']);
+const policy=[
+ "default-src 'self'", "base-uri 'self'", "frame-ancestors 'none'", "object-src 'none'",
+ "form-action 'self'", "connect-src 'self'", "font-src 'self' data:",
+ "img-src 'self' https: data: blob:", "media-src 'self' https: blob:",
+ "style-src 'self' 'unsafe-inline'", "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+ "worker-src 'self' blob:", "frame-src https://www.youtube-nocookie.com https://player.bilibili.com"
+].join('; ');
+
+function send(res,status,msg='') {
+  if (res.headersSent) return res.destroy();
+  res.writeHead(status,{'Cache-Control':'private, no-store','Content-Type':'text/plain; charset=utf-8'}).end(msg);
+}
+
+function html(req,res,body,control) {
+  const bytes=Buffer.from(body);
+  const headers={'Content-Type':'text/html; charset=utf-8','Cache-Control':control,'Vary':'Accept-Encoding',
+    'Content-Security-Policy':policy,'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'};
+  if (!control.includes('private')&&!control.includes('no-store')) {
+    headers.ETag='W/"'+createHash('sha256').update(bytes).digest('base64url')+'"';
+    if (req.headers['if-none-match']===headers.ETag) return res.writeHead(304,headers).end();
+  }
+  if (req.method==='HEAD') return res.writeHead(200,headers).end();
+  const gzip=bytes.length>1024 && /(?:^|,\s*)gzip(?:,|$)/.test(req.headers['accept-encoding']||'');
+  if (gzip) headers['Content-Encoding']='gzip';
+  res.writeHead(200,headers).end(gzip?gzipSync(bytes,{level:4}):bytes);
+}
+
+async function assets(req,res,folder,path) {
+  // Only built files are public. Never expose the checkout or cache directory.
+  let part;
+  try {part=decodeURIComponent(path);} catch {return false;}
+  if (/[\u0000-\u001f\\:]/.test(part)||part.split('/').some(p=>p.startsWith('.'))) return false;
+  let dest=resolve(folder,'.'+part);
+  if (dest!==folder && !dest.startsWith(resolve(folder)+sep)) return false;
+  let meta=await stat(dest).catch(()=>null);
+  if (meta?.isDirectory()) {
+    dest=resolve(dest,'index.html');
+    meta=await stat(dest).catch(()=>null);
+  }
+  if (!meta?.isFile()) return false;
+  const ext=extname(dest).toLowerCase();
+  if (ext==='.html') {
+    html(req,res,prepareTemplate(await readFile(dest,'utf8')),'public, max-age=60');
+  } else {
+    const headers={'Content-Type':types[ext]||'application/octet-stream','Content-Length':meta.size,
+      'X-Content-Type-Options':'nosniff','Cache-Control':path.startsWith('/_astro/')?'public, max-age=31536000, immutable':'public, max-age=600'};
+    res.writeHead(200,headers);
+    if(req.method==='HEAD') res.end();
+    else await pipeline(createReadStream(dest),res);
+  }
+  return true;
+}
+
+async function backend(req,res,port,hops,translate) {
+  // No incoming host, authentication, cookies or proxy headers are forwarded.
+  const headers={};
+  for (const key of ['content-length','content-type','content-encoding','accept','user-agent','if-modified-since','sec-fetch-site']) {
+    if(req.headers[key]!=null) headers[key]=req.headers[key];
+  }
+  if (!translate) for(const key of ['accept-encoding','if-none-match']) if(req.headers[key]!=null) headers[key]=req.headers[key];
+  const peer=clientPeer(req,hops);
+  if (peer) headers['x-forwarded-for']=peer;
+  const reply=await new Promise((accept,reject)=>{
+    const call=request({hostname:'127.0.0.1',port,path:req.url,method:req.method,headers},accept);
+    call.on('error',reject);
+    call.setTimeout(req.url.startsWith('/v2/advisory/live')?180000:60000,()=>call.destroy());
+    res.once('close',()=>call.destroy());
+    req.pipe(call);
+  });
+  if (res.destroyed) {reply.destroy();return;}
+  if (translate && reply.statusCode===200 && /^text\/html\b/.test(reply.headers['content-type']||'')) {
+    let size=0;
+    const chunks=[];
+    for await(const data of reply) {
+      if ((size+=data.length)>12*1024*1024) throw new Error('Page too large');
+      chunks.push(data);
+    }
+    const cc=req.method==='POST'?'private, no-store':reply.headers['cache-control']||'no-store';
+    html(req,res,translate(Buffer.concat(chunks).toString('utf8')),cc);
+  } else {
+    const safe={...reply.headers};
+    for (const key of ['transfer-encoding','keep-alive','connection','set-cookie']) delete safe[key];
+    res.writeHead(reply.statusCode,safe);
+    await pipeline(reply,res);
+  }
+}
+
+export async function createSite({theme,port,fixture,hops=0,calendarFile,rankConfig,syncDir,catalogFile}) {
+  if (!Number.isInteger(hops)||hops<0||hops>8) throw new RangeError('Invalid trusted proxy count');
+  if (!Number.isInteger(port)||port<1||port>65535) throw new RangeError('Invalid backend port');
+  const path=resolve(theme);
+  const art=JSON.parse(await readFile(resolve(path,'game/art.json'),'utf8').catch(()=>'{}'));
+  const localArt=raw=>raw.replace(/(\bsrc=")(https:\/\/[^"\s]+)"/g,(whole,before,url)=>Object.hasOwn(art,url)?before+art[url]+'"':whole);
+  const [standard,home]=await Promise.all(['about/index.html','index.html'].map(file=>readFile(resolve(path,file),'utf8').then(prepareTemplate)));
+  if (!standard.includes('蓝源日报') || !home.includes('post-list-container')) throw new Error('Check the Mizuki build');
+  let cached,readAfter=0;
+  async function calendar(region) {
+    if (!calendarFile||!regions.includes(region)) return;
+    const now=Date.now();
+    if (now>=readAfter) {
+      readAfter=now+5000;
+      try {
+        const next=JSON.parse(await readFile(calendarFile,'utf8'));
+        for(const r of regions) publicCalendar(next,r,now);
+        cached=next;
+      } catch {readAfter=now+30000;}
+    }
+    if (!cached) return;
+    const stale=!cached.checkedAt || now-Date.parse(cached.checkedAt)>86400000 ||
+      cached.errors?.some(s=>s.toLowerCase().startsWith(region)||region==='cn'&&s.startsWith('post-')||region==='global'&&/^(tw|kr)Tools$/.test(s));
+    const lastClosed=lastCivil(region,now);
+    return {...publicCalendar(cached,region,now),stale,checked:cached.checkedAt,lastClosed};
+  }
+  await calendar('jp');
+  const references=rankConfig?JSON.parse(await readFile(resolve(path,'game/rulebook.json'),'utf8').catch(error=>{
+    if(error.code==='ENOENT')return '{}';
+    throw error;
+  })):{};
+  const normalize=rankConfig?normalizer(rankConfig.binary):null;
+  const rankings=rules=>rankConfig?new Rankings(rankConfig.pool,normalize,
+    async()=>{await calendar('jp');return cached;},rules):null;
+  let rank=rankings(references),catalog;
+  const stopCatalog=syncDir&&catalogFile?await watchCatalog({
+    dir:syncDir,source:catalogFile,theme:path,
+    publish(data){
+      if(rank&&rank.rules.revision!==data.rules.revision)rank=rankings(data.rules);
+      catalog=data;
+    }
+  }):null;
+  const ranking=rank?api(()=>rank,hops,rankConfig.origin):null;
+  const server=createServer(async(req,res)=>{
+    try {
+      if (!/^\/(?!\/)/.test(req.url)||req.url.includes('\\')) return send(res,400);
+      if (req.url.length>8192) return send(res,414);
+      for (const field of ['content-type','content-encoding','sec-fetch-site'])
+        if (req.headersDistinct[field]?.length>1) return send(res,400);
+      const url=new URL(req.url,'http://localhost');
+      const route=url.pathname;
+      const read=req.method==='GET'||req.method==='HEAD';
+      if(/^[0-9a-f]{40}$/.test(process.env.KIBO_REVISION||''))res.setHeader('X-Kibo-Revision',process.env.KIBO_REVISION);
+      // Until transfer verification has finished, preserve a single writer.
+      if(process.env.MIZUKI_PREVIEW==='1' && /^\/v[123]\//.test(route) && !read)
+        return send(res,503,'数据迁移核验中，请保留本地记录并稍后重试。');
+      if(['/anime','/ai-tools','/skills'].includes(route.replace(/\/(?:index\.html)?$/,'')))return send(res,404,'页面不存在');
+      const isForm=req.method==='POST' && calculators.has(route);
+      if (route.startsWith('/v3/rank/')) {
+        if(!ranking)return send(res,503,'查榜服务尚未就绪');
+        return await ranking(req,res,url);
+      }
+      if (route==='/rank'&&read) {
+        try{
+          const scope=rankScope(url.searchParams);
+          const labels=catalog?.names[scope.lang]||await readFile(resolve(path,'game/names-'+scope.lang+'.json'),'utf8').then(JSON.parse).catch(()=>({}));
+          const body=await rankPage(standard,scope,rank?.pool,await calendar(scope.region),labels);
+          return html(req,res,body,'private, no-store');
+        }catch(error){
+          if(error instanceof Refusal)return send(res,400,'请检查排行条件。');
+          throw error;
+        }
+      }
+      if (read && route==='/v3/pools') {
+        const region=url.searchParams.get('region');
+        if (url.searchParams.size!==1 || !regions.includes(region)) return send(res,400);
+        const info=await calendar(region);
+        if (!info) return send(res,503);
+        const body=JSON.stringify(info);
+        const headers={'Content-Type':'application/json; charset=utf-8','Cache-Control':'public, max-age=60',
+          'X-Content-Type-Options':'nosniff',ETag:'W/"'+createHash('sha256').update(body).digest('base64url')+'"'};
+        if (req.headers['if-none-match']===headers.ETag) return res.writeHead(304,headers).end();
+        return res.writeHead(200,headers).end(req.method==='HEAD'?undefined:body);
+      }
+      if ((publicRoutes.has(route) && read)||isForm) {
+        const info=route==='/'||route==='/draws'?await calendar(url.searchParams.get('region')||'jp'):undefined;
+        const convert=raw=>route==='/' && !url.searchParams.has('source') && !url.searchParams.has('day') && !url.searchParams.has('from') &&
+          !url.searchParams.has('issue') && raw.includes('layout--home') ? renderHome(localArt(raw),home,info) :
+          render(localArt(raw),standard,route,info);
+        if (fixture && req.method==='GET' && route!=='/atlas' &&
+          ![...url.searchParams.keys()].some(key=>!['region','period','lang','source'].includes(key)) &&
+          (url.searchParams.get('period')||'7')==='7' && (url.searchParams.get('lang')||'zh-CN')==='zh-CN') {
+          const code=url.searchParams.get('region')||'jp';
+          const source=url.searchParams.get('source');
+          if (/^(jp|cn|global)$/.test(code)&&(!source || source===({'/draws':'12','/wild':'3','/hatch':'-5','/memory':'13'})[route])) {
+            const file=resolve(fixture,(route.slice(1)||'home')+'-'+code+'.html');
+            const data=await readFile(file,'utf8').catch(()=>null);
+            if (data) return html(req,res,convert(data),'private, no-store');
+          }
+        }
+        return await backend(req,res,port,hops,req.method==='HEAD'?null:convert);
+      }
+      if (/^\/(v[12]\/|icons\/|art\/|covers\/|healthz$|robots\.txt$)/.test(route)) return await backend(req,res,port,hops);
+      if (!read) return send(res,405);
+      if(catalog&&/^\/game\/(?:names-(?:zh-CN|zh-TW|ja-JP|en-US)|rulebook)\.json$/.test(route)) {
+        const value=route==='/game/rulebook.json'?catalog.rules:catalog.names[route.slice(12,-5)];
+        const headers={'Content-Type':'application/json; charset=utf-8','Cache-Control':'public, max-age=300',
+          'X-Content-Type-Options':'nosniff',ETag:'W/"'+catalog.digest+'"'};
+        if(req.headers['if-none-match']===headers.ETag)return res.writeHead(304,headers).end();
+        return res.writeHead(200,headers).end(req.method==='HEAD'?undefined:JSON.stringify(value));
+      }
+      if(syncDir&&/^\/game\/portraits\/(?:\d+\.webp|sources\.json)$/.test(route)&&
+        await assets(req,res,syncDir,route.slice(5)))return;
+      if (route.startsWith('/ui/')) {
+        if(await assets(req,res,ui,route.slice(3))) return;
+      } else if(await assets(req,res,path,route)) return;
+      send(res,404,'页面不存在');
+    } catch (e) {
+      // Never include a query, user form or account data in diagnostics.
+      if(res.destroyed || req.aborted) return;
+      console.error('Page error',e.code||e.name,e.stack?.split('\n')[1]?.trim());
+      send(res,502,'读取失败，请稍后重试。');
+    }
+  });
+  if(rank){
+    // The queue is durable. Recompute a bounded number of obsolete snapshots
+    // on start, after a schedule correction, at rollover or after a revision.
+    const tick=()=>rank.maintain().catch(e=>console.warn('ranking upkeep deferred',e.code||e.name));
+    const timer=setInterval(tick,60000);
+    timer.unref();
+    server.once('listening',tick);
+    server.once('close',()=>clearInterval(timer));
+  }
+  if(stopCatalog)server.once('close',stopCatalog);
+  server.disconnectAdvisories=wireAdvisories(server,port,hops);
+  return server;
+}
+if (process.argv[1]===fileURLToPath(import.meta.url)) {
+  const bind=process.env.MIZUKI_BIND||'127.0.0.1';
+  if (!['127.0.0.1','0.0.0.0'].includes(bind)) throw new Error('Invalid bind address');
+  const fixture=process.env.MIZUKI_FIXTURE;
+  if (fixture && bind!=='127.0.0.1') throw new Error('Fixtures are local only');
+  const dir=process.env.MIZUKI_SYNC_DIR;
+  if (dir&&(process.env.MIZUKI_CALENDAR||fixture)) throw new Error('Configure a single calendar origin');
+  const calendarFile=dir?resolve(dir,'calendar.json'):process.env.MIZUKI_CALENDAR || (fixture?resolve(fixture,'../mz-resource/calendar.json'):undefined);
+  const rankConfig=process.env.MIZUKI_VERIFY_BIN?{
+    binary:process.env.MIZUKI_VERIFY_BIN,pool:await database(),
+    origin:process.env.MIZUKI_ORIGIN||(bind==='127.0.0.1'?'http://127.0.0.1:'+(process.env.MIZUKI_PORT||4370):'')
+  }:undefined;
+  const server=await createSite({calendarFile,rankConfig,syncDir:dir,catalogFile:process.env.KIBO_GUIDE_CACHE,theme:process.env.MIZUKI_THEME||'theme/dist',port:Number(process.env.KIBO_PORT||10000),fixture,
+    hops:Number(process.env.MIZUKI_TRUST_PROXY_HOPS||0)});
+  const stopSync=dir?syncLoop(dir):null;
+  for(const sig of ['SIGINT','SIGTERM']) process.once(sig,()=>{
+    stopSync?.();
+    server.disconnectAdvisories();
+    server.close(()=>rankConfig?.pool.end());
+    setTimeout(()=>server.closeAllConnections(),10000).unref();
+  });
+  server.listen(Number(process.env.MIZUKI_PORT||4370), bind,()=>console.log('Mizuki',server.address()));
+}
