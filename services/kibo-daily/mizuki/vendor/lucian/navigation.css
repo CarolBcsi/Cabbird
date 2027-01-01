@@ -1,0 +1,168 @@
+/* Lucian UX/UI Prompt #413, #027, #275, #219. MIT (c) 2026 Seokwoooo.
+   Adapted to the existing Mizuki navbar, Astro dropdowns and TOC widgets.
+   Keep the site's theme tokens, top bar sizing, positioning and breakpoints. */
+#navbar.u027, [data-card-toc-root] {
+  --u-nav-paper:var(--card-bg,var(--float-panel-bg));
+  --u-nav-hover:var(--btn-plain-bg-hover);
+  --u-nav-ease:var(--ux-ease,cubic-bezier(.2,.8,.2,1));
+  --u-nav-spring:var(--ux-spring,cubic-bezier(.34,1.45,.64,1));
+}
+#navbar.u027 :is(.dropdown-content,#nav-menu-panel,#search-panel,#display-setting,#mobile-toc-panel) {
+  /* Transparent panels otherwise superimpose two sets of text on the hero. */
+  background:var(--u-nav-paper) !important;
+}
+#navbar.u027 :is(#nav-menu-panel,#search-panel,#display-setting,#mobile-toc-panel) {
+  max-height:calc(100dvh - 6rem);
+  overflow-y:auto;
+  overscroll-behavior:contain;
+}
+#navbar.u027 #nav-menu-panel {
+  min-width:min(12rem,calc(100vw - 2rem));
+  max-width:calc(100vw - 2rem);
+}
+
+/* #413 Product dropdown. Override the mouse-only theme selector only on
+   the hydrated controls, so Escape and keyboard navigation work on hover. */
+#navbar .u413 [data-dropdown-trigger] .dropdown-arrow {
+  transition:rotate .5s cubic-bezier(.3,1.6,.5,1);
+}
+#navbar .u413:not(.is-open) .dropdown-arrow {rotate:0deg}
+#navbar .u413.is-open .dropdown-arrow {rotate:180deg}
+#navbar .u413 [data-dropdown-menu] {
+  transform-origin:50% -10px;
+  translate:none;
+  opacity:0;
+  visibility:hidden;
+  pointer-events:none;
+  transform:translateY(-8px) scale(.9);
+  transition:opacity .15s ease-in,transform .2s ease-in,visibility 0s .2s;
+}
+#navbar .u413.is-open [data-dropdown-menu] {
+  opacity:1;
+  visibility:visible;
+  pointer-events:auto;
+  transform:none;
+  transition:opacity .2s var(--u-nav-ease),transform .55s cubic-bezier(.25,1.45,.45,1),visibility 0s;
+}
+#navbar .u413 .dropdown-content {
+  max-height:calc(100dvh - 6rem);
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  box-shadow:0 0 0 1px var(--line-color),0 2px 4px -2px var(--ux-shadow,var(--line-color)),0 26px 50px -18px var(--ux-shadow-strong,var(--line-color));
+}
+#navbar .u413 :is(.dropdown-content,[data-mobile-submenu]) {position:relative}
+#navbar .u413 .u413-hl {
+  position:absolute;
+  inset:0 6px auto;
+  height:44px;
+  border-radius:12px;
+  background:var(--u-nav-hover);
+  opacity:0;
+  pointer-events:none;
+  transform:translateY(var(--hy,6px));
+  transition:transform .4s cubic-bezier(.3,1.35,.5,1),opacity .2s;
+}
+#navbar .u413 .is-hl > .u413-hl {opacity:1}
+#navbar .u413 :is(.dropdown-item,[data-mobile-submenu] a) {
+  position:relative;
+  background:transparent;
+  opacity:0;
+  transform:translateY(-4px);
+  transition:opacity .2s,transform .3s var(--u-nav-ease);
+}
+#navbar .u413.is-open :is(.dropdown-item,[data-mobile-submenu] a) {
+  opacity:1;
+  transform:none;
+  transition:opacity .3s var(--u-nav-ease) calc(60ms + var(--i)*35ms),transform .5s cubic-bezier(.3,1.4,.5,1) calc(60ms + var(--i)*35ms);
+}
+#navbar .u413.is-open [data-mobile-submenu] {max-height:none}
+#navbar .u413 a.is-on {color:var(--btn-content,var(--primary))}
+#navbar .u413 :is(a,button):focus-visible,
+#navbar #search-panel a:focus-visible,
+.u275-ul a.u275-ti:focus-visible {outline:2px solid var(--primary);outline-offset:-2px}
+
+/* #027 Expanding top-bar search. Keep the native search input, results,
+   dismissal, keyboard model, and restore-on-back state. */
+#navbar.u027 #search-bar {
+  transition:width .6s var(--u-nav-spring),background-color .3s,box-shadow .3s;
+  overflow:hidden;
+}
+#navbar.u027 #search-input-desktop {
+  opacity:0;
+  transition:opacity .3s var(--u-nav-ease) .15s;
+}
+#navbar.u027.is-searching #search-bar {
+  width:min(332px,48vw);
+  background:var(--u-nav-paper);
+  box-shadow:inset 0 0 0 2px var(--primary);
+}
+#navbar.u027.is-searching #search-input-desktop {width:100%;opacity:1}
+#navbar.u027 #navbar-links-container {
+  transition:opacity .25s var(--u-nav-ease),transform .5s var(--u-nav-ease);
+}
+#navbar.u027.is-searching #navbar-links-container {
+  opacity:0;
+  transform:translateX(-30px);
+  pointer-events:none;
+}
+#navbar.u027 #search-panel.float-panel-closed {
+  transform-origin:90% 0;
+  transform:translateY(-10px) scale(.96);
+  transition:opacity .25s var(--u-nav-ease),transform .45s var(--u-nav-spring),visibility 0s .45s;
+}
+#navbar.u027 #search-panel:not(.float-panel-closed) {
+  transform:none;
+  transition:opacity .3s var(--u-nav-ease) .1s,transform .55s var(--u-nav-spring) .1s;
+}
+#navbar.u027 #search-panel a:is(:hover,:focus-visible) {background:var(--u-nav-hover)}
+
+/* #275 Scroll-following table of contents. Both responsive copies of the
+   original sidebar card stay in place when a page has real chapters. */
+widget-layout[data-u275-empty], #mobile-toc-switch[data-u275-empty] {display:none !important}
+.toc-scroll-container:has(> [data-u275-chapters]) > [data-card-toc-content],
+#mobile-toc-panel:has(> [data-u275-chapters]) > :is(.toc-content,.text-center) {display:none}
+:is([data-card-toc-root],#mobile-toc-panel) .u275-ul {
+  position:relative;
+  padding-left:10px;
+}
+:is([data-card-toc-root],#mobile-toc-panel) .u275-ul::before {
+  content:"";
+  position:absolute;
+  left:0;
+  top:0;
+  bottom:0;
+  width:2px;
+  border-radius:2px;
+  background:var(--line-color);
+}
+.u275-ul > [data-card-toc-indicator] {display:none}
+.u275-ul[data-u275-chapters] > a.u275-ti {
+  display:block;
+  padding:.48rem .62rem;
+  border-radius:.875rem;
+  font-weight:650;
+  transition:color .25s,background-color .14s ease;
+}
+.u275-ul[data-u275-chapters] > a.u275-ti:hover {background:var(--u-nav-hover)}
+.u275-ul > a.u275-ti.on {color:var(--btn-content,var(--primary));font-weight:800}
+.u275-ul > .u275-mk {
+  position:absolute;
+  left:0;
+  top:0;
+  width:2px;
+  border-radius:2px;
+  background:var(--primary);
+  pointer-events:none;
+  transition:transform .35s var(--u-nav-spring),height .35s var(--u-nav-spring);
+}
+
+/* #219 Circular theme reveal using the two native View Transition snapshots. */
+html.u219-theme::view-transition-old(root),
+html.u219-theme::view-transition-new(root) {animation:none;mix-blend-mode:normal}
+html.u219-theme::view-transition-new(root) {z-index:1}
+#navbar.u027 #scheme-switch > div {transition-duration:.6s;transition-timing-function:cubic-bezier(.3,1.4,.5,1)}
+@media (prefers-reduced-motion:reduce) {
+  #navbar.u027 :is(.dropdown-arrow,[data-dropdown-menu],.dropdown-item,[data-mobile-submenu] a,.u413-hl,
+      #navbar-links-container,#search-bar,#search-input-desktop,#search-panel,#scheme-switch > div),
+  .u275-ul > :is(.u275-mk,.u275-ti) {transition:none !important}
+}

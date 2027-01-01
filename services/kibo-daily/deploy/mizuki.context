@@ -5,6 +5,12 @@ mizuki/*
 !mizuki/package.json
 !mizuki/package-lock.json
 !mizuki/*.mjs
+mizuki/leibox.mjs
+!mizuki/vendor/
+mizuki/vendor/*
+!mizuki/vendor/lucian/
+mizuki/vendor/lucian/*
+!mizuki/vendor/lucian/content.mjs
 mizuki/.cache-miz-*.mjs
 !mizuki/.cache/
 mizuki/.cache/*
@@ -16,10 +22,6 @@ mizuki/test*.py
 !mizuki/ranking/
 !mizuki/ranking/*.mjs
 !mizuki/ranking/*.sql
-!mizuki/vendor/
-mizuki/vendor/*
-!mizuki/vendor/skiper/
-!mizuki/vendor/skiper/*.mjs
 !publication/
 !publication/calendar.json
 !publication/theme/

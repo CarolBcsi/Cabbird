@@ -92,8 +92,8 @@ export function report($,root,graph) {
   root.find('.quantity').each((_,p)=>quantity($,$(p),graph));
   root.find('.ledger').each((_,p)=>ledger($,$(p),graph));
   root.find('.job-result').each((_,p)=>job($,$(p),graph));
-  root.find('.frequency-guide>div:first-child').addClass('grid grid-cols-1 md:grid-cols-2 gap-2 my-4 not-prose');
-  root.find('.frequency-guide>div:first-child>div').addClass('du-stat min-w-0');
+  root.find('.frequency-guide>div:first-child').addClass('grid grid-cols-[repeat(auto-fit,minmax(min(100%,10.5rem),1fr))] gap-2 my-4 not-prose');
+  root.find('.frequency-guide>div:first-child>div').addClass('du-stat min-w-0 p-3');
   root.find('.frequency-guide>div:first-child>div>strong').addClass('du-stat-title whitespace-normal');
   root.find('.frequency-guide>div:first-child>div>span').addClass('du-stat-desc whitespace-normal');
   root.find('.frequency-guide>div:first-child>div>b').addClass('du-stat-value text-2xl');
@@ -130,6 +130,22 @@ export function report($,root,graph) {
       return $(item).hasClass('peak')?$('<strong></strong>').text(value):value;
     })]);
     rows.remove();
-    panel.prepend(matrix($,panel.closest('section').find('h2,h3').first().text(),cols,data));
+    // Lucian #151. Map only the measured percentages, not the ordinal of the
+    // grade. The service supplies mode flags even when two modes tie.
+    const grid=matrix($,panel.closest('section').find('h2,h3').first().text(),cols,data);
+    grid.find('tbody tr').each((_,row)=>{
+      const cells=$(row).children().slice(1);
+      const values=cells.toArray().map(cell=>firstNumber($(cell).text()));
+      const peak=Math.max(0,...values.filter(Number.isFinite));
+      cells.each((i,cell)=>{
+        if(values[i]===null)return;
+        $(cell).attr('data-heat',peak?Math.ceil(values[i]/peak*8):0);
+        if($(cell).children('strong').length)$(cell).addClass('chosen');
+      });
+    });
+    panel.addClass('u151').prepend(grid);
+    const hints=panel.siblings('.readings').addClass('flex flex-wrap gap-x-4 gap-y-1 text-sm');
+    const label={'ja-JP':'行ごとに割合が高いほど濃く表示','zh-TW':'同一列中，顏色越深占比越高'};
+    hints.children('span').eq(-2).text(label[$('html').attr('lang')]||'同一行内，颜色越深占比越高');
   });
 }

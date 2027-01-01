@@ -148,7 +148,7 @@ export function compareBox(mount,data,row,items) {
   };
   if(list.options.length>1)body.append(field,compare);
   body.append(node('div','du-divider',tr('分享试算条件|分享試算條件|条件の共有')));
-  const checkbox=node('input','ui-checkbox');checkbox.type='checkbox';checkbox.dataset.shareValue='';
+  const checkbox=node('input','du-checkbox');checkbox.type='checkbox';checkbox.dataset.shareValue='';
   const opt=node('label','label flex items-center gap-2');
   opt.append(checkbox,document.createTextNode(tr(adjusted.has(row.code)?
     '附上排名用的区间下限|附上排名用的區間下限|順位判定に使う区間下限も共有':

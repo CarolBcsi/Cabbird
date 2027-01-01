@@ -1,4 +1,3 @@
-import {link000} from './vendor/skiper/links.mjs';
 
 // Retain every form name, value, action and stable anchor from the catalog.
 // A daisyUI tab controls the same group of links as the original radio.
@@ -125,7 +124,7 @@ export function guide($, root) {
   root.find('.life-form .budget-result').addClass('space-y-2');
   root.find('.atlas-index').addClass('mt-6');
   root.find('.atlas-entry header a,.atlas-heading a,.atlas-route a,.atlas-summary a')
-    .not('.du-tab,.du-btn').addClass(link000+' w-fit max-w-full break-words');
+    .not('.du-tab,.du-btn').addClass('ux u373-a u373-1 w-fit max-w-full break-words');
   root.find('.atlas-heading small').addClass('du-badge');
   root.find('.map-log,.map-pane,.atlas-focus').addClass('min-w-0');
   root.find('.atlas-card p,.tile small,.source-credit').addClass('block');

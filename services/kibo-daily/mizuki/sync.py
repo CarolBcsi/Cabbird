@@ -24,7 +24,24 @@ ART={
     'city.webp': JP+'fleece-city-scenery.webp',
     'field.webp': JP+'nono-wriggle.webp',
     'hero.webp':'https://promilia.ennead.cc/images/ui/texture/herol/tex_icon_hero_l_104001.webp',
-    'pet.webp':'https://promilia.ennead.cc/images/ui/atlas/mainuiicon/tex_mainui_icon_pet.webp'
+    'pet.webp':'https://promilia.ennead.cc/images/ui/atlas/mainuiicon/tex_mainui_icon_pet.webp',
+    'ui-tex_mainui_icon_bag.webp': 'https://promilia.ennead.cc/images/ui/atlas/mainuiicon/tex_mainui_icon_bag.webp',
+    'ui-tex_mainui_icon_herolist.webp': 'https://promilia.ennead.cc/images/ui/atlas/mainuiicon/tex_mainui_icon_herolist.webp',
+    'ui-tex_mainui_icon_home.webp': 'https://promilia.ennead.cc/images/ui/atlas/mainuiicon/tex_mainui_icon_home.webp',
+    'ui-tex_mainui_icon_homecenter.webp': 'https://promilia.ennead.cc/images/ui/atlas/mainuiicon/tex_mainui_icon_homecenter.webp',
+    'ui-tex_mainui_icon_map.webp': 'https://promilia.ennead.cc/images/ui/atlas/mainuiicon/tex_mainui_icon_map.webp',
+    'ui-tex_mainui_icon_soulessence.webp': 'https://promilia.ennead.cc/images/ui/atlas/mainuiicon/tex_mainui_icon_soulessence.webp',
+    'ui-tex_mainui_icon_team.webp': 'https://promilia.ennead.cc/images/ui/atlas/mainuiicon/tex_mainui_icon_team.webp',
+    'ui-tex_pet_icon_dna.webp': 'https://promilia.ennead.cc/images/ui/atlas/petinfo/tex_pet_icon_dna.webp',
+    'ui-tex_icon_currency_home_01.webp': 'https://promilia.ennead.cc/images/ui/icon/currency/tex_icon_currency_home_01.webp',
+    'ui-tex_icon_equipment_item_weapon_4_1.webp': 'https://promilia.ennead.cc/images/ui/icon/equipmentitem/tex_icon_equipment_item_weapon_4_1.webp',
+    'ui-tex_icon_homebuilding_armorcraftingbench_l2.webp': 'https://promilia.ennead.cc/images/ui/icon/homebuilding/tex_icon_homebuilding_armorcraftingbench_l2.webp',
+    'ui-tex_icon_homebuilding_yuansujitan.webp': 'https://promilia.ennead.cc/images/ui/icon/homebuilding/tex_icon_homebuilding_yuansujitan.webp',
+    'ui-tex_icon_item_expitemhero04.webp': 'https://promilia.ennead.cc/images/ui/icon/item/tex_icon_item_expitemhero04.webp',
+    'ui-tex_icon_item_gift_4_100.webp': 'https://promilia.ennead.cc/images/ui/icon/item/tex_icon_item_gift_4_100.webp',
+    'ui-tex_icon_item_hp_01.webp': 'https://promilia.ennead.cc/images/ui/icon/item/tex_icon_item_hp_01.webp',
+    'ui-tex_icon_petegg_feng03.webp': 'https://promilia.ennead.cc/images/ui/icon/petegg/tex_icon_petegg_feng03.webp',
+    'ui-tex_icon_readings_charlulu03.webp': 'https://promilia.ennead.cc/images/ui/icon/readings/tex_icon_readings_charlulu03.webp'
 }
 
 def download(url,limit=6_000_000):

@@ -1,6 +1,6 @@
 import {fitting,gameLink} from './fitting.mjs';
 import {aptitudes} from './pet-view.mjs';
-import {link000} from '../vendor/skiper/links.mjs';
+const guideLink='ux u373-a u373-1';
 import {node,action,section} from './private-tools.mjs';
 import {statLabel,displayStat,changeText,t,regionText,number,encounterName,encounterLink,formName,jobName} from './catalog.mjs';
 
@@ -21,7 +21,7 @@ function picture(id,style) {
   return img;
 }
 function namedLink(data,book,id,label) {
-  const link=node('a',link000+' no-styling w-fit max-w-full text-foreground font-medium break-words');
+  const link=node('a',guideLink+' no-styling w-fit max-w-full text-foreground font-medium break-words');
   link.append(label||name(data,id));
   link.href='/atlas?'+new URLSearchParams({region:data.region,lang:data.lang,edition:data.lang,book,entry:id,...(book==='gear'?{list:'table'}:{})})+'#entries';
   return link;
@@ -43,46 +43,101 @@ const valueOf=(data,key,current)=>{
 };
 const datum=(p,key)=>key.startsWith('gear')?p.gear[Number(key.slice(4))]:p[key];
 
+// Genshin Build Card (MIT, Gumakulka @849a65ef54).
+// src/js/ui/showcase.js: splash / level, weapon, attributes and artifact
+// slots. Resolve art only from the local atlas cache, never from a player URL.
+function modelLink(data,book,id,shared){
+  if(shared||!id)return document.createTextNode(name(data,id));
+  return namedLink(data,book,id);
+}
 function equipment(data,p,shared) {
-  const tr=s=>t(data.lang,s);
-  const list=node('ul','du-list not-prose min-w-0');
-  for(const key of ['gear0','soul','gear1','gear2','gear3','gear4','pet']){
-    // The optional export renders the partner in its own section only.
-    if(key==='pet'&&(shared||!linked(p)))continue;
-    const obj=datum(p,key),id=Array.isArray(obj)?obj[0]:obj;
-    const part=node('li','du-list-row items-center px-0 py-2');
-    const avatar=node('div','du-avatar');
-    const icon=node('div','w-12 rounded-box');
-    if(id)icon.append(picture(id,'object-contain size-12'));
-    else icon.hidden=true;
-    avatar.append(icon);
-    const body=node('div','du-list-col-grow col-span-2 min-w-0 break-words');
-    body.append(node('div','text-sm font-medium',title(tr,key)));
-    const value=valueOf(data,key,obj);
-    const book=key==='soul'?'anima':key==='pet'?'kibo':'gear';
-    if(!shared&&id&&book)body.append(namedLink(data,book,id,value));
-    else{
-      const text=node('div','text-base');
-      text.append(value);body.append(text);
+  const tr=s=>t(data.lang,s),list=node('section','sc-arts');
+  list.setAttribute('aria-label',tr('当前装备|目前裝備|装備中'));
+  for(const key of ['soul','gear1','gear2','gear3','gear4']){
+    const obj=datum(p,key),id=obj?.[0];
+    const part=node('div','sc-art');
+    const left=node('div','sc-art-left'),icon=node('div','sc-art-icon');
+    const body=node('div','sc-subs');
+    if(id){
+      const art=picture(id,'sc-art-img');
+      // A missing thumbnail must not hide a real level.
+      art.onerror=()=>art.remove();
+      icon.append(art,node('span','sc-art-level','Lv.'+obj[1]));
     }
-    if(id)part.append(avatar);
-    part.append(body);
+    left.append(icon);
+    const label=node('div','sc-main-label',title(tr,key));
+    const value=node('div','sc-main-value');
+    value.append(id?modelLink(data,key==='soul'?'anima':'gear',id,shared):valueOf(data,key,obj));
+    body.append(label,value);
+    if(id){
+      const chips=node('div','sc-chips');
+      chips.append(node('span','sc-chip gold',obj[2]+'★'),node('span','sc-chip','Lv.'+obj[1]));
+      if(obj.length===4)chips.append(node('span','sc-chip',tr('品质 |品質 |品質 ')+obj[3]));
+      body.append(chips);
+    }
+    part.append(left,body);
     list.append(part);
   }
   return list;
 }
+
 function attributes(data,p) {
   const tr=s=>t(data.lang,s);
-  const list=node('dl','grid grid-cols-2 gap-1 min-w-0 w-full');
+  if(!p.stable||!p.stats.length)return node('p','sc-player',tr(
+    '常驻属性未核实，暂不比较属性。|常駐屬性未核實，暫不比較屬性。|常時ステータス未確認のため比較できません。'));
+  const stats=node('dl','sc-stats');
   for(const [id,raw] of p.stats){
-    const stat=node('div','du-stat px-1 py-1 min-w-0');
-    stat.append(node('dt','du-stat-title',statLabel(data.lang,id)),
-      node('dd','du-stat-value text-xl tabular-nums',displayStat(data.lang,id,raw)));
-    list.append(stat);
+    const stat=node('div','sc-stat');
+    stat.append(node('dt','sc-stat-name',statLabel(data.lang,id)),
+      node('dd','sc-stat-value tabular-nums',displayStat(data.lang,id,raw)));
+    stats.append(stat);
   }
-  if(!p.stable||!p.stats.length)return node('p','du-alert du-alert-soft text-sm',tr(
-    '常驻属性未核实，暂不比较属性。|常駐屬性未確認，暫不比較。|常時ステータスを確認できないため、比較の対象外です。'));
-  return list;
+  return stats;
+}
+
+function showcase(data,p,shared) {
+  const tr=s=>t(data.lang,s),component=node('div','sc sc-build not-prose');
+  const background=node('div','sc-bg');
+  const sky=node('img','sc-bg-img no-lightbox');
+  sky.src='/game/city.webp';sky.alt='';
+  background.append(sky);
+  const left=node('div','sc-left'),splash=node('div','sc-splash');
+  splash.append(picture(p.hero,'sc-splash-img'));
+  const top=node('div','sc-head'),nameplate=node('h3','sc-name');
+  nameplate.append(modelLink(data,'hero',p.hero,shared));
+  top.append(nameplate,node('div','sc-level','Lv.'+p.level));
+  const limits=node('div','sc-chips');
+  for(const k of ['star','rank','grade']){
+    limits.append(node('span','sc-chip'+(k==='star'?' gold':''),title(tr,k)+' '+(p[k]??tr(missing))));
+  }
+  const bottom=node('div','sc-bottom');
+  bottom.append(limits);
+  left.append(splash,top,bottom);
+  const mid=node('div','sc-mid');
+  const weapon=node('div','sc-weapon'),gear=datum(p,'gear0'),id=gear?.[0];
+  if(id){
+    const img=picture(id,'sc-weapon-icon');img.onerror=()=>img.remove();
+    weapon.append(img);
+  }
+  const description=node('div','min-w-0'),value=node('div','sc-weapon-name');
+  value.append(id?modelLink(data,'gear',id,shared):valueOf(data,'gear0',gear));
+  description.append(node('div','sc-title',title(tr,'gear0')),value);
+  if(id){
+    const chips=node('div','sc-chips');
+    chips.append(node('span','sc-chip gold',gear[2]+'★'),node('span','sc-chip','Lv.'+gear[1]));
+    if(gear.length===4)chips.append(node('span','sc-chip',tr('品质 |品質 |品質 ')+gear[3]));
+    description.append(chips);
+  }
+  weapon.append(description);
+  mid.append(weapon,attributes(data,p));
+  if(!shared&&linked(p)){
+    const pair=node('div','sc-weapon'),img=picture(p.pet,'sc-weapon-icon');
+    img.onerror=()=>img.remove();
+    pair.append(img,namedLink(data,'kibo',p.pet));
+    mid.append(pair);
+  }
+  component.append(background,left,mid,equipment(data,p,shared));
+  return component;
 }
 
 function recommendations(data,p,guide) {
@@ -139,19 +194,36 @@ function recommendations(data,p,guide) {
 const linked=p=>p?.pet&&p.companion?.species===p.pet&&p.companion.patch===p.patch?p.companion:null;
 const fittingSource=p=>p&&!linked(p)?{...p,pet:null}:p;
 
+// panel-global-rank.html (MIT, YSER14). Preserve the distribution panel's
+// header, metrics and chart slots. Only recorded values enter these slots.
+function recordPanel(parent,title,pictureId=0){
+  const area=node('section','ark-panel-rank not-prose');
+  const head=node('header');
+  head.append(node('h3','ark-title',title));
+  if(pictureId){
+    const img=picture(pictureId,'sc-weapon-icon');
+    img.onerror=()=>img.remove();
+    head.append(img);
+  }
+  area.append(head);
+  parent.append(area);
+  return area;
+}
 function partnerDetails(frame,data,pet,shared) {
   const {lang}=data,tr=s=>t(lang,s);
   const heading=[tr(fields.pet),name(data,pet.species),formName(lang,pet.form),'Lv.'+pet.level].join(' · ');
-  const content=shared?node('div','min-w-0 space-y-2 break-words'):section(frame,heading).body;
+  const content=shared?recordPanel(frame,heading,pet.species):section(frame,heading).body;
   content.dataset.buildCompanion='';
-  if(shared){
-    content.append(node('h3','du-card-title flex-wrap gap-2',heading));
-    frame.append(content);
-  }else{
+  if(!shared){
     content.append(node('p','text-sm',pet.day+' · v'+pet.patch+' · '+tr(
       '随角色保存，仅本人可见。|隨角色儲存，僅本人可見。|キャラと一緒に保存した本人専用の記録です。')));
   }
   aptitudes(content,lang,pet);
+  if(shared){
+    const list=content.querySelector('[data-aptitudes]');
+    list.className='ark-panel-charts';
+    for(const li of list.children)li.className='ark-panel-chart';
+  }
   const work=pet.work.map(([job,grade])=>jobName(lang,job)+' '+number(lang,grade));
   content.append(node('p','text-sm',tr('工种资质|工種資質|作業適性')+' · '+(work.join('、')||tr(missing))));
   const rainbow=pet.factor>0?name(data,pet.factor):tr(pet.factor===0?'无|無|なし':missing);
@@ -188,42 +260,32 @@ function loadout(data,row,shared=false,includePartner=false) {
   const tr=s=>t(data.lang,s),{snapshot:p,guide}=row;
   const panel=node('article','du-card bg-card w-full min-w-0');
   panel.dataset.buildCard=String(row.slot);
-  const frame=node('div','du-card-body gap-4 p-3 md:p-5');
+  const frame=node('div','du-card-body gap-4 p-2 min-w-0 wrap-anywhere');
   const summary=node('div','flex flex-wrap items-center justify-between gap-2');
   summary.append(node('span','font-medium grow break-words',regionText(data.lang,data.region)+' · '+tr('配装 |配裝 |装備 ')+(row.slot?'B':'A')+' · v'+p.patch),
     node('span','du-badge du-badge-soft whitespace-nowrap',row.participate?tr('已参榜|已參榜|ランキング参加中'):tr('仅自己可见|僅自己可見|非公開')));
-  const profile=node('div','grid grid-cols-1 md:grid-cols-2 items-start gap-4');
-  const left=node('section','min-w-0 space-y-3');
-  const cover=node('figure','m-0 bg-brand-soft rounded-box overflow-hidden');
-  cover.append(picture(p.hero,'object-contain w-full h-60 lg:h-72'));
-  const heading=node('h3','du-card-title flex-wrap gap-2');
-  heading.append(shared?name(data,p.hero):namedLink(data,'hero',p.hero),node('span','text-base tabular-nums','Lv.'+p.level));
-  const limits=node('p','text-base',['star','rank','grade'].map(k=>title(tr,k)+' '+p[k]).join(' · '));
-  left.append(cover,heading,limits,attributes(data,p));
-  const right=node('section','min-w-0 space-y-2');
-  right.append(node('h3','du-card-title',tr('当前装备|目前裝備|装備中')),equipment(data,p,shared));
-  profile.append(left,right);
-  frame.append(summary,profile);
+  frame.append(summary,showcase(data,p,shared));
   if(linked(p)&&(!shared||includePartner))partnerDetails(frame,data,p.companion,shared);
   if(p.battle){
     const b=p.battle;
-    const breakdown=node('ul','du-list');
+    const breakdown=node('ul','ark-panel-charts');
     breakdown.dataset.encounter='result';
     const item=(label,value)=>{
-      const entry=node('li','du-list-row items-center px-0 py-2');
-      entry.append(node('div','du-list-col-grow col-span-2',tr(label)),node('span','font-semibold tabular-nums',value));
+      const entry=node('li','ark-panel-chart');
+      entry.append(node('span','',tr(label)),node('strong','tabular-nums',value));
       breakdown.append(entry);
     };
-    frame.append(node('h3','du-card-title',tr(b.scope?'首领阶段 · 本人角色|首領階段 · 本人角色|ボス戦 · 自分のキャラ':
-      '通关全程 · 本人角色|通關全程 · 本人角色|クリア全体 · 自分のキャラ')),breakdown);
+    const record=recordPanel(frame,tr(b.scope?'首领阶段 · 本人角色|首領階段 · 本人角色|ボス戦 · 自分のキャラ':
+      '通关全程 · 本人角色|通關全程 · 本人角色|クリア全体 · 自分のキャラ'));
+    record.append(breakdown);
     const stage=encounterName(data,'stage',b.dungeon);
     const href=encounterLink(data,b.dungeon);
     if(stage){
       if(href&&!shared){
-        const guide=node('a',link000+' no-styling w-fit max-w-full break-words',stage+' · '+tr('关卡攻略|關卡攻略|ステージ攻略'));
+        const guide=node('a',guideLink+' no-styling w-fit max-w-full break-words',stage+' · '+tr('关卡攻略|關卡攻略|ステージ攻略'));
         guide.href=href;guide.dataset.encounterGuide='';
-        frame.insertBefore(guide,breakdown);
-      }else frame.insertBefore(node('p','font-semibold',stage),breakdown);
+        record.insertBefore(guide,breakdown);
+      }else record.insertBefore(node('p','font-semibold',stage),breakdown);
     }
     item('副本编号 / 难度|副本編號 / 難度|ステージ番号 / 難易度',b.dungeon+' / '+b.difficulty);
     item('模式 / 场景|模式 / 場景|モード / エリア',b.mode+' / '+b.scene);
@@ -235,26 +297,26 @@ function loadout(data,row,shared=false,includePartner=false) {
     item('全程用时|全程用時|全体タイム',b.seconds+tr(' 秒| 秒| 秒'));
     item('造成伤害|造成傷害|与ダメージ',number(data.lang,b.damage));
     item('结算治疗量|結算治療量|リザルト回復量',number(data.lang,b.healing));
-    frame.append(node('p','text-sm',tr('仅本次结算，不含队友或奇波。治疗量可能含溢出，不参与排名。|僅本次結算，不含隊友或奇波。治療量可能含溢出，不參與排名。|今回の記録のみ。仲間とキボを除きます。回復量には過剰回復が含まれる場合があり、順位対象外です。')));
+    record.append(node('p','text-sm',tr('仅本次结算，不含队友或奇波。治疗量可能含溢出，不参与排名。|僅本次結算，不含隊友或奇波。治療量可能含溢出，不參與排名。|今回の記録のみ。仲間とキボを除きます。回復量には過剰回復が含まれる場合があり、順位対象外です。')));
     if(!shared&&row.typical){
       const {n,best,median}=row.typical;
       item('本人最佳伤害|本人最佳傷害|自己最高ダメージ',number(data.lang,best));
       item('同条件结算 · 去重|同條件結算 · 去重|同条件の記録・重複除外',String(n));
       item('典型伤害 · 中位数|典型傷害 · 中位數|通常の目安・中央値',median===null?
         tr('至少需要 3 份|至少需要 3 份|3件から表示'):number(data.lang,median));
-      frame.append(node('p','text-sm',tr('仅本人可见。此位置最近 31 份同条件全程结算，伤害与治疗都相同只留一份。榜单只取当前选定记录。|僅本人可見。此位置最近 31 份同條件全程結算，傷害與治療都相同只留一份。榜單只取目前選定記錄。|本人のみ。同じ枠の同条件の全体記録を直近31件まで保持。ダメージと回復量が両方同じ場合は1件として扱い、順位には選択中の記録のみ使用します。')));
+      record.append(node('p','text-sm',tr('仅本人可见。此位置最近 31 份同条件全程结算，伤害与治疗都相同只留一份。榜单只取当前选定记录。|僅本人可見。此位置最近 31 份同條件全程結算，傷害與治療都相同只留一份。榜單只取目前選定記錄。|本人のみ。同じ枠の同条件の全体記録を直近31件まで保持。ダメージと回復量が両方同じ場合は1件として扱い、順位には選択中の記録のみ使用します。')));
     }
-    if(b.scope||!b.enemy)frame.append(node('p','text-sm',tr('此记录缺少全程数据或固定首领，仅供复盘。|此記錄缺少全程資料或固定首領，僅供復盤。|全体記録または固定ボスを確認できないため振り返り専用です。')));
+    if(b.scope||!b.enemy)record.append(node('p','text-sm',tr('此记录缺少全程数据或固定首领，仅供复盘。|此記錄缺少全程資料或固定首領，僅供復盤。|全体記録または固定ボスを確認できないため振り返り専用です。')));
   }
   if(p.skills.length){
-    const entries=node('ul','du-list grid grid-cols-1 md:grid-cols-2 gap-x-4');
+    const entries=node('ul','ark-panel-charts');
     for(const [id,level] of p.skills){
-      const entry=node('li','du-list-row items-center px-0 py-2');
-      entry.append(node('div','du-list-col-grow col-span-2 break-words',name(data,id)),
-        node('div','font-semibold whitespace-nowrap','Lv.'+level));
+      const entry=node('li','ark-panel-chart');
+      entry.append(node('span','break-words',name(data,id)),
+        node('strong','whitespace-nowrap','Lv.'+level));
       entries.append(entry);
     }
-    frame.append(node('h3','du-card-title',tr(fields.skills)),entries);
+    recordPanel(frame,tr(fields.skills)).append(entries);
   }
   if(shared)frame.append(node('div','du-divider my-1',tr('蓝源日报 · 面板实测|藍源日報 · 面板實測|藍源日報 · 実測')));
   panel.append(frame);

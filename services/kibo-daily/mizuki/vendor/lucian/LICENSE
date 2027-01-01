@@ -1,19 +1,66 @@
-Lucian UX/UI Prompt
+Lucian UX/UI Prompt · adapted components for Azur Promilia
+https://lucianlabs.dev/uxui-prompt/
+
+002  Magnetic arrow button  https://lucianlabs.dev/uxui-prompt/#002
+004  Progress download button  https://lucianlabs.dev/uxui-prompt/#004
+005  Paper plane send button  https://lucianlabs.dev/uxui-prompt/#005
 008  Copy button that turns into a check  https://lucianlabs.dev/uxui-prompt/#008
+027  Expanding top-bar search  https://lucianlabs.dev/uxui-prompt/#027
+039  Sliding pill tabs  https://lucianlabs.dev/uxui-prompt/#039
+043  Stretching pagination  https://lucianlabs.dev/uxui-prompt/#043
 044  FAQ accordion  https://lucianlabs.dev/uxui-prompt/#044
 047  Period segmented control  https://lucianlabs.dev/uxui-prompt/#047
+048  Swipe-linked underline tabs  https://lucianlabs.dev/uxui-prompt/#048
 050  Spotlight-tilt news card  https://lucianlabs.dev/uxui-prompt/#050
+058  Reading-progress article card  https://lucianlabs.dev/uxui-prompt/#058
+060  Day–night compare slider  https://lucianlabs.dev/uxui-prompt/#060
+092  Empty search that loosens filters  https://lucianlabs.dev/uxui-prompt/#092
+096  Stock line that splits as you scrub  https://lucianlabs.dev/uxui-prompt/#096
 098  Live metric with rolling digits  https://lucianlabs.dev/uxui-prompt/#098
+151  Weekly contribution grid  https://lucianlabs.dev/uxui-prompt/#151
+154  Overlapping skill radar  https://lucianlabs.dev/uxui-prompt/#154
+155  Scatter plot picker  https://lucianlabs.dev/uxui-prompt/#155
+219  Circular-reveal dark mode  https://lucianlabs.dev/uxui-prompt/#219
+227  Live table with incoming orders  https://lucianlabs.dev/uxui-prompt/#227
+228  Cursor-lit glowing card borders  https://lucianlabs.dev/uxui-prompt/#228
+237  Line-by-line mask reveal headline  https://lucianlabs.dev/uxui-prompt/#237
 251  Staggered scroll-in feature cards  https://lucianlabs.dev/uxui-prompt/#251
 258  Blur-up photo loading  https://lucianlabs.dev/uxui-prompt/#258
+275  Scroll-following table of contents  https://lucianlabs.dev/uxui-prompt/#275
+292  Filter-and-reflow gallery  https://lucianlabs.dev/uxui-prompt/#292
+308  Grid-to-list morph  https://lucianlabs.dev/uxui-prompt/#308
+317  Sort list with flying rows  https://lucianlabs.dev/uxui-prompt/#317
+370  Timeline that lights up  https://lucianlabs.dev/uxui-prompt/#370
 373  Five underline hovers  https://lucianlabs.dev/uxui-prompt/#373
+389  Side-expanding photo panels  https://lucianlabs.dev/uxui-prompt/#389
+400  Synced-cursor small multiples  https://lucianlabs.dev/uxui-prompt/#400
+413  Product dropdown  https://lucianlabs.dev/uxui-prompt/#413
+416  Tabs  https://lucianlabs.dev/uxui-prompt/#416
+424  FAQ accordion  https://lucianlabs.dev/uxui-prompt/#424
+425  CTA card  https://lucianlabs.dev/uxui-prompt/#425
+426  Stats  https://lucianlabs.dev/uxui-prompt/#426
+433  Checkbox, radio and switch  https://lucianlabs.dev/uxui-prompt/#433
+434  Input states  https://lucianlabs.dev/uxui-prompt/#434
+439  Skeleton card  https://lucianlabs.dev/uxui-prompt/#439
 
-The MIT License (MIT)
+MIT License
 
 Copyright (c) 2026 Seokwoooo
 
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

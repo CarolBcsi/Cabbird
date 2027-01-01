@@ -1,17 +1,20 @@
 /* Tailwind utility classes and daisyUI components only. Mizuki owns all colors. */
 @import "tailwindcss/theme.css" layer(theme);
-@import "./vendor/uiverse/sweet-ape-100.css";
 @import "./vendor/lucian/parts.css";
 @source "./vendor/lucian/parts.mjs";
-@source "./vendor/vengence";
-@source "./vendor/skiper";
+@import "./vendor/lucian/controls.css";
+@import "./vendor/lucian/media.css";
+@import "./vendor/lucian/reading.css";
+@import "./vendor/lucian/insights.css";
+@import "./vendor/showcase/showcase.css";
+@import "./vendor/showcase/reports.css";
+@source "./vendor/lucian";
 @source "./ranking/private-tools.mjs";
 @source "./ranking/gallery-view.mjs";
 @source "./ranking/build-view.mjs";
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source "./render.mjs";
 @source "./client.mjs";
-@source "./leibox.mjs";
 @source "./ranking/view.mjs";
 @source "./ranking/handbook.mjs";
 @source "./ranking/fitting.mjs";
@@ -31,9 +34,14 @@
 @source "./calendar-view.mjs";
 @source "./guide.mjs";
 @source "./board.mjs";
-@source "./vendor/miyuki/components/miyuki-ui";
+@source "./vendor/shadcn";
+@source "./matrix.mjs";
+@source "./sections.mjs";
 @theme inline {
   --color-card: var(--card-bg);
+  --color-muted: var(--btn-regular-bg);
+  --color-background: var(--card-bg);
+  --color-input: var(--line-divider);
   --color-foreground: var(--btn-content);
   --color-muted-foreground: var(--content-meta);
   --color-border: var(--line-divider);

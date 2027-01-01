@@ -1,0 +1,236 @@
+/* MIT · YSER14/astrbot_plugin_miao @9617c739ea · worker/templates/
+   hard-rank.html, wish-report.html. Game assets and user text are supplied by the site. */
+.miao-stage {
+    width:100%;min-width:0;color:#fff8f0;
+    padding: 20px 12px 14px;
+    background: linear-gradient(180deg, #18040580, #581a0f30 55%, #28090882),
+                var(--miao-art,url("/game/harbor.webp")) center / cover no-repeat,
+                #451715;
+  }
+.miao-stage .miao-head {
+    margin: 0 14px 21px;
+    font: 40px/1.2    var(--font-sans, system-ui);
+    text-shadow: 1px 2px 3px #180407;
+  }
+.miao-stage .summary, .miao-stage .entries>li, .miao-stage .empty {
+    border: 1px solid #fff5e648;
+    border-radius: 13px;
+    box-shadow: 1px 2px 4px #16100ebf;
+  }
+.miao-stage .summary, .miao-stage .empty { background: linear-gradient(#181e23, #1b1213); }
+.miao-stage .summary { margin-bottom: 6px; overflow: hidden; }
+.miao-stage .summary .board-context {
+    padding: 11px 22px;
+    border-bottom: 1px solid #fff5e632;
+    color: #d3bc8e;
+    font-size: 19px;
+    font-weight: 400;
+  }
+.miao-stage .summary-body { padding: 12px 22px 13px; }
+.miao-stage .season { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 14px; }
+.miao-stage .season strong { font-size: 24px; color: #fff8f0; }
+.miao-stage .pill { padding: 3px 8px; border-radius: 5px; background: #a67a43; color: #fff9ea; font-size: 15px; }
+.miao-stage .dates { margin-left: auto; color: #d3c2b8; font: 16px   var(--font-sans, system-ui); }
+.miao-stage .meta { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 11px; color: #e7ded8; font-size: 15px; }
+.miao-stage .meta .page { color: #e6c991; }
+.miao-stage .meta li { margin-left: 17px; padding-left: 1px; }
+.miao-stage .meta li::marker { color: #d3bc8e; }
+.miao-stage .entries { display: grid; gap: 5px; list-style: none; }
+.miao-stage .entries>li {
+    display: grid;
+    grid-template-columns: 46px 56px minmax(0, 1fr) auto 156px;
+    align-items: center;
+    gap: 12px;
+    min-height: 74px;
+    padding: 7px 18px 7px 11px;
+    background: linear-gradient(0deg, #521b14a6, #2b303a00 73%),
+                var(--miao-strip,none) left top / auto 100% repeat-x,
+                #2b303a;
+  }
+.miao-stage .rank {
+    justify-self: center;
+    min-width: 31px;
+    height: 31px;
+    text-align: center;
+    background: url("/game/ui-tex_icon_item_expitemhero04.webp") left center / auto 100% no-repeat;
+    font: 17px/31px  var(--font-sans, system-ui);
+    text-shadow: 1px 1px 2px #47190d;
+  }
+.miao-stage .rank.first { filter: drop-shadow(0 0 5px #ff724e8c); font-size: 20px; }
+.miao-stage .face {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 56px;
+    height: 56px;
+    overflow: hidden;
+    border: 1px solid #fff6e5;
+    border-radius: 50%;
+    background: linear-gradient(140deg, #eee0be, #a68d61);
+    box-shadow: 1px 2px 3px #141213;
+    color: #282325;
+    font-size: 25px;
+  }
+.miao-stage .face img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.miao-stage .entries>li:nth-child(4n+2) .face { background: linear-gradient(140deg, #e0e8ef, #8ca2b7); }
+.miao-stage .entries>li:nth-child(4n+3) .face { background: linear-gradient(140deg, #f1d2b8, #b38260); }
+.miao-stage .entries>li:nth-child(4n) .face { background: linear-gradient(140deg, #badae0, #719e9c); }
+.miao-stage .who { min-width: 0; text-shadow: 1px 1px 2px #171317; }
+.miao-stage .who b { display: block; color: #d3bc8e; font-size: 23px; overflow-wrap: anywhere; }
+.miao-stage .who span { display: block; margin-top: 3px; font: 17px   var(--font-sans, system-ui); }
+.miao-stage .tags { display: flex; gap: 7px; }
+.miao-stage .tag { padding: 4px 9px; border-radius: 5px; font-size: 15px; white-space: nowrap; }
+.miao-stage .tag.solo { background: #276951; }
+.miao-stage .tag.multi { background: #514388; }
+.miao-stage .tag.lv { border: 1px solid #d3bc8e8c; color: #f0d5a6; font-family:  var(--font-sans, system-ui); }
+.miao-stage .tag.lv.top { border-color: transparent; background: #cf4b24; color: #fff8eb; }
+.miao-stage .time {
+    padding: 4px 0 4px 12px;
+    border-left: 1px solid #fff5e64d;
+    text-align: right;
+    white-space: nowrap;
+    font: 26px   var(--font-sans, system-ui);
+    text-shadow: 1px 1px 2px #171317;
+  }
+.miao-stage .time em { margin-right: 7px; font: 14px  var(--font-sans, system-ui); color: #d3c2b8; }
+.miao-stage .empty { display: grid; justify-items: center; gap: 14px; padding: 26px 24px; text-align: center; }
+
+.miao-report { width:100%; padding: 18px; color: #221d31; background: #f0edf2; font-size:16px }
+.miao-report header { padding: 22px 24px; color: #fcf5ec; background: linear-gradient(115deg,#211831,#3a2f50); border-radius: 18px }
+.miao-report .heading, .miao-report .pool-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px }
+.miao-report .miao-title, .miao-report .miao-subtitle, .miao-report p { margin: 0 }
+.miao-report .miao-title { font-size: 36px; letter-spacing: .05em }
+.miao-report .account { color: #e2c998; margin-top: 5px }
+.miao-report .scope { text-align: right; line-height: 1.7; color: #e2c998 }
+.miao-report .metrics { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(120px,100%),1fr)); gap: 15px 10px }
+.miao-report header .metrics { margin: 23px 0 18px; padding-top: 16px; border-top: 1px solid #ffffff35 }
+.miao-report .metric b { display: block; font-size: 26px; font-variant-numeric: tabular-nums; line-height: 1.15 }
+.miao-report .metric span { display: block; font-size: 13px; opacity: .82; margin-top: 3px }
+.miao-report .notes { color: #e7d9ec; font-size: 13px; line-height: 1.7 }
+.miao-report .pool-main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; margin-top: 18px }
+.miao-report .pool-main.single { grid-template-columns: minmax(0, 1fr) }
+.miao-report .column { display: grid; gap: 16px }
+.miao-report .column:empty { display: none }
+.miao-report section { background: #fffdf9; padding: 18px; border: 1px solid #ded5e3; border-radius: 14px }
+.miao-report .pool-heading { padding-bottom: 12px; margin-bottom: 15px; border-bottom: 2px solid #e7dfec }
+.miao-report .miao-subtitle { font-size: 22px }
+.miao-report .pool-heading b { color: #654c78; font-size: 22px }
+.miao-report .period { color: #514761; font-size: 13px; margin-top: 16px }
+.miao-report .year { color: #514761; display: flex; align-items: center; gap: 10px; font-size: 13px; margin: 15px 0 7px }
+.miao-report .year::after { content: ""; height: 1px; background: #e5dce9; flex: 1 }
+.miao-report .award-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(88px,100%),1fr)); gap: 8px }
+.miao-report figure { position: relative; margin: 0; min-width: 0; text-align: center; background: #eee4d7; border-radius: 7px; overflow: hidden }
+.miao-report .portrait { height: 68px; line-height: 68px; color: #765a58; background: radial-gradient(at bottom,#dfb77f,#9c6749) }
+.miao-report .portrait img { width: 100%; height: 100%; object-fit: contain; vertical-align: top }
+.miao-report figcaption { font-size: 11px; padding: 3px 2px 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+
+
+/* The board lives inside the Mizuki center column. Use local game art, the
+   active locale and the available center-column width for the same slots. */
+:scope .miao-stage[data-group=A]{--miao-art:url("/game/city.webp")}
+:scope .miao-stage[data-group=B]{--miao-art:url("/game/field.webp")}
+:scope .miao-stage[data-group=C]{--miao-art:url("/game/valley.webp")}
+:scope .miao-stage[data-group=D]{--miao-art:url("/game/harbor.webp")}
+:scope .miao-stage[data-group=E]{--miao-art:url("/game/chiyo.webp")}
+:scope .miao-stage{border-radius:var(--radius-large);overflow:hidden;margin:1rem 0}
+:scope .miao-stage .summary {margin:0}
+:scope .miao-stage .board-context{margin:0;line-height:1.35;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}
+:scope .miao-stage .board-context .du-btn{margin:0;color:#201e29;background:#f5ead5;border-color:#f5ead5}
+:scope .miao-stage .board-context .du-btn[aria-pressed=true]{color:white;background:#276951;border-color:#276951}
+:scope .miao-stage .summary-body{display:flex;align-items:center;gap:14px}
+:scope .miao-stage .season strong{font-size:20px;line-height:1.4}
+:scope .miao-stage .pill{background:#8b612d;white-space:normal;max-width:100%;height:auto;line-height:1.5;border:0}
+:scope .miao-stage .meta{line-height:1.65}
+:scope .miao-stage .summary .face{flex-shrink:0}
+:scope .miao-stage img{margin:0}
+:scope .miao-stage .face img{object-fit:contain}
+:scope .miao-stage .entries{padding:0;margin:0}
+:scope .miao-stage .entries>li{grid-template-columns:56px minmax(0,1fr) minmax(0,auto)}
+:scope .miao-stage .entries .time{white-space:normal;font-size:20px;min-width:0;max-width:12em}
+:scope .miao-stage .entries .time .text-sm{font-size:13px;margin-top:3px}
+:scope .miao-stage .entries .who b{font-size:19px}
+:scope .miao-stage .entries .who a{color:inherit}
+:scope .miao-stage .entries .who span{font-size:14px}
+:scope .miao-stage .entries .time strong{color:inherit}
+@container journal (width < 480px){
+  :scope .miao-stage{padding:12px 7px}
+  :scope .miao-stage .summary-body,:scope .miao-stage .summary .board-context{padding:12px}
+  :scope .miao-stage .season strong{font-size:17px}
+  :scope .miao-stage .entries>li{grid-template-columns:42px minmax(0,1fr);gap:10px}
+  :scope .miao-stage .face{width:42px;height:42px}
+  :scope .miao-stage .entries .time{grid-column:2;text-align:start;margin:0;border:0;padding:0;max-width:none}
+  :scope .miao-stage .summary-body{display:block}
+  :scope .miao-stage .summary-body .face{float:right;margin-inline-start:6px}
+}
+/* Miao report header and record groups: fit a phone preview and a
+   fixed-width offline export without changing the order of the source. */
+:scope .miao-report{container:printout / inline-size;max-width:840px;margin-inline:auto;border-radius:18px}
+:scope .miao-report header{position:relative;overflow:hidden}
+:scope .miao-report header>*:not(img){position:relative}
+:scope .miao-report header>.sc-bg-img{position:absolute;inset:0;height:100%;width:100%;object-fit:cover;opacity:.23;border-radius:0;margin:0}
+:scope .miao-report .miao-title{color:inherit;font-size:28px;line-height:1.36}
+:scope .miao-report .miao-subtitle{color:inherit;font-size:19px;line-height:1.4}
+:scope .miao-report .sc-weapon{width:110px;flex-shrink:0}
+:scope .miao-report .sc-weapon-icon{width:100%;height:auto;max-height:140px;margin:0}
+:scope .miao-report .pool-main{line-height:1.55;gap:12px}
+:scope .miao-report .pool-main>p{color:inherit;margin:0;line-height:1.65}
+:scope .miao-report .metric{min-width:0}
+:scope .miao-report .metric b{font-size:24px}
+:scope .miao-report .du-list{display:grid;gap:8px;color:inherit}
+:scope .miao-report .du-list-row{display:flex;flex-wrap:wrap;gap:6px 14px;justify-content:space-between;padding:6px 0}
+:scope .miao-report .du-list-row>strong{color:inherit}
+:scope .miao-report .award-grid figure{margin:0}
+:scope .miao-report .award-grid figcaption{margin:0;white-space:normal}
+:scope .miao-report .award-grid .portrait img{margin:0}
+:scope .miao-report .du-divider{color:#654c78}
+@container printout (width < 380px) {
+  :scope .miao-report header,:scope .miao-report section{padding:14px}
+  :scope .miao-report .miao-title{font-size:21px}
+  :scope .miao-report .heading{gap:6px;flex-wrap:wrap}
+  :scope .miao-report .heading>div:first-child{flex:1 1 100px}
+  :scope .miao-report .heading .sc-weapon{width:64px}
+  :scope .miao-report .metric b{font-size:20px}
+}
+
+
+/* Same package, panel-global-rank.html · lower panels. */
+
+  .ark-panel-rank { margin: 12px 0; border: 1px solid #ffffff36; border-radius: 12px; overflow: hidden; background: #17181de8; color: #efedf0; }
+  .ark-panel-rank header { display: flex; flex-wrap:wrap; align-items: baseline; justify-content: space-between; gap: 10px; padding: 12px 16px; background: #0b0c1180; }
+  .ark-panel-rank .ark-title { margin: 0; color: #e5c88a; font-size: 21px; font-weight: 600; }
+  .ark-panel-rank small { color: #bcb9c2; font-size: 12px; }
+  .ark-panel-charts { display: flex; gap: 9px; padding: 0 10px 10px; }
+  .ark-panel-chart { flex: 1; min-width: 0; padding: 10px 12px; border: 1px solid #ffffff24; border-radius: 8px; background: #ffffff09; }
+  .ark-panel-chart h3 { margin: 0 0 3px; font-size: 15px; color: #fae5b5; }
+  .ark-panel-chart p { margin: 0; color: #cbc7d2; font-size: 12px; }
+  .ark-panel-axis { display: flex; justify-content: space-between; padding: 0 5px; color: #bcb9c2; font-size: 11px; }
+  .ark-panel-metrics { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 7px; font-size: 12px; }
+  .ark-panel-metrics b { color: #fae5b5; font-weight: 600; }
+  .ark-panel-owner-rank { margin-top: 5px !important; color: #f2d59c !important; }
+
+:scope .ark-panel-rank{margin:0;min-width:0;line-height:1.6}
+:scope .ark-panel-rank .ark-title{line-height:1.4}
+:scope .ark-panel-rank header{align-items:center}
+:scope .ark-panel-rank header img{margin:0;width:60px;height:60px;object-fit:contain}
+:scope .ark-panel-rank .ark-panel-charts{display:grid;margin:0;grid-template-columns:repeat(auto-fit,minmax(min(100%,195px),1fr));padding-top:10px;list-style:none}
+:scope .ark-panel-rank .ark-panel-charts .ark-panel-chart{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;line-height:1.5;font-size:14px}
+:scope .ark-panel-rank .ark-panel-chart strong{color:#fae5b5;font-variant-numeric:tabular-nums;font-weight:600}
+:scope .ark-panel-rank :is(header a,a.ux){color:#e5c88a}
+:scope .ark-panel-rank p{font-size:14px;line-height:1.6;color:inherit;margin:0 14px 10px}
+:scope .ark-panel-rank>a{margin-top:8px;margin-inline:14px}
+:scope .ark-panel-rank .ark-panel-metrics{padding:0 12px 10px;font-size:14px;align-items:center}
+:scope .ark-panel-rank .ark-panel-metrics :is(p,strong){margin:0;font-size:14px}
+:scope .ark-panel-rank .ark-panel-metrics .sc-chip{color:#fae5b5}
+:scope .ark-panel-rank .ark-panel-charts[data-aptitudes]{grid-template-columns:repeat(auto-fit,minmax(min(100%,125px),1fr))}
+:scope .sc.sc-build .sc-bottom .sc-chips{width:100%}
+:scope .sc.sc-build .sc-left{padding-bottom:26px}
+:scope .sc.sc-build .sc-subs{grid-template-columns:minmax(0,1fr);gap:3px}
+:scope .sc.sc-build .sc-main-value{margin-block:1px;line-height:1.3}
+:scope .sc.sc-build .sc-art{gap:12px}
+:scope .sc.sc-build .sc-stats{display:grid;gap:3px}
+:scope .sc.sc-build .sc-chip{white-space:nowrap}
+:scope .sc.sc-build .sc-subs .sc-chips{width:100%}
+:scope .sc.sc-build .sc-weapon{align-items:center}
+:scope .sc.sc-build .sc-weapon>div{flex-grow:1}
+:scope .sc.sc-build .sc-weapon .sc-chips{width:100%}
+:scope .sc.sc-build .sc-splash{bottom:66px}

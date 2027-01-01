@@ -53,9 +53,28 @@ function rotation($,node,graph) {
   node.removeAttr('hidden').empty().append(plot,'<output class="block text-sm my-2" data-point-info></output>');
 }
 
+// The planner supplies its own per-pull cumulative series. Keep bounds such
+// as ">99.99%" in the readout and use the bound only to position the point.
+function probability($,figure,graph,lang) {
+  const caption=figure.children('figcaption').text().trim();
+  const entries=figure.find('.wish-grid i[title]').map((_,n)=>$(n).attr('title')).get();
+  const rows=entries.map(text=>text.match(/^(.+?)\s*·\s*((?:[<>≤≥])?([0-9]+(?:\.[0-9]+)?)%)$/u));
+  if(!rows.length||!rows.every(row=>row&&Number(row[3])<=100))return;
+  const data={labels:rows.map(r=>r[1]),y:'%',scale:'percent',
+    datasets:[{label:caption,pointRadius:0,pointHoverRadius:4,
+      data:rows.map((r,i)=>({x:i,y:Number(r[3]),detail:r[2]}))}]};
+  const source=$('<details class="daily"><summary></summary><dl class="wish-points"></dl></details>');
+  source.children('summary').text(lang('逐抽查看达成率','逐抽查看達成率','回数別の達成率'));
+  const list=source.children('dl');
+  for(const row of rows)list.append($('<div></div>').append($('<dt></dt>').text(row[1]),$('<dd></dd>').text(row[2])));
+  figure.find('.wish-grid,.wish-axis').remove();
+  figure.addClass('not-prose my-4 mx-0').append(graph($,data,caption),source);
+}
+
 export function bindTools($,root,graph) {
   const locale=$('html').attr('lang');
   const lang=(cn,tw,jp)=>locale==='ja-JP'?jp:locale==='zh-TW'?tw:cn;
   root.find('#board:has(.market-plane)').each((_,n)=>market($,$(n),graph,lang));
+  root.find('.wish-curve').each((_,n)=>probability($,$(n),graph,lang));
   root.find('#rot-trace').each((_,n)=>rotation($,$(n),graph));
 }

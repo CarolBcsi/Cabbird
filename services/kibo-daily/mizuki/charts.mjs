@@ -111,7 +111,7 @@ export function charts($, root) {
           $('<span class="du-list-col-grow"></span>').text(name),$('<strong></strong>').text(value),
           $('<span></span>').text(lane.find('small').text())));
       });
-      index.append($('<button type="button" class="du-btn du-btn-sm" data-day></button>').attr('aria-label',title).text(stamp.slice(5)));
+      index.append($('<button type="button" class="du-btn du-btn-sm" data-day></button>').attr({'aria-label':title,'data-day':stamp}).text(stamp.slice(5)));
       pages.append($('<div data-step></div>').append($('<h4></h4>').text(title),list));
     });
     if (!byName.size) return;

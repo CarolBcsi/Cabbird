@@ -1,13 +1,13 @@
-import {link000} from '../vendor/skiper/links.mjs';
 import {recipeReference} from '../memory-plan.mjs';
 import {shell,regionalNavigation} from '../render.mjs';
+import {present} from '../sections.mjs';
 import {redeem} from '../.cache/table-ssr.mjs';
 import {matrix} from '../matrix.mjs';
 import {validRegion,check} from './receipts.mjs';
 import {publicScope,standings} from './public.mjs';
 import {filterKeys,filtersOf,carry,optionsFor,controls as filters} from './filters.mjs';
 import {revision} from './measure.mjs';
-import {directory,kindOf} from './handbook.mjs';
+import {directory,kindOf,eventFace} from './handbook.mjs';
 import {editionText,codes,t,languages,groups,paths,regionText,label,scoreText,scopeText,encounterLink,encounterName,low,adjusted,pct} from './catalog.mjs';
 
 export function rankScope(search){
@@ -268,10 +268,10 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
       [page(label(lang,row.code),selected(row.code)),
        page(scopeText(context,row.code,row.cohort),selected(row.code,row.cohort)),
        performance(row),String(row.n)]);
-    const mobile=$('<ul class="du-list sm:hidden not-prose" role="list"></ul>').attr('aria-label',head);
+    const mobile=$('<ul class="entries" role="list"></ul>').attr('aria-label',head);
     for(const row of info.items){
-      const entry=$('<li class="du-list-row items-center"></li>');
-      const copy=$('<div class="du-list-col-grow col-span-2 min-w-0 break-words"></div>');
+      const entry=$('<li></li>').append(eventFace($,(row.code||code)[0]));
+      const copy=$('<div class="who break-words"></div>');
       if(cohort){
         copy.append($('<strong></strong>').text(row.n===1?single:same(row)?tr('达成|達成|達成'):tr('第 |第 |第 ')+row.rank+tr(' 名| 名| 位')),
           $('<div class="text-sm"></div>').text((row.tied>1?row.tied+tr(' 人同分，共 | 人同分，共 | 人同点、計 '):tr('共 |共 |計 '))+row.n+tr(' 人')));
@@ -283,9 +283,13 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
         entry.append(copy,$('<div class="text-end"></div>').append(performance(row),
           $('<div class="text-sm"></div>').text(row.n+tr(' 人'))));
       }
+      copy.children('strong,a').first().wrap('<b></b>');
+      copy.children('div').addClass('text-sm');
+      entry.children().last().addClass('time');
       mobile.append(entry);
     }
-    body.append(mobile,$('<div class="hidden sm:block"></div>').append(matrix($,head,cols,values)));
+    const stage=$('<section class="miao-stage not-prose sm:hidden"></section>').attr('data-group',group||'all');
+    body.append(stage.append(mobile),$('<div class="hidden sm:block"></div>').append(matrix($,head,cols,values)));
   }
   if(info){
     const pager=newBar('翻页|翻頁|ページ');
@@ -296,6 +300,7 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
     body.append($('<section class="not-prose space-y-3 scroll-mt-28" id="showcase" data-showcase data-pagefind-ignore></section>'));
     actions($,body,tr);
   }
-  body.find('a[href]:not(.du-btn,.du-tab)').addClass(link000+' w-fit max-w-full break-words');
+  body.find('a[href]:not(.du-btn,.du-tab)').addClass('ux u373-a u373-1 w-fit max-w-full break-words');
+  present($,body,'/rank');
   return $.html();
 }

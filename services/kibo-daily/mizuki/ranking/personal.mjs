@@ -118,12 +118,14 @@ function facts(data,row,structured=false) {
 // works receive only their approved projection. Layout must not fetch data.
 function cardFacts(data,item,body,place) {
   const tr=s=>t(data.lang,s),s=item.summary;
-  const available=facts(data,item,true);
+  const available=facts(data,item,true).filter(row=>row.key!=='最佳十连所得'||!s.awards?.length);
   const section=(title,keys,before)=>{
     const rows=keys?keys.flatMap(key=>available.filter(row=>row.key===key)):available.slice();
     if(!rows.length)return;
+    const pool=node('section','');
     const list=node('ul','du-list min-w-0 max-w-full');
-    if(title)list.append(node('li','text-sm font-semibold',tr(title)));
+    if(title)pool.append(node('h4','pool-heading miao-subtitle',tr(title)));
+    pool.append(list);
     for(const row of rows){
       available.splice(available.indexOf(row),1);
       const li=node('li','du-list-row min-w-0 max-w-full text-sm');
@@ -131,7 +133,7 @@ function cardFacts(data,item,body,place) {
         node('strong','du-list-col-wrap whitespace-normal min-w-0 tabular-nums',String(row.value)));
       list.append(li);
     }
-    if(before)place.before(list);else body.append(list);
+    if(before)place.before(pool);else body.append(pool);
   };
   if(item.code[0]==='A'){
     section('本池记录|本池紀錄|ガチャの記録',['获得','总抽数','本池首次出金','最佳十连所得','最高稀有度','目标 UP'],true);
@@ -183,33 +185,58 @@ function saveText({lang,region,settling},item,include){
 
 function card(data,item,include) {
   const {lang,region}=data,{code,cohort,n,tied,summary}=item,tr=s=>t(lang,s);
-  const wrap=node('article','du-card bg-card w-full max-w-md min-w-0 wrap-anywhere overflow-hidden');
+  // The public and private versions share miao's wish-report.html slots.
+  // Build only the selected projection. A hidden value never enters an image
+  // source, the accessible text or the disconnected HTML download.
+  const wrap=node('article','miao-report not-prose min-w-0 wrap-anywhere');
   if(data.published)wrap.dataset.publishedCard='';
   else wrap.dataset.privateCard='';
-  const cover=node('figure','m-0');
+  const header=node('header',''),top=node('div','heading');
+  const lead=node('div','min-w-0');
+  const title=node('h3','miao-title',label(lang,code));
+  lead.append(title,node('div','account',regionText(lang,region)+' · '+tr(groups[code[0]])));
+  if(!data.batchRef&&(include||data.published))lead.append(node('div','notes',tr('更新 |更新 |更新 ')+data.asOf.slice(0,10)));
+  const cover=node('div','sc-weapon');
   const model=include&&(summary.hero||summary.species||summary.item||summary.awards?.[0]);
-  const art=node('img',model?'no-lightbox h-48 w-full object-contain bg-brand-soft':'no-lightbox aspect-3/1 w-full object-cover');
-  art.alt='';art.loading='eager';art.decoding='async';art.src=model?portrait(model):media[code[0]];
-  art.onerror=()=>{if(!art.src.endsWith(media[code[0]])){art.src=media[code[0]];art.className='no-lightbox aspect-3/1 w-full object-cover';}else cover.hidden=true;};
+  const art=node('img','no-lightbox sc-weapon-icon');
+  art.alt='';art.loading='eager';art.decoding='async';
+  if(model)art.src=portrait(model);
+  else art.src='/game/ui-'+{A:'tex_mainui_icon_herolist',B:'tex_pet_icon_dna',C:'tex_icon_petegg_feng03',D:'tex_mainui_icon_soulessence',E:'tex_icon_equipment_item_weapon_4_1'}[code[0]]+'.webp';
+  art.onerror=()=>{art.remove();cover.hidden=true;};
   cover.append(art);
-  const body=node('div','du-card-body gap-3 min-w-0 px-3 sm:px-5');
-  const top=node('div','flex flex-wrap items-center justify-between gap-2 font-semibold');
-  top.append(node('span','du-badge du-badge-soft max-w-full min-h-6 h-auto whitespace-normal text-start',regionText(lang,region)+' · '+tr(groups[code[0]])),
-    node('span','text-sm whitespace-normal max-w-full tabular-nums',tr('更新 |更新 |更新 ')+data.asOf.slice(0,10)));
-  if(data.batchRef)top.lastElementChild.remove();
-  const title=node('h3','du-card-title',label(lang,code));
-  const sub=node('p','break-words',include?scopeText(data,code,cohort):
+  top.append(lead,cover);
+  const sub=node('p','notes',include?scopeText(data,code,cohort):
     tr('已隐藏比较条件与成绩明细|已隱藏比較條件與成績明細|条件と成績の詳細は非表示です'));
-  const group=node('div','du-stats du-stats-vertical min-w-0 max-w-full');
-  const place=node('div','du-stat min-w-0 max-w-full px-0');
+  const metrics=node('div','metrics');
+  const metric=(key,value)=>{
+    const cell=node('div','metric');
+    cell.append(node('b','',String(value)),node('span','',key));
+    metrics.append(cell);
+  };
   const compare=code==='E03'&&tied===n;
   const [heading,placeValue,note]=placement(lang,item);
-  place.append(node('div','du-stat-title whitespace-normal min-w-0',heading),
-    node('div','du-stat-value max-w-full whitespace-normal min-w-0 '+(n===1||compare?'text-lg':'tabular-nums'),placeValue));
-  if(note)place.append(node('div','du-stat-desc whitespace-normal',note));
-  group.append(place);
-  body.append(top,title,sub,group);
-  if(!data.batchRef&&!include&&!data.published)top.lastElementChild.remove();
+  metric(heading,placeValue);
+  if(include){
+    const value=summary.method==='wilson'?summary.rate:summary.value;
+    metric(tr(data.published?'公开成绩|公開成績|公開記録':'我的成绩|我的成績|自分の記録'),scoreText(lang,code,value,cohort));
+  }
+  const backdrop=node('img','sc-bg-img no-lightbox');
+  backdrop.src=code[0]==='E'?(include&&summary.hero?portrait(summary.hero):'/game/city.webp'):media[code[0]];backdrop.alt='';backdrop.decoding='async';
+  backdrop.onerror=()=>backdrop.remove();
+  header.append(backdrop,top,metrics,sub);
+  if(note)header.append(node('p','notes',note));
+  const body=node('div','pool-main single'),group=node('div','column');
+  body.append(group);
+  if(include&&Array.isArray(summary.awards)&&summary.awards.length){
+    const pool=node('section',''),row=node('div','award-grid');
+    pool.append(node('h4','pool-heading miao-subtitle',tr('最佳十连所得|最佳十連所得|ベスト10連')),row);
+    for(const id of summary.awards){
+      const cell=node('figure',''),face=node('div','portrait'),img=node('img','no-lightbox');
+      img.alt='';img.src=portrait(id);img.decoding='async';img.onerror=()=>face.remove();
+      face.append(img);cell.append(face,node('figcaption','',data.labels?.[id]||'#'+id));row.append(cell);
+    }
+    group.append(pool);
+  }
   if(data.published)body.append(node('p','text-sm',tr('玩家公开作品 · 发布时成绩|玩家公開作品 · 發佈時成績|公開作品 · 公開時の記録')));
   const relative=position(item);
   if(include&&relative&&!compare){
@@ -223,7 +250,6 @@ function card(data,item,include) {
   }
   if(include){
     const value=summary.method==='wilson'?summary.rate:summary.value;
-    body.append(node('p','font-bold text-lg',tr(data.published?'公开成绩 |公開成績 |公開記録 ':'我的成绩 |我的成績 |自分の記録 ')+scoreText(lang,code,value,cohort)));
     if(summary.method==='wilson')body.append(node('p','text-sm',tr('排名取区间下限 |排名取區間下限 |区間の下限 ')+pct(lang,summary.low)));
     if(item.median!=null&&item.high!=null){
       body.append(node('p','text-sm',tr('同组中位 |同組中位 |同条件の中央値 ')+scoreText(lang,code,item.median,cohort)
@@ -241,7 +267,7 @@ function card(data,item,include) {
   body.append(node('div','du-divider my-1',siteName(lang)),
     node('p','text-sm',tr('同服自愿参与 · 规则 |同服自願參與 · 規則 |参加者の集計 · ルール ')+data.rule));
   if(include&&data.batchRef)body.append(node('p','text-sm tabular-nums',editionText(lang,data)));
-  wrap.append(cover,body);
+  wrap.append(header,body);
   return wrap;
 }
 
@@ -264,7 +290,7 @@ async function saveVisual(element,library,ext,ok,lang,beforeDownload) {
   // and rasterization. A web font is not available inside the detached image.
   const frame=document.createElement('div');
   frame.inert=true;frame.setAttribute('aria-hidden','true');
-  Object.assign(frame.style,{position:'fixed',left:'-100000px',top:'0',width:'540px',pointerEvents:'none'});
+  Object.assign(frame.style,{position:'fixed',left:'-100000px',top:'0',width:element.matches('[data-build-card]')?'1080px':'540px',pointerEvents:'none'});
   const copy=element.cloneNode(true);
   for(const it of [copy,...copy.querySelectorAll('*')]){
     it.removeAttribute('id');it.style.fontFamily='system-ui, sans-serif';
@@ -518,7 +544,7 @@ export function personal(root,signal,library) {
     link.href='/rank?'+new URLSearchParams({region:data.region,lang,code:item.code,cohort:publicScope(item.code,item.cohort)})+'#boards';
     nav.append(field,link);choice.replaceChildren(nav);
     const opts=node('div','flex flex-wrap items-center gap-2 my-3');
-    const check=node('input','ui-checkbox shrink-0');check.type='checkbox';check.checked=true;
+    const check=node('input','du-checkbox shrink-0');check.type='checkbox';check.checked=true;
     const describe=node('label','label flex items-center gap-2');describe.append(check,tr('显示成绩明细|顯示成績明細|詳細を表示'));
     const preview=node('div','flex justify-center');
     const alert=node('p','text-sm');alert.setAttribute('role','status');
@@ -654,12 +680,17 @@ export function personal(root,signal,library) {
       };
       const panels=take('panels');
       const historyArea=take('observations');
-      const status=node('p','text-sm');
+      const status=node('div','text-sm');
       status.setAttribute('role','status');
       const read=action(tr('查看角色面板与原始统计|查看角色面板與原始統計|キャラ詳細と元の記録を見る'),async()=>{
         if(read.disabled||view!==current||epoch!==version||Date.now()>=expiry)return;
         read.disabled=true;
         status.textContent=tr('正在核对记录…|正在核對紀錄…|記録を確認中…');
+        // Lucian #439. The actual response replaces the skeleton.
+        const loading=node('div','ux u439 is-loading');
+        loading.setAttribute('aria-hidden','true');
+        loading.innerHTML='<div class="u439-sk"><i class="u439-im"></i><div class="u439-tx"><i class="a"></i><i class="b"></i><i class="c"></i></div><div class="u439-mt"><i></i><i></i></div></div>';
+        status.append(loading);
         try{
           const detail=await send('insights',{form:view.form},abort);
           if(view!==current||epoch!==version||Date.now()>=expiry)return;

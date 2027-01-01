@@ -16,12 +16,13 @@ function library(asset) {
 }
 
 async function bindChart(el,signal) {
-  await library('charts.js');
+  const [,{priceTrace}]=await Promise.all([library('charts.js'),import('./lucian.mjs?ux=20')]);
   if(signal.aborted) return;
   const data=JSON.parse(el.dataset.line);
   const colors=getComputedStyle(el);
   const ledger=el.closest('.ledger');
   const isBubble=data.kind==='bubble';
+  const trace=priceTrace(el,data,signal);
   const market=data.control==='market',rotation=data.control==='rotation';
   const info=(market||rotation)&&el.parentElement.parentElement.querySelector('[data-point-info]');
   const marketRows=market?[...el.closest('#board').querySelectorAll('.market-lines li[data-x]')]:[];
@@ -58,27 +59,28 @@ async function bindChart(el,signal) {
     const index=series.tone??data.datasets.filter(s=>s.mode===series.mode).indexOf(series);
     const color=colors.getPropertyValue('--'+palette[index%palette.length]).trim()||ink();
     series.borderColor=series.backgroundColor=series.hoverBorderColor=series.hoverBackgroundColor=color;
+    if(trace.single)series.showLine=false;
     if(!isBubble) series.pointStyle=shapes[index%shapes.length];
     if(!isBubble&&!market&&data.datasets.length===1) series.pointRadius=(data.labels?.length||0)<12?5:3;
   });
   apply();
   const chart=new window.Chart(el,{
-    type:data.kind||'line',data,
+    type:data.kind||'line',data,plugins:[trace.plugin],
     options:{
       responsive:true,maintainAspectRatio:false,spanGaps:false,
-      color:ink,animation:matchMedia('(prefers-reduced-motion: reduce)').matches?false:undefined,
+      color:ink,animation:matchMedia('(prefers-reduced-motion: reduce)').matches?false:{duration:650,easing:'easeInOutCubic'},
       interaction:{mode:isBubble||market?'nearest':'index',intersect:false},
       onClick:(_,items)=>{if(items.length)displayPoint(items[0].datasetIndex,items[0].index);},
       onHover:(_,items)=>{if(items.length&&rotation)displayPoint(items[0].datasetIndex,items[0].index);},
-      layout:isBubble?{padding:16}:undefined,
+      layout:isBubble?{padding:16}:trace.single?{padding:{top:28,right:12}}:undefined,
       plugins:{legend:{display:!market&&data.datasets.length>1 && !el.closest('[data-quantity]'),labels:{
         color:ink, usePointStyle:true, boxWidth:8, boxHeight:8,
         filter:entry=>!ledger || data.datasets[entry.datasetIndex].mode===(ledger.querySelector('input[name=ledger-view]:checked')?.id||'volume')
       }},colors:{enabled:false},
-        tooltip:{callbacks:{label:c=>market?c.raw.detail.split(' · '):c.raw?.detail||undefined,title:arr=>rotation?arr[0]?.raw.x+' s':undefined}}},
+        tooltip:{enabled:!trace.single,callbacks:{label:c=>market?c.raw.detail.split(' · '):c.raw?.detail||undefined,title:arr=>rotation?arr[0]?.raw.x+' s':undefined}}},
       scales:{
         x:{type:isBubble||market||rotation?'linear':'category',title:{display:!!data.x,text:data.x,color:ink},ticks:{color:ink,maxTicksLimit:8,precision:0},grid:{display:false}},
-        y:{beginAtZero:true,title:{display:!!data.y,text:data.y,color:ink},ticks:{color:ink,precision:0},grid:{color:()=>colors.getPropertyValue('--line-color').trim()}},
+        y:{beginAtZero:true,...(data.scale==='percent'?{max:100}:{}),title:{display:!!data.y,text:data.y,color:ink},ticks:{color:ink,precision:0},grid:{color:()=>colors.getPropertyValue('--line-color').trim()}},
         ...(rotation?{
           gauge:{type:'linear',position:'right',beginAtZero:true,suggestedMax:data.stance,grid:{display:false},
             ticks:{color:()=>data.datasets[1].borderColor,maxTicksLimit:5}},
@@ -203,6 +205,7 @@ function bindReplay(root,signal) {
       button.classList.toggle('du-btn-active',index===i);
       pages[index].hidden=index!==i;
     }
+    root.dispatchEvent(new CustomEvent('daily-replay-frame',{detail:dates[i]?.dataset.day}));
   };
   const stop=()=>{
     clearInterval(timer); timer=null;
@@ -331,7 +334,7 @@ function bindCover(root,signal) {
     if(signal.aborted) return;
     toggle.checked=false;
     stop();
-    const caption=toggle.parentElement.querySelector('span');
+    const caption=toggle.closest("label").querySelector('span:not([aria-hidden])');
     caption.textContent=toggle.dataset.retry;
   };
   const update=()=>{
@@ -458,19 +461,24 @@ window.addEventListener('popstate',event=>{
 let active,controller,staticMain;
 function attach(){
   const root=document.querySelector('main [data-daily]');
-  const main=root||document.querySelector('main');
+  const main=root||document.querySelector('main #content-wrapper')||document.querySelector('main');
   if(active===root&&staticMain===main)return;
   controller?.abort();active=root;staticMain=main;
   renderedPath=location.pathname+location.search;
   continueReading(root);
-  if(!root){resumeDirectory();return;}
   controller=new AbortController();
   const signal=controller.signal;
-  if(root.querySelector('#evolution + .stages,.spotlight .slide')){
-    import('./leibox.mjs').then(m=>m.enhance(root,signal)).catch(()=>{});
-  }
-  if(root.querySelector('.segment.period,.gift-code,.atlas-list,.reel,.stat-card,section.about')){
-    import('./lucian.mjs').then(m=>m.enhance(root,signal)).catch(()=>{});
+  if(main)import('./lucian.mjs?ux=20').then(m=>m.enhance(main,root,signal)).catch(()=>{
+    // Every link, input and submit action is usable before enhancement.
+    if(!signal.aborted)main.dataset.motionFallback='';
+  });
+  if(!root){
+    resumeDirectory();
+    const tables=main?.querySelectorAll('table[data-slot="table"]');
+    if(tables?.length)import('./data-table.mjs?ux=20').then(lib=>{
+      for(const table of tables)lib.enhance(table,signal);
+    });
+    return;
   }
   const links=JSON.parse(root.dataset.navigation||'{}');
   for(const link of document.querySelectorAll('a[href]')) {
@@ -552,12 +560,12 @@ function attach(){
   bindCover(root,signal);
   bindRecords(root,signal);
   bindExport(root);
-  const tables=root.querySelectorAll('table.du-table:has(thead)');
+  const tables=root.querySelectorAll('table[data-slot=table]:has(thead)');
   if (tables.length) {
     const observer=new IntersectionObserver(entries=>{
       for(const {target,isIntersecting} of entries) if (isIntersecting) {
         observer.unobserve(target);
-        import('./miyuki.mjs').then(lib=>lib.enhance(target,signal)).catch(()=>{target.hidden=false;});
+        import('./data-table.mjs?ux=20').then(lib=>lib.enhance(target,signal)).catch(()=>{target.hidden=false;});
       }
     },{rootMargin:'200px'});
     for(const table of tables) observer.observe(table);
@@ -571,7 +579,7 @@ function attach(){
       bindChart(target,signal).catch(()=>target.parentElement.hidden=true);
     }
   },{rootMargin:'300px'});
-  for (const plot of root.querySelectorAll('canvas[data-line]')) charts.observe(plot);
+  for(const plot of root.querySelectorAll('canvas[data-line]'))charts.observe(plot);
   signal.addEventListener('abort',()=>charts.disconnect(),{once:true});
   root.querySelectorAll('[data-map]').forEach(el=>bindMap(el,signal).catch(()=>el.hidden=true));
   revealHash(root);

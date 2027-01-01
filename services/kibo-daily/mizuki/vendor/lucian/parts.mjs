@@ -1,4 +1,10 @@
 // Lucian UX/UI Prompt. MIT (c) 2026 Seokwoooo. See LICENSE.
+import {controls,switcher} from './controls.mjs';
+import {reading,headline} from './reading.mjs';
+import {media} from './media.mjs';
+import {insights} from './insights.mjs';
+import {shell} from './shell.mjs';
+export {priceTrace} from './trace.mjs';
 // Each port keeps the published transition, removes example data and uses
 // the daily route lifetime instead of document.currentScript.
 const element=(tag,classes)=>{
@@ -102,7 +108,8 @@ function faq(scope,signal){
 /* Lucian UX/UI Prompt #047 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#047 — Period segmented control */
 function period(seg,signal) {
   const opts=[...seg.querySelectorAll(':scope > a')];
-  if(opts.length!==4)return;
+  if(![3,4].includes(opts.length))return;
+  seg.style.setProperty('--periods',String(opts.length));
   let cur=opts.findIndex(o=>o.getAttribute('aria-current')==='true');
   if(cur<0)return;
   const knob=element('span','u047-knob');
@@ -135,7 +142,7 @@ function period(seg,signal) {
     },{signal});
     o.addEventListener('keydown',function(e) {
       const d=e.key==='ArrowRight'||e.key==='ArrowDown'?1:e.key==='ArrowLeft'||e.key==='ArrowUp'?-1:0;
-      if (d){e.preventDefault();opts[(i+d+4)%4].focus();}
+      if (d){e.preventDefault();opts[(i+d+opts.length)%opts.length].focus();}
     },{signal});
   });
   select(cur,false,true);
@@ -145,14 +152,43 @@ function period(seg,signal) {
 }
 
 /* Lucian UX/UI Prompt #050 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#050 — Spotlight-tilt news card */
+function article(card,signal){
+  const btn=card.querySelector('.u050-btn'),dot=card.querySelector('.u050-dot');
+  const url=card.querySelector('a[href]')?.getAttribute('href');
+  if(!btn||!dot||!url)return;
+  const words={'zh-TW':['標為已讀','已讀','未讀'],'ja-JP':['既読にする','既読','未読']}[card.closest('[lang]')?.lang]||['标为已读','已读','未读'];
+  const storage='kibo:articles:read';
+  const list=()=>{
+    try{
+      const rows=JSON.parse(localStorage.getItem(storage)||'[]');
+      return Array.isArray(rows)?rows.filter(x=>typeof x==='string'&&x.startsWith('/')).slice(-80):[];
+    }catch{return [];}
+  };
+  const toggle=on=>{
+    card.classList.toggle('is-read',on);
+    btn.setAttribute('aria-pressed',String(on));
+    btn.lastChild.textContent=words[on?1:0];
+    dot.setAttribute('aria-label',words[on?1:2]);
+  };
+  const key=[url,card.querySelector('.u050-foot span').textContent].join('|');
+  btn.hidden=false;
+  toggle(list().includes(key));
+  btn.addEventListener('click',()=>{
+    const on=!card.classList.contains('is-read');
+    toggle(on);
+    const rows=list().filter(k=>k!==key);
+    if(on)rows.push(key);
+    try{localStorage.setItem(storage,JSON.stringify(rows.slice(-80)));}catch{}
+  },{signal});
+}
 function tilt(card,signal){
-  const root=element('div','ux u050');
-  card.before(root);
-  root.append(card);
+  const container=card.parentElement.closest('.u050');
+  const root=container||element('div','ux u050');
+  if(!container){card.before(root);root.append(card);}
   card.classList.add('u050-card');
   const glare=element('div','u050-glare');
   glare.setAttribute('aria-hidden','true');
-  card.append(glare);
+  if(!card.querySelector(':scope>.u050-glare'))card.append(glare);
   var rm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   root.addEventListener('pointermove', function (e) {
     if (e.pointerType === 'touch') return;
@@ -217,13 +253,13 @@ function reveal(root,signal,rm){
   const sc=null;
   root.querySelectorAll('.atlas-list').forEach(group=>{
     for(const [i,c] of [...group.children].entries()){
-      if(!c.matches('a.atlas-card')||!c.querySelector('img')) continue;
+      if(!c.matches('a.atlas-card,.u050')||!c.querySelector('img'))continue;
       // Retain the existing theme card, data and image size. Import the
       // reveal track, not the demonstration scroll box or example icons.
       c.classList.add('u251-cd');
       c.setAttribute('data-rv','');
       c.style.setProperty('--d',(i%2)*0.09+'s');
-      c.querySelector('img').classList.add('u251-ic');
+      if(!c.matches('.u050'))c.querySelector('img').classList.add('u251-ic');
       group.classList.add('ux');
     }
   });
@@ -231,10 +267,9 @@ function reveal(root,signal,rm){
   if (rm || !('IntersectionObserver' in window)) { R.forEach(function (el) { el.classList.add('is-in'); }); return; }
   var io = new IntersectionObserver(function (es) {
     es.forEach(function (e) {
-      if (e.isIntersecting) e.target.classList.add('is-in');
-      else if (e.rootBounds && e.boundingClientRect.top > e.rootBounds.bottom - 1) e.target.classList.remove('is-in');
+      if (e.isIntersecting) { e.target.classList.add('is-in'); io.unobserve(e.target); }
     });
-  }, { root: sc, threshold: 0.18 });
+  }, { root: sc, threshold: 0, rootMargin: "80px" });
   R.forEach(function (el) { io.observe(el); });
   signal.addEventListener('abort',()=>{
     io.disconnect();
@@ -258,17 +293,41 @@ function blurUp(el,signal) {
 }
 
 /* Lucian UX/UI Prompt #373 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#373 — Five underline hovers */
-function underline(a,i){
-  a.classList.add('ux','u373-a','u373-'+[1,2,4,5][i%4]);
+function underline(a){
+  a.classList.add('ux','u373-a','u373-1');
 }
 
-export function enhance(root,signal) {
-  if(signal.aborted)return;
+export function enhance(main,root,signal) {
+  if(signal.aborted||!main.isConnected)return;
+  shell(main,root,signal);
+  if(!root){
+    reading(main,signal,{controls,blurUp,underline,switcher});
+    const archive=main.querySelector('#post-list-container[data-journal]');
+    if(archive){
+      const rm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+      for(const card of archive.querySelectorAll('.journal-article .u050-card')){
+        article(card,signal);
+        if(!rm)tilt(card,signal);
+      }
+      if(!rm)reveal(archive,signal,rm);
+    }
+    return;
+  }
+  const cover=root.querySelector('.journal-cover h1,.journal-cover h2');
+  if(cover)headline(cover,signal);
   const rm=matchMedia('(prefers-reduced-motion: reduce)').matches;
   for(const code of root.querySelectorAll('.gift-code h4 code'))gift(code,signal,root.lang);
   for(const scope of root.querySelectorAll('section.about'))faq(scope,signal);
   for(const seg of root.querySelectorAll('.segment.period'))period(seg,signal);
+  media(main,root,signal);
+  insights(root,signal);
+  controls(root,signal);
+  for(const card of root.querySelectorAll('.journal-article .u050-card')){
+    article(card,signal);
+    if(!rm)tilt(card,signal);
+  }
   if(rm)return;
+  for(const card of root.querySelectorAll('.atlas-card[data-portrait]'))tilt(card,signal);
   for(const card of root.querySelectorAll('.reels .album-card')){
     blurUp(card.firstElementChild,signal);
     tilt(card,signal);

@@ -1,7 +1,7 @@
 // A comparison is only listed as a leaderboard when it has a score path.
 // Tools and rule gaps remain discoverable without inventing a placing.
-import {reasoning,state} from './criteria.mjs';
-import {codes,groups,label,t} from './catalog.mjs';
+import {reasoning,state,unit} from './criteria.mjs';
+import {codes,groups,label,t,regionText} from './catalog.mjs';
 
 const conditions=[
   ['A01','同池期、同继承抽数。只比首次五星前实际花的抽数，记录中断时不推算。|同池期、同繼承抽數。只比首次五星前實際花的抽數，紀錄中斷時不推算。|同じ開催期間と引継ぎ回数で初めて★5が出るまでの回数を比較。欠けた履歴は除外します。'],
@@ -73,14 +73,33 @@ const reasons={
 // An empty leaderboard still answers "what can I compare here?". The
 // index is rendered without JS, uses the same links as the results table
 // and does not issue a database request for every option.
+// MIT · YSER14/astrbot_plugin_miao, hard-rank.html (9617c739ea).
+// Family artwork identifies the activity only. Never turn a receipt,
+// a character name or a filtered cohort into an avatar of another person.
+export function eventFace($,key){
+  const art={A:'tex_mainui_icon_herolist',B:'tex_pet_icon_dna',C:'tex_icon_petegg_feng03',
+    D:'tex_mainui_icon_soulessence',E:'tex_icon_equipment_item_weapon_4_1'}[key];
+  return $('<div class="face" aria-hidden="true"></div>').append(
+    $('<img width="56" height="56" class="no-lightbox" alt="" loading="lazy">').attr('src','/game/ui-'+art+'.webp'));
+}
+function eventHeader($,scope,mode,rows) {
+  const {lang,code,region}=scope,key=code[0],tr=s=>t(lang,s);
+  const panel=$('<section class="miao-stage not-prose"><div class="summary"><div class="board-context"></div><div class="summary-body"><div class="min-w-0"><div class="season"></div></div></div></div></section>').attr('data-group',key);
+  panel.find('.board-context').text([regionText(lang,region),tr(groups[key])].join(' · '));
+  panel.find('.summary-body').prepend(eventFace($,key));
+  const title=mode==='board'?unit(lang,code):tr(reasons[mode]);
+  panel.find('.season').append($('<strong></strong>').text(title),
+    $('<span class="du-badge pill"></span>').text(state(lang,mode,rows)));
+  panel.find('.season').after($('<p class="meta"></p>').text(requirement(lang,code)));
+  return panel;
+}
+
 export function directory($,scope,route,rows=[],revision='',selected) {
   const {region,lang,group,code}=scope,tr=v=>t(lang,v);
   if(code){
     const mode=kindOf(code);
     const note=$('<div class="not-prose my-3 space-y-2" data-comparison></div>');
-    note.append($('<span class="du-badge du-badge-soft me-2"></span>').text(state(lang,mode,rows)));
-    if(mode!=='board')note.append($('<strong class="text-sm"></strong>').text(tr(reasons[mode])));
-    note.append($('<p></p>').text(requirement(lang,code)));
+    note.append(eventHeader($,scope,mode,rows));
     if(mode==='board'){
       const more=$('<details class="du-collapse du-collapse-arrow bg-brand-soft"></details>');
       more.append($('<summary class="du-collapse-title font-medium"></summary>').text(tr('比较说明与算例|比較說明與算例|集計方法・計算例')));

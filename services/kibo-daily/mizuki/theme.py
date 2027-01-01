@@ -309,6 +309,14 @@ sharp('public/game/chiyo.jpg').resize({width:1920, withoutEnlargement:true})
     for file in ('src/components/misc/IconifyLoader.astro','src/utils/icon-loader.ts'):
         write(theme/file,git('show','HEAD:'+file).replace(
             'https://code.iconify.design/iconify-icon/3-latest/iconify-icon.min.js','/ui/iconify-icon.min.js')+'\n')
+    # The theme binds every Markdown image to Fancybox. A portrait inside
+    # a link, button or disclosure belongs to that control. Album triggers
+    # remain explicit so their original navigation and zoom are preserved.
+    swup='src/scripts/core/swup-config.ts'
+    selectors=git('show','HEAD:'+swup)
+    article='.custom-md img:not(.image-grid img):not(.card-wiki-link img)'
+    if selectors.count(article)!=1: raise ValueError('Recheck Mizuki album selectors')
+    write(theme/swup,selectors.replace(article,article+':not(.no-lightbox, a img, button img, summary img, [data-daily] img)')+'\n')
     # The dynamic routes mount into the same shell as the About page.
     # Let Astro resolve its original components, scoped styles and icon set.
     about='src/pages/about.astro'
@@ -335,7 +343,7 @@ sharp('public/game/chiyo.jpg').resize({width:1920, withoutEnlargement:true})
 
 ## 制作与许可
 
-网站采用 Mizuki 主题，链接交互采用 Skiper UI，表格采用 Miyuki UI，按钮和复选框来自 Vengence UI 与 Uiverse。切换、加载和复制反馈使用 Lucian UX/UI Prompt 组件，进化对比与资讯图组使用 LeiBox 和 Bencho 组件。原作者保留其权利。游戏名称、图像及影像归相应权利方。本站为非官方社区项目。
+网站采用 Mizuki 主题和 shadcn/ui 表格与内容组件。导航、表单、读数、资讯图组与进化对比等交互采用 Lucian UX/UI Prompt 组件。角色面板和分享图沿用 Genshin Build Card 与喵喵插件的版式。原作者保留其权利。游戏名称、图像及影像归相应权利方。本站为非官方社区项目。
 
 [主题许可](/game/Mizuki-LICENSE.txt) · [组件说明](/game/NOTICE.txt) · [统计归档](/archive/)
 ''')
@@ -346,8 +354,8 @@ sharp('public/game/chiyo.jpg').resize({width:1920, withoutEnlargement:true})
     write(game/'NOTICE.txt','Mizuki · LyraVoid/Mizuki @ '+PIN+
           '\nAdapted configuration, content, game assets, navigation spacing, and service integration for 蓝源日报.\n'+
           'Theme license and component notices are included. Game art belongs to its original owners.\n'+
-          'Skiper UI by Skiper UI (skiper-ui.com), Miyuki UI, Vengence UI, Uiverse by Galahhad, Lucian UX/UI by Seokwoooo, LeiBox / Bencho by Lorenzo Cabra.\n'+
-          '\n'.join('/ui/'+name+'-LICENSE.txt' for name in ['chart.js','daisyui','leaflet','tailwindcss','html-to-image','iconify-icon','icons','miyuki','vengence','uiverse','skiper','lucian','leibox']))
+          'Miyuki UI, shadcn/ui, Lucian UX/UI Prompt by Seokwoooo.\nGenshin Build Card by Gumakulka, astrbot_plugin_miao by YSER14.\n'+
+          '\n'.join('/ui/'+name+'-LICENSE.txt' for name in ['lucide-react','chart.js','daisyui','leaflet','tailwindcss','html-to-image','iconify-icon','icons','miyuki','lucian','shadcn','showcase']))
 
 if __name__=='__main__':
     cli=argparse.ArgumentParser()

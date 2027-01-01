@@ -7,7 +7,7 @@ mkdirSync('dist', {recursive:true});
 execFileSync(process.execPath,['node_modules/@tailwindcss/cli/dist/index.mjs','-i','bindings.css','-o','dist/components.css','--minify'], {stdio:'inherit'});
 // Confine component utilities to the report.
 const css=readFileSync('dist/components.css','utf8');
-writeFileSync('dist/components.css','@scope ([data-daily]) to ([data-theme-post]) {\n'+css+'\n}\n');
+writeFileSync('dist/components.css','@scope ([data-daily],[data-journal]:not(:has([data-daily]))) to ([data-theme-post]) {\n'+css+'\n}\n');
 for(const [file, dest] of Object.entries({
   'html-to-image/dist/html-to-image.js':'html-to-image.js','chart.js/dist/chart.umd.min.js':'charts.js',
   'leaflet/dist/leaflet.js':'leaflet.js','leaflet/dist/leaflet.css':'leaflet.css',
@@ -20,19 +20,20 @@ for(const [file, dest] of Object.entries({
   mkdirSync('dist/images',{recursive:true});
   copyFileSync('node_modules/'+file,'dist/'+dest);
 }
-for(const pkg of ['chart.js','daisyui','cheerio','leaflet','tailwindcss','html-to-image']){
+for(const pkg of ['lucide-react','chart.js','daisyui','cheerio','leaflet','tailwindcss','html-to-image']){
   const license=['LICENSE','LICENSE.md','LICENSE.txt','LICENSE-MIT','LICENSE-MIT.txt'].find(name=>existsSync('node_modules/'+pkg+'/'+name));
   if (!license) throw new Error('Missing license '+pkg);
   copyFileSync('node_modules/'+pkg+'/'+license,'dist/'+pkg+'-LICENSE.txt');
 }
 copyFileSync('client.mjs','dist/client.mjs');
 copyFileSync('theme-text.mjs','dist/theme-text.mjs');
-copyFileSync('vendor/lucian/parts.mjs','dist/lucian.mjs');
+writeFileSync('dist/lucian-shell.css',['shell','navigation'].map(
+  section=>readFileSync('vendor/lucian/'+section+'.css','utf8')).join('\n'));
 
 
 await import('./state-engine.mjs');
 const {build}=await import('esbuild');
-await build({entryPoints:['leibox.mjs'],outfile:'dist/leibox.mjs',format:'esm',bundle:true,
+await build({entryPoints:['vendor/lucian/parts.mjs'],outfile:'dist/lucian.mjs',format:'esm',bundle:true,
     minify:true,platform:'browser',target:'es2022',legalComments:'eof'});
 await build({entryPoints:['supply.mjs'],outfile:'dist/supply.mjs',format:'esm',bundle:true,
     minify:true,platform:'browser',target:'es2022',legalComments:'eof'});
@@ -45,11 +46,11 @@ await build({entryPoints:['memory-plan.mjs'],outfile:'dist/memory-plan.mjs',form
 await build({entryPoints:['ranking/personal.mjs'],outfile:'dist/personal.mjs',format:'esm',bundle:true,
     minify:true,platform:'browser',target:'es2022',legalComments:'eof'});
 await build({
-  entryPoints:['table-entry.tsx'],outfile:'dist/miyuki.mjs',format:'esm',bundle:true,
+  entryPoints:['table-entry.tsx'],outfile:'dist/data-table.mjs',format:'esm',bundle:true,
   jsx:'automatic',minify:true,platform:'browser',target:'es2022',legalComments:'eof',
   alias:{'@':fileURLToPath(new URL('vendor/miyuki/',import.meta.url))}
 });
-for(const lib of ['miyuki','vengence','uiverse','skiper','lucian','leibox'])copyFileSync('vendor/'+lib+'/LICENSE','dist/'+lib+'-LICENSE.txt');
+for(const lib of ['miyuki','lucian','shadcn','showcase'])copyFileSync('vendor/'+lib+'/LICENSE','dist/'+lib+'-LICENSE.txt');
 await build({
   entryPoints:['table-ssr.tsx'],outfile:'.cache/table-ssr.mjs',format:'esm',bundle:true,
   packages:'external',jsx:'automatic',minify:true,platform:'node',target:'node22',

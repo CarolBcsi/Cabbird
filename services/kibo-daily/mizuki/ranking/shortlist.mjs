@@ -51,7 +51,7 @@ export function picker(root,{lang,region},signal){
  const status=node('p','text-sm');status.setAttribute('role','status');
  const top=node('div','flex flex-wrap gap-2');
  const sections=[...nav.querySelectorAll('details')].map(el=>{
-   const title=el.querySelector('summary'),caption=title.textContent;
+   const title=el.querySelector('summary [data-family-name]')||el.querySelector('summary'),caption=title.textContent;
    return {el,open:el.open,title,caption};
  });
  const entries=[...nav.querySelectorAll('a[data-comparison],a[data-explanation]')].map(a=>{
@@ -128,7 +128,7 @@ export function favorite(root,{lang,region},signal){
    btn.setAttribute('aria-pressed',String(saved));
    btn.textContent=tr(saved?'取消收藏|取消收藏|お気に入り解除':'收藏本榜|收藏此榜|お気に入りに追加');
  }
- more.querySelector('[data-bookmark]')?.remove();more.prepend(btn);sync();
+ more.querySelector('[data-bookmark]')?.remove();(more.querySelector('.board-context')||more).append(btn);sync();
  return async(binding='',until)=>{
    const epoch=++seq;
    if(!binding){prefs=guest();sync();return;}

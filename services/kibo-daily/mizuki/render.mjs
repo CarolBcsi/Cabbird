@@ -1,6 +1,8 @@
 import {load} from 'cheerio';
 import {localizeShell} from './theme-text.mjs';
 import {dailyParts, mountParts} from './theme-parts.mjs';
+import {tables,skillLevels} from './matrix.mjs';
+import {present,front,newsCard} from './sections.mjs';
 import {charts} from './charts.mjs';
 import {guide} from './guide.mjs';
 import {recipeReference} from './memory-plan.mjs';
@@ -34,10 +36,8 @@ function forms($, root) {
 }
 
 function materials($, root) {
-  root.find('table:not([data-miyuki])').each((_,el)=>{
-    const table=$(el).addClass('du-table du-table-zebra');
-    table.wrap('<div class="not-prose overflow-x-auto max-w-full my-4" tabindex="0"></div>');
-  });
+  skillLevels($,root);
+  tables($,root);
   root.find('details').each((_,node)=>{
     const details=$(node), summary=details.children('summary').first();
     if (!summary.length) return;
@@ -50,7 +50,7 @@ function materials($, root) {
   root.find('img:not([loading])').attr('loading','lazy');
   root.find('img').attr('referrerpolicy','no-referrer').addClass('max-w-full object-contain');
   root.find('.metric img').addClass('w-14 h-14 shrink-0');
-  root.find('.overview,.draw-metrics,.brief,.week-compare,.frequency-guide,.stats-grid')
+  root.find('.overview,.draw-metrics,.brief,.week-compare,.stats-grid')
     .addClass('grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-2 gap-2 not-prose my-4');
   root.find('.metric').addClass('du-stat min-w-0');
   root.find('.metric img').addClass('du-stat-figure');
@@ -108,15 +108,62 @@ function bind($, root) {
   return root;
 }
 
-export function prepareTemplate(html) {
-  // Only the two integration assets are added. The page shell, PageHeader,
+// Use the same Lucian 050 component for every subsequent page of the
+// Mizuki post list. Keep the category, tag and post links keyboard accessible.
+function archivedPosts($) {
+  const list=$('main #post-list-container'),cards=list.children('.card-base');
+  if(!cards.length)return;
+  const feed=$('<div class="journal-feed"></div>');
+  for(const el of cards){
+    const card=$(el),copy=card.children('div').first(),headline=copy.children('a').first();
+    const title=headline.text().trim(),url=headline.attr('href');
+    if(!title||!url?.startsWith('/')||url.startsWith('//'))return;
+    const info=copy.children('div').first(),date=info.children().first().text().trim();
+    const category=info.find('a[href*="category="]').first();
+    const tags=copy.find('a[href*="tag="]');
+    const names=tags.map((_,e)=>$(e).text().replace(/^\s*#\s*/,'').trim()).get();
+    const art=card.find('img').first().attr('src'),facts=[copy.children('.text-75').text().trim()];
+    const story=newsCard($,{url,title,date,art,facts,lang:$('html').attr('lang')||'zh-CN',
+      categories:[category.text().trim()||names[0],...names.slice(0,1)]});
+    const links=category.add(tags);
+    if(links.length){
+      const group=$('<div data-slot="item-actions" class="flex flex-wrap items-center gap-2"></div>');
+      group.append(links.attr('class','du-btn du-btn-xs du-btn-soft no-styling').each((_,link)=>{
+        const a=$(link);
+        a.text(a.text().trim());
+      }));
+      // The tag and category links may share a label but have distinct scopes.
+      story.find('.u050-body').append(group.addClass('mt-2'));
+    }
+    feed.append(story);
+  }
+  list.attr('data-journal','').empty().append(feed);
+}
+
+export function prepareTemplate(html,archive=false) {
+  if(archive&&html.includes('id="post-list-container"')){
+    const doc=load(html);
+    archivedPosts(doc);
+    html=doc.html();
+  }
+  if(html.includes('<table')){
+    // Apply the same shadcn component slots to Markdown posts as daily reports.
+    const doc=load(html);
+    for(const block of doc('main .custom-md:has(table)')){
+      const root=doc(block);
+      root.find('.table-wrapper > table:only-child').each((_,el)=>doc(el).parent().replaceWith(el));
+      tables(doc,root);
+    }
+    html=doc.html();
+  }
+  // Load our integration assets once. The page shell, PageHeader,
   // Markdown, Profile, Navigation, Swup and content rails come from Mizuki.
   return html.replace(/<script\b[^>]*>[^<]*googletagmanager\.com[^<]*<\/script>/gi,'')
     .replace(/<noscript>\s*<iframe[^>]*googletagmanager\.com[^>]*><\/iframe>\s*<\/noscript>/gi,'')
     .replaceAll('https://code.iconify.design/iconify-icon/3-latest/iconify-icon.min.js','/ui/iconify-icon.min.js')
     .replace(/<link[^>]*https:\/\/api\.iconify\.design[^>]*>/g,'')
     .replace('<head>', '<head><script src="/ui/icon-data.js"></script><script defer src="/ui/iconify-icon.min.js"></script>')
-    .replace('</head>', '<link rel="stylesheet" href="/ui/components.css"><script type="module" src="/ui/client.mjs"></script></head>');
+    .replace('</head>', '<link rel="stylesheet" href="/ui/components.css?ux=20"><link rel="stylesheet" href="/ui/lucian-shell.css?ux=20"><script type="module" src="/ui/client.mjs?ux=20"></script></head>');
 }
 
 export function shell(doc, title, path) {
@@ -278,11 +325,12 @@ export function render(html, template, path, calendar, clips, crafting, fitting,
   const rank=JSON.parse(body.attr('data-navigation')||'{}')['/rank'];
   if(group&&rank){
     const name=({'ja-JP':'同じ条件の順位を見る','zh-TW':'查看同類排行'})[$('html').attr('lang')]||'查看同类排行';
-    const link=$('<a class="du-btn du-btn-soft du-btn-sm"></a>').attr('href',reportRankLink(rank,group,query,calendar)).text(name);
+    const link=$('<a class="du-btn du-btn-soft du-btn-sm" data-report-rank></a>').attr('href',reportRankLink(rank,group,query,calendar)).text(name);
     (root.find('.segment').first().length?root.find('.segment').first():root).append(link);
   }
   body.attr('lang',$('html').attr('lang')||'zh-CN').append(bind($,root).html());
   mountParts(out,body,parts);
+  present(out,body,path,$('#post-cover').attr('src'),query?.get?.('book'));
   if(fitting){
     const place=body.find('#entries .atlas-links').first();
     if(place.length)place.after(out('<div id="try-build" class="scroll-mt-28"></div>').attr('data-try-build',JSON.stringify(fitting)));
@@ -320,43 +368,22 @@ export function renderHome(html, template, calendar) {
     bind($,filters);
     list.append(seed.clone().empty().addClass('p-4 mb-4').append(filters.toString()));
   }
+  const digest=out('<div class="journal-feed"></div>');
   $('main .recent-post-item').each((i,e)=>{
-    const src=$(e), post=seed.clone().attr('data-theme-post','');
+    const src=$(e);
     const link=src.find('a.article-title'), title=link.text().trim();
     const url=link.attr('href');
     const date=src.find('time').first().text().trim();
     const categories=src.find('.original').map((_,c)=>$(c).text()).get();
     const art=src.find('img.post_bg').first().attr('src');
-    const [category,region,coverage]=categories;
     const facts=src.find('.article-meta__tags').map((_,tag)=>
       $(tag).clone().find('.tags-punctuation').remove().end().text().trim()).get().filter(Boolean);
-    // The native post owns its cover, metadata and hover effects. Do not
-    // let a cloned seed keep the source article's labels or repeated ids.
-    post.find('a').attr('href',url).removeAttr('aria-label');
-    post.find('a').first().text(title);
-    post.find('a.link-lg').first().text(category||title);
-    post.find('span.text-50').first().text(date);
-    const note=post.find('span.text-50').last();
-    if(coverage)note.text(coverage);
-    else note.parent().remove();
-    const tags=[region,...categories.slice(3)].filter(Boolean);
-    post.find('a span[class*=group-hover]').each((index,tag)=>{
-      if(tags[index]) out(tag).text(tags[index]);
-      else out(tag).parent().remove();
-    });
-    post.find('div.text-75').first().text(facts.join(' · '));
-    post.find('a:has(img)').attr('aria-label',title);
-    post.find('symbol[id]').each((_,el)=>{
-      const original=el.attribs.id;
-      const id=original+'-daily-'+i;
-      out(el).attr('id',id);
-      out(el).parent().find('use').attr('href','#'+id);
-    });
-    if (art) post.find('img').attr({'src':art,'alt':title,'referrerpolicy':'no-referrer'});
-    else post.find('img').remove();
-    post.find('script').remove();
-    list.append(post);
+    if(!title||!url||!url.startsWith('/')||url.startsWith('//'))return;
+    const story=newsCard(out,{url,title,art,date,categories,facts,lang:local||'zh-CN'});
+    if(i===0)story.find('.u050-img img').attr('loading','eager');
+    digest.append(story);
   });
+  if(digest.children().length)list.append(digest);
   const extras=$('main .report-data.extras').first();
   if (extras.length) {
     const tags=$('main .card-tag-cloud').first();
@@ -369,5 +396,6 @@ export function renderHome(html, template, calendar) {
   if (older.length) bind($,older.attr('data-daily','/'));
   if (pagination.length) pagination.replaceWith(older.toString());
   else if (older.length) list.append(older.toString());
+  front(out,list);
   return out.html();
 }

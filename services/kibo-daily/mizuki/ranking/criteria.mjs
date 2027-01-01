@@ -105,7 +105,7 @@ export function state(lang,mode,rows){
  if(mode==='recipe')return t(lang,'固定配方|固定配方|固定レシピ');
  const key=mode==='rule'?3:mode==='private'?1:mode==='inputs'||!rows?.length?2:
    rows.some(r=>!r.limited&&r.n>1)?0:1;
- return t(lang,['可排名|可排名|順位あり','仅供参考|僅供參考|参考のみ','缺少证据|缺少證據|記録不足','按卡池规则判断|依卡池規則判斷|ガチャ仕様による判定'][key]);
+ return t(lang,['可排名|可排名|順位あり','仅供参考|僅供參考|参考のみ','暂无符合条件的记录|暫無符合條件的記錄|該当する記録なし','按卡池规则判断|依卡池規則判斷|ガチャ仕様による判定'][key]);
 }
 // Public descriptions and private receipts use the same rules. A model
 // identifier is never treated as a patch date or an observed event.

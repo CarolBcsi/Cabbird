@@ -125,7 +125,7 @@ async function assets(req,res,folder,path) {
   if (!meta?.isFile()) return false;
   const ext=extname(dest).toLowerCase();
   if (ext==='.html') {
-    html(req,res,prepareTemplate(await readFile(dest,'utf8')).replace(/<template id="daily-components"[^>]*>[\s\S]*?<\/template>/,''),'public, max-age=60');
+    html(req,res,prepareTemplate(await readFile(dest,'utf8'),true).replace(/<template id="daily-components"[^>]*>[\s\S]*?<\/template>/,''),'public, max-age=60');
   } else {
     const headers={'Content-Type':types[ext]||'application/octet-stream','Content-Length':meta.size,
       'X-Content-Type-Options':'nosniff','Cache-Control':path.startsWith('/_astro/')?'public, max-age=31536000, immutable':'public, max-age=600'};

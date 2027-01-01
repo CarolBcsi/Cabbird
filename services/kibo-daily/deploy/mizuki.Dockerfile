@@ -23,10 +23,10 @@ COPY mizuki/.cache/table-ssr.mjs /app/mizuki/.cache/
 COPY deploy/traffic.mjs /app/deploy/
 COPY mizuki/gateway.mjs mizuki/start.mjs mizuki/managed.mjs mizuki/sync-loop.mjs mizuki/catalog.mjs \
      mizuki/refresh-pools.mjs mizuki/pool-members.mjs mizuki/pools.mjs mizuki/calendar-view.mjs mizuki/guide.mjs mizuki/charts.mjs \
-     mizuki/report.mjs mizuki/memory-plan.mjs mizuki/matrix.mjs mizuki/render.mjs mizuki/theme-parts.mjs mizuki/theme-text.mjs mizuki/tool-charts.mjs mizuki/transport.mjs \
+     mizuki/report.mjs mizuki/memory-plan.mjs mizuki/matrix.mjs mizuki/sections.mjs mizuki/render.mjs mizuki/theme-parts.mjs mizuki/theme-text.mjs mizuki/tool-charts.mjs mizuki/transport.mjs \
      mizuki/portraits.py mizuki/labels.py mizuki/rulebook.py mizuki/sync.py mizuki/weekly.py mizuki/press.py /app/mizuki/
-COPY mizuki/vendor/skiper/*.mjs /app/mizuki/vendor/skiper/
 COPY mizuki/ranking/*.mjs mizuki/ranking/*.sql /app/mizuki/ranking/
+COPY mizuki/vendor/lucian/content.mjs /app/mizuki/vendor/lucian/
 COPY mizuki/dist/ /app/mizuki/dist/
 COPY publication/calendar.json /app/mizuki/
 COPY publication/theme/ /app/theme/dist/
@@ -46,7 +46,7 @@ RUN node --input-type=module -e "await import('./mizuki/gateway.mjs');await impo
         if(!(await disk.read(handle)).equals(value))throw Error('archive check'); \
         await disk.remove(handle); await disk.close();" \
     && rmdir /tmp/rank-archive-check \
-    && test -s theme/dist/about/index.html && test -s mizuki/dist/miyuki.mjs
+    && test -s theme/dist/about/index.html && test -s mizuki/dist/data-table.mjs
 EXPOSE 10000
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/usr/local/bin/node", "/app/mizuki/start.mjs"]
