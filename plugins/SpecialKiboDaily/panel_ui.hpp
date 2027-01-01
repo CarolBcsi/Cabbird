@@ -72,6 +72,33 @@ bool DrawPanelPicker(const CabbirdUiServiceV1* ui,Context& c,const CommunityView
                 picker.minPoints=(std::min)(picker.minPoints,54u);
             }
         }
+        if(b.pets && HAS_UI_FIELD(ui,combo)){
+            const auto choose=[&](std::string_view key,std::size_t& active,const std::vector<std::string>& labels){
+                std::vector<CabbirdStringViewV1> entries;
+                for(const auto& item:labels)entries.push_back(StringView(item));
+                line(text(key));
+                if(HAS_UI_FIELD(ui,set_next_item_width))ui->set_next_item_width(ui->user,-1.f);
+                ui->combo(ui->user,StringView("##daily-local-"+std::string(key)),entries.data(),entries.size(),&active);
+                if(active>=entries.size())active=0;
+            };
+            std::vector<std::string> forms{text("pickAll"),text("pickSpecial"),text("petPlain")};
+            for(int i=1;i<=5;++i)forms.push_back(SpecialTypeText(c.text,i));
+            choose("pickForm",picker.form,forms);
+            std::vector<std::string> axes{text("pickAll")};
+            for(auto id:skd_share::Axes)axes.push_back(text("attr"+std::to_string(id)));
+            choose("pickAxis",picker.axis,axes);
+            if(picker.axis){
+                std::vector<std::string> grades{text("pickAll")};
+                for(auto g:skd_share::Letters)grades.emplace_back(g);
+                choose("pickGrade",picker.minGrade,grades);
+            }else{
+                picker.minGrade=0;
+                if(picker.order==4)picker.order=0;
+            }
+            std::vector<std::string> sort{text("pickDefault"),text("pickBySum"),text("pickByLv"),text("pickByName")};
+            if(picker.axis)sort.push_back(text("pickByAxis"));
+            choose("pickSort",picker.order,sort);
+        }
         if(!(picker==skd_rank::Picker{})&&button("pickReset"))picker={};
         if(picker==b.picker)return false;
         change([&](auto& data){
@@ -116,7 +143,7 @@ bool DrawPanelPicker(const CabbirdUiServiceV1* ui,Context& c,const CommunityView
             if(button("savePrivate",true))start(false);
             if(!b.pets && (b.preview->data.value("stable",false) || mayCompare()) && button("savePublic"))start(true);
         } else line(text("disabled"));
-        if(button("cancel"))change([](auto& data){data.confirm=data.remove=data.remember=false;});
+        if(button("cancel"))change([](auto& data){data.confirm=data.remove=data.remember=data.attachPet=false;});
         return true;
     }
     line(text(b.pets?"petInfo":"panelInfo"));
@@ -163,6 +190,7 @@ bool DrawPanelPicker(const CabbirdUiServiceV1* ui,Context& c,const CommunityView
             show(text("traits"),item.at("traits"),b.preview->localTalents);
             for(const auto& grade:item.at("work"))
                 line(LaborName(c.text,grade[0].get<int>())+"  "+grade[1].dump());
+            if(DrawLocalPanelCard(ui,c,b,owner))return true;
             if(known&&view.joined){
                 JournalRow controls(ui);
                 for(int i=0;i<2;++i){
@@ -181,9 +209,14 @@ bool DrawPanelPicker(const CabbirdUiServiceV1* ui,Context& c,const CommunityView
         if(b.petList&&b.matches){
             for(auto i=b.petOffset;i<end;++i){
                 const auto& option=b.petList->at(b.matches->at(i));
-                const auto label=option.species+" · Lv."+std::to_string(option.level)+
+                auto label=option.species+" · Lv."+std::to_string(option.level)+
                     " · "+(option.form?SpecialTypeText(c.text,option.form):text("petPlain"))+" · "+
                     (option.points?std::to_string(option.points)+"/54":text("panelMissing"));
+                if(b.picker.axis && b.picker.axis<=option.grades.size()){
+                    const int g=option.grades[b.picker.axis-1];
+                    label+=" · "+text("attr"+std::to_string(skd_share::Axes[b.picker.axis-1]))+" "+
+                        (g>0&&g<=9?std::string(skd_share::Letters[g-1]):text("panelMissing"));
+                }
                 if(DailyButton(ui,label+"###daily-pick-kibo-"+std::to_string(i),false)){
                     change([&](auto& data){
                         if(data.picker!=b.picker||data.verify||data.preview)return;
@@ -223,21 +256,31 @@ bool DrawPanelPicker(const CabbirdUiServiceV1* ui,Context& c,const CommunityView
     const auto move=[&](std::size_t index){
         change([&](auto& data){
             if(data.actors!=b.actors || !data.actors)return;
-            data.index=index%choices.size();data.stale=false;
+            data.index=index%choices.size();data.stale=data.attachPet=false;
             data.preview.reset();data.checking.reset();data.error=false;data.request=0;
         });
     };
     if(choices.size()>1) {
+        if(HAS_UI_FIELD(ui,combo)){
+            std::vector<std::string> options;
+            std::vector<CabbirdStringViewV1> labels;
+            for(int hero:choices)options.push_back(b.actors->at(hero)+" · Lv."+std::to_string(levelOf(hero)));
+            for(const auto& name:options)labels.push_back(StringView(name));
+            auto next=b.index;
+            if(HAS_UI_FIELD(ui,set_next_item_width))ui->set_next_item_width(ui->user,-1.f);
+            ui->combo(ui->user,StringView("##daily-select-hero"),labels.data(),labels.size(),&next);
+            if(next!=b.index&&next<choices.size()){move(next);return true;}
+        }
         JournalRow nav(ui);
         nav.Next(text("previousActor"),true);
-        if(button("previousActor"))move(b.index+choices.size()-1);
+        if(button("previousActor")){move(b.index+choices.size()-1);return true;}
         nav.Next(text("nextActor"),false);
-        if(button("nextActor"))move(b.index+1);
+        if(button("nextActor")){move(b.index+1);return true;}
     }
     const auto preview=[&](bool includeBattle){
         change([&](auto& data){
             if(data.actors!=b.actors || data.index!=b.index)return;
-            data.request=it->first;data.settlement=includeBattle;data.error=data.stale=false;
+            data.request=it->first;data.settlement=includeBattle;data.error=data.stale=data.attachPet=false;
             data.retries=0;data.preview.reset();data.checking.reset();
         });
     };
@@ -272,7 +315,7 @@ bool DrawPanelPicker(const CabbirdUiServiceV1* ui,Context& c,const CommunityView
         if(button(b.attachPet?"boundYes":"boundNo"))change([&](auto& data){
             if(data.preview==b.preview&&!data.verify)data.attachPet=!data.attachPet;
         });
-        if(b.attachPet){
+        {
             const auto& partner=payload.at("companion");
             const auto form=partner.at("form").get<unsigned>();
             line("Lv."+partner.at("level").dump()+" · "+(form?SpecialTypeText(c.text,form):text("petPlain")));
@@ -299,6 +342,7 @@ bool DrawPanelPicker(const CabbirdUiServiceV1* ui,Context& c,const CommunityView
         const int id=s.at(0).get<int>();
         print("attr"+std::to_string(id),RankValue(s.at(1).get<double>()/(id==6?1.:10000.),PercentStat(id)));
     }
+    if(DrawLocalPanelCard(ui,c,b,owner))return true;
     if(known && view.joined) {
         JournalRow row(ui);
         for(int i=0;i<2;++i) {

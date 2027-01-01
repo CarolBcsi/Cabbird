@@ -1,3 +1,4 @@
+import {unpackClaims} from './history.mjs';
 import {matched as visibleWork} from './showcase.mjs';
 import {coreStats,matchingTraits,suitability,permittedForms} from './affinity.mjs';
 import {revision} from './measure.mjs';
@@ -92,13 +93,62 @@ export async function saveCompanion(db,owner,body,rules){
     WHERE v.snapshot IS DISTINCT FROM excluded.snapshot`,[owner,slot,p]);
 }
 
+// Packed rows are resolved for this profile only. Stream one month at a
+// time, newest first, in the same repeatable-read snapshot as the hot path.
+// Retain only the requested page, counters and optional factor histogram.
+async function storedCompanions(db,owner,id,offset) {
+  if(!(await db.query(`SELECT FROM kibo_rank.claims WHERE owner=$1 AND channel=0 AND fresh
+    AND facts ? 'bundle' LIMIT 1`,[owner])).rowCount)return null;
+  const species=new Map(),hist=new Map(),entries=[];
+  const stages={days:0,measured:0,seen:0,recovered:0,caught:null};
+  let before='infinity',skip=offset;
+  for(;;){
+    const {rows}=await db.query(`SELECT game_day::text AS day,channel,facts FROM kibo_rank.claims
+      WHERE owner=$1 AND channel=0 AND fresh AND game_day<$2::date ORDER BY game_day DESC LIMIT 31`,[owner,before]);
+    for(const {day,facts} of await unpackClaims(db,rows,owner)){
+      stages.days++;
+      if('sightings' in facts)stages.measured++;
+      stages.seen+=Number(facts.sightings?.[id]||0);
+      stages.recovered+=Number(facts.recovered?.[id]||0);
+      for(const pet of facts.pets||[]){
+        const key=Number(pet.species);
+        if(!id){
+          const row=species.get(key)||{id:key,total:0,observed:0};
+          row.total+=Number(pet.n);
+          row.observed+=pet.joint?.length||0;
+          species.set(key,row);
+        }else if(id===key){
+          if(pet.from===5)stages.caught=(stages.caught||0)+pet.n;
+          for(const sample of pet.joint||[]){
+            if(!offset&&sample.genes?.length)
+              for(const gene of [0,...sample.genes])hist.set(gene,(hist.get(gene)||0)+1);
+            if(skip){--skip;continue;}
+            if(entries.length<25)entries.push({day,origin:pet.from,form:pet.form,egg:pet.egg??null,affix:pet.affix??null,sample});
+          }
+        }
+      }
+    }
+    if(rows.length<31)break;
+    before=rows.at(-1).day;
+  }
+  if(id){
+    const {rows:[{cards}]}=await db.query(`SELECT count(*)::int AS cards FROM kibo_rank.showcase s
+      WHERE s.owner=$1 AND s.rule=$3 AND expiry>now() AND snapshot#>>'{item,summary,species}'=$2 AND ${visibleWork}`,
+      [owner,String(id),revision]);
+    stages.cards=cards;
+  }
+  return {species:[...species.values()].sort((a,b)=>b.observed-a.observed||a.id-b.id),entries,stages,
+    counts:[...hist].map(([id,n])=>({id,n}))};
+}
+
 export async function companions(db,owner,region,rules,query){
   shape(query,['form','id','offset']);
   const {id=0,offset=0}=query;
   check(integer(id,0)&&integer(offset,0,1000000)&&offset%24===0&&(id||!offset));
   const saved=(await db.query('SELECT slot,snapshot FROM kibo_rank.companion_views WHERE owner=$1 ORDER BY slot',[owner])).rows;
+  const packed=await storedCompanions(db,owner,id,offset);
   if(!id){
-    const {rows}=await db.query(indexSql,[owner]);
+    const rows=packed?.species??(await db.query(indexSql,[owner])).rows;
     for(const {snapshot:{species}} of saved){
       let item=rows.find(row=>row.id===species);
       if(!item){item={id:species,total:0,observed:0};rows.push(item);}
@@ -110,7 +160,7 @@ export async function companions(db,owner,region,rules,query){
     ...acquisition({day:p.day,origin:0,form:p.form,egg:0,affix:-1,sample:p},id,rules),
     current:true,slot,level:p.level,patch:p.patch,stock:p.stock,
   }));
-  const {rows}=await db.query(selectSql,[owner,String(id),offset]);
+  const rows=packed?.entries??(await db.query(selectSql,[owner,String(id),offset])).rows;
   const items=rows.slice(0,24).map(r=>acquisition(r,id,rules));
   const projection=[],groups=new Map();
   for(const [idx,v] of items.entries()){
@@ -176,7 +226,7 @@ export async function companions(db,owner,region,rules,query){
       }
     }
   }
-  const counts=!offset&&items.length?(await db.query(frequencies,[owner,String(id)])).rows:[];
+  const counts=!offset&&items.length?packed?.counts??(await db.query(frequencies,[owner,String(id)])).rows:[];
   const partners=Object.entries(rules.heroes||{}).filter(([,v])=>v.partners?.includes(id)).map(([k])=>Number(k));
   const profile=rules.pets?.[id],matched=new Set([...items,...current].flatMap(r=>[...r.genes,...r.traits]));
   const notes={};
@@ -185,7 +235,7 @@ export async function companions(db,owner,region,rules,query){
   for(const key of alternate)notes[key]=rules.notes[key];
   const rainbow=[...matched].filter(key=>rules.factors?.[key]?.[0]===6);
   const guidance={notes,alternate,rainbow,innate:profile?.innate||[],careers:profile?.careers||[]};
-  const stages=(await db.query(`WITH days AS (
+  const stages=packed?.stages??(await db.query(`WITH days AS (
     SELECT game_day,facts FROM kibo_rank.claims
     WHERE owner=$1 AND channel=0 AND fresh
   ) SELECT count(*)::int AS days, count(facts->'sightings')::int AS measured,

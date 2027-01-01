@@ -16,9 +16,11 @@ import {nativeDisplay} from './ranking/native-display.mjs';
 import {openingCache} from './ranking/openings.mjs';
 import {livePolicy,telemetry,headroom} from './ranking/controls.mjs';
 import {Rankings} from './ranking/service.mjs';
-import {database} from './ranking/database.mjs';
+import {database,transaction} from './ranking/database.mjs';
+import {maintainHistory,closeHistory} from './ranking/history.mjs';
 import {api} from './ranking/http.mjs';
 import {publicCalendar,regions} from './pools.mjs';
+import {withSeedTargets} from './pool-members.mjs';
 import {pageBudget} from '../deploy/traffic.mjs';
 import {clientPeer,wireAdvisories,fromRelay} from './transport.mjs';
 import {prepareTemplate, render, renderHome} from './render.mjs';
@@ -220,6 +222,8 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
   const localArt=raw=>raw.replace(/(\bsrc=")(https:\/\/[^"\s]+)"/g,(whole,before,url)=>Object.hasOwn(art,url)?before+art[url]+'"':whole);
   const [standard,home]=await Promise.all(['about/index.html','index.html'].map(file=>readFile(resolve(path,file),'utf8').then(prepareTemplate)));
   if (!standard.includes('蓝源日报') || !home.includes('post-list-container')) throw new Error('Check the Mizuki build');
+  const policy=livePolicy(syncDir),metrics=telemetry();
+  const seed=syncDir?await readFile(new URL('calendar.json',import.meta.url),'utf8').then(JSON.parse).catch(()=>null):null;
   let cached,readAfter=0;
   async function calendar(region) {
     if (!calendarFile||!regions.includes(region)) return;
@@ -232,12 +236,13 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
         const stamp=Date.parse(next.checkedAt),known=Date.parse(cached?.checkedAt);
         if(cached&&(Number.isFinite(known)&&!(stamp>=known)||stamp>now+60000))
           throw Error('Calendar revision outside publication window');
-        cached=next;
+        cached=withSeedTargets(next,seed,now,(await policy()).sources);
       } catch {readAfter=now+30000;}
     }
     if (!cached) return;
     const stale=!cached.checkedAt || now-Date.parse(cached.checkedAt)>86400000 ||
-      cached.errors?.some(s=>s.toLowerCase().startsWith(region)||region==='cn'&&s.startsWith('post-')||region==='global'&&/^(tw|kr)Tools$/.test(s));
+      cached.errors?.some(s=>s.toLowerCase().startsWith(region)||region==='cn'&&s.startsWith('post-')||
+        (region==='global'?/^(tw|kr)Tools$/:/^(cn|jp)Roster$/).test(s));
     const lastClosed=lastCivil(region,now);
     return {...publicCalendar(cached,region,now),stale,checked:cached.checkedAt,lastClosed};
   }
@@ -253,7 +258,6 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
     if(!builtNames.has(lang))builtNames.set(lang,readFile(resolve(path,'game/names-'+lang+'.json'),'utf8').then(JSON.parse).catch(()=>({})));
     return builtNames.get(lang);
   };
-  const policy=livePolicy(syncDir),metrics=telemetry();
   const normalize=rankConfig?normalizer(rankConfig.binary):null;
   const rankings=rules=>rankConfig?new Rankings(rankConfig.pool,normalize,
     async()=>{await calendar('jp');return cached;},rules):null;
@@ -389,12 +393,24 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
   if(rank&&!readOnly){
     // The queue is durable. Recompute a bounded number of obsolete snapshots
     // on start, after a schedule correction, at rollover or after a revision.
-    let iterations=0;
+    let iterations=0,working=false;
     const tick=async()=>{
+      if(working)return;
+      working=true;
+      const turn=iterations++;
       try{
-        if(await rank.maintain(8,(await policy()).off('cold')||await lowSpace()))ranking.invalidate();
-        if(++iterations%5===0)await metrics.report(rank.pool,cached);
-      }catch(e){console.warn('ranking upkeep deferred',e.code||e.name);}
+        let archive=false;
+        try{
+          const pauseCold=(await policy()).off('cold');
+          if(await rank.maintain(8,pauseCold||await lowSpace()))ranking.invalidate();
+          archive=!pauseCold;
+        }catch(e){console.warn('ranking upkeep deferred',e.code||e.name);}
+        // Failed writes and full disks must never disable the next cleanup.
+        try{await maintainHistory(rank.pool,transaction,turn%10===0,archive);}
+        catch(e){console.warn('history upkeep deferred',e.code||e.name);}
+        if(turn%5===4)await metrics.report(rank.pool,cached);
+      }catch(e){console.warn('ranking metrics deferred',e.code||e.name);}
+      finally{working=false;}
     };
     const timer=setInterval(tick,60000);
     timer.unref();
@@ -423,7 +439,7 @@ if (process.argv[1]===fileURLToPath(import.meta.url)) {
   for(const sig of ['SIGINT','SIGTERM']) process.once(sig,()=>{
     stopSync?.();
     server.disconnectAdvisories();
-    server.close(()=>rankConfig?.pool.end());
+    server.close(async()=>{if(rankConfig){await rankConfig.pool.end();await closeHistory(rankConfig.pool);}});
     setTimeout(()=>server.closeAllConnections(),10000).unref();
   });
   server.listen(Number(process.env.MIZUKI_PORT||4370), bind,()=>console.log('Mizuki',server.address()));

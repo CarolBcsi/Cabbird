@@ -78,7 +78,20 @@ END $$;
 CREATE OR REPLACE TRIGGER grade_updates AFTER DELETE OR INSERT OR UPDATE OF candidates,rule ON kibo_rank.grade_sets
 FOR EACH ROW EXECUTE FUNCTION kibo_rank.queue_grades();
 CREATE OR REPLACE VIEW kibo_rank.visible AS
-  SELECT region,owner,code,cohort,rule,score,summary FROM kibo_rank.results
+  SELECT region,owner,code,cohort,rule,score,
+      CASE WHEN code='B01' THEN summary-'counts' ELSE summary END AS summary FROM kibo_rank.results
+  UNION ALL
+  SELECT t.region,t.owner,f.code,
+    CASE WHEN f.idx=0 THEN t.cohort||'/'||(t.summary->>'n') ELSE t.cohort END,
+    t.rule,v.amount::numeric(20,9),
+    jsonb_build_object('order','high','value',v.amount,'day',t.summary->>'day','n',t.summary->'n') ||
+    CASE WHEN f.idx=0 THEN jsonb_build_object('types',v.amount)
+       ELSE jsonb_build_object('amount',v.amount,'form',f.idx,
+           'share',v.amount::float8/nullif((t.summary->>'n')::float8,0)) END
+  FROM kibo_rank.results t
+  CROSS JOIN (VALUES ('B08',0),('B03',1),('B05',2),('B06',3),('B04',4),('B07',5)) AS f(code,idx)
+  CROSS JOIN LATERAL (SELECT (t.summary->'counts'->>f.idx)::integer AS amount) v
+  WHERE t.code='B01' AND t.summary ? 'counts'
   UNION ALL
   SELECT region,owner,code,cohort,rule,score,summary FROM kibo_rank.comparisons AS c
   WHERE NOT EXISTS (SELECT 1 FROM kibo_rank.recalculate AS r WHERE r.region=c.region AND r.d=c.d)
@@ -91,7 +104,12 @@ CREATE OR REPLACE FUNCTION kibo_rank.queue_peers() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE affected record;
 BEGIN
-  IF TG_OP='UPDATE' AND NEW.fresh=OLD.fresh AND NEW.revision=OLD.revision AND NEW.facts=OLD.facts THEN RETURN NULL; END IF;
+  IF TG_OP='UPDATE' AND NEW.fresh=OLD.fresh AND NEW.revision=OLD.revision THEN
+    IF (NEW.packed AND NOT OLD.packed) OR NEW.facts=OLD.facts OR
+      (OLD.packed AND NOT NEW.packed AND OLD.facts ? 'bundle'
+       AND OLD.facts->>'proof'=encode(sha256(convert_to(NEW.facts::text,'UTF8')),'hex'))
+      THEN RETURN NULL; END IF;
+  END IF;
   IF TG_OP='DELETE' THEN affected=OLD; ELSE affected=NEW; END IF;
   IF TG_OP='UPDATE' AND NOT NEW.fresh THEN
     UPDATE kibo_rank.members SET dirty_channels=dirty_channels | (1 << NEW.channel::integer) WHERE owner=NEW.owner;
@@ -143,6 +161,11 @@ CREATE OR REPLACE FUNCTION kibo_rank.mark_edition() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 DECLARE area text; flag text; prior text; scored boolean;
 BEGIN
+  IF TG_TABLE_NAME='claims' AND TG_OP='UPDATE' THEN
+    IF NEW.packed AND NOT OLD.packed AND NEW.fresh=OLD.fresh AND NEW.revision=OLD.revision THEN RETURN NULL; END IF;
+  END IF;
+  IF current_setting('kibo_rank.restore',true)='checked' AND TG_TABLE_NAME IN ('claims','results')
+    THEN RETURN NULL; END IF;
   area := CASE WHEN TG_OP='DELETE' THEN OLD.region ELSE NEW.region END;
   flag := 'kibo_rank.published_' || area;
   prior := current_setting(flag,true);

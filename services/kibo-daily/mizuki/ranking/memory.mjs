@@ -51,6 +51,44 @@ export function memoryYield(parts) {
     ...(read===products&&products?{productRate:high/products,...(verified?{hitBoxes:high,boxRate:high/boxes}:{})}:{})};
 }
 
+// A target was chosen before the day began. Fragments are in civil order,
+// but entries inside one fragment are counts, never a sequence of pulls.
+// Carry the open run across fragments only within this day and box type.
+function targetHistory(parts,id){
+  let first=null,longest=null,tail=[0,0],before=0;
+  for(const {n,rewards,batches:b} of parts){
+    const hits=total(rewards.filter(r=>r[1]===id).map(r=>r[5]));
+    if(!hits){
+      tail=tail.map(v=>v+n);
+      before+=n;
+      continue;
+    }
+    const misses=n-hits;
+    let lo=1,hi=misses+1,end=[0,misses],gap=[0,misses];
+    if(b&&b.lo>0&&rewards.every(r=>r[2]>0)){
+      // Reuse the high-rarity positions only for an identical set of
+      // outcomes. A different rare item must not count as the target.
+      if(rewards.every(r=>(r[1]===id)===(r[2]===4))){
+        lo=b.lo;hi=b.hi;
+        if(b.gap>=0&&b.tail>=0){
+          end=[b.tail,b.tail];gap=[b.gap,b.gap];
+        }else{
+          end=hits===1?[n-hi,n-lo]:[0,misses-lo+1];
+          gap=[lo-1,misses-end[0]];
+        }
+      }else if(rewards.every(r=>r[1]!==id||r[2]===4)){
+        lo=b.lo;
+        end=[b.tail>0?b.tail:0,misses-lo+1];
+        hi-=end[0];gap=[lo-1,misses-end[0]];
+      }
+    }
+    if(!first)first=[before+lo,before+hi];
+    longest=[lo,hi].map((v,i)=>Math.max(longest?.[i]??0,tail[i]+v-1,gap[i]));
+    tail=end;before+=n;
+  }
+  return {first,longest,tail};
+}
+
 // Start at the first observed box of the local calendar day. The first
 // four hours may come from the preceding game day. Sum fragments once.
 export function memoryScores(entries,scored,overview,lastClosed,rules={}) {
@@ -93,7 +131,7 @@ export function memoryScores(entries,scored,overview,lastClosed,rules={}) {
     const target=rules.target?.('D',day,pool);
     if(target){
       const hits=total(items.filter(r=>r[1]===target).map(r=>r[5]));
-      personal.target={id:target,hits};
+      personal.target={id:target,hits,...targetHistory(same,target)};
       scored.push(rateResult('D02',[...scope,target],hits,n,{...details,target}));
     }
     if(!same.every(s=>s.batches)||read!==n)continue;

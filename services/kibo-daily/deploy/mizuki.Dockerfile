@@ -40,6 +40,12 @@ ENV NODE_ENV=production MIZUKI_MANAGED=1 MIZUKI_PREVIEW=1 MIZUKI_TRUST_PROXY_HOP
 USER 65532:65532
 WORKDIR /app
 RUN node --input-type=module -e "await import('./mizuki/gateway.mjs');await import('./mizuki/managed.mjs');await import('./mizuki/refresh-pools.mjs')" \
+    && node --input-type=module -e "import {openArchive} from './mizuki/ranking/archive-store.mjs'; \
+        const disk=await openArchive('/tmp/rank-archive-check'); \
+        const value=Buffer.from('archive smoke check'); const handle=await disk.put(value); \
+        if(!(await disk.read(handle)).equals(value))throw Error('archive check'); \
+        await disk.remove(handle); await disk.close();" \
+    && rmdir /tmp/rank-archive-check \
     && test -s theme/dist/about/index.html && test -s mizuki/dist/miyuki.mjs
 EXPOSE 10000
 STOPSIGNAL SIGTERM

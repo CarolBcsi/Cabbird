@@ -55,6 +55,7 @@ std::string RankGlyphs(std::string name) {
     return name;
 }
 
+#include "panel_card.hpp"
 #include "panel_ui.hpp"
 
 // Labels arrive with the result page. They are never followed as a link or

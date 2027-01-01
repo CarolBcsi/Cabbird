@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {lastCivil} from './dates.mjs';
+import {attachHistory,unpackClaims} from './history.mjs';
 import pg from 'pg';
 import {readFile} from 'node:fs/promises';
 import {check} from './receipts.mjs';
@@ -38,6 +39,7 @@ export async function database(env=process.env) {
       await db.query(derived);
     });
   }catch(e){await pool.end();throw e;}
+  await attachHistory(pool,env);
   return pool;
 }
 // Retry only a transaction that PostgreSQL explicitly aborted. A connection
@@ -79,14 +81,16 @@ export async function putClaims(db,owner,region,claims) {
   ), replay AS (
     SELECT count(*) FROM input s JOIN kibo_rank.claims c
       ON (c.owner,c.game_day,c.channel)=($1,s.d,s.channel)
-      AND c.fresh AND (c.region,c.stamp,c.revision,c.facts)=($2,s.stamp,s.revision,s.facts)
+      AND c.fresh AND (c.region,c.stamp,c.revision)=($2,s.stamp,s.revision)
+      AND (c.facts=s.facts OR (c.facts ? 'bundle' AND c.facts->>'proof'=encode(sha256(convert_to(s.facts::text,'UTF8')),'hex')))
   ), changed AS (
     INSERT INTO kibo_rank.claims AS prior(owner,region,game_day,channel,stamp,revision,facts)
     SELECT $1,$2,d,channel,stamp,revision,facts FROM input ORDER BY d,channel
     ON CONFLICT(owner,game_day,channel) DO UPDATE
-      SET revision=excluded.revision,facts=excluded.facts,fresh=true
+      SET revision=excluded.revision,facts=excluded.facts,fresh=true,packed=false
       WHERE excluded.stamp=prior.stamp AND (excluded.revision>prior.revision OR
-        (NOT prior.fresh AND excluded.revision=prior.revision AND excluded.facts=prior.facts))
+        (NOT prior.fresh AND excluded.revision=prior.revision AND (excluded.facts=prior.facts OR
+          (prior.facts ? 'bundle' AND prior.facts->>'proof'=encode(sha256(convert_to(excluded.facts::text,'UTF8')),'hex')))))
     RETURNING channel
   ) SELECT ((SELECT count FROM replay)+count(*))::int AS accepted,
     array_agg(DISTINCT channel) AS channels FROM changed`,
@@ -95,12 +99,49 @@ export async function putClaims(db,owner,region,claims) {
   return r.channels||[];
 }
 export async function readClaims(db,owner,channels=null) {
-  return (await db.query("SELECT game_day::text AS day,channel,facts FROM kibo_rank.claims "+
-    "WHERE owner=$1 AND fresh AND ($2::smallint[] IS NULL OR channel=ANY($2)) ORDER BY game_day,channel",[owner,channels])).rows;
+  return unpackClaims(db,(await db.query("SELECT game_day::text AS day,channel,facts FROM kibo_rank.claims "+
+    "WHERE owner=$1 AND fresh AND ($2::smallint[] IS NULL OR channel=ANY($2)) ORDER BY game_day,channel",[owner,channels])).rows,owner);
 }
+// Seven catch boards share one denominator, date, owner, revision and
+// publication. Store only their counters. Species rows and any future
+// noncanonical projection stay independent. The visible view expands the
+// same seven logical results for all existing readers.
+const formCodes=['B03','B05','B06','B04','B07'];
+export function foldDays(rows){
+  const groups=new Map();
+  for(const r of rows){
+    if(!['B01','B08',...formCodes].includes(r.code))continue;
+    const s=r.summary,d=s.day;
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(d)||r.cohort!==(r.code==='B08'?d+'/'+s.n:d))continue;
+    const list=groups.get(d)||[];
+    list.push(r);groups.set(d,list);
+  }
+  const skip=new Set(),replace=new Map();
+  for(const list of groups.values()){
+    if(list.length!==7)continue;
+    const by=Object.fromEntries(list.map(r=>[r.code,r]));
+    const first=by.B01,last=by.B08;
+    if(!first||!last||!formCodes.every(k=>by[k]))continue;
+    const {n,rare}=first.summary,types=last.summary.types;
+    if(!Number.isSafeInteger(n)||n<1||n>1e9||!Number.isInteger(types)||types<0||types>rare||
+      !Number.isInteger(rare)||rare<0||rare>n||list.some(r=>r.rule!==first.rule||r.summary.n!==n||
+        r.summary.order!=='high'||r.summary.value!==Number(r.score)))continue;
+    const forms=formCodes.map(k=>by[k].summary.amount);
+    if(forms.some((v,i)=>{
+      const s=by[formCodes[i]].summary;
+      return !Number.isInteger(v)||v<0||v>n||v!==s.value||s.form!==i+1||s.share!==v/n||
+        Object.keys(s).length!==7;
+    })||rare!==forms.reduce((a,b)=>a+b,0)||first.summary.value!==rare||types!==last.summary.value||
+       Object.keys(first.summary).length!==5||Object.keys(last.summary).length!==5)continue;
+    replace.set(first,{...first,summary:{...first.summary,counts:[types,...forms]}});
+    for(const row of list)if(row!==first)skip.add(row);
+  }
+  return rows.filter(r=>!skip.has(r)).map(r=>replace.get(r)||r);
+}
+
 export async function writeScores(db,owner,region,scored,groups=null) {
   check(scored.length<=20000,413,'size');
-  const rows=scored.map(({code,cohort,rule,score,summary})=>({code,cohort,rule,score,summary}));
+  const rows=foldDays(scored.map(({code,cohort,rule,score,summary})=>({code,cohort,rule,score,summary})));
   // Include vanished candidates in the same transaction as their replacements.
   // Grades and community calculations have independent, versioned queues.
   await db.query(`WITH fresh AS MATERIALIZED (

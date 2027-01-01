@@ -1,4 +1,5 @@
 import {transaction} from './database.mjs';
+import {unpackClaims} from './history.mjs';
 import {hash} from './receipts.mjs';
 import {peerBoards} from './peers.mjs';
 import {revision} from './measure.mjs';
@@ -8,13 +9,14 @@ export {lastCivil} from './dates.mjs';
 
 export function projection(region,calendar,rules) {
   const approved=new Set(calendar?.curve?.approved||[]);
-  const meta=calendar?.events?.filter(e=>e.region===region).map(e=>[e.version,e.conflict,approved.has(e.version)]).sort();
+  const meta=calendar?.events?.filter(e=>e.region===region).map(e=>[e.version,e.conflict,approved.has(e.version),
+    e.targets?.high,e.targets?.group,e.guaranteed]).sort();
   const civil=lastCivil(region);
   // Keep the four input families separate. Midnight can settle a draw
   // and an opening but it cannot change a pet's original qualifications.
   const ref=rules.versions||{};
-  return [ref.pet||rules.revision,[meta,calendar?.curve?.version,civil],
-    [ref.memory||rules.revision,civil],ref.hero||rules.revision].map((data,index)=>
+  return [[ref.pet||rules.revision,'catch-counts-1'],[meta,calendar?.curve?.version,civil],
+    [ref.memory||rules.revision,civil],[ref.hero||rules.revision,'partner-choice-1']].map((data,index)=>
     hash(JSON.stringify(['receipt-details-3',revision,region,index,data])).toString('hex').slice(0,16)).join('.');
 }
 
@@ -44,9 +46,10 @@ export async function recalculate(pool,region,rules,budget=1,recentOnly=false) {
         return line;
       };
       const data=await db.query(
-        "SELECT encode(owner,'hex') AS key,channel,facts FROM kibo_rank.claims "+
+        "SELECT encode(owner,'hex') AS key,owner,game_day::text AS day,channel,facts FROM kibo_rank.claims "+
         "WHERE region=$1 AND fresh AND ((game_day=$2::date AND channel=0) OR "+
         "(channel=2 AND game_day BETWEEN $2::date-1 AND $2::date))",[region,day]);
+      await unpackClaims(db,data.rows);
       for(const {key,channel,facts} of data.rows) {
         if(channel===0)get(key).pets=facts.pets;
         else for(const part of facts.rewards)if(part.day===day)get(key).memory.push(part);

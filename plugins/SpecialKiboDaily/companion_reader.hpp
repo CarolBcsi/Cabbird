@@ -67,7 +67,7 @@ inline void ConfirmSelection(Context& c,skd_rank::Builds& b,
     if(!RequestRank(c,RankCommand::SavePanel))b.confirm=b.remember=false;
 }
 
-inline int LocalPoints(Runtime& r,Object* pet) noexcept {
+inline int LocalPoints(Runtime& r,Object* pet,std::array<int,6>& grades) noexcept {
     try{
         AxisReadings axes;
         auto* list=r.Ref(pet,"comprehension","System.Collections.Generic.List<Protocal.Cs.Comprehension>");
@@ -75,7 +75,8 @@ inline int LocalPoints(Runtime& r,Object* pet) noexcept {
             axes.Add(r.PropertyValue<std::uint32_t>(item,"attrId"),r.PropertyValue<std::uint32_t>(item,"level"),0);
         if(!axes.current.Complete())return 0;
         int points{};
-        for(const int grade:axes.current.levels)points+=grade;
+        std::copy(axes.current.levels.begin(),axes.current.levels.end(),grades.begin());
+        for(const int grade:grades)points+=grade;
         return points;
     }catch(...){return 0;}
 }
@@ -139,7 +140,9 @@ inline void IndexPets(Context& c,Runtime& r,Object* mine,const std::string& key,
                 if(id<=0||level<=0)continue;
                 auto& name=scan->labels[id];
                 if(name.empty())name=PetName(r,id);
-                scan->rows.push_back({item.guid,name,level,item.special,id,LocalPoints(r,item.pet)});
+                std::array<int,6> grades{};
+                const int points=LocalPoints(r,item.pet,grades);
+                scan->rows.push_back({item.guid,name,level,item.special,id,points,grades});
             }catch(...){}
         }
         Object* again{};

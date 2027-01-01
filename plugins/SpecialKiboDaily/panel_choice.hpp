@@ -18,10 +18,12 @@ struct PetOption {
     unsigned form{};
     int id{};
     int points{}; // Six ranks, F=1 through SSS=9. Zero means unread.
+    std::array<int,6> grades{};
 };
 struct Picker {
     std::array<char,128> query{};
     std::uint32_t minLevel{},minPoints{};
+    std::size_t form{},axis{},minGrade{},order{};
     bool operator==(const Picker&) const = default;
     bool Accept(std::string_view name,int id,int level,int points=0) const {
         if(level<static_cast<int>(minLevel)||points<static_cast<int>(minPoints))return false;
@@ -40,8 +42,23 @@ inline std::vector<std::size_t> FilterPets(const std::vector<PetOption>& rows,co
     list.reserve(rows.size());
     for(std::size_t i=0;i<rows.size();++i){
         const auto& row=rows[i];
+        // 0=any, 1=special, 2=normal, 3..7=the five specific forms.
+        if((filter.form==1 && (row.form==0||row.form>5)) ||
+           (filter.form>=2 && (filter.form>7||row.form!=filter.form-2)))continue;
+        if(filter.axis && (filter.axis>row.grades.size() ||
+           row.grades[filter.axis-1]<static_cast<int>(filter.minGrade)))continue;
         if(filter.Accept(row.species,row.id,row.level,row.points))list.push_back(i);
     }
+    if(filter.order)std::stable_sort(list.begin(),list.end(),[&](auto a,auto b){
+        const auto& x=rows[a];const auto& y=rows[b];
+        if(filter.order==1 && x.points!=y.points)return x.points>y.points;
+        if(filter.order==2 && x.level!=y.level)return x.level>y.level;
+        if(filter.order==3 && x.species!=y.species)return x.species<y.species;
+        if(filter.order==4 && filter.axis && filter.axis<=x.grades.size() &&
+           x.grades[filter.axis-1]!=y.grades[filter.axis-1])
+            return x.grades[filter.axis-1]>y.grades[filter.axis-1];
+        return false;
+    });
     return list;
 }
 struct RosterIndex {

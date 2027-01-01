@@ -274,6 +274,7 @@ inline void Poll(Context& c,Runtime& r,Object* mine,const std::string& key,
         b.error=true;
     } else {
         b.preview=view;b.error=!view;
+        b.attachPet=false; // opt in again for every new preview
         b.expires=GetTickCount64()+300000;
     }
     b.request=0;b.checking.reset();b.retries=0;

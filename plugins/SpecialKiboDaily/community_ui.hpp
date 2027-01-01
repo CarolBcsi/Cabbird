@@ -391,7 +391,18 @@ void DrawCommunity(const CabbirdUiServiceV1* ui, Context& c) {
         line(c.text.Text("share.login", "Log in and let the inventory load before sharing."));
         return;
     }
-    if constexpr (skd_share::Configured) if (!view.showRanks && DrawRanks(ui,c,view)) return;
+    if constexpr (skd_share::Configured) {
+        if (!view.showRanks && DrawRanks(ui,c,view)) return;
+    } else {
+        std::string owner;
+        {
+            std::scoped_lock lock(c.mutex);
+            if(!SessionReady(c)||c.shareEpoch!=view.epoch)return;
+            owner=PlayerKey(c,c.account);
+            if(c.ranks.owner!=owner){c.ranks.Reset();c.ranks.owner=owner;}
+        }
+        if(DrawPanelPicker(ui,c,view,owner,false,false,RankMessage::Idle))return;
+    }
     if (view.localOnly) DrawMissingJournal(ui, c);
     if (view.damaged) {
         line(c.text.Text("share.damaged", "Sharing paused. The saved summary could not be read. Your journal is intact."));

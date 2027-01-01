@@ -47,6 +47,8 @@ function equipment(data,p,shared) {
   const tr=s=>t(data.lang,s);
   const list=node('ul','du-list not-prose min-w-0');
   for(const key of ['gear0','soul','gear1','gear2','gear3','gear4','pet']){
+    // The optional export renders the partner in its own section only.
+    if(key==='pet'&&(shared||!linked(p)))continue;
     const obj=datum(p,key),id=Array.isArray(obj)?obj[0]:obj;
     const part=node('li','du-list-row items-center px-0 py-2');
     const avatar=node('div','du-avatar');
@@ -134,7 +136,8 @@ function recommendations(data,p,guide) {
   return details;
 }
 
-const linked=p=>p?.pet&&p.companion?.species===p.pet?p.companion:null;
+const linked=p=>p?.pet&&p.companion?.species===p.pet&&p.companion.patch===p.patch?p.companion:null;
+const fittingSource=p=>p&&!linked(p)?{...p,pet:null}:p;
 
 function partnerDetails(frame,data,pet,shared) {
   const {lang}=data,tr=s=>t(lang,s);
@@ -258,14 +261,14 @@ function loadout(data,row,shared=false,includePartner=false) {
   return panel;
 }
 
-function comparison(data,panels) {
+function comparison(data,panels,shared) {
   const tr=s=>t(data.lang,s),{status,changes=[],diff=[],incomplete}=panels.comparison;
   const note={
     character:'角色不同，切换 A、B 可分别查看。|角色不同，切換 A、B 可分別查看。|キャラクターが異なります。A、B を切り替えてください。',
     patch:'两个版本不同，请在同一版本重新保存。|兩個版本不同，請在同一版本重新儲存。|バージョンが違います。同じバージョンで再保存してください。',
     multi:'多项同时改变，无法将结果归于某件装备。|多項同時改變，無法將結果歸於某件裝備。|複数の変更があり、ひとつの装備の影響には絞れません。',
     one:'仅有一项配置变化。数值来自两次实测。|僅有一項配置變化。數值來自兩次實測。|設定が1か所異なります。数値はそれぞれの実測値です。',
-    same:'已记录的配置相同。|已記錄的配置相同。|記録した構成は同一です。',
+    same:'本次对比的配置项相同。|本次對比的配置項相同。|比較対象の項目は同じです。',
     partial:'部分配置未读，仅比较已知项。|部分配置未讀，僅比較已知項。|一部未取得のため確認できる項目だけを比較します。'
   };
   const box=node('article','du-card bg-card min-w-0 w-full');
@@ -273,7 +276,9 @@ function comparison(data,panels) {
   const frame=node('div','du-card-body gap-3 p-3 md:p-5');
   box.append(frame);
   const [a,b]=panels.saved.map(r=>r.snapshot);
-  frame.append(node('h3','du-card-title',name(data,a.hero)+' · A → B'),node('p','text-sm',tr(note[status])));
+  const shown=changes.filter(key=>key!=='pet'||(!shared&&linked(a)&&linked(b)));
+  const summary=shown.length===changes.length?status:shown.length>1?'multi':incomplete?'partial':shown.length?'one':'same';
+  frame.append(node('h3','du-card-title',name(data,a.hero)+' · A → B'),node('p','text-sm',tr(note[summary])));
   if(status==='character'||status==='patch')return box;
   const {encounter}=panels.comparison;
   if(encounter){
@@ -285,15 +290,15 @@ function comparison(data,panels) {
     frame.append(node('p','text-sm',tr('两次实战的条件不同或记录不全，伤害请分别查看。|兩次實戰的條件不同或記錄不全，傷害請分別查看。|条件が異なるか記録が不足しています。各ダメージを個別に確認してください。')));
   }
   const items=node('ul','du-list');
-  for(const key of changes){
+  for(const key of shown){
     const item=node('li','du-list-row min-w-0 items-center px-0');
     const values=node('div','du-list-col-grow col-span-2 break-words');
     values.append(valueOf(data,key,datum(a,key)),' → ',valueOf(data,key,datum(b,key)));
     item.append(node('div','font-semibold',title(tr,key)),values);
     items.append(item);
   }
-  if(changes.length)frame.append(items);
-  if(incomplete&&status==='multi')frame.append(node('p','text-sm',tr(note.partial)));
+  if(shown.length)frame.append(items);
+  if(incomplete&&summary==='multi')frame.append(node('p','text-sm',tr(note.partial)));
   if(diff.length){
     frame.append(node('h4','font-semibold',tr('常驻属性变化|常駐屬性變化|常時ステータスの差分')));
     const stats=node('ul','du-list');
@@ -329,7 +334,7 @@ export function buildView(mount,data,panels,save) {
     }
     const row=panels.saved.find(r=>r.slot===index);
     let include;
-    const draw=shared=>row?loadout(data,row,shared,include?.checked):comparison(data,panels);
+    const draw=shared=>row?loadout(data,row,shared,include?.checked):comparison(data,panels,shared);
     const card=draw(false);
     preview.replaceChildren(card);
     const controls=node('div','flex items-center flex-wrap gap-2 my-3');
@@ -366,7 +371,7 @@ export function buildView(mount,data,panels,save) {
     }
     detail.replaceChildren(controls,alert);
     if(row?.guide){
-      fitting(detail,data,row.snapshot,panels.saved.find(item=>item!==row)?.snapshot);
+      fitting(detail,data,fittingSource(row.snapshot),fittingSource(panels.saved.find(item=>item!==row)?.snapshot));
       detail.append(recommendations(data,row.snapshot,row.guide));
     }
   };

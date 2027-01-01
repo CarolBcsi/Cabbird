@@ -82,6 +82,8 @@ function showChoices(body,config,rules,labels,measured,peer){
   const attribute=k=>k<6?tr(weaponFields[k]):tr(elements[k-6])+tr('属性伤害增幅|屬性傷害增幅|属性ダメージ増幅');
   const elementList=items=>(items||[]).map(i=>tr(elements[i]||String(i))).join(' / ');
   const actual=measured?{weapon:measured.gear[0]?.[0],soul:measured.soul?.[0],partner:measured.pet}:{};
+  const heading=key=>tr(key==='partner'&&measured&&!actual.partner?
+    '奇波候选（图鉴）|奇波候選（圖鑑）|キボ候補（図鑑）':categories[key]);
   const locked=measured?.hero||config.hero;
   // Only public guide choices belong to the browser history. Player panels
   // start from their own measured loadout and never influence another tab.
@@ -102,7 +104,7 @@ function showChoices(body,config,rules,labels,measured,peer){
   const actor=field(group,tr('角色|角色|キャラクター'),'hero');
   fill(actor,locked?[locked]:choicesFor,locked||prior?.hero);
   const selectors={};
-  for(const [category,heading] of Object.entries(categories))selectors[category]=field(group,tr(heading),category);
+  for(const category of Object.keys(categories))selectors[category]=field(group,heading(category),category);
   const list=node('ul','du-list not-prose min-w-0');
   const reset=action(tr(measured?'恢复面板中的搭配|還原面板中的搭配|実測の装備に戻す':'恢复图鉴推荐|還原圖鑑推薦|おすすめに戻す'),()=>refresh(),'du-btn du-btn-sm du-btn-soft');
   const draw=()=>{
@@ -128,8 +130,8 @@ function showChoices(body,config,rules,labels,measured,peer){
     for(const [key,id] of Object.entries(selected)){
       if(!id)continue;
       const from=actual[key];
-      const {add,desc,nav}=parts(tr(categories[key]),id,from&&id!==from?name(from)+' → '+name(id):name(id),book[key]);
-      if(measured&&!from)add(tr('当前项为空或未读，以下为试搭。|目前項目為空或未讀，以下為試搭。|装備なし、または未取得のため、候補を表示します。'));
+      const {add,desc,nav}=parts(heading(key),id,from&&id!==from?name(from)+' → '+name(id):name(id),book[key]);
+      if(measured&&!from&&key!=='partner')add(tr('当前项为空或未读，以下为试搭。|目前項目為空或未讀，以下為試搭。|装備なし、または未取得のため、候補を表示します。'));
       if(key==='weapon'){
         add(values.map(([kind,v])=>attribute(kind)+' '+v).join(' · '));
         for(const [kind,diff,percent] of weaponDelta(rules,from,id)){

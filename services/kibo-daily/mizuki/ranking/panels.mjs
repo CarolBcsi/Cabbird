@@ -80,7 +80,9 @@ export function comparePanels(left,right) {
     if(a===null||b===null){incomplete=true;return;}
     if(!identical(a,b))changes.push(key);
   };
-  for(const key of ['level','rank','star','grade','soul','pet','skills'])pair(key,left[key],right[key]);
+  for(const key of ['level','rank','star','grade','soul','skills'])pair(key,left[key],right[key]);
+  // Not sharing a partner is neither an empty slot nor a change of gear.
+  if(left.companion&&right.companion)pair('pet',left.pet,right.pet);
   for(let i=0;i<5;i++)pair('gear'+i,left.gear[i],right.gear[i]);
   const previous=new Map(left.stats),diff=[];
   if(left.stable&&right.stable)for(const [id,value] of right.stats)
@@ -167,7 +169,7 @@ export function panelScores(panel,rules) {
     rows.push(outcome('E07',[...scope,stat,dungeon,difficulty,enemy,mode,scene,party],
       raw/10000,{...detail,stat,raw,dungeon,difficulty,enemy,mode,scene,party}));
   }
-  const fixed=gear.every(x=>x?.length===4)&&soul?.length===3&&pet!==null;
+  const fixed=gear.every(x=>x?.length===4)&&soul?.length===3;
   const docs=Object.keys(profile.skills);
   const progress=new Map(skills);
   const complete=docs.length>0&&docs.every(k=>progress.has(Number(k))&&progress.get(Number(k))<=profile.skills[k]);
@@ -176,11 +178,15 @@ export function panelScores(panel,rules) {
     const summary={...detail,stat:id,raw};
     rows.push(outcome('E01',[...scope,id],value,summary));
     if(!fixed||!complete)continue;
-    const weapon=gear[0];
     const levels=docs.map(k=>progress.get(Number(k))).join('.');
-    const setup=[...scope,id,weapon.join('.'),soul.join('.'),pet,levels];
-    if(setup.join('/').length<180)rows.push(outcome('E03',setup,value,
-      {...summary,weapon,soul,pet,gear:gear.slice(1),levels}));
+    // Only E03 fixes a partner. A legacy species number alone is not
+    // evidence that the player chose to include a companion snapshot.
+    if(panel.companion){
+      const weapon=gear[0];
+      const setup=[...scope,id,weapon.join('.'),soul.join('.'),pet,levels];
+      if(setup.join('/').length<180)rows.push(outcome('E03',setup,value,
+        {...summary,weapon,soul,pet,gear:gear.slice(1),levels}));
+    }
     // E11 describes equivalent observed development only; it never
     // estimates money, time played or undisclosed inventory.
     const band=[...scope,id,gear.map(e=>e.slice(1).join('.')).join('-'),soul.slice(1).join('.'),levels];
@@ -212,7 +218,8 @@ export async function selectPanels(db,owner,rules) {
   const {rows}=await db.query('SELECT slot,snapshot,participate,clears FROM kibo_rank.loadouts WHERE owner=$1 ORDER BY slot',[owner]);
   const selected=rows.find(p=>p.participate);
   return {
-    saved:rows.map(({clears,...p})=>({...p,guide:describePanel(p.snapshot,rules),
+    saved:rows.map(({clears,snapshot,...p})=>({...p,guide:describePanel(snapshot,rules),
+      snapshot:snapshot.companion?snapshot:{...snapshot,pet:null},
       ...(clears?.length?{typical:typicalDamage(clears)}:{})})),
     comparison:rows.length===2?comparePanels(rows[0].snapshot,rows[1].snapshot):null,
     scores:panelScores(selected?.snapshot,rules)

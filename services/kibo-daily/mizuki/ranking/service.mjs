@@ -3,12 +3,13 @@ import {devices,disconnect,identity,ownerLock,principal,retired,secret} from './
 import {check,hash,inspect,verify,shape,integer} from './receipts.mjs';
 import {project,derive} from './records.mjs';
 import {edition,putClaims,readClaims,writeScores,transaction} from './database.mjs';
+import {prepareErasure} from './history.mjs';
 import {storeGrades,refreshGrades} from './grade-groups.mjs';
 import {tierCodes} from './ordinal.mjs';
 import {revision} from './measure.mjs';
 import {limited,bestByMode} from './criteria.mjs';
 import {coverage,dateRange} from './window.mjs';
-import {selectPanels,savePanel} from './panels.mjs';
+import {selectPanels,savePanel,validatePanel} from './panels.mjs';
 import {companions,saveCompanion} from './companions.mjs';
 import {choices,saveChoice} from './goals.mjs';
 import {manage} from './showcase.mjs';
@@ -48,7 +49,30 @@ const memberOf=async(db,session)=>{
   check(rows[0].seconds>0,401,'expired');
   return rows[0];
 };
-const clean=async db=>db.query('DELETE FROM kibo_rank.sessions WHERE expiry<=now()');
+const clean=async db=>db.query(`DELETE FROM kibo_rank.sessions WHERE ctid IN (
+  SELECT ctid FROM kibo_rank.sessions WHERE expiry<=now() ORDER BY expiry LIMIT 32 FOR UPDATE SKIP LOCKED)`);
+
+// A private read may decompress older blocks. Validate again after its
+// repeatable-read snapshot has closed: logout, expiry, account erasure or
+// unlinking a device must not release an in-flight response to an old grant.
+async function readFor(pool,{key,region,session},work) {
+  const {owner,result}=await transaction(pool,async db=>{
+    await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+    const grant=key?{owner:await principal(db,key,region)}:await memberOf(db,session);
+    return {owner:grant.owner,result:await work(db,grant)};
+  });
+  if(key){
+    const id=identity(key,region);
+    const active=await pool.query(`SELECT FROM kibo_rank.members m WHERE m.owner=$1 AND region=$2
+      AND ($1=$3 OR EXISTS(SELECT FROM kibo_rank.devices d WHERE d.owner=m.owner AND d.device=$3))`,[owner,region,id]);
+    check(active.rowCount,401,'credential');
+  }else{
+    const current=await memberOf(pool,session);
+    check(current.owner.equals(owner),401,'changed');
+    if(result?.seconds!==undefined)result.seconds=current.seconds;
+  }
+  return result;
+}
 
 // Do not transmit a stable identity outside the authenticated request or
 // export a key, code, expiry secret or public profile URL.
@@ -133,7 +157,7 @@ export class Rankings {
       if(channels.length)await db.query('UPDATE kibo_rank.members SET changed_at=now() WHERE owner=$1',[owner]);
       if(!work||work.length)await this.refresh(db,owner,region,member.preference_rules,work,calendar);
       const {rows:[{eligible}]}=await db.query(
-        'SELECT ((SELECT count(*) FROM kibo_rank.results WHERE owner=$1)+(SELECT count(*) FROM kibo_rank.grade_sets WHERE owner=$1))::int AS eligible',[owner]);
+        'SELECT ((SELECT count(*)+6*count(*) FILTER(WHERE code=\'B01\' AND summary ? \'counts\') FROM kibo_rank.results WHERE owner=$1)+(SELECT count(*) FROM kibo_rank.grade_sets WHERE owner=$1))::int AS eligible',[owner]);
       return {replayed:work?.length===0,v:3,region,status:eligible?'ranked':'incomplete',received:claims.length,eligible,rule:revision};
     });
     const {replayed,...receipt}=result;
@@ -259,6 +283,13 @@ export class Rankings {
         await saveCompanion(db,owner,document,this.rules);
         return {region,subject:'companion',slot:document.slot,status:document.snapshot===null?'removed':'saved',eligible:0};
       }
+      // Legacy clients sometimes include just the species. A character
+      // upload has no companion data unless a verified partner was selected.
+      const snap=document.snapshot;
+      if(snap && snap.pet!==null && !Object.hasOwn(snap,'companion')){
+        validatePanel(snap,this.rules);
+        document={...document,snapshot:{...snap,pet:null}};
+      }
       const changed=await savePanel(db,owner,document,this.rules);
       if(!changed){
         const {rows:[count]}=await db.query("SELECT count(*)::int AS eligible FROM kibo_rank.visible WHERE owner=$1 AND region=$2 AND rule=$3 AND code LIKE 'E%'",[owner,region,revision]);
@@ -273,9 +304,7 @@ export class Rankings {
     });
   }
   async companions(session,query){
-    return transaction(this.pool,async db=>{
-      await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-      const {owner}=await memberOf(db,session);
+    return readFor(this.pool,{session},async(db,{owner})=>{
       const region=await getMember(db,owner);
       check(query.form===binding(session),401,'changed');
       return companions(db,owner,region,this.rules,query);
@@ -286,9 +315,7 @@ export class Rankings {
     const {code,cohort,days,form}=query;
     const period=dateRange(code,cohort,days);
     check(period,422,'range');
-    return transaction(this.pool,async db=>{
-      await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-      const {owner}=await memberOf(db,session);
+    return readFor(this.pool,{session},async(db,{owner})=>{
       const region=await getMember(db,owner);
       check(form===binding(session),401,'changed');
       // Require an observed starting point on this account. A date change
@@ -357,21 +384,22 @@ export class Rankings {
     });
   }
   async revoke(key,region,forget=false) {
-    return transaction(this.pool,async db=>{
+    const erase=await transaction(this.pool,async db=>{
       const owner=await principal(db,key,region,true);
       if(forget)check(owner.equals(identity(key,region)),403,'denied');
       const active=await db.query('SELECT region FROM kibo_rank.members WHERE owner=$1 FOR UPDATE',[owner]);
+      const afterCommit=active.rowCount&&forget?await prepareErasure(db,owner):undefined;
       if(active.rowCount&&forget)await disconnect(db,owner);
       if(active.rowCount&&forget)await db.query('INSERT INTO kibo_rank.retired VALUES ($1) ON CONFLICT DO NOTHING',[retired(key,region)]);
       if(active.rowCount)await db.query(forget?'DELETE FROM kibo_rank.members WHERE owner=$1':'DELETE FROM kibo_rank.sessions WHERE owner=$1',[owner]);
-      return {region,status:forget?'forgotten':'revoked'};
+      return afterCommit;
     });
+    await erase?.();
+    return {region,status:forget?'forgotten':'revoked'};
   }
   async insights(session,doc,policy){
     shape(doc,['form']);
-    return transaction(this.pool,async db=>{
-      await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-      const {owner}=await memberOf(db,session);
+    return readFor(this.pool,{session},async(db,{owner})=>{
       check(doc.form===binding(session),401,'changed');
       const region=await getMember(db,owner);
       const {observations,panels,receiptCoverage}=await this.compute(db,owner,region,true);
@@ -386,11 +414,7 @@ export class Rankings {
     check(typeof compact==='boolean'&&(!compact||!!key));
     const page=compact?24:80;
     check(integer(offset,0,20000)&&typeof code==='string'&&(!code||/^[A-E]\d\d$/.test(code)));
-    return transaction(this.pool,async db=>{
-      // Counts, receipt history and panel evidence use the same committed
-      // snapshot, even while the daily reconciliation worker runs.
-      await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-      const {owner,seconds,choices,publish}=key?{owner:await principal(db,key,region)}:await memberOf(db,session);
+    return readFor(this.pool,{key,region,session},async(db,{owner,seconds,choices,publish})=>{
       const {rows:[profile]}=await db.query(
         'SELECT region,transaction_timestamp() AS asof,'+
         (key||compact||offset||code?'NULL AS accepted,NULL AS pending ':

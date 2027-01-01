@@ -112,6 +112,10 @@ export async function collect(previous={},fetch=download,{paused=[],now=Date.now
   if (!labels.length&&!previous.labels?.length) throw new Error('No pool table available');
   const data=consolidate(facts,labels,previews,previous);
   if(data.events.some(e=>e.id&&['cn','jp'].includes(e.region))&&(previous.good||labels.length)){
+    // An HTTP 304 is useful only when the corresponding parsed table
+    // exists. An older or partially restored volume needs a full response.
+    for(const region of ['cn','jp'])if(!Array.isArray(rosters[region])||!rosters[region].length)
+      delete validators[region+'Roster'];
     await Promise.all(['cn','jp'].map(region=>update(region+'Roster',sources[region+'Roster'],raw=>{
       const next=members(raw);
       if(rosters[region]?.length>next.length*2)throw Error('Missing pool memberships');

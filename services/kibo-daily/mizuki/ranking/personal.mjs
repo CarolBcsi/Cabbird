@@ -100,7 +100,7 @@ function facts(data,row,structured=false) {
     if(s.boxes>0&&s.hitBoxes!==undefined)note('命中箱数 / 已开箱数|命中箱數 / 已開箱數|当たり箱 / 開封数',s.hitBoxes+' / '+s.boxes);
     if(s.productRate!==undefined)note('高稀有件数占比|高稀有件數占比|高レアの個数割合',pct(lang,s.productRate));
     note('获得种类|獲得種類|種類',s.count);
-    note('当前连续未出|目前連續未出|現在の連続未獲得',s.tail);
+    note('当前连续未出高稀有|目前連續未出高稀有|高レア未獲得の継続数',s.tail);
     note('可比成绩|可比成績|比較できる記録',s.samples);
     for(const [id,hero] of s.examples||[])note('推荐搭配|推薦搭配|おすすめ',name(id)+' → '+name(hero));
   }

@@ -42,6 +42,22 @@ CREATE TABLE IF NOT EXISTS kibo_rank.claims (
   PRIMARY KEY (owner,game_day,channel),
   FOREIGN KEY (owner,region) REFERENCES kibo_rank.members(owner,region) ON DELETE CASCADE
 );
+-- The archive contains individual contributions only. It never backs an
+-- authorization decision. Keep the receipt, date and revision directly
+-- queryable; deleting a member also destroys access to their disk blocks.
+CREATE TABLE IF NOT EXISTS kibo_rank.history_parts (
+  id text PRIMARY KEY CHECK(id ~ '^[0-9a-f]{32}$'),
+  owner bytea NOT NULL REFERENCES kibo_rank.members ON DELETE CASCADE,
+  secret bytea NOT NULL CHECK(octet_length(secret)=32),
+  checksum bytea NOT NULL CHECK(octet_length(checksum)=32),
+  recovery bytea NOT NULL CHECK(octet_length(recovery) BETWEEN 1 AND 4194304),
+  stored timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS history_owner ON kibo_rank.history_parts(owner);
+ALTER TABLE kibo_rank.claims ADD COLUMN IF NOT EXISTS packed boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS history_queue ON kibo_rank.claims(game_day,owner) WHERE fresh AND NOT packed;
+CREATE INDEX IF NOT EXISTS linked_part ON kibo_rank.claims((facts->>'bundle')) WHERE facts ? 'bundle';
+
 CREATE TABLE IF NOT EXISTS kibo_rank.sessions (
   digest bytea PRIMARY KEY CHECK(octet_length(digest)=32),
   owner bytea NOT NULL REFERENCES kibo_rank.members ON DELETE CASCADE,

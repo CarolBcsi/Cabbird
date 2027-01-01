@@ -78,7 +78,9 @@ struct BuildView {
     std::map<int,std::string> names;
 };
 struct Builds {
-    bool pets{},petMore{},attachPet{true},verify{},stale{};
+    bool pets{},petMore{},attachPet{},verify{},stale{};
+    bool hideCardPet{};
+    std::weak_ptr<const BuildView> localCardSource;
     Picker picker;
     std::shared_ptr<const std::map<int,int>> actorLevels;
     std::shared_ptr<const RosterIndex> scan;

@@ -54,6 +54,45 @@ export function attachTargets(data,tables,previous,now){
    e.targets={high:cn.high,group:cn.group};
  }
 }
+
+// Volumes created before roster sync can have verified dates but no item
+// tables. Only borrow an exact, independently checked edition in memory.
+// Never import its dates, approvals, freshness, validators or retry state.
+export function withSeedTargets(data,seed,now,paused=[]){
+ const regions=['cn','jp'];
+ const fresh=stamp=>{const age=now-Date.parse(stamp);return age>=0&&age<86400000;};
+ if(!Array.isArray(seed?.events)||!Array.isArray(data?.events)||
+    !fresh(seed.checkedAt)||!fresh(data.checkedAt)||!Array.isArray(seed.errors)||
+    regions.every(r=>data.rosters?.[r]!=null))return data;
+ for(const region of regions){
+   const source=region+'Roster';
+   if(!fresh(seed.good?.[source])||paused.includes('source:'+source)||
+      seed.errors.includes(source)||!Array.isArray(seed.rosters?.[region]))return data;
+ }
+ const match=(list,e,t)=>{
+   if(!Array.isArray(list))return false;
+   const rows=list.filter(row=>row?.id===e.id);
+   return rows.length===1&&rows[0].kind===e.kind&&rows[0].high===t.high&&
+     Array.isArray(rows[0].group)&&rows[0].group.length===t.group.length&&
+     rows[0].group.every((n,i)=>n===t.group[i]);
+ };
+ const fields=['region','kind','id','name','start','through','target','version'];
+ const reward=n=>Number.isSafeInteger(n)&&n>=1000&&n<=999999999;
+ const events=data.events.map(e=>{
+   if(Object.hasOwn(e,'targets')||e.conflict||!regions.includes(e.region)||![1,2].includes(e.kind)||
+      !Number.isSafeInteger(e.id)||e.id<1||!e.occurrence||!e.version||
+      !(Date.parse(e.through)>Date.parse(e.start))||
+      data.events.some(other=>other!==e&&other.occurrence===e.occurrence))return e;
+   const same=seed.events.filter(s=>s?.occurrence===e.occurrence),s=same[0],t=s?.targets;
+   if(same.length!==1||s.conflict||!fields.every(k=>s[k]===e[k])||
+      !reward(t?.high)||!Array.isArray(t.group)||!t.group.length||t.group.length>48||
+      !t.group.every((id,i)=>reward(id)&&id!==t.high&&(!i||id>t.group[i-1])))return e;
+   if(!regions.every(r=>match(seed.rosters[r],e,t)&&
+      (data.rosters?.[r]==null||match(data.rosters[r],e,t))))return e;
+   return {...e,targets:{high:t.high,group:[...t.group]}};
+ });
+ return events.some((e,i)=>e!==data.events[i])?{...data,events}:data;
+}
 export function targetSummary(event,rewards,rule){
  if(!event?.targets||event.conflict||rewards.some(r=>!r[2]))return;
  const {high,group}=event.targets,kind=event.kind===1?1:9;

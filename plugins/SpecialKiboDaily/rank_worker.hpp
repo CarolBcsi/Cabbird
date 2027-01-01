@@ -193,7 +193,16 @@ bool RequestRank(Context& c,RankCommand command,int offset=0) {
         if (!panel.known || !b.open || (save ? !b.confirm || !b.preview || b.expires<=GetTickCount64() : !b.remove)) return false;
         task->loadout={{"v",3},{"region",task->client},{"consent",true},{"slot",b.slot},
                        {"participate",save&&b.participate},{"snapshot",save?b.preview->data:nlohmann::json(nullptr)}};
-        if(save&&!b.pets&&!b.attachPet)task->loadout["snapshot"].erase("companion");
+        if(save&&!b.pets){
+            // Work on the outgoing copy only. A local card still shows
+            // this character's verified partner, including when offline.
+            auto& snapshot=task->loadout["snapshot"];
+            if(b.attachPet&&!snapshot.contains("companion"))return false;
+            if(!b.attachPet){
+                snapshot.erase("companion");
+                snapshot["pet"]=nullptr;
+            }
+        }
         if(b.pets){
             if(b.participate)return false;
             task->loadout["subject"]="companion";

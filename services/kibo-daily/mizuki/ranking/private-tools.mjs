@@ -223,7 +223,23 @@ export function history(mount,data,observations,panels,panelHost) {
         panel.append(node('p','text-sm',tr('本批平均产物 · |本批平均產物 · |この一括分の平均 · ')+num(x.products)+' / '+num(x.boxes)+
           ' = '+num(x.products/x.boxes)+tr(' 件 / 箱| 件 / 箱| 個 / 箱')));
       }else tip('缺少独立箱数，只统计产物，不计算每箱产量。|缺少獨立箱數，只統計產物，不計算每箱產量。|箱数未確認のため報酬数のみ表示します。');
-      if(x.target)panel.append(node('p','text-sm',tr('预选命中 · |預選命中 · |事前目標 · ')+named(x.target.id,'目标|目標|目標')+' · '+num(x.target.hits)+' / '+num(x.products)));
+      if(x.target){
+        const {id,hits,first:initial,longest,tail}=x.target;
+        const target=node('p','text-sm break-words',tr('预选命中 · |預選命中 · |事前目標 · ')+
+          named(id,'目标|目標|目標')+' · '+num(hits)+' / '+num(x.products));
+        target.dataset.targetHistory='';
+        panel.append(target);
+        if(tail){
+          const unit=x.hitBoxes!==undefined?' 箱':tr(' 件| 件| 個');
+          const result=(label,range)=>range?first(label,range)+unit:null;
+          const fields=[initial?result('首次获得目标|首次獲得目標|目標の初回獲得',initial):
+            tr('当日尚未获得目标|當日尚未獲得目標|当日は目標未獲得'),
+            result('已结束的最长未中|已結束的最長未中|確定した最長未獲得',longest),
+            result('当前连续未中|目前連續未中|継続中の未獲得',tail)];
+          panel.append(node('p','text-sm break-words',fields.filter(Boolean).join(' · ')));
+          tip('仅按当天同箱记录复盘预选目标。顺序不明时显示范围。公榜另计高稀有。|僅按當天同箱紀錄複盤預選目標。順序不明時顯示範圍。公榜另計高稀有。|同日・同じ箱の事前目標を集計。順序不明なら範囲を表示します。公開順位は高レアが対象です。');
+        }
+      }
       if(x.duplicates>0)panel.append(node('p','text-sm',tr('同批同名重复 |同批同名重複 |同じアイテムの重複 ')+num(x.duplicates)+
         tr(' 件。未核实转化条件，不折算资源。| 件。未核實轉化條件，不折算資源。| 個。変換条件が不明のため資源換算はしません。')));
       tip('下列适配仅指推荐。面板中有同名装备，也不能确定来自这次拆封。|下列適配僅指推薦。面板中有同名裝備，也不能確定來自這次拆封。|以下は推奨例です。同名の装備でも今回の入手品とは限りません。');
@@ -319,7 +335,7 @@ export function history(mount,data,observations,panels,panelHost) {
       tr('无法逐箱确认命中|無法逐箱確認命中|各箱の当落不明'),
     note('已知稀有度|已知稀有度|レア度判明',x.read),note('高稀有|高稀有|高レア',x.high),
     note('获得种类|獲得種類|種類',x.count),first('首次获得高稀有|首次獲得高稀有|高レア初回',x.first),
-    note('当前连续未出|目前連續未出|現在の未獲得連続数',x.tail),
+    note('当前连续未出高稀有|目前連續未出高稀有|高レア未獲得の継続数',x.tail),
     ...(x.fits||[]).map(f=>named(f.id,'产物|產物|アイテム')+' × '+f.n+' → '+
       f.uses.map(([id])=>named(id,'角色|角色|キャラ')).join('、'))]]);
   entry('预选记录|預選記錄|設定の履歴',observations.targets,x=>[x.day+' · '+tr(groups[x.kind]),
