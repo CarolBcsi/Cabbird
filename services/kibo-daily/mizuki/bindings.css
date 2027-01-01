@@ -1,6 +1,8 @@
 /* Tailwind utility classes and daisyUI components only. Mizuki owns all colors. */
 @import "tailwindcss/theme.css" layer(theme);
 @import "./vendor/uiverse/sweet-ape-100.css";
+@import "./vendor/lucian/parts.css";
+@source "./vendor/lucian/parts.mjs";
 @source "./vendor/vengence";
 @source "./vendor/skiper";
 @source "./ranking/private-tools.mjs";
@@ -8,6 +10,7 @@
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source "./render.mjs";
 @source "./client.mjs";
+@source "./leibox.mjs";
 @source "./ranking/view.mjs";
 @source "./ranking/handbook.mjs";
 @source "./ranking/fitting.mjs";
@@ -39,6 +42,7 @@
 :scope {
   --muted: var(--btn-regular-bg);
   --card: var(--card-bg);
+  --ring: var(--primary);
   --color-base-100: var(--card-bg);
   --color-base-200: var(--btn-regular-bg);
   --color-base-300: var(--btn-regular-bg-hover);

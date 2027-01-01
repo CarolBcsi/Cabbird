@@ -170,12 +170,25 @@ sharp('public/game/chiyo.jpg').resize({width:1920, withoutEnlargement:true})
     start=fonts.index('{\n\t\t\t\t\tname: "Loli",')
     stop=fonts.index('\n\t\t\t]',start)
     write(theme/settings,fonts[:start]+fonts[stop:]+'\n')
+    # The disabled floating player still mounts a window-level volume handler
+    # that consumes Enter and Space on unrelated links and controls.
+    clean,n=re.subn(r'<MusicPlayer\s+client:idle\s*/>', '', clean)
+    if n!=1: raise ValueError('Recheck upstream player keyboard binding')
+    clean=clean.replace('import MusicPlayer from "@components/widgets/music-player/MusicPlayer.svelte";','')
     write(theme/layout,clean+'\n')
     head='src/layouts/partials/HeadTags.astro'
     write(theme/head,re.sub(r'<link rel="preconnect" href="https://api.iconify.design"[^>]*>','',git('show','HEAD:'+head))+'\n')
     for file in ('src/components/misc/IconifyLoader.astro','src/utils/icon-loader.ts'):
         write(theme/file,git('show','HEAD:'+file).replace(
             'https://code.iconify.design/iconify-icon/3-latest/iconify-icon.min.js','/ui/iconify-icon.min.js')+'\n')
+    # The dynamic routes mount into the same shell as the About page.
+    # Let Astro resolve its original components, scoped styles and icon set.
+    about='src/pages/about.astro'
+    source=git('show','HEAD:'+about)
+    if source.count('<MainGridLayout title={title}>')!=1: raise ValueError('Recheck theme slot')
+    shutil.copyfile(APP/'theme-parts.astro',theme/'src/components/DailyParts.astro')
+    write(theme/about,source.replace('---\n','---\nimport DailyParts from "@components/DailyParts.astro";\n',1)
+        .replace('<MainGridLayout title={title}>','<MainGridLayout title={title}>\n    <DailyParts />')+'\n')
     navbar='src/components/organisms/navigation/Navbar.astro'
     original=git('show','HEAD:'+navbar)
     write(theme/navbar,original.replace('justify-between px-4','justify-between px-1 md:px-4')
@@ -194,7 +207,7 @@ sharp('public/game/chiyo.jpg').resize({width:1920, withoutEnlargement:true})
 
 ## 制作与许可
 
-网站采用 Mizuki 主题，链接交互采用 Skiper UI，表格采用 Miyuki UI，按钮和复选框来自 Vengence UI 与 Uiverse。原作者保留其权利。游戏名称、图像及影像归相应权利方。本站为非官方社区项目。
+网站采用 Mizuki 主题，链接交互采用 Skiper UI，表格采用 Miyuki UI，按钮和复选框来自 Vengence UI 与 Uiverse。切换、加载和复制反馈使用 Lucian UX/UI Prompt 组件，进化对比与资讯图组使用 LeiBox 和 Bencho 组件。原作者保留其权利。游戏名称、图像及影像归相应权利方。本站为非官方社区项目。
 
 [主题许可](/game/Mizuki-LICENSE.txt) · [组件说明](/game/NOTICE.txt) · [统计归档](/archive/)
 ''')
@@ -204,8 +217,8 @@ sharp('public/game/chiyo.jpg').resize({width:1920, withoutEnlargement:true})
     write(game/'NOTICE.txt','Mizuki · LyraVoid/Mizuki @ '+PIN+
           '\nAdapted configuration, content, game assets, navigation spacing, and service integration for 蓝源日报.\n'+
           'Theme license and component notices are included. Game art belongs to its original owners.\n'+
-          'Skiper UI by Skiper UI (skiper-ui.com), Miyuki UI, Vengence UI, Uiverse by Galahhad.\n'+
-          '\n'.join('/ui/'+name+'-LICENSE.txt' for name in ['chart.js','daisyui','leaflet','tailwindcss','html-to-image','iconify-icon','icons','miyuki','vengence','uiverse','skiper']))
+          'Skiper UI by Skiper UI (skiper-ui.com), Miyuki UI, Vengence UI, Uiverse by Galahhad, Lucian UX/UI by Seokwoooo, LeiBox / Bencho by Lorenzo Cabra.\n'+
+          '\n'.join('/ui/'+name+'-LICENSE.txt' for name in ['chart.js','daisyui','leaflet','tailwindcss','html-to-image','iconify-icon','icons','miyuki','vengence','uiverse','skiper','lucian','leibox']))
 
 if __name__=='__main__':
     cli=argparse.ArgumentParser()

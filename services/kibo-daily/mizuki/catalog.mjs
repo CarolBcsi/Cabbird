@@ -15,13 +15,41 @@ export function publicEnvironment(env=process.env) {
     .filter(key=>env[key]).map(key=>[key,env[key]]));
 }
 
-export function validate(book) {
-  if(!/^[a-f0-9]{16}$/.test(book?.rules?.revision)||!/^[a-f0-9]{64}$/.test(book.digest)||
-     Object.keys(book.rules.pets||{}).length<100||Object.keys(book.rules.eggs||{}).length<20||
-     Object.keys(book.rules.factors||{}).length<100)throw new Error('Incomplete catalog');
+// Baseline from the reviewed publication. Never allow a failed source to
+// remove an entire feature (including the smallest one, the three recipes).
+const minimum = {pets:200,eggs:80,factors:200,talents:90,weapons:16,souls:70,gear:120,
+  heroes:20,actorInfo:20,animaInfo:70,petInfo:180,weaponValues:20,recipes:3};
+export function validate(book,prior) {
+  if(!/^[a-f0-9]{16}$/.test(book?.rules?.revision)||!/^[a-f0-9]{64}$/.test(book.digest))
+    throw new Error('Incomplete catalog');
+  const rules=book.rules;
+  function coverage(current,previous,floor,name) {
+    if(!current||typeof current!=='object'||Array.isArray(current)||
+       Object.keys(current).length<floor||Object.keys(current).some(k=>!/^\d+$/.test(k)||current[k]==null))
+      throw new Error('Incomplete catalog: '+name);
+    // Check overlap in addition to size. A replaced key column can have
+    // the right length but refer to a different set of entities.
+    if(previous){
+      const ids=Object.keys(previous);
+      if(ids.filter(k=>Object.hasOwn(current,k)).length<ids.length*0.9)
+        throw new Error('Reference coverage lost: '+name);
+    }
+  }
+  for(const [name,floor] of Object.entries(minimum))coverage(rules[name],prior?.rules?.[name],floor,name);
+  for(const [id,actor] of Object.entries(rules.heroes)) {
+    if(!Array.isArray(rules.actorInfo[id]?.elements)||!actor.equipment||
+       !Array.isArray(actor.primary)||!Array.isArray(actor.alternate)||!Array.isArray(actor.partners))
+      throw new Error('Missing fitting fields');
+  }
+  for(const recipe of Object.values(rules.recipes)) {
+    if(!Number.isSafeInteger(recipe.output)||recipe.output<=0||!recipe.costs?.length||
+       !recipe.costs.every(row=>Array.isArray(row)&&row.length===2&&row.every(n=>Number.isSafeInteger(n)&&n>0)))
+      throw new Error('Invalid material reference');
+  }
   for(const lang of locales) {
-    const items=Object.entries(book.names?.[lang]||{});
-    if(items.length<100||items.some(([k,v])=>!(/^\d+$/.test(k)&&typeof v==='string'&&v&&v.length<300)))
+    const names=book.names?.[lang];
+    coverage(names,prior?.names?.[lang],1000,lang);
+    if(Object.values(names).some(v=>typeof v!=='string'||!v.trim()||v.length>=300))
       throw new Error('Incomplete names');
   }
   return book;
@@ -44,7 +72,8 @@ export async function watchCatalog({source,dir,theme,publish,env=publicEnvironme
   const revision=createHash('sha256');
   for(const file of ['labels.py','rulebook.py'])revision.update(await readFile(script(file)));
   const extractor=revision.digest('hex');
-  const previous=await json(current).then(validate).then(v=>v.extractor===extractor?v:null).catch(()=>null);
+  const released=await projection(join(theme,'game'),'0'.repeat(64));
+  const previous=await json(current).then(v=>validate(v,released)).then(v=>v.extractor===extractor?v:null).catch(()=>null);
   let active=previous;
   if(active)publish(active);
   let stamp='',timer;
@@ -62,7 +91,8 @@ export async function watchCatalog({source,dir,theme,publish,env=publicEnvironme
         if(digest!==active?.digest){
           await mkdir(stage,{recursive:true});
           await execute('labels.py',[source,stage],90000);
-          const data=await projection(stage,digest);
+          const data=validate(await projection(stage,digest),active||released);
+          if(active)validate(data,released);
           data.extractor=extractor;
           // An update may have completed while the worker was reading.
           if(createHash('sha256').update(await readFile(source)).digest('hex')!==digest)return;

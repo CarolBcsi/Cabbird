@@ -26,10 +26,14 @@ for(const pkg of ['chart.js','daisyui','cheerio','leaflet','tailwindcss','html-t
   copyFileSync('node_modules/'+pkg+'/'+license,'dist/'+pkg+'-LICENSE.txt');
 }
 copyFileSync('client.mjs','dist/client.mjs');
+copyFileSync('theme-text.mjs','dist/theme-text.mjs');
+copyFileSync('vendor/lucian/parts.mjs','dist/lucian.mjs');
 
 
 await import('./state-engine.mjs');
 const {build}=await import('esbuild');
+await build({entryPoints:['leibox.mjs'],outfile:'dist/leibox.mjs',format:'esm',bundle:true,
+    minify:true,platform:'browser',target:'es2022',legalComments:'eof'});
 await build({entryPoints:['ranking/fitting.mjs'],outfile:'dist/fitting.mjs',format:'esm',bundle:true,
     minify:true,platform:'browser',target:'es2022',legalComments:'eof'});
 await build({entryPoints:['memory-plan.mjs'],outfile:'dist/memory-plan.mjs',format:'esm',bundle:true,
@@ -41,7 +45,7 @@ await build({
   jsx:'automatic',minify:true,platform:'browser',target:'es2022',legalComments:'eof',
   alias:{'@':fileURLToPath(new URL('vendor/miyuki/',import.meta.url))}
 });
-for(const lib of ['miyuki','vengence','uiverse','skiper'])copyFileSync('vendor/'+lib+'/LICENSE','dist/'+lib+'-LICENSE.txt');
+for(const lib of ['miyuki','vengence','uiverse','skiper','lucian','leibox'])copyFileSync('vendor/'+lib+'/LICENSE','dist/'+lib+'-LICENSE.txt');
 await build({
   entryPoints:['table-ssr.tsx'],outfile:'.cache/table-ssr.mjs',format:'esm',bundle:true,
   packages:'external',jsx:'automatic',minify:true,platform:'node',target:'node22',

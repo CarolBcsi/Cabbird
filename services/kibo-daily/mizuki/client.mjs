@@ -361,6 +361,7 @@ function bindCover(root,signal) {
 
 // Preserve only the three public display preferences inside this browser tab.
 // Never propagate a private code, an identifier, a form, or a user search.
+import {localizeShell} from './theme-text.mjs';
 function continueReading(root) {
   const options={region:['cn','jp','global'],lang:['zh-CN','zh-TW','ja-JP'],edition:['zh-CN','zh-TW','ja-JP','en-US']};
   const selected={};
@@ -375,6 +376,7 @@ function continueReading(root) {
     }catch{}
     if(!selected[k]&&root&&allowed.includes(value))selected[k]=value;
   }
+  localizeShell(document.documentElement,root?.lang||selected.lang||'zh-CN');
   if(root)return;
   const paths=['/','/news','/draws','/wild','/memory','/hatch','/notices','/rank','/atlas'];
   for(const a of document.querySelectorAll('a[href^="/"]')){
@@ -464,11 +466,37 @@ function attach(){
   if(!root){resumeDirectory();return;}
   controller=new AbortController();
   const signal=controller.signal;
+  if(root.querySelector('#evolution + .stages,.spotlight .slide')){
+    import('./leibox.mjs').then(m=>m.enhance(root,signal)).catch(()=>{});
+  }
+  if(root.querySelector('.segment.period,.gift-code,.atlas-list,.reel,.stat-card,section.about')){
+    import('./lucian.mjs').then(m=>m.enhance(root,signal)).catch(()=>{});
+  }
   const links=JSON.parse(root.dataset.navigation||'{}');
   for(const link of document.querySelectorAll('a[href]')) {
     if(link.closest('[data-daily]')) continue;
     const url=link.dataset.mizRoute||link.getAttribute('href');
     if(Object.hasOwn(links,url)) {link.dataset.mizRoute=url;link.setAttribute('href',links[url]);}
+  }
+  for(const group of root.querySelectorAll('.press-tabs:has([data-issue-kind])')){
+    const filters=[...group.querySelectorAll('[data-issue-kind]')];
+    const list=group.nextElementSibling;
+    if(!list?.classList.contains('press-list')) continue;
+    const choose=target=>{
+      const kind=target.dataset.issueKind;
+      for(const control of filters){
+        control.classList.toggle('active',control===target);
+        control.setAttribute('aria-pressed',String(control===target));
+      }
+      let visible=0;
+      for(const row of list.querySelectorAll('[data-issue]')){
+        row.hidden=kind!=='-1' && row.dataset.issue!==kind;
+        if(row.previousElementSibling)row.previousElementSibling.hidden=row.hidden||!visible;
+        if(!row.hidden) row.firstElementChild.textContent=String(++visible);
+      }
+    };
+    group.hidden=false;
+    for(const toggle of filters)toggle.addEventListener('click',()=>choose(toggle),{signal});
   }
   for(const tabs of root.querySelectorAll('[data-groups]')){
     const buttons=[...tabs.querySelectorAll('[data-group]')];

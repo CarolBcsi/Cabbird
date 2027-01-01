@@ -1,0 +1,34 @@
+---
+/**
+ * Slots for the live edition. Astro resolves the same components, styles,
+ * icons and dark mode as the rest of the pinned LyraVoid/Mizuki checkout.
+ * The gateway consumes this template before sending HTML to the reader.
+ */
+import { FilterTabs } from "@components/atoms/filter-tabs";
+import ButtonTag from "@components/control/ButtonTag.astro";
+import { StatsGrid } from "@components/features/stats-grid";
+import AlbumCard from "@components/features/albums/AlbumCard.astro";
+import RelatedPosts from "@components/features/posts/RelatedPosts.astro";
+import PublishedDate from "@components/features/posts/atoms/PublishedDate.astro";
+import ListContainer from "@components/misc/ListContainer.astro";
+import ListDivider from "@components/misc/ListDivider.astro";
+const date = new Date("2000-01-01T00:00:00Z");
+const post = {
+    id: "daily", data: {title: "TITLE", category: "CATEGORY",
+        published:date, description:"ISSUE", tags:[]},
+};
+const tile = {title:"TITLE", subtitle:"REPORTS", value:"VALUE",
+    icon:"material-symbols:calendar-month-rounded", size:"small" as const};
+---
+<template id="daily-components" data-pagefind-ignore>
+    <FilterTabs tabs={[{value:"daily",label:"LABEL"}]} dataAttr="daily" />
+    <ButtonTag label="LABEL" href="#view" dot>LABEL</ButtonTag>
+    <StatsGrid columns={2} stats={[tile]} />
+    <RelatedPosts relatedPosts={[post, post]} />
+    <ListContainer title="TITLE" badge="COUNT" icon="material-symbols:article-outline">
+        <ListDivider />
+    </ListContainer>
+    <PublishedDate date={date} dateOnly={true} />
+    <AlbumCard album={{id:"daily", title:"TITLE", cover:"/game/hero.webp",
+        description:"SOURCE", date:"2000-01-01", photos:[]}} />
+</template>

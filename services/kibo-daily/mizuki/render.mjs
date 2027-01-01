@@ -1,4 +1,6 @@
 import {load} from 'cheerio';
+import {localizeShell} from './theme-text.mjs';
+import {dailyParts, mountParts} from './theme-parts.mjs';
 import {charts} from './charts.mjs';
 import {guide} from './guide.mjs';
 import {poolContent} from './calendar-view.mjs';
@@ -58,6 +60,7 @@ function materials($, root) {
   root.find('.panel-title,.scope,.study-heading,.hour-key,.context,.brief>*,.catch-gap,.hour-mix,.article-meta-wrap,.category-bar-items,.home-category-bar')
     .addClass('flex flex-wrap items-center gap-2');
   root.find('.panel-title>span,.scope .range,.source-credit,.muted,.note').addClass('text-sm');
+  root.find('.panel-title>h2,.scope>h2').addClass('shrink-0 max-w-full');
   root.find('.segment,.labor-links,.pager,.tool-links,.related,.language>div,.atlas-links,.key-row,.resources,.source-links')
     .addClass('not-prose flex flex-wrap gap-2 items-center my-3');
   root.find('.segment a,.pager a,.labor-links a,.category-bar-item a,.language>div a,.atlas-locale a,.atlas-links a,.shelf a,.tool-links a,.atlas-path a,.finder-grid a,.resources a, a.atlas-action, a.grade-link')
@@ -98,6 +101,9 @@ function bind($, root) {
   });
   forms($,root);
   materials($,root);
+  root.find('.du-btn:has(img)').addClass('h-auto py-1');
+  root.find('.du-btn>img:not(.element)').addClass('size-8 shrink-0 no-lightbox');
+  root.find('.stages>.du-btn>img').attr({width:'32',height:'32'});
   return root;
 }
 
@@ -124,7 +130,7 @@ export function shell(doc, title, path) {
   if (body.length!==1) throw new Error('Mizuki Markdown host missing');
   body.empty().removeAttr('data-pagefind-body').attr({'data-daily':path,'data-pagefind-ignore':''})
     .addClass('min-w-0 break-words');
-  return {out,body};
+  return {out,body,parts:dailyParts(out)};
 }
 
 export function regionalNavigation($,out,sections=new Map()) {
@@ -158,7 +164,9 @@ export function regionalNavigation($,out,sections=new Map()) {
       out(el).attr({'href':next,'data-miz-route':url});
     }
   });
-  out('main [data-daily]').first().attr('data-navigation',JSON.stringify(links));
+  const lang=($&&$('html').attr('lang'))||new URL(fallback||'/', 'http://localhost').searchParams.get('lang')||'zh-CN';
+  out('main [data-daily]').first().attr('data-navigation',JSON.stringify(links)).attr('lang',lang);
+  localizeShell(out('html')[0],lang);
 }
 
 function frontLinks($,root){
@@ -222,7 +230,8 @@ export function render(html, template, path, calendar, clips, crafting, fitting)
   const $=load(html);
   const root=$('main .report-data').first();
   if (!root.length) throw new Error('Missing report');
-  const title=$('h1').first().text().trim() || DEFAULTS[path] || '蓝源日报';
+  const title=(['/wild','/hatch','/draws','/memory'].includes(path)&&root.find('.scope>h2').first().text().trim()) ||
+    $('h1').first().text().trim() || DEFAULTS[path] || '蓝源日报';
   if (path==='/news') appendArchive($,root,clips);
   if (path==='/') frontLinks($,root);
   if (path==='/draws') poolContent($,root,calendar,$('html').attr('lang')||'zh-CN');
@@ -232,7 +241,7 @@ export function render(html, template, path, calendar, clips, crafting, fitting)
     group.addClass('segment').attr('aria-label',langs.find('summary').attr('aria-label')||'语言');
     root.prepend(group);
   }
-  const {out,body}=shell(template,title,path);
+  const {out,body,parts}=shell(template,title,path);
   regionalNavigation($,out);
   const group=({'/draws':'A','/wild':'B','/hatch':'C','/memory':'D'})[path];
   const rank=JSON.parse(body.attr('data-navigation')||'{}')['/rank'];
@@ -242,6 +251,7 @@ export function render(html, template, path, calendar, clips, crafting, fitting)
     (root.find('.segment').first().length?root.find('.segment').first():root).append(link);
   }
   body.attr('lang',$('html').attr('lang')||'zh-CN').append(bind($,root).html());
+  mountParts(out,body,parts);
   if(fitting){
     const place=body.find('#entries .atlas-links').first();
     if(place.length)place.after(out('<div id="try-build" class="scroll-mt-28"></div>').attr('data-try-build',JSON.stringify(fitting)));

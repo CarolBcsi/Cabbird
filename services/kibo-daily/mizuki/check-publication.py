@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import sys
+import subprocess
 
 base = Path(sys.argv[1])
 client = Path(__file__).resolve().parent/'dist'
@@ -20,9 +21,14 @@ for name in ('index', 'about/index', 'posts/weekly/index', 'timeline/index', 'di
     text = (base/(name+'.html')).read_text('utf8')
     if '蓝源日报' not in text or 'googletagmanager.com' in text:
         raise ValueError('Invalid theme or tracking in '+name)
-for name in ('personal.mjs','client.mjs','miyuki.mjs','icon-data.js','charts.js','leaflet.js','components.css'):
+for name in ('personal.mjs','client.mjs','theme-text.mjs','lucian.mjs','leibox.mjs','miyuki.mjs','icon-data.js','charts.js','leaflet.js','components.css'):
     if (client/name).stat().st_size < 100:
         raise ValueError('Missing UI asset '+name)
+# Run the exact promotion gate used on a live catalog refresh.
+subprocess.run(['node','--input-type=module','-e',
+                "import {projection} from './catalog.mjs'; await projection(process.argv[1], '0'.repeat(64))",
+                str((base/'game').resolve())],
+               cwd=Path(__file__).resolve().parent,check=True)
 images = json.loads((base/'game/portraits/sources.json').read_bytes())
 if len(images) < 480 or any(not (base/'game/portraits'/(i+'.webp')).is_file() for i in images):
     raise ValueError('Incomplete public game imagery')
