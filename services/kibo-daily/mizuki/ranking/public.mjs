@@ -22,13 +22,12 @@ const evidence=`
 // fields. It is an owner-only comparison, never a public filter or URL.
 // The public part ends after the development stage and measured attribute.
 // Small character groups keep their count, without a reconstructible stat.
-const equipment = code => code==='E03'||code==='E11';
+import {equipment,publicScope} from './catalog.mjs';
+export {publicScope};
 const limited = (code,n) => equipment(code)||(code.startsWith('E')&&n<3);
 const dimension = `CASE WHEN code IN ('E03','E11') THEN
     array_to_string((string_to_array(cohort,'/'))[1:7],'/') ELSE cohort END`;
-export function publicScope(code,cohort){
-  return equipment(code)?cohort.split('/').slice(0,7).join('/'):cohort;
-}
+
 
 export async function standings(pool,{region,code='',cohort='',group='',offset=0}) {
   check(validRegion(region)&&(!group||/^[A-E]$/.test(group)&&(!code||code.startsWith(group)))&&(!code||/^[A-E][0-9]{2}$/.test(code))&&

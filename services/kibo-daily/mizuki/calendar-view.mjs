@@ -1,3 +1,80 @@
+import {matrix} from './matrix.mjs';
+
+// Reuse the same daisyUI lists and disclosure as the schedule, and
+// Miyuki's table from the other report pages. No per-player rows here.
+function poolFirsts($,host,e,calendar,title,lang,words){
+  const group=[e.kind,e.id,e.occurrence].join('/');
+  const row=calendar.firsts?.get(group);
+  if(!row)return;
+  const count=n=>n+words(' 抽',' 抽',' 回');
+  const people=n=>n+words(' 人',' 人',' 人');
+  const rank=(code,key)=>'/rank?'+new URLSearchParams({region:calendar.region,lang,code,cohort:key})+'#boards';
+  const line=$('<li></li>').attr('data-pool-first',e.occurrence);
+  const top=$('<div class="du-list-row"></div>');
+  const copy=$('<div class="min-w-0 du-list-col-grow"></div>');
+  const heading=$('<strong></strong>').text(title+' · '+e.start.slice(0,10));
+  const actor=calendar.rewardNames?.[row.reward];
+  const label=actor||'';
+  if(row.reward&&actor&&calendar.heroIndex?.[row.reward]&&/^1\d{5}$/.test(String(row.reward))){
+    const a=$('<a></a>').attr('href','/atlas?'+new URLSearchParams({
+      region:calendar.region,lang,edition:lang,book:'hero',entry:row.reward
+    })+'#entries');
+    a.append($('<img class="no-lightbox w-14 h-14 object-contain" loading="lazy" alt="">')
+      .attr({src:'/game/portraits/'+row.reward+'.webp',alt:actor}));
+    top.append(a);
+  }
+  copy.append(heading);
+  const description=words('全期参与 ','全期參與 ','期間中の参加 ')+people(row.total)+
+    words(' · 可核首次位置 ',' · 可核首次位置 ',' · 初回の位置を確認 ')+people(row.located);
+  if(row.best){
+    const cost=row.low===row.high?count(row.low):count(row.low+'–'+row.high);
+    const answer=words('本池最少 ','本池最少 ','最少 ')+count(row.best)+
+      words('出五星','出五星','で★5')+(label?' · '+label:'');
+    const ref=row.high===row.low?rank('A01',group+'/'+(row.low-row.best)):rank('A05',group);
+    copy.append($('<a class="block"></a>').attr('href',ref).text(answer));
+    copy.append($('<div class="text-sm"></div>').text(
+      words('含继承共 ','含繼承共 ','引継ぎを含む合計 ')+cost+(row.tied>1?' · '+people(row.tied)+words('并列','並列',' 同数'):'')));
+  }
+  copy.append($('<small class="block"></small>').text(description));
+  if(row.waiting){
+    copy.append($('<small class="block"></small>').text(people(row.waiting)+
+      words('还没出五星，最多已抽 ','還沒出五星，最多已抽 ','はまだ★5なし、最多 ')+count(row.longest)));
+  }
+  top.append(copy);
+  line.append(top);
+  const match=row.milestones[0];
+  if(row.total>match.unknown){
+    const panel=$('<details></details>').append($('<summary></summary>')
+      .text(words('前几抽能出五星？','前幾抽能出五星？','最初の★5は何回目？')));
+    const columns=[
+      words('本池抽数','本池抽數','ガチャ回数'),words('已中','已中','獲得'),words('未中','未中','未獲得'),words('未满','未滿','途中')
+    ];
+    const small=$('<ul class="du-list xl:hidden"></ul>');
+    for(const m of row.milestones){
+      const text=$('<div class="min-w-0 du-list-col-grow"></div>');
+      text.append($('<strong class="block"></strong>').text(words('前 ','前 ','最初の ')+count(m.k)));
+      text.append($('<span class="tabular-nums"></span>').text(
+        [m.hits,m.misses,m.pending].map((v,i)=>columns[i+1]+' '+v).join(' · ')));
+      small.append($('<li class="du-list-row"></li>').append(text));
+    }
+    panel.append(small,$('<div class="hidden xl:block"></div>').append(
+      matrix($,title,columns,row.milestones.map(m=>[count(m.k),String(m.hits),String(m.misses),String(m.pending)]))));
+    panel.append($('<p class="text-sm"></p>').text(words(
+      '人数按本池抽数统计。提前抽中也算已中，未满次数且未中的人单列。包含继承起点，不能当作官方概率。',
+      '人數按本池抽數統計。提前抽中也算已中，未滿次數且未中的人單列。包含繼承起點，不能當作官方機率。',
+      'ガチャごとの人数です。早く入手して終了した場合は獲得、上限前の未獲得は途中です。引継ぎを含むため公式確率とは異なります。')));
+    if(match.unknown)panel.append($('<p class="text-sm"></p>').text(people(match.unknown)+
+      words('缺少完整记录，未计入。','缺少完整紀錄，未計入。','は記録不足のため集計外です。')));
+    panel.append($('<a></a>').attr('href',rank('A13',group)).text(words(
+      '同池投入与出金表现','同池投入與出金表現','同じガチャの回数と結果')));
+    line.append(panel);
+  }else if(!row.best){
+    copy.append($('<a></a>').attr('href',rank('A05',group))
+      .text(words('首次位置待核，先看命中率','首次位置待核，先看命中率','初回位置は未確認。獲得率を見る')));
+  }
+  host.append(line);
+}
+
 // Bind verified periods to the existing report links. Dates on a player's
 // report describe the samples; keep them separate from publisher schedules.
 export function poolContent($, root, calendar, lang, home=false) {
@@ -28,7 +105,7 @@ export function poolContent($, root, calendar, lang, home=false) {
   const panel=$('<details class="not-prose"></details>').attr('id','observation-schedule');
   panel.append($('<summary></summary>').text(scope));
   const list=$('<ul class="du-list"></ul>');
-  const titles=new Map();
+  const titles=new Map(),firsts=$('<ul class="du-list not-prose"></ul>');
   if(!home) root.find('.banner-grid article').each((_,n)=>{
     const entry=$(n);
     const url=entry.find('a[href]').first().attr('href');
@@ -39,9 +116,12 @@ export function poolContent($, root, calendar, lang, home=false) {
     titles.set(kind+'/'+id,localName);
     const events=calendar.events.filter(e=>e.id===id&&e.kind===kind&&e.start&&e.through);
     const day=q.get('day');
-    const valid=events.filter(e=>!day||e.start.slice(0,10)<=day);
+    const from=q.get('from')||(day&&Number(q.get('period'))>0?
+      new Date(Date.parse(day)-(Number(q.get('period'))-1)*86400000).toISOString().slice(0,10):'');
+    const valid=events.filter(e=>(!day||e.start.slice(0,10)<=day)&&(!from||e.through.slice(0,10)>=from));
     if(valid.length!==1) return;
     const event=valid[0];
+    poolFirsts($,firsts,event,calendar,localName||event.name,lang,words);
     entry.find('> a.text-link').remove();
     entry.find('> small').filter((_,el)=>/^(活动期|活動期|開催期間)/.test($(el).text())).remove();
     entry.append($('<small></small>').text(period(event)));
@@ -49,6 +129,14 @@ export function poolContent($, root, calendar, lang, home=false) {
     if(href) entry.append($('<a class="text-link"></a>').attr('href',href)
       .text(words('看活动期间','看活動期間','開催期間で見る')));
   });
+  if(firsts.children().length){
+    const anchor=root.find('.banner-grid').first();
+    firsts.prepend($('<li class="p-3 text-sm"></li>').text(words(
+      '首次五星 · 自愿参榜账号的整期记录，独立于上方日期筛选',
+      '首次五星 · 自願參榜帳號的整期紀錄，獨立於上方日期篩選',
+      '最初の★5 · 参加アカウントの全開催期間を集計。上の日付指定とは別です。')));
+    anchor.after(firsts);
+  }
   for (const e of calendar.events.toSorted((a,b)=>(a.phase==='closed')-(b.phase==='closed'))) {
     if(home&&e.phase==='closed') continue;
     const row=$('<li class="du-list-row"></li>');

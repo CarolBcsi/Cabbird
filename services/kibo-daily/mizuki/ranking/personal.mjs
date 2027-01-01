@@ -1,6 +1,6 @@
 import {buildView,portrait} from './build-view.mjs';
 import {dateRange,movement} from './window.mjs';
-import {adjusted,label,statLabel,changeText,t,regionText,scopeText,scoreText,pct,media,groups,axes,grades,formName,affixName} from './catalog.mjs';
+import {position,publicScope,adjusted,label,statLabel,changeText,t,regionText,scopeText,scoreText,pct,media,groups,axes,grades,formName,affixName} from './catalog.mjs';
 
 import {node,action,goals,history} from './private-tools.mjs';
 
@@ -100,7 +100,8 @@ function card(data,item,include) {
   top.append(node('span','du-badge du-badge-soft whitespace-nowrap shrink-0',regionText(lang,region)+' · '+tr(groups[code[0]])),
     node('span','text-sm whitespace-nowrap shrink-0',tr('更新 |更新 |更新 ')+data.asOf.slice(0,10)));
   const title=node('h3','du-card-title',label(lang,code));
-  const sub=node('p','break-words',scopeText(data,code,cohort));
+  const sub=node('p','break-words',include?scopeText(data,code,cohort):
+    tr('已隐藏比较条件与成绩明细|已隱藏比較條件與成績明細|条件と成績の詳細は非表示です'));
   const group=node('div','du-stats du-stats-vertical min-w-0');
   const place=node('div','du-stat px-0');
   const compare=code==='E03'&&tied===n;
@@ -118,9 +119,15 @@ function card(data,item,include) {
   }
   group.append(place);
   body.append(top,title,sub,group);
-  if(summary.target&&summary.preset){
+  if(!include)top.lastElementChild.remove();
+  const relative=position(item);
+  if(include&&relative&&!compare){
+    body.append(node('p','text-sm',tr('超过 |超過 |下位 ')+relative.below+
+      tr(' 人 · 同分折半后的分位 | 人 · 同分折半後的分位 | 人 · 同点を半分含む百分位 ')+pct(lang,relative.mid)));
+  }
+  if(include&&summary.target&&summary.preset){
     body.append(node('p','text-sm',tr('赛前目标 · |賽前目標 · |事前目標 · ')+(data.labels?.[summary.target]||'#'+summary.target)));
-  }else if(n>1&&data.comparable>0){
+  }else if(include&&n>1&&data.comparable>0){
     body.append(node('p','text-sm',tr('从本页 |從本頁 |このページの ')+data.comparable+tr(' 项可比成绩中选出| 項可比成績中選出| 件の比較可能な記録から選択')));
   }
   if(include){
@@ -288,7 +295,7 @@ export function personal(root,signal,library) {
     field.append(list);
     const link=node('a','du-btn du-btn-sm du-btn-soft',tr('查看同组排行|查看同組排行|同じ条件の順位'));
     if(item.n===1)link.textContent=tr('查看分组条件|查看分組條件|比較条件を確認');
-    link.href='/rank?'+new URLSearchParams({region:data.region,lang,code:item.code,cohort:item.cohort})+'#boards';
+    link.href='/rank?'+new URLSearchParams({region:data.region,lang,code:item.code,cohort:publicScope(item.code,item.cohort)})+'#boards';
     nav.append(field,link);choice.replaceChildren(nav);
     const opts=node('div','flex flex-wrap items-center gap-2 my-3');
     const check=node('input','ui-checkbox shrink-0');check.type='checkbox';check.checked=true;

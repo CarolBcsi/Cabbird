@@ -12,6 +12,8 @@ import {syncLoop} from './sync-loop.mjs';
 import {rankPage,rankScope} from './ranking/view.mjs';
 import {Refusal,normalizer} from './ranking/receipts.mjs';
 import {lastCivil} from './ranking/dates.mjs';
+import {nativeDisplay} from './ranking/native-display.mjs';
+import {openingCache} from './ranking/openings.mjs';
 import {Rankings} from './ranking/service.mjs';
 import {database} from './ranking/database.mjs';
 import {api} from './ranking/http.mjs';
@@ -258,7 +260,10 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
       catalog=data;
     }
   }):null;
-  const ranking=rank?api(()=>rank,hops,rankConfig.origin):null;
+  const firsts=openingCache(rankConfig?.pool);
+  const pluginPage=async(page,lang)=>nativeDisplay(page,lang,await namesFor(lang),
+    catalog?.encounters||builtStages,await calendar(page.region));
+  const ranking=rank?api(()=>rank,hops,rankConfig.origin,firsts.clear,pluginPage):null;
   const admit=pageBudget();
   const readOnly=process.env.MIZUKI_PREVIEW==='1'||process.env.KIBO_READ_ONLY==='1';
   const server=createServer(async(req,res)=>{
@@ -315,6 +320,11 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
       }
       if ((publicRoutes.has(route) && read)||isForm) {
         const info=route==='/'||route==='/draws'?await calendar(url.searchParams.get('region')||'jp'):undefined;
+        if(route==='/draws'&&info&&rank){
+          const locale=['zh-CN','zh-TW','ja-JP'].find(v=>v===url.searchParams.get('lang'))||'zh-CN';
+          [info.firsts,info.rewardNames]=await Promise.all([firsts.get(info),namesFor(locale)]);
+          info.heroIndex=(catalog?.rules||references).actorInfo;
+        }
         let crafting;
         if(route==='/memory'){
           const lang=['zh-CN','zh-TW','ja-JP'].find(v=>v===url.searchParams.get('lang'))||'zh-CN';

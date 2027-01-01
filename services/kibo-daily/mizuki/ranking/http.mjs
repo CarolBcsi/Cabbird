@@ -60,7 +60,8 @@ export function queryScope(search){
   if(obj.offset!==undefined){check(/^\d{1,5}$/.test(obj.offset),400,'query');obj.offset=Number(obj.offset);}
   return obj;
 }
-export function api(service,hops,siteOrigin) {
+export function api(service,hops,siteOrigin,changed=()=>{},pluginPage=page=>page) {
+  const invalidate=()=>{cache.clear();changed();};
   const limit=rateFence(),cache=new Map();
   const local=siteOrigin.startsWith('http://127.0.0.1:');
   if(!local&&!/^https:\/\//.test(siteOrigin))throw new Error('Production requires HTTPS');
@@ -121,24 +122,27 @@ export function api(service,hops,siteOrigin) {
       }
       if(!native&&action==='reference')return ok(await app.reference(session,data));
       if(action==='mine'){
-        shape(data,native?['region','code','offset','compact']:['code','offset']);
-        return ok(await app.mine({...data,key,session}));
+        shape(data,native?['region','code','offset','compact','lang']:['code','offset']);
+        if(data.lang!==undefined)check(native&&data.compact===true&&
+          ['zh-CN','zh-TW','ja-JP','en-US'].includes(data.lang),400,'lang');
+        const page=await app.mine({...data,key,session});
+        return ok(data.lang?await pluginPage(page,data.lang):page);
       }
       check(native,403,'denied');
       if(action==='upload') {
         const receipt=await app.upload(key,data);
-        cache.clear();return ok(receipt);
+        invalidate();return ok(receipt);
       }
       if(action==='loadout'){
         limit(peer,'loadout',20);
         const receipt=await app.loadout(key,data);
-        cache.clear();return ok(receipt);
+        invalidate();return ok(receipt);
       }
       shape(data,['region']);
       if(action==='code')return ok(await app.issue(key,data.region));
       if(action==='forget'||action==='revoke'){
         const receipt=await app.revoke(key,data.region,action==='forget');
-        cache.clear();return ok(receipt);
+        invalidate();return ok(receipt);
       }
       throw new Refusal(404,'route');
     }catch(e){
@@ -146,7 +150,7 @@ export function api(service,hops,siteOrigin) {
       const status=e instanceof Refusal?e.status:503;
       if(!(e instanceof Refusal))console.warn('ranking service unavailable',e.code||e.name);
       return result(req,res,status,{error:e instanceof Refusal?e.message:'busy'},
-        status===429||status===425||status===503?{'Retry-After':status===425?'10':'60'}:{});
+        status===429||status===425||status===503?{'Retry-After':status===425?'10':status===503&&e.message==='verify-busy'?'3':'60'}:{});
     }
   };
 }

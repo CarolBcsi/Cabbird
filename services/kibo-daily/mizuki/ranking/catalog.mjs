@@ -104,6 +104,15 @@ export function affixName(lang,z){
   if(!Number.isInteger(mask)||mask<0||mask>=4096)return t(lang,'词缀未知|詞綴未知|特性不明');
   return mask?affixes.filter((_,i)=>mask&(1<<i)).map(v=>t(lang,v)).join('＋'):t(lang,'无词缀|無詞綴|特性なし');
 }
+// The full equipment key may only be used inside the private result.
+// Shared with the server so no browser request can expose those fields.
+export const equipment=code=>code==='E03'||code==='E11';
+export const publicScope=(code,cohort)=>equipment(code)?cohort.split('/').slice(0,7).join('/'):cohort;
+export function position({n,rank,tied}){
+  if(![n,rank,tied].every(Number.isSafeInteger)||n<2||rank<1||tied<1||rank+tied>n+1)return null;
+  const below=n-rank-tied+1;
+  return {below,mid:(below+tied/2)/n};
+}
 export const grades=['','F','E','D','C','B','A','S','SS','SSS'];
 export const axes=['生命|生命|HP','攻击|攻擊|攻撃','防御|防禦|防御','暴击率|暴擊率|会心率','破韧值|破韌值|靭性削り','超限强度|超限強度|超限強度'];
 const scaled=new Set(['A13','A14','B09','B10','B12','B14','B16','B17','B18','C01','C05','C08','C10','C12','D10']);

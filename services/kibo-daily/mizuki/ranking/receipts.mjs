@@ -23,17 +23,48 @@ export const integer=(v,min=1,max=2147483647)=>Number.isSafeInteger(v)&&min<=v&&
 
 // Canonical bytes must be produced by precisely the same parser as v2.
 // Pass no credentials to the subprocess, and put no player data in argv.
+// A short FIFO holds bursts without starting another native parser. Limit
+// both the queue count and the total bytes retained, and never grow the
+// queue in response to large or stalled uploads.
+export function verificationSlots(maxWait=2400){
+  let active=0,bytes=0;
+  const line=new Set();
+  const enter=size=>new Promise((resolve,reject)=>{
+    if(active<2){active++;resolve();return;}
+    if(line.size>=8||bytes+size>4*1024*1024){
+      reject(new Refusal(503,'verify-busy'));return;
+    }
+    const give=()=>{
+      clearTimeout(timer);
+      line.delete(give);bytes-=size;
+      resolve();
+    };
+    const timer=setTimeout(()=>{
+      line.delete(give);bytes-=size;
+      reject(new Refusal(503,'verify-busy'));
+    },maxWait);
+    line.add(give);bytes+=size;
+  });
+  return async(size,work)=>{
+    await enter(size);
+    try{return await work();}
+    finally{
+      const next=line.values().next().value;
+      if(next)next();else active--;
+    }
+  };
+}
+
 export function normalizer(binary) {
   if(!binary||!isAbsolute(binary))throw new Error('Absolute path to daily binary required');
-  let active=0;
+  const slot=verificationSlots();
   const env=Object.fromEntries(['SystemRoot','PATH','Path','WINDIR','LD_LIBRARY_PATH'].filter(k=>process.env[k])
     .map(k=>[k,process.env[k]]));
   return async docs=>{
-    check(active<2,429,'retry');
-    let input=docs.map(d=>JSON.stringify(d.receipt)).join('\n')+'\n';
-    check(Buffer.byteLength(input)<=2*1024*1024,413,'size');
-    active++;
-    try{
+    const input=docs.map(d=>JSON.stringify(d.receipt)).join('\n')+'\n';
+    const size=Buffer.byteLength(input);
+    check(size<=2*1024*1024,413,'size');
+    return slot(size,async()=>{
       const data=await new Promise((done,fail)=>{
         const child=execFile(binary,['--normalize-receipts'],{env,windowsHide:true,encoding:'utf8',
           timeout:12000,maxBuffer:4*1024*1024},(err,out)=>{
@@ -45,7 +76,7 @@ export function normalizer(binary) {
       const rows=data.trim().split('\n').map(line=>JSON.parse(line));
       check(rows.length===docs.length);
       return rows;
-    }finally{active--;}
+    });
   };
 }
 
