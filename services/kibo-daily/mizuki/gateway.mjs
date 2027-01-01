@@ -88,7 +88,7 @@ async function backend(req,res,port,hops,translate,publication) {
   const peer=clientPeer(req,hops);
   if (peer) headers['x-forwarded-for']=peer;
   const reply=await new Promise((accept,reject)=>{
-    const call=request({hostname:'127.0.0.1',port,path:publication||req.url,method:req.method,headers},accept);
+    const call=request({hostname:'127.0.0.1',port,path:publication||req.url,method:req.method,headers,agent:false},accept);
     call.on('error',reject);
     call.setTimeout(req.url.startsWith('/v2/advisory/live')?180000:60000,()=>call.destroy());
     res.once('close',()=>call.destroy());

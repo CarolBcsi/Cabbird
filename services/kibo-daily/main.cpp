@@ -283,6 +283,11 @@ int Run() {
     server.set_payload_max_length(bodyLimit);
     server.set_read_timeout(10);
     server.set_write_timeout(15);
+    // The public edge retains the browser connection. This custom WS
+    // handoff waits in-place for the next HTTP request, so an idle proxy
+    // socket must not occupy a worker that can accept a report instead.
+    if (ParseNumber(Environment("TRUST_PROXY_HOPS","0"),0,8)>0)
+        server.set_keep_alive_max_count(1);
     server.set_keep_alive_timeout(5);
     server.set_default_headers({{"X-Content-Type-Options", "nosniff"}});
     const auto pagePolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'" +
