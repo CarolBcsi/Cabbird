@@ -262,23 +262,45 @@ export function renderHome(html, template, calendar) {
   filters.append(langs,movie);
   if (filters.length) {
     poolContent($,filters,calendar,local||'zh-CN',true);
+    filters.addClass('flex flex-wrap gap-2 items-center scroll-mt-24');
+    filters.find('#category-bar').addClass('flex flex-wrap items-center gap-2');
+    filters.find('a.category-bar-more').addClass('du-btn du-btn-sm du-btn-soft');
+    filters.find('.segment').attr('aria-label',$('header .language summary').attr('aria-label')||'语言');
     bind($,filters);
     list.append(seed.clone().empty().addClass('p-4 mb-4').append(filters.toString()));
   }
   $('main .recent-post-item').each((i,e)=>{
-    const src=$(e), post=seed.clone();
+    const src=$(e), post=seed.clone().attr('data-theme-post','');
     const link=src.find('a.article-title'), title=link.text().trim();
     const url=link.attr('href');
     const date=src.find('time').first().text().trim();
     const categories=src.find('.original').map((_,c)=>$(c).text()).get();
     const art=src.find('img.post_bg').first().attr('src');
-    post.find('a').attr('href',url);
+    const [category,region,coverage]=categories;
+    const facts=src.find('.article-meta__tags').map((_,tag)=>
+      $(tag).clone().find('.tags-punctuation').remove().end().text().trim()).get().filter(Boolean);
+    // The native post owns its cover, metadata and hover effects. Do not
+    // let a cloned seed keep the source article's labels or repeated ids.
+    post.find('a').attr('href',url).removeAttr('aria-label');
     post.find('a').first().text(title);
-    post.find('a.link-lg').text(categories.shift()||title);
+    post.find('a.link-lg').first().text(category||title);
     post.find('span.text-50').first().text(date);
-    post.find('span.text-50').last().text(categories.at(-1)||date);
-    post.find('a span[class*=group-hover]').each((index,tag)=>out(tag).text(categories[index]||title));
-    post.find('div.text-75').first().text(src.find('.article-meta-wrap').clone().find('time').remove().end().text().trim());
+    const note=post.find('span.text-50').last();
+    if(coverage)note.text(coverage);
+    else note.parent().remove();
+    const tags=[region,...categories.slice(3)].filter(Boolean);
+    post.find('a span[class*=group-hover]').each((index,tag)=>{
+      if(tags[index]) out(tag).text(tags[index]);
+      else out(tag).parent().remove();
+    });
+    post.find('div.text-75').first().text(facts.join(' · '));
+    post.find('a:has(img)').attr('aria-label',title);
+    post.find('symbol[id]').each((_,el)=>{
+      const original=el.attribs.id;
+      const id=original+'-daily-'+i;
+      out(el).attr('id',id);
+      out(el).parent().find('use').attr('href','#'+id);
+    });
     if (art) post.find('img').attr({'src':art,'alt':title,'referrerpolicy':'no-referrer'});
     else post.find('img').remove();
     post.find('script').remove();

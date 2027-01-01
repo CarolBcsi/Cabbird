@@ -26,7 +26,7 @@ export function civilAxis(data) {
 function graph($, source, caption) {
   const data=civilAxis(source);
   const node = $('<div class="relative h-60 min-w-0 w-full not-prose my-4"></div>');
-  node.append($('<canvas role="img" tabindex="0" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Home End"></canvas>').attr('aria-label', caption)
+  node.append($('<canvas class="block max-w-full" role="img" tabindex="0" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Home End"></canvas>').attr('aria-label', caption)
     .attr('data-line', JSON.stringify(data)).text(caption));
   node.append('<output class="sr-only" aria-live="polite" aria-atomic="true"></output>');
   return node;

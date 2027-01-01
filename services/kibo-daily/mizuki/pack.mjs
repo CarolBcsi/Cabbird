@@ -7,7 +7,7 @@ mkdirSync('dist', {recursive:true});
 execFileSync(process.execPath,['node_modules/@tailwindcss/cli/dist/index.mjs','-i','bindings.css','-o','dist/components.css','--minify'], {stdio:'inherit'});
 // Confine component utilities to the report.
 const css=readFileSync('dist/components.css','utf8');
-writeFileSync('dist/components.css','@scope ([data-daily]) {\n'+css+'\n}\n');
+writeFileSync('dist/components.css','@scope ([data-daily]) to ([data-theme-post]) {\n'+css+'\n}\n');
 for(const [file, dest] of Object.entries({
   'html-to-image/dist/html-to-image.js':'html-to-image.js','chart.js/dist/chart.umd.min.js':'charts.js',
   'leaflet/dist/leaflet.js':'leaflet.js','leaflet/dist/leaflet.css':'leaflet.css',

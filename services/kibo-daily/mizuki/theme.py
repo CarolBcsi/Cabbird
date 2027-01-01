@@ -53,7 +53,7 @@ def articles(posts,snapshots):
         news,stamp,count,videos=r['news']
         summary=f'{count} 条公告，{videos} 部影像。' if count else f'{videos} 部影像，暂无可核验的文字公告。'
         films.append(f'[{region}最新动态](/news?region={code}) · {summary} [阅读归档](/posts/news-{code}/)')
-        art={'cn':'chiyo.jpg','jp':'wolf.webp','global':'city.webp'}[code]
+        art={'cn':'chiyo.webp','jp':'wolf.webp','global':'city.webp'}[code]
         article(posts,'news-'+code,region+' · 官方资讯',summary,'官方资讯',region,stamp,art,
                 f'[查看活动与站内播放](/news?region={code})\n\n'+movie_links(news,code))
         rows=[]
@@ -79,7 +79,7 @@ def articles(posts,snapshots):
         article(posts,'draws-'+code,region+' · '+end+' 抽卡周报',summary,'抽卡',region,end,art,body)
     latest=max(r['end'] for r in snapshots.values())
     article(posts,'weekly','三服抽卡周报','各服独立统计，按卡池查看抽数、星级和公开样本。','抽卡','三服',latest,
-            'chiyo.jpg',table(['服区','统计日期','日报','抽数','五星'],overview)+'\n\n'+
+            'chiyo.webp',table(['服区','统计日期','日报','抽数','五星'],overview)+'\n\n'+
             ' · '.join(f'[{SERVERS[c]}分池明细](/posts/draws-{c}/)' for c in snapshots)+
             '\n\n这里只统计自愿分享的抽数。样本构成不同，占比不能用来比较服务器的出货率。')
     article(posts,'news','官方资讯与影像','按服区阅读活动公告、版本预告和影像。','官方资讯','三服',
@@ -119,10 +119,19 @@ def prepare(theme,cache,origin):
         shutil.copyfile(source,game/source.name)
     shutil.copytree(cache/'game/portraits',game/'portraits',dirs_exist_ok=True)
     for name in assets: shutil.copyfile(cache/'game'/name,game/name)
-    write(game/'art.json',json.dumps({entry['url']:'/game/'+name for name,entry in assets.items()},sort_keys=True))
+    # Preserve the verified 4K original, but don't fetch it just to show a
+    # post thumbnail or the wallpaper. Use Mizuki's pinned image pipeline.
+    subprocess.run(['node','-e',"""
+const sharp = require('sharp');
+sharp('public/game/chiyo.jpg').resize({width:1920, withoutEnlargement:true})
+    .webp({quality:88}).toFile('public/game/chiyo.webp')
+    .catch(error=>{console.error(error);process.exitCode=1});
+"""],cwd=theme,check=True)
+    write(game/'art.json',json.dumps({entry['url']:'/game/'+('chiyo.webp' if name=='chiyo.jpg' else name)
+                                     for name,entry in assets.items()},sort_keys=True))
     def config(name,obj):
         write(theme/'src/config/overrides'/(name+'.ts'),'export default '+json.dumps(obj,ensure_ascii=False,indent=2)+';\n')
-    scenes={'desktop':['/game/wolf.webp','/game/chiyo.jpg','/game/valley.webp'],
+    scenes={'desktop':['/game/wolf.webp','/game/chiyo.webp','/game/valley.webp'],
             'mobile':['/game/wolf.webp','/game/field.webp','/game/city.webp']}
     config('siteConfig',dict(title='蓝源日报',subtitle='蓝色星原：旅谣',lang='zh_CN',siteURL=origin,
         navbarTitle=dict(text='蓝源日报',icon='game/pet.webp',logo='game/pet.webp'),
@@ -153,6 +162,14 @@ def prepare(theme,cache,origin):
     clean,m=re.subn(r'<noscript\s*><iframe\s+src="https://www\.googletagmanager\.com/[^"]+"[^>]*></iframe></noscript\s*>','',clean)
     if (n,m)!=(1,1): raise ValueError('Recheck upstream analytics integration')
     clean=clean.replace('import AnalyticsScripts from "./partials/AnalyticsScripts.astro";','')
+    # Keep Mizuki's Zen Maru and its built-in system CJK fallback. Do not
+    # send the secondary 4.9 MB face (no standalone web licence in the pin).
+    clean=clean.replace('{customFontsEnabled && <Font cssVariable="--font-cjk" />}','')
+    settings='astro.config.mjs'
+    fonts=git('show','HEAD:'+settings)
+    start=fonts.index('{\n\t\t\t\t\tname: "Loli",')
+    stop=fonts.index('\n\t\t\t]',start)
+    write(theme/settings,fonts[:start]+fonts[stop:]+'\n')
     write(theme/layout,clean+'\n')
     head='src/layouts/partials/HeadTags.astro'
     write(theme/head,re.sub(r'<link rel="preconnect" href="https://api.iconify.design"[^>]*>','',git('show','HEAD:'+head))+'\n')

@@ -5,7 +5,8 @@ import {fileURLToPath} from 'node:url';
 import {resolve,sep,extname} from 'node:path';
 import {pipeline} from 'node:stream/promises';
 import {createHash} from 'node:crypto';
-import {gzipSync} from 'node:zlib';
+import {gzipSync,brotliCompress,gzip,constants} from 'node:zlib';
+import {promisify} from 'node:util';
 import {watchCatalog} from './catalog.mjs';
 import {syncLoop} from './sync-loop.mjs';
 import {rankPage,rankScope} from './ranking/view.mjs';
@@ -39,6 +40,29 @@ function send(res,status,msg='') {
   res.writeHead(status,{'Cache-Control':'private, no-store','Content-Type':'text/plain; charset=utf-8'}).end(msg);
 }
 
+// Only immutable build outputs and public game files can enter this
+// small cache. Keep user-specific API responses and forms out of it.
+const encoders={br:promisify(brotliCompress),gzip:promisify(gzip)};
+const encodings=new Map();
+const compressible=new Set(['.mjs','.js','.css','.json','.svg','.xml','.txt','.wasm']);
+function accepts(req,codec) {
+  return (req.headers['accept-encoding']||'').toLowerCase().split(',').some(part=>{
+    const [name,rate]=part.trim().split(/\s*;\s*q\s*=\s*/);
+    return name===codec&&(rate===undefined||Number(rate)>0);
+  });
+}
+async function compact(dest,meta,codec) {
+  const key=[dest,meta.size,meta.mtimeMs,codec].join('|');
+  if(encodings.has(key))return encodings.get(key);
+  // Keep at most 32 files up to 768 KiB, including in-flight requests.
+  if(encodings.size>=32)encodings.delete(encodings.keys().next().value);
+  const encoded=readFile(dest).then(buf=>encoders[codec](buf,codec==='br'?
+    {params:{[constants.BROTLI_PARAM_QUALITY]:4}}:{level:5}));
+  encodings.set(key,encoded);
+  try{return await encoded;}
+  catch(error){if(encodings.get(key)===encoded)encodings.delete(key);throw error;}
+}
+
 function html(req,res,body,control) {
   const bytes=Buffer.from(body);
   const headers={'Content-Type':'text/html; charset=utf-8','Cache-Control':control,'Vary':'Accept-Encoding',
@@ -48,7 +72,7 @@ function html(req,res,body,control) {
     if (req.headers['if-none-match']===headers.ETag) return res.writeHead(304,headers).end();
   }
   if (req.method==='HEAD') return res.writeHead(200,headers).end();
-  const gzip=bytes.length>1024 && /(?:^|,\s*)gzip(?:,|$)/.test(req.headers['accept-encoding']||'');
+  const gzip=bytes.length>1024 && accepts(req,'gzip');
   if (gzip) headers['Content-Encoding']='gzip';
   res.writeHead(200,headers).end(gzip?gzipSync(bytes,{level:4}):bytes);
 }
@@ -72,6 +96,17 @@ async function assets(req,res,folder,path) {
   } else {
     const headers={'Content-Type':types[ext]||'application/octet-stream','Content-Length':meta.size,
       'X-Content-Type-Options':'nosniff','Cache-Control':path.startsWith('/_astro/')?'public, max-age=31536000, immutable':'public, max-age=600'};
+    if(compressible.has(ext)&&meta.size>1024&&meta.size<=768*1024){
+      headers.Vary='Accept-Encoding';
+      const codec=['br','gzip'].find(key=>accepts(req,key));
+      if(codec){
+        const encoded=await compact(dest,meta,codec);
+        headers['Content-Encoding']=codec;
+        headers['Content-Length']=encoded.length;
+        res.writeHead(200,headers).end(req.method==='HEAD'?undefined:encoded);
+        return true;
+      }
+    }
     res.writeHead(200,headers);
     if(req.method==='HEAD') res.end();
     else await pipeline(createReadStream(dest),res);

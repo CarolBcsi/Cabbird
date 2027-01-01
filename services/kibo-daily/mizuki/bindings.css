@@ -9,6 +9,7 @@
 @source "./render.mjs";
 @source "./client.mjs";
 @source "./ranking/view.mjs";
+@source "./ranking/handbook.mjs";
 @source "./ranking/personal.mjs";
 @source "./charts.mjs";
 @source "./tool-charts.mjs";

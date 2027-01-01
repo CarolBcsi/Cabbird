@@ -13,7 +13,7 @@ import subprocess
 from weekly import SERVERS, weekly
 from press import news
 
-SITE='https://kibo-daily-production.up.railway.app'
+SITE='https://kibo-daily-preview.go.altare.global'
 CDN='https://webstatic.manjuu.com/web/static/azurpromilia.manjuu.com/assets/'
 JP='https://azurpromilia.jp/world-note/'
 ART={
@@ -96,7 +96,7 @@ def get_public(dest,origin=SITE,load=download,edition=False,reuse=False):
             raw={}
             q='?region='+code+'&period=7&lang=zh-CN'
             for name,path in [('draws','/draws'+q),('news','/news'+q),('api','/v2/stats?region='+code+'&source=12&period=7')]:
-                if edition and name!='api':
+                if (edition or origin.rstrip('/')==SITE) and name!='api':
                     path=f'/v3/edition/{code}/{name}'
                 raw[name]=load(origin+path)
             start,end,n,count,five,pools=weekly(raw['draws'].decode(),code)

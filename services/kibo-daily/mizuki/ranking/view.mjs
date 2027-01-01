@@ -4,6 +4,7 @@ import {redeem} from '../.cache/table-ssr.mjs';
 import {matrix} from '../matrix.mjs';
 import {validRegion,check} from './receipts.mjs';
 import {standings} from './public.mjs';
+import {directory,kindOf} from './handbook.mjs';
 import {codes,t,languages,groups,paths,regionText,label,scoreText,scopeText,low,adjusted,pct} from './catalog.mjs';
 
 export function rankScope(search){
@@ -24,7 +25,7 @@ export const route=(data,params={},hash='view')=>{
 };
 
 function actions($,node,tr) {
-  const section=$('<section data-mine id="mine" class="not-prose space-y-3" data-pagefind-ignore></section>');
+  const section=$('<section data-mine id="mine" class="not-prose space-y-3 scroll-mt-28" data-pagefind-ignore></section>');
   section.append($('<h2 class="text-xl font-bold"></h2>').text(tr('我的成绩|我的成績|自分の記録')));
   const msg=tr('在蓝源日报插件中同步成绩，生成一次性查榜码。10 分钟内使用，登录后可查看 30 分钟。|在藍源日報外掛中同步成績，產生一次性查榜碼。10 分鐘內使用，登入後可查看 30 分鐘。|プラグインで記録を同期し、ワンタイムコードを発行してください。発行後10分以内に入力すると30分間閲覧できます。');
   const hint=$('<p id="private-hint"></p>').text(msg);
@@ -58,7 +59,7 @@ export async function rankPage(template,scope,pool,calendar,labels={}) {
   const context={lang,pools,labels};
   const page=(title,href,current=false)=>$('<a></a>').attr({href,...(current?{'aria-current':'page'}:{})}).text(title);
   const newBar=(text)=>$('<nav class="not-prose flex flex-wrap items-center gap-2"></nav>').attr('aria-label',tr(text));
-  const controls=newBar('切换服务器|切換伺服器|サーバー切替').attr('id','view');
+  const controls=newBar('切换服务器|切換伺服器|サーバー切替').attr('id','view').addClass('scroll-mt-28');
   for(const r of ['cn','jp','global']) controls.append(page(regionText(lang,r),route(scope,{region:r,cohort:'',offset:0}),region===r)
     .addClass(r===region?'du-btn du-btn-sm du-btn-soft font-bold':'du-btn du-btn-sm du-btn-ghost'));
   const choose=newBar('语言|語言|言語');
@@ -78,11 +79,12 @@ export async function rankPage(template,scope,pool,calendar,labels={}) {
   body.append($('<p></p>').append(tr('同服、同条件比较。每人每组保留一项成绩，分数相同并列。|同服、同條件比較。每人每組保留一項成績，分數相同並列。|同じサーバー・条件で比較します。各グループで1人1記録、同点は同順位です。'),
     ' ',page(tr('查我的名次|查我的名次|自分の順位を見る'),'#mine')));
   body.append(menu);
-  const head=code?label(lang,code):group?tr(groups[group]):tr('已收录的成绩|已收錄的成績|集計済みの記録');
-  const h=$('<h2 id="boards"></h2>').text(head);
+  const head=code?label(lang,code):group?tr(groups[group]):tr('可比较的项目|可比較的項目|比較できる項目');
+  const h=$('<h2 id="boards" class="scroll-mt-44"></h2>').text(head);
   body.append(h);
-  if(!code)body.append($('<p class="text-sm"></p>').text(tr('右侧依次是第一名的成绩和参与人数。命中率以 95% 置信区间下限排名，点击项目了解算法。|右側依次是第一名的成績和參與人數。命中率以 95% 信賴區間下限排名，點選項目了解算法。|右側は1位の記録と人数です。獲得率は95%信頼区間の下限で比較します。項目を選ぶと計算方法が表示されます。')));
   const info=pool?await standings(pool,{region,code,cohort,group,offset}):null;
+  if(!code)body.append(directory($,scope,route,!!info?.items.length));
+  if(!code&&info?.items.length)body.append($('<p class="text-sm"></p>').text(tr('右侧依次是第一名的成绩和参与人数。命中率以 95% 置信区间下限排名，点击项目了解算法。|右側依次是第一名的成績和參與人數。命中率以 95% 信賴區間下限排名，點選項目了解算法。|右側は1位の記録と人数です。獲得率は95%信頼区間の下限で比較します。項目を選ぶと計算方法が表示されます。')));
   if(group){
     const links=newBar('相关记录|相關記錄|関連記録');
     const path=new URL(paths[group],'http://localhost');
@@ -108,15 +110,17 @@ export async function rankPage(template,scope,pool,calendar,labels={}) {
     body.append(links);
   }
   if(cohort)body.append($('<h3></h3>').text(scopeText(context,code,cohort)));
-  if(group==='E')body.append($('<p class="text-sm"></p>').text(tr(code==='E02'?
+  if(code)body.append(directory($,scope,route,!!info?.items.length));
+  if(group==='E'&&(!code||code==='E02'))body.append($('<p class="text-sm"></p>').text(tr(code==='E02'?
     '进度按图鉴已收录的技能等级计算，实际可升等级受版本与突破限制。|進度按圖鑑已收錄的技能等級計算，實際可升等級受版本與突破限制。|図鑑に収録されたレベルが基準です。育成上限はバージョン・突破で変わります。':
     '只比同角色、同版本和相同养成阶段。单项高低不代表整套配装强弱。|只比同角色、同版本和相同養成階段。單項高低不代表整套配裝強弱。|同一キャラ・同一バージョン・同じ育成段階での比較です。個別の数値だけで強さは決まりません。')));
-  if(code)body.append($('<p></p>').text(adjusted.has(code)?
+  if(code&&kindOf(code)==='board')body.append($('<p></p>').text(adjusted.has(code)?
     tr('先看实际命中数与尝试数。排名取 95% 威尔逊区间下限，样本少时更保守。并列者合计展示。|先看實際命中數與嘗試數。排名取 95% 威爾遜區間下限，樣本少時更保守。並列者合計展示。|実測の割合を表示し、95% Wilson 区間の下限で順位を決めます。同順位の実績は合計して表示します。'):
     low.has(code)?tr('数值越小越靠前。|數值越小越靠前。|小さい順です。'):tr('数值越大越靠前。|數值越大越靠前。|大きい順です。')));
-  if(!info?.items.length) body.append($('<p role="status"></p>').text(!info?tr('服务暂不可用，稍后再试。|服務暫不可用，稍後再試。|時間をおいて再度お試しください。'):
+  if(!info?.items.length) {
+    if(!code||kindOf(code)==='board'||!info)body.append($('<p role="status"></p>').text(!info?tr('服务暂不可用，稍后再试。|服務暫不可用，稍後再試。|時間をおいて再度お試しください。'):
       tr('这组还没有满足比较条件的记录。个人成绩需先在插件中单独开启同步。|這組還沒有滿足比較條件的記錄。個人成績需先在外掛中單獨開啟同步。|この条件に合う記録はまだありません。プラグインで個人記録の同期を有効にしてください。')));
-  else{
+  }else{
     const performance=row=>{
       const key=row.code||code,value=row.value??row.best,e=row.evidence;
       const score=scoreText(lang,key,value,row.cohort||cohort);
