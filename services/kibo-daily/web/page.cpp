@@ -1684,7 +1684,12 @@ string Overview(const Stats& s) {
     const auto& c = s.total;
     auto num = [](const Counts& x) { return x.reports ? Format(Specials(x) + x.counts[0]) : "—"; };
     auto detail = [&](const Counts& x) {
-        return x.reports ? (say("见于","見於","日報") + " ") + Format(x.active) + (" " + say("份日报","份日報","件の集計")) : say("还没有可公开的样本","還沒有可公開的樣本","公開できるサンプルはまだありません");
+        if (!x.reports) return say("还没有可公开的样本","還沒有可公開的樣本","公開できるサンプルはまだありません");
+        const auto n=Format(x.reports), with=Format(x.active);
+        if (!x.active) return n + say(" 份日报均未记录到"," 份日報均未記錄到"," 件の日報で記録なし");
+        if (x.active==x.reports) return n + say(" 份日报均有记录"," 份日報均有記錄"," 件すべての日報に記録あり");
+        return n + say(" 份日报中有 "," 份日報中有 "," 件の日報のうち ") + with +
+            say(" 份记录到"," 份記錄到"," 件に記録あり");
     };
     const auto peak = std::max({Specials(s.observed), Specials(s.caught), Specials(s.allDefeats)+s.allDefeats.counts[0]});
     string out = "<section class=\""s + (peak >= 10'000'000 ? "overview big" : "overview") +

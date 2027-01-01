@@ -85,6 +85,91 @@ def articles(posts,snapshots):
     article(posts,'news','官方资讯与影像','按服区阅读活动公告、版本预告和影像。','官方资讯','三服',
             max(r['news'][1] for r in snapshots.values()),'field.webp','\n\n'.join(films))
 
+def attach_search(theme,write,git):
+    """Keep the pinned search component and feed it our public destinations."""
+    from catalog_pages import HINTS
+    routes=[
+        ['野外奇波','首轮、击败与再刷','/wild#view','捕捉','捕獲','刷新','野外'],
+        ['孵化','奇波蛋、六维与天赋','/hatch#view','孵化统计','孵蛋','ふ化'],
+        ['抽卡','卡池、五星间隔与结果','/draws#view','抽卡记录','卡池','观测','ガチャ'],
+        ['记忆拆封','拆封结果与材料','/memory#view','記憶拆封','记忆','拆封'],
+        ['欧非榜','同服同条件排名与本人查询','/rank#boards','排行榜','查榜','我的名次','歐非榜','ランキング'],
+        ['封禁观察','本服社区报告','/notices#view','封号','封禁','封鎖'],
+        ['官方资讯','活动与公告','/news#view','公告','活动','活動','お知らせ'],
+    ]
+    groups=[
+        ('kibo','奇波','キボ'),('egg','奇波蛋','タマゴ'),('anima','灵子','靈子','アニマ'),
+        ('hero','角色','キャラ','人物'),('gear','装备','装備','裝備','武器'),
+        ('achieve','成就','実績'),('factor','因子','词条','詞條'),('vehicle','载具','乗り物','載具'),
+        ('item','道具','材料','素材','アイテム'),('reading','书籍','書籍'),('talent','家园天赋','家園天賦','天赋'),
+        ('codes','兑换码','兌換碼','ギフトコード'),('team','配队','配隊'),('build','配装','配裝'),
+        ('guides','攻略','攻略目录'),('map','互动地图','地图','地圖','マップ'),('tools','工具','全部工具'),
+        ('work','家园派驻','派驻','家园'),('trade','交易','行情'),('stage','关卡','關卡'),('enemy','敌人','敵人'),
+    ]
+    for key,name,*aliases in groups:
+        routes.append([name,'攻略图鉴','/atlas?book='+key+'#view',name+'图鉴',*aliases])
+    for title,category,path in json.loads((APP/'tools.json').read_text(encoding='utf8')):
+        routes.append([title,HINTS.get(title,(category,))[0],path,category])
+    rankings="""import {codes,label} from "./ranking/catalog.mjs";
+import {kindOf} from "./ranking/handbook.mjs";
+console.log(JSON.stringify(codes.filter(code=>kindOf(code)==="board").map(code=>[
+ label("zh-CN",code),"欧非榜 · "+code,"/rank?code="+code+"#boards",code,label("zh-TW",code),label("ja-JP",code)
+])));"""
+    routes.extend(json.loads(subprocess.check_output(['node','--input-type=module','-e',rankings],cwd=APP)))
+    if not all(all(isinstance(s,str) and s for s in r) and r[2].startswith('/') for r in routes):
+        raise ValueError('Invalid public search destination')
+    base=Path('src/components/organisms/navigation')
+    write(theme/base/'game-search.json',json.dumps(routes,ensure_ascii=False,separators=(',',':')))
+    write(theme/base/'discovery.ts',(APP/'discovery.ts').read_text(encoding='utf8'))
+    source=git('show','HEAD:'+(base/'Search.svelte').as_posix())
+    source=source.replace('import type { SearchResult }','import { searchGame } from "./discovery";\nimport type { SearchResult }')
+    start=source.index('const fakeResult: SearchResult[]')
+    source=source[:start]+source[source.index('\n];',start)+3:]
+    start=source.index('const search = async')
+    source=source[:start]+"""let requestNumber=0;
+const search = async (keyword: string, isDesktop: boolean): Promise<void> => {
+    const request=++requestNumber;
+    if(!keyword.trim()){
+        setPanelVisibility(false,isDesktop);
+        result=[];
+        return;
+    }
+    let direct:SearchResult[]=[],articles:SearchResult[]=[];
+    const commit=()=>{
+        if(request!==requestNumber||keyword!==(isDesktop?keywordDesktop:keywordMobile))return;
+        const urls=new Set<string>();
+        result=[...direct,...articles].filter(r=>{
+            if(urls.has(r.url))return false;
+            urls.add(r.url);
+            return true;
+        });
+        setPanelVisibility(result.length>0,isDesktop);
+    };
+    searchGame(keyword,(rows)=>{direct=rows;commit();});
+    if(import.meta.env.PROD && window.pagefind?.search){
+        try{
+            const response=await window.pagefind.search(keyword);
+            articles=await Promise.all(response.results.map((item)=>item.data()));
+            commit();
+        }catch{ /* The same-origin game dictionary works without Pagefind. */ }
+    }
+};
+
+"""+source[source.index('onMount(() => {',start):]
+    # Search shortcuts even if Pagefind is slow or unavailable.
+    source=source.replace('let initialized = $state(false);','let initialized = $state(true);')
+    source=source.replace('import { searchGame }','import { searchGame, searchControls, rememberSearch }')
+    source=source.replace('const cleanupCallbacks: (() => void)[] = [];',"""const cleanupCallbacks: (() => void)[] = [searchControls(
+        ()=>{closeSearchPanel();isDesktopSearchExpanded=false;},
+        (value,wide)=>{keywordDesktop=wide?value:"";keywordMobile=wide?"":value;}
+    )];""")
+    source=source.replace('blurTimer = setTimeout(() => {','blurTimer = setTimeout(() => {\n\t\tif (document.getElementById("search-panel")?.contains(document.activeElement))return;')
+    source=source.replace('event.preventDefault();\n\tcloseSearchPanel();','event.preventDefault();\n\trememberSearch(result.find(item=>item.url===url)?.meta.title);\n\tcloseSearchPanel();')
+    source=source.replace('bind:value={keywordMobile}', 'bind:value={keywordMobile} oninput={() => {keywordDesktop="";}} aria-label={i18n(I18nKey.search)}')
+    source=source.replace('bind:value={keywordDesktop}', 'bind:value={keywordDesktop} oninput={() => {keywordMobile="";}} aria-label={i18n(I18nKey.search)}')
+    source=source.replace('setPanelVisibility(result.length>0,isDesktop);','setPanelVisibility(result.length>0 && isDesktopSearchExpanded,isDesktop);')
+    write(theme/base/'Search.svelte',source+'\n')
+
 def prepare(theme,cache,origin):
     def git(*args):
         return subprocess.check_output(['git','-C',str(theme),*args]).decode('utf8').strip()
@@ -169,7 +254,23 @@ sharp('public/game/chiyo.jpg').resize({width:1920, withoutEnlargement:true})
     fonts=git('show','HEAD:'+settings)
     start=fonts.index('{\n\t\t\t\t\tname: "Loli",')
     stop=fonts.index('\n\t\t\t]',start)
-    write(theme/settings,fonts[:start]+fonts[stop:]+'\n')
+    # Group only Mizuki's shared statically imported utilities. Inline
+    # initialization and component entry order stay with Astro. Vite 8
+    # shares these bindings across pages and all of the Svelte islands.
+    block='\n\t\t\trollupOptions: {\n'
+    if fonts.count(block)!=1: raise ValueError('Recheck Mizuki output configuration')
+    config=r"""
+                output: {
+                    codeSplitting: {
+                        groups: [{
+                            name: 'mizuki-common',
+                            test: /\/src\/(?:i18n\/translation|utils\/(?:date-utils|navigation-utils|url-utils)|components\/features\/toc\/utils\/(?:japanese-katakana|toc-utils))\.ts$/,
+                        }],
+                    },
+                },
+"""
+    fonts=(fonts[:start]+fonts[stop:]).replace(block,block+config)
+    write(theme/settings,fonts+'\n')
     # The disabled floating player still mounts a window-level volume handler
     # that consumes Enter and Space on unrelated links and controls.
     clean,n=re.subn(r'<MusicPlayer\s+client:idle\s*/>', '', clean)
@@ -212,6 +313,7 @@ sharp('public/game/chiyo.jpg').resize({width:1920, withoutEnlargement:true})
 [主题许可](/game/Mizuki-LICENSE.txt) · [组件说明](/game/NOTICE.txt) · [统计归档](/archive/)
 ''')
     configure(theme, snapshots, write, git)
+    attach_search(theme,write,git)
     articles(theme/'src/content/posts',snapshots)
     shutil.copyfile(theme/'LICENSE',game/'Mizuki-LICENSE.txt')
     write(game/'NOTICE.txt','Mizuki · LyraVoid/Mizuki @ '+PIN+

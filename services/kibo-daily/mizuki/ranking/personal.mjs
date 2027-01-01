@@ -208,6 +208,20 @@ function receipts(mount,view,lang){
     lines.push(tr('部分卡池缺少池期、稀有度或完整序列。展开原始统计可看具体原因。|部分卡池缺少池期、稀有度或完整序列。展開原始統計可看具體原因。|一部のガチャで開催期間、レア度または履歴が不足しています。集計元の記録をご確認ください。'));
   if(fresh&&!report.pending&&solo)lines.push(tr('已收到，不必重传。可按同一规则查看更长时间的记录。|已收到，不必重傳。可按同一規則查看更長時間的紀錄。|受領済みです。再送は不要です。対応する記録では期間を広げて確認できます。'));
   for(const line of lines)body.append(node('p','text-sm',line));
+  if(view.coverage?.length){
+    const list=node('ul','du-list');
+    const sources=['捕捉与孵化|捕捉與孵化|捕獲と孵化','抽卡|抽卡|ガチャ','记忆拆封|記憶拆封|メモリー開封'];
+    for(const range of view.coverage){
+      const item=node('li','du-list-row');
+      const content=node('div','du-list-col-grow min-w-0 space-y-1');
+      content.append(node('strong','block',tr(sources[range.channel])),
+        node('p','text-sm tabular-nums',range.start+(range.end!==range.start?' – '+range.end:'')),
+        node('p','text-sm',tr('有回执 |有回執 |受領済み ')+range.received+' / '+range.span+
+          tr(' 天 · 区间内缺 | 天 · 區間內缺 | 日 ・ 区間中の未確認 ')+range.gaps+tr(' 天| 天| 日')));
+      item.append(content);list.append(item);
+    }
+    body.append(list,node('p','text-sm',tr('仅统计已提交的有效回执。缺少的日期不计零，首尾日期之外的游玩情况未知。|僅統計已提交的有效回執。缺少的日期不計零，首尾日期之外的遊玩情況未知。|受領済みの有効な記録のみです。欠けた日は0とせず、区間外のプレイ状況は不明です。')));
+  }
   panel.append(body);mount.append(panel);
 }
 

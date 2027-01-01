@@ -13,6 +13,7 @@
 #include "web/atlas_strike_model.hpp"
 #ifdef KIBO_WITH_GUIDES
 #include "web/portraits.hpp"
+#include "web/atlas_sources_match.hpp"
 #endif
 #ifdef KIBO_SAMPLE_IMPORT
 #include "digest.hpp"
@@ -20,6 +21,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <mutex>
 #include <functional>
 #include <thread>
 #include <unordered_map>
@@ -819,6 +821,45 @@ int Run() {
         res.set_header("Cache-Control", reusable ? "public, max-age=60" : "private, no-store");
         web::Report(req, res, reusable, RenderAtlas(f), "text/html; charset=utf-8");
     };
+#ifdef KIBO_WITH_GUIDES
+    // Ship a cacheable dictionary, never the player's keystrokes. The
+    // read-only snapshot owns every string_view. Rebuild only after an
+    // atomic catalogue update, and keep no extra directory alive.
+    server.Get("/v2/atlas-index", [&](const Request& req,Response& res) {
+        if (req.target!="/v2/atlas-index") throw InvalidRequest{};
+        const auto page=directory ? directory->ForPage() : nullptr;
+        if (!page || !page->matches || page->matches->words.empty()) {
+            res.set_header("Cache-Control","no-store");
+            res.set_content("[]","application/json");
+            return;
+        }
+        static std::mutex indexLock;
+        static std::weak_ptr<const web::sources::Matches> version;
+        static std::shared_ptr<const std::string> packed;
+        std::shared_ptr<const std::string> output;
+        {
+            std::scoped_lock guard(indexLock);
+            if (!packed || version.lock()!=page->matches) {
+                Json result=Json::array();
+                for (const auto& [entity,words]:page->matches->words) {
+                    if (entity.second<=0 || words.empty()) continue;
+                    Json row=Json::array({std::string(entity.first),entity.second});
+                    for (const auto& word:words) {
+                        if (word.language>4 || word.name.empty() || word.name.size()>192) continue;
+                        row.push_back(word.language);
+                        row.push_back(std::string(word.name));
+                    }
+                    if (row.size()>2) result.push_back(std::move(row));
+                }
+                packed=std::make_shared<const std::string>(result.dump());
+                version=page->matches;
+            }
+            output=packed;
+        }
+        res.set_header("Cache-Control","public, max-age=600, must-revalidate");
+        web::Report(req,res,true,*output,"application/json; charset=utf-8");
+    });
+#endif
     server.Get("/atlas",atlasPage);
     server.Post("/atlas/placement",atlasPage);
     server.Post("/atlas/trade",atlasPage);

@@ -14,6 +14,22 @@ CREATE TABLE IF NOT EXISTS kibo_rank.members (
   changed_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (owner,region)
 );
+-- The user can admit a second installation without moving the primary
+-- credential. A single short-lived admission per profile, never a game id.
+CREATE TABLE IF NOT EXISTS kibo_rank.admissions (
+  owner bytea PRIMARY KEY REFERENCES kibo_rank.members ON DELETE CASCADE,
+  digest bytea NOT NULL UNIQUE CHECK(octet_length(digest)=32),
+  expiry timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS admissions_expiry ON kibo_rank.admissions(expiry);
+CREATE TABLE IF NOT EXISTS kibo_rank.devices (
+  device bytea PRIMARY KEY CHECK(octet_length(device)=32),
+  owner bytea NOT NULL REFERENCES kibo_rank.members ON DELETE CASCADE,
+  stop bytea NOT NULL CHECK(octet_length(stop)=32),
+  admitted bytea NOT NULL CHECK(octet_length(admitted)=32),
+  CHECK (owner<>device)
+);
+CREATE INDEX IF NOT EXISTS devices_owner ON kibo_rank.devices(owner);
 CREATE TABLE IF NOT EXISTS kibo_rank.claims (
   owner bytea NOT NULL,
   region text NOT NULL,

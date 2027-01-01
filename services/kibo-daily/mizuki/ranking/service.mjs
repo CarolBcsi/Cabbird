@@ -1,9 +1,10 @@
 import {randomBytes} from 'node:crypto';
-import {check,validRegion,hash,inspect,verify,shape,integer} from './receipts.mjs';
+import {devices,disconnect,identity,ownerLock,principal,retired,secret} from './devices.mjs';
+import {check,hash,inspect,verify,shape,integer} from './receipts.mjs';
 import {project,derive} from './records.mjs';
 import {putClaims,readClaims,writeScores,transaction} from './database.mjs';
 import {revision} from './measure.mjs';
-import {dateRange} from './window.mjs';
+import {coverage,dateRange} from './window.mjs';
 import {selectPanels,savePanel} from './panels.mjs';
 import {companions} from './companions.mjs';
 import {choices,saveChoice} from './goals.mjs';
@@ -12,11 +13,7 @@ export {lastCivil} from './rebuild.mjs';
 
 export const proofSeconds=600;
 export const sessionSeconds=1800;
-const secret=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
-function identity(key,region) {
-  check(validRegion(region)&&secret(key),401,'credential');
-  return hash('member/'+region+'/',key);
-}
+
 const browserDigest=t=>hash('browser/',t);
 // A second tab can redeem a different code between reading a form and
 // submitting it. This hint is specific to the temporary browser session,
@@ -28,8 +25,6 @@ const getMember=async(db,owner,lock=false)=>{
   check(rows.length===1,401,'credential');
   return rows[0].region;
 };
-const ownerLock=async(db,owner)=>db.query('SELECT pg_advisory_xact_lock(873523,$1)',[owner.readInt32BE(0)]);
-const retired=(key,region)=>hash('retired/'+region+'/',key);
 const memberOf=async(db,session)=>{
   check(secret(session),401,'expired');
   const {rows}=await db.query('SELECT owner, floor(extract(epoch FROM expiry-clock_timestamp()))::int AS seconds FROM kibo_rank.sessions WHERE digest=$1 AND purpose=1 AND expiry>clock_timestamp()',[browserDigest(session)]);
@@ -45,7 +40,7 @@ export class Rankings {
   constructor(pool,normalize,calendar,rules={}) {
     this.pool=pool;this.normalize=normalize;this.calendar=calendar;this.rules=rules;
   }
-  async compute(db,owner,region) {
+  async compute(db,owner,region,details=false) {
     const data=await readClaims(db,owner);
     const cal=await this.calendar()||{events:[]};
     const targets=(await db.query('SELECT kind,d::text AS day,source,item,chosen_rule FROM kibo_rank.targets WHERE owner=$1 ORDER BY d DESC,kind',[owner])).rows;
@@ -57,6 +52,7 @@ export class Rankings {
     }
     const panels=await selectPanels(db,owner,this.rules);
     state.scored.push(...panels.scores);
+    if(details)state.receiptCoverage=coverage(data);
     state.panels={saved:panels.saved,comparison:panels.comparison};
     state.observations.targets=targets.slice(0,12);
     state.projection=projection(region,cal,this.rules);
@@ -93,13 +89,13 @@ export class Rankings {
   async upload(key,document) {
     shape(document,['region','consent','v','receipts']);
     const {region,v,consent,receipts}=document;
-    const owner=identity(key,region);
+    identity(key,region);
     check(v===3&&consent===true,403,'consent');
     const claims=await inspect(receipts,region,this.normalize,project);
     const result=await transaction(this.pool,async db=>{
       // Lock the underlying receipt first, as does the update trigger.
       await verify(db,region,claims);
-      await ownerLock(db,owner);
+      const owner=await principal(db,key,region,true);
       const blocked=await db.query('SELECT 1 FROM kibo_rank.retired WHERE digest=$1',[retired(key,region)]);
       check(!blocked.rowCount,410,'retired');
       const member=await db.query('INSERT INTO kibo_rank.members AS m(owner,region) VALUES($1,$2) '+
@@ -113,11 +109,13 @@ export class Rankings {
     try {await recalculate(this.pool,region,this.rules,3);}catch(e){console.warn('ranking comparison deferred',e.code||e.name);}
     return result;
   }
+  async devices(key,doc){return devices(this.pool,key,doc);}
   async issue(key,region) {
-    const owner=identity(key,region);
+    identity(key,region);
     // 96 random bits. Rotating the code retires old codes and the old browser.
     const code=randomBytes(12).toString('hex');
     return transaction(this.pool,async db=>{
+      const owner=await principal(db,key,region,true);
       await getMember(db,owner,true);
       await clean(db);
       await db.query('DELETE FROM kibo_rank.sessions WHERE owner=$1',[owner]);
@@ -144,9 +142,9 @@ export class Rankings {
     });
   }
   async loadout(key,document){
-    const {region}=document,owner=identity(key,region);
+    const {region}=document;
     return transaction(this.pool,async db=>{
-      await ownerLock(db,owner);
+      const owner=await principal(db,key,region,true);
       check(await getMember(db,owner,true)===region,401,'credential');
       const {rows}=await db.query("SELECT preference_rules FROM kibo_rank.members WHERE owner=$1 AND "+
         "EXISTS (SELECT 1 FROM kibo_rank.claims WHERE owner=$1 AND region=$2 AND fresh)",[owner,region]);
@@ -206,10 +204,11 @@ export class Rankings {
     if(secret(session))await this.pool.query('DELETE FROM kibo_rank.sessions WHERE purpose=1 AND digest=$1',[browserDigest(session)]);
   }
   async revoke(key,region,forget=false) {
-    const owner=identity(key,region);
     return transaction(this.pool,async db=>{
-      await ownerLock(db,owner);
+      const owner=await principal(db,key,region,true);
+      if(forget)check(owner.equals(identity(key,region)),403,'denied');
       const active=await db.query('SELECT region FROM kibo_rank.members WHERE owner=$1 FOR UPDATE',[owner]);
+      if(active.rowCount&&forget)await disconnect(db,owner);
       if(active.rowCount&&forget)await db.query('INSERT INTO kibo_rank.retired VALUES ($1) ON CONFLICT DO NOTHING',[retired(key,region)]);
       if(active.rowCount)await db.query(forget?'DELETE FROM kibo_rank.members WHERE owner=$1':'DELETE FROM kibo_rank.sessions WHERE owner=$1',[owner]);
       return {region,status:forget?'forgotten':'revoked'};
@@ -223,7 +222,7 @@ export class Rankings {
       // Counts, receipt history and panel evidence use the same committed
       // snapshot, even while the daily reconciliation worker runs.
       await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-      const {owner,seconds}=key?{owner:identity(key,region)}:await memberOf(db,session);
+      const {owner,seconds}=key?{owner:await principal(db,key,region)}:await memberOf(db,session);
       const {rows:[profile]}=await db.query(
         'SELECT region,transaction_timestamp() AS asof,'+
         (key||compact||offset||code?'NULL AS accepted,NULL AS pending ':
@@ -248,7 +247,8 @@ export class Rankings {
           ...(median!==null&&r.n>=3?{median,high}:{})})),more:rows.length>page};
       if(!key)result.form=binding(session);
       if(!compact&&!offset&&!code) {
-        const {observations,panels}=await this.compute(db,owner,area);
+        const {observations,panels,receiptCoverage}=await this.compute(db,owner,area,!key);
+        if(!key)result.coverage=receiptCoverage;
         if(!key)result.acceptance={accepted:profile.accepted,pending:profile.pending};
         if(!key&&panels.saved.length)result.panels=panels;
         for(const k of Object.keys(observations))observations[k]=observations[k].slice(-45);

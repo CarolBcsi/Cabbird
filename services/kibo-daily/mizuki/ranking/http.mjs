@@ -142,6 +142,10 @@ export function api(service,hops,siteOrigin,changed=()=>{},pluginPage=page=>page
         const receipt=await app.loadout(key,data);
         invalidate();return ok(receipt);
       }
+      if(action==='devices'){
+        limit(peer,'devices',10);
+        return ok(await app.devices(key,data));
+      }
       shape(data,['region']);
       if(action==='code')return ok(await app.issue(key,data.region));
       if(action==='forget'||action==='revoke'){

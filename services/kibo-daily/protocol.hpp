@@ -813,6 +813,11 @@ inline std::string Describe(const Stats& s) {
         result["observed"] = Describe(s.observed, 3);
         result["caught"] = Describe(s.caught, -2);
         result["defeated"] = Describe(s.defeated, 7);
+        // Keep the v2 special-only field intact. These are separate
+        // populations, not additions to the discovery or capture total.
+        result["allDefeats"] = Describe(s.allDefeats, 10, true);
+        result["respawns"] = Describe(s.respawns, 9, true);
+        if (s.observed.published) result["field"]["recovered"] = s.field.recovered;
         if (source != -2 && source != 1 && source != 5) return result.dump();
     }
     if (HasKindPanels(s.filter)) {

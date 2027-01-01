@@ -1,6 +1,22 @@
 // Only date-scoped measurements with invariant ordering may expand to
 // additional days. Rates derived from a day's other participants cannot.
 const stable=/^(?:B0[1-8]|B19|B20|C0[2-4]|D0[1-7])$/;
+
+// Only receipt dates are observable. A gap can mean no play, no data,
+// local deletion or no permission. It must never contribute zero results.
+export function coverage(entries){
+  const channels=new Map();
+  for(const {channel,day} of entries){
+    if(!channels.has(channel))channels.set(channel,new Set());
+    channels.get(channel).add(day);
+  }
+  return [...channels].sort(([a],[b])=>a-b).map(([channel,days])=>{
+    const sorted=[...days].sort(),start=sorted[0],end=sorted.at(-1);
+    const span=(Date.parse(end)-Date.parse(start))/86400000+1;
+    return {channel,start,end,received:days.size,span,gaps:span-days.size};
+  });
+}
+
 export function dateRange(code,cohort,days) {
   if(!stable.test(code)||typeof cohort!=='string'||cohort.length>179||
      !/^\d{4}-\d\d-\d\d(?:\/[a-z0-9.-]+)*$/.test(cohort)||![7,30].includes(days))return null;
