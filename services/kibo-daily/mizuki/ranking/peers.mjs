@@ -10,6 +10,15 @@ const signature=parts=>hash(parts.join(',')).toString('hex').slice(0,16);
 
 // Midrank puts ties at their common midpoint; a single observation is
 // descriptive only. Scores always retain the actual comparison sample size.
+// This describes the participant's own daily spread. Scores and their
+// cohorts remain unchanged. A single best acquisition isn't counted twice.
+export function spread(rows){
+  const points=rows.map(row=>row.percentile).sort((a,b)=>a-b);
+  const i=Math.floor(points.length/2);
+  const middle=points.length%2?points[i]:(points[i-1]+points[i])/2;
+  return {middle,peak:points.at(-1),base:points[0]};
+}
+
 export function midranks(samples,key) {
   const ordered=[...samples].sort((a,b)=>key(a)-key(b)),result=new Map();
   let i=0;
@@ -139,17 +148,17 @@ export function peerBoards(day,people,rules={}) {
       const n=quantity((p.pets||[]).filter(p=>p.from===from));
       // A good reading alone cannot represent the whole day.
       if(!n||n!==rows.length)continue;
-      const best=rows.reduce((a,b)=>a.value>=b.value?a:b);
+      const best=rows.reduce((a,b)=>a.percentile>=b.percentile?a:b);
       if(from===5) {
         add(p,outcome('B17',[day,n],pct(average(rows.map(r=>r.percentile))),
-          {day,n,species:best.pet.species,form:best.pet.form,axes:best.x.axes}));
+          {day,n,species:best.pet.species,form:best.pet.form,axes:best.x.axes,spread:spread(rows)}));
       }else{
         const types=grouped(rows,r=>r.pet.egg+'/'+r.pet.affix);
         const groups=[...types].map(([k,set])=>({key:k,n:set.length,percentile:average(set.map(r=>r.percentile))}))
           .sort((a,b)=>a.key.localeCompare(b.key));
         const top=rows.filter(r=>r.percentile>=.75).length;
         const mix=signature(groups.map(g=>g.key+'/'+g.n));
-        add(p,outcome('C11',[day,n,mix],top,{day,n,top,share:top/n,kinds:groups.length}));
+        add(p,outcome('C11',[day,n,mix],top,{day,n,top,share:top/n,kinds:groups.length,spread:spread(rows)}));
         // Never compare an egg with a different origin or affix, or let
         // each account silently define its own reference mixture.
         if(types.size>1)mixtures.push({p,n,groups});

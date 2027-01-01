@@ -49,7 +49,7 @@ export function fitSummary(rules,hero,selected){
     template:profile.partners.includes(partner),profile:rules.pets?.[partner]};
 }
 
-function gameLink(config,section,id,title){
+export function gameLink(config,section,id,title){
   const {lang,region}=config;
   const a=node('a','du-btn du-btn-sm du-btn-soft no-styling min-h-9 h-auto whitespace-normal break-words',title);
   a.href='/atlas?'+new URLSearchParams({book:section,region,lang,edition:config.edition||lang,entry:id,
@@ -57,7 +57,7 @@ function gameLink(config,section,id,title){
   return a;
 }
 
-function figure(id){
+export function figure(id){
   const frame=node('div','du-avatar');
   const wrap=node('div','size-14 rounded-box bg-brand-soft');
   const img=node('img','no-lightbox object-contain');img.src='/game/portraits/'+id+'.webp';
@@ -65,7 +65,7 @@ function figure(id){
   wrap.append(img);frame.append(wrap);return frame;
 }
 
-function field(content,text,tag){
+export function field(content,text,tag){
   const box=node('label','du-fieldset grow basis-48 min-w-0');
   const pick=node('select','du-select w-full min-w-0 pe-7');
   pick.dataset.fittingField=tag;

@@ -90,6 +90,7 @@ export const pct=(lang,v)=>new Intl.NumberFormat(lang,{style:'percent',maximumFr
 const forms=[
  '普通|普通|通常','异色|異色|色違い','闪光|閃光|閃光','异色闪光|異色閃光|色違い・閃光','星彩','星彩闪光|星彩閃光|星彩・閃光'];
 export const formName=(lang,i)=>t(lang,forms[i]||'形态未知|形態未知|形態不明');
+export const jobName=(lang,id)=>jobs[id]?t(lang,jobs[id]):t(lang,'工种|工種|仕事')+' '+id;
 const jobs={1:'燃火|燃火|点火',2:'手工|手工|手作業',3:'伐木|伐木|伐採',4:'元素',5:'耕作|耕作|畑仕事',6:'浇水|澆水|水やり',
   7:'采矿|採礦|採鉱',9:'照料|照料|世話',11:'锻造|鍛造|鍛造'};
 const worlds={100:'新芽山谷|新芽山谷|新芽の谷',101:'弗利斯城邦|弗利斯城邦|フリス都市国家',200:'夏露露村|夏露露村|シャルル村'};
@@ -166,7 +167,7 @@ export function scopeText(data,code,cohort) {
   const name=(id,title)=>labels[id]||tr(title)+' '+id;
   const pet=id=>name(id,'奇波|奇波|キボ'),egg=id=>name(id,'蛋|蛋|卵'),box=id=>name(id,'箱');
   const qty=n=>n+tr(' 只| 隻| 体'),slots=n=>n+tr(' 个可替换词条| 個可替換詞條| 交換可能特性');
-  const job=id=>jobs[id]?tr(jobs[id]):tr('工种|工種|仕事')+' '+id;
+  const job=id=>jobName(lang,id);
   const parts=[];
   if(code[0]==='A'){
     const match=pools[z];

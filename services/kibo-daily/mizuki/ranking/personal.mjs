@@ -1,3 +1,5 @@
+import {petReview} from './pet-view.mjs';
+import {compareBox,receiveTemplate} from './challenge.mjs';
 import {buildView,portrait} from './build-view.mjs';
 import {dateRange,movement} from './window.mjs';
 import {position,publicScope,adjusted,label,statLabel,changeText,t,regionText,scopeText,scoreText,pct,media,groups,axes,grades,formName,affixName} from './catalog.mjs';
@@ -35,7 +37,11 @@ function facts(data,row) {
     if(s.share!==undefined)note('其中占比|其中占比|割合',pct(lang,s.share));
     if(s.ballots)note('人气投票总数|人氣投票總數|投票総数',s.ballots);
   }
-  if(s.species)note('奇波|奇波|キボ',name(s.species)+(s.form!==undefined?' · '+formName(lang,s.form):''));
+  if(s.spread){
+    note('当天单只分位 · 最低 / 中位 / 最高|當天單隻百分位 · 最低 / 中位 / 最高|当日の個体百分位・最低 / 中央 / 最高',
+      [s.spread.base,s.spread.middle,s.spread.peak].map(v=>pct(lang,v)).join(' / '));
+  }
+  if(s.species)note(code==='B17'&&s.spread?'当天分位最高的一只|當天百分位最高的一隻|当日の最高百分位の個体':'奇波|奇波|キボ',name(s.species)+(s.form!==undefined?' · '+formName(lang,s.form):''));
   if(code==='B09')note('该形态数量|該形態數量|この形態の数',s.amount);
   if(s.axes) {
     note('获取时六维|獲得時六維|獲得時の6能力',s.axes.map((g,i)=>tr(axes[i])+' '+grades[g]).join(' · '));
@@ -258,7 +264,8 @@ export function personal(root,signal,library) {
   let version=0,expiry,timer,request,current,offset=0;
   let previous=new Map(),bound='';
   const itemKey=row=>[row.rule,row.code,row.cohort].join(':');
-  const hide=()=>{host.hidden=true;take('receipts').replaceChildren();take('panels').replaceChildren();choice.replaceChildren();sheet.replaceChildren();take('targets').replaceChildren();take('observations').replaceChildren();current=null;};
+  let receive=receiveTemplate(root,data);
+  const hide=()=>{receive?.(null);host.hidden=true;take('receipts').replaceChildren();take('panels').replaceChildren();choice.replaceChildren();sheet.replaceChildren();take('targets').replaceChildren();take('observations').replaceChildren();current=null;};
   const controls=busy=>{
     for(const el of [...form.elements,...enabled.querySelectorAll('button')])el.disabled=busy;
     host.setAttribute('aria-busy',String(busy));
@@ -268,6 +275,14 @@ export function personal(root,signal,library) {
     hide();input.value='';notice.textContent=msg;
     enabled.hidden=true;form.hidden=false;hint.hidden=false;controls(false);
   };
+  // A second link to this board is a same-document navigation. Forget the
+  // previous invitation and clear the private view before accepting it.
+  window.addEventListener('hashchange',()=>{
+    if(!location.hash.startsWith('#mine?'))return;
+    reset();
+    root.querySelector('[data-invitation]')?.remove();
+    receive=receiveTemplate(root,data);
+  },{signal});
   const expired=tr('会话已结束，请重新生成查榜码。|工作階段已結束，請重新產生查榜碼。|期限が切れました。新しいコードを発行してください。');
   const unavailable=tr('暂时无法读取，请稍后再试。|暫時無法讀取，請稍後再試。|時間をおいて再度お試しください。');
   async function send(endpoint,body,abort) {
@@ -324,6 +339,7 @@ export function personal(root,signal,library) {
       catch(e){if(epoch===version&&e.message===expired)reset(expired);throw e;}
     });
     sheet.append(preview,opts,alert);
+    compareBox(sheet,data,item,view.items);
   };
   const load=async(page=0,code=null)=>{
     const epoch=++version;
@@ -377,10 +393,28 @@ export function personal(root,signal,library) {
         history(take('observations'),data,view.observations);
       });
       history(take('observations'),data,view.observations);
-      buildView(take('panels'),data,view.panels,(element,ext)=>{
+      const exportPersonal=async (element,ext)=>{
         const live=()=>epoch===version&&!signal.aborted&&element.isConnected&&Date.now()<expiry;
         if(!live())return reset(expired);
         return saveVisual(element,library,ext,live,lang);
+      };
+      buildView(take('panels'),data,view.panels,exportPersonal);
+      petReview(take('panels'),data,async query=>{
+        if(epoch!==version||Date.now()>=expiry)throw new Error(expired);
+        try{
+          const r=await send('companions',{...query,form:view.form},abort);
+          if(epoch!==version||r.revision!==view.rule||r.region!==view.region||Date.now()>=expiry)
+            throw new Error(expired);
+          return r;
+        }catch(e){if(epoch===version&&e.message===expired)reset(expired);throw e;}
+      },exportPersonal);
+      receive?.({...view,offset:page},async(board,from)=>{
+        if(epoch!==version||Date.now()>=expiry)throw new Error(expired);
+        try{return await send('mine',{code:board,offset:from},abort);}
+        catch(e){if(epoch===version&&e.message===expired)reset(expired);throw e;}
+      },index=>{
+        if(view!==current||epoch!==version||Date.now()>=expiry)return;
+        show(index);choice.scrollIntoView({block:'center'});choice.querySelector('select').focus({preventScroll:true});
       });
       if(view.items.length)show(0);
       else sheet.textContent=tr('暂无可比成绩，请核对记录是否已结算。|暫無可比成績，請核對記錄是否已結算。|確定した記録を確認してください。');

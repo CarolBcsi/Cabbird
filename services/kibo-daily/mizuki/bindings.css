@@ -17,6 +17,8 @@
 @source "./ranking/team.mjs";
 @source "./supply.mjs";
 @source "./ranking/personal.mjs";
+@source "./ranking/challenge.mjs";
+@source "./ranking/pet-view.mjs";
 @source "./charts.mjs";
 @source "./tool-charts.mjs";
 @source "./table-ssr.tsx";

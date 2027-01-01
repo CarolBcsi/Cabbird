@@ -5,6 +5,7 @@ import {putClaims,readClaims,writeScores,transaction} from './database.mjs';
 import {revision} from './measure.mjs';
 import {dateRange} from './window.mjs';
 import {selectPanels,savePanel} from './panels.mjs';
+import {companions} from './companions.mjs';
 import {choices,saveChoice} from './goals.mjs';
 import {lastCivil,projection,recalculate,queueProfileDays} from './rebuild.mjs';
 export {lastCivil} from './rebuild.mjs';
@@ -154,6 +155,15 @@ export class Rankings {
       const state=await this.refresh(db,owner,region,rows[0]?.preference_rules);
       return {region,slot:document.slot,status:document.snapshot===null?'removed':'saved',
         eligible:state.scored.filter(row=>row.code.startsWith('E')).length};
+    });
+  }
+  async companions(session,query){
+    return transaction(this.pool,async db=>{
+      await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+      const {owner}=await memberOf(db,session);
+      const region=await getMember(db,owner);
+      check(query.form===binding(session),401,'changed');
+      return companions(db,owner,region,this.rules,query);
     });
   }
   async reference(session,query){

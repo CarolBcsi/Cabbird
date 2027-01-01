@@ -8,7 +8,7 @@ export function action(text,fn,cls='du-btn du-btn-soft'){
   const b=node('button',cls,text);b.type='button';b.onclick=fn;return b;
 }
 
-function section(mount,title) {
+export function section(mount,title) {
   const item=node('details','du-collapse du-collapse-arrow bg-brand-soft');
   const summary=node('summary','du-collapse-title font-medium',title);
   const body=node('div','du-collapse-content space-y-2');
