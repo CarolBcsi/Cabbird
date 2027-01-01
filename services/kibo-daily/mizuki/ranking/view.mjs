@@ -30,7 +30,7 @@ export const route=(data,params={},hash='view')=>{
 function actions($,node,tr) {
   const section=$('<section data-mine id="mine" class="not-prose space-y-3 scroll-mt-28" data-pagefind-ignore></section>');
   section.append($('<h2 class="text-xl font-bold"></h2>').text(tr('我的成绩|我的成績|自分の記録')));
-  const msg=tr('在蓝源日报插件中同步成绩，生成一次性查榜码。10 分钟内使用，登录后可查看 30 分钟。|在藍源日報外掛中同步成績，產生一次性查榜碼。10 分鐘內使用，登入後可查看 30 分鐘。|プラグインで記録を同期し、ワンタイムコードを発行してください。発行後10分以内に入力すると30分間閲覧できます。');
+  const msg=tr('在蓝源日报插件中同步成绩，生成查榜码。请在 10 分钟内输入，回到原插件核对六位数字并批准，之后可查看 30 分钟。|在藍源日報外掛中同步成績，產生查榜碼。請在 10 分鐘內輸入，回到原外掛核對六位數字並核准，之後可查看 30 分鐘。|プラグインで記録を同期し、発行したコードを10分以内に入力します。発行元で6桁の数字を照合して許可すると30分間閲覧できます。');
   const hint=$('<p id="private-hint"></p>').text(msg);
   // No input has a name. Without the active handler a submit can never
   // append a code to a URL, a form replay, an archive or a search index.
@@ -39,9 +39,12 @@ function actions($,node,tr) {
   field.append($('<span class="du-fieldset-legend"></span>').text(tr('一次性查榜码|一次性查榜碼|ワンタイムコード')),
     $('<input class="du-input w-full font-mono" type="password" maxlength="48" autocomplete="off" spellcheck="false" autocorrect="off" required aria-describedby="private-hint" />'));
   const button=(key,text)=>$('<button type="button" class="du-btn du-btn-soft"></button>').attr('data-'+key,'').text(tr(text));
-  form.append(field,$(redeem(tr('查看名次|查看名次|順位を見る'))));
+  form.append(field,$(redeem(tr('申请查榜|申請查榜|閲覧を申請'))));
   const enabled=$('<div hidden data-signed class="flex flex-wrap gap-2"></div>');
   enabled.append(button('update','刷新|重新整理|更新'),button('leave','退出并清空此页|登出並清除此頁|ログアウト'));
+  const waiting=$('<div hidden data-review class="flex flex-wrap gap-2"></div>');
+  waiting.append(button('check','我已在插件确认，查看成绩|我已在外掛確認，查看成績|プラグインで許可済み・記録を見る'),
+    button('cancel','取消申请|取消申請|申請を取り消す'));
   const work=$('<div hidden data-personal class="space-y-3"></div>');
   const controls=$('<div class="flex flex-wrap gap-2"></div>');
   controls.append(button('back','上一页|上一頁|前へ'),button('more','下一页|下一頁|次へ'));
@@ -65,7 +68,7 @@ function actions($,node,tr) {
     content.append(line);
   }
   policy.append(content);
-  section.append(hint,form,enabled,notice,policy,work);
+  section.append(hint,form,enabled,notice,waiting,policy,work);
   node.append(section);
 }
 

@@ -289,6 +289,7 @@ export function personal(root,signal,library) {
   const take=key=>root.querySelector('[data-'+key+']');
   const form=take('proof'),input=form.querySelector('input'),enabled=take('signed'),notice=take('rank-status');
   const host=take('personal'),choice=take('choice'),sheet=take('sheet'),hint=root.querySelector('#private-hint');
+  const waiting=take('review');
   const resume=action(tr('恢复本浏览器会话|恢復此瀏覽器工作階段|セッションを再開'),()=>load());
   form.append(resume);form.hidden=false;notice.textContent='';
   const channel=typeof BroadcastChannel==='function'?new BroadcastChannel('daily-rank'):null;
@@ -300,14 +301,14 @@ export function personal(root,signal,library) {
   let receive=receiveTemplate(root,data);
   const hide=()=>{receive?.(null);host.hidden=true;take('receipts').replaceChildren();take('panels').replaceChildren();choice.replaceChildren();sheet.replaceChildren();take('targets').replaceChildren();take('observations').replaceChildren();current=null;};
   const controls=busy=>{
-    for(const el of [...form.elements,...enabled.querySelectorAll('button')])el.disabled=busy;
+    for(const el of [...form.elements,...enabled.querySelectorAll('button'),...waiting.querySelectorAll('button')])el.disabled=busy;
     host.setAttribute('aria-busy',String(busy));
   };
   const reset=(msg='')=>{
     if(bound)preferences();
     previous.clear();bound='';version++;request?.abort();clearTimeout(timer);expiry=0;
     hide();input.value='';notice.textContent=msg;
-    enabled.hidden=true;form.hidden=false;hint.hidden=false;controls(false);
+    enabled.hidden=true;waiting.hidden=true;form.hidden=false;hint.hidden=false;controls(false);
   };
   // A second link to this board is a same-document navigation. Forget the
   // previous invitation and clear the private view before accepting it.
@@ -325,6 +326,31 @@ export function personal(root,signal,library) {
     if(!r.ok)throw new Error(r.status===401?expired:r.status===409?tr('已过生效时间，请重新读取。|已過生效時間，請重新讀取。|開始時刻を過ぎました。再読み込みしてください。'):r.status===429?
        tr('请求较多，请稍等一分钟。|請求較多，請稍等一分鐘。|1分後に再度お試しください。'):unavailable);
     return await r.json();
+  }
+  async function permit(view,live,abort){
+    if(!live()||view!==current)throw new Error(expired);
+    try{
+      const result=await send('authorization',{form:view.form},abort);
+      if(result.status!=='approved'||result.region!==view.region||!live()||view!==current)
+        throw new Error(expired);
+    }catch(e){
+      if(view===current&&e.message===expired)reset(expired);
+      throw e;
+    }
+  }
+  function verify(reply,start){
+    expiry=start+reply.seconds*1000;
+    if(!(expiry>Date.now()))return reset(expired);
+    clearTimeout(timer);timer=setTimeout(()=>reset(expired),expiry-Date.now());
+    form.hidden=enabled.hidden=hint.hidden=true;
+    waiting.hidden=false;
+    const at=new Date(reply.requested).toISOString().slice(0,19).replace('T',' ')+' UTC';
+    const until=new Date(expiry).toLocaleTimeString(lang);
+    const digits=node('strong','font-mono text-xl',reply.challenge);
+    notice.replaceChildren(regionText(lang,reply.region)+' · '+at+' · ',digits,
+      node('span','block',tr('在签发码的插件里点「查看申请」。仅当数字和时间一致才批准。请在 |在簽發碼的外掛裡點「查看申請」。僅當數字和時間一致才核准。請在 |発行元の「申請を確認」で数字と時刻が一致した場合だけ許可してください。')+
+        until+tr(' 前完成。| 前完成。| まで有効です。')));
+    take('check').focus({preventScroll:true});
   }
   const show=index=>{
     const item=current.items[index];
@@ -360,6 +386,7 @@ export function personal(root,signal,library) {
       if(!live())return reset(expired);
       for(const el of opts.querySelectorAll('button,input'))el.disabled=true;
       try{
+        await permit(view,live,request.signal);
         await saveVisual(el,library,ext,live,lang);
         if(live())alert.textContent=tr('已生成文件。|已產生檔案。|生成しました。');
       }catch{if(live())alert.textContent=tr('导出失败，请重试。|匯出失敗，請重試。|保存できませんでした。');}
@@ -406,9 +433,14 @@ export function personal(root,signal,library) {
     hide();controls(true);notice.textContent=tr('正在核对成绩…|正在核對成績…|確認中…');
     input.value='';
     try{
-      if(code!==null){
-        await send('exchange',{code},abort);code=null;
-        channel?.postMessage('changed');
+      if(!bound||code!==null){
+        const issued=Date.now(),fresh=code!==null;
+        const reply=fresh?await send('exchange',{code},abort):await send('authorization',{},abort);
+        code=null;
+        if(epoch!==version||abort.aborted||signal.aborted)return;
+        if(fresh)channel?.postMessage('changed');
+        if(reply.status==='pending')return verify(reply,issued);
+        if(reply.status!=='approved')return reset(expired);
       }
       if(!data.labels)data.labels=await fetch('/game/names-'+lang+'.json',{signal:abort}).then(r=>r.ok?r.json():{}).catch(()=>({}));
       const start=Date.now();
@@ -423,7 +455,7 @@ export function personal(root,signal,library) {
       expiry=start+view.seconds*1000;
       if(!(expiry>Date.now()))return reset(expired);
       clearTimeout(timer);timer=setTimeout(()=>reset(expired),expiry-Date.now());
-      hint.hidden=true;enabled.hidden=false;form.hidden=true;
+      waiting.hidden=hint.hidden=form.hidden=true;enabled.hidden=false;
       Object.assign(data,{region:view.region,asOf:view.asOf,rule:view.rule});
       if(bound!==view.form)previous.clear();
       if(bound!==view.form)preferences(view.form,expiry);
@@ -439,9 +471,10 @@ export function personal(root,signal,library) {
       });
       notice.textContent=regionText(lang,view.region)+' · '+new Date(expiry).toLocaleTimeString(lang,{hour:'2-digit',minute:'2-digit'})+
         tr(' 自动退出| 自動登出| に終了');
-      host.hidden=false;
+      host.hidden=document.hidden;
       take('back').hidden=!page;take('more').hidden=!view.more;
-      goals(take('targets'),data,async(endpoint,payload)=>{
+      if(!view.choices)take('targets').textContent=tr('本次仅可查看和导出。需要设置目标时，请重新申请并在插件中允许设置目标。|本次僅可查看和匯出。需要設定目標時，請重新申請並在外掛中允許設定目標。|今回は閲覧と保存のみです。目標を設定するには再申請し、プラグインで目標の設定を許可してください。');
+      else goals(take('targets'),data,async(endpoint,payload)=>{
         if(epoch!==version||abort.aborted||Date.now()>=expiry)throw new Error(expired);
         try{return await send(endpoint,{...payload,form:view.form},abort);}
         catch(e){if(epoch===version&&e.message===expired)reset(expired);throw e;}
@@ -458,6 +491,7 @@ export function personal(root,signal,library) {
       const exportPersonal=async (element,ext)=>{
         const live=()=>epoch===version&&!signal.aborted&&element.isConnected&&Date.now()<expiry;
         if(!live())return reset(expired);
+        await permit(view,live,abort);
         return saveVisual(element,library,ext,live,lang);
       };
       buildView(take('panels'),data,view.panels,exportPersonal);
@@ -495,7 +529,8 @@ export function personal(root,signal,library) {
   take('back').onclick=()=>load(Math.max(0,offset-80));
   take('more').onclick=()=>load(offset+80);
   take('update').onclick=()=>load(offset);
-  take('leave').onclick=async()=>{
+  take('check').onclick=()=>load();
+  take('cancel').onclick=take('leave').onclick=async()=>{
     reset();controls(true);channel?.postMessage('changed');
     try{
       await send('logout',{},signal);
@@ -504,8 +539,24 @@ export function personal(root,signal,library) {
   };
   if(channel)channel.onmessage=()=>reset();
   window.addEventListener('pagehide',()=>reset(),{signal});
-  document.addEventListener('visibilitychange',()=>{
-    if(!document.hidden&&current&&Date.now()>=expiry)reset(expired);
+  // Unlock an already-loaded page only for the same profile. No background
+  // timer or repeated list download while the user is in the game.
+  let focus=0;
+  document.addEventListener('visibilitychange',async()=>{
+    const turn=++focus,view=current;
+    if(document.hidden){
+      if(view)host.hidden=true;
+      return;
+    }
+    if(expiry&&Date.now()>=expiry)return reset(expired);
+    if(!view)return;
+    const live=()=>current===view&&turn===focus&&Date.now()<expiry&&!signal.aborted;
+    try{
+      await permit(view,()=>current===view&&Date.now()<expiry&&!signal.aborted,request.signal);
+      if(live())host.hidden=false;
+    }catch(e){
+      if(live())reset(e.message===expired?expired:unavailable);
+    }
   },{signal});
   signal.addEventListener('abort',()=>{reset();channel?.close();},{once:true});
 }

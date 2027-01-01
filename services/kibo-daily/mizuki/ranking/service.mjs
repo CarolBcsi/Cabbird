@@ -1,4 +1,4 @@
-import {randomBytes} from 'node:crypto';
+import {randomBytes,randomInt} from 'node:crypto';
 import {devices,disconnect,identity,ownerLock,principal,retired,secret} from './devices.mjs';
 import {check,hash,inspect,verify,shape,integer} from './receipts.mjs';
 import {project,derive} from './records.mjs';
@@ -40,7 +40,7 @@ const getMember=async(db,owner,lock=false)=>{
 };
 const memberOf=async(db,session)=>{
   check(secret(session),401,'expired');
-  const {rows}=await db.query('SELECT owner, floor(extract(epoch FROM expiry-clock_timestamp()))::int AS seconds FROM kibo_rank.sessions WHERE digest=$1 AND purpose=1 AND expiry>clock_timestamp()',[browserDigest(session)]);
+  const {rows}=await db.query('SELECT owner, choices, floor(extract(epoch FROM expiry-clock_timestamp()))::int AS seconds FROM kibo_rank.sessions JOIN kibo_rank.reviews USING(digest) WHERE digest=$1 AND purpose=1 AND active AND expiry>clock_timestamp()',[browserDigest(session)]);
   check(rows.length===1,401,'expired');
   check(rows[0].seconds>0,401,'expired');
   return rows[0];
@@ -134,7 +134,10 @@ export class Rankings {
       await db.query('DELETE FROM kibo_rank.sessions WHERE owner=$1',[owner]);
       await db.query("INSERT INTO kibo_rank.sessions VALUES($1,$2,0,now()+$3::int * interval '1 second')",
         [hash('code/',code),owner,proofSeconds]);
-      return {code:code.match(/.{6}/g).join('-'),seconds:proofSeconds,region};
+      const withdrawal=randomBytes(32).toString('hex');
+      await db.query('INSERT INTO kibo_rank.reviews(digest,issuer,withdrawal) VALUES($1,$2,$3)',
+        [hash('code/',code),identity(key,region),hash('withdraw/',withdrawal)]);
+      return {code:code.match(/.{6}/g).join('-'),seconds:proofSeconds,region,withdrawal};
     });
   }
   async exchange(raw) {
@@ -142,16 +145,78 @@ export class Rankings {
     const code=raw.replace(/[- ]/g,'').toLowerCase();
     check(/^[0-9a-f]{24}$/.test(code),401,'expired');
     const token=randomBytes(32).toString('hex'),digest=hash('code/',code);
+    // A browser cannot read the profile by being the first to present a
+    // code. The digest of its HttpOnly cookie is bound to a single request.
+    const digits=String(randomInt(1000000)).padStart(6,'0');
     return transaction(this.pool,async db=>{
       const match=await db.query('SELECT owner FROM kibo_rank.sessions WHERE purpose=0 AND digest=$1 AND expiry>now()',[digest]);
       check(match.rowCount===1,401,'expired');
-      const owner=match.rows[0].owner;
-      const region=await getMember(db,owner,true);
-      const consume=await db.query('DELETE FROM kibo_rank.sessions WHERE purpose=0 AND digest=$1 AND expiry>clock_timestamp() RETURNING owner',[digest]);
-      check(consume.rowCount===1,401,'expired');
-      await db.query("INSERT INTO kibo_rank.sessions VALUES($1,$2,1,now()+$3::int * interval '1 second')",
-        [browserDigest(token),owner,sessionSeconds]);
-      return {token,region,seconds:sessionSeconds};
+      const region=await getMember(db,match.rows[0].owner,true);
+      const {rows}=await db.query(`UPDATE kibo_rank.reviews r SET
+          browser=$2,requested=clock_timestamp(),challenge=$3 FROM kibo_rank.sessions s
+        WHERE r.digest=$1 AND s.digest=r.digest AND s.purpose=0 AND s.expiry>clock_timestamp()
+          AND r.browser IS NULL RETURNING r.challenge,r.requested,
+          floor(extract(epoch FROM s.expiry-clock_timestamp()))::int AS seconds`,
+        [digest,browserDigest(token),digits]);
+      check(rows[0]?.seconds>0,401,'expired');
+      return {token,region,status:'pending',...rows[0]};
+    });
+  }
+  async review(key,doc){
+    shape(doc,['region','operation','request']);
+    const {region,operation,request}=doc;
+    const inspect=operation==='inspect',choices=operation==='goals';
+    check(inspect||choices||operation==='approve'||operation==='reject');
+    check(inspect?request===undefined:typeof request==='string'&&/^[0-9a-f]{32}$/.test(request));
+    return transaction(this.pool,async db=>{
+      const owner=await principal(db,key,region,true);
+      check(await getMember(db,owner,true)===region,401,'credential');
+      const issuer=identity(key,region);
+      const {rows:[entry]}=await db.query(`SELECT r.digest,r.browser,r.challenge,r.requested,r.withdrawal,
+          floor(extract(epoch FROM s.expiry-clock_timestamp()))::int AS seconds
+        FROM kibo_rank.sessions s JOIN kibo_rank.reviews r USING(digest)
+        WHERE s.owner=$1 AND s.purpose=0 AND r.issuer=$2 AND s.expiry>clock_timestamp() FOR UPDATE`,[owner,issuer]);
+      if(inspect&&!entry)return {region,status:'absent'};
+      check(entry?.seconds>0,401,'expired');
+      if(inspect&&!entry.browser)return {region,status:'waiting',seconds:entry.seconds};
+      check(entry.browser,401,'expired');
+      // The six digits are for human comparison only. A stale click must
+      // never approve the next browser, even when the digits coincide.
+      const tag=hash('review/',entry.browser).toString('hex').slice(0,32);
+      if(inspect)return {region,status:'pending',request:tag,challenge:entry.challenge,
+        requested:entry.requested,seconds:entry.seconds};
+      check(request===tag,401,'expired');
+      const used=await db.query('DELETE FROM kibo_rank.sessions WHERE digest=$1 AND purpose=0 AND expiry>clock_timestamp()',[entry.digest]);
+      check(used.rowCount===1,401,'expired');
+      if(operation==='reject')return {region,status:'rejected'};
+      await db.query("INSERT INTO kibo_rank.sessions VALUES($1,$2,1,clock_timestamp()+$3::int * interval '1 second')",
+        [entry.browser,owner,sessionSeconds]);
+      await db.query('INSERT INTO kibo_rank.reviews(digest,issuer,choices,withdrawal) VALUES($1,$2,$3,$4)',[entry.browser,issuer,choices,entry.withdrawal]);
+      return {region,status:'approved',seconds:sessionSeconds,choices};
+    });
+  }
+  async authorization(session,form){
+    check(secret(session),401,'expired');
+    const digest=browserDigest(session);
+    return transaction(this.pool,async db=>{
+      const {rows:[entry]}=await db.query(`SELECT s.purpose,r.requested,r.challenge,m.region,r.active,
+          floor(extract(epoch FROM s.expiry-clock_timestamp()))::int AS seconds
+        FROM kibo_rank.reviews r JOIN kibo_rank.sessions s USING(digest)
+        JOIN kibo_rank.members m USING(owner) WHERE s.expiry>clock_timestamp() AND
+          ((s.purpose=0 AND r.browser=$1) OR (s.purpose=1 AND s.digest=$1))`,[digest]);
+      check(entry?.seconds>0,401,'expired');
+      const {region,seconds,challenge,requested,active}=entry;
+      if(form!==undefined)check(active&&binding(session)===form,401,'changed');
+      if(!entry.purpose)return {region,seconds,status:'pending',challenge,requested};
+      if(active)return {region,seconds,status:'approved'};
+      // Replace the wait-only cookie at the privilege boundary. The deadline
+      // is measured from the plugin's approval, never extended by resuming.
+      const token=randomBytes(32).toString('hex'),next=browserDigest(token);
+      const changed=await db.query(`UPDATE kibo_rank.sessions SET digest=$2
+        WHERE digest=$1 AND purpose=1 AND expiry>clock_timestamp()`,[digest,next]);
+      check(changed.rowCount===1,401,'expired');
+      check((await db.query('UPDATE kibo_rank.reviews SET active=true WHERE digest=$1 AND NOT active',[next])).rowCount===1,401,'expired');
+      return {token,region,seconds,status:'approved'};
     });
   }
   async loadout(key,document){
@@ -211,13 +276,35 @@ export class Rankings {
     return transaction(this.pool,async db=>{
       const {owner}=await memberOf(db,session);
       const region=await getMember(db,owner,true);
-      await memberOf(db,session);
+      const auth=await memberOf(db,session);
       check(stamp===binding(session),401,'changed');
+      if(info)check(auth.choices,403,'readonly');
       return info?saveChoice(db,owner,region,this.rules,info):choices(db,owner,region,this.rules);
     });
   }
+  // Switching game profiles can close a single browser grant, even when
+  // a connection fails and the client retries after issuing a new code.
+  // This capability cannot be used for any read, or to revoke a newer grant.
+  async dismiss(token){
+    check(secret(token),401,'credential');
+    const grant=hash('withdraw/',token);
+    await transaction(this.pool,async db=>{
+      const {rows:[row]}=await db.query('SELECT owner FROM kibo_rank.sessions JOIN kibo_rank.reviews USING(digest) WHERE withdrawal=$1',[grant]);
+      if(!row)return;
+      await db.query('SELECT owner FROM kibo_rank.members WHERE owner=$1 FOR UPDATE',[row.owner]);
+      await db.query('DELETE FROM kibo_rank.sessions WHERE owner=$1 AND digest=(SELECT digest FROM kibo_rank.reviews WHERE withdrawal=$2)',[row.owner,grant]);
+    });
+    return {status:'closed'};
+  }
   async logout(session) {
-    if(secret(session))await this.pool.query('DELETE FROM kibo_rank.sessions WHERE purpose=1 AND digest=$1',[browserDigest(session)]);
+    if(!secret(session))return;
+    const digest=browserDigest(session);
+    await transaction(this.pool,async db=>{
+      const {rows:[row]}=await db.query('SELECT owner FROM kibo_rank.sessions JOIN kibo_rank.reviews USING(digest) WHERE digest=$1 OR browser=$1',[digest]);
+      if(!row)return;
+      await db.query('SELECT owner FROM kibo_rank.members WHERE owner=$1 FOR UPDATE',[row.owner]);
+      await db.query('DELETE FROM kibo_rank.sessions WHERE owner=$1 AND (digest=$2 OR digest=(SELECT digest FROM kibo_rank.reviews WHERE browser=$2))',[row.owner,digest]);
+    });
   }
   async revoke(key,region,forget=false) {
     return transaction(this.pool,async db=>{
@@ -238,7 +325,7 @@ export class Rankings {
       // Counts, receipt history and panel evidence use the same committed
       // snapshot, even while the daily reconciliation worker runs.
       await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-      const {owner,seconds}=key?{owner:await principal(db,key,region)}:await memberOf(db,session);
+      const {owner,seconds,choices}=key?{owner:await principal(db,key,region)}:await memberOf(db,session);
       const {rows:[profile]}=await db.query(
         'SELECT region,transaction_timestamp() AS asof,'+
         (key||compact||offset||code?'NULL AS accepted,NULL AS pending ':
@@ -270,7 +357,7 @@ export class Rankings {
           ...(high!==null&&r.n>=3&&!limited(r.code,r.n)?{median,high}:{}),
           ...(r.n>=3&&!limited(r.code,r.n)?
              {benchmark:{median:Math.abs(median),above,below}}:{})})),more:rows.length>page};
-      if(!key)result.form=binding(session);
+      if(!key)Object.assign(result,{form:binding(session),choices});
       if(!compact&&!offset&&!code) {
         const {observations,panels,receiptCoverage}=await this.compute(db,owner,area,!key);
         if(!key){

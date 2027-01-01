@@ -50,6 +50,23 @@ CREATE TABLE IF NOT EXISTS kibo_rank.sessions (
   UNIQUE(owner,purpose)
 );
 CREATE INDEX IF NOT EXISTS expiry_idx ON kibo_rank.sessions(expiry);
+-- A code only starts a browser request. The issuing device must inspect
+-- and approve that particular request. Expiration, replacement, sign-out
+-- and device removal invalidate both the challenge and permissions.
+CREATE TABLE IF NOT EXISTS kibo_rank.reviews (
+  digest bytea PRIMARY KEY REFERENCES kibo_rank.sessions(digest) ON DELETE CASCADE ON UPDATE CASCADE,
+  issuer bytea NOT NULL CHECK(octet_length(issuer)=32),
+  browser bytea UNIQUE CHECK(octet_length(browser)=32),
+  requested timestamptz,
+  challenge text CHECK(challenge ~ '^[0-9]{6}$'),
+  active boolean NOT NULL DEFAULT false,
+  choices boolean NOT NULL DEFAULT false,
+  CHECK((browser IS NULL)=(challenge IS NULL) AND (browser IS NULL)=(requested IS NULL))
+);
+ALTER TABLE kibo_rank.reviews ADD COLUMN IF NOT EXISTS withdrawal bytea
+  CHECK(withdrawal IS NULL OR octet_length(withdrawal)=32);
+CREATE UNIQUE INDEX IF NOT EXISTS reviews_withdrawal ON kibo_rank.reviews(withdrawal)
+  WHERE withdrawal IS NOT NULL;
 CREATE TABLE IF NOT EXISTS kibo_rank.results (
   region text NOT NULL, owner bytea NOT NULL, code text NOT NULL, cohort text NOT NULL,
   rule text NOT NULL, score numeric NOT NULL, summary jsonb NOT NULL,

@@ -6,7 +6,9 @@
 #include <gdiplus.h>
 #include <algorithm>
 #include <cwchar>
-#include <fstream>
+#include <combaseapi.h>
+#include <sstream>
+#include "base64.hpp"
 #include <vector>
 
 namespace skd_export {
@@ -22,7 +24,7 @@ std::wstring WideFromUtf8(std::string_view text) {
 // A single immutable, account-free summary powers both files. Values are
 // typeset individually so neither the locale's word order nor digit width
 // changes the columns. Never clip a value to make it fit.
-static bool Render(const std::filesystem::path& path, const Card& card) {
+static bool Render(IStream* target, const Card& card) {
     using namespace Gdiplus;
     constexpr int width=720, height=1080;
     Bitmap bitmap(width,height,PixelFormat32bppARGB);
@@ -72,9 +74,19 @@ static bool Render(const std::filesystem::path& path, const Card& card) {
             }
             return false;
         };
+        bool pictured{};
+        if(const auto& image=card.portrait;image&&image->width&&image->height&&image->width<=256&&image->height<=256&&
+           image->pixels.size()==image->width*image->height){
+            const int w=static_cast<int>(image->width),h=static_cast<int>(image->height);
+            auto rgba=image->pixels;
+            Bitmap face(w,h,4*w,PixelFormat32bppARGB,reinterpret_cast<BYTE*>(rgba.data()));
+            const auto factor=128.f/(std::max)(w,h);
+            pictured=face.GetLastStatus()==Ok&&canvas.DrawImage(&face,
+                RectF(326.f-w*factor/2,159.f-h*factor/2,w*factor,h*factor))==Ok;
+        }
         if (!label(card.title,84,30,330,60,31,paper,true) ||
             !label(card.date,420,30,250,60,26,pale,false,StringAlignmentFar) ||
-            !label(card.stats[0],46,92,254,150,104,paper,true) ||
+            !label(card.stats[0],46,92,pictured?208.f:254.f,150,104,paper,true) ||
             !label(card.labels[0],52,228,340,42,24,sand,true)) return false;
         for (int i=1;i<3;++i) {
             const float y=102.f+(i-1)*65.f;
@@ -118,8 +130,34 @@ static bool Render(const std::filesystem::path& path, const Card& card) {
                 break;
             }
     }
-    return found && bitmap.Save(path.c_str(), &png, nullptr)==Ok;
+    return found && bitmap.Save(target, &png, nullptr)==Ok;
 }
+
+// Reserve both paths before writing. On failure only remove files reserved by
+// this export, through their handles. Never unlink a pre-existing export.
+struct NewFile {
+    HANDLE handle;
+    bool keep=false;
+    explicit NewFile(const std::filesystem::path& path)
+        : handle(CreateFileW(path.c_str(),GENERIC_WRITE|DELETE,0,nullptr,CREATE_NEW,
+                            FILE_ATTRIBUTE_NORMAL,nullptr)) {}
+    NewFile(const NewFile&)=delete;
+    NewFile& operator=(const NewFile&)=delete;
+    ~NewFile() {
+        if (handle==INVALID_HANDLE_VALUE) return;
+        if (!keep) {
+            FILE_DISPOSITION_INFO remove{TRUE};
+            SetFileInformationByHandle(handle,FileDispositionInfo,&remove,sizeof(remove));
+        }
+        CloseHandle(handle);
+    }
+    bool Write(std::string_view bytes) const {
+        DWORD n{};
+        return handle!=INVALID_HANDLE_VALUE && bytes.size()<=MAXDWORD &&
+               WriteFile(handle,bytes.data(),static_cast<DWORD>(bytes.size()),&n,nullptr) &&
+               n==bytes.size() && FlushFileBuffers(handle);
+    }
+};
 
 static std::string Escape(std::string_view text) {
     std::string out;
@@ -142,20 +180,37 @@ bool SaveDailyCard(const std::filesystem::path& path, const Card& card, std::str
         ULONG_PTR token{};
         if (Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok) return false;
         struct Shutdown { ULONG_PTR token; ~Shutdown(){Gdiplus::GdiplusShutdown(token);} } shutdown{token};
-        if (!Render(path,card)) return false;
-        std::ofstream html(page,std::ios::binary);
+        struct Stream {
+            IStream* data{};
+            ~Stream(){ if (data) data->Release(); }
+        } stream;
+        if (FAILED(CreateStreamOnHGlobal(nullptr,TRUE,&stream.data)) || !Render(stream.data,card))
+            return false;
+        STATSTG info{};
+        if (FAILED(stream.data->Stat(&info,STATFLAG_NONAME)) || !info.cbSize.QuadPart ||
+            info.cbSize.QuadPart>16*1024*1024 || FAILED(stream.data->Seek({},STREAM_SEEK_SET,nullptr)))
+            return false;
+        std::string png(info.cbSize.LowPart,'\0');
+        ULONG n{};
+        if (FAILED(stream.data->Read(png.data(),info.cbSize.LowPart,&n)) || n!=png.size())
+            return false;
+        std::ostringstream html;
         html<<"<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">"
-              "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none';img-src 'self' file:;style-src 'unsafe-inline'\">"
+              "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none';img-src data:;base-uri 'none';form-action 'none';style-src 'unsafe-inline'\">"
               "<title>"<<Escape(card.title)<<" · "<<Escape(card.date)<<"</title>"
               "<style>body{margin:0;background:#e9f0ef;color:#1e394e;font:18px/1.8 system-ui}"
               "main{max-width:min(720px,64vh);margin:2vh auto}img{display:block;width:100%;height:auto;"
               "box-shadow:0 14px 45px #1e394e18}details{margin:1em}summary{cursor:pointer}"
               "pre{white-space:pre-wrap;font:inherit}</style><main><img width=720 height=1080 src=\""
-            <<Escape(path.filename().string())<<"\" alt=\""<<Escape(card.title+" "+card.date)
+            <<"data:image/png;base64,"<<skd_encoding::Base64(png)<<"\" alt=\""<<Escape(card.title+" "+card.date)
             <<"\"><details><summary>"<<Escape(card.title)<<" · "<<Escape(card.date)<<"</summary><pre>"
             <<Escape(body)<<"</pre></details></main>";
-        html.close();
-        return bool(html);
+        if (!html) return false;
+        NewFile image(path),document(page);
+        if (image.handle==INVALID_HANDLE_VALUE || document.handle==INVALID_HANDLE_VALUE ||
+            !image.Write(png) || !document.Write(html.str())) return false;
+        image.keep=document.keep=true;
+        return true;
     } catch (...) { return false; }
 }
 } // namespace skd_export

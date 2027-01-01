@@ -112,7 +112,16 @@ export const equipment=code=>code==='E03'||code==='E11';
 // still compares exact rosters, equipment and encounter parameters.
 export const groupDepth=Object.freeze({E03:7,E11:7,C11:2,C12:2,E10:8});
 export const restricted=code=>Object.hasOwn(groupDepth,code);
-export const publicScope=(code,cohort)=>restricted(code)?cohort.split('/').slice(0,groupDepth[code]).join('/'):cohort;
+export function publicScope(code,cohort){
+  if(!restricted(code))return cohort;
+  const parts=cohort.split('/'),visible=parts.slice(0,groupDepth[code]);
+  // Preserve the boss link without exposing scene, party or elapsed time.
+  if(code==='E10'){
+    const enemy=parts.length===9?parts[8]:parts[10];
+    if(enemy)visible.push(enemy);
+  }
+  return visible.join('/');
+}
 export function position({n,rank,tied}){
   if(![n,rank,tied].every(Number.isSafeInteger)||n<2||rank<1||tied<1||rank+tied>n+1)return null;
   const below=n-rank-tied+1;
@@ -215,6 +224,7 @@ export function scopeText(data,code,cohort) {
       tr('突破 |突破 |突破 ')+rank+' / '+star+'★ / '+tr('阶段 |階段 |段階 ')+grade,
       encounterName(data,'stage',dungeon)||tr('副本编号 |副本編號 |ステージ番号 ')+dungeon,tr('难度 |難度 |難易度 ')+difficulty,
       'v'+patch);
+    if(frags.length===9)parts.push(encounterName(data,'enemy',mode)||tr('首领编号 |首領編號 |ボス番号 ')+mode);
     if(seconds)parts.push(tr('模式 |模式 |モード ')+mode,tr('场景 |場景 |エリア ')+scene,
       encounterName(data,'enemy',enemy)||tr('首领编号 |首領編號 |ボス番号 ')+enemy,party+tr(' 人| 人| 人'),seconds+tr(' 秒| 秒| 秒'));
   } else if(['E01','E02','E03','E11'].includes(code)) {

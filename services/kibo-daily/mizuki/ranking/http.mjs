@@ -99,17 +99,31 @@ export function api(service,hops,siteOrigin,changed=()=>{},pluginPage=page=>page
         check(trustedOrigin(req,siteOrigin)&&req.headers['x-daily-rank']==='3'&&
           (!req.headers['sec-fetch-site']||req.headers['sec-fetch-site']==='same-origin'),403,'origin');
       }
-      limit(peer,'private',100);
+      if(!native&&action==='authorization')limit(peer,'authorization',150);
+      else limit(peer,'private',100);
       if(action==='exchange')limit(peer,'exchange',10);
       if(action==='upload')limit(peer,'upload',30);
       const data=await read(req,native&&action==='upload');
       check(data!==null&&typeof data==='object'&&!Array.isArray(data),400,'json');
       const key=native?credential.slice(7):undefined;
       const session=(req.headers.cookie||'').split(/;\s*/).find(v=>v.startsWith(cookies+'='))?.slice(cookies.length+1);
+      if(native&&action==='dismiss'){
+        check(Object.keys(data).length===0,400,'shape');
+        return ok(await app.dismiss(key));
+      }
       if(!native&&action==='exchange'){
         shape(data,['code']);
-        const {token,region,seconds}=await app.exchange(data.code);
-        return ok({region,seconds},{'Set-Cookie':cookie(token,seconds)});
+        const {token,...pending}=await app.exchange(data.code);
+        return ok(pending,{'Set-Cookie':cookie(token,pending.seconds+1800)});
+      }
+      if(!native&&action==='authorization'){
+        shape(data,['form']);
+        const {token,...reply}=await app.authorization(session,data.form);
+        return ok(reply,token?{'Set-Cookie':cookie(token,reply.seconds)}:{});
+      }
+      if(native&&action==='review'){
+        limit(peer,'review',24);
+        return ok(await app.review(key,data));
       }
       if(!native&&action==='logout'){
         shape(data,[]);await app.logout(session);

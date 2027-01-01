@@ -28,8 +28,11 @@ export {publicScope};
 import {limited} from './criteria.mjs';
 // Generate SQL only from fixed schema constants in the same module that
 // creates public links. Aggregates never receive a user-supplied SQL key.
-const dimension='CASE code '+Object.entries(groupDepth).map(([code,depth])=>
-  `WHEN '${code}' THEN array_to_string((string_to_array(cohort,'/'))[1:${depth}],'/')`).join(' ')+' ELSE cohort END';
+const prefix=depth=>`array_to_string((string_to_array(cohort,'/'))[1:${depth}],'/')`;
+const dimension='CASE code '+Object.entries(groupDepth).map(([code,depth])=>{
+  const scope=code==='E10'?`concat_ws('/',${prefix(depth)},nullif(split_part(cohort,'/',11),''))`:prefix(depth);
+  return `WHEN '${code}' THEN ${scope}`;
+}).join(' ')+' ELSE cohort END';
 
 
 export async function standings(pool,{region,code='',cohort='',group='',offset=0,...filters}) {
@@ -42,7 +45,7 @@ export async function standings(pool,{region,code='',cohort='',group='',offset=0
       if(offset===0){
         const {rows:[{n}]}=await pool.query(
           'SELECT count(distinct owner)::int AS n FROM kibo_rank.visible WHERE region=$1 AND rule=$2 AND code=$3 AND '+
-          dimension+'=$4',[region,revision,code,cohort]);
+          (code==='E10'&&cohort.split('/').length===groupDepth.E10?prefix(groupDepth.E10):dimension)+'=$4',[region,revision,code,cohort]);
         if(n)response.items.push({n,limited:true});
       }
       return response;

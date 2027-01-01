@@ -248,6 +248,7 @@ void CABBIRD_CALL SummaryTask(void* raw, CabbirdGenerationHandleV1 task) noexcep
 }
 
 void PauseSharing(Context& c) {
+    c.ranks.Reset();
     c.community.survey.Tick(GetTickCount64(), false);
     ++c.shareEpoch;
     ++c.query.epoch;
@@ -277,8 +278,7 @@ const skd_share::Report* EarlyReady(const Context& c) {
 // Called with the player lock. A death callback can precede the next scan,
 // so refresh the exact final rows now and wait for a successful disk write.
 bool RequestEarly(Context& c, const std::string& today, std::uint64_t epoch, bool retry) {
-    if constexpr (!skd_share::Configured) return false;
-    if (!skd_share::KnownClient(c.client) || epoch != c.shareEpoch ||
+    if (!skd_share::HasService(c.client) || epoch != c.shareEpoch ||
         !ShareReady(c) || c.ledger.date != today || c.dayZone != c.clock.zone ||
         c.earlyRequested || c.manual || c.sending || c.storageError || c.deleteStatus == 1 ||
         c.LocalOnly(today) || c.community.unreadable || c.history.days.contains(today) || c.history.sentDates.contains(today) ||
