@@ -49,7 +49,7 @@ function actions($,node,tr) {
   node.append(section);
 }
 
-export async function rankPage(template,scope,pool,calendar,labels={}) {
+export async function rankPage(template,scope,pool,calendar,labels={},recipes={}) {
   const {region,lang,group,code,cohort,offset}=scope;
   const tr=v=>t(lang,v);
   const title=tr('欧非榜|歐非榜|運ランキング');
@@ -74,7 +74,7 @@ export async function rankPage(template,scope,pool,calendar,labels={}) {
   for(const path of ['/','/wild','/hatch','/draws','/memory','/atlas','/notices','/news','/rank'])
     sections.set(path,path+'?'+new URLSearchParams({region,lang})+'#view');
   regionalNavigation(null,$,sections);
-  body.attr({lang,'data-rank':JSON.stringify({region,lang,pools}), 'data-pagefind-ignore':''});
+  body.attr({lang,'data-rank':JSON.stringify({region,lang,pools,recipes}), 'data-pagefind-ignore':''});
   body.append($('<div class="flex flex-wrap items-center justify-between gap-2"></div>').append(controls,choose));
   body.append($('<p></p>').append(tr('同服、同条件比较。每人每组保留一项成绩，分数相同并列。|同服、同條件比較。每人每組保留一項成績，分數相同並列。|同じサーバー・条件で比較します。各グループで1人1記録、同点は同順位です。'),
     ' ',page(tr('查我的名次|查我的名次|自分の順位を見る'),'#mine')));
@@ -82,6 +82,11 @@ export async function rankPage(template,scope,pool,calendar,labels={}) {
   const head=code?label(lang,code):group?tr(groups[group]):tr('可比较的项目|可比較的項目|比較できる項目');
   const h=$('<h2 id="boards" class="scroll-mt-44"></h2>').text(head);
   body.append(h);
+  if(group==='E'){
+    const actor=Number(cohort.split('/')[0]);
+    const hero=actor>0&&labels[actor]?actor:0;
+    body.append($('<div id="try-build" class="scroll-mt-28"></div>').attr('data-try-build',JSON.stringify({lang,region,hero})));
+  }
   const info=pool?await standings(pool,{region,code,cohort,group,offset}):null;
   if(!code)body.append(directory($,scope,route,!!info?.items.length));
   if(!code&&info?.items.length)body.append($('<p class="text-sm"></p>').text(tr('右侧依次是第一名的成绩和参与人数。命中率以 95% 置信区间下限排名，点击项目了解算法。|右側依次是第一名的成績和參與人數。命中率以 95% 信賴區間下限排名，點選項目了解算法。|右側は1位の記録と人数です。獲得率は95%信頼区間の下限で比較します。項目を選ぶと計算方法が表示されます。')));
@@ -107,6 +112,14 @@ export async function rankPage(template,scope,pool,calendar,labels={}) {
     if(code)links.append(page(tr('同类排行|同類排行|同じカテゴリ'),route({region,lang,group})));
     const pet=group==='B'||group==='C'?cohort.split('/').find(u=>/^5\d{5}$/.test(u)):null;
     if(pet&&labels[pet])links.append(page(labels[pet]+' · '+tr('图鉴|圖鑑|図鑑'),'/atlas?book=kibo&entry='+pet+'&region='+region+'&lang='+lang+'#view'));
+    if(group==='D'&&Object.keys(recipes).length){
+      const pool=cohort.split('/')[1];
+      if(Object.hasOwn(recipes,pool)){
+        path.searchParams.set('type','32765');path.searchParams.set('source','13');path.searchParams.set('pool',pool);
+        links.find('a').first().attr('href',path.pathname+path.search+'#draws');
+      }
+      links.append(page(tr('试算制作材料|試算製作材料|必要素材を計算'),path.pathname+path.search+'#materials').addClass('du-btn du-btn-soft du-btn-sm'));
+    }
     body.append(links);
   }
   if(cohort)body.append($('<h3></h3>').text(scopeText(context,code,cohort)));

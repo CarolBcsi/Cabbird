@@ -1,3 +1,4 @@
+import {planner} from '../memory-plan.mjs';
 import {groups,t,number,scopeText} from './catalog.mjs';
 
 export function node(tag,cls='',text=''){
@@ -139,6 +140,11 @@ export function history(mount,data,observations) {
   if(!observations)return;
   const {item,body}=section(mount,tr('查看我的原始统计|查看我的原始統計|集計元の記録'));
   item.dataset.history='';
+  // The selected batch stays in place. Use the full report width for the
+  // calculator, outside the history, category and list-row gutters.
+  const plan=node('div','w-full min-w-0 scroll-mt-28');
+  plan.dataset.memoryBudget='';
+  mount.prepend(plan);
   const entry=(title,items,make)=>{
     if(!items?.length)return;
     const sub=section(body,tr(title)+' · '+items.length);
@@ -148,6 +154,27 @@ export function history(mount,data,observations) {
       const line=node('li','du-list-row');
       const desc=node('div','du-list-col-grow col-span-full');
       desc.append(node('strong','',name),node('div','text-sm break-words',values.filter(Boolean).join(' · ')));
+      if(title===groups.D&&data.recipes?.[x.pool]&&x.n>0&&x.n<=100000) {
+        const showBatch=named(x.pool,'箱')+' × '+num(x.n);
+        const tryIt=action(tr('按拆封数量试算备料|按拆封數量試算備料|開封数で素材を試算'),()=>{
+          plan.replaceChildren();
+          const back=action(tr('回到这次拆封|回到這次拆封|この開封記録に戻る'),()=>{
+            plan.replaceChildren();
+            tryIt.focus({preventScroll:true});
+            tryIt.scrollIntoView({block:'center'});
+          },'du-btn du-btn-soft du-btn-sm');
+          const header=node('div','flex items-center justify-between flex-wrap gap-2');
+          header.append(node('strong','text-sm',x.day+' · '+showBatch),back);
+          plan.append(header);
+          const details=planner(plan,data,x.pool,x.n);
+          if(details){
+            details.open=true;
+            details.querySelector('summary').focus({preventScroll:true});
+            plan.scrollIntoView({block:'start'});
+          }
+        },'du-btn du-btn-soft du-btn-sm mt-2');
+        desc.append(tryIt);
+      }
       line.append(desc);list.append(line);
     }
     sub.body.append(list);

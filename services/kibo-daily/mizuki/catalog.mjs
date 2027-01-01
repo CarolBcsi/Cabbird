@@ -39,7 +39,12 @@ export async function projection(dir,digest) {
 export async function watchCatalog({source,dir,theme,publish,env=publicEnvironment(),period=5*60000}) {
   const stage=resolve(dir,'reference-stage'), current=resolve(dir,'reference.json');
   const pictures=resolve(dir,'portraits');
-  const previous=await json(current).then(validate).catch(()=>null);
+  // An unchanged upstream snapshot can yield new data after a deployment.
+  // Never revive an earlier projection under a newer reader.
+  const revision=createHash('sha256');
+  for(const file of ['labels.py','rulebook.py'])revision.update(await readFile(script(file)));
+  const extractor=revision.digest('hex');
+  const previous=await json(current).then(validate).then(v=>v.extractor===extractor?v:null).catch(()=>null);
   let active=previous;
   if(active)publish(active);
   let stamp='',timer;
@@ -58,6 +63,7 @@ export async function watchCatalog({source,dir,theme,publish,env=publicEnvironme
           await mkdir(stage,{recursive:true});
           await execute('labels.py',[source,stage],90000);
           const data=await projection(stage,digest);
+          data.extractor=extractor;
           // An update may have completed while the worker was reading.
           if(createHash('sha256').update(await readFile(source)).digest('hex')!==digest)return;
           await writeFile(current+'.tmp',JSON.stringify(data),{mode:0o600});

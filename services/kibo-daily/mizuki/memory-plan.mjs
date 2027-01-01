@@ -1,0 +1,101 @@
+import {t,number} from './ranking/catalog.mjs';
+
+// One shared calculation for the public calculator and the personal record.
+// Inputs never become report fields or URL parameters. Recipes may change.
+export function supplies(recipe,quantity,owned={}) {
+  if(!recipe||!Number.isInteger(quantity)||quantity<1||quantity>100000)return null;
+  const batches=Math.ceil(quantity/recipe.output);
+  const items=[];
+  let available=Infinity;
+  for(const [id,cost] of recipe.costs) {
+    const have=owned[id]??0;
+    if(!Number.isInteger(have)||have<0||have>1000000000)return null;
+    const need=batches*cost;
+    items.push({id,need,missing:Math.max(0,need-have)});
+    available=Math.min(available,Math.floor(have/cost));
+  }
+  return {items,available:available*recipe.output,output:batches*recipe.output,seconds:batches*recipe.seconds};
+}
+
+function el(tag,cls='',text=''){
+  const n=document.createElement(tag);n.className=cls;n.textContent=text;return n;
+}
+
+export function planner(mount,{lang,region,labels,recipes},pool=0,qty=1) {
+  const ids=Object.keys(recipes||{}).map(Number);
+  if(!ids.length)return;
+  const tr=s=>t(lang,s),fmt=v=>number(lang,v);
+  const show=id=>labels[id]||'#'+id;
+  const details=el('details','not-prose du-collapse du-collapse-arrow bg-brand-soft my-3 min-w-0 scroll-mt-28');
+  details.dataset.planner='';
+  const title=el('summary','du-collapse-title font-semibold cursor-pointer',tr('制作记忆箱需要哪些材料？|製作記憶箱需要哪些材料？|記憶箱の製作に必要な素材'));
+  const body=el('div','du-collapse-content min-w-0 space-y-3');
+  const intro=el('p','text-sm',tr('按当前配方试算。拆封记录不代表实际制作或消耗，填写的库存仅用于本页。|按目前配方試算。拆封紀錄不代表實際製作或消耗，填寫的庫存只用於本頁。|現行レシピで試算します。開封数は実際の製作数や消費量を示しません。在庫はこのページ内でのみ使用します。'));
+  const inputs=el('div','flex flex-wrap gap-3 items-end min-w-0');
+  const fields=el('fieldset','du-fieldset min-w-0');
+  const output=el('div','space-y-2');output.setAttribute('aria-live','polite');
+  const label=(name,input)=>{
+    const label=el('label','du-fieldset grow basis-40 min-w-0');
+    label.append(el('span','du-fieldset-legend',name),input);return label;
+  };
+  const amount=(min,max,value)=>{
+    const x=el('input','du-input w-full min-w-0');
+    x.type='number';x.inputMode='numeric';x.min=min;x.max=max;x.step='1';x.value=value;x.required=true;x.autocomplete='off';
+    return x;
+  };
+  const boxes=el('select','du-select w-full min-w-0 pe-8');
+  for(const id of ids)boxes.add(new Option(show(id),String(id)));
+  if(ids.includes(pool))boxes.value=String(pool);
+  const quantity=amount(1,100000,qty);quantity.dataset.quantity='';
+  const reference=el('a','du-btn du-btn-sm du-btn-soft no-styling',tr('查看制作配方|查看製作配方|製作レシピ'));
+  const params={region,lang,edition:lang};
+  inputs.append(label(tr('记忆种类|記憶種類|記憶の種類'),boxes),label(tr('计划制作数量|計畫製作數量|製作予定数'),quantity));
+  const stocks=new Map();
+  const duration=seconds=>[[3600,'小时|小時|時間'],[60,'分|分|分'],[1,'秒|秒|秒']]
+    .map(([div,unit])=>{const v=Math.floor(seconds/div);seconds%=div;return v?fmt(v)+tr(unit):'';}).join('');
+  const update=()=>{
+    const recipe=recipes[boxes.value];
+    const owned=Object.fromEntries(recipe.costs.map(([id])=>[id,stocks.get(id).valueAsNumber]));
+    const result=supplies(recipe,quantity.valueAsNumber,owned);
+    output.replaceChildren();
+    if(!result){
+      output.append(el('p','text-sm',tr('计划数量填 1 到 100,000 的整数，库存填非负整数。|計畫數量填 1 到 100,000 的整數，庫存填非負整數。|予定数は1～100,000、在庫は0以上の整数で入力してください。')));
+      return;
+    }
+    const recap=el('div','flex flex-wrap gap-x-3 gap-y-1 font-medium tabular-nums');
+    const unit=tr(' 箱| 箱| 箱');
+    recap.append(el('span','',tr('可制作 |可製作 |製作可能 ')+fmt(result.available)+unit),
+      el('span','',tr('计划 |計畫 |予定 ')+fmt(result.output)+unit),
+      el('span','',tr('基础耗时 |基礎耗時 |基本時間 ')+duration(result.seconds)));
+    output.append(recap);
+    const list=el('ul','du-list');
+    for(const {id,need,missing} of result.items) {
+      const row=el('li','du-list-row items-center');
+      const link=el('a','du-list-col-grow col-span-2 min-w-0 break-words',show(id));
+      link.href='/atlas?'+new URLSearchParams({...params,book:'item',entry:id})+'#entries';
+      const state=el('span','text-end text-sm',tr('需要 |需要 |必要 ')+fmt(need)+(missing?
+        tr(' · 缺 | · 缺 | · 不足 ')+fmt(missing):tr(' · 已备齐| · 已備齊| · 準備済み')));
+      row.append(link,state);list.append(row);
+    }
+    output.append(list);
+  };
+  const switchBox=()=>{
+    fields.replaceChildren(el('legend','du-fieldset-legend',tr('已有的材料|已有的材料|所持数')));
+    const counts=el('div','grid grid-cols-1 sm:grid-cols-3 gap-2');
+    for(const [id] of recipes[boxes.value].costs) {
+      if(!stocks.has(id)){
+        const count=amount(0,1000000000,0);count.dataset.stock=String(id);
+        count.oninput=update;stocks.set(id,count);
+      }
+      counts.append(label(show(id),stocks.get(id)));
+    }
+    fields.append(counts);
+    reference.href='/atlas?'+new URLSearchParams({...params,book:'life',list:'make',entry:boxes.value})+'#entries';
+    update();
+  };
+  boxes.onchange=switchBox;quantity.oninput=update;
+  switchBox();
+  body.append(intro,inputs,fields,output,reference);
+  details.append(title,body);mount.append(details);
+  return details;
+}

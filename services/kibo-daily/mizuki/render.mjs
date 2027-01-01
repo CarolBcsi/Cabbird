@@ -218,7 +218,7 @@ export function appendArchive($,root,clips) {
   if(shelf.children('section').length)items.last().after(shelf);
 }
 
-export function render(html, template, path, calendar, clips) {
+export function render(html, template, path, calendar, clips, crafting, fitting) {
   const $=load(html);
   const root=$('main .report-data').first();
   if (!root.length) throw new Error('Missing report');
@@ -242,6 +242,15 @@ export function render(html, template, path, calendar, clips) {
     (root.find('.segment').first().length?root.find('.segment').first():root).append(link);
   }
   body.attr('lang',$('html').attr('lang')||'zh-CN').append(bind($,root).html());
+  if(fitting){
+    const place=body.find('#entries .atlas-links').first();
+    if(place.length)place.after(out('<div id="try-build" class="scroll-mt-28"></div>').attr('data-try-build',JSON.stringify(fitting)));
+  }
+  if(crafting){
+    const slot=out('<div id="materials" class="scroll-mt-28"></div>').attr('data-crafting',JSON.stringify(crafting));
+    const header=body.find('#banners').first();
+    if(header.length)header.before(slot);else body.append(slot);
+  }
   return out.html();
 }
 

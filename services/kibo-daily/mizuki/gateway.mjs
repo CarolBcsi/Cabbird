@@ -51,16 +51,44 @@ function accepts(req,codec) {
     return name===codec&&(rate===undefined||Number(rate)>0);
   });
 }
+function encode(bytes,codec) {
+  return encoders[codec](bytes,codec==='br'?{params:{[constants.BROTLI_PARAM_QUALITY]:4}}:{level:5});
+}
 async function compact(dest,meta,codec) {
   const key=[dest,meta.size,meta.mtimeMs,codec].join('|');
   if(encodings.has(key))return encodings.get(key);
   // Keep at most 32 files up to 768 KiB, including in-flight requests.
   if(encodings.size>=32)encodings.delete(encodings.keys().next().value);
-  const encoded=readFile(dest).then(buf=>encoders[codec](buf,codec==='br'?
-    {params:{[constants.BROTLI_PARAM_QUALITY]:4}}:{level:5}));
+  const encoded=readFile(dest).then(buf=>encode(buf,codec));
   encodings.set(key,encoded);
   try{return await encoded;}
   catch(error){if(encodings.get(key)===encoded)encodings.delete(key);throw error;}
+}
+
+// Five published projections are keyed by object identity. A successful swap
+// releases the previous generation, including its encoded representations.
+// A file's validator must change when its projection code or locale changes.
+const published=new WeakMap();
+async function referenceFile(req,res,value){
+  let entry=published.get(value);
+  if(!entry){
+    const bytes=Buffer.from(JSON.stringify(value));
+    entry={bytes,tag:'W/"'+createHash('sha256').update(bytes).digest('base64url')+'"',formats:{}};
+    published.set(value,entry);
+  }
+  const headers={'Content-Type':'application/json; charset=utf-8','Cache-Control':'public, max-age=300',
+    'X-Content-Type-Options':'nosniff','Vary':'Accept-Encoding',ETag:entry.tag};
+  if(req.headers['if-none-match']===entry.tag)return res.writeHead(304,headers).end();
+  let body=entry.bytes;
+  const codec=body.length>1024&&['br','gzip'].find(key=>accepts(req,key));
+  if(codec){
+    const task=entry.formats[codec]??=encode(body,codec);
+    try{body=await task;}
+    catch(e){if(entry.formats[codec]===task)delete entry.formats[codec];throw e;}
+    headers['Content-Encoding']=codec;
+  }
+  headers['Content-Length']=body.length;
+  res.writeHead(200,headers).end(req.method==='HEAD'?undefined:body);
 }
 
 function html(req,res,body,control) {
@@ -208,10 +236,16 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
     return {...publicCalendar(cached,region,now),stale,checked:cached.checkedAt,lastClosed};
   }
   await calendar('jp');
-  const references=rankConfig?JSON.parse(await readFile(resolve(path,'game/rulebook.json'),'utf8').catch(error=>{
+  const references=JSON.parse(await readFile(resolve(path,'game/rulebook.json'),'utf8').catch(error=>{
     if(error.code==='ENOENT')return '{}';
     throw error;
-  })):{};
+  }));
+  const builtNames=new Map();
+  const namesFor=async lang=>{
+    if(catalog?.names[lang])return catalog.names[lang];
+    if(!builtNames.has(lang))builtNames.set(lang,readFile(resolve(path,'game/names-'+lang+'.json'),'utf8').then(JSON.parse).catch(()=>({})));
+    return builtNames.get(lang);
+  };
   const normalize=rankConfig?normalizer(rankConfig.binary):null;
   const rankings=rules=>rankConfig?new Rankings(rankConfig.pool,normalize,
     async()=>{await calendar('jp');return cached;},rules):null;
@@ -259,8 +293,8 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
       if (route==='/rank'&&read) {
         try{
           const scope=rankScope(url.searchParams);
-          const labels=catalog?.names[scope.lang]||await readFile(resolve(path,'game/names-'+scope.lang+'.json'),'utf8').then(JSON.parse).catch(()=>({}));
-          const body=await rankPage(standard,scope,rank?.pool,await calendar(scope.region),labels);
+          const labels=await namesFor(scope.lang);
+          const body=await rankPage(standard,scope,rank?.pool,await calendar(scope.region),labels,(catalog?.rules||references).recipes);
           return html(req,res,body,'private, no-store');
         }catch(error){
           if(error instanceof Refusal)return send(res,400,'请检查排行条件。');
@@ -280,10 +314,28 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
       }
       if ((publicRoutes.has(route) && read)||isForm) {
         const info=route==='/'||route==='/draws'?await calendar(url.searchParams.get('region')||'jp'):undefined;
+        let crafting;
+        if(route==='/memory'){
+          const lang=['zh-CN','zh-TW','ja-JP'].find(v=>v===url.searchParams.get('lang'))||'zh-CN';
+          const region=['cn','global','jp'].find(v=>v===url.searchParams.get('region'))||'jp';
+          const recipes=(catalog?.rules||references).recipes||{};
+          const ids=Object.keys(recipes).concat(Object.values(recipes).flatMap(r=>r.costs.map(x=>String(x[0]))));
+          const names=await namesFor(lang),labels=Object.fromEntries(ids.map(k=>[k,names[k]]));
+          const pool=Number(url.searchParams.get('pool'));
+          if(ids.length)crafting={lang,region,recipes,labels,pool:Object.hasOwn(recipes,pool)?pool:0};
+        }
+        let fitting;
+        if(route==='/atlas'&&url.searchParams.get('book')==='hero'){
+          const hero=Number(url.searchParams.get('entry'));
+          const lang=['zh-CN','zh-TW','ja-JP'].find(v=>v===url.searchParams.get('lang'))||'zh-CN';
+          const edition=['zh-CN','zh-TW','ja-JP','en-US'].find(v=>v===url.searchParams.get('edition'))||lang;
+          const region=['cn','global','jp'].find(v=>v===url.searchParams.get('region'))||'jp';
+          if((catalog?.rules||references).actorInfo?.[hero])fitting={region,lang,hero,edition};
+        }
         const convert=raw=>route==='/' && !url.searchParams.has('source') && !url.searchParams.has('day') && !url.searchParams.has('from') &&
           !url.searchParams.has('issue') && raw.includes('layout--home') ? renderHome(localArt(raw),home,info) :
           render(localArt(raw),standard,route,info,
-            route==='/news'?films[url.searchParams.get('region')||'jp']:undefined);
+            route==='/news'?films[url.searchParams.get('region')||'jp']:undefined,crafting,fitting);
         if (fixture && req.method==='GET' && route!=='/atlas' &&
           ![...url.searchParams.keys()].some(key=>!['region','period','lang','source'].includes(key)) &&
           (url.searchParams.get('period')||'7')==='7' && (url.searchParams.get('lang')||'zh-CN')==='zh-CN') {
@@ -299,12 +351,9 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
       }
       if (/^\/(v[12]\/|icons\/|art\/|covers\/|healthz$|robots\.txt$)/.test(route)) return await backend(req,res,port,hops);
       if (!read) return send(res,405);
-      if(catalog&&/^\/game\/(?:names-(?:zh-CN|zh-TW|ja-JP|en-US)|rulebook)\.json$/.test(route)) {
-        const value=route==='/game/rulebook.json'?catalog.rules:catalog.names[route.slice(12,-5)];
-        const headers={'Content-Type':'application/json; charset=utf-8','Cache-Control':'public, max-age=300',
-          'X-Content-Type-Options':'nosniff',ETag:'W/"'+catalog.digest+'"'};
-        if(req.headers['if-none-match']===headers.ETag)return res.writeHead(304,headers).end();
-        return res.writeHead(200,headers).end(req.method==='HEAD'?undefined:JSON.stringify(value));
+      if(/^\/game\/(?:names-(?:zh-CN|zh-TW|ja-JP|en-US)|rulebook)\.json$/.test(route)) {
+        const value=route==='/game/rulebook.json'?(catalog?.rules||references):await namesFor(route.slice(12,-5));
+        return await referenceFile(req,res,value);
       }
       if(syncDir&&/^\/game\/portraits\/(?:\d+\.webp|sources\.json)$/.test(route)&&
         await assets(req,res,syncDir,route.slice(5)))return;

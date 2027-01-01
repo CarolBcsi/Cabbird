@@ -1,3 +1,4 @@
+import {fitting} from './fitting.mjs';
 import {link000} from '../vendor/skiper/links.mjs';
 import {node,action} from './private-tools.mjs';
 import {statLabel,displayStat,changeText,t,regionText} from './catalog.mjs';
@@ -244,7 +245,10 @@ export function buildView(mount,data,panels,save) {
       controls.append(button);
     }
     detail.replaceChildren(controls,alert);
-    if(row?.guide)detail.append(recommendations(data,row.snapshot,row.guide));
+    if(row?.guide){
+      fitting(detail,data,row.snapshot);
+      detail.append(recommendations(data,row.snapshot,row.guide));
+    }
   };
   for(const [index,text] of options){
     const button=action(text,()=>select(index),'du-tab h-auto min-h-11 whitespace-normal text-start text-foreground');

@@ -440,12 +440,26 @@ function resumeDirectory(){
 for(const event of ['wheel','touchstart','keydown','pointerdown'])addEventListener(event,()=>++restoring,{passive:true});
 addEventListener('pageshow',resumeDirectory);
 document.addEventListener('swup:page:view',resumeDirectory);
+// A native hash navigation (e.g. opening the current deep link twice)
+// leaves an entry without Swup's source marker. Swup quite correctly
+// ignores these entries. If the document changed in the meantime, the
+// browser only updates the address, so restore the corresponding GET.
+let renderedPath;
+window.addEventListener('popstate',event=>{
+  if(event.state?.source==='swup'||!renderedPath)return;
+  const target=location.pathname+location.search;
+  if(target===renderedPath)return;
+  requestAnimationFrame(()=>{
+    if(target===location.pathname+location.search&&target!==renderedPath)location.reload();
+  });
+});
 let active,controller,staticMain;
 function attach(){
   const root=document.querySelector('main [data-daily]');
   const main=root||document.querySelector('main');
   if(active===root&&staticMain===main)return;
   controller?.abort();active=root;staticMain=main;
+  renderedPath=location.pathname+location.search;
   continueReading(root);
   if(!root){resumeDirectory();return;}
   controller=new AbortController();
@@ -476,6 +490,24 @@ function attach(){
   }
   if(root.hasAttribute('data-rank')&&root.querySelector('[data-mine]')) {
     import('./personal.mjs').then(({personal})=>personal(root,signal,library)).catch(()=>{});
+  }
+  const tool=root.querySelector('[data-try-build]');
+  if(tool){
+    const config=JSON.parse(tool.dataset.tryBuild);
+    import('./fitting.mjs').then(({fitting})=>{
+      if(signal.aborted)return;
+      const details=fitting(tool,config);
+      if(location.hash==='#try-build')details.open=true;
+    }).catch(()=>{});
+  }
+  const slot=root.querySelector('[data-crafting]');
+  if(slot){
+    const config=JSON.parse(slot.dataset.crafting);
+    import('./memory-plan.mjs').then(({planner})=>{
+      if(signal.aborted)return;
+      const details=planner(slot,config,config.pool);
+      if(details&&location.hash==='#materials')details.open=true;
+    }).catch(()=>{});
   }
   bindCover(root,signal);
   bindRecords(root,signal);

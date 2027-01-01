@@ -10,12 +10,14 @@
 @source "./client.mjs";
 @source "./ranking/view.mjs";
 @source "./ranking/handbook.mjs";
+@source "./ranking/fitting.mjs";
 @source "./ranking/personal.mjs";
 @source "./charts.mjs";
 @source "./tool-charts.mjs";
 @source "./table-ssr.tsx";
 @source "./table-entry.tsx";
 @source "./report.mjs";
+@source "./memory-plan.mjs";
 @source "./calendar-view.mjs";
 @source "./guide.mjs";
 @source "./board.mjs";

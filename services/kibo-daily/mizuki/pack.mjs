@@ -30,6 +30,10 @@ copyFileSync('client.mjs','dist/client.mjs');
 
 await import('./state-engine.mjs');
 const {build}=await import('esbuild');
+await build({entryPoints:['ranking/fitting.mjs'],outfile:'dist/fitting.mjs',format:'esm',bundle:true,
+    minify:true,platform:'browser',target:'es2022',legalComments:'eof'});
+await build({entryPoints:['memory-plan.mjs'],outfile:'dist/memory-plan.mjs',format:'esm',bundle:true,
+    minify:true,platform:'browser',target:'es2022',legalComments:'eof'});
 await build({entryPoints:['ranking/personal.mjs'],outfile:'dist/personal.mjs',format:'esm',bundle:true,
     minify:true,platform:'browser',target:'es2022',legalComments:'eof'});
 await build({

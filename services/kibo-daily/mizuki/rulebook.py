@@ -76,6 +76,96 @@ def panels(doc):
     return dict(gear=gear, heroes=heroes)
 
 
+def memory_recipes(doc):
+    """Use agreed production recipes, never infer a cost from drop counts."""
+    volumes = doc.get("lifeGuide", [])
+    if len(volumes) != 2:
+        return {}
+    def known(volume):
+        result = {}
+        for key, output, seconds, costs, choices, extra, variations in volume[4]:
+            if key[0] != 6 or key[1] not in (1810001, 1810002, 1810003):
+                continue
+            if choices or extra or variations or not costs or key[1] in result:
+                result[key[1]] = None
+                continue
+            if not all(type(v) is int and v > 0 for v in (output, seconds)):
+                continue
+            parts = dict(costs)
+            if len(costs) != len(parts) or not all(
+                    type(i) is int and 0 < i < 2**31 and type(n) is int and 0 < n <= 100000
+                    for i, n in parts.items()):
+                continue
+            result[key[1]] = dict(output=output, seconds=seconds, costs=sorted(parts.items()))
+        return result
+    cn, jp = map(known, volumes)
+    return {k: v for k, v in cn.items() if v and jp.get(k) == v}
+
+
+# Source pairs are exact keys from two localized catalogue views. A
+# 15-point flat stat and 15% must never be merged into one comparison.
+GEAR_NAMES = (
+    ('Attack', '攻撃'), ('CRIT DMG', '会心ダメージ'), ('CRIT Rate', '会心率'),
+    ('EX CRIT Rate', 'EX会心率'), ('EX Power', 'EX強度'),
+    ('Energy Recovery Amp', 'エネルギー回復増幅'),
+)
+ELEMENTS = ('Non-elemental', 'Fire', 'Wind', 'Earth', 'Wood', 'Ice', 'Water', 'Lightning', 'Light', 'Dark')
+GEAR_NAMES += tuple((key + ' DMG Amp', jp + '属性ダメージ増幅')
+                    for key, jp in zip(ELEMENTS, '無火風地木氷水雷光闇'))
+
+
+def paired_weapon(left, right):
+    import re
+    a, b = (v.split(' · ') for v in (left, right))
+    if not a or len(a) != len(b):
+        return []
+    result = []
+    for one, two in zip(a, b):
+        label, _, value = one.rpartition(' ')
+        other, _, check = two.rpartition(' ')
+        if (label, other) not in GEAR_NAMES or value != check or not re.fullmatch(r'\d{1,6}(?:\.\d{1,4})?%?', value):
+            return []
+        result.append([GEAR_NAMES.index((label, other)), value])
+    return result
+
+
+def fitting(doc, profiles):
+    """Keep factual catalogue rows apart from a player's measured panel."""
+    weapons = {}
+    first, second = doc['library']['guide']
+    jp = {r[0]: r for r in second[4] or []}
+    for r in first[4] or []:
+        key = r[0]
+        if key in jp and profiles['gear'].get(key) == 1:
+            facts = paired_weapon(r[5], jp[key][5])
+            if facts:
+                weapons[key] = facts
+    cast = [dict(doc['cast'][k][1]) for k in ('cn', 'jp')]
+    cn, jp = doc['battles']
+    roles, partners, spirits = {}, {}, {}
+    for group, mapping in [(4, roles), (5, partners)]:
+        other = dict(jp[group])
+        for ident, row in cn[group]:
+            if row == other.get(ident):
+                job, weapon, cost, elements, tags, _ = row
+                mapping[ident] = dict(job=job, weapon=weapon, cost=cost, elements=elements, roles=tags)
+    jobs = dict(jp[6])
+    for ident, job in cn[6]:
+        if jobs.get(ident) != job:
+            continue
+        data = dict(job=job)
+        spirits[ident] = data
+        source, other = (v.get(ident) for v in cast)
+        if not source or not other or len(source[7]) != 1 or len(other[7]) != 1:
+            continue
+        original, localized = source[7][0], other[7][0]
+        # Display documented levels; a live star is not an array index.
+        if (original[0] == localized[0] and original[3] == localized[3] and original[3]
+                and len(original[3]) <= 10 and all(isinstance(x, str) and 0 < len(x) < 60 for x in original[3])):
+            data.update(attribute=[original[2], localized[2]], levels=original[3])
+    return dict(weaponValues=weapons, actorInfo=roles, petInfo=partners, animaInfo=spirits)
+
+
 def build(doc):
     pets = {}
     books = [dict(book[0]) for book in doc['growth']]
@@ -119,7 +209,9 @@ def build(doc):
     weapons = {key: sorted(ids) for key, ids in setups.items()}
     # Keep the equipment index distinct from the soul essence index.
     souls = {k: info[4] for k, info in doc['cast']['cn'][1] if k < 100000}
-    result = dict(pets=pets, factors=factors, talents=talents, eggs=eggs, weapons=weapons, souls=souls, **panels(doc))
+    result = dict(pets=pets, factors=factors, talents=talents, eggs=eggs, weapons=weapons, souls=souls,
+                  recipes=memory_recipes(doc), **panels(doc))
+    result.update(fitting(doc, result))
     if len(pets) < 100 or len(eggs) < 20 or len(factors) < 100:
         raise ValueError('No established public reference')
     digest = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
