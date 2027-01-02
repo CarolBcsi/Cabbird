@@ -30,11 +30,11 @@ async function acquiredDetails(db,owner,region,revision,items,hidden){
     for(const pet of claims.get(s.day)||[]){
       if(pet.species!==s.species||pet.from!==origin||pet.form!==s.form||
          (s.egg&&(s.egg!==pet.egg||s.affix!==pet.affix)))continue;
-      for(const {axes,factor,traits,work,genes,values} of pet.joint||[]){
+      for(const {axes,factor,traits,work,genes,values,initialLevel} of pet.joint||[]){
         if(s.axes&&!s.axes.every((v,i)=>v===axes[i]))continue;
         if(s.factor!=null&&factor!==s.factor)continue;
         if(s.job&&!work?.some(([job,grade])=>job===s.job&&grade===s.grade))continue;
-        const value={axes,factor,traits,work,genes,values};
+        const value={axes,factor,traits,work,genes,values,initialLevel};
         matching.set(JSON.stringify(value),value);
         if(matching.size>1)break;
       }

@@ -57,7 +57,7 @@ export function acquisition(row,id,rules){
   const source=origin===6&&egg&&affix>=0&&rules.eggs?.[egg];
   const hatch=source?{forms:permittedForms(egg,affix,rules),outcomes:source.species?.length,
     guaranteed:[4,6,8,10,12].some(i=>(affix&(1<<(i-1)))&&source.affixes?.includes(i))}:undefined;
-  return {day,origin,form,egg,affix,axes,genes,traits,factor,values:sample.values,jobs,core,fit,hatch};
+  return {day,origin,form,egg,affix,axes,genes,traits,factor,values:sample.values,initialLevel:sample.initialLevel,jobs,core,fit,hatch};
 }
 
 // A selected pet is an owner-only current snapshot. Never append to a

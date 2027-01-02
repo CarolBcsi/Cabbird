@@ -31,9 +31,10 @@ function acquire(row,individuals,talents,jobs){
   check(!individuals.length||individuals.length===measured);
   let plain=(row[5]?.[0]||0)-(row[5]?.[1]||0);
   for(const item of individuals){
-    check(Array.isArray(item)&&[9,10,11].includes(item.length)&&key(item)===identity.join('/'));
-    const [axes,factor,traits,work,genes=[],values]=item.slice(5);
-    if(values!==undefined)validateSix(values);
+    check(Array.isArray(item)&&[9,10,11,12].includes(item.length)&&key(item)===identity.join('/'));
+    const [axes,factor,traits,work,genes=[],values,initialLevel]=item.slice(5);
+    if(initialLevel!==undefined)check(integer(initialLevel,1,999));
+    if(values!==undefined&&!(initialLevel&&Array.isArray(values)&&!values.length))validateSix(values);
     check(Array.isArray(genes)&&genes.length<=8&&genes.every(n=>integer(n))&&new Set(genes).size===genes.length);
     check(!genes.length||factor<=0||genes.includes(factor));
     check(Array.isArray(axes)&&axes.length===6&&axes.every(x=>integer(x,1,9))&&integer(factor,-1));
@@ -45,7 +46,7 @@ function acquire(row,individuals,talents,jobs){
     check(Array.isArray(work)&&work.length<=9&&work.every(w=>Array.isArray(w)&&w.length===2&&w.every(n=>integer(n))));
     check(new Set(work.map(w=>w[0])).size===work.length);
     for(const pair of work)consume(labor,pair.join('/'));
-    records.push({axes,factor,traits,work,genes,...(values?{values}:{})});
+    records.push({axes,factor,traits,work,genes,...(values?.length?{values}:{}),...(initialLevel?{initialLevel}:{})});
   }
   if(records.length===row[3]){
     check(plain===0&&[talent,labor,rainbow].every(bins=>[...bins.values()].every(n=>n===0)));
@@ -55,7 +56,7 @@ function acquire(row,individuals,talents,jobs){
 
 export function collectPets(data,individuals=[],runs=[]) {
   check(Array.isArray(individuals)&&individuals.length<=2048&&individuals.every(item=>Array.isArray(item)&&
-    [9,10,11].includes(item.length)&&item.slice(0,5).every(Number.isSafeInteger)));
+    [9,10,11,12].includes(item.length)&&item.slice(0,5).every(Number.isSafeInteger)));
   const sets=grouped(individuals,key),traits=extras(data.talents),labor=extras(data.labor);
   const pets=[];
   const wild=data.rows.filter(v=>v[1]===5),hatched=data.rows.filter(v=>v[1]===6);

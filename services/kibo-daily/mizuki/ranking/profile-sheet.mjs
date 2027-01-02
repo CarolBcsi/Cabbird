@@ -139,8 +139,8 @@ export function profileFor(data,item,entry){
   }else{
     const current=Number.isInteger(p.level);
     const comparison=p.axesReference||s.axesReference,total=p.individuals||s.individuals;
-    card.level=current?'Lv.'+p.level:formName(lang,form);
-    card.kind=current?formName(lang,form):[code[0]==='C'?tr('孵化|孵化|孵化'):tr('捕捉|捕捉|捕獲'),s.day].filter(Boolean).join('    ');
+    card.level=current?'Lv.'+p.level:p.initialLevel?'Lv.'+p.initialLevel:tr('等级未记录|等級未記錄|Lv記録なし');
+    card.kind=current?formName(lang,form):[formName(lang,form),code[0]==='C'?tr('孵化|孵化|孵化'):tr('捕捉|捕捉|捕獲'),s.day].filter(Boolean).join('    ');
     card.subtitle=tr(current?'当前六维|當前六維|現在の6能力':'获得时六维|獲得時六維|獲得時の6能力');
     if(!art)card.note=tr('异色外观未区分|異色外觀未區分|色違いの外見は未特定');
     const life=[p.rank!=null?tr('突破 |突破 |突破 ')+p.rank:'',p.favor!=null?tr('好感 |好感 |親密度 ')+p.favor:'',
