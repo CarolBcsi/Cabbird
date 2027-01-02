@@ -1,5 +1,6 @@
 // The same names and units are used by public results, personal views and
 // exports. The presence of a label never enables an unverified comparison.
+export const artwork={A:104001,B:500020,C:500573,D:10014,E:101010};
 const names={
  A:[
  '单池首次出金|單池首次出金|最初の最高レア',

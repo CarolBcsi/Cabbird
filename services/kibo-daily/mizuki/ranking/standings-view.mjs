@@ -3,9 +3,8 @@
 // never players. Reuse the shadcn Table, Lucian #039/#228 and Lucide icons.
 import {glyphs} from '../.cache/table-ssr.mjs';
 import {matrix} from '../matrix.mjs';
-import {label,t,regionText,scoreText,scopeText,pct,adjusted,formName} from './catalog.mjs';
+import {artwork,label,t,regionText,scoreText,scopeText,pct,adjusted,formName} from './catalog.mjs';
 
-export const artwork={A:104001,B:500020,C:500573,D:10014,E:101010};
 const image=($,id)=>$('<img width="64" height="64" alt="" class="no-lightbox" loading="lazy">')
   .attr('src','/game/portraits/'+id+'.webp');
 function articleIDs(context,code,scope,row){

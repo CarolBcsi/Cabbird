@@ -1,8 +1,7 @@
 // A comparison is only listed as a leaderboard when it has a score path.
 // Tools and rule gaps remain discoverable without inventing a placing.
-import {artwork} from './standings-view.mjs';
 import {reasoning,state,unit} from './criteria.mjs';
-import {codes,groups,label,t,regionText} from './catalog.mjs';
+import {artwork,codes,groups,label,t,regionText} from './catalog.mjs';
 
 const conditions=[
   ['A01','同池期、同继承抽数。只比首次五星前实际花的抽数，记录中断时不推算。|同池期、同繼承抽數。只比首次五星前實際花的抽數，紀錄中斷時不推算。|同じ開催期間と引継ぎ回数で初めて★5が出るまでの回数を比較。欠けた履歴は除外します。'],
