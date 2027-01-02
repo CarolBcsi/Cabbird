@@ -1923,8 +1923,9 @@ string FieldStudy(const Stats& s) {
                 v.twoPassReports ? say("混合","混合","混在") : say("旧版","舊版","旧版");
             if (day->data.published) starsByDay+="<tr><td><a href=\""+Url(single,"view")+"\">"+Escape(row.day.substr(5))+"</a></td><td>"+Format(day->data.counts[4])+"</td><td>"+Format(day->data.counts[5])+"</td></tr>";
             daily+="<tr><td><a href=\""+Url(single,"view")+"\">"+Escape(row.day.substr(5))+"</a></td><td>"+
-                Format(v.reports)+"</td><td>"+Format(v.initial)+"</td><td>"+Format(v.renewed)+"</td><td>"+
-                Format(v.reportsWithRenewed)+"</td><td>"+
+                Format(v.reports)+"</td><td>"+Format(v.initial)+"</td><td>"+(v.twoPassReports==v.reports ? Format(v.renewed) : "—"s)+"</td><td>"+
+                (v.twoPassReports==v.reports ? Format(v.reportsWithRenewed) : "—"s)+"</td><td>"+
+                (v.twoPassReports==v.reports ? "—"s : Format(v.renewed))+"</td><td>"+
                 Format(v.deaths)+"</td><td>"+rule+"</td></tr>";
         }
         if (!daily.empty()) {
@@ -1933,9 +1934,9 @@ string FieldStudy(const Stats& s) {
                 "</p><div><table><thead><tr><th>"+say("日期","日期","日付")+"</th><th>"+
                 say("日报（份）","日報（份）","日報（件）")+"</th><th>"+say("首扫（只）","首掃（隻）","初回（匹）")+"</th><th>"+
                 say("新增（只）","新增（隻）","新発見（匹）")+"</th><th>"+say("有新增（份）","有新增（份）","新発見あり（件）")+"</th><th>"+
-                say("目击击败（只）","目擊擊敗（隻）","討伐目撃（匹）")+
+                say("旧版或混合观测（只）","舊版或混合觀測（隻）","旧版・混在の観測（匹）")+"</th><th>"+say("目击击败（只）","目擊擊敗（隻）","討伐目撃（匹）")+
                 "</th><th>"+say("判定","判定","集計方式")+"</th></tr></thead><tbody>"+daily+"</tbody></table></div><p>"+
-                say("两轮指每张地图完整扫两遍，之后首次发现的计为新增，挂机也算。旧版沿用原记录，混合表示两种口径都有。未分批和捕捉补记不算新增。",
+                say("两轮指每张地图完整扫两遍，之后首次发现的计为新增，挂机也算。旧版可能包含漏扫，混合日无法拆分。两者只列观测数，横线表示无法核实，不代表零。未分批和捕捉补记不算新增。",
                     "兩輪指每張地圖完整掃兩遍，之後首次發現的計為新增，掛機也算。舊版沿用原紀錄，混合代表兩種口徑都有。未分批與捕捉補記不計新增。",
                     "各マップを2周した後の新発見には放置中も含みます。旧版は当時の判定を維持し、混在は両方を含みます。不明分と捕獲による補完分は除きます。")+
                 "</p><p>"+say("新增按各地图分别统计，全天累计。击败包含附近玩家的记录，无法确定哪次击败触发了刷新。",
@@ -1977,9 +1978,9 @@ string FieldStudy(const Stats& s) {
         return "<section class=\"panel study field-intro\">" +
             PanelTitle(say("首扫与新增","首掃與新增","初回調査と新発見"),say("全地图 · 全物种","全地圖 · 全物種","全マップ・全種"))+
             "<div class=study-numbers><div>"+say("首扫特殊奇波","首掃特殊奇波","初回の特殊キボ")+"<strong>"+Format(x.initial)+"</strong></div><div>"+
-            say("新增特殊奇波","新增特殊奇波","新発見の特殊キボ")+"<strong>"+Format(x.renewed)+"</strong></div><div>"+
+            (x.twoPassReports==x.reports ? say("两轮后新发现","兩輪後新發現","2周後の新発見") : say("首扫后观测（含旧版）","首掃後觀測（含舊版）","初回後の観測（旧版含む）"))+"<strong>"+Format(x.renewed)+"</strong></div><div>"+
             say("参与统计的日报（份）","參與統計的日報（份）","集計日報（件）")+"<strong>"+Format(x.reports)+"</strong></div><div>"+
-            say("有新增的日报","有新增的日報","新発見あり")+Fraction(x.reportsWithRenewed,x.reports)+"</div></div><p class=note>"+
+            say("首扫后有发现的日报","首掃後有發現的日報","初回後の発見あり")+Fraction(x.reportsWithRenewed,x.reports)+"</div></div><p class=note>"+
             say("目击击败合计 ","目擊擊敗合計 ","討伐目撃合計 ")+Format(x.deaths)+
             say(" 只，含附近玩家击败的普通和特殊奇波。新增是各地图首次看到的累计数，无法确认实际刷新次数。"," 隻，含附近玩家擊敗的普通和特殊奇波。新增按首次看見的時間統計。"," 匹。周囲の討伐を含み、新発見は初めて確認した時刻で集計します。")+
             "</p>"+daily+(x.later || s.field.recovered ? ObservationsLink(f,11,say("查看批次不明的发现记录","查看批次不明的發現紀錄","出現回が不明な記録を見る"),"view") : ""s)+jump+"</section>";
