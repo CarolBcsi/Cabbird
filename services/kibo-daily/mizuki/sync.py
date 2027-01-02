@@ -56,6 +56,8 @@ def download(url,limit=6_000_000):
 
 def verified_image(name,data):
     if not 60<len(data)<=6_000_000: raise ValueError('Unexpected art size')
+    if name.endswith('.png') and (data[:8] != b'\x89PNG\r\n\x1a\n' or data[12:16] != b'IHDR'):
+        raise ValueError('Invalid PNG')
     if name.endswith('.webp') and (data[:4]!=b'RIFF' or data[8:12]!=b'WEBP'):
         raise ValueError('Wrong image type')
     if name.endswith('.jpg') and not (data[:3]==b'\xff\xd8\xff' and data[-2:]==b'\xff\xd9'):

@@ -1,3 +1,4 @@
+import {validateReadings} from './panel-values.mjs';
 import {validateCompanion} from './companions.mjs';
 import {integer,shape,check} from './receipts.mjs';
 import {outcome} from './measure.mjs';
@@ -45,8 +46,7 @@ export function validatePanel(p,rules){
   // Use the game's documented scale before any localization. Unknown
   // stats and free-form names cannot enter the ranking service.
   check(typeof p.stable==='boolean');
-  validatePairs(p.stats,attributes.length,id=>attributes.includes(id),(v,id)=>integer(v,0,
-    id===6?1000000:[1,3,5,229,230].includes(id)?100000000000:1000000));
+  validateReadings(p.stats);
   validatePairs(p.skills,18,id=>Math.floor(id/100)===p.hero||!!hero.skills[id],v=>integer(v,1,100));
   check(p.stats.length===0||p.stable,422,'combat');
   return p;
@@ -137,6 +137,9 @@ export function panelScores(panel,rules) {
   const progress=new Map(skills);
   const complete=docs.length>0&&docs.every(k=>progress.has(Number(k))&&progress.get(Number(k))<=profile.skills[k]);
   for(const [id,raw] of stats){
+    // A private equipment sheet may carry additional readings. A new
+    // reading never opts the player into an additional leaderboard.
+    if(!attributes.includes(id))continue;
     const value=id===6?raw:raw/10000;
     const summary={...detail,stat:id,raw};
     if(id===23||id===24)rows.push(outcome('E07',[...scope,id],value,summary));

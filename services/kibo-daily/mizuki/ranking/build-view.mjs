@@ -1,3 +1,4 @@
+import {profilePreview} from './share-canvas.mjs';
 import {fitting,gameLink} from './fitting.mjs';
 import {aptitudes} from './pet-view.mjs';
 const guideLink='ux u373-a u373-1';
@@ -358,22 +359,25 @@ export function buildView(mount,data,panels,save) {
         '本次保存包含奇波搭档明细|本次儲存包含奇波搭檔明細|今回の保存にパートナーの詳細を含める')));
       controls.append(label);
     }
+    const sheet=profilePreview(data,row?.snapshot,include);
+    if(sheet)preview.prepend(sheet.host);
     if(row||panels.comparison.diff)for(const ext of ['png','html']){
       const button=action(tr('保存面板 |儲存面板 |パネル保存 ')+ext.toUpperCase(),async()=>{
-        const buttons=controls.querySelectorAll('button,input');
+        const buttons=[...controls.querySelectorAll('button,input'),...preview.querySelectorAll('select[data-profile-mode]')];
         for(const b of buttons)b.disabled=true;
         // Keep the export in the same theme and width. The offline copy
         // includes only this view, never its navigation or recommendations.
-        const copy=draw(true);
-        if(include)include.checked=false;
-        preview.replaceChildren(copy);
+        const copy=sheet?.current()||draw(true);
+        if(!sheet)preview.replaceChildren(copy);
         try{
           await save(copy,ext);
           if(copy.isConnected)alert.textContent=tr('已生成文件。|已產生檔案。|保存しました。');
         }catch{
           if(copy.isConnected)alert.textContent=tr('导出失败，请重试。|匯出失敗，請重試。|保存できませんでした。');
         }finally{
-          if(copy.isConnected)preview.replaceChildren(card);
+          if(sheet)sheet.reset();
+          else if(copy.isConnected)preview.replaceChildren(card);
+          if(include)include.checked=false;
           for(const b of buttons)b.disabled=false;
         }
       });

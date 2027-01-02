@@ -1,5 +1,6 @@
+import {profilePreview} from './share-canvas.mjs';
 import {usage,conditions,explainUsage,eggSteps,stagesSummary} from './usage-view.mjs';
-import {regionText,t,axes,number,pct,grades,formName,affixName,jobName} from './catalog.mjs';
+import {regionText,t,axes,displayStat,statLabel,number,pct,grades,formName,affixName,jobName} from './catalog.mjs';
 import {node,action,section} from './private-tools.mjs';
 import {field,gameLink,figure} from './fitting.mjs';
 
@@ -38,10 +39,18 @@ export function aptitudes(content,lang,row,ref) {
     text(tr('逐项对照 |逐項對照 |比較対象 ')+num(total)+
       tr(' 只完整记录，含本只。偶数样本取中间偏低档。| 隻完整記錄，含本隻。偶數樣本取中間偏低級。| 体（この個体を含む）。偶数は中央の低い側を採用。'));
   }
+  const primary=[5,1,3,7,230,229],actual=new Map(row.stats||[]);
   row.axes.forEach((grade,i)=>{
     const line=node('li','du-list-row flex flex-wrap gap-2 items-center min-w-0');
     const main=node('div','grow min-w-0');
     main.append(node('strong','text-sm',tr(axes[i])+' · '+grades[grade]));
+    const key=primary[i],points=row.values?.[i];
+    const brief=[];
+    if(actual.has(key))brief.push(tr('当前 |目前 |現在 ')+displayStat(lang,key,actual.get(key)));
+    if(points)brief.push(tr('基础与加成 |基礎與加成 |基礎と加算 ')+displayStat(lang,key,points[0])+
+      (points[1]<0?' ':' + ')+displayStat(lang,key,points[1]));
+    if(row.potential?.[i]!=null)brief.push(tr('资质值 |資質值 |資質値 ')+num(row.potential[i]));
+    if(brief.length)main.append(node('p','text-sm',brief.join(' · ')));
     const m=row.positions?.[i];
     if(m&&m.n>1){
       main.append(node('p','text-sm',tr('中位 |中位 |中央値 ')+grades[m.median]+' · '+
@@ -58,6 +67,8 @@ export function aptitudes(content,lang,row,ref) {
     list.append(line);
   });
   content.append(list);
+  const extra=[...actual].filter(([key])=>!primary.includes(key));
+  if(extra.length)text(extra.map(([key,value])=>statLabel(lang,key)+' '+displayStat(lang,key,value)).join(' · '));
 }
 
 export function petReview(mount,data,load,save) {
@@ -258,11 +269,13 @@ export function petReview(mount,data,load,save) {
         if(!row)continue;
         const column=node('div','space-y-2 min-w-0');
         const card=describe(row,caption,use,row===b?a:null,page);
+        const sheet=profilePreview(data,{...row,species:page.id});
+        if(sheet)column.append(sheet.host);
         const actions=node('div','flex flex-wrap gap-2'),notice=node('p','text-sm');
         notice.setAttribute('role','status');
         for(const ext of ['png','html'])actions.append(action(tr('保存 |儲存 |保存 ')+ext.toUpperCase(),async()=>{
           try{
-            await save(card,ext);
+            await save(sheet?.current()||card,ext);
             notice.textContent=tr('已生成文件。|已產生檔案。|生成しました。');
           }catch{notice.textContent=error;}
         }));

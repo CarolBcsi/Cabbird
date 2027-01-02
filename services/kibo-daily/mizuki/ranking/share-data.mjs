@@ -1,9 +1,28 @@
 // Data-only projection shared by the browser and the authenticated compact
 // response. Never include a snapshot, owner, link, key, timestamps of play
 // or an unfiltered raw description. Public works pass a smaller projection.
+import {profileFor} from './profile-sheet.mjs';
 import {axes,grades,formName,jobName,affixName,regionText,groups,statLabel,
   statFormat,changeText,pct,scoreText,scopeText,label,t,position} from './catalog.mjs';
 
+function panelGroup(lang,code){
+  const labels={
+    E01:'同定弦等养成阶段，不限武器和套装|同調律等養成階段，不限武器和套裝|同じ調律等の育成段階、装備は不問',
+    E02:'同一技能与图鉴上限|同一技能與圖鑑上限|同じスキルと図鑑上限',
+    E03:'武器、灵子、技能等级与搭档种类相同，比较其他装备|武器、靈子、技能等級與搭檔種類相同，比較其他裝備|武器・霊子・スキルLv・キボの種類を揃えて他の装備を比較',
+    E07:'同阶段的常驻属性，不含临时加成|同階段的常駐屬性，不含臨時加成|同じ育成段階の常時能力。一時効果は除外',
+    E11:'装备与灵子养成档位、技能等级相同，不限款式|裝備與靈子養成級別、技能等級相同，不限款式|装備・霊子の育成段階とスキルLvが一致、種類は不問'
+  };
+  return labels[code]?t(lang,labels[code]):'';
+}
+function comparisons(lang,row){
+  const a=row.code==='E01'&&row.profile?.matched;
+  if(!a)return '';
+  const tr=s=>t(lang,s);
+  const place=(v,label)=>v?.n>1&&v.rank&&v.rank<=v.n?
+    tr(label)+(v.tied===v.n?tr('全组同值|全組同值|全員同値'):((v.tied>1?tr('并列 |並列 |同率 '):'')+'#'+v.rank))+' / '+v.n:'';
+  return [place(a.weapon,'同武器 |同武器 |同じ武器 '),place(a.loadout,'同配装与技能 |同配裝與技能 |同じ装備とスキル ')].filter(Boolean).join('    ');
+}
 export function facts(data,row,structured=false) {
   const {lang,labels}=data,{summary:s,code}=row,tr=v=>t(lang,v),parts=[];
   const note=(name,value)=>{
@@ -100,6 +119,14 @@ export function facts(data,row,structured=false) {
     for(const [id,hero] of s.examples||[])note('推荐搭配|推薦搭配|おすすめ',name(id)+' → '+name(hero));
   }
   if(s.hero){
+    if(!structured&&panelGroup(lang,code)){
+      note('主榜条件|主榜條件|比較条件',panelGroup(lang,code));
+      const result=comparisons(lang,row);
+      if(result){
+        note('细分对照|細分對照|内訳',result);
+        note('对照口径|對照方式|条件',tr('同武器含等级、品阶和品质。同配装还要求另外四件装备、灵子和已记录的技能等级一致，均不限同行奇波。|同武器含等級、品階和品質。同配裝另要求其他四件裝備、靈子與已記錄的技能等級一致，均不限同行奇波。|武器のLv・段階・品質も一致。同じ装備では他の4部位・霊子・記録済みのスキルLvも一致。同行キボは不問。'));
+      }
+    }
     if(s.skill)note('技能等级 / 图鉴收录等级|技能等級 / 圖鑑收錄等級|スキルLv / 図鑑の記載Lv',name(s.skill)+' '+s.lv+' / '+s.cap);
     if(s.weapon)note('武器',name(s.weapon[0])+' Lv.'+s.weapon[1]);
     if(s.soul)note('灵子|靈子|霊子',name(s.soul[0])+' Lv.'+s.soul[1]);
@@ -215,7 +242,7 @@ export function ticket(data,item,include){
       out.strip=out.prizes.slice(0,5).map(([id,name,gap])=>makePair(name,gap==='—'?gap:tr('间隔 |間隔 |間隔 ')+gap,id));
     if(!out.strip.length&&out.axes.length)out.strip=out.axes.map(([attr,g])=>makePair(attr,g));
     if(s.level)row('等级|等級|レベル','Lv.'+s.level+'  ★'+(s.star??0));
-    if(s.rank!=null&&s.grade!=null)row('突破 / 阶段|突破 / 階段|突破 / 段階',s.rank+' / '+s.grade);
+    if(s.rank!=null&&s.grade!=null)row('突破 / 定弦|突破 / 定弦|突破 / 調律',s.rank+' / '+s.grade);
     for(const fact of facts(data,item,true)){
       if(['获取时六维','最佳十连所得','装备','95% 区间','实际命中'].includes(fact.key)||String(fact.value).length>38)continue;
       if(out.rows.length>=5)break;
@@ -252,6 +279,17 @@ export function ticket(data,item,include){
     out.tag=display;
     out.place='';
     out.note='';
+  }
+  if(include){
+    const profile=profileFor(data,item,out);
+    if(profile){
+      out.profile=profile;
+      if(profile.hero&&panelGroup(lang,code)){
+        profile.effects.push([tr('主榜条件|主榜條件|比較条件'),panelGroup(lang,code),0]);
+        const ref=comparisons(lang,item);
+        if(ref)out.comparison=[tr('细分对照|細分對照|内訳'),ref,0];
+      }
+    }
   }
   out.rows=out.rows.slice(0,6);
   return out;

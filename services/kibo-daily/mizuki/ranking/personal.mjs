@@ -390,7 +390,12 @@ export function personal(root,signal,library) {
       if(!data.labels)data.labels=await fetch('/game/names-'+lang+'.json',{signal:abort}).then(r=>r.ok?r.json():{}).catch(()=>({}));
       const start=Date.now();
       const view=await send('mine',{offset:page,overview:true},abort);
-      if(!data.encounters && view.items.some(r=>r.code==='E06'||r.code==='E08')){
+      const ensureSheetBook=async()=>{
+        if(!data.sheetBook)data.sheetBook=await fetch('/game/sheets.json',{signal:abort,credentials:'omit'})
+          .then(r=>r.ok?r.json():null).catch(()=>null);
+      };
+      if(view.items.some(r=>r.summary.hero||r.summary.species))await ensureSheetBook();
+        if(!data.encounters && view.items.some(r=>r.code==='E06'||r.code==='E08')){
         // One shared dictionary; no lookup discloses the encounter selected.
         data.encounters=await fetch('/game/encounters.json',{signal:abort,credentials:'omit'})
           .then(r=>r.ok?r.json():null).catch(()=>null);
@@ -458,6 +463,7 @@ export function personal(root,signal,library) {
         status.append(loading);
         try{
           const detail=await send('insights',{form:view.form},abort);
+          if(detail.panels?.saved?.length)await ensureSheetBook();
           if(view!==current||epoch!==version||Date.now()>=expiry)return;
           if(detail.region!==view.region||detail.rule!==view.rule)throw Error(expired);
           if(view!==current||epoch!==version||Date.now()>=expiry)return;
@@ -487,6 +493,7 @@ export function personal(root,signal,library) {
         if(epoch!==version||Date.now()>=expiry)throw new Error(expired);
         try{
           const r=await send('companions',{...query,form:view.form},abort);
+          if(r.id)await ensureSheetBook();
           if(epoch!==version||r.revision!==view.rule||r.region!==view.region||Date.now()>=expiry)
             throw new Error(expired);
           return r;

@@ -220,6 +220,10 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
   });
   const portraits=new Set((await readdir(resolve(path,'game/portraits')).catch(()=>[]))
     .filter(name=>/^\d+\.webp$/.test(name)).map(name=>name.slice(0,-5)));
+  const sheetBook=JSON.parse(await readFile(resolve(path,'game/sheets.json'),'utf8').catch(error=>{
+    if(error.code==='ENOENT')return '{}';
+    throw error;
+  }));
   const art=JSON.parse(await readFile(resolve(path,'game/art.json'),'utf8').catch(()=>'{}'));
   const localArt=raw=>raw.replace(/(\bsrc=")(https:\/\/[^"\s]+)"/g,(whole,before,url)=>Object.hasOwn(art,url)?before+art[url]+'"':whole);
   const [standard,home]=await Promise.all(['about/index.html','index.html'].map(file=>readFile(resolve(path,file),'utf8').then(prepareTemplate)));
@@ -273,7 +277,7 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
   }):null;
   const firsts=openingCache(rankConfig?.pool);
   const pluginPage=async(page,lang,sheets)=>nativeDisplay(page,lang,await namesFor(lang),
-    catalog?.encounters||builtStages,await calendar(page.region),sheets);
+    catalog?.encounters||builtStages,await calendar(page.region),sheets,sheetBook);
   const lowSpace=headroom(rankConfig?.pool,metrics);
   const ranking=rank?api(()=>rank,hops,rankConfig.origin,firsts.clear,pluginPage,policy,metrics,lowSpace):null;
   const admit=pageBudget();
@@ -358,7 +362,7 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
         const convert=raw=>route==='/' && !url.searchParams.has('source') && !url.searchParams.has('day') && !url.searchParams.has('from') &&
           !url.searchParams.has('issue') && raw.includes('layout--home') ? renderHome(localArt(raw),home,info) :
           render(localArt(raw),standard,route,info,
-            route==='/news'?films[url.searchParams.get('region')||'jp']:undefined,crafting,fitting,url.searchParams);
+            route==='/news'?films[url.searchParams.get('region')||'jp']:undefined,crafting,fitting,url.searchParams,portraits);
         if (fixture && req.method==='GET' && route!=='/atlas' &&
           ![...url.searchParams.keys()].some(key=>!['region','period','lang','source'].includes(key)) &&
           (url.searchParams.get('period')||'7')==='7' && (url.searchParams.get('lang')||'zh-CN')==='zh-CN') {
@@ -375,8 +379,8 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
       if (/^\/(v[12]\/|icons\/|art\/|covers\/|healthz$|robots\.txt$)/.test(route)) return await backend(req,res,port,hops);
       if (!read) return send(res,405);
       if(route==='/game/encounters.json')return await referenceFile(req,res,catalog?.encounters||builtStages);
-      if(/^\/game\/(?:names-(?:zh-CN|zh-TW|ja-JP|en-US)|rulebook)\.json$/.test(route)) {
-        const value=route==='/game/rulebook.json'?(catalog?.rules||references):await namesFor(route.slice(12,-5));
+      if(/^\/game\/(?:names-(?:zh-CN|zh-TW|ja-JP|en-US)|rulebook|sheets)\.json$/.test(route)) {
+        const value=route==='/game/sheets.json'?sheetBook:route==='/game/rulebook.json'?(catalog?.rules||references):await namesFor(route.slice(12,-5));
         return await referenceFile(req,res,value);
       }
       if(syncDir&&/^\/game\/portraits\/(?:\d+\.webp|sources\.json)$/.test(route)&&

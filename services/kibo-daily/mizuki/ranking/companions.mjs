@@ -1,3 +1,4 @@
+import {validateReadings,validateSix} from './panel-values.mjs';
 import {unpackClaims} from './history.mjs';
 import {matched as visibleWork} from './showcase.mjs';
 import {coreStats,matchingTraits,suitability,permittedForms} from './affinity.mjs';
@@ -56,13 +57,24 @@ export function acquisition(row,id,rules){
   const source=origin===6&&egg&&affix>=0&&rules.eggs?.[egg];
   const hatch=source?{forms:permittedForms(egg,affix,rules),outcomes:source.species?.length,
     guaranteed:[4,6,8,10,12].some(i=>(affix&(1<<(i-1)))&&source.affixes?.includes(i))}:undefined;
-  return {day,origin,form,egg,affix,axes,genes,traits,factor,jobs,core,fit,hatch};
+  return {day,origin,form,egg,affix,axes,genes,traits,factor,values:sample.values,jobs,core,fit,hatch};
 }
 
 // A selected pet is an owner-only current snapshot. Never append to a
 // claim, a grade histogram or an acquisition series, including on retry.
 export function validateCompanion(p,rules){
-  shape(p,['species','form','patch','level','day','axes','factor','genes','traits','work','stock']);
+  shape(p,['species','form','patch','level','day','axes','factor','genes','traits','work','stock','stats','values','potential','crown','rank','favor','variant','ceilings']);
+  if(p.values!==undefined)validateSix(p.values);
+  if(p.stats!==undefined)validateReadings(p.stats);
+  if(p.potential!==undefined)check(Array.isArray(p.potential)&&p.potential.length===6&&
+    p.potential.some(v=>v!==null)&&p.potential.every(v=>v===null||integer(v,0)));
+  if(p.crown!==undefined)check(integer(p.crown,1,6));
+  if(p.rank!==undefined)check(integer(p.rank,0,100));
+  if(p.favor!==undefined)check(integer(p.favor,0,1000));
+  if(p.variant!==undefined)check([1,3].includes(p.form)&&integer(p.variant,1,3));
+  if(p.ceilings!==undefined)check(Array.isArray(p.ceilings)&&p.ceilings.length<=9&&p.ceilings.every((v,i)=>
+    Array.isArray(v)&&v.length===2&&integer(v[0])&&integer(v[1],1,10000)&&(!i||v[0]>p.ceilings[i-1][0])&&
+    Array.isArray(p.work)&&p.work.some(w=>w?.[0]===v[0]&&w?.[1]<=v[1])));
   check(p.stock===undefined||integer(p.stock,1,4095));
   check(integer(p.species)&&!!rules.pets?.[p.species]&&integer(p.form,0,5)&&integer(p.level,1,999));
   check(typeof p.patch==='string'&&p.patch.length<=30&&/^\d+(?:\.\d+)+$/.test(p.patch));
@@ -159,6 +171,7 @@ export async function companions(db,owner,region,rules,query){
   const current=saved.filter(r=>r.snapshot.species===id).map(({slot,snapshot:p})=>({
     ...acquisition({day:p.day,origin:0,form:p.form,egg:0,affix:-1,sample:p},id,rules),
     current:true,slot,level:p.level,patch:p.patch,stock:p.stock,
+    stats:p.stats,potential:p.potential,crown:p.crown,rank:p.rank,favor:p.favor,variant:p.variant,ceilings:p.ceilings,
   }));
   const rows=packed?.entries??(await db.query(selectSql,[owner,String(id),offset])).rows;
   const items=rows.slice(0,24).map(r=>acquisition(r,id,rules));

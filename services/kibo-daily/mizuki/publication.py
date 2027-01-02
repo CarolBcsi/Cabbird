@@ -51,6 +51,17 @@ def reference(game):
         if int(ident) in table:
             raise ValueError('Duplicate comparison')
         table[int(ident)] = data
+    # Optional illustration and equipment facts have no effect on scores
+    # or on the rules revision. They are read only on a detailed preview.
+    profiles = {}
+    for kind, ident, data in entries('sheets'):
+        table = profiles.setdefault(kind, {})
+        if type(ident) is not int or ident < 0 or ident in table:
+            raise ValueError('Unexpected panel key')
+        table[ident] = data
+    profiles['talentLevels'] = {key: value[2] for key, value in rules['talents'].items()}
+    profiles['factorRanks'] = {key: value[0] for key, value in rules['factors'].items()}
+    atomic(game / 'sheets.json', profiles)
     versioned(rules)
     atomic(game / 'rulebook.json', rules)
     print('Published comparison', rules['revision'], *(len(x) for x in labels.values()), flush=True)
@@ -67,6 +78,13 @@ def pictures(game, store):
             raise ValueError('Unexpected game art key')
         listing[key] = BASE + path
         tasks.append((portraits/(str(key)+'.webp'), BASE + path, digest))
+    # BSCommon sprites, original transparent PNGs from the public game
+    # wiki. Pin both paths and bytes, with no remote URL in a private view.
+    for key, url, digest in entries('attributes'):
+        if (type(key) is not int or not 8100000 < key < 8101000 or key in listing or
+                not re.fullmatch(r'https://patchwiki[.]biligame[.]com/images/ap/[0-9a-f]/[0-9a-f]{2}/[a-z0-9]+[.]png',url)):
+            raise ValueError('Invalid game attribute')
+        tasks.append((portraits/(str(key)+'.png'),url,digest))
     covers = {}
     for name, digest in entries('covers'):
         covers[name] = dict(sha256=digest, url=ART[name])

@@ -27,9 +27,11 @@
     "chart.js": "4.6.4",
     "daisyui": "5.8.3",
     "esbuild": "0.28.2",
+    "harfbuzzjs": "1.6.4",
     "html-to-image": "2.3.105",
     "iconify-icon": "3.0.5",
     "leaflet": "1.9.4",
+    "subset-font": "2.10.0",
     "tailwindcss": "4.3.5"
   }
 }

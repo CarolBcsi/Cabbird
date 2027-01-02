@@ -4,7 +4,7 @@
 // display preferences, the theme setting, and the mobile panel manager.
 const $ = id => document.getElementById(id);
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-const routes = new Set(['/wild','/hatch','/draws','/memory','/rank','/notices','/news','/atlas']);
+const routes = new Set(['/','/wild','/hatch','/draws','/memory','/rank','/notices','/news','/atlas']);
 let current;
 
 function watch(node, options, update, signal) {

@@ -22,13 +22,31 @@ export function optimizeTheme(theme){
       sources.push(css);
     }
     if(linksInRun<2)return run;
-    const bytes=sources.join('\n')+'\n';
-    const name='theme.'+createHash('sha256').update(bytes).digest('hex').slice(0,20)+'.css';
-    if(!output.has(name))writeFileSync(resolve(assets,name),bytes);
-    output.add(name);
+    const bundles=[];
+    let pending=[];
+    const flush=()=>{
+      if(!pending.length)return;
+      const bytes=pending.join('\n')+'\n';
+      const name='theme.'+createHash('sha256').update(bytes).digest('hex').slice(0,20)+'.css';
+      if(!output.has(name))writeFileSync(resolve(assets,name),bytes);
+      output.add(name);
+      bundles.push('<link rel="stylesheet" href="/_astro/'+name+'">\n');
+      pending=[];
+    };
+    // Swup removes page-specific links before their replacements finish.
+    // Keep the exact same Mizuki variables and Tailwind preflight links on
+    // every route. Changing an entire bundle transitioned borders from the
+    // browser default (medium / currentColor) whenever the new CSS arrived.
+    for(const css of sources){
+      const base=css.includes('@layer base{')&&css.includes('border:0 solid')&&css.includes('--font-body');
+      if(base||css.startsWith(':root{--radius-large:')||css.startsWith('#page-progress-bar{'))flush();
+      pending.push(css);
+      if(base||css.startsWith(':root{--radius-large:')||css.startsWith('#navbar>div{'))flush();
+    }
+    flush();
     links+=linksInRun;
     runs++;
-    return '<link rel="stylesheet" href="/_astro/'+name+'">\n';
+    return bundles.join('');
   }
   // Request the same static module graph in parallel. Leave on-demand
   // imports (maps, charts, transfer tools) fully lazy.
@@ -53,7 +71,7 @@ export function optimizeTheme(theme){
       .replace(/<link rel="preload" href="\/_astro\/fonts\/[\w.-]+\.woff2" as="font" type="font\/woff2" crossorigin>/g,'')
       .replace(/(?:(?:<link rel="stylesheet" href="\/_astro\/[\w.-]+\.css">|<style>[\s\S]*?<\/style>)\s*)+/g,coalesce);
     const hints=[...seen].filter(name=>!head.includes('href="/_astro/'+name+'"'))
-      .map(name=>'<link rel="modulepreload" data-mizuki href="/_astro/'+name+'">').join('');
+      .map(name=>'<link rel="modulepreload" data-mizuki fetchpriority="low" href="/_astro/'+name+'">').join('');
     writeFileSync(path,head+hints+body);
     pages++;
   }

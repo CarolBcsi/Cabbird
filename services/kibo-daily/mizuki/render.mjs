@@ -162,8 +162,17 @@ export function prepareTemplate(html,archive=false) {
     .replace(/<noscript>\s*<iframe[^>]*googletagmanager\.com[^>]*><\/iframe>\s*<\/noscript>/gi,'')
     .replaceAll('https://code.iconify.design/iconify-icon/3-latest/iconify-icon.min.js','/ui/iconify-icon.min.js')
     .replace(/<link[^>]*https:\/\/api\.iconify\.design[^>]*>/g,'')
-    .replace('<head>', '<head><script src="/ui/icon-data.js"></script><script defer src="/ui/iconify-icon.min.js"></script>')
-    .replace('</head>', '<link rel="stylesheet" href="/ui/components.css?ux=20"><link rel="stylesheet" href="/ui/lucian-shell.css?ux=20"><script type="module" src="/ui/client.mjs?ux=20"></script></head>');
+    .replace(/<\/head>/, '<link rel="stylesheet" href="/ui/components.css?ux=24"><link rel="stylesheet" href="/ui/lucian-shell.css?ux=24"><script type="module" src="/ui/client.mjs?ux=24"></script></head>')
+    .replace(/<head>/, () => {
+      const images=new Set();
+      for(const [,media,src] of html.matchAll(/<source media="(\((?:min|max)-width: [\d]+px\))" srcset="(\/game\/[\w.-]+\.webp)"[^>]*>\s*<img [^>]*fetchpriority="high"/g)){
+        images.add('<link rel="preload" as="image" href="'+src+'" media="'+media+'" fetchpriority="high">');
+      }
+      // Tailwind's original border reset has to survive navigation, even
+      // while a separate route's CSS is in flight. Preserve focus outlines.
+      const reset='<style>@layer properties, theme, base, components, utilities;@layer base{*,:after,:before,::backdrop{box-sizing:border-box;border:0 solid;margin:0;padding:0}}</style>';
+      return '<head>'+reset+[...images].join('')+'<script defer src="/ui/icon-data.js"></script><script defer src="/ui/iconify-icon.min.js"></script>';
+    });
 }
 
 export function shell(doc, title, path) {
@@ -209,7 +218,7 @@ export function regionalNavigation($,out,sections=new Map()) {
     }
     if (next) {
       links[url]=next;
-      out(el).attr({'href':next,'data-miz-route':url});
+      out(el).attr({'href':next,'data-miz-route':url,'data-no-swup':''});
     }
   });
   const lang=($&&$('html').attr('lang'))||new URL(fallback||'/', 'http://localhost').searchParams.get('lang')||'zh-CN';
@@ -304,7 +313,29 @@ export function reportRankLink(rank,group,query,calendar){
   }
   return link.pathname+link.search+'#view';
 }
-export function render(html, template, path, calendar, clips, crafting, fitting, query) {
+// The legacy report uses a CSS background for heroes. Inline styles are
+// discarded by bind(). Resolve the existing filter's typed item ID against
+// the published game assets before applying that sanitization.
+function drawPictures($,root,portraits){
+  root.find('a[href] > .draw-thumb').each((_,el)=>{
+    const frame=$(el),link=frame.parent().attr('href');
+    if(!link?.startsWith('/draws?'))return;
+    const query=new URLSearchParams(link.slice(link.indexOf('?')+1).split('#')[0]);
+    const type=query.get('itemType'),id=query.get('item');
+    if(type==='1'?!/^1[0-9]{5}$/.test(id):type!=='9'||!/^1[0-9]{4}$/.test(id))return;
+    const small=String(8600000+Number(id));
+    const source=portraits.has(small)?small:portraits.has(id)?id:'';
+    // A future pool can precede its portrait. Fall back to the game's
+    // matching catalogue icon, never another character's face.
+    const picture=source?'/game/portraits/'+source+'.webp':
+      '/game/ui-tex_mainui_icon_'+(type==='1'?'herolist':'soulessence')+'.webp';
+    const image=$('<img loading="lazy" decoding="async" alt="" width="48" height="48">');
+    image.attr('src',picture).addClass('size-full object-contain no-lightbox');
+    frame.empty().addClass('size-10 shrink-0 inline-flex items-center justify-center').append(image);
+  });
+}
+
+export function render(html, template, path, calendar, clips, crafting, fitting, query, portraits) {
   const $=load(html);
   const root=$('main .report-data').first();
   if (!root.length) throw new Error('Missing report');
@@ -312,6 +343,7 @@ export function render(html, template, path, calendar, clips, crafting, fitting,
   const heading=path==='/hatch'?($('html').attr('lang')==='ja-JP'?'キボの孵化':DEFAULTS[path]):
     ['/wild','/draws','/memory'].includes(path)&&root.find('.scope>h2').first().text().trim();
   const title=heading || $('h1').first().text().trim() || DEFAULTS[path] || '蓝源日报';
+  if (portraits)drawPictures($,root,portraits);
   if (path==='/news') appendArchive($,root,clips);
   if (path==='/') frontLinks($,root);
   if (path==='/draws') poolContent($,root,calendar,$('html').attr('lang')||'zh-CN');
