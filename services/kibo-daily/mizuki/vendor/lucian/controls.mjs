@@ -32,6 +32,13 @@ export function switcher(seg,kind,signal){
   });
   let at=-1,raf=0;
   const current=()=>options.findIndex(o=>o.matches(activeSelector)&&!o.hidden);
+  // Edge can leave a focused tab almost completely outside its scrollport.
+  // Use the component's own centering without activating the focused link.
+  function reveal(t,instant){
+    const x=t.offsetLeft,w=t.offsetWidth,visible=seg.clientWidth;
+    if(seg.scrollWidth>visible&&(x<seg.scrollLeft||x+w>seg.scrollLeft+visible))
+      seg.scrollTo({left:x-(visible-w)/2,behavior:instant||reduce()?'instant':'smooth'});
+  }
   function place(idx,instant=false,scroll=false){
     if(!seg.isConnected||signal.aborted)return;
     cancelAnimationFrame(raf);
@@ -41,7 +48,7 @@ export function switcher(seg,kind,signal){
     options.forEach((o,j)=>o.classList.toggle('u-active',idx===j));
     th.hidden=!t;
     if(!t)return;
-    const w=t.offsetWidth,x=t.offsetLeft,W=seg.scrollWidth;
+    const w=t.offsetWidth,x=t.offsetLeft;
     if(instant||reduce())th.style.transition='none';
     if(kind===48){
       // #048's elastic underline, measured after fonts and translations load.
@@ -52,7 +59,7 @@ export function switcher(seg,kind,signal){
       const y=t.offsetTop+t.offsetHeight-seg.clientHeight;
       th.style.bottom=(-y)+'px';
       const run=now=>{
-        const step=from===t?1:Math.min(1,(now-start)/365);
+        const step=from===t?1:Math.max(0,Math.min(1,(now-start)/365));
         const p=1-(1-step)**3;
         const l=ox+10+(x-ox)*p;
         const wd=ow+(w-ow)*p-20+Math.sin(p*Math.PI)*26;
@@ -75,14 +82,16 @@ export function switcher(seg,kind,signal){
       th.style.setProperty('--r',(seg.clientWidth-x-w)+'px');
     }
     if(th.style.transition){void th.offsetWidth;th.style.removeProperty('transition');}
-    if(scroll&&W>seg.clientWidth&&(x<seg.scrollLeft||x+w>seg.scrollLeft+seg.clientWidth))
-      seg.scrollTo({left:x-(seg.clientWidth-w)/2,behavior:instant||reduce()?'instant':'smooth'});
+    if(scroll)reveal(t,instant);
   }
   options.forEach((o,i)=>{
     o.addEventListener('click',e=>{
       if(e.button||e.metaKey||e.altKey||e.shiftKey||e.ctrlKey||o.getAttribute('aria-disabled')==='true')return;
       if(o.tagName==='A'&&!o.matches('[download]'))place(i,false,true);
       else queueMicrotask(()=>place(current(),false,true));
+    },{signal});
+    o.addEventListener('focus',()=>{
+      if(o.matches(':focus-visible'))reveal(o,true);
     },{signal});
     o.addEventListener('keydown',e=>{
       const d=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0;
@@ -104,7 +113,11 @@ export function switcher(seg,kind,signal){
     if(current()!==at)place(current(),false,true);
   });
   for(const o of options)observer.observe(o,{attributes:true,attributeOldValue:true,attributeFilter:['aria-current','aria-selected','aria-pressed','hidden',...(seg.classList.contains('filter-tabs')?['class']:[])]});
-  const size=new ResizeObserver(()=>place(current(),true,true));
+  const size=new ResizeObserver(()=>{
+    const focused=options.find(o=>o.matches(':focus-visible'));
+    place(current(),true,!focused);
+    if(focused)reveal(focused,true);
+  });
   size.observe(seg);options.forEach(o=>size.observe(o));
   place(current(),true,true);
   signal.addEventListener('abort',()=>{

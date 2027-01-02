@@ -113,8 +113,10 @@ function top($,body,path,lang,art,book){
     header.append(action);
   }
   body.prepend(header);
+  const filter=path==='/hatch'?body.find('.source [aria-current=true]').first().text().trim():'';
   for(const node of scope.children('h2').add(body.find('.map-title>h2'))){
-    if($(node).text().trim()===name)$(node).remove();
+    const caption=$(node).text().trim();
+    if(caption===name||caption===filter)$(node).remove();
   }
   const links=scope.children('a');
   if(links.length){
@@ -240,7 +242,7 @@ function numbers($,body) {
       if(!value.length)return;
       const image=inner.find('img').first(),label=value.next(),note=label.next();
       const figure=$('<span class="u426-n" data-metric></span>').text(value.text());
-      const key=$('<span data-slot="stat-label"></span>').text(label.text());
+      const key=$('<span class="text-balance" data-slot="stat-label"></span>').text(label.text());
       const meta=$('<small></small>').text(note.text());
       if(image.length)image.attr({'alt':'',loading:'eager',class:'no-lightbox'});
       card.attr('class','stat-card u426-c no-styling').empty().append(image,key,figure,meta);

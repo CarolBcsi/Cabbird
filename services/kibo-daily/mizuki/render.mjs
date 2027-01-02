@@ -308,8 +308,10 @@ export function render(html, template, path, calendar, clips, crafting, fitting,
   const $=load(html);
   const root=$('main .report-data').first();
   if (!root.length) throw new Error('Missing report');
-  const title=(['/wild','/hatch','/draws','/memory'].includes(path)&&root.find('.scope>h2').first().text().trim()) ||
-    $('h1').first().text().trim() || DEFAULTS[path] || '蓝源日报';
+  // The hatch scope identifies an egg filter, not the name of the report.
+  const heading=path==='/hatch'?($('html').attr('lang')==='ja-JP'?'キボの孵化':DEFAULTS[path]):
+    ['/wild','/draws','/memory'].includes(path)&&root.find('.scope>h2').first().text().trim();
+  const title=heading || $('h1').first().text().trim() || DEFAULTS[path] || '蓝源日报';
   if (path==='/news') appendArchive($,root,clips);
   if (path==='/') frontLinks($,root);
   if (path==='/draws') poolContent($,root,calendar,$('html').attr('lang')||'zh-CN');
