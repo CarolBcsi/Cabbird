@@ -2849,7 +2849,7 @@ CabbirdStatusV1 CABBIRD_CALL RecordKillRuntime(void* raw, const CabbirdIl2CppApi
         if (!data || !r.Is(data, r.Class(skd_wild::monsterType))) return Ok();
         const auto id = r.PropertyValue<std::int32_t>(data, "entityId");
         if (id <= 0 || id != r.PropertyValue<std::int32_t>(payload.owner, "EntityID")) return Ok();
-        if (!skd_wild::ConfirmedDead(r, data)) return Ok();
+        const bool confirmed = skd_wild::ConfirmedDead(r, data);
         auto* dataClass = r.ClassOf(data);
         auto* cfg = r.Invoke(r.Method(skd_wild::monsterType, "get_config", skd_wild::enemyType), data);
         if (!cfg) return Ok();
@@ -2872,6 +2872,17 @@ CabbirdStatusV1 CABBIRD_CALL RecordKillRuntime(void* raw, const CabbirdIl2CppApi
         try {
             sighting = skd_wild::Defeat(r, data, cfg, &c.wildCursor);
         } catch (...) { WildReadFailure(c); }
+        // The callback can precede the Dead state, including very fast kills
+        // between polls. Keep identity only. Nearby revalidates the same entity,
+        // world, UUID and Dead state before it can contribute to the ledger.
+        if (!confirmed) {
+            const auto actor = sighting.actor ? sighting.actor : sighting.uuid;
+            std::scoped_lock lock(c.mutex);
+            if (actor && sighting.world && sighting.world == c.wildCursor.world &&
+                account == c.account && !c.waiting && c.wildCursor.nextLiving.size() < 512)
+                c.wildCursor.nextLiving[id] = {actor, sighting};
+            return Ok();
+        }
         // The legacy three-way breakdown is optional. Species and world
         // evidence come from Defeat even when EMonsterType is NONE.
         const auto kind = boss ? KillKind::Boss : elite ? KillKind::Elite :
@@ -4334,6 +4345,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         return MakeStatus(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView(CABBIRD_DAILY_ID), StringView("Azur Daily"),
-        StringView("z1364525045 / Stars426 / Sakuya / Cabbird / DayDreamerDD / CarolBicsi / \xE9\x93\xB6\xE8\x8A\xB1"), StringView("1.8.4"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("z1364525045 / Stars426 / Sakuya / Cabbird / DayDreamerDD / CarolBicsi / \xE9\x93\xB6\xE8\x8A\xB1"), StringView("1.8.5"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }
