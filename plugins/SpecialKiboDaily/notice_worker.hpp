@@ -475,6 +475,15 @@ bool RegisterNotice(Context& c,const skd_notice::Signal& signal,const std::strin
     if (!key.empty() && PlayerKey(c,key)!=owner) return false;
     const bool login=key.empty() || !SessionReady(c);
     if (service.data.profiles.contains(isolated)) owner=isolated;
+    // A local profile may exist before the first Community page visit.
+    // During login use the same visible, cancellable event-only disclosure
+    // as for a missing profile. Never widen a saved opt-out or resend a case.
+    if (key.empty() && !owner.empty() && owner!=isolated) {
+        const auto& prior=service.data.profiles.at(owner);
+        if (!prior.informed && prior.notices && prior.cases.empty() &&
+            !c.declined.contains(owner) && c.grants.contains(owner))
+            owner.clear();
+    }
     const bool unbound=owner.empty();
     if (unbound) {
         if (!key.empty()) return false;
