@@ -1,5 +1,6 @@
 // A comparison is only listed as a leaderboard when it has a score path.
 // Tools and rule gaps remain discoverable without inventing a placing.
+import {artwork} from './standings-view.mjs';
 import {reasoning,state,unit} from './criteria.mjs';
 import {codes,groups,label,t,regionText} from './catalog.mjs';
 
@@ -44,9 +45,8 @@ const conditions=[
   ['E02','同角色同技能，按图鉴收录上限计算等级进度。|同角色同技能，按圖鑑收錄上限計算等級進度。|同じキャラとスキルで、図鑑の上限に対する進捗を比較します。'],
   ['E03','固定角色、武器、灵子、搭档和技能等级，再比较面板属性。|固定角色、武器、靈子、搭檔和技能等級，再比較面板屬性。|キャラ・武器・霊子・パートナー・スキルレベルを揃えて能力を比較します。'],
   ['E04 E05 E09 E12','在个人面板选择两份自己的配装，查看武器、灵子、搭档和各属性的变化。多项同时变化时不归因给某一件装备。|在個人面板選擇兩份自己的配裝，查看武器、靈子、搭檔和各屬性的變化。多項同時變化時不歸因給某一件裝備。|自分の装備を2組選んで、武器・霊子・パートナー・能力の差を確認できます。複数変更時は単一装備の効果と見なしません。'],
-  ['E10','只比较玩家选中的一次通关。角色、版本、养成阶段、副本、难度、模式、场景、首领、人数和通关秒数都要相同。只计角色全程伤害，不含奇波或队友，不能代表多次表现。|只比較玩家選中的一次通關。角色、版本、養成階段、副本、難度、模式、場景、首領、人數及通關秒數都要相同。只計角色全程傷害，不含奇波或隊友，不代表多次表現。|選択したクリア1回の記録です。キャラ・バージョン・育成段階・ステージ・難易度・モード・エリア・ボス・人数・秒数が同じ場合のみ比較。本人のキャラの全体ダメージのみで、キボと仲間は含めません。平均ではありません。'],
   ['E06','固定敌人未破韧，单人满能量起手。只代入常驻攻防、生命和双暴，在统一技能等级下逐段算期望伤害，再除以用时。爆发和持续分开，爆发不保证能连放。|固定敵人未破韌，單人滿能量起手。只代入常駐攻防、生命和雙暴，在統一技能等級下逐段算期望傷害，再除以用時。爆發和持續分開，爆發不保證能連放。|同じ敵のブレイク前に単独・エネルギー満タンで開始。常時の攻防・HP・会心率と会心ダメージを使い、統一したスキルレベルの期待ダメージを秒数で割ります。瞬間火力と継続火力は別集計です。'],
-  ['E07','同关卡、同敌人、同队伍人数下，治疗加成与受治疗加成分开比。只比较所选面板的常驻数值。结算治疗可能包含溢出，不用于有效治疗排名。|同關卡、同敵人、同隊伍人數下，治療加成與受治療加成分開比。只比較所選面板的常駐數值。結算治療可能包含溢出，不用於有效治療排名。|同じステージ・敵・人数で与回復と被回復の常時補正を別々に比較します。回復量には過剰分が含まれる可能性があるため実効回復量の順位は出しません。'],
+  ['E07','同角色、同版本、同养成阶段下，分别比较常驻治疗加成和受治疗加成。|同角色、同版本、同養成階段下，分別比較常駐治療加成和受治療加成。|同じキャラ・バージョン・育成段階で与回復と被回復の常時補正を別々に比較します。'],
   ['E08','按本人常驻破韧值、技能段数及目标抗性，比较敌人未破韧时每秒可削减的韧性。控制时间、队友贡献和破韧后的伤害不计。|按本人常駐破韌值、技能段數及目標抗性，比較敵人未破韌時每秒可削減的韌性。控制時間、隊友貢獻和破韌後的傷害不計。|本人の常時ブレイク値・各段の倍率・敵の耐性から、ブレイク前の毎秒の靭性削りを比較します。拘束時間・味方の貢献・ブレイク後のダメージは除外します。']
 ];
 const descriptions=new Map(conditions.flatMap(([keys,text])=>keys.split(' ').map(code=>[code,text])));
@@ -76,15 +76,26 @@ const reasons={
 // MIT · YSER14/astrbot_plugin_miao, hard-rank.html (9617c739ea).
 // Family artwork identifies the activity only. Never turn a receipt,
 // a character name or a filtered cohort into an avatar of another person.
+// Existing official inventory and activity icons from the daily game index.
+function topicIcon(id){
+  if(['B10','B11','B12','B13','B14','B16','C05','C06','C07','C08','C10'].includes(id))return 'ui-tex_pet_icon_dna';
+  if(['B15','C09'].includes(id))return 'ui-tex_mainui_icon_home';
+  if(['A02','A04','A06','A13','A14','E01','E11'].includes(id))return 'ui-tex_mainui_icon_herolist';
+  if(['B02','B19','B20'].includes(id))return 'ui-tex_mainui_icon_map';
+  if(['E07'].includes(id))return 'ui-tex_icon_item_hp_01';
+  if(['E02','E03'].includes(id))return 'ui-tex_icon_item_expitemhero04';
+  if(['A09','D04','D06','D10'].includes(id))return 'ui-tex_mainui_icon_bag';
+  return {A:'ui-tex_icon_item_gift_4_100',B:'pet',C:'ui-tex_icon_petegg_feng03',
+    D:'ui-tex_mainui_icon_soulessence',E:'ui-tex_icon_equipment_item_weapon_4_1'}[id[0]];
+}
 export function eventFace($,key){
-  const art={A:'tex_mainui_icon_herolist',B:'tex_pet_icon_dna',C:'tex_icon_petegg_feng03',
-    D:'tex_mainui_icon_soulessence',E:'tex_icon_equipment_item_weapon_4_1'}[key];
   return $('<div class="face" aria-hidden="true"></div>').append(
-    $('<img width="56" height="56" class="no-lightbox" alt="" loading="lazy">').attr('src','/game/ui-'+art+'.webp'));
+    $('<img width="108" height="108" class="no-lightbox" alt="">')
+      .attr('src','/game/portraits/'+artwork[key]+'.webp'));
 }
 function eventHeader($,scope,mode,rows) {
   const {lang,code,region}=scope,key=code[0],tr=s=>t(lang,s);
-  const panel=$('<section class="miao-stage not-prose"><div class="summary"><div class="board-context"></div><div class="summary-body"><div class="min-w-0"><div class="season"></div></div></div></div></section>').attr('data-group',key);
+  const panel=$('<section class="hall-report not-prose"><div class="summary"><div class="board-context"></div><div class="summary-body"><div class="min-w-0"><div class="season"></div></div></div></div></section>').attr({'data-group':key,'data-family':key});
   panel.find('.board-context').text([regionText(lang,region),tr(groups[key])].join(' · '));
   panel.find('.summary-body').prepend(eventFace($,key));
   const title=mode==='board'?unit(lang,code):tr(reasons[mode]);
@@ -121,10 +132,14 @@ export function directory($,scope,route,rows=[],revision='',selected) {
     const summary=$('<summary class="du-collapse-title font-semibold cursor-pointer"></summary>');
     summary.append(tr(groups[key]),' · ',open.length+' '+tr('项排行|項排行|項目'));
     const choices=$('<div class="du-collapse-content min-w-0 space-y-3"></div>');
-    const boards=$('<div class="flex flex-wrap gap-2"></div>');
+    const boards=$('<div class="hall-choices ux"></div>');
     for(const id of open){
-      const link=$('<a class="du-btn du-btn-sm du-btn-soft no-styling h-auto min-h-9 whitespace-normal"></a>')
-        .attr({href:linkFor(id),'data-comparison':id}).text(label(lang,id));
+      const link=$('<a class="u228-c no-styling"></a>')
+        .attr({href:linkFor(id),'data-comparison':id});
+      const icon=topicIcon(id);
+      link.append($('<div class="u228-in"></div>').append(
+        $('<img alt="" class="no-lightbox" loading="lazy" width="38" height="38">').attr('src','/game/'+icon+'.webp'),
+        $('<span></span>').text(label(lang,id))));
       boards.append(link);
     }
     choices.append(boards);

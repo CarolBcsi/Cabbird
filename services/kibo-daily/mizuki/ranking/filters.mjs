@@ -5,6 +5,7 @@ import {revision} from './measure.mjs';
 // Only dimensions already present in the public cohort name. Never filter
 // by a snapshot id, player, exact loadout, submission time or raw payload.
 const parts={
+ kind:{value:/^[12]$/,expr:"case when code<>'A14' then split_part(cohort,'/',1) end"},
  day:{title:'日期|日期|日付',value:/^\d{4}-\d\d-\d\d$/,expr:"case when split_part(cohort,'/',1) ~ '^[0-9]{4}-' then split_part(cohort,'/',1) end"},
  world:{title:'地图|地圖|マップ',value:/^[1-9]\d{0,8}$/,expr:"case when code in ('B02','B19','B20') then split_part(cohort,'/',2) end"},
  species:{title:'奇波|奇波|キボ',value:/^[1-9]\d{4,8}$/,expr:
@@ -16,10 +17,11 @@ const parts={
  hero:{title:'角色|角色|キャラ',value:/^[1-9]\d{5}$/,expr:"split_part(cohort,'/',1)"},
  pool:{title:'池期|池期|開催期間',value:/^[a-z0-9.-]{1,55}$/,expr:"case when code<>'A14' then split_part(cohort,'/',3) end"}
 };
-const fields={A:['pool'],B:['day','world','species'],C:['day','egg','species'],D:['day','box'],E:['hero']};
+const fields={A:['pool','kind'],B:['day','world','species'],C:['day','egg','species'],D:['day','box'],E:['hero']};
 export const filterKeys=Object.keys(parts);
 export function fieldsOf(group,code){
  return (fields[group]||[]).filter(k=>{
+   if(k==='kind')return ['A01','A11','A09'].includes(code);
    if(!code)return true;
    if(k==='day')return !/^B1[0-5]$|^C0[5-9]$/.test(code);
    if(k==='world')return ['B02','B19','B20'].includes(code);
@@ -48,18 +50,19 @@ export function narrowing(params,group,code,args){
 }
 export async function optionsFor(db,scope){
  const {group,code,region}=scope;
- const keys=fieldsOf(group,code);
+ const keys=fieldsOf(group,code).filter(k=>k!=='kind');
  if(!keys.length)return {};
  // One lookup for all selectors, using public cohort keys without scores.
  const fields=keys.map(key=>'array_agg(distinct ('+parts[key].expr+')) AS '+key).join(',');
  const {rows:[row]}=await db.query('SELECT '+fields+' FROM (SELECT DISTINCT code,cohort FROM kibo_rank.visible '+
-   "WHERE region=$1 AND rule=$2 AND left(code,1)=$3 AND ($4='' OR code=$4)) d",[region,revision,group,code]);
+   "WHERE region=$1 AND rule=$2 AND left(code,1)=$3 AND ($4='' OR code=$4) "+
+   "AND ($5='' OR split_part(cohort,'/',1)=$5)) d",[region,revision,group,code,scope.kind||'']);
  return Object.fromEntries(keys.map(key=>[key,(row[key]||[]).filter(v=>v&&parts[key].value.test(v))]));
 }
 export function controls($,scope,context,options,route){
  const {lang,region,group,code}=scope,tr=v=>t(lang,v);
  const form=$('<form action="/rank#boards" method="get" class="not-prose flex flex-wrap gap-2 items-end my-3" data-cohort-filter></form>');
- for(const [name,value] of Object.entries({region,lang,group,code}))if(value)
+ for(const [name,value] of Object.entries({region,lang,group,code,kind:scope.kind}))if(value)
    form.append($('<input type="hidden">').attr({name,value}));
  let count=0;
  for(const [key,values] of Object.entries(options)){

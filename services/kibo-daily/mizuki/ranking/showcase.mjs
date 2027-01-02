@@ -1,7 +1,7 @@
 import {createHmac,randomBytes} from 'node:crypto';
 import {check,integer,shape,validRegion} from './receipts.mjs';
 import {edition} from './database.mjs';
-import {publicScope} from './catalog.mjs';
+import {publicScope,codes} from './catalog.mjs';
 import {revision} from './measure.mjs';
 
 // Allow-list numbers, never opaque keys, free text, raw snapshots, or the
@@ -19,7 +19,7 @@ const asId=id=>{
   check(typeof id==='string'&&idPattern.test(id));
   return Buffer.from(id,'hex');
 };
-const codeOK=value=>typeof value==='string'&&/^[A-E]\d{2}$/.test(value);
+const codeOK=value=>typeof value==='string'&&codes.includes(value);
 
 function summarize(code,source,details){
   const summary={};
@@ -90,7 +90,8 @@ export async function manage(db,owner,region,session,allowed,doc) {
   if(operation==='list'){
     shape(doc,['operation']);
     const {rows}=await db.query(`SELECT ${readCard},(s.rule=$2 AND ${matched}) AS visible
-      FROM kibo_rank.showcase s WHERE owner=$1 AND expiry>now() ORDER BY issued DESC`,[owner,revision]);
+      FROM kibo_rank.showcase s WHERE owner=$1 AND expiry>now()
+      AND s.code<>'E10' AND (s.code<>'E07' OR s.rule=$2) ORDER BY issued DESC`,[owner,revision]);
     return {items:rows.map(r=>({...toCard(r),visible:r.visible}))};
   }
   if(operation==='compare'){

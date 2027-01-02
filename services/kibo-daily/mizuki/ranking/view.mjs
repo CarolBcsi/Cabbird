@@ -2,17 +2,18 @@ import {recipeReference} from '../memory-plan.mjs';
 import {shell,regionalNavigation} from '../render.mjs';
 import {present} from '../sections.mjs';
 import {redeem} from '../.cache/table-ssr.mjs';
-import {matrix} from '../matrix.mjs';
+import {drawSwitches,standingsView} from './standings-view.mjs';
 import {validRegion,check} from './receipts.mjs';
 import {publicScope,standings} from './public.mjs';
 import {filterKeys,filtersOf,carry,optionsFor,controls as filters} from './filters.mjs';
 import {revision} from './measure.mjs';
-import {directory,kindOf,eventFace} from './handbook.mjs';
-import {editionText,codes,t,languages,groups,paths,regionText,label,scoreText,scopeText,encounterLink,encounterName,low,adjusted,pct} from './catalog.mjs';
+import {directory,kindOf} from './handbook.mjs';
+import {editionText,codes,t,languages,groups,paths,regionText,label,scopeText,encounterLink,encounterName,low,adjusted} from './catalog.mjs';
 
 export function rankScope(search){
   for(const k of search.keys())check(['region','lang','code','group','cohort','offset',...filterKeys].includes(k)&&search.getAll(k).length===1,400);
   const {region='jp',lang='zh-CN',group='',code='',cohort='',offset='0'}=Object.fromEntries(search);
+  if(code==='E10')return rankScope(new URLSearchParams({region,lang,group:'E'}));
   check(validRegion(region)&&languages.includes(lang)&&(!code||codes.includes(code)),400);
   check(!group||Object.hasOwn(groups,group)&&(!code||code[0]===group),400);
   check(/^\d{1,5}$/.test(offset)&&Number(offset)<=20000&&Number(offset)%40===0,400);
@@ -73,14 +74,16 @@ function actions($,node,tr) {
   node.append(section);
 }
 
-export async function rankPage(template,scope,pool,calendar,labels={},recipes={},encounters={},hidden=[],rotations) {
+export async function rankPage(template,scope,pool,calendar,labels={},recipes={},encounters={},hidden=[],rotations,portraits=new Set()) {
   const {region,lang,group,code,cohort,offset}=scope;
   const tr=v=>t(lang,v);
   const title=tr('欧非榜|歐非榜|運ランキング');
   const {out:$,body}=shell(template,title,'/rank');
   const pools=Object.fromEntries((calendar?.events||[]).filter(v=>v.id&&v.occurrence)
     .map(v=>[v.occurrence,[v.name,v.start?.slice(0,10)].filter(Boolean).join(' · ')]));
-  const context={lang,region,pools,labels,encounters};
+  const targets=Object.fromEntries((calendar?.events||[]).filter(e=>e.market===region&&e.occurrence&&e.targets?.high)
+    .map(e=>[e.occurrence,e.targets.high]));
+  const context={lang,region,pools,labels,encounters,portraits,targets};
   const page=(title,href,current=false)=>$('<a></a>').attr({href,...(current?{'aria-current':'page'}:{})}).text(title);
   const newBar=(text)=>$('<nav class="not-prose flex flex-wrap items-center gap-2"></nav>').attr('aria-label',tr(text));
   const controls=newBar('切换服务器|切換伺服器|サーバー切替').attr('id','view').addClass('scroll-mt-28');
@@ -107,6 +110,7 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
   const head=code?label(lang,code):group?tr(groups[group]):tr('可比较的项目|可比較的項目|比較できる項目');
   const h=$('<h2 id="boards" class="scroll-mt-44"></h2>').text(head);
   body.append(h);
+  if(group==='A')body.append(drawSwitches($,scope,route));
   if(group==='E'){
     const actor=Number(cohort.split('/')[0]||scope.hero);
     const hero=actor>0&&labels[actor]?actor:0;
@@ -148,9 +152,9 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
     if(egg&&labels[egg])links.append(page(labels[egg]+' · '+tr('原蛋图鉴|原蛋圖鑑|卵図鑑'),'/atlas?book=egg&entry='+egg+'&region='+region+'&lang='+lang+'#view'));
     const pet=group==='B'||group==='C'?cohort.split('/').find(u=>/^5\d{5}$/.test(u))||scope.species:null;
     if(pet&&labels[pet])links.append(page(labels[pet]+' · '+tr('图鉴|圖鑑|図鑑'),'/atlas?book=kibo&entry='+pet+'&region='+region+'&lang='+lang+'#view'));
-    if(['E06','E07','E08','E10'].includes(code)&&cohort){
-      const dungeon=cohort.split('/')[code==='E10'?6:7],href=encounterLink(context,dungeon);
-      if(href)links.append(page(encounterName(context,'stage',dungeon)+' · '+tr('关卡攻略|關卡攻略|ステージ攻略'),href).addClass('du-btn du-btn-soft du-btn-sm'));
+    if(['E06','E08'].includes(code)&&cohort){
+      const stage=cohort.split('/')[7],href=encounterLink(context,stage);
+      if(href)links.append(page(encounterName(context,'stage',stage)+' · '+tr('关卡攻略|關卡攻略|ステージ攻略'),href).addClass('du-btn du-btn-soft du-btn-sm'));
     }
     if(group==='D'&&Object.keys(recipes).length){
       const pool=cohort.split('/')[1]||scope.box;
@@ -243,53 +247,8 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
     body.append($('<p></p>').text(tr('用插件查榜码查看自己的成绩和比较条件。|用外掛查榜碼查看自己的成績和比較條件。|プラグインの照会コードで自分の記録と条件を確認できます。')));
   }else{
     if(info.items.some(row=>row.limited))body.append($('<p></p>').text(tr(
-      '配装、整组孵化和实战只公开大类人数。角色、奇波细分组不足三人时也只显示人数。|配裝、整組孵化和實戰只公開大類人數。角色、奇波細分組不足三人時也只顯示人數。|装備・卵の組み合わせ・実戦は大分類の人数のみ公開します。キャラ・キボの詳細区分も3人未満なら人数だけの表示です。')));
-    const performance=row=>{
-      if(row.limited)return $('<span></span>').text(tr('仅计人数|僅計人數|人数のみ'));
-      const key=row.code||code,value=row.value??row.best,e=row.evidence;
-      const score=scoreText(lang,key,value,row.cohort||cohort);
-      const rate=adjusted.has(key)&&e?.trials>0;
-      const main=rate?pct(lang,e.hits/e.trials):score;
-      const out=$('<div class="tabular-nums"></div>').append($('<strong></strong>').text(main));
-      const detail=text=>out.append($('<div class="text-sm"></div>').text(text));
-      if(rate){
-        detail((row.tied>1?tr('合计 |合計 |合計 '):'')+e.hits+' / '+e.trials);
-        if(cohort)detail(tr('下限 |下限 |下限 ')+score);
-      }
-      if(e?.item&&key!=='A02')detail(labels[e.item]||tr('获得 |獲得 |獲得 ')+e.item);
-      if(key==='A09'&&e?.awards?.length)detail(e.awards.map(id=>labels[id]||String(id)).join('、'));
-      return out;
-    };
-    const cols=(cohort?['名次|名次|順位','成绩|成績|記録','同分人数|同分人數|同点人数','参与人数|參與人數|人数']:
-      ['项目|項目|項目','比较条件|比較條件|比較条件','组内最佳|組內最佳|最高記録','人数|人數|人数']).map(tr);
-    const same=row=>code==='E03'&&row.n===row.tied;
-    const single=tr('仅记录|僅紀錄|記録のみ');
-    const values=info.items.map(row=>cohort?[row.n===1?single:same(row)?tr('达成|達成|達成'):String(row.rank),performance(row),String(row.tied),String(row.n)]:
-      [page(label(lang,row.code),selected(row.code)),
-       page(scopeText(context,row.code,row.cohort),selected(row.code,row.cohort)),
-       performance(row),String(row.n)]);
-    const mobile=$('<ul class="entries" role="list"></ul>').attr('aria-label',head);
-    for(const row of info.items){
-      const entry=$('<li></li>').append(eventFace($,(row.code||code)[0]));
-      const copy=$('<div class="who break-words"></div>');
-      if(cohort){
-        copy.append($('<strong></strong>').text(row.n===1?single:same(row)?tr('达成|達成|達成'):tr('第 |第 |第 ')+row.rank+tr(' 名| 名| 位')),
-          $('<div class="text-sm"></div>').text((row.tied>1?row.tied+tr(' 人同分，共 | 人同分，共 | 人同点、計 '):tr('共 |共 |計 '))+row.n+tr(' 人')));
-        entry.append(copy,performance(row).addClass('text-end'));
-      }else{
-        copy.append(page(label(lang,row.code),selected(row.code)),
-          $('<div class="text-sm break-words"></div>').append(page(scopeText(context,row.code,row.cohort),
-          selected(row.code,row.cohort))));
-        entry.append(copy,$('<div class="text-end"></div>').append(performance(row),
-          $('<div class="text-sm"></div>').text(row.n+tr(' 人'))));
-      }
-      copy.children('strong,a').first().wrap('<b></b>');
-      copy.children('div').addClass('text-sm');
-      entry.children().last().addClass('time');
-      mobile.append(entry);
-    }
-    const stage=$('<section class="miao-stage not-prose sm:hidden"></section>').attr('data-group',group||'all');
-    body.append(stage.append(mobile),$('<div class="hidden sm:block"></div>').append(matrix($,head,cols,values)));
+      '配装和整组孵化只公开大类人数。角色、奇波细分组不足三人时也只显示人数。|配裝和整組孵化只公開大類人數。角色、奇波細分組不足三人時也只顯示人數。|装備・卵の組み合わせは大分類の人数のみ公開します。キャラ・キボの詳細区分も3人未満なら人数だけの表示です。')));
+    body.append(standingsView($,scope,context,info,selected,head));
   }
   if(info){
     const pager=newBar('翻页|翻頁|ページ');
@@ -300,7 +259,7 @@ export async function rankPage(template,scope,pool,calendar,labels={},recipes={}
     body.append($('<section class="not-prose space-y-3 scroll-mt-28" id="showcase" data-showcase data-pagefind-ignore></section>'));
     actions($,body,tr);
   }
-  body.find('a[href]:not(.du-btn,.du-tab)').addClass('ux u373-a u373-1 w-fit max-w-full break-words');
+  body.find('a[href]:not(.du-btn,.du-tab,.no-styling)').addClass('ux u373-a u373-1 w-fit max-w-full break-words');
   present($,body,'/rank');
   return $.html();
 }

@@ -2,7 +2,7 @@ import {fitting,gameLink} from './fitting.mjs';
 import {aptitudes} from './pet-view.mjs';
 const guideLink='ux u373-a u373-1';
 import {node,action,section} from './private-tools.mjs';
-import {statLabel,displayStat,changeText,t,regionText,number,encounterName,encounterLink,formName,jobName} from './catalog.mjs';
+import {statLabel,displayStat,changeText,t,regionText,number,formName,jobName} from './catalog.mjs';
 
 const positions=['武器|武器|武器','上装|上裝|上着','下装|下裝|ボトム','头饰|頭飾|頭飾り','腕饰|腕飾|腕飾り'];
 const fields={soul:'灵子|靈子|霊子',pet:'奇波搭档|奇波搭檔|パートナー',level:'等级|等級|レベル',
@@ -266,48 +266,6 @@ function loadout(data,row,shared=false,includePartner=false) {
     node('span','du-badge du-badge-soft whitespace-nowrap',row.participate?tr('已参榜|已參榜|ランキング参加中'):tr('仅自己可见|僅自己可見|非公開')));
   frame.append(summary,showcase(data,p,shared));
   if(linked(p)&&(!shared||includePartner))partnerDetails(frame,data,p.companion,shared);
-  if(p.battle){
-    const b=p.battle;
-    const breakdown=node('ul','ark-panel-charts');
-    breakdown.dataset.encounter='result';
-    const item=(label,value)=>{
-      const entry=node('li','ark-panel-chart');
-      entry.append(node('span','',tr(label)),node('strong','tabular-nums',value));
-      breakdown.append(entry);
-    };
-    const record=recordPanel(frame,tr(b.scope?'首领阶段 · 本人角色|首領階段 · 本人角色|ボス戦 · 自分のキャラ':
-      '通关全程 · 本人角色|通關全程 · 本人角色|クリア全体 · 自分のキャラ'));
-    record.append(breakdown);
-    const stage=encounterName(data,'stage',b.dungeon);
-    const href=encounterLink(data,b.dungeon);
-    if(stage){
-      if(href&&!shared){
-        const guide=node('a',guideLink+' no-styling w-fit max-w-full break-words',stage+' · '+tr('关卡攻略|關卡攻略|ステージ攻略'));
-        guide.href=href;guide.dataset.encounterGuide='';
-        record.insertBefore(guide,breakdown);
-      }else record.insertBefore(node('p','font-semibold',stage),breakdown);
-    }
-    item('副本编号 / 难度|副本編號 / 難度|ステージ番号 / 難易度',b.dungeon+' / '+b.difficulty);
-    item('模式 / 场景|模式 / 場景|モード / エリア',b.mode+' / '+b.scene);
-    if(b.enemy){
-      const boss=encounterName(data,'enemy',b.enemy);
-      item(boss?'首领|首領|ボス':'首领编号|首領編號|ボス番号',boss||String(b.enemy));
-    }
-    item('队伍人数|隊伍人數|参加人数',String(b.party));
-    item('全程用时|全程用時|全体タイム',b.seconds+tr(' 秒| 秒| 秒'));
-    item('造成伤害|造成傷害|与ダメージ',number(data.lang,b.damage));
-    item('结算治疗量|結算治療量|リザルト回復量',number(data.lang,b.healing));
-    record.append(node('p','text-sm',tr('仅本次结算，不含队友或奇波。治疗量可能含溢出，不参与排名。|僅本次結算，不含隊友或奇波。治療量可能含溢出，不參與排名。|今回の記録のみ。仲間とキボを除きます。回復量には過剰回復が含まれる場合があり、順位対象外です。')));
-    if(!shared&&row.typical){
-      const {n,best,median}=row.typical;
-      item('本人最佳伤害|本人最佳傷害|自己最高ダメージ',number(data.lang,best));
-      item('同条件结算 · 去重|同條件結算 · 去重|同条件の記録・重複除外',String(n));
-      item('典型伤害 · 中位数|典型傷害 · 中位數|通常の目安・中央値',median===null?
-        tr('至少需要 3 份|至少需要 3 份|3件から表示'):number(data.lang,median));
-      record.append(node('p','text-sm',tr('仅本人可见。此位置最近 31 份同条件全程结算，伤害与治疗都相同只留一份。榜单只取当前选定记录。|僅本人可見。此位置最近 31 份同條件全程結算，傷害與治療都相同只留一份。榜單只取目前選定記錄。|本人のみ。同じ枠の同条件の全体記録を直近31件まで保持。ダメージと回復量が両方同じ場合は1件として扱い、順位には選択中の記録のみ使用します。')));
-    }
-    if(b.scope||!b.enemy)record.append(node('p','text-sm',tr('此记录缺少全程数据或固定首领，仅供复盘。|此記錄缺少全程資料或固定首領，僅供復盤。|全体記録または固定ボスを確認できないため振り返り専用です。')));
-  }
   if(p.skills.length){
     const entries=node('ul','ark-panel-charts');
     for(const [id,level] of p.skills){
@@ -342,15 +300,6 @@ function comparison(data,panels,shared) {
   const summary=shown.length===changes.length?status:shown.length>1?'multi':incomplete?'partial':shown.length?'one':'same';
   frame.append(node('h3','du-card-title',name(data,a.hero)+' · A → B'),node('p','text-sm',tr(note[summary])));
   if(status==='character'||status==='patch')return box;
-  const {encounter}=panels.comparison;
-  if(encounter){
-    const [first,second,delta]=encounter;
-    frame.append(node('h4','font-semibold',tr('同条件通关伤害|同條件通關傷害|同条件のクリアダメージ')),
-      node('p','tabular-nums',number(data.lang,first)+' → '+number(data.lang,second)+' ('+(delta>0?'+':'')+number(data.lang,delta)+')'),
-      node('p','text-sm',tr('单次差值会受队伍和操作影响，不能据此推算装备收益。|單次差值會受隊伍和操作影響，不能據此推算裝備收益。|編成や操作で結果が変わるため、装備だけの効果は判定できません。')));
-  }else if(encounter===null){
-    frame.append(node('p','text-sm',tr('两次实战的条件不同或记录不全，伤害请分别查看。|兩次實戰的條件不同或記錄不全，傷害請分別查看。|条件が異なるか記録が不足しています。各ダメージを個別に確認してください。')));
-  }
   const items=node('ul','du-list');
   for(const key of shown){
     const item=node('li','du-list-row min-w-0 items-center px-0');

@@ -8,6 +8,9 @@
 @import "./vendor/lucian/insights.css";
 @import "./vendor/showcase/showcase.css";
 @import "./vendor/showcase/reports.css";
+@import "./vendor/showcase/standings.css";
+@source "./ranking/standings-view.mjs";
+@source "./ranking/distribution.mjs";
 @source "./vendor/lucian";
 @source "./ranking/private-tools.mjs";
 @source "./ranking/gallery-view.mjs";

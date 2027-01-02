@@ -224,7 +224,7 @@ export function controls(root,signal){
   // Buttons for one function use the same motion, whichever route owns them.
   for(const [kind,selector] of [
     [416,'.segment.realms,[data-realms],.map-title>div'],
-    [39,'.segment.language,[data-languages],.atlas-locale [role=group]'],
+    [39,'[data-draw-switch]>nav,.segment.language,[data-languages],.atlas-locale [role=group]'],
     [43,'.pagination,.pager:not(:has(.pagination))'],
     [48,'.segment:not(.period),.du-tabs,.press-tabs,.map-floors,[data-strip]']
   ])for(const group of root.querySelectorAll(selector))switcher(group,kind,signal);

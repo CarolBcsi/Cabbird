@@ -44,7 +44,10 @@ await build({entryPoints:['ranking/fitting.mjs'],outfile:'dist/fitting.mjs',form
     minify:true,platform:'browser',target:'es2022',legalComments:'eof'});
 await build({entryPoints:['memory-plan.mjs'],outfile:'dist/memory-plan.mjs',format:'esm',bundle:true,
     minify:true,platform:'browser',target:'es2022',legalComments:'eof'});
-await build({entryPoints:['ranking/personal.mjs'],outfile:'dist/personal.mjs',format:'esm',bundle:true,
+// Parse only the local, versioned layout constants used by the native writer.
+const source=readFileSync('../../../plugins/SpecialKiboDaily/rank_templates.hpp','utf8');
+const sheets=JSON.parse(source.match(/R"layout\(([\s\S]+?)\)layout"/)[1]);
+await build({entryPoints:['ranking/personal.mjs'],define:{__SCORE_TEMPLATES__:JSON.stringify(sheets)},outfile:'dist/personal.mjs',format:'esm',bundle:true,
     minify:true,platform:'browser',target:'es2022',legalComments:'eof'});
 await build({
   entryPoints:['table-entry.tsx'],outfile:'dist/data-table.mjs',format:'esm',bundle:true,

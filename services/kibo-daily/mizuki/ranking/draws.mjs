@@ -180,7 +180,14 @@ export function drawBoards(records,region,calendar,lastClosed,rules={}) {
       if(rule.guaranteed&&up===gold&&cycles===gold)
         scored.push(outcome('A04',scope,spent/cycles,{...summary,spent,cycles},'low'));
     }
-    scored.push(rateResult('A05',scope,gold,n,summary));
+    // Keep the reward paired with its actual interval. Multiple identical
+    // results have multiplicity, not an invented order on a pull timeline.
+    // Private A05 only. The public evidence projection is independent.
+    const prizes=[...grouped(five,r=>r[1]+'/'+r[4]).values()]
+      .map(rows=>[rows[0][1],rows[0][4],total(rows.map(row=>row[5]))])
+      .sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+    scored.push(rateResult('A05',scope,gold,n,{...summary,cycles,spent,
+      ...(prizes.length?{prizes:prizes.slice(0,7),combinations:prizes.length}:{})}));
     if(known&&rule.randomTarget)scored.push(rateResult('A06',scope,up,known,summary));
     const tens=total(group.map(r=>r.anchor?.tens||0));
     if(tens){

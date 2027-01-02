@@ -1,5 +1,5 @@
 import {createServer,request} from 'node:http';
-import {readFile,stat,rename,writeFile} from 'node:fs/promises';
+import {readFile,readdir,stat,rename,writeFile} from 'node:fs/promises';
 import {createReadStream} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {resolve,sep,extname} from 'node:path';
@@ -218,6 +218,8 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
     console.warn('Keeping the published film archive');
     return archiveFor(path);
   });
+  const portraits=new Set((await readdir(resolve(path,'game/portraits')).catch(()=>[]))
+    .filter(name=>/^\d+\.webp$/.test(name)).map(name=>name.slice(0,-5)));
   const art=JSON.parse(await readFile(resolve(path,'game/art.json'),'utf8').catch(()=>'{}'));
   const localArt=raw=>raw.replace(/(\bsrc=")(https:\/\/[^"\s]+)"/g,(whole,before,url)=>Object.hasOwn(art,url)?before+art[url]+'"':whole);
   const [standard,home]=await Promise.all(['about/index.html','index.html'].map(file=>readFile(resolve(path,file),'utf8').then(prepareTemplate)));
@@ -270,8 +272,8 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
     }
   }):null;
   const firsts=openingCache(rankConfig?.pool);
-  const pluginPage=async(page,lang)=>nativeDisplay(page,lang,await namesFor(lang),
-    catalog?.encounters||builtStages,await calendar(page.region));
+  const pluginPage=async(page,lang,sheets)=>nativeDisplay(page,lang,await namesFor(lang),
+    catalog?.encounters||builtStages,await calendar(page.region),sheets);
   const lowSpace=headroom(rankConfig?.pool,metrics);
   const ranking=rank?api(()=>rank,hops,rankConfig.origin,firsts.clear,pluginPage,policy,metrics,lowSpace):null;
   const admit=pageBudget();
@@ -310,7 +312,7 @@ export async function createSite({theme,port,fixture,hops=0,calendarFile,rankCon
         try{
           const scope=rankScope(url.searchParams);
           const labels=await namesFor(scope.lang);
-          const body=await rankPage(standard,scope,rank?.pool,await calendar(scope.region),labels,(catalog?.rules||references).recipes,catalog?.encounters||builtStages,(await policy()).hidden,(catalog?.rules||references).rotations);
+          const body=await rankPage(standard,scope,rank?.pool,await calendar(scope.region),labels,(catalog?.rules||references).recipes,catalog?.encounters||builtStages,(await policy()).hidden,(catalog?.rules||references).rotations,portraits);
           return html(req,res,body,'private, no-store');
         }catch(error){
           if(error instanceof Refusal)return send(res,400,'请检查排行条件。');

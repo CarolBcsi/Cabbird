@@ -171,13 +171,14 @@ export function api(service,hops,siteOrigin,changed=()=>{},pluginPage=page=>page
       }
       if(!native&&action==='reference')return ok(await app.reference(session,data));
       if(action==='mine'){
-        shape(data,native?['region','code','offset','compact','lang']:['code','offset','overview']);
+        shape(data,native?['region','code','offset','compact','lang','sheets']:['code','offset','overview']);
+        if(data.sheets!==undefined)check(native&&data.sheets===1&&data.lang!==undefined,400,'sheets');
         if(data.lang!==undefined)check(native&&data.compact===true&&
           ['zh-CN','zh-TW','ja-JP','en-US'].includes(data.lang),400,'lang');
         const page=await app.mine({...data,key,session},active);
         if(page.observations?.draws?.some(x=>x.status==='schedule'))metrics.record('unresolved');
         if(page.observations?.draws?.some(x=>x.status==='rarity'))metrics.record('incomplete');
-        return ok(data.lang?await pluginPage(page,data.lang):page);
+        return ok(data.lang?await pluginPage(page,data.lang,data.sheets===1):page);
       }
       check(native,403,'denied');
       if(action==='upload') {

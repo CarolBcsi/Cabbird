@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - services/kibo-daily/**
+      - plugins/SpecialKiboDaily/rank_templates.hpp
       - .github/workflows/kibo-daily.yml
       - '!services/kibo-daily/**/*.md'
 
@@ -31,7 +32,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-          sparse-checkout: services/kibo-daily
+          sparse-checkout: |
+            services/kibo-daily
+            plugins/SpecialKiboDaily
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24.23.0'

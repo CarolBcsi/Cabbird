@@ -1,7 +1,8 @@
+import {plot,privateCurve} from './distribution.mjs';
 import {publicCards,publish,portfolio,benchmarks} from './gallery-view.mjs';
 import {petReview} from './pet-view.mjs';
 import {compareBox,receiveTemplate} from './challenge.mjs';
-import {buildView,portrait} from './build-view.mjs';
+import {buildView} from './build-view.mjs';
 import {dateRange,transition} from './window.mjs';
 import {editionText,position,publicScope,adjusted,label,statLabel,changeText,t,regionText,scopeText,scoreText,pct,media,groups,axes,grades,formName,affixName,jobName} from './catalog.mjs';
 
@@ -9,267 +10,9 @@ import {explanation} from './criteria.mjs';
 import {picker,favorite,highlights} from './shortlist.mjs';
 import {node,action,goals,history,section} from './private-tools.mjs';
 
-function facts(data,row,structured=false) {
-  const {lang,labels}=data,{summary:s,code}=row,tr=v=>t(lang,v),parts=[];
-  const note=(name,value)=>{
-    if(value===undefined||value===null)return;
-    const title=tr(name);
-    parts.push(structured?{key:name.split('|')[0],title,value}:title+' '+value);
-  };
-  const name=id=>labels?.[id]||String(id);
-  const list=(key,ids)=>{if(ids?.length)note(key,ids.map(name).join('、'));};
-  if(s.n&&code[0]==='A'){
-    note('总抽数|總抽數|合計回数',s.n);
-    note('最高稀有度|最高稀有度|最高レア',s.gold);
-    if(s.known||code==='A13')note('目标 UP|目標 UP|ピックアップ',s.up);
-    if(s.item)note('获得|獲得|獲得',name(s.item));
-    if(s.tens)note('十连次数|十連次數|10連回数',s.tens);
-    list('最佳十连所得|最佳十連所得|ベスト10連',s.awards);
-    note('继承抽数|繼承抽數|引継ぎ',s.carry);
-    note('本池首次出金|本池首次出金|初回までの回数',s.first);
-    note('完整间隔|完整間隔|全区間',s.gap);
-    note('完整周期|完整週期|完了した周期',s.cycles);
-    note('未完成周期已抽|未完成週期已抽|進行中の回数',s.remaining);
-    note('卡池数|卡池數|ガチャ数',s.pools);
-    if(s.model)note('社区模型|社群模型|推定モデル',s.model);
-    if(code==='A14')for(const r of s.components||[])note('池|池|ガチャ',name(r.pool)+' · '+r.n+
-      tr(' 抽 · 分位 | 抽 · 分位 | 回 · 分位 ')+pct(lang,r.percentile)+tr(' · 权重 | · 權重 | · 重み ')+pct(lang,r.weight));
-  }
-  if(s.method==='wilson'&&[s.hits,s.trials,s.rate,s.low,s.high].every(Number.isFinite)){
-    note('实际命中|實際命中|実測',s.hits+' / '+s.trials+'  '+pct(lang,s.rate));
-    note('95% 区间|95% 區間|95% 区間',pct(lang,s.low)+' – '+pct(lang,s.high));
-  }
-  if(s.n&&code[0]==='B'){
-    note(code==='B09'?'同种样本|同種樣本|同種サンプル':'本组捕捉|本組捕捉|捕獲数',s.n);
-    if(s.share!==undefined)note('其中占比|其中占比|割合',pct(lang,s.share));
-    if(s.ballots)note('人气投票总数|人氣投票總數|投票総数',s.ballots);
-  }
-  if(s.spread){
-    note('当天单只分位 · 最低 / 中位 / 最高|當天單隻百分位 · 最低 / 中位 / 最高|当日の個体百分位・最低 / 中央 / 最高',
-      [s.spread.base,s.spread.middle,s.spread.peak].map(v=>pct(lang,v)).join(' / '));
-  }
-  if(s.species)note(code==='B17'&&s.spread?'当天分位最高的一只|當天百分位最高的一隻|当日の最高百分位の個体':'奇波|奇波|キボ',name(s.species)+(s.form!==undefined?' · '+formName(lang,s.form):''));
-  if(code==='B09')note('该形态数量|該形態數量|この形態の数',s.amount);
-  if(s.axes) {
-    note('获取时六维|獲得時六維|獲得時の6能力',s.axes.map((g,i)=>tr(axes[i])+' '+grades[g]).join(' · '));
-    if(s.individuals>1&&s.axesReference?.length===6){
-      for(const [i,[below,same,median]] of s.axesReference.entries()){
-        const n=s.individuals;
-        if(!grades[median]||!grades[s.axes[i]]||!(same>0&&below>=0&&same+below<=n))continue;
-        note(axes[i],grades[s.axes[i]]+tr(' · 中位 | · 中位 | ・中央値 ')+grades[median]+
-          tr(' · 同档 | · 同級 | ・同ランク ')+same+' / '+n+
-          tr(' · 分位 | · 百分位 | ・百分位 ')+pct(lang,(below+same/2)/n));
-      }
-    }
-    if(s.full!==undefined)note('满资质|滿資質|最大資質',s.full+' / 6');
-    if(s.preferred?.length)note('核心属性|核心屬性|主要能力',s.preferred.map(i=>tr(axes[i])).join('、'));
-    if(s.rainbow?.length||s.factor>0)note('彩色词条|彩色詞條|虹特性',(s.rainbow?.length?s.rainbow:[s.factor]).map(name).join('、'));
-    list('推荐词条|推薦詞條|おすすめ特性',s.matched);
-    list('同系列未重复加分|同系列不重複加分|同系列のため加点なし',s.overlap);
-    list('负向词条|負向詞條|マイナス特性',s.penalty);
-    list('其他词条|其他詞條|ほかの特性',s.other);
-    if(s.components?.length===3)note('六维、适配、稀有|六維、適配、稀有|資質・相性・希少性',s.components.map(v=>pct(lang,v)).join(' / '));
-    note('同组个体|同組個體|同条件の個体',s.individuals);
-  }
-  if(s.job&&s.grade!==undefined)note('家园岗位资质|家園崗位資質|ホームの適性',jobName(lang,s.job)+' · '+s.grade);
-  list('匹配工种的天赋|符合工種的天賦|作業に合う才能',s.traits);
-  if(s.renewed!==undefined){
-    note('有效分钟|有效分鐘|観測時間（分）',s.minutes);note('击败|擊敗|討伐',s.deaths);note('再刷|再刷|再出現',s.renewed);
-  }
-  if(code[0]==='C'){
-    note(code==='C01'?'同组孵化|同組孵化|同条件の孵化':'孵化数|孵化數|孵化数',s.n);
-    note('原蛋组合|原蛋組合|卵の組み合わせ',s.kinds);
-    if(s.share!==undefined)note(s.method==='published-weights'?'公开权重占比|公開權重占比|公開比率':'样本占比|樣本占比|実測割合',pct(lang,s.share));
-    if(code==='C12'&&Number.isFinite(s.raw)){
-      note('本人构成得分|本人構成得分|自分の構成での評価',scoreText(lang,code,s.raw,row.cohort));
-      note('共同权重得分|共同權重得分|共通の重みでの評価',scoreText(lang,code,s.value,row.cohort));
-      note('同组参与者|同組參與者|同条件の参加者',s.samples);
-    }
-    for(const g of s.groups||[]){
-      const [egg,mask]=g.key.split('/');
-      note('原蛋|原蛋|卵',name(egg)+' · '+affixName(lang,mask)+' × '+g.n+' · '+pct(lang,g.percentile)
-        +(g.referenceN?tr(' · 同组 | · 同組 | · 同条件 ')+g.referenceN+tr(' 枚，权重 | 枚，權重 | 個、重み ')+pct(lang,g.weight):''));
-    }
-  }
-  if(code[0]==='D') {
-    note('产物件数|產物件數|報酬数',s.products??s.n);
-    // "high" on a Wilson result is the confidence bound. Legacy D01
-    // receipts stored the actual rare count in "hits" only.
-    const rare=s.rareCount??(code==='D01'?s.hits:s.method==='wilson'?null:s.high);
-    if(Number.isSafeInteger(rare))note('高稀有件数|高稀有件數|高レア数',rare);
-    if(s.boxes>0&&s.hitBoxes!==undefined)note('命中箱数 / 已开箱数|命中箱數 / 已開箱數|当たり箱 / 開封数',s.hitBoxes+' / '+s.boxes);
-    if(s.productRate!==undefined)note('高稀有件数占比|高稀有件數占比|高レアの個数割合',pct(lang,s.productRate));
-    note('获得种类|獲得種類|種類',s.count);
-    note('当前连续未出高稀有|目前連續未出高稀有|高レア未獲得の継続数',s.tail);
-    note('可比成绩|可比成績|比較できる記録',s.samples);
-    for(const [id,hero] of s.examples||[])note('推荐搭配|推薦搭配|おすすめ',name(id)+' → '+name(hero));
-  }
-  if(s.hero){
-    if(s.skill)note('技能等级 / 图鉴收录等级|技能等級 / 圖鑑收錄等級|スキルLv / 図鑑の記載Lv',name(s.skill)+' '+s.lv+' / '+s.cap);
-    if(s.weapon)note('武器',name(s.weapon[0])+' Lv.'+s.weapon[1]);
-    if(s.soul)note('灵子|靈子|霊子',name(s.soul[0])+' Lv.'+s.soul[1]);
-    if(s.pet)note('奇波|奇波|キボ',name(s.pet));
-    if(s.gear)list('装备|裝備|装備',s.gear.map(r=>r[0]));
-  }
-  return parts;
-}
+import {facts,siteName} from './share-data.mjs';
 
-// Render the very same fields as the explanation below the card. Public
-// works receive only their approved projection. Layout must not fetch data.
-function cardFacts(data,item,body,place) {
-  const tr=s=>t(data.lang,s),s=item.summary;
-  const available=facts(data,item,true).filter(row=>row.key!=='最佳十连所得'||!s.awards?.length);
-  const section=(title,keys,before)=>{
-    const rows=keys?keys.flatMap(key=>available.filter(row=>row.key===key)):available.slice();
-    if(!rows.length)return;
-    const pool=node('section','');
-    const list=node('ul','du-list min-w-0 max-w-full');
-    if(title)pool.append(node('h4','pool-heading miao-subtitle',tr(title)));
-    pool.append(list);
-    for(const row of rows){
-      available.splice(available.indexOf(row),1);
-      const li=node('li','du-list-row min-w-0 max-w-full text-sm');
-      li.append(node('span','du-list-col-grow whitespace-normal min-w-0',row.title),
-        node('strong','du-list-col-wrap whitespace-normal min-w-0 tabular-nums',String(row.value)));
-      list.append(li);
-    }
-    if(before)place.before(pool);else body.append(pool);
-  };
-  if(item.code[0]==='A'){
-    section('本池记录|本池紀錄|ガチャの記録',['获得','总抽数','本池首次出金','最佳十连所得','最高稀有度','目标 UP'],true);
-    section('继承与周期|繼承與週期|引継ぎと区間',['继承抽数','完整间隔','完整周期','未完成周期已抽'],true);
-  }else if(s.species&&(s.axes||s.job)){
-    section(null,['奇波'],true);
-    section('词条与适配|詞條與適配|特性と相性',['推荐词条','负向词条','同系列未重复加分','彩色词条','其他词条']);
-    section('获取时的记录|取得時的紀錄|入手時の記録',['获取时六维','核心属性','满资质','家园岗位资质','匹配工种的天赋']);
-  }else if(s.hero){
-    section('参评配置|參評配置|比較時の構成',['武器','装备','灵子','技能等级 / 图鉴收录等级','奇波']);
-  }else if(item.code[0]==='D'){
-    section('开箱结果|開箱結果|開封結果',['命中箱数 / 已开箱数','产物件数','高稀有件数','高稀有件数占比'],true);
-  }
-  section(null);
-}
-
-// Share the visible placement wording with the offline text export. The
-// latter never reads the DOM, a profile, cohort text or the receipt history.
-function placement(lang,{code,rank,n,tied}){
-  const tr=s=>t(lang,s);
-  if(n===1)return [tr('个人记录|個人紀錄|個人記録'),tr('同组仅自己|同組僅自己|同条件は自分のみ'),
-    tr('只有一份成绩，暂时无法比较。|只有一份成績，暫時無法比較。|記録が1件のため比較できません。')];
-  if(code==='E03'&&tied===n)return [tr('达成记录|達成記錄|達成記録'),
-    tr('暂无属性差异|暫無屬性差異|能力差なし'),n+tr(' 人| 人| 人')];
-  return [(tied>1?tr('并列名次|並列名次|同順位'):tr('名次|名次|順位'))+tr(' / 参与人数| / 參與人數| / 参加人数'),
-    rank+' / '+n,tied>1?tied+tr(' 人同分| 人同分| 人が同点'):''];
-}
-
-const siteName=lang=>t(lang,'蓝源日报|藍源日報|藍源日報');
-
-function saveText({lang,region,settling},item,include){
-  const {code,summary,cohort}=item,tr=s=>t(lang,s);
-  if(![item.n,item.tied,item.rank].every(n=>Number.isSafeInteger(n)&&n>0))throw Error('Invalid placement');
-  const [title,value,note]=placement(lang,item);
-  const lines=[siteName(lang)+' · '+regionText(lang,region)+' · '+tr(groups[code[0]]),
-    label(lang,code),title+'  '+value,note];
-  if(include){
-    const wilson=summary.method==='wilson',score=wilson?summary.rate:summary.value;
-    if(Number.isFinite(score))lines.push(tr('我的成绩 |我的成績 |自分の記録 ')+scoreText(lang,code,score,cohort));
-    if(wilson&&Number.isSafeInteger(summary.hits)&&Number.isSafeInteger(summary.trials)){
-      lines.push(tr('实际命中 |實際命中 |実測 ')+summary.hits+' / '+summary.trials);
-      if(Number.isFinite(summary.low))lines.push(tr('排名取区间下限 |排名取區間下限 |区間の下限 ')+pct(lang,summary.low));
-    }
-  }
-  if(settling)lines.push(tr('其余分组计算中|其餘分組計算中|ほかの条件は集計中'));
-  lines.push(tr('仅含同服自愿参与的样本。|僅含同服自願參與的樣本。|同じサーバーで参加を希望した人の記録のみです。'));
-  downloadFile('AzurPromilia.txt',new Blob(['\uFEFF',lines.filter(Boolean).join('\r\n')],{type:'text/plain;charset=utf-8'}));
-}
-
-function card(data,item,include) {
-  const {lang,region}=data,{code,cohort,n,tied,summary}=item,tr=s=>t(lang,s);
-  // The public and private versions share miao's wish-report.html slots.
-  // Build only the selected projection. A hidden value never enters an image
-  // source, the accessible text or the disconnected HTML download.
-  const wrap=node('article','miao-report not-prose min-w-0 wrap-anywhere');
-  if(data.published)wrap.dataset.publishedCard='';
-  else wrap.dataset.privateCard='';
-  const header=node('header',''),top=node('div','heading');
-  const lead=node('div','min-w-0');
-  const title=node('h3','miao-title',label(lang,code));
-  lead.append(title,node('div','account',regionText(lang,region)+' · '+tr(groups[code[0]])));
-  if(!data.batchRef&&(include||data.published))lead.append(node('div','notes',tr('更新 |更新 |更新 ')+data.asOf.slice(0,10)));
-  const cover=node('div','sc-weapon');
-  const model=include&&(summary.hero||summary.species||summary.item||summary.awards?.[0]);
-  const art=node('img','no-lightbox sc-weapon-icon');
-  art.alt='';art.loading='eager';art.decoding='async';
-  if(model)art.src=portrait(model);
-  else art.src='/game/ui-'+{A:'tex_mainui_icon_herolist',B:'tex_pet_icon_dna',C:'tex_icon_petegg_feng03',D:'tex_mainui_icon_soulessence',E:'tex_icon_equipment_item_weapon_4_1'}[code[0]]+'.webp';
-  art.onerror=()=>{art.remove();cover.hidden=true;};
-  cover.append(art);
-  top.append(lead,cover);
-  const sub=node('p','notes',include?scopeText(data,code,cohort):
-    tr('已隐藏比较条件与成绩明细|已隱藏比較條件與成績明細|条件と成績の詳細は非表示です'));
-  const metrics=node('div','metrics');
-  const metric=(key,value)=>{
-    const cell=node('div','metric');
-    cell.append(node('b','',String(value)),node('span','',key));
-    metrics.append(cell);
-  };
-  const compare=code==='E03'&&tied===n;
-  const [heading,placeValue,note]=placement(lang,item);
-  metric(heading,placeValue);
-  if(include){
-    const value=summary.method==='wilson'?summary.rate:summary.value;
-    metric(tr(data.published?'公开成绩|公開成績|公開記録':'我的成绩|我的成績|自分の記録'),scoreText(lang,code,value,cohort));
-  }
-  const backdrop=node('img','sc-bg-img no-lightbox');
-  backdrop.src=code[0]==='E'?(include&&summary.hero?portrait(summary.hero):'/game/city.webp'):media[code[0]];backdrop.alt='';backdrop.decoding='async';
-  backdrop.onerror=()=>backdrop.remove();
-  header.append(backdrop,top,metrics,sub);
-  if(note)header.append(node('p','notes',note));
-  const body=node('div','pool-main single'),group=node('div','column');
-  body.append(group);
-  if(include&&Array.isArray(summary.awards)&&summary.awards.length){
-    const pool=node('section',''),row=node('div','award-grid');
-    pool.append(node('h4','pool-heading miao-subtitle',tr('最佳十连所得|最佳十連所得|ベスト10連')),row);
-    for(const id of summary.awards){
-      const cell=node('figure',''),face=node('div','portrait'),img=node('img','no-lightbox');
-      img.alt='';img.src=portrait(id);img.decoding='async';img.onerror=()=>face.remove();
-      face.append(img);cell.append(face,node('figcaption','',data.labels?.[id]||'#'+id));row.append(cell);
-    }
-    group.append(pool);
-  }
-  if(data.published)body.append(node('p','text-sm',tr('玩家公开作品 · 发布时成绩|玩家公開作品 · 發佈時成績|公開作品 · 公開時の記録')));
-  const relative=position(item);
-  if(include&&relative&&!compare){
-    body.append(node('p','text-sm',tr('超过 |超過 |下位 ')+relative.below+
-      tr(' 人 · 同分折半后的分位 | 人 · 同分折半後的分位 | 人 · 同点を半分含む百分位 ')+pct(lang,relative.mid)));
-  }
-  if(include&&summary.target&&summary.preset){
-    body.append(node('p','text-sm',tr('赛前目标 · |賽前目標 · |事前目標 · ')+(data.labels?.[summary.target]||'#'+summary.target)));
-  }else if(include&&n>1&&data.comparable>0){
-    body.append(node('p','text-sm',tr('从本页 |從本頁 |このページの ')+data.comparable+tr(' 项可比成绩中选出| 項可比成績中選出| 件の比較可能な記録から選択')));
-  }
-  if(include){
-    const value=summary.method==='wilson'?summary.rate:summary.value;
-    if(summary.method==='wilson')body.append(node('p','text-sm',tr('排名取区间下限 |排名取區間下限 |区間の下限 ')+pct(lang,summary.low)));
-    if(item.median!=null&&item.high!=null){
-      body.append(node('p','text-sm',tr('同组中位 |同組中位 |同条件の中央値 ')+scoreText(lang,code,item.median,cohort)
-          +tr(' · 最高 | · 最高 | · 最高 ')+scoreText(lang,code,item.high,cohort)));
-      if(summary.stat)body.append(node('p','text-sm',statLabel(lang,summary.stat)+tr(' 与中位差 | 與中位差 | 中央値との差 ')+
-        changeText(lang,summary.stat,value-item.median)));
-    }
-    cardFacts(data,item,body,group);
-  }
-  if(include&&summary.reference){
-    const version=node('p','text-sm',tr('资料版本 · |資料版本 · |参照データ · '));
-    version.append(node('code','whitespace-normal break-all',summary.reference));
-    body.append(version);
-  }
-  body.append(node('div','du-divider my-1',siteName(lang)),
-    node('p','text-sm',tr('同服自愿参与 · 规则 |同服自願參與 · 規則 |参加者の集計 · ルール ')+data.rule));
-  if(include&&data.batchRef)body.append(node('p','text-sm tabular-nums',editionText(lang,data)));
-  wrap.append(header,body);
-  return wrap;
-}
+import {card,rendered,sheetSelector} from './share-canvas.mjs';
 
 function downloadFile(name,content){
   const a=node('a');a.download=name;
@@ -281,31 +24,39 @@ function downloadFile(name,content){
 }
 
 async function saveVisual(element,library,ext,ok,lang,beforeDownload) {
-  await library('html-to-image.js');
-  await Promise.allSettled([...element.querySelectorAll('img')].map(el=>el.decode()));
-  await document.fonts.ready;
-  if(!ok())return;
-  // Measure the selected card at export width, independent of the sidebar,
-  // mobile viewport or page zoom. Use the same local fonts for measurement
-  // and rasterization. A web font is not available inside the detached image.
-  const frame=document.createElement('div');
-  frame.inert=true;frame.setAttribute('aria-hidden','true');
-  Object.assign(frame.style,{position:'fixed',left:'-100000px',top:'0',width:element.matches('[data-build-card]')?'1080px':'540px',pointerEvents:'none'});
-  const copy=element.cloneNode(true);
-  for(const it of [copy,...copy.querySelectorAll('*')]){
-    it.removeAttribute('id');it.style.fontFamily='system-ui, sans-serif';
-    it.style.animation='none';it.style.transition='none';
-    if(it.tagName==='IMG')it.loading='eager';
-  }
-  Object.assign(copy.style,{width:'100%',maxWidth:'none'});
-  frame.append(copy);element.parentNode.append(frame);
-  let result;
-  try{
-    await Promise.all([...copy.querySelectorAll('img')].map(img=>img.decode().catch(()=>{img.hidden=true;})));
+  let result,caption;
+  const ready=await rendered(element,ext);
+  if(ready){
     if(!ok())return;
-    result=await window.htmlToImage.toPng(copy,{pixelRatio:2,
-      backgroundColor:getComputedStyle(element).backgroundColor,skipFonts:true});
-  }finally{frame.remove();}
+    if(ext==='txt')return downloadFile('AzurPromilia.txt',new Blob(['\uFEFF',ready.text],{type:'text/plain;charset=utf-8'}));
+    result=ready.png;caption=ready.text;
+  }else{
+    await library('html-to-image.js');
+    await Promise.allSettled([...element.querySelectorAll('img')].map(el=>el.decode()));
+    await document.fonts.ready;
+    if(!ok())return;
+    // Measure the selected card at export width, independent of the sidebar,
+    // mobile viewport or page zoom. Use the same local fonts for measurement
+    // and rasterization. A web font is not available inside the detached image.
+    const frame=document.createElement('div');
+    frame.inert=true;frame.setAttribute('aria-hidden','true');
+    Object.assign(frame.style,{position:'fixed',left:'-100000px',top:'0',width:element.matches('[data-build-card]')?'1080px':'540px',pointerEvents:'none'});
+    const copy=element.cloneNode(true);
+    for(const it of [copy,...copy.querySelectorAll('*')]){
+      it.removeAttribute('id');it.style.fontFamily='system-ui, sans-serif';
+      it.style.animation='none';it.style.transition='none';
+      if(it.tagName==='IMG')it.loading='eager';
+    }
+    Object.assign(copy.style,{width:'100%',maxWidth:'none'});
+    frame.append(copy);element.parentNode.append(frame);
+
+    try{
+      await Promise.all([...copy.querySelectorAll('img')].map(img=>img.decode().catch(()=>{img.hidden=true;})));
+      if(!ok())return;
+      result=await window.htmlToImage.toPng(copy,{pixelRatio:2,
+        backgroundColor:getComputedStyle(element).backgroundColor,skipFonts:true});
+    }finally{frame.remove();}
+  }
   if(!ok()||!result.startsWith('data:image/png;base64,'))return;
   if(beforeDownload){await beforeDownload();if(!ok())return;}
   const filename='AzurPromilia-'+new Date().toISOString().slice(0,10)+'.'+ext;
@@ -319,7 +70,7 @@ async function saveVisual(element,library,ext,ok,lang,beforeDownload) {
     csp.content="default-src 'none'; img-src data:; base-uri 'none'; form-action 'none'";
     const size=doc.createElement('meta');size.name='viewport';size.content='width=device-width, initial-scale=1';
     doc.head.prepend(charset,csp,size);
-    const img=doc.createElement('img');img.src=result;img.alt=element.innerText;
+    const img=doc.createElement('img');img.src=result;img.alt=caption||element.innerText;
     img.setAttribute('width','100%');
     doc.body.append(img);
     result=new Blob(['<!doctype html>',doc.documentElement.outerHTML],{type:'text/html;charset=utf-8'});
@@ -436,6 +187,9 @@ function windowOptions(mount,item,{lang,rule},fetchRange){
 export function personal(root,signal,library) {
   if(signal.aborted)return;
   const data=JSON.parse(root.dataset.rank),{lang}=data,tr=s=>t(lang,s);
+  const publicChart=root.querySelector('[data-curve]');
+  if(publicChart)plot(publicChart,JSON.parse(publicChart.dataset.curve),lang,library,signal);
+  let previewScope;
   const take=key=>root.querySelector('[data-'+key+']');
   const form=take('proof'),input=form.querySelector('input'),enabled=take('signed'),notice=take('rank-status');
   const host=take('personal'),choice=take('choice'),sheet=take('sheet'),hint=root.querySelector('#private-hint');
@@ -449,7 +203,7 @@ export function personal(root,signal,library) {
   let previous=new Map(),bound='';
   const itemKey=row=>[row.code,row.cohort].join(':');
   let receive=receiveTemplate(root,data);
-  const hide=()=>{receive?.(null);host.hidden=true;take('receipts').replaceChildren();take('panels').replaceChildren();choice.replaceChildren();sheet.replaceChildren();take('targets').replaceChildren();take('observations').replaceChildren();current=null;};
+  const hide=()=>{previewScope?.abort();receive?.(null);host.hidden=true;take('receipts').replaceChildren();take('panels').replaceChildren();choice.replaceChildren();sheet.replaceChildren();take('targets').replaceChildren();take('observations').replaceChildren();current=null;};
   const controls=busy=>{
     for(const el of [...form.elements,...enabled.querySelectorAll('button'),...waiting.querySelectorAll('button')])el.disabled=busy;
     host.setAttribute('aria-busy',String(busy));
@@ -525,7 +279,16 @@ export function personal(root,signal,library) {
   };
   const show=index=>{
     const item=current.items[index];
+    previewScope?.abort();
+    previewScope=new AbortController();
     sheet.replaceChildren();
+    const curve=privateCurve(item);
+    if(curve){
+      const hall=node('div','hall not-prose');
+      hall.dataset.family=item.code[0];
+      sheet.append(hall);
+      plot(hall,curve,lang,library,previewScope.signal);
+    }
     const nav=node('div','flex flex-wrap items-end gap-2 w-full min-w-0');
     const field=node('label','du-fieldset min-w-0 grow basis-60');
     field.append(node('span','du-fieldset-legend',tr('选择成绩|選擇成績|記録を選択')));
@@ -548,22 +311,24 @@ export function personal(root,signal,library) {
     const describe=node('label','label flex items-center gap-2');describe.append(check,tr('显示成绩明细|顯示成績明細|詳細を表示'));
     const preview=node('div','flex justify-center');
     const alert=node('p','text-sm');alert.setAttribute('role','status');
-    const paint=()=>{preview.replaceChildren(card(data,item,check.checked));alert.textContent='';};
-    check.onchange=paint;paint();
-    opts.append(describe);
+    const paint=mode=>{
+      preview.replaceChildren(card(data,item,check.checked,mode,current.items,index));alert.textContent='';
+    };
+    const style=sheetSelector(lang,current.items,index,check,paint);
+    style.append(describe);paint('B2');
     for(const ext of ['png','html','txt'])opts.append(action(ext==='txt'?
       tr('保存文字版|儲存文字版|テキストを保存'):tr('保存 |儲存 |保存 ')+ext.toUpperCase(),async()=>{
       const el=preview.firstElementChild;
       const live=()=>!signal.aborted&&el.isConnected&&Date.now()<expiry;
       if(!live())return reset(expired);
-      for(const el of opts.querySelectorAll('button,input'))el.disabled=true;
+      const controls=[...opts.querySelectorAll('button'),style.querySelector('select'),check,list];
+      for(const control of controls)control.disabled=true;
       try{
         await permit(view,live,request.signal);
-        if(ext==='txt')saveText(data,item,check.checked);
-        else await saveVisual(el,library,ext,live,lang);
+        await saveVisual(el,library,ext,live,lang);
         if(live())alert.textContent=tr('已生成文件。|已產生檔案。|生成しました。');
       }catch{if(live())alert.textContent=tr('导出失败，请重试。|匯出失敗，請重試。|保存できませんでした。');}
-      finally{for(const el of opts.querySelectorAll('button,input'))el.disabled=false;}
+      finally{for(const control of controls)control.disabled=false;}
     }));
     const view=current,epoch=version;
     const liveEdition=root.querySelector('[data-edition]')?.dataset.edition;
@@ -575,7 +340,7 @@ export function personal(root,signal,library) {
       try{return await send('reference',{...payload,form:view.form},request.signal);}
       catch(e){if(epoch===version&&e.message===expired)reset(expired);throw e;}
     });
-    sheet.append(preview,opts,alert);
+    sheet.append(style,preview,opts,alert);
     benchmarks(sheet,item,data,manage(view));
     publish(sheet,item,data,view.publish,manage(view),renderPublic,()=>{
       refreshPublic();refreshPortfolio();
@@ -625,7 +390,7 @@ export function personal(root,signal,library) {
       if(!data.labels)data.labels=await fetch('/game/names-'+lang+'.json',{signal:abort}).then(r=>r.ok?r.json():{}).catch(()=>({}));
       const start=Date.now();
       const view=await send('mine',{offset:page,overview:true},abort);
-      if(!data.encounters && (view.panels?.saved?.some(p=>p.snapshot.battle)||view.items.some(r=>r.code==='E10'))){
+      if(!data.encounters && view.items.some(r=>r.code==='E06'||r.code==='E08')){
         // One shared dictionary; no lookup discloses the encounter selected.
         data.encounters=await fetch('/game/encounters.json',{signal:abort,credentials:'omit'})
           .then(r=>r.ok?r.json():null).catch(()=>null);
@@ -695,9 +460,6 @@ export function personal(root,signal,library) {
           const detail=await send('insights',{form:view.form},abort);
           if(view!==current||epoch!==version||Date.now()>=expiry)return;
           if(detail.region!==view.region||detail.rule!==view.rule)throw Error(expired);
-          if(detail.panels?.saved?.some(p=>p.snapshot.battle)&&!data.encounters)
-            data.encounters=await fetch('/game/encounters.json',{signal:abort,credentials:'omit'})
-              .then(r=>r.ok?r.json():null).catch(()=>null);
           if(view!==current||epoch!==version||Date.now()>=expiry)return;
           Object.assign(view,{observations:detail.observations,panels:detail.panels,coverage:detail.coverage});
           receipts(accepted,view,lang);

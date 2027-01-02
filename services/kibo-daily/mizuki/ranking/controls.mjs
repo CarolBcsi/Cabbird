@@ -7,7 +7,7 @@ import {check} from './receipts.mjs';
 const groups={
   affinity:['B12','B14','B15','B16','C08','C09','C10','D07'],
   simulation:['A10','A13','A14','E06','E08'],
-  panels:['E01','E02','E03','E06','E07','E08','E10','E11']
+  panels:['E01','E02','E03','E06','E07','E08','E11']
 };
 const known=new Set(['private','works','write','history','affinity','simulation','panels','catalog','cold']);
 const source=/^source:(CN|JP|cnRoster|jpRoster|cnIndex|jpPosts|cnEvents|jpEvents|twTools|krTools|curve|post-\d{10,20})$/;

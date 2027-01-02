@@ -17,7 +17,7 @@ const width={
   B10:1,B11:1,B12:2,B13:3,B14:3,B15:3,B16:3,B17:2,B18:2,B19:3,B20:4,
   C01:3,C02:4,C03:4,C04:4,C05:3,C06:3,C07:5,C08:5,C09:5,C10:3,C11:2,C12:2,
   D01:2,D02:3,D03:2,D04:4,D05:3,D06:3,D07:3,D10:3,
-  E01:7,E02:8,E03:7,E10:8,E11:7
+  E01:7,E02:8,E03:7,E07:7,E11:7
 };
 const basic=(code,scope)=>publicScope(code,scope).split('/').slice(0,width[code]||0).join('/');
 const limited=restricted;
@@ -52,15 +52,7 @@ export function parseTemplate(hash) {
 
 function describe(data,tpl){
   const {lang}=data,tr=s=>t(lang,s),{region,code,scope,rule,score}=tpl;
-  const bits=scope.split('/');
-  let text;
-  if(code==='E10'){
-    const [hero,patch,lv,rank,star,grade,stage,difficulty]=bits;
-    const row=data.encounters?.stage?.[stage];
-    text=[(data.labels?.[hero]||'#'+hero)+' Lv.'+lv,'v'+patch,
-      tr('突破 |突破 |突破 ')+rank,star+'★',tr('阶段 |階段 |段階 ')+grade,
-      row?.[lang==='ja-JP'?2:lang==='zh-TW'?1:0]||'#'+stage,tr('难度 |難度 |難易度 ')+difficulty].join(' · ');
-  }else text=scopeText(data,code,scope);
+  const text=scopeText(data,code,scope);
   const out=[regionText(lang,region),label(lang,code),text,tr('规则 |規則 |ルール ')+rule];
   if(score!==undefined)out.push(tr('分享者标注 |分享者標註 |共有者の入力 ')+scoreText(lang,code,score,scope));
   return out.join(' · ');
@@ -90,8 +82,8 @@ export function compareTerms(left,right,lang) {
     A:['卡池类型|卡池類型|ガチャ種別','卡池|卡池|ガチャ','池期|池期|開催期間',
       left.code==='A09'?'十连次数|十連次數|10連の回数':'继承抽数|繼承抽數|引継ぎ回数','目标|目標|対象'],
     E:['角色|角色|キャラ','版本|版本|バージョン','等级|等級|レベル','突破','星级|星級|星数','阶段|階段|段階',
-       left.code==='E10'?'副本|副本|ステージ':left.code==='E02'?'技能|技能|スキル':'属性|屬性|能力',
-       left.code==='E10'?'难度|難度|難易度':'技能上限|技能上限|上限'],
+       left.code==='E02'?'技能|技能|スキル':'属性|屬性|能力',
+       '技能上限|技能上限|上限'],
     D:['日期|日期|日付','箱型|箱型|箱の種類',left.code==='D02'?'目标|目標|対象':'数量|數量|個数','批次|批次|回数']
   };
   const keys=titles[left.code[0]]||[];

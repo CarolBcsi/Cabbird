@@ -20,18 +20,38 @@ const evidence=`
     jsonb_build_object('awards',min(summary->>'awards')::jsonb)
     ELSE NULL END AS evidence`;
 
+// Only for a selected public cohort. Total attempts belong to the tied
+// group, not to an arbitrary representative. Never expose a list of owners,
+// gear, a pull history, a capture sequence, or an individual timestamp.
+const countsFor=code=>{
+  if(['A01','A02','A03','A04','A05','A06','A09','A10','A11'].includes(code))return `
+    CASE WHEN count(*)=count(summary->>'n') AND count(*)=count(summary->>'gold') THEN
+      jsonb_strip_nulls(jsonb_build_object(
+        'pulls',sum((summary->>'n')::bigint),
+        'gold',sum((summary->>'gold')::bigint),
+        'up',CASE WHEN count(*)=count(summary->>'known') AND
+                       bool_and(summary->>'known'=summary->>'gold') AND count(*)=count(summary->>'up')
+                  THEN sum((summary->>'up')::bigint) END)) END`;
+  if(code==='B01')return `
+    CASE WHEN bool_and(coalesce(jsonb_array_length(summary->'counts'),0)=6) THEN
+      jsonb_build_object('forms',jsonb_build_array(
+        ${[1,2,3,4,5].map(i=>"sum((summary->'counts'->>"+i+")::bigint)").join(',')})) END`;
+  return 'NULL::jsonb';
+};
+
+
 // An exact E03/E11 key contains multiple equipment, companion and skill
 // fields. It is an owner-only comparison, never a public filter or URL.
 // The public part ends after the development stage and measured attribute.
 // Small character groups keep their count, without a reconstructible stat.
-import {groupDepth,restricted,publicScope} from './catalog.mjs';
+import {codes,groupDepth,restricted,publicScope} from './catalog.mjs';
 export {publicScope};
 import {limited} from './criteria.mjs';
 // Generate SQL only from fixed schema constants in the same module that
 // creates public links. Aggregates never receive a user-supplied SQL key.
 const prefix=depth=>`array_to_string((string_to_array(cohort,'/'))[1:${depth}],'/')`;
 const dimension='CASE code '+Object.entries(groupDepth).map(([code,depth])=>{
-  const scope=code==='E10'?`concat_ws('/',${prefix(depth)},nullif(split_part(cohort,'/',11),''))`:prefix(depth);
+  const scope=prefix(depth);
   return `WHEN '${code}' THEN ${scope}`;
 }).join(' ')+' ELSE cohort END';
 
@@ -44,7 +64,7 @@ export async function standings(pool,scope,hidden=[]){
   });
 }
 async function groups(pool,{region,code='',cohort='',group='',offset=0,...filters},hidden) {
-  check(validRegion(region)&&(!group||/^[A-E]$/.test(group)&&(!code||code.startsWith(group)))&&(!code||/^[A-E][0-9]{2}$/.test(code))&&
+  check(validRegion(region)&&(!group||/^[A-E]$/.test(group)&&(!code||code.startsWith(group)))&&(!code||codes.includes(code))&&
     (!cohort||(code&&cohort.length<=180&&/^[0-9a-z./-]+$/.test(cohort)))&&integer(offset,0,20000),400);
   if(cohort) {
     cohort=publicScope(code,cohort);
@@ -53,22 +73,28 @@ async function groups(pool,{region,code='',cohort='',group='',offset=0,...filter
       if(offset===0){
         const {rows:[{n}]}=await pool.query(
           'SELECT count(distinct owner)::int AS n FROM kibo_rank.visible WHERE region=$1 AND rule=$2 AND code=$3 AND '+
-          (code==='E10'&&cohort.split('/').length===groupDepth.E10?prefix(groupDepth.E10):dimension)+'=$4',[region,revision,code,cohort]);
+          dimension+'=$4',[region,revision,code,cohort]);
         if(n)response.items.push({n,limited:true});
       }
       return response;
     }
     const {rows}=await pool.query(
-      'WITH scores AS (SELECT score,count(*)::int AS tied,'+evidence+' FROM kibo_rank.visible '+
+      'WITH scores AS (SELECT score,count(*)::int AS tied,'+evidence+','+countsFor(code)+' AS totals FROM '+
+      (code==='B01'?'kibo_rank.results ':'kibo_rank.visible ')+
       'WHERE region=$1 AND rule=$2 AND code=$3 AND cohort=$4 GROUP BY code,score) '+
-      'SELECT abs(score)::float8 AS value,tied,evidence, sum(tied) OVER()::int AS n,'+
+      'SELECT abs(score)::float8 AS value,tied,evidence,totals, sum(tied) OVER()::int AS n,'+
       '(1 + coalesce(sum(tied) OVER (ORDER BY score DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0))::int AS rank '+
       'FROM scores ORDER BY score DESC LIMIT 41 OFFSET $5',[region,revision,code,cohort,offset]);
     if(rows.length&&limited(code,rows[0].n)){
       if(offset===0)response.items.push({n:rows[0].n,limited:true});
       return response;
     }
-    return {...response,items:rows.slice(0,40),more:rows.length>40};
+    return {...response,items:rows.slice(0,40).map(({totals,...r})=>{
+      if(!totals||r.n<3)return r;
+      if(totals.forms&&totals.forms.reduce((a,b)=>a+b,0)!==r.value*r.tied)return r;
+      if(totals.pulls!==undefined&&(!(totals.pulls>0)||totals.gold>totals.pulls||totals.up>totals.gold))return r;
+      return {...r,totals};
+    }),more:rows.length>40};
   }
   // Compute totals first. Only inspect the leading score for the current
   // 41 groups rather than reading every participant's details for a page.

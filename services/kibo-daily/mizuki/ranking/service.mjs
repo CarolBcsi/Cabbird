@@ -1,3 +1,5 @@
+import {addCardDetails} from './card-details.mjs';
+import {codes} from './catalog.mjs';
 import {randomBytes,randomInt} from 'node:crypto';
 import {devices,disconnect,identity,ownerLock,principal,retired,secret} from './devices.mjs';
 import {check,hash,inspect,verify,shape,integer} from './receipts.mjs';
@@ -27,6 +29,12 @@ const budgetCounts=`
     count(*) FILTER (WHERE ${equalBudget})::int AS budget_n,
     count(*) FILTER (WHERE ${equalBudget} AND allr.score>p.score)::int AS budget_ahead,
     count(*) FILTER (WHERE ${equalBudget} AND allr.score=p.score)::int AS budget_tied, `;
+
+// One bounded, discrete sample of the existing same-cohort values. Browser
+// only: never add requests or bytes to the compact in-game polling path.
+const quantiles=Array.from({length:21},(_,i)=>i/20).join(',');
+const distribution='percentile_disc(ARRAY['+quantiles+']::float8[]) '+
+    'WITHIN GROUP (ORDER BY allr.score::float8 DESC) AS quantiles, ';
 
 export const proofSeconds=600;
 export const sessionSeconds=1800;
@@ -408,12 +416,12 @@ export class Rankings {
         ...(panels.saved.length&&!policy?.off('panels')?{panels}:{})};
     });
   }
-  async mine({key,region,session,code='',offset=0,compact=false,overview=false},policy) {
+  async mine({key,region,session,code='',offset=0,compact=false,overview=false,sheets=0},policy) {
     check(typeof overview==='boolean'&&(!overview||!key));
     const hidden=policy?.hidden||[];
     check(typeof compact==='boolean'&&(!compact||!!key));
     const page=compact?24:80;
-    check(integer(offset,0,20000)&&typeof code==='string'&&(!code||/^[A-E]\d\d$/.test(code)));
+    check(integer(offset,0,20000)&&typeof code==='string'&&(!code||codes.includes(code)));
     return readFor(this.pool,{key,region,session},async(db,{owner,seconds,choices,publish})=>{
       const {rows:[profile]}=await db.query(
         'SELECT region,transaction_timestamp() AS asof,'+
@@ -432,7 +440,7 @@ export class Rankings {
         "SELECT p.code,p.cohort,p.summary,p.rule,count(*)::int AS n,"+
         "(count(*) FILTER (WHERE allr.score>p.score))::int AS ahead,"+
         "(count(*) FILTER (WHERE allr.score=p.score))::int AS tied,"+
-        budgetCounts+
+        budgetCounts+(!key&&!compact?distribution:'')+
         "percentile_cont(.5) WITHIN GROUP (ORDER BY allr.score::float8) AS median, "+
         "abs(min(allr.score::float8) FILTER (WHERE allr.score>p.score)) AS above, "+
         "abs(max(allr.score::float8) FILTER (WHERE allr.score<p.score)) AS below, "+
@@ -441,12 +449,14 @@ export class Rankings {
         "GROUP BY p.code,p.cohort,p.summary,p.rule ORDER BY p.code,p.cohort DESC",
         [area,owner,revision,code,offset,page+1,hidden]);
       const result={v:3,region:area,seconds,asOf:profile.asof.toISOString(),rule:revision,
-        items:rows.slice(0,page).map(({median,high,above,below,budget_n,budget_ahead,budget_tied,
+        items:rows.slice(0,page).map(({median,high,above,below,quantiles,budget_n,budget_ahead,budget_tied,
           summary:{intervals,...summary},...r})=>({...r,summary,rank:r.ahead+1,
           ...(budget_n>0?{budget:{n:budget_n,rank:budget_ahead+1,tied:budget_tied}}:{}),
           ...(high!==null&&r.n>=3&&!limited(r.code,r.n)?{median,high}:{}),
           ...(r.n>=3&&!limited(r.code,r.n)?
-             {benchmark:{median:Math.abs(median),above,below}}:{})})),more:rows.length>page};
+             {benchmark:{median:Math.abs(median),above,below},
+               ...(quantiles?{distribution:quantiles.map(Math.abs)}:{})}:{})})),more:rows.length>page};
+      if(!compact||sheets===1)await addCardDetails(db,owner,area,revision,result.items,hidden);
       Object.assign(result,await edition(db,area,revision));
       if(hidden.length)result.paused=hidden;
       if(!key)Object.assign(result,{form:binding(session),choices,publish});

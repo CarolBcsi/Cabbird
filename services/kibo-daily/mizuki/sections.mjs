@@ -341,8 +341,8 @@ function portraits($,body,book){
 
 function program($,body){
   const art={
-    A:['Sparkles','/game/portraits/104001.webp'],B:['PawPrint','/icons/500020.webp'],
-    C:['Egg','/icons/500573.webp'],D:['Layers','/game/portraits/10014.webp'],
+    A:['Sparkles','/game/portraits/104001.webp'],B:['PawPrint','/game/portraits/500020.webp'],
+    C:['Egg','/game/portraits/500573.webp'],D:['Layers','/game/portraits/10014.webp'],
     E:['UserRound','/game/portraits/101010.webp']
   };
   body.find('[data-program]>details').each((_,el)=>{

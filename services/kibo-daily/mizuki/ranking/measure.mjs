@@ -1,6 +1,6 @@
 import {check,integer} from './receipts.mjs';
 
-export const revision='2027.01.01-4';
+export const revision='2027.01.02-1';
 export function proportion(hits,trials) {
   check(integer(trials,1,1e9)&&integer(hits,0,trials));
   const z=1.959963984540054,p=hits/trials,s=1+z*z/trials;

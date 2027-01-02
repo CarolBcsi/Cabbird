@@ -13,7 +13,7 @@ import {
   PawPrint,Egg,Layers,Trophy,BookOpen,Newspaper,ShieldAlert,MapPinned,CalendarDays,
   Sparkles,SlidersHorizontal,Tags,Library,ClipboardList,ShoppingBag,Users,Orbit,
   ChevronRight,ArrowUpRight,Star,ScrollText,Swords,Target,Coins,Heart,Boxes,
-  Award,Route,Clock,Images,UserRound,AudioLines,Medal,ChartLine,Map,Compass,
+  Crown,Gem,Award,Route,Clock,Images,UserRound,AudioLines,Medal,ChartLine,Map,Compass,
   Dices,Globe,Languages,CalendarRange,Search,FlaskConical,Eye,Info,Send,
   ListFilter,ChartNoAxesCombined,LayoutGrid,Table2,BookMarked,Sun,Moon,
   Binoculars,Settings2,Gift,CalendarClock,MousePointerClick,PanelTop,Inbox
@@ -23,7 +23,7 @@ const icons={
   PawPrint,Egg,Layers,Trophy,BookOpen,Newspaper,ShieldAlert,MapPinned,CalendarDays,
   Sparkles,SlidersHorizontal,Tags,Library,ClipboardList,ShoppingBag,Users,Orbit,
   ChevronRight,ArrowUpRight,Star,ScrollText,Swords,Target,Coins,Heart,Boxes,
-  Award,Route,Clock,Images,UserRound,AudioLines,Medal,ChartLine,Map,Compass,
+  Crown,Gem,Award,Route,Clock,Images,UserRound,AudioLines,Medal,ChartLine,Map,Compass,
   Dices,Globe,Languages,CalendarRange,Search,FlaskConical,Eye,Info,Send,
   ListFilter,ChartNoAxesCombined,LayoutGrid,Table2,BookMarked,Sun,Moon,
   Binoculars,Settings2,Gift,CalendarClock,MousePointerClick,PanelTop,Inbox

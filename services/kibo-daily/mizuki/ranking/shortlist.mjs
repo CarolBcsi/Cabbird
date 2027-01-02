@@ -78,7 +78,8 @@ export function picker(root,{lang,region},signal){
      el.hidden=!visible.has(el);el.classList.toggle('hidden',el.hidden);
      el.open=active()?visible.has(el):open;
      const count=el.querySelectorAll('a[data-comparison]:not([hidden]),a[data-explanation]:not([hidden])').length;
-     title.textContent=active()?caption.split(' · ')[0]+' · '+count+tr(' 项匹配| 項符合| 件該当'):caption;
+     const [name,description]=caption.split(' · ');
+     title.replaceChildren(name,node('small','',active()?count+tr(' 项匹配| 項符合| 件該当'):description));
      for(const row of el.querySelectorAll('[data-kind]'))row.hidden=!row.querySelector('a[data-explanation]:not([hidden])');
    }
    status.textContent=!active()?'':total?total+tr(' 项| 項| 件'):tab==='saved'?
@@ -97,7 +98,13 @@ export function picker(root,{lang,region},signal){
    keywords.value=categories.value='';categories.onchange();keywords.focus();
  },button));
  box.append(form,status,top);nav.prepend(box);
- const sync=()=>{categories.value=prefs.filter;filter();};sync();
+ const sync=()=>{
+   // A bookmarked link can open a single family. A saved filter from a
+   // different family must not make every board in the target disappear.
+   const hits=entries.some(({id})=>prefs.filter==='saved'?prefs.saved.has(id):String(facet(id))===prefs.filter);
+   categories.value=hits?prefs.filter:'';
+   filter();
+ };sync();
  return async(binding='',until)=>{
    const epoch=++seq;
    if(!binding){prefs=guest();keywords.value='';sync();return;}
@@ -120,6 +127,7 @@ export function favorite(root,{lang,region},signal){
  let prefs=guest(),seq=0;
  const btn=action('',()=>{
    if(prefs.saved.has(id))prefs.saved.delete(id);else prefs.saved.add(id);
+   if(!prefs.saved.size&&prefs.filter==='saved')prefs.filter='';
    prefs.write();sync();
  },button+' me-2');
  btn.dataset.bookmark=id;

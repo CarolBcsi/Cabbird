@@ -71,7 +71,7 @@ const names={
  '治疗与受治疗加成|治療與受治療加成|与回復・被回復補正',
  '每秒破韧试算|每秒破韌試算|毎秒の靭性削り試算',
  '奇波搭档|奇波搭檔|キボの相性',
- '同副本实战|同副本實戰|同条件の実戦',
+ null, // Retired. Never reuse the numeric ID in challenges or saved links.
  '同养成阶段属性|同養成階段屬性|同じ育成段階の能力',
  '配装对比|配裝對比|装備の比較']
 };
@@ -82,7 +82,7 @@ export const regionText=(lang,region)=>t(lang,({cn:'国服|陸服|中国',jp:'�
 export const groups={A:'抽卡|抽卡|ガチャ',B:'野外奇波|野外奇波|野生キボ',C:'孵化|孵化|孵化',D:'记忆拆封|記憶拆封|記憶開封',E:'角色面板|角色面板|キャラ'};
 export const paths={A:'/draws',B:'/wild',C:'/hatch',D:'/memory',E:'/atlas?book=build'};
 export const media={A:'/game/city.webp',B:'/game/field.webp',C:'/game/valley.webp',D:'/game/harbor.webp',E:'/game/hero.webp'};
-export const codes=Object.entries(names).flatMap(([key,rows])=>rows.map((_,i)=>key+String(i+1).padStart(2,'0')));
+export const codes=Object.entries(names).flatMap(([key,rows])=>rows.map((name,i)=>name&&key+String(i+1).padStart(2,'0')).filter(Boolean));
 export const low=new Set(['A01','A02','A03','A04','A10','B19','C03','D03']);
 export const adjusted=new Set(['A05','A06','A07','C02','C04','D01','D02']);
 export const number=(lang,v)=>new Intl.NumberFormat(lang,{maximumFractionDigits:2}).format(v);
@@ -110,16 +110,11 @@ export function affixName(lang,z){
 export const equipment=code=>code==='E03'||code==='E11';
 // Aggregate sensitive cohorts before publication. The private ranking
 // still compares exact rosters, equipment and encounter parameters.
-export const groupDepth=Object.freeze({E03:7,E11:7,E06:11,E07:10,E08:11,C11:2,C12:2,E10:8});
+export const groupDepth=Object.freeze({E03:7,E11:7,E06:11,E07:7,E08:11,C11:2,C12:2});
 export const restricted=code=>Object.hasOwn(groupDepth,code);
 export function publicScope(code,cohort){
   if(!restricted(code))return cohort;
   const parts=cohort.split('/'),visible=parts.slice(0,groupDepth[code]);
-  // Preserve the boss link without exposing scene, party or elapsed time.
-  if(code==='E10'){
-    const enemy=parts.length===9?parts[8]:parts[10];
-    if(enemy)visible.push(enemy);
-  }
   return visible.join('/');
 }
 export function position({n,rank,tied}){
@@ -151,17 +146,15 @@ export function editionText(lang,page){
     (page.settling?t(lang,' · 其余分组计算中| · 其餘分組計算中| ・ほかの条件は集計中'):'');
 }
 export function scoreText(lang,code,value,cohort='') {
-  if(['E01','E03','E11'].includes(code))return statFormat(lang,cohort.split('/')[6],value);
+  if(['E01','E03','E07','E11'].includes(code))return statFormat(lang,cohort.split('/')[6],value);
   if(code==='E02')return pct(lang,value/100);
   if(code==='E06')return number(lang,value)+t(lang,' 伤害/秒| 傷害/秒| ダメージ/秒');
-  if(code==='E07')return pct(lang,value);
   if(code==='E08')return number(lang,value)+t(lang,' 韧性/秒| 韌性/秒| 靭性/秒');
-  if(code==='E10')return number(lang,value)+t(lang,' 伤害| 傷害| ダメージ');
   const k=code[0],i=Number(code.slice(1));
   if(adjusted.has(code)||code==='A10')return pct(lang,value);
   if(['B13','C07'].includes(code))return number(lang,value)+t(lang,' 条彩色词条| 條彩色詞條| 個の虹特性');
   const unit=scaled.has(code)?' / 100':
-    k==='A'?[1,2,3,4,11].includes(i)?' 抽| 抽| 回':i===9?' 金':' 次| 次| 回':
+    k==='A'?[1,2,3,4,11].includes(i)?' 抽| 抽| 回':i===9?' 金| 金| 件':' 次| 次| 回':
     ['B08','D06'].includes(code)?' 种| 種| 種':
     ['B11','C06'].includes(code)?' / 6':
     code==='C03'?' 枚':['D03','D05'].includes(code)?' 箱':
@@ -227,25 +220,14 @@ export function scopeText(data,code,cohort) {
     parts.push(x,box(y));
     if(z)parts.push(code==='D02'?name(z,'目标|目標|対象'):z+tr(' 箱'));
     if(u)parts.push(u+tr(' 批| 批| 回'));
-  } else if(['E06','E07','E08'].includes(code)) {
-    const [,patch,level,rank,star,grade,key,stage,third,fourth]=frags;
-    const support=code==='E07',foe=support?fourth:third;
+  } else if(['E06','E08'].includes(code)) {
+    const [,patch,level,rank,star,grade,key,stage,foe,fourth]=frags;
     parts.push(name(x,'角色|角色|キャラ')+' Lv.'+level,'★'+star,tr('突破 |突破 |突破 ')+rank,
       tr('阶段 |階段 |段階 ')+grade,'v'+patch,
-      support?statLabel(lang,key):tr(key==='steady'?'持续|持續|継続':'爆发|爆發|瞬間'),
+      tr(key==='steady'?'持续|持續|継続':'爆发|爆發|瞬間'),
       encounterName(data,'stage',stage)||tr('关卡 |關卡 |ステージ ')+stage,
-      (encounterName(data,'enemy',foe)||tr('敌人 |敵人 |敵 ')+foe)+(support?'':' Lv.'+fourth));
-    if(support)parts.push(tr('难度 |難度 |難易度 ')+third);
-  } else if(code==='E10') {
-    const [,patch,level,rank,star,grade,dungeon,difficulty,mode,scene,enemy,party,,seconds]=frags;
-    parts.push(name(x,'角色|角色|キャラ')+' Lv.'+level,
-      tr('突破 |突破 |突破 ')+rank+' / '+star+'★ / '+tr('阶段 |階段 |段階 ')+grade,
-      encounterName(data,'stage',dungeon)||tr('副本编号 |副本編號 |ステージ番号 ')+dungeon,tr('难度 |難度 |難易度 ')+difficulty,
-      'v'+patch);
-    if(frags.length===9)parts.push(encounterName(data,'enemy',mode)||tr('首领编号 |首領編號 |ボス番号 ')+mode);
-    if(seconds)parts.push(tr('模式 |模式 |モード ')+mode,tr('场景 |場景 |エリア ')+scene,
-      encounterName(data,'enemy',enemy)||tr('首领编号 |首領編號 |ボス番号 ')+enemy,party+tr(' 人| 人| 人'),seconds+tr(' 秒| 秒| 秒'));
-  } else if(['E01','E02','E03','E11'].includes(code)) {
+      (encounterName(data,'enemy',foe)||tr('敌人 |敵人 |敵 ')+foe)+' Lv.'+fourth);
+  } else if(['E01','E02','E03','E07','E11'].includes(code)) {
     const [,patch,level,rank,star,grade,key,main,soul,petId,learned]=frags;
     parts.push(name(x,'角色|角色|キャラ')+' Lv.'+level,code==='E02'?name(key,'技能|技能|スキル')+' / '+main:statLabel(lang,key));
     parts.push(tr('突破 |突破 |突破 ')+rank+' · '+star+'★ · '+tr('阶段 |階段 |段階 ')+grade,'v'+patch);
