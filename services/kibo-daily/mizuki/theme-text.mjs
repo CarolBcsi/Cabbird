@@ -58,6 +58,11 @@ entries.push(...[["归档","歸檔","アーカイブ"],["标签","標籤","タ�
 const index=new Map();
 for(const row of entries)for(const value of row)if(!index.has(value))index.set(value,row);
 
+export function themeTerm(word,lang){
+  const row=index.get(word);
+  return row?.[lang==='ja-JP'?2:lang==='zh-TW'?1:0]??word;
+}
+
 export function localizeShell(html,lang){
   if(!html)return;
   const browser=typeof html.getAttribute==='function';

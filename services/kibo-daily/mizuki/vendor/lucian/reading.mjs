@@ -70,23 +70,31 @@ function gallery(g,labels,signal,blurUp){
     var r = el.getBoundingClientRect(), rr = root.getBoundingClientRect(), k = root.offsetWidth / (rr.width || 1);
     return { x: (r.left - rr.left) * k, y: (r.top - rr.top) * k, w: r.width * k, h: r.height * k };
   }
-  function setView(list) {
-    var before = items.map(function (o) { return rel(o.ph); });
+  function selectView(list) {
     root.classList.toggle('is-list', list);
     vs.forEach(function (b, i) { b.setAttribute('aria-pressed', String((i === 1) === list)); });
+  }
+  // Restore a history entry without replaying an intentional view change.
+  if(history.state?.dailyReturn?.list)selectView(true);
+  function setView(list) {
+    var before = items.map(function (o) { return rel(o.ph); });
+    selectView(list);
     if (reduce())return;
+    let visible=0;
     items.forEach(function (o, i) {
       var a = before[i], b = rel(o.ph);
       if (!a.w || !b.w || !b.h || b.y>innerHeight*2) return;
+      // Stagger the displayed items only, even near the end of a filtered catalog.
+      const order=Math.min(visible++,12);
       var sx = a.w / b.w, sy = a.h / b.h;
-      o.ph.animate([{ transform: 'translate(' + (a.x - b.x) + 'px,' + (a.y - b.y) + 'px) scale(' + sx + ',' + sy + ')', borderRadius: (list ? 14 / sx : 10 / sx) + 'px' }, { transform: 'none' }], { duration: 560, delay: i * 25, easing: 'cubic-bezier(.3,1.15,.4,1)', fill: 'backwards' });
-      if (list) o.tx.animate([{ opacity: 0, transform: 'translateX(-10px)' }, { opacity: 1, transform: 'none' }], { duration: 320, delay: 300 + i * 30, fill: 'backwards' });
+      o.ph.animate([{ transform: 'translate(' + (a.x - b.x) + 'px,' + (a.y - b.y) + 'px) scale(' + sx + ',' + sy + ')', borderRadius: (list ? 14 / sx : 10 / sx) + 'px' }, { transform: 'none' }], { duration: 560, delay: order * 25, easing: 'cubic-bezier(.3,1.15,.4,1)', fill: 'backwards' });
+      if (list) o.tx.animate([{ opacity: 0, transform: 'translateX(-10px)' }, { opacity: 1, transform: 'none' }], { duration: 320, delay: 300 + order * 30, fill: 'backwards' });
     });
   }
   vs.forEach(function (b, i) { b.addEventListener('click', function () { if ((i === 1) !== root.classList.contains('is-list')) setView(i === 1); }, {signal}); });
   // #292 · Apply the gallery's spring and stagger after a native Mizuki filter.
   if(filters)filters.addEventListener('click',e=>{
-    if(reduce()||!e.target.closest('button'))return;
+    if(reduce()||!e.isTrusted||!e.target.closest('button'))return;
     const before=items.map(o=>rel(o.it));
     requestAnimationFrame(()=>{
       if(signal.aborted)return;

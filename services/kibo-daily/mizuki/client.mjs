@@ -369,15 +369,16 @@ function continueReading(root) {
   const options={region:['cn','jp','global'],lang:['zh-CN','zh-TW','ja-JP'],edition:['zh-CN','zh-TW','ja-JP','en-US']};
   const selected={};
   const query=new URLSearchParams(location.search);
+  const catalog=!root&&/^\/(?:devices|projects|friends|timeline|diary|archive|albums(?:\/(?:hero|gear|anima|kibo))?)\/?$/.test(location.pathname);
   for(const [k,allowed] of Object.entries(options)){
     const key='daily:context:'+k;
     const value=query.get(k)??(k==='lang'?root?.lang:null);
     try{
-      if(root&&allowed.includes(value))sessionStorage.setItem(key,value);
+      if((root||catalog)&&allowed.includes(value))sessionStorage.setItem(key,value);
       const prior=sessionStorage.getItem(key);
       if(allowed.includes(prior))selected[k]=prior;
     }catch{}
-    if(!selected[k]&&root&&allowed.includes(value))selected[k]=value;
+    if(!selected[k]&&(root||catalog)&&allowed.includes(value))selected[k]=value;
   }
   localizeShell(document.documentElement,root?.lang||selected.lang||'zh-CN');
   if(root)return;
@@ -396,6 +397,7 @@ function continueReading(root) {
     const href=button.closest('[data-title]')?.querySelector('a[href^="/atlas?"]')?.href;
     if(href)button.dataset.url=href;
   }
+  if(catalog)return selected;
 }
 
 // Return to the selected item in long theme galleries. Preserve the index,
@@ -410,7 +412,8 @@ document.addEventListener('click',e=>{
   const tab=document.querySelector('main .filter-tabs-item.active');
   ++restoring;
   const item={pos:[...document.querySelectorAll(listLink)].indexOf(a),
-    top:a.getBoundingClientRect().top,filter:tab?.dataset.filterValue};
+    top:a.getBoundingClientRect().top,filter:tab?.dataset.filterValue,
+    list:!!a.closest('.u308.is-list')};
   try{history.replaceState({...history.state,dailyReturn:item},'');}catch{}
 },true);
 function resumeDirectory(){
@@ -425,7 +428,7 @@ function resumeDirectory(){
       const tab=[...document.querySelectorAll('main .filter-tabs-item')].find(el=>el.dataset.filterValue===ref.filter);
       if(tab&&!tab.classList.contains('active'))tab.click();
     }
-    if(!a.getClientRects().length)return;
+    if(!a.getClientRects().length||(ref.list&&!a.closest('.u308.is-list')))return;
     const delta=a.getBoundingClientRect().top-ref.top;
     if(Math.abs(delta)>2)window.scrollBy({top:delta,behavior:'instant'});
   };
@@ -436,9 +439,9 @@ function resumeDirectory(){
   function align(){
     if(ticket!==restoring||!a.isConnected)return;
     adjust();
-    const home=a.getClientRects().length&&Math.abs(a.getBoundingClientRect().top-ref.top)<3;
+    const home=(!ref.list||a.closest('.u308.is-list'))&&a.getClientRects().length&&Math.abs(a.getBoundingClientRect().top-ref.top)<3;
     settled=home?settled+1:0;
-    if(settled<3&&performance.now()-started<350)requestAnimationFrame(align);
+    if(settled<3&&performance.now()-started<(ref.list?1800:350))requestAnimationFrame(align);
   }
   requestAnimationFrame(align);
 }
@@ -465,9 +468,15 @@ function attach(){
   if(active===root&&staticMain===main)return;
   controller?.abort();active=root;staticMain=main;
   renderedPath=location.pathname+location.search;
-  continueReading(root);
+  const preferences=continueReading(root);
   controller=new AbortController();
   const signal=controller.signal;
+  if(preferences&&[preferences.lang,preferences.edition].some(v=>v&&v!=='zh-CN')){
+    import('./catalog-text.mjs').then(m=>m.localizeCatalog(main,preferences,signal)).catch(()=>{
+      // Offline or switching pages: the original theme links and names still work.
+      if(!signal.aborted&&main)main.dataset.catalogFallback='';
+    });
+  }
   if(main)import('./lucian.mjs?ux=20').then(m=>m.enhance(main,root,signal)).catch(()=>{
     // Every link, input and submit action is usable before enhancement.
     if(!signal.aborted)main.dataset.motionFallback='';

@@ -27,6 +27,7 @@ for(const pkg of ['lucide-react','chart.js','daisyui','cheerio','leaflet','tailw
 }
 copyFileSync('client.mjs','dist/client.mjs');
 copyFileSync('theme-text.mjs','dist/theme-text.mjs');
+copyFileSync('catalog-text.mjs','dist/catalog-text.mjs');
 writeFileSync('dist/lucian-shell.css',['shell','navigation'].map(
   section=>readFileSync('vendor/lucian/'+section+'.css','utf8')).join('\n'));
 

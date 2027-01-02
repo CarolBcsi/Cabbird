@@ -174,7 +174,10 @@ def configure(theme, snapshots, write, git):
         old = git('show','HEAD:'+path)
         match = re.search(r'const '+variable+r': [^\n]+? = ([\[{]\n[\s\S]+?\n[\]}]);',old)
         if not match: raise ValueError('Check theme declaration '+name)
-        write(theme/path,old[:match.start(1)]+json.dumps(value,ensure_ascii=False)+old[match.end(1):]+'\n')
+        data = old[:match.start(1)]+json.dumps(value,ensure_ascii=False)+old[match.end(1):]
+        if name=='devices':
+            data = data.replace('description: string;', 'description: string;\n\tfamilyJa?: string;\n\tfamilyTw?: string;',1)
+        write(theme/path,data+'\n')
 
     groups = {'herol':'角色','pet':'奇波','equipmentitem':'装备',
               'soulessenceb':'灵子','soulessencegacham':'灵子'}
@@ -193,9 +196,21 @@ def configure(theme, snapshots, write, git):
                      cover=photos[0]['src'],description=f'{len(photos)} 张游戏图像',photos=photos)
         write(theme/'public/images/albums'/books[group]/'info.json',json.dumps(album,ensure_ascii=False))
 
+    # Use exactly the same slot and set identities as the loadout calculator.
+    # A new, not-yet-mapped item stays reachable in the gallery.
+    rules = json.loads((game/'rulebook.json').read_text('utf8'))
+    slots = {1:'武器', 2:'上衣', 3:'下装', 4:'耳饰', 5:'戒指'}
+
     def equipment(photo):
-        link='/atlas?'+urlencode(dict(book='gear',entry=photo['id']))+'#entries'
-        return dict(name=photo['title'],link=link,image=photo['src'],specs='装备图鉴',description='属性与获取途径')
+        key = photo['id']
+        link='/atlas?'+urlencode(dict(book='gear',entry=key))+'#entries'
+        slot = slots.get(rules.get('gear',{}).get(key),'装备')
+        group = rules.get('gearSets',{}).get(key)
+        family = rules.get('gearFamilies',{}).get(str(group)) if group else None
+        item = dict(name=photo['title'],link=link,image=photo['src'],specs=slot,description='属性与配装')
+        if isinstance(family,list) and len(family)>=3 and family[0]:
+            item.update(description=family[0],familyJa=family[1],familyTw=family[2])
+        return item
 
     replace('devices','devicesData',{'装备':[equipment(p) for p in albums['装备']]})
     replace('projects','projectsData',projects(stamp,source))
@@ -236,10 +251,60 @@ def configure(theme, snapshots, write, git):
     <a href={'/atlas?book='+albumId+'&entry='+src.split('/').pop()?.split('.')[0]+'#entries'}
        class="link-lg block text-center font-bold text-(--primary) py-2">{alt} ›</a>
 </div>""")])
+    # Keep the theme timeline, but allow long regional headlines and tags
+    # to wrap inside the middle column when one or both sidebars are open.
+    patch('src/components/features/archive/ArchivePanel.svelte', [
+        ('card-base px-8 py-6','card-base px-4 sm:px-8 py-6'),
+        ('w-[15%] md:w-[10%] transition','w-12 shrink-0 transition'),
+        ('w-[15%] md:w-[10%]','w-7 sm:w-10 shrink-0'),
+        ('w-[70%] md:w-[80%] transition','flex-1 transition'),
+        ('group btn-plain block! h-10','group btn-plain block!'),
+        ('flex flex-row justify-start items-center h-full','flex flex-row justify-start items-center min-h-11'),
+        ('relative dash-line h-full flex','relative dash-line self-stretch flex'),
+        ('w-[70%] md:max-w-[65%] md:w-[65%]','flex-1 min-w-0 py-2'),
+        ('text-75 pr-8 whitespace-nowrap text-ellipsis overflow-hidden','text-75 pr-2 text-balance wrap-anywhere'),
+        ('hidden md:block md:w-[15%]','hidden lg:block lg:w-1/4 py-2'),
+        ('whitespace-nowrap text-ellipsis overflow-hidden text-30','wrap-anywhere text-50'),
+    ])
     patch('src/pages/friends.astro',[('getShuffledFriendsList','getFriendsList')])
     patch('src/pages/projects.astro',[('No matching projects','没有符合条件的工具')])
+    # Mizuki's projects FilterTabs keeps the original DeviceCards mounted, so
+    # filtering does not discard the user's edition, focus or Lucian view.
+    devices = 'src/pages/devices.astro'
+    page = git('show','HEAD:'+devices)
+
+    def section(start, end):
+        left = page.index(start)
+        return page[left:page.index(end,left)]
+
+    patch(devices, [
+        ('import DeviceCard', 'import { FilterTabs } from "@components/atoms/filter-tabs";\nimport DeviceCard'),
+        ('const brands = Object.keys(devices);',"""const equipment = Object.values(devices).flat();
+const filterTabs = [
+    { value: "all", label: i18n(I18nKey.friendsFilterAll), icon: "material-symbols:apps", count: equipment.length },
+    ...Array.from(new Set(equipment.map(d => d.specs))).map(slot => ({
+        value: slot, label: slot, count: equipment.filter(d => d.specs === slot).length
+    }))
+];"""),
+        (section('<!-- 过滤按钮 -->','<!-- 设备列表 -->'),
+         '<div class="mb-6"><FilterTabs tabs={filterTabs} dataAttr="gear" /></div>\n'),
+        (section('brands.length > 0', '.map((device, index)'), 'equipment'),
+        (section('<!-- 隐藏数据用于客户端渲染 -->', '</div>'), ''),
+        ('/js/devices-page-handler.js','/js/filter-tabs-handler.js'),
+        (section('.filter-container {','/* 设备卡片动画效果 */'),''),
+    ])
     for area,card in [('projects','Project'),('devices','Device'),('friends','Friend'),('timeline','Timeline')]:
         operations = [('target="_blank"','target="_self"')]
+        if area=='devices':
+            operations.extend([
+                ('href={device.link}','href={device.link} data-gear={device.specs}'),
+                ('{device.description}', '<span data-ja={device.familyJa} data-tw={device.familyTw}>{device.description}</span>'),
+                ('${index * 100}ms','${Math.min(index, 8) * 100}ms'),
+                ('text-lg font-bold','text-lg wrap-anywhere text-balance font-bold'),
+                ('p-1.5 rounded-full','max-sm:hidden pointer-coarse:hidden p-1.5 rounded-full'),
+                ('gap-2 px-3 py-1','gap-2 px-3 py-1 max-sm:gap-1 max-sm:px-2 whitespace-nowrap'),
+                ('border-dashed opacity-0','border-dashed opacity-0 max-sm:opacity-100 pointer-coarse:opacity-100 group-focus-visible:opacity-100'),
+            ])
         if area=='friends':
             operations.extend([('new URL(friend.siteurl).hostname', 'friend.tags.join(" · ")'),
                                ('data-url={friend.siteurl}','data-url={new URL(friend.siteurl, Astro.site).href}')])
